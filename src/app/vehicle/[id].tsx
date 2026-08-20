@@ -186,8 +186,14 @@ export default function VehicleScreen() {
                 data={trend}
                 width={width - space.lg * 2 - space.lg * 2}
                 color={t.accent}
+                // Fixed to the range that actually means something for a 12 V
+                // lead-acid battery. Auto-scaling to the data made a tenth of a
+                // volt of sensor noise fill the frame and pushed the
+                // discharged-battery thresholds off the chart entirely.
+                yMin={11.6}
+                yMax={13.2}
                 bands={[
-                  { from: 0, to: 12.0, color: t.bad },
+                  { from: 11.6, to: 12.0, color: t.bad },
                   { from: 12.0, to: 12.4, color: t.watch },
                 ]}
               />

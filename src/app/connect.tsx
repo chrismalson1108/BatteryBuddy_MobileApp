@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, View, Text } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
+import * as Device from 'expo-device';
 
 import { useApp } from '../state/store';
 import type { DiscoveredDevice, Scanner } from '../device/transport';
@@ -9,9 +10,13 @@ import { SimScanner } from '../device/simTransport';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
-/** Expo Go has no BLE native module, and the iOS Simulator has no radio. */
+/**
+ * Expo Go has no BLE native module, the iOS Simulator has no radio, and web has
+ * neither. `Device.isDevice` is the one that catches the simulator — a dev
+ * build running there passes every other check and then fails at the adapter.
+ */
 const BLE_AVAILABLE =
-  Constants.appOwnership !== 'expo' && Platform.OS !== 'web';
+  Constants.appOwnership !== 'expo' && Platform.OS !== 'web' && Device.isDevice;
 
 export default function ConnectScreen() {
   const t = useTheme();
@@ -21,12 +26,13 @@ export default function ConnectScreen() {
 
   const [found, setFound] = useState<DiscoveredDevice[]>([]);
   const [scanning, setScanning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const scanners = useRef<Scanner[]>([]);
 
   const startScan = useCallback(async () => {
-    setError(null);
+    setScanError(null);
     setFound([]);
     setScanning(true);
     stopScan();
@@ -45,7 +51,7 @@ export default function ConnectScreen() {
         scanners.current.push(ble);
         await ble.start(add);
       } catch (e: any) {
-        setError(e?.message ?? 'Bluetooth unavailable');
+        setScanError(e?.message ?? 'Bluetooth unavailable');
       }
     }
 
@@ -64,7 +70,7 @@ export default function ConnectScreen() {
 
   const pick = async (d: DiscoveredDevice) => {
     setConnectingId(d.id);
-    setError(null);
+    setConnectError(null);
     try {
       stopScan();
       await connectTo(d, vehicleId ?? null);
@@ -72,7 +78,7 @@ export default function ConnectScreen() {
       if (vehicleId) router.back();
       else router.replace({ pathname: '/commission', params: { deviceId: d.deviceId ?? '' } });
     } catch (e: any) {
-      setError(e?.message ?? String(e));
+      setConnectError(e?.message ?? String(e));
     } finally {
       setConnectingId(null);
     }
@@ -99,10 +105,19 @@ export default function ConnectScreen() {
           </Card>
         ) : null}
 
-        {error ? (
+        {scanError ? (
+          <Card style={{ borderColor: t.watch + '55' }}>
+            <Heading>Can't search for hardware</Heading>
+            <Caption style={{ marginTop: 4 }}>
+              {scanError}. The simulated monitors below still work.
+            </Caption>
+          </Card>
+        ) : null}
+
+        {connectError ? (
           <Card style={{ borderColor: t.bad + '55' }}>
             <Heading>Could not connect</Heading>
-            <Caption style={{ marginTop: 4, color: t.bad }}>{error}</Caption>
+            <Caption style={{ marginTop: 4, color: t.bad }}>{connectError}</Caption>
           </Card>
         ) : null}
 

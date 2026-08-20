@@ -27,7 +27,7 @@ export default function DiagnosticsScreen() {
 
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [status, setStatus] = useState<DeviceStatus | null>(null);
-  const [scenario, setScenario] = useState<SimScenario>('healthy');
+  const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
   const vBuf = useRef<number[]>([]);
@@ -40,6 +40,9 @@ export default function DiagnosticsScreen() {
     if (!transport) return;
     void transport.readInfo().then(setInfo).catch(() => {});
     void transport.readStatus().then(setStatus).catch(() => {});
+    // Reflect the scenario the connected simulator is ACTUALLY running, rather
+    // than defaulting the chip to 'healthy' and misreporting the device state.
+    if (transport instanceof SimTransport) setScenario(transport.engine.profile.scenario);
   }, [transport]);
 
   useEffect(() => {
@@ -85,6 +88,12 @@ export default function DiagnosticsScreen() {
                 <Stat label="Device SoC" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
                 <Stat label="App SoC" value={liveSoc ? (liveSoc.soc * 100).toFixed(1) : '—'} unit="%" />
               </Row>
+              <Caption style={{ marginTop: 6 }}>
+                The device and the app estimate charge independently — the device from its own
+                uninterrupted coulomb count, the app by fusing that with rested open-circuit voltage.
+                They should converge as the battery sits. A persistent gap is itself diagnostic: it
+                means one of the two has drifted, and the rest timer below says which to believe.
+              </Caption>
               <Divider />
               <Row gap={space.lg}>
                 <Stat label="Uptime" value={fmtUptime(telemetry.uptimeMs)} />

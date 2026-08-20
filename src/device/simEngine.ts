@@ -391,6 +391,11 @@ export class SimEngine {
       }
     }
     this.cranks.sort((a, b) => (b.epochS ?? 0) - (a.epochS ?? 0));
+    // Respect the advertised ring-buffer size. Seeding past it reported more
+    // events stored than the device claims it can hold.
+    if (this.cranks.length > this.info.crankCapacity) {
+      this.cranks.length = this.info.crankCapacity;
+    }
     this.log.sort((a, b) => a.epochS - b.epochS);
     this.lastLogAt = this.simClock;
   }
