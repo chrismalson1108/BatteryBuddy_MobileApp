@@ -271,8 +271,16 @@ export class SimEngine {
     if (this.mode !== 'parked') return false;
     this.mode = 'cranking';
     this.crankT = 0;
-    this.crankSamples = [];
     this.crankVRest = this.terminalVolts(0);
+    // Pre-trigger baseline. Real firmware keeps a rolling ring buffer and dumps
+    // it into the record when the trigger fires, so the capture always contains
+    // the moments BEFORE the collapse — otherwise there is nothing to measure
+    // the collapse against.
+    this.crankSamples = Array.from({ length: 24 }, (_, i) => ({
+      tMs: -120 + (i / 23) * 120,
+      volts: this.crankVRest + this.noise(0.003),
+      amps: -this.profile.parasiticA,
+    }));
     // Cold engines need more current, and a weak battery cranks longer.
     const demand = crankDemandFactor(this.tempC);
     this.crankPeakA = 190 * demand * (1 + (1 - this.profile.capacityFraction) * 0.25);
@@ -290,7 +298,21 @@ export class SimEngine {
     const vMin = Math.min(...samples.map((s) => s.volts));
     const iPeak = Math.min(...samples.map((s) => s.amps));
 
-    const decimated = decimatePreservingDip(samples, WAVEFORM_POINTS);
+    // Recovery tail: the engine catches, the starter releases and the
+    // alternator comes up. Completes the story the chart tells.
+    const tailStart = samples[samples.length - 1]?.tMs ?? 0;
+    for (let i = 1; i <= 20; i++) {
+      const tr = i / 20;
+      samples.push({
+        tMs: tailStart + tr * 180,
+        volts: this.crankVRest + (this.profile.alternatorV - this.crankVRest) * Math.min(1, tr * 1.6),
+        amps: 30 * tr,
+      });
+    }
+    // Shift so the window starts at zero rather than at the pre-trigger offset.
+    const t0 = samples[0]?.tMs ?? 0;
+    const shifted = samples.map((p) => ({ ...p, tMs: p.tMs - t0 }));
+    const decimated = decimatePreservingDip(shifted, WAVEFORM_POINTS);
     let flags = CFlag.WAVEFORM_STORED | CFlag.TEMP_VALID;
     if (this.restSeconds < 1800) flags |= CFlag.REST_UNCERTAIN;
     if (!this.crankWillStart) flags |= CFlag.NO_START;
@@ -440,17 +462,48 @@ export function decimatePreservingDip(samples: WaveformPoint[], n: number): Wave
   return out;
 }
 
-/** Rebuild a plausible waveform from a crank record's summary statistics. */
+/**
+ * Rebuild a plausible waveform from a crank record's summary statistics.
+ *
+ * The window deliberately spans more than the crank itself: a short rest
+ * baseline before the starter engages, the crank, and the recovery once the
+ * engine catches and the alternator picks up. Without the baseline the chart
+ * opens at the bottom of the dip, and the one thing the reader is supposed to
+ * see — the voltage collapsing — has already happened off-screen.
+ */
 function synthesizeWaveform(ev: CrankEvent): WaveformPoint[] {
-  const pts: WaveformPoint[] = [];
-  const dur = ev.durationMs / 1000;
+  const crankMs = ev.durationMs;
+  const preMs = Math.min(120, crankMs * 0.25);
+  const tailMs = Math.min(180, crankMs * 0.3);
+  const totalMs = preMs + crankMs + tailMs;
+
   const steady = Math.abs(ev.iPeak) * 0.55;
   const inrushPeak = Math.abs(ev.iPeak) - steady;
+  const r = ev.rInt || 0.005;
+  const pts: WaveformPoint[] = [];
+
   for (let i = 0; i < WAVEFORM_POINTS; i++) {
-    const t = (i / (WAVEFORM_POINTS - 1)) * dur;
-    const amps = -(steady + inrushPeak * Math.exp(-t / 0.035)) * (1 + 0.1 * Math.sin(t * 2 * Math.PI * 7));
-    const r = ev.rInt || 0.005;
-    pts.push({ tMs: t * 1000, volts: ev.vRest + amps * r, amps });
+    const t = (i / (WAVEFORM_POINTS - 1)) * totalMs;
+    let amps: number;
+    let volts: number;
+
+    if (t < preMs) {
+      // At rest: key-off draw only, terminals sitting at the rest voltage.
+      amps = -0.03;
+      volts = ev.vRest;
+    } else if (t < preMs + crankMs) {
+      const tc = (t - preMs) / 1000;
+      // Locked-rotor inrush decaying into a steady cranking draw, modulated by
+      // the compression pulses as each cylinder comes up.
+      amps = -(steady + inrushPeak * Math.exp(-tc / 0.035)) * (1 + 0.1 * Math.sin(tc * 2 * Math.PI * 7));
+      volts = ev.vRest + amps * r;
+    } else {
+      // Engine caught: starter releases and the alternator takes over.
+      const tr = (t - preMs - crankMs) / Math.max(1, tailMs);
+      amps = 30 * tr;
+      volts = ev.vRest + (14.2 - ev.vRest) * Math.min(1, tr * 1.6);
+    }
+    pts.push({ tMs: t, volts, amps });
   }
   return pts;
 }

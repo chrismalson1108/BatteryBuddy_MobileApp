@@ -57,7 +57,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "postinstall": "patch-package",
-    "test": "jest"
+    "test": "jest",
+    "supabase": "set -a && [ -f .env.local ] && . ./.env.local; set +a; supabase"
   },
   "private": true,
   "jest": {
