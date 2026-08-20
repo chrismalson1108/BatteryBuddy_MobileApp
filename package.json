@@ -63,8 +63,7 @@
     "test": "jest",
     "supabase": "./scripts/supabase.sh",
     "supabase:doctor": "./scripts/supabase-doctor.sh",
-    "testflight": "./scripts/testflight.sh",
-    "ota": "eas-cli update --branch production --environment production --platform ios"
+    "testflight": "./scripts/testflight.sh"
   },
   "private": true,
   "jest": {
