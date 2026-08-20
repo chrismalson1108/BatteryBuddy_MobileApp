@@ -1,0 +1,276 @@
+/**
+ * Invariants for the state-of-health chain.
+ *
+ * These exist because of a bug that shipped to the screen: a healthy battery
+ * reported "100% health" and "≈387 CCA" against its own 600 CCA rating at the
+ * same time. The cause was a temperature correction applied when converting
+ * resistance to CCA but not when deriving the reference resistance, so the two
+ * halves of the same measurement disagreed. Every test below would have caught
+ * it; the eye did not, because each number looked reasonable alone.
+ */
+
+import { Chemistry, type CrankEvent } from '../src/device/contract';
+import {
+  CCA_DERATE,
+  R_TEMP_BETA_K,
+  ccaFromResistance,
+  computeSoh,
+  expectedNewResistance,
+  initialSocState,
+  internalResistance,
+  resistanceAt25C,
+  stepSoc,
+} from '../src/domain/estimation';
+import { REST, ocvFromSoc, socFromOcv } from '../src/domain/chemistry';
+
+const RATED = 600;
+const CHEM = Chemistry.Flooded;
+
+/** A run of identical cranks on a battery whose resistance is `mult`× new. */
+function cranksAt(mult: number, tempC: number, ratedCca = RATED, n = 10): CrankEvent[] {
+  const rNew = expectedNewResistance(ratedCca, CHEM);
+  // Present the resistance as it would actually be MEASURED at this temperature.
+  const rMeasured = rNew * mult * Math.exp(R_TEMP_BETA_K * (1 / (tempC + 273.15) - 1 / 298.15));
+  const iPeak = -250;
+  return Array.from({ length: n }, (_, i) => ({
+    seq: i + 1,
+    uptimeMs: 0,
+    epochS: Math.floor(Date.now() / 1000) - (n - i) * 86400,
+    vRest: 12.6,
+    vMin: 12.6 + iPeak * rMeasured,
+    iPeak,
+    durationMs: 600,
+    rInt: rMeasured,
+    ccaEst: 0,
+    tempC,
+    sampleCount: 0,
+    flags: 0x04,
+  }));
+}
+
+const sohOf = (mult: number, tempC = 22) =>
+  computeSoh({
+    cranks: cranksAt(mult, tempC),
+    ratedCca: RATED,
+    chemistry: CHEM,
+    baselineResistance: expectedNewResistance(RATED, CHEM),
+  });
+
+describe('resistance ↔ CCA', () => {
+  it.each([400, 600, 750, 950])('round-trips %i CCA through resistance', (cca) => {
+    const r = expectedNewResistance(cca, CHEM);
+    expect(ccaFromResistance(r, 25, CHEM)).toBeCloseTo(cca, -0.5);
+  });
+
+  it.each([400, 600, 950])('produces a physically plausible resistance for %i CCA', (cca) => {
+    const mOhm = expectedNewResistance(cca, CHEM) * 1000;
+    expect(mOhm).toBeGreaterThan(1.5);
+    expect(mOhm).toBeLessThan(8);
+  });
+
+  it('is monotonic — more resistance always means less cranking ability', () => {
+    let prev = Infinity;
+    for (const mOhm of [2, 3, 4, 5, 6, 8]) {
+      const cca = ccaFromResistance(mOhm / 1000, 25, CHEM);
+      expect(cca).toBeLessThan(prev);
+      prev = cca;
+    }
+  });
+});
+
+describe('temperature normalisation', () => {
+  it.each([-18, 0, 22, 40])('round-trips a measurement taken at %i °C', (t) => {
+    const r25 = 0.004;
+    const measured = r25 * Math.exp(R_TEMP_BETA_K * (1 / (t + 273.15) - 1 / 298.15));
+    expect(resistanceAt25C(measured, t)).toBeCloseTo(r25, 9);
+  });
+
+  it('reports a cold measurement as higher resistance before normalisation', () => {
+    const cold = 0.004 * Math.exp(R_TEMP_BETA_K * (1 / (-18 + 273.15) - 1 / 298.15));
+    expect(cold).toBeGreaterThan(0.004);
+  });
+
+  it('gives the same health for the same battery measured warm or cold', () => {
+    // The regression guard: a battery must not appear to degrade overnight
+    // simply because the morning was cold.
+    expect(Math.abs(sohOf(1.35, 30).soh - sohOf(1.35, -10).soh)).toBeLessThan(0.03);
+  });
+});
+
+describe('state of health', () => {
+  it('reports 100% for a battery at its as-new resistance', () => {
+    expect(Math.round(sohOf(1.0).soh * 100)).toBe(100);
+  });
+
+  it.each([
+    [1.0, 100],
+    [1.35, 74],
+    [2.2, 45],
+  ])('maps %fx resistance to about %i%% health', (mult, pct) => {
+    expect(Math.round(sohOf(mult).soh * 100)).toBeCloseTo(pct, -0.7);
+  });
+
+  it('keeps the health percentage and the CCA estimate consistent', () => {
+    // THE ORIGINAL BUG. Health is defined as a CCA ratio, so the headline
+    // percentage and the CCA figure must be two views of one number.
+    for (const mult of [1.0, 1.2, 1.35, 1.8, 2.2, 3.0]) {
+      const s = sohOf(mult);
+      const impliedFromCca = (s.estimatedCca! / RATED) * 100;
+      expect(Math.abs(s.soh * 100 - impliedFromCca)).toBeLessThan(3);
+    }
+  });
+
+  it('stays consistent even when the crank voltage falls below the floor', () => {
+    // The second form of the same bug: a badly degraded battery sags under the
+    // starter *because* its resistance is high. Deducting separately for the
+    // sag pulled the headline percentage away from the CCA figure beside it.
+    const s = sohOf(3.0);
+    expect(Math.min(...cranksAt(3.0, 22).map((c) => c.vMin))).toBeLessThan(9.6);
+    expect(Math.abs(s.soh * 100 - (s.estimatedCca! / RATED) * 100)).toBeLessThan(3);
+  });
+
+  it('still reports low crank voltage and age as context', () => {
+    const s = computeSoh({
+      cranks: cranksAt(3.0, 22),
+      ratedCca: RATED,
+      chemistry: CHEM,
+      baselineResistance: expectedNewResistance(RATED, CHEM),
+      installedAt: Math.floor(Date.now() / 1000) - 5 * 365 * 86400,
+    });
+    const labels = s.factors.map((f) => f.label);
+    expect(labels).toContain('Cranking voltage');
+    expect(labels).toContain('Age');
+    // Context rows must not silently move the score.
+    for (const f of s.factors.filter((f) => f.label !== 'Internal resistance')) {
+      expect(f.impact).toBe(0);
+    }
+  });
+
+  it('does not let calendar age alone condemn a healthy battery', () => {
+    const old = computeSoh({
+      cranks: cranksAt(1.0, 22),
+      ratedCca: RATED,
+      chemistry: CHEM,
+      baselineResistance: expectedNewResistance(RATED, CHEM),
+      installedAt: Math.floor(Date.now() / 1000) - 6 * 365 * 86400,
+    });
+    expect(old.band).toBe('good');
+  });
+
+  it('lands in the right band either side of the replacement threshold', () => {
+    expect(sohOf(1.0).band).toBe('good');
+    expect(sohOf(1.35).band).toBe('watch');
+    expect(sohOf(2.2).band).toBe('replace');
+  });
+
+  it('refuses to guess when there are no crank events', () => {
+    const s = computeSoh({ cranks: [], ratedCca: RATED, chemistry: CHEM });
+    expect(s.band).toBe('unknown');
+    expect(s.confidence).toBe(0);
+    expect(s.estimatedCca).toBeNull();
+  });
+
+  it('reports lower confidence without a baseline than with one', () => {
+    const withBase = sohOf(1.35);
+    const without = computeSoh({ cranks: cranksAt(1.35, 22), ratedCca: RATED, chemistry: CHEM });
+    expect(without.basis).toBe('rated');
+    expect(without.confidence).toBeLessThan(withBase.confidence);
+  });
+
+  it('ignores a single outlier crank', () => {
+    const cranks = cranksAt(1.0, 22);
+    cranks[0] = { ...cranks[0], vMin: 8.0, rInt: 0.02 }; // one bad cold start
+    const s = computeSoh({ cranks, ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) });
+    expect(s.soh).toBeGreaterThan(0.75);
+  });
+});
+
+describe('internal resistance', () => {
+  it('computes ΔV/ΔI', () => {
+    expect(internalResistance({ vRest: 12.6, vMin: 11.6, iPeak: -250 })).toBeCloseTo(0.004, 6);
+  });
+
+  it('rejects a non-crank (too little current to be a start)', () => {
+    expect(internalResistance({ vRest: 12.6, vMin: 12.5, iPeak: -5 })).toBeNull();
+  });
+
+  it('rejects a rise rather than a dip', () => {
+    expect(internalResistance({ vRest: 12.0, vMin: 12.4, iPeak: -250 })).toBeNull();
+  });
+});
+
+describe('state of charge', () => {
+  it('reads a rested battery straight off the OCV curve', () => {
+    expect(socFromOcv(12.7, Chemistry.Flooded)).toBeCloseTo(1, 1);
+    expect(socFromOcv(12.1, Chemistry.Flooded)).toBeCloseTo(0.5, 1);
+  });
+
+  it('does not read an AGM battery on the flooded curve', () => {
+    // AGM rests ~0.15 V higher; using the wrong table reads systematically low.
+    expect(socFromOcv(12.7, Chemistry.AGM)).toBeLessThan(socFromOcv(12.7, Chemistry.Flooded));
+  });
+
+  it('round-trips OCV ↔ SoC', () => {
+    for (const soc of [0.2, 0.5, 0.8, 1.0]) {
+      expect(socFromOcv(ocvFromSoc(soc, CHEM), CHEM)).toBeCloseTo(soc, 2);
+    }
+  });
+
+  it('discharges the integrator when current flows out', () => {
+    let s = initialSocState(0.8, 0.9);
+    for (let i = 0; i < 60; i++) {
+      s = stepSoc(s, { volts: 12.4, amps: -10, tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 });
+    }
+    expect(s.soc).toBeLessThan(0.8);
+    expect(s.soc).toBeGreaterThan(0.5);
+  });
+
+  it('does not credit a full amp-hour for every amp-hour pushed in', () => {
+    // Lead-acid charge acceptance is well under 100%; ignoring it makes the
+    // estimate drift optimistic, which is the dangerous direction.
+    const chargeIn = stepSoc(initialSocState(0.5, 0.9), {
+      volts: 14.2, amps: 10, tempC: 25, dtSeconds: 3600, chemistry: CHEM, capacityAh: 60,
+    });
+    const idealGain = 10 / 60;
+    expect(chargeIn.soc - 0.5).toBeLessThan(idealGain);
+  });
+
+  it('will not trust an OCV reading taken before the battery has rested', () => {
+    // Immediately after a heavy draw the terminals read low; correcting to that
+    // would import the surface-charge error straight into the estimate.
+    const s = stepSoc(initialSocState(0.9, 0.9), {
+      volts: 11.9, amps: 0, tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60,
+    });
+    expect(s.restedSeconds).toBeLessThan(REST.minSeconds);
+    expect(s.soc).toBeGreaterThan(0.85);
+  });
+
+  it('pulls toward the OCV reading once the battery is genuinely settled', () => {
+    let s = initialSocState(0.9, 0.5);
+    // Sit quiet for well past the settling window at an OCV meaning ~50%.
+    for (let i = 0; i < 400; i++) {
+      s = stepSoc(s, { volts: 12.1, amps: 0.0, tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 });
+    }
+    expect(s.restedSeconds).toBeGreaterThan(REST.goodSeconds);
+    expect(s.soc).toBeLessThan(0.7);
+  });
+
+  it('loses confidence as the integrator runs unanchored', () => {
+    let s = initialSocState(0.8, 0.9);
+    for (let i = 0; i < 200; i++) {
+      s = stepSoc(s, { volts: 12.5, amps: -2, tempC: 25, dtSeconds: 300, chemistry: CHEM, capacityAh: 60 });
+    }
+    expect(s.confidence).toBeLessThan(0.9);
+  });
+});
+
+describe('constants stay within defensible bounds', () => {
+  it('keeps the CCA derate a derate', () => {
+    expect(CCA_DERATE).toBeGreaterThan(0);
+    expect(CCA_DERATE).toBeLessThan(1);
+  });
+  it('keeps the Arrhenius beta in the published range for lead-acid', () => {
+    expect(R_TEMP_BETA_K).toBeGreaterThan(800);
+    expect(R_TEMP_BETA_K).toBeLessThan(2500);
+  });
+});

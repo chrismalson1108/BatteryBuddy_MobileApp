@@ -51,13 +51,19 @@ export interface SimProfile {
   ambientC: number;
 }
 
+/**
+ * Health is defined as the ratio of as-new resistance to current resistance, so
+ * these multipliers map directly onto the health percentage the app will show:
+ * 1.0 -> 100%, 1.35 -> ~74%, 2.2 -> ~45%. Chosen so the three demo vehicles land
+ * cleanly in the good / watch / replace bands.
+ */
 export const SCENARIOS: Record<SimScenario, Omit<SimProfile, 'scenario'>> = {
   healthy:            { resistanceMultiplier: 1.0, parasiticA: 0.028, alternatorV: 14.2, capacityFraction: 1.0,  startSoc: 0.92, ambientC: 22 },
-  aging:              { resistanceMultiplier: 1.6, parasiticA: 0.035, alternatorV: 14.1, capacityFraction: 0.78, startSoc: 0.80, ambientC: 22 },
-  failing:            { resistanceMultiplier: 2.4, parasiticA: 0.040, alternatorV: 14.0, capacityFraction: 0.55, startSoc: 0.62, ambientC: 5  },
-  'parasitic-drain':  { resistanceMultiplier: 1.2, parasiticA: 0.320, alternatorV: 14.2, capacityFraction: 0.95, startSoc: 0.70, ambientC: 20 },
-  'alternator-fault': { resistanceMultiplier: 1.1, parasiticA: 0.030, alternatorV: 12.9, capacityFraction: 0.92, startSoc: 0.55, ambientC: 20 },
-  'deep-discharged':  { resistanceMultiplier: 1.9, parasiticA: 0.030, alternatorV: 14.2, capacityFraction: 0.60, startSoc: 0.22, ambientC: 12 },
+  aging:              { resistanceMultiplier: 1.35, parasiticA: 0.035, alternatorV: 14.1, capacityFraction: 0.82, startSoc: 0.80, ambientC: 22 },
+  failing:            { resistanceMultiplier: 2.2, parasiticA: 0.040, alternatorV: 14.0, capacityFraction: 0.58, startSoc: 0.62, ambientC: 5  },
+  'parasitic-drain':  { resistanceMultiplier: 1.15, parasiticA: 0.320, alternatorV: 14.2, capacityFraction: 0.95, startSoc: 0.70, ambientC: 20 },
+  'alternator-fault': { resistanceMultiplier: 1.08, parasiticA: 0.030, alternatorV: 12.9, capacityFraction: 0.92, startSoc: 0.55, ambientC: 20 },
+  'deep-discharged':  { resistanceMultiplier: 1.7, parasiticA: 0.030, alternatorV: 14.2, capacityFraction: 0.60, startSoc: 0.22, ambientC: 12 },
 };
 
 type Mode = 'parked' | 'cranking' | 'running';

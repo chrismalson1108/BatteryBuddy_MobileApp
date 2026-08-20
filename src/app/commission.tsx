@@ -1,0 +1,352 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ScrollView, View, Text, TextInput, Pressable, Alert, KeyboardAvoidingView, Platform } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+
+import * as DB from '../db';
+import { useApp } from '../state/store';
+import { CHEMISTRY_LABEL, Chemistry, type DeviceConfig } from '../device/contract';
+import { BCI_GROUPS, dateCodeToEpoch, findGroup, groupDefaults, searchGroups, type BarcodeReading, type GroupSpec } from '../domain/batteryCatalog';
+import { awaitScan, cancelScan } from '../lib/scanBus';
+import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
+import { radius, space, type as T, useTheme } from '../ui/theme';
+
+type Step = 'vehicle' | 'battery' | 'details' | 'confirm';
+
+export default function CommissionScreen() {
+  const t = useTheme();
+  const router = useRouter();
+  const params = useLocalSearchParams<{ vehicleId?: string; deviceId?: string; replace?: string }>();
+  const { fleet, transport, activeDeviceId, refreshFleet } = useApp();
+
+  const existing = fleet.find((f) => f.vehicle.id === params.vehicleId);
+  const isReplacing = params.replace === '1';
+  const isEditing = !!existing && !isReplacing;
+
+  const [step, setStep] = useState<Step>(existing ? 'battery' : 'vehicle');
+  const [saving, setSaving] = useState(false);
+
+  // vehicle
+  const [name, setName] = useState(existing?.vehicle.name ?? '');
+  const [make, setMake] = useState(existing?.vehicle.make ?? '');
+  const [model, setModel] = useState(existing?.vehicle.model ?? '');
+  const [year, setYear] = useState(existing?.vehicle.year ? String(existing.vehicle.year) : '');
+
+  // battery
+  const b = isReplacing ? null : existing?.battery;
+  const [groupQuery, setGroupQuery] = useState('');
+  const [group, setGroup] = useState<GroupSpec | null>(b?.group_size ? findGroup(b.group_size) : null);
+  const [chemistry, setChemistry] = useState<Chemistry>((b?.chemistry ?? Chemistry.Flooded) as Chemistry);
+  const [cca, setCca] = useState(b?.rated_cca ? String(b.rated_cca) : '');
+  const [ah, setAh] = useState(b?.rated_ah ? String(b.rated_ah) : '');
+  const [brand, setBrand] = useState(b?.brand ?? '');
+  const [installedAt, setInstalledAt] = useState<number>(b?.installed_at ?? Math.floor(Date.now() / 1000));
+  const [scan, setScan] = useState<BarcodeReading | null>(null);
+
+  useEffect(() => () => cancelScan(), []);
+
+  const openScanner = () => {
+    awaitScan((r) => {
+      setScan(r);
+      if (r.groupSize) {
+        const g = findGroup(r.groupSize);
+        if (g) { setGroup(g); applyGroup(g); }
+      }
+      if (r.cca) setCca(String(r.cca));
+      if (r.dateCodes.length) setInstalledAt(dateCodeToEpoch(r.dateCodes[0]));
+    });
+    router.push('/scan');
+  };
+
+  const applyGroup = (g: GroupSpec) => {
+    const d = groupDefaults(g);
+    setCca((c) => c || String(d.ratedCca));
+    setAh((a) => a || String(d.ratedAh));
+  };
+
+  const results = useMemo(() => searchGroups(groupQuery).slice(0, 8), [groupQuery]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      let vehicleId = existing?.vehicle.id ?? params.vehicleId ?? null;
+
+      if (!vehicleId) {
+        vehicleId = await DB.createVehicle({
+          name: name.trim() || 'My vehicle',
+          make: make.trim() || null, model: model.trim() || null,
+          year: year ? Number(year) : null,
+        });
+      } else if (!isReplacing) {
+        await DB.updateVehicle(vehicleId, {
+          name: name.trim() || 'My vehicle', make: make.trim() || null,
+          model: model.trim() || null, year: year ? Number(year) : null,
+        });
+      }
+
+      const deviceId = params.deviceId || activeDeviceId || existing?.device?.device_id || null;
+      if (deviceId) await DB.upsertDevice({ device_id: deviceId, vehicle_id: vehicleId, transport: transport?.kind ?? 'ble' });
+
+      const g = group ? groupDefaults(group) : null;
+      const payload = {
+        device_id: deviceId,
+        chemistry,
+        rated_cca: cca ? Number(cca) : g?.ratedCca ?? null,
+        rated_ah: ah ? Number(ah) : g?.ratedAh ?? null,
+        reserve_capacity_min: g?.reserveCapacityMin ?? null,
+        group_size: group?.group ?? null,
+        brand: brand.trim() || null,
+        barcode_raw: scan?.raw ?? null,
+        installed_at: installedAt,
+      };
+
+      if (isReplacing) {
+        // A new battery starts a clean health record — the old one is retired,
+        // not overwritten, so its history stays intact and the new one is not
+        // judged against a dead battery's baseline.
+        await DB.replaceBattery(vehicleId, payload);
+      } else if (existing?.battery) {
+        await DB.updateBattery(existing.battery.id, payload);
+      } else {
+        await DB.createBattery({ ...payload, vehicle_id: vehicleId });
+      }
+
+      // Push the commissioning data to the device so its own estimator uses the
+      // real capacity and rating rather than firmware defaults.
+      if (transport && activeDeviceId === deviceId) {
+        try {
+          const current = await transport.readConfig();
+          const next: DeviceConfig = {
+            ...current,
+            chemistry,
+            ratedCca: payload.rated_cca ?? current.ratedCca,
+            ratedAh: payload.rated_ah ?? current.ratedAh,
+            reserveCapacityMin: payload.reserve_capacity_min ?? current.reserveCapacityMin,
+            installedAt,
+          };
+          await transport.writeConfig(next);
+        } catch (e: any) {
+          Alert.alert('Saved locally', `The battery details were saved on this phone, but writing them to the monitor failed: ${e?.message ?? e}`);
+        }
+      }
+
+      await refreshFleet();
+      router.replace(`/vehicle/${vehicleId}`);
+    } catch (e: any) {
+      Alert.alert('Could not save', e?.message ?? String(e));
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Screen>
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+        <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 80 }} keyboardShouldPersistTaps="handled">
+
+          <StepDots step={step} skipVehicle={!!existing} />
+
+          {step === 'vehicle' ? (
+            <>
+              <Title>Which vehicle?</Title>
+              <Card>
+                <Field label="Name" value={name} onChange={setName} placeholder="Daily driver" autoFocus />
+                <Field label="Make" value={make} onChange={setMake} placeholder="Honda" />
+                <Field label="Model" value={model} onChange={setModel} placeholder="Civic" />
+                <Field label="Year" value={year} onChange={setYear} placeholder="2019" keyboardType="number-pad" />
+              </Card>
+              <Button label="Next" onPress={() => setStep('battery')} />
+            </>
+          ) : null}
+
+          {step === 'battery' ? (
+            <>
+              <Title>{isReplacing ? 'New battery' : 'Which battery?'}</Title>
+              <Body dim>
+                The fastest route is the barcode. Be aware that most battery barcodes are retail product codes and
+                do not carry the specifications — so whatever it yields, check it against the label.
+              </Body>
+
+              <Button label="Scan the battery label" onPress={openScanner} />
+
+              {scan ? (
+                <Card>
+                  <Caption>Scanned code</Caption>
+                  <Text selectable style={[T.mono, { color: t.text, marginTop: 2 }]}>{scan.raw}</Text>
+                  <Caption style={{ marginTop: space.sm }}>{scan.note}</Caption>
+                </Card>
+              ) : null}
+
+              <SectionHeader title="Or pick the group size" />
+              <Card>
+                <Body dim style={{ marginBottom: space.sm }}>
+                  The group size is printed on the label — a number like 35, 65 or 94R. It sets the physical size and
+                  narrows the typical rating.
+                </Body>
+                <TextInput
+                  value={groupQuery}
+                  onChangeText={setGroupQuery}
+                  placeholder="Search group size or car make"
+                  placeholderTextColor={t.textFaint}
+                  style={{
+                    backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md,
+                    color: t.text, fontSize: 15, marginBottom: space.sm,
+                  }}
+                />
+                {results.map((g) => (
+                  <Pressable
+                    key={g.group}
+                    onPress={() => { setGroup(g); applyGroup(g); }}
+                    style={{
+                      padding: space.md, borderRadius: radius.md, marginBottom: 6,
+                      backgroundColor: group?.group === g.group ? t.accent + '22' : 'transparent',
+                      borderWidth: 1, borderColor: group?.group === g.group ? t.accent : t.border,
+                    }}
+                  >
+                    <Row style={{ justifyContent: 'space-between' }}>
+                      <Text style={[T.heading, { color: t.text }]}>
+                        {g.group}{g.aka ? ` · ${g.aka.join('/')}` : ''}
+                      </Text>
+                      <Caption>{g.ccaMin}–{g.ccaMax} CCA</Caption>
+                    </Row>
+                    <Caption>{g.common}</Caption>
+                  </Pressable>
+                ))}
+              </Card>
+
+              <Button label="Next" onPress={() => setStep('details')} />
+              <Button label="Skip — enter details myself" variant="ghost" onPress={() => setStep('details')} />
+            </>
+          ) : null}
+
+          {step === 'details' ? (
+            <>
+              <Title>Battery details</Title>
+              <Body dim>
+                These come off the label. They matter: the rating is what health is measured against, and the
+                capacity is what the charge estimate counts into.
+              </Body>
+
+              <Card>
+                <Caption>Type</Caption>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, marginBottom: space.md }}>
+                  {[Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB, Chemistry.Gel].map((c) => (
+                    <Pressable
+                      key={c}
+                      onPress={() => setChemistry(c)}
+                      style={{
+                        paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill,
+                        backgroundColor: chemistry === c ? t.accent : t.surfaceAlt,
+                      }}
+                    >
+                      <Text style={[T.caption, { color: chemistry === c ? '#fff' : t.textDim, fontWeight: '600' }]}>
+                        {CHEMISTRY_LABEL[c]}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Caption style={{ marginBottom: space.md }}>
+                  This is not cosmetic — an AGM battery rests about 0.15 V higher than a flooded one at the same
+                  charge, so the wrong setting reads roughly 10–15% low all the time.
+                </Caption>
+
+                <Field label="Cold cranking amps (CCA)" value={cca} onChange={setCca} placeholder="650" keyboardType="number-pad" />
+                <Field label="Capacity (Ah)" value={ah} onChange={setAh} placeholder="60" keyboardType="number-pad" />
+                <Field label="Brand (optional)" value={brand} onChange={setBrand} placeholder="Interstate" />
+              </Card>
+
+              <SectionHeader title="When was it installed?" />
+              <Card>
+                <Body dim style={{ marginBottom: space.md }}>
+                  Age is a real input to the health estimate — heat wears lead-acid out whether the car is driven or
+                  not. If you do not know, the date code on the label is a good approximation.
+                </Body>
+                <Row gap={space.sm} style={{ flexWrap: 'wrap' }}>
+                  {[0, 6, 12, 24, 36, 48].map((mo) => {
+                    const epoch = Math.floor(Date.now() / 1000) - mo * 30.44 * 86400;
+                    const sel = Math.abs(installedAt - epoch) < 20 * 86400;
+                    return (
+                      <Pressable
+                        key={mo}
+                        onPress={() => setInstalledAt(Math.floor(epoch))}
+                        style={{
+                          paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill,
+                          backgroundColor: sel ? t.accent : t.surfaceAlt,
+                        }}
+                      >
+                        <Text style={[T.caption, { color: sel ? '#fff' : t.textDim, fontWeight: '600' }]}>
+                          {mo === 0 ? 'Today' : mo < 12 ? `${mo} mo ago` : `${mo / 12} yr ago`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </Row>
+                {scan?.dateCodes.length ? (
+                  <>
+                    <Divider />
+                    <Caption>From the scanned code</Caption>
+                    {scan.dateCodes.slice(0, 2).map((d, i) => (
+                      <Pressable key={i} onPress={() => setInstalledAt(dateCodeToEpoch(d))} style={{ paddingVertical: 8 }}>
+                        <Body>
+                          {new Date(d.year, d.month - 1, 1).toLocaleString('en', { month: 'long', year: 'numeric' })}
+                          {' '}<Text style={{ color: t.accent }}>use this</Text>
+                        </Body>
+                        <Caption>{d.explanation}</Caption>
+                      </Pressable>
+                    ))}
+                  </>
+                ) : null}
+                <Divider />
+                <Caption>
+                  Selected: {new Date(installedAt * 1000).toLocaleDateString()} ·{' '}
+                  {((Math.floor(Date.now() / 1000) - installedAt) / (365.25 * 86400)).toFixed(1)} years old
+                </Caption>
+              </Card>
+
+              <Button label={isEditing ? 'Save' : 'Finish setup'} onPress={save} loading={saving} />
+            </>
+          ) : null}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Screen>
+  );
+}
+
+function Field({
+  label, value, onChange, placeholder, keyboardType, autoFocus,
+}: {
+  label: string; value: string; onChange: (v: string) => void; placeholder?: string;
+  keyboardType?: 'default' | 'number-pad'; autoFocus?: boolean;
+}) {
+  const t = useTheme();
+  return (
+    <View style={{ marginBottom: space.md }}>
+      <Caption>{label}</Caption>
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor={t.textFaint}
+        keyboardType={keyboardType}
+        autoFocus={autoFocus}
+        style={{
+          backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md,
+          color: t.text, fontSize: 16, marginTop: 4,
+        }}
+      />
+    </View>
+  );
+}
+
+function StepDots({ step, skipVehicle }: { step: Step; skipVehicle: boolean }) {
+  const t = useTheme();
+  const steps: Step[] = skipVehicle ? ['battery', 'details'] : ['vehicle', 'battery', 'details'];
+  const idx = steps.indexOf(step);
+  return (
+    <Row gap={6} style={{ marginBottom: space.sm }}>
+      {steps.map((s, i) => (
+        <View key={s} style={{
+          flex: 1, height: 4, borderRadius: 2,
+          backgroundColor: i <= idx ? t.accent : t.surfaceAlt,
+        }} />
+      ))}
+    </Row>
+  );
+}

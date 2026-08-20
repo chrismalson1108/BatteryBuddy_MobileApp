@@ -8,6 +8,7 @@ import { useApp } from '../state/store';
 import { CONTRACT_VERSION } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader } from '../ui/components';
 import { space, useTheme } from '../ui/theme';
+import { Wordmark } from '../ui/Wordmark';
 import { exportCsv } from '../lib/export';
 
 export default function SettingsScreen() {
@@ -34,7 +35,15 @@ export default function SettingsScreen() {
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete everything', style: 'destructive',
-          onPress: async () => { await disconnect(); await DB.resetAll(); await refreshFleet(); router.replace('/'); },
+          onPress: async () => {
+            await disconnect();
+            await DB.resetAll();
+            await refreshFleet();
+            // back(), not replace('/') — replacing pushed a SECOND copy of the
+            // fleet screen onto the stack, so the header rendered its own title
+            // as the back-button label.
+            router.back();
+          },
         },
       ]
     );
@@ -57,6 +66,10 @@ export default function SettingsScreen() {
 
         <SectionHeader title="About" />
         <Card>
+          <View style={{ alignItems: 'center', paddingVertical: space.md }}>
+            <Wordmark size={21} />
+          </View>
+          <Divider />
           <KeyValue k="App version" v={Constants.expoConfig?.version ?? '1.0.0'} />
           <KeyValue k="Device contract" v={`v${CONTRACT_VERSION}`} />
           <KeyValue k="Vehicles tracked" v={String(fleet.length)} />

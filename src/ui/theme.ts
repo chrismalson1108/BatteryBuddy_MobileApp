@@ -11,52 +11,70 @@
 import { useColorScheme } from 'react-native';
 import type { TextStyle } from 'react-native';
 
+/**
+ * Impulse Engineering brand.
+ *
+ * #60BD78 and #231F20 are sampled directly out of the supplied wordmark
+ * artwork, not approximated. The brand green doubles as the "healthy" state
+ * colour rather than sitting alongside a second, competing green — a battery
+ * that is fine should look like the brand, and only a problem should introduce
+ * a colour the brand does not own.
+ */
+export const brand = {
+  green: '#60BD78',
+  greenBright: '#74D18C',
+  greenDeep: '#3E9757',
+  black: '#231F20',
+} as const;
+
 const palette = {
-  // Health. Deliberately distinguishable without relying on red/green alone —
-  // each state also carries a distinct icon and label everywhere it appears.
-  good: '#0F9D58',
-  goodDim: '#0B6B3C',
+  // Health. Never carried by colour alone — every state also carries a distinct
+  // label, and the vehicle cards carry a full-height edge bar as well.
+  good: brand.green,
+  goodDim: brand.greenDeep,
   watch: '#E8901A',
   watchDim: '#A2620E',
   bad: '#D93025',
   badDim: '#932018',
   unknown: '#6B7280',
 
-  accent: '#2F6FED',
-  accentDim: '#1B4CB8',
+  accent: brand.green,
+  accentDim: brand.greenDeep,
 } as const;
 
 export const lightTheme = {
   mode: 'light' as const,
   bg: '#F6F7F9',
   surface: '#FFFFFF',
-  surfaceAlt: '#EEF1F5',
+  surfaceAlt: '#EDF1F4',
   border: '#D8DEE7',
-  text: '#111418',
+  text: brand.black,
   textDim: '#5A6572',
   textFaint: '#8994A3',
   ...palette,
   chartGrid: '#E3E8EF',
-  chartLine: '#2F6FED',
-  shadow: 'rgba(16,24,40,0.10)',
+  chartLine: brand.green,
+  shadow: 'rgba(35,31,32,0.10)',
 };
 
 export const darkTheme = {
   mode: 'dark' as const,
-  bg: '#0E1116',
-  surface: '#171B22',
-  surfaceAlt: '#1F242D',
-  border: '#2C333E',
+  bg: '#14171B',
+  surface: '#1C2026',
+  surfaceAlt: '#252A31',
+  border: '#31373F',
   text: '#F2F5F9',
   textDim: '#A2ADBB',
   textFaint: '#6C7889',
   ...palette,
-  good: '#25C277',
+  // Lifted a step so the brand green keeps its contrast on a dark ground.
+  good: brand.greenBright,
   watch: '#F2A93B',
   bad: '#F0554B',
-  accent: '#5B92FF',
-  chartGrid: '#252B34',
-  chartLine: '#5B92FF',
+  accent: brand.greenBright,
+  accentDim: brand.green,
+  chartGrid: '#282E36',
+  chartLine: brand.greenBright,
   shadow: 'rgba(0,0,0,0.5)',
 };
 

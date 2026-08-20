@@ -30,7 +30,11 @@ export function CrankWaveformChart({
   const h = height - padT - padB;
 
   if (points.length < 2) {
-    return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text style={[T.caption, { color: t.textFaint }]}>No waveform stored for this event</Text></View>;
+    return (
+      <View style={{ paddingVertical: space.lg, alignItems: 'center' }}>
+        <Text style={[T.caption, { color: t.textFaint }]}>No waveform stored for this event</Text>
+      </View>
+    );
   }
 
   const tMax = points[points.length - 1].tMs || 1;

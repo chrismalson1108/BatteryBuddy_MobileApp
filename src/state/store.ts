@@ -300,6 +300,35 @@ export const useApp = create<AppState>((set, get) => ({
       await DB.insertSamples(deviceId, samples);
       await DB.rollupAndPrune(deviceId, 14);
 
+      // Store waveforms only for the most recent handful of events, which is
+      // how the real device behaves: flash is finite, so the ring buffer keeps
+      // full captures for recent starts and summary records for everything
+      // older. Older events legitimately show "summary only".
+      const WAVEFORM_RETENTION = 8;
+      for (const c of cranks.slice(0, WAVEFORM_RETENTION)) {
+        const wf = t.engine.getWaveform(c.seq);
+        if (wf?.length) {
+          await DB.saveWaveform(deviceId, c.seq, wf.map((p, i) => ({
+            ...p,
+            tMs: (i / Math.max(1, wf.length - 1)) * c.durationMs,
+          })));
+        }
+      }
+
+      // Seed the charge estimate from the logged history's last reading, so
+      // the fleet shows a real (and honestly qualified) figure on first launch
+      // rather than three dashes.
+      if (samples.length) {
+        const last = samples[samples.length - 1];
+        await DB.saveSocState(deviceId, {
+          soc: last.soc ?? 0.8,
+          confidence: 0.72,
+          restedSeconds: 6 * 3600,
+          secondsSinceAnchor: 18 * 3600,
+          driftAh: 2,
+        });
+      }
+
       const early = cranks.filter((c) => c.rInt > 0).sort((a, b) => (a.epochS ?? 0) - (b.epochS ?? 0)).slice(0, 5);
       if (early.length >= 3) {
         const med = early.map((c) => c.rInt).sort((a, b) => a - b)[Math.floor(early.length / 2)];

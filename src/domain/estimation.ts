@@ -133,29 +133,53 @@ export function internalResistance(e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak
 }
 
 /**
- * Empirical resistance -> CCA correlation. [RULE OF THUMB — this constant is the
- * soft part of the whole SoH chain and is why we prefer baseline ratios.]
+ * Internal resistance falls as a battery warms, so a resistance measured on a
+ * hot afternoon and one measured at dawn are not comparable until both are
+ * normalised. Arrhenius form with beta ~= 1500 K.
  *
- * Derived from the SAE J537 definition: at the rated CCA the terminals must hold
- * 7.2 V for 30 s at -18 °C. Statically that gives CCA ≈ (OCV - 7.2) / R, but a
- * real battery's dynamic resistance under a 30 s load is substantially higher
- * than the millisecond-scale resistance seen during a crank, so the raw ratio
- * over-predicts badly. DERATE is the lumped correction.
+ * This normalisation is why it can be applied in exactly ONE place. An earlier
+ * version corrected for temperature when converting resistance to CCA but not
+ * when deriving the reference resistance, so a healthy battery reported 100%
+ * health and "387 CCA" against its own 600 CCA rating at the same time — two
+ * numbers from the same measurement that contradicted each other on screen.
+ */
+export const R_TEMP_BETA_K = 1500;
+
+export function resistanceAt25C(rMeasured: number, tempC: number): number {
+  const T = tempC + 273.15;
+  const T25 = 298.15;
+  return rMeasured / Math.exp(R_TEMP_BETA_K * (1 / T - 1 / T25));
+}
+
+/**
+ * Lumped empirical constant tying 25 °C internal resistance to a CCA rating.
+ *
+ * From the SAE J537 definition — at its rated CCA the battery must hold 7.2 V
+ * for 30 s at -18 °C — the static relationship is CCA ~= (OCV - 7.2) / R. A
+ * real battery's resistance under a 30 s load is much higher than the
+ * millisecond-scale resistance seen during a crank, so the raw ratio
+ * over-predicts badly. CCA_DERATE is that correction, lumped into one number.
+ *
+ * [RULE OF THUMB] This is the softest link in the whole SoH chain, which is
+ * precisely why health is reported as a ratio against the battery's own
+ * baseline wherever one exists — the ratio cancels this constant entirely.
  */
 export const CCA_DERATE = 0.42;
 
-export function ccaFromResistance(rOhm: number, tempC = 25, chemistry = Chemistry.Flooded): number {
-  if (rOhm <= 0) return 0;
-  const ocv = ocvFromSoc(1, chemistry, -18);
-  const raw = (ocv - 7.2) / rOhm;
-  // Measured warm, the battery looks better than it will at -18 °C.
-  return Math.round((raw * CCA_DERATE) / Math.max(0.5, ccaFactor(tempC)));
+function referenceOcv(chemistry: Chemistry): number {
+  return ocvFromSoc(1, chemistry, -18);
 }
 
-/** The resistance a healthy new battery of this rating should show, in ohms. */
+/** CCA implied by a resistance. Pass the measured resistance and its temperature. */
+export function ccaFromResistance(rOhm: number, tempC = 25, chemistry = Chemistry.Flooded): number {
+  if (rOhm <= 0) return 0;
+  const r25 = resistanceAt25C(rOhm, tempC);
+  return Math.round(((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / r25);
+}
+
+/** The 25 °C resistance a healthy new battery of this rating should show. */
 export function expectedNewResistance(ratedCca: number, chemistry = Chemistry.Flooded): number {
-  const ocv = ocvFromSoc(1, chemistry, -18);
-  return ((ocv - 7.2) * CCA_DERATE) / Math.max(1, ratedCca);
+  return ((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / Math.max(1, ratedCca);
 }
 
 /* ------------------------------------------------------------------ *
@@ -184,7 +208,11 @@ export interface SohResult {
   /** Which reference the ratio was taken against. */
   basis: 'baseline' | 'rated' | 'insufficient-data';
   band: 'good' | 'watch' | 'replace' | 'unknown';
-  /** Contributing signals, for the "why" panel in the UI. */
+  /**
+   * Signals behind the number. `impact` is the share of the score attributable
+   * to that signal; rows with impact 0 are context, not deductions. Only the
+   * resistance ratio moves the score — see computeSoh for why.
+   */
   factors: { label: string; value: string; impact: number }[];
   monthsRemaining: number | null;
 }
@@ -212,47 +240,58 @@ export function computeSoh(input: SohInput): SohResult {
     };
   }
 
-  const resistance = resistances[Math.floor(resistances.length / 2)];
   const medianTemp = median(recent.map((c) => c.tempC).filter((t): t is number => t != null)) ?? 25;
+  // Normalise every reading to 25 °C before taking the median, so a cold
+  // morning start does not read as a degraded battery.
+  const resistance = resistances[Math.floor(resistances.length / 2)];
+  const resistance25 = resistanceAt25C(resistance, medianTemp);
   const estimatedCca = ccaFromResistance(resistance, medianTemp, chemistry);
 
   const reference = baselineResistance ?? expectedNewResistance(ratedCca, chemistry);
   const basis: SohResult['basis'] = baselineResistance ? 'baseline' : 'rated';
 
-  // A battery is generally finished by the time resistance has roughly doubled.
-  // Map ratio 1.0 -> 100% health, 2.0 -> 40% health, linearly then clamped.
-  const ratio = resistance / Math.max(1e-6, reference);
-  let soh = 1 - (ratio - 1) * 0.6;
-  soh = Math.max(0, Math.min(1, soh));
+  // Cranking ability is inversely proportional to internal resistance, so the
+  // resistance ratio IS the CCA ratio — which is the unit the industry states
+  // its replacement threshold in ("below ~65% of rated CCA"). Defining SoH this
+  // way keeps the headline percentage and the CCA figure consistent by
+  // construction rather than by coincidence.
+  const ratio = resistance25 / Math.max(1e-6, reference);
+  let soh = Math.max(0, Math.min(1, 1 / Math.max(1e-6, ratio)));
   factors.push({
     label: 'Internal resistance',
-    value: `${(resistance * 1000).toFixed(1)} mΩ vs ${(reference * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : 'expected'}`,
+    value: `${(resistance25 * 1000).toFixed(1)} mΩ vs ${(reference * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : 'expected'}`,
     impact: soh - 1,
   });
 
-  // Minimum crank voltage is an independent signal — a battery can show decent
-  // resistance and still sag badly under the starter.
+  // Minimum crank voltage and calendar age are reported as CONTEXT, not as
+  // additional penalties on the score.
+  //
+  // Terminal voltage during a crank is V_rest - I*R: for a given starter draw it
+  // is *determined* by the internal resistance already counted above. Deducting
+  // for a low dip on top of the resistance it came from punishes one physical
+  // cause twice, and it breaks the headline number away from the CCA figure
+  // shown beside it — a battery reading "56% health, 408 CCA of 650" is telling
+  // the user two different things about the same measurement.
+  //
+  // Both signals still matter, so both still raise their own alerts (see
+  // domain/alerts.ts) and both are surfaced here for the "why" panel.
   const worstVMin = Math.min(...recent.map((c) => c.vMin));
-  if (worstVMin < CRANK_FLOOR_V) {
-    const penalty = Math.min(0.25, (CRANK_FLOOR_V - worstVMin) * 0.15);
-    soh = Math.max(0, soh - penalty);
-    factors.push({ label: 'Cranking voltage', value: `dipped to ${worstVMin.toFixed(2)} V`, impact: -penalty });
-  } else {
-    factors.push({ label: 'Cranking voltage', value: `holds ${worstVMin.toFixed(2)} V`, impact: 0 });
-  }
+  factors.push({
+    label: 'Cranking voltage',
+    value: worstVMin < CRANK_FLOOR_V
+      ? `dips to ${worstVMin.toFixed(2)} V — below the ${CRANK_FLOOR_V} V floor`
+      : `holds ${worstVMin.toFixed(2)} V`,
+    impact: 0,
+  });
 
-  // Calendar age. Heat is what actually kills lead-acid, but age alone is a
-  // useful prior — most starter batteries are done between 3 and 5 years.
   let ageMonths: number | null = null;
   if (installedAt) {
     ageMonths = (now - installedAt) / (30.44 * 86400);
-    if (ageMonths > 36) {
-      const penalty = Math.min(0.12, ((ageMonths - 36) / 24) * 0.12);
-      soh = Math.max(0, soh - penalty);
-      factors.push({ label: 'Age', value: `${(ageMonths / 12).toFixed(1)} years in service`, impact: -penalty });
-    } else {
-      factors.push({ label: 'Age', value: `${(ageMonths / 12).toFixed(1)} years in service`, impact: 0 });
-    }
+    factors.push({
+      label: 'Age',
+      value: `${(ageMonths / 12).toFixed(1)} years in service`,
+      impact: 0,
+    });
   }
 
   // Confidence grows with how many cranks we have and how consistent they are.
@@ -294,8 +333,8 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
   const slope = num / den;
   if (slope <= 0) return ageMonths != null && ageMonths > 48 ? 12 : null; // not degrading measurably
 
-  // Condemn threshold in resistance terms, from SOH_REPLACE_BELOW.
-  const condemn = reference * (1 + (1 - SOH_REPLACE_BELOW) / 0.6);
+  // Condemn threshold in resistance terms: SoH = ref/R, so R_condemn = ref / SoH.
+  const condemn = reference / SOH_REPLACE_BELOW;
   const current = pts[pts.length - 1].r;
   if (current >= condemn) return 0;
   const seconds = (condemn - current) / slope;

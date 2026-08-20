@@ -7,6 +7,7 @@ import { useApp, type VehicleSummary } from '../state/store';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../ui/theme';
 import { socQuality } from '../domain/estimation';
+import { Mark, Wordmark } from '../ui/Wordmark';
 
 export default function FleetScreen() {
   const t = useTheme();
@@ -28,6 +29,9 @@ export default function FleetScreen() {
   if (ready && fleet.length === 0) {
     return (
       <Screen>
+        <View style={{ alignItems: 'center', paddingTop: space.xxl * 1.5 }}>
+          <Mark size={54} />
+        </View>
         <EmptyState
           title="No vehicles yet"
           body="Add a BatteryBuddy monitor to start tracking a battery, or load a demo fleet to explore the app without hardware."
@@ -38,6 +42,10 @@ export default function FleetScreen() {
             </View>
           }
         />
+        <View style={{ alignItems: 'center', paddingBottom: space.xl, gap: 4 }}>
+          <Caption>Built by</Caption>
+          <Wordmark size={17} />
+        </View>
       </Screen>
     );
   }
