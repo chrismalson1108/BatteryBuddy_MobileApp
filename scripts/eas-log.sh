@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 BUILD_ID="${1:?usage: eas-log.sh <build-id> [pattern]}"
 PATTERN="${2:-npm error|error:|Error:|failed|FAILED}"
 
-npx eas build:view "$BUILD_ID" --json 2>/dev/null > /tmp/eas_build_$$.json
+npx --yes eas-cli@22 build:view "$BUILD_ID" --json 2>/dev/null > /tmp/eas_build_$$.json
 URL=$(node -e "console.log(require('/tmp/eas_build_$$.json').logFiles[0])")
 curl -s "$URL" -o /tmp/eas_log_$$.bin
 node -e "
