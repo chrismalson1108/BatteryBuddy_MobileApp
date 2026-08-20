@@ -68,7 +68,7 @@ console.log('\n5. Device + battery (foreign keys and the battery-history model)'
 {
   const { error: dErr } = await sb.from('devices').upsert({
     device_id: devId, owner_id: uid, vehicle_id: vId, transport: 'sim', created_at: now,
-  }, { onConflict: 'device_id' });
+  }, { onConflict: 'owner_id,device_id' });
   ok(!dErr, 'devices upsert', dErr?.message);
 
   const { error: bErr } = await sb.from('batteries').upsert({
@@ -87,9 +87,9 @@ console.log('\n6. Crank events — idempotency is what a half-finished sync depe
     v_rest: 12.6, v_min: 11.0, i_peak: -196, duration_ms: 700,
     r_int: 0.00816, cca_est: 408, temp_c: 22, sample_count: 256, flags: 4,
   }));
-  const a = await sb.from('crank_events').upsert(rows, { onConflict: 'device_id,seq' });
+  const a = await sb.from('crank_events').upsert(rows, { onConflict: 'owner_id,device_id,seq' });
   ok(!a.error, 'first upsert of 3 crank events', a.error?.message);
-  const b = await sb.from('crank_events').upsert(rows, { onConflict: 'device_id,seq' });
+  const b = await sb.from('crank_events').upsert(rows, { onConflict: 'owner_id,device_id,seq' });
   ok(!b.error, 'identical re-upsert succeeds', b.error?.message);
   const { count, error } = await sb.from('crank_events')
     .select('*', { count: 'exact', head: true }).eq('device_id', devId);
@@ -101,7 +101,7 @@ console.log('\n7. Hourly rollups (the only telemetry that leaves the phone)');
   const { error } = await sb.from('sample_rollups').upsert([{
     owner_id: uid, device_id: devId, hour_s: Math.floor(now / 3600) * 3600,
     v_min: 12.4, v_max: 12.7, v_avg: 12.55, a_avg: -0.03, temp_avg: 22, soc_avg: 0.83, n: 60,
-  }], { onConflict: 'device_id,hour_s' });
+  }], { onConflict: 'owner_id,device_id,hour_s' });
   ok(!error, 'sample_rollups upsert', error?.message);
 }
 
