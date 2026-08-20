@@ -1,0 +1,7 @@
+# Minimal project marker so the CLI treats this directory as a Supabase project
+# and keeps its link state (supabase/.temp/) inside this repo rather than
+# anywhere shared with another project.
+project_id = "batterybuddy"
+
+[db]
+major_version = 17

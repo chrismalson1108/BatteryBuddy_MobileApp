@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ScrollView, View, Alert } from 'react-native';
+import { ScrollView, View, Text, Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 
@@ -10,12 +10,16 @@ import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, S
 import { space, useTheme } from '../ui/theme';
 import { Wordmark } from '../ui/Wordmark';
 import { exportCsv } from '../lib/export';
+import { isCloudConfigured } from '../lib/supabase';
+import { syncToCloud } from '../lib/sync';
 
 export default function SettingsScreen() {
   const t = useTheme();
   const router = useRouter();
   const { fleet, refreshFleet, seedDemoFleet, disconnect } = useApp();
   const [busy, setBusy] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const cloudReady = isCloudConfigured();
 
   const doExport = async () => {
     setBusy(true);
@@ -60,8 +64,47 @@ export default function SettingsScreen() {
           </View>
           <Divider />
           <Caption>
-            Everything this app records lives on this phone. Nothing is uploaded anywhere.
+            Everything this app records lives on this phone. Nothing leaves it unless you turn on cloud sync below.
           </Caption>
+        </Card>
+
+        <SectionHeader title="Cloud sync" />
+        <Card>
+          {cloudReady ? (
+            <>
+              <Body dim style={{ marginBottom: space.md }}>
+                Mirrors your vehicles, batteries and crank history to Supabase so a fleet is visible from more than
+                one phone. The monitor itself never talks to the cloud — this phone does.
+              </Body>
+              <Button
+                label="Sync now"
+                variant="secondary"
+                loading={cloudBusy}
+                onPress={async () => {
+                  setCloudBusy(true);
+                  try {
+                    const r = await syncToCloud();
+                    if (r.skipped) Alert.alert('Not synced', r.skipped);
+                    else Alert.alert('Synced',
+                      `Uploaded ${r.pushed.vehicles} vehicles, ${r.pushed.cranks} crank events, ` +
+                      `${r.pushed.rollups} hourly summaries.` +
+                      (r.pulled.vehicles ? `\nPulled ${r.pulled.vehicles} new vehicle(s).` : ''));
+                  } catch (e: any) {
+                    Alert.alert('Sync failed', e?.message ?? String(e));
+                  } finally { setCloudBusy(false); }
+                }}
+              />
+            </>
+          ) : (
+            <>
+              <Heading>Not configured</Heading>
+              <Caption style={{ marginTop: 4 }}>
+                The app works fully without this. To turn it on, put your project URL and anon key in
+                {' '}<Text style={{ fontWeight: '700' }}>.env.local</Text> and restart the dev server —
+                see docs/SUPABASE.md. Nothing is uploaded until you do.
+              </Caption>
+            </>
+          )}
         </Card>
 
         <SectionHeader title="About" />
