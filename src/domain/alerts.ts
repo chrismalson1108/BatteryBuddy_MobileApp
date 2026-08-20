@@ -18,7 +18,8 @@ import type { CrankEvent, Telemetry } from '../device/contract';
 export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
   | 'crank_weak' | 'no_start' | 'parasitic_drain' | 'alternator_low'
-  | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme';
+  | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme'
+  | 'sensor_fault';
 
 export type Severity = 'info' | 'warn' | 'critical';
 
@@ -42,6 +43,22 @@ export interface AlertContext {
 
 /** Sustained-condition thresholds, in seconds. */
 const SUSTAIN = { parasitic: 15 * 60, alternator: 60, socLow: 30 * 60 } as const;
+
+/**
+ * Currents that cannot physically occur in a PARKED car, in amps.
+ *
+ * A shunt amplifier that loses its zero reference reads a constant offset
+ * forever, and the coulomb integrator faithfully accumulates it: a stuck +50 A
+ * drives the charge estimate to 100 % and pins it there, so the app reports a
+ * full battery while measuring nothing at all. HARDWARE_FINDINGS.md predicts
+ * exactly this failure on the MAX40056 REF pin, so it is a fault to report,
+ * not an edge case to tolerate.
+ *
+ * Both bounds are set where no healthy vehicle can reach them rather than to be
+ * sensitive: with the engine off nothing charges the battery, and nothing
+ * legitimately draws a starter's worth of current either.
+ */
+const IMPLAUSIBLE_AT_REST = { charging: 2, draw: 30 } as const;
 
 export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   const now = ctx.now ?? Math.floor(Date.now() / 1000);
@@ -134,7 +151,23 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
       }
     }
 
-    if (atRest && ctx.socState && ctx.socState.restedSeconds > SUSTAIN.parasitic) {
+    // Checked BEFORE the drain rules below, and suppressing them: telling
+    // someone "something is draining your battery" when the sensor has simply
+    // lost its zero sends them hunting a fault in the car that is not there.
+    const sensorFault = atRest &&
+      (t.amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(t.amps) > IMPLAUSIBLE_AT_REST.draw);
+    if (sensorFault) {
+      out.push({
+        kind: 'sensor_fault',
+        severity: 'warn',
+        title: v + ': current readings are not believable',
+        body: t.amps > 0
+          ? `Reading ${t.amps.toFixed(1)} A INTO the battery with the engine off — nothing charges a parked car. The current sensor has probably lost its zero, and while it reads like this the charge estimate means nothing.`
+          : `Reading ${Math.abs(t.amps).toFixed(0)} A out of the battery with the engine off, which no parked car draws. Suspect the current sensor rather than the car.`,
+      });
+    }
+
+    if (!sensorFault && atRest && ctx.socState && ctx.socState.restedSeconds > SUSTAIN.parasitic) {
       const drainMa = Math.abs(t.amps) * 1000;
       if (drainMa > PARASITIC.severeMa) {
         out.push({
