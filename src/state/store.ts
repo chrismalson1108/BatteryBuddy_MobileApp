@@ -14,7 +14,7 @@ import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } 
 import { SimTransport, SimScanner } from '../device/simTransport';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { computeSoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { baselineFromCranks, computeSoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 
 export interface VehicleSummary {
@@ -236,9 +236,8 @@ export const useApp = create<AppState>((set, get) => ({
       // adopt the earliest measured resistance as the anchor for all future SoH.
       if (battery && battery.baseline_resistance == null && cranks.length) {
         const all = await DB.listCranks(activeDeviceId, 200, battery.id);
-        const earliest = all.filter((c) => c.rInt > 0).sort((a, b) => (a.epochS ?? 0) - (b.epochS ?? 0)).slice(0, 5);
-        if (earliest.length >= 3) {
-          const med = earliest.map((c) => c.rInt).sort((a, b) => a - b)[Math.floor(earliest.length / 2)];
+        const med = baselineFromCranks(all);
+        if (med != null) {
           await DB.updateBattery(battery.id, { baseline_resistance: med, baseline_source: 'first-cranks' });
         }
       }
@@ -329,9 +328,8 @@ export const useApp = create<AppState>((set, get) => ({
         });
       }
 
-      const early = cranks.filter((c) => c.rInt > 0).sort((a, b) => (a.epochS ?? 0) - (b.epochS ?? 0)).slice(0, 5);
-      if (early.length >= 3) {
-        const med = early.map((c) => c.rInt).sort((a, b) => a - b)[Math.floor(early.length / 2)];
+      const med = baselineFromCranks(cranks);
+      if (med != null) {
         await DB.updateBattery(bid, { baseline_resistance: med, baseline_source: 'first-cranks' });
       }
     }

@@ -13,6 +13,7 @@ import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
   CCA_DERATE,
   R_TEMP_BETA_K,
+  baselineFromCranks,
   ccaFromResistance,
   computeSoh,
   expectedNewResistance,
@@ -316,5 +317,43 @@ describe('mixed-temperature crank sets', () => {
     // Guards the lazy "fix" of dropping temperature handling altogether.
     const s = computeSoh({ cranks: mixed(2.5, COLD_WARM), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
     expect(s.band).toBe('replace');
+  });
+});
+
+describe('commissioning baseline', () => {
+  /**
+   * The baseline is captured ONCE and then anchors every future reading, so an
+   * error in it never washes out. It used to be stored as the raw median rInt of
+   * the first cranks, while the value it gets divided into is normalised to
+   * 25 °C and its own fallback (expectedNewResistance) is a 25 °C quantity — so
+   * the reference silently depended on the weather the day the battery was
+   * fitted.
+   */
+  const rNew = expectedNewResistance(RATED, CHEM);
+
+  it.each([[-20], [0], [25], [40]])(
+    'a new battery commissioned at %i °C anchors to its 25 °C resistance',
+    (t) => {
+      const b = baselineFromCranks(cranksAt(1.0, t, RATED, 5));
+      expect(b).not.toBeNull();
+      expect(b as number).toBeCloseTo(rNew, 6);
+    });
+
+  it('is still condemned when it genuinely wears out, even if commissioned cold', () => {
+    const baseline = baselineFromCranks(cranksAt(1.0, -20, RATED, 5)) as number;
+    const worn = computeSoh({ cranks: cranksAt(2.5, 20, RATED, 10), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
+    expect(worn.soh).toBeCloseTo(0.4, 1);
+    expect(worn.band).toBe('replace');
+  });
+
+  it('is not reported as weakening when new, even if commissioned in a hot engine bay', () => {
+    const baseline = baselineFromCranks(cranksAt(1.0, 40, RATED, 5)) as number;
+    const fresh = computeSoh({ cranks: cranksAt(1.0, 20, RATED, 10), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
+    expect(fresh.soh).toBeGreaterThan(0.95);
+    expect(fresh.band).toBe('good');
+  });
+
+  it('returns null rather than inventing an anchor from too few cranks', () => {
+    expect(baselineFromCranks(cranksAt(1.0, 25, RATED, 2))).toBeNull();
   });
 });

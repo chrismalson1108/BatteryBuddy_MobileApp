@@ -182,6 +182,41 @@ export function expectedNewResistance(ratedCca: number, chemistry = Chemistry.Fl
   return ((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / Math.max(1, ratedCca);
 }
 
+/**
+ * The commissioning baseline: what this battery measured when it was new,
+ * expressed in the SAME units as everything it will later be compared against.
+ *
+ * The units are the entire point. computeSoh divides a 25 °C-normalised reading
+ * by this number, and the fallback used when it is absent —
+ * expectedNewResistance() — is explicitly a 25 °C quantity. Storing a RAW
+ * reading here would leave the two possible references in different units, and
+ * the error is permanent because a baseline is captured once and then anchors
+ * every future reading:
+ *
+ *   - captured on a winter morning, the reference is too high and the battery
+ *     is flattered for the rest of its life — a genuinely 50 %-worn battery
+ *     still reports 100 % and is never condemned;
+ *   - captured in a hot engine bay, the reference is too low and a brand-new
+ *     battery reports 79 % and raises a "weakening" alert on day one.
+ *
+ * Each reading is normalised BEFORE the median, for the same reason computeSoh
+ * does: a median of raw values corrected once afterwards applies a correction
+ * that does not belong to the reading it lands on.
+ *
+ * Returns null when there are too few usable cranks to anchor anything. Falling
+ * back to the rated CCA is honest; an invented baseline is not.
+ */
+export function baselineFromCranks(cranks: CrankEvent[], min = 3, take = 5): number | null {
+  const earliest = [...cranks]
+    .sort((a, b) => (a.epochS ?? 0) - (b.epochS ?? 0))
+    .map((c) => ({ r: internalResistance(c) ?? (c.rInt > 0 ? c.rInt : null), tempC: c.tempC }))
+    .filter((x): x is { r: number; tempC: number | null } => x.r != null && x.r > 0)
+    .slice(0, take);
+  if (earliest.length < min) return null;
+  const norm = earliest.map((x) => resistanceAt25C(x.r, x.tempC ?? 25)).sort((a, b) => a - b);
+  return norm[Math.floor(norm.length / 2)];
+}
+
 /* ------------------------------------------------------------------ *
  * State of health
  * ------------------------------------------------------------------ */
