@@ -69,8 +69,14 @@ project alongside GoHustlr — EAS projects are namespaced, so unlike the Supaba
 CLI there is nothing to collide here.
 
 ```bash
-npx eas build --platform ios --profile production
+npx eas-cli build --platform ios --profile production
 ```
+
+> Invoke it as `npx eas-cli`, not `npx eas`. The npm package is `eas-cli`;
+> `eas` is only the binary name it installs. With eas-cli deliberately NOT a
+> project dependency (it pulls a nested `@expo/require-utils` that peer-requires
+> typescript 5.x and breaks `npm ci` against our typescript 6), `npx eas` has
+> nothing to resolve and fails with "could not determine executable to run".
 
 EAS will ask for your Apple ID and handle certificates and provisioning
 profiles. It can register the Bundle ID for you too, if you skipped step 1.
@@ -78,7 +84,7 @@ profiles. It can register the Bundle ID for you too, if you skipped step 1.
 Then:
 
 ```bash
-npx eas submit --platform ios --latest
+npx eas-cli submit --platform ios --latest
 ```
 
 Processing takes 5–15 minutes. Internal testers can install as soon as it
