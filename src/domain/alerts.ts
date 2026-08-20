@@ -1,0 +1,220 @@
+/**
+ * Alert rules.
+ *
+ * Two principles run through all of these:
+ *  - HYSTERESIS. A condition sitting right on a threshold must not raise and
+ *    clear repeatedly; every rule has a separate clear point, and raiseAlert()
+ *    in the db layer refuses to open a second alert of a kind already open.
+ *  - EARNED CONFIDENCE. Nothing fires off a single reading. A low state of
+ *    charge measured thirty seconds after the engine stopped is not a low
+ *    battery, it is a warm battery, and telling the owner otherwise once is
+ *    enough for them to stop believing the app.
+ */
+
+import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, PARASITIC, CRANK_FLOOR_V } from './chemistry';
+import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import type { CrankEvent, Telemetry } from '../device/contract';
+
+export type AlertKind =
+  | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
+  | 'crank_weak' | 'no_start' | 'parasitic_drain' | 'alternator_low'
+  | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme';
+
+export type Severity = 'info' | 'warn' | 'critical';
+
+export interface Candidate {
+  kind: AlertKind;
+  severity: Severity;
+  title: string;
+  body: string;
+}
+
+export interface AlertContext {
+  vehicleName: string;
+  telemetry: Telemetry | null;
+  socState: SocState | null;
+  soh: SohResult | null;
+  recentCranks: CrankEvent[];
+  installedAt: number | null;
+  lastSeenAt: number | null;
+  now?: number;
+}
+
+/** Sustained-condition thresholds, in seconds. */
+const SUSTAIN = { parasitic: 15 * 60, alternator: 60, socLow: 30 * 60 } as const;
+
+export function evaluateAlerts(ctx: AlertContext): Candidate[] {
+  const now = ctx.now ?? Math.floor(Date.now() / 1000);
+  const out: Candidate[] = [];
+  const v = ctx.vehicleName;
+
+  /* ---------------------------- health ---------------------------- */
+  if (ctx.soh && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4) {
+    const pct = Math.round(ctx.soh.soh * 100);
+    if (ctx.soh.soh < SOH_REPLACE_BELOW) {
+      out.push({
+        kind: 'soh_replace',
+        severity: 'critical',
+        title: `${v}: replace the battery`,
+        body: `Health is ${pct}%${ctx.soh.estimatedCca ? `, cranking like a ${ctx.soh.estimatedCca} CCA battery` : ''}. Below the point where a cold morning is likely to leave you stranded.`,
+      });
+    } else if (ctx.soh.soh < SOH_WATCH_BELOW) {
+      out.push({
+        kind: 'soh_watch',
+        severity: 'warn',
+        title: `${v}: battery is weakening`,
+        body: `Health is ${pct}%. Still starting reliably, but plan a replacement${ctx.soh.monthsRemaining != null ? ` within about ${ctx.soh.monthsRemaining} months` : ''}.`,
+      });
+    }
+  }
+
+  /* ------------------------- state of charge ----------------------- */
+  // Only trustworthy once the battery has actually rested, so this is gated on
+  // both the filter's confidence and real rest time.
+  if (ctx.socState && ctx.socState.confidence >= 0.5 && ctx.socState.restedSeconds > SUSTAIN.socLow) {
+    const pct = Math.round(ctx.socState.soc * 100);
+    if (ctx.socState.soc < 0.35) {
+      out.push({
+        kind: 'soc_critical',
+        severity: 'critical',
+        title: `${v}: battery is very low`,
+        body: `Charge is ${pct}%. At this level a lead-acid battery starts sulfating, which permanently costs it capacity. Charge it now.`,
+      });
+    } else if (ctx.socState.soc < 0.5) {
+      out.push({
+        kind: 'soc_low',
+        severity: 'warn',
+        title: `${v}: battery is low`,
+        body: `Charge is ${pct}%. A longer drive or a charger would bring it back up.`,
+      });
+    }
+  }
+
+  /* ---------------------------- cranking --------------------------- */
+  const lastCrank = ctx.recentCranks[0];
+  if (lastCrank) {
+    if (lastCrank.flags & 0x10 /* NO_START */) {
+      out.push({
+        kind: 'no_start',
+        severity: 'critical',
+        title: `${v}: failed to start`,
+        body: `The starter turned but the engine did not catch. Terminal voltage fell to ${lastCrank.vMin.toFixed(1)} V.`,
+      });
+    } else if (lastCrank.vMin < CRANK_FLOOR_V) {
+      out.push({
+        kind: 'crank_weak',
+        severity: 'warn',
+        title: `${v}: weak start`,
+        body: `Voltage dipped to ${lastCrank.vMin.toFixed(2)} V while cranking — below the ${CRANK_FLOOR_V} V a healthy battery should hold.`,
+      });
+    }
+  }
+
+  /* --------------------------- electrical -------------------------- */
+  const t = ctx.telemetry;
+  if (t) {
+    const running = (t.flags & 0x01) !== 0;
+    const atRest = (t.flags & 0x02) !== 0;
+
+    if (running) {
+      if (t.volts > OVERCHARGE_VOLTAGE) {
+        out.push({
+          kind: 'alternator_high',
+          severity: 'critical',
+          title: `${v}: charging voltage too high`,
+          body: `${t.volts.toFixed(2)} V with the engine running. A regulator fault at this level boils the electrolyte and will destroy the battery.`,
+        });
+      } else if (t.volts < ALTERNATOR_OK.min) {
+        out.push({
+          kind: 'alternator_low',
+          severity: 'warn',
+          title: `${v}: charging system is undercharging`,
+          body: `Only ${t.volts.toFixed(2)} V with the engine running — a healthy alternator holds ${ALTERNATOR_OK.min}–${ALTERNATOR_OK.max} V. The battery is not being refilled.`,
+        });
+      }
+    }
+
+    if (atRest && ctx.socState && ctx.socState.restedSeconds > SUSTAIN.parasitic) {
+      const drainMa = Math.abs(t.amps) * 1000;
+      if (drainMa > PARASITIC.severeMa) {
+        out.push({
+          kind: 'parasitic_drain',
+          severity: 'critical',
+          title: `${v}: something is draining the battery`,
+          body: `${drainMa.toFixed(0)} mA with everything off. Normal is under ${PARASITIC.normalMa} mA. At this rate the battery flattens in days.`,
+        });
+      } else if (drainMa > PARASITIC.concernMa) {
+        out.push({
+          kind: 'parasitic_drain',
+          severity: 'warn',
+          title: `${v}: higher key-off draw than expected`,
+          body: `${drainMa.toFixed(0)} mA with everything off, against a ${PARASITIC.normalMa} mA budget. Worth investigating if the car sits for more than a week.`,
+        });
+      }
+    }
+
+    if (t.tempC > 55) {
+      out.push({
+        kind: 'temperature_extreme',
+        severity: 'warn',
+        title: `${v}: battery is running hot`,
+        body: `${t.tempC.toFixed(0)} °C at the battery. Heat is what actually kills lead-acid — sustained high temperature roughly halves service life for every 10 °C.`,
+      });
+    }
+  }
+
+  /* ------------------------------ age ------------------------------ */
+  if (ctx.installedAt) {
+    const years = (now - ctx.installedAt) / (365.25 * 86400);
+    if (years >= 5) {
+      out.push({
+        kind: 'battery_age',
+        severity: 'info',
+        title: `${v}: battery is ${years.toFixed(1)} years old`,
+        body: `Most starter batteries are replaced between 3 and 5 years. Health readings matter more than age, but this one is past the usual window.`,
+      });
+    }
+  }
+
+  /* --------------------------- connectivity ------------------------ */
+  if (ctx.lastSeenAt) {
+    const days = (now - ctx.lastSeenAt) / 86400;
+    if (days >= 7) {
+      out.push({
+        kind: 'device_silent',
+        severity: 'info',
+        title: `${v}: no data for ${Math.floor(days)} days`,
+        body: `The monitor has not been reachable. Open the app near the vehicle to catch up, or check that the device still has power.`,
+      });
+    }
+  }
+
+  return out;
+}
+
+/** Clear points sit meaningfully away from raise points so alerts do not flap. */
+export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
+  const t = ctx.telemetry;
+  switch (kind) {
+    case 'soh_watch':
+    case 'soh_replace':
+      return !!ctx.soh && ctx.soh.soh > SOH_WATCH_BELOW + 0.05;
+    case 'soc_low':
+    case 'soc_critical':
+      return !!ctx.socState && ctx.socState.soc > 0.62;
+    case 'parasitic_drain':
+      return !!t && Math.abs(t.amps) * 1000 < PARASITIC.normalMa * 0.8;
+    case 'alternator_low':
+      return !!t && t.volts > ALTERNATOR_OK.min + 0.15;
+    case 'alternator_high':
+      return !!t && t.volts < OVERCHARGE_VOLTAGE - 0.2;
+    case 'temperature_extreme':
+      return !!t && t.tempC < 48;
+    case 'device_silent':
+      return !!ctx.lastSeenAt && (ctx.now ?? Date.now() / 1000) - ctx.lastSeenAt < 86400;
+    default:
+      return false;
+  }
+}
+
+export const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, warn: 1, info: 2 };

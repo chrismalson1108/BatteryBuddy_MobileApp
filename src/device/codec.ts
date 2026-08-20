@@ -1,0 +1,428 @@
+/**
+ * Wire codec for the BatteryBuddy device contract.
+ *
+ * Every multi-byte field is little-endian. Every struct ends with a CRC-16/CCITT
+ * (poly 0x1021, init 0xFFFF) over all preceding bytes — a mismatched CRC almost
+ * always means the firmware and the app are built against different contract
+ * versions, so we throw loudly rather than rendering plausible garbage.
+ */
+
+import {
+  CONTRACT_VERSION,
+  Chemistry,
+  SIZE,
+  WifiState,
+  type CrankEvent,
+  type DeviceConfig,
+  type DeviceInfo,
+  type DeviceStatus,
+  type LogSample,
+  type Telemetry,
+  type WaveformPoint,
+} from './contract';
+
+/* ----------------------------- CRC-16/CCITT ----------------------------- */
+
+const CRC_TABLE = (() => {
+  const t = new Uint16Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i << 8;
+    for (let b = 0; b < 8; b++) c = c & 0x8000 ? ((c << 1) ^ 0x1021) & 0xffff : (c << 1) & 0xffff;
+    t[i] = c;
+  }
+  return t;
+})();
+
+export function crc16(bytes: Uint8Array, start = 0, end = bytes.length): number {
+  let crc = 0xffff;
+  for (let i = start; i < end; i++) crc = ((crc << 8) ^ CRC_TABLE[((crc >> 8) ^ bytes[i]) & 0xff]) & 0xffff;
+  return crc;
+}
+
+export class ContractError extends Error {
+  constructor(what: string, detail: string) {
+    super(`${what}: ${detail}`);
+    this.name = 'ContractError';
+  }
+}
+
+function checkFrame(name: string, bytes: Uint8Array, expected: number): DataView {
+  if (bytes.length < expected) {
+    throw new ContractError(name, `expected ${expected} bytes, got ${bytes.length}. Firmware/app contract mismatch?`);
+  }
+  const want = crc16(bytes, 0, expected - 2);
+  const got = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(expected - 2, true);
+  if (want !== got) {
+    throw new ContractError(name, `CRC mismatch (computed 0x${want.toString(16)}, frame says 0x${got.toString(16)})`);
+  }
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function seal(buf: Uint8Array): Uint8Array {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  dv.setUint16(buf.length - 2, crc16(buf, 0, buf.length - 2), true);
+  return buf;
+}
+
+/* ------------------------------- base64 --------------------------------- */
+/* react-native-ble-plx hands characteristic values over as base64 strings, and
+ * neither atob nor Buffer is reliably present in a bare RN runtime. */
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_REV = (() => {
+  const r = new Int16Array(256).fill(-1);
+  for (let i = 0; i < B64.length; i++) r[B64.charCodeAt(i)] = i;
+  return r;
+})();
+
+export function base64ToBytes(b64: string): Uint8Array {
+  let clean = 0;
+  for (let i = 0; i < b64.length; i++) if (B64_REV[b64.charCodeAt(i)] >= 0) clean++;
+  const out = new Uint8Array((clean * 3) >> 2);
+  let acc = 0, bits = 0, o = 0;
+  for (let i = 0; i < b64.length; i++) {
+    const v = B64_REV[b64.charCodeAt(i)];
+    if (v < 0) continue;
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 0xff; }
+  }
+  return out.subarray(0, o);
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let s = '', i = 0;
+  for (; i + 2 < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    s += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + B64[n & 63];
+  }
+  const rem = bytes.length - i;
+  if (rem === 1) {
+    const n = bytes[i] << 16;
+    s += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + '==';
+  } else if (rem === 2) {
+    const n = (bytes[i] << 16) | (bytes[i + 1] << 8);
+    s += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + '=';
+  }
+  return s;
+}
+
+/* ----------------------------- DeviceInfo ------------------------------- */
+
+export function decodeDeviceInfo(bytes: Uint8Array): DeviceInfo {
+  const dv = checkFrame('DeviceInfo', bytes, SIZE.DEVICE_INFO);
+  const id: string[] = [];
+  for (let i = 0; i < 6; i++) id.push(bytes[6 + i].toString(16).padStart(2, '0'));
+  return {
+    contractVersion: dv.getUint8(0),
+    hardware: `V${dv.getUint8(1)}`,
+    firmware: `${dv.getUint8(2)}.${dv.getUint8(3)}.${dv.getUint8(4)}`,
+    deviceId: id.join(''),
+    sampleRateHz: dv.getUint16(12, true),
+    crankCapacity: dv.getUint16(14, true),
+  };
+}
+
+export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
+  const b = new Uint8Array(SIZE.DEVICE_INFO);
+  const dv = new DataView(b.buffer);
+  const [maj, min, pat] = v.firmware.split('.').map(Number);
+  dv.setUint8(0, v.contractVersion);
+  dv.setUint8(1, Number(v.hardware.replace(/\D/g, '')) || 1);
+  dv.setUint8(2, maj || 0); dv.setUint8(3, min || 0); dv.setUint8(4, pat || 0);
+  for (let i = 0; i < 6; i++) b[6 + i] = parseInt(v.deviceId.substr(i * 2, 2), 16) || 0;
+  dv.setUint16(12, v.sampleRateHz, true);
+  dv.setUint16(14, v.crankCapacity, true);
+  return seal(b);
+}
+
+/* ------------------------------ Telemetry ------------------------------- */
+
+export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Telemetry {
+  const dv = checkFrame('Telemetry', bytes, SIZE.TELEMETRY);
+  const ver = dv.getUint8(0);
+  if (ver !== CONTRACT_VERSION) {
+    throw new ContractError('Telemetry', `contract v${ver} from device, app speaks v${CONTRACT_VERSION}`);
+  }
+  const flags = dv.getUint8(1);
+  const socRaw = dv.getUint16(16, true);
+  const sohRaw = dv.getUint16(18, true);
+  return {
+    uptimeMs: dv.getUint32(2, true),
+    volts: dv.getInt32(6, true) / 1e6,
+    amps: dv.getInt32(10, true) / 1e6,
+    tempC: dv.getInt16(14, true) / 100,
+    soc: flags & 0x10 ? socRaw / 1000 : null,
+    soh: flags & 0x20 ? sohRaw / 1000 : null,
+    netAh: dv.getInt32(20, true) / 1000,
+    crankCount: dv.getUint16(24, true),
+    flags,
+    receivedAt,
+  };
+}
+
+export function encodeTelemetry(t: Telemetry): Uint8Array {
+  const b = new Uint8Array(SIZE.TELEMETRY);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(0, CONTRACT_VERSION);
+  dv.setUint8(1, t.flags);
+  dv.setUint32(2, t.uptimeMs >>> 0, true);
+  dv.setInt32(6, Math.round(t.volts * 1e6), true);
+  dv.setInt32(10, Math.round(t.amps * 1e6), true);
+  dv.setInt16(14, Math.round(t.tempC * 100), true);
+  dv.setUint16(16, Math.round((t.soc ?? 0) * 1000), true);
+  dv.setUint16(18, Math.round((t.soh ?? 0) * 1000), true);
+  dv.setInt32(20, Math.round(t.netAh * 1000), true);
+  dv.setUint16(24, t.crankCount, true);
+  return seal(b);
+}
+
+/* -------------------------------- Config -------------------------------- */
+
+export function decodeConfig(bytes: Uint8Array): DeviceConfig {
+  const dv = checkFrame('Config', bytes, SIZE.CONFIG);
+  const installed = dv.getUint32(8, true);
+  return {
+    chemistry: dv.getUint8(1) as Chemistry,
+    ratedCca: dv.getUint16(2, true),
+    ratedAh: dv.getUint16(4, true),
+    reserveCapacityMin: dv.getUint16(6, true),
+    installedAt: installed === 0 ? null : installed,
+    shuntMicroOhm: dv.getUint32(12, true),
+    vGainPpm: dv.getInt32(16, true),
+    vOffsetUv: dv.getInt32(20, true),
+    iGainPpm: dv.getInt32(24, true),
+    iOffsetUa: dv.getInt32(28, true),
+    flags: dv.getUint16(32, true),
+  };
+}
+
+export function encodeConfig(c: DeviceConfig): Uint8Array {
+  const b = new Uint8Array(SIZE.CONFIG);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(0, CONTRACT_VERSION);
+  dv.setUint8(1, c.chemistry);
+  dv.setUint16(2, c.ratedCca, true);
+  dv.setUint16(4, c.ratedAh, true);
+  dv.setUint16(6, c.reserveCapacityMin, true);
+  dv.setUint32(8, c.installedAt ?? 0, true);
+  dv.setUint32(12, c.shuntMicroOhm, true);
+  dv.setInt32(16, c.vGainPpm, true);
+  dv.setInt32(20, c.vOffsetUv, true);
+  dv.setInt32(24, c.iGainPpm, true);
+  dv.setInt32(28, c.iOffsetUa, true);
+  dv.setUint16(32, c.flags, true);
+  return seal(b);
+}
+
+/* -------------------------------- Status -------------------------------- */
+
+export function decodeStatus(bytes: Uint8Array): DeviceStatus {
+  const dv = checkFrame('Status', bytes, SIZE.STATUS);
+  const ssidLen = Math.min(dv.getUint8(3), 20);
+  let ssid = '';
+  for (let i = 0; i < ssidLen; i++) ssid += String.fromCharCode(bytes[4 + i]);
+  const ip = dv.getUint32(24, true);
+  return {
+    wifi: dv.getUint8(1) as WifiState,
+    rssi: dv.getInt8(2) === 0 ? null : dv.getInt8(2),
+    ssid: ssidLen ? ssid : null,
+    ip: ip === 0 ? null : [ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, (ip >>> 24) & 255].join('.'),
+    lastErrorCode: dv.getUint16(28, true),
+    uptimeMs: dv.getUint32(30, true),
+    freeHeap: dv.getUint32(34, true),
+  };
+}
+
+export function encodeStatus(s: DeviceStatus): Uint8Array {
+  const b = new Uint8Array(SIZE.STATUS);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(0, CONTRACT_VERSION);
+  dv.setUint8(1, s.wifi);
+  dv.setInt8(2, s.rssi ?? 0);
+  const ssid = (s.ssid ?? '').slice(0, 20);
+  dv.setUint8(3, ssid.length);
+  for (let i = 0; i < ssid.length; i++) b[4 + i] = ssid.charCodeAt(i) & 0xff;
+  if (s.ip) {
+    const p = s.ip.split('.').map(Number);
+    dv.setUint32(24, ((p[3] << 24) | (p[2] << 16) | (p[1] << 8) | p[0]) >>> 0, true);
+  }
+  dv.setUint16(28, s.lastErrorCode, true);
+  dv.setUint32(30, s.uptimeMs >>> 0, true);
+  dv.setUint32(34, s.freeHeap, true);
+  return seal(b);
+}
+
+/* ----------------------------- Crank events ----------------------------- */
+
+export function decodeCrankEvent(bytes: Uint8Array, offset = 0): CrankEvent {
+  const frame = bytes.subarray(offset, offset + SIZE.CRANK_RECORD);
+  const dv = checkFrame('CrankEvent', frame, SIZE.CRANK_RECORD);
+  const epoch = dv.getUint32(8, true);
+  const flags = dv.getUint16(38, true);
+  return {
+    seq: dv.getUint32(0, true),
+    uptimeMs: dv.getUint32(4, true),
+    epochS: epoch === 0 ? null : epoch,
+    vRest: dv.getInt32(12, true) / 1e6,
+    vMin: dv.getInt32(16, true) / 1e6,
+    iPeak: dv.getInt32(20, true) / 1e6,
+    durationMs: dv.getUint32(24, true),
+    rInt: dv.getUint32(28, true) / 1e6,
+    ccaEst: dv.getUint16(32, true),
+    tempC: flags & 0x04 ? dv.getInt16(34, true) / 100 : null,
+    sampleCount: dv.getUint16(36, true),
+    flags,
+  };
+}
+
+export function encodeCrankEvent(e: CrankEvent): Uint8Array {
+  const b = new Uint8Array(SIZE.CRANK_RECORD);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, e.seq, true);
+  dv.setUint32(4, e.uptimeMs >>> 0, true);
+  dv.setUint32(8, e.epochS ?? 0, true);
+  dv.setInt32(12, Math.round(e.vRest * 1e6), true);
+  dv.setInt32(16, Math.round(e.vMin * 1e6), true);
+  dv.setInt32(20, Math.round(e.iPeak * 1e6), true);
+  dv.setUint32(24, e.durationMs, true);
+  dv.setUint32(28, Math.round(e.rInt * 1e6), true);
+  dv.setUint16(32, Math.min(65535, Math.round(e.ccaEst)), true);
+  dv.setInt16(34, Math.round((e.tempC ?? 0) * 100), true);
+  dv.setUint16(36, e.sampleCount, true);
+  dv.setUint16(38, e.flags, true);
+  return seal(b);
+}
+
+/* ------------------------------- Waveform ------------------------------- */
+
+/** A waveform blob is a bare array of WAVEFORM_SAMPLE structs — no CRC per
+ *  sample; the bulk-transfer layer CRCs each chunk instead. */
+export function decodeWaveform(bytes: Uint8Array, durationMs: number): WaveformPoint[] {
+  const n = Math.floor(bytes.length / SIZE.WAVEFORM_SAMPLE);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out: WaveformPoint[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = {
+      tMs: n > 1 ? (i * durationMs) / (n - 1) : 0,
+      volts: dv.getUint16(i * 4, true) / 1000,
+      amps: dv.getInt16(i * 4 + 2, true) / 10,
+    };
+  }
+  return out;
+}
+
+export function encodeWaveform(points: WaveformPoint[]): Uint8Array {
+  const b = new Uint8Array(points.length * SIZE.WAVEFORM_SAMPLE);
+  const dv = new DataView(b.buffer);
+  points.forEach((p, i) => {
+    dv.setUint16(i * 4, Math.max(0, Math.min(65535, Math.round(p.volts * 1000))), true);
+    dv.setInt16(i * 4 + 2, Math.max(-32768, Math.min(32767, Math.round(p.amps * 10))), true);
+  });
+  return b;
+}
+
+/* ------------------------------ Log samples ----------------------------- */
+
+export function decodeLogSamples(bytes: Uint8Array): LogSample[] {
+  const n = Math.floor(bytes.length / SIZE.LOG_SAMPLE);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const out: LogSample[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i * SIZE.LOG_SAMPLE;
+    const soc = dv.getUint16(o + 10, true);
+    out[i] = {
+      epochS: dv.getUint32(o, true),
+      volts: dv.getUint16(o + 4, true) / 1000,
+      amps: dv.getInt16(o + 6, true) / 10,
+      tempC: dv.getInt16(o + 8, true) / 100,
+      soc: soc === 0xffff ? null : soc / 1000,
+    };
+  }
+  return out;
+}
+
+export function encodeLogSamples(samples: LogSample[]): Uint8Array {
+  const b = new Uint8Array(samples.length * SIZE.LOG_SAMPLE);
+  const dv = new DataView(b.buffer);
+  samples.forEach((s, i) => {
+    const o = i * SIZE.LOG_SAMPLE;
+    dv.setUint32(o, s.epochS, true);
+    dv.setUint16(o + 4, Math.max(0, Math.min(65535, Math.round(s.volts * 1000))), true);
+    dv.setInt16(o + 6, Math.max(-32768, Math.min(32767, Math.round(s.amps * 10))), true);
+    dv.setInt16(o + 8, Math.round(s.tempC * 100), true);
+    dv.setUint16(o + 10, s.soc == null ? 0xffff : Math.round(s.soc * 1000), true);
+  });
+  return b;
+}
+
+/* ------------------------------- Commands ------------------------------- */
+
+export function encodeCommand(cmd: number, arg?: Uint8Array): Uint8Array {
+  const argLen = arg?.length ?? 0;
+  const b = new Uint8Array(2 + argLen + 2);
+  b[0] = cmd;
+  b[1] = argLen;
+  if (arg) b.set(arg, 2);
+  return seal(b);
+}
+
+export const argU16 = (v: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v, true); return b; };
+export const argU32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };
+export function argWifi(ssid: string, psk: string): Uint8Array {
+  const s = Array.from(ssid, (c) => c.charCodeAt(0) & 0xff);
+  const p = Array.from(psk, (c) => c.charCodeAt(0) & 0xff);
+  return new Uint8Array([s.length, ...s, p.length, ...p]);
+}
+
+/* --------------------------- Bulk transfer ------------------------------ */
+
+export interface BulkFrame {
+  type: number;
+  xferId: number;
+  chunkIndex: number;
+  totalChunks: number;
+  payload: Uint8Array;
+}
+
+export const BULK_HEADER_BYTES = 8;
+
+export function decodeBulkFrame(bytes: Uint8Array): BulkFrame {
+  if (bytes.length < BULK_HEADER_BYTES + 2) throw new ContractError('BulkFrame', `runt frame (${bytes.length} bytes)`);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const len = dv.getUint8(7);
+  const total = BULK_HEADER_BYTES + len + 2;
+  if (bytes.length < total) throw new ContractError('BulkFrame', `declared len ${len} exceeds frame (${bytes.length} bytes)`);
+  const want = crc16(bytes, 0, BULK_HEADER_BYTES + len);
+  const got = dv.getUint16(BULK_HEADER_BYTES + len, true);
+  if (want !== got) throw new ContractError('BulkFrame', `CRC mismatch on chunk ${dv.getUint16(3, true)}`);
+  return {
+    type: dv.getUint8(0),
+    xferId: dv.getUint16(1, true),
+    chunkIndex: dv.getUint16(3, true),
+    totalChunks: dv.getUint16(5, true),
+    payload: bytes.subarray(BULK_HEADER_BYTES, BULK_HEADER_BYTES + len),
+  };
+}
+
+export function encodeBulkFrame(f: BulkFrame): Uint8Array {
+  const len = f.payload.length;
+  if (len > 255) throw new ContractError('BulkFrame', `payload ${len} exceeds 255`);
+  const b = new Uint8Array(BULK_HEADER_BYTES + len + 2);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(0, f.type);
+  dv.setUint16(1, f.xferId, true);
+  dv.setUint16(3, f.chunkIndex, true);
+  dv.setUint16(5, f.totalChunks, true);
+  dv.setUint8(7, len);
+  b.set(f.payload, BULK_HEADER_BYTES);
+  return seal(b);
+}
+
+export function encodeBulkRequest(op: number, ...args: number[]): Uint8Array {
+  const b = new Uint8Array(1 + args.length * 4 + 2);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(0, op);
+  args.forEach((a, i) => dv.setUint32(1 + i * 4, a >>> 0, true));
+  return seal(b);
+}

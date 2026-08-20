@@ -1,0 +1,156 @@
+/**
+ * Local SQLite schema.
+ *
+ * Shaped so that the same rows map one-to-one onto Postgres tables if/when the
+ * optional Supabase mirror is switched on — the sync layer is then a column
+ * copy rather than a translation. Hence text UUID primary keys everywhere and
+ * epoch-second integers rather than SQLite date strings.
+ *
+ * KEY MODELLING DECISION — `batteries` is a HISTORY, not a property of the
+ * vehicle. Replacing a battery inserts a new row and stamps `removed_at` on the
+ * old one. Crank events reference the battery that was installed at the time, so
+ * a replacement starts a clean health record instead of averaging a new battery
+ * against a dead one's data.
+ */
+
+export const SCHEMA_VERSION = 1;
+
+export const MIGRATIONS: string[] = [
+  /* v1 */ `
+  PRAGMA journal_mode = WAL;
+
+  CREATE TABLE IF NOT EXISTS vehicles (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    make         TEXT,
+    model        TEXT,
+    year         INTEGER,
+    vin          TEXT,
+    plate        TEXT,
+    color        TEXT,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS devices (
+    device_id      TEXT PRIMARY KEY,
+    vehicle_id     TEXT REFERENCES vehicles(id) ON DELETE SET NULL,
+    label          TEXT,
+    firmware       TEXT,
+    hardware       TEXT,
+    transport      TEXT NOT NULL DEFAULT 'ble',
+    peripheral_id  TEXT,
+    last_seen_at   INTEGER,
+    -- Device uptime is monotonic but has no epoch. We store the phone's wall
+    -- clock at a known uptime so past crank events can be dated after the fact.
+    clock_epoch_s  INTEGER,
+    clock_uptime_ms INTEGER,
+    created_at     INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_devices_vehicle ON devices(vehicle_id);
+
+  CREATE TABLE IF NOT EXISTS batteries (
+    id                  TEXT PRIMARY KEY,
+    vehicle_id          TEXT NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+    device_id           TEXT REFERENCES devices(device_id) ON DELETE SET NULL,
+    chemistry           INTEGER NOT NULL DEFAULT 0,
+    rated_cca           INTEGER,
+    rated_ah            INTEGER,
+    reserve_capacity_min INTEGER,
+    group_size          TEXT,
+    brand               TEXT,
+    part_number         TEXT,
+    barcode_raw         TEXT,
+    date_code           TEXT,
+    manufactured_at     INTEGER,
+    installed_at        INTEGER,
+    removed_at          INTEGER,
+    -- Internal resistance measured at commissioning. The anchor the whole SoH
+    -- calculation is judged against; null means we fall back to the rated CCA.
+    baseline_resistance REAL,
+    baseline_source     TEXT,
+    notes               TEXT,
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_batteries_vehicle ON batteries(vehicle_id, removed_at);
+
+  CREATE TABLE IF NOT EXISTS crank_events (
+    device_id    TEXT NOT NULL,
+    seq          INTEGER NOT NULL,
+    battery_id   TEXT REFERENCES batteries(id) ON DELETE SET NULL,
+    epoch_s      INTEGER,
+    uptime_ms    INTEGER,
+    v_rest       REAL NOT NULL,
+    v_min        REAL NOT NULL,
+    i_peak       REAL NOT NULL,
+    duration_ms  INTEGER,
+    r_int        REAL,
+    cca_est      INTEGER,
+    temp_c       REAL,
+    sample_count INTEGER,
+    flags        INTEGER NOT NULL DEFAULT 0,
+    synced_at    INTEGER,
+    PRIMARY KEY (device_id, seq)
+  );
+  CREATE INDEX IF NOT EXISTS idx_cranks_time ON crank_events(device_id, epoch_s DESC);
+  CREATE INDEX IF NOT EXISTS idx_cranks_battery ON crank_events(battery_id, epoch_s DESC);
+
+  CREATE TABLE IF NOT EXISTS waveforms (
+    device_id TEXT NOT NULL,
+    seq       INTEGER NOT NULL,
+    points    TEXT NOT NULL,   -- JSON [[tMs,v,a],...]
+    PRIMARY KEY (device_id, seq)
+  );
+
+  CREATE TABLE IF NOT EXISTS samples (
+    device_id TEXT NOT NULL,
+    epoch_s   INTEGER NOT NULL,
+    volts     REAL NOT NULL,
+    amps      REAL NOT NULL,
+    temp_c    REAL,
+    soc       REAL,
+    PRIMARY KEY (device_id, epoch_s)
+  );
+  CREATE INDEX IF NOT EXISTS idx_samples_time ON samples(device_id, epoch_s DESC);
+
+  -- Hourly rollups. Raw samples are pruned past a retention window; these are
+  -- what the long-range charts read, so a year of history stays cheap.
+  CREATE TABLE IF NOT EXISTS sample_rollups (
+    device_id  TEXT NOT NULL,
+    hour_s     INTEGER NOT NULL,
+    v_min      REAL, v_max REAL, v_avg REAL,
+    a_min      REAL, a_max REAL, a_avg REAL,
+    temp_avg   REAL,
+    soc_avg    REAL,
+    n          INTEGER NOT NULL,
+    PRIMARY KEY (device_id, hour_s)
+  );
+
+  -- Persisted SoC filter state, so closing the app does not reset the estimate.
+  CREATE TABLE IF NOT EXISTS soc_state (
+    device_id            TEXT PRIMARY KEY,
+    soc                  REAL NOT NULL,
+    confidence           REAL NOT NULL,
+    rested_seconds       REAL NOT NULL DEFAULT 0,
+    seconds_since_anchor REAL NOT NULL DEFAULT 0,
+    drift_ah             REAL NOT NULL DEFAULT 0,
+    updated_at           INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS alerts (
+    id             TEXT PRIMARY KEY,
+    vehicle_id     TEXT REFERENCES vehicles(id) ON DELETE CASCADE,
+    device_id      TEXT,
+    kind           TEXT NOT NULL,
+    severity       TEXT NOT NULL,
+    title          TEXT NOT NULL,
+    body           TEXT,
+    created_at     INTEGER NOT NULL,
+    acknowledged_at INTEGER,
+    snoozed_until  INTEGER,
+    notified_at    INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS idx_alerts_open ON alerts(vehicle_id, acknowledged_at, created_at DESC);
+  `,
+];

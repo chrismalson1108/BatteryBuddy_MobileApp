@@ -1,0 +1,162 @@
+import React, { useEffect, useState } from 'react';
+import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
+
+import * as DB from '../../db';
+import { useApp } from '../../state/store';
+import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
+import { ccaFromResistance, internalResistance } from '../../domain/estimation';
+import { CRANK_FLOOR_V, ccaFactor } from '../../domain/chemistry';
+import { Body, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
+import { CrankWaveformChart } from '../../ui/charts';
+import { space, type as T, useTheme } from '../../ui/theme';
+
+export default function CrankDetailScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const [deviceId, seqStr] = (id ?? '').split(':');
+  const seq = Number(seqStr);
+  const t = useTheme();
+  const { width } = useWindowDimensions();
+  const transport = useApp((s) => s.transport);
+
+  const [event, setEvent] = useState<CrankEvent | null>(null);
+  const [wave, setWave] = useState<WaveformPoint[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [note, setNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      setLoading(true);
+      try {
+        const e = await DB.getCrank(deviceId, seq);
+        setEvent(e);
+
+        let w = await DB.getWaveform(deviceId, seq);
+        if (!w && transport) {
+          // Not cached — pull it from the device if we happen to be connected.
+          try {
+            w = await transport.getWaveform(seq);
+            if (w?.length && e) {
+              // Rescale to the record's true duration; the transport only knows
+              // the sample count, not the capture window.
+              w = w.map((p, i) => ({ ...p, tMs: (i / (w!.length - 1)) * e.durationMs }));
+              await DB.saveWaveform(deviceId, seq, w);
+            }
+          } catch (err: any) {
+            setNote(err?.message ?? 'Could not download the waveform');
+          }
+        }
+        if (!w && e) setNote('This event was recorded before the app connected, so only its summary was stored.');
+        setWave(w);
+      } finally { setLoading(false); }
+    })();
+  }, [deviceId, seq, transport]);
+
+  if (loading) {
+    return <Screen><View style={{ padding: space.xxl, alignItems: 'center' }}><ActivityIndicator /></View></Screen>;
+  }
+  if (!event) {
+    return <Screen><View style={{ padding: space.xl }}><Body dim>Crank event not found.</Body></View></Screen>;
+  }
+
+  const r = internalResistance(event);
+  const weak = event.vMin < CRANK_FLOOR_V;
+  const noStart = (event.flags & CFlag.NO_START) !== 0;
+  const restUncertain = (event.flags & CFlag.REST_UNCERTAIN) !== 0;
+  const clipped = (event.flags & CFlag.CURRENT_CLIPPED) !== 0;
+  const cca = r ? ccaFromResistance(r, event.tempC ?? 25) : null;
+  const chartW = width - space.lg * 4;
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: 60, gap: space.md }}>
+        <Card>
+          <Row style={{ justifyContent: 'space-between', marginBottom: space.sm }}>
+            <View>
+              <Heading>
+                {event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}
+              </Heading>
+              <Caption>Event #{event.seq}{event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}</Caption>
+            </View>
+            <Pill label={noStart ? 'No start' : weak ? 'Weak' : 'Normal'} color={noStart ? t.bad : weak ? t.watch : t.good} />
+          </Row>
+
+          <CrankWaveformChart
+            points={wave ?? []}
+            width={chartW}
+            vMin={event.vMin}
+            vRest={event.vRest}
+            iPeak={event.iPeak}
+            floorV={CRANK_FLOOR_V}
+          />
+          {note ? <Caption style={{ marginTop: space.sm }}>{note}</Caption> : null}
+        </Card>
+
+        <Card>
+          <Row gap={space.lg}>
+            <Stat label="Rest voltage" value={event.vRest.toFixed(2)} unit="V" />
+            <Stat label="Lowest" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : t.good} />
+            <Stat label="Dip" value={(event.vRest - event.vMin).toFixed(2)} unit="V" />
+          </Row>
+          <Divider />
+          <Row gap={space.lg}>
+            <Stat label="Peak current" value={Math.abs(event.iPeak).toFixed(0)} unit="A" hint={clipped ? 'clipped' : undefined} />
+            <Stat label="Duration" value={String(event.durationMs)} unit="ms" />
+            <Stat label="Resistance" value={r ? (r * 1000).toFixed(2) : '—'} unit="mΩ" />
+          </Row>
+        </Card>
+
+        {/* The measurement, explained. This screen is where a design-review
+            panel will ask "how do you actually know that", so it answers. */}
+        <SectionHeader title="How this was measured" />
+        <Card>
+          <Body>
+            The board samples terminal voltage and starter current <Text style={{ fontWeight: '700' }}>at the same instant</Text> on
+            a two-channel 24-bit ADC. Dividing the voltage collapse by the current that caused it gives the battery's
+            internal resistance directly:
+          </Body>
+          <View style={{ backgroundColor: t.surfaceAlt, borderRadius: 10, padding: space.md, marginVertical: space.md }}>
+            <Text style={[T.mono, { color: t.text, textAlign: 'center' }]}>
+              R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(2)} V ÷ {Math.abs(event.iPeak).toFixed(0)} A ={' '}
+              <Text style={{ fontWeight: '700' }}>{r ? (r * 1000).toFixed(2) : '—'} mΩ</Text>
+            </Text>
+          </View>
+          <Caption>
+            Sampling the two channels one after the other instead would smear this measurement — the current slews by
+            hundreds of amps per millisecond during a crank, so even a small delay between the voltage and current
+            samples produces a resistance figure that is mostly timing error.
+          </Caption>
+
+          {r ? (
+            <>
+              <Divider />
+              <KeyValue k="Implied cranking ability" v={`≈ ${cca} CCA`} />
+              {event.tempC != null ? (
+                <KeyValue
+                  k={`Measured at ${event.tempC.toFixed(0)} °C`}
+                  v={`${((ccaFactor(event.tempC) - 1) * 100).toFixed(0)}% easier than the -18 °C rating point`}
+                />
+              ) : null}
+              <Caption style={{ marginTop: space.sm }}>
+                Cold cranking amps are rated at -18 °C, so a warm measurement flatters the battery and is corrected
+                back to the rating point. The absolute figure carries real uncertainty; the trend across many
+                cranks is what the health estimate actually leans on.
+              </Caption>
+            </>
+          ) : null}
+        </Card>
+
+        {(restUncertain || noStart || clipped) ? (
+          <Card>
+            <Heading>Caveats on this reading</Heading>
+            <View style={{ marginTop: space.sm, gap: space.sm }}>
+              {restUncertain ? <Caption>• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.</Caption> : null}
+              {noStart ? <Caption>• The starter turned but the engine did not catch, so this crank ran much longer than a normal start.</Caption> : null}
+              {clipped ? <Caption>• Peak current exceeded the recording range and was clipped, so the true peak was higher and the resistance figure is an overestimate.</Caption> : null}
+            </View>
+          </Card>
+        ) : null}
+      </ScrollView>
+    </Screen>
+  );
+}

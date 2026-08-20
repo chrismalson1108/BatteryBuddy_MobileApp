@@ -1,0 +1,409 @@
+/**
+ * Local persistence. Every read the UI does goes through here, never through a
+ * transport directly — so the app is fully usable with the device out of range,
+ * which is the normal case for something bolted to a parked car.
+ */
+
+import * as SQLite from 'expo-sqlite';
+import type { CrankEvent, LogSample, WaveformPoint } from '../device/contract';
+import { Chemistry } from '../device/contract';
+import type { SocState } from '../domain/estimation';
+import { MIGRATIONS } from './schema';
+
+export type Id = string;
+
+export function newId(): Id {
+  // RFC-4122-ish v4. Good enough for local rows and stable if mirrored upstream.
+  const h = '0123456789abcdef';
+  let s = '';
+  for (let i = 0; i < 36; i++) {
+    if (i === 8 || i === 13 || i === 18 || i === 23) s += '-';
+    else if (i === 14) s += '4';
+    else if (i === 19) s += h[(Math.random() * 4) | 8];
+    else s += h[(Math.random() * 16) | 0];
+  }
+  return s;
+}
+
+const nowS = () => Math.floor(Date.now() / 1000);
+
+let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+
+export function db(): Promise<SQLite.SQLiteDatabase> {
+  if (!dbPromise) {
+    dbPromise = (async () => {
+      const d = await SQLite.openDatabaseAsync('batterybuddy.db');
+      const row = await d.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+      const from = row?.user_version ?? 0;
+      for (let v = from; v < MIGRATIONS.length; v++) {
+        await d.execAsync(MIGRATIONS[v]);
+      }
+      if (from < MIGRATIONS.length) await d.execAsync(`PRAGMA user_version = ${MIGRATIONS.length}`);
+      return d;
+    })();
+  }
+  return dbPromise;
+}
+
+/* ------------------------------- vehicles ------------------------------ */
+
+export interface VehicleRow {
+  id: Id; name: string; make: string | null; model: string | null; year: number | null;
+  vin: string | null; plate: string | null; color: string | null;
+  created_at: number; updated_at: number;
+}
+
+export async function listVehicles(): Promise<VehicleRow[]> {
+  return (await db()).getAllAsync<VehicleRow>('SELECT * FROM vehicles ORDER BY created_at ASC');
+}
+
+export async function getVehicle(id: Id): Promise<VehicleRow | null> {
+  return (await db()).getFirstAsync<VehicleRow>('SELECT * FROM vehicles WHERE id = ?', [id]);
+}
+
+export async function createVehicle(v: Partial<VehicleRow> & { name: string }): Promise<Id> {
+  const id = v.id ?? newId();
+  const t = nowS();
+  await (await db()).runAsync(
+    `INSERT INTO vehicles (id,name,make,model,year,vin,plate,color,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [id, v.name, v.make ?? null, v.model ?? null, v.year ?? null, v.vin ?? null, v.plate ?? null, v.color ?? null, t, t]
+  );
+  return id;
+}
+
+export async function updateVehicle(id: Id, patch: Partial<VehicleRow>): Promise<void> {
+  const cols = ['name', 'make', 'model', 'year', 'vin', 'plate', 'color'].filter((k) => k in patch);
+  if (!cols.length) return;
+  await (await db()).runAsync(
+    `UPDATE vehicles SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`,
+    [...cols.map((c) => (patch as any)[c] ?? null), nowS(), id]
+  );
+}
+
+export async function deleteVehicle(id: Id): Promise<void> {
+  await (await db()).runAsync('DELETE FROM vehicles WHERE id = ?', [id]);
+}
+
+/* -------------------------------- devices ------------------------------ */
+
+export interface DeviceRow {
+  device_id: string; vehicle_id: Id | null; label: string | null;
+  firmware: string | null; hardware: string | null; transport: string;
+  peripheral_id: string | null; last_seen_at: number | null;
+  clock_epoch_s: number | null; clock_uptime_ms: number | null; created_at: number;
+}
+
+export async function upsertDevice(d: Partial<DeviceRow> & { device_id: string }): Promise<void> {
+  const t = nowS();
+  await (await db()).runAsync(
+    `INSERT INTO devices (device_id,vehicle_id,label,firmware,hardware,transport,peripheral_id,last_seen_at,created_at)
+     VALUES (?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(device_id) DO UPDATE SET
+       vehicle_id    = COALESCE(excluded.vehicle_id, devices.vehicle_id),
+       label         = COALESCE(excluded.label, devices.label),
+       firmware      = COALESCE(excluded.firmware, devices.firmware),
+       hardware      = COALESCE(excluded.hardware, devices.hardware),
+       transport     = excluded.transport,
+       peripheral_id = COALESCE(excluded.peripheral_id, devices.peripheral_id),
+       last_seen_at  = excluded.last_seen_at`,
+    [d.device_id, d.vehicle_id ?? null, d.label ?? null, d.firmware ?? null, d.hardware ?? null,
+     d.transport ?? 'ble', d.peripheral_id ?? null, d.last_seen_at ?? t, t]
+  );
+}
+
+export async function listDevices(): Promise<DeviceRow[]> {
+  return (await db()).getAllAsync<DeviceRow>('SELECT * FROM devices ORDER BY created_at ASC');
+}
+
+export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | null> {
+  return (await db()).getFirstAsync<DeviceRow>('SELECT * FROM devices WHERE vehicle_id = ? LIMIT 1', [vehicleId]);
+}
+
+/**
+ * Record the phone's wall clock against the device's uptime counter. The ESP32
+ * has no battery-backed RTC, so this pairing is the only way to date a crank
+ * event that was captured while the phone was away.
+ */
+export async function setDeviceClock(deviceId: string, epochS: number, uptimeMs: number): Promise<void> {
+  await (await db()).runAsync('UPDATE devices SET clock_epoch_s = ?, clock_uptime_ms = ? WHERE device_id = ?', [epochS, uptimeMs, deviceId]);
+}
+
+/** Resolve a device-uptime stamp to wall-clock using the last known pairing. */
+export function resolveEpoch(dev: DeviceRow, uptimeMs: number): number | null {
+  if (dev.clock_epoch_s == null || dev.clock_uptime_ms == null) return null;
+  return Math.round(dev.clock_epoch_s + (uptimeMs - dev.clock_uptime_ms) / 1000);
+}
+
+/* ------------------------------- batteries ----------------------------- */
+
+export interface BatteryRow {
+  id: Id; vehicle_id: Id; device_id: string | null; chemistry: number;
+  rated_cca: number | null; rated_ah: number | null; reserve_capacity_min: number | null;
+  group_size: string | null; brand: string | null; part_number: string | null;
+  barcode_raw: string | null; date_code: string | null; manufactured_at: number | null;
+  installed_at: number | null; removed_at: number | null;
+  baseline_resistance: number | null; baseline_source: string | null;
+  notes: string | null; created_at: number; updated_at: number;
+}
+
+export async function currentBattery(vehicleId: Id): Promise<BatteryRow | null> {
+  return (await db()).getFirstAsync<BatteryRow>(
+    'SELECT * FROM batteries WHERE vehicle_id = ? AND removed_at IS NULL ORDER BY installed_at DESC LIMIT 1',
+    [vehicleId]
+  );
+}
+
+export async function batteryHistory(vehicleId: Id): Promise<BatteryRow[]> {
+  return (await db()).getAllAsync<BatteryRow>(
+    'SELECT * FROM batteries WHERE vehicle_id = ? ORDER BY installed_at DESC', [vehicleId]
+  );
+}
+
+export async function createBattery(b: Partial<BatteryRow> & { vehicle_id: Id }): Promise<Id> {
+  const id = b.id ?? newId();
+  const t = nowS();
+  await (await db()).runAsync(
+    `INSERT INTO batteries (id,vehicle_id,device_id,chemistry,rated_cca,rated_ah,reserve_capacity_min,
+      group_size,brand,part_number,barcode_raw,date_code,manufactured_at,installed_at,removed_at,
+      baseline_resistance,baseline_source,notes,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [id, b.vehicle_id, b.device_id ?? null, b.chemistry ?? Chemistry.Flooded,
+     b.rated_cca ?? null, b.rated_ah ?? null, b.reserve_capacity_min ?? null,
+     b.group_size ?? null, b.brand ?? null, b.part_number ?? null, b.barcode_raw ?? null,
+     b.date_code ?? null, b.manufactured_at ?? null, b.installed_at ?? t, null,
+     b.baseline_resistance ?? null, b.baseline_source ?? null, b.notes ?? null, t, t]
+  );
+  return id;
+}
+
+export async function updateBattery(id: Id, patch: Partial<BatteryRow>): Promise<void> {
+  const cols = Object.keys(patch).filter((k) => !['id', 'created_at'].includes(k));
+  if (!cols.length) return;
+  await (await db()).runAsync(
+    `UPDATE batteries SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`,
+    [...cols.map((c) => (patch as any)[c] ?? null), nowS(), id]
+  );
+}
+
+/** Retire the current battery and start a fresh health record. */
+export async function replaceBattery(vehicleId: Id, next: Partial<BatteryRow>): Promise<Id> {
+  const d = await db();
+  const cur = await currentBattery(vehicleId);
+  if (cur) await d.runAsync('UPDATE batteries SET removed_at = ?, updated_at = ? WHERE id = ?', [nowS(), nowS(), cur.id]);
+  return createBattery({ ...next, vehicle_id: vehicleId });
+}
+
+/* ----------------------------- crank events ---------------------------- */
+
+export async function maxCrankSeq(deviceId: string): Promise<number> {
+  const r = await (await db()).getFirstAsync<{ m: number | null }>(
+    'SELECT MAX(seq) AS m FROM crank_events WHERE device_id = ?', [deviceId]
+  );
+  return r?.m ?? 0;
+}
+
+export async function insertCranks(deviceId: string, batteryId: Id | null, events: CrankEvent[]): Promise<number> {
+  if (!events.length) return 0;
+  const d = await db();
+  let n = 0;
+  await d.withTransactionAsync(async () => {
+    for (const e of events) {
+      const res = await d.runAsync(
+        `INSERT OR IGNORE INTO crank_events
+         (device_id,seq,battery_id,epoch_s,uptime_ms,v_rest,v_min,i_peak,duration_ms,r_int,cca_est,temp_c,sample_count,flags)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [deviceId, e.seq, batteryId, e.epochS ?? null, e.uptimeMs, e.vRest, e.vMin, e.iPeak,
+         e.durationMs, e.rInt, e.ccaEst, e.tempC ?? null, e.sampleCount, e.flags]
+      );
+      n += res.changes;
+    }
+  });
+  return n;
+}
+
+export interface CrankRow {
+  device_id: string; seq: number; battery_id: Id | null; epoch_s: number | null;
+  uptime_ms: number; v_rest: number; v_min: number; i_peak: number;
+  duration_ms: number; r_int: number | null; cca_est: number | null;
+  temp_c: number | null; sample_count: number; flags: number;
+}
+
+export function rowToCrank(r: CrankRow): CrankEvent {
+  return {
+    seq: r.seq, uptimeMs: r.uptime_ms, epochS: r.epoch_s, vRest: r.v_rest, vMin: r.v_min,
+    iPeak: r.i_peak, durationMs: r.duration_ms, rInt: r.r_int ?? 0, ccaEst: r.cca_est ?? 0,
+    tempC: r.temp_c, sampleCount: r.sample_count, flags: r.flags,
+  };
+}
+
+export async function listCranks(deviceId: string, limit = 100, batteryId?: Id | null): Promise<CrankEvent[]> {
+  const d = await db();
+  const rows = batteryId
+    ? await d.getAllAsync<CrankRow>(
+        'SELECT * FROM crank_events WHERE device_id = ? AND battery_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',
+        [deviceId, batteryId, limit])
+    : await d.getAllAsync<CrankRow>(
+        'SELECT * FROM crank_events WHERE device_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',
+        [deviceId, limit]);
+  return rows.map(rowToCrank);
+}
+
+export async function getCrank(deviceId: string, seq: number): Promise<CrankEvent | null> {
+  const r = await (await db()).getFirstAsync<CrankRow>(
+    'SELECT * FROM crank_events WHERE device_id = ? AND seq = ?', [deviceId, seq]);
+  return r ? rowToCrank(r) : null;
+}
+
+/* ------------------------------- waveforms ----------------------------- */
+
+export async function saveWaveform(deviceId: string, seq: number, points: WaveformPoint[]): Promise<void> {
+  const packed = JSON.stringify(points.map((p) => [Math.round(p.tMs), +p.volts.toFixed(3), +p.amps.toFixed(1)]));
+  await (await db()).runAsync(
+    'INSERT OR REPLACE INTO waveforms (device_id,seq,points) VALUES (?,?,?)', [deviceId, seq, packed]);
+}
+
+export async function getWaveform(deviceId: string, seq: number): Promise<WaveformPoint[] | null> {
+  const r = await (await db()).getFirstAsync<{ points: string }>(
+    'SELECT points FROM waveforms WHERE device_id = ? AND seq = ?', [deviceId, seq]);
+  if (!r) return null;
+  return (JSON.parse(r.points) as [number, number, number][]).map(([tMs, volts, amps]) => ({ tMs, volts, amps }));
+}
+
+/* -------------------------------- samples ------------------------------ */
+
+export async function insertSamples(deviceId: string, samples: LogSample[]): Promise<number> {
+  if (!samples.length) return 0;
+  const d = await db();
+  let n = 0;
+  await d.withTransactionAsync(async () => {
+    for (const s of samples) {
+      const res = await d.runAsync(
+        'INSERT OR IGNORE INTO samples (device_id,epoch_s,volts,amps,temp_c,soc) VALUES (?,?,?,?,?,?)',
+        [deviceId, s.epochS, s.volts, s.amps, s.tempC, s.soc]
+      );
+      n += res.changes;
+    }
+  });
+  return n;
+}
+
+export interface SampleRow { epoch_s: number; volts: number; amps: number; temp_c: number | null; soc: number | null }
+
+export async function listSamples(deviceId: string, sinceEpoch: number, untilEpoch = nowS()): Promise<SampleRow[]> {
+  return (await db()).getAllAsync<SampleRow>(
+    'SELECT epoch_s,volts,amps,temp_c,soc FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC',
+    [deviceId, sinceEpoch, untilEpoch]
+  );
+}
+
+/**
+ * Fold raw samples into hourly buckets and drop raw rows older than the
+ * retention window. Without this a device logging every minute accumulates half
+ * a million rows a year and the history charts get slower every week.
+ */
+export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise<void> {
+  const d = await db();
+  const cutoff = nowS() - retainDays * 86400;
+  await d.runAsync(
+    `INSERT INTO sample_rollups (device_id,hour_s,v_min,v_max,v_avg,a_min,a_max,a_avg,temp_avg,soc_avg,n)
+     SELECT device_id, (epoch_s/3600)*3600, MIN(volts), MAX(volts), AVG(volts),
+            MIN(amps), MAX(amps), AVG(amps), AVG(temp_c), AVG(soc), COUNT(*)
+     FROM samples WHERE device_id = ? AND epoch_s < ?
+     GROUP BY device_id, (epoch_s/3600)
+     ON CONFLICT(device_id,hour_s) DO UPDATE SET
+       v_min=MIN(sample_rollups.v_min,excluded.v_min),
+       v_max=MAX(sample_rollups.v_max,excluded.v_max),
+       v_avg=excluded.v_avg, a_min=excluded.a_min, a_max=excluded.a_max, a_avg=excluded.a_avg,
+       temp_avg=excluded.temp_avg, soc_avg=excluded.soc_avg, n=excluded.n`,
+    [deviceId, cutoff]
+  );
+  await d.runAsync('DELETE FROM samples WHERE device_id = ? AND epoch_s < ?', [deviceId, cutoff]);
+}
+
+export interface RollupRow { hour_s: number; v_min: number; v_max: number; v_avg: number; a_avg: number; temp_avg: number | null; soc_avg: number | null }
+
+export async function listRollups(deviceId: string, sinceEpoch: number): Promise<RollupRow[]> {
+  return (await db()).getAllAsync<RollupRow>(
+    'SELECT hour_s,v_min,v_max,v_avg,a_avg,temp_avg,soc_avg FROM sample_rollups WHERE device_id = ? AND hour_s >= ? ORDER BY hour_s ASC',
+    [deviceId, sinceEpoch]
+  );
+}
+
+/* ------------------------------ SoC state ------------------------------ */
+
+export async function loadSocState(deviceId: string): Promise<SocState | null> {
+  const r = await (await db()).getFirstAsync<any>('SELECT * FROM soc_state WHERE device_id = ?', [deviceId]);
+  if (!r) return null;
+  return {
+    soc: r.soc, confidence: r.confidence, restedSeconds: r.rested_seconds,
+    secondsSinceAnchor: r.seconds_since_anchor, driftAh: r.drift_ah,
+  };
+}
+
+export async function saveSocState(deviceId: string, s: SocState): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT INTO soc_state (device_id,soc,confidence,rested_seconds,seconds_since_anchor,drift_ah,updated_at)
+     VALUES (?,?,?,?,?,?,?)
+     ON CONFLICT(device_id) DO UPDATE SET soc=excluded.soc, confidence=excluded.confidence,
+       rested_seconds=excluded.rested_seconds, seconds_since_anchor=excluded.seconds_since_anchor,
+       drift_ah=excluded.drift_ah, updated_at=excluded.updated_at`,
+    [deviceId, s.soc, s.confidence, s.restedSeconds, s.secondsSinceAnchor, s.driftAh, nowS()]
+  );
+}
+
+/* -------------------------------- alerts ------------------------------- */
+
+export interface AlertRow {
+  id: Id; vehicle_id: Id | null; device_id: string | null; kind: string;
+  severity: 'info' | 'warn' | 'critical'; title: string; body: string | null;
+  created_at: number; acknowledged_at: number | null; snoozed_until: number | null; notified_at: number | null;
+}
+
+/**
+ * Raise an alert, but only if the same kind is not already open for this
+ * vehicle — otherwise a condition that persists for a week produces a week of
+ * identical notifications and the user turns them all off.
+ */
+export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknowledged_at' | 'snoozed_until' | 'notified_at'>): Promise<Id | null> {
+  const d = await db();
+  const open = await d.getFirstAsync<AlertRow>(
+    `SELECT * FROM alerts WHERE vehicle_id IS ? AND kind = ? AND acknowledged_at IS NULL
+     AND (snoozed_until IS NULL OR snoozed_until > ?)`,
+    [a.vehicle_id, a.kind, nowS()]
+  );
+  if (open) return null;
+  const id = newId();
+  await d.runAsync(
+    'INSERT INTO alerts (id,vehicle_id,device_id,kind,severity,title,body,created_at) VALUES (?,?,?,?,?,?,?,?)',
+    [id, a.vehicle_id, a.device_id, a.kind, a.severity, a.title, a.body, nowS()]
+  );
+  return id;
+}
+
+export async function listAlerts(includeAcknowledged = false): Promise<AlertRow[]> {
+  const d = await db();
+  return includeAcknowledged
+    ? d.getAllAsync<AlertRow>('SELECT * FROM alerts ORDER BY created_at DESC LIMIT 200')
+    : d.getAllAsync<AlertRow>('SELECT * FROM alerts WHERE acknowledged_at IS NULL ORDER BY created_at DESC');
+}
+
+export async function acknowledgeAlert(id: Id): Promise<void> {
+  await (await db()).runAsync('UPDATE alerts SET acknowledged_at = ? WHERE id = ?', [nowS(), id]);
+}
+
+export async function snoozeAlert(id: Id, days: number): Promise<void> {
+  await (await db()).runAsync('UPDATE alerts SET snoozed_until = ? WHERE id = ?', [nowS() + days * 86400, id]);
+}
+
+export async function markAlertNotified(id: Id): Promise<void> {
+  await (await db()).runAsync('UPDATE alerts SET notified_at = ? WHERE id = ?', [nowS(), id]);
+}
+
+/** Wipe everything — used by the demo reset and by "start over" in settings. */
+export async function resetAll(): Promise<void> {
+  const d = await db();
+  await d.execAsync(`DELETE FROM alerts; DELETE FROM soc_state; DELETE FROM sample_rollups;
+    DELETE FROM samples; DELETE FROM waveforms; DELETE FROM crank_events;
+    DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
+}

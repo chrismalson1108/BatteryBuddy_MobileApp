@@ -1,0 +1,339 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+
+import * as DB from '../../db';
+import { useApp } from '../../state/store';
+import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
+import type { CrankEvent } from '../../device/contract';
+import { computeSoh, internalResistance, socQuality, type SohResult } from '../../domain/estimation';
+import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
+import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
+import { TrendChart, type TrendPoint } from '../../ui/charts';
+import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
+
+export default function VehicleScreen() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const t = useTheme();
+  const router = useRouter();
+  const nav = useNavigation();
+  const { width } = useWindowDimensions();
+
+  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, disconnect, refreshFleet } = useApp();
+  const summary = fleet.find((f) => f.vehicle.id === id);
+
+  const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  const [trend, setTrend] = useState<TrendPoint[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const deviceId = summary?.device?.device_id ?? null;
+  const isLive = activeDeviceId === deviceId && connection.phase === 'ready';
+
+  useEffect(() => { nav.setOptions({ title: summary?.vehicle.name ?? 'Vehicle' }); }, [nav, summary?.vehicle.name]);
+
+  const load = useCallback(async () => {
+    if (!deviceId) return;
+    setCranks(await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
+    const since = Math.floor(Date.now() / 1000) - 30 * 86400;
+    const rollups = await DB.listRollups(deviceId, since);
+    setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
+  }, [deviceId, summary?.battery?.id]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  if (!summary) {
+    return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
+  }
+
+  const { vehicle, battery, soh, device } = summary;
+  const socState = isLive ? liveSoc : summary.socState;
+  const hc = healthColor(t, soh?.soh);
+  const quality = socState ? socQuality(socState) : null;
+  const lastCrank = cranks[0];
+
+  const doSync = async () => {
+    setBusy(true);
+    try {
+      const r = await sync();
+      await load();
+      await refreshFleet();
+      Alert.alert('Sync complete', `${r.cranks} new crank event${r.cranks === 1 ? '' : 's'}, ${r.samples} new readings.`);
+    } catch (e: any) {
+      Alert.alert('Sync failed', e?.message ?? String(e));
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: 60, gap: space.md }}>
+
+        {/* ---------------- connection banner ---------------- */}
+        <ConnectionBanner
+          isLive={isLive}
+          phase={connection.phase}
+          deviceLabel={device?.label ?? device?.device_id ?? null}
+          onConnect={() => router.push({ pathname: '/connect', params: { vehicleId: vehicle.id } })}
+          onDisconnect={() => void disconnect()}
+        />
+
+        {syncProgress ? (
+          <Card>
+            <Caption>{syncProgress.label}</Caption>
+            <View style={{ marginTop: space.sm }}><ProgressBar fraction={syncProgress.fraction} /></View>
+          </Card>
+        ) : null}
+
+        {/* ---------------- the two gauges ---------------- */}
+        <Card>
+          <Row style={{ justifyContent: 'space-around', alignItems: 'flex-start' }}>
+            <View style={{ alignItems: 'center' }}>
+              <ArcGauge
+                value={socState?.soc ?? null}
+                color={t.accent}
+                label={socState ? `${Math.round(socState.soc * 100)}%` : '—'}
+                sublabel="Charge"
+                caption={quality ? quality.label : 'not measured'}
+                size={140}
+              />
+              <Caption style={{ textAlign: 'center', maxWidth: 150, marginTop: 2 }}>
+                {quality?.detail ?? 'Connect to measure'}
+              </Caption>
+            </View>
+
+            <View style={{ alignItems: 'center' }}>
+              <ArcGauge
+                value={soh?.band === 'unknown' ? null : soh?.soh ?? null}
+                color={hc}
+                label={soh && soh.band !== 'unknown' ? `${Math.round(soh.soh * 100)}%` : '—'}
+                sublabel="Health"
+                caption={healthLabel(soh?.band === 'unknown' ? null : soh?.soh)}
+                size={140}
+              />
+              <Caption style={{ textAlign: 'center', maxWidth: 150, marginTop: 2 }}>
+                {soh?.estimatedCca ? `cranks like ${soh.estimatedCca} CCA` : 'needs crank data'}
+              </Caption>
+            </View>
+          </Row>
+
+          {/* Charge vs health is the single most confused pair in this domain,
+              so the distinction is stated on the screen rather than assumed. */}
+          <View style={{ marginTop: space.md, padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
+            <Caption>
+              <Text style={{ fontWeight: '700', color: t.textDim }}>Charge</Text> is how full the battery is right now — it goes back up when you drive.{'  '}
+              <Text style={{ fontWeight: '700', color: t.textDim }}>Health</Text> is how much of its original cranking ability is left — that only goes down.
+            </Caption>
+          </View>
+        </Card>
+
+        {/* ---------------- live readings ---------------- */}
+        {isLive && telemetry ? <LiveCard telemetry={telemetry} /> : null}
+
+        {/* ---------------- why this health number ---------------- */}
+        {soh && soh.band !== 'unknown' ? (
+          <Card>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Heading>Why {Math.round(soh.soh * 100)}%</Heading>
+              <Pill label={`${Math.round(soh.confidence * 100)}% confident`} color={soh.confidence > 0.6 ? t.good : t.watch} />
+            </Row>
+            <View style={{ marginTop: space.sm }}>
+              {soh.factors.map((f, i) => (
+                <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[T.body, { color: t.text }]}>{f.label}</Text>
+                    <Caption>{f.value}</Caption>
+                  </View>
+                  {f.impact < -0.001 ? (
+                    <Text style={[T.label, { color: t.watch }]}>{Math.round(f.impact * 100)}%</Text>
+                  ) : (
+                    <Text style={[T.label, { color: t.good }]}>ok</Text>
+                  )}
+                </View>
+              ))}
+            </View>
+            {soh.basis === 'rated' ? (
+              <>
+                <Divider />
+                <Caption>
+                  Measured against this battery's rated {battery?.rated_cca ?? '—'} CCA rather than its own baseline,
+                  so treat it as indicative. Once a few more cranks are logged after a known-good start, the estimate tightens.
+                </Caption>
+              </>
+            ) : null}
+          </Card>
+        ) : null}
+
+        {/* ---------------- last crank ---------------- */}
+        <SectionHeader
+          title="Cranking"
+          action={cranks.length > 1 ? (
+            <Pressable onPress={() => router.push(`/history/${vehicle.id}`)}>
+              <Caption>See all {cranks.length}</Caption>
+            </Pressable>
+          ) : null}
+        />
+        {lastCrank ? (
+          <CrankCard event={lastCrank} deviceId={deviceId!} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}`)} />
+        ) : (
+          <Card><Body dim>No crank events recorded yet. Start the engine with the monitor connected and the event will appear here.</Body></Card>
+        )}
+
+        {/* ---------------- voltage trend ---------------- */}
+        {trend.length > 2 ? (
+          <>
+            <SectionHeader title="Resting voltage, last 30 days" />
+            <Card>
+              <TrendChart
+                data={trend}
+                width={width - space.lg * 2 - space.lg * 2}
+                color={t.accent}
+                bands={[
+                  { from: 0, to: 12.0, color: t.bad },
+                  { from: 12.0, to: 12.4, color: t.watch },
+                ]}
+              />
+              <Caption style={{ marginTop: space.sm }}>
+                Shaded band is the average; the lighter fill spans the minimum and maximum in each hour.
+                Below 12.4 V at rest is a partly discharged battery; below 12.0 V it is deeply discharged.
+              </Caption>
+            </Card>
+          </>
+        ) : null}
+
+        {/* ---------------- battery ---------------- */}
+        <SectionHeader
+          title="Battery"
+          action={
+            <Pressable onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id } })}>
+              <Caption>Edit</Caption>
+            </Pressable>
+          }
+        />
+        <Card>
+          {battery ? (
+            <>
+              <KeyValue k="Type" v={CHEMISTRY_LABEL[(battery.chemistry ?? 0) as Chemistry]} />
+              <KeyValue k="Rated cold cranking amps" v={battery.rated_cca ? `${battery.rated_cca} CCA` : '—'} />
+              <KeyValue k="Capacity" v={battery.rated_ah ? `${battery.rated_ah} Ah` : '—'} />
+              {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
+              {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
+              <KeyValue k="Installed" v={battery.installed_at ? new Date(battery.installed_at * 1000).toLocaleDateString() : '—'} />
+              {battery.installed_at ? (
+                <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
+              ) : null}
+              {battery.baseline_resistance ? (
+                <KeyValue k="Baseline resistance" v={`${(battery.baseline_resistance * 1000).toFixed(1)} mΩ`} />
+              ) : null}
+            </>
+          ) : (
+            <Body dim>No battery configured for this vehicle.</Body>
+          )}
+        </Card>
+
+        {/* ---------------- actions ---------------- */}
+        <View style={{ gap: space.sm, marginTop: space.lg }}>
+          {isLive ? <Button label="Sync now" onPress={doSync} loading={busy} /> : null}
+          {isLive ? <Button label="Live diagnostics" variant="secondary" onPress={() => router.push('/diagnostics')} /> : null}
+          <Button
+            label="Replaced the battery"
+            variant="ghost"
+            onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id, replace: '1' } })}
+          />
+        </View>
+      </ScrollView>
+    </Screen>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+
+function ConnectionBanner({
+  isLive, phase, deviceLabel, onConnect, onDisconnect,
+}: { isLive: boolean; phase: string; deviceLabel: string | null; onConnect: () => void; onDisconnect: () => void }) {
+  const t = useTheme();
+  const connecting = ['connecting', 'discovering', 'scanning'].includes(phase);
+  const color = isLive ? t.good : connecting ? t.watch : t.textFaint;
+  return (
+    <Pressable onPress={isLive ? onDisconnect : onConnect}>
+      <View style={{
+        flexDirection: 'row', alignItems: 'center', gap: space.md,
+        padding: space.md, borderRadius: radius.md,
+        backgroundColor: color + '15', borderWidth: 1, borderColor: color + '35',
+      }}>
+        <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: color }} />
+        <View style={{ flex: 1 }}>
+          <Text style={[T.label, { color }]}>
+            {isLive ? 'Live' : connecting ? 'Connecting…' : deviceLabel ? 'Not connected' : 'No monitor paired'}
+          </Text>
+          <Caption>{isLive ? 'Streaming from the monitor' : deviceLabel ? `Tap to connect to ${deviceLabel}` : 'Tap to pair a BatteryBuddy'}</Caption>
+        </View>
+      </View>
+    </Pressable>
+  );
+}
+
+function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useApp.getState>['telemetry']> }) {
+  const t = useTheme();
+  const running = (telemetry.flags & TFlag.ENGINE_RUNNING) !== 0;
+  const charging = (telemetry.flags & TFlag.CHARGING) !== 0;
+  const cranking = (telemetry.flags & TFlag.CRANK_IN_PROGRESS) !== 0;
+  const atRest = (telemetry.flags & TFlag.AT_REST) !== 0;
+
+  const mA = Math.abs(telemetry.amps) * 1000;
+  const drainConcern = atRest && mA > PARASITIC.concernMa;
+  const altBad = running && (telemetry.volts < ALTERNATOR_OK.min || telemetry.volts > ALTERNATOR_OK.max);
+
+  return (
+    <Card>
+      <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
+        <Heading>Right now</Heading>
+        <Pill
+          label={cranking ? 'Cranking' : running ? (charging ? 'Running · charging' : 'Running') : atRest ? 'Parked' : 'Idle'}
+          color={cranking ? t.watch : running ? t.good : t.textDim}
+        />
+      </Row>
+      <Row gap={space.lg}>
+        <Stat label="Voltage" value={telemetry.volts.toFixed(2)} unit="V" color={altBad ? t.watch : undefined} />
+        <Stat
+          label="Current"
+          value={(Math.abs(telemetry.amps) >= 1 ? telemetry.amps.toFixed(1) : (telemetry.amps * 1000).toFixed(0))}
+          unit={Math.abs(telemetry.amps) >= 1 ? 'A' : 'mA'}
+          color={drainConcern ? t.watch : telemetry.amps > 0 ? t.good : undefined}
+          hint={telemetry.amps > 0 ? 'charging' : 'discharging'}
+        />
+        <Stat label="Temperature" value={telemetry.tempC.toFixed(1)} unit="°C" />
+      </Row>
+      {altBad ? (
+        <Caption style={{ marginTop: space.sm, color: t.watch }}>
+          Charging voltage is outside the healthy {ALTERNATOR_OK.min}–{ALTERNATOR_OK.max} V band.
+        </Caption>
+      ) : null}
+      {drainConcern ? (
+        <Caption style={{ marginTop: space.sm, color: t.watch }}>
+          {mA.toFixed(0)} mA is drawing with everything off — normal is under {PARASITIC.normalMa} mA.
+        </Caption>
+      ) : null}
+    </Card>
+  );
+}
+
+export function CrankCard({ event, deviceId, onPress }: { event: CrankEvent; deviceId: string; onPress: () => void }) {
+  const t = useTheme();
+  const r = internalResistance(event);
+  const weak = event.vMin < CRANK_FLOOR_V;
+  return (
+    <Card onPress={onPress}>
+      <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
+        <View>
+          <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}</Heading>
+          <Caption>{event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
+        </View>
+        <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />
+      </Row>
+      <Row gap={space.lg}>
+        <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />
+        <Stat label="Peak draw" value={Math.abs(event.iPeak).toFixed(0)} unit="A" />
+        <Stat label="Resistance" value={r ? (r * 1000).toFixed(1) : '—'} unit="mΩ" />
+      </Row>
+    </Card>
+  );
+}

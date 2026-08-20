@@ -1,0 +1,78 @@
+import React, { useState } from 'react';
+import { ScrollView, View, Alert } from 'react-native';
+import { useRouter } from 'expo-router';
+import Constants from 'expo-constants';
+
+import * as DB from '../db';
+import { useApp } from '../state/store';
+import { CONTRACT_VERSION } from '../device/contract';
+import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader } from '../ui/components';
+import { space, useTheme } from '../ui/theme';
+import { exportCsv } from '../lib/export';
+
+export default function SettingsScreen() {
+  const t = useTheme();
+  const router = useRouter();
+  const { fleet, refreshFleet, seedDemoFleet, disconnect } = useApp();
+  const [busy, setBusy] = useState(false);
+
+  const doExport = async () => {
+    setBusy(true);
+    try {
+      const path = await exportCsv();
+      if (!path) Alert.alert('Nothing to export', 'No readings have been recorded yet.');
+    } catch (e: any) {
+      Alert.alert('Export failed', e?.message ?? String(e));
+    } finally { setBusy(false); }
+  };
+
+  const wipe = () => {
+    Alert.alert(
+      'Delete all local data?',
+      'Every vehicle, battery record, crank event and reading stored on this phone will be removed. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete everything', style: 'destructive',
+          onPress: async () => { await disconnect(); await DB.resetAll(); await refreshFleet(); router.replace('/'); },
+        },
+      ]
+    );
+  };
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+        <SectionHeader title="Data" />
+        <Card>
+          <View style={{ gap: space.sm }}>
+            <Button label="Export readings as CSV" variant="secondary" onPress={doExport} loading={busy} />
+            <Button label="Load demo fleet" variant="ghost" onPress={() => void seedDemoFleet()} />
+          </View>
+          <Divider />
+          <Caption>
+            Everything this app records lives on this phone. Nothing is uploaded anywhere.
+          </Caption>
+        </Card>
+
+        <SectionHeader title="About" />
+        <Card>
+          <KeyValue k="App version" v={Constants.expoConfig?.version ?? '1.0.0'} />
+          <KeyValue k="Device contract" v={`v${CONTRACT_VERSION}`} />
+          <KeyValue k="Vehicles tracked" v={String(fleet.length)} />
+          <Divider />
+          <Body dim>
+            BatteryBuddy estimates the charge and health of a 12 V lead-acid starter battery from three measured
+            signals — terminal voltage, current, and temperature — captured by an ESP32 with a 24-bit
+            simultaneous-sampling ADC.
+          </Body>
+        </Card>
+
+        <SectionHeader title="Danger zone" />
+        <Card>
+          <Button label="Delete all local data" variant="danger" onPress={wipe} />
+        </Card>
+      </ScrollView>
+    </Screen>
+  );
+}

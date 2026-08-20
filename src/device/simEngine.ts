@@ -1,0 +1,450 @@
+/**
+ * Simulated BatteryBuddy device.
+ *
+ * This is not a stub that returns canned numbers — it runs a small physical
+ * model of a 12 V lead-acid battery in a vehicle, so the app exercises the same
+ * code paths it will with real hardware: real OCV/SoC behaviour, real surface
+ * charge after a drive, real crank waveforms with an inrush transient, and real
+ * degradation as internal resistance grows.
+ *
+ * That matters for two reasons: the app can be built and demonstrated with no
+ * board present, and a fault (a failing battery, a bad alternator, a parasitic
+ * drain) can be demonstrated on command rather than waited for.
+ */
+
+import {
+  CFlag,
+  Chemistry,
+  TFlag,
+  WAVEFORM_POINTS,
+  WifiState,
+  type CrankEvent,
+  type DeviceConfig,
+  type DeviceInfo,
+  type DeviceStatus,
+  type LogSample,
+  type Telemetry,
+  type WaveformPoint,
+} from './contract';
+import { CHARGING_VOLTAGE, crankDemandFactor, ocvFromSoc, socFromOcv } from '../domain/chemistry';
+import { expectedNewResistance } from '../domain/estimation';
+
+export type SimScenario =
+  | 'healthy'
+  | 'aging'
+  | 'failing'
+  | 'parasitic-drain'
+  | 'alternator-fault'
+  | 'deep-discharged';
+
+export interface SimProfile {
+  scenario: SimScenario;
+  /** Multiplier on the battery's as-new internal resistance. 1 = new. */
+  resistanceMultiplier: number;
+  /** Key-off current draw, amps. Healthy is ~0.02–0.05 A. */
+  parasiticA: number;
+  /** Regulated alternator voltage while running. */
+  alternatorV: number;
+  /** Fraction of rated capacity still available. */
+  capacityFraction: number;
+  startSoc: number;
+  ambientC: number;
+}
+
+export const SCENARIOS: Record<SimScenario, Omit<SimProfile, 'scenario'>> = {
+  healthy:            { resistanceMultiplier: 1.0, parasiticA: 0.028, alternatorV: 14.2, capacityFraction: 1.0,  startSoc: 0.92, ambientC: 22 },
+  aging:              { resistanceMultiplier: 1.6, parasiticA: 0.035, alternatorV: 14.1, capacityFraction: 0.78, startSoc: 0.80, ambientC: 22 },
+  failing:            { resistanceMultiplier: 2.4, parasiticA: 0.040, alternatorV: 14.0, capacityFraction: 0.55, startSoc: 0.62, ambientC: 5  },
+  'parasitic-drain':  { resistanceMultiplier: 1.2, parasiticA: 0.320, alternatorV: 14.2, capacityFraction: 0.95, startSoc: 0.70, ambientC: 20 },
+  'alternator-fault': { resistanceMultiplier: 1.1, parasiticA: 0.030, alternatorV: 12.9, capacityFraction: 0.92, startSoc: 0.55, ambientC: 20 },
+  'deep-discharged':  { resistanceMultiplier: 1.9, parasiticA: 0.030, alternatorV: 14.2, capacityFraction: 0.60, startSoc: 0.22, ambientC: 12 },
+};
+
+type Mode = 'parked' | 'cranking' | 'running';
+
+export interface SimOptions {
+  deviceId?: string;
+  scenario?: SimScenario;
+  config?: Partial<DeviceConfig>;
+  /** Simulated seconds per real second. 1 = real time; 600 = 10 min/s. */
+  timeScale?: number;
+  /** Seed the device with plausible history so charts are not empty on first run. */
+  seedHistory?: boolean;
+}
+
+const DEFAULT_CONFIG: DeviceConfig = {
+  chemistry: Chemistry.Flooded,
+  ratedCca: 650,
+  ratedAh: 60,
+  reserveCapacityMin: 100,
+  installedAt: Math.floor(Date.now() / 1000) - 400 * 86400,
+  shuntMicroOhm: 100,      // 100 µΩ shunt => 300 A gives 30 mV
+  vGainPpm: 0, vOffsetUv: 0, iGainPpm: 0, iOffsetUa: 0,
+  flags: 0,
+};
+
+export class SimEngine {
+  readonly info: DeviceInfo;
+  config: DeviceConfig;
+  status: DeviceStatus;
+  profile: SimProfile;
+
+  private mode: Mode = 'parked';
+  private soc: number;
+  private tempC: number;
+  private simClock: number;          // epoch seconds, simulated
+  private bootAt: number;
+  private netAh = 0;
+  private crankSeq = 1;
+  private cranks: CrankEvent[] = [];
+  private waveforms = new Map<number, WaveformPoint[]>();
+  private log: LogSample[] = [];
+  private lastLogAt = 0;
+  private restSeconds = 0;
+
+  // crank-in-progress bookkeeping
+  private crankT = 0;
+  private crankDuration = 0;
+  private crankPeakA = 0;
+  private crankVRest = 0;
+  private crankSamples: WaveformPoint[] = [];
+  private crankWillStart = true;
+
+  // running-mode bookkeeping
+  private runT = 0;
+  private runDuration = 0;
+
+  timeScale: number;
+
+  constructor(opts: SimOptions = {}) {
+    const scenario = opts.scenario ?? 'healthy';
+    this.profile = { scenario, ...SCENARIOS[scenario] };
+    this.config = { ...DEFAULT_CONFIG, ...opts.config };
+    this.timeScale = opts.timeScale ?? 1;
+    this.soc = this.profile.startSoc;
+    this.tempC = this.profile.ambientC;
+    this.simClock = Math.floor(Date.now() / 1000);
+    this.bootAt = this.simClock;
+
+    this.info = {
+      contractVersion: 1,
+      deviceId: opts.deviceId ?? 'aabbcc010203',
+      firmware: '0.9.0',
+      hardware: 'V1',
+      sampleRateHz: 4000,
+      crankCapacity: 200,
+    };
+    this.status = {
+      wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null,
+      lastErrorCode: 0, uptimeMs: 0, freeHeap: 210_000,
+    };
+
+    if (opts.seedHistory !== false) this.seedHistory();
+  }
+
+  /* ------------------------- physical model ------------------------- */
+
+  /** As-new resistance for this battery, scaled by the scenario's ageing. */
+  private get rInt(): number {
+    const base = expectedNewResistance(this.config.ratedCca, this.config.chemistry);
+    // Resistance also rises as the battery discharges, sharply below ~40%.
+    const socPenalty = this.soc < 0.4 ? 1 + (0.4 - this.soc) * 1.8 : 1;
+    return base * this.profile.resistanceMultiplier * socPenalty;
+  }
+
+  private get capacityAh(): number {
+    return this.config.ratedAh * this.profile.capacityFraction;
+  }
+
+  /** Terminal voltage for a given current draw. */
+  private terminalVolts(amps: number): number {
+    const ocv = ocvFromSoc(this.soc, this.config.chemistry, this.tempC);
+    return ocv + amps * this.rInt;
+  }
+
+  private noise(scale: number): number {
+    return (Math.random() - 0.5) * scale;
+  }
+
+  /* ------------------------------ tick ------------------------------ */
+
+  /** Advance the simulation. `realDt` is wall-clock seconds since the last call. */
+  tick(realDt: number): Telemetry {
+    const dt = realDt * this.timeScale;
+    this.simClock += dt;
+
+    // Ambient temperature drifts on a slow diurnal cycle.
+    const hour = ((this.simClock / 3600) % 24);
+    this.tempC = this.profile.ambientC + 6 * Math.sin(((hour - 9) / 24) * 2 * Math.PI) + this.noise(0.15);
+
+    let amps: number;
+    let volts: number;
+    let flags = TFlag.CONFIG_VALID | TFlag.TIME_SYNCED;
+
+    switch (this.mode) {
+      case 'parked': {
+        amps = -this.profile.parasiticA + this.noise(0.004);
+        volts = this.terminalVolts(amps) + this.noise(0.004);
+        this.restSeconds += dt;
+        if (Math.abs(amps) < 0.5) flags |= TFlag.AT_REST;
+        break;
+      }
+      case 'cranking': {
+        this.crankT += dt;
+        const t = this.crankT;
+        const p = this.crankProfileAt(t);
+        amps = p.amps;
+        volts = this.terminalVolts(amps) + this.noise(0.01);
+        flags |= TFlag.CRANK_IN_PROGRESS;
+        this.crankSamples.push({ tMs: t * 1000, volts, amps });
+        if (t >= this.crankDuration) this.finishCrank(volts);
+        break;
+      }
+      case 'running': {
+        this.runT += dt;
+        // Alternator holds a regulated voltage; charge current tapers as the
+        // battery fills, which is what a real bulk/absorption profile looks like.
+        const headroom = Math.max(0, this.profile.alternatorV - this.terminalVolts(0));
+        const accept = headroom / Math.max(1e-4, this.rInt);
+        amps = Math.min(this.capacityAh * 0.4, accept) * (1 - 0.85 * Math.max(0, this.soc - 0.8) / 0.2);
+        amps = Math.max(-5, amps) + this.noise(0.05);
+        volts = Math.min(this.profile.alternatorV, this.terminalVolts(amps)) + this.noise(0.02);
+        if (volts > CHARGING_VOLTAGE) flags |= TFlag.CHARGING;
+        flags |= TFlag.ENGINE_RUNNING;
+        this.restSeconds = 0;
+        if (this.runT >= this.runDuration) { this.mode = 'parked'; this.restSeconds = 0; }
+        break;
+      }
+    }
+
+    // Integrate charge.
+    const dAh = (amps * dt) / 3600;
+    this.netAh += dAh;
+    this.soc = Math.max(0.02, Math.min(1, this.soc + dAh / this.capacityAh));
+
+    // Slow log, once a simulated minute.
+    if (this.simClock - this.lastLogAt >= 60) {
+      this.lastLogAt = this.simClock;
+      this.log.push({ epochS: Math.floor(this.simClock), volts, amps, tempC: this.tempC, soc: this.soc });
+      if (this.log.length > 20_000) this.log.splice(0, 5000);
+    }
+
+    if (this.restSeconds > 1800) flags |= TFlag.SOC_VALID;
+    else if (this.mode !== 'cranking') flags |= TFlag.SOC_VALID;
+    if (this.cranks.length > 0) flags |= TFlag.SOH_VALID;
+
+    this.status.uptimeMs = Math.floor((this.simClock - this.bootAt) * 1000);
+
+    return {
+      uptimeMs: this.status.uptimeMs,
+      volts, amps, tempC: this.tempC,
+      soc: this.soc,
+      soh: null, // the app computes SoH from crank history; device leaves it null
+      netAh: this.netAh,
+      crankCount: this.cranks.length,
+      flags,
+      receivedAt: Date.now(),
+    };
+  }
+
+  /* ----------------------------- cranking ---------------------------- */
+
+  /** Current at time t into a crank: locked-rotor inrush decaying to a steady
+   *  cranking draw, then release when the engine catches. */
+  private crankProfileAt(t: number): { amps: number } {
+    const steady = this.crankPeakA * 0.45;
+    const inrush = this.crankPeakA * Math.exp(-t / 0.035);
+    const base = -(steady + inrush);
+    // Compression pulses — the starter loads unevenly as cylinders come up.
+    const pulse = 1 + 0.12 * Math.sin(t * 2 * Math.PI * 7);
+    return { amps: base * pulse };
+  }
+
+  /** Trigger a start. Returns false if the engine is already running. */
+  startEngine(runSeconds = 900): boolean {
+    if (this.mode !== 'parked') return false;
+    this.mode = 'cranking';
+    this.crankT = 0;
+    this.crankSamples = [];
+    this.crankVRest = this.terminalVolts(0);
+    // Cold engines need more current, and a weak battery cranks longer.
+    const demand = crankDemandFactor(this.tempC);
+    this.crankPeakA = 190 * demand * (1 + (1 - this.profile.capacityFraction) * 0.25);
+    this.crankDuration = 0.55 * demand * (this.profile.resistanceMultiplier > 2 ? 1.9 : 1);
+    // A badly degraded battery in the cold may not start the car at all.
+    this.crankWillStart = !(this.soc < 0.3 && this.profile.resistanceMultiplier > 2);
+    if (!this.crankWillStart) this.crankDuration *= 2.5;
+    this.runDuration = runSeconds;
+    this.runT = 0;
+    return true;
+  }
+
+  private finishCrank(_lastV: number) {
+    const samples = this.crankSamples;
+    const vMin = Math.min(...samples.map((s) => s.volts));
+    const iPeak = Math.min(...samples.map((s) => s.amps));
+
+    const decimated = decimatePreservingDip(samples, WAVEFORM_POINTS);
+    let flags = CFlag.WAVEFORM_STORED | CFlag.TEMP_VALID;
+    if (this.restSeconds < 1800) flags |= CFlag.REST_UNCERTAIN;
+    if (!this.crankWillStart) flags |= CFlag.NO_START;
+    if (Math.abs(iPeak) > 3276) flags |= CFlag.CURRENT_CLIPPED;
+
+    const dV = this.crankVRest - vMin;
+    const dI = Math.abs(iPeak);
+    const rMeasured = dI > 0 ? dV / dI : 0;
+
+    const ev: CrankEvent = {
+      seq: this.crankSeq++,
+      uptimeMs: this.status.uptimeMs,
+      epochS: Math.floor(this.simClock),
+      vRest: this.crankVRest,
+      vMin,
+      iPeak,
+      durationMs: Math.round(this.crankDuration * 1000),
+      rInt: rMeasured,
+      ccaEst: 0,
+      tempC: this.tempC,
+      sampleCount: decimated.length,
+      flags,
+    };
+    this.cranks.unshift(ev);
+    this.waveforms.set(ev.seq, decimated);
+    if (this.cranks.length > this.info.crankCapacity) {
+      const dropped = this.cranks.pop();
+      if (dropped) this.waveforms.delete(dropped.seq);
+    }
+
+    this.mode = this.crankWillStart ? 'running' : 'parked';
+    this.restSeconds = 0;
+    this.crankSamples = [];
+  }
+
+  /* ------------------------------ history ---------------------------- */
+
+  /** Populate plausible past history so first launch is not an empty app. */
+  private seedHistory() {
+    const days = 120;
+    const now = Math.floor(Date.now() / 1000);
+    // Resistance has been growing over the battery's life toward its current value.
+    for (let d = days; d >= 1; d--) {
+      const t = now - d * 86400;
+      const aged = 1 + (this.profile.resistanceMultiplier - 1) * ((days - d) / days);
+      const temp = this.profile.ambientC + 8 * Math.sin((d / 30) * Math.PI) + (Math.random() - 0.5) * 3;
+      const startsToday = 1 + Math.floor(Math.random() * 3);
+      for (let k = 0; k < startsToday; k++) {
+        const base = expectedNewResistance(this.config.ratedCca, this.config.chemistry) * aged;
+        const soc = 0.78 + Math.random() * 0.16;
+        const vRest = ocvFromSoc(soc, this.config.chemistry, temp);
+        const demand = crankDemandFactor(temp);
+        const iPeak = -(190 * demand * 0.45 + 190 * demand * 0.35);
+        const vMin = vRest + iPeak * base;
+        this.cranks.push({
+          seq: this.crankSeq++,
+          uptimeMs: 0,
+          epochS: t + k * 21600 + Math.floor(Math.random() * 3600),
+          vRest, vMin, iPeak,
+          durationMs: Math.round(550 * demand),
+          rInt: (vRest - vMin) / Math.abs(iPeak),
+          ccaEst: 0,
+          tempC: temp,
+          sampleCount: 0,
+          flags: CFlag.TEMP_VALID,
+        });
+      }
+      for (let h = 0; h < 24; h += 2) {
+        this.log.push({
+          epochS: t + h * 3600,
+          volts: ocvFromSoc(0.8 + Math.random() * 0.15, this.config.chemistry, temp),
+          amps: -this.profile.parasiticA,
+          tempC: temp,
+          soc: 0.8 + Math.random() * 0.15,
+        });
+      }
+    }
+    this.cranks.sort((a, b) => (b.epochS ?? 0) - (a.epochS ?? 0));
+    this.log.sort((a, b) => a.epochS - b.epochS);
+    this.lastLogAt = this.simClock;
+  }
+
+  /* ------------------------------- reads ----------------------------- */
+
+  listCranks(sinceSeq = 0): CrankEvent[] {
+    return this.cranks.filter((c) => c.seq > sinceSeq);
+  }
+
+  getWaveform(seq: number): WaveformPoint[] | null {
+    const stored = this.waveforms.get(seq);
+    if (stored) return stored;
+    const ev = this.cranks.find((c) => c.seq === seq);
+    // Seeded history has no stored waveform; synthesize one from the record so
+    // the detail screen still has something faithful to show.
+    return ev ? synthesizeWaveform(ev) : null;
+  }
+
+  getSamples(sinceEpoch = 0, untilEpoch = Number.MAX_SAFE_INTEGER): LogSample[] {
+    return this.log.filter((s) => s.epochS >= sinceEpoch && s.epochS <= untilEpoch);
+  }
+
+  /* ------------------------------ commands --------------------------- */
+
+  setConfig(c: DeviceConfig) { this.config = { ...c }; }
+  zeroCoulomb(socPermille: number) { this.netAh = 0; this.soc = socPermille / 1000; }
+  clearCranks() { this.cranks = []; this.waveforms.clear(); }
+  setWifi(ssid: string) {
+    this.status = { ...this.status, wifi: WifiState.Connected, ssid, rssi: -52, ip: '192.168.1.87' };
+  }
+  forgetWifi() {
+    this.status = { ...this.status, wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null };
+  }
+  setScenario(scenario: SimScenario) {
+    this.profile = { scenario, ...SCENARIOS[scenario] };
+    this.soc = this.profile.startSoc;
+  }
+  /** Jump the simulated clock forward — used by the demo controls. */
+  advanceHours(h: number) {
+    const dt = h * 3600;
+    this.simClock += dt;
+    const drain = (this.profile.parasiticA * dt) / 3600;
+    this.soc = Math.max(0.02, this.soc - drain / this.capacityAh);
+    this.restSeconds += dt;
+  }
+  get currentSoc() { return this.soc; }
+  get currentMode() { return this.mode; }
+}
+
+/* --------------------------- helpers ------------------------------- */
+
+/**
+ * Decimate a high-rate capture to N points while preserving the voltage minimum
+ * in each bucket. A naive every-Nth-sample decimation routinely drops the actual
+ * dip, which is the one number the whole measurement depends on.
+ */
+export function decimatePreservingDip(samples: WaveformPoint[], n: number): WaveformPoint[] {
+  if (samples.length <= n) return samples;
+  const out: WaveformPoint[] = [];
+  const bucket = samples.length / n;
+  for (let i = 0; i < n; i++) {
+    const lo = Math.floor(i * bucket);
+    const hi = Math.min(samples.length, Math.floor((i + 1) * bucket));
+    let worst = samples[lo];
+    for (let j = lo; j < hi; j++) if (samples[j].volts < worst.volts) worst = samples[j];
+    out.push(worst);
+  }
+  return out;
+}
+
+/** Rebuild a plausible waveform from a crank record's summary statistics. */
+function synthesizeWaveform(ev: CrankEvent): WaveformPoint[] {
+  const pts: WaveformPoint[] = [];
+  const dur = ev.durationMs / 1000;
+  const steady = Math.abs(ev.iPeak) * 0.55;
+  const inrushPeak = Math.abs(ev.iPeak) - steady;
+  for (let i = 0; i < WAVEFORM_POINTS; i++) {
+    const t = (i / (WAVEFORM_POINTS - 1)) * dur;
+    const amps = -(steady + inrushPeak * Math.exp(-t / 0.035)) * (1 + 0.1 * Math.sin(t * 2 * Math.PI * 7));
+    const r = ev.rInt || 0.005;
+    pts.push({ tMs: t * 1000, volts: ev.vRest + amps * r, amps });
+  }
+  return pts;
+}

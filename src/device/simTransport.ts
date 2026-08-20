@@ -1,0 +1,169 @@
+/**
+ * Simulator transport — drives a SimEngine on a timer and presents it through
+ * the same Transport interface the BLE stack implements.
+ *
+ * Latency and failure are deliberately simulated. A transport that always
+ * succeeds instantly trains the UI to assume it will, and then the first real
+ * BLE connection exposes every missing loading and error state at once.
+ */
+
+import { Command, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
+import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
+import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress } from './transport';
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export class SimTransport implements Transport {
+  readonly kind = 'sim' as const;
+  readonly id: string;
+  readonly engine: SimEngine;
+
+  private emitter = new StateEmitter();
+  private listeners = new Set<(t: Telemetry) => void>();
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private lastTick = Date.now();
+  /** Simulated BLE round-trip latency, ms. */
+  private latency = 120;
+
+  constructor(opts: SimOptions = {}) {
+    this.engine = new SimEngine(opts);
+    this.id = `sim:${this.engine.info.deviceId}`;
+  }
+
+  get state(): ConnectionState { return this.emitter.value; }
+  onConnectionChange(cb: (s: ConnectionState) => void) { return this.emitter.subscribe(cb); }
+
+  async connect(): Promise<void> {
+    this.emitter.set({ phase: 'connecting' });
+    await sleep(this.latency * 3);
+    this.emitter.set({ phase: 'discovering' });
+    await sleep(this.latency * 2);
+    this.startStreaming();
+    this.emitter.set({ phase: 'ready' });
+  }
+
+  async disconnect(): Promise<void> {
+    this.stopStreaming();
+    this.emitter.set({ phase: 'disconnected' });
+  }
+
+  private startStreaming() {
+    if (this.timer) return;
+    this.lastTick = Date.now();
+    this.timer = setInterval(() => {
+      const now = Date.now();
+      const dt = (now - this.lastTick) / 1000;
+      this.lastTick = now;
+      const t = this.engine.tick(dt);
+      for (const l of this.listeners) l(t);
+    }, 200);
+  }
+
+  private stopStreaming() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+  }
+
+  subscribeTelemetry(onSample: (t: Telemetry) => void): () => void {
+    this.listeners.add(onSample);
+    return () => { this.listeners.delete(onSample); };
+  }
+
+  async readInfo(): Promise<DeviceInfo> { await sleep(this.latency); return this.engine.info; }
+  async readConfig(): Promise<DeviceConfig> { await sleep(this.latency); return { ...this.engine.config }; }
+  async writeConfig(c: DeviceConfig): Promise<void> { await sleep(this.latency * 2); this.engine.setConfig(c); }
+  async readStatus(): Promise<DeviceStatus> { await sleep(this.latency); return { ...this.engine.status }; }
+
+  async listCranks(sinceSeq = 0, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]> {
+    const all = this.engine.listCranks(sinceSeq);
+    // Mimic the chunked pull so progress UI is exercised.
+    const perChunk = 5;
+    const chunks = Math.max(1, Math.ceil(all.length / perChunk));
+    for (let i = 0; i < chunks; i++) {
+      await sleep(this.latency / 2);
+      onProgress?.({ fraction: (i + 1) / chunks, label: `Reading crank events ${Math.min((i + 1) * perChunk, all.length)}/${all.length}` });
+    }
+    return all;
+  }
+
+  async getWaveform(seq: number, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]> {
+    const wf = this.engine.getWaveform(seq);
+    if (!wf) throw new Error(`No waveform stored for crank #${seq}`);
+    const chunks = 6;
+    for (let i = 0; i < chunks; i++) {
+      await sleep(this.latency / 2);
+      onProgress?.({ fraction: (i + 1) / chunks, label: 'Downloading waveform' });
+    }
+    return wf;
+  }
+
+  async getSamples(sinceEpoch = 0, untilEpoch = Number.MAX_SAFE_INTEGER, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]> {
+    const all = this.engine.getSamples(sinceEpoch, untilEpoch);
+    const chunks = Math.max(1, Math.ceil(all.length / 200));
+    for (let i = 0; i < Math.min(chunks, 10); i++) {
+      await sleep(this.latency / 3);
+      onProgress?.({ fraction: (i + 1) / Math.min(chunks, 10), label: 'Downloading history' });
+    }
+    return all;
+  }
+
+  async sendCommand(cmd: Command, arg?: Uint8Array): Promise<void> {
+    await sleep(this.latency);
+    const dv = arg ? new DataView(arg.buffer, arg.byteOffset, arg.byteLength) : null;
+    switch (cmd) {
+      case Command.ZeroCoulomb: this.engine.zeroCoulomb(dv?.getUint16(0, true) ?? 1000); break;
+      case Command.ClearCranks: this.engine.clearCranks(); break;
+      case Command.ForgetWifi: this.engine.forgetWifi(); break;
+      case Command.SetWifi: {
+        if (arg) {
+          const ssidLen = arg[0];
+          let ssid = '';
+          for (let i = 0; i < ssidLen; i++) ssid += String.fromCharCode(arg[1 + i]);
+          await sleep(900); // provisioning takes a moment on real hardware
+          this.engine.setWifi(ssid);
+        }
+        break;
+      }
+      case Command.Reboot:
+      case Command.FactoryReset:
+        this.emitter.set({ phase: 'disconnected' });
+        this.stopStreaming();
+        await sleep(1200);
+        this.startStreaming();
+        this.emitter.set({ phase: 'ready' });
+        break;
+      default: break;
+    }
+  }
+
+  /* ---- simulator-only controls, used by the demo panel ---- */
+  startEngine(runSeconds?: number) { return this.engine.startEngine(runSeconds); }
+  setScenario(s: SimScenario) { this.engine.setScenario(s); }
+  advanceHours(h: number) { this.engine.advanceHours(h); }
+  setTimeScale(x: number) { this.engine.timeScale = x; }
+}
+
+/** Discovery for simulated devices — one per scenario would be noise, so we
+ *  advertise a small fleet that makes the fleet view meaningful on first run. */
+export class SimScanner implements Scanner {
+  readonly kind = 'sim' as const;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  static readonly FLEET: { deviceId: string; name: string; scenario: SimScenario }[] = [
+    { deviceId: 'aabbcc010203', name: 'BBUD-0203', scenario: 'healthy' },
+    { deviceId: 'aabbcc040506', name: 'BBUD-0506', scenario: 'aging' },
+    { deviceId: 'aabbcc070809', name: 'BBUD-0809', scenario: 'failing' },
+  ];
+
+  async start(onFound: (d: DiscoveredDevice) => void): Promise<void> {
+    let i = 0;
+    const emit = () => {
+      if (i >= SimScanner.FLEET.length) return;
+      const f = SimScanner.FLEET[i++];
+      onFound({ id: `sim:${f.deviceId}`, deviceId: f.deviceId, name: f.name, rssi: -45 - i * 12, kind: 'sim' });
+      this.timer = setTimeout(emit, 450);
+    };
+    this.timer = setTimeout(emit, 350);
+  }
+
+  stop() { if (this.timer) { clearTimeout(this.timer); this.timer = null; } }
+}

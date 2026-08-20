@@ -1,0 +1,146 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, View, Text } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import Constants from 'expo-constants';
+
+import { useApp } from '../state/store';
+import type { DiscoveredDevice, Scanner } from '../device/transport';
+import { SimScanner } from '../device/simTransport';
+import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
+import { radius, space, type as T, useTheme } from '../ui/theme';
+
+/** Expo Go has no BLE native module, and the iOS Simulator has no radio. */
+const BLE_AVAILABLE =
+  Constants.appOwnership !== 'expo' && Platform.OS !== 'web';
+
+export default function ConnectScreen() {
+  const t = useTheme();
+  const router = useRouter();
+  const { vehicleId } = useLocalSearchParams<{ vehicleId?: string }>();
+  const { connectTo, refreshFleet } = useApp();
+
+  const [found, setFound] = useState<DiscoveredDevice[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [connectingId, setConnectingId] = useState<string | null>(null);
+  const scanners = useRef<Scanner[]>([]);
+
+  const startScan = useCallback(async () => {
+    setError(null);
+    setFound([]);
+    setScanning(true);
+    stopScan();
+
+    const add = (d: DiscoveredDevice) =>
+      setFound((prev) => (prev.some((p) => p.id === d.id) ? prev : [...prev, d]));
+
+    const sim = new SimScanner();
+    scanners.current.push(sim);
+    void sim.start(add);
+
+    if (BLE_AVAILABLE) {
+      try {
+        const { BleScanner } = require('../device/bleTransport') as typeof import('../device/bleTransport');
+        const ble = new BleScanner();
+        scanners.current.push(ble);
+        await ble.start(add);
+      } catch (e: any) {
+        setError(e?.message ?? 'Bluetooth unavailable');
+      }
+    }
+
+    setTimeout(() => { stopScan(); setScanning(false); }, 12_000);
+  }, []);
+
+  const stopScan = () => {
+    scanners.current.forEach((s) => { try { s.stop(); } catch {} });
+    scanners.current = [];
+  };
+
+  useEffect(() => {
+    void startScan();
+    return stopScan;
+  }, [startScan]);
+
+  const pick = async (d: DiscoveredDevice) => {
+    setConnectingId(d.id);
+    setError(null);
+    try {
+      stopScan();
+      await connectTo(d, vehicleId ?? null);
+      await refreshFleet();
+      if (vehicleId) router.back();
+      else router.replace({ pathname: '/commission', params: { deviceId: d.deviceId ?? '' } });
+    } catch (e: any) {
+      setError(e?.message ?? String(e));
+    } finally {
+      setConnectingId(null);
+    }
+  };
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+        <Title>Nearby monitors</Title>
+        <Body dim>
+          Make sure the vehicle's ignition has been on at least once so the monitor is awake and advertising.
+        </Body>
+
+        {!BLE_AVAILABLE ? (
+          <Card style={{ borderColor: t.watch + '55' }}>
+            <Heading>Bluetooth is not available here</Heading>
+            <Caption style={{ marginTop: 4 }}>
+              {Platform.OS === 'web'
+                ? 'The web build cannot use Bluetooth. '
+                : 'Expo Go and the iOS Simulator have no Bluetooth radio. '}
+              Build a development client to talk to real hardware. The simulated monitors below work everywhere and
+              behave the same as the real thing.
+            </Caption>
+          </Card>
+        ) : null}
+
+        {error ? (
+          <Card style={{ borderColor: t.bad + '55' }}>
+            <Heading>Could not connect</Heading>
+            <Caption style={{ marginTop: 4, color: t.bad }}>{error}</Caption>
+          </Card>
+        ) : null}
+
+        <SectionHeader
+          title={scanning ? 'Scanning…' : `${found.length} found`}
+          action={scanning ? <ActivityIndicator size="small" /> : <Pressable onPress={() => void startScan()}><Caption>Scan again</Caption></Pressable>}
+        />
+
+        {found.map((d) => (
+          <Card key={d.id} onPress={() => void pick(d)}>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <View style={{ flex: 1 }}>
+                <Row gap={space.sm}>
+                  <Heading>{d.name}</Heading>
+                  {d.kind === 'sim' ? <Pill label="Simulated" color={t.accent} /> : null}
+                </Row>
+                <Caption>
+                  {d.deviceId ? `ID ${d.deviceId}` : d.id}
+                  {d.rssi != null ? ` · ${d.rssi} dBm` : ''}
+                </Caption>
+              </View>
+              {connectingId === d.id ? <ActivityIndicator size="small" /> : <Caption>Connect ›</Caption>}
+            </Row>
+          </Card>
+        ))}
+
+        {!scanning && found.length === 0 ? (
+          <Card>
+            <Body dim>Nothing found. Check that the monitor has power and is within a few metres.</Body>
+          </Card>
+        ) : null}
+
+        <Divider />
+        <Caption>
+          Simulated monitors run a full physical model of a battery — voltage, current, temperature and crank
+          waveforms — so every screen in the app can be exercised and demonstrated without hardware present.
+        </Caption>
+      </ScrollView>
+    </Screen>
+  );
+}

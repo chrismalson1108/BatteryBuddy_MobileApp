@@ -1,0 +1,257 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ScrollView, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
+
+import { useApp } from '../state/store';
+import { SimTransport } from '../device/simTransport';
+import { SCENARIOS, type SimScenario } from '../device/simEngine';
+import { Command, TFlag, WifiState, type DeviceInfo, type DeviceStatus } from '../device/contract';
+import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
+import { radius, space, type as T, useTheme } from '../ui/theme';
+
+const FLAG_NAMES: [number, string][] = [
+  [TFlag.ENGINE_RUNNING, 'ENGINE_RUNNING'],
+  [TFlag.AT_REST, 'AT_REST'],
+  [TFlag.CHARGING, 'CHARGING'],
+  [TFlag.CRANK_IN_PROGRESS, 'CRANK'],
+  [TFlag.SOC_VALID, 'SOC_VALID'],
+  [TFlag.SOH_VALID, 'SOH_VALID'],
+  [TFlag.TIME_SYNCED, 'TIME_SYNCED'],
+  [TFlag.CONFIG_VALID, 'CONFIG_VALID'],
+];
+
+export default function DiagnosticsScreen() {
+  const t = useTheme();
+  const { width } = useWindowDimensions();
+  const { transport, telemetry, liveSoc, connection, sendCommand,
+          simStartEngine, simSetScenario, simAdvanceHours, simSetTimeScale } = useApp();
+
+  const [info, setInfo] = useState<DeviceInfo | null>(null);
+  const [status, setStatus] = useState<DeviceStatus | null>(null);
+  const [scenario, setScenario] = useState<SimScenario>('healthy');
+  const [timeScale, setTimeScale] = useState(1);
+
+  const vBuf = useRef<number[]>([]);
+  const aBuf = useRef<number[]>([]);
+  const [, force] = useState(0);
+
+  const isSim = transport instanceof SimTransport;
+
+  useEffect(() => {
+    if (!transport) return;
+    void transport.readInfo().then(setInfo).catch(() => {});
+    void transport.readStatus().then(setStatus).catch(() => {});
+  }, [transport]);
+
+  useEffect(() => {
+    if (!telemetry) return;
+    vBuf.current = [...vBuf.current, telemetry.volts].slice(-120);
+    aBuf.current = [...aBuf.current, telemetry.amps].slice(-120);
+    force((n) => n + 1);
+  }, [telemetry]);
+
+  if (!transport) {
+    return (
+      <Screen>
+        <View style={{ padding: space.xl }}>
+          <Body dim>Not connected to a monitor. Connect from a vehicle screen to see live diagnostics.</Body>
+        </View>
+      </Screen>
+    );
+  }
+
+  const sparkW = width - space.lg * 4;
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+
+        {/* ---------------- raw live values ---------------- */}
+        <Card>
+          <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
+            <Heading>Live signal</Heading>
+            <Pill label={connection.phase} color={connection.phase === 'ready' ? t.good : t.watch} />
+          </Row>
+
+          {telemetry ? (
+            <>
+              <Row gap={space.lg}>
+                <Stat label="Voltage" value={telemetry.volts.toFixed(4)} unit="V" />
+                <Stat label="Current" value={telemetry.amps.toFixed(4)} unit="A" />
+                <Stat label="Temp" value={telemetry.tempC.toFixed(2)} unit="°C" />
+              </Row>
+              <Divider />
+              <Row gap={space.lg}>
+                <Stat label="Net charge" value={telemetry.netAh.toFixed(3)} unit="Ah" />
+                <Stat label="Device SoC" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
+                <Stat label="App SoC" value={liveSoc ? (liveSoc.soc * 100).toFixed(1) : '—'} unit="%" />
+              </Row>
+              <Divider />
+              <Row gap={space.lg}>
+                <Stat label="Uptime" value={fmtUptime(telemetry.uptimeMs)} />
+                <Stat label="Cranks stored" value={String(telemetry.crankCount)} />
+                <Stat label="SoC confidence" value={liveSoc ? (liveSoc.confidence * 100).toFixed(0) : '—'} unit="%" />
+              </Row>
+
+              <View style={{ marginTop: space.md }}>
+                <Caption>Terminal voltage (last {vBuf.current.length} samples)</Caption>
+                <Sparkline values={vBuf.current} width={sparkW} height={44} color={t.accent} />
+                <Caption style={{ marginTop: space.sm }}>Current</Caption>
+                <Sparkline values={aBuf.current} width={sparkW} height={44} color={t.watch} />
+              </View>
+
+              <Divider />
+              <Caption>Flags · 0x{telemetry.flags.toString(16).padStart(2, '0')}</Caption>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {FLAG_NAMES.map(([bit, name]) => {
+                  const on = (telemetry.flags & bit) !== 0;
+                  return (
+                    <View key={name} style={{
+                      paddingHorizontal: 8, paddingVertical: 3, borderRadius: radius.sm,
+                      backgroundColor: on ? t.good + '22' : t.surfaceAlt,
+                    }}>
+                      <Text style={[T.mono, { fontSize: 10, color: on ? t.good : t.textFaint }]}>{name}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+              <Caption style={{ marginTop: space.sm }}>
+                Rest timer: {liveSoc ? fmtDuration(liveSoc.restedSeconds) : '—'} · since anchor:{' '}
+                {liveSoc ? fmtDuration(liveSoc.secondsSinceAnchor) : '—'}
+              </Caption>
+            </>
+          ) : (
+            <Body dim>Waiting for the first telemetry frame…</Body>
+          )}
+        </Card>
+
+        {/* ---------------- device ---------------- */}
+        <SectionHeader title="Device" />
+        <Card>
+          {info ? (
+            <>
+              <KeyValue k="Device ID" v={info.deviceId} />
+              <KeyValue k="Firmware" v={info.firmware} />
+              <KeyValue k="Hardware" v={info.hardware} />
+              <KeyValue k="Contract version" v={String(info.contractVersion)} />
+              <KeyValue k="Sample rate" v={`${info.sampleRateHz} Hz`} />
+              <KeyValue k="Crank buffer" v={`${info.crankCapacity} events`} />
+            </>
+          ) : <Body dim>Reading…</Body>}
+          {status ? (
+            <>
+              <Divider />
+              <KeyValue k="WiFi" v={WifiState[status.wifi] ?? String(status.wifi)} />
+              {status.ssid ? <KeyValue k="Network" v={`${status.ssid}${status.rssi ? ` (${status.rssi} dBm)` : ''}`} /> : null}
+              {status.ip ? <KeyValue k="Address" v={status.ip} /> : null}
+              <KeyValue k="Free heap" v={`${(status.freeHeap / 1024).toFixed(0)} KB`} />
+            </>
+          ) : null}
+        </Card>
+
+        {/* ---------------- commands ---------------- */}
+        <SectionHeader title="Commands" />
+        <Card>
+          <View style={{ gap: space.sm }}>
+            <Button label="Force an open-circuit reading" variant="secondary" onPress={() => void sendCommand(Command.ForceOcv)} />
+            <Button
+              label="Re-anchor charge counter to 100%"
+              variant="secondary"
+              onPress={() => {
+                Alert.alert(
+                  'Re-anchor the charge counter?',
+                  'Only do this immediately after a full charge. It tells the device to treat the battery as 100% full right now, which resets accumulated counting drift.',
+                  [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Anchor at 100%', onPress: () => void sendCommand(Command.ZeroCoulomb, u16(1000)) },
+                  ]
+                );
+              }}
+            />
+            <Button label="Reboot device" variant="ghost" onPress={() => void sendCommand(Command.Reboot)} />
+          </View>
+        </Card>
+
+        {/* ---------------- simulator controls ---------------- */}
+        {isSim ? (
+          <>
+            <SectionHeader title="Simulator" />
+            <Card style={{ borderColor: t.accent + '55' }}>
+              <Body dim style={{ marginBottom: space.md }}>
+                This monitor is simulated. These controls drive the physical model directly — useful for showing a
+                fault on demand instead of waiting for one.
+              </Body>
+
+              <Caption>Battery condition</Caption>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, marginBottom: space.md }}>
+                {(Object.keys(SCENARIOS) as SimScenario[]).map((s) => (
+                  <Pressable
+                    key={s}
+                    onPress={() => { setScenario(s); simSetScenario(s); }}
+                    style={{
+                      paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.pill,
+                      backgroundColor: scenario === s ? t.accent : t.surfaceAlt,
+                    }}
+                  >
+                    <Text style={[T.caption, { color: scenario === s ? '#fff' : t.textDim, fontWeight: '600' }]}>
+                      {s.replace(/-/g, ' ')}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+
+              <Button label="Start the engine" onPress={simStartEngine} />
+
+              <Row style={{ marginTop: space.md }} gap={space.sm}>
+                <Button label="+1 h" variant="secondary" style={{ flex: 1 }} onPress={() => simAdvanceHours(1)} />
+                <Button label="+8 h" variant="secondary" style={{ flex: 1 }} onPress={() => simAdvanceHours(8)} />
+                <Button label="+3 d" variant="secondary" style={{ flex: 1 }} onPress={() => simAdvanceHours(72)} />
+              </Row>
+
+              <Caption style={{ marginTop: space.md }}>Time scale · {timeScale}× real time</Caption>
+              <Row gap={space.sm} style={{ marginTop: 6 }}>
+                {[1, 60, 600, 3600].map((x) => (
+                  <Pressable
+                    key={x}
+                    onPress={() => { setTimeScale(x); simSetTimeScale(x); }}
+                    style={{
+                      flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: radius.sm,
+                      backgroundColor: timeScale === x ? t.accent : t.surfaceAlt,
+                    }}
+                  >
+                    <Text style={[T.caption, { color: timeScale === x ? '#fff' : t.textDim, fontWeight: '700' }]}>
+                      {x === 1 ? 'real' : `${x}×`}
+                    </Text>
+                  </Pressable>
+                ))}
+              </Row>
+              <Caption style={{ marginTop: space.sm }}>
+                At 600× a full day of parasitic drain plays out in under three minutes, which is enough to watch the
+                charge estimate fall and the low-battery alert fire.
+              </Caption>
+            </Card>
+          </>
+        ) : null}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+function u16(v: number): Uint8Array {
+  const b = new Uint8Array(2);
+  new DataView(b.buffer).setUint16(0, v, true);
+  return b;
+}
+
+function fmtUptime(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+
+function fmtDuration(sec: number): string {
+  if (sec < 60) return `${Math.floor(sec)}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+  if (sec < 86400) return `${(sec / 3600).toFixed(1)}h`;
+  return `${(sec / 86400).toFixed(1)}d`;
+}

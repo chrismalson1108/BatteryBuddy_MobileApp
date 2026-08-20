@@ -1,0 +1,93 @@
+/**
+ * Transport abstraction.
+ *
+ * BLE, LAN WiFi and the simulator all implement this identical interface, so
+ * every screen above it is written once. Swapping a simulated device for a real
+ * one is a constructor change, not a rewrite — which is also what keeps the
+ * simulator honest, because it has to satisfy the same contract the radio does.
+ */
+
+import type {
+  CrankEvent,
+  DeviceConfig,
+  DeviceInfo,
+  DeviceStatus,
+  LogSample,
+  Telemetry,
+  WaveformPoint,
+} from './contract';
+import type { Command } from './contract';
+
+export type TransportKind = 'ble' | 'wifi' | 'sim';
+
+export type ConnectionState =
+  | { phase: 'disconnected' }
+  | { phase: 'scanning' }
+  | { phase: 'connecting' }
+  | { phase: 'discovering' }   // GATT service discovery / MTU negotiation
+  | { phase: 'ready' }
+  | { phase: 'error'; message: string; recoverable: boolean };
+
+export interface DiscoveredDevice {
+  id: string;              // platform handle (BLE peripheral id / IP / 'sim')
+  deviceId: string | null; // the 12-hex BatteryBuddy id, if advertised
+  name: string;
+  rssi: number | null;
+  kind: TransportKind;
+}
+
+export interface TransportProgress {
+  /** 0..1 for long bulk pulls, so the UI can show something truthful. */
+  fraction: number;
+  label: string;
+}
+
+export interface Transport {
+  readonly kind: TransportKind;
+  /** Platform handle this transport was opened against. */
+  readonly id: string;
+
+  connect(): Promise<void>;
+  disconnect(): Promise<void>;
+
+  readInfo(): Promise<DeviceInfo>;
+  readConfig(): Promise<DeviceConfig>;
+  writeConfig(config: DeviceConfig): Promise<void>;
+  readStatus(): Promise<DeviceStatus>;
+
+  /** Returns an unsubscribe function. */
+  subscribeTelemetry(onSample: (t: Telemetry) => void): () => void;
+  onConnectionChange(cb: (s: ConnectionState) => void): () => void;
+  get state(): ConnectionState;
+
+  listCranks(sinceSeq?: number, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]>;
+  getWaveform(seq: number, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]>;
+  getSamples(sinceEpoch?: number, untilEpoch?: number, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]>;
+
+  sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
+}
+
+export interface Scanner {
+  readonly kind: TransportKind;
+  start(onFound: (d: DiscoveredDevice) => void): Promise<void>;
+  stop(): void;
+}
+
+/** Small helper for the connection-state fan-out every transport needs. */
+export class StateEmitter {
+  private listeners = new Set<(s: ConnectionState) => void>();
+  private current: ConnectionState = { phase: 'disconnected' };
+
+  get value() { return this.current; }
+
+  set(s: ConnectionState) {
+    this.current = s;
+    for (const l of this.listeners) l(s);
+  }
+
+  subscribe(cb: (s: ConnectionState) => void): () => void {
+    this.listeners.add(cb);
+    cb(this.current);
+    return () => { this.listeners.delete(cb); };
+  }
+}

@@ -1,98 +1,159 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import React, { useCallback, useState } from 'react';
+import { FlatList, Pressable, RefreshControl, View, Text } from 'react-native';
+import { Link, useFocusEffect, useRouter } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { useApp, type VehicleSummary } from '../state/store';
+import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../ui/components';
+import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../ui/theme';
+import { socQuality } from '../domain/estimation';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
+export default function FleetScreen() {
+  const t = useTheme();
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { fleet, alerts, ready, refreshFleet, seedDemoFleet } = useApp();
+  const [refreshing, setRefreshing] = useState(false);
+
+  useFocusEffect(useCallback(() => { void refreshFleet(); }, [refreshFleet]));
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    try { await refreshFleet(); } finally { setRefreshing(false); }
+  };
+
+  const critical = alerts.filter((a) => a.severity === 'critical').length;
+  const warnings = alerts.filter((a) => a.severity === 'warn').length;
+
+  if (ready && fleet.length === 0) {
     return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
+      <Screen>
+        <EmptyState
+          title="No vehicles yet"
+          body="Add a BatteryBuddy monitor to start tracking a battery, or load a demo fleet to explore the app without hardware."
+          action={
+            <View style={{ gap: space.sm, width: 260 }}>
+              <Button label="Add a monitor" onPress={() => router.push('/connect')} />
+              <Button label="Load demo fleet" variant="secondary" onPress={() => void seedDemoFleet()} />
+            </View>
+          }
+        />
+      </Screen>
     );
   }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
+
   return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
+    <Screen>
+      <FlatList
+        data={fleet}
+        keyExtractor={(v) => v.vehicle.id}
+        contentContainerStyle={{ padding: space.lg, paddingBottom: insets.bottom + 90, gap: space.md }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.textDim} />}
+        ListHeaderComponent={
+          alerts.length ? (
+            <Pressable onPress={() => router.push('/alerts')}>
+              <View style={{
+                flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md,
+                borderRadius: radius.md, marginBottom: space.xs,
+                backgroundColor: (critical ? t.bad : t.watch) + '18',
+                borderWidth: 1, borderColor: (critical ? t.bad : t.watch) + '40',
+              }}>
+                <HealthDot color={critical ? t.bad : t.watch} size={12} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[T.label, { color: critical ? t.bad : t.watch }]}>
+                    {critical ? `${critical} need${critical === 1 ? 's' : ''} attention now` : `${warnings} thing${warnings === 1 ? '' : 's'} to watch`}
+                  </Text>
+                  <Caption>Tap to review</Caption>
+                </View>
+              </View>
+            </Pressable>
+          ) : null
+        }
+        renderItem={({ item }) => <VehicleCard summary={item} onPress={() => router.push(`/vehicle/${item.vehicle.id}`)} />}
+        ListFooterComponent={
+          <View style={{ gap: space.sm, marginTop: space.lg }}>
+            <Button label="Add a monitor" variant="secondary" onPress={() => router.push('/connect')} />
+            <Link href="/settings" asChild>
+              <Pressable style={{ alignItems: 'center', padding: space.sm }}>
+                <Caption>Settings</Caption>
+              </Pressable>
+            </Link>
+          </View>
+        }
+      />
+    </Screen>
   );
 }
 
-export default function HomeScreen() {
+function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: () => void }) {
+  const t = useTheme();
+  const { vehicle, battery, soh, socState, lastSample, worstSeverity, device } = summary;
+  const hc = healthColor(t, soh?.soh);
+
+  const lastSeen = device?.last_seen_at ? relative(device.last_seen_at) : 'never connected';
+  const socPct = socState ? Math.round(socState.soc * 100) : null;
+  const quality = socState ? socQuality(socState) : null;
+
   return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
+    <Card onPress={onPress} style={{ padding: 0, overflow: 'hidden' }}>
+      {/* Health is carried by a full-height edge bar as well as colour, so the
+          state survives greyscale and colour-blindness. */}
+      <View style={{ flexDirection: 'row' }}>
+        <View style={{ width: 5, backgroundColor: hc }} />
+        <View style={{ flex: 1, padding: space.lg }}>
+          <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <View style={{ flex: 1 }}>
+              <Heading>{vehicle.name}</Heading>
+              <Caption>
+                {[vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle'}
+              </Caption>
+            </View>
+            <Pill label={healthLabel(soh?.soh)} color={hc} />
+          </Row>
 
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
+          <Row style={{ marginTop: space.lg, alignItems: 'flex-end' }} gap={space.xl}>
+            <View>
+              <Caption>Health</Caption>
+              <Text style={{ fontSize: 26, fontWeight: '700', color: hc, fontVariant: ['tabular-nums'] }}>
+                {soh?.soh != null && soh.band !== 'unknown' ? `${Math.round(soh.soh * 100)}%` : '—'}
+              </Text>
+              {soh?.estimatedCca ? <Caption>≈{soh.estimatedCca} CCA</Caption> : <Caption>no crank data</Caption>}
+            </View>
 
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
+            <View>
+              <Caption>Charge</Caption>
+              <Text style={{ fontSize: 26, fontWeight: '700', color: t.text, fontVariant: ['tabular-nums'] }}>
+                {socPct != null ? `${socPct}%` : '—'}
+              </Text>
+              <Caption>{quality?.label ?? 'not measured'}</Caption>
+            </View>
 
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+            <View style={{ flex: 1, alignItems: 'flex-end' }}>
+              {soh?.monthsRemaining != null ? (
+                <>
+                  <Caption>Est. life left</Caption>
+                  <Text style={[T.label, { color: t.textDim }]}>
+                    {soh.monthsRemaining < 1 ? 'Replace now' : `~${soh.monthsRemaining} mo`}
+                  </Text>
+                </>
+              ) : null}
+            </View>
+          </Row>
+
+          <Row style={{ marginTop: space.md, justifyContent: 'space-between' }}>
+            <Caption>{battery ? `${battery.brand ?? 'Battery'}${battery.rated_cca ? ` · ${battery.rated_cca} CCA` : ''}` : 'No battery configured'}</Caption>
+            <Caption>Updated {lastSeen}</Caption>
+          </Row>
+        </View>
+      </View>
+    </Card>
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
-});
+function relative(epochS: number): string {
+  const s = Math.floor(Date.now() / 1000) - epochS;
+  if (s < 90) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
