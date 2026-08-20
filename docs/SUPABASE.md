@@ -39,58 +39,66 @@ CLI is handed a token directly and never consults the keychain.
 
 ## How this repo is isolated
 
-Three layers, none of which depend on you remembering anything:
+> **Correction, 2026-08-20.** An earlier version of this document claimed
+> `supabase login --name batterybuddy` creates a separate credential selectable
+> with `--profile`. **It does not.** `--name` labels the token in your Supabase
+> *account settings*; the CLI still stores it in the machine's single shared
+> keychain entry (service `Supabase CLI`, account `supabase`). Following that
+> advice overwrote GoHustlr's CLI login. The mechanism below is the one that
+> actually works.
 
-1. **The CLI is a devDependency of this repo**, not the global one.
-   `node_modules/.bin/supabase` — a completely separate binary from
-   `/opt/homebrew/bin/supabase`.
-2. **A named profile.** `supabase login --name batterybuddy` stores a credential
-   under that name; every command this repo runs passes `--profile batterybuddy`.
-   **Verified behaviour: when that profile does not exist, the CLI errors with
-   `LegacyProfileLoadError` rather than falling back to the default credential.**
-   That is the property the whole scheme rests on — the flag cannot reach
-   GoHustlr's token even by accident.
-3. **`scripts/supabase.sh` refuses to fall through.** No profile and no
-   `SUPABASE_ACCESS_TOKEN` means it prints how to fix it and runs nothing.
+There is **one** CLI credential per machine. Whichever account logged in most
+recently owns every `supabase` invocation on this Mac, including from another
+project's directory. So isolation cannot come from the keychain — it has to
+bypass it.
 
-`supabase link` state also lives in `supabase/.temp/`, inside this repo.
+Two layers:
+
+1. **The CLI is a devDependency of this repo** (`node_modules/.bin/supabase`),
+   not the global `/opt/homebrew/bin/supabase`.
+2. **`SUPABASE_ACCESS_TOKEN` from `.env.local`.** When set, the CLI uses it and
+   **never consults the keychain at all**. That is what lets this repo be
+   authenticated as one account while the machine default stays another, with no
+   interaction between them — and it is why you stop seeing macOS password
+   prompts. It is also exactly how CI authenticates.
+
+`scripts/supabase.sh` **requires** that variable and refuses to run without it,
+rather than falling through to whatever the keychain currently holds. The
+failure mode is a clear message, never a silent migration against the wrong
+project.
+
+`supabase link` state lives in `supabase/.temp/`, inside this repo.
 
 ---
 
-## Setup — one command
+## Setup
 
-In **your own terminal** (not through the agent — the login flow needs a real
-TTY and will refuse otherwise):
+**1. Create a personal access token,** signed in as the account that owns this
+project: <https://supabase.com/dashboard/account/tokens>. It starts `sbp_`.
 
-```bash
-cd ~/Documents/BatteryBuddy
-npx supabase login --name batterybuddy
+> A separate credential you generate in the dashboard — not your account
+> password, not the database password. Signing in with GitHub does not change
+> this.
+
+**2. Put it in `.env.local`** (git-ignored — `cp .env.local.example .env.local`):
+
+```
+SUPABASE_ACCESS_TOKEN=sbp_xxxxxxxxxxxxxxxxxxxx
 ```
 
-That opens your browser. You are already signed in to the correct Supabase
-account there, so approve it. The token is stored under the name
-`batterybuddy`, separate from the entry GoHustlr uses — that credential is
-neither read nor overwritten.
-
-Then confirm which account you are pointed at, **before** anything writes:
+**3. Verify before anything writes:**
 
 ```bash
 npm run supabase:doctor
 ```
 
-It lists the projects the credential can see and **fails loudly if GoHustlr's
-project appears**. Once it is clean:
+It lists the projects the token can see and **fails if GoHustlr's appears**.
 
-```bash
-npm run supabase -- link --project-ref <your-project-ref>
-npm run supabase -- db push
-```
+### Do not run plain `supabase login` for this repo
 
-### Why not just `supabase login`?
-
-Because without `--name` it writes to the *default* credential entry — which is
-the one GoHustlr's CLI reads. You would silently repoint that project's tooling
-at this account, and find out the next time you ran a migration over there.
+With or without `--name`, it overwrites the machine's shared credential and
+repoints GoHustlr's CLI at this account. The token in `.env.local` is the whole
+mechanism.
 
 ---
 

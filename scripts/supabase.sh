@@ -3,67 +3,63 @@
 # Repo-scoped Supabase CLI.
 #
 #   npm run supabase -- projects list
-#   npm run supabase -- link --project-ref <ref>
 #   npm run supabase -- db push
 #
 # WHY THIS EXISTS
 # ---------------
-# This Mac has a second Supabase account signed in (GoHustlr) whose access token
-# is in the macOS Keychain. A bare `supabase db push` from this directory could
-# therefore apply migrations to THE WRONG ACCOUNT'S DATABASE, warned only by a
-# macOS password prompt that looks like routine noise.
+# This Mac has two Supabase accounts in play: GoHustlr's and BatteryBuddy's.
+# The CLI keeps ONE credential in the macOS Keychain (service "Supabase CLI",
+# account "supabase"), so whichever account logged in most recently owns every
+# CLI invocation on this machine — including from the other project's directory.
 #
-# Two independent guards, either of which is sufficient:
+# ⚠️ `supabase login --name X` does NOT solve this. That flag names the token in
+#    your Supabase ACCOUNT SETTINGS; it does not create a locally selectable
+#    profile. Logging in with it still overwrites the single shared keychain
+#    entry. This was learned the hard way on 2026-08-20: it silently repointed
+#    GoHustlr's CLI at the BatteryBuddy account.
 #
-#   1. A named profile. `--profile batterybuddy` selects a credential created by
-#      `supabase login --name batterybuddy`. VERIFIED: when that profile does not
-#      exist the CLI ERRORS ("LegacyProfileLoadError") instead of falling back to
-#      the default credential — so this flag can never reach GoHustlr's token.
+# THE MECHANISM THAT ACTUALLY WORKS is SUPABASE_ACCESS_TOKEN. When set, the CLI
+# uses it and never consults the keychain at all — so this repo can be
+# authenticated as one account while the machine default stays another, with no
+# interaction between them and no macOS password prompt.
 #
-#   2. SUPABASE_ACCESS_TOKEN from .env.local, which skips stored credentials
-#      entirely. Takes precedence when set; use it for CI.
-#
-# If neither is available this script refuses to run rather than falling through.
+# This script therefore REQUIRES that variable and refuses to run without it,
+# rather than falling through to whatever the keychain currently holds.
 set -uo pipefail
 
 cd "$(dirname "$0")/.."
-BB_PROFILE="${BB_SUPABASE_PROFILE:-batterybuddy}"
 CLI=./node_modules/.bin/supabase
-
 [ -x "$CLI" ] || { echo "✗ Repo-local Supabase CLI missing. Run: npm install" >&2; exit 1; }
 
 if [ -f .env.local ]; then
   set -a; . ./.env.local; set +a
 fi
 
-if [ -n "${SUPABASE_ACCESS_TOKEN:-}" ]; then
-  # Explicit token wins: no keychain, no profile, nothing shared.
-  exec "$CLI" "$@"
-fi
+if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
+  cat >&2 <<'MSG'
+✗ SUPABASE_ACCESS_TOKEN is not set — refusing to run.
 
-out=$("$CLI" --profile "$BB_PROFILE" "$@" 2>&1); rc=$?
-printf '%s\n' "$out"
+  Without it the CLI falls back to the machine's single shared keychain
+  credential, which may belong to a DIFFERENT Supabase account. Running a
+  migration against the wrong project is not worth risking for convenience.
 
-if [ $rc -ne 0 ] && printf '%s' "$out" | grep -q "ProfileLoadError\|failed to read profile"; then
-  cat >&2 <<MSG
+  Fix, once:
 
-──────────────────────────────────────────────────────────────────────────────
-The "$BB_PROFILE" profile does not exist yet, so there is no credential for this
-repo. Nothing was run against any project.
+    1. Signed in as the account that owns THIS project, create a token at
+         https://supabase.com/dashboard/account/tokens
+       (It starts "sbp_". This is NOT your account password and NOT the
+        database password. Signing in with GitHub does not change this.)
 
-Create it — ONE command, in your own terminal (it needs a real terminal, which
-is why I cannot run it for you):
+    2. Add it to .env.local in the repo root (git-ignored):
 
-    cd ~/Documents/BatteryBuddy
-    npx supabase login --name $BB_PROFILE
+         SUPABASE_ACCESS_TOKEN=sbp_xxxxxxxxxxxxxxxxxxxx
 
-That opens your browser. You are already signed in to the right Supabase
-account in Chrome, so just approve it. The token is stored under the name
-"$BB_PROFILE", separate from the one GoHustlr uses — that account's credential
-is neither read nor overwritten.
+    3. Verify:  npm run supabase:doctor
 
-Then re-run what you were doing, or: npm run supabase:doctor
-──────────────────────────────────────────────────────────────────────────────
+  This keeps the keychain untouched, so it also stops the macOS password
+  prompts, and it is the same mechanism CI would use.
 MSG
+  exit 1
 fi
-exit $rc
+
+exec "$CLI" "$@"
