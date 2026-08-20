@@ -141,6 +141,26 @@ Once the app is on a real phone:
 - **Permission prompt appears once.** If you deny it, the app cannot re-ask —
   you have to enable Bluetooth for it in iOS Settings.
 
+### ⚠️ Local `xcodebuild` archiving does not work on this team
+
+Six attempts on 2026-08-20, each failure revealing the next layer. Recorded so
+nobody repeats them:
+
+| Symptom | Real cause |
+|---|---|
+| `Signing for "BatteryBuddy" requires a development team` | The Expo-generated project has no `DEVELOPMENT_TEAM`. `-allowProvisioningUpdates` can mint a profile but cannot guess the team. Pass `DEVELOPMENT_TEAM=<id>`. |
+| `No profiles for 'com.batterybuddy.app'... iOS App **Development**` | Expo pins `"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer"` in **every** configuration, Release included. |
+| `identity iphoneos*]=Apple Distribution has been manually specified` | sdk-qualified build settings **cannot** be overridden on the xcodebuild command line — it splits on the first `=`, so the key becomes `CODE_SIGN_IDENTITY[sdk`. Edit the pbxproj instead. Note the key is **quoted** there, which a naive `sed` pattern misses. |
+| **`Your team has no devices from which to generate a provisioning profile`** | **The actual dead end.** Xcode's automatic signing provisions a *development* profile even when archiving for the App Store, and that requires at least one registered device UDID. This team has none. |
+
+**Conclusion: use EAS Build, or register a device first.** EAS builds server-side
+and never needs a development profile. Registering a device — which
+`npx expo run:ios --device` does automatically when you plug a phone in — also
+unblocks the local path.
+
+`scripts/testflight.sh` carries the first three fixes and is correct as far as
+it goes; it will still hit the device wall until a device exists on the team.
+
 ### ⚠️ The Release-only gotcha
 
 TestFlight builds are **Release** builds, and `react-native-ble-plx` has a known

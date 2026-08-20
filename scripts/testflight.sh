@@ -28,10 +28,16 @@ cd "$(dirname "$0")/.."
 
 [ -f .env.local ] && { set -a; . ./.env.local; set +a; }
 
-KEY=$(ls .secrets/AuthKey_*.p8 2>/dev/null | head -1 || true)
+# ASC_KEY_PATH (from .env.local) wins, so an existing team key can be reused in
+# place rather than copied — one private key on the machine, not two. Falls back
+# to a key dropped in this repo's .secrets/.
+KEY="${ASC_KEY_PATH:-$(ls .secrets/AuthKey_*.p8 2>/dev/null | head -1 || true)}"
+if [ -n "$KEY" ] && [ ! -f "$KEY" ]; then
+  echo "✗ ASC_KEY_PATH points at a file that does not exist: $KEY" >&2; exit 1
+fi
 if [ -z "$KEY" ] || [ -z "${ASC_KEY_ID:-}" ] || [ -z "${ASC_ISSUER_ID:-}" ]; then
   echo "✗ App Store Connect API key not configured." >&2
-  echo "  .p8 file      : ${KEY:-MISSING (expected .secrets/AuthKey_*.p8)}" >&2
+  echo "  .p8 file      : ${KEY:-MISSING (set ASC_KEY_PATH or drop one in .secrets/)}" >&2
   echo "  ASC_KEY_ID    : ${ASC_KEY_ID:-MISSING (set in .env.local)}" >&2
   echo "  ASC_ISSUER_ID : ${ASC_ISSUER_ID:-MISSING (set in .env.local)}" >&2
   echo >&2; sed -n '6,24p' "$0" | sed 's/^# \{0,1\}//' >&2
@@ -45,6 +51,29 @@ export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 echo "▸ Regenerating the native project so app.json changes are picked up"
 npx expo prebuild -p ios
 
+# Expo pins CODE_SIGN_IDENTITY[sdk=iphoneos*] to "iPhone Developer" in EVERY
+# build configuration, Release included. Left in place, archiving looks for an
+# iOS App *Development* profile and fails with "your team has no devices" — an
+# error about device registration that is really about the wrong identity type.
+#
+# It cannot be overridden on the xcodebuild command line: sdk-qualified settings
+# get split at the first '=', yielding a key of "CODE_SIGN_IDENTITY[sdk" and the
+# confusing complaint that an identity named "iphoneos*]=Apple Distribution" was
+# manually specified. So remove the line and let automatic signing pick the
+# distribution identity the archive actually needs.
+python3 - <<'PYEOF'
+import re, sys
+pbx = "ios/BatteryBuddy.xcodeproj/project.pbxproj"
+src = open(pbx).read()
+# The key is QUOTED in the pbxproj: "CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "iPhone Developer";
+pat = re.compile(r'^\s*"CODE_SIGN_IDENTITY\[sdk=iphoneos\*\]"\s*=\s*"iPhone Developer";\s*\n', re.M)
+out, n = pat.subn('', src)
+open(pbx, 'w').write(out)
+print(f"\u25b8 Removed {n} hardcoded \"iPhone Developer\" signing pin(s) from the project")
+if n == 0:
+    print("\u25b8 (none found - either already clean or Expo changed the format)", file=sys.stderr)
+PYEOF
+
 ARCHIVE="build/BatteryBuddy.xcarchive"
 EXPORT_DIR="build/export"
 rm -rf "$ARCHIVE" "$EXPORT_DIR"; mkdir -p build
@@ -57,10 +86,25 @@ AUTH=( -allowProvisioningUpdates
        -authenticationKeyID "$ASC_KEY_ID"
        -authenticationKeyIssuerID "$ASC_ISSUER_ID" )
 
+# The generated Xcode project has no DEVELOPMENT_TEAM, and -allowProvisioningUpdates
+# cannot infer one — it can mint a profile, but only once it knows which team to
+# mint it for. Without this the archive dies with "Signing for BatteryBuddy
+# requires a development team", which reads like a missing certificate and is not.
+if [ -z "${APPLE_TEAM_ID:-}" ]; then
+  echo "✗ APPLE_TEAM_ID is not set (expected in .env.local)." >&2; exit 1
+fi
+# Expo's generated project pins CODE_SIGN_IDENTITY[sdk=iphoneos*] to
+# "iPhone Developer" in EVERY configuration, Release included. Archiving with
+# that set makes xcodebuild look for an iOS App *Development* profile, which
+# then fails with "your team has no devices" — an error about device
+# registration that is really about the wrong identity type. Override the
+# sdk-qualified key specifically; overriding the plain one is not enough.
+SIGN=( DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic )
+
 echo "▸ Archiving (Release, generic iOS device)"
 xcodebuild -workspace ios/BatteryBuddy.xcworkspace -scheme BatteryBuddy \
   -configuration Release -destination "generic/platform=iOS" \
-  -archivePath "$ARCHIVE" "${AUTH[@]}" archive
+  -archivePath "$ARCHIVE" "${AUTH[@]}" "${SIGN[@]}" archive
 
 cat > build/ExportOptions.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -70,8 +114,10 @@ cat > build/ExportOptions.plist <<'PLIST'
   <key>destination</key><string>export</string>
   <key>signingStyle</key><string>automatic</string>
   <key>uploadSymbols</key><true/>
+  <key>teamID</key><string>__TEAM_ID__</string>
 </dict></plist>
 PLIST
+sed -i '' "s/__TEAM_ID__/$APPLE_TEAM_ID/" build/ExportOptions.plist
 
 echo "▸ Exporting signed .ipa"
 xcodebuild -exportArchive -archivePath "$ARCHIVE" \
