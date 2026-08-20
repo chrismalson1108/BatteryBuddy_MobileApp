@@ -21,7 +21,8 @@
         "android.permission.BLUETOOTH_CONNECT",
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.CAMERA"
-      ]
+      ],
+      "versionCode": 1
     },
     "web": {
       "output": "static",
@@ -74,6 +75,10 @@
         "UIBackgroundModes": [
           "bluetooth-central"
         ]
+      },
+      "buildNumber": "1",
+      "config": {
+        "usesNonExemptEncryption": false
       }
     }
   }

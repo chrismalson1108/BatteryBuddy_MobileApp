@@ -1,0 +1,154 @@
+# Getting BatteryBuddy onto a phone
+
+## First: you may not need TestFlight yet
+
+If the goal is **"does the app connect to our ESP32"**, the fastest path is a
+development build installed straight over USB:
+
+```bash
+npx expo run:ios --device      # pick your iPhone when prompted
+```
+
+Ten minutes, no Apple upload, no processing wait, no review. And it is a *Debug*
+build, so you get console logs and fast refresh — which is what you want while
+you are actually debugging a BLE link.
+
+**Use TestFlight when you need teammates to install it without your cable**, or
+when you want to test the Release build (which behaves differently — see the
+Release-only gotcha below). Both are worth having. Just do not let the TestFlight
+pipeline block you from plugging a phone in today.
+
+---
+
+## The Apple-side steps (only you can do these)
+
+### 1. Register the Bundle ID
+
+The Bundle ID dropdown in App Store Connect only lists identifiers that already
+exist. Register it first at
+<https://developer.apple.com/account/resources/identifiers>:
+
+- **Identifier**: `com.batterybuddy.app` — this is what `app.json` is configured
+  for. If you change it, change `expo.ios.bundleIdentifier` to match.
+- **Description**: anything, e.g. "BatteryBuddy"
+- **Capabilities**: none required. Core Bluetooth needs **no** App ID capability
+  — background BLE is granted by `UIBackgroundModes` in the Info.plist, which the
+  Expo config already sets. Do not go hunting for a Bluetooth checkbox; there
+  isn't one.
+
+> ⚠️ **The Bundle ID is permanent** once an app record exists against it. Decide
+> now whether you want `com.batterybuddy.app` or something under a domain you
+> own (`com.tritonequities.batterybuddy`, say). Changing it later means a new app
+> record and losing the TestFlight history.
+
+### 2. Finish the New App dialog
+
+- **Platform**: iOS
+- **Name**: Battery Buddy
+- **Bundle ID**: the one you just registered
+- **SKU**: any unique internal string — `BATTERYBUDDY001` is fine. Never shown
+  to users, and unrelated to the Bundle ID.
+- **User Access**: Full Access is fine for a small team.
+
+### 3. Grab two IDs for `eas.json`
+
+- **Apple Team ID** — <https://developer.apple.com/account> → Membership.
+  Ten characters.
+- **App Store Connect App ID** — the app's App Information page, "Apple ID".
+  All digits.
+
+Put both in `eas.json` under `submit.production.ios`, replacing the
+`REPLACE_WITH_*` placeholders. Neither is secret.
+
+---
+
+## Build and upload
+
+You are already signed in to Expo as `gohustlr`. That account can host this
+project alongside GoHustlr — EAS projects are namespaced, so unlike the Supabase
+CLI there is nothing to collide here.
+
+```bash
+npx eas build --platform ios --profile production
+```
+
+EAS will ask for your Apple ID and handle certificates and provisioning
+profiles. It can register the Bundle ID for you too, if you skipped step 1.
+
+Then:
+
+```bash
+npx eas submit --platform ios --latest
+```
+
+Processing takes 5–15 minutes. Internal testers can install as soon as it
+finishes.
+
+### If you would rather not spend EAS build credits
+
+Build and upload locally — free, and you already have Xcode 26:
+
+```bash
+npx expo prebuild -p ios
+open ios/BatteryBuddy.xcworkspace
+```
+
+Then in Xcode: select **Any iOS Device**, **Product → Archive**, and
+**Distribute App → App Store Connect → Upload**. Signing is automatic once
+you're signed in under Xcode → Settings → Accounts.
+
+---
+
+## Testers
+
+**Internal testing needs no App Review.** Up to 100 people from your App Store
+Connect team, available minutes after processing. That is what you want for a
+project team.
+
+External testing (up to 10,000, anyone with an email) *does* need a review pass
+— usually a day, and it will ask what the app does and for a demo account. You
+do not need this for a senior design demo.
+
+App Store Connect → your app → TestFlight → Internal Testing → add testers.
+They install the **TestFlight** app from the App Store and it appears there.
+
+---
+
+## Testing the ESP32 link specifically
+
+Once the app is on a real phone:
+
+1. Flash the firmware — `cd firmware && ./build.sh flash`. It works on a bare
+   DevKitC with no sensor board; see `firmware/README.md`.
+2. Open the app → **Add a monitor**. The real device advertises as `BBUD-xxxx`
+   and appears alongside the simulated ones.
+3. Watch the ESP32's serial monitor at the same time. It logs the connection,
+   the negotiated MTU, and every command the phone sends — so when something
+   fails you can see which side gave up.
+
+### Things that will bite you
+
+- **BLE does not work in the iOS Simulator, at all.** No radio. The simulated
+  monitors in the app exist precisely so everything else can be tested there.
+- **The MTU matters.** The telemetry frame is 28 bytes and does not fit the
+  23-byte default ATT MTU. iOS negotiates ~185 automatically, so this should be
+  fine — but the firmware logs `MTU %u is below the %u the contract requires`
+  if it ever isn't, and that is the first thing to check if telemetry is silent
+  while connection succeeds.
+- **iOS caches BLE peripherals aggressively.** If you change the advertised
+  service UUID or name, toggle Bluetooth off and on, or forget the device in
+  Settings, before assuming the firmware is broken.
+- **Permission prompt appears once.** If you deny it, the app cannot re-ask —
+  you have to enable Bluetooth for it in iOS Settings.
+
+### ⚠️ The Release-only gotcha
+
+TestFlight builds are **Release** builds, and `react-native-ble-plx` has a known
+crash that appears only in Release with the New Architecture enabled (which this
+app uses). A Debug build over USB can work perfectly while the TestFlight build
+crashes on launch.
+
+Because of that, a Release build is smoke-tested locally before any upload —
+see the note in the repo's commit history for the current status. If a
+TestFlight build ever crashes at launch while `expo run:ios` is fine, this is
+the first thing to suspect, not your own code.
