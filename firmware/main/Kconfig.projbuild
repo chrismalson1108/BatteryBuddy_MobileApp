@@ -1,0 +1,16 @@
+menu "BatteryBuddy"
+
+config BB_SIMULATE_SENSORS
+    bool "Simulate the sensor board when it is not detected"
+    default y
+    help
+        When the ADS131M02 does not answer on SPI, synthesise a plausible
+        battery instead of producing nothing. This lets the firmware be flashed
+        to a bare DevKitC so the phone/device BLE link can be proven before the
+        sensor PCB is populated.
+
+        Turn this OFF for a production build: shipping a device that invents
+        readings when its ADC is missing is far worse than one that reports
+        nothing.
+
+endmenu

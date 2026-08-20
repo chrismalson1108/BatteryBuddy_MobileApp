@@ -1,0 +1,24 @@
+# --- Bluetooth: NimBLE, not Bluedroid -------------------------------------
+# NimBLE costs roughly 30 kB less RAM, which this firmware spends on the crank
+# ring buffer and the 48 h log instead.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=n
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+# The telemetry frame is 28 bytes and will NOT fit the 23-byte default ATT MTU.
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+
+# --- Flash layout ----------------------------------------------------------
+# BLE plus the log buffers outgrow the default 1 MB app partition.
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# --- Runtime ---------------------------------------------------------------
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

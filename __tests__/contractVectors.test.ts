@@ -1,0 +1,268 @@
+/**
+ * Cross-language contract test.
+ *
+ * The byte vectors below were produced by the FIRMWARE's own C structs
+ * (firmware/test/gen_vectors.c, run against firmware/main/bb_contract.h). This
+ * test encodes the same values with the app's TypeScript codec and asserts the
+ * bytes are identical.
+ *
+ * That makes the two halves of the device contract provably agree, without a
+ * board on the bench. If someone changes a field on one side and not the other,
+ * this fails — instead of the app connecting successfully to real hardware and
+ * rendering plausible nonsense, which is the failure this is here to prevent.
+ *
+ * To regenerate after a deliberate contract change:
+ *   cd firmware/test && cc -I../main -o gen_vectors gen_vectors.c ../main/bb_crc.c && ./gen_vectors
+ */
+
+import {
+  BulkFrameType,
+  BulkOp,
+  Chemistry,
+  Command,
+  TFlag,
+  WifiState,
+  CFlag,
+} from '../src/device/contract';
+import {
+  argU32,
+  bytesToBase64,
+  base64ToBytes,
+  crc16,
+  decodeConfig,
+  decodeCrankEvent,
+  decodeDeviceInfo,
+  decodeLogSamples,
+  decodeStatus,
+  decodeTelemetry,
+  decodeWaveform,
+  encodeBulkFrame,
+  encodeBulkRequest,
+  encodeCommand,
+  encodeConfig,
+  encodeCrankEvent,
+  encodeDeviceInfo,
+  encodeLogSamples,
+  encodeStatus,
+  encodeTelemetry,
+  encodeWaveform,
+} from '../src/device/codec';
+
+/** Emitted by firmware/test/gen_vectors.c — do not hand-edit. */
+const VECTORS = {
+  deviceInfo: '010100090000aabbcc010203a00fc80000000000000000000000000000009b55',
+  telemetry: '01b287d612005513be00de5effff2efb45038b0242f5ffffc800dd82',
+  config: '0101ee0248008c000097f1626400000024fafffffc08000020030000b817feff010000000000a930',
+  status: '0103cc0a496d70756c73654c616200000000000000000000c0a80157000006120f0050340300e642',
+  crankRecord: 'f4000000d8d600007b97f162a0f4bf00f04da800004751f4c5020000e41e000098012602000106000000fc06',
+  waveform3: '2431e2ff162b58f878372c01',
+  logSamples2: '0097f1624231ffffa2083e0310a5f162c0305cfe02feffff',
+  cmdSetTime: '01040097f1620b53',
+  bulkReqListCranks: '01f00000001024',
+  bulkFrameChunk: '02070003000c0005deadbeef011197',
+  crcOf123456789: '29b1',
+} as const;
+
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const unhex = (s: string) => new Uint8Array((s.match(/../g) ?? []).map((h) => parseInt(h, 16)));
+
+describe('CRC agrees with the firmware', () => {
+  it('produces the canonical CRC-16/CCITT-FALSE check value', () => {
+    // 0x29B1 over "123456789" is the published check value for this polynomial
+    // and init. If this passes, poly and seed match the firmware by definition.
+    const bytes = new Uint8Array(Array.from('123456789', (c) => c.charCodeAt(0)));
+    expect(crc16(bytes).toString(16).padStart(4, '0')).toBe(VECTORS.crcOf123456789);
+  });
+});
+
+describe('encoders produce the firmware’s exact bytes', () => {
+  it('DeviceInfo', () => {
+    expect(hex(encodeDeviceInfo({
+      contractVersion: 1, hardware: 'V1', firmware: '0.9.0',
+      deviceId: 'aabbcc010203', sampleRateHz: 4000, crankCapacity: 200,
+    }))).toBe(VECTORS.deviceInfo);
+  });
+
+  it('Telemetry', () => {
+    expect(hex(encodeTelemetry({
+      uptimeMs: 1234567,
+      volts: 12.456789,
+      amps: -0.04125,
+      tempC: -12.34,
+      soc: 0.837,
+      soh: 0.651,
+      netAh: -2.75,
+      crankCount: 200,
+      flags: TFlag.AT_REST | TFlag.SOC_VALID | TFlag.SOH_VALID | TFlag.CONFIG_VALID,
+      receivedAt: 0,
+    }))).toBe(VECTORS.telemetry);
+  });
+
+  it('Config', () => {
+    expect(hex(encodeConfig({
+      chemistry: Chemistry.AGM,
+      ratedCca: 750, ratedAh: 72, reserveCapacityMin: 140,
+      installedAt: 1660000000, shuntMicroOhm: 100,
+      vGainPpm: -1500, vOffsetUv: 2300, iGainPpm: 800, iOffsetUa: -125000,
+      flags: 1,
+    }))).toBe(VECTORS.config);
+  });
+
+  it('Status', () => {
+    expect(hex(encodeStatus({
+      wifi: WifiState.Connected, ssid: 'ImpulseLab', rssi: -52,
+      ip: '192.168.1.87', lastErrorCode: 0, uptimeMs: 987654, freeHeap: 210000,
+    }))).toBe(VECTORS.status);
+  });
+
+  it('CrankEvent', () => {
+    expect(hex(encodeCrankEvent({
+      seq: 244, uptimeMs: 55000, epochS: 1660000123,
+      vRest: 12.58, vMin: 11.03, iPeak: -196,
+      durationMs: 709, rInt: 0.007908, ccaEst: 408,
+      tempC: 5.5, sampleCount: 256,
+      flags: CFlag.WAVEFORM_STORED | CFlag.TEMP_VALID,
+    }))).toBe(VECTORS.crankRecord);
+  });
+
+  it('waveform samples', () => {
+    expect(hex(encodeWaveform([
+      { tMs: 0, volts: 12.58, amps: -3 },
+      { tMs: 1, volts: 11.03, amps: -196 },
+      { tMs: 2, volts: 14.2, amps: 30 },
+    ]))).toBe(VECTORS.waveform3);
+  });
+
+  it('log samples', () => {
+    expect(hex(encodeLogSamples([
+      { epochS: 1660000000, volts: 12.61, amps: -0.1, tempC: 22.1, soc: 0.83 },
+      { epochS: 1660003600, volts: 12.48, amps: -42, tempC: -5.1, soc: null },
+    ]))).toBe(VECTORS.logSamples2);
+  });
+
+  it('command frame', () => {
+    expect(hex(encodeCommand(Command.SetTime, argU32(1660000000)))).toBe(VECTORS.cmdSetTime);
+  });
+
+  it('bulk request', () => {
+    expect(hex(encodeBulkRequest(BulkOp.ListCranks, 240))).toBe(VECTORS.bulkReqListCranks);
+  });
+
+  it('bulk data frame', () => {
+    expect(hex(encodeBulkFrame({
+      type: BulkFrameType.Chunk, xferId: 7, chunkIndex: 3, totalChunks: 12,
+      payload: new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01]),
+    }))).toBe(VECTORS.bulkFrameChunk);
+  });
+});
+
+describe('decoders read the firmware’s bytes back correctly', () => {
+  it('DeviceInfo', () => {
+    const d = decodeDeviceInfo(unhex(VECTORS.deviceInfo));
+    expect(d).toMatchObject({
+      contractVersion: 1, hardware: 'V1', firmware: '0.9.0',
+      deviceId: 'aabbcc010203', sampleRateHz: 4000, crankCapacity: 200,
+    });
+  });
+
+  it('Telemetry, including the signed fields', () => {
+    const t = decodeTelemetry(unhex(VECTORS.telemetry), 0);
+    expect(t.uptimeMs).toBe(1234567);
+    expect(t.volts).toBeCloseTo(12.456789, 6);
+    expect(t.amps).toBeCloseTo(-0.04125, 6);   // negative current survives
+    expect(t.tempC).toBeCloseTo(-12.34, 2);    // negative temperature survives
+    expect(t.soc).toBeCloseTo(0.837, 3);
+    expect(t.soh).toBeCloseTo(0.651, 3);
+    expect(t.netAh).toBeCloseTo(-2.75, 3);
+    expect(t.crankCount).toBe(200);
+  });
+
+  it('Config, including a negative current-offset trim', () => {
+    const c = decodeConfig(unhex(VECTORS.config));
+    expect(c).toMatchObject({
+      chemistry: Chemistry.AGM, ratedCca: 750, ratedAh: 72,
+      reserveCapacityMin: 140, installedAt: 1660000000,
+      shuntMicroOhm: 100, vGainPpm: -1500, vOffsetUv: 2300,
+      iGainPpm: 800, iOffsetUa: -125000,
+    });
+  });
+
+  it('Status, including the packed IPv4 address', () => {
+    const s = decodeStatus(unhex(VECTORS.status));
+    expect(s.wifi).toBe(WifiState.Connected);
+    expect(s.ssid).toBe('ImpulseLab');
+    expect(s.rssi).toBe(-52);
+    expect(s.ip).toBe('192.168.1.87');
+    expect(s.freeHeap).toBe(210000);
+  });
+
+  it('CrankEvent', () => {
+    const k = decodeCrankEvent(unhex(VECTORS.crankRecord));
+    expect(k.seq).toBe(244);
+    expect(k.epochS).toBe(1660000123);
+    expect(k.vRest).toBeCloseTo(12.58, 4);
+    expect(k.vMin).toBeCloseTo(11.03, 4);
+    expect(k.iPeak).toBeCloseTo(-196, 3);
+    expect(k.rInt).toBeCloseTo(0.007908, 7);
+    expect(k.tempC).toBeCloseTo(5.5, 2);
+    expect(k.sampleCount).toBe(256);
+  });
+
+  it('waveform samples', () => {
+    const w = decodeWaveform(unhex(VECTORS.waveform3), 100);
+    expect(w).toHaveLength(3);
+    expect(w[1].volts).toBeCloseTo(11.03, 3);
+    expect(w[1].amps).toBeCloseTo(-196, 1);
+  });
+
+  it('log samples, with unknown SoC surviving as null', () => {
+    const g = decodeLogSamples(unhex(VECTORS.logSamples2));
+    expect(g).toHaveLength(2);
+    expect(g[0].soc).toBeCloseTo(0.83, 3);
+    expect(g[1].soc).toBeNull();
+    expect(g[1].tempC).toBeCloseTo(-5.1, 2);
+  });
+});
+
+describe('the CRC actually guards the link', () => {
+  it('rejects a frame with a flipped bit', () => {
+    const bad = unhex(VECTORS.telemetry);
+    bad[6] ^= 0x01; // corrupt one byte of the voltage field
+    expect(() => decodeTelemetry(bad)).toThrow(/CRC mismatch/);
+  });
+
+  it('rejects a truncated frame rather than reading past the end', () => {
+    expect(() => decodeTelemetry(unhex(VECTORS.telemetry).subarray(0, 20)))
+      .toThrow(/expected 28 bytes/);
+  });
+
+  it('rejects a frame from a different contract version', () => {
+    const bad = unhex(VECTORS.telemetry);
+    bad[0] = 99;
+    // Re-seal so the CRC is valid and only the version is wrong — otherwise this
+    // would pass for the wrong reason.
+    const c = crc16(bad, 0, 26);
+    bad[26] = c & 0xff;
+    bad[27] = c >> 8;
+    expect(() => decodeTelemetry(bad)).toThrow(/contract v99/);
+  });
+});
+
+describe('base64 round-trip (react-native-ble-plx hands values over as base64)', () => {
+  it('survives every byte value', () => {
+    const all = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) all[i] = i;
+    expect(hex(base64ToBytes(bytesToBase64(all)))).toBe(hex(all));
+  });
+
+  it.each([0, 1, 2, 3, 27, 28, 40, 44])('round-trips a %i-byte frame', (n) => {
+    const b = new Uint8Array(n);
+    for (let i = 0; i < n; i++) b[i] = (i * 37 + 11) & 0xff;
+    expect(hex(base64ToBytes(bytesToBase64(b)))).toBe(hex(b));
+  });
+
+  it('round-trips a real telemetry frame the way the BLE stack will', () => {
+    const frame = unhex(VECTORS.telemetry);
+    expect(() => decodeTelemetry(base64ToBytes(bytesToBase64(frame)))).not.toThrow();
+  });
+});
