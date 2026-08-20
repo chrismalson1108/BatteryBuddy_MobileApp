@@ -1,20 +1,29 @@
 {
-  "cli": { "version": ">= 12.0.0", "appVersionSource": "local" },
+  "cli": {
+    "version": ">= 12.0.0",
+    "appVersionSource": "local"
+  },
   "build": {
     "development": {
       "developmentClient": true,
       "distribution": "internal",
-      "ios": { "simulator": false },
+      "ios": {
+        "simulator": false
+      },
       "channel": "development"
     },
     "simulator": {
       "developmentClient": true,
       "distribution": "internal",
-      "ios": { "simulator": true }
+      "ios": {
+        "simulator": true
+      }
     },
     "preview": {
       "distribution": "internal",
-      "ios": { "simulator": false },
+      "ios": {
+        "simulator": false
+      },
       "channel": "preview"
     },
     "production": {
@@ -25,8 +34,11 @@
   "submit": {
     "production": {
       "ios": {
-        "appleTeamId": "REPLACE_WITH_TEAM_ID",
-        "ascAppId": "REPLACE_WITH_APP_STORE_CONNECT_APP_ID"
+        "appleTeamId": "BMCG8D9BLS",
+        "ascApiKeyPath": "/Users/chrismalson/Documents/gohustle/credentials/asc_api_key.p8",
+        "ascApiKeyId": "5733YFL5KL",
+        "ascApiKeyIssuerId": "634ab5be-6ed5-4b35-8eb6-151e56e083c3",
+        "ascAppId": "6803616454"
       }
     }
   }
