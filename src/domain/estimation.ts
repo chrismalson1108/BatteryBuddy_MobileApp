@@ -12,7 +12,7 @@
  * absolute estimate (with a wider confidence band) only when no baseline exists.
  */
 
-import { Chemistry } from '../device/contract';
+import { CFlag, Chemistry } from '../device/contract';
 import type { CrankEvent } from '../device/contract';
 import {
   CRANK_FLOOR_V,
@@ -183,6 +183,38 @@ export function expectedNewResistance(ratedCca: number, chemistry = Chemistry.Fl
 }
 
 /**
+ * The lowest voltage that can plausibly be a RESTED 12 V battery. Even a fully
+ * flat lead-acid battery sits near 11.8 V once it has settled; anything below
+ * this was measured while something was still happening.
+ */
+export const MIN_REST_V = 11.0;
+
+/**
+ * Is this crank usable as a measurement of HEALTH?
+ *
+ * R = ΔV/ΔI is only a statement about the battery when V_rest is a genuine
+ * resting voltage. On a no-start morning it is not: the engine is cranked
+ * repeatedly, each attempt begins before the pack has recovered, and V_rest is
+ * read while the voltage is already collapsed. ΔV is then small for a large ΔI
+ * — which arithmetically looks like a superb battery.
+ *
+ * Measured, on the exact case this guards: four real cranks from a dying
+ * battery plus six no-start attempts reported 100 % health and 4841 CCA on a
+ * 600 CCA battery, on the morning the car would not start. That is the worst
+ * possible moment to be told the battery is fine, and the firmware had already
+ * labelled every one of those records NO_START.
+ *
+ * The firmware is the authority here — it can see the crank, we only see the
+ * summary — so its own quality bits are honoured rather than second-guessed.
+ * The voltage floor is defence in depth for a build whose flags are wrong.
+ */
+export function isMeasurementGrade(c: CrankEvent): boolean {
+  if (c.flags & CFlag.NO_START) return false;        // never rested between attempts
+  if (c.flags & CFlag.REST_UNCERTAIN) return false;  // firmware says R_int is soft
+  return c.vRest >= MIN_REST_V;
+}
+
+/**
  * The commissioning baseline: what this battery measured when it was new,
  * expressed in the SAME units as everything it will later be compared against.
  *
@@ -207,7 +239,8 @@ export function expectedNewResistance(ratedCca: number, chemistry = Chemistry.Fl
  * back to the rated CCA is honest; an invented baseline is not.
  */
 export function baselineFromCranks(cranks: CrankEvent[], min = 3, take = 5): number | null {
-  const earliest = [...cranks]
+  const earliest = cranks
+    .filter(isMeasurementGrade)
     .sort((a, b) => (a.epochS ?? 0) - (b.epochS ?? 0))
     .map((c) => ({ r: internalResistance(c) ?? (c.rInt > 0 ? c.rInt : null), tempC: c.tempC }))
     .filter((x): x is { r: number; tempC: number | null } => x.r != null && x.r > 0)
@@ -263,7 +296,10 @@ export function computeSoh(input: SohInput): SohResult {
 
   // Use a median of recent valid cranks — a single cold-soaked start should not
   // condemn a battery, and a single warm one should not exonerate it.
-  const recent = cranks.slice(0, 10);
+  // Filter BEFORE slicing, so a morning of no-start attempts falls back to the
+  // last ten trustworthy cranks rather than being scored on the bad ones.
+  const usable = cranks.filter(isMeasurementGrade);
+  const recent = usable.slice(0, 10);
   // Every reading is normalised to 25 °C AS IT IS READ, before any median or
   // spread is taken across them. See below for why the order matters.
   const resistances = recent
@@ -278,7 +314,13 @@ export function computeSoh(input: SohInput): SohResult {
     return {
       soh: 1, confidence: 0, resistance: null, estimatedCca: null,
       basis: 'insufficient-data', band: 'unknown',
-      factors: [{ label: 'Cranking data', value: 'No crank events recorded yet', impact: 0 }],
+      factors: [{
+        label: 'Cranking data',
+        value: cranks.length
+          ? 'No usable cranks — recent starts were no-starts or taken without rest'
+          : 'No crank events recorded yet',
+        impact: 0,
+      }],
       monthsRemaining: null,
     };
   }
@@ -353,7 +395,7 @@ export function computeSoh(input: SohInput): SohResult {
 
   return {
     soh, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
-    monthsRemaining: projectMonthsRemaining(cranks, reference, ageMonths),
+    monthsRemaining: projectMonthsRemaining(usable, reference, ageMonths),
   };
 }
 

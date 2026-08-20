@@ -14,6 +14,7 @@ import {
   CCA_DERATE,
   R_TEMP_BETA_K,
   baselineFromCranks,
+  isMeasurementGrade,
   ccaFromResistance,
   computeSoh,
   expectedNewResistance,
@@ -355,5 +356,48 @@ describe('commissioning baseline', () => {
 
   it('returns null rather than inventing an anchor from too few cranks', () => {
     expect(baselineFromCranks(cranksAt(1.0, 25, RATED, 2))).toBeNull();
+  });
+});
+
+describe('no-start mornings', () => {
+  /**
+   * The worst possible moment to be told the battery is fine. Repeated cranking
+   * never lets the pack recover, so V_rest is read while already collapsed;
+   * ΔV is then small for a huge ΔI and the arithmetic flatters the battery.
+   * Measured before the fix: 100 % health and 4841 CCA on a 600 CCA battery,
+   * on the morning the car would not start.
+   */
+  const noStart = (seq: number): CrankEvent => ({
+    seq, uptimeMs: 0, epochS: 1_700_000_000 + seq, vRest: 9.6, vMin: 9.4,
+    iPeak: -260, durationMs: 4001, rInt: 0.00077, ccaEst: 0, tempC: 0,
+    sampleCount: 256, flags: 0x04 | 0x10, // TEMP_VALID | NO_START
+  });
+  const baseline = expectedNewResistance(RATED, CHEM);
+
+  it('rejects a no-start as a health measurement', () => {
+    expect(isMeasurementGrade(noStart(1))).toBe(false);
+    expect(isMeasurementGrade(cranksAt(1.0, 20, RATED, 1)[0])).toBe(true);
+  });
+
+  it('still condemns a dying battery whose no-start attempts outnumber its real cranks', () => {
+    const cranks = [...Array(6)].map((_, i) => noStart(100 + i)).concat(cranksAt(2.6, 0, RATED, 4));
+    const s = computeSoh({ cranks, ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
+    expect(s.band).toBe('replace');
+    expect(s.estimatedCca as number).toBeLessThan(RATED);
+  });
+
+  it('says it cannot tell, rather than inventing health, when every crank is a no-start', () => {
+    const s = computeSoh({ cranks: [...Array(6)].map((_, i) => noStart(i)), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
+    expect(s.basis).toBe('insufficient-data');
+    expect(s.band).toBe('unknown');
+    expect(s.confidence).toBe(0);
+  });
+
+  it('never anchors a lifetime baseline on a no-start', () => {
+    expect(baselineFromCranks([...Array(6)].map((_, i) => noStart(i)))).toBeNull();
+  });
+
+  it('rejects a crank whose rest voltage is implausible even if the flags are clean', () => {
+    expect(isMeasurementGrade({ ...noStart(1), flags: 0x04 })).toBe(false);
   });
 });
