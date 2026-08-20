@@ -274,3 +274,47 @@ describe('constants stay within defensible bounds', () => {
     expect(R_TEMP_BETA_K).toBeLessThan(2500);
   });
 });
+
+describe('mixed-temperature crank sets', () => {
+  /**
+   * Regression. computeSoh used to take the median of the RAW resistances and
+   * then correct that single value by the MEDIAN TEMPERATURE. Those are two
+   * different medians: with a mix of cold and warm starts they come from
+   * different cranks, so the correction applied did not belong to the reading
+   * it was applied to.
+   *
+   * A perfectly healthy battery with five -20 °C starts and five 25 °C starts
+   * reported 41 % health and raised a critical "replace" alert. Every test in
+   * this file passed, because every one of them used a single temperature.
+   */
+  function mixed(mult: number, temps: number[]): CrankEvent[] {
+    return temps.map((t, i) => ({
+      ...cranksAt(mult, t, RATED, 1)[0],
+      seq: i + 1,
+      epochS: 1_700_000_000 + i * 86400,
+    }));
+  }
+
+  const COLD_WARM = [-20, -20, -20, -20, -20, 25, 25, 25, 25, 25];
+  const baseline = expectedNewResistance(RATED, CHEM);
+
+  it('reads a healthy battery as healthy whatever temperatures it was cranked at', () => {
+    const s = computeSoh({ cranks: mixed(1.0, COLD_WARM), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
+    expect(s.soh).toBeGreaterThan(0.95);
+    expect(s.band).toBe('good');
+  });
+
+  it('gives the same answer for a mixed set as for an all-warm one', () => {
+    const opts = { ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline };
+    const warm = computeSoh({ cranks: mixed(1.0, COLD_WARM.map(() => 25)), ...opts });
+    const mix = computeSoh({ cranks: mixed(1.0, COLD_WARM), ...opts });
+    expect(mix.soh).toBeCloseTo(warm.soh, 6);
+    expect(mix.estimatedCca).toBe(warm.estimatedCca);
+  });
+
+  it('still condemns a genuinely worn battery measured across mixed temperatures', () => {
+    // Guards the lazy "fix" of dropping temperature handling altogether.
+    const s = computeSoh({ cranks: mixed(2.5, COLD_WARM), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
+    expect(s.band).toBe('replace');
+  });
+});

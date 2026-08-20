@@ -249,6 +249,25 @@ export async function listCranks(deviceId: string, limit = 100, batteryId?: Id |
   return rows.map(rowToCrank);
 }
 
+/**
+ * Cranks paired with the battery they were actually recorded against.
+ *
+ * listCranks() returns the wire-contract CrankEvent, which has no battery field
+ * because the device does not know batteries exist — it only counts cranks. But
+ * a crank belongs to whichever battery was fitted at the time, and this app
+ * models a replacement as a NEW battery record so the old one's decline cannot
+ * drag down the new one's baseline. Anything preserving history across a
+ * replacement therefore needs the stored battery_id, not the current battery.
+ */
+export async function listCranksForSync(
+  deviceId: string, limit = 1000,
+): Promise<Array<CrankEvent & { batteryId: Id | null }>> {
+  const rows = await (await db()).getAllAsync<CrankRow>(
+    "SELECT * FROM crank_events WHERE device_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?",
+    [deviceId, limit]);
+  return rows.map((r) => ({ ...rowToCrank(r), batteryId: r.battery_id ?? null }));
+}
+
 export async function getCrank(deviceId: string, seq: number): Promise<CrankEvent | null> {
   const r = await (await db()).getFirstAsync<CrankRow>(
     'SELECT * FROM crank_events WHERE device_id = ? AND seq = ?', [deviceId, seq]);

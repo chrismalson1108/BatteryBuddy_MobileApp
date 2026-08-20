@@ -201,7 +201,7 @@ export interface SohResult {
   /** 0..1 overall health. */
   soh: number;
   confidence: number;
-  /** Median measured resistance across recent cranks, ohms. */
+  /** Median resistance across recent cranks, NORMALISED to 25 °C, in ohms. */
   resistance: number | null;
   /** What that resistance implies in CCA terms. */
   estimatedCca: number | null;
@@ -229,7 +229,15 @@ export function computeSoh(input: SohInput): SohResult {
   // Use a median of recent valid cranks — a single cold-soaked start should not
   // condemn a battery, and a single warm one should not exonerate it.
   const recent = cranks.slice(0, 10);
-  const resistances = recent.map(internalResistance).filter((r): r is number => r != null && r > 0).sort((a, b) => a - b);
+  // Every reading is normalised to 25 °C AS IT IS READ, before any median or
+  // spread is taken across them. See below for why the order matters.
+  const resistances = recent
+    .map((c) => {
+      const r = internalResistance(c);
+      return r != null && r > 0 ? resistanceAt25C(r, c.tempC ?? 25) : null;
+    })
+    .filter((r): r is number => r != null)
+    .sort((a, b) => a - b);
 
   if (resistances.length === 0) {
     return {
@@ -240,12 +248,18 @@ export function computeSoh(input: SohInput): SohResult {
     };
   }
 
-  const medianTemp = median(recent.map((c) => c.tempC).filter((t): t is number => t != null)) ?? 25;
-  // Normalise every reading to 25 °C before taking the median, so a cold
-  // morning start does not read as a degraded battery.
-  const resistance = resistances[Math.floor(resistances.length / 2)];
-  const resistance25 = resistanceAt25C(resistance, medianTemp);
-  const estimatedCca = ccaFromResistance(resistance, medianTemp, chemistry);
+  // The median is now taken over values that are ALREADY at 25 °C.
+  //
+  // This previously took the median of the RAW resistances and corrected that
+  // one value by the median TEMPERATURE — which is a different operation, and a
+  // wrong one. With a mix of cold and warm starts the median resistance and the
+  // median temperature come from different cranks, so the correction applied
+  // does not belong to the reading it is applied to. Five cold (-20 °C) and five
+  // warm (25 °C) starts on a perfectly healthy battery selected a cold
+  // resistance, "corrected" it as though it had been measured at 25 °C, and
+  // reported 41 % health — a critical "replace" alert on a good battery.
+  const resistance25 = resistances[Math.floor(resistances.length / 2)];
+  const estimatedCca = ccaFromResistance(resistance25, 25, chemistry);
 
   const reference = baselineResistance ?? expectedNewResistance(ratedCca, chemistry);
   const basis: SohResult['basis'] = baselineResistance ? 'baseline' : 'rated';
@@ -295,7 +309,7 @@ export function computeSoh(input: SohInput): SohResult {
   }
 
   // Confidence grows with how many cranks we have and how consistent they are.
-  const spread = resistances.length > 2 ? (resistances[resistances.length - 1] - resistances[0]) / resistance : 1;
+  const spread = resistances.length > 2 ? (resistances[resistances.length - 1] - resistances[0]) / resistance25 : 1;
   let confidence = Math.min(1, resistances.length / 8) * (1 - Math.min(0.6, spread));
   if (basis === 'rated') confidence *= 0.7; // no baseline => softer claim
   confidence = Math.max(0.05, confidence);
@@ -303,7 +317,7 @@ export function computeSoh(input: SohInput): SohResult {
   const band: SohResult['band'] = soh < SOH_REPLACE_BELOW ? 'replace' : soh < SOH_WATCH_BELOW ? 'watch' : 'good';
 
   return {
-    soh, confidence, resistance, estimatedCca, basis, band, factors,
+    soh, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
     monthsRemaining: projectMonthsRemaining(cranks, reference, ageMonths),
   };
 }
@@ -315,7 +329,13 @@ export function computeSoh(input: SohInput): SohResult {
  */
 function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMonths: number | null): number | null {
   const pts = cranks
-    .map((c) => ({ t: c.epochS, r: internalResistance(c) }))
+    .map((c) => {
+      // Normalised, because the threshold this trend is fitted against is a
+      // 25 °C quantity. Fitting raw readings makes a cold winter look like
+      // rapid degradation and predicts a failure that is not coming.
+      const r = internalResistance(c);
+      return { t: c.epochS, r: r != null && r > 0 ? resistanceAt25C(r, c.tempC ?? 25) : null };
+    })
     .filter((p): p is { t: number; r: number } => p.t != null && p.r != null && p.r > 0)
     .sort((a, b) => a.t - b.t);
   if (pts.length < 6) return null;
@@ -342,8 +362,3 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
   return months > 120 ? null : Math.max(0, Math.round(months));
 }
 
-function median(xs: number[]): number | null {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.floor(s.length / 2)];
-}

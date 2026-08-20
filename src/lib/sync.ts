@@ -88,11 +88,14 @@ export async function syncToCloud(): Promise<SyncResult> {
     if (!device) continue;
     const current = await DB.currentBattery(v.id);
 
-    const cranks = await DB.listCranks(device.device_id, 1000, null);
+    const cranks = await DB.listCranksForSync(device.device_id, 1000);
     pushedCranks += await upsertChunked('crank_events',
       cranks.map((c) => ({
         owner_id: ownerId, device_id: device.device_id, seq: c.seq,
-        battery_id: current?.id ?? null,
+        // The battery this crank was recorded against, NOT the current one:
+        // after a replacement the old battery’s cranks must stay attributed to it,
+        // or the new battery inherits a worn baseline and its SoH reads low.
+        battery_id: c.batteryId ?? current?.id ?? null,
         epoch_s: c.epochS, uptime_ms: c.uptimeMs,
         v_rest: c.vRest, v_min: c.vMin, i_peak: c.iPeak,
         duration_ms: c.durationMs, r_int: c.rInt, cca_est: c.ccaEst,
