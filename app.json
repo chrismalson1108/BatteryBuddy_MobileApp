@@ -20,7 +20,9 @@
         "android.permission.BLUETOOTH_SCAN",
         "android.permission.BLUETOOTH_CONNECT",
         "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN"
       ],
       "versionCode": 1
     },
@@ -80,6 +82,13 @@
       "config": {
         "usesNonExemptEncryption": false
       }
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "64d2219a-bce9-4337-bdbc-5e8f9ac60035"
+      }
+    },
+    "owner": "gohustlr"
   }
 }
