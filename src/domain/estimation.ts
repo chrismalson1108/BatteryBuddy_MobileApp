@@ -215,6 +215,25 @@ export function isMeasurementGrade(c: CrankEvent): boolean {
 }
 
 /**
+ * The health fraction to SHOW, or null when there is nothing worth showing.
+ *
+ * computeSoh returns `soh: 1` alongside `band: 'unknown'` for insufficient
+ * data, because 1 is the identity for a ratio. That is correct arithmetic and a
+ * dangerous display value: handed straight to healthLabel() it paints a green
+ * "Good" pill on a vehicle that has produced no usable measurement at all.
+ *
+ * That path became reachable the moment no-start cranks started being filtered
+ * out — so the no-start morning stopped reporting a fake 100 % and started
+ * reporting a green "Good" instead. Same lie, quieter.
+ *
+ * Anything user-facing reads health through this, never off `.soh` directly.
+ */
+export function displaySoh(soh: SohResult | null | undefined): number | null {
+  if (!soh || soh.band === 'unknown') return null;
+  return soh.soh;
+}
+
+/**
  * The commissioning baseline: what this battery measured when it was new,
  * expressed in the SAME units as everything it will later be compared against.
  *

@@ -6,7 +6,7 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
-import { computeSoh, internalResistance, socQuality, type SohResult } from '../../domain/estimation';
+import { computeSoh, displaySoh, internalResistance, socQuality, type SohResult } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
@@ -104,9 +104,9 @@ export default function VehicleScreen() {
               <ArcGauge
                 value={soh?.band === 'unknown' ? null : soh?.soh ?? null}
                 color={hc}
-                label={soh && soh.band !== 'unknown' ? `${Math.round(soh.soh * 100)}%` : '—'}
+                label={displaySoh(soh) != null ? `${Math.round((displaySoh(soh) as number) * 100)}%` : '—'}
                 sublabel="Health"
-                caption={healthLabel(soh?.band === 'unknown' ? null : soh?.soh)}
+                caption={healthLabel(displaySoh(soh))}
                 size={140}
               />
               <Caption style={{ textAlign: 'center', maxWidth: 150, marginTop: 2 }}>

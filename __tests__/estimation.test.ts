@@ -14,6 +14,7 @@ import {
   CCA_DERATE,
   R_TEMP_BETA_K,
   baselineFromCranks,
+  displaySoh,
   isMeasurementGrade,
   ccaFromResistance,
   computeSoh,
@@ -399,5 +400,42 @@ describe('no-start mornings', () => {
 
   it('rejects a crank whose rest voltage is implausible even if the flags are clean', () => {
     expect(isMeasurementGrade({ ...noStart(1), flags: 0x04 })).toBe(false);
+  });
+});
+
+describe('what the screen is allowed to show as health', () => {
+  /**
+   * computeSoh returns soh: 1 with band 'unknown' for insufficient data — 1 is
+   * the identity for a ratio, so that is deliberate arithmetic. It is also the
+   * value that, handed to healthLabel(), reads "Good". The fleet card painted a
+   * green Good pill and sorted the vehicle top of the fleet on exactly that.
+   */
+  const noStart = (seq: number): CrankEvent => ({
+    seq, uptimeMs: 0, epochS: 1_700_000_000 + seq, vRest: 9.6, vMin: 9.4,
+    iPeak: -260, durationMs: 4001, rInt: 0.00077, ccaEst: 0, tempC: 0,
+    sampleCount: 256, flags: 0x04 | 0x10,
+  });
+  const of = (cranks: CrankEvent[]) =>
+    computeSoh({ cranks, ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) });
+
+  it('keeps 1 as the arithmetic identity but refuses to display it', () => {
+    const s = of([]);
+    expect(s.soh).toBe(1);
+    expect(s.band).toBe('unknown');
+    expect(displaySoh(s)).toBeNull();
+  });
+
+  it('shows nothing rather than "Good" after a morning of nothing but no-starts', () => {
+    expect(displaySoh(of([...Array(6)].map((_, i) => noStart(i))))).toBeNull();
+  });
+
+  it('still shows health for a real measurement', () => {
+    expect(displaySoh(of(cranksAt(1.0, 20)))).toBeCloseTo(1, 2);
+    expect(displaySoh(of(cranksAt(2.5, 20))) as number).toBeLessThan(0.5);
+  });
+
+  it('treats an absent result as unknown, not as healthy', () => {
+    expect(displaySoh(null)).toBeNull();
+    expect(displaySoh(undefined)).toBeNull();
   });
 });

@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp, type VehicleSummary } from '../state/store';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../ui/theme';
-import { socQuality } from '../domain/estimation';
+import { displaySoh, socQuality } from '../domain/estimation';
 import { Mark, Wordmark } from '../ui/Wordmark';
 
 export default function FleetScreen() {
@@ -96,7 +96,7 @@ export default function FleetScreen() {
 function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: () => void }) {
   const t = useTheme();
   const { vehicle, battery, soh, socState, lastSample, worstSeverity, device } = summary;
-  const hc = healthColor(t, soh?.soh);
+  const hc = healthColor(t, displaySoh(soh));
 
   const lastSeen = device?.last_seen_at ? relative(device.last_seen_at) : 'never connected';
   const socPct = socState ? Math.round(socState.soc * 100) : null;
@@ -116,7 +116,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                 {[vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle'}
               </Caption>
             </View>
-            <Pill label={healthLabel(soh?.soh)} color={hc} />
+            <Pill label={healthLabel(displaySoh(soh))} color={hc} />
           </Row>
 
           <Row style={{ marginTop: space.lg, alignItems: 'flex-end' }} gap={space.xl}>

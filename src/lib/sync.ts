@@ -66,7 +66,7 @@ export async function syncToCloud(): Promise<SyncResult> {
       transport: d.transport, last_seen_at: d.last_seen_at,
       clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
       created_at: d.created_at,
-    })), 'device_id');
+    })), 'owner_id,device_id');
 
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;
 
@@ -100,7 +100,7 @@ export async function syncToCloud(): Promise<SyncResult> {
         v_rest: c.vRest, v_min: c.vMin, i_peak: c.iPeak,
         duration_ms: c.durationMs, r_int: c.rInt, cca_est: c.ccaEst,
         temp_c: c.tempC, sample_count: c.sampleCount, flags: c.flags,
-      })), 'device_id,seq');
+      })), 'owner_id,device_id,seq');
 
     // Only rollups go up, never raw samples: a device logging every minute
     // produces half a million rows a year, and the long-range charts read the
@@ -112,7 +112,7 @@ export async function syncToCloud(): Promise<SyncResult> {
         v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
         a_min: null, a_max: null, a_avg: r.a_avg,
         temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: 1,
-      })), 'device_id,hour_s');
+      })), 'owner_id,device_id,hour_s');
   }
 
   const alerts = await DB.listAlerts(true);

@@ -14,7 +14,7 @@ import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } 
 import { SimTransport, SimScanner } from '../device/simTransport';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 
 export interface VehicleSummary {
@@ -123,7 +123,11 @@ export const useApp = create<AppState>((set, get) => ({
     summaries.sort((a, b) => {
       const sev = (s: VehicleSummary) => (s.worstSeverity === 'critical' ? 0 : s.worstSeverity === 'warn' ? 1 : 2);
       if (sev(a) !== sev(b)) return sev(a) - sev(b);
-      return (a.soh?.soh ?? 1) - (b.soh?.soh ?? 1);
+      // Unmeasured vehicles sort LAST rather than as perfectly healthy.
+      // Ranking them among the measured ones asserts a health we do not have,
+      // and `?? 1` put a vehicle with no usable cranks at the top of the fleet.
+      const h = (s: VehicleSummary) => displaySoh(s.soh) ?? Number.POSITIVE_INFINITY;
+      return h(a) - h(b);
     });
 
     set({ fleet: summaries, alerts });
