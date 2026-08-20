@@ -22,6 +22,12 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.CAMERA",
         "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BLUETOOTH_SCAN",
+        "android.permission.BLUETOOTH_CONNECT",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.CAMERA",
+        "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_ADMIN"
       ],
       "versionCode": 1
@@ -75,6 +81,7 @@
         "NSCameraUsageDescription": "Scan the barcode on your battery label to fill in its specifications automatically.",
         "NSLocalNetworkUsageDescription": "Find your battery monitor on the local network once it has been connected to WiFi.",
         "UIBackgroundModes": [
+          "bluetooth-central",
           "bluetooth-central"
         ]
       },
@@ -89,6 +96,12 @@
         "projectId": "64d2219a-bce9-4337-bdbc-5e8f9ac60035"
       }
     },
-    "owner": "gohustlr"
+    "owner": "gohustlr",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/64d2219a-bce9-4337-bdbc-5e8f9ac60035"
+    }
   }
 }
