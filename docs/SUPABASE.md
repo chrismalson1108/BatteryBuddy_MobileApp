@@ -44,69 +44,76 @@ Three layers, none of which depend on you remembering anything:
 1. **The CLI is a devDependency of this repo**, not the global one.
    `node_modules/.bin/supabase` — a completely separate binary from
    `/opt/homebrew/bin/supabase`.
-2. **`supabase link` state is already per-directory.** It writes the project ref
-   to `supabase/.temp/`, inside this repo.
-3. **`scripts/supabase.sh` refuses to run without `SUPABASE_ACCESS_TOKEN`.**
-   It does not fall back to the keychain — it errors and tells you what to do.
-   That is the important one: the failure mode is a clear message, not a silent
-   migration against someone else's database.
+2. **A named profile.** `supabase login --name batterybuddy` stores a credential
+   under that name; every command this repo runs passes `--profile batterybuddy`.
+   **Verified behaviour: when that profile does not exist, the CLI errors with
+   `LegacyProfileLoadError` rather than falling back to the default credential.**
+   That is the property the whole scheme rests on — the flag cannot reach
+   GoHustlr's token even by accident.
+3. **`scripts/supabase.sh` refuses to fall through.** No profile and no
+   `SUPABASE_ACCESS_TOKEN` means it prints how to fix it and runs nothing.
+
+`supabase link` state also lives in `supabase/.temp/`, inside this repo.
 
 ---
 
-## Setup — once
+## Setup — one command
 
-**1. Create a personal access token.** Sign in to Supabase as the account that
-owns *this* project, then go to
-<https://supabase.com/dashboard/account/tokens> and create one. It starts `sbp_`.
-
-> This is a **separate credential** you generate in the dashboard. It is not
-> your account password and not the database password. Signing in with GitHub
-> is fine — you still generate a token here.
-
-**2. Put it in `.env.local`** at the repo root. Copy the template first:
+In **your own terminal** (not through the agent — the login flow needs a real
+TTY and will refuse otherwise):
 
 ```bash
-cp .env.local.example .env.local
+cd ~/Documents/BatteryBuddy
+npx supabase login --name batterybuddy
 ```
 
-Then fill in three values:
+That opens your browser. You are already signed in to the correct Supabase
+account there, so approve it. The token is stored under the name
+`batterybuddy`, separate from the entry GoHustlr uses — that credential is
+neither read nor overwritten.
 
-```
-EXPO_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
-EXPO_PUBLIC_SUPABASE_ANON_KEY=eyJ...
-SUPABASE_ACCESS_TOKEN=sbp_...
-```
-
-The first two are on your project's **Settings → API** page. `.env.local` is
-git-ignored. **Write the token into the file yourself — do not paste it into a
-chat, an issue, or a commit.**
-
-**3. Check you are pointed at the right account** *before* writing anything:
+Then confirm which account you are pointed at, **before** anything writes:
 
 ```bash
 npm run supabase:doctor
 ```
 
-It prints which projects the token can see. **If GoHustlr's project appears,
-the wrong token is in the file — stop.**
-
-**4. Link and push the schema:**
+It lists the projects the credential can see and **fails loudly if GoHustlr's
+project appears**. Once it is clean:
 
 ```bash
-npm run supabase -- link --project-ref <project-ref>
+npm run supabase -- link --project-ref <your-project-ref>
 npm run supabase -- db push
 ```
 
-**5. Enable anonymous sign-in** in the dashboard under
-**Authentication → Sign In / Providers → Anonymous**. The app uses it to get a
-stable `owner_id` for row-level security without putting an account wall in
-front of an app that works offline. If it is off, the app says so explicitly
-rather than reporting a bare 422.
+### Why not just `supabase login`?
 
-**6. Restart the dev server** so Expo picks up the new `EXPO_PUBLIC_` values —
-they are inlined at build time, so a running Metro will not see them.
+Because without `--name` it writes to the *default* credential entry — which is
+the one GoHustlr's CLI reads. You would silently repoint that project's tooling
+at this account, and find out the next time you ran a migration over there.
 
-Cloud sync then appears in **Settings → Cloud sync**.
+---
+
+## For the app itself (separate from the CLI)
+
+The CLI credential above is only for migrations. The **app** needs two public
+values in `.env.local`:
+
+```
+EXPO_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+EXPO_PUBLIC_SUPABASE_ANON_KEY=eyJ...
+```
+
+Both are on your project's **Settings → API** page. The `EXPO_PUBLIC_` prefix is
+required — only those are inlined into the JS bundle. The anon key is designed
+to ship inside a client and is protected by row-level security, not by secrecy.
+
+Restart the dev server afterwards; Expo inlines these at build time, so a
+running Metro will not pick them up.
+
+`SUPABASE_ACCESS_TOKEN` in the same file is optional. Set it and the wrapper
+uses it instead of the profile, skipping stored credentials entirely — that is
+the path for CI, where there is no keychain.
 
 ---
 

@@ -145,4 +145,4 @@ for the same physical cause. Both are asserted against now.
 | `docs/HARDWARE_FINDINGS.md` | **Before trusting a current reading.** Three P0 bench gates on the V1 board. |
 | `docs/ARCHITECTURE.md` | The full system design, device contract, estimation spec and risk register. |
 | `docs/research/` | The six underlying research reports, each fact-checked and carrying its own corrections list. |
-| `docs/SUPABASE.md` | Optional cloud sync, and keeping this repo's Supabase CLI isolated from GoHustlr's. Read it before running any `supabase` command here. |
+| `docs/SUPABASE.md` | Optional cloud sync, and keeping this repo's Supabase CLI isolated from GoHustlr's. **Read before running any `supabase` command here.** |

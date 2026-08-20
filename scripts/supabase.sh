@@ -8,52 +8,62 @@
 #
 # WHY THIS EXISTS
 # ---------------
-# This machine has a second Supabase account (GoHustlr) whose access token lives
-# in the macOS Keychain. The CLI reads that keychain item whenever no token is
-# supplied another way — which means a bare `supabase db push` from this repo
-# could operate on the WRONG ACCOUNT'S DATABASE, and the only warning you would
-# get is a macOS password prompt that looks like routine noise.
+# This Mac has a second Supabase account signed in (GoHustlr) whose access token
+# is in the macOS Keychain. A bare `supabase db push` from this directory could
+# therefore apply migrations to THE WRONG ACCOUNT'S DATABASE, warned only by a
+# macOS password prompt that looks like routine noise.
 #
-# So this wrapper:
-#   1. requires SUPABASE_ACCESS_TOKEN from .env.local, and
-#   2. REFUSES TO RUN without it, rather than silently falling through to the
-#      keychain.
+# Two independent guards, either of which is sufficient:
 #
-# With the variable set, the CLI never consults the keychain at all, so you will
-# not see that password prompt again. If you do see it, something bypassed this
-# wrapper — stop and click Deny.
-set -euo pipefail
+#   1. A named profile. `--profile batterybuddy` selects a credential created by
+#      `supabase login --name batterybuddy`. VERIFIED: when that profile does not
+#      exist the CLI ERRORS ("LegacyProfileLoadError") instead of falling back to
+#      the default credential — so this flag can never reach GoHustlr's token.
+#
+#   2. SUPABASE_ACCESS_TOKEN from .env.local, which skips stored credentials
+#      entirely. Takes precedence when set; use it for CI.
+#
+# If neither is available this script refuses to run rather than falling through.
+set -uo pipefail
 
 cd "$(dirname "$0")/.."
+BB_PROFILE="${BB_SUPABASE_PROFILE:-batterybuddy}"
+CLI=./node_modules/.bin/supabase
+
+[ -x "$CLI" ] || { echo "✗ Repo-local Supabase CLI missing. Run: npm install" >&2; exit 1; }
 
 if [ -f .env.local ]; then
   set -a; . ./.env.local; set +a
 fi
 
-if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
-  cat >&2 <<'MSG'
-✗ SUPABASE_ACCESS_TOKEN is not set.
-
-  Refusing to run: without it the CLI falls back to the macOS Keychain, which
-  on this machine holds a DIFFERENT account's token (GoHustlr). Running a
-  migration against the wrong project is not a mistake worth risking.
-
-  To fix, once:
-    1. Create a personal access token, signed in as the account that owns THIS
-       project:  https://supabase.com/dashboard/account/tokens
-    2. Put it in .env.local at the repo root (git-ignored):
-
-         SUPABASE_ACCESS_TOKEN=sbp_xxxxxxxxxxxxxxxxxxxx
-
-    3. Re-run.  `npm run supabase -- projects list` should then show only the
-       BatteryBuddy project. If it shows GoHustlr's, the wrong token is in the
-       file.
-
-  Note: the token is NOT your Supabase password and NOT your database password.
-  It is a separate credential you generate in the dashboard. Signing in with
-  GitHub does not change this.
-MSG
-  exit 1
+if [ -n "${SUPABASE_ACCESS_TOKEN:-}" ]; then
+  # Explicit token wins: no keychain, no profile, nothing shared.
+  exec "$CLI" "$@"
 fi
 
-exec ./node_modules/.bin/supabase "$@"
+out=$("$CLI" --profile "$BB_PROFILE" "$@" 2>&1); rc=$?
+printf '%s\n' "$out"
+
+if [ $rc -ne 0 ] && printf '%s' "$out" | grep -q "ProfileLoadError\|failed to read profile"; then
+  cat >&2 <<MSG
+
+──────────────────────────────────────────────────────────────────────────────
+The "$BB_PROFILE" profile does not exist yet, so there is no credential for this
+repo. Nothing was run against any project.
+
+Create it — ONE command, in your own terminal (it needs a real terminal, which
+is why I cannot run it for you):
+
+    cd ~/Documents/BatteryBuddy
+    npx supabase login --name $BB_PROFILE
+
+That opens your browser. You are already signed in to the right Supabase
+account in Chrome, so just approve it. The token is stored under the name
+"$BB_PROFILE", separate from the one GoHustlr uses — that account's credential
+is neither read nor overwritten.
+
+Then re-run what you were doing, or: npm run supabase:doctor
+──────────────────────────────────────────────────────────────────────────────
+MSG
+fi
+exit $rc
