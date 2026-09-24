@@ -211,10 +211,11 @@ export async function insertCranks(deviceId: string, batteryId: Id | null, event
     for (const e of events) {
       const res = await d.runAsync(
         `INSERT OR IGNORE INTO crank_events
-         (device_id,seq,battery_id,epoch_s,uptime_ms,v_rest,v_min,i_peak,duration_ms,r_int,cca_est,temp_c,sample_count,flags)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         (device_id,seq,battery_id,epoch_s,uptime_ms,v_rest,v_min,i_peak,duration_ms,r_int,cca_est,temp_c,sample_count,flags,bucket_ms,pre_points)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [deviceId, e.seq, batteryId, e.epochS ?? null, e.uptimeMs, e.vRest, e.vMin, e.iPeak,
-         e.durationMs, e.rInt, e.ccaEst, e.tempC ?? null, e.sampleCount, e.flags]
+         e.durationMs, e.rInt, e.ccaEst, e.tempC ?? null, e.sampleCount, e.flags,
+         e.bucketMs ?? null, e.prePoints ?? 0]
       );
       n += res.changes;
     }
@@ -227,6 +228,7 @@ export interface CrankRow {
   uptime_ms: number; v_rest: number; v_min: number; i_peak: number;
   duration_ms: number; r_int: number | null; cca_est: number | null;
   temp_c: number | null; sample_count: number; flags: number;
+  bucket_ms: number | null; pre_points: number | null;
 }
 
 export function rowToCrank(r: CrankRow): CrankEvent {
@@ -234,6 +236,9 @@ export function rowToCrank(r: CrankRow): CrankEvent {
     seq: r.seq, uptimeMs: r.uptime_ms, epochS: r.epoch_s, vRest: r.v_rest, vMin: r.v_min,
     iPeak: r.i_peak, durationMs: r.duration_ms, rInt: r.r_int ?? 0, ccaEst: r.cca_est ?? 0,
     tempC: r.temp_c, sampleCount: r.sample_count, flags: r.flags,
+    // ?? null, never ?? 0 — see the v2 migration. 0 is the wire's "this device
+    // does not report an axis", and decodeWaveform keys on it.
+    bucketMs: r.bucket_ms ?? null, prePoints: r.pre_points ?? 0,
   };
 }
 

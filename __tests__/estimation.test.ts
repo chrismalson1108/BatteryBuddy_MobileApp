@@ -47,6 +47,8 @@ function cranksAt(mult: number, tempC: number, ratedCca = RATED, n = 10): CrankE
     ccaEst: 0,
     tempC,
     sampleCount: 0,
+    bucketMs: null,
+    prePoints: 0,
     flags: 0x04,
   }));
 }
@@ -371,7 +373,9 @@ describe('no-start mornings', () => {
   const noStart = (seq: number): CrankEvent => ({
     seq, uptimeMs: 0, epochS: 1_700_000_000 + seq, vRest: 9.6, vMin: 9.4,
     iPeak: -260, durationMs: 4001, rInt: 0.00077, ccaEst: 0, tempC: 0,
-    sampleCount: 256, flags: 0x04 | 0x10, // TEMP_VALID | NO_START
+    sampleCount: 256,
+    bucketMs: null,
+    prePoints: 0, flags: 0x04 | 0x10, // TEMP_VALID | NO_START
   });
   const baseline = expectedNewResistance(RATED, CHEM);
 
@@ -413,7 +417,9 @@ describe('what the screen is allowed to show as health', () => {
   const noStart = (seq: number): CrankEvent => ({
     seq, uptimeMs: 0, epochS: 1_700_000_000 + seq, vRest: 9.6, vMin: 9.4,
     iPeak: -260, durationMs: 4001, rInt: 0.00077, ccaEst: 0, tempC: 0,
-    sampleCount: 256, flags: 0x04 | 0x10,
+    sampleCount: 256,
+    bucketMs: null,
+    prePoints: 0, flags: 0x04 | 0x10,
   });
   const of = (cranks: CrankEvent[]) =>
     computeSoh({ cranks, ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) });
@@ -469,6 +475,8 @@ describe('baselineFromCranks anchors on the OLDEST cranks, not whatever order it
       ccaEst: 0,
       tempC: 25,
       sampleCount: 0,
+      bucketMs: null,
+      prePoints: 0,
       flags: 0x04,
     })) as CrankEvent[];
 

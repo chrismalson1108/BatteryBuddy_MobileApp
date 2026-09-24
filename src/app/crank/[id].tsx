@@ -35,13 +35,15 @@ export default function CrankDetailScreen() {
         if (!w && transport) {
           // Not cached — pull it from the device if we happen to be connected.
           try {
-            w = await transport.getWaveform(seq);
-            if (w?.length && e) {
-              // Rescale to the record's true duration; the transport only knows
-              // the sample count, not the capture window.
-              w = w.map((p, i) => ({ ...p, tMs: (i / (w!.length - 1)) * e.durationMs }));
-              await DB.saveWaveform(deviceId, seq, w);
-            }
+            // The record carries its own time axis, so hand it over instead of
+            // rescaling the trace afterwards. The old rescale spread the points
+            // evenly across durationMs, which put the pre-trigger region — the
+            // part that shows the battery at rest before the starter engaged —
+            // at positive times along with everything else.
+            w = await transport.getWaveform(seq, e ? {
+              bucketMs: e.bucketMs, prePoints: e.prePoints, durationMs: e.durationMs,
+            } : undefined);
+            if (w?.length) await DB.saveWaveform(deviceId, seq, w);
           } catch (err: any) {
             setNote(err?.message ?? 'Could not download the waveform');
           }

@@ -153,4 +153,19 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS idx_alerts_open ON alerts(vehicle_id, acknowledged_at, created_at DESC);
   `,
+
+  /* v2 — the waveform's time axis, as reported by the device.
+   *
+   * The firmware records the leading edge of a crank from a pre-trigger ring
+   * and halves its bucket width when the 256-point buffer fills, so the points
+   * are no longer one fixed 8 ms step and no longer start at the trigger.
+   * Without these, a stored crank cannot say where its own samples sit in time.
+   *
+   * ⚠️ NULL, NOT 0. Zero is what the wire sends for firmware that predates the
+   * field, and decodeWaveform keys on it to fall back to the old estimate. A
+   * DEFAULT 0 here would make every row already on a phone claim a 0 ms bucket. */
+  `
+  ALTER TABLE crank_events ADD COLUMN bucket_ms  INTEGER;
+  ALTER TABLE crank_events ADD COLUMN pre_points INTEGER;
+  `,
 ];

@@ -36,6 +36,13 @@ export interface DiscoveredDevice {
   kind: TransportKind;
 }
 
+/** The time axis of a stored waveform, as the crank record reports it. */
+export interface WaveformAxis {
+  bucketMs: number | null;
+  prePoints: number;
+  durationMs: number;
+}
+
 export interface TransportProgress {
   /** 0..1 for long bulk pulls, so the UI can show something truthful. */
   fraction: number;
@@ -61,7 +68,13 @@ export interface Transport {
   get state(): ConnectionState;
 
   listCranks(sinceSeq?: number, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]>;
-  getWaveform(seq: number, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]>;
+  /**
+   * `axis` comes from the crank record the caller already holds. Without it the
+   * transport can only count points, so it has to guess the time axis — and the
+   * guess (spread evenly across durationMs) is wrong once the device records a
+   * pre-trigger region and adapts its bucket width.
+   */
+  getWaveform(seq: number, axis?: WaveformAxis, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]>;
   getSamples(sinceEpoch?: number, untilEpoch?: number, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]>;
 
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;

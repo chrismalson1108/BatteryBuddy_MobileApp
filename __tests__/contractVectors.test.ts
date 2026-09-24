@@ -121,6 +121,11 @@ describe('encoders produce the firmware’s exact bytes', () => {
       vRest: 12.58, vMin: 11.03, iPeak: -196,
       durationMs: 709, rInt: 0.007908, ccaEst: 408,
       tempC: 5.5, sampleCount: 256,
+      // ⚠️ 0/0 KEEPS THE CANONICAL VECTOR BYTE-IDENTICAL. Bytes 40-41 carry the
+      // waveform's time axis and were zero padding when this vector was
+      // generated, so encoding zeros here is what the vector already says - the
+      // frame does not move and the CRC does not change.
+      bucketMs: 0, prePoints: 0,
       flags: CFlag.WAVEFORM_STORED | CFlag.TEMP_VALID,
     }))).toBe(VECTORS.crankRecord);
   });
@@ -264,5 +269,62 @@ describe('base64 round-trip (react-native-ble-plx hands values over as base64)',
   it('round-trips a real telemetry frame the way the BLE stack will', () => {
     const frame = unhex(VECTORS.telemetry);
     expect(() => decodeTelemetry(base64ToBytes(bytesToBase64(frame)))).not.toThrow();
+  });
+});
+
+/**
+ * The waveform's time axis. ⚠️ THE DEVICE REPORTS IT NOW BECAUSE THE APP'S
+ * GUESS BECAME UNSOUND. decodeWaveform used to spread the points evenly across
+ * durationMs, which assumed a fixed bucket width and a record that starts at
+ * the trigger. Neither holds: the firmware halves its bucket width when the
+ * 256-point buffer fills, and it prepends a pre-trigger history because the
+ * detector cannot fire until the crank is already ~80 ms old.
+ */
+describe('waveform time axis', () => {
+  // 6 points: 2 before the trigger, 4 after, 4 ms apart.
+  const blob = (() => {
+    const b = new Uint8Array(6 * 4);
+    const dv = new DataView(b.buffer);
+    [12600, 12580, 9000, 7000, 8000, 9500].forEach((mv, i) => {
+      dv.setUint16(i * 4, mv, true);
+      dv.setInt16(i * 4 + 2, -i * 100, true);
+    });
+    return b;
+  })();
+
+  it('puts the pre-trigger points at NEGATIVE times', () => {
+    const w = decodeWaveform(blob, 999, 4, 2);
+    expect(w.map((p) => p.tMs)).toEqual([-8, -4, 0, 4, 8, 12]);
+    // t=0 is the trigger, and the two points before it are the battery as it
+    // was — which is the whole reason the pre-trigger ring exists.
+    expect(w[0].volts).toBeCloseTo(12.6, 3);
+  });
+
+  it('honours the reported bucket width instead of durationMs', () => {
+    // durationMs is deliberately absurd here: if it leaked into the axis the
+    // spacing would not be 4 ms.
+    const w = decodeWaveform(blob, 99999, 4, 0);
+    expect(w.map((p) => p.tMs)).toEqual([0, 4, 8, 12, 16, 20]);
+  });
+
+  it('falls back to the old estimate when the device reports no axis', () => {
+    // Firmware older than the field sends 0, which decodes to null. Those
+    // records must keep rendering exactly as they did before.
+    const w = decodeWaveform(blob, 100, null, 0);
+    expect(w[0].tMs).toBe(0);
+    expect(w[w.length - 1].tMs).toBe(100);
+    expect(decodeWaveform(blob, 100)).toEqual(w);
+  });
+
+  it('round-trips the axis through a crank record without moving the frame', () => {
+    const e = decodeCrankEvent(unhex(VECTORS.crankRecord));
+    // The canonical vector predates the field, so it must decode as "no axis".
+    expect(e.bucketMs).toBeNull();
+    expect(e.prePoints).toBe(0);
+    // And a record that DOES carry one survives an encode/decode round trip.
+    const withAxis = { ...e, bucketMs: 16, prePoints: 32 };
+    const back = decodeCrankEvent(encodeCrankEvent(withAxis));
+    expect(back.bucketMs).toBe(16);
+    expect(back.prePoints).toBe(32);
   });
 });

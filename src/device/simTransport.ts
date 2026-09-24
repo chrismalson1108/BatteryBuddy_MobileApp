@@ -9,7 +9,7 @@
 
 import { Command, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
-import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress } from './transport';
+import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress, type WaveformAxis } from './transport';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -85,7 +85,7 @@ export class SimTransport implements Transport {
     return all;
   }
 
-  async getWaveform(seq: number, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]> {
+  async getWaveform(seq: number, _axis?: WaveformAxis, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]> {
     const wf = this.engine.getWaveform(seq);
     if (!wf) throw new Error(`No waveform stored for crank #${seq}`);
     const chunks = 6;

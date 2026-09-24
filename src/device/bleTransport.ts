@@ -46,6 +46,7 @@ import {
   type Scanner,
   type Transport,
   type TransportProgress,
+  type WaveformAxis,
 } from './transport';
 
 /** One BleManager for the whole app — constructing more than one is a common
@@ -278,11 +279,15 @@ export class BleTransport implements Transport {
     return out;
   }
 
-  async getWaveform(seq: number, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]> {
+  async getWaveform(seq: number, axis?: WaveformAxis, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]> {
     const blob = await this.bulkTransfer(BulkOp.CrankWaveform, [seq], onProgress, 'Downloading waveform');
-    // Duration comes from the crank record; callers pass it back in. Using the
-    // sample count as a proxy keeps this method self-contained.
-    return decodeWaveform(blob, (blob.length / SIZE.WAVEFORM_SAMPLE) * (1000 / 4000));
+    // ⚠️ THE AXIS BELONGS TO THE CRANK RECORD, NOT TO THIS BLOB. The waveform
+    // transfer is bare samples with no timing in it, so this used to invent a
+    // duration from the sample count ((n) * 1000/4000 = n * 0.25 ms) and the
+    // caller then rescaled the whole trace to durationMs afterwards. Both steps
+    // go away when the record says what the axis is.
+    const n = blob.length / SIZE.WAVEFORM_SAMPLE;
+    return decodeWaveform(blob, axis?.durationMs ?? n * 8, axis?.bucketMs, axis?.prePoints ?? 0);
   }
 
   async getSamples(sinceEpoch = 0, untilEpoch = 0xffffffff, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]> {

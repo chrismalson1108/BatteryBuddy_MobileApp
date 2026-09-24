@@ -243,6 +243,21 @@ export interface CrankEvent {
   ccaEst: number;
   tempC: number | null;
   sampleCount: number;
+  /**
+   * Milliseconds per stored waveform point. The firmware starts at 4 ms and
+   * DOUBLES it each time the 256-point buffer fills, so a short crank keeps a
+   * fine trace and a long one is halved in resolution rather than truncated.
+   * null from firmware that predates the field — see decodeWaveform.
+   */
+  bucketMs: number | null;
+  /**
+   * How many leading waveform points were captured BEFORE the trigger fired.
+   * The detector recognises a crank by an 80 ms average falling below a 3 s
+   * average, so it cannot fire until the event is already ~80 ms old; the
+   * device keeps a rolling history and puts it in front of the record. These
+   * points carry negative tMs and are where the true resting voltage is.
+   */
+  prePoints: number;
   flags: number;
 }
 

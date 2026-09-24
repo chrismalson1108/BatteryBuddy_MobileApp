@@ -334,6 +334,10 @@ export class SimEngine {
       ccaEst: 0,
       tempC: this.tempC,
       sampleCount: decimated.length,
+      // The simulator reports the same fixed axis the old firmware did, so the
+      // fallback path in decodeWaveform stays exercised by the demo fleet.
+      bucketMs: null,
+      prePoints: 0,
       flags,
     };
     this.cranks.unshift(ev);
@@ -377,6 +381,10 @@ export class SimEngine {
           ccaEst: 0,
           tempC: temp,
           sampleCount: 0,
+          // The simulator reports the same fixed axis the old firmware did, so the
+          // fallback path in decodeWaveform stays exercised by the demo fleet.
+          bucketMs: null,
+          prePoints: 0,
           flags: CFlag.TEMP_VALID,
         });
       }

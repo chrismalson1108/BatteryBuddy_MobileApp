@@ -272,6 +272,10 @@ export function decodeCrankEvent(bytes: Uint8Array, offset = 0): CrankEvent {
     ccaEst: dv.getUint16(32, true),
     tempC: flags & 0x04 ? dv.getInt16(34, true) / 100 : null,
     sampleCount: dv.getUint16(36, true),
+    // The waveform's time axis, from firmware that records one. 0 means the
+    // device predates it and decodeWaveform falls back to its old estimate.
+    bucketMs: dv.getUint8(40) || null,
+    prePoints: dv.getUint8(41),
     flags,
   };
 }
@@ -290,6 +294,8 @@ export function encodeCrankEvent(e: CrankEvent): Uint8Array {
   dv.setUint16(32, Math.min(65535, Math.round(e.ccaEst)), true);
   dv.setInt16(34, Math.round((e.tempC ?? 0) * 100), true);
   dv.setUint16(36, e.sampleCount, true);
+  dv.setUint8(40, Math.max(0, Math.min(255, e.bucketMs ?? 0)));
+  dv.setUint8(41, Math.max(0, Math.min(255, e.prePoints ?? 0)));
   dv.setUint16(38, e.flags, true);
   return seal(b);
 }
@@ -298,13 +304,38 @@ export function encodeCrankEvent(e: CrankEvent): Uint8Array {
 
 /** A waveform blob is a bare array of WAVEFORM_SAMPLE structs — no CRC per
  *  sample; the bulk-transfer layer CRCs each chunk instead. */
-export function decodeWaveform(bytes: Uint8Array, durationMs: number): WaveformPoint[] {
+/**
+ * ⚠️ THE TIME AXIS COMES FROM THE DEVICE NOW, NOT FROM A GUESS.
+ *
+ * This used to spread the points evenly across durationMs
+ * (`tMs = i * durationMs / (n - 1)`), which assumed the waveform spans exactly
+ * the record's duration. It does not: the points are fixed-width buckets and
+ * durationMs runs past the last one, so every trace was stretched — by about
+ * 2.3 % on a real 1587 ms crank whose 194 buckets covered 1552 ms.
+ *
+ * It is now flatly wrong rather than slightly wrong, because the firmware
+ * records the leading edge from a PRE-TRIGGER ring and halves its bucket width
+ * when the buffer fills. So the device sends both numbers and this uses them:
+ * point i sits at `(i - prePoints) * bucketMs` ms from the trigger, and the
+ * pre-trigger points carry NEGATIVE times — which is what they are.
+ *
+ * `bucketMs` is null from firmware older than that, and the old estimate is
+ * kept for exactly those records.
+ */
+export function decodeWaveform(
+  bytes: Uint8Array,
+  durationMs: number,
+  bucketMs?: number | null,
+  prePoints = 0,
+): WaveformPoint[] {
   const n = Math.floor(bytes.length / SIZE.WAVEFORM_SAMPLE);
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const out: WaveformPoint[] = new Array(n);
   for (let i = 0; i < n; i++) {
     out[i] = {
-      tMs: n > 1 ? (i * durationMs) / (n - 1) : 0,
+      tMs: bucketMs
+        ? (i - prePoints) * bucketMs
+        : (n > 1 ? (i * durationMs) / (n - 1) : 0),
       volts: dv.getUint16(i * 4, true) / 1000,
       amps: dv.getInt16(i * 4 + 2, true) / 10,
     };
