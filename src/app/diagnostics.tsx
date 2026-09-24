@@ -97,7 +97,12 @@ export default function DiagnosticsScreen() {
               <Divider />
               <Row gap={space.lg}>
                 <Stat label="Uptime" value={fmtUptime(telemetry.uptimeMs)} />
-                <Stat label="Cranks stored" value={String(telemetry.crankCount)} />
+                {/* ⚠️ "Recorded", NOT "stored". crankCount is the device's LIFETIME counter -
+            Sampler.h says so explicitly - and it keeps climbing past the ring
+            capacity. Labelling it "stored" told the user there were 40 cranks to
+            download when the board holds twelve. This screen is live state; the
+            stored events are the vehicle's crank history. */}
+        <Stat label="Cranks recorded" value={String(telemetry.crankCount)} hint="lifetime, not the number kept" />
                 <Stat label="SoC confidence" value={liveSoc ? (liveSoc.confidence * 100).toFixed(0) : '—'} unit="%" />
               </Row>
 

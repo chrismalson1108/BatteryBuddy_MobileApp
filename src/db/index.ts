@@ -211,11 +211,13 @@ export async function insertCranks(deviceId: string, batteryId: Id | null, event
     for (const e of events) {
       const res = await d.runAsync(
         `INSERT OR IGNORE INTO crank_events
-         (device_id,seq,battery_id,epoch_s,uptime_ms,v_rest,v_min,i_peak,duration_ms,r_int,cca_est,temp_c,sample_count,flags,bucket_ms,pre_points)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         (device_id,seq,battery_id,epoch_s,uptime_ms,v_rest,v_min,i_peak,duration_ms,r_int,cca_est,temp_c,sample_count,flags,bucket_ms,pre_points,v_max,i_max,i_at_vmin,t_vmin_ms,t_ipeak_ms,t_recover_ms,t_catch_ms)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [deviceId, e.seq, batteryId, e.epochS ?? null, e.uptimeMs, e.vRest, e.vMin, e.iPeak,
          e.durationMs, e.rInt, e.ccaEst, e.tempC ?? null, e.sampleCount, e.flags,
-         e.bucketMs ?? null, e.prePoints ?? 0]
+         e.bucketMs ?? null, e.prePoints ?? 0,
+         e.vMax ?? null, e.iMax ?? null, e.iAtVmin ?? null,
+         e.tVminMs ?? null, e.tIpeakMs ?? null, e.tRecoverMs ?? null, e.tCatchMs ?? null]
       );
       n += res.changes;
     }
@@ -229,6 +231,9 @@ export interface CrankRow {
   duration_ms: number; r_int: number | null; cca_est: number | null;
   temp_c: number | null; sample_count: number; flags: number;
   bucket_ms: number | null; pre_points: number | null;
+  v_max: number | null; i_max: number | null; i_at_vmin: number | null;
+  t_vmin_ms: number | null; t_ipeak_ms: number | null;
+  t_recover_ms: number | null; t_catch_ms: number | null;
 }
 
 export function rowToCrank(r: CrankRow): CrankEvent {
@@ -239,6 +244,11 @@ export function rowToCrank(r: CrankRow): CrankEvent {
     // ?? null, never ?? 0 — see the v2 migration. 0 is the wire's "this device
     // does not report an axis", and decodeWaveform keys on it.
     bucketMs: r.bucket_ms ?? null, prePoints: r.pre_points ?? 0,
+    // ?? null throughout: 0 A and 0 ms are real readings, so a missing column
+    // must not become one. See the v3 migration.
+    vMax: r.v_max ?? null, iMax: r.i_max ?? null, iAtVmin: r.i_at_vmin ?? null,
+    tVminMs: r.t_vmin_ms ?? null, tIpeakMs: r.t_ipeak_ms ?? null,
+    tRecoverMs: r.t_recover_ms ?? null, tCatchMs: r.t_catch_ms ?? null,
   };
 }
 

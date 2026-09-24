@@ -62,7 +62,25 @@ export default function CrankDetailScreen() {
   }
 
   const r = internalResistance(event);
-  const weak = event.vMin < CRANK_FLOOR_V;
+
+  // ⚠️ THE SUSTAINED CRANKING VOLTAGE, NOT Vmin. The 9.6 V load-test floor is a
+  // SUSTAINED criterion, and every healthy vehicle breaches it for a few
+  // milliseconds during locked-rotor inrush - one real crank here touched
+  // 6.15 V while averaging 9.77 V once the starter was turning. Judging a
+  // battery on the instantaneous minimum condemns good ones.
+  const cranking = (wave ?? []).filter(
+    (p) => p.tMs >= 0 && (event.tCatchMs == null || p.tMs < event.tCatchMs),
+  );
+  const afterInrush = cranking.filter((p) => p.tMs >= (event.tVminMs ?? 0) + 50);
+  const sustained = afterInrush.length
+    ? afterInrush.reduce((a, p) => a + p.volts, 0) / afterInrush.length
+    : null;
+  const crankTrough = afterInrush.length ? Math.min(...afterInrush.map((p) => p.volts)) : null;
+  // ⚠️ THE FLOOR IS A SUSTAINED CRITERION AND vMin IS AN INSTANT. Judging on the
+  // instantaneous minimum condemns healthy batteries: locked-rotor inrush lasts
+  // ~16 ms and takes every vehicle below 9.6 V. The sustained mean is the right
+  // comparison; vMin is only used when there is no waveform to average.
+  const weak = (sustained ?? event.vMin) < CRANK_FLOOR_V;
   const noStart = (event.flags & CFlag.NO_START) !== 0;
   const restUncertain = (event.flags & CFlag.REST_UNCERTAIN) !== 0;
   const clipped = (event.flags & CFlag.CURRENT_CLIPPED) !== 0;
@@ -94,18 +112,80 @@ export default function CrankDetailScreen() {
           {note ? <Caption style={{ marginTop: space.sm }}>{note}</Caption> : null}
         </Card>
 
+        <SectionHeader title="Voltage" />
         <Card>
           <Row gap={space.lg}>
-            <Stat label="Rest voltage" value={event.vRest.toFixed(2)} unit="V" />
-            <Stat label="Lowest" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : t.good} />
-            <Stat label="Dip" value={(event.vRest - event.vMin).toFixed(2)} unit="V" />
+            <Stat label="Rest, before" value={event.vRest.toFixed(3)} unit="V" />
+            <Stat label="Lowest" value={event.vMin.toFixed(3)} unit="V" color={weak ? t.watch : t.good} />
+            <Stat label="Sag" value={(event.vRest - event.vMin).toFixed(3)} unit="V"
+                  hint={`${((event.vRest - event.vMin) / event.vRest * 100).toFixed(0)}%`} />
           </Row>
           <Divider />
           <Row gap={space.lg}>
-            <Stat label="Peak current" value={Math.abs(event.iPeak).toFixed(0)} unit="A" hint={clipped ? 'clipped' : undefined} />
-            <Stat label="Duration" value={String(event.durationMs)} unit="ms" />
-            <Stat label="Resistance" value={r ? (r * 1000).toFixed(2) : '—'} unit="mΩ" />
+            {/* ⚠️ null, not 0. A device on contract v1 never measured these, and
+                0.000 V would read as a measurement rather than as absent. */}
+            <Stat label="Highest" value={event.vMax != null ? event.vMax.toFixed(3) : '—'} unit="V"
+                  hint={event.vMax != null && event.vMax > event.vRest + 0.5 ? 'alternator' : undefined} />
+            <Stat label="Sustained" value={sustained != null ? sustained.toFixed(2) : '—'} unit="V"
+                  hint={sustained != null ? 'mean while cranking' : undefined} />
+            <Stat label="Held above" value={crankTrough != null ? crankTrough.toFixed(2) : '—'} unit="V"
+                  hint={crankTrough != null ? 'worst compression' : undefined} />
           </Row>
+        </Card>
+
+        <SectionHeader title="Current" />
+        <Card>
+          <Row gap={space.lg}>
+            <Stat label="Peak draw" value={Math.abs(event.iPeak).toFixed(0)} unit="A"
+                  hint={clipped ? 'clipped — a lower bound' : undefined} />
+            <Stat label="At the dip" value={event.iAtVmin != null ? Math.abs(event.iAtVmin).toFixed(0) : '—'} unit="A"
+                  hint={event.iAtVmin != null ? 'same instant as Vmin' : undefined} />
+            <Stat label="Peak charge" value={event.iMax != null ? event.iMax.toFixed(0) : '—'} unit="A"
+                  hint={event.iMax != null ? 'alternator' : undefined} />
+          </Row>
+        </Card>
+
+        <SectionHeader title="What happened, and when" />
+        <Card>
+          {event.tVminMs != null ? (
+            <>
+              <KeyValue k="Voltage bottomed out" v={`${event.tVminMs} ms`} />
+              <KeyValue k="Peak draw" v={`${event.tIpeakMs} ms`} />
+              <KeyValue
+                k="Back near rest"
+                v={event.tRecoverMs != null
+                  ? `${event.tRecoverMs} ms  (${event.tRecoverMs - (event.tVminMs ?? 0)} ms of recovery)`
+                  : 'never, while recording'}
+              />
+              <KeyValue
+                k="Engine caught"
+                v={event.tCatchMs != null ? `${event.tCatchMs} ms` : 'no catch — the engine did not start'}
+              />
+              <Divider />
+              <KeyValue k="Total recorded" v={`${event.durationMs} ms`} />
+              <KeyValue k="Raw samples" v={`${event.sampleCount} at 3906 SPS`} />
+              {event.bucketMs != null ? (
+                <KeyValue
+                  k="Trace resolution"
+                  v={`${event.bucketMs.toFixed(3)} ms/point${event.prePoints ? `, ${(event.prePoints * event.bucketMs).toFixed(0)} ms before the trigger` : ''}`}
+                />
+              ) : null}
+              {/* ⚠️ A negative time is correct, not a bug. The detector needs
+                  ~80 ms of fall before it fires, so the pre-trigger history can
+                  hold the deepest point of a sharp dip. */}
+              {(event.tVminMs ?? 0) < 0 ? (
+                <Caption style={{ marginTop: space.sm }}>
+                  The lowest point came {Math.abs(event.tVminMs!)} ms before the recorder triggered — the board keeps a
+                  rolling history because a crank is only recognisable once it is already under way.
+                </Caption>
+              ) : null}
+            </>
+          ) : (
+            <Caption>
+              This monitor is running firmware from before the phase timings were recorded, so only the summary above is
+              available for this event.
+            </Caption>
+          )}
         </Card>
 
         {/* The measurement, explained. This screen is where a design-review
@@ -114,12 +194,15 @@ export default function CrankDetailScreen() {
         <Card>
           <Body>
             The board samples terminal voltage and starter current <Text style={{ fontWeight: '700' }}>at the same instant</Text> on
-            a two-channel 24-bit ADC. Dividing the voltage collapse by the current that caused it gives the battery's
-            internal resistance directly:
+            a two-channel 24-bit ADC. The current below is the one from the very conversion that produced the lowest
+            voltage — not the largest draw of the whole crank, which happened at some other moment and would make this a
+            ratio of two unrelated numbers. Dividing the voltage collapse by the current that caused it gives the
+            battery's internal resistance directly:
           </Body>
           <View style={{ backgroundColor: t.surfaceAlt, borderRadius: 10, padding: space.md, marginVertical: space.md }}>
             <Text style={[T.mono, { color: t.text, textAlign: 'center' }]}>
-              R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(2)} V ÷ {Math.abs(event.iPeak).toFixed(0)} A ={' '}
+              R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(3)} V ÷{' '}
+              {Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A ={' '}
               <Text style={{ fontWeight: '700' }}>{r ? (r * 1000).toFixed(2) : '—'} mΩ</Text>
             </Text>
           </View>

@@ -338,6 +338,8 @@ export class SimEngine {
       // fallback path in decodeWaveform stays exercised by the demo fleet.
       bucketMs: null,
       prePoints: 0,
+      vMax: null, iMax: null, iAtVmin: null,
+      tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
       flags,
     };
     this.cranks.unshift(ev);
@@ -385,6 +387,8 @@ export class SimEngine {
           // fallback path in decodeWaveform stays exercised by the demo fleet.
           bucketMs: null,
           prePoints: 0,
+          vMax: null, iMax: null, iAtVmin: null,
+          tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
           flags: CFlag.TEMP_VALID,
         });
       }

@@ -23,6 +23,7 @@ import {
   TFlag,
   WifiState,
   CFlag,
+  SIZE,
 } from '../src/device/contract';
 import {
   argU32,
@@ -48,7 +49,16 @@ import {
   encodeWaveform,
 } from '../src/device/codec';
 
-/** Emitted by firmware/test/gen_vectors.c — do not hand-edit. */
+/**
+ * Emitted by firmware/test/gen_vectors.c — do not hand-edit.
+ *
+ * ⚠️ THESE ARE CONTRACT v1 FRAMES AND THAT IS NOW THEIR VALUE. The contract
+ * moved to v2 when the crank record grew from 44 to 64 bytes, and a v1 board
+ * must keep working: the app reads the device's version out of DeviceInfo and
+ * picks the layout from it. So every assertion below passes v1 explicitly, and
+ * together they are the regression test for "an older board still parses".
+ */
+const V1 = 1;
 const VECTORS = {
   deviceInfo: '010100090000aabbcc010203a00fc80000000000000000000000000000009b55',
   telemetry: '01b287d612005513be00de5effff2efb45038b0242f5ffffc800dd82',
@@ -95,7 +105,7 @@ describe('encoders produce the firmware’s exact bytes', () => {
       crankCount: 200,
       flags: TFlag.AT_REST | TFlag.SOC_VALID | TFlag.SOH_VALID | TFlag.CONFIG_VALID,
       receivedAt: 0,
-    }))).toBe(VECTORS.telemetry);
+    }, V1))).toBe(VECTORS.telemetry);
   });
 
   it('Config', () => {
@@ -105,14 +115,14 @@ describe('encoders produce the firmware’s exact bytes', () => {
       installedAt: 1660000000, shuntMicroOhm: 100,
       vGainPpm: -1500, vOffsetUv: 2300, iGainPpm: 800, iOffsetUa: -125000,
       flags: 1,
-    }))).toBe(VECTORS.config);
+    }, V1))).toBe(VECTORS.config);
   });
 
   it('Status', () => {
     expect(hex(encodeStatus({
       wifi: WifiState.Connected, ssid: 'ImpulseLab', rssi: -52,
       ip: '192.168.1.87', lastErrorCode: 0, uptimeMs: 987654, freeHeap: 210000,
-    }))).toBe(VECTORS.status);
+    }, V1))).toBe(VECTORS.status);
   });
 
   it('CrankEvent', () => {
@@ -126,8 +136,12 @@ describe('encoders produce the firmware’s exact bytes', () => {
       // generated, so encoding zeros here is what the vector already says - the
       // frame does not move and the CRC does not change.
       bucketMs: 0, prePoints: 0,
+      // A v1 frame carries none of these, and the encoder skips them when the
+      // requested size is 44 - writing v_max at offset 42 would land on the CRC.
+      vMax: null, iMax: null, iAtVmin: null,
+      tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
       flags: CFlag.WAVEFORM_STORED | CFlag.TEMP_VALID,
-    }))).toBe(VECTORS.crankRecord);
+    }, SIZE.CRANK_RECORD_V1))).toBe(VECTORS.crankRecord);
   });
 
   it('waveform samples', () => {
@@ -202,7 +216,7 @@ describe('decoders read the firmware’s bytes back correctly', () => {
   });
 
   it('CrankEvent', () => {
-    const k = decodeCrankEvent(unhex(VECTORS.crankRecord));
+    const k = decodeCrankEvent(unhex(VECTORS.crankRecord), 0, SIZE.CRANK_RECORD_V1);
     expect(k.seq).toBe(244);
     expect(k.epochS).toBe(1660000123);
     expect(k.vRest).toBeCloseTo(12.58, 4);
@@ -317,7 +331,9 @@ describe('waveform time axis', () => {
   });
 
   it('round-trips the axis through a crank record without moving the frame', () => {
-    const e = decodeCrankEvent(unhex(VECTORS.crankRecord));
+    // The canonical vector is a v1 (44-byte) record, so it must be decoded as
+    // one - at 64 the decoder would read past its end.
+    const e = decodeCrankEvent(unhex(VECTORS.crankRecord), 0, SIZE.CRANK_RECORD_V1);
     // The canonical vector predates the field, so it must decode as "no axis".
     expect(e.bucketMs).toBeNull();
     expect(e.prePoints).toBe(0);

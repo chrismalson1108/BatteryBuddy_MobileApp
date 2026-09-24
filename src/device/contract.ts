@@ -30,7 +30,14 @@
  * Byte order is LITTLE-ENDIAN throughout (ESP32 is LE; no swapping either side).
  */
 
-export const CONTRACT_VERSION = 1;
+/**
+ * The version this app SPEAKS. ⚠️ Devices may speak an older one and must keep
+ * working: the crank record grew from 44 to 64 bytes at v2, and DeviceInfo
+ * carries the device's own version so the decoder can pick the right layout.
+ */
+export const CONTRACT_VERSION = 2;
+/** The oldest device contract this app can still read. */
+export const MIN_CONTRACT_VERSION = 1;
 
 /* ------------------------------------------------------------------ *
  * BLE GATT
@@ -156,7 +163,10 @@ export const SIZE = {
   TELEMETRY: 28,
   CONFIG: 40,
   STATUS: 40,
-  CRANK_RECORD: 44,
+  /** v1 wire record — no v_max, no i_max, no phase times. */
+  CRANK_RECORD_V1: 44,
+  /** v2 onward. See decodeCrankEvent. */
+  CRANK_RECORD: 64,
   /** u16 v_mv + i16 i_da */
   WAVEFORM_SAMPLE: 4,
   /** u32 epoch + u16 v_cv + i16 i_da + i16 t_cc + u16 soc */
@@ -254,6 +264,25 @@ export interface CrankEvent {
    * decodeCrankEvent. null from firmware that predates the field.
    */
   bucketMs: number | null;
+  /** Highest voltage in the record — the alternator, once the engine caught. null on a v1 device. */
+  vMax: number | null;
+  /** Most POSITIVE current: the peak charge. null on a v1 device. */
+  iMax: number | null;
+  /**
+   * The current from the SAME conversion that produced vMin.
+   *
+   * ⚠️ THIS, NOT iPeak, IS THE DENOMINATOR OF A HONEST dV/dI. iPeak is the
+   * largest draw at whatever instant it happened; dividing this dip's voltage
+   * by that instant's current is not a resistance of anything. null on v1.
+   */
+  iAtVmin: number | null;
+  /** ms from the trigger to each phase. NEGATIVE is legal — the fall begins before the detector fires. null on v1. */
+  tVminMs: number | null;
+  tIpeakMs: number | null;
+  /** ms to the voltage returning near rest, or null if it never did / v1 device. */
+  tRecoverMs: number | null;
+  /** ms to the current reversing — the engine catching. null means it never did, or v1. */
+  tCatchMs: number | null;
   /**
    * How many leading waveform points were captured BEFORE the trigger fired.
    * The detector recognises a crank by an 80 ms average falling below a 3 s

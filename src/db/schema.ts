@@ -168,4 +168,25 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE crank_events ADD COLUMN bucket_ms  INTEGER;
   ALTER TABLE crank_events ADD COLUMN pre_points INTEGER;
   `,
+
+  /* v3 — the contract-v2 measurements.
+   *
+   * The 44-byte crank record had no room left, so the firmware was measuring
+   * v_max, i_max, i_at_vmin and four phase times at 3906 SPS and could not send
+   * any of them: the phone knew a dip depth and a duration and nothing about
+   * the shape of the event. The record is 64 bytes at contract v2.
+   *
+   * ⚠️ ALL NULLABLE WITH NO DEFAULT. 0 A of peak charge and 0 ms to the
+   * minimum are both real readings, so a DEFAULT 0 would make every crank
+   * already on this phone — and every crank from a v1 device — claim
+   * measurements that were never taken. */
+  `
+  ALTER TABLE crank_events ADD COLUMN v_max        REAL;
+  ALTER TABLE crank_events ADD COLUMN i_max        REAL;
+  ALTER TABLE crank_events ADD COLUMN i_at_vmin    REAL;
+  ALTER TABLE crank_events ADD COLUMN t_vmin_ms    INTEGER;
+  ALTER TABLE crank_events ADD COLUMN t_ipeak_ms   INTEGER;
+  ALTER TABLE crank_events ADD COLUMN t_recover_ms INTEGER;
+  ALTER TABLE crank_events ADD COLUMN t_catch_ms   INTEGER;
+  `,
 ];

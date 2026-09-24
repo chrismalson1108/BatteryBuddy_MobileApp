@@ -9,6 +9,7 @@
 
 import {
   CONTRACT_VERSION,
+  MIN_CONTRACT_VERSION,
   Chemistry,
   SIZE,
   WifiState,
@@ -141,8 +142,12 @@ export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
 export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Telemetry {
   const dv = checkFrame('Telemetry', bytes, SIZE.TELEMETRY);
   const ver = dv.getUint8(0);
-  if (ver !== CONTRACT_VERSION) {
-    throw new ContractError('Telemetry', `contract v${ver} from device, app speaks v${CONTRACT_VERSION}`);
+  // ⚠️ A RANGE, NOT AN EQUALITY. Bumping CONTRACT_VERSION to 2 for the longer
+  // crank record would otherwise make every telemetry frame from a v1 board
+  // throw - the app would connect, read DeviceInfo, and then show nothing at
+  // all because of a field it does not even use here.
+  if (ver < MIN_CONTRACT_VERSION || ver > CONTRACT_VERSION) {
+    throw new ContractError('Telemetry', `contract v${ver} from device, app speaks v${MIN_CONTRACT_VERSION}-${CONTRACT_VERSION}`);
   }
   const flags = dv.getUint8(1);
   const socRaw = dv.getUint16(16, true);
@@ -161,10 +166,15 @@ export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Tel
   };
 }
 
-export function encodeTelemetry(t: Telemetry): Uint8Array {
+// ⚠️ `version` EXISTS SO THE v1 GOLDEN VECTORS STAY BYTE-FOR-BYTE
+// ASSERTIONS. The contract moved to v2 for the longer crank record, and
+// without this every vector test would have had to be weakened to a
+// round-trip - losing the one check that this encoder agrees with the
+// firmware rather than merely with itself.
+export function encodeTelemetry(t: Telemetry, version = CONTRACT_VERSION): Uint8Array {
   const b = new Uint8Array(SIZE.TELEMETRY);
   const dv = new DataView(b.buffer);
-  dv.setUint8(0, CONTRACT_VERSION);
+  dv.setUint8(0, version);
   dv.setUint8(1, t.flags);
   dv.setUint32(2, t.uptimeMs >>> 0, true);
   dv.setInt32(6, Math.round(t.volts * 1e6), true);
@@ -197,10 +207,15 @@ export function decodeConfig(bytes: Uint8Array): DeviceConfig {
   };
 }
 
-export function encodeConfig(c: DeviceConfig): Uint8Array {
+// ⚠️ `version` EXISTS SO THE v1 GOLDEN VECTORS STAY BYTE-FOR-BYTE
+// ASSERTIONS. The contract moved to v2 for the longer crank record, and
+// without this every vector test would have had to be weakened to a
+// round-trip - losing the one check that this encoder agrees with the
+// firmware rather than merely with itself.
+export function encodeConfig(c: DeviceConfig, version = CONTRACT_VERSION): Uint8Array {
   const b = new Uint8Array(SIZE.CONFIG);
   const dv = new DataView(b.buffer);
-  dv.setUint8(0, CONTRACT_VERSION);
+  dv.setUint8(0, version);
   dv.setUint8(1, c.chemistry);
   dv.setUint16(2, c.ratedCca, true);
   dv.setUint16(4, c.ratedAh, true);
@@ -234,10 +249,15 @@ export function decodeStatus(bytes: Uint8Array): DeviceStatus {
   };
 }
 
-export function encodeStatus(s: DeviceStatus): Uint8Array {
+// ⚠️ `version` EXISTS SO THE v1 GOLDEN VECTORS STAY BYTE-FOR-BYTE
+// ASSERTIONS. The contract moved to v2 for the longer crank record, and
+// without this every vector test would have had to be weakened to a
+// round-trip - losing the one check that this encoder agrees with the
+// firmware rather than merely with itself.
+export function encodeStatus(s: DeviceStatus, version = CONTRACT_VERSION): Uint8Array {
   const b = new Uint8Array(SIZE.STATUS);
   const dv = new DataView(b.buffer);
-  dv.setUint8(0, CONTRACT_VERSION);
+  dv.setUint8(0, version);
   dv.setUint8(1, s.wifi);
   dv.setInt8(2, s.rssi ?? 0);
   const ssid = (s.ssid ?? '').slice(0, 20);
@@ -255,9 +275,24 @@ export function encodeStatus(s: DeviceStatus): Uint8Array {
 
 /* ----------------------------- Crank events ----------------------------- */
 
-export function decodeCrankEvent(bytes: Uint8Array, offset = 0): CrankEvent {
-  const frame = bytes.subarray(offset, offset + SIZE.CRANK_RECORD);
-  const dv = checkFrame('CrankEvent', frame, SIZE.CRANK_RECORD);
+/** INT32_MIN is the wire's "not measured" for a micro-unit field: the encoder
+ *  saturates real readings at ±2147483000, so this value is unreachable. */
+const NOT_MEASURED = -2147483648;
+const micro = (v: number) => (v === NOT_MEASURED ? null : v / 1e6);
+
+/**
+ * `size` selects the wire layout. v1 devices send 44 bytes and simply have none
+ * of the v2 fields; pass SIZE.CRANK_RECORD_V1 for those and every extra field
+ * comes back null rather than zero, because 0 A and 0 ms are real readings.
+ */
+export function decodeCrankEvent(
+  bytes: Uint8Array,
+  offset = 0,
+  size: number = SIZE.CRANK_RECORD,
+): CrankEvent {
+  const frame = bytes.subarray(offset, offset + size);
+  const dv = checkFrame('CrankEvent', frame, size);
+  const v2 = size >= SIZE.CRANK_RECORD;
   const epoch = dv.getUint32(8, true);
   const flags = dv.getUint16(38, true);
   return {
@@ -282,12 +317,23 @@ export function decodeCrankEvent(bytes: Uint8Array, offset = 0): CrankEvent {
     // axis", which is what the byte meant when it was padding.
     bucketMs: dv.getUint8(40) ? (dv.getUint8(40) * 64) / 1000 : null,
     prePoints: dv.getUint8(41),
+    vMax:    v2 ? micro(dv.getInt32(42, true)) : null,
+    iMax:    v2 ? micro(dv.getInt32(46, true)) : null,
+    iAtVmin: v2 ? micro(dv.getInt32(50, true)) : null,
+    // 0 means "this never happened" for recover and catch, and the firmware
+    // says so explicitly. For tVmin it is a legitimate reading, so it is only
+    // nulled when the whole axis is absent.
+    tVminMs:    v2 ? dv.getInt16(54, true) : null,
+    tIpeakMs:   v2 ? dv.getInt16(56, true) : null,
+    tRecoverMs: v2 ? (dv.getInt16(58, true) || null) : null,
+    tCatchMs:   v2 ? (dv.getInt16(60, true) || null) : null,
     flags,
   };
 }
 
-export function encodeCrankEvent(e: CrankEvent): Uint8Array {
-  const b = new Uint8Array(SIZE.CRANK_RECORD);
+/** `size` mirrors decodeCrankEvent: pass SIZE.CRANK_RECORD_V1 for a v1 frame. */
+export function encodeCrankEvent(e: CrankEvent, size: number = SIZE.CRANK_RECORD): Uint8Array {
+  const b = new Uint8Array(size);
   const dv = new DataView(b.buffer);
   dv.setUint32(0, e.seq, true);
   dv.setUint32(4, e.uptimeMs >>> 0, true);
@@ -301,6 +347,20 @@ export function encodeCrankEvent(e: CrankEvent): Uint8Array {
   dv.setInt16(34, Math.round((e.tempC ?? 0) * 100), true);
   dv.setUint16(36, e.sampleCount, true);
   dv.setUint8(40, Math.max(0, Math.min(255, Math.round(((e.bucketMs ?? 0) * 1000) / 64))));
+  // ⚠️ ONLY IN A v2 FRAME. A 44-byte record has its CRC at 42-43, which is
+  // exactly where v_max begins - writing these into one would overwrite the
+  // seal with measurement data and produce a frame that fails its own checksum.
+  if (size >= SIZE.CRANK_RECORD) {
+    const um = (v: number | null | undefined) =>
+      v == null ? NOT_MEASURED : Math.max(-2147483000, Math.min(2147483000, Math.round(v * 1e6)));
+    dv.setInt32(42, um(e.vMax), true);
+    dv.setInt32(46, um(e.iMax), true);
+    dv.setInt32(50, um(e.iAtVmin), true);
+    dv.setInt16(54, e.tVminMs ?? 0, true);
+    dv.setInt16(56, e.tIpeakMs ?? 0, true);
+    dv.setInt16(58, e.tRecoverMs ?? 0, true);
+    dv.setInt16(60, e.tCatchMs ?? 0, true);
+  }
   dv.setUint8(41, Math.max(0, Math.min(255, e.prePoints ?? 0)));
   dv.setUint16(38, e.flags, true);
   return seal(b);

@@ -187,7 +187,10 @@ export default function VehicleScreen() {
         {/* ---------------- last crank ---------------- */}
         <SectionHeader
           title="Cranking"
-          action={cranks.length > 1 ? (
+          // ⚠️ NOT `> 1`. With a single stored crank the only way into the
+          // history was absent, so a board holding one event looked like a
+          // board with no history at all.
+          action={cranks.length > 0 ? (
             <Pressable onPress={() => router.push(`/history/${vehicle.id}`)}>
               <Caption>See all {cranks.length}</Caption>
             </Pressable>

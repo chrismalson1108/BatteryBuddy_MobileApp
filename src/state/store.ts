@@ -48,6 +48,8 @@ interface AppState {
   connectTo(d: DiscoveredDevice, vehicleId: string | null): Promise<void>;
   disconnect(): Promise<void>;
   sync(): Promise<{ cranks: number; samples: number }>;
+  /** Sync only if the device has something the phone does not. Never throws. */
+  syncIfNeeded(): Promise<void>;
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
 
   /* demo */
@@ -59,6 +61,9 @@ interface AppState {
 }
 
 let telemetryUnsub: (() => void) | null = null;
+// One autosync at a time. Telemetry arrives every 500 ms, so without this a
+// slow transfer would be re-entered several times before the first finished.
+let autoSyncInFlight = false;
 let connUnsub: (() => void) | null = null;
 let socPersistCounter = 0;
 
@@ -189,6 +194,7 @@ export const useApp = create<AppState>((set, get) => ({
     await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
 
     let lastAt = Date.now();
+    let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
     telemetryUnsub = transport.subscribeTelemetry((t) => {
       const now = Date.now();
       const dt = Math.min(60, (now - lastAt) / 1000);
@@ -210,6 +216,14 @@ export const useApp = create<AppState>((set, get) => ({
       });
       set({ telemetry: t, liveSoc: next });
 
+      // The device's lifetime crank counter. When it moves past what we have
+      // stored there is a new event to pull, and this is the only signal the
+      // app gets - there is no notification for it in the contract.
+      if (t.crankCount > lastKnownCrankCount) {
+        lastKnownCrankCount = t.crankCount;
+        void get().syncIfNeeded();
+      }
+
       // Persist every ~30 samples rather than every sample — the estimate must
       // survive an app restart, but not at the cost of a write per 200 ms.
       if (++socPersistCounter % 30 === 0) void DB.saveSocState(info.deviceId, next);
@@ -217,6 +231,31 @@ export const useApp = create<AppState>((set, get) => ({
 
     await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
     await get().refreshFleet();
+
+    // ⚠️ SYNC ON CONNECT, AND AGAIN WHENEVER THE DEVICE SAYS THERE IS SOMETHING
+    // NEW. sync() had exactly one caller - a button on the vehicle screen - so
+    // connecting downloaded nothing and a crank taken on the driveway stayed on
+    // the board until somebody thought to press it. The device already tells us
+    // in every telemetry frame: crankCount is its lifetime counter, so a value
+    // above the highest seq we hold means there are records to fetch.
+    void get().syncIfNeeded();
+  },
+
+  // Fetches only when the device's counter is ahead of what the phone holds, so
+  // it is cheap to call from anywhere and safe to call often. Never throws -
+  // an autosync that surfaces an error dialog is worse than one that retries.
+  async syncIfNeeded() {
+    const { transport, activeDeviceId, syncProgress } = get();
+    if (!transport || !activeDeviceId || syncProgress) return;
+    if (autoSyncInFlight) return;
+    autoSyncInFlight = true;
+    try {
+      await get().sync();
+    } catch {
+      // Left to the next telemetry frame or the next connect.
+    } finally {
+      autoSyncInFlight = false;
+    }
   },
 
   async disconnect() {

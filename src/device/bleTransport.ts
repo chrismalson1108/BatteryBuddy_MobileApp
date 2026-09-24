@@ -65,6 +65,16 @@ export class BleTransport implements Transport {
   readonly kind = 'ble' as const;
   readonly id: string;
 
+  /**
+   * The device's contract version, cached from the last readInfo().
+   *
+   * ⚠️ listCranks PICKS THE RECORD LAYOUT FROM THIS. The crank record grew from
+   * 44 to 64 bytes at v2, and decoding a v1 board's blob at 64 would read one
+   * and a half records as one - producing numbers that are internally
+   * consistent and completely wrong.
+   */
+  contractVersion: number | null = null;
+
   private device: Device | null = null;
   private emitter = new StateEmitter();
   private telemetryListeners = new Set<(t: Telemetry) => void>();
@@ -166,7 +176,13 @@ export class BleTransport implements Transport {
     await this.requireDevice().writeCharacteristicWithResponseForService(GATT.SERVICE, uuid, bytesToBase64(bytes));
   }
 
-  async readInfo(): Promise<DeviceInfo> { return decodeDeviceInfo(await this.readChar(GATT.DEVICE_INFO)); }
+  async readInfo(): Promise<DeviceInfo> {
+    const info = decodeDeviceInfo(await this.readChar(GATT.DEVICE_INFO));
+    // Cached because listCranks needs it to pick the record layout, and the
+    // bulk path has no DeviceInfo of its own.
+    this.contractVersion = info.contractVersion;
+    return info;
+  }
   async readConfig(): Promise<DeviceConfig> { return decodeConfig(await this.readChar(GATT.CONFIG)); }
   async writeConfig(c: DeviceConfig): Promise<void> { await this.writeChar(GATT.CONFIG, encodeConfig(c)); }
   async readStatus(): Promise<DeviceStatus> { return decodeStatus(await this.readChar(GATT.STATUS)); }
