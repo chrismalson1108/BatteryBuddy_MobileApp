@@ -107,7 +107,13 @@ export default function CommissionScreen() {
       } else if (existing?.battery) {
         await DB.updateBattery(existing.battery.id, payload);
       } else {
-        await DB.createBattery({ ...payload, vehicle_id: vehicleId });
+        const bid = await DB.createBattery({ ...payload, vehicle_id: vehicleId });
+        // ⚠️ ADOPT THE CRANKS TAKEN BEFORE THIS. The usual order is pair, crank,
+        // sync, then commission - so the first events carry a NULL battery_id
+        // and would never belong to any battery. The health baseline is
+        // computed per battery, so without this the very cranks a new battery
+        // should be anchored on are the ones excluded from it.
+        if (deviceId) await DB.adoptOrphanCranks(deviceId, bid);
       }
 
       // Push the commissioning data to the device so its own estimator uses the

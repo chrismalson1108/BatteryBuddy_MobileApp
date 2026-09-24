@@ -42,6 +42,8 @@ interface AppState {
   activeVehicleId: string | null;
   syncProgress: TransportProgress | null;
   lastError: string | null;
+  /** Why the last background sync failed, or null. Never shown as a dialog. */
+  autoSyncError: string | null;
 
   init(): Promise<void>;
   refreshFleet(): Promise<void>;
@@ -49,7 +51,7 @@ interface AppState {
   disconnect(): Promise<void>;
   sync(): Promise<{ cranks: number; samples: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
-  syncIfNeeded(): Promise<void>;
+  syncIfNeeded(periodic?: boolean): Promise<void>;
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
 
   /* demo */
@@ -64,6 +66,7 @@ let telemetryUnsub: (() => void) | null = null;
 // One autosync at a time. Telemetry arrives every 500 ms, so without this a
 // slow transfer would be re-entered several times before the first finished.
 let autoSyncInFlight = false;
+let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 let connUnsub: (() => void) | null = null;
 let socPersistCounter = 0;
 
@@ -79,6 +82,7 @@ export const useApp = create<AppState>((set, get) => ({
   activeVehicleId: null,
   syncProgress: null,
   lastError: null,
+  autoSyncError: null,
 
   async init() {
     await DB.db();
@@ -232,6 +236,17 @@ export const useApp = create<AppState>((set, get) => ({
     await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
     await get().refreshFleet();
 
+    // ⚠️ AND A PERIODIC SAFETY NET, BECAUSE ONE SIGNAL IS NOT ENOUGH. The
+    // telemetry trigger below depends on the device's crank counter being
+    // truthful, and it was not: firmware before ca9ddd5 seeded that counter
+    // below its ADC gate, so a board with a dead ADC reported 0 while holding
+    // records on flash. The app compared 0 against its own 0, concluded there
+    // was nothing to fetch, and the user had to press Sync now. Any single edge
+    // can be missed - a dropped frame, a reconnect, a counter that lies - so a
+    // slow unconditional re-check makes every one of those self-heal within a
+    // couple of minutes instead of never.
+    autoSyncTimer = setInterval(() => { void get().syncIfNeeded(true); }, 120000);
+
     // ⚠️ SYNC ON CONNECT, AND AGAIN WHENEVER THE DEVICE SAYS THERE IS SOMETHING
     // NEW. sync() had exactly one caller - a button on the vehicle screen - so
     // connecting downloaded nothing and a crank taken on the driveway stayed on
@@ -244,21 +259,33 @@ export const useApp = create<AppState>((set, get) => ({
   // Fetches only when the device's counter is ahead of what the phone holds, so
   // it is cheap to call from anywhere and safe to call often. Never throws -
   // an autosync that surfaces an error dialog is worse than one that retries.
-  async syncIfNeeded() {
+  async syncIfNeeded(periodic = false) {
     const { transport, activeDeviceId, syncProgress } = get();
     if (!transport || !activeDeviceId || syncProgress) return;
     if (autoSyncInFlight) return;
+    // A periodic pass asks the device for anything past our highest seq. That
+    // is a small transfer when there is nothing new - the device answers with
+    // an empty list - so it is cheap enough to run unconditionally rather than
+    // trusting a counter that has already been wrong once.
+    void periodic;
     autoSyncInFlight = true;
     try {
       await get().sync();
-    } catch {
-      // Left to the next telemetry frame or the next connect.
+      set({ autoSyncError: null });
+    } catch (e: any) {
+      // ⚠️ RECORDED, NOT SWALLOWED. An autosync must not raise a dialog over
+      // whatever the user is doing, but a bare `catch {}` means a board that
+      // reports a stored crank and an app that shows none look identical to a
+      // board with no cranks - there is nothing anywhere to explain the gap.
+      // The vehicle screen renders this where the crank list would be.
+      set({ autoSyncError: e?.message ?? String(e) });
     } finally {
       autoSyncInFlight = false;
     }
   },
 
   async disconnect() {
+    if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
     telemetryUnsub?.(); telemetryUnsub = null;
     connUnsub?.(); connUnsub = null;
     const { transport, activeDeviceId, liveSoc } = get();

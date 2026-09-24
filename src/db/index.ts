@@ -160,6 +160,21 @@ export async function batteryHistory(vehicleId: Id): Promise<BatteryRow[]> {
   );
 }
 
+/**
+ * Give this device's unassigned cranks to a battery.
+ *
+ * Called when a battery is commissioned, because cranks downloaded before that
+ * point carry a NULL battery_id and would otherwise never belong to anything -
+ * they would be excluded from the health baseline, which is computed per
+ * battery, while still being visible in the list.
+ */
+export async function adoptOrphanCranks(deviceId: string, batteryId: Id): Promise<number> {
+  const res = await (await db()).runAsync(
+    'UPDATE crank_events SET battery_id = ? WHERE device_id = ? AND battery_id IS NULL',
+    [batteryId, deviceId]);
+  return res.changes;
+}
+
 export async function createBattery(b: Partial<BatteryRow> & { vehicle_id: Id }): Promise<Id> {
   const id = b.id ?? newId();
   const t = nowS();
@@ -254,9 +269,18 @@ export function rowToCrank(r: CrankRow): CrankEvent {
 
 export async function listCranks(deviceId: string, limit = 100, batteryId?: Id | null): Promise<CrankEvent[]> {
   const d = await db();
+  // ⚠️ `battery_id IS NULL` HAS TO BE INCLUDED OR THE FIRST CRANK VANISHES.
+  // insertCranks stamps whatever battery existed at DOWNLOAD time, and the
+  // common order is: pair the monitor, crank the engine, sync, and only then
+  // commission the battery. Those rows carry NULL, so a strict `= ?` hid them
+  // the moment a battery was created - the vehicle screen said "No crank events
+  // recorded yet" while the device reported one stored, which is exactly what
+  // Chris saw. A crank on this device with no battery assigned is still this
+  // device's crank; commissionBattery() adopts them, and this covers the gap
+  // for anything already on the phone.
   const rows = batteryId
     ? await d.getAllAsync<CrankRow>(
-        'SELECT * FROM crank_events WHERE device_id = ? AND battery_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',
+        'SELECT * FROM crank_events WHERE device_id = ? AND (battery_id = ? OR battery_id IS NULL) ORDER BY epoch_s DESC, seq DESC LIMIT ?',
         [deviceId, batteryId, limit])
     : await d.getAllAsync<CrankRow>(
         'SELECT * FROM crank_events WHERE device_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',

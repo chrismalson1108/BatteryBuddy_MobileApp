@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator } from 'react-native';
+import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
+import { exportCrank } from '../../lib/export';
 import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import { ccaFromResistance, internalResistance } from '../../domain/estimation';
 import { CRANK_FLOOR_V, ccaFactor } from '../../domain/chemistry';
-import { Body, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
+import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
 
@@ -18,10 +19,16 @@ export default function CrankDetailScreen() {
   const t = useTheme();
   const { width } = useWindowDimensions();
   const transport = useApp((s) => s.transport);
+  // The exported files name the vehicle, so a CSV that has left the phone still
+  // says which car it came from. Falls back to the device id.
+  const fleet = useApp((s) => s.fleet);
+  const summaryName =
+    fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.name ?? deviceId;
 
   const [event, setEvent] = useState<CrankEvent | null>(null);
   const [wave, setWave] = useState<WaveformPoint[] | null>(null);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,6 +67,18 @@ export default function CrankDetailScreen() {
   if (!event) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Crank event not found.</Body></View></Screen>;
   }
+
+  const doExport = async () => {
+    if (!event || !wave?.length) return;
+    setExporting(true);
+    try {
+      await exportCrank(event, wave, summaryName);
+    } catch (e: any) {
+      Alert.alert('Export failed', e?.message ?? String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const r = internalResistance(event);
 
@@ -110,6 +129,31 @@ export default function CrankDetailScreen() {
             floorV={CRANK_FLOOR_V}
           />
           {note ? <Caption style={{ marginTop: space.sm }}>{note}</Caption> : null}
+
+          {/* ⚠️ THE WAVEFORM IS THE ONLY THING HERE THAT CANNOT BE RE-DERIVED,
+              and until now it could not leave the phone at all - the whole-app
+              CSV carried crank summaries and nothing else. Two files, because
+              they answer different questions: the CSV is the data, the SVG is
+              the figure. SVG rather than a screenshot because there is no
+              rasteriser in this app and a 390 px phone-width PNG of a chart is
+              not something you can put in a report. */}
+          <Row gap={space.sm} style={{ marginTop: space.md }}>
+            <View style={{ flex: 1 }}>
+              <Button
+                label={exporting ? 'Exporting…' : 'Export CSV + graph'}
+                variant="secondary"
+                loading={exporting}
+                disabled={!wave?.length}
+                onPress={doExport}
+              />
+            </View>
+          </Row>
+          {!wave?.length ? (
+            <Caption style={{ marginTop: space.sm }}>
+              The waveform has not been downloaded yet, so there is nothing to export. Connect to the monitor and open
+              this event again.
+            </Caption>
+          ) : null}
         </Card>
 
         <SectionHeader title="Voltage" />

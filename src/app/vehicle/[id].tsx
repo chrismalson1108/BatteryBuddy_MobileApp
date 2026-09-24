@@ -19,7 +19,7 @@ export default function VehicleScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
 
-  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, connectTo, disconnect, refreshFleet } = useApp();
+  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnect, refreshFleet } = useApp();
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
@@ -39,7 +39,13 @@ export default function VehicleScreen() {
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
   }, [deviceId, summary?.battery?.id]);
 
-  useEffect(() => { void load(); }, [load]);
+  // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
+  // identity when deviceId or the battery id does, so this ran once and the
+  // local `cranks` state never saw anything a sync had just written - the
+  // screen said "No crank events recorded yet" while the row was already in
+  // SQLite. `fleet` is rebuilt by refreshFleet(), which every sync path calls,
+  // so its identity is the signal that something landed.
+  useEffect(() => { void load(); }, [load, fleet]);
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -199,7 +205,31 @@ export default function VehicleScreen() {
         {lastCrank ? (
           <CrankCard event={lastCrank} deviceId={deviceId!} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}`)} />
         ) : (
-          <Card><Body dim>No crank events recorded yet. Start the engine with the monitor connected and the event will appear here.</Body></Card>
+          <Card>
+            <Body dim>
+              No crank events recorded yet. Start the engine with the monitor connected and the event will appear here.
+            </Body>
+            {/* ⚠️ THE DEVICE'S OWN COUNT, SHOWN WHENEVER IT DISAGREES WITH US.
+                "No crank events recorded" and "the board has one we failed to
+                fetch" are completely different situations and looked identical
+                — which is exactly the state Chris hit. */}
+            {isLive && (telemetry?.crankCount ?? 0) > 0 ? (
+              <>
+                <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                  The monitor reports {telemetry!.crankCount} recorded but none have been downloaded
+                  {autoSyncError ? ` — the last attempt failed: ${autoSyncError}` : ' yet'}.
+                </Caption>
+                <View style={{ marginTop: space.md }}>
+                  <Button
+                    label={syncProgress ? (syncProgress.label ?? 'Downloading…') : 'Download from monitor'}
+                    variant="secondary"
+                    loading={!!syncProgress}
+                    onPress={doSync}
+                  />
+                </View>
+              </>
+            ) : null}
+          </Card>
         )}
 
         {/* ---------------- voltage trend ---------------- */}

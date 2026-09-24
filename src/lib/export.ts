@@ -8,6 +8,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
 import * as DB from '../db';
+import type { CrankEvent, WaveformPoint } from '../device/contract';
 import { internalResistance } from '../domain/estimation';
 
 function esc(v: unknown): string {
@@ -125,9 +126,13 @@ export async function exportCsv(): Promise<string | null> {
     ].join(','));
   }
 
-  const csv = lines.join('\n');
+  return writeAndShare('batterybuddy-export.csv', lines.join('\n'), 'text/csv');
+}
+
+/** Write into the cache directory and hand the file to the OS share sheet. */
+async function writeAndShare(name: string, body: string, mime: string): Promise<string> {
   const dir = FileSystem.Paths?.cache?.uri ?? (FileSystem as any).cacheDirectory;
-  const uri = `${dir}${dir.endsWith('/') ? '' : '/'}batterybuddy-export.csv`;
+  const uri = `${dir}${dir.endsWith('/') ? '' : '/'}${name}`;
 
   // expo-file-system exposes a new File API in SDK 54+; fall back to the legacy
   // writeAsStringAsync so this keeps working across either.
@@ -135,13 +140,140 @@ export async function exportCsv(): Promise<string | null> {
     const f = new (FileSystem as any).File(uri);
     try { f.delete(); } catch {}
     f.create();
-    f.write(csv);
+    f.write(body);
   } else {
-    await (FileSystem as any).writeAsStringAsync(uri, csv);
+    await (FileSystem as any).writeAsStringAsync(uri, body);
   }
 
   if (await Sharing.isAvailableAsync()) {
-    await Sharing.shareAsync(uri, { mimeType: 'text/csv', dialogTitle: 'Export BatteryBuddy data' });
+    // The MIME type is the caller's, not a constant: sharing an SVG as
+    // text/csv makes the OS offer the wrong apps and some refuse it outright.
+    await Sharing.shareAsync(uri, { mimeType: mime, dialogTitle: name });
   }
   return uri;
+}
+
+/* ------------------------- one crank, on its own ------------------------- */
+
+/**
+ * Export a single crank: its full waveform as CSV, and the same trace as an SVG.
+ *
+ * ⚠️ SVG RATHER THAN A SCREENSHOT. There is no rasteriser in this app, and a
+ * screenshot of a phone-width chart is useless in a report — it is 390 px wide
+ * and carries the surrounding UI. SVG is text, opens in a browser, Word, Pages
+ * or Illustrator, prints at any size, and can be written with nothing but
+ * string concatenation.
+ *
+ * The CSV is the waveform at full stored resolution with a header block of
+ * everything the record measured, so the file is self-describing once it has
+ * left the phone.
+ */
+export function buildCrankSvg(e: CrankEvent, pts: WaveformPoint[], title: string): string {
+  const W = 960, H = 480, L = 68, R = 64, T = 48, B = 56;
+  const pw = W - L - R, ph = H - T - B;
+  const ts = pts.map((p) => p.tMs), vs = pts.map((p) => p.volts), as = pts.map((p) => p.amps);
+  const t0 = Math.min(...ts), t1 = Math.max(...ts);
+  // Voltage axis padded a little so the trace never touches the frame.
+  const v0 = Math.min(...vs, e.vMin) - 0.4, v1 = Math.max(...vs, e.vRest, e.vMax ?? 0) + 0.4;
+  const a0 = Math.min(...as), a1 = Math.max(...as);
+  const x = (t: number) => L + ((t - t0) / Math.max(1e-6, t1 - t0)) * pw;
+  const yv = (v: number) => T + ph - ((v - v0) / Math.max(1e-6, v1 - v0)) * ph;
+  const ya = (a: number) => T + ph - ((a - a0) / Math.max(1e-6, a1 - a0)) * ph;
+  const path = (f: (i: number) => number) =>
+    pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.tMs).toFixed(1)},${f(i).toFixed(1)}`).join('');
+  const esc = (v: string) => v.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]!));
+
+  // Gridlines every whole volt, and the trigger at t = 0 when there is history
+  // in front of it — that line is the whole point of the pre-trigger buffer.
+  const grid: string[] = [];
+  for (let v = Math.ceil(v0); v <= v1; v++) {
+    grid.push(`<line x1="${L}" y1="${yv(v).toFixed(1)}" x2="${W - R}" y2="${yv(v).toFixed(1)}" stroke="#e5e7eb"/>`);
+    grid.push(`<text x="${L - 8}" y="${(yv(v) + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="#6b7280">${v} V</text>`);
+  }
+  const trigger = t0 < 0
+    ? `<line x1="${x(0).toFixed(1)}" y1="${T}" x2="${x(0).toFixed(1)}" y2="${T + ph}" stroke="#9ca3af" stroke-dasharray="4 3"/>
+       <text x="${(x(0) + 5).toFixed(1)}" y="${T + 14}" font-size="11" fill="#6b7280">trigger</text>`
+    : '';
+  const catchLine = e.tCatchMs != null && e.tCatchMs >= t0 && e.tCatchMs <= t1
+    ? `<line x1="${x(e.tCatchMs).toFixed(1)}" y1="${T}" x2="${x(e.tCatchMs).toFixed(1)}" y2="${T + ph}" stroke="#16794a" stroke-dasharray="6 3"/>
+       <text x="${(x(e.tCatchMs) + 5).toFixed(1)}" y="${T + 30}" font-size="11" fill="#16794a">engine caught</text>`
+    : '';
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="-apple-system, Helvetica, Arial, sans-serif">
+  <rect width="${W}" height="${H}" fill="#ffffff"/>
+  <text x="${L}" y="26" font-size="16" font-weight="600" fill="#111827">${esc(title)}</text>
+  <text x="${L}" y="${H - 18}" font-size="12" fill="#6b7280">Time from trigger (ms)${
+    e.bucketMs != null ? ` · ${e.bucketMs.toFixed(3)} ms per point` : ''
+  } · ${pts.length} points</text>
+  ${grid.join('\n  ')}
+  ${trigger}
+  ${catchLine}
+  <path d="${path((i) => ya(as[i]))}" fill="none" stroke="#d94545" stroke-width="1.4" opacity="0.85"/>
+  <path d="${path((i) => yv(vs[i]))}" fill="none" stroke="#1f4fd8" stroke-width="2"/>
+  <text x="${W - R + 8}" y="${T + 12}" font-size="12" fill="#d94545">A</text>
+  <text x="${W - R + 8}" y="${T + 28}" font-size="11" fill="#6b7280">${a0.toFixed(0)}…${a1.toFixed(0)}</text>
+  <circle cx="${x(e.tVminMs ?? 0).toFixed(1)}" cy="${yv(e.vMin).toFixed(1)}" r="4" fill="#1f4fd8"/>
+  <text x="${(x(e.tVminMs ?? 0) + 8).toFixed(1)}" y="${(yv(e.vMin) + 16).toFixed(1)}" font-size="12" font-weight="600" fill="#1f4fd8">${e.vMin.toFixed(3)} V</text>
+</svg>`;
+}
+
+/** The CSV text for one crank. Split out so it can be tested without a filesystem. */
+export function buildCrankCsv(e: CrankEvent, pts: WaveformPoint[], vehicleName: string): string {
+  const when = e.epochS ? new Date(e.epochS * 1000).toISOString() : `uptime ${e.uptimeMs} ms`;
+  const n = (v: number | null | undefined, d = 3) => (v == null ? '' : v.toFixed(d));
+
+  const L: string[] = [];
+  L.push(`# BatteryBuddy crank event`);
+  L.push(`# vehicle,${esc(vehicleName)}`);
+  L.push(`# seq,${e.seq}`);
+  L.push(`# captured,${when}`);
+  L.push(`# v_rest_v,${n(e.vRest)}`);
+  L.push(`# v_min_v,${n(e.vMin)}`);
+  L.push(`# v_max_v,${n(e.vMax)}`);
+  L.push(`# sag_v,${n(e.vRest - e.vMin)}`);
+  L.push(`# i_peak_a,${n(e.iPeak, 2)}`);
+  L.push(`# i_at_vmin_a,${n(e.iAtVmin, 2)}`);
+  L.push(`# i_max_a,${n(e.iMax, 2)}`);
+  L.push(`# t_vmin_ms,${e.tVminMs ?? ''}`);
+  L.push(`# t_ipeak_ms,${e.tIpeakMs ?? ''}`);
+  L.push(`# t_recover_ms,${e.tRecoverMs ?? ''}`);
+  L.push(`# t_catch_ms,${e.tCatchMs ?? ''}`);
+  L.push(`# duration_ms,${e.durationMs}`);
+  L.push(`# raw_samples,${e.sampleCount}`);
+  L.push(`# r_int_mohm,${e.rInt ? (e.rInt * 1000).toFixed(3) : ''}`);
+  // ⚠️ SAY WHOSE TEMPERATURE THIS IS. A column called "temp" in a spreadsheet
+  // is read as the battery's, and the health maths is temperature-normalised -
+  // so a board reading used as a battery reading biases the result silently.
+  L.push(`# board_temp_c,${n(e.tempC, 2)}   NOT battery temperature`);
+  L.push(`# bucket_ms,${e.bucketMs ?? ''}`);
+  L.push(`# pre_trigger_points,${e.prePoints}`);
+  L.push(`# flags,0x${e.flags.toString(16)}`);
+  L.push(`#`);
+  L.push(`# Negative t_ms is BEFORE the trigger: the detector needs ~80 ms of`);
+  L.push(`# fall to recognise a crank, so the board keeps a rolling history.`);
+  L.push(`# Current is signed: negative = out of the battery.`);
+  L.push(`# Every current scales linearly with the shunt, which is a chosen`);
+  L.push(`# 100 uOhm and has not been verified against a clamp meter.`);
+  L.push(`t_ms,volts,amps`);
+  for (const p of pts) L.push(`${p.tMs.toFixed(3)},${p.volts.toFixed(3)},${p.amps.toFixed(2)}`);
+  return L.join('\n');
+}
+
+export async function exportCrank(
+  e: CrankEvent,
+  pts: WaveformPoint[],
+  vehicleName: string,
+): Promise<string | null> {
+  const when = e.epochS ? new Date(e.epochS * 1000).toISOString() : `uptime ${e.uptimeMs} ms`;
+  const stem = `crank-${e.seq}`;
+  const csv = await writeAndShare(`${stem}.csv`, buildCrankCsv(e, pts, vehicleName), 'text/csv');
+  if (pts.length > 1) {
+    await writeAndShare(
+      `${stem}.svg`,
+      buildCrankSvg(e, pts, `${vehicleName} — crank #${e.seq}  ·  ${when}`),
+      'image/svg+xml',
+    );
+  }
+  return csv;
 }
