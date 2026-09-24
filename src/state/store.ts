@@ -9,7 +9,7 @@
 
 import { create } from 'zustand';
 
-import { Chemistry, Command, type Telemetry } from '../device/contract';
+import { Chemistry, Command, TFlag, type Telemetry } from '../device/contract';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 import { SimTransport, SimScanner } from '../device/simTransport';
 import type { SimScenario } from '../device/simEngine';
@@ -203,6 +203,10 @@ export const useApp = create<AppState>((set, get) => ({
         dtSeconds: dt,
         chemistry: (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
         capacityAh: battery?.rated_ah ?? 60,
+        // The device's own engine state. Dropping these made every alternator
+        // sample look like a rested battery — see SocStepInput.
+        engineRunning: !!(t.flags & TFlag.ENGINE_RUNNING),
+        charging: !!(t.flags & TFlag.CHARGING),
       });
       set({ telemetry: t, liveSoc: next });
 

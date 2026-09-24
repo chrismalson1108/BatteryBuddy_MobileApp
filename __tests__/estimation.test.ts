@@ -439,3 +439,78 @@ describe('what the screen is allowed to show as health', () => {
     expect(displaySoh(undefined)).toBeNull();
   });
 });
+
+/**
+ * ⚠️ THESE TWO EXIST BECAUSE cranksAt() CANNOT FAIL ON THIS. It stamps distinct
+ * ascending epochs and gives every crank the SAME resistance, so it is blind in
+ * both of the ways that mattered: the real device sent one identical epoch for
+ * every record in a download (it stamped them at transfer time, not capture
+ * time), and a battery that has actually worn has DIFFERENT resistances across
+ * its history. With both of those, `sort((a,b) => (a.epochS ?? 0) - (b.epochS ?? 0))`
+ * returns 0 for every pair, Array.prototype.sort is stable, the rows arrive
+ * newest-first from `ORDER BY epoch_s DESC, seq DESC`, and the function
+ * documented as "the earliest five" silently anchored on the newest five — the
+ * most worn — which inflates SoH for the life of the battery because
+ * baseline_resistance is written once and never recomputed.
+ */
+describe('baselineFromCranks anchors on the OLDEST cranks, not whatever order it was handed', () => {
+  // A battery worn from 4 mΩ when new to 12 mΩ now, newest first, as the DB
+  // returns it. Every epoch identical — which is what the device really sent.
+  const worn = (epochS: number | null): CrankEvent[] =>
+    [12, 11, 10, 9, 8, 7, 6, 5, 4.5, 4].map((mohm, i) => ({
+      seq: 10 - i,                      // 10 is newest, 1 is oldest
+      uptimeMs: 0,
+      epochS,
+      vRest: 12.6,
+      vMin: 12.6 - 250 * (mohm / 1000),
+      iPeak: -250,
+      durationMs: 600,
+      rInt: mohm / 1000,
+      ccaEst: 0,
+      tempC: 25,
+      sampleCount: 0,
+      flags: 0x04,
+    })) as CrankEvent[];
+
+  for (const [label, epoch] of [['tied epochs', 1_700_000_000], ['null epochs', null]] as const) {
+    it(`picks the oldest five with ${label}`, () => {
+      const b = baselineFromCranks(worn(epoch));
+      // Oldest five are seq 1..5 = 4.0, 4.5, 5, 6, 7 mΩ, median 5 mΩ.
+      // Newest five are seq 6..10 = 8, 9, 10, 11, 12 mΩ, median 10 mΩ.
+      expect(b).not.toBeNull();
+      expect(b! * 1000).toBeCloseTo(5, 1);
+    });
+  }
+
+  it('does not let the device rInt back in for a crank its own gate rejected', () => {
+    // 3 A is an accessory dip, not a crank. internalResistance() refuses
+    // anything under 20 A; the firmware computes r_int on anything over 1 A, so
+    // the old `?? (c.rInt > 0 ? c.rInt : null)` fallback anchored on exactly the
+    // readings the app had just thrown out.
+    const tiny: CrankEvent[] = Array.from({ length: 5 }, (_, i) => ({
+      seq: i + 1, uptimeMs: 0, epochS: null,
+      vRest: 12.6, vMin: 12.59, iPeak: -3, durationMs: 600,
+      rInt: 0.0033, ccaEst: 0, tempC: 25, sampleCount: 0, flags: 0x04,
+    })) as CrankEvent[];
+    expect(baselineFromCranks(tiny)).toBeNull();
+  });
+});
+
+describe('stepSoc will not read the alternator rail as an open-circuit voltage', () => {
+  const base = { tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 };
+  // 14.4 V at 0.3 A: a full battery on a running engine. |amps| < 0.5 passes
+  // the current test on its own, which is all `quiet` used to be.
+  const running = { volts: 14.4, amps: 0.3, ...base };
+
+  it('does not accumulate rest time while the engine is running', () => {
+    let s = initialSocState(0.5);
+    for (let i = 0; i < 200; i++) s = stepSoc(s, { ...running, engineRunning: true, charging: true });
+    expect(s.restedSeconds).toBe(0);
+  });
+
+  it('still rests normally with the engine off', () => {
+    let s = initialSocState(0.5);
+    for (let i = 0; i < 200; i++) s = stepSoc(s, { ...running, volts: 12.6, amps: 0.01 });
+    expect(s.restedSeconds).toBeGreaterThan(0);
+  });
+});

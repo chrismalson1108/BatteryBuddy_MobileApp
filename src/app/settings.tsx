@@ -31,6 +31,20 @@ export default function SettingsScreen() {
     } finally { setBusy(false); }
   };
 
+  const dropDemo = async () => {
+    setBusy(true);
+    try {
+      const n = await DB.removeDemoData();
+      await refreshFleet();
+      Alert.alert(
+        n ? 'Demo data removed' : 'No demo data',
+        n ? `Removed ${n} simulated vehicle${n === 1 ? '' : 's'}. Your real measurements are untouched.`
+          : 'There are no simulated vehicles on this phone.');
+    } catch (e: any) {
+      Alert.alert('Could not remove demo data', e?.message ?? String(e));
+    } finally { setBusy(false); }
+  };
+
   const wipe = () => {
     Alert.alert(
       'Delete all local data?',
@@ -61,6 +75,7 @@ export default function SettingsScreen() {
           <View style={{ gap: space.sm }}>
             <Button label="Export readings as CSV" variant="secondary" onPress={doExport} loading={busy} />
             <Button label="Load demo fleet" variant="ghost" onPress={() => void seedDemoFleet()} />
+            <Button label="Remove demo vehicles" variant="ghost" onPress={() => void dropDemo()} />
           </View>
           <Divider />
           <Caption>

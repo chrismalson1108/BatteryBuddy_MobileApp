@@ -53,6 +53,18 @@ export interface SocStepInput {
   chemistry: Chemistry;
   /** Usable capacity in Ah at 25 °C (the battery's rated C20). */
   capacityAh: number;
+  /**
+   * The device's own view of the engine, from TFlag.ENGINE_RUNNING / CHARGING.
+   *
+   * ⚠️ CURRENT ALONE CANNOT TELL A RESTED BATTERY FROM A CHARGED ONE. `quiet`
+   * below is |amps| < 0.5, and an alternator holding 14.4 V into an already-full
+   * battery passes it easily — so the OCV correction fired on a running engine
+   * and anchored SoC at 100 % from a voltage that is the charging rail, not the
+   * battery's open-circuit voltage. The firmware knows the difference and says
+   * so in the telemetry flags; the call site was dropping them.
+   */
+  engineRunning?: boolean;
+  charging?: boolean;
 }
 
 /**
@@ -67,7 +79,10 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   const { volts, amps, tempC, dtSeconds, chemistry, capacityAh } = x;
 
   // --- rest tracking -------------------------------------------------
-  const quiet = Math.abs(amps) < REST.currentThresholdA;
+  // Resting means the engine is off AND nothing is moving in or out. Either
+  // flag alone is enough to disqualify the sample as an open-circuit reading.
+  const quiet = Math.abs(amps) < REST.currentThresholdA
+    && !x.engineRunning && !x.charging;
   const restedSeconds = quiet ? s.restedSeconds + dtSeconds : 0;
 
   // --- coulomb counting ----------------------------------------------
@@ -260,8 +275,27 @@ export function displaySoh(soh: SohResult | null | undefined): number | null {
 export function baselineFromCranks(cranks: CrankEvent[], min = 3, take = 5): number | null {
   const earliest = cranks
     .filter(isMeasurementGrade)
-    .sort((a, b) => (a.epochS ?? 0) - (b.epochS ?? 0))
-    .map((c) => ({ r: internalResistance(c) ?? (c.rInt > 0 ? c.rInt : null), tempC: c.tempC }))
+    // ⚠️ THE SEQ TIE-BREAK IS LOAD-BEARING, NOT TIDINESS. Against real firmware
+    // every epochS in one download used to be identical — the device stamped
+    // records at transfer time, not capture time — so this comparator returned
+    // 0 for every pair. Array.prototype.sort is stable, the input arrives
+    // newest-first from `ORDER BY epoch_s DESC, seq DESC`, and the slice below
+    // therefore took the NEWEST five as the "when new" anchor: the most worn
+    // cranks on the battery, which inflates SoH permanently because
+    // baseline_resistance is written once and never recomputed. The firmware
+    // now stamps capture time, but seq is the durable key regardless — it is
+    // seeded from flash across reboots, so it is monotonic for the life of the
+    // device even when the clock is not.
+    .sort((a, b) => ((a.epochS ?? 0) - (b.epochS ?? 0)) || (a.seq - b.seq))
+    // ⚠️ AND THE FALLBACK MUST USE THE SAME GATE AS THE MEASUREMENT. This read
+    // `internalResistance(c) ?? (c.rInt > 0 ? c.rInt : null)`, which reaches for
+    // the device's own number for exactly the cranks the app just rejected:
+    // internalResistance refuses anything under 20 A as too small to be a real
+    // crank, while the firmware computes r_int on anything over 1 A. So a
+    // 3-amp accessory dip that the app deliberately threw out came back in
+    // through the fallback and anchored the battery's lifetime health on it.
+    // computeSoh accepts only internalResistance(); the two agree now.
+    .map((c) => ({ r: internalResistance(c), tempC: c.tempC }))
     .filter((x): x is { r: number; tempC: number | null } => x.r != null && x.r > 0)
     .slice(0, take);
   if (earliest.length < min) return null;

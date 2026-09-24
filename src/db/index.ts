@@ -419,6 +419,39 @@ export async function markAlertNotified(id: Id): Promise<void> {
   await (await db()).runAsync('UPDATE alerts SET notified_at = ? WHERE id = ?', [nowS(), id]);
 }
 
+/**
+ * Delete the seeded demo fleet and everything hanging off it, leaving real
+ * measurements alone.
+ *
+ * ⚠️ THE ONLY OTHER WAY OUT WAS resetAll(), WHICH TAKES THE REAL DATA TOO.
+ * seedDemoFleet() runs whenever the app opens on an empty database, so a user
+ * who paired a board after first launch has three fake vehicles sitting beside
+ * their real one for ever — in the fleet list, in the CSV export, and in any
+ * screen that counts vehicles — and the only button offered was "Delete all
+ * local data". Simulated rows are exactly the ones whose device carries
+ * transport = 'sim'; nothing real is ever written with it.
+ */
+export async function removeDemoData(): Promise<number> {
+  const d = await db();
+  const sims = await d.getAllAsync<{ device_id: string; vehicle_id: string | null }>(
+    "SELECT device_id, vehicle_id FROM devices WHERE transport = 'sim'");
+  if (!sims.length) return 0;
+  for (const s of sims) {
+    await d.runAsync('DELETE FROM waveforms WHERE device_id = ?', [s.device_id]);
+    await d.runAsync('DELETE FROM crank_events WHERE device_id = ?', [s.device_id]);
+    await d.runAsync('DELETE FROM samples WHERE device_id = ?', [s.device_id]);
+    await d.runAsync('DELETE FROM sample_rollups WHERE device_id = ?', [s.device_id]);
+    await d.runAsync('DELETE FROM soc_state WHERE device_id = ?', [s.device_id]);
+    await d.runAsync('DELETE FROM devices WHERE device_id = ?', [s.device_id]);
+    if (s.vehicle_id) {
+      await d.runAsync('DELETE FROM alerts WHERE vehicle_id = ?', [s.vehicle_id]);
+      await d.runAsync('DELETE FROM batteries WHERE vehicle_id = ?', [s.vehicle_id]);
+      await d.runAsync('DELETE FROM vehicles WHERE id = ?', [s.vehicle_id]);
+    }
+  }
+  return sims.length;
+}
+
 /** Wipe everything — used by the demo reset and by "start over" in settings. */
 export async function resetAll(): Promise<void> {
   const d = await db();
