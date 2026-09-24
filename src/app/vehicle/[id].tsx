@@ -19,7 +19,7 @@ export default function VehicleScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
 
-  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, disconnect, refreshFleet } = useApp();
+  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, connectTo, disconnect, refreshFleet } = useApp();
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
@@ -72,7 +72,29 @@ export default function VehicleScreen() {
           isLive={isLive}
           phase={connection.phase}
           deviceLabel={device?.label ?? device?.device_id ?? null}
-          onConnect={() => router.push({ pathname: '/connect', params: { vehicleId: vehicle.id } })}
+          onConnect={() => {
+            // ⚠️ RECONNECT, do not re-pair. This used to push straight to the
+            // scan screen, so a banner that names the paired monitor - "Tap to
+            // connect to 96AE" - sent you to a generic device list to find it
+            // again. There was no reconnect path at all: the only way back to a
+            // monitor you had already set up was to walk the pairing flow every
+            // time, which reads as the device having silently unpaired itself.
+            // The peripheral id is already stored, so use it.
+            if (device?.peripheral_id) {
+              void connectTo({
+                id: device.peripheral_id,
+                deviceId: device.device_id,
+                name: device.label ?? device.device_id,
+                rssi: null,
+                kind: (device.transport as 'ble' | 'sim' | 'wifi') ?? 'ble',
+              }, vehicle.id).catch(() => {
+                // connectTo already puts the reason in lastError and the banner
+                // renders it; swallowing here only stops an unhandled rejection.
+              });
+            } else {
+              router.push({ pathname: '/connect', params: { vehicleId: vehicle.id } });
+            }
+          }}
           onDisconnect={() => void disconnect()}
         />
 
