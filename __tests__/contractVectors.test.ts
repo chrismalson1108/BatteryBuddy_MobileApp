@@ -322,9 +322,15 @@ describe('waveform time axis', () => {
     expect(e.bucketMs).toBeNull();
     expect(e.prePoints).toBe(0);
     // And a record that DOES carry one survives an encode/decode round trip.
-    const withAxis = { ...e, bucketMs: 16, prePoints: 32 };
+    // 0.256 ms is the device's default — one ADC conversion per point — and it
+    // is the case a whole-millisecond wire field could not have represented.
+    const withAxis = { ...e, bucketMs: 0.256, prePoints: 32 };
     const back = decodeCrankEvent(encodeCrankEvent(withAxis));
-    expect(back.bucketMs).toBe(16);
+    expect(back.bucketMs).toBeCloseTo(0.256, 6);
     expect(back.prePoints).toBe(32);
+    // 1.024 ms (four conversions) must survive too — rounding it to 1 ms is
+    // the 2.4 % stretch these bytes exist to prevent.
+    const four = decodeCrankEvent(encodeCrankEvent({ ...e, bucketMs: 1.024, prePoints: 0 }));
+    expect(four.bucketMs).toBeCloseTo(1.024, 6);
   });
 });

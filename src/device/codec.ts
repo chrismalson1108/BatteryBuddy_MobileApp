@@ -274,7 +274,13 @@ export function decodeCrankEvent(bytes: Uint8Array, offset = 0): CrankEvent {
     sampleCount: dv.getUint16(36, true),
     // The waveform's time axis, from firmware that records one. 0 means the
     // device predates it and decodeWaveform falls back to its old estimate.
-    bucketMs: dv.getUint8(40) || null,
+    // ⚠️ BYTE 40 IS IN UNITS OF 64 us, NOT MILLISECONDS. The device counts
+    // buckets in ADC conversions (256 us each), so a width of 1.024 ms does not
+    // fit a whole-millisecond field - it would round to 1 and put back the
+    // ~2.4 % stretch this pair of bytes was added to remove. 64 us divides
+    // every possible width exactly. 0 still means "this device reports no
+    // axis", which is what the byte meant when it was padding.
+    bucketMs: dv.getUint8(40) ? (dv.getUint8(40) * 64) / 1000 : null,
     prePoints: dv.getUint8(41),
     flags,
   };
@@ -294,7 +300,7 @@ export function encodeCrankEvent(e: CrankEvent): Uint8Array {
   dv.setUint16(32, Math.min(65535, Math.round(e.ccaEst)), true);
   dv.setInt16(34, Math.round((e.tempC ?? 0) * 100), true);
   dv.setUint16(36, e.sampleCount, true);
-  dv.setUint8(40, Math.max(0, Math.min(255, e.bucketMs ?? 0)));
+  dv.setUint8(40, Math.max(0, Math.min(255, Math.round(((e.bucketMs ?? 0) * 1000) / 64))));
   dv.setUint8(41, Math.max(0, Math.min(255, e.prePoints ?? 0)));
   dv.setUint16(38, e.flags, true);
   return seal(b);

@@ -244,10 +244,14 @@ export interface CrankEvent {
   tempC: number | null;
   sampleCount: number;
   /**
-   * Milliseconds per stored waveform point. The firmware starts at 4 ms and
-   * DOUBLES it each time the 256-point buffer fills, so a short crank keeps a
-   * fine trace and a long one is halved in resolution rather than truncated.
-   * null from firmware that predates the field — see decodeWaveform.
+   * Milliseconds per stored waveform point — FRACTIONAL, because the device
+   * stores one point per ADC conversion (256 µs) by default, so the common
+   * value is 0.256 rather than a whole number. It doubles each time the 8192
+   * point buffer fills, so a crank under 2.1 s is captured with no decimation
+   * at all and a longer one is halved in resolution rather than truncated.
+   *
+   * On the wire this is byte 40 in units of 64 µs, not milliseconds — see
+   * decodeCrankEvent. null from firmware that predates the field.
    */
   bucketMs: number | null;
   /**
