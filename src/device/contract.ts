@@ -3,11 +3,25 @@
  * firmware and this app. Changing anything here means changing firmware too.
  *
  * Hardware this is written against (BatteryBuddy V1, traced from the KiCad netlist):
- *   MCU   ESP32-WROOM-32D (DevKitC-32D) — WiFi b/g/n + BLE 4.2
+ *   MCU   ESP32-WROOM-32E (DevKitC) — WiFi b/g/n + BLE 4.2
  *   ADC   TI ADS131M02 — 2ch, 24-bit, simultaneous-sampling, VSPI
  *           MOSI=GPIO23  MISO=GPIO19  SCLK=GPIO18  CS=GPIO5  DRDY=GPIO4
  *           AIN0 = current  (MAX40056 bidirectional CSA across the shunt)
- *           AIN1 = battery voltage (precision divider, ~0.0611 ratio)
+ *           AIN1 = battery voltage, divider ratio 1/15.30 (R4 14.3k, R5 1.00k)
+ *
+ * ⚠️ THE RATIO IS 1/15.30 AND THIS COMMENT USED TO SAY ~0.0611, WHICH IS 1/16.36.
+ * That number comes from pairing R4 with R6 (931R) instead of with R5. R6 is not
+ * part of the divider at all — it matches the source impedance on AIN1N so the
+ * two arms of the differential input are balanced, and 931R is simply the
+ * nearest E96 value to R4‖R5 = 934.6R. Traced 2026-09-24 from the KiCad
+ * netlist: R4 is ERA-8ARW1432V = 14.3k, not the 14k its schematic Value field
+ * claims, and R5 is 1.00k. The 0.0611 figure is already compiled into
+ * firmware/main/bb_sensors.c, where it reads every voltage 6.93% HIGH.
+ *
+ * Nothing in the app applies this ratio — the device reports engineering units
+ * over the wire — so this is documentation only. It is corrected here because
+ * this file calls itself the normative spec, and two firmwares have now derived
+ * a wrong constant from it.
  *   TEMP  NXP P3T1755 on I2C — SDA=GPIO21 SCL=GPIO22, addr 0x48 (A0/A1/A2 = GND)
  *
  * Simultaneous V/I sampling is the reason a dV/dI internal-resistance measurement
