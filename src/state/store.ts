@@ -206,6 +206,9 @@ export const useApp = create<AppState>((set, get) => ({
 
       const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
       const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
+      // No reading, no step. Feeding 0 V into the OCV correction would drag
+      // the estimate to empty every frame the ADC is absent.
+      if (t.volts == null || t.amps == null) { set({ telemetry: t }); return; }
       const next = stepSoc(prev, {
         volts: t.volts,
         amps: t.amps,

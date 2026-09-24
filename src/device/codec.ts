@@ -139,6 +139,11 @@ export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
 
 /* ------------------------------ Telemetry ------------------------------- */
 
+/** INT32_MIN is the wire's "not measured" for a micro-unit field: the encoder
+ *  saturates real readings at ±2147483000, so this value is unreachable. */
+const NOT_MEASURED = -2147483648;
+const micro = (v: number) => (v === NOT_MEASURED ? null : v / 1e6);
+
 export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Telemetry {
   const dv = checkFrame('Telemetry', bytes, SIZE.TELEMETRY);
   const ver = dv.getUint8(0);
@@ -154,8 +159,11 @@ export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Tel
   const sohRaw = dv.getUint16(18, true);
   return {
     uptimeMs: dv.getUint32(2, true),
-    volts: dv.getInt32(6, true) / 1e6,
-    amps: dv.getInt32(10, true) / 1e6,
+    // ⚠️ null, NOT 0. INT32_MIN is the device's "no reading" - with no ADC
+    // attached it used to send 0, and a battery monitor showing 0.000 V reads
+    // as a dead battery rather than as a missing sensor.
+    volts: micro(dv.getInt32(6, true)),
+    amps: micro(dv.getInt32(10, true)),
     tempC: dv.getInt16(14, true) / 100,
     soc: flags & 0x10 ? socRaw / 1000 : null,
     soh: flags & 0x20 ? sohRaw / 1000 : null,
@@ -177,8 +185,8 @@ export function encodeTelemetry(t: Telemetry, version = CONTRACT_VERSION): Uint8
   dv.setUint8(0, version);
   dv.setUint8(1, t.flags);
   dv.setUint32(2, t.uptimeMs >>> 0, true);
-  dv.setInt32(6, Math.round(t.volts * 1e6), true);
-  dv.setInt32(10, Math.round(t.amps * 1e6), true);
+  dv.setInt32(6, t.volts == null ? NOT_MEASURED : Math.round(t.volts * 1e6), true);
+  dv.setInt32(10, t.amps == null ? NOT_MEASURED : Math.round(t.amps * 1e6), true);
   dv.setInt16(14, Math.round(t.tempC * 100), true);
   dv.setUint16(16, Math.round((t.soc ?? 0) * 1000), true);
   dv.setUint16(18, Math.round((t.soh ?? 0) * 1000), true);
@@ -274,11 +282,6 @@ export function encodeStatus(s: DeviceStatus, version = CONTRACT_VERSION): Uint8
 }
 
 /* ----------------------------- Crank events ----------------------------- */
-
-/** INT32_MIN is the wire's "not measured" for a micro-unit field: the encoder
- *  saturates real readings at ±2147483000, so this value is unreachable. */
-const NOT_MEASURED = -2147483648;
-const micro = (v: number) => (v === NOT_MEASURED ? null : v / 1e6);
 
 /**
  * `size` selects the wire layout. v1 devices send 44 bytes and simply have none

@@ -46,7 +46,9 @@ export default function DiagnosticsScreen() {
   }, [transport]);
 
   useEffect(() => {
-    if (!telemetry) return;
+    // A frame with no reading is not plotted - a 0 would draw a spike to the
+    // floor and look like a real collapse.
+    if (!telemetry || telemetry.volts == null || telemetry.amps == null) return;
     vBuf.current = [...vBuf.current, telemetry.volts].slice(-120);
     aBuf.current = [...aBuf.current, telemetry.amps].slice(-120);
     force((n) => n + 1);
@@ -78,9 +80,12 @@ export default function DiagnosticsScreen() {
           {telemetry ? (
             <>
               <Row gap={space.lg}>
-                <Stat label="Voltage" value={telemetry.volts.toFixed(4)} unit="V" />
-                <Stat label="Current" value={telemetry.amps.toFixed(4)} unit="A" />
-                <Stat label="Temp" value={telemetry.tempC.toFixed(2)} unit="°C" />
+                {/* ⚠️ "—", not 0.0000. With no ADC answering - a bench dev kit,
+                    or a failed sensor - the device now says so explicitly, and
+                    0.0000 V on a battery monitor reads as a dead battery. */}
+                <Stat label="Voltage" value={telemetry.volts?.toFixed(4) ?? '—'} unit="V" />
+                <Stat label="Current" value={telemetry.amps?.toFixed(4) ?? '—'} unit="A" />
+                <Stat label="Temp" value={telemetry.tempC?.toFixed(2) ?? '—'} unit="°C" />
               </Row>
               <Divider />
               <Row gap={space.lg}>

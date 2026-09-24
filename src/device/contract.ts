@@ -198,8 +198,10 @@ export interface DeviceInfo {
 export interface Telemetry {
   /** Device monotonic uptime in ms. Survives nothing; see TFlag.TIME_SYNCED. */
   uptimeMs: number;
-  volts: number;        // V
-  amps: number;         // A, signed: + = current INTO the battery (charging)
+  /** V, or null when the device has no voltage reading (no ADC attached). */
+  volts: number | null;
+  /** A, signed: + = INTO the battery. null when there is no reading. */
+  amps: number | null;
   tempC: number;        // °C
   /** 0..1, or null when the device says its estimate is not yet valid. */
   soc: number | null;

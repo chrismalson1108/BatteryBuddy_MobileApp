@@ -129,24 +129,31 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
 
   /* --------------------------- electrical -------------------------- */
   const t = ctx.telemetry;
-  if (t) {
+  // ⚠️ A MISSING READING MUST NOT BE EVALUATED. volts and amps are null when the
+  // device has no ADC answering - a bench dev kit, or a failed sensor - and
+  // every rule below is a threshold comparison. Treating null as 0 would raise
+  // "voltage critically low" on a board that is not measuring anything, which
+  // is the loudest possible way to say nothing.
+  if (t && t.volts != null && t.amps != null) {
+    const volts = t.volts;
+    const amps = t.amps;
     const running = (t.flags & 0x01) !== 0;
     const atRest = (t.flags & 0x02) !== 0;
 
     if (running) {
-      if (t.volts > OVERCHARGE_VOLTAGE) {
+      if (volts > OVERCHARGE_VOLTAGE) {
         out.push({
           kind: 'alternator_high',
           severity: 'critical',
           title: `${v}: charging voltage too high`,
-          body: `${t.volts.toFixed(2)} V with the engine running. A regulator fault at this level boils the electrolyte and will destroy the battery.`,
+          body: `${volts.toFixed(2)} V with the engine running. A regulator fault at this level boils the electrolyte and will destroy the battery.`,
         });
-      } else if (t.volts < ALTERNATOR_OK.min) {
+      } else if (volts < ALTERNATOR_OK.min) {
         out.push({
           kind: 'alternator_low',
           severity: 'warn',
           title: `${v}: charging system is undercharging`,
-          body: `Only ${t.volts.toFixed(2)} V with the engine running — a healthy alternator holds ${ALTERNATOR_OK.min}–${ALTERNATOR_OK.max} V. The battery is not being refilled.`,
+          body: `Only ${volts.toFixed(2)} V with the engine running — a healthy alternator holds ${ALTERNATOR_OK.min}–${ALTERNATOR_OK.max} V. The battery is not being refilled.`,
         });
       }
     }
@@ -155,20 +162,20 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     // someone "something is draining your battery" when the sensor has simply
     // lost its zero sends them hunting a fault in the car that is not there.
     const sensorFault = atRest &&
-      (t.amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(t.amps) > IMPLAUSIBLE_AT_REST.draw);
+      (amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(amps) > IMPLAUSIBLE_AT_REST.draw);
     if (sensorFault) {
       out.push({
         kind: 'sensor_fault',
         severity: 'warn',
         title: v + ': current readings are not believable',
-        body: t.amps > 0
-          ? `Reading ${t.amps.toFixed(1)} A INTO the battery with the engine off — nothing charges a parked car. The current sensor has probably lost its zero, and while it reads like this the charge estimate means nothing.`
-          : `Reading ${Math.abs(t.amps).toFixed(0)} A out of the battery with the engine off, which no parked car draws. Suspect the current sensor rather than the car.`,
+        body: amps > 0
+          ? `Reading ${amps.toFixed(1)} A INTO the battery with the engine off — nothing charges a parked car. The current sensor has probably lost its zero, and while it reads like this the charge estimate means nothing.`
+          : `Reading ${Math.abs(amps).toFixed(0)} A out of the battery with the engine off, which no parked car draws. Suspect the current sensor rather than the car.`,
       });
     }
 
     if (!sensorFault && atRest && ctx.socState && ctx.socState.restedSeconds > SUSTAIN.parasitic) {
-      const drainMa = Math.abs(t.amps) * 1000;
+      const drainMa = Math.abs(amps) * 1000;
       if (drainMa > PARASITIC.severeMa) {
         out.push({
           kind: 'parasitic_drain',
@@ -235,12 +242,17 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
     case 'soc_low':
     case 'soc_critical':
       return !!ctx.socState && ctx.socState.soc > 0.62;
+    // ⚠️ A MISSING READING DOES NOT CLEAR AN ALERT. These decide whether a
+    // raised alert has resolved, so `null` must answer false: "we cannot see
+    // the value any more" is not evidence that the problem went away, and
+    // silently clearing a parasitic-drain warning because the ADC dropped out
+    // is the worst direction to fail in.
     case 'parasitic_drain':
-      return !!t && Math.abs(t.amps) * 1000 < PARASITIC.normalMa * 0.8;
+      return t?.amps != null && Math.abs(t.amps) * 1000 < PARASITIC.normalMa * 0.8;
     case 'alternator_low':
-      return !!t && t.volts > ALTERNATOR_OK.min + 0.15;
+      return t?.volts != null && t.volts > ALTERNATOR_OK.min + 0.15;
     case 'alternator_high':
-      return !!t && t.volts < OVERCHARGE_VOLTAGE - 0.2;
+      return t?.volts != null && t.volts < OVERCHARGE_VOLTAGE - 0.2;
     case 'temperature_extreme':
       return !!t && t.tempC < 48;
     case 'device_silent':

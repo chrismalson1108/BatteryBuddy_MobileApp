@@ -339,9 +339,16 @@ function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useA
   const cranking = (telemetry.flags & TFlag.CRANK_IN_PROGRESS) !== 0;
   const atRest = (telemetry.flags & TFlag.AT_REST) !== 0;
 
-  const mA = Math.abs(telemetry.amps) * 1000;
-  const drainConcern = atRest && mA > PARASITIC.concernMa;
-  const altBad = running && (telemetry.volts < ALTERNATOR_OK.min || telemetry.volts > ALTERNATOR_OK.max);
+  // ⚠️ null IS NOT ZERO. The device sends no reading when nothing is answering
+  // the ADC, and every comparison below is a threshold - a 0 would raise a
+  // parasitic-drain warning and an alternator fault on a board that is simply
+  // not measuring.
+  const volts = telemetry.volts;
+  const amps = telemetry.amps;
+  const mA = amps != null ? Math.abs(amps) * 1000 : null;
+  const drainConcern = atRest && mA != null && mA > PARASITIC.concernMa;
+  const altBad = running && volts != null
+    && (volts < ALTERNATOR_OK.min || volts > ALTERNATOR_OK.max);
 
   return (
     <Card>
@@ -353,15 +360,15 @@ function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useA
         />
       </Row>
       <Row gap={space.lg}>
-        <Stat label="Voltage" value={telemetry.volts.toFixed(2)} unit="V" color={altBad ? t.watch : undefined} />
+        <Stat label="Voltage" value={volts?.toFixed(2) ?? '—'} unit="V" color={altBad ? t.watch : undefined} />
         <Stat
           label="Current"
-          value={(Math.abs(telemetry.amps) >= 1 ? telemetry.amps.toFixed(1) : (telemetry.amps * 1000).toFixed(0))}
-          unit={Math.abs(telemetry.amps) >= 1 ? 'A' : 'mA'}
-          color={drainConcern ? t.watch : telemetry.amps > 0 ? t.good : undefined}
-          hint={telemetry.amps > 0 ? 'charging' : 'discharging'}
+          value={amps == null ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
+          unit={amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
+          color={drainConcern ? t.watch : amps != null && amps > 0 ? t.good : undefined}
+          hint={amps == null ? 'no reading' : amps > 0 ? 'charging' : 'discharging'}
         />
-        <Stat label="Temperature" value={telemetry.tempC.toFixed(1)} unit="°C" />
+        <Stat label="Temperature" value={telemetry.tempC?.toFixed(1) ?? '—'} unit="°C" />
       </Row>
       {altBad ? (
         <Caption style={{ marginTop: space.sm, color: t.watch }}>
