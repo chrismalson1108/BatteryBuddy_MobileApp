@@ -19,7 +19,7 @@ export default function VehicleScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
 
-  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnect, refreshFleet } = useApp();
+  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnect, refreshFleet, deleteVehicle: removeVehicle } = useApp();
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
@@ -56,6 +56,39 @@ export default function VehicleScreen() {
   const hc = healthColor(t, soh?.soh);
   const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
+
+  // ⚠️ THE PROMPT COUNTS WHAT WILL BE LOST BEFORE ASKING. "Delete this
+  // vehicle?" and "this deletes 14 crank events and 9,000 readings" are
+  // materially different questions, and the crank events are the only data in
+  // this app that cannot be collected again.
+  const confirmRemove = async () => {
+    const impact = await DB.vehicleDeletionImpact(vehicle.id);
+    const parts: string[] = [];
+    if (impact.cranks) parts.push(`${impact.cranks} crank event${impact.cranks === 1 ? '' : 's'}`);
+    if (impact.waveforms) parts.push(`${impact.waveforms} waveform${impact.waveforms === 1 ? '' : 's'}`);
+    if (impact.samples) parts.push(`${impact.samples.toLocaleString()} readings`);
+    Alert.alert(
+      `Remove ${vehicle.name}?`,
+      parts.length
+        ? `This permanently deletes ${parts.join(', ')}, the battery record and the monitor pairing. Crank events cannot be re-collected.`
+        : 'This removes the vehicle, its battery record and the monitor pairing. Nothing has been measured yet.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await removeVehicle(vehicle.id);
+              router.back();
+            } catch (e: any) {
+              Alert.alert('Could not remove', e?.message ?? String(e));
+            }
+          },
+        },
+      ],
+    );
+  };
 
   const doSync = async () => {
     setBusy(true);
@@ -300,6 +333,18 @@ export default function VehicleScreen() {
             onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id, replace: '1' } })}
           />
         </View>
+
+        {/* ---------------- danger zone ---------------- */}
+        <SectionHeader title="Remove" />
+        <Card>
+          <Body dim>
+            Removing this vehicle deletes its monitor pairing, its battery record and every measurement taken through
+            it. Crank events cannot be re-collected.
+          </Body>
+          <View style={{ marginTop: space.md }}>
+            <Button label="Remove this vehicle" variant="danger" onPress={confirmRemove} />
+          </View>
+        </Card>
       </ScrollView>
     </Screen>
   );

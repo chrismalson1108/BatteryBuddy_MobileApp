@@ -81,8 +81,66 @@ export async function updateVehicle(id: Id, patch: Partial<VehicleRow>): Promise
   );
 }
 
+/**
+ * ⚠️ THIS LEAVES THE MEASUREMENTS BEHIND — use deleteVehicleDeep unless you
+ * specifically want that. batteries and alerts cascade, but devices.vehicle_id
+ * is ON DELETE SET NULL and every crank, waveform and sample is keyed by
+ * device_id, so deleting the vehicle orphans the device and keeps all of its
+ * data. Kept because replaceBattery-style flows rely on the soft behaviour.
+ */
 export async function deleteVehicle(id: Id): Promise<void> {
   await (await db()).runAsync('DELETE FROM vehicles WHERE id = ?', [id]);
+}
+
+/**
+ * Remove a vehicle and everything measured through it.
+ *
+ * Returns what was destroyed so the caller can say so before doing it — "this
+ * will delete 14 crank events and 9,000 readings" is a materially different
+ * prompt from "delete this vehicle?", and the cranks are the only data here
+ * that cannot be re-collected.
+ */
+export async function vehicleDeletionImpact(
+  id: Id,
+): Promise<{ cranks: number; samples: number; waveforms: number; deviceId: string | null }> {
+  const d = await db();
+  const dev = await getDeviceForVehicle(id);
+  if (!dev) return { cranks: 0, samples: 0, waveforms: 0, deviceId: null };
+  const one = async (sql: string) =>
+    (await d.getFirstAsync<{ n: number }>(sql, [dev.device_id]))?.n ?? 0;
+  return {
+    cranks: await one('SELECT COUNT(*) n FROM crank_events WHERE device_id = ?'),
+    samples: await one('SELECT COUNT(*) n FROM samples WHERE device_id = ?'),
+    waveforms: await one('SELECT COUNT(*) n FROM waveforms WHERE device_id = ?'),
+    deviceId: dev.device_id,
+  };
+}
+
+export async function deleteVehicleDeep(id: Id): Promise<void> {
+  const d = await db();
+  const dev = await getDeviceForVehicle(id);
+  await d.withTransactionAsync(async () => {
+    if (dev) {
+      // Ordered children-first. There are no ON DELETE CASCADE paths from
+      // devices to these - they are joined by device_id, which is not a foreign
+      // key - so nothing removes them implicitly.
+      await d.runAsync('DELETE FROM waveforms WHERE device_id = ?', [dev.device_id]);
+      await d.runAsync('DELETE FROM crank_events WHERE device_id = ?', [dev.device_id]);
+      await d.runAsync('DELETE FROM samples WHERE device_id = ?', [dev.device_id]);
+      await d.runAsync('DELETE FROM sample_rollups WHERE device_id = ?', [dev.device_id]);
+      await d.runAsync('DELETE FROM soc_state WHERE device_id = ?', [dev.device_id]);
+      await d.runAsync('DELETE FROM devices WHERE device_id = ?', [dev.device_id]);
+    }
+    await d.runAsync('DELETE FROM alerts WHERE vehicle_id = ?', [id]);
+    await d.runAsync('DELETE FROM batteries WHERE vehicle_id = ?', [id]);
+    await d.runAsync('DELETE FROM vehicles WHERE id = ?', [id]);
+  });
+}
+
+/** Unpair a monitor but keep the vehicle and its history. */
+export async function unpairDevice(deviceId: string): Promise<void> {
+  await (await db()).runAsync(
+    'UPDATE devices SET vehicle_id = NULL, peripheral_id = NULL WHERE device_id = ?', [deviceId]);
 }
 
 /* -------------------------------- devices ------------------------------ */

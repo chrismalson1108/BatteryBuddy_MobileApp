@@ -13,7 +13,7 @@ export default function FleetScreen() {
   const t = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { fleet, alerts, ready, refreshFleet, seedDemoFleet } = useApp();
+  const { fleet, alerts, ready, refreshFleet } = useApp();
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(useCallback(() => { void refreshFleet(); }, [refreshFleet]));
@@ -38,7 +38,6 @@ export default function FleetScreen() {
           action={
             <View style={{ gap: space.sm, width: 260 }}>
               <Button label="Add a monitor" onPress={() => router.push('/connect')} />
-              <Button label="Load demo fleet" variant="secondary" onPress={() => void seedDemoFleet()} />
             </View>
           }
         />

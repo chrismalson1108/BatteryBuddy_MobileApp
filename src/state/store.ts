@@ -55,7 +55,8 @@ interface AppState {
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
 
   /* demo */
-  seedDemoFleet(): Promise<void>;
+  /** Remove a vehicle and every measurement taken through it. */
+  deleteVehicle(vehicleId: string): Promise<void>;
   simStartEngine(): void;
   simSetScenario(s: SimScenario): void;
   simAdvanceHours(h: number): void;
@@ -86,8 +87,27 @@ export const useApp = create<AppState>((set, get) => ({
 
   async init() {
     await DB.db();
+    // ⚠️ SYNTHETIC ROWS ARE REMOVED ON EVERY LAUNCH, NOT OFFERED FOR REMOVAL.
+    // seedDemoFleet() wrote three fake vehicles that were indistinguishable
+    // from real ones once in the fleet list and in an exported CSV, and the
+    // only way out was "Delete all local data", which took the real
+    // measurements with it. Nothing real is ever written with transport='sim',
+    // so this cannot touch a genuine row - and the buttons that created them
+    // are gone.
+    try {
+      const n = await DB.removeDemoData();
+      if (n) console.log(`[init] removed ${n} simulated vehicle(s)`);
+    } catch { /* a failed cleanup must never stop the app starting */ }
     await get().refreshFleet();
     set({ ready: true });
+  },
+
+  async deleteVehicle(vehicleId) {
+    // Disconnect first: deleting the row out from under a live transport leaves
+    // telemetry writing SoC state for a device that no longer exists.
+    if (get().activeVehicleId === vehicleId) await get().disconnect();
+    await DB.deleteVehicleDeep(vehicleId);
+    await get().refreshFleet();
   },
 
   async refreshFleet() {
@@ -342,79 +362,6 @@ export const useApp = create<AppState>((set, get) => ({
     await transport.sendCommand(cmd, arg);
   },
 
-  /* ------------------------------- demo ------------------------------- */
-
-  async seedDemoFleet() {
-    const existing = await DB.listVehicles();
-    if (existing.length) return;
-
-    const specs: { name: string; make: string; model: string; year: number; scenario: SimScenario; cca: number; ah: number; chem: Chemistry; ageDays: number }[] = [
-      { name: 'Daily driver',  make: 'Honda',     model: 'Civic',    year: 2019, scenario: 'healthy', cca: 600, ah: 55, chem: Chemistry.Flooded, ageDays: 180 },
-      { name: 'Work truck',    make: 'Ford',      model: 'F-150',    year: 2016, scenario: 'aging',   cca: 750, ah: 72, chem: Chemistry.AGM,     ageDays: 900 },
-      { name: 'Weekend car',   make: 'Subaru',    model: 'Outback',  year: 2014, scenario: 'failing', cca: 650, ah: 60, chem: Chemistry.Flooded, ageDays: 1500 },
-    ];
-
-    for (let i = 0; i < specs.length; i++) {
-      const s = specs[i];
-      const vid = await DB.createVehicle({ name: s.name, make: s.make, model: s.model, year: s.year });
-      const deviceId = SimScanner.FLEET[i].deviceId;
-      await DB.upsertDevice({ device_id: deviceId, vehicle_id: vid, transport: 'sim', label: SimScanner.FLEET[i].name, firmware: '0.9.0', hardware: 'V1', last_seen_at: Math.floor(Date.now() / 1000) });
-      const installedAt = Math.floor(Date.now() / 1000) - s.ageDays * 86400;
-      const bid = await DB.createBattery({
-        vehicle_id: vid, device_id: deviceId, chemistry: s.chem,
-        rated_cca: s.cca, rated_ah: s.ah, reserve_capacity_min: 100,
-        group_size: i === 1 ? '65' : '35', brand: ['Interstate', 'DieHard', 'EverStart'][i],
-        installed_at: installedAt,
-      });
-
-      // Pull the simulated device's seeded history straight into the database so
-      // the fleet has real charts and real SoH on first launch.
-      const t = new SimTransport({ deviceId, scenario: s.scenario, config: { ratedCca: s.cca, ratedAh: s.ah, chemistry: s.chem, installedAt } });
-      const cranks = await t.listCranks(0);
-      await DB.insertCranks(deviceId, bid, cranks);
-      const samples = await t.getSamples(0);
-      await DB.insertSamples(deviceId, samples);
-      await DB.rollupAndPrune(deviceId, 14);
-
-      // Store waveforms only for the most recent handful of events, which is
-      // how the real device behaves: flash is finite, so the ring buffer keeps
-      // full captures for recent starts and summary records for everything
-      // older. Older events legitimately show "summary only".
-      const WAVEFORM_RETENTION = 8;
-      for (const c of cranks.slice(0, WAVEFORM_RETENTION)) {
-        const wf = t.engine.getWaveform(c.seq);
-        if (wf?.length) {
-          await DB.saveWaveform(deviceId, c.seq, wf.map((p, i) => ({
-            ...p,
-            tMs: (i / Math.max(1, wf.length - 1)) * c.durationMs,
-          })));
-        }
-      }
-
-      // Seed the charge estimate from the logged history's last reading, so
-      // the fleet shows a real (and honestly qualified) figure on first launch
-      // rather than three dashes.
-      if (samples.length) {
-        const last = samples[samples.length - 1];
-        await DB.saveSocState(deviceId, {
-          soc: last.soc ?? 0.8,
-          confidence: 0.72,
-          restedSeconds: 6 * 3600,
-          secondsSinceAnchor: 18 * 3600,
-          driftAh: 2,
-        });
-      }
-
-      const med = baselineFromCranks(cranks);
-      if (med != null) {
-        await DB.updateBattery(bid, { baseline_resistance: med, baseline_source: 'first-cranks' });
-      }
-    }
-
-    await get().refreshFleet();
-    await runAlertPass();
-    await get().refreshFleet();
-  },
 
   simStartEngine() {
     const t = get().transport;

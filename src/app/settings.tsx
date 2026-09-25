@@ -16,7 +16,7 @@ import { syncToCloud } from '../lib/sync';
 export default function SettingsScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { fleet, refreshFleet, seedDemoFleet, disconnect } = useApp();
+  const { fleet, refreshFleet, disconnect } = useApp();
   const [busy, setBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudReady = isCloudConfigured();
@@ -74,7 +74,6 @@ export default function SettingsScreen() {
         <Card>
           <View style={{ gap: space.sm }}>
             <Button label="Export readings as CSV" variant="secondary" onPress={doExport} loading={busy} />
-            <Button label="Load demo fleet" variant="ghost" onPress={() => void seedDemoFleet()} />
             <Button label="Remove demo vehicles" variant="ghost" onPress={() => void dropDemo()} />
           </View>
           <Divider />
