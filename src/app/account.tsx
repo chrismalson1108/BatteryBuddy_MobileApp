@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, View, Alert, TextInput } from 'react-native';
 import { useNavigation, useRouter } from 'expo-router';
 
@@ -24,6 +24,7 @@ export default function AccountScreen() {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [pw, setPw] = useState('');
+  const lastSentAt = useRef(0);
   const [inv, setInv] = useState<CloudInventory | null>(null);
   const [invErr, setInvErr] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>('idle');
@@ -57,6 +58,22 @@ export default function AccountScreen() {
 
   const send = async () => {
     if (!email.includes('@')) { Alert.alert('Check the address', 'That does not look like an email address.'); return; }
+    // ⚠️ THE SEND QUOTA IS TINY AND SHARED ACROSS THE WHOLE PROJECT. Supabase's
+    // built-in SMTP allows a handful of messages an hour for the entire
+    // project, not per user - so every stray tap on "Send me a code", every
+    // retry after a mistyped address, and the "Email me a code" button in the
+    // failed-password dialog spend from the same bucket. Once it is empty
+    // NOBODY can sign in until it refills, which is a far worse failure than
+    // making someone wait thirty seconds.
+    const since = Date.now() - lastSentAt.current;
+    if (since < 30_000) {
+      Alert.alert(
+        'Just sent one',
+        `Check your inbox — a code went out ${Math.round(since / 1000)} seconds ago. Sending again uses up the `
+        + 'limited number of emails this project can send per hour.',
+      );
+      return;
+    }
     setBusy(true);
     try {
       // ⚠️ A PASSWORD SIGN-IN IS ONE STEP, SO IT MUST NOT FALL THROUGH TO THE
@@ -75,6 +92,7 @@ export default function AccountScreen() {
       }
       if (linking) await startLink(email, pw || undefined);
       else await startSignIn(email);
+      lastSentAt.current = Date.now();
       setStage('code-sent');
     } catch (e: any) {
       const msg = e?.message ?? String(e);
@@ -93,7 +111,11 @@ export default function AccountScreen() {
           'Either the password is wrong, or this account has never had one — an account created by saving your data '
           + 'to an email does not get a password until you set one. Try the emailed code instead; you can set a '
           + 'password once you are in.',
-          [{ text: 'OK' }, { text: 'Email me a code', onPress: () => { setPw(''); void send(); } }],
+          [{ text: 'OK' },
+           // Goes through send(), so the 30 s cooldown and the rate-limit
+           // message apply here too rather than being a second way to spend
+           // the quota.
+           { text: 'Email me a code', onPress: () => { setPw(''); void send(); } }],
         );
       } else if (/already|exists|registered|taken/i.test(msg) && linking) {
         Alert.alert(
@@ -102,6 +124,16 @@ export default function AccountScreen() {
           + 'to it as soon as you do.',
           [{ text: 'Cancel', style: 'cancel' },
            { text: 'Sign in instead', onPress: () => { setMode('signin'); setStage('idle'); } }],
+        );
+      } else if (/rate limit|too many requests|429/i.test(msg)) {
+        // ⚠️ THIS IS A PROJECT-WIDE QUOTA, NOT A PROBLEM WITH THE ACCOUNT, and
+        // the raw GoTrue string reads like the latter. Say which it is, and say
+        // the way out that does not involve waiting.
+        Alert.alert(
+          'Too many emails sent',
+          'This project can only send a few sign-in emails per hour and that limit is used up. It refills within '
+          + 'the hour.\n\nIf you already know the password for this account, leave the code alone and sign in with '
+          + 'the password instead — that sends no email at all.',
         );
       } else {
         Alert.alert('Could not send the code', msg);
