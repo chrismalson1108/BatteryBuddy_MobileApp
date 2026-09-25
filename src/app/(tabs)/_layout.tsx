@@ -7,6 +7,9 @@
  * router.push('/settings') and <Link href="/alerts"> keeps working, and the
  * deep-link surface is identical to before the tab bar existed.
  *
+ * Four tabs. Trips is a place you dwell - a history you scroll and drill into -
+ * rather than an action, which is the line the comment below draws.
+ *
  * Three tabs, not five. Vehicles is the fleet, Alerts is the only thing that
  * ever needs attention without being asked for, and Settings holds the account.
  * Scanning, connecting and commissioning are ACTIONS reached from a vehicle,
@@ -19,7 +22,7 @@ import { Tabs } from 'expo-router';
 import { useColorScheme } from 'react-native';
 
 import { useApp } from '../../state/store';
-import { BellIcon, CarIcon, SlidersIcon } from '../../ui/icons';
+import { BellIcon, CarIcon, RouteIcon, SlidersIcon } from '../../ui/icons';
 import { darkTheme, lightTheme } from '../../ui/theme';
 
 export default function TabsLayout() {
@@ -52,6 +55,14 @@ export default function TabsLayout() {
           title: 'My vehicles',
           tabBarLabel: 'Vehicles',
           tabBarIcon: ({ color, focused }) => <CarIcon color={color} active={focused} />,
+        }}
+      />
+      <Tabs.Screen
+        name="trips"
+        options={{
+          title: 'Trips',
+          tabBarLabel: 'Trips',
+          tabBarIcon: ({ color, focused }) => <RouteIcon color={color} active={focused} />,
         }}
       />
       <Tabs.Screen

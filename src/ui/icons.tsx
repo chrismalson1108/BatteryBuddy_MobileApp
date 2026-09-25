@@ -75,3 +75,29 @@ export function SlidersIcon({ color, size = 24, active }: IconProps) {
     </Svg>
   );
 }
+
+/**
+ * A route, for the Trips tab.
+ *
+ * ⚠️ A WINDING LINE WITH A PIN, NOT A MAP PIN ALONE. A pin reads as "find a
+ * place"; the tab is a history of journeys, and the line is what distinguishes
+ * it from the Vehicles tab at a glance in a 24-pixel square.
+ */
+export function RouteIcon({ color, size = 24, active }: IconProps) {
+  const strokeWidth = strokeWidthFor(active);
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M6.5 19c0-3.2 4-3.2 4-6.4S6.5 9.4 6.5 6.2"
+        stroke={color} strokeWidth={strokeWidth} strokeLinecap="round"
+        strokeDasharray="0.1 3.2"
+      />
+      <Circle cx={6.5} cy={19} r={1.9} stroke={color} strokeWidth={strokeWidth} />
+      <Path
+        d="M17.5 4.6c1.9 0 3.4 1.5 3.4 3.4 0 2.4-3.4 6-3.4 6s-3.4-3.6-3.4-6c0-1.9 1.5-3.4 3.4-3.4z"
+        stroke={color} strokeWidth={strokeWidth} strokeLinejoin="round"
+      />
+      <Circle cx={17.5} cy={8} r={1.1} fill={color} />
+    </Svg>
+  );
+}
