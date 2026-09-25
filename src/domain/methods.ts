@@ -1,0 +1,201 @@
+/**
+ * The same quantity, computed several ways, so the team's algorithm can be
+ * judged against the obvious alternatives instead of asserted over them.
+ *
+ * ⚠️ EVERY METHOD CARRIES ITS OWN "WHY" AND ITS OWN CAVEAT. A screen showing
+ * three numbers labelled SOH 82% / 91% / 74% with no explanation is worse than
+ * showing one, because it looks like disagreement rather than like three
+ * different questions being answered. Each entry says what it measures and
+ * where it is weak.
+ *
+ * ⚠️ AND A METHOD THAT CANNOT BE COMPUTED RETURNS null RATHER THAN A GUESS.
+ * Missing inputs are the normal case here - no rating entered yet, no rested
+ * OCV recorded, one crank rather than the several a trend needs - and a
+ * comparison screen that fills the gaps with plausible numbers is the one place
+ * a fabricated value would be taken most seriously.
+ */
+
+export interface MethodResult {
+  id: string;
+  label: string;
+  /** One line: what this method actually measures. */
+  basis: string;
+  /** Its known weakness, stated on the same screen as its number. */
+  caveat: string;
+  /** null when the inputs are not there. Never a fallback. */
+  value: number | null;
+  unit: '%' | 'days';
+  /** The team's own algorithm, to be rendered as the headline. */
+  primary?: boolean;
+}
+
+/* ------------------------------------------------------------------ *
+ * State of charge
+ * ------------------------------------------------------------------ */
+
+export interface SocInputs {
+  /** Continuous coulomb count from the monitor, percent. */
+  coulombPct: number | null;
+  /** Most recent RESTED open-circuit voltage, volts. */
+  restedOcv: number | null;
+  /** Terminal voltage right now — not rested, and that is the point. */
+  liveVolts: number | null;
+}
+
+/** CDR: rested Voc maps near-linearly, 11.82 V empty to 12.80 V full. */
+export function socFromOcv(ocv: number): number {
+  return Math.max(0, Math.min(100, ((ocv - 11.82) / (12.80 - 11.82)) * 100));
+}
+
+export function socMethods(i: SocInputs): MethodResult[] {
+  const out: MethodResult[] = [
+    {
+      id: 'coulomb',
+      label: 'Coulomb counting',
+      basis: 'Charge in and out, integrated continuously and corrected against rested voltage.',
+      caveat: 'Drifts between corrections; needs the monitor to have been powered throughout.',
+      value: i.coulombPct,
+      unit: '%',
+      primary: true,
+    },
+    {
+      id: 'ocv',
+      label: 'Rested voltage',
+      basis: 'Open-circuit voltage after the battery has genuinely settled.',
+      caveat: 'Only valid at rest — and a car is rarely rested when you want to know.',
+      value: i.restedOcv != null ? socFromOcv(i.restedOcv) : null,
+      unit: '%',
+    },
+    {
+      id: 'terminal',
+      label: 'Terminal voltage',
+      basis: 'The same curve applied to the voltage right now, with no rest.',
+      caveat: 'Reads low under any load and high while charging. Shown to make that error visible, not to be trusted.',
+      value: i.liveVolts != null ? socFromOcv(i.liveVolts) : null,
+      unit: '%',
+    },
+  ];
+  return out;
+}
+
+/* ------------------------------------------------------------------ *
+ * State of health
+ * ------------------------------------------------------------------ */
+
+export interface SohInputs {
+  /** Temperature-normalised internal resistance, ohms. */
+  r0At25: number | null;
+  /** The battery's rating as commissioned. */
+  ratedCca: number | null;
+  /** The monitor's own CCA estimate from the last crank. */
+  measuredCca: number | null;
+}
+
+export const R_NEW_ENDPOINT = (cca: number) => 5.4 / cca;
+export const R_NEW_CDR_SLIDE = (cca: number) => 2160 / cca;
+
+/**
+ * ⚠️ NOT CLAMPED, AND THAT IS THE WHOLE POINT ON THIS SCREEN. Clamping to
+ * 0-100 made the CDR-slide method return exactly 100% for a healthy battery -
+ * identical to the derived method - so a comparison built to expose the
+ * difference between them showed none at all. The unclamped 199.8% IS the
+ * finding. The headline gauge clamps for display; the comparison table must
+ * not, or it silently agrees with everything.
+ */
+function sohFrom(r0: number, rNew: number): number {
+  return 100 - ((r0 - rNew) / rNew) * 100;
+}
+
+export function sohMethods(i: SohInputs): MethodResult[] {
+  const { r0At25, ratedCca, measuredCca } = i;
+  const can = r0At25 != null && ratedCca != null && ratedCca > 0;
+  return [
+    {
+      id: 'r0-endpoint',
+      label: 'Resistance vs rating',
+      basis: 'Measured R₀ against (V − 7.2)/CCA, the resistance implied by the CCA definition.',
+      caveat: 'Needs a crank taken warm, rested and above 70% charge.',
+      value: can ? sohFrom(r0At25!, R_NEW_ENDPOINT(ratedCca!)) : null,
+      unit: '%',
+      primary: true,
+    },
+    {
+      id: 'r0-cdr-slide',
+      label: 'Resistance vs 2160/CCA',
+      basis: 'The CDR slide as printed.',
+      // Not editorialising: this is what it computes, on the same data.
+      caveat: 'Yields ~200% for a healthy battery — 2160 is the coulomb constant, not a resistance.',
+      value: can ? sohFrom(r0At25!, R_NEW_CDR_SLIDE(ratedCca!)) : null,
+      unit: '%',
+    },
+    {
+      id: 'cca-ratio',
+      label: 'Cranking amps delivered',
+      basis: 'What the battery actually managed on the last crank, against its rating.',
+      caveat: 'Depends on how hard the starter pulled, so it moves with the engine and the weather.',
+      value: measuredCca != null && ratedCca ? Math.max(0, Math.min(100, (measuredCca / ratedCca) * 100)) : null,
+      unit: '%',
+    },
+  ];
+}
+
+/* ------------------------------------------------------------------ *
+ * End of life
+ * ------------------------------------------------------------------ */
+
+export interface EolInputs {
+  /** Ohms per day, from the filtered R₀ trend. */
+  dR0PerDay: number | null;
+  r0At25: number | null;
+  ratedCca: number | null;
+  /** SOH readings over time, for a straight-line fit. */
+  sohHistory: { t: number; soh: number }[];
+}
+
+export function eolMethods(i: EolInputs): MethodResult[] {
+  let byResistance: number | null = null;
+  if (i.dR0PerDay != null && i.dR0PerDay > 0 && i.r0At25 != null && i.ratedCca) {
+    const rDead = 2 * R_NEW_ENDPOINT(i.ratedCca);
+    byResistance = i.r0At25 >= rDead ? 0 : (rDead - i.r0At25) / i.dR0PerDay;
+  }
+
+  // Least squares on SOH vs time. Needs a real spread, not two points a day
+  // apart, or the slope is noise amplified by a tiny denominator.
+  let byTrend: number | null = null;
+  const h = i.sohHistory;
+  if (h.length >= 3) {
+    const span = h[h.length - 1].t - h[0].t;
+    if (span > 14 * 86400) {
+      const n = h.length;
+      const mt = h.reduce((a, p) => a + p.t, 0) / n;
+      const ms = h.reduce((a, p) => a + p.soh, 0) / n;
+      const num = h.reduce((a, p) => a + (p.t - mt) * (p.soh - ms), 0);
+      const den = h.reduce((a, p) => a + (p.t - mt) ** 2, 0);
+      const slopePerSec = den > 0 ? num / den : 0;
+      if (slopePerSec < 0) {
+        const last = h[h.length - 1].soh;
+        byTrend = last / (-slopePerSec * 86400);
+      }
+    }
+  }
+
+  return [
+    {
+      id: 'dr0',
+      label: 'Resistance trend',
+      basis: 'How fast R₀ is climbing, extrapolated to twice its healthy value.',
+      caveat: 'Needs cranks spread over months; a flat trend gives no estimate at all.',
+      value: byResistance,
+      unit: 'days',
+      primary: true,
+    },
+    {
+      id: 'soh-regression',
+      label: 'Health trend',
+      basis: 'A straight line through the state-of-health readings, extrapolated to zero.',
+      caveat: 'Assumes decay is linear, which it is not near end of life — expect it to read late.',
+      value: byTrend,
+      unit: 'days',
+    },
+  ];
+}
