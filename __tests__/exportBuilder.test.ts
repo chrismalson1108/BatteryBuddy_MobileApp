@@ -347,3 +347,71 @@ describe('the awkward cases', () => {
     expect(svg).not.toContain('NaN');
   });
 });
+
+describe('drive routes', () => {
+  const base = () => ({
+    generatedAt: new Date('2026-09-25T12:00:00Z'),
+    appVersion: '1.0.0',
+    vehicles: [{ id: 'v1', name: 'Truck', make: null, model: null, year: null, vin: null, plate: null }],
+    batteries: [], devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: null, transport: 'ble' }],
+    cranks: {}, waveforms: {}, ocv: {}, rollups: {}, estimator: {}, alerts: [],
+    samples: { dev1: [
+      { epoch_s: 1000, volts: 14.1, amps: 30, temp_c: 25, soc: 90 },
+      { epoch_s: 1060, volts: 12.4, amps: -18, temp_c: 25, soc: 88 },
+    ] },
+    locations: { dev1: [
+      { epoch_s: 1000, lat: 32.5, lng: -92.1, accuracy_m: 5, speed_mps: 12, altitude_m: 30 },
+      { epoch_s: 1060, lat: 32.51, lng: -92.1, accuracy_m: 5, speed_mps: 14, altitude_m: 31 },
+      { epoch_s: 9999, lat: 32.52, lng: -92.1, accuracy_m: 9, speed_mps: 0, altitude_m: 31 },
+    ] },
+  }) as any;
+
+  const sel = (kinds: any[]): any =>
+    ({ vehicleIds: [], kinds, from: null, to: null, crankSeqs: null });
+  const text = (es: any[], suffix: string) =>
+    new TextDecoder().decode(es.find((e) => e.name.endsWith(suffix))!.data);
+
+  it('is NOT in the default selection, because an export gets shared', () => {
+    expect(DEFAULT_SELECTION.kinds).not.toContain('locations');
+  });
+
+  it('writes nothing at all when not selected', () => {
+    const names = buildExport(sel(['samples']), base()).map((e) => e.name);
+    expect(names.some((n) => n.startsWith('locations/'))).toBe(false);
+  });
+
+  it('writes a CSV and a GPX when selected', () => {
+    const names = buildExport(sel(['locations']), base()).map((e) => e.name);
+    expect(names).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^locations\/.*\.csv$/),
+      expect.stringMatching(/^locations\/.*\.gpx$/),
+    ]));
+  });
+
+  it('joins the current by time and leaves it BLANK when nothing is close', () => {
+    const csv = text(buildExport(sel(['locations']), base()), '.csv').trim().split('\n');
+    expect(csv[1]).toContain('14.1');
+    expect(csv[2]).toContain('-18');
+    // 9999 is 8939 s from the nearest sample: blank, not a zero that would read
+    // as "no current was flowing here".
+    expect(csv[3].split(',').slice(-3)).toEqual(['', '', '']);
+  });
+
+  it('honours the date range', () => {
+    const out = buildExport(
+      { vehicleIds: [], kinds: ['locations'], from: 1050, to: 2000, crankSeqs: null } as any, base());
+    const csv = text(out, '.csv').trim().split('\n');
+    expect(csv).toHaveLength(2);
+    expect(csv[1]).toContain('32.51');
+  });
+
+  it('produces GPX a mapping tool can read', () => {
+    const gpx = text(buildExport(sel(['locations']), base()), '.gpx');
+    expect(gpx.startsWith('<?xml version="1.0" encoding="UTF-8"?>')).toBe(true);
+    expect(gpx).toContain('xmlns="http://www.topografix.com/GPX/1/1"');
+    expect(gpx).toContain('<trkpt lat="32.5" lon="-92.1">');
+    expect(gpx).toContain('<time>1970-01-01T00:16:40.000Z</time>');
+    expect(gpx.match(/<trkpt /g) ?? []).toHaveLength(3);
+    expect(gpx.trimEnd().endsWith('</gpx>')).toBe(true);
+  });
+});

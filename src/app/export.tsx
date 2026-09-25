@@ -133,6 +133,15 @@ export default function ExportScreen() {
               onPress={() => setSel((s) => toggle(s, kind as ExportKind))}
             />
           ))}
+          {has(sel, 'locations') ? (
+            /* !! SAY IT AT THE MOMENT OF CHOOSING. Every other kind in this
+               list describes a battery; this one describes where the driver
+               went, and the archive is a file that gets emailed. */
+            <Caption style={{ color: t.watch }}>
+              Drive routes include where the vehicle was driven. Leave this off if the archive is
+              going to anyone outside the project.
+            </Caption>
+          ) : null}
           <Divider />
           <Row style={{ gap: space.sm, flexWrap: 'wrap' }}>
             <Button label="Everything" variant="ghost"

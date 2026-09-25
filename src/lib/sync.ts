@@ -368,6 +368,19 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     try { await DB.upsertCloudEstimatorState(r as any); } catch { /* one bad row must not abort a restore */ }
   }
 
+  // !! LOCATION IS PULLED PER DEVICE AND BOUNDED. A year of driving is tens of
+  // thousands of fixes and the restore is not the place to discover that; the
+  // map only ever draws one drive, so the recent window is what a restored
+  // phone actually needs. Older fixes stay in the cloud and in the export.
+  for (const dev of remoteD ?? []) {
+    const { data: remoteL } = await sb.from('location_points')
+      .select('*').eq('device_id', dev.device_id)
+      .order('epoch_s', { ascending: false }).limit(20000);
+    for (const r of remoteL ?? []) {
+      try { await DB.upsertCloudLocation(r as any); } catch { /* one bad fix must not abort a restore */ }
+    }
+  }
+
   const { data: remoteA } = await sb.from('alerts').select('*');
   for (const a of remoteA ?? []) {
     try {
@@ -475,6 +488,23 @@ export async function syncToCloud(): Promise<SyncResult> {
       })), 'owner_id,device_id');
   } catch (e: any) {
     failures.push(e?.message ?? String(e));
+  }
+
+  // !! ROUTES GET THEIR OWN try, AND THE REASON IS THE TABLE'S AGE. It is the
+  // newest thing in the schema, so it is the one most likely to be missing from
+  // a project whose migrations have not been pushed - and in the block above,
+  // one throw skips everything after it. A device that cannot upload its
+  // identity because a map table is absent is a battery monitor broken by a
+  // convenience feature.
+  try {
+    for (const dev of devices) {
+      const fixes = await DB.locationsForSync(dev.device_id);
+      if (!fixes.length) continue;
+      await upsertChunked('location_points',
+        fixes.map((r) => ({ ...r, owner_id: ownerId })), 'owner_id,device_id,epoch_s');
+    }
+  } catch (e: any) {
+    failures.push(`routes: ${e?.message ?? String(e)}`);
   }
 
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;

@@ -8,20 +8,20 @@ import { useApp } from '../../state/store';
 import { deriveTrips, type Trip, type LogPoint, CHARGING_VOLTS } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
+import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
+import { RouteMap } from '../../ui/RouteMap';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 
 /**
  * Current over the drive, coloured by direction.
  *
- * ⚠️ THIS IS THE MAP, MINUS THE MAP. Chris wants a route coloured green where
- * the battery was charging and red where it was being drawn down - the shape a
- * running app draws over a course. The route needs GPS, which needs a native
- * build (see the note on the screen). The COLOURING is the interesting half and
- * it needs no location at all: the same series against time instead of
- * distance, and every point of it already recorded.
- *
- * When GPS lands, this data is what gets draped over the line.
+ * ⚠️ THIS IS THE MAP'S DATA AGAINST TIME, AND IT STAYS EVEN THOUGH THE MAP NOW
+ * EXISTS. The route is drawn only when the phone recorded fixes - a bench
+ * crank in the driveway, a drive taken without the phone, or a build with no
+ * location permission all have none. This trace is derived from the log alone,
+ * so it is the half that is always there, and it reads the crossings more
+ * precisely than a line over a road ever will.
  */
 function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: number }) {
   const t = useTheme();
@@ -73,6 +73,7 @@ export default function TripScreen() {
   const [points, setPoints] = useState<LogPoint[]>([]);
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
   const [vehicleName, setVehicleName] = useState<string>('');
+  const [route, setRoute] = useState<RoutePoint[]>([]);
 
   useEffect(() => { nav.setOptions({ title: 'Drive' }); }, [nav]);
 
@@ -90,8 +91,13 @@ export default function TripScreen() {
     const found = deriveTrips(deviceId, log, all).find((x) => x.startedAt === startedAt) ?? null;
     setTrip(found);
     if (found) {
-      setPoints(log.filter((p) => p.epoch_s >= found.startedAt && p.epoch_s <= found.endedAt));
+      const inTrip = log.filter((p) => p.epoch_s >= found.startedAt && p.epoch_s <= found.endedAt);
+      setPoints(inTrip);
       setCranks(all.filter((c) => found.crankSeqs.includes(c.seq)));
+      // The route is matched to the log by TIME, not by index - the two streams
+      // run at different rates (see domain/route.ts).
+      const fixes = await DB.listLocations(deviceId, found.startedAt, found.endedAt);
+      setRoute(joinRoute(fixes, inTrip));
     }
     setVehicleName(fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.name ?? deviceId);
   }, [id, fleet]);
@@ -107,6 +113,23 @@ export default function TripScreen() {
       </Screen>
     );
   }
+
+  // A crank's pin is the nearest recorded fix to the moment it happened; a
+  // crank with no fix within the window gets no pin rather than one at the
+  // start of the route.
+  const startPins = cranks.flatMap((c) => {
+    if (!c.epochS || route.length === 0) return [];
+    let best = route[0];
+    for (const p of route) {
+      if (Math.abs(p.epoch_s - c.epochS) < Math.abs(best.epoch_s - c.epochS)) best = p;
+    }
+    if (Math.abs(best.epoch_s - c.epochS) > 120) return [];
+    return [{ lat: best.lat, lng: best.lng, label: `Start · dipped to ${c.vMin.toFixed(2)} V` }];
+  });
+  const metres = routeDistanceM(route);
+  const distanceLabel = metres >= 1609
+    ? `${(metres / 1609.34).toFixed(1)} mi`
+    : `${Math.round(metres * 3.28084)} ft`;
 
   return (
     <Screen>
@@ -135,15 +158,11 @@ export default function TripScreen() {
             {points.length} readings. Green is charge going in, red is current being drawn.
           </Caption>
           <Divider />
-          {/* ⚠️ SAY WHAT IS MISSING AND WHY, rather than leaving a map-shaped
-              hole. The route needs the phone's GPS, which is a native module -
-              adding it changes the Expo runtime, so it arrives with the next
-              installed build rather than over the air. The colouring above is
-              the same data that will be draped over the line. */}
+          <RouteMap points={route} starts={startPins} />
           <Caption>
-            The route map is not here yet: it needs the phone's location services, which only
-            arrive with a new installed build rather than an over-the-air update. This is the same
-            charge data that will colour the line when it does.
+            {route.length >= 2
+              ? `${route.length} location fixes · about ${distanceLabel} travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`
+              : 'The route is drawn here when the phone recorded locations during the drive.'}
           </Caption>
         </Card>
 

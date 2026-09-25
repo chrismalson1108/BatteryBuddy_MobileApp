@@ -14,7 +14,7 @@
 
 export type ExportKind =
   | 'vehicles' | 'batteries' | 'cranks' | 'waveforms'
-  | 'ocv' | 'samples' | 'rollups' | 'alerts' | 'graphs' | 'estimator';
+  | 'ocv' | 'samples' | 'rollups' | 'alerts' | 'graphs' | 'estimator' | 'locations';
 
 export const EXPORT_KINDS: { kind: ExportKind; label: string; hint: string }[] = [
   { kind: 'vehicles',  label: 'Vehicles',        hint: 'Name, make, model, VIN' },
@@ -26,6 +26,7 @@ export const EXPORT_KINDS: { kind: ExportKind; label: string; hint: string }[] =
   { kind: 'rollups',   label: 'Hourly rollups',  hint: 'Min/mean/max per hour' },
   { kind: 'alerts',    label: 'Alerts',          hint: 'What was raised, when, and whether it cleared' },
   { kind: 'estimator', label: 'Raw estimator state', hint: 'Amp-seconds in/out, learned gains, the rested voltage behind each anchor' },
+  { kind: 'locations', label: 'Drive routes',     hint: 'Where the vehicle went, with the current at each point. CSV and GPX.' },
   { kind: 'graphs',    label: 'Graphs (SVG)',    hint: 'Labelled charts — each crank with its values on it, plus resting voltage over time. Opens in a browser.' },
 ];
 
@@ -51,6 +52,12 @@ export const DEFAULT_SELECTION: ExportSelection = {
   // Everything except the two that dominate the size. A first-time export
   // should be complete and quick; waveforms and graphs are opt-in because one
   // crank is 8192 points and a year of them is hundreds of megabytes.
+  //
+  // !! `locations` IS DELIBERATELY OFF BY DEFAULT, and not for size. An export
+  // is a file that gets emailed to a professor, attached to a report, or
+  // dropped in a shared folder; every other kind here describes a battery,
+  // while this one describes where a person drove. Including it silently would
+  // put that in the archive without the act of choosing it.
   kinds: ['vehicles', 'batteries', 'cranks', 'ocv', 'samples', 'rollups', 'alerts', 'estimator'],
   from: null,
   to: null,

@@ -1,0 +1,110 @@
+/**
+ * The drive drawn on a map, coloured by what the battery was doing.
+ *
+ * !! THE NATIVE MODULE IS REQUIRED LAZILY AND THE FAILURE IS RENDERED, NOT
+ * THROWN. react-native-maps only exists in a binary built since it was added,
+ * and an OTA update reaches older installs. A module-scope import there is not
+ * a missing map - it is a blank screen on a route the rest of the app links to.
+ * The same reason mapsAvailable() exists in the other project.
+ */
+
+import React, { useMemo } from 'react';
+import { View } from 'react-native';
+import { Caption } from './components';
+import { radius, space, useTheme } from './theme';
+import { boundsOf, routeSegments, type RoutePoint } from '../domain/route';
+
+type MapsModule = {
+  default: React.ComponentType<any>;
+  Polyline: React.ComponentType<any>;
+  Marker: React.ComponentType<any>;
+  PROVIDER_DEFAULT?: unknown;
+};
+
+let maps: MapsModule | null = null;
+let mapsError: string | null = null;
+try {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  maps = require('react-native-maps') as MapsModule;
+} catch (e) {
+  mapsError = e instanceof Error ? e.message : String(e);
+}
+
+/** Whether this build can draw a map at all. Exported so callers can branch. */
+export function mapsAvailable(): boolean {
+  return maps != null && typeof maps.default === 'function';
+}
+
+export interface RouteMapProps {
+  points: RoutePoint[];
+  /** Crank locations to pin, if any fell inside the route's window. */
+  starts?: { lat: number; lng: number; label: string }[];
+  height?: number;
+}
+
+export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
+  const t = useTheme();
+  const region = useMemo(() => boundsOf(points), [points]);
+  const segments = useMemo(() => routeSegments(points), [points]);
+
+  if (!mapsAvailable()) {
+    return (
+      <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
+        <Caption>
+          This build cannot draw maps. Install the latest build of the app to see the route; the
+          drive itself is recorded either way.
+        </Caption>
+      </View>
+    );
+  }
+  if (!region || points.length < 2) {
+    return (
+      <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
+        <Caption>
+          No location was recorded for this drive. The phone records a route only while it is
+          connected to the monitor and the engine is running, so a bench test or a drive taken
+          without the phone has none.
+        </Caption>
+      </View>
+    );
+  }
+
+  const MapView = maps!.default;
+  const { Polyline, Marker } = maps!;
+
+  return (
+    <View style={{ height, borderRadius: radius.md, overflow: 'hidden' }}>
+      <MapView
+        style={{ flex: 1 }}
+        initialRegion={region}
+        showsUserLocation={false}
+        toolbarEnabled={false}
+        accessibilityLabel="Route of this drive, coloured green where the battery was charging and red where it was being drawn down"
+      >
+        {/* !! ONE POLYLINE PER PAIR. Two long polylines split at zero current
+            leave a gap at every crossing and put the colour on the wrong side
+            of it - the same reason CurrentTrace draws per-pair. An unknown
+            stretch is drawn in the muted colour rather than guessed. */}
+        {segments.map((s, i) => (
+          <Polyline
+            key={i}
+            coordinates={[
+              { latitude: s.from.lat, longitude: s.from.lng },
+              { latitude: s.to.lat, longitude: s.to.lng },
+            ]}
+            strokeColor={s.charging == null ? t.textDim : s.charging ? t.good : t.bad}
+            strokeWidth={5}
+          />
+        ))}
+        {starts.map((m, i) => (
+          <Marker
+            key={`m${i}`}
+            coordinate={{ latitude: m.lat, longitude: m.lng }}
+            title={m.label}
+            pinColor={t.accent}
+          />
+        ))}
+      </MapView>
+    </View>
+  );
+}

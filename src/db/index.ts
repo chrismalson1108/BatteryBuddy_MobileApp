@@ -1034,3 +1034,52 @@ export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<v
      r.ocv_method, r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated]
   );
 }
+
+/* --------------------------- location (v10) ----------------------------- */
+
+export interface LocationPoint {
+  device_id: string; epoch_s: number; lat: number; lng: number;
+  accuracy_m: number | null; speed_mps: number | null; altitude_m: number | null;
+}
+
+/**
+ * ⚠️ INSERT OR REPLACE ON (device_id, epoch_s). The watcher can fire twice in
+ * one second on a fast fix, and a duplicated point draws a zero-length segment
+ * that the distance sum counts and the renderer divides by.
+ */
+export async function recordLocation(
+  deviceId: string,
+  p: { epochS: number; lat: number; lng: number;
+       accuracyM?: number | null; speedMps?: number | null; altitudeM?: number | null },
+): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT OR REPLACE INTO location_points
+       (device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
+     VALUES (?,?,?,?,?,?,?)`,
+    [deviceId, p.epochS, p.lat, p.lng,
+     p.accuracyM ?? null, p.speedMps ?? null, p.altitudeM ?? null]
+  );
+}
+
+export async function listLocations(
+  deviceId: string, fromEpoch: number, toEpoch: number,
+): Promise<LocationPoint[]> {
+  return (await db()).getAllAsync<LocationPoint>(
+    `SELECT * FROM location_points
+      WHERE device_id = ? AND epoch_s BETWEEN ? AND ?
+      ORDER BY epoch_s ASC`, [deviceId, fromEpoch, toEpoch]);
+}
+
+export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT OR IGNORE INTO location_points
+       (device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
+     VALUES (?,?,?,?,?,?,?)`,
+    [p.device_id, p.epoch_s, p.lat, p.lng, p.accuracy_m, p.speed_mps, p.altitude_m]);
+}
+
+export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {
+  return (await db()).getAllAsync<LocationPoint>(
+    `SELECT * FROM location_points WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC`,
+    [deviceId, sinceEpoch]);
+}

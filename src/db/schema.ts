@@ -392,4 +392,37 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE estimator_state ADD COLUMN ocv_v2 REAL;
   ALTER TABLE estimator_state ADD COLUMN ocv_extrapolated REAL;
   `,
+
+  /* v10 - where the car was, as a timestamped stream.
+   *
+   * ⚠️ NOT KEYED BY TRIP, AND THAT IS DELIBERATE. A trip is DERIVED from the
+   * log after the fact (see src/domain/trips.ts) and recomputed on every read,
+   * so it has no durable id to hang points off - and tying them to one would
+   * mean a trip whose boundaries shifted by a sample orphaned its own route.
+   * Location is its own stream keyed by device and time; a trip's route is
+   * whatever falls between its start and end. The two join on the clock, which
+   * is the only thing they both trust.
+   *
+   * ⚠️ AND IT IS RECORDED LIVE WHILE THE TRIP IS NOT. That asymmetry is
+   * unavoidable: the board records voltage whether or not anyone is listening,
+   * and only the phone has a GPS. So a drive with the phone left at home still
+   * becomes a trip - with no route. The page has to say which, rather than
+   * showing an empty map.
+   *
+   * accuracy_m is kept because a point with 400 m of error drawn as a hard
+   * line through a neighbourhood is a confident lie; the renderer drops them. */
+  `
+  CREATE TABLE IF NOT EXISTS location_points (
+    device_id   TEXT NOT NULL,
+    epoch_s     INTEGER NOT NULL,
+    lat         REAL NOT NULL,
+    lng         REAL NOT NULL,
+    accuracy_m  REAL,
+    speed_mps   REAL,
+    altitude_m  REAL,
+    PRIMARY KEY (device_id, epoch_s)
+  );
+  CREATE INDEX IF NOT EXISTS idx_location_points_device
+    ON location_points(device_id, epoch_s);
+  `,
 ];

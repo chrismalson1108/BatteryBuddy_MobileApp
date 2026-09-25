@@ -52,6 +52,10 @@ export interface ExportInput {
                               ocv_method?: number | null; ocv_v0?: number | null;
                               ocv_v1?: number | null; ocv_v2?: number | null;
                               ocv_extrapolated?: number | null }[]>;
+  /** Keyed by device_id. Empty unless the user asked for routes. */
+  locations?: Record<string, { epoch_s: number; lat: number; lng: number;
+                               accuracy_m: number | null; speed_mps: number | null;
+                               altitude_m: number | null }[]>;
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
             acknowledged_at: number | null; resolved_at: number | null }[];
@@ -265,6 +269,49 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           iso(r.state_saved_at), r.reboots, r.rated_cca));
       }
       add(`estimator/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
+    }
+  }
+
+  if (has(sel, 'locations')) {
+    for (const dv of devices) {
+      const rows = (d.locations?.[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s));
+      if (!rows.length) continue;
+      const log = d.samples[dv.device_id] ?? [];
+
+      // !! THE CURRENT IS JOINED BY TIME AND LEFT BLANK WHEN NOTHING IS CLOSE.
+      // The two streams run at different rates, so a row-for-row pairing drifts
+      // apart within a minute; a blank says "not measured here", where a zero
+      // would read as "no current was flowing".
+      const lines = [row('utc_iso', 'epoch_s', 'lat', 'lng', 'accuracy_m',
+                         'speed_mps', 'altitude_m', 'volts', 'amps', 'matched_within_s')];
+      let i = 0;
+      for (const r of rows) {
+        while (i + 1 < log.length
+               && Math.abs(log[i + 1].epoch_s - r.epoch_s) <= Math.abs(log[i].epoch_s - r.epoch_s)) i++;
+        const near = log[i];
+        const gap = near ? Math.abs(near.epoch_s - r.epoch_s) : null;
+        const close = gap != null && gap <= 90;
+        lines.push(row(iso(r.epoch_s), r.epoch_s, r.lat, r.lng, r.accuracy_m,
+          r.speed_mps, r.altitude_m,
+          close ? near.volts : '', close ? near.amps : '', close ? gap : ''));
+      }
+      add(`locations/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
+
+      // !! GPX BESIDE THE CSV. A CSV of coordinates opens in a spreadsheet and
+      // nowhere else; GPX opens in every mapping tool there is, which is what
+      // makes the route checkable by somebody who does not have this app.
+      const gpx = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<gpx version="1.1" creator="BatteryBuddy" xmlns="http://www.topografix.com/GPX/1/1">',
+        `  <trk><name>${xml(dv.device_id)}</name><trkseg>`,
+        ...rows.map((r) =>
+          `    <trkpt lat="${r.lat}" lon="${r.lng}">` +
+          (r.altitude_m != null ? `<ele>${r.altitude_m}</ele>` : '') +
+          `<time>${new Date(r.epoch_s * 1000).toISOString()}</time></trkpt>`),
+        '  </trkseg></trk>',
+        '</gpx>',
+      ].join('\n');
+      add(`locations/${nameFor(dv.device_id)}.gpx`, gpx, rows.length);
     }
   }
 

@@ -15,6 +15,40 @@ speculated. Where a claim was refuted it was dropped rather than softened.
 
 ## Open — fix before the demo
 
+### 0. HIGH — the divider constant is wrong, so every voltage reads 2.00 % high
+`src/device/contract.ts:14` (this repo) · `src/VoltScale.h:41` (firmware repo)
+
+Found 2026-09-25 while reviewing the PCB for V2, and confirmed three ways.
+
+Both this file and firmware state the battery divider as **R4 = 14.3 kΩ,
+R5 = 1.00 kΩ, ratio 1/15.30**. R4 is **14.0 kΩ**. The board's R4 is LCSC
+`C2692774` = **PTFR0805B14K0N9, 14.0 kΩ ±0.1 % 10 ppm, 0805**, which is what the
+frozen production BOM actually sent to JLCPCB on 2026-09-13
+(`releases/v1.0-ordered-2026-09-13/kicad/production/BatteryBuddyV1_bom.csv`,
+line `R4,0805,1,14k,C2692774`). The `14.3 kΩ ±0.05 % 1206 ERA-8ARW1432V` text
+lives only in the schematic's *Description* field — which is demonstrably stale
+across this schematic: R8 and R9 both carry a Description reading "1 kOhms
+±0.01 %" while being 100 k and 15 k, and R6's names a part in the wrong package.
+The schematic's *Value* field said `14k` and was right.
+
+The argument that R6 = 931 Ω corroborates 14.3 k does not discriminate:
+14.0 k‖1 k = 933.3 Ω and 14.3 k‖1 k = 934.6 Ω, and **931 is the nearest E96
+value to both**.
+
+So the true ratio is **15.000**, `kVoltageScale` should be
+`15.000 × 1.005522 = 15.083`, and the compiled 15.384 reads **2.00 % high** —
+about **250 mV at 12.6 V**. That is the entire span between 50 % and 100 % state
+of charge, in the direction that reports a tired battery as healthy, and it
+feeds SOC, SOH, the OCV anchor and every crank record.
+
+**Fix:** `kDividerTopOhms = 14000.0f` in the firmware's `src/VoltScale.h`, and
+correct the header comment here. ⚠️ **Check `Calib::load()` first** — a board
+already calibrated with `cal volts` carries a trim in NVS that partly
+compensates, and it is applied on top; the NVS magic may need bumping again the
+way the PGA-loading change did, or those boards will jump 2 % the other way.
+
+Full derivation, with the LCSC lookups: `Senior Design PCB/current/VERSION.md` §3.
+
 ### 1. HIGH — a fresh commission stores every crank with `battery_id = NULL`, permanently
 `src/state/store.ts:230` · `src/app/connect.tsx:79` · `src/app/commission.tsx:74`
 
@@ -193,6 +227,40 @@ decision about whether it rides the existing bulk channel.
 
 ### D. On-device OCV recovery windows, and SOC/learned gains persisted to NVS
 The estimator learns and then forgets across a reboot.
+
+### F. Trip records with GPS - BUILT 2026-09-25, needs a real drive to confirm
+
+Asked for: "Trip record recorded with GPS from phone. Add button on nav bar...
+a map and you could see where we were pulling current... like a heat map for a
+run." And the constraint that matters: **"for testing, we're going to be doing
+some cranks and there's going to be no trips"** - a driveway bench crank must
+not invent a journey.
+
+Built: `src/domain/trips.ts` derives a drive from the current log alone (>= 2
+min above 13.2 V, gaps under 5 min joined), so a bench crank produces no trip
+and is listed separately as a start with no drive. `src/lib/tripTracker.ts`
+asks for location **only when a drive begins**, never at launch.
+`src/domain/route.ts` joins the fixes to the log **by time, not by index** - the
+streams run at different rates - and leaves a stretch uncoloured rather than
+guessing. `src/ui/RouteMap.tsx` draws it, one polyline per pair.
+
+**Still unproven on hardware.** Everything above is asserted by 58 unit tests
+and none of it has seen a real drive. What a drive has to confirm:
+- the fixes actually arrive while the app is backgrounded in a pocket
+- a trip's start and end land where the drive did, not on the idle before it
+- the route and the current line agree about where charging started
+
+Deliberately NOT done, and each needs a decision rather than time:
+- **Background location beyond the drive.** `isIosBackgroundLocationEnabled` is
+  on, but nothing runs a task when the app is killed. A drive taken with the
+  app swiped away records nothing. Fixing that means a background task and an
+  App Store justification for always-on location.
+- **A true heat map** (density shading) rather than a coloured route. The route
+  answers Chris's question; a heat map needs many drives over the same roads
+  before it shows anything a line does not.
+- **Android maps.** `react-native-maps` on Android needs a Google Maps API key
+  in the manifest. iOS uses Apple Maps and needs nothing. The same trap as the
+  other project's `mapsAvailable()`.
 
 ### E. Streamline battery setup
 He asked why Ah is needed at all. It is the coulomb-counting denominator, but

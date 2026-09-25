@@ -343,6 +343,7 @@ export async function gatherExportInput(
   const samples: Record<string, any[]> = {};
   const rollups: Record<string, any[]> = {};
   const estimator: Record<string, any[]> = {};
+  const locations: Record<string, any[]> = {};
 
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
@@ -372,12 +373,15 @@ export async function gatherExportInput(
     if (has(sel, 'samples')) samples[d.device_id] = await DB.listSamples(d.device_id, 0);
     if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
     if (has(sel, 'estimator')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
+    // The range filter is applied in the builder, so the read is unbounded and
+    // one code path decides what "in range" means for every kind.
+    if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, 2 ** 40);
   }
 
   return {
     generatedAt: new Date(),
     appVersion,
-    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator,
+    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations,
     // true = include acknowledged. An export that dropped dismissed alerts
     // would hide exactly the ones that were dealt with.
     alerts: has(sel, 'alerts') ? await DB.listAlerts(true) : [],

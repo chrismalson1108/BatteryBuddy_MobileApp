@@ -22,6 +22,7 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
+import { startTracking, stopTracking, tracking } from '../lib/tripTracker';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -513,6 +514,18 @@ export const useApp = create<AppState>((set, get) => ({
       // voltage that is still relaxing. recordOcv() bounds the rate against
       // what is already stored, not against a timer in memory, because a parked
       // car rests for days and this runs twice a second.
+      // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
+      // Trips page is open would capture a walk around a car park and miss the
+      // motorway; this is the same fact the trip derivation uses later, so the
+      // route and the trip agree about when the drive was. It stops on engine
+      // off - a location watcher left running is the fastest way to flatten a
+      // phone, and a battery monitor doing that would be hard to defend.
+      if (t.flags & TFlag.ENGINE_RUNNING) {
+        void startTracking(info.deviceId);
+      } else if (tracking()) {
+        void stopTracking();
+      }
+
       if (next.restedSeconds >= REST.minSeconds
           && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CHARGING)) {
         const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
@@ -586,6 +599,9 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async disconnect() {
+    // Losing the monitor means losing the engine signal, so there is nothing
+    // left telling the watcher when to stop.
+    void stopTracking();
     if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
     telemetryUnsub?.(); telemetryUnsub = null;
     connUnsub?.(); connUnsub = null;
