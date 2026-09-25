@@ -28,11 +28,18 @@ export default function AccountScreen() {
   const reload = async () => setState(await accountState());
   useEffect(() => { void reload(); }, []);
 
-  // ⚠️ LINK, DO NOT SIGN UP. updateUser({email}) promotes THIS anonymous user
-  // and keeps its uid, so every vehicle, crank and waveform already uploaded
-  // stays owned by the same id. Creating a new account instead would strand all
-  // of it behind an id nobody can authenticate as again.
-  const linking = state.kind === 'anonymous';
+  // ⚠️ A MODE, NOT A DERIVATION - AND THAT DISTINCTION WAS A DEAD END. This was
+  // `state.kind === 'anonymous'`, so an anonymous session could ONLY link. The
+  // moment the address was already registered - which is exactly what happens
+  // after linking once and signing out - updateUser({email}) failed every
+  // attempt, and the "already have an account?" card below was text with no
+  // button. There was no route to sign in from that screen at all.
+  //
+  // Linking is still the DEFAULT while anonymous, and for the original reason:
+  // updateUser keeps the uid, so data already uploaded stays owned by the same
+  // id instead of being stranded behind one nobody can authenticate as.
+  const [mode, setMode] = useState<'link' | 'signin' | null>(null);
+  const linking = mode === null ? state.kind === 'anonymous' : mode === 'link';
 
   const send = async () => {
     if (!email.includes('@')) { Alert.alert('Check the address', 'That does not look like an email address.'); return; }
@@ -42,7 +49,22 @@ export default function AccountScreen() {
       else await startSignIn(email);
       setStage('code-sent');
     } catch (e: any) {
-      Alert.alert('Could not send the code', e?.message ?? String(e));
+      const msg = e?.message ?? String(e);
+      // ⚠️ "ALREADY REGISTERED" IS NOT A FAILURE, IT IS THE WRONG DOOR. Linking
+      // an address that already has an account is precisely what someone does
+      // after linking once and signing out, and reporting the raw GoTrue error
+      // left them stuck on a screen with no other option.
+      if (/already|exists|registered|taken/i.test(msg) && linking) {
+        Alert.alert(
+          'That email already has an account',
+          `${email} is already set up. Sign in to it instead — the vehicles and cranks on this phone will be saved `
+          + 'to it as soon as you do.',
+          [{ text: 'Cancel', style: 'cancel' },
+           { text: 'Sign in instead', onPress: () => { setMode('signin'); setStage('idle'); } }],
+        );
+      } else {
+        Alert.alert('Could not send the code', msg);
+      }
     } finally { setBusy(false); }
   };
 
@@ -208,9 +230,15 @@ export default function AccountScreen() {
                           onPress={() => { setStage('idle'); setCode(''); }} />
                 </>
               ) : (
-                <View style={{ marginTop: space.md }}>
-                  <Button label="Send me a code" loading={busy} onPress={send} />
-                </View>
+                <>
+                  <View style={{ marginTop: space.md }}>
+                    <Button label="Send me a code" loading={busy} onPress={send} />
+                  </View>
+                  {state.kind === 'anonymous' && !linking ? (
+                    <Button label="Use a new email instead" variant="ghost"
+                            onPress={() => { setMode('link'); setStage('idle'); setCode(''); }} />
+                  ) : null}
+                </>
               )}
             </Card>
 
@@ -218,10 +246,22 @@ export default function AccountScreen() {
               <>
                 <SectionHeader title="Already have an account?" />
                 <Card>
+                  {/* ⚠️ THE OLD COPY HERE WAS WRONG AND IT WAS FRIGHTENING. It
+                      said signing in "abandons the data on this phone", which
+                      was true before the sync grew an owner guard: changing
+                      owner now RESETS the watermarks and re-uploads everything
+                      local under the new account, so the phone's data follows
+                      you. Only rows already pushed under the throwaway
+                      anonymous id stay behind, and those are duplicates of what
+                      is still on the device. */}
                   <Body dim>
-                    Signing in to a different account abandons the data on this phone — it stays uploaded under the
-                    anonymous id and cannot be reached again. Save this data to an email first if you want both.
+                    Sign in and everything on this phone is saved to that account — the vehicles, the crank history
+                    and the waveforms all upload again under it.
                   </Body>
+                  <View style={{ marginTop: space.md }}>
+                    <Button label="Sign in instead" variant="secondary"
+                            onPress={() => { setMode('signin'); setStage('idle'); setCode(''); }} />
+                  </View>
                 </Card>
               </>
             ) : null}

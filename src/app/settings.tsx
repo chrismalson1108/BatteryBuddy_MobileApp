@@ -115,8 +115,14 @@ export default function SettingsScreen() {
                 change phones it becomes unreachable — including by us. Adding an email keeps the same data and makes
                 it recoverable.
               </Body>
-              <View style={{ marginTop: space.md }}>
+              <View style={{ marginTop: space.md, gap: space.sm }}>
                 <Button label="Save my data to an email" onPress={() => router.push('/account')} />
+                {/* ⚠️ THE SECOND ROUTE OUT. Someone who has linked before and
+                    signed out lands here anonymous again, and "save to an
+                    email" is the wrong door for them - their address is already
+                    taken, so linking can only fail. */}
+                <Button label="I already have an account" variant="ghost"
+                        onPress={() => router.push('/account')} />
               </View>
             </>
           ) : account.kind === 'signed-out' ? (
