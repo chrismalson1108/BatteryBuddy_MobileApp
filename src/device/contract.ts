@@ -7,16 +7,26 @@
  *   ADC   TI ADS131M02 — 2ch, 24-bit, simultaneous-sampling, VSPI
  *           MOSI=GPIO23  MISO=GPIO19  SCLK=GPIO18  CS=GPIO5  DRDY=GPIO4
  *           AIN0 = current  (MAX40056 bidirectional CSA across the shunt)
- *           AIN1 = battery voltage, divider ratio 1/15.30 (R4 14.3k, R5 1.00k)
+ *           AIN1 = battery voltage, divider ratio 1/15.00 (R4 14.0k, R5 1.00k)
  *
- * ⚠️ THE RATIO IS 1/15.30 AND THIS COMMENT USED TO SAY ~0.0611, WHICH IS 1/16.36.
- * That number comes from pairing R4 with R6 (931R) instead of with R5. R6 is not
- * part of the divider at all — it matches the source impedance on AIN1N so the
- * two arms of the differential input are balanced, and 931R is simply the
- * nearest E96 value to R4‖R5 = 934.6R. Traced 2026-09-24 from the KiCad
- * netlist: R4 is ERA-8ARW1432V = 14.3k, not the 14k its schematic Value field
- * claims, and R5 is 1.00k. The 0.0611 figure is already compiled into
- * firmware/main/bb_sensors.c, where it reads every voltage 6.93% HIGH.
+ * ⚠️ THE RATIO IS 1/15.00, AND THIS COMMENT HAS BEEN WRONG TWICE. First ~0.0611
+ * (= 1/16.36), from pairing R4 with R6 (931R) instead of with R5 — R6 is not
+ * part of the divider at all, it matches the source impedance on AIN1N so the
+ * two arms of the differential input are balanced. Then 1/15.30, from reading
+ * R4 as 14.3k off the KiCad schematic on 2026-09-24.
+ *
+ * R4 IS 14.0k. The BOM that went to the fab says so —
+ * releases/v1.0-ordered-2026-09-13/.../BatteryBuddyV1_bom.csv, `R4,0805,1,14k,
+ * C2692774`, which is PTFR0805B14K0N9. The 14.3k came from the schematic's
+ * *Description* field naming ERA-8ARW1432V, a 1206 part, when 0805 was ordered;
+ * R5's old attribution (RNCF1206TKY1K00) has the same tell. Those Description
+ * fields are stale across the schematic — R8 and R9 both read "1 kOhms ±0.01%"
+ * while being 100k and 15k.
+ *
+ * ⚠️ Do NOT re-derive 14.3k from R6 again: 14.0k‖1k = 933.3R and 14.3k‖1k =
+ * 934.6R, and 931R is the nearest E96 value to BOTH, so it discriminates
+ * nothing. The settling measurement is a meter on R4, or the app against a
+ * multimeter at the battery.
  *
  * Nothing in the app applies this ratio — the device reports engineering units
  * over the wire — so this is documentation only. It is corrected here because

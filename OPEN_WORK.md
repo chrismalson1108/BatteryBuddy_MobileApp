@@ -15,39 +15,7 @@ speculated. Where a claim was refuted it was dropped rather than softened.
 
 ## Open — fix before the demo
 
-### 0. HIGH — the divider constant is wrong, so every voltage reads 2.00 % high
-`src/device/contract.ts:14` (this repo) · `src/VoltScale.h:41` (firmware repo)
-
-Found 2026-09-25 while reviewing the PCB for V2, and confirmed three ways.
-
-Both this file and firmware state the battery divider as **R4 = 14.3 kΩ,
-R5 = 1.00 kΩ, ratio 1/15.30**. R4 is **14.0 kΩ**. The board's R4 is LCSC
-`C2692774` = **PTFR0805B14K0N9, 14.0 kΩ ±0.1 % 10 ppm, 0805**, which is what the
-frozen production BOM actually sent to JLCPCB on 2026-09-13
-(`releases/v1.0-ordered-2026-09-13/kicad/production/BatteryBuddyV1_bom.csv`,
-line `R4,0805,1,14k,C2692774`). The `14.3 kΩ ±0.05 % 1206 ERA-8ARW1432V` text
-lives only in the schematic's *Description* field — which is demonstrably stale
-across this schematic: R8 and R9 both carry a Description reading "1 kOhms
-±0.01 %" while being 100 k and 15 k, and R6's names a part in the wrong package.
-The schematic's *Value* field said `14k` and was right.
-
-The argument that R6 = 931 Ω corroborates 14.3 k does not discriminate:
-14.0 k‖1 k = 933.3 Ω and 14.3 k‖1 k = 934.6 Ω, and **931 is the nearest E96
-value to both**.
-
-So the true ratio is **15.000**, `kVoltageScale` should be
-`15.000 × 1.005522 = 15.083`, and the compiled 15.384 reads **2.00 % high** —
-about **250 mV at 12.6 V**. That is the entire span between 50 % and 100 % state
-of charge, in the direction that reports a tired battery as healthy, and it
-feeds SOC, SOH, the OCV anchor and every crank record.
-
-**Fix:** `kDividerTopOhms = 14000.0f` in the firmware's `src/VoltScale.h`, and
-correct the header comment here. ⚠️ **Check `Calib::load()` first** — a board
-already calibrated with `cal volts` carries a trim in NVS that partly
-compensates, and it is applied on top; the NVS magic may need bumping again the
-way the PGA-loading change did, or those boards will jump 2 % the other way.
-
-Full derivation, with the LCSC lookups: `Senior Design PCB/current/VERSION.md` §3.
+_Empty. The four items here were closed on 2026-09-25 — see Closed._
 
 ---
 
@@ -243,6 +211,21 @@ group size. Not yet looked at properly.
 ---
 
 ## Closed
+
+### 0. HIGH — the divider constant read every voltage 2.00 % high
+Fixed 2026-09-25 in firmware 0.14.0. `kDividerTopOhms` 14300 -> 14000, against
+the BOM that went to the fab (`R4,0805,1,14k,C2692774`); the 14.3k came from a
+stale schematic Description naming a 1206 part when 0805 was ordered.
+`kSourceOhms` is derived rather than hand-computed, the historical scales are
+frozen literals, and `migrateV1ToV2` became `migrateStoredTrim(from)` because
+it divided by a LIVE constant that this very change moved. 21 host vectors.
+
+⚠️ **STILL WANTS ONE PHYSICAL CHECK.** Everything above is documentary. Put a
+meter on R4, or compare the app against a multimeter at the battery after
+flashing 0.14.0: an uncalibrated board should now read ~250 mV LOWER at 12.6 V
+than it did on 0.13.0, and should match the meter. If it now reads 2% LOW, the
+schematic was right and this is the revert.
+
 
 ### The Supabase guard that could never pass (2026-09-25)
 `scripts/supabase-doctor.sh` failed whenever `projects list` mentioned GoHustlr,
