@@ -191,7 +191,29 @@ export default function CommissionScreen() {
       }
 
       const deviceId = params.deviceId || activeDeviceId || existing?.device?.device_id || null;
-      if (deviceId) await DB.upsertDevice({ device_id: deviceId, vehicle_id: vehicleId, transport: transport?.kind ?? 'ble' });
+
+      // ⚠️ ONE MONITOR, ONE ACTIVE VEHICLE. A board is bolted to a car, and
+      // every measurement it takes is keyed by device_id rather than by
+      // vehicle - so pairing the same monitor to a second car silently merges
+      // two batteries' crank histories under one key, and baselineFromCranks
+      // would anchor the new vehicle's lifetime health on a battery that was
+      // never in it. Refused, with the way out named: archive the other
+      // vehicle, which is exactly what you would do having actually moved the
+      // hardware.
+      if (deviceId) {
+        const clash = await DB.pairingConflict(deviceId, vehicleId);
+        if (clash) {
+          // setSaving is cleared by the finally below; returning here is enough.
+          Alert.alert(
+            'That monitor is on another vehicle',
+            `${clash.name} is already using this monitor. A monitor stays with the car it is fitted to, and its `
+            + 'crank history belongs to that battery.\n\n'
+            + `If you have physically moved it, archive ${clash.name} first — its measurements are kept.`,
+          );
+          return;
+        }
+        await DB.upsertDevice({ device_id: deviceId, vehicle_id: vehicleId, transport: transport?.kind ?? 'ble' });
+      }
 
       const g = group ? groupDefaults(group) : null;
       const payload = {

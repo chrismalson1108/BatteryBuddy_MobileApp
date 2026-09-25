@@ -24,6 +24,7 @@ export default function SettingsScreen() {
   const cloudReady = isCloudConfigured();
   const { cloudError, cloudSyncedAt, cloudPending } = useApp();
   const [account, setAccount] = useState<AccountState>({ kind: 'no-cloud' });
+  const [archived, setArchived] = useState<DB.VehicleRow[]>([]);
   // ⚠️ RE-READ ON FOCUS. Fetched once on mount, this still said "this data
   // cannot be recovered yet" after the user had just come back from linking an
   // email on the account screen - telling them the thing they had fixed was
@@ -53,6 +54,12 @@ export default function SettingsScreen() {
       Alert.alert('Could not remove demo data', e?.message ?? String(e));
     } finally { setBusy(false); }
   };
+
+  useEffect(() => {
+    // Refreshed whenever the fleet changes, so archiving a vehicle on another
+    // screen is reflected here without a manual reload.
+    void DB.listArchivedVehicles().then(setArchived).catch(() => {});
+  }, [fleet]);
 
   return (
     <Screen>
@@ -170,7 +177,45 @@ export default function SettingsScreen() {
           )}
         </Card>
 
-        <SectionHeader title="About" />
+        {/* ⚠️ ARCHIVED VEHICLES MUST BE VISIBLE, OR ARCHIVING IS INDISTINGUISHABLE
+            FROM DELETING. The whole promise of the archive is that nothing is
+            lost; a vehicle that vanishes with no way to look at it has not kept
+            that promise, whatever the database says. This is also where a
+            monitor gets freed - archiving is how you retire a car and move its
+            board to the next one. */}
+        {archived.length ? (
+          <>
+            <SectionHeader title={`Archived (${archived.length})`} />
+            <Card>
+              <Body dim style={{ marginBottom: space.md }}>
+                Out of your fleet list, with every measurement kept. Restoring one brings back its crank history,
+                battery record and monitor pairing.
+              </Body>
+              {archived.map((v) => (
+                <Row key={v.id} style={{ justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
+                  <View style={{ flex: 1, paddingRight: space.md }}>
+                    <Body>{v.name}</Body>
+                    <Caption>
+                      {[v.year, v.make, v.model].filter(Boolean).join(' ') || 'No details'}
+                      {v.archived_at ? ` · archived ${new Date(v.archived_at * 1000).toLocaleDateString()}` : ''}
+                    </Caption>
+                  </View>
+                  <Button
+                    label="Restore"
+                    variant="secondary"
+                    onPress={async () => {
+                      await DB.unarchiveVehicle(v.id);
+                      await refreshFleet();
+                      void pushToCloud();
+                    }}
+                  />
+                </Row>
+              ))}
+            </Card>
+          </>
+        ) : null}
+
+                <SectionHeader title="About" />
         <Card>
           <View style={{ alignItems: 'center', paddingVertical: space.md }}>
             <Wordmark size={21} />

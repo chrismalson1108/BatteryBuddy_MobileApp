@@ -244,6 +244,37 @@ export async function listDevices(): Promise<DeviceRow[]> {
   return (await db()).getAllAsync<DeviceRow>('SELECT * FROM devices ORDER BY created_at ASC');
 }
 
+/**
+ * The ACTIVE vehicle currently holding this monitor, if any.
+ *
+ * ⚠️ A MONITOR IS BOLTED TO ONE VEHICLE, AND THE DATA MODEL ASSUMES IT. Crank
+ * events, waveforms, samples and OCV readings are all keyed by device_id, NOT
+ * by vehicle - so pairing one board to a second car does not merely look odd,
+ * it merges two batteries' histories under one key. The second vehicle would
+ * inherit the first's cranks, and baselineFromCranks would anchor its lifetime
+ * health on a battery that was never in it.
+ *
+ * Archived vehicles are excluded: archiving is how you retire a car and free
+ * its monitor for the next one.
+ */
+export async function activeVehicleForDevice(deviceId: string): Promise<VehicleRow | null> {
+  return (await db()).getFirstAsync<VehicleRow>(
+    `SELECT v.* FROM vehicles v
+       JOIN devices d ON d.vehicle_id = v.id
+      WHERE d.device_id = ? AND v.archived_at IS NULL
+      LIMIT 1`,
+    [deviceId]);
+}
+
+/**
+ * Can this monitor be paired to this vehicle? Returns the blocking vehicle, or
+ * null when the pairing is fine.
+ */
+export async function pairingConflict(deviceId: string, vehicleId: Id): Promise<VehicleRow | null> {
+  const owner = await activeVehicleForDevice(deviceId);
+  return owner && owner.id !== vehicleId ? owner : null;
+}
+
 export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | null> {
   // ⚠️ ORDER BY, OR THIS RETURNS THE OLDEST MONITOR FOR EVER. LIMIT 1 with no
   // ordering gives SQLite's rowid order, i.e. the first device ever paired to

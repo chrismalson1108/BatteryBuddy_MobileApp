@@ -62,6 +62,8 @@ interface AppState {
   init(): Promise<void>;
   refreshFleet(): Promise<void>;
   connectTo(d: DiscoveredDevice, vehicleId: string | null): Promise<void>;
+  /** Reconnect to an already-paired monitor if one is in range. */
+  autoConnectNearby(): Promise<void>;
   disconnect(): Promise<void>;
   sync(): Promise<{ cranks: number; samples: number; waveforms: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
@@ -117,7 +119,15 @@ export const useApp = create<AppState>((set, get) => ({
     // Foreground and network-recovery are the two moments that actually
     // correlate with having service.
     RNAppState.addEventListener('change', (st) => {
-      if (st === 'active') void get().pushToCloud();
+      if (st === 'active') {
+        void get().pushToCloud();
+        // ⚠️ FOREGROUND IS THE RIGHT MOMENT AND THE ONLY FREE ONE. Opening the
+        // app beside the car is exactly when a connection is wanted, and it
+        // costs nothing when the board is out of range - the scan simply finds
+        // nothing. Doing it on a timer instead would run the radio in a
+        // building all day for a car on a driveway.
+        void get().autoConnectNearby();
+      }
     });
     // ⚠️ THE IDLE CASE MATTERS AS MUCH AS THE BACKLOG. This returned early
     // unless something was waiting to upload, so a phone with nothing to send
@@ -152,14 +162,25 @@ export const useApp = create<AppState>((set, get) => ({
       //
       // Neither tsc nor the test suite can see this - it is a runtime contract
       // of the client library. The simulator caught it.
+      const CHANNEL = 'fleet-changes';
       let attaching = false;
       const attach = async (signedIn: boolean) => {
         if (attaching) return;
         attaching = true;
         try {
-          if (realtimeChannel) { await sb.removeChannel(realtimeChannel as any); realtimeChannel = null; }
+          // ⚠️ ASK THE CLIENT, DO NOT TRUST OUR OWN HANDLE. A hot reload resets
+          // this module's variables while the supabase client - created in a
+          // different module and cached there - keeps the channel registered.
+          // So realtimeChannel reads null, the removal is skipped, and
+          // sb.channel() hands back the still-subscribed instance, which throws
+          // on the next .on(). Removing by TOPIC is correct however we got
+          // here, including paths that never set our variable at all.
+          for (const existing of sb.getChannels()) {
+            if (existing.topic === `realtime:${CHANNEL}`) await sb.removeChannel(existing);
+          }
+          realtimeChannel = null;
           if (!signedIn) return;
-          const ch = sb.channel('fleet-changes');
+          const ch = sb.channel(CHANNEL);
           for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
             // No owner filter: RLS already scopes the stream to this account,
             // and a DELETE under the default replica identity carries only the
@@ -199,6 +220,11 @@ export const useApp = create<AppState>((set, get) => ({
     } catch { /* a failed cleanup must never stop the app starting */ }
     await get().refreshFleet();
     set({ ready: true });
+    // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
+    // above does not cover the most common case of all: opening the app while
+    // standing next to the car. Deliberately after ready, so the fleet renders
+    // immediately rather than waiting on a radio scan.
+    void get().autoConnectNearby();
   },
 
   async deleteVehicle(vehicleId) {
@@ -272,6 +298,50 @@ export const useApp = create<AppState>((set, get) => ({
     });
 
     set({ fleet: summaries, alerts });
+  },
+
+  /**
+   * Reconnect to a monitor this phone has already been paired with, without
+   * the user asking.
+   *
+   * ⚠️ THE PERIPHERAL ID IS SCOPED PER INSTALL, WHICH IS WHY THIS IS NOT JUST
+   * "connect to the device_id". CoreBluetooth issues a different UUID for the
+   * same hardware on every phone, and pullEverything deliberately does NOT
+   * restore it for that reason - so a second phone has the device row and no
+   * way to address the radio until it has scanned once itself. Auto-connect is
+   * therefore only possible on a phone that has done the manual pairing, and
+   * it silently does nothing on one that has not, rather than appearing broken.
+   *
+   * ⚠️ IT ALSO MUST NOT FIGHT THE USER. If anything is already connected or a
+   * connection is in flight, this returns immediately - two connect attempts to
+   * different peripherals leave the transport in a state neither screen expects.
+   */
+  async autoConnectNearby() {
+    const st = get();
+    if (st.transport || st.connection.phase === 'connecting') return;
+    const candidates = st.fleet
+      .map((f) => f.device)
+      .filter((d): d is DB.DeviceRow => !!d?.peripheral_id && d.transport !== 'sim');
+    if (!candidates.length) return;
+
+    for (const d of candidates) {
+      try {
+        await get().connectTo(
+          {
+            id: d.peripheral_id!,
+            deviceId: d.device_id,
+            name: d.label ?? d.device_id,
+            rssi: null,
+            kind: 'ble',
+          } as DiscoveredDevice,
+          d.vehicle_id ?? null,
+        );
+        // ⚠️ STOP AT THE FIRST SUCCESS. A fleet of several monitors would
+        // otherwise be walked end to end on every foreground, and each failed
+        // attempt against an out-of-range board costs a CoreBluetooth timeout.
+        if (get().transport) return;
+      } catch { /* out of range, or off - the next foreground tries again */ }
+    }
   },
 
   async connectTo(d, vehicleId) {
