@@ -667,6 +667,15 @@ export async function removeDemoData(): Promise<number> {
 }
 
 /** Wipe everything — used by the demo reset and by "start over" in settings. */
+/**
+ * ⚠️ NO LONGER REACHABLE FROM THE UI, AND IT MUST STAY THAT WAY. This drops
+ * every local table. The account is the system of record and the phone is a
+ * cache of it, so the best case is "everything downloads again" and the worst
+ * case is a crank waveform that had not synced yet - which the monitor's
+ * twelve-deep ring has since overwritten, so it exists nowhere else. That is
+ * pure downside and the button is gone. Kept only for tests and recovery
+ * tooling.
+ */
 export async function resetAll(): Promise<void> {
   const d = await db();
   await d.execAsync(`DELETE FROM alerts; DELETE FROM soc_state; DELETE FROM sample_rollups;
