@@ -70,8 +70,11 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Blocked on Chris — cannot be done from this machine
 
-1. **Firmware 0.13.0 is committed and pushed and has not been flashed.** No ESP32
-   is attached to this Mac and the firmware toolchain is on his Windows PC.
+1. **Update the ESP32 to firmware 0.14.0 — OVER BLE, no cable needed.** The
+   release workflow published it automatically on the push (`git_sha e60e744a`,
+   `stable/batterybuddy-0.14.0-b21b5e4adc12.bin`, in the bucket, not withdrawn),
+   so the app offers it. 0.13.0 is superseded — it still carries the 2 % voltage
+   error. USB from the Windows PC remains the fallback if the BLE OTA fails.
 
 2. **`zero` on the serial console, once, before coulomb counting means anything.**
    The current zero is the only genuinely per-board calibration.
