@@ -140,12 +140,29 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
   if (vErr) throw new Error(`pull vehicles: ${vErr.message}`);
 
   for (const r of remoteV ?? []) {
-    if (known.has(r.id)) continue;
-    await DB.createVehicle({
-      id: r.id, name: r.name, make: r.make, model: r.model, year: r.year,
-      vin: r.vin, plate: r.plate, color: r.color,
-    });
-    out.vehicles++;
+    if (!known.has(r.id)) {
+      await DB.createVehicle({
+        id: r.id, name: r.name, make: r.make, model: r.model, year: r.year,
+        vin: r.vin, plate: r.plate, color: r.color,
+      });
+      out.vehicles++;
+      continue;
+    }
+    // ⚠️ AN EDIT IS NOT A MEASUREMENT, AND THE TWO NEED OPPOSITE RULES.
+    // "Local always wins" is right for readings - they are append-only and the
+    // phone that took one knows more than the mirror - but applying it to
+    // metadata meant a row edited anywhere was frozen everywhere else: rename a
+    // vehicle on one phone and the other kept the old name for ever, with no
+    // way to tell they had diverged. Editable fields are last-write-wins on
+    // updated_at, which both clients already bump on every write.
+    const local = await DB.getVehicle(r.id);
+    if (local && (r.updated_at ?? 0) > (local.updated_at ?? 0)) {
+      await DB.updateVehicle(r.id, {
+        name: r.name, make: r.make, model: r.model, year: r.year,
+        vin: r.vin, plate: r.plate, color: r.color,
+      });
+      out.vehicles++;
+    }
   }
 
   // Batteries, so a restored vehicle has a nameplate and - critically - its
@@ -154,8 +171,28 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
   // came off.
   const { data: remoteB } = await sb.from('batteries').select('*');
   for (const b of remoteB ?? []) {
-    const existing = await DB.currentBattery(b.vehicle_id);
-    if (existing) continue;
+    // ⚠️ MATCHED BY BATTERY ID, NOT "does this vehicle have a battery". The old
+    // test skipped the row whenever the vehicle had ANY current battery, which
+    // silently did two wrong things: an edited battery never updated, and every
+    // RETIRED battery in the history was dropped - so a replacement's
+    // predecessor, and the health record belonging to it, never reached a
+    // second phone at all.
+    const localHistory = await DB.batteryHistory(b.vehicle_id);
+    const existing = localHistory.find((x) => x.id === b.id);
+    if (existing) {
+      if ((b.updated_at ?? 0) > (existing.updated_at ?? 0)) {
+        await DB.updateBattery(b.id, {
+          chemistry: b.chemistry, rated_cca: b.rated_cca, rated_ah: b.rated_ah,
+          reserve_capacity_min: b.reserve_capacity_min, group_size: b.group_size,
+          brand: b.brand, part_number: b.part_number, barcode_raw: b.barcode_raw,
+          date_code: b.date_code, manufactured_at: b.manufactured_at,
+          installed_at: b.installed_at, removed_at: b.removed_at,
+          baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
+          notes: b.notes,
+        });
+      }
+      continue;
+    }
     await DB.createBattery({
       id: b.id, vehicle_id: b.vehicle_id, device_id: b.device_id, chemistry: b.chemistry,
       rated_cca: b.rated_cca, rated_ah: b.rated_ah, reserve_capacity_min: b.reserve_capacity_min,
@@ -263,6 +300,8 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       })) as any);
     }
 
+    // (alerts are pulled once, outside this per-device loop)
+
     // Same reasoning, and listOcv is ORDER BY epoch_s DESC - so index 0 is the
     // NEWEST, and using it as a floor skipped every older reading there was.
     const { data: remoteO } = await sb
@@ -276,6 +315,18 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       }, 0)) out.ocv++;
     }
   }
+  // ⚠️ ALERTS WERE PUSHED AND PULLED BY NOTHING. So a warning raised on one
+  // phone never appeared on the other, and dismissing one never cleared the
+  // other's tab badge - which reads as the dismissal having failed, and is the
+  // reason people stop trusting a badge. Outside the per-device loop because an
+  // alert can be vehicle-scoped with no device at all.
+  const { data: remoteA } = await sb.from('alerts').select('*');
+  for (const a of remoteA ?? []) {
+    try {
+      await DB.upsertCloudAlert(a as any);
+    } catch { /* one malformed alert must not abort a restore */ }
+  }
+
   return out;
 }
 

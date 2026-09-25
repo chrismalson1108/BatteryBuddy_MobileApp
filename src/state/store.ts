@@ -116,8 +116,20 @@ export const useApp = create<AppState>((set, get) => ({
     RNAppState.addEventListener('change', (st) => {
       if (st === 'active') void get().pushToCloud();
     });
+    // ⚠️ THE IDLE CASE MATTERS AS MUCH AS THE BACKLOG. This returned early
+    // unless something was waiting to upload, so a phone with nothing to send
+    // never PULLED either - and the pull is how a second phone learns that the
+    // first one added a vehicle. Left open, it would sit showing a stale fleet
+    // indefinitely while reporting itself perfectly synced.
+    //
+    // Two cadences: a minute while there is a backlog, five minutes otherwise.
+    // Not one minute for both - an idle sync is a round trip that usually
+    // changes nothing, and pushToCloud checks the network and holds a mutex, so
+    // the cost of the quiet path is worth keeping small.
     netPoll = setInterval(async () => {
-      if (!get().cloudPending) return;
+      const { cloudPending, cloudSyncedAt } = get();
+      const stale = Date.now() - (cloudSyncedAt ?? 0) > 5 * 60_000;
+      if (!cloudPending && !stale) return;
       try {
         const net = await Network.getNetworkStateAsync();
         if (net.isInternetReachable) void get().pushToCloud();

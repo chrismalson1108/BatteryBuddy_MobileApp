@@ -13,14 +13,23 @@ export default function FleetScreen() {
   const t = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { fleet, alerts, ready, refreshFleet } = useApp();
+  const { fleet, alerts, ready, refreshFleet, pushToCloud } = useApp();
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(useCallback(() => { void refreshFleet(); }, [refreshFleet]));
 
   const onRefresh = async () => {
     setRefreshing(true);
-    try { await refreshFleet(); } finally { setRefreshing(false); }
+    // ⚠️ PULL-TO-REFRESH HAS TO REACH THE CLOUD, OR IT ANSWERS THE WRONG
+    // QUESTION. It re-read local SQLite only - so the one gesture everybody
+    // uses to mean "show me the latest" could not show anything added on
+    // another phone, and pulled down on a fleet that was genuinely stale while
+    // reporting success. pushToCloud runs the pull as well as the push, checks
+    // the network first, and never throws.
+    try {
+      await pushToCloud();
+      await refreshFleet();
+    } finally { setRefreshing(false); }
   };
 
   const critical = alerts.filter((a) => a.severity === 'critical').length;

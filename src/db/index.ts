@@ -521,6 +521,35 @@ export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknow
   return id;
 }
 
+/**
+ * Adopt an alert from the mirror, keeping its id.
+ *
+ * ⚠️ NOT raiseAlert. That one mints a new id and refuses a duplicate of any
+ * OPEN alert of the same kind — correct for something the app just detected,
+ * and wrong for one that already exists under an id the mirror knows, which it
+ * would either skip or clone under a second id that can never be reconciled.
+ *
+ * ⚠️ ACKNOWLEDGEMENT IS MERGED MONOTONICALLY, NOT LAST-WRITE-WINS. Dismissing
+ * an alert is a one-way act, so taking the earliest non-null stamp from either
+ * side needs no clock comparison and cannot resurrect something already
+ * dismissed on the other phone — which is the failure people actually notice,
+ * because it looks like the dismissal did not work.
+ */
+export async function upsertCloudAlert(a: AlertRow): Promise<void> {
+  const d = await db();
+  await d.runAsync(
+    `INSERT INTO alerts (id,vehicle_id,device_id,kind,severity,title,body,created_at,acknowledged_at,snoozed_until,notified_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET
+       acknowledged_at = COALESCE(MIN(alerts.acknowledged_at, excluded.acknowledged_at),
+                                  alerts.acknowledged_at, excluded.acknowledged_at),
+       snoozed_until   = MAX(COALESCE(alerts.snoozed_until, 0), COALESCE(excluded.snoozed_until, 0)),
+       notified_at     = COALESCE(alerts.notified_at, excluded.notified_at)`,
+    [a.id, a.vehicle_id, a.device_id, a.kind, a.severity, a.title, a.body,
+     a.created_at, a.acknowledged_at, a.snoozed_until, a.notified_at]
+  );
+}
+
 export async function listAlerts(includeAcknowledged = false): Promise<AlertRow[]> {
   const d = await db();
   // ⚠️ snoozed_until HAS TO BE IN THE PREDICATE OR SNOOZE DOES NOTHING.
