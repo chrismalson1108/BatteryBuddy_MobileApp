@@ -6,8 +6,10 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, type SohResult } from '../../domain/estimation';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, type SohResult, isMeasurementGrade, resistanceAt25C } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
+import { MethodComparison } from '../../ui/MethodComparison';
+import { socMethods, sohMethods, eolMethods } from '../../domain/methods';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -65,6 +67,27 @@ export default function VehicleScreen() {
   const lastCrank = cranks[0];
   // Oldest-first so a decline reads left to right, and only settled readings -
   // a half-hour reading sits high and would look like a recovery.
+  // ⚠️ MEASUREMENT-GRADE CRANKS ONLY. isMeasurementGrade exists because a crank
+  // taken cold, or on a half-flat battery, measures those conditions rather
+  // than the battery's health - feeding one into the comparison would put a
+  // seasonal artefact next to a real number under a heading about accuracy.
+  const gradeCranks = cranks.filter(isMeasurementGrade);
+  const lastGradeCrank = gradeCranks.length ? gradeCranks[0] : null;
+
+  // Ohms per day from the oldest and newest qualifying cranks. Needs a real
+  // span; a slope over two days is noise with a tiny denominator.
+  const r0PerDay: number | null = (() => {
+    if (gradeCranks.length < 2) return null;
+    const newest = gradeCranks[0];
+    const oldest = gradeCranks[gradeCranks.length - 1];
+    if (newest.rInt == null || oldest.rInt == null) return null;
+    const dtS = (newest.epochS ?? 0) - (oldest.epochS ?? 0);
+    if (!(dtS > 14 * 86400)) return null;
+    const a = resistanceAt25C(newest.rInt, newest.tempC ?? 25);
+    const b = resistanceAt25C(oldest.rInt, oldest.tempC ?? 25);
+    return (a - b) / (dtS / 86400);
+  })();
+
   const ocvTrend: TrendPoint[] = ocv
     .filter((o) => o.rested_s >= 4 * 3600)
     .map((o) => ({ t: o.epoch_s, v: o.volts }))
@@ -217,6 +240,44 @@ export default function VehicleScreen() {
             catches sulfation and self-discharge, which a healthy-looking crank
             hides completely. The app has always computed socFromOcv to correct
             its coulomb counter and then thrown the reading away. */}
+        {/* ⚠️ PLACED ABOVE THE CHARTS, BELOW THE HEADLINE GAUGES. This is
+            the evidence for the numbers at the top of the screen, so it
+            belongs next to them - buried under the graphs it becomes a
+            debug panel nobody opens, which defeats the point of building
+            it to validate the algorithm. */}
+        <SectionHeader title="How this is calculated" />
+        <MethodComparison
+          title="State of charge"
+          methods={socMethods({
+            coulombPct: telemetry?.soc != null ? telemetry.soc * 100
+              : (summary.socState ? summary.socState.soc * 100 : null),
+            restedOcv: ocv.length ? ocv[ocv.length - 1].volts : null,
+            liveVolts: telemetry?.volts ?? null,
+          })}
+        />
+        <MethodComparison
+          title="State of health"
+          methods={sohMethods({
+            r0At25: lastGradeCrank?.rInt != null
+              ? resistanceAt25C(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+              : null,
+            ratedCca: battery?.rated_cca ?? null,
+            measuredCca: lastGradeCrank?.ccaEst ?? null,
+          })}
+          hint="Tap a row to see what it measures and where it is weak."
+        />
+        <MethodComparison
+          title="End of life"
+          methods={eolMethods({
+            dR0PerDay: r0PerDay,
+            r0At25: lastGradeCrank?.rInt != null
+              ? resistanceAt25C(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+              : null,
+            ratedCca: battery?.rated_cca ?? null,
+            sohHistory: [],
+          })}
+        />
+
         <SectionHeader
           title="Resting voltage"
           action={ocv.length > 1 ? <Caption>{ocv.length} readings</Caption> : undefined}
@@ -451,11 +512,11 @@ export default function VehicleScreen() {
         </View>
 
         {/* ---------------- danger zone ---------------- */}
-        <SectionHeader title="Remove" />
+        <SectionHeader title="Archive" />
         <Card>
           <Body dim>
-            Removing this vehicle deletes its monitor pairing, its battery record and every measurement taken through
-            it. Crank events cannot be re-collected.
+            Archiving takes this vehicle out of your fleet list. Its battery record, every crank event, waveform
+            and reading are kept and can be restored — nothing is deleted.
           </Body>
           <View style={{ marginTop: space.md }}>
             {/* ⚠️ NOT variant="danger". The red destructive style was honest when

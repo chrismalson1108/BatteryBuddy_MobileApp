@@ -1,0 +1,83 @@
+/**
+ * The same quantity by several methods, side by side.
+ *
+ * ⚠️ THE HEADLINE IS THE TEAM'S METHOD AND THE OTHERS ARE SUBORDINATE TO IT
+ * VISUALLY. Three equal-weight numbers read as "the app cannot decide"; one
+ * figure with its workings underneath reads as a measurement with evidence.
+ * The comparison exists to validate the algorithm, not to hedge about it.
+ */
+import React, { useState } from 'react';
+import { View, Text, Pressable } from 'react-native';
+
+import type { MethodResult } from '../domain/methods';
+import { Body, Caption, Card, Divider, Row } from './components';
+import { radius, space, type as T, useTheme } from './theme';
+
+function fmt(m: MethodResult): string {
+  if (m.value == null) return '—';
+  return m.unit === 'days'
+    ? (m.value >= 365 ? `${(m.value / 365).toFixed(1)} yr` : `${Math.round(m.value)} d`)
+    : `${m.value.toFixed(1)}%`;
+}
+
+export function MethodComparison({
+  title, methods, hint,
+}: { title: string; methods: MethodResult[]; hint?: string }) {
+  const t = useTheme();
+  const [openId, setOpenId] = useState<string | null>(null);
+  const primary = methods.find((m) => m.primary) ?? methods[0];
+  const others = methods.filter((m) => m !== primary);
+
+  return (
+    <Card>
+      <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <Caption>{title}</Caption>
+        <Text style={[T.title, { color: primary.value == null ? t.textDim : t.text }]}>
+          {fmt(primary)}
+        </Text>
+      </Row>
+      <Caption style={{ marginTop: 2 }}>{primary.label}</Caption>
+      {/* ⚠️ WHY IT IS BLANK, NOT JUST THAT IT IS. A dash with no explanation on
+          a health screen reads as a broken app; the caveat says which input is
+          missing, which is usually something the user can supply. */}
+      {primary.value == null ? (
+        <Caption style={{ marginTop: space.xs, color: t.watch }}>{primary.caveat}</Caption>
+      ) : null}
+
+      {others.length ? (
+        <>
+          <Divider />
+          <Caption style={{ marginBottom: space.xs }}>Compared with</Caption>
+          {others.map((m) => {
+            const open = openId === m.id;
+            return (
+              <Pressable
+                key={m.id}
+                onPress={() => setOpenId(open ? null : m.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`${m.label}, ${fmt(m)}. Tap for how it is calculated.`}
+                style={{ paddingVertical: 8 }}
+              >
+                <Row style={{ justifyContent: 'space-between' }}>
+                  <Body dim>{m.label}</Body>
+                  <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600' }}>
+                    {fmt(m)}
+                  </Body>
+                </Row>
+                {open ? (
+                  <View style={{
+                    marginTop: 6, padding: 10, borderRadius: radius.md, backgroundColor: t.surfaceAlt,
+                  }}>
+                    <Caption>{m.basis}</Caption>
+                    <Caption style={{ marginTop: 4, color: t.watch }}>{m.caveat}</Caption>
+                  </View>
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </>
+      ) : null}
+      {hint ? <Caption style={{ marginTop: space.sm }}>{hint}</Caption> : null}
+    </Card>
+  );
+}

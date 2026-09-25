@@ -141,25 +141,40 @@ export const useApp = create<AppState>((set, get) => ({
     // uploads again. Two seconds collapses a burst into one pull.
     const sb = supabase();
     if (sb) {
-      const attach = (signedIn: boolean) => {
-        realtimeChannel?.unsubscribe();
-        realtimeChannel = null;
-        if (!signedIn) return;
-        const ch = sb.channel('fleet-changes');
-        for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
-          // No owner filter: RLS already scopes the stream to this account, and
-          // a DELETE under the default replica identity carries only the key,
-          // so an owner_id filter would silently drop deletions.
-          ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
-            if (realtimeDebounce) clearTimeout(realtimeDebounce);
-            realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
-          });
-        }
-        ch.subscribe();
-        realtimeChannel = ch as any;
+      // ⚠️ removeChannel, NOT unsubscribe, AND A RE-ENTRY GUARD. supabase-js
+      // caches channels BY TOPIC, so sb.channel('fleet-changes') hands back the
+      // SAME object every time - and once it has been subscribed, adding
+      // another .on() throws "cannot add postgres_changes callbacks after
+      // subscribe()". attach() runs twice on every launch (once from
+      // getSession, once from the INITIAL_SESSION auth event), so this threw on
+      // the second call and realtime silently never worked. unsubscribe() alone
+      // does not evict it from the registry; removeChannel does.
+      //
+      // Neither tsc nor the test suite can see this - it is a runtime contract
+      // of the client library. The simulator caught it.
+      let attaching = false;
+      const attach = async (signedIn: boolean) => {
+        if (attaching) return;
+        attaching = true;
+        try {
+          if (realtimeChannel) { await sb.removeChannel(realtimeChannel as any); realtimeChannel = null; }
+          if (!signedIn) return;
+          const ch = sb.channel('fleet-changes');
+          for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
+            // No owner filter: RLS already scopes the stream to this account,
+            // and a DELETE under the default replica identity carries only the
+            // key, so an owner_id filter would silently drop deletions.
+            ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
+              if (realtimeDebounce) clearTimeout(realtimeDebounce);
+              realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
+            });
+          }
+          ch.subscribe();
+          realtimeChannel = ch as any;
+        } finally { attaching = false; }
       };
       void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
-      sb.auth.onAuthStateChange((_e, session) => attach(!!session));
+      sb.auth.onAuthStateChange((_e, session) => { void attach(!!session); });
     }
 
     netPoll = setInterval(async () => {
