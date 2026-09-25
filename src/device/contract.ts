@@ -341,9 +341,30 @@ export interface DeviceConfig {
   /** Calibration trims, applied by firmware before it reports engineering units. */
   vGainPpm: number;
   vOffsetUv: number;
-  iGainPpm: number;
-  iOffsetUa: number;
-  flags: number;
+
+  /* ---- calibration provenance, bytes 24-29 ------------------------------ *
+   * ⚠️ THE DECODER READ iGainPpm AND iOffsetUa FROM HERE AND THEY HAVE NOT
+   * BEEN AT THESE OFFSETS SINCE THE FIRMWARE GAINED PROVENANCE. Nothing
+   * consumed them, so nothing looked wrong - the packet simply carried two
+   * numbers the app misread and one fact it needed and never saw.
+   *
+   * That fact is `zeroed`. The current channel's amplifier offset is +/-20 uV
+   * worst case, which through a 100 uOhm shunt is +/-200 mA - larger than the
+   * entire parasitic draw the board exists to measure. Integrated by the
+   * coulomb counter that is ~0.3% of a 64 Ah battery per hour, or 8% a day of
+   * pure drift. A board that has never been zeroed produces a state of charge
+   * that looks completely reasonable and is accumulating error the whole time.
+   * ----------------------------------------------------------------------- */
+  /** Epoch seconds of the last bench calibration. 0 = never. */
+  calibratedAt: number;
+  /** Voltage has been measured against a meter rather than assumed. */
+  voltsCalibrated: boolean;
+  /** ⚠️ The current channel has been zeroed. Coulomb counting is unreliable without it. */
+  zeroed: boolean;
+  /** Both of the above. What commissioning should gate on. */
+  calibrationComplete: boolean;
+  /** Board temperature when the zero was taken; the offset drifts ~5 mA/degC from it. */
+  zeroTempC: number | null;
 }
 
 export interface DeviceStatus {

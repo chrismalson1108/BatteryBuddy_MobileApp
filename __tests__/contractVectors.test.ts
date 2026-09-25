@@ -62,7 +62,15 @@ const V1 = 1;
 const VECTORS = {
   deviceInfo: '010100090000aabbcc010203a00fc80000000000000000000000000000009b55',
   telemetry: '01b287d612005513be00de5effff2efb45038b0242f5ffffc800dd82',
-  config: '0101ee0248008c000097f1626400000024fafffffc08000020030000b817feff010000000000a930',
+  // ⚠️ REGENERATED WHEN THE CONFIG DECODER WAS CORRECTED, AND THAT IS NOT A
+  // WEAKENING. Bytes 24-33 used to carry current-channel trims the app made
+  // up; the firmware's ConfigCallbacks reads bytes 1-11 on a write and ignores
+  // everything after, deliberately - the device is the authority on its own
+  // calibration. So those ten bytes were the app asserting agreement with
+  // itself about fields the device never looks at, while the SAME offsets had
+  // been carrying calibration provenance on the board for some time. They are
+  // now sent as zero and the vector says so.
+  config: '0101ee0248008c000097f1626400000024fafffffc08000000000000000000000000000000003fb0',
   status: '0103cc0a496d70756c73654c616200000000000000000000c0a80157000006120f0050340300e642',
   crankRecord: 'f4000000d8d600007b97f162a0f4bf00f04da800004751f4c5020000e41e000098012602000106000000fc06',
   waveform3: '2431e2ff162b58f878372c01',
@@ -113,8 +121,17 @@ describe('encoders produce the firmware’s exact bytes', () => {
       chemistry: Chemistry.AGM,
       ratedCca: 750, ratedAh: 72, reserveCapacityMin: 140,
       installedAt: 1660000000, shuntMicroOhm: 100,
-      vGainPpm: -1500, vOffsetUv: 2300, iGainPpm: 800, iOffsetUa: -125000,
-      flags: 1,
+      vGainPpm: -1500, vOffsetUv: 2300,
+      // ⚠️ THESE ARE READ-ONLY AND THE ENCODER SENDS ZERO FOR THEM, so the
+      // vector changed when the decoder was corrected. That is right rather
+      // than a weakening: ConfigCallbacks in the firmware reads bytes 1-11 and
+      // ignores everything after, deliberately - "the device is the authority
+      // on its own calibration, the app on the battery's nameplate". The old
+      // bytes 24-33 were the app asserting agreement with itself about fields
+      // the firmware never looks at, while the SAME offsets had been carrying
+      // calibration provenance on the device for some time.
+      calibratedAt: 1660000000, voltsCalibrated: true, zeroed: true,
+      calibrationComplete: true, zeroTempC: 21,
     }, V1))).toBe(VECTORS.config);
   });
 
@@ -196,14 +213,47 @@ describe('decoders read the firmware’s bytes back correctly', () => {
     expect(t.crankCount).toBe(200);
   });
 
-  it('Config, including a negative current-offset trim', () => {
+  it('Config round-trips the nameplate', () => {
     const c = decodeConfig(unhex(VECTORS.config));
     expect(c).toMatchObject({
       chemistry: Chemistry.AGM, ratedCca: 750, ratedAh: 72,
       reserveCapacityMin: 140, installedAt: 1660000000,
       shuntMicroOhm: 100, vGainPpm: -1500, vOffsetUv: 2300,
-      iGainPpm: 800, iOffsetUa: -125000,
     });
+  });
+
+  it('Config reads the calibration provenance the firmware actually sends', () => {
+    // ⚠️ THE DECODER READ iGainPpm AND iOffsetUa FROM BYTES 24 AND 28, and the
+    // firmware has been writing calibratedAt and a flag byte there. Nothing
+    // consumed the misread values, so the drift was completely silent - and
+    // the fact it hid is the one that matters: whether the current channel has
+    // ever been zeroed. Without that, the coulomb counter integrates up to
+    // +/-200 mA of amplifier offset, which is ~8% of a 64 Ah battery a day.
+    // ⚠️ RESEAL AFTER PATCHING. Every frame carries a CRC-16 and decodeConfig
+    // checks it, so a mutated vector is rejected before it is read — the seal
+    // doing exactly its job.
+    const reseal = (x: Uint8Array) => {
+      new DataView(x.buffer, x.byteOffset, x.byteLength)
+        .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+      return x;
+    };
+    const b = new Uint8Array(unhex(VECTORS.config));
+    b[24] = 0x00; b[25] = 0x36; b[26] = 0xf1; b[27] = 0x62;   // epoch
+    b[28] = 0x02;                                              // zeroed only
+    b[29] = 0x15;                                              // 21 degC
+    const c = decodeConfig(reseal(b));
+    expect(c.zeroed).toBe(true);
+    expect(c.voltsCalibrated).toBe(false);
+    expect(c.calibrationComplete).toBe(false);
+    expect(c.zeroTempC).toBe(21);
+
+    b[28] = 0x07;
+    expect(decodeConfig(reseal(b)).calibrationComplete).toBe(true);
+
+    // ⚠️ A ZERO TAKEN WITH A DEAD TEMPERATURE SENSOR STORES -128 AS UNKNOWN.
+    // Reporting that as a real -128 degC would make every drift estimate wild.
+    b[29] = 0x80;
+    expect(decodeConfig(reseal(b)).zeroTempC).toBeNull();
   });
 
   it('Status, including the packed IPv4 address', () => {

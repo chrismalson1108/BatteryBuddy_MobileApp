@@ -4,7 +4,7 @@ import { ScrollView, View, Text, Pressable, useWindowDimensions, Alert } from 'r
 import { useApp } from '../state/store';
 import { SimTransport } from '../device/simTransport';
 import { SCENARIOS, type SimScenario } from '../device/simEngine';
-import { Command, TFlag, WifiState, type DeviceInfo, type DeviceStatus } from '../device/contract';
+import { Command, TFlag, WifiState, type DeviceInfo, type DeviceStatus, type DeviceConfig } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -27,6 +27,7 @@ export default function DiagnosticsScreen() {
 
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [status, setStatus] = useState<DeviceStatus | null>(null);
+  const [cfg, setCfg] = useState<DeviceConfig | null>(null);
   const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
@@ -40,6 +41,7 @@ export default function DiagnosticsScreen() {
     if (!transport) return;
     void transport.readInfo().then(setInfo).catch(() => {});
     void transport.readStatus().then(setStatus).catch(() => {});
+    void transport.readConfig().then(setCfg).catch(() => {});
     // Reflect the scenario the connected simulator is ACTUALLY running, rather
     // than defaulting the chip to 'healthy' and misreporting the device state.
     if (transport instanceof SimTransport) setScenario(transport.engine.profile.scenario);
@@ -154,6 +156,38 @@ export default function DiagnosticsScreen() {
               <KeyValue k="Contract version" v={String(info.contractVersion)} />
               <KeyValue k="Sample rate" v={`${info.sampleRateHz} Hz`} />
               <KeyValue k="Crank buffer" v={`${info.crankCapacity} events`} />
+              {/* ⚠️ THE ONE PIECE OF STATE THAT DECIDES WHETHER THE NUMBERS
+                  MEAN ANYTHING, and it was reported by the device and read by
+                  nothing. The current amplifier's offset is +/-20 uV worst
+                  case, which through a 100 uOhm shunt is +/-200 mA - larger
+                  than the whole parasitic draw this board exists to measure.
+                  Integrated by the coulomb counter that is about 8% of a 64 Ah
+                  battery a day of pure drift, and the state of charge it
+                  produces looks entirely reasonable the whole time. */}
+              {cfg ? (
+                <>
+                  <KeyValue
+                    k="Current zero"
+                    v={cfg.zeroed
+                      ? `set${cfg.zeroTempC != null ? ` at ${cfg.zeroTempC} °C` : ''}`
+                      : 'NEVER SET'} />
+                  <KeyValue k="Battery rating on board"
+                    v={cfg.ratedCca ? `${cfg.ratedCca} CCA` : 'NOT SET'} />
+                  {!cfg.zeroed ? (
+                    <Caption style={{ color: t.bad }}>
+                      The current channel has never been zeroed, so charge counting will drift by
+                      up to a few percent a day. Run `zero` on the serial console with nothing
+                      drawing through the shunt.
+                    </Caption>
+                  ) : null}
+                  {!cfg.ratedCca ? (
+                    <Caption style={{ color: t.bad }}>
+                      The monitor does not know the battery rating, so it will not report charge
+                      or health of its own. Reconnect — the app re-sends it automatically.
+                    </Caption>
+                  ) : null}
+                </>
+              ) : null}
             </>
           ) : <Body dim>Reading…</Body>}
           {status ? (

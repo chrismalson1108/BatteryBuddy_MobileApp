@@ -430,6 +430,36 @@ export const useApp = create<AppState>((set, get) => ({
     // captured while we were away can be placed on a timeline.
     await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
 
+    /* ---- make sure the board knows what battery it is on ------------------ *
+     * ⚠️ THE RATING WAS ONLY EVER PUSHED AT COMMISSIONING, AND ONLY IF THE
+     * BOARD HAPPENED TO BE CONNECTED AT THAT MOMENT. If that write did not
+     * land - commissioned from the sofa, out of range, a failed write the user
+     * dismissed - the device sits at rated_cca = 0 for ever, and BOTH of its
+     * estimators go quiet: the SOH branch is gated on `ratedCca > 0` and the
+     * coulomb tracker has no capacity to divide by. The symptom is not an
+     * error; it is two blank readings that look like the battery is simply not
+     * being measured yet.
+     *
+     * Re-asserting on every connect costs one read and, almost always, no
+     * write. Doing it here rather than in commission.tsx is deliberate: this
+     * is the only code path that runs every time the two are actually talking.
+     */
+    try {
+      const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+      if (battery?.rated_cca) {
+        const cfg = await transport.readConfig();
+        if (cfg.ratedCca !== battery.rated_cca
+            || (battery.rated_ah && cfg.ratedAh !== battery.rated_ah)) {
+          await transport.writeConfig({
+            ...cfg,
+            chemistry: battery.chemistry ?? cfg.chemistry,
+            ratedCca: battery.rated_cca,
+            ratedAh: battery.rated_ah ?? cfg.ratedAh,
+          });
+        }
+      }
+    } catch { /* the board still works; its own estimates just stay quiet */ }
+
     let lastAt = Date.now();
     let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
     telemetryUnsub = transport.subscribeTelemetry((t) => {

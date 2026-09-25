@@ -219,9 +219,16 @@ export function decodeConfig(bytes: Uint8Array): DeviceConfig {
     shuntMicroOhm: dv.getUint32(12, true),
     vGainPpm: dv.getInt32(16, true),
     vOffsetUv: dv.getInt32(20, true),
-    iGainPpm: dv.getInt32(24, true),
-    iOffsetUa: dv.getInt32(28, true),
-    flags: dv.getUint16(32, true),
+    // ⚠️ 24-29 ARE PROVENANCE, NOT CURRENT TRIMS. This read iGainPpm at 24 and
+    // iOffsetUa at 28 for as long as the firmware has written calibratedAt and
+    // a flag byte there. Nothing consumed them, so the drift was silent.
+    calibratedAt: dv.getUint32(24, true),
+    voltsCalibrated: (dv.getUint8(28) & 0x01) !== 0,
+    zeroed: (dv.getUint8(28) & 0x02) !== 0,
+    calibrationComplete: (dv.getUint8(28) & 0x04) !== 0,
+    // A zero taken with a dead temperature sensor stores -128 as "unknown";
+    // reporting that as a real -128 degC would make every drift estimate wild.
+    zeroTempC: dv.getInt8(29) === -128 ? null : dv.getInt8(29),
   };
 }
 
@@ -242,9 +249,16 @@ export function encodeConfig(c: DeviceConfig, version = CONTRACT_VERSION): Uint8
   dv.setUint32(12, c.shuntMicroOhm, true);
   dv.setInt32(16, c.vGainPpm, true);
   dv.setInt32(20, c.vOffsetUv, true);
-  dv.setInt32(24, c.iGainPpm, true);
-  dv.setInt32(28, c.iOffsetUa, true);
-  dv.setUint16(32, c.flags, true);
+  // ⚠️ 24-29 ARE READ-ONLY PROVENANCE AND ARE SENT AS ZERO. The firmware
+  // deliberately ignores everything past the nameplate on a write - "the
+  // device is the authority on its own calibration, the app on the battery's
+  // nameplate" (ConfigCallbacks) - so echoing the values back would be
+  // pretending to set something that cannot be set from here.
+  dv.setUint32(24, 0, true);
+  dv.setUint8(28, 0);
+  dv.setUint8(29, 0);
+  dv.setUint16(30, 0, true);
+  dv.setUint16(32, 0, true);
   return seal(b);
 }
 

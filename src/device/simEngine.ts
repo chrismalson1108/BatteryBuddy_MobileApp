@@ -94,8 +94,12 @@ const DEFAULT_CONFIG: DeviceConfig = {
   reserveCapacityMin: 100,
   installedAt: Math.floor(Date.now() / 1000) - 400 * 86400,
   shuntMicroOhm: 100,      // 100 µΩ shunt => 300 A gives 30 mV
-  vGainPpm: 0, vOffsetUv: 0, iGainPpm: 0, iOffsetUa: 0,
-  flags: 0,
+  vGainPpm: 0, vOffsetUv: 0,
+  // The simulated board reports itself as fully calibrated, so the
+  // 'never zeroed' warning does not fire against hardware that has no
+  // current channel to zero.
+  calibratedAt: 1_780_000_000, voltsCalibrated: true, zeroed: true,
+  calibrationComplete: true, zeroTempC: 22,
 };
 
 export class SimEngine {
