@@ -1,3 +1,4 @@
+/// <reference types="node" />
 /**
  * Every column the app pushes must exist in a migration.
  *
@@ -14,7 +15,13 @@
 import fs from 'fs';
 import path from 'path';
 
-const ROOT = path.join(__dirname, '..');
+// ⚠️ THE reference DIRECTIVE ABOVE IS LOAD-BEARING. @types/node is installed
+// but tsconfig's `types` field does not list it, so fs, path and process are
+// unresolved names to tsc while jest supplies them happily at runtime — the
+// test passes and the typecheck fails, which is the worst of both. Scoped to
+// this file rather than widened in tsconfig, because no source file should
+// start resolving node built-ins by accident.
+const ROOT = process.cwd();
 const SYNC = fs.readFileSync(path.join(ROOT, 'src/lib/sync.ts'), 'utf8');
 
 /** Columns the app writes, per table, read out of the upsert payloads. */
@@ -62,8 +69,8 @@ function pushedColumns(): Map<string, Set<string>> {
 /** Columns the migrations create, per table. */
 function migratedColumns(): Map<string, Set<string>> {
   const dir = path.join(ROOT, 'supabase/migrations');
-  const sql = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()
-    .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))
+  const sql = fs.readdirSync(dir).filter((f: string) => f.endsWith('.sql')).sort()
+    .map((f: string) => fs.readFileSync(path.join(dir, f), 'utf8'))
     .join('\n')
     .replace(/--[^\n]*/g, '');
   const out = new Map<string, Set<string>>();
