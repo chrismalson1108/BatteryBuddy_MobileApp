@@ -8,6 +8,7 @@ import * as SQLite from 'expo-sqlite';
 import type { CrankEvent, LogSample, WaveformPoint } from '../device/contract';
 import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
+import { shouldRecordOcv } from '../domain/estimation';
 import { MIGRATIONS } from './schema';
 
 export type Id = string;
@@ -555,4 +556,60 @@ export async function resetAll(): Promise<void> {
   await d.execAsync(`DELETE FROM alerts; DELETE FROM soc_state; DELETE FROM sample_rollups;
     DELETE FROM samples; DELETE FROM waveforms; DELETE FROM crank_events;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
+}
+
+/* ----------------------------- OCV readings ----------------------------- */
+
+export interface OcvRow {
+  device_id: string;
+  epoch_s: number;
+  volts: number;
+  temp_c: number | null;
+  soc: number | null;
+  rested_s: number;
+}
+
+/**
+ * Record a rested open-circuit voltage.
+ *
+ * ⚠️ RATE-LIMITED AGAINST THE LAST STORED ROW, NOT AGAINST A TIMER IN MEMORY.
+ * A parked car rests for days and telemetry arrives twice a second, so without
+ * a bound this would write 170,000 near-identical rows a day. The app restarts,
+ * reconnects and re-subscribes constantly, so an in-memory cooldown would reset
+ * every time and is not a bound at all.
+ *
+ * Returns true when a row was actually written.
+ */
+export async function recordOcv(
+  deviceId: string,
+  r: { epochS: number; volts: number; tempC: number | null; soc: number | null; restedS: number },
+  minGapSeconds = 3600,
+): Promise<boolean> {
+  const d = await db();
+  const last = await d.getFirstAsync<{ epoch_s: number; rested_s: number }>(
+    'SELECT epoch_s, rested_s FROM ocv_readings WHERE device_id = ? ORDER BY epoch_s DESC LIMIT 1',
+    [deviceId]);
+  // The decision is in the domain layer and unit-tested; this only applies it.
+  if (!shouldRecordOcv(
+        last ? { epochS: last.epoch_s, restedS: last.rested_s } : null,
+        { epochS: r.epochS, restedS: r.restedS },
+        minGapSeconds)) return false;
+  await d.runAsync(
+    `INSERT OR REPLACE INTO ocv_readings (device_id,epoch_s,volts,temp_c,soc,rested_s)
+     VALUES (?,?,?,?,?,?)`,
+    [deviceId, r.epochS, r.volts, r.tempC, r.soc, r.restedS]);
+  return true;
+}
+
+export async function listOcv(deviceId: string, sinceEpoch = 0, limit = 500): Promise<OcvRow[]> {
+  return (await db()).getAllAsync<OcvRow>(
+    'SELECT * FROM ocv_readings WHERE device_id = ? AND epoch_s >= ? ORDER BY epoch_s DESC LIMIT ?',
+    [deviceId, sinceEpoch, limit]);
+}
+
+/** The most recent reading that was actually settled, for "resting voltage". */
+export async function latestSettledOcv(deviceId: string): Promise<OcvRow | null> {
+  return (await db()).getFirstAsync<OcvRow>(
+    'SELECT * FROM ocv_readings WHERE device_id = ? AND rested_s >= ? ORDER BY epoch_s DESC LIMIT 1',
+    [deviceId, 4 * 3600]);
 }

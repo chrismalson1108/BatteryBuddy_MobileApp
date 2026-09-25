@@ -492,3 +492,30 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
   return months > 120 ? null : Math.max(0, Math.round(months));
 }
 
+
+
+/* --------------------------- OCV bookkeeping ---------------------------- */
+
+/**
+ * Should this open-circuit reading be stored?
+ *
+ * Pure so it can be tested: the storage layer only applies the answer. A parked
+ * car rests for days and telemetry arrives twice a second, so without a bound
+ * this writes ~170,000 near-identical rows a day — and the bound has to be
+ * against what is ALREADY STORED, not a timer in memory, because the app
+ * restarts and re-subscribes constantly.
+ */
+export function shouldRecordOcv(
+  last: { epochS: number; restedS: number } | null,
+  next: { epochS: number; restedS: number },
+  minGapSeconds = 3600,
+): boolean {
+  if (next.restedS < REST.minSeconds) return false;
+  if (!last) return true;
+  // ⚠️ A BETTER-RESTED READING SUPERSEDES A RECENT ONE. Four hours of quiet is a
+  // materially more trustworthy number than thirty minutes — restConfidence()
+  // scales from one to the other — so waiting out the cooldown would keep the
+  // early, relaxing reading and discard the settled one taken an hour later.
+  if (next.restedS > last.restedS * 2) return true;
+  return next.epochS - last.epochS >= minGapSeconds;
+}

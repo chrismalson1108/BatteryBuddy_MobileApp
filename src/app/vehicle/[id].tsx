@@ -6,7 +6,7 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
-import { computeSoh, displaySoh, internalResistance, socQuality, type SohResult } from '../../domain/estimation';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, type SohResult } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
@@ -24,6 +24,7 @@ export default function VehicleScreen() {
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
+  const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [busy, setBusy] = useState(false);
 
   const deviceId = summary?.device?.device_id ?? null;
@@ -34,6 +35,7 @@ export default function VehicleScreen() {
   const load = useCallback(async () => {
     if (!deviceId) return;
     setCranks(await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
+    setOcv(await DB.listOcv(deviceId, 0, 200));
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
@@ -56,6 +58,12 @@ export default function VehicleScreen() {
   const hc = healthColor(t, soh?.soh);
   const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
+  // Oldest-first so a decline reads left to right, and only settled readings -
+  // a half-hour reading sits high and would look like a recovery.
+  const ocvTrend: TrendPoint[] = ocv
+    .filter((o) => o.rested_s >= 4 * 3600)
+    .map((o) => ({ t: o.epoch_s, v: o.volts }))
+    .sort((a, b) => a.t - b.t);
 
   // ⚠️ THE PROMPT COUNTS WHAT WILL BE LOST BEFORE ASKING. "Delete this
   // vehicle?" and "this deletes 14 crank events and 9,000 readings" are
@@ -188,6 +196,77 @@ export default function VehicleScreen() {
 
         {/* ---------------- live readings ---------------- */}
         {isLive && telemetry ? <LiveCard telemetry={telemetry} /> : null}
+
+        {/* ---------------- resting voltage ---------------- */}
+        {/* ⚠️ OCV ANSWERS A QUESTION THE CRANK TEST CANNOT. Internal resistance
+            catches plate degradation; resting voltage drifting down over months
+            catches sulfation and self-discharge, which a healthy-looking crank
+            hides completely. The app has always computed socFromOcv to correct
+            its coulomb counter and then thrown the reading away. */}
+        <SectionHeader
+          title="Resting voltage"
+          action={ocv.length > 1 ? <Caption>{ocv.length} readings</Caption> : undefined}
+        />
+        <Card>
+          {ocv.length ? (
+            <>
+              <Row gap={space.lg}>
+                <Stat label="Latest" value={ocv[0].volts.toFixed(2)} unit="V" />
+                <Stat
+                  label="Implies"
+                  value={ocv[0].soc != null ? Math.round(ocv[0].soc * 100).toString() : '—'}
+                  unit="%"
+                  hint="charge, from voltage alone"
+                />
+                <Stat
+                  label="Rested"
+                  value={(ocv[0].rested_s / 3600).toFixed(1)}
+                  unit="h"
+                  /* Under 4 h the reading is still relaxing and reads high. */
+                  hint={ocv[0].rested_s < 4 * 3600 ? 'still settling' : 'settled'}
+                />
+              </Row>
+              {ocvTrend.length > 3 ? (
+                <View style={{ marginTop: space.md }}>
+                  <TrendChart data={ocvTrend} width={width - space.lg * 4} color={t.good} unit="V" />
+                  <Caption style={{ marginTop: space.sm }}>
+                    A resting voltage trending down over months, on a battery that is being driven, is charge the plates
+                    are no longer holding — a different failure from the one the crank test measures.
+                  </Caption>
+                </View>
+              ) : (
+                <Caption style={{ marginTop: space.sm }}>
+                  A few more readings and the trend appears here. One is recorded whenever the car has sat undisturbed
+                  for at least half an hour with the monitor connected.
+                </Caption>
+              )}
+            </>
+          ) : (
+            <Body dim>
+              No resting readings yet. One is recorded automatically once the car has sat for half an hour with the
+              monitor connected — the engine off and nothing drawing.
+            </Body>
+          )}
+        </Card>
+
+        {/* ---------------- projected life ---------------- */}
+        {soh?.monthsRemaining != null ? (
+          <Card>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Heading>
+                {soh.monthsRemaining <= 0
+                  ? 'At the replacement threshold now'
+                  : `About ${soh.monthsRemaining} month${soh.monthsRemaining === 1 ? '' : 's'} of service left`}
+              </Heading>
+            </Row>
+            <Caption style={{ marginTop: space.sm }}>
+              Fitted from how this battery's internal resistance has actually moved over time, extrapolated to the point
+              a starter battery is normally condemned ({Math.round(SOH_REPLACE_BELOW * 100)}% of its original cranking
+              ability). It needs at least six cranks spread over two weeks, and it is a projection of a trend — not a
+              failure date.
+            </Caption>
+          </Card>
+        ) : null}
 
         {/* ---------------- why this health number ---------------- */}
         {soh && soh.band !== 'unknown' ? (

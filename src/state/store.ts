@@ -10,6 +10,7 @@
 import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type Telemetry } from '../device/contract';
+import { REST, socFromOcv } from '../domain/chemistry';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 import { SimTransport, SimScanner } from '../device/simTransport';
 import type { SimScenario } from '../device/simEngine';
@@ -254,6 +255,31 @@ export const useApp = create<AppState>((set, get) => ({
       // Persist every ~30 samples rather than every sample — the estimate must
       // survive an app restart, but not at the cost of a write per 200 ms.
       if (++socPersistCounter % 30 === 0) void DB.saveSocState(info.deviceId, next);
+
+      // ⚠️ CAPTURE THE OCV WHILE THE BATTERY IS ACTUALLY RESTED, BECAUSE THAT
+      // WINDOW IS NOT REPRODUCIBLE. socFromOcv() was already being computed
+      // every frame to correct the coulomb counter and then discarded, so the
+      // one direct read of state of charge this product has left no history at
+      // all. Resistance catches plate degradation; OCV drift catches sulfation
+      // and self-discharge, which is a different failure and invisible to the
+      // crank test.
+      //
+      // The gate is the SAME condition stepSoc uses to trust a reading - the
+      // engine off and 30 minutes of quiet - so a row is never written from a
+      // voltage that is still relaxing. recordOcv() bounds the rate against
+      // what is already stored, not against a timer in memory, because a parked
+      // car rests for days and this runs twice a second.
+      if (next.restedSeconds >= REST.minSeconds
+          && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CHARGING)) {
+        const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+        void DB.recordOcv(info.deviceId, {
+          epochS: Math.floor(now / 1000),
+          volts: t.volts,
+          tempC: t.tempC,
+          soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
+          restedS: Math.round(next.restedSeconds),
+        });
+      }
     });
 
     await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);

@@ -189,4 +189,36 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE crank_events ADD COLUMN t_recover_ms INTEGER;
   ALTER TABLE crank_events ADD COLUMN t_catch_ms   INTEGER;
   `,
+
+  /* v4 — open-circuit voltage history.
+   *
+   * ⚠️ OCV IS THE ONLY DIRECT READ OF STATE OF CHARGE THIS PRODUCT HAS, AND IT
+   * WAS BEING COMPUTED AND THROWN AWAY. socFromOcv() has always existed and
+   * stepSoc() uses it to correct the coulomb counter, but nothing kept the
+   * readings - so there was no way to answer "is this battery holding charge
+   * worse than it did in March", which is a different question from internal
+   * resistance and catches a different failure (sulfation and self-discharge,
+   * rather than plate degradation).
+   *
+   * A row is only written when the battery has genuinely rested, so these are
+   * sparse - a handful a week, not a stream. rested_s is stored because the
+   * reading's trustworthiness depends on it: 30 minutes of quiet gives a usable
+   * number, 4 hours gives a settled one, and a consumer of this table must be
+   * able to tell them apart rather than treating every row as equal. */
+  `
+  CREATE TABLE IF NOT EXISTS ocv_readings (
+    device_id  TEXT NOT NULL,
+    epoch_s    INTEGER NOT NULL,
+    volts      REAL NOT NULL,
+    temp_c     REAL,
+    -- SoC implied by this reading alone, via the chemistry curve. Stored rather
+    -- than recomputed so a later change to the curve cannot silently rewrite
+    -- history: what the app told the user at the time is what it keeps.
+    soc        REAL,
+    rested_s   INTEGER NOT NULL,
+    synced_at  INTEGER,
+    PRIMARY KEY (device_id, epoch_s)
+  );
+  CREATE INDEX IF NOT EXISTS idx_ocv_time ON ocv_readings(device_id, epoch_s DESC);
+  `,
 ];

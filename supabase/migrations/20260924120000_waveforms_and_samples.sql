@@ -122,3 +122,44 @@ begin
   return n;
 end;
 $$;
+
+
+-- ---------------------------------------------------------------------------
+-- ocv_readings — rested open-circuit voltage over time
+-- ---------------------------------------------------------------------------
+-- ⚠️ THE ONLY DIRECT READ OF STATE OF CHARGE THIS PRODUCT HAS, AND IT WAS BEING
+-- COMPUTED AND DISCARDED. socFromOcv() has always existed and the coulomb
+-- counter is corrected against it every frame, but nothing kept the readings -
+-- so "is this battery holding charge worse than it did in March" was
+-- unanswerable. That is a different failure from the one the crank test sees:
+-- internal resistance catches plate degradation, OCV drift catches sulfation
+-- and self-discharge, and a battery can fail the second while passing the first.
+--
+-- Rows are sparse by construction: one is written only after the battery has
+-- genuinely rested, bounded against what is already stored.
+create table if not exists public.ocv_readings (
+  owner_id  uuid not null references auth.users(id) on delete cascade,
+  device_id text not null,
+  epoch_s   bigint not null,
+  volts     double precision not null,
+  temp_c    double precision,
+  -- Stored, not recomputed on read: a later change to the chemistry curve must
+  -- not silently rewrite what the app told the user at the time.
+  soc       double precision,
+  -- How long the battery had been quiet. The reading's trustworthiness depends
+  -- on it - 30 minutes is usable, 4 hours is settled - and a consumer has to be
+  -- able to tell them apart rather than treating every row as equal.
+  rested_s  integer not null,
+  synced_at timestamptz not null default now(),
+  primary key (owner_id, device_id, epoch_s)
+);
+create index if not exists idx_ocv_owner_time on public.ocv_readings(owner_id, device_id, epoch_s desc);
+
+alter table public.ocv_readings enable row level security;
+
+-- Not shared, for the same reason samples are not: a continuous record of where
+-- a vehicle has been electrically is a different disclosure from "here is how
+-- this battery cranked". A share is for the battery's health.
+drop policy if exists ocv_owner on public.ocv_readings;
+create policy ocv_owner on public.ocv_readings for all
+  using (owner_id = auth.uid()) with check (owner_id = auth.uid());

@@ -23,6 +23,7 @@ import {
   internalResistance,
   resistanceAt25C,
   stepSoc,
+  shouldRecordOcv,
 } from '../src/domain/estimation';
 import { REST, ocvFromSoc, socFromOcv } from '../src/domain/chemistry';
 
@@ -528,5 +529,51 @@ describe('stepSoc will not read the alternator rail as an open-circuit voltage',
     let s = initialSocState(0.5);
     for (let i = 0; i < 200; i++) s = stepSoc(s, { ...running, volts: 12.6, amps: 0.01 });
     expect(s.restedSeconds).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * ⚠️ OCV IS THE ONLY DIRECT READ OF STATE OF CHARGE THIS PRODUCT HAS, and the
+ * window in which it can be taken is not reproducible — the battery has to
+ * actually be rested. These pin the bound, because a parked car rests for days
+ * while telemetry arrives twice a second: unbounded this writes ~170,000
+ * near-identical rows a day.
+ */
+describe('shouldRecordOcv', () => {
+  const H = 3600;
+
+  it('refuses a reading taken before the battery has settled', () => {
+    // Below REST.minSeconds the voltage is still relaxing and is not an OCV.
+    expect(shouldRecordOcv(null, { epochS: 1000, restedS: 60 })).toBe(false);
+    expect(shouldRecordOcv(null, { epochS: 1000, restedS: 29 * 60 })).toBe(false);
+    expect(shouldRecordOcv(null, { epochS: 1000, restedS: 31 * 60 })).toBe(true);
+  });
+
+  it('bounds the rate against what is already stored', () => {
+    const last = { epochS: 10_000, restedS: 2 * H };
+    expect(shouldRecordOcv(last, { epochS: 10_000 + 60, restedS: 2 * H + 60 })).toBe(false);
+    expect(shouldRecordOcv(last, { epochS: 10_000 + H, restedS: 3 * H })).toBe(true);
+  });
+
+  it('lets a much better-rested reading supersede a recent one', () => {
+    // 30 min of quiet is usable; 4 hours is settled. Waiting out the cooldown
+    // would keep the relaxing reading and discard the good one.
+    const last = { epochS: 10_000, restedS: 31 * 60 };
+    expect(shouldRecordOcv(last, { epochS: 10_600, restedS: 4 * H })).toBe(true);
+    // ...but only when it is genuinely better, not merely later.
+    expect(shouldRecordOcv(last, { epochS: 10_600, restedS: 40 * 60 })).toBe(false);
+  });
+
+  it('does not write a row per frame on a car parked for a week', () => {
+    // The real shape: one reading a second for seven days, rest time climbing.
+    let last: { epochS: number; restedS: number } | null = null;
+    let written = 0;
+    for (let s = 0; s < 7 * 24 * H; s += 1) {
+      const cand = { epochS: s, restedS: s };
+      if (shouldRecordOcv(last, cand)) { last = cand; written++; }
+    }
+    // Hourly after the first, plus the early supersessions while rest doubles.
+    expect(written).toBeLessThan(200);
+    expect(written).toBeGreaterThan(100);
   });
 });
