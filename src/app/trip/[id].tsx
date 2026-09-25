@@ -127,6 +127,9 @@ export default function TripScreen() {
     return [{ lat: best.lat, lng: best.lng, label: `Start · dipped to ${c.vMin.toFixed(2)} V` }];
   });
   const metres = routeDistanceM(route);
+  // 100 m covers GPS wander on a stationary vehicle without swallowing a real
+  // trip round the block.
+  const wentNowhere = route.length >= 2 && metres < 100;
   const distanceLabel = metres >= 1609
     ? `${(metres / 1609.34).toFixed(1)} mi`
     : `${Math.round(metres * 3.28084)} ft`;
@@ -160,9 +163,18 @@ export default function TripScreen() {
           <Divider />
           <RouteMap points={route} starts={startPins} />
           <Caption>
-            {route.length >= 2
-              ? `${route.length} location fixes · about ${distanceLabel} travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`
-              : 'The route is drawn here when the phone recorded locations during the drive.'}
+            {route.length < 2
+              ? 'The route is drawn here when the phone recorded locations during the drive.'
+              : wentNowhere
+                /* !! A DRIVE IS DERIVED FROM THE CURRENT LOG, WHICH CANNOT SEE
+                   MOVEMENT. Two minutes of idling in a driveway looks exactly
+                   like two minutes of driving to the alternator, so it is
+                   listed as a drive. Requiring movement to call it one is not
+                   available - a real drive taken without the phone has no
+                   route at all, and would be deleted by that rule. Saying so
+                   is what is available. */
+                ? `The vehicle barely moved: ${distanceLabel} over ${humanDuration(trip.durationS)}. This is what an idle or a bench test looks like — it is listed as a drive because that is decided from the charging current, which cannot tell idling from driving.`
+                : `${route.length} location fixes · about ${distanceLabel} travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`}
           </Caption>
         </Card>
 

@@ -250,6 +250,14 @@ and none of it has seen a real drive. What a drive has to confirm:
 - a trip's start and end land where the drive did, not on the idle before it
 - the route and the current line agree about where charging started
 
+**A known limit, not a bug: two minutes of IDLING is listed as a drive.** A
+trip is derived from the charging current, which cannot tell an idle from a
+journey, and requiring movement to call it a drive is not available - a real
+drive taken without the phone has no route at all and would be deleted by that
+rule. When a route WAS recorded and it covers under 100 m, the detail page says
+so in those words rather than reporting a journey. A bench crank that does not
+run two minutes still produces no trip at all, which is the case Chris named.
+
 Deliberately NOT done, and each needs a decision rather than time:
 - **Background location beyond the drive.** `isIosBackgroundLocationEnabled` is
   on, but nothing runs a task when the app is killed. A drive taken with the
