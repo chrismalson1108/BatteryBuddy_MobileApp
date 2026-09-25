@@ -380,6 +380,17 @@ export default function AccountScreen() {
                       localhost:3000 page. Without this button the app sits
                       waiting for a code that was never sent, on an account that
                       is already linked. */}
+                  {/* ⚠️ ONLY ON THE LINKING PATH - IT CANNOT WORK FOR SIGN-IN.
+                      An email-CHANGE link updates the user record, so refreshing
+                      this app's existing session sees the new address. A
+                      SIGN-IN link does something different: it mints a session
+                      in whatever browser opened it, and this app is not that
+                      browser. There is no deep link registered, so the token
+                      never reaches here and refreshing finds exactly what it
+                      found before. Offering the button there promised a
+                      recovery that was not possible, which is worse than not
+                      offering it. */}
+                  {linking ? (
                   <Button
                     label="I clicked the link in the email"
                     variant="secondary"
@@ -404,6 +415,13 @@ export default function AccountScreen() {
                       } finally { setBusy(false); }
                     }}
                   />
+                  ) : (
+                    <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                      Signing in needs the six-digit code from the email — a link will not work here, because it
+                      signs in the browser rather than this app. If the email only has a link, use a different
+                      address with a password instead; nothing on this phone is lost.
+                    </Caption>
+                  )}
                   <Button label="Use a different address" variant="ghost"
                           onPress={() => { setStage('idle'); setCode(''); }} />
                 </>
