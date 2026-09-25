@@ -20,6 +20,7 @@
  *   node scripts/check-ota-runtime.mjs        # before every eas update
  */
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const EXPECTED_RUNTIME = '476981636dbb204acc964a57ae40680dc468b7ce';
 
@@ -37,7 +38,39 @@ try {
 }
 
 if (hash === EXPECTED_RUNTIME) {
-  console.log(`runtime ${hash} — matches the installed build, safe to publish`);
+  // ⚠️ THE VERSION BUMP IS ENFORCED HERE, NOT LEFT TO DISCIPLINE. "Always
+  // increment the build number" is exactly the instruction that is honoured for
+  // three releases and then quietly stops, at which point two different bundles
+  // both report the same number and the field question "which build is that
+  // phone on" has no answer. app.json's version cannot do this job - it is a
+  // fingerprint input, so bumping it strands every installed build - which is
+  // why JS_BUILD exists in src/version.ts instead.
+  const src = readFileSync(new URL('../src/version.ts', import.meta.url), 'utf8');
+  const m = src.match(/export const JS_BUILD = (\d+)/);
+  if (!m) {
+    console.error('REFUSING: could not read JS_BUILD from src/version.ts.');
+    process.exit(2);
+  }
+  const build = Number(m[1]);
+  const stampFile = new URL('../.last-published-build', import.meta.url);
+  let last = 0;
+  try { last = Number(readFileSync(stampFile, 'utf8').trim()) || 0; } catch { /* first publish */ }
+
+  if (build <= last) {
+    console.error(`
+REFUSING: JS_BUILD has not been incremented.
+
+  src/version.ts JS_BUILD   ${build}
+  last published            ${last}
+
+Two different bundles would report the same build number, and "which build is
+that phone running" stops having an answer. Bump JS_BUILD in src/version.ts.
+`);
+    process.exit(1);
+  }
+
+  writeFileSync(stampFile, `${build}\n`);
+  console.log(`runtime ${hash} — matches the installed build, safe to publish (JS build ${build})`);
   process.exit(0);
 }
 

@@ -3,6 +3,7 @@ import { ScrollView, View, Text, Alert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
+import { appVersionLabel } from '../../version';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -227,7 +228,7 @@ export default function SettingsScreen() {
               this line reading the same number - and "which build am I
               looking at" is the first question asked when a board behaves
               oddly. The update id is the only thing that actually changes. */}
-          <KeyValue k="App version" v={Constants.expoConfig?.version ?? '1.0.0'} />
+          <KeyValue k="App version" v={appVersionLabel()} />
           <KeyValue
             k="Update"
             v={Updates.isEmbeddedLaunch
