@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -22,7 +22,7 @@ export default function VehicleScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
 
-  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnect, refreshFleet, deleteVehicle: removeVehicle } = useApp();
+  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnectByUser, reconnectIfIdle, refreshFleet, deleteVehicle: removeVehicle } = useApp();
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
@@ -35,6 +35,15 @@ export default function VehicleScreen() {
   const isLive = activeDeviceId === deviceId && connection.phase === 'ready';
 
   useEffect(() => { nav.setOptions({ title: summary?.vehicle.name ?? 'Vehicle' }); }, [nav, summary?.vehicle.name]);
+
+  // ⚠️ RECONNECT ON ARRIVAL, NOT ONLY ON LAUNCH. autoConnectNearby runs when
+  // the app starts or comes to the foreground, and neither happens when the
+  // board reboots mid-session — which is exactly what a firmware update does.
+  // Coming back to the vehicle screen and finding it disconnected, with a
+  // Reconnect button to hunt for, is the app making the user do its job.
+  // reconnectIfIdle is a no-op when something is connected or when the user
+  // disconnected on purpose.
+  useFocusEffect(useCallback(() => { void reconnectIfIdle(); }, [reconnectIfIdle]));
 
   // Is there newer firmware than this board? Keyed on the version the device
   // row already carries, so it answers without a BLE connection - the same
@@ -198,7 +207,7 @@ export default function VehicleScreen() {
               router.push({ pathname: '/connect', params: { vehicleId: vehicle.id } });
             }
           }}
-          onDisconnect={() => void disconnect()}
+          onDisconnect={() => void disconnectByUser()}
         />
 
         {syncProgress ? (
@@ -543,8 +552,19 @@ export default function VehicleScreen() {
                   firmware is on that board" is exactly the question asked
                   afterwards. It is stored on the device row at every sync and
                   is readable from anywhere. */}
+              {/* ⚠️ ALWAYS TAPPABLE, NOT ONLY WHEN AN UPDATE IS WAITING. The
+                  firmware screen was reachable exclusively through the
+                  "Update available" pill below, so the moment you were up to
+                  date there was no way back to it — no way to see what version
+                  you are on, when it was published, or to re-check. A route
+                  nothing navigates to is a feature that only exists when the
+                  app feels like it. */}
               {device?.firmware ? (
-                <KeyValue k="Monitor firmware" v={`v${device.firmware}`} />
+                <Pressable onPress={() => router.push('/firmware')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
+                  <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
+                </Pressable>
               ) : null}
               {/* Only 'available' says anything. up_to_date, no_releases and a
                   failed check are all deliberately SILENT here - this is a

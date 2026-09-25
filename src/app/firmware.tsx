@@ -26,6 +26,29 @@ import { space, useTheme } from '../ui/theme';
  * reports "up to date" to someone whose board is three versions behind, and
  * keeps doing it. It gets its own visible line here.
  */
+/**
+ * What the transfer is actually doing, measured.
+ *
+ * ⚠️ MEASURED, NOT PREDICTED. The first version of this screen promised "about
+ * a minute and a half", which was my arithmetic and not a measurement — the
+ * real transfer is nearer three minutes, because a Bluetooth write that waits
+ * for an acknowledgement goes one per connection interval and iOS chooses the
+ * interval. An estimate at half the real time is worse than none: it turns a
+ * working transfer into an apparent hang at the ninety-second mark.
+ *
+ * Below 8 KB it says nothing rather than extrapolating a remaining time from
+ * three chunks.
+ */
+function rateLine(s: { sent: number; total: number; startedAt: number }): string {
+  const secs = (Date.now() - s.startedAt) / 1000;
+  if (s.sent < 8192 || secs < 3) return 'Starting…';
+  const rate = s.sent / secs;
+  const left = Math.max(0, (s.total - s.sent) / rate);
+  const mins = Math.floor(left / 60);
+  const rest = Math.round(left % 60);
+  return `${(rate / 1024).toFixed(1)} KB/s  ·  about ${mins ? `${mins} min ${rest}s` : `${rest}s`} left`;
+}
+
 export default function FirmwareScreen() {
   const t = useTheme();
   const nav = useNavigation();
@@ -33,6 +56,7 @@ export default function FirmwareScreen() {
 
   const transport = useApp((s) => s.transport);
   const connection = useApp((s) => s.connection);
+  const reconnectIfIdle = useApp((s) => s.reconnectIfIdle);
 
   const [device, setDevice] = useState<DB.DeviceRow | null>(null);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
@@ -41,8 +65,11 @@ export default function FirmwareScreen() {
   const [install, setInstall] = useState<
     | { phase: 'idle' }
     | { phase: 'downloading' }
-    | { phase: 'sending'; sent: number; total: number }
-    | { phase: 'done' }
+    | { phase: 'sending'; sent: number; total: number; startedAt: number }
+    | { phase: 'rebooting' }
+    | { phase: 'verified'; version: string }
+    | { phase: 'reverted'; version: string }
+    | { phase: 'unconfirmed'; message: string }
     | { phase: 'failed'; message: string }
   >({ phase: 'idle' });
 
@@ -77,25 +104,61 @@ export default function FirmwareScreen() {
 
   const runInstall = useCallback(async (rel: NonNullable<Extract<UpdateCheck, { state: 'available' }>['latest']>) => {
     if (!transport) return;
+    const startedAt = Date.now();
     try {
       setInstall({ phase: 'downloading' });
       const image = await downloadFirmware(rel);
-      setInstall({ phase: 'sending', sent: 0, total: image.length });
+      setInstall({ phase: 'sending', sent: 0, total: image.length, startedAt });
       await transport.installFirmware(image, rel.crc32, {
-        onProgress: (sent, total) => setInstall({ phase: 'sending', sent, total }),
+        onProgress: (sent, total) => setInstall({ phase: 'sending', sent, total, startedAt }),
       });
-      // ⚠️ THE DEVICE REBOOTS HERE, SO THE LINK DROPS AND THAT IS SUCCESS.
-      // We do not claim the new image is RUNNING - only that the monitor
-      // accepted and verified it. It reverts an image that will not boot, so
-      // reconnecting to find the OLD version is a successful rollback rather
-      // than a failed install, and saying "updated!" would be a lie in that
-      // case. The copy says what actually happened.
-      setInstall({ phase: 'done' });
     } catch (e: any) {
       const at = e instanceof OtaError && e.total ? ` (${e.at} of ${e.total} bytes)` : '';
       setInstall({ phase: 'failed', message: `${e?.message ?? 'Update failed.'}${at}` });
+      return;
     }
-  }, [transport]);
+
+    /* ---- the device is rebooting; find out what it came back as ---------- *
+     * ⚠️ THE APP USED TO STOP HERE AND SAY "restarting", LEAVING THE USER TO
+     * RECONNECT BY HAND AND COMPARE VERSION NUMBERS THEMSELVES. It had all the
+     * information needed to answer the only question that matters — did it
+     * work — and made the person do it. Worse, going back to the vehicle found
+     * it disconnected with no explanation, which reads as the update having
+     * broken something.
+     *
+     * ⚠️ REVERTED IS NOT FAILED. The device runs an image for three boots
+     * before committing it; one that will not start is rolled back to the
+     * previous partition. Coming back as the OLD version is the safety net
+     * working, and calling that "failed" would send someone looking for a
+     * problem with the transfer that did not happen.
+     * --------------------------------------------------------------------- */
+    setInstall({ phase: 'rebooting' });
+    try {
+      // The board reboots, runs its rollback check and re-advertises. Under
+      // ten seconds in practice; the retries cover a slow advertise rather
+      // than a long boot.
+      let info: { firmware: string } | null = null;
+      for (let attempt = 0; attempt < 6 && !info; attempt++) {
+        await new Promise((r) => setTimeout(r, attempt === 0 ? 6000 : 4000));
+        try {
+          await reconnectIfIdle();
+          const t = useApp.getState().transport;
+          if (t) info = await t.readInfo();
+        } catch { /* still coming up */ }
+      }
+      if (!info) {
+        setInstall({ phase: 'unconfirmed',
+          message: 'The update was sent and verified, but the monitor has not come back on Bluetooth yet.' });
+        return;
+      }
+      setInstall(info.firmware === rel.version
+        ? { phase: 'verified', version: info.firmware }
+        : { phase: 'reverted', version: info.firmware });
+      await load();
+    } catch (e: any) {
+      setInstall({ phase: 'unconfirmed', message: e?.message ?? 'Could not read the version back.' });
+    }
+  }, [transport, reconnectIfIdle, load]);
 
   return (
     <Screen>
@@ -172,23 +235,49 @@ export default function FirmwareScreen() {
                   Sending to the monitor — {Math.round((install.sent / install.total) * 100)}%
                 </Body>
                 <ProgressBar fraction={install.sent / install.total} />
-                {/* ⚠️ SAY HOW LONG AND SAY TO STAY PUT. ~16 KB/s over BLE is
-                    about 75 seconds for a full image, which with no guidance
-                    reads as a hang - and walking away mid-transfer is the one
-                    thing that reliably wastes it. */}
+                <Caption>{rateLine(install)}</Caption>
                 <Caption>
-                  Keep the phone near the monitor and stay on this screen. This takes about a
-                  minute and a half. Nothing is changed on the monitor until every byte has
-                  arrived and been checked.
+                  Keep the phone near the monitor and stay on this screen. Nothing changes on the
+                  monitor until every byte has arrived and its checksum matches, so stopping now
+                  costs the transfer and nothing else.
                 </Caption>
               </>
-            ) : install.phase === 'done' ? (
+            ) : install.phase === 'rebooting' ? (
               <>
-                <Body>Sent and verified. The monitor is restarting.</Body>
+                <Body>Sent and verified. Waiting for the monitor to restart…</Body>
+                <Caption>Reconnecting automatically to read the version back.</Caption>
+              </>
+            ) : install.phase === 'verified' ? (
+              <>
+                <Body style={{ color: t.good }}>Updated. The monitor is running v{install.version}.</Body>
+                <Caption>Reconnected and read the version back from the board itself.</Caption>
+              </>
+            ) : install.phase === 'reverted' ? (
+              <>
+                {/* ⚠️ NOT "FAILED". The device runs a new image for three boots
+                    before committing it, and rolls back one that will not start.
+                    Coming back as the old version is that net working; calling
+                    it a failure sends someone hunting for a transfer problem
+                    that did not happen. */}
+                <Body style={{ color: t.watch }}>
+                  The monitor came back on v{install.version} — the version it had before.
+                </Body>
                 <Caption>
-                  Reconnect in a few seconds and check the version above. If it still reads
-                  v{installed}, the monitor rejected the new image on boot and put itself back —
-                  that is the safety net working, not a failed update.
+                  The new firmware transferred and verified, but did not start cleanly, so the
+                  monitor restored the previous one by itself. Nothing is broken. Worth reporting,
+                  because it means that build has a problem on this hardware.
+                </Caption>
+                <Divider />
+                <Row style={{ gap: space.sm }}>
+                  <Button label="Try again" onPress={() => void runInstall(check.latest)} />
+                </Row>
+              </>
+            ) : install.phase === 'unconfirmed' ? (
+              <>
+                <Body style={{ color: t.watch }}>{install.message}</Body>
+                <Caption>
+                  The transfer finished and passed its checksum. Move closer to the monitor and
+                  reopen this screen to check the version.
                 </Caption>
               </>
             ) : install.phase === 'failed' ? (
@@ -225,6 +314,11 @@ export default function FirmwareScreen() {
                   v{check.latest.version} is ready to install over Bluetooth
                   {' '}({(check.latest.size_bytes / 1024).toFixed(0)} KB).
                 </Body>
+                <Caption>
+                  Expect two to four minutes. Bluetooth sends this a few hundred bytes at a time
+                  and waits for each one to be acknowledged, which is slow and is what makes a
+                  half-finished update recoverable rather than a brick.
+                </Caption>
                 <Divider />
                 <Row style={{ gap: space.sm }}>
                   <Button label="Install update" onPress={() => void runInstall(check.latest)} />

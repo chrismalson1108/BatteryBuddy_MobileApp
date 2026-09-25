@@ -64,6 +64,22 @@ interface AppState {
   connectTo(d: DiscoveredDevice, vehicleId: string | null): Promise<void>;
   /** Reconnect to an already-paired monitor if one is in range. */
   autoConnectNearby(): Promise<void>;
+
+  /**
+   * Reconnect if nothing is connected and the user did not ask to be
+   * disconnected.
+   *
+   * ⚠️ autoConnectNearby ALONE WAS NOT ENOUGH, which the firmware update made
+   * obvious: it runs on launch and on foreground, and neither happens when the
+   * board reboots mid-session. The monitor came back, the app did not, and the
+   * only way out was a manual Reconnect on a screen the user had to find.
+   */
+  reconnectIfIdle(): Promise<void>;
+
+  /** True only after the user tapped Disconnect. Cleared by any connect. */
+  userDisconnected: boolean;
+  /** Disconnect because the user asked. Suppresses auto-reconnect until they connect again. */
+  disconnectByUser(): Promise<void>;
   disconnect(): Promise<void>;
   sync(): Promise<{ cranks: number; samples: number; waveforms: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
@@ -97,6 +113,7 @@ export const useApp = create<AppState>((set, get) => ({
   fleet: [],
   alerts: [],
   transport: null,
+  userDisconnected: false,
   connection: { phase: 'disconnected' },
   telemetry: null,
   liveSoc: null,
@@ -344,9 +361,23 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
+  async reconnectIfIdle() {
+    const st = get();
+    // ⚠️ RESPECT A DELIBERATE DISCONNECT. Reconnecting over the top of one is
+    // the app arguing with the user, and it is indistinguishable from a bug.
+    if (st.userDisconnected) return;
+    if (st.transport || st.connection.phase === 'connecting') return;
+    await get().autoConnectNearby();
+  },
+
+  async disconnectByUser() {
+    set({ userDisconnected: true });
+    await get().disconnect();
+  },
+
   async connectTo(d, vehicleId) {
     await get().disconnect();
-    set({ lastError: null });
+    set({ lastError: null, userDisconnected: false });
 
     let transport: Transport;
     if (d.kind === 'sim') {
