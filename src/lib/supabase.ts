@@ -47,36 +47,26 @@ export function supabase(): SupabaseClient | null {
 }
 
 /**
- * Ensure we have a session.
+ * The current session's user id, or null.
  *
- * Anonymous sign-in deliberately, for now: it gets a stable owner_id so RLS has
- * something to scope on, without putting an account wall in front of an app
- * that works perfectly well offline. The honest limitation is that an anonymous
- * identity lives on this device only — reinstall the app and the cloud copy is
- * orphaned. Linking an email later upgrades the SAME user row, so nothing has
- * to be migrated when that lands.
+ * ⚠️ THIS NO LONGER CREATES A SESSION, AND THAT IS THE POINT. It used to call
+ * signInAnonymously() so RLS had something to scope on without an account wall
+ * in front of an app that works offline. The cost was the failure this project
+ * actually hit: an anonymous identity lives on one device, so a reinstall mints
+ * a new uid and the cloud copy it leaves behind is unreachable by its owner, by
+ * support, by anyone. The app now asks for an email and a password before it
+ * opens, so a session already exists by the time anything syncs — and a
+ * function that silently minted one here would hand a signed-out user a
+ * throwaway identity and quietly resume uploading into it.
+ *
+ * Callers must treat null as "not signed in", never as an error.
  */
 export async function ensureSession(): Promise<string | null> {
   const sb = supabase();
   if (!sb) return null;
 
   const { data: existing } = await sb.auth.getSession();
-  if (existing.session?.user?.id) return existing.session.user.id;
-
-  const { data, error } = await sb.auth.signInAnonymously();
-  if (error) {
-    // Anonymous sign-ins are off by default on new projects. Say which switch
-    // to flip rather than reporting a bare 422.
-    if (/anonymous/i.test(error.message)) {
-      throw new Error(
-        'Anonymous sign-in is disabled on this Supabase project. ' +
-        'Enable it under Authentication → Sign In / Providers → Anonymous, or ' +
-        'add email sign-in before turning on cloud sync.'
-      );
-    }
-    throw error;
-  }
-  return data.user?.id ?? null;
+  return existing.session?.user?.id ?? null;
 }
 
 export async function signOutCloud(): Promise<void> {

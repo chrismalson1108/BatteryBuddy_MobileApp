@@ -227,7 +227,11 @@ export default function AccountScreen() {
       'Sign out?',
       'Your vehicles and crank history stay on this phone, and everything saved to '
       + `${state.kind === 'linked' ? state.email : 'your account'} can be restored by signing back in. `
-      + 'The app will stop backing up until you do.',
+      // ⚠️ SAY THAT THE APP CLOSES BEHIND YOU. Signing out used to leave you in
+      // the app with the mirror switched off; there is a login gate now, so it
+      // returns you to the sign-in screen and nothing is reachable until you
+      // come back. That is a materially different thing to agree to.
+      + 'You will be returned to the sign-in screen and will need your password to get back in.',
       [{ text: 'Cancel', style: 'cancel' },
        { text: 'Sign out', onPress: async () => { await signOut(); await reload(); } }],
     );

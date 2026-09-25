@@ -61,6 +61,34 @@ export async function startLink(email: string, password?: string): Promise<void>
 }
 
 /**
+ * Create a brand new account with an email and a password.
+ *
+ * ⚠️ THIS IS NOT startLink, AND BOTH HAVE TO EXIST. startLink PROMOTES an
+ * existing anonymous user so their uploaded data keeps its owner; signUp mints
+ * a new user from nothing. Once the app requires a login before it opens there
+ * is no anonymous session to promote, so the sign-up path needs its own call —
+ * and using updateUser there would fail with "Auth session missing".
+ *
+ * With email confirmation off this returns a usable session immediately and
+ * sends no mail, which is the whole point: no code, no second step.
+ */
+export async function signUpWithPassword(email: string, password: string): Promise<string> {
+  const sb = supabase();
+  if (!sb) throw new Error('Cloud sync is not configured');
+  const { data, error } = await sb.auth.signUp({
+    email: email.trim().toLowerCase(), password,
+  });
+  if (error) throw error;
+  const id = data.user?.id;
+  if (!id) throw new Error('Account created but no user id was returned');
+  // ⚠️ A NULL SESSION HERE MEANS CONFIRMATION IS BACK ON, NOT THAT IT FAILED.
+  // The caller shows a different message rather than dropping the user on a
+  // login screen that will refuse them until they open an email.
+  if (!data.session) throw new Error('CONFIRM_EMAIL_REQUIRED');
+  return id;
+}
+
+/**
  * Sign in with a password.
  *
  * ⚠️ AN ACCOUNT CREATED BY LINKING HAS NO PASSWORD, and GoTrue answers that

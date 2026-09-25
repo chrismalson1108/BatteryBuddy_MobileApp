@@ -1,10 +1,12 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { useColorScheme } from 'react-native';
+import { ActivityIndicator, useColorScheme, View } from 'react-native';
 
 import { useApp } from '../state/store';
+import { isCloudConfigured, supabase } from '../lib/supabase';
+import LoginScreen from '../ui/LoginScreen';
 import { darkTheme, lightTheme } from '../ui/theme';
 
 export default function RootLayout() {
@@ -12,7 +14,62 @@ export default function RootLayout() {
   const t = scheme === 'dark' ? darkTheme : lightTheme;
   const init = useApp((s) => s.init);
 
+  // null = still asking. Rendering the app during this window and pulling it
+  // away a moment later is worse than a spinner.
+  const [authed, setAuthed] = useState<boolean | null>(null);
+
   useEffect(() => { void init(); }, [init]);
+
+  useEffect(() => {
+    const sb = supabase();
+    // ⚠️ FAIL OPEN WHEN THERE IS NO CLOUD TO SIGN IN TO. A build without
+    // Supabase credentials has no account system at all, and gating on one
+    // would be an unopenable app rather than a secure one.
+    if (!sb || !isCloudConfigured()) { setAuthed(true); return; }
+    let alive = true;
+    // ⚠️ EVERY BRANCH OUT OF HERE MUST SET THE FLAG, OR THE APP IS A SPINNER.
+    // `authed` starts null and the tree renders a spinner until it is not — so
+    // a promise that rejects, or one that never settles, is not a failed sign-in
+    // check, it is an app that never opens and cannot be signed out of. A
+    // rejection lands on the login screen rather than the app: being asked to
+    // sign in again is recoverable, being let in on an unknown session is not.
+    void sb.auth
+      .getSession()
+      .then(({ data }) => { if (alive) setAuthed(!!data.session); })
+      .catch(() => { if (alive) setAuthed(false); });
+    // Reading the stored session is local and should be instant. If it has not
+    // answered in five seconds something is wrong with the storage layer, and a
+    // login screen is a better answer than a spinner with no way out.
+    const watchdog = setTimeout(() => {
+      if (alive) setAuthed((cur) => (cur === null ? false : cur));
+    }, 5000);
+    // Covers sign-in, sign-up, sign-out and token refresh in one place, so no
+    // screen has to navigate after authenticating - the tree simply swaps.
+    const { data: sub } = sb.auth.onAuthStateChange((_e, session) => setAuthed(!!session));
+    return () => { alive = false; clearTimeout(watchdog); sub.subscription.unsubscribe(); };
+  }, []);
+
+  if (authed === null) {
+    return (
+      <SafeAreaProvider>
+        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: t.bg }}>
+          <ActivityIndicator color={t.textDim} />
+        </View>
+      </SafeAreaProvider>
+    );
+  }
+
+  // ⚠️ NO NAVIGATOR EXISTS WHILE SIGNED OUT. That is the enforcement: a deep
+  // link cannot race a redirect into a stack that has not been rendered.
+  if (!authed) {
+    return (
+      <SafeAreaProvider>
+        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+        <LoginScreen />
+      </SafeAreaProvider>
+    );
+  }
 
   return (
     <SafeAreaProvider>
