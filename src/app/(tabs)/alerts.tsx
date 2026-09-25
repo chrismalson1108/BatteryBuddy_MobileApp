@@ -2,10 +2,10 @@ import React, { useCallback, useState } from 'react';
 import { ScrollView, View, Text, Pressable, Alert as RNAlert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 
-import * as DB from '../db';
-import { useApp } from '../state/store';
-import { Body, Button, Caption, Card, Divider, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../ui/components';
-import { severityColor, space, type as T, useTheme } from '../ui/theme';
+import * as DB from '../../db';
+import { useApp } from '../../state/store';
+import { Body, Button, Caption, Card, Divider, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../../ui/components';
+import { severityColor, space, type as T, useTheme } from '../../ui/theme';
 
 export default function AlertsScreen() {
   const t = useTheme();

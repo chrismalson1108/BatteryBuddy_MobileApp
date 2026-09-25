@@ -1,13 +1,13 @@
 import React, { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, View, Text } from 'react-native';
-import { Link, useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useApp, type VehicleSummary } from '../state/store';
-import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../ui/components';
-import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../ui/theme';
-import { displaySoh, socQuality } from '../domain/estimation';
-import { Mark, Wordmark } from '../ui/Wordmark';
+import { useApp, type VehicleSummary } from '../../state/store';
+import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
+import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
+import { displaySoh, socQuality } from '../../domain/estimation';
+import { Mark, Wordmark } from '../../ui/Wordmark';
 
 export default function FleetScreen() {
   const t = useTheme();
@@ -37,26 +37,15 @@ export default function FleetScreen() {
           body="Add a BatteryBuddy monitor to start tracking a battery, or load a demo fleet to explore the app without hardware."
           action={
             <View style={{ gap: space.sm, width: 260 }}>
+              {/* The sign-in escape hatch that used to live here is gone on
+                  purpose: there is a login gate in front of the app now, so
+                  nobody can reach an empty fleet while signed out, and Settings
+                  is a permanent tab rather than a link buried in a list footer
+                  that this early-returning branch never rendered. */}
               <Button label="Add a monitor" onPress={() => router.push('/connect')} />
-              {/* ⚠️ THE EMPTY STATE RETURNS EARLY, BEFORE THE FlatList - AND THE
-                  ONLY OTHER LINK TO SETTINGS IS THAT LIST'S FOOTER. So a phone
-                  with no vehicles had no route to Settings, and therefore none
-                  to Account, and therefore none to SIGN IN.
-                  That is exactly the reinstall case the account system exists
-                  for: the fleet is in Postgres, the user has just lost their
-                  local copy, this screen is the first thing they see, and the
-                  one door back to their data was rendered only on the screen
-                  they cannot reach because they have no data. */}
-              <Button label="I already have an account" variant="ghost"
-                      onPress={() => router.push('/account?mode=signin')} />
             </View>
           }
         />
-        <Link href="/settings" asChild>
-          <Pressable style={{ alignItems: 'center', padding: space.sm }}>
-            <Caption>Settings</Caption>
-          </Pressable>
-        </Link>
         <View style={{ alignItems: 'center', paddingBottom: space.xl, gap: 4 }}>
           <Caption>Built by</Caption>
           <Wordmark size={17} />
@@ -96,11 +85,6 @@ export default function FleetScreen() {
         ListFooterComponent={
           <View style={{ gap: space.sm, marginTop: space.lg }}>
             <Button label="Add a monitor" variant="secondary" onPress={() => router.push('/connect')} />
-            <Link href="/settings" asChild>
-              <Pressable style={{ alignItems: 'center', padding: space.sm }}>
-                <Caption>Settings</Caption>
-              </Pressable>
-            </Link>
           </View>
         }
       />

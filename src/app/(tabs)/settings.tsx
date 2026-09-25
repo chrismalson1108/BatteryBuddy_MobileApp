@@ -3,16 +3,16 @@ import { ScrollView, View, Text, Alert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 
-import * as DB from '../db';
-import { useApp } from '../state/store';
-import { CONTRACT_VERSION } from '../device/contract';
-import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader } from '../ui/components';
-import { space, useTheme } from '../ui/theme';
-import { Wordmark } from '../ui/Wordmark';
-import { exportCsv } from '../lib/export';
-import { isCloudConfigured } from '../lib/supabase';
-import { accountState, type AccountState } from '../lib/account';
-import { syncToCloud } from '../lib/sync';
+import * as DB from '../../db';
+import { useApp } from '../../state/store';
+import { CONTRACT_VERSION } from '../../device/contract';
+import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader } from '../../ui/components';
+import { space, useTheme } from '../../ui/theme';
+import { Wordmark } from '../../ui/Wordmark';
+import { exportCsv } from '../../lib/export';
+import { isCloudConfigured } from '../../lib/supabase';
+import { accountState, type AccountState } from '../../lib/account';
+import { syncToCloud } from '../../lib/sync';
 
 export default function SettingsScreen() {
   const t = useTheme();

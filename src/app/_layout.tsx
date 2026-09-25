@@ -82,14 +82,16 @@ export default function RootLayout() {
           contentStyle: { backgroundColor: t.bg },
         }}
       >
-        <Stack.Screen name="index" options={{ title: 'My vehicles' }} />
+        {/* ⚠️ THE TAB GROUP OWNS ITS OWN HEADERS, SO THE STACK MUST NOT DRAW
+            ONE TOO. Leaving headerShown on here stacks the tab navigator's
+            header under the stack's, which reads as a doubled title bar. */}
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="vehicle/[id]" options={{ title: '' }} />
         <Stack.Screen name="crank/[id]" options={{ title: 'Crank event' }} />
         <Stack.Screen name="connect" options={{ title: 'Add a monitor', presentation: 'modal' }} />
         <Stack.Screen name="commission" options={{ title: 'Set up battery', presentation: 'modal' }} />
         <Stack.Screen name="scan" options={{ title: 'Scan battery label', presentation: 'modal' }} />
-        <Stack.Screen name="alerts" options={{ title: 'Alerts' }} />
-        <Stack.Screen name="settings" options={{ title: 'Settings' }} />
+        <Stack.Screen name="account" options={{ title: 'Account' }} />
         <Stack.Screen name="diagnostics" options={{ title: 'Live diagnostics' }} />
         <Stack.Screen name="history/[id]" options={{ title: 'History' }} />
       </Stack>
