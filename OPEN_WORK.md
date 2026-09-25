@@ -118,7 +118,7 @@ it opens uses limit 300 and prints "200 recorded starts".
 Four workstreams. Order is by dependency, not by size: nothing can be exported
 that was not stored, and nothing can be reclaimed that is not known durable.
 
-**P1 - a reboot changes nothing.** "If it reboots, then so what?" Everything
+**P1 - DONE (firmware 0.8.0).** a reboot changes nothing. "If it reboots, then so what?" Everything
 the estimators learn currently lives in RAM only: `Soc::Tracker`'s soc,
 anchored flag, the 8 learned efficiency gains, and the trip accumulators. A
 power cut, a blown fuse or an OTA update throws all of it away and restarts
@@ -144,7 +144,7 @@ waveform is dropped when the space is needed, not when it becomes eligible.
 Separating the 96-byte summary from the 32 KB waveform takes the device from 12
 remembered cranks to thousands.
 
-**P5 - an export you can aim.** Today it is one button producing one combined
+**P5 - DONE (JS build 7).** an export you can aim. Today it is one button producing one combined
 CSV. It should let you choose vehicle, data type, date range and specific
 cranks; emit raw numbers as well as derived; and include the graphs.
 
@@ -203,6 +203,15 @@ group size. Not yet looked at properly.
 
 ## Closed
 
+- **The device's SOC and SOH estimators were never running.** soc::Tracker was
+  fed samples and never anchored, so closeWindow() returned on its first line
+  every minute and learn() had no caller anywhere; g_battery_cca was declared
+  and never assigned, so the SOH gate never passed. Both compiled, passed their
+  host vectors and published nothing. Wired up and persisted across reboot in
+  firmware 0.8.0.
+- **An export you can aim**, carrying raw measurements beside derived ones and
+  both temperature normalisations. Hand-written zip, because a library would
+  move the Expo fingerprint.
 - **49 identical alerts, and "Got it" that did nothing.** `upsertCloudAlert`
   merged the snooze as `MAX(COALESCE(a,0), COALESCE(b,0))`, which is 0 for two
   NULLs, so every alert that round-tripped through the cloud came back with
