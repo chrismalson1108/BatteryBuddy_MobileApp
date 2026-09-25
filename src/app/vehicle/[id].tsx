@@ -6,10 +6,10 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, type SohResult, isMeasurementGrade, resistanceAt25C } from '../../domain/estimation';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
 import { MethodComparison } from '../../ui/MethodComparison';
-import { socMethods, sohMethods, eolMethods } from '../../domain/methods';
+import { socMethods, sohMethods, eolMethods, tempMethods } from '../../domain/methods';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -300,9 +300,30 @@ export default function VehicleScreen() {
               : null,
             ratedCca: battery?.rated_cca ?? null,
             measuredCca: lastGradeCrank?.ccaEst ?? null,
+            r0At25Cdr: lastGradeCrank?.rInt != null
+              ? resistanceAt25C_Cdr(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+              : null,
           })}
           hint="Tap a row to see what it measures and where it is weak."
         />
+        {/* ⚠️ THE TWO TEMPERATURE CURVES, SHOWN RATHER THAN CHOSEN. The app
+            normalises with Arrhenius and the CDR specifies piecewise gains;
+            they agree at 25 °C and diverge sharply away from it - about 15
+            points of SOH at 38 °C, 44 at 60 °C. Before
+            this, whichever one ran produced a single plausible number with
+            nothing on screen saying a choice had been made. Only rendered
+            when there is a real crank behind it - an empty comparison of two
+            dashes teaches nothing. */}
+        {lastGradeCrank?.rInt != null ? (
+          <MethodComparison
+            title="Temperature normalisation"
+            methods={tempMethods({
+              r0Raw: lastGradeCrank.rInt,
+              tempC: lastGradeCrank.tempC ?? null,
+            })}
+            hint={`Measured at ${lastGradeCrank.tempC != null ? `${lastGradeCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
+          />
+        ) : null}
         <MethodComparison
           title="End of life"
           methods={eolMethods({

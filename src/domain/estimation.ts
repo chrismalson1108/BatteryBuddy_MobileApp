@@ -176,6 +176,49 @@ export function resistanceAt25C(rMeasured: number, tempC: number): number {
   return rMeasured / Math.exp(R_TEMP_BETA_K * (1 / T - 1 / T25));
 }
 
+/* ------------------------------------------------------------------ *
+ * The CDR's own temperature curve, as an alternative to the above
+ * ------------------------------------------------------------------ */
+
+/**
+ * The Critical Design Review specifies FOUR stated gains rather than a
+ * continuous law: -20 C 1.55x, 0 C 1.20x, 25 C 1.00x, 60 C 0.95x.
+ *
+ * ⚠️ THIS IS NOT THE SAME CURVE AS resistanceAt25C ABOVE, AND THEY DIVERGE
+ * SHARPLY AWAY FROM 25 C. Measured on a 6.2 mOhm crank against a 600 CCA
+ * rating: identical at 25 C, 15 points of SOH apart at 38 C, 24 at 45 C and
+ * 44 at 60 C, with the CDR curve reading HIGHER (healthier) when hot and
+ * lower when cold. Neither is obviously wrong -
+ * Arrhenius is the physics, the piecewise gains are what the team specified and
+ * measured against - so the app shows BOTH and says which is which rather than
+ * picking one silently. Chris's call, 2026-09-25.
+ *
+ * Piecewise-LINEAR between the four points and clamped outside them. A
+ * polynomial through four points curls away at the ends and there is no data
+ * out there to justify the shape it would invent.
+ *
+ * ⚠️ IT MUST STAY BYTE-FOR-BYTE EQUIVALENT TO tempFactor() IN THE FIRMWARE'S
+ * src/Estimate.h. The device normalises on-board and the app normalises for
+ * display; if the two curves drift, the same crank reads differently depending
+ * on which side computed it, and nothing on screen says why.
+ * __tests__/tempMethods.test.ts pins them together.
+ *
+ * Returns the DIVISOR: r25 = rMeasured / factor(T).
+ */
+export function cdrTempFactor(tempC: number): number {
+  if (tempC <= -20) return 1.55;
+  if (tempC <= 0)   return 1.55 + (tempC - -20) * (1.20 - 1.55) / 20;
+  if (tempC <= 25)  return 1.20 + (tempC -   0) * (1.00 - 1.20) / 25;
+  if (tempC <= 60)  return 1.00 + (tempC -  25) * (0.95 - 1.00) / 35;
+  return 0.95;
+}
+
+/** R0 normalised to 25 C using the CDR's piecewise gains. */
+export function resistanceAt25C_Cdr(rMeasured: number, tempC: number): number {
+  const f = cdrTempFactor(tempC);
+  return f > 0 ? rMeasured / f : rMeasured;
+}
+
 /**
  * Lumped empirical constant tying 25 °C internal resistance to a CCA rating.
  *

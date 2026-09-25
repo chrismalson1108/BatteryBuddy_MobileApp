@@ -15,9 +15,14 @@ import { radius, space, type as T, useTheme } from './theme';
 
 function fmt(m: MethodResult): string {
   if (m.value == null) return '—';
-  return m.unit === 'days'
-    ? (m.value >= 365 ? `${(m.value / 365).toFixed(1)} yr` : `${Math.round(m.value)} d`)
-    : `${m.value.toFixed(1)}%`;
+  if (m.unit === 'days') {
+    return m.value >= 365 ? `${(m.value / 365).toFixed(1)} yr` : `${Math.round(m.value)} d`;
+  }
+  // Milliohms carry two decimals: a crank R0 is around 5 mOhm and the whole
+  // point of showing two temperature curves side by side is the gap between
+  // them, which one decimal would round away.
+  if (m.unit === 'mohm') return `${m.value.toFixed(2)} mΩ`;
+  return `${m.value.toFixed(1)}%`;
 }
 
 export function MethodComparison({

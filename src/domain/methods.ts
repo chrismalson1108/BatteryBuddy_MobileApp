@@ -15,6 +15,12 @@
  * a fabricated value would be taken most seriously.
  */
 
+// The two temperature curves live in estimation.ts and are imported rather
+// than restated here. This module is otherwise dependency-free, but a second
+// copy of a curve is how the app's normalisation and the firmware's drift
+// apart - which is the exact defect this comparison was added to expose.
+import { resistanceAt25C as arrheniusR25, resistanceAt25C_Cdr as cdrR25 } from './estimation';
+
 export interface MethodResult {
   id: string;
   label: string;
@@ -24,7 +30,7 @@ export interface MethodResult {
   caveat: string;
   /** null when the inputs are not there. Never a fallback. */
   value: number | null;
-  unit: '%' | 'days';
+  unit: '%' | 'days' | 'mohm';
   /** The team's own algorithm, to be rendered as the headline. */
   primary?: boolean;
 }
@@ -83,12 +89,21 @@ export function socMethods(i: SocInputs): MethodResult[] {
  * ------------------------------------------------------------------ */
 
 export interface SohInputs {
-  /** Temperature-normalised internal resistance, ohms. */
+  /** Temperature-normalised internal resistance, ohms. Arrhenius. */
   r0At25: number | null;
   /** The battery's rating as commissioned. */
   ratedCca: number | null;
   /** The monitor's own CCA estimate from the last crank. */
   measuredCca: number | null;
+  /**
+   * The SAME resistance normalised with the CDR's piecewise gains instead.
+   *
+   * ⚠️ PASSED IN RATHER THAN DERIVED HERE because this module has no
+   * temperature: r0At25 arrives already normalised, and re-deriving a raw
+   * resistance by inverting one curve to apply the other would compound both
+   * approximations. The caller has the raw crank and its temperature.
+   */
+  r0At25Cdr?: number | null;
 }
 
 export const R_NEW_ENDPOINT = (cca: number) => 5.4 / cca;
@@ -126,6 +141,15 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       // Not editorialising: this is what it computes, on the same data.
       caveat: 'Yields ~200% for a healthy battery — 2160 is the coulomb constant, not a resistance.',
       value: can ? sohFrom(r0At25!, R_NEW_CDR_SLIDE(ratedCca!)) : null,
+      unit: '%',
+    },
+    {
+      id: 'r0-endpoint-cdr',
+      label: 'Resistance vs rating, CDR temperature curve',
+      basis: "Same as above, but R₀ normalised with the CDR's four stated gains rather than Arrhenius.",
+      caveat: 'Agrees with the method above near 25 °C and diverges as the crank gets hotter or colder.',
+      value: i.r0At25Cdr != null && ratedCca != null && ratedCca > 0
+        ? sohFrom(i.r0At25Cdr, R_NEW_ENDPOINT(ratedCca)) : null,
       unit: '%',
     },
     {
@@ -196,6 +220,61 @@ export function eolMethods(i: EolInputs): MethodResult[] {
       caveat: 'Assumes decay is linear, which it is not near end of life — expect it to read late.',
       value: byTrend,
       unit: 'days',
+    },
+  ];
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Temperature normalisation - the two curves, shown rather than chosen
+ * ------------------------------------------------------------------ */
+
+export interface TempInputs {
+  /** Internal resistance exactly as measured, ohms. Not normalised. */
+  r0Raw: number | null;
+  /** The temperature it was measured at, Celsius. */
+  tempC: number | null;
+}
+
+/**
+ * ⚠️ THIS EXISTS BECAUSE THE TWO CURVES DIVERGE SHARPLY AWAY FROM 25 C - by
+ * 15 points of SOH at 38 C and 44 at 60 C - and the disagreement was
+ * invisible: the app normalised with
+ * Arrhenius, the CDR specifies piecewise gains, and whichever ran produced one
+ * plausible number with nothing on screen to say a choice had been made.
+ *
+ * Both are shown, each labelled with where it comes from. Neither is marked
+ * primary-as-correct: Arrhenius leads because it is what the app computes
+ * everywhere else, not because it has been judged the better model.
+ */
+export function tempMethods(i: TempInputs): MethodResult[] {
+  const { r0Raw, tempC } = i;
+  const can = r0Raw != null && r0Raw > 0 && tempC != null;
+  return [
+    {
+      id: 'temp-arrhenius',
+      label: 'Arrhenius (beta 1500 K)',
+      basis: 'A continuous exponential law, the standard physical model for how electrolyte conductivity moves with temperature.',
+      caveat: 'A general law, not fitted to this chemistry or these cells.',
+      value: can ? arrheniusR25(r0Raw, tempC) * 1000 : null,
+      unit: 'mohm',
+      primary: true,
+    },
+    {
+      id: 'temp-cdr',
+      label: 'CDR piecewise gains',
+      basis: "Our Critical Design Review's four stated points: -20 °C 1.55x, 0 °C 1.20x, 25 °C 1.00x, 60 °C 0.95x, linear between them.",
+      caveat: 'Only four points, so the shape between and beyond them is assumed. This is the curve the firmware applies on-board.',
+      value: can ? cdrR25(r0Raw, tempC) * 1000 : null,
+      unit: 'mohm',
+    },
+    {
+      id: 'temp-none',
+      label: 'As measured',
+      basis: 'The raw resistance, with no temperature correction at all.',
+      caveat: 'Included to show the size of the correction - a cold crank reads high and condemns a sound battery.',
+      value: can ? r0Raw * 1000 : null,
+      unit: 'mohm',
     },
   ];
 }
