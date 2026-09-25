@@ -17,6 +17,7 @@ import { AppState as RNAppState } from 'react-native';
 import * as Network from 'expo-network';
 import { SimTransport, SimScanner } from '../device/simTransport';
 import { isTransportFailure, syncToCloud } from '../lib/sync';
+import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
@@ -86,6 +87,8 @@ let netPoll: ReturnType<typeof setInterval> | null = null;
 void netPoll;
 let connUnsub: (() => void) | null = null;
 let socPersistCounter = 0;
+let realtimeChannel: { unsubscribe: () => void } | null = null;
+let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
 
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
@@ -126,6 +129,39 @@ export const useApp = create<AppState>((set, get) => ({
     // Not one minute for both - an idle sync is a round trip that usually
     // changes nothing, and pushToCloud checks the network and holds a mutex, so
     // the cost of the quiet path is worth keeping small.
+    // ⚠️ REALTIME IS A CUE TO RE-PULL, NOT THE PAYLOAD. The event carries the
+    // changed row, but applying it directly would be a second write path into
+    // SQLite with its own conflict rules, racing the one in pullEverything.
+    // Any change just triggers the sync that already exists, so exactly one
+    // place decides how remote and local reconcile.
+    //
+    // ⚠️ DEBOUNCED, BECAUSE A SYNC IS ITSELF A BURST OF CHANGES. Pushing 200
+    // cranks emits 200 events and this phone hears its OWN writes back, so an
+    // undebounced handler would answer its own upload with another sync, which
+    // uploads again. Two seconds collapses a burst into one pull.
+    const sb = supabase();
+    if (sb) {
+      const attach = (signedIn: boolean) => {
+        realtimeChannel?.unsubscribe();
+        realtimeChannel = null;
+        if (!signedIn) return;
+        const ch = sb.channel('fleet-changes');
+        for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
+          // No owner filter: RLS already scopes the stream to this account, and
+          // a DELETE under the default replica identity carries only the key,
+          // so an owner_id filter would silently drop deletions.
+          ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
+            if (realtimeDebounce) clearTimeout(realtimeDebounce);
+            realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
+          });
+        }
+        ch.subscribe();
+        realtimeChannel = ch as any;
+      };
+      void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
+      sb.auth.onAuthStateChange((_e, session) => attach(!!session));
+    }
+
     netPoll = setInterval(async () => {
       const { cloudPending, cloudSyncedAt } = get();
       const stale = Date.now() - (cloudSyncedAt ?? 0) > 5 * 60_000;
