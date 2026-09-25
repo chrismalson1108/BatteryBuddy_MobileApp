@@ -164,7 +164,15 @@ export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Tel
     // as a dead battery rather than as a missing sensor.
     volts: micro(dv.getInt32(6, true)),
     amps: micro(dv.getInt32(10, true)),
-    tempC: dv.getInt16(14, true) / 100,
+    // ⚠️ INT16_MIN IS "NO SENSOR", NOT -327.68 °C. The firmware sends it when
+    // TempSense does not answer - a bench dev kit, or a failed P3T1755 - and
+    // the comment beside that line in Ble.cpp asserts "the app maps it to
+    // null". It did not: volts and amps got the sentinel treatment and
+    // temperature was left as a bare read, so a missing sensor arrived as a
+    // real freezing reading. The health maths normalises resistance BY
+    // temperature, so that is not a cosmetic wrong number - it silently
+    // rewrites the battery's health.
+    tempC: dv.getInt16(14, true) === -32768 ? null : dv.getInt16(14, true) / 100,
     soc: flags & 0x10 ? socRaw / 1000 : null,
     soh: flags & 0x20 ? sohRaw / 1000 : null,
     netAh: dv.getInt32(20, true) / 1000,
@@ -187,7 +195,7 @@ export function encodeTelemetry(t: Telemetry, version = CONTRACT_VERSION): Uint8
   dv.setUint32(2, t.uptimeMs >>> 0, true);
   dv.setInt32(6, t.volts == null ? NOT_MEASURED : Math.round(t.volts * 1e6), true);
   dv.setInt32(10, t.amps == null ? NOT_MEASURED : Math.round(t.amps * 1e6), true);
-  dv.setInt16(14, Math.round(t.tempC * 100), true);
+  dv.setInt16(14, t.tempC == null ? -32768 : Math.round(t.tempC * 100), true);
   dv.setUint16(16, Math.round((t.soc ?? 0) * 1000), true);
   dv.setUint16(18, Math.round((t.soh ?? 0) * 1000), true);
   dv.setInt32(20, Math.round(t.netAh * 1000), true);
@@ -319,7 +327,10 @@ export function decodeCrankEvent(
     // every possible width exactly. 0 still means "this device reports no
     // axis", which is what the byte meant when it was padding.
     bucketMs: dv.getUint8(40) ? (dv.getUint8(40) * 64) / 1000 : null,
-    prePoints: dv.getUint8(41),
+    // ⚠️ UNITS OF FOUR. kPreBuckets is 977 at one conversion per point and byte
+    // 41 is a u8, so the firmware sends it quartered. Reading it raw put the
+    // trigger 722 points early and shifted every time on the trace by 185 ms.
+    prePoints: dv.getUint8(41) * 4,
     vMax:    v2 ? micro(dv.getInt32(42, true)) : null,
     iMax:    v2 ? micro(dv.getInt32(46, true)) : null,
     iAtVmin: v2 ? micro(dv.getInt32(50, true)) : null,
@@ -364,7 +375,7 @@ export function encodeCrankEvent(e: CrankEvent, size: number = SIZE.CRANK_RECORD
     dv.setInt16(58, e.tRecoverMs ?? 0, true);
     dv.setInt16(60, e.tCatchMs ?? 0, true);
   }
-  dv.setUint8(41, Math.max(0, Math.min(255, e.prePoints ?? 0)));
+  dv.setUint8(41, Math.max(0, Math.min(255, Math.round((e.prePoints ?? 0) / 4))));
   dv.setUint16(38, e.flags, true);
   return seal(b);
 }

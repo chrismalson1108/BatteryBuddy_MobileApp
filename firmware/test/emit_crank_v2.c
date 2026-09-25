@@ -69,7 +69,7 @@ int main(void){
   put_u16(b,38,flags);
   uint32_t bw64 = bucket_us/64u;
   put_u8(b,40,(uint8_t)(bw64>255?255:bw64));
-  put_u8(b,41,(uint8_t)(pre_points>255?255:pre_points));
+  put_u8(b,41,(uint8_t)((pre_points/4)>255?255:(pre_points/4)));
   put_i32(b,42,isfinite(v_max)?micros_of(v_max):INT32_MIN);
   put_i32(b,46,isfinite(i_max)?micros_of(i_max):INT32_MIN);
   put_i32(b,50,isfinite(i_at_vmin)?micros_of(i_at_vmin):INT32_MIN);

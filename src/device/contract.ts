@@ -202,7 +202,8 @@ export interface Telemetry {
   volts: number | null;
   /** A, signed: + = INTO the battery. null when there is no reading. */
   amps: number | null;
-  tempC: number;        // °C
+  /** °C, or null when the device has no temperature reading. */
+  tempC: number | null;
   /** 0..1, or null when the device says its estimate is not yet valid. */
   soc: number | null;
   soh: number | null;

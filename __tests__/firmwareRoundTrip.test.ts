@@ -16,7 +16,7 @@ import { decodeCrankEvent } from '../src/device/codec';
 import { CFlag, SIZE } from '../src/device/contract';
 
 const FROM_FIRMWARE =
-  '0100000015ec00000eb4b56a1024bc00785e6a0058a4addc43050000532300003702bf0e8514040004ff00d2d700fc42c20458a4addc05ff05ff1d0370037cf4';
+  '0100000015ec00000eb4b56a1024bc00785e6a0058a4addc43050000532300003702bf0e8514040004f400d2d700fc42c20458a4addc05ff05ff1d0370033155';
 
 const unhex = (s: string) => new Uint8Array((s.match(/../g) ?? []).map((h) => parseInt(h, 16)));
 
@@ -67,8 +67,11 @@ describe('a record packed by the firmware decodes correctly in the app', () => {
     // whole-millisecond field would have rounded this to 0, which the decoder
     // reads as "this device reports no axis".
     expect(e.bucketMs).toBeCloseTo(0.256, 6);
-    // pre_points saturates at 255 in a u8; the firmware's 977 clamps there, and
-    // that clamp is why kPreBuckets must not be read back as an exact count.
-    expect(e.prePoints).toBe(255);
+    // ⚠️ 976, NOT 977 AND NOT 255. kPreBuckets is 977 and byte 41 is a u8, so
+    // the firmware sends it in units of four; saturating instead told the app
+    // there were 255 points of history when there were 977 and shifted every
+    // time on the trace by 185 ms. The quantisation costs at most 3 points,
+    // which is 0.77 ms - less than one stored sample used to be.
+    expect(e.prePoints).toBe(976);
   });
 });

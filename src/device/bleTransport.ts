@@ -289,8 +289,9 @@ export class BleTransport implements Transport {
   async listCranks(sinceSeq = 0, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]> {
     const blob = await this.bulkTransfer(BulkOp.ListCranks, [sinceSeq], onProgress, 'Reading crank events');
     const out: CrankEvent[] = [];
-    for (let o = 0; o + SIZE.CRANK_RECORD <= blob.length; o += SIZE.CRANK_RECORD) {
-      out.push(decodeCrankEvent(blob, o));
+    const size = (this.contractVersion ?? 1) >= 2 ? SIZE.CRANK_RECORD : SIZE.CRANK_RECORD_V1;
+    for (let o = 0; o + size <= blob.length; o += size) {
+      out.push(decodeCrankEvent(blob, o, size));
     }
     return out;
   }

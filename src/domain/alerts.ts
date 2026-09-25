@@ -193,7 +193,9 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
       }
     }
 
-    if (t.tempC > 55) {
+    // ⚠️ null IS NOT COLD, AND IT IS NOT HOT EITHER. A missing sensor must not
+    // decide a temperature alert in either direction.
+    if (t.tempC != null && t.tempC > 55) {
       out.push({
         kind: 'temperature_extreme',
         severity: 'warn',
@@ -254,7 +256,9 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
     case 'alternator_high':
       return t?.volts != null && t.volts < OVERCHARGE_VOLTAGE - 0.2;
     case 'temperature_extreme':
-      return !!t && t.tempC < 48;
+      // A missing reading does not clear a heat alert - see the other
+      // clear-conditions above.
+      return t?.tempC != null && t.tempC < 48;
     case 'device_silent':
       return !!ctx.lastSeenAt && (ctx.now ?? Date.now() / 1000) - ctx.lastSeenAt < 86400;
     default:

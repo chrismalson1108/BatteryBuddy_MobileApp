@@ -140,9 +140,19 @@ export function socQuality(s: SocState): { label: string; detail: string } {
  * the sample skew during a 200 A/ms current slew produces a phase error that
  * swamps the measurement.
  */
-export function internalResistance(e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'>): number | null {
+export function internalResistance(
+  e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>,
+): number | null {
   const dV = e.vRest - e.vMin;
-  const dI = Math.abs(e.iPeak);
+  // ⚠️ iAtVmin, NOT iPeak, WHENEVER THE DEVICE REPORTS IT. dV is the sag AT THE
+  // VOLTAGE MINIMUM; iPeak is the largest draw of the whole crank, latched by a
+  // separate argmin at some other instant. Dividing one by the other is a ratio
+  // of two unrelated moments, which is exactly the fiction a simultaneous-
+  // sampling ADC exists to prevent - the firmware was corrected for this and
+  // the app was left doing it. iAtVmin is the current from the same conversion
+  // that produced vMin; iPeak remains the fallback for contract-v1 devices,
+  // which do not send one.
+  const dI = Math.abs(e.iAtVmin ?? e.iPeak);
   if (dI < 20 || dV <= 0) return null; // not a real crank
   return dV / dI;
 }
