@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FlatList, View, Text, Pressable, useWindowDimensions } from 'react-native';
+import { FlatList, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import * as DB from '../../db';
@@ -18,19 +18,53 @@ export default function HistoryScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
   const fleet = useApp((s) => s.fleet);
+  const transport = useApp((s) => s.transport);
+  const connection = useApp((s) => s.connection);
+  const activeDeviceId = useApp((s) => s.activeDeviceId);
+  const pushToCloud = useApp((s) => s.pushToCloud);
 
   const summary = fleet.find((f) => f.vehicle.id === id);
   const deviceId = summary?.device?.device_id ?? null;
+  const live = activeDeviceId === deviceId && connection.phase === 'ready';
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  const [haveWave, setHaveWave] = useState<Set<number>>(new Set());
+  const [fetching, setFetching] = useState<number | null>(null);
+
+  // ⚠️ THE SUMMARY AND THE WAVEFORM ARE DIFFERENT DOWNLOADS, AND ONLY ONE IS
+  // CHEAP. A crank record is 64 bytes and every new one arrives automatically;
+  // its waveform is up to 32 KB and takes seconds over BLE at 12 ms a frame.
+  // Pulling every trace on sync would make each connect a minute-long transfer
+  // for data the user may never open - so the list shows which ones are held
+  // locally and lets one be fetched deliberately.
+  const fetchWave = async (c: CrankEvent) => {
+    if (!deviceId || !transport) return;
+    setFetching(c.seq);
+    try {
+      const w = await transport.getWaveform(c.seq, {
+        bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs,
+      });
+      if (w?.length) {
+        await DB.saveWaveform(deviceId, c.seq, w);
+        setHaveWave(await DB.waveformSeqs(deviceId));
+        void pushToCloud();
+      }
+    } catch (e: any) {
+      Alert.alert('Could not download', e?.message ?? String(e));
+    } finally { setFetching(null); }
+  };
 
   useEffect(() => { nav.setOptions({ title: summary ? `${summary.vehicle.name} history` : 'History' }); }, [nav, summary]);
 
   const load = useCallback(async () => {
     if (!deviceId) return;
     setCranks(await DB.listCranks(deviceId, 300, summary?.battery?.id ?? null));
+    setHaveWave(await DB.waveformSeqs(deviceId));
   }, [deviceId, summary?.battery?.id]);
 
-  useEffect(() => { void load(); }, [load]);
+  // Same staleness bug the vehicle screen had: `load` only changes identity
+  // when the device or battery id does, so this ran once and never saw anything
+  // a sync had written since. `fleet` is rebuilt by every sync path.
+  useEffect(() => { void load(); }, [load, fleet]);
 
   if (!cranks.length) {
     return <Screen><EmptyState title="No crank events yet" body="Once the engine is started with the monitor connected, each start is recorded here." /></Screen>;
@@ -85,7 +119,22 @@ export default function HistoryScreen() {
                   <Text style={[T.label, { color: weak ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {r ? `${(r * 1000).toFixed(1)} mΩ` : '—'}
                   </Text>
-                  {weak ? <Pill label="Weak" color={t.watch} /> : null}
+                  <Row gap={6}>
+                    {weak ? <Pill label="Weak" color={t.watch} /> : null}
+                    {haveWave.has(item.seq)
+                      ? <Pill label="Graph" color={t.good} />
+                      : live
+                        ? <Pressable
+                            onPress={(e) => { e.stopPropagation?.(); void fetchWave(item); }}
+                            hitSlop={8}
+                          >
+                            <Pill
+                              label={fetching === item.seq ? 'Getting…' : 'Get graph'}
+                              color={t.textDim}
+                            />
+                          </Pressable>
+                        : null}
+                  </Row>
                 </View>
               </Row>
             </Card>

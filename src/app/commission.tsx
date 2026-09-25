@@ -3,6 +3,7 @@ import { ScrollView, View, Text, TextInput, Pressable, Alert, KeyboardAvoidingVi
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import * as DB from '../db';
+import { supabase } from '../lib/supabase';
 import { useApp } from '../state/store';
 import { CHEMISTRY_LABEL, Chemistry, type DeviceConfig } from '../device/contract';
 import { BCI_GROUPS, dateCodeToEpoch, findGroup, groupDefaults, searchGroups, type BarcodeReading, type GroupSpec } from '../domain/batteryCatalog';
@@ -41,11 +42,12 @@ export default function CommissionScreen() {
   const [brand, setBrand] = useState(b?.brand ?? '');
   const [installedAt, setInstalledAt] = useState<number>(b?.installed_at ?? Math.floor(Date.now() / 1000));
   const [scan, setScan] = useState<BarcodeReading | null>(null);
+  const [recalled, setRecalled] = useState<string | null>(null);
 
   useEffect(() => () => cancelScan(), []);
 
   const openScanner = () => {
-    awaitScan((r) => {
+    awaitScan(async (r) => {
       setScan(r);
       if (r.groupSize) {
         const g = findGroup(r.groupSize);
@@ -53,6 +55,43 @@ export default function CommissionScreen() {
       }
       if (r.cca) setCca(String(r.cca));
       if (r.dateCodes.length) setInstalledAt(dateCodeToEpoch(r.dateCodes[0]));
+
+      // ⚠️ THE SCAN CANNOT LOOK SPECS UP, SO IT REMEMBERS THEM INSTEAD. No
+      // public database maps a car-battery barcode to its CCA and Ah - the
+      // codes are manufacturer or retailer internal - and interpretBarcode()
+      // only recovers what happens to be encoded in the string itself, which
+      // for most labels is nothing. What IS reliable is that the same SKU scans
+      // the same code, so the ratings typed for the first battery of a type
+      // fill in the second, and a replacement of the same part fills itself in.
+      //
+      // Local first, then the mirror: a battery commissioned on another phone
+      // under the same account should count as "entered before".
+      try {
+        let known = await DB.batteryByBarcode(r.raw);
+        if (!known) {
+          const sb = supabase();
+          if (sb) {
+            const { data } = await sb.from('batteries')
+              .select('*').eq('barcode_raw', r.raw)
+              .order('installed_at', { ascending: false }).limit(1);
+            if (data?.length) known = data[0] as any;
+          }
+        }
+        if (known) {
+          // Only into fields the user has not already filled, and never over
+          // something the barcode itself encoded - a remembered value is weaker
+          // evidence than one printed on the label.
+          if (known.rated_cca && !r.cca) setCca((c) => c || String(known!.rated_cca));
+          if (known.rated_ah) setAh((a) => a || String(known!.rated_ah));
+          if (known.brand) setBrand((b2) => b2 || known!.brand!);
+          if (known.group_size && !r.groupSize) {
+            const g = findGroup(known.group_size);
+            if (g) setGroup((cur) => cur ?? g);
+          }
+          if (known.chemistry != null) setChemistry((c) => c ?? (known!.chemistry as Chemistry));
+          setRecalled(known.brand ?? known.group_size ?? 'a battery you entered before');
+        }
+      } catch { /* a failed recall must not block commissioning */ }
     });
     router.push('/scan');
   };
@@ -177,6 +216,16 @@ export default function CommissionScreen() {
                   <Caption>Scanned code</Caption>
                   <Text selectable style={[T.mono, { color: t.text, marginTop: 2 }]}>{scan.raw}</Text>
                   <Caption style={{ marginTop: space.sm }}>{scan.note}</Caption>
+                  {/* ⚠️ SAY THAT THE VALUES WERE REMEMBERED, NOT READ. A number
+                      recovered from a previous entry and a number decoded from
+                      the label deserve different trust, and filling fields
+                      silently would present the first as the second. */}
+                  {recalled ? (
+                    <Caption style={{ marginTop: space.sm, color: t.good }}>
+                      Filled in from {recalled} — you have scanned this code before. Check the values below; nothing
+                      here was read off the label.
+                    </Caption>
+                  ) : null}
                 </Card>
               ) : null}
 

@@ -678,3 +678,34 @@ export async function listCranksForSyncSince(
     [deviceId, sinceSeq, limit]);
   return rows.map((r) => ({ ...rowToCrank(r), batteryId: r.battery_id ?? null }));
 }
+
+/** Which cranks on this device already have a stored waveform. */
+export async function waveformSeqs(deviceId: string): Promise<Set<number>> {
+  const rows = await (await db()).getAllAsync<{ seq: number }>(
+    'SELECT seq FROM waveforms WHERE device_id = ?', [deviceId]);
+  return new Set(rows.map((r) => r.seq));
+}
+
+/** Every device, with the vehicle it is paired to (null when unpaired). */
+export async function listDevicesWithVehicle(): Promise<Array<DeviceRow & { vehicle_name: string | null }>> {
+  return (await db()).getAllAsync<DeviceRow & { vehicle_name: string | null }>(
+    `SELECT d.*, v.name AS vehicle_name
+       FROM devices d LEFT JOIN vehicles v ON v.id = d.vehicle_id
+      ORDER BY d.last_seen_at DESC`);
+}
+
+/**
+ * A previously-commissioned battery with this barcode.
+ *
+ * ⚠️ THIS IS THE WHOLE "SCAN TO FILL IN THE SPECS" FEATURE, AND IT HAS TO BE,
+ * because no public database maps a battery barcode to its ratings. The codes
+ * printed on car batteries are manufacturer- or retailer-internal; there is no
+ * lookup to call. What IS reliable is that the same SKU scans the same code, so
+ * the second battery of a given type fills itself in from the first one the
+ * owner typed. Promising a lookup we cannot perform would be worse than typing.
+ */
+export async function batteryByBarcode(code: string): Promise<BatteryRow | null> {
+  return (await db()).getFirstAsync<BatteryRow>(
+    `SELECT * FROM batteries WHERE barcode_raw = ?
+      ORDER BY installed_at DESC NULLS LAST, created_at DESC LIMIT 1`, [code]);
+}
