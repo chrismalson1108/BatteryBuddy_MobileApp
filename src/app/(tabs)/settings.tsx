@@ -18,7 +18,7 @@ import { syncToCloud } from '../../lib/sync';
 export default function SettingsScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { fleet, refreshFleet, disconnect } = useApp();
+  const { fleet, refreshFleet, disconnect , pushToCloud } = useApp();
   const [busy, setBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudReady = isCloudConfigured();
@@ -54,14 +54,48 @@ export default function SettingsScreen() {
     } finally { setBusy(false); }
   };
 
-  const wipe = () => {
+  /**
+   * ⚠️ THIS IS A CACHE RESET AND IT MUST BE MADE TO BE ONE. resetAll() drops
+   * every local table, and the only reason that is survivable is the mirror -
+   * so it is survivable exactly when everything has actually reached the
+   * mirror, and catastrophic when it has not. It used to run unconditionally
+   * behind the word "Delete", including on a phone holding crank waveforms that
+   * had never synced, which the device ring has by now overwritten. Those are
+   * unrecoverable.
+   *
+   * So: refuse while signed out, force a sync first, and refuse again if
+   * anything is still pending afterwards. The user loses a button press, not a
+   * measurement.
+   */
+  const wipe = async () => {
+    if (account.kind !== 'linked') {
+      Alert.alert(
+        'Sign in first',
+        'Everything on this phone would be gone for good — there is no account holding a copy of it. '
+        + 'Sign in, let it sync, and this becomes safe.',
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      await pushToCloud();
+    } finally { setBusy(false); }
+    if (useApp.getState().cloudPending) {
+      Alert.alert(
+        'Not everything is backed up yet',
+        'Some measurements have not reached your account, and crank waveforms cannot be re-collected once the '
+        + "monitor's ring overwrites them. Try again when the status above reads as mirrored.",
+      );
+      return;
+    }
     Alert.alert(
-      'Delete all local data?',
-      'Every vehicle, battery record, crank event and reading stored on this phone will be removed. This cannot be undone.',
+      'Reset this phone?',
+      'It clears the local copy only. Everything is in your account and comes back the next time this phone '
+      + 'syncs — nothing is deleted.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete everything', style: 'destructive',
+          text: 'Reset', style: 'destructive',
           onPress: async () => {
             await disconnect();
             await DB.resetAll();
@@ -226,7 +260,7 @@ export default function SettingsScreen() {
 
         <SectionHeader title="Danger zone" />
         <Card>
-          <Button label="Delete all local data" variant="danger" onPress={wipe} />
+          <Button label="Reset local copy" variant="secondary" onPress={() => void wipe()} />
         </Card>
       </ScrollView>
     </Screen>
