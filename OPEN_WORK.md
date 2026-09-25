@@ -286,7 +286,9 @@ Deliberately NOT done, and each needs a decision rather than time:
   App Store justification for always-on location.
 - **A true heat map** (density shading) rather than a coloured route. The route
   answers Chris's question; a heat map needs many drives over the same roads
-  before it shows anything a line does not.
+  before it shows anything a line does not. `react-native-maps` already exports
+  a `Heatmap` component, so the work is the weighting (current magnitude per
+  point) and the data, not the rendering.
 - **Android maps.** `react-native-maps` on Android needs a Google Maps API key
   in the manifest. iOS uses Apple Maps and needs nothing. The same trap as the
   other project's `mapsAvailable()`.
