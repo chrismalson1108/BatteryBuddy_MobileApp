@@ -15,6 +15,10 @@
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
 import { isTransportFailure, remoteDeviceIsFresher } from '../domain/transport';
+// Imported lazily inside the function would be cleaner, but sync.ts is not a
+// React module and the store has no import cycle back to it.
+import { useApp } from '../state/store';
+import { Command } from '../device/contract';
 
 export { isTransportFailure };
 
@@ -668,6 +672,22 @@ export async function syncToCloud(): Promise<SyncResult> {
     failures.push(`restore: ${e?.message ?? String(e)}`);
   }
 
+  /* ---- tell the device what actually reached the cloud ------------------ *
+   * ⚠️ ONLY WHEN THE PUSH ACTUALLY SUCCEEDED. This is the phone vouching for a
+   * hop the device cannot see, and it is what lets the device treat a stored
+   * waveform as recoverable. Sending it after a failed or partial push would
+   * be telling the board its data is safe when it is not - the one lie in this
+   * system that costs a measurement.
+   *
+   * ⚠️ AND ONLY UP TO THE HIGHEST seq WHOSE WAVEFORM IS IN THE MIRROR, not the
+   * highest crank. A crank summary syncs long before its 32 KB waveform does,
+   * so a watermark taken from crank_events would declare waveforms durable
+   * that had never left the phone.
+   */
+  if (!failures.length) {
+    try { await reportDurableToDevice(); } catch { /* best effort; the device just stays cautious */ }
+  }
+
   return {
     pushed: {
       vehicles: pushedVehicles, batteries: pushedBatteries,
@@ -691,4 +711,36 @@ export async function syncToCloud(): Promise<SyncResult> {
           : `${failures.length} item(s) did not sync: ${failures.find((f) => !isTransportFailure(f)) ?? failures[0]}`)
       : undefined,
   };
+}
+
+
+/**
+ * Tell the connected monitor how far its data has genuinely got.
+ *
+ * Deliberately separate from the push itself so it can be a no-op whenever
+ * anything is uncertain: no device connected, an older firmware, a partial
+ * sync. A device that is never told simply keeps treating every waveform as
+ * irreplaceable, which is the safe direction.
+ */
+async function reportDurableToDevice(): Promise<void> {
+  const { transport, activeDeviceId } = useApp.getState();
+  if (!transport || !activeDeviceId) return;
+
+  const sb = supabase();
+  if (!sb) return;
+
+  // The highest seq whose WAVEFORM the mirror holds. Summaries run ahead of
+  // waveforms, so this is the only honest number.
+  const { data, error } = await sb
+    .from('waveforms').select('seq')
+    .eq('device_id', activeDeviceId)
+    .order('seq', { ascending: false }).limit(1);
+  if (error || !data?.length) return;
+
+  const durable = Number(data[0].seq);
+  if (!Number.isFinite(durable) || durable <= 0) return;
+
+  const arg = new Uint8Array(4);
+  new DataView(arg.buffer).setUint32(0, durable >>> 0, true);
+  await transport.sendCommand(Command.SetDurableSeq, arg);
 }

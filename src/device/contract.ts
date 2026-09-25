@@ -230,6 +230,20 @@ export enum Command {
   OtaFinish = 0x0b,
   /** No argument. Nothing to undo — the partial image never left the inactive partition. */
   OtaAbort = 0x0c,
+  /** u32 seq. The phone has RECEIVED every crank up to this. Does not authorise anything. */
+  SetAckedSeq = 0x0d,
+  /**
+   * u32 seq. The phone has confirmed the CLOUD holds every crank up to this.
+   *
+   * ⚠️ THE DEVICE CANNOT SEE SUPABASE — it has no WiFi, and there are two hops.
+   * This is the phone vouching for the second one, and it is the only thing
+   * that lets the device treat a stored waveform as recoverable. Send it only
+   * after a push has actually succeeded, never after a local write.
+   *
+   * Both watermarks only move forward on the device, so a phone restored from
+   * a backup cannot wind them back.
+   */
+  SetDurableSeq = 0x0e,
   ForgetWifi = 0x0a,
 }
 
