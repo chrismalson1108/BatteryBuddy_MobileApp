@@ -49,51 +49,6 @@ way the PGA-loading change did, or those boards will jump 2 % the other way.
 
 Full derivation, with the LCSC lookups: `Senior Design PCB/current/VERSION.md` §3.
 
-### 1. HIGH — a fresh commission stores every crank with `battery_id = NULL`, permanently
-`src/state/store.ts:230` · `src/app/connect.tsx:79` · `src/app/commission.tsx:74`
-
-This is the demo path exactly: empty fleet → "Add a monitor" (`index.tsx:40`,
-no `vehicleId`) → `connectTo(d, null)` → `activeVehicleId` stays null →
-`/commission` creates the vehicle and battery but never sets `activeVehicleId`
-→ Sync runs with `battery = null` → every crank is inserted with a NULL
-battery. `refreshFleet` then reads `listCranks(deviceId, 30, battery.id)`, gets
-zero rows, and reports `insufficient-data` forever. Nothing re-stamps those
-rows, and `maxCrankSeq` excludes them from any refetch, so the condition is
-permanent for the life of the install.
-
-**Fix:** set `activeVehicleId` in `commission.tsx` after `createVehicle`; in
-`store.sync()`, fall back to the device row's `vehicle_id` rather than writing
-NULL. ~20 min, client-only, ships over the air.
-
-### 2. HIGH — the device's crank `seq` resets to 1 on every power cycle, and no crank ever syncs again
-`firmware/main/bb_state.c:96-100` · `src/state/store.ts:232`
-
-`bb_state_init()` does `memset(&S, 0, sizeof S); S.next_seq = 1;` and the only
-NVS blob is `S.cfg`. The device id is MAC-derived, so it is stable across the
-reset while the seq namespace collides. The phone holds `maxCrankSeq = N`, asks
-for `seq > N`, and gets nothing — silently, forever, while the 200-slot RAM ring
-rotates the evidence out. An ESP32 on a bench gets power-cycled constantly.
-
-`docs/ARCHITECTURE.md:89` already prescribes the boot counter that would fix it.
-
-**Fix without reflashing:** `Telemetry.crankCount` is already decoded
-(`src/device/contract.ts:185`) — in `store.sync()`, if the device's count is
-below local `maxCrankSeq`, treat it as a reboot and pass `since = 0`.
-**Durable fix:** boot counter in NVS, key on `(device_id, boot_id, seq)`.
-
-### 3. MEDIUM — a baseline is adopted from *any* battery lacking one, so a used battery reads 100 % forever
-`src/state/store.ts:236-243`
-
-The comment says "if this battery has no baseline yet **and it was commissioned
-as new**", but only the first half is tested. Commission a battery that is
-already three years old and its current, degraded resistance becomes its
-"when new" reference — so it reports ~100 % health for the rest of its life.
-This is the same failure direction as the raw-baseline bug fixed in `3bda815`:
-the device silently stops being able to condemn anything.
-
-**Fix:** only adopt a baseline when the battery was commissioned as new — the
-commission flow knows this and the column exists (`baseline_source`).
-
 ---
 
 ## Open — fix eventually
@@ -147,23 +102,10 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Blocked on Chris — cannot be done from this machine
 
-1. **`supabase/migrations/20260925120000_location_points.sql` is written and NOT
-   applied.** `npx supabase db push --linked` fails with a 403: the CLI keychain
-   on this Mac is signed in as the GoHustlr account, which has no access to this
-   project. `docs/SUPABASE.md` already documents the fix — put a personal access
-   token (`sbp_...`, from <https://supabase.com/dashboard/account/tokens> signed
-   in as the account that owns this project) into `.env.local` as
-   `SUPABASE_ACCESS_TOKEN`, then `npm run supabase:doctor` and
-   `npm run supabase -- db push --linked`. A token is a credential, so it is his
-   to paste, not mine to handle.
-   Until then routes are recorded and drawn from the phone's own SQLite and are
-   simply not mirrored. The push is in its own try/catch precisely so the missing
-   table cannot take the device upload down with it.
-
-2. **Firmware 0.13.0 is committed and pushed and has not been flashed.** No ESP32
+1. **Firmware 0.13.0 is committed and pushed and has not been flashed.** No ESP32
    is attached to this Mac and the firmware toolchain is on his Windows PC.
 
-3. **`zero` on the serial console, once, before coulomb counting means anything.**
+2. **`zero` on the serial console, once, before coulomb counting means anything.**
    The current zero is the only genuinely per-board calibration.
 
 ## Asked for by Chris and not yet built
@@ -301,6 +243,48 @@ group size. Not yet looked at properly.
 ---
 
 ## Closed
+
+### The Supabase guard that could never pass (2026-09-25)
+`scripts/supabase-doctor.sh` failed whenever `projects list` mentioned GoHustlr,
+on the premise that the two Supabase accounts are disjoint. They are not: the
+account Chris signs into is a member of BOTH organisations, and a Supabase PAT
+is account-wide — the "Choose token scope" menu offers only an experimental-API
+scope, not a per-project one. So **no token this account can mint ever passed**,
+and the check reported "the WRONG token is in .env.local" about the only token
+there was. A guard that cannot pass is worse than none: the next person reads
+the failure, decides it is wrong, and runs the migration with nothing checked.
+
+Re-aimed at what actually decides where SQL lands. `db push --linked` targets
+`supabase/.temp/project-ref`, so the doctor now asserts that file equals Battery
+Buddy's ref BY REF (a name match would be fuzzy), refuses outright if it is
+GoHustlr's, still fails if the token cannot reach Battery Buddy, and prints the
+both-orgs visibility as information rather than an error. Proven to discriminate
+by staging a GoHustlr link and an empty link — both refused — before the real
+push.
+
+### Eleven migrations had never been applied (2026-09-25)
+`migration list` showed only the two from 2026-08-20 applied remotely; every
+schema change from 2026-09-24 onward — waveforms, samples, battery catalog, the
+crank contract v2, realtime publication, archived vehicles, firmware releases,
+CRC32, alert resolution, estimator state, OCV provenance — was local-only,
+because the CLI here could not authenticate at all. All thirteen are applied
+now. The set was safe to push over possible hand-applied SQL because every
+`create table` is `if not exists` and every policy is drop-then-create; that was
+checked before pushing, not after.
+
+### 1. HIGH — every crank after commissioning stored with `battery_id = NULL`
+Fixed 2026-09-25: `sync()` falls back to the `devices` pairing when
+`activeVehicleId` is missing, and re-stamps rows already orphaned.
+
+### 2. HIGH — the device's crank `seq` resets to 1 on every power cycle
+Fixed 2026-09-25 (client half): a `crankCount` below the local max is treated as
+a reboot and the fetch restarts from zero. The durable boot-counter fix is still
+outstanding and needs firmware.
+
+### 3. MEDIUM — a baseline adopted from any battery lacking one
+Already fixed in the code before this session and never moved here — the
+`installedRecently` check is in `store.sync()` with its comment.
+
 
 - **The device's SOC and SOH estimators were never running.** soc::Tracker was
   fed samples and never anchored, so closeWindow() returned on its first line
