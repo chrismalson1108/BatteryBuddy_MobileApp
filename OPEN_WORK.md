@@ -113,6 +113,44 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
+### PLAN agreed 2026-09-25 — raw data, reclaim, reboot, export
+
+Four workstreams. Order is by dependency, not by size: nothing can be exported
+that was not stored, and nothing can be reclaimed that is not known durable.
+
+**P1 - a reboot changes nothing.** "If it reboots, then so what?" Everything
+the estimators learn currently lives in RAM only: `Soc::Tracker`'s soc,
+anchored flag, the 8 learned efficiency gains, and the trip accumulators. A
+power cut, a blown fuse or an OTA update throws all of it away and restarts
+from published defaults. ⚠️ The restored SOC must carry an AS-OF timestamp and
+lose confidence with age: the car keeps drawing parasitic current while the
+board is unpowered, so a value from a week ago is a guess, not a measurement.
+NVS, written on a cadence that respects erase cycles.
+
+**P2 - raw inputs for everything, not just cranks.** A crank already stores its
+raw waveform. SOC, coulomb counting and OCV store only the ANSWER. Expose the
+inputs over BLE: amp-seconds in/out, the learned gain table, V0/V1/V2 with
+their timestamps, and R0 with the temperature it was measured at, unnormalised.
+
+**P3 - those raw inputs stored on the phone and in Supabase**, same as crank
+data, so any version of the maths can be re-run over recorded history. This is
+what makes the CDR-vs-Arrhenius comparison answerable about the PAST rather
+than only going forward.
+
+**P4 - flash reclaim, driven by the phone.** The ESP32 has no WiFi and cannot
+see Supabase, so the phone tells it. Two marks in NVS: received-by-phone and
+confirmed-in-cloud; only the second authorises reuse, and reclaim is lazy - a
+waveform is dropped when the space is needed, not when it becomes eligible.
+Separating the 96-byte summary from the 32 KB waveform takes the device from 12
+remembered cranks to thousands.
+
+**P5 - an export you can aim.** Today it is one button producing one combined
+CSV. It should let you choose vehicle, data type, date range and specific
+cranks; emit raw numbers as well as derived; and include the graphs.
+
+---
+
+
 **This section exists because things he asked for got lost in a long session.**
 "Remove the demo vehicles button" was asked for once, not done, and had to be
 asked for again. Anything he says to do goes here the moment he says it, before
