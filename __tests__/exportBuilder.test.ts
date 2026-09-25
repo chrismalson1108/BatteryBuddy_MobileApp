@@ -7,7 +7,7 @@
  * real car whose vehicle row had been re-created. The builder is pure so that
  * class of defect is visible here instead of in a spreadsheet weeks later.
  */
-import { buildExport, slug, waveformSvg, type ExportInput } from '../src/domain/exportBuilder';
+import { buildExport, slug, waveformSvg, ocvSvg, type ExportInput } from '../src/domain/exportBuilder';
 import { DEFAULT_SELECTION, toggle, inRange, type ExportSelection } from '../src/domain/exportSelection';
 import { resistanceAt25C, resistanceAt25C_Cdr } from '../src/domain/estimation';
 
@@ -37,6 +37,12 @@ function input(over: Partial<ExportInput> = {}): ExportInput {
     samples: { dev1: [{ epoch_s: 1_790_000_200, volts: 12.5, amps: -0.05, temp_c: 21, soc: 73 }] },
     rollups: { dev1: [{ hour_s: 1_790_000_000, v_min: 12.4, v_max: 14.1, v_avg: 12.7,
                         a_avg: 0.2, temp_avg: 22, soc_avg: 75 }] },
+    estimator: { dev1: [{ read_at: 1_790_000_300, anchored: 1, trip_chg_as: 4820.5,
+                          trip_dsg_as: -1260.25, gains_chg: '[0.7,0.8,0.91,0.88]',
+                          gains_dsg: '[1,1,1,1]', last_ocv_volts: 12.55,
+                          last_ocv_temp_c: 21.5, last_ocv_epoch: 1_790_000_100,
+                          last_ocv_rested_s: 7200, state_saved_at: 1_790_000_250,
+                          reboots: 3, rated_cca: 600 }] },
     alerts: [{ id: 'a1', vehicle_id: 'v1', kind: 'crank_weak', severity: 'warn',
                title: 'weak start', body: 'dipped to 6.97 V', created_at: 1_790_000_000,
                acknowledged_at: null, resolved_at: null }],
@@ -45,7 +51,8 @@ function input(over: Partial<ExportInput> = {}): ExportInput {
 }
 
 const all: ExportSelection = { ...DEFAULT_SELECTION, kinds: [
-  'vehicles', 'batteries', 'cranks', 'waveforms', 'ocv', 'samples', 'rollups', 'alerts', 'graphs'] };
+  'vehicles', 'batteries', 'cranks', 'waveforms', 'ocv', 'samples', 'rollups',
+  'alerts', 'graphs', 'estimator'] };
 const names = (es: { name: string }[]) => es.map((e) => e.name).sort();
 const text = (es: any[], n: string) =>
   new TextDecoder().decode(es.find((e) => e.name === n)!.data);
@@ -55,7 +62,9 @@ describe('the file set follows the selection', () => {
     expect(names(buildExport(all, input()))).toEqual([
       'README.txt', 'alerts.csv', 'batteries.csv',
       'cranks/toyota-grandpa-car.csv',
+      'estimator/toyota-grandpa-car.csv',
       'graphs/toyota-grandpa-car-crank-1.svg',
+      'graphs/toyota-grandpa-car-resting-voltage.svg',
       'ocv/toyota-grandpa-car.csv',
       'rollups/toyota-grandpa-car.csv',
       'samples/toyota-grandpa-car.csv',
@@ -140,6 +149,31 @@ describe('raw beside derived, never instead of it', () => {
   });
 });
 
+describe('the raw estimator series', () => {
+  test('the learned gains are split into plottable columns', () => {
+    // Stored as JSON because they are read and written as a set; exported as
+    // columns because a spreadsheet cannot plot a JSON array, and watching a
+    // gain converge over weeks is the main reason to keep the series.
+    const csv = text(buildExport(all, input()), 'estimator/toyota-grandpa-car.csv');
+    const head = csv.split('\n')[0];
+    expect(head).toContain('gain_chg_mild');
+    expect(csv.split('\n')[1]).toContain('0.91');
+  });
+
+  test('amp-seconds are exported undivided, with the capacity beside them', () => {
+    const csv = text(buildExport(all, input()), 'estimator/toyota-grandpa-car.csv');
+    const head = csv.split('\n')[0].split(',');
+    const cells = csv.split('\n')[1].split(',');
+    expect(Number(cells[head.indexOf('trip_chg_As')])).toBe(4820.5);
+    expect(Number(cells[head.indexOf('rated_cca')])).toBe(600);
+  });
+
+  test('a malformed gain blob yields empty cells, not a crash', () => {
+    const d = input({ estimator: { dev1: [{ ...input().estimator.dev1[0], gains_chg: 'not json' }] } });
+    expect(() => buildExport(all, d)).not.toThrow();
+  });
+});
+
 describe('the awkward cases', () => {
   test("the waveform time axis is the point's own tMs, not index x bucket", () => {
     // The bucket DOUBLES once the 8192-point buffer fills, so index x bucket
@@ -203,6 +237,79 @@ describe('the awkward cases', () => {
 
   test('the README explains both temperature curves', () => {
     expect(text(buildExport(all, input()), 'README.txt')).toMatch(/arrhenius[\s\S]*cdr/i);
+  });
+
+  test('the crank graph carries the values, not just the trace', () => {
+    // Chris asked whether the export could include the chart he sees on the
+    // crank screen WITH its numbers. A trace alone is a squiggle; the labels
+    // are what make it a measurement.
+    const svg = new TextDecoder().decode(
+      buildExport(all, input()).find((e) => e.name.endsWith('crank-1.svg'))!.data);
+    for (const label of ['Terminal voltage at rest', 'Lowest point',
+                         'Starter current (peak)', 'Duration', 'Temperature',
+                         'Internal resistance (as measured)', 'Battery rating']) {
+      expect(svg).toContain(label);
+    }
+    expect(svg).toContain('12.60');      // v_rest, from the fixture
+    expect(svg).toContain('6.200 m');    // r_int 0.0062 ohm rendered in milliohms
+  });
+
+  test('a value the device never recorded says so instead of showing zero', () => {
+    // A v1 board has no iAtVmin. Printing "0 A" would make a missing
+    // measurement look like a taken one.
+    const d = input({ cranks: { dev1: [crank({ iAtVmin: null })] },
+                      waveforms: { dev1: [{ seq: 1, points: [
+                        { tMs: 0, volts: 12.6, amps: 0 },
+                        { tMs: 0.256, volts: 9.1, amps: -420 }] }] } });
+    const svg = new TextDecoder().decode(
+      buildExport(all, d).find((e) => e.name.endsWith('crank-1.svg'))!.data);
+    expect(svg).toContain('not recorded');
+  });
+
+  test('the dip marker sits where the dip actually is, not where a field says', () => {
+    const pts = [{ tMs: 0, volts: 12.6, amps: 0 }, { tMs: 1, volts: 7.2, amps: -500 },
+                 { tMs: 2, volts: 11.9, amps: -60 }];
+    const svg = waveformSvg(pts, 'x', { vRest: 12.6, vMin: 7.2 });
+    expect(svg).toContain('7.20 V at 1 ms');
+  });
+
+  test('the resting-voltage chart labels first, latest and lowest', () => {
+    const svg = ocvSvg([
+      { epoch_s: 1_790_000_000, volts: 12.6, temp_c: 20, rested_s: 7200 },
+      { epoch_s: 1_790_086_400, volts: 12.1, temp_c: 18, rested_s: 7200 },
+      { epoch_s: 1_790_172_800, volts: 12.4, temp_c: 19, rested_s: 7200 },
+    ], 'resting');
+    expect(svg).toContain('first 12.60 V');
+    expect(svg).toContain('lowest 12.10 V');
+    expect(svg).toContain('latest 12.40 V');
+  });
+
+  test('the SVG is well-formed and nothing escapes the viewBox', () => {
+    // A hand-written SVG that a browser refuses to open fails at the reader's
+    // end, days later, with nothing here to have caught it.
+    const svg = new TextDecoder().decode(
+      buildExport(all, input()).find((e) => e.name.endsWith('crank-1.svg'))!.data);
+    const w = Number(/width="(\d+)"/.exec(svg)![1]);
+    const xs = [...svg.matchAll(/[xc]x?="([\d.]+)"/g)].map((m) => Number(m[1]));
+    expect(Math.max(...xs)).toBeLessThanOrEqual(w);
+    // Balanced tags: every <text> closes, and the root closes.
+    expect((svg.match(/<text /g) || []).length).toBe((svg.match(/<\/text>/g) || []).length);
+    expect(svg.endsWith('</svg>')).toBe(true);
+  });
+
+  test('an ampersand in a name cannot malform the SVG', () => {
+    // ⚠️ I HAD THIS USING THE CSV ESCAPER. That quotes commas and doubles
+    // quote marks and leaves & and < alone, so "Mum & Dad's" produced a file
+    // a browser refuses to open — and nothing about the export would say so.
+    const svg = waveformSvg([{ tMs: 0, volts: 12, amps: 0 }, { tMs: 1, volts: 9, amps: -400 }],
+                            "Mum & Dad's <Truck>", { vRest: 12 });
+    expect(svg).toContain('Mum &amp; Dad');
+    expect(svg).toContain('&lt;Truck&gt;');
+  });
+
+  test('a single resting reading does not divide by zero', () => {
+    const svg = ocvSvg([{ epoch_s: 1_790_000_000, volts: 12.6, temp_c: null, rested_s: 60 }], 'one');
+    expect(svg).not.toContain('NaN');
   });
 
   test('an empty waveform still produces valid SVG', () => {

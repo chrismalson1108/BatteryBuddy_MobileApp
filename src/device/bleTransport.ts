@@ -24,6 +24,7 @@ import {
   type Telemetry,
   type WaveformPoint,
   OtaState,
+  type RawEstimatorState,
 } from './contract';
 import {
   base64ToBytes,
@@ -41,6 +42,7 @@ import {
   encodeConfig,
   decodeOtaStatus,
   argOtaBegin,
+  decodeRawState,
 } from './codec';
 import {
   StateEmitter,
@@ -211,6 +213,16 @@ export class BleTransport implements Transport {
       return chars.some((c) => c.uuid.toLowerCase() === GATT.OTA_DATA.toLowerCase());
     } catch {
       return false;
+    }
+  }
+
+  async readRawState(): Promise<RawEstimatorState | null> {
+    try {
+      return decodeRawState(await this.readChar(GATT.RAW_STATE));
+    } catch {
+      // Characteristic absent (pre-0.9.0 firmware), or a short read. Either
+      // way there is nothing to store and nothing to complain about.
+      return null;
     }
   }
 

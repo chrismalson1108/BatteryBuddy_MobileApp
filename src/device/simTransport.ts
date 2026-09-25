@@ -7,7 +7,7 @@
  * BLE connection exposes every missing loading and error state at once.
  */
 
-import { OtaState, Command, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
+import { OtaState, Command, type RawEstimatorState, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress, type WaveformAxis } from './transport';
@@ -117,6 +117,27 @@ export class SimTransport implements Transport {
    * write on demand.
    */
   async supportsOta(): Promise<boolean> { return true; }
+
+  /** The simulated board reports plausible accumulators so the storage and
+   *  export paths can be exercised without hardware. */
+  async readRawState(): Promise<RawEstimatorState | null> {
+    await sleep(this.latency);
+    return {
+      version: 1,
+      anchored: true,
+      tripChgAs: 4820.5,
+      tripDsgAs: -1260.25,
+      gainsChg: [0.70, 0.80, 0.91, 0.88],
+      gainsDsg: [1.00, 1.00, 1.00, 1.00],
+      lastOcvVolts: 12.55,
+      lastOcvTempC: 21.5,
+      lastOcvEpoch: Math.floor(Date.now() / 1000) - 3600,
+      lastOcvRestedS: 7200,
+      stateSavedAt: Math.floor(Date.now() / 1000) - 600,
+      reboots: 3,
+      ratedCca: 650,
+    };
+  }
 
   async installFirmware(image: Uint8Array, publishedCrc32: number | null, opts: SendOptions = {}): Promise<void> {
     let received = 0;

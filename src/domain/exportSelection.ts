@@ -14,7 +14,7 @@
 
 export type ExportKind =
   | 'vehicles' | 'batteries' | 'cranks' | 'waveforms'
-  | 'ocv' | 'samples' | 'rollups' | 'alerts' | 'graphs';
+  | 'ocv' | 'samples' | 'rollups' | 'alerts' | 'graphs' | 'estimator';
 
 export const EXPORT_KINDS: { kind: ExportKind; label: string; hint: string }[] = [
   { kind: 'vehicles',  label: 'Vehicles',        hint: 'Name, make, model, VIN' },
@@ -25,7 +25,8 @@ export const EXPORT_KINDS: { kind: ExportKind; label: string; hint: string }[] =
   { kind: 'samples',   label: 'Slow log',        hint: 'Voltage, current, temperature over time' },
   { kind: 'rollups',   label: 'Hourly rollups',  hint: 'Min/mean/max per hour' },
   { kind: 'alerts',    label: 'Alerts',          hint: 'What was raised, when, and whether it cleared' },
-  { kind: 'graphs',    label: 'Graphs (SVG)',    hint: 'One per crank waveform. Opens in a browser.' },
+  { kind: 'estimator', label: 'Raw estimator state', hint: 'Amp-seconds in/out, learned gains, the rested voltage behind each anchor' },
+  { kind: 'graphs',    label: 'Graphs (SVG)',    hint: 'Labelled charts — each crank with its values on it, plus resting voltage over time. Opens in a browser.' },
 ];
 
 export interface ExportSelection {
@@ -50,7 +51,7 @@ export const DEFAULT_SELECTION: ExportSelection = {
   // Everything except the two that dominate the size. A first-time export
   // should be complete and quick; waveforms and graphs are opt-in because one
   // crank is 8192 points and a year of them is hundreds of megabytes.
-  kinds: ['vehicles', 'batteries', 'cranks', 'ocv', 'samples', 'rollups', 'alerts'],
+  kinds: ['vehicles', 'batteries', 'cranks', 'ocv', 'samples', 'rollups', 'alerts', 'estimator'],
   from: null,
   to: null,
   crankSeqs: null,

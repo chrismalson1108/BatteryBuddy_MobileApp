@@ -44,6 +44,7 @@ export interface WaveformAxis {
 }
 
 import type { SendOptions } from '../domain/otaTransfer';
+import type { RawEstimatorState } from './contract';
 
 export interface TransportProgress {
   /** 0..1 for long bulk pulls, so the UI can show something truthful. */
@@ -90,6 +91,17 @@ export interface Transport {
    * one it cannot.
    */
   supportsOta(): Promise<boolean>;
+
+  /**
+   * The RAW accumulators behind the device's estimates, or null on firmware
+   * that predates them (before 0.9.0).
+   *
+   * ⚠️ NULL IS NOT AN ERROR AND MUST NOT FAIL THE SYNC AROUND IT. An older
+   * board is not broken; it simply has nothing to say here, and refusing to
+   * download its cranks over that would be a regression for every unit not yet
+   * updated.
+   */
+  readRawState(): Promise<RawEstimatorState | null>;
 
   /**
    * Send a firmware image and resolve once the DEVICE reports it verified.

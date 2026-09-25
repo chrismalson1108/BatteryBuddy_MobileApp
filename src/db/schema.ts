@@ -325,4 +325,50 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_alerts_open
     ON alerts(vehicle_id, kind, resolved_at, acknowledged_at, created_at DESC);
   `,
+
+  /* v8 - the raw inputs behind every estimate, kept as a time series.
+   *
+   * Chris: "this raw data should be stored in the phone and on the database
+   * just like it is with the mobile phone so we can always download and use
+   * this data to alter our algorithms."
+   *
+   * ⚠️ EVERYTHING STORED UNTIL NOW WAS A CONCLUSION. soc_state holds a state
+   * of charge; crank_events holds a resistance. Neither carries the
+   * accumulators they came from, so no later version of the maths could be run
+   * over recorded history - a change to the temperature curve or the
+   * efficiency model applies going forward only, and two methods can never be
+   * compared on the same real data.
+   *
+   * ⚠️ A TIME SERIES, NOT A CURRENT-VALUE ROW. soc_state is one row per device
+   * that gets overwritten, which is right for "where is it now" and useless
+   * for "what did it learn, and when". One row per read means the gain table
+   * can be watched converging, and a reboot shows up as the counter resetting.
+   *
+   * The primary key is (device_id, read_at) so a re-read at the same second is
+   * idempotent rather than a duplicate - the sync can run twice without
+   * doubling the series. */
+  `
+  CREATE TABLE IF NOT EXISTS estimator_state (
+    device_id        TEXT NOT NULL,
+    read_at          INTEGER NOT NULL,   -- when the PHONE read it
+    anchored         INTEGER NOT NULL DEFAULT 0,
+    trip_chg_as      REAL,
+    trip_dsg_as      REAL,
+    -- Eight learned gains. Stored as JSON rather than sixteen columns: they
+    -- are read and written as a set, never queried individually, and the band
+    -- count is a property of the firmware's model rather than of this schema.
+    gains_chg        TEXT,
+    gains_dsg        TEXT,
+    last_ocv_volts   REAL,
+    last_ocv_temp_c  REAL,
+    last_ocv_epoch   INTEGER,
+    last_ocv_rested_s INTEGER,
+    state_saved_at   INTEGER,
+    reboots          INTEGER,
+    rated_cca        REAL,
+    PRIMARY KEY (device_id, read_at)
+  );
+  CREATE INDEX IF NOT EXISTS idx_estimator_state_device
+    ON estimator_state(device_id, read_at DESC);
+  `,
 ];

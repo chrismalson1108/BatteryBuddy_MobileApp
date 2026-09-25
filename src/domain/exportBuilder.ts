@@ -42,6 +42,13 @@ export interface ExportInput {
                             temp_c: number | null; soc: number | null }[]>;
   rollups: Record<string, { hour_s: number; v_min: number; v_max: number; v_avg: number;
                             a_avg: number; temp_avg: number | null; soc_avg: number | null }[]>;
+  estimator: Record<string, { read_at: number; anchored: number;
+                              trip_chg_as: number | null; trip_dsg_as: number | null;
+                              gains_chg: string | null; gains_dsg: string | null;
+                              last_ocv_volts: number | null; last_ocv_temp_c: number | null;
+                              last_ocv_epoch: number | null; last_ocv_rested_s: number | null;
+                              state_saved_at: number | null; reboots: number | null;
+                              rated_cca: number | null }[]>;
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
             acknowledged_at: number | null; resolved_at: number | null }[];
@@ -53,6 +60,17 @@ const esc = (v: unknown): string => {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const row = (...cells: unknown[]) => cells.map(esc).join(',');
+
+/**
+ * ⚠️ SVG NEEDS XML ESCAPING, NOT CSV ESCAPING, AND I HAD IT USING esc().
+ * The CSV escaper quotes commas and doubles quote marks — which leaves `&`
+ * and `<` untouched, so a vehicle called "Mum & Dad's" or a title containing
+ * a `<` produced a malformed SVG that a browser refuses to open. Nothing about
+ * the export would have reported it; the file just fails to render.
+ */
+const xml = (v: unknown): string => String(v ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
 const iso = (e: number | null | undefined) =>
   e == null || e === 0 ? '' : new Date(e * 1000).toISOString();
 
@@ -153,7 +171,15 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           add(`waveforms/${stem}.csv`, lines.join('\n'), w.points.length);
         }
         if (has(sel, 'graphs')) {
-          out.push(textEntry(`graphs/${stem}.svg`, waveformSvg(w.points, stem)));
+          // Everything the crank screen shows, ON the chart — this is the
+          // difference between a picture of a squiggle and a measurement.
+          const rated = d.batteries.find((b) => b.vehicle_id === dv.vehicle_id)?.rated_cca ?? null;
+          out.push(textEntry(`graphs/${stem}.svg`, waveformSvg(w.points, stem, {
+            epochIso: iso(c?.epochS), tempC: c?.tempC ?? null,
+            vRest: c?.vRest, vMin: c?.vMin, iPeak: c?.iPeak,
+            iAtVmin: c?.iAtVmin ?? null, durationMs: c?.durationMs,
+            rIntOhm: c?.rInt, ccaEst: c?.ccaEst, ratedCca: rated,
+          })));
         }
       }
     }
@@ -166,6 +192,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const lines = [row('epoch_iso', 'volts_RAW', 'temp_C', 'rested_s', 'soc_device_pct')];
       for (const r of rows) lines.push(row(iso(r.epoch_s), r.volts, r.temp_c, r.rested_s, r.soc));
       add(`ocv/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
+      // The same readings as a labelled chart, when graphs were asked for.
+      if (has(sel, 'graphs')) {
+        out.push(textEntry(`graphs/${nameFor(dv.device_id)}-resting-voltage.svg`,
+                           ocvSvg(rows, `${nameFor(dv.device_id)} — resting voltage`)));
+      }
     }
   }
 
@@ -188,6 +219,32 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         lines.push(row(iso(r.hour_s), r.v_min, r.v_max, r.v_avg, r.a_avg, r.temp_avg, r.soc_avg));
       }
       add(`rollups/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
+    }
+  }
+
+  if (has(sel, 'estimator')) {
+    for (const dv of devices) {
+      const rows = (d.estimator[dv.device_id] ?? []).filter((r) => inRange(sel, r.read_at));
+      if (!rows.length) continue;
+      // ⚠️ THE GAINS ARE SPLIT INTO COLUMNS HERE even though they are stored
+      // as JSON. A spreadsheet cannot plot a JSON array, and watching a gain
+      // converge over weeks is the main reason to have kept this series.
+      const lines = [row('read_at_iso', 'anchored', 'trip_chg_As', 'trip_dsg_As',
+        'gain_chg_cold', 'gain_chg_cool', 'gain_chg_mild', 'gain_chg_warm',
+        'gain_dsg_cold', 'gain_dsg_cool', 'gain_dsg_mild', 'gain_dsg_warm',
+        'last_ocv_volts', 'last_ocv_temp_C', 'last_ocv_iso', 'last_ocv_rested_s',
+        'state_saved_iso', 'reboots', 'rated_cca')];
+      const four = (j: string | null) => {
+        try { const a = JSON.parse(j ?? '[]'); return [0, 1, 2, 3].map((i) => a?.[i] ?? ''); }
+        catch { return ['', '', '', '']; }
+      };
+      for (const r of rows) {
+        lines.push(row(iso(r.read_at), r.anchored ? 1 : 0, r.trip_chg_as, r.trip_dsg_as,
+          ...four(r.gains_chg), ...four(r.gains_dsg),
+          r.last_ocv_volts, r.last_ocv_temp_c, iso(r.last_ocv_epoch), r.last_ocv_rested_s,
+          iso(r.state_saved_at), r.reboots, r.rated_cca));
+      }
+      add(`estimator/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
     }
   }
 
@@ -243,35 +300,208 @@ function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string 
     '  t_ms              ms from the start of the captured window, derived from',
     '                    the device\'s own bucket size, which is fractional',
     '                    (0.256 ms at full rate).',
+    '  trip_*_As         amp-seconds since the trip began, NOT divided by',
+    '                    capacity. rated_cca is on the same row so the',
+    '                    percentage can be re-derived with any model.',
+    '  gain_*            learned coulombic efficiency per temperature band:',
+    '                    cold <=-10 C, cool <=10 C, mild <=32 C, warm above.',
+    '  reboots           a jump between rows means the board lost power, which',
+    '                    is the context for a coulomb count that went backwards.',
     '  empty cell        not recorded, which is not the same as zero.',
   ].filter((l) => l !== '').join('\n') + '\n';
 }
 
 /**
- * A waveform as SVG.
+ * A crank waveform as an ANNOTATED chart — the trace plus the numbers that
+ * make it a measurement rather than a squiggle.
  *
- * ⚠️ SVG RATHER THAN A RASTER IMAGE. There is no rasteriser in this app, and a
- * screenshot would be 390 px of phone-width chart with the UI around it. SVG is
- * text, opens in a browser, Word or Illustrator, and prints at any size.
+ * Chris asked whether the export could carry the graph he sees on the crank
+ * screen, with the values labelled on it. This is that: axes with real units,
+ * the rest voltage, the dip and the peak current marked ON the curve where
+ * they occur, and a value block giving date, temperature, resistance and
+ * cranking amps.
+ *
+ * ⚠️ SVG RATHER THAN PNG, AND NOT ONLY BECAUSE THERE IS NO RASTERISER HERE.
+ * A PNG of this would be fixed at whatever size it was drawn; the numbers are
+ * the point, and in a report printed at half scale they would be unreadable.
+ * SVG is text, opens in a browser, Word, Pages or Illustrator, prints at any
+ * size, and can be edited. A screenshot of the phone screen would be 390 px
+ * wide and carry the surrounding UI.
+ *
+ * ⚠️ IT LABELS WHAT IT CAN AND SAYS NOTHING ABOUT THE REST. A v1 device has no
+ * iAtVmin and no phase timings; drawing a marker at a guessed position would
+ * make a missing measurement look like a taken one.
  */
-export function waveformSvg(points: { volts: number; amps: number }[], title: string): string {
-  const W = 900, H = 320, PAD = 44;
+export function waveformSvg(
+  points: { tMs?: number; volts: number; amps: number }[],
+  title: string,
+  meta?: {
+    epochIso?: string; tempC?: number | null; vRest?: number; vMin?: number;
+    iPeak?: number; iAtVmin?: number | null; durationMs?: number;
+    rIntOhm?: number; ccaEst?: number; ratedCca?: number | null;
+  },
+): string {
+  const W = 1000, H = 460, L = 70, R = 70, TOP = 70, BOT = 150;
   if (!points.length) {
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><text x="20" y="40">no data</text></svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="120">`
+         + `<rect width="${W}" height="120" fill="#fff"/>`
+         + `<text x="20" y="40" font-family="sans-serif" font-size="14">${xml(title)}: no waveform stored</text></svg>`;
   }
+
   const vs = points.map((p) => p.volts).filter(Number.isFinite);
-  const lo = Math.min(...vs), hi = Math.max(...vs);
-  const span = hi - lo || 1;
-  const x = (i: number) => PAD + (i / (points.length - 1 || 1)) * (W - PAD * 2);
-  const y = (v: number) => H - PAD - ((v - lo) / span) * (H - PAD * 2);
-  const path = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p.volts).toFixed(1)}`).join(' ');
-  return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
-    `<rect width="${W}" height="${H}" fill="#fff"/>`,
-    `<text x="${PAD}" y="24" font-family="sans-serif" font-size="14">${esc(title)}</text>`,
-    `<text x="4" y="${PAD}" font-family="sans-serif" font-size="11">${hi.toFixed(2)} V</text>`,
-    `<text x="4" y="${H - PAD}" font-family="sans-serif" font-size="11">${lo.toFixed(2)} V</text>`,
-    `<path d="${path}" fill="none" stroke="#1b6ef3" stroke-width="1.4"/>`,
-    `</svg>`,
-  ].join('');
+  const as = points.map((p) => p.amps).filter(Number.isFinite);
+  const vLo = Math.min(...vs), vHi = Math.max(...vs);
+  const vSpan = (vHi - vLo) || 1;
+  const aLo = Math.min(0, ...as), aHi = Math.max(0, ...as);
+  const aSpan = (aHi - aLo) || 1;
+  const tLast = points[points.length - 1]?.tMs ?? points.length - 1;
+  const tSpan = tLast || 1;
+
+  const x = (i: number) => L + ((points[i].tMs ?? i) / tSpan) * (W - L - R);
+  const yV = (v: number) => TOP + (1 - (v - vLo) / vSpan) * (H - TOP - BOT);
+  const yA = (a: number) => TOP + (1 - (a - aLo) / aSpan) * (H - TOP - BOT);
+
+  const vPath = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${yV(p.volts).toFixed(1)}`).join(' ');
+  const aPath = points.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${yA(p.amps).toFixed(1)}`).join(' ');
+
+  // Where the dip actually happened, so the marker sits on the curve rather
+  // than at a position inferred from a summary field.
+  let dipI = 0;
+  for (let i = 1; i < points.length; i++) if (points[i].volts < points[dipI].volts) dipI = i;
+  const dip = points[dipI];
+
+  const o: string[] = [];
+  const text = (tx: number, ty: number, str: string, size = 12, fill = '#333', anchor = 'start', weight = 'normal') =>
+    o.push(`<text x="${tx}" y="${ty}" font-family="sans-serif" font-size="${size}" fill="${fill}" text-anchor="${anchor}" font-weight="${weight}">${xml(str)}</text>`);
+
+  o.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`);
+  o.push(`<rect width="${W}" height="${H}" fill="#ffffff"/>`);
+  text(L, 30, title, 17, '#111', 'start', 'bold');
+  if (meta?.epochIso) text(L, 50, meta.epochIso + (meta.tempC != null ? `   ·   ${meta.tempC.toFixed(1)} °C` : ''), 12, '#666');
+
+  // Plot frame and gridlines, labelled on both axes.
+  o.push(`<rect x="${L}" y="${TOP}" width="${W - L - R}" height="${H - TOP - BOT}" fill="none" stroke="#ddd"/>`);
+  for (let g = 0; g <= 4; g++) {
+    const yy = TOP + (g / 4) * (H - TOP - BOT);
+    o.push(`<line x1="${L}" y1="${yy}" x2="${W - R}" y2="${yy}" stroke="#eee"/>`);
+    text(L - 8, yy + 4, (vHi - (g / 4) * vSpan).toFixed(2), 11, '#1b6ef3', 'end');
+    text(W - R + 8, yy + 4, (aHi - (g / 4) * aSpan).toFixed(0), 11, '#c2410c', 'start');
+  }
+  for (let g = 0; g <= 4; g++) {
+    const xx = L + (g / 4) * (W - L - R);
+    text(xx, H - BOT + 18, ((g / 4) * tSpan).toFixed(0) + ' ms', 11, '#666', 'middle');
+  }
+  text(L - 8, TOP - 12, 'volts', 11, '#1b6ef3', 'end');
+  text(W - R + 8, TOP - 12, 'amps', 11, '#c2410c', 'start');
+
+  o.push(`<path d="${aPath}" fill="none" stroke="#c2410c" stroke-width="1" opacity="0.55"/>`);
+  o.push(`<path d="${vPath}" fill="none" stroke="#1b6ef3" stroke-width="1.6"/>`);
+
+  // The dip, marked where it happened.
+  o.push(`<circle cx="${x(dipI).toFixed(1)}" cy="${yV(dip.volts).toFixed(1)}" r="4" fill="#dc2626"/>`);
+  text(x(dipI) + 8, yV(dip.volts) - 8, `${dip.volts.toFixed(2)} V at ${(dip.tMs ?? dipI).toFixed(0)} ms`, 12, '#dc2626');
+
+  if (meta?.vRest != null && Number.isFinite(meta.vRest)) {
+    const yy = yV(meta.vRest);
+    if (yy > TOP && yy < H - BOT) {
+      o.push(`<line x1="${L}" y1="${yy.toFixed(1)}" x2="${W - R}" y2="${yy.toFixed(1)}" stroke="#16a34a" stroke-dasharray="4 3"/>`);
+      text(W - R - 4, yy - 6, `rest ${meta.vRest.toFixed(2)} V`, 11, '#16a34a', 'end');
+    }
+  }
+
+  // The value block: what the crank screen shows, under the chart.
+  const rows: [string, string][] = [];
+  const num = (v: number | null | undefined, unit: string, dp = 2) =>
+    v == null || !Number.isFinite(v) ? 'not recorded' : `${v.toFixed(dp)} ${unit}`;
+  if (meta) {
+    rows.push(['Terminal voltage at rest', num(meta.vRest, 'V')]);
+    rows.push(['Lowest point', num(meta.vMin, 'V')]);
+    rows.push(['Starter current (peak)', num(meta.iPeak, 'A', 0)]);
+    rows.push(['Current at the lowest point', num(meta.iAtVmin, 'A', 0)]);
+    rows.push(['Duration', num(meta.durationMs, 'ms', 0)]);
+    rows.push(['Temperature', num(meta.tempC, '°C', 1)]);
+    rows.push(['Internal resistance (as measured)',
+               meta.rIntOhm != null && Number.isFinite(meta.rIntOhm)
+                 ? `${(meta.rIntOhm * 1000).toFixed(3)} mΩ` : 'not recorded']);
+    rows.push(['Cranking amps (device estimate)', num(meta.ccaEst, 'A', 0)]);
+    if (meta.ratedCca) rows.push(['Battery rating', `${meta.ratedCca} CCA`]);
+  }
+  // ⚠️ VALUES ARE RIGHT-ALIGNED TO THE COLUMN EDGE, not placed at a fixed
+  // offset from the label. "Internal resistance (as measured)" is twice the
+  // width of "Duration"; a fixed offset either overlaps the long labels or
+  // wastes half the width avoiding it. There is no text measurement in an SVG
+  // writer, so the layout has to be one that cannot collide by construction.
+  const colW = (W - L - R) / 2;
+  rows.forEach(([k, v], i) => {
+    const col = i < 5 ? 0 : 1;
+    const ry = H - BOT + 46 + (i % 5) * 19;
+    const cx = L + col * colW;
+    text(cx, ry, k, 11.5, '#666');
+    text(cx + colW - 24, ry, v, 12, '#111', 'end', 'bold');
+  });
+
+  o.push('</svg>');
+  return o.join('');
+}
+
+/**
+ * Resting voltage over time, with each reading labelled.
+ *
+ * ⚠️ IT PLOTS AGAINST REAL TIME, NOT READING NUMBER. Rest readings arrive
+ * whenever the car happens to sit still, so evenly spacing them would make a
+ * fortnight's gap look like a steady decline.
+ */
+export function ocvSvg(
+  rows: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number }[],
+  title: string,
+): string {
+  const W = 1000, H = 380, L = 70, R = 30, TOP = 70, BOT = 70;
+  if (!rows.length) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="120">`
+         + `<rect width="${W}" height="120" fill="#fff"/>`
+         + `<text x="20" y="40" font-family="sans-serif" font-size="14">${xml(title)}: no resting readings</text></svg>`;
+  }
+  const t0 = rows[0].epoch_s, t1 = rows[rows.length - 1].epoch_s;
+  const tSpan = (t1 - t0) || 1;
+  const vs = rows.map((r) => r.volts);
+  const lo = Math.min(...vs) - 0.05, hi = Math.max(...vs) + 0.05;
+  const span = (hi - lo) || 1;
+  const x = (e: number) => L + ((e - t0) / tSpan) * (W - L - R);
+  const y = (v: number) => TOP + (1 - (v - lo) / span) * (H - TOP - BOT);
+
+  const o: string[] = [];
+  const text = (tx: number, ty: number, str: string, size = 12, fill = '#333', anchor = 'start', weight = 'normal') =>
+    o.push(`<text x="${tx}" y="${ty}" font-family="sans-serif" font-size="${size}" fill="${fill}" text-anchor="${anchor}" font-weight="${weight}">${xml(str)}</text>`);
+
+  o.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`);
+  o.push(`<rect width="${W}" height="${H}" fill="#fff"/>`);
+  text(L, 30, title, 17, '#111', 'start', 'bold');
+  text(L, 50, `${rows.length} readings   ·   ${new Date(t0 * 1000).toISOString().slice(0, 10)} to ${new Date(t1 * 1000).toISOString().slice(0, 10)}`, 12, '#666');
+
+  o.push(`<rect x="${L}" y="${TOP}" width="${W - L - R}" height="${H - TOP - BOT}" fill="none" stroke="#ddd"/>`);
+  // ⚠️ THE BANDS ARE THE SOC SCALE, so a reader can see charge without doing
+  // the arithmetic: 12.80 V is full and 11.82 V is empty on this curve.
+  for (const [v, label] of [[12.80, '100%'], [12.50, '~75%'], [12.20, '~50%'], [11.82, 'empty']] as [number, string][]) {
+    if (v < lo || v > hi) continue;
+    const yy = y(v);
+    o.push(`<line x1="${L}" y1="${yy.toFixed(1)}" x2="${W - R}" y2="${yy.toFixed(1)}" stroke="#eee" stroke-dasharray="3 3"/>`);
+    text(L - 8, yy + 4, `${v.toFixed(2)}`, 11, '#999', 'end');
+    text(W - R + 4, yy + 4, label, 10, '#bbb', 'start');
+  }
+  o.push(`<path d="${rows.map((r, i) => `${i ? 'L' : 'M'}${x(r.epoch_s).toFixed(1)} ${y(r.volts).toFixed(1)}`).join(' ')}" fill="none" stroke="#1b6ef3" stroke-width="1.6"/>`);
+  for (const r of rows) {
+    o.push(`<circle cx="${x(r.epoch_s).toFixed(1)}" cy="${y(r.volts).toFixed(1)}" r="3" fill="#1b6ef3"/>`);
+  }
+  // Label the first, last and lowest, rather than all of them — a year of
+  // readings labelled individually is unreadable.
+  const lowest = rows.reduce((a, b) => (b.volts < a.volts ? b : a), rows[0]);
+  for (const [r, tag] of [[rows[0], 'first'], [rows[rows.length - 1], 'latest'], [lowest, 'lowest']] as [typeof rows[0], string][]) {
+    text(x(r.epoch_s), y(r.volts) - 10,
+         `${tag} ${r.volts.toFixed(2)} V${r.temp_c != null ? ` @ ${r.temp_c.toFixed(0)}°C` : ''}`,
+         11, '#111', 'middle');
+  }
+  text(L, H - 20, new Date(t0 * 1000).toISOString().slice(0, 16).replace('T', ' '), 11, '#666');
+  text(W - R, H - 20, new Date(t1 * 1000).toISOString().slice(0, 16).replace('T', ' '), 11, '#666', 'end');
+  o.push('</svg>');
+  return o.join('');
 }

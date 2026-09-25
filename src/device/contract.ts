@@ -79,7 +79,50 @@ export const GATT = {
   OTA_DATA: B('0009'),
   /** READ | NOTIFY — OTA progress. 12 bytes, see OTA_STATUS_LAYOUT. */
   OTA_STATUS: B('000a'),
+  /**
+   * READ — the RAW estimator accumulators. 80 bytes, see RawEstimatorState.
+   *
+   * ⚠️ ABSENT ON FIRMWARE BEFORE 0.9.0, so a read must be allowed to fail
+   * without failing the sync around it. An older board is not broken; it just
+   * has nothing to say here.
+   */
+  RAW_STATE: B('000b'),
 } as const;
+
+/**
+ * The inputs the device's estimates were computed FROM, rather than the
+ * estimates.
+ *
+ * ⚠️ THIS EXISTS SO THE ALGORITHM CAN CHANGE LATER. A state of charge is a
+ * conclusion; amp-seconds in and out, the learned gains and the rested voltage
+ * behind an anchor are the evidence. Store only the conclusion and no future
+ * version of the maths can ever be run over recorded history — which on a
+ * project whose deliverable is the algorithm is the wrong way round.
+ */
+export interface RawEstimatorState {
+  /** Packet version. 1 today. */
+  version: number;
+  anchored: boolean;
+  /** Amp-seconds INTO the battery since the trip began. */
+  tripChgAs: number;
+  /** Amp-seconds OUT, kept negative. */
+  tripDsgAs: number;
+  /** Learned coulombic efficiency per temperature band: <=-10, <=10, <=32, above. */
+  gainsChg: number[];
+  gainsDsg: number[];
+  /** The rested terminal voltage the last anchor used, and its temperature. */
+  lastOcvVolts: number | null;
+  lastOcvTempC: number | null;
+  /** 0 when never anchored, or when the device had no clock at the time. */
+  lastOcvEpoch: number;
+  lastOcvRestedS: number;
+  /** When the device last persisted its estimator state to NVS. */
+  stateSavedAt: number;
+  /** How many times the board has booted. A jump means it lost power. */
+  reboots: number;
+  /** The capacity the tracker is scaled to, from commissioning. */
+  ratedCca: number | null;
+}
 
 /**
  * OTA status packet, 12 bytes.

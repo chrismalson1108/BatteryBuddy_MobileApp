@@ -601,6 +601,16 @@ export const useApp = create<AppState>((set, get) => ({
       const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
       const nSamples = await DB.insertSamples(activeDeviceId, samples);
 
+      // ⚠️ THE RAW ACCUMULATORS, RECORDED AS A SERIES. Everything else stored
+      // here is a conclusion; these are the inputs it was computed from, so a
+      // later version of the maths can be run over recorded history. Null on
+      // firmware before 0.9.0, and that must NOT fail the sync around it — an
+      // older board is not broken, it just has nothing to say.
+      try {
+        const raw = await transport.readRawState();
+        if (raw) await DB.recordEstimatorState(activeDeviceId, raw);
+      } catch { /* never let the evidence-gathering lose the measurements */ }
+
       await DB.rollupAndPrune(activeDeviceId);
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
       await get().refreshFleet();

@@ -356,6 +356,14 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
   // other's tab badge - which reads as the dismissal having failed, and is the
   // reason people stop trusting a badge. Outside the per-device loop because an
   // alert can be vehicle-scoped with no device at all.
+  const { data: remoteE } = await sb.from('estimator_state').select('*').limit(20000);
+  for (const r of remoteE ?? []) {
+    // INSERT OR IGNORE keyed on (device_id, read_at): a restore is idempotent
+    // and cannot double a sample, which would weight that second twice in any
+    // fit made from the series.
+    try { await DB.upsertCloudEstimatorState(r as any); } catch { /* one bad row must not abort a restore */ }
+  }
+
   const { data: remoteA } = await sb.from('alerts').select('*');
   for (const a of remoteA ?? []) {
     try {
@@ -442,6 +450,16 @@ export async function syncToCloud(): Promise<SyncResult> {
         created_at: v.created_at, updated_at: v.updated_at,
         archived_at: v.archived_at ?? null,
       })), 'id');
+
+    // ⚠️ MIRRORED LIKE ANY OTHER MEASUREMENT. The whole point of keeping the
+    // raw accumulators is being able to re-derive algorithms from them later,
+    // which means they have to survive losing the phone.
+    for (const dev of devices) {
+      const rows = await DB.estimatorStateForSync(dev.device_id);
+      if (!rows.length) continue;
+      await upsertChunked('estimator_state',
+        rows.map((r) => ({ ...r, owner_id: ownerId })), 'owner_id,device_id,read_at');
+    }
 
     await upsertChunked('devices',
       devices.map((d) => ({

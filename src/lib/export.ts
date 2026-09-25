@@ -342,6 +342,7 @@ export async function gatherExportInput(
   const ocv: Record<string, any[]> = {};
   const samples: Record<string, any[]> = {};
   const rollups: Record<string, any[]> = {};
+  const estimator: Record<string, any[]> = {};
 
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
@@ -370,12 +371,13 @@ export async function gatherExportInput(
     if (has(sel, 'ocv'))     ocv[d.device_id]     = await DB.listOcv(d.device_id, 0, 5000);
     if (has(sel, 'samples')) samples[d.device_id] = await DB.listSamples(d.device_id, 0);
     if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
+    if (has(sel, 'estimator')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
   }
 
   return {
     generatedAt: new Date(),
     appVersion,
-    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups,
+    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator,
     // true = include acknowledged. An export that dropped dismissed alerts
     // would hide exactly the ones that were dealt with.
     alerts: has(sel, 'alerts') ? await DB.listAlerts(true) : [],

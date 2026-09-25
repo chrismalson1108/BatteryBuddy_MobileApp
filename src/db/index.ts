@@ -6,7 +6,7 @@
 
 import * as SQLite from 'expo-sqlite';
 import { SQL_LIST_OPEN, SQL_FIND_LIVE, SQL_UPSERT_CLOUD, sqlResolveMissing } from './alertSql';
-import type { CrankEvent, LogSample, WaveformPoint } from '../device/contract';
+import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState } from '../device/contract';
 import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
 import { shouldRecordOcv } from '../domain/estimation';
@@ -965,4 +965,66 @@ export async function insertRollups(
     }
   });
   return n;
+}
+
+/* ---------------------- raw estimator state (v8) ------------------------ */
+
+export interface EstimatorStateRow {
+  device_id: string; read_at: number; anchored: number;
+  trip_chg_as: number | null; trip_dsg_as: number | null;
+  gains_chg: string | null; gains_dsg: string | null;
+  last_ocv_volts: number | null; last_ocv_temp_c: number | null;
+  last_ocv_epoch: number | null; last_ocv_rested_s: number | null;
+  state_saved_at: number | null; reboots: number | null; rated_cca: number | null;
+}
+
+/**
+ * Record one reading of the device's raw accumulators.
+ *
+ * ⚠️ INSERT OR REPLACE ON (device_id, read_at). A sync that runs twice in the
+ * same second must not double the series — which matters because the series is
+ * the thing an algorithm gets re-derived from, and a duplicated sample would
+ * weight that second twice in any fit.
+ */
+export async function recordEstimatorState(
+  deviceId: string, r: RawEstimatorState, readAt = nowS(),
+): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT OR REPLACE INTO estimator_state
+       (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
+        last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
+        state_saved_at,reboots,rated_cca)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [deviceId, readAt, r.anchored ? 1 : 0, r.tripChgAs, r.tripDsgAs,
+     JSON.stringify(r.gainsChg), JSON.stringify(r.gainsDsg),
+     r.lastOcvVolts, r.lastOcvTempC, r.lastOcvEpoch, r.lastOcvRestedS,
+     r.stateSavedAt, r.reboots, r.ratedCca]
+  );
+}
+
+export async function listEstimatorState(
+  deviceId: string, sinceEpoch = 0, limit = 5000,
+): Promise<EstimatorStateRow[]> {
+  return (await db()).getAllAsync<EstimatorStateRow>(
+    `SELECT * FROM estimator_state WHERE device_id = ? AND read_at >= ?
+      ORDER BY read_at ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
+}
+
+/** Everything not yet mirrored, for the cloud push. */
+export async function estimatorStateForSync(deviceId: string, sinceEpoch = 0)
+  : Promise<EstimatorStateRow[]> {
+  return listEstimatorState(deviceId, sinceEpoch);
+}
+
+export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT OR IGNORE INTO estimator_state
+       (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
+        last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
+        state_saved_at,reboots,rated_cca)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [r.device_id, r.read_at, r.anchored, r.trip_chg_as, r.trip_dsg_as,
+     r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
+     r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca]
+  );
 }

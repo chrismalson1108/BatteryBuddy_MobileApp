@@ -21,6 +21,7 @@ import {
   type Telemetry,
   type WaveformPoint,
   OTA_STATUS_LAYOUT,
+  type RawEstimatorState,
 } from './contract';
 
 /* ----------------------------- CRC-16/CCITT ----------------------------- */
@@ -500,6 +501,40 @@ export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: n
     received: dv.getUint32(OTA_STATUS_LAYOUT.RECEIVED, true),
     total: dv.getUint32(OTA_STATUS_LAYOUT.TOTAL, true),
     errLen: dv.getUint8(OTA_STATUS_LAYOUT.ERR_LEN),
+  };
+}
+
+/**
+ * The raw estimator accumulators, 80 bytes.
+ *
+ * ⚠️ NaN IS THE "NOT COMPUTED" MARKER AND MUST BECOME null, NOT 0. A gain of
+ * zero is a meaningful (catastrophic) efficiency and a rested voltage of zero
+ * is a dead short; letting NaN coerce would put both in the database as facts.
+ * The device writes NaN deliberately — see live::Estimates.
+ */
+export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
+  const dv = checkFrame('RawState', bytes, 80);
+  const f = (o: number): number | null => {
+    const v = dv.getFloat32(o, true);
+    return Number.isFinite(v) ? v : null;
+  };
+  const arr = (o: number) => [0, 1, 2, 3].map((i) => f(o + i * 4) ?? NaN);
+  return {
+    version: dv.getUint8(0),
+    anchored: dv.getUint8(1) !== 0,
+    // The trip accumulators are never "unknown" — zero is a real answer, so
+    // these two do NOT go through f().
+    tripChgAs: dv.getFloat32(4, true),
+    tripDsgAs: dv.getFloat32(8, true),
+    gainsChg: arr(12),
+    gainsDsg: arr(28),
+    lastOcvVolts: f(44),
+    lastOcvTempC: f(48),
+    lastOcvEpoch: dv.getUint32(52, true),
+    lastOcvRestedS: dv.getUint32(56, true),
+    stateSavedAt: dv.getUint32(60, true),
+    reboots: dv.getUint32(64, true),
+    ratedCca: f(68),
   };
 }
 
