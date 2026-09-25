@@ -617,9 +617,57 @@ export const useApp = create<AppState>((set, get) => ({
     set({ syncProgress: { fraction: 0, label: 'Starting' } });
 
     try {
-      const battery = activeVehicleId ? await DB.currentBattery(activeVehicleId) : null;
+      // ⚠️ FALL BACK TO THE DEVICE'S OWN PAIRING, BECAUSE activeVehicleId IS A
+      // UI BREADCRUMB AND NOT THE TRUTH. It is set only by connectTo(d,
+      // vehicleId) - and the demo path is exactly the one that passes null:
+      // empty fleet, "Add a monitor", connect, commission. Commissioning
+      // creates the vehicle and adopts the orphan cranks taken before it, so
+      // the first sync looks fine; every sync AFTER it wrote battery_id NULL
+      // again, for ever. refreshFleet then asks listCranks(deviceId, 30,
+      // battery.id), gets nothing, and reports insufficient-data permanently
+      // while the cranks sit in the table. maxCrankSeq counts them, so they are
+      // never refetched either.
+      //
+      // The pairing in `devices` is the durable fact and survives a relaunch, a
+      // reconnect and a commission; ask it whenever the breadcrumb is missing.
+      let vehicleId = activeVehicleId;
+      if (!vehicleId) {
+        const owner = await DB.activeVehicleForDevice(activeDeviceId);
+        if (owner) {
+          vehicleId = owner.id;
+          set({ activeVehicleId: owner.id });
+        }
+      }
+      const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
 
-      const since = await DB.maxCrankSeq(activeDeviceId);
+      // ⚠️ AND RE-STAMP ANYTHING ALREADY ORPHANED. The rows written before this
+      // fix carry NULL for ever otherwise - nothing else re-stamps them, and
+      // they are the earliest cranks, which is what the health baseline wants.
+      if (battery) {
+        try { await DB.adoptOrphanCranks(activeDeviceId, battery.id); }
+        catch { /* a failed back-fill must never fail the sync */ }
+      }
+
+      // ⚠️ A REBOOT RESETS THE DEVICE'S seq TO 1, AND THE PHONE THEN ASKS FOR
+      // seq > N FOR EVER. bb_state_init() does memset + next_seq = 1 and only
+      // S.cfg is persisted, while the device id is MAC-derived and stable - so
+      // the namespace collides silently. An ESP32 on a bench is power-cycled
+      // constantly, the 200-slot RAM ring rotates the evidence out, and nothing
+      // anywhere reports that syncing has stopped working.
+      //
+      // crankCount is the device's own lifetime counter and is already decoded
+      // on every telemetry frame. If it has gone BACKWARDS relative to what we
+      // hold, the only explanation is a restarted counter, so ask from zero and
+      // let insertCranks' own conflict handling absorb the overlap. The durable
+      // fix is a boot counter in NVS keyed (device_id, boot_id, seq) -
+      // docs/ARCHITECTURE.md:89 - which needs firmware; this needs none.
+      const held = await DB.maxCrankSeq(activeDeviceId);
+      const deviceCount = get().telemetry?.crankCount;
+      const rebooted = typeof deviceCount === 'number' && deviceCount < held;
+      const since = rebooted ? 0 : held;
+      if (rebooted) {
+        console.log(`[sync] device counter ${deviceCount} < local ${held} — treating as a reboot, refetching from 0`);
+      }
       const cranks = await transport.listCranks(since, (p) => set({ syncProgress: p }));
       const nCranks = await DB.insertCranks(activeDeviceId, battery?.id ?? null, cranks);
 
