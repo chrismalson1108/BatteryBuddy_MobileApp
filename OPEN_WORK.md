@@ -145,6 +145,27 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ---
 
+## Blocked on Chris — cannot be done from this machine
+
+1. **`supabase/migrations/20260925120000_location_points.sql` is written and NOT
+   applied.** `npx supabase db push --linked` fails with a 403: the CLI keychain
+   on this Mac is signed in as the GoHustlr account, which has no access to this
+   project. `docs/SUPABASE.md` already documents the fix — put a personal access
+   token (`sbp_...`, from <https://supabase.com/dashboard/account/tokens> signed
+   in as the account that owns this project) into `.env.local` as
+   `SUPABASE_ACCESS_TOKEN`, then `npm run supabase:doctor` and
+   `npm run supabase -- db push --linked`. A token is a credential, so it is his
+   to paste, not mine to handle.
+   Until then routes are recorded and drawn from the phone's own SQLite and are
+   simply not mirrored. The push is in its own try/catch precisely so the missing
+   table cannot take the device upload down with it.
+
+2. **Firmware 0.13.0 is committed and pushed and has not been flashed.** No ESP32
+   is attached to this Mac and the firmware toolchain is on his Windows PC.
+
+3. **`zero` on the serial console, once, before coulomb counting means anything.**
+   The current zero is the only genuinely per-board calibration.
+
 ## Asked for by Chris and not yet built
 
 ### PLAN agreed 2026-09-25 — raw data, reclaim, reboot, export

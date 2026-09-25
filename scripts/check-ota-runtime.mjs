@@ -22,7 +22,11 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-const EXPECTED_RUNTIME = '476981636dbb204acc964a57ae40680dc468b7ce';
+// Build 8 (EAS 18851f33, 2026-09-25) - the first binary containing
+// react-native-maps and expo-location. Taken from that build's own phase log
+// ("Using fingerprint from EXPO_UPDATES_FINGERPRINT_OVERRIDE"), never from what
+// the local tree happened to say, or the guard would just bless a drift.
+const EXPECTED_RUNTIME = 'ae8ceabefd239839664673f23d97da2f8b94ed4a';
 
 let hash;
 try {
