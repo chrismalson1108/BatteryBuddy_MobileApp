@@ -1,0 +1,216 @@
+/**
+ * What ends up in the archive, asserted cell by cell.
+ *
+ * ⚠️ THE OLD EXPORT COULD NOT BE TESTED AT ALL. It read the database and
+ * handed the OS a file in one function, so its CONTENT was unobservable — and
+ * it spent months exporting the demo fleet in full while silently skipping a
+ * real car whose vehicle row had been re-created. The builder is pure so that
+ * class of defect is visible here instead of in a spreadsheet weeks later.
+ */
+import { buildExport, slug, waveformSvg, type ExportInput } from '../src/domain/exportBuilder';
+import { DEFAULT_SELECTION, toggle, inRange, type ExportSelection } from '../src/domain/exportSelection';
+import { resistanceAt25C, resistanceAt25C_Cdr } from '../src/domain/estimation';
+
+const AT = new Date('2026-09-25T12:00:00Z');
+
+function crank(over: Partial<any> = {}): any {
+  return {
+    seq: 1, uptimeMs: 1000, epochS: 1_790_000_000, vRest: 12.6, vMin: 9.1, iPeak: -420,
+    durationMs: 620, rInt: 0.0062, ccaEst: 540, tempC: 38, sampleCount: 2400,
+    bucketMs: 0.256, vMax: 14.2, iMax: 65, iAtVmin: -395, tVminMs: 40, ...over,
+  };
+}
+
+function input(over: Partial<ExportInput> = {}): ExportInput {
+  return {
+    generatedAt: AT,
+    appVersion: '0.1.0 (build 7)',
+    vehicles: [{ id: 'v1', name: 'Toyota grandpa car', make: 'Toyota', model: 'Camry',
+                 year: 2004, vin: null, plate: null, archived_at: null }],
+    batteries: [{ id: 'b1', vehicle_id: 'v1', chemistry: 0, rated_cca: 600, rated_ah: 60,
+                  group_size: '35', brand: 'Acme', installed_at: 1_780_000_000,
+                  baseline_resistance: 0.005 }],
+    devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble' }],
+    cranks: { dev1: [crank()] },
+    waveforms: { dev1: [{ seq: 1, points: [{ tMs: 0, volts: 12.6, amps: 0 }, { tMs: 0.256, volts: 9.1, amps: -420 }] }] },
+    ocv: { dev1: [{ epoch_s: 1_790_000_100, volts: 12.55, temp_c: 20, soc: 74, rested_s: 7200 }] },
+    samples: { dev1: [{ epoch_s: 1_790_000_200, volts: 12.5, amps: -0.05, temp_c: 21, soc: 73 }] },
+    rollups: { dev1: [{ hour_s: 1_790_000_000, v_min: 12.4, v_max: 14.1, v_avg: 12.7,
+                        a_avg: 0.2, temp_avg: 22, soc_avg: 75 }] },
+    alerts: [{ id: 'a1', vehicle_id: 'v1', kind: 'crank_weak', severity: 'warn',
+               title: 'weak start', body: 'dipped to 6.97 V', created_at: 1_790_000_000,
+               acknowledged_at: null, resolved_at: null }],
+    ...over,
+  };
+}
+
+const all: ExportSelection = { ...DEFAULT_SELECTION, kinds: [
+  'vehicles', 'batteries', 'cranks', 'waveforms', 'ocv', 'samples', 'rollups', 'alerts', 'graphs'] };
+const names = (es: { name: string }[]) => es.map((e) => e.name).sort();
+const text = (es: any[], n: string) =>
+  new TextDecoder().decode(es.find((e) => e.name === n)!.data);
+
+describe('the file set follows the selection', () => {
+  test('everything selected produces every section', () => {
+    expect(names(buildExport(all, input()))).toEqual([
+      'README.txt', 'alerts.csv', 'batteries.csv',
+      'cranks/toyota-grandpa-car.csv',
+      'graphs/toyota-grandpa-car-crank-1.svg',
+      'ocv/toyota-grandpa-car.csv',
+      'rollups/toyota-grandpa-car.csv',
+      'samples/toyota-grandpa-car.csv',
+      'vehicles.csv',
+      'waveforms/toyota-grandpa-car-crank-1.csv',
+    ]);
+  });
+
+  test('deselecting a kind removes exactly that kind', () => {
+    const sel = toggle(toggle(all, 'waveforms'), 'graphs');
+    const got = names(buildExport(sel, input()));
+    expect(got).not.toContain('waveforms/toyota-grandpa-car-crank-1.csv');
+    expect(got).not.toContain('graphs/toyota-grandpa-car-crank-1.svg');
+    expect(got).toContain('cranks/toyota-grandpa-car.csv');
+  });
+
+  test('the default leaves out the two that dominate the size', () => {
+    // A first export should be complete and quick. One crank is 8192 points.
+    expect(DEFAULT_SELECTION.kinds).not.toContain('waveforms');
+    expect(DEFAULT_SELECTION.kinds).not.toContain('graphs');
+    expect(DEFAULT_SELECTION.kinds).toContain('cranks');
+  });
+
+  test('picking one vehicle excludes the other one entirely', () => {
+    const d = input({
+      vehicles: [
+        { id: 'v1', name: 'Toyota', make: null, model: null, year: null, vin: null, plate: null },
+        { id: 'v2', name: 'Truck', make: null, model: null, year: null, vin: null, plate: null },
+      ],
+      devices: [
+        { device_id: 'dev1', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble' },
+        { device_id: 'dev2', vehicle_id: 'v2', firmware: '0.8.0', transport: 'ble' },
+      ],
+      cranks: { dev1: [crank()], dev2: [crank({ seq: 9 })] },
+    });
+    const got = names(buildExport({ ...all, vehicleIds: ['v1'] }, d));
+    expect(got).toContain('cranks/toyota.csv');
+    expect(got).not.toContain('cranks/truck.csv');
+  });
+
+  test('an empty section is omitted rather than written as a header alone', () => {
+    const got = names(buildExport(all, input({ ocv: {}, samples: {} })));
+    expect(got).not.toContain('ocv/toyota-grandpa-car.csv');
+    expect(got).not.toContain('samples/toyota-grandpa-car.csv');
+  });
+});
+
+describe('raw beside derived, never instead of it', () => {
+  const es = buildExport(all, input());
+  const csv = text(es, 'cranks/toyota-grandpa-car.csv');
+  const header = csv.split('\n')[0].split(',');
+  const cells = csv.split('\n')[1].split(',');
+  const at = (col: string) => cells[header.indexOf(col)];
+
+  test('the measured resistance is present, unnormalised', () => {
+    expect(header).toContain('r_int_ohm_RAW');
+    expect(Number(at('r_int_ohm_RAW'))).toBeCloseTo(0.0062, 6);
+  });
+
+  test('the temperature it was measured at is on the same row', () => {
+    // Without this the raw resistance cannot be normalised by anyone later,
+    // which makes it raw and useless rather than raw and valuable.
+    expect(Number(at('temp_C'))).toBe(38);
+  });
+
+  test('BOTH normalisations are emitted, and they differ at 38 C', () => {
+    const a = Number(at('r_int_at25_arrhenius_ohm'));
+    const c = Number(at('r_int_at25_cdr_ohm'));
+    expect(a).toBeCloseTo(resistanceAt25C(0.0062, 38), 9);
+    expect(c).toBeCloseTo(resistanceAt25C_Cdr(0.0062, 38), 9);
+    expect(Math.abs(a - c)).toBeGreaterThan(1e-4);
+  });
+
+  test('the device CCA estimate and the recomputed one are separate columns', () => {
+    expect(Number(at('cca_est_device'))).toBe(540);
+    expect(header).toContain('cca_from_r_arrhenius');
+  });
+
+  test('the raw per-phase currents survive — iAtVmin is not the same as iPeak', () => {
+    expect(Number(at('i_peak_A'))).toBe(-420);
+    expect(Number(at('i_at_vmin_A'))).toBe(-395);
+  });
+});
+
+describe('the awkward cases', () => {
+  test("the waveform time axis is the point's own tMs, not index x bucket", () => {
+    // The bucket DOUBLES once the 8192-point buffer fills, so index x bucket
+    // drifts from real time on any crank over ~2.1 s.
+    const csv = text(buildExport(all, input()), 'waveforms/toyota-grandpa-car-crank-1.csv');
+    const second = csv.split('\n')[2].split(',');
+    expect(Number(second[1])).toBeCloseTo(0.256, 4);
+    expect(csv.split('\n')[0]).toContain('bucket_ms');
+  });
+
+  test('an undated crank is INCLUDED by a date filter, not dropped', () => {
+    // Cranks captured before the device had a time sync have epochS null, and
+    // those are the earliest measurements on any install — exactly the rows a
+    // date filter would quietly discard while appearing to work.
+    const sel = { ...all, from: 1_790_000_000, to: 1_790_999_999 };
+    const d = input({ cranks: { dev1: [crank({ seq: 2, epochS: null })] } });
+    const csv = text(buildExport(sel, d), 'cranks/toyota-grandpa-car.csv');
+    expect(csv.split('\n')).toHaveLength(2);
+    expect(inRange(sel, null)).toBe(true);
+  });
+
+  test('a date range outside the data yields no crank file', () => {
+    const sel = { ...all, from: 1_700_000_000, to: 1_700_000_001 };
+    expect(names(buildExport(sel, input()))).not.toContain('cranks/toyota-grandpa-car.csv');
+  });
+
+  test('selecting specific cranks takes only those', () => {
+    const d = input({ cranks: { dev1: [crank({ seq: 1 }), crank({ seq: 2 }), crank({ seq: 3 })] } });
+    const csv = text(buildExport({ ...all, crankSeqs: [2] }, d), 'cranks/toyota-grandpa-car.csv');
+    const rows = csv.trim().split('\n');
+    expect(rows).toHaveLength(2);
+    expect(rows[1].startsWith('2,')).toBe(true);
+  });
+
+  test('a comma or a quote in a name cannot break the CSV', () => {
+    const d = input({ vehicles: [{ id: 'v1', name: 'Dad\'s "Truck", red', make: null,
+                                   model: null, year: null, vin: null, plate: null }] });
+    const csv = text(buildExport(all, d), 'vehicles.csv');
+    expect(csv).toContain('"Dad\'s ""Truck"", red"');
+    expect(csv.trim().split('\n')).toHaveLength(2);
+  });
+
+  test('a slash in a vehicle name cannot create a directory', () => {
+    expect(slug('Dad\'s / Truck')).toBe('dad-s-truck');
+    expect(slug('')).toBe('unnamed');
+    expect(slug('///')).toBe('unnamed');
+  });
+
+  test('simulated devices are called out in the README', () => {
+    const d = input({ devices: [{ device_id: 'sim1', vehicle_id: 'v1', firmware: 'x', transport: 'sim' }] });
+    expect(text(buildExport(all, d), 'README.txt')).toMatch(/WARNING.*SIMULATED/);
+  });
+
+  test('the README lists what was actually written, not what was asked for', () => {
+    // Composed last, so a section that came back empty is absent from the
+    // manifest rather than promised in it.
+    const readme = text(buildExport(all, input({ ocv: {} })), 'README.txt');
+    expect(readme).toContain('cranks/toyota-grandpa-car.csv');
+    expect(readme).not.toContain('ocv/');
+  });
+
+  test('the README explains both temperature curves', () => {
+    expect(text(buildExport(all, input()), 'README.txt')).toMatch(/arrhenius[\s\S]*cdr/i);
+  });
+
+  test('an empty waveform still produces valid SVG', () => {
+    expect(waveformSvg([], 'x')).toContain('<svg');
+  });
+
+  test('a flat waveform does not divide by zero', () => {
+    const svg = waveformSvg([{ volts: 12.6, amps: 0 }, { volts: 12.6, amps: 0 }], 'flat');
+    expect(svg).not.toContain('NaN');
+  });
+});

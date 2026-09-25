@@ -60,7 +60,8 @@ export default function SettingsScreen() {
                 data" every time is worse than no button. removeDemoData() is
                 kept in the data layer for anyone who paired one before this
                 and still needs it out. */}
-            <Button label="Export readings as CSV" variant="secondary" onPress={doExport} loading={busy} />
+            <Button label="Export data" variant="secondary" onPress={() => router.push('/export')} />
+            <Button label="Quick CSV (everything, one file)" variant="ghost" onPress={doExport} loading={busy} />
           </View>
           <Divider />
           <Caption>

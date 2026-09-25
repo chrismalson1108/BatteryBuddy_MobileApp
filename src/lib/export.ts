@@ -10,6 +10,9 @@ import * as Sharing from 'expo-sharing';
 import * as DB from '../db';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
 import { internalResistance } from '../domain/estimation';
+import { buildExport, type ExportInput } from '../domain/exportBuilder';
+import { has, type ExportSelection } from '../domain/exportSelection';
+import { buildZip, toBase64 } from './zip';
 
 function esc(v: unknown): string {
   const s = v == null ? '' : String(v);
@@ -312,4 +315,108 @@ export async function exportCrank(
     );
   }
   return csv;
+}
+
+/* ------------------------- the selectable export ------------------------- */
+
+/**
+ * Read everything the selection could need, then hand it to the pure builder.
+ *
+ * ⚠️ THE READ IS SEPARATE FROM THE BUILD ON PURPOSE. The old exportCsv did both
+ * in one function and its output was therefore untestable, which is how it
+ * spent months exporting the demo fleet while silently skipping a real car.
+ * Everything that DECIDES anything lives in exportBuilder and is covered by
+ * __tests__/exportBuilder.test.ts; this function only fetches.
+ */
+export async function gatherExportInput(
+  sel: ExportSelection, appVersion: string,
+): Promise<ExportInput> {
+  const vehicles = await DB.listAllVehicles();
+  const devices = await DB.listDevices();
+
+  const batteries: any[] = [];
+  for (const v of vehicles) batteries.push(...await DB.batteryHistory(v.id));
+
+  const cranks: Record<string, any[]> = {};
+  const waveforms: Record<string, { seq: number; points: any[] }[]> = {};
+  const ocv: Record<string, any[]> = {};
+  const samples: Record<string, any[]> = {};
+  const rollups: Record<string, any[]> = {};
+
+  const wantVehicle = (id: string | null) => !sel.vehicleIds.length
+    || (id != null && sel.vehicleIds.includes(id));
+
+  for (const d of devices) {
+    if (!wantVehicle(d.vehicle_id)) continue;
+
+    if (has(sel, 'cranks') || has(sel, 'waveforms') || has(sel, 'graphs')) {
+      // ⚠️ NO battery filter AND a high limit. An export exists to retain
+      // everything; scoping to the current battery is what the SCREENS do, and
+      // it would drop the previous battery's history - which on a project that
+      // swaps batteries to test SOH is the most interesting data in the file.
+      cranks[d.device_id] = await DB.listCranks(d.device_id, 5000, null);
+    }
+    if (has(sel, 'waveforms') || has(sel, 'graphs')) {
+      const have = await DB.waveformSeqs(d.device_id);
+      const list: { seq: number; points: any[] }[] = [];
+      for (const c of cranks[d.device_id] ?? []) {
+        if (!have.has(c.seq)) continue;
+        if (sel.crankSeqs && !sel.crankSeqs.includes(c.seq)) continue;
+        const pts = await DB.getWaveform(d.device_id, c.seq);
+        if (pts?.length) list.push({ seq: c.seq, points: pts });
+      }
+      waveforms[d.device_id] = list;
+    }
+    if (has(sel, 'ocv'))     ocv[d.device_id]     = await DB.listOcv(d.device_id, 0, 5000);
+    if (has(sel, 'samples')) samples[d.device_id] = await DB.listSamples(d.device_id, 0);
+    if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
+  }
+
+  return {
+    generatedAt: new Date(),
+    appVersion,
+    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups,
+    // true = include acknowledged. An export that dropped dismissed alerts
+    // would hide exactly the ones that were dealt with.
+    alerts: has(sel, 'alerts') ? await DB.listAlerts(true) : [],
+  } as ExportInput;
+}
+
+/** Build the archive and hand it to the share sheet. Returns its uri. */
+export async function exportArchive(
+  sel: ExportSelection, appVersion: string,
+): Promise<{ uri: string; files: number; bytes: number }> {
+  const data = await gatherExportInput(sel, appVersion);
+  const entries = buildExport(sel, data);
+  const zip = buildZip(entries, data.generatedAt);
+  const stamp = data.generatedAt.toISOString().slice(0, 16).replace(/[:T]/g, '-');
+  const uri = await writeBinaryAndShare(
+    `batterybuddy-${stamp}.zip`, zip, 'application/zip');
+  return { uri, files: entries.length, bytes: zip.length };
+}
+
+/**
+ * Binary sibling of writeAndShare.
+ *
+ * ⚠️ BASE64, NOT A STRING. writeAndShare's f.write(body) takes text; handing
+ * it a Uint8Array coerced to a string mangles every byte above 0x7F and the
+ * archive is corrupt in a way no test of the BUILDER can catch.
+ */
+async function writeBinaryAndShare(name: string, bytes: Uint8Array, mime: string): Promise<string> {
+  const dir = FileSystem.Paths?.cache?.uri ?? (FileSystem as any).cacheDirectory;
+  const uri = `${dir}${dir.endsWith('/') ? '' : '/'}${name}`;
+  const b64 = toBase64(bytes);
+
+  if ((FileSystem as any).File) {
+    const f = new (FileSystem as any).File(uri);
+    try { f.delete(); } catch {}
+    f.create();
+    f.write(bytes);
+  } else {
+    await (FileSystem as any).writeAsStringAsync(uri, b64, { encoding: 'base64' });
+  }
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(uri, { mimeType: mime, dialogTitle: name });
+  }
+  return uri;
 }
