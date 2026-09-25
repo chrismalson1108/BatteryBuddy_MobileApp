@@ -38,9 +38,25 @@ export default function FleetScreen() {
           action={
             <View style={{ gap: space.sm, width: 260 }}>
               <Button label="Add a monitor" onPress={() => router.push('/connect')} />
+              {/* ⚠️ THE EMPTY STATE RETURNS EARLY, BEFORE THE FlatList - AND THE
+                  ONLY OTHER LINK TO SETTINGS IS THAT LIST'S FOOTER. So a phone
+                  with no vehicles had no route to Settings, and therefore none
+                  to Account, and therefore none to SIGN IN.
+                  That is exactly the reinstall case the account system exists
+                  for: the fleet is in Postgres, the user has just lost their
+                  local copy, this screen is the first thing they see, and the
+                  one door back to their data was rendered only on the screen
+                  they cannot reach because they have no data. */}
+              <Button label="I already have an account" variant="ghost"
+                      onPress={() => router.push('/account?mode=signin')} />
             </View>
           }
         />
+        <Link href="/settings" asChild>
+          <Pressable style={{ alignItems: 'center', padding: space.sm }}>
+            <Caption>Settings</Caption>
+          </Pressable>
+        </Link>
         <View style={{ alignItems: 'center', paddingBottom: space.xl, gap: 4 }}>
           <Caption>Built by</Caption>
           <Wordmark size={17} />

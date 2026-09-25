@@ -122,14 +122,14 @@ export default function SettingsScreen() {
                     email" is the wrong door for them - their address is already
                     taken, so linking can only fail. */}
                 <Button label="I already have an account" variant="ghost"
-                        onPress={() => router.push('/account')} />
+                        onPress={() => router.push('/account?mode=signin')} />
               </View>
             </>
           ) : account.kind === 'signed-out' ? (
             <>
               <Body dim>Signed out. Sign in to restore a fleet from another device.</Body>
               <View style={{ marginTop: space.md }}>
-                <Button label="Sign in" variant="secondary" onPress={() => router.push('/account')} />
+                <Button label="Sign in" variant="secondary" onPress={() => router.push('/account?mode=signin')} />
               </View>
             </>
           ) : (

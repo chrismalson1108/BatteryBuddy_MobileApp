@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, View, Alert, TextInput } from 'react-native';
-import { useNavigation, useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import { useApp } from '../state/store';
 import {
@@ -53,11 +53,30 @@ export default function AccountScreen() {
   // Linking is still the DEFAULT while anonymous, and for the original reason:
   // updateUser keeps the uid, so data already uploaded stays owned by the same
   // id instead of being stranded behind one nobody can authenticate as.
-  const [mode, setMode] = useState<'link' | 'signin' | null>(null);
+  // ⚠️ A CALLER CAN NAME THE DOOR, AND SETTINGS DOES. "I already have an
+  // account" pushed here with no parameter, so an anonymous user - which is
+  // exactly who taps it, having linked once and signed out - landed on the
+  // LINK form. That form can only fail for them: their address is already
+  // taken. The recovery existed (a "Sign in instead" button further down) but
+  // the button's own promise was broken by where it led, and the first thing
+  // they saw was the wrong door with no sign that it was wrong.
+  const params = useLocalSearchParams<{ mode?: string }>();
+  const initialMode = params.mode === 'signin' ? 'signin' : params.mode === 'link' ? 'link' : null;
+  const [mode, setMode] = useState<'link' | 'signin' | null>(initialMode);
   const linking = mode === null ? state.kind === 'anonymous' : mode === 'link';
 
   const send = async () => {
     if (!email.includes('@')) { Alert.alert('Check the address', 'That does not look like an email address.'); return; }
+    // ⚠️ A PASSWORD IS REQUIRED WHEN CREATING THE ACCOUNT, NOT OPTIONAL. It was
+    // optional, and an account made without one can be entered ONLY by emailed
+    // code - on a project capped at 2 emails an hour, whose template had to be
+    // hand-edited before it contained a code at all. That is how the owner of
+    // this project ended up locked out of his own data: linked, no password,
+    // and the only door left was the one rate limit stood in front of.
+    if (linking && pw.length < 6) {
+      Alert.alert('Choose a password', 'Use at least six characters. This is how you sign in on another device.');
+      return;
+    }
     // ⚠️ THE SEND QUOTA IS TINY AND SHARED ACROSS THE WHOLE PROJECT. Supabase's
     // built-in SMTP allows a handful of messages an hour for the entire
     // project, not per user - so every stray tap on "Send me a code", every
@@ -100,8 +119,9 @@ export default function AccountScreen() {
         if (after.kind === 'linked') {
           setState(after); setPw(''); setStage('idle');
           void pushToCloud();
-          Alert.alert('Saved',
-            `Your data is now tied to ${after.email} and can be restored on another device.`);
+          Alert.alert('Account created',
+            `You are signed in as ${after.email}. Everything on this phone is being saved to it now, and you can `
+            + 'sign in with this email and password on any device.');
           router.back();
           return;
         }
@@ -336,7 +356,7 @@ export default function AccountScreen() {
 
               <TextInput
                 style={field}
-                placeholder={linking ? 'Choose a password (optional)' : 'Password (or leave blank for a code)'}
+                placeholder={linking ? 'Choose a password' : 'Password (or leave blank for a code)'}
                 placeholderTextColor={t.textDim}
                 value={pw}
                 onChangeText={setPw}
@@ -347,7 +367,7 @@ export default function AccountScreen() {
               />
               <Caption style={{ marginTop: space.xs }}>
                 {linking
-                  ? 'Optional. Without one you sign in with a code emailed to you each time.'
+                  ? 'At least 6 characters. You sign in with this email and password on any device — no code, no second step.'
                   : 'Leave it blank and we will email you a six-digit code instead.'}
               </Caption>
 
@@ -428,7 +448,13 @@ export default function AccountScreen() {
               ) : (
                 <>
                   <View style={{ marginTop: space.md }}>
-                    <Button label="Send me a code" loading={busy} onPress={send} />
+                    {/* ⚠️ IT SAID "Send me a code" ON BOTH PATHS. With email
+                        confirmation off, creating an account sends NO email at
+                        all - it completes the instant you press this - so the
+                        button promised a message that never arrives and left
+                        the user watching an inbox for nothing. */}
+                    <Button label={linking ? 'Create account' : pw ? 'Sign in' : 'Send me a code'}
+                            loading={busy} onPress={send} />
                   </View>
                   {state.kind === 'anonymous' && !linking ? (
                     <Button label="Use a new email instead" variant="ghost"
