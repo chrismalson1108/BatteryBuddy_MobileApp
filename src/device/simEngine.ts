@@ -76,6 +76,15 @@ export interface SimOptions {
   timeScale?: number;
   /** Seed the device with plausible history so charts are not empty on first run. */
   seedHistory?: boolean;
+  /**
+   * What version the simulated board reports.
+   *
+   * Defaults BELOW the current firmware on purpose: the simulator's job here
+   * is to exercise the update path, and a board already on the newest build is
+   * never offered one. It was a hardcoded '0.9.0', which is ahead of anything
+   * that has ever been released and made the flow unreachable in the sim.
+   */
+  firmware?: string;
 }
 
 const DEFAULT_CONFIG: DeviceConfig = {
@@ -90,7 +99,10 @@ const DEFAULT_CONFIG: DeviceConfig = {
 };
 
 export class SimEngine {
-  readonly info: DeviceInfo;
+  /** Applied by a simulated OTA reboot. */
+  setFirmwareVersion(v: string) { this.info = { ...this.info, firmware: v }; }
+
+  info: DeviceInfo;
   config: DeviceConfig;
   status: DeviceStatus;
   profile: SimProfile;
@@ -135,7 +147,7 @@ export class SimEngine {
     this.info = {
       contractVersion: 1,
       deviceId: opts.deviceId ?? 'aabbcc010203',
-      firmware: '0.9.0',
+      firmware: opts.firmware ?? '0.6.0',
       hardware: 'V1',
       sampleRateHz: 4000,
       crankCapacity: 200,

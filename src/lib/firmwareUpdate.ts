@@ -52,6 +52,15 @@ export type FirmwareRelease = {
   bin_path: string;
   size_bytes: number;
   sha256: string;
+  /**
+   * CRC-32/IEEE of the image, as the device computes it.
+   *
+   * ⚠️ NULL ON ANY RELEASE PUBLISHED BEFORE THE COLUMN EXISTED, AND AN UPDATE
+   * MUST BE REFUSED RATHER THAN SENT WITH A ZERO. The firmware treats an
+   * expected CRC of 0 as "do not verify", so substituting one would turn the
+   * integrity check off for exactly the releases that lack it.
+   */
+  crc32: number | null;
   notes: string | null;
   published_at: string;
 };
@@ -76,7 +85,7 @@ export async function latestRelease(
 
   const { data, error } = await sb
     .from('firmware_releases')
-    .select('version,version_code,bin_path,size_bytes,sha256,notes,published_at')
+    .select('version,version_code,bin_path,size_bytes,sha256,crc32,notes,published_at')
     .eq('channel', channel)
     .is('withdrawn_at', null)
     .order('version_code', { ascending: false })
@@ -137,4 +146,29 @@ export async function signedBinaryUrl(binPath: string): Promise<string> {
     throw new Error(error?.message ?? 'could not sign the firmware URL');
   }
   return data.signedUrl;
+}
+
+
+/**
+ * Fetch the image itself.
+ *
+ * ⚠️ NO HASH IS CHECKED HERE, AND THAT IS NOT AN OVERSIGHT. The app has no
+ * hashing primitive - expo-crypto is native, so adding one would move the Expo
+ * fingerprint and strand every installed build. The check that matters is the
+ * DEVICE's: it verifies the bytes it actually received against the CRC-32 the
+ * BUILD published, which covers both a corrupt download and a corrupt BLE
+ * transfer. Hashing here would only prove the download was clean and prove
+ * nothing about the five thousand writes that follow.
+ */
+export async function downloadFirmware(rel: FirmwareRelease): Promise<Uint8Array> {
+  const url = await signedBinaryUrl(rel.bin_path);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  const buf = new Uint8Array(await res.arrayBuffer());
+  // The size IS published, so a truncated download is worth catching before a
+  // multi-minute transfer rather than after it.
+  if (buf.length !== rel.size_bytes) {
+    throw new Error(`Downloaded ${buf.length} bytes, expected ${rel.size_bytes}.`);
+  }
+  return buf;
 }

@@ -23,6 +23,7 @@ import {
   type LogSample,
   type Telemetry,
   type WaveformPoint,
+  OtaState,
 } from './contract';
 import {
   base64ToBytes,
@@ -38,6 +39,8 @@ import {
   encodeBulkRequest,
   encodeCommand,
   encodeConfig,
+  decodeOtaStatus,
+  argOtaBegin,
 } from './codec';
 import {
   StateEmitter,
@@ -48,6 +51,7 @@ import {
   type TransportProgress,
   type WaveformAxis,
 } from './transport';
+import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 
 /** One BleManager for the whole app — constructing more than one is a common
  *  cause of phantom "device not found" errors. */
@@ -188,6 +192,64 @@ export class BleTransport implements Transport {
   async readStatus(): Promise<DeviceStatus> { return decodeStatus(await this.readChar(GATT.STATUS)); }
   async sendCommand(cmd: Command, arg?: Uint8Array): Promise<void> {
     await this.writeChar(GATT.COMMAND, encodeCommand(cmd, arg));
+  }
+
+  /* ------------------------------ firmware ---------------------------- */
+
+  /**
+   * Does this board support over-the-air updates?
+   *
+   * ⚠️ ASKED BY DISCOVERY, NOT BY VERSION NUMBER. Firmware before 0.7.0 simply
+   * does not publish OTA_DATA, and a board's own report of its version is the
+   * thing we would be trying to change — gating on it means a board with a
+   * mis-set version either refuses an update it could take or is offered one
+   * it cannot. The characteristic either exists or it does not.
+   */
+  async supportsOta(): Promise<boolean> {
+    try {
+      const chars = await this.requireDevice().characteristicsForService(GATT.SERVICE);
+      return chars.some((c) => c.uuid.toLowerCase() === GATT.OTA_DATA.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  async installFirmware(image: Uint8Array, publishedCrc32: number | null, opts: SendOptions = {}): Promise<void> {
+    const link: OtaLink = {
+      begin: async (total, crc) => {
+        await this.sendCommand(Command.OtaBegin, argOtaBegin(total, crc));
+      },
+      writeChunk: async (offset, data) => {
+        const b = new Uint8Array(4 + data.length);
+        new DataView(b.buffer).setUint32(0, offset >>> 0, true);
+        b.set(data, 4);
+        await this.writeChar(GATT.OTA_DATA, b);
+      },
+      readStatus: async () => {
+        const st = decodeOtaStatus(await this.readChar(GATT.OTA_STATUS));
+        return { state: st.state as OtaState, received: st.received, total: st.total };
+      },
+      finish: async () => {
+        // ⚠️ SUCCESS LOOKS EXACTLY LIKE A FAILURE HERE. The device verifies
+        // the image, notifies, and REBOOTS — so the write we are waiting on is
+        // very often never acknowledged, and the link drops. Treating that as
+        // an error would report "update failed" for every successful update.
+        //
+        // So a throw is swallowed, and the caller confirms the outcome the
+        // only way that means anything: reconnect and read the version back.
+        // The device is safe either way — it only moves the boot pointer after
+        // the length and CRC both verify.
+        try {
+          await this.sendCommand(Command.OtaFinish);
+        } catch {
+          /* expected: the board restarted into the new image */
+        }
+      },
+      abort: async () => {
+        try { await this.sendCommand(Command.OtaAbort); } catch { /* best effort */ }
+      },
+    };
+    await sendFirmware(link, image, publishedCrc32, opts);
   }
 
   /* --------------------------- bulk transfer -------------------------- */

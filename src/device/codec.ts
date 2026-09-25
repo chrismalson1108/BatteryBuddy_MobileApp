@@ -20,6 +20,7 @@ import {
   type LogSample,
   type Telemetry,
   type WaveformPoint,
+  OTA_STATUS_LAYOUT,
 } from './contract';
 
 /* ----------------------------- CRC-16/CCITT ----------------------------- */
@@ -477,6 +478,39 @@ export function encodeCommand(cmd: number, arg?: Uint8Array): Uint8Array {
   if (arg) b.set(arg, 2);
   return seal(b);
 }
+
+/**
+ * OTA progress, 12 bytes. See OTA_STATUS_LAYOUT.
+ *
+ * ⚠️ NOT PUT THROUGH checkFrame. Every other packet here is a fixed size the
+ * device has always sent, so a wrong length means a contract mismatch worth
+ * throwing over. This one is read in a loop DURING a transfer, and throwing
+ * mid-update over a short read would abandon an image that is landing fine.
+ * A short packet is treated as "no progress information", which the driver
+ * handles: it resyncs again and stalls out with a byte count if the device
+ * really has stopped.
+ */
+export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: number; total: number; errLen: number } {
+  if (bytes.length < OTA_STATUS_LAYOUT.SIZE) {
+    return { state: 0, received: 0, total: 0, errLen: 0 };
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return {
+    state: dv.getUint8(OTA_STATUS_LAYOUT.STATE),
+    received: dv.getUint32(OTA_STATUS_LAYOUT.RECEIVED, true),
+    total: dv.getUint32(OTA_STATUS_LAYOUT.TOTAL, true),
+    errLen: dv.getUint8(OTA_STATUS_LAYOUT.ERR_LEN),
+  };
+}
+
+/** u32 total + u32 crc32, the argument to Command.OtaBegin. */
+export const argOtaBegin = (total: number, crc: number) => {
+  const b = new Uint8Array(8);
+  const dv = new DataView(b.buffer);
+  dv.setUint32(0, total >>> 0, true);
+  dv.setUint32(4, crc >>> 0, true);
+  return b;
+};
 
 export const argU16 = (v: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v, true); return b; };
 export const argU32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };

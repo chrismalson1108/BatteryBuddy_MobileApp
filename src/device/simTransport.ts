@@ -7,8 +7,9 @@
  * BLE connection exposes every missing loading and error state at once.
  */
 
-import { Command, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
+import { OtaState, Command, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
+import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress, type WaveformAxis } from './transport';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -105,6 +106,49 @@ export class SimTransport implements Transport {
     }
     return all;
   }
+
+  /* ------------------------------ firmware ---------------------------- */
+
+  /**
+   * The simulated board takes updates, so the whole flow — progress, the
+   * reboot, the version changing — can be walked in the simulator without
+   * hardware. That matters more than usual here: the real thing takes about
+   * 75 seconds, bricks a board if it goes wrong, and cannot be made to drop a
+   * write on demand.
+   */
+  async supportsOta(): Promise<boolean> { return true; }
+
+  async installFirmware(image: Uint8Array, publishedCrc32: number | null, opts: SendOptions = {}): Promise<void> {
+    let received = 0;
+    const link: OtaLink = {
+      begin: async (total, crc) => {
+        await sleep(this.latency);
+        this.otaCrc = crc;
+        received = 0;
+      },
+      writeChunk: async (offset, data) => {
+        // Paced to roughly the real thing: with-response BLE is about one
+        // write per connection event, ~16 KB/s. Without a delay the progress
+        // bar jumps straight to 100% and never gets looked at.
+        await sleep(1);
+        if (offset !== received) return;      // refuse a gap, as the device does
+        received += data.length;
+      },
+      readStatus: async () => ({ state: OtaState.Receiving, received, total: image.length }),
+      finish: async () => {
+        await sleep(this.latency);
+        // The simulated board "reboots" into the new image: the version it
+        // reports changes, which is what the app checks afterwards.
+        this.engine.setFirmwareVersion(this.pendingFirmwareVersion ?? '0.7.0');
+      },
+      abort: async () => { received = 0; },
+    };
+    await sendFirmware(link, image, publishedCrc32, opts);
+  }
+
+  /** Set before installFirmware so the simulated reboot reports the right version. */
+  pendingFirmwareVersion: string | null = null;
+  private otaCrc = 0;
 
   async sendCommand(cmd: Command, arg?: Uint8Array): Promise<void> {
     await sleep(this.latency);

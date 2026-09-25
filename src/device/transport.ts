@@ -43,6 +43,8 @@ export interface WaveformAxis {
   durationMs: number;
 }
 
+import type { SendOptions } from '../domain/otaTransfer';
+
 export interface TransportProgress {
   /** 0..1 for long bulk pulls, so the UI can show something truthful. */
   fraction: number;
@@ -78,6 +80,27 @@ export interface Transport {
   getSamples(sinceEpoch?: number, untilEpoch?: number, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]>;
 
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
+
+  /**
+   * Is this board capable of an over-the-air update?
+   *
+   * Answered by discovering the OTA characteristic, not by reading a version:
+   * the version is the thing an update changes, and gating on it means a board
+   * with a mis-set one is either refused an update it could take or offered
+   * one it cannot.
+   */
+  supportsOta(): Promise<boolean>;
+
+  /**
+   * Send a firmware image and resolve once the DEVICE reports it verified.
+   *
+   * ⚠️ RESOLVING DOES NOT MEAN THE NEW IMAGE IS RUNNING — it means the device
+   * accepted and verified it and is rebooting. Confirm by reconnecting and
+   * reading the version back. The device reverts an image that does not boot,
+   * so a reconnect showing the OLD version is a successful rollback, not a
+   * failed install.
+   */
+  installFirmware(image: Uint8Array, publishedCrc32: number | null, opts?: SendOptions): Promise<void>;
 }
 
 export interface Scanner {

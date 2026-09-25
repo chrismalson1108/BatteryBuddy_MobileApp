@@ -3,8 +3,10 @@ import { ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
 import * as DB from '../db';
-import { checkForUpdate, type UpdateCheck } from '../lib/firmwareUpdate';
-import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader } from '../ui/components';
+import { checkForUpdate, downloadFirmware, type UpdateCheck } from '../lib/firmwareUpdate';
+import { useApp } from '../state/store';
+import { OtaError } from '../domain/otaTransfer';
+import { Body, Button, Caption, Card, Divider, Heading, KeyValue, ProgressBar, Row, Screen, SectionHeader } from '../ui/components';
 import { space, useTheme } from '../ui/theme';
 
 /**
@@ -29,9 +31,20 @@ export default function FirmwareScreen() {
   const nav = useNavigation();
   const { deviceId } = useLocalSearchParams<{ deviceId?: string }>();
 
+  const transport = useApp((s) => s.transport);
+  const connection = useApp((s) => s.connection);
+
   const [device, setDevice] = useState<DB.DeviceRow | null>(null);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
   const [busy, setBusy] = useState(false);
+  const [canOta, setCanOta] = useState<boolean | null>(null);
+  const [install, setInstall] = useState<
+    | { phase: 'idle' }
+    | { phase: 'downloading' }
+    | { phase: 'sending'; sent: number; total: number }
+    | { phase: 'done' }
+    | { phase: 'failed'; message: string }
+  >({ phase: 'idle' });
 
   useEffect(() => { nav.setOptions({ title: 'Monitor firmware' }); }, [nav]);
 
@@ -49,7 +62,40 @@ export default function FirmwareScreen() {
 
   useEffect(() => { void load(); }, [load]);
 
+  // ⚠️ CAPABILITY BY DISCOVERY, NOT BY VERSION. Firmware before 0.7.0 does not
+  // publish the OTA characteristic at all; asking the board what version it is
+  // would mean trusting the very field an update changes.
+  const live = connection.phase === 'ready';
+  useEffect(() => {
+    let cancelled = false;
+    if (!transport || !live) { setCanOta(null); return; }
+    transport.supportsOta().then((ok) => { if (!cancelled) setCanOta(ok); });
+    return () => { cancelled = true; };
+  }, [transport, live]);
+
   const installed = device?.firmware ?? null;
+
+  const runInstall = useCallback(async (rel: NonNullable<Extract<UpdateCheck, { state: 'available' }>['latest']>) => {
+    if (!transport) return;
+    try {
+      setInstall({ phase: 'downloading' });
+      const image = await downloadFirmware(rel);
+      setInstall({ phase: 'sending', sent: 0, total: image.length });
+      await transport.installFirmware(image, rel.crc32, {
+        onProgress: (sent, total) => setInstall({ phase: 'sending', sent, total }),
+      });
+      // ⚠️ THE DEVICE REBOOTS HERE, SO THE LINK DROPS AND THAT IS SUCCESS.
+      // We do not claim the new image is RUNNING - only that the monitor
+      // accepted and verified it. It reverts an image that will not boot, so
+      // reconnecting to find the OLD version is a successful rollback rather
+      // than a failed install, and saying "updated!" would be a lie in that
+      // case. The copy says what actually happened.
+      setInstall({ phase: 'done' });
+    } catch (e: any) {
+      const at = e instanceof OtaError && e.total ? ` (${e.at} of ${e.total} bytes)` : '';
+      setInstall({ phase: 'failed', message: `${e?.message ?? 'Update failed.'}${at}` });
+    }
+  }, [transport]);
 
   return (
     <Screen>
@@ -117,22 +163,74 @@ export default function FirmwareScreen() {
         {check?.state === 'available' ? (
           <Card>
             <SectionHeader title="Installing it" />
-            {/* ⚠️ THERE IS NO INSTALL BUTTON YET, AND AN INACTIVE ONE WOULD BE
-                WORSE THAN NONE. The device-side receiver is written and tested
-                (ota::begin/write/finish, three rollback layers) but nothing in
-                the BLE layer calls it, so the phone has no way to deliver the
-                bytes. A greyed-out "Install" reads as a temporary glitch and
-                invites tapping; saying plainly what the route is does not. */}
-            <Body>
-              Over-the-air install is not wired up yet. Flash this build over USB:
-            </Body>
-            <Caption>  git pull && pio run -t upload</Caption>
-            <Divider />
-            <Caption>
-              The device already carries the receiving half — a partial transfer changes nothing,
-              and an image that flashes but does not boot is reverted automatically. What is
-              missing is the BLE transport that carries the image to it.
-            </Caption>
+
+            {install.phase === 'downloading' ? (
+              <Body>Downloading v{check.latest.version}…</Body>
+            ) : install.phase === 'sending' ? (
+              <>
+                <Body>
+                  Sending to the monitor — {Math.round((install.sent / install.total) * 100)}%
+                </Body>
+                <ProgressBar fraction={install.sent / install.total} />
+                {/* ⚠️ SAY HOW LONG AND SAY TO STAY PUT. ~16 KB/s over BLE is
+                    about 75 seconds for a full image, which with no guidance
+                    reads as a hang - and walking away mid-transfer is the one
+                    thing that reliably wastes it. */}
+                <Caption>
+                  Keep the phone near the monitor and stay on this screen. This takes about a
+                  minute and a half. Nothing is changed on the monitor until every byte has
+                  arrived and been checked.
+                </Caption>
+              </>
+            ) : install.phase === 'done' ? (
+              <>
+                <Body>Sent and verified. The monitor is restarting.</Body>
+                <Caption>
+                  Reconnect in a few seconds and check the version above. If it still reads
+                  v{installed}, the monitor rejected the new image on boot and put itself back —
+                  that is the safety net working, not a failed update.
+                </Caption>
+              </>
+            ) : install.phase === 'failed' ? (
+              <>
+                <Body style={{ color: t.bad }}>{install.message}</Body>
+                <Caption>
+                  The monitor is untouched — a partial transfer only ever reaches the spare
+                  partition, and the boot pointer was never moved. Safe to try again.
+                </Caption>
+                <Divider />
+                <Row style={{ gap: space.sm }}>
+                  <Button label="Try again" onPress={() => void runInstall(check.latest)} />
+                </Row>
+              </>
+            ) : canOta === false ? (
+              // The board predates the OTA characteristic. Not an error.
+              <>
+                <Body>This monitor's firmware is too old to update over the air.</Body>
+                <Caption>Flash it once over USB and later updates can go wirelessly:</Caption>
+                <Caption>  git pull && pio run -t upload</Caption>
+              </>
+            ) : !live ? (
+              <Body dim>Connect to the monitor to install this update.</Body>
+            ) : check.latest.crc32 == null ? (
+              // ⚠️ REFUSED, NOT SENT WITH A ZERO. The firmware reads an
+              // expected CRC of 0 as "do not verify".
+              <>
+                <Body>This release was published without a checksum, so it cannot be verified.</Body>
+                <Caption>Install it over USB instead.</Caption>
+              </>
+            ) : (
+              <>
+                <Body>
+                  v{check.latest.version} is ready to install over Bluetooth
+                  {' '}({(check.latest.size_bytes / 1024).toFixed(0)} KB).
+                </Body>
+                <Divider />
+                <Row style={{ gap: space.sm }}>
+                  <Button label="Install update" onPress={() => void runInstall(check.latest)} />
+                </Row>
+              </>
+            )}
           </Card>
         ) : null}
       </ScrollView>

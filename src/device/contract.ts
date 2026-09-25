@@ -62,7 +62,50 @@ export const GATT = {
   BULK_DATA: B('0007'),
   /** READ | NOTIFY — Status (WiFi/provisioning state, last error). */
   STATUS: B('0008'),
+  /**
+   * WRITE — firmware image chunks: u32 offset, then the bytes.
+   *
+   * ⚠️ WRITE WITH RESPONSE, NOT WITHOUT. Write-without-response is faster and
+   * silently lossy; a dropped chunk leaves a gap, the device refuses every
+   * later offset, and the transfer stalls at a number the app can only find by
+   * polling. With response iOS paces one write per connection event — roughly
+   * 16 KB/s, so ~75 s for a 1.2 MB image. Right trade for something whose
+   * failure mode is a board in an engine bay.
+   *
+   * ⚠️ ITS PRESENCE IS THE CAPABILITY CHECK. Firmware before 0.7.0 does not
+   * publish this characteristic, so the app discovers whether a board can be
+   * updated over the air rather than inferring it from a version number.
+   */
+  OTA_DATA: B('0009'),
+  /** READ | NOTIFY — OTA progress. 12 bytes, see OTA_STATUS_LAYOUT. */
+  OTA_STATUS: B('000a'),
 } as const;
+
+/**
+ * OTA status packet, 12 bytes.
+ *
+ * The device's 48-byte error string is deliberately NOT carried: it changes
+ * once and this packet is notified throughout a transfer. Byte 10 is its
+ * length, so the app can say "it failed, with a reason in the device log"
+ * rather than pretending there was none.
+ */
+export const OTA_STATUS_LAYOUT = {
+  SIZE: 12,
+  STATE: 0,      // u8, OtaState
+  RECEIVED: 2,   // u32
+  TOTAL: 6,      // u32
+  ERR_LEN: 10,   // u8
+} as const;
+
+/** Mirrors ota::State in the firmware's src/Ota.h. Wire values — never renumber. */
+export enum OtaState {
+  Idle = 0,
+  Receiving = 1,
+  Verifying = 2,
+  /** Verified and armed; the device reboots into the new image. */
+  Ready = 3,
+  Failed = 4,
+}
 
 /** Advertised local-name prefix. Scan filter falls back to this if the
  *  service UUID is absent from the advertisement (iOS caches aggressively). */
@@ -128,6 +171,22 @@ export enum Command {
   SetWifi = 0x07,        // u8 ssidLen, ssid[], u8 pskLen, psk[]
   ClearCranks = 0x08,
   SetStreamRate = 0x09,  // u16 ms  (0 = stop streaming)
+  /**
+   * u32 total_bytes, u32 crc32. Both come from the published release row, so
+   * the image is validated against what was PUBLISHED rather than against
+   * whatever happened to arrive. The device refuses a size that cannot fit its
+   * inactive partition, here rather than after a multi-minute transfer.
+   */
+  OtaBegin = 0x0a,
+  /**
+   * No argument. ⚠️ ON SUCCESS THE DEVICE REBOOTS AND THE LINK DROPS — that
+   * is the success signal, not a failure. The device notifies OTA_STATUS
+   * before restarting, so wait for state Ready before treating a disconnect
+   * as completion.
+   */
+  OtaFinish = 0x0b,
+  /** No argument. Nothing to undo — the partial image never left the inactive partition. */
+  OtaAbort = 0x0c,
   ForgetWifi = 0x0a,
 }
 
