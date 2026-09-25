@@ -669,7 +669,31 @@ export const useApp = create<AppState>((set, get) => ({
       // older board is not broken, it just has nothing to say.
       try {
         const raw = await transport.readRawState();
-        if (raw) await DB.recordEstimatorState(activeDeviceId, raw);
+        if (raw) {
+          await DB.recordEstimatorState(activeDeviceId, raw);
+
+          // ⚠️ THE PHONE ONLY SEES AN OCV WHILE IT IS CONNECTED, AND THAT IS
+          // THE WRONG TIME. ocv_readings is written from the live telemetry
+          // stream, so a car resting overnight with the phone indoors - which
+          // is when the best rested readings happen - produces none at all.
+          // The device takes its own anchor after 30 minutes of quiet and
+          // holds the voltage, the temperature and how long it had rested;
+          // bringing that across on the next sync is the only way those
+          // readings ever reach the history.
+          //
+          // recordOcv bounds the rate against what is already stored, so
+          // re-reading the same unchanged anchor on every sync writes once.
+          if (raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null) {
+            const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+            await DB.recordOcv(activeDeviceId, {
+              epochS: raw.lastOcvEpoch,
+              volts: raw.lastOcvVolts,
+              tempC: raw.lastOcvTempC,
+              soc: socFromOcv(raw.lastOcvVolts, chem, raw.lastOcvTempC ?? 25),
+              restedS: raw.lastOcvRestedS,
+            });
+          }
+        }
       } catch { /* never let the evidence-gathering lose the measurements */ }
 
       await DB.rollupAndPrune(activeDeviceId);
