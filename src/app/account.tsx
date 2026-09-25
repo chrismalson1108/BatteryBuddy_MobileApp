@@ -5,9 +5,11 @@ import { useNavigation, useRouter } from 'expo-router';
 import { useApp } from '../state/store';
 import {
   accountState, startLink, confirmLink, startSignIn, confirmSignIn,
-  signOut, signOutIsDestructive, refreshAndCheckLink, type AccountState,
+  signOut, signOutIsDestructive, refreshAndCheckLink,
+  signInWithPassword, setPassword, cloudInventory,
+  type AccountState, type CloudInventory,
 } from '../lib/account';
-import { Body, Button, Caption, Card, Divider, KeyValue, Screen, SectionHeader } from '../ui/components';
+import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../ui/components';
 import { space, useTheme } from '../ui/theme';
 
 type Stage = 'idle' | 'code-sent';
@@ -21,11 +23,23 @@ export default function AccountScreen() {
   const [state, setState] = useState<AccountState>({ kind: 'no-cloud' });
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
+  const [pw, setPw] = useState('');
+  const [inv, setInv] = useState<CloudInventory | null>(null);
+  const [invErr, setInvErr] = useState<string | null>(null);
   const [stage, setStage] = useState<Stage>('idle');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => { nav.setOptions({ title: 'Account' }); }, [nav]);
-  const reload = async () => setState(await accountState());
+  const reload = async () => {
+    const st = await accountState();
+    setState(st);
+    // Only once signed in - an anonymous session can count its own rows, but
+    // the number is meaningless when nobody can ever read them again.
+    if (st.kind === 'linked') {
+      try { setInv(await cloudInventory()); setInvErr(null); }
+      catch (e: any) { setInv(null); setInvErr(e?.message ?? String(e)); }
+    } else { setInv(null); setInvErr(null); }
+  };
   useEffect(() => { void reload(); }, []);
 
   // ⚠️ A MODE, NOT A DERIVATION - AND THAT DISTINCTION WAS A DEAD END. This was
@@ -45,7 +59,21 @@ export default function AccountScreen() {
     if (!email.includes('@')) { Alert.alert('Check the address', 'That does not look like an email address.'); return; }
     setBusy(true);
     try {
-      if (linking) await startLink(email);
+      // ⚠️ A PASSWORD SIGN-IN IS ONE STEP, SO IT MUST NOT FALL THROUGH TO THE
+      // CODE FLOW. If the user typed one, use it and be done - sending a code
+      // afterwards would leave the screen waiting for something they do not
+      // need and have not been told to expect.
+      if (!linking && pw) {
+        await signInWithPassword(email, pw);
+        await refreshFleet();
+        await reload();
+        setPw(''); setStage('idle');
+        void pushToCloud();
+        Alert.alert('Signed in', 'Your fleet will appear as it downloads.');
+        router.back();
+        return;
+      }
+      if (linking) await startLink(email, pw || undefined);
       else await startSignIn(email);
       setStage('code-sent');
     } catch (e: any) {
@@ -54,7 +82,20 @@ export default function AccountScreen() {
       // an address that already has an account is precisely what someone does
       // after linking once and signing out, and reporting the raw GoTrue error
       // left them stuck on a screen with no other option.
-      if (/already|exists|registered|taken/i.test(msg) && linking) {
+      // ⚠️ GoTrue ANSWERS "NO PASSWORD SET" AND "WRONG PASSWORD" IDENTICALLY.
+      // An account created by linking has no password at all, so telling the
+      // user their password is wrong would be a guess - and the wrong one for
+      // anybody who has never set one. Name both possibilities and leave the
+      // emailed-code route in front of them.
+      if (/invalid login credentials/i.test(msg) && !linking && pw) {
+        Alert.alert(
+          'That did not sign you in',
+          'Either the password is wrong, or this account has never had one — an account created by saving your data '
+          + 'to an email does not get a password until you set one. Try the emailed code instead; you can set a '
+          + 'password once you are in.',
+          [{ text: 'OK' }, { text: 'Email me a code', onPress: () => { setPw(''); void send(); } }],
+        );
+      } else if (/already|exists|registered|taken/i.test(msg) && linking) {
         Alert.alert(
           'That email already has an account',
           `${email} is already set up. Sign in to it instead — the vehicles and cranks on this phone will be saved `
@@ -142,6 +183,77 @@ export default function AccountScreen() {
                 can be restored by signing in on another device.
               </Caption>
             </Card>
+            <Card>
+              <Heading>What is backed up</Heading>
+              {invErr ? (
+                <Caption style={{ color: t.watch, marginTop: space.sm }}>
+                  Could not read the backup: {invErr}
+                </Caption>
+              ) : inv ? (
+                <>
+                  <Row gap={space.lg} style={{ marginTop: space.sm }}>
+                    <Stat label="Vehicles" value={String(inv.vehicles)} />
+                    <Stat label="Cranks" value={String(inv.cranks)} />
+                    <Stat label="Graphs" value={String(inv.waveforms)} />
+                  </Row>
+                  <Divider />
+                  <Row gap={space.lg}>
+                    <Stat label="Batteries" value={String(inv.batteries)} />
+                    <Stat label="Resting reads" value={String(inv.ocv)} />
+                    <Stat label="Log rows" value={String(inv.samples)} />
+                  </Row>
+                  {/* ⚠️ COUNTED IN POSTGRES, NOT ON THIS PHONE. "Last mirrored
+                      2 minutes ago" only says a sync RAN. These are what the
+                      server actually holds for this account. */}
+                  <Caption style={{ marginTop: space.sm }}>
+                    Counted on the server just now, under this account. Sign in anywhere else and this is what comes
+                    back.
+                  </Caption>
+                </>
+              ) : (
+                <Caption style={{ marginTop: space.sm }}>Counting…</Caption>
+              )}
+            </Card>
+
+            <Card>
+              <Heading>Password</Heading>
+              <Body dim style={{ marginTop: space.xs }}>
+                Set one to sign in without waiting for an email. An account created by saving your data to an email
+                does not have one until you do this.
+              </Body>
+              <TextInput
+                style={field}
+                placeholder="New password"
+                placeholderTextColor={t.textDim}
+                value={pw}
+                onChangeText={setPw}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                editable={!busy}
+              />
+              <View style={{ marginTop: space.md }}>
+                <Button
+                  label="Save password"
+                  variant="secondary"
+                  loading={busy}
+                  onPress={async () => {
+                    if (pw.length < 6) {
+                      Alert.alert('Too short', 'Use at least six characters.');
+                      return;
+                    }
+                    setBusy(true);
+                    try {
+                      await setPassword(pw);
+                      setPw('');
+                      Alert.alert('Password set', 'You can now sign in with it on any device.');
+                    } catch (e: any) {
+                      Alert.alert('Could not set it', e?.message ?? String(e));
+                    } finally { setBusy(false); }
+                  }}
+                />
+              </View>
+            </Card>
             <Button label="Sign out" variant="ghost" onPress={doSignOut} />
           </>
         ) : (
@@ -172,6 +284,23 @@ export default function AccountScreen() {
                 keyboardType="email-address"
                 editable={stage === 'idle' && !busy}
               />
+
+              <TextInput
+                style={field}
+                placeholder={linking ? 'Choose a password (optional)' : 'Password (or leave blank for a code)'}
+                placeholderTextColor={t.textDim}
+                value={pw}
+                onChangeText={setPw}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry
+                editable={stage === 'idle' && !busy}
+              />
+              <Caption style={{ marginTop: space.xs }}>
+                {linking
+                  ? 'Optional. Without one you sign in with a code emailed to you each time.'
+                  : 'Leave it blank and we will email you a six-digit code instead.'}
+              </Caption>
 
               {stage === 'code-sent' ? (
                 <>

@@ -43,14 +43,62 @@ export async function accountState(): Promise<AccountState> {
 }
 
 /**
- * Attach an email to the CURRENT user, keeping their uid and therefore all of
- * their data. Sends a confirmation code to that address.
+ * Attach an email AND a password to the current user, keeping their uid and
+ * therefore all of their data.
+ *
+ * ⚠️ SETTING BOTH IN ONE updateUser CALL IS WHAT MAKES THE DATA SURVIVE. The
+ * obvious alternative - signUp() with the email and password - mints a NEW user
+ * and strands every vehicle, crank and waveform behind the anonymous id they
+ * were uploaded under. updateUser promotes the user that already owns them.
  */
-export async function startLink(email: string): Promise<void> {
+export async function startLink(email: string, password?: string): Promise<void> {
   const sb = supabase();
   if (!sb) throw new Error('Cloud sync is not configured');
-  const { error } = await sb.auth.updateUser({ email: email.trim().toLowerCase() });
+  const patch: { email: string; password?: string } = { email: email.trim().toLowerCase() };
+  if (password) patch.password = password;
+  const { error } = await sb.auth.updateUser(patch);
   if (error) throw error;
+}
+
+/**
+ * Sign in with a password.
+ *
+ * ⚠️ AN ACCOUNT CREATED BY LINKING HAS NO PASSWORD, and GoTrue answers that
+ * with the same "Invalid login credentials" it gives a wrong one - so a caller
+ * cannot tell "you typed it wrong" from "this account has never had a password"
+ * and would tell the user the first when it is the second. The UI keeps the
+ * emailed-code route visible for exactly that case rather than guessing.
+ */
+export async function signInWithPassword(email: string, password: string): Promise<string> {
+  const sb = supabase();
+  if (!sb) throw new Error('Cloud sync is not configured');
+  const { data, error } = await sb.auth.signInWithPassword({
+    email: email.trim().toLowerCase(), password,
+  });
+  if (error) throw error;
+  const id = data.user?.id;
+  if (!id) throw new Error('Signed in but no user id was returned');
+  return id;
+}
+
+/** Set or change the password on the account that is already signed in. */
+export async function setPassword(password: string): Promise<void> {
+  const sb = supabase();
+  if (!sb) throw new Error('Cloud sync is not configured');
+  const { error } = await sb.auth.updateUser({ password });
+  if (error) throw error;
+}
+
+/** Whether this account can be signed into with a password at all. */
+export async function hasPassword(): Promise<boolean> {
+  const sb = supabase();
+  if (!sb) return false;
+  const { data } = await sb.auth.getUser();
+  // GoTrue lists the identity providers on the user. An account promoted from
+  // anonymous by updateUser has an 'email' identity whether or not a password
+  // was ever set, so this cannot be answered for certain from the client -
+  // treated as a hint, never as a gate.
+  return (data.user?.identities ?? []).some((i) => i.provider === 'email');
 }
 
 /**
@@ -132,4 +180,44 @@ export async function signOut(): Promise<void> {
   const sb = supabase();
   if (!sb) return;
   await sb.auth.signOut();
+}
+
+/**
+ * What the cloud actually holds for this account, counted server-side.
+ *
+ * ⚠️ COUNTED IN POSTGRES, NOT INFERRED FROM THE PHONE. "Last mirrored 2 minutes
+ * ago" says a sync ran; it does not say anything arrived, and after a day of
+ * this project's sync bugs - a watermark that skipped waveforms, a rejected row
+ * that aborted the run, three OTAs that reached nobody - the difference matters.
+ * These are HEAD requests with count=exact under the user's own session, so
+ * they are subject to the same RLS as everything else: this returns what THIS
+ * account can see, which is the only number worth showing.
+ */
+export interface CloudInventory {
+  vehicles: number; batteries: number; cranks: number;
+  waveforms: number; ocv: number; samples: number;
+}
+
+export async function cloudInventory(): Promise<CloudInventory | null> {
+  const sb = supabase();
+  if (!sb) return null;
+  const { data } = await sb.auth.getSession();
+  if (!data.session) return null;
+
+  const one = async (table: string) => {
+    const { count, error } = await sb.from(table).select('*', { count: 'exact', head: true });
+    // A failed count is reported as a failed count, not as zero. Zero is a
+    // legitimate answer and "we could not ask" is not the same thing.
+    if (error) throw new Error(`${table}: ${error.message}`);
+    return count ?? 0;
+  };
+
+  return {
+    vehicles: await one('vehicles'),
+    batteries: await one('batteries'),
+    cranks: await one('crank_events'),
+    waveforms: await one('waveforms'),
+    ocv: await one('ocv_readings'),
+    samples: await one('samples'),
+  };
 }
