@@ -265,4 +265,64 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE vehicles ADD COLUMN archived_at INTEGER;
   CREATE INDEX IF NOT EXISTS idx_vehicles_archived ON vehicles(archived_at);
   `,
+
+  /* v7 - one alert per ongoing condition, and "Got it" that means it.
+   *
+   * Chris had FORTY-NINE identical "weak start" alerts on one vehicle, arriving
+   * every two minutes, and acknowledging them did nothing. Two defects, and the
+   * first one caused the second to be invisible.
+   *
+   * ⚠️ 1. upsertCloudAlert TURNED NULL INTO 0 ON EVERY CLOUD ROUND TRIP.
+   * It merged the snooze as MAX(COALESCE(a,0), COALESCE(b,0)), which for two
+   * NULLs is 0, not NULL. raiseAlert's dedupe asked
+   * `snoozed_until IS NULL OR snoozed_until > now` - false for 0 - so it found
+   * no existing alert and inserted another. listAlerts asked
+   * `snoozed_until IS NULL OR snoozed_until <= now` - TRUE for 0 - so every one
+   * of them was displayed. Invisible to the dedupe, visible to the user, once
+   * per sync, for ever.
+   *
+   * The two predicates were inverses of each other written twice, and 0 fell
+   * into the gap. There is now one definition of "live" (alertLiveSql) that
+   * both use, and the snooze merge preserves NULL.
+   *
+   * ⚠️ 2. ACKNOWLEDGING RE-ARMED THE ALERT. The dedupe required
+   * `acknowledged_at IS NULL`, so the moment you dismissed a condition that was
+   * still true, the next pass raised it again - by design, accidentally. "Got
+   * it" has to mean "stop telling me about THIS", and the only honest way to
+   * re-arm is when the condition actually clears. resolved_at records that:
+   * runAlertPass closes any alert whose kind no longer fires, and a later
+   * recurrence is genuinely new.
+   *
+   * The repair below collapses each (vehicle, kind) run to its OLDEST row -
+   * oldest because created_at is when the condition was first seen, which is
+   * the fact worth keeping - and inherits an acknowledgement from any of the
+   * duplicates, since dismissing one of 49 identical alerts plainly meant all
+   * of them. Nothing is deleted: the rest are resolved, so they leave the
+   * inbox and stay in the record. */
+  `
+  ALTER TABLE alerts ADD COLUMN resolved_at INTEGER;
+
+  UPDATE alerts SET snoozed_until = NULL WHERE snoozed_until = 0;
+
+  UPDATE alerts SET acknowledged_at = (
+    SELECT MIN(b.acknowledged_at) FROM alerts b
+     WHERE b.vehicle_id IS alerts.vehicle_id AND b.kind = alerts.kind
+       AND b.acknowledged_at IS NOT NULL)
+  WHERE acknowledged_at IS NULL
+    AND EXISTS (SELECT 1 FROM alerts b
+                 WHERE b.vehicle_id IS alerts.vehicle_id AND b.kind = alerts.kind
+                   AND b.acknowledged_at IS NOT NULL);
+
+  UPDATE alerts SET resolved_at = strftime('%s','now')
+   WHERE resolved_at IS NULL
+     AND id NOT IN (SELECT id FROM alerts a
+                     WHERE a.created_at = (SELECT MIN(c.created_at) FROM alerts c
+                                            WHERE c.vehicle_id IS a.vehicle_id
+                                              AND c.kind = a.kind)
+                     GROUP BY a.vehicle_id, a.kind);
+
+  DROP INDEX IF EXISTS idx_alerts_open;
+  CREATE INDEX IF NOT EXISTS idx_alerts_open
+    ON alerts(vehicle_id, kind, resolved_at, acknowledged_at, created_at DESC);
+  `,
 ];

@@ -41,3 +41,42 @@ test('a rejection is reported even when a transport failure happened too', () =>
   expect(actionable).toContain('duplicate key');
   expect(failures.every((f) => isTransportFailure(f))).toBe(false);
 });
+
+/**
+ * A reflashed board reported the old version everywhere except live
+ * diagnostics, and the cause was the one synced table with no last-write-wins
+ * rule.
+ */
+import { remoteDeviceIsFresher } from '../src/domain/transport';
+
+describe('a device row from the mirror must not overwrite a fresher local one', () => {
+  test('the reported case: reflashed to 0.7.0, cloud still holds 0.4.0', () => {
+    // Connect writes 0.7.0 locally with a current last_seen_at. The cloud row
+    // was last written before the reflash. Taking it back put 0.4.0 on every
+    // stored view while the live characteristic said 0.7.0.
+    const local = { last_seen_at: 1_790_000_000, firmware: '0.7.0' };
+    const remote = { last_seen_at: 1_789_000_000, firmware: '0.4.0' };
+    expect(remoteDeviceIsFresher(remote, local)).toBe(false);
+  });
+
+  test('a genuinely newer remote still wins — another phone saw it more recently', () => {
+    expect(remoteDeviceIsFresher({ last_seen_at: 2000 }, { last_seen_at: 1000 })).toBe(true);
+  });
+
+  test('no local row at all means take the remote — this is the restore case', () => {
+    expect(remoteDeviceIsFresher({ last_seen_at: 1 }, null)).toBe(true);
+    expect(remoteDeviceIsFresher({ last_seen_at: null }, undefined)).toBe(true);
+  });
+
+  test('a tie goes to the remote: equal stamps are the same observation', () => {
+    expect(remoteDeviceIsFresher({ last_seen_at: 5 }, { last_seen_at: 5 })).toBe(true);
+  });
+
+  test('a missing stamp is treated as the beginning of time, not as fresh', () => {
+    // A local row with no last_seen_at has never been observed, so anything
+    // the mirror knows is better.
+    expect(remoteDeviceIsFresher({ last_seen_at: 1 }, { last_seen_at: null })).toBe(true);
+    // ...and a remote with no stamp cannot displace a real observation.
+    expect(remoteDeviceIsFresher({ last_seen_at: null }, { last_seen_at: 1 })).toBe(false);
+  });
+});

@@ -5,6 +5,7 @@
  */
 
 import * as SQLite from 'expo-sqlite';
+import { SQL_LIST_OPEN, SQL_FIND_LIVE, SQL_UPSERT_CLOUD, sqlResolveMissing } from './alertSql';
 import type { CrankEvent, LogSample, WaveformPoint } from '../device/contract';
 import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
@@ -596,27 +597,61 @@ export interface AlertRow {
   id: Id; vehicle_id: Id | null; device_id: string | null; kind: string;
   severity: 'info' | 'warn' | 'critical'; title: string; body: string | null;
   created_at: number; acknowledged_at: number | null; snoozed_until: number | null; notified_at: number | null;
+  /**
+   * When the CONDITION stopped being true, not when the user dismissed it.
+   *
+   * Those are different events and conflating them is what produced 49
+   * identical alerts: acknowledged_at is "I have seen this", resolved_at is
+   * "this is no longer happening". Only the second one may re-arm the alert.
+   */
+  resolved_at: number | null;
 }
 
 /**
- * Raise an alert, but only if the same kind is not already open for this
- * vehicle — otherwise a condition that persists for a week produces a week of
- * identical notifications and the user turns them all off.
+ * Raise an alert for a condition that is currently true.
+ *
+ * ⚠️ DEDUPES ON (vehicle, kind) WHILE THE ALERT IS UNRESOLVED - ACKNOWLEDGED
+ * OR NOT. The old predicate required `acknowledged_at IS NULL`, which meant
+ * dismissing a condition that was still true re-armed it: "Got it", then the
+ * same alert again two minutes later, for ever. An acknowledgement has to
+ * survive the condition persisting, or it does not mean anything.
+ *
+ * Re-arming happens when the condition CLEARS, not on a timer - see
+ * resolveMissingAlerts. A recurrence after that is genuinely new and deserves
+ * to be told.
  */
-export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknowledged_at' | 'snoozed_until' | 'notified_at'>): Promise<Id | null> {
+export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknowledged_at' | 'snoozed_until' | 'notified_at' | 'resolved_at'>): Promise<Id | null> {
   const d = await db();
-  const open = await d.getFirstAsync<AlertRow>(
-    `SELECT * FROM alerts WHERE vehicle_id IS ? AND kind = ? AND acknowledged_at IS NULL
-     AND (snoozed_until IS NULL OR snoozed_until > ?)`,
-    [a.vehicle_id, a.kind, nowS()]
-  );
-  if (open) return null;
+  const live = await d.getFirstAsync<AlertRow>(SQL_FIND_LIVE, [a.vehicle_id, a.kind]);
+  if (live) return null;
   const id = newId();
   await d.runAsync(
     'INSERT INTO alerts (id,vehicle_id,device_id,kind,severity,title,body,created_at) VALUES (?,?,?,?,?,?,?,?)',
     [id, a.vehicle_id, a.device_id, a.kind, a.severity, a.title, a.body, nowS()]
   );
   return id;
+}
+
+/**
+ * Close every unresolved alert for this vehicle whose condition no longer
+ * fires. This is what lets an acknowledgement be permanent AND lets a genuine
+ * recurrence be reported.
+ *
+ * ⚠️ IT ALSO MAKES A FIXED PROBLEM DISAPPEAR BY ITSELF, which is the half
+ * nobody asks for and everybody expects: charge the battery and the low-charge
+ * alert clears on the next pass rather than sitting in the inbox waiting to be
+ * dismissed by hand.
+ *
+ * ⚠️ SCOPED TO ONE VEHICLE AND CALLED ONLY WITH THE KINDS THAT WERE ACTUALLY
+ * EVALUATED. Passing an empty list for a vehicle whose device is absent would
+ * resolve everything about it - a monitor out of range would silently clear
+ * every warning it had raised.
+ */
+export async function resolveMissingAlerts(vehicleId: Id, stillFiring: string[]): Promise<number> {
+  const d = await db();
+  const r = await d.runAsync(sqlResolveMissing(stillFiring.length),
+    [nowS(), vehicleId, ...stillFiring]);
+  return r.changes ?? 0;
 }
 
 /**
@@ -634,18 +669,10 @@ export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknow
  * because it looks like the dismissal did not work.
  */
 export async function upsertCloudAlert(a: AlertRow): Promise<void> {
-  const d = await db();
-  await d.runAsync(
-    `INSERT INTO alerts (id,vehicle_id,device_id,kind,severity,title,body,created_at,acknowledged_at,snoozed_until,notified_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)
-     ON CONFLICT(id) DO UPDATE SET
-       acknowledged_at = COALESCE(MIN(alerts.acknowledged_at, excluded.acknowledged_at),
-                                  alerts.acknowledged_at, excluded.acknowledged_at),
-       snoozed_until   = MAX(COALESCE(alerts.snoozed_until, 0), COALESCE(excluded.snoozed_until, 0)),
-       notified_at     = COALESCE(alerts.notified_at, excluded.notified_at)`,
+  await (await db()).runAsync(SQL_UPSERT_CLOUD,
     [a.id, a.vehicle_id, a.device_id, a.kind, a.severity, a.title, a.body,
-     a.created_at, a.acknowledged_at, a.snoozed_until, a.notified_at]
-  );
+     a.created_at, a.acknowledged_at, a.snoozed_until ?? null, a.notified_at,
+     a.resolved_at ?? null]);
 }
 
 export async function listAlerts(includeAcknowledged = false): Promise<AlertRow[]> {
@@ -660,10 +687,7 @@ export async function listAlerts(includeAcknowledged = false): Promise<AlertRow[
   return includeAcknowledged
     ? d.getAllAsync<AlertRow>('SELECT * FROM alerts ORDER BY created_at DESC LIMIT 200')
     : d.getAllAsync<AlertRow>(
-        `SELECT * FROM alerts
-          WHERE acknowledged_at IS NULL
-            AND (snoozed_until IS NULL OR snoozed_until <= ?)
-          ORDER BY created_at DESC`, [nowS()]);
+        SQL_LIST_OPEN, [nowS()]);
 }
 
 export async function acknowledgeAlert(id: Id): Promise<void> {

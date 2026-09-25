@@ -733,6 +733,17 @@ export async function runAlertPass(): Promise<number> {
       });
       if (id) raised++;
     }
+
+    // ⚠️ CLOSE WHAT NO LONGER FIRES, AND ONLY FOR A VEHICLE WE ACTUALLY
+    // EVALUATED. This is what makes "Got it" permanent: the dedupe now ignores
+    // acknowledgement, so the only way an alert ever comes back is if its
+    // condition cleared first. It is also what makes a fixed problem disappear
+    // by itself instead of waiting to be dismissed by hand.
+    //
+    // The `continue` above guards the dangerous case - a vehicle whose monitor
+    // is absent produces no candidates, and resolving on that would clear every
+    // warning a monitor had raised simply by being out of range.
+    await DB.resolveMissingAlerts(f.vehicle.id, candidates.map((c) => c.kind));
   }
   return raised;
 }

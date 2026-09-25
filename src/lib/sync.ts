@@ -14,7 +14,7 @@
 
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
-import { isTransportFailure } from '../domain/transport';
+import { isTransportFailure, remoteDeviceIsFresher } from '../domain/transport';
 
 export { isTransportFailure };
 
@@ -211,18 +211,48 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
   }
 
   const { data: remoteD } = await sb.from('devices').select('*');
+  const localDevices = new Map((await DB.listDevices()).map((d) => [d.device_id, d]));
   for (const d of remoteD ?? []) {
     // ⚠️ peripheral_id IS NOT RESTORED. It is a CoreBluetooth identifier that
     // iOS scopes per install - the same monitor has a different one on another
     // phone - so copying it across would make the app try to reconnect to a
     // peripheral that does not exist here and report the monitor as missing.
     // The user re-pairs once; everything else about the device is restored.
-    await DB.upsertDevice({
-      device_id: d.device_id, vehicle_id: d.vehicle_id, label: d.label,
-      firmware: d.firmware, hardware: d.hardware, transport: d.transport,
-      last_seen_at: d.last_seen_at,
-      clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
-    });
+    // ⚠️ LAST-WRITE-WINS, WHICH DEVICES WERE THE ONLY TABLE NOT DOING.
+    // Vehicles and batteries both compare updated_at before overwriting; this
+    // loop overwrote unconditionally, and upsertDevice COALESCEs, so any
+    // non-null cloud value always won.
+    //
+    // The visible symptom was a firmware version that would not move. Reflash
+    // the board to 0.7.0, connect, and the connect path writes 0.7.0 locally -
+    // then the next cloud pull, two minutes later, puts the stale 0.4.0 back.
+    // Live diagnostics reads the characteristic directly and said 0.7.0 while
+    // every stored view said 0.4.0, which reads as the app being wrong about
+    // hardware it is looking straight at.
+    //
+    // last_seen_at is the freshness marker: the row written by whichever phone
+    // saw the device most recently is the one that knows what firmware it runs.
+    const localD = localDevices.get(d.device_id);
+    if (remoteDeviceIsFresher(d, localD)) {
+      await DB.upsertDevice({
+        device_id: d.device_id, vehicle_id: d.vehicle_id, label: d.label,
+        firmware: d.firmware, hardware: d.hardware, transport: d.transport,
+        last_seen_at: d.last_seen_at,
+        clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
+      });
+    } else if (localD) {
+      // Our copy is newer, so the observations stay. Only adopt the pairing
+      // facts a restore exists for - a vehicle assignment or a label made on
+      // another phone. Those are decisions, not observations of the device,
+      // and they cannot go stale the way a firmware version does.
+      await DB.upsertDevice({
+        device_id: d.device_id,
+        vehicle_id: localD.vehicle_id ?? d.vehicle_id,
+        label: localD.label ?? d.label,
+        transport: localD.transport,
+        last_seen_at: localD.last_seen_at,
+      });
+    }
 
     // ⚠️ NO `gt(seq, localMax)` ON A RESTORE. Using the local maximum as a
     // watermark assumes local and remote are prefixes of each other, and on the
@@ -602,6 +632,7 @@ export async function syncToCloud(): Promise<SyncResult> {
         kind: a.kind, severity: a.severity, title: a.title, body: a.body,
         created_at: a.created_at, acknowledged_at: a.acknowledged_at,
         snoozed_until: a.snoozed_until, notified_at: a.notified_at,
+        resolved_at: a.resolved_at ?? null,
       })), 'id');
   } catch (e: any) {
     failures.push(e?.message ?? String(e));

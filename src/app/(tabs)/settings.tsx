@@ -42,20 +42,6 @@ export default function SettingsScreen() {
     } finally { setBusy(false); }
   };
 
-  const dropDemo = async () => {
-    setBusy(true);
-    try {
-      const n = await DB.removeDemoData();
-      await refreshFleet();
-      Alert.alert(
-        n ? 'Demo data removed' : 'No demo data',
-        n ? `Removed ${n} simulated vehicle${n === 1 ? '' : 's'}. Your real measurements are untouched.`
-          : 'There are no simulated vehicles on this phone.');
-    } catch (e: any) {
-      Alert.alert('Could not remove demo data', e?.message ?? String(e));
-    } finally { setBusy(false); }
-  };
-
   useEffect(() => {
     // Refreshed whenever the fleet changes, so archiving a vehicle on another
     // screen is reflected here without a manual reload.
@@ -68,8 +54,13 @@ export default function SettingsScreen() {
         <SectionHeader title="Data" />
         <Card>
           <View style={{ gap: space.sm }}>
+            {/* ⚠️ "Remove demo vehicles" WAS HERE AND IS GONE ON PURPOSE.
+                Simulated vehicles are no longer offered when pairing, so there
+                is nothing for it to remove and a button that reports "no demo
+                data" every time is worse than no button. removeDemoData() is
+                kept in the data layer for anyone who paired one before this
+                and still needs it out. */}
             <Button label="Export readings as CSV" variant="secondary" onPress={doExport} loading={busy} />
-            <Button label="Remove demo vehicles" variant="ghost" onPress={() => void dropDemo()} />
           </View>
           <Divider />
           <Caption>

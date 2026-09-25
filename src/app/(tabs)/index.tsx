@@ -43,7 +43,7 @@ export default function FleetScreen() {
         </View>
         <EmptyState
           title="No vehicles yet"
-          body="Add a BatteryBuddy monitor to start tracking a battery, or load a demo fleet to explore the app without hardware."
+          body="Pair a BatteryBuddy monitor to start tracking a battery."
           action={
             <View style={{ gap: space.sm, width: 260 }}>
               {/* The sign-in escape hatch that used to live here is gone on

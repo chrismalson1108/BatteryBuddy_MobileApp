@@ -6,7 +6,6 @@ import * as Device from 'expo-device';
 
 import { useApp } from '../state/store';
 import type { DiscoveredDevice, Scanner } from '../device/transport';
-import { SimScanner } from '../device/simTransport';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -40,9 +39,15 @@ export default function ConnectScreen() {
     const add = (d: DiscoveredDevice) =>
       setFound((prev) => (prev.some((p) => p.id === d.id) ? prev : [...prev, d]));
 
-    const sim = new SimScanner();
-    scanners.current.push(sim);
-    void sim.start(add);
+    // ⚠️ SIMULATED MONITORS ARE NO LONGER OFFERED. They appeared in this scan
+    // alongside real hardware, so pairing one created a vehicle indistinguishable
+    // from a real one in the fleet list, the CSV export and every count - and the
+    // only way back out was a "Remove demo vehicles" button in Settings.
+    //
+    // SimTransport and SimEngine are NOT deleted: they are how the OTA transfer,
+    // the estimators and the alert rules are tested without hardware, and
+    // __tests__/otaEndToEnd.test.ts drives a full firmware install through them.
+    // What is removed is the path that puts one in a real user's fleet.
 
     if (BLE_AVAILABLE) {
       try {
@@ -150,11 +155,6 @@ export default function ConnectScreen() {
           </Card>
         ) : null}
 
-        <Divider />
-        <Caption>
-          Simulated monitors run a full physical model of a battery — voltage, current, temperature and crank
-          waveforms — so every screen in the app can be exercised and demonstrated without hardware present.
-        </Caption>
       </ScrollView>
     </Screen>
   );
