@@ -417,6 +417,16 @@ export default function VehicleScreen() {
               {battery.group_size ? <KeyValue k="Group size" v={battery.group_size} /> : null}
               {battery.brand ? <KeyValue k="Brand" v={battery.brand} /> : null}
               <KeyValue k="Installed" v={battery.installed_at ? new Date(battery.installed_at * 1000).toLocaleDateString() : '—'} />
+              {/* ⚠️ THE FIRMWARE VERSION BELONGS HERE, NOT ONLY IN LIVE
+                  DIAGNOSTICS. Diagnostics requires an active BLE connection,
+                  so the one place it was shown is the one place you cannot
+                  look when the car is not in front of you - and "which
+                  firmware is on that board" is exactly the question asked
+                  afterwards. It is stored on the device row at every sync and
+                  is readable from anywhere. */}
+              {device?.firmware ? (
+                <KeyValue k="Monitor firmware" v={`v${device.firmware}`} />
+              ) : null}
               {battery.installed_at ? (
                 <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
               ) : null}

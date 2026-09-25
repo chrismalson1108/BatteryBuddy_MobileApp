@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Text, Alert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
+import * as Updates from 'expo-updates';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -197,7 +198,22 @@ export default function SettingsScreen() {
             <Wordmark size={21} />
           </View>
           <Divider />
+          {/* ⚠️ THE STORE VERSION ALONE DOES NOT MOVE ON AN OTA, WHICH IS HOW
+              MOST CHANGES SHIP HERE. expoConfig.version is baked into the
+              binary, so every over-the-air update this project publishes left
+              this line reading the same number - and "which build am I
+              looking at" is the first question asked when a board behaves
+              oddly. The update id is the only thing that actually changes. */}
           <KeyValue k="App version" v={Constants.expoConfig?.version ?? '1.0.0'} />
+          <KeyValue
+            k="Update"
+            v={Updates.isEmbeddedLaunch
+              ? 'built in (no OTA yet)'
+              : (Updates.updateId ?? 'unknown').slice(0, 8)}
+          />
+          {Updates.createdAt ? (
+            <KeyValue k="Update published" v={Updates.createdAt.toLocaleString()} />
+          ) : null}
           <KeyValue k="Device contract" v={`v${CONTRACT_VERSION}`} />
           <KeyValue k="Vehicles tracked" v={String(fleet.length)} />
           <Divider />
