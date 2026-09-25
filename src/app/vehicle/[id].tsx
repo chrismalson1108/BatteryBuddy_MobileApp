@@ -13,6 +13,7 @@ import { socMethods, sohMethods, eolMethods } from '../../domain/methods';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
+import { checkForUpdate, type UpdateCheck } from '../../lib/firmwareUpdate';
 
 export default function VehicleScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -28,11 +29,29 @@ export default function VehicleScreen() {
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [busy, setBusy] = useState(false);
+  const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
   const deviceId = summary?.device?.device_id ?? null;
   const isLive = activeDeviceId === deviceId && connection.phase === 'ready';
 
   useEffect(() => { nav.setOptions({ title: summary?.vehicle.name ?? 'Vehicle' }); }, [nav, summary?.vehicle.name]);
+
+  // Is there newer firmware than this board? Keyed on the version the device
+  // row already carries, so it answers without a BLE connection - the same
+  // reason the version itself is shown here rather than only in diagnostics.
+  //
+  // Cancelled on unmount: this awaits the network, and a resolve after the
+  // screen is gone sets state on an unmounted component. Failures are not
+  // surfaced from here (see the render), so this deliberately does not throw
+  // or log - checkForUpdate returns 'unavailable' as a value and /firmware is
+  // where that gets explained.
+  const deviceFirmware = summary?.device?.firmware ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!deviceFirmware) { setFwUpdate(null); return; }
+    checkForUpdate(deviceFirmware).then((r) => { if (!cancelled) setFwUpdate(r); });
+    return () => { cancelled = true; };
+  }, [deviceFirmware]);
 
   const load = useCallback(async () => {
     if (!deviceId) return;
@@ -505,6 +524,20 @@ export default function VehicleScreen() {
                   is readable from anywhere. */}
               {device?.firmware ? (
                 <KeyValue k="Monitor firmware" v={`v${device.firmware}`} />
+              ) : null}
+              {/* Only 'available' says anything. up_to_date, no_releases and a
+                  failed check are all deliberately SILENT here - this is a
+                  battery screen, and a permanent "firmware OK" line is noise
+                  that trains people to stop reading the section. The failure
+                  state is not hidden, it is just not shouted from here: the
+                  update screen reports it plainly when opened. */}
+              {fwUpdate?.state === 'available' ? (
+                <Pressable onPress={() => router.push('/firmware')}>
+                  <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
+                    <Pill label="Update" color={t.accent} />
+                    <Caption>v{fwUpdate.latest.version} is available</Caption>
+                  </Row>
+                </Pressable>
               ) : null}
               {battery.installed_at ? (
                 <KeyValue k="Age" v={`${((Math.floor(Date.now() / 1000) - battery.installed_at) / (365.25 * 86400)).toFixed(1)} years`} />
