@@ -62,7 +62,7 @@ interface AppState {
   refreshFleet(): Promise<void>;
   connectTo(d: DiscoveredDevice, vehicleId: string | null): Promise<void>;
   disconnect(): Promise<void>;
-  sync(): Promise<{ cranks: number; samples: number }>;
+  sync(): Promise<{ cranks: number; samples: number; waveforms: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
   syncIfNeeded(periodic?: boolean): Promise<void>;
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
@@ -440,6 +440,35 @@ export const useApp = create<AppState>((set, get) => ({
         }
       }
 
+      // ⚠️ PULL THE TRACES NOW, BECAUSE THE DEVICE RING HOLDS TWELVE. This sync
+      // downloaded crank SUMMARIES and never the waveforms, which were fetched
+      // only when somebody happened to open that crank. The flash ring is
+      // kMaxCranksOnDisk = 12, so any trace not collected before twelve more
+      // cranks occur is overwritten and gone - from the device, from the phone
+      // and from the mirror, permanently. Everything else here can be
+      // re-derived or re-read; this is the one artefact that cannot, and it was
+      // being left on a rolling buffer to be destroyed.
+      //
+      // The cost is bounded by that same 12: a waveform is 8192 points x 4
+      // bytes = 32 KB, so the entire device is 393 KB and a normal session is
+      // one or two traces. Failures are per-waveform and never fail the sync -
+      // a trace the ring has already dropped simply is not there.
+      let nWaves = 0;
+      try {
+        const haveTraces = await DB.waveformSeqs(activeDeviceId);
+        const wanted = cranks.filter((c) => !haveTraces.has(c.seq)).slice(-12);
+        for (let i = 0; i < wanted.length; i++) {
+          const c = wanted[i];
+          set({ syncProgress: { fraction: i / wanted.length, label: `Waveform ${i + 1} of ${wanted.length}` } });
+          try {
+            const w = await transport.getWaveform(c.seq, {
+              bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs,
+            });
+            if (w?.length) { await DB.saveWaveform(activeDeviceId, c.seq, w); nWaves++; }
+          } catch { /* dropped from the ring, or a flaky link - the summary stands */ }
+        }
+      } catch { /* never let trace collection fail a sync that already got the cranks */ }
+
       const lastSamples = await DB.listSamples(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
       const sinceEpoch = lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s + 1 : 0;
       const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
@@ -451,7 +480,7 @@ export const useApp = create<AppState>((set, get) => ({
       await runAlertPass();
       await get().refreshFleet();
 
-      return { cranks: nCranks, samples: nSamples };
+      return { cranks: nCranks, samples: nSamples, waveforms: nWaves };
     } finally {
       set({ syncProgress: null });
     }

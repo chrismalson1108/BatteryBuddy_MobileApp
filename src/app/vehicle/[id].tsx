@@ -109,7 +109,13 @@ export default function VehicleScreen() {
       const r = await sync();
       await load();
       await refreshFleet();
-      Alert.alert('Sync complete', `${r.cranks} new crank event${r.cranks === 1 ? '' : 's'}, ${r.samples} new readings.`);
+      // The waveform count is worth saying out loud: it is the part that could
+      // not have been recovered later, because the device ring holds twelve.
+      Alert.alert(
+        'Sync complete',
+        `${r.cranks} new crank event${r.cranks === 1 ? '' : 's'}, ${r.samples} new readings`
+        + `${r.waveforms ? `, ${r.waveforms} waveform${r.waveforms === 1 ? '' : 's'} saved` : ''}.`,
+      );
     } catch (e: any) {
       Alert.alert('Sync failed', e?.message ?? String(e));
     } finally { setBusy(false); }
