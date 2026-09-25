@@ -90,9 +90,26 @@ export default function AccountScreen() {
         router.back();
         return;
       }
-      if (linking) await startLink(email, pw || undefined);
-      else await startSignIn(email);
-      lastSentAt.current = Date.now();
+      if (linking) {
+        await startLink(email, pw || undefined);
+        // ⚠️ WITH "CONFIRM EMAIL" OFF, updateUser TAKES EFFECT IMMEDIATELY AND
+        // NO EMAIL IS SENT AT ALL. Going straight to the code screen would park
+        // the user in front of a field waiting for a message that is never
+        // coming, on a change that has already succeeded. Look before assuming.
+        const after = await refreshAndCheckLink();
+        if (after.kind === 'linked') {
+          setState(after); setPw(''); setStage('idle');
+          void pushToCloud();
+          Alert.alert('Saved',
+            `Your data is now tied to ${after.email} and can be restored on another device.`);
+          router.back();
+          return;
+        }
+        lastSentAt.current = Date.now();
+      } else {
+        await startSignIn(email);
+        lastSentAt.current = Date.now();
+      }
       setStage('code-sent');
     } catch (e: any) {
       const msg = e?.message ?? String(e);
