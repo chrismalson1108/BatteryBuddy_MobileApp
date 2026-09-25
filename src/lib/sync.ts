@@ -56,6 +56,9 @@ async function upsertChunked(table: string, rows: any[], onConflict: string): Pr
 async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ vehicles: number; cranks: number; waveforms: number; ocv: number }> {
   const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
   const known = new Set(localVehicleIds);
+  // Anything deleted here but not yet accepted by the cloud must not come back
+  // in the meantime - the push above may have failed, or been offline.
+  for (const vid of await DB.pendingTombstones()) known.add(vid);
 
   const { data: remoteV, error: vErr } = await sb
     .from('vehicles')
@@ -105,13 +108,30 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
     });
 
-    const localMax = await DB.maxCrankSeq(d.device_id);
+    // ⚠️ NO `gt(seq, localMax)` ON A RESTORE. Using the local maximum as a
+    // watermark assumes local and remote are prefixes of each other, and on the
+    // case this exists for they are not: a monitor synced to the cloud BEFORE
+    // the user signed in on a second phone leaves that phone holding recent
+    // cranks and none of the history, so a "newer than my newest" query returns
+    // nothing and the entire archive is skipped in silence. insertCranks is
+    // INSERT OR IGNORE, so pulling the lot is free and idempotent.
     const { data: remoteC } = await sb
       .from('crank_events').select('*')
-      .eq('device_id', d.device_id).gt('seq', localMax)
+      .eq('device_id', d.device_id)
       .order('seq', { ascending: true }).limit(1000);
     if (remoteC?.length) {
-      out.cranks += await DB.insertCranks(d.device_id, null, remoteC.map((c: any) => ({
+      // ⚠️ THE CLOUD ROW'S OWN battery_id, NOT whatever battery is current.
+      // Passing null for the batch and then adopting orphans re-attributed
+      // every restored crank to today's battery - so a replacement inherits the
+      // worn battery's history and its baseline, and the old battery's record
+      // disappears. Grouped by battery so each keeps the one it was taken on.
+      const byBattery = new Map<string | null, any[]>();
+      for (const c of remoteC) {
+        const k = c.battery_id ?? null;
+        (byBattery.get(k) ?? byBattery.set(k, []).get(k)!).push(c);
+      }
+      for (const [batteryId, group] of byBattery) {
+      out.cranks += await DB.insertCranks(d.device_id, batteryId, group.map((c: any) => ({
         seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s,
         vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak,
         durationMs: c.duration_ms, rInt: c.r_int, ccaEst: c.cca_est,
@@ -121,8 +141,10 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
         tVminMs: c.t_vmin_ms ?? null, tIpeakMs: c.t_ipeak_ms ?? null,
         tRecoverMs: c.t_recover_ms ?? null, tCatchMs: c.t_catch_ms ?? null,
       })));
-      // Re-point them at whatever battery this vehicle currently has, the same
-      // way a live download does.
+      }
+      // Only rows the cloud itself had no battery for are adopted - those are
+      // genuinely unassigned, the same state a pre-commissioning local download
+      // leaves behind.
       if (d.vehicle_id) {
         const bat = await DB.currentBattery(d.vehicle_id);
         if (bat) await DB.adoptOrphanCranks(d.device_id, bat.id);
@@ -142,11 +164,11 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       out.waveforms++;
     }
 
-    const localOcv = await DB.listOcv(d.device_id, 0, 1);
-    const sinceOcv = localOcv.length ? localOcv[0].epoch_s : 0;
+    // Same reasoning, and listOcv is ORDER BY epoch_s DESC - so index 0 is the
+    // NEWEST, and using it as a floor skipped every older reading there was.
     const { data: remoteO } = await sb
       .from('ocv_readings').select('*').eq('device_id', d.device_id)
-      .gt('epoch_s', sinceOcv).order('epoch_s', { ascending: true }).limit(2000);
+      .order('epoch_s', { ascending: true }).limit(2000);
     for (const o of remoteO ?? []) {
       // minGap 0: these are already rate-limited rows from the mirror, and
       // applying the live bound again would silently drop most of the history.
@@ -189,6 +211,20 @@ export async function syncToCloud(): Promise<SyncResult> {
     await DB.setSyncOwner(ownerId);
   }
 
+  // ⚠️ DELETIONS GO UP BEFORE ANYTHING ELSE, AND BEFORE THE PULL. A vehicle
+  // removed on this phone is still in the mirror; pullEverything restores
+  // whatever it does not find locally, so a deletion that has not been pushed
+  // is silently undone on the very next sync. Marking deleted_at is also what
+  // stops a SECOND device resurrecting it.
+  const tombstones = await DB.pendingTombstones();
+  for (const vid of tombstones) {
+    const { error } = await sb.from('vehicles')
+      .update({ deleted_at: Math.floor(Date.now() / 1000) }).eq('id', vid);
+    // Only forget the tombstone once the cloud has accepted it. A failure here
+    // must leave it pending, or the deletion is lost and the vehicle returns.
+    if (!error) await DB.clearTombstone(vid);
+  }
+
   /* ------------------------------ push ------------------------------ */
 
   const vehicles = await DB.listVehicles();
@@ -212,7 +248,17 @@ export async function syncToCloud(): Promise<SyncResult> {
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;
   let pushedWaveforms = 0, pushedSamples = 0, pushedOcv = 0;
 
+  // ⚠️ ONE VEHICLE'S FAILURE MUST NOT TAKE THE REST OF THE SYNC WITH IT.
+  // upsertChunked throws on any PostgREST error and there was no catch inside
+  // this loop, so a single rejected row - one bad value, one constraint, one
+  // 400 - aborted the whole run: every later vehicle was skipped and the PULL
+  // never executed at all. The network poll then retried the identical failing
+  // row every 60 seconds for ever, and nothing else ever synced again. A
+  // per-vehicle catch means the rest still makes progress and the failure is
+  // reported once rather than compounding.
+  const failures: string[] = [];
   for (const v of vehicles) {
+    try {
     const history = await DB.batteryHistory(v.id);
     pushedBatteries += await upsertChunked('batteries',
       history.map((b) => ({
@@ -272,8 +318,19 @@ export async function syncToCloud(): Promise<SyncResult> {
     // Only waveforms the phone has actually downloaded exist locally, so this
     // is naturally incremental: tapping a crank fetches its trace, and the next
     // sync mirrors it.
+    // ⚠️ NOT `cranks` - THAT IS ONLY THE ONES PAST THE WATERMARK, AND A
+    // WAVEFORM IS ALWAYS FETCHED LATER THAN ITS SUMMARY. The crank mark
+    // advances the moment the summaries upload; waveforms are deliberately not
+    // pulled during a device sync, they are fetched on demand when the user
+    // opens an event or taps "Get graph". By then the mark is long past that
+    // seq, so the trace - the one artefact this codebase repeatedly calls
+    // irreplaceable - was never mirrored at all. Ask the database which
+    // waveforms exist locally instead, and let the upsert skip the ones the
+    // cloud already has.
+    const localWaves = await DB.waveformSeqs(device.device_id);
     const waveRows: any[] = [];
-    for (const c of cranks) {
+    for (const c of await DB.listCranksForSyncSince(device.device_id, 0, 1000)) {
+      if (!localWaves.has(c.seq)) continue;
       const pts = await DB.getWaveform(device.device_id, c.seq);
       if (!pts?.length) continue;
       waveRows.push({
@@ -318,7 +375,13 @@ export async function syncToCloud(): Promise<SyncResult> {
         owner_id: ownerId, device_id: device.device_id, hour_s: r.hour_s,
         v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
         a_min: null, a_max: null, a_avg: r.a_avg,
-        temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: 1,
+        // ⚠️ n IS THE SAMPLE COUNT AND `1` IS A LIE. Every mirrored rollup
+        // claimed it summarised a single reading, so anything downstream that
+        // weights by n - a fleet average, a re-aggregation into daily buckets -
+        // treats an hour of data as one sample. null says "not recorded", which
+        // is true; a wrong number is worse than a missing one because nothing
+        // downstream can tell it is wrong.
+        temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: (r as any).n ?? null,
       })), 'owner_id,device_id,hour_s');
     if (rollups.length) {
       // Minus one hour: the newest rollup bucket is still being filled, so
@@ -330,6 +393,9 @@ export async function syncToCloud(): Promise<SyncResult> {
     const ocvMark = await DB.syncWatermark('ocv', device.device_id);
     if (pushedOcv) await DB.setSyncWatermark('ocv', device.device_id, Math.floor(Date.now() / 1000));
     void ocvMark;
+    } catch (e: any) {
+      failures.push(`${v.name}: ${e?.message ?? String(e)}`);
+    }
   }
 
   const alerts = await DB.listAlerts(true);
@@ -342,6 +408,8 @@ export async function syncToCloud(): Promise<SyncResult> {
     })), 'id');
 
   /* ------------------------------ pull ------------------------------ */
+  // Runs even when a vehicle failed above - a push problem must not also
+  // prevent a restore, which is the half the user notices.
   const pulled = await pullEverything(sb, vehicles.map((v) => v.id));
 
   return {
@@ -351,5 +419,8 @@ export async function syncToCloud(): Promise<SyncResult> {
       waveforms: pushedWaveforms, samples: pushedSamples, ocv: pushedOcv,
     },
     pulled,
+    // Reported rather than thrown: the rest of the sync succeeded, and the
+    // caller shows this as a status line instead of an interruption.
+    skipped: failures.length ? `${failures.length} vehicle(s) did not sync: ${failures[0]}` : undefined,
   };
 }

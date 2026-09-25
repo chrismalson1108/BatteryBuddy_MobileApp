@@ -577,3 +577,65 @@ describe('shouldRecordOcv', () => {
     expect(written).toBeGreaterThan(100);
   });
 });
+
+/**
+ * ⚠️ THESE GUARD THE GAP BETWEEN "WE COMPUTED A NUMBER" AND "WE BELIEVE IT".
+ * computeSoh takes a median of ten cranks precisely so one cold-soaked start
+ * cannot condemn a battery and one warm start cannot exonerate it — and then
+ * derived its BAND from the ratio alone, so a single crank produced a confident
+ * green "Good" on the fleet card. Every guard in the function was honoured
+ * except the one the user actually reads.
+ */
+describe('a health verdict needs enough starts to be one', () => {
+  const one = cranksAt(1.0, 25, RATED, 1);
+  const two = cranksAt(1.0, 25, RATED, 2);
+  const many = cranksAt(1.0, 25, RATED, 10);
+
+  it('will not band a single crank', () => {
+    const r = computeSoh({ cranks: one, ratedCca: RATED, chemistry: CHEM });
+    expect(r.band).toBe('unknown');
+    // displaySoh is what the cards render, and it suppresses 'unknown'.
+    expect(displaySoh(r)).toBeNull();
+  });
+
+  it('will not band two either', () => {
+    expect(computeSoh({ cranks: two, ratedCca: RATED, chemistry: CHEM }).band).toBe('unknown');
+  });
+
+  it('does band once there are enough', () => {
+    const r = computeSoh({ cranks: many, ratedCca: RATED, chemistry: CHEM });
+    expect(r.band).not.toBe('unknown');
+    expect(displaySoh(r)).not.toBeNull();
+  });
+
+  it('says WHY it is withholding, rather than showing nothing', () => {
+    const r = computeSoh({ cranks: one, ratedCca: RATED, chemistry: CHEM });
+    expect(r.factors.some((f) => /not enough starts/i.test(f.label))).toBe(true);
+  });
+});
+
+describe('the life projection does not contradict the health number beside it', () => {
+  // Nine healthy cranks spread over three months, then one cold outlier. The
+  // headline SoH is a median and shrugs this off; the projection used the LAST
+  // reading alone and would print "replacement threshold now" next to it.
+  const base = expectedNewResistance(RATED, CHEM);
+  const day = 86400;
+  const now = Math.floor(Date.now() / 1000);
+  const mk = (i: number, r: number): CrankEvent => ({
+    seq: i + 1, uptimeMs: 0, epochS: now - (90 - i * 10) * day,
+    vRest: 12.6, vMin: 12.6 - 250 * r, iPeak: -250, iAtVmin: -250,
+    durationMs: 600, rInt: r, ccaEst: 0, tempC: 25, sampleCount: 0,
+    bucketMs: null, prePoints: 0, vMax: null, iMax: null,
+    tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+    flags: 0x04,
+  }) as CrankEvent;
+
+  it('ignores a single outlier that the median already rejects', () => {
+    const healthy = Array.from({ length: 9 }, (_, i) => mk(i, base * 1.05));
+    const outlier = mk(9, base * 4);            // one bad cold start
+    const r = computeSoh({ cranks: [...healthy, outlier], ratedCca: RATED, chemistry: CHEM });
+    // The band is good, so the projection must not say "replace now".
+    expect(r.band).not.toBe('replace');
+    expect(r.monthsRemaining === 0).toBe(false);
+  });
+});

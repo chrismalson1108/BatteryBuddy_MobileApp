@@ -55,7 +55,12 @@ export default function VehicleScreen() {
 
   const { vehicle, battery, soh, device } = summary;
   const socState = isLive ? liveSoc : summary.socState;
-  const hc = healthColor(t, soh?.soh);
+  // ⚠️ displaySoh, NOT soh.soh. computeSoh returns `soh: 1` alongside
+  // `band: 'unknown'` for insufficient data - arithmetically a ratio identity,
+  // and the reason displaySoh exists - so passing the raw value painted a
+  // confident green gauge on a battery nothing is known about. index.tsx was
+  // corrected for exactly this; this screen was not.
+  const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
   const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
   // Oldest-first so a decline reads left to right, and only settled readings -
@@ -310,7 +315,10 @@ export default function VehicleScreen() {
           // board with no history at all.
           action={cranks.length > 0 ? (
             <Pressable onPress={() => router.push(`/history/${vehicle.id}`)}>
-              <Caption>See all {cranks.length}</Caption>
+              {/* ⚠️ THE LIST IS CAPPED AT 40 BY THE QUERY, so this printed
+                  "See all 40" on a device with 200 stored - the one number on
+                  the row is the limit, not the count. */}
+              <Caption>{cranks.length >= 40 ? 'See all' : `See all ${cranks.length}`}</Caption>
             </Pressable>
           ) : null}
         />
@@ -347,7 +355,12 @@ export default function VehicleScreen() {
         {/* ---------------- voltage trend ---------------- */}
         {trend.length > 2 ? (
           <>
-            <SectionHeader title="Resting voltage, last 30 days" />
+            {/* ⚠️ NOT "last 30 days". listOcv is called with since=0 and a
+                limit, so this is the most recent readings however far back they
+                reach - and OCV rows are sparse by design, a handful a week, so
+                200 of them can span most of a year. A window in the title that
+                the query does not apply is a caption inventing a fact. */}
+            <SectionHeader title="Resting voltage over time" />
             <Card>
               <TrendChart
                 data={trend}

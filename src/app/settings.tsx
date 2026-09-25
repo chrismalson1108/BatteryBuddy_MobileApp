@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Text, Alert } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 
 import * as DB from '../db';
@@ -23,7 +23,11 @@ export default function SettingsScreen() {
   const cloudReady = isCloudConfigured();
   const { cloudError, cloudSyncedAt, cloudPending } = useApp();
   const [account, setAccount] = useState<AccountState>({ kind: 'no-cloud' });
-  useEffect(() => { void accountState().then(setAccount); }, []);
+  // ⚠️ RE-READ ON FOCUS. Fetched once on mount, this still said "this data
+  // cannot be recovered yet" after the user had just come back from linking an
+  // email on the account screen - telling them the thing they had fixed was
+  // still broken, in red, directly under the button they had used to fix it.
+  useFocusEffect(useCallback(() => { void accountState().then(setAccount); }, []));
 
   const doExport = async () => {
     setBusy(true);

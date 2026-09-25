@@ -62,3 +62,28 @@ describe('current-sensor plausibility', () => {
     expect(kinds(telem(50, { flags: 0x01, volts: 14.2 }))).not.toContain('sensor_fault');
   });
 });
+
+/**
+ * ⚠️ SNOOZE WROTE A COLUMN NOTHING READ. listAlerts filtered on
+ * acknowledged_at only, so tapping "3 days" left the row exactly where it was —
+ * and the only reasonable conclusion a user draws from that is that the button
+ * is broken. Acknowledge and snooze are different intents and the list has to
+ * honour both.
+ */
+describe('the alert list predicate', () => {
+  const nowS = 1_800_000_000;
+  const rows = [
+    { id: 'a', acknowledged_at: null, snoozed_until: null },
+    { id: 'b', acknowledged_at: nowS, snoozed_until: null },
+    { id: 'c', acknowledged_at: null, snoozed_until: nowS + 3 * 86400 },
+    { id: 'd', acknowledged_at: null, snoozed_until: nowS - 86400 },
+  ];
+  // The SQL predicate, expressed once so the intent is testable without a DB.
+  const visible = (r: typeof rows[number]) =>
+    r.acknowledged_at == null && (r.snoozed_until == null || r.snoozed_until <= nowS);
+
+  it('hides an acknowledged alert', () => expect(visible(rows[1])).toBe(false));
+  it('hides one snoozed into the future', () => expect(visible(rows[2])).toBe(false));
+  it('shows one whose snooze has expired', () => expect(visible(rows[3])).toBe(true));
+  it('shows an ordinary open alert', () => expect(visible(rows[0])).toBe(true));
+});

@@ -454,7 +454,27 @@ export function computeSoh(input: SohInput): SohResult {
   if (basis === 'rated') confidence *= 0.7; // no baseline => softer claim
   confidence = Math.max(0.05, confidence);
 
-  const band: SohResult['band'] = soh < SOH_REPLACE_BELOW ? 'replace' : soh < SOH_WATCH_BELOW ? 'watch' : 'good';
+  // ⚠️ ONE CRANK IS NOT A HEALTH VERDICT. The only insufficiency exit above is
+  // `resistances.length === 0`, so a single usable crank fell straight through
+  // to a definite band - and displaySoh() only suppresses 'unknown', so the
+  // fleet card showed a confident green "Good" (or a red "Replace") from one
+  // reading. The whole reason computeSoh takes a MEDIAN of ten is that a single
+  // cold-soaked start should not condemn a battery and a single warm one should
+  // not exonerate it; honouring that everywhere except the final label is
+  // exactly the case the median exists to prevent.
+  const MIN_CRANKS_FOR_A_BAND = 3;
+  const band: SohResult['band'] =
+    resistances.length < MIN_CRANKS_FOR_A_BAND ? 'unknown'
+      : soh < SOH_REPLACE_BELOW ? 'replace'
+      : soh < SOH_WATCH_BELOW ? 'watch'
+      : 'good';
+  if (resistances.length < MIN_CRANKS_FOR_A_BAND) {
+    factors.push({
+      label: 'Not enough starts yet',
+      value: `${resistances.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed`,
+      impact: 0,
+    });
+  }
 
   return {
     soh, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
@@ -495,7 +515,15 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
 
   // Condemn threshold in resistance terms: SoH = ref/R, so R_condemn = ref / SoH.
   const condemn = reference / SOH_REPLACE_BELOW;
-  const current = pts[pts.length - 1].r;
+  // ⚠️ THE MEDIAN OF THE RECENT READINGS, NOT THE LAST ONE. This took
+  // `pts[pts.length - 1].r` - a single measurement - and returned 0 ("replace
+  // now") whenever that one value crossed the threshold, while the headline SoH
+  // beside it comes from a median of the last ten precisely so one outlier
+  // cannot do that. A single cold start could print "At the replacement
+  // threshold now" next to a green 100%, which reads as a broken app rather
+  // than as a warning.
+  const tail = pts.slice(-10).map((p) => p.r).sort((a, b) => a - b);
+  const current = tail[Math.floor(tail.length / 2)];
   if (current >= condemn) return 0;
   const seconds = (condemn - current) / slope;
   const months = seconds / (30.44 * 86400);

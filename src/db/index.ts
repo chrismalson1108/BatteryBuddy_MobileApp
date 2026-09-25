@@ -36,10 +36,19 @@ export function db(): Promise<SQLite.SQLiteDatabase> {
       const d = await SQLite.openDatabaseAsync('batterybuddy.db');
       const row = await d.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
       const from = row?.user_version ?? 0;
+      // ⚠️ RECORD EACH MIGRATION AS IT SUCCEEDS, NOT ALL OF THEM AT THE END.
+      // user_version was written once after the loop, so an interruption
+      // part-way - a crash, a kill, a device out of storage - left it at the
+      // OLD value with some migrations already applied. The next launch then
+      // re-runs them, and an `ALTER TABLE ... ADD COLUMN` that already
+      // succeeded fails with "duplicate column name". That throws out of db(),
+      // every call awaits the same rejected promise, and the app cannot open
+      // its database again - permanently, with no way back except deleting it.
+      // Stamping per step makes a partial run resume instead of repeat.
       for (let v = from; v < MIGRATIONS.length; v++) {
         await d.execAsync(MIGRATIONS[v]);
+        await d.execAsync(`PRAGMA user_version = ${v + 1}`);
       }
-      if (from < MIGRATIONS.length) await d.execAsync(`PRAGMA user_version = ${MIGRATIONS.length}`);
       return d;
     })();
   }
@@ -130,6 +139,13 @@ export async function deleteVehicleDeep(id: Id): Promise<void> {
       await d.runAsync('DELETE FROM samples WHERE device_id = ?', [dev.device_id]);
       await d.runAsync('DELETE FROM sample_rollups WHERE device_id = ?', [dev.device_id]);
       await d.runAsync('DELETE FROM soc_state WHERE device_id = ?', [dev.device_id]);
+      // ⚠️ ocv_readings AND sync_state ARE DEVICE-KEYED TOO. Neither has a
+      // foreign key, so nothing removes them implicitly - and leaving them
+      // means the NEXT vehicle paired to this monitor inherits the previous
+      // battery's resting-voltage history, and its sync watermarks, so the
+      // cloud is never told about the new one's early cranks.
+      await d.runAsync('DELETE FROM ocv_readings WHERE device_id = ?', [dev.device_id]);
+      await d.runAsync('DELETE FROM sync_state WHERE device_id = ?', [dev.device_id]);
       await d.runAsync('DELETE FROM devices WHERE device_id = ?', [dev.device_id]);
     }
     await d.runAsync('DELETE FROM alerts WHERE vehicle_id = ?', [id]);
@@ -176,7 +192,14 @@ export async function listDevices(): Promise<DeviceRow[]> {
 }
 
 export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | null> {
-  return (await db()).getFirstAsync<DeviceRow>('SELECT * FROM devices WHERE vehicle_id = ? LIMIT 1', [vehicleId]);
+  // ⚠️ ORDER BY, OR THIS RETURNS THE OLDEST MONITOR FOR EVER. LIMIT 1 with no
+  // ordering gives SQLite's rowid order, i.e. the first device ever paired to
+  // this vehicle. Pairing a replacement writes a second row and nothing unpairs
+  // the first, so the app would keep reading a board that is no longer fitted -
+  // showing its stale cranks and never syncing the new one.
+  return (await db()).getFirstAsync<DeviceRow>(
+    'SELECT * FROM devices WHERE vehicle_id = ? ORDER BY last_seen_at DESC NULLS LAST, created_at DESC LIMIT 1',
+    [vehicleId]);
 }
 
 /**
@@ -500,9 +523,20 @@ export async function raiseAlert(a: Omit<AlertRow, 'id' | 'created_at' | 'acknow
 
 export async function listAlerts(includeAcknowledged = false): Promise<AlertRow[]> {
   const d = await db();
+  // ⚠️ snoozed_until HAS TO BE IN THE PREDICATE OR SNOOZE DOES NOTHING.
+  // snoozeAlert writes the column and this only ever filtered on
+  // acknowledged_at, so the alert stayed exactly where it was - the user taps
+  // "3 days", the row does not move, and the only reasonable conclusion is that
+  // the button is broken. Acknowledge and snooze are different intents:
+  // acknowledge means "I have dealt with this", snooze means "not now", and
+  // hiding it until the date is the whole of what snooze promises.
   return includeAcknowledged
     ? d.getAllAsync<AlertRow>('SELECT * FROM alerts ORDER BY created_at DESC LIMIT 200')
-    : d.getAllAsync<AlertRow>('SELECT * FROM alerts WHERE acknowledged_at IS NULL ORDER BY created_at DESC');
+    : d.getAllAsync<AlertRow>(
+        `SELECT * FROM alerts
+          WHERE acknowledged_at IS NULL
+            AND (snoozed_until IS NULL OR snoozed_until <= ?)
+          ORDER BY created_at DESC`, [nowS()]);
 }
 
 export async function acknowledgeAlert(id: Id): Promise<void> {
@@ -555,6 +589,7 @@ export async function resetAll(): Promise<void> {
   const d = await db();
   await d.execAsync(`DELETE FROM alerts; DELETE FROM soc_state; DELETE FROM sample_rollups;
     DELETE FROM samples; DELETE FROM waveforms; DELETE FROM crank_events;
+    DELETE FROM ocv_readings; DELETE FROM sync_state;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
 }
 
@@ -626,7 +661,8 @@ export async function latestSettledOcv(deviceId: string): Promise<OcvRow | null>
  * in flight when the connection dropped, and nothing would ever notice.
  */
 export async function syncWatermark(scope: string, deviceId = ''): Promise<number> {
-  if (scope === '__owner__') throw new Error('__owner__ is not a data scope');
+  if (scope === '__owner__' || scope === '__deleted__')
+    throw new Error(`${scope} is not a data scope`);
   const r = await (await db()).getFirstAsync<{ watermark: number }>(
     'SELECT watermark FROM sync_state WHERE scope = ? AND device_id = ?', [scope, deviceId]);
   return r?.watermark ?? 0;
@@ -677,6 +713,35 @@ export async function listCranksForSyncSince(
     'SELECT * FROM crank_events WHERE device_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
     [deviceId, sinceSeq, limit]);
   return rows.map((r) => ({ ...rowToCrank(r), batteryId: r.battery_id ?? null }));
+}
+
+/**
+ * Vehicles deleted here that the cloud has not been told about yet.
+ *
+ * ⚠️ WITHOUT THIS A DELETE IS UNDONE BY THE NEXT SYNC. pullEverything restores
+ * every remote vehicle whose id it does not hold locally, filtered on
+ * `deleted_at is null` - and nothing in the app has ever written deleted_at.
+ * So removing a vehicle deleted it from the phone, the next pull recreated it
+ * from the mirror, and the user watched it come back. Offline-first means the
+ * deletion has to be durable locally and pushed when there is a connection,
+ * exactly like a measurement.
+ */
+export async function tombstoneVehicle(vehicleId: Id): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT INTO sync_state (scope,device_id,watermark,updated_at) VALUES ('__deleted__',?,0,?)
+     ON CONFLICT(scope,device_id) DO UPDATE SET updated_at = excluded.updated_at`,
+    [vehicleId, Math.floor(Date.now() / 1000)]);
+}
+
+export async function pendingTombstones(): Promise<string[]> {
+  const rows = await (await db()).getAllAsync<{ device_id: string }>(
+    "SELECT device_id FROM sync_state WHERE scope = '__deleted__'");
+  return rows.map((r) => r.device_id);
+}
+
+export async function clearTombstone(vehicleId: Id): Promise<void> {
+  await (await db()).runAsync(
+    "DELETE FROM sync_state WHERE scope = '__deleted__' AND device_id = ?", [vehicleId]);
 }
 
 /** Which cranks on this device already have a stored waveform. */

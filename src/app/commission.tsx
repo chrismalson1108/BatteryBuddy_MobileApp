@@ -88,7 +88,14 @@ export default function CommissionScreen() {
             const g = findGroup(known.group_size);
             if (g) setGroup((cur) => cur ?? g);
           }
-          if (known.chemistry != null) setChemistry((c) => c ?? (known!.chemistry as Chemistry));
+          // ⚠️ NOT `c ?? x`. Chemistry.Flooded is 0 and `c` is never null - it
+          // is seeded from the existing battery or defaults to Flooded - so the
+          // nullish coalesce always returned the current value and a remembered
+          // chemistry was never applied at all. Only override while the user is
+          // still on the default, and never over an explicit choice.
+          if (known.chemistry != null && !b?.chemistry) {
+            setChemistry(known.chemistry as Chemistry);
+          }
           setRecalled(known.brand ?? known.group_size ?? 'a battery you entered before');
         }
       } catch { /* a failed recall must not block commissioning */ }
@@ -134,7 +141,12 @@ export default function CommissionScreen() {
         reserve_capacity_min: g?.reserveCapacityMin ?? null,
         group_size: group?.group ?? null,
         brand: brand.trim() || null,
-        barcode_raw: scan?.raw ?? null,
+        // ⚠️ KEEP THE EXISTING CODE WHEN NOTHING WAS SCANNED. `scan` is only
+        // set by the scanner in THIS session, so editing a battery for any
+        // other reason - correcting the CCA, changing the install date - wrote
+        // null over the barcode and destroyed the recall that scan-to-fill
+        // depends on. The next scan of that battery then had nothing to match.
+        barcode_raw: scan?.raw ?? b?.barcode_raw ?? null,
         installed_at: installedAt,
       };
 

@@ -142,8 +142,15 @@ export const useApp = create<AppState>((set, get) => ({
     // Disconnect first: deleting the row out from under a live transport leaves
     // telemetry writing SoC state for a device that no longer exists.
     if (get().activeVehicleId === vehicleId) await get().disconnect();
+    // ⚠️ TOMBSTONE BEFORE DELETING. The mirror still holds this vehicle, and
+    // pullEverything restores anything it does not find locally - so without a
+    // record of the deletion the next sync puts it straight back, and the user
+    // watches a car they removed reappear. The tombstone is durable and is
+    // pushed when there is a connection, the same as a measurement.
+    await DB.tombstoneVehicle(vehicleId);
     await DB.deleteVehicleDeep(vehicleId);
     await get().refreshFleet();
+    void get().pushToCloud();
   },
 
   async refreshFleet() {
@@ -402,7 +409,18 @@ export const useApp = create<AppState>((set, get) => ({
 
       // If this battery has no baseline yet and it was commissioned as new,
       // adopt the earliest measured resistance as the anchor for all future SoH.
-      if (battery && battery.baseline_resistance == null && cranks.length) {
+      // ⚠️ AND THE BATTERY HAS TO ACTUALLY BE NEW. baselineFromCranks' contract
+      // is "what this battery measured when it was new", and this adopted the
+      // first cranks of ANY battery with no baseline - including one the user
+      // told the app was installed four years ago. Its already-worn resistance
+      // then becomes the reference every future reading is divided by, so a
+      // dying battery reports 100% for the rest of its life and is never
+      // condemned. Anything commissioned more than a few weeks ago keeps the
+      // rated-CCA basis, which is less precise and honest about being so.
+      const NEW_ENOUGH_S = 60 * 86400;
+      const installedRecently = battery?.installed_at != null
+        && (Math.floor(Date.now() / 1000) - battery.installed_at) < NEW_ENOUGH_S;
+      if (battery && battery.baseline_resistance == null && cranks.length && installedRecently) {
         const all = await DB.listCranks(activeDeviceId, 200, battery.id);
         const med = baselineFromCranks(all);
         if (med != null) {
@@ -428,7 +446,14 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async pushToCloud() {
+    // ⚠️ CLAIM THE FLAG BEFORE THE FIRST await, OR IT SERIALIZES NOTHING. The
+    // check was here and the assignment was after the network probe - so two
+    // callers (foreground and the 60 s poll, or a device sync and the timer)
+    // both passed the guard, both awaited, and both ran a full sync
+    // concurrently. JavaScript is single-threaded but await is a yield point,
+    // and a mutex set after one is not a mutex.
     if (cloudPushInFlight) return;
+    cloudPushInFlight = true;
     // ⚠️ CHECK THE NETWORK FIRST, SO BEING OFFLINE IS NOT AN ERROR. Without
     // this a drive through a tunnel produces a stack of "sync failed" states
     // that are not failures - the phone did exactly the right thing by keeping
@@ -437,16 +462,21 @@ export const useApp = create<AppState>((set, get) => ({
       const net = await Network.getNetworkStateAsync();
       if (!net.isInternetReachable) {
         set({ cloudError: null, cloudPending: true });
+        cloudPushInFlight = false;
         return;
       }
     } catch { /* if the check itself fails, try the sync and let it decide */ }
-    cloudPushInFlight = true;
     try {
       const r = await syncToCloud();
       set({
         cloudError: r.skipped ?? null,
         cloudSyncedAt: r.skipped ? get().cloudSyncedAt : Date.now(),
-        cloudPending: false,
+        // ⚠️ STILL PENDING IF ANYTHING WAS SKIPPED. Clearing this
+        // unconditionally stopped the 60-second retry, which only runs while
+        // cloudPending is true - so a partial sync (one vehicle rejected, a
+        // chunk refused) reported itself finished and the backlog then sat
+        // there until the app was next foregrounded.
+        cloudPending: !!r.skipped,
       });
     } catch (e: any) {
       // Recorded, never raised. The data is on the phone; the mirror being
