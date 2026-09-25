@@ -545,6 +545,17 @@ export async function syncToCloud(): Promise<SyncResult> {
         owner_id: ownerId, device_id: device.device_id, epoch_s: sm.epoch_s,
         volts: sm.volts, amps: sm.amps, temp_c: sm.temp_c, soc: sm.soc,
       })), 'owner_id,device_id,epoch_s');
+    // ⚠️ RECORDED SO THE PRUNE CANNOT OUTRUN THE UPLOAD. rollupAndPrune deletes
+    // raw samples after a fortnight whether or not they ever reached the
+    // mirror, so a phone offline for two weeks lost full-resolution data
+    // permanently - from the phone AND the cloud, since the cloud never had it.
+    // Only the hourly rollup survived. This is not a watermark for skipping
+    // work on the push (the window is re-sent every time and the upsert makes
+    // that free); it exists purely to tell the pruner what is safe to drop.
+    if (samples.length) {
+      await DB.setSyncWatermark('samples', device.device_id,
+        samples.reduce((m, sm) => Math.max(m, sm.epoch_s), 0));
+    }
 
     // Rollups stay: they are what the long-range charts read.
     const rollMark = await DB.syncWatermark('rollups', device.device_id);

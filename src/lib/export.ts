@@ -26,7 +26,12 @@ export async function exportCsv(): Promise<string | null> {
   // that are created whenever the database is empty — exported in full. The
   // file then looked like a successful export of the wrong car.
   const devices = await DB.listDevices();
-  const vehicles = await DB.listVehicles();
+  // ⚠️ listAllVehicles, NOT listVehicles. The active list excludes archived
+  // ones, and an export whose whole purpose is retaining every measurement for
+  // later analysis must not drop a car the moment it is filed away - archiving
+  // is how a finished test vehicle is retired, which makes its data MORE
+  // interesting to the algorithm work, not less.
+  const vehicles = await DB.listAllVehicles();
   if (!devices.length && !vehicles.length) return null;
 
   const vehicleById = new Map(vehicles.map((v) => [v.id, v]));
@@ -53,6 +58,8 @@ export async function exportCsv(): Promise<string | null> {
   lines.push('# battery  field1..6 = brand,ratedCca,ratedAh,groupSize,chemistry,baselineOhms');
   lines.push('# crank    field1..6 = vRest,vMin,iPeak,durationMs,rIntMilliOhm,tempC');
   lines.push('# waveform field1..6 = seq,tMs,volts,amps,tempC,-');
+  lines.push('# ocv      field1..6 = volts,tempC,socPct,restedSeconds,-,-');
+  lines.push('# rollup   field1..6 = vMin,vMax,vAvg,aAvg,tempAvg,socAvgPct');
   lines.push('# sample   field1..6 = volts,amps,tempC,socPercent,-,-');
 
   for (const device of devices) {
@@ -103,6 +110,35 @@ export async function exportCsv(): Promise<string | null> {
           ].join(','));
         }
       }
+    }
+
+    // ⚠️ RESTING VOLTAGE WAS NEVER EXPORTED, AND IT IS THE ONE DIRECT READ OF
+    // STATE OF CHARGE THIS PRODUCT HAS. Everything else infers charge; an OCV
+    // row measures it. It is also what the error-learning step corrects the
+    // coulomb count against, so a dataset without it cannot be used to tune the
+    // gains offline - which is most of the reason this export exists.
+    const ocvRows = await DB.listOcv(device.device_id, 0, 100000);
+    for (const o of ocvRows) {
+      lines.push([
+        'ocv', esc(vname), esc(device.device_id),
+        new Date(o.epoch_s * 1000).toISOString(),
+        o.volts.toFixed(4), o.temp_c?.toFixed(2) ?? '',
+        o.soc != null ? (o.soc * 100).toFixed(1) : '',
+        o.rested_s != null ? String(o.rested_s) : '', '', '', sim,
+      ].join(','));
+    }
+
+    // Hourly aggregates outlive the raw samples the phone prunes at 30 days, so
+    // they are the only long-range record on this device.
+    const rollups = await DB.listRollups(device.device_id, 0);
+    for (const r of rollups) {
+      lines.push([
+        'rollup', esc(vname), esc(device.device_id),
+        new Date(r.hour_s * 1000).toISOString(),
+        r.v_min?.toFixed(3) ?? '', r.v_max?.toFixed(3) ?? '', r.v_avg?.toFixed(3) ?? '',
+        r.a_avg?.toFixed(3) ?? '', r.temp_avg?.toFixed(2) ?? '',
+        r.soc_avg != null ? (r.soc_avg * 100).toFixed(1) : '', sim,
+      ].join(','));
     }
 
     const samples = await DB.listSamples(device.device_id, 0);

@@ -542,7 +542,21 @@ export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise
        temp_avg=excluded.temp_avg, soc_avg=excluded.soc_avg, n=excluded.n`,
     [deviceId, cutoff]
   );
-  await d.runAsync('DELETE FROM samples WHERE device_id = ? AND epoch_s < ?', [deviceId, cutoff]);
+  // ⚠️ NEVER PRUNE A SAMPLE THE MIRROR HAS NOT SEEN. The time cutoff alone
+  // deleted raw samples after `retainDays` regardless of whether they had ever
+  // been uploaded, so a phone offline for a fortnight lost full-resolution data
+  // from BOTH copies at once - the cloud never received it and the phone threw
+  // it away. Only the hourly rollup survived, and an hourly average cannot be
+  // used to re-derive a coulomb count or re-run an algorithm offline, which is
+  // the entire reason this data is kept.
+  //
+  // A zero watermark means nothing has ever been pushed - either the user is
+  // not signed in, or the first sync has not happened. Pruning by time alone
+  // there is deliberate: an offline-only phone would otherwise grow without
+  // bound, and there is no mirror whose contents we would be protecting.
+  const pushed = await syncWatermark('samples', deviceId);
+  const safeCutoff = pushed > 0 ? Math.min(cutoff, pushed) : cutoff;
+  await d.runAsync('DELETE FROM samples WHERE device_id = ? AND epoch_s < ?', [deviceId, safeCutoff]);
 }
 
 export interface RollupRow { hour_s: number; v_min: number; v_max: number; v_avg: number; a_avg: number; temp_avg: number | null; soc_avg: number | null }
