@@ -14,6 +14,9 @@
 
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
+import { isTransportFailure } from '../domain/transport';
+
+export { isTransportFailure };
 
 export interface SyncResult {
   pushed: { vehicles: number; batteries: number; cranks: number; rollups: number; alerts: number;
@@ -25,13 +28,50 @@ export interface SyncResult {
 const CHUNK = 500;
 const NOTHING_PULLED = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
 
+/**
+ * Retry a transport failure, never a rejection.
+ *
+ * ⚠️ postgrest-js RESOLVES WITH `{ error }` INSTEAD OF THROWING, INCLUDING FOR
+ * A FAILED FETCH. So a retry wrapper that only catches exceptions would never
+ * see the single failure class worth retrying — it has to inspect the resolved
+ * value as well. This is the same trap that makes a discarded `.rpc()` result
+ * fail in total silence.
+ *
+ * Three attempts at 0ms, 400ms, 1200ms. Short on purpose: the caller already
+ * holds the push mutex and the 60-second poll is queued behind it.
+ */
+async function withRetry<T extends { error: { message: string } | null }>(
+  fn: () => PromiseLike<T>,
+): Promise<T> {
+  let last: T | undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let res: T;
+    try {
+      res = await fn();
+    } catch (e: any) {
+      // A thrown transport failure is the same event; anything else is real.
+      if (!isTransportFailure(e?.message ?? String(e)) || attempt === 2) throw e;
+      await new Promise((r) => setTimeout(r, attempt === 0 ? 400 : 1200));
+      continue;
+    }
+    if (!res.error || !isTransportFailure(res.error.message)) return res;
+    last = res;
+    if (attempt < 2) await new Promise((r) => setTimeout(r, attempt === 0 ? 400 : 1200));
+  }
+  return last as T;
+}
+
 async function upsertChunked(table: string, rows: any[], onConflict: string): Promise<number> {
   const sb = supabase();
   if (!sb || rows.length === 0) return 0;
   let n = 0;
   for (let i = 0; i < rows.length; i += CHUNK) {
     const slice = rows.slice(i, i + CHUNK);
-    const { error } = await sb.from(table).upsert(slice, { onConflict });
+    // ⚠️ RETRY PER CHUNK, NOT PER TABLE. Re-sending the whole table because its
+    // last chunk was interrupted re-uploads everything already accepted; the
+    // upsert makes that harmless but not free, and on 200 cranks it is the
+    // difference between one retried request and all of them.
+    const { error } = await withRetry(() => sb.from(table).upsert(slice, { onConflict }));
     if (error) throw new Error(`${table}: ${error.message}`);
     n += slice.length;
   }
@@ -254,22 +294,40 @@ export async function syncToCloud(): Promise<SyncResult> {
   /* ------------------------------ push ------------------------------ */
 
   const vehicles = await DB.listVehicles();
-  const pushedVehicles = await upsertChunked('vehicles',
-    vehicles.map((v) => ({
-      id: v.id, owner_id: ownerId, name: v.name, make: v.make, model: v.model,
-      year: v.year, vin: v.vin, plate: v.plate, color: v.color,
-      created_at: v.created_at, updated_at: v.updated_at,
-    })), 'id');
-
   const devices = await DB.listDevices();
-  await upsertChunked('devices',
-    devices.map((d) => ({
-      device_id: d.device_id, owner_id: ownerId, vehicle_id: d.vehicle_id,
-      label: d.label, firmware: d.firmware, hardware: d.hardware,
-      transport: d.transport, last_seen_at: d.last_seen_at,
-      clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
-      created_at: d.created_at,
-    })), 'owner_id,device_id');
+  const failures: string[] = [];
+  let pushedVehicles = 0;
+
+  // ⚠️ THE PER-VEHICLE LOOP BELOW LEARNED THIS LESSON AND THESE TWO NEVER DID.
+  // upsertChunked throws, and these are outside every catch in the function -
+  // so ONE interrupted request here aborted the entire run before reaching the
+  // pull, and the pull is the half that RESTORES. That is not hypothetical: a
+  // cancelled URLSession task on the vehicles upsert is why a phone holding
+  // three vehicles and two hundred cranks in Postgres kept showing an empty
+  // fleet, while the status line underneath said "nothing is lost".
+  //
+  // A failed push is recorded and the function carries on. Everything after
+  // this depends on these rows existing, so the per-vehicle work will mostly
+  // fail too - and be caught, one vehicle at a time - but the PULL still runs.
+  try {
+    pushedVehicles = await upsertChunked('vehicles',
+      vehicles.map((v) => ({
+        id: v.id, owner_id: ownerId, name: v.name, make: v.make, model: v.model,
+        year: v.year, vin: v.vin, plate: v.plate, color: v.color,
+        created_at: v.created_at, updated_at: v.updated_at,
+      })), 'id');
+
+    await upsertChunked('devices',
+      devices.map((d) => ({
+        device_id: d.device_id, owner_id: ownerId, vehicle_id: d.vehicle_id,
+        label: d.label, firmware: d.firmware, hardware: d.hardware,
+        transport: d.transport, last_seen_at: d.last_seen_at,
+        clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
+        created_at: d.created_at,
+      })), 'owner_id,device_id');
+  } catch (e: any) {
+    failures.push(e?.message ?? String(e));
+  }
 
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;
   let pushedWaveforms = 0, pushedSamples = 0, pushedOcv = 0;
@@ -282,7 +340,6 @@ export async function syncToCloud(): Promise<SyncResult> {
   // row every 60 seconds for ever, and nothing else ever synced again. A
   // per-vehicle catch means the rest still makes progress and the failure is
   // reported once rather than compounding.
-  const failures: string[] = [];
   for (const v of vehicles) {
     try {
     const history = await DB.batteryHistory(v.id);
@@ -427,19 +484,33 @@ export async function syncToCloud(): Promise<SyncResult> {
     }
   }
 
-  const alerts = await DB.listAlerts(true);
-  const pushedAlerts = await upsertChunked('alerts',
-    alerts.map((a) => ({
-      id: a.id, owner_id: ownerId, vehicle_id: a.vehicle_id, device_id: a.device_id,
-      kind: a.kind, severity: a.severity, title: a.title, body: a.body,
-      created_at: a.created_at, acknowledged_at: a.acknowledged_at,
-      snoozed_until: a.snoozed_until, notified_at: a.notified_at,
-    })), 'id');
+  // Same exposure as the vehicles push above: outside every catch, and ahead
+  // of the pull.
+  let pushedAlerts = 0;
+  try {
+    const alerts = await DB.listAlerts(true);
+    pushedAlerts = await upsertChunked('alerts',
+      alerts.map((a) => ({
+        id: a.id, owner_id: ownerId, vehicle_id: a.vehicle_id, device_id: a.device_id,
+        kind: a.kind, severity: a.severity, title: a.title, body: a.body,
+        created_at: a.created_at, acknowledged_at: a.acknowledged_at,
+        snoozed_until: a.snoozed_until, notified_at: a.notified_at,
+      })), 'id');
+  } catch (e: any) {
+    failures.push(e?.message ?? String(e));
+  }
 
   /* ------------------------------ pull ------------------------------ */
   // Runs even when a vehicle failed above - a push problem must not also
   // prevent a restore, which is the half the user notices.
-  const pulled = await pullEverything(sb, vehicles.map((v) => v.id));
+  let pulled = NOTHING_PULLED;
+  try {
+    pulled = await pullEverything(sb, vehicles.map((v) => v.id));
+  } catch (e: any) {
+    // Symmetrical with the push: a failed restore is reported, not thrown, so
+    // whatever DID upload is still recorded and the watermarks stay honest.
+    failures.push(`restore: ${e?.message ?? String(e)}`);
+  }
 
   return {
     pushed: {
@@ -450,6 +521,18 @@ export async function syncToCloud(): Promise<SyncResult> {
     pulled,
     // Reported rather than thrown: the rest of the sync succeeded, and the
     // caller shows this as a status line instead of an interruption.
-    skipped: failures.length ? `${failures.length} vehicle(s) did not sync: ${failures[0]}` : undefined,
+    // ⚠️ A DROPPED CONNECTION IS NOT A DEFECT AND MUST NOT READ LIKE ONE. The
+    // raw text of the failure that prompted this was a Swift stack trace -
+    // "fetch failed: UnexpectedException: cancelled (at
+    // ExpoModulesCore/Promise.swift:56)" - shown in orange directly above a
+    // line reading "nothing is lost". Both were true and together they were
+    // alarming nonsense. Transport failures get the sentence that describes
+    // what actually happened; a real rejection still shows its own message,
+    // because that one someone has to act on.
+    skipped: failures.length
+      ? (failures.every((f) => isTransportFailure(f))
+          ? 'Could not reach the server — will retry automatically.'
+          : `${failures.length} item(s) did not sync: ${failures.find((f) => !isTransportFailure(f)) ?? failures[0]}`)
+      : undefined,
   };
 }

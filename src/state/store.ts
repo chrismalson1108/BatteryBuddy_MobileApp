@@ -16,7 +16,7 @@ import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } 
 import { AppState as RNAppState } from 'react-native';
 import * as Network from 'expo-network';
 import { SimTransport, SimScanner } from '../device/simTransport';
-import { syncToCloud } from '../lib/sync';
+import { isTransportFailure, syncToCloud } from '../lib/sync';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
@@ -490,7 +490,15 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e: any) {
       // Recorded, never raised. The data is on the phone; the mirror being
       // behind is a status line, not an interruption.
-      set({ cloudError: e?.message ?? String(e), cloudPending: true });
+      // ⚠️ AND A DROPPED CONNECTION IS NOT AN ERROR AT ALL. The network probe
+      // above already treats being offline that way; a request that STARTS and
+      // is then cancelled mid-flight is the same event caught a moment later,
+      // and it arrived here as a raw Swift stack trace on the settings screen.
+      const msg = e?.message ?? String(e);
+      set({
+        cloudError: isTransportFailure(msg) ? null : msg,
+        cloudPending: true,
+      });
     } finally {
       cloudPushInFlight = false;
     }
