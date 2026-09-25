@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScrollView, View, Text, Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
@@ -11,6 +11,7 @@ import { space, useTheme } from '../ui/theme';
 import { Wordmark } from '../ui/Wordmark';
 import { exportCsv } from '../lib/export';
 import { isCloudConfigured } from '../lib/supabase';
+import { accountState, type AccountState } from '../lib/account';
 import { syncToCloud } from '../lib/sync';
 
 export default function SettingsScreen() {
@@ -20,6 +21,9 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudReady = isCloudConfigured();
+  const { cloudError, cloudSyncedAt } = useApp();
+  const [account, setAccount] = useState<AccountState>({ kind: 'no-cloud' });
+  useEffect(() => { void accountState().then(setAccount); }, []);
 
   const doExport = async () => {
     setBusy(true);
@@ -82,14 +86,62 @@ export default function SettingsScreen() {
           </Caption>
         </Card>
 
+        <SectionHeader title="Account" />
+        <Card>
+          {/* ⚠️ THE ANONYMOUS STATE IS A WARNING, NOT A NEUTRAL STATUS. An
+              anonymous session lives in this phone's storage and nowhere else:
+              reinstall, change handset or clear data and GoTrue issues a new
+              auth.uid(), while every row stays RLS-scoped to the old one. The
+              data is uploaded and permanently unreadable. Saying "synced" next
+              to that is the lie this card exists to stop telling. */}
+          {account.kind === 'linked' ? (
+            <>
+              <KeyValue k="Signed in as" v={account.email} />
+              <Caption style={{ marginTop: space.sm }}>
+                Your vehicles and crank history are recoverable on any device you sign in from.
+              </Caption>
+            </>
+          ) : account.kind === 'anonymous' ? (
+            <>
+              <Body style={{ color: t.watch, fontWeight: '600' }}>
+                This data cannot be recovered yet
+              </Body>
+              <Body dim style={{ marginTop: space.sm }}>
+                Everything is being backed up, but the backup is tied to this install. If you reinstall the app or
+                change phones it becomes unreachable — including by us. Adding an email keeps the same data and makes
+                it recoverable.
+              </Body>
+              <View style={{ marginTop: space.md }}>
+                <Button label="Save my data to an email" onPress={() => router.push('/account')} />
+              </View>
+            </>
+          ) : account.kind === 'signed-out' ? (
+            <>
+              <Body dim>Signed out. Sign in to restore a fleet from another device.</Body>
+              <View style={{ marginTop: space.md }}>
+                <Button label="Sign in" variant="secondary" onPress={() => router.push('/account')} />
+              </View>
+            </>
+          ) : (
+            <Body dim>Cloud sync is not configured for this build.</Body>
+          )}
+        </Card>
+
         <SectionHeader title="Cloud sync" />
         <Card>
           {cloudReady ? (
             <>
               <Body dim style={{ marginBottom: space.md }}>
-                Mirrors your vehicles, batteries and crank history to Supabase so a fleet is visible from more than
-                one phone. The monitor itself never talks to the cloud — this phone does.
+                Mirrors your vehicles, batteries, crank history, waveforms, resting-voltage readings and the last 30
+                days of minute-by-minute log. It runs by itself after every download from the monitor — this button is
+                only for forcing it.
               </Body>
+              {cloudSyncedAt ? (
+                <KeyValue k="Last mirrored" v={new Date(cloudSyncedAt).toLocaleString()} />
+              ) : null}
+              {cloudError ? (
+                <Caption style={{ color: t.watch, marginBottom: space.sm }}>{cloudError}</Caption>
+              ) : null}
               <Button
                 label="Sync now"
                 variant="secondary"
@@ -100,7 +152,8 @@ export default function SettingsScreen() {
                     const r = await syncToCloud();
                     if (r.skipped) Alert.alert('Not synced', r.skipped);
                     else Alert.alert('Synced',
-                      `Uploaded ${r.pushed.vehicles} vehicles, ${r.pushed.cranks} crank events, ` +
+                      `${r.pushed.vehicles} vehicles, ${r.pushed.cranks} cranks, ${r.pushed.waveforms} waveforms, ` +
+                      `${r.pushed.ocv} resting readings, ${r.pushed.samples} log rows, ` +
                       `${r.pushed.rollups} hourly summaries.` +
                       (r.pulled.vehicles ? `\nPulled ${r.pulled.vehicles} new vehicle(s).` : ''));
                   } catch (e: any) {

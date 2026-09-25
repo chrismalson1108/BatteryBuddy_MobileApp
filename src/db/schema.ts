@@ -221,4 +221,26 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS idx_ocv_time ON ocv_readings(device_id, epoch_s DESC);
   `,
+
+  /* v5 — a sync watermark per table.
+   *
+   * ⚠️ syncToCloud RE-UPLOADED EVERYTHING ON EVERY RUN. Every vehicle, every
+   * crank, every rollup, every waveform - an upsert is idempotent so it was
+   * correct, but the cost is O(all data ever recorded) per sync, and it now
+   * runs automatically after each device download rather than when somebody
+   * presses a button. A year of logging is half a million rollup rows being
+   * re-sent every few minutes over a phone connection.
+   *
+   * A watermark per (table, device) makes it O(new). It records what was
+   * CONFIRMED accepted, so a failed or partial push simply re-sends next time -
+   * the safe direction, since an upsert cannot double-count. */
+  `
+  CREATE TABLE IF NOT EXISTS sync_state (
+    scope      TEXT NOT NULL,
+    device_id  TEXT NOT NULL DEFAULT '',
+    watermark  INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (scope, device_id)
+  );
+  `,
 ];

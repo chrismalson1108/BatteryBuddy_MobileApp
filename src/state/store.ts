@@ -13,6 +13,7 @@ import { Chemistry, Command, TFlag, type Telemetry } from '../device/contract';
 import { REST, socFromOcv } from '../domain/chemistry';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 import { SimTransport, SimScanner } from '../device/simTransport';
+import { syncToCloud } from '../lib/sync';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
@@ -45,6 +46,12 @@ interface AppState {
   lastError: string | null;
   /** Why the last background sync failed, or null. Never shown as a dialog. */
   autoSyncError: string | null;
+  /** Why the last cloud mirror failed or was skipped, or null. */
+  cloudError: string | null;
+  /** When the cloud mirror last succeeded, ms epoch, or null. */
+  cloudSyncedAt: number | null;
+  /** Mirror local data to the cloud. Never throws. */
+  pushToCloud(): Promise<void>;
 
   init(): Promise<void>;
   refreshFleet(): Promise<void>;
@@ -69,6 +76,7 @@ let telemetryUnsub: (() => void) | null = null;
 // slow transfer would be re-entered several times before the first finished.
 let autoSyncInFlight = false;
 let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
+let cloudPushInFlight = false;
 let connUnsub: (() => void) | null = null;
 let socPersistCounter = 0;
 
@@ -85,6 +93,8 @@ export const useApp = create<AppState>((set, get) => ({
   syncProgress: null,
   lastError: null,
   autoSyncError: null,
+  cloudError: null,
+  cloudSyncedAt: null,
 
   async init() {
     await DB.db();
@@ -321,6 +331,14 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       await get().sync();
       set({ autoSyncError: null });
+      // ⚠️ THE CLOUD PUSH RIDES ON THE DEVICE SYNC RATHER THAN ITS OWN TIMER.
+      // It has nothing to send until a device sync has written something, and
+      // a second independent schedule would either duplicate that work or run
+      // when there is none. It is also deliberately not awaited into the
+      // caller's result: a failed cloud push must not make a successful device
+      // download look like a failure, because the measurement is already safe
+      // on the phone at that point.
+      void get().pushToCloud();
     } catch (e: any) {
       // ⚠️ RECORDED, NOT SWALLOWED. An autosync must not raise a dialog over
       // whatever the user is doing, but a bare `catch {}` means a board that
@@ -379,6 +397,21 @@ export const useApp = create<AppState>((set, get) => ({
       return { cranks: nCranks, samples: nSamples };
     } finally {
       set({ syncProgress: null });
+    }
+  },
+
+  async pushToCloud() {
+    if (cloudPushInFlight) return;
+    cloudPushInFlight = true;
+    try {
+      const r = await syncToCloud();
+      set({ cloudError: r.skipped ?? null, cloudSyncedAt: r.skipped ? get().cloudSyncedAt : Date.now() });
+    } catch (e: any) {
+      // Recorded, never raised. The data is on the phone; the mirror being
+      // behind is a status line, not an interruption.
+      set({ cloudError: e?.message ?? String(e) });
+    } finally {
+      cloudPushInFlight = false;
     }
   },
 

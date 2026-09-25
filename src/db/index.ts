@@ -613,3 +613,68 @@ export async function latestSettledOcv(deviceId: string): Promise<OcvRow | null>
     'SELECT * FROM ocv_readings WHERE device_id = ? AND rested_s >= ? ORDER BY epoch_s DESC LIMIT 1',
     [deviceId, 4 * 3600]);
 }
+
+/* ------------------------------ sync state ------------------------------ */
+
+/**
+ * How far a given table has been mirrored for a device.
+ *
+ * ⚠️ WRITTEN ONLY AFTER THE PUSH IS ACCEPTED. If the upload fails halfway the
+ * watermark stays where it was and the next run re-sends — which is safe
+ * because every cloud write is an upsert on a natural key and cannot
+ * double-count. Advancing it optimistically would silently skip whatever was
+ * in flight when the connection dropped, and nothing would ever notice.
+ */
+export async function syncWatermark(scope: string, deviceId = ''): Promise<number> {
+  if (scope === '__owner__') throw new Error('__owner__ is not a data scope');
+  const r = await (await db()).getFirstAsync<{ watermark: number }>(
+    'SELECT watermark FROM sync_state WHERE scope = ? AND device_id = ?', [scope, deviceId]);
+  return r?.watermark ?? 0;
+}
+
+/**
+ * Forget every watermark, so the next push re-uploads everything.
+ *
+ * ⚠️ CALLED WHEN THE OWNER CHANGES, AND WITHOUT IT SIGNING INTO A DIFFERENT
+ * ACCOUNT SILENTLY LOSES DATA. The watermarks record what the CLOUD has, but
+ * they are keyed only by (scope, device) - not by who owns it. Sign out and
+ * into another account and every mark is still high, so the push skips
+ * everything that was already mirrored for the previous owner: the new account
+ * receives only rows recorded from that moment on, and the phone reports a
+ * successful sync the whole time. Resetting costs one full re-upload, which an
+ * upsert makes harmless.
+ */
+export async function resetSyncWatermarks(): Promise<void> {
+  await (await db()).runAsync('DELETE FROM sync_state');
+}
+
+/** The owner id the watermarks belong to, or null if never recorded. */
+export async function syncOwner(): Promise<string | null> {
+  const r = await (await db()).getFirstAsync<{ device_id: string }>(
+    "SELECT device_id FROM sync_state WHERE scope = '__owner__'");
+  return r?.device_id ?? null;
+}
+
+export async function setSyncOwner(ownerId: string): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT INTO sync_state (scope,device_id,watermark,updated_at) VALUES ('__owner__',?,0,?)
+     ON CONFLICT(scope,device_id) DO UPDATE SET updated_at = excluded.updated_at`,
+    [ownerId, Math.floor(Date.now() / 1000)]);
+}
+
+export async function setSyncWatermark(scope: string, deviceId: string, watermark: number): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT INTO sync_state (scope,device_id,watermark,updated_at) VALUES (?,?,?,?)
+     ON CONFLICT(scope,device_id) DO UPDATE SET watermark = excluded.watermark, updated_at = excluded.updated_at`,
+    [scope, deviceId, watermark, Math.floor(Date.now() / 1000)]);
+}
+
+/** Cranks past a sequence watermark, oldest first so a partial push still advances. */
+export async function listCranksForSyncSince(
+  deviceId: string, sinceSeq: number, limit = 500,
+): Promise<Array<CrankEvent & { batteryId: Id | null }>> {
+  const rows = await (await db()).getAllAsync<CrankRow>(
+    'SELECT * FROM crank_events WHERE device_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
+    [deviceId, sinceSeq, limit]);
+  return rows.map((r) => ({ ...rowToCrank(r), batteryId: r.battery_id ?? null }));
+}
