@@ -21,7 +21,7 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudReady = isCloudConfigured();
-  const { cloudError, cloudSyncedAt } = useApp();
+  const { cloudError, cloudSyncedAt, cloudPending } = useApp();
   const [account, setAccount] = useState<AccountState>({ kind: 'no-cloud' });
   useEffect(() => { void accountState().then(setAccount); }, []);
 
@@ -138,6 +138,13 @@ export default function SettingsScreen() {
               </Body>
               {cloudSyncedAt ? (
                 <KeyValue k="Last mirrored" v={new Date(cloudSyncedAt).toLocaleString()} />
+              ) : null}
+              {/* ⚠️ "WAITING" IS NOT "FAILED". Offline is the expected state in
+                  a car park or out of coverage, and the phone did the right
+                  thing by keeping the reading. Reporting that as an error
+                  buries the failures that actually need attention. */}
+              {cloudPending ? (
+                <KeyValue k="Status" v="Waiting for a connection — nothing is lost" />
               ) : null}
               {cloudError ? (
                 <Caption style={{ color: t.watch, marginBottom: space.sm }}>{cloudError}</Caption>

@@ -18,11 +18,12 @@ import { ensureSession, isCloudConfigured, supabase } from './supabase';
 export interface SyncResult {
   pushed: { vehicles: number; batteries: number; cranks: number; rollups: number; alerts: number;
             waveforms: number; samples: number; ocv: number };
-  pulled: { vehicles: number };
+  pulled: { vehicles: number; cranks: number; waveforms: number; ocv: number };
   skipped?: string;
 }
 
 const CHUNK = 500;
+const NOTHING_PULLED = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
 
 async function upsertChunked(table: string, rows: any[], onConflict: string): Promise<number> {
   const sb = supabase();
@@ -37,16 +38,136 @@ async function upsertChunked(table: string, rows: any[], onConflict: string): Pr
   return n;
 }
 
+/**
+ * Restore from the mirror.
+ *
+ * ⚠️ THIS USED TO PULL VEHICLE NAMES AND NOTHING ELSE, which meant the cloud
+ * copy could not actually restore anything. Sign in on a new phone and you got
+ * a list of cars with no battery records, no monitor pairings, no crank
+ * history, no waveforms and no resting readings — the entire point of storing
+ * it. Everything was uploaded and only the labels came back.
+ *
+ * ⚠️ LOCAL ALWAYS WINS ON A CONFLICT. Every write here is insert-if-absent, and
+ * that is the authority model this app is built on: the phone took the reading
+ * and knows more about it than the mirror does. A pull that overwrote could
+ * roll back a measurement recorded while offline, which is precisely the case
+ * offline-first exists to protect.
+ */
+async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ vehicles: number; cranks: number; waveforms: number; ocv: number }> {
+  const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
+  const known = new Set(localVehicleIds);
+
+  const { data: remoteV, error: vErr } = await sb
+    .from('vehicles')
+    .select('id,name,make,model,year,vin,plate,color,created_at,updated_at')
+    .is('deleted_at', null);
+  if (vErr) throw new Error(`pull vehicles: ${vErr.message}`);
+
+  for (const r of remoteV ?? []) {
+    if (known.has(r.id)) continue;
+    await DB.createVehicle({
+      id: r.id, name: r.name, make: r.make, model: r.model, year: r.year,
+      vin: r.vin, plate: r.plate, color: r.color,
+    });
+    out.vehicles++;
+  }
+
+  // Batteries, so a restored vehicle has a nameplate and - critically - its
+  // baseline_resistance. Without that the health of every restored vehicle
+  // falls back to the rated-CCA basis and reads differently from the phone it
+  // came off.
+  const { data: remoteB } = await sb.from('batteries').select('*');
+  for (const b of remoteB ?? []) {
+    const existing = await DB.currentBattery(b.vehicle_id);
+    if (existing) continue;
+    await DB.createBattery({
+      id: b.id, vehicle_id: b.vehicle_id, device_id: b.device_id, chemistry: b.chemistry,
+      rated_cca: b.rated_cca, rated_ah: b.rated_ah, reserve_capacity_min: b.reserve_capacity_min,
+      group_size: b.group_size, brand: b.brand, part_number: b.part_number,
+      barcode_raw: b.barcode_raw, date_code: b.date_code, manufactured_at: b.manufactured_at,
+      installed_at: b.installed_at, removed_at: b.removed_at,
+      baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
+      notes: b.notes,
+    });
+  }
+
+  const { data: remoteD } = await sb.from('devices').select('*');
+  for (const d of remoteD ?? []) {
+    // ⚠️ peripheral_id IS NOT RESTORED. It is a CoreBluetooth identifier that
+    // iOS scopes per install - the same monitor has a different one on another
+    // phone - so copying it across would make the app try to reconnect to a
+    // peripheral that does not exist here and report the monitor as missing.
+    // The user re-pairs once; everything else about the device is restored.
+    await DB.upsertDevice({
+      device_id: d.device_id, vehicle_id: d.vehicle_id, label: d.label,
+      firmware: d.firmware, hardware: d.hardware, transport: d.transport,
+      last_seen_at: d.last_seen_at,
+      clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
+    });
+
+    const localMax = await DB.maxCrankSeq(d.device_id);
+    const { data: remoteC } = await sb
+      .from('crank_events').select('*')
+      .eq('device_id', d.device_id).gt('seq', localMax)
+      .order('seq', { ascending: true }).limit(1000);
+    if (remoteC?.length) {
+      out.cranks += await DB.insertCranks(d.device_id, null, remoteC.map((c: any) => ({
+        seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s,
+        vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak,
+        durationMs: c.duration_ms, rInt: c.r_int, ccaEst: c.cca_est,
+        tempC: c.temp_c, sampleCount: c.sample_count, flags: c.flags,
+        bucketMs: c.bucket_ms ?? null, prePoints: c.pre_points ?? 0,
+        vMax: c.v_max ?? null, iMax: c.i_max ?? null, iAtVmin: c.i_at_vmin ?? null,
+        tVminMs: c.t_vmin_ms ?? null, tIpeakMs: c.t_ipeak_ms ?? null,
+        tRecoverMs: c.t_recover_ms ?? null, tCatchMs: c.t_catch_ms ?? null,
+      })));
+      // Re-point them at whatever battery this vehicle currently has, the same
+      // way a live download does.
+      if (d.vehicle_id) {
+        const bat = await DB.currentBattery(d.vehicle_id);
+        if (bat) await DB.adoptOrphanCranks(d.device_id, bat.id);
+      }
+    }
+
+    // Waveforms for cranks we hold but have no trace for. This is the data that
+    // cannot be re-collected, so it is restored even though it is the bulkiest.
+    const { data: remoteW } = await sb
+      .from('waveforms').select('seq,points').eq('device_id', d.device_id)
+      .order('seq', { ascending: false }).limit(60);
+    for (const w of remoteW ?? []) {
+      if (await DB.getWaveform(d.device_id, w.seq)) continue;
+      const pts = (w.points as [number, number, number][])
+        .map(([tMs, volts, amps]) => ({ tMs, volts, amps }));
+      await DB.saveWaveform(d.device_id, w.seq, pts);
+      out.waveforms++;
+    }
+
+    const localOcv = await DB.listOcv(d.device_id, 0, 1);
+    const sinceOcv = localOcv.length ? localOcv[0].epoch_s : 0;
+    const { data: remoteO } = await sb
+      .from('ocv_readings').select('*').eq('device_id', d.device_id)
+      .gt('epoch_s', sinceOcv).order('epoch_s', { ascending: true }).limit(2000);
+    for (const o of remoteO ?? []) {
+      // minGap 0: these are already rate-limited rows from the mirror, and
+      // applying the live bound again would silently drop most of the history.
+      if (await DB.recordOcv(d.device_id, {
+        epochS: o.epoch_s, volts: o.volts, tempC: o.temp_c, soc: o.soc, restedS: o.rested_s,
+      }, 0)) out.ocv++;
+    }
+  }
+  return out;
+}
+
 export async function syncToCloud(): Promise<SyncResult> {
   const empty: SyncResult['pushed'] = { vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0,
                                         waveforms: 0, samples: 0, ocv: 0 };
 
   if (!isCloudConfigured()) {
-    return { pushed: empty, pulled: { vehicles: 0 }, skipped: 'Cloud sync is not configured' };
+    return { pushed: empty, pulled: NOTHING_PULLED, skipped: 'Cloud sync is not configured' };
   }
   const ownerId = await ensureSession();
   if (!ownerId) {
-    return { pushed: empty, pulled: { vehicles: 0 }, skipped: 'No cloud session' };
+    return { pushed: empty, pulled: NOTHING_PULLED, skipped: 'No cloud session' };
   }
   const sb = supabase()!;
 
@@ -221,26 +342,7 @@ export async function syncToCloud(): Promise<SyncResult> {
     })), 'id');
 
   /* ------------------------------ pull ------------------------------ */
-  // Only vehicles this phone has never seen — including ones shared with us by
-  // another owner. Existing local rows are NOT overwritten: the phone that took
-  // the reading knows more about it than the mirror does.
-
-  let pulled = 0;
-  const localIds = new Set(vehicles.map((v) => v.id));
-  const { data: remote, error } = await sb
-    .from('vehicles')
-    .select('id,name,make,model,year,vin,plate,color,created_at,updated_at')
-    .is('deleted_at', null);
-  if (error) throw new Error(`pull vehicles: ${error.message}`);
-
-  for (const r of remote ?? []) {
-    if (localIds.has(r.id)) continue;
-    await DB.createVehicle({
-      id: r.id, name: r.name, make: r.make, model: r.model, year: r.year,
-      vin: r.vin, plate: r.plate, color: r.color,
-    });
-    pulled++;
-  }
+  const pulled = await pullEverything(sb, vehicles.map((v) => v.id));
 
   return {
     pushed: {
@@ -248,6 +350,6 @@ export async function syncToCloud(): Promise<SyncResult> {
       cranks: pushedCranks, rollups: pushedRollups, alerts: pushedAlerts,
       waveforms: pushedWaveforms, samples: pushedSamples, ocv: pushedOcv,
     },
-    pulled: { vehicles: pulled },
+    pulled,
   };
 }

@@ -12,6 +12,9 @@ import { create } from 'zustand';
 import { Chemistry, Command, TFlag, type Telemetry } from '../device/contract';
 import { REST, socFromOcv } from '../domain/chemistry';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
+// Aliased: this module already has its own AppState (the store's shape).
+import { AppState as RNAppState } from 'react-native';
+import * as Network from 'expo-network';
 import { SimTransport, SimScanner } from '../device/simTransport';
 import { syncToCloud } from '../lib/sync';
 import type { SimScenario } from '../device/simEngine';
@@ -50,6 +53,8 @@ interface AppState {
   cloudError: string | null;
   /** When the cloud mirror last succeeded, ms epoch, or null. */
   cloudSyncedAt: number | null;
+  /** True when there is local data the cloud has not accepted yet. */
+  cloudPending: boolean;
   /** Mirror local data to the cloud. Never throws. */
   pushToCloud(): Promise<void>;
 
@@ -77,6 +82,8 @@ let telemetryUnsub: (() => void) | null = null;
 let autoSyncInFlight = false;
 let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 let cloudPushInFlight = false;
+let netPoll: ReturnType<typeof setInterval> | null = null;
+void netPoll;
 let connUnsub: (() => void) | null = null;
 let socPersistCounter = 0;
 
@@ -95,9 +102,27 @@ export const useApp = create<AppState>((set, get) => ({
   autoSyncError: null,
   cloudError: null,
   cloudSyncedAt: null,
+  cloudPending: false,
 
   async init() {
     await DB.db();
+    // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
+    // only things that triggered a cloud push were a device sync and a timer
+    // that runs while BLE is connected - so a crank recorded in an underground
+    // car park, with the phone offline, stayed on the phone until the next time
+    // the user happened to be both in signal AND standing next to the car.
+    // Foreground and network-recovery are the two moments that actually
+    // correlate with having service.
+    RNAppState.addEventListener('change', (st) => {
+      if (st === 'active') void get().pushToCloud();
+    });
+    netPoll = setInterval(async () => {
+      if (!get().cloudPending) return;
+      try {
+        const net = await Network.getNetworkStateAsync();
+        if (net.isInternetReachable) void get().pushToCloud();
+      } catch { /* nothing to do but wait for the next tick */ }
+    }, 60_000);
     // ⚠️ SYNTHETIC ROWS ARE REMOVED ON EVERY LAUNCH, NOT OFFERED FOR REMOVAL.
     // seedDemoFleet() wrote three fake vehicles that were indistinguishable
     // from real ones once in the fleet list and in an exported CSV, and the
@@ -402,14 +427,29 @@ export const useApp = create<AppState>((set, get) => ({
 
   async pushToCloud() {
     if (cloudPushInFlight) return;
+    // ⚠️ CHECK THE NETWORK FIRST, SO BEING OFFLINE IS NOT AN ERROR. Without
+    // this a drive through a tunnel produces a stack of "sync failed" states
+    // that are not failures - the phone did exactly the right thing by keeping
+    // the reading locally - and the real failures get lost among them.
+    try {
+      const net = await Network.getNetworkStateAsync();
+      if (!net.isInternetReachable) {
+        set({ cloudError: null, cloudPending: true });
+        return;
+      }
+    } catch { /* if the check itself fails, try the sync and let it decide */ }
     cloudPushInFlight = true;
     try {
       const r = await syncToCloud();
-      set({ cloudError: r.skipped ?? null, cloudSyncedAt: r.skipped ? get().cloudSyncedAt : Date.now() });
+      set({
+        cloudError: r.skipped ?? null,
+        cloudSyncedAt: r.skipped ? get().cloudSyncedAt : Date.now(),
+        cloudPending: false,
+      });
     } catch (e: any) {
       // Recorded, never raised. The data is on the phone; the mirror being
       // behind is a status line, not an interruption.
-      set({ cloudError: e?.message ?? String(e) });
+      set({ cloudError: e?.message ?? String(e), cloudPending: true });
     } finally {
       cloudPushInFlight = false;
     }
