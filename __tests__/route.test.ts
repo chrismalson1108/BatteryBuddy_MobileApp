@@ -121,3 +121,23 @@ describe('boundsOf', () => {
     expect(b.longitudeDelta).toBeGreaterThanOrEqual(0.004);
   });
 });
+
+describe('joinRoute ordering contract', () => {
+  // The single forward pass is only correct on ascending input. Both callers
+  // are SQL-ordered; this pins that the ordered case is exact, so a future
+  // caller that sorts differently has something to fail against.
+  it('is exact when both streams are ascending, at every point', () => {
+    const points = Array.from({ length: 50 }, (_, i) => pt(i * 7));
+    const l = Array.from({ length: 40 }, (_, i) => log(i * 9, i));
+    const joined = joinRoute(points, l);
+    for (const p of joined) {
+      // brute-force nearest, which is what the fast walk must agree with
+      let best = l[0];
+      for (const r of l) {
+        if (Math.abs(r.epoch_s - p.epoch_s) < Math.abs(best.epoch_s - p.epoch_s)) best = r;
+      }
+      const want = Math.abs(best.epoch_s - p.epoch_s) <= MAX_MATCH_S ? best.amps : null;
+      expect(p.amps).toBe(want);
+    }
+  });
+});

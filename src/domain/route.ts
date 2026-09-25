@@ -36,7 +36,15 @@ export interface RouteSegment {
  */
 export const MAX_MATCH_S = 90;
 
-/** Nearest log row to each point, by time, within the bound. */
+/**
+ * Nearest log row to each point, by time, within the bound.
+ *
+ * ⚠️ BOTH ARRAYS MUST BE ASCENDING BY `epoch_s`. The walk advances one pointer
+ * and never rewinds, which is what keeps this linear over a drive's worth of
+ * points — and means an out-of-order row silently matches the wrong moment
+ * rather than failing. Both callers are SQL `ORDER BY epoch_s ASC`
+ * (`listLocations`, `listSamples`); anything else has to sort first.
+ */
 export function joinRoute(
   points: { lat: number; lng: number; epoch_s: number }[],
   log: LogPoint[],
