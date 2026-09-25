@@ -43,6 +43,11 @@ export default function CommissionScreen() {
 
   const [step, setStep] = useState<Step>(existing ? 'battery' : 'vehicle');
   const [saving, setSaving] = useState(false);
+  // ⚠️ OPEN BY DEFAULT WHEN THERE IS SOMETHING TO SEE. Collapsing a section that
+  // already holds the user's own typed values hides them behind a control they
+  // have no reason to press, and "the app lost my brand" is the report that
+  // follows. Only a fresh, empty battery starts collapsed.
+  const [showMore, setShowMore] = useState(false);
 
   // vehicle
   const [name, setName] = useState(existing?.vehicle.name ?? '');
@@ -52,6 +57,11 @@ export default function CommissionScreen() {
 
   // battery
   const b = isReplacing ? null : existing?.battery;
+  // Opened once, when there is something to see. Not a plain initialiser
+  // because `b` is derived further down than the state hooks.
+  useEffect(() => {
+    if (b?.rated_ah || b?.brand) setShowMore(true);
+  }, [b?.rated_ah, b?.brand]);
   const [groupQuery, setGroupQuery] = useState('');
   const [group, setGroup] = useState<GroupSpec | null>(b?.group_size ? findGroup(b.group_size) : null);
   const [chemistry, setChemistry] = useState<Chemistry>((b?.chemistry ?? Chemistry.Flooded) as Chemistry);
@@ -406,9 +416,42 @@ export default function CommissionScreen() {
                   charge, so the wrong setting reads roughly 10–15% low all the time.
                 </Caption>
 
+                {/* ⚠️ CCA IS THE ONLY FIGURE THIS SCREEN ACTUALLY NEEDS, AND IT
+                    IS THE ONE PRINTED LARGEST ON EVERY LABEL. Ah asked for a
+                    second number of equal apparent importance, so people either
+                    hunted for it or typed a guess - and a guessed capacity is
+                    worse than a derived one, because coulomb counting divides
+                    by it and a wrong Ah scales every state-of-charge reading.
+                    The CDR's own relation is C_Ah ~= CCA / 10, so it is derived
+                    unless the label says otherwise. */}
                 <Field label="Cold cranking amps (CCA)" value={cca} onChange={setCca} placeholder="650" keyboardType="number-pad" />
-                <Field label="Capacity (Ah)" value={ah} onChange={setAh} placeholder="60" keyboardType="number-pad" />
-                <Field label="Brand (optional)" value={brand} onChange={setBrand} placeholder="Interstate" />
+                <Caption style={{ marginTop: -space.xs, marginBottom: space.sm }}>
+                  On the label, usually the biggest number. Everything else can be worked out from it.
+                </Caption>
+
+                <Pressable onPress={() => setShowMore((v) => !v)} hitSlop={8} accessibilityRole="button">
+                  <Body style={{ color: t.accent, fontWeight: '600' }}>
+                    {showMore ? 'Hide extra details' : 'Add capacity, brand and more'}
+                  </Body>
+                </Pressable>
+
+                {showMore ? (
+                  <>
+                    <Field
+                      label="Capacity (Ah)"
+                      value={ah}
+                      onChange={setAh}
+                      placeholder={cca ? String(Math.round(Number(cca) / 10)) : '60'}
+                      keyboardType="number-pad"
+                    />
+                    <Caption style={{ marginTop: -space.xs, marginBottom: space.sm }}>
+                      {cca
+                        ? `Left blank we use ${Math.round(Number(cca) / 10)} Ah, worked out from the CCA. Only enter it if the label says different.`
+                        : 'Worked out from the CCA if you leave it blank.'}
+                    </Caption>
+                    <Field label="Brand (optional)" value={brand} onChange={setBrand} placeholder="Interstate" />
+                  </>
+                ) : null}
               </Card>
 
               <SectionHeader title="When was it installed?" />

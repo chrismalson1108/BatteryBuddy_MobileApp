@@ -232,6 +232,24 @@ export default function VehicleScreen() {
         </Card>
 
         {/* ---------------- live readings ---------------- */}
+        {/* ⚠️ A MONITOR WITH NO SENSOR BOARD LOOKS IDENTICAL TO A BROKEN ONE.
+            Running the ESP32 on USB without the analog PCB is a normal thing to
+            do while developing, and the firmware already handles it correctly -
+            AdcSense does not come online, the Sampler never starts, and
+            Store.poll returns on a non-finite voltage, so nothing is logged and
+            no reading is corrupted. But the app showed a connected monitor with
+            dashes everywhere and no reason, which reads as a fault. Voltage
+            arriving as null IS the signal: the firmware sends INT32_MIN when
+            there is no ADC, and the codec maps exactly that to null. */}
+        {isLive && telemetry && telemetry.volts == null ? (
+          <Card>
+            <Body style={{ fontWeight: '600' }}>Monitor connected, no sensor board</Body>
+            <Caption style={{ marginTop: space.xs }}>
+              The ESP32 is answering but its measurement board is not attached, so there is nothing to read.
+              Nothing is being recorded and none of this vehicle&apos;s history is affected.
+            </Caption>
+          </Card>
+        ) : null}
         {isLive && telemetry ? <LiveCard telemetry={telemetry} /> : null}
 
         {/* ---------------- resting voltage ---------------- */}
