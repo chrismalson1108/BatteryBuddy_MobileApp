@@ -29,8 +29,9 @@ export default function ScanScreen() {
         <View style={{ padding: space.xl, gap: space.md }}>
           <Title>Camera access needed</Title>
           <Body dim>
-            The scanner reads the barcode on your battery label. Nothing is uploaded — the code is decoded on
-            this phone.
+            The scanner reads the barcode on your battery label. The code is decoded on this phone, and if it is
+            a retail product code it is sent to a public product database to look the battery's specifications up.
+            No photo leaves the phone.
           </Body>
           <Button label="Allow camera" onPress={() => void requestPermission()} />
           <Button label="Enter details by hand instead" variant="ghost" onPress={() => router.back()} />

@@ -8,10 +8,28 @@ import { useApp } from '../state/store';
 import { CHEMISTRY_LABEL, Chemistry, type DeviceConfig } from '../device/contract';
 import { BCI_GROUPS, dateCodeToEpoch, findGroup, groupDefaults, searchGroups, type BarcodeReading, type GroupSpec } from '../domain/batteryCatalog';
 import { awaitScan, cancelScan } from '../lib/scanBus';
+import { lookupBarcode } from '../lib/barcodeLookup';
+import { factsSummary } from '../domain/productLookup';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
 type Step = 'vehicle' | 'battery' | 'details' | 'confirm';
+
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const THIS_YEAR = new Date().getFullYear();
+const THIS_MONTH = new Date().getMonth();
+/** Lead-acid rarely lasts beyond a decade; twelve years back covers any real battery. */
+const YEAR_CHOICES = Array.from({ length: 13 }, (_, i) => THIS_YEAR - i);
+
+/** Which fields a catalog hit actually carried, for copy that does not overstate it. */
+function specNames(h: { groupSize: unknown; cca: unknown; ah: unknown; chemistry: unknown }): string[] {
+  const n: string[] = [];
+  if (h.groupSize) n.push('group size');
+  if (h.cca) n.push('CCA');
+  if (h.ah) n.push('Ah');
+  if (h.chemistry != null) n.push('chemistry');
+  return n;
+}
 
 export default function CommissionScreen() {
   const t = useTheme();
@@ -43,6 +61,22 @@ export default function CommissionScreen() {
   const [installedAt, setInstalledAt] = useState<number>(b?.installed_at ?? Math.floor(Date.now() / 1000));
   const [scan, setScan] = useState<BarcodeReading | null>(null);
   const [recalled, setRecalled] = useState<string | null>(null);
+  const [looking, setLooking] = useState(false);
+  const [lookupNote, setLookupNote] = useState<string | null>(null);
+
+  const installedDate = new Date(installedAt * 1000);
+  const selMonth = installedDate.getMonth();
+  const selYear = installedDate.getFullYear();
+  /**
+   * ⚠️ LOCAL TIME, AND MIDDAY RATHER THAN MIDNIGHT. Building the instant from
+   * a UTC slice puts a January date into the previous December for anybody
+   * west of Greenwich, which is the same class of bug that once filed a
+   * 31 December expense into the next tax year. Midday additionally survives
+   * the one-hour shove a daylight-saving transition gives midnight, which can
+   * otherwise land the date on the last day of the previous month.
+   */
+  const setMonthYear = (m: number, y: number) =>
+    setInstalledAt(Math.floor(new Date(y, m, 1, 12, 0, 0).getTime() / 1000));
 
   useEffect(() => () => cancelScan(), []);
 
@@ -99,6 +133,33 @@ export default function CommissionScreen() {
           setRecalled(known.brand ?? known.group_size ?? 'a battery you entered before');
         }
       } catch { /* a failed recall must not block commissioning */ }
+
+      // ⚠️ LAST, AND ONLY INTO EMPTY FIELDS — THE EVIDENCE HIERARCHY IS THE
+      // WHOLE DESIGN. What the barcode itself encodes beats a battery this
+      // person typed in while holding it, which beats a retail listing written
+      // by a seller. Filling in that order means a lookup can never quietly
+      // overwrite a number somebody read off the label.
+      try {
+        setLooking(true);
+        const hit = await lookupBarcode(r.raw);
+        if (hit) {
+          if (hit.groupSize) {
+            const g = findGroup(hit.groupSize);
+            if (g) setGroup((cur) => cur ?? g);
+          }
+          if (hit.cca) setCca((c) => c || String(hit.cca));
+          if (hit.ah) setAh((a) => a || String(hit.ah));
+          if (hit.brand) setBrand((b2) => b2 || hit.brand!);
+          // Same nullish trap as the recall above: Chemistry.Flooded is 0.
+          if (hit.chemistry != null && !b?.chemistry) setChemistry(hit.chemistry);
+          setLookupNote(
+            hit.foundSpecs
+              ? factsSummary({ ...hit, found: specNames(hit) })
+              : 'Looked this code up — it is a real product, but its listing does not state the battery specifications.',
+          );
+        }
+      } catch { /* a failed lookup is not a failed commissioning */ }
+      finally { setLooking(false); }
     });
     router.push('/scan');
   };
@@ -238,6 +299,15 @@ export default function CommissionScreen() {
                       here was read off the label.
                     </Caption>
                   ) : null}
+                  {/* ⚠️ THE LOOKUP GETS ITS OWN SENTENCE FOR THE SAME REASON THE
+                      RECALL DOES. A figure parsed out of a seller's product
+                      title is weaker evidence than one printed on the battery,
+                      and the user is the only one who can see the battery. */}
+                  {looking ? (
+                    <Caption style={{ marginTop: space.sm }}>Looking this code up…</Caption>
+                  ) : lookupNote ? (
+                    <Caption style={{ marginTop: space.sm, color: t.good }}>{lookupNote}</Caption>
+                  ) : null}
                 </Card>
               ) : null}
 
@@ -325,21 +395,52 @@ export default function CommissionScreen() {
                   Age is a real input to the health estimate — heat wears lead-acid out whether the car is driven or
                   not. If you do not know, the date code on the label is a good approximation.
                 </Body>
-                <Row gap={space.sm} style={{ flexWrap: 'wrap' }}>
-                  {[0, 6, 12, 24, 36, 48].map((mo) => {
-                    const epoch = Math.floor(Date.now() / 1000) - mo * 30.44 * 86400;
-                    const sel = Math.abs(installedAt - epoch) < 20 * 86400;
+                {/* ⚠️ MONTH AND YEAR, BECAUSE THAT IS WHAT A BATTERY LABEL
+                    CARRIES. This was six relative chips — "6 mo ago", "1 yr
+                    ago" — computed as now minus a 30.44-day average, so the
+                    only expressible dates were six points on a sliding scale
+                    and none of them was a date anybody could read off the
+                    battery. Every date code decoder in this file already
+                    yields a month and a year; the picker could not accept one. */}
+                <Caption style={{ marginBottom: space.xs }}>Month</Caption>
+                <Row gap={space.xs} style={{ flexWrap: 'wrap', marginBottom: space.md }}>
+                  {MONTH_LABELS.map((label, m) => {
+                    const sel = selMonth === m;
+                    // A battery cannot have been installed in the future.
+                    const future = selYear === THIS_YEAR && m > THIS_MONTH;
                     return (
                       <Pressable
-                        key={mo}
-                        onPress={() => setInstalledAt(Math.floor(epoch))}
+                        key={label}
+                        disabled={future}
+                        onPress={() => setMonthYear(m, selYear)}
+                        style={{
+                          paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill,
+                          backgroundColor: sel ? t.accent : t.surfaceAlt,
+                          opacity: future ? 0.35 : 1,
+                        }}
+                      >
+                        <Text style={[T.caption, { color: sel ? '#fff' : t.textDim, fontWeight: '600' }]}>
+                          {label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </Row>
+                <Caption style={{ marginBottom: space.xs }}>Year</Caption>
+                <Row gap={space.xs} style={{ flexWrap: 'wrap' }}>
+                  {YEAR_CHOICES.map((y) => {
+                    const sel = selYear === y;
+                    return (
+                      <Pressable
+                        key={y}
+                        onPress={() => setMonthYear(Math.min(selMonth, y === THIS_YEAR ? THIS_MONTH : 11), y)}
                         style={{
                           paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill,
                           backgroundColor: sel ? t.accent : t.surfaceAlt,
                         }}
                       >
                         <Text style={[T.caption, { color: sel ? '#fff' : t.textDim, fontWeight: '600' }]}>
-                          {mo === 0 ? 'Today' : mo < 12 ? `${mo} mo ago` : `${mo / 12} yr ago`}
+                          {y}
                         </Text>
                       </Pressable>
                     );
