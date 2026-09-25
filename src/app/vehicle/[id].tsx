@@ -70,10 +70,13 @@ export default function VehicleScreen() {
     .map((o) => ({ t: o.epoch_s, v: o.volts }))
     .sort((a, b) => a.t - b.t);
 
-  // ⚠️ THE PROMPT COUNTS WHAT WILL BE LOST BEFORE ASKING. "Delete this
-  // vehicle?" and "this deletes 14 crank events and 9,000 readings" are
-  // materially different questions, and the crank events are the only data in
-  // this app that cannot be collected again.
+  // ⚠️ THE PROMPT USED TO COUNT WHAT WOULD BE LOST, BECAUSE THINGS WERE LOST.
+  // It now counts what is KEPT. Archiving touches one column on the vehicle
+  // row; every crank, waveform, reading and resting voltage is keyed by
+  // device_id and is left exactly where it is. The count stays in the prompt
+  // because "your 14 crank events are kept" is the reassurance that makes the
+  // button safe to press - and because the crank events are still the only
+  // data in this app that could never be collected again.
   const confirmRemove = async () => {
     const impact = await DB.vehicleDeletionImpact(vehicle.id);
     const parts: string[] = [];
@@ -81,21 +84,21 @@ export default function VehicleScreen() {
     if (impact.waveforms) parts.push(`${impact.waveforms} waveform${impact.waveforms === 1 ? '' : 's'}`);
     if (impact.samples) parts.push(`${impact.samples.toLocaleString()} readings`);
     Alert.alert(
-      `Remove ${vehicle.name}?`,
+      `Archive ${vehicle.name}?`,
       parts.length
-        ? `This permanently deletes ${parts.join(', ')}, the battery record and the monitor pairing. Crank events cannot be re-collected.`
-        : 'This removes the vehicle, its battery record and the monitor pairing. Nothing has been measured yet.',
+        ? `It leaves your fleet list. ${parts.join(', ')} and the battery record are KEPT and can be restored — `
+          + 'nothing is deleted.'
+        : 'It leaves your fleet list and can be restored at any time. Nothing is deleted.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Remove',
-          style: 'destructive',
+          text: 'Archive',
           onPress: async () => {
             try {
               await removeVehicle(vehicle.id);
               router.back();
             } catch (e: any) {
-              Alert.alert('Could not remove', e?.message ?? String(e));
+              Alert.alert('Could not archive', e?.message ?? String(e));
             }
           },
         },
@@ -445,7 +448,11 @@ export default function VehicleScreen() {
             it. Crank events cannot be re-collected.
           </Body>
           <View style={{ marginTop: space.md }}>
-            <Button label="Remove this vehicle" variant="danger" onPress={confirmRemove} />
+            {/* ⚠️ NOT variant="danger". The red destructive style was honest when
+                this deleted seven tables of measurements; it is now a reversible
+                filing action, and dressing it as destruction teaches people to
+                fear the one safe way to tidy their fleet. */}
+            <Button label="Archive this vehicle" variant="secondary" onPress={confirmRemove} />
           </View>
         </Card>
       </ScrollView>

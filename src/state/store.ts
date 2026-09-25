@@ -195,8 +195,14 @@ export const useApp = create<AppState>((set, get) => ({
     // record of the deletion the next sync puts it straight back, and the user
     // watches a car they removed reappear. The tombstone is durable and is
     // pushed when there is a connection, the same as a measurement.
-    await DB.tombstoneVehicle(vehicleId);
-    await DB.deleteVehicleDeep(vehicleId);
+    // ⚠️ ARCHIVE, NOT DELETE. deleteVehicleDeep removes seven tables of
+    // measurements keyed to this monitor - every waveform, crank, sample,
+    // rollup and OCV reading it ever took. Those are the evidence this project
+    // exists to gather, and they are irreplaceable: the device ring holds
+    // twelve cranks and overwrites the rest. Archiving hides the vehicle and
+    // touches nothing else, so re-pairing the same monitor later finds its
+    // whole history intact.
+    await DB.archiveVehicle(vehicleId);
     await get().refreshFleet();
     void get().pushToCloud();
   },

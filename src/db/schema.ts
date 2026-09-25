@@ -243,4 +243,26 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (scope, device_id)
   );
   `,
+
+  /* v6 — archive, because Delete was destroying the evidence.
+   *
+   * ⚠️ deleteVehicleDeep ISSUED SEVEN `DELETE FROM` STATEMENTS. Removing a
+   * vehicle took its waveforms, crank events, samples, rollups, soc_state and
+   * OCV readings with it. On a project whose purpose is validating a state of
+   * health algorithm against recorded measurements, that was the most
+   * expensive button in the app, and it was labelled "Delete".
+   *
+   * A user action may now HIDE data and never destroy it. The vehicle row
+   * stays and gains archived_at; nothing keyed by device_id is touched at all,
+   * so the crank history outlives the vehicle, the battery and the pairing -
+   * re-pair the same monitor a year later and its record is intact.
+   *
+   * ⚠️ NOT A COLUMN ON THE MEASUREMENTS. Archiving is a property of the
+   * VEHICLE, and putting a flag on every child row would mean seven writes
+   * that can each half-fail, plus a filter on every hot read. One column, and
+   * the fleet list filters on it. */
+  `
+  ALTER TABLE vehicles ADD COLUMN archived_at INTEGER;
+  CREATE INDEX IF NOT EXISTS idx_vehicles_archived ON vehicles(archived_at);
+  `,
 ];

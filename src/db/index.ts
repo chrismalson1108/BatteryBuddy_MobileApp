@@ -61,9 +61,23 @@ export interface VehicleRow {
   id: Id; name: string; make: string | null; model: string | null; year: number | null;
   vin: string | null; plate: string | null; color: string | null;
   created_at: number; updated_at: number;
+  /** Set when the user archives it. The measurements are never touched. */
+  archived_at?: number | null;
 }
 
+/**
+ * The active fleet. Archived vehicles are excluded here and nowhere else — the
+ * measurements behind them are keyed by device_id and stay fully readable, so
+ * a chart or an export that reaches for them by device still finds everything.
+ */
 export async function listVehicles(): Promise<VehicleRow[]> {
+  return (await db()).getAllAsync<VehicleRow>(
+    'SELECT * FROM vehicles WHERE archived_at IS NULL ORDER BY created_at ASC'
+  );
+}
+
+/** Active and archived together, for sync and for anything that must see all. */
+export async function listAllVehicles(): Promise<VehicleRow[]> {
   return (await db()).getAllAsync<VehicleRow>('SELECT * FROM vehicles ORDER BY created_at ASC');
 }
 
@@ -126,6 +140,45 @@ export async function vehicleDeletionImpact(
   };
 }
 
+/**
+ * Archive a vehicle. Nothing is deleted.
+ *
+ * ⚠️ THIS REPLACES deleteVehicleDeep FOR EVERY USER-FACING PATH. That function
+ * removed the vehicle AND seven tables of measurements keyed to its monitor -
+ * waveforms, cranks, samples, rollups, soc_state, ocv_readings - which on a
+ * project that exists to validate an algorithm against recorded data is the
+ * most destructive thing the app could do, behind a button labelled Delete.
+ *
+ * Archiving touches ONE row. Every measurement is keyed by device_id and is
+ * left exactly where it is, so the history outlives the vehicle, the battery
+ * and the pairing: re-pair the same monitor later and its record is intact.
+ */
+export async function archiveVehicle(id: Id): Promise<void> {
+  await (await db()).runAsync(
+    'UPDATE vehicles SET archived_at = ?, updated_at = ? WHERE id = ?',
+    [nowS(), nowS(), id]
+  );
+}
+
+export async function unarchiveVehicle(id: Id): Promise<void> {
+  await (await db()).runAsync(
+    'UPDATE vehicles SET archived_at = NULL, updated_at = ? WHERE id = ?',
+    [nowS(), id]
+  );
+}
+
+export async function listArchivedVehicles(): Promise<VehicleRow[]> {
+  return (await db()).getAllAsync<VehicleRow>(
+    'SELECT * FROM vehicles WHERE archived_at IS NOT NULL ORDER BY archived_at DESC'
+  );
+}
+
+/**
+ * ⚠️ NOT REACHABLE FROM THE UI ANY MORE, AND IT MUST STAY THAT WAY. Kept only
+ * for removeDemoData, which matches on transport='sim' and therefore cannot
+ * touch a real measurement. If you are about to call this from a screen, you
+ * want archiveVehicle.
+ */
 export async function deleteVehicleDeep(id: Id): Promise<void> {
   const d = await db();
   const dev = await getDeviceForVehicle(id);

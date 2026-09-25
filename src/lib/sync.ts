@@ -145,6 +145,9 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
         id: r.id, name: r.name, make: r.make, model: r.model, year: r.year,
         vin: r.vin, plate: r.plate, color: r.color,
       });
+      // Restored as archived if that is how it left, rather than reappearing
+      // in the fleet on every new device.
+      if (r.archived_at) await DB.archiveVehicle(r.id);
       out.vehicles++;
       continue;
     }
@@ -161,6 +164,9 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
         name: r.name, make: r.make, model: r.model, year: r.year,
         vin: r.vin, plate: r.plate, color: r.color,
       });
+      // Archive state travels with the edit, both directions.
+      if (r.archived_at && !local.archived_at) await DB.archiveVehicle(r.id);
+      else if (!r.archived_at && local.archived_at) await DB.unarchiveVehicle(r.id);
       out.vehicles++;
     }
   }
@@ -377,7 +383,12 @@ export async function syncToCloud(): Promise<SyncResult> {
 
   /* ------------------------------ push ------------------------------ */
 
-  const vehicles = await DB.listVehicles();
+  // ⚠️ listAllVehicles, NOT listVehicles. The active list excludes archived
+  // ones, so pushing that would never tell the cloud a vehicle was archived -
+  // and the next pull, seeing it still active up there, would un-archive it on
+  // this phone. An archive that undoes itself on the next sync is worse than
+  // no archive, because the user believes it worked.
+  const vehicles = await DB.listAllVehicles();
   const devices = await DB.listDevices();
   const failures: string[] = [];
   let pushedVehicles = 0;
@@ -399,6 +410,7 @@ export async function syncToCloud(): Promise<SyncResult> {
         id: v.id, owner_id: ownerId, name: v.name, make: v.make, model: v.model,
         year: v.year, vin: v.vin, plate: v.plate, color: v.color,
         created_at: v.created_at, updated_at: v.updated_at,
+        archived_at: v.archived_at ?? null,
       })), 'id');
 
     await upsertChunked('devices',
