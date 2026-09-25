@@ -3,6 +3,7 @@ import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert }
 import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
+import { fetchCloudWaveform } from '../../lib/sync';
 import { useApp } from '../../state/store';
 import { exportCrank } from '../../lib/export';
 import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
@@ -39,6 +40,22 @@ export default function CrankDetailScreen() {
         setEvent(e);
 
         let w = await DB.getWaveform(deviceId, seq);
+
+        // ⚠️ THE CLOUD BEFORE THE MONITOR, AND BEFORE GIVING UP. A second phone
+        // holds every crank SUMMARY after a sync but only the 60 newest traces,
+        // so this screen used to tell people a trace "was not stored" while it
+        // sat in Postgres - and the only other route was standing next to the
+        // car with Bluetooth on. Tried before the transport because it is
+        // faster than a BLE waveform transfer and works from anywhere; the
+        // monitor remains the fallback for a trace never uploaded at all.
+        if (!w) {
+          const cloud = await fetchCloudWaveform(deviceId, seq);
+          if (cloud?.length) {
+            w = cloud;
+            await DB.saveWaveform(deviceId, seq, cloud);
+          }
+        }
+
         if (!w && transport) {
           // Not cached — pull it from the device if we happen to be connected.
           try {

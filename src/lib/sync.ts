@@ -79,6 +79,39 @@ async function upsertChunked(table: string, rows: any[], onConflict: string): Pr
 }
 
 /**
+ * One waveform, fetched on demand from the mirror.
+ *
+ * ⚠️ pullEverything RESTORES THE 60 NEWEST TRACES PER DEVICE, AND THAT IS NOT
+ * THE SAME AS "ALL OF THEM". A phone that has synced holds every crank SUMMARY
+ * but only the most recent traces, so opening the 61st showed "this event was
+ * recorded before the app connected, so only its summary was stored" - which is
+ * a sentence about a trace that does not exist anywhere, printed over one
+ * sitting in Postgres. Bulk-restoring every trace instead is the wrong trade:
+ * they are the bulkiest thing here and most are never opened.
+ *
+ * Returns null for genuinely absent, so the caller can still fall back to the
+ * monitor over BLE.
+ */
+export async function fetchCloudWaveform(
+  deviceId: string,
+  seq: number,
+): Promise<{ tMs: number; volts: number; amps: number }[] | null> {
+  const sb = supabase();
+  if (!sb) return null;
+  try {
+    const { data, error } = await sb
+      .from('waveforms').select('points')
+      .eq('device_id', deviceId).eq('seq', seq)
+      .maybeSingle();
+    if (error || !data?.points) return null;
+    return (data.points as [number, number, number][])
+      .map(([tMs, volts, amps]) => ({ tMs, volts, amps }));
+  } catch {
+    return null; // offline is not an error here; the monitor is the next stop
+  }
+}
+
+/**
  * Restore from the mirror.
  *
  * ⚠️ THIS USED TO PULL VEHICLE NAMES AND NOTHING ELSE, which meant the cloud
