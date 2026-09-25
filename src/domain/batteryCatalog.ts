@@ -180,6 +180,43 @@ export interface BarcodeReading {
 }
 
 /**
+ * Find a BCI group inside a manufacturer part number.
+ *
+ * ⚠️ THE OLD PATTERN WAS A SINGLE REGEX ENDING IN \b, AND THAT BOUNDARY IS WHY
+ * IT MISSED WHOLE BRANDS. ACDelco writes the chemistry straight onto the group
+ * with no separator - "94RAGM" is a group 94R AGM battery - and \b demands a
+ * non-word character after the token, so the match failed and the scan yielded
+ * nothing for a code that names its group in the first three characters.
+ * Optima was missed for a different reason: its D-series ("D35") prefixes the
+ * group rather than suffixing it.
+ *
+ * Ordered most-certain first. A separator-delimited chunk that IS a group is
+ * better evidence than a group-shaped substring found inside a longer run.
+ */
+function groupFromPartNumber(s: string): GroupSpec | null {
+  // 1. Delimited chunks: "MTP-65", "H6-DLG", "ES-51R".
+  for (const chunk of s.split(/[^A-Z0-9]+/)) {
+    if (!chunk) continue;
+    const g = findGroup(chunk);
+    if (g) return g;
+  }
+  // 2. Optima's D-series prefixes the group: D34, D35, D51R.
+  const optima = s.match(/\bD(\d{2,3}R?)\b/);
+  if (optima) {
+    const g = findGroup(optima[1]);
+    if (g) return g;
+  }
+  // 3. A group glued to a chemistry suffix: "94RAGM", "48AGM", "65N".
+  //    The suffix is optional so this still covers the plain delimited case.
+  const glued = s.match(/\b(\d{2,3}R?|H[4-9]|L[1-6])(?:AGM|AGX|MF|HD|DT|T|N|P|S)?\b/);
+  if (glued) {
+    const g = findGroup(glued[1]);
+    if (g) return g;
+  }
+  return null;
+}
+
+/**
  * Best-effort interpretation of a scanned label.
  *
  * A UPC/EAN on a battery is a retail SKU: 12 or 13 digits that identify the
@@ -203,18 +240,24 @@ export function interpretBarcode(raw: string, symbology: string): BarcodeReading
     };
   }
 
-  // Many part numbers lead with the BCI group, e.g. "35-DC", "H6-AGM", "65N".
-  const groupMatch = s.match(/\b(\d{2,3}R?|H[4-9]|L[1-6])\b/);
-  const group = groupMatch ? findGroup(groupMatch[1]) : null;
+  const group = groupFromPartNumber(s);
 
   // Some labels carry the CCA outright.
   const ccaMatch = s.match(/\b(\d{3,4})\s*CCA\b/) ?? s.match(/\bCCA\s*(\d{3,4})\b/);
+  // ⚠️ MOTORCRAFT ENCODES THE RATING STRUCTURALLY, SO READING IT IS NOT A GUESS.
+  // Their part numbers are BXT-<group>-<CCA> ("BXT-65-650"), a documented
+  // scheme. That is the only trailing number in this file taken as a rating: a
+  // bare 3-4 digit run elsewhere in a part number is just as likely to be a
+  // case code, and a WRONG CCA is worse than none - state of health and
+  // end-of-life are both derived from it, so a bad value does not look like a
+  // bad value, it looks like a failing battery.
+  const motorcraft = s.match(/\bBX[TA]-?(?:\d{2,3}R?|H\d)-?(\d{3,4})\b/);
 
   const out: BarcodeReading = {
     ...base,
     partNumber: s.length >= 4 && s.length <= 32 ? s : null,
     groupSize: group?.group ?? null,
-    cca: ccaMatch ? Number(ccaMatch[1]) : null,
+    cca: ccaMatch ? Number(ccaMatch[1]) : motorcraft ? Number(motorcraft[1]) : null,
   };
 
   out.note = group
