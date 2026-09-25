@@ -85,8 +85,20 @@ export default function AccountScreen() {
       );
       return;
     }
-    await signOut();
-    await reload();
+    // ⚠️ A RECOVERABLE SIGN-OUT STILL NEEDS A CONFIRMATION. This path had none -
+    // one tap on a ghost button and the account was disconnected, which is
+    // exactly how it happened. Nothing is lost (the phone keeps every reading
+    // and the email can sign back in), but the app stops mirroring, the fleet
+    // screen changes under you, and "did I just delete my data" is a genuinely
+    // frightening question to have to ask. The prompt answers it up front.
+    Alert.alert(
+      'Sign out?',
+      'Your vehicles and crank history stay on this phone, and everything saved to '
+      + `${state.kind === 'linked' ? state.email : 'your account'} can be restored by signing back in. `
+      + 'The app will stop backing up until you do.',
+      [{ text: 'Cancel', style: 'cancel' },
+       { text: 'Sign out', onPress: async () => { await signOut(); await reload(); } }],
+    );
   };
 
   const field = {
