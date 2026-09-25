@@ -53,6 +53,31 @@ export async function startLink(email: string): Promise<void> {
   if (error) throw error;
 }
 
+/**
+ * Did the link in the email already do it?
+ *
+ * ⚠️ updateUser({ email }) SENDS A LINK, NOT A CODE, UNLESS THE TEMPLATE SAYS
+ * OTHERWISE. Supabase's default "Change Email Address" template contains
+ * {{ .ConfirmationURL }} and no {{ .Token }}, so this flow asked for a six-digit
+ * code that the email never contained. Worse, the link resolves to
+ * {project}/auth/v1/verify?...&redirect_to={SiteURL} - GoTrue verifies the
+ * token and THEN redirects, so on a project whose Site URL is still the default
+ * the change SUCCEEDS and the user lands on a dead localhost:3000 page. The
+ * account was linked and the app had no idea.
+ *
+ * So: refresh the session and look. If the email is attached now, the link
+ * worked and there is nothing more to do.
+ */
+export async function refreshAndCheckLink(): Promise<AccountState> {
+  const sb = supabase();
+  if (!sb) return { kind: 'no-cloud' };
+  // refreshSession, not getSession: the local JWT was minted before the change
+  // and still carries the old claims, so reading it would report failure on a
+  // link that has already been accepted.
+  await sb.auth.refreshSession();
+  return accountState();
+}
+
 /** Confirm the code from startLink. The uid does not change. */
 export async function confirmLink(email: string, code: string): Promise<void> {
   const sb = supabase();

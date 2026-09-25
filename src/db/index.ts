@@ -774,3 +774,35 @@ export async function batteryByBarcode(code: string): Promise<BatteryRow | null>
     `SELECT * FROM batteries WHERE barcode_raw = ?
       ORDER BY installed_at DESC NULLS LAST, created_at DESC LIMIT 1`, [code]);
 }
+
+/**
+ * Write rollups restored from the cloud.
+ *
+ * ⚠️ INSERT OR IGNORE, LIKE EVERY OTHER RESTORE PATH. A rollup computed locally
+ * from raw samples is better evidence than one that has been through a mirror -
+ * it was derived from the readings this phone actually holds - so a pull must
+ * never overwrite one. `n` is NOT NULL locally and the mirror may carry null
+ * for it (the push used to fabricate 1), so a restored row that cannot say how
+ * many samples it summarises records 0 rather than a made-up count.
+ */
+export async function insertRollups(
+  deviceId: string,
+  rows: Array<{ hour_s: number; v_min: number | null; v_max: number | null; v_avg: number | null;
+                a_avg: number | null; temp_avg: number | null; soc_avg: number | null; n?: number | null }>,
+): Promise<number> {
+  if (!rows.length) return 0;
+  const d = await db();
+  let n = 0;
+  await d.withTransactionAsync(async () => {
+    for (const r of rows) {
+      const res = await d.runAsync(
+        `INSERT OR IGNORE INTO sample_rollups
+           (device_id,hour_s,v_min,v_max,v_avg,a_min,a_max,a_avg,temp_avg,soc_avg,n)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        [deviceId, r.hour_s, r.v_min, r.v_max, r.v_avg, null, null, r.a_avg,
+         r.temp_avg, r.soc_avg, r.n ?? 0]);
+      n += res.changes;
+    }
+  });
+  return n;
+}

@@ -355,12 +355,17 @@ export default function VehicleScreen() {
         {/* ---------------- voltage trend ---------------- */}
         {trend.length > 2 ? (
           <>
-            {/* ⚠️ NOT "last 30 days". listOcv is called with since=0 and a
-                limit, so this is the most recent readings however far back they
-                reach - and OCV rows are sparse by design, a handful a week, so
-                200 of them can span most of a year. A window in the title that
-                the query does not apply is a caption inventing a fact. */}
-            <SectionHeader title="Resting voltage over time" />
+            {/* ⚠️ THIS IS NOT THE RESTING VOLTAGE, AND CALLING IT THAT WAS
+                WRONG TWICE OVER. It is the hourly AVERAGE of every logged
+                sample - driving, charging and parked alike - so alternator
+                hours sit in it at 14 V and pull the line up. The resting
+                voltage has its own section above, built from OCV rows taken
+                only after the battery has actually rested, and conflating the
+                two makes a car that is driven daily look healthier than one
+                that sits. The window was invented too: the query applies a
+                30-day filter to the ROLLUPS, which is where that came from,
+                but the heading said "resting voltage". */}
+            <SectionHeader title="Terminal voltage, hourly average" />
             <Card>
               <TrendChart
                 data={trend}

@@ -164,6 +164,32 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       out.waveforms++;
     }
 
+    // ⚠️ ROLLUPS AND SAMPLES ARE RESTORED TOO. They were pushed on every sync
+    // and pulled by nothing, so a second phone - or a reinstall - came back
+    // with cranks and no history behind them: the voltage trend empty, the
+    // 30-day log gone, and no way to tell that anything was missing. Rollups
+    // first because they are what the long-range chart reads; the raw window
+    // is bounded the same 30 days the push applies.
+    const { data: remoteR } = await sb
+      .from('sample_rollups').select('*').eq('device_id', d.device_id)
+      .order('hour_s', { ascending: true }).limit(5000);
+    if (remoteR?.length) {
+      await DB.insertRollups(d.device_id, remoteR.map((r: any) => ({
+        hour_s: r.hour_s, v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
+        a_avg: r.a_avg, temp_avg: r.temp_avg, soc_avg: r.soc_avg,
+      })));
+    }
+
+    const cutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
+    const { data: remoteS } = await sb
+      .from('samples').select('*').eq('device_id', d.device_id)
+      .gte('epoch_s', cutoff).order('epoch_s', { ascending: true }).limit(50000);
+    if (remoteS?.length) {
+      await DB.insertSamples(d.device_id, remoteS.map((r: any) => ({
+        epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
+      })) as any);
+    }
+
     // Same reasoning, and listOcv is ORDER BY epoch_s DESC - so index 0 is the
     // NEWEST, and using it as a floor skipped every older reading there was.
     const { data: remoteO } = await sb
@@ -390,9 +416,12 @@ export async function syncToCloud(): Promise<SyncResult> {
         Math.max(0, rollups.reduce((m, r) => Math.max(m, r.hour_s), rollMark) - 3600));
     }
 
-    const ocvMark = await DB.syncWatermark('ocv', device.device_id);
-    if (pushedOcv) await DB.setSyncWatermark('ocv', device.device_id, Math.floor(Date.now() / 1000));
-    void ocvMark;
+    // ⚠️ THE OCV WATERMARK WAS WRITTEN AND NEVER READ, so the full history went
+    // up on every sync while the mark quietly accumulated - and worse, it was
+    // written under whichever device the loop was on rather than the one the
+    // readings belong to. Removed rather than wired up: OCV rows are sparse by
+    // construction, a handful a week, so re-upserting them is cheap and a
+    // watermark here buys nothing but a way to be wrong.
     } catch (e: any) {
       failures.push(`${v.name}: ${e?.message ?? String(e)}`);
     }

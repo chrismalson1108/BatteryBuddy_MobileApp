@@ -5,7 +5,7 @@ import { useNavigation, useRouter } from 'expo-router';
 import { useApp } from '../state/store';
 import {
   accountState, startLink, confirmLink, startSignIn, confirmSignIn,
-  signOut, signOutIsDestructive, type AccountState,
+  signOut, signOutIsDestructive, refreshAndCheckLink, type AccountState,
 } from '../lib/account';
 import { Body, Button, Caption, Card, Divider, KeyValue, Screen, SectionHeader } from '../ui/components';
 import { space, useTheme } from '../ui/theme';
@@ -141,6 +141,11 @@ export default function AccountScreen() {
 
               {stage === 'code-sent' ? (
                 <>
+                  <Caption style={{ marginTop: space.md }}>
+                    Check your email. If it has a six-digit code, enter it below. If it only has a link, open the
+                    link and then tap the button underneath — the link may land on a page that does not load, which
+                    is harmless and does not mean it failed.
+                  </Caption>
                   <TextInput
                     style={field}
                     placeholder="6-digit code"
@@ -154,6 +159,39 @@ export default function AccountScreen() {
                   <View style={{ marginTop: space.md }}>
                     <Button label={linking ? 'Save my data' : 'Sign in'} loading={busy} onPress={confirm} />
                   </View>
+                  {/* ⚠️ THE EMAIL MAY CONTAIN A LINK RATHER THAN A CODE, AND
+                      THE LINK MAY ALREADY HAVE WORKED. Supabase's default
+                      change-email template sends {{ .ConfirmationURL }} with no
+                      token in it, and that URL verifies server-side BEFORE
+                      redirecting - so a project whose Site URL is unset accepts
+                      the change and then dumps the user on a dead
+                      localhost:3000 page. Without this button the app sits
+                      waiting for a code that was never sent, on an account that
+                      is already linked. */}
+                  <Button
+                    label="I clicked the link in the email"
+                    variant="secondary"
+                    loading={busy}
+                    onPress={async () => {
+                      setBusy(true);
+                      try {
+                        const st = await refreshAndCheckLink();
+                        setState(st);
+                        if (st.kind === 'linked') {
+                          setStage('idle'); setCode('');
+                          void pushToCloud();
+                          Alert.alert('Saved',
+                            `Your data is now tied to ${st.email} and can be restored on another device.`);
+                          router.back();
+                        } else {
+                          Alert.alert('Not confirmed yet',
+                            'The change has not come through. Open the link in the email, or paste the six-digit code if the email has one.');
+                        }
+                      } catch (e: any) {
+                        Alert.alert('Could not check', e?.message ?? String(e));
+                      } finally { setBusy(false); }
+                    }}
+                  />
                   <Button label="Use a different address" variant="ghost"
                           onPress={() => { setStage('idle'); setCode(''); }} />
                 </>

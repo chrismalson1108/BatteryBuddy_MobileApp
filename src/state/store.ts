@@ -468,6 +468,15 @@ export const useApp = create<AppState>((set, get) => ({
     } catch { /* if the check itself fails, try the sync and let it decide */ }
     try {
       const r = await syncToCloud();
+      // ⚠️ REPAINT AFTER A PULL. A restore writes vehicles, batteries, cranks
+      // and waveforms straight into SQLite and nothing told the UI - so a user
+      // who had just signed in on a new phone watched a successful sync finish
+      // and still saw an empty fleet, which is indistinguishable from their
+      // data being gone. Only when something actually arrived, so an ordinary
+      // push does not churn every screen.
+      if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv) {
+        await get().refreshFleet();
+      }
       set({
         cloudError: r.skipped ?? null,
         cloudSyncedAt: r.skipped ? get().cloudSyncedAt : Date.now(),
