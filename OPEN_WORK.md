@@ -111,8 +111,77 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ---
 
+## Asked for by Chris and not yet built
+
+**This section exists because things he asked for got lost in a long session.**
+"Remove the demo vehicles button" was asked for once, not done, and had to be
+asked for again. Anything he says to do goes here the moment he says it, before
+the work starts, so the next session finds it whether or not this one finishes.
+
+### A. Flash reclaim once a record is safely in the cloud
+His design, and it is right: the ESP32 should be able to reuse flash for new
+events once the existing ones are durable. Two things must be true first.
+
+⚠️ **A BLE ACK IS NOT DURABILITY.** There are two hops — device → phone, and
+phone → Supabase — and the device can only observe the first. Deleting on the
+BLE ack means a phone that is reinstalled, or that never gets signal, takes the
+only copy with it. So: two watermarks in NVS, `acked_seq` (the phone received
+it) and `durable_seq` (the phone confirmed Supabase has it), and only the
+second may authorise reuse.
+
+⚠️ **RECLAIM LAZILY, NOT EAGERLY.** Free flash has no value; retained data
+does. A durable record is marked reclaimable and only actually overwritten when
+the space is needed, so the device keeps a local copy for as long as physically
+possible.
+
+The real capacity win is separating the two: a crank RECORD is 32.9 KB and the
+ring holds twelve, but its metadata is 96 bytes. Keeping a large metadata ring
+and treating waveforms as the reclaimable part takes the device from 12
+remembered cranks to several hundred.
+
+### B. The guided calibration flow and the commissioning gate
+The bench procedure is now ONE required step — the current zero — because the
+0.55 % PGA loading is compiled in and the shunt is a project constant, so
+voltage is a meter check rather than a correction. `Calib.complete()` and the
+calibration date are already reported over BLE. What does not exist is the
+app-side flow that walks an installer through it, or the gate that refuses to
+commission an uncalibrated board.
+
+### C. Raw accumulators over BLE
+Amp-seconds in and out, V0/V1/V2, R₀ with its temperature — so the estimators
+can be re-run over recorded history instead of only forward from now. He
+approved this ("the more data, the merrier"). It needs contract space and a
+decision about whether it rides the existing bulk channel.
+
+### D. On-device OCV recovery windows, and SOC/learned gains persisted to NVS
+The estimator learns and then forgets across a reboot.
+
+### E. Streamline battery setup
+He asked why Ah is needed at all. It is the coulomb-counting denominator, but
+most of what commissioning asks for could be derived from the CCA rating and a
+group size. Not yet looked at properly.
+
+---
+
 ## Closed
 
+- **49 identical alerts, and "Got it" that did nothing.** `upsertCloudAlert`
+  merged the snooze as `MAX(COALESCE(a,0), COALESCE(b,0))`, which is 0 for two
+  NULLs, so every alert that round-tripped through the cloud came back with
+  `snoozed_until = 0`. The dedupe asked `> now` (false at 0) and the inbox
+  asked `<= now` (true at 0), so an alert was invisible to one and visible to
+  the other and a new copy was raised every sync. Separately, the dedupe
+  required `acknowledged_at IS NULL`, so dismissing an ongoing condition
+  re-armed it. Fixed with `resolved_at`, one shared predicate module, and a v7
+  migration that collapses the damage; 19 tests against real SQLite, both
+  defects reintroduced to confirm they fail.
+- **The firmware version went backwards after a reflash.** Devices were the
+  only synced table with no last-write-wins rule, so a cloud pull put the old
+  version back two minutes after connect wrote the new one. Now compares
+  `last_seen_at`.
+- **Demo vehicles.** The scanner offered simulated monitors beside real
+  hardware, so pairing one put a fake vehicle in the fleet, the CSV export and
+  every count. Removed, along with the Settings button that existed to undo it.
 - **SoH depended on the temperature mix of recent cranks.** A healthy battery
   with five cold and five warm starts read 41 % and raised a critical "replace".
   Fixed in `7bae0de`; three regression tests, verified to discriminate.
