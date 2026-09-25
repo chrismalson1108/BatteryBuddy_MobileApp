@@ -42,7 +42,9 @@ function input(over: Partial<ExportInput> = {}): ExportInput {
                           gains_dsg: '[1,1,1,1]', last_ocv_volts: 12.55,
                           last_ocv_temp_c: 21.5, last_ocv_epoch: 1_790_000_100,
                           last_ocv_rested_s: 7200, state_saved_at: 1_790_000_250,
-                          reboots: 3, rated_cca: 600 }] },
+                          reboots: 3, rated_cca: 600,
+                          ocv_method: 2, ocv_v0: 12.264, ocv_v1: 12.296,
+                          ocv_v2: 12.310, ocv_extrapolated: 12.3209 }] },
     alerts: [{ id: 'a1', vehicle_id: 'v1', kind: 'crank_weak', severity: 'warn',
                title: 'weak start', body: 'dipped to 6.97 V', created_at: 1_790_000_000,
                acknowledged_at: null, resolved_at: null }],
@@ -166,6 +168,30 @@ describe('the raw estimator series', () => {
     const cells = csv.split('\n')[1].split(',');
     expect(Number(cells[head.indexOf('trip_chg_As')])).toBe(4820.5);
     expect(Number(cells[head.indexOf('rated_cca')])).toBe(600);
+  });
+
+  test('the OCV method is spelled out, not left as a wire number', () => {
+    const csv = text(buildExport(all, input()), 'estimator/toyota-grandpa-car.csv');
+    expect(csv.split('\n')[1]).toContain('true_rested_12h');
+  });
+
+  test('the prediction error is computed when both the fit and the truth exist', () => {
+    // ⚠️ THIS IS THE CDR'S 0.3%, MEASURED ON REAL DATA RATHER THAN CITED. A
+    // rest that runs past 12 hours carries the 65-minute fit AND the direct
+    // reading on the same row, so the error is arithmetic rather than a claim.
+    const csv = text(buildExport(all, input()), 'estimator/toyota-grandpa-car.csv');
+    const head = csv.split('\n')[0].split(',');
+    const cells = csv.split('\n')[1].split(',');
+    // last_ocv_volts 12.55 against an extrapolation of 12.3209 = 229.1 mV
+    expect(Number(cells[head.indexOf('ocv_prediction_error_mV')])).toBeCloseTo(229.1, 1);
+  });
+
+  test('...and left blank when only the fit exists, never zero', () => {
+    // A zero would read as a perfect prediction rather than as "no truth yet".
+    const d = input({ estimator: { dev1: [{ ...input().estimator.dev1[0], ocv_method: 1 }] } });
+    const csv = text(buildExport(all, d), 'estimator/toyota-grandpa-car.csv');
+    const head = csv.split('\n')[0].split(',');
+    expect(csv.split('\n')[1].split(',')[head.indexOf('ocv_prediction_error_mV')]).toBe('');
   });
 
   test('a malformed gain blob yields empty cells, not a crash', () => {

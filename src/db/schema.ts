@@ -371,4 +371,25 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_estimator_state_device
     ON estimator_state(device_id, read_at DESC);
   `,
+
+  /* v9 - how each OCV was arrived at, and from what.
+   *
+   * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. The CDR gets an OCV two ways: a
+   * fit through three 20-minute averages at 65 minutes, and a direct reading
+   * once the battery has rested 12 hours. They are different claims with
+   * different errors - the CDR measured the fit at 0.3% against the 12-hour
+   * truth - and a column holding just the volts makes them indistinguishable
+   * afterwards.
+   *
+   * ⚠️ AND THE EXTRAPOLATION IS KEPT EVEN AFTER THE TRUTH ARRIVES. When one
+   * rest runs past 12 hours the row carries both, which is what turns that
+   * 0.3% from a figure on a slide into something measurable on this battery,
+   * with this board, at this temperature. */
+  `
+  ALTER TABLE estimator_state ADD COLUMN ocv_method INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN ocv_v0 REAL;
+  ALTER TABLE estimator_state ADD COLUMN ocv_v1 REAL;
+  ALTER TABLE estimator_state ADD COLUMN ocv_v2 REAL;
+  ALTER TABLE estimator_state ADD COLUMN ocv_extrapolated REAL;
+  `,
 ];

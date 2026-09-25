@@ -22,6 +22,7 @@ import {
   type WaveformPoint,
   OTA_STATUS_LAYOUT,
   type RawEstimatorState,
+  OcvMethod,
 } from './contract';
 
 /* ----------------------------- CRC-16/CCITT ----------------------------- */
@@ -527,7 +528,12 @@ export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: n
  * The device writes NaN deliberately — see live::Estimates.
  */
 export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
-  const dv = checkFrame('RawState', bytes, 80);
+  // ⚠️ TWO LENGTHS ARE VALID. The packet grew from 80 to 96 when the OCV
+  // provenance was added in firmware 0.11.0, and a board on 0.9.0 or 0.10.0 is
+  // not broken - it simply has less to say. Refusing the short frame would
+  // make every older board look like it had no estimator state at all.
+  const long_ = bytes.length >= 96;
+  const dv = checkFrame('RawState', bytes, long_ ? 96 : 80);
   const f = (o: number): number | null => {
     const v = dv.getFloat32(o, true);
     return Number.isFinite(v) ? v : null;
@@ -549,6 +555,11 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
     stateSavedAt: dv.getUint32(60, true),
     reboots: dv.getUint32(64, true),
     ratedCca: f(68),
+    ocvMethod: long_ ? (dv.getUint8(72) as OcvMethod) : OcvMethod.None,
+    ocvV0: long_ ? f(76) : null,
+    ocvV1: long_ ? f(80) : null,
+    ocvV2: long_ ? f(84) : null,
+    ocvExtrapolated: long_ ? f(88) : null,
   };
 }
 

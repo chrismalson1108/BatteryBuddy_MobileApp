@@ -7,7 +7,7 @@
  * BLE connection exposes every missing loading and error state at once.
  */
 
-import { OtaState, Command, type RawEstimatorState, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
+import { OtaState, Command, OcvMethod, type RawEstimatorState, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress, type WaveformAxis } from './transport';
@@ -136,6 +136,11 @@ export class SimTransport implements Transport {
       stateSavedAt: Math.floor(Date.now() / 1000) - 600,
       reboots: 3,
       ratedCca: 650,
+      // A simulated rest that has passed 65 minutes but not 12 hours, so the
+      // extrapolated path is what the app exercises without hardware.
+      ocvMethod: OcvMethod.Extrapolated,
+      ocvV0: 12.264, ocvV1: 12.296, ocvV2: 12.310,
+      ocvExtrapolated: 12.3209,
     };
   }
 

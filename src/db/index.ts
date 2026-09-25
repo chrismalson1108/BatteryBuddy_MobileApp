@@ -976,6 +976,8 @@ export interface EstimatorStateRow {
   last_ocv_volts: number | null; last_ocv_temp_c: number | null;
   last_ocv_epoch: number | null; last_ocv_rested_s: number | null;
   state_saved_at: number | null; reboots: number | null; rated_cca: number | null;
+  ocv_method: number | null; ocv_v0: number | null; ocv_v1: number | null;
+  ocv_v2: number | null; ocv_extrapolated: number | null;
 }
 
 /**
@@ -993,12 +995,14 @@ export async function recordEstimatorState(
     `INSERT OR REPLACE INTO estimator_state
        (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
         last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
-        state_saved_at,reboots,rated_cca)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        state_saved_at,reboots,rated_cca,
+        ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [deviceId, readAt, r.anchored ? 1 : 0, r.tripChgAs, r.tripDsgAs,
      JSON.stringify(r.gainsChg), JSON.stringify(r.gainsDsg),
      r.lastOcvVolts, r.lastOcvTempC, r.lastOcvEpoch, r.lastOcvRestedS,
-     r.stateSavedAt, r.reboots, r.ratedCca]
+     r.stateSavedAt, r.reboots, r.ratedCca,
+     r.ocvMethod, r.ocvV0, r.ocvV1, r.ocvV2, r.ocvExtrapolated]
   );
 }
 
@@ -1021,10 +1025,12 @@ export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<v
     `INSERT OR IGNORE INTO estimator_state
        (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
         last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
-        state_saved_at,reboots,rated_cca)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        state_saved_at,reboots,rated_cca,
+        ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [r.device_id, r.read_at, r.anchored, r.trip_chg_as, r.trip_dsg_as,
      r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
-     r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca]
+     r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca,
+     r.ocv_method, r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated]
   );
 }

@@ -48,7 +48,10 @@ export interface ExportInput {
                               last_ocv_volts: number | null; last_ocv_temp_c: number | null;
                               last_ocv_epoch: number | null; last_ocv_rested_s: number | null;
                               state_saved_at: number | null; reboots: number | null;
-                              rated_cca: number | null }[]>;
+                              rated_cca: number | null;
+                              ocv_method?: number | null; ocv_v0?: number | null;
+                              ocv_v1?: number | null; ocv_v2?: number | null;
+                              ocv_extrapolated?: number | null }[]>;
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
             acknowledged_at: number | null; resolved_at: number | null }[];
@@ -71,6 +74,11 @@ const row = (...cells: unknown[]) => cells.map(esc).join(',');
 const xml = (v: unknown): string => String(v ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;');
+/** Wire values from ocvw::Method, spelled out so a spreadsheet is readable. */
+const OCV_METHOD: Record<number, string> = {
+  0: 'none', 1: 'extrapolated_65min', 2: 'true_rested_12h',
+};
+
 const iso = (e: number | null | undefined) =>
   e == null || e === 0 ? '' : new Date(e * 1000).toISOString();
 
@@ -233,15 +241,27 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         'gain_chg_cold', 'gain_chg_cool', 'gain_chg_mild', 'gain_chg_warm',
         'gain_dsg_cold', 'gain_dsg_cool', 'gain_dsg_mild', 'gain_dsg_warm',
         'last_ocv_volts', 'last_ocv_temp_C', 'last_ocv_iso', 'last_ocv_rested_s',
+        // The CDR's three windows and the fit through them, beside whichever
+        // value was actually used. When a rest runs past 12 hours both the
+        // prediction and the truth are on the row, which is what makes the
+        // 0.3% claim checkable on real data.
+        'ocv_method', 'ocv_v0_5to25min', 'ocv_v1_25to45min', 'ocv_v2_45to65min',
+        'ocv_extrapolated', 'ocv_prediction_error_mV',
         'state_saved_iso', 'reboots', 'rated_cca')];
       const four = (j: string | null) => {
         try { const a = JSON.parse(j ?? '[]'); return [0, 1, 2, 3].map((i) => a?.[i] ?? ''); }
         catch { return ['', '', '', '']; }
       };
       for (const r of rows) {
+        // Only meaningful once a 12-hour reading has superseded a fit for the
+        // same rest; blank otherwise rather than a misleading zero.
+        const err = (r.ocv_method === 2 && r.ocv_extrapolated != null && r.last_ocv_volts != null)
+          ? ((r.last_ocv_volts - r.ocv_extrapolated) * 1000).toFixed(1) : '';
         lines.push(row(iso(r.read_at), r.anchored ? 1 : 0, r.trip_chg_as, r.trip_dsg_as,
           ...four(r.gains_chg), ...four(r.gains_dsg),
           r.last_ocv_volts, r.last_ocv_temp_c, iso(r.last_ocv_epoch), r.last_ocv_rested_s,
+          OCV_METHOD[r.ocv_method ?? 0] ?? r.ocv_method,
+          r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated, err,
           iso(r.state_saved_at), r.reboots, r.rated_cca));
       }
       add(`estimator/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
@@ -307,6 +327,16 @@ function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string 
     '                    cold <=-10 C, cool <=10 C, mild <=32 C, warm above.',
     '  reboots           a jump between rows means the board lost power, which',
     '                    is the context for a coulomb count that went backwards.',
+    '  ocv_method        how the resting voltage was arrived at:',
+    '                      extrapolated_65min - the CDR fit through V0/V1/V2,',
+    '                        averaged over 5-25, 25-45 and 45-65 minutes:',
+    '                        V = (V0*V2 - V1^2) / (V0 - 2*V1 + V2)',
+    '                      true_rested_12h    - measured directly after a',
+    '                        12-hour rest, which is the CDR\'s source of truth',
+    '  ocv_extrapolated  the fit, KEPT even once the 12-hour reading replaced',
+    '                    it, so prediction and truth sit on the same row',
+    '  ocv_prediction_error_mV  truth minus prediction, filled only when both',
+    '                    exist for one rest. This is the 0.3% claim, measured.',
     '  empty cell        not recorded, which is not the same as zero.',
   ].filter((l) => l !== '').join('\n') + '\n';
 }

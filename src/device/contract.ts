@@ -122,6 +122,34 @@ export interface RawEstimatorState {
   reboots: number;
   /** The capacity the tracker is scaled to, from commissioning. */
   ratedCca: number | null;
+
+  /* ---- how the last OCV was arrived at, and from what ------------------- *
+   * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. An OCV extrapolated from three
+   * 20-minute windows and one read after a 12-hour rest are different claims
+   * with different errors. Storing the number without saying which makes them
+   * indistinguishable later - which is exactly when it matters, because the
+   * point of keeping both is measuring one against the other.
+   *
+   * ⚠️ ABSENT ON FIRMWARE BEFORE 0.11.0, where the packet was 80 bytes rather
+   * than 96. Null, not zero: a V0 of zero is a dead short, not a missing
+   * reading.
+   */
+  ocvMethod: OcvMethod;
+  ocvV0: number | null;
+  ocvV1: number | null;
+  ocvV2: number | null;
+  /** The extrapolation, kept even once a 12-hour reading supersedes it. */
+  ocvExtrapolated: number | null;
+}
+
+/** Mirrors ocvw::Method in the firmware. Wire values - never renumber. */
+export enum OcvMethod {
+  /** Not rested long enough to say anything. Under 65 minutes. */
+  None = 0,
+  /** The CDR's three-window fit: V0 5-25 min, V1 25-45, V2 45-65. */
+  Extrapolated = 1,
+  /** Rested 12 hours or more, so the terminal voltage IS the OCV. */
+  TrueRested = 2,
 }
 
 /**
