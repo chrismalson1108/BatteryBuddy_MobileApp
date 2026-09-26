@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, View } from 'react-native';
+import { Alert, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
 import * as DB from '../db';
@@ -53,10 +53,12 @@ export default function FirmwareScreen() {
   const t = useTheme();
   const nav = useNavigation();
   const { deviceId } = useLocalSearchParams<{ deviceId?: string }>();
+  const [vehicleName, setVehicleName] = useState<string | null>(null);
 
   const transport = useApp((s) => s.transport);
   const connection = useApp((s) => s.connection);
   const reconnectIfIdle = useApp((s) => s.reconnectIfIdle);
+  const activeDeviceId = useApp((s) => s.activeDeviceId);
 
   const [device, setDevice] = useState<DB.DeviceRow | null>(null);
   const [check, setCheck] = useState<UpdateCheck | null>(null);
@@ -79,7 +81,22 @@ export default function FirmwareScreen() {
     setBusy(true);
     try {
       const devices = await DB.listDevices();
-      const d = deviceId ? devices.find((x) => x.device_id === deviceId) ?? null : devices[0] ?? null;
+      // ⚠️ NEVER GUESS WHICH BOARD. This fell back to devices[0], and
+      // listDevices() orders by created_at ASC - so with no deviceId it showed
+      // the OLDEST monitor ever paired, whatever vehicle you came from. On
+      // 2026-09-26 the vehicle page said v0.15.0 and this screen said v0.14.0
+      // for the same tap, because it was reporting a different car's board -
+      // and this screen is where you press Update. Flashing the wrong monitor
+      // is not a cosmetic mismatch.
+      //
+      // A missing deviceId is now nothing rather than an arbitrary something;
+      // the render says so instead of quietly describing someone else's board.
+      const d = deviceId ? devices.find((x) => x.device_id === deviceId) ?? null : null;
+      // Shown on the card so the board can be tied to a car at a glance.
+      if (d?.vehicle_id) {
+        try { setVehicleName((await DB.getVehicle(d.vehicle_id))?.name ?? null); }
+        catch { setVehicleName(null); }
+      } else setVehicleName(null);
       setDevice(d);
       setCheck(await checkForUpdate(d?.firmware ?? null));
     } finally {
@@ -102,8 +119,36 @@ export default function FirmwareScreen() {
 
   const installed = device?.firmware ?? null;
 
+  /**
+   * ⚠️ THE VERSION ON SCREEN AND THE BOARD THAT GETS FLASHED WERE TWO DIFFERENT
+   * THINGS. `installed` reads the DB row for the deviceId this screen was
+   * opened with, while installFirmware writes over the CONNECTED transport - so
+   * with the wrong deviceId (which is how this screen behaved until
+   * 2026-09-26) you could read "v0.14.0 installed, v0.18.0 available" about one
+   * car's monitor and flash another's.
+   *
+   * The flash itself would still land valid firmware, which is what makes this
+   * quiet. The damage is to the DECISION: a board that is already current gets
+   * reflashed, and worse, a board that is OUT of date reads "up to date"
+   * because the screen is describing a different one, so it never gets updated
+   * at all.
+   *
+   * Passing the deviceId fixes the display. This is the belt: refuse outright
+   * when the board being described is not the board on the other end of the
+   * link.
+   */
   const runInstall = useCallback(async (rel: NonNullable<Extract<UpdateCheck, { state: 'available' }>['latest']>) => {
     if (!transport) return;
+    if (device && activeDeviceId && device.device_id !== activeDeviceId) {
+      Alert.alert(
+        'Wrong monitor connected',
+        `This page is describing ${device.device_id}`
+        + `${vehicleName ? ` (${vehicleName})` : ''}, but the phone is connected to `
+        + `${activeDeviceId}. Updating would flash the connected board against another one's `
+        + 'version. Connect to the right monitor and try again.',
+      );
+      return;
+    }
     const startedAt = Date.now();
     try {
       setInstall({ phase: 'downloading' });
@@ -165,8 +210,22 @@ export default function FirmwareScreen() {
       <ScrollView contentContainerStyle={{ padding: space.md, gap: space.md }}>
         <Card>
           <SectionHeader title="This monitor" />
-          <KeyValue k="Installed" v={installed ? `v${installed}` : 'not known'} />
-          {device?.device_id ? <KeyValue k="Device" v={device.device_id} /> : null}
+          {/* ⚠️ NAME THE BOARD, ALWAYS. This card used to show a version and an
+              id with nothing tying them to a vehicle, so when the screen was
+              describing a DIFFERENT car's monitor there was no way to tell -
+              it just looked like the vehicle page was wrong. */}
+          {device ? (
+            <>
+              <KeyValue k="Installed" v={installed ? `v${installed}` : 'not known'} />
+              <KeyValue k="Device" v={device.device_id} />
+              {vehicleName ? <KeyValue k="Fitted to" v={vehicleName} /> : null}
+            </>
+          ) : (
+            <Body dim>
+              No monitor was specified, so there is nothing to report here. Open this from a
+              vehicle&apos;s Monitor firmware row and it will describe that vehicle&apos;s board.
+            </Body>
+          )}
         </Card>
 
         <Card>

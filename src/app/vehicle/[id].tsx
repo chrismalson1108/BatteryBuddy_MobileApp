@@ -597,9 +597,17 @@ export default function VehicleScreen() {
                   date there was no way back to it — no way to see what version
                   you are on, when it was published, or to re-check. A route
                   nothing navigates to is a feature that only exists when the
-                  app feels like it. */}
+                  app feels like it.
+
+                  ⚠️ AND IT MUST CARRY THE DEVICE. Both pushes here were bare,
+                  so /firmware fell back to devices[0] - ordered created_at ASC,
+                  i.e. the OLDEST board ever paired, whatever vehicle you came
+                  from. Measured 2026-09-26: this row read v0.15.0 for
+                  Millennium Falcon while the screen behind it read v0.14.0,
+                  because it was describing the Toyota's monitor. That screen is
+                  where Update is pressed, so it is not a cosmetic mismatch. */}
               {device?.firmware ? (
-                <Pressable onPress={() => router.push('/firmware')}
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device.device_id } })}
                   accessibilityRole="button"
                   accessibilityLabel={`Monitor firmware v${device.firmware}, tap to check for updates`}>
                   <KeyValue k="Monitor firmware" v={`v${device.firmware}  ›`} />
@@ -612,7 +620,7 @@ export default function VehicleScreen() {
                   state is not hidden, it is just not shouted from here: the
                   update screen reports it plainly when opened. */}
               {fwUpdate?.state === 'available' ? (
-                <Pressable onPress={() => router.push('/firmware')}>
+                <Pressable onPress={() => router.push({ pathname: '/firmware', params: { deviceId: device?.device_id ?? '' } })}>
                   <Row style={{ marginTop: space.sm, alignItems: 'center', gap: space.xs }}>
                     <Pill label="Update" color={t.accent} />
                     <Caption>v{fwUpdate.latest.version} is available</Caption>
