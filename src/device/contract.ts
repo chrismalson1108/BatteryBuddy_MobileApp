@@ -150,6 +150,22 @@ export interface RawEstimatorState {
   ocvV2: number | null;
   /** The extrapolation, kept even once a 12-hour reading supersedes it. */
   ocvExtrapolated: number | null;
+
+  /* ---- the board's OWN rest clock, bytes 92-99 -------------------------- *
+   * ⚠️ ABSENT BEFORE FIRMWARE 0.17.0, where the packet was 96 bytes. Null, not
+   * zero, because "this board cannot tell me" and "resting for zero seconds"
+   * are different answers and the screen says different things about them.
+   *
+   * ⚠️ THIS IS NOT lastOcvRestedS, which is the rest BEHIND the last reading
+   * and is therefore zero until one exists. That made it useless as the one
+   * number somebody standing at a parked car wants - how far through the 65
+   * minutes the CDR extrapolation needs - and the app was reduced to inferring
+   * it from its own timer, which only advances while the phone is connected.
+   * ----------------------------------------------------------------------- */
+  /** Is the board in Resting right now? */
+  resting: boolean | null;
+  /** Seconds it has been continuously resting. Zero on leaving rest, and on reboot. */
+  restedS: number | null;
 }
 
 /** Mirrors ocvw::Method in the firmware. Wire values - never renumber. */

@@ -14,6 +14,9 @@ const OCV_METHOD_LABEL: Record<number, string> = {
   [OcvMethod.TrueRested]: 'true rested, 12 h+',
 };
 
+/** ocvw::kW2EndMs — when the CDR's three windows close and a reading exists. */
+const OCV_WINDOWS_S = 65 * 60;
+
 /** Seconds as something a person reads while standing next to a car. */
 function fmtRest(s: number): string {
   if (s < 60) return `${s}s`;
@@ -223,9 +226,28 @@ export default function DiagnosticsScreen() {
                   {raw.lastOcvVolts != null ? (
                     <KeyValue k="Rest behind that reading" v={fmtRest(raw.lastOcvRestedS)} />
                   ) : null}
-                  <KeyValue
-                    k="Resting now (this phone)"
-                    v={liveSoc ? fmtRest(Math.round(liveSoc.restedSeconds)) : '—'} />
+                  {/* The BOARD's clock when it publishes one (0.17.0+), because
+                      that is the timer the 65-minute extrapolation actually runs
+                      on. The phone's own is the fallback for older firmware and
+                      is labelled as such - it only advances while connected. */}
+                  {raw.restedS != null ? (
+                    <>
+                      <KeyValue
+                        k="Resting (the board)"
+                        v={raw.resting ? `${fmtRest(raw.restedS)} of 65m` : 'not resting'} />
+                      {raw.resting && raw.lastOcvVolts == null ? (
+                        <Caption>
+                          {raw.restedS >= OCV_WINDOWS_S
+                            ? 'Past 65 minutes — the reading should appear on the next refresh.'
+                            : `${fmtRest(OCV_WINDOWS_S - raw.restedS)} to go before the three-window reading completes.`}
+                        </Caption>
+                      ) : null}
+                    </>
+                  ) : (
+                    <KeyValue
+                      k="Resting now (this phone)"
+                      v={liveSoc ? fmtRest(Math.round(liveSoc.restedSeconds)) : '—'} />
+                  )}
                   {raw.lastOcvVolts == null ? (
                     <Caption>
                       The board runs its own rest timer and captures the reading on its own,

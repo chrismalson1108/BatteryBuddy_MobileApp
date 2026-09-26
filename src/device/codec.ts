@@ -532,8 +532,13 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
   // provenance was added in firmware 0.11.0, and a board on 0.9.0 or 0.10.0 is
   // not broken - it simply has less to say. Refusing the short frame would
   // make every older board look like it had no estimator state at all.
+  // ⚠️ THREE LENGTHS ARE VALID NOW. 80 before 0.11.0, 96 before 0.17.0, 104
+  // since - the board's own rest clock was appended. Only ever append; an
+  // existing offset must never move, or every older app misreads every field
+  // after the shift.
+  const rest_ = bytes.length >= 104;
   const long_ = bytes.length >= 96;
-  const dv = checkFrame('RawState', bytes, long_ ? 96 : 80);
+  const dv = checkFrame('RawState', bytes, rest_ ? 104 : long_ ? 96 : 80);
   const f = (o: number): number | null => {
     const v = dv.getFloat32(o, true);
     return Number.isFinite(v) ? v : null;
@@ -560,6 +565,8 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
     ocvV1: long_ ? f(80) : null,
     ocvV2: long_ ? f(84) : null,
     ocvExtrapolated: long_ ? f(88) : null,
+    resting: rest_ ? dv.getUint8(92) !== 0 : null,
+    restedS: rest_ ? dv.getUint32(96, true) : null,
   };
 }
 

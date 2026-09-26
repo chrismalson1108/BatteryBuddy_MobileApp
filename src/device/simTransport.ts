@@ -141,7 +141,11 @@ export class SimTransport implements Transport {
       ocvMethod: OcvMethod.Extrapolated,
       ocvV0: 12.264, ocvV1: 12.296, ocvV2: 12.310,
       ocvExtrapolated: 12.3209,
-    };
+          // The simulated board rests too, so the OCV countdown on the
+      // diagnostics screen can be exercised without sitting in a car park.
+      resting: true,
+      restedS: 42 * 60,
+};
   }
 
   async installFirmware(image: Uint8Array, publishedCrc32: number | null, opts: SendOptions = {}): Promise<void> {
