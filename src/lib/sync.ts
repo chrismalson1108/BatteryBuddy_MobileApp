@@ -324,9 +324,13 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       .from('sample_rollups').select('*').eq('device_id', d.device_id)
       .order('hour_s', { ascending: true }).limit(5000);
     if (remoteR?.length) {
+      // Carry n and the current envelope back too - the pull dropped all three,
+      // so a restored phone got rollups that claimed zero samples and had no
+      // a_min/a_max even when the mirror held them.
       await DB.insertRollups(d.device_id, remoteR.map((r: any) => ({
         hour_s: r.hour_s, v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
-        a_avg: r.a_avg, temp_avg: r.temp_avg, soc_avg: r.soc_avg,
+        a_min: r.a_min, a_max: r.a_max, a_avg: r.a_avg,
+        temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: r.n,
       })));
     }
 
@@ -646,14 +650,21 @@ export async function syncToCloud(): Promise<SyncResult> {
       rollups.map((r) => ({
         owner_id: ownerId, device_id: device.device_id, hour_s: r.hour_s,
         v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
-        a_min: null, a_max: null, a_avg: r.a_avg,
-        // ⚠️ n IS THE SAMPLE COUNT AND `1` IS A LIE. Every mirrored rollup
-        // claimed it summarised a single reading, so anything downstream that
-        // weights by n - a fleet average, a re-aggregation into daily buckets -
-        // treats an hour of data as one sample. null says "not recorded", which
-        // is true; a wrong number is worse than a missing one because nothing
-        // downstream can tell it is wrong.
-        temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: (r as any).n ?? null,
+        a_min: r.a_min, a_max: r.a_max, a_avg: r.a_avg,
+        // ⚠️ n IS THE SAMPLE COUNT AND `1` WOULD BE A LIE - every mirrored
+        // rollup would claim it summarised a single reading, so anything that
+        // weights by n (a fleet average, a re-aggregation into daily buckets)
+        // treats an hour of data as one sample.
+        //
+        // The previous fix sent null instead, on the reasoning that "not
+        // recorded" is at least true. It is - but the column is `n int NOT
+        // NULL`, so Postgres refused EVERY rollup and the mirror got nothing:
+        // "null value in column \"n\" ... violates not-null constraint",
+        // surfaced to the user as "2 item(s) did not sync".
+        //
+        // Neither was necessary. The local column is NOT NULL too and has held
+        // the real count all along; listRollups just never selected it.
+        temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: r.n,
       })), 'owner_id,device_id,hour_s');
     if (rollups.length) {
       // Minus one hour: the newest rollup bucket is still being filled, so

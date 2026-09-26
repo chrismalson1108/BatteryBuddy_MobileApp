@@ -607,11 +607,30 @@ export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise
   await d.runAsync('DELETE FROM samples WHERE device_id = ? AND epoch_s < ?', [deviceId, safeCutoff]);
 }
 
-export interface RollupRow { hour_s: number; v_min: number; v_max: number; v_avg: number; a_avg: number; temp_avg: number | null; soc_avg: number | null }
+export interface RollupRow {
+  hour_s: number; v_min: number; v_max: number; v_avg: number;
+  a_min: number | null; a_max: number | null; a_avg: number;
+  temp_avg: number | null; soc_avg: number | null;
+  /** How many raw samples this hour summarises. NOT NULL in both databases. */
+  n: number;
+}
 
+/**
+ * ⚠️ SELECT n, a_min AND a_max, OR THE MIRROR REJECTS THE WHOLE PUSH. This
+ * listed seven columns and omitted those three. `n` is `not null` in the cloud
+ * table, so `(r as any).n` came out undefined, the push sent null, and Postgres
+ * refused every rollup with `null value in column "n" ... violates not-null
+ * constraint`. The sync surfaced it as "2 item(s) did not sync" and the
+ * long-range chart simply had no cloud copy.
+ *
+ * a_min/a_max were a quieter version of the same thing: the columns exist and
+ * hold real data, the push hardcoded null, so the current envelope was dropped
+ * on the way to the mirror and could never be recovered from it.
+ */
 export async function listRollups(deviceId: string, sinceEpoch: number): Promise<RollupRow[]> {
   return (await db()).getAllAsync<RollupRow>(
-    'SELECT hour_s,v_min,v_max,v_avg,a_avg,temp_avg,soc_avg FROM sample_rollups WHERE device_id = ? AND hour_s >= ? ORDER BY hour_s ASC',
+    `SELECT hour_s,v_min,v_max,v_avg,a_min,a_max,a_avg,temp_avg,soc_avg,n
+       FROM sample_rollups WHERE device_id = ? AND hour_s >= ? ORDER BY hour_s ASC`,
     [deviceId, sinceEpoch]
   );
 }
@@ -995,6 +1014,7 @@ export async function batteryByBarcode(code: string): Promise<BatteryRow | null>
 export async function insertRollups(
   deviceId: string,
   rows: Array<{ hour_s: number; v_min: number | null; v_max: number | null; v_avg: number | null;
+                a_min?: number | null; a_max?: number | null;
                 a_avg: number | null; temp_avg: number | null; soc_avg: number | null; n?: number | null }>,
 ): Promise<number> {
   if (!rows.length) return 0;
@@ -1006,7 +1026,14 @@ export async function insertRollups(
         `INSERT OR IGNORE INTO sample_rollups
            (device_id,hour_s,v_min,v_max,v_avg,a_min,a_max,a_avg,temp_avg,soc_avg,n)
          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-        [deviceId, r.hour_s, r.v_min, r.v_max, r.v_avg, null, null, r.a_avg,
+        // ⚠️ a_min/a_max WERE HARDCODED null HERE TOO, so a restore threw away
+        // the current envelope the mirror had just handed back. And `n ?? 0`
+        // claims the hour summarised ZERO samples - the same fabrication the
+        // push comment rejects `1` for. The cloud column is not null, so a
+        // real count always arrives; the fallback stays only because the local
+        // column is NOT NULL and a malformed row must not abort the restore.
+        [deviceId, r.hour_s, r.v_min, r.v_max, r.v_avg,
+         r.a_min ?? null, r.a_max ?? null, r.a_avg,
          r.temp_avg, r.soc_avg, r.n ?? 0]);
       n += res.changes;
     }
