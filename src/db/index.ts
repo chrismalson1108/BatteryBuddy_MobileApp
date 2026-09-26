@@ -221,6 +221,8 @@ export interface DeviceRow {
   firmware: string | null; hardware: string | null; transport: string;
   peripheral_id: string | null; last_seen_at: number | null;
   clock_epoch_s: number | null; clock_uptime_ms: number | null; created_at: number;
+  /** Set when this board was swapped out. It keeps its vehicle_id — see schema v11. */
+  replaced_at: number | null;
 }
 
 export async function upsertDevice(d: Partial<DeviceRow> & { device_id: string }): Promise<void> {
@@ -259,12 +261,50 @@ export async function listDevices(): Promise<DeviceRow[]> {
  * its monitor for the next one.
  */
 export async function activeVehicleForDevice(deviceId: string): Promise<VehicleRow | null> {
+  // A RETIRED board is not on a vehicle any more for pairing purposes, even
+  // though it keeps vehicle_id so its measurements stay with the car. Without
+  // `replaced_at is null` here, swapping a monitor out would permanently bar it
+  // from ever being used again — pairingConflict would report the vehicle it
+  // was retired from as still owning it.
   return (await db()).getFirstAsync<VehicleRow>(
     `SELECT v.* FROM vehicles v
        JOIN devices d ON d.vehicle_id = v.id
-      WHERE d.device_id = ? AND v.archived_at IS NULL
+      WHERE d.device_id = ? AND v.archived_at IS NULL AND d.replaced_at IS NULL
       LIMIT 1`,
     [deviceId]);
+}
+
+/** Every board this vehicle has ever had, live one first. For history and the swap UI. */
+export async function devicesForVehicle(vehicleId: Id): Promise<DeviceRow[]> {
+  return (await db()).getAllAsync<DeviceRow>(
+    `SELECT * FROM devices WHERE vehicle_id = ?
+      ORDER BY replaced_at IS NOT NULL, last_seen_at DESC NULLS LAST, created_at DESC`,
+    [vehicleId]);
+}
+
+/**
+ * Retire the board currently on this vehicle, so a replacement can take over.
+ *
+ * ⚠️ IT DOES NOT TOUCH crank_events, AND THAT IS DELIBERATE. Re-stamping the
+ * old board's measurements onto the new device id would make the health history
+ * look continuous across a change of instrument — and two boards do not agree:
+ * anything before firmware 0.14.0 reads 2.00 % high, which is 250 mV at 12.6 V
+ * and a quarter of the state-of-charge range. A visible gap is honest; a smooth
+ * line made of two different rulers is not.
+ *
+ * The battery keeps its baseline_resistance, so SoH on the new board is still
+ * measured against the same "when new" anchor.
+ */
+export async function retireDevice(deviceId: string, at = nowS()): Promise<void> {
+  await (await db()).runAsync(
+    'UPDATE devices SET replaced_at = ?, peripheral_id = NULL WHERE device_id = ? AND replaced_at IS NULL',
+    [at, deviceId]);
+}
+
+/** Undo a retirement — the swap was a mistake, or the old board came back. */
+export async function unretireDevice(deviceId: string): Promise<void> {
+  await (await db()).runAsync(
+    'UPDATE devices SET replaced_at = NULL WHERE device_id = ?', [deviceId]);
 }
 
 /**
@@ -282,8 +322,15 @@ export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | nu
   // this vehicle. Pairing a replacement writes a second row and nothing unpairs
   // the first, so the app would keep reading a board that is no longer fitted -
   // showing its stale cranks and never syncing the new one.
+  // ⚠️ replaced_at IS NULL, not just the newest. The ordering below already
+  // preferred the most recently seen board, which works right up until the
+  // replacement has not been connected yet: a freshly paired monitor has
+  // last_seen_at at pairing time, but so does the dead one from this morning,
+  // and created_at only breaks the tie if the rows were written in that order.
+  // Retirement is a fact somebody stated; do not re-derive it from timestamps.
   return (await db()).getFirstAsync<DeviceRow>(
-    'SELECT * FROM devices WHERE vehicle_id = ? ORDER BY last_seen_at DESC NULLS LAST, created_at DESC LIMIT 1',
+    `SELECT * FROM devices WHERE vehicle_id = ? AND replaced_at IS NULL
+      ORDER BY last_seen_at DESC NULLS LAST, created_at DESC LIMIT 1`,
     [vehicleId]);
 }
 

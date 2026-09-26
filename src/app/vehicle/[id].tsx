@@ -128,6 +128,45 @@ export default function VehicleScreen() {
   // because "your 14 crank events are kept" is the reassurance that makes the
   // button safe to press - and because the crank events are still the only
   // data in this app that could never be collected again.
+  /**
+   * Swap the ESP32 for a different board, keeping this vehicle.
+   *
+   * ⚠️ IT SAYS WHAT RESETS, BECAUSE SOMETHING DOES. Crank events are keyed by
+   * device_id — they are measurements made by a specific instrument — so the
+   * replacement starts with no health history and the vehicle reads
+   * "insufficient data" until it has cranked a few times. The old board's
+   * measurements are NOT deleted and still export with this vehicle; they just
+   * stop feeding the live health figure.
+   *
+   * Merging them was rejected. Two boards do not agree: anything before
+   * firmware 0.14.0 reads 2.00 % high, which is 250 mV at 12.6 V and a quarter
+   * of the state-of-charge range, so a single line drawn through both would
+   * show a battery that changed when only the ruler did. The battery's
+   * baseline_resistance is on the BATTERY, so SoH on the new board is still
+   * measured against the same "when new" anchor — which is the part that would
+   * actually have hurt to lose.
+   */
+  const confirmReplaceMonitor = () => {
+    if (!vehicle) return;
+    Alert.alert(
+      'Replaced the monitor?',
+      `Pair a different board to ${vehicle.name}.\n\n`
+      + 'Kept: this vehicle, its battery, and the baseline the health figure is measured against.\n\n'
+      + 'Reset: the health reading starts over, because crank measurements belong to the board that took them. '
+      + 'The old board\u2019s readings are kept and still export with this vehicle.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Find a monitor',
+          onPress: () => router.push({
+            pathname: '/connect',
+            params: { vehicleId: vehicle.id, replacing: deviceId ?? '' },
+          }),
+        },
+      ],
+    );
+  };
+
   const confirmRemove = async () => {
     const impact = await DB.vehicleDeletionImpact(vehicle.id);
     const parts: string[] = [];
@@ -600,6 +639,11 @@ export default function VehicleScreen() {
             label="Replaced the battery"
             variant="ghost"
             onPress={() => router.push({ pathname: '/commission', params: { vehicleId: vehicle.id, replace: '1' } })}
+          />
+          <Button
+            label="Replaced the monitor"
+            variant="ghost"
+            onPress={confirmReplaceMonitor}
           />
         </View>
 

@@ -425,4 +425,30 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_location_points_device
     ON location_points(device_id, epoch_s);
   `,
+
+  /* v11 - retiring a monitor without losing what it measured.
+   *
+   * A board dies and gets swapped. The vehicle, the battery and the baseline
+   * are all unchanged; only the instrument moved. Crank events are keyed by
+   * device_id because they ARE measurements by a specific instrument, so the
+   * replacement starts with none.
+   *
+   * ⚠️ THE OLD DEVICE KEEPS ITS vehicle_id, and that is the whole point of a
+   * flag rather than unpairing. `unpairDevice` sets vehicle_id NULL, which
+   * would orphan every crank that board ever took: the vehicle-scoped export
+   * walks devices BY vehicle_id (exportBuilder's `wantedIds`), so the old
+   * measurements would silently vanish from the archive of the car they were
+   * taken on. Retired, not disowned.
+   *
+   * ⚠️ AND MEASUREMENTS FROM TWO BOARDS ARE NOT INTERCHANGEABLE. On 2026-09-25
+   * a divider constant made every pre-0.14.0 reading 2.00 % high, so averaging
+   * a new board's cranks together with an old board's would put a 250 mV step
+   * into the history and read as a battery that changed. The health figure
+   * therefore stays scoped to the live device, and the changeover is shown
+   * rather than smoothed over. */
+  `
+  ALTER TABLE devices ADD COLUMN replaced_at INTEGER;
+  CREATE INDEX IF NOT EXISTS idx_devices_vehicle_live
+    ON devices(vehicle_id, replaced_at);
+  `,
 ];

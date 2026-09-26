@@ -101,6 +101,38 @@ export default function DiagnosticsScreen() {
                 They should converge as the battery sits. A persistent gap is itself diagnostic: it
                 means one of the two has drifted, and the rest timer below says which to believe.
               </Caption>
+              {/* ⚠️ AN IMPOSSIBLE READING SHOULD SAY SO, because this screen
+                  otherwise renders it as a fact and a person spends an hour
+                  suspecting the firmware. 0.0000 V is not a plausible
+                  measurement: the monitor is POWERED from the node its divider
+                  taps, so if it is talking to us at all, B+ is present.
+
+                  It is also distinguishable from a missing sensor, and the
+                  distinction is the whole diagnosis. volts() returns NAN when
+                  !haveData_, the firmware sends INT32_MIN for that, and the
+                  decoder maps it to null which renders as "—". So a numeric
+                  0.0000 means the ADC answered, the frame passed CRC, and it
+                  converted zero counts — the chip and the SPI bus are fine and
+                  the fault is in the analog path to AIN1.
+
+                  Current is NOT included in this check: engine off, a few tens
+                  of mA of parasitic draw through a ~100 uOhm shunt is single-
+                  digit microvolts, so 0.0000 A at rest is correct and flagging
+                  it would cry wolf on every healthy board. */}
+              {telemetry.volts === 0 ? (
+                <>
+                  <Divider />
+                  <Caption style={{ color: t.bad }}>
+                    Voltage reads exactly 0.0000 V while the monitor is powered from that same
+                    rail — that is not a measurement it can make. The ADC is answering (a missing
+                    sensor would show “—”, not a number), so the chip and SPI are fine and the
+                    voltage sense path is open. Probe across R5, the 1 kΩ bottom divider resistor:
+                    about 0.84 V means the divider works and AIN1 is damaged; 0 V means the path
+                    from B+ through R4 is broken.
+                  </Caption>
+                </>
+              ) : null}
+
               <Divider />
               <Row gap={space.lg}>
                 <Stat label="Uptime" value={fmtUptime(telemetry.uptimeMs)} />

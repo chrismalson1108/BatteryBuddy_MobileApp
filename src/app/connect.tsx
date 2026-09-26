@@ -5,6 +5,7 @@ import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 
 import { useApp } from '../state/store';
+import * as DB from '../db';
 import type { DiscoveredDevice, Scanner } from '../device/transport';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -20,7 +21,7 @@ const BLE_AVAILABLE =
 export default function ConnectScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { vehicleId } = useLocalSearchParams<{ vehicleId?: string }>();
+  const { vehicleId, replacing } = useLocalSearchParams<{ vehicleId?: string; replacing?: string }>();
   const { connectTo, refreshFleet } = useApp();
 
   const [found, setFound] = useState<DiscoveredDevice[]>([]);
@@ -79,6 +80,22 @@ export default function ConnectScreen() {
     try {
       stopScan();
       await connectTo(d, vehicleId ?? null);
+
+      // ⚠️ RETIRE THE OLD BOARD ONLY ONCE THE NEW ONE IS PAIRED, never before
+      // opening this screen. Retiring up front leaves the vehicle with no live
+      // monitor the moment somebody backs out of the scan, or the board they
+      // came to fit turns out to be flat — and the screen they land back on is
+      // the one that says the vehicle has no monitor, which reads as the swap
+      // having destroyed the pairing.
+      //
+      // Guarded on the ids differing: picking the SAME board again is a
+      // reconnect, not a replacement, and retiring it would take the live
+      // device away from a vehicle that still has exactly one.
+      if (vehicleId && replacing && d.deviceId && d.deviceId !== replacing) {
+        try { await DB.retireDevice(replacing); }
+        catch { /* the new board is paired; a stale row is cosmetic and fixable */ }
+      }
+
       await refreshFleet();
       if (vehicleId) router.back();
       else router.replace({ pathname: '/commission', params: { deviceId: d.deviceId ?? '' } });
