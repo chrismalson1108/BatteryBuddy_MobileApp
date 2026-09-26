@@ -187,6 +187,11 @@ export class SimTransport implements Transport {
       case Command.ZeroCoulomb: this.engine.zeroCoulomb(dv?.getUint16(0, true) ?? 1000); break;
       case Command.ClearCranks: this.engine.clearCranks(); break;
       case Command.ForgetWifi: this.engine.forgetWifi(); break;
+      // The simulated board has no real amplifier offset, so zeroing always
+      // succeeds - which is what lets the success path be exercised without a car.
+      case Command.ZeroCurrent:
+        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25 });
+        break;
       case Command.SetWifi: {
         if (arg) {
           const ssidLen = arg[0];

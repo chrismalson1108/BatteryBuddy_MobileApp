@@ -298,7 +298,34 @@ export enum Command {
    * a backup cannot wind them back.
    */
   SetDurableSeq = 0x0e,
-  ForgetWifi = 0x0a,
+  /**
+   * ⚠️ THIS WAS 0x0a, WHICH IS OtaBegin. A duplicate value compiles without
+   * complaint, so `Command.ForgetWifi` would have written the opcode that
+   * STARTS A FIRMWARE TRANSFER, with whatever bytes happened to follow read as
+   * its size and CRC. Nothing sent it, so it never fired - but the whole point
+   * of an enum is that you cannot make that mistake. Moved to a free opcode.
+   *
+   * Still unimplemented in firmware, which now ignores it instead of
+   * misreading it.
+   */
+  ForgetWifi = 0x0f,
+  /**
+   * No argument. Measure the current channel's amplifier offset and store it.
+   *
+   * ⚠️ THE SHUNT MUST CARRY NO CURRENT, and on a board bolted in-line at the
+   * battery terminal that means physically disconnecting the vehicle cable
+   * from the busbar - the car's parasitic draw runs through the shunt
+   * continuously otherwise. The device REFUSES an offset beyond the
+   * amplifier's worst case (~1400 counts) precisely because that is real
+   * current, not offset.
+   *
+   * ⚠️ THE REFUSAL HAS NO RESPONSE CHANNEL. Commands are fire-and-forget, so a
+   * caller must re-read Config and check `zeroed` rather than assume the write
+   * worked. Typing `zero` on the serial console failed silently for exactly
+   * this reason on 2026-09-26 - the explanation went to a log nobody was
+   * watching.
+   */
+  ZeroCurrent = 0x10,
 }
 
 export enum BulkOp {

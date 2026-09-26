@@ -94,6 +94,65 @@ export default function DiagnosticsScreen() {
 
   const sparkW = width - space.lg * 4;
 
+  /**
+   * Zero the current channel from the phone, instead of a serial cable in an
+   * engine bay.
+   *
+   * ⚠️ IT WILL OFTEN REFUSE, AND THE REFUSAL IS THE WHOLE REASON THIS EXISTS.
+   * Calib::setCurrentZero rejects an offset past the amplifier's worst case
+   * (~1400 counts) because that is real current through the shunt, not offset -
+   * and a board bolted in-line at a battery terminal has the car's entire
+   * parasitic draw running through it continuously. On 2026-09-26 Chris typed
+   * `zero` on the serial console, it refused for exactly this reason, and the
+   * explanation went to a log nobody was watching. The board still reported
+   * NEVER SET and nothing said why.
+   *
+   * ⚠️ COMMANDS ARE FIRE-AND-FORGET, so success cannot be reported back over
+   * the wire. The only honest way to know is to RE-READ Config and look at
+   * `zeroed`. Assuming the write worked is what made this silent the first
+   * time.
+   */
+  const zeroCurrentChannel = () => {
+    Alert.alert(
+      'Zero the current channel?',
+      'Nothing may be flowing through the shunt. With the monitor bolted to the battery '
+      + 'terminal, disconnect the vehicle cable from its busbar first — the board stays '
+      + 'powered from the other post.\n\n'
+      + 'The device refuses any offset large enough to be real current, so if the load is '
+      + 'still connected this will fail and say so.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Zero it',
+          onPress: async () => {
+            const before = cfg?.zeroed ?? false;
+            try {
+              await sendCommand(Command.ZeroCurrent);
+              // The device samples 64 frames before storing; give it room.
+              await new Promise((r) => setTimeout(r, 1500));
+              const after = await transport?.readConfig();
+              if (after) setCfg(after);
+              if (after?.zeroed && !before) {
+                Alert.alert('Zeroed',
+                  `Stored${after.zeroTempC != null ? ` at ${after.zeroTempC} °C` : ''}. `
+                  + 'Reconnect the vehicle cable — charge counting is now trustworthy.');
+              } else if (after?.zeroed && before) {
+                Alert.alert('Re-zeroed', 'The stored offset was replaced with a fresh measurement.');
+              } else {
+                Alert.alert('Refused',
+                  'The device measured more current than an amplifier offset can account for, '
+                  + 'so it kept the previous value rather than calibrating real current away. '
+                  + 'Disconnect the vehicle cable from the busbar and try again.');
+              }
+            } catch (e: any) {
+              Alert.alert('Could not zero', e?.message ?? String(e));
+            }
+          },
+        },
+      ],
+    );
+  };
+
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
@@ -369,6 +428,11 @@ export default function DiagnosticsScreen() {
         <Card>
           <View style={{ gap: space.sm }}>
             <Button label="Force an open-circuit reading" variant="secondary" onPress={() => void sendCommand(Command.ForceOcv)} />
+            <Button
+              label={cfg?.zeroed ? 'Re-zero the current channel' : 'Zero the current channel'}
+              variant="secondary"
+              onPress={zeroCurrentChannel}
+            />
             <Button
               label="Re-anchor charge counter to 100%"
               variant="secondary"
