@@ -162,6 +162,63 @@ decision about whether it rides the existing bulk channel.
 ### D. On-device OCV recovery windows, and SOC/learned gains persisted to NVS
 The estimator learns and then forgets across a reboot.
 
+### G. WiFi reporting from the car - BLOCKED ON FLASH, measured 2026-09-26
+
+Asked for: set WiFi credentials from the app, OTA over WiFi, and report to the
+database continuously while parked in a garage.
+
+**It does not fit, and that is measured rather than estimated.** Probe builds on
+this tree, then reverted:
+
+| build | image | 1.5 MB slot |
+|---|---|---|
+| today | 1,321,637 B | 84.0 % |
+| + WiFi only | 1,718,637 B | **109.3 %** (over by 146 KB) |
+| + WiFi + TLS + HTTPClient | 1,887,965 B | **120.0 %** (over by 315 KB) |
+
+Supabase is HTTPS-only, so the TLS row is the real one. The 4 MB chip is fully
+allocated: 1.5 + 1.5 MB app slots, 896 KB spiffs (every stored waveform), plus
+nvs/otadata/coredump.
+
+**Three ways out, and only one is good:**
+
+1. **An 8 or 16 MB module on V2.** Same footprint, different part
+   (ESP32-WROOM-32E-N8 / -N16). Everything fits with room to spare and dual OTA
+   survives. V2 is being laid out now, so the window is open.
+2. **A single 3 MB app slot on V1.** WiFi+TLS lands at 60 %, but it destroys the
+   OTA fallback image - the thing that rescues a bad update on a board in an
+   engine bay. A failed OTA then needs a USB cable and the car's bonnet.
+3. **Shrink spiffs.** Arithmetically it just works (1.97 MB slots against a
+   1.888 MB image, 96 %) and it costs the entire waveform filesystem. Rejected:
+   the waveforms are the deliverable.
+
+⚠️ **AND CONTINUOUS REPORTING IS NOT VIABLE ANYWAY, on power.** Measured against
+a 50 Ah battery:
+
+| mode | average | per day |
+|---|---|---|
+| today, BLE only | 13 mA | 0.6 % |
+| **WiFi associated continuously** | **120 mA** | **5.8 %** |
+| WiFi 20 s every 5 min | 20 mA | 1.0 % |
+| WiFi 30 s every hour | 14 mA | 0.7 % |
+
+A week parked at 5.8 %/day is 40 % of the pack, on a battery that already sits
+near 43 %. So the feature is **duty-cycled reporting** - wake, associate, push,
+sleep - not a live connection. At 15-minute intervals it costs about 0.1 % a day
+more than today, which is free. The word "constantly" has to go; nothing is lost
+by it.
+
+**Also unresolved, and it needs a decision rather than code:** how the device
+authenticates to Supabase. A service key on a board in a car park is extractable
+by anyone with the car. The defensible answer is a per-device token minted
+server-side and revocable, which is an edge function plus a device-identity
+table - real work, and it should be designed before any firmware is written.
+
+**Nothing is stubbed for this yet.** `Command.StartWifiProv` (0x06) and
+`SetWifi` (0x07) exist in the app's contract and are implemented by NOTHING in
+firmware - the device ignores both. `DeviceStatus.wifi` is likewise reported and
+never set. Do not read those as partial progress.
+
 ### F. Trip records with GPS - BUILT 2026-09-25, needs a real drive to confirm
 
 Asked for: "Trip record recorded with GPS from phone. Add button on nav bar...
