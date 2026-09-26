@@ -210,14 +210,30 @@ export default function DiagnosticsScreen() {
                     v={raw.lastOcvVolts != null
                       ? `${raw.lastOcvVolts.toFixed(3)} V · ${OCV_METHOD_LABEL[raw.ocvMethod] ?? raw.ocvMethod}`
                       : 'never captured'} />
+                  {/* ⚠️ lastOcvRestedS IS THE REST BEHIND THE LAST READING, NOT A
+                      LIVE COUNTDOWN, and using it as one was wrong: it is 0
+                      until a reading lands, so it would have read "not resting
+                      yet" for the entire 65 minutes somebody is standing there
+                      waiting. It is only meaningful once there IS a reading.
+
+                      The board runs its own rest timer (g_resting_since_ms) and
+                      does NOT publish it, so the honest live number is the
+                      app's own - which only advances while the phone is
+                      connected. Both are shown, labelled as what they are. */}
+                  {raw.lastOcvVolts != null ? (
+                    <KeyValue k="Rest behind that reading" v={fmtRest(raw.lastOcvRestedS)} />
+                  ) : null}
                   <KeyValue
-                    k="Rested for"
-                    v={raw.lastOcvRestedS ? fmtRest(raw.lastOcvRestedS) : 'not resting yet'} />
+                    k="Resting now (this phone)"
+                    v={liveSoc ? fmtRest(Math.round(liveSoc.restedSeconds)) : '—'} />
                   {raw.lastOcvVolts == null ? (
                     <Caption>
-                      Parked and quiet for 5 minutes starts a reading. The CDR three-window
-                      extrapolation completes at 65 minutes; a true rested reading needs 12 hours.
-                      ⚠️ A reboot restarts this timer, so watch the reboot count below.
+                      The board runs its own rest timer and captures the reading on its own,
+                      phone or no phone — the CDR three-window extrapolation completes at
+                      65 minutes of unbroken rest, and a true rested reading needs 12 hours.
+                      The timer above is this phone's and only counts while connected, so treat
+                      it as a rough guide to how far through the 65 minutes the board is.
+                      ⚠️ Any reboot restarts the board's timer from zero — watch the count below.
                     </Caption>
                   ) : null}
                   {raw.ocvV0 != null || raw.ocvV1 != null || raw.ocvV2 != null ? (
