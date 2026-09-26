@@ -375,6 +375,25 @@ export default function DiagnosticsScreen() {
               <KeyValue k="Device ID" v={info.deviceId} />
               <KeyValue k="Firmware" v={info.firmware} />
               <KeyValue k="Hardware" v={info.hardware} />
+              {/* ⚠️ FLASH SIZE DECIDES WHETHER WiFi CAN EVER SHIP, and until
+                  0.19.0 the only way to read it was a USB cable and esptool.
+                  Measured against the 1.5 MB app slot of the 4 MB dual-OTA
+                  layout: today 1.322 MB (84%), with WiFi 1.719 MB (109%),
+                  with WiFi + TLS 1.888 MB (120%). So a 4 MB module cannot
+                  carry it and an 8/16 MB one can - and U3 is a socketed
+                  DevKitC, so swapping the module needs no PCB change. */}
+              {info.flashMb > 0 ? (
+                <KeyValue
+                  k="SPI flash"
+                  v={
+                    info.flashMb >= 8
+                      ? `${info.flashMb} MB — room for WiFi`
+                      : `${info.flashMb} MB — too small for WiFi`
+                  }
+                />
+              ) : (
+                <KeyValue k="SPI flash" v="not reported (firmware < 0.19.0)" />
+              )}
               <KeyValue k="Contract version" v={String(info.contractVersion)} />
               <KeyValue k="Sample rate" v={`${info.sampleRateHz} Hz`} />
               <KeyValue k="Crank buffer" v={`${info.crankCapacity} events`} />

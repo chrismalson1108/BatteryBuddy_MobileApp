@@ -180,11 +180,25 @@ Supabase is HTTPS-only, so the TLS row is the real one. The 4 MB chip is fully
 allocated: 1.5 + 1.5 MB app slots, 896 KB spiffs (every stored waveform), plus
 nvs/otadata/coredump.
 
+⚠️ **THE MODULE IS SOCKETED, so option 1 is a part swap and not a board spin.**
+U3 is an `ESP32-DEVKITC-32D` sitting in two 19-pin sockets (J1/J2,
+`PPTC191LFBN-RC`) rather than a soldered WROOM, and V2 §9a keeps the DevKit. A
+higher-flash DevKit - ESP32-DevKitC with an N8 or N16 module - drops into the
+existing sockets with no PCB change at all. The blocker is a part to buy, not a
+revision to lay out.
+
+**And the board now says which one is plugged in.** Firmware 0.19.0 reports
+`ESP.getFlashChipSize()` in byte 5 of DeviceInfo (spare until then, so older
+firmware still decodes and simply reports 0); Live diagnostics shows it as
+"SPI flash - room for WiFi" at 8 MB and up, "too small for WiFi" below, and
+"not reported" for firmware under 0.19.0. Without a BLE connection the same
+answer is `esptool.py --port <port> flash_id`.
+
 **Three ways out, and only one is good:**
 
-1. **An 8 or 16 MB module on V2.** Same footprint, different part
-   (ESP32-WROOM-32E-N8 / -N16). Everything fits with room to spare and dual OTA
-   survives. V2 is being laid out now, so the window is open.
+1. **An 8 or 16 MB module.** Same footprint, different part - and because U3 is
+   socketed, this does not wait for V2. Everything fits with room to spare and
+   dual OTA survives.
 2. **A single 3 MB app slot on V1.** WiFi+TLS lands at 60 %, but it destroys the
    OTA fallback image - the thing that rescues a bad update on a board in an
    engine bay. A failed OTA then needs a USB cable and the car's bonnet.

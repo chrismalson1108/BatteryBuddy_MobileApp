@@ -124,6 +124,8 @@ export function decodeDeviceInfo(bytes: Uint8Array): DeviceInfo {
     deviceId: id.join(''),
     sampleRateHz: dv.getUint16(12, true),
     crankCapacity: dv.getUint16(14, true),
+    // 0 means "this firmware does not say", not "no flash".
+    flashMb: dv.getUint8(5),
   };
 }
 
@@ -135,6 +137,7 @@ export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
   dv.setUint8(1, Number(v.hardware.replace(/\D/g, '')) || 1);
   dv.setUint8(2, maj || 0); dv.setUint8(3, min || 0); dv.setUint8(4, pat || 0);
   for (let i = 0; i < 6; i++) b[6 + i] = parseInt(v.deviceId.substr(i * 2, 2), 16) || 0;
+  dv.setUint8(5, v.flashMb ?? 0);
   dv.setUint16(12, v.sampleRateHz, true);
   dv.setUint16(14, v.crankCapacity, true);
   return seal(b);

@@ -98,6 +98,9 @@ describe('encoders produce the firmware’s exact bytes', () => {
     expect(hex(encodeDeviceInfo({
       contractVersion: 1, hardware: 'V1', firmware: '0.9.0',
       deviceId: 'aabbcc010203', sampleRateHz: 4000, crankCapacity: 200,
+      // Byte 5 was spare before 0.19.0, so the pre-0.19 golden vector is a
+      // zero there: this asserts that adding flashMb did NOT move the layout.
+      flashMb: 0,
     }))).toBe(VECTORS.deviceInfo);
   });
 
@@ -198,6 +201,7 @@ describe('decoders read the firmware’s bytes back correctly', () => {
     expect(d).toMatchObject({
       contractVersion: 1, hardware: 'V1', firmware: '0.9.0',
       deviceId: 'aabbcc010203', sampleRateHz: 4000, crankCapacity: 200,
+      flashMb: 0,
     });
   });
 

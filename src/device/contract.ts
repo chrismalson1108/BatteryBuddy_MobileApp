@@ -390,6 +390,16 @@ export interface DeviceInfo {
   sampleRateHz: number;
   /** Capacity of the on-device crank ring buffer. */
   crankCapacity: number;
+  /**
+   * SPI flash on the module, in MB. 0 on firmware before 0.19.0.
+   *
+   * ⚠️ IT DECIDES WHETHER WiFi IS POSSIBLE AT ALL. The image with WiFi + TLS
+   * measures 1.888 MB against a 1.5 MB app slot on a 4 MB part, so a 4 MB
+   * module cannot carry it with dual OTA. The module is SOCKETED (U3 is an
+   * ESP32-DevKitC on 19-pin headers), so this can change without touching the
+   * PCB - which makes it worth reporting rather than assuming.
+   */
+  flashMb: number;
 }
 
 export interface Telemetry {

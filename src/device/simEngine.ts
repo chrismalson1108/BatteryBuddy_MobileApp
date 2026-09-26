@@ -155,6 +155,7 @@ export class SimEngine {
       hardware: 'V1',
       sampleRateHz: 4000,
       crankCapacity: 200,
+      flashMb: 4,
     };
     this.status = {
       wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null,
