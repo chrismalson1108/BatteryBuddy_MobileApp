@@ -4,9 +4,22 @@ import { ScrollView, View, Text, Pressable, useWindowDimensions, Alert } from 'r
 import { useApp } from '../state/store';
 import { SimTransport } from '../device/simTransport';
 import { SCENARIOS, type SimScenario } from '../device/simEngine';
-import { Command, TFlag, WifiState, type DeviceInfo, type DeviceStatus, type DeviceConfig } from '../device/contract';
+import { Command, OcvMethod, TFlag, WifiState, type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
+
+const OCV_METHOD_LABEL: Record<number, string> = {
+  [OcvMethod.None]: 'not rested long enough',
+  [OcvMethod.Extrapolated]: 'extrapolated from three windows',
+  [OcvMethod.TrueRested]: 'true rested, 12 h+',
+};
+
+/** Seconds as something a person reads while standing next to a car. */
+function fmtRest(s: number): string {
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
 
 const FLAG_NAMES: [number, string][] = [
   [TFlag.ENGINE_RUNNING, 'ENGINE_RUNNING'],
@@ -28,6 +41,7 @@ export default function DiagnosticsScreen() {
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [status, setStatus] = useState<DeviceStatus | null>(null);
   const [cfg, setCfg] = useState<DeviceConfig | null>(null);
+  const [raw, setRaw] = useState<RawEstimatorState | null>(null);
   const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
@@ -42,9 +56,18 @@ export default function DiagnosticsScreen() {
     void transport.readInfo().then(setInfo).catch(() => {});
     void transport.readStatus().then(setStatus).catch(() => {});
     void transport.readConfig().then(setCfg).catch(() => {});
+    // ⚠️ REFRESHED ON A TIMER, not once. This is the only screen that can say
+    // whether the estimators are actually doing anything, and every field on it
+    // moves: the rest timer counts up toward an OCV, the amp-seconds accumulate
+    // while you drive, and `anchored` flips exactly once. Read once at mount
+    // and it shows a frozen snapshot of the moment you opened the page.
+    const pullRaw = () => { void transport.readRawState().then(setRaw).catch(() => {}); };
+    pullRaw();
+    const rawTimer = setInterval(pullRaw, 5000);
     // Reflect the scenario the connected simulator is ACTUALLY running, rather
     // than defaulting the chip to 'healthy' and misreporting the device state.
     if (transport instanceof SimTransport) setScenario(transport.engine.profile.scenario);
+    return () => clearInterval(rawTimer);
   }, [transport]);
 
   useEffect(() => {
@@ -151,6 +174,76 @@ export default function DiagnosticsScreen() {
                 <Caption style={{ marginTop: space.sm }}>Current</Caption>
                 <Sparkline values={aBuf.current} width={sparkW} height={44} color={t.watch} />
               </View>
+
+              <Divider />
+              {/* ⚠️ THE ESTIMATORS RAN FOR A WHOLE SESSION WITH NOBODY ABLE TO
+                  SEE WHETHER THEY WERE WORKING. On 2026-09-25 a full drive was
+                  recorded and every estimator row came back `anchored: false`
+                  with a null OCV - coulomb counting was accumulating amp-seconds
+                  against no reference at all, so the state of charge was a
+                  placeholder, and the rest timer had been reset by 14 reboots so
+                  no OCV was ever captured. None of that was visible anywhere;
+                  it took a database query to find.
+                  Everything below already arrived over BLE in RawEstimatorState
+                  and the screen simply never rendered it. */}
+              <SectionHeader title="Estimators" />
+              {raw ? (
+                <>
+                  <KeyValue
+                    k="Coulomb counter"
+                    v={raw.anchored ? 'anchored — charge is measured' : 'NOT anchored'} />
+                  {!raw.anchored ? (
+                    <Caption style={{ color: t.watch }}>
+                      Amp-seconds are being counted, but against no reference — so the state of
+                      charge is a starting guess, not a measurement. It anchors on the first
+                      rested open-circuit reading.
+                    </Caption>
+                  ) : null}
+                  <KeyValue k="Charge in, this trip"  v={`${(raw.tripChgAs / 3600).toFixed(3)} Ah`} />
+                  <KeyValue k="Charge out, this trip" v={`${(Math.abs(raw.tripDsgAs) / 3600).toFixed(3)} Ah`} />
+
+                  <Divider />
+                  {/* The rest timer is the thing you actually want to watch after
+                      parking, and it was the one number with no home on any screen. */}
+                  <KeyValue
+                    k="Open-circuit voltage"
+                    v={raw.lastOcvVolts != null
+                      ? `${raw.lastOcvVolts.toFixed(3)} V · ${OCV_METHOD_LABEL[raw.ocvMethod] ?? raw.ocvMethod}`
+                      : 'never captured'} />
+                  <KeyValue
+                    k="Rested for"
+                    v={raw.lastOcvRestedS ? fmtRest(raw.lastOcvRestedS) : 'not resting yet'} />
+                  {raw.lastOcvVolts == null ? (
+                    <Caption>
+                      Parked and quiet for 5 minutes starts a reading. The CDR three-window
+                      extrapolation completes at 65 minutes; a true rested reading needs 12 hours.
+                      ⚠️ A reboot restarts this timer, so watch the reboot count below.
+                    </Caption>
+                  ) : null}
+                  {raw.ocvV0 != null || raw.ocvV1 != null || raw.ocvV2 != null ? (
+                    <Caption>
+                      Windows · V0 {raw.ocvV0?.toFixed(3) ?? '—'} · V1 {raw.ocvV1?.toFixed(3) ?? '—'}
+                      {' '}· V2 {raw.ocvV2?.toFixed(3) ?? '—'}
+                      {raw.ocvExtrapolated != null ? ` → ${raw.ocvExtrapolated.toFixed(3)} V` : ''}
+                    </Caption>
+                  ) : null}
+
+                  <Divider />
+                  {/* A climbing reboot count is why an OCV never lands, so it is
+                      shown next to the timer it resets rather than buried. */}
+                  <KeyValue k="Reboots" v={String(raw.reboots)} />
+                  {raw.reboots > 3 ? (
+                    <Caption style={{ color: t.watch }}>
+                      The board has restarted {raw.reboots} times. Each restart resets the rest
+                      timer, so a high count is usually why no open-circuit reading has landed.
+                    </Caption>
+                  ) : null}
+                </>
+              ) : (
+                <Caption>
+                  No estimator state — firmware before 0.9.0 does not publish it.
+                </Caption>
+              )}
 
               <Divider />
               <Caption>Flags · 0x{telemetry.flags.toString(16).padStart(2, '0')}</Caption>
