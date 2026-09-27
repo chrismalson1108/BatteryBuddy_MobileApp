@@ -304,6 +304,65 @@ yet - these are his words turned into items, not findings.
    only the board is running - and confirm it is sane.
 9. **Re-check the flash budget for WiFi** against what the board now reports.
 
+### I. Algorithms against the CDR, audited 2026-09-27
+
+Chris supplied the CDR and Luke's notes. What the code does versus what the
+CDR specifies, measured rather than assumed. Fixed items are in Closed.
+
+**Still open, and each needs a decision rather than code:**
+
+1. **TWO SOH DEFINITIONS ARE LIVE AND THEY DISAGREE BY A FACTOR OF TWO.**
+   `computeSoh` (the headline) uses `soh = 1/ratio`, so R0 at twice R_new
+   reports **50 %**. The CDR specifies `SOH = 100 - ((R0 - R_new)/R_new) x 100`
+   and states plainly "SOH = 0% when R0 is twice of the R_new resistance";
+   Luke restated it ("the % should be current resistance vs double the new
+   resistance"). `methods.ts` already implements the CDR version, which is why
+   the comparison panel and the headline can differ on the same battery.
+   ⚠️ NOT CHANGED, DELIBERATELY. Chris: "I'm not super worried about the stated
+   SOC, SOH and EOL right now", and he asked to be able to compare "what we did
+   in the CDR versus your correction versus what we should be doing". Both are
+   on screen; picking one silently is the thing to avoid.
+
+2. **The CDR's other two SOH conditions are not enforced.** `Temp > 0 C` and a
+   rest of more than 8 hours. The SOC > 70 % gate is now in (see Closed).
+   Adding the temperature gate would refuse the cranks
+   `__tests__/estimation.test.ts` uses to prove -20 C normalisation works -
+   the regression for the "five cold and five warm starts read 41 % health"
+   bug. Refusing cold cranks and normalising them correctly are different
+   claims about what the curve is for.
+
+3. **Coulomb gains are indexed by temperature only; the CDR's LUT is 2D.**
+   `Gains.chg[4]`/`dsg[4]` are four temperature bands. The CDR specifies
+   `G_chg(T, I)` and `G_dsg(T, I)` - a function of temperature AND average
+   current, `LUT_chg(T_avg, I_avg)`. The error-learning step matches
+   (P_chg < 0.2 / > 0.8, and the 0.9/0.1 EMA), but it is updating a
+   lower-dimensional table than the one it was derived for.
+
+4. **Luke's question - is cranking amps delivered a better SOH gauge?** Not
+   answered. His reasoning is sound: a hot engine demands less current, so
+   I_peak confounds battery health with engine drag and oil viscosity. The data
+   to settle it is now all exportable, and `cca_est` is already stored beside
+   `r_int` on every crank, so it is answerable from recorded history.
+
+5. **Luke's question - does OCV feed SOC for coulomb correction?** Yes.
+   `SOC_true = CurveFit(T_avg, V_oc)` is `socFromOcv`, the anchor happens in
+   firmware, and the app records it. The weak link is not the path, it is that
+   the current channel has never been zeroed.
+
+6. **The predictive car-start function does not exist.** The CDR specifies
+   `V_terminal - (R_effective_temp x I_crank) > V_car_start`, which is Luke's
+   "gauge if the car would start". Nothing computes it. All three inputs are
+   already measured.
+
+7. **`delta-R0` warning is not implemented.** The CDR's filtered discrete
+   moving derivative over the last four R0 readings.
+
+### J. WiFi - CLOSED 2026-09-27
+
+Chris: "SPI flash is 4MB so it is too small for Wifi for now. We will worry
+about that at a later time." Section G stands as the measurement; nothing more
+is to be done until a higher-flash module is fitted.
+
 ### E. Streamline battery setup
 He asked why Ah is needed at all. It is the coulomb-counting denominator, but
 most of what commissioning asks for could be derived from the CCA rating and a

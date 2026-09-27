@@ -1,0 +1,76 @@
+/**
+ * The CDR's admission gate for a resistance health measurement, and the trap
+ * that hid inside adding it.
+ *
+ * Luke, 2026-09-27: "The resistance health should only be done when above 70%
+ * soc" and "the dipped below isn't relevant when the battery is already
+ * discharged a good amount". Both are the same physical point: a half-flat
+ * lead-acid battery genuinely has a higher internal resistance, and scoring
+ * that as degradation produces a confident, entirely wrong verdict.
+ */
+import { isMeasurementGrade, MIN_SOC_FOR_SOH, computeSoh } from '../src/domain/estimation';
+import { Chemistry, CFlag } from '../src/device/contract';
+
+const crank = (vRest: number, extra: Partial<any> = {}) => ({
+  seq: 1, uptimeMs: 0, epochS: 1_790_000_000, vRest,
+  vMin: vRest - 5.4, iPeak: -570, durationMs: 1600, rInt: 0.0095,
+  ccaEst: 509, tempC: 25, sampleCount: 6290, flags: 0, bucketMs: 0.256,
+  vMax: null, iMax: null, iAtVmin: null, tVminMs: null, ...extra,
+} as any);
+
+describe('the 70% SOC gate', () => {
+  it('is the CDR figure', () => {
+    expect(MIN_SOC_FOR_SOH).toBeCloseTo(0.70, 5);
+  });
+
+  it('REFUSES the real Millennium Falcon cranks - both were about 45% charged', () => {
+    // ⚠️ THE CASE THAT PROMPTED THIS. seq 9 (2026-09-27) rested at 12.026 V and
+    // seq 4 (2026-09-25) at 12.071 V. On the flooded curve 70% is 12.36 V, so
+    // both sit near 45-48%. They measured R0 ~9.5 mOhm against an expected-new
+    // ~3.5 mOhm and were being scored as a battery at end of life. They are
+    // not a health measurement at all.
+    expect(isMeasurementGrade(crank(12.026), Chemistry.Flooded)).toBe(false);
+    expect(isMeasurementGrade(crank(12.071), Chemistry.Flooded)).toBe(false);
+  });
+
+  it('admits a properly charged battery', () => {
+    expect(isMeasurementGrade(crank(12.6), Chemistry.Flooded)).toBe(true);
+    expect(isMeasurementGrade(crank(12.45), Chemistry.Flooded)).toBe(true);
+  });
+
+  it('still refuses what it refused before', () => {
+    expect(isMeasurementGrade(crank(12.6, { flags: CFlag.NO_START }), Chemistry.Flooded)).toBe(false);
+    expect(isMeasurementGrade(crank(12.6, { flags: CFlag.REST_UNCERTAIN }), Chemistry.Flooded)).toBe(false);
+    expect(isMeasurementGrade(crank(10.5), Chemistry.Flooded)).toBe(false);
+  });
+
+  it('reads a discharged battery as UNKNOWN rather than as worn out', () => {
+    // The honest outcome: not a pessimistic number, no number.
+    const r = computeSoh({
+      cranks: [crank(12.026), crank(12.071), crank(12.05)],
+      ratedCca: 640, chemistry: Chemistry.Flooded,
+    });
+    expect(r.band).toBe('unknown');
+  });
+});
+
+describe('Array.filter passes the index, which this signature survives', () => {
+  it('is not broken by a point-free filter', () => {
+    // ⚠️ THE BUG THIS CAUGHT. `cranks.filter(isMeasurementGrade)` hands
+    // (element, index, array), so a `chem = Chemistry.Flooded` default
+    // parameter is overridden by 0, 1, 2, 3... and OCV_TABLE[4] is undefined,
+    // which throws inside socFromOcv on the fifth crank. Flooded is 0, so the
+    // first element always looked fine and the crash arrived later.
+    const five = [crank(12.6), crank(12.6), crank(12.6), crank(12.6), crank(12.6)];
+    expect(() => five.filter(isMeasurementGrade)).not.toThrow();
+    expect(five.filter(isMeasurementGrade)).toHaveLength(5);
+  });
+
+  it('still honours a chemistry that is passed deliberately', () => {
+    // AGM reads 70% at a higher voltage than flooded, so a reading that passes
+    // on one curve can fail on the other. If the argument were ignored these
+    // would be equal.
+    expect(isMeasurementGrade(crank(12.40), Chemistry.Flooded)).toBe(true);
+    expect(isMeasurementGrade(crank(12.40), Chemistry.AGM)).toBe(false);
+  });
+});

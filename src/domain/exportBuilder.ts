@@ -52,6 +52,16 @@ export interface ExportInput {
                               ocv_method?: number | null; ocv_v0?: number | null;
                               ocv_v1?: number | null; ocv_v2?: number | null;
                               ocv_extrapolated?: number | null }[]>;
+  /**
+   * When the PHONE could hear the board, keyed by device_id.
+   *
+   * ⚠️ WITHOUT THIS A HOLE IN samples.csv IS INDISTINGUISHABLE FROM A PARKED
+   * CAR, and this archive exists to be analysed away from the app. Anyone
+   * fitting a coulomb count or an OCV recovery across an unexplained gap would
+   * be fitting through a stretch that was never measured, and nothing in the
+   * data would say so.
+   */
+  linkEvents?: Record<string, { epoch_s: number; event: string; reason: string | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
                                accuracy_m: number | null; speed_mps: number | null;
@@ -219,6 +229,15 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const lines = [row('epoch_iso', 'volts', 'amps', 'temp_C', 'soc_pct')];
       for (const r of rows) lines.push(row(iso(r.epoch_s), r.volts, r.amps, r.temp_c, r.soc));
       add(`samples/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
+
+      // The gaps in the file above, so a hole can be read as "not measured"
+      // rather than as "nothing happened".
+      const le = d.linkEvents?.[dv.device_id] ?? [];
+      if (le.length) {
+        const ll = [row('epoch_s', 'iso', 'event', 'reason')];
+        for (const e of le) ll.push(row(e.epoch_s, iso(e.epoch_s), e.event, e.reason));
+        add(`samples/${nameFor(dv.device_id)}-link.csv`, ll.join('\n'), le.length);
+      }
     }
   }
 
