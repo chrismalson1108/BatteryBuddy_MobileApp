@@ -357,6 +357,47 @@ CDR specifies, measured rather than assumed. Fixed items are in Closed.
 7. **`delta-R0` warning is not implemented.** The CDR's filtered discrete
    moving derivative over the last four R0 readings.
 
+### K. FIRMWARE - the log clock can step BACKWARDS, and it took a drive with it
+
+**Measured, not theorised.** In the 2026-09-27 log there is a ~170 s hole
+recorded as 3 s, at 09:50:53 -> 09:50:56. Two independent physical estimates
+agree on its real size: terminal voltage fell 95 mV across it (~170 s at the
+prevailing relaxation slope) and temperature rose 2.69 C (~175 s at the
+prevailing rate). A 2.7 C step in three seconds is not physical, so the
+timestamps are wrong rather than the sensors. Samples before the seam connect
+continuously back to the crank at 09:44:42, which is independently stamped, so
+the PRE-seam side is the correct one and everything after it is ~167 s early.
+
+`Clock.cpp:95` is `setNowUs((int64_t)phoneEpoch * 1000000LL)` - an
+unconditional step to whatever the phone says. Nothing prevents that step being
+backwards, and a log whose stamps go backwards is worse than one that is merely
+wrong: `getSamples(sinceEpoch)` filters against a watermark, so the rows after
+the step are silently dropped. That is how the drive went missing.
+
+⚠️ **THE APP SIDE IS FIXED AND THE FIRMWARE SIDE IS NOT.** The watermark now
+refetches from zero whenever `reboots` has climbed, so the data is recovered -
+but it is recovered carrying wrong timestamps. That matters more than usual
+now, because the OCV extrapolation is defined on elapsed time (5-25, 25-45,
+45-65 min) and the whole point of the current test campaign is fitting
+algorithms to recorded history.
+
+⚠️ **DO NOT GUESS AT THE FIX.** The obvious one - refuse any backward step - is
+wrong: the WROOM-32E has no 32.768 kHz crystal, runs its RTC on an RC
+oscillator at +/-2-5%, and after a long unsynced park a genuine correction can
+legitimately be a large backward step. A blanket refusal would pin the clock to
+whatever the oscillator drifted to. The distinction that probably matters is
+size: a small backward step during a live session is latency and quantisation
+and should be slewed, while a large one after a long gap is a real correction
+and should be stepped. That needs measuring on the board, and this repo has
+already recorded three wrong diagnoses on one fault from reasoning ahead of
+data. A boot-session id in the log would also let the app order records without
+trusting epochs at all - `docs/ARCHITECTURE.md:89` proposes exactly that for
+crank seq, and the same column would serve both.
+
+Not attempted here: no hardware in this session, and the mechanism that put the
+device's clock ~167 s AHEAD of the phone's is not established. Reproducing it
+needs a board, a reboot at a crank, and the serial console.
+
 ### J. WiFi - CLOSED 2026-09-27
 
 Chris: "SPI flash is 4MB so it is too small for Wifi for now. We will worry
