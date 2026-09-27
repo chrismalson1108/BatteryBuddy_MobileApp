@@ -51,7 +51,10 @@ export interface ExportInput {
                               rated_cca: number | null;
                               ocv_method?: number | null; ocv_v0?: number | null;
                               ocv_v1?: number | null; ocv_v2?: number | null;
-                              ocv_extrapolated?: number | null }[]>;
+                              ocv_extrapolated?: number | null;
+                              park_as?: number | null; park_seconds?: number | null;
+                              park_rest_as?: number | null; park_rest_seconds?: number | null;
+                              park_open?: number | null }[]>;
   /**
    * When the PHONE could hear the board, keyed by device_id.
    *
@@ -270,7 +273,13 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // 0.3% claim checkable on real data.
         'ocv_method', 'ocv_v0_5to25min', 'ocv_v1_25to45min', 'ocv_v2_45to65min',
         'ocv_extrapolated', 'ocv_prediction_error_mV',
-        'state_saved_iso', 'reboots', 'rated_cca')];
+        'state_saved_iso', 'reboots', 'rated_cca',
+        // Parked draw. The mean is emitted rather than left to be divided out,
+        // because the pair it comes from is easy to mix up with the other pair
+        // on the same row, and a quiescent mean computed from park_as instead
+        // of park_rest_as reads a radio left on as a parasitic fault.
+        'park_as', 'park_seconds', 'park_rest_as', 'park_rest_seconds',
+        'park_quiescent_mean_mA', 'park_open')];
       const four = (j: string | null) => {
         try { const a = JSON.parse(j ?? '[]'); return [0, 1, 2, 3].map((i) => a?.[i] ?? ''); }
         catch { return ['', '', '', '']; }
@@ -285,7 +294,14 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           r.last_ocv_volts, r.last_ocv_temp_c, iso(r.last_ocv_epoch), r.last_ocv_rested_s,
           OCV_METHOD[r.ocv_method ?? 0] ?? r.ocv_method,
           r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated, err,
-          iso(r.state_saved_at), r.reboots, r.rated_cca));
+          iso(r.state_saved_at), r.reboots, r.rated_cca,
+          r.park_as, r.park_seconds, r.park_rest_as, r.park_rest_seconds,
+          // Blank, never zero, when there is not enough quiescent time to
+          // divide by - an early mean is the modules going to sleep, not a draw.
+          (r.park_rest_as != null && r.park_rest_seconds != null && r.park_rest_seconds > 0)
+            ? (-r.park_rest_as / r.park_rest_seconds * 1000).toFixed(1)
+            : '',
+          r.park_open == null ? '' : (r.park_open ? 1 : 0)));
       }
       add(`estimator/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
     }

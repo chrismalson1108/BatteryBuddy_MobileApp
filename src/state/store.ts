@@ -609,9 +609,15 @@ export const useApp = create<AppState>((set, get) => ({
      * is the only code path that runs every time the two are actually talking.
      */
     try {
+      // ⚠️ READ CONFIG UNCONDITIONALLY, NOT ONLY WHEN A BATTERY IS
+      // COMMISSIONED. `zeroed` is cached from here and the parked-draw
+      // assessment refuses to judge without it; hanging that read off
+      // `battery?.rated_cca` meant an uncommissioned board never reported its
+      // calibration state at all.
+      const cfg = await transport.readConfig();
+      await DB.setDeviceZeroed(info.deviceId, cfg.zeroed);
       const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
       if (battery?.rated_cca) {
-        const cfg = await transport.readConfig();
         if (cfg.ratedCca !== battery.rated_cca
             || (battery.rated_ah && cfg.ratedAh !== battery.rated_ah)) {
           await transport.writeConfig({

@@ -8,6 +8,7 @@ import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
 import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
+import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods } from '../../domain/methods';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
@@ -28,6 +29,7 @@ export default function VehicleScreen() {
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
+  const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -66,6 +68,7 @@ export default function VehicleScreen() {
     if (!deviceId) return;
     setCranks(await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
     setOcv(await DB.listOcv(deviceId, 0, 200));
+    setRawState(await DB.latestEstimatorState(deviceId));
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
@@ -401,6 +404,14 @@ export default function VehicleScreen() {
           })}
         />
 
+        {/* ---------------- what it draws while parked ---------------- *
+         * ⚠️ READ FROM THE STORED ROW, NOT FROM A LIVE CONNECTION. The whole
+         * point of this number is checking it while you are away from the car;
+         * a card that only works with the monitor in range answers the
+         * question at the one moment you do not need to ask it. */}
+        <SectionHeader title="Parked current" />
+        <ParkedDrawCard raw={rawState} zeroed={device?.zeroed} ratedAh={battery?.rated_ah ?? null} />
+
         <SectionHeader
           title="Resting voltage"
           action={ocv.length > 1 ? <Caption>{ocv.length} readings</Caption> : undefined}
@@ -708,6 +719,70 @@ export default function VehicleScreen() {
  * the automatic attempts. Wiring Stop to disconnectByUser would be the app
  * quietly deciding the user no longer wants their monitor.
  */
+/**
+ * The quiescent draw, and whether it is allowed to be called a fault.
+ *
+ * ⚠️ AN UNZEROED BOARD NEVER SHOWS A BAND. assessParasitic returns
+ * 'uncalibrated' in that case and this renders the measurement without a
+ * colour or a verdict, because the channel's worst-case offset is 200 mA -
+ * the same figure that would otherwise be reported as "high". Colouring it
+ * would be blaming the owner's car for our own calibration.
+ */
+function ParkedDrawCard({
+  raw, zeroed, ratedAh,
+}: { raw: DB.EstimatorStateRow | null; zeroed: number | null | undefined; ratedAh: number | null }) {
+  const t = useTheme();
+  const v = assessParasitic({
+    parkRestAs: raw?.park_rest_as ?? null,
+    parkRestSeconds: raw?.park_rest_seconds ?? null,
+    parkAs: raw?.park_as ?? null,
+    parkSeconds: raw?.park_seconds ?? null,
+    // ⚠️ UNKNOWN IS TREATED AS UNZEROED. A board we have never read Config
+    // from must not be presented as calibrated; the safe direction is refusing
+    // to judge.
+    zeroed: zeroed === 1,
+    ratedAh,
+  });
+
+  const colour = v.kind === 'assessed'
+    ? (v.band === 'high' ? t.bad : v.band === 'elevated' ? t.watch : t.good)
+    : t.textFaint;
+
+  return (
+    <Card>
+      <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <Heading>
+          {v.kind === 'assessed' || v.kind === 'uncalibrated' ? fmtMilliamps(v.drawAmps) : '—'}
+        </Heading>
+        {v.kind === 'assessed' ? (
+          <Pill
+            label={v.band === 'high' ? 'Too high' : v.band === 'elevated' ? 'Elevated' : 'Normal'}
+            color={colour}
+          />
+        ) : v.kind === 'uncalibrated' ? (
+          <Pill label="Not calibrated" color={t.watch} />
+        ) : null}
+      </Row>
+      <Caption style={{ marginTop: space.sm }}>{v.detail}</Caption>
+      {raw?.park_seconds != null && raw.park_seconds > 0 && raw.park_as != null ? (
+        <>
+          <Divider />
+          <Row style={{ justifyContent: 'space-between' }}>
+            <Stat label="Parked" value={fmtParked(raw.park_seconds)} />
+            <Stat label="Taken out" value={(Math.abs(raw.park_as) / 3600).toFixed(2)} unit="Ah" />
+          </Row>
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
+function fmtParked(seconds: number): string {
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} h`;
+  return `${(seconds / 86400).toFixed(1)} d`;
+}
+
 function ConnectionBanner({
   isLive, phase, deviceLabel, onConnect, onDisconnect, reconnecting, attempts, onStopRetrying,
 }: {

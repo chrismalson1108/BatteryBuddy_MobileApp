@@ -539,9 +539,14 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
   // since - the board's own rest clock was appended. Only ever append; an
   // existing offset must never move, or every older app misreads every field
   // after the shift.
+  // ⚠️ FOUR LENGTHS ARE VALID NOW. 80 before 0.11.0, 96 before 0.17.0, 104
+  // before 0.21.0, 124 since - the park accumulators were appended. Only ever
+  // append; an existing offset must never move, or every older app misreads
+  // every field after the shift.
+  const park_ = bytes.length >= 124;
   const rest_ = bytes.length >= 104;
   const long_ = bytes.length >= 96;
-  const dv = checkFrame('RawState', bytes, rest_ ? 104 : long_ ? 96 : 80);
+  const dv = checkFrame('RawState', bytes, park_ ? 124 : rest_ ? 104 : long_ ? 96 : 80);
   const f = (o: number): number | null => {
     const v = dv.getFloat32(o, true);
     return Number.isFinite(v) ? v : null;
@@ -570,6 +575,11 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
     ocvExtrapolated: long_ ? f(88) : null,
     resting: rest_ ? dv.getUint8(92) !== 0 : null,
     restedS: rest_ ? dv.getUint32(96, true) : null,
+    parkAs: park_ ? dv.getFloat32(104, true) : null,
+    parkSeconds: park_ ? dv.getUint32(108, true) : null,
+    parkRestAs: park_ ? dv.getFloat32(112, true) : null,
+    parkRestSeconds: park_ ? dv.getUint32(116, true) : null,
+    parkOpen: park_ ? dv.getUint8(120) !== 0 : null,
   };
 }
 

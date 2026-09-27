@@ -141,6 +141,15 @@ export class SimTransport implements Transport {
       ocvMethod: OcvMethod.Extrapolated,
       ocvV0: 12.264, ocvV1: 12.296, ocvV2: 12.310,
       ocvExtrapolated: 12.3209,
+      // ⚠️ A HEALTHY QUIESCENT DRAW, NOT A FAULT. 25 mA over 7200 quiescent
+      // seconds is 180 As. The simulator must not sit permanently above the
+      // warning threshold, or every developer sees the parasitic alert and
+      // stops reading it - which is how a real one gets ignored.
+      parkAs: -240.0,
+      parkSeconds: 7500,
+      parkRestAs: -180.0,
+      parkRestSeconds: 7200,
+      parkOpen: true,
           // The simulated board rests too, so the OCV countdown on the
       // diagnostics screen can be exercised without sitting in a car park.
       resting: true,

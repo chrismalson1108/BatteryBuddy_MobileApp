@@ -481,4 +481,35 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_link_events_device
     ON link_events(device_id, epoch_s);
   `,
+
+  /* v13 - what the car draws while it is switched off.
+   *
+   * ⚠️ THESE COME OFF THE BOARD AND CANNOT BE DERIVED FROM `samples`. That
+   * series quantises current at 0.1 A, so the entire interesting range - a
+   * healthy 25 mA, a suspicious 100 mA, a bad 300 mA - lives inside the first
+   * three counts, and every resting sample recorded on 2026-09-27 read exactly
+   * 0.00 A. The board integrates in double at loop rate; this is the only
+   * place the number exists.
+   *
+   * ⚠️ TWO PAIRS, NOT ONE, AND THE SECOND PAIR IS THE DIAGNOSIS. park_as is
+   * everything taken out since the engine stopped, which is what state of
+   * charge needs. park_rest_as counts only genuinely quiescent passes, which
+   * is where a parasitic fault shows up - so somebody sitting with the radio
+   * on does not read as a fault, and a real fault is not buried inside a large
+   * legitimate draw. Collapsing them into one column loses the distinction the
+   * feature exists to make. */
+  `
+  ALTER TABLE estimator_state ADD COLUMN park_as REAL;
+  ALTER TABLE estimator_state ADD COLUMN park_seconds INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN park_rest_as REAL;
+  ALTER TABLE estimator_state ADD COLUMN park_rest_seconds INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN park_open INTEGER;
+  -- ⚠️ AND THE CALIBRATION FLAG, CACHED ON THE DEVICE ROW. Config.zeroed is
+  -- read live over BLE and was stored nowhere, so it existed only on the
+  -- diagnostics screen while connected. The parked-draw assessment needs it,
+  -- and the whole point of that assessment is reading it while you are AWAY
+  -- from the car - so without this the one screen that must know whether the
+  -- number can be trusted is the one screen that cannot ask.
+  ALTER TABLE devices ADD COLUMN zeroed INTEGER;
+  `,
 ];

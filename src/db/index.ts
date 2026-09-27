@@ -221,6 +221,7 @@ export interface DeviceRow {
   firmware: string | null; hardware: string | null; transport: string;
   peripheral_id: string | null; last_seen_at: number | null;
   clock_epoch_s: number | null; clock_uptime_ms: number | null; created_at: number;
+  zeroed: number | null;
   /** Set when this board was swapped out. It keeps its vehicle_id — see schema v11. */
   replaced_at: number | null;
 }
@@ -339,6 +340,19 @@ export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | nu
  * has no battery-backed RTC, so this pairing is the only way to date a crank
  * event that was captured while the phone was away.
  */
+/**
+ * Cache whether this board's current channel has ever been zeroed.
+ *
+ * ⚠️ NULL MEANS "NOT ASKED", NOT "NO". A board we have never read Config from
+ * must not be presented as uncalibrated, and must not be presented as
+ * calibrated either - the parked-draw assessment treats unknown the same as
+ * unzeroed, because the safe direction is refusing to accuse the car.
+ */
+export async function setDeviceZeroed(deviceId: string, zeroed: boolean): Promise<void> {
+  await (await db()).runAsync('UPDATE devices SET zeroed = ? WHERE device_id = ?',
+    [zeroed ? 1 : 0, deviceId]);
+}
+
 export async function setDeviceClock(deviceId: string, epochS: number, uptimeMs: number): Promise<void> {
   await (await db()).runAsync('UPDATE devices SET clock_epoch_s = ?, clock_uptime_ms = ? WHERE device_id = ?', [epochS, uptimeMs, deviceId]);
 }
@@ -1083,6 +1097,9 @@ export interface EstimatorStateRow {
   state_saved_at: number | null; reboots: number | null; rated_cca: number | null;
   ocv_method: number | null; ocv_v0: number | null; ocv_v1: number | null;
   ocv_v2: number | null; ocv_extrapolated: number | null;
+  park_as: number | null; park_seconds: number | null;
+  park_rest_as: number | null; park_rest_seconds: number | null;
+  park_open: number | null;
 }
 
 /**
@@ -1101,13 +1118,16 @@ export async function recordEstimatorState(
        (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
         last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
         state_saved_at,reboots,rated_cca,
-        ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
+        park_as,park_seconds,park_rest_as,park_rest_seconds,park_open)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [deviceId, readAt, r.anchored ? 1 : 0, r.tripChgAs, r.tripDsgAs,
      JSON.stringify(r.gainsChg), JSON.stringify(r.gainsDsg),
      r.lastOcvVolts, r.lastOcvTempC, r.lastOcvEpoch, r.lastOcvRestedS,
      r.stateSavedAt, r.reboots, r.ratedCca,
-     r.ocvMethod, r.ocvV0, r.ocvV1, r.ocvV2, r.ocvExtrapolated]
+     r.ocvMethod, r.ocvV0, r.ocvV1, r.ocvV2, r.ocvExtrapolated,
+     r.parkAs, r.parkSeconds, r.parkRestAs, r.parkRestSeconds,
+     r.parkOpen == null ? null : (r.parkOpen ? 1 : 0)]
   );
 }
 
@@ -1125,6 +1145,14 @@ export async function maxRebootsSeen(deviceId: string): Promise<number | null> {
   const r = await (await db()).getFirstAsync<{ n: number | null }>(
     'SELECT MAX(reboots) AS n FROM estimator_state WHERE device_id = ?', [deviceId]);
   return r?.n ?? null;
+}
+
+/** The newest reading of the board's accumulators, or null. */
+export async function latestEstimatorState(deviceId: string): Promise<EstimatorStateRow | null> {
+  const r = await (await db()).getFirstAsync<EstimatorStateRow>(
+    'SELECT * FROM estimator_state WHERE device_id = ? ORDER BY read_at DESC LIMIT 1',
+    [deviceId]);
+  return r ?? null;
 }
 
 export async function listEstimatorState(
@@ -1147,12 +1175,14 @@ export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<v
        (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
         last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
         state_saved_at,reboots,rated_cca,
-        ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
+        park_as,park_seconds,park_rest_as,park_rest_seconds,park_open)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [r.device_id, r.read_at, r.anchored, r.trip_chg_as, r.trip_dsg_as,
      r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
      r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca,
-     r.ocv_method, r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated]
+     r.ocv_method, r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated,
+     r.park_as, r.park_seconds, r.park_rest_as, r.park_rest_seconds, r.park_open]
   );
 }
 
