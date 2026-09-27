@@ -124,9 +124,26 @@ been run with the vehicle cable off the busbar.
 ## In a cloud session
 
 No hardware: no BLE, no USB, no ESP32, no flashing, no serial, no iPhone, no iOS
-simulator. No credentials: no `.env.local`, no Supabase token, no EAS token, no
-App Store Connect key - so no `db push`, no `eas update`, no `eas build`, no iOS
-build. Do not go looking for credentials.
+simulator. **No credentials by default**: `.env.local` is git-ignored, so a
+clone has no Supabase token, no EAS token and no App Store Connect key - which
+means no `db push`, no `eas update`, no `eas build` and no iOS build. Do not go
+looking for credentials, and never commit them to make a session work.
+
+⚠️ **IF CREDENTIALS ARE EVER ADDED, THEY COME FROM THE CLOUD ENVIRONMENT'S
+SECRET STORE, NOT FROM THIS REPO** - see the cloud section at the bottom of
+`.env.local.example` for what each one actually unlocks and what it costs.
+The short version: `SUPABASE_ACCESS_TOKEN` administers the WHOLE ACCOUNT, and
+this account owns GoHustlr - a live payments app - because Supabase has no
+per-project token scope (`docs/SUPABASE.md`). The App Store Connect key is
+Admin-scoped and shared with the same app.
+
+⚠️ **AND MOST OF WHAT A CLOUD SESSION NEEDS DOES NOT REQUIRE ANY OF THEM.**
+`npm ci`, `npx tsc --noEmit`, `npx jest`, `pio run` and the host vector suites
+all run with nothing. To analyse recorded data, use the app's own export rather
+than a database token: it already carries cranks, waveforms on their real `tMs`
+axis, OCV with V0/V1/V2 and the fit, the estimator series with the gains split
+into columns, samples, rollups, locations and GPX. That answers the same
+questions as a live query with none of the blast radius.
 
 `npm ci`, `npx tsc --noEmit`, `npx jest`, `git` and `gh` all work, and
 `pip install -U platformio` then `pio run` builds the firmware.
