@@ -129,3 +129,29 @@ describe('pairing the breadcrumbs into gaps', () => {
     expect(gapOverlaps({ downAt: T, upAt: T + 10 }, T + 100, T + 200)).toBe(false);
   });
 });
+
+describe('the retry loop is bounded', () => {
+  const { shouldGiveUp, RECONNECT_GIVE_UP_MS, reconnectDelayMs } = require('../src/domain/link');
+  const T = 1_790_000_000_000;
+
+  it('keeps going through a long car-park absence', () => {
+    expect(shouldGiveUp(T, T + 60_000)).toBe(false);
+    expect(shouldGiveUp(T, T + RECONNECT_GIVE_UP_MS - 1)).toBe(false);
+  });
+
+  it('stops once the phone has plainly left', () => {
+    // ⚠️ THE LOOP ONLY STARTS AFTER A DROP, so the board was in range moments
+    // ago - but the commonest reason a drop never recovers is the driver
+    // walking away, and an unbounded loop then wakes the radio every minute
+    // for the rest of the day.
+    expect(shouldGiveUp(T, T + RECONNECT_GIVE_UP_MS)).toBe(true);
+    expect(shouldGiveUp(T, T + 4 * RECONNECT_GIVE_UP_MS)).toBe(true);
+  });
+
+  it('gives up long after the backoff has settled, not during it', () => {
+    // If the bound were shorter than the ramp, the loop would stop before it
+    // ever reached its cheap steady state - all cost, none of the patience.
+    const rampMs = [0, 1, 2, 3, 4, 5].reduce((a, i) => a + reconnectDelayMs(i), 0);
+    expect(RECONNECT_GIVE_UP_MS).toBeGreaterThan(rampMs * 4);
+  });
+});

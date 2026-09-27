@@ -1182,7 +1182,12 @@ export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<v
      r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
      r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca,
      r.ocv_method, r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated,
-     r.park_as, r.park_seconds, r.park_rest_as, r.park_rest_seconds, r.park_open]
+     r.park_as ?? null, r.park_seconds ?? null,
+     r.park_rest_as ?? null, r.park_rest_seconds ?? null,
+     // The mirror image of the push: Supabase hands back a real boolean and
+     // SQLite stores 1/0. `?? null` on the rest because a row written before
+     // 20260927120000 simply has no such key.
+     r.park_open == null ? null : (r.park_open ? 1 : 0)]
   );
 }
 

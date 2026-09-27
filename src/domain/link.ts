@@ -22,6 +22,25 @@
  */
 export const RECONNECT_BACKOFF_MS = [2_000, 5_000, 10_000, 20_000, 30_000, 60_000] as const;
 
+/**
+ * Stop retrying after this long without a connection.
+ *
+ * ⚠️ "SETTLES RATHER THAN GIVES UP" IS RIGHT FOR A CAR PARK AND WRONG FOR A
+ * PHONE THAT HAS LEFT. The loop only starts after a DROP, so the board was in
+ * range moments ago - but the commonest reason a drop never recovers is that
+ * the driver walked away, and an unbounded loop then wakes the radio every
+ * minute for the rest of the day. tripTracker bounds its watcher for exactly
+ * this reason; so does this. Foreground and the vehicle screen both call
+ * reconnectIfIdle, so giving up here costs a reconnection that would have
+ * happened on the next glance at the app, not one that mattered.
+ */
+export const RECONNECT_GIVE_UP_MS = 30 * 60_000;
+
+/** Has the retry loop been running long enough to stop? */
+export function shouldGiveUp(startedAtMs: number, nowMs: number): boolean {
+  return nowMs - startedAtMs >= RECONNECT_GIVE_UP_MS;
+}
+
 export function reconnectDelayMs(attempt: number): number {
   const i = Math.min(Math.max(0, Math.floor(attempt)), RECONNECT_BACKOFF_MS.length - 1);
   return RECONNECT_BACKOFF_MS[i];

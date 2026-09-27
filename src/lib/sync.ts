@@ -479,7 +479,20 @@ export async function syncToCloud(): Promise<SyncResult> {
       const rows = await DB.estimatorStateForSync(dev.device_id);
       if (!rows.length) continue;
       await upsertChunked('estimator_state',
-        rows.map((r) => ({ ...r, owner_id: ownerId })), 'owner_id,device_id,read_at');
+        // ⚠️ park_open CROSSES A TYPE BOUNDARY AND MUST BE CONVERTED EXPLICITLY.
+        // SQLite has no boolean, so it is stored 1/0; the Supabase column is a
+        // real `boolean`. Pushing the integer relies on PostgREST coercing a
+        // JSON number into a boolean, which Postgres itself refuses
+        // (`column is of type boolean but expression is of type integer`). If
+        // that coercion is not there, the whole chunk fails - and this table
+        // is pushed as a whole-row spread, so it would take the entire
+        // estimator series with it rather than one column. Converting here
+        // costs nothing and does not depend on being right about PostgREST.
+        rows.map((r) => ({
+          ...r,
+          owner_id: ownerId,
+          park_open: r.park_open == null ? null : r.park_open !== 0,
+        })), 'owner_id,device_id,read_at');
     }
 
     await upsertChunked('devices',

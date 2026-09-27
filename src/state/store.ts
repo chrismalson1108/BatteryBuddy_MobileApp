@@ -23,7 +23,7 @@ import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
-import { reconnectDelayMs, sampleFetchSince } from '../domain/link';
+import { reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -140,9 +140,11 @@ let connUnsub: (() => void) | null = null;
  */
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectInFlight = false;
+let reconnectStartedAt = 0;
 
 function cancelReconnect() {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  reconnectStartedAt = 0;
 }
 
 /**
@@ -172,9 +174,14 @@ function releaseDroppedTransport() {
 
 /** Schedule the next attempt, or run one now if `immediate`. */
 function scheduleReconnect(immediate = false) {
+  // ⚠️ READ THE START BEFORE CANCELLING, because cancelReconnect() zeroes it.
+  // Getting this backwards restarted the give-up clock on every scheduled
+  // attempt, which is an unbounded loop wearing a bound's clothes.
+  const prevStart = reconnectStartedAt;
   cancelReconnect();
   const st = useApp.getState();
   if (st.userDisconnected || st.transport) return;
+  reconnectStartedAt = (prevStart !== 0 && !immediate) ? prevStart : Date.now();
 
   const attempts = st.reconnectAttempts;
   const delay = immediate ? 0 : reconnectDelayMs(attempts);
@@ -203,7 +210,7 @@ function scheduleReconnect(immediate = false) {
       const after = useApp.getState();
       if (after.transport) {
         useApp.setState({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
-      } else if (!after.userDisconnected) {
+      } else if (!after.userDisconnected && !shouldGiveUp(reconnectStartedAt, Date.now())) {
         useApp.setState({ reconnectAttempts: after.reconnectAttempts + 1 });
         scheduleReconnect();
       } else {
