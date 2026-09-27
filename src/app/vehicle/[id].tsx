@@ -7,7 +7,7 @@ import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
 import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
-import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
+import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, socFromOcv } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods } from '../../domain/methods';
@@ -96,14 +96,34 @@ export default function VehicleScreen() {
   const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
   const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
+  const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   // Oldest-first so a decline reads left to right, and only settled readings -
   // a half-hour reading sits high and would look like a recovery.
   // ⚠️ MEASUREMENT-GRADE CRANKS ONLY. isMeasurementGrade exists because a crank
   // taken cold, or on a half-flat battery, measures those conditions rather
   // than the battery's health - feeding one into the comparison would put a
   // seasonal artefact next to a real number under a heading about accuracy.
-  const gradeCranks = cranks.filter(isMeasurementGrade);
+  const gradeCranks = cranks.filter((c) => isMeasurementGrade(c, chem));
   const lastGradeCrank = gradeCranks.length ? gradeCranks[0] : null;
+
+  /**
+   * ⚠️ THE COMPARISON PANEL IS FED UNGATED, AND THAT IS DELIBERATE. It used to
+   * read lastGradeCrank, so once the 70 % SOC gate landed a half-charged
+   * battery produced NO resistance numbers anywhere on this screen - the
+   * method comparison went to dashes and the temperature panel disappeared
+   * entirely. That hides the measurement rather than declining to rule on it,
+   * and looking at the measurement is the entire point of the panel.
+   *
+   * Withholding a VERDICT and withholding the DATA are different acts. The
+   * headline gauge and computeSoh still honour the gate; this shows what was
+   * measured and says plainly that it is below the bar.
+   */
+  const lastMeasurableCrank = cranks.find((c) => internalResistance(c) != null) ?? null;
+  const comparisonIsBelowGate =
+    lastMeasurableCrank != null && !isMeasurementGrade(lastMeasurableCrank, chem);
+  const comparisonSocPct = lastMeasurableCrank
+    ? Math.round(socFromOcv(lastMeasurableCrank.vRest, chem, lastMeasurableCrank.tempC ?? 25) * 100)
+    : null;
 
   // Ohms per day from the oldest and newest qualifying cranks. Needs a real
   // span; a slope over two days is noise with a tiny denominator.
@@ -349,13 +369,13 @@ export default function VehicleScreen() {
         <MethodComparison
           title="State of health"
           methods={sohMethods({
-            r0At25: lastGradeCrank?.rInt != null
-              ? resistanceAt25C(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+            r0At25: lastMeasurableCrank?.rInt != null
+              ? resistanceAt25C(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC ?? 25)
               : null,
             ratedCca: battery?.rated_cca ?? null,
-            measuredCca: lastGradeCrank?.ccaEst ?? null,
-            r0At25Cdr: lastGradeCrank?.rInt != null
-              ? resistanceAt25C_Cdr(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+            measuredCca: lastMeasurableCrank?.ccaEst ?? null,
+            r0At25Cdr: lastMeasurableCrank?.rInt != null
+              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC ?? 25)
               : null,
           })}
           hint={
@@ -369,9 +389,16 @@ export default function VehicleScreen() {
                ways on one screen. Saying so is the fix; widening the gate to
                make them agree would be publishing the number the gate exists
                to withhold. */
-            gradeCranks.length < MIN_CRANKS_FOR_A_BAND
-              ? `From the latest crank alone — ${gradeCranks.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed before health is reported above. Shown to compare the methods, not as this battery's health. Tap a row to see what it measures and where it is weak.`
-              : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
+            /* ⚠️ THE CAVEAT LEADS, because the numbers below are percentages
+               and a percentage is read as a verdict whatever sits under it.
+               Two different reasons the health figure above may be absent, and
+               they are not interchangeable: too FEW qualifying cranks, or a
+               crank that does not qualify because the battery was flat. */
+            comparisonIsBelowGate
+              ? `This crank was taken at about ${comparisonSocPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. Shown so you can see the measurement; it is NOT what the health figure above is based on. Tap a row to see what each method measures.`
+              : gradeCranks.length < MIN_CRANKS_FOR_A_BAND
+                ? `From the latest crank alone — ${gradeCranks.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed before health is reported above. Shown to compare the methods, not as this battery's health. Tap a row to see what it measures and where it is weak.`
+                : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
           }
         />
         {/* ⚠️ THE TWO TEMPERATURE CURVES, SHOWN RATHER THAN CHOSEN. The app
@@ -382,14 +409,14 @@ export default function VehicleScreen() {
             nothing on screen saying a choice had been made. Only rendered
             when there is a real crank behind it - an empty comparison of two
             dashes teaches nothing. */}
-        {lastGradeCrank?.rInt != null ? (
+        {lastMeasurableCrank?.rInt != null ? (
           <MethodComparison
             title="Temperature normalisation"
             methods={tempMethods({
-              r0Raw: lastGradeCrank.rInt,
-              tempC: lastGradeCrank.tempC ?? null,
+              r0Raw: lastMeasurableCrank.rInt,
+              tempC: lastMeasurableCrank.tempC ?? null,
             })}
-            hint={`Measured at ${lastGradeCrank.tempC != null ? `${lastGradeCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
+            hint={`Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
         ) : null}
         <MethodComparison

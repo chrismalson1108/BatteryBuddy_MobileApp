@@ -8,7 +8,10 @@
  * lead-acid battery genuinely has a higher internal resistance, and scoring
  * that as degradation produces a confident, entirely wrong verdict.
  */
-import { isMeasurementGrade, MIN_SOC_FOR_SOH, computeSoh } from '../src/domain/estimation';
+import {
+  isMeasurementGrade, MIN_SOC_FOR_SOH, computeSoh, internalResistance,
+  resistanceAt25C_Cdr, ccaFromResistance,
+} from '../src/domain/estimation';
 import { Chemistry, CFlag } from '../src/device/contract';
 
 const crank = (vRest: number, extra: Partial<any> = {}) => ({
@@ -72,5 +75,44 @@ describe('Array.filter passes the index, which this signature survives', () => {
     // would be equal.
     expect(isMeasurementGrade(crank(12.40), Chemistry.Flooded)).toBe(true);
     expect(isMeasurementGrade(crank(12.40), Chemistry.AGM)).toBe(false);
+  });
+});
+
+
+describe('THE GATE WITHHOLDS A VERDICT, NOT THE DATA', () => {
+  // Chris, 2026-09-27: "if the state of charge is below 70%, is it still
+  // reporting everything as it normally would so we could still look at all
+  // the data?" It must, or the gate has quietly become a data filter - and the
+  // whole test campaign depends on being able to look at what was measured on
+  // a battery that is not fully charged.
+  const flat = crank(12.026);   // ~45% charge, the real 2026-09-27 crank
+
+  it('refuses it for health', () => {
+    expect(isMeasurementGrade(flat, Chemistry.Flooded)).toBe(false);
+  });
+
+  it('but the resistance is still computable from it', () => {
+    const r = internalResistance(flat);
+    expect(r).not.toBeNull();
+    expect(r!).toBeGreaterThan(0);
+  });
+
+  it('and so is its temperature-normalised value and implied CCA', () => {
+    const r = internalResistance(flat)!;
+    const r25 = resistanceAt25C_Cdr(r, flat.tempC ?? 25);
+    expect(Number.isFinite(r25)).toBe(true);
+    expect(ccaFromResistance(r25, 25, Chemistry.Flooded)).toBeGreaterThan(0);
+  });
+
+  it('the verdict is absent rather than pessimistic', () => {
+    // ⚠️ NOT "replace". A part-discharged battery reads a high resistance for
+    // physical reasons, and reporting that as wear is the wrong number that
+    // looks right. Unknown is the honest output.
+    const r = computeSoh({
+      cranks: [flat, crank(12.071), crank(12.05)],
+      ratedCca: 640, chemistry: Chemistry.Flooded,
+    });
+    expect(r.band).toBe('unknown');
+    expect(r.band).not.toBe('replace');
   });
 });
