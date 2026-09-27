@@ -107,7 +107,25 @@ export interface SohInputs {
 }
 
 export const R_NEW_ENDPOINT = (cca: number) => 5.4 / cca;
-export const R_NEW_CDR_SLIDE = (cca: number) => 2160 / cca;
+
+/**
+ * The CDR's own lumped constant: R_new ~= 2160 / CCA, IN MILLIOHMS.
+ *
+ * ⚠️ THE UNITS WERE THE BUG, NOT THE CDR. This was `2160 / cca` in OHMS, which
+ * is 1000x too large - 3.6 ohm for a 600 CCA battery - and produced the 199.8 %
+ * that the comment here used to call "the finding", with a caveat saying 2160
+ * was the coulomb constant rather than a resistance. It is a resistance: read
+ * as milliohms it gives 3.6 mOhm at 600 CCA, which is an entirely ordinary
+ * healthy starter battery.
+ *
+ * ⚠️ AND IT AGREES WITH OUR OWN DERIVATION TO WITHIN ~5 %, which is the real
+ * finding and the opposite of the one that was recorded. expectedNewResistance
+ * is (12.6 - 7.2) * CCA_DERATE / CCA = 2.268 / CCA ohm = 2268 / CCA mOhm
+ * against the CDR's 2160. So the CDR's single published number and this repo's
+ * 0.42 derate are the same correction - the 30 s CCA endpoint scaled down to
+ * the millisecond resistance a crank actually sees - arrived at independently.
+ */
+export const R_NEW_CDR_SLIDE = (cca: number) => 2.160 / cca;
 
 /**
  * ⚠️ NOT CLAMPED, AND THAT IS THE WHOLE POINT ON THIS SCREEN. Clamping to
@@ -137,9 +155,8 @@ export function sohMethods(i: SohInputs): MethodResult[] {
     {
       id: 'r0-cdr-slide',
       label: 'Resistance vs 2160/CCA',
-      basis: 'The CDR slide as printed.',
-      // Not editorialising: this is what it computes, on the same data.
-      caveat: 'Yields ~200% for a healthy battery — 2160 is the coulomb constant, not a resistance.',
+      basis: 'The CDR slide as printed, read as milliohms.',
+      caveat: 'The CDR\'s published constant, in milliohms. Agrees with the derived method above to within about 5%.',
       value: can ? sohFrom(r0At25!, R_NEW_CDR_SLIDE(ratedCca!)) : null,
       unit: '%',
     },

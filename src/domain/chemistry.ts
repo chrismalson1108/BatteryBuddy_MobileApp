@@ -20,6 +20,11 @@ import { Chemistry } from '../device/contract';
  * same SoC — using a flooded table on an AGM battery reads roughly 10–15% low,
  * which is exactly the kind of silent error that makes a monitor useless.
  */
+/** The chemistries OCV_TABLE actually has a curve for - see isMeasurementGrade. */
+export const OCV_CHEMISTRIES: ReadonlySet<number> = new Set([
+  Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB, Chemistry.Gel,
+]);
+
 export const OCV_TABLE: Record<Chemistry, readonly number[]> = {
   [Chemistry.Flooded]: [11.30, 11.51, 11.66, 11.81, 11.96, 12.10, 12.28, 12.36, 12.46, 12.58, 12.70],
   [Chemistry.AGM]:     [11.40, 11.58, 11.75, 11.90, 12.05, 12.20, 12.35, 12.50, 12.65, 12.75, 12.85],

@@ -41,9 +41,49 @@ const INTERVAL_MS = 10_000;
  */
 const MAX_ACCURACY_M = 100;
 
+/**
+ * How long the route keeps recording after the monitor goes quiet.
+ *
+ * ⚠️ THE ENGINE SIGNAL IS THE ONLY STOP CONDITION, AND IT ARRIVES OVER THE
+ * RADIO THAT JUST DROPPED. "Engine off, watcher off" is right while the board
+ * is audible; the moment it is not, the watcher has nothing left to tell it
+ * when to stop, so it would either run until the app dies or - as it did
+ * before this - be stopped at the drop and end the route in the middle of a
+ * drive. Neither is acceptable, so the link-lost case gets its own bounded
+ * grace: keep recording, because the car is almost certainly still moving, and
+ * give up after this long rather than never.
+ *
+ * ⚠️ 45 MINUTES IS A COMPROMISE AGAINST THE PHONE'S BATTERY, not a measured
+ * figure. Long enough to cover the drive home from most places the board can
+ * be lost, short enough that a phone left in a parked car does not track all
+ * day. If it ever needs to be longer it should be driven by movement, not by
+ * raising the number.
+ */
+const LINK_LOST_GRACE_MS = 45 * 60_000;
+
 let sub: Location.LocationSubscription | null = null;
 let activeDevice: string | null = null;
 let askedThisSession = false;
+let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearGrace() {
+  if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+}
+
+/**
+ * The monitor went quiet. Keep the route, but arm the stop we no longer have.
+ *
+ * Idempotent: a reconnect storm calls this repeatedly and must not shorten the
+ * grace it already granted.
+ */
+export function noteLinkLost(): void {
+  if (!sub || graceTimer) return;
+  graceTimer = setTimeout(() => { graceTimer = null; void stopTracking(); }, LINK_LOST_GRACE_MS);
+}
+
+/** The monitor is back, so its engine signal governs again. */
+export function noteLinkUp(): void { clearGrace(); }
+
 
 /** Has the user granted foreground location? Never prompts. */
 export async function locationGranted(): Promise<boolean> {
@@ -112,6 +152,7 @@ export async function startTracking(deviceId: string): Promise<void> {
 }
 
 export async function stopTracking(): Promise<void> {
+  clearGrace();
   const s = sub;
   sub = null;
   activeDevice = null;

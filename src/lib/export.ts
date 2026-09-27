@@ -344,6 +344,7 @@ export async function gatherExportInput(
   const rollups: Record<string, any[]> = {};
   const estimator: Record<string, any[]> = {};
   const locations: Record<string, any[]> = {};
+  const linkEvents: Record<string, any[]> = {};
 
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
@@ -370,7 +371,13 @@ export async function gatherExportInput(
       waveforms[d.device_id] = list;
     }
     if (has(sel, 'ocv'))     ocv[d.device_id]     = await DB.listOcv(d.device_id, 0, 5000);
-    if (has(sel, 'samples')) samples[d.device_id] = await DB.listSamples(d.device_id, 0);
+    if (has(sel, 'samples')) {
+      samples[d.device_id] = await DB.listSamples(d.device_id, 0);
+      // Shipped with the samples rather than as its own selection: it is the
+      // caveat ON that file, and an archive that carries the gaps without the
+      // explanation is the case this exists to prevent.
+      linkEvents[d.device_id] = await DB.listLinkEvents(d.device_id, 0, 2 ** 40);
+    }
     if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
     if (has(sel, 'estimator')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
     // The range filter is applied in the builder, so the read is unbounded and
@@ -381,7 +388,7 @@ export async function gatherExportInput(
   return {
     generatedAt: new Date(),
     appVersion,
-    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations,
+    vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, linkEvents,
     // true = include acknowledged. An export that dropped dismissed alerts
     // would hide exactly the ones that were dealt with.
     alerts: has(sel, 'alerts') ? await DB.listAlerts(true) : [],

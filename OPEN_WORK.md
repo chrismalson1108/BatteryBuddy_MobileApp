@@ -277,6 +277,236 @@ Deliberately NOT done, and each needs a decision rather than time:
   in the manifest. iOS uses Apple Maps and needs nothing. The same trap as the
   other project's `mapsAvailable()`.
 
+### H. Asked 2026-09-27, after the first real drive
+
+Recorded when he asked, before any work started. Nothing below is diagnosed
+yet - these are his words turned into items, not findings.
+
+1. **BLE dropped mid-drive and nothing said so.** Find out why if the data can
+   say. Surface the disconnect: the trip should show that it was interrupted
+   rather than quietly ending.
+2. **A drive must survive a disconnect.** The phone keeps logging GPS and the
+   board keeps detecting the drive, so on reconnect the device-side record
+   should be backfilled and stitched to the location track - including where
+   the car finally rested - so the whole trip is recoverable rather than
+   truncated at the drop.
+3. **Auto-connect is finicky.** Sometimes it connects, sometimes not; a manual
+   connect after a failed auto-connect works every time. Wants retry logic,
+   plus a manual override - stop trying, and connect on demand.
+4. **Health reads "Unknown" while the explainer underneath shows a rough state
+   of health.** Two surfaces disagreeing on the same screen.
+5. **Check the OCV readings against the CDR**, and the coulomb counting against
+   the CDR. He can supply the CDR if the repo does not have it.
+6. **Look at the one real crank** from this drive, now that the false-crank
+   gate has stopped storing the other seven.
+7. **Review everything uploaded today** and say whether it looks right.
+8. **Check the resting current** - the draw while the battery is at rest and
+   only the board is running - and confirm it is sane.
+9. **Re-check the flash budget for WiFi** against what the board now reports.
+
+### I. Algorithms against the CDR, audited 2026-09-27
+
+Chris supplied the CDR and Luke's notes. What the code does versus what the
+CDR specifies, measured rather than assumed. Fixed items are in Closed.
+
+**Still open, and each needs a decision rather than code:**
+
+1. **TWO SOH DEFINITIONS ARE LIVE AND THEY DISAGREE BY A FACTOR OF TWO.**
+   `computeSoh` (the headline) uses `soh = 1/ratio`, so R0 at twice R_new
+   reports **50 %**. The CDR specifies `SOH = 100 - ((R0 - R_new)/R_new) x 100`
+   and states plainly "SOH = 0% when R0 is twice of the R_new resistance";
+   Luke restated it ("the % should be current resistance vs double the new
+   resistance"). `methods.ts` already implements the CDR version, which is why
+   the comparison panel and the headline can differ on the same battery.
+   ⚠️ NOT CHANGED, DELIBERATELY. Chris: "I'm not super worried about the stated
+   SOC, SOH and EOL right now", and he asked to be able to compare "what we did
+   in the CDR versus your correction versus what we should be doing". Both are
+   on screen; picking one silently is the thing to avoid.
+
+2. **The CDR's other two SOH conditions are not enforced.** `Temp > 0 C` and a
+   rest of more than 8 hours. The SOC > 70 % gate is now in (see Closed).
+   Adding the temperature gate would refuse the cranks
+   `__tests__/estimation.test.ts` uses to prove -20 C normalisation works -
+   the regression for the "five cold and five warm starts read 41 % health"
+   bug. Refusing cold cranks and normalising them correctly are different
+   claims about what the curve is for.
+
+3. **Coulomb gains are indexed by temperature only; the CDR's LUT is 2D.**
+   `Gains.chg[4]`/`dsg[4]` are four temperature bands. The CDR specifies
+   `G_chg(T, I)` and `G_dsg(T, I)` - a function of temperature AND average
+   current, `LUT_chg(T_avg, I_avg)`. The error-learning step matches
+   (P_chg < 0.2 / > 0.8, and the 0.9/0.1 EMA), but it is updating a
+   lower-dimensional table than the one it was derived for.
+
+4. **Luke's question - is cranking amps delivered a better SOH gauge?** Not
+   answered. His reasoning is sound: a hot engine demands less current, so
+   I_peak confounds battery health with engine drag and oil viscosity. The data
+   to settle it is now all exportable, and `cca_est` is already stored beside
+   `r_int` on every crank, so it is answerable from recorded history.
+
+5. **Luke's question - does OCV feed SOC for coulomb correction?** Yes.
+   `SOC_true = CurveFit(T_avg, V_oc)` is `socFromOcv`, the anchor happens in
+   firmware, and the app records it. The weak link is not the path, it is that
+   the current channel has never been zeroed.
+
+6. **The predictive car-start function does not exist.** The CDR specifies
+   `V_terminal - (R_effective_temp x I_crank) > V_car_start`, which is Luke's
+   "gauge if the car would start". Nothing computes it. All three inputs are
+   already measured.
+
+7. **`delta-R0` warning is not implemented.** The CDR's filtered discrete
+   moving derivative over the last four R0 readings.
+
+### K. FIRMWARE - the log clock can step BACKWARDS, and it took a drive with it
+
+**Measured, not theorised.** In the 2026-09-27 log there is a ~170 s hole
+recorded as 3 s, at 09:50:53 -> 09:50:56. Two independent physical estimates
+agree on its real size: terminal voltage fell 95 mV across it (~170 s at the
+prevailing relaxation slope) and temperature rose 2.69 C (~175 s at the
+prevailing rate). A 2.7 C step in three seconds is not physical, so the
+timestamps are wrong rather than the sensors. Samples before the seam connect
+continuously back to the crank at 09:44:42, which is independently stamped, so
+the PRE-seam side is the correct one and everything after it is ~167 s early.
+
+`Clock.cpp:95` is `setNowUs((int64_t)phoneEpoch * 1000000LL)` - an
+unconditional step to whatever the phone says. Nothing prevents that step being
+backwards, and a log whose stamps go backwards is worse than one that is merely
+wrong: `getSamples(sinceEpoch)` filters against a watermark, so the rows after
+the step are silently dropped. That is how the drive went missing.
+
+⚠️ **THE APP SIDE IS FIXED AND THE FIRMWARE SIDE IS NOT.** The watermark now
+refetches from zero whenever `reboots` has climbed, so the data is recovered -
+but it is recovered carrying wrong timestamps. That matters more than usual
+now, because the OCV extrapolation is defined on elapsed time (5-25, 25-45,
+45-65 min) and the whole point of the current test campaign is fitting
+algorithms to recorded history.
+
+⚠️ **DO NOT GUESS AT THE FIX.** The obvious one - refuse any backward step - is
+wrong: the WROOM-32E has no 32.768 kHz crystal, runs its RTC on an RC
+oscillator at +/-2-5%, and after a long unsynced park a genuine correction can
+legitimately be a large backward step. A blanket refusal would pin the clock to
+whatever the oscillator drifted to. The distinction that probably matters is
+size: a small backward step during a live session is latency and quantisation
+and should be slewed, while a large one after a long gap is a real correction
+and should be stepped. That needs measuring on the board, and this repo has
+already recorded three wrong diagnoses on one fault from reasoning ahead of
+data. A boot-session id in the log would also let the app order records without
+trusting epochs at all - `docs/ARCHITECTURE.md:89` proposes exactly that for
+crank seq, and the same column would serve both.
+
+Not attempted here: no hardware in this session, and the mechanism that put the
+device's clock ~167 s AHEAD of the phone's is not established. Reproducing it
+needs a board, a reboot at a crank, and the serial console.
+
+### L. The coulomb trip, resolved 2026-09-27 (firmware PR #6)
+
+⚠️ **CORRECTION TO AN EARLIER READING IN THIS SESSION.** It was reported that
+the coulomb counter "accumulated +11 A while the battery was at rest". It did
+not. That compared the PHONE's read timestamps against the BOARD's log
+timestamps, which are not the same clock:
+
+- `estimator_state.read_at` is stamped by the phone - real wall clock.
+- `samples.epoch_s` is stamped by the board, from a clock with no crystal.
+
+Against phone time the accumulator was climbing at ~11 A at 09:50-09:52 and had
+flattened by 09:55. Charging at 11 A means the engine was running. The board's
+log claims rest from 09:48:25. Both are self-consistent; **the board's log
+timestamps lag real time by about five minutes over that drive.** Chris said
+the drive was longer than three minutes and the coulomb counter agrees with
+him - it is the log that compressed. That is section K, and it is unfixed.
+
+The 0.00 A at rest in the log is a separate and much smaller thing: samples
+quantise at 0.1 A, and parasitic draw is tens of milliamps, so it rounds to
+zero. Real, but expected, and not evidence of a broken event.
+
+**The genuine defect was the trip window**, and it is fixed in the firmware PR:
+`startTrip()` reset unconditionally while `main.cpp` calls it on every entry
+into Cranking or Charging, and `car::Classifier` has no hysteresis - so every
+crossing of 13.2 V wiped the accumulators mid-drive. The evidence is a
+decrease, 1111.0 -> 1051.4 As, which a monotonic integral cannot produce.
+
+**How far we have to drive, which Chris asked for:** a trip must move 5 % SOC
+of throughput and last 10 minutes before it may move the learned gains. Derived
+rather than picked - the comparison is against an OCV estimate carrying ~2 %
+SOC of its own error, so anything smaller is noise, and the floor is expressed
+against the CDR's own K25 so it scales with the battery. The 2026-09-27 drive
+moved ~4876 As on 640 CCA, about 2.1 %, so it does not qualify: on that battery
+an informative drive is roughly 20 minutes at 11 A.
+
+**STILL OPEN - the durable per-trip record.** Chris asked for the coulomb
+result to be "stored on device with any respective waveform needed so that we
+can always go back and see the coulomb counting", and synced to phone and
+database. Half of that already works and is worth knowing: `tripChgAs` and
+`tripDsgAs` ride `RawEstimatorState`, land in `estimator_state`, sync to
+Supabase and are written to `estimator/*.csv` by the export - so with the trip
+fix the recorded series is already per-drive and reviewable after the fact.
+
+What is missing is a **closed-out trip summary that survives a reboot with no
+phone present**: start and end epoch, charge in, charge out, temperature
+average, the crank seq that opened it, and whether it qualified to teach. It
+should mirror the crank record - a ring in `Store` with a seq, `saveTrip` /
+`loadTrip` / `tripCount`, the same acked/durable watermarks - plus a
+characteristic and two opcodes on the wire, an app decoder, a `trips` table and
+a line in the export. ⚠️ **This reverses the "app-side only, no contract
+change" decision taken earlier the same day**; that was the right call for trip
+CONTINUITY across a BLE drop, and this is a different requirement that does
+need the wire. Deliberately not started rather than half-shipped: it is a
+contract change, and the contract is written twice and drifts silently.
+
+### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Not started.
+
+Recorded when he asked, before any work. His words, turned into requirements:
+
+1. **Measure the current the car draws while it is switched off** - the quiet
+   draw with the key out, accumulated since the car was last turned off.
+2. **Show it in the app**: how much has been drawn since the car went off, and
+   whether it looks abnormal.
+3. **Warn on an abnormal draw.** His example is the right order of magnitude:
+   sustained ~200 mA is a problem, and normal should be well below that.
+4. **A "disconnect the device" path** if the draw is high enough to threaten
+   the battery, judged against state of charge.
+5. **Working end to end** - board, phone, database.
+
+⚠️ **THE MEASUREMENT DOES NOT EXIST YET AT THIS RESOLUTION, AND THAT IS THE
+FIRST PROBLEM TO SOLVE, NOT A DETAIL.** Three things stand between us and this
+number, all measured on 2026-09-27:
+
+- **The logged current quantises at 0.1 A.** Every resting sample that day read
+  exactly 0.00 A with occasional +/-0.10 flickers. A 200 mA fault is two counts
+  and a 30 mA healthy draw is zero. The thing the feature exists to detect is
+  at or below the storage resolution of the series it would be detected from.
+- **The current channel has never been zeroed.** Worst-case offset through the
+  100 microohm shunt is +/-200 mA - which is exactly the fault threshold he
+  named. Until `zero` is run with the vehicle cable off the busbar, a perfectly
+  healthy car and a genuinely faulty one are indistinguishable.
+- **The board's log clock compresses** (section K), so amp-seconds integrated
+  against log timestamps inherit that error.
+
+So the honest order is: zero the channel, fix or bound the log clock, establish
+what the resting current actually reads on a known-good car, and only then draw
+a threshold. A warning shipped before that would fire on the offset.
+
+⚠️ **AND IT MUST NOT BE BUILT FROM `samples`.** The parasitic draw wants a
+long, low-current integral, which is the opposite of what a 0.1 A series can
+support. The device already integrates continuously in `Soc::Tracker` at loop
+rate in double precision - that is where a park accumulator belongs, alongside
+the trip accumulator, as a "since the car went off" amp-second counter that
+resets on the next crank. It is the same shape as the trip work in section L
+and should share its durable record rather than growing a second mechanism.
+
+**His other question, answered:** yes, coulomb counting is stored and usable
+today - `tripChgAs`/`tripDsgAs` reach the phone on `RawEstimatorState`, land in
+`estimator_state`, sync to Supabase and are written to `estimator/*.csv`. Crank
+waveforms are already stored, synced and exported. What does NOT exist is a
+waveform captured across a TRIP (as opposed to a crank), and the durable
+closed-out trip summary in section L.
+
+### J. WiFi - CLOSED 2026-09-27
+
+Chris: "SPI flash is 4MB so it is too small for Wifi for now. We will worry
+about that at a later time." Section G stands as the measurement; nothing more
+is to be done until a higher-flash module is fitted.
+
 ### E. Streamline battery setup
 He asked why Ah is needed at all. It is the coulomb-counting denominator, but
 most of what commissioning asks for could be derived from the CCA rating and a

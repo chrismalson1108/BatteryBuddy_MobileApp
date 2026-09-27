@@ -13,6 +13,7 @@ import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
   CCA_DERATE,
   R_TEMP_BETA_K,
+  cdrTempFactor,
   baselineFromCranks,
   displaySoh,
   isMeasurementGrade,
@@ -34,7 +35,12 @@ const CHEM = Chemistry.Flooded;
 function cranksAt(mult: number, tempC: number, ratedCca = RATED, n = 10): CrankEvent[] {
   const rNew = expectedNewResistance(ratedCca, CHEM);
   // Present the resistance as it would actually be MEASURED at this temperature.
-  const rMeasured = rNew * mult * Math.exp(R_TEMP_BETA_K * (1 / (tempC + 273.15) - 1 / 298.15));
+  // ⚠️ BUILT WITH THE SAME CURVE THE CODE NORMALISES WITH, which is now the
+  // CDR's piecewise gains rather than Arrhenius (Chris, 2026-09-27: "the
+  // Arrhenius wasn't very good... we should not use that"). If this line and
+  // resistanceAt25C_Cdr ever disagree, every temperature test below silently
+  // stops testing normalisation and starts testing the gap between two curves.
+  const rMeasured = rNew * mult * cdrTempFactor(tempC);
   const iPeak = -250;
   return Array.from({ length: n }, (_, i) => ({
     seq: i + 1,

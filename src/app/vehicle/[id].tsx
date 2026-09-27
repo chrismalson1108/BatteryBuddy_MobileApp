@@ -6,8 +6,9 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
-import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
+import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, socFromOcv } from '../../domain/chemistry';
+import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods } from '../../domain/methods';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
@@ -22,12 +23,13 @@ export default function VehicleScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
 
-  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnectByUser, reconnectIfIdle, refreshFleet, deleteVehicle: removeVehicle } = useApp();
+  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnectByUser, reconnectIfIdle, reconnecting, reconnectAttempts, stopReconnecting, refreshFleet, deleteVehicle: removeVehicle } = useApp();
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
+  const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -66,6 +68,7 @@ export default function VehicleScreen() {
     if (!deviceId) return;
     setCranks(await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
     setOcv(await DB.listOcv(deviceId, 0, 200));
+    setRawState(await DB.latestEstimatorState(deviceId));
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
@@ -93,14 +96,34 @@ export default function VehicleScreen() {
   const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
   const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
+  const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   // Oldest-first so a decline reads left to right, and only settled readings -
   // a half-hour reading sits high and would look like a recovery.
   // ⚠️ MEASUREMENT-GRADE CRANKS ONLY. isMeasurementGrade exists because a crank
   // taken cold, or on a half-flat battery, measures those conditions rather
   // than the battery's health - feeding one into the comparison would put a
   // seasonal artefact next to a real number under a heading about accuracy.
-  const gradeCranks = cranks.filter(isMeasurementGrade);
+  const gradeCranks = cranks.filter((c) => isMeasurementGrade(c, chem));
   const lastGradeCrank = gradeCranks.length ? gradeCranks[0] : null;
+
+  /**
+   * ⚠️ THE COMPARISON PANEL IS FED UNGATED, AND THAT IS DELIBERATE. It used to
+   * read lastGradeCrank, so once the 70 % SOC gate landed a half-charged
+   * battery produced NO resistance numbers anywhere on this screen - the
+   * method comparison went to dashes and the temperature panel disappeared
+   * entirely. That hides the measurement rather than declining to rule on it,
+   * and looking at the measurement is the entire point of the panel.
+   *
+   * Withholding a VERDICT and withholding the DATA are different acts. The
+   * headline gauge and computeSoh still honour the gate; this shows what was
+   * measured and says plainly that it is below the bar.
+   */
+  const lastMeasurableCrank = cranks.find((c) => internalResistance(c) != null) ?? null;
+  const comparisonIsBelowGate =
+    lastMeasurableCrank != null && !isMeasurementGrade(lastMeasurableCrank, chem);
+  const comparisonSocPct = lastMeasurableCrank
+    ? Math.round(socFromOcv(lastMeasurableCrank.vRest, chem, lastMeasurableCrank.tempC ?? 25) * 100)
+    : null;
 
   // Ohms per day from the oldest and newest qualifying cranks. Needs a real
   // span; a slope over two days is noise with a tiny denominator.
@@ -247,6 +270,9 @@ export default function VehicleScreen() {
             }
           }}
           onDisconnect={() => void disconnectByUser()}
+          reconnecting={reconnecting}
+          attempts={reconnectAttempts}
+          onStopRetrying={stopReconnecting}
         />
 
         {syncProgress ? (
@@ -343,16 +369,37 @@ export default function VehicleScreen() {
         <MethodComparison
           title="State of health"
           methods={sohMethods({
-            r0At25: lastGradeCrank?.rInt != null
-              ? resistanceAt25C(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+            r0At25: lastMeasurableCrank?.rInt != null
+              ? resistanceAt25C(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC ?? 25)
               : null,
             ratedCca: battery?.rated_cca ?? null,
-            measuredCca: lastGradeCrank?.ccaEst ?? null,
-            r0At25Cdr: lastGradeCrank?.rInt != null
-              ? resistanceAt25C_Cdr(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+            measuredCca: lastMeasurableCrank?.ccaEst ?? null,
+            r0At25Cdr: lastMeasurableCrank?.rInt != null
+              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC ?? 25)
               : null,
           })}
-          hint="Tap a row to see what it measures and where it is weak."
+          hint={
+            /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
+               computeSoh takes a median of up to ten and refuses a band under
+               MIN_CRANKS_FOR_A_BAND, because a single cold-soaked start should
+               not condemn a battery and a single warm one should not exonerate
+               it. This panel compares METHODS on the latest crank, so with too
+               few cranks it printed a confident-looking percentage directly
+               below a headline reading Unknown - the same battery answered two
+               ways on one screen. Saying so is the fix; widening the gate to
+               make them agree would be publishing the number the gate exists
+               to withhold. */
+            /* ⚠️ THE CAVEAT LEADS, because the numbers below are percentages
+               and a percentage is read as a verdict whatever sits under it.
+               Two different reasons the health figure above may be absent, and
+               they are not interchangeable: too FEW qualifying cranks, or a
+               crank that does not qualify because the battery was flat. */
+            comparisonIsBelowGate
+              ? `This crank was taken at about ${comparisonSocPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. Shown so you can see the measurement; it is NOT what the health figure above is based on. Tap a row to see what each method measures.`
+              : gradeCranks.length < MIN_CRANKS_FOR_A_BAND
+                ? `From the latest crank alone — ${gradeCranks.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed before health is reported above. Shown to compare the methods, not as this battery's health. Tap a row to see what it measures and where it is weak.`
+                : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
+          }
         />
         {/* ⚠️ THE TWO TEMPERATURE CURVES, SHOWN RATHER THAN CHOSEN. The app
             normalises with Arrhenius and the CDR specifies piecewise gains;
@@ -362,14 +409,14 @@ export default function VehicleScreen() {
             nothing on screen saying a choice had been made. Only rendered
             when there is a real crank behind it - an empty comparison of two
             dashes teaches nothing. */}
-        {lastGradeCrank?.rInt != null ? (
+        {lastMeasurableCrank?.rInt != null ? (
           <MethodComparison
             title="Temperature normalisation"
             methods={tempMethods({
-              r0Raw: lastGradeCrank.rInt,
-              tempC: lastGradeCrank.tempC ?? null,
+              r0Raw: lastMeasurableCrank.rInt,
+              tempC: lastMeasurableCrank.tempC ?? null,
             })}
-            hint={`Measured at ${lastGradeCrank.tempC != null ? `${lastGradeCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
+            hint={`Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
         ) : null}
         <MethodComparison
@@ -383,6 +430,14 @@ export default function VehicleScreen() {
             sohHistory: [],
           })}
         />
+
+        {/* ---------------- what it draws while parked ---------------- *
+         * ⚠️ READ FROM THE STORED ROW, NOT FROM A LIVE CONNECTION. The whole
+         * point of this number is checking it while you are away from the car;
+         * a card that only works with the monitor in range answers the
+         * question at the one moment you do not need to ask it. */}
+        <SectionHeader title="Parked current" />
+        <ParkedDrawCard raw={rawState} zeroed={device?.zeroed} ratedAh={battery?.rated_ah ?? null} />
 
         <SectionHeader
           title="Resting voltage"
@@ -677,28 +732,130 @@ export default function VehicleScreen() {
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * ⚠️ THE RETRY LOOP HAS TO BE VISIBLE AND IT HAS TO BE STOPPABLE. Chris's
+ * report was that auto-connect "sometimes" works and a manual connect after it
+ * fails works every time - so an invisible retry is worse than none: he taps
+ * connect, the loop's own attempt is already in flight, and the tap appears to
+ * do nothing. Showing the attempt and offering a way to call it off is what
+ * makes the manual path usable, which is why Stop is a real control here and
+ * not a debug affordance.
+ *
+ * ⚠️ STOP IS NOT DISCONNECT. disconnectByUser means "leave the board alone"
+ * and suppresses reconnection until the user asks again; this only calls off
+ * the automatic attempts. Wiring Stop to disconnectByUser would be the app
+ * quietly deciding the user no longer wants their monitor.
+ */
+/**
+ * The quiescent draw, and whether it is allowed to be called a fault.
+ *
+ * ⚠️ AN UNZEROED BOARD NEVER SHOWS A BAND. assessParasitic returns
+ * 'uncalibrated' in that case and this renders the measurement without a
+ * colour or a verdict, because the channel's worst-case offset is 200 mA -
+ * the same figure that would otherwise be reported as "high". Colouring it
+ * would be blaming the owner's car for our own calibration.
+ */
+function ParkedDrawCard({
+  raw, zeroed, ratedAh,
+}: { raw: DB.EstimatorStateRow | null; zeroed: number | null | undefined; ratedAh: number | null }) {
+  const t = useTheme();
+  const v = assessParasitic({
+    parkRestAs: raw?.park_rest_as ?? null,
+    parkRestSeconds: raw?.park_rest_seconds ?? null,
+    parkAs: raw?.park_as ?? null,
+    parkSeconds: raw?.park_seconds ?? null,
+    // ⚠️ UNKNOWN IS TREATED AS UNZEROED. A board we have never read Config
+    // from must not be presented as calibrated; the safe direction is refusing
+    // to judge.
+    zeroed: zeroed === 1,
+    ratedAh,
+  });
+
+  const colour = v.kind === 'assessed'
+    ? (v.band === 'high' ? t.bad : v.band === 'elevated' ? t.watch : t.good)
+    : t.textFaint;
+
+  return (
+    <Card>
+      <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <Heading>
+          {v.kind === 'assessed' || v.kind === 'uncalibrated' ? fmtMilliamps(v.drawAmps) : '—'}
+        </Heading>
+        {v.kind === 'assessed' ? (
+          <Pill
+            label={v.band === 'high' ? 'Too high' : v.band === 'elevated' ? 'Elevated' : 'Normal'}
+            color={colour}
+          />
+        ) : v.kind === 'uncalibrated' ? (
+          <Pill label="Not calibrated" color={t.watch} />
+        ) : null}
+      </Row>
+      <Caption style={{ marginTop: space.sm }}>{v.detail}</Caption>
+      {raw?.park_seconds != null && raw.park_seconds > 0 && raw.park_as != null ? (
+        <>
+          <Divider />
+          <Row style={{ justifyContent: 'space-between' }}>
+            <Stat label="Parked" value={fmtParked(raw.park_seconds)} />
+            <Stat label="Taken out" value={(Math.abs(raw.park_as) / 3600).toFixed(2)} unit="Ah" />
+          </Row>
+        </>
+      ) : null}
+    </Card>
+  );
+}
+
+function fmtParked(seconds: number): string {
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 86400) return `${(seconds / 3600).toFixed(1)} h`;
+  return `${(seconds / 86400).toFixed(1)} d`;
+}
+
 function ConnectionBanner({
-  isLive, phase, deviceLabel, onConnect, onDisconnect,
-}: { isLive: boolean; phase: string; deviceLabel: string | null; onConnect: () => void; onDisconnect: () => void }) {
+  isLive, phase, deviceLabel, onConnect, onDisconnect, reconnecting, attempts, onStopRetrying,
+}: {
+  isLive: boolean; phase: string; deviceLabel: string | null;
+  onConnect: () => void; onDisconnect: () => void;
+  reconnecting: boolean; attempts: number; onStopRetrying: () => void;
+}) {
   const t = useTheme();
   const connecting = ['connecting', 'discovering', 'scanning'].includes(phase);
-  const color = isLive ? t.good : connecting ? t.watch : t.textFaint;
+  const busy = connecting || reconnecting;
+  const color = isLive ? t.good : busy ? t.watch : t.textFaint;
+
+  const title = isLive ? 'Live'
+    : connecting ? 'Connecting…'
+    : reconnecting ? `Reconnecting…${attempts > 0 ? ` (attempt ${attempts + 1})` : ''}`
+    : deviceLabel ? 'Not connected'
+    : 'No monitor paired';
+
+  const detail = isLive ? 'Streaming from the monitor'
+    : reconnecting ? 'Lost the monitor — retrying automatically'
+    : deviceLabel ? `Tap to connect to ${deviceLabel}`
+    : 'Tap to pair a BatteryBuddy';
+
   return (
-    <Pressable onPress={isLive ? onDisconnect : onConnect}>
-      <View style={{
-        flexDirection: 'row', alignItems: 'center', gap: space.md,
-        padding: space.md, borderRadius: radius.md,
-        backgroundColor: color + '15', borderWidth: 1, borderColor: color + '35',
-      }}>
-        <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: color }} />
-        <View style={{ flex: 1 }}>
-          <Text style={[T.label, { color }]}>
-            {isLive ? 'Live' : connecting ? 'Connecting…' : deviceLabel ? 'Not connected' : 'No monitor paired'}
-          </Text>
-          <Caption>{isLive ? 'Streaming from the monitor' : deviceLabel ? `Tap to connect to ${deviceLabel}` : 'Tap to pair a BatteryBuddy'}</Caption>
-        </View>
-      </View>
-    </Pressable>
+    <View style={{
+      flexDirection: 'row', alignItems: 'center', gap: space.md,
+      padding: space.md, borderRadius: radius.md,
+      backgroundColor: color + '15', borderWidth: 1, borderColor: color + '35',
+    }}>
+      <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: color }} />
+      <Pressable style={{ flex: 1 }} onPress={isLive ? onDisconnect : onConnect}>
+        <Text style={[T.label, { color }]}>{title}</Text>
+        <Caption>{detail}</Caption>
+      </Pressable>
+      {reconnecting && !isLive ? (
+        <Pressable
+          onPress={onStopRetrying}
+          accessibilityRole="button"
+          accessibilityLabel="Stop trying to reconnect"
+          hitSlop={8}
+          style={{ paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: color + '55' }}
+        >
+          <Text style={[T.label, { color }]}>Stop</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 

@@ -451,4 +451,65 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_devices_vehicle_live
     ON devices(vehicle_id, replaced_at);
   `,
+
+  /* v12 - when the link was up, so a drive can say where it stopped watching.
+   *
+   * ⚠️ A GAP IN THE DATA HAS TWO CAUSES AND THEY MEAN OPPOSITE THINGS. Nothing
+   * recorded between 09:48 and 10:48 is either "the car sat still for an hour"
+   * or "the phone lost the monitor and we have no idea what happened" - and on
+   * 2026-09-27 the app drew the first when the truth was the second, because
+   * the only evidence it kept was the absence of rows. A trip page that cannot
+   * tell those apart will confidently draw a drive that ends where the radio
+   * dropped, which is a wrong number that looks right.
+   *
+   * ⚠️ IT IS THE PHONE'S VIEW, NOT THE BOARD'S. The device keeps logging
+   * whether or not anyone is connected; these rows say when WE could hear it.
+   * That is exactly the distinction needed to decide whether a hole in the log
+   * is real or just unobserved, so it must never be inferred from the samples
+   * it exists to explain.
+   *
+   * `reason` is free text for the radio's own words and is for humans reading
+   * a trip, never for logic - a CoreBluetooth message is not a stable enum. */
+  `
+  CREATE TABLE IF NOT EXISTS link_events (
+    device_id TEXT    NOT NULL,
+    epoch_s   INTEGER NOT NULL,
+    event     TEXT    NOT NULL,
+    reason    TEXT,
+    PRIMARY KEY (device_id, epoch_s, event)
+  );
+  CREATE INDEX IF NOT EXISTS idx_link_events_device
+    ON link_events(device_id, epoch_s);
+  `,
+
+  /* v13 - what the car draws while it is switched off.
+   *
+   * ⚠️ THESE COME OFF THE BOARD AND CANNOT BE DERIVED FROM `samples`. That
+   * series quantises current at 0.1 A, so the entire interesting range - a
+   * healthy 25 mA, a suspicious 100 mA, a bad 300 mA - lives inside the first
+   * three counts, and every resting sample recorded on 2026-09-27 read exactly
+   * 0.00 A. The board integrates in double at loop rate; this is the only
+   * place the number exists.
+   *
+   * ⚠️ TWO PAIRS, NOT ONE, AND THE SECOND PAIR IS THE DIAGNOSIS. park_as is
+   * everything taken out since the engine stopped, which is what state of
+   * charge needs. park_rest_as counts only genuinely quiescent passes, which
+   * is where a parasitic fault shows up - so somebody sitting with the radio
+   * on does not read as a fault, and a real fault is not buried inside a large
+   * legitimate draw. Collapsing them into one column loses the distinction the
+   * feature exists to make. */
+  `
+  ALTER TABLE estimator_state ADD COLUMN park_as REAL;
+  ALTER TABLE estimator_state ADD COLUMN park_seconds INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN park_rest_as REAL;
+  ALTER TABLE estimator_state ADD COLUMN park_rest_seconds INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN park_open INTEGER;
+  -- ⚠️ AND THE CALIBRATION FLAG, CACHED ON THE DEVICE ROW. Config.zeroed is
+  -- read live over BLE and was stored nowhere, so it existed only on the
+  -- diagnostics screen while connected. The parked-draw assessment needs it,
+  -- and the whole point of that assessment is reading it while you are AWAY
+  -- from the car - so without this the one screen that must know whether the
+  -- number can be trusted is the one screen that cannot ask.
+  ALTER TABLE devices ADD COLUMN zeroed INTEGER;
+  `,
 ];

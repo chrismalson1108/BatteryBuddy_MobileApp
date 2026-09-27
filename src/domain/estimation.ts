@@ -19,6 +19,7 @@ import {
   ccaFactor,
   chargeAcceptance,
   ocvFromSoc,
+  OCV_CHEMISTRIES,
   restConfidence,
   socFromOcv,
   REST,
@@ -241,7 +242,7 @@ function referenceOcv(chemistry: Chemistry): number {
 /** CCA implied by a resistance. Pass the measured resistance and its temperature. */
 export function ccaFromResistance(rOhm: number, tempC = 25, chemistry = Chemistry.Flooded): number {
   if (rOhm <= 0) return 0;
-  const r25 = resistanceAt25C(rOhm, tempC);
+  const r25 = resistanceAt25C_Cdr(rOhm, tempC);
   return Math.round(((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / r25);
 }
 
@@ -276,10 +277,48 @@ export const MIN_REST_V = 11.0;
  * summary — so its own quality bits are honoured rather than second-guessed.
  * The voltage floor is defence in depth for a build whose flags are wrong.
  */
-export function isMeasurementGrade(c: CrankEvent): boolean {
+/**
+ * The CDR's own admission gate for a resistance health measurement:
+ * SOC > 70 %, temperature > 0 C, taken on a crank after a real rest.
+ *
+ * ⚠️ A HALF-FLAT BATTERY HAS A GENUINELY HIGHER INTERNAL RESISTANCE, AND THAT
+ * IS NOT DEGRADATION. Without this gate a discharged battery is scored as a
+ * worn one, and the number looks entirely reasonable. Measured on Millennium
+ * Falcon: both of its cranks rested at 12.03 V and 12.07 V - about 45 % and
+ * 48 % SOC on the flooded curve, where 70 % is 12.36 V - and produced R0 near
+ * 9.5 mOhm against an expected-new 3.5 mOhm. Scored as health that is a dead
+ * battery; gated as the CDR specifies it is simply not a valid sample, which
+ * is the honest answer and the one Luke asked for.
+ *
+ * ⚠️ THE CDR'S OTHER TWO CONDITIONS ARE NOT ENFORCED HERE, DELIBERATELY. It
+ * also specifies Temp > 0 C and a rest of more than 8 hours. Neither is
+ * implemented yet, and adding the temperature one would refuse the very cranks
+ * that __tests__/estimation.test.ts uses to prove the -20 C normalisation is
+ * applied correctly - the regression guarding the "five cold and five warm
+ * starts read 41 % health" bug. Refusing cold cranks outright and normalising
+ * them correctly are different claims about what the curve is for, and that is
+ * a decision for Chris and Luke rather than a gap to quietly close. Recorded
+ * in OPEN_WORK.md instead.
+ */
+export const MIN_SOC_FOR_SOH = 0.70;
+
+/**
+ * ⚠️ THE SECOND PARAMETER IS NARROWED BECAUSE Array.filter PASSES THE INDEX.
+ * `cranks.filter(isMeasurementGrade)` hands element, INDEX, array - so a plain
+ * `chem = Chemistry.Flooded` default is overridden by 0, 1, 2, 3... and
+ * OCV_TABLE[4] is undefined, which crashes inside socFromOcv on the fifth
+ * crank. Flooded happens to be 0, so the first element always looked fine.
+ * Validating the argument rather than trusting the default makes the
+ * point-free call safe wherever it already exists.
+ */
+export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
+  const chem: Chemistry = (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg))
+    ? chemArg as Chemistry
+    : Chemistry.Flooded;
   if (c.flags & CFlag.NO_START) return false;        // never rested between attempts
   if (c.flags & CFlag.REST_UNCERTAIN) return false;  // firmware says R_int is soft
-  return c.vRest >= MIN_REST_V;
+  if (c.vRest < MIN_REST_V) return false;
+  return socFromOcv(c.vRest, chem, c.tempC ?? 25) >= MIN_SOC_FOR_SOH;
 }
 
 /**
@@ -296,6 +335,19 @@ export function isMeasurementGrade(c: CrankEvent): boolean {
  *
  * Anything user-facing reads health through this, never off `.soh` directly.
  */
+/**
+ * How many measurement-grade cranks a definite health band needs.
+ *
+ * ⚠️ EXPORTED SO THE SCREEN CANNOT DISAGREE WITH THE GATE. It was a local
+ * const inside computeSoh, and "How this is calculated" renders a state of
+ * health from the LAST crank alone - so with two usable cranks the headline
+ * correctly said Unknown while the panel underneath printed a number. Two
+ * surfaces, one battery, two answers, and the one with more detail looked more
+ * authoritative. A second hard-coded 3 in the screen would have drifted the
+ * same way, so both now read this.
+ */
+export const MIN_CRANKS_FOR_A_BAND = 3;
+
 export function displaySoh(soh: SohResult | null | undefined): number | null {
   if (!soh || soh.band === 'unknown') return null;
   return soh.soh;
@@ -352,7 +404,7 @@ export function baselineFromCranks(cranks: CrankEvent[], min = 3, take = 5): num
     .filter((x): x is { r: number; tempC: number | null } => x.r != null && x.r > 0)
     .slice(0, take);
   if (earliest.length < min) return null;
-  const norm = earliest.map((x) => resistanceAt25C(x.r, x.tempC ?? 25)).sort((a, b) => a - b);
+  const norm = earliest.map((x) => resistanceAt25C_Cdr(x.r, x.tempC ?? 25)).sort((a, b) => a - b);
   return norm[Math.floor(norm.length / 2)];
 }
 
@@ -411,7 +463,7 @@ export function computeSoh(input: SohInput): SohResult {
   const resistances = recent
     .map((c) => {
       const r = internalResistance(c);
-      return r != null && r > 0 ? resistanceAt25C(r, c.tempC ?? 25) : null;
+      return r != null && r > 0 ? resistanceAt25C_Cdr(r, c.tempC ?? 25) : null;
     })
     .filter((r): r is number => r != null)
     .sort((a, b) => a - b);
@@ -505,7 +557,6 @@ export function computeSoh(input: SohInput): SohResult {
   // cold-soaked start should not condemn a battery and a single warm one should
   // not exonerate it; honouring that everywhere except the final label is
   // exactly the case the median exists to prevent.
-  const MIN_CRANKS_FOR_A_BAND = 3;
   const band: SohResult['band'] =
     resistances.length < MIN_CRANKS_FOR_A_BAND ? 'unknown'
       : soh < SOH_REPLACE_BELOW ? 'replace'
@@ -537,7 +588,7 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
       // 25 °C quantity. Fitting raw readings makes a cold winter look like
       // rapid degradation and predicts a failure that is not coming.
       const r = internalResistance(c);
-      return { t: c.epochS, r: r != null && r > 0 ? resistanceAt25C(r, c.tempC ?? 25) : null };
+      return { t: c.epochS, r: r != null && r > 0 ? resistanceAt25C_Cdr(r, c.tempC ?? 25) : null };
     })
     .filter((p): p is { t: number; r: number } => p.t != null && p.r != null && p.r > 0)
     .sort((a, b) => a.t - b.t);

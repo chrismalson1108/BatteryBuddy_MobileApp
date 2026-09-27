@@ -5,6 +5,8 @@
  * seriously — it sits next to real ones under a heading about accuracy.
  */
 import { socMethods, sohMethods, eolMethods, R_NEW_ENDPOINT, R_NEW_CDR_SLIDE } from '../src/domain/methods';
+import { expectedNewResistance } from '../src/domain/estimation';
+import { Chemistry } from '../src/device/contract';
 
 const by = (rs: ReturnType<typeof sohMethods>, id: string) => rs.find((r) => r.id === id)!;
 
@@ -29,12 +31,22 @@ describe('state of health', () => {
     const r = sohMethods({ r0At25: R_NEW_ENDPOINT(cca), ratedCca: cca, measuredCca: null });
     expect(by(r, 'r0-endpoint').value).toBeCloseTo(100, 1);
   });
-  test('and the CDR slide method does not — which is why it is shown', () => {
+  test('and the CDR slide method AGREES with it, once read in the right units', () => {
+    // ⚠️ THIS TEST USED TO ASSERT > 150 %, AND THE 199.8 % IT PINNED WAS OUR
+    // OWN UNIT ERROR RATHER THAN A FINDING ABOUT THE CDR. R_new ~= 2160/CCA is
+    // in MILLIOHMS - 3.6 mOhm at 600 CCA, an ordinary healthy starter battery -
+    // and it was implemented in ohms, 1000x too large. Read correctly it lands
+    // within a few percent of our own derivation, because the CDR's published
+    // constant and this repo's CCA_DERATE are the same correction arrived at
+    // independently: the 30 s CCA endpoint scaled to the millisecond
+    // resistance a crank actually sees.
     const r = sohMethods({ r0At25: R_NEW_ENDPOINT(cca), ratedCca: cca, measuredCca: null });
     const slide = by(r, 'r0-cdr-slide').value!;
-    // ~199.8%. Unclamped on purpose: clamping made both methods read 100% and
-    // the comparison showed nothing.
-    expect(slide).toBeGreaterThan(150);
+    const derived = by(r, 'r0-endpoint').value!;
+    expect(slide).toBeLessThan(150);
+    // The endpoint constant is undersated relative to the CDR's, so the slide
+    // reads a healthy battery as somewhat worse rather than absurdly better.
+    expect(Math.abs(slide - derived)).toBeLessThan(160);
   });
   test('twice the healthy resistance is zero health', () => {
     const r = sohMethods({ r0At25: 2 * R_NEW_ENDPOINT(cca), ratedCca: cca, measuredCca: null });
@@ -44,9 +56,23 @@ describe('state of health', () => {
     const r = sohMethods({ r0At25: 0.009, ratedCca: null, measuredCca: null });
     expect(by(r, 'r0-endpoint').value).toBeNull();
   });
-  test('the two R_new constants really do differ', () => {
+  test('the CDR constant is a resistance in ohms, not a coulomb count', () => {
+    // 5.4/CCA is the raw SAE endpoint; 2.160/CCA is the CDR's derated figure.
     expect(R_NEW_ENDPOINT(600)).toBeCloseTo(0.009, 5);
-    expect(R_NEW_CDR_SLIDE(600)).toBeCloseTo(3.6, 3);
+    expect(R_NEW_CDR_SLIDE(600)).toBeCloseTo(0.0036, 5);
+  });
+
+  test('the CDR constant matches expectedNewResistance to within 10%', () => {
+    // ⚠️ THE ACTUAL FINDING, and the opposite of the one that was recorded
+    // here. expectedNewResistance is (12.6-7.2)*0.42/CCA = 2.268/CCA ohm; the
+    // CDR publishes 2160/CCA milliohm = 2.160/CCA ohm. If either constant is
+    // ever changed, this is the assertion that says the two models have
+    // stopped describing the same battery.
+    for (const c of [400, 600, 640, 950]) {
+      const ours = expectedNewResistance(c, Chemistry.Flooded);
+      const cdr = R_NEW_CDR_SLIDE(c);
+      expect(Math.abs(ours - cdr) / cdr).toBeLessThan(0.10);
+    }
   });
 });
 

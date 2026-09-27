@@ -166,6 +166,36 @@ export interface RawEstimatorState {
   resting: boolean | null;
   /** Seconds it has been continuously resting. Zero on leaving rest, and on reboot. */
   restedS: number | null;
+
+  /* ---- the park accumulators, bytes 104-120 ---------------------------- *
+   * ⚠️ ABSENT BEFORE FIRMWARE 0.21.0, where the packet was 104 bytes. Null,
+   * not zero: "this board cannot tell me how much has been drawn since you
+   * parked" and "nothing has been drawn" are opposite answers, and the second
+   * one is the reassuring one.
+   *
+   * ⚠️ THESE ARE INTEGRATED ON THE BOARD, AND THEY HAVE TO BE. The logged
+   * sample series quantises current at 0.1 A, so a 200 mA parasitic fault is
+   * two counts and a healthy 30 mA draw is zero - every resting sample on
+   * 2026-09-27 read exactly 0.00 A. The board sees the real value every pass
+   * and integrates in double; reconstructing this from the stored series would
+   * be summing rounding error over days.
+   *
+   * ⚠️ AND THERE ARE TWO, WHICH IS THE POINT. parkAs is everything taken out
+   * since the engine stopped, which is what state of charge needs. parkRestAs
+   * counts only genuinely quiescent passes, which is what a parasitic fault
+   * shows up in - so somebody sitting with the radio on does not read as a
+   * fault, and a real fault is not buried inside a large legitimate draw.
+   * ---------------------------------------------------------------------- */
+  /** Amp-seconds OUT since the engine stopped, negative. Null before 0.21.0. */
+  parkAs: number | null;
+  /** Seconds since the engine stopped. */
+  parkSeconds: number | null;
+  /** Amp-seconds OUT during genuinely quiescent passes only, negative. */
+  parkRestAs: number | null;
+  /** Seconds counted into parkRestAs. */
+  parkRestSeconds: number | null;
+  /** Is a park in progress? False the moment the engine starts. */
+  parkOpen: boolean | null;
 }
 
 /** Mirrors ocvw::Method in the firmware. Wire values - never renumber. */
