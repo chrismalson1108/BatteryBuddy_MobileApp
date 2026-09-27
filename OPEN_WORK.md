@@ -398,6 +398,61 @@ Not attempted here: no hardware in this session, and the mechanism that put the
 device's clock ~167 s AHEAD of the phone's is not established. Reproducing it
 needs a board, a reboot at a crank, and the serial console.
 
+### L. The coulomb trip, resolved 2026-09-27 (firmware PR #6)
+
+⚠️ **CORRECTION TO AN EARLIER READING IN THIS SESSION.** It was reported that
+the coulomb counter "accumulated +11 A while the battery was at rest". It did
+not. That compared the PHONE's read timestamps against the BOARD's log
+timestamps, which are not the same clock:
+
+- `estimator_state.read_at` is stamped by the phone - real wall clock.
+- `samples.epoch_s` is stamped by the board, from a clock with no crystal.
+
+Against phone time the accumulator was climbing at ~11 A at 09:50-09:52 and had
+flattened by 09:55. Charging at 11 A means the engine was running. The board's
+log claims rest from 09:48:25. Both are self-consistent; **the board's log
+timestamps lag real time by about five minutes over that drive.** Chris said
+the drive was longer than three minutes and the coulomb counter agrees with
+him - it is the log that compressed. That is section K, and it is unfixed.
+
+The 0.00 A at rest in the log is a separate and much smaller thing: samples
+quantise at 0.1 A, and parasitic draw is tens of milliamps, so it rounds to
+zero. Real, but expected, and not evidence of a broken event.
+
+**The genuine defect was the trip window**, and it is fixed in the firmware PR:
+`startTrip()` reset unconditionally while `main.cpp` calls it on every entry
+into Cranking or Charging, and `car::Classifier` has no hysteresis - so every
+crossing of 13.2 V wiped the accumulators mid-drive. The evidence is a
+decrease, 1111.0 -> 1051.4 As, which a monotonic integral cannot produce.
+
+**How far we have to drive, which Chris asked for:** a trip must move 5 % SOC
+of throughput and last 10 minutes before it may move the learned gains. Derived
+rather than picked - the comparison is against an OCV estimate carrying ~2 %
+SOC of its own error, so anything smaller is noise, and the floor is expressed
+against the CDR's own K25 so it scales with the battery. The 2026-09-27 drive
+moved ~4876 As on 640 CCA, about 2.1 %, so it does not qualify: on that battery
+an informative drive is roughly 20 minutes at 11 A.
+
+**STILL OPEN - the durable per-trip record.** Chris asked for the coulomb
+result to be "stored on device with any respective waveform needed so that we
+can always go back and see the coulomb counting", and synced to phone and
+database. Half of that already works and is worth knowing: `tripChgAs` and
+`tripDsgAs` ride `RawEstimatorState`, land in `estimator_state`, sync to
+Supabase and are written to `estimator/*.csv` by the export - so with the trip
+fix the recorded series is already per-drive and reviewable after the fact.
+
+What is missing is a **closed-out trip summary that survives a reboot with no
+phone present**: start and end epoch, charge in, charge out, temperature
+average, the crank seq that opened it, and whether it qualified to teach. It
+should mirror the crank record - a ring in `Store` with a seq, `saveTrip` /
+`loadTrip` / `tripCount`, the same acked/durable watermarks - plus a
+characteristic and two opcodes on the wire, an app decoder, a `trips` table and
+a line in the export. ⚠️ **This reverses the "app-side only, no contract
+change" decision taken earlier the same day**; that was the right call for trip
+CONTINUITY across a BLE drop, and this is a different requirement that does
+need the wire. Deliberately not started rather than half-shipped: it is a
+contract change, and the contract is written twice and drifts silently.
+
 ### J. WiFi - CLOSED 2026-09-27
 
 Chris: "SPI flash is 4MB so it is too small for Wifi for now. We will worry
