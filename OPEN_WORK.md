@@ -453,6 +453,54 @@ CONTINUITY across a BLE drop, and this is a different requirement that does
 need the wire. Deliberately not started rather than half-shipped: it is a
 contract change, and the contract is written twice and drifts silently.
 
+### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Not started.
+
+Recorded when he asked, before any work. His words, turned into requirements:
+
+1. **Measure the current the car draws while it is switched off** - the quiet
+   draw with the key out, accumulated since the car was last turned off.
+2. **Show it in the app**: how much has been drawn since the car went off, and
+   whether it looks abnormal.
+3. **Warn on an abnormal draw.** His example is the right order of magnitude:
+   sustained ~200 mA is a problem, and normal should be well below that.
+4. **A "disconnect the device" path** if the draw is high enough to threaten
+   the battery, judged against state of charge.
+5. **Working end to end** - board, phone, database.
+
+⚠️ **THE MEASUREMENT DOES NOT EXIST YET AT THIS RESOLUTION, AND THAT IS THE
+FIRST PROBLEM TO SOLVE, NOT A DETAIL.** Three things stand between us and this
+number, all measured on 2026-09-27:
+
+- **The logged current quantises at 0.1 A.** Every resting sample that day read
+  exactly 0.00 A with occasional +/-0.10 flickers. A 200 mA fault is two counts
+  and a 30 mA healthy draw is zero. The thing the feature exists to detect is
+  at or below the storage resolution of the series it would be detected from.
+- **The current channel has never been zeroed.** Worst-case offset through the
+  100 microohm shunt is +/-200 mA - which is exactly the fault threshold he
+  named. Until `zero` is run with the vehicle cable off the busbar, a perfectly
+  healthy car and a genuinely faulty one are indistinguishable.
+- **The board's log clock compresses** (section K), so amp-seconds integrated
+  against log timestamps inherit that error.
+
+So the honest order is: zero the channel, fix or bound the log clock, establish
+what the resting current actually reads on a known-good car, and only then draw
+a threshold. A warning shipped before that would fire on the offset.
+
+⚠️ **AND IT MUST NOT BE BUILT FROM `samples`.** The parasitic draw wants a
+long, low-current integral, which is the opposite of what a 0.1 A series can
+support. The device already integrates continuously in `Soc::Tracker` at loop
+rate in double precision - that is where a park accumulator belongs, alongside
+the trip accumulator, as a "since the car went off" amp-second counter that
+resets on the next crank. It is the same shape as the trip work in section L
+and should share its durable record rather than growing a second mechanism.
+
+**His other question, answered:** yes, coulomb counting is stored and usable
+today - `tripChgAs`/`tripDsgAs` reach the phone on `RawEstimatorState`, land in
+`estimator_state`, sync to Supabase and are written to `estimator/*.csv`. Crank
+waveforms are already stored, synced and exported. What does NOT exist is a
+waveform captured across a TRIP (as opposed to a crank), and the durable
+closed-out trip summary in section L.
+
 ### J. WiFi - CLOSED 2026-09-27
 
 Chris: "SPI flash is 4MB so it is too small for Wifi for now. We will worry
