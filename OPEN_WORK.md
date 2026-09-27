@@ -453,7 +453,50 @@ CONTINUITY across a BLE drop, and this is a different requirement that does
 need the wire. Deliberately not started rather than half-shipped: it is a
 contract change, and the contract is written twice and drifts silently.
 
-### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Not started.
+### SHIPPED 2026-09-27, in this order and for this reason
+
+Migration -> app OTA -> firmware, and the order is forced rather than tidy.
+
+1. `20260927120000_park_accumulators.sql` applied to production (verified: the
+   five park columns exist on `estimator_state`). It goes FIRST because sync
+   pushes that table as a whole-row spread, so an app writing columns the cloud
+   does not have fails the ENTIRE estimator sync, not just the new fields.
+2. App PRs #1 and #2 merged; **OTA e17d7a88 published**, JS build 27, runtime
+   `ae8ceabefd239839664673f23d97da2f8b94ed4a`, recorded with `--record` after
+   `eas update` exited 0.
+3. Firmware PR #6 merged; the release workflow published **0.21.0**
+   (version_code 5376, sha cf9f0cf0), so the app offers it over BLE.
+
+⚠️ **THE APP HAD TO GO BEFORE THE FIRMWARE, AND IT IS NOT A PREFERENCE.**
+RawEstimatorState grew 104 -> 124 bytes and the CRC is sealed at SIZE-2, so it
+MOVES with the frame. A build expecting 104 reads the checksum at offset 102,
+which on a 124-byte frame is padding: computed 0x5987 against a stored 0x0000,
+and it throws. Measured, not reasoned about - and the comments on both sides
+claimed the growth was compatible both ways until it was tested. Flashing first
+would not have crashed anything (readRawState is wrapped) but would have
+silently stopped the estimator series, the OCV provenance and the park
+accumulators from being recorded at all. `__tests__/rawStateFrameGrowth.test.ts`
+pins both directions.
+
+⚠️ **0.20.0 WAS NEVER PUBLISHED.** The two firmware commits squashed into one
+merge with Version.h already at 21, so the board goes 0.19.0 -> 0.21.0. Nothing
+is missing; the number simply has no release.
+
+### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Built, unvalidated.
+
+⚠️ **THE MEASUREMENT SHIPPED; THE VERDICT IS WITHHELD UNTIL THE BOARD IS
+ZEROED.** `assessParasitic` returns `uncalibrated` while `Config.zeroed` is
+false, and the card shows the number with no band and no colour. That is not a
+placeholder - the channel's worst-case offset is +/-200 mA, which is exactly
+the figure Chris named as obviously faulty, so an alarm on an unzeroed board
+would be firing on our own hardware while telling the owner their car has a
+fault. Running `zero` at the car is what turns the bands on.
+
+Still open on this feature: the thresholds (50 mA / 150 mA) are conventional
+workshop figures, not measured on this vehicle. Once the channel is zeroed,
+take a week of parked data on a known-good car and set them from it.
+
+### M-original. The request as made, and what blocked it.
 
 Recorded when he asked, before any work. His words, turned into requirements:
 
