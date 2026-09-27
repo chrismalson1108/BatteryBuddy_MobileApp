@@ -482,6 +482,34 @@ pins both directions.
 merge with Version.h already at 21, so the board goes 0.19.0 -> 0.21.0. Nothing
 is missing; the number simply has no release.
 
+### REVIEW PASS 2026-09-27, after shipping - five defects found in live code
+
+Chris asked for a check that the day's changes had not broken anything. They
+had. All five were in code already published, none was caught by the suites as
+they stood, and every one is now pinned by a test.
+
+| # | Where | Defect |
+|---|---|---|
+| 1 | firmware `Soc.h` | park clock was `float32` summed at loop rate: 13 % over-count over 8 days, so the reported quiescent draw read ~13 % LOW |
+| 2 | firmware `main.cpp` | `endPark()` ran AFTER `g_soc.sample()`, so a crank's own current landed in the park totals - ~14 % on a healthy figure |
+| 3 | app `sync.ts` | `park_open` pushed as SQLite's 1/0 into a Postgres `boolean`; probed live, `1` is rejected outright. Whole-row spread, so it would have taken the ENTIRE estimator series |
+| 4 | app `store.ts` | the reconnect loop never gave up - a phone driven away woke its radio every minute all day |
+| 5 | app `store.ts` | the bound written for (4) read the start timestamp AFTER `cancelReconnect()` zeroed it, so every attempt restarted the give-up clock. An unbounded loop wearing a bound's clothes |
+
+⚠️ **(5) IS THE ONE WORTH REMEMBERING.** It was introduced while fixing (4), in
+the same edit, and it reads as handled - which is worse than no bound at all.
+It was caught by writing the test, not by reading the code back.
+
+Shipped as app JS build 28 (OTA 01a0e425) and firmware 0.22.0. ⚠️ 0.22.0
+carries NO app-ordering constraint: `SIZE_RAW_STATE` is still 124 and every
+offset is where 0.21.0 put it. That is only true because the fixes were
+arithmetic and sequencing, not contract.
+
+**Known and deliberately left:** `stopReconnecting()` does not set
+`userDisconnected`, so navigating to the vehicle screen calls `reconnectIfIdle`
+and starts the loop again. Defensible (the user navigated there) but it does
+mean Stop is scoped to the current screen rather than to the session.
+
 ### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Built, unvalidated.
 
 ⚠️ **THE MEASUREMENT SHIPPED; THE VERDICT IS WITHHELD UNTIL THE BOARD IS
