@@ -3,7 +3,7 @@
 Paste the block below as the opening message of a new BatteryBuddy session, or
 lift it into `.claude/agents/batterybuddy.md` as a subagent definition.
 
-Keep it in sync with reality — a brief that lies is worse than no brief.
+Keep it in sync with reality - a brief that lies is worse than no brief.
 
 ---
 
@@ -81,7 +81,7 @@ a fit that is not physically a relaxation curve is refused rather than
 published. **Never widen a qualifier or publish an unguarded number to make a
 screen look better.**
 
-⚠️ **The current channel has never been zeroed on real hardware.** The
+WARNING: **The current channel has never been zeroed on real hardware.** The
 amplifier's worst-case offset through a 100 uOhm shunt is +/-200 mA, which is
 larger than the parasitic draw the board exists to measure and which the
 coulomb counter integrates into about 8 % of a 64 Ah battery per day of pure
