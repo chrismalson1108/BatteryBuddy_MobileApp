@@ -73,8 +73,23 @@ that phone running" stops having an answer. Bump JS_BUILD in src/version.ts.
     process.exit(1);
   }
 
-  writeFileSync(stampFile, `${build}\n`);
+  // ⚠️ THE CHECK DOES NOT RECORD A PUBLISH. It used to write the stamp here,
+  // which made a read-only preflight claim a release had happened: running it
+  // twice without publishing refused the second run ("JS_BUILD has not been
+  // incremented" against a build that was never shipped), and a preflight that
+  // passed before a publish that then FAILED left the stamp asserting a
+  // version nobody can install. Both happened on 2026-09-27, and because the
+  // stamp is tracked in git the false value was committed twice.
+  //
+  // The stamp is now advanced only by --record, which runs AFTER eas update
+  // exits 0. A guard that marks its own homework is not a guard.
+  if (process.argv.includes('--record')) {
+    writeFileSync(stampFile, `${build}\n`);
+    console.log(`recorded JS build ${build} as published.`);
+    process.exit(0);
+  }
   console.log(`runtime ${hash} — matches the installed build, safe to publish (JS build ${build})`);
+  console.log(`After eas update succeeds, run: node scripts/check-ota-runtime.mjs --record`);
   process.exit(0);
 }
 

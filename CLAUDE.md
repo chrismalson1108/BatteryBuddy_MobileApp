@@ -57,7 +57,16 @@ Shipping the app is an OTA and has two preflights that are not optional:
 node scripts/check-rnmaps-defines.mjs   # one byte drifts the EAS fingerprint
 node scripts/check-ota-runtime.mjs      # refuses a publish no installed build can receive
 npx eas-cli update --branch production --environment production --platform ios --message "..."
+node scripts/check-ota-runtime.mjs --record   # ONLY after eas update exits 0
 ```
+
+⚠️ **`--record` IS A SEPARATE STEP BECAUSE THE CHECK MUST NOT MARK ITS OWN
+HOMEWORK.** It used to write `.last-published-build` on a successful check, so
+a read-only preflight asserted that a release had happened: running it twice
+without publishing refused the second run against a build that was never
+shipped, and a preflight that passed before a publish that then FAILED left the
+stamp naming a version nobody can install. Both happened on 2026-09-27, and
+because the stamp is tracked in git the false value was committed twice.
 
 Bump `JS_BUILD` in `src/version.ts` on **every** publish; `check-ota-runtime`
 enforces it. A bare `eas update` with no `--platform` tries to export web, fails,
