@@ -543,6 +543,13 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
   // before 0.21.0, 124 since - the park accumulators were appended. Only ever
   // append; an existing offset must never move, or every older app misreads
   // every field after the shift.
+  //
+  // ⚠️ THIS MAKES A NEW APP TOLERANT OF AN OLD BOARD. IT DOES NOT MAKE AN OLD
+  // APP TOLERANT OF A NEW ONE, because the CRC is sealed at SIZE-2 and moves
+  // with the frame. A build expecting 104 reads the checksum at offset 102,
+  // which on a 124-byte frame is padding, and throws. So the OTA carrying a
+  // new length must reach phones BEFORE the firmware that emits it is flashed
+  // - see __tests__/rawStateFrameGrowth.test.ts.
   const park_ = bytes.length >= 124;
   const rest_ = bytes.length >= 104;
   const long_ = bytes.length >= 96;
