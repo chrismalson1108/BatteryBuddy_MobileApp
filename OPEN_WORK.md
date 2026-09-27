@@ -277,6 +277,33 @@ Deliberately NOT done, and each needs a decision rather than time:
   in the manifest. iOS uses Apple Maps and needs nothing. The same trap as the
   other project's `mapsAvailable()`.
 
+### H. Asked 2026-09-27, after the first real drive
+
+Recorded when he asked, before any work started. Nothing below is diagnosed
+yet - these are his words turned into items, not findings.
+
+1. **BLE dropped mid-drive and nothing said so.** Find out why if the data can
+   say. Surface the disconnect: the trip should show that it was interrupted
+   rather than quietly ending.
+2. **A drive must survive a disconnect.** The phone keeps logging GPS and the
+   board keeps detecting the drive, so on reconnect the device-side record
+   should be backfilled and stitched to the location track - including where
+   the car finally rested - so the whole trip is recoverable rather than
+   truncated at the drop.
+3. **Auto-connect is finicky.** Sometimes it connects, sometimes not; a manual
+   connect after a failed auto-connect works every time. Wants retry logic,
+   plus a manual override - stop trying, and connect on demand.
+4. **Health reads "Unknown" while the explainer underneath shows a rough state
+   of health.** Two surfaces disagreeing on the same screen.
+5. **Check the OCV readings against the CDR**, and the coulomb counting against
+   the CDR. He can supply the CDR if the repo does not have it.
+6. **Look at the one real crank** from this drive, now that the false-crank
+   gate has stopped storing the other seven.
+7. **Review everything uploaded today** and say whether it looks right.
+8. **Check the resting current** - the draw while the battery is at rest and
+   only the board is running - and confirm it is sane.
+9. **Re-check the flash budget for WiFi** against what the board now reports.
+
 ### E. Streamline battery setup
 He asked why Ah is needed at all. It is the coulomb-counting denominator, but
 most of what commissioning asks for could be derived from the CCA rating and a
