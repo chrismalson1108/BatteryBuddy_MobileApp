@@ -9,9 +9,14 @@ import { deriveTrips, type Trip, type LogPoint, CHARGING_VOLTS } from '../../dom
 import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
 import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
+import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
 import { RouteMap } from '../../ui/RouteMap';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
+
+/** Wall-clock time of day, in the phone's own zone. */
+const clockLabel = (epochS: number) =>
+  new Date(epochS * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 
 /**
  * Current over the drive, coloured by direction.
@@ -70,6 +75,7 @@ export default function TripScreen() {
   const fleet = useApp((s) => s.fleet);
 
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [gaps, setGaps] = useState<LinkGap[]>([]);
   const [points, setPoints] = useState<LogPoint[]>([]);
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
   const [vehicleName, setVehicleName] = useState<string>('');
@@ -98,6 +104,14 @@ export default function TripScreen() {
       // run at different rates (see domain/route.ts).
       const fixes = await DB.listLocations(deviceId, found.startedAt, found.endedAt);
       setRoute(joinRoute(fixes, inTrip));
+
+      // ⚠️ LOOK PAST THE END OF THE DRIVE, because the end of the drive is the
+      // thing in doubt. A trip is derived from the log, so when the link drops
+      // mid-drive the derived end is just where the data stopped - it reads as
+      // an arrival. The reconnect that proves otherwise lands after that
+      // apparent end, so a window clipped to the trip would never see it.
+      const events = await DB.listLinkEvents(deviceId, found.startedAt - 60, found.endedAt + 6 * 3600);
+      setGaps(pairLinkGaps(events).filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60)));
     }
     setVehicleName(fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.name ?? deviceId);
   }, [id, fleet]);
@@ -137,6 +151,35 @@ export default function TripScreen() {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
+        {/* ---------------- the monitor stopped being heard ---------------- *
+         * ⚠️ FIRST ON THE SCREEN, ABOVE THE NUMBERS IT UNDERMINES. Everything
+         * below is derived from the log, and a drive the phone stopped hearing
+         * part-way through produces a complete-looking set of figures that are
+         * simply the first few minutes: a short duration, a small net charge,
+         * a route that ends at a junction. On 2026-09-27 that rendered as a
+         * finished drive. A caveat printed under the totals would be read
+         * after they had already been believed. */}
+        {gaps.length ? (
+          <Card style={{ borderColor: t.watch + '55', borderWidth: 1 }}>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Heading>Monitor disconnected</Heading>
+            </Row>
+            {gaps.map((g, i) => (
+              <Caption key={i} style={{ marginTop: 4 }}>
+                {g.upAt == null
+                  ? `Lost the monitor at ${clockLabel(g.downAt)} and did not get it back during this drive.`
+                  : `Lost the monitor at ${clockLabel(g.downAt)}, back at ${clockLabel(g.upAt)} (${humanDuration(g.upAt - g.downAt)}).`}
+              </Caption>
+            ))}
+            <Divider />
+            <Caption>
+              {gaps.some((g) => g.upAt == null)
+                ? 'This drive may have continued past the last reading. The totals and the route cover only what the phone heard, so treat the end of this drive as unknown rather than as where the car stopped.'
+                : 'The board kept recording while it was out of contact and the gap is filled in from its own log, so the totals are complete. The route is not: the phone records position, and only the part it was connected for is drawn.'}
+            </Caption>
+          </Card>
+        ) : null}
+
         <Card>
           <Heading>{whenLabel(trip.startedAt)}</Heading>
           <Caption>{vehicleName} · {humanDuration(trip.durationS)}</Caption>

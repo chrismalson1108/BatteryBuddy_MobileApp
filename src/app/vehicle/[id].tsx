@@ -6,7 +6,7 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent } from '../../device/contract';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC } from '../../domain/chemistry';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods } from '../../domain/methods';
@@ -22,7 +22,7 @@ export default function VehicleScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
 
-  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnectByUser, reconnectIfIdle, refreshFleet, deleteVehicle: removeVehicle } = useApp();
+  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnectByUser, reconnectIfIdle, reconnecting, reconnectAttempts, stopReconnecting, refreshFleet, deleteVehicle: removeVehicle } = useApp();
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
@@ -247,6 +247,9 @@ export default function VehicleScreen() {
             }
           }}
           onDisconnect={() => void disconnectByUser()}
+          reconnecting={reconnecting}
+          attempts={reconnectAttempts}
+          onStopRetrying={stopReconnecting}
         />
 
         {syncProgress ? (
@@ -352,7 +355,21 @@ export default function VehicleScreen() {
               ? resistanceAt25C_Cdr(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
               : null,
           })}
-          hint="Tap a row to see what it measures and where it is weak."
+          hint={
+            /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
+               computeSoh takes a median of up to ten and refuses a band under
+               MIN_CRANKS_FOR_A_BAND, because a single cold-soaked start should
+               not condemn a battery and a single warm one should not exonerate
+               it. This panel compares METHODS on the latest crank, so with too
+               few cranks it printed a confident-looking percentage directly
+               below a headline reading Unknown - the same battery answered two
+               ways on one screen. Saying so is the fix; widening the gate to
+               make them agree would be publishing the number the gate exists
+               to withhold. */
+            gradeCranks.length < MIN_CRANKS_FOR_A_BAND
+              ? `From the latest crank alone — ${gradeCranks.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed before health is reported above. Shown to compare the methods, not as this battery's health. Tap a row to see what it measures and where it is weak.`
+              : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
+          }
         />
         {/* ⚠️ THE TWO TEMPERATURE CURVES, SHOWN RATHER THAN CHOSEN. The app
             normalises with Arrhenius and the CDR specifies piecewise gains;
@@ -677,28 +694,66 @@ export default function VehicleScreen() {
 
 /* ------------------------------------------------------------------ */
 
+/**
+ * ⚠️ THE RETRY LOOP HAS TO BE VISIBLE AND IT HAS TO BE STOPPABLE. Chris's
+ * report was that auto-connect "sometimes" works and a manual connect after it
+ * fails works every time - so an invisible retry is worse than none: he taps
+ * connect, the loop's own attempt is already in flight, and the tap appears to
+ * do nothing. Showing the attempt and offering a way to call it off is what
+ * makes the manual path usable, which is why Stop is a real control here and
+ * not a debug affordance.
+ *
+ * ⚠️ STOP IS NOT DISCONNECT. disconnectByUser means "leave the board alone"
+ * and suppresses reconnection until the user asks again; this only calls off
+ * the automatic attempts. Wiring Stop to disconnectByUser would be the app
+ * quietly deciding the user no longer wants their monitor.
+ */
 function ConnectionBanner({
-  isLive, phase, deviceLabel, onConnect, onDisconnect,
-}: { isLive: boolean; phase: string; deviceLabel: string | null; onConnect: () => void; onDisconnect: () => void }) {
+  isLive, phase, deviceLabel, onConnect, onDisconnect, reconnecting, attempts, onStopRetrying,
+}: {
+  isLive: boolean; phase: string; deviceLabel: string | null;
+  onConnect: () => void; onDisconnect: () => void;
+  reconnecting: boolean; attempts: number; onStopRetrying: () => void;
+}) {
   const t = useTheme();
   const connecting = ['connecting', 'discovering', 'scanning'].includes(phase);
-  const color = isLive ? t.good : connecting ? t.watch : t.textFaint;
+  const busy = connecting || reconnecting;
+  const color = isLive ? t.good : busy ? t.watch : t.textFaint;
+
+  const title = isLive ? 'Live'
+    : connecting ? 'Connecting…'
+    : reconnecting ? `Reconnecting…${attempts > 0 ? ` (attempt ${attempts + 1})` : ''}`
+    : deviceLabel ? 'Not connected'
+    : 'No monitor paired';
+
+  const detail = isLive ? 'Streaming from the monitor'
+    : reconnecting ? 'Lost the monitor — retrying automatically'
+    : deviceLabel ? `Tap to connect to ${deviceLabel}`
+    : 'Tap to pair a BatteryBuddy';
+
   return (
-    <Pressable onPress={isLive ? onDisconnect : onConnect}>
-      <View style={{
-        flexDirection: 'row', alignItems: 'center', gap: space.md,
-        padding: space.md, borderRadius: radius.md,
-        backgroundColor: color + '15', borderWidth: 1, borderColor: color + '35',
-      }}>
-        <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: color }} />
-        <View style={{ flex: 1 }}>
-          <Text style={[T.label, { color }]}>
-            {isLive ? 'Live' : connecting ? 'Connecting…' : deviceLabel ? 'Not connected' : 'No monitor paired'}
-          </Text>
-          <Caption>{isLive ? 'Streaming from the monitor' : deviceLabel ? `Tap to connect to ${deviceLabel}` : 'Tap to pair a BatteryBuddy'}</Caption>
-        </View>
-      </View>
-    </Pressable>
+    <View style={{
+      flexDirection: 'row', alignItems: 'center', gap: space.md,
+      padding: space.md, borderRadius: radius.md,
+      backgroundColor: color + '15', borderWidth: 1, borderColor: color + '35',
+    }}>
+      <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: color }} />
+      <Pressable style={{ flex: 1 }} onPress={isLive ? onDisconnect : onConnect}>
+        <Text style={[T.label, { color }]}>{title}</Text>
+        <Caption>{detail}</Caption>
+      </Pressable>
+      {reconnecting && !isLive ? (
+        <Pressable
+          onPress={onStopRetrying}
+          accessibilityRole="button"
+          accessibilityLabel="Stop trying to reconnect"
+          hitSlop={8}
+          style={{ paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radius.sm, borderWidth: 1, borderColor: color + '55' }}
+        >
+          <Text style={[T.label, { color }]}>Stop</Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }
 

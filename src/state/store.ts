@@ -22,7 +22,8 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
-import { startTracking, stopTracking, tracking } from '../lib/tripTracker';
+import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
+import { reconnectDelayMs, sampleFetchSince } from '../domain/link';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -81,6 +82,25 @@ interface AppState {
   userDisconnected: boolean;
   /** Disconnect because the user asked. Suppresses auto-reconnect until they connect again. */
   disconnectByUser(): Promise<void>;
+
+  /* ---- link supervision ------------------------------------------------ *
+   * ⚠️ THE RADIO DROPPING IS THE NORMAL CASE, NOT THE EXCEPTION. The board is
+   * under a bonnet and the phone is in a pocket on the other side of an engine
+   * block; BLE will be lost on most drives. Until now nothing retried after an
+   * unexpected drop - reconnect fired only on app foreground and on two
+   * screens - so the app stayed disconnected until the user noticed, which on
+   * 2026-09-27 was an hour of a drive nobody recorded. */
+
+  /** True while a reconnect is scheduled or being attempted. */
+  reconnecting: boolean;
+  /** Consecutive failed attempts since the link dropped. Zero when connected. */
+  reconnectAttempts: number;
+  /** ms-epoch of the next scheduled attempt, or null when none is pending. */
+  nextRetryAt: number | null;
+  /** Stop the retry loop without forbidding a later manual connect. */
+  stopReconnecting(): void;
+  /** Try now, cancelling any pending backoff. Never throws. */
+  retryNow(): Promise<void>;
   disconnect(): Promise<void>;
   sync(): Promise<{ cranks: number; samples: number; waveforms: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
@@ -105,6 +125,93 @@ let cloudPushInFlight = false;
 let netPoll: ReturnType<typeof setInterval> | null = null;
 void netPoll;
 let connUnsub: (() => void) | null = null;
+
+/* ---- reconnect backoff ------------------------------------------------- *
+ * ⚠️ BOUNDED, AND IT STOPS CLIMBING RATHER THAN STOPPING. A car park is not a
+ * permanent failure - the board is fine and the phone will be back beside it -
+ * so the loop settles at one attempt a minute instead of giving up, which is
+ * cheap on a radio that is already awake for the scan. What it must never do
+ * is retry in a tight loop: each failed CoreBluetooth connect costs a 12 s
+ * timeout, so an unbacked-off retry is a permanent radio wake.
+ *
+ * ⚠️ THE FIRST STEP IS SHORT ON PURPOSE. Most real drops are a momentary range
+ * or interference event and the board is still right there; waiting 30 s for
+ * the first retry turns a two-second gap into a half-minute hole in the drive.
+ */
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectInFlight = false;
+
+function cancelReconnect() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+}
+
+/**
+ * Release a transport the radio has already dropped, WITHOUT tearing down the
+ * session it belongs to.
+ *
+ * ⚠️ THE STALE TRANSPORT WAS THE WHOLE AUTO-CONNECT BUG. On an unexpected drop
+ * the connection handler set `connection.phase` and nothing else, so
+ * `state.transport` stayed non-null for ever - and autoConnectNearby's first
+ * guard is `if (st.transport) return`. Every automatic attempt therefore
+ * returned immediately while a MANUAL connect worked every time, because
+ * connectTo calls disconnect() first and that is the only thing that ever
+ * cleared it. That is exactly the "sometimes it wants to auto connect and
+ * sometimes it doesn't" report, and it was not intermittent at all.
+ *
+ * ⚠️ IT DELIBERATELY KEEPS activeDeviceId AND activeVehicleId. Those are what
+ * the retry reconnects TO and what a drive in progress is still being recorded
+ * against; full disconnect() clears them, which is why it must not be used
+ * here. It also calls stopTracking(), and a drive must outlive the radio.
+ */
+function releaseDroppedTransport() {
+  telemetryUnsub?.(); telemetryUnsub = null;
+  connUnsub?.(); connUnsub = null;
+  if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
+  useApp.setState({ transport: null, telemetry: null });
+}
+
+/** Schedule the next attempt, or run one now if `immediate`. */
+function scheduleReconnect(immediate = false) {
+  cancelReconnect();
+  const st = useApp.getState();
+  if (st.userDisconnected || st.transport) return;
+
+  const attempts = st.reconnectAttempts;
+  const delay = immediate ? 0 : reconnectDelayMs(attempts);
+  useApp.setState({ reconnecting: true, nextRetryAt: Date.now() + delay });
+
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void (async () => {
+      // ⚠️ ONE ATTEMPT AT A TIME. autoConnectNearby walks the fleet and each
+      // miss costs a radio timeout, so a second overlapping pass would double
+      // the wake time and can leave the transport in a state neither screen
+      // expects - the reason autoConnectNearby has its own in-flight guard.
+      if (reconnectInFlight) return;
+      reconnectInFlight = true;
+      try {
+        const cur = useApp.getState();
+        if (cur.userDisconnected || cur.transport) {
+          useApp.setState({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
+          return;
+        }
+        useApp.setState({ nextRetryAt: null });
+        await useApp.getState().autoConnectNearby();
+      } catch { /* the schedule below is the retry; a throw here is not fatal */ }
+      finally { reconnectInFlight = false; }
+
+      const after = useApp.getState();
+      if (after.transport) {
+        useApp.setState({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
+      } else if (!after.userDisconnected) {
+        useApp.setState({ reconnectAttempts: after.reconnectAttempts + 1 });
+        scheduleReconnect();
+      } else {
+        useApp.setState({ reconnecting: false, nextRetryAt: null });
+      }
+    })();
+  }, delay);
+}
 let socPersistCounter = 0;
 let realtimeChannel: { unsubscribe: () => void } | null = null;
 let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
@@ -115,6 +222,9 @@ export const useApp = create<AppState>((set, get) => ({
   alerts: [],
   transport: null,
   userDisconnected: false,
+  reconnecting: false,
+  reconnectAttempts: 0,
+  nextRetryAt: null,
   connection: { phase: 'disconnected' },
   telemetry: null,
   liveSoc: null,
@@ -372,13 +482,40 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async disconnectByUser() {
+    // ⚠️ SET THE FLAG BEFORE TEARING DOWN. disconnect() emits a phase change
+    // through the transport, and the drop handler above reads userDisconnected
+    // to decide whether this was a fault worth retrying. Setting it afterwards
+    // races that callback and the app starts reconnecting to the board the
+    // user just asked it to let go of.
     set({ userDisconnected: true });
+    cancelReconnect();
+    set({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
     await get().disconnect();
   },
 
+  /**
+   * Stop retrying, but stay willing to connect when asked.
+   *
+   * ⚠️ NOT THE SAME AS disconnectByUser. That one says "leave the board
+   * alone"; this says "stop the automatic attempts, I will do it myself" -
+   * which is the control Chris asked for, because a manual connect after a
+   * failed automatic one works every time and the loop was getting in the way
+   * of making it.
+   */
+  stopReconnecting() {
+    cancelReconnect();
+    set({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
+  },
+
+  async retryNow() {
+    set({ userDisconnected: false, reconnectAttempts: 0 });
+    scheduleReconnect(true);
+  },
+
   async connectTo(d, vehicleId) {
+    cancelReconnect();
     await get().disconnect();
-    set({ lastError: null, userDisconnected: false });
+    set({ lastError: null, userDisconnected: false, reconnecting: false, nextRetryAt: null });
 
     let transport: Transport;
     if (d.kind === 'sim') {
@@ -399,6 +536,32 @@ export const useApp = create<AppState>((set, get) => ({
     connUnsub = transport.onConnectionChange((s) => {
       set({ connection: s });
       if (s.phase === 'error') set({ lastError: s.message });
+
+      // ⚠️ A DROP IS AN EVENT, NOT JUST A PHASE. Setting `connection` was the
+      // entire response to losing the board, which left a dead transport in
+      // state (blocking every auto-reconnect) and no record that anything had
+      // happened - so a drive simply stopped having data and the trip page
+      // drew that as the car standing still.
+      const dropped = s.phase === 'disconnected'
+        || (s.phase === 'error' && s.recoverable);
+      if (!dropped) return;
+      const { activeDeviceId, userDisconnected } = get();
+      if (userDisconnected) return;          // they asked; not a fault
+      if (!get().transport) return;          // already handled this drop
+
+      if (activeDeviceId) {
+        void DB.recordLinkEvent(
+          activeDeviceId, 'down', s.phase === 'error' ? s.message : null,
+        ).catch(() => { /* a lost breadcrumb must not break reconnection */ });
+      }
+      // ⚠️ THE WATCHER IS DELIBERATELY LEFT RUNNING. stopTracking() lives in
+      // disconnect(), and calling it here would end the route at the moment
+      // the radio dropped - which is precisely the drive Chris lost. The
+      // engine signal is gone, so tripTracker's own idle timeout is what
+      // eventually stops it; see startTracking.
+      releaseDroppedTransport();
+      noteLinkLost();
+      scheduleReconnect();
     });
 
     try {
@@ -540,6 +703,11 @@ export const useApp = create<AppState>((set, get) => ({
     });
 
     await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
+    // The other half of the breadcrumb: a gap between a 'down' and the next
+    // 'up' is time the phone could not see the board, which is the one thing
+    // the sample log cannot tell you about itself.
+    await DB.recordLinkEvent(info.deviceId, 'up').catch(() => {});
+    noteLinkUp();
     await get().refreshFleet();
 
     // ⚠️ AND A PERIODIC SAFETY NET, BECAUSE ONE SIGNAL IS NOT ENOUGH. The
@@ -721,8 +889,44 @@ export const useApp = create<AppState>((set, get) => ({
         }
       } catch { /* never let trace collection fail a sync that already got the cranks */ }
 
+      /* ---- the sample backlog, and the watermark that lost a drive ------- *
+       * ⚠️ `newest epoch I hold + 1` SILENTLY SKIPS ANYTHING STAMPED EARLIER,
+       * and a board whose clock moves backwards produces exactly that. The
+       * ESP32 has no battery-backed RTC: after a reboot it runs on an RC
+       * oscillator at +/-2-5 % until the phone re-syncs it, and Clock.h's own
+       * header warns the log "quietly compresses". When the re-sync lands, the
+       * board's clock steps - and every sample written after that step carries
+       * an epoch BELOW this watermark, so the device filters them out, the
+       * fetch returns nothing, and the sync reports success having collected a
+       * drive's worth of nothing. There is no error anywhere in that path.
+       *
+       * Measured on 2026-09-27: a ~170 s hole in the log recorded as 3 s (95 mV
+       * of relaxation and 2.69 C of cooling across it - a 2.7 C step in three
+       * seconds is not physical), on the one drive that went missing.
+       *
+       * ⚠️ THE REBOOT COUNTER IS THE SIGNAL, AND IT IS ALREADY ON THE WIRE.
+       * RawEstimatorState.reboots climbs on every power cycle, so a value above
+       * anything this phone has recorded means the clock may have moved and the
+       * watermark cannot be trusted. Refetching is cheap and safe to get wrong
+       * in this direction: insertSamples is INSERT OR IGNORE keyed on
+       * (device_id, epoch_s), so re-reading a sample the phone already holds
+       * costs radio time and changes nothing. Skipping one loses it for ever.
+       *
+       * ⚠️ READ BEFORE THE FETCH, NOT AFTER. This block used to sit below, so
+       * the reboot count arrived a full sample fetch too late to inform it. */
+      let raw: Awaited<ReturnType<typeof transport.readRawState>> | null = null;
+      try { raw = await transport.readRawState(); } catch { /* pre-0.9.0 board */ }
+
+      const seenReboots = await DB.maxRebootsSeen(activeDeviceId);
       const lastSamples = await DB.listSamples(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
-      const sinceEpoch = lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s + 1 : 0;
+      const sinceEpoch = sampleFetchSince({
+        lastEpoch: lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null,
+        seenReboots,
+        deviceReboots: raw?.reboots ?? null,
+      });
+      if (sinceEpoch === 0 && lastSamples.length) {
+        console.log(`[sync] reboots ${raw?.reboots} > seen ${seenReboots} - refetching the log from 0`);
+      }
       const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
       const nSamples = await DB.insertSamples(activeDeviceId, samples);
 
@@ -732,7 +936,6 @@ export const useApp = create<AppState>((set, get) => ({
       // firmware before 0.9.0, and that must NOT fail the sync around it — an
       // older board is not broken, it just has nothing to say.
       try {
-        const raw = await transport.readRawState();
         if (raw) {
           await DB.recordEstimatorState(activeDeviceId, raw);
 

@@ -1,0 +1,131 @@
+/**
+ * The monitor going quiet mid-drive, and the two silent failures that caused.
+ *
+ * ⚠️ EVERY CASE HERE FAILED WITHOUT AN ERROR. That is the point of testing
+ * them: a wrong answer from either function produces a green sync, a clean log
+ * and a trip page that confidently draws a car standing still. There is
+ * nothing to notice at runtime, so it has to be caught here.
+ */
+import {
+  reconnectDelayMs, sampleFetchSince, RECONNECT_BACKOFF_MS,
+} from '../src/domain/link';
+
+describe('reconnect backoff', () => {
+  it('starts short, because most drops are momentary', () => {
+    // A long first wait turns a two-second glitch into a hole big enough to
+    // split one drive into two derived trips.
+    expect(reconnectDelayMs(0)).toBeLessThanOrEqual(2_000);
+  });
+
+  it('climbs', () => {
+    for (let i = 1; i < RECONNECT_BACKOFF_MS.length; i++) {
+      expect(reconnectDelayMs(i)).toBeGreaterThan(reconnectDelayMs(i - 1));
+    }
+  });
+
+  it('settles instead of giving up, and never runs the radio hot', () => {
+    // ⚠️ BOTH BOUNDS MATTER. Unbounded growth means a board that comes back
+    // into range is not noticed for hours; no bound at the bottom means a
+    // permanent 12 s CoreBluetooth timeout back to back, which is a radio that
+    // never sleeps.
+    const far = reconnectDelayMs(9_999);
+    expect(far).toBe(60_000);
+    expect(reconnectDelayMs(3)).toBeGreaterThanOrEqual(10_000);
+  });
+
+  it('is total over junk input rather than returning undefined', () => {
+    expect(reconnectDelayMs(-5)).toBe(RECONNECT_BACKOFF_MS[0]);
+    expect(reconnectDelayMs(1.7)).toBe(reconnectDelayMs(1));
+  });
+});
+
+describe('the sample watermark', () => {
+  const EPOCH = 1_790_000_000;
+
+  it('asks from the start when the phone holds nothing', () => {
+    expect(sampleFetchSince({ lastEpoch: null, seenReboots: 3, deviceReboots: 3 })).toBe(0);
+  });
+
+  it('asks for what it does not have when the board has not rebooted', () => {
+    expect(sampleFetchSince({ lastEpoch: EPOCH, seenReboots: 3, deviceReboots: 3 }))
+      .toBe(EPOCH + 1);
+  });
+
+  it('REFETCHES EVERYTHING after a reboot - the 2026-09-27 drive', () => {
+    // The board rebooted at the crank (reboots 14 -> 15), its clock stepped
+    // when the phone re-synced it, and every sample written after that step
+    // carried an epoch below the watermark. The device filtered them out and
+    // the sync collected nothing while reporting success.
+    expect(sampleFetchSince({ lastEpoch: EPOCH, seenReboots: 14, deviceReboots: 15 })).toBe(0);
+  });
+
+  it('does not treat a board that cannot report reboots as rebooting', () => {
+    // Firmware before 0.9.0 has no RawEstimatorState at all. Refetching the
+    // whole log on every single sync of an older board would be a permanent
+    // radio cost for a limitation we can do nothing about.
+    expect(sampleFetchSince({ lastEpoch: EPOCH, seenReboots: 14, deviceReboots: null }))
+      .toBe(EPOCH + 1);
+  });
+
+  it('does not refetch when the phone has simply never recorded a count', () => {
+    expect(sampleFetchSince({ lastEpoch: EPOCH, seenReboots: null, deviceReboots: 15 }))
+      .toBe(EPOCH + 1);
+  });
+
+  it('never rewinds on a counter that went backwards', () => {
+    // ⚠️ THE ASYMMETRY IS DELIBERATE. A reboot count that DROPS is not a
+    // reboot - it is a replaced board or an out-of-order cloud row - and
+    // treating it as one would refetch the entire log on every sync for ever.
+    expect(sampleFetchSince({ lastEpoch: EPOCH, seenReboots: 20, deviceReboots: 2 }))
+      .toBe(EPOCH + 1);
+  });
+});
+
+describe('pairing the breadcrumbs into gaps', () => {
+  const { pairLinkGaps, gapOverlaps } = require('../src/domain/link');
+  const T = 1_790_000_000;
+
+  it('pairs a drop with the reconnect that followed it', () => {
+    expect(pairLinkGaps([
+      { epoch_s: T, event: 'down' }, { epoch_s: T + 300, event: 'up' },
+    ])).toEqual([{ downAt: T, upAt: T + 300 }]);
+  });
+
+  it('KEEPS a drop that never came back - the drive that goes missing', () => {
+    // The derived trip ends where the data stops, which looks like arriving.
+    // This unpaired row is the only thing that says otherwise.
+    expect(pairLinkGaps([{ epoch_s: T, event: 'down' }]))
+      .toEqual([{ downAt: T, upAt: null }]);
+  });
+
+  it('collapses a reconnect storm into the one gap it really was', () => {
+    const gaps = pairLinkGaps([
+      { epoch_s: T, event: 'down' },
+      { epoch_s: T + 1, event: 'down' },
+      { epoch_s: T + 2, event: 'down' },
+      { epoch_s: T + 60, event: 'up' },
+    ]);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toEqual({ downAt: T, upAt: T + 60 });  // first down, not last
+  });
+
+  it('does not invent a gap from an ordinary connect', () => {
+    expect(pairLinkGaps([{ epoch_s: T, event: 'up' }])).toEqual([]);
+  });
+
+  it('is not fooled by rows arriving out of order', () => {
+    expect(pairLinkGaps([
+      { epoch_s: T + 300, event: 'up' }, { epoch_s: T, event: 'down' },
+    ])).toEqual([{ downAt: T, upAt: T + 300 }]);
+  });
+
+  it('counts an unclosed gap as overlapping everything after it', () => {
+    const open = { downAt: T, upAt: null };
+    expect(gapOverlaps(open, T - 100, T + 10_000)).toBe(true);
+    expect(gapOverlaps(open, T - 500, T - 100)).toBe(false);   // ended before it
+  });
+
+  it('does not report a gap that sits entirely outside the drive', () => {
+    expect(gapOverlaps({ downAt: T, upAt: T + 10 }, T + 100, T + 200)).toBe(false);
+  });
+});

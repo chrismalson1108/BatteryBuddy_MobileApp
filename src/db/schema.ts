@@ -451,4 +451,34 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX IF NOT EXISTS idx_devices_vehicle_live
     ON devices(vehicle_id, replaced_at);
   `,
+
+  /* v12 - when the link was up, so a drive can say where it stopped watching.
+   *
+   * ⚠️ A GAP IN THE DATA HAS TWO CAUSES AND THEY MEAN OPPOSITE THINGS. Nothing
+   * recorded between 09:48 and 10:48 is either "the car sat still for an hour"
+   * or "the phone lost the monitor and we have no idea what happened" - and on
+   * 2026-09-27 the app drew the first when the truth was the second, because
+   * the only evidence it kept was the absence of rows. A trip page that cannot
+   * tell those apart will confidently draw a drive that ends where the radio
+   * dropped, which is a wrong number that looks right.
+   *
+   * ⚠️ IT IS THE PHONE'S VIEW, NOT THE BOARD'S. The device keeps logging
+   * whether or not anyone is connected; these rows say when WE could hear it.
+   * That is exactly the distinction needed to decide whether a hole in the log
+   * is real or just unobserved, so it must never be inferred from the samples
+   * it exists to explain.
+   *
+   * `reason` is free text for the radio's own words and is for humans reading
+   * a trip, never for logic - a CoreBluetooth message is not a stable enum. */
+  `
+  CREATE TABLE IF NOT EXISTS link_events (
+    device_id TEXT    NOT NULL,
+    epoch_s   INTEGER NOT NULL,
+    event     TEXT    NOT NULL,
+    reason    TEXT,
+    PRIMARY KEY (device_id, epoch_s, event)
+  );
+  CREATE INDEX IF NOT EXISTS idx_link_events_device
+    ON link_events(device_id, epoch_s);
+  `,
 ];

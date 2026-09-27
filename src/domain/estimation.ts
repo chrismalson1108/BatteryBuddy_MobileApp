@@ -296,6 +296,19 @@ export function isMeasurementGrade(c: CrankEvent): boolean {
  *
  * Anything user-facing reads health through this, never off `.soh` directly.
  */
+/**
+ * How many measurement-grade cranks a definite health band needs.
+ *
+ * ⚠️ EXPORTED SO THE SCREEN CANNOT DISAGREE WITH THE GATE. It was a local
+ * const inside computeSoh, and "How this is calculated" renders a state of
+ * health from the LAST crank alone - so with two usable cranks the headline
+ * correctly said Unknown while the panel underneath printed a number. Two
+ * surfaces, one battery, two answers, and the one with more detail looked more
+ * authoritative. A second hard-coded 3 in the screen would have drifted the
+ * same way, so both now read this.
+ */
+export const MIN_CRANKS_FOR_A_BAND = 3;
+
 export function displaySoh(soh: SohResult | null | undefined): number | null {
   if (!soh || soh.band === 'unknown') return null;
   return soh.soh;
@@ -505,7 +518,6 @@ export function computeSoh(input: SohInput): SohResult {
   // cold-soaked start should not condemn a battery and a single warm one should
   // not exonerate it; honouring that everywhere except the final label is
   // exactly the case the median exists to prevent.
-  const MIN_CRANKS_FOR_A_BAND = 3;
   const band: SohResult['band'] =
     resistances.length < MIN_CRANKS_FOR_A_BAND ? 'unknown'
       : soh < SOH_REPLACE_BELOW ? 'replace'

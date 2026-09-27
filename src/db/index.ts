@@ -542,6 +542,37 @@ export async function getWaveform(deviceId: string, seq: number): Promise<Wavefo
   return (JSON.parse(r.points) as [number, number, number][]).map(([tMs, volts, amps]) => ({ tMs, volts, amps }));
 }
 
+/* ------------------------------ link events ---------------------------- */
+
+export type LinkEvent = 'down' | 'up';
+export interface LinkEventRow { epoch_s: number; event: LinkEvent; reason: string | null }
+
+/**
+ * Record that the phone lost or regained the monitor.
+ *
+ * ⚠️ INSERT OR IGNORE, AND THE EVENT IS PART OF THE KEY. A reconnect storm can
+ * fire several callbacks inside the same second; without the primary key
+ * swallowing those, one drop writes a handful of identical rows and the trip
+ * page reports four disconnections that were one.
+ */
+export async function recordLinkEvent(
+  deviceId: string, event: LinkEvent, reason: string | null = null, epochS = nowS(),
+): Promise<void> {
+  await (await db()).runAsync(
+    'INSERT OR IGNORE INTO link_events (device_id,epoch_s,event,reason) VALUES (?,?,?,?)',
+    [deviceId, epochS, event, reason]
+  );
+}
+
+export async function listLinkEvents(
+  deviceId: string, sinceEpoch: number, untilEpoch = nowS(),
+): Promise<LinkEventRow[]> {
+  return (await db()).getAllAsync<LinkEventRow>(
+    'SELECT epoch_s,event,reason FROM link_events WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC',
+    [deviceId, sinceEpoch, untilEpoch]
+  );
+}
+
 /* -------------------------------- samples ------------------------------ */
 
 export async function insertSamples(deviceId: string, samples: LogSample[]): Promise<number> {
@@ -1078,6 +1109,22 @@ export async function recordEstimatorState(
      r.stateSavedAt, r.reboots, r.ratedCca,
      r.ocvMethod, r.ocvV0, r.ocvV1, r.ocvV2, r.ocvExtrapolated]
   );
+}
+
+/**
+ * The highest reboot count this phone has ever recorded for the board, or null.
+ *
+ * ⚠️ MAX, NOT LATEST. estimator_state is keyed by read time and a cloud pull
+ * can land an older row after a newer one, so "the most recent row" is not
+ * reliably the most recent reading. The counter only ever climbs on the
+ * device, so the maximum is the honest answer and cannot be walked backwards
+ * by an out-of-order mirror - which matters because a spuriously LOW value
+ * here makes every sync look like a reboot and refetch the whole log.
+ */
+export async function maxRebootsSeen(deviceId: string): Promise<number | null> {
+  const r = await (await db()).getFirstAsync<{ n: number | null }>(
+    'SELECT MAX(reboots) AS n FROM estimator_state WHERE device_id = ?', [deviceId]);
+  return r?.n ?? null;
 }
 
 export async function listEstimatorState(
