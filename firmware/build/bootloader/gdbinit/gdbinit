@@ -1,0 +1,2 @@
+source /Users/chrismalson/Documents/BatteryBuddy/firmware/build/bootloader/gdbinit/symbols
+source /Users/chrismalson/Documents/BatteryBuddy/firmware/build/bootloader/gdbinit/connect
