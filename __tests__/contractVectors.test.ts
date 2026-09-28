@@ -1,18 +1,38 @@
 /**
  * Cross-language contract test.
  *
- * The byte vectors below were produced by the FIRMWARE's own C structs
- * (firmware/test/gen_vectors.c, run against firmware/main/bb_contract.h). This
- * test encodes the same values with the app's TypeScript codec and asserts the
- * bytes are identical.
+ * ⚠️ THE TREE THESE VECTORS CAME FROM NO LONGER EXISTS, AND THERE IS NO WAY TO
+ * REGENERATE THEM TODAY. They were produced by `firmware/test/gen_vectors.c`
+ * against `firmware/main/bb_contract.h` - the embedded ESP-IDF prototype, which
+ * was deleted in 24488c9 because it was dead code that had not shipped since
+ * 2026-09-24. The LIVE firmware (LukeVoelker/Senior-Design-2336-BatteryBuddy)
+ * has no equivalent generator: its `test/` holds host suites for Soc, CarState
+ * and the rest, not a contract emitter.
+ *
+ * So treat these as FROZEN REGRESSION DATA, not as a live cross-check. They are
+ * still worth having - they caught the app drifting from the bytes on the wire,
+ * and the packets they cover have not moved - but the claim below that they
+ * make the two halves "provably agree" is now only true of the halves as they
+ * stood. Regenerating after a deliberate contract change needs a new generator
+ * written against `lib/Ble/src/Ble.cpp` in the firmware repo. The old one is
+ * recoverable from git history at 24488c9^.
+ *
+ * ⚠️ AND THEY DO NOT COVER RawEstimatorState, which is the packet that has
+ * actually been changing - 80 -> 96 -> 104 -> 124 bytes. That one is pinned by
+ * __tests__/rawStateFrameGrowth.test.ts, which tests the TypeScript side
+ * against itself and therefore cannot catch the app and the board disagreeing.
+ *
+ * This test encodes the same values with the app's TypeScript codec and asserts
+ * the bytes are identical.
  *
  * That makes the two halves of the device contract provably agree, without a
  * board on the bench. If someone changes a field on one side and not the other,
  * this fails — instead of the app connecting successfully to real hardware and
  * rendering plausible nonsense, which is the failure this is here to prevent.
  *
- * To regenerate after a deliberate contract change:
- *   cd firmware/test && cc -I../main -o gen_vectors gen_vectors.c ../main/bb_crc.c && ./gen_vectors
+ * (The old regeneration command, kept so the history is legible - it cannot run
+ * any more because the directory is gone:
+ *   cd firmware/test && cc -I../main -o gen_vectors gen_vectors.c ../main/bb_crc.c && ./gen_vectors)
  */
 
 import {

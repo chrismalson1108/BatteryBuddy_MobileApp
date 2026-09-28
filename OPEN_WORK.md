@@ -540,6 +540,35 @@ parasitic feature has something to say, and a 60 s log during a park is the
 raw evidence behind the accumulators. If the board is not logging while parked,
 the park accumulator is the ONLY record of those hours.
 
+### P. RawEstimatorState has NO cross-language vector coverage
+
+Exposed on 2026-09-28 when the embedded ESP-IDF tree was removed. The golden
+vectors in `__tests__/contractVectors.test.ts` cover DeviceInfo, Telemetry,
+Config, Status, CrankEvent, waveforms, log samples and the three frame types -
+and **not RawEstimatorState**, which is the one packet that keeps changing:
+80 -> 96 -> 104 -> 124 bytes across four firmware versions, two of them today.
+
+⚠️ **THE PACKET WITH THE MOST CHURN IS THE ONE WITH THE LEAST PROTECTION.**
+`rawStateFrameGrowth.test.ts` pins the lengths and the null-vs-zero behaviour,
+but it encodes with the TypeScript codec and decodes with the TypeScript codec -
+so it cannot catch the app and the board disagreeing, which is the entire
+failure mode a contract vector exists to prevent. The 2026-09-27 park
+accumulators went onto the wire on both sides in one session with nothing but
+my own arithmetic holding the offsets together.
+
+⚠️ **AND THE OLD VECTORS CANNOT BE REGENERATED.** They were emitted by
+`firmware/test/gen_vectors.c` against the ESP-IDF prototype's `bb_contract.h`,
+both deleted in 24488c9 (recoverable at `24488c9^`). The live PlatformIO tree
+has no equivalent: its `test/` holds host suites for Soc, CarState and friends,
+not a contract emitter. So the existing vectors are frozen regression data, and
+covering RawState means writing a generator against `lib/Ble/src/Ble.cpp`.
+
+That is the right thing to build next on this front: a small C++ target in the
+firmware repo that packs known values through the SAME `put_u8`/`put_f32`/
+`put_u32` helpers `publishRawState` uses and prints hex, checked in as a
+fixture the app asserts against. It would have made today's 104 -> 124 change
+mechanical instead of careful.
+
 ### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Built, unvalidated.
 
 ⚠️ **THE MEASUREMENT SHIPPED; THE VERDICT IS WITHHELD UNTIL THE BOARD IS

@@ -125,7 +125,7 @@ They install the **TestFlight** app from the App Store and it appears there.
 Once the app is on a real phone:
 
 1. Flash the firmware — `cd firmware && ./build.sh flash`. It works on a bare
-   DevKitC with no sensor board; see `firmware/README.md`.
+   DevKitC with no sensor board; see the firmware repo, `LukeVoelker/Senior-Design-2336-BatteryBuddy` (the embedded `firmware/` copy was a dead prototype, removed in 24488c9).
 2. Open the app → **Add a monitor**. The real device advertises as `BBUD-xxxx`
    and appears alongside the simulated ones.
 3. Watch the ESP32's serial monitor at the same time. It logs the connection,

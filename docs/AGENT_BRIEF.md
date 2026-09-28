@@ -21,9 +21,13 @@ project, so the deliverable is a defensible measurement, not a plausible one.
 | **Firmware (the live one)** | `~/Documents/Senior-Design-2336-BatteryBuddy` | `LukeVoelker/Senior-Design-2336-BatteryBuddy` `main` |
 | PCB (KiCad) | `~/Documents/Senior Design PCB` | `chrismalson1108/BatteryBuddy-Hardware` `v2-changes` |
 
-**THERE ARE TWO FIRMWARE TREES AND ONLY ONE SHIPS.** The app repo contains
-`firmware/` - an ESP-IDF prototype, abandoned since 2026-09-24, with no
-`Version.h`, no `SIZE_RAW_STATE`, none of the current opcodes. The firmware on
+**THERE IS ONE FIRMWARE TREE, AND IT IS NOT IN THIS REPO.** The app repo used
+to contain `firmware/` - an ESP-IDF prototype, abandoned since 2026-09-24, with
+no `Version.h`, no `SIZE_RAW_STATE`, none of the current opcodes. **It was
+removed on 2026-09-28 in 24488c9.** The trap is historical, the reason is not:
+a future session that adds a firmware directory here recreates it exactly, and
+the golden vectors in `__tests__/contractVectors.test.ts` were generated from
+that dead tree and can no longer be regenerated (OPEN_WORK section P). The firmware on
 the board is the **PlatformIO/Arduino** tree in
 `Senior-Design-2336-BatteryBuddy`. Edit the wrong one and it builds, passes,
 commits, and never reaches the hardware. Check `src/Version.h` exists before
