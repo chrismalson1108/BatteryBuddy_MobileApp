@@ -64,6 +64,16 @@ export interface VehicleRow {
   created_at: number; updated_at: number;
   /** Set when the user archives it. The measurements are never touched. */
   archived_at?: number | null;
+  /**
+   * ⚠️ THE CLOUD HAS THIS COLUMN AND THE LOCAL TABLE DOES NOT, so it is
+   * optional and reads undefined on this phone. A delete is hard locally and
+   * soft in Supabase, which is why two of the mirror's vehicles carry it while
+   * no local row ever does. It is declared here because connectOrder filters
+   * on it: if a pull ever re-inserts a soft-deleted vehicle - see OPEN_WORK
+   * item 6, "the wipe leaves ghost vehicles" - its board would otherwise go
+   * straight back into the auto-connect queue as a guaranteed 12 s miss.
+   */
+  deleted_at?: number | null;
 }
 
 /**

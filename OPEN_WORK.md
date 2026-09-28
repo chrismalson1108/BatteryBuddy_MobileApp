@@ -510,6 +510,36 @@ arithmetic and sequencing, not contract.
 and starts the loop again. Defensible (the user navigated there) but it does
 mean Stop is scoped to the current screen rather than to the session.
 
+### N. link_events is LOCAL ONLY, so "is the Bluetooth working" cannot be
+### answered from the database
+
+Schema v12 records when the phone could hear the board, and the trip page uses
+it - but it is never pushed to Supabase. So when Chris asked on 2026-09-27
+whether BLE was behaving, the connection history existed only on his handset
+and the question had to be answered by reading code and inferring from gaps in
+`samples`. Pushing it would make the next such question answerable directly:
+one table, the same owner-scoped shape as the rest, and the export already
+carries it as `samples/<device>-link.csv`.
+
+### O. A 2h27m hole in the sample log, 2026-09-27 16:10:50 -> 18:38:15
+
+The device kept running through it - `reboots` never moved and the trip
+accumulators advanced across the whole window (dsg -153.8 -> -832.9 As, which
+is 29 mA over 6.45 h and agrees with the park accumulator's 31.8 mA) - so the
+estimators were alive and only the LOG is missing. The phone was connected at
+18:24 and fetched nothing for that range.
+
+Two candidates, not yet separated: the device did not write log rows while
+parked (base interval is 60 s and rest capture had ended), or it wrote them and
+the ring dropped them before the phone asked. The app does not cap the fetch -
+`getSamples(sinceEpoch, 0xffffffff)` - so the cap is not there. Settling it
+needs the serial console: `Store.printStatus()` and `logRows()` while parked.
+
+⚠️ **THIS MATTERS MORE THAN IT LOOKS.** A parked car is exactly when the
+parasitic feature has something to say, and a 60 s log during a park is the
+raw evidence behind the accumulators. If the board is not logging while parked,
+the park accumulator is the ONLY record of those hours.
+
 ### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Built, unvalidated.
 
 ⚠️ **THE MEASUREMENT SHIPPED; THE VERDICT IS WITHHELD UNTIL THE BOARD IS

@@ -124,3 +124,48 @@ export function gapOverlaps(g: LinkGap, fromS: number, toS: number): boolean {
   const end = g.upAt ?? Number.POSITIVE_INFINITY;
   return g.downAt < toS && end > fromS;
 }
+
+export interface ConnectCandidate {
+  deviceId: string;
+  peripheralId: string | null;
+  transport: string | null;
+  /** Epoch seconds the phone last had this board, or null. */
+  lastSeenAt: number | null;
+  /** Retired: the board was replaced by another on the same vehicle. */
+  retiredAt: number | null;
+  /** The vehicle it belongs to has been soft-deleted. */
+  vehicleDeleted: boolean;
+}
+
+/**
+ * Which paired boards to try, and in what order.
+ *
+ * ⚠️ ORDER IS THE WHOLE FEATURE, BECAUSE A MISS IS EXPENSIVE. Auto-connect does
+ * not scan - it asks CoreBluetooth to connect to a remembered peripheral UUID,
+ * and a board that is not there costs a ~12 s timeout before the next is tried.
+ * The candidate list was the FLEET's order, which is vehicles by created_at
+ * ascending: oldest car first. On Chris's phone that put two boards he no
+ * longer carries ahead of the one in the car he is standing next to, so every
+ * automatic attempt spent ~24 s failing before it reached the right board -
+ * while a manual connect went straight to it and "worked flawlessly". That is
+ * the "finicky Bluetooth" report, and it is not intermittent, it is ordering.
+ *
+ * ⚠️ MOST-RECENTLY-SEEN FIRST rather than most-recently-created, because the
+ * board you used last is overwhelmingly the board you are near. A fleet is
+ * ordered for reading; a connect queue is ordered for hitting on the first try.
+ */
+export function connectOrder(all: ConnectCandidate[]): ConnectCandidate[] {
+  return all
+    .filter((c) => !!c.peripheralId)
+    // A simulated board has no radio; trying it is a guaranteed miss.
+    .filter((c) => c.transport !== 'sim')
+    // ⚠️ A RETIRED BOARD IS A GUARANTEED MISS TOO. replaced_at means another
+    // board took over that vehicle, so this one is in a drawer - but the row is
+    // deliberately kept (it owns its crank history), which is exactly why it
+    // has to be filtered here rather than deleted there.
+    .filter((c) => c.retiredAt == null)
+    // listVehicles filters archived_at but NOT deleted_at, so a soft-deleted
+    // vehicle's board is still offered to the radio.
+    .filter((c) => !c.vehicleDeleted)
+    .sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
+}

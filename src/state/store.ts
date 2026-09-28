@@ -23,7 +23,7 @@ import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
-import { reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
+import { connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -454,9 +454,23 @@ export const useApp = create<AppState>((set, get) => ({
   async autoConnectNearby() {
     const st = get();
     if (st.transport || st.connection.phase === 'connecting') return;
-    const candidates = st.fleet
-      .map((f) => f.device)
-      .filter((d): d is DB.DeviceRow => !!d?.peripheral_id && d.transport !== 'sim');
+    // ⚠️ NOT THE FLEET'S ORDER. See connectOrder: the fleet is vehicles by
+    // created_at ascending, so the oldest car's board goes first - and a board
+    // that is not there costs a ~12 s CoreBluetooth timeout before the next is
+    // tried. On a four-board fleet that is most of a minute spent failing
+    // before the board in the car you are standing next to is even attempted.
+    const ordered = connectOrder(st.fleet.map((f) => ({
+      deviceId: f.device?.device_id ?? '',
+      peripheralId: f.device?.peripheral_id ?? null,
+      transport: f.device?.transport ?? null,
+      lastSeenAt: f.device?.last_seen_at ?? null,
+      retiredAt: f.device?.replaced_at ?? null,
+      vehicleDeleted: f.vehicle.deleted_at != null,
+    })));
+    const byId = new Map(st.fleet.map((f) => [f.device?.device_id ?? '', f.device]));
+    const candidates = ordered
+      .map((c) => byId.get(c.deviceId))
+      .filter((d): d is DB.DeviceRow => !!d);
     if (!candidates.length) return;
 
     for (const d of candidates) {

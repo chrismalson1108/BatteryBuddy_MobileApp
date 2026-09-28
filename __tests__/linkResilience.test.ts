@@ -155,3 +155,49 @@ describe('the retry loop is bounded', () => {
     expect(RECONNECT_GIVE_UP_MS).toBeGreaterThan(rampMs * 4);
   });
 });
+
+describe('which board to try first', () => {
+  const { connectOrder } = require('../src/domain/link');
+  const c = (id: string, over: any = {}) => ({
+    deviceId: id, peripheralId: 'p-' + id, transport: 'ble',
+    lastSeenAt: 0, retiredAt: null, vehicleDeleted: false, ...over,
+  });
+
+  it("tries the board you used last, not the oldest car's", () => {
+    // ⚠️ CHRIS'S ACTUAL FLEET, 2026-09-27. The candidate list was the fleet's
+    // order - vehicles by created_at ascending - so two boards he no longer
+    // carries went ahead of the one in the car he was standing next to. A miss
+    // costs a ~12 s CoreBluetooth timeout, so every automatic attempt spent
+    // ~24 s failing before it reached the right board, while a manual connect
+    // went straight there. That is the "finicky Bluetooth" report.
+    const order = connectOrder([
+      c('aabbcc010203', { transport: 'sim', lastSeenAt: 1_790_000_000 }),
+      c('96AE', { lastSeenAt: 1_790_100_000 }),
+      c('441d645096ae', { lastSeenAt: 1_790_200_000 }),
+      c('441d644f7402', { lastSeenAt: 1_790_300_000 }),
+    ]).map((x: any) => x.deviceId);
+    expect(order[0]).toBe('441d644f7402');
+    expect(order).not.toContain('aabbcc010203');   // no radio to answer
+  });
+
+  it('drops boards that cannot possibly answer', () => {
+    const order = connectOrder([
+      c('sim1', { transport: 'sim' }),
+      c('retired', { retiredAt: 123 }),
+      c('ghost', { vehicleDeleted: true }),
+      c('unpaired', { peripheralId: null }),
+      c('real', { lastSeenAt: 5 }),
+    ]).map((x: any) => x.deviceId);
+    expect(order).toEqual(['real']);
+  });
+
+  it('puts a never-seen board last rather than dropping it', () => {
+    // It may be a board paired moments ago whose last_seen has not been
+    // written yet; dropping it would make a fresh pairing unreachable.
+    const order = connectOrder([
+      c('never', { lastSeenAt: null }),
+      c('seen', { lastSeenAt: 10 }),
+    ]).map((x: any) => x.deviceId);
+    expect(order).toEqual(['seen', 'never']);
+  });
+});
