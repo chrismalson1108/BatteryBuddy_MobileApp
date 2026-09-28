@@ -19,6 +19,7 @@ import { isTransportFailure, remoteDeviceIsFresher } from '../domain/transport';
 // React module and the store has no import cycle back to it.
 import { useApp } from '../state/store';
 import { Command } from '../device/contract';
+import { selectPaged } from './paged';
 
 export { isTransportFailure };
 
@@ -265,10 +266,13 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     // cranks and none of the history, so a "newer than my newest" query returns
     // nothing and the entire archive is skipped in silence. insertCranks is
     // INSERT OR IGNORE, so pulling the lot is free and idempotent.
-    const { data: remoteC } = await sb
+    // ⚠️ THIS ONE SAT EXACTLY ON THE CAP. `.limit(1000)` against max_rows=1000
+    // looks deliberate and is indistinguishable from the truncation - the 1001st
+    // crank would simply never restore, with nothing to say so.
+    const remoteC = await selectPaged((from, to) => sb
       .from('crank_events').select('*')
       .eq('device_id', d.device_id)
-      .order('seq', { ascending: true }).limit(1000);
+      .order('seq', { ascending: true }).range(from, to));
     if (remoteC?.length) {
       // ⚠️ THE CLOUD ROW'S OWN battery_id, NOT whatever battery is current.
       // Passing null for the batch and then adopting orphans re-attributed
@@ -320,9 +324,9 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     // 30-day log gone, and no way to tell that anything was missing. Rollups
     // first because they are what the long-range chart reads; the raw window
     // is bounded the same 30 days the push applies.
-    const { data: remoteR } = await sb
+    const remoteR = await selectPaged((from, to) => sb
       .from('sample_rollups').select('*').eq('device_id', d.device_id)
-      .order('hour_s', { ascending: true }).limit(5000);
+      .order('hour_s', { ascending: true }).range(from, to));
     if (remoteR?.length) {
       // Carry n and the current envelope back too - the pull dropped all three,
       // so a restored phone got rollups that claimed zero samples and had no
@@ -335,9 +339,9 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     }
 
     const cutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
-    const { data: remoteS } = await sb
+    const remoteS = await selectPaged((from, to) => sb
       .from('samples').select('*').eq('device_id', d.device_id)
-      .gte('epoch_s', cutoff).order('epoch_s', { ascending: true }).limit(50000);
+      .gte('epoch_s', cutoff).order('epoch_s', { ascending: true }).range(from, to));
     if (remoteS?.length) {
       await DB.insertSamples(d.device_id, remoteS.map((r: any) => ({
         epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
@@ -348,9 +352,9 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
 
     // Same reasoning, and listOcv is ORDER BY epoch_s DESC - so index 0 is the
     // NEWEST, and using it as a floor skipped every older reading there was.
-    const { data: remoteO } = await sb
+    const remoteO = await selectPaged((from, to) => sb
       .from('ocv_readings').select('*').eq('device_id', d.device_id)
-      .order('epoch_s', { ascending: true }).limit(2000);
+      .order('epoch_s', { ascending: true }).range(from, to));
     for (const o of remoteO ?? []) {
       // minGap 0: these are already rate-limited rows from the mirror, and
       // applying the live bound again would silently drop most of the history.
@@ -364,7 +368,13 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
   // other's tab badge - which reads as the dismissal having failed, and is the
   // reason people stop trusting a badge. Outside the per-device loop because an
   // alert can be vehicle-scoped with no device at all.
-  const { data: remoteE } = await sb.from('estimator_state').select('*').limit(20000);
+  // ⚠️ ORDERED NOW, AND PAGED. It was `.select('*').limit(20000)` with no
+  // ORDER BY at all, so the 1000-row cap returned an ARBITRARY thousand rows -
+  // whichever the planner happened to emit first. A second phone therefore got
+  // a random sample of the estimator series and no way to tell it was partial.
+  const remoteE = await selectPaged((from, to) => sb
+    .from('estimator_state').select('*')
+    .order('read_at', { ascending: true }).range(from, to));
   for (const r of remoteE ?? []) {
     // INSERT OR IGNORE keyed on (device_id, read_at): a restore is idempotent
     // and cannot double a sample, which would weight that second twice in any
@@ -377,9 +387,12 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
   // map only ever draws one drive, so the recent window is what a restored
   // phone actually needs. Older fixes stay in the cloud and in the export.
   for (const dev of remoteD ?? []) {
-    const { data: remoteL } = await sb.from('location_points')
+    // DESCENDING, so even a truncated read would have kept the NEWEST fixes -
+    // the only one of the five pulls whose ordering was accidentally safe.
+    // Paged anyway: a 1000-fix cap is about three hours of driving.
+    const remoteL = await selectPaged((from, to) => sb.from('location_points')
       .select('*').eq('device_id', dev.device_id)
-      .order('epoch_s', { ascending: false }).limit(20000);
+      .order('epoch_s', { ascending: false }).range(from, to));
     for (const r of remoteL ?? []) {
       try { await DB.upsertCloudLocation(r as any); } catch { /* one bad fix must not abort a restore */ }
     }
