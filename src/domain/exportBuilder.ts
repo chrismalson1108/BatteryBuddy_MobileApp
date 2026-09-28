@@ -21,6 +21,7 @@ import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
 import { resistanceAt25C, resistanceAt25C_Cdr, ccaFromResistance } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
+import { allRests, ocvEstimates } from './ocvFit';
 
 export interface ExportInput {
   generatedAt: Date;
@@ -304,6 +305,33 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           r.park_open == null ? '' : (r.park_open ? 1 : 0)));
       }
       add(`estimator/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
+
+      /* ---- the OCV method scoreboard --------------------------------- *
+       * ⚠️ ONE ROW PER REST PER METHOD, WITH THE TRUTH BESIDE IT WHERE THE
+       * REST WAS LONG ENOUGH. Chris asked for several OCV algorithms so they
+       * could be compared "to see which one is more accurate" - that question
+       * is answered in a spreadsheet over a season of parks, not on a screen
+       * during one. `measured_12h_v` is blank until a rest runs past twelve
+       * hours, and a blank there is the honest state: nothing to score against
+       * yet, rather than a zero that would flatter every method equally. */
+      const rests = allRests(d.samples[dv.device_id] ?? []);
+      if (rests.length) {
+        const ll = [row('rest_started_iso', 'rest_minutes', 'method', 'ocv_12h_v_at_25c',
+                        'fit_rms_mv', 'measured_12h_v', 'error_mv')];
+        for (const r of rests) {
+          const mins = r.points[r.points.length - 1].t;
+          const est = ocvEstimates(r.points);
+          const truth = est.find((e) => e.id === 'measured-12h')?.volts ?? null;
+          for (const e of est) {
+            if (e.id === 'measured-12h') continue;
+            ll.push(row(iso(r.startedAt), mins.toFixed(1), e.id,
+              e.volts?.toFixed(4) ?? '', e.fitRmsMv?.toFixed(2) ?? '',
+              truth?.toFixed(4) ?? '',
+              (truth != null && e.volts != null) ? ((e.volts - truth) * 1000).toFixed(1) : ''));
+          }
+        }
+        add(`ocv_methods/${nameFor(dv.device_id)}.csv`, ll.join('\n'), rests.length);
+      }
     }
   }
 

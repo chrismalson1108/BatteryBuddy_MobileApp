@@ -10,7 +10,8 @@ import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BEL
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, socFromOcv } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
 import { MethodComparison } from '../../ui/MethodComparison';
-import { socMethods, sohMethods, eolMethods, tempMethods } from '../../domain/methods';
+import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
+import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -30,6 +31,7 @@ export default function VehicleScreen() {
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
+  const [restSamples, setRestSamples] = useState<DB.SampleRow[]>([]);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -69,6 +71,11 @@ export default function VehicleScreen() {
     setCranks(await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
     setOcv(await DB.listOcv(deviceId, 0, 200));
     setRawState(await DB.latestEstimatorState(deviceId));
+    // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
+    // most recent sample that was still charging, so it needs the drive before
+    // the rest to find where the rest begins. Handing it only the quiet
+    // samples would put t=0 wherever the query happened to start.
+    setRestSamples(await DB.listSamples(deviceId, Math.floor(Date.now() / 1000) - 86400));
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
@@ -97,6 +104,8 @@ export default function VehicleScreen() {
   const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
   const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const restCurve = currentRest(restSamples);
+  const restedMin = restCurve.length ? restCurve[restCurve.length - 1].t : 0;
   // Oldest-first so a decline reads left to right, and only settled readings -
   // a half-hour reading sits high and would look like a recovery.
   // ⚠️ MEASUREMENT-GRADE CRANKS ONLY. isMeasurementGrade exists because a crank
@@ -419,6 +428,22 @@ export default function VehicleScreen() {
             hint={`Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
         ) : null}
+        {/* ---------------- how the OCV is arrived at ---------------- *
+         * ⚠️ SIX METHODS, NO WINNER PICKED. Chris, 2026-09-27: "include many
+         * different methods that we could read for the open circuit voltage,
+         * since we're just now testing... we can then compare and contrast all
+         * of the different algorithms to see which one is more accurate." The
+         * CDR's own is marked primary because it is the one the rest of this
+         * screen uses - not because it is the best, which it measurably is
+         * not on the data so far. */}
+        {restCurve.length >= 20 ? (
+          <MethodComparison
+            title="Open-circuit voltage"
+            methods={ocvMethods(restCurve)}
+            hint={`All six predict the same thing — the rested voltage at 12 hours, corrected to 25 °C — from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. They are directly comparable, and the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+          />
+        ) : null}
+
         <MethodComparison
           title="End of life"
           methods={eolMethods({

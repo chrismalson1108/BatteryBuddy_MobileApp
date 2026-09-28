@@ -22,6 +22,10 @@ function fmt(m: MethodResult): string {
   // point of showing two temperature curves side by side is the gap between
   // them, which one decimal would round away.
   if (m.unit === 'mohm') return `${m.value.toFixed(2)} mΩ`;
+  // ⚠️ THREE DECIMALS. These methods differ by tens of millivolts and the
+  // flooded OCV curve runs about 8 mV per 1 % SoC, so rounding to two would
+  // collapse a 3-point disagreement in state of charge into a shared number.
+  if (m.unit === 'volts') return `${m.value.toFixed(3)} V`;
   return `${m.value.toFixed(1)}%`;
 }
 

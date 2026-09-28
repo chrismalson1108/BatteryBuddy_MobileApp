@@ -20,6 +20,7 @@
 // copy of a curve is how the app's normalisation and the firmware's drift
 // apart - which is the exact defect this comparison was added to expose.
 import { resistanceAt25C as arrheniusR25, resistanceAt25C_Cdr as cdrR25 } from './estimation';
+import { ocvEstimates, type RestPoint } from './ocvFit';
 
 export interface MethodResult {
   id: string;
@@ -30,7 +31,7 @@ export interface MethodResult {
   caveat: string;
   /** null when the inputs are not there. Never a fallback. */
   value: number | null;
-  unit: '%' | 'days' | 'mohm';
+  unit: '%' | 'days' | 'mohm' | 'volts';
   /** The team's own algorithm, to be rendered as the headline. */
   primary?: boolean;
 }
@@ -294,4 +295,34 @@ export function tempMethods(i: TempInputs): MethodResult[] {
       unit: 'mohm',
     },
   ];
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Open-circuit voltage - every way we know how to estimate it
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ THE CDR'S OWN METHOD IS MARKED primary AND IS NOT THE MOST ACCURATE ONE
+ * HERE, DELIBERATELY. `primary` means "the algorithm this project shipped",
+ * which is what the headline must show so the comparison is honest about whose
+ * number is on the rest of the screen. Promoting whichever method currently
+ * wins would make the panel agree with itself and quietly change what the app
+ * claims without anybody deciding to.
+ *
+ * All six estimate the SAME quantity - the 12-hour rested OCV at 25 C - so the
+ * column is directly comparable. See src/domain/ocvFit.ts for why that horizon
+ * rather than an asymptote at infinity.
+ */
+export function ocvMethods(rest: RestPoint[]): MethodResult[] {
+  return ocvEstimates(rest).map((e) => ({
+    id: e.id,
+    label: e.label,
+    basis: e.basis,
+    caveat: e.caveat
+      + (e.fitRmsMv != null ? ` Fit residual ${e.fitRmsMv.toFixed(2)} mV.` : ''),
+    value: e.volts,
+    unit: 'volts' as const,
+    primary: e.id === 'cdr-aitken-raw',
+  }));
 }

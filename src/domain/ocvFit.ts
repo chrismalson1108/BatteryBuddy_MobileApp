@@ -1,0 +1,297 @@
+/**
+ * Estimating the 12-hour rested open-circuit voltage without waiting 12 hours,
+ * several ways at once, so they can be argued with.
+ *
+ * ⚠️ NOTHING HERE PICKS A WINNER. Chris, 2026-09-27: "include many different
+ * methods that we could read for the open circuit voltage, since we're just now
+ * testing... we can then compare and contrast all of the different algorithms
+ * to see which one is more accurate." The app already does this for SoC, SoH
+ * and temperature normalisation; OCV is the one that most needed it, because
+ * the shipped method is provably the wrong model and was still the only number
+ * on screen.
+ *
+ * ⚠️ AND NOTHING IS STORED. Every estimate is recomputed from `samples`, which
+ * are already logged every 10 s through a rest and already synced. That means a
+ * method added later can be scored against rests recorded BEFORE it existed -
+ * which is the whole point of a comparison you intend to settle with data. A
+ * table of frozen estimates would only ever score the methods that were
+ * implemented on the day.
+ */
+
+import { OCV_TEMPCO_V_PER_C } from './chemistry';
+
+/** One logged sample during a rest. `t` is MINUTES since the engine stopped. */
+export interface RestPoint { t: number; volts: number; tempC: number | null }
+
+export interface OcvEstimate {
+  id: string;
+  label: string;
+  /** The 12-hour rested OCV this method predicts, normalised to 25 C. */
+  volts: number | null;
+  basis: string;
+  caveat: string;
+  /** Rest needed before this method will answer at all, in minutes. */
+  needsMinutes: number;
+  /** RMS of the fit residual in mV, where the method fits a curve. */
+  fitRmsMv?: number | null;
+}
+
+/** The horizon every method is asked to predict. The CDR's own target. */
+export const OCV_TARGET_MINUTES = 12 * 60;
+
+/**
+ * ⚠️ CORRECT TO 25 C BEFORE FITTING, NOT AFTER. Measured on the 2026-09-27
+ * rest: fitting the raw curve and predicting 136 min out-of-sample erred by
+ * +4.6 mV; correcting first erred by -0.1 mV. The board cools by 13 C across
+ * the first two hours, so an uncorrected curve is a relaxation with a thermal
+ * ramp laid over it, and no relaxation model fits that.
+ */
+export function at25C(p: RestPoint): number {
+  return p.tempC == null ? p.volts : p.volts - OCV_TEMPCO_V_PER_C * (p.tempC - 25);
+}
+
+/** Mean of the corrected samples in [a, b) minutes, or null if none. */
+function window(rest: RestPoint[], a: number, b: number, corrected: boolean): number | null {
+  const vs = rest.filter((p) => p.t >= a && p.t < b).map((p) => (corrected ? at25C(p) : p.volts));
+  return vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : null;
+}
+
+/**
+ * The CDR's three-window extrapolation.
+ *
+ * ⚠️ THIS IS AITKEN'S DELTA-SQUARED, WHICH IS THE ASYMPTOTE OF A SINGLE
+ * EXPONENTIAL. Lead-acid relaxation is not one - on the 2026-09-27 rest the
+ * ratio of successive window drops ROSE (0.368 then 0.511) where a single
+ * exponential holds it constant, and a single exponential leaves a 2.79 mV RMS
+ * residual against a power law's 0.46 mV. So it returns the asymptote of the
+ * FAST component and sits above the truth: it predicted 12.2762 V and the
+ * battery went through that at 78 minutes.
+ *
+ * ⚠️ ITS DENOMINATOR IS A SECOND DIFFERENCE OF A FLATTENING CURVE, so it gets
+ * LESS stable the longer you rest. Windows at 45/65/85/105 min on that same
+ * rest returned 12.3705 V - above every window it was built from. That is what
+ * looksLikeRelaxation() exists to refuse, and it is a property of the method
+ * rather than of a bad reading.
+ */
+export function aitken(rest: RestPoint[], corrected: boolean): number | null {
+  const V0 = window(rest, 5, 25, corrected);
+  const V1 = window(rest, 25, 45, corrected);
+  const V2 = window(rest, 45, 65, corrected);
+  if (V0 == null || V1 == null || V2 == null) return null;
+  const den = V0 - 2 * V1 + V2;
+  // The guard the CDR method needs: a vanishing second difference makes the
+  // quotient arbitrary, and a fit above its own windows is not a relaxation.
+  if (!(Math.abs(den) > 1e-4)) return null;
+  const v = (V0 * V2 - V1 * V1) / den;
+  if (!Number.isFinite(v)) return null;
+  if (v > Math.max(V0, V1, V2) || v < Math.min(V0, V1, V2) - 0.5) return null;
+  return v;
+}
+
+interface Fit { vInf: number; a: number; shape: number; rmsMv: number }
+
+/**
+ * Least squares over EVERY logged sample, for a model of the form
+ * `V(t) = vInf + a * basis(t, shape)`.
+ *
+ * The shape parameter is grid-searched and the two linear coefficients solved
+ * in closed form at each step, which is cheap enough to run on a phone and has
+ * no starting-guess problem.
+ *
+ * ⚠️ 360 SAMPLES, NOT 3 NUMBERS. The board logs every 10 s through a rest and
+ * the CDR method collapses all of it into three window means before applying a
+ * three-point formula. That is the difference between a fit and an
+ * interpolation, and it is most of why this is steadier.
+ */
+function lsq(rest: RestPoint[], basis: (t: number, s: number) => number,
+             grid: number[]): Fit | null {
+  const pts = rest.filter((p) => p.t >= 5).map((p) => ({ t: p.t, v: at25C(p) }));
+  if (pts.length < 20) return null;
+  let best: Fit | null = null;
+  for (const s of grid) {
+    let sx = 0, sy = 0, sxx = 0, sxy = 0;
+    const n = pts.length;
+    for (const p of pts) {
+      const x = basis(p.t, s);
+      sx += x; sy += p.v; sxx += x * x; sxy += x * p.v;
+    }
+    const d = n * sxx - sx * sx;
+    if (Math.abs(d) < 1e-12) continue;
+    const a = (n * sxy - sx * sy) / d;
+    const vInf = (sy - a * sx) / n;
+    let e = 0;
+    for (const p of pts) { const r = vInf + a * basis(p.t, s) - p.v; e += r * r; }
+    const rmsMv = Math.sqrt(e / n) * 1000;
+    if (!best || rmsMv < best.rmsMv) best = { vInf, a, shape: s, rmsMv };
+  }
+  return best;
+}
+
+const range = (lo: number, hi: number, step: number) => {
+  const out: number[] = [];
+  for (let x = lo; x <= hi; x += step) out.push(Number(x.toFixed(4)));
+  return out;
+};
+
+/** V = vInf + a * t^-n. Best fit of the three on real data so far. */
+export function powerLaw(rest: RestPoint[]): Fit | null {
+  return lsq(rest, (t, n) => Math.pow(t, -n), range(0.05, 1.6, 0.01));
+}
+/** V = vInf + a * exp(-(t/tau)^beta), tau pinned at 1 min so beta carries it. */
+export function stretched(rest: RestPoint[]): Fit | null {
+  return lsq(rest, (t, b) => Math.exp(-Math.pow(t, b)), range(0.1, 1.0, 0.01));
+}
+/** V = vInf + a * exp(-t/tau). The model the CDR method assumes. */
+export function singleExponential(rest: RestPoint[]): Fit | null {
+  return lsq(rest, (t, tau) => Math.exp(-t / tau), range(1, 400, 1));
+}
+
+const predict = (f: Fit | null, basis: (t: number, s: number) => number, t: number) =>
+  f ? f.vInf + f.a * basis(t, f.shape) : null;
+
+/**
+ * Every OCV estimate this app can make from one rest, side by side.
+ *
+ * ⚠️ THEY ARE ALL THE SAME QUANTITY - the 12-hour rested OCV at 25 C - so they
+ * are directly comparable. A method that reported an asymptote at t=infinity
+ * instead would not be: a power law never settles, so its infinite-time value
+ * is an extrapolation far beyond any data and drifts as more arrives (12.204 V
+ * at 45 min of rest, 12.188 V at 136 min on the same curve). 12 hours is the
+ * question the CDR actually poses and the one the data can answer.
+ */
+export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
+  const T = OCV_TARGET_MINUTES;
+  const restedFor = rest.length ? Math.max(...rest.map((p) => p.t)) : 0;
+  const pw = powerLaw(rest);
+  const st = stretched(rest);
+  const ex = singleExponential(rest);
+
+  const settled = restedFor >= T
+    ? (() => { const late = rest.filter((p) => p.t >= T); return late.length
+        ? late.reduce((s, p) => s + at25C(p), 0) / late.length : null; })()
+    : null;
+
+  return [
+    {
+      id: 'cdr-aitken-raw',
+      label: 'CDR three windows, as specified',
+      volts: aitken(rest, false),
+      basis: 'V0·V2 − V1² over V0 − 2V1 + V2, on the raw terminal voltage. The method in the CDR, and what the board reports.',
+      caveat: 'Assumes the relaxation is a single exponential, which it is not — it reads high, and the curve can fall through it within the hour.',
+      needsMinutes: 65,
+    },
+    {
+      id: 'cdr-aitken-25c',
+      label: 'CDR three windows, at 25 °C',
+      volts: aitken(rest, true),
+      basis: 'The same formula, with every sample normalised to 25 °C before the windows are averaged.',
+      caveat: 'Removes the thermal ramp but keeps the single-exponential assumption, so it still reads high.',
+      needsMinutes: 65,
+    },
+    {
+      id: 'power-25c',
+      label: 'Power law, every sample',
+      volts: predict(pw, (t, n) => Math.pow(t, -n), T),
+      basis: 'V = V∞ + A·t⁻ⁿ fitted by least squares to all logged rest samples at 25 °C, evaluated at 12 hours.',
+      caveat: 'Best fit measured so far, and it has no vanishing denominator. Its infinite-time value is NOT meaningful — a power law never settles.',
+      needsMinutes: 20,
+      fitRmsMv: pw?.rmsMv ?? null,
+    },
+    {
+      id: 'stretched-25c',
+      label: 'Stretched exponential, every sample',
+      volts: predict(st, (t, b) => Math.exp(-Math.pow(t, b)), T),
+      basis: 'V = V∞ + A·exp(−t^β) at 25 °C. The usual model for a process with a spread of time constants.',
+      caveat: 'Fits nearly as well as the power law and does settle, so its asymptote is meaningful where the power law’s is not.',
+      needsMinutes: 20,
+      fitRmsMv: st?.rmsMv ?? null,
+    },
+    {
+      id: 'exp-25c',
+      label: 'Single exponential, every sample',
+      volts: predict(ex, (t, tau) => Math.exp(-t / tau), T),
+      basis: 'V = V∞ + A·exp(−t/τ) at 25 °C — the model the CDR formula assumes, fitted properly instead of from three points.',
+      caveat: 'Shown to make the model error visible: its residual is several times the others on the same data. If this one fits best, the assumption was fine after all.',
+      needsMinutes: 20,
+      fitRmsMv: ex?.rmsMv ?? null,
+    },
+    {
+      id: 'measured-12h',
+      label: 'Measured after 12 hours',
+      volts: settled,
+      basis: 'No extrapolation at all — the terminal voltage once the battery has genuinely rested, at 25 °C.',
+      caveat: 'The ground truth every method above is trying to predict. Only available after a long park, which is exactly why they exist.',
+      needsMinutes: T,
+    },
+  ];
+}
+
+/**
+ * Pull the CURRENT rest out of a plain sample series.
+ *
+ * ⚠️ THE REST STARTS WHERE THE ALTERNATOR LETS GO, not where the log happens to
+ * begin. `CHARGING_VOLTS` is the same 13.2 V threshold the board's own car
+ * state machine uses, so the window this returns is the one the board thinks it
+ * is resting in - and a disagreement between the two would put the fit's t=0 in
+ * a different place from the board's, which is exactly the kind of quiet
+ * mismatch that makes two screens report different OCVs for one battery.
+ *
+ * Returns [] when the engine has run since, or when nothing is logged.
+ */
+export function currentRest(
+  samples: { epoch_s: number; volts: number; temp_c: number | null }[],
+  chargingVolts = 13.2,
+): RestPoint[] {
+  if (!samples.length) return [];
+  const asc = [...samples].sort((a, b) => a.epoch_s - b.epoch_s);
+  // Walk back from the newest sample to the last one that was still charging.
+  let startIdx = 0;
+  for (let i = asc.length - 1; i >= 0; i--) {
+    if (asc[i].volts >= chargingVolts) { startIdx = i + 1; break; }
+  }
+  const window = asc.slice(startIdx);
+  if (!window.length) return [];
+  const t0 = window[0].epoch_s;
+  return window.map((s) => ({
+    t: (s.epoch_s - t0) / 60,
+    volts: s.volts,
+    tempC: s.temp_c,
+  }));
+}
+
+/**
+ * Every rest in a sample series, oldest first — the scoring table's rows.
+ *
+ * ⚠️ THIS IS WHAT MAKES THE COMPARISON SETTLEABLE. One rest cannot rank six
+ * methods; a season of them can. Because the estimates are recomputed from
+ * stored samples rather than frozen when they were made, a rest recorded today
+ * scores a method written next month, and changing a fitter re-scores the whole
+ * history rather than starting a new series that cannot be compared with the
+ * old one.
+ *
+ * A rest is kept only if it has `minMinutes` of data — below that no method can
+ * answer and the row is noise.
+ */
+export function allRests(
+  samples: { epoch_s: number; volts: number; temp_c: number | null }[],
+  minMinutes = 20,
+  chargingVolts = 13.2,
+): { startedAt: number; points: RestPoint[] }[] {
+  const asc = [...samples].sort((a, b) => a.epoch_s - b.epoch_s);
+  const out: { startedAt: number; points: RestPoint[] }[] = [];
+  let cur: typeof asc = [];
+  const flush = () => {
+    if (cur.length) {
+      const t0 = cur[0].epoch_s;
+      const pts = cur.map((s) => ({ t: (s.epoch_s - t0) / 60, volts: s.volts, tempC: s.temp_c }));
+      if (pts[pts.length - 1].t >= minMinutes) out.push({ startedAt: t0, points: pts });
+    }
+    cur = [];
+  };
+  for (const s of asc) {
+    if (s.volts >= chargingVolts) flush();          // the engine ran: rest over
+    else cur.push(s);
+  }
+  flush();
+  return out;
+}
