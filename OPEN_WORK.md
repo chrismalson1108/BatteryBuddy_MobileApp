@@ -605,6 +605,15 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### R. Chris, 2026-09-28 (late) - trips. Recorded before work.
+
+1. **A trip showed no route after a real drive.**
+2. **The trip's current plot has no usable axis**: the zero divider does not sit
+   between the positive and negative values, the red and green traces run past
+   it, and there are no value labels for current at all.
+3. **Ask for always-on location permission**, so a drive records with the app
+   in a pocket.
+
 ### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Built, unvalidated.
 
 ⚠️ **THE MEASUREMENT SHIPPED; THE VERDICT IS WITHHELD UNTIL THE BOARD IS
