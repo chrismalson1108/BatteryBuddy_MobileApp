@@ -5,9 +5,10 @@ import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from '
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
-import type { CrankEvent } from '../../device/contract';
+import type { CrankEvent, WaveformPoint } from '../../device/contract';
+import { isWeakCrank } from '../../domain/crankQuality';
 import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
-import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, socFromOcv } from '../../domain/chemistry';
+import { ALTERNATOR_OK, PARASITIC, socFromOcv } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
@@ -939,7 +940,19 @@ function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useA
 export function CrankCard({ event, deviceId, onPress }: { event: CrankEvent; deviceId: string; onPress: () => void }) {
   const t = useTheme();
   const r = internalResistance(event);
-  const weak = event.vMin < CRANK_FLOOR_V;
+  // ⚠️ JUDGED ON THE SUSTAINED VOLTAGE, OR NOT AT ALL. This was
+  // `event.vMin < CRANK_FLOOR_V` - the inrush instant against a sustained
+  // floor, wrong on 10 of 10 healthy cranks (crankQuality.ts) - so the card on
+  // the vehicle screen said Weak while the alert, fixed to the sustained mean,
+  // stayed silent. isWeakCrank returns null without a trace: no verdict.
+  const [wave, setWave] = useState<WaveformPoint[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    DB.getWaveform(deviceId, event.seq).then((w) => { if (live) setWave(w); }).catch(() => {});
+    return () => { live = false; };
+  }, [deviceId, event.seq]);
+  const verdict = isWeakCrank(event, wave);
+  const weak = verdict === true;
   return (
     <Card onPress={onPress}>
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
@@ -947,7 +960,7 @@ export function CrankCard({ event, deviceId, onPress }: { event: CrankEvent; dev
           <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}</Heading>
           <Caption>{event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
         </View>
-        <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />
+        {verdict != null ? <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} /> : null}
       </Row>
       <Row gap={space.lg}>
         <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />
