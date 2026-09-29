@@ -605,6 +605,57 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### V. SHIPPED 2026-09-29 - app build 35 (OTA live) and firmware 0.25.0
+
+Everything in section U that could be fixed without a wire change is in these
+two releases. No packet SIZE changed, so flash order is free.
+
+**Firmware 0.25.0** (git a8877c5, 1,332,096 B, 84.7% of the OTA slot, RAM 24.8%):
+bulk transfers are resumable across loop() passes (150 ms budget) instead of
+running to completion under a 10 s panic watchdog; frame packing carries
+remainders across batch boundaries, which fixes a SILENT LOG TRUNCATION that
+predates the audit; the SoC anchor survives a reboot (the boot-time overwrite
+and the clock-floor age test are both fixed); samples.soc carries a real value;
+the ADC zero-frame self-heal moved into sampleNoWait where it is actually
+reachable; CMD_ZERO_CURRENT does its SPI on loopTask with the sampler stopped;
+Sampler::start() re-subscribes to the watchdog; console dispatch is bracketed by
+disableLoopWDT/enableLoopWDT; pollEstimators stopped discarding the dt it
+consumed; loop() stopped doing two I2C transactions per pass; one log row is
+written at the first poll after boot so a reboot loop stops erasing itself;
+resetWindow finally has its operator path. 11/11 host suites.
+
+**App build 35** (OTA 01a0ef18, runtime ae8ceab): the fleet card seeds charge
+from the synced OCV when it holds no local state, bounded by MAX_OCV_SEED_AGE_S
+which mirrors the firmware's kMaxRestoreAgeS; soc_state.anchored is persisted
+(migration v14) instead of inferred from a decaying confidence; "no crank data"
+distinguishes no starts from starts that were all rejected. 606 tests, 38 suites.
+Verified on a CLEAN INSTALL on an iPhone 16e - uninstalled, reinstalled,
+database built from scratch through v14, no SQLite or migration error.
+
+⚠️ **STILL OPEN, AND THE FIRST ONE IS THE ONLY THING THAT CLOSES THE RESET
+QUESTION.**
+
+1. **The wire change (C1): reset reason, log depth, free heap, min free heap.**
+   Every hypothesis about the resets is still unfalsifiable without it. `SIZE_STATUS`
+   is the place to put it, NOT `RawState` - RawState's CRC is sealed at SIZE-2 so
+   growing it forces app-OTA-before-firmware, and Status does not.
+2. **The coredump has never been read.** `partitions_ota.csv` has the partition,
+   `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y` with ELF + CRC32 and CHECK_BOOT=y. Every
+   panic on Luke's board wrote a full backtrace and nothing has ever pulled one.
+   `espcoredump.py` over USB names the task, the PC and the reason. PERISHABLE.
+3. **C2: populate `devices.clock_epoch_s` / `clock_uptime_ms`** - the columns exist
+   and are NULL for all three real boards. They would settle crank 4's real time.
+4. **The sample log was dead from 17:33:24 UTC on 09-29** while cranks 5 and 6 still
+   synced. Three candidates unseparated: readRawState throwing, the clock-watermark
+   skip, or the board not logging. Needs the phone's local DB or a console session.
+5. **The board has never been zeroed.** Every absolute current figure carries
+   +/-200 mA until it is, and `assessParasitic` correctly refuses to band until then.
+6. `vehicle/[id].tsx` says "Cranking voltage - dips to 8.08 V, below the 9.6 V floor"
+   and marks it **ok**. The verdict is right and the subtitle is the old vMin
+   sentence; they contradict each other on screen.
+7. Six vehicle rows named "Daily driver", and two device rows for one vehicle
+   (`96AE` is a truncated id with no cranks, beside the real `441d645096ae`).
+
 ### U. Firmware audit, 2026-09-29. Eight lenses, 57 agents, 3-lens adversarial verify.
 
 ⚠️ **THREE OF MY OWN CLAIMS WERE WRONG AND ARE CORRECTED HERE.**
