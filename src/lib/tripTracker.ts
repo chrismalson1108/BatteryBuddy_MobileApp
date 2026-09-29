@@ -19,6 +19,8 @@
  */
 
 import * as Location from 'expo-location';
+import * as TaskManager from 'expo-task-manager';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as DB from '../db';
 
 /**
@@ -61,9 +63,55 @@ const MAX_ACCURACY_M = 100;
  */
 const LINK_LOST_GRACE_MS = 45 * 60_000;
 
+/**
+ * The background location task.
+ *
+ * ⚠️ watchPositionAsync IS FOREGROUND-ONLY, AND THAT IS WHY A DRIVE HAD NO
+ * ROUTE. iOS suspends a JS location watcher when the app leaves the screen, so
+ * the only fixes recorded were the ones taken while the phone was in the
+ * driver's hand. Measured on Luke's two drives of 2026-09-28: THREE fixes in
+ * total - one at 19:45:01 and two at 20:04:18-19 - each within seconds of
+ * tracking starting and each at walking pace or slower. Everything after the
+ * phone went into a pocket is missing, which is the whole drive.
+ *
+ * startLocationUpdatesAsync hands the job to the OS, which relaunches the app
+ * into this task to deliver fixes even when it is not on screen. That is what
+ * UIBackgroundModes: ['location'] and the plugin's
+ * isIosBackgroundLocationEnabled were already configured for; nothing ever used
+ * them.
+ *
+ * ⚠️ THE TASK CANNOT BE HANDED PARAMETERS, so the device it is recording for
+ * goes through AsyncStorage. A module variable would be empty on the relaunch,
+ * which is exactly the case this exists to cover.
+ */
+export const LOCATION_TASK = 'batterybuddy-location';
+const ACTIVE_DEVICE_KEY = 'trip.activeDevice';
+
+TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: any) => {
+  if (error) return;
+  const deviceId = await AsyncStorage.getItem(ACTIVE_DEVICE_KEY);
+  if (!deviceId) return;
+  for (const loc of (data?.locations ?? [])) {
+    const acc = loc.coords?.accuracy;
+    if (acc != null && acc > MAX_ACCURACY_M) continue;
+    try {
+      await DB.recordLocation(deviceId, {
+        epochS: Math.floor(loc.timestamp / 1000),
+        lat: loc.coords.latitude,
+        lng: loc.coords.longitude,
+        accuracyM: acc ?? null,
+        speedMps: loc.coords.speed ?? null,
+        altitudeM: loc.coords.altitude ?? null,
+      });
+    } catch { /* a dropped fix must not kill the task */ }
+  }
+});
+
 let sub: Location.LocationSubscription | null = null;
 let activeDevice: string | null = null;
 let askedThisSession = false;
+let askedBackgroundThisSession = false;
+let backgrounded = false;
 let graceTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearGrace() {
@@ -98,24 +146,40 @@ export async function locationGranted(): Promise<boolean> {
  * shown what it does, is the one most people deny — and a denial is sticky.
  * Asked at the moment the engine starts, the reason is on screen behind it.
  */
-async function ensurePermission(): Promise<boolean> {
-  const existing = await Location.getForegroundPermissionsAsync();
-  if (existing.status === 'granted') return true;
-  if (!existing.canAskAgain || askedThisSession) return false;
-  askedThisSession = true;
-  const { status } = await Location.requestForegroundPermissionsAsync();
-  if (status !== 'granted') return false;
+async function ensurePermission(): Promise<{ foreground: boolean; background: boolean }> {
+  const fg = await Location.getForegroundPermissionsAsync();
+  let granted = fg.status === 'granted';
 
-  // ⚠️ BACKGROUND IS REQUESTED SEPARATELY AND ITS REFUSAL IS NOT FATAL. iOS
-  // only offers "Always" after "When in Use" has been granted, and a driver's
-  // phone is in a pocket for most of a drive. Without it the route is whatever
-  // was captured with the screen on, which is worth having.
-  try { await Location.requestBackgroundPermissionsAsync(); } catch { /* fine */ }
-  return true;
+  // ⚠️ THIS USED TO `return true` HERE, AND THAT IS WHY NOBODY WAS EVER ASKED
+  // FOR "ALWAYS". Once "When in Use" was granted the function short-circuited
+  // before reaching the background request, so a user who allowed location on
+  // the very first drive could never be offered background tracking again - by
+  // any route in the app. The permission the product needs was unreachable
+  // after the first tap.
+  if (!granted) {
+    if (!fg.canAskAgain || askedThisSession) return { foreground: false, background: false };
+    askedThisSession = true;
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    granted = status === 'granted';
+    if (!granted) return { foreground: false, background: false };
+  }
+
+  // ⚠️ ASKED SEPARATELY, AND REFUSAL IS NOT FATAL. iOS only offers "Always"
+  // after "When in Use" is held, and it only offers it ONCE - so this is asked
+  // when a drive has actually begun, with the reason visible behind the sheet,
+  // rather than at launch where it is reflexively denied.
+  let background = (await Location.getBackgroundPermissionsAsync()).status === 'granted';
+  if (!background && !askedBackgroundThisSession) {
+    askedBackgroundThisSession = true;
+    try {
+      background = (await Location.requestBackgroundPermissionsAsync()).status === 'granted';
+    } catch { /* an older build without the entitlement just stays foreground */ }
+  }
+  return { foreground: true, background };
 }
 
 /** Are we recording right now? */
-export function tracking(): boolean { return sub != null; }
+export function tracking(): boolean { return sub != null || backgrounded; }
 
 /**
  * Begin recording for this device. Idempotent — called from a telemetry
@@ -123,13 +187,47 @@ export function tracking(): boolean { return sub != null; }
  */
 export async function startTracking(deviceId: string): Promise<void> {
   if (sub && activeDevice === deviceId) return;
-  if (sub) await stopTracking();
-  if (!(await ensurePermission())) return;
+  if (backgrounded && activeDevice === deviceId) return;
+  if (sub || backgrounded) await stopTracking();
+
+  const perm = await ensurePermission();
+  if (!perm.foreground) return;
 
   activeDevice = deviceId;
+  // The background task cannot be handed parameters, so it reads this.
+  await AsyncStorage.setItem(ACTIVE_DEVICE_KEY, deviceId).catch(() => {});
+
+  /* ---- background first, foreground watcher as the fallback ------------- *
+   * ⚠️ ONLY THE BACKGROUND PATH SURVIVES THE PHONE GOING INTO A POCKET, which
+   * is where a driver's phone spends a drive. With "When in Use" alone iOS
+   * suspends the watcher on backgrounding and the route stops - Luke's two
+   * drives produced three fixes between them, all within seconds of tracking
+   * starting. The foreground watcher is kept for the case where the user
+   * declined "Always": a partial route beats none. */
+  if (perm.background) {
+    try {
+      await Location.startLocationUpdatesAsync(LOCATION_TASK, {
+        accuracy: Location.Accuracy.Balanced,
+        distanceInterval: DISTANCE_M,
+        timeInterval: INTERVAL_MS,
+        // ⚠️ SHOWN, NOT HIDDEN. iOS displays a blue pill while an app records
+        // location in the background; suppressing it would be the wrong call
+        // for a product that asks for a driver's whereabouts.
+        showsBackgroundLocationIndicator: true,
+        pausesUpdatesAutomatically: false,
+        activityType: Location.ActivityType.AutomotiveNavigation,
+      });
+      backgrounded = true;
+      return;
+    } catch {
+      // Fall through to the watcher - a build without the entitlement, or a
+      // task the OS refused, must still record what it can.
+    }
+  }
+
   sub = await Location.watchPositionAsync(
     {
-      accuracy: Location.Accuracy.Balanced,   // ~100 m class, which is plenty
+      accuracy: Location.Accuracy.Balanced,
       distanceInterval: DISTANCE_M,
       timeInterval: INTERVAL_MS,
     },
@@ -157,4 +255,16 @@ export async function stopTracking(): Promise<void> {
   sub = null;
   activeDevice = null;
   try { s?.remove(); } catch { /* already gone */ }
+  if (backgrounded) {
+    backgrounded = false;
+    // ⚠️ hasStartedLocationUpdatesAsync FIRST. Stopping a task that is not
+    // running throws on iOS, and this is reached from disconnect() on paths
+    // where the background updates were never started.
+    try {
+      if (await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK)) {
+        await Location.stopLocationUpdatesAsync(LOCATION_TASK);
+      }
+    } catch { /* already stopped */ }
+  }
+  await AsyncStorage.removeItem(ACTIVE_DEVICE_KEY).catch(() => {});
 }

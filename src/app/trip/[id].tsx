@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Pressable } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
-import Svg, { Path, Rect, Line } from 'react-native-svg';
+import Svg, { Path, Rect, Line, Text as SvgText } from 'react-native-svg';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -10,6 +10,7 @@ import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
 import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
 import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
+import { signSegments, currentTicks } from '../../domain/trace';
 import { RouteMap } from '../../ui/RouteMap';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
@@ -30,34 +31,62 @@ const clockLabel = (epochS: number) =>
  */
 function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: number }) {
   const t = useTheme();
-  const W = 340, H = 120, PAD = 4;
+  // ⚠️ A LEFT GUTTER, BECAUSE THE PLOT HAD NO AXIS AT ALL. It drew a bare zero
+  // rule and put the extremes in a caption underneath, so nothing on the chart
+  // said what any height meant - you could see the shape of a drive and not
+  // read a single value off it.
+  const W = 340, H = 130, PAD = 4, GUTTER = 34;
   if (points.length < 2) return null;
 
   const amps = points.map((p) => p.amps).filter(Number.isFinite);
   const lo = Math.min(0, ...amps), hi = Math.max(0, ...amps);
   const span = (hi - lo) || 1;
   const span_t = (t1 - t0) || 1;
-  const x = (e: number) => PAD + ((e - t0) / span_t) * (W - PAD * 2);
+  const x = (e: number) => GUTTER + ((e - t0) / span_t) * (W - GUTTER - PAD);
   const y = (a: number) => PAD + (1 - (a - lo) / span) * (H - PAD * 2);
   const zero = y(0);
 
-  // ⚠️ ONE SEGMENT PER PAIR, COLOURED BY SIGN, rather than two whole polylines
-  // clipped at zero. Clipping leaves a vertical jump at every crossing and the
-  // colour lands on the wrong side of it.
-  const segs = points.slice(1).map((p, i) => {
-    const prev = points[i];
-    const charging = (p.amps + prev.amps) / 2 >= 0;
-    return { d: `M${x(prev.epoch_s).toFixed(1)} ${y(prev.amps).toFixed(1)} L${x(p.epoch_s).toFixed(1)} ${y(p.amps).toFixed(1)}`, charging };
-  });
+  /* ---- one segment per pair, SPLIT WHERE IT CROSSES ZERO ---------------- *
+   * ⚠️ THE COLOUR USED TO BE CHOSEN BY THE MEAN OF THE TWO ENDPOINTS, which
+   * gives a segment running from +5 A to -5 A a mean of 0 and paints the whole
+   * thing as charging - so half of it is drawn green BELOW the zero line.
+   * That is Chris's "red and green lines extended past divider": not a scaling
+   * problem, a segment that spans both sides and is only allowed one colour.
+   * Splitting at the crossing gives each piece its own side and its own colour,
+   * and the divider becomes a real boundary rather than a line things cross. */
+  const segs = signSegments(points).map((g) => ({
+    d: `M${x(g.x1).toFixed(1)} ${y(g.y1).toFixed(1)} L${x(g.x2).toFixed(1)} ${y(g.y2).toFixed(1)}`,
+    charging: g.charging,
+  }));
+
+  // Ticks the reader can actually use: the two extremes and zero. Zero is
+  // always present because lo/hi are clamped through it above.
+  const ticks = currentTicks(amps)
+    .map((v) => ({ v, yy: y(v) }))
+    .filter((k) => Number.isFinite(k.yy));
 
   return (
     <View>
       <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
         <Rect width={W} height={H} fill="transparent" />
-        <Line x1={PAD} y1={zero} x2={W - PAD} y2={zero} stroke={t.border} strokeWidth={1} />
+        {ticks.map((k, i) => (
+          <React.Fragment key={i}>
+            <Line
+              x1={GUTTER} y1={k.yy} x2={W - PAD} y2={k.yy}
+              stroke={k.v === 0 ? t.textFaint : t.border}
+              strokeWidth={k.v === 0 ? 1.2 : 0.5}
+              strokeDasharray={k.v === 0 ? undefined : '3 3'}
+            />
+            <SvgText
+              x={GUTTER - 5} y={k.yy + 3.5} fontSize={9}
+              fill={t.textFaint} textAnchor="end"
+            >{`${k.v.toFixed(0)}`}</SvgText>
+          </React.Fragment>
+        ))}
         {segs.map((s, i) => (
           <Path key={i} d={s.d} stroke={s.charging ? t.good : t.bad} strokeWidth={1.8} fill="none" />
         ))}
+        <SvgText x={2} y={11} fontSize={9} fill={t.textFaint}>A</SvgText>
       </Svg>
       <Row style={{ justifyContent: 'space-between' }}>
         <Caption style={{ color: t.good }}>▲ charging  {hi.toFixed(0)} A</Caption>
