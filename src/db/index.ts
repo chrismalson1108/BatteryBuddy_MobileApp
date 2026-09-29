@@ -46,9 +46,21 @@ export function db(): Promise<SQLite.SQLiteDatabase> {
       // every call awaits the same rejected promise, and the app cannot open
       // its database again - permanently, with no way back except deleting it.
       // Stamping per step makes a partial run resume instead of repeat.
+      // ⚠️ AND RUN EACH ONE ATOMICALLY, because per-step stamping only protects
+      // BETWEEN migrations and not WITHIN one. v13 is six `ALTER TABLE ... ADD
+      // COLUMN` statements in a single entry: fail after the third - storage
+      // full, the app killed, anything - and user_version is never stamped, so
+      // the next launch replays the whole entry, hits "duplicate column name"
+      // on the first three, and throws out of db(). Every later call then
+      // awaits the same rejected promise and the database can never be opened
+      // again, which is precisely the permanent failure the note above
+      // describes. SQLite DDL is transactional, so wrapping makes a partial
+      // run roll back and the retry clean.
       for (let v = from; v < MIGRATIONS.length; v++) {
-        await d.execAsync(MIGRATIONS[v]);
-        await d.execAsync(`PRAGMA user_version = ${v + 1}`);
+        await d.withTransactionAsync(async () => {
+          await d.execAsync(MIGRATIONS[v]);
+          await d.execAsync(`PRAGMA user_version = ${v + 1}`);
+        });
       }
       return d;
     })();
