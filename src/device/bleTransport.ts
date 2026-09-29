@@ -67,6 +67,60 @@ const BULK_TIMEOUT_MS = 15_000;
 /** ACK every N chunks — flow control without a round trip per chunk. */
 const ACK_INTERVAL = 8;
 
+
+/**
+ * Bound a GATT operation in time, and tear the link down when it expires.
+ *
+ * ⚠️ ONLY connect() HAD A TIMEOUT, AND NOTHING ELSE DID. `connectToDevice(id,
+ * {timeout: 12_000})` is the single deadline in the whole transport - verified
+ * against the native adapter rather than assumed: MultiplatformBleAdapter's
+ * BleModule.swift applies `.timeout(...)` to the connect observable and to
+ * nothing else. discoverAllServicesAndCharacteristicsForDevice and
+ * readCharacteristic build their observables with no timeout operator at all.
+ * The only thing that ever settles them is a disconnection - and while the
+ * ESP32's radio controller keeps the link up, which it does independently of
+ * whether the application firmware is answering, no disconnection arrives and
+ * the promise never resolves.
+ *
+ * That is exactly Luke's report: the board's blue LED on, BLE up, the app stuck
+ * on "Connecting…" for ever, and a manual power cycle the only way out. The UI
+ * has no separate state for it - vehicle/[id].tsx renders 'connecting',
+ * 'discovering' and 'scanning' identically - so a hang in discovery is
+ * indistinguishable from a slow connect.
+ *
+ * ⚠️ AND IT MUST CANCEL THE CONNECTION, NOT JUST REJECT. Rejecting alone leaves
+ * the OS link open, so the next connect attempt races an already-connected
+ * peripheral that the app has forgotten about. The throw is the visible half;
+ * the teardown is the half that makes the retry work.
+ */
+async function withTimeout<T>(
+  work: Promise<T>, ms: number, label: string, onExpire?: () => void,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          try { onExpire?.(); } catch { /* teardown is best-effort */ }
+          reject(new Error(`${label} timed out after ${ms} ms`));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Deadlines per operation.
+ *
+ * ⚠️ GENEROUS, BECAUSE A FALSE TIMEOUT IS ALSO A BUG. Service discovery on a
+ * cold link genuinely takes seconds, and the board can be mid-flash-write when
+ * a read arrives. These are set to bound a HANG, not to police latency.
+ */
+const T = { discover: 15_000, mtu: 6_000, read: 10_000, write: 10_000, overall: 35_000 } as const;
+
 export class BleTransport implements Transport {
   readonly kind = 'ble' as const;
   readonly id: string;
@@ -97,6 +151,16 @@ export class BleTransport implements Transport {
   onConnectionChange(cb: (s: ConnectionState) => void) { return this.emitter.subscribe(cb); }
 
   async connect(): Promise<void> {
+    // ⚠️ AN OVERALL DEADLINE ON TOP OF THE PER-STEP ONES. Each step is bounded
+    // below, but connect + MTU + discovery + startTelemetry can each sit just
+    // inside its own budget and still add up to a minute of "Connecting…".
+    // The user's question is "is this going to work", and that is answered by
+    // the total, not by any one step.
+    return withTimeout(this.connectInner(), T.overall, 'connect',
+      () => { try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
+  }
+
+  private async connectInner(): Promise<void> {
     const mgr = bleManager();
     try {
       this.emitter.set({ phase: 'connecting' });
@@ -106,9 +170,13 @@ export class BleTransport implements Transport {
       // The telemetry frame is 28 bytes, which does not fit the 23-byte default
       // MTU. iOS negotiates on its own; Android must be asked explicitly.
       if (Platform.OS === 'android') {
-        try { dev = await dev.requestMTU(PREFERRED_MTU); } catch { /* falls back to negotiated */ }
+        try {
+          dev = await withTimeout(dev.requestMTU(PREFERRED_MTU), T.mtu, 'requestMTU');
+        } catch { /* falls back to negotiated - a slow or refused MTU is survivable */ }
       }
-      dev = await dev.discoverAllServicesAndCharacteristics();
+      dev = await withTimeout(
+        dev.discoverAllServicesAndCharacteristics(), T.discover, 'service discovery',
+        () => { try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
       this.device = dev;
 
       this.disconnectSub = dev.onDisconnected((err) => {
@@ -173,13 +241,34 @@ export class BleTransport implements Transport {
   /* ------------------------- simple characteristics -------------------- */
 
   private async readChar(uuid: string): Promise<Uint8Array> {
-    const ch = await this.requireDevice().readCharacteristicForService(GATT.SERVICE, uuid);
+    const ch = await withTimeout(
+      this.requireDevice().readCharacteristicForService(GATT.SERVICE, uuid),
+      T.read, `read ${uuid}`, () => this.dropLink());
     if (!ch.value) throw new Error(`Empty read from ${uuid}`);
     return base64ToBytes(ch.value);
   }
 
   private async writeChar(uuid: string, bytes: Uint8Array): Promise<void> {
-    await this.requireDevice().writeCharacteristicWithResponseForService(GATT.SERVICE, uuid, bytesToBase64(bytes));
+    await withTimeout(
+      this.requireDevice().writeCharacteristicWithResponseForService(GATT.SERVICE, uuid, bytesToBase64(bytes)),
+      T.write, `write ${uuid}`, () => this.dropLink());
+  }
+
+  /**
+   * Force the OS link down after a hang.
+   *
+   * ⚠️ WITHOUT THIS THE RETRY FIGHTS A GHOST. cancelDeviceConnection is what
+   * makes the next connect start from a clean peripheral rather than one
+   * CoreBluetooth still believes is connected while this object has given up on
+   * it. Emitting the error phase matters too: the store's drop handler is what
+   * releases the stale transport and starts the backoff, and it only runs on a
+   * phase change.
+   */
+  private dropLink() {
+    try { bleManager().cancelDeviceConnection(this.id); } catch { /* already gone */ }
+    this.teardownSubscriptions();
+    this.device = null;
+    this.emitter.set({ phase: 'error', message: 'The monitor stopped responding', recoverable: true });
   }
 
   async readInfo(): Promise<DeviceInfo> {

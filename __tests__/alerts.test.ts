@@ -17,6 +17,7 @@ const telem = (amps: number, over: Partial<Telemetry> = {}): Telemetry => ({
 
 const rested = (): SocState => ({
   soc: 0.9, confidence: 0.9, restedSeconds: 6 * 3600, secondsSinceAnchor: 0, driftAh: 0,
+  anchored: true,
 });
 
 const ctx = (t: Telemetry | null, socState: SocState | null = rested()): AlertContext => ({

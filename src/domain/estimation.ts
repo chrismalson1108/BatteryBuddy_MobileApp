@@ -40,10 +40,52 @@ export interface SocState {
   secondsSinceAnchor: number;
   /** Net amp-hours accumulated since the last anchor (signed). */
   driftAh: number;
+  /**
+   * Has this estimate ever been tied to a real measurement?
+   *
+   * ⚠️ FALSE MEANS THE NUMBER IS A PLACEHOLDER AND MUST NOT BE SHOWN. The seed
+   * used to be a bare 0.5 with 20 % confidence, and 20 % renders as "Rough" -
+   * which is a hedge on a number, not a refusal to give one. Luke installed on
+   * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and the
+   * app told him 50 %. socFromOcv would have said 100.0 % from the first frame.
+   *
+   * A wrong number that looks right is the worst thing this project can
+   * produce, and "Rough" is not enough of a warning to make one acceptable.
+   */
+  anchored: boolean;
 }
 
-export function initialSocState(soc = 0.5, confidence = 0.2): SocState {
-  return { soc, confidence, restedSeconds: 0, secondsSinceAnchor: 0, driftAh: 0 };
+/**
+ * ⚠️ NO SOC UNTIL SOMETHING REAL EXISTS. The default is deliberately unanchored
+ * rather than 0.5: callers that have a genuine rested OCV pass it in, and
+ * callers that do not get a state the UI renders as "—".
+ */
+export function initialSocState(soc = 0.5, confidence = 0.2, anchored = false): SocState {
+  return { soc, confidence, restedSeconds: 0, secondsSinceAnchor: 0, driftAh: 0, anchored };
+}
+
+/**
+ * Seed from a rested open-circuit voltage the device actually measured.
+ *
+ * ⚠️ THIS DATA WAS ALREADY IN THE APP AND THE GAUGE IGNORED IT. Every sync
+ * stores the board's own 30-minute rested anchor through DB.recordOcv, so a
+ * true, device-measured state of charge is sitting in ocv_readings while the
+ * headline renders a hardcoded half. No wire change and no new measurement is
+ * needed to fix Luke's complaint - only reading what is already there.
+ */
+export function socStateFromOcv(
+  volts: number, chemistry: Chemistry, tempC = 25, restedSeconds = 0,
+): SocState {
+  return {
+    soc: socFromOcv(volts, chemistry, tempC),
+    // A rested OCV is the strongest anchor this system has; restConfidence
+    // decides how strong, so a 30-minute rest and a 12-hour one differ.
+    confidence: Math.max(0.35, restConfidence(restedSeconds)),
+    restedSeconds,
+    secondsSinceAnchor: 0,
+    driftAh: 0,
+    anchored: true,
+  };
 }
 
 export interface SocStepInput {
@@ -114,15 +156,25 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
     confidence = Math.min(1, confidence + rc * gain * 2);
     if (rc >= 1) {
       // Fully settled — treat this as a hard re-anchor.
-      return { soc, confidence: Math.max(confidence, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0 };
+      // ⚠️ THIS IS THE MOMENT THE NUMBER BECOMES REAL. A fully settled OCV is
+      // a measurement, so the estimate stops being a placeholder here and the
+      // gauge is allowed to show it.
+      return { soc, confidence: Math.max(confidence, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
     }
   }
 
-  return { soc, confidence, restedSeconds, secondsSinceAnchor, driftAh };
+  // ⚠️ ANCHORED IS STICKY BUT NEVER SELF-AWARDED. Any OCV pull at all (rc > 0)
+  // means the estimate has touched a real rested reading, so it carries
+  // forward; integrating current alone never sets it.
+  return { soc, confidence, restedSeconds, secondsSinceAnchor, driftAh,
+           anchored: s.anchored || (rc > 0 && quiet) };
 }
 
 /** Human-readable qualifier so the UI never shows a precise-looking lie. */
 export function socQuality(s: SocState): { label: string; detail: string } {
+  // ⚠️ NOT "Rough" - "not measured". Rough is a hedge on a number; this state
+  // has no number to hedge.
+  if (!s.anchored) return { label: 'not measured', detail: 'Needs the battery parked and quiet to measure' };
   if (s.confidence >= 0.85) return { label: 'Confirmed', detail: 'Measured at rest' };
   if (s.confidence >= 0.6) return { label: 'Good', detail: 'Tracked since last rest' };
   if (s.confidence >= 0.35) return { label: 'Estimated', detail: 'Battery has not rested recently' };

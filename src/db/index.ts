@@ -710,6 +710,12 @@ export async function loadSocState(deviceId: string): Promise<SocState | null> {
   return {
     soc: r.soc, confidence: r.confidence, restedSeconds: r.rested_seconds,
     secondsSinceAnchor: r.seconds_since_anchor, driftAh: r.drift_ah,
+    // ⚠️ THE COLUMN DOES NOT EXIST YET, SO INFER IT RATHER THAN DEFAULT IT
+    // true. A row persisted before this change could be the old hardcoded
+    // 0.5/0.2 seed, and treating that as anchored would restore exactly the
+    // fabricated 50 % this change removes. Confidence above the seed's 0.2 can
+    // only have come from a real OCV pull, so it is the honest discriminator.
+    anchored: (r.anchored != null) ? !!r.anchored : (r.confidence > 0.25),
   };
 }
 

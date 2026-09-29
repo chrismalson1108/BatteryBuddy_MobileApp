@@ -20,7 +20,7 @@ import { isTransportFailure, syncToCloud } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -604,11 +604,37 @@ export const useApp = create<AppState>((set, get) => ({
     });
 
     const persisted = await DB.loadSocState(info.deviceId);
+    /* ---- seed from a real measurement, not from 0.5 --------------------- *
+     * ⚠️ THE NUMBER WAS ALREADY IN THE DATABASE AND THE GAUGE IGNORED IT.
+     * Every sync stores the board's own rested OCV anchor through
+     * DB.recordOcv, so ocv_readings holds a genuine device-measured state of
+     * charge - while the headline rendered a hardcoded half. Luke installed on
+     * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and
+     * was shown 50 %.
+     *
+     * ⚠️ ONLY WHEN NOTHING IS PERSISTED. A saved state is the live integrator
+     * and is newer than any stored anchor; overwriting it with an older OCV
+     * would throw away everything counted since. */
+    let seeded = persisted;
+    if (!seeded) {
+      try {
+        const ocv = await DB.listOcv(info.deviceId, 0, 1);
+        const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+        if (ocv.length) {
+          seeded = socStateFromOcv(
+            ocv[0].volts,
+            (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
+            ocv[0].temp_c ?? 25,
+            ocv[0].rested_s ?? 0,
+          );
+        }
+      } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
+    }
     set({
       transport,
       activeDeviceId: info.deviceId,
       activeVehicleId: vehicleId,
-      liveSoc: persisted ?? initialSocState(),
+      liveSoc: seeded ?? initialSocState(),
     });
 
     // Pair the phone's wall clock to the device uptime so undated crank events
@@ -1101,10 +1127,20 @@ export async function runAlertPass(): Promise<number> {
   for (const f of state.fleet) {
     if (!f.device) continue;
     const cranks = await DB.listCranks(f.device.device_id, 10, f.battery?.id ?? null);
+    // ⚠️ THE NEWEST CRANK'S TRACE, BECAUSE THE WEAK-CRANK VERDICT NEEDS IT.
+    // evaluateAlerts suppresses that alert entirely without one rather than
+    // falling back to vMin - see isWeakCrank for why vMin was wrong on 10 of 10
+    // production cranks. Only the newest is loaded: that is the only one the
+    // alert judges, and reading twelve 32 KB traces on every pass would be a
+    // real cost for no extra verdict.
+    const lastCrankWave = cranks.length
+      ? await DB.getWaveform(f.device.device_id, cranks[0].seq).catch(() => null)
+      : null;
     const live = state.activeDeviceId === f.device.device_id ? state.telemetry : null;
     const candidates = evaluateAlerts({
       vehicleName: f.vehicle.name,
       telemetry: live,
+      lastCrankWave,
       socState: f.socState,
       soh: f.soh,
       recentCranks: cranks,

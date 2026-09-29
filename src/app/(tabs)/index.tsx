@@ -107,7 +107,10 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const hc = healthColor(t, displaySoh(soh));
 
   const lastSeen = device?.last_seen_at ? relative(device.last_seen_at) : 'never connected';
-  const socPct = socState ? Math.round(socState.soc * 100) : null;
+  // ⚠️ null UNTIL ANCHORED. An unanchored state carries the 0.5 placeholder,
+  // and rendering it as "50%" is the defect Luke reported on a battery resting
+  // at 12.78 V - which is ~100%.
+  const socPct = socState?.anchored ? Math.round(socState.soc * 100) : null;
   const quality = socState ? socQuality(socState) : null;
 
   return (

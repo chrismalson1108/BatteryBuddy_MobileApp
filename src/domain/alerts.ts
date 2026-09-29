@@ -13,7 +13,8 @@
 
 import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, PARASITIC, CRANK_FLOOR_V } from './chemistry';
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
-import type { CrankEvent, Telemetry } from '../device/contract';
+import type { WaveformPoint, CrankEvent, Telemetry } from '../device/contract';
+import { crankQuality } from './crankQuality';
 
 export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
@@ -36,6 +37,15 @@ export interface AlertContext {
   socState: SocState | null;
   soh: SohResult | null;
   recentCranks: CrankEvent[];
+  /**
+   * The newest crank's waveform, when the phone holds one.
+   *
+   * ⚠️ WITHOUT IT THE WEAK-CRANK ALERT IS SUPPRESSED, DELIBERATELY. See
+   * isWeakCrank: judging on vMin was wrong 10 times out of 10 in production,
+   * and a crank whose trace has rotated out of the ring is one we have no
+   * verdict on. Silence is the honest output.
+   */
+  lastCrankWave?: WaveformPoint[] | null;
   installedAt: number | null;
   lastSeenAt: number | null;
   now?: number;
@@ -117,13 +127,22 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
         title: `${v}: failed to start`,
         body: `The starter turned but the engine did not catch. Terminal voltage fell to ${lastCrank.vMin.toFixed(1)} V.`,
       });
-    } else if (lastCrank.vMin < CRANK_FLOOR_V) {
-      out.push({
-        kind: 'crank_weak',
-        severity: 'warn',
-        title: `${v}: weak start`,
-        body: `Voltage dipped to ${lastCrank.vMin.toFixed(2)} V while cranking — below the ${CRANK_FLOOR_V} V a healthy battery should hold.`,
-      });
+    } else {
+      // ⚠️ THE SUSTAINED MEAN, NOT vMin - AND NOTHING AT ALL WITHOUT A WAVEFORM.
+      // This compared `lastCrank.vMin < CRANK_FLOOR_V`, and measured across
+      // every production crank that has a trace, that fired on 10 of 10 healthy
+      // cranks and zero of them failed the sustained test. crank_weak was 75 of
+      // the 80 alerts this app has ever raised. The crank detail screen already
+      // computed it correctly; the alert never got the fix.
+      const q = crankQuality(lastCrank, ctx.lastCrankWave);
+      if (q.sustained != null && q.sustained < CRANK_FLOOR_V) {
+        out.push({
+          kind: 'crank_weak',
+          severity: 'warn',
+          title: `${v}: weak start`,
+          body: `Terminal voltage held ${q.sustained.toFixed(2)} V while the starter was turning — below the ${CRANK_FLOOR_V} V a healthy battery should sustain.`,
+        });
+      }
     }
   }
 

@@ -1,0 +1,72 @@
+/**
+ * Judging a crank, which is not the same as reading its lowest voltage.
+ *
+ * ⚠️ THE 9.6 V FLOOR IS A SUSTAINED CRITERION AND vMin IS AN INSTANT. The figure
+ * comes from a load test held at the battery's rated CCA at 0 °F; locked-rotor
+ * inrush lasts about 16 ms and takes every healthy vehicle below it. Comparing
+ * an instantaneous minimum against a sustained threshold condemns good
+ * batteries, and it did:
+ *
+ *   MEASURED across every crank_events row in production that has a waveform:
+ *   10 fail on vMin, ZERO fail on the sustained mean. Fleet average vMin
+ *   7.30 V against an average sustained 11.78 V. crank_weak was 75 of the 80
+ *   alerts this app has ever raised - 94 % of them, all false.
+ *
+ *   On Luke's board specifically: vMin 8.36-8.54 V, sustained 11.25-11.54 V,
+ *   R_int 4.85-4.97 mOhm repeating to 1 %. A healthy battery, warned about on
+ *   every start. Only 3-5 % of each waveform's points sit below 9.6 V - the
+ *   inrush, exactly as predicted. crank_events.t_vmin_ms is negative on all
+ *   three (vMin lands in the PRE-TRIGGER history) and i_at_vmin equals i_peak
+ *   exactly, so vMin is sampled at the locked-rotor current peak by
+ *   construction. It is the worst possible instant to judge a battery on.
+ *
+ * ⚠️ AND THE ALERT COULD NEVER CLEAR. resolveMissingAlerts only withdraws an
+ * alert the evaluator stops producing, and with every crank breaching vMin the
+ * evaluator produced it every pass. Luke's "weak start" warning is latched on.
+ */
+
+import type { CrankEvent, WaveformPoint } from '../device/contract';
+import { CRANK_FLOOR_V } from './chemistry';
+
+/** Milliseconds after vMin that inrush is considered over. */
+export const INRUSH_MS = 50;
+
+export interface CrankQuality {
+  /** Mean terminal voltage once the starter is turning, or null without a waveform. */
+  sustained: number | null;
+  /** Lowest voltage AFTER inrush - the honest worst case. */
+  trough: number | null;
+  /** Points that were averaged. Zero means the verdict is not available. */
+  points: number;
+}
+
+export function crankQuality(event: CrankEvent, wave: WaveformPoint[] | null | undefined): CrankQuality {
+  const cranking = (wave ?? []).filter(
+    (p) => p.tMs >= 0 && (event.tCatchMs == null || p.tMs < event.tCatchMs),
+  );
+  const afterInrush = cranking.filter((p) => p.tMs >= (event.tVminMs ?? 0) + INRUSH_MS);
+  if (!afterInrush.length) return { sustained: null, trough: null, points: 0 };
+  return {
+    sustained: afterInrush.reduce((a, p) => a + p.volts, 0) / afterInrush.length,
+    trough: Math.min(...afterInrush.map((p) => p.volts)),
+    points: afterInrush.length,
+  };
+}
+
+/**
+ * Is this crank genuinely weak?
+ *
+ * ⚠️ RETURNS null WHEN IT CANNOT TELL, AND CALLERS MUST NOT FALL BACK TO vMin.
+ * Falling back is the defect: a crank with no stored waveform is a crank we
+ * have no verdict on, and the honest output is silence. The waveform ring holds
+ * the last 12, so an older crank legitimately has none - and warning about a
+ * battery on the strength of a number known to be wrong 10 times out of 10 is
+ * worse than not warning at all.
+ */
+export function isWeakCrank(
+  event: CrankEvent, wave: WaveformPoint[] | null | undefined,
+): boolean | null {
+  const q = crankQuality(event, wave);
+  if (q.sustained == null) return null;
+  return q.sustained < CRANK_FLOOR_V;
+}

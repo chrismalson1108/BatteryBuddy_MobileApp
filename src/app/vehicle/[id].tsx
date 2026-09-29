@@ -296,9 +296,9 @@ export default function VehicleScreen() {
           <Row style={{ justifyContent: 'space-around', alignItems: 'flex-start' }}>
             <View style={{ alignItems: 'center' }}>
               <ArcGauge
-                value={socState?.soc ?? null}
+                value={socState?.anchored ? socState.soc : null}
                 color={t.accent}
-                label={socState ? `${Math.round(socState.soc * 100)}%` : '—'}
+                label={socState?.anchored ? `${Math.round(socState.soc * 100)}%` : '—'}
                 sublabel="Charge"
                 caption={quality ? quality.label : 'not measured'}
                 size={140}
