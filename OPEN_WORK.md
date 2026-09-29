@@ -605,6 +605,75 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### S. The alternator view - measured 2026-09-29. My "impossible" was wrong.
+
+Chris asked why the alternator view was not started. I had said "ripple from the
+10 s log is impossible; the crank capture already resolves it." Both halves were
+wrong in the way that matters, and Luke's item 11 is FOUR asks, not one:
+
+  11a  move "Peak charge" off the cranking card   - one line, app only
+  11b  min / max / average charging volts         - ALREADY BUILT AND RENDERED
+  11c  loaded output                              - partly built
+  11d  peak-to-peak ripple                        - the only hard one
+
+11a/11b/11c ship with NO firmware change. `trip/[id].tsx:253-259` already renders
+"Alternator, average", "Highest", "Lowest" and "Peak charge current" from
+`domain/trips.ts:95-141`, gated on CHARGING_VOLTS = 13.2. Luke's complaint is
+mostly information architecture: there is no one place to look, and two stats are
+filed under cranking (`crank/[id].tsx:189` vMax, `:205` iMax - BOTH hinted
+'alternator', not just the one he named).
+
+**The real ripple ceiling is the ADC's sinc3 decimation filter, not the capture
+window - and it is a REGISTER VALUE, not silicon.** `AdcSense.cpp:20` leaves CLOCK
+at its reset default 0x030E = OSR 1024, so fDATA = 8.0e6/2/1024 = 3906 SPS and the
+-3 dB corner is 0.2615 x fDATA = 1021 Hz. Six-pulse ripple is 6 x pole-pairs x
+alt-rpm / 60; at 6 pole pairs and a 2.75:1 pulley that is 1073 Hz at a 650 rpm idle
+and 3300 Hz at 2000 rpm cruise.
+
+⚠️ **AND ABOVE ~1200 RPM IT DOES NOT READ LOW, IT READS A FABRICATED FREQUENCY.**
+There is no analog anti-alias network (VoltScale is a bare 14k/1k divider plus a
+931R match), so the sinc3 is the whole filter and out-of-band content folds. A true
+500 mV p-p ripple - one open rectifier diode - reads 341 mV at idle, 2.8 mV at
+2000 rpm, and 0.07 mV at 2500 rpm, aliased to 606 Hz and 219 Hz. **The standard
+shop test is 2000-2500 rpm under load, so at exactly the prescribed condition this
+board would certify a catastrophically failed alternator as perfect.** That is
+fail-dangerous and is the actual argument, not "it reads a bit low".
+
+The fix is one register write. OSR is CLOCK bits[4:2]; `AdcSense.cpp:25` explicitly
+invites it ("if you need to change OSR or gain later, writeRegister() verifies by
+reading back") and `writeRegister()` read-back-verifies at `:322-338`. OSR 256 gives
+15625 SPS and a -3 dB corner at ~4086 Hz, which covers idle through 2500 rpm inside
+-3 dB. Noise goes 81 -> 161 uVrms at the battery against a signal of tens to
+hundreds of mV.
+
+⚠️ **IT MUST BE A BOUNDED BURST, BECAUSE THE CRANK DETECTOR IS TUNED TO 256 us PER
+SAMPLE.** `CarState.h:42-48` says so: kFastAlpha = 0.0032f and kPreBuckets = 977 are
+per-sample constants, "and the failure is silent - the detector still runs, it just
+stops firing on a real dip." So: raise OSR, capture, restore. Acceptable only
+because the measurement runs with the engine already up, which is the one state a
+crank cannot begin from. Also check SPI: kSpiHz = 2 MHz makes a 12-byte frame 48 us
+against OSR 256's 64 us period - 75% duty, tight. The part takes 25 MHz.
+
+⚠️ **AND A LATENT TRAP AN ALTERNATOR VIEW WALKS STRAIGHT INTO: `resetWindow()` IS
+CALLED EXACTLY ONCE, AT BOOT.** `Sampler.cpp:644`, inside `begin()`, is the only
+call site; the comment at `:29` says it is "the operator's to call" and no operator
+path was ever built. So `Aggregates.v_min` is the deepest crank trough since
+power-up. Anything that naively reads it for a charging view will report ~8 V as
+the alternator's minimum - a wrong number that looks right. A charging-scoped
+window, reset on entry to State::Charging, is the prerequisite.
+
+**No frame growth needed, so no OTA ordering constraint.** RawState is 124 bytes
+with bytes 2-3, 73-75, 93-95, 100-103 and 121 unused - 13 free - and the CRC is
+sealed at SIZE-2, so filling holes does not move it.
+
+Honesty note: ripple is a VOLTAGE measurement and an AC one, so the un-zeroed
+current channel (+/-200 mA) does not touch it. Loaded output does, and must stay
+qualified until `zero` has been run.
+
+Recommended order: (1) the app-only alternator view from data already on the wire,
+(2) the charging-scoped window + four scalars into the free bytes, (3) the OSR-burst
+ripple capture. Do NOT ship a ripple number from the present configuration.
+
 ### SHIPPED 2026-09-28/29 - Luke's review and the trip items
 
 App **JS build 34** (OTA 01a0eb32) and firmware **0.23.0**.
