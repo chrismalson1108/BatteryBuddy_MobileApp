@@ -193,6 +193,26 @@ export function socQuality(s: SocState): { label: string; detail: string } {
  * the sample skew during a 200 A/ms current slew produces a phase error that
  * swamps the measurement.
  */
+/**
+ * How much a single crank's resistance can be trusted, as a fraction.
+ *
+ * ⚠️ MEASURED, NOT CHOSEN. Luke's board recorded four cranks on 2026-09-29 on
+ * one battery in one day. Back to back - two starts SIX SECONDS apart, same
+ * battery, same temperature - the figures agreed to 0.6%, which is the real
+ * repeatability of the measurement. Across the day, as the engine bay went
+ * 46.5 -> 53.1 -> 37.2 degC and peak starter draw varied 4.3%, they spread
+ * 6.1%. An OLS regression of V on I across the onset, which is immune to
+ * baseline error by construction, still left 5.5% - so this is the measurement
+ * and the car, not an artifact we can filter away.
+ *
+ * ⚠️ AND IT IS WHY THE SCREEN STOPPED PRINTING FOUR SIGNIFICANT FIGURES. Luke
+ * reported "for 3 cranks, 3 different numbers were used". Three numbers within
+ * 6% IS the measurement working; presenting them as 4.848 / 4.972 / 5.144
+ * implied a precision the method does not have, so the disagreement read as a
+ * fault. A stated uncertainty is the honest form of the same data.
+ */
+export const CRANK_R_UNCERTAINTY = 0.05;
+
 export function internalResistance(
   e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>,
 ): number | null {

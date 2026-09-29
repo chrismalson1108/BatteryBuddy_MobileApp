@@ -7,7 +7,7 @@ import { fetchCloudWaveform } from '../../lib/sync';
 import { useApp } from '../../state/store';
 import { exportCrank } from '../../lib/export';
 import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
-import { ccaFromResistance, internalResistance } from '../../domain/estimation';
+import { CRANK_R_UNCERTAINTY, ccaFromResistance, internalResistance } from '../../domain/estimation';
 import { CRANK_FLOOR_V, ccaFactor } from '../../domain/chemistry';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
@@ -120,7 +120,19 @@ export default function CrankDetailScreen() {
   const noStart = (event.flags & CFlag.NO_START) !== 0;
   const restUncertain = (event.flags & CFlag.REST_UNCERTAIN) !== 0;
   const clipped = (event.flags & CFlag.CURRENT_CLIPPED) !== 0;
-  const cca = r ? ccaFromResistance(r, event.tempC ?? 25) : null;
+  // ⚠️ A FLAGGED CRANK MUST NOT PUBLISH A RESISTANCE OR A CCA. The firmware
+  // already knows these readings are unsound - REST_UNCERTAIN means the
+  // baseline was not a rest, NO_START means the starter turned and the engine
+  // never caught - and `computeSoh` has always excluded them from health
+  // (estimation.ts). This screen rendered them anyway, so the other board in
+  // the fleet shows CCAs of 100-183 and 32-60 mOhm on ten events the board had
+  // already condemned. A CCA of 100 reads as a dead battery to the person
+  // holding the phone, and it is not a measurement of anything.
+  //
+  // The arithmetic still renders, because seeing WHICH input was bad is the
+  // useful part; only the result is withheld.
+  const sound = !restUncertain && !noStart;
+  const cca = r && sound ? ccaFromResistance(r, event.tempC ?? 25) : null;
   const chartW = width - space.lg * 4;
 
   return (
@@ -264,7 +276,9 @@ export default function CrankDetailScreen() {
             <Text style={[T.mono, { color: t.text, textAlign: 'center' }]}>
               R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(3)} V ÷{' '}
               {Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A ={' '}
-              <Text style={{ fontWeight: '700' }}>{r ? (r * 1000).toFixed(2) : '—'} mΩ</Text>
+              <Text style={{ fontWeight: '700' }}>
+                {r && sound ? `${(r * 1000).toFixed(2)} ± ${(r * 1000 * CRANK_R_UNCERTAINTY).toFixed(2)} mΩ` : '—'}
+              </Text>
             </Text>
           </View>
           <Caption>
@@ -273,13 +287,23 @@ export default function CrankDetailScreen() {
             samples produces a resistance figure that is mostly timing error.
           </Caption>
 
-          {r ? (
+          {!sound ? (
+            <Caption style={{ marginTop: space.sm, color: t.watch }}>
+              No resistance is shown for this start.{' '}
+              {restUncertain
+                ? 'The voltage it would be measured against was not a rest — the battery was still recovering, or the car was drawing current when the starter engaged.'
+                : 'The engine never caught, so this was not a normal start.'}{' '}
+              The health estimate already leaves this crank out.
+            </Caption>
+          ) : null}
+
+          {r && sound ? (
             <>
               <Divider />
               <KeyValue k="Implied cranking ability" v={`≈ ${cca} CCA`} />
               {event.tempC != null ? (
                 <KeyValue
-                  k={`Measured at ${event.tempC.toFixed(0)} °C`}
+                  k={`Board at ${event.tempC.toFixed(0)} °C`}
                   v={`${((ccaFactor(event.tempC) - 1) * 100).toFixed(0)}% easier than the -18 °C rating point`}
                 />
               ) : null}

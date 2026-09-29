@@ -1267,6 +1267,21 @@ export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
     [p.device_id, p.epoch_s, p.lat, p.lng, p.accuracy_m, p.speed_mps, p.altitude_m]);
 }
 
+/**
+ * Link transitions for the cloud push.
+ *
+ * ⚠️ BOUNDED, BECAUSE A FLAPPING LINK IS EXACTLY WHEN THIS FILLS UP. The table
+ * gains a row per up and per down, so the drive that most needs pushing is the
+ * one with the most rows. 5000 is about a fortnight of ordinary use and several
+ * hours of a link that cannot hold, and the newest are the ones worth having.
+ */
+export async function linkEventsForSync(deviceId: string, limit = 5000):
+    Promise<{ device_id: string; epoch_s: number; event: string; reason: string | null }[]> {
+  return (await db()).getAllAsync(
+    `SELECT device_id, epoch_s, event, reason FROM link_events
+      WHERE device_id = ? ORDER BY epoch_s DESC LIMIT ?`, [deviceId, limit]);
+}
+
 export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {
   return (await db()).getAllAsync<LocationPoint>(
     `SELECT * FROM location_points WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC`,
