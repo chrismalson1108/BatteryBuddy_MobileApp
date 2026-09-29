@@ -605,6 +605,79 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### T2. What the 0.23.0 data actually showed (measured 2026-09-29)
+
+⚠️ **I TOLD CHRIS THE PARASITIC FEATURE WAS BROKEN BY THE 0.1 A QUANTISATION. IT IS
+NOT, AND THE FILE I WROTE SAYS SO IN ITS OWN HEADER.** `parasitic.ts:8-16` states that
+the measurement comes off the board's double-precision integrator (`parkRestAs` /
+`parkRestSeconds`) and NEVER out of the sample log, *precisely because* the log
+quantises at 0.1 A. `assessParasitic` also already refuses to band an unzeroed board
+(`:112`). I read `samples.amps`, found 1234 zeros, and condemned a feature without
+reading the module. The quantisation is real and documented; the conclusion was wrong.
+
+**Report 1 - the baseline. Luke is right, and the mechanism is an EMA.**
+`CrankMeta.v_rest` is not the pre-crank terminal voltage: `Sampler.cpp:440` latches
+`g_v_rest`, a single-pole EMA with alpha 0.000085 at 3906 SPS = **tau 3.01 s**
+(`Sampler.cpp:395`). `Sampler.h:135` calls it "V immediately before the dip" - that
+comment is FALSE. Crank 2 is 5712 ms after crank 1, under two time constants, so its
+"rest" was still decaying from crank 1: published 12.5337 against a measured quiet
+pre-window of 12.4250, an error of +109 mV. On the three clean cranks the EMA is
+within 17 mV.
+
+⚠️ **BUT FIXING THE BASELINE DOES NOT COLLAPSE THE SPREAD, AND I TESTED FOUR
+ESTIMATORS BEFORE PROPOSING ONE.** Median of the 250 ms pre-trigger window is WORSE
+(7.03% vs 5.97%), because that window is not a rest either - voltage drifts -650 mV
+across it as the fuel pump and ECU come up. An OLS regression of V on I across the
+onset, which is immune to baseline error by construction (r2 >= 0.9992), still leaves
+5.47%. The residue is temperature and genuine cranking variability: crank 4 is both
+the coldest (37.2 C vs 46.5/46.7/53.1) and the highest R, and peak current itself
+varies 4.3% across the four. **What we owe Luke is a stated uncertainty, not four
+significant figures.**
+
+**Report 3 - "it keeps disconnecting" is NOT a BLE bug. The board is rebooting.**
+`estimator_state.reboots` held at 15 for 16.3 hours INCLUDING the first 15 minutes of
+that drive, then went 15 -> 19 -> 21 between 17:23:14 and 17:28:44: **six resets in
+five and a half minutes**, engine running at 13.3-13.8 V, so not a crank brownout. A
+reset drops GATT by definition. The app's reconnect supervisor WORKED - it re-synced
+after each one.
+
+⚠️ **AND `enableLoopWDT()` IS MINE, SHIPPED IN 0.23.0 (2a6f086), AND LUKE IS THE FIRST
+PERSON TO RUN IT.** A panic watchdog turns what used to be a stall into a reboot. That
+makes my own change the leading suspect and it is NOT proven: the candidate mechanism
+(the `delay(12)` per 128-byte frame in `sendBulkFrame`, `Ble.cpp:971`) runs on the BLE
+host task via `onWrite`, not on `loop()`, so it should not starve the subscribed loop
+task at all. **Do not "fix" it with an `esp_task_wdt_reset()` in the bulk path - that
+task is not subscribed and the call is a no-op wearing a fix's clothes.**
+
+**The answer is already written in my own comment at `main.cpp:251-256`**: the reset
+reason is captured at boot and logged to SERIAL ONLY, because putting it on the wire
+means appending to RawState and the CRC is sealed at SIZE-2. So: app OTA first, then
+firmware, then one drive settles it.
+
+**What went right** - `REST_UNCERTAIN` fired correctly on exactly the crank it was
+written for (crank 2 carries flags 14, bit 3; the others carry 6) and
+`estimation.ts:371` excluded it from SoH. `NO_START` excluded all ten bogus events on
+the other board. The 976-point pre-trigger ring is the only reason this was
+diagnosable at all. `r_int` reproduces to the last digit on all four cranks.
+
+**What nobody reported** - `crank/[id].tsx:123` renders `r_int` and CCA for flagged
+cranks anyway, so the other board shows CCAs of 100-183 and 32-60 mOhm on events the
+firmware already knew were junk. `link_events` is created locally and pushed nowhere
+(`cloudSchemaDrift.test.ts:122` passes it vacuously - it only checks pushed columns),
+so we are blind to precisely what Luke reported. `devices.clock_epoch_s` and
+`clock_uptime_ms` exist and are NULL for every device. `samples.soc` NULL for all 2665
+rows (`Store.cpp:749` hardcodes 0xFFFF).
+
+⚠️ **CRANK 4 DID NOT HAPPEN WHEN IT SAYS IT DID, AND THE EXACT TIME IS UNRESOLVED.**
+Its `uptime_ms` implies a boot 15.6 h before the one cranks 1-3 imply; its `synced_at`
+is 16 h late where the others synced within minutes; the board temperature at 16:43:03
+was 37.19 C against crank 4's 37.25 C. Two constraints disagree and I am not papering
+over it. `estimation.ts:446` sorts the lifetime health anchor on `epochS`.
+
+**Do NOT change `kRestSettleMs`.** It was flagged as conflicting with `OcvWindows`'
+300 s / 12 h and that was refuted: 10 s is 3.32 tau of the rest tracker's own 3.01 s
+filter (`Sampler.cpp:113-116`). Different quantities, not a conflict.
+
 ### T. Luke, 2026-09-29 - on firmware 0.23.0 + JS build 34. Recorded before work.
 
 The first report from a user running BOTH the new firmware and the new app.
