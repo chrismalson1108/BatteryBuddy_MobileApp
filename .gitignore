@@ -16,3 +16,10 @@ supabase/.temp/
 
 # App Store Connect API key lives here
 .secrets/
+
+# ⚠️ THE LIVE FIRMWARE IS LukeVoelker/Senior-Design-2336-BatteryBuddy. The
+# embedded ESP-IDF prototype was removed in 24488c9, and its build output
+# (CMakeCache, ninja logs, binaries - 1476 files, 138 MB) came back by accident
+# in 2e4552d. Ignored so neither the outputs nor a second firmware tree can be
+# committed here again; see CLAUDE.md "THERE ARE TWO FIRMWARE TREES".
+/firmware/
