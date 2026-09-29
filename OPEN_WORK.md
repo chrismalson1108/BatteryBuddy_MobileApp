@@ -605,6 +605,110 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### U. Firmware audit, 2026-09-29. Eight lenses, 57 agents, 3-lens adversarial verify.
+
+⚠️ **THREE OF MY OWN CLAIMS WERE WRONG AND ARE CORRECTED HERE.**
+
+1. **"The board froze for seven minutes."** It did not. `park_seconds` stopped at 57678 because
+   `park_open` flipped true->false on that read - that is `endPark()`, i.e. THE ENGINE STARTED. The same
+   pattern appears four other times in the same table. A closed park accumulator holding its total is
+   correct behaviour. There is no evidence of a hang before the resets.
+2. **"The bulk transfer runs on the BLE host task, so an `esp_task_wdt_reset()` there is a no-op."**
+   FALSE, and I told Chris so. `BulkCtrlCallbacks::onWrite` only sets `g_bulk_op` ("poll() picks it up",
+   `Ble.cpp:418`); `serviceBulk()` is called from `Ble::poll()` (`:1126`), and `BLE.poll()` is the FIRST
+   STATEMENT OF `loop()` (`main.cpp:536`). It runs on loopTask, which `enableLoopWDT()` subscribed.
+3. **"The 09-29 drive produced no crank."** It did - seq 4, synced 17:17 UTC. What is wrong is its
+   TIMESTAMP, not its existence. There are now 6 cranks on that board.
+
+⚠️ **[CRITICAL] A BULK TRANSFER RUNS TO COMPLETION INSIDE ONE `loop()` PASS AND NEVER FEEDS THE 10 s
+PANIC WATCHDOG.** `sendBulkFrame` ends in `delay(12)` (`Ble.cpp:971`), which is a bare `vTaskDelay` and
+does not reset the TWDT. 10 s / 12 ms = 833 frames = 106,368 B; `sizeof(LogSample)` is 12, so the ceiling
+is **8,864 log rows** and `kMaxLogRows = 10000` (`Store.cpp:30`). A full ring is 11.28 s of pacing alone,
+before the TWO full LittleFS scans that branch performs. **A crank waveform is 32,768 B = 3.10 s of
+frozen `loop()` every time the app asks for one.**
+⚠️ **AND IT BECOMES SELF-SUSTAINING**: the app refetches the whole log from 0 whenever
+`deviceReboots > seenReboots` (`store.ts:975`), so past ~89% ring fill each panic causes the refetch that
+causes the next panic. **It does NOT yet explain 09-29** - Luke's ring held ~2,665 rows, about 3.2 s -
+so this is a guaranteed FUTURE boot loop, not the measured cause. Do not overclaim it.
+**Fix: make the transfer resumable across `loop()` passes** (cursor in module state, bounded frames per
+poll, return). Feeding the watchdog instead only converts a reboot into a multi-minute stall of coulomb
+counting, car state, temperature and `Store::poll`.
+
+⚠️ **[CRITICAL] THE SoC ANCHOR IS ERASED BY THE NEXT BOOT'S FIRST LOOP PASS.** Three compounding bugs,
+and together they are the whole answer to "why is there no charge percentage":
+  * `socstore::poll` (`SocStore.cpp:143`) guards on `if (last_save_ms_ && ...)`. On a fresh boot
+    `last_save_ms_` is 0, so **both guards are skipped and `saveNow()` runs on the first pass of every
+    boot**, committing the unanchored state over the good NVS snapshot.
+  * `applyTo` (`:93-116`) refuses the restore when `restoredAgeSeconds` returns -1, which it does
+    whenever `nowEpoch < savedAtEpoch` (`:89`). `nowEpoch` at that instant is the NVS clock floor,
+    written only every 600 s (`Store.cpp:769`), so **a snapshot saved since the last floor write always
+    looks like it came from the future.**
+  * The OCV anchor itself is in `live::RawState` only - `socstore::Snapshot` does not carry it, so it is
+    unconditionally gone at boot.
+
+⚠️ **[CRITICAL] EVERY PANIC HAS ALREADY WRITTEN A COREDUMP TO FLASH AND NOTHING HAS EVER READ IT.**
+`partitions_ota.csv` has a coredump partition, `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y` with ELF + CRC32
+and `CHECK_BOOT=y`. `esp_reset_reason()` is called at `main.cpp:257` and thrown away to serial. So the
+firmware recorded the answer THREE times over - reset reason, uptime, coredump - and surfaced none of it.
+**`espcoredump.py` over USB names the task, the PC and the reason for the most recent panic on Luke's
+board right now.** That is the fastest path to the reset cause and the data is perishable.
+
+**[HIGH] `Sampler::stop()` unsubscribes the sampler from the watchdog and `start()` never re-adds it**
+(`Sampler.cpp:681` vs `:687-690`; the only `esp_task_wdt_add` is in `begin()`, which early-returns). After
+one stop/start cycle the highest-priority task on core 1 is permanently unwatched. It keeps calling
+`esp_task_wdt_reset()`, which IDF answers ESP_ERR_NOT_FOUND, silently.
+
+**[HIGH] `netProbe()` blocks `loop()` for 72 s** (`AdcSense.cpp:1179`, 6 nets x 2 x `delay(6000)`) against
+a 10 s panic watchdog. The bring-up tool that exists to diagnose a misbehaving board now reboots it a
+sixth of the way through, and the reboot looks like the fault.
+
+**[HIGH] THE ADC ZERO-FRAME SELF-HEAL NEVER RUNS IN PRODUCTION, AND THE FAULT IS IN THE LIVE DATA.** The
+run-of-zeros detector is in `AdcSense::poll()`, which `loop()` calls ONLY when the sampler is stopped AND
+the console monitor is on (`main.cpp:542,558`) - unreachable twice over in normal operation. Board 7402
+has **98 rows with volts exactly 0 of 5,279**. `sampleNoWait()` validates the frame CRC and nothing else,
+so a part answering valid frames of zeros passes. Move the check into `sampleNoWait()`.
+
+**[HIGH] `CMD_ZERO_CURRENT` drives the SPI bus from the BLE task while the sampler owns it**
+(`Ble.cpp:556`). Every console path calls `Sampler.stop()` first; this one does not. Worst case 64 x 5 ms
+= 320 ms spinning on the BLE host task, and the ADS131M02's frame protocol is stateful, so two readers
+consume each other's data. **The zero that gets stored would be measured from corrupted frames** - on the
+one calibration that has never been established on real hardware.
+
+**[HIGH] `samples.soc` is hardcoded 0xFFFF** (`Store.cpp:789`). One line; worth nothing until the anchor
+survives a boot.
+
+**[MEDIUM] `pollEstimators` consumes the time interval and then discards it.** `g_last_estimate_ms = now`
+sits three lines ABOVE `if (!isfinite(a.volts)) return;` (`main.cpp:303` vs `:306`), so on any pass with
+no finite reading the elapsed dt is marked consumed and the sample is dropped. **Coulomb counting
+under-reports in the same direction every time**, which is the shape that does not average out - and the
+comment two lines above promises the opposite.
+
+**[MEDIUM] `loop()` does two blocking I2C transactions per pass**, ~100/second at 50 Hz, to maintain a
+value that moves over minutes, contending with `finishCrank`'s own `readCelsius()` on core 1.
+
+**[MEDIUM] A reboot loop erases its own evidence.** `log_interval_s_` initialises to 60 and the 10 s drive
+interval does not survive a reset, so no boot that lives under 60 s writes a single row. The 100 s hole
+across six boots reads as "the board was dead" rather than "it booted six times". Write one row
+unconditionally at the first `Store::poll` after boot.
+
+⚠️ **A LIVE FAILURE NOBODY HAS REPORTED: THE SAMPLE LOG HAS BEEN DEAD SINCE 17:33:24 UTC** while cranks
+5 and 6 synced at 19:31 and 20:41. Cranks sync and samples do not, and no `estimator_state` row has been
+written since 17:28:44 either. `saveCrank()` deliberately bypasses the `ota::busy()` gate while
+`Store::poll()` returns early on it - but the board has rebooted since, which clears OTA state, so it is
+NOT simply the known wedge. Three candidates, unseparated: `readRawState()` throwing, the clock-watermark
+skip, or the board genuinely not logging.
+
+**CORRECTION TO MY OWN 0.23.0 SUSPICION:** `CONFIG_ESP_TASK_WDT_PANIC` was ALREADY `y` in
+arduino-esp32 2.0.17. 0.23.0 did not make the watchdog newly lethal - it changed the timeout (5 s -> 10 s)
+and the SUBSCRIBER SET (IDLE0 only -> IDLE0 + loopTask + samplerTask). The suspicion is right; the reason
+is that loopTask is now watched AND `loop()` contains a multi-second blocking transfer.
+
+**WHAT IS WELL BUILT** (the audit was asked and answered): the honesty discipline holds throughout -
+`looksLikeRelaxation`, `isMeasurementGrade` correctly refusing EVERY Falcon crank on a genuinely flat
+battery, `displaySoh` suppressing the arithmetically-correct `soh: 1`, and the `Store.cpp:789` sentinel
+even commented "not computed - NOT zero percent". `saveCrank()` bypassing the OTA gate is why crank 4
+exists at all through the 40.8-minute wedge. Flash 84.1%, RAM 24.9%.
+
 ### T3. The plan, and what has shipped of it (2026-09-29)
 
 ⚠️ **THE MISSING CRANK ANSWERS ITSELF ONCE YOU SEE WHY THE LOG STOPPED.** Chris
