@@ -8,6 +8,7 @@ import { useApp } from '../../state/store';
 import { exportCrank } from '../../lib/export';
 import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
 import { CRANK_R_UNCERTAINTY, ccaFromResistance, internalResistance } from '../../domain/estimation';
+import { isWeakCrank } from '../../domain/crankQuality';
 import { CRANK_FLOOR_V, ccaFactor } from '../../domain/chemistry';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
@@ -114,9 +115,14 @@ export default function CrankDetailScreen() {
   const crankTrough = afterInrush.length ? Math.min(...afterInrush.map((p) => p.volts)) : null;
   // ⚠️ THE FLOOR IS A SUSTAINED CRITERION AND vMin IS AN INSTANT. Judging on the
   // instantaneous minimum condemns healthy batteries: locked-rotor inrush lasts
-  // ~16 ms and takes every vehicle below 9.6 V. The sustained mean is the right
-  // comparison; vMin is only used when there is no waveform to average.
-  const weak = (sustained ?? event.vMin) < CRANK_FLOOR_V;
+  // ~16 ms and takes every vehicle below 9.6 V.
+  //
+  // ⚠️ AND THE `?? event.vMin` FALLBACK THAT USED TO BE HERE WAS THE EXACT THING
+  // isWeakCrank's own header forbids: "callers must not fall back to vMin". With
+  // no waveform there is no verdict, and the honest output is silence - not the
+  // number we already know is wrong 10 times out of 10. One definition, asked
+  // of one function; __tests__/weakVerdictOneDefinition.test.ts holds the line.
+  const weak = isWeakCrank(event, wave);
   const noStart = (event.flags & CFlag.NO_START) !== 0;
   const restUncertain = (event.flags & CFlag.REST_UNCERTAIN) !== 0;
   const clipped = (event.flags & CFlag.CURRENT_CLIPPED) !== 0;
@@ -146,7 +152,9 @@ export default function CrankDetailScreen() {
               </Heading>
               <Caption>Event #{event.seq}{event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}</Caption>
             </View>
-            <Pill label={noStart ? 'No start' : weak ? 'Weak' : 'Normal'} color={noStart ? t.bad : weak ? t.watch : t.good} />
+            {noStart ? <Pill label="No start" color={t.bad} />
+              : weak == null ? null
+              : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
           </Row>
 
           <CrankWaveformChart

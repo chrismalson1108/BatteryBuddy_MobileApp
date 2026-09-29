@@ -213,6 +213,20 @@ export function socQuality(s: SocState): { label: string; detail: string } {
  */
 export const CRANK_R_UNCERTAINTY = 0.05;
 
+/**
+ * How long cranks must be spread over before a resistance line means wear.
+ *
+ * ⚠️ 30 DAYS BECAUSE THE SIGNAL HAS TO CLEAR THE NOISE. A crank resistance
+ * carries about CRANK_R_UNCERTAINTY of scatter from temperature and from how
+ * hard each individual start happened to be. A healthy lead-acid battery adds
+ * single-digit percent of resistance over a YEAR, so any window short enough
+ * that wear is smaller than the scatter draws a line that is pure noise - and
+ * a rising line is what people act on. Luke's four starts spanned 30 minutes
+ * and rose 6%, which is entirely within the scatter and read as a failing
+ * battery.
+ */
+export const WEAR_TREND_MIN_DAYS = 30;
+
 export function internalResistance(
   e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>,
 ): number | null {
