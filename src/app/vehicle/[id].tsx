@@ -461,6 +461,15 @@ export default function VehicleScreen() {
          * point of this number is checking it while you are away from the car;
          * a card that only works with the monitor in range answers the
          * question at the one moment you do not need to ask it. */}
+        {/* ⚠️ ONE PLACE FOR THE CHARGING SYSTEM (OPEN_WORK §S). Average, highest,
+            lowest, loaded output and peak charge used to be split between the
+            drive page and the crank page's cranking section. */}
+        <SectionHeader title="Alternator" />
+        <Card onPress={() => router.push(`/alternator/${vehicle.id}`)}>
+          <Body>Charging voltage, loaded output and peak charge across every drive</Body>
+          <Caption style={{ marginTop: 2, color: t.accent }}>Open alternator →</Caption>
+        </Card>
+
         <SectionHeader title="Parked current" />
         <ParkedDrawCard raw={rawState} zeroed={device?.zeroed} ratedAh={battery?.rated_ah ?? null} />
 

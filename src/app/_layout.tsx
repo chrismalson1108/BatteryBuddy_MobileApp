@@ -94,6 +94,7 @@ export default function RootLayout() {
         <Stack.Screen name="account" options={{ title: 'Account' }} />
         <Stack.Screen name="diagnostics" options={{ title: 'Live diagnostics' }} />
         <Stack.Screen name="history/[id]" options={{ title: 'History' }} />
+        <Stack.Screen name="alternator/[id]" options={{ title: 'Alternator' }} />
       </Stack>
     </SafeAreaProvider>
   );
