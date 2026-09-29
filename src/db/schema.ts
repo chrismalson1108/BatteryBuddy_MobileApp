@@ -527,4 +527,23 @@ export const MIGRATIONS: string[] = [
   -- number can be trusted is the one screen that cannot ask.
   ALTER TABLE devices ADD COLUMN zeroed INTEGER;
   `,
+
+  /* v14 - whether the stored charge estimate was ever anchored to a rest.
+   *
+   * ⚠️ loadSocState HAS ALWAYS READ THIS COLUMN AND IT HAS NEVER EXISTED. The
+   * read falls back to `confidence > 0.25`, which was the honest discriminator
+   * while there was nothing better - but stepSoc decays confidence toward a
+   * floor of 0.1 as a car sits, so a GENUINELY ANCHORED estimate that has not
+   * seen a rest for a day comes back from the database unanchored. socQuality
+   * then renders "not measured" and the charge percentage disappears from the
+   * home card after an app restart, on a measurement the board really did make.
+   *
+   * ⚠️ NULL, NOT DEFAULT 0. An existing row predates the column and we cannot
+   * know which it was, so the fallback above still decides for those - and only
+   * for those. Defaulting them to 0 would erase a real anchor; defaulting to 1
+   * would restore the old hardcoded 0.5/0.2 seed as though it were measured.
+   */
+  `
+  ALTER TABLE soc_state ADD COLUMN anchored INTEGER;
+  `,
 ];

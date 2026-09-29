@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp, type VehicleSummary } from '../../state/store';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
-import { displaySoh, socQuality } from '../../domain/estimation';
+import { MIN_CRANKS_FOR_A_BAND, displaySoh, socQuality } from '../../domain/estimation';
 import { Mark, Wordmark } from '../../ui/Wordmark';
 
 export default function FleetScreen() {
@@ -136,7 +136,17 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               <Text style={{ fontSize: 26, fontWeight: '700', color: hc, fontVariant: ['tabular-nums'] }}>
                 {soh?.soh != null && soh.band !== 'unknown' ? `${Math.round(soh.soh * 100)}%` : '—'}
               </Text>
-              {soh?.estimatedCca ? <Caption>≈{soh.estimatedCca} CCA</Caption> : <Caption>no crank data</Caption>}
+              {/* ⚠️ "no crank data" IS ONLY TRUE OF ONE OF THESE. A vehicle
+                  that has never been started with the monitor fitted and one
+                  whose starts were all rejected want opposite advice, and the
+                  card said the same thing to both. See SohResult.cranksSeen. */}
+              {soh?.estimatedCca
+                ? <Caption>≈{soh.estimatedCca} CCA</Caption>
+                : !soh || soh.cranksSeen === 0
+                  ? <Caption>no starts recorded</Caption>
+                  : soh.cranksUsable === 0
+                    ? <Caption>{soh.cranksSeen} start{soh.cranksSeen === 1 ? '' : 's'}, none usable yet</Caption>
+                    : <Caption>{soh.cranksUsable} of {MIN_CRANKS_FOR_A_BAND} usable starts</Caption>}
             </View>
 
             <View>

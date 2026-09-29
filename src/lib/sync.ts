@@ -537,6 +537,21 @@ export async function syncToCloud(): Promise<SyncResult> {
     failures.push(`routes: ${e?.message ?? String(e)}`);
   }
 
+  // ⚠️ THE EVIDENCE FOR THE ONE COMPLAINT WE COULD NOT INVESTIGATE. See the
+  // header of 20260929120000_link_events.sql - these were recorded locally and
+  // pushed nowhere, so "it keeps disconnecting" could only ever be answered
+  // from the reporter's own handset.
+  try {
+    for (const dev of devices) {
+      const events = await DB.linkEventsForSync(dev.device_id);
+      if (!events.length) continue;
+      await upsertChunked('link_events',
+        events.map((r) => ({ ...r, owner_id: ownerId })), 'owner_id,device_id,epoch_s,event');
+    }
+  } catch (e: any) {
+    failures.push(`link events: ${e?.message ?? String(e)}`);
+  }
+
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;
   let pushedWaveforms = 0, pushedSamples = 0, pushedOcv = 0;
 

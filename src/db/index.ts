@@ -726,12 +726,13 @@ export async function loadSocState(deviceId: string): Promise<SocState | null> {
 
 export async function saveSocState(deviceId: string, s: SocState): Promise<void> {
   await (await db()).runAsync(
-    `INSERT INTO soc_state (device_id,soc,confidence,rested_seconds,seconds_since_anchor,drift_ah,updated_at)
-     VALUES (?,?,?,?,?,?,?)
+    `INSERT INTO soc_state (device_id,soc,confidence,rested_seconds,seconds_since_anchor,drift_ah,anchored,updated_at)
+     VALUES (?,?,?,?,?,?,?,?)
      ON CONFLICT(device_id) DO UPDATE SET soc=excluded.soc, confidence=excluded.confidence,
        rested_seconds=excluded.rested_seconds, seconds_since_anchor=excluded.seconds_since_anchor,
-       drift_ah=excluded.drift_ah, updated_at=excluded.updated_at`,
-    [deviceId, s.soc, s.confidence, s.restedSeconds, s.secondsSinceAnchor, s.driftAh, nowS()]
+       drift_ah=excluded.drift_ah, anchored=excluded.anchored, updated_at=excluded.updated_at`,
+    [deviceId, s.soc, s.confidence, s.restedSeconds, s.secondsSinceAnchor, s.driftAh,
+     s.anchored ? 1 : 0, nowS()]
   );
 }
 
@@ -1265,6 +1266,21 @@ export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
        (device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
      VALUES (?,?,?,?,?,?,?)`,
     [p.device_id, p.epoch_s, p.lat, p.lng, p.accuracy_m, p.speed_mps, p.altitude_m]);
+}
+
+/**
+ * Link transitions for the cloud push.
+ *
+ * ⚠️ BOUNDED, BECAUSE A FLAPPING LINK IS EXACTLY WHEN THIS FILLS UP. The table
+ * gains a row per up and per down, so the drive that most needs pushing is the
+ * one with the most rows. 5000 is about a fortnight of ordinary use and several
+ * hours of a link that cannot hold, and the newest are the ones worth having.
+ */
+export async function linkEventsForSync(deviceId: string, limit = 5000):
+    Promise<{ device_id: string; epoch_s: number; event: string; reason: string | null }[]> {
+  return (await db()).getAllAsync(
+    `SELECT device_id, epoch_s, event, reason FROM link_events
+      WHERE device_id = ? ORDER BY epoch_s DESC LIMIT ?`, [deviceId, limit]);
 }
 
 export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {

@@ -5,7 +5,8 @@ import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from '
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
-import type { CrankEvent } from '../../device/contract';
+import type { CrankEvent, WaveformPoint } from '../../device/contract';
+import { isWeakCrank } from '../../domain/crankQuality';
 import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, socFromOcv } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
@@ -28,6 +29,9 @@ export default function VehicleScreen() {
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  // The latest crank's waveform, so the card can give a real weak verdict
+  // rather than the vMin test that was wrong 10 times out of 10.
+  const [lastWave, setLastWave] = useState<WaveformPoint[] | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
@@ -68,7 +72,9 @@ export default function VehicleScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    setCranks(await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
+    const rows = await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null);
+    setCranks(rows);
+    setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     setOcv(await DB.listOcv(deviceId, 0, 200));
     setRawState(await DB.latestEstimatorState(deviceId));
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
@@ -579,7 +585,7 @@ export default function VehicleScreen() {
           ) : null}
         />
         {lastCrank ? (
-          <CrankCard event={lastCrank} deviceId={deviceId!} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}`)} />
+          <CrankCard event={lastCrank} deviceId={deviceId!} wave={lastWave} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}`)} />
         ) : (
           <Card>
             <Body dim>
@@ -936,10 +942,12 @@ function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useA
   );
 }
 
-export function CrankCard({ event, deviceId, onPress }: { event: CrankEvent; deviceId: string; onPress: () => void }) {
+export function CrankCard({ event, deviceId, onPress, wave }: { event: CrankEvent; deviceId: string; onPress: () => void; wave?: WaveformPoint[] | null }) {
   const t = useTheme();
   const r = internalResistance(event);
-  const weak = event.vMin < CRANK_FLOOR_V;
+  // ⚠️ See the note in app/history/[id].tsx - vMin is not the test. null means
+  // we hold no waveform for this crank and therefore have no verdict.
+  const weak = isWeakCrank(event, wave);
   return (
     <Card onPress={onPress}>
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
@@ -947,7 +955,7 @@ export function CrankCard({ event, deviceId, onPress }: { event: CrankEvent; dev
           <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}</Heading>
           <Caption>{event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
         </View>
-        <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />
+        {weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
       </Row>
       <Row gap={space.lg}>
         <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />

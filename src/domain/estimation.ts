@@ -73,6 +73,18 @@ export function initialSocState(soc = 0.5, confidence = 0.2, anchored = false): 
  * headline renders a hardcoded half. No wire change and no new measurement is
  * needed to fix Luke's complaint - only reading what is already there.
  */
+/**
+ * Past this, a stored OCV is no longer worth showing as a charge estimate.
+ *
+ * ⚠️ MIRRORS THE FIRMWARE'S kMaxRestoreAgeS (SocStore.h), DELIBERATELY. Its
+ * reasoning applies unchanged on this side: at the ~25 mA a healthy car pulls,
+ * twelve hours is about 0.6 Ah - roughly 1% of a 60 Ah battery - and below the
+ * counter's own drift. Past it the error stops being negligible, and an honest
+ * "not measured" beats a confident wrong number on the screen someone checks
+ * before deciding whether their car will start.
+ */
+export const MAX_OCV_SEED_AGE_S = 12 * 3600;
+
 export function socStateFromOcv(
   volts: number, chemistry: Chemistry, tempC = 25, restedSeconds = 0,
 ): SocState {
@@ -193,6 +205,40 @@ export function socQuality(s: SocState): { label: string; detail: string } {
  * the sample skew during a 200 A/ms current slew produces a phase error that
  * swamps the measurement.
  */
+/**
+ * How much a single crank's resistance can be trusted, as a fraction.
+ *
+ * ⚠️ MEASURED, NOT CHOSEN. Luke's board recorded four cranks on 2026-09-29 on
+ * one battery in one day. Back to back - two starts SIX SECONDS apart, same
+ * battery, same temperature - the figures agreed to 0.6%, which is the real
+ * repeatability of the measurement. Across the day, as the engine bay went
+ * 46.5 -> 53.1 -> 37.2 degC and peak starter draw varied 4.3%, they spread
+ * 6.1%. An OLS regression of V on I across the onset, which is immune to
+ * baseline error by construction, still left 5.5% - so this is the measurement
+ * and the car, not an artifact we can filter away.
+ *
+ * ⚠️ AND IT IS WHY THE SCREEN STOPPED PRINTING FOUR SIGNIFICANT FIGURES. Luke
+ * reported "for 3 cranks, 3 different numbers were used". Three numbers within
+ * 6% IS the measurement working; presenting them as 4.848 / 4.972 / 5.144
+ * implied a precision the method does not have, so the disagreement read as a
+ * fault. A stated uncertainty is the honest form of the same data.
+ */
+export const CRANK_R_UNCERTAINTY = 0.05;
+
+/**
+ * How long cranks must be spread over before a resistance line means wear.
+ *
+ * ⚠️ 30 DAYS BECAUSE THE SIGNAL HAS TO CLEAR THE NOISE. A crank resistance
+ * carries about CRANK_R_UNCERTAINTY of scatter from temperature and from how
+ * hard each individual start happened to be. A healthy lead-acid battery adds
+ * single-digit percent of resistance over a YEAR, so any window short enough
+ * that wear is smaller than the scatter draws a line that is pure noise - and
+ * a rising line is what people act on. Luke's four starts spanned 30 minutes
+ * and rose 6%, which is entirely within the scatter and read as a failing
+ * battery.
+ */
+export const WEAR_TREND_MIN_DAYS = 30;
+
 export function internalResistance(
   e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>,
 ): number | null {
@@ -492,6 +538,18 @@ export interface SohResult {
    * resistance ratio moves the score — see computeSoh for why.
    */
   factors: { label: string; value: string; impact: number }[];
+  /**
+   * How many cranks were considered, and how many survived isMeasurementGrade.
+   *
+   * ⚠️ THE DIFFERENCE IS A SENTENCE THE USER NEEDS. The home card said "no
+   * crank data" whenever there was no CCA to show, which is true of a vehicle
+   * that has never been started with the monitor fitted AND of one whose starts
+   * were all rejected - and those want opposite advice. Measured 2026-09-29:
+   * one vehicle had a single crank scoring 0.6972 against the 0.70 SoC gate,
+   * rejected by 0.28 of a percentage point, and was told it had no data.
+   */
+  cranksSeen: number;
+  cranksUsable: number;
   monthsRemaining: number | null;
 }
 
@@ -524,6 +582,7 @@ export function computeSoh(input: SohInput): SohResult {
     return {
       soh: 1, confidence: 0, resistance: null, estimatedCca: null,
       basis: 'insufficient-data', band: 'unknown',
+      cranksSeen: cranks.length, cranksUsable: usable.length,
       factors: [{
         label: 'Cranking data',
         value: cranks.length
@@ -625,6 +684,7 @@ export function computeSoh(input: SohInput): SohResult {
   return {
     soh, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
     monthsRemaining: projectMonthsRemaining(usable, reference, ageMonths),
+    cranksSeen: cranks.length, cranksUsable: usable.length,
   };
 }
 

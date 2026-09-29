@@ -23,6 +23,7 @@ import path from 'path';
 // start resolving node built-ins by accident.
 const ROOT = process.cwd();
 const SYNC = fs.readFileSync(path.join(ROOT, 'src/lib/sync.ts'), 'utf8');
+const SCHEMA = fs.readFileSync(path.join(ROOT, 'src/db/schema.ts'), 'utf8');
 
 /** Columns the app writes, per table, read out of the upsert payloads. */
 function braceBody(from: number): string {
@@ -117,6 +118,45 @@ test('the parser actually found the payloads', () => {
   expect(pushed.get('crank_events')?.has('bucket_ms')).toBe(true);
   expect(pushed.get('waveforms')?.has('points')).toBe(true);
   expect(migrated.get('crank_events')?.has('v_rest')).toBe(true);
+});
+
+/**
+ * ⚠️ THE OTHER DIRECTION, AND IT WAS MISSING FOR A REASON WORTH REMEMBERING.
+ * Everything above asks "does every column we PUSH exist in a migration?" - so
+ * a local table that is pushed NOWHERE satisfies the whole file vacuously.
+ *
+ * `link_events` was that table. The app recorded every BLE up and down from
+ * schema v12 and shipped none of them, so when Luke reported "it keeps
+ * disconnecting from bt" on 2026-09-29 the only copy of the evidence was on his
+ * own phone. We answered it by accident, from a reboot counter synced for an
+ * unrelated reason. A local table nobody pushes is a diary nobody can read.
+ */
+const LOCAL_ONLY: Record<string, string> = {
+  // Add a table here only with a reason that is true of the DATA, not of the
+  // schedule - "not pushed yet" is how link_events stayed invisible for a week.
+  meta: 'key/value for the migration runner itself; the server has its own.',
+  sync_state: 'per-install cursors. Pushing them would let one phone move another phone\'s watermark.',
+  soc_state: 'this phone\'s own SoC filter state, so closing the app does not reset the estimate. '
+    + 'Deliberately NOT shared: it is why two phones on one account can show different SoC, '
+    + 'and pushing it would let whichever phone synced last overwrite the other\'s filter mid-drive. '
+    + 'The shared, device-authored version is estimator_state, which IS pushed.',
+};
+
+describe('every local table is pushed, or excused by name', () => {
+  const localTables = [...SCHEMA.matchAll(/CREATE TABLE IF NOT EXISTS\s+(\w+)/gi)]
+    .map((m) => m[1].toLowerCase());
+
+  test('the parser actually found the local schema', () => {
+    expect(localTables.length).toBeGreaterThanOrEqual(8);
+    expect(localTables).toContain('link_events');
+  });
+
+  for (const t of localTables) {
+    if (LOCAL_ONLY[t]) continue;
+    test(`${t} is pushed to the cloud`, () => {
+      expect(pushed.has(t)).toBe(true);
+    });
+  }
 });
 
 describe('every pushed column exists in a migration', () => {
