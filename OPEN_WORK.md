@@ -605,6 +605,34 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### SHIPPED 2026-09-28/29 - Luke's review and the trip items
+
+App **JS build 34** (OTA 01a0eb32) and firmware **0.23.0**.
+
+Fixed: SoC no longer invents 50 % (seeded from the device's own stored OCV
+anchor; unanchored renders '-'); the weak-start alert judges the SUSTAINED
+crank voltage, not vMin, and is silent without a waveform (it was firing on
+10 of 10 real cranks and was 75 of the 80 alerts ever raised); every GATT
+operation is bounded and a timeout now cancels the link; three unbounded
+padding loops in Store.cpp are bounded and the task watchdog actually watches
+this project's tasks; the iPhone 16e overflow; the trip route now records in
+the background; the current plot splits segments at zero and has a real axis;
+and "Always" location is finally asked for.
+
+⚠️ **AND ONE REGRESSION SHIPPED AND WAS CAUGHT BY THE SIMULATOR.** JS build 32
+wrapped each migration in a transaction, but migration v1 began
+`PRAGMA journal_mode = WAL`, which SQLite refuses inside one - so every FRESH
+install failed to open its database. Invisible to tsc, to 499 tests, and to
+every phone that already had a database. Fixed in build 33; the pragma is now a
+connection setting and `__tests__/migrationSafety.test.ts` refuses any
+transaction-hostile pragma in a migration. **The lesson is the process one: the
+iOS simulator check in CLAUDE.md is not optional, and I had skipped it while
+publishing four OTAs.**
+
+Still open from Luke's list: the SoH R_new disagreement (section I), the
+absolute current scale (needs a clamp meter), cancelling the board's own draw,
+dual-core work, and the alternator view.
+
 ### R. Chris, 2026-09-28 (late) - trips. Recorded before work.
 
 1. **A trip showed no route after a real drive.**
