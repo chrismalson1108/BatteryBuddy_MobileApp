@@ -98,3 +98,41 @@ describe('the fleet list is the surface that was missing this', () => {
     expect(block).toMatch(/socStateFromOcv/);
   });
 });
+
+describe('the log\'s soc field agrees with the firmware that now writes it', () => {
+  // ⚠️ THE UNITS ARE THOUSANDTHS OF A FRACTION, NOT PERCENT. The app decodes
+  // `soc / 1000` into a 0..1 fraction (codec.ts), and the firmware writes
+  // `g_soc.soc() * 10` where soc() is a PERCENTAGE - so 100% travels as 1000
+  // and arrives as 1.0. Store.cpp wrote 0xFFFF unconditionally until firmware
+  // 0.25.0, so this pairing had never once been exercised on real data; a
+  // factor-of-ten slip here would put a plausible, wrong charge on the screen,
+  // which is the exact failure this project's honesty rule exists to prevent.
+  const { decodeLogSamples, encodeLogSamples } = require('../src/device/codec');
+
+  test('a full battery round-trips as 100%, not 0.1% or 1000%', () => {
+    const [back] = decodeLogSamples(encodeLogSamples([
+      { epochS: 1790000000, volts: 12.8, amps: 0, tempC: 25, soc: 1.0 },
+    ]));
+    expect(back.soc).toBeCloseTo(1.0, 3);
+    expect(Math.round(back.soc * 100)).toBe(100);
+  });
+
+  test('the sentinel still means "not computed", never zero percent', () => {
+    const [back] = decodeLogSamples(encodeLogSamples([
+      { epochS: 1790000000, volts: 12.8, amps: 0, tempC: 25, soc: null },
+    ]));
+    expect(back.soc).toBeNull();
+    expect(back.soc).not.toBe(0);
+  });
+
+  test('the firmware\'s own arithmetic lands where the app expects', () => {
+    // firmware: (uint16_t)lroundf(clamp(socPct, 0, 100) * 10.0f)
+    const fw = (socPct: number) => Math.round(Math.max(0, Math.min(100, socPct)) * 10);
+    for (const pct of [0, 12.5, 50, 95.5, 100]) {
+      const [back] = decodeLogSamples(encodeLogSamples([
+        { epochS: 1790000000, volts: 12.8, amps: 0, tempC: 25, soc: fw(pct) / 1000 },
+      ]));
+      expect(back.soc! * 100).toBeCloseTo(pct, 1);
+    }
+  });
+});
