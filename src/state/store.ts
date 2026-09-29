@@ -20,7 +20,7 @@ import { isTransportFailure, syncToCloud } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { MAX_OCV_SEED_AGE_S, baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -407,6 +407,34 @@ export const useApp = create<AppState>((set, get) => ({
           });
         }
         socState = await DB.loadSocState(device.device_id);
+        // ⚠️ THE FLEET LIST READ ONLY THIS PHONE'S OWN FILTER STATE, AND THAT IS
+        // THE ONE THING THAT NEVER SYNCS. soc_state is deliberately local -
+        // it is the live integrator, and sharing it would let whichever phone
+        // synced last overwrite the other's estimate mid-drive. But the
+        // consequence was that HEALTH survived a fresh phone (cranks do sync)
+        // and CHARGE did not, so a second phone, a reinstall, or simply never
+        // having connected to that board showed "not measured" for ever while a
+        // real device-measured OCV sat in ocv_readings, synced, unread.
+        // socStateFromOcv's own header says this data "was already in the app
+        // and the gauge ignored it"; the connect path was taught to read it and
+        // this path was not.
+        if (!socState) {
+          const ocv = await DB.listOcv(device.device_id, 0, 1);
+          if (ocv.length) {
+            const ageS = Math.floor(Date.now() / 1000) - ocv[0].epoch_s;
+            // Stale anchors are refused rather than aged into a confident
+            // guess - see MAX_OCV_SEED_AGE_S.
+            if (ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S) {
+              const seeded = socStateFromOcv(
+                ocv[0].volts,
+                (battery?.chemistry ?? 0) as Chemistry,
+                ocv[0].temp_c ?? 25,
+                ocv[0].rested_s ?? 0,
+              );
+              socState = { ...seeded, secondsSinceAnchor: ageS };
+            }
+          }
+        }
         const recent = await DB.listSamples(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
         lastSample = recent.length ? recent[recent.length - 1] : null;
       }

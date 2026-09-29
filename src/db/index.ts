@@ -726,12 +726,13 @@ export async function loadSocState(deviceId: string): Promise<SocState | null> {
 
 export async function saveSocState(deviceId: string, s: SocState): Promise<void> {
   await (await db()).runAsync(
-    `INSERT INTO soc_state (device_id,soc,confidence,rested_seconds,seconds_since_anchor,drift_ah,updated_at)
-     VALUES (?,?,?,?,?,?,?)
+    `INSERT INTO soc_state (device_id,soc,confidence,rested_seconds,seconds_since_anchor,drift_ah,anchored,updated_at)
+     VALUES (?,?,?,?,?,?,?,?)
      ON CONFLICT(device_id) DO UPDATE SET soc=excluded.soc, confidence=excluded.confidence,
        rested_seconds=excluded.rested_seconds, seconds_since_anchor=excluded.seconds_since_anchor,
-       drift_ah=excluded.drift_ah, updated_at=excluded.updated_at`,
-    [deviceId, s.soc, s.confidence, s.restedSeconds, s.secondsSinceAnchor, s.driftAh, nowS()]
+       drift_ah=excluded.drift_ah, anchored=excluded.anchored, updated_at=excluded.updated_at`,
+    [deviceId, s.soc, s.confidence, s.restedSeconds, s.secondsSinceAnchor, s.driftAh,
+     s.anchored ? 1 : 0, nowS()]
   );
 }
 

@@ -73,6 +73,18 @@ export function initialSocState(soc = 0.5, confidence = 0.2, anchored = false): 
  * headline renders a hardcoded half. No wire change and no new measurement is
  * needed to fix Luke's complaint - only reading what is already there.
  */
+/**
+ * Past this, a stored OCV is no longer worth showing as a charge estimate.
+ *
+ * ⚠️ MIRRORS THE FIRMWARE'S kMaxRestoreAgeS (SocStore.h), DELIBERATELY. Its
+ * reasoning applies unchanged on this side: at the ~25 mA a healthy car pulls,
+ * twelve hours is about 0.6 Ah - roughly 1% of a 60 Ah battery - and below the
+ * counter's own drift. Past it the error stops being negligible, and an honest
+ * "not measured" beats a confident wrong number on the screen someone checks
+ * before deciding whether their car will start.
+ */
+export const MAX_OCV_SEED_AGE_S = 12 * 3600;
+
 export function socStateFromOcv(
   volts: number, chemistry: Chemistry, tempC = 25, restedSeconds = 0,
 ): SocState {
@@ -526,6 +538,18 @@ export interface SohResult {
    * resistance ratio moves the score — see computeSoh for why.
    */
   factors: { label: string; value: string; impact: number }[];
+  /**
+   * How many cranks were considered, and how many survived isMeasurementGrade.
+   *
+   * ⚠️ THE DIFFERENCE IS A SENTENCE THE USER NEEDS. The home card said "no
+   * crank data" whenever there was no CCA to show, which is true of a vehicle
+   * that has never been started with the monitor fitted AND of one whose starts
+   * were all rejected - and those want opposite advice. Measured 2026-09-29:
+   * one vehicle had a single crank scoring 0.6972 against the 0.70 SoC gate,
+   * rejected by 0.28 of a percentage point, and was told it had no data.
+   */
+  cranksSeen: number;
+  cranksUsable: number;
   monthsRemaining: number | null;
 }
 
@@ -558,6 +582,7 @@ export function computeSoh(input: SohInput): SohResult {
     return {
       soh: 1, confidence: 0, resistance: null, estimatedCca: null,
       basis: 'insufficient-data', band: 'unknown',
+      cranksSeen: cranks.length, cranksUsable: usable.length,
       factors: [{
         label: 'Cranking data',
         value: cranks.length
@@ -659,6 +684,7 @@ export function computeSoh(input: SohInput): SohResult {
   return {
     soh, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
     monthsRemaining: projectMonthsRemaining(usable, reference, ageMonths),
+    cranksSeen: cranks.length, cranksUsable: usable.length,
   };
 }
 
