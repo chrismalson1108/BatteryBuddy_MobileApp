@@ -69,9 +69,23 @@ export function Stat({ label, value, unit, color, hint }: { label: string; value
   return (
     <View style={{ flex: 1, minWidth: 84 }}>
       <Text style={[T.caption, { color: t.textFaint, marginBottom: 2 }]}>{label}</Text>
+      {/* ⚠️ THE NUMBER SHRINKS ITS GLYPHS RATHER THAN SPILLING INTO THE NEXT
+          COLUMN. Three Stats on a 16e get 98pt columns with a 16pt gap, and a
+          four-decimal current like "-100.2453 A" needs 121pt — it paints over
+          the neighbouring Stat. Wrapping a tabular number is worse than
+          scaling it, so this is the one place adjustsFontSizeToFit is right.
+          maxFontSizeMultiplier bounds Dynamic Type here only: the theme is
+          deliberately built for outdoor, older-driver use and must keep
+          scaling everywhere else. */}
       <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-        <Text style={{ fontSize: 22, fontWeight: '700', color: color ?? t.text, fontVariant: ['tabular-nums'] }}>{value}</Text>
-        {unit ? <Text style={[T.caption, { color: t.textDim, marginLeft: 3 }]}>{unit}</Text> : null}
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+          maxFontSizeMultiplier={1.3}
+          style={{ fontSize: 22, fontWeight: '700', color: color ?? t.text, fontVariant: ['tabular-nums'], flexShrink: 1 }}
+        >{value}</Text>
+        {unit ? <Text style={[T.caption, { color: t.textDim, marginLeft: 3, flexShrink: 0 }]}>{unit}</Text> : null}
       </View>
       {hint ? <Text style={[T.caption, { color: t.textFaint, marginTop: 1 }]}>{hint}</Text> : null}
     </View>
@@ -216,8 +230,13 @@ export function KeyValue({ k, v, color }: { k: string; v: string; color?: string
   const t = useTheme();
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 7 }}>
+      {/* ⚠️ BOTH SIDES SHRINK, OR THE KEY COLLAPSES TO A SLIVER. Only the key
+          had flexShrink, so Yoga took the ENTIRE deficit out of it: measured,
+          "Trace resolution" against a 300pt value left the key 14pt wide and
+          stacked to nine lines. Sharing the deficit gives 85pt / 230pt and two
+          lines each. */}
       <Text style={[T.body, { color: t.textDim, flexShrink: 1 }]}>{k}</Text>
-      <Text style={[T.body, { color: color ?? t.text, fontWeight: '600', fontVariant: ['tabular-nums'], marginLeft: space.md }]}>{v}</Text>
+      <Text style={[T.body, { color: color ?? t.text, fontWeight: '600', fontVariant: ['tabular-nums'], marginLeft: space.md, flexShrink: 1, textAlign: 'right' }]}>{v}</Text>
     </View>
   );
 }

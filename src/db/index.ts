@@ -10,7 +10,7 @@ import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState } from '..
 import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
 import { shouldRecordOcv } from '../domain/estimation';
-import { MIGRATIONS } from './schema';
+import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 
 export type Id = string;
 
@@ -35,6 +35,11 @@ export function db(): Promise<SQLite.SQLiteDatabase> {
   if (!dbPromise) {
     dbPromise = (async () => {
       const d = await SQLite.openDatabaseAsync('batterybuddy.db');
+      // ⚠️ BEFORE THE MIGRATION LOOP, AND OUTSIDE ANY TRANSACTION. See
+      // CONNECTION_PRAGMAS: SQLite refuses a journal-mode change from inside a
+      // transaction, so this cannot be the first migration once migrations are
+      // atomic.
+      await d.execAsync(CONNECTION_PRAGMAS);
       const row = await d.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
       const from = row?.user_version ?? 0;
       // ⚠️ RECORD EACH MIGRATION AS IT SUCCEEDS, NOT ALL OF THEM AT THE END.

@@ -15,10 +15,25 @@
 
 export const SCHEMA_VERSION = 1;
 
+/**
+ * Set once per connection, OUTSIDE the migration list.
+ *
+ * ⚠️ IT CANNOT LIVE IN A MIGRATION, BECAUSE MIGRATIONS RUN IN A TRANSACTION.
+ * SQLite refuses `PRAGMA journal_mode = WAL` inside one - "cannot change into
+ * wal mode from within a transaction" - so leaving it in v1 meant the FIRST
+ * migration threw on every fresh install, db() rejected, and the app could
+ * never open its database. Shipped in JS build 32 and caught in the iOS
+ * simulator on a clean install; existing phones were unaffected only because
+ * they are already past v1 and never re-run it.
+ *
+ * It is a connection setting rather than a schema change, so asserting it on
+ * every open is both correct and idempotent - and it now applies to databases
+ * created before it existed, which the migration form never did.
+ */
+export const CONNECTION_PRAGMAS = 'PRAGMA journal_mode = WAL;';
+
 export const MIGRATIONS: string[] = [
   /* v1 */ `
-  PRAGMA journal_mode = WAL;
-
   CREATE TABLE IF NOT EXISTS vehicles (
     id           TEXT PRIMARY KEY,
     name         TEXT NOT NULL,

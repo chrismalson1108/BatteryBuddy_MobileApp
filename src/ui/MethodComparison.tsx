@@ -67,9 +67,21 @@ export function MethodComparison({
                 accessibilityLabel={`${m.label}, ${fmt(m)}. Tap for how it is calculated.`}
                 style={{ paddingVertical: 8 }}
               >
-                <Row style={{ justifyContent: 'space-between' }}>
-                  <Body dim>{m.label}</Body>
-                  <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600' }}>
+                {/* ⚠️ THE LABEL SHRINKS, THE NUMBER NEVER DOES. flexShrink
+                    defaults to 0 in React Native, so without this a long label
+                    is laid out at its intrinsic width and pushes the value off
+                    the right edge. MEASURED on an iPhone 16e: the card's inner
+                    width is 326pt (390 − 2x16 screen − 2x16 card) and
+                    "Resistance vs rating, CDR temperature curve" alone is
+                    306.9pt at 15pt — this is Luke's "text runs off page with
+                    16e for resistance section". With flexShrink the label
+                    re-measures to 259.7pt, wraps to two lines, and the value
+                    sits flush at the edge.
+                    alignItems flex-start so a wrapped label top-aligns with its
+                    number instead of centring against it. */}
+                <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                  <Body dim style={{ flexShrink: 1 }}>{m.label}</Body>
+                  <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600', flexShrink: 0 }}>
                     {fmt(m)}
                   </Body>
                 </Row>
