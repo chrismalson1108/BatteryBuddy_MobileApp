@@ -115,8 +115,14 @@ export default function CrankDetailScreen() {
   // ⚠️ THE FLOOR IS A SUSTAINED CRITERION AND vMin IS AN INSTANT. Judging on the
   // instantaneous minimum condemns healthy batteries: locked-rotor inrush lasts
   // ~16 ms and takes every vehicle below 9.6 V. The sustained mean is the right
-  // comparison; vMin is only used when there is no waveform to average.
-  const weak = (sustained ?? event.vMin) < CRANK_FLOOR_V;
+  // comparison.
+  // ⚠️ AND NO FALLBACK TO vMin WITHOUT A WAVEFORM. This read
+  // `(sustained ?? event.vMin) < CRANK_FLOOR_V`, which is the exact fallback
+  // crankQuality.ts forbids: every crank whose trace has rotated out of the
+  // ring (the ring holds 12) was labelled Weak from the inrush instant. No trace
+  // means no verdict, the same rule the alert follows.
+  const weak = sustained != null && sustained < CRANK_FLOOR_V;
+  const judged = sustained != null;
   const noStart = (event.flags & CFlag.NO_START) !== 0;
   const restUncertain = (event.flags & CFlag.REST_UNCERTAIN) !== 0;
   const clipped = (event.flags & CFlag.CURRENT_CLIPPED) !== 0;
@@ -134,7 +140,10 @@ export default function CrankDetailScreen() {
               </Heading>
               <Caption>Event #{event.seq}{event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}</Caption>
             </View>
-            <Pill label={noStart ? 'No start' : weak ? 'Weak' : 'Normal'} color={noStart ? t.bad : weak ? t.watch : t.good} />
+            <Pill
+              label={noStart ? 'No start' : !judged ? 'No trace' : weak ? 'Weak' : 'Normal'}
+              color={noStart ? t.bad : !judged ? t.textDim : weak ? t.watch : t.good}
+            />
           </Row>
 
           <CrankWaveformChart
@@ -177,7 +186,7 @@ export default function CrankDetailScreen() {
         <Card>
           <Row gap={space.lg}>
             <Stat label="Rest, before" value={event.vRest.toFixed(3)} unit="V" />
-            <Stat label="Lowest" value={event.vMin.toFixed(3)} unit="V" color={weak ? t.watch : t.good} />
+            <Stat label="Lowest" value={event.vMin.toFixed(3)} unit="V" color={!judged ? undefined : weak ? t.watch : t.good} />
             <Stat label="Sag" value={(event.vRest - event.vMin).toFixed(3)} unit="V"
                   hint={`${((event.vRest - event.vMin) / event.vRest * 100).toFixed(0)}%`} />
           </Row>

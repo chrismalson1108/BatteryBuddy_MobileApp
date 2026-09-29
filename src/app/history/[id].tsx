@@ -6,7 +6,6 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import type { CrankEvent } from '../../device/contract';
 import { internalResistance } from '../../domain/estimation';
-import { CRANK_FLOOR_V } from '../../domain/chemistry';
 import { Body, Caption, Card, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
@@ -102,7 +101,11 @@ export default function HistoryScreen() {
         }
         renderItem={({ item }) => {
           const r = internalResistance(item);
-          const weak = item.vMin < CRANK_FLOOR_V;
+          // ⚠️ NO "WEAK" FROM vMin. This compared the inrush instant against a
+          // SUSTAINED floor - the defect crankQuality.ts documents as wrong on
+          // 10 of 10 healthy cranks - so the list said Weak on nearly every row
+          // while the crank screen one tap away said Normal. The list holds no
+          // waveforms, so it gives no verdict; the crank screen does.
           return (
             <Card onPress={() => router.push(`/crank/${deviceId}:${item.seq}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between' }}>
@@ -116,11 +119,10 @@ export default function HistoryScreen() {
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                  <Text style={[T.label, { color: weak ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
+                  <Text style={[T.label, { color: t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {r ? `${(r * 1000).toFixed(1)} mΩ` : '—'}
                   </Text>
                   <Row gap={6}>
-                    {weak ? <Pill label="Weak" color={t.watch} /> : null}
                     {haveWave.has(item.seq)
                       ? <Pill label="Graph" color={t.good} />
                       : live

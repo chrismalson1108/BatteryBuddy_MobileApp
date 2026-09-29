@@ -12,7 +12,7 @@
  */
 
 import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, PARASITIC, CRANK_FLOOR_V } from './chemistry';
-import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import { MIN_SOC_FOR_SOH, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import type { WaveformPoint, CrankEvent, Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 
@@ -136,11 +136,24 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
       // computed it correctly; the alert never got the fix.
       const q = crankQuality(lastCrank, ctx.lastCrankWave);
       if (q.sustained != null && q.sustained < CRANK_FLOOR_V) {
+        // ⚠️ A LOW BATTERY IS NOT A WORN ONE. The 9.6 V load test is only valid
+        // on a battery charged to roughly 75 % or more - the standard procedure
+        // charges first - and a partly discharged one sags further on the same starter by chemistry
+        // alone - which is why the CDR refuses SOH readings below 70 % charge
+        // (MIN_SOC_FOR_SOH). Luke: the dip alert "should account for SoC".
+        // The measurement and threshold are unchanged; what changes is the
+        // claim. Below 70 % the alert says "charge it and see", not "this
+        // battery is failing". Only an ANCHORED SoC is used - a placeholder
+        // must not talk anybody out of a real warning.
+        const soc = ctx.socState?.anchored ? ctx.socState.soc : null;
+        const lowCharge = soc != null && soc < MIN_SOC_FOR_SOH;
         out.push({
           kind: 'crank_weak',
           severity: 'warn',
-          title: `${v}: weak start`,
-          body: `Terminal voltage held ${q.sustained.toFixed(2)} V while the starter was turning — below the ${CRANK_FLOOR_V} V a healthy battery should sustain.`,
+          title: lowCharge ? `${v}: weak start, battery low on charge` : `${v}: weak start`,
+          body: lowCharge
+            ? `Terminal voltage held ${q.sustained.toFixed(2)} V while the starter was turning, below the ${CRANK_FLOOR_V} V floor - but the battery is at ${Math.round(soc! * 100)}% charge, and a partly charged battery sags further on every start. Charge it before reading this as wear; the next start will tell.`
+            : `Terminal voltage held ${q.sustained.toFixed(2)} V while the starter was turning — below the ${CRANK_FLOOR_V} V a healthy battery should sustain.`,
         });
       }
     }

@@ -75,11 +75,15 @@ export function CrankWaveformChart({
           </React.Fragment>
         ))}
 
-        {/* the 9.6 V pass/fail line — the single most quoted number in battery testing */}
+        {/* the 9.6 V pass/fail line — the single most quoted number in battery testing.
+            ⚠️ LABELLED "SUSTAINED" BECAUSE THAT IS WHAT IT IS. Every healthy crank's
+            locked-rotor inrush spikes below it for ~16 ms (crankQuality.ts); an
+            unlabelled red "floor" under that spike reads as a failed battery. The
+            verdict is taken on the voltage once the starter is turning. */}
         {floorV != null && floorV > vLo && floorV < vHi ? (
           <>
             <Line x1={padL} y1={yV(floorV)} x2={padL + w} y2={yV(floorV)} stroke={t.bad} strokeWidth={1} strokeDasharray="4 3" opacity={0.8} />
-            <SvgText x={padL + 3} y={yV(floorV) - 4} fontSize="9" fill={t.bad}>{floorV.toFixed(1)} V floor</SvgText>
+            <SvgText x={padL + 3} y={yV(floorV) - 4} fontSize="9" fill={t.bad}>{floorV.toFixed(1)} V sustained floor</SvgText>
           </>
         ) : null}
 

@@ -99,3 +99,36 @@ describe('the alert that fired on every healthy start', () => {
     expect(out.map((a: any) => a.kind)).toContain('no_start');
   });
 });
+
+describe('a weak start on a partly charged battery is a charge question, not a health verdict', () => {
+  // Luke, 2026-09-28: the 9.6 V dip alert "is not a health signal on its own
+  // and should account for SoC". The threshold and measurement are unchanged;
+  // only the claim the alert makes moves.
+  const soc = (v: number, anchored = true) => ({
+    soc: v, confidence: 0.9, restedSeconds: 0, secondsSinceAnchor: 0, driftAh: 0, anchored,
+  });
+  const weakWave = realisticWave(9.1);
+  const alert = (s: any) => evaluateAlerts({
+    vehicleName: 'Car', telemetry: null, socState: s, soh: null,
+    recentCranks: [LUKE], lastCrankWave: weakWave, installedAt: null, lastSeenAt: null,
+  } as any).find((a) => a.kind === 'crank_weak');
+
+  it('below 70 % charge it still fires, and says to charge before reading it as wear', () => {
+    const a = alert(soc(0.55))!;
+    expect(a).toBeDefined();
+    expect(a.title).toMatch(/low on charge/);
+    expect(a.body).toMatch(/55% charge/);
+  });
+
+  it('on a charged battery it is the plain weak-start warning', () => {
+    const a = alert(soc(0.95))!;
+    expect(a.title).not.toMatch(/charge/);
+    expect(a.body).toMatch(/healthy battery should sustain/);
+  });
+
+  it('an unanchored placeholder SoC never softens a real warning', () => {
+    // The 0.5 placeholder is below 70 %; it must not be taken as a reading.
+    expect(alert(soc(0.5, false))!.title).not.toMatch(/charge/);
+    expect(alert(null)!.title).not.toMatch(/charge/);
+  });
+});
