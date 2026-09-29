@@ -62,10 +62,14 @@ describe('the divergence is real, and is the reason both are shown', () => {
 
   // These are measured, not asserted from memory — an earlier estimate of
   // "~25 points at 38 °C" was wrong by 10 and is corrected here.
+  // ⚠️ RE-MEASURED 2026-09-29 when R_NEW_ENDPOINT gained the crank derate
+  // (9.0 -> 3.9 mOhm at 600 CCA). The gap in ohms is unchanged; it is divided
+  // by a reference 2.3x smaller, so it is 2.3x as many SOH points - the curve
+  // choice matters MORE than this test used to say.
   test.each([
-    [38, 14.8],
-    [45, 23.6],
-    [60, 44.4],
+    [38, 34.0],
+    [45, 54.2],
+    [60, 101.9],
   ])('at %i °C the CDR curve reads %f points healthier', (t, want) => {
     expect(gap(t)).toBeCloseTo(want, 0);
   });
@@ -108,15 +112,19 @@ describe('tempMethods', () => {
 
 describe('sohMethods carries the CDR-normalised row', () => {
   test('both normalisations appear, and differ on a hot crank', () => {
+    // 4.5 mOhm rather than 6.2: against the crank reference (3.9 mOhm) a
+    // 6.2 mOhm crank at 38 C normalises past twice R_new and clamps to 0 %,
+    // which would measure the clamp rather than the curves.
     const rows = sohMethods({
-      r0At25: resistanceAt25C(0.0062, 38),
-      r0At25Cdr: resistanceAt25C_Cdr(0.0062, 38),
+      r0At25: resistanceAt25C(0.0045, 38),
+      r0At25Cdr: resistanceAt25C_Cdr(0.0045, 38),
       ratedCca: 600,
       measuredCca: 520,
     });
     const a = rows.find((r) => r.id === 'r0-endpoint')!.value!;
     const c = rows.find((r) => r.id === 'r0-endpoint-cdr')!.value!;
-    expect(c - a).toBeCloseTo(14.8, 0);
+    expect(a).toBeCloseTo(58.2, 0);
+    expect(c).toBeCloseTo(82.9, 0);
   });
 
   test('the CDR row is absent-safe when the caller does not pass it', () => {
