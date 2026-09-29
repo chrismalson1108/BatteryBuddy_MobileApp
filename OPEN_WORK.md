@@ -605,6 +605,60 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### T3. The plan, and what has shipped of it (2026-09-29)
+
+⚠️ **THE MISSING CRANK ANSWERS ITSELF ONCE YOU SEE WHY THE LOG STOPPED.** Chris
+asked why the 09-29 midday drive has no crank. Luke's log dies at 11:43:03 CT and
+does not resume until 12:23:51, already charging - the engine started INSIDE that
+40-minute hole. `estimator_state` proves the board was alive but FROZEN: park_seconds
+advanced to 57678 at 12:16:51 and then did not move across four consecutive reads
+while the app kept reading the same numbers (which is also Luke's "values stay
+constant"). At 12:28 everything reads zero, anchored false, ocv null - it rebooted
+and lost its state. So there is no crank because the board was wedged when the key
+turned, and then reset.
+
+**ORDER OF WORK, and why it is this order.** The reset reason is the only thing that
+closes report 3, and it needs a wire change, which needs the app shipped first. So:
+app-only first, firmware that needs no wire change second, wire change last.
+
+SHIPPED, firmware PR #9 (0.23.0 -> 0.24.0, LukeVoelker/Senior-Design-2336-BatteryBuddy):
+  * `ota::busy()` now abandons a transfer that has gone silent (kStallMs 120 s).
+    THE WEDGE: no timeout existed and nothing ticked the module from loop(), so a
+    transfer the phone walked away from left st.state at Receiving for ever. Exactly
+    two things read it - `Store::poll()` (logging stops and never resumes) and
+    `ota::begin()` (the board can never be updated again). The check is inside
+    `busy()` rather than a poll() from loop() because a tick is a line a refactor
+    drops and what it reintroduces is invisible.
+  * v_rest from the quiet earliest quarter of the pre-trigger ring, with a load gate
+    beside the settle gate. Asserted against the four real cranks in
+    `test/restwindow_vectors.cpp`: -106 mV on the re-crank, under 2 mV on the three
+    clean starts, gate fires on exactly one of four.
+
+SHIPPED, app PR #10 (chrismalson1108/BatteryBuddy):
+  * a flagged crank publishes no resistance and no CCA; sound ones carry +/- 5%
+  * `link_events` pushed (migration 20260929120000 applied to production 2026-09-29)
+  * the reverse arm on `cloudSchemaDrift` - it caught `soc_state` immediately
+  * `isWeakCrank` is now the only weak verdict; `weakVerdictOneDefinition.test.ts`
+    caught a THIRD offender the diff review missed (crank/[id].tsx's `?? event.vMin`)
+  * the resistance chart no longer calls 30 minutes of scatter a wear trend
+
+NEXT, and not yet done:
+  1. **The wire change (C1).** RawState 124 -> 140 carrying `esp_reset_reason()`,
+     `Store.logRows()`, free heap and min-free heap. ⚠️ **APP OTA MUST SHIP FIRST** -
+     `decodeRawState` keys on length and the CRC is sealed at SIZE-2, so an older app
+     reading a longer frame throws. This is the ONLY thing that closes report 3.
+  2. **C2** - populate `devices.clock_epoch_s` / `clock_uptime_ms`. The columns exist
+     and are NULL for every device; they are what would settle crank 4's real time.
+  3. The `vehicle/[id].tsx` health card says "Cranking voltage - dips to 8.08 V,
+     below the 9.6 V floor" and marks it **ok**. The verdict is right and the
+     subtitle is the old vMin sentence; they contradict each other on screen.
+
+⚠️ **B1 WAS PROPOSED AND IS A NO-OP - DO NOT SHIP IT.** The suggested fix for the
+reboots was `esp_task_wdt_reset()` inside `sendBulkFrame()`. Those bulk sends run on
+the BLE host task via `onWrite`, not on `loop()`, and that task is not subscribed to
+the watchdog, so the call does nothing. The arithmetic behind it (940 frames x 12 ms
+= 11.28 s against a 10 s panic watchdog) is real but describes a task that yields.
+
 ### T2. What the 0.23.0 data actually showed (measured 2026-09-29)
 
 ⚠️ **I TOLD CHRIS THE PARASITIC FEATURE WAS BROKEN BY THE 0.1 A QUANTISATION. IT IS
