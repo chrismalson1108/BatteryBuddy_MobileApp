@@ -605,6 +605,20 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### T. Luke, 2026-09-29 - on firmware 0.23.0 + JS build 34. Recorded before work.
+
+The first report from a user running BOTH the new firmware and the new app.
+
+1. **The rest voltage used for internal resistance is not stable.** "For 3 cranks,
+   3 different numbers were used." R = dV/dI depends on the pre-crank baseline, so
+   an unstable baseline makes every resistance - and therefore every SoH - wrong by
+   an unknown amount. This is a MEASUREMENT INTEGRITY defect, highest severity.
+2. **Live values look frozen, and periodically go blank.** Updating about every 5 s
+   while driving; current and voltage "stayed fairly constant" and intermittently
+   showed nothing.
+3. **It keeps disconnecting from Bluetooth** - after the reconnect supervisor and
+   the GATT timeouts shipped in build 32-34.
+
 ### S. The alternator view - measured 2026-09-29. My "impossible" was wrong.
 
 Chris asked why the alternator view was not started. I had said "ripple from the
