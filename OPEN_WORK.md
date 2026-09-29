@@ -569,6 +569,42 @@ firmware repo that packs known values through the SAME `put_u8`/`put_f32`/
 fixture the app asserts against. It would have made today's 104 -> 124 change
 mechanical instead of careful.
 
+### Q. Luke's review, 2026-09-28, from setting up HIS car. Recorded before work.
+
+His words turned into items. Nothing below is diagnosed yet.
+
+**Measurement / correctness**
+ 1. **SoC reads 50 % at 12.7 V on first install.** 12.7 V rested is near 100 %.
+    The device should make a best guess from OCV immediately rather than
+    showing a default that looks like a real reading.
+ 2. **SoH read 120 % after first install.** Same class: an unanchored estimate
+    presented as a number.
+ 3. **Current display is wrong by a large offset.** ~+1 A with the engine
+    running (alternator should be charging, so sign/scale suspect), -10 A with
+    the car off, and turning the headlights off moved it to -500 mA. Headlights
+    were on while driving.
+ 4. **Cancel the board's own idle draw** out of the displayed current - the
+    monitor is part of the parasitic load it reports.
+ 5. **The 9.6 V dip alert threshold is not a health signal on its own** and
+    should account for SoC. The same 9.6 V appears as a red dotted floor on the
+    cranking plot and needs the same treatment.
+
+**Reliability**
+ 6. **Cranked, no new plot appeared, then the app stuck on "Connecting…"**
+    while the board's blue LED showed BLE up. A manual device restart connected
+    instantly. Needs protection on both sides.
+ 7. **Watchdog protections against lockups.**
+ 8. **Use both ESP32 cores** for a smoother experience.
+ 9. **Current jumps when locking/unlocking the car** - a candidate wake
+    interrupt source if we ever move off always-on.
+
+**Presentation**
+10. **Text runs off the screen on an iPhone 16e** in the resistance section.
+    Whole app needs checking at that width.
+11. **Peak alternator charge does not belong in the cranking info section.**
+    Wants a separate alternator view: peak-to-peak ripple, min / max / average,
+    and loaded output.
+
 ### M. Asked 2026-09-27 (late) - PARASITIC DRAW MONITORING. Built, unvalidated.
 
 ⚠️ **THE MEASUREMENT SHIPPED; THE VERDICT IS WITHHELD UNTIL THE BOARD IS
