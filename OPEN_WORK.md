@@ -605,6 +605,56 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### W. Chris, 2026-09-29: "did you fix this too?" - NO, AND IT IS A THIRD THING.
+
+He sent the Drive screen's "Monitor disconnected" card: 19 link drops between
+12:23 and 12:34 PM CT, each 5-15 s, about three a minute.
+
+⚠️ **THESE ARE NOT THE REBOOTS, AND THEY ARE NOT FIXED BY 0.25.0.** I nearly
+concluded they were, twice, in opposite directions. The log settles it:
+
+  12:23:51 -> 12:27:07  rows a CLEAN 10 s apart, no gaps, temp 40.5 -> 39.0 C
+  12:27:07 -> 12:28:47  a 100 s hole, then 98, 84, 30, 42, 23 s - ragged
+  reboots 15 (12:23:14) -> 19 (12:28:09) -> 21 (12:28:44)
+
+`log_interval_s_` resets to 60 on every boot, so a reboot CANNOT produce rows
+10 s apart. The clean stretch through 12:27:07 proves the board did not reboot
+once during it - yet the screenshot shows drops at 12:23 and 12:25. **So the
+drops came first and the reboots started around 12:27.** The reboot burst lines
+up with the ragged log and with the temperature climbing 41.75 -> 51.31 C.
+
+⚠️ **AND MY RING-SIZE REASONING WAS WRONG IN BOTH DIRECTIONS - DO NOT REDO IT.**
+I first said 2,665 cloud rows = 3.2 s of transfer, under the 10 s watchdog, so
+the blocking transfer could not be the cause. Then I talked myself out of it on
+the grounds that 2,665 is only what SUCCESSFULLY SYNCED. Then the data settled
+it: `min(samples.epoch_s)` for that board is 09-28 19:36, i.e. the log spans
+0.7 days. The ring really is about 2,665-3,000 rows. **The first answer was
+right.** The bulk-transfer boot loop 0.25.0 fixes is a real future failure and
+is NOT what Luke saw.
+
+**THE DROPS: NO SUPERVISION TIMEOUT IS SET ANYWHERE IN THE FIRMWARE.**
+`Ble.cpp:799-800` advertises `setMinPreferred(0x06)` / `setMaxPreferred(0x12)` -
+a 7.5-22.5 ms connection interval, very fast - and nothing ever requests a
+connection-parameter update. There is no `esp_ble_gap_update_conn_params` call
+in the tree. A short negotiated supervision timeout plus a 7.5 ms interval means
+any brief RF fade drops the link, and the geometry is the worst case for it: the
+board is in the engine bay, the phone is in the cabin, there is a metal firewall
+between them, and while DRIVING the phone moves. The uniform ~5 s recovery is
+the signature - a BLE supervision timeout expiring (typically 4-6 s) and then a
+reconnect, not a board that went away.
+
+⚠️ **CONFIDENCE: the "these are not reboots" half is CONFIRMED by the log
+cadence. The "short supervision timeout causes them" half is LIKELY and
+UNPROVEN.** Do not ship a connection-parameter change as a certainty. What
+settles it: `link_events` now syncs (build 35), so the next drive gives drop
+timings in the cloud to correlate against the log cadence - and the reset reason
+on the wire separates the two failure modes for good.
+
+**Next, in order:** (1) reset reason + log depth on `SIZE_STATUS`, which closes
+the reboot question; (2) request a connection-parameter update with a relaxed
+interval and a 4-6 s supervision timeout, measured against link_events on the
+following drive; (3) pull the coredump over USB - it is still sitting there.
+
 ### V. SHIPPED 2026-09-29 - app build 35 (OTA live) and firmware 0.25.0
 
 Everything in section U that could be fixed without a wire change is in these
