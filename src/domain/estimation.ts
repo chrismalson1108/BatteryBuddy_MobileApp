@@ -88,6 +88,23 @@ export function socStateFromOcv(
   };
 }
 
+/**
+ * Replace an UNANCHORED estimate with the device's own state of charge.
+ *
+ * ⚠️ THE BOARD'S ANCHOR COUNTS. Telemetry carries soc only with
+ * TFlag.SOC_VALID, which the firmware sets once its coulomb tracker has
+ * anchored to a rested OCV - so on a fresh install with a board that has been
+ * sitting on the battery, a real figure is on the wire from the first frame
+ * while the app waited another 30 minutes of rest to show anything.
+ * Confidence 0.35 ("Estimated"), not higher: the board has been integrating an
+ * un-zeroed current channel since that anchor. An anchored app estimate is
+ * never overwritten - it has its own history.
+ */
+export function adoptDeviceSoc(s: SocState, deviceSoc: number | null | undefined): SocState {
+  if (s.anchored || deviceSoc == null || !(deviceSoc >= 0 && deviceSoc <= 1)) return s;
+  return { ...s, soc: deviceSoc, confidence: 0.35, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
+}
+
 export interface SocStepInput {
   volts: number;
   amps: number;      // + into the battery
@@ -149,6 +166,21 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   const rc = restConfidence(restedSeconds);
   if (rc > 0 && quiet) {
     const ocvSoc = socFromOcv(volts, chemistry, tempC);
+    // ⚠️ NOTHING TO BLEND AGAINST, SO SEED. The blend below exists to weigh a
+    // rested reading against coulomb-counted HISTORY; an unanchored state has
+    // none - its soc is the 0.5 placeholder. Blending from it at a gain of
+    // rc x dt/600 (~0 at the first 30-minute-rested sample) still set
+    // `anchored`, so on a fresh install the gauge un-hid at ~50 % "Rough" on a
+    // battery resting at 12.7 V and took hours to crawl to the truth - Luke's
+    // exact complaint, surviving the fix that removed the hardcoded seed. The
+    // gate is unchanged: engine off, not charging, 30 minutes quiet.
+    if (!s.anchored) {
+      const c = Math.max(0.35, rc);
+      if (rc >= 1) {
+        return { soc: ocvSoc, confidence: Math.max(c, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
+      }
+      return { soc: ocvSoc, confidence: c, restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
+    }
     // Blend gain: how fast we pull toward OCV. Scaled by rest confidence and by
     // how long this sample represents, capped so one sample cannot yank it.
     const gain = Math.min(0.25, rc * (dtSeconds / 600));

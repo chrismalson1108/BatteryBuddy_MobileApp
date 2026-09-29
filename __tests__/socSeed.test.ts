@@ -7,7 +7,7 @@
  * His board rests at 12.775-12.782 V, which is 100.0% on the flooded curve.
  */
 import {
-  initialSocState, socStateFromOcv, socQuality, stepSoc,
+  initialSocState, socStateFromOcv, socQuality, stepSoc, adoptDeviceSoc,
 } from '../src/domain/estimation';
 import { socFromOcv } from '../src/domain/chemistry';
 import { Chemistry } from '../src/device/contract';
@@ -79,5 +79,61 @@ describe('anchoring is earned, never assumed', () => {
     let s = socStateFromOcv(12.6, Chemistry.Flooded, 25, 12 * 3600);
     for (let i = 0; i < 100; i++) s = step(s, { amps: 14, engineRunning: true, charging: true });
     expect(s.anchored).toBe(true);
+  });
+});
+
+describe('the first rested reading SEEDS an unanchored estimate, it does not blend', () => {
+  const step = (s: any, over: any = {}) => stepSoc(s, {
+    volts: 12.78, amps: 0, tempC: 25, dtSeconds: 0.5, chemistry: Chemistry.Flooded,
+    capacityAh: 50, engineRunning: false, charging: false, ...over,
+  } as any);
+
+  it('is already ~100% at the very sample it becomes visible', () => {
+    // ⚠️ THE SURVIVING HALF OF LUKE'S 50 %. `anchored` flipped on the first
+    // 30-minute-rested sample while the blend gain was ~0, so the gauge
+    // un-hid showing the 0.5 placeholder as "Rough". Stepping at the real
+    // telemetry rate (2 Hz) until the moment it anchors:
+    let s = initialSocState();
+    let n = 0;
+    while (!s.anchored && n < 10_000) { s = step(s); n++; }
+    expect(s.anchored).toBe(true);
+    expect(s.soc * 100).toBeCloseTo(socFromOcv(12.78, Chemistry.Flooded, 25) * 100, 0);
+    expect(s.soc).toBeGreaterThan(0.95);
+    expect(socQuality(s).label).not.toBe('Rough');
+  });
+
+  it('not before the rest gate - an unrested voltage is still refused', () => {
+    let s = initialSocState();
+    for (let i = 0; i < 2 * 60 * 29; i++) s = step(s);   // 29 minutes
+    expect(s.anchored).toBe(false);
+  });
+
+  it('an ANCHORED estimate still blends rather than snapping', () => {
+    // Its coulomb history is real; one rested sample must not throw it away.
+    let s = socStateFromOcv(12.3, Chemistry.Flooded, 25, 12 * 3600);
+    s = { ...s, restedSeconds: 31 * 60 };
+    const before = s.soc;
+    s = step(s);
+    expect(Math.abs(s.soc - before)).toBeLessThan(0.01);
+  });
+});
+
+describe("adopting the board's own anchored SoC", () => {
+  it('replaces the placeholder with the device figure, labelled Estimated', () => {
+    const s = adoptDeviceSoc(initialSocState(), 0.97);
+    expect(s.anchored).toBe(true);
+    expect(s.soc).toBe(0.97);
+    expect(socQuality(s).label).toBe('Estimated');
+  });
+
+  it('no device figure (SOC_VALID clear) leaves it honestly unmeasured', () => {
+    expect(adoptDeviceSoc(initialSocState(), null).anchored).toBe(false);
+    expect(adoptDeviceSoc(initialSocState(), Number.NaN).anchored).toBe(false);
+    expect(adoptDeviceSoc(initialSocState(), 1.4).anchored).toBe(false);
+  });
+
+  it('never overwrites an estimate the app anchored itself', () => {
+    const mine = socStateFromOcv(12.6, Chemistry.Flooded, 25, 12 * 3600);
+    expect(adoptDeviceSoc(mine, 0.2)).toBe(mine);
   });
 });

@@ -20,7 +20,7 @@ import { isTransportFailure, syncToCloud } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { adoptDeviceSoc, baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -684,7 +684,8 @@ export const useApp = create<AppState>((set, get) => ({
       const dt = Math.min(60, (now - lastAt) / 1000);
       lastAt = now;
 
-      const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
+      // The board's own anchor replaces a placeholder - see adoptDeviceSoc.
+      const prev = adoptDeviceSoc(get().liveSoc ?? initialSocState(), t.soc);
       const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
       // No reading, no step. Feeding 0 V into the OCV correction would drag
       // the estimate to empty every frame the ADC is absent.
