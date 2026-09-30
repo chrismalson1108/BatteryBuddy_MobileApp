@@ -244,6 +244,7 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
         firmware: d.firmware, hardware: d.hardware, transport: d.transport,
         last_seen_at: d.last_seen_at,
         clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
+        free_heap: d.free_heap, last_error_code: d.last_error_code,
       });
     } else if (localD) {
       // Our copy is newer, so the observations stay. Only adopt the pairing
@@ -514,6 +515,7 @@ export async function syncToCloud(): Promise<SyncResult> {
         label: d.label, firmware: d.firmware, hardware: d.hardware,
         transport: d.transport, last_seen_at: d.last_seen_at,
         clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
+        free_heap: d.free_heap, last_error_code: d.last_error_code,
         created_at: d.created_at,
       })), 'owner_id,device_id');
   } catch (e: any) {

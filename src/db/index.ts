@@ -247,7 +247,8 @@ export interface DeviceRow {
   device_id: string; vehicle_id: Id | null; label: string | null;
   firmware: string | null; hardware: string | null; transport: string;
   peripheral_id: string | null; last_seen_at: number | null;
-  clock_epoch_s: number | null; clock_uptime_ms: number | null; created_at: number;
+  clock_epoch_s: number | null; clock_uptime_ms: number | null;
+  free_heap: number | null; last_error_code: number | null; created_at: number;
   zeroed: number | null;
   /** Set when this board was swapped out. It keeps its vehicle_id — see schema v11. */
   replaced_at: number | null;
@@ -382,6 +383,23 @@ export async function setDeviceZeroed(deviceId: string, zeroed: boolean): Promis
 
 export async function setDeviceClock(deviceId: string, epochS: number, uptimeMs: number): Promise<void> {
   await (await db()).runAsync('UPDATE devices SET clock_epoch_s = ?, clock_uptime_ms = ? WHERE device_id = ?', [epochS, uptimeMs, deviceId]);
+}
+
+/**
+ * What the board reported about itself at this sync.
+ *
+ * ⚠️ UPTIME GOING BACKWARDS BETWEEN TWO SYNCS IS A REBOOT, and that is the
+ * question we have not been able to answer. Free heap falling across a single
+ * transfer is the other candidate. Both have always been on the wire; only the
+ * diagnostics screen read them, and it stores nothing.
+ */
+export async function setDeviceHealth(
+  deviceId: string, uptimeMs: number, freeHeap: number, lastErrorCode: number,
+): Promise<void> {
+  await (await db()).runAsync(
+    `UPDATE devices SET clock_epoch_s = ?, clock_uptime_ms = ?, free_heap = ?, last_error_code = ?
+      WHERE device_id = ?`,
+    [Math.floor(Date.now() / 1000), uptimeMs, freeHeap, lastErrorCode, deviceId]);
 }
 
 /** Resolve a device-uptime stamp to wall-clock using the last known pairing. */

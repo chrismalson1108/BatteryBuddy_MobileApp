@@ -546,4 +546,29 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE soc_state ADD COLUMN anchored INTEGER;
   `,
+
+  /* v15 - what the board itself was doing at each sync.
+   *
+   * ⚠️ THE BOARD HAS BEEN TELLING US AND NOBODY WROTE IT DOWN. Status already
+   * carries millis() at byte 30 and esp_get_free_heap_size() at byte 34,
+   * refreshed on EVERY telemetry push, and decodeStatus has always returned
+   * both - but the only reader was the diagnostics screen, which shows them
+   * while you stand there and stores nothing. So when Luke's board disconnects
+   * mid-transfer we cannot tell a REBOOT from a DROPPED LINK, which are
+   * different faults with different fixes, and every hypothesis stays
+   * unfalsifiable.
+   *
+   * ⚠️ clock_uptime_ms EXISTED AND WAS WRITTEN AS THE LITERAL 0 (store.ts).
+   * Its own comment says it is there so past cranks can be dated after the
+   * fact, and resolveEpoch() does exactly that - against a zero that makes
+   * every resolution wrong by the board's entire uptime.
+   *
+   * Uptime going BACKWARDS between two syncs is a reboot, and that is the
+   * whole question. Free heap trending down across one transfer is the other
+   * candidate. Both are already on the wire; this only stores them.
+   */
+  `
+  ALTER TABLE devices ADD COLUMN free_heap INTEGER;
+  ALTER TABLE devices ADD COLUMN last_error_code INTEGER;
+  `,
 ];

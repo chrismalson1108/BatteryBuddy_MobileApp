@@ -783,7 +783,22 @@ export const useApp = create<AppState>((set, get) => ({
       }
     });
 
-    await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
+    // ⚠️ THE UPTIME USED TO BE THE LITERAL 0. clock_uptime_ms exists so past
+    // cranks can be dated after the fact and resolveEpoch() does exactly that -
+    // against a zero, which makes every resolution wrong by the board's whole
+    // uptime. It is also the only way to tell a REBOOT from a DROPPED LINK,
+    // which is the question Luke's mid-transfer disconnects turn on: uptime
+    // going backwards between two syncs is a reboot and nothing else is.
+    // Status is refreshed by the firmware on every telemetry push, so this is
+    // live, and it costs one characteristic read.
+    try {
+      const st = await transport.readStatus();
+      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+    } catch {
+      // An older board, or a read that failed - keep the timestamp half, which
+      // is what the clock pairing needed before any of this.
+      await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
+    }
     // The other half of the breadcrumb: a gap between a 'down' and the next
     // 'up' is time the phone could not see the board, which is the one thing
     // the sample log cannot tell you about itself.
