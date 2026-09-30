@@ -605,6 +605,59 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### W5. 0.25.0 WORKED, BUT IT IS NOT ALL OF IT. Measured 2026-09-29 22:20.
+
+Luke flashed 0.25.0 over USB. "Yes! No disconnect... Current gauge more fluid
+now... Disconnected 2 times but it is less of an issue than it was."
+
+The data agrees, and is more precise than the impression:
+
+  BEFORE  n=317 connections, median lifetime **14 s**, only 7 ever over a minute
+  AFTER   a **1217 s** session (20 min), then 251 s, then some short ones
+
+So the blocking-transfer fix is real and large. Telemetry going fluid again is
+the same fix seen from the other side: Ble::poll() calls serviceBulk() before
+notifyTelemetry(), so on 0.23.0 a download starved the gauge for its whole
+duration.
+
+⚠️ **BUT THE BOARD STILL REBOOTS, ABOUT ONCE A MINUTE.**
+`estimator_state.reboots` 348 -> 352 -> 354 across ten minutes, and free_heap
+is 66-80 KB throughout, so it is NOT heap. The watchdog can no longer fire from
+the bulk path (150 ms budget), so this is a DIFFERENT cause from the one 0.25.0
+fixed, and it was always there underneath - at 1 reboot/min it was invisible
+against 1 every 14 s.
+
+**SHIPPED 0.26.0: esp_reset_reason() on the wire, at zero wire cost.** It rides
+in `lastErrorCode` (bytes 28-29), a u16 the firmware always wrote as 0 and the
+app already decodes and stores as `devices.last_error_code` since build 36 - so
+no contract change and no app update. Written in BOTH the boot-time copy and
+the one Ble::poll refreshes, because only the first would have meant the value
+survived one push and then read 0 for ever, which is indistinguishable from a
+clean power-on. 1 POWERON, 3 SW, 4 PANIC, 5 INT_WDT, 6 TASK_WDT, 7 WDT,
+9 BROWNOUT - different faults, different fixes.
+
+⚠️ **AN OPEN APP BUG I INTRODUCED IN BUILD 36, DO NOT LOSE IT.**
+`devices.clock_epoch_s` and `clock_uptime_ms` read NULL again in the cloud while
+`free_heap` and `last_error_code` on the SAME ROW are set - and setDeviceHealth
+writes all four in one UPDATE. `upsertDevice` is not the culprit (it COALESCEs
+and does not name those columns). The likely cause is the devices PUSH from a
+second phone that has never connected to that board, overwriting the cloud row
+with its own NULLs - the same multi-phone clobber class as soc_state. The
+reboot COUNTER is unaffected, so the diagnosis above does not depend on it.
+
+**WHY HEALTH SHOWS AND CHARGE DOES NOT** (Chris asked, 22:25):
+  * Health is derived from CRANKS - discrete events, stored for ever, and they
+    SYNC. 8 cranks, 6 measurement-grade -> 73% on any phone, including one that
+    has never connected to the board.
+  * Charge needs a RESTED OCV ANCHOR, which is a measurement of right now.
+    `OcvWindows.h` needs ~65 minutes of uninterrupted rest with the board up.
+    The board has rebooted 354 times and has never had 65 quiet minutes.
+  * The one OCV that exists is 09-29 06:33 CT, now **15.9 h old**, and
+    MAX_OCV_SEED_AGE_S is 12 h - so the app REFUSES it, correctly, by a bound
+    that deliberately mirrors the firmware's kMaxRestoreAgeS.
+  So it is not a display bug and there is nothing to fix on the app side: stop
+  the reboots, leave the car parked ~70 minutes, and the percentage appears.
+
 ### W4. Luke, 21:25: "verify the charge % will display, it hasn't corrected after the
 ### rested VOC". IT IS NOT A DISPLAY BUG - it is the same reboot loop, two hops out.
 
