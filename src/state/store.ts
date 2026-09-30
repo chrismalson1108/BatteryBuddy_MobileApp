@@ -23,7 +23,7 @@ import * as DB from '../db';
 import { MAX_OCV_SEED_AGE_S, baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
-import { connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
+import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -1020,8 +1020,9 @@ export const useApp = create<AppState>((set, get) => ({
         seenReboots,
         deviceReboots: raw?.reboots ?? null,
       });
-      if (sinceEpoch === 0 && lastSamples.length) {
-        console.log(`[sync] reboots ${raw?.reboots} > seen ${seenReboots} - refetching the log from 0`);
+      const lastEpoch = lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null;
+      if (lastEpoch != null && sinceEpoch <= lastEpoch - REBOOT_LOOKBACK_S) {
+        console.log(`[sync] reboots ${raw?.reboots} > seen ${seenReboots} - refetching the last ${REBOOT_LOOKBACK_S / 3600} h`);
       }
       const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
       const nSamples = await DB.insertSamples(activeDeviceId, samples);

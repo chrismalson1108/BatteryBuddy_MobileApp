@@ -72,13 +72,42 @@ export interface SampleWindowInput {
  * the board's ring will overwrite it. So an uncertain reboot reads as a
  * reboot.
  */
+/**
+ * How far back a post-reboot refetch reaches.
+ *
+ * ⚠️ IT USED TO BE THE WHOLE LOG, AND ON A BOARD THAT REBOOTS THAT IS A TRAP.
+ * Asking from row 0 is up to 10,000 rows, and on firmware before 0.25.0 the
+ * board streams that inside one loop() pass at 12 ms a frame - about 11 s
+ * against a 10 s panic watchdog. So the board reset, the reset advanced the
+ * reboot counter, the counter triggered another refetch from 0, and the next
+ * one reset it again. Measured on Luke's board 2026-09-29: 306 connections,
+ * median lifetime 14 s, flat for nine hours, and not one transfer ever
+ * completed.
+ *
+ * ⚠️ AND THE TRADE IS REAL, SO IT IS STATED. The full refetch exists because a
+ * reboot makes the board's clock STEP when the phone re-syncs it, and rows
+ * written in between land below the watermark where the device-side filter
+ * drops them for ever. Six hours covers the ordinary case and not a pathological
+ * one - Luke's crank 4 implies a step of about 15.6 h. What decided it: today
+ * the unbounded fetch delivers NOTHING, because it never finishes. Six hours of
+ * rows that actually arrive beats twenty-four that do not.
+ *
+ * Firmware 0.25.0 makes the transfer resumable and removes the ceiling
+ * entirely; this bound is what protects a board still running older firmware,
+ * which is the only kind that can get into the loop.
+ */
+export const REBOOT_LOOKBACK_S = 6 * 3600;
+
 export function sampleFetchSince(i: SampleWindowInput): number {
   if (i.lastEpoch == null) return 0;
   // A board that cannot report reboots (pre-0.9.0) leaves us with the old
   // watermark and no way to second-guess it - that is a known limitation of
   // older firmware, not a reason to refetch the whole log on every sync.
   if (i.deviceReboots == null || i.seenReboots == null) return i.lastEpoch + 1;
-  return i.deviceReboots > i.seenReboots ? 0 : i.lastEpoch + 1;
+  if (i.deviceReboots > i.seenReboots) {
+    return Math.max(0, i.lastEpoch - REBOOT_LOOKBACK_S);
+  }
+  return i.lastEpoch + 1;
 }
 
 export interface LinkGap {

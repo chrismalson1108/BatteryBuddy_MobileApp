@@ -6,7 +6,7 @@
  * and a trip page that confidently draws a car standing still. There is
  * nothing to notice at runtime, so it has to be caught here.
  */
-import {
+import { REBOOT_LOOKBACK_S,
   reconnectDelayMs, sampleFetchSince, RECONNECT_BACKOFF_MS,
 } from '../src/domain/link';
 
@@ -51,12 +51,39 @@ describe('the sample watermark', () => {
       .toBe(EPOCH + 1);
   });
 
-  it('REFETCHES EVERYTHING after a reboot - the 2026-09-27 drive', () => {
+  it('REACHES BACK PAST THE WATERMARK after a reboot - the 2026-09-27 drive', () => {
     // The board rebooted at the crank (reboots 14 -> 15), its clock stepped
     // when the phone re-synced it, and every sample written after that step
     // carried an epoch below the watermark. The device filtered them out and
-    // the sync collected nothing while reporting success.
-    expect(sampleFetchSince({ lastEpoch: EPOCH, seenReboots: 14, deviceReboots: 15 })).toBe(0);
+    // the sync collected nothing while reporting success. So a reboot must
+    // still make the request reach BACK, not resume at lastEpoch + 1.
+    const since = sampleFetchSince({ lastEpoch: EPOCH, seenReboots: 14, deviceReboots: 15 });
+    expect(since).toBeLessThan(EPOCH);
+    expect(since).toBe(EPOCH - REBOOT_LOOKBACK_S);
+  });
+
+  it('BUT IT IS BOUNDED - asking for everything is what caused the boot loop', () => {
+    // ⚠️ THIS ASSERTION IS THE WHOLE POINT, AND IT REPLACED `toBe(0)`.
+    // Row 0 is up to 10,000 rows, and on firmware before 0.25.0 the board
+    // streams that inside ONE loop() pass at 12 ms a frame - about 11 s against
+    // a 10 s panic watchdog. The board reset; the reset advanced the reboot
+    // counter; the counter triggered another refetch from 0; that reset it
+    // again. Measured on Luke's board 2026-09-29: 306 connections, median
+    // lifetime 14 s, stdev 3.9 s, flat for nine hours, not one transfer ever
+    // completing. An unbounded fetch delivers NOTHING on a board that reboots.
+    const since = sampleFetchSince({ lastEpoch: EPOCH, seenReboots: 14, deviceReboots: 15 });
+    expect(since).toBeGreaterThan(0);
+
+    // Sized so the worst case cannot reach the watchdog: at the fastest logging
+    // interval the firmware uses (10 s), the window holds 2,160 rows, which is
+    // 2,160 x 12 B / 128 B x 12 ms = about 2.4 s of transfer.
+    const worstRows = REBOOT_LOOKBACK_S / 10;
+    const seconds = (worstRows * 12) / 128 * 0.012;
+    expect(seconds).toBeLessThan(5);
+  });
+
+  it('never asks for a negative epoch on a board with a very early log', () => {
+    expect(sampleFetchSince({ lastEpoch: 100, seenReboots: 1, deviceReboots: 2 })).toBe(0);
   });
 
   it('does not treat a board that cannot report reboots as rebooting', () => {
