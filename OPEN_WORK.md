@@ -605,6 +605,62 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### X. Line-by-line review, 2026-09-29 23:xx. 18 candidates, 6 unanimous, 4 fixed.
+
+Luke asked for a full pass; Chris relayed it with "I think it keeps fixing false
+positives." That critique is fair - three of my own confident conclusions were
+overturned the same evening. So this pass required every finding to name a
+concrete trigger and state what would disprove it, and reported only findings
+that survived THREE independent refutation attempts unanimously.
+
+**18 candidates. 6 unanimous. 9 split. 3 killed outright.** The pattern in every
+one that failed: the code reading was correct and the claim about CONSEQUENCE
+was not. That is the false-positive mode exactly, and it is why each surviving
+finding is anchored to something outside the code - production rows, a grep
+returning zero callers, or the arduino-esp32 source.
+
+**SHIPPED 0.27.0** (four of the six):
+
+⚠️ **HIGH - THE TEN-MINUTE CLOCK FLOOR WENT TO A KEY NOTHING READ.** Two keys in
+one NVS namespace: `Store::poll` advanced `"last_epoch"` every ten minutes;
+`Clock::begin` has only ever restored `"floor"`, written solely by `clk::sync()`
+when a phone connects. So after any power loss the clock came back at the time
+of the LAST BLE SYNC. ⚠️ **AND IT INVALIDATED A CONSTANT I ADDED THE SAME DAY**:
+`socstore::kClockFloorSlackS = 900` is justified by "Store::poll only advances
+that floor every ten minutes" - with the floor frozen at the last sync the gap
+is the whole run since then, so `restoredAgeSeconds` returns -1 and discards a
+state of charge that was minutes old. That is verbatim the failure the comment
+claims to fix. `clk::saveFloor()` now owns one floor; `Clock::begin` takes
+max(both) for one release.
+
+MEDIUM - `printCrankPhases` cast four int32_t times to unsigned, so `crank dump`
+printed ~4.29e9 ms above a CSV that was correct. Negative on EVERY crank
+recorded (-4,-3,-6,-4,-4,-5,-4,-3). Guard now tests bucket_us, not "any nonzero
+time", so four real zeros stop reading as "not recorded".
+
+MEDIUM - the rest capture was ended and re-begun on EVERY pass while the engine
+ran: ~80 serial lines a second on a Log that BLOCKS when the TX buffer fills.
+One shared predicate now, so the two sites cannot drift.
+
+MEDIUM - `bridge`/`bitbang` ran with the sampler live and call `SPI.end()`, so
+`bitBangId` reported id 0x0000 and blamed the board - the wrong verdict from the
+tool you reach for when it goes quiet.
+
+**NOT FIXED, recorded (2 of the 6):**
+  * The 512-slot crank summary ring has NO READER. `metaCount`/`loadMeta` have
+    zero callers; BULK_LIST_CRANKS walks the 12-slot waveform ring instead. A
+    phone that misses 13+ cranks loses that span for ever, and
+    `baselineFromCranks` anchors lifetime health on the EARLIEST cranks. Fix is
+    to point the responder at the history ring using the resumable pump.
+  * DeviceInfo byte 14 advertises kCrankCapacity = 8 (the RAM ring), so the
+    diagnostics screen understates even the 12 the board serves.
+
+**WORTH A BENCH MINUTE (split votes, NOT established):** `kCflagCurrentClipped`
+cannot fire for a peak in the pre-trigger window, which is where it always is;
+`ota::begin()` may refuse the first "Try again" within kStallMs; the
+BULK_SAMPLES probe and send are two scans of a ring that can wrap between them;
+a queued zero-current request survives a disconnect.
+
 ### W5. 0.25.0 WORKED, BUT IT IS NOT ALL OF IT. Measured 2026-09-29 22:20.
 
 Luke flashed 0.25.0 over USB. "Yes! No disconnect... Current gauge more fluid
