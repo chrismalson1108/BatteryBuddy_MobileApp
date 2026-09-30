@@ -605,6 +605,53 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### W3. SOLVED 2026-09-29 21:10. It is the 10 s panic watchdog, and 0.25.0 fixes it.
+
+Build 36 captured the evidence within minutes of Luke installing it.
+
+  devices.clock_uptime_ms = **5 s** at the 21:06:14 connect - the board had
+  rebooted five seconds earlier.
+  devices.free_heap = 66,720 B - healthy. NOT a leak.
+  link_events: **312 events, 306 connections shorter than a minute,
+  median lifetime 14 s, stdev 3.9 s, flat at 13-14 s for NINE HOURS.**
+
+  lifetime histogram (n=306)
+    13 s  ############################################################ 137
+    14 s  ############################################################  62
+    15 s  ##################################                            34
+    16 s  #####################                                         21
+    17 s  #################                                             17
+
+⚠️ **A DISTRIBUTION THAT TIGHT IS A TIMER, NOT A RADIO.** RF interference is
+irregular; a heap leak drifts. 13-14 s, hundreds of times, for nine hours, is
+`esp_task_wdt_init(10, true)` firing: roughly 3-4 s of connect, handshake and
+characteristic reads, then ~10 s of blocked `loop()` inside the bulk transfer,
+then panic. Luke's own summary is the other half - it fails during DOWNLOAD and
+live volts/amps are fine, because telemetry is small frequent notifications and
+never blocks.
+
+**So the cause is exactly the CRITICAL finding in section U, and firmware 0.25.0
+already fixes it** (resumable transfer, 150 ms budget per poll).
+
+⚠️ **AND MY REASON FOR DISMISSING IT IN W WAS THE MISTAKE.** I computed the ring
+at ~2,665 rows = 3.2 s from `count(samples)` in the cloud - but the cloud count
+is an UNDERCOUNT PRODUCED BY THE VERY TRUNCATION UNDER INVESTIGATION. Every
+transfer dies ~10 s in, so only the oldest part of each scan ever arrives, and
+the newest 8 hours never landed at all. Never size a source from data that the
+suspected fault filters. The watchdog also does not care whether the transfer
+FINISHES - 10 s of blocked loop() is enough, and the Samples branch scans the
+ring TWICE (probe pass, then send pass).
+
+**Luke cannot install 0.25.0 over BLE**, because the app's routine sync starts a
+download that kills the board before the upload can finish. **He has VSCode and
+PlatformIO - flash over USB.** That is the fix, today.
+
+**Open, app side:** `sampleFetchSince` returns 0 whenever the reboot counter
+advances, so the app asks for the WHOLE log every time - which on a board that
+reboots is every time. A first-attempt bounded window that widens only after a
+transfer succeeds would break this loop without a firmware flash, and is worth
+having anyway for any board that gets into this state in the field.
+
 ### W2. Luke narrowed it, 2026-09-29 20:34: IT FAILS DURING TRANSFERS, BOTH WAYS.
 
 "it seems to disconnect when downloading the history", and then the firmware OTA
