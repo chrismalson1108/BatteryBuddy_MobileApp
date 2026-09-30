@@ -605,6 +605,45 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### W2. Luke narrowed it, 2026-09-29 20:34: IT FAILS DURING TRANSFERS, BOTH WAYS.
+
+"it seems to disconnect when downloading the history", and then the firmware OTA
+UPLOAD failed the same way ("Device E1EBE707-... was disconnected" during
+INSTALLING IT).
+
+⚠️ **THAT KILLS THE SUPERVISION-TIMEOUT THEORY IN W.** A link that only fails
+under sustained traffic is not a link that fades because the phone moved around
+the cabin. Do not spend time on connection parameters until the instrumentation
+below says otherwise.
+
+**Two candidates fit BOTH directions, and they are distinguishable:**
+  * HEAP. The upload path does `std::string v = chr->getValue()` per write
+    (`Ble.cpp`, CommandCallbacks/BulkCtrlCallbacks) - thousands of allocations
+    across a 1.3 MB image - with `CONFIG_COMPILER_CXX_EXCEPTIONS=y`, an
+    emergency pool of 0 and nothing catching, so a failed allocation is
+    bad_alloc -> terminate -> abort -> panic. **Free heap shows this.**
+  * POWER. Sustained BLE TX at a 7.5 ms interval with MTU 247, plus flash
+    erases on the OTA path, is the highest current this board ever draws.
+    **esp_reset_reason() == ESP_RST_BROWNOUT shows this.**
+  The download direction ALSO has the loop()-blocking bug 0.25.0 fixes, but the
+  upload direction does not, so a single cause has to be one of the two above.
+
+⚠️ **NOTE FOR WHOEVER PICKS THIS UP: LUKE'S 0.23.0 BOARD STILL HAS THE OTA
+WEDGE.** Once an upload is abandoned, `ota::busy()` stays true for ever and
+`begin()` refuses every later attempt until a reboot. So a SECOND failure may
+report differently from the first, and that difference is not a new fault.
+
+**SHIPPED build 36 (OTA live) - app-only, on purpose.** Luke cannot take a
+firmware update, because the upload is one of the two things failing. Everything
+needed was already on the wire: Status carries `millis()` at byte 30 and
+`esp_get_free_heap_size()` at byte 34, refreshed on EVERY telemetry push, and
+`decodeStatus` has always returned both - only the diagnostics screen read them,
+and it stores nothing. The app now reads Status on connect and persists uptime,
+free heap and lastErrorCode to `devices`, which already syncs.
+**Uptime going backwards between two syncs is a reboot and nothing else is.**
+Also fixes `clock_uptime_ms` being written as the literal 0, which made
+`resolveEpoch()` wrong by the board's entire uptime.
+
 ### W. Chris, 2026-09-29: "did you fix this too?" - NO, AND IT IS A THIRD THING.
 
 He sent the Drive screen's "Monitor disconnected" card: 19 link drops between
