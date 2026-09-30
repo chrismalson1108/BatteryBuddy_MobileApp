@@ -605,6 +605,54 @@ His words turned into items. Nothing below is diagnosed yet.
     Wants a separate alternator view: peak-to-peak ripple, min / max / average,
     and loaded output.
 
+### W4. Luke, 21:25: "verify the charge % will display, it hasn't corrected after the
+### rested VOC". IT IS NOT A DISPLAY BUG - it is the same reboot loop, two hops out.
+
+Checked against the data rather than reasoned about:
+
+  ocv_readings for 441d644f733a: ONE row, 09-29 06:33 CT, 12.6295 V, rested
+  3900 s, soc 0.955. **Age 14.9 h.** `MAX_OCV_SEED_AGE_S` is 12 h, so build 36
+  CORRECTLY REFUSES to seed from it - that bound mirrors the firmware's
+  `kMaxRestoreAgeS` on purpose. The gauge is doing exactly what it should.
+
+  estimator_state newest: anchored=false, last_ocv_volts=NULL. And
+  **reboots=0 at 21:02**, down from 21 at 12:28 - NVS was wiped, so Luke
+  erased flash at some point this evening. `devices.firmware` still reads
+  0.23.0, so he had not yet flashed 0.25.0 when this was captured.
+
+**Why no FRESH OCV, which is the actual question.** An OCV needs ~65 minutes of
+uninterrupted rest with the board up (`OcvWindows.h`: 5 min settle, then
+5-25/25-45/45-65). The board cannot stay up that long while the phone is
+connected, because every connect starts a history download and the download
+panics it in ~10 s. And on 0.23.0 the SoC anchor does not survive a boot anyway
+(section U: `socstore::poll` overwrites it on the first pass of every boot, and
+`applyTo` refuses any snapshot stamped ahead of the ten-minute clock floor).
+
+**And a third hop, app side:** the connect path seeds from a stored OCV ONLY
+when nothing is persisted (`store.ts:646`, deliberately - a saved state is the
+live integrator and newer than any stored anchor). Luke's phone HAS a persisted
+row, so it re-anchors through `stepSoc`, which needs live telemetry - and
+telemetry is exactly what the download starves, because `Ble::poll()` calls
+`serviceBulk()` before `notifyTelemetry()` in the same function.
+
+⚠️ **SO ALL THREE OF LUKE'S SYMPTOMS ARE ONE BUG.** Disconnects during
+download, laggy volts/amps, and a blank charge percentage. Fixing the transfer
+fixes all three; nothing else needs changing for the charge to come back.
+
+**SHIPPED build 37 (OTA live): the app half of the loop.** `sampleFetchSince`
+returned 0 whenever the reboot counter advanced, so the app asked for the whole
+log - up to 10,000 rows, ~11 s against a 10 s watchdog - and the reset that
+caused advanced the counter that caused the next one. It now reaches back
+`REBOOT_LOOKBACK_S` = 6 h. **This means a board stuck in the loop can be
+recovered WITHOUT a USB flash**, which firmware 0.25.0 alone could not do.
+
+⚠️ **THE TRADE IS REAL AND IS IN THE CONSTANT'S HEADER, NOT HIDDEN.** The full
+refetch existed because a reboot makes the clock step and rows land below the
+watermark for ever; 6 h covers the ordinary case and not a pathological one
+(crank 4 implies ~15.6 h). It was chosen because an unbounded fetch currently
+delivers NOTHING. The `toBe(0)` test was not deleted - it became two tests,
+one for "must still reach back" and one for "must be bounded".
+
 ### W3. SOLVED 2026-09-29 21:10. It is the 10 s panic watchdog, and 0.25.0 fixes it.
 
 Build 36 captured the evidence within minutes of Luke installing it.
