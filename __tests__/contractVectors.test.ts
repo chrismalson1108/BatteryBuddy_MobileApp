@@ -73,6 +73,7 @@ import {
   encodeConfig,
   encodeCrankEvent,
   encodeDeviceInfo,
+  encodeOtaStatus,
   encodeLogSamples,
   encodeRawState,
   encodeStatus,
@@ -744,6 +745,10 @@ describe('firmware 0.28 goldens decode field for field', () => {
 
   it('OTA_STATUS, 12 bytes, no CRC', () => {
     expect(decodeOtaStatus(unhex(FWV.otaStatus.hex))).toEqual({ state: OtaState.Receiving, received: 900000, total: 1321717, errLen: 0 });
+    // The encoder's doc says it serves the golden vectors; until re-audit
+    // round 2 nothing called it, so this packet had no round-trip pin.
+    expect(hex(encodeOtaStatus({ state: OtaState.Receiving, received: 900000, total: 1321717, errLen: 0 })))
+      .toBe(FWV.otaStatus.hex);
   });
 
   it('bulk Header and End carry no payload; Error carries one code byte', () => {

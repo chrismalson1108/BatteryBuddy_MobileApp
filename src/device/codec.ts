@@ -613,7 +613,7 @@ export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: n
   };
 }
 
-/** The inverse, for the simulator and the golden vectors. No CRC: the firmware
+/** The inverse, for the golden vector (contractVectors.test.ts). No CRC: the firmware
  *  sends this packet bare (notifyOtaStatus), 12 bytes, nothing after errLen. */
 export function encodeOtaStatus(s: { state: number; received: number; total: number; errLen: number }): Uint8Array {
   const b = new Uint8Array(OTA_STATUS_LAYOUT.SIZE);

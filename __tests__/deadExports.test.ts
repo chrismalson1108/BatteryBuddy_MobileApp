@@ -26,6 +26,14 @@ describe('zero-reference exports are gone', () => {
     expect('devicesForVehicle' in DBStatic).toBe(false);
   });
 
+  test('the per-row cloud upserts the batched pull orphaned (re-audit round 2)', () => {
+    // c3fbfda moved the pull to insertCloudEstimatorStates/insertCloudLocations,
+    // which keep the prune floor; these one-row variants were left with no
+    // caller, for a later edit to call instead of the batched path.
+    expect('upsertCloudEstimatorState' in DBStatic).toBe(false);
+    expect('upsertCloudLocation' in DBStatic).toBe(false);
+  });
+
   test('db/index.ts no longer defines its own SETTLED_REST_S (chemistry.ts is the one definition)', () => {
     expect(read('src/db/index.ts')).not.toMatch(/const SETTLED_REST_S\b/);
     expect(read('src/domain/chemistry.ts')).toMatch(/export const SETTLED_REST_S = 4 \* 3600;/);

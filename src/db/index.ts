@@ -1708,11 +1708,6 @@ export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Pro
   return n;
 }
 
-/** One row; the pull now batches through insertCloudEstimatorStates. */
-export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<void> {
-  await insertCloudEstimatorStates([r]);
-}
-
 /* ------------------------ device calibration (v16) ----------------------- */
 
 export interface DeviceCalibrationRow {
@@ -1846,11 +1841,6 @@ export async function insertCloudLocations(rows: LocationPoint[]): Promise<numbe
     }
   });
   return n;
-}
-
-/** One row; the pull now batches through insertCloudLocations. */
-export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
-  await insertCloudLocations([p]);
 }
 
 /**
