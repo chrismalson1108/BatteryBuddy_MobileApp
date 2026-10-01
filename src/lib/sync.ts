@@ -965,7 +965,10 @@ async function pushWaveforms(sb: any, ownerId: string, deviceId: string, crankMa
   };
   for (const seq of candidates) {
     // getWaveform rebuilds the axis from the crank's bucket_ms and pre_points,
-    // so a re-push repairs a mirror copy the old packer rounded (fw:APP-02).
+    // so a trace sent for the FIRST time goes up on the right axis. It does
+    // not repair one already in the mirror: `candidates` holds only seqs the
+    // mirror lacks, so a copy the old packer rounded is never re-sent
+    // (W1-057). That repair is a live write - OPEN_WORK "Cloud waveforms".
     const pts = await DB.getWaveform(deviceId, seq);
     if (!pts?.length) continue;
     const row = waveformRow(ownerId, deviceId, seq, pts);

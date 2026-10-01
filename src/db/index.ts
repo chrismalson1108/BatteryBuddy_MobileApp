@@ -779,11 +779,19 @@ export async function saveWaveform(deviceId: string, seq: number, points: Wavefo
  * ⚠️ WHEN THE CRANK HAS A BUCKET, THE STORED tMs IS NOT CONSULTED. The axis
  * is (i - pre_points) * bucket_ms, the same arithmetic decodeWaveform uses on
  * the wire, from the two values the crank_events row already carries. That
- * repairs every trace the old packer rounded onto whole milliseconds without
- * a migration, and it is what the sync forwarder pushes, so a re-push repairs
- * the mirror's copy too. Only a crank with no bucket - firmware before the
- * field, or the wire's 0 for "not reported" - falls back to what was stored,
- * which decodeWaveform keys on the same way.
+ * repairs, on THIS phone, every trace the old packer rounded onto whole
+ * milliseconds without a migration. Only a crank with no bucket - firmware
+ * before the field, or the wire's 0 for "not reported" - falls back to what
+ * was stored, which decodeWaveform keys on the same way.
+ *
+ * ⚠️ IT DOES NOT REPAIR THE MIRROR. pushWaveforms sends only seqs the mirror
+ * LACKS, so a trace already up there with an integer axis is never re-sent
+ * and stays wrong (W1-057). Repairing those rows is a live write against
+ * crank_events.bucket_ms/pre_points - OPEN_WORK "Cloud waveforms".
+ *
+ * ⚠️ ROUNDED TO 3 DECIMALS, as saveWaveform and waveformRow do. 0.256 is not
+ * exact in binary, so the raw product came back as -79.61600000000001 and
+ * reached the export verbatim; the microsecond grid is all bucket_us means.
  */
 export async function getWaveform(deviceId: string, seq: number): Promise<WaveformPoint[] | null> {
   const r = await (await db()).getFirstAsync<{ points: string; bucket_ms: number | null; pre_points: number | null }>(
@@ -795,7 +803,7 @@ export async function getWaveform(deviceId: string, seq: number): Promise<Wavefo
   const bucket = r.bucket_ms;
   const pre = r.pre_points ?? 0;
   return (JSON.parse(r.points) as [number, number, number][]).map(([tMs, volts, amps], i) => ({
-    tMs: bucket ? (i - pre) * bucket : tMs, volts, amps,
+    tMs: bucket ? Math.round((i - pre) * bucket * 1000) / 1000 : tMs, volts, amps,
   }));
 }
 
