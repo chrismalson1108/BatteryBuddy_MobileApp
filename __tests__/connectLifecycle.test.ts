@@ -54,6 +54,11 @@ describe('a throw after the OS link is up', () => {
     expect(fake.disconnectCalls).toBe(1);
     expect(h.useApp.getState().transport).toBeNull();
     expect(h.useApp.getState().lastError).toMatch(/DeviceInfo/);
+    // ⚠️ AND THE PHASE SAYS SO. The handler is detached before the transport
+    // is released, so its 'disconnected' never reaches the store; without an
+    // explicit reset the store sat at 'ready' with no transport, and the
+    // firmware and diagnostics screens read `phase === 'ready'` as live.
+    expect(h.useApp.getState().connection.phase).toBe('disconnected');
 
     // The drop handler for that attempt is gone with it: a later phase change
     // from the abandoned transport is not a breadcrumb.

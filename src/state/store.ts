@@ -1274,7 +1274,12 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     myUnsub();
     if (connUnsub === myUnsub) connUnsub = null;
     await transport.disconnect().catch(() => { /* already gone */ });
-    set({ lastError: e?.message ?? String(e) });
+    // ⚠️ THE HANDLER IS ALREADY DETACHED, SO THE TRANSPORT'S OWN 'disconnected'
+    // NEVER ARRIVES. Without this the store sat at phase 'ready' with no
+    // transport until the next attempt, and firmware.tsx / diagnostics.tsx
+    // read `phase === 'ready'` as a live link. On the droppedEarly path the
+    // handler set it before returning; setting it again is harmless.
+    set({ connection: { phase: 'disconnected' }, lastError: e?.message ?? String(e) });
     throw e;
   }
 
