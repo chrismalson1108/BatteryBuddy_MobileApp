@@ -237,8 +237,8 @@ cat .last-published-build                       # the last JS build actually pub
 ```
 
 Snapshot 2026-10-01:
-- The firmware tree is 0.28.0 after the audit pass; 0.27.1 is the last one
-  published.
+- Firmware 0.28.0 was published to `stable` on 2026-10-01 at 20:22 UTC. The
+  crash report follows as 0.29.0.
 - Chris's board runs 0.25.0 and the second board 0.22.0 (the `devices` table).
 - JS build 38 after the audit pass; 37 is the last published.
 - The OTA runtime is `ae8ceabefd239839664673f23d97da2f8b94ed4a`.

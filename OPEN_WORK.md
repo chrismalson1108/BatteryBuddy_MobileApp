@@ -23,8 +23,14 @@ reviewers. All of it is on branch `claude/kind-bell-k95ggb` in each repo, as thr
 `chrismalson1108/BatteryBuddy-Hardware#1`.
 
 - The firmware becomes **0.28.0** and the app **JS build 38**.
-- Nothing is published.
+- **Firmware 0.28.0 IS PUBLISHED to `stable`.** Chris merged firmware PR #12 on 2026-10-01 at 20:18 UTC; release
+  run 23 published it at 20:22 (1,356,144 B, crc32 1001683632, git 5f6b6f4), with firmware.elf kept on the run.
+  Every phone's firmware screen now offers it. Its in-app release notes begin "Merge pull request #12 ... 0.28.0
+  (in progress)", because the notes are the merge commit's message. Editing `firmware_releases.notes` for 0.28.0 is
+  a live write, so it is Chris's call.
+- **App build 38 is NOT published** (see Z2).
 - Nothing has run against the live database except read-only SELECTs.
+- The crash report (Z1) follows as firmware 0.29.0 in firmware PR #13.
 
 ### Z1. THE BLE DISCONNECTS ARE NOT SOLVED. Read the firmware repo's `docs/RESET_INVESTIGATION_2026-10-01.md`.
 
@@ -78,7 +84,8 @@ time order.
 2. **`supabase db push`** the new migrations BEFORE installing JS build 38: `ls supabase/migrations`, everything
    dated 2026-10-01. Build 38 sends new columns; until they exist those rows stay on the phone and retry.
 3. **Publish JS build 38** with `scripts/ota.sh "..."` (preflights, publish, then `--record`).
-4. **Firmware 0.28.0 over USB**, not BLE: `pio run -t upload`. Export cranks from the app first.
+4. **Firmware 0.28.0 is on `stable` now; install it over USB**, not BLE: `pio run -t upload` from firmware `main`.
+   Export cranks from the app first.
    - BLE OTA is unreliable while the board dies 11 s into every sync.
    - ⚠️ A BLE-installed 0.28.0 confirms itself only after ~90 s of healthy running, and rolls back after 3
      unconfirmed boots. **Leave the phone disconnected for two minutes after a BLE install**, or the reset loop
