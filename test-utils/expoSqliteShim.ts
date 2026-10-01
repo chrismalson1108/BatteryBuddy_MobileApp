@@ -28,6 +28,12 @@
  *     {changes, lastInsertRowid} with possibly-bigint values. Converted.
  *   - `PRAGMA journal_mode = WAL` on :memory: answers 'memory'. Harmless: it
  *     is a connection setting and the migrations never depend on its answer.
+ *   - node:sqlite ENABLES FOREIGN KEYS BY DEFAULT; expo-sqlite does not (no
+ *     SQLITE_DEFAULT_FOREIGN_KEYS in its podspec/gradle flags, no runtime
+ *     PRAGMA). The shim opens with enableForeignKeyConstraints: false so the
+ *     schema's ON DELETE CASCADE / SET NULL clauses are as inert here as they
+ *     are on the phone - a test that relied on them would pass here and fail
+ *     on a device.
  *   - A DatabaseSync is synchronous; the async wrappers resolve immediately.
  *     Interleaving between two awaited calls is therefore impossible here and
  *     possible on a phone, so this cannot prove the absence of a race.
@@ -83,7 +89,7 @@ export async function openDatabaseAsync(_name: string): Promise<ShimDatabase> {
     failNextOpen = null;
     throw e;
   }
-  const raw = new DatabaseSync(':memory:');
+  const raw = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
   lastOpened = raw;
   return {
     __raw: raw,

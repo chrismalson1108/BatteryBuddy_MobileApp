@@ -110,6 +110,15 @@ describe('the shim binds parameters the way the repository passes them', () => {
   });
 });
 
+test('foreign keys are OFF, as they are in expo-sqlite', async () => {
+  // node:sqlite turns them on by default. The schema declares ON DELETE
+  // CASCADE / SET NULL, and on the phone those clauses do nothing; a shim
+  // that enforced them would make a cascade-dependent query pass here only.
+  const { DB } = fresh();
+  const d = await DB.db();
+  expect((await d.getFirstAsync<{ foreign_keys: number }>('PRAGMA foreign_keys'))?.foreign_keys).toBe(0);
+});
+
 describe('withTransactionAsync', () => {
   test('commits when the callback resolves', async () => {
     const { DB } = fresh();

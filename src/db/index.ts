@@ -949,11 +949,17 @@ export async function removeDemoData(): Promise<number> {
     "SELECT device_id, vehicle_id FROM devices WHERE transport = 'sim'");
   if (!sims.length) return 0;
   for (const s of sims) {
-    await d.runAsync('DELETE FROM waveforms WHERE device_id = ?', [s.device_id]);
-    await d.runAsync('DELETE FROM crank_events WHERE device_id = ?', [s.device_id]);
-    await d.runAsync('DELETE FROM samples WHERE device_id = ?', [s.device_id]);
-    await d.runAsync('DELETE FROM sample_rollups WHERE device_id = ?', [s.device_id]);
-    await d.runAsync('DELETE FROM soc_state WHERE device_id = ?', [s.device_id]);
+    // ⚠️ EVERY DEVICE-KEYED TABLE, AND __tests__/resetAll.test.ts DERIVES THE
+    // LIST FROM THE SCHEMA SO THE NEXT ONE CANNOT BE MISSED. This list stopped
+    // at soc_state while ocv_readings, estimator_state, location_points,
+    // link_events and sync_state were added around it, so the demo fleet's
+    // "measurements" outlived the demo fleet. Keyed strictly to the sim's
+    // device_id: this runs on every launch beside real data.
+    for (const t of ['waveforms', 'crank_events', 'samples', 'sample_rollups', 'soc_state',
+                     'ocv_readings', 'estimator_state', 'location_points', 'link_events',
+                     'sync_state', 'device_calibration']) {
+      await d.runAsync(`DELETE FROM ${t} WHERE device_id = ?`, [s.device_id]);
+    }
     await d.runAsync('DELETE FROM devices WHERE device_id = ?', [s.device_id]);
     if (s.vehicle_id) {
       await d.runAsync('DELETE FROM alerts WHERE vehicle_id = ?', [s.vehicle_id]);
@@ -976,9 +982,16 @@ export async function removeDemoData(): Promise<number> {
  */
 export async function resetAll(): Promise<void> {
   const d = await db();
+  // ⚠️ EVERY TABLE, AND THE TEST DERIVES "EVERY" FROM THE SCHEMA. This list
+  // was written by hand and estimator_state, location_points and link_events
+  // were added after it; location_points - where the car has been - survived
+  // "delete all local data". __tests__/resetAll.test.ts seeds one row into each
+  // CREATE TABLE in MIGRATIONS and requires all of them empty afterwards.
   await d.execAsync(`DELETE FROM alerts; DELETE FROM soc_state; DELETE FROM sample_rollups;
     DELETE FROM samples; DELETE FROM waveforms; DELETE FROM crank_events;
     DELETE FROM ocv_readings; DELETE FROM sync_state;
+    DELETE FROM estimator_state; DELETE FROM location_points; DELETE FROM link_events;
+    DELETE FROM device_calibration;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
 }
 
