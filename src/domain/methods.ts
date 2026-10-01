@@ -374,12 +374,19 @@ export interface TempInputs {
 export function tempMethods(i: TempInputs): MethodResult[] {
   const { r0Raw, tempC } = i;
   const can = r0Raw != null && r0Raw > 0 && tempC != null;
+  // ⚠️ THE INPUT IS THE WEAK LINK, AND EVERY ROW SAYS SO (APP-03, W2-137).
+  // Both curves model ELECTROLYTE temperature; what the P3T1755 measures is
+  // the board, which follows engine-bay air with about a 40-minute lag. The
+  // two rows differ by up to 19 points on the live board's own cranks, and a
+  // reader comparing them had no way to know the disagreement is mostly the
+  // input rather than the curve.
+  const boardAir = 'The temperature fed in is board temperature (engine-bay air, ~40 min lag), not electrolyte.';
   return [
     {
       id: 'temp-arrhenius',
       label: 'Arrhenius (beta 1500 K)',
       basis: 'A continuous exponential law, the standard physical model for how electrolyte conductivity moves with temperature.',
-      caveat: 'A general law, not fitted to this chemistry or these cells.',
+      caveat: `A general law, not fitted to this chemistry or these cells. ${boardAir}`,
       value: can ? arrheniusR25(r0Raw, tempC) * 1000 : null,
       unit: 'mohm',
       primary: true,
@@ -388,7 +395,7 @@ export function tempMethods(i: TempInputs): MethodResult[] {
       id: 'temp-cdr',
       label: 'CDR piecewise gains',
       basis: "Our Critical Design Review's four stated points: -20 °C 1.55x, 0 °C 1.20x, 25 °C 1.00x, 60 °C 0.95x, linear between them.",
-      caveat: 'Only four points, so the shape between and beyond them is assumed. This is the curve the firmware applies on-board.',
+      caveat: `Only four points, so the shape between and beyond them is assumed. This is the curve the firmware applies on-board. ${boardAir}`,
       value: can ? cdrR25(r0Raw, tempC) * 1000 : null,
       unit: 'mohm',
     },
@@ -396,7 +403,7 @@ export function tempMethods(i: TempInputs): MethodResult[] {
       id: 'temp-none',
       label: 'As measured',
       basis: 'The raw resistance, with no temperature correction at all.',
-      caveat: 'Included to show the size of the correction - a cold crank reads high and condemns a sound battery.',
+      caveat: 'Included to show the size of the correction - a cold crank reads high and condemns a sound battery - and the correction above is only as good as its input, which is engine-bay air at the board, not the electrolyte.',
       value: can ? r0Raw * 1000 : null,
       unit: 'mohm',
     },

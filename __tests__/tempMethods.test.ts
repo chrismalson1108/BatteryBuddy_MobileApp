@@ -104,6 +104,19 @@ describe('tempMethods', () => {
     expect(rows.find((r) => r.id === 'temp-cdr')!.basis).toMatch(/Critical Design Review/);
     expect(rows.every((r) => r.basis.length > 20 && r.caveat.length > 20)).toBe(true);
   });
+
+  test('every row says the temperature it normalises with is board air, not electrolyte (APP-03)', () => {
+    // W2-137: the two curves differ by up to 19 points on the live board's own
+    // cranks and the whole divergence is engine-bay air fed to an electrolyte
+    // model. computeSoh's factor and the SOH panel say so; these rows did not,
+    // so a reader comparing them had no way to know the INPUT was the weak
+    // link rather than the curve. Before this change no row mentioned it.
+    const rows = tempMethods({ r0Raw: 0.0062, tempC: 38 });
+    expect(rows).toHaveLength(3);
+    for (const r of rows) expect(`${r.basis} ${r.caveat}`).toMatch(/engine-bay air/);
+    expect(rows.find((r) => r.id === 'temp-arrhenius')!.caveat).toMatch(/not electrolyte/);
+    expect(rows.find((r) => r.id === 'temp-cdr')!.caveat).toMatch(/not electrolyte/);
+  });
 });
 
 describe('sohMethods carries both normalisations', () => {
