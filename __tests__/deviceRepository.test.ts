@@ -173,3 +173,59 @@ describe('APP-11: recentCrankSeqs', () => {
     expect(await DB.recentCrankSeqs('nobody', 12)).toEqual([]);
   });
 });
+
+describe('APP-06/07: incremental push and batched pull', () => {
+  test('linkEventsForSync is since-bounded (exclusive) and oldest first, so a partial push still advances', async () => {
+    const DB = fresh();
+    for (let i = 0; i < 10; i++) await DB.recordLinkEvent(DEV, i % 2 ? 'up' : 'down', null, T + i * 60);
+    const all = await DB.linkEventsForSync(DEV);
+    expect(all.map((r) => r.epoch_s)).toEqual(Array.from({ length: 10 }, (_, i) => T + i * 60));   // before: DESC
+    const since = await DB.linkEventsForSync(DEV, T + 4 * 60);
+    expect(since.map((r) => r.epoch_s)[0]).toBe(T + 5 * 60);          // strictly after the mark
+    expect(since).toHaveLength(5);
+    const page = await DB.linkEventsForSync(DEV, 0, 3);
+    expect(page.map((r) => r.epoch_s)).toEqual([T, T + 60, T + 120]);  // the OLDEST three, not the newest
+  });
+
+  test('insertCloudLocations writes a batch in one transaction and never overwrites a local point', async () => {
+    const DB = fresh();
+    await DB.recordLocation(DEV, { epochS: T, lat: 1, lng: 2, accuracyM: 5 });
+    const n = await DB.insertCloudLocations([
+      { device_id: DEV, epoch_s: T, lat: 9, lng: 9, accuracy_m: null, speed_mps: null, altitude_m: null },   // exists: ignored
+      { device_id: DEV, epoch_s: T + 1, lat: 1.1, lng: 2.1, accuracy_m: 4, speed_mps: 3, altitude_m: 10 },
+      { device_id: DEV, epoch_s: T + 2, lat: 1.2, lng: 2.2, accuracy_m: null, speed_mps: null, altitude_m: null },
+    ]);
+    expect(n).toBe(2);
+    const pts = await DB.listLocations(DEV, T, T + 10);
+    expect(pts.map((p) => [p.epoch_s, p.lat])).toEqual([[T, 1], [T + 1, 1.1], [T + 2, 1.2]]);
+    expect(await DB.insertCloudLocations([])).toBe(0);
+  });
+
+  test('insertCloudEstimatorStates writes a batch, keeps the local row on conflict, and carries the v16 columns', async () => {
+    const DB = fresh();
+    const row = (read_at: number, reboots: number): import('../src/db').EstimatorStateRow => ({
+      device_id: DEV, read_at, anchored: 1, trip_chg_as: 1, trip_dsg_as: -1, gains_chg: '[1,1,1,1]', gains_dsg: '[1,1,1,1]',
+      last_ocv_volts: 12.6, last_ocv_temp_c: 20, last_ocv_epoch: T, last_ocv_rested_s: 4000, state_saved_at: T,
+      reboots, rated_cca: 625, ocv_method: 1, ocv_v0: 12.2, ocv_v1: 12.25, ocv_v2: 12.27, ocv_extrapolated: 12.3,
+      park_as: 0, park_seconds: 0, park_rest_as: -3, park_rest_seconds: 1800, park_open: 1,
+      capacity_ah: 50, park_rest_net: 1, min_free_heap: 80_000, flags: 3,
+    });
+    // A local reading at T already exists with reboots 7; the cloud copy says 99.
+    await (await DB.db()).runAsync(
+      'INSERT INTO estimator_state (device_id, read_at, anchored, reboots) VALUES (?,?,?,?)', [DEV, T, 1, 7]);
+    const n = await DB.insertCloudEstimatorStates([row(T, 99), row(T + 1, 8), row(T + 2, 8)]);
+    expect(n).toBe(2);
+    const all = await DB.listEstimatorState(DEV);
+    expect(all.map((r) => [r.read_at, r.reboots])).toEqual([[T, 7], [T + 1, 8], [T + 2, 8]]);
+    expect(all[1].capacity_ah).toBe(50);
+    expect(all[1].park_rest_net).toBe(1);
+    expect(all[1].min_free_heap).toBe(80_000);
+    expect(all[1].flags).toBeNull();          // local only: never taken from the cloud
+    // A pre-0.28 cloud row has none of those keys: NULL, not 0.
+    const { capacity_ah, park_rest_net, min_free_heap, ...legacy } = row(T + 3, 8);
+    await DB.insertCloudEstimatorStates([legacy as any]);
+    const last = (await DB.listEstimatorState(DEV)).at(-1)!;
+    expect([last.capacity_ah, last.park_rest_net, last.min_free_heap]).toEqual([null, null, null]);
+    expect(await DB.insertCloudEstimatorStates([])).toBe(0);
+  });
+});

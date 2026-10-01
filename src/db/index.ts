@@ -1491,6 +1491,14 @@ export interface EstimatorStateRow {
   park_as: number | null; park_seconds: number | null;
   park_rest_as: number | null; park_rest_seconds: number | null;
   park_open: number | null;
+  /* ---- v16, firmware 0.28 ------------------------------------------------ *
+   * All null from a 0.22-0.27 board and from every row written before the
+   * column existed. capacity_ah is the Ah the coulomb counter was scaled to;
+   * park_rest_net says whether park_rest_as is a signed net integral (1) or
+   * the earlier rectified one (0), which are not comparable; flags is RawState
+   * byte 2 and LOCAL ONLY; min_free_heap is the heap low-water mark. */
+  capacity_ah: number | null; park_rest_net: number | null;
+  flags: number | null; min_free_heap: number | null;
 }
 
 /**
@@ -1560,26 +1568,55 @@ export async function estimatorStateForSync(deviceId: string, sinceEpoch = 0)
   return listEstimatorState(deviceId, sinceEpoch);
 }
 
+/**
+ * Restore readings from the mirror, a batch at a time.
+ *
+ * ⚠️ INSERT OR IGNORE: a reading this phone made is better evidence than the
+ * mirror's copy of one, so a restore never overwrites a local row. One
+ * transaction per batch, because the pull used to issue one autocommit INSERT
+ * per row and a 5000-row restore was 5000 fsyncs. `flags` is local only and is
+ * never taken from the cloud; the three 0.28 columns the cloud does carry are
+ * `?? null`, because a row written before 20261001121000 simply has no such
+ * key - null, not 0.
+ */
+export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Promise<number> {
+  if (!rows.length) return 0;
+  const d = await db();
+  let n = 0;
+  await d.withTransactionAsync(async () => {
+    for (const r of rows) {
+      const res = await d.runAsync(
+        `INSERT OR IGNORE INTO estimator_state
+           (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
+            last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
+            state_saved_at,reboots,rated_cca,
+            ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
+            park_as,park_seconds,park_rest_as,park_rest_seconds,park_open,
+            capacity_ah,park_rest_net,min_free_heap)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [r.device_id, r.read_at, r.anchored, r.trip_chg_as, r.trip_dsg_as,
+         r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
+         r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca,
+         r.ocv_method, r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated,
+         r.park_as ?? null, r.park_seconds ?? null,
+         r.park_rest_as ?? null, r.park_rest_seconds ?? null,
+         // The mirror image of the push: Supabase hands back a real boolean and
+         // SQLite stores 1/0. `?? null` on the rest because a row written before
+         // 20260927120000 simply has no such key.
+         r.park_open == null ? null : (r.park_open ? 1 : 0),
+         r.capacity_ah ?? null,
+         r.park_rest_net == null ? null : (r.park_rest_net ? 1 : 0),
+         r.min_free_heap ?? null]
+      );
+      n += res.changes;
+    }
+  });
+  return n;
+}
+
+/** One row; the pull now batches through insertCloudEstimatorStates. */
 export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<void> {
-  await (await db()).runAsync(
-    `INSERT OR IGNORE INTO estimator_state
-       (device_id,read_at,anchored,trip_chg_as,trip_dsg_as,gains_chg,gains_dsg,
-        last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
-        state_saved_at,reboots,rated_cca,
-        ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
-        park_as,park_seconds,park_rest_as,park_rest_seconds,park_open)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-    [r.device_id, r.read_at, r.anchored, r.trip_chg_as, r.trip_dsg_as,
-     r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
-     r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca,
-     r.ocv_method, r.ocv_v0, r.ocv_v1, r.ocv_v2, r.ocv_extrapolated,
-     r.park_as ?? null, r.park_seconds ?? null,
-     r.park_rest_as ?? null, r.park_rest_seconds ?? null,
-     // The mirror image of the push: Supabase hands back a real boolean and
-     // SQLite stores 1/0. `?? null` on the rest because a row written before
-     // 20260927120000 simply has no such key.
-     r.park_open == null ? null : (r.park_open ? 1 : 0)]
-  );
+  await insertCloudEstimatorStates([r]);
 }
 
 /* --------------------------- location (v10) ----------------------------- */
@@ -1617,12 +1654,31 @@ export async function listLocations(
       ORDER BY epoch_s ASC`, [deviceId, fromEpoch, toEpoch]);
 }
 
+/**
+ * Restore fixes from the mirror, a batch in one transaction. INSERT OR IGNORE,
+ * like every other restore path: a fix this phone took stands over the
+ * mirror's copy of it.
+ */
+export async function insertCloudLocations(rows: LocationPoint[]): Promise<number> {
+  if (!rows.length) return 0;
+  const d = await db();
+  let n = 0;
+  await d.withTransactionAsync(async () => {
+    for (const p of rows) {
+      const res = await d.runAsync(
+        `INSERT OR IGNORE INTO location_points
+           (device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
+         VALUES (?,?,?,?,?,?,?)`,
+        [p.device_id, p.epoch_s, p.lat, p.lng, p.accuracy_m ?? null, p.speed_mps ?? null, p.altitude_m ?? null]);
+      n += res.changes;
+    }
+  });
+  return n;
+}
+
+/** One row; the pull now batches through insertCloudLocations. */
 export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
-  await (await db()).runAsync(
-    `INSERT OR IGNORE INTO location_points
-       (device_id,epoch_s,lat,lng,accuracy_m,speed_mps,altitude_m)
-     VALUES (?,?,?,?,?,?,?)`,
-    [p.device_id, p.epoch_s, p.lat, p.lng, p.accuracy_m, p.speed_mps, p.altitude_m]);
+  await insertCloudLocations([p]);
 }
 
 /**
@@ -1633,12 +1689,20 @@ export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
  * one with the most rows. 5000 is about a fortnight of ordinary use and several
  * hours of a link that cannot hold, and the newest are the ones worth having.
  */
-export async function linkEventsForSync(deviceId: string, limit = 5000):
+/**
+ * ⚠️ SINCE-BOUNDED AND OLDEST FIRST, OR THE PUSH STARVES. This selected the
+ * NEWEST 5000 with no lower bound: every sync re-sent the same five thousand
+ * rows, and on a link that flapped for long enough the rows beyond them were
+ * never sent at all, because the window was pinned to the newest and nothing
+ * advanced it. `epoch_s > since` with the oldest first means a partial push
+ * still moves the watermark, and the next run picks up where it stopped.
+ */
+export async function linkEventsForSync(deviceId: string, sinceEpoch = 0, limit = 5000):
     Promise<{ device_id: string; epoch_s: number; event: string; reason: string | null;
               reset_reason: number | null; uptime_ms: number | null }[]> {
   return (await db()).getAllAsync(
     `SELECT device_id, epoch_s, event, reason, reset_reason, uptime_ms FROM link_events
-      WHERE device_id = ? ORDER BY epoch_s DESC LIMIT ?`, [deviceId, limit]);
+      WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
 }
 
 export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {
