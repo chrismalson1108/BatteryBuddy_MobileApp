@@ -142,7 +142,7 @@ export function socFromOcvCdrLine(volts: number): number {
 }
 
 /* ------------------------------------------------------------------ *
- * Coulombic efficiency and Peukert
+ * Coulombic efficiency (no Peukert correction: the unused table was deleted)
  * ------------------------------------------------------------------ */
 
 /**
