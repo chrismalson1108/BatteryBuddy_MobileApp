@@ -139,6 +139,8 @@ I_12V  =  (5 V × I_5V) / (η_buck × 12 V)  +  I_q_buck(2.1 µA)  +  I_divider(
 
 ### 1.3 Days-to-no-start
 
+> **ESTIMATES, NOT MEASUREMENTS (banner dated 2026-10-01, audit W2-124).** Every current in this table is a datasheet-model figure (rows built from the conversion chain in 1.2). No WiFi firmware has ever run on a board, so none of the WiFi rows was measured. The only measured WiFi figures in the project are three image sizes from probe builds: against the 1.5 MiB (1,572,864 B) app slot, WiFi alone is 1,718,637 B (109.3 %) and WiFi + TLS + HTTPClient is 1,887,965 B (1.80 MiB, 120.0 %), so device WiFi does not fit a 4 MB module. `OPEN_WORK.md` section G quotes a different set of average currents (120 mA associated, 13 mA BLE-only) on a different basis; the two sets disagree and neither is a measurement. The conclusion that continuous association is not viable (days to no-start against a 12 Ah reserve) holds under both.
+
 Design case: **60 Ah battery, 20 % usable before no-start ⇒ 12 Ah reserve** (the 20 % is the *cold* assumption — a warm battery cranks down further, a cold one doesn't; design against cold). Bracket rows for 45 Ah (9 Ah) and 70 Ah (14 Ah) where it changes the verdict. The benchmark event is **a 30-day airport park**, and the harder real case is the car that only gets driven on Sundays.
 
 | Mode | I @ 5 V | η | + divider | **I @ 12 V** | **Days to no-start (12 Ah)** | 30-day park | Verdict |

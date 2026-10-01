@@ -12,12 +12,43 @@ measured hardware disagree, the hardware wins.
 **v1.0 · 2026-08-20 · Lead architect synthesis of 6 fact-checked research reports**
 **Status: DESIGN INTENT (2026-08-20), kept as history. Not normative.** The one normative spec is `src/device/contract.ts` together with `lib/Ble/src/Ble.cpp` in the firmware repo (`Senior-Design-2336-BatteryBuddy`); the vector and opcode tests pin their bytes. Section C and the D.4 constants below are superseded; the values that shipped are: UUID base `b0a7xxxx-9e1f-4b3a-8c2d-1f4e5a6b7c8d`, `CONTRACT_VERSION` 2, TELEMETRY 28 B, STATUS 40 B, CONFIG 40 B, RAW_STATE 124 B, DEVICE_INFO 32 B, crank record 64 B, OSR 1024 = 3906 SPS, no bonding. Section E (the data model) is NOT superseded; its tables exist. Where this document and measured hardware or the code disagree, the hardware and the code win.**
 
+
+## WHAT SHIPPED, SECTION BY SECTION (added 2026-10-01)
+
+This document is the 2026-08-20 design. The table says, per section, what the
+project actually built, so a reader does not judge the build against a design it
+did not follow, or treat an absent feature as a regression. Every row cites the
+code or the measurement; where a row says "not built" nothing replaced it unless
+stated. The one normative spec for the wire is `src/device/contract.ts` plus
+`lib/Ble/src/Ble.cpp` in the firmware repo.
+
+| Section | What shipped |
+|---|---|
+| A.1 device WiFi uplink | **Not shipped; blocked on flash.** Image sizes from probe builds (bytes, against the 1.5 MiB = 1,572,864 B app slot): firmware 0.19.0 1,321,717 B (1.26 MiB, 84.0 %); + WiFi 1,718,637 B (1.64 MiB, 109.3 %); + WiFi + TLS + HTTPClient 1,887,965 B (1.80 MiB, 120.0 %). WiFi power figures anywhere in these documents are estimates. |
+| A.2 mandatory cloud, server rules, push | **Not built.** The cloud is optional and local-first. No server rule evaluation, no `pg_cron`, no edge function, no push sender. Alerts are raised on the phone inside a BLE sync. `push_tokens` is empty, `expo-notifications` is imported by nothing. |
+| A.3 on-device maths | Coulomb counting, OCV anchoring and crank capture shipped. The parasitic draw is a **two-accumulator park integral** (signed amp-seconds and seconds, mean = net draw), not a staircase. **Alternator ripple FFT not shipped.** Daily Arrhenius-weighted device rollups not shipped (the app builds hourly rollups). |
+| A.4 aging model in the cloud | **Not built.** SOH is crank resistance against the battery's own baseline (or `R_new = 2.268 / CCA`); months remaining is shown only with at least 10 cranks spanning 90 days (`MONTHS_REMAINING_MIN_CRANKS`, `MONTHS_REMAINING_MIN_SPAN_DAYS`). |
+| A.5 no wall-clock on the device | **Not as designed.** The board keeps an epoch-stamped, phone-synced clock (`Clock.cpp`); records carry epoch seconds, not `(boot_id, rec_id, t_mono_ms)`. |
+| A.6 OSR switching | **Not as designed.** One fixed OSR of 1024 = 3906.25 SPS (fCLKIN 8.000 MHz). No 8/32 kSPS modes. |
+| A.8 dependency list | Differs from section G: `@react-native-async-storage/async-storage` **is** installed (section G says it is not), `@orbital-systems/react-native-esp-idf-provisioning` is not a dependency, `react-native-ble-plx` is `^3.5.1`, `expo-notifications` is installed and unused. |
+| B.1 tiers | No ULP, no deep sleep and no light-sleep ARMED state in the firmware; no device-side WiFi tier; no cloud rule engine. |
+| C device contract | **Superseded** by `contract.ts` / `Ble.cpp`: UUID base `b0a7xxxx-9e1f-4b3a-8c2d-1f4e5a6b7c8d`, `CONTRACT_VERSION` 2, TELEMETRY 28 B, STATUS 40 B, CONFIG 40 B, RAW_STATE 124 B, DEVICE_INFO 32 B, crank record 64 B. No bonding, no encryption, no signature (C.2). |
+| D.1 chemistry tables | The BCI OCV curve is shipped identically in `chemistry.ts` and `Estimate.h`. The `PEUKERT` table in `chemistry.ts` is **unused**. |
+| D.2 / D.3 rest and coulomb | **Superseded** by `OcvWindows.h` (CDR three-window extrapolation over 5-25, 25-45 and 45-65 minutes since the load came off, guarded by `looksLikeRelaxation()`) and four temperature-band learned gains in `Soc.h`. The coulombic-efficiency taper **is** implemented (`chargeAcceptance` in the app, the gains in `Soc.h`). The 30-minute rest rule is not the OCV requirement. |
+| D.4 crank | **Superseded**; see the banner at D.4. |
+| D.5 aging model | **Not built** (see A.4). |
+| D.6 months remaining | Built, with the 10-crank / 90-day publication gate above. |
+| D.7 alert rules | Evaluated on the phone only (`src/domain/alerts.ts`); not "identically on phone and server". |
+| E data model | **Not superseded.** The tables exist (see `docs/SUPABASE.md` for the live schema and `src/db/schema.ts` for the phone). |
+| H.1 power budget | One LM1117-3.3 (U4) behind the LM65625 buck, not two LM1117s; divider 15.0 k (R4 14.0 k + R5 1 k) = 0.84 mA at 12.6 V. |
+| I demo fleet | No demo fleet: simulated rows are purged on launch and the simulator is test-only. File names in I map to `src/device/bleTransport.ts`, `codec.ts`, `simTransport.ts`. |
+
 ---
 
 ## A. EXECUTIVE SUMMARY — the ten decisions that matter
 
-1. **The device is BLE-first and never a network server; the phone is the transport of record, and device WiFi is an opportunistic burst uplink to the same ingest endpoint** — because a device that stays associated costs ~69 mA at 12 V and kills a 60 Ah battery in a week, while a 20 s/day burst costs 0.016 mA.
-2. **The cloud is mandatory, not optional** — "notify the owner when the battery needs replacement" cannot be delivered by a phone that has not been near the car, so server-side rule evaluation over uploaded data plus Expo push is the only path that satisfies the stated product requirement.
+1. **The device is BLE-first and never a network server; the phone is the transport of record, and device WiFi is an opportunistic burst uplink to the same ingest endpoint** — because a device that stays associated costs ~69 mA at 12 V and, against a 12 Ah no-start reserve, reaches no-start in about a week (7.3 days; 5.4 days on a 45 Ah battery), while a 20 s/day burst costs 0.016 mA. *(These are datasheet-model estimates from `docs/research/fleet-cloud-notifications.md` section 1.3, not measurements: no WiFi firmware has run on a board. "Dead" means days to no-start against the reserve, not a flat 60 Ah battery. WiFi did not ship: it does not fit the flash, see "What shipped" below.)*
+2. **The cloud is mandatory, not optional** — "notify the owner when the battery needs replacement" cannot be delivered by a phone that has not been near the car, so server-side rule evaluation over uploaded data plus Expo push is the only path that satisfies the stated product requirement. *(DESIGN INTENT, NOT BUILT, 2026-10-01: as shipped the cloud is optional and local-first. There is no server-side rule evaluation, no `pg_cron`, no edge function and no push sender; `push_tokens` is empty; alerts are raised on the phone inside a BLE sync. See "What shipped" below and `docs/SUPABASE.md`.)*
 3. **The ESP32 owns everything that must happen while nobody is watching** — coulomb integration inside awake windows, rest detection, OCV anchoring, crank triggering and capture, the dV/dI regression, parasitic-drain staircase sampling, and daily Arrhenius-weighted temperature rollups.
 4. **The app and cloud own everything whose constants are contested** — SoH trend fitting, the calendar/cycle/sulfation aging model, months-remaining, CCA calibration, alert thresholds — because ΔT_half, K_CCA and the SoH bands will all be retuned from fleet data and none of them should require a firmware OTA.
 5. **The device never stores or transmits a wall-clock time**; every record carries `(boot_id, rec_id, t_mono_ms)`, time anchors travel in the same record stream, and `ts_ms` is a *derived, recomputable* column in the databases — which is the only way to reconcile "telemetry is immutable" with "the RTC drifts 0.5–5 % across a parked week."
@@ -1123,6 +1154,8 @@ npm install zustand@^5.0.15 @tanstack/react-query@^5.101.4
 ---
 
 ## I. WHAT TO BUILD FIRST — a working demo with no hardware present
+
+> **HISTORICAL (banner dated 2026-10-01).** This is the week-1 plan, not the repository layout. The files it names as `src/ble/BleTransport.ts`, `src/ble/codec.ts` and `src/ble/MockTransport.ts` are `src/device/bleTransport.ts`, `src/device/codec.ts` and `src/device/simTransport.ts` (with `simEngine.ts`). The "six-vehicle demo fleet" and its time-travel scrubber do not exist in the shipped app: the simulator is test-only and simulated rows are removed on launch.
 
 **The goal of week 1 is a demo that is indistinguishable from a real device, built against the exact contract in section C, so that when hardware arrives the only thing that changes is one file.**
 

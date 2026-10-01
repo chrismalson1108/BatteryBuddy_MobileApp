@@ -355,3 +355,53 @@ describe('HARDWARE_FINDINGS no longer instructs the app repo to damage the built
     expect(arch).not.toMatch(/15\.2 kΩ voltage divider draws/);
   });
 });
+
+describe('ARCHITECTURE and SUPABASE say what was built (W2-111, W2-112, W2-118, W2-124)', () => {
+  const arch = read('docs/ARCHITECTURE.md');
+  const sb = read('docs/SUPABASE.md');
+  const allDocs = ['docs/ARCHITECTURE.md', 'docs/AGENT_BRIEF.md', 'docs/SUPABASE.md', 'docs/TESTFLIGHT.md', 'README.md', 'docs/REPRODUCE.md']
+    .map(read)
+    .join('\n');
+
+  it('has a what-shipped table that says the server notifier, WiFi and aging model were not built', () => {
+    expect(arch).toContain('## WHAT SHIPPED, SECTION BY SECTION');
+    const shipped = arch.slice(arch.indexOf('## WHAT SHIPPED'), arch.indexOf('## A. EXECUTIVE SUMMARY'));
+    expect(shipped).toMatch(/A\.1 device WiFi uplink \| \*\*Not shipped/);
+    expect(shipped).toMatch(/A\.2 .*\*\*Not built\.\*\*/);
+    expect(shipped).toMatch(/A\.4 aging model.*\*\*Not built\.\*\*/);
+    expect(shipped).toContain('is** installed'); // async-storage: the design said it is not
+    expect(shipped).toMatch(/E data model \| \*\*Not superseded/);
+  });
+
+  it('marks decision 2 (mandatory cloud, push) as intent that was not built', () => {
+    expect(arch).toMatch(/DESIGN INTENT, NOT BUILT, 2026-10-01/);
+  });
+
+  it('WiFi flash and power figures agree and use one unit: no mixed-unit "1.888 MB"', () => {
+    expect(allDocs).not.toMatch(/1\.888 MB/);
+    expect(allDocs).not.toMatch(/109\.3 % \(over by 146 KB\)/);
+    expect(arch).toContain('1,887,965 B (1.80 MiB, 120.0 %)');
+    expect(read('docs/research/fleet-cloud-notifications.md')).toContain('ESTIMATES, NOT MEASUREMENTS');
+    // the claim that "a 60 Ah battery dies in a week" is replaced by days-to-no-start against the 12 Ah reserve
+    expect(arch).not.toMatch(/kills a 60 Ah battery in a week/);
+  });
+
+  it('SUPABASE.md is written from the live schema, not the 2026-08 design', () => {
+    expect(sb).not.toContain('Raw samples never leave the phone');
+    expect(sb).not.toContain('14 policies');
+    expect(sb).not.toMatch(/Crank events are keyed `\(device_id, seq\)`/);
+    expect(sb).not.toContain('The **phone is the source of truth**');
+    expect(sb).toContain('(owner_id, device_id, seq)');
+    expect(sb).toContain('the phone is a cache of it');
+    expect(sb).toMatch(/purge_old_samples.*called by nothing/s);
+    expect(sb).toContain('`samples` table');
+    expect(sb).toMatch(/16 tables/);
+    expect(sb).toMatch(/24\s+policies/);
+  });
+
+  it('SUPABASE.md names the migration files it cites, and they exist', () => {
+    for (const f of sb.match(/\d{14}_[a-z_]+\.sql/g) ?? []) {
+      expect(fs.existsSync(path.join(ROOT, 'supabase', 'migrations', f))).toBe(true);
+    }
+  });
+});

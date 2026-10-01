@@ -5,7 +5,13 @@ with no account and no network. Cloud sync is additive, for the two things a
 phone-only design genuinely cannot do:
 
 - a fleet visible from more than one phone, and
-- a notification that arrives when you have *not* been near the vehicle.
+- a copy of your history that survives losing or reinstalling the phone.
+
+A third reason, a notification that arrives when you have *not* been near the
+vehicle, is the one the cloud was originally justified by and it is **not built**:
+there is no server-side rule evaluation, no `pg_cron`, no edge function and no push
+sender, and `push_tokens` is empty (`OPEN_WORK.md`, "Push / local notifications are
+NOT implemented").
 
 The device never talks to the cloud. The phone stays the transport of record.
 
@@ -154,36 +160,79 @@ That gets the whole schema up with no token and no keychain involvement.
 
 ## What the schema does
 
-`supabase/migrations/20260820120000_init.sql` mirrors `src/db/schema.ts`
-one-for-one — same column names, same types, epoch-second integers, text UUID
-keys — so the sync layer is a column copy rather than a translation.
+Facts here come from the migration files (`ls supabase/migrations | wc -l` prints
+the count; it was 26 on 2026-10-01, of which the last nine were written that day
+and are not yet applied to the live project) and from read-only queries on the live
+project on 2026-10-01. Re-run the query rather than trusting the figure.
 
-- **Every table is owner-scoped by row-level security.** 14 policies, and none of
-  them lets one user write another user's rows.
-- **Sharing is read-only.** `vehicle_shares` grants visibility; a fleet manager
-  can see a vehicle, never edit its history. Only a vehicle's owner can create
-  or remove a share, so nobody can grant themselves access to someone else's car.
+- **The schema mirrors `src/db/schema.ts` closely**, not one-for-one: same column
+  names and types, epoch-second integers, text UUID keys, so the sync layer is mostly
+  a column copy. The live project has 16 tables in `public`
+  (`select count(*) from pg_tables where schemaname = 'public'`), every one with row
+  level security enabled. Local-only columns are listed in
+  `__tests__/cloudSchemaDrift.test.ts`, which fails when the two drift.
+- **Every table is owner-scoped by row-level security.** The live project has 24
+  policies (`select count(*) from pg_policies where schemaname = 'public'`), and
+  none lets one user write another user's rows. The count moves when the pending
+  migrations are applied (`device_calibration` adds one); query it, do not copy it.
+- **Sharing is read-only.** `vehicle_shares` grants visibility; a fleet manager can
+  see a vehicle, never edit its history. Only a vehicle's owner can create or
+  remove a share.
 - **`can_read_vehicle()` is `SECURITY DEFINER` with a pinned `search_path`.**
-  Without the pin that function is a privilege-escalation vector, because a
-  caller could shadow the tables it reads.
-- **Crank events are keyed `(device_id, seq)`** — the device's own identity for
-  the event. That makes the upsert idempotent, which matters because a sync
-  interrupted halfway is the normal case, not the exception.
-- **Raw samples never leave the phone.** Only hourly rollups are mirrored; a
-  device logging every minute produces half a million rows a year, and the
-  long-range charts read rollups anyway.
+  Without the pin that function is a privilege-escalation vector, because a caller
+  could shadow the tables it reads. It is **not sharing-only**: six SELECT policies
+  call it (vehicles, devices, batteries, crank_events, alerts, waveforms), so it
+  cannot be dropped, and revoking `EXECUTE` from `authenticated` would fail every
+  read of those tables. On the live project `anon` can still execute it (it
+  returns false: `auth.uid()` is null); the unapplied
+  `20261001110000_privilege_hygiene.sql` revokes that, deliberately.
+- **Crank events are keyed `(owner_id, device_id, seq)`**, and the same triple keys
+  waveforms; devices are `(owner_id, device_id)`. The owner is part of the key
+  because a device id is only unique within an owner: the simulator's ids were
+  identical on every install, and a reinstall used to mint a new identity while the
+  old rows kept the ids (`20260820210000_owner_scoped_device_keys.sql`).
+  The upsert is idempotent, which matters because a sync interrupted halfway is the
+  normal case, not the exception.
+- **Raw samples DO reach the cloud, but only a window.** There is a `samples` table
+  (`(owner_id, device_id, epoch_s)`), and each sync re-sends the last 30 days of the
+  slow log (`src/lib/sync.ts`, `sampleCutoff`). Hourly rollups (`sample_rollups`) are
+  the long-range store. `purge_old_samples(keep_days)` exists to bound the table
+  and is **called by nothing**: there is no `pg_cron` (the extension is not
+  installed), so retention is a function nobody runs. It is `SECURITY INVOKER`, so
+  row level security scopes it to the caller's own rows, and until the pending
+  privilege migration is applied `anon` and `authenticated` can both execute it.
+  `samples.soc` is non-null only for the simulator device.
+- **Nothing server-side evaluates alerts or sends push.** Alerts are raised on the
+  phone inside a BLE sync; `alerts.notified_at` is NULL on every row and
+  `push_tokens` is empty. See `OPEN_WORK.md`.
 
 ## Direction of authority
 
-The **phone is the source of truth**. It holds everything the device ever
-reported; the cloud is a mirror. So push is the primary path, and pull only
-fills in vehicles this phone has never seen — existing local rows are never
-overwritten from the cloud, because the phone that took the reading knows more
-about it than the mirror does.
+**The account is the system of record, and the phone is a cache of it** - which is
+what `resetAll()`'s comment in `src/db/index.ts` and `pullEverything()` in
+`src/lib/sync.ts` both assume. A signed-in phone pushes everything it holds, and a
+phone that has none of it (a reinstall, a second phone) pulls it back: vehicles,
+batteries, device pairings, crank summaries, the 60 newest waveforms per device
+(older traces are fetched on demand), OCV readings.
 
-## Honest limitation of anonymous sign-in
+On a **conflict** the phone wins: every pull write is insert-if-absent, because the
+phone that took the reading knows more about it than the mirror does, and a pull
+that overwrote could roll back a measurement taken while offline. "Local wins a
+conflict" and "the account is the system of record" are not in tension: one is about
+what happens to a row both sides have, the other about where the data survives.
 
-An anonymous identity lives on one device. Reinstall the app and the cloud copy
-is orphaned. Linking an email later upgrades the *same* user row, so nothing has
-to be migrated when that lands — but until it does, treat cloud sync as a second
-view of this phone's data, not as a backup.
+## Accounts, and the anonymous leftovers
+
+The app no longer creates anonymous sessions: `ensureSession()` returns the
+existing session or null and never signs in (`src/lib/supabase.ts`), and the app asks
+for an email and password (or an email code) before it opens, so a session exists
+before anything syncs. Signing in therefore makes the cloud copy recoverable on a new
+install, which the earlier anonymous design could not do.
+
+Two caveats remain. `src/app/account.tsx` still handles the `'anonymous'` account
+state, because anonymous users already exist: on 2026-10-01, 21 of 23 rows in
+`auth.users` were anonymous (`select count(*) filter (where is_anonymous), count(*)
+from auth.users`). Their data is reachable only from the phone that created it, and
+signing out of one is permanent data loss. Whether anonymous sign-ins are also
+disabled in the Auth settings is a dashboard setting this repo cannot see; it is a
+product call for Chris.
