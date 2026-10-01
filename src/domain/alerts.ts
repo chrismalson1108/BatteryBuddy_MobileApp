@@ -37,13 +37,13 @@ import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } fro
 import { TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 import { isAdmissibleCrankRecord } from './crankAdmission';
-import { firmwareAtLeast } from './resetReason';
+import { firmwareAtLeast, resetReasonFromWire, resetReasonName } from './resetReason';
 
 export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
   | 'crank_weak' | 'no_start' | 'parasitic_drain' | 'alternator_low'
   | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme'
-  | 'sensor_fault' | 'alternator_fault';
+  | 'sensor_fault' | 'alternator_fault' | 'device_unstable';
 
 export type Severity = 'info' | 'warn' | 'critical';
 
@@ -97,6 +97,13 @@ export interface AlertContext {
    * old, so the caveat is shown rather than dropped.
    */
   firmware?: string | null;
+  /**
+   * Boots of this vehicle's monitor in the last UNSTABLE_WINDOW_S: link 'up'
+   * rows whose board uptime was under two minutes (DB.countRecentBoots), and
+   * the reset_reason of the newest of them (null when not reported - firmware
+   * before 0.26 sends 0). null/absent: not counted, so no device_unstable.
+   */
+  recentBoots?: { n6h: number; lastResetReason: number | null } | null;
 }
 
 /**
@@ -188,6 +195,17 @@ function sustained(ctx: AlertContext, kind: AlertKind, now: number): boolean {
   const first = ctx.firstSeen?.[kind];
   return first != null && now - first >= SUSTAIN.alternator;
 }
+
+/**
+ * device_unstable: this many boots inside one UNSTABLE_WINDOW_S window.
+ *
+ * ⚠️ ONE WINDOW IS THE HYSTERESIS. The alert clears only once fewer than three
+ * boots remain inside the trailing six hours, so a board that stops resetting
+ * stays flagged for up to six hours and one that keeps resetting never flaps.
+ * Three, not one: a battery swap or an OTA is a single legitimate boot.
+ */
+export const UNSTABLE_BOOTS = 3;
+export const UNSTABLE_WINDOW_S = 6 * 3600;
 
 /**
  * Currents that cannot physically occur in a PARKED car, in amps.
@@ -409,6 +427,22 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   }
 
   /* --------------------------- connectivity ------------------------ */
+  // ⚠️ AN OBSERVATION, NOT A DIAGNOSIS. A board resetting every two minutes
+  // looks "Live" almost all the time; the occasional "Reconnecting..." is
+  // indistinguishable from range loss, and device_silent cannot fire on a
+  // board that keeps coming back. The count is a fact; the cause is quoted
+  // from the board when it reports one and never guessed when it does not.
+  const rb = ctx.recentBoots;
+  if (rb && rb.n6h >= UNSTABLE_BOOTS) {
+    const cause = rb.lastResetReason == null ? null : resetReasonFromWire(rb.lastResetReason);
+    out.push({
+      kind: 'device_unstable',
+      severity: 'warn',
+      title: `${v}: the monitor keeps restarting`,
+      body: `It restarted ${rb.n6h} times in the last 6 hours. ${cause != null ? `Last reset cause: ${resetReasonName(cause)}.` : 'Firmware 0.26 or later reports why.'} Readings taken across a restart can be incomplete.`,
+    });
+  }
+
   if (ctx.lastSeenAt) {
     const days = (now - ctx.lastSeenAt) / 86400;
     if (days >= 7) {
