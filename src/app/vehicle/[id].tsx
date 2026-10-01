@@ -9,8 +9,9 @@ import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
-import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
-import { assessParasitic, fmtMilliamps, MIN_QUIESCENT_S } from '../../domain/parasitic';
+import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
+import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
+import { resetReasonLabel } from '../../domain/resetReason';
 import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
@@ -191,6 +192,21 @@ export default function VehicleScreen() {
     return (a - b) / (dtS / 86400);
   })();
 
+  // ⚠️ WHY IT DROPPED, WHILE IT IS RECONNECTING (appB:APP-RESET item 3).
+  // From the stored device row (STATUS byte 28, kept by upsertDevice), so it
+  // needs no live link - which is the one thing a reconnecting board lacks.
+  // Only a REPORTED FAULT is named: resetReasonLabel refuses the byte below
+  // firmware 0.26.0 and a power-on or OTA restart is not news. The
+  // parenthetical on the label is dropped here: 'main loop blocked' for a
+  // task watchdog is a guess - the 10 s watchdog also watches the sampler and
+  // IDLE0, and which one starved is unproven (firmware
+  // docs/RESET_INVESTIGATION_2026-10-01.md).
+  const lastRestart = (() => {
+    if (!reconnecting || device?.last_error_code == null) return null;
+    const r = resetReasonLabel(device.last_error_code, device.firmware ?? null);
+    return r.reported && r.fault ? r.label.replace(/\s*\(.*\)$/, '') : null;
+  })();
+
   const restedForDisplay = restedOcvForDisplay(ocv, Math.floor(Date.now() / 1000));
   const ocvTrend: TrendPoint[] = ocv
     .filter((o) => o.rested_s >= SETTLED_REST_S)
@@ -280,10 +296,16 @@ export default function VehicleScreen() {
       await refreshFleet();
       // The waveform count is worth saying out loud: it is the part that could
       // not have been recovered later, because the device ring holds twelve.
+      // ⚠️ AND THE ONES IT COULD NOT GET (APP-11 item 4). "0 waveforms" and
+      // "2 the board holds that this pass could not fetch" read identically;
+      // the board keeps them and the next sync asks again.
       Alert.alert(
         'Sync complete',
         `${r.cranks} new crank event${r.cranks === 1 ? '' : 's'}, ${r.samples} new readings`
-        + `${r.waveforms ? `, ${r.waveforms} waveform${r.waveforms === 1 ? '' : 's'} saved` : ''}.`,
+        + `${r.waveforms ? `, ${r.waveforms} waveform${r.waveforms === 1 ? '' : 's'} saved` : ''}.`
+        + (r.waveformsMissed > 0
+          ? `\n\n${r.waveformsMissed} trace${r.waveformsMissed === 1 ? '' : 's'} could not be downloaded; will retry.`
+          : ''),
       );
     } catch (e: any) {
       Alert.alert('Sync failed', e?.message ?? String(e));
@@ -326,6 +348,7 @@ export default function VehicleScreen() {
           reconnecting={reconnecting}
           attempts={reconnectAttempts}
           onStopRetrying={stopReconnecting}
+          lastRestart={lastRestart}
         />
 
         {syncProgress ? (
@@ -897,6 +920,12 @@ function ParkedDrawCard({
     // to judge.
     zeroed: zeroed === 1,
     ratedAh,
+    // ⚠️ FROM THE ROW, OR THE CARD CAN NEVER BAND 'high' AND NEVER SAYS WHY.
+    // Not passed, this was undefined = rectified for every board: a 0.28 net
+    // integral read 'Elevated, upper bound', and the distinction the firmware
+    // announces in RawState byte 2 was thrown away. null (pre-0.28, or a row
+    // from before the column) stays null: rectified, never 'high' (W2-085).
+    parkRestIsNet: raw?.park_rest_net == null ? null : raw.park_rest_net === 1,
   });
 
   const colour = v.kind === 'assessed'
@@ -939,11 +968,13 @@ function fmtParked(seconds: number): string {
 }
 
 function ConnectionBanner({
-  isLive, phase, deviceLabel, onConnect, onDisconnect, reconnecting, attempts, onStopRetrying,
+  isLive, phase, deviceLabel, onConnect, onDisconnect, reconnecting, attempts, onStopRetrying, lastRestart,
 }: {
   isLive: boolean; phase: string; deviceLabel: string | null;
   onConnect: () => void; onDisconnect: () => void;
   reconnecting: boolean; attempts: number; onStopRetrying: () => void;
+  /** A reported fault reset cause ('task watchdog'), shown while reconnecting; null otherwise. */
+  lastRestart: string | null;
 }) {
   const t = useTheme();
   const connecting = ['connecting', 'discovering', 'scanning'].includes(phase);
@@ -971,6 +1002,9 @@ function ConnectionBanner({
       <Pressable style={{ flex: 1 }} onPress={isLive ? onDisconnect : onConnect}>
         <Text style={[T.label, { color }]}>{title}</Text>
         <Caption>{detail}</Caption>
+        {lastRestart && reconnecting && !isLive ? (
+          <Caption style={{ color: t.watch }}>{`Last restart: ${lastRestart}`}</Caption>
+        ) : null}
       </Pressable>
       {reconnecting && !isLive ? (
         <Pressable
@@ -1016,8 +1050,8 @@ function LiveCard({ telemetry, zeroed, restedSeconds }: {
   const volts = telemetry.volts;
   const amps = telemetry.amps;
   const mA = amps != null ? Math.abs(amps) * 1000 : null;
-  const drainConcern = zeroed === 1 && restedSeconds >= MIN_QUIESCENT_S
-    && atRest && mA != null && mA > PARASITIC.concernMa;
+  // ONE gate and ONE threshold table, parasitic.ts's (W2-085(b)).
+  const drainConcern = liveDrainConcern({ amps, atRest, restedSeconds, zeroed: zeroed === 1 });
   const caveat = atRest && amps != null ? currentCaveat(zeroed) : null;
   const altBad = running && volts != null
     && (volts < ALTERNATOR_OK.min || volts > ALTERNATOR_OK.max);
@@ -1049,7 +1083,7 @@ function LiveCard({ telemetry, zeroed, restedSeconds }: {
       ) : null}
       {drainConcern ? (
         <Caption style={{ marginTop: space.sm, color: t.watch }}>
-          {mA.toFixed(0)} mA is drawing with everything off — normal is under {PARASITIC.normalMa} mA.
+          {mA!.toFixed(0)} mA is drawing with everything off — normal is under {Math.round(PARASITIC_NORMAL_A * 1000)} mA.
         </Caption>
       ) : caveat ? (
         <Caption style={{ marginTop: space.sm }}>{caveat}</Caption>

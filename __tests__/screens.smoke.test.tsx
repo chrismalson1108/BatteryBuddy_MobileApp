@@ -17,7 +17,11 @@
  *     0.25.0's byte, and names a task watchdog on 0.27.0 (appB:APP-RESET);
  *   - crank: no CCA implied for a crank with no temperature (W2-091);
  *   - fleet tab: a database that would not open is a card with a Retry, not
- *     "No vehicles yet" (W2-056, appA:APP-15).
+ *     "No vehicles yet" (W2-056, appA:APP-15);
+ *   - vehicle, again: a sync that missed traces says so (APP-11), a rectified
+ *     park integral is never banded 'Too high' while a net one can be
+ *     (W2-085), a charging current is not "drawing", and a fault restart is
+ *     named while reconnecting (APP-RESET item 3).
  *
  * This is a smoke test, not a substitute for opening the screens on a phone:
  * the mocks below stand in for the router, the radio and the cloud.
@@ -71,11 +75,13 @@ jest.mock('expo-sharing', () => ({}));
 // The fleet tab reads insets; the library ships this mock for exactly that.
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
+import { Alert } from 'react-native';
 import * as DB from '../src/db';
 import { TFlag } from '../src/device/contract';
 import {
-  FIX, fixtureStore, fixtureTransport, patchFixtureDevice, resetFixture, seedDatabase,
+  FIX, fixtureStore, fixtureTelemetry, fixtureTransport, patchFixtureDevice, resetFixture, seedDatabase,
 } from '../test-utils/storeFixture';
+import { fakeRawState } from '../test-utils/fakeTransport';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -368,5 +374,114 @@ describe('(tabs)/index - the fleet tab', () => {
     const { text } = await render(<F />);
     expect(text).toContain('No vehicles yet');
     expect(text).not.toContain('could not open its database');
+  });
+});
+
+/*
+ * These write estimator rows into the shared database, so they run last: the
+ * newest row wins latestEstimatorState, and each test writes a newer one.
+ */
+describe('vehicle/[id] - sync result, parked draw, live caption, last restart', () => {
+  const Screen = () => require('../src/app/vehicle/[id]').default;
+  let readAt = Math.floor(Date.now() / 1000) + 1000;
+
+  /** A park of two hours at 200 mA out of the battery, as the board reports it. */
+  async function parkedAt200mA(parkRestIsNet: boolean | null) {
+    readAt += 10;
+    await DB.recordEstimatorState(FIX.deviceId, {
+      ...fakeRawState({ parkRestAs: -0.2 * 7200, parkRestSeconds: 7200, parkAs: -0.2 * 7200, parkSeconds: 7200 }),
+      parkRestIsNet,
+    }, readAt);
+  }
+
+  it('a sync that could not fetch every trace says so (APP-11 item 4)', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      fixtureStore.setState({
+        sync: jest.fn(async () => ({ cranks: 1, samples: 40, waveforms: 1, waveformsMissed: 2 })),
+      });
+      setParams({ id: FIX.vehicleId });
+      const V = Screen();
+      const { tree } = await render(<V />);
+      const button = tree.root.findAll((n) => n.props?.label === 'Sync now' && typeof n.props?.onPress === 'function')[0];
+      expect(button).toBeDefined();
+      await act(async () => { await button.props.onPress(); });
+      const [, body] = alert.mock.calls[alert.mock.calls.length - 1];
+      expect(body).toContain('2 traces could not be downloaded; will retry');
+    } finally { alert.mockRestore(); }
+  });
+
+  it('control: a sync that missed nothing does not mention it', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      fixtureStore.setState({
+        sync: jest.fn(async () => ({ cranks: 1, samples: 40, waveforms: 1, waveformsMissed: 0 })),
+      });
+      setParams({ id: FIX.vehicleId });
+      const V = Screen();
+      const { tree } = await render(<V />);
+      const button = tree.root.findAll((n) => n.props?.label === 'Sync now' && typeof n.props?.onPress === 'function')[0];
+      await act(async () => { await button.props.onPress(); });
+      const [, body] = alert.mock.calls[alert.mock.calls.length - 1];
+      expect(body).not.toContain('could not be downloaded');
+    } finally { alert.mockRestore(); }
+  });
+
+  it('a NET (0.28) park integral on a zeroed board is banded Too high (W2-085)', async () => {
+    await parkedAt200mA(true);
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('Parked current');
+    expect(text).toContain('Too high');
+    expect(text).not.toContain('upper bound');
+  });
+
+  it('a RECTIFIED (pre-0.28) park integral is an upper bound, never Too high', async () => {
+    await parkedAt200mA(false);
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('upper bound');
+    expect(text).not.toContain('Too high');
+  });
+
+  it('a charging current at rest is not "drawing with everything off"', async () => {
+    // Zeroed and rested two hours, so only the sign stands between +200 mA
+    // (a trickle charger) and an accusation.
+    patchFixtureDevice({ zeroed: 1 });
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: 0.2 }) });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('Right now');
+    expect(text).not.toContain('drawing with everything off');
+  });
+
+  it('names a fault restart while reconnecting, on firmware that reports one (APP-RESET item 3)', async () => {
+    patchFixtureDevice({ firmware: '0.27.0', last_error_code: 6 });
+    fixtureStore.setState({ reconnecting: true, connection: { phase: 'idle' }, activeDeviceId: null });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('Reconnecting');
+    expect(text).toContain('Last restart: task watchdog');
+    // The board does not know WHICH task starved; the screen must not say.
+    expect(text).not.toContain('main loop blocked');
+  });
+
+  it("control: 0.25.0's reset byte is not interpreted, and a power-on is not a fault", async () => {
+    fixtureStore.setState({ reconnecting: true, connection: { phase: 'idle' }, activeDeviceId: null });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);        // fixture: 0.25.0, code 6
+    expect(text).toContain('Reconnecting');
+    expect(text).not.toContain('Last restart');
+
+    patchFixtureDevice({ firmware: '0.27.0', last_error_code: 1 });
+    const { text: t2 } = await render(<V />);
+    expect(t2).not.toContain('Last restart');
   });
 });

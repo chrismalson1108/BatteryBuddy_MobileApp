@@ -101,6 +101,32 @@ export type ParasiticVerdict =
 /** Modules keep talking after key-off; below this a mean means nothing. */
 export const MIN_QUIESCENT_S = 1800;
 
+/**
+ * May the vehicle screen's live "drawing with everything off" caption accuse
+ * the car? (W2-085(b))
+ *
+ * ⚠️ THE SAME GATES AS assessParasitic, ON ONE INSTANT. The caption printed
+ * whatever the telemetry current was, from its own copy of the thresholds:
+ * on an unzeroed board, seconds after key-off, and for a CHARGING current
+ * (it compared the magnitude). Now it needs all of: a zeroed channel (the
+ * worst-case offset is CURRENT_OFFSET_WORST_CASE_A, above every line here),
+ * MIN_QUIESCENT_S of rest, the board saying the car is at rest, and a
+ * DISCHARGE above PARASITIC_CONCERN_A. Unknown zeroed is unzeroed.
+ */
+export function liveDrainConcern(i: {
+  /** Telemetry current, amps, negative = out of the battery; null = no reading. */
+  amps: number | null;
+  /** TFlag.AT_REST. */
+  atRest: boolean;
+  /** Seconds the board has been resting. */
+  restedSeconds: number;
+  /** devices.zeroed === 1. */
+  zeroed: boolean;
+}): boolean {
+  return i.zeroed && i.atRest && i.restedSeconds >= MIN_QUIESCENT_S
+    && i.amps != null && Number.isFinite(i.amps) && -i.amps > PARASITIC_CONCERN_A;
+}
+
 /** Mean quiescent draw in AMPS, positive, or null when it cannot be computed. */
 export function quiescentDrawAmps(i: ParasiticInput): number | null {
   if (i.parkRestAs == null || i.parkRestSeconds == null) return null;
