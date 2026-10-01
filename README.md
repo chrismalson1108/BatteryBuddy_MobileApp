@@ -2,8 +2,7 @@
 
 A mobile app for a 12 V lead-acid starter-battery monitor, by **Impulse Engineering**.
 
-It connects to an ESP32-based sensing board over BLE (and WiFi once provisioned),
-commissions it against a specific battery, and reports **state of charge**,
+It connects to an ESP32-based sensing board over BLE, commissions it against a specific battery, and reports **state of charge**,
 **state of health**, and every **cranking event** — across a fleet of vehicles.
 
 ---
@@ -40,20 +39,27 @@ error. That single hardware choice is what makes the health estimate defensible.
 
 ### Without any hardware
 
-The app ships a **device simulator** that runs a physical model of a battery in a
-vehicle — OCV behaviour, surface charge, parasitic drain, crank waveforms with a
-locked-rotor inrush transient, and degradation over time. It implements the same
-`Transport` interface the BLE stack does, so every screen is exercised for real.
+There is **no hardware-free demo path** in the shipped app. Earlier versions had a
+"Load demo fleet" button; it is gone, and simulated rows are purged on every
+launch (`src/state/store.ts`, "SYNTHETIC ROWS ARE REMOVED ON EVERY LAUNCH"),
+because they were indistinguishable from real vehicles in the fleet list and in an
+exported CSV. The device simulator (`SimTransport`, `SimEngine`) is **test-only**:
+it runs a physical model of a battery in a vehicle behind the same `Transport`
+interface the BLE stack uses, and the jest suites drive it. So on a machine with
+no board, what you can run is the checks:
 
 ```bash
-npm install
-npx expo start
+npm ci
+npx tsc --noEmit && npx jest
 ```
 
-Then **Load demo fleet** on the empty state. Three vehicles appear in good /
-watch / replace condition. `Live diagnostics` has controls to start the engine,
-switch the battery's condition, and run the clock at up to 3600× so a week of
-parasitic drain plays out in seconds.
+and `docs/REPRODUCE.md` says what that proves and what it does not. Launching the
+app (`npx expo start`) on a Mac with no board and no iPhone reaches empty screens.
+The BLE scan screen (`src/app/connect.tsx`) still carries wording about "simulated
+monitors" that is stale; fixing it is a JS-only change. `app.json` also still has an
+`NSLocalNetworkUsageDescription` promising local-network discovery that does not
+exist (no Bonjour service, no mDNS code, so no prompt appears); removing it changes
+native config and waits for the next native build.
 
 ### On a real iPhone (required for BLE)
 
@@ -97,7 +103,7 @@ src/
   state/      zustand store
   ui/         theme, components, charts
   app/        expo-router screens
-docs/         ARCHITECTURE.md, HARDWARE_FINDINGS.md, research/
+docs/         ARCHITECTURE.md (design history), HARDWARE_FINDINGS.md, REPRODUCE.md, research/
 ```
 
 **`src/device/contract.ts` is the contract the firmware team builds against.**
@@ -141,8 +147,9 @@ for the same physical cause. Both are asserted against now.
 
 | Read | When |
 |---|---|
-| firmware | Lives in its own repo, `LukeVoelker/Senior-Design-2336-BatteryBuddy` (PlatformIO/Arduino). The embedded ESP-IDF copy that used to sit in `firmware/` was a dead prototype and was removed in 24488c9. |
-| `docs/HARDWARE_FINDINGS.md` | **Before trusting a current reading.** Three P0 bench gates on the V1 board. |
-| `docs/ARCHITECTURE.md` | The full system design, device contract, estimation spec and risk register. |
-| `docs/research/` | The six underlying research reports, each fact-checked and carrying its own corrections list. |
+| firmware | Lives in its own repo, `LukeVoelker/Senior-Design-2336-BatteryBuddy` (PlatformIO/Arduino). The ESP-IDF prototype that used to sit in `firmware/` was a dead prototype: its sources were removed in 24488c9, and the build products that re-appeared in 2e4552d were removed again (`git log --diff-filter=D -- firmware`). |
+| `docs/HARDWARE_FINDINGS.md` | **Before trusting a current reading.** Written against the 2026-08-20 schematic, not the board that was built; its banner says where the as-built facts are (the firmware repo's `docs/HARDWARE_FINDINGS.md` and the hardware repo's `docs/V2-CHANGE-LIST.md`). The one live warning in it: the current channel has never been zeroed. |
+| `docs/ARCHITECTURE.md` | **Design history** (2026-08-20 design intent), not the specification. The wire contract is `src/device/contract.ts` plus the firmware's `lib/Ble/src/Ble.cpp`; the security section says plainly that BLE has no bonding or authentication. |
+| `docs/REPRODUCE.md` | What a third party can verify with a clone and no hardware, the simultaneous-sampling evidence, and what cannot be reproduced. |
+| `docs/research/` | The six underlying research reports, each fact-checked and carrying its own corrections list. Dated snapshots: several carry correction banners where the as-built board differs. |
 | `docs/SUPABASE.md` | Optional cloud sync, and keeping this repo's Supabase CLI isolated from GoHustlr's. **Read before running any `supabase` command here.** |

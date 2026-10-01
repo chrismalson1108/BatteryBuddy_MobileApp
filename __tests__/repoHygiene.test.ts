@@ -270,3 +270,47 @@ describe('TESTFLIGHT.md says how to withdraw a firmware release (W1-039)', () =>
     expect(doc).toMatch(/0\.8\.0, 0\.20\.0 and 0\.24\.0 were never published/);
   });
 });
+
+describe('the guides say only true, derivable things (W1-105, W2-123, W2-113, W2-109)', () => {
+  const brief = read('docs/AGENT_BRIEF.md');
+  const readme = read('README.md');
+
+  it('AGENT_BRIEF names the real firmware gate, not a nonexistent PlatformIO env', () => {
+    expect(brief).toContain('scripts/run_host_tests.sh');
+    expect(brief).not.toMatch(/pio test(?! -e native\`)/);
+    expect(brief).toContain('there is no `pio test -e native`');
+  });
+
+  it('AGENT_BRIEF derives versions with commands and carries no frozen "true today" block', () => {
+    expect(brief).not.toContain('Facts that are true today');
+    expect(brief).toContain('grep JS_BUILD src/version.ts');
+    expect(brief).toContain('ls supabase/migrations | wc -l');
+    expect(brief).toMatch(/kMajor\|kMinor\|kPatch/);
+  });
+
+  it('the CDR windows say what they are measured from', () => {
+    expect(brief).toContain('since the load came off');
+    expect(brief).not.toContain('after a five-minute settle');
+  });
+
+  it('AGENT_BRIEF keeps --record as its own step after the publish', () => {
+    expect(brief.indexOf('--record')).toBeGreaterThan(brief.indexOf('eas-cli update'));
+  });
+
+  it('flash figures use one unit: the 1.5 MiB slot, never "1.888 MB against 1.5 MB"', () => {
+    expect(brief).not.toMatch(/1\.888 MB/);
+    expect(brief).toContain('1,887,965 B (1.80 MiB)');
+    expect(brief).toContain('120.0 %');
+  });
+
+  it('README no longer sends a reader to a demo button that does not exist', () => {
+    expect(readme).not.toContain('Then **Load demo fleet**');
+    expect(readme).toMatch(/no hardware-free demo path/);
+    expect(readme).not.toMatch(/and WiFi once provisioned/);
+  });
+
+  it('README calls ARCHITECTURE design history and does not advertise the P0 bench gates', () => {
+    expect(readme).toContain('Design history');
+    expect(readme).not.toContain('Three P0 bench gates');
+  });
+});
