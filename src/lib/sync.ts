@@ -496,9 +496,16 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
     // Only rows the cloud itself had no battery for are adopted - those are
     // genuinely unassigned, the same state a pre-commissioning local download
     // leaves behind.
+    //
+    // ⚠️ WITH THE SAME BOUNDARY THE CONNECT PATH USES (W1-075). Unbounded,
+    // this ran on every sync and handed the new battery every NULL crank -
+    // including the old battery's last starts, downloaded after the swap and
+    // left NULL by insertCranks precisely because they predate it - so they
+    // fed the new battery's permanent baseline. attributionStart is null for
+    // a vehicle's first battery, which keeps the adopt-everything behaviour.
     if (d.vehicle_id) {
       const bat = await DB.currentBattery(d.vehicle_id);
-      if (bat) await DB.adoptOrphanCranks(id, bat.id);
+      if (bat) await DB.adoptOrphanCranks(id, bat.id, await DB.attributionStart(bat.id, d.vehicle_id));
     }
     const seen = newestSyncedAt(remoteC);
     if (seen != null) await DB.setSyncWatermark('pull:crank_events', id, Math.max(crankMark, seen));
