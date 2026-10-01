@@ -822,6 +822,30 @@ export async function recordLinkEvent(
   );
 }
 
+/**
+ * How often the board has (re)booted recently, from the 'up' rows whose
+ * uptime says it had only just started, and the reset cause of the newest.
+ *
+ * ⚠️ A BOOT IS AN UPTIME UNDER TWO MINUTES ON RECONNECT, not any reconnect:
+ * a link that drops and comes back to a board that has been up for an hour is
+ * a radio problem, not a restart, and must not feed the "keeps restarting"
+ * alert. An 'up' with no uptime recorded - firmware before STATUS carried
+ * it, or a readStatus that failed - is not evidence of either. lastResetReason
+ * is that of the newest recent BOOT, which on a 0.25.0 board is null: "last
+ * cause unknown" is the honest answer, not the most recent row that happened
+ * to carry one. 120 000 ms is src/domain/resetReason.ts's isRecentBoot bound.
+ */
+export async function countRecentBoots(
+  deviceId: string, sinceEpoch: number,
+): Promise<{ n: number; lastResetReason: number | null }> {
+  const d = await db();
+  const where = "device_id = ? AND event = 'up' AND epoch_s >= ? AND uptime_ms IS NOT NULL AND uptime_ms < 120000";
+  const n = await d.getFirstAsync<{ n: number }>(`SELECT COUNT(*) n FROM link_events WHERE ${where}`, [deviceId, sinceEpoch]);
+  const last = await d.getFirstAsync<{ reset_reason: number | null }>(
+    `SELECT reset_reason FROM link_events WHERE ${where} ORDER BY epoch_s DESC LIMIT 1`, [deviceId, sinceEpoch]);
+  return { n: n?.n ?? 0, lastResetReason: last?.reset_reason ?? null };
+}
+
 export async function listLinkEvents(
   deviceId: string, sinceEpoch: number, untilEpoch = nowS(),
 ): Promise<LinkEventRow[]> {
@@ -1098,6 +1122,21 @@ export async function listAlerts(includeAcknowledged = false): Promise<AlertRow[
     ? d.getAllAsync<AlertRow>('SELECT * FROM alerts ORDER BY created_at DESC LIMIT 200')
     : d.getAllAsync<AlertRow>(
         SQL_LIST_OPEN, [nowS()]);
+}
+
+/**
+ * The kinds currently on the books for a vehicle - unresolved, whether or
+ * not acknowledged - so the alerts pass can decide what to keep open.
+ *
+ * Same predicate as SQL_FIND_LIVE (alertSql.ts), applied to the whole
+ * vehicle: `resolved_at IS NULL` and nothing about acknowledgement or snooze,
+ * because the question is which CONDITIONS are recorded, not which the user
+ * is being shown. `vehicle_id IS ?` so a null vehicle matches null, as there.
+ */
+export async function listOpenAlertKinds(vehicleId: Id | null): Promise<string[]> {
+  const rows = await (await db()).getAllAsync<{ kind: string }>(
+    'SELECT DISTINCT kind FROM alerts WHERE vehicle_id IS ? AND resolved_at IS NULL', [vehicleId]);
+  return rows.map((r) => r.kind);
 }
 
 export async function acknowledgeAlert(id: Id): Promise<void> {

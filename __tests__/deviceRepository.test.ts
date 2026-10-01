@@ -101,3 +101,59 @@ describe('APP-02: upsertDevice keeps the board\'s health columns', () => {
     expect(row.last_seen_at).toBe(T);
   });
 });
+
+describe('APP-03: countRecentBoots', () => {
+  test('counts recent "up" rows whose uptime says the board had just booted, newest reason first', async () => {
+    const DB = fresh();
+    const H = 3600;
+    // Four boots in the last hour (uptime 5 s), one reconnect to a long-running
+    // board (uptime 1 h), one boot an age ago, and a 'down' that must not count.
+    await DB.recordLinkEvent(DEV, 'up', null, T - 50 * 60, { resetReason: 6, uptimeMs: 5000 });
+    await DB.recordLinkEvent(DEV, 'up', null, T - 40 * 60, { resetReason: 6, uptimeMs: 5000 });
+    await DB.recordLinkEvent(DEV, 'up', null, T - 30 * 60, { resetReason: 9, uptimeMs: 5000 });
+    await DB.recordLinkEvent(DEV, 'up', null, T - 20 * 60, { resetReason: null, uptimeMs: 5000 });  // 0.25.0: no reason
+    await DB.recordLinkEvent(DEV, 'up', null, T - 10 * 60, { resetReason: 1, uptimeMs: 3_600_000 });
+    await DB.recordLinkEvent(DEV, 'down', null, T - 5 * 60, { resetReason: 4, uptimeMs: 10 });
+    await DB.recordLinkEvent(DEV, 'up', null, T - 7 * H, { resetReason: 4, uptimeMs: 5000 });
+    await DB.recordLinkEvent('441d645096ae', 'up', null, T - 60, { resetReason: 5, uptimeMs: 10 });
+
+    const r = await DB.countRecentBoots(DEV, T - 6 * H);
+    expect(r.n).toBe(4);
+    // The newest recent BOOT - the 0.25.0 board that said nothing - not the
+    // newest 'up' (uptime 1 h) and not the newest row that happens to carry a
+    // reason. "Last reset cause unknown" is the honest answer there.
+    expect(r.lastResetReason).toBeNull();
+
+    expect(await DB.countRecentBoots(DEV, T - 35 * 60)).toEqual({ n: 2, lastResetReason: null });
+    expect(await DB.countRecentBoots(DEV, T - 25 * 60)).toEqual({ n: 1, lastResetReason: null });
+    expect(await DB.countRecentBoots(DEV, T)).toEqual({ n: 0, lastResetReason: null });
+  });
+
+  test('an "up" with no uptime recorded is not a boot', async () => {
+    // Firmware before the STATUS read, or a readStatus that failed: unknown
+    // uptime is not evidence of a restart.
+    const DB = fresh();
+    await DB.recordLinkEvent(DEV, 'up', null, T - 60);
+    await DB.recordLinkEvent(DEV, 'up', null, T - 30, { resetReason: 6, uptimeMs: null });
+    expect(await DB.countRecentBoots(DEV, T - 3600)).toEqual({ n: 0, lastResetReason: null });
+  });
+});
+
+describe('listOpenAlertKinds', () => {
+  test('is the set of kinds with an unresolved alert on this vehicle, acknowledged or not', async () => {
+    const DB = fresh();
+    const v = await DB.createVehicle({ name: 'Ute' });
+    const w = await DB.createVehicle({ name: 'Van' });
+    const base = { vehicle_id: v, device_id: DEV, severity: 'warn' as const, title: 't', body: null };
+    const a = (await DB.raiseAlert({ ...base, kind: 'weak_start' }))!;
+    await DB.raiseAlert({ ...base, kind: 'low_charge' });
+    await DB.raiseAlert({ ...base, kind: 'parasitic' });
+    await DB.raiseAlert({ ...base, vehicle_id: w, kind: 'alternator_fault' });
+    await DB.acknowledgeAlert(a);                       // acknowledged: still open
+    await DB.resolveMissingAlerts(v, ['weak_start', 'low_charge']);  // parasitic resolved
+
+    expect((await DB.listOpenAlertKinds(v)).sort()).toEqual(['low_charge', 'weak_start']);
+    expect(await DB.listOpenAlertKinds(w)).toEqual(['alternator_fault']);
+    expect(await DB.listOpenAlertKinds('nobody')).toEqual([]);
+  });
+});
