@@ -1264,6 +1264,14 @@ export interface OcvRow {
   temp_c: number | null;
   soc: number | null;
   rested_s: number;
+  /**
+   * Which OCV -> SoC curve produced `soc` ('bci-v1' from 2026-10-01). A stored
+   * soc is what the app told the user at the time and is never recomputed, so
+   * without this every row written before the curve changed is ambiguous.
+   * NULL = written before the column existed, i.e. the superseded line. LOCAL
+   * ONLY: the cloud keeps soc as the method at write time.
+   */
+  soc_method: string | null;
 }
 
 /**
@@ -1279,7 +1287,9 @@ export interface OcvRow {
  */
 export async function recordOcv(
   deviceId: string,
-  r: { epochS: number; volts: number; tempC: number | null; soc: number | null; restedS: number },
+  r: { epochS: number; volts: number; tempC: number | null; soc: number | null; restedS: number;
+       /** See OcvRow.soc_method. Optional so the cloud pull, which has no method, can omit it. */
+       socMethod?: string | null },
   minGapSeconds = 3600,
 ): Promise<boolean> {
   const d = await db();
@@ -1292,9 +1302,9 @@ export async function recordOcv(
         { epochS: r.epochS, restedS: r.restedS },
         minGapSeconds)) return false;
   await d.runAsync(
-    `INSERT OR REPLACE INTO ocv_readings (device_id,epoch_s,volts,temp_c,soc,rested_s)
-     VALUES (?,?,?,?,?,?)`,
-    [deviceId, r.epochS, r.volts, r.tempC, r.soc, r.restedS]);
+    `INSERT OR REPLACE INTO ocv_readings (device_id,epoch_s,volts,temp_c,soc,rested_s,soc_method)
+     VALUES (?,?,?,?,?,?,?)`,
+    [deviceId, r.epochS, r.volts, r.tempC, r.soc, r.restedS, r.socMethod ?? null]);
   return true;
 }
 

@@ -229,3 +229,15 @@ describe('APP-06/07: incremental push and batched pull', () => {
     expect(await DB.insertCloudEstimatorStates([])).toBe(0);
   });
 });
+
+describe('X-01: an OCV row says which curve produced its soc', () => {
+  test('recordOcv stores soc_method when given, NULL when not, and listOcv returns it', async () => {
+    const DB = fresh();
+    expect(await DB.recordOcv(DEV, { epochS: T - 7200, volts: 12.50, tempC: 20, soc: 0.78, restedS: 4000 }, 0)).toBe(true);
+    expect(await DB.recordOcv(DEV, { epochS: T, volts: 12.52, tempC: 21, soc: 0.81, restedS: 4000, socMethod: 'bci-v1' }, 0)).toBe(true);
+    const rows = await DB.listOcv(DEV);
+    expect(rows.map((r) => [r.epoch_s, r.soc_method])).toEqual([[T, 'bci-v1'], [T - 7200, null]]);
+    // Rate-limiting is unchanged by the extra field.
+    expect(await DB.recordOcv(DEV, { epochS: T + 60, volts: 12.52, tempC: 21, soc: 0.81, restedS: 4000, socMethod: 'bci-v1' })).toBe(false);
+  });
+});
