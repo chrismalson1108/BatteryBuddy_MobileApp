@@ -691,6 +691,12 @@ describe('the README states the caveats a reader needs (W2-068, W2-072)', () => 
     expect(r).toContain('2.268');
   });
 
+  test('the estimator flags anchored and park_open have a units line (W2-068)', () => {
+    const r = readme(1);
+    expect(r).toMatch(/^  anchored /m);
+    expect(r).toMatch(/^  park_open /m);
+  });
+
   test('says which clock stamped which file', () => {
     const r = readme(1);
     expect(r).toContain('board clock');
@@ -816,5 +822,29 @@ describe('deviceStems', () => {
       { device_id: 'C3-bb:96AE', vehicle_id: 'v1' },
     ], [{ id: 'v1', name: 'Truck' }]);
     expect([...st.values()]).toEqual(['truck', 'truck-b96AE', 'truck-b96AE-2']);
+  });
+
+  test('a vehicle named like another\'s link file cannot collide with it', () => {
+    // 'Truck' writes samples/truck-link.csv for its link events; a vehicle
+    // called 'Truck link' slugs to the same stem. Before, the duplicate check
+    // refused the whole export - in either listing order.
+    const veh = (id: string, name: string) =>
+      ({ id, name, make: null, model: null, year: null, vin: null, plate: null, archived_at: null });
+    const s = (t: number) => [{ epoch_s: t, volts: 12.5, amps: -0.05, temp_c: 21, soc: 0.73 }];
+    const ev = [{ epoch_s: 1_790_000_500, event: 'up', reason: 'reconnected' }];
+    for (const order of [['v1', 'v2'], ['v2', 'v1']]) {
+      const devs = order.map((v) => ({ device_id: `dev-${v}`, vehicle_id: v,
+                                       firmware: '0.27.1', transport: 'ble' }));
+      const d = input({
+        vehicles: [veh('v1', 'Truck'), veh('v2', 'Truck link')],
+        devices: devs,
+        samples: { 'dev-v1': s(1_790_000_200), 'dev-v2': s(1_790_000_300) },
+        linkEvents: { 'dev-v1': ev, 'dev-v2': ev } as any,
+      });
+      const es = buildExport(all, d);
+      const sampleFiles = names(es).filter((n) => n.startsWith('samples/'));
+      expect(sampleFiles).toHaveLength(4);
+      expect(new Set(sampleFiles).size).toBe(4);
+    }
   });
 });

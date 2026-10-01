@@ -185,13 +185,21 @@ export function deviceStems(
 ): Map<string, string> {
   const stems = new Map<string, string>();
   const taken = new Set<string>();
+  // ⚠️ A STEM ALSO CLASHES WITH ANOTHER STEM'S DERIVED NAMES. samples/ holds
+  // both '<stem>.csv' and '<stem>-link.csv', so a vehicle called 'Truck link'
+  // and the link file of one called 'Truck' would be the same entry, and the
+  // duplicate check in buildExport would refuse the whole export. The other
+  // derived names ('-crank-<seq>', '-resting-voltage') share a folder only
+  // with names carrying the same suffix, so two of them cannot meet.
+  const clashes = (stem: string) => taken.has(stem) || taken.has(`${stem}-link`)
+      || (stem.endsWith('-link') && taken.has(stem.slice(0, -'-link'.length)));
   for (const dv of devices) {
     if (stems.has(dv.device_id)) continue;
     const v = dv.vehicle_id ? vehicles.find((x) => x.id === dv.vehicle_id) : null;
     const base = slug(v?.name ?? dv.device_id);
     const tail = dv.device_id.slice(-6).replace(/[^A-Za-z0-9]/g, '') || 'device';
-    let stem = taken.has(base) ? `${base}-${tail}` : base;
-    for (let k = 2; taken.has(stem); k++) stem = `${base}-${tail}-${k}`;
+    let stem = clashes(base) ? `${base}-${tail}` : base;
+    for (let k = 2; clashes(stem); k++) stem = `${base}-${tail}-${k}`;
     taken.add(stem);
     stems.set(dv.device_id, stem);
   }
@@ -573,9 +581,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   // which is exactly the wrong thing when a section came back empty.
   out.unshift(textEntry('README.txt', readme(sel, d, devices, counts, notes)));
 
-  // ⚠️ REFUSED, NOT WRITTEN, IF ANY TWO ENTRIES SHARE A NAME. deviceStems makes
-  // that impossible today; this is what stops a future section from bringing
-  // the silent overwrite back. A thrown export reaches the screen's
+  // ⚠️ REFUSED, NOT WRITTEN, IF ANY TWO ENTRIES SHARE A NAME. deviceStems keeps
+  // the plain stems and the '-link' names apart, and the other derived names
+  // cannot meet (see there); this is what stops a section added later, or a
+  // derived name deviceStems does not know about, from bringing the silent
+  // overwrite back. A thrown export reaches the screen's
   // "Export failed"; a duplicate entry reaches nobody until data is missing.
   const seen = new Set<string>();
   for (const e of out) {
@@ -710,6 +720,10 @@ function readme(
     '  rested_s          seconds the battery had rested when the reading was taken',
     '  hour_s n          rollup hour as raw epoch, and the samples it summarises',
     '  a_min a_max a_avg current envelope and mean over the hour',
+    '  anchored          estimator: 1 = the board\'s coulomb counter had been',
+    '                    anchored to a resting-voltage state of charge (the flag',
+    '                    survives a reboot) when the row was read; 0 = not',
+    '                    anchored, so its charge figures have no known start.',
     '  trip_*_As         amp-seconds since the trip began, NOT divided by',
     '                    capacity. rated_cca is on the same row so the',
     '                    percentage can be re-derived with any model.',
@@ -737,6 +751,10 @@ function readme(
     '                    0.28+); rectified = discharge passes only (earlier, or',
     '                    not reported), so the mean is an upper bound that',
     '                    sensor noise inflates.',
+    '  park_open         1 = a park (engine off) was still in progress when the',
+    '                    row was read, so park_* are a running total; 0 = the',
+    '                    engine had started; blank = not reported (firmware',
+    '                    before 0.21).',
     '  accuracy_m speed_mps altitude_m  as the phone\'s location service gave them',
     '  matched_within_s  seconds between the location and the sample joined to it',
     '  reset_reason      esp_reset_reason() code on an \'up\' (firmware 0.26+); see',
