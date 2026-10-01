@@ -13,7 +13,14 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { MIGRATIONS } from '../src/db/schema';
-import { SQL_LIST_OPEN, SQL_FIND_LIVE, SQL_UPSERT_CLOUD, sqlResolveMissing } from '../src/db/alertSql';
+import {
+  SQL_LIST_OPEN, SQL_FIND_LIVE, SQL_UPSERT_CLOUD, SQL_LIST_OPEN_KINDS, sqlResolveMissing,
+} from '../src/db/alertSql';
+import {
+  evaluateAlerts, kindsToKeepOpen, updateFirstSeen, sustainObservations,
+  type AlertContext, type AlertKind,
+} from '../src/domain/alerts';
+import type { Telemetry } from '../src/device/contract';
 
 const NOW = 1_790_000_000;
 const VEH = 'd8687fe6-c949-44f5-91b7-e93d7607398c';
@@ -251,5 +258,84 @@ describe('the v7 repair, against the shape of the real damage', () => {
     const db = damaged();
     for (let i = 0; i < 20; i++) raise(db, `n${i}`, 'crank_weak', VEH, NOW + 100000 + i * 120);
     expect(rowCount(db)).toBe(49);
+  });
+});
+
+/**
+ * ⚠️ THE FLAP, REPLAYED THROUGH THE REAL QUERIES. Lukesmobile's alternator sat
+ * around 13.5 V at hot idle and drifted across the 13.6 V raise point with
+ * load; the database holds five alternator_low rows at 13.52, 13.43, 13.55,
+ * 13.52 and 13.44 V. Each time a pass read 13.62 V the candidate vanished and
+ * resolveMissingAlerts closed it, so the next dip raised a fresh one.
+ *
+ * This mirrors runAlertPass: evaluate, raise each candidate through the
+ * dedupe, then resolve everything that is neither a candidate nor held open by
+ * kindsToKeepOpen. Passes are 120 s apart, the app's sync cadence.
+ */
+describe('alternator_low at the raise threshold does not flap', () => {
+  const RUNNING = 0x01 | 0x04;
+  const frame = (volts: number, flags = RUNNING): Telemetry => ({
+    uptimeMs: 0, volts, amps: 12, tempC: 40, soc: null, soh: null,
+    netAh: 0, crankCount: 0, flags, receivedAt: 0,
+  });
+
+  /** One runAlertPass for one vehicle. Returns the new firstSeen map. */
+  function pass(db: DatabaseSync, t: Telemetry, at: number, firstSeen: Partial<Record<AlertKind, number>>, i: number) {
+    const base: AlertContext = {
+      vehicleName: 'Lukesmobile', telemetry: t, socState: null, soh: null,
+      recentCranks: [], installedAt: null, lastSeenAt: null, now: at, zeroed: true,
+    };
+    const fs = updateFirstSeen(firstSeen, sustainObservations(base), at);
+    const ctx = { ...base, firstSeen: fs };
+    const candidates = evaluateAlerts(ctx);
+    for (const c of candidates) raise(db, `p${i}-${c.kind}`, c.kind, VEH, at);
+    const open = (db.prepare(SQL_LIST_OPEN_KINDS).all(VEH) as { kind: string }[]).map((r) => r.kind);
+    const keep = [...candidates.map((c) => c.kind), ...kindsToKeepOpen(open, candidates, ctx)];
+    db.prepare(sqlResolveMissing(keep.length)).run(at, VEH, ...keep);
+    return fs;
+  }
+
+  const altRows = (db: DatabaseSync) =>
+    (db.prepare("SELECT count(*) c FROM alerts WHERE kind = 'alternator_low'").get() as any).c;
+  const altOpen = (db: DatabaseSync) =>
+    (db.prepare("SELECT count(*) c FROM alerts WHERE kind = 'alternator_low' AND resolved_at IS NULL").get() as any).c;
+
+  test('the recorded readings interleaved with 13.62 V produce exactly one alert', () => {
+    const db = freshDb();
+    let fs: Partial<Record<AlertKind, number>> = {};
+    let i = 0;
+    // Each dip is held for two passes (240 s - long enough to be sustained),
+    // then one pass reads 13.62 V: above the raise point, below the clear.
+    for (const v of [13.52, 13.43, 13.55, 13.52, 13.44]) {
+      for (const volts of [v, v, 13.62]) fs = pass(db, frame(volts), NOW + 120 * i, fs, i++);
+    }
+    expect(altRows(db)).toBe(1);             // before: five
+    expect(altOpen(db)).toBe(1);
+  });
+
+  test('it still resolves at 13.80 V, and when the engine stops', () => {
+    for (const [last, flags] of [[13.80, RUNNING], [12.76, 0x02]] as const) {
+      const db = freshDb();
+      let fs: Partial<Record<AlertKind, number>> = {};
+      let i = 0;
+      for (const volts of [13.5, 13.5, 13.62]) fs = pass(db, frame(volts), NOW + 120 * i, fs, i++);
+      expect(altOpen(db)).toBe(1);
+      pass(db, frame(last, flags), NOW + 120 * i, fs, i++);
+      expect(altOpen(db)).toBe(0);
+    }
+  });
+
+  test('SQL_LIST_OPEN_KINDS lists each open kind once, for that vehicle only', () => {
+    const db = freshDb();
+    raise(db, 'a', 'alternator_low');
+    raise(db, 'b', 'soc_low');
+    db.prepare('UPDATE alerts SET resolved_at = ? WHERE id = ?').run(NOW, 'b');
+    raise(db, 'c', 'soc_low');
+    db.prepare('UPDATE alerts SET acknowledged_at = ? WHERE id = ?').run(NOW, 'c');
+    raise(db, 'd', 'crank_weak', 'other');
+    const kinds = (db.prepare(SQL_LIST_OPEN_KINDS).all(VEH) as { kind: string }[]).map((r) => r.kind).sort();
+    // An acknowledged alert is still OPEN (unresolved) - the hysteresis decides
+    // whether the condition cleared, not whether the user has seen it.
+    expect(kinds).toEqual(['alternator_low', 'soc_low']);
   });
 });

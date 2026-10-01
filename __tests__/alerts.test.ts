@@ -5,7 +5,9 @@
  */
 
 import type { Telemetry } from '../src/device/contract';
-import { evaluateAlerts, type AlertContext } from '../src/domain/alerts';
+import {
+  evaluateAlerts, kindsToKeepOpen, updateFirstSeen, sustainObservations, type AlertContext,
+} from '../src/domain/alerts';
 import type { SocState } from '../src/domain/estimation';
 import {
   MIN_QUIESCENT_S, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A,
@@ -138,5 +140,108 @@ describe('parasitic_drain is gated on a zeroed board and 30 minutes of rest', ()
     expect(sev(-(PARASITIC_ELEVATED_A + 0.001))).toEqual(['critical']);
     expect(sev(-(PARASITIC_CONCERN_A + 0.001))).toEqual(['warn']);
     expect(sev(-(PARASITIC_CONCERN_A - 0.001))).toEqual([]);
+  });
+});
+
+/**
+ * ⚠️ THE HYSTERESIS THE HEADER PROMISED WAS DEAD CODE. shouldClear() had no
+ * caller, so the only clear path was "no longer a candidate this pass", and an
+ * alternator idling around 13.5 V with the fan and headlights on raised and
+ * cleared alternator_low on every pass it crossed 13.6 V: five rows for
+ * Lukesmobile at 13.52, 13.43, 13.55, 13.52 and 13.44 V. kindsToKeepOpen is
+ * the clear path now: an open hysteresis alert stays open until its clear
+ * point (13.75 V) or until it no longer applies (the engine stopped).
+ */
+describe('hysteresis: an open alert clears at its clear point, not its raise point', () => {
+  const RUNNING = 0x01 | 0x04;         // ENGINE_RUNNING | CHARGING, as 0.22-0.27 send it
+  const live = (volts: number | null, flags = RUNNING) => telem(10, { volts, flags });
+  const keep = (t: Telemetry | null, open = ['alternator_low']) =>
+    kindsToKeepOpen(open, [], ctx(t));
+
+  it('13.62 V with the engine running keeps alternator_low open', () => {
+    // Before: not a candidate at 13.62, so resolveMissingAlerts closed it.
+    expect(keep(live(13.62))).toEqual(['alternator_low']);
+  });
+
+  it('13.80 V clears it (above 13.6 + 0.15)', () => {
+    expect(keep(live(13.80))).toEqual([]);
+  });
+
+  it('engine-off telemetry clears it - the condition no longer applies', () => {
+    // ⚠️ WITHOUT THIS, shouldClear alone would leave it open forever once the
+    // car is parked at 12.7 V: it only clears above 13.75 V.
+    expect(keep(live(12.76, AT_REST))).toEqual([]);
+  });
+
+  it('no telemetry, or no voltage, keeps it open - not seeing it is not evidence it went away', () => {
+    expect(keep(null)).toEqual(['alternator_low']);
+    expect(keep(live(null))).toEqual(['alternator_low']);
+  });
+
+  it('a parasitic_drain alert is not applicable with the engine running', () => {
+    expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(live(14.1)))).toEqual([]);
+    // Parked, still drawing 200 mA: stays open.
+    expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(telem(-0.2)))).toEqual(['parasitic_drain']);
+    // Parked, 30 mA (< 0.8 x 50 mA): clears.
+    expect(kindsToKeepOpen(['parasitic_drain'], [], ctx(telem(-0.03)))).toEqual([]);
+  });
+
+  it('a kind that is still a candidate is not returned, and non-hysteresis kinds resolve as before', () => {
+    const c = evaluateAlerts(ctx(live(13.62)));
+    expect(kindsToKeepOpen(['alternator_low'], [{ kind: 'alternator_low', severity: 'warn', title: '', body: '' }], ctx(live(13.62)))).toEqual([]);
+    expect(kindsToKeepOpen(['crank_weak', 'sensor_fault', 'no_start'], c, ctx(live(13.62)))).toEqual([]);
+  });
+
+  it('every documented hysteresis kind is held while its clear condition is unmet', () => {
+    const soc = { ...rested(), soc: 0.55 };      // below the 0.62 clear point
+    const hot = telem(-0.02, { tempC: 50 });     // below the 55 raise, above the 48 clear
+    const c: AlertContext = {
+      ...ctx(hot, soc),
+      soh: { soh: 0.82, band: 'watch', confidence: 0.9 } as any,   // < 0.80 + 0.05
+    };
+    const all = ['soc_low', 'soc_critical', 'soh_watch', 'soh_replace', 'temperature_extreme'];
+    expect(kindsToKeepOpen(all, [], c).sort()).toEqual([...all].sort());
+  });
+});
+
+/**
+ * ⚠️ SUSTAIN.alternator WAS DECLARED AND NEVER READ. A single out-of-band frame
+ * raised the alert. It now needs the condition seen continuously for 60 s.
+ */
+describe('alternator alerts need the condition sustained for 60 s', () => {
+  const NOW = 1_800_000_000;
+  const low = telem(10, { volts: 13.4, flags: 0x01 | 0x04 });
+
+  it('is observed on the first pass but raises nothing', () => {
+    expect(sustainObservations(ctx(low))).toEqual(['alternator_low']);
+    const first = updateFirstSeen({}, sustainObservations(ctx(low)), NOW);
+    expect(kinds(low, undefined, { now: NOW, firstSeen: first })).not.toContain('alternator_low');
+    // And with no firstSeen at all (an unwired caller), never.
+    expect(kinds(low, undefined, { now: NOW })).not.toContain('alternator_low');
+  });
+
+  it('raises once it was first seen 61 s earlier', () => {
+    expect(kinds(low, undefined, { now: NOW, firstSeen: { alternator_low: NOW - 61 } }))
+      .toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen: { alternator_low: NOW - 59 } }))
+      .not.toContain('alternator_low');
+  });
+
+  it('alternator_high is gated the same way', () => {
+    const high = telem(10, { volts: 15.3, flags: 0x01 | 0x04 });
+    expect(kinds(high, undefined, { now: NOW, firstSeen: {} })).not.toContain('alternator_high');
+    expect(kinds(high, undefined, { now: NOW, firstSeen: { alternator_high: NOW - 60 } }))
+      .toContain('alternator_high');
+  });
+
+  it('updateFirstSeen keeps the first time, and forgets a kind the moment it is not observed', () => {
+    const a = updateFirstSeen({}, ['alternator_low'], 100);
+    const b = updateFirstSeen(a, ['alternator_low'], 220);
+    expect(b).toEqual({ alternator_low: 100 });
+    const c = updateFirstSeen(b, [], 340);
+    expect(c).toEqual({});
+    expect(updateFirstSeen(c, ['alternator_low'], 460)).toEqual({ alternator_low: 460 });
+    // Pure: the input is not mutated.
+    expect(a).toEqual({ alternator_low: 100 });
   });
 });

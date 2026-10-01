@@ -1,14 +1,32 @@
 /**
- * Alert rules.
+ * Alert rules, and how a raised alert is cleared.
  *
- * Two principles run through all of these:
- *  - HYSTERESIS. A condition sitting right on a threshold must not raise and
- *    clear repeatedly; every rule has a separate clear point, and raiseAlert()
- *    in the db layer refuses to open a second alert of a kind already open.
- *  - EARNED CONFIDENCE. Nothing fires off a single reading. A low state of
- *    charge measured thirty seconds after the engine stopped is not a low
- *    battery, it is a warm battery, and telling the owner otherwise once is
- *    enough for them to stop believing the app.
+ * What the code does, pass by pass (runAlertPass in state/store.ts, at the end
+ * of each sync - on connect, after a crank, and on the 120 s timer):
+ *
+ *  1. SUSTAIN. Conditions in SUSTAINED_KINDS (the alternator ones) are only
+ *     candidates once they have been observed continuously for
+ *     SUSTAIN.alternator seconds. The caller keeps a per-vehicle firstSeen map,
+ *     advanced each pass by updateFirstSeen(prev, sustainObservations(ctx),
+ *     now) and passed back in as ctx.firstSeen. A caller that passes no
+ *     firstSeen gets no alternator alert at all - the direction that stays
+ *     quiet. Other rules earn their confidence from their own gates: rest time
+ *     for charge, the zeroed flag and MIN_QUIESCENT_S for parasitic draw, the
+ *     health confidence for SOH, the waveform for a weak crank.
+ *  2. RAISE. evaluateAlerts returns candidates; raiseAlert() refuses a second
+ *     alert of a kind already open for the vehicle.
+ *  3. CLEAR. An open alert whose kind is not a candidate this pass is resolved
+ *     - UNLESS it is in HYSTERESIS_KINDS, in which case kindsToKeepOpen holds
+ *     it open until shouldClear() sees its separate clear point or
+ *     notApplicable() says the condition no longer applies (the engine
+ *     stopped, for the alternator). A missing reading holds it open. The
+ *     caller resolves everything not in [...candidate kinds,
+ *     ...kindsToKeepOpen(open kinds, candidates, ctx)].
+ *
+ * ⚠️ BEFORE 2026-10-01 STEPS 1 AND 3 WERE DOCUMENTED HERE AND NOT DONE.
+ * shouldClear() had no caller and SUSTAIN.alternator was never read, so an
+ * alternator idling at 13.5 V raised and cleared alternator_low on every pass
+ * that crossed 13.6 V - five rows for one car in one drive.
  */
 
 import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
@@ -16,7 +34,7 @@ import {
   PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, MIN_QUIESCENT_S,
 } from './parasitic';
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
-import type { WaveformPoint, CrankEvent, Telemetry } from '../device/contract';
+import { TFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 import { isAdmissibleCrankRecord } from './crankAdmission';
 
@@ -65,6 +83,12 @@ export interface AlertContext {
    * unzeroed, which is the direction that refuses to accuse.
    */
   zeroed?: boolean | null;
+  /**
+   * When each SUSTAINED_KINDS condition was first observed in the current
+   * unbroken run, epoch seconds - see updateFirstSeen. Absent: nothing has been
+   * sustained, so no sustained alert is raised.
+   */
+  firstSeen?: Partial<Record<AlertKind, number>>;
 }
 
 /**
@@ -74,7 +98,62 @@ export interface AlertContext {
  * (30 min), the same window the parked-draw card uses. It was 15 minutes,
  * so the alert would accuse a car the card was still calling "settling".
  */
-const SUSTAIN = { alternator: 60, socLow: 30 * 60 } as const;
+export const SUSTAIN = { alternator: 60, socLow: 30 * 60 } as const;
+
+/** Kinds that must be observed for SUSTAIN.alternator seconds before they raise. */
+export const SUSTAINED_KINDS: readonly AlertKind[] = ['alternator_low', 'alternator_high'];
+
+/**
+ * Kinds with a clear point separate from their raise point (see shouldClear).
+ * An open alert of one of these kinds is NOT resolved merely because it is not
+ * a candidate this pass.
+ */
+export const HYSTERESIS_KINDS: ReadonlySet<AlertKind> = new Set<AlertKind>([
+  'alternator_low', 'alternator_high', 'temperature_extreme', 'soc_low',
+  'soc_critical', 'parasitic_drain', 'soh_watch', 'soh_replace',
+]);
+
+/**
+ * The raw alternator condition in this frame, before any sustain gate - or
+ * null when there is none, or no reading to judge.
+ */
+function alternatorCondition(t: Telemetry | null): AlertKind | null {
+  if (!t || t.volts == null || t.amps == null) return null;
+  if ((t.flags & TFlag.ENGINE_RUNNING) === 0) return null;
+  if (t.volts > OVERCHARGE_VOLTAGE) return 'alternator_high';
+  if (t.volts < ALTERNATOR_OK.min) return 'alternator_low';
+  return null;
+}
+
+/**
+ * The SUSTAINED_KINDS conditions present in this context right now, ignoring
+ * how long they have held. Feed to updateFirstSeen.
+ */
+export function sustainObservations(ctx: AlertContext): AlertKind[] {
+  const k = alternatorCondition(ctx.telemetry);
+  return k ? [k] : [];
+}
+
+/**
+ * Advance the per-vehicle firstSeen map by one pass. Pure: keeps the original
+ * time for a kind still observed, stamps `now` on one newly observed, and DROPS
+ * one not observed - a single in-band reading restarts the clock, which is what
+ * "sustained" means.
+ */
+export function updateFirstSeen(
+  prev: Partial<Record<AlertKind, number>>,
+  observedKinds: readonly AlertKind[],
+  now: number,
+): Partial<Record<AlertKind, number>> {
+  const next: Partial<Record<AlertKind, number>> = {};
+  for (const k of observedKinds) next[k] = prev[k] ?? now;
+  return next;
+}
+
+function sustained(ctx: AlertContext, kind: AlertKind, now: number): boolean {
+  const first = ctx.firstSeen?.[kind];
+  return first != null && now - first >= SUSTAIN.alternator;
+}
 
 /**
  * Currents that cannot physically occur in a PARKED car, in amps.
@@ -184,18 +263,20 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   if (t && t.volts != null && t.amps != null) {
     const volts = t.volts;
     const amps = t.amps;
-    const running = (t.flags & 0x01) !== 0;
     const atRest = (t.flags & 0x02) !== 0;
 
-    if (running) {
-      if (volts > OVERCHARGE_VOLTAGE) {
+    // ⚠️ ONLY ONCE SUSTAINED. One frame at 13.5 V with the fan and headlights
+    // on is a load step, not a failing alternator - see SUSTAINED_KINDS.
+    const alt = alternatorCondition(t);
+    if (alt && sustained(ctx, alt, now)) {
+      if (alt === 'alternator_high') {
         out.push({
           kind: 'alternator_high',
           severity: 'critical',
           title: `${v}: charging voltage too high`,
           body: `${volts.toFixed(2)} V with the engine running. A regulator fault at this level boils the electrolyte and will destroy the battery.`,
         });
-      } else if (volts < ALTERNATOR_OK.min) {
+      } else {
         out.push({
           kind: 'alternator_low',
           severity: 'warn',
@@ -289,7 +370,10 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   return out;
 }
 
-/** Clear points sit meaningfully away from raise points so alerts do not flap. */
+/**
+ * Clear points sit meaningfully away from raise points so alerts do not flap.
+ * Called by kindsToKeepOpen; true means the condition has demonstrably gone.
+ */
 export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
   const t = ctx.telemetry;
   switch (kind) {
@@ -319,6 +403,55 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * Has the condition stopped APPLYING, as opposed to having improved?
+ *
+ * ⚠️ WITHOUT THIS, HYSTERESIS WOULD LATCH ALTERNATOR ALERTS ON A PARKED CAR.
+ * shouldClear('alternator_low') wants more than 13.75 V; a parked battery sits
+ * at 12.7 V and never reaches it. An alternator alert is about a running
+ * engine, so live telemetry that has a voltage and says the engine is NOT
+ * running retires it. Likewise a parasitic-drain alert is about a parked car,
+ * so a running engine retires it. No telemetry decides nothing.
+ */
+function notApplicable(kind: AlertKind, ctx: AlertContext): boolean {
+  const t = ctx.telemetry;
+  if (!t) return false;
+  const running = (t.flags & TFlag.ENGINE_RUNNING) !== 0;
+  switch (kind) {
+    case 'alternator_low':
+    case 'alternator_high':
+      return t.volts != null && !running;
+    case 'parasitic_drain':
+      return running;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Which currently-open kinds must stay open although they are not candidates
+ * this pass. The caller resolves everything not in [...candidate kinds,
+ * ...this].
+ *
+ * Kinds outside HYSTERESIS_KINDS keep the old behaviour (resolve as soon as
+ * they stop firing). Kinds the app does not recognise are not held.
+ */
+export function kindsToKeepOpen(
+  openKinds: readonly string[],
+  candidates: ReadonlyArray<Candidate | AlertKind>,
+  ctx: AlertContext,
+): AlertKind[] {
+  const firing = new Set<string>(candidates.map((c) => (typeof c === 'string' ? c : c.kind)));
+  const keep: AlertKind[] = [];
+  for (const k of new Set(openKinds)) {
+    if (firing.has(k) || !HYSTERESIS_KINDS.has(k as AlertKind)) continue;
+    const kind = k as AlertKind;
+    if (shouldClear(kind, ctx) || notApplicable(kind, ctx)) continue;
+    keep.push(kind);
+  }
+  return keep;
 }
 
 export const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, warn: 1, info: 2 };

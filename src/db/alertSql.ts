@@ -28,6 +28,17 @@ export const SQL_LIST_OPEN = `
    ORDER BY created_at DESC`;
 
 /**
+ * The kinds currently open (unresolved) for a vehicle, each once.
+ *
+ * ⚠️ IGNORES acknowledged_at AND snoozed_until, LIKE SQL_FIND_LIVE. It feeds
+ * kindsToKeepOpen (domain/alerts.ts), which decides whether a CONDITION has
+ * cleared - whether the user has seen it is a different question.
+ */
+export const SQL_LIST_OPEN_KINDS = `
+  SELECT DISTINCT kind FROM alerts
+   WHERE vehicle_id IS ? AND resolved_at IS NULL`;
+
+/**
  * Is this condition already on the books for this vehicle?
  *
  * ⚠️ DELIBERATELY IGNORES acknowledged_at AND snoozed_until. It asks whether
