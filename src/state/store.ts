@@ -42,6 +42,14 @@ export interface VehicleSummary {
 
 interface AppState {
   ready: boolean;
+  /**
+   * Why init() could not bring the app up - the database would not open, a
+   * migration failed, the fleet could not be read - or null. Rendered by the
+   * fleet tab ahead of the empty state with a Retry that calls init() again.
+   * ⚠️ ready IS STILL SET TO true BESIDE IT: a spinner that never ends and a
+   * fleet with no cards were the two ways this used to look (W2-056).
+   */
+  startupError: string | null;
   fleet: VehicleSummary[];
   alerts: DB.AlertRow[];
 
@@ -133,6 +141,8 @@ let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 let cloudPushInFlight = false;
 let netPoll: ReturnType<typeof setInterval> | null = null;
 void netPoll;
+/** init() registers its AppState, realtime and network-poll listeners once; a Retry re-runs the rest. */
+let listenersRegistered = false;
 let connUnsub: (() => void) | null = null;
 
 /* ---- reconnect backoff ------------------------------------------------- *
@@ -244,6 +254,7 @@ let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
 
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
+  startupError: null,
   fleet: [],
   alerts: [],
   transport: null,
@@ -264,121 +275,140 @@ export const useApp = create<AppState>((set, get) => ({
   cloudPending: false,
 
   async init() {
-    await DB.db();
-    // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
-    // only things that triggered a cloud push were a device sync and a timer
-    // that runs while BLE is connected - so a crank recorded in an underground
-    // car park, with the phone offline, stayed on the phone until the next time
-    // the user happened to be both in signal AND standing next to the car.
-    // Foreground and network-recovery are the two moments that actually
-    // correlate with having service.
-    RNAppState.addEventListener('change', (st) => {
-      if (st === 'active') {
-        void get().pushToCloud();
-        // ⚠️ FOREGROUND IS THE RIGHT MOMENT AND THE ONLY FREE ONE. Opening the
-        // app beside the car is exactly when a connection is wanted, and it
-        // costs nothing when the board is out of range - the scan simply finds
-        // nothing. Doing it on a timer instead would run the radio in a
-        // building all day for a car on a driveway.
-        void get().autoConnectNearby();
-      }
-    });
-    // ⚠️ THE IDLE CASE MATTERS AS MUCH AS THE BACKLOG. This returned early
-    // unless something was waiting to upload, so a phone with nothing to send
-    // never PULLED either - and the pull is how a second phone learns that the
-    // first one added a vehicle. Left open, it would sit showing a stale fleet
-    // indefinitely while reporting itself perfectly synced.
-    //
-    // Two cadences: a minute while there is a backlog, five minutes otherwise.
-    // Not one minute for both - an idle sync is a round trip that usually
-    // changes nothing, and pushToCloud checks the network and holds a mutex, so
-    // the cost of the quiet path is worth keeping small.
-    // ⚠️ REALTIME IS A CUE TO RE-PULL, NOT THE PAYLOAD. The event carries the
-    // changed row, but applying it directly would be a second write path into
-    // SQLite with its own conflict rules, racing the one in pullEverything.
-    // Any change just triggers the sync that already exists, so exactly one
-    // place decides how remote and local reconcile.
-    //
-    // ⚠️ DEBOUNCED, BECAUSE A SYNC IS ITSELF A BURST OF CHANGES. Pushing 200
-    // cranks emits 200 events and this phone hears its OWN writes back, so an
-    // undebounced handler would answer its own upload with another sync, which
-    // uploads again. Two seconds collapses a burst into one pull.
-    const sb = supabase();
-    if (sb) {
-      // ⚠️ removeChannel, NOT unsubscribe, AND A RE-ENTRY GUARD. supabase-js
-      // caches channels BY TOPIC, so sb.channel('fleet-changes') hands back the
-      // SAME object every time - and once it has been subscribed, adding
-      // another .on() throws "cannot add postgres_changes callbacks after
-      // subscribe()". attach() runs twice on every launch (once from
-      // getSession, once from the INITIAL_SESSION auth event), so this threw on
-      // the second call and realtime silently never worked. unsubscribe() alone
-      // does not evict it from the registry; removeChannel does.
-      //
-      // Neither tsc nor the test suite can see this - it is a runtime contract
-      // of the client library. The simulator caught it.
-      const CHANNEL = 'fleet-changes';
-      let attaching = false;
-      const attach = async (signedIn: boolean) => {
-        if (attaching) return;
-        attaching = true;
-        try {
-          // ⚠️ ASK THE CLIENT, DO NOT TRUST OUR OWN HANDLE. A hot reload resets
-          // this module's variables while the supabase client - created in a
-          // different module and cached there - keeps the channel registered.
-          // So realtimeChannel reads null, the removal is skipped, and
-          // sb.channel() hands back the still-subscribed instance, which throws
-          // on the next .on(). Removing by TOPIC is correct however we got
-          // here, including paths that never set our variable at all.
-          for (const existing of sb.getChannels()) {
-            if (existing.topic === `realtime:${CHANNEL}`) await sb.removeChannel(existing);
-          }
-          realtimeChannel = null;
-          if (!signedIn) return;
-          const ch = sb.channel(CHANNEL);
-          for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
-            // No owner filter: RLS already scopes the stream to this account,
-            // and a DELETE under the default replica identity carries only the
-            // key, so an owner_id filter would silently drop deletions.
-            ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
-              if (realtimeDebounce) clearTimeout(realtimeDebounce);
-              realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
-            });
-          }
-          ch.subscribe();
-          realtimeChannel = ch as any;
-        } finally { attaching = false; }
-      };
-      void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
-      sb.auth.onAuthStateChange((_e, session) => { void attach(!!session); });
-    }
-
-    netPoll = setInterval(async () => {
-      const { cloudPending, cloudSyncedAt } = get();
-      const stale = Date.now() - (cloudSyncedAt ?? 0) > 5 * 60_000;
-      if (!cloudPending && !stale) return;
-      try {
-        const net = await Network.getNetworkStateAsync();
-        if (net.isInternetReachable) void get().pushToCloud();
-      } catch { /* nothing to do but wait for the next tick */ }
-    }, 60_000);
-    // ⚠️ SYNTHETIC ROWS ARE REMOVED ON EVERY LAUNCH, NOT OFFERED FOR REMOVAL.
-    // seedDemoFleet() wrote three fake vehicles that were indistinguishable
-    // from real ones once in the fleet list and in an exported CSV, and the
-    // only way out was "Delete all local data", which took the real
-    // measurements with it. Nothing real is ever written with transport='sim',
-    // so this cannot touch a genuine row - and the buttons that created them
-    // are gone.
+    /* ⚠️ init() HAD NO FAILURE PATH. `await DB.db()` rejected on a phone whose
+     * database would not open and the rejection went nowhere: ready stayed
+     * false, the fleet tab rendered no cards, no spinner and no message, and
+     * "Add a monitor" then failed deep in connectTo with whatever SQLite said.
+     * The verifier widened it: refreshFleet makes ten awaited DB calls per
+     * vehicle and a malformed row there left the app in the same state. So the
+     * whole of init is one try; the failure is recorded, ready is set so the
+     * screen renders it, and init is re-entrant from a Retry button - the
+     * listeners below register once, whatever the attempt count (W2-056). */
+    set({ startupError: null });
     try {
-      const n = await DB.removeDemoData();
-      if (n) console.log(`[init] removed ${n} simulated vehicle(s)`);
-    } catch { /* a failed cleanup must never stop the app starting */ }
-    await get().refreshFleet();
-    set({ ready: true });
-    // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
-    // above does not cover the most common case of all: opening the app while
-    // standing next to the car. Deliberately after ready, so the fleet renders
-    // immediately rather than waiting on a radio scan.
-    void get().autoConnectNearby();
+      await DB.db();
+      if (!listenersRegistered) {
+        listenersRegistered = true;
+        // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
+        // only things that triggered a cloud push were a device sync and a timer
+        // that runs while BLE is connected - so a crank recorded in an underground
+        // car park, with the phone offline, stayed on the phone until the next time
+        // the user happened to be both in signal AND standing next to the car.
+        // Foreground and network-recovery are the two moments that actually
+        // correlate with having service.
+        RNAppState.addEventListener('change', (st) => {
+          if (st === 'active') {
+            void get().pushToCloud();
+            // ⚠️ FOREGROUND IS THE RIGHT MOMENT AND THE ONLY FREE ONE. Opening the
+            // app beside the car is exactly when a connection is wanted, and it
+            // costs nothing when the board is out of range - the scan simply finds
+            // nothing. Doing it on a timer instead would run the radio in a
+            // building all day for a car on a driveway.
+            void get().autoConnectNearby();
+          }
+        });
+        // ⚠️ THE IDLE CASE MATTERS AS MUCH AS THE BACKLOG. This returned early
+        // unless something was waiting to upload, so a phone with nothing to send
+        // never PULLED either - and the pull is how a second phone learns that the
+        // first one added a vehicle. Left open, it would sit showing a stale fleet
+        // indefinitely while reporting itself perfectly synced.
+        //
+        // Two cadences: a minute while there is a backlog, five minutes otherwise.
+        // Not one minute for both - an idle sync is a round trip that usually
+        // changes nothing, and pushToCloud checks the network and holds a mutex, so
+        // the cost of the quiet path is worth keeping small.
+        // ⚠️ REALTIME IS A CUE TO RE-PULL, NOT THE PAYLOAD. The event carries the
+        // changed row, but applying it directly would be a second write path into
+        // SQLite with its own conflict rules, racing the one in pullEverything.
+        // Any change just triggers the sync that already exists, so exactly one
+        // place decides how remote and local reconcile.
+        //
+        // ⚠️ DEBOUNCED, BECAUSE A SYNC IS ITSELF A BURST OF CHANGES. Pushing 200
+        // cranks emits 200 events and this phone hears its OWN writes back, so an
+        // undebounced handler would answer its own upload with another sync, which
+        // uploads again. Two seconds collapses a burst into one pull.
+        const sb = supabase();
+        if (sb) {
+          // ⚠️ removeChannel, NOT unsubscribe, AND A RE-ENTRY GUARD. supabase-js
+          // caches channels BY TOPIC, so sb.channel('fleet-changes') hands back the
+          // SAME object every time - and once it has been subscribed, adding
+          // another .on() throws "cannot add postgres_changes callbacks after
+          // subscribe()". attach() runs twice on every launch (once from
+          // getSession, once from the INITIAL_SESSION auth event), so this threw on
+          // the second call and realtime silently never worked. unsubscribe() alone
+          // does not evict it from the registry; removeChannel does.
+          //
+          // Neither tsc nor the test suite can see this - it is a runtime contract
+          // of the client library. The simulator caught it.
+          const CHANNEL = 'fleet-changes';
+          let attaching = false;
+          const attach = async (signedIn: boolean) => {
+            if (attaching) return;
+            attaching = true;
+            try {
+              // ⚠️ ASK THE CLIENT, DO NOT TRUST OUR OWN HANDLE. A hot reload resets
+              // this module's variables while the supabase client - created in a
+              // different module and cached there - keeps the channel registered.
+              // So realtimeChannel reads null, the removal is skipped, and
+              // sb.channel() hands back the still-subscribed instance, which throws
+              // on the next .on(). Removing by TOPIC is correct however we got
+              // here, including paths that never set our variable at all.
+              for (const existing of sb.getChannels()) {
+                if (existing.topic === `realtime:${CHANNEL}`) await sb.removeChannel(existing);
+              }
+              realtimeChannel = null;
+              if (!signedIn) return;
+              const ch = sb.channel(CHANNEL);
+              for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
+                // No owner filter: RLS already scopes the stream to this account,
+                // and a DELETE under the default replica identity carries only the
+                // key, so an owner_id filter would silently drop deletions.
+                ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
+                  if (realtimeDebounce) clearTimeout(realtimeDebounce);
+                  realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
+                });
+              }
+              ch.subscribe();
+              realtimeChannel = ch as any;
+            } finally { attaching = false; }
+          };
+          void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
+          sb.auth.onAuthStateChange((_e, session) => { void attach(!!session); });
+        }
+
+        netPoll = setInterval(async () => {
+          const { cloudPending, cloudSyncedAt } = get();
+          const stale = Date.now() - (cloudSyncedAt ?? 0) > 5 * 60_000;
+          if (!cloudPending && !stale) return;
+          try {
+            const net = await Network.getNetworkStateAsync();
+            if (net.isInternetReachable) void get().pushToCloud();
+          } catch { /* nothing to do but wait for the next tick */ }
+        }, 60_000);
+      }
+      // ⚠️ SYNTHETIC ROWS ARE REMOVED ON EVERY LAUNCH, NOT OFFERED FOR REMOVAL.
+      // seedDemoFleet() wrote three fake vehicles that were indistinguishable
+      // from real ones once in the fleet list and in an exported CSV, and the
+      // only way out was "Delete all local data", which took the real
+      // measurements with it. Nothing real is ever written with transport='sim',
+      // so this cannot touch a genuine row - and the buttons that created them
+      // are gone.
+      try {
+        const n = await DB.removeDemoData();
+        if (n) console.log(`[init] removed ${n} simulated vehicle(s)`);
+      } catch { /* a failed cleanup must never stop the app starting */ }
+      await get().refreshFleet();
+      set({ ready: true });
+      // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
+      // above does not cover the most common case of all: opening the app while
+      // standing next to the car. Deliberately after ready, so the fleet renders
+      // immediately rather than waiting on a radio scan.
+      void get().autoConnectNearby();
+    } catch (e: any) {
+      // Not swallowed: the message is the whole point. db() has already
+      // forgotten the failed open, so the Retry button's init() tries afresh.
+      set({ startupError: e?.message ?? String(e), ready: true });
+    }
   },
 
   async deleteVehicle(vehicleId) {
