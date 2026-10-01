@@ -8,8 +8,8 @@ import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
-import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, SETTLED_REST_S, socFromOcv } from '../../domain/chemistry';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
+import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps, MIN_QUIESCENT_S } from '../../domain/parasitic';
 import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
@@ -128,7 +128,15 @@ export default function VehicleScreen() {
   const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
   const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
+  // ⚠️ `chem` IS A RAW DB BYTE AND MAY NOT BE A CHEMISTRY. chemistry.ts throws
+  // RangeError for anything outside 0-3, on purpose, and every direct lookup
+  // on this screen goes through a guard: impliedSocPct / measurementRefusal
+  // below, and socMethods/computeSoh/sohMethods, which refuse on their own.
+  // A missing battery row keeps the Flooded default the store already uses
+  // for its computeSoh; a battery row whose byte is not a chemistry renders
+  // 'chemistry unknown', never a Flooded number (W1-078).
   const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const chemOk = isChemistry(chem);
   const restCurve = currentRest(restSamples);
   const restedMin = restCurve.length ? restCurve[restCurve.length - 1].t : 0;
   // Oldest-first so a decline reads left to right, and only settled readings -
@@ -153,11 +161,15 @@ export default function VehicleScreen() {
    * measured and says plainly that it is below the bar.
    */
   const lastMeasurableCrank = cranks.find((c) => internalResistance(c) != null) ?? null;
-  const comparisonIsBelowGate =
-    lastMeasurableCrank != null && !isMeasurementGrade(lastMeasurableCrank, chem);
-  const comparisonSocPct = lastMeasurableCrank
-    ? Math.round(socFromOcv(lastMeasurableCrank.vRest, chem, lastMeasurableCrank.tempC ?? 25) * 100)
-    : null;
+  // ⚠️ THE REASON, NOT A BOOLEAN. This was `!isMeasurementGrade(...)` plus a
+  // charge figure looked up directly on the chemistry curve with `tempC ?? 25`,
+  // and the hint explained every refusal as a part-discharged battery -
+  // including a crank refused for having no temperature, whose figure came
+  // from the 25 C substitution the gate refuses, and a chemistry-5 row, which
+  // threw inside render.
+  // measurementRefusal names the gate that failed and only computes a charge
+  // figure when it reached that gate with the crank's own temperature.
+  const comparisonRefusal = lastMeasurableCrank ? measurementRefusal(lastMeasurableCrank, chem) : null;
 
   // Ohms per day from the oldest and newest qualifying cranks. Needs a real
   // span; a slope over two days is noise with a tiny denominator.
@@ -392,7 +404,7 @@ export default function VehicleScreen() {
         {/* ⚠️ OCV ANSWERS A QUESTION THE CRANK TEST CANNOT. Internal resistance
             catches plate degradation; resting voltage drifting down over months
             catches sulfation and self-discharge, which a healthy-looking crank
-            hides completely. The app has always computed socFromOcv to correct
+            hides completely. The app has always derived charge from OCV to correct
             its coulomb counter and then thrown the reading away. */}
         {/* ⚠️ PLACED ABOVE THE CHARTS, BELOW THE HEADLINE GAUGES. This is
             the evidence for the numbers at the top of the screen, so it
@@ -455,9 +467,11 @@ export default function VehicleScreen() {
                and a percentage is read as a verdict whatever sits under it.
                Two different reasons the health figure above may be absent, and
                they are not interchangeable: too FEW qualifying cranks, or a
-               crank that does not qualify because the battery was flat. */
-            comparisonIsBelowGate
-              ? `This crank was taken at about ${comparisonSocPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. Shown so you can see the measurement; it is NOT what the health figure above is based on. Tap a row to see what each method measures.`
+               crank that does not qualify - and WHY it does not qualify (flat,
+               no temperature, a sampler flag, an unknown chemistry) is said
+               per reason by measurementRefusalHint, not with one template. */
+            comparisonRefusal
+              ? measurementRefusalHint(comparisonRefusal)
               : gradeCranks.length < MIN_CRANKS_FOR_A_BAND
                 ? `From the latest crank alone — ${gradeCranks.length} usable of ${MIN_CRANKS_FOR_A_BAND} needed before health is reported above. Shown to compare the methods, not as this battery's health. Tap a row to see what it measures and where it is weak.`
                 : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
@@ -532,13 +546,20 @@ export default function VehicleScreen() {
                     THE STORED soc (A08). Rows written by builds <= 37 carry the
                     old table's number; volts and temp_c are the record, and
                     recomputing here keeps this Stat on the same curve as the
-                    panel above it. The stored column is never rewritten. */}
-                <Stat
-                  label="Implies"
-                  value={Math.round(socFromOcv(ocv[0].volts, chem, ocv[0].temp_c ?? 25) * 100).toString()}
-                  unit="%"
-                  hint="charge, from voltage alone (BCI curve)"
-                />
+                    panel above it. The stored column is never rewritten.
+                    impliedSocPct is the isChemistry() boundary: an unknown
+                    chemistry byte renders '—', not a throw mid-render. */}
+                {(() => {
+                  const implied = chemOk ? impliedSocPct(ocv[0].volts, chem, ocv[0].temp_c) : null;
+                  return (
+                    <Stat
+                      label="Implies"
+                      value={implied != null ? implied.toString() : '—'}
+                      unit={implied != null ? '%' : undefined}
+                      hint={implied != null ? 'charge, from voltage alone (BCI curve)' : 'chemistry unknown'}
+                    />
+                  );
+                })()}
                 <Stat
                   label="Rested"
                   value={(ocv[0].rested_s / 3600).toFixed(1)}

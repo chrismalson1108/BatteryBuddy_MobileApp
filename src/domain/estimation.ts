@@ -535,7 +535,35 @@ export const MIN_SOC_FOR_SOH = 0.70;
  */
 export const CFLAG_SAMPLES_LOST = 0x40;
 
-export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
+/**
+ * Why a crank is not a health measurement. One variant per gate in
+ * measurementRefusal, in the order the gates are checked, so the screen can
+ * say which one the crank failed instead of printing one sentence for all of
+ * them.
+ */
+export type MeasurementRefusal =
+  | { reason: 'chemistry-unknown' }
+  | { reason: 'no-start' }
+  | { reason: 'rest-uncertain' }
+  | { reason: 'samples-lost' }
+  | { reason: 'rest-too-low'; vRest: number }
+  | { reason: 'no-temperature' }
+  | { reason: 'below-soc-gate'; socPct: number };
+
+/**
+ * The gate behind isMeasurementGrade, returning WHICH condition refused the
+ * crank (null when it is admitted). isMeasurementGrade is defined as
+ * `measurementRefusal(...) == null`, so the two cannot drift apart.
+ *
+ * ⚠️ THE REASON IS WHAT THE SCREEN PRINTS. The SOH panel used to branch on
+ * the boolean alone and explain every refusal as 'taken at about N% charge,
+ * below the 70%', with N from `tempC ?? 25` - so a crank refused for having
+ * NO temperature was explained with a charge figure computed from the very
+ * 25 C substitution the gate refuses, and a 12.6 V crank read 'about 100%
+ * charge, below the 70%'. A wrong explanation under a heading about accuracy
+ * is the same defect as a wrong number.
+ */
+export function measurementRefusal(c: CrankEvent, chemArg?: unknown): MeasurementRefusal | null {
   // ⚠️ AN UNKNOWN CHEMISTRY REFUSES RATHER THAN GUESSING FLOODED. The old
   // narrowing defaulted anything that was not 0-3 to Flooded, which is how a
   // bare point-free filter over isMeasurementGrade quietly gated index 4+ on
@@ -544,18 +572,70 @@ export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
   // not a curve, and a crank cannot be graded against no curve.
   const chem: Chemistry | null = chemArg === undefined ? Chemistry.Flooded
     : (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg)) ? chemArg as Chemistry : null;
-  if (chem == null) return false;
-  if (c.flags & CFlag.NO_START) return false;        // never rested between attempts
-  if (c.flags & CFlag.REST_UNCERTAIN) return false;  // firmware says R_int is soft
-  if (c.flags & CFLAG_SAMPLES_LOST) return false;    // conversions dropped inside the crank
-  if (c.vRest < MIN_REST_V) return false;
+  if (chem == null) return { reason: 'chemistry-unknown' };
+  if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
+  if (c.flags & CFlag.REST_UNCERTAIN) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
+  if (c.flags & CFLAG_SAMPLES_LOST) return { reason: 'samples-lost' };      // conversions dropped inside the crank
+  if (c.vRest < MIN_REST_V) return { reason: 'rest-too-low', vRest: c.vRest };
   // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
   // crank from a board whose P3T1755 never answered as if it were a 25 C
   // crank - up to 1.55x wrong at -20 C - and published a health figure with
   // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
   // same crank; so does this. Cranks that CAN be graded still are.
-  if (c.tempC == null || !Number.isFinite(c.tempC)) return false;
-  return socFromOcv(c.vRest, chem, c.tempC) >= MIN_SOC_FOR_SOH;
+  if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
+  const soc = socFromOcv(c.vRest, chem, c.tempC);
+  if (soc < MIN_SOC_FOR_SOH) return { reason: 'below-soc-gate', socPct: Math.round(soc * 100) };
+  return null;
+}
+
+export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
+  return measurementRefusal(c, chemArg) == null;
+}
+
+/**
+ * The sentence the SOH method panel prints under a refused crank. Every
+ * variant says the measurement is shown but is NOT what the headline is based
+ * on; only the SOC-gate variant mentions a charge figure, and that figure is
+ * the crank's own temperature-corrected one (measurementRefusal only reaches
+ * that gate with a finite tempC), never a 25 C substitute.
+ */
+export function measurementRefusalHint(r: MeasurementRefusal): string {
+  const tail = 'Shown so you can see the measurement; it is NOT what the health figure above is based on. Tap a row to see what each method measures.';
+  switch (r.reason) {
+    case 'chemistry-unknown':
+      return `This battery's chemistry is not one the app knows (chemistry unknown), so there is no curve to grade the crank against and no health figure can be derived from it. ${tail}`;
+    case 'no-start':
+      return `The board flagged this crank NO_START: the engine did not catch and the battery never rested between attempts, so its rest voltage was read while already collapsed and the resistance flatters it. ${tail}`;
+    case 'rest-uncertain':
+      return `The board flagged this crank REST_UNCERTAIN: it was not sure the battery was at rest before the crank, so the resistance it measured is soft. ${tail}`;
+    case 'samples-lost':
+      return `The board flagged this crank SAMPLES_LOST: conversions were dropped inside the crank, so the waveform and the resistance taken from it have gaps. ${tail}`;
+    case 'rest-too-low':
+      return `This crank rested at only ${r.vRest.toFixed(2)} V before the start, below the ${MIN_REST_V.toFixed(1)} V at which a resting voltage can be read as charge at all. ${tail}`;
+    case 'no-temperature':
+      return `No temperature was recorded with this crank, so it cannot be normalised to 25 °C and is not a health measurement — resistance moves up to 1.55× with temperature, and assuming 25 °C would be inventing that correction. ${tail}`;
+    case 'below-soc-gate':
+      return `This crank was taken at about ${r.socPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. ${tail}`;
+  }
+}
+
+/**
+ * The charge a single resting-voltage reading implies, in whole percent, for
+ * the 'Implies' Stat and anywhere else a screen derives SOC from a stored
+ * volts/temp_c pair at display time (A08).
+ *
+ * ⚠️ THE BOUNDARY GUARD FOR socFromOcv. chemistry.ts throws RangeError on a
+ * chemistry outside the wire enum, deliberately, and a screen must never let
+ * that reach render: the chemistry byte here comes from a DB row, so it is
+ * checked with isChemistry() and an unknown one yields null - 'chemistry
+ * unknown' on screen, not a Flooded number and not a crash. A null or
+ * non-finite temperature reads as 25 C, which is the shared fixture's rule
+ * for an OCV row with no temperature (it is a reading of volts, not a grade).
+ */
+export function impliedSocPct(volts: number, chemistry: unknown, tempC: number | null | undefined): number | null {
+  if (!isChemistry(chemistry)) return null;
+  const t = tempC != null && Number.isFinite(tempC) ? tempC : 25;
+  return Math.round(socFromOcv(volts, chemistry, t) * 100);
 }
 
 /**

@@ -9,7 +9,7 @@
  * it; the eye did not, because each number looked reasonable alone.
  */
 
-import { Chemistry, type CrankEvent } from '../src/device/contract';
+import { CFlag, Chemistry, type CrankEvent } from '../src/device/contract';
 import {
   CCA_DERATE,
   CFLAG_SAMPLES_LOST,
@@ -21,8 +21,11 @@ import {
   ccaFromResistance,
   computeSoh,
   expectedNewResistance,
+  impliedSocPct,
   initialSocState,
   internalResistance,
+  measurementRefusal,
+  measurementRefusalHint,
   resistanceAt25C,
   stepSoc,
   shouldRecordOcv,
@@ -473,6 +476,93 @@ describe('an unknown chemistry can never crash the fleet render (W1-078)', () =>
   });
   it('baselineFromCranks with an unknown chemistry returns null rather than a Flooded anchor', () => {
     expect(baselineFromCranks(cranksAt(1.0, 25, RATED, 5), 5 as Chemistry)).toBeNull();
+  });
+});
+
+describe('the vehicle screen explains WHY a crank was refused, and never throws on a chemistry it does not know', () => {
+  // Review of the W1-078 / D3 work: chemistry.ts now throws RangeError for a
+  // chemistry outside 0-3, and the vehicle screen still reached socFromOcv
+  // through a bare `as Chemistry` cast at two sites (the 'Implies' Stat and
+  // comparisonSocPct), so a battery row carrying chemistry 5 moved the crash
+  // from refreshFleet into the vehicle render. And the SOH panel's hint was one
+  // template - 'taken at about N% charge, below the 70%' - printed for EVERY
+  // refusal, so a crank with no temperature at 12.6 V read 'about 100% charge,
+  // below the 70%', a self-contradiction under a heading about accuracy, with
+  // N computed from the 25 C substitution isMeasurementGrade itself refuses.
+  // Before this change: impliedSocPct / measurementRefusal did not exist and
+  // the screen imported socFromOcv directly.
+  const good = cranksAt(1.0, 20, RATED, 1)[0];
+
+  it('impliedSocPct is null on an unknown chemistry, the BCI number otherwise, and null tempC reads as 25 C', () => {
+    expect(impliedSocPct(12.60, 5, 25)).toBeNull();
+    expect(impliedSocPct(12.60, 4, null)).toBeNull();
+    expect(impliedSocPct(12.60, undefined, 25)).toBeNull();
+    expect(impliedSocPct(12.65, Chemistry.Flooded, 25)).toBe(100);
+    expect(impliedSocPct(12.24, Chemistry.Flooded, 25)).toBe(50);
+    // The fixture rule: a null/NaN temperature row equals the 25 C row.
+    expect(impliedSocPct(12.45, Chemistry.Flooded, null)).toBe(impliedSocPct(12.45, Chemistry.Flooded, 25));
+    expect(impliedSocPct(12.45, Chemistry.Flooded, NaN)).toBe(75);
+  });
+
+  it('measurementRefusal agrees with isMeasurementGrade on every branch and names the reason', () => {
+    expect(measurementRefusal(good, CHEM)).toBeNull();
+    expect(measurementRefusal(good, 5)).toEqual({ reason: 'chemistry-unknown' });
+    expect(measurementRefusal({ ...good, flags: good.flags | CFlag.NO_START }, CHEM)).toEqual({ reason: 'no-start' });
+    expect(measurementRefusal({ ...good, flags: good.flags | CFlag.REST_UNCERTAIN }, CHEM)).toEqual({ reason: 'rest-uncertain' });
+    expect(measurementRefusal({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST }, CHEM)).toEqual({ reason: 'samples-lost' });
+    expect(measurementRefusal({ ...good, vRest: 10.9 }, CHEM)).toEqual({ reason: 'rest-too-low', vRest: 10.9 });
+    expect(measurementRefusal({ ...good, tempC: null }, CHEM)).toEqual({ reason: 'no-temperature' });
+    expect(measurementRefusal({ ...good, tempC: NaN }, CHEM)).toEqual({ reason: 'no-temperature' });
+    // 12.40 V flooded at 25 C is 69.0 % on the BCI table - the refused boundary case.
+    expect(measurementRefusal({ ...good, vRest: 12.40, tempC: 25 }, CHEM)).toEqual({ reason: 'below-soc-gate', socPct: 69 });
+    // The two functions are one decision: every refusal above is a false grade, and vice versa.
+    for (const c of [good, { ...good, tempC: null }, { ...good, vRest: 12.40, tempC: 25 }, { ...good, vRest: 10.9 }]) {
+      for (const chem of [CHEM, 5, undefined]) {
+        expect(isMeasurementGrade(c, chem)).toBe(measurementRefusal(c, chem) == null);
+      }
+    }
+  });
+
+  it('a crank with no temperature says so, and never prints a "below the 70%" charge figure', () => {
+    const h = measurementRefusalHint({ reason: 'no-temperature' });
+    expect(h).toMatch(/no temperature was recorded/i);
+    expect(h).toMatch(/25 °C/);
+    expect(h).not.toMatch(/below the 70%/);
+    expect(h).not.toMatch(/about \d+% charge/);
+  });
+
+  it('only the SOC-gate refusal prints the "below the 70%" sentence, with the crank\'s own temperature-corrected figure', () => {
+    expect(measurementRefusalHint({ reason: 'below-soc-gate', socPct: 69 })).toMatch(/about 69% charge, below the 70%/);
+    for (const r of [
+      { reason: 'chemistry-unknown' }, { reason: 'no-start' }, { reason: 'rest-uncertain' },
+      { reason: 'samples-lost' }, { reason: 'rest-too-low', vRest: 10.9 }, { reason: 'no-temperature' },
+    ] as const) {
+      expect(measurementRefusalHint(r)).not.toMatch(/below the 70%/);
+    }
+    expect(measurementRefusalHint({ reason: 'chemistry-unknown' })).toMatch(/chemistry unknown/i);
+    expect(measurementRefusalHint({ reason: 'samples-lost' })).toMatch(/SAMPLES_LOST/);
+    expect(measurementRefusalHint({ reason: 'no-start' })).toMatch(/NO_START/);
+    expect(measurementRefusalHint({ reason: 'rest-uncertain' })).toMatch(/REST_UNCERTAIN/);
+    expect(measurementRefusalHint({ reason: 'rest-too-low', vRest: 10.9 })).toMatch(/10\.90 V/);
+    // Every refusal says the measurement is shown but is NOT the health figure.
+    expect(measurementRefusalHint({ reason: 'no-temperature' })).toMatch(/NOT what the health figure above is based on/);
+  });
+
+  it('[source-text] vehicle/[id].tsx reaches socFromOcv only through the guarded helpers', () => {
+    // A render harness for the vehicle screen is APP-TEST-2's; until then the
+    // boundary is pinned in the source. The screen must not import or call
+    // socFromOcv itself (every direct call was an unguarded throw on chemistry
+    // 5), and the 'below the 70%' sentence must live only in
+    // measurementRefusalHint, where it is gated on the below-soc-gate reason.
+    const fs = require('fs');
+    const src = fs.readFileSync(require.resolve('../src/app/vehicle/[id].tsx'), 'utf8');
+    expect(src).not.toMatch(/\bsocFromOcv\b/);
+    expect(src).not.toMatch(/below the 70%/);
+    expect(src).toMatch(/impliedSocPct\(/);
+    expect(src).toMatch(/measurementRefusal\(/);
+    expect(src).toMatch(/measurementRefusalHint\(/);
+    expect(src).toMatch(/isChemistry\(/);
+    expect(src).toMatch(/chemistry unknown/);
   });
 });
 
