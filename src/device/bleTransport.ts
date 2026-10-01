@@ -64,8 +64,6 @@ export function bleManager(): BleManager {
 }
 
 const BULK_TIMEOUT_MS = 15_000;
-/** ACK every N chunks — flow control without a round trip per chunk. */
-const ACK_INTERVAL = 8;
 
 
 /**
@@ -358,9 +356,15 @@ export class BleTransport implements Transport {
   /**
    * Pull a blob over the chunked BULK_DATA notify channel.
    *
-   * The device streams chunks and we ACK every ACK_INTERVAL so it does not
-   * outrun the phone's notification queue — a real failure mode on Android,
-   * where dropped notifications are silent.
+   * ⚠️ THE APP DOES NOT THROTTLE THE DEVICE, AND IT NEVER DID. This used to
+   * write BulkOp.Ack every eight chunks "so the device does not outrun the
+   * phone" - and the firmware has discarded every Ack since 0.22
+   * (`if (op == BULK_ACK) return;`, Ble.cpp:470). So the app paid a
+   * with-response GATT write every 8 chunks for flow control that did not
+   * exist, while believing it had some (W1-063). The device paces ITSELF:
+   * kBulkBudgetMs per loop() pass and delay(12) after every notify. The
+   * integrity net is the End-frame gap check below, which fails the transfer
+   * with "missing chunk N" rather than quietly stitching around a hole.
    */
   private async bulkTransfer(
     op: BulkOp,
@@ -412,9 +416,6 @@ export class BleTransport implements Transport {
               case BulkFrameType.Chunk: {
                 chunks.set(frame.chunkIndex, frame.payload);
                 if (expected) onProgress?.({ fraction: chunks.size / expected, label });
-                if (frame.chunkIndex % ACK_INTERVAL === ACK_INTERVAL - 1) {
-                  this.writeChar(GATT.BULK_CTRL, encodeBulkRequest(BulkOp.Ack, frame.chunkIndex)).catch(() => {});
-                }
                 break;
               }
 

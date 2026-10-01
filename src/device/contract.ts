@@ -313,9 +313,17 @@ export enum Command {
   ZeroCoulomb = 0x02,    // u16 soc_permille to anchor the integrator to
   ForceOcv = 0x03,       // no arg
   Reboot = 0x04,
+  /**
+   * Declared on both sides; LOGGED, NOT IMPLEMENTED on the board (Ble.cpp has
+   * a case that prints "factory reset is not implemented" and does nothing -
+   * lead amendment A09). The simulator reboots on it. Wiring socstore::clear()
+   * to it is a product decision recorded in OPEN_WORK, not a bug.
+   */
   FactoryReset = 0x05,
+  /** App-side WiFi opcode. No firmware case; the board ignores it. */
   StartWifiProv = 0x06,
-  SetWifi = 0x07,        // u8 ssidLen, ssid[], u8 pskLen, psk[]
+  /** u8 ssidLen, ssid[], u8 pskLen, psk[]. App-side WiFi opcode; no firmware case. */
+  SetWifi = 0x07,
   ClearCranks = 0x08,
   SetStreamRate = 0x09,  // u16 ms  (0 = stop streaming)
   /**
@@ -334,7 +342,11 @@ export enum Command {
   OtaFinish = 0x0b,
   /** No argument. Nothing to undo — the partial image never left the inactive partition. */
   OtaAbort = 0x0c,
-  /** u32 seq. The phone has RECEIVED every crank up to this. Does not authorise anything. */
+  /**
+   * u32 seq. The phone has RECEIVED every crank up to this. Does not authorise
+   * anything. Implemented on the board (Store::setAckedSeq); NOT sent by the
+   * app today - only SetDurableSeq moves a watermark from here.
+   */
   SetAckedSeq = 0x0d,
   /**
    * u32 seq. The phone has confirmed the CLOUD holds every crank up to this.
@@ -382,7 +394,19 @@ export enum BulkOp {
   ListCranks = 0x01,     // u32 sinceSeq
   CrankWaveform = 0x02,  // u32 seq
   Samples = 0x03,        // u32 sinceEpoch, u32 untilEpoch
-  Ack = 0x10,            // u16 chunkIndex  (flow control)
+  /**
+   * RESERVED. The firmware discards it (`if (op == BULK_ACK) return;`) and the
+   * app no longer sends it - the device paces itself. Kept in the enum so the
+   * value cannot be reassigned to something the board WOULD act on. Its
+   * argument width on the wire is u32 like every bulk argument, not u16.
+   */
+  Ack = 0x10,
+  /**
+   * Cancel the transfer in progress. Honoured by 0.25.0+ (sets g_bulk_cancel);
+   * a harmless no-op on 0.22. The app sends it ONLY when it abandons a
+   * transfer, never on success - an Abort after a completed transfer would
+   * cancel the board's NEXT one.
+   */
   Abort = 0x1f,
 }
 
