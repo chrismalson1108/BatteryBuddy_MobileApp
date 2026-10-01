@@ -22,8 +22,65 @@
  * load under jest - so a classifier living there is one no test can reach.
  */
 export function isTransportFailure(message: string): boolean {
+  // ⚠️ A STATEMENT TIMEOUT IS THE SERVER REFUSING THE WORK, NOT THE NETWORK.
+  // Postgres 57014 "canceling statement due to statement timeout" means the
+  // query was too big for the server's budget; it will be too big next time
+  // too, so retrying is a loop, and the generic /timeout/ below would have
+  // classed it a blip and hidden it behind "nothing is lost" (appA:APP-06).
+  if (/statement timeout|57014/i.test(message)) return false;
   return /fetch failed|network request failed|cancell?ed|timed out|timeout|connection (was )?lost|network error|load failed|socket|unreachable/i
     .test(message);
+}
+
+/* ------------------------------------------------------------------ *
+ * Device identity: the 12-hex id versus the 4-hex advert suffix.
+ *
+ * ⚠️ THE SCAN RESULT'S "deviceId" IS NOT A DEVICE ID. The firmware advertises
+ * 'BBUD-%02X%02X' from mac[4] and mac[5] (Ble.cpp), so what the scanner
+ * strips off the name is two bytes of MAC - '96AE' - and the real id is the
+ * six-byte DeviceInfo.deviceId read AFTER connecting. The connect screen
+ * compared the suffix with a 12-hex id to decide whether a board was being
+ * replaced; the comparison was always true, and it retired the board that had
+ * just reconnected (appB:APP-ID). These keep the two shapes apart, and the
+ * sync pull uses the suffix test to skip phantom device rows.
+ * ------------------------------------------------------------------ */
+
+/** True only for a 12-character hex string: a real BatteryBuddy device id. */
+export function isDeviceId(s: unknown): s is string {
+  return typeof s === 'string' && /^[0-9a-f]{12}$/i.test(s);
+}
+
+/** True only for a 4-character hex string: the suffix of a 'BBUD-XXXX' advert. */
+export function isAdvertSuffixShaped(s: unknown): s is string {
+  return typeof s === 'string' && /^[0-9a-f]{4}$/i.test(s);
+}
+
+/**
+ * Retire the board being replaced only when both ids are known AND differ -
+ * never on a shape mismatch, and never when the "new" board is the old one.
+ */
+export function shouldRetireReplaced(
+  replacing: string | null | undefined,
+  connectedId: string | null | undefined,
+): boolean {
+  return replacing != null && connectedId != null && replacing !== connectedId;
+}
+
+/**
+ * Which id the commissioning screen writes to: the CONNECTED board's id if
+ * there is one, else the route param when it is a well-formed device id (not a
+ * '96AE' suffix), else the vehicle's existing device row, else nothing.
+ * expo-router hands params over as string | string[]; the first element wins.
+ */
+export function commissionDeviceId(
+  paramId: string | string[] | null | undefined,
+  activeId: string | null | undefined,
+  existingId: string | null | undefined,
+): string | null {
+  if (activeId) return activeId;
+  const p = Array.isArray(paramId) ? paramId[0] : paramId;
+  if (isDeviceId(p)) return p;
+  return existingId ?? null;
 }
 
 

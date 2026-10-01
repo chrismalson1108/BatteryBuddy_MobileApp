@@ -80,3 +80,72 @@ describe('a device row from the mirror must not overwrite a fresher local one', 
     expect(remoteDeviceIsFresher({ last_seen_at: null }, { last_seen_at: 1 })).toBe(false);
   });
 });
+
+/**
+ * appA:APP-06 item 5. A server-side statement timeout is the server REFUSING
+ * the work - a query that is too big - not the network dropping it. Retrying
+ * it is a loop, and hiding it behind "nothing is lost" buries the one message
+ * that says what to fix. It used to match /timeout/ and be classed a blip.
+ */
+describe('a statement timeout is a surfaced error, not a retried blip', () => {
+  test.each([
+    'canceling statement due to statement timeout',
+    'ERROR: 57014: canceling statement due to statement timeout',
+    'statement timeout',
+  ])('%s', (m) => expect(isTransportFailure(m)).toBe(false));
+
+  test('while a plain network timeout is still a transport failure', () => {
+    expect(isTransportFailure('The request timed out')).toBe(true);
+    expect(isTransportFailure('timeout of 10000ms exceeded')).toBe(true);
+  });
+});
+
+/**
+ * appB:APP-ID item 2. The BLE scan's "deviceId" is the 4-hex suffix of the
+ * advert name ('BBUD-96AE'), not the 12-hex device id; the old inline guard
+ * compared '96AE' with a 12-hex id, was always true, and retired a board that
+ * was not being replaced. These helpers keep the two shapes apart.
+ */
+import {
+  isDeviceId, isAdvertSuffixShaped, shouldRetireReplaced, commissionDeviceId,
+} from '../src/domain/transport';
+
+describe('device id versus advert suffix', () => {
+  test('isDeviceId: exactly 12 hex characters', () => {
+    expect(isDeviceId('441d645096ae')).toBe(true);
+    expect(isDeviceId('441D645096AE')).toBe(true);
+    expect(isDeviceId('96AE')).toBe(false);
+    expect(isDeviceId('441d645096a')).toBe(false);
+    expect(isDeviceId('441d645096aez')).toBe(false);
+    expect(isDeviceId('')).toBe(false);
+    expect(isDeviceId(null)).toBe(false);
+    expect(isDeviceId(undefined)).toBe(false);
+  });
+
+  test('isAdvertSuffixShaped: exactly 4 hex characters', () => {
+    expect(isAdvertSuffixShaped('96AE')).toBe(true);
+    expect(isAdvertSuffixShaped('96ae')).toBe(true);
+    expect(isAdvertSuffixShaped('441d645096ae')).toBe(false);
+    expect(isAdvertSuffixShaped('96A')).toBe(false);
+    expect(isAdvertSuffixShaped('BBUD')).toBe(false);
+    expect(isAdvertSuffixShaped(null)).toBe(false);
+  });
+
+  test('shouldRetireReplaced: only when both are known and differ', () => {
+    // The reported case: the same board reconnected; it must NOT retire itself.
+    expect(shouldRetireReplaced('441d645096ae', '441d645096ae')).toBe(false);
+    expect(shouldRetireReplaced('441d645096ae', 'aabbcc010203')).toBe(true);
+    expect(shouldRetireReplaced(null, 'aabbcc010203')).toBe(false);
+    expect(shouldRetireReplaced('441d645096ae', null)).toBe(false);
+    expect(shouldRetireReplaced(undefined, undefined)).toBe(false);
+  });
+
+  test('commissionDeviceId prefers the connected id, then a well-formed param, then the existing row', () => {
+    expect(commissionDeviceId('96AE', '441d645096ae', null)).toBe('441d645096ae');
+    expect(commissionDeviceId('aabbcc010203', null, null)).toBe('aabbcc010203');
+    expect(commissionDeviceId('96AE', null, 'aabbcc010203')).toBe('aabbcc010203');
+    expect(commissionDeviceId('96AE', null, null)).toBeNull();
+    expect(commissionDeviceId(undefined, undefined, undefined)).toBeNull();
+    expect(commissionDeviceId(['aabbcc010203'], null, null)).toBe('aabbcc010203');   // expo-router params can be arrays
+  });
+});
