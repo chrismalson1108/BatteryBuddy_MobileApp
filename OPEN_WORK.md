@@ -13,6 +13,191 @@ speculated. Where a claim was refuted it was dropped rather than softened.
 
 ---
 
+## Z. The full audit and fix pass, 2026-09-30 -> 2026-10-01 - READ THIS FIRST
+
+**What it was.** Every repo (app, live firmware, PCB) and the live Supabase data were audited in two waves. Every
+finding was adversarially verified, giving **261 findings**: 2 CRITICAL, 11 HIGH, 106 MEDIUM, 142 LOW (174 CONFIRMED,
+87 PLAUSIBLE). They were then fixed in parallel lanes, each with tests written to fail first and two adversarial
+reviewers. All of it is on branch `claude/kind-bell-k95ggb` in each repo, as three draft PRs:
+`chrismalson1108/BatteryBuddy#13`, `chrismalson1108/Senior-Design-2336-BatteryBuddy#12` and
+`chrismalson1108/BatteryBuddy-Hardware#1`.
+
+- The firmware becomes **0.28.0** and the app **JS build 38**.
+- Nothing is published.
+- Nothing has run against the live database except read-only SELECTs.
+
+### Z1. THE BLE DISCONNECTS ARE NOT SOLVED. Read the firmware repo's `docs/RESET_INVESTIGATION_2026-10-01.md`.
+
+What is now known (VERIFIED from data):
+- The ~13 s disconnects are **real board resets**. `estimator_state.reboots` goes up by exactly one per death.
+- They come ~11 s after **any** sync starts, including the 120 s periodic syncs that move no data and send no
+  SetTime. So it is not transfer volume and not the SetTime/NVS path.
+- There were 0 resets in 29 h disconnected.
+- It looks like the 10 s task watchdog. It watches loopTask, the sampler, and IDLE0. **The data cannot say which
+  one starved.**
+
+**W3 below ("SOLVED ... 0.25.0 fixes it") IS WRONG**, as W5 already half-said: 0.25.0 removed one blocking path, and
+the resets continued.
+
+What 0.28.0 changes:
+- It moves all flash/NVS work off the Bluetooth task.
+- It replaces the 156-open crank search with one pass.
+- **It makes every reset self-describing.** The firmware `crash` console command, and DeviceInfo bytes 16-29 to the
+  app, give:
+  - the reset reason;
+  - which watched task starved;
+  - the loop, BLE and sampler phase at death;
+  - the bulk op in flight;
+  - the core-dump PC;
+  - the time from the last connect, and from the last sync request, to death.
+
+The app shows this on Diagnostics and keeps it per reconnect in `link_events`.
+
+**Deferred until a crash report implicates them** (no speculative fix - see "diagnose from data" in CLAUDE.md):
+- the LittleFS append-only redesign (W2-021, D4 below);
+- the samples-probe binary search.
+
+The probe search would also be unsafe on historical rows: the backwards-clock bug (W2-020, fixed) wrote them out of
+time order.
+
+### Z2. Needs Chris, in this order
+
+1. **Before flashing anything, 10 minutes, no reflash.** Plug USB, `pio device monitor -b 115200`, connect the phone,
+   wait ~13 s. The watchdog prints "The following tasks did not reset the watchdog in time:" and the task name. Save
+   the whole capture. It settles Z1 by itself. Then read the core dump already on the board:
+   `esptool.py --chip esp32 read_flash 0x3F0000 0x10000 coredump.bin`. Section 5.1 of the investigation has the rest.
+2. **`supabase db push`** the new migrations BEFORE installing JS build 38: `ls supabase/migrations`, everything
+   dated 2026-10-01. Build 38 sends new columns; until they exist those rows stay on the phone and retry.
+3. **Publish JS build 38** with `scripts/ota.sh "..."` (preflights, publish, then `--record`).
+4. **Firmware 0.28.0 over USB**, not BLE: `pio run -t upload`. Export cranks from the app first.
+   - BLE OTA is unreliable while the board dies 11 s into every sync.
+   - ⚠️ A BLE-installed 0.28.0 confirms itself only after ~90 s of healthy running, and rolls back after 3
+     unconfirmed boots. **Leave the phone disconnected for two minutes after a BLE install**, or the reset loop
+     rolls it back to 0.25.0.
+   - After the flash, connect once and read Diagnostics -> Last reset.
+5. **`zero`** on the serial console with the vehicle cable off the busbar. The current channel has still never been
+   zeroed (CLAUDE.md).
+6. **GitHub settings, both repos.** Branch protection on `main` (PR + review, no direct push), and a required
+   reviewer on the firmware publish environment. ⚠️ **A merge to firmware `main` publishes to `stable`, and every
+   phone is offered it.**
+7. **KiCad, before the next order.** The hardware repo's `VERSION.md` lists it:
+   - the U1/CurrentSense1 BOM decision (`in_bom no`, empty LCSC);
+   - three schematic-only test points;
+   - the R4/R5/R8/R9 Descriptions (R4 is 14.0 k, not 14.3 k);
+   - 53 DRC exclusions to review;
+   - committing the V1.0 fab outputs that exist only on the Mac.
+8. Delete the leftover `firmware/` directory in the Mac checkout of this repo. git no longer tracks it.
+9. Treat every OCV from before 0.28.0 as unguarded. 0.25.0-0.27.x published a "settled" OCV that bypassed
+   `looksLikeRelaxation()`; the audit found one 43.6 mV high. 0.28.0 refuses such fits, but rows already in the
+   cloud are not rewritten.
+10. OTA confirmation (`src/OtaPolicy.h` confirmCriteria) needs 90 s of uptime, 1000 loop passes and, when the ADC is
+    online, more than 270,000 samples. A board with no ADC still confirms, and so does one with no phone in range.
+    The 3-boot rollback is what a still-resetting board would trip.
+
+### Z3. Decisions taken in the pass on your behalf - change any you disagree with
+
+- **D1.** OCV->SOC is the fact-checked BCI table on BOTH sides, firmware and app. The tempco is +1.3 mV/C, the
+  research doc's sign; the old app sign inflated hot readings.
+- **D2.** 0.28.0 ships with NO BLE authentication, recorded as an accepted risk (CLAUDE.md). The proposal is under
+  "D2" below.
+- **D3.** SOH = R_ref/R25, the CCA ratio, with the CDR temperature curve. The SOH gates fail CLOSED: no device SOH
+  without an anchored SOC, a valid temperature above 0 C and a clean record.
+- **D4.** The LittleFS layout change is deferred (below). The demonstrated harm, flash writes stalling the sampler at
+  KeyOn, is removed instead by a flash hold.
+- **D5.** The channel policy is unchanged: merge to main = stable. The host-test gate now runs before every build
+  and publish.
+- **X-10.** `kMaxDecayRatio` tightened 0.90 -> 0.70. Every real relaxation measured so far has k 0.29-0.51.
+- **OTA health.** Confirm after 90 s of healthy running; 3 boots to roll back. Refuse an OTA when the NVS rollback
+  counter cannot be armed. Refuse `crc32 == 0`.
+- **X-08.** The unused bulk ACK was removed (app side), not implemented.
+- **Telemetry flags (X-05)** come from the car classifier. ENGINE_RUNNING without CHARGING now means "alternator
+  down" instead of reading as a sensor fault.
+- **The crank-record `cca_est`** keeps its stored meaning (the 5.4 V endpoint, no derate), documented rather than
+  silently changed.
+- **History.** The app repo's history is NOT rewritten to shrink the ~36 MB pack.
+
+### Z4. Recorded, not built
+
+**D2 - BLE/OTA authentication proposal (NOT BUILT).** Nothing below exists in 0.28.0. Do not describe the board as
+protected.
+
+The threat: anyone in radio range of a parked car can connect with a generic scanner (no pairing prompt) and do the
+following.
+- Write OtaBegin with the length and CRC-32 of their own image, stream it, OtaFinish, and the board boots their
+  firmware.
+- Clear cranks, reboot, zero the coulomb counter.
+- Zero the current channel under load. That stores a plausible wrong offset, and the refusal is silent.
+
+Shipped, and NOT authentication: `crc32 == 0` refused, and SetTime refused outside 2020..2100.
+
+The plan, in three phases:
+1. ECDSA P-256 image signatures. mbedtls in arduino-esp32 2.0.17 has P-256 and no Ed25519.
+   - The public key is compiled in.
+   - A signature column in `firmware_releases`, written by `release_publish.py` from a key held only as an Actions
+     secret.
+   - Verified over the incremental SHA-256 in `ota::write()`/`finish()` before `Update.end(true)`.
+   - Measure the flash cost first: the slot is ~86 % full.
+2. BLE encryption with a static passkey (printed or QR) on the command, bulk control, OTA data and config
+   characteristics. DeviceInfo, Status and Telemetry stay readable unbonded. It needs on-device iOS pairing tests,
+   which is why it was not done blind.
+3. Secure Boot v2 plus flash encryption on a production module.
+
+**Push / local notifications are NOT implemented.**
+- `expo-notifications` is installed and imported by nothing.
+- `markAlertNotified` has no callers. `alerts.notified_at` is NULL on every live alert and `push_tokens` is empty.
+- `runAlertPass` runs only inside a BLE sync, so an absent owner is never alerted.
+
+Remote push needs four things:
+- the paid Apple Developer Program;
+- a server-side evaluator (an edge function on cloud data);
+- EAS/APNs credentials in the secret store;
+- a native build (removing or using the dependency moves the EAS fingerprint).
+
+ARCHITECTURE decision 2 (mandatory cloud, pg_cron, Expo push) was never built.
+
+**D4 / W2-021 - LittleFS write amplification (deferred design).** A 12-byte log row written mid-file makes littlefs
+rewrite the file from that block to the end: up to ~188 KB of erase+program per row, ~700-850 KB per crank. The
+design:
+- per-slot waveform files `/crank_NN.bin`, about 9 erases each;
+- the slow log as 64-row append-only segment files `/log_SSS.bin`, deleting the oldest on wrap;
+- headers derived from the contents.
+
+The migration must copy the newest slots that fit, verify each by re-reading (seq + CRC), and only then delete.
+
+Prerequisite: a host harness running Store.cpp over littlefs's own `lfs_emubd` (4096 B blocks, 896 KB) behind a shim
+of the Arduino File API. 0.28.0 logs "Store: crank #N saved in X ms (Y erasures est.)" and gives each reset a
+phase. That is the measurement that decides whether to pull this forward.
+
+**Smaller deferrals and open decisions:**
+- **W2-022.** NVS "magic written last" protects only the first save. Latent; no live board is exposed. Fix with a
+  single NVS blob plus CRC when Calib/SocStore next change.
+- **Sampler ADC retry (X-04/W1-031).** A board whose ADC did not answer at boot still says "fix the ADC, then
+  reboot". A retry from loop() needs a board to test on.
+- **FactoryReset (0x0D).** It LOGs "not implemented" and does nothing, deliberately, until D2 exists.
+- **BULK_DIAG.** The full backtrace over BLE was not built. DeviceInfo carries the summary; serial `crash` has the
+  rest.
+- **Pre-0.28 provenance.** Crank provenance (zeroed / js_build) cannot be reconstructed (docs/REPRODUCE.md).
+- **Cloud waveforms.** The 20 cloud rows stored with an integer `tMs` can be repaired from
+  `crank_events.bucket_ms/pre_points`. That is a live write, so it is Chris's call.
+- **Data cleanup.** The phantom device `96AE`, simulator device `aabbcc010203` (200 of 220 crank_events), two
+  `hour_s = 0` rollups, and 21 orphaned anonymous accounts (5 own a "Daily driver" vehicle, none hold measurements).
+  Real-measurement views exclude them now. Deleting them is a destructive live write: back up first, then decide.
+- **W1-113.** User-initiated disconnects are still not written to `link_events`, by design. Pair consecutive events
+  when analysing.
+- **Native-build-only hygiene.** All of these move the EAS fingerprint, so none can ride an OTA:
+  - remove the unused `expo-notifications`;
+  - drop `NSLocalNetworkUsageDescription`;
+  - dedupe `app.json`'s duplicated permission lists.
+- **Product calls.** The tombstone chain has no caller since archive replaced delete; the legacy "Quick CSV" in
+  Settings duplicates the archive export.
+- **V2 hardware (the hardware repo's V2-CHANGE-LIST is the authority):**
+  - DevKit on headers vs a bare WROOM-32E, which decides the WiFi flash budget;
+  - F2/fuse coordination;
+  - U1/CurrentSense1 placement;
+  - the battery-case thermistor.
+
+---
+
 ## Open — fix before the demo
 
 _Empty. The four items here were closed on 2026-09-25 — see Closed._
@@ -70,11 +255,10 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Blocked on Chris — cannot be done from this machine
 
-1. **Update the ESP32 to firmware 0.14.0 — OVER BLE, no cable needed.** The
-   release workflow published it automatically on the push (`git_sha e60e744a`,
-   `stable/batterybuddy-0.14.0-b21b5e4adc12.bin`, in the bucket, not withdrawn),
-   so the app offers it. 0.13.0 is superseded — it still carries the 2 % voltage
-   error. USB from the Windows PC remains the fallback if the BLE OTA fails.
+1. **Update the ESP32 to firmware 0.28.0, over USB** - see Z2 for the order and
+   the rollback warning. 0.27.1 is the last published release (19 rows in
+   `firmware_releases`, none withdrawn; 0.8.0, 0.20.0 and 0.24.0 were never
+   published). Chris's board runs 0.25.0; the second board 0.22.0.
 
 2. **`zero` on the serial console, once, before coulomb counting means anything.**
    The current zero is the only genuinely per-board calibration.
@@ -167,14 +351,18 @@ The estimator learns and then forgets across a reboot.
 Asked for: set WiFi credentials from the app, OTA over WiFi, and report to the
 database continuously while parked in a garage.
 
-**It does not fit, and that is measured rather than estimated.** Probe builds on
-this tree, then reverted:
+**It does not fit, and the IMAGE SIZES are measured rather than estimated.** Probe
+builds on this tree, then reverted. The slot is 1.5 MiB = 1,572,864 B:
 
-| build | image | 1.5 MB slot |
+| build | image | slot |
 |---|---|---|
-| today | 1,321,637 B | 84.0 % |
-| + WiFi only | 1,718,637 B | **109.3 %** (over by 146 KB) |
-| + WiFi + TLS + HTTPClient | 1,887,965 B | **120.0 %** (over by 315 KB) |
+| 0.19.0 | 1,321,637 B (the firmware CLAUDE.md says 1,321,717 B; one is a typo, the original log is gone) | 84.0 % |
+| + WiFi only | 1,718,637 B | **109.3 %** (over by 145,773 B = 142.4 KiB) |
+| + WiFi + TLS + HTTPClient | 1,887,965 B | **120.0 %** (over by 315,101 B = 307.7 KiB) |
+
+(For comparison, the CI-published 0.19.0 firmware.bin is 1,328,000 B in
+`firmware_releases`. A local probe and CI differ by platform version, so compare
+like with like.)
 
 Supabase is HTTPS-only, so the TLS row is the real one. The 4 MB chip is fully
 allocated: 1.5 + 1.5 MB app slots, 896 KB spiffs (every stored waveform), plus
@@ -206,8 +394,10 @@ answer is `esptool.py --port <port> flash_id`.
    1.888 MB image, 96 %) and it costs the entire waveform filesystem. Rejected:
    the waveforms are the deliverable.
 
-⚠️ **AND CONTINUOUS REPORTING IS NOT VIABLE ANYWAY, on power.** Measured against
-a 50 Ah battery:
+⚠️ **AND CONTINUOUS REPORTING IS NOT VIABLE ANYWAY, on power.** ESTIMATED (a
+datasheet model, NOT measured - docs/research/fleet-cloud-notifications.md section
+1.3 models different figures, 69 mA associated and 34.4 mA BLE with PM off; pick
+one basis before quoting either) against a 50 Ah battery:
 
 | mode | average | per day |
 |---|---|---|
@@ -762,7 +952,11 @@ watermark for ever; 6 h covers the ordinary case and not a pathological one
 delivers NOTHING. The `toBe(0)` test was not deleted - it became two tests,
 one for "must still reach back" and one for "must be bounded".
 
-### W3. SOLVED 2026-09-29 21:10. It is the 10 s panic watchdog, and 0.25.0 fixes it.
+### W3. ~~SOLVED~~ NOT SOLVED - see Z1. It IS the 10 s panic watchdog, but 0.25.0 did not fix it.
+
+> 2026-10-01: the reboot counter shows the board still resets ~11 s after every
+> sync on 0.25.0, including syncs that move no data. The diagnosis below got the
+> reset class right and the blocking work wrong.
 
 Build 36 captured the evidence within minutes of Luke installing it.
 
@@ -1069,7 +1263,7 @@ turned, and then reset.
 closes report 3, and it needs a wire change, which needs the app shipped first. So:
 app-only first, firmware that needs no wire change second, wire change last.
 
-SHIPPED, firmware PR #9 (0.23.0 -> 0.24.0, LukeVoelker/Senior-Design-2336-BatteryBuddy):
+SHIPPED, firmware PR #9 (0.23.0 -> 0.25.0; 0.24.0 was never published, LukeVoelker/Senior-Design-2336-BatteryBuddy):
   * `ota::busy()` now abandons a transfer that has gone silent (kStallMs 120 s).
     THE WEDGE: no timeout existed and nothing ticked the module from loop(), so a
     transfer the phone walked away from left st.state at Receiving for ever. Exactly
