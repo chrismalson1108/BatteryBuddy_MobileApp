@@ -87,7 +87,16 @@ export function db(): Promise<SQLite.SQLiteDatabase> {
       await d.execAsync(CONNECTION_PRAGMAS);
       await runMigrations(d);
       return d;
-    })();
+    })().catch((e) => {
+      // ⚠️ FORGET A FAILED OPEN, OR IT IS FAILED FOR EVER. The rejected promise
+      // stayed cached, every later call awaited it, and the app showed a blank
+      // fleet with no error and no way back but a reinstall - for a transient
+      // cause (storage pressure, a locked file) as much as a real one. Clearing
+      // it lets the next call retry; the store surfaces the message and offers
+      // the retry.
+      dbPromise = null;
+      throw e;
+    });
   }
   return dbPromise;
 }

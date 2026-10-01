@@ -81,6 +81,43 @@ describe('the real db() over the shim', () => {
   });
 });
 
+describe('APP-15: a failed open is retried, not cached', () => {
+  test('the first db() rejects and the second resolves', async () => {
+    const { DB, shim } = fresh();
+    shim.__failNextOpen(new Error('disk I/O error'));
+    await expect(DB.db()).rejects.toThrow('disk I/O error');
+    // Before the fix: the module kept the rejected promise and every later
+    // call awaited it - a blank fleet for ever, with no way back but a
+    // reinstall. A transient failure at launch must be retryable.
+    const d = await DB.db();
+    expect((await d.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version).toBe(MIGRATIONS.length);
+  });
+
+  test('a failed migration run is retried too, and does not leave a half-open connection cached', async () => {
+    const { DB, shim } = fresh();
+    // No hook for this in the shim, so make the connection pragma throw once by
+    // poisoning the open with a database that refuses the first exec. `shim` is
+    // the instance src/db imported (same isolated registry), so patching it is
+    // seen by db()'s `SQLite.openDatabaseAsync(...)` at call time.
+    const real = shim;
+    const open = real.openDatabaseAsync;
+    let poisoned = true;
+    (real as any).openDatabaseAsync = async (name: string) => {
+      const d = await open(name);
+      if (!poisoned) return d;
+      poisoned = false;
+      return { ...d, async execAsync(sql: string) { throw new Error(`boom: ${sql.slice(0, 20)}`); } };
+    };
+    try {
+      await expect(DB.db()).rejects.toThrow('boom');
+      const d = await DB.db();
+      expect((await d.getFirstAsync<{ user_version: number }>('PRAGMA user_version'))?.user_version).toBe(MIGRATIONS.length);
+    } finally {
+      (real as any).openDatabaseAsync = open;
+    }
+  });
+});
+
 describe('the shim binds parameters the way the repository passes them', () => {
   test('array form, spread form, undefined and booleans', async () => {
     const { DB } = fresh();
