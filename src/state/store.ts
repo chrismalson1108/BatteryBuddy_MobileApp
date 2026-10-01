@@ -133,7 +133,15 @@ interface AppState {
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
 
   /* demo */
-  /** Remove a vehicle and every measurement taken through it. */
+  /**
+   * Archive a vehicle: hide it from the fleet and keep every measurement
+   * taken through it. Re-pairing the same monitor later finds its history.
+   */
+  archiveVehicle(vehicleId: string): Promise<void>;
+  /**
+   * @deprecated The name said delete and the action archives; use
+   * archiveVehicle. Kept only because src/app/vehicle/[id].tsx still calls it.
+   */
   deleteVehicle(vehicleId: string): Promise<void>;
   simStartEngine(): void;
   simSetScenario(s: SimScenario): void;
@@ -420,7 +428,7 @@ export const useApp = create<AppState>((set, get) => ({
     }
   },
 
-  async deleteVehicle(vehicleId) {
+  async archiveVehicle(vehicleId) {
     // Disconnect first: deleting the row out from under a live transport leaves
     // telemetry writing SoC state for a device that no longer exists.
     if (get().activeVehicleId === vehicleId) await get().disconnect();
@@ -439,6 +447,11 @@ export const useApp = create<AppState>((set, get) => ({
     await DB.archiveVehicle(vehicleId);
     await get().refreshFleet();
     void get().pushToCloud();
+  },
+
+  // ⚠️ AN ALIAS, NOT A SECOND BEHAVIOUR: "delete" never deleted (see above).
+  deleteVehicle(vehicleId) {
+    return get().archiveVehicle(vehicleId);
   },
 
   async refreshFleet() {

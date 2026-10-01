@@ -76,6 +76,13 @@ export async function ensureSession(): Promise<string | null> {
   return existing.session?.user?.id ?? null;
 }
 
+/**
+ * ⚠️ NO CALLER YET, ON PURPOSE. This is the deliberate reset a lost or
+ * revoked anonymous identity needs, and the UI for it does not exist. See
+ * OPEN_WORK "5. MEDIUM — a lost anonymous identity is silent and unrecoverable".
+ * Kept so that item has the one call it needs; the test mocks of this module
+ * carry it for the same reason.
+ */
 export async function signOutCloud(): Promise<void> {
   await supabase()?.auth.signOut();
 }

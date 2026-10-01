@@ -362,14 +362,6 @@ export async function activeVehicleForDevice(deviceId: string): Promise<VehicleR
     [deviceId]);
 }
 
-/** Every board this vehicle has ever had, live one first. For history and the swap UI. */
-export async function devicesForVehicle(vehicleId: Id): Promise<DeviceRow[]> {
-  return (await db()).getAllAsync<DeviceRow>(
-    `SELECT * FROM devices WHERE vehicle_id = ?
-      ORDER BY replaced_at IS NOT NULL, last_seen_at DESC NULLS LAST, created_at DESC`,
-    [vehicleId]);
-}
-
 /**
  * Retire the board currently on this vehicle, so a replacement can take over.
  *
@@ -1389,22 +1381,6 @@ export async function listOcv(deviceId: string, sinceEpoch = 0, limit = 500): Pr
   return (await db()).getAllAsync<OcvRow>(
     'SELECT * FROM ocv_readings WHERE device_id = ? AND epoch_s >= ? ORDER BY epoch_s DESC LIMIT ?',
     [deviceId, sinceEpoch, limit]);
-}
-
-/**
- * "Settled" means four hours of rest. ⚠️ THIS IS THE SAME NUMBER AS
- * vehicle/[id].tsx's two 4 * 3600 literals and the research doc's settled
- * window, written three times. The estimation lane exports it as
- * chemistry.SETTLED_REST_S; TODO(integration): import that and delete this
- * constant, so the definition exists once. The value is unchanged either way.
- */
-const SETTLED_REST_S = 4 * 3600;
-
-/** The most recent reading that was actually settled, for "resting voltage". */
-export async function latestSettledOcv(deviceId: string): Promise<OcvRow | null> {
-  return (await db()).getFirstAsync<OcvRow>(
-    'SELECT * FROM ocv_readings WHERE device_id = ? AND rested_s >= ? ORDER BY epoch_s DESC LIMIT 1',
-    [deviceId, SETTLED_REST_S]);
 }
 
 /* ------------------------------ sync state ------------------------------ */

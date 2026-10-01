@@ -13,8 +13,6 @@
  * against a dead one's data.
  */
 
-export const SCHEMA_VERSION = 1;
-
 /**
  * Set once per connection, OUTSIDE the migration list.
  *
