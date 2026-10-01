@@ -140,12 +140,14 @@ export default function ProblemsScreen() {
           const color = severityColor(t, e.severity);
           return (
             <Card onPress={() => toggle(e.key)} style={{ marginBottom: space.sm, borderLeftWidth: 4, borderLeftColor: color }}>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
-                <Caption>
+              {/* The left side wraps; the severity tag keeps its width. Without
+                  flex/flexShrink a vehicle name pushed "Warning" off the card. */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4, gap: space.sm }}>
+                <Caption style={{ flex: 1, flexShrink: 1 }}>
                   {fmtTime(e.atMs)} · {CATEGORY_LABELS[e.category]}
                   {e.deviceName ? ` · ${e.deviceName}` : ''}
                 </Caption>
-                <Text style={[T.caption, { color, fontWeight: '700' }]}>
+                <Text style={[T.caption, { color, fontWeight: '700', flexShrink: 0 }]}>
                   {isNew ? 'NEW · ' : ''}{SEVERITY_WORD[e.severity]}
                 </Text>
               </View>

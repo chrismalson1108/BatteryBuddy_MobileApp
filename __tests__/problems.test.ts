@@ -65,6 +65,15 @@ describe('eventLog: safe to call from anywhere', () => {
     expect(next.detail).toMatch(/^Repeated 3 more times/);
   });
 
+  test('a self-retrying failure can widen its window (cloud pushes retry every 60 s)', () => {
+    const { L } = fresh();
+    const base = { category: 'cloud' as const, severity: 'error' as const, code: 'cloud.push_partial', message: 'x', windowMs: 15 * 60_000 };
+    expect(L.prepareEvent(base, 0)).not.toBeNull();
+    expect(L.prepareEvent(base, 60_000)).toBeNull();
+    expect(L.prepareEvent(base, 14 * 60_000)).toBeNull();
+    expect(L.prepareEvent(base, 15 * 60_000)!.detail).toMatch(/^Repeated 2 more times/);
+  });
+
   test('the limiter is per code AND per board, so one board cannot hide another', () => {
     const { L } = fresh();
     const base = { category: 'sync' as const, severity: 'error' as const, code: 'sync.failed', message: 'x' };

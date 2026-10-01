@@ -55,7 +55,8 @@ function appEntry(e: AppEventRow, names: ReadonlyMap<string, string>): ProblemEn
   const ctx = [`code ${e.code}`];
   if (e.js_build != null) ctx.push(`app build ${e.js_build}`);
   if (e.firmware) ctx.push(`firmware ${e.firmware}`);
-  if (e.device_id) ctx.push(`board ${e.device_id}`);
+  // The board id is not repeated here: the screen and the share text both
+  // name the board from deviceId already.
   detail.push(ctx.join(' · '));
   return {
     key: `app:${e.id}`,

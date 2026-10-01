@@ -39,6 +39,13 @@ export interface EventInput {
   deviceId?: string | null;
   /** Fatal JS exceptions: try a synchronous write before the process dies. */
   fatal?: boolean;
+  /**
+   * Override the rate window for a failure that RETRIES on its own schedule.
+   * A refused cloud push is retried every 60 s while pending, so at the
+   * default window it would write a row a minute for as long as the refusal
+   * lasts - found in the simulator before the migration was applied.
+   */
+  windowMs?: number;
 }
 
 let context: { deviceId: string | null; firmware: string | null } = { deviceId: null, firmware: null };
@@ -78,7 +85,7 @@ export function prepareEvent(input: EventInput, nowMs = Date.now()): DB.AppEvent
   const deviceId = input.deviceId ?? context.deviceId ?? null;
   const key = `${input.code}|${deviceId ?? ''}`;
   const seen = recent.get(key);
-  if (seen && nowMs - seen.lastMs < RATE_WINDOW_MS && !input.fatal) {
+  if (seen && nowMs - seen.lastMs < (input.windowMs ?? RATE_WINDOW_MS) && !input.fatal) {
     seen.suppressed++;
     return null;
   }
@@ -87,7 +94,7 @@ export function prepareEvent(input: EventInput, nowMs = Date.now()): DB.AppEvent
 
   let detail = input.detail ?? null;
   if (repeats > 0) {
-    const note = `Repeated ${repeats} more time${repeats === 1 ? '' : 's'} in the minute before this entry.`;
+    const note = `Repeated ${repeats} more time${repeats === 1 ? '' : 's'} since the previous entry like it.`;
     detail = detail ? `${note}\n${detail}` : note;
   }
   return {

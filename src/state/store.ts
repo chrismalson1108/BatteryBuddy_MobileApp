@@ -8,6 +8,8 @@
  */
 
 import { logError, logEvent, setEventContext } from '../lib/eventLog';
+/** A refused cloud push retries every 60 s; one problem-log row per 15 minutes says it. */
+const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
@@ -1108,7 +1110,7 @@ export const useApp = create<AppState>((set, get) => ({
         await get().refreshFleet();
       }
       if (r.skipped) {
-        logEvent({ category: 'cloud', severity: 'error', code: 'cloud.push_partial',
+        logEvent({ category: 'cloud', severity: 'error', code: 'cloud.push_partial', windowMs: CLOUD_LOG_WINDOW_MS,
           message: 'Part of the cloud sync was refused', detail: r.skipped });
       }
       set({
@@ -1131,7 +1133,7 @@ export const useApp = create<AppState>((set, get) => ({
       // and it arrived here as a raw Swift stack trace on the settings screen.
       const msg = e?.message ?? String(e);
       if (!isTransportFailure(msg)) {
-        logError(e, { category: 'cloud', severity: 'error', code: 'cloud.push_failed',
+        logError(e, { category: 'cloud', severity: 'error', code: 'cloud.push_failed', windowMs: CLOUD_LOG_WINDOW_MS,
           message: `Cloud sync failed: ${msg}` });
       }
       set({
