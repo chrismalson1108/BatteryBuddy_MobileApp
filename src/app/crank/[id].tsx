@@ -133,7 +133,14 @@ export default function CrankDetailScreen() {
   // The arithmetic still renders, because seeing WHICH input was bad is the
   // useful part; only the result is withheld.
   const sound = !restUncertain && !noStart;
-  const cca = r && sound ? ccaFromResistance(r, event.tempC ?? 25) : null;
+  // ⚠️ NO TEMPERATURE, NO CCA. This used `event.tempC ?? 25`, so a crank the
+  // board recorded without a temperature (TEMP_VALID clear - a sensor that
+  // never answered this boot) was corrected as if it were 25 C, when the real
+  // correction to the -18 C rating point can be 1.55x in the cold. Health
+  // grading already refuses such a crank (isMeasurementGrade); this screen now
+  // withholds the CCA for the same reason instead of inventing the input
+  // (W2-091). The resistance itself is a measurement and still shows.
+  const cca = r && sound && event.tempC != null ? ccaFromResistance(r, event.tempC) : null;
   const chartW = width - space.lg * 4;
 
   return (
@@ -303,13 +310,19 @@ export default function CrankDetailScreen() {
           {r && sound ? (
             <>
               <Divider />
-              <KeyValue k="Implied cranking ability" v={`≈ ${cca} CCA`} />
+              <KeyValue k="Implied cranking ability" v={cca != null ? `≈ ${cca} CCA` : 'not without a temperature'} />
               {event.tempC != null ? (
                 <KeyValue
                   k={`Board at ${event.tempC.toFixed(0)} °C`}
                   v={`${((ccaFactor(event.tempC) - 1) * 100).toFixed(0)}% easier than the -18 °C rating point`}
                 />
-              ) : null}
+              ) : (
+                <Caption style={{ marginTop: space.sm, color: t.watch }}>
+                  The board recorded no temperature for this start, so the resistance cannot be corrected to the
+                  -18 °C rating point and no CCA is implied. Assuming room temperature could be out by half again in
+                  the cold.
+                </Caption>
+              )}
               <Caption style={{ marginTop: space.sm }}>
                 Cold cranking amps are rated at -18 °C, so a warm measurement flatters the battery and is corrected
                 back to the rating point. The absolute figure carries real uncertainty; the trend across many
