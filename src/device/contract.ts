@@ -239,12 +239,12 @@ export enum OtaState {
 export const ADV_NAME_PREFIX = 'BBUD-';
 
 /**
- * The telemetry packet is 28 bytes, so the link MUST negotiate an ATT MTU of at
- * least 31. iOS negotiates 185 automatically; Android needs an explicit
- * requestMTU(247). If MTU stays at the 23-byte default the device falls back to
- * TELEMETRY_COMPACT (see flags) — the app detects this by payload length.
+ * The telemetry packet is 28 bytes, so the link MUST negotiate an ATT MTU above
+ * the 23-byte default. iOS negotiates 185 automatically; Android needs an
+ * explicit requestMTU(247). There is no compact fallback frame on the firmware:
+ * a link stuck at 23 bytes delivers runt notifications, which the codec rejects.
+ * (A MIN_MTU constant used to sit here; nothing read it - appB:APP-DEAD.)
  */
-export const MIN_MTU = 31;
 export const PREFERRED_MTU = 247;
 
 /* ------------------------------------------------------------------ *
@@ -265,7 +265,16 @@ export const CHEMISTRY_LABEL: Record<Chemistry, string> = {
   [Chemistry.Gel]: 'Gel',
 };
 
-/** Telemetry flag bits. */
+/**
+ * Telemetry flag bits. Mirrors TF_* in the firmware's Ble.cpp.
+ *
+ * On CHARGING: the firmware sets it from its car-state classifier; the 0.22-0.27
+ * voltage fallback used 13.2 V, while the app's own CHARGING_VOLTAGE in
+ * src/domain/chemistry.ts is 13.3 V. The two are different thresholds for
+ * different questions (the board's "is the alternator up" versus the app's
+ * "is this terminal voltage surface charge"), noted here so nobody "fixes" one
+ * to match the other - cross:APP-01.
+ */
 export const TFlag = {
   ENGINE_RUNNING: 1 << 0,
   AT_REST: 1 << 1,
@@ -286,6 +295,17 @@ export const CFlag = {
   REST_UNCERTAIN: 1 << 3,
   /** Engine did not start (extended / repeated crank). */
   NO_START: 1 << 4,
+} as const;
+
+/**
+ * Config byte 28, the calibration provenance flags, as Ble.cpp publishConfig
+ * packs them: voltsCalibrated 0x01 | hasZero 0x02 | complete 0x04. Named so the
+ * decoder stops carrying them as literals (cross:APP-01, W2-099).
+ */
+export const CalFlag = {
+  VOLTS_CALIBRATED: 1 << 0,
+  ZEROED: 1 << 1,
+  COMPLETE: 1 << 2,
 } as const;
 
 export enum Command {
@@ -398,12 +418,41 @@ export const SIZE = {
   WAVEFORM_SAMPLE: 4,
   /** u32 epoch + u16 v_cv + i16 i_da + i16 t_cc + u16 soc */
   LOG_SAMPLE: 12,
+  /**
+   * RawEstimatorState as firmware 0.21.0+ sends it. ⚠️ THE CRC IS SEALED AT
+   * SIZE-2 AND MOVES WITH THE FRAME, so the app build that understands a new
+   * length must reach phones BEFORE the firmware that emits it is flashed -
+   * see __tests__/rawStateFrameGrowth.test.ts.
+   */
+  RAW_STATE: 124,
 } as const;
 
-/** Waveform points stored per crank event. The device samples the crank at full
- *  rate and decimates to this many points, preserving the voltage minimum in
- *  each bucket so the dip survives decimation. */
+/**
+ * The older RawState lengths decodeRawState still accepts: 80 before firmware
+ * 0.11.0, 96 before 0.17.0, 104 before 0.21.0. A board on any of them is not
+ * broken - it has less to say - and every field it does carry keeps its offset.
+ */
+export const RAW_STATE_LEGACY: readonly number[] = [80, 96, 104];
+
+/**
+ * Waveform points per crank in the SIMULATOR ONLY. The firmware stores 8192
+ * points (kWaveformPoints) at one ADC conversion per point and halves the
+ * bucket width when that fills, so a real record's point count is whatever the
+ * crank needed - see CrankEvent.bucketMs. This constant sizes synthetic traces
+ * in simEngine.ts and nothing on the wire depends on it (cross:APP-01, W2-092).
+ */
 export const WAVEFORM_POINTS = 256;
+
+/**
+ * Waveforms the board keeps on flash: kMaxCranksOnDisk = 12 in the firmware's
+ * Store.h. This is the RETRIEVABLE depth - a trace not collected before twelve
+ * more cranks is overwritten - and it is distinct from DeviceInfo.crankCapacity,
+ * which is the RAM summary ring (kCrankCapacity = 8) and keeps that meaning so
+ * older firmware stays correct. 512 crank summaries also exist on flash and are
+ * served by firmware 0.28+ (FW-02); they are not advertised here until the app
+ * reads them.
+ */
+export const DEVICE_WAVEFORM_SLOTS = 12;
 
 /* ------------------------------------------------------------------ *
  * Decoded shapes — what the rest of the app actually consumes.
@@ -418,7 +467,11 @@ export interface DeviceInfo {
   hardware: string;   // "V1"
   /** Max simultaneous-sample rate the firmware is configured for, Hz. */
   sampleRateHz: number;
-  /** Capacity of the on-device crank ring buffer. */
+  /**
+   * Slots in the device's RAM summary ring (kCrankCapacity = 8), NOT how many
+   * starts it remembers: twelve waveforms (DEVICE_WAVEFORM_SLOTS) and 512
+   * summaries live on flash. Byte 14 keeps this meaning for older firmware.
+   */
   crankCapacity: number;
   /**
    * SPI flash on the module, in MB. 0 on firmware before 0.19.0.
@@ -572,12 +625,11 @@ export interface LogSample {
 }
 
 /* ------------------------------------------------------------------ *
- * WiFi (LAN) API — served by the ESP32 once provisioned.
- * mDNS service: _batterybuddy._tcp on port 80, TXT record id=<deviceId>
+ * WiFi (LAN) API — a design sketch, not a shipped surface. No firmware has
+ * WiFi (it does not fit a 4 MB module, OPEN_WORK section G) and nothing in
+ * the app reads these routes. MDNS_SERVICE and HTTP_PORT were deleted as dead
+ * exports (appB:APP-DEAD); the route table stays as the record of the plan.
  * ------------------------------------------------------------------ */
-
-export const MDNS_SERVICE = '_batterybuddy._tcp';
-export const HTTP_PORT = 80;
 
 export const HTTP = {
   info: '/api/info',

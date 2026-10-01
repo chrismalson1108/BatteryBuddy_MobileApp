@@ -43,6 +43,9 @@ import {
   TFlag,
   WifiState,
   CFlag,
+  CalFlag,
+  DEVICE_WAVEFORM_SLOTS,
+  RAW_STATE_LEGACY,
   SIZE,
 } from '../src/device/contract';
 import {
@@ -422,5 +425,32 @@ describe('waveform time axis', () => {
     // the 2.4 % stretch these bytes exist to prevent.
     const four = decodeCrankEvent(encodeCrankEvent({ ...e, bucketMs: 1.024, prePoints: 0 }));
     expect(four.bucketMs).toBeCloseTo(1.024, 6);
+  });
+});
+
+/**
+ * cross:APP-01 (W2-099, W2-092). The numbers that encode protocol facts are
+ * named in contract.ts rather than repeated as literals in the codec, and the
+ * names are pinned here so a future frame growth cannot move one copy and not
+ * the other - which is exactly what happened to the RawState CRC once.
+ */
+describe('contract constants the codec reads instead of literals', () => {
+  it('RawState is 124 bytes today and three older lengths still decode', () => {
+    expect(SIZE.RAW_STATE).toBe(124);
+    expect(RAW_STATE_LEGACY).toEqual([80, 96, 104]);
+  });
+
+  it('the Config calibration flag bits match byte 28 as the firmware packs it', () => {
+    // Ble.cpp publishConfig: voltsCalibrated 0x01 | hasZero 0x02 | complete 0x04.
+    expect(CalFlag.VOLTS_CALIBRATED).toBe(1);
+    expect(CalFlag.ZEROED).toBe(2);
+    expect(CalFlag.COMPLETE).toBe(4);
+  });
+
+  it('the board keeps twelve waveforms on flash (kMaxCranksOnDisk), not eight', () => {
+    // DeviceInfo byte 14 is the RAM summary ring (kCrankCapacity = 8) and keeps
+    // that meaning so older firmware stays correct; the retrievable depth is a
+    // separate contract constant.
+    expect(DEVICE_WAVEFORM_SLOTS).toBe(12);
   });
 });

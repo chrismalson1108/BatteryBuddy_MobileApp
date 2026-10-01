@@ -10,8 +10,12 @@
 import {
   CONTRACT_VERSION,
   MIN_CONTRACT_VERSION,
+  CFlag,
+  CalFlag,
   Chemistry,
+  RAW_STATE_LEGACY,
   SIZE,
+  TFlag,
   WifiState,
   type CrankEvent,
   type DeviceConfig,
@@ -179,8 +183,8 @@ export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Tel
     // temperature, so that is not a cosmetic wrong number - it silently
     // rewrites the battery's health.
     tempC: dv.getInt16(14, true) === -32768 ? null : dv.getInt16(14, true) / 100,
-    soc: flags & 0x10 ? socRaw / 1000 : null,
-    soh: flags & 0x20 ? sohRaw / 1000 : null,
+    soc: flags & TFlag.SOC_VALID ? socRaw / 1000 : null,
+    soh: flags & TFlag.SOH_VALID ? sohRaw / 1000 : null,
     netAh: dv.getInt32(20, true) / 1000,
     crankCount: dv.getUint16(24, true),
     flags,
@@ -227,9 +231,9 @@ export function decodeConfig(bytes: Uint8Array): DeviceConfig {
     // iOffsetUa at 28 for as long as the firmware has written calibratedAt and
     // a flag byte there. Nothing consumed them, so the drift was silent.
     calibratedAt: dv.getUint32(24, true),
-    voltsCalibrated: (dv.getUint8(28) & 0x01) !== 0,
-    zeroed: (dv.getUint8(28) & 0x02) !== 0,
-    calibrationComplete: (dv.getUint8(28) & 0x04) !== 0,
+    voltsCalibrated: (dv.getUint8(28) & CalFlag.VOLTS_CALIBRATED) !== 0,
+    zeroed: (dv.getUint8(28) & CalFlag.ZEROED) !== 0,
+    calibrationComplete: (dv.getUint8(28) & CalFlag.COMPLETE) !== 0,
     // A zero taken with a dead temperature sensor stores -128 as "unknown";
     // reporting that as a real -128 degC would make every drift estimate wild.
     zeroTempC: dv.getInt8(29) === -128 ? null : dv.getInt8(29),
@@ -336,7 +340,7 @@ export function decodeCrankEvent(
     durationMs: dv.getUint32(24, true),
     rInt: dv.getUint32(28, true) / 1e6,
     ccaEst: dv.getUint16(32, true),
-    tempC: flags & 0x04 ? dv.getInt16(34, true) / 100 : null,
+    tempC: flags & CFlag.TEMP_VALID ? dv.getInt16(34, true) / 100 : null,
     sampleCount: dv.getUint16(36, true),
     // The waveform's time axis, from firmware that records one. 0 means the
     // device predates it and decodeWaveform falls back to its old estimate.
@@ -550,10 +554,12 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
   // which on a 124-byte frame is padding, and throws. So the OTA carrying a
   // new length must reach phones BEFORE the firmware that emits it is flashed
   // - see __tests__/rawStateFrameGrowth.test.ts.
-  const park_ = bytes.length >= 124;
-  const rest_ = bytes.length >= 104;
-  const long_ = bytes.length >= 96;
-  const dv = checkFrame('RawState', bytes, park_ ? 124 : rest_ ? 104 : long_ ? 96 : 80);
+  const [LEN_80, LEN_96, LEN_104] = RAW_STATE_LEGACY;
+  const park_ = bytes.length >= SIZE.RAW_STATE;
+  const rest_ = bytes.length >= LEN_104;
+  const long_ = bytes.length >= LEN_96;
+  const dv = checkFrame('RawState', bytes,
+    park_ ? SIZE.RAW_STATE : rest_ ? LEN_104 : long_ ? LEN_96 : LEN_80);
   const f = (o: number): number | null => {
     const v = dv.getFloat32(o, true);
     return Number.isFinite(v) ? v : null;
@@ -599,13 +605,10 @@ export const argOtaBegin = (total: number, crc: number) => {
   return b;
 };
 
-export const argU16 = (v: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v, true); return b; };
+// argU16 (SetStreamRate, ZeroCoulomb) and argWifi (SetWifi) were deleted as
+// dead exports (appB:APP-DEAD): no screen, test or script built either
+// argument. Re-add beside argU32 when a caller exists.
 export const argU32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };
-export function argWifi(ssid: string, psk: string): Uint8Array {
-  const s = Array.from(ssid, (c) => c.charCodeAt(0) & 0xff);
-  const p = Array.from(psk, (c) => c.charCodeAt(0) & 0xff);
-  return new Uint8Array([s.length, ...s, p.length, ...p]);
-}
 
 /* --------------------------- Bulk transfer ------------------------------ */
 
