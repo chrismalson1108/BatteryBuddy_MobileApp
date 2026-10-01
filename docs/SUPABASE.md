@@ -86,13 +86,26 @@ project: <https://supabase.com/dashboard/account/tokens>. It starts `sbp_`.
 SUPABASE_ACCESS_TOKEN=sbp_xxxxxxxxxxxxxxxxxxxx
 ```
 
-**3. Verify before anything writes:**
+**3. Link this repo to the Battery Buddy project.** The link, not the token, is what
+decides which database a `db push` lands in, and a fresh clone has none:
+
+```bash
+./node_modules/.bin/supabase link --project-ref nykujnarummkpzvabcqc
+```
+
+(`supabase/.temp/project-ref` is the file this writes; the doctor below prints this
+exact command if it finds the repo unlinked or linked to the wrong project.)
+
+**4. Verify before anything writes:**
 
 ```bash
 npm run supabase:doctor
 ```
 
-It lists the projects the token can see and **fails if GoHustlr's appears**.
+It asserts the linked project ref is `nykujnarummkpzvabcqc` and that the token can
+reach it, and **fails if the repo is linked to GoHustlr** (`nfioebqsgmmzhbksxozc`).
+GoHustlr appearing in the token's project list is informational only: the account
+is a member of both organisations and a Supabase token is account-wide.
 
 ### Do not run plain `supabase login` for this repo
 

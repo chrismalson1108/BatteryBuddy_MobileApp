@@ -7,7 +7,8 @@
  * gets discounted whole.
  */
 import * as fs from 'fs';
-import { execFileSync } from 'child_process';
+import * as os from 'os';
+import { execFileSync, spawnSync } from 'child_process';
 import * as path from 'path';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -142,5 +143,111 @@ describe('the app has a CI workflow that runs the documented gate (W2-031)', () 
     expect(code).not.toMatch(/check-ota-runtime/);
     expect(code).not.toMatch(/eas-cli|eas update|eas build/);
     expect(code).not.toMatch(/secrets\./);
+  });
+});
+
+describe('scripts/ota.sh runs the preflights, and records only after a successful publish (W2-120e)', () => {
+  const script = path.join(ROOT, 'scripts', 'ota.sh');
+
+  // ⚠️ EVERY RUN HERE PUTS STUB `npx` AND `node` FIRST ON PATH. This test executes
+  // a script whose job is to publish to production; a regression that ignored the
+  // dry-run guard must not be able to reach a network or an account. The stubs log
+  // what they were asked to do and let the test choose how each step ends.
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ota-stub-'));
+  const stub = (name: string, body: string) => {
+    fs.writeFileSync(path.join(stubDir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  };
+  beforeAll(() => {
+    stub('npx', 'echo "STUB npx $*"; case "$*" in *eas-cli*) exit "${STUB_EAS_EXIT:-0}";; esac; exit 0');
+    stub('node', 'echo "STUB node $*"; exit "${STUB_NODE_EXIT:-0}"');
+  });
+  afterAll(() => fs.rmSync(stubDir, { recursive: true, force: true }));
+
+  const run = (env: Record<string, string | undefined>) =>
+    spawnSync('/bin/bash', [script, 'a message'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { PATH: `${stubDir}:/usr/bin:/bin`, HOME: os.tmpdir(), ...env } as unknown as NodeJS.ProcessEnv,
+    });
+  const out = (r: ReturnType<typeof run>) => `${r.stdout}\n${r.stderr}`;
+  const idx = (text: string, needle: string) => text.split('\n').findIndex((l) => l.includes(needle));
+
+  it('parses', () => {
+    expect(spawnSync('/bin/bash', ['-n', script], { encoding: 'utf8' }).status).toBe(0);
+  });
+
+  it('a dry run prints the preflights, the publish and the record, in that order, and runs none of them', () => {
+    const r = run({ EAS_DRY: '1' });
+    const t = out(r);
+    expect(r.status).toBe(0);
+    const a = idx(t, 'check-rnmaps-defines.mjs');
+    const b = idx(t, 'check-ota-runtime.mjs');
+    const c = idx(t, 'eas-cli@latest update');
+    const d = idx(t, 'check-ota-runtime.mjs --record');
+    expect(a).toBeGreaterThanOrEqual(0);
+    expect(b).toBeGreaterThan(a);
+    expect(c).toBeGreaterThan(b);
+    expect(d).toBeGreaterThan(c);
+    expect(t).not.toContain('STUB'); // dry means dry
+  });
+
+  it('a real run records after, and only after, a successful publish', () => {
+    const t = out(run({ STUB_EAS_EXIT: '0' }));
+    const publish = idx(t, 'STUB npx -y eas-cli@latest update');
+    const record = idx(t, 'STUB node scripts/check-ota-runtime.mjs --record');
+    expect(publish).toBeGreaterThanOrEqual(0);
+    expect(record).toBeGreaterThan(publish);
+  });
+
+  it('does NOT record when the publish fails', () => {
+    // ⚠️ THE 2026-09-27 LESSON: a stamp naming a version nobody can install was
+    // committed twice because "record" ran without "publish" having succeeded.
+    for (const env of [{ EAS_DRY: '1', EAS_DRY_EAS_EXIT: '1' }, { STUB_EAS_EXIT: '1' }]) {
+      const r = run(env);
+      const t = out(r);
+      expect(r.status).not.toBe(0);
+      expect(idx(t, 'eas-cli@latest update')).toBeGreaterThanOrEqual(0);
+      expect(t).not.toMatch(/check-ota-runtime\.mjs --record/);
+      expect(t).toMatch(/NOT recording/);
+    }
+  });
+
+  it('refuses to publish when a preflight fails', () => {
+    const r = run({ STUB_NODE_EXIT: '1' });
+    const t = out(r);
+    expect(r.status).not.toBe(0);
+    expect(t).not.toContain('STUB npx -y eas-cli@latest update');
+    expect(t).not.toMatch(/--record/);
+  });
+
+  it('no longer replaces the shell with the publish, which made a record step impossible', () => {
+    const code = fs.readFileSync(script, 'utf8').split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
+    expect(code).not.toMatch(/^\s*exec\s/m);
+  });
+});
+
+describe('documented commands exist (W2-120)', () => {
+  const testflight = read('docs/TESTFLIGHT.md');
+  const supabase = read('docs/SUPABASE.md');
+
+  it('TESTFLIGHT.md sends a USB flash to the firmware repo, not to a build.sh that does not exist', () => {
+    expect(testflight).not.toContain('cd firmware');
+    expect(testflight).not.toContain('build.sh');
+    expect(testflight).toContain('pio run -t upload');
+  });
+
+  it('TESTFLIGHT.md has no REPLACE_WITH_* placeholder instruction: eas.json already carries the ids', () => {
+    expect(testflight).not.toContain('REPLACE_WITH');
+    const eas = JSON.parse(read('eas.json'));
+    expect(eas.submit.production.ios.appleTeamId).toMatch(/^[A-Z0-9]{10}$/);
+    expect(eas.submit.production.ios.ascAppId).toMatch(/^\d+$/);
+  });
+
+  it('SUPABASE.md links the project before the doctor runs', () => {
+    const link = supabase.indexOf('supabase link --project-ref nykujnarummkpzvabcqc');
+    const doctor = supabase.indexOf('npm run supabase:doctor');
+    expect(link).toBeGreaterThan(0);
+    expect(doctor).toBeGreaterThan(link);
   });
 });
