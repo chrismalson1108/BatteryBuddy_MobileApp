@@ -1519,8 +1519,22 @@ export interface EstimatorStateRow {
  * the thing an algorithm gets re-derived from, and a duplicated sample would
  * weight that second twice in any fit.
  */
+/**
+ * The 0.28 RawState fields, as the wire lane's decoder will add them to
+ * RawEstimatorState (contract: capacityAh bytes 73-74, flags byte 2,
+ * parkRestIsNet = byte2 bit1, minFreeHeap bytes 100-103). Optional here so
+ * this compiles against today's contract and a 0.22-0.27 frame, which has
+ * none of them, stores NULL.
+ */
+type RawEstimatorState028 = RawEstimatorState & {
+  capacityAh?: number | null;
+  parkRestIsNet?: boolean | null;
+  flags?: number | null;
+  minFreeHeap?: number | null;
+};
+
 export async function recordEstimatorState(
-  deviceId: string, r: RawEstimatorState, readAt = nowS(),
+  deviceId: string, r: RawEstimatorState028, readAt = nowS(),
 ): Promise<void> {
   await (await db()).runAsync(
     `INSERT OR REPLACE INTO estimator_state
@@ -1528,15 +1542,25 @@ export async function recordEstimatorState(
         last_ocv_volts,last_ocv_temp_c,last_ocv_epoch,last_ocv_rested_s,
         state_saved_at,reboots,rated_cca,
         ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
-        park_as,park_seconds,park_rest_as,park_rest_seconds,park_open)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        park_as,park_seconds,park_rest_as,park_rest_seconds,park_open,
+        capacity_ah,park_rest_net,flags,min_free_heap)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [deviceId, readAt, r.anchored ? 1 : 0, r.tripChgAs, r.tripDsgAs,
      JSON.stringify(r.gainsChg), JSON.stringify(r.gainsDsg),
      r.lastOcvVolts, r.lastOcvTempC, r.lastOcvEpoch, r.lastOcvRestedS,
      r.stateSavedAt, r.reboots, r.ratedCca,
      r.ocvMethod, r.ocvV0, r.ocvV1, r.ocvV2, r.ocvExtrapolated,
      r.parkAs, r.parkSeconds, r.parkRestAs, r.parkRestSeconds,
-     r.parkOpen == null ? null : (r.parkOpen ? 1 : 0)]
+     r.parkOpen == null ? null : (r.parkOpen ? 1 : 0),
+     // ⚠️ null, NOT 0, FOR EVERY ABSENT FIELD. 0 Ah is "not reported" on the
+     // wire and would otherwise read as a zero-capacity battery; a rectified
+     // (pre-0.28) park integral and an unknown one are different facts, and
+     // the parasitic verdict must be able to tell them apart. flags is the raw
+     // byte and 0 is a real value there, so it is stored as given.
+     r.capacityAh ?? null,
+     r.parkRestIsNet == null ? null : (r.parkRestIsNet ? 1 : 0),
+     r.flags ?? null,
+     r.minFreeHeap ?? null]
   );
 }
 

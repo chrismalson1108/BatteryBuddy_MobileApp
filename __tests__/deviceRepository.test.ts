@@ -241,3 +241,36 @@ describe('X-01: an OCV row says which curve produced its soc', () => {
     expect(await DB.recordOcv(DEV, { epochS: T + 60, volts: 12.52, tempC: 21, soc: 0.81, restedS: 4000, socMethod: 'bci-v1' })).toBe(false);
   });
 });
+
+describe('X-03 / X-09 / X-04 / FW-03: recordEstimatorState keeps the 0.28 fields', () => {
+  const raw = (): import('../src/device/contract').RawEstimatorState => ({
+    version: 1, anchored: true, tripChgAs: 10, tripDsgAs: -20, gainsChg: [1, 1, 1, 1], gainsDsg: [1, 1, 1, 1],
+    lastOcvVolts: 12.6, lastOcvTempC: 20, lastOcvEpoch: T - 100, lastOcvRestedS: 4000, stateSavedAt: T - 50,
+    reboots: 7, ratedCca: 625, ocvMethod: 1 as any, ocvV0: 12.2, ocvV1: 12.25, ocvV2: 12.27, ocvExtrapolated: 12.3,
+    resting: true, restedS: 500, parkAs: -3, parkSeconds: 1800, parkRestAs: -2, parkRestSeconds: 1700, parkOpen: true,
+  });
+
+  test('a 0.28 frame stores capacity_ah, park_rest_net, flags and min_free_heap', async () => {
+    const DB = fresh();
+    await DB.recordEstimatorState(DEV, {
+      ...raw(), capacityAh: 50, parkRestIsNet: true, flags: 0x03, minFreeHeap: 81_000, estimatorsRan: true,
+    } as any, T);
+    const r = (await DB.latestEstimatorState(DEV))!;
+    expect(r.capacity_ah).toBe(50);          // before the fix: null - the INSERT never named it
+    expect(r.park_rest_net).toBe(1);
+    expect(r.flags).toBe(3);
+    expect(r.min_free_heap).toBe(81_000);
+    expect(r.reboots).toBe(7);
+    expect(r.park_open).toBe(1);
+  });
+
+  test('a 0.22-0.27 frame (fields absent or null) stores NULL, never 0', async () => {
+    const DB = fresh();
+    await DB.recordEstimatorState(DEV, raw(), T);
+    await DB.recordEstimatorState(DEV, { ...raw(), capacityAh: null, parkRestIsNet: null, flags: 0, minFreeHeap: null } as any, T + 1);
+    const rows = await DB.listEstimatorState(DEV);
+    expect(rows.map((r) => [r.capacity_ah, r.park_rest_net, r.min_free_heap])).toEqual([[null, null, null], [null, null, null]]);
+    // flags is the raw byte: 0 is a real value (an older board's byte 2) and is kept as 0.
+    expect(rows.map((r) => r.flags)).toEqual([null, 0]);
+  });
+});
