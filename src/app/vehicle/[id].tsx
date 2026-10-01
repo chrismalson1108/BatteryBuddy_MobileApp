@@ -377,8 +377,12 @@ export default function VehicleScreen() {
           methods={socMethods({
             coulombPct: telemetry?.soc != null ? telemetry.soc * 100
               : (summary.socState ? summary.socState.soc * 100 : null),
-            restedOcv: ocv.length ? ocv[ocv.length - 1].volts : null,
+            coulombSource: telemetry?.soc != null ? 'device' : summary.socState ? 'app' : null,
+            restedOcv: ocv.length ? ocv[0].volts : null,
+            restedOcvTempC: ocv.length ? ocv[0].temp_c : null,
             liveVolts: telemetry?.volts ?? null,
+            liveTempC: telemetry?.tempC ?? null,
+            chemistry: chem,
           })}
         />
         <MethodComparison

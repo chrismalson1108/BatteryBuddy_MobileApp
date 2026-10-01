@@ -28,10 +28,11 @@ describe('the 70% SOC gate', () => {
 
   it('REFUSES the real Millennium Falcon cranks - both were about 45% charged', () => {
     // ⚠️ THE CASE THAT PROMPTED THIS. seq 9 (2026-09-27) rested at 12.026 V and
-    // seq 4 (2026-09-25) at 12.071 V. On the flooded curve 70% is 12.36 V, so
-    // both sit near 45-48%. They measured R0 ~9.5 mOhm against an expected-new
-    // ~3.5 mOhm and were being scored as a battery at end of life. They are
-    // not a health measurement at all.
+    // seq 4 (2026-09-25) at 12.071 V. On the BCI flooded curve 70% is 12.408 V
+    // (12.36 V on the table this was written against), so both sit near
+    // 20-27%. They measured R0 ~9.5 mOhm against an expected-new ~3.5 mOhm and
+    // were being scored as a battery at end of life. They are not a health
+    // measurement at all.
     expect(isMeasurementGrade(crank(12.026), Chemistry.Flooded)).toBe(false);
     expect(isMeasurementGrade(crank(12.071), Chemistry.Flooded)).toBe(false);
   });
@@ -73,8 +74,13 @@ describe('Array.filter passes the index, which this signature survives', () => {
     // AGM reads 70% at a higher voltage than flooded, so a reading that passes
     // on one curve can fail on the other. If the argument were ignored these
     // would be equal.
-    expect(isMeasurementGrade(crank(12.40), Chemistry.Flooded)).toBe(true);
-    expect(isMeasurementGrade(crank(12.40), Chemistry.AGM)).toBe(false);
+    // RE-PINNED 2026-10-01 (D1): the admitted case was 12.40 V, which is
+    // 69.0 % on the BCI table and now REFUSED - the gate tightened from
+    // 12.36 V to 12.408 V. 12.42 V (71.4 % flooded, 59.0 % AGM) is the
+    // admitted case; 12.40 V stays below as the refused boundary.
+    expect(isMeasurementGrade(crank(12.42), Chemistry.Flooded)).toBe(true);
+    expect(isMeasurementGrade(crank(12.42), Chemistry.AGM)).toBe(false);
+    expect(isMeasurementGrade(crank(12.40), Chemistry.Flooded)).toBe(false);
   });
 });
 

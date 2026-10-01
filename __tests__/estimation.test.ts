@@ -138,8 +138,13 @@ describe('state of health', () => {
     // The second form of the same bug: a badly degraded battery sags under the
     // starter *because* its resistance is high. Deducting separately for the
     // sag pulled the headline percentage away from the CCA figure beside it.
-    const s = sohOf(3.0);
-    expect(Math.min(...cranksAt(3.0, 22).map((c) => c.vMin))).toBeLessThan(9.6);
+    // RE-PINNED 2026-10-01: 3.0x new dipped to 9.59 V against the old
+    // reference (3.916 mOhm at 600 CCA, derived from an OCV table that put
+    // 100 % at 12.70 V with a -2.2 mV/C tempco). D1/D3 fix the reference at
+    // 2.268/CCA = 3.78 mOhm, so 3.0x only dips to 9.70 V and the fixture no
+    // longer exercises the below-floor branch. 3.2x (9.50 V) does.
+    const s = sohOf(3.2);
+    expect(Math.min(...cranksAt(3.2, 22).map((c) => c.vMin))).toBeLessThan(9.6);
     expect(Math.abs(s.soh * 100 - (s.estimatedCca! / RATED) * 100)).toBeLessThan(3);
   });
 
@@ -216,11 +221,17 @@ describe('internal resistance', () => {
 describe('state of charge', () => {
   it('reads a rested battery straight off the OCV curve', () => {
     expect(socFromOcv(12.7, Chemistry.Flooded)).toBeCloseTo(1, 1);
-    expect(socFromOcv(12.1, Chemistry.Flooded)).toBeCloseTo(0.5, 1);
+    // RE-PINNED 2026-10-01 (D1): the probe was 12.1 V -> 0.5 on the unsourced
+    // table. On the BCI table 12.1 V is 0.306 and 50 % is 12.24 V, so the
+    // probe moved to the table's own midpoint rather than the expectation
+    // being widened. See __tests__/ocvSocVectors.test.ts for the full set.
+    expect(socFromOcv(12.24, Chemistry.Flooded)).toBeCloseTo(0.5, 1);
+    expect(socFromOcv(12.1, Chemistry.Flooded)).toBeCloseTo(0.306, 2);
   });
 
   it('does not read an AGM battery on the flooded curve', () => {
-    // AGM rests ~0.15 V higher; using the wrong table reads systematically low.
+    // AGM rests higher at the same charge, so a flooded table applied to an
+    // AGM battery reads HIGH: 12.7 V is 100 % flooded and 85.7 % AGM.
     expect(socFromOcv(12.7, Chemistry.AGM)).toBeLessThan(socFromOcv(12.7, Chemistry.Flooded));
   });
 
