@@ -89,7 +89,8 @@ describe('sync() and the traces it asks for', () => {
     expect(r1.cranks).toBe(2);
     expect(r1.waveforms).toBe(1);
     expect(r1.waveformsMissed).toBe(1);
-    expect(h.useApp.getState().autoSyncError ?? '').toMatch(/1 waveform\(s\) could not be downloaded/);
+    // Re-pinned: the store now says "trace(s)", the word the vehicle screen's alert uses.
+    expect(h.useApp.getState().autoSyncError ?? '').toMatch(/1 trace\(s\) could not be downloaded/);
 
     // Sync 2: no new cranks, but 18 is still missing on the phone and still
     // inside the board's ring - so it is asked for again. Before: the wanted

@@ -78,6 +78,8 @@ interface AppState {
   lastPush: SyncResult | null;
   /** True when there is local data the cloud has not accepted yet. */
   cloudPending: boolean;
+  /** A cloud push is running now (mirrors the module mutex, for the UI). */
+  cloudPushing: boolean;
   /** Mirror local data to the cloud. Never throws. */
   pushToCloud(): Promise<void>;
 
@@ -138,11 +140,6 @@ interface AppState {
    * taken through it. Re-pairing the same monitor later finds its history.
    */
   archiveVehicle(vehicleId: string): Promise<void>;
-  /**
-   * @deprecated The name said delete and the action archives; use
-   * archiveVehicle. Kept only because src/app/vehicle/[id].tsx still calls it.
-   */
-  deleteVehicle(vehicleId: string): Promise<void>;
   simStartEngine(): void;
   simSetScenario(s: SimScenario): void;
   simAdvanceHours(h: number): void;
@@ -290,6 +287,7 @@ export const useApp = create<AppState>((set, get) => ({
   cloudSyncedAt: null,
   lastPush: null,
   cloudPending: false,
+  cloudPushing: false,
 
   async init() {
     /* ⚠️ init() HAD NO FAILURE PATH. `await DB.db()` rejected on a phone whose
@@ -447,11 +445,6 @@ export const useApp = create<AppState>((set, get) => ({
     await DB.archiveVehicle(vehicleId);
     await get().refreshFleet();
     void get().pushToCloud();
-  },
-
-  // ⚠️ AN ALIAS, NOT A SECOND BEHAVIOUR: "delete" never deleted (see above).
-  deleteVehicle(vehicleId) {
-    return get().archiveVehicle(vehicleId);
   },
 
   async refreshFleet() {
@@ -1038,7 +1031,7 @@ export const useApp = create<AppState>((set, get) => ({
       // Recorded where the vehicle screen shows a background sync's trouble;
       // syncIfNeeded leaves it standing until a pass misses nothing.
       if (waveformsMissed > 0) {
-        set({ autoSyncError: `${waveformsMissed} waveform(s) could not be downloaded; will retry` });
+        set({ autoSyncError: `${waveformsMissed} trace(s) could not be downloaded; will retry` });
       }
       return { cranks: nCranks, samples: nSamples, waveforms: nWaves, waveformsMissed };
     } finally {
@@ -1055,6 +1048,7 @@ export const useApp = create<AppState>((set, get) => ({
     // and a mutex set after one is not a mutex.
     if (cloudPushInFlight) return;
     cloudPushInFlight = true;
+    set({ cloudPushing: true });
     // ⚠️ CHECK THE NETWORK FIRST, SO BEING OFFLINE IS NOT AN ERROR. Without
     // this a drive through a tunnel produces a stack of "sync failed" states
     // that are not failures - the phone did exactly the right thing by keeping
@@ -1062,7 +1056,7 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       const net = await Network.getNetworkStateAsync();
       if (!net.isInternetReachable) {
-        set({ cloudError: null, cloudPending: true });
+        set({ cloudError: null, cloudPending: true, cloudPushing: false });
         cloudPushInFlight = false;
         return;
       }
@@ -1103,6 +1097,7 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } finally {
       cloudPushInFlight = false;
+      set({ cloudPushing: false });
     }
   },
 

@@ -206,6 +206,13 @@ export default function SettingsScreen() {
                   // ⚠️ AND IT SAYS "SENT", NEVER "SYNCED" OR "UPLOADED". See
                   // sentSummary: the counts are rows sent, and only cranks and
                   // traces are exactly the new ones (W1-091, W2-096).
+                  // A push already running is named first: the mutex would
+                  // return and leave an EARLIER push's error or pending flag
+                  // in place, which then read as this tap's outcome.
+                  if (useApp.getState().cloudPushing) {
+                    Alert.alert('Already sending', 'A sync was already running; it will finish on its own.');
+                    return;
+                  }
                   setCloudBusy(true);
                   try {
                     const before = useApp.getState().lastPush;

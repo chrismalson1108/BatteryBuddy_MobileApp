@@ -136,4 +136,15 @@ describe('Sync now', () => {
     const { title } = await pressSyncNow(() => {});
     expect(title).toBe('Already sending');
   });
+
+  test('a push in flight is named even when an earlier push left an error or a pending flag', async () => {
+    // ⚠️ THE MUTEX RETURNING LEAVES lastPush, cloudError AND cloudPending AS THEY
+    // WERE, so a tap during an in-flight push after an earlier failure reported
+    // that OLD failure ("Not sent: ...", or "Waiting: no connection"). The store
+    // now says a push is running (cloudPushing), and that is asked first.
+    fixtureStore.setState({ cloudPushing: true, cloudError: 'an earlier failure', cloudPending: true } as any);
+    const { title, push } = await pressSyncNow(() => {});
+    expect(title).toBe('Already sending');
+    expect(push).not.toHaveBeenCalled();
+  });
 });
