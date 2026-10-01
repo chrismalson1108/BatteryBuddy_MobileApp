@@ -23,6 +23,15 @@
 import React from 'react';
 import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 
+// ⚠️ A COLD TRANSFORM CACHE TOOK THE WHOLE FILE DOWN. Requiring the first
+// route pulls in and Babel-transforms the screen tree (about 8 s after
+// `npm ci`, under `--no-cache`, or on a fresh CI box), which overran Jest's
+// 5 s default; the timed-out render kept running into the next test and
+// every later one failed. The modules are now pre-required in beforeAll
+// (ROUTES below, with its own budget), and this ceiling is the backstop so a
+// slow machine fails on a real hang rather than on the transformer.
+jest.setTimeout(60_000);
+
 jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 jest.mock('../src/state/store', () => require('../test-utils/storeFixture').storeModule);
 jest.mock('../src/lib/supabase', () => ({
@@ -81,28 +90,59 @@ async function settle() {
   }
 }
 
-let mounted: ReactTestRenderer | null = null;
+/** Every renderer still mounted, so afterEach can tear down all of them. */
+const mounted = new Set<ReactTestRenderer>();
 
-async function render(el: React.ReactElement): Promise<{ tree: ReactTestRenderer; text: string }> {
-  await act(async () => { mounted = TestRenderer.create(el); });
-  await settle();
-  const json = mounted!.toJSON();
-  expect(json).not.toBeNull();
-  return { tree: mounted!, text: textOf(json) };
+async function unmountAll() {
+  for (const r of [...mounted]) {
+    mounted.delete(r);
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { r.unmount(); });
+  }
 }
 
+/**
+ * ⚠️ THE RENDERER IS LOCAL TO THE CALL. It used to live in one module-level
+ * `let`, so a render that outlived its test (a timeout) was read - or
+ * overwritten - by the next test, and one failure became ten. Anything left
+ * from an earlier test is unmounted before this one mounts.
+ */
+async function render(el: React.ReactElement): Promise<{ tree: ReactTestRenderer; text: string }> {
+  await unmountAll();
+  let tree: ReactTestRenderer | null = null;
+  await act(async () => { tree = TestRenderer.create(el); });
+  const r = tree as ReactTestRenderer | null;
+  if (r) mounted.add(r);
+  await settle();
+  const json = r ? r.toJSON() : null;
+  expect(json).not.toBeNull();
+  return { tree: r!, text: textOf(json) };
+}
+
+/** Every route this file renders, required once up front (see the header). */
+const ROUTES = [
+  '../src/app/vehicle/[id]',
+  '../src/app/diagnostics',
+  '../src/app/connect',
+  '../src/app/commission',
+  '../src/app/crank/[id]',
+  '../src/app/history/[id]',
+  '../src/app/(tabs)/trips',
+];
+
 beforeAll(async () => {
+  // Charged here, under its own budget, rather than to the first test.
+  for (const m of ROUTES) require(m);
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
   resetFixture();
   await seedDatabase(DB);
-});
+}, 180_000);
 
 beforeEach(() => { resetFixture(); setParams({}); });
 
 afterEach(async () => {
   // Unmounting clears each screen's own intervals (diagnostics polls every 5 s).
-  if (mounted) await act(async () => { mounted!.unmount(); });
-  mounted = null;
+  await unmountAll();
   jest.clearAllTimers();
 });
 
