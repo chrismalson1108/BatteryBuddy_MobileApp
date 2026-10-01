@@ -90,7 +90,8 @@ export const GATT = {
   /** READ | NOTIFY — OTA progress. 12 bytes, see OTA_STATUS_LAYOUT. */
   OTA_STATUS: B('000a'),
   /**
-   * READ — the RAW estimator accumulators. 80 bytes, see RawEstimatorState.
+   * READ — the RAW estimator accumulators. SIZE.RAW_STATE bytes today (124;
+   * 80/96/104 on older firmware), see RawEstimatorState.
    *
    * ⚠️ ABSENT ON FIRMWARE BEFORE 0.9.0, so a read must be allowed to fail
    * without failing the sync around it. An older board is not broken; it just
@@ -113,6 +114,36 @@ export interface RawEstimatorState {
   /** Packet version. 1 today. */
   version: number;
   anchored: boolean;
+
+  /* ---- byte 2: validity flags, firmware 0.28+ ---------------------------- *
+   * ⚠️ DECODED VERSION-FREE (lead amendment B02). Every 0.22-0.27 board sends
+   * 0 here, and 0.28 initialises the byte with PARK_REST_IS_NET so a 0.28
+   * frame is never 0. So byte 2 == 0 means "this firmware does not say", and
+   * BOTH booleans below are null for it - the app still records that board's
+   * estimator state (Chris's board runs 0.25.0). Anything else is read bit by
+   * bit. See RawFlag.
+   * ----------------------------------------------------------------------- */
+  /** The raw byte, kept for the record. */
+  flags: number;
+  /**
+   * Has the estimator block run at least once with finite volts this boot?
+   * false is a virgin struct whose gains and accumulators are initialisers,
+   * not measurements; null is firmware that cannot say.
+   */
+  estimatorsRan: boolean | null;
+  /**
+   * Is parkRestAs a SIGNED NET integral (0.28+, both signs of quiescent
+   * current counted) or the older rectified "discharge passes only" sum, which
+   * sensor noise inflates? null = cannot say, which the parasitic maths treats
+   * exactly like rectified: an upper bound, never a 'high' verdict.
+   */
+  parkRestIsNet: boolean | null;
+  /**
+   * Byte 3: the board's car-state classifier (CarState), so "running, not
+   * charging" can be shown by name. 0 (Unknown) decodes as null, which is also
+   * what every pre-0.28 board sends.
+   */
+  carState: number | null;
   /** Amp-seconds INTO the battery since the trip began. */
   tripChgAs: number;
   /** Amp-seconds OUT, kept negative. */
@@ -130,8 +161,21 @@ export interface RawEstimatorState {
   stateSavedAt: number;
   /** How many times the board has booted. A jump means it lost power. */
   reboots: number;
-  /** The capacity the tracker is scaled to, from commissioning. */
+  /** The CCA the tracker is scaled from, from commissioning. */
   ratedCca: number | null;
+  /**
+   * Bytes 73-74: the amp-hours the coulomb counter is actually scaled to -
+   * the commissioned Ah, or CCA/10 when none was entered (cross:X-03). The
+   * app's own fallback must make the same choice, and this is how it checks.
+   * 0 on the wire (every 0.22-0.27 board) is null, not 0 Ah. Percent per
+   * amp-second is AS_PER_PERCENT_PER_AH * capacityAh.
+   */
+  capacityAh: number | null;
+  /**
+   * Bytes 100-103: esp_get_minimum_free_heap_size() since boot, the low-water
+   * mark that a free_heap snapshot cannot show (fw:FW-03). 0 = not reported.
+   */
+  minFreeHeap: number | null;
 
   /* ---- how the last OCV was arrived at, and from what ------------------- *
    * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. An OCV extrapolated from three
@@ -206,6 +250,85 @@ export enum OcvMethod {
   Extrapolated = 1,
   /** Rested 12 hours or more, so the terminal voltage IS the OCV. */
   TrueRested = 2,
+  /**
+   * The three windows were flat (every step under the fit's minimum) and NOT
+   * accelerating, so the 45-65 min terminal voltage is published as-is instead
+   * of a fit through noise (cross:X-10, firmware 0.28). A weaker claim than
+   * Extrapolated - the consumer caps its confidence - and a different one, so
+   * it has its own value rather than borrowing 1.
+   */
+  SettledTerminal = 3,
+}
+
+/** RawEstimatorState byte 2 bits. Mirrors live::kRaw* in the firmware. */
+export const RawFlag = {
+  ESTIMATORS_RAN: 1 << 0,
+  PARK_REST_IS_NET: 1 << 1,
+} as const;
+
+/**
+ * Amp-seconds per percent of state of charge, per amp-hour of capacity:
+ * 1 % of C Ah is C/100 Ah = 36 C As. Soc::k25FromAh(ah) = 36 * ah on the board.
+ */
+export const AS_PER_PERCENT_PER_AH = 36;
+
+/**
+ * Mirrors car::State in the firmware's CarState.h. Wire values (RawState byte
+ * 3) - never renumber. Unknown (0) is also what every pre-0.28 board sends.
+ */
+export enum CarState {
+  Unknown = 0,
+  Resting = 1,
+  ParkedActive = 2,
+  KeyOn = 3,
+  Cranking = 4,
+  Charging = 5,
+  RunningNotCharging = 6,
+}
+
+export const CAR_STATE_LABEL: Record<CarState, string> = {
+  [CarState.Unknown]: 'unknown',
+  [CarState.Resting]: 'resting',
+  [CarState.ParkedActive]: 'parked, something drawing',
+  [CarState.KeyOn]: 'key on, engine off',
+  [CarState.Cranking]: 'cranking',
+  [CarState.Charging]: 'running, charging',
+  [CarState.RunningNotCharging]: 'running, NOT charging',
+};
+
+/**
+ * The telemetry flag bits a 0.28 board derives from its car state - a copy of
+ * car::telemetryFlags(State) so the semantics are pinned on this side too and
+ * the simulator emits what hardware does (cross:X-05).
+ *
+ *   ENGINE_RUNNING  Cranking | Charging | RunningNotCharging
+ *   CHARGING        Charging only - so ENGINE_RUNNING without it is the
+ *                   dead-alternator signature, unreachable on 0.22-0.27 boards
+ *                   which set the two together from a voltage threshold
+ *   AT_REST         Resting | ParkedActive, and NEVER while cranking
+ *   KeyOn           neither
+ *   Unknown         the old voltage fallback: > 13.2 V -> CHARGING |
+ *                   ENGINE_RUNNING, otherwise AT_REST when volts is finite
+ *
+ * CRANK_IN_PROGRESS, SOC_VALID, SOH_VALID, TIME_SYNCED and CONFIG_VALID are
+ * set from other state and are not this function's business.
+ */
+export function telemetryFlagsForCarState(state: CarState, volts: number | null): number {
+  switch (state) {
+    case CarState.Resting:
+    case CarState.ParkedActive:
+      return TFlag.AT_REST;
+    case CarState.KeyOn:
+      return 0;
+    case CarState.Cranking:
+    case CarState.RunningNotCharging:
+      return TFlag.ENGINE_RUNNING;
+    case CarState.Charging:
+      return TFlag.ENGINE_RUNNING | TFlag.CHARGING;
+    default:
+      if (volts == null || !Number.isFinite(volts)) return 0;
+      return volts > 13.2 ? TFlag.CHARGING | TFlag.ENGINE_RUNNING : TFlag.AT_REST;
+  }
 }
 
 /**
@@ -295,6 +418,19 @@ export const CFlag = {
   REST_UNCERTAIN: 1 << 3,
   /** Engine did not start (extended / repeated crank). */
   NO_START: 1 << 4,
+  /**
+   * The record was captured after the current-sign fix (firmware
+   * kCflagPreSignFix is set on records from BEFORE it, i.e. the bit means
+   * "pre-fix" on the board; the app keeps the firmware's bit position and
+   * name). Listed so the next free bit is visibly 1 << 6.
+   */
+  PRE_SIGN_FIX: 1 << 5,
+  /**
+   * The sampler missed conversions during the capture (DRDY gaps), so the
+   * waveform has holes and dV/dI from it is not measurement grade (A12,
+   * firmware 0.28). The app's isMeasurementGrade refuses records carrying it.
+   */
+  SAMPLES_LOST: 1 << 6,
 } as const;
 
 /**
@@ -561,8 +697,32 @@ export interface DeviceConfig {
   zeroed: boolean;
   /** Both of the above. What commissioning should gate on. */
   calibrationComplete: boolean;
-  /** Board temperature when the zero was taken; the offset drifts ~5 mA/degC from it. */
+  /**
+   * Board temperature when the zero was taken; the offset drifts ~5 mA/degC
+   * from it. Byte 29 as int8; -128 (0x80) is "unknown" and decodes null.
+   * ⚠️ 0.22-0.27 boards clamp a NaN zero temperature to 127, not 0x80, so a
+   * reading of 127 C from one of them is the sentinel the firmware got wrong;
+   * 0.28 writes 0x80 and clamps real values to -127..127.
+   */
   zeroTempC: number | null;
+
+  /* ---- ADC provenance, bytes 30-37, firmware 0.28+ (fw:FW-08) ------------ *
+   * Byte 30 is a flag byte whose bit 7 says the rest are populated; every
+   * earlier board sends zeros here, so without bit 7 the fields below are null
+   * rather than a confident "0 reinits, 0 bad frames".
+   * ----------------------------------------------------------------------- */
+  /** Byte 30 bit 7. False on every board before 0.28. */
+  adcFlagsPresent: boolean;
+  /** Byte 30 bit 0: the ADS131M02's frame CRC was proven against real frames. */
+  crcProven: boolean | null;
+  /** Byte 30 bit 1: the firmware is enforcing that CRC on every frame. */
+  crcEnforced: boolean | null;
+  /** Byte 31: ADC re-initialisations since boot (the zero-frames watchdog), saturating. */
+  reinits: number | null;
+  /** Bytes 32-33: frames rejected by CRC since boot, saturating. */
+  crcBad: number | null;
+  /** Bytes 34-35: the current-channel zero in ADC counts (Calib.currentZeroCounts), int16. */
+  zeroCounts: number | null;
 }
 
 export interface DeviceStatus {
@@ -570,6 +730,13 @@ export interface DeviceStatus {
   ssid: string | null;
   rssi: number | null;
   ip: string | null;
+  /**
+   * Bytes 28-29: esp_reset_reason() of the running boot, on firmware >= 0.26.0.
+   * 0 = not reported (and ESP_RST_UNKNOWN); 1 POWERON is a normal power-up;
+   * 4 PANIC, 5 INT_WDT, 6 TASK_WDT, 7 WDT and 9 BROWNOUT are faults. The name
+   * is historical - it was a WiFi error slot - and src/domain/resetReason.ts
+   * owns the mapping to words (lead amendment A18).
+   */
   lastErrorCode: number;
   uptimeMs: number;
   freeHeap: number;
@@ -639,12 +806,28 @@ export interface WaveformPoint {
   amps: number;
 }
 
-/** One row of the device's slow log — written every LOG_INTERVAL_S while awake. */
+/**
+ * One row of the device's slow log — written every LOG_INTERVAL_S while awake.
+ * 12 bytes on the wire and on flash: u32 epoch, u16 millivolts, i16 deci-amps,
+ * i16 centi-degrees, u16 permille SOC (0xffff = not computed).
+ */
 export interface LogSample {
   epochS: number;
   volts: number;
+  /**
+   * Amps, from a DECI-AMP field: the LSB is 100 mA (cross:X-09, D7). A 200 mA
+   * parasitic fault is two counts and a healthy 30 mA draw is zero, so this
+   * series is NOT where parasitic draw is measured - the board integrates that
+   * in double (RawEstimatorState.parkRestAs). Rounded to nearest on the board.
+   */
   amps: number;
-  tempC: number;
+  /**
+   * Degrees C, or null when the board had no temperature sensor answering:
+   * firmware 0.28+ writes INT16_MIN (-32768) for that, the same sentinel
+   * telemetry uses. ⚠️ 0.22-0.27 BOARDS WRITE 0 INSTEAD, which cannot be told
+   * from a real 0.00 C; the decoder keeps it as 0 rather than guess.
+   */
+  tempC: number | null;
   soc: number | null;
 }
 

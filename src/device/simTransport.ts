@@ -125,6 +125,11 @@ export class SimTransport implements Transport {
     return {
       version: 1,
       anchored: true,
+      // The simulated board speaks 0.28: both validity bits set, resting.
+      flags: 0x03, estimatorsRan: true, parkRestIsNet: true,
+      carState: 1,
+      capacityAh: this.engine.config.ratedAh,
+      minFreeHeap: 150_000,
       tripChgAs: 4820.5,
       tripDsgAs: -1260.25,
       gainsChg: [0.70, 0.80, 0.91, 0.88],

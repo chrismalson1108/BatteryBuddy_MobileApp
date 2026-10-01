@@ -158,6 +158,9 @@ describe('encoders produce the firmware’s exact bytes', () => {
       // calibration provenance on the device for some time.
       calibratedAt: 1660000000, voltsCalibrated: true, zeroed: true,
       calibrationComplete: true, zeroTempC: 21,
+      // Read-only too, and bytes 30-37 are sent as zero like the rest.
+      adcFlagsPresent: true, crcProven: true, crcEnforced: true,
+      reinits: 2, crcBad: 5, zeroCounts: -726,
     }, V1))).toBe(VECTORS.config);
   });
 
@@ -452,5 +455,69 @@ describe('contract constants the codec reads instead of literals', () => {
     // that meaning so older firmware stays correct; the retrievable depth is a
     // separate contract constant.
     expect(DEVICE_WAVEFORM_SLOTS).toBe(12);
+  });
+});
+
+/**
+ * fw:FW-08. Firmware 0.28 fills Config bytes 30-37, which every earlier board
+ * sends as zero, with ADC provenance: byte 30 flags (bit7 FIELDS_PRESENT, bit0
+ * crcProven, bit1 crcEnforced), 31 reinits, 32-33 crcBad, 34-35 the current
+ * zero in counts. The app reads them ONLY when bit7 is set.
+ */
+describe('Config spare bytes 30-37 (ADC provenance, gated on bit 7)', () => {
+  const reseal = (x: Uint8Array) => {
+    new DataView(x.buffer, x.byteOffset, x.byteLength)
+      .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+    return x;
+  };
+
+  it('the existing golden (bytes 30-37 zero) still decodes, with every new field null', () => {
+    const c = decodeConfig(unhex(VECTORS.config));
+    expect(c.adcFlagsPresent).toBe(false);
+    expect(c.crcProven).toBeNull();
+    expect(c.crcEnforced).toBeNull();
+    expect(c.reinits).toBeNull();
+    expect(c.crcBad).toBeNull();
+    expect(c.zeroCounts).toBeNull();
+  });
+
+  it('the shared-contract golden: 30=0x83 31=0x02 32-33=0x0005 34-35=0xfd2a', () => {
+    const b = new Uint8Array(unhex(VECTORS.config));
+    b[30] = 0x83; b[31] = 0x02;
+    b[32] = 0x05; b[33] = 0x00;
+    b[34] = 0x2a; b[35] = 0xfd;
+    const c = decodeConfig(reseal(b));
+    expect(c.adcFlagsPresent).toBe(true);
+    expect(c.crcProven).toBe(true);
+    expect(c.crcEnforced).toBe(true);
+    expect(c.reinits).toBe(2);
+    expect(c.crcBad).toBe(5);
+    expect(c.zeroCounts).toBe(-726);
+  });
+
+  it('bit 7 clear with other bits set is still "not reported" - never a guess', () => {
+    const b = new Uint8Array(unhex(VECTORS.config));
+    b[30] = 0x03; b[31] = 0x09;
+    const c = decodeConfig(reseal(b));
+    expect(c.adcFlagsPresent).toBe(false);
+    expect(c.crcProven).toBeNull();
+    expect(c.reinits).toBeNull();
+  });
+
+  it('the chemistry byte is kept raw - an out-of-range value is NOT silently Flooded', () => {
+    // appB:APP-CHEM item 3 as the lane instruction has it: the decoder is a
+    // faithful wire reader; validating 0-3 is the consumer's job (isChemistry).
+    const b = new Uint8Array(unhex(VECTORS.config));
+    b[1] = 9;
+    expect(decodeConfig(reseal(b)).chemistry).toBe(9);
+  });
+});
+
+describe('crank flag bits, including the 0.28 SAMPLES_LOST', () => {
+  it('pins every CFlag value against CrankRecord.h', () => {
+    expect(CFlag).toEqual({
+      CURRENT_CLIPPED: 0x01, WAVEFORM_STORED: 0x02, TEMP_VALID: 0x04,
+      REST_UNCERTAIN: 0x08, NO_START: 0x10, PRE_SIGN_FIX: 0x20, SAMPLES_LOST: 0x40,
+    });
   });
 });

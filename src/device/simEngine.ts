@@ -100,6 +100,9 @@ const DEFAULT_CONFIG: DeviceConfig = {
   // current channel to zero.
   calibratedAt: 1_780_000_000, voltsCalibrated: true, zeroed: true,
   calibrationComplete: true, zeroTempC: 22,
+  // ...and speaks 0.28's ADC provenance: CRC proven and enforced, a clean run.
+  adcFlagsPresent: true, crcProven: true, crcEnforced: true,
+  reinits: 0, crcBad: 0, zeroCounts: 0,
 };
 
 export class SimEngine {
