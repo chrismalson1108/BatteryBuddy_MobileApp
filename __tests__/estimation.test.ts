@@ -792,3 +792,47 @@ describe('SOH is linear in the unvalidated derate, and sohSensitivity says by ho
     expect(band.lo).toBeLessThanOrEqual(1);
   });
 });
+
+/**
+ * ⚠️ HOUSED HERE BECAUSE parasitic.test.ts BELONGS TO ANOTHER LANE. The
+ * helpers are in src/domain/currentCaveat.ts; a dedicated test file is the
+ * natural home once file ownership allows it.
+ */
+describe('the unzeroed-channel caveat on every amp and amp-hour surface (W1-079)', () => {
+  // Chris's live board: devices.zeroed is not set and Config reports NEVER
+  // SET. ParkedDrawCard refused a verdict with a 'Not calibrated' pill while
+  // LiveCard, two cards up, coloured the SAME channel's 97 mA amber and said it
+  // was 'drawing with everything off'. Trips printed amp-hours to two decimals
+  // from a channel with a +/-200 mA offset.
+  const { currentCaveat, fmtChargeAh } = require('../src/domain/currentCaveat');
+
+  it('names the 200 mA offset for an unzeroed (0) and an unknown (null/undefined) board', () => {
+    for (const z of [0, null, undefined, false]) {
+      const s = currentCaveat(z);
+      expect(s).toMatch(/200 mA/);
+      expect(s).toMatch(/never been zeroed/);
+      expect(s).toMatch(/cable off the busbar/);
+    }
+  });
+  it('is null once the channel has been zeroed (1 / true)', () => {
+    expect(currentCaveat(1)).toBeNull();
+    expect(currentCaveat(true)).toBeNull();
+  });
+  it('fmtChargeAh gives one decimal unzeroed and two zeroed', () => {
+    expect(fmtChargeAh(0.0667, 0)).toBe('0.1');
+    expect(fmtChargeAh(0.0667, 1)).toBe('0.07');
+    expect(fmtChargeAh(0.0667, null)).toBe('0.1');
+    expect(fmtChargeAh(-1.234, true)).toBe('-1.23');
+  });
+  it('[source-text] LiveCard\'s drainConcern is gated on zeroed and the quiescent settle, and the caveat replaces the accusation', () => {
+    // A render harness for LiveCard is APP-TEST-2's; until then the gate is
+    // pinned in the source so it cannot be quietly dropped.
+    const fs = require('fs');
+    const src = fs.readFileSync(require.resolve('../src/app/vehicle/[id].tsx'), 'utf8');
+    const live = src.slice(src.indexOf('function LiveCard('));
+    expect(live).toMatch(/drainConcern\s*=\s*zeroed === 1/);
+    expect(live).toMatch(/MIN_QUIESCENT_S/);
+    expect(live).toMatch(/currentCaveat\(/);
+    expect(src).toMatch(/<LiveCard[^>]*zeroed=/);
+  });
+});

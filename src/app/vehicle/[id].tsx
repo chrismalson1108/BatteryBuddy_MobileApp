@@ -9,7 +9,8 @@ import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, SETTLED_REST_S, socFromOcv } from '../../domain/chemistry';
-import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
+import { assessParasitic, fmtMilliamps, MIN_QUIESCENT_S } from '../../domain/parasitic';
+import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
@@ -365,7 +366,9 @@ export default function VehicleScreen() {
             </Caption>
           </Card>
         ) : null}
-        {isLive && telemetry ? <LiveCard telemetry={telemetry} /> : null}
+        {isLive && telemetry ? (
+          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} restedSeconds={liveSoc?.restedSeconds ?? 0} />
+        ) : null}
 
         {/* ---------------- resting voltage ---------------- */}
         {/* ⚠️ OCV ANSWERS A QUESTION THE CRANK TEST CANNOT. Internal resistance
@@ -945,7 +948,22 @@ function ConnectionBanner({
   );
 }
 
-function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useApp.getState>['telemetry']> }) {
+/**
+ * ⚠️ THIS CARD STOPPED ACCUSING THE CAR (W1-079). It coloured a parked
+ * current amber and said "N mA is drawing with everything off" on a board
+ * whose current channel has never been zeroed - the same channel that
+ * ParkedDrawCard, two cards down, correctly refused to judge because its
+ * worst-case offset is 200 mA, more than the difference between a healthy
+ * car and a faulty one. A drain concern now needs THREE things: a zeroed
+ * channel, MIN_QUIESCENT_S of rest (modules stay awake for minutes after
+ * key-off), and a reading above the concern line. Otherwise the reading is
+ * shown with the one shared caveat and no warning colour.
+ */
+function LiveCard({ telemetry, zeroed, restedSeconds }: {
+  telemetry: NonNullable<ReturnType<typeof useApp.getState>['telemetry']>;
+  zeroed: number | null | undefined;
+  restedSeconds: number;
+}) {
   const t = useTheme();
   const running = (telemetry.flags & TFlag.ENGINE_RUNNING) !== 0;
   const charging = (telemetry.flags & TFlag.CHARGING) !== 0;
@@ -959,7 +977,9 @@ function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useA
   const volts = telemetry.volts;
   const amps = telemetry.amps;
   const mA = amps != null ? Math.abs(amps) * 1000 : null;
-  const drainConcern = atRest && mA != null && mA > PARASITIC.concernMa;
+  const drainConcern = zeroed === 1 && restedSeconds >= MIN_QUIESCENT_S
+    && atRest && mA != null && mA > PARASITIC.concernMa;
+  const caveat = atRest && amps != null ? currentCaveat(zeroed) : null;
   const altBad = running && volts != null
     && (volts < ALTERNATOR_OK.min || volts > ALTERNATOR_OK.max);
 
@@ -992,6 +1012,8 @@ function LiveCard({ telemetry }: { telemetry: NonNullable<ReturnType<typeof useA
         <Caption style={{ marginTop: space.sm, color: t.watch }}>
           {mA.toFixed(0)} mA is drawing with everything off — normal is under {PARASITIC.normalMa} mA.
         </Caption>
+      ) : caveat ? (
+        <Caption style={{ marginTop: space.sm }}>{caveat}</Caption>
       ) : null}
     </Card>
   );
