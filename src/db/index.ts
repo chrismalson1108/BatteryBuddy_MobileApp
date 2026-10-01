@@ -389,12 +389,6 @@ export async function retireDevice(deviceId: string, at = nowS()): Promise<void>
     [at, deviceId]);
 }
 
-/** Undo a retirement — the swap was a mistake, or the old board came back. */
-export async function unretireDevice(deviceId: string): Promise<void> {
-  await (await db()).runAsync(
-    'UPDATE devices SET replaced_at = NULL WHERE device_id = ?', [deviceId]);
-}
-
 /**
  * Can this monitor be paired to this vehicle? Returns the blocking vehicle, or
  * null when the pairing is fine.
@@ -740,25 +734,6 @@ export async function listCranksForBattery(deviceId: string, batteryId: Id, limi
     'SELECT * FROM crank_events WHERE device_id = ? AND battery_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',
     [deviceId, batteryId, limit]);
   return rows.map(rowToCrank);
-}
-
-/**
- * Cranks paired with the battery they were actually recorded against.
- *
- * listCranks() returns the wire-contract CrankEvent, which has no battery field
- * because the device does not know batteries exist — it only counts cranks. But
- * a crank belongs to whichever battery was fitted at the time, and this app
- * models a replacement as a NEW battery record so the old one's decline cannot
- * drag down the new one's baseline. Anything preserving history across a
- * replacement therefore needs the stored battery_id, not the current battery.
- */
-export async function listCranksForSync(
-  deviceId: string, limit = 1000,
-): Promise<Array<CrankEvent & { batteryId: Id | null }>> {
-  const rows = await (await db()).getAllAsync<CrankRow>(
-    "SELECT * FROM crank_events WHERE device_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?",
-    [deviceId, limit]);
-  return rows.map((r) => ({ ...rowToCrank(r), batteryId: r.battery_id ?? null }));
 }
 
 /**
@@ -1462,14 +1437,6 @@ export async function waveformSeqs(deviceId: string): Promise<Set<number>> {
   const rows = await (await db()).getAllAsync<{ seq: number }>(
     'SELECT seq FROM waveforms WHERE device_id = ?', [deviceId]);
   return new Set(rows.map((r) => r.seq));
-}
-
-/** Every device, with the vehicle it is paired to (null when unpaired). */
-export async function listDevicesWithVehicle(): Promise<Array<DeviceRow & { vehicle_name: string | null }>> {
-  return (await db()).getAllAsync<DeviceRow & { vehicle_name: string | null }>(
-    `SELECT d.*, v.name AS vehicle_name
-       FROM devices d LEFT JOIN vehicles v ON v.id = d.vehicle_id
-      ORDER BY d.last_seen_at DESC`);
 }
 
 /**
