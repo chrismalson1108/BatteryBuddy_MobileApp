@@ -40,9 +40,11 @@ describe('a synced OCV is enough to show a charge percentage', () => {
 
 describe('but a stale anchor is refused rather than aged into a guess', () => {
   test('the bound mirrors the firmware', () => {
-    // SocStore.h's kMaxRestoreAgeS is 12 * 3600. The two must not drift: the
-    // board refusing to restore a state the app is happily displaying is the
-    // kind of disagreement nobody notices until the numbers differ.
+    // Firmware repo src/SocStore.h: `constexpr int32_t kMaxRestoreAgeS =
+    // 12 * 3600;`. The two must not drift: the board refusing to restore a
+    // state the app is happily displaying is the kind of disagreement nobody
+    // notices until the numbers differ. The boundary behaviour is pinned in
+    // oneConstantPerQuantity.test.ts.
     expect(MAX_OCV_SEED_AGE_S).toBe(12 * 3600);
   });
 

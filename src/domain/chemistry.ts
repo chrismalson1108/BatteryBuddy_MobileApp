@@ -9,6 +9,7 @@
  */
 
 import { Chemistry } from '../device/contract';
+import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from './parasitic';
 
 /* ------------------------------------------------------------------ *
  * Open-circuit voltage -> state of charge
@@ -218,8 +219,19 @@ export const OVERCHARGE_VOLTAGE = 15.0;
  */
 export const CRANK_FLOOR_V = 9.6;
 
-/** Key-off parasitic draw. The whole-vehicle industry budget is ~50 mA. */
-export const PARASITIC = { normalMa: 50, concernMa: 85, severeMa: 150 } as const;
+/**
+ * Key-off parasitic draw, in whole milliamps for display. The whole-vehicle
+ * industry budget is ~50 mA.
+ *
+ * ⚠️ DERIVED, NOT RESTATED (W2-098). This was its own {50, 85, 150} literal
+ * beside parasitic.ts's amps, agreeing by hand. parasitic.ts is the one table;
+ * __tests__/oneConstantPerQuantity.test.ts fails if a literal comes back.
+ */
+export const PARASITIC = {
+  normalMa: Math.round(PARASITIC_NORMAL_A * 1000),
+  concernMa: Math.round(PARASITIC_CONCERN_A * 1000),
+  severeMa: Math.round(PARASITIC_ELEVATED_A * 1000),
+} as const;
 
 /* ------------------------------------------------------------------ *
  * Rest detection — the single biggest accuracy trap in OCV-based SoC
