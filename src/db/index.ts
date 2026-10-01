@@ -6,7 +6,7 @@
 
 import * as SQLite from 'expo-sqlite';
 import { SQL_LIST_OPEN, SQL_FIND_LIVE, SQL_UPSERT_CLOUD, sqlResolveMissing } from './alertSql';
-import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState, DeviceConfig } from '../device/contract';
+import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState, DeviceConfig, LastReset } from '../device/contract';
 import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
 import { shouldRecordOcv } from '../domain/estimation';
@@ -813,6 +813,51 @@ export interface LinkEventRow {
    */
   reset_reason: number | null;
   uptime_ms: number | null;
+  /**
+   * On an 'up' from firmware 0.29+: the crash report read from DeviceInfo on
+   * that connect (bytes 16-29; names in src/domain/crashReport.ts). All NULL
+   * from older firmware; the phase and bulk columns also NULL when the
+   * report's CRUMBS_VALID bit is clear. ds_* are deciseconds, as on the wire.
+   * Every SELECT here returns them; optional only so a row built by hand (a
+   * test, a caller predating v18) still type-checks, and absent reads as null.
+   */
+  crash_flags?: number | null;
+  loop_phase?: number | null;
+  ble_phase?: number | null;
+  sampler_phase?: number | null;
+  bulk_op?: number | null;
+  exc_pc?: number | null;
+  ds_since_connect?: number | null;
+  ds_since_bulk?: number | null;
+}
+
+/** The link_events columns a crash report fills, as one list for every SELECT. */
+const LINK_COLS = 'epoch_s,event,reason,reset_reason,uptime_ms,crash_flags,loop_phase,ble_phase,'
+  + 'sampler_phase,bulk_op,exc_pc,ds_since_connect,ds_since_bulk';
+
+/**
+ * A LastReset as the eight link_events columns. Exported for the tests.
+ *
+ * ⚠️ THE PHASES ARE NULL UNLESS CRUMBS_VALID. After a power-on or a reboot
+ * command the firmware sends them as zeros, and 0 is a real value of every
+ * phase enum ("Idle", "None", "Top") - storing it would put a stuck-in-Idle
+ * diagnosis on a reset that was never a crash.
+ */
+export function crashColumns(r: LastReset | null | undefined): Record<
+  'crash_flags' | 'loop_phase' | 'ble_phase' | 'sampler_phase' | 'bulk_op' | 'exc_pc'
+  | 'ds_since_connect' | 'ds_since_bulk', number | null> {
+  const ds = (sec: number | null) => (sec == null ? null : Math.round(sec * 10));
+  const v = !!r?.crumbsValid;
+  return {
+    crash_flags: r ? r.flags : null,
+    loop_phase: r && v ? r.loopPhase : null,
+    ble_phase: r && v ? r.blePhase : null,
+    sampler_phase: r && v ? r.samplerPhase : null,
+    bulk_op: r && v ? r.bulkOp : null,
+    exc_pc: r?.excPc ?? null,
+    ds_since_connect: r ? ds(r.sinceConnectS) : null,
+    ds_since_bulk: r ? ds(r.sinceBulkS) : null,
+  };
 }
 
 /**
@@ -829,11 +874,17 @@ export interface LinkEventRow {
  */
 export async function recordLinkEvent(
   deviceId: string, event: LinkEvent, reason: string | null = null, epochS = nowS(),
-  extra?: { resetReason?: number | null; uptimeMs?: number | null },
+  extra?: { resetReason?: number | null; uptimeMs?: number | null; lastReset?: LastReset | null },
 ): Promise<void> {
+  const c = crashColumns(extra?.lastReset);
   await (await db()).runAsync(
-    'INSERT OR IGNORE INTO link_events (device_id,epoch_s,event,reason,reset_reason,uptime_ms) VALUES (?,?,?,?,?,?)',
-    [deviceId, epochS, event, reason, extra?.resetReason ?? null, extra?.uptimeMs ?? null]
+    `INSERT OR IGNORE INTO link_events
+       (device_id,epoch_s,event,reason,reset_reason,uptime_ms,crash_flags,loop_phase,ble_phase,
+        sampler_phase,bulk_op,exc_pc,ds_since_connect,ds_since_bulk)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [deviceId, epochS, event, reason, extra?.resetReason ?? null, extra?.uptimeMs ?? null,
+     c.crash_flags, c.loop_phase, c.ble_phase, c.sampler_phase, c.bulk_op, c.exc_pc,
+     c.ds_since_connect, c.ds_since_bulk]
   );
 }
 
@@ -865,7 +916,7 @@ export async function listLinkEvents(
   deviceId: string, sinceEpoch: number, untilEpoch = nowS(),
 ): Promise<LinkEventRow[]> {
   return (await db()).getAllAsync<LinkEventRow>(
-    `SELECT epoch_s,event,reason,reset_reason,uptime_ms FROM link_events
+    `SELECT ${LINK_COLS} FROM link_events
       WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC`,
     [deviceId, sinceEpoch, untilEpoch]
   );
@@ -1798,10 +1849,9 @@ export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
  * still moves the watermark, and the next run picks up where it stopped.
  */
 export async function linkEventsForSync(deviceId: string, sinceEpoch = 0, limit = 5000):
-    Promise<{ device_id: string; epoch_s: number; event: string; reason: string | null;
-              reset_reason: number | null; uptime_ms: number | null }[]> {
+    Promise<(Omit<LinkEventRow, 'event'> & { device_id: string; event: string })[]> {
   return (await db()).getAllAsync(
-    `SELECT device_id, epoch_s, event, reason, reset_reason, uptime_ms FROM link_events
+    `SELECT device_id, ${LINK_COLS} FROM link_events
       WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
 }
 

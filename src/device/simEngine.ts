@@ -168,6 +168,9 @@ export class SimEngine {
       sampleRateHz: 4000,
       crankCapacity: 200,
       flashMb: 4,
+      // The simulator models a pre-0.29 board here: no crash report, exactly
+      // what bytes 16-29 of zeros decode to.
+      lastReset: null,
     };
     this.status = {
       wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null,

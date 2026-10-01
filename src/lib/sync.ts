@@ -816,6 +816,14 @@ export const linkEventRow = (r: LinkEventForSync, ownerId: string): Row => ({
   owner_id: ownerId, device_id: r.device_id, epoch_s: r.epoch_s,
   event: r.event, reason: r.reason,
   ...known({ reset_reason: r.reset_reason, uptime_ms: r.uptime_ms }),
+  // The crash report from a 0.29+ board (migration 20261001190000), the same
+  // way: absent unless reported, so a 0.25.0 board's rows still match a
+  // project without that migration and a 0.29 'up' waits on the phone for it.
+  ...known({
+    crash_flags: r.crash_flags, loop_phase: r.loop_phase, ble_phase: r.ble_phase,
+    sampler_phase: r.sampler_phase, bulk_op: r.bulk_op, exc_pc: r.exc_pc,
+    ds_since_connect: r.ds_since_connect, ds_since_bulk: r.ds_since_bulk,
+  }),
 });
 
 /**

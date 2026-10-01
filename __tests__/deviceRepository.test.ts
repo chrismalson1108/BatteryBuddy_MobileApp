@@ -35,10 +35,15 @@ describe('APP-02: link events carry the boot evidence', () => {
     await DB.recordLinkEvent(DEV, 'up', null, T + 60);                       // no extra: columns NULL, not 0
 
     const listed = await DB.listLinkEvents(DEV, T - 3600, T + 3600);
+    // Re-pinned for schema v18: every read now also returns the eight crash
+    // report columns (firmware 0.29, DeviceInfo bytes 16-29). None of these
+    // calls passes a report, so all eight are NULL - "not reported", never 0.
+    const noCrash = { crash_flags: null, loop_phase: null, ble_phase: null, sampler_phase: null,
+                      bulk_op: null, exc_pc: null, ds_since_connect: null, ds_since_bulk: null };
     expect(listed).toEqual([
-      { epoch_s: T - 30, event: 'down', reason: 'ble-error 6: timeout', reset_reason: null, uptime_ms: null },
-      { epoch_s: T, event: 'up', reason: 'boot=TASK_WDT uptime=12.3s heap=90000', reset_reason: 6, uptime_ms: 12_300 },
-      { epoch_s: T + 60, event: 'up', reason: null, reset_reason: null, uptime_ms: null },
+      { epoch_s: T - 30, event: 'down', reason: 'ble-error 6: timeout', reset_reason: null, uptime_ms: null, ...noCrash },
+      { epoch_s: T, event: 'up', reason: 'boot=TASK_WDT uptime=12.3s heap=90000', reset_reason: 6, uptime_ms: 12_300, ...noCrash },
+      { epoch_s: T + 60, event: 'up', reason: null, reset_reason: null, uptime_ms: null, ...noCrash },
     ]);
     const forSync = await DB.linkEventsForSync(DEV);
     expect(forSync.map((r) => r.reset_reason)).toEqual([null, 6, null]);

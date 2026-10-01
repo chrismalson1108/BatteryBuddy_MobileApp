@@ -554,6 +554,96 @@ describe('firmware 0.28 goldens decode field for field', () => {
     expect(d).toEqual({
       contractVersion: 2, hardware: 'V1', firmware: '0.28.0',
       deviceId: '441d645096ae', sampleRateHz: 3906, crankCapacity: 8, flashMb: 4,
+      // Bytes 16-29 are zero: firmware before 0.29 has no report, and the
+      // golden is byte-identical to what it was before the report existed.
+      lastReset: null,
+    });
+  });
+
+  /* ------------------------------------------------------------------ *
+   * The crash report, DeviceInfo bytes 16-29 (firmware 0.29, CrashReport.h).
+   * The hex and every expected value are the FIRMWARE's, copied from its
+   * test/crashreport_vectors.cpp JSON block; the app lane does not derive
+   * them. If one of these fails, the two repos disagree about the wire.
+   * ------------------------------------------------------------------ */
+  describe('the crash report in DeviceInfo bytes 16-29', () => {
+    const V = FWV.deviceInfoCrash;
+
+    it('decodes the fw-diag golden to exactly the fields the firmware vector asserts', () => {
+      const d = decodeDeviceInfo(unhex(V.hex));
+      // Bytes 0-15 are untouched by the report.
+      expect(d).toMatchObject({
+        contractVersion: 2, hardware: 'V1', firmware: '0.28.0',
+        deviceId: '441d645096ae', sampleRateHz: 3906, crankCapacity: 8, flashMb: 4,
+      });
+      const r = d.lastReset!;
+      expect(r).not.toBeNull();
+      expect(r.resetReason).toBe(V.report.resetReason);          // 6 TASK_WDT
+      expect(r.flags).toBe(V.report.flags);                      // 0x8f
+      expect(r.coreSummaryOk).toBe(true);
+      expect(r.crumbsValid).toBe(true);
+      expect(r.starvedLoop).toBe(true);
+      expect(r.starvedSampler).toBe(false);
+      expect(r.starvedIdle0).toBe(false);
+      expect(r.coredumpStale).toBe(false);
+      expect(r.wasConnected).toBe(true);
+      expect(r.loopPhase).toBe(V.report.loopPhase);              // 4 BleBulk
+      expect(r.blePhase).toBe(V.report.blePhase);                // 13 NotifyBulk
+      expect(r.samplerPhase).toBe(V.report.samplerPhase);        // 2 WaitDrdy
+      expect(r.bulkOp).toBe(V.report.bulkOp);                    // 3 Samples
+      expect(r.excPc).toBe(V.report.excPc);                      // 0x400D2130
+      expect(r.excPc!.toString(16)).toBe('400d2130');
+      // Deciseconds on the wire, seconds in the app: 110 -> 11.0 s, 103 -> 10.3 s.
+      expect(r.sinceConnectS).toBeCloseTo(V.report.dsSinceConnect / 10, 9);
+      expect(r.sinceBulkS).toBeCloseTo(V.report.dsSinceBulk / 10, 9);
+    });
+
+    it('the firmware vector agrees with the lane brief about the report', () => {
+      // Pinned from the plan so a regenerated fixture that drifts is noticed.
+      expect(V.report).toEqual({
+        resetReason: 6, flags: 0x8f, loopPhase: 4, blePhase: 13, samplerPhase: 2, bulkOp: 3,
+        excPc: 0x400D2130, dsSinceConnect: 110, dsSinceBulk: 103,
+      });
+    });
+
+    it('bytes 0-15 and the report are the only difference from deviceInfoFlash; the CRC moved', () => {
+      const a = unhex(FWV.deviceInfoFlash.hex);
+      const b = unhex(V.hex);
+      expect(hex(a.subarray(0, 16))).toBe(hex(b.subarray(0, 16)));
+      expect(hex(b.subarray(16, 30))).toBe('068f040d020330210d406e006700');
+      expect(hex(a.subarray(30))).not.toBe(hex(b.subarray(30)));
+      expect(crc16(b, 0, 30)).toBe(0x2650);   // bytes 30-31 are 50 26, little-endian
+    });
+
+    it('encodeDeviceInfo round-trips the report to the identical hex', () => {
+      const d = decodeDeviceInfo(unhex(V.hex));
+      expect(hex(encodeDeviceInfo(d))).toBe(V.hex);
+      // ...and the report-less frame still encodes to the report-less golden.
+      expect(hex(encodeDeviceInfo(decodeDeviceInfo(unhex(FWV.deviceInfoFlash.hex))))).toBe(FWV.deviceInfoFlash.hex);
+    });
+
+    it('byte 17 bit0 clear is "firmware before 0.29": lastReset null on every older golden', () => {
+      expect(decodeDeviceInfo(unhex(VECTORS.deviceInfo)).lastReset).toBeNull();
+      expect(decodeDeviceInfo(unhex(FWV.deviceInfoFlash.hex)).lastReset).toBeNull();
+      // A byte-17 pattern with the PRESENT bit clear but others set is still
+      // "no report": only bit0 says the firmware wrote these bytes.
+      const b = unhex(V.hex);
+      b[17] = 0x8e;
+      new DataView(b.buffer).setUint16(30, crc16(b, 0, 30), true);
+      expect(decodeDeviceInfo(b).lastReset).toBeNull();
+    });
+
+    it('the sentinels: 0xFFFF deciseconds and excPc 0 decode to null, never to a number', () => {
+      const b = unhex(V.hex);
+      b[22] = b[23] = b[24] = b[25] = 0;            // excPc 0: no core dump summary
+      b[26] = b[27] = 0xff;                          // dsSinceConnect unknown
+      b[28] = 0xfe; b[29] = 0xff;                    // dsSinceBulk saturated at 0xFFFE
+      new DataView(b.buffer).setUint16(30, crc16(b, 0, 30), true);
+      const r = decodeDeviceInfo(b).lastReset!;
+      expect(r.excPc).toBeNull();
+      expect(r.sinceConnectS).toBeNull();
+      expect(r.sinceBulkS).toBeCloseTo(6553.4, 9);
+      expect(hex(encodeDeviceInfo(decodeDeviceInfo(b)))).toBe(hex(b));
     });
   });
 

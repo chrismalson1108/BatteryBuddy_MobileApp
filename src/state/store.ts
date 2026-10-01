@@ -26,6 +26,7 @@ import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
+import { lastResetSummary } from '../domain/crashReport';
 import { isUnpopulatedRawState } from '../domain/rawState';
 import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
 import { BulkRefusedError } from '../device/bulkAssembler';
@@ -1499,11 +1500,17 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     try {
       await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
     } catch { /* the 'up' row below still carries the same facts */ }
+    // ⚠️ AND THE CRASH REPORT RIDES ON THE SAME ROW. Firmware 0.29 says in
+    // DeviceInfo, read a few lines up on this very connect, which task starved
+    // and where each was when the board died (src/domain/crashReport.ts). It
+    // is static for the boot, so this 'up' - the first after the reset - is
+    // where it belongs; null from older firmware stores nothing.
+    const crash = info.lastReset ? ` ${lastResetSummary(info.lastReset)}` : '';
     await DB.recordLinkEvent(
       info.deviceId, 'up',
-      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}`,
+      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}${crash}`,
       Math.floor(Date.now() / 1000),
-      { resetReason: rr, uptimeMs: st.uptimeMs },
+      { resetReason: rr, uptimeMs: st.uptimeMs, lastReset: info.lastReset ?? null },
     ).catch(() => {});
   } catch (e: any) {
     // ⚠️ A READ THAT FAILED BECAUSE THE LINK DROPPED IS NOT AN 'up'. The
@@ -1513,6 +1520,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     if (gone()) return;
     await DB.recordLinkEvent(
       info.deviceId, 'up', `status unreadable: ${e?.message ?? String(e)}`,
+      undefined, { lastReset: info.lastReset ?? null },
     ).catch(() => {});
   }
   noteLinkUp();

@@ -690,4 +690,28 @@ export const MIGRATIONS: string[] = [
     SELECT device_id FROM alerts           WHERE device_id IS NOT NULL UNION
     SELECT device_id FROM soc_state        WHERE device_id IS NOT NULL);
   `,
+
+  /* v18 - why the board reset, in the board's own words (firmware 0.29.0,
+   * DeviceInfo bytes 16-29; src/domain/crashReport.ts has the names).
+   *
+   * ⚠️ reset_reason SAYS TASK_WDT AND CANNOT SAY WHICH TASK. The 10 s watchdog
+   * watches loopTask, the sampler and IDLE0; Chris's board resets ~11 s after
+   * every sync starts and the 'up' rows could not tell those three apart. The
+   * firmware now reports who starved and where each task was, and DeviceInfo
+   * is read on every connect - right after every reset - so the 'up' row is
+   * where it belongs, beside the reset reason it explains.
+   *
+   * Every column NULL for firmware before 0.29 (the report's PRESENT bit is
+   * clear), and the phase/bulk columns also NULL when CRUMBS_VALID is clear: a
+   * power-on's zeros are not "Idle". ds_* are the wire's deciseconds, as sent. */
+  `
+  ALTER TABLE link_events ADD COLUMN crash_flags INTEGER;
+  ALTER TABLE link_events ADD COLUMN loop_phase INTEGER;
+  ALTER TABLE link_events ADD COLUMN ble_phase INTEGER;
+  ALTER TABLE link_events ADD COLUMN sampler_phase INTEGER;
+  ALTER TABLE link_events ADD COLUMN bulk_op INTEGER;
+  ALTER TABLE link_events ADD COLUMN exc_pc INTEGER;
+  ALTER TABLE link_events ADD COLUMN ds_since_connect INTEGER;
+  ALTER TABLE link_events ADD COLUMN ds_since_bulk INTEGER;
+  `,
 ];

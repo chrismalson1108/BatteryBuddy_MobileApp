@@ -20,6 +20,8 @@ import {
   type CrankEvent,
   type DeviceConfig,
   type DeviceInfo,
+  type LastReset,
+  CrashFlag,
   type DeviceStatus,
   type LogSample,
   type Telemetry,
@@ -131,7 +133,64 @@ export function decodeDeviceInfo(bytes: Uint8Array): DeviceInfo {
     crankCapacity: dv.getUint16(14, true),
     // 0 means "this firmware does not say", not "no flash".
     flashMb: dv.getUint8(5),
+    lastReset: decodeLastReset(dv),
   };
+}
+
+/** 0xFFFF on the wire: not connected at death, or no bulk request this session. */
+const DS_UNKNOWN = 0xffff;
+
+/**
+ * Bytes 16-29, the crash report (firmware 0.29.0, src/CrashReport.h).
+ *
+ * ⚠️ BYTE 17 BIT0 IS THE ONLY THING THAT SAYS THESE BYTES ARE A REPORT. Every
+ * firmware before 0.29 sends zeros at 16-29, and the firmware sets PRESENT
+ * unconditionally from 0.29, so a clear bit0 is "this board does not say" -
+ * whatever else the bytes hold. Decoding the zeros instead would report every
+ * 0.25.0 boot as "reset reason unknown, stuck in Idle / None / Top", which is
+ * a plausible diagnosis built from nothing.
+ */
+function decodeLastReset(dv: DataView): LastReset | null {
+  const flags = dv.getUint8(17);
+  if (!(flags & CrashFlag.PRESENT)) return null;
+  const pc = dv.getUint32(22, true);
+  const ds = (o: number) => {
+    const v = dv.getUint16(o, true);
+    return v === DS_UNKNOWN ? null : v / 10;
+  };
+  return {
+    resetReason: dv.getUint8(16) || null,
+    flags,
+    coreSummaryOk: !!(flags & CrashFlag.CORE_SUMMARY_OK),
+    crumbsValid: !!(flags & CrashFlag.CRUMBS_VALID),
+    starvedLoop: !!(flags & CrashFlag.STARVED_LOOP),
+    starvedSampler: !!(flags & CrashFlag.STARVED_SAMPLER),
+    starvedIdle0: !!(flags & CrashFlag.STARVED_IDLE0),
+    coredumpStale: !!(flags & CrashFlag.COREDUMP_STALE),
+    wasConnected: !!(flags & CrashFlag.WAS_CONNECTED),
+    loopPhase: dv.getUint8(18),
+    blePhase: dv.getUint8(19),
+    samplerPhase: dv.getUint8(20),
+    bulkOp: dv.getUint8(21),
+    excPc: pc === 0 ? null : pc,
+    sinceConnectS: ds(26),
+    sinceBulkS: ds(28),
+  };
+}
+
+function encodeLastReset(dv: DataView, r: LastReset): void {
+  const ds = (s: number | null) =>
+    s == null ? DS_UNKNOWN : Math.min(0xfffe, Math.max(0, Math.round(s * 10)));
+  dv.setUint8(16, r.resetReason ?? 0);
+  // `flags` is the wire byte; PRESENT is forced so a report always reads back as one.
+  dv.setUint8(17, (r.flags | CrashFlag.PRESENT) & 0xff);
+  dv.setUint8(18, r.loopPhase);
+  dv.setUint8(19, r.blePhase);
+  dv.setUint8(20, r.samplerPhase);
+  dv.setUint8(21, r.bulkOp);
+  dv.setUint32(22, r.excPc ?? 0, true);
+  dv.setUint16(26, ds(r.sinceConnectS), true);
+  dv.setUint16(28, ds(r.sinceBulkS), true);
 }
 
 export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
@@ -145,6 +204,8 @@ export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
   dv.setUint8(5, v.flashMb ?? 0);
   dv.setUint16(12, v.sampleRateHz, true);
   dv.setUint16(14, v.crankCapacity, true);
+  // No report -> bytes 16-29 stay zero, exactly what firmware before 0.29 sends.
+  if (v.lastReset) encodeLastReset(dv, v.lastReset);
   return seal(b);
 }
 

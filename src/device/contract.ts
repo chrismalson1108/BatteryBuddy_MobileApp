@@ -643,6 +643,65 @@ export interface DeviceInfo {
    * PCB - which makes it worth reporting rather than assuming.
    */
   flashMb: number;
+  /**
+   * Why the board last reset, as it worked out at boot (bytes 16-29, firmware
+   * 0.29.0+). null when byte 17 bit0 is clear - every firmware before 0.29
+   * sends zeros there - which means "this firmware does not say", never "no
+   * reset". Optional so a hand-built DeviceInfo (the simulator, a test) need
+   * not carry one; the decoder always sets it.
+   */
+  lastReset?: LastReset | null;
+}
+
+/**
+ * DeviceInfo byte 17: what the crash report contains. The values are the
+ * firmware's crash::kFlag* (src/CrashReport.h), pinned one by one in
+ * __tests__/crashReport.test.ts against the firmware's own JSON.
+ */
+export const CrashFlag = {
+  /** Always set from 0.29.0. Clear = older firmware, the other 13 bytes are not a report. */
+  PRESENT: 0x01,
+  /** esp_core_dump_get_summary() succeeded, so excPc is real. */
+  CORE_SUMMARY_OK: 0x02,
+  /** The phases, bulk op and deciseconds describe THIS death. */
+  CRUMBS_VALID: 0x04,
+  STARVED_LOOP: 0x08,
+  STARVED_SAMPLER: 0x10,
+  /** Neither of ours starved: IDLE0, reported by elimination. */
+  STARVED_IDLE0: 0x20,
+  /** A core dump exists but this reset writes none: it is from an EARLIER crash. */
+  COREDUMP_STALE: 0x40,
+  WAS_CONNECTED: 0x80,
+} as const;
+
+/** DeviceInfo bytes 16-29: the board's own account of its last reset. */
+export interface LastReset {
+  /** esp_reset_reason() this boot (byte 16); null for 0 (ESP_RST_UNKNOWN). */
+  resetReason: number | null;
+  /** Byte 17 as sent; the booleans below are its bits. */
+  flags: number;
+  coreSummaryOk: boolean;
+  crumbsValid: boolean;
+  starvedLoop: boolean;
+  starvedSampler: boolean;
+  starvedIdle0: boolean;
+  coredumpStale: boolean;
+  wasConnected: boolean;
+  /** crash::LoopPhase / BlePhase / SamplerPhase (bytes 18-20); names in domain/crashReport.ts. */
+  loopPhase: number;
+  blePhase: number;
+  samplerPhase: number;
+  /** BulkOp in flight at death (byte 21), 0 = none. */
+  bulkOp: number;
+  /** The core dump's exception PC (bytes 22-25), null when 0 (no summary). */
+  excPc: number | null;
+  /**
+   * Seconds from the last connect / the last bulk request to death (bytes
+   * 26-29 are deciseconds). null at 0xFFFF: not connected, or no request this
+   * session. 0xFFFE is saturation, so 6553.4 s means "at least".
+   */
+  sinceConnectS: number | null;
+  sinceBulkS: number | null;
 }
 
 export interface Telemetry {

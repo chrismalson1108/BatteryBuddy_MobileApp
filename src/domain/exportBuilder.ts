@@ -24,6 +24,9 @@ import { textEntry, type ZipEntry } from '../lib/zip';
 import { allRests, ocvEstimates } from './ocvFit';
 import { currentCaveat } from './currentCaveat';
 import { resetReasonLabel } from './resetReason';
+import {
+  CRASH_FLAG, blePhaseName, bulkOpName, loopPhaseName, samplerPhaseName, starvedFromFlags,
+} from './crashReport';
 
 export interface ExportInput {
   generatedAt: Date;
@@ -84,7 +87,12 @@ export interface ExportInput {
    * data would say so.
    */
   linkEvents?: Record<string, { epoch_s: number; event: string; reason: string | null;
-                                 reset_reason?: number | null; uptime_ms?: number | null }[]>;
+                                 reset_reason?: number | null; uptime_ms?: number | null;
+                                 /** The crash report on an 'up' (firmware 0.29+; db crashColumns). */
+                                 crash_flags?: number | null; loop_phase?: number | null;
+                                 ble_phase?: number | null; sampler_phase?: number | null;
+                                 bulk_op?: number | null; exc_pc?: number | null;
+                                 ds_since_connect?: number | null; ds_since_bulk?: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
                                accuracy_m: number | null; speed_mps: number | null;
@@ -390,9 +398,25 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       if (le.length) {
         // reset_reason / uptime_ms on an 'up' tell a reboot from a radio drop:
         // esp_reset_reason() as the board reported it (blank = not reported).
-        const ll = [row('epoch_s', 'iso', 'event', 'reason', 'reset_reason', 'uptime_ms')];
+        // The crash report (firmware 0.29+) beside it says which task starved
+        // and where each was: a number AND its name, so the file reads without
+        // the app and a renumbering would show as a mismatch, not a relabel.
+        const ll = [row('epoch_s', 'iso', 'event', 'reason', 'reset_reason', 'uptime_ms',
+          'crash_flags', 'starved_task', 'loop_phase', 'ble_phase', 'sampler_phase', 'bulk_op',
+          'exc_pc', 'coredump_stale', 's_since_connect', 's_since_bulk')];
         for (const e of le) {
-          ll.push(row(e.epoch_s, iso(e.epoch_s), e.event, e.reason, e.reset_reason, e.uptime_ms));
+          const f = e.crash_flags ?? null;
+          const named = (v: number | null | undefined, name: (n: number) => string) =>
+            (v == null ? null : `${v} ${name(v)}`);
+          ll.push(row(e.epoch_s, iso(e.epoch_s), e.event, e.reason, e.reset_reason, e.uptime_ms,
+            f,
+            f == null ? null : starvedFromFlags(f),
+            named(e.loop_phase, loopPhaseName), named(e.ble_phase, blePhaseName),
+            named(e.sampler_phase, samplerPhaseName), named(e.bulk_op, bulkOpName),
+            e.exc_pc == null ? null : `0x${(e.exc_pc >>> 0).toString(16).padStart(8, '0')}`,
+            f == null || e.exc_pc == null ? null : (f & CRASH_FLAG.COREDUMP_STALE ? 1 : 0),
+            e.ds_since_connect == null ? null : e.ds_since_connect / 10,
+            e.ds_since_bulk == null ? null : e.ds_since_bulk / 10));
         }
         add(`samples/${nameFor(dv.device_id)}-link.csv`, ll.join('\n'), le.length);
       }
@@ -759,6 +783,19 @@ function readme(
     '  matched_within_s  seconds between the location and the sample joined to it',
     '  reset_reason      esp_reset_reason() code on an \'up\' (firmware 0.26+); see',
     '                    devices.csv reset_reason for the words',
+    '  crash_flags ...   samples/*-link.csv, on an \'up\' from firmware 0.29+: the',
+    '                    board\'s own crash report (DeviceInfo bytes 16-29).',
+    '                    crash_flags is byte 17 in decimal (1 present, 2 core-dump',
+    '                    summary ok, 4 phases valid, 8/16/32 loopTask/sampler/',
+    '                    IDLE0 starved, 64 core dump stale, 128 was connected).',
+    '                    loop_phase ble_phase sampler_phase bulk_op are "code',
+    '                    name" for where each task was when the watchdog fired;',
+    '                    blank when the reset was not a crash. exc_pc is the core',
+    '                    dump\'s exception PC; coredump_stale 1 = from an EARLIER',
+    '                    crash. s_since_connect / s_since_bulk: seconds from the',
+    '                    last connect / sync request to the death. IDLE0 starved',
+    '                    is an inference by elimination, not an observation.',
+    '                    Blank everywhere = firmware before 0.29 (not reported).',
     '  zeroed            devices.csv: 1 zeroed, 0 not, blank = never read',
     '  last_error_code   devices.csv: the reset reason code at the last status',
     '                    read; 0 or blank = not reported',

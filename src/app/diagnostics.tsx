@@ -13,6 +13,7 @@ import {
 } from '../device/contract';
 import { ContractError } from '../device/codec';
 import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
+import { describeLastReset } from '../domain/crashReport';
 import { currentCaveat } from '../domain/currentCaveat';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
@@ -602,6 +603,15 @@ export default function DiagnosticsScreen() {
           ) : null}
         </Card>
 
+        {/* ---------------- last reset ---------------- */}
+        {/* ⚠️ THE BOARD'S OWN ACCOUNT OF ITS LAST DEATH, NOT A MEASUREMENT.
+            Firmware 0.29 reports in DeviceInfo which watchdog-watched task
+            starved and where loop(), the BLE stack and the sampler were when
+            it fired - the evidence the ~11 s post-sync resets have lacked
+            (firmware docs/RESET_INVESTIGATION_2026-10-01.md). No qualifier
+            vocabulary here; a phase is where a task WAS. */}
+        {info ? <LastResetCard info={info} /> : null}
+
         {/* ---------------- commands ---------------- */}
         <SectionHeader title="Commands" />
         <Card>
@@ -713,4 +723,30 @@ function fmtDuration(sec: number): string {
   if (sec < 3600) return `${Math.floor(sec / 60)}m`;
   if (sec < 86400) return `${(sec / 3600).toFixed(1)}h`;
   return `${(sec / 86400).toFixed(1)}d`;
+}
+
+/** DeviceInfo bytes 16-29, in words (src/domain/crashReport.ts writes them). */
+function LastResetCard({ info }: { info: DeviceInfo }) {
+  const t = useTheme();
+  const d = describeLastReset(info.lastReset);
+  return (
+    <>
+      <SectionHeader title="Last reset" />
+      <Card>
+        {info.lastReset ? (
+          <>
+            <KeyValue k="Reason" v={d.title} />
+            {d.lines.map((l) => <Body key={l}>{l}</Body>)}
+            {d.instruction ? <Caption>{d.instruction}</Caption> : null}
+          </>
+        ) : (
+          <>
+            <Body dim>{d.title}.</Body>
+            {d.lines.map((l) => <Caption key={l}>{l}</Caption>)}
+          </>
+        )}
+        {d.fault ? <Caption style={{ color: t.bad }}>That reset was a fault, not a restart anyone asked for.</Caption> : null}
+      </Card>
+    </>
+  );
 }

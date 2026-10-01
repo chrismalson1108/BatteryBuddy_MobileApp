@@ -19,6 +19,29 @@
       },
       "hex": "0201001c0004441d645096ae420f080000000000000000000000000000000a2a"
     },
+    "deviceInfoCrash": {
+      "_comment": [
+        "The same board as deviceInfoFlash with the crash report populated in bytes 16-29 (firmware 0.29, src/CrashReport.h).",
+        "Emitted by the firmware's test/crashreport_vectors.cpp as `deviceInfoDeath`; the hex, the report fields and",
+        "the name tables below are copied from its JSON block VERBATIM. Byte 17 bit0 (present) is 0 on every earlier",
+        "firmware, which is why deviceInfoFlash decodes with lastReset null and is byte-identical to the 0.27 golden."
+      ],
+      "fields": {
+        "contractVersion": 2,
+        "hardware": "V1",
+        "firmware": "0.28.0",
+        "deviceId": "441d645096ae",
+        "sampleRateHz": 3906,
+        "crankCapacity": 8,
+        "flashMb": 4
+      },
+      "report": {"resetReason": 6, "flags": 143, "loopPhase": 4, "blePhase": 13, "samplerPhase": 2, "bulkOp": 3, "excPc": 1074602288, "dsSinceConnect": 110, "dsSinceBulk": 103},
+      "loopPhaseNames": {"0": "Idle", "1": "BlePoll", "2": "BleAdvertise", "3": "BlePending", "4": "BleBulk", "5": "BleTelemetry", "6": "Estimators", "7": "SocStore", "8": "Console", "9": "TempSense", "10": "Monitor", "11": "FlashHold", "12": "StorePoll", "13": "StatusLed", "14": "OtaHealth", "15": "Yield"},
+      "blePhaseNames": {"0": "None", "1": "OnConnect", "2": "OnDisconnect", "3": "CommandWrite", "4": "CmdOtaBegin", "5": "CmdOtaFinish", "6": "ConfigWrite", "7": "BulkCtrlWrite", "8": "OtaDataWrite", "9": "RawStateRead", "10": "OnStatus", "11": "NotifyTelemetry", "12": "NotifyStatus", "13": "NotifyBulk", "14": "NotifyOta"},
+      "samplerPhaseNames": {"0": "Top", "1": "Parked", "2": "WaitDrdy", "3": "Sample", "4": "Accumulate", "5": "FinishCrank", "6": "CrankTemp", "7": "SaveCrank"},
+      "reportFlags": {"present": 1, "coreSummaryOk": 2, "crumbsValid": 4, "starvedLoop": 8, "starvedSampler": 16, "starvedIdle0": 32, "coredumpStale": 64, "wasConnected": 128},
+      "hex": "0201001c0004441d645096ae420f0800068f040d020330210d406e0067005026"
+    },
     "crankRecord2": {
       "firmware": {
         "seq": 2,
