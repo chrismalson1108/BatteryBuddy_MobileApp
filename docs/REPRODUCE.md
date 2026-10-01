@@ -90,9 +90,9 @@ npm ci
 npx tsc --noEmit && npx jest
 ```
 
-At the commit that adds this file this prints `Test Suites: 60 passed, 60 total`
-and `Tests: 1044 passed, 1044 total` (`npx jest --silent | tail -6`). The count
-moves with every commit; the figure to trust is the one your run prints.
+On the tip of the 2026-10-01 audit branch (before any other work merged) this prints
+`Test Suites: 61 passed, 61 total` and `Tests: 1088 passed, 1088 total`
+(`npx jest --silent | tail -6`). The count moves with every commit; the figure to trust is the one your run prints.
 
 ## 5. The estimator maths, on a host, with no board
 
