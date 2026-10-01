@@ -16,8 +16,9 @@ export default function FleetScreen() {
   const insets = useSafeAreaInsets();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
-  const { fleet, alerts, ready, refreshFleet, pushToCloud } = useApp(useShallow((s) => ({
+  const { fleet, alerts, ready, refreshFleet, pushToCloud, startupError, init } = useApp(useShallow((s) => ({
     fleet: s.fleet, alerts: s.alerts, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
+    startupError: s.startupError, init: s.init,
   })));
   const [refreshing, setRefreshing] = useState(false);
 
@@ -40,14 +41,28 @@ export default function FleetScreen() {
   const critical = alerts.filter((a) => a.severity === 'critical').length;
   const warnings = alerts.filter((a) => a.severity === 'warn').length;
 
-  // TODO(app-store-link, appA:APP-15): select `startupError` and `init` and, when startupError is set, render ahead of this empty state a card 'The app could not open its database: <reason>' with a Retry button that clears it and calls init().
+  // ⚠️ A DATABASE THAT WOULD NOT OPEN IS NOT AN EMPTY FLEET (W2-056,
+  // appA:APP-15). init() sets startupError and still sets ready, so without
+  // this the tab said "No vehicles yet" and offered "Add a monitor", which then
+  // failed at its first write. The card comes first; Retry re-runs init(),
+  // which clears the error itself and is safe to call again.
+  const startupCard = startupError ? (
+    <Card style={{ borderWidth: 1, borderColor: t.bad + '60' }}>
+      <Heading style={{ color: t.bad }}>Could not start</Heading>
+      <Body>{`The app could not open its database: ${startupError}`}</Body>
+      <Button label="Retry" onPress={() => { void init(); }} style={{ marginTop: space.sm }} />
+    </Card>
+  ) : null;
+
   if (ready && fleet.length === 0) {
     return (
       <Screen>
         <View style={{ alignItems: 'center', paddingTop: space.xxl * 1.5 }}>
           <Mark size={54} />
         </View>
-        <EmptyState
+        {startupCard ? (
+          <View style={{ padding: space.lg }}>{startupCard}</View>
+        ) : <EmptyState
           title="No vehicles yet"
           body="Pair a BatteryBuddy monitor to start tracking a battery."
           action={
@@ -60,7 +75,7 @@ export default function FleetScreen() {
               <Button label="Add a monitor" onPress={() => router.push('/connect')} />
             </View>
           }
-        />
+        />}
         <View style={{ alignItems: 'center', paddingBottom: space.xl, gap: 4 }}>
           <Caption>Built by</Caption>
           <Wordmark size={17} />
@@ -77,7 +92,9 @@ export default function FleetScreen() {
         contentContainerStyle={{ padding: space.lg, paddingBottom: insets.bottom + 90, gap: space.md }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.textDim} />}
         ListHeaderComponent={
-          alerts.length ? (
+          <>
+          {startupCard}
+          {alerts.length ? (
             <Pressable onPress={() => router.push('/alerts')}>
               <View style={{
                 flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md,
@@ -94,7 +111,8 @@ export default function FleetScreen() {
                 </View>
               </View>
             </Pressable>
-          ) : null
+          ) : null}
+          </>
         }
         renderItem={({ item }) => <VehicleCard summary={item} onPress={() => router.push(`/vehicle/${item.vehicle.id}`)} />}
         ListFooterComponent={

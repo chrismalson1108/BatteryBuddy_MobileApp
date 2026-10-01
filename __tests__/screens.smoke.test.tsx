@@ -15,7 +15,9 @@
  *   - connect: no "simulated monitors" copy (appB:APP-ID item 6);
  *   - diagnostics: a 'Last reset' row that refuses to interpret firmware
  *     0.25.0's byte, and names a task watchdog on 0.27.0 (appB:APP-RESET);
- *   - crank: no CCA implied for a crank with no temperature (W2-091).
+ *   - crank: no CCA implied for a crank with no temperature (W2-091);
+ *   - fleet tab: a database that would not open is a card with a Retry, not
+ *     "No vehicles yet" (W2-056, appA:APP-15).
  *
  * This is a smoke test, not a substitute for opening the screens on a phone:
  * the mocks below stand in for the router, the radio and the cloud.
@@ -66,6 +68,8 @@ jest.mock('react-native-maps', () => ({}));
 jest.mock('expo-camera', () => ({}));
 jest.mock('expo-file-system', () => ({}));
 jest.mock('expo-sharing', () => ({}));
+// The fleet tab reads insets; the library ships this mock for exactly that.
+jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 
 import * as DB from '../src/db';
 import { TFlag } from '../src/device/contract';
@@ -129,6 +133,7 @@ const ROUTES = [
   '../src/app/crank/[id]',
   '../src/app/history/[id]',
   '../src/app/(tabs)/trips',
+  '../src/app/(tabs)/index',
 ];
 
 beforeAll(async () => {
@@ -325,5 +330,43 @@ describe('history/[id] and the drive list', () => {
     const T = require('../src/app/(tabs)/trips').default;
     const { tree } = await render(<T />);
     expect(tree.toJSON()).not.toBeNull();
+  });
+});
+
+describe('(tabs)/index - the fleet tab', () => {
+  const Screen = () => require('../src/app/(tabs)/index').default;
+
+  /** The <Button> whose label is `label`. */
+  const button = (tree: ReactTestRenderer, label: string) =>
+    tree.root.findAll((n) => n.props?.label === label && typeof n.props?.onPress === 'function')[0];
+
+  it('a database that would not open is a card with a Retry, not an empty fleet (W2-056)', async () => {
+    fixtureStore.setState({ fleet: [], startupError: 'database is locked' });
+    const F = Screen();
+    const { tree, text } = await render(<F />);
+    expect(text).toContain('The app could not open its database: database is locked');
+    // Not the empty state: "Add a monitor" would fail at the first write.
+    expect(text).not.toContain('No vehicles yet');
+    const retry = button(tree, 'Retry');
+    expect(retry).toBeDefined();
+    const init = fixtureStore.getState().init as jest.Mock;
+    await act(async () => { retry.props.onPress(); });
+    expect(init).toHaveBeenCalledTimes(1);
+  });
+
+  it('the card also heads a populated fleet', async () => {
+    fixtureStore.setState({ startupError: 'no such table: vehicles' });
+    const F = Screen();
+    const { text } = await render(<F />);
+    expect(text).toContain('The app could not open its database: no such table: vehicles');
+    expect(text).toContain(FIX.vehicleName);
+  });
+
+  it('control: no startup error, no card - the empty state as before', async () => {
+    fixtureStore.setState({ fleet: [], startupError: null });
+    const F = Screen();
+    const { text } = await render(<F />);
+    expect(text).toContain('No vehicles yet');
+    expect(text).not.toContain('could not open its database');
   });
 });
