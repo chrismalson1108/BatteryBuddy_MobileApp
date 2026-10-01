@@ -10,9 +10,17 @@
  * caught by one of the store's many best-effort `catch {}` blocks.
  *
  * ⚠️ THE DEFAULTS DESCRIBE CHRIS'S BOARD, NOT AN IDEAL ONE. Firmware 0.25.0,
- * never zeroed, readRawState() null until a test says otherwise. A fake that
- * defaults to a calibrated, fully-populated board makes every test pass on the
- * happy path the real hardware is not on.
+ * never zeroed. A fake that defaults to a calibrated, fully-populated board
+ * makes every test pass on the happy path the real hardware is not on.
+ *
+ * ⚠️ ONE DEFAULT IS DELIBERATELY NOT CHRIS'S BOARD: readRawState() resolves
+ * null, which per the Transport doc means firmware older than 0.9.0. A real
+ * 0.25.0 board returns a 124-byte frame. Null is the safe default because a
+ * zero-filled frame would decode as zero gains and zero OCV and could write
+ * all-zero estimator rows that look like data. A test about a 0.25.0 board's
+ * estimator state must set `t.rawState = fakeRawState({...})` explicitly -
+ * app-store-link's "Chris's 0.25.0 board still records estimator state" test
+ * among them.
  *
  * Three ways to script a method, checked in this order on every call:
  *   1. `hold(m)`  - the next call waits until the test settles the Deferred;
@@ -186,10 +194,12 @@ export interface JournalEntry { id: string; method: ScriptedMethod | 'disconnect
 
 export class FakeTransport implements Transport {
   /* ---- counters across every instance -------------------------------- *
-   * ⚠️ STATIC, BECAUSE THE STORE CONSTRUCTS THE TRANSPORT, NOT THE TEST. "How
-   * many times was BleTransport built" is the assertion a serialised-connect
-   * test needs, and only the class sees every construction. Reset them in
-   * beforeEach with FakeTransport.reset(). */
+   * ⚠️ THESE COUNT `new FakeTransport`, NOT WHAT THE STORE BUILT. With
+   * storeHarness's queueTransport() the TEST constructs each fake ahead of
+   * time, so `constructed` counts the test's own calls. "How many times did
+   * the store build a BleTransport" - the serialised-connect assertion - is
+   * `fakes.BleTransport.mock.calls.length` (or `fakes.transports.length`) in
+   * storeHarness. Reset these in beforeEach with FakeTransport.reset(). */
   static constructed = 0;
   static instances: FakeTransport[] = [];
   /** Ordered `call`/`settle` events across all instances, for ordering tests. */
@@ -292,10 +302,13 @@ export class FakeTransport implements Transport {
   }
 
   async connect(): Promise<void> {
-    // ⚠️ THE PHASES BleTransport.connectInner EMITS, IN ITS ORDER, including
-    // the recoverable error phase on a failure BEFORE the rejection - the
-    // store's drop handler sees that phase, and a fake that skipped it would
-    // hide every bug in how the handler treats a failed connect.
+    // ⚠️ THE PHASES BleTransport.connectInner EMITS, IN ITS ORDER -
+    // connecting, discovering, ready - including the recoverable error phase
+    // on a failure BEFORE the rejection: the store's drop handler sees that
+    // phase, and a fake that skipped it would hide every bug in how the
+    // handler treats a failed connect. The scripted `connect` reply stands
+    // for connectToDevice, so a held or failing connect stops in
+    // 'connecting'; discovery itself is not scripted and always succeeds.
     this.emitter.set({ phase: 'connecting' });
     try {
       await this.run('connect', [], () => undefined);
@@ -303,6 +316,7 @@ export class FakeTransport implements Transport {
       this.emitter.set({ phase: 'error', message: e?.message ?? String(e), recoverable: true });
       throw e;
     }
+    this.emitter.set({ phase: 'discovering' });
     this.emitter.set({ phase: 'ready' });
   }
 

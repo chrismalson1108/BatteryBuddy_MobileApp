@@ -24,6 +24,18 @@
  *    test of the partitioning proves nothing.
  *  - An upsert merges only the columns it sends. Columns absent from the whole
  *    request survive on an existing row.
+ *  - `select('a,b')` returns ONLY a and b, on reads and on a write's
+ *    `.select()` alike, and the request log's `bytes` is the projected
+ *    response. sync.ts:143 lists the vehicle columns it pulls; a fake that
+ *    handed back the whole stored row would let a test read a column the real
+ *    server never sends (archived_at was exactly that) and pass over the bug.
+ *    A listed column the stored row lacks comes back NULL, since a Postgres
+ *    row has every column. `'*'` is every column.
+ *  - A NULL key never conflicts, as in SQL: two inserts whose key column is
+ *    absent (battery_catalog, keyed on barcode, without a primaryKeys entry)
+ *    are two rows, not a 23505.
+ *  - `.range()` and `.limit()` both set the row count and the LAST call wins,
+ *    as in postgrest-js; `.range()` alone sets the offset.
  *
  * NOT EMULATED (a test that depends on one of these is testing the fake):
  *  - RLS, column types, NOT NULL / CHECK / foreign keys, and column defaults
@@ -31,6 +43,12 @@
  *    drift is cloudSchemaDrift.test.ts's job.
  *  - Filters on JSON paths, `.or()`, `.not()`, `.match()`, `.textSearch()`.
  *    Calling an unsupported builder method is a TypeError, deliberately.
+ *  - Embedded resources, aliases and casts in a select list (`(`, `:`,
+ *    `::`). select() throws a TypeError on them rather than guess; the app
+ *    uses none today.
+ *  - An explicit `synced_at: null` in an insert is stamped with now. Postgres
+ *    would refuse it (the column is NOT NULL and an explicit NULL beats the
+ *    DEFAULT); this falls under "NOT NULL not emulated" above.
  *  - Realtime delivery. channel()/subscribe() exist so the store can attach;
  *    nothing is ever emitted.
  *  - Sign-up, password and OTP flows (account.ts). auth has getSession,
@@ -59,6 +77,8 @@ export interface RequestLogEntry {
   /** Human-readable filters, e.g. `device_id=eq.abc`, `synced_at=gt.2026-...`. */
   filters: string[];
   onConflict?: string;
+  /** Writes: the declared column list (union of keys). Selects: the projected
+   *  columns as listed, comma-joined without spaces, or '*'. */
   columns?: string;
   range?: [number, number];
   limit?: number;
@@ -118,6 +138,25 @@ function sqlEq(a: any, b: any): boolean {
 
 const clone = <T>(v: T): T => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
 
+/**
+ * A select list as PostgREST reads it: `'*'` (null here, every column) or
+ * plain comma-separated names, whitespace ignored. Anything richer - an
+ * embedded resource `x(...)`, an alias `a:b`, a cast `a::text` - is a
+ * TypeError, by the same rule as an unsupported builder method: a fake that
+ * guessed would hand a test a shape the real server might not.
+ */
+function parseColumns(cols: string): string[] | null {
+  const list = cols.split(',').map((c) => c.trim()).filter((c) => c !== '');
+  if (list.length === 0 || (list.length === 1 && list[0] === '*')) return null;
+  for (const c of list) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(c)) {
+      throw new TypeError(`fakeSupabase: select list entry ${JSON.stringify(c)} is not a plain column name `
+        + '(embedded resources, aliases, casts and mixed * are not emulated)');
+    }
+  }
+  return list;
+}
+
 /* ------------------------------------------------------------------ */
 /* the query builder                                                   */
 /* ------------------------------------------------------------------ */
@@ -129,6 +168,10 @@ class Query implements PromiseLike<any> {
   private rangeFrom: number | null = null;
   private rangeTo: number | null = null;
   private limitN: number | null = null;
+  /** The row count postgrest-js would send: set by range() and limit(), last call wins. */
+  private takeN: number | null = null;
+  /** null = '*'. */
+  private projection: string[] | null = null;
   private singleMode: 'maybe' | 'one' | null = null;
   private payload: Row | Row[] | null = null;
   private onConflict: string | undefined;
@@ -141,7 +184,8 @@ class Query implements PromiseLike<any> {
 
   /* ---- verbs ---------------------------------------------------------- */
 
-  select(_cols = '*', opts: { count?: 'exact' | 'planned' | 'estimated'; head?: boolean } = {}): this {
+  select(cols = '*', opts: { count?: 'exact' | 'planned' | 'estimated'; head?: boolean } = {}): this {
+    this.projection = parseColumns(cols);
     // After a write, .select() asks for the written rows back.
     if (this.op !== 'select') { this.returning = true; return this; }
     if (opts.count) this.countMode = 'exact';
@@ -190,8 +234,10 @@ class Query implements PromiseLike<any> {
     this.orders.push({ col, asc, nullsFirst: opts.nullsFirst ?? !asc });
     return this;
   }
-  range(from: number, to: number): this { this.rangeFrom = from; this.rangeTo = to; return this; }
-  limit(n: number): this { this.limitN = n; return this; }
+  range(from: number, to: number): this {
+    this.rangeFrom = from; this.rangeTo = to; this.takeN = to - from + 1; return this;
+  }
+  limit(n: number): this { this.limitN = n; this.takeN = n; return this; }
   maybeSingle(): this { this.singleMode = 'maybe'; return this; }
   single(): this { this.singleMode = 'one'; return this; }
 
@@ -215,6 +261,7 @@ class Query implements PromiseLike<any> {
       bytes: body ? JSON.stringify(body).length : 0,
       filters: this.filters.map((f) => `${f.col}=${f.op}.${f.val}`),
       onConflict: this.onConflict,
+      columns: this.op === 'select' ? (this.projection ? this.projection.join(',') : '*') : undefined,
       range: this.rangeFrom != null ? [this.rangeFrom, this.rangeTo!] : undefined,
       limit: this.limitN ?? undefined,
     };
@@ -239,6 +286,17 @@ class Query implements PromiseLike<any> {
     return res;
   }
 
+  /** Deep-copied rows, cut down to the select list. */
+  private project(rows: Row[]): Row[] {
+    const cols = this.projection;
+    if (!cols) return clone(rows);
+    return rows.map((r) => {
+      const out: Row = {};
+      for (const c of cols) out[c] = r[c] === undefined ? null : clone(r[c]);
+      return out;
+    });
+  }
+
   private matching(): Row[] {
     return this.sb.tableRows(this.table).filter((r) => this.filters.every((f) => f.test(r)));
   }
@@ -261,16 +319,14 @@ class Query implements PromiseLike<any> {
     }
     const total = rows.length;
     const from = this.rangeFrom ?? 0;
-    let to = this.rangeTo != null ? this.rangeTo : Number.POSITIVE_INFINITY;
-    if (this.limitN != null) to = Math.min(to, from + this.limitN - 1);
-    rows = rows.slice(from, to + 1);
+    rows = rows.slice(from, this.takeN != null ? from + this.takeN : undefined);
     // ⚠️ THE SERVER CAP, applied after the client's own limit/range.
     if (this.sb.maxRows != null) rows = rows.slice(0, this.sb.maxRows);
 
     const count = this.countMode ? total : null;
     if (this.head) { req.rows = 0; return { data: null, error: null, count, status: 200 }; }
 
-    const data = clone(rows);
+    const data = this.project(rows);
     req.rows = data.length;
     req.bytes = JSON.stringify(data).length;
     if (this.singleMode) {
@@ -303,20 +359,27 @@ class Query implements PromiseLike<any> {
 
     const key = (this.onConflict ?? this.sb.primaryKey(this.table)).split(',').map((s) => s.trim());
     const table = this.sb.tableRows(this.table);
-    const keyOf = (r: Row) => JSON.stringify(key.map((k) => r[k] ?? null));
+    // ⚠️ A NULL KEY COMPONENT NEVER CONFLICTS, AS IN SQL (NULL = NULL is not
+    // true). Without this, a table whose key is not in primaryKeys keys every
+    // row as [null] and the second insert is a false 23505.
+    const keyOf = (r: Row): string | null =>
+      key.some((k) => r[k] == null) ? null : JSON.stringify(key.map((k) => r[k]));
 
     // ⚠️ ONE REQUEST IS ONE STATEMENT, SO IT FAILS WHOLE. Every refusal is
     // decided before the first row is written, as Postgres would roll back.
     if (this.op === 'insert') {
       const held = new Set(table.map(keyOf));
+      held.delete(null);
       for (const r of rows) {
-        if (held.has(keyOf(r))) {
+        const k = keyOf(r);
+        if (k == null) continue;
+        if (held.has(k)) {
           return {
             data: null, status: 409, count: null,
             error: { message: `duplicate key value violates unique constraint "${this.table}_pkey"`, code: '23505' },
           };
         }
-        held.add(keyOf(r));
+        held.add(k);
       }
     }
     // Postgres refuses one upsert that touches the same conflict key twice.
@@ -324,6 +387,7 @@ class Query implements PromiseLike<any> {
       const seen = new Set<string>();
       for (const r of rows) {
         const k = keyOf(r);
+        if (k == null) continue;
         if (seen.has(k)) {
           return {
             data: null, status: 500, count: null,
@@ -337,7 +401,8 @@ class Query implements PromiseLike<any> {
     const written: Row[] = [];
     const stamp = new Date(this.sb.clock()).toISOString();
     for (const r of rows) {
-      const existing = table.find((t) => keyOf(t) === keyOf(r));
+      const k = keyOf(r);
+      const existing = k == null ? undefined : table.find((t) => keyOf(t) === k);
       if (existing) {
         if (this.ignoreDuplicates) continue;
         // ⚠️ MERGE ONLY THE DECLARED COLUMNS; synced_at keeps its INSERT value
@@ -352,7 +417,7 @@ class Query implements PromiseLike<any> {
       }
     }
     return {
-      data: this.returning ? clone(written) : null,
+      data: this.returning ? this.project(written) : null,
       error: null,
       count: this.countMode ? written.length : null,
       status: 201,
@@ -364,7 +429,7 @@ class Query implements PromiseLike<any> {
     const hit = this.matching();
     for (const r of hit) Object.assign(r, clone(patch));
     req.rows = hit.length;
-    return { data: this.returning ? clone(hit) : null, error: null, count: null, status: 200 };
+    return { data: this.returning ? this.project(hit) : null, error: null, count: null, status: 200 };
   }
 
   private runDelete(req: RequestLogEntry) {
@@ -374,7 +439,7 @@ class Query implements PromiseLike<any> {
     table.length = 0;
     table.push(...kept);
     req.rows = hit.size;
-    return { data: this.returning ? clone([...hit]) : null, error: null, count: null, status: 200 };
+    return { data: this.returning ? this.project([...hit]) : null, error: null, count: null, status: 200 };
   }
 }
 
