@@ -53,8 +53,8 @@ bash scripts/run_host_tests.sh      # from anywhere; it cds to the repo root
 ls test/*_vectors.cpp                # the authoritative list
 ```
 
-On the firmware branch at 0.29.0 this prints `HOST TESTS: PASS` after 26 C++ suites,
-one AddressSanitizer pass, three Python tests and a 22-header gnu++11 syntax check
+On the firmware branch at 0.29.0 this prints `HOST TESTS: PASS` after 27 C++ suites,
+one AddressSanitizer pass, three Python tests and a 23-header gnu++11 syntax check
 (`bash scripts/run_host_tests.sh | grep -c PASS` to count them). The suites, in
 the words of each file's own header:
 
@@ -77,6 +77,7 @@ the words of each file's own header:
 | `opcodes_vectors` | every command, bulk op and frame type value, pinned individually |
 | `ota_vectors` | the OTA rollback decisions and the begin refusal of `crc32 == 0` |
 | `park_vectors` | the parked-draw accumulator is a signed net mean |
+| `platformpin_vectors` | `platformio.ini` pins the exact Espressif 32 platform release CI resolved (7.1.3), so a cold cache cannot float the toolchain |
 | `restwindow_vectors` | the crank baseline, asserted against four real cranks recorded 2026-09-29 |
 | `seqlock_vectors` | the live raw-state seqlock and the 0.28 fields |
 | `soc_vectors` | the CDR's coulomb-counting worked example |
@@ -85,7 +86,7 @@ the words of each file's own header:
 | `storepolicy_vectors` | when the slow log may write flash |
 | `trip_vectors` | the coulomb trip window: what opens it, closes it, and what may teach the gains |
 | `voltscale_vectors` | the voltage chain's compiled-in gain and the stored-trim migrations |
-| `wire_vectors` | the packers in `BleWire.h` against the identical hex literals in the app's `__tests__/fixtures/firmware_vectors.json` |
+| `wire_vectors` | the packers in `BleWire.h` against the identical hex literals in the app's `__tests__/fixtures/firmware_vectors.json`, plus the two constants the app mirrors (the 12 h SOC restore bound and the 13.2 V charging threshold) |
 
 ## 4. The app gate
 
@@ -228,14 +229,14 @@ evidence for the architecture, not a population statistic.
 - **Provenance of the recorded cranks.** At the time of writing the cloud holds
   223 crank rows and 11,969 sample rows (`select count(*) from crank_events`,
   `select count(*) from samples`; 12 of the crank rows are the 441d644f733a cranks
-  above). No row carries whether the board's current channel had been zeroed at the
-  time (`information_schema.columns` shows no `zeroed` or `js_build` column on
-  `devices` today), and no row records which app build wrote it. Until the
-  migrations in this branch are applied, the sync code that writes the new columns
-  has landed (the migrations alone add columns nothing fills: `devices.js_build` has
-  no writer yet and `zeroed` has no cloud column in the sync layer), and a 0.28
-  board syncs, that provenance is absent, and it
-  **cannot be reconstructed afterwards**: a zero run tomorrow does not tell you the state of a board last week. Every current and amp-hour figure in
+  above). No row from before app build 38 carries whether the board's current
+  channel had been zeroed at the time, or which app build wrote it. Build 38 starts
+  recording both, per sync rather than per row: every Config read is pushed to
+  `device_calibration` (with `zeroed` and the 0.28 zero/CRC counters), and the sync
+  writes `devices.js_build` (`src/lib/sync.ts`; migration 20261001170000, applied
+  2026-10-01). A per-row firmware or app-build column is deferred (`OPEN_WORK.md`
+  Z4, "Per-row provenance"). For the rows already in the cloud that provenance is
+  absent, and it **cannot be reconstructed afterwards**: a zero run tomorrow does not tell you the state of a board last week. Every current and amp-hour figure in
   the existing archive is therefore unqualified, and must be read with the
   warning below.
 - **The current channel has never been zeroed on real hardware.** The amplifier's

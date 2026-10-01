@@ -112,6 +112,10 @@ time order.
    - the R4/R5/R8/R9 Descriptions (R4 is 14.0 k, not 14.3 k);
    - 53 DRC exclusions to review;
    - committing the V1.0 fab outputs that exist only on the Mac.
+
+   ⚠️ The hardware repo's `tests/check-project.test.sh` (cases R1b/R2) pins today's known-red list. So the
+   commit that fixes one of these in KiCad must also update that expectation, or the hardware CI goes red. Update
+   it; never delete the case.
 8. Delete the leftover `firmware/` directory in the Mac checkout of this repo. git no longer tracks it.
 9. Treat every OCV from before 0.28.0 as unguarded. 0.25.0-0.27.x published a "settled" OCV that bypassed
    `looksLikeRelaxation()`; the audit found one 43.6 mV high. 0.28.0 refuses such fits, but rows already in the
@@ -132,7 +136,16 @@ time order.
        code can check.
     3. On 0.29.0, one clean cycle: a 13 h park, then an OCV, a drive, and a crank from rest. That dataset is what
        the OCV, coulomb and SOH claims are demonstrated on.
-13. **Demo dress rehearsal** (re-audit W2-142). A charge % needs a 65-minute rest before it exists: no rest, no
+13. **Supabase Auth: turn off anonymous sign-ins** (re-audit W1-086). Dashboard -> Authentication -> Sign In /
+    Providers -> "Allow anonymous sign-ins" off.
+    - The app has not minted an anonymous session since `ensureSession()` stopped signing in
+      (`docs/SUPABASE.md`, "Accounts"), so nothing in the app depends on it.
+    - The 21 existing anonymous users keep their sessions.
+    - What it closes is the zero-effort path: today anyone with the publishable key can mint a JWT that lists
+      every `firmware_releases` row, signs URLs for every image, and inserts `battery_catalog` rows.
+    - What stays open by design: any email-signed-up account can do the same, because the app's OTA reads the
+      bucket. Whether catalog inserts need moderation is a product call.
+14. **Demo dress rehearsal** (re-audit W2-142). A charge % needs a 65-minute rest before it exists: no rest, no
     number, by design.
     - Flash first.
     - Park for more than 65 minutes, then confirm a charge % appears with its qualifier.
@@ -235,13 +248,27 @@ phase. That is the measurement that decides whether to pull this forward.
 - **BULK_DIAG.** The full backtrace over BLE was not built. DeviceInfo carries the summary; serial `crash` has the
   rest.
 - **Pre-0.28 provenance.** Crank provenance (zeroed / js_build) cannot be reconstructed (docs/REPRODUCE.md).
-- **Cloud waveforms.** The 20 cloud rows stored with an integer `tMs` can be repaired from
-  `crank_events.bucket_ms/pre_points`. That is a live write, so it is Chris's call.
+- **Cloud waveforms.** All 23 cloud waveform rows (read-only check, 2026-10-01) store an integer `tMs`. They can
+  be repaired from `crank_events.bucket_ms/pre_points`. That is a live write, so it is Chris's call. From build 38
+  the app shows them correctly anyway: a trace fetched from the cloud is read back through `getWaveform`, which
+  rebuilds the axis (`src/lib/crankTrace.ts`). Only the stored copies, and anything reading Postgres directly, are
+  still on the 1 ms grid.
 - **Data cleanup.** The phantom device `96AE`, simulator device `aabbcc010203` (200 of 220 crank_events), two
   `hour_s = 0` rollups, and 21 orphaned anonymous accounts (5 own a "Daily driver" vehicle, none hold measurements).
   Real-measurement views exclude them now. Deleting them is a destructive live write: back up first, then decide.
 - **W1-113.** User-initiated disconnects are still not written to `link_events`, by design. Pair consecutive events
   when analysing.
+- **The Supabase pull path is untyped** (W2-132). `src/lib/sync.ts` types the client and pulled rows as `any`
+  (37 sites), so a renamed cloud column still compiles. The push side is guarded:
+  `__tests__/cloudSchemaDrift.test.ts` fails when a pushed column is missing from the migrations. The pull side is
+  not. The fix: commit generated types (`supabase gen types typescript`, a read-only call) as
+  `src/lib/database.types.ts`, then type `sb` as `SupabaseClient<Database>` and each pulled row as
+  `Tables<'...'>['Row']`. It is deferred because it is a cross-cutting refactor of the sync layer with no
+  behaviour change, and is better done alone than in an audit pass.
+- **A narrow release publisher** (W2-029 item 2). `firmware-release.yml` publishes with the account's
+  `SUPABASE_SERVICE_ROLE_KEY`. Z2 item 11 contains the exposure. The full fix gives CI a credential that can only
+  insert into `firmware_releases` and upload to the `firmware` bucket: an edge function holding the key, or a
+  restricted role. Both are live deploys, so they are Chris's.
 - **Per-row provenance** (W1-012). `samples` and `crank_events` carry no firmware version or app build per row:
   `devices.firmware` is latest-only. From build 38, `device_calibration` (pushed per Config read) and
   `devices.js_build` give per-sync provenance. A per-row column is deferred.
@@ -305,7 +332,7 @@ in-app copy does not.
 > **Status 2026-10-01: CLOSED.** No screen calls `DB.resetAll()` any more; the demo purge is `removeDemoData()` at
 > launch. The only "This cannot be undone" copy left is the anonymous sign-out warning, which is true.
 
-`src/app/settings.tsx:34-53` → `DB.resetAll()` touches local SQLite only. Wipe
+`src/app/settings.tsx:34-53` (now `src/app/(tabs)/settings.tsx`) → `DB.resetAll()` touches local SQLite only. Wipe
 then Sync and the pull re-inserts the vehicles with no device, battery or
 history — permanently blank cards. "Load demo fleet" then returns silently
 because `store.ts:272` bails when any vehicle exists.
@@ -328,6 +355,10 @@ values, because `listRollups` never selects them. Harmless today (nothing reads
 the mirror), wrong the moment anything does.
 
 ### 9. LOW — the sync alert reports rows attempted, not rows changed
+> **Status 2026-10-01: CLOSED by ab642fc.** "Sync now" reads the push's own result (`lastPush`). It reports
+> neither vehicles nor batteries nor alerts, and says "nothing new" on a no-op. Pinned by
+> `__tests__/settingsSyncNow.test.tsx`.
+
 Every tap prints the same "Uploaded 3 vehicles, 600 crank events…", including a
 no-op sync, which reads as a re-upload loop.
 
@@ -366,6 +397,15 @@ lose confidence with age: the car keeps drawing parasitic current while the
 board is unpowered, so a value from a week ago is a guess, not a measurement.
 NVS, written on a cadence that respects erase cycles.
 
+> **Status 2026-10-01, P2-P4:**
+> - **P2 is BUILT.** RawEstimatorState is read over BLE: `RAW_STATE` 0x000b, 124 bytes, `src/device/contract.ts`.
+> - **P3 is BUILT.** Its rows go to `estimator_state` on the phone and in Supabase (`src/lib/sync.ts`).
+> - **P4's watermarks and summary split are BUILT.** SetAckedSeq/SetDurableSeq go to NVS. The 512-entry summary
+>   ring is separate from the 12 waveform slots. `src/CrankSlots.h` evicts the oldest slot, which is the
+>   durable one when any is.
+> - **Still open: section B and D4.** B is the calibration gate. D4 (Z4) is the per-slot file layout, which
+>   would make reclaim cheap.
+
 **P2 - raw inputs for everything, not just cranks.** A crank already stores its
 raw waveform. SOC, coulomb counting and OCV store only the ANSWER. Expose the
 inputs over BLE: amp-seconds in/out, the learned gain table, V0/V1/V2 with
@@ -396,6 +436,10 @@ asked for again. Anything he says to do goes here the moment he says it, before
 the work starts, so the next session finds it whether or not this one finishes.
 
 ### A. Flash reclaim once a record is safely in the cloud
+> **Status 2026-10-01: BUILT as designed below** (see the P2-P4 status above). It has two NVS watermarks,
+> lazy oldest-first eviction, and a 512-summary history beside 12 waveforms. Still open: the per-slot file
+> layout (Z4, D4).
+
 His design, and it is right: the ESP32 should be able to reuse flash for new
 events once the existing ones are durable. Two things must be true first.
 
@@ -425,12 +469,18 @@ app-side flow that walks an installer through it, or the gate that refuses to
 commission an uncalibrated board.
 
 ### C. Raw accumulators over BLE
+> **Status 2026-10-01: BUILT.** RawEstimatorState (`RAW_STATE`, 124 bytes) carries the accumulators, OCV windows
+> and R0. The app stores it in `estimator_state` and pushes it.
+
 Amp-seconds in and out, V0/V1/V2, R₀ with its temperature — so the estimators
 can be re-run over recorded history instead of only forward from now. He
 approved this ("the more data, the merrier"). It needs contract space and a
 decision about whether it rides the existing bulk channel.
 
 ### D. On-device OCV recovery windows, and SOC/learned gains persisted to NVS
+> **Status 2026-10-01: BUILT.** The windows are firmware `src/OcvWindows.h`, guarded by `looksLikeRelaxation()`.
+> SOC and the learned gains persist through `src/SocStore.h`, refused past 12 h.
+
 The estimator learns and then forgets across a reboot.
 
 ### G. WiFi reporting from the car - BLOCKED ON FLASH, measured 2026-09-26
@@ -560,6 +610,15 @@ Deliberately NOT done, and each needs a decision rather than time:
 Recorded when he asked, before any work started. Nothing below is diagnosed
 yet - these are his words turned into items, not findings.
 
+> **Status 2026-10-01.** These were not re-checked item by item in the audit pass. What is known:
+> - **1:** every drop is recorded with its reason in `link_events` and pushed. The drops are the ~13 s board
+>   resets, which are not solved (Z1).
+> - **3:** connects are serialised (build 38).
+> - **5:** the CDR comparison is section I.
+> - **9:** the flash budget is re-measured in section G. WiFi does not fit on a 4 MB part.
+>
+> Items 2, 4, 6, 7 and 8 have no recorded closure. Treat them as open.
+
 1. **BLE dropped mid-drive and nothing said so.** Find out why if the data can
    say. Surface the disconnect: the trip should show that it was interrupted
    rather than quietly ending.
@@ -660,7 +719,7 @@ now, because the OCV extrapolation is defined on elapsed time (5-25, 25-45,
 algorithms to recorded history.
 
 ⚠️ **DO NOT GUESS AT THE FIX.** The obvious one - refuse any backward step - is
-wrong: the WROOM-32E has no 32.768 kHz crystal, runs its RTC on an RC
+wrong: the WROOM-32D (as is the -32E) has no 32.768 kHz crystal, runs its RTC on an RC
 oscillator at +/-2-5%, and after a long unsynced park a genuine correction can
 legitimately be a large backward step. A blanket refusal would pin the clock to
 whatever the oscillator drifted to. The distinction that probably matters is
@@ -788,8 +847,11 @@ arithmetic and sequencing, not contract.
 and starts the loop again. Defensible (the user navigated there) but it does
 mean Stop is scoped to the current screen rather than to the session.
 
-### N. link_events is LOCAL ONLY, so "is the Bluetooth working" cannot be
+### N. link_events WAS LOCAL ONLY, so "is the Bluetooth working" could not be
 ### answered from the database
+> **Status 2026-10-01: CLOSED.** `link_events` has been pushed since 9e441af (migration 20260929120000). It carries
+> the reset cause and uptime from 20261001120000, and the crash report from 20261001190000. The body below is
+> the original record.
 
 Schema v12 records when the phone could hear the board, and the trip page uses
 it - but it is never pushed to Supabase. So when Chris asked on 2026-09-27
