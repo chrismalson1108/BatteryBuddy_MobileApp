@@ -505,7 +505,29 @@ export class BleTransport implements Transport {
   }
 
   async listCranks(sinceSeq = 0, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]> {
-    const blob = await this.bulkTransfer(BulkOp.ListCranks, [sinceSeq], onProgress, 'Reading crank events');
+    const pull = () => this.bulkTransfer(BulkOp.ListCranks, [sinceSeq], onProgress, 'Reading crank events');
+    let blob: Uint8Array;
+    try {
+      blob = await pull();
+    } catch (e) {
+      // ⚠️ FRAME_ERROR 4 IS NOT ONLY THE LOG'S. Firmware 0.28+ sends it when a
+      // crank lands between the listing's probe and send passes (Ble.cpp
+      // metaRingStillAt) rather than emit a list that skips or splices one.
+      // getSamples always retried it and this did not, so a start during a
+      // sync failed that sync's whole crank fetch. Once, like getSamples: the
+      // second request latches the ring as it now stands.
+      if (!(e instanceof BulkRefusedError && e.retry === 'once')) throw e;
+      try {
+        blob = await pull();
+      } catch (e2) {
+        // The shared refusal text for code 4 names the LOG ring, which is
+        // the samples transfer's; this one is the crank list.
+        if (e2 instanceof BulkRefusedError && e2.code === 4) {
+          e2.message = `${e2.label}: a crank was recorded while the device was listing them, twice in a row`;
+        }
+        throw e2;
+      }
+    }
     const out: CrankEvent[] = [];
     const size = (this.contractVersion ?? 1) >= 2 ? SIZE.CRANK_RECORD : SIZE.CRANK_RECORD_V1;
     for (let o = 0; o + size <= blob.length; o += size) {
