@@ -251,3 +251,22 @@ describe('documented commands exist (W2-120)', () => {
     expect(doctor).toBeGreaterThan(link);
   });
 });
+
+describe('TESTFLIGHT.md says how to withdraw a firmware release (W1-039)', () => {
+  const doc = read('docs/TESTFLIGHT.md');
+
+  it('names the exact statement, the filter that makes it work, and who runs it', () => {
+    expect(doc).toContain('Withdrawing a firmware release');
+    expect(doc).toContain("update firmware_releases set withdrawn_at = now() where version = '<x>'");
+    expect(doc).toContain('latestRelease()');
+    expect(doc).toContain('withdrawn_at is null');
+  });
+
+  it('is true: latestRelease() really filters withdrawn_at is null', () => {
+    expect(read('src/lib/firmwareUpdate.ts')).toMatch(/\.is\('withdrawn_at', null\)/);
+  });
+
+  it('records the three versions that were never published, not the consecutive 0.21-0.23 run', () => {
+    expect(doc).toMatch(/0\.8\.0, 0\.20\.0 and 0\.24\.0 were never published/);
+  });
+});

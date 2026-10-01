@@ -184,3 +184,36 @@ Because of that, a Release build is smoke-tested locally before any upload —
 see the note in the repo's commit history for the current status. If a
 TestFlight build ever crashes at launch while `expo run:ios` is fine, this is
 the first thing to suspect, not your own code.
+
+---
+
+## Withdrawing a firmware release
+
+The firmware has a three-boot rollback, which protects a board from an image that
+will not boot. It does not stop the app from offering that image to every other
+board. Withdrawing the row is the kill switch, and it is the **first step on any
+observed rollback or boot loop**, before anyone investigates:
+
+```sql
+update firmware_releases set withdrawn_at = now() where version = '<x>';
+```
+
+`latestRelease()` (`src/lib/firmwareUpdate.ts`) selects only rows with
+`withdrawn_at is null`, so the next time any phone opens the firmware screen the
+withdrawn build is no longer offered; the app then compares the next-newest row's
+`version_code` against the installed one, and a board already on the bad build is
+told nothing newer exists rather than being offered a downgrade. The row is kept
+on purpose (see `20260925070000_firmware_releases.sql`): deleting it would
+destroy the record of what was published.
+
+This is a write to the live database and a product call, so it is **Chris's**: a
+cloud session has no credential for it and must not look for one. Nothing has ever
+been withdrawn: `select count(*) from firmware_releases where withdrawn_at is not
+null` is 0 (19 rows on 2026-10-01). Withdrawing does nothing for a board that has
+already taken the image; that board needs a USB flash (`pio run -t upload` in the
+firmware repo) or an OTA of a newer, good version.
+
+`version_code` has gaps: 0.8.0, 0.20.0 and 0.24.0 were never published (1792 to
+2304, 4864 to 5376 and 5888 to 6400 respectively). 0.21.0, 0.22.0 and
+0.23.0 are consecutive (5376, 5632, 5888). Whether a skipped bump was deliberate or
+the release workflow missed it cannot be read from the table.
