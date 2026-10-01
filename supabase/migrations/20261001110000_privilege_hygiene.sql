@@ -78,7 +78,9 @@ revoke truncate on all tables in schema public from anon, authenticated;
 -- grant ALL on new public tables to anon and authenticated. ALTER DEFAULT
 -- PRIVILEGES applies only to objects created by the role it names; every table
 -- in public is owned by postgres (pg_tables.tableowner, checked 2026-10-01),
--- which is the role `supabase db push` runs as.
+-- which is the role `supabase db push` runs as. supabase_admin carries the same
+-- default grant (pg_default_acl, 2026-10-01) and postgres cannot change another
+-- role's defaults; nothing in this project creates tables as supabase_admin.
 alter default privileges for role postgres in schema public revoke truncate on tables from anon, authenticated;
 
 -- ---------------------------------------------------------------------------
