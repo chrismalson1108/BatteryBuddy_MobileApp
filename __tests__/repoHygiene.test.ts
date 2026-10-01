@@ -314,3 +314,44 @@ describe('the guides say only true, derivable things (W1-105, W2-123, W2-113, W2
     expect(readme).not.toContain('Three P0 bench gates');
   });
 });
+
+describe('HARDWARE_FINDINGS no longer instructs the app repo to damage the built board (W2-052, W2-104)', () => {
+  const hw = read('docs/HARDWARE_FINDINGS.md');
+  const arch = read('docs/ARCHITECTURE.md');
+
+  it('nowhere tells anyone to depopulate R10/R11 (depopulating R11 opens AIN0N)', () => {
+    for (const t of [hw, arch]) {
+      expect(t).not.toContain('depop R10/R11');
+      expect(t).not.toMatch(/divider lands at \*\*exactly 1\.65 V/);
+    }
+    expect(hw.replace(/\s*\n>?\s*/g, ' ')).toMatch(/Do not depopulate R10 or R11/); // the sentence wraps inside a blockquote
+  });
+
+  it('is bannered as written against the pre-build schematic, and points at the as-built sources', () => {
+    expect(hw).toMatch(/pre-build schematic/);
+    expect(hw).toContain('docs/V2-CHANGE-LIST.md');
+    expect(hw).toContain('RESOLVED');
+  });
+
+  it('keeps the live half: the zero is NVS data and the current channel has never been zeroed', () => {
+    expect(hw).toContain('i_offset_ua');
+    expect(hw).toMatch(/never been zeroed/);
+    expect(hw).toMatch(/REF-to-OUT offset/);
+  });
+
+  it('strikes the coulomb-timebase claim and states the real consequences of 8.000 MHz', () => {
+    // The corrections quote the old claim to refute it; what must be gone is the claim AS A CLAIM.
+    expect(hw).not.toContain('A 2.4 % timebase error is a permanent 2.4 % Ah error nobody will ever notice.');
+    expect(arch).not.toContain('A 2.4 % timebase error is a permanent 2.4 % Ah error nobody will ever notice.');
+    expect(hw).toContain('does NOT corrupt coulomb counting');
+    expect(hw).toContain('3906.25 SPS');
+    expect(hw).toMatch(/0\.55 % low/);
+  });
+
+  it('uses the as-built divider and regulator count', () => {
+    expect(hw).toContain('15.0 kΩ');
+    expect(hw).toContain('0.84 mA');
+    expect(hw).not.toMatch(/Two LM1117s/);
+    expect(arch).not.toMatch(/15\.2 kΩ voltage divider draws/);
+  });
+});
