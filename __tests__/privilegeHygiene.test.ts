@@ -332,3 +332,51 @@ describe('20261001160000_column_comments.sql', () => {
     expect(sql()).toMatch(new RegExp(`comment on column public\\.${col.replace('.', '\\.')} is '`));
   });
 });
+
+// ---------------------------------------------------------------------------
+// fw:FW-08 (cloud half) - calibration provenance, and the app build that read it
+// ---------------------------------------------------------------------------
+describe('20261001170000_device_calibration.sql', () => {
+  const FILE = '20261001170000_device_calibration.sql';
+  const sql = () => sqlOf(FILE);
+  // The local table from shared_contracts (schema.ts, app-db-repo lane), plus
+  // owner_id - the one column every cloud table adds.
+  const LOCAL = ['device_id', 'read_at', 'calibrated_at', 'volts_calibrated', 'zeroed', 'zero_temp_c',
+    'shunt_micro_ohm', 'v_gain_ppm', 'v_offset_uv', 'zero_counts', 'crc_proven', 'crc_enforced',
+    'crc_bad', 'reinits'];
+
+  /** Column names of `create table if not exists public.<t> (` ... `\n);` - the form cloudSchemaDrift parses. */
+  function createdColumns(table: string): string[] {
+    const raw = fs.readFileSync(path.join(MIGRATIONS, FILE), 'utf8').replace(/--[^\n]*/g, '');
+    const m = raw.match(new RegExp(`create table if not exists public\\.${table} \\(([\\s\\S]*?)\\n\\);`));
+    if (!m) return [];
+    return m[1].split('\n').map((l) => l.trim().match(/^([a-z_][a-z0-9_]*)\s+[a-z]/)?.[1])
+      .filter((c): c is string => !!c && !/^(primary|foreign|unique|check|constraint)$/.test(c));
+  }
+
+  test('the cloud table has exactly the local columns plus owner_id', () => {
+    expect(createdColumns('device_calibration').sort()).toEqual(['owner_id', ...LOCAL].sort());
+  });
+
+  test('if the local table exists, its columns are the same set', () => {
+    // Runs against schema.ts once the local half lands; until then the list
+    // above (copied from shared_contracts) is the reference.
+    const schema = fs.readFileSync(path.join(ROOT, 'src/db/schema.ts'), 'utf8');
+    const m = schema.match(/CREATE TABLE IF NOT EXISTS device_calibration\s*\(([\s\S]*?)\)\s*;/);
+    if (!m) return;
+    const local = m[1].split(',').map((p) => p.trim().match(/^([a-z_][a-z0-9_]*)\s+[A-Z]/)?.[1])
+      .filter((c): c is string => !!c);
+    expect(local.sort()).toEqual([...LOCAL].sort());
+  });
+
+  test('owner-scoped: RLS on, one policy for authenticated on owner_id = auth.uid()', () => {
+    const s = sql();
+    expect(s).toContain('primary key (owner_id, device_id, read_at)');
+    expect(s).toContain('alter table public.device_calibration enable row level security;');
+    expect(s).toMatch(/create policy device_calibration_own on public\.device_calibration for all to authenticated using \(owner_id = auth\.uid\(\)\) with check \(owner_id = auth\.uid\(\)\);/);
+  });
+
+  test('devices gains js_build integer', () => {
+    expect(addedColumns(sql())['devices.js_build']).toBe('integer');
+  });
+});
