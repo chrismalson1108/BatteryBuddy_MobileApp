@@ -1332,11 +1332,20 @@ export async function listOcv(deviceId: string, sinceEpoch = 0, limit = 500): Pr
     [deviceId, sinceEpoch, limit]);
 }
 
+/**
+ * "Settled" means four hours of rest. ⚠️ THIS IS THE SAME NUMBER AS
+ * vehicle/[id].tsx's two 4 * 3600 literals and the research doc's settled
+ * window, written three times. The estimation lane exports it as
+ * chemistry.SETTLED_REST_S; TODO(integration): import that and delete this
+ * constant, so the definition exists once. The value is unchanged either way.
+ */
+const SETTLED_REST_S = 4 * 3600;
+
 /** The most recent reading that was actually settled, for "resting voltage". */
 export async function latestSettledOcv(deviceId: string): Promise<OcvRow | null> {
   return (await db()).getFirstAsync<OcvRow>(
     'SELECT * FROM ocv_readings WHERE device_id = ? AND rested_s >= ? ORDER BY epoch_s DESC LIMIT 1',
-    [deviceId, 4 * 3600]);
+    [deviceId, SETTLED_REST_S]);
 }
 
 /* ------------------------------ sync state ------------------------------ */
