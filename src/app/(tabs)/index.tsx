@@ -40,6 +40,7 @@ export default function FleetScreen() {
   const critical = alerts.filter((a) => a.severity === 'critical').length;
   const warnings = alerts.filter((a) => a.severity === 'warn').length;
 
+  // TODO(app-store-link, appA:APP-15): select `startupError` and `init` and, when startupError is set, render ahead of this empty state a card 'The app could not open its database: <reason>' with a Retry button that clears it and calls init().
   if (ready && fleet.length === 0) {
     return (
       <Screen>

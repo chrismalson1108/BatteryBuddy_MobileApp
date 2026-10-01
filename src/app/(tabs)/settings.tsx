@@ -15,7 +15,6 @@ import { Wordmark } from '../../ui/Wordmark';
 import { exportCsv } from '../../lib/export';
 import { isCloudConfigured } from '../../lib/supabase';
 import { accountState, type AccountState } from '../../lib/account';
-import { syncToCloud } from '../../lib/sync';
 
 export default function SettingsScreen() {
   const t = useTheme();
@@ -150,17 +149,32 @@ export default function SettingsScreen() {
                 variant="secondary"
                 loading={cloudBusy}
                 onPress={async () => {
+                  // ⚠️ THROUGH THE STORE'S MUTEX, NOT syncToCloud DIRECTLY. The
+                  // button ran a second full sync in parallel with the 60 s
+                  // poll and the post-download push, each pushing the same rows
+                  // (appA:APP-06 item 6). pushToCloud claims the in-flight flag,
+                  // checks the network first and never throws; what it found is
+                  // read back from the store.
+                  //
+                  // ⚠️ AND IT SAYS "SENT", NOT "SYNCED N ROWS". The counts it
+                  // used to show were rows ATTEMPTED - a no-op sync reported
+                  // every waveform and resting reading on the phone again
+                  // (W1-091, W2-096) - so they are not repeated here.
+                  // TODO(app-store-link): when the store exposes `lastPush`,
+                  // show its per-table counts as "Sent N new ..." here.
                   setCloudBusy(true);
                   try {
-                    const r = await syncToCloud();
-                    if (r.skipped) Alert.alert('Not synced', r.skipped);
-                    else Alert.alert('Synced',
-                      `${r.pushed.vehicles} vehicles, ${r.pushed.cranks} cranks, ${r.pushed.waveforms} waveforms, ` +
-                      `${r.pushed.ocv} resting readings, ${r.pushed.samples} log rows, ` +
-                      `${r.pushed.rollups} hourly summaries.` +
-                      (r.pulled.vehicles ? `\nPulled ${r.pulled.vehicles} new vehicle(s).` : ''));
-                  } catch (e: any) {
-                    Alert.alert('Sync failed', e?.message ?? String(e));
+                    const before = useApp.getState().cloudSyncedAt;
+                    await pushToCloud();
+                    const after = useApp.getState();
+                    if (after.cloudError) Alert.alert('Not sent', after.cloudError);
+                    else if (after.cloudPending) {
+                      Alert.alert('Waiting', 'No connection right now. Nothing is lost; it will be sent when the phone is back online.');
+                    } else if (after.cloudSyncedAt != null && after.cloudSyncedAt !== before) {
+                      Alert.alert('Sent', 'Everything new on this phone has been sent to your account.');
+                    } else {
+                      Alert.alert('Already sending', 'A sync was already running; it will finish on its own.');
+                    }
                   } finally { setCloudBusy(false); }
                 }}
               />
