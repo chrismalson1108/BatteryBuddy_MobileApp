@@ -281,6 +281,22 @@
         }
       },
       "hex": "ac3cb16ac0305cfe0080ffff"
+    },
+    "socRestoreMaxAge": {
+      "fields": {
+        "seconds": 43200,
+        "firmware": "socstore::kMaxRestoreAgeS (src/SocStore.h)",
+        "encoding": "uint32 little-endian"
+      },
+      "hex": "c0a80000"
+    },
+    "chargingVolts": {
+      "fields": {
+        "volts": 13.2,
+        "firmware": "car::Thresholds::chargingVolts (src/CarState.h)",
+        "encoding": "float32 little-endian"
+      },
+      "hex": "33335341"
     }
   }
 }

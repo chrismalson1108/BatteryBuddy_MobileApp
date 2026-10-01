@@ -297,6 +297,15 @@ export const CAR_STATE_LABEL: Record<CarState, string> = {
 };
 
 /**
+ * Alternator clearly up: the board's car::Thresholds::chargingVolts (CarState.h).
+ * The one app copy - trips.ts re-exports it and ocvFit.ts defaults to it.
+ * The firmware emits its own value into fixtures/firmware_vectors.json
+ * (chargingVolts) and oneConstantPerQuantity.test.ts reads it, so an edit on
+ * either side fails that side's suite.
+ */
+export const CHARGING_VOLTS = 13.2;
+
+/**
  * The telemetry flag bits a 0.28 board derives from its car state - a copy of
  * car::telemetryFlags(State) so the semantics are pinned on this side too and
  * the simulator emits what hardware does (cross:X-05).
@@ -307,7 +316,7 @@ export const CAR_STATE_LABEL: Record<CarState, string> = {
  *                   which set the two together from a voltage threshold
  *   AT_REST         Resting | ParkedActive, and NEVER while cranking
  *   KeyOn           neither
- *   Unknown         the old voltage fallback: > 13.2 V -> CHARGING |
+ *   Unknown         the old voltage fallback: > CHARGING_VOLTS -> CHARGING |
  *                   ENGINE_RUNNING, otherwise AT_REST when volts is finite
  *
  * CRANK_IN_PROGRESS, SOC_VALID, SOH_VALID, TIME_SYNCED and CONFIG_VALID are
@@ -327,7 +336,7 @@ export function telemetryFlagsForCarState(state: CarState, volts: number | null)
       return TFlag.ENGINE_RUNNING | TFlag.CHARGING;
     default:
       if (volts == null || !Number.isFinite(volts)) return 0;
-      return volts > 13.2 ? TFlag.CHARGING | TFlag.ENGINE_RUNNING : TFlag.AT_REST;
+      return volts > CHARGING_VOLTS ? TFlag.CHARGING | TFlag.ENGINE_RUNNING : TFlag.AT_REST;
   }
 }
 

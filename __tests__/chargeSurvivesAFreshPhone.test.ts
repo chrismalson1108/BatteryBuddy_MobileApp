@@ -299,10 +299,13 @@ describe('the log\'s soc field agrees with the firmware that now writes it', () 
   // ⚠️ REPLACED (W2-041 item 3): this asserted the codec against an in-test
   // `fw = (pct) => Math.round(...)` lambda - the test's own idea of the
   // firmware, so it could only fail if the test disagreed with itself. These
-  // are the rows the firmware's Store::poll packer emits: the hex in
-  // fixtures/firmware_vectors.json, which the firmware's test/wire_vectors.cpp
-  // asserts from its own packer, decoded against the percentages the
-  // firmware was given (`fields.socPct`).
+  // are rows built by the firmware's own code: the hex in
+  // fixtures/firmware_vectors.json, which test/wire_vectors.cpp asserts from
+  // LogSample rows whose soc field goes through logcodec::encodeSocPermille,
+  // the conversion Store::buildRow calls (pinned there by a source check in
+  // logcodec_vectors.cpp). They are decoded here against the percentages the
+  // firmware was given (`fields.socPct`). Before firmware 217ff07 those rows
+  // were hand-written permille and the conversion ran in no test.
   test("the firmware's own packed rows land on the percentages it was given", () => {
     const FW = require('./fixtures/firmware_vectors.json');
     const v = FW.vectors.logSamplesSoc;

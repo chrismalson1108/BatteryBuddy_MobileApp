@@ -20,6 +20,7 @@
 
 import { OCV_TEMPCO_V_PER_C } from './chemistry';
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
+import { CHARGING_VOLTS } from '../device/contract';
 
 /** One logged sample during a rest. `t` is MINUTES since the engine stopped. */
 export interface RestPoint { t: number; volts: number; tempC: number | null }
@@ -312,7 +313,7 @@ function plausible(s: { volts: number }): boolean {
  */
 export function currentRest(
   samples: { epoch_s: number; volts: number; temp_c: number | null }[],
-  chargingVolts = 13.2,
+  chargingVolts = CHARGING_VOLTS,
 ): RestPoint[] {
   if (!samples.length) return [];
   const asc = [...samples].sort((a, b) => a.epoch_s - b.epoch_s);
@@ -347,7 +348,7 @@ export function currentRest(
 export function allRests(
   samples: { epoch_s: number; volts: number; temp_c: number | null }[],
   minMinutes = 20,
-  chargingVolts = 13.2,
+  chargingVolts = CHARGING_VOLTS,
 ): { startedAt: number; points: RestPoint[] }[] {
   const asc = [...samples].sort((a, b) => a.epoch_s - b.epoch_s);
   const out: { startedAt: number; points: RestPoint[] }[] = [];

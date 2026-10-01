@@ -21,7 +21,7 @@
  * with no trip, which is the truth.
  */
 
-import type { CrankEvent } from '../device/contract';
+import { CHARGING_VOLTS, type CrankEvent } from '../device/contract';
 
 export interface LogPoint {
   epoch_s: number;
@@ -55,8 +55,8 @@ export interface Trip {
   samples: number;
 }
 
-/** Alternator clearly up. Matches car::Thresholds::chargingVolts in the firmware. */
-export const CHARGING_VOLTS = 13.2;
+/** Alternator clearly up: the firmware's car::Thresholds::chargingVolts, defined once in contract.ts. */
+export { CHARGING_VOLTS };
 
 /**
  * ⚠️ TWO MINUTES, AND IT IS THE LINE BETWEEN A TRIP AND A BENCH TEST. Below
