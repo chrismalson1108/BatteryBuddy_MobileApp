@@ -167,27 +167,9 @@ export function chargeAcceptance(soc: number, chem: Chemistry): number {
   return base * (1 - 0.5 * ((soc - 0.8) / 0.2));
 }
 
-/** Peukert exponent — matters only at high discharge rates. [RULE OF THUMB] */
-export const PEUKERT: Record<Chemistry, number> = {
-  [Chemistry.Flooded]: 1.25,
-  [Chemistry.AGM]: 1.10,
-  [Chemistry.EFB]: 1.18,
-  [Chemistry.Gel]: 1.15,
-};
-
 /* ------------------------------------------------------------------ *
- * Temperature effects on capacity and cranking
+ * Temperature effects on cranking
  * ------------------------------------------------------------------ */
-
-/**
- * Fraction of nominal (25 °C) capacity available at a given temperature.
- * [WELL-ESTABLISHED shape, approximate values] Roughly 100% at 27 °C,
- * ~65% at 0 °C, ~40% at -18 °C.
- */
-export function capacityFactor(tempC: number): number {
-  const pts: [number, number][] = [[-30, 0.30], [-18, 0.40], [-7, 0.55], [0, 0.65], [10, 0.82], [25, 1.0], [27, 1.0], [40, 1.05]];
-  return interp(pts, tempC);
-}
 
 /**
  * Fraction of *rated CCA* the battery can actually deliver at a temperature.

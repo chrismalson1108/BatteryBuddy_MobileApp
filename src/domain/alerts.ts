@@ -547,5 +547,3 @@ export function kindsToKeepOpen(
   }
   return keep;
 }
-
-export const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, warn: 1, info: 2 };
