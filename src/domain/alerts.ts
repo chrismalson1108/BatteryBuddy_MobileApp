@@ -34,15 +34,16 @@ import {
   PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, MIN_QUIESCENT_S,
 } from './parasitic';
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
-import { TFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
+import { TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 import { isAdmissibleCrankRecord } from './crankAdmission';
+import { firmwareAtLeast } from './resetReason';
 
 export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
   | 'crank_weak' | 'no_start' | 'parasitic_drain' | 'alternator_low'
   | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme'
-  | 'sensor_fault';
+  | 'sensor_fault' | 'alternator_fault';
 
 export type Severity = 'info' | 'warn' | 'critical';
 
@@ -89,6 +90,13 @@ export interface AlertContext {
    * sustained, so no sustained alert is raised.
    */
   firstSeen?: Partial<Record<AlertKind, number>>;
+  /**
+   * The board's firmware version string, when known. Only used to word
+   * sensor_fault: before 0.28 the telemetry flags cannot distinguish a parked
+   * car from a running engine on a failed alternator. Unknown is treated as
+   * old, so the caveat is shown rather than dropped.
+   */
+  firmware?: string | null;
 }
 
 /**
@@ -101,7 +109,14 @@ export interface AlertContext {
 export const SUSTAIN = { alternator: 60, socLow: 30 * 60 } as const;
 
 /** Kinds that must be observed for SUSTAIN.alternator seconds before they raise. */
-export const SUSTAINED_KINDS: readonly AlertKind[] = ['alternator_low', 'alternator_high'];
+export const SUSTAINED_KINDS: readonly AlertKind[] = ['alternator_low', 'alternator_high', 'alternator_fault'];
+
+/**
+ * Running on the battery below this, with the alternator not charging, is a
+ * charging-system failure rather than a weak regulator. Firmware
+ * Thresholds::runningVolts - the same 13.0 V the crank gate uses.
+ */
+const ALTERNATOR_FAULT_BELOW_V = 13.0;
 
 /**
  * Kinds with a clear point separate from their raise point (see shouldClear).
@@ -109,7 +124,7 @@ export const SUSTAINED_KINDS: readonly AlertKind[] = ['alternator_low', 'alterna
  * a candidate this pass.
  */
 export const HYSTERESIS_KINDS: ReadonlySet<AlertKind> = new Set<AlertKind>([
-  'alternator_low', 'alternator_high', 'temperature_extreme', 'soc_low',
+  'alternator_low', 'alternator_high', 'alternator_fault', 'temperature_extreme', 'soc_low',
   'soc_critical', 'parasitic_drain', 'soh_watch', 'soh_replace',
 ]);
 
@@ -130,8 +145,27 @@ function alternatorCondition(t: Telemetry | null): AlertKind | null {
  * how long they have held. Feed to updateFirstSeen.
  */
 export function sustainObservations(ctx: AlertContext): AlertKind[] {
+  const out: AlertKind[] = [];
   const k = alternatorCondition(ctx.telemetry);
-  return k ? [k] : [];
+  if (k) out.push(k);
+  if (alternatorFaultCondition(ctx.telemetry)) out.push('alternator_fault');
+  return out;
+}
+
+/**
+ * ENGINE_RUNNING with CHARGING clear and the terminal below 13.0 V: the engine
+ * is running on the battery.
+ *
+ * ⚠️ UNREACHABLE BEFORE FIRMWARE 0.28, DELIBERATELY. 0.22-0.27 derive both bits
+ * from voltage and always set them together, so this cannot raise a false
+ * alert on an older board. From 0.28 they come from the car-state classifier,
+ * and RunningNotCharging sets ENGINE_RUNNING alone.
+ */
+function alternatorFaultCondition(t: Telemetry | null): boolean {
+  if (!t || t.volts == null || t.amps == null) return false;
+  return (t.flags & TFlag.ENGINE_RUNNING) !== 0 &&
+    (t.flags & TFlag.CHARGING) === 0 &&
+    t.volts < ALTERNATOR_FAULT_BELOW_V;
 }
 
 /**
@@ -227,7 +261,7 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   // record the board now refuses as "not a crank" is not evidence of a weak
   // battery or a failed start, so neither branch below may judge it.
   if (lastCrank && isAdmissibleCrankRecord(lastCrank)) {
-    if (lastCrank.flags & 0x10 /* NO_START */) {
+    if (lastCrank.flags & CFlag.NO_START) {
       out.push({
         kind: 'no_start',
         severity: 'critical',
@@ -263,12 +297,24 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   if (t && t.volts != null && t.amps != null) {
     const volts = t.volts;
     const amps = t.amps;
-    const atRest = (t.flags & 0x02) !== 0;
+    const atRest = (t.flags & TFlag.AT_REST) !== 0;
+
+    const fault = alternatorFaultCondition(t) && sustained(ctx, 'alternator_fault', now);
+    if (fault) {
+      out.push({
+        kind: 'alternator_fault',
+        severity: 'critical',
+        title: `${v}: the alternator is not charging`,
+        body: `The engine is running but the battery is not being charged: ${volts.toFixed(2)} V and ${amps < 0 ? `${Math.abs(amps).toFixed(0)} A out of the battery` : 'no charge current'}. The car is running on the battery alone and will stall when it runs flat. Have the charging system checked before the next drive.`,
+      });
+    }
 
     // ⚠️ ONLY ONCE SUSTAINED. One frame at 13.5 V with the fan and headlights
     // on is a load step, not a failing alternator - see SUSTAINED_KINDS.
+    // alternator_low is the same condition said less precisely, so a raised
+    // alternator_fault supersedes it rather than adding a second alert.
     const alt = alternatorCondition(t);
-    if (alt && sustained(ctx, alt, now)) {
+    if (alt && sustained(ctx, alt, now) && !(fault && alt === 'alternator_low')) {
       if (alt === 'alternator_high') {
         out.push({
           kind: 'alternator_high',
@@ -292,13 +338,21 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     const sensorFault = atRest &&
       (amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(amps) > IMPLAUSIBLE_AT_REST.draw);
     if (sensorFault) {
+      // ⚠️ THE KNOWN MISFIRE, SAID OUT LOUD. Before 0.28 "engine off" is read
+      // from voltage alone, so an engine running on a failed alternator at
+      // 12.3 V looks parked, and its ignition load looks like a broken sensor.
+      // On 0.28 AT_REST is never set with the engine running, and that case
+      // raises alternator_fault instead. Unknown firmware gets the caveat.
+      const misfireNote = firmwareAtLeast(ctx.firmware, '0.28.0') === true
+        ? ''
+        : ' If the engine is actually running, this monitor\'s firmware cannot tell it apart from parked: the same reading would mean a failed alternator - check that first.';
       out.push({
         kind: 'sensor_fault',
         severity: 'warn',
         title: v + ': current readings are not believable',
-        body: amps > 0
+        body: (amps > 0
           ? `Reading ${amps.toFixed(1)} A INTO the battery with the engine off — nothing charges a parked car. The current sensor has probably lost its zero, and while it reads like this the charge estimate means nothing.`
-          : `Reading ${Math.abs(amps).toFixed(0)} A out of the battery with the engine off, which no parked car draws. Suspect the current sensor rather than the car.`,
+          : `Reading ${Math.abs(amps).toFixed(0)} A out of the battery with the engine off, which no parked car draws. Suspect the current sensor rather than the car.`) + misfireNote,
       });
     }
 
@@ -394,6 +448,11 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
       return t?.volts != null && t.volts > ALTERNATOR_OK.min + 0.15;
     case 'alternator_high':
       return t?.volts != null && t.volts < OVERCHARGE_VOLTAGE - 0.2;
+    case 'alternator_fault':
+      // Charging again, and clear of the raise point by the same 0.15 V
+      // margin alternator_low uses.
+      return t?.volts != null && (t.flags & TFlag.CHARGING) !== 0 &&
+        t.volts >= ALTERNATOR_FAULT_BELOW_V + 0.15;
     case 'temperature_extreme':
       // A missing reading does not clear a heat alert - see the other
       // clear-conditions above.
@@ -422,6 +481,7 @@ function notApplicable(kind: AlertKind, ctx: AlertContext): boolean {
   switch (kind) {
     case 'alternator_low':
     case 'alternator_high':
+    case 'alternator_fault':
       return t.volts != null && !running;
     case 'parasitic_drain':
       return running;

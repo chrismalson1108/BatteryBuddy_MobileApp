@@ -245,3 +245,72 @@ describe('alternator alerts need the condition sustained for 60 s', () => {
     expect(a).toEqual({ alternator_low: 100 });
   });
 });
+
+/**
+ * ⚠️ ENGINE_RUNNING WITHOUT CHARGING IS A DEAD ALTERNATOR. On firmware 0.28 the
+ * telemetry bits come from the car-state classifier: RunningNotCharging sets
+ * ENGINE_RUNNING alone. Before that both bits were derived from voltage and
+ * always set together, so this alert cannot fire on 0.22-0.27 - and on those
+ * boards a dead alternator at 12.3 V read as AT_REST, which made a 35 A
+ * ignition load look like a broken current sensor.
+ */
+describe('alternator_fault: running, not charging, below 13.0 V for 60 s', () => {
+  const NOW = 1_800_000_000;
+  const dead = telem(-35, { volts: 12.3, flags: 0x01 });          // ENGINE_RUNNING only
+  const at = (t: Telemetry, firstSeen: AlertContext['firstSeen'], over: Partial<AlertContext> = {}) =>
+    evaluateAlerts(ctx(t, rested(), { now: NOW, firstSeen, ...over }));
+
+  it('raises a critical alternator_fault, and NOT sensor_fault', () => {
+    const out = at(dead, { alternator_fault: NOW - 61, alternator_low: NOW - 61 });
+    const k = out.map((a) => a.kind);
+    expect(k).toContain('alternator_fault');
+    expect(out.find((a) => a.kind === 'alternator_fault')!.severity).toBe('critical');
+    expect(k).not.toContain('sensor_fault');
+    // The fault says it more precisely than "undercharging"; one alert, not two.
+    expect(k).not.toContain('alternator_low');
+  });
+
+  it('is observed at once but needs 60 s', () => {
+    expect(sustainObservations(ctx(dead))).toContain('alternator_fault');
+    expect(at(dead, {}).map((a) => a.kind)).not.toContain('alternator_fault');
+    expect(at(dead, { alternator_fault: NOW - 59 }).map((a) => a.kind)).not.toContain('alternator_fault');
+  });
+
+  it('is unreachable on 0.22-0.27, where CHARGING always accompanies ENGINE_RUNNING', () => {
+    const old = telem(-35, { volts: 12.3, flags: 0x01 | 0x04 });
+    expect(sustainObservations(ctx(old))).not.toContain('alternator_fault');
+    expect(at(old, { alternator_fault: NOW - 600 }).map((a) => a.kind)).not.toContain('alternator_fault');
+  });
+
+  it('needs the voltage below 13.0 V', () => {
+    const t = telem(-5, { volts: 13.0, flags: 0x01 });
+    expect(sustainObservations(ctx(t))).not.toContain('alternator_fault');
+  });
+
+  it('clears when charging resumes or the engine stops, not on a missing reading', () => {
+    expect(kindsToKeepOpen(['alternator_fault'], [], ctx(telem(10, { volts: 14.1, flags: 0x01 | 0x04 })))).toEqual([]);
+    expect(kindsToKeepOpen(['alternator_fault'], [], ctx(telem(-0.02, { volts: 12.6, flags: 0x02 })))).toEqual([]);
+    expect(kindsToKeepOpen(['alternator_fault'], [], ctx(null))).toEqual(['alternator_fault']);
+    // Still running on the battery at 13.05 V: not cleared.
+    expect(kindsToKeepOpen(['alternator_fault'], [], ctx(telem(-30, { volts: 13.05, flags: 0x01 }))))
+      .toEqual(['alternator_fault']);
+  });
+});
+
+describe('sensor_fault names the dead-alternator misfire on boards that cannot tell', () => {
+  // 0.25.0 sees a running engine on a dead alternator at 12.3 V as AT_REST.
+  const misread = telem(-35, { volts: 12.3, flags: AT_REST });
+  const body = (firmware?: string | null) =>
+    evaluateAlerts(ctx(misread, rested(), { firmware }))
+      .find((a) => a.kind === 'sensor_fault')!.body;
+
+  it('says so before 0.28, and when the firmware is unknown', () => {
+    expect(body('0.25.0')).toMatch(/failed alternator/);
+    expect(body(null)).toMatch(/failed alternator/);
+    expect(body(undefined)).toMatch(/failed alternator/);
+  });
+
+  it('does not on 0.28, where AT_REST is never set with the engine running', () => {
+    expect(body('0.28.0')).not.toMatch(/alternator/);
+  });
+});
