@@ -142,8 +142,9 @@ const LOCAL_ONLY: Record<string, string> = {
     + 'The shared, device-authored version is estimator_state, which IS pushed.',
   device_calibration: 'a per-read snapshot of the calibration registers the board holds in NVS and '
     + 're-reports on every connect (zeroed, calibrated_at, trims, and on 0.28 the ADC frame-integrity '
-    + 'counters). It is provenance for the readings on THIS phone; the current state reaches the cloud '
-    + 'as devices.zeroed, and the registers themselves live on the board, which is the system of record for them.',
+    + 'counters). It is provenance for the readings on THIS phone, and the registers themselves live on '
+    + 'the board, which is the system of record for them. The cloud table of the same name (migration '
+    + '20261001170000) is for a later build; nothing pushes to it yet, and devices has no zeroed column.',
 };
 
 describe('every local table is pushed, or excused by name', () => {

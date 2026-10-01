@@ -4,9 +4,16 @@
  * The app is local-first: everything works with no account, no network and no
  * cloud project. This module returns null when the project is not configured,
  * and every caller is written to treat that as normal rather than as an error.
- * Cloud sync exists for the two things a phone-only design genuinely cannot do:
- * show a fleet on a second phone, and notify an owner who has not been near the
- * vehicle.
+ * Cloud sync exists for the things a phone-only design genuinely cannot do:
+ * show a fleet on a second phone, restore it after a reinstall, and let an
+ * engineer analyse a vehicle's history without the handset.
+ *
+ * ⚠️ THERE IS NO SERVER-SIDE NOTIFIER. This header used to list "notify an
+ * owner who has not been near the vehicle" as the second reason the cloud
+ * exists. Nothing of the kind has been built: no edge function, trigger or
+ * cron reads these tables, and alerts are raised and resolved on the phone
+ * (markAlertNotified says the same). Promising it here is how a feature that
+ * does not exist gets relied on (appA:APP-21, appB:DOC-ARCH).
  *
  * Configure by putting these in .env.local (see .env.local.example):
  *   EXPO_PUBLIC_SUPABASE_URL
