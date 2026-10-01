@@ -204,6 +204,17 @@ describe('20261001121000_estimator_capacity_ah.sql', () => {
     expect(sql()).toMatch(/comment on column public\.estimator_state\.park_rest_as is '[^']*park_rest_net/);
     expect(sql()).toMatch(/comment on column public\.estimator_state\.capacity_ah is '[^']*cca\s*\/\s*10/);
   });
+
+  test('only TRUE means net: FALSE is documented as the rectified upper bound too (B02)', () => {
+    // B02 decodes bit 1 whenever byte 2 is non-zero, so a frame with other
+    // flags set and bit 1 clear stores FALSE. That is the old rectified sum,
+    // and a comment that names only NULL lets a reader take FALSE as net.
+    for (const col of ['park_rest_net', 'park_rest_as']) {
+      const m = sql().match(new RegExp(`comment on column public\\.estimator_state\\.${col} is '([^']*)'`));
+      expect(m).not.toBeNull();
+      expect(m![1]).toMatch(/null or false/i);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -358,15 +369,81 @@ describe('20261001170000_device_calibration.sql', () => {
     expect(createdColumns('device_calibration').sort()).toEqual(['owner_id', ...LOCAL].sort());
   });
 
+  /**
+   * Column names of the local `CREATE TABLE [IF NOT EXISTS] device_calibration (`
+   * in schema.ts, or null when schema.ts declares no such table.
+   *
+   * ⚠️ WHY STRIP `--` FIRST AND PARSE PER LINE: the local DDL carries trailing
+   * SQL comments, one of which reads `(Config byte 30 bit7 FIELDS_PRESENT);`.
+   * A lazy match to the first `);` stopped inside that comment, and a split on
+   * `,` put the column after each commented line into a piece starting `--`,
+   * so 7 of 14 identical columns vanished and the test reported a cloud/local
+   * drift that did not exist. The body now ends on the statement's own
+   * closing line and each line is read as one column.
+   */
+  function localColumns(schemaSrc: string): string[] | null {
+    const src = schemaSrc.replace(/--[^\n]*/g, '');
+    // Loose: is there a CREATE TABLE for it at all? Strict: can we read it?
+    if (!/create\s+table\s+(if\s+not\s+exists\s+)?device_calibration\b/i.test(src)) return null;
+    const m = src.match(/create\s+table\s+(?:if\s+not\s+exists\s+)?device_calibration\s*\(([\s\S]*?)\n\s*\)\s*;/i);
+    // A table that exists but cannot be parsed is a failure, never a skip -
+    // otherwise a parse miss passes silently.
+    if (!m) throw new Error('schema.ts creates device_calibration but its body could not be parsed');
+    return m[1].split('\n').map((l) => l.trim().match(/^([a-z_][a-z0-9_]*)\s+[a-z]/i)?.[1])
+      .filter((c): c is string => !!c && !/^(primary|foreign|unique|check|constraint)$/i.test(c));
+  }
+
   test('if the local table exists, its columns are the same set', () => {
-    // Runs against schema.ts once the local half lands; until then the list
-    // above (copied from shared_contracts) is the reference.
-    const schema = fs.readFileSync(path.join(ROOT, 'src/db/schema.ts'), 'utf8');
-    const m = schema.match(/CREATE TABLE IF NOT EXISTS device_calibration\s*\(([\s\S]*?)\)\s*;/);
-    if (!m) return;
-    const local = m[1].split(',').map((p) => p.trim().match(/^([a-z_][a-z0-9_]*)\s+[A-Z]/)?.[1])
-      .filter((c): c is string => !!c);
+    // Runs against schema.ts once the local half lands (app-db-repo lane);
+    // until then the list above (copied from shared_contracts) is the reference.
+    const local = localColumns(fs.readFileSync(path.join(ROOT, 'src/db/schema.ts'), 'utf8'));
+    if (local === null) return;
     expect(local.sort()).toEqual([...LOCAL].sort());
+  });
+
+  // The parser above is only as good as these: pinned against the local DDL
+  // exactly as app-db-repo wrote it, comments and all, so the guard cannot
+  // be green on this branch and red (or vacuous) after the merge.
+  describe('local-table parser', () => {
+    const LOCAL_DDL = `
+  CREATE TABLE IF NOT EXISTS device_calibration (
+    device_id        TEXT NOT NULL,
+    read_at          INTEGER NOT NULL,   -- when the PHONE read the Config frame
+    calibrated_at    INTEGER,            -- epoch of the last bench calibration; 0 = never
+    volts_calibrated INTEGER,
+    zeroed           INTEGER,
+    zero_temp_c      REAL,
+    shunt_micro_ohm  INTEGER,
+    v_gain_ppm       INTEGER,
+    v_offset_uv      INTEGER,
+    -- 0.28+ only (Config byte 30 bit7 FIELDS_PRESENT); NULL from older boards.
+    zero_counts      INTEGER,
+    crc_proven       INTEGER,
+    crc_enforced     INTEGER,
+    crc_bad          INTEGER,
+    reinits          INTEGER,
+    PRIMARY KEY (device_id, read_at)
+  );
+  \`,`;
+
+    test('reads all 14 columns through trailing and whole-line comments', () => {
+      expect(localColumns(LOCAL_DDL)!.sort()).toEqual([...LOCAL].sort());
+    });
+
+    test('accepts the bare CREATE TABLE form shared_contracts writes', () => {
+      expect(localColumns(LOCAL_DDL.replace('IF NOT EXISTS ', ''))!.sort()).toEqual([...LOCAL].sort());
+    });
+
+    test('a column missing on the local side is seen as missing', () => {
+      const cols = localColumns(LOCAL_DDL.replace(/\n\s*crc_bad\s+INTEGER,/, ''))!;
+      expect(cols).not.toContain('crc_bad');
+      expect(cols.sort()).not.toEqual([...LOCAL].sort());
+    });
+
+    test('no table is null; a table it cannot read throws rather than skipping', () => {
+      expect(localColumns('CREATE TABLE IF NOT EXISTS devices (\n  device_id TEXT\n);')).toBeNull();
+      expect(() => localColumns('CREATE TABLE device_calibration (device_id TEXT);')).toThrow(/could not be parsed/);
+    });
   });
 
   test('owner-scoped: RLS on, one policy for authenticated on owner_id = auth.uid()', () => {

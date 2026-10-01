@@ -12,7 +12,8 @@
 -- mean sensor noise (about 81 mA measured) rectified into a fake draw of tens of
 -- mA. From 0.28 it is the signed net integral. RawState byte 2 bit 1 announces
 -- it; park_rest_net carries that bit. NULL = an older board = rectified = an
--- upper bound, never evidence of a high draw.
+-- upper bound, never evidence of a high draw. FALSE (byte 2 non-zero, bit 1
+-- clear) means the same; 0.28 never sends it, but only TRUE is the net figure.
 --
 -- RawState flags (byte 2) are deliberately NOT a cloud column: the app keeps
 -- them locally and pushes only park_rest_net, the one bit an analysis needs.
@@ -29,8 +30,8 @@ alter table public.estimator_state add column if not exists min_free_heap bigint
 comment on column public.estimator_state.capacity_ah is
   'Ah the board coulomb counter was scaling by when this row was read: the commissioned rated Ah, else rated CCA / 10 (RawState bytes 73-74, firmware >= 0.28.0). NULL = not reported (older firmware sends 0). Percent = As / (36 * capacity_ah).';
 comment on column public.estimator_state.park_rest_net is
-  'RawState byte 2 bit 1. TRUE = park_rest_as is the signed NET quiescent integral (firmware >= 0.28.0). NULL = older firmware, which summed discharge passes only, so park_rest_as is rectified and an upper bound inflated by sensor noise.';
+  'RawState byte 2 bit 1. TRUE = park_rest_as is the signed NET quiescent integral (firmware >= 0.28.0). NULL or FALSE = discharge passes only (NULL: older firmware; FALSE: bit 1 clear in a non-zero byte 2), so park_rest_as is rectified and an upper bound inflated by sensor noise.';
 comment on column public.estimator_state.min_free_heap is
   'esp_get_minimum_free_heap_size() since boot (RawState bytes 100-103, firmware >= 0.28.0). NULL = not reported. A value falling across reads within one boot is a leak.';
 comment on column public.estimator_state.park_rest_as is
-  'Amp-seconds during genuinely quiescent passes, negative = out of the battery. The parasitic-draw figure. Meaning depends on park_rest_net: TRUE = signed net integral; NULL = discharge passes only (rectified upper bound, firmware before 0.28.0).';
+  'Amp-seconds during genuinely quiescent passes, negative = out of the battery. The parasitic-draw figure. Meaning depends on park_rest_net: TRUE = signed net integral; NULL or FALSE = discharge passes only (rectified upper bound; NULL is firmware before 0.28.0).';
