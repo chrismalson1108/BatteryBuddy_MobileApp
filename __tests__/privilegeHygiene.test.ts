@@ -178,3 +178,29 @@ describe('20261001120000_link_events_reset_reason.sql', () => {
     expect(s).toMatch(/comment on column public\.devices\.last_error_code is '[^']*esp_reset_reason[^']*status byte 28[^']*0\.26/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// cross:X-03 / cross:X-09 / fw:FW-03 (cloud half) - RawState's new spare-byte fields
+// ---------------------------------------------------------------------------
+describe('20261001121000_estimator_capacity_ah.sql', () => {
+  const sql = () => sqlOf('20261001121000_estimator_capacity_ah.sql');
+
+  test('estimator_state gains capacity_ah, park_rest_net and min_free_heap with their types', () => {
+    const cols = addedColumns(sql());
+    expect(cols['estimator_state.capacity_ah']).toBe('integer');
+    expect(cols['estimator_state.park_rest_net']).toBe('boolean');
+    // esp_get_minimum_free_heap_size() is u32.
+    expect(cols['estimator_state.min_free_heap']).toBe('bigint');
+  });
+
+  test('RawState flags stay local: no cloud column is added for them (B03)', () => {
+    expect(Object.keys(addedColumns(sql()))).not.toContain('estimator_state.flags');
+  });
+
+  test('park_rest_as is re-documented as sign-dependent on park_rest_net', () => {
+    // The 0.21 comment says "negative"; from 0.28 it is a signed NET integral,
+    // and a reader who trusts the old comment misreads every 0.28 row.
+    expect(sql()).toMatch(/comment on column public\.estimator_state\.park_rest_as is '[^']*park_rest_net/);
+    expect(sql()).toMatch(/comment on column public\.estimator_state\.capacity_ah is '[^']*cca\s*\/\s*10/);
+  });
+});
