@@ -21,6 +21,7 @@
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 import * as DB from '../db';
 
 /**
@@ -146,6 +147,19 @@ export async function locationGranted(): Promise<boolean> {
  * shown what it does, is the one most people deny — and a denial is sticky.
  * Asked at the moment the engine starts, the reason is on screen behind it.
  */
+/**
+ * ⚠️ iOS NEVER SHOWS A PERMISSION SHEET TO AN APP THAT IS NOT ON SCREEN, and
+ * the only caller is the telemetry handler on ENGINE_RUNNING - which, for a
+ * driver who pocketed the phone before turning the key, fires with the app in
+ * the background. The request resolved without a prompt, the once-per-session
+ * flag was spent on it anyway, and "Always" was never offered for the rest of
+ * the session. So a request is only made while the app is active, and the
+ * flag is only spent on a request the user could actually have seen.
+ */
+function canPrompt(): boolean {
+  return AppState.currentState === 'active';
+}
+
 async function ensurePermission(): Promise<{ foreground: boolean; background: boolean }> {
   const fg = await Location.getForegroundPermissionsAsync();
   let granted = fg.status === 'granted';
@@ -157,7 +171,7 @@ async function ensurePermission(): Promise<{ foreground: boolean; background: bo
   // any route in the app. The permission the product needs was unreachable
   // after the first tap.
   if (!granted) {
-    if (!fg.canAskAgain || askedThisSession) return { foreground: false, background: false };
+    if (!fg.canAskAgain || askedThisSession || !canPrompt()) return { foreground: false, background: false };
     askedThisSession = true;
     const { status } = await Location.requestForegroundPermissionsAsync();
     granted = status === 'granted';
@@ -169,7 +183,7 @@ async function ensurePermission(): Promise<{ foreground: boolean; background: bo
   // when a drive has actually begun, with the reason visible behind the sheet,
   // rather than at launch where it is reflexively denied.
   let background = (await Location.getBackgroundPermissionsAsync()).status === 'granted';
-  if (!background && !askedBackgroundThisSession) {
+  if (!background && !askedBackgroundThisSession && canPrompt()) {
     askedBackgroundThisSession = true;
     try {
       background = (await Location.requestBackgroundPermissionsAsync()).status === 'granted';
@@ -177,6 +191,29 @@ async function ensurePermission(): Promise<{ foreground: boolean; background: bo
   }
   return { foreground: true, background };
 }
+
+/**
+ * Coming back on screen mid-drive is the moment "Always" can actually be asked.
+ *
+ * ⚠️ startTracking RETURNS EARLY WHILE A WATCHER IS RUNNING, so a drive that
+ * began with the phone in a pocket - foreground permission held, background
+ * request impossible - would stay on the foreground-only watcher even after
+ * the driver opened the app. That watcher is the one iOS suspends in a pocket.
+ * On becoming active, offer "Always" and, if granted, hand the rest of the
+ * drive to the background task.
+ */
+export async function upgradeToBackground(): Promise<void> {
+  if (!sub || backgrounded || !activeDevice) return;
+  const deviceId = activeDevice;
+  const perm = await ensurePermission();
+  if (!perm.background || sub == null || activeDevice !== deviceId) return;
+  await stopTracking();
+  await startTracking(deviceId);
+}
+
+AppState.addEventListener?.('change', (state) => {
+  if (state === 'active') void upgradeToBackground();
+});
 
 /** Are we recording right now? */
 export function tracking(): boolean { return sub != null || backgrounded; }
