@@ -159,7 +159,9 @@ describe('scripts/ota.sh runs the preflights, and records only after a successfu
   };
   beforeAll(() => {
     stub('npx', 'echo "STUB npx $*"; case "$*" in *eas-cli*) exit "${STUB_EAS_EXIT:-0}";; esac; exit 0');
-    stub('node', 'echo "STUB node $*"; exit "${STUB_NODE_EXIT:-0}"');
+    // STUB_NODE_FAIL_ARGS: fail ONLY the node call whose arguments are exactly this
+    // string, so a test can make one named preflight refuse while the other passes.
+    stub('node', 'echo "STUB node $*"; case "$*" in "${STUB_NODE_FAIL_ARGS:-__none__}") exit 1;; esac; exit 0');
   });
   afterAll(() => fs.rmSync(stubDir, { recursive: true, force: true }));
 
@@ -172,6 +174,10 @@ describe('scripts/ota.sh runs the preflights, and records only after a successfu
     });
   const out = (r: ReturnType<typeof run>) => `${r.stdout}\n${r.stderr}`;
   const idx = (text: string, needle: string) => text.split('\n').findIndex((l) => l.includes(needle));
+  // Exact-line index: the preflight line and the --record line share a prefix.
+  const lineIdx = (text: string, line: string) => text.split('\n').findIndex((l) => l === line);
+  const PRE1 = 'STUB node scripts/check-rnmaps-defines.mjs';
+  const PRE2 = 'STUB node scripts/check-ota-runtime.mjs';
 
   it('parses', () => {
     expect(spawnSync('/bin/bash', ['-n', script], { encoding: 'utf8' }).status).toBe(0);
@@ -194,9 +200,15 @@ describe('scripts/ota.sh runs the preflights, and records only after a successfu
 
   it('a real run records after, and only after, a successful publish', () => {
     const t = out(run({ STUB_EAS_EXIT: '0' }));
+    const pre1 = lineIdx(t, PRE1);
+    const pre2 = lineIdx(t, PRE2);
     const publish = idx(t, 'STUB npx -y eas-cli@latest update');
     const record = idx(t, 'STUB node scripts/check-ota-runtime.mjs --record');
-    expect(publish).toBeGreaterThanOrEqual(0);
+    // ⚠️ BOTH preflights must be seen to run, in order, before the publish: a real
+    // run that skipped check-ota-runtime (the pre-W2-120e wrapper) must fail here.
+    expect(pre1).toBeGreaterThanOrEqual(0);
+    expect(pre2).toBeGreaterThan(pre1);
+    expect(publish).toBeGreaterThan(pre2);
     expect(record).toBeGreaterThan(publish);
   });
 
@@ -213,12 +225,26 @@ describe('scripts/ota.sh runs the preflights, and records only after a successfu
     }
   });
 
-  it('refuses to publish when a preflight fails', () => {
-    const r = run({ STUB_NODE_EXIT: '1' });
+  it('refuses to publish when the runtime preflight fails, and the runtime preflight is what refused', () => {
+    // check-rnmaps-defines passes; ONLY check-ota-runtime.mjs (exact args, so --record
+    // is not caught) exits non-zero. If the script ignored its exit status, or never
+    // ran it, the publish line would appear.
+    const r = run({ STUB_NODE_FAIL_ARGS: 'scripts/check-ota-runtime.mjs' });
     const t = out(r);
     expect(r.status).not.toBe(0);
+    expect(lineIdx(t, PRE1)).toBeGreaterThanOrEqual(0);
+    expect(lineIdx(t, PRE2)).toBeGreaterThan(lineIdx(t, PRE1));
     expect(t).not.toContain('STUB npx -y eas-cli@latest update');
     expect(t).not.toMatch(/--record/);
+  });
+
+  it('refuses to publish when the first preflight fails, without reaching the second', () => {
+    const r = run({ STUB_NODE_FAIL_ARGS: 'scripts/check-rnmaps-defines.mjs' });
+    const t = out(r);
+    expect(r.status).not.toBe(0);
+    expect(lineIdx(t, PRE1)).toBeGreaterThanOrEqual(0);
+    expect(lineIdx(t, PRE2)).toBe(-1);
+    expect(t).not.toContain('STUB npx -y eas-cli@latest update');
   });
 
   it('no longer replaces the shell with the publish, which made a record step impossible', () => {
