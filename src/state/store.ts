@@ -25,6 +25,7 @@ import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
+import { isUnpopulatedRawState } from '../domain/rawState';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -770,9 +771,41 @@ export const useApp = create<AppState>((set, get) => ({
        * costs radio time and changes nothing. Skipping one loses it for ever.
        *
        * ⚠️ READ BEFORE THE FETCH, NOT AFTER. This block used to sit below, so
-       * the reboot count arrived a full sample fetch too late to inform it. */
+       * the reboot count arrived a full sample fetch too late to inform it.
+       *
+       * ⚠️ A ContractError IS RECORDED, NOT SWALLOWED. readRawState returns
+       * null only for a board with no RAW_STATE characteristic (before 0.9.0);
+       * a frame the app cannot decode - a board newer than the app - throws,
+       * and used to be caught here as if it were that older board. It goes
+       * into devices.last_raw_state_error so diagnostics can say "update the
+       * app before flashing", and the sync carries on (cross:X-04 g). */
       let raw: Awaited<ReturnType<typeof transport.readRawState>> | null = null;
-      try { raw = await transport.readRawState(); } catch { /* pre-0.9.0 board */ }
+      try {
+        raw = await transport.readRawState();
+        await DB.setLastRawStateError(activeDeviceId, null).catch(() => {});
+      } catch (e: any) {
+        console.log(`[sync] RawState unreadable: ${e?.message ?? e}`);
+        await DB.setLastRawStateError(activeDeviceId, e?.message ?? String(e)).catch(() => {});
+      }
+
+      /* ---- is this frame a reading at all? -------------------------------- *
+       * ⚠️ A CRC-CORRECT FRAME OF ZEROS WAS STORED ELEVEN TIMES IN TWENTY
+       * MINUTES AS A MEASUREMENT (W1-084). A board that resets and is synced
+       * before its estimator has run serves the default-constructed struct;
+       * isUnpopulatedRawState refuses it and it is then null for every purpose
+       * here - no row, no OCV seed, no reboot arithmetic. A 0.28 frame whose
+       * byte-2 ESTIMATORS_RAN bit is clear has a real boot count from NVS but
+       * initialiser gains and integrals (cross:X-04): the count informs the
+       * lookback, the row is not recorded. A 0.22-0.27 frame has byte 2 == 0,
+       * decodes estimatorsRan null, and IS recorded - Chris's 0.25.0 board
+       * (lead amendment B02). */
+      const populated = raw != null && !isUnpopulatedRawState(raw);
+      const recordable = populated && raw!.estimatorsRan !== false;
+      if (raw && !populated) {
+        console.log('[sync] RawState is the board\'s initialiser (reboots 0, no accumulators) - not a reading, skipped');
+      } else if (raw && !recordable) {
+        console.log('[sync] RawState says the estimators have not run this boot - row not recorded');
+      }
 
       // ⚠️ HEALTH IS REFRESHED PER SYNC, NOT ONCE PER CONNECT. Uptime going
       // backwards between two syncs is the one unambiguous reboot signal, and
@@ -785,27 +818,42 @@ export const useApp = create<AppState>((set, get) => ({
         await DB.setDeviceHealth(activeDeviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
       } catch { /* an older board, or a read that failed - the sync does not care */ }
 
-      const seenReboots = await DB.maxRebootsSeen(activeDeviceId);
-      const lastSamples = await DB.listSamples(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
-      const sinceEpoch = sampleFetchSince({
-        lastEpoch: lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null,
-        seenReboots,
-        deviceReboots: raw?.reboots ?? null,
-      });
-      const lastEpoch = lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null;
-      if (lastEpoch != null && sinceEpoch <= lastEpoch - REBOOT_LOOKBACK_S) {
-        console.log(`[sync] reboots ${raw?.reboots} > seen ${seenReboots} - refetching the last ${REBOOT_LOOKBACK_S / 3600} h`);
+      /* ---- which reboot has been dealt with --------------------------------- *
+       * ⚠️ "SEEN" AND "HANDLED" ARE DIFFERENT FACTS, AND ONE COLUMN HELD BOTH.
+       * maxRebootsSeen reads the estimator_state series, and the row used to be
+       * written only AFTER the sample fetch - so a sync cut off mid-transfer
+       * (most of them, in a reset storm) recorded nothing, the reboot stayed
+       * unseen, and every new connection refetched the bounded six hours again
+       * (W1-001). Writing the row at read time fixes that, but would then
+       * disarm the lookback before its refetch had landed. So the row is
+       * written when read, and a separate device-side mark,
+       * sync_state 'device:reboots_handled', advances ONLY after a fetch
+       * completes. Until it does, every attempt reaches back; once it has, the
+       * next sync is incremental. A phone with no mark yet falls back to the
+       * series maximum, which is today's behaviour. */
+      const handled = await DB.syncWatermark('device:reboots_handled', activeDeviceId);
+      const seenReboots = handled > 0 ? handled : await DB.maxRebootsSeen(activeDeviceId);
+      // ⚠️ PIN THE BASELINE BEFORE THIS READ IS RECORDED. With no mark yet the
+      // fallback is the series maximum - and from the next sync on that
+      // maximum includes the row written just below, so a lookback whose fetch
+      // was cut off would read as handled on the very next attempt. Writing
+      // the fallback as the mark now makes "handled" explicit from this point;
+      // it advances only after a fetch lands. A phone that has never recorded
+      // a count (null) pins nothing: sampleFetchSince does not refetch for it,
+      // which is today's behaviour, and the first completed fetch sets the mark.
+      if (handled === 0 && seenReboots != null && seenReboots > 0) {
+        await DB.setSyncWatermark('device:reboots_handled', activeDeviceId, seenReboots).catch(() => {});
       }
-      const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
-      const nSamples = await DB.insertSamples(activeDeviceId, samples);
 
-      // ⚠️ THE RAW ACCUMULATORS, RECORDED AS A SERIES. Everything else stored
-      // here is a conclusion; these are the inputs it was computed from, so a
-      // later version of the maths can be run over recorded history. Null on
-      // firmware before 0.9.0, and that must NOT fail the sync around it — an
-      // older board is not broken, it just has nothing to say.
+      // ⚠️ THE RAW ACCUMULATORS, RECORDED AS A SERIES, AT READ TIME. Everything
+      // else stored here is a conclusion; these are the inputs it was computed
+      // from, so a later version of the maths can be run over recorded
+      // history. The row is a snapshot of what was READ, not a summary of the
+      // fetch, so it is written before the fetch and survives one that is cut
+      // off. Null on firmware before 0.9.0, and that must NOT fail the sync
+      // around it — an older board is not broken, it just has nothing to say.
       try {
-        if (raw) {
+        if (raw && recordable) {
           await DB.recordEstimatorState(activeDeviceId, raw);
 
           // ⚠️ THE PHONE ONLY SEES AN OCV WHILE IT IS CONNECTED, AND THAT IS
@@ -831,6 +879,24 @@ export const useApp = create<AppState>((set, get) => ({
           }
         }
       } catch { /* never let the evidence-gathering lose the measurements */ }
+
+      const lastSamples = await DB.listSamples(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
+      const lastEpoch = lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null;
+      // An unpopulated frame has no reboot count to speak of: null, as for a
+      // board that cannot report one, so it neither arms nor disarms the lookback.
+      const deviceReboots = populated ? raw!.reboots : null;
+      const sinceEpoch = sampleFetchSince({ lastEpoch, seenReboots, deviceReboots });
+      if (lastEpoch != null && sinceEpoch <= lastEpoch - REBOOT_LOOKBACK_S) {
+        console.log(`[sync] reboots ${deviceReboots} > handled ${seenReboots} - refetching the last ${REBOOT_LOOKBACK_S / 3600} h`);
+      }
+      const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
+      const nSamples = await DB.insertSamples(activeDeviceId, samples);
+      // ⚠️ ONLY NOW is the reboot handled: its refetch has landed. A throw
+      // above leaves the mark where it was and the next attempt reaches back
+      // again, which is the whole point of keeping it apart from the row.
+      if (populated) {
+        await DB.setSyncWatermark('device:reboots_handled', activeDeviceId, raw!.reboots).catch(() => {});
+      }
 
       await DB.rollupAndPrune(activeDeviceId);
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
