@@ -717,17 +717,46 @@ export async function getCrank(deviceId: string, seq: number): Promise<CrankEven
 
 /* ------------------------------- waveforms ----------------------------- */
 
+/**
+ * ⚠️ THREE DECIMALS ON tMs, NOT A WHOLE MILLISECOND. The board stores one
+ * point per 256 us conversion, so `Math.round(p.tMs)` put four consecutive
+ * points on one millisecond and the inrush edge - about twenty samples wide
+ * at full rate - resolved to five steps, in the local trace and, through the
+ * sync forwarder, in the cloud. The firmware was blamed for it; the rounding
+ * was here. The microsecond grid is exactly what bucket_us was introduced to
+ * guarantee, and the packer is the one place that was discarding it.
+ */
 export async function saveWaveform(deviceId: string, seq: number, points: WaveformPoint[]): Promise<void> {
-  const packed = JSON.stringify(points.map((p) => [Math.round(p.tMs), +p.volts.toFixed(3), +p.amps.toFixed(1)]));
+  const packed = JSON.stringify(points.map((p) =>
+    [Math.round(p.tMs * 1000) / 1000, +p.volts.toFixed(3), +p.amps.toFixed(1)]));
   await (await db()).runAsync(
     'INSERT OR REPLACE INTO waveforms (device_id,seq,points) VALUES (?,?,?)', [deviceId, seq, packed]);
 }
 
+/**
+ * A stored trace, with its time axis REBUILT from the crank record.
+ *
+ * ⚠️ WHEN THE CRANK HAS A BUCKET, THE STORED tMs IS NOT CONSULTED. The axis
+ * is (i - pre_points) * bucket_ms, the same arithmetic decodeWaveform uses on
+ * the wire, from the two values the crank_events row already carries. That
+ * repairs every trace the old packer rounded onto whole milliseconds without
+ * a migration, and it is what the sync forwarder pushes, so a re-push repairs
+ * the mirror's copy too. Only a crank with no bucket - firmware before the
+ * field, or the wire's 0 for "not reported" - falls back to what was stored,
+ * which decodeWaveform keys on the same way.
+ */
 export async function getWaveform(deviceId: string, seq: number): Promise<WaveformPoint[] | null> {
-  const r = await (await db()).getFirstAsync<{ points: string }>(
-    'SELECT points FROM waveforms WHERE device_id = ? AND seq = ?', [deviceId, seq]);
+  const r = await (await db()).getFirstAsync<{ points: string; bucket_ms: number | null; pre_points: number | null }>(
+    `SELECT w.points, c.bucket_ms, c.pre_points
+       FROM waveforms w
+       LEFT JOIN crank_events c ON c.device_id = w.device_id AND c.seq = w.seq
+      WHERE w.device_id = ? AND w.seq = ?`, [deviceId, seq]);
   if (!r) return null;
-  return (JSON.parse(r.points) as [number, number, number][]).map(([tMs, volts, amps]) => ({ tMs, volts, amps }));
+  const bucket = r.bucket_ms;
+  const pre = r.pre_points ?? 0;
+  return (JSON.parse(r.points) as [number, number, number][]).map(([tMs, volts, amps], i) => ({
+    tMs: bucket ? (i - pre) * bucket : tMs, volts, amps,
+  }));
 }
 
 /* ------------------------------ link events ---------------------------- */
