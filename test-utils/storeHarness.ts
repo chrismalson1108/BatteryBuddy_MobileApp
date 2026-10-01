@@ -1,0 +1,183 @@
+/// <reference types="node" />
+/**
+ * Load the REAL src/state/store.ts, over the REAL src/db, with everything
+ * that needs a phone replaced:
+ *
+ *   expo-sqlite             -> test-utils/expoSqliteShim (node:sqlite, :memory:)
+ *   ../src/lib/supabase     -> cloud not configured, or a FakeSupabase
+ *   ../src/lib/sync         -> syncToCloud is a jest.fn; isTransportFailure is
+ *                              the real one from src/domain/transport
+ *                              (or the real sync.ts with `realSync: true`)
+ *   ../src/lib/tripTracker  -> jest.fn stubs (expo-location has no node build)
+ *   expo-network            -> offline unless `online: true`
+ *   ../src/device/bleTransport -> BleTransport constructs the next queued
+ *                              FakeTransport, or a fresh default one
+ *
+ * Usage:
+ *   const h = loadStore();
+ *   const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+ *   await h.useApp.getState().connectTo({ id: 'p1', deviceId: null, name: 'x', rssi: null, kind: 'ble' }, null);
+ *
+ * ⚠️ EVERY CALL IS A FRESH APP. loadStore() runs jest.resetModules() first, so
+ * the store, src/db's cached dbPromise and the shim's in-memory database are
+ * all new - module-level state (the reconnect timer, the push mutex, the
+ * autosync flag) cannot leak from one test into the next. Do NOT import
+ * src/state/store or src/db at the top of a test file that uses this: that
+ * copy belongs to a different registry and talks to a different database.
+ * Use the `useApp` and `DB` this returns.
+ *
+ * ⚠️ TIMERS ARE REAL UNLESS THE TEST SAYS OTHERWISE. connectTo arms a 120 s
+ * autosync interval and init() a 60 s network poll; with real timers they
+ * outlive the test and jest reports an open handle. Call
+ * `jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })`
+ * before loadStore() in any test that runs connectTo or init, and finish with
+ * `await h.dispose()`.
+ *
+ * ⚠️ THE SHIM IS OWNED BY ANOTHER FILE AND REFERENCED BY PATH ONLY. The
+ * factory below requires '../test-utils/expoSqliteShim' when expo-sqlite is
+ * first loaded, not when this module is, so this file compiles and imports
+ * without it. Its known differences from expo-sqlite are documented there.
+ */
+
+import { isTransportFailure } from '../src/domain/transport';
+import { FakeTransport } from './fakeTransport';
+import { FakeSupabase, supabaseModule } from './fakeSupabase';
+
+export interface StoreHarnessOptions {
+  /** A FakeSupabase to serve supabase(); default null = cloud not configured. */
+  cloud?: FakeSupabase | null;
+  /** Use the real src/lib/sync.ts (against `cloud`) instead of a jest.fn. */
+  realSync?: boolean;
+  /** expo-network's isInternetReachable. Default false, so pushToCloud is a no-op. */
+  online?: boolean;
+}
+
+export interface StoreFakes {
+  /** Every transport the store constructed through BleTransport, in order. */
+  transports: FakeTransport[];
+  /** The next `new BleTransport(id)` returns `t`. Returns `t`. */
+  queueTransport(t: FakeTransport): FakeTransport;
+  /** The BleTransport constructor mock; `.mock.calls[i][0]` is the peripheral id. */
+  BleTransport: jest.Mock;
+  /** src/lib/sync's syncToCloud (a jest.fn unless realSync). */
+  syncToCloud: jest.Mock;
+  tripTracker: {
+    startTracking: jest.Mock; stopTracking: jest.Mock; tracking: jest.Mock;
+    noteLinkLost: jest.Mock; noteLinkUp: jest.Mock;
+  };
+  network: { getNetworkStateAsync: jest.Mock; online: boolean };
+  /** The FakeSupabase behind supabase(), or null. */
+  cloud: FakeSupabase | null;
+  /**
+   * The shim instance src/db opened, for `__failNextOpen(err)`. Typed loosely
+   * because the shim module lives in another lane's file.
+   */
+  sqlite: any;
+}
+
+export interface StoreHarness {
+  useApp: typeof import('../src/state/store').useApp;
+  store: typeof import('../src/state/store');
+  DB: typeof import('../src/db');
+  fakes: StoreFakes;
+  /** Disconnect, clear any fake timers, and release the transport. Never throws. */
+  dispose(): Promise<void>;
+}
+
+/** The SyncResult the real syncToCloud returns when the cloud is not configured. */
+const NOT_CONFIGURED = {
+  pushed: { vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0, waveforms: 0, samples: 0, ocv: 0 },
+  pulled: { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 },
+  skipped: 'Cloud sync is not configured',
+};
+
+export function loadStore(opts: StoreHarnessOptions = {}): StoreHarness {
+  jest.resetModules();
+
+  const cloud = opts.cloud ?? null;
+  const queued: FakeTransport[] = [];
+  const transports: FakeTransport[] = [];
+
+  // ⚠️ doMock, NOT mock. jest.mock is hoisted to the top of the file that
+  // calls it and its factory may not close over local variables; these
+  // factories must see this call's queue and options, and must be registered
+  // after resetModules, so they are the non-hoisted form.
+  jest.doMock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
+
+  jest.doMock('../src/lib/supabase', () => supabaseModule(cloud));
+
+  // ⚠️ realSync KEEPS THE SPY. The store calls whatever src/lib/sync exports,
+  // so wrapping the real function in the module's own export is the only way
+  // `fakes.syncToCloud` sees the calls the store makes. requireActual here
+  // re-enters the store <-> sync import cycle the app already has; sync.ts
+  // only touches useApp at call time, so the half-loaded store is fine.
+  const syncToCloud: jest.Mock = opts.realSync
+    ? jest.fn((...a: unknown[]) => (jest.requireActual('../src/lib/sync') as any).syncToCloud(...a))
+    : jest.fn(async () => NOT_CONFIGURED);
+  jest.doMock('../src/lib/sync', () => (opts.realSync
+    ? { ...jest.requireActual('../src/lib/sync'), syncToCloud }
+    : {
+        isTransportFailure,
+        syncToCloud,
+        fetchCloudWaveform: jest.fn(async () => null),
+      }));
+
+  const tripTracker = {
+    LOCATION_TASK: 'batterybuddy-location',
+    startTracking: jest.fn(async () => {}),
+    stopTracking: jest.fn(async () => {}),
+    tracking: jest.fn(() => false),
+    noteLinkLost: jest.fn(),
+    noteLinkUp: jest.fn(),
+  };
+  jest.doMock('../src/lib/tripTracker', () => tripTracker);
+
+  const network: StoreFakes['network'] = {
+    online: !!opts.online,
+    getNetworkStateAsync: jest.fn(async (): Promise<{ isConnected: boolean; isInternetReachable: boolean }> => ({
+      isConnected: network.online,
+      isInternetReachable: network.online,
+    })),
+  };
+  jest.doMock('expo-network', () => ({ getNetworkStateAsync: network.getNetworkStateAsync }));
+
+  const BleTransport = jest.fn((peripheralId: string) => {
+    const t = queued.shift() ?? new FakeTransport({ id: peripheralId });
+    transports.push(t);
+    return t;
+  });
+  jest.doMock('../src/device/bleTransport', () => ({
+    BleTransport,
+    BleScanner: jest.fn(),
+    bleManager: jest.fn(),
+  }));
+
+  // Order matters only in that every doMock above precedes the first require.
+  const store = require('../src/state/store') as typeof import('../src/state/store');
+  const DB = require('../src/db') as typeof import('../src/db');
+  const sqlite = require('expo-sqlite');
+
+  const fakes: StoreFakes = {
+    transports,
+    queueTransport(t) { queued.push(t); return t; },
+    BleTransport,
+    syncToCloud,
+    tripTracker,
+    network,
+    cloud,
+    sqlite,
+  };
+
+  return {
+    useApp: store.useApp,
+    store,
+    DB,
+    fakes,
+    async dispose() {
+      try { await store.useApp.getState().disconnect(); } catch { /* already gone */ }
+      try { store.useApp.getState().stopReconnecting(); } catch { /* nothing scheduled */ }
+      // Only meaningful under fake timers; harmless otherwise.
+      try { jest.clearAllTimers(); } catch { /* real timers */ }
+    },
+  };
+}

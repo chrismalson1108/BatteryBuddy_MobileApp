@@ -50,15 +50,15 @@ exist. Register it first at
   to users, and unrelated to the Bundle ID.
 - **User Access**: Full Access is fine for a small team.
 
-### 3. Grab two IDs for `eas.json`
+### 3. The IDs `eas.json` already carries
 
-- **Apple Team ID** — <https://developer.apple.com/account> → Membership.
-  Ten characters.
-- **App Store Connect App ID** — the app's App Information page, "Apple ID".
-  All digits.
-
-Put both in `eas.json` under `submit.production.ios`, replacing the
-`REPLACE_WITH_*` placeholders. Neither is secret.
+`eas.json` under `submit.production.ios` already holds `appleTeamId` and `ascAppId`
+(and the App Store Connect API key id and issuer), so there is nothing to paste in.
+If you ever move to a different Apple team or app record, the two values to change
+are the Apple Team ID (<https://developer.apple.com/account> → Membership, ten
+characters) and the App Store Connect "Apple ID" on the app's App Information page
+(all digits). Neither is secret. `ascApiKeyPath` is a path on Chris's Mac, so
+`eas submit` only works from that machine.
 
 ---
 
@@ -124,18 +124,24 @@ They install the **TestFlight** app from the App Store and it appears there.
 
 Once the app is on a real phone:
 
-1. Flash the firmware — `cd firmware && ./build.sh flash`. It works on a bare
-   DevKitC with no sensor board; see the firmware repo, `LukeVoelker/Senior-Design-2336-BatteryBuddy` (the embedded `firmware/` copy was a dead prototype, removed in 24488c9).
+1. Flash the firmware from the firmware repo, `LukeVoelker/Senior-Design-2336-BatteryBuddy`
+   (PlatformIO/Arduino): `pio run -t upload`. It works on a bare DevKitC with no sensor
+   board. A USB flash always boots the first app slot: PlatformIO's Arduino upload also
+   writes `boot_app0.bin` at 0xe000, so no extra otadata erase is needed. This repo no
+   longer contains any firmware: the ESP-IDF sources were removed in 24488c9 and the
+   build products that re-appeared in 2e4552d were removed again.
 2. Open the app → **Add a monitor**. The real device advertises as `BBUD-xxxx`
-   and appears alongside the simulated ones.
+   in the scan list. (There are no simulated monitors in the scan list any more; the
+   simulator is test-only.)
 3. Watch the ESP32's serial monitor at the same time. It logs the connection,
    the negotiated MTU, and every command the phone sends — so when something
    fails you can see which side gave up.
 
 ### Things that will bite you
 
-- **BLE does not work in the iOS Simulator, at all.** No radio. The simulated
-  monitors in the app exist precisely so everything else can be tested there.
+- **BLE does not work in the iOS Simulator, at all.** No radio, and the app no
+  longer offers a user-reachable simulator (`SimTransport` is exercised by jest only,
+  and simulated rows are purged on launch), so a Simulator run shows empty screens.
 - **The MTU matters.** The telemetry frame is 28 bytes and does not fit the
   23-byte default ATT MTU. iOS negotiates ~185 automatically, so this should be
   fine — but the firmware logs `MTU %u is below the %u the contract requires`
@@ -178,3 +184,36 @@ Because of that, a Release build is smoke-tested locally before any upload —
 see the note in the repo's commit history for the current status. If a
 TestFlight build ever crashes at launch while `expo run:ios` is fine, this is
 the first thing to suspect, not your own code.
+
+---
+
+## Withdrawing a firmware release
+
+The firmware has a three-boot rollback, which protects a board from an image that
+will not boot. It does not stop the app from offering that image to every other
+board. Withdrawing the row is the kill switch, and it is the **first step on any
+observed rollback or boot loop**, before anyone investigates:
+
+```sql
+update firmware_releases set withdrawn_at = now() where version = '<x>';
+```
+
+`latestRelease()` (`src/lib/firmwareUpdate.ts`) selects only rows with
+`withdrawn_at is null`, so the next time any phone opens the firmware screen the
+withdrawn build is no longer offered; the app then compares the next-newest row's
+`version_code` against the installed one, and a board already on the bad build is
+told nothing newer exists rather than being offered a downgrade. The row is kept
+on purpose (see `20260925070000_firmware_releases.sql`): deleting it would
+destroy the record of what was published.
+
+This is a write to the live database and a product call, so it is **Chris's**: a
+cloud session has no credential for it and must not look for one. Nothing has ever
+been withdrawn: `select count(*) from firmware_releases where withdrawn_at is not
+null` is 0 (19 rows on 2026-10-01). Withdrawing does nothing for a board that has
+already taken the image; that board needs a USB flash (`pio run -t upload` in the
+firmware repo) or an OTA of a newer, good version.
+
+`version_code` has gaps: 0.8.0, 0.20.0 and 0.24.0 were never published (1792 to
+2304, 4864 to 5376 and 5888 to 6400 respectively). 0.21.0, 0.22.0 and
+0.23.0 are consecutive (5376, 5632, 5888). Whether a skipped bump was deliberate or
+the release workflow missed it cannot be read from the table.

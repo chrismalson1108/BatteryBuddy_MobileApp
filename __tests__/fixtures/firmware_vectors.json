@@ -1,0 +1,302 @@
+{
+  "_comment": [
+    "Golden wire vectors for the packets firmware 0.28 changes or that the v1 goldens never covered.",
+    "Written by the app-wire-contract lane from the offsets in src/device/contract.ts (fw:FW-15 / appA:X-01, lead amendment B17).",
+    "The firmware repo test/wire_vectors.cpp must assert these IDENTICAL hex literals from its own packers - copy the literal, never regenerate one side from the other.",
+    "Every multi-byte field is little-endian; every sealed packet ends in CRC-16/CCITT-FALSE over the preceding bytes.",
+    "Floats are IEEE-754 binary32 of the decimal in `fields`; micro-unit fields are llround(value * 1e6)."
+  ],
+  "vectors": {
+    "deviceInfoFlash": {
+      "fields": {
+        "contractVersion": 2,
+        "hardware": "V1",
+        "firmware": "0.28.0",
+        "deviceId": "441d645096ae",
+        "sampleRateHz": 3906,
+        "crankCapacity": 8,
+        "flashMb": 4
+      },
+      "hex": "0201001c0004441d645096ae420f080000000000000000000000000000000a2a"
+    },
+    "deviceInfoCrash": {
+      "_comment": [
+        "The same board as deviceInfoFlash with the crash report populated in bytes 16-29 (firmware 0.29, src/CrashReport.h).",
+        "Emitted by the firmware's test/crashreport_vectors.cpp as `deviceInfoDeath`; the hex, the report fields and",
+        "the name tables below are copied from its JSON block VERBATIM. Byte 17 bit0 (present) is 0 on every earlier",
+        "firmware, which is why deviceInfoFlash decodes with lastReset null and is byte-identical to the 0.27 golden."
+      ],
+      "fields": {
+        "contractVersion": 2,
+        "hardware": "V1",
+        "firmware": "0.28.0",
+        "deviceId": "441d645096ae",
+        "sampleRateHz": 3906,
+        "crankCapacity": 8,
+        "flashMb": 4
+      },
+      "report": {"resetReason": 6, "flags": 143, "loopPhase": 4, "blePhase": 13, "samplerPhase": 2, "bulkOp": 3, "excPc": 1074602288, "dsSinceConnect": 110, "dsSinceBulk": 103},
+      "loopPhaseNames": {"0": "Idle", "1": "BlePoll", "2": "BleAdvertise", "3": "BlePending", "4": "BleBulk", "5": "BleTelemetry", "6": "Estimators", "7": "SocStore", "8": "Console", "9": "TempSense", "10": "Monitor", "11": "FlashHold", "12": "StorePoll", "13": "StatusLed", "14": "OtaHealth", "15": "Yield"},
+      "blePhaseNames": {"0": "None", "1": "OnConnect", "2": "OnDisconnect", "3": "CommandWrite", "4": "CmdOtaBegin", "5": "CmdOtaFinish", "6": "ConfigWrite", "7": "BulkCtrlWrite", "8": "OtaDataWrite", "9": "RawStateRead", "10": "OnStatus", "11": "NotifyTelemetry", "12": "NotifyStatus", "13": "NotifyBulk", "14": "NotifyOta"},
+      "samplerPhaseNames": {"0": "Top", "1": "Parked", "2": "WaitDrdy", "3": "Sample", "4": "Accumulate", "5": "FinishCrank", "6": "CrankTemp", "7": "SaveCrank"},
+      "reportFlags": {"present": 1, "coreSummaryOk": 2, "crumbsValid": 4, "starvedLoop": 8, "starvedSampler": 16, "starvedIdle0": 32, "coredumpStale": 64, "wasConnected": 128},
+      "hex": "0201001c0004441d645096ae420f0800068f040d020330210d406e0067005026"
+    },
+    "crankRecord2": {
+      "firmware": {
+        "seq": 2,
+        "uptime_ms": 123456,
+        "epoch_s": 1790293999,
+        "v_rest": 12.345,
+        "v_min": 7.125,
+        "v_max": 14.375,
+        "i_peak": -612.5,
+        "i_max": 83.5,
+        "i_at_vmin": -598.25,
+        "duration_ms": 1402,
+        "r_int": 0.00873,
+        "cca_est": 611,
+        "temp_c": 24.5,
+        "sample_count": 5471,
+        "flags": "0x0046",
+        "bucket_us": 512,
+        "pre_points": 488,
+        "t_vmin_ms": -187,
+        "t_ipeak_ms": -203,
+        "t_recover_ms": 811,
+        "t_catch_ms": 905
+      },
+      "fields": {
+        "seq": 2,
+        "uptimeMs": 123456,
+        "epochS": 1790293999,
+        "vRest": 12.345,
+        "vMin": 7.125,
+        "iPeak": -612.5,
+        "durationMs": 1402,
+        "rInt": 0.00873,
+        "ccaEst": 611,
+        "tempC": 24.5,
+        "sampleCount": 5471,
+        "bucketMs": 0.512,
+        "prePoints": 488,
+        "vMax": 14.375,
+        "iMax": 83.5,
+        "iAtVmin": -598.25,
+        "tVminMs": -187,
+        "tIpeakMs": -203,
+        "tRecoverMs": 811,
+        "tCatchMs": 905,
+        "flags": 70
+      },
+      "hex": "0200000040e20100efb7b56aa85ebc0008b86c00e0fd7ddb7a0500001a220000630292095f154600087a5858db00e01bfa04f06d57dc45ff35ff2b0389038448"
+    },
+    "rawState124": {
+      "fields": {
+        "version": 1,
+        "anchored": true,
+        "flags": 1,
+        "estimatorsRan": true,
+        "parkRestIsNet": false,
+        "carState": 1,
+        "tripChgAs": 4820.5,
+        "tripDsgAs": -1260.25,
+        "gainsChg": [
+          0.7,
+          0.8,
+          0.91,
+          0.88
+        ],
+        "gainsDsg": [
+          0.93,
+          0.95,
+          0.97,
+          0.99
+        ],
+        "lastOcvVolts": 12.55,
+        "lastOcvTempC": 21.5,
+        "lastOcvEpoch": 1790290000,
+        "lastOcvRestedS": 7200,
+        "stateSavedAt": 1790293000,
+        "reboots": 15,
+        "ratedCca": 625,
+        "ocvMethod": 3,
+        "capacityAh": 50,
+        "ocvV0": 12.264,
+        "ocvV1": 12.296,
+        "ocvV2": 12.31,
+        "ocvExtrapolated": 12.3209,
+        "resting": true,
+        "restedS": 3900,
+        "minFreeHeap": 123456,
+        "parkAs": -240,
+        "parkSeconds": 7500,
+        "parkRestAs": -180,
+        "parkRestSeconds": 7200,
+        "parkOpen": true
+      },
+      "hex": "0101010100a4964500889dc43333333fcdcc4c3fc3f5683fae47613f7b146e3f3333733fec51783fa4707d3fcdcc48410000ac4150a8b56a201c000008b4b56a0f00000000401c4403320000583944416abc4441c3f5444168224541010000003c0f000040e20100000070c34c1d0000000034c3201c00000100418e"
+    },
+    "config028": {
+      "fields": {
+        "version": 2,
+        "chemistry": 1,
+        "ratedCca": 750,
+        "ratedAh": 72,
+        "reserveCapacityMin": 140,
+        "installedAt": 1660000000,
+        "shuntMicroOhm": 100,
+        "vGainPpm": -1500,
+        "vOffsetUv": 2300,
+        "calibratedAt": 1660000000,
+        "calFlags": "0x07",
+        "zeroTempC": "NaN -> 0x80",
+        "adcFlags": "0x83",
+        "reinits": 2,
+        "crcBad": 5,
+        "zeroCounts": -726
+      },
+      "hex": "0201ee0248008c000097f1626400000024fafffffc0800000097f1620780830205002afd00006fcc"
+    },
+    "statusReset6": {
+      "fields": {
+        "wifi": 0,
+        "ssid": null,
+        "rssi": null,
+        "ip": null,
+        "lastErrorCode": 6,
+        "uptimeMs": 12300,
+        "freeHeap": 90000,
+        "version": 2,
+        "resetReason": "ESP_RST_TASK_WDT = 6"
+      },
+      "hex": "0200000000000000000000000000000000000000000000000000000006000c300000905f01009c2b"
+    },
+    "telemetrySentinels": {
+      "fields": {
+        "uptimeMs": 1234567,
+        "volts": null,
+        "amps": null,
+        "tempC": null,
+        "soc": 0.837,
+        "soh": 0.651,
+        "netAh": -2.75,
+        "crankCount": 3,
+        "flags": 242,
+        "receivedAt": 0,
+        "version": 2,
+        "firmware": {
+          "mv": "NaN -> INT32_MIN",
+          "ma": "NaN -> INT32_MIN",
+          "t": "NaN -> INT16_MIN",
+          "socPct": 83.7,
+          "sohPct": 65.1,
+          "net_as": -9900,
+          "crankCount": 3,
+          "flags": "0xf2"
+        }
+      },
+      "hex": "02f287d612000000008000000080008045038b0242f5ffff03009bb5"
+    },
+    "otaStatus": {
+      "fields": {
+        "state": 1,
+        "received": 900000,
+        "total": 1321717,
+        "errLen": 0
+      },
+      "hex": "0100a0bb0d00f52a14000000"
+    },
+    "bulkHeader": {
+      "fields": {
+        "type": 1,
+        "xferId": 7,
+        "chunkIndex": 0,
+        "totalChunks": 45,
+        "payload": ""
+      },
+      "hex": "01070000002d00003eab"
+    },
+    "bulkEnd": {
+      "fields": {
+        "type": 3,
+        "xferId": 7,
+        "chunkIndex": 45,
+        "totalChunks": 45,
+        "payload": ""
+      },
+      "hex": "0307002d002d0000560d"
+    },
+    "bulkError3": {
+      "fields": {
+        "type": 255,
+        "xferId": 8,
+        "chunkIndex": 0,
+        "totalChunks": 0,
+        "payload": "03"
+      },
+      "hex": "ff0800000000000103c789"
+    },
+    "bulkReqSamples": {
+      "fields": {
+        "op": 3,
+        "sinceEpoch": 1790000000,
+        "untilEpoch": 1790021600
+      },
+      "hex": "03803bb16ae08fb16a3a48"
+    },
+    "logSamplesSoc": {
+      "fields": {
+        "socPermille": [
+          0,
+          125,
+          500,
+          955,
+          1000
+        ],
+        "socPct": [
+          0,
+          12.5,
+          50,
+          95.5,
+          100
+        ],
+        "epochS": "1790000000 + 60*i",
+        "volts": 12.61,
+        "amps": -0.1,
+        "tempC": 22.1
+      },
+      "hex": "803bb16a4231ffffa2080000bc3bb16a4231ffffa2087d00f83bb16a4231ffffa208f401343cb16a4231ffffa208bb03703cb16a4231ffffa208e803"
+    },
+    "logSampleTempSentinel": {
+      "fields": {
+        "epochS": 1790000300,
+        "volts": 12.48,
+        "amps": -42,
+        "tempC": null,
+        "soc": null,
+        "firmware": {
+          "t_cc": "INT16_MIN",
+          "soc": "0xffff"
+        }
+      },
+      "hex": "ac3cb16ac0305cfe0080ffff"
+    },
+    "socRestoreMaxAge": {
+      "fields": {
+        "seconds": 43200,
+        "firmware": "socstore::kMaxRestoreAgeS (src/SocStore.h)",
+        "encoding": "uint32 little-endian"
+      },
+      "hex": "c0a80000"
+    },
+    "chargingVolts": {
+      "fields": {
+        "volts": 13.2,
+        "firmware": "car::Thresholds::chargingVolts (src/CarState.h)",
+        "encoding": "float32 little-endian"
+      },
+      "hex": "33335341"
+    }
+  }
+}

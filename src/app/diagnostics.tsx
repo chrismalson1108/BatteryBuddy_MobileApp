@@ -1,10 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScrollView, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import { SimTransport } from '../device/simTransport';
+import { isImpossibleVoltage } from '../domain/impossibleReading';
 import { SCENARIOS, type SimScenario } from '../device/simEngine';
-import { Command, OcvMethod, TFlag, WifiState, type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState } from '../device/contract';
+import * as DB from '../db';
+import {
+  CAR_STATE_LABEL, CarState, Command, DEVICE_WAVEFORM_SLOTS, OcvMethod, TFlag, WifiState,
+  type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState,
+} from '../device/contract';
+import { ContractError } from '../device/codec';
+import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
+import { describeLastReset } from '../domain/crashReport';
+import { currentCaveat } from '../domain/currentCaveat';
+import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -12,7 +23,28 @@ const OCV_METHOD_LABEL: Record<number, string> = {
   [OcvMethod.None]: 'not rested long enough',
   [OcvMethod.Extrapolated]: 'extrapolated from three windows',
   [OcvMethod.TrueRested]: 'true rested, 12 h+',
+  // cross:X-10 (firmware 0.28): the windows were too flat to fit and not
+  // accelerating, so the 45-65 min terminal voltage is published as-is. A
+  // weaker claim than either of the two above, and labelled as one.
+  [OcvMethod.SettledTerminal]: 'settled terminal voltage at 65 min (not a fit)',
 };
+
+/**
+ * What a reset cause means for the person holding the phone, for the two
+ * fault codes a 12 V engine-bay board actually produces.
+ */
+const RESET_CAPTION: Record<number, string> = {
+  // ⚠️ NOT ONLY THE MAIN LOOP. The firmware subscribes loop() (enableLoopWDT)
+  // AND the sampler task (Sampler.cpp esp_task_wdt_add) to the same 10 s
+  // watchdog, and the reset code does not say which one stalled.
+  6: 'The task watchdog fired: a watched task (the main loop, the sampler task, or the core-0 idle task) '
+    + 'did not run for 10 s, so the board restarted itself. Firmware 0.29.0 and later say which one.',
+  9: 'Brownout: the supply voltage dipped below what the ESP32 can run on - a deep crank sag or a poor '
+    + 'connection at the terminal.',
+};
+
+/** Why there is no estimator state on screen, when there is none. */
+type RawProblem = { kind: 'absent' } | { kind: 'decode'; message: string } | null;
 
 /** ocvw::kW2EndMs — when the CDR's three windows close and a reading exists. */
 const OCV_WINDOWS_S = 65 * 60;
@@ -38,19 +70,34 @@ const FLAG_NAMES: [number, string][] = [
 export default function DiagnosticsScreen() {
   const t = useTheme();
   const { width } = useWindowDimensions();
-  const { transport, telemetry, liveSoc, connection, sendCommand,
-          simStartEngine, simSetScenario, simAdvanceHours, simSetTimeScale } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
+  // the whole store, so this screen re-rendered on every unrelated write as
+  // well as on the 2 Hz telemetry it actually shows.
+  const { transport, telemetry, liveSoc, connection, activeDeviceId, sendCommand,
+          simStartEngine, simSetScenario, simAdvanceHours, simSetTimeScale } = useApp(useShallow((s) => ({
+    transport: s.transport, telemetry: s.telemetry, liveSoc: s.liveSoc, connection: s.connection,
+    activeDeviceId: s.activeDeviceId,
+    sendCommand: s.sendCommand, simStartEngine: s.simStartEngine, simSetScenario: s.simSetScenario,
+    simAdvanceHours: s.simAdvanceHours, simSetTimeScale: s.simSetTimeScale,
+  })));
 
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [status, setStatus] = useState<DeviceStatus | null>(null);
   const [cfg, setCfg] = useState<DeviceConfig | null>(null);
   const [raw, setRaw] = useState<RawEstimatorState | null>(null);
+  const [rawProblem, setRawProblem] = useState<RawProblem>(null);
+  // The stored row: the reset cause and zero flag the last sync saw, for when
+  // the live read has not answered (or failed).
+  const [deviceRow, setDeviceRow] = useState<DB.DeviceRow | null>(null);
   const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
-  const vBuf = useRef<number[]>([]);
-  const aBuf = useRef<number[]>([]);
-  const [, force] = useState(0);
+  // ⚠️ STATE, NOT REFS + force(). The ring buffers used to live in refs that
+  // were read during render, with a force() bump after every frame - two
+  // renders per telemetry frame, and a ref read during render is exactly what
+  // makes React Compiler skip the heaviest screen in the app (W2-064). One
+  // setState per frame carries both buffers through render normally.
+  const [bufs, setBufs] = useState({ v: [] as number[], a: [] as number[] });
 
   const isSim = transport instanceof SimTransport;
 
@@ -64,7 +111,25 @@ export default function DiagnosticsScreen() {
     // moves: the rest timer counts up toward an OCV, the amp-seconds accumulate
     // while you drive, and `anchored` flips exactly once. Read once at mount
     // and it shows a frozen snapshot of the moment you opened the page.
-    const pullRaw = () => { void transport.readRawState().then(setRaw).catch(() => {}); };
+    //
+    // ⚠️ AN ABSENT CHARACTERISTIC AND A FRAME THAT WILL NOT DECODE ARE
+    // DIFFERENT FAULTS, and both used to read "firmware before 0.9.0".
+    // readRawState returns null only when the board does not publish it; a
+    // ContractError is a contract mismatch that updating the app fixes. The
+    // last state that decoded stays on screen either way (cross:X-04).
+    //
+    // STATUS rides the same timer: its reset cause and uptime are what says
+    // whether the board is restarting under you (appA:APP-03 item 5).
+    const pullRaw = () => {
+      void transport.readRawState()
+        .then((r) => {
+          if (r) { setRaw(r); setRawProblem(null); } else setRawProblem({ kind: 'absent' });
+        })
+        .catch((e) => {
+          if (e instanceof ContractError) setRawProblem({ kind: 'decode', message: e.message });
+        });
+      void transport.readStatus().then(setStatus).catch(() => {});
+    };
     pullRaw();
     const rawTimer = setInterval(pullRaw, 5000);
     // Reflect the scenario the connected simulator is ACTUALLY running, rather
@@ -74,12 +139,20 @@ export default function DiagnosticsScreen() {
   }, [transport]);
 
   useEffect(() => {
+    if (!activeDeviceId) { setDeviceRow(null); return; }
+    let cancelled = false;
+    void DB.listDevices()
+      .then((ds) => { if (!cancelled) setDeviceRow(ds.find((d) => d.device_id === activeDeviceId) ?? null); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeDeviceId, transport]);
+
+  useEffect(() => {
     // A frame with no reading is not plotted - a 0 would draw a spike to the
     // floor and look like a real collapse.
     if (!telemetry || telemetry.volts == null || telemetry.amps == null) return;
-    vBuf.current = [...vBuf.current, telemetry.volts].slice(-120);
-    aBuf.current = [...aBuf.current, telemetry.amps].slice(-120);
-    force((n) => n + 1);
+    const { volts, amps } = telemetry;
+    setBufs((b) => ({ v: [...b.v, volts].slice(-120), a: [...b.a, amps].slice(-120) }));
   }, [telemetry]);
 
   if (!transport) {
@@ -93,6 +166,24 @@ export default function DiagnosticsScreen() {
   }
 
   const sparkW = width - space.lg * 4;
+
+  const firmware = info?.firmware ?? deviceRow?.firmware ?? null;
+  // ⚠️ THE CURVE CHANGED ON THE BOARD IN 0.28 (cross:X-01). Before it, the
+  // board turned rested voltage into charge with the CDR straight line while
+  // the app used the BCI table, so a gap between the two was partly METHOD.
+  // null = firmware not read yet: say nothing version-specific.
+  const sameCurve = firmwareAtLeast(firmware, '0.28.0');
+  // Live Config first; the stored flag when Config has not been read. Unknown
+  // is treated as unzeroed, the direction that does not accuse the car.
+  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null);
+  // The board's reset cause: the live STATUS when it has answered, else what
+  // the last sync stored. resetReasonLabel refuses 0 and pre-0.26 codes.
+  const resetCode = status?.lastErrorCode ?? deviceRow?.last_error_code ?? null;
+  const reset = resetCode != null ? resetReasonLabel(resetCode, firmware) : null;
+  // Decay ratio of the three windows, k = d2/d1, from bytes already on the wire.
+  const ocvK = raw && raw.ocvV0 != null && raw.ocvV1 != null && raw.ocvV2 != null && raw.ocvV1 !== raw.ocvV0
+    ? (raw.ocvV2 - raw.ocvV1) / (raw.ocvV1 - raw.ocvV0)
+    : null;
 
   /**
    * Zero the current channel from the phone, instead of a serial cable in an
@@ -181,30 +272,55 @@ export default function DiagnosticsScreen() {
                 <Stat label="App SoC" value={liveSoc ? (liveSoc.soc * 100).toFixed(1) : '—'} unit="%" />
               </Row>
               <Caption style={{ marginTop: 6 }}>
-                The device and the app estimate charge independently — the device from its own
-                uninterrupted coulomb count, the app by fusing that with rested open-circuit voltage.
-                They should converge as the battery sits. A persistent gap is itself diagnostic: it
-                means one of the two has drifted, and the rest timer below says which to believe.
+                {sameCurve === true
+                  ? 'The board and the app now turn a rested voltage into charge with the same curve (the BCI '
+                    + 'table, temperature-corrected), so a gap between Device SoC and App SoC that persists is '
+                    + 'coulomb-counting drift, not a difference of method. The rest timer below says which to believe.'
+                  : sameCurve === false
+                    ? `This board runs firmware ${firmware}, which turns a rested voltage into charge with its older `
+                      + 'CDR straight line while the app uses the BCI table - so part of any gap between Device SoC '
+                      + 'and App SoC is the method, not drift. Firmware 0.28 puts both on one curve.'
+                    : 'The device and the app estimate charge independently - the device from its own uninterrupted '
+                      + 'coulomb count, the app by fusing that with rested open-circuit voltage. A gap that persists '
+                      + 'means one of the two has drifted, and the rest timer below says which to believe.'}
+                {raw?.ocvMethod === OcvMethod.SettledTerminal
+                  ? ' The board\'s last anchor was a settled terminal voltage - the three windows were too flat to '
+                    + 'fit - which is a weaker reading than an extrapolation or a 12-hour rest.'
+                  : ''}
               </Caption>
+              {caveat ? <Caption style={{ marginTop: 6, color: t.watch }}>{caveat}</Caption> : null}
+              {/* ⚠️ THE BOARD'S OWN HEALTH FIGURE, LABELLED AS ITS MODEL. It is
+                  rated-basis (the battery's CCA, not its own baseline, which
+                  only the app knows), and before 0.28 it was the CDR linear
+                  formula behind a gate that failed open - a reboot re-graded
+                  the last stored crank whatever its temperature or charge
+                  (cross:X-02, W2-003).
+                  ⚠️ ONLY A VERSION KNOWN TO BE 0.28+ EARNS 'ratio model'.
+                  sameCurve is null before readInfo and the device row answer,
+                  for good if both fail, and for an unparseable version - and
+                  any of those may be a 0.25.0 board. Unknown is treated like
+                  pre-0.28: neutral label, comparison-only caveat. */}
+              <KeyValue
+                k={sameCurve === true
+                  ? 'Device SOH (rated basis, ratio model)'
+                  : sameCurve === false
+                    ? 'Device SOH (rated basis, CDR formula)'
+                    : 'Device SOH (rated basis, board formula unknown)'}
+                v={telemetry.soh != null ? `${(telemetry.soh * 100).toFixed(1)} %` : 'not published'} />
+              {sameCurve !== true && telemetry.soh != null ? (
+                <Caption>
+                  Shown for comparison only: {sameCurve === false
+                    ? 'firmware before 0.28'
+                    : 'this board\'s firmware version is not known, and firmware before 0.28'} grades a crank with
+                  the CDR formula and can re-grade an old one after a reboot. The health on the vehicle screen is
+                  the app&apos;s, from cranks it admitted.
+                </Caption>
+              ) : null}
               {/* ⚠️ AN IMPOSSIBLE READING SHOULD SAY SO, because this screen
                   otherwise renders it as a fact and a person spends an hour
-                  suspecting the firmware. 0.0000 V is not a plausible
-                  measurement: the monitor is POWERED from the node its divider
-                  taps, so if it is talking to us at all, B+ is present.
-
-                  It is also distinguishable from a missing sensor, and the
-                  distinction is the whole diagnosis. volts() returns NAN when
-                  !haveData_, the firmware sends INT32_MIN for that, and the
-                  decoder maps it to null which renders as "—". So a numeric
-                  0.0000 means the ADC answered, the frame passed CRC, and it
-                  converted zero counts — the chip and the SPI bus are fine and
-                  the fault is in the analog path to AIN1.
-
-                  Current is NOT included in this check: engine off, a few tens
-                  of mA of parasitic draw through a ~100 uOhm shunt is single-
-                  digit microvolts, so 0.0000 A at rest is correct and flagging
-                  it would cry wolf on every healthy board. */}
-              {telemetry.volts === 0 ? (
+                  suspecting the firmware. isImpossibleVoltage explains why an
+                  exact 0 V (and never 0 A, and never a missing "—") is one. */}
+              {isImpossibleVoltage(telemetry) ? (
                 <>
                   <Divider />
                   <Caption style={{ color: t.bad }}>
@@ -231,10 +347,10 @@ export default function DiagnosticsScreen() {
               </Row>
 
               <View style={{ marginTop: space.md }}>
-                <Caption>Terminal voltage (last {vBuf.current.length} samples)</Caption>
-                <Sparkline values={vBuf.current} width={sparkW} height={44} color={t.accent} />
+                <Caption>Terminal voltage (last {bufs.v.length} samples)</Caption>
+                <Sparkline values={bufs.v} width={sparkW} height={44} color={t.accent} />
                 <Caption style={{ marginTop: space.sm }}>Current</Caption>
-                <Sparkline values={aBuf.current} width={sparkW} height={44} color={t.watch} />
+                <Sparkline values={bufs.a} width={sparkW} height={44} color={t.watch} />
               </View>
 
               <Divider />
@@ -251,6 +367,14 @@ export default function DiagnosticsScreen() {
               <SectionHeader title="Estimators" />
               {raw ? (
                 <>
+                  {/* cross:X-05: the board's classifier by name, so "running,
+                      NOT charging" - a dead alternator - reads as itself. */}
+                  <KeyValue
+                    k="Car state (the board)"
+                    v={raw.carState != null
+                      ? CAR_STATE_LABEL[raw.carState as CarState] ?? `code ${raw.carState}`
+                      : 'not reported (firmware before 0.28)'}
+                    color={raw.carState === CarState.RunningNotCharging ? t.bad : undefined} />
                   <KeyValue
                     k="Coulomb counter"
                     v={raw.anchored ? 'anchored — charge is measured' : 'NOT anchored'} />
@@ -263,6 +387,7 @@ export default function DiagnosticsScreen() {
                   ) : null}
                   <KeyValue k="Charge in, this trip"  v={`${(raw.tripChgAs / 3600).toFixed(3)} Ah`} />
                   <KeyValue k="Charge out, this trip" v={`${(Math.abs(raw.tripDsgAs) / 3600).toFixed(3)} Ah`} />
+                  {caveat ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
 
                   <Divider />
                   {/* The rest timer is the thing you actually want to watch after
@@ -322,25 +447,56 @@ export default function DiagnosticsScreen() {
                       Windows · V0 {raw.ocvV0?.toFixed(3) ?? '—'} · V1 {raw.ocvV1?.toFixed(3) ?? '—'}
                       {' '}· V2 {raw.ocvV2?.toFixed(3) ?? '—'}
                       {raw.ocvExtrapolated != null ? ` → ${raw.ocvExtrapolated.toFixed(3)} V` : ''}
+                      {/* k = d2/d1, the decay ratio looksLikeRelaxation tests:
+                          a relaxing battery has 0 < k < the cap. */}
+                      {ocvK != null ? ` · k = d2/d1 = ${ocvK.toFixed(2)} (relaxation needs 0 to ${OCV_MAX_DECAY_RATIO.toFixed(2)})` : ''}
                     </Caption>
                   ) : null}
 
                   <Divider />
                   {/* A climbing reboot count is why an OCV never lands, so it is
-                      shown next to the timer it resets rather than buried. */}
-                  <KeyValue k="Reboots" v={String(raw.reboots)} />
+                      shown next to the timer it resets rather than buried.
+                      ⚠️ IT IS A LIFETIME COUNT, NOT A RATE, so it cannot say
+                      the board is restarting NOW - the device_unstable alert
+                      and the last reset cause below say that. */}
+                  <KeyValue k="Lifetime restarts" v={String(raw.reboots)} />
                   {raw.reboots > 3 ? (
                     <Caption style={{ color: t.watch }}>
-                      The board has restarted {raw.reboots} times. Each restart resets the rest
-                      timer, so a high count is usually why no open-circuit reading has landed.
+                      The board has restarted {raw.reboots} times in its life. Each restart resets the rest
+                      timer, so if the count is climbing that is usually why no open-circuit reading has landed.
                     </Caption>
                   ) : null}
                 </>
               ) : (
                 <Caption>
-                  No estimator state — firmware before 0.9.0 does not publish it.
+                  {rawProblem?.kind === 'absent'
+                    ? 'No estimator state: this firmware does not publish the characteristic (before 0.9.0).'
+                    : rawProblem?.kind === 'decode'
+                      ? `Could not decode the estimator state: ${rawProblem.message}. That is a contract mismatch, `
+                        + 'not a missing feature - update the app before flashing newer firmware.'
+                      : deviceRow?.last_raw_state_error
+                        ? `The last sync could not decode the estimator state: ${deviceRow.last_raw_state_error}`
+                        : 'Reading the estimator state…'}
                 </Caption>
               )}
+              {raw && rawProblem?.kind === 'decode' ? (
+                <Caption style={{ color: t.watch }}>
+                  Showing the last estimator state that decoded; the newest read failed: {rawProblem.message}
+                </Caption>
+              ) : null}
+
+              {/* ⚠️ WHY THE BOARD LAST RESTARTED, which it has reported on
+                  every STATUS read since 0.26.0 and nothing decoded. 0, or any
+                  code from older firmware, reads "not reported" - never as a
+                  healthy reset (appB:APP-RESET, appA:APP-02/03). */}
+              <KeyValue
+                k="Last reset"
+                v={reset ? reset.label : 'not read yet'}
+                color={reset?.fault ? t.bad : undefined} />
+              {reset?.fault && resetCode != null && RESET_CAPTION[resetCode] ? (
+                <Caption style={{ color: t.bad }}>{RESET_CAPTION[resetCode]}</Caption>
+              ) : null}
+              <KeyValue k="Up for" v={fmtUptime(status?.uptimeMs ?? telemetry.uptimeMs)} />
 
               <Divider />
               <Caption>Flags · 0x{telemetry.flags.toString(16).padStart(2, '0')}</Caption>
@@ -377,11 +533,12 @@ export default function DiagnosticsScreen() {
               <KeyValue k="Hardware" v={info.hardware} />
               {/* ⚠️ FLASH SIZE DECIDES WHETHER WiFi CAN EVER SHIP, and until
                   0.19.0 the only way to read it was a USB cable and esptool.
-                  Measured against the 1.5 MB app slot of the 4 MB dual-OTA
-                  layout: today 1.322 MB (84%), with WiFi 1.719 MB (109%),
-                  with WiFi + TLS 1.888 MB (120%). So a 4 MB module cannot
-                  carry it and an 8/16 MB one can - and U3 is a socketed
-                  DevKitC, so swapping the module needs no PCB change. */}
+                  Measured against the 1.5 MiB (1,572,864 B) app slot of the
+                  4 MB dual-OTA layout: 0.19.0 1,321,717 B (84.0%), with WiFi
+                  1,718,637 B (109.3%), with WiFi + TLS 1,887,965 B (120.0%).
+                  So a 4 MB module cannot carry it and an 8/16 MB one can -
+                  and U3 is a socketed ESP32-DEVKITC-32D, so swapping the
+                  module needs no PCB change. */}
               {info.flashMb > 0 ? (
                 <KeyValue
                   k="SPI flash"
@@ -396,7 +553,12 @@ export default function DiagnosticsScreen() {
               )}
               <KeyValue k="Contract version" v={String(info.contractVersion)} />
               <KeyValue k="Sample rate" v={`${info.sampleRateHz} Hz`} />
-              <KeyValue k="Crank buffer" v={`${info.crankCapacity} events`} />
+              {/* ⚠️ "Crank buffer" WAS THE RAM SUMMARY RING (8), which read as
+                  how many starts the board remembers. It keeps twelve
+                  waveforms on flash, and that is the depth that decides
+                  whether a trace can still be fetched (cross:APP-01, W2-092). */}
+              <KeyValue k="RAM summary slots" v={`${info.crankCapacity}`} />
+              <KeyValue k="Waveforms kept on flash" v={`${DEVICE_WAVEFORM_SLOTS}`} />
               {/* ⚠️ THE ONE PIECE OF STATE THAT DECIDES WHETHER THE NUMBERS
                   MEAN ANYTHING, and it was reported by the device and read by
                   nothing. The current amplifier's offset is +/-20 uV worst
@@ -417,8 +579,8 @@ export default function DiagnosticsScreen() {
                   {!cfg.zeroed ? (
                     <Caption style={{ color: t.bad }}>
                       The current channel has never been zeroed, so charge counting will drift by
-                      up to a few percent a day. Run `zero` on the serial console with nothing
-                      drawing through the shunt.
+                      up to a few percent a day. Use “Zero the current channel” below with the vehicle
+                      cable off the busbar.
                     </Caption>
                   ) : null}
                   {!cfg.ratedCca ? (
@@ -441,6 +603,15 @@ export default function DiagnosticsScreen() {
             </>
           ) : null}
         </Card>
+
+        {/* ---------------- last reset ---------------- */}
+        {/* ⚠️ THE BOARD'S OWN ACCOUNT OF ITS LAST DEATH, NOT A MEASUREMENT.
+            Firmware 0.29 reports in DeviceInfo which watchdog-watched task
+            starved and where loop(), the BLE stack and the sampler were when
+            it fired - the evidence the ~11 s post-sync resets have lacked
+            (firmware docs/RESET_INVESTIGATION_2026-10-01.md). No qualifier
+            vocabulary here; a phase is where a task WAS. */}
+        {info ? <LastResetCard info={info} /> : null}
 
         {/* ---------------- commands ---------------- */}
         <SectionHeader title="Commands" />
@@ -553,4 +724,30 @@ function fmtDuration(sec: number): string {
   if (sec < 3600) return `${Math.floor(sec / 60)}m`;
   if (sec < 86400) return `${(sec / 3600).toFixed(1)}h`;
   return `${(sec / 86400).toFixed(1)}d`;
+}
+
+/** DeviceInfo bytes 16-29, in words (src/domain/crashReport.ts writes them). */
+function LastResetCard({ info }: { info: DeviceInfo }) {
+  const t = useTheme();
+  const d = describeLastReset(info.lastReset);
+  return (
+    <>
+      <SectionHeader title="Last reset" />
+      <Card>
+        {info.lastReset ? (
+          <>
+            <KeyValue k="Reason" v={d.title} />
+            {d.lines.map((l) => <Body key={l}>{l}</Body>)}
+            {d.instruction ? <Caption>{d.instruction}</Caption> : null}
+          </>
+        ) : (
+          <>
+            <Body dim>{d.title}.</Body>
+            {d.lines.map((l) => <Caption key={l}>{l}</Caption>)}
+          </>
+        )}
+        {d.fault ? <Caption style={{ color: t.bad }}>That reset was a fault, not a restart anyone asked for.</Caption> : null}
+      </Card>
+    </>
+  );
 }

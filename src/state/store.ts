@@ -9,21 +9,27 @@
 
 import { create } from 'zustand';
 
-import { Chemistry, Command, TFlag, type Telemetry } from '../device/contract';
-import { REST, socFromOcv } from '../domain/chemistry';
+import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
+import { isChemistry, socFromOcv } from '../domain/chemistry';
+import { ContractError } from '../device/codec';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
 import { AppState as RNAppState } from 'react-native';
 import * as Network from 'expo-network';
 import { SimTransport, SimScanner } from '../device/simTransport';
-import { isTransportFailure, syncToCloud } from '../lib/sync';
+import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { MAX_OCV_SEED_AGE_S, baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
-import { evaluateAlerts } from '../domain/alerts';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, type AlertContext, type AlertKind } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
+import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
+import { lastResetSummary } from '../domain/crashReport';
+import { isUnpopulatedRawState } from '../domain/rawState';
+import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
+import { BulkRefusedError } from '../device/bulkAssembler';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -38,6 +44,21 @@ export interface VehicleSummary {
 
 interface AppState {
   ready: boolean;
+  /**
+   * Why init() could not bring the app up - the database would not open, a
+   * migration failed, the fleet could not be read - or null. Rendered by the
+   * fleet tab ahead of the empty state with a Retry that calls init() again.
+   * ⚠️ ready IS STILL SET TO true BESIDE IT: a spinner that never ends and a
+   * fleet with no cards were the two ways this used to look (W2-056).
+   */
+  startupError: string | null;
+  /**
+   * Which step of init() failed: 'open' (DB.db()) or 'load' (everything after
+   * a good open - listener registration and refreshFleet; the demo purge
+   * catches its own errors). null when nothing failed. The startup card names
+   * the database only for 'open'.
+   */
+  startupPhase: 'open' | 'load' | null;
   fleet: VehicleSummary[];
   alerts: DB.AlertRow[];
 
@@ -56,8 +77,16 @@ interface AppState {
   cloudError: string | null;
   /** When the cloud mirror last succeeded, ms epoch, or null. */
   cloudSyncedAt: number | null;
+  /**
+   * What the last cloud push reported, or null before the first. The settings
+   * screen's "Sync now" reads this instead of calling syncToCloud itself in
+   * parallel with the poll (appA:APP-06 item 6): one mutex, one result.
+   */
+  lastPush: SyncResult | null;
   /** True when there is local data the cloud has not accepted yet. */
   cloudPending: boolean;
+  /** A cloud push is running now (mirrors the module mutex, for the UI). */
+  cloudPushing: boolean;
   /** Mirror local data to the cloud. Never throws. */
   pushToCloud(): Promise<void>;
 
@@ -102,14 +131,22 @@ interface AppState {
   /** Try now, cancelling any pending backoff. Never throws. */
   retryNow(): Promise<void>;
   disconnect(): Promise<void>;
-  sync(): Promise<{ cranks: number; samples: number; waveforms: number }>;
+  /**
+   * `waveformsMissed` is how many traces the board still holds that this pass
+   * could not download; they are asked for again next time. Zero traces and
+   * N traces we could not fetch used to render identically.
+   */
+  sync(): Promise<{ cranks: number; samples: number; waveforms: number; waveformsMissed: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
   syncIfNeeded(periodic?: boolean): Promise<void>;
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
 
   /* demo */
-  /** Remove a vehicle and every measurement taken through it. */
-  deleteVehicle(vehicleId: string): Promise<void>;
+  /**
+   * Archive a vehicle: hide it from the fleet and keep every measurement
+   * taken through it. Re-pairing the same monitor later finds its history.
+   */
+  archiveVehicle(vehicleId: string): Promise<void>;
   simStartEngine(): void;
   simSetScenario(s: SimScenario): void;
   simAdvanceHours(h: number): void;
@@ -124,6 +161,8 @@ let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 let cloudPushInFlight = false;
 let netPoll: ReturnType<typeof setInterval> | null = null;
 void netPoll;
+/** init() registers its AppState, realtime and network-poll listeners once; a Retry re-runs the rest. */
+let listenersRegistered = false;
 let connUnsub: (() => void) | null = null;
 
 /* ---- reconnect backoff ------------------------------------------------- *
@@ -193,7 +232,9 @@ function scheduleReconnect(immediate = false) {
       // ⚠️ ONE ATTEMPT AT A TIME. autoConnectNearby walks the fleet and each
       // miss costs a radio timeout, so a second overlapping pass would double
       // the wake time and can leave the transport in a state neither screen
-      // expects - the reason autoConnectNearby has its own in-flight guard.
+      // expects. This flag covers the timer's own re-entry; autoConnectNearby
+      // itself returns while a connect is pending (connectsPending), and
+      // connectTo serialises whatever still gets through.
       if (reconnectInFlight) return;
       reconnectInFlight = true;
       try {
@@ -220,11 +261,21 @@ function scheduleReconnect(immediate = false) {
   }, delay);
 }
 let socPersistCounter = 0;
+/**
+ * Per device, the crank seqs the board has answered "no crank with that seq"
+ * (FRAME_ERROR code 1) this session: the ring has rotated them out, so they
+ * are not re-requested and not counted as misses. In memory on purpose - a
+ * refusal is a fact about the board NOW, and the next launch may find a
+ * different ring.
+ */
+const refusedWaveforms = new Map<string, Set<number>>();
 let realtimeChannel: { unsubscribe: () => void } | null = null;
 let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
 
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
+  startupError: null,
+  startupPhase: null,
   fleet: [],
   alerts: [],
   transport: null,
@@ -242,135 +293,158 @@ export const useApp = create<AppState>((set, get) => ({
   autoSyncError: null,
   cloudError: null,
   cloudSyncedAt: null,
+  lastPush: null,
   cloudPending: false,
+  cloudPushing: false,
 
   async init() {
-    await DB.db();
-    // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
-    // only things that triggered a cloud push were a device sync and a timer
-    // that runs while BLE is connected - so a crank recorded in an underground
-    // car park, with the phone offline, stayed on the phone until the next time
-    // the user happened to be both in signal AND standing next to the car.
-    // Foreground and network-recovery are the two moments that actually
-    // correlate with having service.
-    RNAppState.addEventListener('change', (st) => {
-      if (st === 'active') {
-        void get().pushToCloud();
-        // ⚠️ FOREGROUND IS THE RIGHT MOMENT AND THE ONLY FREE ONE. Opening the
-        // app beside the car is exactly when a connection is wanted, and it
-        // costs nothing when the board is out of range - the scan simply finds
-        // nothing. Doing it on a timer instead would run the radio in a
-        // building all day for a car on a driveway.
-        void get().autoConnectNearby();
-      }
-    });
-    // ⚠️ THE IDLE CASE MATTERS AS MUCH AS THE BACKLOG. This returned early
-    // unless something was waiting to upload, so a phone with nothing to send
-    // never PULLED either - and the pull is how a second phone learns that the
-    // first one added a vehicle. Left open, it would sit showing a stale fleet
-    // indefinitely while reporting itself perfectly synced.
-    //
-    // Two cadences: a minute while there is a backlog, five minutes otherwise.
-    // Not one minute for both - an idle sync is a round trip that usually
-    // changes nothing, and pushToCloud checks the network and holds a mutex, so
-    // the cost of the quiet path is worth keeping small.
-    // ⚠️ REALTIME IS A CUE TO RE-PULL, NOT THE PAYLOAD. The event carries the
-    // changed row, but applying it directly would be a second write path into
-    // SQLite with its own conflict rules, racing the one in pullEverything.
-    // Any change just triggers the sync that already exists, so exactly one
-    // place decides how remote and local reconcile.
-    //
-    // ⚠️ DEBOUNCED, BECAUSE A SYNC IS ITSELF A BURST OF CHANGES. Pushing 200
-    // cranks emits 200 events and this phone hears its OWN writes back, so an
-    // undebounced handler would answer its own upload with another sync, which
-    // uploads again. Two seconds collapses a burst into one pull.
-    const sb = supabase();
-    if (sb) {
-      // ⚠️ removeChannel, NOT unsubscribe, AND A RE-ENTRY GUARD. supabase-js
-      // caches channels BY TOPIC, so sb.channel('fleet-changes') hands back the
-      // SAME object every time - and once it has been subscribed, adding
-      // another .on() throws "cannot add postgres_changes callbacks after
-      // subscribe()". attach() runs twice on every launch (once from
-      // getSession, once from the INITIAL_SESSION auth event), so this threw on
-      // the second call and realtime silently never worked. unsubscribe() alone
-      // does not evict it from the registry; removeChannel does.
-      //
-      // Neither tsc nor the test suite can see this - it is a runtime contract
-      // of the client library. The simulator caught it.
-      const CHANNEL = 'fleet-changes';
-      let attaching = false;
-      const attach = async (signedIn: boolean) => {
-        if (attaching) return;
-        attaching = true;
-        try {
-          // ⚠️ ASK THE CLIENT, DO NOT TRUST OUR OWN HANDLE. A hot reload resets
-          // this module's variables while the supabase client - created in a
-          // different module and cached there - keeps the channel registered.
-          // So realtimeChannel reads null, the removal is skipped, and
-          // sb.channel() hands back the still-subscribed instance, which throws
-          // on the next .on(). Removing by TOPIC is correct however we got
-          // here, including paths that never set our variable at all.
-          for (const existing of sb.getChannels()) {
-            if (existing.topic === `realtime:${CHANNEL}`) await sb.removeChannel(existing);
-          }
-          realtimeChannel = null;
-          if (!signedIn) return;
-          const ch = sb.channel(CHANNEL);
-          for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
-            // No owner filter: RLS already scopes the stream to this account,
-            // and a DELETE under the default replica identity carries only the
-            // key, so an owner_id filter would silently drop deletions.
-            ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
-              if (realtimeDebounce) clearTimeout(realtimeDebounce);
-              realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
-            });
-          }
-          ch.subscribe();
-          realtimeChannel = ch as any;
-        } finally { attaching = false; }
-      };
-      void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
-      sb.auth.onAuthStateChange((_e, session) => { void attach(!!session); });
-    }
-
-    netPoll = setInterval(async () => {
-      const { cloudPending, cloudSyncedAt } = get();
-      const stale = Date.now() - (cloudSyncedAt ?? 0) > 5 * 60_000;
-      if (!cloudPending && !stale) return;
-      try {
-        const net = await Network.getNetworkStateAsync();
-        if (net.isInternetReachable) void get().pushToCloud();
-      } catch { /* nothing to do but wait for the next tick */ }
-    }, 60_000);
-    // ⚠️ SYNTHETIC ROWS ARE REMOVED ON EVERY LAUNCH, NOT OFFERED FOR REMOVAL.
-    // seedDemoFleet() wrote three fake vehicles that were indistinguishable
-    // from real ones once in the fleet list and in an exported CSV, and the
-    // only way out was "Delete all local data", which took the real
-    // measurements with it. Nothing real is ever written with transport='sim',
-    // so this cannot touch a genuine row - and the buttons that created them
-    // are gone.
+    /* ⚠️ init() HAD NO FAILURE PATH. `await DB.db()` rejected on a phone whose
+     * database would not open and the rejection went nowhere: ready stayed
+     * false, the fleet tab rendered no cards, no spinner and no message, and
+     * "Add a monitor" then failed deep in connectTo with whatever SQLite said.
+     * The verifier widened it: refreshFleet makes ten awaited DB calls per
+     * vehicle and a malformed row there left the app in the same state. So the
+     * whole of init is one try; the failure is recorded, ready is set so the
+     * screen renders it, and init is re-entrant from a Retry button - the
+     * listeners below register once, whatever the attempt count (W2-056). */
+    set({ startupError: null, startupPhase: null });
+    let phase: 'open' | 'load' = 'open';
     try {
-      const n = await DB.removeDemoData();
-      if (n) console.log(`[init] removed ${n} simulated vehicle(s)`);
-    } catch { /* a failed cleanup must never stop the app starting */ }
-    await get().refreshFleet();
-    set({ ready: true });
-    // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
-    // above does not cover the most common case of all: opening the app while
-    // standing next to the car. Deliberately after ready, so the fleet renders
-    // immediately rather than waiting on a radio scan.
-    void get().autoConnectNearby();
+      await DB.db();
+      phase = 'load';
+      if (!listenersRegistered) {
+        listenersRegistered = true;
+        // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
+        // only things that triggered a cloud push were a device sync and a timer
+        // that runs while BLE is connected - so a crank recorded in an underground
+        // car park, with the phone offline, stayed on the phone until the next time
+        // the user happened to be both in signal AND standing next to the car.
+        // Foreground and network-recovery are the two moments that actually
+        // correlate with having service.
+        RNAppState.addEventListener('change', (st) => {
+          if (st === 'active') {
+            void get().pushToCloud();
+            // ⚠️ FOREGROUND IS THE RIGHT MOMENT AND THE ONLY FREE ONE. Opening the
+            // app beside the car is exactly when a connection is wanted, and it
+            // costs nothing when the board is out of range - the scan simply finds
+            // nothing. Doing it on a timer instead would run the radio in a
+            // building all day for a car on a driveway.
+            void get().autoConnectNearby();
+          }
+        });
+        // ⚠️ THE IDLE CASE MATTERS AS MUCH AS THE BACKLOG. This returned early
+        // unless something was waiting to upload, so a phone with nothing to send
+        // never PULLED either - and the pull is how a second phone learns that the
+        // first one added a vehicle. Left open, it would sit showing a stale fleet
+        // indefinitely while reporting itself perfectly synced.
+        //
+        // Two cadences: a minute while there is a backlog, five minutes otherwise.
+        // Not one minute for both - an idle sync is a round trip that usually
+        // changes nothing, and pushToCloud checks the network and holds a mutex, so
+        // the cost of the quiet path is worth keeping small.
+        // ⚠️ REALTIME IS A CUE TO RE-PULL, NOT THE PAYLOAD. The event carries the
+        // changed row, but applying it directly would be a second write path into
+        // SQLite with its own conflict rules, racing the one in pullEverything.
+        // Any change just triggers the sync that already exists, so exactly one
+        // place decides how remote and local reconcile.
+        //
+        // ⚠️ DEBOUNCED, BECAUSE A SYNC IS ITSELF A BURST OF CHANGES. Pushing 200
+        // cranks emits 200 events and this phone hears its OWN writes back, so an
+        // undebounced handler would answer its own upload with another sync, which
+        // uploads again. Two seconds collapses a burst into one pull.
+        const sb = supabase();
+        if (sb) {
+          // ⚠️ removeChannel, NOT unsubscribe, AND A RE-ENTRY GUARD. supabase-js
+          // caches channels BY TOPIC, so sb.channel('fleet-changes') hands back the
+          // SAME object every time - and once it has been subscribed, adding
+          // another .on() throws "cannot add postgres_changes callbacks after
+          // subscribe()". attach() runs twice on every launch (once from
+          // getSession, once from the INITIAL_SESSION auth event), so this threw on
+          // the second call and realtime silently never worked. unsubscribe() alone
+          // does not evict it from the registry; removeChannel does.
+          //
+          // Neither tsc nor the test suite can see this - it is a runtime contract
+          // of the client library. The simulator caught it.
+          const CHANNEL = 'fleet-changes';
+          let attaching = false;
+          const attach = async (signedIn: boolean) => {
+            if (attaching) return;
+            attaching = true;
+            try {
+              // ⚠️ ASK THE CLIENT, DO NOT TRUST OUR OWN HANDLE. A hot reload resets
+              // this module's variables while the supabase client - created in a
+              // different module and cached there - keeps the channel registered.
+              // So realtimeChannel reads null, the removal is skipped, and
+              // sb.channel() hands back the still-subscribed instance, which throws
+              // on the next .on(). Removing by TOPIC is correct however we got
+              // here, including paths that never set our variable at all.
+              for (const existing of sb.getChannels()) {
+                if (existing.topic === `realtime:${CHANNEL}`) await sb.removeChannel(existing);
+              }
+              realtimeChannel = null;
+              if (!signedIn) return;
+              const ch = sb.channel(CHANNEL);
+              for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
+                // No owner filter: RLS already scopes the stream to this account,
+                // and a DELETE under the default replica identity carries only the
+                // key, so an owner_id filter would silently drop deletions.
+                ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
+                  if (realtimeDebounce) clearTimeout(realtimeDebounce);
+                  realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
+                });
+              }
+              ch.subscribe();
+              realtimeChannel = ch as any;
+            } finally { attaching = false; }
+          };
+          void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
+          sb.auth.onAuthStateChange((_e, session) => { void attach(!!session); });
+        }
+
+        netPoll = setInterval(async () => {
+          const { cloudPending, cloudSyncedAt } = get();
+          const stale = Date.now() - (cloudSyncedAt ?? 0) > 5 * 60_000;
+          if (!cloudPending && !stale) return;
+          try {
+            const net = await Network.getNetworkStateAsync();
+            if (net.isInternetReachable) void get().pushToCloud();
+          } catch { /* nothing to do but wait for the next tick */ }
+        }, 60_000);
+      }
+      // ⚠️ SYNTHETIC ROWS ARE REMOVED ON EVERY LAUNCH, NOT OFFERED FOR REMOVAL.
+      // seedDemoFleet() wrote three fake vehicles that were indistinguishable
+      // from real ones once in the fleet list and in an exported CSV, and the
+      // only way out was "Delete all local data", which took the real
+      // measurements with it. Nothing real is ever written with transport='sim',
+      // so this cannot touch a genuine row - and the buttons that created them
+      // are gone.
+      try {
+        const n = await DB.removeDemoData();
+        if (n) console.log(`[init] removed ${n} simulated vehicle(s)`);
+      } catch { /* a failed cleanup must never stop the app starting */ }
+      await get().refreshFleet();
+      set({ ready: true });
+      // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
+      // above does not cover the most common case of all: opening the app while
+      // standing next to the car. Deliberately after ready, so the fleet renders
+      // immediately rather than waiting on a radio scan.
+      void get().autoConnectNearby();
+    } catch (e: any) {
+      // Not swallowed: the message is the whole point. db() has already
+      // forgotten the failed open, so the Retry button's init() tries afresh.
+      set({ startupError: e?.message ?? String(e), startupPhase: phase, ready: true });
+    }
   },
 
-  async deleteVehicle(vehicleId) {
+  async archiveVehicle(vehicleId) {
     // Disconnect first: deleting the row out from under a live transport leaves
     // telemetry writing SoC state for a device that no longer exists.
     if (get().activeVehicleId === vehicleId) await get().disconnect();
-    // ⚠️ TOMBSTONE BEFORE DELETING. The mirror still holds this vehicle, and
-    // pullEverything restores anything it does not find locally - so without a
-    // record of the deletion the next sync puts it straight back, and the user
-    // watches a car they removed reappear. The tombstone is durable and is
-    // pushed when there is a connection, the same as a measurement.
+    // ⚠️ NO TOMBSTONE IS WRITTEN HERE, DESPITE THE NAME. The comment that
+    // stood above this line said "tombstone before deleting"; nothing below
+    // deletes, and DB.tombstoneVehicle has no caller (appB:APP-DEAD). The
+    // archive flag IS the synced fact: archived_at travels with the vehicle
+    // row, so a pull cannot resurrect the car as a live one.
     // ⚠️ ARCHIVE, NOT DELETE. deleteVehicleDeep removes seven tables of
     // measurements keyed to this monitor - every waveform, crank, sample,
     // rollup and OCV reading it ever took. Those are the evidence this project
@@ -397,11 +471,17 @@ export const useApp = create<AppState>((set, get) => ({
 
       if (device) {
         const cranks = await DB.listCranks(device.device_id, 30, battery?.id ?? null);
+        // A battery row's chemistry is NOT NULL DEFAULT 0, so this default only
+        // covers the no-battery case; a row carrying a value outside 0-3 is
+        // refused downstream (computeSoh, seedSocFromOcv, and the telemetry
+        // handler's stepSoc in connectInner) rather than graded on a curve
+        // nobody chose.
+        const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
         if (battery) {
           soh = computeSoh({
             cranks,
             ratedCca: battery.rated_cca ?? 600,
-            chemistry: (battery.chemistry ?? 0) as Chemistry,
+            chemistry: chem,
             baselineResistance: battery.baseline_resistance,
             installedAt: battery.installed_at,
           });
@@ -420,23 +500,14 @@ export const useApp = create<AppState>((set, get) => ({
         // this path was not.
         if (!socState) {
           const ocv = await DB.listOcv(device.device_id, 0, 1);
-          if (ocv.length) {
-            const ageS = Math.floor(Date.now() / 1000) - ocv[0].epoch_s;
-            // Stale anchors are refused rather than aged into a confident
-            // guess - see MAX_OCV_SEED_AGE_S.
-            if (ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S) {
-              const seeded = socStateFromOcv(
-                ocv[0].volts,
-                (battery?.chemistry ?? 0) as Chemistry,
-                ocv[0].temp_c ?? 25,
-                ocv[0].rested_s ?? 0,
-              );
-              socState = { ...seeded, secondsSinceAnchor: ageS };
-            }
-          }
+          // ⚠️ THE ONE GUARDED SEED, SHARED WITH connectTo (W1-071). Stale
+          // anchors are refused rather than aged into a confident guess, and
+          // the age is carried so the decay clock does not restart.
+          socState = seedSocFromOcv(ocv[0] ?? null, chem, Math.floor(Date.now() / 1000));
         }
-        const recent = await DB.listSamples(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
-        lastSample = recent.length ? recent[recent.length - 1] : null;
+        // One row, not thirty days of them boxed into JS to read the last
+        // element (W2-127). Both bounds are kept: see DB.latestSample.
+        lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
       }
 
       const mine = alerts.filter((a) => a.vehicle_id === vehicle.id);
@@ -481,7 +552,10 @@ export const useApp = create<AppState>((set, get) => ({
    */
   async autoConnectNearby() {
     const st = get();
-    if (st.transport || st.connection.phase === 'connecting') return;
+    // connectsPending, not only the phase: the phase is 'disconnected' during
+    // the previous attempt's teardown and 'ready' before set({ transport }),
+    // and both windows let a second automatic attempt in (W1-062).
+    if (st.transport || st.connection.phase === 'connecting' || connectsPending > 0) return;
     // ⚠️ NOT THE FLEET'S ORDER. See connectOrder: the fleet is vehicles by
     // created_at ascending, so the oldest car's board goes first - and a board
     // that is not there costs a ~12 s CoreBluetooth timeout before the next is
@@ -526,7 +600,7 @@ export const useApp = create<AppState>((set, get) => ({
     // ⚠️ RESPECT A DELIBERATE DISCONNECT. Reconnecting over the top of one is
     // the app arguing with the user, and it is indistinguishable from a bug.
     if (st.userDisconnected) return;
-    if (st.transport || st.connection.phase === 'connecting') return;
+    if (st.transport || st.connection.phase === 'connecting' || connectsPending > 0) return;
     await get().autoConnectNearby();
   },
 
@@ -562,268 +636,23 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async connectTo(d, vehicleId) {
-    cancelReconnect();
-    await get().disconnect();
-    set({ lastError: null, userDisconnected: false, reconnecting: false, nextRetryAt: null });
-
-    let transport: Transport;
-    if (d.kind === 'sim') {
-      const seeded = SimScanner.FLEET.find((f) => f.deviceId === d.deviceId);
-      transport = new SimTransport({
-        deviceId: d.deviceId ?? undefined,
-        scenario: seeded?.scenario ?? 'healthy',
-        timeScale: 1,
-      });
-    } else {
-      // Imported lazily: react-native-ble-plx has no implementation in Expo Go
-      // or on web, and a top-level import would break those environments even
-      // when the user never opens the BLE path.
-      const { BleTransport } = require('../device/bleTransport') as typeof import('../device/bleTransport');
-      transport = new BleTransport(d.id);
-    }
-
-    connUnsub = transport.onConnectionChange((s) => {
-      set({ connection: s });
-      if (s.phase === 'error') set({ lastError: s.message });
-
-      // ⚠️ A DROP IS AN EVENT, NOT JUST A PHASE. Setting `connection` was the
-      // entire response to losing the board, which left a dead transport in
-      // state (blocking every auto-reconnect) and no record that anything had
-      // happened - so a drive simply stopped having data and the trip page
-      // drew that as the car standing still.
-      const dropped = s.phase === 'disconnected'
-        || (s.phase === 'error' && s.recoverable);
-      if (!dropped) return;
-      const { activeDeviceId, userDisconnected } = get();
-      if (userDisconnected) return;          // they asked; not a fault
-      if (!get().transport) return;          // already handled this drop
-
-      if (activeDeviceId) {
-        void DB.recordLinkEvent(
-          activeDeviceId, 'down', s.phase === 'error' ? s.message : null,
-        ).catch(() => { /* a lost breadcrumb must not break reconnection */ });
-      }
-      // ⚠️ THE WATCHER IS DELIBERATELY LEFT RUNNING. stopTracking() lives in
-      // disconnect(), and calling it here would end the route at the moment
-      // the radio dropped - which is precisely the drive Chris lost. The
-      // engine signal is gone, so tripTracker's own idle timeout is what
-      // eventually stops it; see startTracking.
-      releaseDroppedTransport();
-      noteLinkLost();
-      scheduleReconnect();
-    });
-
-    try {
-      await transport.connect();
-    } catch (e: any) {
-      set({ lastError: e?.message ?? String(e) });
-      throw e;
-    }
-
-    const info = await transport.readInfo();
-    await DB.upsertDevice({
-      device_id: info.deviceId,
-      vehicle_id: vehicleId,
-      firmware: info.firmware,
-      hardware: info.hardware,
-      transport: d.kind,
-      peripheral_id: d.id,
-      last_seen_at: Math.floor(Date.now() / 1000),
-    });
-
-    const persisted = await DB.loadSocState(info.deviceId);
-    /* ---- seed from a real measurement, not from 0.5 --------------------- *
-     * ⚠️ THE NUMBER WAS ALREADY IN THE DATABASE AND THE GAUGE IGNORED IT.
-     * Every sync stores the board's own rested OCV anchor through
-     * DB.recordOcv, so ocv_readings holds a genuine device-measured state of
-     * charge - while the headline rendered a hardcoded half. Luke installed on
-     * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and
-     * was shown 50 %.
-     *
-     * ⚠️ ONLY WHEN NOTHING IS PERSISTED. A saved state is the live integrator
-     * and is newer than any stored anchor; overwriting it with an older OCV
-     * would throw away everything counted since. */
-    let seeded = persisted;
-    if (!seeded) {
-      try {
-        const ocv = await DB.listOcv(info.deviceId, 0, 1);
-        const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-        if (ocv.length) {
-          seeded = socStateFromOcv(
-            ocv[0].volts,
-            (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
-            ocv[0].temp_c ?? 25,
-            ocv[0].rested_s ?? 0,
-          );
-        }
-      } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
-    }
-    set({
-      transport,
-      activeDeviceId: info.deviceId,
-      activeVehicleId: vehicleId,
-      liveSoc: seeded ?? initialSocState(),
-    });
-
-    // Pair the phone's wall clock to the device uptime so undated crank events
-    // captured while we were away can be placed on a timeline.
-    await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
-
-    /* ---- make sure the board knows what battery it is on ------------------ *
-     * ⚠️ THE RATING WAS ONLY EVER PUSHED AT COMMISSIONING, AND ONLY IF THE
-     * BOARD HAPPENED TO BE CONNECTED AT THAT MOMENT. If that write did not
-     * land - commissioned from the sofa, out of range, a failed write the user
-     * dismissed - the device sits at rated_cca = 0 for ever, and BOTH of its
-     * estimators go quiet: the SOH branch is gated on `ratedCca > 0` and the
-     * coulomb tracker has no capacity to divide by. The symptom is not an
-     * error; it is two blank readings that look like the battery is simply not
-     * being measured yet.
-     *
-     * Re-asserting on every connect costs one read and, almost always, no
-     * write. Doing it here rather than in commission.tsx is deliberate: this
-     * is the only code path that runs every time the two are actually talking.
-     */
-    try {
-      // ⚠️ READ CONFIG UNCONDITIONALLY, NOT ONLY WHEN A BATTERY IS
-      // COMMISSIONED. `zeroed` is cached from here and the parked-draw
-      // assessment refuses to judge without it; hanging that read off
-      // `battery?.rated_cca` meant an uncommissioned board never reported its
-      // calibration state at all.
-      const cfg = await transport.readConfig();
-      await DB.setDeviceZeroed(info.deviceId, cfg.zeroed);
-      const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-      if (battery?.rated_cca) {
-        if (cfg.ratedCca !== battery.rated_cca
-            || (battery.rated_ah && cfg.ratedAh !== battery.rated_ah)) {
-          await transport.writeConfig({
-            ...cfg,
-            chemistry: battery.chemistry ?? cfg.chemistry,
-            ratedCca: battery.rated_cca,
-            ratedAh: battery.rated_ah ?? cfg.ratedAh,
-          });
-        }
-      }
-    } catch { /* the board still works; its own estimates just stay quiet */ }
-
-    let lastAt = Date.now();
-    let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
-    telemetryUnsub = transport.subscribeTelemetry((t) => {
-      const now = Date.now();
-      const dt = Math.min(60, (now - lastAt) / 1000);
-      lastAt = now;
-
-      const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
-      const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
-      // No reading, no step. Feeding 0 V into the OCV correction would drag
-      // the estimate to empty every frame the ADC is absent.
-      // tempC too: stepSoc normalises the OCV curve by temperature, so feeding
-      // it a fabricated 0 would bias every correction.
-      if (t.volts == null || t.amps == null || t.tempC == null) { set({ telemetry: t }); return; }
-      const next = stepSoc(prev, {
-        volts: t.volts,
-        amps: t.amps,
-        tempC: t.tempC,
-        dtSeconds: dt,
-        chemistry: (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
-        capacityAh: battery?.rated_ah ?? 60,
-        // The device's own engine state. Dropping these made every alternator
-        // sample look like a rested battery — see SocStepInput.
-        engineRunning: !!(t.flags & TFlag.ENGINE_RUNNING),
-        charging: !!(t.flags & TFlag.CHARGING),
-      });
-      set({ telemetry: t, liveSoc: next });
-
-      // The device's lifetime crank counter. When it moves past what we have
-      // stored there is a new event to pull, and this is the only signal the
-      // app gets - there is no notification for it in the contract.
-      if (t.crankCount > lastKnownCrankCount) {
-        lastKnownCrankCount = t.crankCount;
-        void get().syncIfNeeded();
-      }
-
-      // Persist every ~30 samples rather than every sample — the estimate must
-      // survive an app restart, but not at the cost of a write per 200 ms.
-      if (++socPersistCounter % 30 === 0) void DB.saveSocState(info.deviceId, next);
-
-      // ⚠️ CAPTURE THE OCV WHILE THE BATTERY IS ACTUALLY RESTED, BECAUSE THAT
-      // WINDOW IS NOT REPRODUCIBLE. socFromOcv() was already being computed
-      // every frame to correct the coulomb counter and then discarded, so the
-      // one direct read of state of charge this product has left no history at
-      // all. Resistance catches plate degradation; OCV drift catches sulfation
-      // and self-discharge, which is a different failure and invisible to the
-      // crank test.
-      //
-      // The gate is the SAME condition stepSoc uses to trust a reading - the
-      // engine off and 30 minutes of quiet - so a row is never written from a
-      // voltage that is still relaxing. recordOcv() bounds the rate against
-      // what is already stored, not against a timer in memory, because a parked
-      // car rests for days and this runs twice a second.
-      // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
-      // Trips page is open would capture a walk around a car park and miss the
-      // motorway; this is the same fact the trip derivation uses later, so the
-      // route and the trip agree about when the drive was. It stops on engine
-      // off - a location watcher left running is the fastest way to flatten a
-      // phone, and a battery monitor doing that would be hard to defend.
-      if (t.flags & TFlag.ENGINE_RUNNING) {
-        void startTracking(info.deviceId);
-      } else if (tracking()) {
-        void stopTracking();
-      }
-
-      if (next.restedSeconds >= REST.minSeconds
-          && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CHARGING)) {
-        const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
-        void DB.recordOcv(info.deviceId, {
-          epochS: Math.floor(now / 1000),
-          volts: t.volts,
-          tempC: t.tempC,
-          soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
-          restedS: Math.round(next.restedSeconds),
-        });
-      }
-    });
-
-    // ⚠️ THE UPTIME USED TO BE THE LITERAL 0. clock_uptime_ms exists so past
-    // cranks can be dated after the fact and resolveEpoch() does exactly that -
-    // against a zero, which makes every resolution wrong by the board's whole
-    // uptime. It is also the only way to tell a REBOOT from a DROPPED LINK,
-    // which is the question Luke's mid-transfer disconnects turn on: uptime
-    // going backwards between two syncs is a reboot and nothing else is.
-    // Status is refreshed by the firmware on every telemetry push, so this is
-    // live, and it costs one characteristic read.
-    try {
-      const st = await transport.readStatus();
-      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
-    } catch {
-      // An older board, or a read that failed - keep the timestamp half, which
-      // is what the clock pairing needed before any of this.
-      await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
-    }
-    // The other half of the breadcrumb: a gap between a 'down' and the next
-    // 'up' is time the phone could not see the board, which is the one thing
-    // the sample log cannot tell you about itself.
-    await DB.recordLinkEvent(info.deviceId, 'up').catch(() => {});
-    noteLinkUp();
-    await get().refreshFleet();
-
-    // ⚠️ AND A PERIODIC SAFETY NET, BECAUSE ONE SIGNAL IS NOT ENOUGH. The
-    // telemetry trigger below depends on the device's crank counter being
-    // truthful, and it was not: firmware before ca9ddd5 seeded that counter
-    // below its ADC gate, so a board with a dead ADC reported 0 while holding
-    // records on flash. The app compared 0 against its own 0, concluded there
-    // was nothing to fetch, and the user had to press Sync now. Any single edge
-    // can be missed - a dropped frame, a reconnect, a counter that lies - so a
-    // slow unconditional re-check makes every one of those self-heal within a
-    // couple of minutes instead of never.
-    autoSyncTimer = setInterval(() => { void get().syncIfNeeded(true); }, 120000);
-
-    // ⚠️ SYNC ON CONNECT, AND AGAIN WHENEVER THE DEVICE SAYS THERE IS SOMETHING
-    // NEW. sync() had exactly one caller - a button on the vehicle screen - so
-    // connecting downloaded nothing and a crank taken on the driveway stayed on
-    // the board until somebody thought to press it. The device already tells us
-    // in every telemetry frame: crankCount is its lifetime counter, so a value
-    // above the highest seq we hold means there are records to fetch.
-    void get().syncIfNeeded();
+    // ⚠️ CLAIM THE FLAG SYNCHRONOUSLY, BEFORE THE CHAIN YIELDS. The guard in
+    // autoConnectNearby read `transport || phase === 'connecting'`, and both
+    // are false for the whole of the previous attempt's `await disconnect()`
+    // and again between phase 'ready' and set({ transport }) - so foreground +
+    // useFocusEffect, or the backoff timer + a tap, each built a BleTransport
+    // for the same peripheral and the second's disconnect() detached the
+    // first's listeners (W1-062). A pending COUNT rather than a boolean, so the
+    // microtask between one attempt's finally and the next one's start cannot
+    // read as "idle" either. `.catch` before `.then`: a rejected attempt must
+    // never block the chain behind it.
+    connectsPending++;
+    const run = connectChain
+      .catch(() => {})
+      .then(() => connectInner(d, vehicleId))
+      .finally(() => { connectsPending--; });
+    connectChain = run;
+    return run;
   },
 
   // Fetches only when the device's counter is ahead of what the phone holds, so
@@ -840,8 +669,10 @@ export const useApp = create<AppState>((set, get) => ({
     void periodic;
     autoSyncInFlight = true;
     try {
-      await get().sync();
-      set({ autoSyncError: null });
+      const r = await get().sync();
+      // A pass that could not fetch a trace is not a clean pass: sync() has
+      // written why, and clearing it here would hide the miss again.
+      if (r.waveformsMissed === 0) set({ autoSyncError: null });
       // ⚠️ THE CLOUD PUSH RIDES ON THE DEVICE SYNC RATHER THAN ITS OWN TIMER.
       // It has nothing to send until a device sync has written something, and
       // a second independent schedule would either duplicate that work or run
@@ -904,11 +735,17 @@ export const useApp = create<AppState>((set, get) => ({
       }
       const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
 
-      // ⚠️ AND RE-STAMP ANYTHING ALREADY ORPHANED. The rows written before this
-      // fix carry NULL for ever otherwise - nothing else re-stamps them, and
-      // they are the earliest cranks, which is what the health baseline wants.
+      // ⚠️ AND RE-STAMP ANYTHING ALREADY ORPHANED - BUT ONLY FROM THE MOMENT
+      // THIS BATTERY COULD HAVE BEEN FITTED. The rows written before this fix
+      // carry NULL for ever otherwise - nothing else re-stamps them, and they
+      // are the earliest cranks, which is what the health baseline wants.
+      // startEpoch is attributionStart(): when the previous battery was
+      // recorded removed, null for a vehicle's first battery. Without it the
+      // old battery's last starts, downloaded after the swap, became the new
+      // battery's permanent "when new" baseline (appB:APP-BATT, W1-075).
+      const startEpoch = battery ? await DB.attributionStart(battery.id, battery.vehicle_id) : null;
       if (battery) {
-        try { await DB.adoptOrphanCranks(activeDeviceId, battery.id); }
+        try { await DB.adoptOrphanCranks(activeDeviceId, battery.id, startEpoch); }
         catch { /* a failed back-fill must never fail the sync */ }
       }
 
@@ -933,7 +770,8 @@ export const useApp = create<AppState>((set, get) => ({
         console.log(`[sync] device counter ${deviceCount} < local ${held} — treating as a reboot, refetching from 0`);
       }
       const cranks = await transport.listCranks(since, (p) => set({ syncProgress: p }));
-      const nCranks = await DB.insertCranks(activeDeviceId, battery?.id ?? null, cranks);
+      const nCranks = await DB.insertCranks(
+        activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
 
       // If this battery has no baseline yet and it was commissioned as new,
       // adopt the earliest measured resistance as the anchor for all future SoH.
@@ -948,9 +786,18 @@ export const useApp = create<AppState>((set, get) => ({
       const NEW_ENOUGH_S = 60 * 86400;
       const installedRecently = battery?.installed_at != null
         && (Math.floor(Date.now() / 1000) - battery.installed_at) < NEW_ENOUGH_S;
-      if (battery && battery.baseline_resistance == null && cranks.length && installedRecently) {
-        const all = await DB.listCranks(activeDeviceId, 200, battery.id);
-        const med = baselineFromCranks(all);
+      // ⚠️ listCranksForBattery, NOT listCranks. The lenient read also returns
+      // battery_id IS NULL rows so a crank is never hidden from the user;
+      // that is exactly what let the previous battery's unattributed starts
+      // anchor the new one. The baseline is built only from cranks positively
+      // attributed to this battery and timed at or after its boundary, graded
+      // against ITS chemistry (cross:APP-03) - a row with a chemistry the app
+      // has no curve for gets no baseline rather than a Flooded one.
+      if (battery && battery.baseline_resistance == null && cranks.length && installedRecently
+          && isChemistry(battery.chemistry)) {
+        const all = (await DB.listCranksForBattery(activeDeviceId, battery.id, 200))
+          .filter((c) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch));
+        const med = baselineFromCranks(all, battery.chemistry);
         if (med != null) {
           await DB.updateBattery(battery.id, { baseline_resistance: med, baseline_source: 'first-cranks' });
         }
@@ -967,21 +814,44 @@ export const useApp = create<AppState>((set, get) => ({
       //
       // The cost is bounded by that same 12: a waveform is 8192 points x 4
       // bytes = 32 KB, so the entire device is 393 KB and a normal session is
-      // one or two traces. Failures are per-waveform and never fail the sync -
-      // a trace the ring has already dropped simply is not there.
+      // one or two traces. Failures are per-waveform and never fail the sync.
+      //
+      // ⚠️ WANTED IS THE PHONE'S HISTORY, NOT THIS BATCH. It was
+      // `cranks.filter(...)` over the summaries just downloaded, so a trace
+      // whose transfer dropped was never asked for again: the summary was
+      // stored, the next sync asked for seq > it, and twelve cranks later the
+      // ring overwrote the trace for good (W2-059). wantedWaveforms takes the
+      // newest twelve seqs the phone HOLDS minus the traces it has, so a miss
+      // self-heals on the next sync while the board still has it. A refusal
+      // with FRAME_ERROR code 1 means the ring has already rotated that seq
+      // out - remembered per session, not retried, and not a failure. Every
+      // other error is a miss, counted and reported, because "0 waveforms" and
+      // "3 we could not fetch" must stop looking identical.
       let nWaves = 0;
+      let waveformsMissed = 0;
       try {
         const haveTraces = await DB.waveformSeqs(activeDeviceId);
-        const wanted = cranks.filter((c) => !haveTraces.has(c.seq)).slice(-12);
+        let refused = refusedWaveforms.get(activeDeviceId);
+        if (!refused) { refused = new Set<number>(); refusedWaveforms.set(activeDeviceId, refused); }
+        const wanted = wantedWaveforms(
+          await DB.recentCrankSeqs(activeDeviceId, DEVICE_WAVEFORM_RING), haveTraces, refused);
+        const inBatch = new Map(cranks.map((c) => [c.seq, c]));
         for (let i = 0; i < wanted.length; i++) {
-          const c = wanted[i];
+          const seq = wanted[i];
           set({ syncProgress: { fraction: i / wanted.length, label: `Waveform ${i + 1} of ${wanted.length}` } });
           try {
-            const w = await transport.getWaveform(c.seq, {
-              bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs,
-            });
-            if (w?.length) { await DB.saveWaveform(activeDeviceId, c.seq, w); nWaves++; }
-          } catch { /* dropped from the ring, or a flaky link - the summary stands */ }
+            // The axis comes from the crank record, which for a retried seq is
+            // on the phone rather than in this batch.
+            const c = inBatch.get(seq) ?? await DB.getCrank(activeDeviceId, seq);
+            const w = await transport.getWaveform(seq, c
+              ? { bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs }
+              : undefined);
+            if (w?.length) { await DB.saveWaveform(activeDeviceId, seq, w); nWaves++; }
+          } catch (e: any) {
+            const refusal = e instanceof BulkRefusedError || e?.name === 'BulkRefusedError';
+            if (refusal && e.code === 1) refused.add(seq);   // rotated out: not a failure
+            else waveformsMissed++;                           // a flaky link - the summary stands
+          }
         }
       } catch { /* never let trace collection fail a sync that already got the cranks */ }
 
@@ -1009,31 +879,94 @@ export const useApp = create<AppState>((set, get) => ({
        * costs radio time and changes nothing. Skipping one loses it for ever.
        *
        * ⚠️ READ BEFORE THE FETCH, NOT AFTER. This block used to sit below, so
-       * the reboot count arrived a full sample fetch too late to inform it. */
+       * the reboot count arrived a full sample fetch too late to inform it.
+       *
+       * ⚠️ A ContractError IS RECORDED, NOT SWALLOWED. readRawState returns
+       * null only for a board with no RAW_STATE characteristic (before 0.9.0);
+       * a frame the app cannot decode - a board newer than the app - throws,
+       * and used to be caught here as if it were that older board. It goes
+       * into devices.last_raw_state_error so diagnostics can say "update the
+       * app before flashing", and the sync carries on (cross:X-04 g). ONLY a
+       * ContractError: a BLE timeout or an 'Empty read' is a radio fault, not
+       * a frame the app cannot decode, and recording it would show as a
+       * contract mismatch until the next good read. */
       let raw: Awaited<ReturnType<typeof transport.readRawState>> | null = null;
-      try { raw = await transport.readRawState(); } catch { /* pre-0.9.0 board */ }
-
-      const seenReboots = await DB.maxRebootsSeen(activeDeviceId);
-      const lastSamples = await DB.listSamples(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
-      const sinceEpoch = sampleFetchSince({
-        lastEpoch: lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null,
-        seenReboots,
-        deviceReboots: raw?.reboots ?? null,
-      });
-      const lastEpoch = lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null;
-      if (lastEpoch != null && sinceEpoch <= lastEpoch - REBOOT_LOOKBACK_S) {
-        console.log(`[sync] reboots ${raw?.reboots} > seen ${seenReboots} - refetching the last ${REBOOT_LOOKBACK_S / 3600} h`);
-      }
-      const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
-      const nSamples = await DB.insertSamples(activeDeviceId, samples);
-
-      // ⚠️ THE RAW ACCUMULATORS, RECORDED AS A SERIES. Everything else stored
-      // here is a conclusion; these are the inputs it was computed from, so a
-      // later version of the maths can be run over recorded history. Null on
-      // firmware before 0.9.0, and that must NOT fail the sync around it — an
-      // older board is not broken, it just has nothing to say.
       try {
-        if (raw) {
+        raw = await transport.readRawState();
+        await DB.setLastRawStateError(activeDeviceId, null).catch(() => {});
+      } catch (e: any) {
+        console.log(`[sync] RawState unreadable: ${e?.message ?? e}`);
+        if (e instanceof ContractError) {
+          await DB.setLastRawStateError(activeDeviceId, e.message).catch(() => {});
+        }
+      }
+
+      /* ---- is this frame a reading at all? -------------------------------- *
+       * ⚠️ A CRC-CORRECT FRAME OF ZEROS WAS STORED ELEVEN TIMES IN TWENTY
+       * MINUTES AS A MEASUREMENT (W1-084). A board that resets and is synced
+       * before its estimator has run serves the default-constructed struct;
+       * isUnpopulatedRawState refuses it and it is then null for every purpose
+       * here - no row, no OCV seed, no reboot arithmetic. A 0.28 frame whose
+       * byte-2 ESTIMATORS_RAN bit is clear has a real boot count from NVS but
+       * initialiser gains and integrals (cross:X-04): the count informs the
+       * lookback, the row is not recorded. A 0.22-0.27 frame has byte 2 == 0,
+       * decodes estimatorsRan null, and IS recorded - Chris's 0.25.0 board
+       * (lead amendment B02). */
+      const populated = raw != null && !isUnpopulatedRawState(raw);
+      const recordable = populated && raw!.estimatorsRan !== false;
+      if (raw && !populated) {
+        console.log('[sync] RawState is the board\'s initialiser (reboots 0, no accumulators) - not a reading, skipped');
+      } else if (raw && !recordable) {
+        console.log('[sync] RawState says the estimators have not run this boot - row not recorded');
+      }
+
+      // ⚠️ HEALTH IS REFRESHED PER SYNC, NOT ONCE PER CONNECT. Uptime going
+      // backwards between two syncs is the one unambiguous reboot signal, and
+      // free heap falling across a session is the leak signal; a single read
+      // at connect can show neither. The firmware repacks STATUS on every
+      // telemetry push, so this is one 40-byte characteristic read and never
+      // fails the sync around it (appA:APP-02 item 6).
+      try {
+        const st = await transport.readStatus();
+        await DB.setDeviceHealth(activeDeviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+      } catch { /* an older board, or a read that failed - the sync does not care */ }
+
+      /* ---- which reboot has been dealt with --------------------------------- *
+       * ⚠️ "SEEN" AND "HANDLED" ARE DIFFERENT FACTS, AND ONE COLUMN HELD BOTH.
+       * maxRebootsSeen reads the estimator_state series, and the row used to be
+       * written only AFTER the sample fetch - so a sync cut off mid-transfer
+       * (most of them, in a reset storm) recorded nothing, the reboot stayed
+       * unseen, and every new connection refetched the bounded six hours again
+       * (W1-001). Writing the row at read time fixes that, but would then
+       * disarm the lookback before its refetch had landed. So the row is
+       * written when read, and a separate device-side mark,
+       * sync_state 'device:reboots_handled', advances ONLY after a fetch
+       * completes. Until it does, every attempt reaches back; once it has, the
+       * next sync is incremental. A phone with no mark yet falls back to the
+       * series maximum, which is today's behaviour. */
+      const handled = await DB.syncWatermark('device:reboots_handled', activeDeviceId);
+      const seenReboots = handled > 0 ? handled : await DB.maxRebootsSeen(activeDeviceId);
+      // ⚠️ PIN THE BASELINE BEFORE THIS READ IS RECORDED. With no mark yet the
+      // fallback is the series maximum - and from the next sync on that
+      // maximum includes the row written just below, so a lookback whose fetch
+      // was cut off would read as handled on the very next attempt. Writing
+      // the fallback as the mark now makes "handled" explicit from this point;
+      // it advances only after a fetch lands. A phone that has never recorded
+      // a count (null) pins nothing: sampleFetchSince does not refetch for it,
+      // which is today's behaviour, and the first completed fetch sets the mark.
+      if (handled === 0 && seenReboots != null && seenReboots > 0) {
+        await DB.setSyncWatermark('device:reboots_handled', activeDeviceId, seenReboots).catch(() => {});
+      }
+
+      // ⚠️ THE RAW ACCUMULATORS, RECORDED AS A SERIES, AT READ TIME. Everything
+      // else stored here is a conclusion; these are the inputs it was computed
+      // from, so a later version of the maths can be run over recorded
+      // history. The row is a snapshot of what was READ, not a summary of the
+      // fetch, so it is written before the fetch and survives one that is cut
+      // off. Null on firmware before 0.9.0, and that must NOT fail the sync
+      // around it — an older board is not broken, it just has nothing to say.
+      try {
+        if (raw && recordable) {
           await DB.recordEstimatorState(activeDeviceId, raw);
 
           // ⚠️ THE PHONE ONLY SEES AN OCV WHILE IT IS CONNECTED, AND THAT IS
@@ -1047,26 +980,70 @@ export const useApp = create<AppState>((set, get) => ({
           //
           // recordOcv bounds the rate against what is already stored, so
           // re-reading the same unchanged anchor on every sync writes once.
-          if (raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null) {
-            const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+          //
+          // ⚠️ A SettledTerminal ANCHOR (ocvMethod 3, firmware 0.28) IS NOT
+          // "CONFIRMED". cross:X-10 caps a state seeded from one at
+          // confidence 0.6. The board publishes that method only at the
+          // 65-minute horizon, so the row carries rested_s 3900 and
+          // seedSocFromOcv's restConfidence(3900) is 0.17 -> confidence 0.35
+          // ('Estimated'): the cap holds by construction, with nothing to
+          // branch on here. If the firmware ever publishes it at a longer
+          // rest, ocv_readings needs a method column before this can be
+          // trusted - say so rather than widen it.
+          const anchorChem = battery?.chemistry ?? Chemistry.Flooded;
+          if (raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null && isChemistry(anchorChem)) {
             await DB.recordOcv(activeDeviceId, {
               epochS: raw.lastOcvEpoch,
               volts: raw.lastOcvVolts,
               tempC: raw.lastOcvTempC,
-              soc: socFromOcv(raw.lastOcvVolts, chem, raw.lastOcvTempC ?? 25),
+              soc: socFromOcv(raw.lastOcvVolts, anchorChem, raw.lastOcvTempC ?? 25),
               restedS: raw.lastOcvRestedS,
+              socMethod: 'bci-v1',
             });
           }
         }
       } catch { /* never let the evidence-gathering lose the measurements */ }
 
+      // ⚠️ ONE ROW WITH BOTH BOUNDS. This read ninety days of samples to take
+      // the last epoch. latestSample keeps the `<= now` bound listSamples had:
+      // a row the board stamped in the future after a clock jump must not
+      // become the watermark, or every later fetch would silently return
+      // nothing (W2-127, verifier).
+      const last = await DB.latestSample(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
+      const lastEpoch = last?.epoch_s ?? null;
+      // An unpopulated frame has no reboot count to speak of: null, as for a
+      // board that cannot report one, so it neither arms nor disarms the lookback.
+      const deviceReboots = populated ? raw!.reboots : null;
+      const sinceEpoch = sampleFetchSince({ lastEpoch, seenReboots, deviceReboots });
+      if (lastEpoch != null && sinceEpoch <= lastEpoch - REBOOT_LOOKBACK_S) {
+        console.log(`[sync] reboots ${deviceReboots} > handled ${seenReboots} - refetching the last ${REBOOT_LOOKBACK_S / 3600} h`);
+      }
+      const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
+      const nSamples = await DB.insertSamples(activeDeviceId, samples);
+      // ⚠️ ONLY NOW is the reboot handled: its refetch has landed. A throw
+      // above leaves the mark where it was and the next attempt reaches back
+      // again, which is the whole point of keeping it apart from the row.
+      if (populated) {
+        await DB.setSyncWatermark('device:reboots_handled', activeDeviceId, raw!.reboots).catch(() => {});
+      }
+
       await DB.rollupAndPrune(activeDeviceId);
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
+      // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
+      // state.fleet, so the first refresh is what hands it this sync's cranks,
+      // SoC and device row; the second repaints whatever alerts it raised or
+      // resolved. Collapsing them to one (W2-061's suggestion) would judge the
+      // alerts on the previous sync's fleet - refuted in appA:APP-08.
       await get().refreshFleet();
       await runAlertPass();
       await get().refreshFleet();
 
-      return { cranks: nCranks, samples: nSamples, waveforms: nWaves };
+      // Recorded where the vehicle screen shows a background sync's trouble;
+      // syncIfNeeded leaves it standing until a pass misses nothing.
+      if (waveformsMissed > 0) {
+        set({ autoSyncError: `${waveformsMissed} trace(s) could not be downloaded; will retry` });
+      }
+      return { cranks: nCranks, samples: nSamples, waveforms: nWaves, waveformsMissed };
     } finally {
       set({ syncProgress: null });
     }
@@ -1081,6 +1058,7 @@ export const useApp = create<AppState>((set, get) => ({
     // and a mutex set after one is not a mutex.
     if (cloudPushInFlight) return;
     cloudPushInFlight = true;
+    set({ cloudPushing: true });
     // ⚠️ CHECK THE NETWORK FIRST, SO BEING OFFLINE IS NOT AN ERROR. Without
     // this a drive through a tunnel produces a stack of "sync failed" states
     // that are not failures - the phone did exactly the right thing by keeping
@@ -1088,7 +1066,7 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       const net = await Network.getNetworkStateAsync();
       if (!net.isInternetReachable) {
-        set({ cloudError: null, cloudPending: true });
+        set({ cloudError: null, cloudPending: true, cloudPushing: false });
         cloudPushInFlight = false;
         return;
       }
@@ -1105,6 +1083,7 @@ export const useApp = create<AppState>((set, get) => ({
         await get().refreshFleet();
       }
       set({
+        lastPush: r,
         cloudError: r.skipped ?? null,
         cloudSyncedAt: r.skipped ? get().cloudSyncedAt : Date.now(),
         // ⚠️ STILL PENDING IF ANYTHING WAS SKIPPED. Clearing this
@@ -1128,6 +1107,7 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } finally {
       cloudPushInFlight = false;
+      set({ cloudPushing: false });
     }
   },
 
@@ -1158,15 +1138,473 @@ export const useApp = create<AppState>((set, get) => ({
 
 /* ---------------------------------------------------------------- */
 
+/* ---- connect serialisation ------------------------------------------- *
+ * connectTo queues connectInner behind whatever attempt is running. See the
+ * note in connectTo; `connectsPending` is what autoConnectNearby and
+ * reconnectIfIdle consult. */
+let connectChain: Promise<void> = Promise.resolve();
+let connectsPending = 0;
+
+/** One connection attempt. Only ever entered through connectTo's chain. */
+async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Promise<void> {
+  const set = useApp.setState;
+  const get = useApp.getState;
+  cancelReconnect();
+  await get().disconnect();
+  set({ lastError: null, userDisconnected: false, reconnecting: false, nextRetryAt: null });
+
+  let transport: Transport;
+  if (d.kind === 'sim') {
+    const seeded = SimScanner.FLEET.find((f) => f.deviceId === d.deviceId);
+    transport = new SimTransport({
+      deviceId: d.deviceId ?? undefined,
+      scenario: seeded?.scenario ?? 'healthy',
+      timeScale: 1,
+    });
+  } else {
+    // Imported lazily: react-native-ble-plx has no implementation in Expo Go
+    // or on web, and a top-level import would break those environments even
+    // when the user never opens the BLE path.
+    const { BleTransport } = require('../device/bleTransport') as typeof import('../device/bleTransport');
+    transport = new BleTransport(d.id);
+  }
+
+  /* ---- this attempt's drop handler ----------------------------------- *
+   * ⚠️ OWNED PER ATTEMPT, NOT PER STORE. The handler used to decide "already
+   * handled" from `!get().transport`, which is ALSO true for the whole window
+   * between connect() resolving and set({ transport }) - so a drop in that
+   * window (the board resetting while upsertDevice ran) was swallowed, no
+   * 'down' row was written, no reconnect was scheduled, and connectTo then
+   * installed the dead transport, which blocked every automatic reconnect
+   * until a force-quit (W2-055). `installed` names the window explicitly;
+   * `droppedEarly` is how the attempt learns it lost the link mid-handshake.
+   * `armed` skips StateEmitter's synchronous replay of the current phase on
+   * subscribe ('disconnected' on a fresh transport), which is not an event. */
+  let installed = false;
+  let droppedEarly = false;
+  let armed = false;
+  const myUnsub = transport.onConnectionChange((s) => {
+    set({ connection: s });
+    if (s.phase === 'error') set({ lastError: s.message });
+
+    // ⚠️ A DROP IS AN EVENT, NOT JUST A PHASE. Setting `connection` was the
+    // entire response to losing the board, which left a dead transport in
+    // state (blocking every auto-reconnect) and no record that anything had
+    // happened - so a drive simply stopped having data and the trip page
+    // drew that as the car standing still.
+    const dropped = s.phase === 'disconnected'
+      || (s.phase === 'error' && s.recoverable);
+    if (!dropped) return;
+    if (!armed) return;                            // the subscribe replay
+    const { activeDeviceId, userDisconnected } = get();
+    if (userDisconnected) return;          // they asked; not a fault
+    if (!installed) { droppedEarly = true; return; } // connectInner cleans up
+    if (get().transport !== transport) return;      // already handled this drop
+
+    if (activeDeviceId) {
+      // ⚠️ NEVER NULL. 712 of 712 live rows had reason NULL because every real
+      // drop arrives as 'disconnected' with no error from the stack, and NULL
+      // is indistinguishable from "nobody wrote one". The text is for a human
+      // reading a trip and nothing branches on it; the board's own account of
+      // a reset goes on the next 'up' row, which is the only place it can be
+      // read (W1-082, W1-026).
+      void DB.recordLinkEvent(
+        activeDeviceId, 'down',
+        s.phase === 'error' ? s.message : 'link lost; BLE stack gave no error',
+      ).catch(() => { /* a lost breadcrumb must not break reconnection */ });
+    }
+    // ⚠️ THE WATCHER IS DELIBERATELY LEFT RUNNING. stopTracking() lives in
+    // disconnect(), and calling it here would end the route at the moment
+    // the radio dropped - which is precisely the drive Chris lost. The
+    // engine signal is gone, so tripTracker's own idle timeout is what
+    // eventually stops it; see startTracking.
+    releaseDroppedTransport();
+    noteLinkLost();
+    scheduleReconnect();
+  });
+  armed = true;
+  connUnsub = myUnsub;
+
+  /* ---- the handshake, as one unit --------------------------------------- *
+   * ⚠️ ANYTHING THAT THROWS BETWEEN connect() AND set({ transport }) USED TO
+   * ORPHAN A LIVE LINK. A ContractError on DEVICE_INFO from a mismatched
+   * board, a SQLite failure in upsertDevice or loadSocState, an 'Empty read':
+   * connectTo rethrew and the peripheral stayed connected with a live
+   * telemetry monitor and no owner, so the next automatic attempt found the
+   * radio busy (W1-058). The link is released on every exit of this block,
+   * and a drop the handler saw mid-handshake is surfaced as the failure it
+   * was rather than being carried into an installed-but-dead transport. */
+  const dropCheck = () => {
+    if (droppedEarly) throw new Error('The monitor disconnected while connecting');
+  };
+  let info: DeviceInfo;
+  try {
+    await transport.connect();
+    dropCheck();
+
+    info = await transport.readInfo();
+    dropCheck();
+    await DB.upsertDevice({
+      device_id: info.deviceId,
+      vehicle_id: vehicleId,
+      firmware: info.firmware,
+      hardware: info.hardware,
+      transport: d.kind,
+      peripheral_id: d.id,
+      last_seen_at: Math.floor(Date.now() / 1000),
+    });
+    dropCheck();
+
+    const persisted = await DB.loadSocState(info.deviceId);
+    dropCheck();
+    /* ---- seed from a real measurement, not from 0.5 --------------------- *
+     * ⚠️ THE NUMBER WAS ALREADY IN THE DATABASE AND THE GAUGE IGNORED IT.
+     * Every sync stores the board's own rested OCV anchor through
+     * DB.recordOcv, so ocv_readings holds a genuine device-measured state of
+     * charge - while the headline rendered a hardcoded half. Luke installed on
+     * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and
+     * was shown 50 %.
+     *
+     * ⚠️ ONLY WHEN NOTHING IS PERSISTED. A saved state is the live integrator
+     * and is newer than any stored anchor; overwriting it with an older OCV
+     * would throw away everything counted since. */
+    let seeded = persisted;
+    if (!seeded) {
+      try {
+        const ocv = await DB.listOcv(info.deviceId, 0, 1);
+        const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+        // ⚠️ THE SAME GUARDED SEED AS refreshFleet (W1-071). This site seeded
+        // from a row of ANY age with secondsSinceAnchor reset to 0, so a fresh
+        // phone could show a weeks-old voltage as "Confirmed - Measured at
+        // rest" with the decay clock restarted. seedSocFromOcv refuses a row
+        // past MAX_OCV_SEED_AGE_S and carries the real age.
+        seeded = seedSocFromOcv(
+          ocv[0] ?? null,
+          (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
+          Math.floor(Date.now() / 1000),
+        );
+      } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
+    }
+    dropCheck();
+    // Same synchronous block as the install: from here a drop belongs to the
+    // handler, not to this attempt's catch.
+    installed = true;
+    set({
+      transport,
+      activeDeviceId: info.deviceId,
+      activeVehicleId: vehicleId,
+      liveSoc: seeded ?? initialSocState(),
+    });
+  } catch (e: any) {
+    myUnsub();
+    if (connUnsub === myUnsub) connUnsub = null;
+    await transport.disconnect().catch(() => { /* already gone */ });
+    // ⚠️ THE HANDLER IS ALREADY DETACHED, SO THE TRANSPORT'S OWN 'disconnected'
+    // NEVER ARRIVES. Without this the store sat at phase 'ready' with no
+    // transport until the next attempt, and firmware.tsx / diagnostics.tsx
+    // read `phase === 'ready'` as a live link. On the droppedEarly path the
+    // handler set it before returning; setting it again is harmless.
+    set({ connection: { phase: 'disconnected' }, lastError: e?.message ?? String(e) });
+    throw e;
+  }
+
+  /* ---- after install, every await can lose the race with the handler ---- *
+   * ⚠️ FROM HERE A DROP IS THE HANDLER'S, AND THIS ATTEMPT MUST STAND ASIDE.
+   * releaseDroppedTransport() has already nulled state.transport, cleared the
+   * timer and scheduled the reconnect; if this function then carried on it
+   * would re-arm telemetryUnsub and a 120 s autosync timer against a released
+   * transport, and scheduleReconnect's own `transport` check would see the
+   * dead one and cancel the retry. `gone()` is the one question each step
+   * asks before touching shared state. */
+  const gone = () => get().transport !== transport;
+
+  // Pair the phone's wall clock to the device uptime so undated crank events
+  // captured while we were away can be placed on a timeline.
+  try {
+    await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
+  } catch (e) {
+    if (gone()) return;   // the drop handler owns this failure
+    throw e;
+  }
+  if (gone()) return;
+
+  /* ---- make sure the board knows what battery it is on ------------------ *
+   * ⚠️ THE RATING WAS ONLY EVER PUSHED AT COMMISSIONING, AND ONLY IF THE
+   * BOARD HAPPENED TO BE CONNECTED AT THAT MOMENT. If that write did not
+   * land - commissioned from the sofa, out of range, a failed write the user
+   * dismissed - the device sits at rated_cca = 0 for ever, and BOTH of its
+   * estimators go quiet: the SOH branch is gated on `ratedCca > 0` and the
+   * coulomb tracker has no capacity to divide by. The symptom is not an
+   * error; it is two blank readings that look like the battery is simply not
+   * being measured yet.
+   *
+   * Re-asserting on every connect costs one read and, almost always, no
+   * write. Doing it here rather than in commission.tsx is deliberate: this
+   * is the only code path that runs every time the two are actually talking.
+   */
+  try {
+    // ⚠️ READ CONFIG UNCONDITIONALLY, NOT ONLY WHEN A BATTERY IS
+    // COMMISSIONED. `zeroed` is cached from here and the parked-draw
+    // assessment refuses to judge without it; hanging that read off
+    // `battery?.rated_cca` meant an uncommissioned board never reported its
+    // calibration state at all.
+    const cfg = await transport.readConfig();
+    await DB.setDeviceZeroed(info.deviceId, cfg.zeroed);
+    // ⚠️ EVERY CONFIG READ IS A CALIBRATION SNAPSHOT (fw:FW-08). devices.zeroed
+    // caches the one bit the parked-draw verdict needs; device_calibration
+    // keeps the whole frame - when the zero was taken, at what temperature,
+    // the shunt and trims, and on 0.28 the ADC's reinit/CRC counters - so a
+    // sample or a crank can be traced to the calibration it was taken under.
+    // Its own try: a provenance row must never cost the CCA write-back below.
+    try { await DB.recordDeviceCalibration(info.deviceId, cfg); }
+    catch { /* the live zeroed bit above is what the verdicts read */ }
+    const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+    if (battery?.rated_cca) {
+      if (cfg.ratedCca !== battery.rated_cca
+          || (battery.rated_ah && cfg.ratedAh !== battery.rated_ah)) {
+        await transport.writeConfig({
+          ...cfg,
+          chemistry: battery.chemistry ?? cfg.chemistry,
+          ratedCca: battery.rated_cca,
+          ratedAh: battery.rated_ah ?? cfg.ratedAh,
+        });
+      }
+    }
+  } catch { /* the board still works; its own estimates just stay quiet */ }
+
+  let lastAt = Date.now();
+  let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
+  if (gone()) return;
+  telemetryUnsub = transport.subscribeTelemetry((t) => {
+    const now = Date.now();
+    const dt = Math.min(60, (now - lastAt) / 1000);
+    lastAt = now;
+
+    const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
+    const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
+    // No reading, no step. Feeding 0 V into the OCV correction would drag
+    // the estimate to empty every frame the ADC is absent.
+    // tempC too: stepSoc normalises the OCV curve by temperature, so feeding
+    // it a fabricated 0 would bias every correction.
+    if (t.volts == null || t.amps == null || t.tempC == null) { set({ telemetry: t }); return; }
+
+    // The device's lifetime crank counter. When it moves past what we have
+    // stored there is a new event to pull, and this is the only signal the
+    // app gets - there is no notification for it in the contract.
+    const pullIfCrankCountMoved = () => {
+      if (t.crankCount > lastKnownCrankCount) {
+        lastKnownCrankCount = t.crankCount;
+        void get().syncIfNeeded();
+      }
+    };
+    // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
+    // Trips page is open would capture a walk around a car park and miss the
+    // motorway; this is the same fact the trip derivation uses later, so the
+    // route and the trip agree about when the drive was. It stops on engine
+    // off - a location watcher left running is the fastest way to flatten a
+    // phone, and a battery monitor doing that would be hard to defend.
+    const followTheEngine = () => {
+      if (t.flags & TFlag.ENGINE_RUNNING) {
+        void startTracking(info.deviceId);
+      } else if (tracking()) {
+        void stopTracking();
+      }
+    };
+
+    /* ---- one chemistry, resolved once, refused if unknown ----------------- *
+     * ⚠️ THIS WAS THE ONE CHEMISTRY CAST LEFT UNGUARDED. The live-OCV row below
+     * and the sync anchor refuse a chemistry outside 0-3; stepSoc did not, and
+     * chargeAcceptance()/socFromOcv() throw RangeError for one - so a battery
+     * row carrying an unknown chemistry (batteries.chemistry has no CHECK
+     * locally; a future catalog or cloud pull can carry one) threw out of this
+     * handler into the BLE monitor callback on every charging frame, and on
+     * every quiet frame once REST.minSeconds accrued. `telemetry` was never
+     * set and the crank-count trigger below was never reached. The frame is
+     * kept, the engine is still followed, and the step is refused: the gauge
+     * stays at the persisted value rather than being graded on a Flooded curve
+     * nobody chose (app-estimation hand-off, W1-078). */
+    const chem = battery?.chemistry ?? Chemistry.Flooded;
+    if (!isChemistry(chem)) {
+      set({ telemetry: t });
+      pullIfCrankCountMoved();
+      followTheEngine();
+      return;
+    }
+    const next = stepSoc(prev, {
+      volts: t.volts,
+      amps: t.amps,
+      tempC: t.tempC,
+      dtSeconds: dt,
+      chemistry: chem,
+      // ⚠️ THE FIRMWARE'S OWN FALLBACK, SO THE TWO COUNTERS AGREE. The board
+      // scales its coulomb counter to the commissioned Ah, else CCA/10
+      // (Soc::setCapacity, cross:X-03); this used to divide by a flat 60 Ah
+      // whenever Ah was blank, so the app's percent-per-amp-second differed
+      // from the board's by the ratio of 60 to the real CCA/10. 60 remains
+      // only when there is no rating at all.
+      capacityAh: battery?.rated_ah ?? (battery?.rated_cca ? battery.rated_cca / 10 : 60),
+      // The device's own engine state. Dropping these made every alternator
+      // sample look like a rested battery — see SocStepInput.
+      engineRunning: !!(t.flags & TFlag.ENGINE_RUNNING),
+      charging: !!(t.flags & TFlag.CHARGING),
+    });
+    set({ telemetry: t, liveSoc: next });
+    pullIfCrankCountMoved();
+
+    // Persist every ~30 samples rather than every sample — the estimate must
+    // survive an app restart, but not at the cost of a write per 200 ms.
+    if (++socPersistCounter % 30 === 0) void DB.saveSocState(info.deviceId, next);
+
+    // ⚠️ CAPTURE THE OCV WHILE THE BATTERY IS ACTUALLY RESTED, BECAUSE THAT
+    // WINDOW IS NOT REPRODUCIBLE. socFromOcv() was already being computed
+    // every frame to correct the coulomb counter and then discarded, so the
+    // one direct read of state of charge this product has left no history at
+    // all. Resistance catches plate degradation; OCV drift catches sulfation
+    // and self-discharge, which is a different failure and invisible to the
+    // crank test.
+    //
+    // ⚠️ FOUR HOURS OF QUIET, NOT THIRTY MINUTES (W2-084). At REST.minSeconds
+    // the terminal is still relaxing - 40-60 mV above the settled value, 4-6
+    // SOC points high - and a live row at that rest could block the board's
+    // own guarded 3900 s anchor from superseding it. shouldRecordLiveOcv is
+    // the one definition; stepSoc keeps using REST.minSeconds for its own
+    // correction weight. recordOcv() bounds the rate against what is already
+    // stored, not against a timer in memory, because a parked car rests for
+    // days and this runs twice a second.
+    followTheEngine();
+
+    // `chem` passed isChemistry above, so socFromOcv cannot throw here; a row
+    // with no curve to compute from was already refused with the step.
+    if (shouldRecordLiveOcv(next.restedSeconds, t.flags)) {
+      void DB.recordOcv(info.deviceId, {
+        epochS: Math.floor(now / 1000),
+        volts: t.volts,
+        tempC: t.tempC,
+        soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
+        restedS: Math.round(next.restedSeconds),
+        // Which curve produced `soc` - the BCI table of cross:X-01. A stored
+        // soc is never recomputed, so the row says how it was made.
+        socMethod: 'bci-v1',
+      });
+    }
+  });
+
+  /* ---- the 'up' row: the board's own account of why it is back ---------- *
+   * ⚠️ THE RESET CAUSE WAS READ HERE AND THROWN INTO ONE OVERWRITTEN COLUMN.
+   * STATUS byte 28 carries esp_reset_reason() from firmware 0.26.0; the app
+   * stored it as devices.last_error_code, which the next connect replaced,
+   * and wrote the 'up' row with no reason at all - so after ~355 resets the
+   * database could not say whether one of them was a task watchdog (a
+   * firmware fault) or a brownout (a supply fault). link_events is
+   * append-only, so the cause and the uptime go on every 'up': a per-reboot
+   * history instead of a last-value column (W1-059, W1-083).
+   *
+   * ⚠️ AND A FAILED READ WRITES NOTHING, NOT ZERO. The fallback used to call
+   * setDeviceClock(id, now, 0): clock_uptime_ms = 0 is a claim that the board
+   * had just booted, and resolveEpoch() would date every uptime-stamped crank
+   * against it - wrong by the whole uptime. NULL makes resolveEpoch refuse,
+   * which is the honest direction; the 'up' row records that the status was
+   * unreadable, and why.
+   *
+   * Firmware 0.22-0.25 sends 0 at byte 28, which resetReasonFromWire maps to
+   * null and the reason text reads 'not reported' - never 'code 0'. */
+  let bootUptimeMs: number | null = null;
+  if (gone()) return;
+  try {
+    const st = await transport.readStatus();
+    if (gone()) return;   // the drop handler wrote 'down'; there is no 'up' to record
+    bootUptimeMs = st.uptimeMs;
+    const rr = resetReasonFromWire(st.lastErrorCode);
+    try {
+      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+    } catch { /* the 'up' row below still carries the same facts */ }
+    // ⚠️ AND THE CRASH REPORT RIDES ON THE SAME ROW. Firmware 0.29 says in
+    // DeviceInfo, read a few lines up on this very connect, which task starved
+    // and where each was when the board died (src/domain/crashReport.ts). It
+    // is static for the boot, so this 'up' - the first after the reset - is
+    // where it belongs; null from older firmware stores nothing.
+    const crash = info.lastReset ? ` ${lastResetSummary(info.lastReset)}` : '';
+    await DB.recordLinkEvent(
+      info.deviceId, 'up',
+      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}${crash}`,
+      Math.floor(Date.now() / 1000),
+      { resetReason: rr, uptimeMs: st.uptimeMs, lastReset: info.lastReset ?? null },
+    ).catch(() => {});
+  } catch (e: any) {
+    // ⚠️ A READ THAT FAILED BECAUSE THE LINK DROPPED IS NOT AN 'up'. The
+    // handler has already written 'down' and released the transport; recording
+    // 'up ... status unreadable' after it is the one shape - an 'up' with no
+    // later 'down' - the board-verification step says must not appear.
+    if (gone()) return;
+    await DB.recordLinkEvent(
+      info.deviceId, 'up', `status unreadable: ${e?.message ?? String(e)}`,
+      undefined, { lastReset: info.lastReset ?? null },
+    ).catch(() => {});
+  }
+  noteLinkUp();
+  await get().refreshFleet();
+  if (gone()) return;
+  // ⚠️ A RECONNECT TO A BOARD THAT HAS JUST BOOTED IS WHEN THE "KEEPS
+  // RESTARTING" ALERT CAN BE JUDGED. runAlertPass otherwise runs only at the
+  // end of a completed sync(), and in a reset storm a sync rarely completes -
+  // the one condition the alert exists for is the one that starved it
+  // (appA:APP-03 item 4). Not awaited: the connect must not wait on it.
+  if (isRecentBoot(bootUptimeMs)) {
+    void runAlertPass().then(() => get().refreshFleet()).catch(() => {});
+  }
+
+  // ⚠️ AND A PERIODIC SAFETY NET, BECAUSE ONE SIGNAL IS NOT ENOUGH. The
+  // telemetry trigger below depends on the device's crank counter being
+  // truthful, and it was not: firmware before ca9ddd5 seeded that counter
+  // below its ADC gate, so a board with a dead ADC reported 0 while holding
+  // records on flash. The app compared 0 against its own 0, concluded there
+  // was nothing to fetch, and the user had to press Sync now. Any single edge
+  // can be missed - a dropped frame, a reconnect, a counter that lies - so a
+  // slow unconditional re-check makes every one of those self-heal within a
+  // couple of minutes instead of never.
+  autoSyncTimer = setInterval(() => { void get().syncIfNeeded(true); }, 120000);
+
+  // ⚠️ SYNC ON CONNECT, AND AGAIN WHENEVER THE DEVICE SAYS THERE IS SOMETHING
+  // NEW. sync() had exactly one caller - a button on the vehicle screen - so
+  // connecting downloaded nothing and a crank taken on the driveway stayed on
+  // the board until somebody thought to press it. The device already tells us
+  // in every telemetry frame: crankCount is its lifetime counter, so a value
+  // above the highest seq we hold means there are records to fetch.
+  if (gone()) return;
+  void get().syncIfNeeded();
+}
+
+/* ---------------------------------------------------------------- */
+
 function u32(v: number): Uint8Array {
   const b = new Uint8Array(4);
   new DataView(b.buffer).setUint32(0, v >>> 0, true);
   return b;
 }
 
-/** Evaluate every vehicle against the alert rules and persist what fires. */
+/**
+ * When each sustained condition was first observed, per vehicle, across
+ * passes. In memory on purpose: "sustained for 60 s" is a fact about the
+ * current unbroken run of readings, and a relaunch is a break.
+ */
+const alertFirstSeen = new Map<string, Partial<Record<AlertKind, number>>>();
+
+/**
+ * Evaluate every vehicle against the alert rules and persist what fires.
+ *
+ * ⚠️ THE RULES HAD HYSTERESIS AND THE PASS THREW IT AWAY (W1-073). shouldClear
+ * existed in alerts.ts and nothing called it: every open alert not among this
+ * pass's candidates was resolved, so an alternator reading that crossed 13.6 V
+ * five times raised five alerts. The pass now hands resolveMissingAlerts the
+ * candidates PLUS kindsToKeepOpen - the open kinds whose clear point has not
+ * been reached - and feeds the sustain clock (updateFirstSeen) so a condition
+ * must hold for SUSTAIN seconds before it raises. recentBoots is what
+ * device_unstable counts; zeroed is what lets parasitic_drain accuse the car
+ * at all (never on an unzeroed board, which today is every board).
+ */
 export async function runAlertPass(): Promise<number> {
   const state = useApp.getState();
+  const now = Math.floor(Date.now() / 1000);
   let raised = 0;
   for (const f of state.fleet) {
     if (!f.device) continue;
@@ -1181,7 +1619,11 @@ export async function runAlertPass(): Promise<number> {
       ? await DB.getWaveform(f.device.device_id, cranks[0].seq).catch(() => null)
       : null;
     const live = state.activeDeviceId === f.device.device_id ? state.telemetry : null;
-    const candidates = evaluateAlerts({
+    // Boots inside the trailing window, from the 'up' rows whose uptime said
+    // the board had only just started (appA:APP-03). A failed count is "not
+    // counted", which raises nothing, rather than a zero that would clear.
+    const boots = await DB.countRecentBoots(f.device.device_id, now - UNSTABLE_WINDOW_S).catch(() => null);
+    const base: AlertContext = {
       vehicleName: f.vehicle.name,
       telemetry: live,
       lastCrankWave,
@@ -1190,7 +1632,16 @@ export async function runAlertPass(): Promise<number> {
       recentCranks: cranks,
       installedAt: f.battery?.installed_at ?? null,
       lastSeenAt: f.device.last_seen_at,
-    });
+      now,
+      // null = never read Config from this board; the rule treats it as unzeroed.
+      zeroed: f.device.zeroed == null ? null : f.device.zeroed === 1,
+      firmware: f.device.firmware,
+      recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
+    };
+    const firstSeen = updateFirstSeen(alertFirstSeen.get(f.vehicle.id) ?? {}, sustainObservations(base), now);
+    alertFirstSeen.set(f.vehicle.id, firstSeen);
+    const ctx: AlertContext = { ...base, firstSeen };
+    const candidates = evaluateAlerts(ctx);
     for (const c of candidates) {
       const id = await DB.raiseAlert({
         vehicle_id: f.vehicle.id,
@@ -1212,7 +1663,15 @@ export async function runAlertPass(): Promise<number> {
     // The `continue` above guards the dangerous case - a vehicle whose monitor
     // is absent produces no candidates, and resolving on that would clear every
     // warning a monitor had raised simply by being out of range.
-    await DB.resolveMissingAlerts(f.vehicle.id, candidates.map((c) => c.kind));
+    //
+    // ⚠️ AND KEEP OPEN WHAT HAS NOT CLEARED. An open hysteresis kind is not
+    // resolved merely because it is not a candidate this pass; it stays until
+    // its own clear point (shouldClear) or until it no longer applies.
+    const open = await DB.listOpenAlertKinds(f.vehicle.id);
+    await DB.resolveMissingAlerts(f.vehicle.id, [
+      ...candidates.map((c) => c.kind),
+      ...kindsToKeepOpen(open, candidates, ctx),
+    ]);
   }
   return raised;
 }

@@ -10,7 +10,7 @@
  */
 import {
   isMeasurementGrade, MIN_SOC_FOR_SOH, computeSoh, internalResistance,
-  resistanceAt25C_Cdr, ccaFromResistance,
+  resistanceAt25C_Cdr, ccaFromResistance, baselineFromCranks,
 } from '../src/domain/estimation';
 import { Chemistry, CFlag } from '../src/device/contract';
 
@@ -28,10 +28,11 @@ describe('the 70% SOC gate', () => {
 
   it('REFUSES the real Millennium Falcon cranks - both were about 45% charged', () => {
     // ⚠️ THE CASE THAT PROMPTED THIS. seq 9 (2026-09-27) rested at 12.026 V and
-    // seq 4 (2026-09-25) at 12.071 V. On the flooded curve 70% is 12.36 V, so
-    // both sit near 45-48%. They measured R0 ~9.5 mOhm against an expected-new
-    // ~3.5 mOhm and were being scored as a battery at end of life. They are
-    // not a health measurement at all.
+    // seq 4 (2026-09-25) at 12.071 V. On the BCI flooded curve 70% is 12.408 V
+    // (12.36 V on the table this was written against), so both sit near
+    // 20-27%. They measured R0 ~9.5 mOhm against an expected-new ~3.5 mOhm and
+    // were being scored as a battery at end of life. They are not a health
+    // measurement at all.
     expect(isMeasurementGrade(crank(12.026), Chemistry.Flooded)).toBe(false);
     expect(isMeasurementGrade(crank(12.071), Chemistry.Flooded)).toBe(false);
   });
@@ -66,15 +67,49 @@ describe('Array.filter passes the index, which this signature survives', () => {
     // first element always looked fine and the crash arrived later.
     const five = [crank(12.6), crank(12.6), crank(12.6), crank(12.6), crank(12.6)];
     expect(() => five.filter(isMeasurementGrade)).not.toThrow();
-    expect(five.filter(isMeasurementGrade)).toHaveLength(5);
+    // RE-PINNED 2026-10-01 (APP-03/APP-CHEM): this expected 5, because index 4
+    // was silently graded on the FLOODED curve. 4 is not a chemistry, and a
+    // crank cannot be graded against no curve, so index 4 is now REFUSED; and
+    // indices 1-3 were being graded on AGM/EFB/Gel, which is the bug itself.
+    // The point-free form no longer exists in src/ - computeSoh and
+    // baselineFromCranks pass the real chemistry (asserted below).
+    expect(five.filter(isMeasurementGrade)).toHaveLength(4);
+  });
+
+  it('[source-text] computeSoh and baselineFromCranks no longer call the filter point-free', () => {
+    const fs = require('fs');
+    const src = fs.readFileSync(require.resolve('../src/domain/estimation.ts'), 'utf8');
+    expect(src).not.toMatch(/\.filter\(isMeasurementGrade\)/);
+  });
+
+  it('the live seq 9 crank, five times over, all survive on the real chemistry', () => {
+    // ⚠️ W2-137 VERIFIER: computeSoh called cranks.filter(isMeasurementGrade),
+    // so Array.filter passed the INDEX as the chemistry. 12.43 V at 36.1 C is
+    // 70.9 % on the flooded BCI curve and passes; on the Gel table (index 3)
+    // it is 59 % and was rejected. cranksUsable read 4 of 5 before this fix.
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...crank(12.43, { tempC: 36.1 }), seq: i + 1 }));
+    expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.Flooded }).cranksUsable).toBe(5);
+    // And the same five on an AGM battery are all refused: 12.43 V is 59 % AGM.
+    expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.AGM }).cranksUsable).toBe(0);
+  });
+
+  it('baselineFromCranks grades against the chemistry it is given', () => {
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...crank(12.43, { tempC: 36.1 }), seq: i + 1, iAtVmin: -570 }));
+    expect(baselineFromCranks(five, Chemistry.Flooded)).not.toBeNull();
+    expect(baselineFromCranks(five, Chemistry.AGM)).toBeNull();
   });
 
   it('still honours a chemistry that is passed deliberately', () => {
     // AGM reads 70% at a higher voltage than flooded, so a reading that passes
     // on one curve can fail on the other. If the argument were ignored these
     // would be equal.
-    expect(isMeasurementGrade(crank(12.40), Chemistry.Flooded)).toBe(true);
-    expect(isMeasurementGrade(crank(12.40), Chemistry.AGM)).toBe(false);
+    // RE-PINNED 2026-10-01 (D1): the admitted case was 12.40 V, which is
+    // 69.0 % on the BCI table and now REFUSED - the gate tightened from
+    // 12.36 V to 12.408 V. 12.42 V (71.4 % flooded, 59.0 % AGM) is the
+    // admitted case; 12.40 V stays below as the refused boundary.
+    expect(isMeasurementGrade(crank(12.42), Chemistry.Flooded)).toBe(true);
+    expect(isMeasurementGrade(crank(12.42), Chemistry.AGM)).toBe(false);
+    expect(isMeasurementGrade(crank(12.40), Chemistry.Flooded)).toBe(false);
   });
 });
 

@@ -15,9 +15,22 @@
  * ⚠️ AND IT REFUSES TO ACCUSE AN UNZEROED BOARD. See assessParasitic.
  */
 
-/** Below this a draw is unremarkable on a modern car. */
+/*
+ * ⚠️ THE ONE PARASITIC THRESHOLD TABLE. The alert (alerts.ts), the parked-draw
+ * card (assessParasitic below) and chemistry.ts PARASITIC all read these.
+ * They used to be two tables that agreed on two numbers and not the third,
+ * so the alert could accuse a car the card called normal. chemistry.ts keeps
+ * its milliamp copy for the screens that import it, and
+ * __tests__/parasitic.test.ts asserts it equals these times 1000.
+ */
+/** Below this a draw is unremarkable on a modern car (the ~50 mA industry budget). */
 export const PARASITIC_NORMAL_A = 0.050;
-/** Above this it is worth looking at. Common workshop line is ~85 mA. */
+/**
+ * The common workshop line: above this a key-off draw is worth investigating.
+ * The alert raises its WARN here; the parked-draw card's bands do not use it.
+ */
+export const PARASITIC_CONCERN_A = 0.085;
+/** Above this a parked car is drawing more than it should: band 'high', alert CRITICAL. */
 export const PARASITIC_ELEVATED_A = 0.150;
 /**
  * The current channel's worst-case offset before `zero` is run: +/-20 uV at
@@ -33,7 +46,11 @@ export const PARASITIC_ELEVATED_A = 0.150;
 export const CURRENT_OFFSET_WORST_CASE_A = 0.200;
 
 export interface ParasiticInput {
-  /** Amp-seconds out during quiescent passes only, negative. Null pre-0.21.0. */
+  /**
+   * Amp-seconds during quiescent passes only, negative = out of the battery.
+   * Null pre-0.21.0. Rectified (discharge passes only) before 0.28, signed
+   * net from 0.28 - see parkRestIsNet.
+   */
   parkRestAs: number | null;
   /** Seconds counted into parkRestAs. */
   parkRestSeconds: number | null;
@@ -45,7 +62,25 @@ export interface ParasiticInput {
   zeroed: boolean;
   /** For "flat in N days". Null when the battery was never commissioned. */
   ratedAh: number | null;
+  /**
+   * RawState byte 2 bit 1 (PARK_REST_IS_NET): true when the board integrates
+   * the quiescent current with both signs (firmware 0.28+). false, null or
+   * absent: the older RECTIFIED accumulator, which counts discharge passes
+   * only.
+   *
+   * ⚠️ A RECTIFIED MEAN IS AN UPPER BOUND AND CAN NEVER BE BANDED 'high'.
+   * Zero-mean sensor noise adds only on the discharge side, so it inflates the
+   * figure - about 30 mA at the measured 81 mA noise. It can still clear a car
+   * (an upper bound under the normal line means the real draw is lower), but
+   * it cannot convict one. Unknown is treated as rectified: the direction that
+   * refuses to accuse.
+   */
+  parkRestIsNet?: boolean | null;
 }
+
+/** The caveat every verdict on a rectified (pre-0.28) mean carries. */
+const RECTIFIED_NOTE =
+  'This is an upper bound: this firmware counts only discharge passes, so sensor noise inflates it (~30 mA at the measured 81 mA noise). Firmware 0.28 reports the true net mean.';
 
 export type ParasiticBand = 'normal' | 'elevated' | 'high';
 
@@ -65,6 +100,32 @@ export type ParasiticVerdict =
 
 /** Modules keep talking after key-off; below this a mean means nothing. */
 export const MIN_QUIESCENT_S = 1800;
+
+/**
+ * May the vehicle screen's live "drawing with everything off" caption accuse
+ * the car? (W2-085(b))
+ *
+ * ⚠️ THE SAME GATES AS assessParasitic, ON ONE INSTANT. The caption printed
+ * whatever the telemetry current was, from its own copy of the thresholds:
+ * on an unzeroed board, seconds after key-off, and for a CHARGING current
+ * (it compared the magnitude). Now it needs all of: a zeroed channel (the
+ * worst-case offset is CURRENT_OFFSET_WORST_CASE_A, above every line here),
+ * MIN_QUIESCENT_S of rest, the board saying the car is at rest, and a
+ * DISCHARGE above PARASITIC_CONCERN_A. Unknown zeroed is unzeroed.
+ */
+export function liveDrainConcern(i: {
+  /** Telemetry current, amps, negative = out of the battery; null = no reading. */
+  amps: number | null;
+  /** TFlag.AT_REST. */
+  atRest: boolean;
+  /** Seconds the board has been resting. */
+  restedSeconds: number;
+  /** devices.zeroed === 1. */
+  zeroed: boolean;
+}): boolean {
+  return i.zeroed && i.atRest && i.restedSeconds >= MIN_QUIESCENT_S
+    && i.amps != null && Number.isFinite(i.amps) && -i.amps > PARASITIC_CONCERN_A;
+}
 
 /** Mean quiescent draw in AMPS, positive, or null when it cannot be computed. */
 export function quiescentDrawAmps(i: ParasiticInput): number | null {
@@ -109,26 +170,31 @@ export function assessParasitic(i: ParasiticInput): ParasiticVerdict {
   // ⚠️ THE CALIBRATION GATE COMES BEFORE THE BANDS, NOT AFTER. Deciding a band
   // and then adding a caveat would still put the word "high" on screen next to
   // a number that is within our own measurement offset.
+  const net = i.parkRestIsNet === true;
+  const caveat = net ? '' : ` ${RECTIFIED_NOTE}`;
+
   if (!i.zeroed) {
     return {
       kind: 'uncalibrated',
       drawAmps: draw,
-      detail: `Measured ${fmtMilliamps(draw)}, but this monitor's current channel has never been zeroed - it can be out by up to ${fmtMilliamps(CURRENT_OFFSET_WORST_CASE_A)} either way, which is more than the difference between a healthy car and a faulty one. Run the zero with the battery cable off before treating this as a reading.`,
+      detail: `Measured ${fmtMilliamps(draw)}, but this monitor's current channel has never been zeroed - it can be out by up to ${fmtMilliamps(CURRENT_OFFSET_WORST_CASE_A)} either way, which is more than the difference between a healthy car and a faulty one. Run the zero with the battery cable off before treating this as a reading.${caveat}`,
     };
   }
 
+  // ⚠️ CAPPED AT 'elevated' WHEN THE MEAN IS RECTIFIED - see parkRestIsNet.
   const band: ParasiticBand =
-    draw >= PARASITIC_ELEVATED_A ? 'high'
+    draw >= PARASITIC_ELEVATED_A && net ? 'high'
       : draw >= PARASITIC_NORMAL_A ? 'elevated'
       : 'normal';
   const days = daysToFlat(draw, i.ratedAh);
 
-  const detail =
+  const verdict =
     band === 'high'
       ? `${fmtMilliamps(draw)} is more than a parked car should draw. Something is staying awake${days != null ? `, and at this rate the battery would be too flat to start in about ${fmtDays(days)}` : ''}.`
       : band === 'elevated'
         ? `${fmtMilliamps(draw)} is above what most cars draw parked${days != null ? `, which is about ${fmtDays(days)} to too flat to start` : ''}. Worth watching rather than acting on.`
         : `${fmtMilliamps(draw)} parked, which is normal${days != null ? `. At this rate the battery would last about ${fmtDays(days)}` : ''}.`;
+  const detail = verdict + caveat;
 
   return { kind: 'assessed', drawAmps: draw, band, daysToFlat: days, detail };
 }

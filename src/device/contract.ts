@@ -3,7 +3,7 @@
  * firmware and this app. Changing anything here means changing firmware too.
  *
  * Hardware this is written against (BatteryBuddy V1, traced from the KiCad netlist):
- *   MCU   ESP32-WROOM-32E (DevKitC) — WiFi b/g/n + BLE 4.2
+ *   MCU   ESP32-WROOM-32D on a socketed ESP32-DEVKITC-32D (U3) — WiFi b/g/n + BLE 4.2
  *   ADC   TI ADS131M02 — 2ch, 24-bit, simultaneous-sampling, VSPI
  *           MOSI=GPIO23  MISO=GPIO19  SCLK=GPIO18  CS=GPIO5  DRDY=GPIO4
  *           AIN0 = current  (MAX40056 bidirectional CSA across the shunt)
@@ -90,7 +90,8 @@ export const GATT = {
   /** READ | NOTIFY — OTA progress. 12 bytes, see OTA_STATUS_LAYOUT. */
   OTA_STATUS: B('000a'),
   /**
-   * READ — the RAW estimator accumulators. 80 bytes, see RawEstimatorState.
+   * READ — the RAW estimator accumulators. SIZE.RAW_STATE bytes today (124;
+   * 80/96/104 on older firmware), see RawEstimatorState.
    *
    * ⚠️ ABSENT ON FIRMWARE BEFORE 0.9.0, so a read must be allowed to fail
    * without failing the sync around it. An older board is not broken; it just
@@ -113,6 +114,36 @@ export interface RawEstimatorState {
   /** Packet version. 1 today. */
   version: number;
   anchored: boolean;
+
+  /* ---- byte 2: validity flags, firmware 0.28+ ---------------------------- *
+   * ⚠️ DECODED VERSION-FREE (lead amendment B02). Every 0.22-0.27 board sends
+   * 0 here, and 0.28 initialises the byte with PARK_REST_IS_NET so a 0.28
+   * frame is never 0. So byte 2 == 0 means "this firmware does not say", and
+   * BOTH booleans below are null for it - the app still records that board's
+   * estimator state (Chris's board runs 0.25.0). Anything else is read bit by
+   * bit. See RawFlag.
+   * ----------------------------------------------------------------------- */
+  /** The raw byte, kept for the record. */
+  flags: number;
+  /**
+   * Has the estimator block run at least once with finite volts this boot?
+   * false is a virgin struct whose gains and accumulators are initialisers,
+   * not measurements; null is firmware that cannot say.
+   */
+  estimatorsRan: boolean | null;
+  /**
+   * Is parkRestAs a SIGNED NET integral (0.28+, both signs of quiescent
+   * current counted) or the older rectified "discharge passes only" sum, which
+   * sensor noise inflates? null = cannot say, which the parasitic maths treats
+   * exactly like rectified: an upper bound, never a 'high' verdict.
+   */
+  parkRestIsNet: boolean | null;
+  /**
+   * Byte 3: the board's car-state classifier (CarState), so "running, not
+   * charging" can be shown by name. 0 (Unknown) decodes as null, which is also
+   * what every pre-0.28 board sends.
+   */
+  carState: number | null;
   /** Amp-seconds INTO the battery since the trip began. */
   tripChgAs: number;
   /** Amp-seconds OUT, kept negative. */
@@ -130,8 +161,21 @@ export interface RawEstimatorState {
   stateSavedAt: number;
   /** How many times the board has booted. A jump means it lost power. */
   reboots: number;
-  /** The capacity the tracker is scaled to, from commissioning. */
+  /** The CCA the tracker is scaled from, from commissioning. */
   ratedCca: number | null;
+  /**
+   * Bytes 73-74: the amp-hours the coulomb counter is actually scaled to -
+   * the commissioned Ah, or CCA/10 when none was entered (cross:X-03). The
+   * app's own fallback must make the same choice, and this is how it checks.
+   * 0 on the wire (every 0.22-0.27 board) is null, not 0 Ah. Percent per
+   * amp-second is AS_PER_PERCENT_PER_AH * capacityAh.
+   */
+  capacityAh: number | null;
+  /**
+   * Bytes 100-103: esp_get_minimum_free_heap_size() since boot, the low-water
+   * mark that a free_heap snapshot cannot show (fw:FW-03). 0 = not reported.
+   */
+  minFreeHeap: number | null;
 
   /* ---- how the last OCV was arrived at, and from what ------------------- *
    * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. An OCV extrapolated from three
@@ -206,6 +250,94 @@ export enum OcvMethod {
   Extrapolated = 1,
   /** Rested 12 hours or more, so the terminal voltage IS the OCV. */
   TrueRested = 2,
+  /**
+   * The three windows were flat (every step under the fit's minimum) and NOT
+   * accelerating, so the 45-65 min terminal voltage is published as-is instead
+   * of a fit through noise (cross:X-10, firmware 0.28). A weaker claim than
+   * Extrapolated - the consumer caps its confidence - and a different one, so
+   * it has its own value rather than borrowing 1.
+   */
+  SettledTerminal = 3,
+}
+
+/** RawEstimatorState byte 2 bits. Mirrors live::kRaw* in the firmware. */
+export const RawFlag = {
+  ESTIMATORS_RAN: 1 << 0,
+  PARK_REST_IS_NET: 1 << 1,
+} as const;
+
+/**
+ * Amp-seconds per percent of state of charge, per amp-hour of capacity:
+ * 1 % of C Ah is C/100 Ah = 36 C As. Soc::k25FromAh(ah) = 36 * ah on the board.
+ */
+export const AS_PER_PERCENT_PER_AH = 36;
+
+/**
+ * Mirrors car::State in the firmware's CarState.h. Wire values (RawState byte
+ * 3) - never renumber. Unknown (0) is also what every pre-0.28 board sends.
+ */
+export enum CarState {
+  Unknown = 0,
+  Resting = 1,
+  ParkedActive = 2,
+  KeyOn = 3,
+  Cranking = 4,
+  Charging = 5,
+  RunningNotCharging = 6,
+}
+
+export const CAR_STATE_LABEL: Record<CarState, string> = {
+  [CarState.Unknown]: 'unknown',
+  [CarState.Resting]: 'resting',
+  [CarState.ParkedActive]: 'parked, something drawing',
+  [CarState.KeyOn]: 'key on, engine off',
+  [CarState.Cranking]: 'cranking',
+  [CarState.Charging]: 'running, charging',
+  [CarState.RunningNotCharging]: 'running, NOT charging',
+};
+
+/**
+ * Alternator clearly up: the board's car::Thresholds::chargingVolts (CarState.h).
+ * The one app copy - trips.ts re-exports it and ocvFit.ts defaults to it.
+ * The firmware emits its own value into fixtures/firmware_vectors.json
+ * (chargingVolts) and oneConstantPerQuantity.test.ts reads it, so an edit on
+ * either side fails that side's suite.
+ */
+export const CHARGING_VOLTS = 13.2;
+
+/**
+ * The telemetry flag bits a 0.28 board derives from its car state - a copy of
+ * car::telemetryFlags(State) so the semantics are pinned on this side too and
+ * the simulator emits what hardware does (cross:X-05).
+ *
+ *   ENGINE_RUNNING  Cranking | Charging | RunningNotCharging
+ *   CHARGING        Charging only - so ENGINE_RUNNING without it is the
+ *                   dead-alternator signature, unreachable on 0.22-0.27 boards
+ *                   which set the two together from a voltage threshold
+ *   AT_REST         Resting | ParkedActive, and NEVER while cranking
+ *   KeyOn           neither
+ *   Unknown         the old voltage fallback: > CHARGING_VOLTS -> CHARGING |
+ *                   ENGINE_RUNNING, otherwise AT_REST when volts is finite
+ *
+ * CRANK_IN_PROGRESS, SOC_VALID, SOH_VALID, TIME_SYNCED and CONFIG_VALID are
+ * set from other state and are not this function's business.
+ */
+export function telemetryFlagsForCarState(state: CarState, volts: number | null): number {
+  switch (state) {
+    case CarState.Resting:
+    case CarState.ParkedActive:
+      return TFlag.AT_REST;
+    case CarState.KeyOn:
+      return 0;
+    case CarState.Cranking:
+    case CarState.RunningNotCharging:
+      return TFlag.ENGINE_RUNNING;
+    case CarState.Charging:
+      return TFlag.ENGINE_RUNNING | TFlag.CHARGING;
+    default:
+      if (volts == null || !Number.isFinite(volts)) return 0;
+      return volts > CHARGING_VOLTS ? TFlag.CHARGING | TFlag.ENGINE_RUNNING : TFlag.AT_REST;
+  }
 }
 
 /**
@@ -239,12 +371,12 @@ export enum OtaState {
 export const ADV_NAME_PREFIX = 'BBUD-';
 
 /**
- * The telemetry packet is 28 bytes, so the link MUST negotiate an ATT MTU of at
- * least 31. iOS negotiates 185 automatically; Android needs an explicit
- * requestMTU(247). If MTU stays at the 23-byte default the device falls back to
- * TELEMETRY_COMPACT (see flags) — the app detects this by payload length.
+ * The telemetry packet is 28 bytes, so the link MUST negotiate an ATT MTU above
+ * the 23-byte default. iOS negotiates 185 automatically; Android needs an
+ * explicit requestMTU(247). There is no compact fallback frame on the firmware:
+ * a link stuck at 23 bytes delivers runt notifications, which the codec rejects.
+ * (A MIN_MTU constant used to sit here; nothing read it - appB:APP-DEAD.)
  */
-export const MIN_MTU = 31;
 export const PREFERRED_MTU = 247;
 
 /* ------------------------------------------------------------------ *
@@ -265,7 +397,16 @@ export const CHEMISTRY_LABEL: Record<Chemistry, string> = {
   [Chemistry.Gel]: 'Gel',
 };
 
-/** Telemetry flag bits. */
+/**
+ * Telemetry flag bits. Mirrors TF_* in the firmware's Ble.cpp.
+ *
+ * On CHARGING: the firmware sets it from its car-state classifier; the 0.22-0.27
+ * voltage fallback used 13.2 V, while the app's own CHARGING_VOLTAGE in
+ * src/domain/chemistry.ts is 13.3 V. The two are different thresholds for
+ * different questions (the board's "is the alternator up" versus the app's
+ * "is this terminal voltage surface charge"), noted here so nobody "fixes" one
+ * to match the other - cross:APP-01.
+ */
 export const TFlag = {
   ENGINE_RUNNING: 1 << 0,
   AT_REST: 1 << 1,
@@ -286,6 +427,30 @@ export const CFlag = {
   REST_UNCERTAIN: 1 << 3,
   /** Engine did not start (extended / repeated crank). */
   NO_START: 1 << 4,
+  /**
+   * The record was captured after the current-sign fix (firmware
+   * kCflagPreSignFix is set on records from BEFORE it, i.e. the bit means
+   * "pre-fix" on the board; the app keeps the firmware's bit position and
+   * name). Listed so the next free bit is visibly 1 << 6.
+   */
+  PRE_SIGN_FIX: 1 << 5,
+  /**
+   * The sampler missed conversions during the capture (DRDY gaps), so the
+   * waveform has holes and dV/dI from it is not measurement grade (A12,
+   * firmware 0.28). The app's isMeasurementGrade refuses records carrying it.
+   */
+  SAMPLES_LOST: 1 << 6,
+} as const;
+
+/**
+ * Config byte 28, the calibration provenance flags, as Ble.cpp publishConfig
+ * packs them: voltsCalibrated 0x01 | hasZero 0x02 | complete 0x04. Named so the
+ * decoder stops carrying them as literals (cross:APP-01, W2-099).
+ */
+export const CalFlag = {
+  VOLTS_CALIBRATED: 1 << 0,
+  ZEROED: 1 << 1,
+  COMPLETE: 1 << 2,
 } as const;
 
 export enum Command {
@@ -293,9 +458,17 @@ export enum Command {
   ZeroCoulomb = 0x02,    // u16 soc_permille to anchor the integrator to
   ForceOcv = 0x03,       // no arg
   Reboot = 0x04,
+  /**
+   * Declared on both sides; LOGGED, NOT IMPLEMENTED on the board (Ble.cpp has
+   * a case that prints "factory reset is not implemented" and does nothing -
+   * lead amendment A09). The simulator reboots on it. Wiring socstore::clear()
+   * to it is a product decision recorded in OPEN_WORK, not a bug.
+   */
   FactoryReset = 0x05,
+  /** App-side WiFi opcode. No firmware case; the board ignores it. */
   StartWifiProv = 0x06,
-  SetWifi = 0x07,        // u8 ssidLen, ssid[], u8 pskLen, psk[]
+  /** u8 ssidLen, ssid[], u8 pskLen, psk[]. App-side WiFi opcode; no firmware case. */
+  SetWifi = 0x07,
   ClearCranks = 0x08,
   SetStreamRate = 0x09,  // u16 ms  (0 = stop streaming)
   /**
@@ -314,7 +487,11 @@ export enum Command {
   OtaFinish = 0x0b,
   /** No argument. Nothing to undo — the partial image never left the inactive partition. */
   OtaAbort = 0x0c,
-  /** u32 seq. The phone has RECEIVED every crank up to this. Does not authorise anything. */
+  /**
+   * u32 seq. The phone has RECEIVED every crank up to this. Does not authorise
+   * anything. Implemented on the board (Store::setAckedSeq); NOT sent by the
+   * app today - only SetDurableSeq moves a watermark from here.
+   */
   SetAckedSeq = 0x0d,
   /**
    * u32 seq. The phone has confirmed the CLOUD holds every crank up to this.
@@ -362,7 +539,19 @@ export enum BulkOp {
   ListCranks = 0x01,     // u32 sinceSeq
   CrankWaveform = 0x02,  // u32 seq
   Samples = 0x03,        // u32 sinceEpoch, u32 untilEpoch
-  Ack = 0x10,            // u16 chunkIndex  (flow control)
+  /**
+   * RESERVED. The firmware discards it (`if (op == BULK_ACK) return;`) and the
+   * app no longer sends it - the device paces itself. Kept in the enum so the
+   * value cannot be reassigned to something the board WOULD act on. Its
+   * argument width on the wire is u32 like every bulk argument, not u16.
+   */
+  Ack = 0x10,
+  /**
+   * Cancel the transfer in progress. Honoured by 0.25.0+ (sets g_bulk_cancel);
+   * a harmless no-op on 0.22. The app sends it ONLY when it abandons a
+   * transfer, never on success - an Abort after a completed transfer would
+   * cancel the board's NEXT one.
+   */
   Abort = 0x1f,
 }
 
@@ -398,12 +587,41 @@ export const SIZE = {
   WAVEFORM_SAMPLE: 4,
   /** u32 epoch + u16 v_cv + i16 i_da + i16 t_cc + u16 soc */
   LOG_SAMPLE: 12,
+  /**
+   * RawEstimatorState as firmware 0.21.0+ sends it. ⚠️ THE CRC IS SEALED AT
+   * SIZE-2 AND MOVES WITH THE FRAME, so the app build that understands a new
+   * length must reach phones BEFORE the firmware that emits it is flashed -
+   * see __tests__/rawStateFrameGrowth.test.ts.
+   */
+  RAW_STATE: 124,
 } as const;
 
-/** Waveform points stored per crank event. The device samples the crank at full
- *  rate and decimates to this many points, preserving the voltage minimum in
- *  each bucket so the dip survives decimation. */
+/**
+ * The older RawState lengths decodeRawState still accepts: 80 before firmware
+ * 0.11.0, 96 before 0.17.0, 104 before 0.21.0. A board on any of them is not
+ * broken - it has less to say - and every field it does carry keeps its offset.
+ */
+export const RAW_STATE_LEGACY: readonly number[] = [80, 96, 104];
+
+/**
+ * Waveform points per crank in the SIMULATOR ONLY. The firmware stores 8192
+ * points (kWaveformPoints) at one ADC conversion per point and halves the
+ * bucket width when that fills, so a real record's point count is whatever the
+ * crank needed - see CrankEvent.bucketMs. This constant sizes synthetic traces
+ * in simEngine.ts and nothing on the wire depends on it (cross:APP-01, W2-092).
+ */
 export const WAVEFORM_POINTS = 256;
+
+/**
+ * Waveforms the board keeps on flash: kMaxCranksOnDisk = 12 in the firmware's
+ * Store.h. This is the RETRIEVABLE depth - a trace not collected before twelve
+ * more cranks is overwritten - and it is distinct from DeviceInfo.crankCapacity,
+ * which is the RAM summary ring (kCrankCapacity = 8) and keeps that meaning so
+ * older firmware stays correct. 512 crank summaries also exist on flash and are
+ * served by firmware 0.28+ (FW-02); they are not advertised here until the app
+ * reads them.
+ */
+export const DEVICE_WAVEFORM_SLOTS = 12;
 
 /* ------------------------------------------------------------------ *
  * Decoded shapes — what the rest of the app actually consumes.
@@ -418,18 +636,82 @@ export interface DeviceInfo {
   hardware: string;   // "V1"
   /** Max simultaneous-sample rate the firmware is configured for, Hz. */
   sampleRateHz: number;
-  /** Capacity of the on-device crank ring buffer. */
+  /**
+   * Slots in the device's RAM summary ring (kCrankCapacity = 8), NOT how many
+   * starts it remembers: twelve waveforms (DEVICE_WAVEFORM_SLOTS) and 512
+   * summaries live on flash. Byte 14 keeps this meaning for older firmware.
+   */
   crankCapacity: number;
   /**
    * SPI flash on the module, in MB. 0 on firmware before 0.19.0.
    *
    * ⚠️ IT DECIDES WHETHER WiFi IS POSSIBLE AT ALL. The image with WiFi + TLS
-   * measures 1.888 MB against a 1.5 MB app slot on a 4 MB part, so a 4 MB
-   * module cannot carry it with dual OTA. The module is SOCKETED (U3 is an
-   * ESP32-DevKitC on 19-pin headers), so this can change without touching the
-   * PCB - which makes it worth reporting rather than assuming.
+   * measures 1,887,965 B (1.80 MiB) against the 1.5 MiB (1,572,864 B) slot,
+   * so a 4 MB module cannot carry it with dual OTA. The module is SOCKETED
+   * (U3 is an ESP32-DEVKITC-32D on two 19-pin headers), so this can change
+   * without touching the PCB - which makes it worth reporting rather than
+   * assuming.
    */
   flashMb: number;
+  /**
+   * Why the board last reset, as it worked out at boot (bytes 16-29, firmware
+   * 0.29.0+). null when byte 17 bit0 is clear - every firmware before 0.29
+   * sends zeros there - which means "this firmware does not say", never "no
+   * reset". Optional so a hand-built DeviceInfo (the simulator, a test) need
+   * not carry one; the decoder always sets it.
+   */
+  lastReset?: LastReset | null;
+}
+
+/**
+ * DeviceInfo byte 17: what the crash report contains. The values are the
+ * firmware's crash::kFlag* (src/CrashReport.h), pinned one by one in
+ * __tests__/crashReport.test.ts against the firmware's own JSON.
+ */
+export const CrashFlag = {
+  /** Always set from 0.29.0. Clear = older firmware, the other 13 bytes are not a report. */
+  PRESENT: 0x01,
+  /** esp_core_dump_get_summary() succeeded, so excPc is real. */
+  CORE_SUMMARY_OK: 0x02,
+  /** The phases, bulk op and deciseconds describe THIS death. */
+  CRUMBS_VALID: 0x04,
+  STARVED_LOOP: 0x08,
+  STARVED_SAMPLER: 0x10,
+  /** Neither of ours starved: IDLE0, reported by elimination. */
+  STARVED_IDLE0: 0x20,
+  /** A core dump exists but this reset writes none: it is from an EARLIER crash. */
+  COREDUMP_STALE: 0x40,
+  WAS_CONNECTED: 0x80,
+} as const;
+
+/** DeviceInfo bytes 16-29: the board's own account of its last reset. */
+export interface LastReset {
+  /** esp_reset_reason() this boot (byte 16); null for 0 (ESP_RST_UNKNOWN). */
+  resetReason: number | null;
+  /** Byte 17 as sent; the booleans below are its bits. */
+  flags: number;
+  coreSummaryOk: boolean;
+  crumbsValid: boolean;
+  starvedLoop: boolean;
+  starvedSampler: boolean;
+  starvedIdle0: boolean;
+  coredumpStale: boolean;
+  wasConnected: boolean;
+  /** crash::LoopPhase / BlePhase / SamplerPhase (bytes 18-20); names in domain/crashReport.ts. */
+  loopPhase: number;
+  blePhase: number;
+  samplerPhase: number;
+  /** BulkOp in flight at death (byte 21), 0 = none. */
+  bulkOp: number;
+  /** The core dump's exception PC (bytes 22-25), null when 0 (no summary). */
+  excPc: number | null;
+  /**
+   * Seconds from the last connect / the last bulk request to death (bytes
+   * 26-29 are deciseconds). null at 0xFFFF: not connected, or no request this
+   * session. 0xFFFE is saturation, so 6553.4 s means "at least".
+   */
+  sinceConnectS: number | null;
+  sinceBulkS: number | null;
 }
 
 export interface Telemetry {
@@ -484,8 +766,32 @@ export interface DeviceConfig {
   zeroed: boolean;
   /** Both of the above. What commissioning should gate on. */
   calibrationComplete: boolean;
-  /** Board temperature when the zero was taken; the offset drifts ~5 mA/degC from it. */
+  /**
+   * Board temperature when the zero was taken; the offset drifts ~5 mA/degC
+   * from it. Byte 29 as int8; -128 (0x80) is "unknown" and decodes null.
+   * ⚠️ 0.22-0.27 boards clamp a NaN zero temperature to 127, not 0x80, so a
+   * reading of 127 C from one of them is the sentinel the firmware got wrong;
+   * 0.28 writes 0x80 and clamps real values to -127..127.
+   */
   zeroTempC: number | null;
+
+  /* ---- ADC provenance, bytes 30-37, firmware 0.28+ (fw:FW-08) ------------ *
+   * Byte 30 is a flag byte whose bit 7 says the rest are populated; every
+   * earlier board sends zeros here, so without bit 7 the fields below are null
+   * rather than a confident "0 reinits, 0 bad frames".
+   * ----------------------------------------------------------------------- */
+  /** Byte 30 bit 7. False on every board before 0.28. */
+  adcFlagsPresent: boolean;
+  /** Byte 30 bit 0: the ADS131M02's frame CRC was proven against real frames. */
+  crcProven: boolean | null;
+  /** Byte 30 bit 1: the firmware is enforcing that CRC on every frame. */
+  crcEnforced: boolean | null;
+  /** Byte 31: ADC re-initialisations since boot (the zero-frames watchdog), saturating. */
+  reinits: number | null;
+  /** Bytes 32-33: frames rejected by CRC since boot, saturating. */
+  crcBad: number | null;
+  /** Bytes 34-35: the current-channel zero in ADC counts (Calib.currentZeroCounts), int16. */
+  zeroCounts: number | null;
 }
 
 export interface DeviceStatus {
@@ -493,6 +799,13 @@ export interface DeviceStatus {
   ssid: string | null;
   rssi: number | null;
   ip: string | null;
+  /**
+   * Bytes 28-29: esp_reset_reason() of the running boot, on firmware >= 0.26.0.
+   * 0 = not reported (and ESP_RST_UNKNOWN); 1 POWERON is a normal power-up;
+   * 4 PANIC, 5 INT_WDT, 6 TASK_WDT, 7 WDT and 9 BROWNOUT are faults. The name
+   * is historical - it was a WiFi error slot - and src/domain/resetReason.ts
+   * owns the mapping to words (lead amendment A18).
+   */
   lastErrorCode: number;
   uptimeMs: number;
   freeHeap: number;
@@ -562,22 +875,37 @@ export interface WaveformPoint {
   amps: number;
 }
 
-/** One row of the device's slow log — written every LOG_INTERVAL_S while awake. */
+/**
+ * One row of the device's slow log — written every LOG_INTERVAL_S while awake.
+ * 12 bytes on the wire and on flash: u32 epoch, u16 millivolts, i16 deci-amps,
+ * i16 centi-degrees, u16 permille SOC (0xffff = not computed).
+ */
 export interface LogSample {
   epochS: number;
   volts: number;
+  /**
+   * Amps, from a DECI-AMP field: the LSB is 100 mA (cross:X-09, D7). A 200 mA
+   * parasitic fault is two counts and a healthy 30 mA draw is zero, so this
+   * series is NOT where parasitic draw is measured - the board integrates that
+   * in double (RawEstimatorState.parkRestAs). Rounded to nearest on the board.
+   */
   amps: number;
-  tempC: number;
+  /**
+   * Degrees C, or null when the board had no temperature sensor answering:
+   * firmware 0.28+ writes INT16_MIN (-32768) for that, the same sentinel
+   * telemetry uses. ⚠️ 0.22-0.27 BOARDS WRITE 0 INSTEAD, which cannot be told
+   * from a real 0.00 C; the decoder keeps it as 0 rather than guess.
+   */
+  tempC: number | null;
   soc: number | null;
 }
 
 /* ------------------------------------------------------------------ *
- * WiFi (LAN) API — served by the ESP32 once provisioned.
- * mDNS service: _batterybuddy._tcp on port 80, TXT record id=<deviceId>
+ * WiFi (LAN) API — a design sketch, not a shipped surface. No firmware has
+ * WiFi (it does not fit a 4 MB module, OPEN_WORK section G) and nothing in
+ * the app reads these routes. MDNS_SERVICE and HTTP_PORT were deleted as dead
+ * exports (appB:APP-DEAD); the route table stays as the record of the plan.
  * ------------------------------------------------------------------ */
-
-export const MDNS_SERVICE = '_batterybuddy._tcp';
-export const HTTP_PORT = 80;
 
 export const HTTP = {
   info: '/api/info',

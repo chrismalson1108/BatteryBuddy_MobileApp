@@ -10,12 +10,18 @@
 import {
   CONTRACT_VERSION,
   MIN_CONTRACT_VERSION,
+  CFlag,
+  CalFlag,
   Chemistry,
+  RAW_STATE_LEGACY,
   SIZE,
+  TFlag,
   WifiState,
   type CrankEvent,
   type DeviceConfig,
   type DeviceInfo,
+  type LastReset,
+  CrashFlag,
   type DeviceStatus,
   type LogSample,
   type Telemetry,
@@ -23,6 +29,7 @@ import {
   OTA_STATUS_LAYOUT,
   type RawEstimatorState,
   OcvMethod,
+  RawFlag,
 } from './contract';
 
 /* ----------------------------- CRC-16/CCITT ----------------------------- */
@@ -126,7 +133,64 @@ export function decodeDeviceInfo(bytes: Uint8Array): DeviceInfo {
     crankCapacity: dv.getUint16(14, true),
     // 0 means "this firmware does not say", not "no flash".
     flashMb: dv.getUint8(5),
+    lastReset: decodeLastReset(dv),
   };
+}
+
+/** 0xFFFF on the wire: not connected at death, or no bulk request this session. */
+const DS_UNKNOWN = 0xffff;
+
+/**
+ * Bytes 16-29, the crash report (firmware 0.29.0, src/CrashReport.h).
+ *
+ * ⚠️ BYTE 17 BIT0 IS THE ONLY THING THAT SAYS THESE BYTES ARE A REPORT. Every
+ * firmware before 0.29 sends zeros at 16-29, and the firmware sets PRESENT
+ * unconditionally from 0.29, so a clear bit0 is "this board does not say" -
+ * whatever else the bytes hold. Decoding the zeros instead would report every
+ * 0.25.0 boot as "reset reason unknown, stuck in Idle / None / Top", which is
+ * a plausible diagnosis built from nothing.
+ */
+function decodeLastReset(dv: DataView): LastReset | null {
+  const flags = dv.getUint8(17);
+  if (!(flags & CrashFlag.PRESENT)) return null;
+  const pc = dv.getUint32(22, true);
+  const ds = (o: number) => {
+    const v = dv.getUint16(o, true);
+    return v === DS_UNKNOWN ? null : v / 10;
+  };
+  return {
+    resetReason: dv.getUint8(16) || null,
+    flags,
+    coreSummaryOk: !!(flags & CrashFlag.CORE_SUMMARY_OK),
+    crumbsValid: !!(flags & CrashFlag.CRUMBS_VALID),
+    starvedLoop: !!(flags & CrashFlag.STARVED_LOOP),
+    starvedSampler: !!(flags & CrashFlag.STARVED_SAMPLER),
+    starvedIdle0: !!(flags & CrashFlag.STARVED_IDLE0),
+    coredumpStale: !!(flags & CrashFlag.COREDUMP_STALE),
+    wasConnected: !!(flags & CrashFlag.WAS_CONNECTED),
+    loopPhase: dv.getUint8(18),
+    blePhase: dv.getUint8(19),
+    samplerPhase: dv.getUint8(20),
+    bulkOp: dv.getUint8(21),
+    excPc: pc === 0 ? null : pc,
+    sinceConnectS: ds(26),
+    sinceBulkS: ds(28),
+  };
+}
+
+function encodeLastReset(dv: DataView, r: LastReset): void {
+  const ds = (s: number | null) =>
+    s == null ? DS_UNKNOWN : Math.min(0xfffe, Math.max(0, Math.round(s * 10)));
+  dv.setUint8(16, r.resetReason ?? 0);
+  // `flags` is the wire byte; PRESENT is forced so a report always reads back as one.
+  dv.setUint8(17, (r.flags | CrashFlag.PRESENT) & 0xff);
+  dv.setUint8(18, r.loopPhase);
+  dv.setUint8(19, r.blePhase);
+  dv.setUint8(20, r.samplerPhase);
+  dv.setUint8(21, r.bulkOp);
+  dv.setUint32(22, r.excPc ?? 0, true);
+  dv.setUint16(26, ds(r.sinceConnectS), true);
+  dv.setUint16(28, ds(r.sinceBulkS), true);
 }
 
 export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
@@ -140,6 +204,8 @@ export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
   dv.setUint8(5, v.flashMb ?? 0);
   dv.setUint16(12, v.sampleRateHz, true);
   dv.setUint16(14, v.crankCapacity, true);
+  // No report -> bytes 16-29 stay zero, exactly what firmware before 0.29 sends.
+  if (v.lastReset) encodeLastReset(dv, v.lastReset);
   return seal(b);
 }
 
@@ -179,8 +245,8 @@ export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Tel
     // temperature, so that is not a cosmetic wrong number - it silently
     // rewrites the battery's health.
     tempC: dv.getInt16(14, true) === -32768 ? null : dv.getInt16(14, true) / 100,
-    soc: flags & 0x10 ? socRaw / 1000 : null,
-    soh: flags & 0x20 ? sohRaw / 1000 : null,
+    soc: flags & TFlag.SOC_VALID ? socRaw / 1000 : null,
+    soh: flags & TFlag.SOH_VALID ? sohRaw / 1000 : null,
     netAh: dv.getInt32(20, true) / 1000,
     crankCount: dv.getUint16(24, true),
     flags,
@@ -214,7 +280,16 @@ export function encodeTelemetry(t: Telemetry, version = CONTRACT_VERSION): Uint8
 export function decodeConfig(bytes: Uint8Array): DeviceConfig {
   const dv = checkFrame('Config', bytes, SIZE.CONFIG);
   const installed = dv.getUint32(8, true);
+  // ⚠️ BYTE 30 BIT 7 SAYS WHETHER 31-37 MEAN ANYTHING. Every board before 0.28
+  // sends zeros there, and "0 re-inits, 0 bad frames, CRC not proven" would be
+  // a confident claim about a board that said nothing (fw:FW-08).
+  const adc = dv.getUint8(30);
+  const adcPresent = (adc & 0x80) !== 0;
   return {
+    // ⚠️ THE RAW BYTE, NOT A CORRECTED ONE. A value outside 0-3 is kept as it
+    // arrived; the consumer validates with isChemistry() and says "chemistry
+    // unknown". Substituting Flooded here would make a corrupt byte produce a
+    // plausible state of charge (appB:APP-CHEM item 3, as the lane has it).
     chemistry: dv.getUint8(1) as Chemistry,
     ratedCca: dv.getUint16(2, true),
     ratedAh: dv.getUint16(4, true),
@@ -227,12 +302,18 @@ export function decodeConfig(bytes: Uint8Array): DeviceConfig {
     // iOffsetUa at 28 for as long as the firmware has written calibratedAt and
     // a flag byte there. Nothing consumed them, so the drift was silent.
     calibratedAt: dv.getUint32(24, true),
-    voltsCalibrated: (dv.getUint8(28) & 0x01) !== 0,
-    zeroed: (dv.getUint8(28) & 0x02) !== 0,
-    calibrationComplete: (dv.getUint8(28) & 0x04) !== 0,
+    voltsCalibrated: (dv.getUint8(28) & CalFlag.VOLTS_CALIBRATED) !== 0,
+    zeroed: (dv.getUint8(28) & CalFlag.ZEROED) !== 0,
+    calibrationComplete: (dv.getUint8(28) & CalFlag.COMPLETE) !== 0,
     // A zero taken with a dead temperature sensor stores -128 as "unknown";
     // reporting that as a real -128 degC would make every drift estimate wild.
     zeroTempC: dv.getInt8(29) === -128 ? null : dv.getInt8(29),
+    adcFlagsPresent: adcPresent,
+    crcProven: adcPresent ? (adc & 0x01) !== 0 : null,
+    crcEnforced: adcPresent ? (adc & 0x02) !== 0 : null,
+    reinits: adcPresent ? dv.getUint8(31) : null,
+    crcBad: adcPresent ? dv.getUint16(32, true) : null,
+    zeroCounts: adcPresent ? dv.getInt16(34, true) : null,
   };
 }
 
@@ -253,16 +334,18 @@ export function encodeConfig(c: DeviceConfig, version = CONTRACT_VERSION): Uint8
   dv.setUint32(12, c.shuntMicroOhm, true);
   dv.setInt32(16, c.vGainPpm, true);
   dv.setInt32(20, c.vOffsetUv, true);
-  // ⚠️ 24-29 ARE READ-ONLY PROVENANCE AND ARE SENT AS ZERO. The firmware
+  // ⚠️ 24-37 ARE READ-ONLY PROVENANCE AND ARE SENT AS ZERO. The firmware
   // deliberately ignores everything past the nameplate on a write - "the
   // device is the authority on its own calibration, the app on the battery's
   // nameplate" (ConfigCallbacks) - so echoing the values back would be
-  // pretending to set something that cannot be set from here.
+  // pretending to set something that cannot be set from here. That includes
+  // the 0.28 ADC provenance at 30-37: bit 7 of byte 30 stays clear.
   dv.setUint32(24, 0, true);
   dv.setUint8(28, 0);
   dv.setUint8(29, 0);
   dv.setUint16(30, 0, true);
   dv.setUint16(32, 0, true);
+  dv.setUint32(34, 0, true);
   return seal(b);
 }
 
@@ -279,6 +362,7 @@ export function decodeStatus(bytes: Uint8Array): DeviceStatus {
     rssi: dv.getInt8(2) === 0 ? null : dv.getInt8(2),
     ssid: ssidLen ? ssid : null,
     ip: ip === 0 ? null : [ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, (ip >>> 24) & 255].join('.'),
+    // esp_reset_reason() on firmware >= 0.26.0; 0 = not reported, 1 = POWERON.
     lastErrorCode: dv.getUint16(28, true),
     uptimeMs: dv.getUint32(30, true),
     freeHeap: dv.getUint32(34, true),
@@ -336,7 +420,7 @@ export function decodeCrankEvent(
     durationMs: dv.getUint32(24, true),
     rInt: dv.getUint32(28, true) / 1e6,
     ccaEst: dv.getUint16(32, true),
-    tempC: flags & 0x04 ? dv.getInt16(34, true) / 100 : null,
+    tempC: flags & CFlag.TEMP_VALID ? dv.getInt16(34, true) / 100 : null,
     sampleCount: dv.getUint16(36, true),
     // The waveform's time axis, from firmware that records one. 0 means the
     // device predates it and decodeWaveform falls back to its old estimate.
@@ -462,11 +546,15 @@ export function decodeLogSamples(bytes: Uint8Array): LogSample[] {
   for (let i = 0; i < n; i++) {
     const o = i * SIZE.LOG_SAMPLE;
     const soc = dv.getUint16(o + 10, true);
+    const tcc = dv.getInt16(o + 8, true);
     out[i] = {
       epochS: dv.getUint32(o, true),
       volts: dv.getUint16(o + 4, true) / 1000,
       amps: dv.getInt16(o + 6, true) / 10,
-      tempC: dv.getInt16(o + 8, true) / 100,
+      // ⚠️ INT16_MIN IS "NO SENSOR" (firmware 0.28+), the same sentinel
+      // telemetry has carried since 0.1x. 0.22-0.27 wrote 0 for the same
+      // condition; that stays 0 - the decoder reads the wire, it does not guess.
+      tempC: tcc === -32768 ? null : tcc / 100,
       soc: soc === 0xffff ? null : soc / 1000,
     };
   }
@@ -481,7 +569,7 @@ export function encodeLogSamples(samples: LogSample[]): Uint8Array {
     dv.setUint32(o, s.epochS, true);
     dv.setUint16(o + 4, Math.max(0, Math.min(65535, Math.round(s.volts * 1000))), true);
     dv.setInt16(o + 6, Math.max(-32768, Math.min(32767, Math.round(s.amps * 10))), true);
-    dv.setInt16(o + 8, Math.round(s.tempC * 100), true);
+    dv.setInt16(o + 8, s.tempC == null ? -32768 : Math.round(s.tempC * 100), true);
     dv.setUint16(o + 10, s.soc == null ? 0xffff : Math.round(s.soc * 1000), true);
   });
   return b;
@@ -501,18 +589,21 @@ export function encodeCommand(cmd: number, arg?: Uint8Array): Uint8Array {
 /**
  * OTA progress, 12 bytes. See OTA_STATUS_LAYOUT.
  *
- * ⚠️ NOT PUT THROUGH checkFrame. Every other packet here is a fixed size the
- * device has always sent, so a wrong length means a contract mismatch worth
- * throwing over. This one is read in a loop DURING a transfer, and throwing
- * mid-update over a short read would abandon an image that is landing fine.
- * A short packet is treated as "no progress information", which the driver
- * handles: it resyncs again and stalls out with a byte count if the device
- * really has stopped.
+ * ⚠️ NOT PUT THROUGH checkFrame, AND A SHORT READ IS null, NOT ZEROS. Every
+ * other packet here is a fixed size the device has always sent, so a wrong
+ * length means a contract mismatch worth throwing over. This one is read in a
+ * loop DURING a transfer, and throwing mid-update over a short read would
+ * abandon an image that is landing fine.
+ *
+ * It used to return {state: 0, received: 0, ...} for a short buffer, and the
+ * comment beside it claimed the driver treated that as "no information". It
+ * did not: received = 0 is a real answer (the device has nothing yet), so the
+ * driver rewound `sent` to 0 and re-sent the whole image into a device that
+ * only accepts the exact next offset (W1-061). null is unambiguous, and the
+ * driver skips the resync entirely on it.
  */
-export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: number; total: number; errLen: number } {
-  if (bytes.length < OTA_STATUS_LAYOUT.SIZE) {
-    return { state: 0, received: 0, total: 0, errLen: 0 };
-  }
+export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: number; total: number; errLen: number } | null {
+  if (bytes.length < OTA_STATUS_LAYOUT.SIZE) return null;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return {
     state: dv.getUint8(OTA_STATUS_LAYOUT.STATE),
@@ -522,8 +613,21 @@ export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: n
   };
 }
 
+/** The inverse, for the golden vector (contractVectors.test.ts). No CRC: the firmware
+ *  sends this packet bare (notifyOtaStatus), 12 bytes, nothing after errLen. */
+export function encodeOtaStatus(s: { state: number; received: number; total: number; errLen: number }): Uint8Array {
+  const b = new Uint8Array(OTA_STATUS_LAYOUT.SIZE);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(OTA_STATUS_LAYOUT.STATE, s.state);
+  dv.setUint32(OTA_STATUS_LAYOUT.RECEIVED, s.received >>> 0, true);
+  dv.setUint32(OTA_STATUS_LAYOUT.TOTAL, s.total >>> 0, true);
+  dv.setUint8(OTA_STATUS_LAYOUT.ERR_LEN, s.errLen);
+  return b;
+}
+
 /**
- * The raw estimator accumulators, 80 bytes.
+ * The raw estimator accumulators, SIZE.RAW_STATE bytes (see the length note
+ * inside for the three older sizes).
  *
  * ⚠️ NaN IS THE "NOT COMPUTED" MARKER AND MUST BECOME null, NOT 0. A gain of
  * zero is a meaningful (catastrophic) efficiency and a rested voltage of zero
@@ -550,18 +654,32 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
   // which on a 124-byte frame is padding, and throws. So the OTA carrying a
   // new length must reach phones BEFORE the firmware that emits it is flashed
   // - see __tests__/rawStateFrameGrowth.test.ts.
-  const park_ = bytes.length >= 124;
-  const rest_ = bytes.length >= 104;
-  const long_ = bytes.length >= 96;
-  const dv = checkFrame('RawState', bytes, park_ ? 124 : rest_ ? 104 : long_ ? 96 : 80);
+  const [LEN_80, LEN_96, LEN_104] = RAW_STATE_LEGACY;
+  const park_ = bytes.length >= SIZE.RAW_STATE;
+  const rest_ = bytes.length >= LEN_104;
+  const long_ = bytes.length >= LEN_96;
+  const dv = checkFrame('RawState', bytes,
+    park_ ? SIZE.RAW_STATE : rest_ ? LEN_104 : long_ ? LEN_96 : LEN_80);
   const f = (o: number): number | null => {
     const v = dv.getFloat32(o, true);
     return Number.isFinite(v) ? v : null;
   };
   const arr = (o: number) => [0, 1, 2, 3].map((i) => f(o + i * 4) ?? NaN);
+  // ⚠️ BYTE 2 IS DECODED VERSION-FREE (lead amendment B02). 0 means "this
+  // firmware does not say" - every 0.22-0.27 board sends 0 and 0.28 never
+  // does, because it initialises the byte with PARK_REST_IS_NET. So 0 yields
+  // null for both booleans and the frame is STILL a valid estimator state.
+  const flags = dv.getUint8(2);
+  const carState = dv.getUint8(3);
+  const u16orNull = (o: number) => { const v = dv.getUint16(o, true); return v === 0 ? null : v; };
+  const u32orNull = (o: number) => { const v = dv.getUint32(o, true); return v === 0 ? null : v; };
   return {
     version: dv.getUint8(0),
     anchored: dv.getUint8(1) !== 0,
+    flags,
+    estimatorsRan: flags === 0 ? null : (flags & RawFlag.ESTIMATORS_RAN) !== 0,
+    parkRestIsNet: flags === 0 ? null : (flags & RawFlag.PARK_REST_IS_NET) !== 0,
+    carState: carState === 0 ? null : carState,
     // The trip accumulators are never "unknown" — zero is a real answer, so
     // these two do NOT go through f().
     tripChgAs: dv.getFloat32(4, true),
@@ -576,18 +694,67 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
     reboots: dv.getUint32(64, true),
     ratedCca: f(68),
     ocvMethod: long_ ? (dv.getUint8(72) as OcvMethod) : OcvMethod.None,
+    // Bytes 73-74 were padding after ocvMethod until 0.28 (cross:X-03).
+    capacityAh: long_ ? u16orNull(73) : null,
     ocvV0: long_ ? f(76) : null,
     ocvV1: long_ ? f(80) : null,
     ocvV2: long_ ? f(84) : null,
     ocvExtrapolated: long_ ? f(88) : null,
     resting: rest_ ? dv.getUint8(92) !== 0 : null,
     restedS: rest_ ? dv.getUint32(96, true) : null,
+    // Bytes 100-103 were the hole between restedS and parkAs until 0.28 (fw:FW-03).
+    minFreeHeap: park_ ? u32orNull(100) : null,
     parkAs: park_ ? dv.getFloat32(104, true) : null,
     parkSeconds: park_ ? dv.getUint32(108, true) : null,
     parkRestAs: park_ ? dv.getFloat32(112, true) : null,
     parkRestSeconds: park_ ? dv.getUint32(116, true) : null,
     parkOpen: park_ ? dv.getUint8(120) !== 0 : null,
   };
+}
+
+/**
+ * The inverse of decodeRawState for the 124-byte layout, written so the
+ * simulator produces the bytes hardware does and so the goldens in
+ * __tests__/fixtures/firmware_vectors.json can be built from the contract
+ * offsets. Mirrors Ble.cpp publishRawState field for field: null floats go out
+ * as NaN (the device's own "not computed"), null integers as 0.
+ */
+export function encodeRawState(r: RawEstimatorState): Uint8Array {
+  const b = new Uint8Array(SIZE.RAW_STATE);
+  const dv = new DataView(b.buffer);
+  const f32 = (o: number, v: number | null | undefined) => dv.setFloat32(o, v == null ? NaN : v, true);
+  dv.setUint8(0, r.version);
+  dv.setUint8(1, r.anchored ? 1 : 0);
+  dv.setUint8(2, r.flags & 0xff);
+  dv.setUint8(3, r.carState ?? 0);
+  dv.setFloat32(4, r.tripChgAs, true);
+  dv.setFloat32(8, r.tripDsgAs, true);
+  for (let i = 0; i < 4; i++) {
+    f32(12 + i * 4, r.gainsChg[i]);
+    f32(28 + i * 4, r.gainsDsg[i]);
+  }
+  f32(44, r.lastOcvVolts);
+  f32(48, r.lastOcvTempC);
+  dv.setUint32(52, r.lastOcvEpoch >>> 0, true);
+  dv.setUint32(56, r.lastOcvRestedS >>> 0, true);
+  dv.setUint32(60, r.stateSavedAt >>> 0, true);
+  dv.setUint32(64, r.reboots >>> 0, true);
+  f32(68, r.ratedCca);
+  dv.setUint8(72, r.ocvMethod);
+  dv.setUint16(73, r.capacityAh == null ? 0 : Math.max(0, Math.min(65535, Math.round(r.capacityAh))), true);
+  f32(76, r.ocvV0);
+  f32(80, r.ocvV1);
+  f32(84, r.ocvV2);
+  f32(88, r.ocvExtrapolated);
+  dv.setUint8(92, r.resting ? 1 : 0);
+  dv.setUint32(96, (r.restedS ?? 0) >>> 0, true);
+  dv.setUint32(100, (r.minFreeHeap ?? 0) >>> 0, true);
+  dv.setFloat32(104, r.parkAs ?? 0, true);
+  dv.setUint32(108, (r.parkSeconds ?? 0) >>> 0, true);
+  dv.setFloat32(112, r.parkRestAs ?? 0, true);
+  dv.setUint32(116, (r.parkRestSeconds ?? 0) >>> 0, true);
+  dv.setUint8(120, r.parkOpen ? 1 : 0);
+  return seal(b);
 }
 
 /** u32 total + u32 crc32, the argument to Command.OtaBegin. */
@@ -599,13 +766,10 @@ export const argOtaBegin = (total: number, crc: number) => {
   return b;
 };
 
-export const argU16 = (v: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v, true); return b; };
+// argU16 (SetStreamRate, ZeroCoulomb) and argWifi (SetWifi) were deleted as
+// dead exports (appB:APP-DEAD): no screen, test or script built either
+// argument. Re-add beside argU32 when a caller exists.
 export const argU32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };
-export function argWifi(ssid: string, psk: string): Uint8Array {
-  const s = Array.from(ssid, (c) => c.charCodeAt(0) & 0xff);
-  const p = Array.from(psk, (c) => c.charCodeAt(0) & 0xff);
-  return new Uint8Array([s.length, ...s, p.length, ...p]);
-}
 
 /* --------------------------- Bulk transfer ------------------------------ */
 

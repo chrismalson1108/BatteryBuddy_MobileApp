@@ -26,11 +26,26 @@ export type ConnectionState =
   | { phase: 'connecting' }
   | { phase: 'discovering' }   // GATT service discovery / MTU negotiation
   | { phase: 'ready' }
-  | { phase: 'error'; message: string; recoverable: boolean };
+  /**
+   * `message` is for humans and the link_events breadcrumb; nothing branches
+   * on it. `code` is the BLE stack's errorCode when the stack gave one
+   * (react-native-ble-plx BleErrorCode), absent for an app-side timeout.
+   */
+  | { phase: 'error'; message: string; recoverable: boolean; code?: number };
 
 export interface DiscoveredDevice {
   id: string;              // platform handle (BLE peripheral id / IP / 'sim')
-  deviceId: string | null; // the 12-hex BatteryBuddy id, if advertised
+  /**
+   * ⚠️ NOT THE DEVICE ID, DESPITE THE NAME (appB:APP-ID item 1; the rename to
+   * advertisedId is deferred because the connect screen and the store read
+   * it). Over BLE this is the 4-hex SUFFIX of the advert name 'BBUD-XXXX'
+   * (firmware Ble.cpp: snprintf "BBUD-%02X%02X", mac[4], mac[5]) - two bytes
+   * of the MAC, never the 12-hex id. For the simulator it is the sim's 12-hex
+   * id. Use it for display and for seeding the simulator only; the device id
+   * is DeviceInfo.deviceId, read after connecting. src/domain/transport.ts
+   * has isDeviceId / isAdvertSuffixShaped to keep the two apart.
+   */
+  deviceId: string | null;
   name: string;
   rssi: number | null;
   kind: TransportKind;

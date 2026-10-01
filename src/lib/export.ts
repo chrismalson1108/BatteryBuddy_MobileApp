@@ -14,10 +14,25 @@ import { buildExport, type ExportInput } from '../domain/exportBuilder';
 import { has, type ExportSelection } from '../domain/exportSelection';
 import { buildZip, toBase64 } from './zip';
 
+// ⚠️ CR AS WELL AS LF: a bare CR ends the record for a strict RFC 4180
+// reader, shifting every later field of the row (W2-075).
 function esc(v: unknown): string {
   const s = v == null ? '' : String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
+
+/**
+ * An upper bound past any real epoch. listSamples / listLinkEvents default
+ * their upper bound to the phone's NOW, which silently drops anything the
+ * board stamped ahead of the phone; an export is bounded by the user's date
+ * range (applied in the builder) and by nothing else (W2-074).
+ */
+const NO_UPPER_BOUND = 2 ** 40;
+
+/** Cranks per read. The archive pages past it; the legacy CSV caps at it and says so. */
+const CRANK_PAGE = 5000;
+/** Resting-voltage rows per device. A hit is reported in the README. */
+const OCV_LIMIT = 5000;
 
 export async function exportCsv(): Promise<string | null> {
   // ⚠️ DEVICE-FIRST, NOT VEHICLE-FIRST. This walked vehicles and did
@@ -82,7 +97,16 @@ export async function exportCsv(): Promise<string | null> {
       esc(battery?.baseline_resistance), sim,
     ].join(','));
 
-    const cranks = await DB.listCranks(device.device_id, 500);
+    // ⚠️ A CAP THAT IS HIT IS WRITTEN DOWN. This read 500, newest first, with
+    // no marker, so past 500 the OLDEST cranks - the previous battery's, the
+    // baseline any SOH trend is measured against - vanished from a file
+    // labelled "everything" (W2-078). The full archive on the Export screen
+    // pages through every crank.
+    const cranks = await DB.listCranks(device.device_id, CRANK_PAGE);
+    if (cranks.length >= CRANK_PAGE) {
+      lines.push(['note', esc(vname), esc(device.device_id), '',
+                  `cranks truncated at ${CRANK_PAGE}`].join(','));
+    }
     for (const c of cranks) {
       const r = internalResistance(c);
       lines.push([
@@ -108,7 +132,9 @@ export async function exportCsv(): Promise<string | null> {
           lines.push([
             'waveform', esc(vname), esc(device.device_id),
             c.epochS ? new Date(c.epochS * 1000).toISOString() : '',
-            String(c.seq), pt.tMs.toFixed(0), pt.volts.toFixed(3),
+            // Three decimals: points are 0.256 ms apart at full rate, and
+            // whole ms put four of them on one timestamp (W2-069).
+            String(c.seq), pt.tMs.toFixed(3), pt.volts.toFixed(3),
             pt.amps.toFixed(1), c.tempC?.toFixed(1) ?? '', '', sim,
           ].join(','));
         }
@@ -144,7 +170,7 @@ export async function exportCsv(): Promise<string | null> {
       ].join(','));
     }
 
-    const samples = await DB.listSamples(device.device_id, 0);
+    const samples = await DB.listSamples(device.device_id, 0, NO_UPPER_BOUND);
     for (const sm of samples) {
       lines.push([
         'sample', esc(vname), esc(device.device_id),
@@ -338,6 +364,7 @@ export async function gatherExportInput(
   for (const v of vehicles) batteries.push(...await DB.batteryHistory(v.id));
 
   const cranks: Record<string, any[]> = {};
+  const truncated: NonNullable<ExportInput['truncated']> = [];
   const waveforms: Record<string, { seq: number; points: any[] }[]> = {};
   const ocv: Record<string, any[]> = {};
   const samples: Record<string, any[]> = {};
@@ -345,6 +372,11 @@ export async function gatherExportInput(
   const estimator: Record<string, any[]> = {};
   const locations: Record<string, any[]> = {};
   const linkEvents: Record<string, any[]> = {};
+  // ⚠️ READ FOR EVERY DEVICE, WHATEVER IS SELECTED. calibration.csv sits beside
+  // devices.csv and is what places every amp figure against the zero it was
+  // measured under (W1-051); the builder writes it only when these rows exist,
+  // and nothing used to read them. One row per Config read, so it is small.
+  const calibration: NonNullable<ExportInput['calibration']> = {};
 
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
@@ -357,7 +389,21 @@ export async function gatherExportInput(
       // everything; scoping to the current battery is what the SCREENS do, and
       // it would drop the previous battery's history - which on a project that
       // swaps batteries to test SOH is the most interesting data in the file.
-      cranks[d.device_id] = await DB.listCranks(d.device_id, 5000, null);
+      //
+      // ⚠️ listCranksForSyncSince, NOT listCranks, AND PAGED. rowToCrank drops
+      // battery_id, so every crank used to be given the vehicle's NEWEST
+      // battery's rating, and a two-battery vehicle's cranks could not be
+      // split (W2-071). This read carries batteryId, runs oldest first by seq,
+      // and pages on the last seq until the device has no more - so there is
+      // no cap to hit.
+      const all: any[] = [];
+      for (let since = -1; ;) {
+        const page = await DB.listCranksForSyncSince(d.device_id, since, CRANK_PAGE);
+        all.push(...page);
+        if (page.length < CRANK_PAGE) break;
+        since = page[page.length - 1].seq;
+      }
+      cranks[d.device_id] = all;
     }
     if (has(sel, 'waveforms') || has(sel, 'graphs')) {
       const have = await DB.waveformSeqs(d.device_id);
@@ -370,25 +416,42 @@ export async function gatherExportInput(
       }
       waveforms[d.device_id] = list;
     }
-    if (has(sel, 'ocv'))     ocv[d.device_id]     = await DB.listOcv(d.device_id, 0, 5000);
+    if (has(sel, 'ocv')) {
+      // listOcv is NEWEST first and the builder sorts; a full read means the
+      // oldest rows may be missing, which only the README can say.
+      ocv[d.device_id] = await DB.listOcv(d.device_id, 0, OCV_LIMIT);
+      if (ocv[d.device_id].length >= OCV_LIMIT) {
+        truncated.push({ kind: 'ocv', device_id: d.device_id, limit: OCV_LIMIT });
+      }
+    }
+    // ⚠️ THE SLOW LOG IS READ FOR THREE SELECTIONS, AND WRITTEN FOR ONE. The
+    // ocv_methods scoreboard (estimator) finds its rests in it and the routes
+    // join their volts and amps against it, so unticking "Slow log" silently
+    // emptied both (W2-073). The builder still writes samples/*.csv only when
+    // 'samples' is selected; this only makes the data the others need exist.
+    if (has(sel, 'samples') || has(sel, 'estimator') || has(sel, 'locations')) {
+      samples[d.device_id] = await DB.listSamples(d.device_id, 0, NO_UPPER_BOUND);
+    }
     if (has(sel, 'samples')) {
-      samples[d.device_id] = await DB.listSamples(d.device_id, 0);
       // Shipped with the samples rather than as its own selection: it is the
       // caveat ON that file, and an archive that carries the gaps without the
       // explanation is the case this exists to prevent.
-      linkEvents[d.device_id] = await DB.listLinkEvents(d.device_id, 0, 2 ** 40);
+      linkEvents[d.device_id] = await DB.listLinkEvents(d.device_id, 0, NO_UPPER_BOUND);
     }
     if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
     if (has(sel, 'estimator')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
     // The range filter is applied in the builder, so the read is unbounded and
     // one code path decides what "in range" means for every kind.
-    if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, 2 ** 40);
+    if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);
+    calibration[d.device_id] = await DB.listDeviceCalibration(d.device_id);
   }
 
   return {
     generatedAt: new Date(),
     appVersion,
     vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, linkEvents,
+    calibration,
+    truncated,
     // true = include acknowledged. An export that dropped dismissed alerts
     // would hide exactly the ones that were dealt with.
     alerts: has(sel, 'alerts') ? await DB.listAlerts(true) : [],
@@ -418,7 +481,6 @@ export async function exportArchive(
 async function writeBinaryAndShare(name: string, bytes: Uint8Array, mime: string): Promise<string> {
   const dir = FileSystem.Paths?.cache?.uri ?? (FileSystem as any).cacheDirectory;
   const uri = `${dir}${dir.endsWith('/') ? '' : '/'}${name}`;
-  const b64 = toBase64(bytes);
 
   if ((FileSystem as any).File) {
     const f = new (FileSystem as any).File(uri);
@@ -426,7 +488,11 @@ async function writeBinaryAndShare(name: string, bytes: Uint8Array, mime: string
     f.create();
     f.write(bytes);
   } else {
-    await (FileSystem as any).writeAsStringAsync(uri, b64, { encoding: 'base64' });
+    // ⚠️ BASE64 ONLY HERE, on the legacy API that needs it. It was computed
+    // unconditionally, so the File path - SDK 57's, the one that ships - paid
+    // for a second full copy of the archive as a string and threw it away
+    // (W2-070).
+    await (FileSystem as any).writeAsStringAsync(uri, toBase64(bytes), { encoding: 'base64' });
   }
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(uri, { mimeType: mime, dialogTitle: name });

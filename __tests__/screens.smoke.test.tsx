@@ -1,0 +1,503 @@
+/**
+ * The highest-risk screens, actually rendered.
+ *
+ * ⚠️ A GREEN SUITE COULD NOT SEE A SCREEN (W2-042). No test imported any of the
+ * route files, so a screen that threw on open - an unbound field, a read of
+ * `batteries[0]` on an empty array - passed tsc and jest and crashed on
+ * Chris's phone, which was the only place anyone could find out. These
+ * render the screens most likely to break against one populated fixture
+ * (test-utils/storeFixture.ts) and assert they produce a tree, plus the few
+ * sentences whose presence or absence IS the fix:
+ *
+ *   - vehicle: the LiveCard does not accuse the car of a 97 mA drain on a board
+ *     whose current channel was never zeroed (appB:APP-CURRENT) - and DOES on
+ *     a zeroed one, so the assertion can fail;
+ *   - connect: no "simulated monitors" copy (appB:APP-ID item 6);
+ *   - diagnostics: a 'Last reset' row that refuses to interpret firmware
+ *     0.25.0's byte, and names a task watchdog on 0.27.0 (appB:APP-RESET);
+ *   - crank: no CCA implied for a crank with no temperature (W2-091);
+ *   - fleet tab: a database that would not open is a card with a Retry, not
+ *     "No vehicles yet" (W2-056, appA:APP-15);
+ *   - vehicle, again: a sync that missed traces says so (APP-11), a rectified
+ *     park integral is never banded 'Too high' while a net one can be
+ *     (W2-085), a charging current is not "drawing", and a fault restart is
+ *     named while reconnecting (APP-RESET item 3).
+ *
+ * This is a smoke test, not a substitute for opening the screens on a phone:
+ * the mocks below stand in for the router, the radio and the cloud.
+ */
+import React from 'react';
+import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
+
+// ⚠️ A COLD TRANSFORM CACHE TOOK THE WHOLE FILE DOWN. Requiring the first
+// route pulls in and Babel-transforms the screen tree (about 8 s after
+// `npm ci`, under `--no-cache`, or on a fresh CI box), which overran Jest's
+// 5 s default; the timed-out render kept running into the next test and
+// every later one failed. The modules are now pre-required in beforeAll
+// (ROUTES below, with its own budget), and this ceiling is the backstop so a
+// slow machine fails on a real hang rather than on the transformer.
+jest.setTimeout(60_000);
+
+jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
+jest.mock('../src/state/store', () => require('../test-utils/storeFixture').storeModule);
+jest.mock('../src/lib/supabase', () => ({
+  supabase: () => null,
+  isCloudConfigured: () => false,
+  signOutCloud: async () => {},
+}));
+jest.mock('../src/lib/sync', () => ({
+  fetchCloudWaveform: jest.fn(async () => null),
+  syncToCloud: jest.fn(async () => ({ skipped: 'not configured' })),
+  isTransportFailure: () => false,
+}));
+jest.mock('expo-router', () => {
+  const R = require('react');
+  const params: { current: Record<string, string> } = { current: {} };
+  const router = { push: jest.fn(), replace: jest.fn(), back: jest.fn() };
+  return {
+    __params: params,
+    __router: router,
+    useLocalSearchParams: () => params.current,
+    useRouter: () => router,
+    useNavigation: () => ({ setOptions: () => {} }),
+    useFocusEffect: (cb: () => void | (() => void)) => R.useEffect(cb, [cb]),
+    Stack: Object.assign(({ children }: any) => children ?? null, { Screen: () => null }),
+    Link: ({ children }: any) => children ?? null,
+  };
+});
+jest.mock('expo-device', () => ({ isDevice: false }));
+jest.mock('react-native-ble-plx', () => ({ BleManager: jest.fn() }));
+jest.mock('expo-location', () => ({}));
+jest.mock('react-native-maps', () => ({}));
+jest.mock('expo-camera', () => ({}));
+jest.mock('expo-file-system', () => ({}));
+jest.mock('expo-sharing', () => ({}));
+// The fleet tab reads insets; the library ships this mock for exactly that.
+jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
+
+import { Alert } from 'react-native';
+import * as DB from '../src/db';
+import { TFlag } from '../src/device/contract';
+import {
+  FIX, fixtureStore, fixtureTelemetry, fixtureTransport, patchFixtureDevice, resetFixture, seedDatabase,
+} from '../test-utils/storeFixture';
+import { fakeRawState } from '../test-utils/fakeTransport';
+
+const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
+
+/** Every string in the rendered tree, joined - what a person could read. */
+function textOf(node: any): string {
+  if (node == null) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join(' ');
+  return textOf(node.children ?? null);
+}
+
+/** Let effects that read SQLite or the fake transport settle. */
+async function settle() {
+  for (let i = 0; i < 8; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { await new Promise((r) => setImmediate(r)); });
+  }
+}
+
+/** Every renderer still mounted, so afterEach can tear down all of them. */
+const mounted = new Set<ReactTestRenderer>();
+
+async function unmountAll() {
+  for (const r of [...mounted]) {
+    mounted.delete(r);
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { r.unmount(); });
+  }
+}
+
+/**
+ * ⚠️ THE RENDERER IS LOCAL TO THE CALL. It used to live in one module-level
+ * `let`, so a render that outlived its test (a timeout) was read - or
+ * overwritten - by the next test, and one failure became ten. Anything left
+ * from an earlier test is unmounted before this one mounts.
+ */
+async function render(el: React.ReactElement): Promise<{ tree: ReactTestRenderer; text: string }> {
+  await unmountAll();
+  let tree: ReactTestRenderer | null = null;
+  await act(async () => { tree = TestRenderer.create(el); });
+  const r = tree as ReactTestRenderer | null;
+  if (r) mounted.add(r);
+  await settle();
+  const json = r ? r.toJSON() : null;
+  expect(json).not.toBeNull();
+  return { tree: r!, text: textOf(json) };
+}
+
+/** Every route this file renders, required once up front (see the header). */
+const ROUTES = [
+  '../src/app/vehicle/[id]',
+  '../src/app/diagnostics',
+  '../src/app/connect',
+  '../src/app/commission',
+  '../src/app/crank/[id]',
+  '../src/app/history/[id]',
+  '../src/app/(tabs)/trips',
+  '../src/app/(tabs)/index',
+];
+
+beforeAll(async () => {
+  // Charged here, under its own budget, rather than to the first test.
+  for (const m of ROUTES) require(m);
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+  resetFixture();
+  await seedDatabase(DB);
+}, 180_000);
+
+beforeEach(() => { resetFixture(); setParams({}); });
+
+afterEach(async () => {
+  // Unmounting clears each screen's own intervals (diagnostics polls every 5 s).
+  await unmountAll();
+  jest.clearAllTimers();
+});
+
+afterAll(() => { jest.useRealTimers(); });
+
+describe('vehicle/[id]', () => {
+  const Screen = () => require('../src/app/vehicle/[id]').default;
+
+  it('renders, and the LiveCard does not accuse the car on an unzeroed board', async () => {
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('Right now');
+    expect(text).not.toContain('drawing with everything off');
+    expect(text).toContain('never been zeroed');
+  });
+
+  it('control: the same 97 mA after two hours of rest IS flagged once the channel is zeroed', async () => {
+    // Without this the assertion above could pass because the card never
+    // renders the sentence at all.
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('drawing with everything off');
+  });
+});
+
+describe('diagnostics', () => {
+  const Screen = () => require('../src/app/diagnostics').default;
+
+  it("renders 'Last reset' and refuses to interpret 0.25.0's reset byte", async () => {
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('Last reset');
+    // Code 6 from a board before 0.26.0 is not a reset cause (resetReasonLabel).
+    expect(text).toContain('not reported (firmware before 0.26)');
+    expect(text).not.toContain('task watchdog');
+    expect(text).toContain('Lifetime restarts');
+    expect(text).toContain('RAM summary slots');
+    expect(text).toContain('Waveforms kept on flash');
+    expect(text).toContain('never been zeroed');
+    // 0.25.0: the board's SoC uses its older line, so the caption must not
+    // claim the two sides share a curve.
+    expect(text).not.toContain('same curve');
+    expect(text).toContain('CDR straight line');
+  });
+
+  it('names a task-watchdog reset on firmware that reports one', async () => {
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.27.0', lastErrorCode: 6 }) });
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('task watchdog');
+    // Re-pinned from 'main loop was blocked': firmware subscribes BOTH loop()
+    // (main.cpp enableLoopWDT) and the sampler task (Sampler.cpp
+    // esp_task_wdt_add) to the 10 s watchdog, so either can have hung.
+    // Re-pinned again: the watchdog also watches the core-0 idle task (sdkconfig
+    // CHECK_IDLE_TASK_CPU0), so the sentence names all three.
+    expect(text).toContain('the main loop, the sampler task, or the core-0 idle task');
+  });
+
+  // The board's own SOH is labelled as the model that produced it, and only
+  // firmware KNOWN to be 0.28+ earns the ratio-model label without a caveat.
+  // An unparseable version (or one not read yet) may be a 0.25.0 board's CDR
+  // formula behind a gate that fails open, so it gets neutral wording and the
+  // comparison-only caveat (cross:X-02).
+  const withSoh = (firmware: string) => {
+    const tel = fixtureStore.getState().telemetry;
+    fixtureStore.setState({
+      transport: fixtureTransport({ firmware }),
+      telemetry: { ...tel, soh: 1.0, flags: tel.flags | TFlag.SOH_VALID },
+    });
+  };
+
+  it('does not call an unknown firmware\'s SOH the ratio model', async () => {
+    withSoh('dev-build');
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('Device SOH');
+    expect(text).toContain('100.0 %');
+    expect(text).not.toContain('ratio model');
+    expect(text).toContain('Shown for comparison only');
+  });
+
+  it('control: 0.28.0 earns the ratio-model label and no caveat', async () => {
+    withSoh('0.28.0');
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('ratio model');
+    expect(text).not.toContain('Shown for comparison only');
+  });
+
+  it('says "not connected" rather than throwing with no transport', async () => {
+    fixtureStore.setState({ transport: null });
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('Not connected');
+  });
+});
+
+describe('connect', () => {
+  it('renders without promising simulated monitors', async () => {
+    const C = require('../src/app/connect').default;
+    const { text } = await render(<C />);
+    expect(text).toContain('Nearby monitors');
+    expect(text.toLowerCase()).not.toContain('simulated monitors');
+    expect(text).toContain('development client');
+  });
+});
+
+describe('commission', () => {
+  it('renders for the fixture board', async () => {
+    setParams({ deviceId: FIX.deviceId, vehicleId: FIX.vehicleId });
+    const C = require('../src/app/commission').default;
+    const { tree } = await render(<C />);
+    expect(tree.toJSON()).not.toBeNull();
+  });
+});
+
+describe('crank/[id]', () => {
+  const Screen = () => require('../src/app/crank/[id]').default;
+
+  it('implies no CCA for a crank recorded without a temperature', async () => {
+    setParams({ id: `${FIX.deviceId}:3` });
+    fixtureStore.setState({ transport: null });
+    const K = Screen();
+    const { text } = await render(<K />);
+    expect(text).toMatch(/Event #\s*3/);
+    expect(text).not.toMatch(/≈ \d+ CCA/);
+    expect(text).toContain('not without a temperature');
+  });
+
+  it('a link drop mid-download does not say the trace was never stored (W2-062)', async () => {
+    // The board holds crank 1's trace; the phone and the cloud do not. The
+    // download starts, the link drops (transport -> null re-runs the effect
+    // and cancels the first run), then the transfer rejects.
+    let cut: (e: Error) => void = () => {};
+    const t = fixtureTransport();
+    const getWaveform = jest.fn(() => new Promise<never>((_, reject) => { cut = reject; }));
+    (t as any).getWaveform = getWaveform;
+    setParams({ id: `${FIX.deviceId}:1` });
+    fixtureStore.setState({ transport: t });
+    const K = Screen();
+    const { tree } = await render(<K />);
+    expect(getWaveform).toHaveBeenCalledTimes(1);
+    await act(async () => { fixtureStore.setState({ transport: null }); });
+    cut(new Error('Disconnected'));
+    await settle();
+    const text = textOf(tree.toJSON());
+    expect(text).toMatch(/Event #\s*1/);
+    expect(text).not.toContain('before the app connected');
+    expect(text).toContain('did not finish');
+  });
+
+  it('control: opening a trace-less crank with no link does say it was never stored', async () => {
+    setParams({ id: `${FIX.deviceId}:1` });
+    fixtureStore.setState({ transport: null });
+    const K = Screen();
+    const { text } = await render(<K />);
+    expect(text).toContain('before the app connected');
+  });
+
+  it('control: a crank with a temperature does imply one', async () => {
+    setParams({ id: `${FIX.deviceId}:2` });
+    fixtureStore.setState({ transport: null });
+    const K = Screen();
+    const { text } = await render(<K />);
+    expect(text).toMatch(/≈ \d+ CCA/);
+  });
+});
+
+describe('history/[id] and the drive list', () => {
+  it('history renders the fixture cranks', async () => {
+    setParams({ id: FIX.vehicleId });
+    const H = require('../src/app/history/[id]').default;
+    const { text } = await render(<H />);
+    expect(text).toContain('3 recorded starts');
+  });
+
+  it('trips renders', async () => {
+    const T = require('../src/app/(tabs)/trips').default;
+    const { tree } = await render(<T />);
+    expect(tree.toJSON()).not.toBeNull();
+  });
+});
+
+describe('(tabs)/index - the fleet tab', () => {
+  const Screen = () => require('../src/app/(tabs)/index').default;
+
+  /** The <Button> whose label is `label`. */
+  const button = (tree: ReactTestRenderer, label: string) =>
+    tree.root.findAll((n) => n.props?.label === label && typeof n.props?.onPress === 'function')[0];
+
+  it('a database that would not open is a card with a Retry, not an empty fleet (W2-056)', async () => {
+    // startupPhase 'open': init() records which step failed (re-audit round 2).
+    fixtureStore.setState({ fleet: [], startupError: 'database is locked', startupPhase: 'open' });
+    const F = Screen();
+    const { tree, text } = await render(<F />);
+    expect(text).toContain('The app could not open its database: database is locked');
+    // Not the empty state: "Add a monitor" would fail at the first write.
+    expect(text).not.toContain('No vehicles yet');
+    const retry = button(tree, 'Retry');
+    expect(retry).toBeDefined();
+    const init = fixtureStore.getState().init as jest.Mock;
+    await act(async () => { retry.props.onPress(); });
+    expect(init).toHaveBeenCalledTimes(1);
+  });
+
+  it('the card also heads a populated fleet', async () => {
+    fixtureStore.setState({ startupError: 'no such table: vehicles', startupPhase: 'open' });
+    const F = Screen();
+    const { text } = await render(<F />);
+    expect(text).toContain('The app could not open its database: no such table: vehicles');
+    expect(text).toContain(FIX.vehicleName);
+  });
+
+  it('a failure after the database opened does not blame the database', async () => {
+    // ⚠️ The card said "could not open its database" for any init() failure,
+    // including a refreshFleet error after a good open (re-audit round 2).
+    fixtureStore.setState({ fleet: [], startupError: 'malformed row', startupPhase: 'load' });
+    const F = Screen();
+    const { tree, text } = await render(<F />);
+    expect(text).toContain('The app opened its database but could not load your vehicles: malformed row');
+    expect(text).not.toContain('could not open its database');
+    expect(button(tree, 'Retry')).toBeDefined();
+  });
+
+  it('control: no startup error, no card - the empty state as before', async () => {
+    fixtureStore.setState({ fleet: [], startupError: null });
+    const F = Screen();
+    const { text } = await render(<F />);
+    expect(text).toContain('No vehicles yet');
+    expect(text).not.toContain('could not open its database');
+  });
+});
+
+/*
+ * These write estimator rows into the shared database, so they run last: the
+ * newest row wins latestEstimatorState, and each test writes a newer one.
+ */
+describe('vehicle/[id] - sync result, parked draw, live caption, last restart', () => {
+  const Screen = () => require('../src/app/vehicle/[id]').default;
+  let readAt = Math.floor(Date.now() / 1000) + 1000;
+
+  /** A park of two hours at 200 mA out of the battery, as the board reports it. */
+  async function parkedAt200mA(parkRestIsNet: boolean | null) {
+    readAt += 10;
+    await DB.recordEstimatorState(FIX.deviceId, {
+      ...fakeRawState({ parkRestAs: -0.2 * 7200, parkRestSeconds: 7200, parkAs: -0.2 * 7200, parkSeconds: 7200 }),
+      parkRestIsNet,
+    }, readAt);
+  }
+
+  it('a sync that could not fetch every trace says so (APP-11 item 4)', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      fixtureStore.setState({
+        sync: jest.fn(async () => ({ cranks: 1, samples: 40, waveforms: 1, waveformsMissed: 2 })),
+      });
+      setParams({ id: FIX.vehicleId });
+      const V = Screen();
+      const { tree } = await render(<V />);
+      const button = tree.root.findAll((n) => n.props?.label === 'Sync now' && typeof n.props?.onPress === 'function')[0];
+      expect(button).toBeDefined();
+      await act(async () => { await button.props.onPress(); });
+      const [, body] = alert.mock.calls[alert.mock.calls.length - 1];
+      expect(body).toContain('2 traces could not be downloaded; will retry');
+    } finally { alert.mockRestore(); }
+  });
+
+  it('control: a sync that missed nothing does not mention it', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      fixtureStore.setState({
+        sync: jest.fn(async () => ({ cranks: 1, samples: 40, waveforms: 1, waveformsMissed: 0 })),
+      });
+      setParams({ id: FIX.vehicleId });
+      const V = Screen();
+      const { tree } = await render(<V />);
+      const button = tree.root.findAll((n) => n.props?.label === 'Sync now' && typeof n.props?.onPress === 'function')[0];
+      await act(async () => { await button.props.onPress(); });
+      const [, body] = alert.mock.calls[alert.mock.calls.length - 1];
+      expect(body).not.toContain('could not be downloaded');
+    } finally { alert.mockRestore(); }
+  });
+
+  it('a NET (0.28) park integral on a zeroed board is banded Too high (W2-085)', async () => {
+    await parkedAt200mA(true);
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('Parked current');
+    expect(text).toContain('Too high');
+    expect(text).not.toContain('upper bound');
+  });
+
+  it('a RECTIFIED (pre-0.28) park integral is an upper bound, never Too high', async () => {
+    await parkedAt200mA(false);
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('upper bound');
+    expect(text).not.toContain('Too high');
+  });
+
+  it('a charging current at rest is not "drawing with everything off"', async () => {
+    // Zeroed and rested two hours, so only the sign stands between +200 mA
+    // (a trickle charger) and an accusation.
+    patchFixtureDevice({ zeroed: 1 });
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ amps: 0.2 }) });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('Right now');
+    expect(text).not.toContain('drawing with everything off');
+  });
+
+  it('names a fault restart while reconnecting, on firmware that reports one (APP-RESET item 3)', async () => {
+    patchFixtureDevice({ firmware: '0.27.0', last_error_code: 6 });
+    fixtureStore.setState({ reconnecting: true, connection: { phase: 'idle' }, activeDeviceId: null });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('Reconnecting');
+    // RE-PINNED: the line now says "reported" and when that boot was, because the
+    // stored code is an earlier boot's cause, not this drop's (lastRestart.ts).
+    expect(text).toContain('Last reported restart: task watchdog');
+    // The board does not know WHICH task starved; the screen must not say.
+    expect(text).not.toContain('main loop blocked');
+  });
+
+  it("control: 0.25.0's reset byte is not interpreted, and a power-on is not a fault", async () => {
+    fixtureStore.setState({ reconnecting: true, connection: { phase: 'idle' }, activeDeviceId: null });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);        // fixture: 0.25.0, code 6
+    expect(text).toContain('Reconnecting');
+    expect(text).not.toContain('Last reported restart');
+
+    patchFixtureDevice({ firmware: '0.27.0', last_error_code: 1 });
+    const { text: t2 } = await render(<V />);
+    expect(t2).not.toContain('Last reported restart');
+  });
+});

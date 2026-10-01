@@ -12,13 +12,13 @@
  * absolute estimate (with a wider confidence band) only when no baseline exists.
  */
 
-import { CFlag, Chemistry } from '../device/contract';
+import { CFlag, Chemistry, TFlag } from '../device/contract';
 import type { CrankEvent } from '../device/contract';
 import {
   CRANK_FLOOR_V,
   ccaFactor,
   chargeAcceptance,
-  ocvFromSoc,
+  isChemistry,
   OCV_CHEMISTRIES,
   restConfidence,
   socFromOcv,
@@ -98,6 +98,71 @@ export function socStateFromOcv(
     driftAh: 0,
     anchored: true,
   };
+}
+
+/**
+ * The ONE guarded seed from a stored OCV row, for every call site.
+ *
+ * ⚠️ TWO CALL SITES DIVERGED (W1-071). refreshFleet refused a row older than
+ * MAX_OCV_SEED_AGE_S and carried its age; connectTo seeded from a row of ANY
+ * age and reset secondsSinceAnchor to 0, so a fresh phone could show a weeks-
+ * old voltage as "Confirmed - Measured at rest" with the decay clock restarted.
+ * Both now call this. Returns null for no row, a row from the future, a row
+ * past the seed age, or a chemistry the app has no curve for.
+ */
+export function seedSocFromOcv(
+  row: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null } | null,
+  chemistry: Chemistry,
+  nowS: number,
+): SocState | null {
+  if (!row || !isChemistry(chemistry)) return null;
+  const ageS = nowS - row.epoch_s;
+  if (!(ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S)) return null;
+  return { ...socStateFromOcv(row.volts, chemistry, row.temp_c ?? 25, row.rested_s ?? 0), secondsSinceAnchor: ageS };
+}
+
+/**
+ * The newest OCV reading rested long enough to count as settled, for display.
+ *
+ * ⚠️ 3900 s, NOT MAX_OCV_SEED_AGE_S, AND NOT ocv[length - 1]. The vehicle
+ * screen's "Rested voltage" method read the OLDEST row of a DESC list (W1-070)
+ * and labelled it "genuinely settled" with no rested_s filter. Device anchors
+ * are recorded with rested_s 3900 (the three-window fit horizon) or 43200;
+ * the phone's own 30-minute rows are not settled and are skipped. The 12 h
+ * seed bound is deliberately NOT applied here: readings are rare, and
+ * blanking the row past 12 h would blank it for nearly every user. The age
+ * is returned so the row can say "measured 3 days ago" instead.
+ */
+export const OCV_DISPLAY_MIN_RESTED_S = 3900;
+
+export function restedOcvForDisplay(
+  rowsDesc: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null }[],
+  nowS: number,
+): { volts: number; tempC: number | null; ageS: number } | null {
+  let best: typeof rowsDesc[number] | null = null;
+  for (const r of rowsDesc) {
+    if ((r.rested_s ?? 0) < OCV_DISPLAY_MIN_RESTED_S) continue;
+    if (!best || r.epoch_s > best.epoch_s) best = r;
+  }
+  return best ? { volts: best.volts, tempC: best.temp_c, ageS: nowS - best.epoch_s } : null;
+}
+
+/**
+ * May the PHONE write an OCV row from the live terminal voltage?
+ *
+ * ⚠️ FOUR HOURS, NOT THIRTY MINUTES (W2-084). The live path stored raw volts
+ * at REST.minSeconds of app-observed quiet with no relaxation fit - a reading
+ * 40-60 mV above the settled value, 4-6 SOC points high - and because a
+ * better-rested row only supersedes at 2x the last rested_s, a live row at
+ * 2100 s could then block the board's own guarded 3900 s anchor. The 65-minute
+ * case is the device's three-window anchor, recorded separately; the phone
+ * writes only once the battery is settled by the BU-903 minimum. REST.minSeconds
+ * itself is unchanged: stepSoc and restConfidence still use it.
+ */
+export function shouldRecordLiveOcv(restedSeconds: number, flags: number): boolean {
+  if (!(restedSeconds >= REST.goodSeconds)) return false;
+  if (flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) return false;
+  return true;
 }
 
 export interface SocStepInput {
@@ -333,20 +398,71 @@ export function resistanceAt25C_Cdr(rMeasured: number, tempC: number): number {
  */
 export const CCA_DERATE = 0.42;
 
-function referenceOcv(chemistry: Chemistry): number {
-  return ocvFromSoc(1, chemistry, -18);
-}
+/**
+ * The fixed endpoints of the rule of thumb: a full 12 V block at 12.6 V, the
+ * SAE J537 7.2 V cutoff. R_new(cca) = (12.6 - 7.2) * CCA_DERATE / cca =
+ * 2.268 / cca ohm. Decision D3, 2026-10-01.
+ *
+ * ⚠️ THE 12.6 V IS A CONSTANT, NOT ocvFromSoc(1, chem, -18 C). It used to be
+ * the latter, which coupled every health figure to the OCV table AND to the
+ * tempco: D1's sign fix alone would have moved R_new from 12.795 V to
+ * 12.594 V and every SOH on screen by about 3.6 % with no decision having been
+ * made about health. The firmware (est::rNewRuleOfThumb) uses the same
+ * constant, and __tests__/sohVectors.test.ts pins both to one fixture.
+ */
+export const SOH_REFERENCE_V = 12.6;
+export const SOH_CUTOFF_V = 7.2;
 
 /** CCA implied by a resistance. Pass the measured resistance and its temperature. */
-export function ccaFromResistance(rOhm: number, tempC = 25, chemistry = Chemistry.Flooded): number {
+export function ccaFromResistance(rOhm: number, tempC = 25, _chemistry: Chemistry = Chemistry.Flooded): number {
   if (rOhm <= 0) return 0;
   const r25 = resistanceAt25C_Cdr(rOhm, tempC);
-  return Math.round(((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / r25);
+  return Math.round(((SOH_REFERENCE_V - SOH_CUTOFF_V) * CCA_DERATE) / r25);
 }
 
-/** The 25 °C resistance a healthy new battery of this rating should show. */
-export function expectedNewResistance(ratedCca: number, chemistry = Chemistry.Flooded): number {
-  return ((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / Math.max(1, ratedCca);
+/**
+ * The 25 °C resistance a healthy new battery of this rating should show.
+ * `chemistry` is accepted for call compatibility and has no effect (see
+ * SOH_REFERENCE_V); `derate` exists so the sensitivity band can be computed
+ * at other plausible values of the rule-of-thumb constant.
+ */
+export function expectedNewResistance(
+  ratedCca: number, _chemistry: Chemistry = Chemistry.Flooded, derate = CCA_DERATE,
+): number {
+  return ((SOH_REFERENCE_V - SOH_CUTOFF_V) * derate) / Math.max(1, ratedCca);
+}
+
+/**
+ * The one SOH formula: clamp(R_ref / R25, 0, 1). The resistance ratio IS the
+ * CCA ratio, which is the unit the 65 % replace threshold is stated in, and
+ * the unit in which a per-battery baseline cancels the constant entirely.
+ * Identical to est::sohRatioPct in the firmware (which returns percent).
+ */
+export function sohFromResistance(resistance25: number, rRef: number): number {
+  const ratio = resistance25 / Math.max(1e-6, rRef);
+  return Math.max(0, Math.min(1, 1 / Math.max(1e-6, ratio)));
+}
+
+/**
+ * How far a rated-basis health figure moves if CCA_DERATE is wrong.
+ *
+ * ⚠️ EVERY RATED-BASIS HEALTH NUMBER THIS PRODUCT HAS SHOWN RIDES ON 0.42,
+ * and no battery has ever calibrated it (W2-139): baseline_resistance is NULL
+ * on every battery in the database. Lukesmobile's 70.3 % reads 58.6 % at a
+ * derate of 0.35 - across the 65 % replace line - and 83.7 % at 0.50. The
+ * headline is not changed; the band it could plausibly sit in is shown beside
+ * it. 0.35 and 0.50 are the plausible edges of the rule of thumb, not a
+ * confidence interval. Validation needs one battery of known CCA (OPEN_WORK).
+ */
+export const CCA_DERATE_PLAUSIBLE = { lo: 0.35, hi: 0.50 } as const;
+
+export function sohSensitivity(
+  resistance25: number, ratedCca: number, chemistry: Chemistry = Chemistry.Flooded,
+): { lo: number; hi: number } {
+  return {
+    lo: sohFromResistance(resistance25, expectedNewResistance(ratedCca, chemistry, CCA_DERATE_PLAUSIBLE.lo)),
+    hi: sohFromResistance(resistance25, expectedNewResistance(ratedCca, chemistry, CCA_DERATE_PLAUSIBLE.hi)),
+  };
 }
 
 /**
@@ -402,21 +518,124 @@ export const MIN_SOC_FOR_SOH = 0.70;
 
 /**
  * ⚠️ THE SECOND PARAMETER IS NARROWED BECAUSE Array.filter PASSES THE INDEX.
- * `cranks.filter(isMeasurementGrade)` hands element, INDEX, array - so a plain
+ * A bare point-free filter over this hands element, INDEX, array - so a plain
  * `chem = Chemistry.Flooded` default is overridden by 0, 1, 2, 3... and
  * OCV_TABLE[4] is undefined, which crashes inside socFromOcv on the fifth
  * crank. Flooded happens to be 0, so the first element always looked fine.
  * Validating the argument rather than trusting the default makes the
  * point-free call safe wherever it already exists.
  */
+/**
+ * CFlag bit 6, SAMPLES_LOST: the firmware (0.28+) sets it when the sampler
+ * dropped conversions inside the crank, so the waveform and r_int were taken
+ * with gaps. Older boards never set it and the app reads 0.
+ *
+ * ⚠️ LOCAL CONSTANT UNTIL contract.ts GAINS CFlag.SAMPLES_LOST (another lane
+ * owns contract.ts; the lead folds this into the enum at integration).
+ */
+export const CFLAG_SAMPLES_LOST = 0x40;
+
+/**
+ * Why a crank is not a health measurement. One variant per gate in
+ * measurementRefusal, in the order the gates are checked, so the screen can
+ * say which one the crank failed instead of printing one sentence for all of
+ * them.
+ */
+export type MeasurementRefusal =
+  | { reason: 'chemistry-unknown' }
+  | { reason: 'no-start' }
+  | { reason: 'rest-uncertain' }
+  | { reason: 'samples-lost' }
+  | { reason: 'rest-too-low'; vRest: number }
+  | { reason: 'no-temperature' }
+  | { reason: 'below-soc-gate'; socPct: number };
+
+/**
+ * The gate behind isMeasurementGrade, returning WHICH condition refused the
+ * crank (null when it is admitted). isMeasurementGrade is defined as
+ * `measurementRefusal(...) == null`, so the two cannot drift apart.
+ *
+ * ⚠️ THE REASON IS WHAT THE SCREEN PRINTS. The SOH panel used to branch on
+ * the boolean alone and explain every refusal as 'taken at about N% charge,
+ * below the 70%', with N from `tempC ?? 25` - so a crank refused for having
+ * NO temperature was explained with a charge figure computed from the very
+ * 25 C substitution the gate refuses, and a 12.6 V crank read 'about 100%
+ * charge, below the 70%'. A wrong explanation under a heading about accuracy
+ * is the same defect as a wrong number.
+ */
+export function measurementRefusal(c: CrankEvent, chemArg?: unknown): MeasurementRefusal | null {
+  // ⚠️ AN UNKNOWN CHEMISTRY REFUSES RATHER THAN GUESSING FLOODED. The old
+  // narrowing defaulted anything that was not 0-3 to Flooded, which is how a
+  // bare point-free filter over isMeasurementGrade quietly gated index 4+ on
+  // the flooded curve while indices 1-3 were gated on AGM/EFB/Gel. undefined
+  // keeps its documented Flooded default; a NUMBER that is not a chemistry is
+  // not a curve, and a crank cannot be graded against no curve.
+  const chem: Chemistry | null = chemArg === undefined ? Chemistry.Flooded
+    : (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg)) ? chemArg as Chemistry : null;
+  if (chem == null) return { reason: 'chemistry-unknown' };
+  if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
+  if (c.flags & CFlag.REST_UNCERTAIN) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
+  if (c.flags & CFLAG_SAMPLES_LOST) return { reason: 'samples-lost' };      // conversions dropped inside the crank
+  if (c.vRest < MIN_REST_V) return { reason: 'rest-too-low', vRest: c.vRest };
+  // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
+  // crank from a board whose P3T1755 never answered as if it were a 25 C
+  // crank - up to 1.55x wrong at -20 C - and published a health figure with
+  // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
+  // same crank; so does this. Cranks that CAN be graded still are.
+  if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
+  const soc = socFromOcv(c.vRest, chem, c.tempC);
+  if (soc < MIN_SOC_FOR_SOH) return { reason: 'below-soc-gate', socPct: Math.round(soc * 100) };
+  return null;
+}
+
 export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
-  const chem: Chemistry = (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg))
-    ? chemArg as Chemistry
-    : Chemistry.Flooded;
-  if (c.flags & CFlag.NO_START) return false;        // never rested between attempts
-  if (c.flags & CFlag.REST_UNCERTAIN) return false;  // firmware says R_int is soft
-  if (c.vRest < MIN_REST_V) return false;
-  return socFromOcv(c.vRest, chem, c.tempC ?? 25) >= MIN_SOC_FOR_SOH;
+  return measurementRefusal(c, chemArg) == null;
+}
+
+/**
+ * The sentence the SOH method panel prints under a refused crank. Every
+ * variant says the measurement is shown but is NOT what the headline is based
+ * on; only the SOC-gate variant mentions a charge figure, and that figure is
+ * the crank's own temperature-corrected one (measurementRefusal only reaches
+ * that gate with a finite tempC), never a 25 C substitute.
+ */
+export function measurementRefusalHint(r: MeasurementRefusal): string {
+  const tail = 'Shown so you can see the measurement; it is NOT what the health figure above is based on. Tap a row to see what each method measures.';
+  switch (r.reason) {
+    case 'chemistry-unknown':
+      return `This battery's chemistry is not one the app knows (chemistry unknown), so there is no curve to grade the crank against and no health figure can be derived from it. ${tail}`;
+    case 'no-start':
+      return `The board flagged this crank NO_START: the engine did not catch and the battery never rested between attempts, so its rest voltage was read while already collapsed and the resistance flatters it. ${tail}`;
+    case 'rest-uncertain':
+      return `The board flagged this crank REST_UNCERTAIN: it was not sure the battery was at rest before the crank, so the resistance it measured is soft. ${tail}`;
+    case 'samples-lost':
+      return `The board flagged this crank SAMPLES_LOST: conversions were dropped inside the crank, so the waveform and the resistance taken from it have gaps. ${tail}`;
+    case 'rest-too-low':
+      return `This crank rested at only ${r.vRest.toFixed(2)} V before the start, below the ${MIN_REST_V.toFixed(1)} V at which a resting voltage can be read as charge at all. ${tail}`;
+    case 'no-temperature':
+      return `No temperature was recorded with this crank, so it cannot be normalised to 25 °C and is not a health measurement — resistance moves up to 1.55× with temperature, and assuming 25 °C would be inventing that correction. ${tail}`;
+    case 'below-soc-gate':
+      return `This crank was taken at about ${r.socPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. ${tail}`;
+  }
+}
+
+/**
+ * The charge a single resting-voltage reading implies, in whole percent, for
+ * the 'Implies' Stat and anywhere else a screen derives SOC from a stored
+ * volts/temp_c pair at display time (A08).
+ *
+ * ⚠️ THE BOUNDARY GUARD FOR socFromOcv. chemistry.ts throws RangeError on a
+ * chemistry outside the wire enum, deliberately, and a screen must never let
+ * that reach render: the chemistry byte here comes from a DB row, so it is
+ * checked with isChemistry() and an unknown one yields null - 'chemistry
+ * unknown' on screen, not a Flooded number and not a crash. A null or
+ * non-finite temperature reads as 25 C, which is the shared fixture's rule
+ * for an OCV row with no temperature (it is a reading of volts, not a grade).
+ */
+export function impliedSocPct(volts: number, chemistry: unknown, tempC: number | null | undefined): number | null {
+  if (!isChemistry(chemistry)) return null;
+  const t = tempC != null && Number.isFinite(tempC) ? tempC : 25;
+  return Math.round(socFromOcv(volts, chemistry, t) * 100);
 }
 
 /**
@@ -475,9 +694,21 @@ export function displaySoh(soh: SohResult | null | undefined): number | null {
  * Returns null when there are too few usable cranks to anchor anything. Falling
  * back to the rated CCA is honest; an invented baseline is not.
  */
-export function baselineFromCranks(cranks: CrankEvent[], min = 3, take = 5): number | null {
+/**
+ * ⚠️ `chemistry` DEFAULTS TO FLOODED ONLY UNTIL store.ts PASSES THE BATTERY'S.
+ * The default keeps the one remaining one-argument caller (store.ts, another
+ * lane's file) compiling and behaving exactly as it did; the lead drops the
+ * default at integration so no caller can grade against the wrong curve by
+ * omission. Every caller in this lane passes it explicitly.
+ */
+export function baselineFromCranks(
+  cranks: CrankEvent[], chemistry: Chemistry = Chemistry.Flooded, min = 3, take = 5,
+): number | null {
   const earliest = cranks
-    .filter(isMeasurementGrade)
+    // ⚠️ NOT A BARE POINT-FREE FILTER. Array.filter passes (element,
+    // index, array), so the index was read as the chemistry: cranks 1-3 were
+    // gated on AGM, EFB and Gel and crank 4+ on Flooded, whatever the battery.
+    .filter((c) => isMeasurementGrade(c, chemistry))
     // ⚠️ THE SEQ TIE-BREAK IS LOAD-BEARING, NOT TIDINESS. Against real firmware
     // every epochS in one download used to be identical — the device stamped
     // records at transfer time, not capture time — so this comparator returned
@@ -522,8 +753,15 @@ export interface SohInput {
 }
 
 export interface SohResult {
-  /** 0..1 overall health. */
+  /** 0..1 overall health, R_ref / R25 with R25 on the CDR temperature curve. */
   soh: number;
+  /**
+   * The same median with R25 on the Arrhenius curve instead, 0..1, or null
+   * when nothing was usable. Not a second verdict: the spread between this and
+   * `soh` is how much the choice of curve matters at the temperatures these
+   * cranks were taken, and the screen shows it as a range beside the headline.
+   */
+  sohByArrhenius: number | null;
   confidence: number;
   /** Median resistance across recent cranks, NORMALISED to 25 °C, in ohms. */
   resistance: number | null;
@@ -566,10 +804,35 @@ export function computeSoh(input: SohInput): SohResult {
   // condemn a battery, and a single warm one should not exonerate it.
   // Filter BEFORE slicing, so a morning of no-start attempts falls back to the
   // last ten trustworthy cranks rather than being scored on the bad ones.
-  const usable = cranks.filter(isMeasurementGrade);
+  // ⚠️ THE CHEMISTRY IS PASSED EXPLICITLY. A bare point-free filter over
+  // isMeasurementGrade handed Array.filter's INDEX in as the chemistry, so on the live board crank
+  // seq 9 (12.43 V at 36.1 C, index 3) was gated on the Gel curve and refused
+  // while the same crank passes on Flooded: cranksUsable read 9 of 10 and the
+  // median moved. Flooded is 0, so the first element always looked right.
+  // ⚠️ AN UNKNOWN CHEMISTRY IS A REFUSAL, NOT A CRASH AND NOT FLOODED. A
+  // battery row carrying chemistry 5 (a hostile catalog insert, or a future
+  // firmware's fifth chemistry) used to reach OCV_TABLE[5] inside the fleet
+  // render and throw; defaulting it to Flooded would grade an unknown battery
+  // on a curve nobody chose. The output says which input is missing.
+  if (!isChemistry(chemistry)) {
+    return {
+      soh: 1, sohByArrhenius: null, confidence: 0, resistance: null, estimatedCca: null,
+      basis: 'insufficient-data', band: 'unknown',
+      cranksSeen: cranks.length, cranksUsable: 0,
+      factors: [{
+        label: 'Battery chemistry',
+        value: `Chemistry unknown (${String(chemistry)}) — no resting-voltage curve applies, so no crank can be admitted. Edit the battery to set it.`,
+        impact: 0,
+      }],
+      monthsRemaining: null,
+    };
+  }
+  const usable = cranks.filter((c) => isMeasurementGrade(c, chemistry));
   const recent = usable.slice(0, 10);
   // Every reading is normalised to 25 °C AS IT IS READ, before any median or
   // spread is taken across them. See below for why the order matters.
+  // isMeasurementGrade has refused every crank without a temperature, so the
+  // `?? 25` below is unreachable and exists only to satisfy the type.
   const resistances = recent
     .map((c) => {
       const r = internalResistance(c);
@@ -577,10 +840,23 @@ export function computeSoh(input: SohInput): SohResult {
     })
     .filter((r): r is number => r != null)
     .sort((a, b) => a - b);
+  // ⚠️ THE SAME MEDIAN ON THE OTHER SANCTIONED CURVE, carried out so the screen
+  // can show the spread as a range rather than a second point estimate. The
+  // board's P3T1755 reads engine-bay AIR with a ~40 min lag, not electrolyte;
+  // both curves are fed that, and on the live board's own cranks (36-55 C)
+  // they disagree by up to 19 points. Neither curve is changed here; the
+  // disagreement is reported. The real fix is a battery-case thermistor (V2).
+  const arrhenius = recent
+    .map((c) => {
+      const r = internalResistance(c);
+      return r != null && r > 0 ? resistanceAt25C(r, c.tempC ?? 25) : null;
+    })
+    .filter((r): r is number => r != null)
+    .sort((a, b) => a - b);
 
   if (resistances.length === 0) {
     return {
-      soh: 1, confidence: 0, resistance: null, estimatedCca: null,
+      soh: 1, sohByArrhenius: null, confidence: 0, resistance: null, estimatedCca: null,
       basis: 'insufficient-data', band: 'unknown',
       cranksSeen: cranks.length, cranksUsable: usable.length,
       factors: [{
@@ -615,12 +891,23 @@ export function computeSoh(input: SohInput): SohResult {
   // its replacement threshold in ("below ~65% of rated CCA"). Defining SoH this
   // way keeps the headline percentage and the CCA figure consistent by
   // construction rather than by coincidence.
-  const ratio = resistance25 / Math.max(1e-6, reference);
-  let soh = Math.max(0, Math.min(1, 1 / Math.max(1e-6, ratio)));
+  let soh = sohFromResistance(resistance25, reference);
   factors.push({
     label: 'Internal resistance',
     value: `${(resistance25 * 1000).toFixed(1)} mΩ vs ${(reference * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : 'expected'}`,
     impact: soh - 1,
+  });
+  const sohByArrhenius = arrhenius.length
+    ? sohFromResistance(arrhenius[Math.floor(arrhenius.length / 2)], reference) : null;
+  const temps = recent.map((c) => c.tempC).filter((t): t is number => t != null);
+  factors.push({
+    label: 'Temperature input',
+    value: `board temperature (engine-bay air, ~40 min lag), not electrolyte`
+      + (temps.length ? `: ${Math.min(...temps).toFixed(0)}–${Math.max(...temps).toFixed(0)} °C across these cranks` : '')
+      + `, normalised with the CDR curve`
+      + (sohByArrhenius != null && Math.abs(sohByArrhenius - soh) >= 0.005
+        ? `; the Arrhenius curve on the same cranks reads ${Math.round(sohByArrhenius * 100)} %` : ''),
+    impact: 0,
   });
 
   // Minimum crank voltage and calendar age are reported as CONTEXT, not as
@@ -682,18 +969,32 @@ export function computeSoh(input: SohInput): SohResult {
   }
 
   return {
-    soh, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
+    soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
     monthsRemaining: projectMonthsRemaining(usable, reference, ageMonths),
     cranksSeen: cranks.length, cranksUsable: usable.length,
   };
 }
 
 /**
+ * ARCHITECTURE D.6: a life projection is published only from at least ten
+ * qualifying cranks spread over at least ninety days.
+ *
+ * ⚠️ THIS WAS 6 CRANKS OVER 14 DAYS, AND A FLAT SLOPE ON A BATTERY OLDER THAN
+ * FOUR YEARS RETURNED AN INVENTED 12. A healthy lead-acid battery adds
+ * single-digit percent of resistance in a YEAR against ~5 % scatter per crank
+ * (CRANK_R_UNCERTAINTY), so two weeks of cranks cannot carry a slope that
+ * means wear, and "About N months" from them was a number with nothing under
+ * it. Narrowing publication never widens a qualifier.
+ */
+export const MONTHS_REMAINING_MIN_CRANKS = 10;
+export const MONTHS_REMAINING_MIN_SPAN_DAYS = 90;
+
+/**
  * Fit resistance growth over time and project when it crosses the condemn
  * threshold. Returns null when there is not enough spread to fit anything —
  * a made-up projection is worse than none.
  */
-function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMonths: number | null): number | null {
+function projectMonthsRemaining(cranks: CrankEvent[], reference: number, _ageMonths: number | null): number | null {
   const pts = cranks
     .map((c) => {
       // Normalised, because the threshold this trend is fitted against is a
@@ -704,10 +1005,10 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
     })
     .filter((p): p is { t: number; r: number } => p.t != null && p.r != null && p.r > 0)
     .sort((a, b) => a.t - b.t);
-  if (pts.length < 6) return null;
+  if (pts.length < MONTHS_REMAINING_MIN_CRANKS) return null;
 
   const spanDays = (pts[pts.length - 1].t - pts[0].t) / 86400;
-  if (spanDays < 14) return null;
+  if (spanDays < MONTHS_REMAINING_MIN_SPAN_DAYS) return null;
 
   // Least-squares slope of resistance against time (ohms per second).
   const n = pts.length;
@@ -717,7 +1018,9 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
   for (const p of pts) { num += (p.t - mt) * (p.r - mr); den += (p.t - mt) ** 2; }
   if (den === 0) return null;
   const slope = num / den;
-  if (slope <= 0) return ageMonths != null && ageMonths > 48 ? 12 : null; // not degrading measurably
+  // Not degrading measurably: no projection. (This returned 12 for a battery
+  // older than four years - a constant with no measurement behind it.)
+  if (slope <= 0) return null;
 
   // Condemn threshold in resistance terms: SoH = ref/R, so R_condemn = ref / SoH.
   const condemn = reference / SOH_REPLACE_BELOW;

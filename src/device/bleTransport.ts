@@ -10,7 +10,6 @@ import { Platform } from 'react-native';
 
 import {
   ADV_NAME_PREFIX,
-  BulkFrameType,
   BulkOp,
   Command,
   GATT,
@@ -54,6 +53,7 @@ import {
   type WaveformAxis,
 } from './transport';
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
+import { BulkAssembler, BulkRefusedError } from './bulkAssembler';
 
 /** One BleManager for the whole app — constructing more than one is a common
  *  cause of phantom "device not found" errors. */
@@ -64,8 +64,6 @@ export function bleManager(): BleManager {
 }
 
 const BULK_TIMEOUT_MS = 15_000;
-/** ACK every N chunks — flow control without a round trip per chunk. */
-const ACK_INTERVAL = 8;
 
 
 /**
@@ -142,6 +140,16 @@ export class BleTransport implements Transport {
   private bulkSub: Subscription | null = null;
   private disconnectSub: Subscription | null = null;
   private bulkBusy = false;
+  /**
+   * The xferId of the last transfer this app GAVE UP ON, so the next transfer
+   * can recognise its tail. See bulkAssembler.ts for why "the first frame" is
+   * not the new transfer's.
+   */
+  private abandonedXferId: number | null = null;
+  /** The xferId of the last transfer that locked a Header - diagnostics only. */
+  lastXferId: number | null = null;
+  /** Does this board publish RAW_STATE? Cached per connection; null = not asked yet. */
+  private hasRawState: boolean | null = null;
 
   constructor(peripheralId: string) {
     this.id = peripheralId;
@@ -179,11 +187,21 @@ export class BleTransport implements Transport {
         () => { try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
       this.device = dev;
 
+      this.hasRawState = null;
       this.disconnectSub = dev.onDisconnected((err) => {
         this.teardownSubscriptions();
+        // The message is a breadcrumb for link_events and for a human reading
+        // it later; nothing branches on it. The stack's errorCode travels
+        // beside it as `code` so the recorded reason says WHICH failure the
+        // radio reported rather than a paraphrase (appA:APP-02 item 5).
         this.emitter.set(
           err
-            ? { phase: 'error', message: err.message ?? 'Device disconnected', recoverable: true }
+            ? {
+                phase: 'error',
+                message: `ble-error ${err.errorCode}${err.reason ? ' ' + err.reason : ''}: ${err.message}`,
+                recoverable: true,
+                code: err.errorCode,
+              }
             : { phase: 'disconnected' }
         );
       });
@@ -191,6 +209,19 @@ export class BleTransport implements Transport {
       await this.startTelemetry();
       this.emitter.set({ phase: 'ready' });
     } catch (e: any) {
+      // ⚠️ RELEASE THE LINK FIRST, THEN SAY SO, as dropLink and every
+      // withTimeout onExpire do (APP-01(e)). This only emitted and rethrew:
+      // a failure after connectToDevice left the OS link up, the disconnect
+      // listener attached and `device` set, so the store's drop handler -
+      // which runs on this very phase - released a transport whose
+      // peripheral was still connected, and the next attempt raced it.
+      this.teardownSubscriptions();
+      // It returns a promise that REJECTS when connectToDevice itself failed
+      // (nothing to cancel); that is the expected case, not a fault.
+      try {
+        void Promise.resolve(mgr.cancelDeviceConnection(this.id)).catch(() => { /* never connected */ });
+      } catch { /* gone */ }
+      this.device = null;
       this.emitter.set({ phase: 'error', message: e?.message ?? String(e), recoverable: true });
       throw e;
     }
@@ -241,17 +272,35 @@ export class BleTransport implements Transport {
   /* ------------------------- simple characteristics -------------------- */
 
   private async readChar(uuid: string): Promise<Uint8Array> {
+    const label = `read ${uuid}`;
     const ch = await withTimeout(
       this.requireDevice().readCharacteristicForService(GATT.SERVICE, uuid),
-      T.read, `read ${uuid}`, () => this.dropLink());
+      T.read, label, () => this.dropLink(label));
     if (!ch.value) throw new Error(`Empty read from ${uuid}`);
     return base64ToBytes(ch.value);
   }
 
   private async writeChar(uuid: string, bytes: Uint8Array): Promise<void> {
+    const label = `write ${uuid}`;
     await withTimeout(
       this.requireDevice().writeCharacteristicWithResponseForService(GATT.SERVICE, uuid, bytesToBase64(bytes)),
-      T.write, `write ${uuid}`, () => this.dropLink());
+      T.write, label, () => this.dropLink(label));
+  }
+
+  /**
+   * A write that is allowed to fail quietly: bounded in time, but a timeout
+   * does NOT tear the link down, and it goes without response (CHR_BULK_CTRL
+   * has WRITE_NR).
+   *
+   * ⚠️ FOR THE BULK ABORT ONLY. The Abort is sent when a transfer has already
+   * been given up on; if that write itself hangs, dropping the link over it
+   * would turn "one download failed" into "the connection died" - the
+   * escalation W1-027 warned about. Best effort is the right amount of effort.
+   */
+  private async writeCharQuiet(uuid: string, bytes: Uint8Array): Promise<void> {
+    await withTimeout(
+      this.requireDevice().writeCharacteristicWithoutResponseForService(GATT.SERVICE, uuid, bytesToBase64(bytes)),
+      T.write, `quiet write ${uuid}`);
   }
 
   /**
@@ -264,11 +313,13 @@ export class BleTransport implements Transport {
    * releases the stale transport and starts the backoff, and it only runs on a
    * phase change.
    */
-  private dropLink() {
+  private dropLink(label: string) {
     try { bleManager().cancelDeviceConnection(this.id); } catch { /* already gone */ }
     this.teardownSubscriptions();
     this.device = null;
-    this.emitter.set({ phase: 'error', message: 'The monitor stopped responding', recoverable: true });
+    // `app-timeout: <op>` names the operation that hung, so the link_events
+    // row says what the phone was waiting on. For humans; nothing parses it.
+    this.emitter.set({ phase: 'error', message: `app-timeout: ${label}`, recoverable: true });
   }
 
   async readInfo(): Promise<DeviceInfo> {
@@ -305,14 +356,32 @@ export class BleTransport implements Transport {
     }
   }
 
+  /**
+   * null ONLY when the board does not publish RAW_STATE (firmware before
+   * 0.9.0). Everything else - a CRC failure, a length the app does not know,
+   * a read timeout - PROPAGATES.
+   *
+   * ⚠️ THIS SWALLOWED EVERYTHING AND RETURNED null (W2-100). A newer board
+   * emitting a frame this build cannot decode looked exactly like a board with
+   * nothing to say, and the estimator series, the OCV provenance and the park
+   * accumulators silently stopped being recorded - which is the failure mode
+   * the whole RawState deploy-order note is about. "Absent" is answered by
+   * discovery, the same way supportsOta does it; a decode error is the
+   * caller's to record (store.ts keeps syncing and writes lastRawStateError).
+   */
   async readRawState(): Promise<RawEstimatorState | null> {
-    try {
-      return decodeRawState(await this.readChar(GATT.RAW_STATE));
-    } catch {
-      // Characteristic absent (pre-0.9.0 firmware), or a short read. Either
-      // way there is nothing to store and nothing to complain about.
-      return null;
+    if (this.hasRawState == null) {
+      try {
+        const chars = await this.requireDevice().characteristicsForService(GATT.SERVICE);
+        this.hasRawState = chars.some((c) => c.uuid.toLowerCase() === GATT.RAW_STATE.toLowerCase());
+      } catch {
+        // Discovery itself failed: do not guess "absent". Fall through to the
+        // read, whose own error says what happened.
+        this.hasRawState = null;
+      }
     }
+    if (this.hasRawState === false) return null;
+    return decodeRawState(await this.readChar(GATT.RAW_STATE));
   }
 
   async installFirmware(image: Uint8Array, publishedCrc32: number | null, opts: SendOptions = {}): Promise<void> {
@@ -327,8 +396,10 @@ export class BleTransport implements Transport {
         await this.writeChar(GATT.OTA_DATA, b);
       },
       readStatus: async () => {
+        // null (a short read) passes through: the driver treats it as "no
+        // information" rather than as received = 0 (W1-061).
         const st = decodeOtaStatus(await this.readChar(GATT.OTA_STATUS));
-        return { state: st.state as OtaState, received: st.received, total: st.total };
+        return st ? { state: st.state as OtaState, received: st.received, total: st.total } : null;
       },
       finish: async () => {
         // ⚠️ SUCCESS LOOKS EXACTLY LIKE A FAILURE HERE. The device verifies
@@ -358,9 +429,15 @@ export class BleTransport implements Transport {
   /**
    * Pull a blob over the chunked BULK_DATA notify channel.
    *
-   * The device streams chunks and we ACK every ACK_INTERVAL so it does not
-   * outrun the phone's notification queue — a real failure mode on Android,
-   * where dropped notifications are silent.
+   * ⚠️ THE APP DOES NOT THROTTLE THE DEVICE, AND IT NEVER DID. This used to
+   * write BulkOp.Ack every eight chunks "so the device does not outrun the
+   * phone" - and the firmware has discarded every Ack since 0.22
+   * (`if (op == BULK_ACK) return;`, Ble.cpp:470). So the app paid a
+   * with-response GATT write every 8 chunks for flow control that did not
+   * exist, while believing it had some (W1-063). The device paces ITSELF:
+   * kBulkBudgetMs per loop() pass and delay(12) after every notify. The
+   * integrity net is the End-frame gap check below, which fails the transfer
+   * with "missing chunk N" rather than quietly stitching around a hole.
    */
   private async bulkTransfer(
     op: BulkOp,
@@ -371,11 +448,10 @@ export class BleTransport implements Transport {
     if (this.bulkBusy) throw new Error('Another transfer is already running');
     this.bulkBusy = true;
     const dev = this.requireDevice();
+    const asm = new BulkAssembler(label, this.abandonedXferId);
 
     try {
       return await new Promise<Uint8Array>((resolve, reject) => {
-        const chunks = new Map<number, Uint8Array>();
-        let expected = 0;
         let done = false;
 
         const finish = (fn: () => void) => {
@@ -387,62 +463,54 @@ export class BleTransport implements Transport {
           fn();
         };
 
-        let timer = setTimeout(() => finish(() => reject(new Error(`${label} timed out`))), BULK_TIMEOUT_MS);
+        /**
+         * The REJECTION path - timeout, stall, a frame that fails its CRC, a
+         * gap, a failed request write. The board may still be streaming, so:
+         * remember the xferId it was streaming under (so the next transfer
+         * can recognise the tail) and tell it to stop, best effort.
+         *
+         * ⚠️ NOT on success, and NOT on a BulkRefusedError. After a success
+         * the board has already ended the transfer, so an Abort would cancel
+         * its NEXT one; after a refusal it never started one.
+         */
+        const fail = (e: Error) => finish(() => {
+          this.abandonedXferId = asm.lockedXferId ?? null;
+          const suffix = asm.staleFrames ? ` (${asm.staleFrames} stale frame${asm.staleFrames === 1 ? '' : 's'} ignored)` : '';
+          this.writeCharQuiet(GATT.BULK_CTRL, encodeBulkRequest(BulkOp.Abort)).catch(() => { /* best effort */ });
+          reject(suffix && !(e instanceof BulkRefusedError) ? new Error(e.message + suffix) : e);
+        });
+
+        let timer = setTimeout(() => fail(new Error(`${label} timed out`)), BULK_TIMEOUT_MS);
         const bump = () => {
           clearTimeout(timer);
-          timer = setTimeout(() => finish(() => reject(new Error(`${label} stalled`))), BULK_TIMEOUT_MS);
+          timer = setTimeout(() => fail(new Error(`${label} stalled`)), BULK_TIMEOUT_MS);
         };
 
         this.bulkSub = dev.monitorCharacteristicForService(
           GATT.SERVICE, GATT.BULK_DATA,
           (err, ch) => {
-            if (err) return finish(() => reject(err));
+            if (err) return fail(err);
             if (!ch?.value) return;
             bump();
             let frame;
             try { frame = decodeBulkFrame(base64ToBytes(ch.value)); }
-            catch (e) { return finish(() => reject(e as Error)); }
+            catch (e) { return fail(e as Error); }
 
-            switch (frame.type) {
-              case BulkFrameType.Header:
-                expected = frame.totalChunks;
-                onProgress?.({ fraction: 0, label });
-                break;
-
-              case BulkFrameType.Chunk: {
-                chunks.set(frame.chunkIndex, frame.payload);
-                if (expected) onProgress?.({ fraction: chunks.size / expected, label });
-                if (frame.chunkIndex % ACK_INTERVAL === ACK_INTERVAL - 1) {
-                  this.writeChar(GATT.BULK_CTRL, encodeBulkRequest(BulkOp.Ack, frame.chunkIndex)).catch(() => {});
-                }
-                break;
-              }
-
-              case BulkFrameType.End: {
-                // Assemble in index order; a gap means a dropped notification.
-                const total = expected || chunks.size;
-                const parts: Uint8Array[] = [];
-                for (let i = 0; i < total; i++) {
-                  const c = chunks.get(i);
-                  if (!c) return finish(() => reject(new Error(`${label} incomplete — missing chunk ${i} of ${total}`)));
-                  parts.push(c);
-                }
-                const size = parts.reduce((n, p) => n + p.length, 0);
-                const out = new Uint8Array(size);
-                let o = 0;
-                for (const p of parts) { out.set(p, o); o += p.length; }
-                onProgress?.({ fraction: 1, label });
-                return finish(() => resolve(out));
-              }
-
-              case BulkFrameType.Error:
-                return finish(() => reject(new Error(`Device refused the transfer (code ${frame.payload[0] ?? 0})`)));
+            const r = asm.feed(frame);
+            if (!r) return;                          // another transfer's frame
+            if (asm.lockedXferId != null) this.lastXferId = asm.lockedXferId;
+            if (r.error) {
+              // The device said no: typed, and no Abort - it already stopped.
+              if (r.error instanceof BulkRefusedError) return finish(() => reject(r.error));
+              return fail(r.error);
             }
+            if (r.progress != null) onProgress?.({ fraction: r.progress, label });
+            if (r.done) return finish(() => resolve(r.done!));
           }
         );
 
         this.writeChar(GATT.BULK_CTRL, encodeBulkRequest(op, ...args))
-          .catch((e) => finish(() => reject(e)));
+          .catch((e) => fail(e));
       });
     } finally {
       this.bulkBusy = false;
@@ -450,7 +518,29 @@ export class BleTransport implements Transport {
   }
 
   async listCranks(sinceSeq = 0, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]> {
-    const blob = await this.bulkTransfer(BulkOp.ListCranks, [sinceSeq], onProgress, 'Reading crank events');
+    const pull = () => this.bulkTransfer(BulkOp.ListCranks, [sinceSeq], onProgress, 'Reading crank events');
+    let blob: Uint8Array;
+    try {
+      blob = await pull();
+    } catch (e) {
+      // ⚠️ FRAME_ERROR 4 IS NOT ONLY THE LOG'S. Firmware 0.28+ sends it when a
+      // crank lands between the listing's probe and send passes (Ble.cpp
+      // metaRingStillAt) rather than emit a list that skips or splices one.
+      // getSamples always retried it and this did not, so a start during a
+      // sync failed that sync's whole crank fetch. Once, like getSamples: the
+      // second request latches the ring as it now stands.
+      if (!(e instanceof BulkRefusedError && e.retry === 'once')) throw e;
+      try {
+        blob = await pull();
+      } catch (e2) {
+        // The shared refusal text for code 4 names the LOG ring, which is
+        // the samples transfer's; this one is the crank list.
+        if (e2 instanceof BulkRefusedError && e2.code === 4) {
+          e2.message = `${e2.label}: a crank was recorded while the device was listing them, twice in a row`;
+        }
+        throw e2;
+      }
+    }
     const out: CrankEvent[] = [];
     const size = (this.contractVersion ?? 1) >= 2 ? SIZE.CRANK_RECORD : SIZE.CRANK_RECORD_V1;
     for (let o = 0; o + size <= blob.length; o += size) {
@@ -471,7 +561,17 @@ export class BleTransport implements Transport {
   }
 
   async getSamples(sinceEpoch = 0, untilEpoch = 0xffffffff, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]> {
-    const blob = await this.bulkTransfer(BulkOp.Samples, [sinceEpoch, untilEpoch], onProgress, 'Downloading history');
+    const pull = () => this.bulkTransfer(BulkOp.Samples, [sinceEpoch, untilEpoch], onProgress, 'Downloading history');
+    let blob: Uint8Array;
+    try {
+      blob = await pull();
+    } catch (e) {
+      // FRAME_ERROR 4: a log row was appended between the board's probe and
+      // send passes, so it refused to emit a window that would have skipped a
+      // row. The second request latches a fresh base - once, not forever.
+      if (e instanceof BulkRefusedError && e.retry === 'once') blob = await pull();
+      else throw e;
+    }
     return decodeLogSamples(blob);
   }
 }

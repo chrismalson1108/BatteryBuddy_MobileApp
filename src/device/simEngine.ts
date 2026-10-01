@@ -100,11 +100,23 @@ const DEFAULT_CONFIG: DeviceConfig = {
   // current channel to zero.
   calibratedAt: 1_780_000_000, voltsCalibrated: true, zeroed: true,
   calibrationComplete: true, zeroTempC: 22,
+  // ...and speaks 0.28's ADC provenance: CRC proven and enforced, a clean run.
+  adcFlagsPresent: true, crcProven: true, crcEnforced: true,
+  reinits: 0, crcBad: 0, zeroCounts: 0,
 };
 
 export class SimEngine {
   /** Applied by a simulated OTA reboot. */
   setFirmwareVersion(v: string) { this.info = { ...this.info, firmware: v }; }
+
+  /**
+   * How many times the simulated board has come up. Starts at the 3 the
+   * simulator always reported, and advances when SimTransport is told to
+   * reboot on a drop - so the store's "the board rebooted, refetch the last
+   * six hours" path is reachable without hardware (appA:APP-13).
+   */
+  reboots = 3;
+  noteReboot() { this.reboots++; this.bootAt = this.simClock; this.restSeconds = 0; }
 
   info: DeviceInfo;
   config: DeviceConfig;
@@ -156,6 +168,9 @@ export class SimEngine {
       sampleRateHz: 4000,
       crankCapacity: 200,
       flashMb: 4,
+      // The simulator models a pre-0.29 board here: no crash report, exactly
+      // what bytes 16-29 of zeros decode to.
+      lastReset: null,
     };
     this.status = {
       wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null,

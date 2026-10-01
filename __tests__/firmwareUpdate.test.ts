@@ -8,6 +8,8 @@ import { parseVersion, versionCode, checkForUpdate } from '../src/lib/firmwareUp
 let mockNextResult: { data: any; error: any } = { data: [], error: null };
 jest.mock('../src/lib/supabase', () => ({
   supabase: () => ({
+    // The private bucket's signed URL, for downloadFirmware's happy path.
+    storage: { from: () => ({ createSignedUrl: async () => ({ data: { signedUrl: 'fake://firmware/x.bin' }, error: null }) }) },
     from: () => ({
       select: () => ({
         eq: () => ({
@@ -100,5 +102,34 @@ describe('checkForUpdate', () => {
   test('an unparseable board version does not silently become an update', async () => {
     const r = await checkForUpdate('who knows');
     expect(r.state).toBe('unknown_device_version');
+  });
+});
+
+/**
+ * fw:FW-11 / cross:FW-04. The firmware reads an expected CRC of 0 as "do not
+ * verify", so a release row published with crc32 = 0 would have been installed
+ * unverified; only null was refused, and only at the transfer. Both are now
+ * refused before a byte is downloaded.
+ */
+import { downloadFirmware, hasVerifiableCrc, UNVERIFIABLE_RELEASE } from '../src/lib/firmwareUpdate';
+
+describe('a release without a usable CRC is refused before the download', () => {
+  const fetchSpy = jest.fn(async () => ({
+    ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(RELEASE.size_bytes),
+  }));
+  beforeEach(() => { fetchSpy.mockClear(); (global as any).fetch = fetchSpy; });
+  afterEach(() => { delete (global as any).fetch; });
+
+  test.each([null, 0])('crc32 %p: hasVerifiableCrc is false and downloadFirmware throws without fetching', async (crc) => {
+    expect(hasVerifiableCrc({ crc32: crc })).toBe(false);
+    await expect(downloadFirmware({ ...RELEASE, crc32: crc })).rejects.toThrow(UNVERIFIABLE_RELEASE);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('a real CRC passes the gate and the image is fetched', async () => {
+    expect(hasVerifiableCrc({ crc32: 0xdeadbeef })).toBe(true);
+    const buf = await downloadFirmware({ ...RELEASE, crc32: 0xdeadbeef });
+    expect(buf.length).toBe(RELEASE.size_bytes);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ScrollView, View, Text, TextInput, Pressable, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
 
 import * as DB from '../db';
 import { supabase } from '../lib/supabase';
 import { useApp } from '../state/store';
+import { commissionDeviceId } from '../domain/transport';
 import { CHEMISTRY_LABEL, Chemistry, type DeviceConfig } from '../device/contract';
 import { BCI_GROUPS, dateCodeToEpoch, findGroup, groupDefaults, searchGroups, type BarcodeReading, type GroupSpec } from '../domain/batteryCatalog';
 import { awaitScan, cancelScan } from '../lib/scanBus';
@@ -35,7 +37,14 @@ export default function CommissionScreen() {
   const t = useTheme();
   const router = useRouter();
   const params = useLocalSearchParams<{ vehicleId?: string; deviceId?: string; replace?: string }>();
-  const { fleet, transport, activeDeviceId, refreshFleet } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE CALL. The bare form subscribes to the whole
+  // store, and while connected the store changes twice a second (telemetry,
+  // liveSoc) - so every frame re-rendered a form the user is typing into
+  // (appA:APP-09 item 3). useShallow re-renders only when one of these four
+  // actually changes.
+  const { fleet, transport, activeDeviceId, refreshFleet } = useApp(useShallow((s) => ({
+    fleet: s.fleet, transport: s.transport, activeDeviceId: s.activeDeviceId, refreshFleet: s.refreshFleet,
+  })));
 
   const existing = fleet.find((f) => f.vehicle.id === params.vehicleId);
   const isReplacing = params.replace === '1';
@@ -200,7 +209,15 @@ export default function CommissionScreen() {
         });
       }
 
-      const deviceId = params.deviceId || activeDeviceId || existing?.device?.device_id || null;
+      // ⚠️ THE ROUTE PARAM WAS THE SCAN FRAGMENT, AND IT WON. The connect
+      // screen passed the 4-hex suffix of the advert name ('96AE'), this line
+      // preferred it over the id read from DEVICE_INFO, and the result is in
+      // the live database: a ghost device row '96AE' paired to the vehicle
+      // beside the real 441d645096ae, and a writeConfig guard below that
+      // compared the two shapes and was never true - so the board never
+      // received its commissioned CCA (W2-079, W1-088). The connected board's
+      // id comes first; a route param counts only when it is a real 12-hex id.
+      const deviceId = commissionDeviceId(params.deviceId, activeDeviceId, existing?.device?.device_id);
 
       // ⚠️ ONE MONITOR, ONE ACTIVE VEHICLE. A board is bolted to a car, and
       // every measurement it takes is keyed by device_id rather than by
@@ -244,6 +261,25 @@ export default function CommissionScreen() {
       };
 
       if (isReplacing) {
+        // ⚠️ DOWNLOAD THE OLD BATTERY'S LAST STARTS BEFORE RECORDING THE SWAP.
+        // replaceBattery stamps every still-unassigned crank with the battery
+        // being retired, because they were captured before this moment - but
+        // only the cranks the phone HOLDS. A start still on the board is
+        // downloaded after the swap, lands after the attribution boundary
+        // with no battery, and stays unassigned for ever (appB:APP-BATT item
+        // 5, W1-075). One sync first, when the board is here; if it fails the
+        // swap still goes ahead and the user is told what stays unassigned.
+        if (transport && activeDeviceId === deviceId) {
+          try {
+            await useApp.getState().sync();
+          } catch (e: any) {
+            Alert.alert(
+              "Could not download the old battery's latest starts",
+              `The monitor may still hold starts taken on the battery being replaced: ${e?.message ?? e}. `
+              + 'They will stay unassigned to either battery rather than be counted against the new one.',
+            );
+          }
+        }
         // A new battery starts a clean health record — the old one is retired,
         // not overwritten, so its history stays intact and the new one is not
         // judged against a dead battery's baseline.
@@ -256,8 +292,10 @@ export default function CommissionScreen() {
         // sync, then commission - so the first events carry a NULL battery_id
         // and would never belong to any battery. The health baseline is
         // computed per battery, so without this the very cranks a new battery
-        // should be anchored on are the ones excluded from it.
-        if (deviceId) await DB.adoptOrphanCranks(deviceId, bid);
+        // should be anchored on are the ones excluded from it. No boundary
+        // (null): this is the vehicle's first battery, so everything unassigned
+        // on its board is its own.
+        if (deviceId) await DB.adoptOrphanCranks(deviceId, bid, null);
       }
 
       // Push the commissioning data to the device so its own estimator uses the

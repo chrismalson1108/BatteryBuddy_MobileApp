@@ -1,4 +1,4 @@
-import { Command, BulkOp } from '../src/device/contract';
+import { Command, BulkOp, BulkFrameType } from '../src/device/contract';
 
 /**
  * ⚠️ A DUPLICATE ENUM VALUE COMPILES SILENTLY AND AIMS THE WRONG WEAPON.
@@ -35,5 +35,72 @@ describe('Command opcodes are unique', () => {
   it('BulkOp values are unique too', () => {
     const vals = Object.values(BulkOp).filter((v) => typeof v === 'number');
     expect(new Set(vals).size).toBe(vals.length);
+  });
+});
+
+/**
+ * ⚠️ SEVEN OF SIXTEEN WERE PINNED, AND SWAPPING OtaFinish WITH OtaAbort PASSED
+ * EVERY TEST (W2-035 / W1-045). On hardware that swap ends every update by
+ * sending CMD_OTA_ABORT after a complete transfer: the board throws the image
+ * away, the app waits for state Ready, and reports "unconfirmed" for ever. So
+ * every member of every wire enum is pinned, exhaustively: adding a member
+ * without a row here fails, and so does hand-editing any literal.
+ *
+ * Cross-checked value by value against the firmware on 2026-10-01
+ * (LukeVoelker/Senior-Design-2336-BatteryBuddy e6835d2, lib/Ble/src/Ble.cpp):
+ *   CMD_* enum at :110-122, BULK_* at :207-208, FRAME_* at :209-210.
+ * 0x06 StartWifiProv, 0x07 SetWifi and 0x0F ForgetWifi have NO firmware case -
+ * they are app-side WiFi opcodes the board deliberately ignores (Ble.cpp:121).
+ * 0x05 FactoryReset is declared on both sides and logged-not-implemented on the
+ * board (lead amendment A09).
+ */
+const numeric = (e: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
+
+describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
+  it('Command: all sixteen', () => {
+    expect(numeric(Command)).toEqual({
+      SetTime: 0x01,
+      ZeroCoulomb: 0x02,
+      ForceOcv: 0x03,
+      Reboot: 0x04,
+      FactoryReset: 0x05,
+      StartWifiProv: 0x06,
+      SetWifi: 0x07,
+      ClearCranks: 0x08,
+      SetStreamRate: 0x09,
+      OtaBegin: 0x0a,
+      OtaFinish: 0x0b,
+      OtaAbort: 0x0c,
+      SetAckedSeq: 0x0d,
+      SetDurableSeq: 0x0e,
+      ForgetWifi: 0x0f,
+      ZeroCurrent: 0x10,
+    });
+  });
+
+  it('BulkOp: all five, including the reserved Ack the firmware discards', () => {
+    expect(numeric(BulkOp)).toEqual({
+      ListCranks: 0x01,
+      CrankWaveform: 0x02,
+      Samples: 0x03,
+      Ack: 0x10,
+      Abort: 0x1f,
+    });
+  });
+
+  it('BulkFrameType: all four', () => {
+    expect(numeric(BulkFrameType)).toEqual({
+      Header: 0x01,
+      Chunk: 0x02,
+      End: 0x03,
+      Error: 0xff,
+    });
+  });
+
+  it('the two OTA opcodes adjacent to OtaBegin are the ones a swap would hide', () => {
+    // Kept as individual lines on purpose: a failure here names the pair.
+    expect(Command.OtaFinish).toBe(0x0b);
+    expect(Command.OtaAbort).toBe(0x0c);
   });
 });

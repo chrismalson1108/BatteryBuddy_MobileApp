@@ -3,7 +3,9 @@ import { Alert, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
 import * as DB from '../db';
-import { checkForUpdate, downloadFirmware, type UpdateCheck } from '../lib/firmwareUpdate';
+import {
+  UNVERIFIABLE_RELEASE, checkForUpdate, downloadFirmware, hasVerifiableCrc, type UpdateCheck,
+} from '../lib/firmwareUpdate';
 import { useApp } from '../state/store';
 import { OtaError } from '../domain/otaTransfer';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, ProgressBar, Row, Screen, SectionHeader } from '../ui/components';
@@ -39,14 +41,59 @@ import { space, useTheme } from '../ui/theme';
  * Below 8 KB it says nothing rather than extrapolating a remaining time from
  * three chunks.
  */
-function rateLine(s: { sent: number; total: number; startedAt: number }): string {
-  const secs = (Date.now() - s.startedAt) / 1000;
+export function rateLine(s: { sent: number; total: number; startedAt: number }, now: number = Date.now()): string {
+  const secs = (now - s.startedAt) / 1000;
   if (s.sent < 8192 || secs < 3) return 'Starting…';
   const rate = s.sent / secs;
   const left = Math.max(0, (s.total - s.sent) / rate);
   const mins = Math.floor(left / 60);
   const rest = Math.round(left % 60);
   return `${(rate / 1024).toFixed(1)} KB/s  ·  about ${mins ? `${mins} min ${rest}s` : `${rest}s`} left`;
+}
+
+/**
+ * The board this screen describes: the one it was opened for, or none.
+ *
+ * ⚠️ NEVER GUESS WHICH BOARD. This fell back to devices[0], and
+ * listDevices() orders by created_at ASC - so with no deviceId it showed the
+ * OLDEST monitor ever paired, whatever vehicle you came from. On 2026-09-26
+ * the vehicle page said v0.15.0 and this screen said v0.14.0 for the same
+ * tap, because it was reporting a different car's board - and this screen is
+ * where you press Update. A missing or unknown deviceId is nothing rather
+ * than an arbitrary something; the render says so.
+ */
+export function describedDevice<D extends { device_id: string }>(
+  devices: D[], deviceId: string | null | undefined,
+): D | null {
+  return deviceId ? devices.find((x) => x.device_id === deviceId) ?? null : null;
+}
+
+/**
+ * Why an install must not start, or null when the described board IS the
+ * connected one.
+ *
+ * ⚠️ BOTH SIDES MUST BE KNOWN. The inline check this replaces only refused
+ * when both ids were present and differed, so an unknown on either side let
+ * the install through - comparing nothing and flashing the connected board
+ * against a version read off no board at all.
+ */
+export function installRefusal(
+  device: { device_id: string } | null, activeDeviceId: string | null, vehicleName: string | null = null,
+): string | null {
+  if (!device) {
+    return 'This page is not describing a monitor, so there is no installed version to update from. '
+      + 'Open it from the vehicle the monitor is fitted to.';
+  }
+  if (!activeDeviceId) {
+    return 'The phone does not know which monitor it is connected to yet. Wait for the connection to finish and try again.';
+  }
+  if (device.device_id !== activeDeviceId) {
+    return `This page is describing ${device.device_id}`
+      + `${vehicleName ? ` (${vehicleName})` : ''}, but the phone is connected to `
+      + `${activeDeviceId}. Updating would flash the connected board against another one's `
+      + 'version. Connect to the right monitor and try again.';
+  }
+  return null;
 }
 
 export default function FirmwareScreen() {
@@ -81,17 +128,7 @@ export default function FirmwareScreen() {
     setBusy(true);
     try {
       const devices = await DB.listDevices();
-      // ⚠️ NEVER GUESS WHICH BOARD. This fell back to devices[0], and
-      // listDevices() orders by created_at ASC - so with no deviceId it showed
-      // the OLDEST monitor ever paired, whatever vehicle you came from. On
-      // 2026-09-26 the vehicle page said v0.15.0 and this screen said v0.14.0
-      // for the same tap, because it was reporting a different car's board -
-      // and this screen is where you press Update. Flashing the wrong monitor
-      // is not a cosmetic mismatch.
-      //
-      // A missing deviceId is now nothing rather than an arbitrary something;
-      // the render says so instead of quietly describing someone else's board.
-      const d = deviceId ? devices.find((x) => x.device_id === deviceId) ?? null : null;
+      const d = describedDevice(devices, deviceId);
       // Shown on the card so the board can be tied to a car at a glance.
       if (d?.vehicle_id) {
         try { setVehicleName((await DB.getVehicle(d.vehicle_id))?.name ?? null); }
@@ -139,14 +176,11 @@ export default function FirmwareScreen() {
    */
   const runInstall = useCallback(async (rel: NonNullable<Extract<UpdateCheck, { state: 'available' }>['latest']>) => {
     if (!transport) return;
-    if (device && activeDeviceId && device.device_id !== activeDeviceId) {
-      Alert.alert(
-        'Wrong monitor connected',
-        `This page is describing ${device.device_id}`
-        + `${vehicleName ? ` (${vehicleName})` : ''}, but the phone is connected to `
-        + `${activeDeviceId}. Updating would flash the connected board against another one's `
-        + 'version. Connect to the right monitor and try again.',
-      );
+    // The belt to the render's braces: no path reaches the radio without a usable CRC.
+    if (!hasVerifiableCrc(rel)) { Alert.alert('Cannot install', UNVERIFIABLE_RELEASE); return; }
+    const refusal = installRefusal(device, activeDeviceId, vehicleName);
+    if (refusal) {
+      Alert.alert(device && activeDeviceId ? 'Wrong monitor connected' : 'Cannot install yet', refusal);
       return;
     }
     const startedAt = Date.now();
@@ -203,7 +237,12 @@ export default function FirmwareScreen() {
     } catch (e: any) {
       setInstall({ phase: 'unconfirmed', message: e?.message ?? 'Could not read the version back.' });
     }
-  }, [transport, reconnectIfIdle, load]);
+    // ⚠️ device, activeDeviceId AND vehicleName ARE DEPENDENCIES. This list
+    // was [transport, reconnectIfIdle, load], so the callback kept the
+    // `device` of the render in which the transport last changed - null, when
+    // the board was already connected as the screen opened - and the
+    // wrong-board guard above compared nothing.
+  }, [transport, reconnectIfIdle, load, device, activeDeviceId, vehicleName]);
 
   return (
     <Screen>
@@ -360,13 +399,12 @@ export default function FirmwareScreen() {
               </>
             ) : !live ? (
               <Body dim>Connect to the monitor to install this update.</Body>
-            ) : check.latest.crc32 == null ? (
-              // ⚠️ REFUSED, NOT SENT WITH A ZERO. The firmware reads an
-              // expected CRC of 0 as "do not verify".
-              <>
-                <Body>This release was published without a checksum, so it cannot be verified.</Body>
-                <Caption>Install it over USB instead.</Caption>
-              </>
+            ) : !hasVerifiableCrc(check.latest) ? (
+              // ⚠️ REFUSED, NOT SENT WITH A ZERO - AND A PUBLISHED ZERO IS
+              // REFUSED TOO (fw:FW-11). Firmware before 0.28 reads an expected
+              // CRC of 0 as "do not verify"; this tested `== null` only, so a
+              // row with crc32 = 0 offered an install with the check off.
+              <Body>{UNVERIFIABLE_RELEASE}</Body>
             ) : (
               <>
                 <Body>

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, View, Alert, TextInput } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import {
@@ -9,6 +10,7 @@ import {
   signInWithPassword, setPassword, cloudInventory,
   type AccountState, type CloudInventory,
 } from '../lib/account';
+import { chooseSignInPath } from '../lib/signInFlow';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../ui/components';
 import { space, useTheme } from '../ui/theme';
 
@@ -18,7 +20,9 @@ export default function AccountScreen() {
   const t = useTheme();
   const nav = useNavigation();
   const router = useRouter();
-  const { pushToCloud, refreshFleet } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { pushToCloud, refreshFleet } = useApp(useShallow((s) => ({ pushToCloud: s.pushToCloud, refreshFleet: s.refreshFleet })));
 
   const [state, setState] = useState<AccountState>({ kind: 'no-cloud' });
   const [email, setEmail] = useState('');
@@ -65,7 +69,11 @@ export default function AccountScreen() {
   const [mode, setMode] = useState<'link' | 'signin' | null>(initialMode);
   const linking = mode === null ? state.kind === 'anonymous' : mode === 'link';
 
-  const send = async () => {
+  // ⚠️ THE PASSWORD IS AN ARGUMENT, DEFAULTING TO THE FIELD. The dialog's
+  // "Email me a code" calls send('') - setPw('') alone does not reach a send()
+  // created in the render that still held the wrong password (W2-058).
+  const send = async (password: string = pw) => {
+    const path = chooseSignInPath({ linking, password });
     if (!email.includes('@')) { Alert.alert('Check the address', 'That does not look like an email address.'); return; }
     // ⚠️ A PASSWORD IS REQUIRED WHEN CREATING THE ACCOUNT, NOT OPTIONAL. It was
     // optional, and an account made without one can be entered ONLY by emailed
@@ -73,7 +81,7 @@ export default function AccountScreen() {
     // hand-edited before it contained a code at all. That is how the owner of
     // this project ended up locked out of his own data: linked, no password,
     // and the only door left was the one rate limit stood in front of.
-    if (linking && pw.length < 6) {
+    if (path === 'link' && password.length < 6) {
       Alert.alert('Choose a password', 'Use at least six characters. This is how you sign in on another device.');
       return;
     }
@@ -99,8 +107,8 @@ export default function AccountScreen() {
       // CODE FLOW. If the user typed one, use it and be done - sending a code
       // afterwards would leave the screen waiting for something they do not
       // need and have not been told to expect.
-      if (!linking && pw) {
-        await signInWithPassword(email, pw);
+      if (path === 'password') {
+        await signInWithPassword(email, password);
         await refreshFleet();
         await reload();
         setPw(''); setStage('idle');
@@ -109,8 +117,8 @@ export default function AccountScreen() {
         router.back();
         return;
       }
-      if (linking) {
-        await startLink(email, pw || undefined);
+      if (path === 'link') {
+        await startLink(email, password || undefined);
         // ⚠️ WITH "CONFIRM EMAIL" OFF, updateUser TAKES EFFECT IMMEDIATELY AND
         // NO EMAIL IS SENT AT ALL. Going straight to the code screen would park
         // the user in front of a field waiting for a message that is never
@@ -142,7 +150,7 @@ export default function AccountScreen() {
       // user their password is wrong would be a guess - and the wrong one for
       // anybody who has never set one. Name both possibilities and leave the
       // emailed-code route in front of them.
-      if (/invalid login credentials/i.test(msg) && !linking && pw) {
+      if (/invalid login credentials/i.test(msg) && path === 'password') {
         Alert.alert(
           'That did not sign you in',
           'Either the password is wrong, or this account has never had one — an account created by saving your data '
@@ -152,7 +160,7 @@ export default function AccountScreen() {
            // Goes through send(), so the 30 s cooldown and the rate-limit
            // message apply here too rather than being a second way to spend
            // the quota.
-           { text: 'Email me a code', onPress: () => { setPw(''); void send(); } }],
+           { text: 'Email me a code', onPress: () => { setPw(''); void send(''); } }],
         );
       } else if (/already|exists|registered|taken/i.test(msg) && linking) {
         Alert.alert(
@@ -203,6 +211,21 @@ export default function AccountScreen() {
     } finally { setBusy(false); }
   };
 
+  /**
+   * ⚠️ LET GO OF THE MONITOR BEFORE THE SESSION. Signing out unmounts the
+   * navigator and nothing else: the transport, the 2 Hz telemetry handler
+   * (still writing soc_state and starting location tracking), the 120 s
+   * autosync interval and background location all kept running behind the
+   * login screen (W2-060). disconnectByUser stops tracking, clears the
+   * interval, persists liveSoc and keeps auto-reconnect off until the user
+   * connects again - signing out is a deliberate act. A teardown failure must
+   * not leave the user unable to sign out, so it is swallowed here.
+   */
+  const teardownThenSignOut = async () => {
+    try { await useApp.getState().disconnectByUser(); } catch { /* sign out regardless */ }
+    await signOut();
+  };
+
   const doSignOut = async () => {
     // ⚠️ SIGNING OUT OF AN ANONYMOUS SESSION IS PERMANENT. There is no email,
     // no password and no recovery path back into that uid — the rows survive in
@@ -213,7 +236,7 @@ export default function AccountScreen() {
         'This account has no email attached, so there is no way to sign back into it. Everything already uploaded '
         + 'becomes permanently unreachable. Add an email first if you want to keep it.',
         [{ text: 'Cancel', style: 'cancel' },
-         { text: 'Sign out anyway', style: 'destructive', onPress: async () => { await signOut(); await reload(); } }],
+         { text: 'Sign out anyway', style: 'destructive', onPress: async () => { await teardownThenSignOut(); await reload(); } }],
       );
       return;
     }
@@ -233,7 +256,7 @@ export default function AccountScreen() {
       // come back. That is a materially different thing to agree to.
       + 'You will be returned to the sign-in screen and will need your password to get back in.',
       [{ text: 'Cancel', style: 'cancel' },
-       { text: 'Sign out', onPress: async () => { await signOut(); await reload(); } }],
+       { text: 'Sign out', onPress: async () => { await teardownThenSignOut(); await reload(); } }],
     );
   };
 
@@ -458,7 +481,7 @@ export default function AccountScreen() {
                         button promised a message that never arrives and left
                         the user watching an inbox for nothing. */}
                     <Button label={linking ? 'Create account' : pw ? 'Sign in' : 'Send me a code'}
-                            loading={busy} onPress={send} />
+                            loading={busy} onPress={() => void send()} />
                   </View>
                   {state.kind === 'anonymous' && !linking ? (
                     <Button label="Use a new email instead" variant="ghost"

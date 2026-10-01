@@ -3,6 +3,7 @@ import { ScrollView, View, Text, Alert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
+import { useShallow } from 'zustand/react/shallow';
 import { appVersionLabel } from '../../version';
 
 import * as DB from '../../db';
@@ -14,16 +15,68 @@ import { Wordmark } from '../../ui/Wordmark';
 import { exportCsv } from '../../lib/export';
 import { isCloudConfigured } from '../../lib/supabase';
 import { accountState, type AccountState } from '../../lib/account';
-import { syncToCloud } from '../../lib/sync';
+import type { SyncResult } from '../../lib/sync';
+
+/** "1 crank trace", "2 crank traces"; null for zero. */
+function count(n: number, one: string, many = `${one}s`): string | null {
+  return n > 0 ? `${n} ${n === 1 ? one : many}` : null;
+}
+
+/** "a", "a and b", "a, b and c". */
+function list(parts: string[]): string {
+  return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
+/**
+ * What one push SENT, in words, from the store's lastPush.
+ *
+ * ⚠️ ONLY TWO OF THESE COUNTS ARE "NEW", SO ONLY TWO ARE CALLED NEW (W1-091,
+ * W2-096). upsertChunked returns rows sent, not rows Postgres changed. Cranks
+ * go up past the crank watermark and traces only for the seqs the mirror said
+ * it lacks, so those two are exactly the new rows. Samples and rollups re-send
+ * an overlap on purpose and OCV goes up whole, so a run that changed nothing
+ * still sends some - reported as sent, with that stated. Vehicles, batteries
+ * and alerts are re-sent whole every run and are not reported at all: a
+ * number that is the same on every tap says nothing.
+ */
+export function sentSummary(r: SyncResult): string {
+  const p = r.pushed;
+  const fresh = [count(p.cranks, 'new crank record'), count(p.waveforms, 'new crank trace')]
+    .filter((x): x is string => x != null);
+  const windowed = [
+    count(p.samples, 'log row'), count(p.rollups, 'hourly summary', 'hourly summaries'),
+    count(p.ocv, 'resting-voltage reading'),
+  ].filter((x): x is string => x != null);
+  if (!fresh.length && !windowed.length) {
+    return 'Nothing new was sent: the cloud already had every crank, trace and log row on this phone.';
+  }
+  const lines = [fresh.length ? `Sent ${list(fresh)}.` : 'No new cranks or crank traces were sent.'];
+  if (windowed.length) {
+    lines.push(`Also sent ${list(windowed)}. Each send repeats a little of the last one, so some of these were already in the cloud.`);
+  }
+  return lines.join('\n\n');
+}
+
+/** True when a push sent any row this screen reports. */
+function sentAnything(r: SyncResult): boolean {
+  const p = r.pushed;
+  return p.cranks + p.waveforms + p.samples + p.rollups + p.ocv > 0;
+}
 
 export default function SettingsScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { fleet, refreshFleet, disconnect , pushToCloud } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { fleet, refreshFleet, disconnect, pushToCloud } = useApp(useShallow((s) => ({
+    fleet: s.fleet, refreshFleet: s.refreshFleet, disconnect: s.disconnect, pushToCloud: s.pushToCloud,
+  })));
   const [busy, setBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudReady = isCloudConfigured();
-  const { cloudError, cloudSyncedAt, cloudPending } = useApp();
+  const { cloudError, cloudSyncedAt, cloudPending } = useApp(useShallow((s) => ({
+    cloudError: s.cloudError, cloudSyncedAt: s.cloudSyncedAt, cloudPending: s.cloudPending,
+  })));
   const [account, setAccount] = useState<AccountState>({ kind: 'no-cloud' });
   const [archived, setArchived] = useState<DB.VehicleRow[]>([]);
   // ⚠️ RE-READ ON FOCUS. Fetched once on mount, this still said "this data
@@ -143,17 +196,42 @@ export default function SettingsScreen() {
                 variant="secondary"
                 loading={cloudBusy}
                 onPress={async () => {
+                  // ⚠️ THROUGH THE STORE'S MUTEX, NOT syncToCloud DIRECTLY. The
+                  // button ran a second full sync in parallel with the 60 s
+                  // poll and the post-download push, each pushing the same rows
+                  // (appA:APP-06 item 6). pushToCloud claims the in-flight flag,
+                  // checks the network first and never throws; what it sent is
+                  // read back from the store's lastPush.
+                  //
+                  // ⚠️ AND IT SAYS "SENT", NEVER "SYNCED" OR "UPLOADED". See
+                  // sentSummary: the counts are rows sent, and only cranks and
+                  // traces are exactly the new ones (W1-091, W2-096).
+                  // A push already running is named first: the mutex would
+                  // return and leave an EARLIER push's error or pending flag
+                  // in place, which then read as this tap's outcome.
+                  if (useApp.getState().cloudPushing) {
+                    Alert.alert('Already sending', 'A sync was already running; it will finish on its own.');
+                    return;
+                  }
                   setCloudBusy(true);
                   try {
-                    const r = await syncToCloud();
-                    if (r.skipped) Alert.alert('Not synced', r.skipped);
-                    else Alert.alert('Synced',
-                      `${r.pushed.vehicles} vehicles, ${r.pushed.cranks} cranks, ${r.pushed.waveforms} waveforms, ` +
-                      `${r.pushed.ocv} resting readings, ${r.pushed.samples} log rows, ` +
-                      `${r.pushed.rollups} hourly summaries.` +
-                      (r.pulled.vehicles ? `\nPulled ${r.pulled.vehicles} new vehicle(s).` : ''));
-                  } catch (e: any) {
-                    Alert.alert('Sync failed', e?.message ?? String(e));
+                    const before = useApp.getState().lastPush;
+                    await useApp.getState().pushToCloud();
+                    const after = useApp.getState();
+                    const r = after.lastPush !== before ? after.lastPush : null;
+                    if (r?.skipped) {
+                      // A partial push still says what did go up; a refused one does not
+                      // claim the cloud has everything.
+                      Alert.alert('Not sent', sentAnything(r) ? `${r.skipped}\n\n${sentSummary(r)}` : r.skipped);
+                    } else if (r) {
+                      Alert.alert('Sent', sentSummary(r));
+                    } else if (after.cloudError) {
+                      Alert.alert('Not sent', after.cloudError);
+                    } else if (after.cloudPending) {
+                      Alert.alert('Waiting', 'No connection right now. Nothing is lost; it will be sent when the phone is back online.');
+                    } else {
+                      Alert.alert('Already sending', 'A sync was already running; it will finish on its own.');
+                    }
                   } finally { setCloudBusy(false); }
                 }}
               />

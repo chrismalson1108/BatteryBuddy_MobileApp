@@ -12,8 +12,9 @@
  * in the commit that added it, and the values below are crank #1 from the
  * vehicle, not invented.
  */
-import { decodeCrankEvent } from '../src/device/codec';
+import { decodeCrankEvent, decodeLogSamples } from '../src/device/codec';
 import { CFlag, SIZE } from '../src/device/contract';
+import FW from './fixtures/firmware_vectors.json';
 
 const FROM_FIRMWARE =
   '0100000015ec00000eb4b56a1024bc00785e6a0058a4addc43050000532300003702bf0e8514040004f400d2d700fc42c20458a4addc05ff05ff1d0370033155';
@@ -73,5 +74,34 @@ describe('a record packed by the firmware decodes correctly in the app', () => {
     // time on the trace by 185 ms. The quantisation costs at most 3 points,
     // which is 0.77 ms - less than one stored sample used to be.
     expect(e.prePoints).toBe(976);
+  });
+});
+
+/**
+ * Lead amendment B15: the LogSample SOC field as the firmware's Store::poll
+ * packs it - permille, u16, 0xffff = not computed. Five rows at 0 / 125 / 500
+ * / 955 / 1000 pin that 0 is a real "flat 0 %" (NOT null), that 100 % is 1000
+ * and not 1023 or 10000, and that the app divides by 1000 and not by 100. The
+ * hex is the shared golden in fixtures/firmware_vectors.json.
+ */
+describe('log sample SOC bytes from the firmware packer', () => {
+  const rows = decodeLogSamples(unhex(FW.vectors.logSamplesSoc.hex));
+
+  it('is five 12-byte rows', () => {
+    expect(unhex(FW.vectors.logSamplesSoc.hex).length).toBe(5 * SIZE.LOG_SAMPLE);
+    expect(rows).toHaveLength(5);
+  });
+
+  it('decodes 0/125/500/955/1000 permille as 0/12.5/50/95.5/100 %', () => {
+    expect(rows.map((r) => r.soc)).toEqual([0, 0.125, 0.5, 0.955, 1.0]);
+  });
+
+  it('keeps the other fields of every row', () => {
+    rows.forEach((r, i) => {
+      expect(r.epochS).toBe(1790000000 + 60 * i);
+      expect(r.volts).toBeCloseTo(12.61, 3);
+      expect(r.amps).toBeCloseTo(-0.1, 3);
+      expect(r.tempC).toBeCloseTo(22.1, 2);
+    });
   });
 });

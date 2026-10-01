@@ -3,23 +3,56 @@
  *
  * Direction of authority: the PHONE is the source of truth. It holds everything
  * the device ever reported; the cloud is a mirror that exists so a second phone
- * and a server-side notifier can see the same rows. So push is the primary
- * path, and pull only fills in vehicles this phone has never seen.
+ * can restore the same rows, and so an engineer can analyse a vehicle's history
+ * without the handset. So push is the primary path, and pull only fills in
+ * what this phone has never seen.
+ *
+ * ⚠️ NOTHING RUNS AGAINST THE MIRROR BUT THIS APP. An earlier version of this
+ * header said the cloud also existed so "a server-side notifier" could see the
+ * rows. No such thing has ever been built: alerts are raised, resolved and
+ * (not yet) delivered on the phone - markAlertNotified says the same - and no
+ * edge function, trigger or cron reads these tables. A header that promises a
+ * component is how a feature nobody built gets relied on (appB:DOC-ARCH).
  *
  * Every write is an idempotent upsert on a natural key — (device_id, seq) for
  * crank events, (device_id, hour_s) for rollups. Re-running a sync can
  * therefore never double-count anything, which matters because a sync that is
  * interrupted halfway is the normal case, not the exception.
+ *
+ * ⚠️ EVERY ROW MAPPER BELOW IS AN EXPLICIT COLUMN LIST, AND ROWS GO UP ONE KEY
+ * SET PER REQUEST. postgrest-js declares a bulk upsert's column list as the
+ * union of every row's keys, writes NULL into a column a row lacks - over an
+ * existing value, on a merge - and refuses the whole request when any column
+ * is unknown to the schema. A `...row` spread therefore (a) shipped every
+ * LOCAL-ONLY column (estimator_state.flags) and would have had the live
+ * project refuse the series, and (b) let a 0.28 board's capacity_ah ride in
+ * the same request as a 0.25 board's rows, NULLing nothing today and a real
+ * value tomorrow. The mappers name their columns, put a column the schema may
+ * not have yet in the row ONLY when it has a value, and upsertChunked sends
+ * each distinct key set as its own request; a refused group stays on the
+ * phone and is retried next run, never marked done (lead amendment B03).
+ *
+ * The mappers are exported and tested as values (syncRows.test.ts); their
+ * placement - each immediately after the one push that uses it - is what lets
+ * cloudSchemaDrift.test.ts read the column list off disk and hold it against
+ * the migrations.
  */
 
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
-import { isTransportFailure, remoteDeviceIsFresher } from '../domain/transport';
+import { isDeviceId, isTransportFailure, remoteDeviceIsFresher } from '../domain/transport';
 // Imported lazily inside the function would be cleaner, but sync.ts is not a
 // React module and the store has no import cycle back to it.
 import { useApp } from '../state/store';
-import { Command } from '../device/contract';
+import { Command, type CrankEvent, type WaveformPoint } from '../device/contract';
 import { selectPaged } from './paged';
+import {
+  SAMPLE_PUSH_OVERLAP_S, LOCATION_PUSH_OVERLAP_S, ESTIMATOR_PUSH_OVERLAP_S, LINK_PUSH_OVERLAP_S, pushSince,
+  PULL_SYNCED_AT_MARGIN_S, PULL_ESTIMATOR_MARGIN_S, PULL_LOCATION_MARGIN_S, SAMPLE_PULL_FLOOR_S,
+  WAVEFORM_PULL_PER_RUN, pullSince,
+} from '../domain/syncWindows';
+import { hourFloor } from '../domain/plausibility';
+import { JS_BUILD } from '../version';
 
 export { isTransportFailure };
 
@@ -30,7 +63,18 @@ export interface SyncResult {
   skipped?: string;
 }
 
+type Row = Record<string, any>;
+
 const CHUNK = 500;
+/**
+ * Byte budget for one request body. Row-count chunking alone does not bound a
+ * request: 500 waveforms at ~107 KB each is 50 MB in one POST, which is a
+ * statement timeout on the server and a cancelled URLSession task on the
+ * phone. Two megabytes is well inside both and still a handful of requests
+ * for a day of samples.
+ */
+const DEFAULT_MAX_BYTES = 2_000_000;
+const WAVEFORM_MAX_BYTES = 1_000_000;
 const NOTHING_PULLED = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
 
 /**
@@ -66,33 +110,108 @@ async function withRetry<T extends { error: { message: string } | null }>(
   return last as T;
 }
 
-async function upsertChunked(table: string, rows: any[], onConflict: string): Promise<number> {
+/**
+ * Rows grouped by their key SET (order of keys is not part of it), first-seen
+ * order within a group. One group is one PostgREST column list - see the header.
+ */
+export function partitionByKeys<T extends Row>(rows: T[]): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const r of rows) {
+    const k = Object.keys(r).sort().join(',');
+    (groups.get(k) ?? groups.set(k, []).get(k)!).push(r);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Consecutive slices of at most `maxRows` rows AND at most `maxBytes` of
+ * serialized JSON. A single row over the byte cap travels alone - it cannot
+ * be split, and refusing it would silently keep that trace off the mirror.
+ */
+export function chunkRows<T extends Row>(rows: T[], maxRows = CHUNK, maxBytes = DEFAULT_MAX_BYTES): T[][] {
+  const out: T[][] = [];
+  let cur: T[] = [];
+  let bytes = 0;
+  for (const r of rows) {
+    const b = JSON.stringify(r).length;
+    if (cur.length && (cur.length >= maxRows || bytes + b > maxBytes)) {
+      out.push(cur);
+      cur = [];
+      bytes = 0;
+    }
+    cur.push(r);
+    bytes += b;
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/**
+ * Upsert `rows` into `table`, one key set per request, each request bounded
+ * by rows and bytes. Returns rows SENT - not rows changed; an upsert of an
+ * unchanged row is still a row the server updated.
+ */
+export async function upsertChunked(
+  table: string, rows: Row[], onConflict: string, opts: { maxBytes?: number } = {},
+): Promise<number> {
   const sb = supabase();
   if (!sb || rows.length === 0) return 0;
   let n = 0;
-  for (let i = 0; i < rows.length; i += CHUNK) {
-    const slice = rows.slice(i, i + CHUNK);
-    // ⚠️ RETRY PER CHUNK, NOT PER TABLE. Re-sending the whole table because its
-    // last chunk was interrupted re-uploads everything already accepted; the
-    // upsert makes that harmless but not free, and on 200 cranks it is the
-    // difference between one retried request and all of them.
-    const { error } = await withRetry(() => sb.from(table).upsert(slice, { onConflict }));
-    if (error) throw new Error(`${table}: ${error.message}`);
-    n += slice.length;
+  for (const group of partitionByKeys(rows)) {
+    for (const slice of chunkRows(group, CHUNK, opts.maxBytes ?? DEFAULT_MAX_BYTES)) {
+      // ⚠️ RETRY PER CHUNK, NOT PER TABLE. Re-sending the whole table because its
+      // last chunk was interrupted re-uploads everything already accepted; the
+      // upsert makes that harmless but not free, and on 200 cranks it is the
+      // difference between one retried request and all of them.
+      const { error } = await withRetry(() => sb.from(table).upsert(slice, { onConflict }));
+      // ⚠️ THROW, SO THE CALLER'S WATERMARK STAYS WHERE IT WAS. A group that is
+      // refused - typically new columns the project's migrations do not have
+      // yet - leaves every row of this call unpushed for the next run. The
+      // groups already accepted are re-sent then too, which an upsert makes
+      // free; marking a partial call done would skip the refused rows for ever.
+      if (error) throw new Error(`${table}: ${error.message}`);
+      n += slice.length;
+    }
   }
   return n;
 }
 
 /**
+ * The non-null entries of `o`. A key that is ABSENT from a row is a column the
+ * upsert does not touch, so the mirror keeps whatever another phone wrote
+ * there; a key present with null erases it. Used for columns the board may not
+ * report (health from an older firmware) and for columns the cloud schema may
+ * not have yet (the 0.28 estimator fields, link_events' reset evidence) - the
+ * two cases where "unknown" must travel as "unsaid".
+ */
+function known<T extends Row>(o: T): Partial<T> {
+  const out: Partial<T> = {};
+  for (const k of Object.keys(o) as (keyof T)[]) if (o[k] != null) out[k] = o[k];
+  return out;
+}
+
+/**
+ * The devices whose data may leave the phone: a real 12-hex id over a real
+ * transport. A simulated board's rows are demo data and must never reach a
+ * mirror that holds measurements (appB:DB-SIM; 200 of the 220 cloud cranks
+ * were the simulator's before this). A 4-hex row is the advert suffix the
+ * connect screen once stored as a device id - a ghost with no board behind it.
+ */
+export function pushableDevices<T extends { device_id: string; transport: string }>(devs: T[]): T[] {
+  return devs.filter((d) => d.transport !== 'sim' && isDeviceId(d.device_id));
+}
+
+/**
  * One waveform, fetched on demand from the mirror.
  *
- * ⚠️ pullEverything RESTORES THE 60 NEWEST TRACES PER DEVICE, AND THAT IS NOT
- * THE SAME AS "ALL OF THEM". A phone that has synced holds every crank SUMMARY
- * but only the most recent traces, so opening the 61st showed "this event was
- * recorded before the app connected, so only its summary was stored" - which is
- * a sentence about a trace that does not exist anywhere, printed over one
- * sitting in Postgres. Bulk-restoring every trace instead is the wrong trade:
- * they are the bulkiest thing here and most are never opened.
+ * ⚠️ pullEverything RESTORES ONLY THE NEWEST MISSING TRACES PER RUN, AND THAT
+ * IS NOT THE SAME AS "ALL OF THEM". A phone that has synced holds every crank
+ * SUMMARY but, until enough runs have passed, only the most recent traces, so
+ * opening an older one showed "this event was recorded before the app
+ * connected, so only its summary was stored" - which is a sentence about a
+ * trace that does not exist anywhere, printed over one sitting in Postgres.
+ * Bulk-restoring every trace in one sync is the wrong trade: they are the
+ * bulkiest thing here and most are never opened.
  *
  * Returns null for genuinely absent, so the caller can still fall back to the
  * monitor over BLE.
@@ -138,9 +257,14 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
   // in the meantime - the push above may have failed, or been offline.
   for (const vid of await DB.pendingTombstones()) known.add(vid);
 
+  // ⚠️ archived_at IS IN THE LIST BECAUSE THE SERVER RETURNS ONLY WHAT IS ASKED
+  // FOR. The branches below read r.archived_at; without it in the select they
+  // read undefined on every row, so a vehicle archived on one phone came back
+  // active on the next - and the fake that had handed back whole rows let a
+  // test pass over it.
   const { data: remoteV, error: vErr } = await sb
     .from('vehicles')
-    .select('id,name,make,model,year,vin,plate,color,created_at,updated_at')
+    .select('id,name,make,model,year,vin,plate,color,archived_at,created_at,updated_at')
     .is('deleted_at', null);
   if (vErr) throw new Error(`pull vehicles: ${vErr.message}`);
 
@@ -215,9 +339,20 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     });
   }
 
+  const activeVehicles = new Set<string>((remoteV ?? []).map((r: any) => r.id));
   const { data: remoteD } = await sb.from('devices').select('*');
   const localDevices = new Map((await DB.listDevices()).map((d) => [d.device_id, d]));
+  // One device's failure is recorded and the others still restore; the first
+  // is raised at the end so the caller's status line says so.
+  const deviceFailures: string[] = [];
   for (const d of remoteD ?? []) {
+    // ⚠️ THE SIMULATOR AND A GHOST ROW ARE NOT DEVICES. 200 of the 220 cloud
+    // cranks were the demo board's (aabbcc010203, transport sim), re-downloaded
+    // on every sync and wiped by removeDemoData; a 4-hex id is an advert
+    // suffix the connect screen once stored, with no board behind it. Neither
+    // gets a device row here, let alone measurements (appB:DB-SIM, APP-10).
+    if (d.transport === 'sim' || !isDeviceId(d.device_id)) continue;
+
     // ⚠️ peripheral_id IS NOT RESTORED. It is a CoreBluetooth identifier that
     // iOS scopes per install - the same monitor has a different one on another
     // phone - so copying it across would make the app try to reconnect to a
@@ -260,142 +395,17 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       });
     }
 
-    // ⚠️ NO `gt(seq, localMax)` ON A RESTORE. Using the local maximum as a
-    // watermark assumes local and remote are prefixes of each other, and on the
-    // case this exists for they are not: a monitor synced to the cloud BEFORE
-    // the user signed in on a second phone leaves that phone holding recent
-    // cranks and none of the history, so a "newer than my newest" query returns
-    // nothing and the entire archive is skipped in silence. insertCranks is
-    // INSERT OR IGNORE, so pulling the lot is free and idempotent.
-    // ⚠️ THIS ONE SAT EXACTLY ON THE CAP. `.limit(1000)` against max_rows=1000
-    // looks deliberate and is indistinguishable from the truncation - the 1001st
-    // crank would simply never restore, with nothing to say so.
-    const remoteC = await selectPaged((from, to) => sb
-      .from('crank_events').select('*')
-      .eq('device_id', d.device_id)
-      .order('seq', { ascending: true }).range(from, to));
-    if (remoteC?.length) {
-      // ⚠️ THE CLOUD ROW'S OWN battery_id, NOT whatever battery is current.
-      // Passing null for the batch and then adopting orphans re-attributed
-      // every restored crank to today's battery - so a replacement inherits the
-      // worn battery's history and its baseline, and the old battery's record
-      // disappears. Grouped by battery so each keeps the one it was taken on.
-      const byBattery = new Map<string | null, any[]>();
-      for (const c of remoteC) {
-        const k = c.battery_id ?? null;
-        (byBattery.get(k) ?? byBattery.set(k, []).get(k)!).push(c);
-      }
-      for (const [batteryId, group] of byBattery) {
-      out.cranks += await DB.insertCranks(d.device_id, batteryId, group.map((c: any) => ({
-        seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s,
-        vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak,
-        durationMs: c.duration_ms, rInt: c.r_int, ccaEst: c.cca_est,
-        tempC: c.temp_c, sampleCount: c.sample_count, flags: c.flags,
-        bucketMs: c.bucket_ms ?? null, prePoints: c.pre_points ?? 0,
-        vMax: c.v_max ?? null, iMax: c.i_max ?? null, iAtVmin: c.i_at_vmin ?? null,
-        tVminMs: c.t_vmin_ms ?? null, tIpeakMs: c.t_ipeak_ms ?? null,
-        tRecoverMs: c.t_recover_ms ?? null, tCatchMs: c.t_catch_ms ?? null,
-      })));
-      }
-      // Only rows the cloud itself had no battery for are adopted - those are
-      // genuinely unassigned, the same state a pre-commissioning local download
-      // leaves behind.
-      if (d.vehicle_id) {
-        const bat = await DB.currentBattery(d.vehicle_id);
-        if (bat) await DB.adoptOrphanCranks(d.device_id, bat.id);
-      }
-    }
+    // A board whose vehicle was deleted keeps its pairing (so the deletion is
+    // not undone by a device that points at nothing) but its history is not
+    // restored: those are the measurements of a car this account removed.
+    // An unpaired board (vehicle_id null) is a pre-commissioning download and
+    // is restored.
+    if (d.vehicle_id != null && !activeVehicles.has(d.vehicle_id)) continue;
 
-    // Waveforms for cranks we hold but have no trace for. This is the data that
-    // cannot be re-collected, so it is restored even though it is the bulkiest.
-    const { data: remoteW } = await sb
-      .from('waveforms').select('seq,points').eq('device_id', d.device_id)
-      .order('seq', { ascending: false }).limit(60);
-    for (const w of remoteW ?? []) {
-      if (await DB.getWaveform(d.device_id, w.seq)) continue;
-      const pts = (w.points as [number, number, number][])
-        .map(([tMs, volts, amps]) => ({ tMs, volts, amps }));
-      await DB.saveWaveform(d.device_id, w.seq, pts);
-      out.waveforms++;
-    }
-
-    // ⚠️ ROLLUPS AND SAMPLES ARE RESTORED TOO. They were pushed on every sync
-    // and pulled by nothing, so a second phone - or a reinstall - came back
-    // with cranks and no history behind them: the voltage trend empty, the
-    // 30-day log gone, and no way to tell that anything was missing. Rollups
-    // first because they are what the long-range chart reads; the raw window
-    // is bounded the same 30 days the push applies.
-    const remoteR = await selectPaged((from, to) => sb
-      .from('sample_rollups').select('*').eq('device_id', d.device_id)
-      .order('hour_s', { ascending: true }).range(from, to));
-    if (remoteR?.length) {
-      // Carry n and the current envelope back too - the pull dropped all three,
-      // so a restored phone got rollups that claimed zero samples and had no
-      // a_min/a_max even when the mirror held them.
-      await DB.insertRollups(d.device_id, remoteR.map((r: any) => ({
-        hour_s: r.hour_s, v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
-        a_min: r.a_min, a_max: r.a_max, a_avg: r.a_avg,
-        temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: r.n,
-      })));
-    }
-
-    const cutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
-    const remoteS = await selectPaged((from, to) => sb
-      .from('samples').select('*').eq('device_id', d.device_id)
-      .gte('epoch_s', cutoff).order('epoch_s', { ascending: true }).range(from, to));
-    if (remoteS?.length) {
-      await DB.insertSamples(d.device_id, remoteS.map((r: any) => ({
-        epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
-      })) as any);
-    }
-
-    // (alerts are pulled once, outside this per-device loop)
-
-    // Same reasoning, and listOcv is ORDER BY epoch_s DESC - so index 0 is the
-    // NEWEST, and using it as a floor skipped every older reading there was.
-    const remoteO = await selectPaged((from, to) => sb
-      .from('ocv_readings').select('*').eq('device_id', d.device_id)
-      .order('epoch_s', { ascending: true }).range(from, to));
-    for (const o of remoteO ?? []) {
-      // minGap 0: these are already rate-limited rows from the mirror, and
-      // applying the live bound again would silently drop most of the history.
-      if (await DB.recordOcv(d.device_id, {
-        epochS: o.epoch_s, volts: o.volts, tempC: o.temp_c, soc: o.soc, restedS: o.rested_s,
-      }, 0)) out.ocv++;
-    }
-  }
-  // ⚠️ ALERTS WERE PUSHED AND PULLED BY NOTHING. So a warning raised on one
-  // phone never appeared on the other, and dismissing one never cleared the
-  // other's tab badge - which reads as the dismissal having failed, and is the
-  // reason people stop trusting a badge. Outside the per-device loop because an
-  // alert can be vehicle-scoped with no device at all.
-  // ⚠️ ORDERED NOW, AND PAGED. It was `.select('*').limit(20000)` with no
-  // ORDER BY at all, so the 1000-row cap returned an ARBITRARY thousand rows -
-  // whichever the planner happened to emit first. A second phone therefore got
-  // a random sample of the estimator series and no way to tell it was partial.
-  const remoteE = await selectPaged((from, to) => sb
-    .from('estimator_state').select('*')
-    .order('read_at', { ascending: true }).range(from, to));
-  for (const r of remoteE ?? []) {
-    // INSERT OR IGNORE keyed on (device_id, read_at): a restore is idempotent
-    // and cannot double a sample, which would weight that second twice in any
-    // fit made from the series.
-    try { await DB.upsertCloudEstimatorState(r as any); } catch { /* one bad row must not abort a restore */ }
-  }
-
-  // !! LOCATION IS PULLED PER DEVICE AND BOUNDED. A year of driving is tens of
-  // thousands of fixes and the restore is not the place to discover that; the
-  // map only ever draws one drive, so the recent window is what a restored
-  // phone actually needs. Older fixes stay in the cloud and in the export.
-  for (const dev of remoteD ?? []) {
-    // DESCENDING, so even a truncated read would have kept the NEWEST fixes -
-    // the only one of the five pulls whose ordering was accidentally safe.
-    // Paged anyway: a 1000-fix cap is about three hours of driving.
-    const remoteL = await selectPaged((from, to) => sb.from('location_points')
-      .select('*').eq('device_id', dev.device_id)
-      .order('epoch_s', { ascending: false }).range(from, to));
-    for (const r of remoteL ?? []) {
-      try { await DB.upsertCloudLocation(r as any); } catch { /* one bad fix must not abort a restore */ }
+    try {
+      await pullDeviceData(sb, d, out);
+    } catch (e: any) {
+      deviceFailures.push(`${d.device_id}: ${e?.message ?? String(e)}`);
     }
   }
 
@@ -406,8 +416,676 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     } catch { /* one malformed alert must not abort a restore */ }
   }
 
+  if (deviceFailures.length) throw new Error(deviceFailures[0]);
   return out;
 }
+
+/* ------------------------------------------------------------------------ *
+ * The per-device restore, one table at a time, each past its own pull mark.
+ *
+ * ⚠️ THE MARK IS synced_at, THE SERVER'S INSERT STAMP - NOT seq, NOT epoch_s.
+ * A mark on the row's own key assumes local and remote are prefixes of each
+ * other, and on the case a restore exists for they are not: a monitor synced
+ * to the cloud BEFORE the user signed in on a second phone leaves that phone
+ * holding recent cranks and none of the history, so "newer than my newest"
+ * returns nothing and the entire archive is skipped in silence. synced_at is
+ * DEFAULT now() on insert and no upsert or trigger ever bumps it (DB-01), so
+ * a row another phone adds later is caught whatever its seq, and the first
+ * pull - mark 0, no filter - is still the full restore. Ten minutes of margin
+ * covers a transaction's now() being earlier than its commit. The mark moves
+ * to the newest synced_at SEEN, only after the local insert resolved.
+ *
+ * estimator_state and location_points have no synced_at; they re-read by
+ * their own epoch with a wider margin, which only costs duplicate IGNOREs.
+ * ------------------------------------------------------------------------ */
+
+/** The newest synced_at among `rows`, as epoch seconds, or null if none parses. */
+function newestSyncedAt(rows: any[]): number | null {
+  let max: number | null = null;
+  for (const r of rows) {
+    const ms = typeof r.synced_at === 'string' ? Date.parse(r.synced_at) : NaN;
+    if (Number.isFinite(ms)) max = Math.max(max ?? 0, Math.floor(ms / 1000));
+  }
+  return max;
+}
+
+/** Apply `gt(synced_at, mark - margin)` to a query, or nothing on a first pull. */
+function sinceSyncedAt(q: any, mark: number): any {
+  const since = pullSince(mark, PULL_SYNCED_AT_MARGIN_S);
+  return since == null ? q : q.gt('synced_at', new Date(since * 1000).toISOString());
+}
+
+async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promise<void> {
+  const id: string = d.device_id;
+
+  // ⚠️ THIS ONE SAT EXACTLY ON THE CAP. `.limit(1000)` against max_rows=1000
+  // looks deliberate and is indistinguishable from the truncation - the 1001st
+  // crank would simply never restore, with nothing to say so. Paged.
+  const crankMark = await DB.syncWatermark('pull:crank_events', id);
+  const remoteC = await selectPaged((from, to) => sinceSyncedAt(sb
+    .from('crank_events').select('*').eq('device_id', id), crankMark)
+    .order('seq', { ascending: true }).range(from, to));
+  if (remoteC.length) {
+    // ⚠️ THE CLOUD ROW'S OWN battery_id, NOT whatever battery is current.
+    // Passing null for the batch and then adopting orphans re-attributed
+    // every restored crank to today's battery - so a replacement inherits the
+    // worn battery's history and its baseline, and the old battery's record
+    // disappears. Grouped by battery so each keeps the one it was taken on.
+    const byBattery = new Map<string | null, any[]>();
+    for (const c of remoteC) {
+      const k = c.battery_id ?? null;
+      (byBattery.get(k) ?? byBattery.set(k, []).get(k)!).push(c);
+    }
+    for (const [batteryId, group] of byBattery) {
+      // startEpoch null: the mirror row already carries the attribution the
+      // phone that recorded it decided on, so there is no boundary to apply
+      // here (lead amendment B09 - the object form, with no boundary).
+      out.cranks += await DB.insertCranks(id,
+        batteryId == null ? null : { id: batteryId, startEpoch: null },
+        group.map((c: any) => ({
+          seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s,
+          vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak,
+          durationMs: c.duration_ms, rInt: c.r_int, ccaEst: c.cca_est,
+          tempC: c.temp_c, sampleCount: c.sample_count, flags: c.flags,
+          bucketMs: c.bucket_ms ?? null, prePoints: c.pre_points ?? 0,
+          vMax: c.v_max ?? null, iMax: c.i_max ?? null, iAtVmin: c.i_at_vmin ?? null,
+          tVminMs: c.t_vmin_ms ?? null, tIpeakMs: c.t_ipeak_ms ?? null,
+          tRecoverMs: c.t_recover_ms ?? null, tCatchMs: c.t_catch_ms ?? null,
+        })));
+    }
+    // Only rows the cloud itself had no battery for are adopted - those are
+    // genuinely unassigned, the same state a pre-commissioning local download
+    // leaves behind.
+    //
+    // ⚠️ WITH THE SAME BOUNDARY THE CONNECT PATH USES (W1-075). Unbounded,
+    // this ran on every sync and handed the new battery every NULL crank -
+    // including the old battery's last starts, downloaded after the swap and
+    // left NULL by insertCranks precisely because they predate it - so they
+    // fed the new battery's permanent baseline. attributionStart is null for
+    // a vehicle's first battery, which keeps the adopt-everything behaviour.
+    if (d.vehicle_id) {
+      const bat = await DB.currentBattery(d.vehicle_id);
+      if (bat) await DB.adoptOrphanCranks(id, bat.id, await DB.attributionStart(bat.id, d.vehicle_id));
+    }
+    const seen = newestSyncedAt(remoteC);
+    if (seen != null) await DB.setSyncWatermark('pull:crank_events', id, Math.max(crankMark, seen));
+  }
+
+  // ⚠️ WAVEFORMS: THE seq LIST FIRST, BODIES ONLY FOR WHAT IS MISSING. The
+  // pull used to download `seq,points` for the 60 newest traces on EVERY sync
+  // - about 2.4 MB for the 23 that exist - and then read each 107 KB local
+  // body back just to learn it was already there (W2-131). The seqs cost a
+  // few bytes each; the bodies are fetched in fives for the newest missing,
+  // WAVEFORM_PULL_PER_RUN per run, so a fresh phone fills in over a few syncs
+  // instead of one cellular download of everything ever recorded.
+  const remoteSeqs: number[] = (await selectPaged((from, to) => sb
+    .from('waveforms').select('seq').eq('device_id', id)
+    .order('seq', { ascending: false }).range(from, to))).map((w: any) => Number(w.seq));
+  const held = await DB.waveformSeqs(id);
+  const missing = remoteSeqs.filter((seq) => !held.has(seq)).slice(0, WAVEFORM_PULL_PER_RUN);
+  for (let i = 0; i < missing.length; i += 5) {
+    const batch = missing.slice(i, i + 5);
+    const { data: bodies, error: wErr } = await sb
+      .from('waveforms').select('seq,points').eq('device_id', id).in('seq', batch);
+    if (wErr) throw new Error(`pull waveforms: ${wErr.message}`);
+    for (const w of bodies ?? []) {
+      const pts = (w.points as [number, number, number][])
+        .map(([tMs, volts, amps]) => ({ tMs, volts, amps }));
+      await DB.saveWaveform(id, Number(w.seq), pts);
+      out.waveforms++;
+    }
+  }
+
+  // ⚠️ ROLLUPS AND SAMPLES ARE RESTORED TOO. They were pushed on every sync
+  // and pulled by nothing, so a second phone - or a reinstall - came back
+  // with cranks and no history behind them: the voltage trend empty, the
+  // log gone, and no way to tell that anything was missing. Rollups first
+  // because they are what the long-range chart reads.
+  const rollMark = await DB.syncWatermark('pull:sample_rollups', id);
+  const remoteR = await selectPaged((from, to) => sinceSyncedAt(sb
+    .from('sample_rollups').select('*').eq('device_id', id), rollMark)
+    .order('hour_s', { ascending: true }).range(from, to));
+  if (remoteR.length) {
+    // Carry n and the current envelope back too - the pull dropped all three,
+    // so a restored phone got rollups that claimed zero samples and had no
+    // a_min/a_max even when the mirror held them.
+    await DB.insertRollups(id, remoteR.map((r: any) => ({
+      hour_s: r.hour_s, v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
+      a_min: r.a_min, a_max: r.a_max, a_avg: r.a_avg,
+      temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: r.n,
+    })));
+    const seen = newestSyncedAt(remoteR);
+    if (seen != null) await DB.setSyncWatermark('pull:sample_rollups', id, Math.max(rollMark, seen));
+  }
+
+  // ⚠️ NEVER BELOW THE LOCAL PRUNE FLOOR. The window was 30 days against a
+  // 14-day local retention, so every sync re-pulled and re-inserted rows the
+  // next rollupAndPrune deleted - about 65k rows a day per device once the
+  // data was old enough (W2-129). DESCENDING, so if a read is ever capped it
+  // is the oldest rows that are dropped, not the newest.
+  const sampleFloor = hourFloor(Math.floor(Date.now() / 1000) - SAMPLE_PULL_FLOOR_S);
+  const sampleMark = await DB.syncWatermark('pull:samples', id);
+  const remoteS = await selectPaged((from, to) => sinceSyncedAt(sb
+    .from('samples').select('*').eq('device_id', id).gte('epoch_s', sampleFloor), sampleMark)
+    .order('epoch_s', { ascending: false }).range(from, to));
+  if (remoteS.length) {
+    // No cast: LogSample.tempC is nullable, as the column always was (cross:X-07).
+    await DB.insertSamples(id, remoteS.map((r: any) => ({
+      epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
+    })));
+    const seen = newestSyncedAt(remoteS);
+    if (seen != null) await DB.setSyncWatermark('pull:samples', id, Math.max(sampleMark, seen));
+  }
+
+  // Same reasoning, and listOcv is ORDER BY epoch_s DESC - so index 0 is the
+  // NEWEST, and using it as a floor skipped every older reading there was.
+  const ocvMark = await DB.syncWatermark('pull:ocv_readings', id);
+  const remoteO = await selectPaged((from, to) => sinceSyncedAt(sb
+    .from('ocv_readings').select('*').eq('device_id', id), ocvMark)
+    .order('epoch_s', { ascending: true }).range(from, to));
+  if (remoteO.length) {
+    // ⚠️ SKIP EPOCHS ALREADY HELD. recordOcv is INSERT OR REPLACE, so a row
+    // re-read inside the margin would overwrite the phone's own reading with
+    // the mirror's copy - the one direction this file forbids - and count as
+    // "pulled". OCV rows are sparse, so the local set is cheap to read.
+    const lowest = remoteO.reduce((m: number, o: any) => Math.min(m, o.epoch_s), Infinity);
+    const held = new Set((await DB.listOcv(id, lowest, 100_000)).map((o) => o.epoch_s));
+    // One transaction for the lot: recordOcv is a SELECT and an INSERT per
+    // row, and autocommit made a restore fsync twice per reading.
+    await (await DB.db()).withTransactionAsync(async () => {
+      for (const o of remoteO) {
+        if (held.has(o.epoch_s)) continue;
+        // minGap 0: these are already rate-limited rows from the mirror, and
+        // applying the live bound again would silently drop most of the history.
+        if (await DB.recordOcv(id, {
+          epochS: o.epoch_s, volts: o.volts, tempC: o.temp_c, soc: o.soc, restedS: o.rested_s,
+        }, 0)) out.ocv++;
+      }
+    });
+    const seen = newestSyncedAt(remoteO);
+    if (seen != null) await DB.setSyncWatermark('pull:ocv_readings', id, Math.max(ocvMark, seen));
+  }
+
+  // ⚠️ ORDERED AND PAGED. This was `.select('*').limit(20000)` with no ORDER
+  // BY at all, so the 1000-row cap returned an ARBITRARY thousand rows -
+  // whichever the planner happened to emit first. A second phone therefore got
+  // a random sample of the estimator series and no way to tell it was partial.
+  // Per device and past read_at, with an hour's margin; INSERT OR IGNORE keyed
+  // on (device_id, read_at), so a restore cannot double a reading, which would
+  // weight that second twice in any fit made from the series.
+  const estMark = await DB.syncWatermark('pull:estimator', id);
+  const estSince = pullSince(estMark, PULL_ESTIMATOR_MARGIN_S);
+  const remoteE = await selectPaged((from, to) => {
+    const q = sb.from('estimator_state').select('*').eq('device_id', id);
+    return (estSince == null ? q : q.gt('read_at', estSince))
+      .order('read_at', { ascending: true }).range(from, to);
+  });
+  if (remoteE.length) {
+    await DB.insertCloudEstimatorStates(remoteE.map((r: any) => cloudEstimatorRow(r)));
+    await DB.setSyncWatermark('pull:estimator', id,
+      remoteE.reduce((m: number, r: any) => Math.max(m, Number(r.read_at) || 0), estMark));
+  }
+
+  // !! LOCATION IS PULLED PER DEVICE. DESCENDING, so even a capped read keeps
+  // the NEWEST fixes - the only one of the five pulls whose ordering was
+  // accidentally safe. The map only ever draws one drive, so the recent window
+  // past the mark (24 h margin, for fixes iOS delivers late) is what a
+  // restored phone actually needs; older fixes stay in the cloud and in the
+  // export. One transaction per batch: 1120 autocommit inserts measured 384 ms
+  // on a laptop, against 6 ms in one transaction, and a phone's NAND is slower.
+  const locMark = await DB.syncWatermark('pull:locations', id);
+  const locSince = pullSince(locMark, PULL_LOCATION_MARGIN_S);
+  const remoteL = await selectPaged((from, to) => {
+    const q = sb.from('location_points').select('*').eq('device_id', id);
+    return (locSince == null ? q : q.gt('epoch_s', locSince))
+      .order('epoch_s', { ascending: false }).range(from, to);
+  });
+  if (remoteL.length) {
+    await DB.insertCloudLocations(remoteL.map((r: any) => ({
+      device_id: id, epoch_s: r.epoch_s, lat: r.lat, lng: r.lng,
+      accuracy_m: r.accuracy_m ?? null, speed_mps: r.speed_mps ?? null, altitude_m: r.altitude_m ?? null,
+    })));
+    await DB.setSyncWatermark('pull:locations', id,
+      remoteL.reduce((m: number, r: any) => Math.max(m, Number(r.epoch_s) || 0), locMark));
+  }
+}
+
+/**
+ * A mirrored estimator row as the local table takes it. Explicit, like the
+ * push: anchored arrives as a Postgres boolean and is stored 1/0; the three
+ * 0.28 columns and park_open are `?? null` because a row written before their
+ * migration has no such key; `flags` is LOCAL ONLY and is never taken from
+ * the cloud (insertCloudEstimatorStates does not write it either).
+ */
+function cloudEstimatorRow(r: any): DB.EstimatorStateRow {
+  return {
+    device_id: r.device_id, read_at: r.read_at, anchored: r.anchored ? 1 : 0,
+    trip_chg_as: r.trip_chg_as ?? null, trip_dsg_as: r.trip_dsg_as ?? null,
+    gains_chg: r.gains_chg ?? null, gains_dsg: r.gains_dsg ?? null,
+    last_ocv_volts: r.last_ocv_volts ?? null, last_ocv_temp_c: r.last_ocv_temp_c ?? null,
+    last_ocv_epoch: r.last_ocv_epoch ?? null, last_ocv_rested_s: r.last_ocv_rested_s ?? null,
+    state_saved_at: r.state_saved_at ?? null, reboots: r.reboots ?? null, rated_cca: r.rated_cca ?? null,
+    ocv_method: r.ocv_method ?? null, ocv_v0: r.ocv_v0 ?? null, ocv_v1: r.ocv_v1 ?? null,
+    ocv_v2: r.ocv_v2 ?? null, ocv_extrapolated: r.ocv_extrapolated ?? null,
+    park_as: r.park_as ?? null, park_seconds: r.park_seconds ?? null,
+    park_rest_as: r.park_rest_as ?? null, park_rest_seconds: r.park_rest_seconds ?? null,
+    park_open: r.park_open == null ? null : (r.park_open ? 1 : 0),
+    capacity_ah: r.capacity_ah ?? null,
+    park_rest_net: r.park_rest_net == null ? null : (r.park_rest_net ? 1 : 0),
+    flags: null,
+    min_free_heap: r.min_free_heap ?? null,
+  };
+}
+
+/* ------------------------------------------------------------------------ *
+ * The pushes, one table each, every one followed by the mapper it sends.
+ *
+ * ⚠️ THE ORDER OF THESE DEFINITIONS IS LOAD-BEARING. cloudSchemaDrift.test.ts
+ * reads this file off disk and takes, for each `upsertChunked('<table>', ...)`
+ * call, the first `=> ({ ... })` body that follows it before the next call as
+ * that table's column list. So a mapper sits directly after the single push
+ * that uses it, is written as an arrow returning an object literal, and no
+ * other `=> ({` may stand between the two. Move one and the guard that caught
+ * nine unmigrated crank columns reports the wrong table's columns, or none.
+ * ------------------------------------------------------------------------ */
+
+async function pushDevices(ownerId: string, devices: DB.DeviceRow[]): Promise<void> {
+  await upsertChunked('devices', devices.map((d) => deviceRow(d, ownerId, JS_BUILD)), 'owner_id,device_id');
+}
+
+/**
+ * The device row the mirror receives. peripheral_id is per-install and never
+ * leaves the phone; zeroed has no cloud column; last_raw_state_error is
+ * local-only diagnostics (B03). The health columns are present only when this
+ * phone has observed them: a phone that never read STATUS must not NULL what
+ * a phone that did wrote (appA:APP-02), which is the same COALESCE rule
+ * upsertDevice applies locally.
+ */
+export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | null = null): Row => ({
+  device_id: d.device_id, owner_id: ownerId, vehicle_id: d.vehicle_id,
+  label: d.label, firmware: d.firmware, hardware: d.hardware,
+  transport: d.transport, last_seen_at: d.last_seen_at,
+  created_at: d.created_at,
+  ...known({
+    clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
+    free_heap: d.free_heap, last_error_code: d.last_error_code,
+  }),
+  // The app build that wrote this row (20261001170000). With firmware beside
+  // it, every later measurement is dated to a known pair of code versions.
+  // pushDevices passes JS_BUILD; absent when not given, like the health set.
+  ...known({ js_build: jsBuild }),
+});
+
+/**
+ * ⚠️ MIRRORED LIKE ANY OTHER MEASUREMENT. The whole point of keeping the raw
+ * accumulators is being able to re-derive algorithms from them later, which
+ * means they have to survive losing the phone.
+ */
+async function pushEstimatorState(ownerId: string, deviceId: string): Promise<void> {
+  // ⚠️ WATERMARKED, AND THAT FIXES TWO THINGS. Every push re-read and re-sent
+  // the whole series (about 5.5 MB/day of identical upserts), and the read
+  // behind it is `LIMIT 5000 ORDER BY read_at ASC` - so past 5000 local rows,
+  // about six months in, the NEWEST readings silently stopped uploading while
+  // the oldest 5000 went up again and again (W1-095). Past a mark the limit
+  // is a page, and a partial push still advances.
+  const mark = await DB.syncWatermark('estimator', deviceId);
+  const rows = await DB.estimatorStateForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
+  if (!rows.length) return;
+  await upsertChunked('estimator_state', rows.map((r) => estimatorRow(r, ownerId)), 'owner_id,device_id,read_at');
+  // Only after the upsert resolved - a refused group threw above.
+  await DB.setSyncWatermark('estimator', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
+}
+
+/**
+ * One reading of the board's accumulators, as the mirror stores it.
+ *
+ * ⚠️ park_open AND anchored CROSS A TYPE BOUNDARY AND ARE CONVERTED EXPLICITLY.
+ * SQLite has no boolean, so they are stored 1/0; the Supabase columns are real
+ * `boolean`s. Converting here costs nothing and does not depend on being right
+ * about how PostgREST coerces a JSON number.
+ *
+ * ⚠️ flags IS NOT HERE, ON PURPOSE: RawState byte 2 is kept locally and only
+ * the one bit an analysis needs, park_rest_net, is a cloud column. The three
+ * 0.28 columns travel only when the board reported them, so a 0.22-0.27
+ * board's rows match today's production schema and a 0.28 board's rows are
+ * refused - and retried - until migration 20261001121000 is applied. A
+ * rectified (pre-0.28) park integral and an unknown one are different facts:
+ * park_rest_net 0 goes up as FALSE, null stays absent.
+ */
+export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: r.device_id, read_at: r.read_at,
+  anchored: r.anchored !== 0,
+  trip_chg_as: r.trip_chg_as, trip_dsg_as: r.trip_dsg_as,
+  gains_chg: r.gains_chg, gains_dsg: r.gains_dsg,
+  last_ocv_volts: r.last_ocv_volts, last_ocv_temp_c: r.last_ocv_temp_c,
+  last_ocv_epoch: r.last_ocv_epoch, last_ocv_rested_s: r.last_ocv_rested_s,
+  state_saved_at: r.state_saved_at, reboots: r.reboots, rated_cca: r.rated_cca,
+  ocv_method: r.ocv_method, ocv_v0: r.ocv_v0, ocv_v1: r.ocv_v1, ocv_v2: r.ocv_v2,
+  ocv_extrapolated: r.ocv_extrapolated,
+  park_as: r.park_as, park_seconds: r.park_seconds,
+  park_rest_as: r.park_rest_as, park_rest_seconds: r.park_rest_seconds,
+  park_open: r.park_open == null ? null : r.park_open !== 0,
+  ...known({
+    capacity_ah: r.capacity_ah,
+    park_rest_net: r.park_rest_net == null ? null : r.park_rest_net !== 0,
+    min_free_heap: r.min_free_heap,
+  }),
+});
+
+/**
+ * ⚠️ THE CALIBRATION A READING WAS TAKEN UNDER, WHICH USED TO STAY ON THE
+ * PHONE (W1-051). One row per Config read: the zero and its temperature, the
+ * trims, and on 0.28 the ADC's frame-integrity counters. A current or an
+ * amp-hour figure in the mirror is only defensible next to the zero state it
+ * was measured under; kept locally, that provenance went with the phone.
+ * Watermarked on read_at (the PHONE's clock) like the other series; the
+ * hour of overlap re-sends a snapshot re-read within the same second, which
+ * the local INSERT OR REPLACE can rewrite.
+ */
+async function pushCalibration(ownerId: string, deviceId: string): Promise<void> {
+  const mark = await DB.syncWatermark('calibration', deviceId);
+  const rows = await DB.deviceCalibrationForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
+  if (!rows.length) return;
+  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId)), 'owner_id,device_id,read_at');
+  await DB.setSyncWatermark('calibration', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
+}
+
+/**
+ * One calibration snapshot as the mirror stores it: an explicit column list,
+ * and the four flags converted from SQLite's 0/1 to real booleans. NULL stays
+ * NULL - a 0.22-0.27 board did not report the 0.28 fields, and "false" or
+ * "0 bad frames" would be a measurement nobody made.
+ */
+export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: r.device_id, read_at: r.read_at,
+  calibrated_at: r.calibrated_at,
+  volts_calibrated: r.volts_calibrated == null ? null : r.volts_calibrated !== 0,
+  zeroed: r.zeroed == null ? null : r.zeroed !== 0,
+  zero_temp_c: r.zero_temp_c, shunt_micro_ohm: r.shunt_micro_ohm,
+  v_gain_ppm: r.v_gain_ppm, v_offset_uv: r.v_offset_uv, zero_counts: r.zero_counts,
+  crc_proven: r.crc_proven == null ? null : r.crc_proven !== 0,
+  crc_enforced: r.crc_enforced == null ? null : r.crc_enforced !== 0,
+  crc_bad: r.crc_bad, reinits: r.reinits,
+});
+
+/**
+ * !! ROUTES GET THEIR OWN try, AND THE REASON IS THE TABLE'S AGE. It is among
+ * the newest things in the schema, so it is the one most likely to be missing
+ * from a project whose migrations have not been pushed - and a device that
+ * cannot upload its identity because a map table is absent is a battery
+ * monitor broken by a convenience feature.
+ */
+async function pushLocations(ownerId: string, deviceId: string): Promise<void> {
+  // A month of driving is ~30,000 fixes, and every one went up on every push
+  // (W1-095). The 24 h overlap is for iOS delivering deferred background fixes
+  // late, stamped with the time they were taken.
+  const mark = await DB.syncWatermark('locations', deviceId);
+  const fixes = await DB.locationsForSync(deviceId, pushSince(mark, LOCATION_PUSH_OVERLAP_S, 0));
+  if (!fixes.length) return;
+  await upsertChunked('location_points', fixes.map((p) => locationRow(p, ownerId)), 'owner_id,device_id,epoch_s');
+  await DB.setSyncWatermark('locations', deviceId, fixes.reduce((m, p) => Math.max(m, p.epoch_s), mark));
+}
+
+export const locationRow = (p: DB.LocationPoint, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: p.device_id, epoch_s: p.epoch_s,
+  lat: p.lat, lng: p.lng,
+  accuracy_m: p.accuracy_m, speed_mps: p.speed_mps, altitude_m: p.altitude_m,
+});
+
+/**
+ * ⚠️ THE EVIDENCE FOR THE ONE COMPLAINT WE COULD NOT INVESTIGATE. See the
+ * header of 20260929120000_link_events.sql - these were recorded locally and
+ * pushed nowhere, so "it keeps disconnecting" could only ever be answered
+ * from the reporter's own handset.
+ */
+async function pushLinkEvents(ownerId: string, deviceId: string): Promise<void> {
+  // ⚠️ PAST A MARK, OLDEST FIRST, OR THE PUSH STARVES. The read was the newest
+  // 5000 with no lower bound, so a link that flapped for long enough re-sent
+  // the same five thousand rows for ever and never sent the ones beyond them -
+  // for the one table that holds the disconnect evidence (W1-067). With the
+  // mark, 5000 is a page: a partial push advances and the next run continues.
+  const mark = await DB.syncWatermark('link_events', deviceId);
+  const events = await DB.linkEventsForSync(deviceId, pushSince(mark, LINK_PUSH_OVERLAP_S, 0));
+  if (!events.length) return;
+  await upsertChunked('link_events', events.map((r) => linkEventRow(r, ownerId)), 'owner_id,device_id,epoch_s,event');
+  await DB.setSyncWatermark('link_events', deviceId, events.reduce((m, r) => Math.max(m, r.epoch_s), mark));
+}
+
+type LinkEventForSync = Awaited<ReturnType<typeof DB.linkEventsForSync>>[number];
+
+/**
+ * reset_reason and uptime_ms - the boot evidence an 'up' carries from 0.26
+ * firmware (appA:APP-02) - go only when the board reported them, so a 'down'
+ * and a reportless 'up' still match a project without migration
+ * 20261001120000, and an 'up' with evidence is refused and retried until it
+ * is applied. null here means "not reported", never 0.
+ */
+export const linkEventRow = (r: LinkEventForSync, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: r.device_id, epoch_s: r.epoch_s,
+  event: r.event, reason: r.reason,
+  ...known({ reset_reason: r.reset_reason, uptime_ms: r.uptime_ms }),
+  // The crash report from a 0.29+ board (migration 20261001190000), the same
+  // way: absent unless reported, so a 0.25.0 board's rows still match a
+  // project without that migration and a 0.29 'up' waits on the phone for it.
+  ...known({
+    crash_flags: r.crash_flags, loop_phase: r.loop_phase, ble_phase: r.ble_phase,
+    sampler_phase: r.sampler_phase, bulk_op: r.bulk_op, exc_pc: r.exc_pc,
+    ds_since_connect: r.ds_since_connect, ds_since_bulk: r.ds_since_bulk,
+  }),
+});
+
+/**
+ * ⚠️ INCREMENTAL, PAST A WATERMARK. This read every crank ever recorded on
+ * every run - correct, because the upsert is idempotent, but O(all data) on
+ * a push that now happens automatically after each device sync rather than
+ * when somebody presses a button. Oldest-first so a partial upload still
+ * moves the mark forward instead of retrying from zero for ever.
+ *
+ * Returns rows sent and the crank mark after this run, which the waveform
+ * push needs: a trace may only go up once its summary is in the mirror.
+ */
+async function pushCranks(ownerId: string, deviceId: string): Promise<{ sent: number; mark: number }> {
+  const crankMark = await DB.syncWatermark('cranks', deviceId);
+  const cranks = await DB.listCranksForSyncSince(deviceId, crankMark, 500);
+  const sent = await upsertChunked('crank_events', cranks.map((c) => crankRow(c, deviceId, ownerId)), 'owner_id,device_id,seq');
+  // Only after the upsert resolved. A throw above leaves the mark alone and
+  // the next run re-sends, which an upsert makes free.
+  const mark = cranks.reduce((m, c) => Math.max(m, c.seq), crankMark);
+  if (cranks.length) await DB.setSyncWatermark('cranks', deviceId, mark);
+  return { sent, mark };
+}
+
+/**
+ * A crank summary as the mirror stores it.
+ *
+ * battery_id is the battery this crank was RECORDED against, or null - never
+ * the vehicle's current battery. `?? current?.id` here re-attributed every
+ * unassigned crank to whichever battery was current at push time, so after a
+ * replacement the new battery inherited the worn one's history in the mirror
+ * and its SoH read low (appB:APP-BATT item 6).
+ *
+ * The contract-v2 fields are null on a v1 device and left null here rather
+ * than defaulted - 0 A of peak charge and 0 ms to the minimum are both real
+ * readings, so a default would fabricate measurements in the cloud.
+ */
+export const crankRow = (c: CrankEvent & { batteryId: string | null }, deviceId: string, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: deviceId, seq: c.seq,
+  battery_id: c.batteryId ?? null,
+  epoch_s: c.epochS, uptime_ms: c.uptimeMs,
+  v_rest: c.vRest, v_min: c.vMin, i_peak: c.iPeak,
+  duration_ms: c.durationMs, r_int: c.rInt, cca_est: c.ccaEst,
+  temp_c: c.tempC, sample_count: c.sampleCount, flags: c.flags,
+  bucket_ms: c.bucketMs, pre_points: c.prePoints,
+  v_max: c.vMax, i_max: c.iMax, i_at_vmin: c.iAtVmin,
+  t_vmin_ms: c.tVminMs, t_ipeak_ms: c.tIpeakMs,
+  t_recover_ms: c.tRecoverMs, t_catch_ms: c.tCatchMs,
+});
+
+/**
+ * ⚠️ THE WAVEFORM IS THE ONLY THING HERE THAT CANNOT BE RE-COLLECTED, and it
+ * lived on one phone. Pushed AFTER the crank rows because waveforms_crank_fk
+ * references (owner_id, device_id, seq) - so only traces whose seq is at or
+ * below the crank mark AFTER this run's summary push are candidates; one whose
+ * summary was refused waits for the next run rather than failing the key.
+ *
+ * ⚠️ NOT `cranks` FROM THE PUSH ABOVE - THAT IS ONLY THE ONES PAST THE
+ * WATERMARK, AND A WAVEFORM IS ALWAYS FETCHED LATER THAN ITS SUMMARY. The
+ * crank mark advances the moment the summaries upload; waveforms are
+ * deliberately not pulled during a device sync, they are fetched on demand
+ * when the user opens an event or taps "Get graph". By then the mark is long
+ * past that seq, so a 'waveforms' mark would never see the trace - the one
+ * artefact this codebase repeatedly calls irreplaceable.
+ *
+ * ⚠️ SO THE MIRROR IS ASKED WHICH seqs IT HOLDS, AND ONLY THE REST GO UP. The
+ * previous answer - re-send every local trace and let the upsert skip - was
+ * 1.1-1.3 MB per push today and grew with every trace ever downloaded; the
+ * mirror reported 122 MB/day of waveform bodies against 23 stored traces
+ * (W2-125). It also read the cranks through `listCranksForSyncSince(.., 0,
+ * 1000)`, ASC with LIMIT 1000, so past a thousand cranks the newest traces
+ * were never mirrored at all (W2-126). One extra `select seq` per device per
+ * push buys both. If THAT read fails, the trace push is skipped for this
+ * device and reported - an unanswerable question is never "it has everything".
+ */
+async function pushWaveforms(sb: any, ownerId: string, deviceId: string, crankMark: number): Promise<number> {
+  const remote = new Set<number>((await selectPaged((from, to) => sb
+    .from('waveforms').select('seq').eq('device_id', deviceId)
+    .order('seq', { ascending: true }).range(from, to))).map((r: any) => Number(r.seq)));
+  const local = await DB.waveformSeqs(deviceId);
+  const candidates = [...local].filter((seq) => !remote.has(seq) && seq <= crankMark).sort((a, b) => a - b);
+
+  // Built one trace at a time and flushed by bytes, so a phone holding
+  // hundreds of traces never has them all serialized in memory at once.
+  let sent = 0;
+  let waveRows: Row[] = [];
+  let bytes = 0;
+  const flush = async () => {
+    sent += await upsertChunked('waveforms', waveRows, 'owner_id,device_id,seq', { maxBytes: WAVEFORM_MAX_BYTES });
+    waveRows = [];
+    bytes = 0;
+  };
+  for (const seq of candidates) {
+    // getWaveform rebuilds the axis from the crank's bucket_ms and pre_points,
+    // so a trace sent for the FIRST time goes up on the right axis. It does
+    // not repair one already in the mirror: `candidates` holds only seqs the
+    // mirror lacks, so a copy the old packer rounded is never re-sent
+    // (W1-057). That repair is a live write - OPEN_WORK "Cloud waveforms".
+    const pts = await DB.getWaveform(deviceId, seq);
+    if (!pts?.length) continue;
+    const row = waveformRow(ownerId, deviceId, seq, pts);
+    const b = JSON.stringify(row).length;
+    if (waveRows.length && bytes + b > WAVEFORM_MAX_BYTES) await flush();
+    waveRows.push(row);
+    bytes += b;
+  }
+  if (waveRows.length) await flush();
+  return sent;
+}
+
+/**
+ * Same [tMs, volts, amps] packing the phone uses. A transform here is where a
+ * unit error would enter, and this data path has already shipped one of those.
+ */
+export const waveformRow = (ownerId: string, deviceId: string, seq: number, pts: WaveformPoint[]): Row => ({
+  // `seq: seq`, not the shorthand: the drift guard reads `name:` pairs.
+  owner_id: ownerId, device_id: deviceId, seq: seq,
+  points: pts.map((p) => [Math.round(p.tMs * 1000) / 1000, p.volts, p.amps]),
+  n_points: pts.length,
+});
+
+/**
+ * Rested open-circuit readings. Sparse by construction - a handful a week -
+ * so these go up whole rather than rolled up.
+ *
+ * ⚠️ THE OCV WATERMARK WAS WRITTEN AND NEVER READ, so the full history went
+ * up on every sync while the mark quietly accumulated - and worse, it was
+ * written under whichever device the loop was on rather than the one the
+ * readings belong to. Removed rather than wired up: OCV rows are sparse by
+ * construction, so re-upserting them is cheap and a watermark here buys
+ * nothing but a way to be wrong.
+ */
+async function pushOcv(ownerId: string, deviceId: string): Promise<number> {
+  const ocv = await DB.listOcv(deviceId, 0, 2000);
+  return upsertChunked('ocv_readings', ocv.map((o) => ocvRow(o, ownerId)), 'owner_id,device_id,epoch_s');
+}
+
+/** soc_method is local-only provenance (B03); the cloud keeps soc as written. */
+export const ocvRow = (o: DB.OcvRow, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: o.device_id, epoch_s: o.epoch_s,
+  volts: o.volts, temp_c: o.temp_c, soc: o.soc, rested_s: o.rested_s,
+});
+
+/**
+ * ⚠️ RAW SAMPLES GO UP TOO, BUT ONLY A WINDOW. The original reasoning - half
+ * a million rows a year, and the long-range charts read the rollups - is still
+ * right for the charts and wrong for the case it did not consider: the
+ * minute-by-minute log around a crank, which is what an engineer actually
+ * inspects. So the last 30 days are mirrored and the cloud table is
+ * documented as a window store, not an archive.
+ */
+async function pushSamples(ownerId: string, deviceId: string): Promise<number> {
+  // ⚠️ PAST THE MARK MINUS SAMPLE_PUSH_OVERLAP_S, NEVER BELOW THE 30-DAY
+  // FLOOR. The whole window went up on every push - 95.6 MB/day against 1.1 MB
+  // of new rows (W2-125). The overlap is the one path that can insert a row
+  // below the mark after it was set, the reboot refetch, plus an hour; see
+  // syncWindows.ts, and the test that pins it against REBOOT_LOOKBACK_S.
+  const floor = Math.floor(Date.now() / 1000) - 30 * 86400;
+  const mark = await DB.syncWatermark('samples', deviceId);
+  const samples = await DB.listSamples(deviceId, pushSince(mark, SAMPLE_PUSH_OVERLAP_S, floor));
+  const sent = await upsertChunked('samples', samples.map((sm) => sampleRow(sm, deviceId, ownerId)), 'owner_id,device_id,epoch_s');
+  // ⚠️ RECORDED SO THE PRUNE CANNOT OUTRUN THE UPLOAD. rollupAndPrune deletes
+  // raw samples after a fortnight whether or not they ever reached the
+  // mirror, so a phone offline for two weeks lost full-resolution data
+  // permanently - from the phone AND the cloud, since the cloud never had it.
+  // Only the hourly rollup survived. The mark is the newest epoch SENT, and it
+  // does two jobs: it tells the pruner what is safe to drop, and it is where
+  // the next push starts (less the overlap). Both need "sent", not "now" - a
+  // mark at wall-clock time would let the pruner delete an hour the board had
+  // not even reported yet.
+  if (samples.length) {
+    await DB.setSyncWatermark('samples', deviceId,
+      samples.reduce((m, sm) => Math.max(m, sm.epoch_s), 0));
+  }
+  return sent;
+}
+
+/** temp_c null is "no sensor" on 0.28 and stays null; 0 would be a reading. */
+export const sampleRow = (sm: DB.SampleRow, deviceId: string, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: deviceId, epoch_s: sm.epoch_s,
+  volts: sm.volts, amps: sm.amps, temp_c: sm.temp_c, soc: sm.soc,
+});
+
+/** Rollups stay: they are what the long-range charts read. */
+async function pushRollups(ownerId: string, deviceId: string): Promise<number> {
+  const rollMark = await DB.syncWatermark('rollups', deviceId);
+  const rollups = await DB.listRollups(deviceId, rollMark);
+  const sent = await upsertChunked('sample_rollups', rollups.map((r) => rollupRow(r, deviceId, ownerId)), 'owner_id,device_id,hour_s');
+  if (rollups.length) {
+    // Minus one hour: the newest rollup bucket is still being filled, so
+    // excluding it on the next run would freeze it at its partial value.
+    await DB.setSyncWatermark('rollups', deviceId,
+      Math.max(0, rollups.reduce((m, r) => Math.max(m, r.hour_s), rollMark) - 3600));
+  }
+  return sent;
+}
+
+/**
+ * ⚠️ n IS THE SAMPLE COUNT AND `1` WOULD BE A LIE - every mirrored rollup
+ * would claim it summarised a single reading, so anything that weights by n
+ * (a fleet average, a re-aggregation into daily buckets) treats an hour of
+ * data as one sample. The previous fix sent null instead, on the reasoning
+ * that "not recorded" is at least true. It is - but the column is `n int NOT
+ * NULL`, so Postgres refused EVERY rollup and the mirror got nothing. Neither
+ * was necessary: the local column is NOT NULL too and has held the real count
+ * all along; listRollups just never selected it.
+ */
+export const rollupRow = (r: DB.RollupRow, deviceId: string, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: deviceId, hour_s: r.hour_s,
+  v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
+  a_min: r.a_min, a_max: r.a_max, a_avg: r.a_avg,
+  temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: r.n,
+});
+
+/* ------------------------------------------------------------------------ */
 
 export async function syncToCloud(): Promise<SyncResult> {
   const empty: SyncResult['pushed'] = { vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0,
@@ -462,12 +1140,14 @@ export async function syncToCloud(): Promise<SyncResult> {
   // this phone. An archive that undoes itself on the next sync is worse than
   // no archive, because the user believes it worked.
   const vehicles = await DB.listAllVehicles();
-  const devices = await DB.listDevices();
+  // Only real boards. The simulator's rows and any ghost row stay local.
+  const devices = pushableDevices(await DB.listDevices());
+  const pushable = new Set(devices.map((d) => d.device_id));
   const failures: string[] = [];
   let pushedVehicles = 0;
 
-  // ⚠️ THE PER-VEHICLE LOOP BELOW LEARNED THIS LESSON AND THESE TWO NEVER DID.
-  // upsertChunked throws, and these are outside every catch in the function -
+  // ⚠️ THE PER-VEHICLE LOOP BELOW LEARNED THIS LESSON AND THESE NEVER DID.
+  // upsertChunked throws, and these were outside every catch in the function -
   // so ONE interrupted request here aborted the entire run before reaching the
   // pull, and the pull is the half that RESTORES. That is not hypothetical: a
   // cancelled URLSession task on the vehicles upsert is why a phone holding
@@ -485,73 +1165,52 @@ export async function syncToCloud(): Promise<SyncResult> {
         created_at: v.created_at, updated_at: v.updated_at,
         archived_at: v.archived_at ?? null,
       })), 'id');
-
-    // ⚠️ MIRRORED LIKE ANY OTHER MEASUREMENT. The whole point of keeping the
-    // raw accumulators is being able to re-derive algorithms from them later,
-    // which means they have to survive losing the phone.
-    for (const dev of devices) {
-      const rows = await DB.estimatorStateForSync(dev.device_id);
-      if (!rows.length) continue;
-      await upsertChunked('estimator_state',
-        // ⚠️ park_open CROSSES A TYPE BOUNDARY AND MUST BE CONVERTED EXPLICITLY.
-        // SQLite has no boolean, so it is stored 1/0; the Supabase column is a
-        // real `boolean`. Pushing the integer relies on PostgREST coercing a
-        // JSON number into a boolean, which Postgres itself refuses
-        // (`column is of type boolean but expression is of type integer`). If
-        // that coercion is not there, the whole chunk fails - and this table
-        // is pushed as a whole-row spread, so it would take the entire
-        // estimator series with it rather than one column. Converting here
-        // costs nothing and does not depend on being right about PostgREST.
-        rows.map((r) => ({
-          ...r,
-          owner_id: ownerId,
-          park_open: r.park_open == null ? null : r.park_open !== 0,
-        })), 'owner_id,device_id,read_at');
-    }
-
-    await upsertChunked('devices',
-      devices.map((d) => ({
-        device_id: d.device_id, owner_id: ownerId, vehicle_id: d.vehicle_id,
-        label: d.label, firmware: d.firmware, hardware: d.hardware,
-        transport: d.transport, last_seen_at: d.last_seen_at,
-        clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
-        free_heap: d.free_heap, last_error_code: d.last_error_code,
-        created_at: d.created_at,
-      })), 'owner_id,device_id');
   } catch (e: any) {
     failures.push(e?.message ?? String(e));
   }
 
-  // !! ROUTES GET THEIR OWN try, AND THE REASON IS THE TABLE'S AGE. It is the
-  // newest thing in the schema, so it is the one most likely to be missing from
-  // a project whose migrations have not been pushed - and in the block above,
-  // one throw skips everything after it. A device that cannot upload its
-  // identity because a map table is absent is a battery monitor broken by a
-  // convenience feature.
+  // ⚠️ DEVICES IN THEIR OWN try, AND BEFORE THE ESTIMATOR SERIES. They shared
+  // one try with estimator_state, which is the table most likely to be refused
+  // by a project whose migrations lag the app (its 0.28 columns) - and one
+  // throw there skipped the devices upsert, so the board's identity, pairing
+  // and firmware version never reached the mirror because a telemetry table
+  // was behind (appA:APP-02).
   try {
-    for (const dev of devices) {
-      const fixes = await DB.locationsForSync(dev.device_id);
-      if (!fixes.length) continue;
-      await upsertChunked('location_points',
-        fixes.map((r) => ({ ...r, owner_id: ownerId })), 'owner_id,device_id,epoch_s');
-    }
+    await pushDevices(ownerId, devices);
   } catch (e: any) {
-    failures.push(`routes: ${e?.message ?? String(e)}`);
+    failures.push(`devices: ${e?.message ?? String(e)}`);
   }
 
-  // ⚠️ THE EVIDENCE FOR THE ONE COMPLAINT WE COULD NOT INVESTIGATE. See the
-  // header of 20260929120000_link_events.sql - these were recorded locally and
-  // pushed nowhere, so "it keeps disconnecting" could only ever be answered
-  // from the reporter's own handset.
-  try {
-    for (const dev of devices) {
-      const events = await DB.linkEventsForSync(dev.device_id);
-      if (!events.length) continue;
-      await upsertChunked('link_events',
-        events.map((r) => ({ ...r, owner_id: ownerId })), 'owner_id,device_id,epoch_s,event');
+  // One try per device for the three device-keyed series, so a refused group
+  // on one board does not stop the others, and the failure is reported once
+  // per table rather than once per chunk.
+  for (const dev of devices) {
+    try {
+      await pushEstimatorState(ownerId, dev.device_id);
+    } catch (e: any) {
+      failures.push(`estimator: ${e?.message ?? String(e)}`);
     }
-  } catch (e: any) {
-    failures.push(`link events: ${e?.message ?? String(e)}`);
+  }
+  for (const dev of devices) {
+    try {
+      await pushCalibration(ownerId, dev.device_id);
+    } catch (e: any) {
+      failures.push(`calibration: ${e?.message ?? String(e)}`);
+    }
+  }
+  for (const dev of devices) {
+    try {
+      await pushLocations(ownerId, dev.device_id);
+    } catch (e: any) {
+      failures.push(`routes: ${e?.message ?? String(e)}`);
+    }
+  }
+  for (const dev of devices) {
+    try {
+      await pushLinkEvents(ownerId, dev.device_id);
+    } catch (e: any) {
+      failures.push(`link events: ${e?.message ?? String(e)}`);
+    }
   }
 
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;
@@ -567,161 +1226,37 @@ export async function syncToCloud(): Promise<SyncResult> {
   // reported once rather than compounding.
   for (const v of vehicles) {
     try {
-    const history = await DB.batteryHistory(v.id);
-    pushedBatteries += await upsertChunked('batteries',
-      history.map((b) => ({
-        id: b.id, owner_id: ownerId, vehicle_id: b.vehicle_id, device_id: b.device_id,
-        chemistry: b.chemistry, rated_cca: b.rated_cca, rated_ah: b.rated_ah,
-        reserve_capacity_min: b.reserve_capacity_min, group_size: b.group_size,
-        brand: b.brand, part_number: b.part_number, barcode_raw: b.barcode_raw,
-        date_code: b.date_code, manufactured_at: b.manufactured_at,
-        installed_at: b.installed_at, removed_at: b.removed_at,
-        baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
-        notes: b.notes, created_at: b.created_at, updated_at: b.updated_at,
-      })), 'id');
+      const history = await DB.batteryHistory(v.id);
+      pushedBatteries += await upsertChunked('batteries',
+        history.map((b) => ({
+          id: b.id, owner_id: ownerId, vehicle_id: b.vehicle_id, device_id: b.device_id,
+          chemistry: b.chemistry, rated_cca: b.rated_cca, rated_ah: b.rated_ah,
+          reserve_capacity_min: b.reserve_capacity_min, group_size: b.group_size,
+          brand: b.brand, part_number: b.part_number, barcode_raw: b.barcode_raw,
+          date_code: b.date_code, manufactured_at: b.manufactured_at,
+          installed_at: b.installed_at, removed_at: b.removed_at,
+          baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
+          notes: b.notes, created_at: b.created_at, updated_at: b.updated_at,
+        })), 'id');
 
-    const device = await DB.getDeviceForVehicle(v.id);
-    if (!device) continue;
-    const current = await DB.currentBattery(v.id);
+      const device = await DB.getDeviceForVehicle(v.id);
+      if (!device || !pushable.has(device.device_id)) continue;
+      const id = device.device_id;
 
-    // ⚠️ INCREMENTAL, PAST A WATERMARK. This read every crank ever recorded on
-    // every run - correct, because the upsert is idempotent, but O(all data) on
-    // a push that now happens automatically after each device sync rather than
-    // when somebody presses a button. Oldest-first so a partial upload still
-    // moves the mark forward instead of retrying from zero for ever.
-    const crankMark = await DB.syncWatermark('cranks', device.device_id);
-    const cranks = await DB.listCranksForSyncSince(device.device_id, crankMark, 500);
-    pushedCranks += await upsertChunked('crank_events',
-      cranks.map((c) => ({
-        owner_id: ownerId, device_id: device.device_id, seq: c.seq,
-        // The battery this crank was recorded against, NOT the current one:
-        // after a replacement the old battery’s cranks must stay attributed to it,
-        // or the new battery inherits a worn baseline and its SoH reads low.
-        battery_id: c.batteryId ?? current?.id ?? null,
-        epoch_s: c.epochS, uptime_ms: c.uptimeMs,
-        v_rest: c.vRest, v_min: c.vMin, i_peak: c.iPeak,
-        duration_ms: c.durationMs, r_int: c.rInt, cca_est: c.ccaEst,
-        temp_c: c.tempC, sample_count: c.sampleCount, flags: c.flags,
-        // contract v2. Null on a v1 device and left null here rather than
-        // defaulted - 0 A of peak charge and 0 ms to the minimum are both real
-        // readings, so a default would fabricate measurements in the cloud.
-        bucket_ms: c.bucketMs, pre_points: c.prePoints,
-        v_max: c.vMax, i_max: c.iMax, i_at_vmin: c.iAtVmin,
-        t_vmin_ms: c.tVminMs, t_ipeak_ms: c.tIpeakMs,
-        t_recover_ms: c.tRecoverMs, t_catch_ms: c.tCatchMs,
-      })), 'owner_id,device_id,seq');
-    // Only after the upsert resolved. A throw above leaves the mark alone and
-    // the next run re-sends, which an upsert makes free.
-    if (cranks.length) {
-      await DB.setSyncWatermark('cranks', device.device_id,
-        cranks.reduce((m, c) => Math.max(m, c.seq), crankMark));
-    }
-
-    // ⚠️ THE WAVEFORM IS THE ONLY THING HERE THAT CANNOT BE RE-COLLECTED, and
-    // it lived on one phone. Pushed AFTER the crank rows because
-    // waveforms_crank_fk references (owner_id, device_id, seq) - upserting a
-    // waveform first fails the foreign key, and chunked upserts mean that
-    // failure would land mid-batch.
-    //
-    // Only waveforms the phone has actually downloaded exist locally, so this
-    // is naturally incremental: tapping a crank fetches its trace, and the next
-    // sync mirrors it.
-    // ⚠️ NOT `cranks` - THAT IS ONLY THE ONES PAST THE WATERMARK, AND A
-    // WAVEFORM IS ALWAYS FETCHED LATER THAN ITS SUMMARY. The crank mark
-    // advances the moment the summaries upload; waveforms are deliberately not
-    // pulled during a device sync, they are fetched on demand when the user
-    // opens an event or taps "Get graph". By then the mark is long past that
-    // seq, so the trace - the one artefact this codebase repeatedly calls
-    // irreplaceable - was never mirrored at all. Ask the database which
-    // waveforms exist locally instead, and let the upsert skip the ones the
-    // cloud already has.
-    const localWaves = await DB.waveformSeqs(device.device_id);
-    const waveRows: any[] = [];
-    for (const c of await DB.listCranksForSyncSince(device.device_id, 0, 1000)) {
-      if (!localWaves.has(c.seq)) continue;
-      const pts = await DB.getWaveform(device.device_id, c.seq);
-      if (!pts?.length) continue;
-      waveRows.push({
-        owner_id: ownerId, device_id: device.device_id, seq: c.seq,
-        // Same [tMs, volts, amps] packing the phone uses. A transform here is
-        // where a unit error would enter, and this data path has already
-        // shipped one of those.
-        points: pts.map((p) => [Math.round(p.tMs * 1000) / 1000, p.volts, p.amps]),
-        n_points: pts.length,
-      });
-    }
-    pushedWaveforms += await upsertChunked('waveforms', waveRows, 'owner_id,device_id,seq');
-
-    // Rested open-circuit readings. Sparse by construction - a handful a week -
-    // so these go up whole rather than rolled up.
-    const ocv = await DB.listOcv(device.device_id, 0, 2000);
-    pushedOcv += await upsertChunked('ocv_readings',
-      ocv.map((o) => ({
-        owner_id: ownerId, device_id: device.device_id, epoch_s: o.epoch_s,
-        volts: o.volts, temp_c: o.temp_c, soc: o.soc, rested_s: o.rested_s,
-      })), 'owner_id,device_id,epoch_s');
-
-    // ⚠️ RAW SAMPLES NOW GO UP TOO, BUT ONLY A WINDOW. The original reasoning -
-    // half a million rows a year, and the long-range charts read the rollups -
-    // is still right for the charts and wrong for the case it did not consider:
-    // the minute-by-minute log around a crank, which is what an engineer
-    // actually inspects. So the last 30 days are mirrored and the cloud table
-    // is documented as a window store, not an archive.
-    const sampleCutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
-    const samples = await DB.listSamples(device.device_id, sampleCutoff);
-    pushedSamples += await upsertChunked('samples',
-      samples.map((sm) => ({
-        owner_id: ownerId, device_id: device.device_id, epoch_s: sm.epoch_s,
-        volts: sm.volts, amps: sm.amps, temp_c: sm.temp_c, soc: sm.soc,
-      })), 'owner_id,device_id,epoch_s');
-    // ⚠️ RECORDED SO THE PRUNE CANNOT OUTRUN THE UPLOAD. rollupAndPrune deletes
-    // raw samples after a fortnight whether or not they ever reached the
-    // mirror, so a phone offline for two weeks lost full-resolution data
-    // permanently - from the phone AND the cloud, since the cloud never had it.
-    // Only the hourly rollup survived. This is not a watermark for skipping
-    // work on the push (the window is re-sent every time and the upsert makes
-    // that free); it exists purely to tell the pruner what is safe to drop.
-    if (samples.length) {
-      await DB.setSyncWatermark('samples', device.device_id,
-        samples.reduce((m, sm) => Math.max(m, sm.epoch_s), 0));
-    }
-
-    // Rollups stay: they are what the long-range charts read.
-    const rollMark = await DB.syncWatermark('rollups', device.device_id);
-    const rollups = await DB.listRollups(device.device_id, rollMark);
-    pushedRollups += await upsertChunked('sample_rollups',
-      rollups.map((r) => ({
-        owner_id: ownerId, device_id: device.device_id, hour_s: r.hour_s,
-        v_min: r.v_min, v_max: r.v_max, v_avg: r.v_avg,
-        a_min: r.a_min, a_max: r.a_max, a_avg: r.a_avg,
-        // ⚠️ n IS THE SAMPLE COUNT AND `1` WOULD BE A LIE - every mirrored
-        // rollup would claim it summarised a single reading, so anything that
-        // weights by n (a fleet average, a re-aggregation into daily buckets)
-        // treats an hour of data as one sample.
-        //
-        // The previous fix sent null instead, on the reasoning that "not
-        // recorded" is at least true. It is - but the column is `n int NOT
-        // NULL`, so Postgres refused EVERY rollup and the mirror got nothing:
-        // "null value in column \"n\" ... violates not-null constraint",
-        // surfaced to the user as "2 item(s) did not sync".
-        //
-        // Neither was necessary. The local column is NOT NULL too and has held
-        // the real count all along; listRollups just never selected it.
-        temp_avg: r.temp_avg, soc_avg: r.soc_avg, n: r.n,
-      })), 'owner_id,device_id,hour_s');
-    if (rollups.length) {
-      // Minus one hour: the newest rollup bucket is still being filled, so
-      // excluding it on the next run would freeze it at its partial value.
-      await DB.setSyncWatermark('rollups', device.device_id,
-        Math.max(0, rollups.reduce((m, r) => Math.max(m, r.hour_s), rollMark) - 3600));
-    }
-
-    // ⚠️ THE OCV WATERMARK WAS WRITTEN AND NEVER READ, so the full history went
-    // up on every sync while the mark quietly accumulated - and worse, it was
-    // written under whichever device the loop was on rather than the one the
-    // readings belong to. Removed rather than wired up: OCV rows are sparse by
-    // construction, a handful a week, so re-upserting them is cheap and a
-    // watermark here buys nothing but a way to be wrong.
+      const { sent: crankSent, mark: crankMark } = await pushCranks(ownerId, id);
+      pushedCranks += crankSent;
+      // ⚠️ THE TRACES IN THEIR OWN try. A refused or timed-out waveform batch
+      // used to skip this vehicle's OCV, samples and rollups too - and with
+      // the samples mark then frozen, rollupAndPrune stopped deleting and the
+      // local samples table grew without bound (W2-126).
+      try {
+        pushedWaveforms += await pushWaveforms(sb, ownerId, id, crankMark);
+      } catch (e: any) {
+        failures.push(`${v.name} waveforms: ${e?.message ?? String(e)}`);
+      }
+      pushedOcv += await pushOcv(ownerId, id);
+      pushedSamples += await pushSamples(ownerId, id);
+      pushedRollups += await pushRollups(ownerId, id);
     } catch (e: any) {
       failures.push(`${v.name}: ${e?.message ?? String(e)}`);
     }

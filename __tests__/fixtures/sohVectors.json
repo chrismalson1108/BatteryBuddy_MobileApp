@@ -1,0 +1,32 @@
+{
+  "_comment": [
+    "SOH golden vectors, decision D3 2026-10-01. ONE formula on both sides:",
+    "R_new(cca) = (12.6 - 7.2) * 0.42 / cca = 2.268/cca ohm;  SOH = clamp(R_new / R25, 0, 1).",
+    "rNew rows: [cca, R_new in mOhm]. soh rows: [r25 mOhm, cca, pct]. cdrComparison rows: [r0 mOhm, rNew mOhm, pct] for the",
+    "CDR's linear form 100 - (r0 - rNew)/rNew*100, clamped - kept ONLY as a labelled comparison; the (5.0, 9.0) -> 100 row is",
+    "the documented saturation defect. The identical numbers are hard-coded in the firmware's test/soh_vectors.cpp; assert to 0.1 %."
+  ],
+  "rNew": [
+    [600, 3.780],
+    [625, 3.6288]
+  ],
+  "soh": [
+    [3.78, 600, 100.0],
+    [5.0, 600, 75.6],
+    [7.56, 600, 50.0],
+    [5.163, 625, 70.3],
+    [4.9, 625, 74.06],
+    [3.6288, 625, 100.0],
+    [7.2576, 625, 50.0],
+    [10, 500, 45.36]
+  ],
+  "cdrComparison": [
+    [5.0, 9.0, 100.0],
+    [9.0, 9.0, 100.0],
+    [18.0, 9.0, 0.0]
+  ],
+  "rNewCdrSlide": [
+    [600, 3.600],
+    [625, 3.456]
+  ]
+}

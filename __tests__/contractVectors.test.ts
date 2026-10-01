@@ -43,8 +43,15 @@ import {
   TFlag,
   WifiState,
   CFlag,
+  CarState,
+  OcvMethod,
+  OtaState,
+  CalFlag,
+  DEVICE_WAVEFORM_SLOTS,
+  RAW_STATE_LEGACY,
   SIZE,
 } from '../src/device/contract';
+import FW from './fixtures/firmware_vectors.json';
 import {
   argU32,
   bytesToBase64,
@@ -57,13 +64,18 @@ import {
   decodeStatus,
   decodeTelemetry,
   decodeWaveform,
+  decodeBulkFrame,
+  decodeOtaStatus,
+  decodeRawState,
   encodeBulkFrame,
   encodeBulkRequest,
   encodeCommand,
   encodeConfig,
   encodeCrankEvent,
   encodeDeviceInfo,
+  encodeOtaStatus,
   encodeLogSamples,
+  encodeRawState,
   encodeStatus,
   encodeTelemetry,
   encodeWaveform,
@@ -155,6 +167,9 @@ describe('encoders produce the firmware’s exact bytes', () => {
       // calibration provenance on the device for some time.
       calibratedAt: 1660000000, voltsCalibrated: true, zeroed: true,
       calibrationComplete: true, zeroTempC: 21,
+      // Read-only too, and bytes 30-37 are sent as zero like the rest.
+      adcFlagsPresent: true, crcProven: true, crcEnforced: true,
+      reinits: 2, crcBad: 5, zeroCounts: -726,
     }, V1))).toBe(VECTORS.config);
   });
 
@@ -422,5 +437,359 @@ describe('waveform time axis', () => {
     // the 2.4 % stretch these bytes exist to prevent.
     const four = decodeCrankEvent(encodeCrankEvent({ ...e, bucketMs: 1.024, prePoints: 0 }));
     expect(four.bucketMs).toBeCloseTo(1.024, 6);
+  });
+});
+
+/**
+ * cross:APP-01 (W2-099, W2-092). The numbers that encode protocol facts are
+ * named in contract.ts rather than repeated as literals in the codec, and the
+ * names are pinned here so a future frame growth cannot move one copy and not
+ * the other - which is exactly what happened to the RawState CRC once.
+ */
+describe('contract constants the codec reads instead of literals', () => {
+  it('RawState is 124 bytes today and three older lengths still decode', () => {
+    expect(SIZE.RAW_STATE).toBe(124);
+    expect(RAW_STATE_LEGACY).toEqual([80, 96, 104]);
+  });
+
+  it('the Config calibration flag bits match byte 28 as the firmware packs it', () => {
+    // Ble.cpp publishConfig: voltsCalibrated 0x01 | hasZero 0x02 | complete 0x04.
+    expect(CalFlag.VOLTS_CALIBRATED).toBe(1);
+    expect(CalFlag.ZEROED).toBe(2);
+    expect(CalFlag.COMPLETE).toBe(4);
+  });
+
+  it('the board keeps twelve waveforms on flash (kMaxCranksOnDisk), not eight', () => {
+    // DeviceInfo byte 14 is the RAM summary ring (kCrankCapacity = 8) and keeps
+    // that meaning so older firmware stays correct; the retrievable depth is a
+    // separate contract constant.
+    expect(DEVICE_WAVEFORM_SLOTS).toBe(12);
+  });
+});
+
+/**
+ * fw:FW-08. Firmware 0.28 fills Config bytes 30-37, which every earlier board
+ * sends as zero, with ADC provenance: byte 30 flags (bit7 FIELDS_PRESENT, bit0
+ * crcProven, bit1 crcEnforced), 31 reinits, 32-33 crcBad, 34-35 the current
+ * zero in counts. The app reads them ONLY when bit7 is set.
+ */
+describe('Config spare bytes 30-37 (ADC provenance, gated on bit 7)', () => {
+  const reseal = (x: Uint8Array) => {
+    new DataView(x.buffer, x.byteOffset, x.byteLength)
+      .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+    return x;
+  };
+
+  it('the existing golden (bytes 30-37 zero) still decodes, with every new field null', () => {
+    const c = decodeConfig(unhex(VECTORS.config));
+    expect(c.adcFlagsPresent).toBe(false);
+    expect(c.crcProven).toBeNull();
+    expect(c.crcEnforced).toBeNull();
+    expect(c.reinits).toBeNull();
+    expect(c.crcBad).toBeNull();
+    expect(c.zeroCounts).toBeNull();
+  });
+
+  it('the shared-contract golden: 30=0x83 31=0x02 32-33=0x0005 34-35=0xfd2a', () => {
+    const b = new Uint8Array(unhex(VECTORS.config));
+    b[30] = 0x83; b[31] = 0x02;
+    b[32] = 0x05; b[33] = 0x00;
+    b[34] = 0x2a; b[35] = 0xfd;
+    const c = decodeConfig(reseal(b));
+    expect(c.adcFlagsPresent).toBe(true);
+    expect(c.crcProven).toBe(true);
+    expect(c.crcEnforced).toBe(true);
+    expect(c.reinits).toBe(2);
+    expect(c.crcBad).toBe(5);
+    expect(c.zeroCounts).toBe(-726);
+  });
+
+  it('bit 7 clear with other bits set is still "not reported" - never a guess', () => {
+    const b = new Uint8Array(unhex(VECTORS.config));
+    b[30] = 0x03; b[31] = 0x09;
+    const c = decodeConfig(reseal(b));
+    expect(c.adcFlagsPresent).toBe(false);
+    expect(c.crcProven).toBeNull();
+    expect(c.reinits).toBeNull();
+  });
+
+  it('the chemistry byte is kept raw - an out-of-range value is NOT silently Flooded', () => {
+    // appB:APP-CHEM item 3 as the lane instruction has it: the decoder is a
+    // faithful wire reader; validating 0-3 is the consumer's job (isChemistry).
+    const b = new Uint8Array(unhex(VECTORS.config));
+    b[1] = 9;
+    expect(decodeConfig(reseal(b)).chemistry).toBe(9);
+  });
+});
+
+describe('crank flag bits, including the 0.28 SAMPLES_LOST', () => {
+  it('pins every CFlag value against CrankRecord.h', () => {
+    expect(CFlag).toEqual({
+      CURRENT_CLIPPED: 0x01, WAVEFORM_STORED: 0x02, TEMP_VALID: 0x04,
+      REST_UNCERTAIN: 0x08, NO_START: 0x10, PRE_SIGN_FIX: 0x20, SAMPLES_LOST: 0x40,
+    });
+  });
+});
+
+/* ====================================================================== *
+ * THE SECOND VECTOR BLOCK: firmware 0.28's packets (fw:FW-15 / appA:X-01).
+ *
+ * The v1 goldens above are frozen regression data from a deleted tree. These
+ * are the packets that have actually changed since - RawState at 124 bytes,
+ * Config with bytes 30-37, Status with a reset reason, telemetry with its
+ * sentinels, OTA_STATUS, the bulk Header/End/Error frames, the two-argument
+ * Samples request, DeviceInfo with flashMb - plus a SECOND crank record whose
+ * every field is distinct and non-zero (iAtVmin != iPeak, tVminMs !=
+ * tIpeakMs), because the firmwareRoundTrip crank has equal pairs and a swap
+ * of those fields is invisible to it (lead amendment B17).
+ *
+ * ⚠️ THE HEX IS THE CONTRACT. The firmware's test/wire_vectors.cpp asserts the
+ * identical literals from its own packers. Neither side regenerates from the
+ * other; if a literal must change, it changes in both repos in one PR.
+ * ====================================================================== */
+const FWV = FW.vectors;
+
+describe('firmware 0.28 goldens decode field for field', () => {
+  it('DeviceInfo with flashMb set, firmware 0.28.0, the 8-slot RAM ring and 3906 Hz', () => {
+    const d = decodeDeviceInfo(unhex(FWV.deviceInfoFlash.hex));
+    expect(d).toEqual({
+      contractVersion: 2, hardware: 'V1', firmware: '0.28.0',
+      deviceId: '441d645096ae', sampleRateHz: 3906, crankCapacity: 8, flashMb: 4,
+      // Bytes 16-29 are zero: firmware before 0.29 has no report, and the
+      // golden is byte-identical to what it was before the report existed.
+      lastReset: null,
+    });
+  });
+
+  /* ------------------------------------------------------------------ *
+   * The crash report, DeviceInfo bytes 16-29 (firmware 0.29, CrashReport.h).
+   * The hex and every expected value are the FIRMWARE's, copied from its
+   * test/crashreport_vectors.cpp JSON block; the app lane does not derive
+   * them. If one of these fails, the two repos disagree about the wire.
+   * ------------------------------------------------------------------ */
+  describe('the crash report in DeviceInfo bytes 16-29', () => {
+    const V = FWV.deviceInfoCrash;
+
+    it('decodes the fw-diag golden to exactly the fields the firmware vector asserts', () => {
+      const d = decodeDeviceInfo(unhex(V.hex));
+      // Bytes 0-15 are untouched by the report.
+      expect(d).toMatchObject({
+        contractVersion: 2, hardware: 'V1', firmware: '0.28.0',
+        deviceId: '441d645096ae', sampleRateHz: 3906, crankCapacity: 8, flashMb: 4,
+      });
+      const r = d.lastReset!;
+      expect(r).not.toBeNull();
+      expect(r.resetReason).toBe(V.report.resetReason);          // 6 TASK_WDT
+      expect(r.flags).toBe(V.report.flags);                      // 0x8f
+      expect(r.coreSummaryOk).toBe(true);
+      expect(r.crumbsValid).toBe(true);
+      expect(r.starvedLoop).toBe(true);
+      expect(r.starvedSampler).toBe(false);
+      expect(r.starvedIdle0).toBe(false);
+      expect(r.coredumpStale).toBe(false);
+      expect(r.wasConnected).toBe(true);
+      expect(r.loopPhase).toBe(V.report.loopPhase);              // 4 BleBulk
+      expect(r.blePhase).toBe(V.report.blePhase);                // 13 NotifyBulk
+      expect(r.samplerPhase).toBe(V.report.samplerPhase);        // 2 WaitDrdy
+      expect(r.bulkOp).toBe(V.report.bulkOp);                    // 3 Samples
+      expect(r.excPc).toBe(V.report.excPc);                      // 0x400D2130
+      expect(r.excPc!.toString(16)).toBe('400d2130');
+      // Deciseconds on the wire, seconds in the app: 110 -> 11.0 s, 103 -> 10.3 s.
+      expect(r.sinceConnectS).toBeCloseTo(V.report.dsSinceConnect / 10, 9);
+      expect(r.sinceBulkS).toBeCloseTo(V.report.dsSinceBulk / 10, 9);
+    });
+
+    it('the firmware vector agrees with the lane brief about the report', () => {
+      // Pinned from the plan so a regenerated fixture that drifts is noticed.
+      expect(V.report).toEqual({
+        resetReason: 6, flags: 0x8f, loopPhase: 4, blePhase: 13, samplerPhase: 2, bulkOp: 3,
+        excPc: 0x400D2130, dsSinceConnect: 110, dsSinceBulk: 103,
+      });
+    });
+
+    it('bytes 0-15 and the report are the only difference from deviceInfoFlash; the CRC moved', () => {
+      const a = unhex(FWV.deviceInfoFlash.hex);
+      const b = unhex(V.hex);
+      expect(hex(a.subarray(0, 16))).toBe(hex(b.subarray(0, 16)));
+      expect(hex(b.subarray(16, 30))).toBe('068f040d020330210d406e006700');
+      expect(hex(a.subarray(30))).not.toBe(hex(b.subarray(30)));
+      expect(crc16(b, 0, 30)).toBe(0x2650);   // bytes 30-31 are 50 26, little-endian
+    });
+
+    it('encodeDeviceInfo round-trips the report to the identical hex', () => {
+      const d = decodeDeviceInfo(unhex(V.hex));
+      expect(hex(encodeDeviceInfo(d))).toBe(V.hex);
+      // ...and the report-less frame still encodes to the report-less golden.
+      expect(hex(encodeDeviceInfo(decodeDeviceInfo(unhex(FWV.deviceInfoFlash.hex))))).toBe(FWV.deviceInfoFlash.hex);
+    });
+
+    it('byte 17 bit0 clear is "firmware before 0.29": lastReset null on every older golden', () => {
+      expect(decodeDeviceInfo(unhex(VECTORS.deviceInfo)).lastReset).toBeNull();
+      expect(decodeDeviceInfo(unhex(FWV.deviceInfoFlash.hex)).lastReset).toBeNull();
+      // A byte-17 pattern with the PRESENT bit clear but others set is still
+      // "no report": only bit0 says the firmware wrote these bytes.
+      const b = unhex(V.hex);
+      b[17] = 0x8e;
+      new DataView(b.buffer).setUint16(30, crc16(b, 0, 30), true);
+      expect(decodeDeviceInfo(b).lastReset).toBeNull();
+    });
+
+    it('the sentinels: 0xFFFF deciseconds and excPc 0 decode to null, never to a number', () => {
+      const b = unhex(V.hex);
+      b[22] = b[23] = b[24] = b[25] = 0;            // excPc 0: no core dump summary
+      b[26] = b[27] = 0xff;                          // dsSinceConnect unknown
+      b[28] = 0xfe; b[29] = 0xff;                    // dsSinceBulk saturated at 0xFFFE
+      new DataView(b.buffer).setUint16(30, crc16(b, 0, 30), true);
+      const r = decodeDeviceInfo(b).lastReset!;
+      expect(r.excPc).toBeNull();
+      expect(r.sinceConnectS).toBeNull();
+      expect(r.sinceBulkS).toBeCloseTo(6553.4, 9);
+      expect(hex(encodeDeviceInfo(decodeDeviceInfo(b)))).toBe(hex(b));
+    });
+  });
+
+  it('the second crank record: every field distinct, both new pairs told apart', () => {
+    const k = decodeCrankEvent(unhex(FWV.crankRecord2.hex), 0, SIZE.CRANK_RECORD);
+    expect(k.seq).toBe(2);
+    expect(k.uptimeMs).toBe(123456);
+    expect(k.epochS).toBe(1790293999);
+    expect(k.vRest).toBeCloseTo(12.345, 6);
+    expect(k.vMin).toBeCloseTo(7.125, 6);
+    expect(k.vMax).toBeCloseTo(14.375, 6);
+    expect(k.iPeak).toBeCloseTo(-612.5, 6);
+    expect(k.iMax).toBeCloseTo(83.5, 6);
+    // ⚠️ NOT EQUAL TO iPeak - that is the whole point of this vector.
+    expect(k.iAtVmin).toBeCloseTo(-598.25, 6);
+    expect(k.iAtVmin).not.toBeCloseTo(k.iPeak, 1);
+    expect(k.durationMs).toBe(1402);
+    expect(k.rInt).toBeCloseTo(0.00873, 9);
+    expect(k.ccaEst).toBe(611);
+    expect(k.tempC).toBeCloseTo(24.5, 2);
+    expect(k.sampleCount).toBe(5471);
+    expect(k.bucketMs).toBeCloseTo(0.512, 6);
+    expect(k.prePoints).toBe(488);
+    expect(k.tVminMs).toBe(-187);
+    expect(k.tIpeakMs).toBe(-203);
+    expect(k.tRecoverMs).toBe(811);
+    expect(k.tCatchMs).toBe(905);
+    expect(k.flags).toBe(CFlag.WAVEFORM_STORED | CFlag.TEMP_VALID | CFlag.SAMPLES_LOST);
+  });
+
+  it('RawState 124 B: byte 2 = 0x01, byte 3 = Resting, 73-74 = 50 Ah, 100-103 = min heap', () => {
+    const b = unhex(FWV.rawState124.hex);
+    expect(b.length).toBe(SIZE.RAW_STATE);
+    const r = decodeRawState(b);
+    expect(r.version).toBe(1);
+    expect(r.anchored).toBe(true);
+    expect(r.flags).toBe(0x01);
+    expect(r.estimatorsRan).toBe(true);
+    expect(r.parkRestIsNet).toBe(false);
+    expect(r.carState).toBe(CarState.Resting);
+    expect(r.tripChgAs).toBeCloseTo(4820.5, 3);
+    expect(r.tripDsgAs).toBeCloseTo(-1260.25, 3);
+    expect(r.gainsChg.map((g) => +g.toFixed(2))).toEqual([0.70, 0.80, 0.91, 0.88]);
+    expect(r.gainsDsg.map((g) => +g.toFixed(2))).toEqual([0.93, 0.95, 0.97, 0.99]);
+    expect(r.lastOcvVolts).toBeCloseTo(12.55, 5);
+    expect(r.lastOcvTempC).toBeCloseTo(21.5, 5);
+    expect(r.lastOcvEpoch).toBe(1790290000);
+    expect(r.lastOcvRestedS).toBe(7200);
+    expect(r.stateSavedAt).toBe(1790293000);
+    expect(r.reboots).toBe(15);
+    expect(r.ratedCca).toBe(625);
+    expect(r.ocvMethod).toBe(OcvMethod.SettledTerminal);
+    expect(r.capacityAh).toBe(50);
+    expect(r.ocvV0).toBeCloseTo(12.264, 5);
+    expect(r.ocvV1).toBeCloseTo(12.296, 5);
+    expect(r.ocvV2).toBeCloseTo(12.310, 5);
+    expect(r.ocvExtrapolated).toBeCloseTo(12.3209, 5);
+    expect(r.resting).toBe(true);
+    expect(r.restedS).toBe(3900);
+    expect(r.minFreeHeap).toBe(123456);
+    expect(r.parkAs).toBeCloseTo(-240, 3);
+    expect(r.parkSeconds).toBe(7500);
+    expect(r.parkRestAs).toBeCloseTo(-180, 3);
+    expect(r.parkRestSeconds).toBe(7200);
+    expect(r.parkOpen).toBe(true);
+    // The seqlock field live::RawState.seq is NOT on the wire - nothing here
+    // is it, and the frame is exactly SIZE.RAW_STATE.
+  });
+
+  it('Config 0.28: byte 29 NaN sentinel, ADC provenance at 30-37, nameplate unchanged', () => {
+    const c = decodeConfig(unhex(FWV.config028.hex));
+    expect(c).toMatchObject({
+      chemistry: Chemistry.AGM, ratedCca: 750, ratedAh: 72, reserveCapacityMin: 140,
+      installedAt: 1660000000, shuntMicroOhm: 100, vGainPpm: -1500, vOffsetUv: 2300,
+      calibratedAt: 1660000000, voltsCalibrated: true, zeroed: true, calibrationComplete: true,
+      zeroTempC: null,
+      adcFlagsPresent: true, crcProven: true, crcEnforced: true, reinits: 2, crcBad: 5, zeroCounts: -726,
+    });
+  });
+
+  it('Status with esp_reset_reason() = 6 (TASK_WDT) at bytes 28-29', () => {
+    const s = decodeStatus(unhex(FWV.statusReset6.hex));
+    expect(s).toEqual({ wifi: WifiState.Disabled, ssid: null, rssi: null, ip: null, lastErrorCode: 6, uptimeMs: 12300, freeHeap: 90000 });
+  });
+
+  it('Telemetry with every sentinel: INT32_MIN volts/amps and INT16_MIN temperature are null', () => {
+    const t = decodeTelemetry(unhex(FWV.telemetrySentinels.hex), 0);
+    expect(t.volts).toBeNull();
+    expect(t.amps).toBeNull();
+    expect(t.tempC).toBeNull();
+    expect(t.uptimeMs).toBe(1234567);
+    expect(t.soc).toBeCloseTo(0.837, 3);
+    expect(t.soh).toBeCloseTo(0.651, 3);
+    expect(t.netAh).toBeCloseTo(-2.75, 3);
+    expect(t.crankCount).toBe(3);
+    expect(t.flags).toBe(TFlag.AT_REST | TFlag.SOC_VALID | TFlag.SOH_VALID | TFlag.TIME_SYNCED | TFlag.CONFIG_VALID);
+  });
+
+  it('OTA_STATUS, 12 bytes, no CRC', () => {
+    expect(decodeOtaStatus(unhex(FWV.otaStatus.hex))).toEqual({ state: OtaState.Receiving, received: 900000, total: 1321717, errLen: 0 });
+    // The encoder's doc says it serves the golden vectors; until re-audit
+    // round 2 nothing called it, so this packet had no round-trip pin.
+    expect(hex(encodeOtaStatus({ state: OtaState.Receiving, received: 900000, total: 1321717, errLen: 0 })))
+      .toBe(FWV.otaStatus.hex);
+  });
+
+  it('bulk Header and End carry no payload; Error carries one code byte', () => {
+    const h = decodeBulkFrame(unhex(FWV.bulkHeader.hex));
+    expect(h).toMatchObject({ type: BulkFrameType.Header, xferId: 7, chunkIndex: 0, totalChunks: 45 });
+    expect(h.payload.length).toBe(0);
+    const e = decodeBulkFrame(unhex(FWV.bulkEnd.hex));
+    expect(e).toMatchObject({ type: BulkFrameType.End, xferId: 7, chunkIndex: 45, totalChunks: 45 });
+    expect(e.payload.length).toBe(0);
+    const err = decodeBulkFrame(unhex(FWV.bulkError3.hex));
+    expect(err).toMatchObject({ type: BulkFrameType.Error, xferId: 8 });
+    expect(Array.from(err.payload)).toEqual([3]);
+  });
+
+  it('the two-argument Samples request: op, since, until, CRC - no length byte', () => {
+    expect(hex(encodeBulkRequest(BulkOp.Samples, 1790000000, 1790021600))).toBe(FWV.bulkReqSamples.hex);
+    expect(unhex(FWV.bulkReqSamples.hex).length).toBe(11);
+  });
+
+  it('a log row with the INT16_MIN temperature and 0xffff SOC decodes as null/null', () => {
+    const g = decodeLogSamples(unhex(FWV.logSampleTempSentinel.hex));
+    expect(g).toHaveLength(1);
+    expect(g[0].epochS).toBe(1790000300);
+    expect(g[0].volts).toBeCloseTo(12.48, 3);
+    expect(g[0].amps).toBeCloseTo(-42, 1);
+    expect(g[0].tempC).toBeNull();
+    expect(g[0].soc).toBeNull();
+  });
+
+  it('the app re-encodes the sealed goldens byte for byte', () => {
+    // Round-trip: decode each sealed packet and encode it again. If this holds,
+    // the encoder and decoder agree about every offset the hex pins.
+    const d = decodeDeviceInfo(unhex(FWV.deviceInfoFlash.hex));
+    expect(hex(encodeDeviceInfo(d))).toBe(FWV.deviceInfoFlash.hex);
+    const k = decodeCrankEvent(unhex(FWV.crankRecord2.hex), 0, SIZE.CRANK_RECORD);
+    expect(hex(encodeCrankEvent(k))).toBe(FWV.crankRecord2.hex);
+    const r = decodeRawState(unhex(FWV.rawState124.hex));
+    expect(hex(encodeRawState(r))).toBe(FWV.rawState124.hex);
+    const s = decodeStatus(unhex(FWV.statusReset6.hex));
+    expect(hex(encodeStatus(s, 2))).toBe(FWV.statusReset6.hex);
+    const t = decodeTelemetry(unhex(FWV.telemetrySentinels.hex), 0);
+    expect(hex(encodeTelemetry(t, 2))).toBe(FWV.telemetrySentinels.hex);
   });
 });

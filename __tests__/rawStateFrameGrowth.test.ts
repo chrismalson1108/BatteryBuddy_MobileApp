@@ -68,3 +68,76 @@ describe('AN OLDER APP CANNOT READ A NEWER BOARD - the release order', () => {
     expect(() => decodeRawState(new Uint8Array(40))).toThrow();
   });
 });
+
+/**
+ * Firmware 0.28 fills four holes in the 124-byte frame WITHOUT moving anything:
+ * byte 2 flags, byte 3 car state, bytes 73-74 the capacity in use, bytes
+ * 100-103 the minimum free heap. Every 0.22-0.27 board sends 0 in all of them,
+ * and 0 must decode as "not reported", never as a measured zero.
+ */
+function frame028(over: { flags?: number; carState?: number; capacityAh?: number; minFreeHeap?: number } = {}) {
+  const f = frame(124);
+  const dv = new DataView(f.buffer);
+  dv.setUint8(2, over.flags ?? 0);
+  dv.setUint8(3, over.carState ?? 0);
+  dv.setUint16(73, over.capacityAh ?? 0, true);
+  dv.setUint32(100, over.minFreeHeap ?? 0, true);
+  dv.setUint16(122, crc16(f, 0, 122), true);
+  return f;
+}
+
+describe('the spare bytes firmware 0.28 fills (X-03, X-04, X-05, X-09, FW-03)', () => {
+  it("a 0.25-shaped frame (byte 2 == 0) decodes every new field as null - Chris's board", () => {
+    const r = decodeRawState(frame028());
+    expect(r.flags).toBe(0);
+    // ⚠️ null, NOT false. Lead amendment B02: byte 2 == 0 is "this firmware
+    // does not say", because 0.22-0.27 always send 0 there; 0.28 initialises
+    // the flags with PARK_REST_IS_NET so its byte 2 is never 0.
+    expect(r.estimatorsRan).toBeNull();
+    expect(r.parkRestIsNet).toBeNull();
+    expect(r.carState).toBeNull();
+    expect(r.capacityAh).toBeNull();
+    expect(r.minFreeHeap).toBeNull();
+    // and the fields that were already there still read
+    expect(r.reboots).toBe(15);
+    expect(r.parkRestSeconds).toBe(7200);
+  });
+
+  it('byte 2 is decoded version-free: bit0 ESTIMATORS_RAN, bit1 PARK_REST_IS_NET', () => {
+    const both = decodeRawState(frame028({ flags: 0x03 }));
+    expect(both.flags).toBe(3);
+    expect(both.estimatorsRan).toBe(true);
+    expect(both.parkRestIsNet).toBe(true);
+    // 0.28 at boot, before the first estimator pass with finite volts.
+    const virgin = decodeRawState(frame028({ flags: 0x02 }));
+    expect(virgin.estimatorsRan).toBe(false);
+    expect(virgin.parkRestIsNet).toBe(true);
+  });
+
+  it('byte 3 is car::State; 0 (Unknown) is null and every other value is passed through', () => {
+    expect(decodeRawState(frame028({ carState: 0 })).carState).toBeNull();
+    expect(decodeRawState(frame028({ carState: 6 })).carState).toBe(6);  // RunningNotCharging
+    expect(decodeRawState(frame028({ carState: 1 })).carState).toBe(1);  // Resting
+  });
+
+  it('bytes 73-74 are the Ah the coulomb counter is scaled to; 0 = not reported', () => {
+    expect(decodeRawState(frame028({ capacityAh: 50 })).capacityAh).toBe(50);
+    expect(decodeRawState(frame028({ capacityAh: 0 })).capacityAh).toBeNull();
+  });
+
+  it('bytes 100-103 are esp_get_minimum_free_heap_size(); 0 = not reported', () => {
+    expect(decodeRawState(frame028({ minFreeHeap: 123456 })).minFreeHeap).toBe(123456);
+    expect(decodeRawState(frame028({ minFreeHeap: 0 })).minFreeHeap).toBeNull();
+  });
+
+  it('the new fields are null on every legacy length, and nothing else moved', () => {
+    for (const len of [80, 96, 104]) {
+      const r = decodeRawState(frame(len));
+      expect(r.capacityAh).toBeNull();
+      expect(r.minFreeHeap).toBeNull();
+      expect(r.estimatorsRan).toBeNull();
+      expect(r.carState).toBeNull();
+      expect(r.reboots).toBe(15);
+    }
+  });
+});

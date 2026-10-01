@@ -86,8 +86,3 @@ export function inRange(sel: ExportSelection, epochS: number | null | undefined)
   if (sel.to != null && epochS > sel.to) return false;
   return true;
 }
-
-export function wantsVehicle(sel: ExportSelection, vehicleId: string | null): boolean {
-  if (!sel.vehicleIds.length) return true;
-  return vehicleId != null && sel.vehicleIds.includes(vehicleId);
-}

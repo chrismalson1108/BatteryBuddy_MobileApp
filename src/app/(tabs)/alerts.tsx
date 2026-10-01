@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { ScrollView, View, Text, Pressable, Alert as RNAlert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -10,7 +11,9 @@ import { severityColor, space, type as T, useTheme } from '../../ui/theme';
 export default function AlertsScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { fleet, refreshFleet } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { fleet, refreshFleet } = useApp(useShallow((s) => ({ fleet: s.fleet, refreshFleet: s.refreshFleet })));
   const [alerts, setAlerts] = useState<DB.AlertRow[]>([]);
   const [showAll, setShowAll] = useState(false);
 

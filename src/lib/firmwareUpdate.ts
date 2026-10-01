@@ -58,7 +58,11 @@ export type FirmwareRelease = {
    * ⚠️ NULL ON ANY RELEASE PUBLISHED BEFORE THE COLUMN EXISTED, AND AN UPDATE
    * MUST BE REFUSED RATHER THAN SENT WITH A ZERO. The firmware treats an
    * expected CRC of 0 as "do not verify", so substituting one would turn the
-   * integrity check off for exactly the releases that lack it.
+   * integrity check off for exactly the releases that lack it. A PUBLISHED 0
+   * is the same hole from the other side - a release workflow that wrote the
+   * column without computing it - and is refused the same way; from 0.28 the
+   * board refuses OtaBegin with crc 0 too, and migration 20261001130000 bars
+   * the row. hasVerifiableCrc() is the one test for both.
    */
   crc32: number | null;
   notes: string | null;
@@ -132,6 +136,19 @@ export async function checkForUpdate(
 }
 
 /**
+ * Can the device verify this release? Only with a CRC that is present AND not
+ * zero: null is "never published", 0 is "do not verify" to the firmware, and
+ * both must stop an install before a single byte is sent (fw:FW-11).
+ */
+export function hasVerifiableCrc(rel: Pick<FirmwareRelease, 'crc32'>): boolean {
+  return rel.crc32 != null && Number.isFinite(rel.crc32) && rel.crc32 !== 0;
+}
+
+/** The sentence the user sees when hasVerifiableCrc() is false. */
+export const UNVERIFIABLE_RELEASE =
+  'This release was published without a usable checksum, so it cannot be verified. Install it over USB.';
+
+/**
  * A short-lived download link for the image.
  *
  * The bucket is private, so this is how the bytes are fetched. Ten minutes is
@@ -161,6 +178,11 @@ export async function signedBinaryUrl(binPath: string): Promise<string> {
  * nothing about the five thousand writes that follow.
  */
 export async function downloadFirmware(rel: FirmwareRelease): Promise<Uint8Array> {
+  // ⚠️ REFUSED HERE, BEFORE THE DOWNLOAD, NOT ONLY AT THE TRANSFER. The
+  // transfer layer refuses a null CRC; a release row carrying 0 sailed past
+  // that check and would have reached the board as "do not verify". This is
+  // the first step of every install path, so it is where both are stopped.
+  if (!hasVerifiableCrc(rel)) throw new Error(UNVERIFIABLE_RELEASE);
   const url = await signedBinaryUrl(rel.bin_path);
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Download failed (${res.status})`);

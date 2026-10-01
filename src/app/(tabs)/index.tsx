@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, View, Text } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useApp, type VehicleSummary } from '../../state/store';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
@@ -13,7 +14,12 @@ export default function FleetScreen() {
   const t = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { fleet, alerts, ready, refreshFleet, pushToCloud } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { fleet, alerts, ready, refreshFleet, pushToCloud, startupError, startupPhase, init } = useApp(useShallow((s) => ({
+    fleet: s.fleet, alerts: s.alerts, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
+    startupError: s.startupError, startupPhase: s.startupPhase, init: s.init,
+  })));
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(useCallback(() => { void refreshFleet(); }, [refreshFleet]));
@@ -35,13 +41,32 @@ export default function FleetScreen() {
   const critical = alerts.filter((a) => a.severity === 'critical').length;
   const warnings = alerts.filter((a) => a.severity === 'warn').length;
 
+  // ⚠️ A DATABASE THAT WOULD NOT OPEN IS NOT AN EMPTY FLEET (W2-056,
+  // appA:APP-15). init() sets startupError and still sets ready, so without
+  // this the tab said "No vehicles yet" and offered "Add a monitor", which then
+  // failed at its first write. The card comes first; Retry re-runs init(),
+  // which clears the error itself and is safe to call again.
+  const startupCard = startupError ? (
+    <Card style={{ borderWidth: 1, borderColor: t.bad + '60' }}>
+      <Heading style={{ color: t.bad }}>Could not start</Heading>
+      <Body>{startupPhase === 'open'
+        ? `The app could not open its database: ${startupError}`
+        : startupPhase === 'load'
+          ? `The app opened its database but could not load your vehicles: ${startupError}`
+          : `The app could not start: ${startupError}`}</Body>
+      <Button label="Retry" onPress={() => { void init(); }} style={{ marginTop: space.sm }} />
+    </Card>
+  ) : null;
+
   if (ready && fleet.length === 0) {
     return (
       <Screen>
         <View style={{ alignItems: 'center', paddingTop: space.xxl * 1.5 }}>
           <Mark size={54} />
         </View>
-        <EmptyState
+        {startupCard ? (
+          <View style={{ padding: space.lg }}>{startupCard}</View>
+        ) : <EmptyState
           title="No vehicles yet"
           body="Pair a BatteryBuddy monitor to start tracking a battery."
           action={
@@ -54,7 +79,7 @@ export default function FleetScreen() {
               <Button label="Add a monitor" onPress={() => router.push('/connect')} />
             </View>
           }
-        />
+        />}
         <View style={{ alignItems: 'center', paddingBottom: space.xl, gap: 4 }}>
           <Caption>Built by</Caption>
           <Wordmark size={17} />
@@ -71,7 +96,9 @@ export default function FleetScreen() {
         contentContainerStyle={{ padding: space.lg, paddingBottom: insets.bottom + 90, gap: space.md }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.textDim} />}
         ListHeaderComponent={
-          alerts.length ? (
+          <>
+          {startupCard}
+          {alerts.length ? (
             <Pressable onPress={() => router.push('/alerts')}>
               <View style={{
                 flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md,
@@ -88,7 +115,8 @@ export default function FleetScreen() {
                 </View>
               </View>
             </Pressable>
-          ) : null
+          ) : null}
+          </>
         }
         renderItem={({ item }) => <VehicleCard summary={item} onPress={() => router.push(`/vehicle/${item.vehicle.id}`)} />}
         ListFooterComponent={

@@ -6,11 +6,21 @@
  */
 import {
   assessParasitic, quiescentDrawAmps, daysToFlat, fmtMilliamps,
-  PARASITIC_NORMAL_A, PARASITIC_ELEVATED_A, CURRENT_OFFSET_WORST_CASE_A,
+  PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, CURRENT_OFFSET_WORST_CASE_A,
   MIN_QUIESCENT_S, type ParasiticInput,
 } from '../src/domain/parasitic';
+import { PARASITIC } from '../src/domain/chemistry';
 
-/** A park of `hours` at `amps` quiescent draw, on a zeroed board. */
+/**
+ * A park of `hours` at `amps` quiescent draw, on a zeroed board.
+ *
+ * RE-PINNED 2026-10-01 (cross:X-09): parkRestIsNet: true added. Firmware 0.28
+ * accumulates the parked draw as a signed NET integral and says so in RawState
+ * byte 2 bit 1; older firmware rectified it (discharge passes only), which is
+ * an upper bound and may no longer be called 'high'. The band tests below are
+ * about the bands, so they run on net semantics; the rectified case is pinned
+ * in its own block at the end.
+ */
 const park = (amps: number, hours: number, over: Partial<ParasiticInput> = {}): ParasiticInput => ({
   parkRestAs: -amps * hours * 3600,
   parkRestSeconds: hours * 3600,
@@ -18,6 +28,7 @@ const park = (amps: number, hours: number, over: Partial<ParasiticInput> = {}): 
   parkSeconds: hours * 3600,
   zeroed: true,
   ratedAh: 50,
+  parkRestIsNet: true,
   ...over,
 });
 
@@ -125,5 +136,75 @@ describe('the number is readable', () => {
   it('uses mA below an amp and A above', () => {
     expect(fmtMilliamps(0.025)).toBe('25 mA');
     expect(fmtMilliamps(1.5)).toBe('1.50 A');
+  });
+});
+
+/**
+ * ⚠️ TWO TABLES THAT DISAGREED. chemistry.ts PARASITIC (50/85/150 mA) fed the
+ * alert and the vehicle screen; parasitic.ts (50/150 mA, with "~85 mA" only in
+ * a comment) fed the parked-draw card. They happened to agree on two numbers
+ * and not the third. parasitic.ts is the one table now, and chemistry.ts must
+ * say the same thing in milliamps.
+ */
+describe('one parasitic threshold table', () => {
+  it('chemistry PARASITIC is the parasitic.ts constants in mA', () => {
+    expect(PARASITIC.normalMa).toBeCloseTo(PARASITIC_NORMAL_A * 1000, 9);
+    expect(PARASITIC.concernMa).toBeCloseTo(PARASITIC_CONCERN_A * 1000, 9);
+    expect(PARASITIC.severeMa).toBeCloseTo(PARASITIC_ELEVATED_A * 1000, 9);
+  });
+
+  it('is ordered, and the settle window is 30 minutes', () => {
+    expect(PARASITIC_NORMAL_A).toBeLessThan(PARASITIC_CONCERN_A);
+    expect(PARASITIC_CONCERN_A).toBeLessThan(PARASITIC_ELEVATED_A);
+    expect(MIN_QUIESCENT_S).toBe(1800);
+  });
+});
+
+/**
+ * ⚠️ BEFORE FIRMWARE 0.28 THE PARKED-DRAW ACCUMULATOR WAS RECTIFIED. Soc.h
+ * added only discharge passes, so zero-mean sensor noise (measured ±81 mA)
+ * inflated the "mean draw" by about 30 mA - a number that only ever errs
+ * high. 0.28 integrates both signs and announces it (RawState byte 2 bit 1 ->
+ * parkRestIsNet). A rectified figure is an UPPER BOUND, and an upper bound
+ * cannot convict: it may say "normal" (the real draw is lower still) but
+ * never "high".
+ */
+describe('a rectified (pre-0.28) parked mean is an upper bound', () => {
+  for (const semantics of [false, null, undefined]) {
+    it(`parkRestIsNet ${semantics}: 200 mA is never 'high', and says 'upper bound'`, () => {
+      const v = assessParasitic(park(0.200, 10, { parkRestIsNet: semantics })) as any;
+      expect(v.kind).toBe('assessed');
+      expect(v.band).not.toBe('high');
+      expect(v.band).toBe('elevated');
+      expect(v.detail).toMatch(/upper bound/);
+    });
+  }
+
+  it('an upper bound under the normal line is still normal', () => {
+    const v = assessParasitic(park(0.025, 10, { parkRestIsNet: false })) as any;
+    expect(v.band).toBe('normal');
+    expect(v.detail).toMatch(/upper bound/);
+  });
+
+  it('net semantics (0.28+) keep the full bands and no caveat', () => {
+    const v = assessParasitic(park(0.200, 10, { parkRestIsNet: true })) as any;
+    expect(v.band).toBe('high');
+    expect(v.detail).not.toMatch(/upper bound/);
+  });
+
+  it('an unzeroed rectified reading carries both caveats', () => {
+    const v = assessParasitic(park(0.300, 10, { zeroed: false, parkRestIsNet: false })) as any;
+    expect(v.kind).toBe('uncalibrated');
+    expect(v.detail).toMatch(/upper bound/);
+  });
+});
+
+describe('the parked draw comes from the board accumulators only', () => {
+  it('quiescentDrawAmps ignores the whole-park figures', () => {
+    // parkAs/parkSeconds include the minutes modules stay awake after key-off;
+    // only the quiescent-pass accumulators are the parasitic draw.
+    const a = park(0.040, 10);
+    const b = { ...a, parkAs: -999 * 3600, parkSeconds: 1 };
+    expect(quiescentDrawAmps(b)).toBeCloseTo(quiescentDrawAmps(a)!, 12);
   });
 });

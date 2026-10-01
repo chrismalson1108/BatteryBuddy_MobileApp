@@ -13,8 +13,6 @@
  * against a dead one's data.
  */
 
-export const SCHEMA_VERSION = 1;
-
 /**
  * Set once per connection, OUTSIDE the migration list.
  *
@@ -570,5 +568,148 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE devices ADD COLUMN free_heap INTEGER;
   ALTER TABLE devices ADD COLUMN last_error_code INTEGER;
+  `,
+
+  /* v16 - what firmware 0.28 reports about itself, and what the app now keeps
+   * about its own readings. Every column is nullable with no default: a row
+   * written before this entry, or from a 0.22-0.27 board, has nothing to say
+   * and must read as "not reported", never as 0.
+   *
+   * ⚠️ link_events.reset_reason / uptime_ms. Luke's "it keeps disconnecting"
+   * could not be told apart from "it keeps REBOOTING", because the only
+   * evidence kept was the absence of rows. The 'up' row now carries the
+   * esp_reset_reason() the board reports (STATUS byte 28, firmware >= 0.26;
+   * 0 = not reported) and its millis() at reconnect, so an uptime under two
+   * minutes IS a boot, and the reason says what kind.
+   *
+   * ⚠️ estimator_state.capacity_ah / park_rest_net / flags / min_free_heap.
+   * The coulomb counter is scaled to the commissioned Ah on 0.28 (fallback
+   * CCA/10); capacity_ah is the Ah the board was actually using, so a stored
+   * SoC can be re-derived. park_rest_net records whether the parked-draw
+   * accumulator was a signed net integral (0.28) or the rectified one before
+   * it, which inflates by ~30 mA of noise - the two are not comparable and a
+   * column that said only "amps" would average them. flags is RawState byte 2
+   * (bit0 ESTIMATORS_RAN, bit1 PARK_REST_IS_NET), LOCAL ONLY. min_free_heap is
+   * esp_get_minimum_free_heap_size(), the number that answers whether the
+   * Bluedroid heap is what drops the link.
+   *
+   * ⚠️ ocv_readings.soc_method. The OCV -> SoC curve changed on 2026-10-01
+   * from a hand-copied line to the fact-checked BCI table. A stored soc is
+   * what the app told the user at the time and is never recomputed, so it has
+   * to say which curve produced it or every old row is ambiguous. LOCAL ONLY;
+   * the cloud keeps soc as the method at write time (sync.ts says so).
+   *
+   * ⚠️ devices.last_raw_state_error. A RawState frame the app could not decode
+   * used to be swallowed as "characteristic absent". It is the opposite fault:
+   * the board is newer than the app. LOCAL ONLY, for the diagnostics screen.
+   *
+   * ⚠️ device_calibration IS A TIME SERIES, NOT A CURRENT-VALUE ROW. The
+   * Config frame carries the calibration registers the board holds in NVS -
+   * when it was zeroed, at what temperature, the shunt and trims - and on
+   * 0.28 the ADC's frame-integrity counters (reinits, CRC failures, the zero
+   * in counts). They are re-read on every connect, and a sample or a crank
+   * can then be traced to the calibration state it was taken under, which is
+   * the provenance a defensible measurement needs. Local only: the current
+   * state reaches the cloud as devices.zeroed. */
+  `
+  ALTER TABLE link_events ADD COLUMN reset_reason INTEGER;
+  ALTER TABLE link_events ADD COLUMN uptime_ms INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN capacity_ah INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN park_rest_net INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN flags INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN min_free_heap INTEGER;
+  ALTER TABLE ocv_readings ADD COLUMN soc_method TEXT;
+  ALTER TABLE devices ADD COLUMN last_raw_state_error TEXT;
+  CREATE TABLE IF NOT EXISTS device_calibration (
+    device_id        TEXT NOT NULL,
+    read_at          INTEGER NOT NULL,   -- when the PHONE read the Config frame
+    calibrated_at    INTEGER,            -- epoch of the last bench calibration; 0 = never
+    volts_calibrated INTEGER,
+    zeroed           INTEGER,
+    zero_temp_c      REAL,
+    shunt_micro_ohm  INTEGER,
+    v_gain_ppm       INTEGER,
+    v_offset_uv      INTEGER,
+    -- 0.28+ only (Config byte 30 bit7 FIELDS_PRESENT); NULL from older boards.
+    zero_counts      INTEGER,
+    crc_proven       INTEGER,
+    crc_enforced     INTEGER,
+    crc_bad          INTEGER,
+    reinits          INTEGER,
+    PRIMARY KEY (device_id, read_at)
+  );
+  `,
+
+  /* v17 - housekeeping that has to be a migration, because the statements
+   * that need undoing have already run on every phone.
+   *
+   * ⚠️ FIVE INDEXES DUPLICATED THEIR TABLE'S PRIMARY KEY. idx_samples_time
+   * (v1), idx_ocv_time (v4), idx_estimator_state_device (v8),
+   * idx_location_points_device (v10) and idx_link_events_device (v12) are each
+   * equal to - or for link_events a strict prefix of - the PRIMARY KEY, so
+   * SQLite kept a second identical b-tree and paid for it on every insert:
+   * 25-35 % extra on a 12k-sample bulk insert, measured. A composite PK's
+   * autoindex is walked in either direction, so the DESC orderings they were
+   * created for cost nothing without them; __tests__/duplicateIndexes.test.ts
+   * pins the query plans as SEARCHes on the PK. The CREATE statements stay in
+   * their historical entries - they ran once and will not run again.
+   *
+   * ⚠️ AND THE GHOST DEVICES. commission.tsx took the device id from the
+   * scan's advertised-name FRAGMENT ("96AE") when nothing better was to hand,
+   * and upsertDevice wrote a row for it. Real ids are MAC-derived, twelve
+   * lowercase hex characters, read from DEVICE_INFO (sim ids have the same
+   * shape). The fragment rows own nothing - every measurement is keyed by the
+   * real id - but they sit in the fleet, in exports and in the auto-connect
+   * queue as a guaranteed 12 s miss. A row is deleted ONLY when no table holds
+   * anything under its id, so a short id that somehow did acquire data is kept
+   * for a human to look at rather than orphaning what it owns.
+   *
+   * ⚠️ `IS NOT NULL` ON EVERY SUBQUERY. alerts.device_id is nullable, and one
+   * NULL inside a NOT IN (...) list makes the whole predicate NULL - the purge
+   * would then delete nothing while looking like it ran. The other tables
+   * declare device_id NOT NULL today; the guard is there so a future ALTER
+   * cannot quietly switch the purge off. */
+  `
+  DROP INDEX IF EXISTS idx_samples_time;
+  DROP INDEX IF EXISTS idx_ocv_time;
+  DROP INDEX IF EXISTS idx_estimator_state_device;
+  DROP INDEX IF EXISTS idx_location_points_device;
+  DROP INDEX IF EXISTS idx_link_events_device;
+
+  DELETE FROM devices WHERE length(device_id) <> 12 AND device_id NOT IN (
+    SELECT device_id FROM crank_events     WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM samples          WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM waveforms        WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM ocv_readings     WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM estimator_state  WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM link_events      WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM location_points  WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM sample_rollups   WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM alerts           WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM soc_state        WHERE device_id IS NOT NULL);
+  `,
+
+  /* v18 - why the board reset, in the board's own words (firmware 0.29.0,
+   * DeviceInfo bytes 16-29; src/domain/crashReport.ts has the names).
+   *
+   * ⚠️ reset_reason SAYS TASK_WDT AND CANNOT SAY WHICH TASK. The 10 s watchdog
+   * watches loopTask, the sampler and IDLE0; Chris's board resets ~11 s after
+   * every sync starts and the 'up' rows could not tell those three apart. The
+   * firmware now reports who starved and where each task was, and DeviceInfo
+   * is read on every connect - right after every reset - so the 'up' row is
+   * where it belongs, beside the reset reason it explains.
+   *
+   * Every column NULL for firmware before 0.29 (the report's PRESENT bit is
+   * clear), and the phase/bulk columns also NULL when CRUMBS_VALID is clear: a
+   * power-on's zeros are not "Idle". ds_* are the wire's deciseconds, as sent. */
+  `
+  ALTER TABLE link_events ADD COLUMN crash_flags INTEGER;
+  ALTER TABLE link_events ADD COLUMN loop_phase INTEGER;
+  ALTER TABLE link_events ADD COLUMN ble_phase INTEGER;
+  ALTER TABLE link_events ADD COLUMN sampler_phase INTEGER;
+  ALTER TABLE link_events ADD COLUMN bulk_op INTEGER;
+  ALTER TABLE link_events ADD COLUMN exc_pc INTEGER;
+  ALTER TABLE link_events ADD COLUMN ds_since_connect INTEGER;
+  ALTER TABLE link_events ADD COLUMN ds_since_bulk INTEGER;
   `,
 ];

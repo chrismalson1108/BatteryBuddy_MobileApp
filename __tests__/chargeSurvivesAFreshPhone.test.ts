@@ -40,9 +40,11 @@ describe('a synced OCV is enough to show a charge percentage', () => {
 
 describe('but a stale anchor is refused rather than aged into a guess', () => {
   test('the bound mirrors the firmware', () => {
-    // SocStore.h's kMaxRestoreAgeS is 12 * 3600. The two must not drift: the
-    // board refusing to restore a state the app is happily displaying is the
-    // kind of disagreement nobody notices until the numbers differ.
+    // Firmware repo src/SocStore.h: `constexpr int32_t kMaxRestoreAgeS =
+    // 12 * 3600;`. The two must not drift: the board refusing to restore a
+    // state the app is happily displaying is the kind of disagreement nobody
+    // notices until the numbers differ. The boundary behaviour is pinned in
+    // oneConstantPerQuantity.test.ts.
     expect(MAX_OCV_SEED_AGE_S).toBe(12 * 3600);
   });
 
@@ -54,7 +56,7 @@ describe('but a stale anchor is refused rather than aged into a guess', () => {
 });
 
 describe('the anchored bit is persisted, not inferred from confidence', () => {
-  test('the column exists in the migrations', () => {
+  test('[source-text] the column exists in the migrations', () => {
     // ⚠️ loadSocState HAS ALWAYS READ THIS COLUMN AND IT NEVER EXISTED, so it
     // fell back to `confidence > 0.25`. stepSoc decays confidence toward 0.1 as
     // a car sits, so a genuinely anchored estimate came back unanchored after a
@@ -64,7 +66,7 @@ describe('the anchored bit is persisted, not inferred from confidence', () => {
     expect(sql).toMatch(/ALTER TABLE soc_state ADD COLUMN anchored/i);
   });
 
-  test('saveSocState writes it', () => {
+  test('[source-text] saveSocState writes it', () => {
     const fs = require('fs');
     const path = require('path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'src/db/index.ts'), 'utf8');
@@ -74,7 +76,7 @@ describe('the anchored bit is persisted, not inferred from confidence', () => {
     expect(body).toMatch(/s\.anchored \? 1 : 0/);
   });
 
-  test('the decayed-confidence fallback is kept for rows that predate it', () => {
+  test('[source-text] the decayed-confidence fallback is kept for rows that predate it', () => {
     const fs = require('fs');
     const path = require('path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'src/db/index.ts'), 'utf8');
@@ -86,16 +88,185 @@ describe('the anchored bit is persisted, not inferred from confidence', () => {
 });
 
 describe('the fleet list is the surface that was missing this', () => {
-  test('it seeds from ocv_readings when it holds no local state', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const src = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
+  const fs = require('fs');
+  const path = require('path');
+  const src: string = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
+
+  test('[source-text] it seeds from ocv_readings when it holds no local state', () => {
     const fleet = src.slice(src.indexOf('socState = await DB.loadSocState'));
     const block = fleet.slice(0, 2000);
     expect(block).toMatch(/if \(!socState\)/);
     expect(block).toMatch(/DB\.listOcv/);
-    expect(block).toMatch(/MAX_OCV_SEED_AGE_S/);
-    expect(block).toMatch(/socStateFromOcv/);
+    // ⚠️ RE-PINNED (lead amendment B15): the inline MAX_OCV_SEED_AGE_S guard
+    // and socStateFromOcv call moved into seedSocFromOcv, the ONE guarded seed
+    // both call sites share (appB:APP-SOC, W1-071). The guard did not weaken;
+    // it is now where connectTo cannot miss it.
+    expect(block).toMatch(/seedSocFromOcv/);
+  });
+
+  test('[source-text] and connectTo seeds through the same guard, not an unbounded one', () => {
+    // Two call sites, one helper; no raw socStateFromOcv left in the store,
+    // because that is the call that took a row of any age.
+    const calls = src.match(/seedSocFromOcv\(/g) ?? [];
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(src).not.toMatch(/socStateFromOcv\(/);
+    const connect = src.slice(src.indexOf('let seeded = persisted'));
+    expect(connect.slice(0, 1500)).toMatch(/seedSocFromOcv/);
+  });
+});
+
+describe('connecting on a fresh phone seeds through the same guard as the fleet list', () => {
+  // The real store with a scripted radio. loadStore() resets the module
+  // registry, so nothing from src/state or src/db is imported at the top of
+  // this file; the harness returns the copies that share one database.
+  const { loadStore } = require('../test-utils/storeHarness');
+  const { FakeTransport, FAKE_DEVICE_ID } = require('../test-utils/fakeTransport');
+  const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' };
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick(); };
+  let h: any;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    FakeTransport.reset();
+    h = loadStore();
+  });
+  afterEach(async () => { await h.dispose(); jest.useRealTimers(); });
+
+  test('a 13-hour-old synced OCV does NOT come up as a Confirmed, freshly anchored charge', async () => {
+    // ⚠️ THIS SITE SEEDED FROM A ROW OF ANY AGE WITH THE DECAY CLOCK RESET
+    // (W1-071). refreshFleet refused the same row. Both now share
+    // seedSocFromOcv: past MAX_OCV_SEED_AGE_S the gauge stays honest at '—'.
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 13 * 3600, volts: 12.63, tempC: 25, soc: 0.95, restedS: 43200,
+    });
+    h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    expect(h.useApp.getState().liveSoc?.anchored).toBe(false);
+  });
+
+  test('a two-hour-old one does, carrying its real age', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 7200, volts: 12.63, tempC: 25, soc: 0.95, restedS: 43200,
+    });
+    h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const s = h.useApp.getState().liveSoc;
+    expect(s.anchored).toBe(true);
+    expect(s.secondsSinceAnchor).toBeGreaterThanOrEqual(7200);
+    expect(s.secondsSinceAnchor).toBeLessThan(7200 + 60);
+  });
+
+  test("the board's own anchor is stored with the curve that produced its soc", async () => {
+    // cross:X-01: a stored soc is never recomputed, so the row says how it
+    // was made. NULL would mean "the superseded line".
+    const { fakeRawState } = require('../test-utils/fakeTransport');
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.rawState = fakeRawState({
+      reboots: 20, tripChgAs: 5, lastOcvEpoch: 1_790_000_000, lastOcvVolts: 12.55,
+      lastOcvTempC: 20, lastOcvRestedS: 3900,
+    });
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    await h.useApp.getState().sync();
+    const rows = await h.DB.listOcv(FAKE_DEVICE_ID, 0, 5);
+    const anchor = rows.find((r: any) => r.epoch_s === 1_790_000_000);
+    expect(anchor).toBeDefined();
+    expect(anchor.soc_method).toBe('bci-v1');
+    expect(anchor.soc).toBeGreaterThan(0.5);
+  });
+});
+
+describe('a battery row whose chemistry the app has no curve for', () => {
+  // ⚠️ THE TELEMETRY HANDLER WAS THE ONE CHEMISTRY CAST LEFT UNGUARDED. The
+  // live-OCV row and the sync anchor refused a chemistry outside 0-3; stepSoc
+  // did not, and chargeAcceptance()/socFromOcv() throw RangeError for one. A
+  // battery row carrying an unknown chemistry (a future catalog or cloud pull;
+  // batteries.chemistry has no CHECK locally) therefore threw out of the
+  // handler on every charging frame and on every quiet frame once 30 min of
+  // rest accrued - an uncaught exception inside the BLE monitor callback at
+  // ~2 Hz, with `telemetry` never set and the crank-count sync trigger never
+  // reached. The honest response is the same as at the other two sites:
+  // refuse the step, keep the frame, never grade it on a Flooded curve nobody
+  // chose (shared contract: 'never silently a Flooded number').
+  const { loadStore } = require('../test-utils/storeHarness');
+  const { FakeTransport, FAKE_DEVICE_ID } = require('../test-utils/fakeTransport');
+  const { TFlag } = require('../src/device/contract');
+  const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' };
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick(); };
+  let h: any;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    FakeTransport.reset();
+    h = loadStore();
+  });
+  afterEach(async () => { await h.dispose(); jest.useRealTimers(); });
+
+  async function connectWithChemistry(chemistry: number) {
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({
+      vehicle_id: vid, chemistry, rated_cca: 600, installed_at: Math.floor(Date.now() / 1000),
+    });
+    await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    expect(h.useApp.getState().fleet[0]?.battery?.chemistry).toBe(chemistry);
+    expect(fake.telemetrySubscribers).toBe(1);
+    return fake;
+  }
+
+  test('a charging frame is kept and the step is refused, not thrown', async () => {
+    const fake = await connectWithChemistry(5);
+    const before = h.useApp.getState().liveSoc;
+    expect(before.anchored).toBe(false);
+
+    // engine running + charging, amps > 0: stepSoc -> chargeAcceptance(soc, 5)
+    expect(() => fake.emitTelemetry({
+      amps: 2.0, volts: 14.1, crankCount: 3, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING,
+    })).not.toThrow();
+
+    const st = h.useApp.getState();
+    expect(st.telemetry).not.toBeNull();
+    expect(st.telemetry.crankCount).toBe(3);
+    // The gauge stays at the persisted value: no step, no anchor.
+    expect(st.liveSoc).toBe(before);
+  });
+
+  test('thirty-one quiet minutes do not anchor it from a curve the app does not have', async () => {
+    const fake = await connectWithChemistry(5);
+    const before = h.useApp.getState().liveSoc;
+    const base = Date.now();
+    const spy = jest.spyOn(Date, 'now');
+    try {
+      // 31 frames a minute apart cross REST.minSeconds, where stepSoc's
+      // correction calls socFromOcv(volts, 5, tempC).
+      for (let i = 1; i <= 31; i++) {
+        spy.mockReturnValue(base + i * 60_000);
+        expect(() => fake.emitTelemetry({ amps: -0.05, volts: 12.6, flags: 0 })).not.toThrow();
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    const st = h.useApp.getState();
+    expect(st.telemetry).not.toBeNull();
+    expect(st.liveSoc).toBe(before);
+    expect(st.liveSoc.anchored).toBe(false);
+    // And nothing was written as a live OCV reading for a chemistry without a curve.
+    expect(await h.DB.listOcv(FAKE_DEVICE_ID, 0, 5)).toHaveLength(0);
+  });
+
+  test('a known chemistry on the same path still steps (regression guard)', async () => {
+    const fake = await connectWithChemistry(0);
+    const before = h.useApp.getState().liveSoc;
+    fake.emitTelemetry({ amps: 2.0, volts: 14.1, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING });
+    expect(h.useApp.getState().liveSoc).not.toBe(before);
   });
 });
 
@@ -125,14 +296,25 @@ describe('the log\'s soc field agrees with the firmware that now writes it', () 
     expect(back.soc).not.toBe(0);
   });
 
-  test('the firmware\'s own arithmetic lands where the app expects', () => {
-    // firmware: (uint16_t)lroundf(clamp(socPct, 0, 100) * 10.0f)
-    const fw = (socPct: number) => Math.round(Math.max(0, Math.min(100, socPct)) * 10);
-    for (const pct of [0, 12.5, 50, 95.5, 100]) {
-      const [back] = decodeLogSamples(encodeLogSamples([
-        { epochS: 1790000000, volts: 12.8, amps: 0, tempC: 25, soc: fw(pct) / 1000 },
-      ]));
-      expect(back.soc! * 100).toBeCloseTo(pct, 1);
-    }
+  // ⚠️ REPLACED (W2-041 item 3): this asserted the codec against an in-test
+  // `fw = (pct) => Math.round(...)` lambda - the test's own idea of the
+  // firmware, so it could only fail if the test disagreed with itself. These
+  // are rows built by the firmware's own code: the hex in
+  // fixtures/firmware_vectors.json, which test/wire_vectors.cpp asserts from
+  // LogSample rows whose soc field goes through logcodec::encodeSocPermille,
+  // the conversion Store::buildRow calls (pinned there by a source check in
+  // logcodec_vectors.cpp). They are decoded here against the percentages the
+  // firmware was given (`fields.socPct`). Before firmware 217ff07 those rows
+  // were hand-written permille and the conversion ran in no test.
+  test("the firmware's own packed rows land on the percentages it was given", () => {
+    const FW = require('./fixtures/firmware_vectors.json');
+    const v = FW.vectors.logSamplesSoc;
+    const bytes = new Uint8Array((v.hex.match(/../g) ?? []).map((h: string) => parseInt(h, 16)));
+    const rows = decodeLogSamples(bytes);
+    expect(rows).toHaveLength(v.fields.socPct.length);
+    rows.forEach((r: { soc: number | null }, i: number) => {
+      expect(r.soc).not.toBeNull();
+      expect(r.soc! * 100).toBeCloseTo(v.fields.socPct[i], 6);
+    });
   });
 });
