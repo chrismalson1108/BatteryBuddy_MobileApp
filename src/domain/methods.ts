@@ -69,7 +69,7 @@ export interface SocInputs {
   chemistry: Chemistry;
 }
 
-function fmtAge(s: number): string {
+export function fmtAge(s: number): string {
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
   if (s < 86400) return `${(s / 3600).toFixed(1)} h ago`;
   return `${Math.round(s / 86400)} day${Math.round(s / 86400) === 1 ? '' : 's'} ago`;

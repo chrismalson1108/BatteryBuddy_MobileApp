@@ -11,7 +11,7 @@ import { isWeakCrank } from '../../domain/crankQuality';
 import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
-import { resetReasonLabel } from '../../domain/resetReason';
+import { lastReportedRestart } from '../../domain/lastRestart';
 import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
@@ -192,20 +192,14 @@ export default function VehicleScreen() {
     return (a - b) / (dtS / 86400);
   })();
 
-  // ⚠️ WHY IT DROPPED, WHILE IT IS RECONNECTING (appB:APP-RESET item 3).
-  // From the stored device row (STATUS byte 28, kept by upsertDevice), so it
-  // needs no live link - which is the one thing a reconnecting board lacks.
-  // Only a REPORTED FAULT is named: resetReasonLabel refuses the byte below
-  // firmware 0.26.0 and a power-on or OTA restart is not news. The
-  // parenthetical on the label is dropped here: 'main loop blocked' for a
-  // task watchdog is a guess - the 10 s watchdog also watches the sampler and
-  // IDLE0, and which one starved is unproven (firmware
-  // docs/RESET_INVESTIGATION_2026-10-01.md).
-  const lastRestart = (() => {
-    if (!reconnecting || device?.last_error_code == null) return null;
-    const r = resetReasonLabel(device.last_error_code, device.firmware ?? null);
-    return r.reported && r.fault ? r.label.replace(/\s*\(.*\)$/, '') : null;
-  })();
+  // ⚠️ WHAT THE BOARD LAST REPORTED, WHILE IT IS RECONNECTING (appB:APP-RESET
+  // item 3). From the stored device row, so it needs no live link. It is the
+  // cause of an EARLIER boot, not of this drop: lastReportedRestart says
+  // "reported", says when that boot was, and names only a reported fault on
+  // firmware known to send it (src/domain/lastRestart.ts).
+  const lastRestart = reconnecting && device
+    ? lastReportedRestart(device, Math.floor(Date.now() / 1000))?.text ?? null
+    : null;
 
   const restedForDisplay = restedOcvForDisplay(ocv, Math.floor(Date.now() / 1000));
   const ocvTrend: TrendPoint[] = ocv
@@ -1003,7 +997,7 @@ function ConnectionBanner({
         <Text style={[T.label, { color }]}>{title}</Text>
         <Caption>{detail}</Caption>
         {lastRestart && reconnecting && !isLive ? (
-          <Caption style={{ color: t.watch }}>{`Last restart: ${lastRestart}`}</Caption>
+          <Caption style={{ color: t.watch }}>{lastRestart}</Caption>
         ) : null}
       </Pressable>
       {reconnecting && !isLive ? (

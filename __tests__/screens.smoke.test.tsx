@@ -467,7 +467,9 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     const V = Screen();
     const { text } = await render(<V />);
     expect(text).toContain('Reconnecting');
-    expect(text).toContain('Last restart: task watchdog');
+    // RE-PINNED: the line now says "reported" and when that boot was, because the
+    // stored code is an earlier boot's cause, not this drop's (lastRestart.ts).
+    expect(text).toContain('Last reported restart: task watchdog');
     // The board does not know WHICH task starved; the screen must not say.
     expect(text).not.toContain('main loop blocked');
   });
@@ -478,10 +480,10 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     const V = Screen();
     const { text } = await render(<V />);        // fixture: 0.25.0, code 6
     expect(text).toContain('Reconnecting');
-    expect(text).not.toContain('Last restart');
+    expect(text).not.toContain('Last reported restart');
 
     patchFixtureDevice({ firmware: '0.27.0', last_error_code: 1 });
     const { text: t2 } = await render(<V />);
-    expect(t2).not.toContain('Last restart');
+    expect(t2).not.toContain('Last reported restart');
   });
 });

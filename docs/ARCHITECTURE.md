@@ -33,7 +33,7 @@ stated. The one normative spec for the wire is `src/device/contract.ts` plus
 | A.8 dependency list | Differs from section G: `@react-native-async-storage/async-storage` **is** installed (section G says it is not), `@orbital-systems/react-native-esp-idf-provisioning` is not a dependency, `react-native-ble-plx` is `^3.5.1`, `expo-notifications` is installed and unused. |
 | B.1 tiers | No ULP, no deep sleep and no light-sleep ARMED state in the firmware; no device-side WiFi tier; no cloud rule engine. |
 | C device contract | **Superseded** by `contract.ts` / `Ble.cpp`: UUID base `b0a7xxxx-9e1f-4b3a-8c2d-1f4e5a6b7c8d`, `CONTRACT_VERSION` 2, TELEMETRY 28 B, STATUS 40 B, CONFIG 40 B, RAW_STATE 124 B, DEVICE_INFO 32 B, crank record 64 B. No bonding, no encryption, no signature (C.2). |
-| D.1 chemistry tables | The BCI OCV curve is shipped identically in `chemistry.ts` and `Estimate.h`. The `PEUKERT` table in `chemistry.ts` is **unused**. |
+| D.1 chemistry tables | The BCI OCV curve is shipped identically in `chemistry.ts` and `Estimate.h`. The `PEUKERT` table was never used and was deleted from `chemistry.ts` on 2026-10-01; no Peukert correction is applied. |
 | D.2 / D.3 rest and coulomb | **Superseded** by `OcvWindows.h` (CDR three-window extrapolation over 5-25, 25-45 and 45-65 minutes since the load came off, guarded by `looksLikeRelaxation()`) and four temperature-band learned gains in `Soc.h`. The coulombic-efficiency taper **is** implemented (`chargeAcceptance` in the app, the gains in `Soc.h`). The 30-minute rest rule is not the OCV requirement. |
 | D.4 crank | **Superseded**; see the banner at D.4. |
 | D.5 aging model | **Not built** (see A.4). |
