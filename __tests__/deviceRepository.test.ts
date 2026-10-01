@@ -243,12 +243,15 @@ describe('X-01: an OCV row says which curve produced its soc', () => {
 });
 
 describe('X-03 / X-09 / X-04 / FW-03: recordEstimatorState keeps the 0.28 fields', () => {
+  // ⚠️ DELIBERATELY LEGACY-SHAPED: the 0.28 fields (flags, estimatorsRan, parkRestIsNet, carState,
+  // capacityAh, minFreeHeap) are ABSENT, not null - that is the case recordEstimatorState must store as
+  // NULL rather than 0. The cast says so to the type checker; the values and assertions are unchanged.
   const raw = (): import('../src/device/contract').RawEstimatorState => ({
     version: 1, anchored: true, tripChgAs: 10, tripDsgAs: -20, gainsChg: [1, 1, 1, 1], gainsDsg: [1, 1, 1, 1],
     lastOcvVolts: 12.6, lastOcvTempC: 20, lastOcvEpoch: T - 100, lastOcvRestedS: 4000, stateSavedAt: T - 50,
     reboots: 7, ratedCca: 625, ocvMethod: 1 as any, ocvV0: 12.2, ocvV1: 12.25, ocvV2: 12.27, ocvExtrapolated: 12.3,
     resting: true, restedS: 500, parkAs: -3, parkSeconds: 1800, parkRestAs: -2, parkRestSeconds: 1700, parkOpen: true,
-  });
+  } as unknown as import('../src/device/contract').RawEstimatorState);
 
   test('a 0.28 frame stores capacity_ah, park_rest_net, flags and min_free_heap', async () => {
     const DB = fresh();
@@ -276,11 +279,12 @@ describe('X-03 / X-09 / X-04 / FW-03: recordEstimatorState keeps the 0.28 fields
 });
 
 describe('FW-08: device_calibration is a per-read snapshot of the Config frame', () => {
+  // ⚠️ DELIBERATELY PRE-0.28-SHAPED: the frame-integrity counters are ABSENT (see raw() above).
   const cfg = (): import('../src/device/contract').DeviceConfig => ({
     chemistry: 0, ratedCca: 625, ratedAh: 50, reserveCapacityMin: 90, installedAt: T - 86400,
     shuntMicroOhm: 100, vGainPpm: 1200, vOffsetUv: -300, calibratedAt: T - 3600, voltsCalibrated: true,
     zeroed: true, calibrationComplete: true, zeroTempC: 23.5,
-  });
+  } as unknown as import('../src/device/contract').DeviceConfig);
 
   test('a 0.28 Config stores every register and the frame-integrity counters', async () => {
     const DB = fresh();
