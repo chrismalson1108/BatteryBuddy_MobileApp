@@ -123,8 +123,16 @@ export interface LastResetDescription {
  *
  * Nothing here is a qualifier or a reading: the phases are where the tasks
  * WERE, and the seconds are the board's own clock between two of its own
- * events. A report without CRUMBS_VALID (a power-on, a reboot command) says
- * only the reason, because the phases are not this death's.
+ * events. A report without CRUMBS_VALID says only the reason, because the
+ * phases are not this death's.
+ *
+ * ⚠️ WHY the no-crumbs line depends on the reason: firmware CrashReport.h
+ * takes crumbs only when they were armed (kLiveMagic) or written from the
+ * ISR. A panic or brownout before bootReport() arms them (a start-up crash,
+ * a boot loop after a power-on) and the first fault after an OTA from a
+ * firmware without crumbs both arrive as a FAULT reason with CRUMBS_VALID
+ * clear. Saying "not a crash" under a red PANIC title is a false diagnosis on
+ * the one card that exists to diagnose crashes.
  */
 export function describeLastReset(r: LastReset | null | undefined): LastResetDescription {
   if (!r) {
@@ -135,6 +143,7 @@ export function describeLastReset(r: LastReset | null | undefined): LastResetDes
       fault: false,
     };
   }
+  const fault = r.resetReason != null && RESET_FAULT_CODES.includes(r.resetReason);
   const lines: string[] = [];
   if (r.crumbsValid) {
     lines.push(`The board was stuck in ${loopPhaseName(r.loopPhase)} / ${blePhaseName(r.blePhase)} / ${samplerPhaseName(r.samplerPhase)} (loop / BLE / sampler).`);
@@ -143,6 +152,8 @@ export function describeLastReset(r: LastReset | null | undefined): LastResetDes
     if (r.bulkOp !== 0) lines.push(`A bulk transfer in flight: ${bulkOpName(r.bulkOp)}.`);
     if (r.sinceBulkS != null) lines.push(`${r.sinceBulkS.toFixed(1)} s after the last sync request.`);
     if (r.sinceConnectS != null) lines.push(`${r.sinceConnectS.toFixed(1)} s after the last connect.`);
+  } else if (fault) {
+    lines.push('The board did not record what its tasks were doing before this fault: it died before its crumbs were armed (during start-up, or on the first boot after an update).');
   } else {
     lines.push('No record of what the tasks were doing: this kind of reset is not a crash, or the board had just powered on.');
   }
@@ -152,8 +163,11 @@ export function describeLastReset(r: LastReset | null | undefined): LastResetDes
   return {
     title: crashResetName(r.resetReason),
     lines,
-    instruction: 'Run `crash` on the serial console for the full backtrace.',
-    fault: r.resetReason != null && RESET_FAULT_CODES.includes(r.resetReason),
+    // Nothing to trace after a deliberate reset with no crumbs and no core dump.
+    instruction: r.crumbsValid || fault || r.excPc != null
+      ? 'Run `crash` on the serial console for the full backtrace.'
+      : null,
+    fault,
   };
 }
 

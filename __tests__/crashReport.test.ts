@@ -147,6 +147,38 @@ describe('describeLastReset: the words on the Last reset card', () => {
     expect(d.lines.join('\n')).not.toMatch(/stuck in/);
   });
 
+  test('a PANIC with no crumbs (died before they were armed: start-up, or the first boot after an update) is never called "not a crash"', () => {
+    // ⚠️ WHY: firmware CrashReport.h buildReport takes crumbs only when they were
+    // armed (kLiveMagic) or written from the ISR. A boot-loop panic before
+    // bootReport() runs, or the first fault after an OTA, arrives as a fault
+    // reason with CRUMBS_VALID clear. The card used to say "not a crash" under
+    // a red PANIC title.
+    const d = describeLastReset({ ...golden, resetReason: 4, flags: 0x03, coreSummaryOk: true,
+      crumbsValid: false, starvedLoop: false, wasConnected: false, excPc: 0x400d2130,
+      loopPhase: 0, blePhase: 0, samplerPhase: 0, bulkOp: 0, sinceConnectS: null, sinceBulkS: null });
+    expect(d.title).toBe('PANIC');
+    expect(d.fault).toBe(true);
+    for (const line of d.lines) expect(line).not.toMatch(/not a crash/);
+    expect(d.lines.join('\n')).toMatch(/did not record what its tasks were doing before this fault/);
+    expect(d.lines.join('\n')).toMatch(/0x400d2130/);
+    expect(d.instruction).toBe('Run `crash` on the serial console for the full backtrace.');
+  });
+
+  test('a TASK_WDT whose crumbs were not the death record is a fault, not "not a crash"', () => {
+    const d = describeLastReset({ ...golden, resetReason: 6, flags: 0x01, crumbsValid: false,
+      coreSummaryOk: false, excPc: null, starvedLoop: false, sinceConnectS: null, sinceBulkS: null });
+    expect(d.fault).toBe(true);
+    for (const line of d.lines) expect(line).not.toMatch(/not a crash/);
+  });
+
+  test('a POWERON with no crumbs and no core dump offers no backtrace to fetch', () => {
+    const d = describeLastReset({ ...golden, resetReason: 1, flags: 0x01, crumbsValid: false,
+      coreSummaryOk: false, starvedLoop: false, wasConnected: false, excPc: null,
+      loopPhase: 0, blePhase: 0, samplerPhase: 0, bulkOp: 0, sinceConnectS: null, sinceBulkS: null });
+    expect(d.lines.join('\n')).toMatch(/not a crash/);
+    expect(d.instruction).toBeNull();
+  });
+
   test('reset reason 0 with a report present is UNKNOWN, not "code 0" and not "not reported"', () => {
     const d = describeLastReset({ ...golden, resetReason: null });
     expect(d.title).toBe('UNKNOWN');
