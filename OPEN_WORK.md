@@ -579,6 +579,15 @@ His words turned into items. Nothing below is diagnosed yet.
     showing a default that looks like a real reading.
  2. **SoH read 120 % after first install.** Same class: an unanchored estimate
     presented as a number.
+    **Diagnosed 2026-09-29 (PR on `claude/soh-reference-fix`, not yet
+    shipped):** the headline `computeSoh` was always clamped; the unclamped path
+    is the "How this is calculated" SoH panel, whose primary row divided by
+    `R_NEW_ENDPOINT = 5.4/CCA` - the raw 30 s SAE endpoint with no crank derate,
+    2.4x the reference the headline uses - so a healthy crank scored ~158 %.
+    Now the same `expectedNewResistance` as the headline, clamped 0-100 with a
+    "capped" caveat. EOL's 2 x R_new "dead" point was 2.4x too far away for the
+    same reason and moves with it. Section I.1 (1/ratio vs the CDR's linear
+    formula) is untouched and still Chris's call.
  3. **Current display is wrong by a large offset.** ~+1 A with the engine
     running (alternator should be charging, so sign/scale suspect), -10 A with
     the car off, and turning the headlights off moved it to -500 mA. Headlights

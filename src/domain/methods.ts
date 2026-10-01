@@ -19,7 +19,10 @@
 // than restated here. This module is otherwise dependency-free, but a second
 // copy of a curve is how the app's normalisation and the firmware's drift
 // apart - which is the exact defect this comparison was added to expose.
-import { resistanceAt25C as arrheniusR25, resistanceAt25C_Cdr as cdrR25 } from './estimation';
+import {
+  resistanceAt25C as arrheniusR25, resistanceAt25C_Cdr as cdrR25, expectedNewResistance,
+} from './estimation';
+import { Chemistry } from '../device/contract';
 import { ocvEstimates, type RestPoint } from './ocvFit';
 
 export interface MethodResult {
@@ -105,9 +108,28 @@ export interface SohInputs {
    * approximations. The caller has the raw crank and its temperature.
    */
   r0At25Cdr?: number | null;
+  /** Sets the full-charge OCV the reference resistance is derived from. */
+  chemistry?: Chemistry;
 }
 
-export const R_NEW_ENDPOINT = (cca: number) => 5.4 / cca;
+/**
+ * The resistance a healthy new battery of this rating shows DURING A CRANK -
+ * the same reference computeSoh uses for the headline, so the two agree.
+ *
+ * ⚠️ THIS WAS `5.4 / cca`, THE RAW 30 s CCA ENDPOINT, AND IT MADE A HEALTHY
+ * BATTERY READ OVER 100 %. (V - 7.2)/CCA is the resistance under the SAE J537
+ * 30-second load, which is ~2.4x the millisecond resistance a crank measures;
+ * CCA_DERATE is exactly that correction, and both expectedNewResistance and
+ * the CDR's 2160/CCA carry it. Without it the reference was 9.0 mOhm at
+ * 600 CCA against a real healthy crank of ~3.8 mOhm, so the CDR formula below
+ * scored the battery 100 - (3.8 - 9.0)/9.0 x 100 = 158 %. This is the most
+ * likely source of Luke's "SOH 120 % after first install": the headline
+ * (computeSoh) was already clamped and shows a dash under three cranks, while
+ * this panel scores the single latest crank. Not confirmed against his data -
+ * no export of that crank exists - but it is the only unclamped SoH path.
+ */
+export const R_NEW_ENDPOINT = (cca: number, chemistry: Chemistry = Chemistry.Flooded) =>
+  expectedNewResistance(cca, chemistry);
 
 /**
  * The CDR's own lumped constant: R_new ~= 2160 / CCA, IN MILLIOHMS.
@@ -129,27 +151,41 @@ export const R_NEW_ENDPOINT = (cca: number) => 5.4 / cca;
 export const R_NEW_CDR_SLIDE = (cca: number) => 2.160 / cca;
 
 /**
- * ⚠️ NOT CLAMPED, AND THAT IS THE WHOLE POINT ON THIS SCREEN. Clamping to
- * 0-100 made the CDR-slide method return exactly 100% for a healthy battery -
- * identical to the derived method - so a comparison built to expose the
- * difference between them showed none at all. The unclamped 199.8% IS the
- * finding. The headline gauge clamps for display; the comparison table must
- * not, or it silently agrees with everything.
+ * The CDR's SOH = 100 - ((R0 - R_new)/R_new) x 100: 100 % at R_new, 0 % at
+ * twice it. Clamped to 0-100, because health above 100 % is not a thing a
+ * battery can have - a crank reading BELOW the reference means the battery
+ * beats its rating (or the rating is conservative), and the caller says so in
+ * the caveat rather than printing it as a percentage.
+ *
+ * ⚠️ THIS USED TO BE DELIBERATELY UNCLAMPED, to expose the CDR-slide constant
+ * reading 199.8 %. That number was our own unit error (see R_NEW_CDR_SLIDE),
+ * and the other >100 % readings were the missing derate on R_NEW_ENDPOINT.
+ * With both references fixed the methods agree within ~10 % on a healthy
+ * battery, and what remains to compare is how they condemn a worn one - which
+ * the clamp does not touch.
  */
-function sohFrom(r0: number, rNew: number): number {
+function sohRaw(r0: number, rNew: number): number {
   return 100 - ((r0 - rNew) / rNew) * 100;
 }
+function sohFrom(r0: number, rNew: number): number {
+  return Math.max(0, Math.min(100, sohRaw(r0, rNew)));
+}
+const CAPPED = ' Capped at 100%: this crank measured lower resistance than the reference, so the battery is beating its rating.';
 
 export function sohMethods(i: SohInputs): MethodResult[] {
   const { r0At25, ratedCca, measuredCca } = i;
+  const chem = i.chemistry ?? Chemistry.Flooded;
   const can = r0At25 != null && ratedCca != null && ratedCca > 0;
+  const capped = (r0: number | null | undefined, rNew: (c: number) => number) =>
+    r0 != null && ratedCca != null && ratedCca > 0 && sohRaw(r0, rNew(ratedCca)) > 100 ? CAPPED : '';
+  const endpoint = (c: number) => R_NEW_ENDPOINT(c, chem);
   return [
     {
       id: 'r0-endpoint',
       label: 'Resistance vs rating',
-      basis: 'Measured R₀ against (V − 7.2)/CCA, the resistance implied by the CCA definition.',
-      caveat: 'Needs a crank taken warm, rested and above 70% charge.',
-      value: can ? sohFrom(r0At25!, R_NEW_ENDPOINT(ratedCca!)) : null,
+      basis: 'Measured R₀ against (V − 7.2)/CCA, the resistance implied by the CCA definition, scaled to a crank.',
+      caveat: 'Needs a crank taken warm, rested and above 70% charge.' + capped(r0At25, endpoint),
+      value: can ? sohFrom(r0At25!, endpoint(ratedCca!)) : null,
       unit: '%',
       primary: true,
     },
@@ -157,7 +193,7 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       id: 'r0-cdr-slide',
       label: 'Resistance vs 2160/CCA',
       basis: 'The CDR slide as printed, read as milliohms.',
-      caveat: 'The CDR\'s published constant, in milliohms. Agrees with the derived method above to within about 5%.',
+      caveat: 'The CDR\'s published constant, in milliohms. Agrees with the derived method above to within about 10%.' + capped(r0At25, R_NEW_CDR_SLIDE),
       value: can ? sohFrom(r0At25!, R_NEW_CDR_SLIDE(ratedCca!)) : null,
       unit: '%',
     },
@@ -165,9 +201,9 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       id: 'r0-endpoint-cdr',
       label: 'Resistance vs rating, CDR temperature curve',
       basis: "Same as above, but R₀ normalised with the CDR's four stated gains rather than Arrhenius.",
-      caveat: 'Agrees with the method above near 25 °C and diverges as the crank gets hotter or colder.',
+      caveat: 'Agrees with the method above near 25 °C and diverges as the crank gets hotter or colder.' + capped(i.r0At25Cdr, endpoint),
       value: i.r0At25Cdr != null && ratedCca != null && ratedCca > 0
-        ? sohFrom(i.r0At25Cdr, R_NEW_ENDPOINT(ratedCca)) : null,
+        ? sohFrom(i.r0At25Cdr, endpoint(ratedCca)) : null,
       unit: '%',
     },
     {
@@ -192,12 +228,13 @@ export interface EolInputs {
   ratedCca: number | null;
   /** SOH readings over time, for a straight-line fit. */
   sohHistory: { t: number; soh: number }[];
+  chemistry?: Chemistry;
 }
 
 export function eolMethods(i: EolInputs): MethodResult[] {
   let byResistance: number | null = null;
   if (i.dR0PerDay != null && i.dR0PerDay > 0 && i.r0At25 != null && i.ratedCca) {
-    const rDead = 2 * R_NEW_ENDPOINT(i.ratedCca);
+    const rDead = 2 * R_NEW_ENDPOINT(i.ratedCca, i.chemistry);
     byResistance = i.r0At25 >= rDead ? 0 : (rDead - i.r0At25) / i.dR0PerDay;
   }
 

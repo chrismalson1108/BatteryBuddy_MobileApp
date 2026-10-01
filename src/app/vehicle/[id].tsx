@@ -392,6 +392,7 @@ export default function VehicleScreen() {
             r0At25Cdr: lastMeasurableCrank?.rInt != null
               ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC ?? 25)
               : null,
+            chemistry: chem,
           })}
           hint={
             /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
@@ -459,6 +460,7 @@ export default function VehicleScreen() {
               : null,
             ratedCca: battery?.rated_cca ?? null,
             sohHistory: [],
+            chemistry: chem,
           })}
         />
 

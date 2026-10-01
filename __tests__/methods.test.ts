@@ -43,10 +43,12 @@ describe('state of health', () => {
     const r = sohMethods({ r0At25: R_NEW_ENDPOINT(cca), ratedCca: cca, measuredCca: null });
     const slide = by(r, 'r0-cdr-slide').value!;
     const derived = by(r, 'r0-endpoint').value!;
-    expect(slide).toBeLessThan(150);
-    // The endpoint constant is undersated relative to the CDR's, so the slide
-    // reads a healthy battery as somewhat worse rather than absurdly better.
-    expect(Math.abs(slide - derived)).toBeLessThan(160);
+    // ⚠️ THIS WAS `< 160` POINTS APART, which no comparison could fail. The
+    // gap was real: R_NEW_ENDPOINT lacked the crank derate, so it was 2.4x the
+    // CDR's figure and the two rows sat 150 points apart while the caveat on
+    // screen said "within about 5 %". With the derate in both references they
+    // agree to within ten points.
+    expect(Math.abs(slide - derived)).toBeLessThan(10);
   });
   test('twice the healthy resistance is zero health', () => {
     const r = sohMethods({ r0At25: 2 * R_NEW_ENDPOINT(cca), ratedCca: cca, measuredCca: null });
@@ -57,9 +59,40 @@ describe('state of health', () => {
     expect(by(r, 'r0-endpoint').value).toBeNull();
   });
   test('the CDR constant is a resistance in ohms, not a coulomb count', () => {
-    // 5.4/CCA is the raw SAE endpoint; 2.160/CCA is the CDR's derated figure.
-    expect(R_NEW_ENDPOINT(600)).toBeCloseTo(0.009, 5);
     expect(R_NEW_CDR_SLIDE(600)).toBeCloseTo(0.0036, 5);
+  });
+
+  test('the endpoint reference is the CRANK resistance, the one the headline uses', () => {
+    // ⚠️ IT WAS 5.4/CCA = 9.0 mOhm at 600 CCA - the raw 30 s SAE endpoint with
+    // no crank derate - so a healthy battery scored well over 100 %.
+    for (const c of [400, 600, 640, 950]) {
+      for (const chem of [Chemistry.Flooded, Chemistry.AGM]) {
+        expect(R_NEW_ENDPOINT(c, chem)).toBeCloseTo(expectedNewResistance(c, chem), 12);
+      }
+    }
+    expect(R_NEW_ENDPOINT(600)).toBeLessThan(0.0045);
+  });
+
+  test('health never reads above 100 %, and says why when it is capped', () => {
+    // Luke, 2026-09-28: "SOH 120 % after first install". A crank measuring
+    // BELOW the reference means the battery beats its rating; it is not
+    // more-than-healthy, and no row may print it as such.
+    const r = sohMethods({
+      r0At25: 0.5 * R_NEW_ENDPOINT(cca), r0At25Cdr: 0.5 * R_NEW_ENDPOINT(cca),
+      ratedCca: cca, measuredCca: null,
+    });
+    for (const m of r) if (m.value != null) expect(m.value).toBeLessThanOrEqual(100);
+    expect(by(r, 'r0-endpoint').value).toBe(100);
+    expect(by(r, 'r0-endpoint').caveat).toMatch(/Capped at 100%/);
+    // And an ordinary reading carries no such note.
+    const ok = sohMethods({ r0At25: 1.5 * R_NEW_ENDPOINT(cca), ratedCca: cca, measuredCca: null });
+    expect(by(ok, 'r0-endpoint').value).toBeCloseTo(50, 1);
+    expect(by(ok, 'r0-endpoint').caveat).not.toMatch(/Capped/);
+  });
+
+  test('beyond twice the reference is zero, not negative', () => {
+    const r = sohMethods({ r0At25: 3 * R_NEW_ENDPOINT(cca), ratedCca: cca, measuredCca: null });
+    expect(by(r, 'r0-endpoint').value).toBe(0);
   });
 
   test('the CDR constant matches expectedNewResistance to within 10%', () => {
@@ -78,8 +111,16 @@ describe('state of health', () => {
 
 describe('end of life', () => {
   test('a rising resistance gives a finite estimate', () => {
+    // Dead is 2 x R_new; R_new is the crank reference (~3.9 mOhm at 600 CCA),
+    // so this battery has ~2.8 mOhm of headroom left.
+    const r = eolMethods({ dR0PerDay: 1e-5, r0At25: 0.005, ratedCca: 600, sohHistory: [] });
+    expect(r[0].value).toBeCloseTo((2 * R_NEW_ENDPOINT(600) - 0.005) / 1e-5, 0);
+    expect(r[0].value).toBeGreaterThan(250);
+    expect(r[0].value).toBeLessThan(300);
+  });
+  test('a battery already past twice its reference has no days left', () => {
     const r = eolMethods({ dR0PerDay: 1e-5, r0At25: 0.010, ratedCca: 600, sohHistory: [] });
-    expect(r[0].value).toBeCloseTo((0.018 - 0.010) / 1e-5, 0);
+    expect(r[0].value).toBe(0);
   });
   test('a flat trend gives NO estimate rather than infinity', () => {
     const r = eolMethods({ dR0PerDay: 0, r0At25: 0.010, ratedCca: 600, sohHistory: [] });
