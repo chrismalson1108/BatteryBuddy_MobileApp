@@ -89,3 +89,37 @@ test("a vehicle's FIRST battery has no boundary: the pull still adopts every orp
   const [c] = await DB.listCranksForSyncSince(DEV, -1, 100);
   expect(c.batteryId).toBe(bat);
 });
+
+/**
+ * APP-ID(5): the pull's device loop never restores an advert-suffix row.
+ *
+ * ⚠️ ALREADY ENFORCED, AND THIS PINS IT. The loop skips any remote device_id
+ * that is not a 12-hex id (isDeviceId), which is strictly stronger than
+ * "not advert-suffix shaped" - '96AE' fails both. The phantom row it guards
+ * against is live in the mirror today (OPEN_WORK "Data cleanup"), so a
+ * regression here would restore it, and its crank rows, onto every phone.
+ */
+test('a ghost "96AE" device row in the mirror is not restored, nor is anything under it', async () => {
+  const { isAdvertSuffixShaped } = jest.requireActual('../src/domain/transport');
+  const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000 });
+  const { sync, DB } = load(cloud);
+  const vid = await DB.createVehicle({ name: 'Civic' });
+  await DB.upsertDevice({ device_id: DEV, vehicle_id: vid, transport: 'ble', firmware: '0.25.0' });
+  await sync.syncToCloud();                                   // the vehicle is now in the mirror
+
+  for (const ghost of ['96AE', '96ae']) {
+    expect(isAdvertSuffixShaped(ghost)).toBe(true);
+    cloud.seed('devices', [{ owner_id: OWNER, device_id: ghost, vehicle_id: vid, transport: 'ble',
+      firmware: '0.25.0', last_seen_at: T + 10, created_at: T }]);
+    cloud.seed('crank_events', [{ owner_id: OWNER, device_id: ghost, seq: 1, battery_id: null,
+      epoch_s: T - 60, uptime_ms: 1000, v_rest: 12.6, v_min: 9.9, i_peak: -400, duration_ms: 800,
+      r_int: 0.005, cca_est: 500, temp_c: 20, sample_count: 3000, flags: 0 }]);
+  }
+  await sync.syncToCloud();
+
+  const local = (await DB.listDevices()).map((d) => d.device_id);
+  expect(local).toEqual([DEV]);
+  for (const ghost of ['96AE', '96ae']) {
+    expect(await DB.listCranksForSyncSince(ghost, -1, 100)).toEqual([]);
+  }
+});
