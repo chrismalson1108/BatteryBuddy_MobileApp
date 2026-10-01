@@ -380,3 +380,41 @@ describe('20261001170000_device_calibration.sql', () => {
     expect(addedColumns(sql())['devices.js_build']).toBe('integer');
   });
 });
+
+// ---------------------------------------------------------------------------
+// appB:DB-SIM (cloud half) - real-measurement views that cannot bypass RLS
+// ---------------------------------------------------------------------------
+describe('20261001180000_real_measurement_views.sql', () => {
+  const sql = () => sqlOf('20261001180000_real_measurement_views.sql');
+
+  test.each([
+    ['crank_events_real', 'crank_events'],
+    ['samples_real', 'samples'],
+  ])('%s is %s minus every row from a transport=sim device, as the invoker', (view, table) => {
+    const s = sql();
+    const m = s.match(new RegExp(`create or replace view public\\.${view} with \\(security_invoker = true\\) as (.*?);`));
+    expect(m).not.toBeNull();
+    const body = m![1];
+    expect(body).toContain(`from public.${table} `);
+    // The devices key is (owner_id, device_id): joining on device_id alone
+    // would let another owner's sim board with the same id hide a real row.
+    expect(body).toMatch(/join public\.devices d on d\.owner_id = [a-z]+\.owner_id and d\.device_id = [a-z]+\.device_id/);
+    expect(body).toContain("where d.transport <> 'sim'");
+    expect(s).toMatch(new RegExp(`comment on view public\\.${view} is '`));
+  });
+
+  test('anon gets nothing on either view', () => {
+    expect(sql()).toMatch(/revoke all on public\.crank_events_real, public\.samples_real from anon/);
+  });
+
+  test('EVERY view in the schema is security_invoker, not just these two', () => {
+    // ⚠️ A VIEW RUNS AS ITS OWNER BY DEFAULT, and the owner is postgres, which
+    // bypasses RLS: a plain `create view` over crank_events would hand every
+    // signed-in account every owner's cranks. Checked across all migrations so
+    // the next view cannot forget it either.
+    const all = fs.readdirSync(MIGRATIONS).filter((f: string) => f.endsWith('.sql')).sort().map(sqlOf).join(' ');
+    const views = [...all.matchAll(/create (?:or replace )?view (public\.[a-z_]+)( with \(security_invoker = true\))?/g)];
+    expect(views.length).toBeGreaterThanOrEqual(3);
+    expect(views.filter((v) => !v[2]).map((v) => v[1])).toEqual([]);
+  });
+});
