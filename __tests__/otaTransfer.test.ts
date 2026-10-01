@@ -10,8 +10,9 @@
  */
 import { crc32 } from '../src/domain/crc32';
 import {
-  sendFirmware, OtaError, OTA_CHUNK_BYTES, OtaLink,
+  sendFirmware, OtaError, OTA_CHUNK_BYTES, OTA_STALL_LIMIT, OtaLink,
 } from '../src/domain/otaTransfer';
+import { decodeOtaStatus } from '../src/device/codec';
 import { OtaState } from '../src/device/contract';
 
 const enc = (s: string) => new Uint8Array([...s].map((c) => c.charCodeAt(0)));
@@ -198,5 +199,58 @@ describe('refusals and cancellation', () => {
     const link: OtaLink = { ...dev.link, async writeChunk(o, d) { if (++n === 3) signal.aborted = true; return dev.link.writeChunk(o, d); } };
     await expect(sendFirmware(link, image(10000), crc32(image(10000)), { signal })).rejects.toThrow(/cancelled/i);
     expect(dev.log.some((l) => l.startsWith('abort'))).toBe(true);
+  });
+});
+
+/**
+ * W1-061. decodeOtaStatus zero-filled a short read and the driver took
+ * received = 0 as gospel: one truncated OTA_STATUS read 900 KB into an image
+ * rewound `sent` to 0 and re-sent everything into a device that only accepts
+ * the exact next offset. A short read is now "no information", not a number.
+ */
+describe('a short OTA_STATUS read is no information, not a zero', () => {
+  test('decodeOtaStatus returns null for a buffer shorter than 12 bytes', () => {
+    expect(decodeOtaStatus(new Uint8Array(4))).toBeNull();
+    expect(decodeOtaStatus(new Uint8Array(0))).toBeNull();
+    expect(decodeOtaStatus(new Uint8Array(12))).not.toBeNull();
+  });
+
+  test('one blind resync near the end does not rewind: every write offset is monotonic', async () => {
+    const img = image(1_000_000);
+    const dev = fakeDevice();
+    let reads = 0;
+    const offsets: number[] = [];
+    const link: OtaLink = {
+      ...dev.link,
+      async writeChunk(o, d) { offsets.push(o); return dev.link.writeChunk(o, d); },
+      async readStatus() {
+        // ~900 KB in: the 118th resync at 32 chunks x 240 B = 7680 B each.
+        return ++reads === 118 ? decodeOtaStatus(new Uint8Array(4)) : dev.link.readStatus();
+      },
+    };
+    await sendFirmware(link, img, crc32(img));
+    for (let i = 1; i < offsets.length; i++) expect(offsets[i]).toBeGreaterThan(offsets[i - 1]);
+    expect(dev.received).toBe(1_000_000);
+    expect(dev.log).toContain('finish');
+  });
+
+  test('three consecutive blind resyncs stop the transfer with the honest reason', async () => {
+    const img = image(100_000);
+    const dev = fakeDevice();
+    const link: OtaLink = { ...dev.link, async readStatus() { return null; } };
+    await expect(sendFirmware(link, img, crc32(img), { resyncEvery: 4 }))
+      .rejects.toThrow(/stopped reporting its progress/);
+    expect(OTA_STALL_LIMIT).toBe(3);
+    expect(dev.log).not.toContain('finish');
+  });
+
+  test('a null between two good reads resets the blind count and never touches stalls', async () => {
+    const img = image(60_000);
+    const dev = fakeDevice();
+    let n = 0;
+    // Every third status read is blind - never three in a row, so it completes.
+    const link: OtaLink = { ...dev.link, async readStatus() { return ++n % 3 === 0 ? null : dev.link.readStatus(); } };
+    await sendFirmware(link, img, crc32(img), { resyncEvery: 4 });
+    expect(dev.received).toBe(60_000);
   });
 });

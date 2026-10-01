@@ -528,18 +528,21 @@ export function encodeCommand(cmd: number, arg?: Uint8Array): Uint8Array {
 /**
  * OTA progress, 12 bytes. See OTA_STATUS_LAYOUT.
  *
- * ⚠️ NOT PUT THROUGH checkFrame. Every other packet here is a fixed size the
- * device has always sent, so a wrong length means a contract mismatch worth
- * throwing over. This one is read in a loop DURING a transfer, and throwing
- * mid-update over a short read would abandon an image that is landing fine.
- * A short packet is treated as "no progress information", which the driver
- * handles: it resyncs again and stalls out with a byte count if the device
- * really has stopped.
+ * ⚠️ NOT PUT THROUGH checkFrame, AND A SHORT READ IS null, NOT ZEROS. Every
+ * other packet here is a fixed size the device has always sent, so a wrong
+ * length means a contract mismatch worth throwing over. This one is read in a
+ * loop DURING a transfer, and throwing mid-update over a short read would
+ * abandon an image that is landing fine.
+ *
+ * It used to return {state: 0, received: 0, ...} for a short buffer, and the
+ * comment beside it claimed the driver treated that as "no information". It
+ * did not: received = 0 is a real answer (the device has nothing yet), so the
+ * driver rewound `sent` to 0 and re-sent the whole image into a device that
+ * only accepts the exact next offset (W1-061). null is unambiguous, and the
+ * driver skips the resync entirely on it.
  */
-export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: number; total: number; errLen: number } {
-  if (bytes.length < OTA_STATUS_LAYOUT.SIZE) {
-    return { state: 0, received: 0, total: 0, errLen: 0 };
-  }
+export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: number; total: number; errLen: number } | null {
+  if (bytes.length < OTA_STATUS_LAYOUT.SIZE) return null;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return {
     state: dv.getUint8(OTA_STATUS_LAYOUT.STATE),

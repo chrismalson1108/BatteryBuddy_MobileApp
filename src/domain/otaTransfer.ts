@@ -27,7 +27,12 @@ export interface OtaProgress {
 export interface OtaLink {
   begin(total: number, crc: number): Promise<void>;
   writeChunk(offset: number, data: Uint8Array): Promise<void>;
-  readStatus(): Promise<OtaProgress>;
+  /**
+   * null means the read returned too few bytes to mean anything (W1-061). The
+   * driver treats it as "no information" - it neither rewinds nor counts it as
+   * a stall - and only gives up after OTA_STALL_LIMIT blind reads in a row.
+   */
+  readStatus(): Promise<OtaProgress | null>;
   finish(): Promise<void>;
   abort(reason: string): Promise<void>;
 }
@@ -125,9 +130,22 @@ export async function sendFirmware(
   let sinceResync = 0;
   let stalls = 0;
   let lastResyncAt = -1;
+  // Consecutive status reads that said nothing. Separate from `stalls`, which
+  // counts reads that said "no progress" - a different claim.
+  let blind = 0;
 
   const resync = async () => {
     const st = await link.readStatus();
+    if (!st) {
+      // ⚠️ A SHORT READ IS NOT A ZERO. Touch nothing - not sent, not
+      // lastResyncAt, not stalls - and try again at the next resync. Only a
+      // run of them means the device has really stopped talking.
+      if (++blind >= OTA_STALL_LIMIT) {
+        throw new OtaError('The monitor stopped reporting its progress', sent, total);
+      }
+      return;
+    }
+    blind = 0;
     if (st.state === OtaState.Failed) {
       throw new OtaError('The monitor rejected the update.', st.received, total);
     }
