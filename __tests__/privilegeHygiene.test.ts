@@ -204,3 +204,24 @@ describe('20261001121000_estimator_capacity_ah.sql', () => {
     expect(sql()).toMatch(/comment on column public\.estimator_state\.capacity_ah is '[^']*cca\s*\/\s*10/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// fw:FW-11 / cross:FW-04 (cloud half) - a release without a checksum cannot be published
+// ---------------------------------------------------------------------------
+describe('20261001130000_firmware_crc32_not_null.sql', () => {
+  const sql = () => sqlOf('20261001130000_firmware_crc32_not_null.sql');
+
+  test('firmware_releases requires a non-zero crc32', () => {
+    // 0 is refused as well as NULL: firmware before 0.28 read an expected CRC
+    // of 0 as "do not verify", so a zero row turns the integrity check off.
+    expect(sql()).toMatch(
+      /add constraint firmware_releases_crc32_present check \(crc32 is not null and crc32 <> 0\) not valid;/);
+  });
+
+  test('the CHECK is NOT VALID and then VALIDATEd', () => {
+    const r = checksAreValidated(sql());
+    expect(r.added).toEqual(['firmware_releases_crc32_present']);
+    expect(r.notNotValid).toEqual([]);
+    expect(r.unvalidated).toEqual([]);
+  });
+});
