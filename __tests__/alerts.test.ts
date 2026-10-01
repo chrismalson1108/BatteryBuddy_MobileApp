@@ -7,6 +7,9 @@
 import type { Telemetry } from '../src/device/contract';
 import { evaluateAlerts, type AlertContext } from '../src/domain/alerts';
 import type { SocState } from '../src/domain/estimation';
+import {
+  MIN_QUIESCENT_S, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A,
+} from '../src/domain/parasitic';
 
 const AT_REST = 0x02;
 
@@ -20,13 +23,15 @@ const rested = (): SocState => ({
   anchored: true,
 });
 
-const ctx = (t: Telemetry | null, socState: SocState | null = rested()): AlertContext => ({
+const ctx = (
+  t: Telemetry | null, socState: SocState | null = rested(), over: Partial<AlertContext> = {},
+): AlertContext => ({
   vehicleName: 'Truck', telemetry: t, socState, soh: null,
-  recentCranks: [], installedAt: null, lastSeenAt: null,
+  recentCranks: [], installedAt: null, lastSeenAt: null, ...over,
 });
 
-const kinds = (t: Telemetry | null, s?: SocState | null) =>
-  evaluateAlerts(ctx(t, s === undefined ? rested() : s)).map((a) => a.kind);
+const kinds = (t: Telemetry | null, s?: SocState | null, over: Partial<AlertContext> = {}) =>
+  evaluateAlerts(ctx(t, s === undefined ? rested() : s, over)).map((a) => a.kind);
 
 describe('current-sensor plausibility', () => {
   /**
@@ -50,7 +55,11 @@ describe('current-sensor plausibility', () => {
   });
 
   it('still reports a genuine parasitic drain', () => {
-    const k = kinds(telem(-0.6));
+    // RE-PINNED 2026-10-01 (W2-085): zeroed: true added. A drain alert now
+    // requires a board whose current channel has been zeroed - the ±200 mA
+    // unzeroed offset is larger than every parasitic threshold - so this case
+    // is only "genuine" on a zeroed board. The unzeroed case is pinned below.
+    const k = kinds(telem(-0.6), undefined, { zeroed: true });
     expect(k).toContain('parasitic_drain');
     expect(k).not.toContain('sensor_fault');
   });
@@ -87,4 +96,47 @@ describe('the alert list predicate', () => {
   it('hides one snoozed into the future', () => expect(visible(rows[2])).toBe(false));
   it('shows one whose snooze has expired', () => expect(visible(rows[3])).toBe(true));
   it('shows an ordinary open alert', () => expect(visible(rows[0])).toBe(true));
+});
+
+/**
+ * ⚠️ AN UNZEROED BOARD MAY NOT ACCUSE THE CAR, AND NEITHER MAY A CAR THAT HAS
+ * ONLY JUST BEEN PARKED. The alert used to fire from one instantaneous reading
+ * after 15 minutes of rest with no calibration gate at all, while the parked-
+ * draw card (parasitic.ts) said "uncalibrated" for the same board and
+ * "settling" for anything under 30 minutes. An unzeroed +200 mA offset on a
+ * healthy car would have produced a critical "something is draining the
+ * battery... flattens in days". One threshold table, one rest gate, one
+ * calibration gate now.
+ */
+describe('parasitic_drain is gated on a zeroed board and 30 minutes of rest', () => {
+  const restedFor = (s: number): SocState => ({ ...rested(), restedSeconds: s });
+  const drain = (zeroed: boolean | null | undefined, restS: number, amps = -0.2) =>
+    evaluateAlerts(ctx(telem(amps), restedFor(restS), { zeroed }))
+      .filter((a) => a.kind === 'parasitic_drain');
+
+  it('an unzeroed board says nothing, however long it has rested', () => {
+    // Before: critical. 200 mA IS the channel's worst-case offset.
+    expect(drain(false, 2 * 3600)).toEqual([]);
+    expect(drain(null, 2 * 3600)).toEqual([]);
+    expect(drain(undefined, 2 * 3600)).toEqual([]);
+  });
+
+  it('a zeroed board says nothing until the car has settled for 30 minutes', () => {
+    // Before: critical at 20 min (the old gate was 15).
+    expect(drain(true, 20 * 60)).toEqual([]);
+    expect(drain(true, MIN_QUIESCENT_S - 1)).toEqual([]);
+  });
+
+  it('a zeroed, settled board with 200 mA raises a critical', () => {
+    const a = drain(true, 40 * 60);
+    expect(a).toHaveLength(1);
+    expect(a[0].severity).toBe('critical');
+  });
+
+  it('uses the one threshold table in parasitic.ts', () => {
+    const sev = (amps: number) => drain(true, 3600, amps).map((a) => a.severity);
+    expect(sev(-(PARASITIC_ELEVATED_A + 0.001))).toEqual(['critical']);
+    expect(sev(-(PARASITIC_CONCERN_A + 0.001))).toEqual(['warn']);
+    expect(sev(-(PARASITIC_CONCERN_A - 0.001))).toEqual([]);
+  });
 });

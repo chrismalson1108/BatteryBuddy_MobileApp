@@ -15,9 +15,22 @@
  * ⚠️ AND IT REFUSES TO ACCUSE AN UNZEROED BOARD. See assessParasitic.
  */
 
-/** Below this a draw is unremarkable on a modern car. */
+/*
+ * ⚠️ THE ONE PARASITIC THRESHOLD TABLE. The alert (alerts.ts), the parked-draw
+ * card (assessParasitic below) and chemistry.ts PARASITIC all read these.
+ * They used to be two tables that agreed on two numbers and not the third,
+ * so the alert could accuse a car the card called normal. chemistry.ts keeps
+ * its milliamp copy for the screens that import it, and
+ * __tests__/parasitic.test.ts asserts it equals these times 1000.
+ */
+/** Below this a draw is unremarkable on a modern car (the ~50 mA industry budget). */
 export const PARASITIC_NORMAL_A = 0.050;
-/** Above this it is worth looking at. Common workshop line is ~85 mA. */
+/**
+ * The common workshop line: above this a key-off draw is worth investigating.
+ * The alert raises its WARN here; the parked-draw card's bands do not use it.
+ */
+export const PARASITIC_CONCERN_A = 0.085;
+/** Above this a parked car is drawing more than it should: band 'high', alert CRITICAL. */
 export const PARASITIC_ELEVATED_A = 0.150;
 /**
  * The current channel's worst-case offset before `zero` is run: +/-20 uV at

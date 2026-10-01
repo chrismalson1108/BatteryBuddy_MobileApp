@@ -6,9 +6,10 @@
  */
 import {
   assessParasitic, quiescentDrawAmps, daysToFlat, fmtMilliamps,
-  PARASITIC_NORMAL_A, PARASITIC_ELEVATED_A, CURRENT_OFFSET_WORST_CASE_A,
+  PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, CURRENT_OFFSET_WORST_CASE_A,
   MIN_QUIESCENT_S, type ParasiticInput,
 } from '../src/domain/parasitic';
+import { PARASITIC } from '../src/domain/chemistry';
 
 /** A park of `hours` at `amps` quiescent draw, on a zeroed board. */
 const park = (amps: number, hours: number, over: Partial<ParasiticInput> = {}): ParasiticInput => ({
@@ -125,5 +126,26 @@ describe('the number is readable', () => {
   it('uses mA below an amp and A above', () => {
     expect(fmtMilliamps(0.025)).toBe('25 mA');
     expect(fmtMilliamps(1.5)).toBe('1.50 A');
+  });
+});
+
+/**
+ * ⚠️ TWO TABLES THAT DISAGREED. chemistry.ts PARASITIC (50/85/150 mA) fed the
+ * alert and the vehicle screen; parasitic.ts (50/150 mA, with "~85 mA" only in
+ * a comment) fed the parked-draw card. They happened to agree on two numbers
+ * and not the third. parasitic.ts is the one table now, and chemistry.ts must
+ * say the same thing in milliamps.
+ */
+describe('one parasitic threshold table', () => {
+  it('chemistry PARASITIC is the parasitic.ts constants in mA', () => {
+    expect(PARASITIC.normalMa).toBeCloseTo(PARASITIC_NORMAL_A * 1000, 9);
+    expect(PARASITIC.concernMa).toBeCloseTo(PARASITIC_CONCERN_A * 1000, 9);
+    expect(PARASITIC.severeMa).toBeCloseTo(PARASITIC_ELEVATED_A * 1000, 9);
+  });
+
+  it('is ordered, and the settle window is 30 minutes', () => {
+    expect(PARASITIC_NORMAL_A).toBeLessThan(PARASITIC_CONCERN_A);
+    expect(PARASITIC_CONCERN_A).toBeLessThan(PARASITIC_ELEVATED_A);
+    expect(MIN_QUIESCENT_S).toBe(1800);
   });
 });

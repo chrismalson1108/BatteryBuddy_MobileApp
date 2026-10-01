@@ -11,7 +11,10 @@
  *    enough for them to stop believing the app.
  */
 
-import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, PARASITIC, CRANK_FLOOR_V } from './chemistry';
+import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
+import {
+  PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, MIN_QUIESCENT_S,
+} from './parasitic';
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import type { WaveformPoint, CrankEvent, Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
@@ -50,10 +53,28 @@ export interface AlertContext {
   installedAt: number | null;
   lastSeenAt: number | null;
   now?: number;
+  /**
+   * Config.zeroed: has this board's current channel ever been zeroed? null
+   * when it has never been read.
+   *
+   * ⚠️ ONLY `true` LETS parasitic_drain FIRE. The unzeroed channel's
+   * worst-case offset is ±200 mA - more than every parasitic threshold - so
+   * on an unzeroed board a healthy car and a faulty one read the same, and
+   * the alert would be blaming the owner's car for our own calibration.
+   * Absent (a caller that has not been wired) and null are treated as
+   * unzeroed, which is the direction that refuses to accuse.
+   */
+  zeroed?: boolean | null;
 }
 
-/** Sustained-condition thresholds, in seconds. */
-const SUSTAIN = { parasitic: 15 * 60, alternator: 60, socLow: 30 * 60 } as const;
+/**
+ * Sustained-condition thresholds, in seconds.
+ *
+ * The parasitic rest gate is not here: it is parasitic.ts MIN_QUIESCENT_S
+ * (30 min), the same window the parked-draw card uses. It was 15 minutes,
+ * so the alert would accuse a car the card was still calling "settling".
+ */
+const SUSTAIN = { alternator: 60, socLow: 30 * 60 } as const;
 
 /**
  * Currents that cannot physically occur in a PARKED car, in amps.
@@ -200,21 +221,29 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
       });
     }
 
-    if (!sensorFault && atRest && ctx.socState && ctx.socState.restedSeconds > SUSTAIN.parasitic) {
-      const drainMa = Math.abs(amps) * 1000;
-      if (drainMa > PARASITIC.severeMa) {
+    // ⚠️ ZEROED, AND SETTLED, OR NOTHING. The calibration gate is the one
+    // assessParasitic applies, for the same reason: the unzeroed offset
+    // (±200 mA) is larger than the thresholds, so on every board that has not
+    // run `zero` this alert would be reporting our own hardware as the car's
+    // fault. Both gates are tightenings; neither widens what is published.
+    if (!sensorFault && atRest && ctx.zeroed === true &&
+        ctx.socState && ctx.socState.restedSeconds >= MIN_QUIESCENT_S) {
+      const drainA = Math.abs(amps);
+      const drainMa = drainA * 1000;
+      const normalMa = Math.round(PARASITIC_NORMAL_A * 1000);
+      if (drainA > PARASITIC_ELEVATED_A) {
         out.push({
           kind: 'parasitic_drain',
           severity: 'critical',
           title: `${v}: something is draining the battery`,
-          body: `${drainMa.toFixed(0)} mA with everything off. Normal is under ${PARASITIC.normalMa} mA. At this rate the battery flattens in days.`,
+          body: `${drainMa.toFixed(0)} mA with everything off. Normal is under ${normalMa} mA. At this rate the battery flattens in days.`,
         });
-      } else if (drainMa > PARASITIC.concernMa) {
+      } else if (drainA > PARASITIC_CONCERN_A) {
         out.push({
           kind: 'parasitic_drain',
           severity: 'warn',
           title: `${v}: higher key-off draw than expected`,
-          body: `${drainMa.toFixed(0)} mA with everything off, against a ${PARASITIC.normalMa} mA budget. Worth investigating if the car sits for more than a week.`,
+          body: `${drainMa.toFixed(0)} mA with everything off, against a ${normalMa} mA budget. Worth investigating if the car sits for more than a week.`,
         });
       }
     }
@@ -276,7 +305,7 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
     // silently clearing a parasitic-drain warning because the ADC dropped out
     // is the worst direction to fail in.
     case 'parasitic_drain':
-      return t?.amps != null && Math.abs(t.amps) * 1000 < PARASITIC.normalMa * 0.8;
+      return t?.amps != null && Math.abs(t.amps) < PARASITIC_NORMAL_A * 0.8;
     case 'alternator_low':
       return t?.volts != null && t.volts > ALTERNATOR_OK.min + 0.15;
     case 'alternator_high':
