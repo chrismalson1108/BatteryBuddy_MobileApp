@@ -7,8 +7,8 @@ import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity } from '../../domain/estimation';
-import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, socFromOcv } from '../../domain/chemistry';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
+import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, SETTLED_REST_S, socFromOcv } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
@@ -160,8 +160,9 @@ export default function VehicleScreen() {
     return (a - b) / (dtS / 86400);
   })();
 
+  const restedForDisplay = restedOcvForDisplay(ocv, Math.floor(Date.now() / 1000));
   const ocvTrend: TrendPoint[] = ocv
-    .filter((o) => o.rested_s >= 4 * 3600)
+    .filter((o) => o.rested_s >= SETTLED_REST_S)
     .map((o) => ({ t: o.epoch_s, v: o.volts }))
     .sort((a, b) => a.t - b.t);
 
@@ -381,11 +382,19 @@ export default function VehicleScreen() {
         <MethodComparison
           title="State of charge"
           methods={socMethods({
+            // ⚠️ PROVENANCE, OR NOTHING (W1-069). telemetry.soc is already gated
+            // on the board's anchor (main.cpp writes est.socPct only when
+            // g_soc.anchored(), since before 0.22). The app-side fallback was
+            // not: an unanchored placeholder printed as the primary "State of
+            // charge" directly under a gauge correctly reading '—'.
             coulombPct: telemetry?.soc != null ? telemetry.soc * 100
-              : (summary.socState ? summary.socState.soc * 100 : null),
-            coulombSource: telemetry?.soc != null ? 'device' : summary.socState ? 'app' : null,
-            restedOcv: ocv.length ? ocv[0].volts : null,
-            restedOcvTempC: ocv.length ? ocv[0].temp_c : null,
+              : (summary.socState?.anchored ? summary.socState.soc * 100 : null),
+            coulombSource: telemetry?.soc != null ? 'device' : summary.socState?.anchored ? 'app' : null,
+            // ⚠️ THE NEWEST SETTLED READING, NOT ocv[ocv.length - 1] - which on a
+            // DESC list is the OLDEST row in the window (W1-070).
+            restedOcv: restedForDisplay?.volts ?? null,
+            restedOcvTempC: restedForDisplay?.tempC ?? null,
+            restedOcvAgeS: restedForDisplay?.ageS ?? null,
             liveVolts: telemetry?.volts ?? null,
             liveTempC: telemetry?.tempC ?? null,
             chemistry: chem,
@@ -498,18 +507,23 @@ export default function VehicleScreen() {
             <>
               <Row gap={space.lg}>
                 <Stat label="Latest" value={ocv[0].volts.toFixed(2)} unit="V" />
+                {/* ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NOT READ FROM
+                    THE STORED soc (A08). Rows written by builds <= 37 carry the
+                    old table's number; volts and temp_c are the record, and
+                    recomputing here keeps this Stat on the same curve as the
+                    panel above it. The stored column is never rewritten. */}
                 <Stat
                   label="Implies"
-                  value={ocv[0].soc != null ? Math.round(ocv[0].soc * 100).toString() : '—'}
+                  value={Math.round(socFromOcv(ocv[0].volts, chem, ocv[0].temp_c ?? 25) * 100).toString()}
                   unit="%"
-                  hint="charge, from voltage alone"
+                  hint="charge, from voltage alone (BCI curve)"
                 />
                 <Stat
                   label="Rested"
                   value={(ocv[0].rested_s / 3600).toFixed(1)}
                   unit="h"
-                  /* Under 4 h the reading is still relaxing and reads high. */
-                  hint={ocv[0].rested_s < 4 * 3600 ? 'still settling' : 'settled'}
+                  /* Under SETTLED_REST_S the reading is still relaxing and reads high. */
+                  hint={ocv[0].rested_s < SETTLED_REST_S ? 'still settling' : 'settled'}
                 />
               </Row>
               {ocvTrend.length > 3 ? (
@@ -522,15 +536,15 @@ export default function VehicleScreen() {
                 </View>
               ) : (
                 <Caption style={{ marginTop: space.sm }}>
-                  A few more readings and the trend appears here. One is recorded whenever the car has sat undisturbed
-                  for at least half an hour with the monitor connected.
+                  A few more readings and the trend appears here. The monitor records one after its 65-minute rest
+                  measurement; the phone records one once the car has sat undisturbed for four hours with it connected.
                 </Caption>
               )}
             </>
           ) : (
             <Body dim>
-              No resting readings yet. One is recorded automatically once the car has sat for half an hour with the
-              monitor connected — the engine off and nothing drawing.
+              No resting readings yet. The monitor records one on its own after a 65-minute rest; the phone records one
+              once the car has sat for four hours with it connected — the engine off and nothing drawing.
             </Body>
           )}
         </Card>

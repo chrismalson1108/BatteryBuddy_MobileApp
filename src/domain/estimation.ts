@@ -12,12 +12,13 @@
  * absolute estimate (with a wider confidence band) only when no baseline exists.
  */
 
-import { CFlag, Chemistry } from '../device/contract';
+import { CFlag, Chemistry, TFlag } from '../device/contract';
 import type { CrankEvent } from '../device/contract';
 import {
   CRANK_FLOOR_V,
   ccaFactor,
   chargeAcceptance,
+  isChemistry,
   OCV_CHEMISTRIES,
   restConfidence,
   socFromOcv,
@@ -97,6 +98,71 @@ export function socStateFromOcv(
     driftAh: 0,
     anchored: true,
   };
+}
+
+/**
+ * The ONE guarded seed from a stored OCV row, for every call site.
+ *
+ * ⚠️ TWO CALL SITES DIVERGED (W1-071). refreshFleet refused a row older than
+ * MAX_OCV_SEED_AGE_S and carried its age; connectTo seeded from a row of ANY
+ * age and reset secondsSinceAnchor to 0, so a fresh phone could show a weeks-
+ * old voltage as "Confirmed - Measured at rest" with the decay clock restarted.
+ * Both now call this. Returns null for no row, a row from the future, a row
+ * past the seed age, or a chemistry the app has no curve for.
+ */
+export function seedSocFromOcv(
+  row: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null } | null,
+  chemistry: Chemistry,
+  nowS: number,
+): SocState | null {
+  if (!row || !isChemistry(chemistry)) return null;
+  const ageS = nowS - row.epoch_s;
+  if (!(ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S)) return null;
+  return { ...socStateFromOcv(row.volts, chemistry, row.temp_c ?? 25, row.rested_s ?? 0), secondsSinceAnchor: ageS };
+}
+
+/**
+ * The newest OCV reading rested long enough to count as settled, for display.
+ *
+ * ⚠️ 3900 s, NOT MAX_OCV_SEED_AGE_S, AND NOT ocv[length - 1]. The vehicle
+ * screen's "Rested voltage" method read the OLDEST row of a DESC list (W1-070)
+ * and labelled it "genuinely settled" with no rested_s filter. Device anchors
+ * are recorded with rested_s 3900 (the three-window fit horizon) or 43200;
+ * the phone's own 30-minute rows are not settled and are skipped. The 12 h
+ * seed bound is deliberately NOT applied here: readings are rare, and
+ * blanking the row past 12 h would blank it for nearly every user. The age
+ * is returned so the row can say "measured 3 days ago" instead.
+ */
+export const OCV_DISPLAY_MIN_RESTED_S = 3900;
+
+export function restedOcvForDisplay(
+  rowsDesc: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null }[],
+  nowS: number,
+): { volts: number; tempC: number | null; ageS: number } | null {
+  let best: typeof rowsDesc[number] | null = null;
+  for (const r of rowsDesc) {
+    if ((r.rested_s ?? 0) < OCV_DISPLAY_MIN_RESTED_S) continue;
+    if (!best || r.epoch_s > best.epoch_s) best = r;
+  }
+  return best ? { volts: best.volts, tempC: best.temp_c, ageS: nowS - best.epoch_s } : null;
+}
+
+/**
+ * May the PHONE write an OCV row from the live terminal voltage?
+ *
+ * ⚠️ FOUR HOURS, NOT THIRTY MINUTES (W2-084). The live path stored raw volts
+ * at REST.minSeconds of app-observed quiet with no relaxation fit - a reading
+ * 40-60 mV above the settled value, 4-6 SOC points high - and because a
+ * better-rested row only supersedes at 2x the last rested_s, a live row at
+ * 2100 s could then block the board's own guarded 3900 s anchor. The 65-minute
+ * case is the device's three-window anchor, recorded separately; the phone
+ * writes only once the battery is settled by the BU-903 minimum. REST.minSeconds
+ * itself is unchanged: stepSoc and restConfidence still use it.
+ */
+export function shouldRecordLiveOcv(restedSeconds: number, flags: number): boolean {
+  if (!(restedSeconds >= REST.goodSeconds)) return false;
+  if (flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) return false;
+  return true;
 }
 
 export interface SocStepInput {
