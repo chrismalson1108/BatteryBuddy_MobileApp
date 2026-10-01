@@ -189,8 +189,9 @@ export function deviceStems(
     if (stems.has(dv.device_id)) continue;
     const v = dv.vehicle_id ? vehicles.find((x) => x.id === dv.vehicle_id) : null;
     const base = slug(v?.name ?? dv.device_id);
-    let stem = taken.has(base) ? `${base}-${dv.device_id.slice(-6).replace(/[^A-Za-z0-9]/g, '')}` : base;
-    for (let k = 2; taken.has(stem); k++) stem = `${base}-${dv.device_id.slice(-6)}-${k}`;
+    const tail = dv.device_id.slice(-6).replace(/[^A-Za-z0-9]/g, '') || 'device';
+    let stem = taken.has(base) ? `${base}-${tail}` : base;
+    for (let k = 2; taken.has(stem); k++) stem = `${base}-${tail}-${k}`;
     taken.add(stem);
     stems.set(dv.device_id, stem);
   }
@@ -473,8 +474,8 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       // nothing to find rests in, and the file's absence used to be silent.
       const samplesHere = d.samples[dv.device_id] ?? [];
       if (!samplesHere.length) {
-        notes.push(`ocv_methods/${nameFor(dv.device_id)}.csv not built: no slow log (samples) `
-          + 'was loaded for this device, and the rests it scores are found in the slow log.');
+        notes.push(`ocv_methods/${nameFor(dv.device_id)}.csv not built: this export holds no `
+          + 'slow log (samples) for this device, and the rests it scores are found in the slow log.');
       }
       const rests = allRests(samplesHere);
       if (rests.length) {
@@ -505,7 +506,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const log = d.samples[dv.device_id] ?? [];
       if (!log.length) {
         notes.push(`locations/${nameFor(dv.device_id)}.csv: volts and amps are blank on every `
-          + 'row because no slow log (samples) was loaded for this device to join against.');
+          + 'row because this export holds no slow log (samples) for this device to join against.');
       }
 
       // !! THE CURRENT IS JOINED BY TIME AND LEFT BLANK WHEN NOTHING IS CLOSE.

@@ -804,3 +804,17 @@ describe('truncated reads are announced (W2-078)', () => {
     expect(r).toMatch(/TRUNCATED.*ocv.*dev1.*5000/);
   });
 });
+
+describe('deviceStems', () => {
+  test('a third device on a taken stem still gets a unique, filesystem-safe name', () => {
+    const { deviceStems } = require('../src/domain/exportBuilder');
+    const st = deviceStems([
+      // The last six characters are shared and carry a ':' that must not
+      // reach a filename.
+      { device_id: 'A1-bb:96AE', vehicle_id: 'v1' },
+      { device_id: 'B2-bb:96AE', vehicle_id: 'v1' },
+      { device_id: 'C3-bb:96AE', vehicle_id: 'v1' },
+    ], [{ id: 'v1', name: 'Truck' }]);
+    expect([...st.values()]).toEqual(['truck', 'truck-b96AE', 'truck-b96AE-2']);
+  });
+});
