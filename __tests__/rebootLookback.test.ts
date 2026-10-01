@@ -79,6 +79,26 @@ describe('a reboot the board reports', () => {
   });
 });
 
+describe('the sample watermark the fetch starts from', () => {
+  test('a row the board stamped in the future is not it (appA:APP-08, verifier)', async () => {
+    // ⚠️ THE ONE WAY A SINGLE-ROW QUERY CAN BE WRONG. sync() reads the newest
+    // held sample to ask the board for everything after it; a bare ORDER BY
+    // epoch_s DESC LIMIT 1 would hand back a row stamped after a board clock
+    // jump, and every later fetch would then ask for samples "after" a time
+    // that has not happened yet and get nothing, with no error. The read keeps
+    // listSamples' `<= now` bound, so this row is invisible to the watermark.
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await connected(fake, 15);
+    await h.DB.insertSamples(FAKE_DEVICE_ID, [
+      { epochS: NOW_S + 3600, volts: 12.6, amps: -0.05, tempC: 21, soc: null },
+    ]);
+    fake.rawState = fakeRawState({ reboots: 15, tripChgAs: 1 });
+
+    await h.useApp.getState().sync();
+    expect(lastSinceArg(fake)).toBe(EPOCH + 1);
+  });
+});
+
 describe('a frame of zeros from a board that has not loaded its state', () => {
   test('records no estimator row and does not disturb the watermark', async () => {
     const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));

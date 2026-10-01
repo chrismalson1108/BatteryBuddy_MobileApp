@@ -439,8 +439,9 @@ export const useApp = create<AppState>((set, get) => ({
             }
           }
         }
-        const recent = await DB.listSamples(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
-        lastSample = recent.length ? recent[recent.length - 1] : null;
+        // One row, not thirty days of them boxed into JS to read the last
+        // element (W2-127). Both bounds are kept: see DB.latestSample.
+        lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
       }
 
       const mine = alerts.filter((a) => a.vehicle_id === vehicle.id);
@@ -880,8 +881,13 @@ export const useApp = create<AppState>((set, get) => ({
         }
       } catch { /* never let the evidence-gathering lose the measurements */ }
 
-      const lastSamples = await DB.listSamples(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
-      const lastEpoch = lastSamples.length ? lastSamples[lastSamples.length - 1].epoch_s : null;
+      // ⚠️ ONE ROW WITH BOTH BOUNDS. This read ninety days of samples to take
+      // the last epoch. latestSample keeps the `<= now` bound listSamples had:
+      // a row the board stamped in the future after a clock jump must not
+      // become the watermark, or every later fetch would silently return
+      // nothing (W2-127, verifier).
+      const last = await DB.latestSample(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
+      const lastEpoch = last?.epoch_s ?? null;
       // An unpopulated frame has no reboot count to speak of: null, as for a
       // board that cannot report one, so it neither arms nor disarms the lookback.
       const deviceReboots = populated ? raw!.reboots : null;
@@ -900,6 +906,11 @@ export const useApp = create<AppState>((set, get) => ({
 
       await DB.rollupAndPrune(activeDeviceId);
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
+      // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
+      // state.fleet, so the first refresh is what hands it this sync's cranks,
+      // SoC and device row; the second repaints whatever alerts it raised or
+      // resolved. Collapsing them to one (W2-061's suggestion) would judge the
+      // alerts on the previous sync's fleet - refuted in appA:APP-08.
       await get().refreshFleet();
       await runAlertPass();
       await get().refreshFleet();
