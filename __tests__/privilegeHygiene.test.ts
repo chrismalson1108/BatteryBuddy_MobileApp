@@ -16,6 +16,7 @@
  */
 import fs from 'fs';
 import path from 'path';
+import { Chemistry } from '../src/device/contract';
 
 // ⚠️ THE reference DIRECTIVE ABOVE IS LOAD-BEARING, for the reason given in
 // cloudSchemaDrift.test.ts: tsconfig does not list @types/node.
@@ -272,5 +273,38 @@ describe('20261001140000_drop_duplicate_indexes.sql', () => {
       expect([name, key != null]).toEqual([name, true]);
       expect([name, key!.slice(0, colsOf(cols).length)]).toEqual([name, colsOf(cols)]);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// appB:APP-CHEM (cloud half) - a chemistry the app cannot interpret cannot be stored
+// ---------------------------------------------------------------------------
+describe('20261001150000_chemistry_check.sql', () => {
+  const sql = () => sqlOf('20261001150000_chemistry_check.sql');
+  // The wire enum, by value. A fifth chemistry added to contract.ts without
+  // widening these CHECKs fails here instead of failing every sync that carries it.
+  const values = Object.values(Chemistry).filter((v): v is number => typeof v === 'number');
+  const [lo, hi] = [Math.min(...values), Math.max(...values)];
+
+  test('batteries.chemistry is constrained to the Chemistry enum range', () => {
+    expect([lo, hi]).toEqual([0, 3]);
+    expect(sql()).toContain(
+      `add constraint batteries_chemistry_range check (chemistry between ${lo} and ${hi}) not valid;`);
+  });
+
+  test('battery_catalog.chemistry may be null (a cached miss) or in the enum range', () => {
+    expect(sql()).toContain(
+      `add constraint battery_catalog_chemistry_range check (chemistry is null or chemistry between ${lo} and ${hi}) not valid;`);
+  });
+
+  test('both CHECKs are NOT VALID and then VALIDATEd', () => {
+    const r = checksAreValidated(sql());
+    expect(r.added.sort()).toEqual(['batteries_chemistry_range', 'battery_catalog_chemistry_range']);
+    expect(r.notNotValid).toEqual([]);
+    expect(r.unvalidated).toEqual([]);
+  });
+
+  test('the catalog chemistry range is added once, here, not again in privilege_hygiene', () => {
+    expect(sqlOf('20261001110000_privilege_hygiene.sql')).not.toMatch(/check \(chemistry/);
   });
 });
