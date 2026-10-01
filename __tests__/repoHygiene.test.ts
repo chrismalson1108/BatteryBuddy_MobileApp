@@ -112,3 +112,35 @@ describe('the abandoned ESP-IDF firmware/ tree is not tracked (W2-063, W2-087, W
     expect(fs.existsSync(path.join(ROOT, 'src', 'Version.h'))).toBe(false);
   });
 });
+
+describe('the app has a CI workflow that runs the documented gate (W2-031)', () => {
+  const wf = read('.github/workflows/app-test.yml');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const parsed = wf ? require('js-yaml').load(wf) : null;
+
+  it('exists and parses as a workflow that runs on pull requests and on pushes to main', () => {
+    expect(parsed).not.toBeNull();
+    expect(Object.keys(parsed.on)).toEqual(expect.arrayContaining(['pull_request', 'push']));
+    expect(parsed.on.push.branches).toContain('main');
+  });
+
+  it('runs the same gate CLAUDE.md names, in order, with the patched install', () => {
+    const steps: string[] = Object.values(parsed.jobs).flatMap((j: any) => j.steps.map((s: any) => s.run ?? s.uses ?? ''));
+    const at = (needle: string) => steps.findIndex((s) => s.includes(needle));
+    expect(at('npm ci')).toBeGreaterThanOrEqual(0);
+    expect(at('check-rnmaps-defines.mjs')).toBeGreaterThan(at('npm ci'));
+    expect(at('npx tsc --noEmit')).toBeGreaterThan(at('npm ci'));
+    expect(at('npx jest')).toBeGreaterThan(at('npx tsc --noEmit'));
+  });
+
+  it('never publishes, never records, never needs a secret', () => {
+    expect(wf).not.toBe(''); // a missing workflow must not pass by matching nothing
+    // ⚠️ check-ota-runtime.mjs --record is a SEPARATE step because a check must not
+    // mark its own homework; CI must not run it, and must not run eas at all.
+    const code = wf.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'); // the header comments name them
+    expect(code).not.toMatch(/--record/);
+    expect(code).not.toMatch(/check-ota-runtime/);
+    expect(code).not.toMatch(/eas-cli|eas update|eas build/);
+    expect(code).not.toMatch(/secrets\./);
+  });
+});

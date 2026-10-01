@@ -1,0 +1,63 @@
+# The app gate, on every pull request and every push to main.
+#
+# Until this existed nothing ran a test on any change to this repository: the
+# gate in CLAUDE.md (`npx tsc --noEmit && npx jest`) was a thing a session was
+# asked to remember. This is the automated half of "Chris reads the PR".
+#
+# What it runs, and nothing else - no secrets, no publish, no eas:
+#   1. npm ci                      patch-package runs on postinstall; if the
+#                                  expo-modules-jsi patch no longer applies on
+#                                  ubuntu the job goes red and says so
+#   2. check-rnmaps-defines.mjs    one byte of drift changes the EAS fingerprint
+#   3. npx tsc --noEmit
+#   4. npx jest --ci
+#
+# !! IT DELIBERATELY DOES NOT RUN scripts/check-ota-runtime.mjs. That script
+# compares the tree's fingerprint with the build installed on Chris's phone and
+# insists JS_BUILD was bumped; both are release-time questions, not "does this
+# change pass", and its `--record` half must never run from automation at all: a
+# check must not mark its own homework (the 2026-09-27 lesson in CLAUDE.md).
+#
+# WHAT A GREEN CHECK MEANS: the app type-checks and its suites pass. It does not
+# mean any screen was opened, and it says nothing about the board.
+#
+# Node 22 is the version the gate was verified green under (22.22.2); it is not
+# a claim that older Node fails.
+
+name: App tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (runs patch-package)
+        run: npm ci
+
+      - name: EAS fingerprint inputs unchanged (read-only)
+        run: node scripts/check-rnmaps-defines.mjs
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Tests
+        run: npx jest --ci
