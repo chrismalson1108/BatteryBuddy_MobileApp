@@ -225,3 +225,52 @@ describe('20261001130000_firmware_crc32_not_null.sql', () => {
     expect(r.unvalidated).toEqual([]);
   });
 });
+
+/** Every migration before `beforeFile`, in apply order, as one normalised string. */
+function migrationsBefore(beforeFile: string): string {
+  return fs.readdirSync(MIGRATIONS).filter((f: string) => f.endsWith('.sql') && f < beforeFile).sort()
+    .map(sqlOf).join(' ');
+}
+
+const colsOf = (list: string) => list.split(',').map((c) => c.trim().replace(/\s+(asc|desc)$/, ''));
+
+// ---------------------------------------------------------------------------
+// appA:APP-18 (cloud half) - indexes that duplicate a primary key
+// ---------------------------------------------------------------------------
+describe('20261001140000_drop_duplicate_indexes.sql', () => {
+  const FILE = '20261001140000_drop_duplicate_indexes.sql';
+  const sql = () => sqlOf(FILE);
+  const DROPPED = ['idx_samples_owner_time', 'idx_ocv_owner_time', 'idx_estimator_state_device',
+    'idx_location_points_device', 'idx_link_events_device', 'idx_waveforms_owner'];
+
+  test('drops exactly the six, each IF EXISTS', () => {
+    const drops = [...sql().matchAll(/drop index (if exists )?public\.([a-z0-9_]+);/g)];
+    expect(drops.map((m) => m[2]).sort()).toEqual([...DROPPED].sort());
+    expect(drops.every((m) => m[1] === 'if exists ')).toBe(true);
+  });
+
+  test('each dropped index is a leading prefix of its table\'s primary key, so the PK serves it', () => {
+    // The proof is computed from the earlier migrations, not asserted: a b-tree
+    // is scanned in either direction, so (a, b, c DESC) adds nothing to a
+    // primary key that begins (a, b, c). An index that is partial, or that is
+    // NOT a prefix, is not a duplicate and must not be in the list.
+    const before = migrationsBefore(FILE);
+    const pk = new Map<string, string[]>();
+    for (const m of before.matchAll(/create table if not exists public\.([a-z_]+) \(([\s\S]*?)\);/g)) {
+      const p = m[2].match(/primary key \(([^)]*)\)/);
+      if (p) pk.set(m[1], colsOf(p[1]));
+    }
+    for (const m of before.matchAll(/alter table public\.([a-z_]+) add primary key \(([^)]*)\);/g)) {
+      pk.set(m[1], colsOf(m[2]));
+    }
+    for (const name of DROPPED) {
+      const def = before.match(new RegExp(`create index if not exists ${name} on public\\.([a-z_]+) ?\\(([^)]*)\\)( where)?`));
+      expect([name, def != null]).toEqual([name, true]);
+      const [, table, cols, partial] = def!;
+      expect([name, partial ?? null]).toEqual([name, null]);
+      const key = pk.get(table);
+      expect([name, key != null]).toEqual([name, true]);
+      expect([name, key!.slice(0, colsOf(cols).length)]).toEqual([name, colsOf(cols)]);
+    }
+  });
+});
