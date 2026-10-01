@@ -211,7 +211,9 @@ describe('diagnostics', () => {
     // Re-pinned from 'main loop was blocked': firmware subscribes BOTH loop()
     // (main.cpp enableLoopWDT) and the sampler task (Sampler.cpp
     // esp_task_wdt_add) to the 10 s watchdog, so either can have hung.
-    expect(text).toContain('the main loop or the sampler task');
+    // Re-pinned again: the watchdog also watches the core-0 idle task (sdkconfig
+    // CHECK_IDLE_TASK_CPU0), so the sentence names all three.
+    expect(text).toContain('the main loop, the sampler task, or the core-0 idle task');
   });
 
   // The board's own SOH is labelled as the model that produced it, and only

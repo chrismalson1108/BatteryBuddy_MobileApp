@@ -608,7 +608,8 @@ describe('devices.csv carries the provenance of every other file (W2-071)', () =
       .toBe('not reported (firmware before 0.26)');
     const d26 = input({ devices: [{ ...d.devices[0], firmware: '0.26.0' }] });
     expect(table(buildExport(all, d26), 'devices.csv').col(0, 'reset_reason'))
-      .toBe('task watchdog (main loop blocked)');
+      // Re-pinned: the label no longer guesses WHICH task starved (resetReason.ts).
+      .toBe('task watchdog');
   });
 });
 

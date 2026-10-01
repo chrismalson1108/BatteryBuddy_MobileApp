@@ -37,7 +37,11 @@ const LABELS: Readonly<Record<number, string>> = {
   3: 'software restart (OTA or command)',
   4: 'panic',
   5: 'interrupt watchdog',
-  6: 'task watchdog (main loop blocked)',
+  // ⚠️ NOT "main loop blocked". The 10 s watchdog watches loopTask, the
+  // sampler task AND the core-0 idle task, and which one starved is unproven
+  // (firmware docs/RESET_INVESTIGATION_2026-10-01.md). From 0.29.0 the
+  // DeviceInfo crash report names it; this label must not guess.
+  6: 'task watchdog',
   7: 'other watchdog',
   8: 'deep-sleep wake',
   9: 'brownout',
