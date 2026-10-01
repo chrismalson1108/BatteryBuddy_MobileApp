@@ -100,10 +100,67 @@ const OCV_METHOD: Record<number, string> = {
 const iso = (e: number | null | undefined) =>
   e == null || e === 0 ? '' : new Date(e * 1000).toISOString();
 
+/**
+ * A stored 0..1 state-of-charge fraction as the percent its `_pct` column
+ * promises, or blank.
+ *
+ * ⚠️ EVERY soc IN THIS DATABASE IS A FRACTION. The three `_pct` columns
+ * emitted it raw, so a battery at 96 % exported as 0.955 - read as a fleet
+ * that was flat dead (W2-065). The legacy CSV in lib/export.ts always
+ * multiplied; this file did not.
+ */
+const pct = (f: number | null | undefined): string =>
+  f == null || !Number.isFinite(f) ? '' : (f * 100).toFixed(1);
+
+/**
+ * A DERIVED resistance at seven decimals (0.1 micro-ohm).
+ *
+ * ⚠️ ONLY THE DERIVED COLUMNS. A normalisation of a 0.00663 ohm reading
+ * printed as 0.0063538615031738565 reads as a resistance known to seventeen
+ * digits; the input has three or four. Raw columns are emitted exactly as
+ * stored and are never rounded here - re-deriving from them is the point of
+ * keeping them (W2-076).
+ */
+// toFixed, then trailing zeros trimmed: never exponent notation, which
+// Number(...) would produce below 1e-6 and a spreadsheet may read as text.
+const ohm7 = (r: number): string => r.toFixed(7).replace(/\.?0+$/, '');
+
 /** Filesystem-safe, so a car called "Dad's / Truck" cannot create a directory. */
 export function slug(s: string): string {
   return (s || 'unnamed').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48)
       || 'unnamed';
+}
+
+/**
+ * One filename stem per device, unique across the archive.
+ *
+ * ⚠️ THE STEM NAMES THE VEHICLE BUT THE FILE HOLDS ONE DEVICE'S DATA, so two
+ * devices could share it two ways: two vehicles whose names slug identically
+ * ('車' and 'คร' both slug to 'unnamed'; 'Truck #1' and 'Truck 1'), and two
+ * devices on ONE vehicle - a board swap or a re-pair, which the live data
+ * already has. Either way the archive held two entries with one name and
+ * unzip kept only the second, silently (W2-067).
+ *
+ * The first device to claim a stem keeps it, so every filename an existing
+ * archive already had stays the same; a later one gets '-' + the last six
+ * characters of its device_id, which is stable across exports.
+ */
+export function deviceStems(
+  devices: { device_id: string; vehicle_id: string | null }[],
+  vehicles: { id: string; name: string }[],
+): Map<string, string> {
+  const stems = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const dv of devices) {
+    if (stems.has(dv.device_id)) continue;
+    const v = dv.vehicle_id ? vehicles.find((x) => x.id === dv.vehicle_id) : null;
+    const base = slug(v?.name ?? dv.device_id);
+    let stem = taken.has(base) ? `${base}-${dv.device_id.slice(-6).replace(/[^A-Za-z0-9]/g, '')}` : base;
+    for (let k = 2; taken.has(stem); k++) stem = `${base}-${dv.device_id.slice(-6)}-${k}`;
+    taken.add(stem);
+    stems.set(dv.device_id, stem);
+  }
+  return stems;
 }
 
 export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
@@ -112,11 +169,10 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
     (v) => !sel.vehicleIds.length || sel.vehicleIds.includes(v.id));
   const wantedIds = new Set(wantedVehicles.map((v) => v.id));
   const devices = d.devices.filter((dv) => !dv.vehicle_id || wantedIds.has(dv.vehicle_id));
-  const nameFor = (deviceId: string) => {
-    const dv = d.devices.find((x) => x.device_id === deviceId);
-    const v = dv?.vehicle_id ? d.vehicles.find((x) => x.id === dv.vehicle_id) : null;
-    return slug(v?.name ?? deviceId);
-  };
+  // Built once over EVERY device, in listDevices order, so a device's stem
+  // does not change with which vehicles happen to be selected.
+  const stems = deviceStems(d.devices, d.vehicles);
+  const nameFor = (deviceId: string) => stems.get(deviceId) ?? slug(deviceId);
 
   const counts: string[] = [];
   const add = (name: string, body: string, n: number) => {
@@ -154,7 +210,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // --- as measured, straight off the device -------------------------
         'seq', 'epoch_iso', 'uptime_ms', 'v_rest_V', 'v_min_V', 'v_max_V',
         'i_peak_A', 'i_at_vmin_A', 'i_max_A', 'duration_ms', 'temp_C',
-        'r_int_ohm_RAW', 'sample_count', 'bucket_ms',
+        'r_int_ohm_RAW', 'sample_count', 'bucket_ms', 'pre_points',
         // --- derived, each next to the assumption behind it ---------------
         'r_int_at25_arrhenius_ohm', 'r_int_at25_cdr_ohm',
         'cca_est_device', 'cca_from_r_arrhenius', 'rated_cca',
@@ -164,9 +220,9 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         lines.push(row(
           c.seq, iso(c.epochS), c.uptimeMs, c.vRest, c.vMin, c.vMax,
           c.iPeak, c.iAtVmin, c.iMax, c.durationMs, c.tempC,
-          c.rInt, c.sampleCount, c.bucketMs,
-          c.rInt > 0 ? resistanceAt25C(c.rInt, t) : '',
-          c.rInt > 0 ? resistanceAt25C_Cdr(c.rInt, t) : '',
+          c.rInt, c.sampleCount, c.bucketMs, c.prePoints,
+          c.rInt > 0 ? ohm7(resistanceAt25C(c.rInt, t)) : '',
+          c.rInt > 0 ? ohm7(resistanceAt25C_Cdr(c.rInt, t)) : '',
           c.ccaEst,
           c.rInt > 0 ? ccaFromResistance(c.rInt, t) : '',
           rated,
@@ -213,10 +269,16 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
 
   if (has(sel, 'ocv')) {
     for (const dv of devices) {
-      const rows = (d.ocv[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s));
+      // ⚠️ SORTED ASCENDING HERE, ON A COPY. DB.listOcv returns NEWEST first
+      // and sync and the store depend on that, so the query stays as it is.
+      // Fed straight through, the chart labelled the newest reading 'first'
+      // and a battery losing charge over four days read as one recovering
+      // (W2-066).
+      const rows = (d.ocv[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s))
+        .sort((a, b) => a.epoch_s - b.epoch_s);
       if (!rows.length) continue;
       const lines = [row('epoch_iso', 'volts_RAW', 'temp_C', 'rested_s', 'soc_device_pct')];
-      for (const r of rows) lines.push(row(iso(r.epoch_s), r.volts, r.temp_c, r.rested_s, r.soc));
+      for (const r of rows) lines.push(row(iso(r.epoch_s), r.volts, r.temp_c, r.rested_s, pct(r.soc)));
       add(`ocv/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
       // The same readings as a labelled chart, when graphs were asked for.
       if (has(sel, 'graphs')) {
@@ -231,7 +293,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const rows = (d.samples[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s));
       if (!rows.length) continue;
       const lines = [row('epoch_iso', 'volts', 'amps', 'temp_C', 'soc_pct')];
-      for (const r of rows) lines.push(row(iso(r.epoch_s), r.volts, r.amps, r.temp_c, r.soc));
+      for (const r of rows) lines.push(row(iso(r.epoch_s), r.volts, r.amps, r.temp_c, pct(r.soc)));
       add(`samples/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
 
       // The gaps in the file above, so a hole can be read as "not measured"
@@ -251,7 +313,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       if (!rows.length) continue;
       const lines = [row('hour_iso', 'v_min', 'v_max', 'v_avg', 'a_avg', 'temp_avg_C', 'soc_avg_pct')];
       for (const r of rows) {
-        lines.push(row(iso(r.hour_s), r.v_min, r.v_max, r.v_avg, r.a_avg, r.temp_avg, r.soc_avg));
+        lines.push(row(iso(r.hour_s), r.v_min, r.v_max, r.v_avg, r.a_avg, r.temp_avg, pct(r.soc_avg)));
       }
       add(`rollups/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
     }
@@ -394,6 +456,16 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   // An export whose manifest is composed up front describes what was intended,
   // which is exactly the wrong thing when a section came back empty.
   out.unshift(textEntry('README.txt', readme(sel, d, counts)));
+
+  // ⚠️ REFUSED, NOT WRITTEN, IF ANY TWO ENTRIES SHARE A NAME. deviceStems makes
+  // that impossible today; this is what stops a future section from bringing
+  // the silent overwrite back. A thrown export reaches the screen's
+  // "Export failed"; a duplicate entry reaches nobody until data is missing.
+  const seen = new Set<string>();
+  for (const e of out) {
+    if (seen.has(e.name)) throw new Error(`duplicate archive entry: ${e.name}`);
+    seen.add(e.name);
+  }
   return out;
 }
 
@@ -427,9 +499,16 @@ function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string 
     '                    These two agree at 25 C and diverge sharply away from',
     '                    it - about 15 points of SOH at 38 C, 44 at 60 C. Both',
     '                    are given so either can be checked against the other.',
-    '  t_ms              ms from the start of the captured window, derived from',
-    '                    the device\'s own bucket size, which is fractional',
-    '                    (0.256 ms at full rate).',
+    '  t_ms              ms from the TRIGGER. NEGATIVE values are the pre-trigger',
+    '                    history the board keeps so the start of the dip is',
+    '                    captured; pre_points on the crank row is how many.',
+    '                    Rebuilt as (index - pre_points) x bucket_ms whenever',
+    '                    the crank reports a bucket (0.256 ms at full rate).',
+    '                    A crank with no bucket_ms keeps the time it was',
+    '                    cached with, and one cached before build 38 was',
+    '                    rounded to whole ms, so several points share a value;',
+    '                    for those use (index - pre_points) x the bucket the',
+    '                    firmware ran at.',
     '  trip_*_As         amp-seconds since the trip began, NOT divided by',
     '                    capacity. rated_cca is on the same row so the',
     '                    percentage can be re-derived with any model.',
@@ -596,6 +675,9 @@ export function ocvSvg(
   title: string,
 ): string {
   const W = 1000, H = 380, L = 70, R = 30, TOP = 70, BOT = 70;
+  // ⚠️ SORTED HERE TOO, ON A COPY: this is exported, its 'first' and 'latest'
+  // labels mean time order, and DB.listOcv hands rows over newest first.
+  rows = [...rows].sort((a, b) => a.epoch_s - b.epoch_s);
   if (!rows.length) {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="120">`
          + `<rect width="${W}" height="120" fill="#fff"/>`

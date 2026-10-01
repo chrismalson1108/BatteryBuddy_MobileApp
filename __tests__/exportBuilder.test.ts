@@ -33,10 +33,14 @@ function input(over: Partial<ExportInput> = {}): ExportInput {
     devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble' }],
     cranks: { dev1: [crank()] },
     waveforms: { dev1: [{ seq: 1, points: [{ tMs: 0, volts: 12.6, amps: 0 }, { tMs: 0.256, volts: 9.1, amps: -420 }] }] },
-    ocv: { dev1: [{ epoch_s: 1_790_000_100, volts: 12.55, temp_c: 20, soc: 74, rested_s: 7200 }] },
-    samples: { dev1: [{ epoch_s: 1_790_000_200, volts: 12.5, amps: -0.05, temp_c: 21, soc: 73 }] },
+    // ⚠️ soc IS A 0..1 FRACTION IN EVERY TABLE IT COMES FROM. This fixture fed
+    // 74 / 73 / 75 here, i.e. percentages into a fraction field, which is the
+    // one input under which the old export's missing *100 looked right - so
+    // the test could not catch W2-065. Fractions, and the cells asserted below.
+    ocv: { dev1: [{ epoch_s: 1_790_000_100, volts: 12.55, temp_c: 20, soc: 0.74, rested_s: 7200 }] },
+    samples: { dev1: [{ epoch_s: 1_790_000_200, volts: 12.5, amps: -0.05, temp_c: 21, soc: 0.73 }] },
     rollups: { dev1: [{ hour_s: 1_790_000_000, v_min: 12.4, v_max: 14.1, v_avg: 12.7,
-                        a_avg: 0.2, temp_avg: 22, soc_avg: 75 }] },
+                        a_avg: 0.2, temp_avg: 22, soc_avg: 0.75 }] },
     estimator: { dev1: [{ read_at: 1_790_000_300, anchored: 1, trip_chg_as: 4820.5,
                           trip_dsg_as: -1260.25, gains_chg: '[0.7,0.8,0.91,0.88]',
                           gains_dsg: '[1,1,1,1]', last_ocv_volts: 12.55,
@@ -135,8 +139,11 @@ describe('raw beside derived, never instead of it', () => {
   test('BOTH normalisations are emitted, and they differ at 38 C', () => {
     const a = Number(at('r_int_at25_arrhenius_ohm'));
     const c = Number(at('r_int_at25_cdr_ohm'));
-    expect(a).toBeCloseTo(resistanceAt25C(0.0062, 38), 9);
-    expect(c).toBeCloseTo(resistanceAt25C_Cdr(0.0062, 38), 9);
+    // RE-PINNED from 9 to 7 digits by design (W2-076): the two derived
+    // columns are now written at 7 decimals (0.1 micro-ohm) instead of float64
+    // noise, so 9 digits would assert the false precision that was removed.
+    expect(a).toBeCloseTo(resistanceAt25C(0.0062, 38), 7);
+    expect(c).toBeCloseTo(resistanceAt25C_Cdr(0.0062, 38), 7);
     expect(Math.abs(a - c)).toBeGreaterThan(1e-4);
   });
 
@@ -356,8 +363,8 @@ describe('drive routes', () => {
     batteries: [], devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: null, transport: 'ble' }],
     cranks: {}, waveforms: {}, ocv: {}, rollups: {}, estimator: {}, alerts: [],
     samples: { dev1: [
-      { epoch_s: 1000, volts: 14.1, amps: 30, temp_c: 25, soc: 90 },
-      { epoch_s: 1060, volts: 12.4, amps: -18, temp_c: 25, soc: 88 },
+      { epoch_s: 1000, volts: 14.1, amps: 30, temp_c: 25, soc: 0.90 },
+      { epoch_s: 1060, volts: 12.4, amps: -18, temp_c: 25, soc: 0.88 },
     ] },
     locations: { dev1: [
       { epoch_s: 1000, lat: 32.5, lng: -92.1, accuracy_m: 5, speed_mps: 12, altitude_m: 30 },
@@ -413,5 +420,144 @@ describe('drive routes', () => {
     expect(gpx).toContain('<time>1970-01-01T00:16:40.000Z</time>');
     expect(gpx.match(/<trkpt /g) ?? []).toHaveLength(3);
     expect(gpx.trimEnd().endsWith('</gpx>')).toBe(true);
+  });
+});
+
+/* ------------------------------------------------------------------------ *
+ * APP-EXP-1: the numbers in the archive are the right numbers.              *
+ * ------------------------------------------------------------------------ */
+
+/** Header + rows of one CSV entry, as cells. Quoted cells are not used here. */
+function table(es: any[], n: string): { head: string[]; rows: string[][]; col: (r: number, c: string) => string } {
+  const lines = text(es, n).trim().split('\n');
+  const head = lines[0].split(',');
+  const rows = lines.slice(1).map((l) => l.split(','));
+  return { head, rows, col: (r, c) => rows[r][head.indexOf(c)] };
+}
+
+describe('state of charge is exported in percent, as the column names say (W2-065)', () => {
+  const es = buildExport(all, input());
+
+  test('ocv soc_device_pct', () => {
+    expect(table(es, 'ocv/toyota-grandpa-car.csv').col(0, 'soc_device_pct')).toBe('74.0');
+  });
+
+  test('samples soc_pct', () => {
+    expect(table(es, 'samples/toyota-grandpa-car.csv').col(0, 'soc_pct')).toBe('73.0');
+  });
+
+  test('rollups soc_avg_pct', () => {
+    expect(table(es, 'rollups/toyota-grandpa-car.csv').col(0, 'soc_avg_pct')).toBe('75.0');
+  });
+
+  test('a missing SOC is blank, never 0.0', () => {
+    const d = input({ ocv: { dev1: [{ ...input().ocv.dev1[0], soc: null }] } });
+    expect(table(buildExport(all, d), 'ocv/toyota-grandpa-car.csv').col(0, 'soc_device_pct')).toBe('');
+  });
+});
+
+describe('resting voltage reads forward in time (W2-066)', () => {
+  // A battery losing charge over four days, as DB.listOcv returns it: NEWEST
+  // first. DB.listOcv's DESC order is relied on by sync and the store, so the
+  // builder sorts a copy rather than the query changing.
+  const desc = [
+    { epoch_s: 1_790_345_600, volts: 12.20, temp_c: 20, soc: 0.5, rested_s: 7200 },
+    { epoch_s: 1_790_172_800, volts: 12.50, temp_c: 20, soc: 0.75, rested_s: 7200 },
+    { epoch_s: 1_790_000_000, volts: 12.78, temp_c: 20, soc: 0.95, rested_s: 7200 },
+  ];
+
+  test('the first CSV data row is the oldest reading', () => {
+    const t = table(buildExport(all, input({ ocv: { dev1: desc } })), 'ocv/toyota-grandpa-car.csv');
+    expect(t.col(0, 'volts_RAW')).toBe('12.78');
+    expect(t.col(2, 'volts_RAW')).toBe('12.2');
+  });
+
+  test("the chart's 'first' label is the oldest voltage and 'latest' the newest", () => {
+    const svg = text(buildExport(all, input({ ocv: { dev1: desc } })),
+                     'graphs/toyota-grandpa-car-resting-voltage.svg');
+    expect(svg).toContain('first 12.78 V');
+    expect(svg).toContain('latest 12.20 V');
+  });
+
+  test('ocvSvg sorts on its own, and does not reorder the caller\'s array', () => {
+    const copy = desc.map((r) => ({ ...r }));
+    const svg = ocvSvg(copy, 'x');
+    expect(svg).toContain('first 12.78 V');
+    expect(svg).toContain('2026-09-21 to 2026-09-25');
+    expect(copy.map((r) => r.epoch_s)).toEqual(desc.map((r) => r.epoch_s));
+  });
+});
+
+describe('every archive entry name is unique (W2-067)', () => {
+  const v = (id: string, name: string) =>
+    ({ id, name, make: null, model: null, year: null, vin: null, plate: null });
+  const allNamesUnique = (es: { name: string }[]) =>
+    expect(new Set(es.map((e) => e.name)).size).toBe(es.length);
+
+  test('two vehicles whose names slug identically get two files', () => {
+    const d = input({
+      vehicles: [v('v1', '車'), v('v2', 'คร')],
+      devices: [
+        { device_id: '441d644f733a', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble' },
+        { device_id: '441d645096ae', vehicle_id: 'v2', firmware: '0.8.0', transport: 'ble' },
+      ],
+      cranks: { '441d644f733a': [crank()], '441d645096ae': [crank({ seq: 9 })] },
+      ocv: {}, samples: {}, rollups: {}, estimator: {}, waveforms: {},
+    });
+    const es = buildExport(all, d);
+    const cr = es.map((e) => e.name).filter((n) => n.startsWith('cranks/')).sort();
+    // The first device keeps the plain stem, so existing filenames stay stable.
+    expect(cr).toEqual(['cranks/unnamed-5096ae.csv', 'cranks/unnamed.csv']);
+    allNamesUnique(es);
+  });
+
+  test('two devices on ONE vehicle (a swap or a re-pair) get two files', () => {
+    const d = input({
+      devices: [
+        { device_id: '441d645096ae', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble' },
+        { device_id: '96AE', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble' },
+      ],
+      cranks: { '441d645096ae': [crank()], '96AE': [crank({ seq: 2 })] },
+      waveforms: {
+        '441d645096ae': [{ seq: 1, points: [{ tMs: 0, volts: 12.6, amps: 0 }] }],
+        '96AE': [{ seq: 2, points: [{ tMs: 0, volts: 12.6, amps: 0 }] }],
+      },
+      ocv: { '441d645096ae': input().ocv.dev1, '96AE': input().ocv.dev1 },
+      samples: {}, rollups: {}, estimator: {},
+    });
+    const es = buildExport(all, d);
+    const cr = es.map((e) => e.name).filter((n) => n.startsWith('cranks/')).sort();
+    expect(cr).toEqual(['cranks/toyota-grandpa-car-96AE.csv', 'cranks/toyota-grandpa-car.csv']);
+    allNamesUnique(es);
+  });
+});
+
+describe('the waveform time axis is described as it is (W2-069)', () => {
+  test('the README says t_ms is from the TRIGGER and negative is pre-trigger', () => {
+    const r = text(buildExport(all, input()), 'README.txt');
+    expect(r).toMatch(/t_ms\s+ms from the TRIGGER/);
+    expect(r).toMatch(/NEGATIVE[\s\S]*pre-trigger/);
+    expect(r).not.toContain('from the start of the captured window');
+  });
+
+  test('pre_points is on the crank row, so t = 0 can be reconstructed', () => {
+    const t = table(buildExport(all, input({ cranks: { dev1: [crank({ prePoints: 250 })] } })),
+                    'cranks/toyota-grandpa-car.csv');
+    expect(t.col(0, 'pre_points')).toBe('250');
+  });
+});
+
+describe('derived resistances carry no false precision (W2-076)', () => {
+  test('r_int_at25 columns have at most 7 decimals; the raw column is untouched', () => {
+    // 0.00663 ohm at 22.5 C normalised to 0.0063538615031738565 before.
+    const t = table(buildExport(all, input({ cranks: { dev1: [crank({ rInt: 0.00663, tempC: 22.5 })] } })),
+                    'cranks/toyota-grandpa-car.csv');
+    for (const c of ['r_int_at25_arrhenius_ohm', 'r_int_at25_cdr_ohm']) {
+      const cell = t.col(0, c);
+      expect(cell).toMatch(/^\d+\.\d{1,7}$/);
+      expect(Number(cell)).toBeCloseTo(c.includes('cdr')
+        ? resistanceAt25C_Cdr(0.00663, 22.5) : resistanceAt25C(0.00663, 22.5), 7);
+    }
+    expect(t.col(0, 'r_int_ohm_RAW')).toBe('0.00663');
   });
 });
