@@ -7,6 +7,7 @@
  * gets discounted whole.
  */
 import * as fs from 'fs';
+import { execFileSync } from 'child_process';
 import * as path from 'path';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -82,5 +83,32 @@ describe('REPRODUCE.md exists and states what cannot be reproduced (W2-143, W2-1
   it('says the pre-0.28 provenance cannot be reconstructed', () => {
     expect(doc).toMatch(/cannot be reconstructed/);
     expect(doc).toContain('never been zeroed');
+  });
+});
+
+describe('the abandoned ESP-IDF firmware/ tree is not tracked (W2-063, W2-087, W2-103)', () => {
+  // ⚠️ WHY THIS ASSERTS THE INDEX AND NOT .gitignore. firmware/ held 1,476
+  // tracked build outputs (sdkconfig, an arm64 gen_vectors binary, a 545 KB
+  // batterybuddy.bin) swept in by 2e4552d, contradicting the CLAUDE.md line that
+  // says the tree is gone and re-arming the two-firmware-trees trap. The root
+  // .gitignore is an expo-updates fingerprint input (check-ota-runtime.mjs): adding
+  // /firmware/ to it would change the runtime hash and strand every installed
+  // build. So the guard is on what git tracks, and the .gitignore stays untouched.
+  const git = (args: string[]): string | null => {
+    try {
+      return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      return null; // not a git checkout (a tarball): nothing to assert
+    }
+  };
+
+  it('git tracks no file under firmware/', () => {
+    const out = git(['ls-files', 'firmware']);
+    if (out === null) return;
+    expect(out.trim()).toBe('');
+  });
+
+  it('the real firmware lives in the other repository (no src/Version.h here)', () => {
+    expect(fs.existsSync(path.join(ROOT, 'src', 'Version.h'))).toBe(false);
   });
 });
