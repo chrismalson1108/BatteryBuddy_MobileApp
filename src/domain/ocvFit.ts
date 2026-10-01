@@ -19,6 +19,7 @@
  */
 
 import { OCV_TEMPCO_V_PER_C } from './chemistry';
+import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
 
 /** One logged sample during a rest. `t` is MINUTES since the engine stopped. */
 export interface RestPoint { t: number; volts: number; tempC: number | null }
@@ -282,6 +283,21 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
 }
 
 /**
+ * Is this logged voltage a reading at all?
+ *
+ * ⚠️ A DEAD-CONVERTER FRAME IS A GAP, NOT A POINT (W1-060). The ADS131M02
+ * duty-cycling into STANDBY logged 0.000 V (and a few at 2-3 mV) with real
+ * epochs; fed into a rest window, one such frame drags a 20-minute mean down
+ * by tens of millivolts and the three-window extrapolation with it. Below
+ * MIN_PLAUSIBLE_VOLTS the frame is SKIPPED - never rewritten, never
+ * interpolated - but its timestamp still counts as time the car was at rest,
+ * so t = 0 stays where the alternator let go.
+ */
+function plausible(s: { volts: number }): boolean {
+  return s.volts >= MIN_PLAUSIBLE_VOLTS;
+}
+
+/**
  * Pull the CURRENT rest out of a plain sample series.
  *
  * ⚠️ THE REST STARTS WHERE THE ALTERNATOR LETS GO, not where the log happens to
@@ -292,6 +308,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
  * mismatch that makes two screens report different OCVs for one battery.
  *
  * Returns [] when the engine has run since, or when nothing is logged.
+ * Frames below MIN_PLAUSIBLE_VOLTS are left out (see plausible).
  */
 export function currentRest(
   samples: { epoch_s: number; volts: number; temp_c: number | null }[],
@@ -307,7 +324,7 @@ export function currentRest(
   const window = asc.slice(startIdx);
   if (!window.length) return [];
   const t0 = window[0].epoch_s;
-  return window.map((s) => ({
+  return window.filter(plausible).map((s) => ({
     t: (s.epoch_s - t0) / 60,
     volts: s.volts,
     tempC: s.temp_c,
@@ -338,8 +355,9 @@ export function allRests(
   const flush = () => {
     if (cur.length) {
       const t0 = cur[0].epoch_s;
-      const pts = cur.map((s) => ({ t: (s.epoch_s - t0) / 60, volts: s.volts, tempC: s.temp_c }));
-      if (pts[pts.length - 1].t >= minMinutes) out.push({ startedAt: t0, points: pts });
+      // Dead-converter frames are gaps (see plausible); t0 still counts them.
+      const pts = cur.filter(plausible).map((s) => ({ t: (s.epoch_s - t0) / 60, volts: s.volts, tempC: s.temp_c }));
+      if (pts.length && pts[pts.length - 1].t >= minMinutes) out.push({ startedAt: t0, points: pts });
     }
     cur = [];
   };
