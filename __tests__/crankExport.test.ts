@@ -105,7 +105,7 @@ jest.mock('../src/db', () => ({
   currentBattery: jest.fn(), listCranks: jest.fn(), listCranksForSyncSince: jest.fn(),
   waveformSeqs: jest.fn(), getWaveform: jest.fn(), listOcv: jest.fn(), listSamples: jest.fn(),
   listLinkEvents: jest.fn(), listRollups: jest.fn(), listEstimatorState: jest.fn(),
-  listLocations: jest.fn(), listAlerts: jest.fn(),
+  listLocations: jest.fn(), listAlerts: jest.fn(), listDeviceCalibration: jest.fn(),
 }));
 /** What writeAndShare handed the File API ('mock' prefix: jest.mock may close over it). */
 const mockWritten: string[] = [];
@@ -145,6 +145,7 @@ function seedRepo(over: Partial<Record<string, any>> = {}) {
   DBM.listEstimatorState.mockResolvedValue([]);
   DBM.listLocations.mockResolvedValue([]);
   DBM.listAlerts.mockResolvedValue([]);
+  DBM.listDeviceCalibration.mockResolvedValue([]);
   for (const [k, v] of Object.entries(over)) DBM[k].mockImplementation(v);
   mockWritten.length = 0;
 }
@@ -180,6 +181,25 @@ describe('gatherExportInput reads what the selection depends on (W2-073, W2-074)
     seedRepo();
     await gatherExportInput(sel(['vehicles', 'cranks']), 'test');
     expect(DBM.listSamples).not.toHaveBeenCalled();
+  });
+});
+
+describe('gatherExportInput loads the calibration history (W1-051)', () => {
+  // ⚠️ THE BUILDER WROTE calibration.csv AND NOTHING FED IT. exportBuilder only
+  // emits the file when ExportInput.calibration has rows, and gatherExportInput
+  // never read them, so a real archive could not show which zero a current
+  // figure was measured under - the one question the file exists to answer.
+  test('every device in scope has its Config-read history loaded, and the archive carries it', async () => {
+    const cal = { read_at: 1_790_000_000, calibrated_at: 0, volts_calibrated: 1, zeroed: 0, zero_temp_c: null,
+      shunt_micro_ohm: 100, v_gain_ppm: 0, v_offset_uv: 0, zero_counts: -726, crc_proven: 1, crc_enforced: 1,
+      crc_bad: 0, reinits: 0 };
+    seedRepo({ listDeviceCalibration: async () => [cal] });
+    const s = sel(['vehicles']);
+    const d = await gatherExportInput(s, 'test');
+    expect(DBM.listDeviceCalibration).toHaveBeenCalledWith(DEV.device_id);
+    expect(d.calibration?.[DEV.device_id]).toEqual([cal]);
+    const names = buildExport(s, d).map((e: any) => e.name);
+    expect(names).toContain('calibration.csv');
   });
 });
 

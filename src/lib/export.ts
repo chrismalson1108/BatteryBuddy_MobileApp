@@ -372,6 +372,11 @@ export async function gatherExportInput(
   const estimator: Record<string, any[]> = {};
   const locations: Record<string, any[]> = {};
   const linkEvents: Record<string, any[]> = {};
+  // ⚠️ READ FOR EVERY DEVICE, WHATEVER IS SELECTED. calibration.csv sits beside
+  // devices.csv and is what places every amp figure against the zero it was
+  // measured under (W1-051); the builder writes it only when these rows exist,
+  // and nothing used to read them. One row per Config read, so it is small.
+  const calibration: NonNullable<ExportInput['calibration']> = {};
 
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
@@ -438,12 +443,14 @@ export async function gatherExportInput(
     // The range filter is applied in the builder, so the read is unbounded and
     // one code path decides what "in range" means for every kind.
     if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);
+    calibration[d.device_id] = await DB.listDeviceCalibration(d.device_id);
   }
 
   return {
     generatedAt: new Date(),
     appVersion,
     vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, linkEvents,
+    calibration,
     truncated,
     // true = include acknowledged. An export that dropped dismissed alerts
     // would hide exactly the ones that were dealt with.
