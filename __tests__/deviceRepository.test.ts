@@ -157,3 +157,19 @@ describe('listOpenAlertKinds', () => {
     expect(await DB.listOpenAlertKinds('nobody')).toEqual([]);
   });
 });
+
+describe('APP-11: recentCrankSeqs', () => {
+  test('the newest n sequence numbers, highest first, for this device only', async () => {
+    const DB = fresh();
+    const ev = (seq: number) => ({
+      seq, uptimeMs: seq, epochS: T + seq, vRest: 12.6, vMin: 9.8, iPeak: -300, durationMs: 800, rInt: 0.005,
+      ccaEst: 500, tempC: 20, sampleCount: 10, flags: 0, bucketMs: 0.256, prePoints: 1, vMax: null, iMax: null,
+      iAtVmin: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+    });
+    await DB.insertCranks(DEV, null, [3, 1, 20, 7, 15].map(ev));
+    await DB.insertCranks('441d645096ae', null, [99].map(ev));
+    expect(await DB.recentCrankSeqs(DEV, 3)).toEqual([20, 15, 7]);
+    expect(await DB.recentCrankSeqs(DEV, 12)).toEqual([20, 15, 7, 3, 1]);   // the board's ring is 12 deep
+    expect(await DB.recentCrankSeqs('nobody', 12)).toEqual([]);
+  });
+});

@@ -734,6 +734,19 @@ export async function listCranksForSync(
   return rows.map((r) => ({ ...rowToCrank(r), batteryId: r.battery_id ?? null }));
 }
 
+/**
+ * The newest n sequence numbers this device has on the phone, highest first.
+ * The board's flash ring keeps twelve waveforms (kMaxCranksOnDisk, firmware
+ * Store.h), so `recentCrankSeqs(id, 12)` is "every trace still fetchable" -
+ * what the sync compares against the traces it already holds, so a download
+ * that failed once is asked for again while the board still has it.
+ */
+export async function recentCrankSeqs(deviceId: string, n: number): Promise<number[]> {
+  const rows = await (await db()).getAllAsync<{ seq: number }>(
+    'SELECT seq FROM crank_events WHERE device_id = ? ORDER BY seq DESC LIMIT ?', [deviceId, n]);
+  return rows.map((r) => r.seq);
+}
+
 export async function getCrank(deviceId: string, seq: number): Promise<CrankEvent | null> {
   const r = await (await db()).getFirstAsync<CrankRow>(
     'SELECT * FROM crank_events WHERE device_id = ? AND seq = ?', [deviceId, seq]);
