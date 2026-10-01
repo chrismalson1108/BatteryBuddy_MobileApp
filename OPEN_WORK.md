@@ -62,6 +62,15 @@ time order.
 
 ### Z2. Needs Chris, in this order
 
+> **Asked 2026-10-01 (recorded before the work):** "when you get to a stopping point that is good for a mobile and
+> firmware update, please go ahead and push those live." The cloud session can publish the FIRMWARE: a merge of
+> firmware PR #12 to `main` runs the release workflow, which publishes to `stable`. It CANNOT do the app half from
+> here:
+> - there is no EAS token in the environment, so no `eas update`;
+> - applying migrations to the live project was refused by the session's permission guard.
+>
+> So steps 2-3 below stay Chris's. One command each on the Mac.
+
 1. **Before flashing anything, 10 minutes, no reflash.** Plug USB, `pio device monitor -b 115200`, connect the phone,
    wait ~13 s. The watchdog prints "The following tasks did not reset the watchdog in time:" and the task name. Save
    the whole capture. It settles Z1 by itself. Then read the core dump already on the board:
