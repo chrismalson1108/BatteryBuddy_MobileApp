@@ -140,11 +140,9 @@ const LOCAL_ONLY: Record<string, string> = {
     + 'Deliberately NOT shared: it is why two phones on one account can show different SoC, '
     + 'and pushing it would let whichever phone synced last overwrite the other\'s filter mid-drive. '
     + 'The shared, device-authored version is estimator_state, which IS pushed.',
-  device_calibration: 'a per-read snapshot of the calibration registers the board holds in NVS and '
-    + 're-reports on every connect (zeroed, calibrated_at, trims, and on 0.28 the ADC frame-integrity '
-    + 'counters). It is provenance for the readings on THIS phone, and the registers themselves live on '
-    + 'the board, which is the system of record for them. The cloud table of the same name (migration '
-    + '20261001170000) is for a later build; nothing pushes to it yet, and devices has no zeroed column.',
+  // device_calibration WAS EXCUSED HERE as "provenance for the readings on
+  // THIS phone", which is exactly the provenance that is lost with the phone.
+  // It is pushed from JS build 38 (W1-051); the excuse is gone with it.
 };
 
 describe('every local table is pushed, or excused by name', () => {

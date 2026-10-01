@@ -93,6 +93,18 @@ export interface ExportInput {
                                  ble_phase?: number | null; sampler_phase?: number | null;
                                  bulk_op?: number | null; exc_pc?: number | null;
                                  ds_since_connect?: number | null; ds_since_bulk?: number | null }[]>;
+  /**
+   * Every Config read's calibration snapshot, keyed by device_id, oldest
+   * first (db listDeviceCalibration). Booleans are SQLite 0/1; NULL = not
+   * reported (the 0.28 ADC fields from an older board).
+   */
+  calibration?: Record<string, { read_at: number; calibrated_at: number | null;
+                                  volts_calibrated: number | null; zeroed: number | null;
+                                  zero_temp_c: number | null; shunt_micro_ohm: number | null;
+                                  v_gain_ppm: number | null; v_offset_uv: number | null;
+                                  zero_counts: number | null; crc_proven: number | null;
+                                  crc_enforced: number | null; crc_bad: number | null;
+                                  reinits: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
                                accuracy_m: number | null; speed_mps: number | null;
@@ -273,6 +285,24 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         iso(dv.replaced_at), dv.clock_epoch_s, dv.clock_uptime_ms));
     }
     add('devices.csv', lines.join('\n'), devices.length);
+
+    // ⚠️ AND THE CALIBRATION HISTORY BESIDE IT (W1-051). devices.csv says
+    // whether the board is zeroed NOW; a current read last month was taken
+    // under whatever zero existed then. One row per Config read lets a reader
+    // place every amp figure against the zero, trims and ADC integrity state
+    // it was measured under. Written whenever any device in scope has a row.
+    const cal = devices.flatMap((dv) => (d.calibration?.[dv.device_id] ?? []).map((c) => ({ dv, c })));
+    if (cal.length) {
+      const cl = [row('device_id', 'file_stem', 'read_at_iso', 'read_at', 'calibrated_at_iso',
+        'volts_calibrated', 'zeroed', 'zero_temp_C', 'shunt_micro_ohm', 'v_gain_ppm', 'v_offset_uv',
+        'zero_counts', 'crc_proven', 'crc_enforced', 'crc_bad', 'reinits')];
+      for (const { dv, c } of cal) {
+        cl.push(row(dv.device_id, nameFor(dv.device_id), iso(c.read_at), c.read_at, iso(c.calibrated_at),
+          c.volts_calibrated, c.zeroed, c.zero_temp_c, c.shunt_micro_ohm, c.v_gain_ppm, c.v_offset_uv,
+          c.zero_counts, c.crc_proven, c.crc_enforced, c.crc_bad, c.reinits));
+      }
+      add('calibration.csv', cl.join('\n'), cal.length);
+    }
   }
 
   // A crank's own battery, by its attribution - never "the vehicle's newest",
@@ -797,6 +827,14 @@ function readme(
     '                    is an inference by elimination, not an observation.',
     '                    Blank everywhere = firmware before 0.29 (not reported).',
     '  zeroed            devices.csv: 1 zeroed, 0 not, blank = never read',
+    '  calibration.csv   one row per Config read (read_at is the PHONE clock):',
+    '                    the zero and its board temperature, the voltage trims,',
+    '                    calibrated_at (blank = never bench-calibrated) and, from',
+    '                    firmware 0.28, the ADC integrity counters - crc_proven',
+    '                    / crc_enforced 1 or 0, crc_bad bad frames and reinits',
+    '                    since boot, zero_counts the zero in raw counts. Blank =',
+    '                    not reported by that firmware, never zero. Match a',
+    '                    current to the newest row at or before its time.',
     '  last_error_code   devices.csv: the reset reason code at the last status',
     '                    read; 0 or blank = not reported',
     '  empty cell        not recorded, which is not the same as zero.',

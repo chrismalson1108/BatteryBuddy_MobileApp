@@ -1770,6 +1770,26 @@ export async function latestDeviceCalibration(deviceId: string): Promise<DeviceC
     'SELECT * FROM device_calibration WHERE device_id = ? ORDER BY read_at DESC LIMIT 1', [deviceId]);
 }
 
+/**
+ * Calibration snapshots past `sinceReadAt` (exclusive), oldest first, for the
+ * cloud push. Oldest first and paged so a partial push still advances its
+ * watermark, as every other series does.
+ */
+export async function deviceCalibrationForSync(
+  deviceId: string, sinceReadAt = 0, limit = 5000,
+): Promise<DeviceCalibrationRow[]> {
+  return (await db()).getAllAsync<DeviceCalibrationRow>(
+    `SELECT device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
+            v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits
+       FROM device_calibration WHERE device_id = ? AND read_at > ? ORDER BY read_at ASC LIMIT ?`,
+    [deviceId, sinceReadAt, limit]);
+}
+
+/** Every snapshot for a board, oldest first: the export's calibration.csv. */
+export async function listDeviceCalibration(deviceId: string): Promise<DeviceCalibrationRow[]> {
+  return deviceCalibrationForSync(deviceId, -1, 1_000_000);
+}
+
 /* --------------------------- location (v10) ----------------------------- */
 
 export interface LocationPoint {

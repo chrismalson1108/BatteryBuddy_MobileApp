@@ -52,3 +52,13 @@ comment on column public.link_events.ds_since_connect is
   'Deciseconds from the last BLE connect to the death, DeviceInfo bytes 26-27; 65534 = at least that. NULL = not connected at death, or not reported.';
 comment on column public.link_events.ds_since_bulk is
   'Deciseconds from the last bulk (sync) request to the death, DeviceInfo bytes 28-29; 65534 = at least that. NULL = no request this session, or not reported.';
+
+-- !! AND TWO COMMENTS THE SAME BUILD MAKES FALSE. 20261001170000 (already
+-- applied) described device_calibration as "Not pushed by JS build 38" and
+-- devices.js_build as having no writer. The build that sends the crash report
+-- also pushes both (sync.ts pushCalibration, deviceRow js_build), so the
+-- catalogue is corrected here rather than by editing an applied migration.
+comment on table public.device_calibration is
+  'One row per Config read: the calibration and ADC frame-integrity state the board reported at that moment, so any sample or crank can be traced to the zero and trims it was measured under. Owner-scoped. Pushed by the app from JS build 38 (sync.ts pushCalibration), watermarked on read_at.';
+comment on column public.devices.js_build is
+  'JS_BUILD (src/version.ts) of the app that last pushed this row. NULL = pushed by a build before the writer existed.';

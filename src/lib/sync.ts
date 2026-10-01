@@ -52,6 +52,7 @@ import {
   WAVEFORM_PULL_PER_RUN, pullSince,
 } from '../domain/syncWindows';
 import { hourFloor } from '../domain/plausibility';
+import { JS_BUILD } from '../version';
 
 export { isTransportFailure };
 
@@ -682,7 +683,7 @@ function cloudEstimatorRow(r: any): DB.EstimatorStateRow {
  * ------------------------------------------------------------------------ */
 
 async function pushDevices(ownerId: string, devices: DB.DeviceRow[]): Promise<void> {
-  await upsertChunked('devices', devices.map((d) => deviceRow(d, ownerId)), 'owner_id,device_id');
+  await upsertChunked('devices', devices.map((d) => deviceRow(d, ownerId, JS_BUILD)), 'owner_id,device_id');
 }
 
 /**
@@ -693,7 +694,7 @@ async function pushDevices(ownerId: string, devices: DB.DeviceRow[]): Promise<vo
  * a phone that did wrote (appA:APP-02), which is the same COALESCE rule
  * upsertDevice applies locally.
  */
-export const deviceRow = (d: DB.DeviceRow, ownerId: string): Row => ({
+export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | null = null): Row => ({
   device_id: d.device_id, owner_id: ownerId, vehicle_id: d.vehicle_id,
   label: d.label, firmware: d.firmware, hardware: d.hardware,
   transport: d.transport, last_seen_at: d.last_seen_at,
@@ -702,6 +703,10 @@ export const deviceRow = (d: DB.DeviceRow, ownerId: string): Row => ({
     clock_epoch_s: d.clock_epoch_s, clock_uptime_ms: d.clock_uptime_ms,
     free_heap: d.free_heap, last_error_code: d.last_error_code,
   }),
+  // The app build that wrote this row (20261001170000). With firmware beside
+  // it, every later measurement is dated to a known pair of code versions.
+  // pushDevices passes JS_BUILD; absent when not given, like the health set.
+  ...known({ js_build: jsBuild }),
 });
 
 /**
@@ -758,6 +763,42 @@ export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string): Row => (
     park_rest_net: r.park_rest_net == null ? null : r.park_rest_net !== 0,
     min_free_heap: r.min_free_heap,
   }),
+});
+
+/**
+ * ⚠️ THE CALIBRATION A READING WAS TAKEN UNDER, WHICH USED TO STAY ON THE
+ * PHONE (W1-051). One row per Config read: the zero and its temperature, the
+ * trims, and on 0.28 the ADC's frame-integrity counters. A current or an
+ * amp-hour figure in the mirror is only defensible next to the zero state it
+ * was measured under; kept locally, that provenance went with the phone.
+ * Watermarked on read_at (the PHONE's clock) like the other series; the
+ * hour of overlap re-sends a snapshot re-read within the same second, which
+ * the local INSERT OR REPLACE can rewrite.
+ */
+async function pushCalibration(ownerId: string, deviceId: string): Promise<void> {
+  const mark = await DB.syncWatermark('calibration', deviceId);
+  const rows = await DB.deviceCalibrationForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
+  if (!rows.length) return;
+  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId)), 'owner_id,device_id,read_at');
+  await DB.setSyncWatermark('calibration', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
+}
+
+/**
+ * One calibration snapshot as the mirror stores it: an explicit column list,
+ * and the four flags converted from SQLite's 0/1 to real booleans. NULL stays
+ * NULL - a 0.22-0.27 board did not report the 0.28 fields, and "false" or
+ * "0 bad frames" would be a measurement nobody made.
+ */
+export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: r.device_id, read_at: r.read_at,
+  calibrated_at: r.calibrated_at,
+  volts_calibrated: r.volts_calibrated == null ? null : r.volts_calibrated !== 0,
+  zeroed: r.zeroed == null ? null : r.zeroed !== 0,
+  zero_temp_c: r.zero_temp_c, shunt_micro_ohm: r.shunt_micro_ohm,
+  v_gain_ppm: r.v_gain_ppm, v_offset_uv: r.v_offset_uv, zero_counts: r.zero_counts,
+  crc_proven: r.crc_proven == null ? null : r.crc_proven !== 0,
+  crc_enforced: r.crc_enforced == null ? null : r.crc_enforced !== 0,
+  crc_bad: r.crc_bad, reinits: r.reinits,
 });
 
 /**
@@ -1138,6 +1179,13 @@ export async function syncToCloud(): Promise<SyncResult> {
       await pushEstimatorState(ownerId, dev.device_id);
     } catch (e: any) {
       failures.push(`estimator: ${e?.message ?? String(e)}`);
+    }
+  }
+  for (const dev of devices) {
+    try {
+      await pushCalibration(ownerId, dev.device_id);
+    } catch (e: any) {
+      failures.push(`calibration: ${e?.message ?? String(e)}`);
     }
   }
   for (const dev of devices) {
