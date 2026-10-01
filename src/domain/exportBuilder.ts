@@ -22,6 +22,8 @@ import { has, inRange } from './exportSelection';
 import { resistanceAt25C, resistanceAt25C_Cdr, ccaFromResistance } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
 import { allRests, ocvEstimates } from './ocvFit';
+import { currentCaveat } from './currentCaveat';
+import { resetReasonLabel } from './resetReason';
 
 export interface ExportInput {
   generatedAt: Date;
@@ -31,18 +33,32 @@ export interface ExportInput {
               archived_at?: number | null }[];
   batteries: { id: string; vehicle_id: string; chemistry: number; rated_cca: number | null;
                rated_ah: number | null; group_size: string | null; brand: string | null;
-               installed_at: number | null; baseline_resistance: number | null }[];
+               installed_at: number | null; baseline_resistance: number | null;
+               removed_at?: number | null }[];
+  /**
+   * Everything the board said about itself. Optional beyond the first four so
+   * a caller holding less still builds; a missing field exports blank.
+   * `zeroed` absent or null is treated as UNZEROED (currentCaveat's rule).
+   */
   devices: { device_id: string; vehicle_id: string | null; firmware: string | null;
-             transport: string }[];
-  /** Keyed by device_id. */
-  cranks: Record<string, CrankEvent[]>;
+             transport: string; label?: string | null; hardware?: string | null;
+             zeroed?: number | null; last_error_code?: number | null;
+             replaced_at?: number | null; clock_epoch_s?: number | null;
+             clock_uptime_ms?: number | null }[];
+  /**
+   * Keyed by device_id. `batteryId` is the crank's own attribution
+   * (crank_events.battery_id), which rowToCrank drops - see gatherExportInput.
+   */
+  cranks: Record<string, (CrankEvent & { batteryId?: string | null })[]>;
   waveforms: Record<string, { seq: number; points: WaveformPoint[] }[]>;
   ocv: Record<string, { epoch_s: number; volts: number; temp_c: number | null;
-                        soc: number | null; rested_s: number }[]>;
+                        soc: number | null; rested_s: number;
+                        soc_method?: string | null }[]>;
   samples: Record<string, { epoch_s: number; volts: number; amps: number;
                             temp_c: number | null; soc: number | null }[]>;
   rollups: Record<string, { hour_s: number; v_min: number; v_max: number; v_avg: number;
-                            a_avg: number; temp_avg: number | null; soc_avg: number | null }[]>;
+                            a_avg: number; temp_avg: number | null; soc_avg: number | null;
+                            a_min?: number | null; a_max?: number | null; n?: number | null }[]>;
   estimator: Record<string, { read_at: number; anchored: number;
                               trip_chg_as: number | null; trip_dsg_as: number | null;
                               gains_chg: string | null; gains_dsg: string | null;
@@ -55,7 +71,9 @@ export interface ExportInput {
                               ocv_extrapolated?: number | null;
                               park_as?: number | null; park_seconds?: number | null;
                               park_rest_as?: number | null; park_rest_seconds?: number | null;
-                              park_open?: number | null }[]>;
+                              park_open?: number | null;
+                              /** 1 = park_rest_as is a signed NET integral (0.28+); 0/null = rectified. */
+                              park_rest_net?: number | null }[]>;
   /**
    * When the PHONE could hear the board, keyed by device_id.
    *
@@ -65,7 +83,8 @@ export interface ExportInput {
    * be fitting through a stretch that was never measured, and nothing in the
    * data would say so.
    */
-  linkEvents?: Record<string, { epoch_s: number; event: string; reason: string | null }[]>;
+  linkEvents?: Record<string, { epoch_s: number; event: string; reason: string | null;
+                                 reset_reason?: number | null; uptime_ms?: number | null }[]>;
   /** Keyed by device_id. Empty unless the user asked for routes. */
   locations?: Record<string, { epoch_s: number; lat: number; lng: number;
                                accuracy_m: number | null; speed_mps: number | null;
@@ -73,12 +92,20 @@ export interface ExportInput {
   alerts: { id: string; vehicle_id: string | null; kind: string; severity: string;
             title: string; body: string | null; created_at: number;
             acknowledged_at: number | null; resolved_at: number | null }[];
+  /**
+   * Reads that came back exactly at their row limit, so older rows may be
+   * missing. The manifest cannot show an absence, so the README names them.
+   */
+  truncated?: { kind: string; device_id: string; limit: number }[];
 }
 
+// ⚠️ CR AS WELL AS LF. A label pasted from a notes app can carry a bare CR,
+// which a strict RFC 4180 reader (and Excel on some platforms) takes as the
+// end of the record - every later field of that row shifts by one (W2-075).
 const esc = (v: unknown): string => {
   if (v == null) return '';
   const s = String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const row = (...cells: unknown[]) => cells.map(esc).join(',');
 
@@ -95,7 +122,14 @@ const xml = (v: unknown): string => String(v ?? '')
 /** Wire values from ocvw::Method, spelled out so a spreadsheet is readable. */
 const OCV_METHOD: Record<number, string> = {
   0: 'none', 1: 'extrapolated_65min', 2: 'true_rested_12h',
+  // ocvw::Method::SettledTerminal (firmware 0.28): the three windows were too
+  // flat to fit, so the 65-minute terminal voltage was published as measured.
+  3: 'settled terminal voltage at 65 min (curve too flat to fit)',
 };
+
+/** CFlag bits, for the README. Kept beside the column rather than in a header. */
+const CFLAG_DOC = 'bit0 current clipped, bit1 waveform stored, bit2 temperature valid, '
+  + 'bit3 rest uncertain, bit4 no start, bit5 pre sign fix, bit6 samples lost';
 
 const iso = (e: number | null | undefined) =>
   e == null || e === 0 ? '' : new Date(e * 1000).toISOString();
@@ -175,6 +209,8 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   const nameFor = (deviceId: string) => stems.get(deviceId) ?? slug(deviceId);
 
   const counts: string[] = [];
+  /** Things the manifest cannot express: a file NOT written, and why. */
+  const notes: string[] = [];
   const add = (name: string, body: string, n: number) => {
     out.push(textEntry(name, body));
     counts.push(`${name}  ${n} row${n === 1 ? '' : 's'}`);
@@ -190,14 +226,43 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
 
   if (has(sel, 'batteries')) {
     const bs = d.batteries.filter((b) => wantedIds.has(b.vehicle_id));
+    // removed_at is what splits one vehicle's cranks between its batteries.
     const lines = [row('id', 'vehicle_id', 'chemistry', 'rated_cca', 'rated_ah',
-                       'group_size', 'brand', 'installed_at_iso', 'baseline_resistance_ohm')];
+                       'group_size', 'brand', 'installed_at_iso', 'baseline_resistance_ohm',
+                       'removed_at_iso')];
     for (const b of bs) {
       lines.push(row(b.id, b.vehicle_id, b.chemistry, b.rated_cca, b.rated_ah,
-                     b.group_size, b.brand, iso(b.installed_at), b.baseline_resistance));
+                     b.group_size, b.brand, iso(b.installed_at), b.baseline_resistance,
+                     iso(b.removed_at)));
     }
     add('batteries.csv', lines.join('\n'), bs.length);
   }
+
+  // ⚠️ ALWAYS WRITTEN WHEN A DEVICE IS IN SCOPE, NOT A SELECTABLE KIND. It is
+  // the provenance of every per-device file: bucket_ms, i_at_vmin and the
+  // phase timings are blank on old firmware and populated on new, the zero
+  // state decides whether a current can be believed, and the clock pair is
+  // what a reader needs to place a board timestamp. Without it none of that
+  // is recoverable from the archive (W2-071).
+  if (devices.length) {
+    const lines = [row('device_id', 'vehicle_id', 'file_stem', 'label', 'firmware', 'hardware',
+                       'transport', 'zeroed', 'last_error_code', 'reset_reason',
+                       'replaced_at_iso', 'clock_epoch_s', 'clock_uptime_ms')];
+    for (const dv of devices) {
+      lines.push(row(dv.device_id, dv.vehicle_id, nameFor(dv.device_id), dv.label, dv.firmware,
+        dv.hardware, dv.transport, dv.zeroed == null ? '' : (dv.zeroed === 1 ? 1 : 0),
+        dv.last_error_code,
+        resetReasonLabel(dv.last_error_code ?? 0, dv.firmware).label,
+        iso(dv.replaced_at), dv.clock_epoch_s, dv.clock_uptime_ms));
+    }
+    add('devices.csv', lines.join('\n'), devices.length);
+  }
+
+  // A crank's own battery, by its attribution - never "the vehicle's newest",
+  // which is what batteryHistory's installed_at DESC order made the old
+  // lookup return for every crank of a two-battery vehicle.
+  const ratedFor = (batteryId: string | null | undefined) =>
+    batteryId ? d.batteries.find((b) => b.id === batteryId)?.rated_cca ?? null : null;
 
   if (has(sel, 'cranks')) {
     for (const dv of devices) {
@@ -205,27 +270,34 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         .filter((c) => inRange(sel, c.epochS))
         .filter((c) => !sel.crankSeqs || sel.crankSeqs.includes(c.seq));
       if (!all.length) continue;
-      const rated = d.batteries.find((b) => b.vehicle_id === dv.vehicle_id)?.rated_cca ?? null;
       const lines = [row(
         // --- as measured, straight off the device -------------------------
         'seq', 'epoch_iso', 'uptime_ms', 'v_rest_V', 'v_min_V', 'v_max_V',
         'i_peak_A', 'i_at_vmin_A', 'i_max_A', 'duration_ms', 'temp_C',
         'r_int_ohm_RAW', 'sample_count', 'bucket_ms', 'pre_points',
+        'flags', 't_vmin_ms', 't_ipeak_ms', 't_recover_ms', 't_catch_ms',
         // --- derived, each next to the assumption behind it ---------------
         'r_int_at25_arrhenius_ohm', 'r_int_at25_cdr_ohm',
-        'cca_est_device', 'cca_from_r_arrhenius', 'rated_cca',
+        'cca_est_device', 'cca_from_r_arrhenius',
+        // --- which battery it was, and that battery's rating -------------
+        'battery_id', 'rated_cca',
       )];
       for (const c of all) {
-        const t = c.tempC ?? 25;
+        // ⚠️ NO TEMPERATURE, NO NORMALISATION. These used `tempC ?? 25`, which
+        // wrote the raw value under an "at25" header as if it had been
+        // normalised; blank is the honest cell (X-07, tightened).
+        const t = c.tempC != null && Number.isFinite(c.tempC) ? c.tempC : null;
+        const derive = c.rInt > 0 && t != null;
         lines.push(row(
           c.seq, iso(c.epochS), c.uptimeMs, c.vRest, c.vMin, c.vMax,
           c.iPeak, c.iAtVmin, c.iMax, c.durationMs, c.tempC,
           c.rInt, c.sampleCount, c.bucketMs, c.prePoints,
-          c.rInt > 0 ? ohm7(resistanceAt25C(c.rInt, t)) : '',
-          c.rInt > 0 ? ohm7(resistanceAt25C_Cdr(c.rInt, t)) : '',
+          c.flags, c.tVminMs, c.tIpeakMs, c.tRecoverMs, c.tCatchMs,
+          derive ? ohm7(resistanceAt25C(c.rInt, t!)) : '',
+          derive ? ohm7(resistanceAt25C_Cdr(c.rInt, t!)) : '',
           c.ccaEst,
-          c.rInt > 0 ? ccaFromResistance(c.rInt, t) : '',
-          rated,
+          derive ? ccaFromResistance(c.rInt, t!) : '',
+          c.batteryId ?? '', ratedFor(c.batteryId),
         ));
       }
       add(`cranks/${nameFor(dv.device_id)}.csv`, lines.join('\n'), all.length);
@@ -255,7 +327,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         if (has(sel, 'graphs')) {
           // Everything the crank screen shows, ON the chart — this is the
           // difference between a picture of a squiggle and a measurement.
-          const rated = d.batteries.find((b) => b.vehicle_id === dv.vehicle_id)?.rated_cca ?? null;
+          const rated = ratedFor(c?.batteryId);
           out.push(textEntry(`graphs/${stem}.svg`, waveformSvg(w.points, stem, {
             epochIso: iso(c?.epochS), tempC: c?.tempC ?? null,
             vRest: c?.vRest, vMin: c?.vMin, iPeak: c?.iPeak,
@@ -277,8 +349,15 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const rows = (d.ocv[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s))
         .sort((a, b) => a.epoch_s - b.epoch_s);
       if (!rows.length) continue;
-      const lines = [row('epoch_iso', 'volts_RAW', 'temp_C', 'rested_s', 'soc_device_pct')];
-      for (const r of rows) lines.push(row(iso(r.epoch_s), r.volts, r.temp_c, r.rested_s, pct(r.soc)));
+      // soc_method names the OCV -> SoC curve that produced soc_device_pct. A
+      // stored soc is never recomputed, so a row written before the BCI table
+      // (soc_method NULL) is the superseded curve and is labelled as such.
+      const lines = [row('epoch_iso', 'volts_RAW', 'temp_C', 'rested_s', 'soc_device_pct',
+                         'soc_method')];
+      for (const r of rows) {
+        lines.push(row(iso(r.epoch_s), r.volts, r.temp_c, r.rested_s, pct(r.soc),
+                       r.soc_method ?? 'legacy-table'));
+      }
       add(`ocv/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
       // The same readings as a labelled chart, when graphs were asked for.
       if (has(sel, 'graphs')) {
@@ -300,8 +379,12 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       // rather than as "nothing happened".
       const le = d.linkEvents?.[dv.device_id] ?? [];
       if (le.length) {
-        const ll = [row('epoch_s', 'iso', 'event', 'reason')];
-        for (const e of le) ll.push(row(e.epoch_s, iso(e.epoch_s), e.event, e.reason));
+        // reset_reason / uptime_ms on an 'up' tell a reboot from a radio drop:
+        // esp_reset_reason() as the board reported it (blank = not reported).
+        const ll = [row('epoch_s', 'iso', 'event', 'reason', 'reset_reason', 'uptime_ms')];
+        for (const e of le) {
+          ll.push(row(e.epoch_s, iso(e.epoch_s), e.event, e.reason, e.reset_reason, e.uptime_ms));
+        }
         add(`samples/${nameFor(dv.device_id)}-link.csv`, ll.join('\n'), le.length);
       }
     }
@@ -311,9 +394,14 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
     for (const dv of devices) {
       const rows = (d.rollups[dv.device_id] ?? []).filter((r) => inRange(sel, r.hour_s));
       if (!rows.length) continue;
-      const lines = [row('hour_iso', 'v_min', 'v_max', 'v_avg', 'a_avg', 'temp_avg_C', 'soc_avg_pct')];
+      // hour_s raw beside the ISO form, so an undated bucket (hour_s 0, from
+      // before the board's clock was set) is visible as a 0 rather than a
+      // blank, and n says how many samples each hour summarises (W2-075).
+      const lines = [row('hour_iso', 'hour_s', 'n', 'v_min', 'v_max', 'v_avg',
+                         'a_min', 'a_max', 'a_avg', 'temp_avg_C', 'soc_avg_pct')];
       for (const r of rows) {
-        lines.push(row(iso(r.hour_s), r.v_min, r.v_max, r.v_avg, r.a_avg, r.temp_avg, pct(r.soc_avg)));
+        lines.push(row(iso(r.hour_s), r.hour_s, r.n, r.v_min, r.v_max, r.v_avg,
+                       r.a_min, r.a_max, r.a_avg, r.temp_avg, pct(r.soc_avg)));
       }
       add(`rollups/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
     }
@@ -342,7 +430,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // on the same row, and a quiescent mean computed from park_as instead
         // of park_rest_as reads a radio left on as a parasitic fault.
         'park_as', 'park_seconds', 'park_rest_as', 'park_rest_seconds',
-        'park_quiescent_mean_mA', 'park_open')];
+        'park_quiescent_mean_mA', 'park_rest_semantics', 'park_open')];
       const four = (j: string | null) => {
         try { const a = JSON.parse(j ?? '[]'); return [0, 1, 2, 3].map((i) => a?.[i] ?? ''); }
         catch { return ['', '', '', '']; }
@@ -364,6 +452,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           (r.park_rest_as != null && r.park_rest_seconds != null && r.park_rest_seconds > 0)
             ? (-r.park_rest_as / r.park_rest_seconds * 1000).toFixed(1)
             : '',
+          // ⚠️ 'rectified' UNLESS THE BOARD SAID 'net'. Before 0.28 park_rest_as
+          // counted discharge passes only, so its mean is an UPPER BOUND that
+          // noise inflates; 0.28 integrates both signs. Not reported is read
+          // as rectified, the direction that refuses to accuse the car.
+          r.park_rest_net === 1 ? 'net' : 'rectified',
           r.park_open == null ? '' : (r.park_open ? 1 : 0)));
       }
       add(`estimator/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
@@ -376,7 +469,14 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
        * during one. `measured_12h_v` is blank until a rest runs past twelve
        * hours, and a blank there is the honest state: nothing to score against
        * yet, rather than a zero that would flatter every method equally. */
-      const rests = allRests(d.samples[dv.device_id] ?? []);
+      // ⚠️ BUILT FROM THE SLOW LOG. With no samples for this device there is
+      // nothing to find rests in, and the file's absence used to be silent.
+      const samplesHere = d.samples[dv.device_id] ?? [];
+      if (!samplesHere.length) {
+        notes.push(`ocv_methods/${nameFor(dv.device_id)}.csv not built: no slow log (samples) `
+          + 'was loaded for this device, and the rests it scores are found in the slow log.');
+      }
+      const rests = allRests(samplesHere);
       if (rests.length) {
         const ll = [row('rest_started_iso', 'rest_minutes', 'method', 'ocv_12h_v_at_25c',
                         'fit_rms_mv', 'measured_12h_v', 'error_mv')];
@@ -392,7 +492,8 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
               (truth != null && e.volts != null) ? ((e.volts - truth) * 1000).toFixed(1) : ''));
           }
         }
-        add(`ocv_methods/${nameFor(dv.device_id)}.csv`, ll.join('\n'), rests.length);
+        // Rows WRITTEN - one per rest per method - not rests (W2-073).
+        add(`ocv_methods/${nameFor(dv.device_id)}.csv`, ll.join('\n'), ll.length - 1);
       }
     }
   }
@@ -402,6 +503,10 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const rows = (d.locations?.[dv.device_id] ?? []).filter((r) => inRange(sel, r.epoch_s));
       if (!rows.length) continue;
       const log = d.samples[dv.device_id] ?? [];
+      if (!log.length) {
+        notes.push(`locations/${nameFor(dv.device_id)}.csv: volts and amps are blank on every `
+          + 'row because no slow log (samples) was loaded for this device to join against.');
+      }
 
       // !! THE CURRENT IS JOINED BY TIME AND LEFT BLANK WHEN NOTHING IS CLOSE.
       // The two streams run at different rates, so a row-for-row pairing drifts
@@ -425,10 +530,20 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       // !! GPX BESIDE THE CSV. A CSV of coordinates opens in a spreadsheet and
       // nowhere else; GPX opens in every mapping tool there is, which is what
       // makes the route checkable by somebody who does not have this app.
+      //
+      // ⚠️ THE TRACK IS NAMED FOR THE VEHICLE, NOT THE DEVICE ID. Several
+      // tracks loaded at once were indistinguishable as `441d644f733a`. The
+      // raw name (xml-escaped, not slugged) with the device id kept in <desc>.
+      // accuracy_m is NOT written to <hdop>: that is a unitless dilution of
+      // precision, not a radius in metres. GPX 1.1 has no speed element, so
+      // speed and accuracy stay in the CSV (W2-077).
+      const vName = dv.vehicle_id ? d.vehicles.find((x) => x.id === dv.vehicle_id)?.name : null;
       const gpx = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<gpx version="1.1" creator="BatteryBuddy" xmlns="http://www.topografix.com/GPX/1/1">',
-        `  <trk><name>${xml(dv.device_id)}</name><trkseg>`,
+        `  <metadata><time>${d.generatedAt.toISOString()}</time></metadata>`,
+        `  <trk><name>${xml(vName || dv.device_id)}</name>`
+          + `<desc>BatteryBuddy device ${xml(dv.device_id)}</desc><trkseg>`,
         ...rows.map((r) =>
           `    <trkpt lat="${r.lat}" lon="${r.lng}">` +
           (r.altitude_m != null ? `<ele>${r.altitude_m}</ele>` : '') +
@@ -455,7 +570,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   // ⚠️ THE README IS BUILT LAST BECAUSE IT LISTS WHAT WAS ACTUALLY WRITTEN.
   // An export whose manifest is composed up front describes what was intended,
   // which is exactly the wrong thing when a section came back empty.
-  out.unshift(textEntry('README.txt', readme(sel, d, counts)));
+  out.unshift(textEntry('README.txt', readme(sel, d, devices, counts, notes)));
 
   // ⚠️ REFUSED, NOT WRITTEN, IF ANY TWO ENTRIES SHARE A NAME. deviceStems makes
   // that impossible today; this is what stops a future section from bringing
@@ -469,8 +584,35 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
   return out;
 }
 
-function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string {
+function readme(
+  sel: ExportSelection, d: ExportInput, devices: ExportInput['devices'],
+  counts: string[], notes: string[],
+): string {
   const sim = d.devices.filter((x) => x.transport === 'sim').map((x) => x.device_id);
+  // ⚠️ ONE BLOCK PER UNZEROED DEVICE, AT THE TOP. The amplifier's worst-case
+  // offset through the shunt is +/-200 mA - ten times a 20 mA parked-draw
+  // figure - and the archive is what a professor, a co-author or a later
+  // analysis reads instead of the app. A current that cannot be told from
+  // its offset must say so where it is read (W2-068). currentCaveat() is the
+  // same sentence every screen uses, so the two cannot disagree.
+  const unzeroed: string[] = [];
+  for (const dv of devices) {
+    const caveat = currentCaveat(dv.zeroed ?? null);
+    if (!caveat) continue;
+    unzeroed.push(
+      `CURRENT NOT ZEROED - device ${dv.device_id}${dv.zeroed == null ? ' (zero state never read)' : ''}:`,
+      `  ${caveat}`,
+      '  The current channel has never been zeroed on this board; the worst-case',
+      '  offset is +/-200 mA. Until zero is run with the vehicle cable off the',
+      '  busbar it applies to amps (samples, locations), a_min, a_max and a_avg',
+      '  (rollups), and park_as, park_rest_as, park_quiescent_mean_mA, trip_chg_As',
+      '  and trip_dsg_As (estimator) - an amp-second integral carries it per second.',
+      '  Crank currents are hundreds of amps, so it is negligible there.',
+    );
+  }
+  const truncated = (d.truncated ?? []).map((t) =>
+    `TRUNCATED: the ${t.kind} read for device ${t.device_id} hit its ${t.limit}-row limit;`
+    + ' the oldest rows may be missing from this archive.');
   return [
     'BatteryBuddy export',
     `generated       ${d.generatedAt.toISOString()}`,
@@ -482,9 +624,39 @@ function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string 
     sim.length
       ? `WARNING: ${sim.length} device(s) are SIMULATED, not measurements: ${sim.join(', ')}`
       : '',
+    ...unzeroed,
+    ...truncated,
     '',
     'Files',
     ...counts.map((c) => '  ' + c),
+    ...(notes.length ? ['Not written, or written incomplete', ...notes.map((n) => '  ' + n)] : []),
+    '',
+    // ⚠️ TWO CLOCKS, ONE `_iso` NAMESPACE. Nothing said which file came from
+    // which, and the locations join pairs across them (W2-072).
+    'Clocks',
+    '  samples, ocv, cranks, rollups and estimator rows are stamped by the board',
+    '  clock, which the phone sets on every connect. After a reboot that loses',
+    '  it, a board stamps from the last time it was set until the next connect,',
+    '  so such rows can sit hours in the past; devices.csv carries the last',
+    '  clock_epoch_s / clock_uptime_ms pair the phone read. locations and',
+    '  samples/*-link.csv are stamped by the phone clock. The volts and amps on a',
+    '  locations row are the nearest sample within 90 s, joined ACROSS the two',
+    '  clocks. An epoch of 0 (blank _iso) is a row from before the board clock',
+    '  was set; a date filter keeps those rather than dropping them.',
+    '',
+    'Crank caveats',
+    '  Every current scales linearly with the shunt, a chosen 100 uOhm that has',
+    '  not been verified against a clamp meter; the currents, r_int and every',
+    '  CCA move with it.',
+    '  temp_C is the BOARD temperature (the sensor on the PCB), not the',
+    '  electrolyte, and both normalisations below use it as if it were.',
+    '  cca_est_device is the board\'s (v_rest - 7.2 V) / r_int, i.e. a',
+    '  5.4 V endpoint, no derate (Sampler.cpp:329), on the raw r_int.',
+    '  cca_from_r_arrhenius is the app\'s rule of thumb, 2.268 / R25',
+    '  = (12.6 - 7.2) V x 0.42 derate / R25, with R25 the',
+    '  CDR-normalised resistance (the column keeps its historical name). The',
+    '  two are on different bases, about 1/0.42 apart, and are NOT comparable.',
+    '  Neither is a rated CCA, which is 30 s of discharge at -18 C.',
     '',
     'Units and conventions',
     '  volts             V at the battery terminals',
@@ -499,6 +671,8 @@ function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string 
     '                    These two agree at 25 C and diverge sharply away from',
     '                    it - about 15 points of SOH at 38 C, 44 at 60 C. Both',
     '                    are given so either can be checked against the other.',
+    '                    Both are blank when the crank has no temperature,',
+    '                    rather than computed at an assumed 25 C.',
     '  t_ms              ms from the TRIGGER. NEGATIVE values are the pre-trigger',
     '                    history the board keeps so the start of the dip is',
     '                    captured; pre_points on the crank row is how many.',
@@ -509,6 +683,32 @@ function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string 
     '                    rounded to whole ms, so several points share a value;',
     '                    for those use (index - pre_points) x the bucket the',
     '                    firmware ran at.',
+    '  uptime_ms         board millis() at the event; restarts at every boot',
+    '  v_rest_V v_min_V v_max_V  rest before the crank, lowest during it, highest',
+    '                    after (the alternator); blank where the firmware did',
+    '                    not report it',
+    '  i_peak_A i_at_vmin_A i_max_A  peak starter current, the current at the',
+    '                    voltage minimum (the pair r_int is computed from), and',
+    '                    peak charge current after the start',
+    '  duration_ms sample_count  length of the crank and conversions in it',
+    '  bucket_ms         ms per stored waveform point; doubles past 8192 points',
+    `  flags             crank flag bits, decimal: ${CFLAG_DOC}`,
+    '  t_vmin_ms t_ipeak_ms t_recover_ms t_catch_ms  phase times from the trigger',
+    '  battery_id        the battery this crank is attributed to; blank =',
+    '                    unattributed, and then rated_cca is blank too',
+    '  rated_cca         the rating of THAT battery (batteries.csv), not of',
+    '                    whichever battery is fitted now',
+    '  removed_at_iso    when a battery came out; splits a vehicle\'s cranks',
+    '  temp_C (samples)  blank = no sensor reading. Firmware before 0.28 wrote',
+    '                    0 for "no sensor", indistinguishable from 0.00 C.',
+    '  soc_*_pct         percent, 0-100',
+    '  soc_method        the OCV -> SoC curve that produced soc_device_pct at the',
+    '                    time (bci-v1 = the BCI table from 2026-10-01).',
+    '                    legacy-table = written before the column existed, on',
+    '                    the superseded curve. Stored SOC is never recomputed.',
+    '  rested_s          seconds the battery had rested when the reading was taken',
+    '  hour_s n          rollup hour as raw epoch, and the samples it summarises',
+    '  a_min a_max a_avg current envelope and mean over the hour',
     '  trip_*_As         amp-seconds since the trip began, NOT divided by',
     '                    capacity. rated_cca is on the same row so the',
     '                    percentage can be re-derived with any model.',
@@ -522,10 +722,27 @@ function readme(sel: ExportSelection, d: ExportInput, counts: string[]): string 
     '                        V = (V0*V2 - V1^2) / (V0 - 2*V1 + V2)',
     '                      true_rested_12h    - measured directly after a',
     '                        12-hour rest, which is the CDR\'s source of truth',
+    '                      settled terminal voltage at 65 min (curve too flat to',
+    '                        fit) - the windows were too flat to extrapolate, so',
+    '                        the 65-minute reading is given as measured',
     '  ocv_extrapolated  the fit, KEPT even once the 12-hour reading replaced',
     '                    it, so prediction and truth sit on the same row',
     '  ocv_prediction_error_mV  truth minus prediction, filled only when both',
     '                    exist for one rest. This is the 0.3% claim, measured.',
+    '  park_as park_seconds  all charge out while parked, and the time',
+    '  park_rest_as park_rest_seconds  the same over quiescent passes only',
+    '  park_quiescent_mean_mA  -park_rest_as / park_rest_seconds, + = draw',
+    '  park_rest_semantics  net = a signed integral of both directions (firmware',
+    '                    0.28+); rectified = discharge passes only (earlier, or',
+    '                    not reported), so the mean is an upper bound that',
+    '                    sensor noise inflates.',
+    '  accuracy_m speed_mps altitude_m  as the phone\'s location service gave them',
+    '  matched_within_s  seconds between the location and the sample joined to it',
+    '  reset_reason      esp_reset_reason() code on an \'up\' (firmware 0.26+); see',
+    '                    devices.csv reset_reason for the words',
+    '  zeroed            devices.csv: 1 zeroed, 0 not, blank = never read',
+    '  last_error_code   devices.csv: the reset reason code at the last status',
+    '                    read; 0 or blank = not reported',
     '  empty cell        not recorded, which is not the same as zero.',
   ].filter((l) => l !== '').join('\n') + '\n';
 }

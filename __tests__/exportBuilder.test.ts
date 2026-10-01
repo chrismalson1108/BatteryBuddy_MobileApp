@@ -17,7 +17,10 @@ function crank(over: Partial<any> = {}): any {
   return {
     seq: 1, uptimeMs: 1000, epochS: 1_790_000_000, vRest: 12.6, vMin: 9.1, iPeak: -420,
     durationMs: 620, rInt: 0.0062, ccaEst: 540, tempC: 38, sampleCount: 2400,
-    bucketMs: 0.256, vMax: 14.2, iMax: 65, iAtVmin: -395, tVminMs: 40, ...over,
+    bucketMs: 0.256, vMax: 14.2, iMax: 65, iAtVmin: -395, tVminMs: 40,
+    // Attributed to the fixture's one battery. rated_cca now comes from the
+    // crank's OWN battery_id (W2-071), so an unattributed crank has none.
+    batteryId: 'b1', ...over,
   };
 }
 
@@ -68,6 +71,9 @@ describe('the file set follows the selection', () => {
     expect(names(buildExport(all, input()))).toEqual([
       'README.txt', 'alerts.csv', 'batteries.csv',
       'cranks/toyota-grandpa-car.csv',
+      // Written whenever a device is in scope: it is the provenance (firmware,
+      // zero state, clock) of every per-device file (W2-071).
+      'devices.csv',
       'estimator/toyota-grandpa-car.csv',
       'graphs/toyota-grandpa-car-crank-1.svg',
       'graphs/toyota-grandpa-car-resting-voltage.svg',
@@ -375,8 +381,10 @@ describe('drive routes', () => {
 
   const sel = (kinds: any[]): any =>
     ({ vehicleIds: [], kinds, from: null, to: null, crankSeqs: null });
+  // Within locations/ only: devices.csv is now written beside every
+  // per-device section, so a bare '.csv' suffix would match it first.
   const text = (es: any[], suffix: string) =>
-    new TextDecoder().decode(es.find((e) => e.name.endsWith(suffix))!.data);
+    new TextDecoder().decode(es.find((e) => e.name.startsWith('locations/') && e.name.endsWith(suffix))!.data);
 
   it('is NOT in the default selection, because an export gets shared', () => {
     expect(DEFAULT_SELECTION.kinds).not.toContain('locations');
@@ -419,6 +427,11 @@ describe('drive routes', () => {
     expect(gpx).toContain('<trkpt lat="32.5" lon="-92.1">');
     expect(gpx).toContain('<time>1970-01-01T00:16:40.000Z</time>');
     expect(gpx.match(/<trkpt /g) ?? []).toHaveLength(3);
+    // W2-077: the track is named for the vehicle, the device id is kept in
+    // <desc>, and nothing is forced into <hdop> (a unitless DOP, not metres).
+    expect(gpx).toContain('<trk><name>Truck</name><desc>BatteryBuddy device dev1</desc>');
+    expect(gpx).toContain('<metadata><time>2026-09-25T12:00:00.000Z</time></metadata>');
+    expect(gpx).not.toContain('hdop');
     expect(gpx.trimEnd().endsWith('</gpx>')).toBe(true);
   });
 });
@@ -559,5 +572,235 @@ describe('derived resistances carry no false precision (W2-076)', () => {
         ? resistanceAt25C_Cdr(0.00663, 22.5) : resistanceAt25C(0.00663, 22.5), 7);
     }
     expect(t.col(0, 'r_int_ohm_RAW')).toBe('0.00663');
+  });
+});
+
+/* ------------------------------------------------------------------------ *
+ * APP-EXP-2: the archive says where its numbers came from and what they     *
+ * cannot tell you.                                                          *
+ * ------------------------------------------------------------------------ */
+
+/** A 30-minute rest logged once a minute: enough for allRests (>= 20 min). */
+const restSamples = (t0: number) => Array.from({ length: 31 }, (_, i) => ({
+  epoch_s: t0 + i * 60, volts: 12.40 + 0.002 * Math.sqrt(i), amps: -0.05, temp_c: 20, soc: null,
+}));
+
+describe('devices.csv carries the provenance of every other file (W2-071)', () => {
+  const d = input({
+    devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble',
+                label: 'BB-733A', hardware: 'v1', zeroed: 0, last_error_code: 6,
+                replaced_at: null, clock_epoch_s: 1_790_000_000, clock_uptime_ms: 60_000 }],
+  });
+
+  test('exists and names the firmware', () => {
+    const t = table(buildExport(all, d), 'devices.csv');
+    expect(t.col(0, 'device_id')).toBe('dev1');
+    expect(t.col(0, 'firmware')).toBe('0.8.0');
+    for (const c of ['vehicle_id', 'label', 'hardware', 'transport', 'zeroed',
+                     'last_error_code', 'reset_reason', 'replaced_at_iso',
+                     'clock_epoch_s', 'clock_uptime_ms']) expect(t.head).toContain(c);
+    expect(t.col(0, 'clock_epoch_s')).toBe('1790000000');
+  });
+
+  test('the reset reason is named only when the firmware could report one', () => {
+    // 0.8.0 predates 0.26.0, when STATUS byte 28 began carrying the cause.
+    expect(table(buildExport(all, d), 'devices.csv').col(0, 'reset_reason'))
+      .toBe('not reported (firmware before 0.26)');
+    const d26 = input({ devices: [{ ...d.devices[0], firmware: '0.26.0' }] });
+    expect(table(buildExport(all, d26), 'devices.csv').col(0, 'reset_reason'))
+      .toBe('task watchdog (main loop blocked)');
+  });
+});
+
+describe('each crank carries its own battery (W2-071)', () => {
+  const d = input({
+    batteries: [
+      // batteryHistory order: installed_at DESC, so the NEWEST battery is first.
+      { id: 'b2', vehicle_id: 'v1', chemistry: 0, rated_cca: 750, rated_ah: 70, group_size: '35',
+        brand: 'New', installed_at: 1_795_000_000, baseline_resistance: null, removed_at: null },
+      { id: 'b1', vehicle_id: 'v1', chemistry: 0, rated_cca: 600, rated_ah: 60, group_size: '35',
+        brand: 'Old', installed_at: 1_780_000_000, baseline_resistance: 0.005, removed_at: 1_795_000_000 },
+    ],
+    cranks: { dev1: [crank({ seq: 1, batteryId: 'b1' }), crank({ seq: 2, batteryId: 'b2' }),
+                     crank({ seq: 3, batteryId: null })] },
+  });
+  const t = table(buildExport(all, d), 'cranks/toyota-grandpa-car.csv');
+
+  test('battery_id is a column, and rated_cca is that battery\'s, not the newest', () => {
+    expect(t.head).toContain('battery_id');
+    expect([t.col(0, 'battery_id'), t.col(0, 'rated_cca')]).toEqual(['b1', '600']);
+    expect([t.col(1, 'battery_id'), t.col(1, 'rated_cca')]).toEqual(['b2', '750']);
+  });
+
+  test('an unattributed crank has no rating rather than a guessed one', () => {
+    expect([t.col(2, 'battery_id'), t.col(2, 'rated_cca')]).toEqual(['', '']);
+  });
+
+  test('the flags and the four phase timings the single-crank CSV already had', () => {
+    for (const c of ['flags', 't_vmin_ms', 't_ipeak_ms', 't_recover_ms', 't_catch_ms']) {
+      expect(t.head).toContain(c);
+    }
+    expect(t.col(0, 't_vmin_ms')).toBe('40');
+  });
+
+  test('batteries.csv says when each was removed', () => {
+    const b = table(buildExport(all, d), 'batteries.csv');
+    expect(b.head).toContain('removed_at_iso');
+    expect(b.rows.find((r) => r[0] === 'b1')![b.head.indexOf('removed_at_iso')])
+      .toBe(new Date(1_795_000_000 * 1000).toISOString());
+  });
+});
+
+describe('rollups carry their size and their raw hour (W2-071, W2-075)', () => {
+  test('n, hour_s, a_min and a_max are columns', () => {
+    const d = input({ rollups: { dev1: [{ ...input().rollups.dev1[0], a_min: -3.5, a_max: 41.2, n: 120 }] } });
+    const t = table(buildExport(all, d), 'rollups/toyota-grandpa-car.csv');
+    expect(t.col(0, 'n')).toBe('120');
+    expect(t.col(0, 'hour_s')).toBe('1790000000');
+    expect(t.col(0, 'a_min')).toBe('-3.5');
+    expect(t.col(0, 'a_max')).toBe('41.2');
+  });
+});
+
+describe('the README states the caveats a reader needs (W2-068, W2-072)', () => {
+  const readme = (zeroed: number | null) => text(buildExport(all, input({
+    devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble', zeroed }],
+  })), 'README.txt');
+
+  test('an unzeroed board: the +/-200 mA warning names the columns it applies to', () => {
+    const r = readme(0);
+    expect(r).toContain('never been zeroed');
+    expect(r).toContain('200 mA');
+    for (const c of ['amps', 'a_avg', 'park_as', 'park_rest_as', 'park_quiescent_mean_mA',
+                     'trip_chg_As', 'trip_dsg_As']) expect(r).toContain(c);
+  });
+
+  test('an unknown zero state is treated as unzeroed', () => {
+    expect(readme(null)).toContain('never been zeroed');
+  });
+
+  test('a zeroed board carries no such warning', () => {
+    expect(readme(1)).not.toContain('never been zeroed');
+  });
+
+  test('the crank caveats: shunt unverified, board temperature, two CCA bases', () => {
+    const r = readme(1);
+    expect(r).toMatch(/clamp meter/);
+    expect(r).toMatch(/BOARD temperature/);
+    expect(r).toContain('5.4 V endpoint, no derate (Sampler.cpp:329)');
+    expect(r).toContain('2.268');
+  });
+
+  test('says which clock stamped which file', () => {
+    const r = readme(1);
+    expect(r).toContain('board clock');
+    expect(r).toContain('phone clock');
+  });
+});
+
+describe('a bare carriage return cannot split a CSV row (W2-075)', () => {
+  test('a vehicle label containing CR is quoted', () => {
+    const d = input({ vehicles: [{ id: 'v1', name: 'CR only\rlabel', make: null, model: null,
+                                   year: null, vin: null, plate: null }] });
+    expect(text(buildExport(all, d), 'vehicles.csv')).toContain('"CR only\rlabel"');
+  });
+});
+
+describe('the OCV columns say which curve and which method (X-01, X-10)', () => {
+  test('soc_method is exported, and a NULL one is the legacy table', () => {
+    const base = input().ocv.dev1[0];
+    const d = input({ ocv: { dev1: [{ ...base, soc_method: 'bci-v1' },
+                                    { ...base, epoch_s: base.epoch_s + 9000, soc_method: null }] } });
+    const t = table(buildExport(all, d), 'ocv/toyota-grandpa-car.csv');
+    expect(t.col(0, 'soc_method')).toBe('bci-v1');
+    expect(t.col(1, 'soc_method')).toBe('legacy-table');
+  });
+
+  test('ocv_method 3 is spelled out, and the error column stays blank for it', () => {
+    const d = input({ estimator: { dev1: [{ ...input().estimator.dev1[0], ocv_method: 3 }] } });
+    const csv = text(buildExport(all, d), 'estimator/toyota-grandpa-car.csv');
+    expect(csv).toContain('settled terminal voltage at 65 min (curve too flat to fit)');
+    const t = table(buildExport(all, d), 'estimator/toyota-grandpa-car.csv');
+    expect(t.col(0, 'ocv_prediction_error_mV')).toBe('');
+  });
+});
+
+describe('parked draw says what kind of mean it is (X-09)', () => {
+  const est = (over: any) => input({ estimator: { dev1: [{ ...input().estimator.dev1[0],
+    park_rest_as: -36, park_rest_seconds: 1800, ...over }] } });
+
+  test('a 0.28 net integral is labelled net', () => {
+    const t = table(buildExport(all, est({ park_rest_net: 1 })), 'estimator/toyota-grandpa-car.csv');
+    expect(t.col(0, 'park_quiescent_mean_mA')).toBe('20.0');
+    expect(t.col(0, 'park_rest_semantics')).toBe('net');
+  });
+
+  test('older firmware, or not reported, is rectified - an upper bound', () => {
+    for (const v of [0, null, undefined]) {
+      const t = table(buildExport(all, est({ park_rest_net: v })), 'estimator/toyota-grandpa-car.csv');
+      expect(t.col(0, 'park_rest_semantics')).toBe('rectified');
+    }
+    expect(text(buildExport(all, est({})), 'README.txt')).toMatch(/rectified[\s\S]*upper bound/);
+  });
+});
+
+describe('a missing temperature is blank, never 25 C (X-07)', () => {
+  test('a sample with no sensor reading exports an empty temp_C', () => {
+    const d = input({ samples: { dev1: [{ ...input().samples.dev1[0], temp_c: null }] } });
+    expect(table(buildExport(all, d), 'samples/toyota-grandpa-car.csv').col(0, 'temp_C')).toBe('');
+  });
+
+  test('a crank with no temperature has no temperature-normalised figures', () => {
+    // ⚠️ TIGHTENED. These were computed at an assumed 25 C and written under
+    // an "at25" header, i.e. a normalisation that was never done.
+    const t = table(buildExport(all, input({ cranks: { dev1: [crank({ tempC: null })] } })),
+                    'cranks/toyota-grandpa-car.csv');
+    expect(t.col(0, 'temp_C')).toBe('');
+    expect(t.col(0, 'r_int_at25_arrhenius_ohm')).toBe('');
+    expect(t.col(0, 'r_int_at25_cdr_ohm')).toBe('');
+    expect(t.col(0, 'cca_from_r_arrhenius')).toBe('');
+    expect(t.col(0, 'r_int_ohm_RAW')).toBe('0.0062');
+  });
+});
+
+describe('link events carry the board\'s reset cause (APP-02 / X-06)', () => {
+  test('reset_reason and uptime_ms are columns of the link file', () => {
+    const d = input({ linkEvents: { dev1: [
+      { epoch_s: 1_790_000_500, event: 'up', reason: 'reconnected', reset_reason: 9, uptime_ms: 4000 },
+    ] } });
+    const t = table(buildExport(all, d), 'samples/toyota-grandpa-car-link.csv');
+    expect(t.col(0, 'reset_reason')).toBe('9');
+    expect(t.col(0, 'uptime_ms')).toBe('4000');
+  });
+});
+
+describe('sections that depend on the slow log say so when it is missing (W2-073)', () => {
+  test('the ocv_methods row count is rows written, not rests', () => {
+    const d = input({ samples: { dev1: restSamples(1_790_100_000) } });
+    const es = buildExport(all, d);
+    const t = table(es, 'ocv_methods/toyota-grandpa-car.csv');
+    expect(t.rows.length).toBeGreaterThan(1);
+    expect(text(es, 'README.txt'))
+      .toContain(`ocv_methods/toyota-grandpa-car.csv  ${t.rows.length} rows`);
+  });
+
+  test('estimator with no samples loaded: the README says ocv_methods was not built', () => {
+    const r = text(buildExport(all, input({ samples: {} })), 'README.txt');
+    expect(r).toMatch(/ocv_methods.*not built.*slow log/i);
+  });
+
+  test('routes with no samples loaded: the README says volts and amps are blank', () => {
+    const d = input({ samples: {}, locations: { dev1: [
+      { epoch_s: 1_790_000_200, lat: 32.5, lng: -92.1, accuracy_m: 5, speed_mps: 1, altitude_m: 3 }] } });
+    const r = text(buildExport({ ...all, kinds: [...all.kinds, 'locations'] }, d), 'README.txt');
+    expect(r).toMatch(/locations.*volts and amps.*blank.*slow log/i);
+  });
+});
+
+describe('truncated reads are announced (W2-078)', () => {
+  test('a device whose OCV read hit its limit is named in the README', () => {
+    const r = text(buildExport(all, input({ truncated: [{ kind: 'ocv', device_id: 'dev1', limit: 5000 }] })),
+                   'README.txt');
+    expect(r).toMatch(/TRUNCATED.*ocv.*dev1.*5000/);
   });
 });

@@ -93,3 +93,153 @@ describe('crank SVG', () => {
     expect(svg).not.toMatch(/NaN|Infinity/);
   });
 });
+
+/* ------------------------------------------------------------------------ *
+ * What the archive READS (gatherExportInput) and the legacy Settings CSV,   *
+ * against a mocked repository. The builder is pure and tested on its own;  *
+ * these pin the read bounds that decide what reaches it (APP-EXP-2).        *
+ * ------------------------------------------------------------------------ */
+
+jest.mock('../src/db', () => ({
+  listAllVehicles: jest.fn(), listDevices: jest.fn(), batteryHistory: jest.fn(),
+  currentBattery: jest.fn(), listCranks: jest.fn(), listCranksForSyncSince: jest.fn(),
+  waveformSeqs: jest.fn(), getWaveform: jest.fn(), listOcv: jest.fn(), listSamples: jest.fn(),
+  listLinkEvents: jest.fn(), listRollups: jest.fn(), listEstimatorState: jest.fn(),
+  listLocations: jest.fn(), listAlerts: jest.fn(),
+}));
+/** What writeAndShare handed the File API ('mock' prefix: jest.mock may close over it). */
+const mockWritten: string[] = [];
+jest.mock('expo-file-system', () => ({
+  Paths: { cache: { uri: 'file:///cache/' } },
+  File: class { delete() {} create() {}
+                write(b: any) { mockWritten.push(typeof b === 'string' ? b : `<${b.length} bytes>`); } },
+}));
+jest.mock('expo-sharing', () => ({ isAvailableAsync: async () => false, shareAsync: async () => {} }));
+
+/* eslint-disable @typescript-eslint/no-var-requires */
+const DBM = require('../src/db') as Record<string, jest.Mock>;
+const { gatherExportInput, exportCsv } = require('../src/lib/export');
+const { buildExport } = require('../src/domain/exportBuilder');
+const { DEFAULT_SELECTION } = require('../src/domain/exportSelection');
+
+const VEH = { id: 'v1', name: 'Toyota grandpa car', make: 'Toyota', model: null, year: null,
+              vin: null, plate: null, archived_at: null };
+const DEV = { device_id: '441d644f733a', vehicle_id: 'v1', label: null, firmware: '0.25.0',
+              hardware: null, transport: 'ble', zeroed: 0, last_error_code: 0, replaced_at: null,
+              clock_epoch_s: null, clock_uptime_ms: null };
+
+function seedRepo(over: Partial<Record<string, any>> = {}) {
+  for (const m of Object.values(DBM)) m.mockReset();
+  DBM.listAllVehicles.mockResolvedValue([VEH]);
+  DBM.listDevices.mockResolvedValue([DEV]);
+  DBM.batteryHistory.mockResolvedValue([]);
+  DBM.currentBattery.mockResolvedValue(null);
+  DBM.listCranks.mockResolvedValue([]);
+  DBM.listCranksForSyncSince.mockResolvedValue([]);
+  DBM.waveformSeqs.mockResolvedValue(new Set());
+  DBM.getWaveform.mockResolvedValue(null);
+  DBM.listOcv.mockResolvedValue([]);
+  DBM.listSamples.mockResolvedValue([{ epoch_s: 1_790_000_000, volts: 12.5, amps: -0.1, temp_c: 20, soc: null }]);
+  DBM.listLinkEvents.mockResolvedValue([]);
+  DBM.listRollups.mockResolvedValue([]);
+  DBM.listEstimatorState.mockResolvedValue([]);
+  DBM.listLocations.mockResolvedValue([]);
+  DBM.listAlerts.mockResolvedValue([]);
+  for (const [k, v] of Object.entries(over)) DBM[k].mockImplementation(v);
+  mockWritten.length = 0;
+}
+const sel = (kinds: string[]) => ({ ...DEFAULT_SELECTION, kinds });
+
+describe('gatherExportInput reads what the selection depends on (W2-073, W2-074)', () => {
+  test('estimator without samples: the slow log is read, unbounded, and not written', async () => {
+    seedRepo();
+    const s = sel(['estimator']);
+    const d = await gatherExportInput(s, 'test');
+    // ocv_methods and the locations join are built from the slow log, so it is
+    // loaded for them; the upper bound is open, never "the phone's now".
+    expect(DBM.listSamples).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
+    expect(DBM.listLinkEvents).not.toHaveBeenCalled();
+    const names = buildExport(s, d).map((e: any) => e.name);
+    expect(names.some((n: string) => n.startsWith('samples/'))).toBe(false);
+  });
+
+  test('routes without samples load the slow log too, for the volts/amps join', async () => {
+    seedRepo();
+    await gatherExportInput(sel(['locations']), 'test');
+    expect(DBM.listSamples).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
+  });
+
+  test('samples selected: the slow log and its link events, both unbounded above', async () => {
+    seedRepo();
+    await gatherExportInput(sel(['samples']), 'test');
+    expect(DBM.listSamples).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
+    expect(DBM.listLinkEvents).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
+  });
+
+  test('neither: no slow log read at all', async () => {
+    seedRepo();
+    await gatherExportInput(sel(['vehicles', 'cranks']), 'test');
+    expect(DBM.listSamples).not.toHaveBeenCalled();
+  });
+});
+
+describe('gatherExportInput keeps each crank\'s battery and every crank (W2-071, W2-078)', () => {
+  test('cranks arrive with batteryId, paged until the device has no more', async () => {
+    const PAGE = 5000;
+    const mk = (seq: number) => ({ ...EVENT, seq, batteryId: seq % 2 ? 'b1' : null });
+    seedRepo({
+      listCranksForSyncSince: async (_id: string, since: number, limit: number) => {
+        const all = Array.from({ length: PAGE + 3 }, (_, i) => mk(i + 1));
+        return all.filter((c) => c.seq > since).slice(0, limit);
+      },
+    });
+    const d = await gatherExportInput(sel(['cranks']), 'test');
+    const cs = d.cranks[DEV.device_id];
+    expect(cs).toHaveLength(PAGE + 3);
+    expect(cs[0].batteryId).toBe('b1');
+    expect(cs[1].batteryId).toBeNull();
+    expect(d.truncated ?? []).toEqual([]);
+  });
+
+  test('an OCV read that hits its limit is reported as truncated', async () => {
+    seedRepo({ listOcv: async () => Array.from({ length: 5000 }, (_, i) => (
+      { device_id: DEV.device_id, epoch_s: 1_790_000_000 - i, volts: 12.5, temp_c: 20, soc: 0.7,
+        rested_s: 7200, soc_method: null })) });
+    const d = await gatherExportInput(sel(['ocv']), 'test');
+    expect(d.truncated).toEqual([{ kind: 'ocv', device_id: DEV.device_id, limit: 5000 }]);
+  });
+});
+
+describe('the legacy one-file CSV (Settings) (W2-074, W2-075, W2-078, W2-069)', () => {
+  test('reads 5000 cranks and SAYS so when the cap is hit', async () => {
+    seedRepo({ listCranks: async () => Array.from({ length: 5000 }, (_, i) => ({ ...EVENT, seq: i + 1 })) });
+    await exportCsv();
+    expect(DBM.listCranks).toHaveBeenCalledWith(DEV.device_id, 5000);
+    expect(mockWritten[0]).toContain(`note,Toyota grandpa car,${DEV.device_id},,cranks truncated at 5000`);
+  });
+
+  test('no note when the device has fewer', async () => {
+    seedRepo({ listCranks: async () => [EVENT] });
+    await exportCsv();
+    expect(mockWritten[0]).not.toContain('truncated');
+  });
+
+  test('samples are read with an open upper bound, not capped at the phone\'s now', async () => {
+    seedRepo();
+    await exportCsv();
+    expect(DBM.listSamples).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
+  });
+
+  test('the waveform time axis keeps its sub-millisecond resolution', async () => {
+    seedRepo({ listCranks: async () => [EVENT],
+               getWaveform: async () => [{ tMs: 0.256, volts: 12.3, amps: -10 }] });
+    await exportCsv();
+    expect(mockWritten[0]).toMatch(/^waveform,.*,1,0\.256,12\.300,-10\.0,/m);
+  });
+
+  test('a carriage return in a vehicle name is quoted', async () => {
+    seedRepo({ listAllVehicles: async () => [{ ...VEH, name: 'CR\rcar' }] });
+    await exportCsv();
+    expect(mockWritten[0]).toContain('"CR\rcar"');
+  });
+});
