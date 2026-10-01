@@ -3,7 +3,9 @@ import { Alert, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
 import * as DB from '../db';
-import { checkForUpdate, downloadFirmware, type UpdateCheck } from '../lib/firmwareUpdate';
+import {
+  UNVERIFIABLE_RELEASE, checkForUpdate, downloadFirmware, hasVerifiableCrc, type UpdateCheck,
+} from '../lib/firmwareUpdate';
 import { useApp } from '../state/store';
 import { OtaError } from '../domain/otaTransfer';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, ProgressBar, Row, Screen, SectionHeader } from '../ui/components';
@@ -174,6 +176,8 @@ export default function FirmwareScreen() {
    */
   const runInstall = useCallback(async (rel: NonNullable<Extract<UpdateCheck, { state: 'available' }>['latest']>) => {
     if (!transport) return;
+    // The belt to the render's braces: no path reaches the radio without a usable CRC.
+    if (!hasVerifiableCrc(rel)) { Alert.alert('Cannot install', UNVERIFIABLE_RELEASE); return; }
     const refusal = installRefusal(device, activeDeviceId, vehicleName);
     if (refusal) {
       Alert.alert(device && activeDeviceId ? 'Wrong monitor connected' : 'Cannot install yet', refusal);
@@ -395,13 +399,12 @@ export default function FirmwareScreen() {
               </>
             ) : !live ? (
               <Body dim>Connect to the monitor to install this update.</Body>
-            ) : check.latest.crc32 == null ? (
-              // ⚠️ REFUSED, NOT SENT WITH A ZERO. The firmware reads an
-              // expected CRC of 0 as "do not verify".
-              <>
-                <Body>This release was published without a checksum, so it cannot be verified.</Body>
-                <Caption>Install it over USB instead.</Caption>
-              </>
+            ) : !hasVerifiableCrc(check.latest) ? (
+              // ⚠️ REFUSED, NOT SENT WITH A ZERO - AND A PUBLISHED ZERO IS
+              // REFUSED TOO (fw:FW-11). Firmware before 0.28 reads an expected
+              // CRC of 0 as "do not verify"; this tested `== null` only, so a
+              // row with crc32 = 0 offered an install with the check off.
+              <Body>{UNVERIFIABLE_RELEASE}</Body>
             ) : (
               <>
                 <Body>
