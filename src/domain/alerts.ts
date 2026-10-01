@@ -15,6 +15,7 @@ import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, PARASITIC, CRANK_FLOOR_V } from './c
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import type { WaveformPoint, CrankEvent, Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
+import { isAdmissibleCrankRecord } from './crankAdmission';
 
 export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
@@ -119,7 +120,13 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
 
   /* ---------------------------- cranking --------------------------- */
   const lastCrank = ctx.recentCranks[0];
-  if (lastCrank) {
+  // ⚠️ SUPPRESSED, NOT REWORDED, WHEN THE FIRMWARE WOULD NOT HAVE STORED IT.
+  // An ADC zero-frame (v_min 0.002 V, 0.4 A) and a load transient recorded
+  // while driving both carried NO_START, and both raised a critical "failed to
+  // start" on a car that started normally - one of them quoting "0.0 V". A
+  // record the board now refuses as "not a crank" is not evidence of a weak
+  // battery or a failed start, so neither branch below may judge it.
+  if (lastCrank && isAdmissibleCrankRecord(lastCrank)) {
     if (lastCrank.flags & 0x10 /* NO_START */) {
       out.push({
         kind: 'no_start',

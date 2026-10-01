@@ -8,6 +8,9 @@
 import { crankQuality, isWeakCrank, INRUSH_MS } from '../src/domain/crankQuality';
 import { evaluateAlerts } from '../src/domain/alerts';
 import { CRANK_FLOOR_V } from '../src/domain/chemistry';
+import {
+  isAdmissibleCrankRecord, MIN_CRANK_AMPS, MAX_CRANK_REST_V, MIN_CRANK_VMIN_V,
+} from '../src/domain/crankAdmission';
 
 /** Luke's crank seq 1: v_rest 12.694, v_min 8.458, i_peak -873.8 A, t_vmin -4 ms. */
 const LUKE = {
@@ -97,5 +100,104 @@ describe('the alert that fired on every healthy start', () => {
     const noStart = { ...LUKE, flags: 0x10 };
     const out = evaluateAlerts({ ...ctx(null), recentCranks: [noStart] } as any);
     expect(out.map((a: any) => a.kind)).toContain('no_start');
+  });
+});
+
+/**
+ * ⚠️ A RECORD THE CURRENT FIRMWARE WOULD REFUSE IS NOT EVIDENCE OF ANYTHING.
+ * Three crank_events rows on 441d644f7402 have v_min 0.002 V, v_rest 12.07 V
+ * and a 0.4 A "dip" - the ADC returning zeros - all flagged NO_START, and two
+ * raised CRITICAL alerts: "failed to start ... Terminal voltage fell to 0.0 V".
+ * Another, recorded while driving, read 12.5 V. Firmware since then refuses
+ * all of them in finishCrank(); the app now refuses them with the same three
+ * constants (src/domain/crankAdmission.ts) and suppresses rather than rewords.
+ */
+describe('no_start only from a record the firmware would admit as a crank', () => {
+  const base = { ...LUKE, flags: 0x10 };
+  const alertKinds = (c: any, wave: any = null) => evaluateAlerts({
+    vehicleName: 'Millennium Falcon', telemetry: null, socState: null, soh: null,
+    recentCranks: [c], lastCrankWave: wave, installedAt: null, lastSeenAt: null,
+  } as any).map((a: any) => a.kind);
+
+  it('an ADC zero-frame (vMin 0.002 V, 0.4 A) raises nothing', () => {
+    // The production row: before this, a critical alert reading "0.0 V".
+    const zero = { ...base, vRest: 12.07, vMin: 0.002, iPeak: -0.4, iAtVmin: -0.4 };
+    expect(alertKinds(zero)).toEqual([]);
+  });
+
+  it('a 20 A load transient raises no no_start, even with NO_START set', () => {
+    // A v1-shaped record with no iAtVmin falls back to iPeak, as the firmware
+    // would have had it.
+    const blip = { ...base, vMin: 12.5, iPeak: -20, iAtVmin: null };
+    expect(alertKinds(blip)).not.toContain('no_start');
+    // And with iAtVmin present it is THAT the gate reads, as Sampler.cpp does.
+    const blip2 = { ...base, vMin: 12.5, iPeak: -600, iAtVmin: -20 };
+    expect(alertKinds(blip2)).not.toContain('no_start');
+  });
+
+  it('a record taken with the alternator up raises no no_start', () => {
+    // v_rest above 13.0 V is the alternator, so the engine was already running.
+    const running = { ...base, vRest: 13.25, vMin: 12.5, iPeak: -300, iAtVmin: -300 };
+    expect(alertKinds(running)).not.toContain('no_start');
+  });
+
+  it('a genuine failed start still raises the critical alert', () => {
+    // A starter pulling hundreds of amps, the terminal sagging to 7-9 V, and
+    // the engine never catching. Suppressing THIS would remove the feature.
+    for (const c of [
+      { ...base, vMin: 8.2, iPeak: -310, iAtVmin: -310 },
+      { ...base, vRest: 12.4, vMin: 7.5, iPeak: -300, iAtVmin: -300 },
+    ]) {
+      const out = evaluateAlerts({
+        vehicleName: 'Truck', telemetry: null, socState: null, soh: null,
+        recentCranks: [c], installedAt: null, lastSeenAt: null,
+      } as any);
+      const ns = out.find((a) => a.kind === 'no_start');
+      expect(ns).toBeDefined();
+      expect(ns!.severity).toBe('critical');
+    }
+  });
+
+  it('an inadmissible record cannot raise crank_weak either', () => {
+    // No NO_START flag, a trace that sags below the floor - but the record is
+    // an ADC zero-frame, so there is no crank to call weak.
+    const zero = { ...LUKE, flags: 0, vRest: 12.07, vMin: 0.002, iPeak: -0.4, iAtVmin: -0.4 };
+    expect(alertKinds(zero, realisticWave(8.9))).not.toContain('crank_weak');
+    // The same trace on an admissible record still fires (control).
+    expect(alertKinds({ ...LUKE, flags: 0 }, realisticWave(8.9))).toContain('crank_weak');
+  });
+});
+
+describe('isAdmissibleCrankRecord mirrors Sampler.cpp finishCrank() at its edges', () => {
+  // ⚠️ IF THESE FAIL BECAUSE THE FIRMWARE GATE MOVED, MOVE crankAdmission.ts
+  // WITH IT - do not re-pin these to whatever the app happens to say.
+  const ok = { ...LUKE };
+
+  it('uses the firmware constants', () => {
+    expect([MIN_CRANK_AMPS, MAX_CRANK_REST_V, MIN_CRANK_VMIN_V]).toEqual([50, 13, 4]);
+  });
+
+  it('vMin: 4.0 V is admitted, below it and NaN are not', () => {
+    expect(isAdmissibleCrankRecord({ ...ok, vMin: 4.0 })).toBe(true);
+    expect(isAdmissibleCrankRecord({ ...ok, vMin: 3.99 })).toBe(false);
+    expect(isAdmissibleCrankRecord({ ...ok, vMin: NaN })).toBe(false);
+  });
+
+  it('vRest: 13.0 V is admitted, above it is not, and a non-finite rest is not tested', () => {
+    expect(isAdmissibleCrankRecord({ ...ok, vRest: 13.0 })).toBe(true);
+    expect(isAdmissibleCrankRecord({ ...ok, vRest: 13.01 })).toBe(false);
+    expect(isAdmissibleCrankRecord({ ...ok, vRest: NaN })).toBe(true);
+  });
+
+  it('current: |iAtVmin| of 50 A is admitted, 49.9 A is not; iPeak only when iAtVmin is absent', () => {
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: -50 })).toBe(true);
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: -49.9 })).toBe(false);
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: null, iPeak: -873.8 })).toBe(true);
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: null, iPeak: -17 })).toBe(false);
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: NaN })).toBe(false);
+  });
+
+  it("Luke's real crank is admitted", () => {
+    expect(isAdmissibleCrankRecord(LUKE)).toBe(true);
   });
 });
