@@ -474,7 +474,6 @@ export async function exportArchive(
 async function writeBinaryAndShare(name: string, bytes: Uint8Array, mime: string): Promise<string> {
   const dir = FileSystem.Paths?.cache?.uri ?? (FileSystem as any).cacheDirectory;
   const uri = `${dir}${dir.endsWith('/') ? '' : '/'}${name}`;
-  const b64 = toBase64(bytes);
 
   if ((FileSystem as any).File) {
     const f = new (FileSystem as any).File(uri);
@@ -482,7 +481,11 @@ async function writeBinaryAndShare(name: string, bytes: Uint8Array, mime: string
     f.create();
     f.write(bytes);
   } else {
-    await (FileSystem as any).writeAsStringAsync(uri, b64, { encoding: 'base64' });
+    // ⚠️ BASE64 ONLY HERE, on the legacy API that needs it. It was computed
+    // unconditionally, so the File path - SDK 57's, the one that ships - paid
+    // for a second full copy of the archive as a string and threw it away
+    // (W2-070).
+    await (FileSystem as any).writeAsStringAsync(uri, toBase64(bytes), { encoding: 'base64' });
   }
   if (await Sharing.isAvailableAsync()) {
     await Sharing.shareAsync(uri, { mimeType: mime, dialogTitle: name });

@@ -243,3 +243,22 @@ describe('the legacy one-file CSV (Settings) (W2-074, W2-075, W2-078, W2-069)', 
     expect(mockWritten[0]).toContain('"CR\rcar"');
   });
 });
+
+describe('writing the archive (APP-EXP-3, W2-070)', () => {
+  test('the File API path writes the bytes and never builds a base64 copy', async () => {
+    // ⚠️ toBase64 ran unconditionally and its result was used only by the
+    // legacy writeAsStringAsync branch: on SDK 57's File path it was a second
+    // full copy of the archive (as a string, ~1.33x) made for nothing.
+    seedRepo();
+    const zip = require('../src/lib/zip');
+    const spy = jest.spyOn(zip, 'toBase64');
+    try {
+      const { exportArchive } = require('../src/lib/export');
+      const r = await exportArchive(sel(['vehicles', 'samples']), 'test');
+      expect(spy).not.toHaveBeenCalled();
+      expect(mockWritten).toEqual([`<${r.bytes} bytes>`]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
