@@ -654,12 +654,40 @@ export const MIGRATIONS: string[] = [
    * autoindex is walked in either direction, so the DESC orderings they were
    * created for cost nothing without them; __tests__/duplicateIndexes.test.ts
    * pins the query plans as SEARCHes on the PK. The CREATE statements stay in
-   * their historical entries - they ran once and will not run again. */
+   * their historical entries - they ran once and will not run again.
+   *
+   * ⚠️ AND THE GHOST DEVICES. commission.tsx took the device id from the
+   * scan's advertised-name FRAGMENT ("96AE") when nothing better was to hand,
+   * and upsertDevice wrote a row for it. Real ids are MAC-derived, twelve
+   * lowercase hex characters, read from DEVICE_INFO (sim ids have the same
+   * shape). The fragment rows own nothing - every measurement is keyed by the
+   * real id - but they sit in the fleet, in exports and in the auto-connect
+   * queue as a guaranteed 12 s miss. A row is deleted ONLY when no table holds
+   * anything under its id, so a short id that somehow did acquire data is kept
+   * for a human to look at rather than orphaning what it owns.
+   *
+   * ⚠️ `IS NOT NULL` ON EVERY SUBQUERY. alerts.device_id is nullable, and one
+   * NULL inside a NOT IN (...) list makes the whole predicate NULL - the purge
+   * would then delete nothing while looking like it ran. The other tables
+   * declare device_id NOT NULL today; the guard is there so a future ALTER
+   * cannot quietly switch the purge off. */
   `
   DROP INDEX IF EXISTS idx_samples_time;
   DROP INDEX IF EXISTS idx_ocv_time;
   DROP INDEX IF EXISTS idx_estimator_state_device;
   DROP INDEX IF EXISTS idx_location_points_device;
   DROP INDEX IF EXISTS idx_link_events_device;
+
+  DELETE FROM devices WHERE length(device_id) <> 12 AND device_id NOT IN (
+    SELECT device_id FROM crank_events     WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM samples          WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM waveforms        WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM ocv_readings     WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM estimator_state  WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM link_events      WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM location_points  WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM sample_rollups   WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM alerts           WHERE device_id IS NOT NULL UNION
+    SELECT device_id FROM soc_state        WHERE device_id IS NOT NULL);
   `,
 ];
