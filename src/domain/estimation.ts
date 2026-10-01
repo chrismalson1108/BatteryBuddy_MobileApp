@@ -729,6 +729,24 @@ export function computeSoh(input: SohInput): SohResult {
   // seq 9 (12.43 V at 36.1 C, index 3) was gated on the Gel curve and refused
   // while the same crank passes on Flooded: cranksUsable read 9 of 10 and the
   // median moved. Flooded is 0, so the first element always looked right.
+  // ⚠️ AN UNKNOWN CHEMISTRY IS A REFUSAL, NOT A CRASH AND NOT FLOODED. A
+  // battery row carrying chemistry 5 (a hostile catalog insert, or a future
+  // firmware's fifth chemistry) used to reach OCV_TABLE[5] inside the fleet
+  // render and throw; defaulting it to Flooded would grade an unknown battery
+  // on a curve nobody chose. The output says which input is missing.
+  if (!isChemistry(chemistry)) {
+    return {
+      soh: 1, sohByArrhenius: null, confidence: 0, resistance: null, estimatedCca: null,
+      basis: 'insufficient-data', band: 'unknown',
+      cranksSeen: cranks.length, cranksUsable: 0,
+      factors: [{
+        label: 'Battery chemistry',
+        value: `Chemistry unknown (${String(chemistry)}) — no resting-voltage curve applies, so no crank can be admitted. Edit the battery to set it.`,
+        impact: 0,
+      }],
+      monthsRemaining: null,
+    };
+  }
   const usable = cranks.filter((c) => isMeasurementGrade(c, chemistry));
   const recent = usable.slice(0, 10);
   // Every reading is normalised to 25 °C AS IT IS READ, before any median or

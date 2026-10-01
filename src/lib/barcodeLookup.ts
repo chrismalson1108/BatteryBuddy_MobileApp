@@ -23,7 +23,7 @@
 
 import { supabase } from './supabase';
 import { parseBatteryFacts, type ProductFacts } from '../domain/productLookup';
-import type { Chemistry } from '../device/contract';
+import { isChemistry } from '../domain/chemistry';
 
 export interface LookupResult extends ProductFacts {
   title: string | null;
@@ -41,6 +41,36 @@ function isRetailCode(s: string): boolean {
   return /^\d{8,14}$/.test(s.trim());
 }
 
+/**
+ * A battery_catalog row, as the shared table returns it. Pure and exported so
+ * the validation can be tested without a Supabase client.
+ *
+ * ⚠️ chemistry IS VALIDATED HERE, NOT CAST (W1-078). The table's insert policy
+ * is `authenticated`, and every install signs in anonymously, so any client
+ * can write a row with chemistry = 7 for a real barcode. Cast straight through
+ * it was saved to batteries.chemistry and reached OCV_TABLE[7] inside the
+ * fleet render. A value outside the wire enum is reported as "unknown" (null),
+ * which the picker treats as "not provided", and the other facts are kept.
+ */
+export function catalogRowToLookup(data: {
+  brand?: string | null; title?: string | null; group_size?: string | null;
+  rated_cca?: number | null; rated_ah?: number | null; reserve_min?: number | null;
+  chemistry?: unknown; found_specs?: boolean | null;
+}): LookupResult {
+  return {
+    brand: data.brand ?? null,
+    title: data.title ?? null,
+    groupSize: data.group_size ?? null,
+    cca: data.rated_cca ?? null,
+    ah: data.rated_ah ?? null,
+    reserveMin: data.reserve_min ?? null,
+    chemistry: isChemistry(data.chemistry) ? data.chemistry : null,
+    found: [],
+    source: 'catalog',
+    foundSpecs: !!data.found_specs,
+  };
+}
+
 async function fromCatalog(barcode: string): Promise<LookupResult | null> {
   const sb = supabase();
   if (!sb) return null;
@@ -50,18 +80,7 @@ async function fromCatalog(barcode: string): Promise<LookupResult | null> {
     .eq('barcode', barcode)
     .maybeSingle();
   if (error || !data) return null;
-  return {
-    brand: data.brand ?? null,
-    title: data.title ?? null,
-    groupSize: data.group_size ?? null,
-    cca: data.rated_cca ?? null,
-    ah: data.rated_ah ?? null,
-    reserveMin: data.reserve_min ?? null,
-    chemistry: (data.chemistry ?? null) as Chemistry | null,
-    found: [],
-    source: 'catalog',
-    foundSpecs: !!data.found_specs,
-  };
+  return catalogRowToLookup(data);
 }
 
 /** Best-effort write-back. A failure here must never fail the lookup. */

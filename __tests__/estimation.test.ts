@@ -456,6 +456,26 @@ describe('a crank with no temperature cannot be graded (D3, fail closed)', () =>
   });
 });
 
+describe('an unknown chemistry can never crash the fleet render (W1-078)', () => {
+  // refreshFleet calls computeSoh for every vehicle; a battery row carrying
+  // chemistry 5 used to reach OCV_TABLE[5] and throw inside the render.
+  // chemistry.ts now throws RangeError at the bottom, and computeSoh refuses
+  // BEFORE it gets there: the honest output is 'chemistry unknown', not a
+  // Flooded number and not a crash.
+  it('computeSoh with chemistry 5 and three valid cranks returns unknown, and says why', () => {
+    let r: ReturnType<typeof computeSoh> | null = null;
+    expect(() => { r = computeSoh({ cranks: cranksAt(1.0, 25, RATED, 3), ratedCca: RATED, chemistry: 5 as Chemistry }); }).not.toThrow();
+    expect(r!.band).toBe('unknown');
+    expect(r!.basis).toBe('insufficient-data');
+    expect(r!.cranksUsable).toBe(0);
+    expect(displaySoh(r!)).toBeNull();
+    expect(r!.factors.some((f) => /chemistry unknown/i.test(f.value) || /chemistry unknown/i.test(f.label))).toBe(true);
+  });
+  it('baselineFromCranks with an unknown chemistry returns null rather than a Flooded anchor', () => {
+    expect(baselineFromCranks(cranksAt(1.0, 25, RATED, 5), 5 as Chemistry)).toBeNull();
+  });
+});
+
 describe('the temperature feeding SOH is board air, and the result says so', () => {
   // W2-137: the two sanctioned normalisations differ by up to 19 points on the
   // live board's own cranks, and the whole divergence is engine-bay air fed to

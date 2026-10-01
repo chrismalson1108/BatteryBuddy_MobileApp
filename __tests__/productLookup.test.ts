@@ -5,7 +5,12 @@
  * ("12V 70Ah 120RC"), which is exactly where a naive parser reports a 12 Ah
  * car battery.
  */
+// barcodeLookup imports the Supabase client, which imports a native module.
+// The mapper under test is pure; the client is never touched here.
+jest.mock('../src/lib/supabase', () => ({ supabase: () => null }));
+
 import { parseBatteryFacts, hasFacts } from '../src/domain/productLookup';
+import { catalogRowToLookup } from '../src/lib/barcodeLookup';
 import { Chemistry } from '../src/device/contract';
 
 test('EverStart Maxx — group only, and the N suffix survives', () => {
@@ -63,4 +68,28 @@ test('a non-battery listing yields nothing rather than guessing', () => {
   expect(f.groupSize).toBeNull();
   expect(f.cca).toBeNull();
   expect(f.ah).toBeNull();
+});
+
+describe('the shared catalog is validated on the way in (W1-078)', () => {
+  // Any authenticated client - and every install signs in anonymously - can
+  // insert a battery_catalog row with chemistry = 7. Applied to a battery and
+  // saved, that value used to reach OCV_TABLE[7] and crash the fleet render.
+  // The mapper refuses it here; chemistry.ts refuses it again at the bottom.
+  const row = {
+    brand: 'Anlibatt', title: 'AGM 65', group_size: '65', rated_cca: 750, rated_ah: 70,
+    reserve_min: 120, chemistry: 7, found_specs: true,
+  };
+  test('a chemistry outside 0-3 maps to null, the other facts survive', () => {
+    const r = catalogRowToLookup(row);
+    expect(r.chemistry).toBeNull();
+    expect(r.cca).toBe(750);
+    expect(r.source).toBe('catalog');
+    expect(r.foundSpecs).toBe(true);
+  });
+  test('a valid chemistry is kept, a missing one is null', () => {
+    expect(catalogRowToLookup({ ...row, chemistry: 1 }).chemistry).toBe(Chemistry.AGM);
+    expect(catalogRowToLookup({ ...row, chemistry: null }).chemistry).toBeNull();
+    expect(catalogRowToLookup({ ...row, chemistry: '1' }).chemistry).toBeNull();
+    expect(catalogRowToLookup({ ...row, chemistry: 1.5 }).chemistry).toBeNull();
+  });
 });
