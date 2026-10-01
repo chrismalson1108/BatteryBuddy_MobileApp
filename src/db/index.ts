@@ -896,6 +896,24 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
 }
 
 /**
+ * The newest sample in a window, as one row.
+ *
+ * ⚠️ BOTH BOUNDS, AND until DEFAULTS TO NOW. The store read a 30-day window
+ * (90 in sync) through listSamples and took the last element - thousands of
+ * rows to find one. The one-row query with only a lower bound has a trap: a
+ * row the board stamped in the FUTURE after a clock jump would be "the latest",
+ * and in sync() the watermark the next device fetch starts from, so everything
+ * logged between now and the bogus stamp would never be fetched. Keeping the
+ * upper bound listSamples already applied means the two reads agree.
+ */
+export async function latestSample(deviceId: string, sinceEpoch: number, untilEpoch = nowS()): Promise<SampleRow | null> {
+  return (await db()).getFirstAsync<SampleRow>(
+    'SELECT epoch_s,volts,amps,temp_c,soc FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s DESC LIMIT 1',
+    [deviceId, sinceEpoch, untilEpoch]
+  );
+}
+
+/**
  * Fold raw samples into hourly buckets and drop raw rows older than the
  * retention window. Without this a device logging every minute accumulates half
  * a million rows a year and the history charts get slower every week.
