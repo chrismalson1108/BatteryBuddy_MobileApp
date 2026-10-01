@@ -460,10 +460,23 @@ export async function batteryHistory(vehicleId: Id): Promise<BatteryRow[]> {
  * they would be excluded from the health baseline, which is computed per
  * battery, while still being visible in the list.
  */
-export async function adoptOrphanCranks(deviceId: string, batteryId: Id): Promise<number> {
+/**
+ * ⚠️ BOUNDED BY startEpoch WHEN THE BATTERY HAS A PREDECESSOR. This ran on
+ * every sync and adopted EVERY unassigned crank, including the old battery's
+ * last starts downloaded after the swap, which then fed the new battery's
+ * permanent baseline (W1-075). With a boundary - attributionStart(), the
+ * moment the previous battery was recorded removed - only cranks timed at or
+ * after it are adopted; an untimed one stays NULL, because no time is not
+ * evidence of either side. null startEpoch (a vehicle's first battery) keeps
+ * the original behaviour: everything unassigned is this battery's.
+ */
+export async function adoptOrphanCranks(
+  deviceId: string, batteryId: Id, startEpoch: number | null = null,
+): Promise<number> {
   const res = await (await db()).runAsync(
-    'UPDATE crank_events SET battery_id = ? WHERE device_id = ? AND battery_id IS NULL',
-    [batteryId, deviceId]);
+    `UPDATE crank_events SET battery_id = ?
+      WHERE device_id = ? AND battery_id IS NULL AND (? IS NULL OR epoch_s >= ?)`,
+    [batteryId, deviceId, startEpoch, startEpoch]);
   return res.changes;
 }
 
@@ -493,12 +506,79 @@ export async function updateBattery(id: Id, patch: Partial<BatteryRow>): Promise
   );
 }
 
-/** Retire the current battery and start a fresh health record. */
+/**
+ * Retire the current battery and start a fresh health record.
+ *
+ * ⚠️ THE OLD BATTERY'S UNASSIGNED CRANKS ARE STAMPED FIRST, IN THE SAME
+ * TRANSACTION. Every crank on this vehicle's boards that still carries a NULL
+ * battery_id at this moment was captured BEFORE the swap was recorded - the
+ * common case is a download that ran before the battery was commissioned -
+ * so it belongs to the battery being retired. Left NULL, the next sync's
+ * adoptOrphanCranks gave them to the NEW battery, and baselineFromCranks
+ * then anchored the new battery's lifetime health on the dying one's
+ * resistance. Boards are found by vehicle_id so a retired board's cranks are
+ * included too; another vehicle's orphans are not touched.
+ *
+ * removed_at is the attribution boundary for the new battery - see
+ * attributionStart - so it is written with the phone clock at this instant,
+ * never with a user-picked date.
+ */
 export async function replaceBattery(vehicleId: Id, next: Partial<BatteryRow>): Promise<Id> {
   const d = await db();
   const cur = await currentBattery(vehicleId);
-  if (cur) await d.runAsync('UPDATE batteries SET removed_at = ?, updated_at = ? WHERE id = ?', [nowS(), nowS(), cur.id]);
-  return createBattery({ ...next, vehicle_id: vehicleId });
+  let id!: Id;
+  await d.withTransactionAsync(async () => {
+    if (cur) {
+      const t = nowS();
+      await d.runAsync(
+        `UPDATE crank_events SET battery_id = ?
+          WHERE battery_id IS NULL
+            AND device_id IN (SELECT device_id FROM devices WHERE vehicle_id = ?)`,
+        [cur.id, vehicleId]);
+      await d.runAsync('UPDATE batteries SET removed_at = ?, updated_at = ? WHERE id = ?', [t, t, cur.id]);
+    }
+    id = await createBattery({ ...next, vehicle_id: vehicleId });
+  });
+  return id;
+}
+
+/**
+ * The instant from which a crank can belong to this battery: when the
+ * vehicle's previous battery was recorded removed. null for a vehicle's first
+ * battery, which has no predecessor and therefore no boundary.
+ *
+ * ⚠️ removed_at, NOT installed_at. installed_at is a user-picked date at day
+ * granularity (commission.tsx) and can legitimately sit in the past - "I
+ * fitted this on Tuesday". removed_at is the phone's clock at the moment the
+ * user recorded the swap, which is the only timestamp here that is both
+ * precise and about the handover. The board's own clock is an uncorrected
+ * RC oscillator after every reboot, and a battery swap IS a power cycle, so a
+ * post-swap crank can be stamped earlier than this boundary; it then stays
+ * unattributed, which is the conservative failure.
+ */
+export async function attributionStart(batteryId: Id, vehicleId: Id): Promise<number | null> {
+  const r = await (await db()).getFirstAsync<{ t: number | null }>(
+    `SELECT MAX(removed_at) AS t FROM batteries
+      WHERE vehicle_id = ? AND id != ? AND removed_at IS NOT NULL`,
+    [vehicleId, batteryId]);
+  return r?.t ?? null;
+}
+
+/**
+ * Which battery a crank belongs to, given the current battery and its
+ * attribution boundary. Pure, so the rule is testable as a truth table.
+ *
+ * ⚠️ 0 AND null ARE BOTH "NO TIME". The wire sends 0 when the board had no
+ * time sync at capture (CrankEvent.epochS), and 0 is before every boundary,
+ * so it falls out as null without a special case - but it is deliberate, not
+ * incidental: an untimed crank after a replacement is not evidence of either
+ * battery and must not become the new one's baseline.
+ */
+export function attributeCrank(
+  epochS: number | null | undefined, batteryId: Id, startEpoch: number | null,
+): Id | null {
+  if (startEpoch == null) return batteryId;
+  return epochS != null && epochS >= startEpoch ? batteryId : null;
 }
 
 /* ----------------------------- crank events ---------------------------- */
@@ -510,12 +590,26 @@ export async function maxCrankSeq(deviceId: string): Promise<number> {
   return r?.m ?? 0;
 }
 
-export async function insertCranks(deviceId: string, batteryId: Id | null, events: CrankEvent[]): Promise<number> {
+/**
+ * Store downloaded cranks, each attributed to `battery` only if its time
+ * allows - see attributeCrank. The battery may be given as
+ * `{ id, startEpoch }` (startEpoch from attributionStart) or, for callers not
+ * yet passing a boundary, as a bare id, which is treated as "no boundary" -
+ * the pre-fix behaviour, correct for a vehicle's first battery and for the
+ * cloud pull, where the row already carries its own battery_id.
+ */
+export async function insertCranks(
+  deviceId: string,
+  battery: Id | { id: Id; startEpoch: number | null } | null,
+  events: CrankEvent[],
+): Promise<number> {
   if (!events.length) return 0;
+  const bat = typeof battery === 'string' ? { id: battery, startEpoch: null } : battery;
   const d = await db();
   let n = 0;
   await d.withTransactionAsync(async () => {
     for (const e of events) {
+      const batteryId = bat ? attributeCrank(e.epochS, bat.id, bat.startEpoch) : null;
       const res = await d.runAsync(
         `INSERT OR IGNORE INTO crank_events
          (device_id,seq,battery_id,epoch_s,uptime_ms,v_rest,v_min,i_peak,duration_ms,r_int,cca_est,temp_c,sample_count,flags,bucket_ms,pre_points,v_max,i_max,i_at_vmin,t_vmin_ms,t_ipeak_ms,t_recover_ms,t_catch_ms)
@@ -577,6 +671,22 @@ export async function listCranks(deviceId: string, limit = 100, batteryId?: Id |
     : await d.getAllAsync<CrankRow>(
         'SELECT * FROM crank_events WHERE device_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',
         [deviceId, limit]);
+  return rows.map(rowToCrank);
+}
+
+/**
+ * STRICTLY this battery's cranks - `battery_id = ?` and nothing else.
+ *
+ * ⚠️ FOR THE BASELINE, NOT FOR SCREENS. listCranks() deliberately includes
+ * `battery_id IS NULL` rows so a crank is never hidden from the user; that
+ * leniency is exactly what let the previous battery's unattributed starts
+ * become the new battery's "when new" resistance. The health anchor must be
+ * computed only from cranks positively attributed to the battery it anchors.
+ */
+export async function listCranksForBattery(deviceId: string, batteryId: Id, limit = 200): Promise<CrankEvent[]> {
+  const rows = await (await db()).getAllAsync<CrankRow>(
+    'SELECT * FROM crank_events WHERE device_id = ? AND battery_id = ? ORDER BY epoch_s DESC, seq DESC LIMIT ?',
+    [deviceId, batteryId, limit]);
   return rows.map(rowToCrank);
 }
 
