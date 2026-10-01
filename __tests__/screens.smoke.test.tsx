@@ -68,6 +68,7 @@ jest.mock('expo-file-system', () => ({}));
 jest.mock('expo-sharing', () => ({}));
 
 import * as DB from '../src/db';
+import { TFlag } from '../src/device/contract';
 import {
   FIX, fixtureStore, fixtureTransport, patchFixtureDevice, resetFixture, seedDatabase,
 } from '../test-utils/storeFixture';
@@ -197,6 +198,37 @@ describe('diagnostics', () => {
     const { text } = await render(<D />);
     expect(text).toContain('task watchdog');
     expect(text).toContain('main loop was blocked');
+  });
+
+  // The board's own SOH is labelled as the model that produced it, and only
+  // firmware KNOWN to be 0.28+ earns the ratio-model label without a caveat.
+  // An unparseable version (or one not read yet) may be a 0.25.0 board's CDR
+  // formula behind a gate that fails open, so it gets neutral wording and the
+  // comparison-only caveat (cross:X-02).
+  const withSoh = (firmware: string) => {
+    const tel = fixtureStore.getState().telemetry;
+    fixtureStore.setState({
+      transport: fixtureTransport({ firmware }),
+      telemetry: { ...tel, soh: 1.0, flags: tel.flags | TFlag.SOH_VALID },
+    });
+  };
+
+  it('does not call an unknown firmware\'s SOH the ratio model', async () => {
+    withSoh('dev-build');
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('Device SOH');
+    expect(text).toContain('100.0 %');
+    expect(text).not.toContain('ratio model');
+    expect(text).toContain('Shown for comparison only');
+  });
+
+  it('control: 0.28.0 earns the ratio-model label and no caveat', async () => {
+    withSoh('0.28.0');
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('ratio model');
+    expect(text).not.toContain('Shown for comparison only');
   });
 
   it('says "not connected" rather than throwing with no transport', async () => {

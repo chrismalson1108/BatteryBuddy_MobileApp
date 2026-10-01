@@ -289,14 +289,26 @@ export default function DiagnosticsScreen() {
                   only the app knows), and before 0.28 it was the CDR linear
                   formula behind a gate that failed open - a reboot re-graded
                   the last stored crank whatever its temperature or charge
-                  (cross:X-02, W2-003). */}
+                  (cross:X-02, W2-003).
+                  ⚠️ ONLY A VERSION KNOWN TO BE 0.28+ EARNS 'ratio model'.
+                  sameCurve is null before readInfo and the device row answer,
+                  for good if both fail, and for an unparseable version - and
+                  any of those may be a 0.25.0 board. Unknown is treated like
+                  pre-0.28: neutral label, comparison-only caveat. */}
               <KeyValue
-                k={sameCurve === false ? 'Device SOH (rated basis, CDR formula)' : 'Device SOH (rated basis, ratio model)'}
+                k={sameCurve === true
+                  ? 'Device SOH (rated basis, ratio model)'
+                  : sameCurve === false
+                    ? 'Device SOH (rated basis, CDR formula)'
+                    : 'Device SOH (rated basis, board formula unknown)'}
                 v={telemetry.soh != null ? `${(telemetry.soh * 100).toFixed(1)} %` : 'not published'} />
-              {sameCurve === false && telemetry.soh != null ? (
+              {sameCurve !== true && telemetry.soh != null ? (
                 <Caption>
-                  Shown for comparison only: firmware before 0.28 grades a crank with the CDR formula and can re-grade an
-                  old one after a reboot. The health on the vehicle screen is the app&apos;s, from cranks it admitted.
+                  Shown for comparison only: {sameCurve === false
+                    ? 'firmware before 0.28'
+                    : 'this board\'s firmware version is not known, and firmware before 0.28'} grades a crank with
+                  the CDR formula and can re-grade an old one after a reboot. The health on the vehicle screen is
+                  the app&apos;s, from cranks it admitted.
                 </Caption>
               ) : null}
               {/* ⚠️ AN IMPOSSIBLE READING SHOULD SAY SO, because this screen
