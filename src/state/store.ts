@@ -22,6 +22,7 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { MAX_OCV_SEED_AGE_S, baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
 import { evaluateAlerts } from '../domain/alerts';
+import { CurrentWindow } from '../domain/currentWindow';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 
@@ -707,6 +708,7 @@ export const useApp = create<AppState>((set, get) => ({
 
     let lastAt = Date.now();
     let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
+    restAmps.reset();
     telemetryUnsub = transport.subscribeTelemetry((t) => {
       const now = Date.now();
       const dt = Math.min(60, (now - lastAt) / 1000);
@@ -718,6 +720,7 @@ export const useApp = create<AppState>((set, get) => ({
       // the estimate to empty every frame the ADC is absent.
       // tempC too: stepSoc normalises the OCV curve by temperature, so feeding
       // it a fabricated 0 would bias every correction.
+      if (t.amps != null) restAmps.push(now, t.amps);
       if (t.volts == null || t.amps == null || t.tempC == null) { set({ telemetry: t }); return; }
       const next = stepSoc(prev, {
         volts: t.volts,
@@ -1158,6 +1161,13 @@ export const useApp = create<AppState>((set, get) => ({
 
 /* ---------------------------------------------------------------- */
 
+/**
+ * The connected board's rest current over the last minute - see
+ * domain/currentWindow.ts. One board is connected at a time, so one window;
+ * it is reset on every connect so a previous board's minute never carries over.
+ */
+const restAmps = new CurrentWindow();
+
 function u32(v: number): Uint8Array {
   const b = new Uint8Array(4);
   new DataView(b.buffer).setUint32(0, v >>> 0, true);
@@ -1181,6 +1191,9 @@ export async function runAlertPass(): Promise<number> {
       ? await DB.getWaveform(f.device.device_id, cranks[0].seq).catch(() => null)
       : null;
     const live = state.activeDeviceId === f.device.device_id ? state.telemetry : null;
+    // The minute's median for the connected board; see currentWindow.ts. A
+    // board we are not connected to has no telemetry, so nothing is judged.
+    const restCurrentA = live ? restAmps.median(Date.now()) : null;
     const candidates = evaluateAlerts({
       vehicleName: f.vehicle.name,
       telemetry: live,
@@ -1190,6 +1203,7 @@ export async function runAlertPass(): Promise<number> {
       recentCranks: cranks,
       installedAt: f.battery?.installed_at ?? null,
       lastSeenAt: f.device.last_seen_at,
+      restCurrentA,
     });
     for (const c of candidates) {
       const id = await DB.raiseAlert({

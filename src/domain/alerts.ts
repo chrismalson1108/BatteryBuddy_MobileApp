@@ -49,6 +49,15 @@ export interface AlertContext {
   installedAt: number | null;
   lastSeenAt: number | null;
   now?: number;
+  /**
+   * Median current over the last minute (domain/currentWindow.ts), for the two
+   * rules about a SUSTAINED rest current - parasitic drain and sensor fault.
+   *
+   * ⚠️ undefined MEANS "NO HISTORY KEPT" and falls back to the telemetry
+   * sample; null MEANS "NOT ENOUGH HISTORY YET" and those rules stay silent.
+   * The app always passes it, so a lock/unlock spike is never judged alone.
+   */
+  restCurrentA?: number | null;
 }
 
 /** Sustained-condition thresholds, in seconds. */
@@ -180,21 +189,25 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     // Checked BEFORE the drain rules below, and suppressing them: telling
     // someone "something is draining your battery" when the sensor has simply
     // lost its zero sends them hunting a fault in the car that is not there.
-    const sensorFault = atRest &&
-      (amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(amps) > IMPLAUSIBLE_AT_REST.draw);
+    // ⚠️ THE MINUTE'S MEDIAN, NOT THIS SAMPLE. See currentWindow.ts: locking
+    // the car spikes the draw for a second, and both rules below are about a
+    // condition that lasts. null (too little history) judges nothing.
+    const restAmps = ctx.restCurrentA === undefined ? amps : ctx.restCurrentA;
+    const sensorFault = atRest && restAmps != null &&
+      (restAmps > IMPLAUSIBLE_AT_REST.charging || Math.abs(restAmps) > IMPLAUSIBLE_AT_REST.draw);
     if (sensorFault) {
       out.push({
         kind: 'sensor_fault',
         severity: 'warn',
         title: v + ': current readings are not believable',
-        body: amps > 0
-          ? `Reading ${amps.toFixed(1)} A INTO the battery with the engine off — nothing charges a parked car. The current sensor has probably lost its zero, and while it reads like this the charge estimate means nothing.`
-          : `Reading ${Math.abs(amps).toFixed(0)} A out of the battery with the engine off, which no parked car draws. Suspect the current sensor rather than the car.`,
+        body: restAmps! > 0
+          ? `Reading ${restAmps!.toFixed(1)} A INTO the battery with the engine off — nothing charges a parked car. The current sensor has probably lost its zero, and while it reads like this the charge estimate means nothing.`
+          : `Reading ${Math.abs(restAmps!).toFixed(0)} A out of the battery with the engine off, which no parked car draws. Suspect the current sensor rather than the car.`,
       });
     }
 
-    if (!sensorFault && atRest && ctx.socState && ctx.socState.restedSeconds > SUSTAIN.parasitic) {
-      const drainMa = Math.abs(amps) * 1000;
+    if (!sensorFault && atRest && restAmps != null && ctx.socState && ctx.socState.restedSeconds > SUSTAIN.parasitic) {
+      const drainMa = Math.abs(restAmps) * 1000;
       if (drainMa > PARASITIC.severeMa) {
         out.push({
           kind: 'parasitic_drain',
