@@ -308,3 +308,27 @@ describe('20261001150000_chemistry_check.sql', () => {
     expect(sqlOf('20261001110000_privilege_hygiene.sql')).not.toMatch(/check \(chemistry/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// appB:DOC-ARCH (cloud half) - columns that exist but are not (yet) written
+// ---------------------------------------------------------------------------
+describe('20261001160000_column_comments.sql', () => {
+  const sql = () => sqlOf('20261001160000_column_comments.sql');
+
+  test('is comments only: no column is dropped, altered or added', () => {
+    const statements = sql().split(/;\s*/).map((s) => s.trim()).filter(Boolean)
+      // A semicolon inside a comment string splits it; rejoin by requiring
+      // every statement START to be a comment.
+      .filter((s) => /^(alter|drop|create|update|delete|insert|grant|revoke|truncate)\b/.test(s));
+    expect(statements).toEqual([]);
+  });
+
+  test.each([
+    'alerts.notified_at', 'alerts.snoozed_until',
+    'vehicles.vin', 'vehicles.plate', 'vehicles.color',
+    'batteries.part_number', 'batteries.date_code', 'batteries.manufactured_at', 'batteries.notes',
+    'sample_rollups.soc_avg', 'samples.soc',
+  ])('%s carries a comment', (col) => {
+    expect(sql()).toMatch(new RegExp(`comment on column public\\.${col.replace('.', '\\.')} is '`));
+  });
+});
