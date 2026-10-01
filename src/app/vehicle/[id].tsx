@@ -7,7 +7,7 @@ import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr } from '../../domain/estimation';
+import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, PARASITIC, socFromOcv } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps } from '../../domain/parasitic';
 import { MethodComparison } from '../../ui/MethodComparison';
@@ -548,8 +548,8 @@ export default function VehicleScreen() {
             <Caption style={{ marginTop: space.sm }}>
               Fitted from how this battery's internal resistance has actually moved over time, extrapolated to the point
               a starter battery is normally condemned ({Math.round(SOH_REPLACE_BELOW * 100)}% of its original cranking
-              ability). It needs at least six cranks spread over two weeks, and it is a projection of a trend — not a
-              failure date.
+              ability). It needs at least ten qualifying cranks spread over three months, and it is a projection of a
+              trend — not a failure date.
             </Caption>
           </Card>
         ) : null}
@@ -590,9 +590,20 @@ export default function VehicleScreen() {
             {soh.basis === 'rated' ? (
               <>
                 <Divider />
+                {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
+                    (W2-139). "Indicative" was already here; what was missing is
+                    that the figure is linear in a 0.42 derate never calibrated
+                    on this hardware, and where it would land at plausible values
+                    of that constant. The headline, band and qualifier do not
+                    change; the uncertainty is stated. */}
                 <Caption>
-                  Measured against this battery's rated {battery?.rated_cca ?? '—'} CCA rather than its own baseline,
-                  so treat it as indicative. Once a few more cranks are logged after a known-good start, the estimate tightens.
+                  Measured against what a NEW battery of the rated {battery?.rated_cca ?? '—'} CCA should read, using a
+                  rule-of-thumb derate (0.42) never calibrated on this hardware — not against this battery's own baseline.
+                  {soh.resistance != null && battery?.rated_cca ? (() => {
+                    const b = sohSensitivity(soh.resistance, battery.rated_cca, chem);
+                    return ` At plausible values of that constant it would read ${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}%.`;
+                  })() : ''}
+                  {' '}Treat it as indicative. Once a few more cranks are logged after a known-good start, the estimate tightens.
                 </Caption>
               </>
             ) : null}

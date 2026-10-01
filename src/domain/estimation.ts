@@ -378,6 +378,28 @@ export function sohFromResistance(resistance25: number, rRef: number): number {
 }
 
 /**
+ * How far a rated-basis health figure moves if CCA_DERATE is wrong.
+ *
+ * ⚠️ EVERY RATED-BASIS HEALTH NUMBER THIS PRODUCT HAS SHOWN RIDES ON 0.42,
+ * and no battery has ever calibrated it (W2-139): baseline_resistance is NULL
+ * on every battery in the database. Lukesmobile's 70.3 % reads 58.6 % at a
+ * derate of 0.35 - across the 65 % replace line - and 83.7 % at 0.50. The
+ * headline is not changed; the band it could plausibly sit in is shown beside
+ * it. 0.35 and 0.50 are the plausible edges of the rule of thumb, not a
+ * confidence interval. Validation needs one battery of known CCA (OPEN_WORK).
+ */
+export const CCA_DERATE_PLAUSIBLE = { lo: 0.35, hi: 0.50 } as const;
+
+export function sohSensitivity(
+  resistance25: number, ratedCca: number, chemistry: Chemistry = Chemistry.Flooded,
+): { lo: number; hi: number } {
+  return {
+    lo: sohFromResistance(resistance25, expectedNewResistance(ratedCca, chemistry, CCA_DERATE_PLAUSIBLE.lo)),
+    hi: sohFromResistance(resistance25, expectedNewResistance(ratedCca, chemistry, CCA_DERATE_PLAUSIBLE.hi)),
+  };
+}
+
+/**
  * The lowest voltage that can plausibly be a RESTED 12 V battery. Even a fully
  * flat lead-acid battery sits near 11.8 V once it has settled; anything below
  * this was measured while something was still happening.
@@ -790,11 +812,25 @@ export function computeSoh(input: SohInput): SohResult {
 }
 
 /**
+ * ARCHITECTURE D.6: a life projection is published only from at least ten
+ * qualifying cranks spread over at least ninety days.
+ *
+ * ⚠️ THIS WAS 6 CRANKS OVER 14 DAYS, AND A FLAT SLOPE ON A BATTERY OLDER THAN
+ * FOUR YEARS RETURNED AN INVENTED 12. A healthy lead-acid battery adds
+ * single-digit percent of resistance in a YEAR against ~5 % scatter per crank
+ * (CRANK_R_UNCERTAINTY), so two weeks of cranks cannot carry a slope that
+ * means wear, and "About N months" from them was a number with nothing under
+ * it. Narrowing publication never widens a qualifier.
+ */
+export const MONTHS_REMAINING_MIN_CRANKS = 10;
+export const MONTHS_REMAINING_MIN_SPAN_DAYS = 90;
+
+/**
  * Fit resistance growth over time and project when it crosses the condemn
  * threshold. Returns null when there is not enough spread to fit anything —
  * a made-up projection is worse than none.
  */
-function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMonths: number | null): number | null {
+function projectMonthsRemaining(cranks: CrankEvent[], reference: number, _ageMonths: number | null): number | null {
   const pts = cranks
     .map((c) => {
       // Normalised, because the threshold this trend is fitted against is a
@@ -805,10 +841,10 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
     })
     .filter((p): p is { t: number; r: number } => p.t != null && p.r != null && p.r > 0)
     .sort((a, b) => a.t - b.t);
-  if (pts.length < 6) return null;
+  if (pts.length < MONTHS_REMAINING_MIN_CRANKS) return null;
 
   const spanDays = (pts[pts.length - 1].t - pts[0].t) / 86400;
-  if (spanDays < 14) return null;
+  if (spanDays < MONTHS_REMAINING_MIN_SPAN_DAYS) return null;
 
   // Least-squares slope of resistance against time (ohms per second).
   const n = pts.length;
@@ -818,7 +854,9 @@ function projectMonthsRemaining(cranks: CrankEvent[], reference: number, ageMont
   for (const p of pts) { num += (p.t - mt) * (p.r - mr); den += (p.t - mt) ** 2; }
   if (den === 0) return null;
   const slope = num / den;
-  if (slope <= 0) return ageMonths != null && ageMonths > 48 ? 12 : null; // not degrading measurably
+  // Not degrading measurably: no projection. (This returned 12 for a battery
+  // older than four years - a constant with no measurement behind it.)
+  if (slope <= 0) return null;
 
   // Condemn threshold in resistance terms: SoH = ref/R, so R_condemn = ref / SoH.
   const condemn = reference / SOH_REPLACE_BELOW;

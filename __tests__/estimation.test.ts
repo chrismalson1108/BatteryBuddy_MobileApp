@@ -26,6 +26,8 @@ import {
   resistanceAt25C,
   stepSoc,
   shouldRecordOcv,
+  sohFromResistance,
+  sohSensitivity,
 } from '../src/domain/estimation';
 import { REST, ocvFromSoc, socFromOcv } from '../src/domain/chemistry';
 
@@ -697,5 +699,76 @@ describe('the life projection does not contradict the health number beside it', 
     // The band is good, so the projection must not say "replace now".
     expect(r.band).not.toBe('replace');
     expect(r.monthsRemaining === 0).toBe(false);
+  });
+});
+
+describe('months remaining honours ARCHITECTURE D.6: ten cranks over ninety days, or nothing', () => {
+  // W2-117 item 7: "About N months" was printed from six cranks over two weeks,
+  // and a flat slope on a battery older than four years returned an invented
+  // 12. Publication narrows to the D.6 gate; a made-up projection is worse
+  // than none. The slope is fitted on CDR-normalised R25 as before.
+  const base = expectedNewResistance(RATED, CHEM);
+  const day = 86400;
+  const now = 1_790_000_000;
+  const mk = (i: number, ageDays: number, r: number): CrankEvent => ({
+    seq: i + 1, uptimeMs: 0, epochS: now - ageDays * day,
+    vRest: 12.6, vMin: 12.6 - 250 * r, iPeak: -250, iAtVmin: -250,
+    durationMs: 600, rInt: r, ccaEst: 0, tempC: 25, sampleCount: 0,
+    bucketMs: null, prePoints: 0, vMax: null, iMax: null,
+    tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+    flags: 0x04,
+  }) as CrankEvent;
+  const rising = (n: number, spanDays: number) =>
+    Array.from({ length: n }, (_, i) => mk(i, spanDays - (i * spanDays) / (n - 1), base * (1.2 + 0.03 * i)));
+
+  it('(a) six cranks over twenty days give null, however steeply they rise', () => {
+    // Before: a number (the old gate was 6 cranks over 14 days).
+    const r = computeSoh({ cranks: rising(6, 20), ratedCca: RATED, chemistry: CHEM, now });
+    expect(r.monthsRemaining).toBeNull();
+  });
+
+  it('(b) a flat slope gives null even on a five-year-old battery - no invented 12', () => {
+    const flat = Array.from({ length: 10 }, (_, i) => mk(i, 100 - i * 10, base * 1.3));
+    const r = computeSoh({
+      cranks: flat, ratedCca: RATED, chemistry: CHEM, now,
+      installedAt: now - 60 * 30.44 * day,
+    });
+    expect(r.monthsRemaining).toBeNull();
+  });
+
+  it('(c) ten rising cranks over a hundred days still project - the gate is not over-narrowed', () => {
+    const r = computeSoh({ cranks: rising(10, 100), ratedCca: RATED, chemistry: CHEM, now });
+    expect(r.monthsRemaining).not.toBeNull();
+    expect(Number.isFinite(r.monthsRemaining!)).toBe(true);
+    expect(r.monthsRemaining!).toBeGreaterThan(0);
+  });
+
+  it('nine cranks over a hundred days, or ten over eighty-nine, give null', () => {
+    expect(computeSoh({ cranks: rising(9, 100), ratedCca: RATED, chemistry: CHEM, now }).monthsRemaining).toBeNull();
+    expect(computeSoh({ cranks: rising(10, 89), ratedCca: RATED, chemistry: CHEM, now }).monthsRemaining).toBeNull();
+  });
+});
+
+describe('SOH is linear in the unvalidated derate, and sohSensitivity says by how much', () => {
+  // W2-139: every rated-basis health figure rides on CCA_DERATE = 0.42, which
+  // no battery has ever calibrated. The headline does not move; the band it
+  // could plausibly sit in is reported beside it.
+  it('(d) lo < soh < hi, each equal to 1/ratio at derate 0.35 and 0.50', () => {
+    const r25 = 0.005163;                          // Lukesmobile's live median
+    const soh = sohFromResistance(r25, expectedNewResistance(625));
+    const band = sohSensitivity(r25, 625, CHEM);
+    expect(band.lo).toBeLessThan(soh);
+    expect(soh).toBeLessThan(band.hi);
+    expect(band.lo).toBeCloseTo(sohFromResistance(r25, expectedNewResistance(625, CHEM, 0.35)), 9);
+    expect(band.hi).toBeCloseTo(sohFromResistance(r25, expectedNewResistance(625, CHEM, 0.50)), 9);
+    // The verifier's numbers: 0.42 -> 70.3 %, 0.35 -> 58.6 %, 0.50 -> 83.7 %.
+    expect(soh * 100).toBeCloseTo(70.3, 1);
+    expect(band.lo * 100).toBeCloseTo(58.6, 1);
+    expect(band.hi * 100).toBeCloseTo(83.7, 1);
+  });
+  it('is clamped like the headline', () => {
+    const band = sohSensitivity(0.002, 600, CHEM);
+    expect(band.hi).toBe(1);
+    expect(band.lo).toBeLessThanOrEqual(1);
   });
 });
