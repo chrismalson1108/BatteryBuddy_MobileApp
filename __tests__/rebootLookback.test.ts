@@ -164,4 +164,19 @@ describe('a RawState the app cannot decode', () => {
     const d2 = (await h.DB.listDevices()).find((x) => x.device_id === FAKE_DEVICE_ID)!;
     expect(d2.last_raw_state_error).toBeNull();
   });
+
+  test('a transport failure on the same read is not called a contract mismatch', async () => {
+    // ⚠️ EVERY ERROR WAS RECORDED AS "UPDATE THE APP BEFORE FLASHING". The
+    // column exists for a frame the app cannot decode (cross:X-04 g); a BLE
+    // timeout or an 'Empty read' mid-sync is a radio fault, and diagnostics
+    // would have shown it as a contract mismatch until the next good read.
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await connected(fake, 15);
+    fake.on('readRawState', new Error('app-timeout: RAW_STATE'));
+
+    const r = await h.useApp.getState().sync();
+    expect(r.samples).toBe(0);
+    const d = (await h.DB.listDevices()).find((x) => x.device_id === FAKE_DEVICE_ID)!;
+    expect(d.last_raw_state_error).toBeNull();
+  });
 });

@@ -11,6 +11,7 @@ import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
 import { isChemistry, socFromOcv } from '../domain/chemistry';
+import { ContractError } from '../device/codec';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
 import { AppState as RNAppState } from 'react-native';
@@ -868,14 +869,19 @@ export const useApp = create<AppState>((set, get) => ({
        * a frame the app cannot decode - a board newer than the app - throws,
        * and used to be caught here as if it were that older board. It goes
        * into devices.last_raw_state_error so diagnostics can say "update the
-       * app before flashing", and the sync carries on (cross:X-04 g). */
+       * app before flashing", and the sync carries on (cross:X-04 g). ONLY a
+       * ContractError: a BLE timeout or an 'Empty read' is a radio fault, not
+       * a frame the app cannot decode, and recording it would show as a
+       * contract mismatch until the next good read. */
       let raw: Awaited<ReturnType<typeof transport.readRawState>> | null = null;
       try {
         raw = await transport.readRawState();
         await DB.setLastRawStateError(activeDeviceId, null).catch(() => {});
       } catch (e: any) {
         console.log(`[sync] RawState unreadable: ${e?.message ?? e}`);
-        await DB.setLastRawStateError(activeDeviceId, e?.message ?? String(e)).catch(() => {});
+        if (e instanceof ContractError) {
+          await DB.setLastRawStateError(activeDeviceId, e.message).catch(() => {});
+        }
       }
 
       /* ---- is this frame a reading at all? -------------------------------- *
