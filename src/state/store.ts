@@ -10,18 +10,18 @@
 import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
-import { REST, socFromOcv } from '../domain/chemistry';
+import { isChemistry, socFromOcv } from '../domain/chemistry';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
 import { AppState as RNAppState } from 'react-native';
 import * as Network from 'expo-network';
 import { SimTransport, SimScanner } from '../device/simTransport';
-import { isTransportFailure, syncToCloud } from '../lib/sync';
+import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { MAX_OCV_SEED_AGE_S, baselineFromCranks, computeSoh, displaySoh, initialSocState, socStateFromOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
-import { evaluateAlerts } from '../domain/alerts';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, type AlertContext, type AlertKind } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
@@ -68,6 +68,12 @@ interface AppState {
   cloudError: string | null;
   /** When the cloud mirror last succeeded, ms epoch, or null. */
   cloudSyncedAt: number | null;
+  /**
+   * What the last cloud push reported, or null before the first. The settings
+   * screen's "Sync now" reads this instead of calling syncToCloud itself in
+   * parallel with the poll (appA:APP-06 item 6): one mutex, one result.
+   */
+  lastPush: SyncResult | null;
   /** True when there is local data the cloud has not accepted yet. */
   cloudPending: boolean;
   /** Mirror local data to the cloud. Never throws. */
@@ -272,6 +278,7 @@ export const useApp = create<AppState>((set, get) => ({
   autoSyncError: null,
   cloudError: null,
   cloudSyncedAt: null,
+  lastPush: null,
   cloudPending: false,
 
   async init() {
@@ -415,11 +422,11 @@ export const useApp = create<AppState>((set, get) => ({
     // Disconnect first: deleting the row out from under a live transport leaves
     // telemetry writing SoC state for a device that no longer exists.
     if (get().activeVehicleId === vehicleId) await get().disconnect();
-    // ⚠️ TOMBSTONE BEFORE DELETING. The mirror still holds this vehicle, and
-    // pullEverything restores anything it does not find locally - so without a
-    // record of the deletion the next sync puts it straight back, and the user
-    // watches a car they removed reappear. The tombstone is durable and is
-    // pushed when there is a connection, the same as a measurement.
+    // ⚠️ NO TOMBSTONE IS WRITTEN HERE, DESPITE THE NAME. The comment that
+    // stood above this line said "tombstone before deleting"; nothing below
+    // deletes, and DB.tombstoneVehicle has no caller (appB:APP-DEAD). The
+    // archive flag IS the synced fact: archived_at travels with the vehicle
+    // row, so a pull cannot resurrect the car as a live one.
     // ⚠️ ARCHIVE, NOT DELETE. deleteVehicleDeep removes seven tables of
     // measurements keyed to this monitor - every waveform, crank, sample,
     // rollup and OCV reading it ever took. Those are the evidence this project
@@ -446,11 +453,16 @@ export const useApp = create<AppState>((set, get) => ({
 
       if (device) {
         const cranks = await DB.listCranks(device.device_id, 30, battery?.id ?? null);
+        // A battery row's chemistry is NOT NULL DEFAULT 0, so this default only
+        // covers the no-battery case; a row carrying a value outside 0-3 is
+        // refused downstream (computeSoh, seedSocFromOcv) rather than graded
+        // on a curve nobody chose.
+        const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
         if (battery) {
           soh = computeSoh({
             cranks,
             ratedCca: battery.rated_cca ?? 600,
-            chemistry: (battery.chemistry ?? 0) as Chemistry,
+            chemistry: chem,
             baselineResistance: battery.baseline_resistance,
             installedAt: battery.installed_at,
           });
@@ -469,20 +481,10 @@ export const useApp = create<AppState>((set, get) => ({
         // this path was not.
         if (!socState) {
           const ocv = await DB.listOcv(device.device_id, 0, 1);
-          if (ocv.length) {
-            const ageS = Math.floor(Date.now() / 1000) - ocv[0].epoch_s;
-            // Stale anchors are refused rather than aged into a confident
-            // guess - see MAX_OCV_SEED_AGE_S.
-            if (ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S) {
-              const seeded = socStateFromOcv(
-                ocv[0].volts,
-                (battery?.chemistry ?? 0) as Chemistry,
-                ocv[0].temp_c ?? 25,
-                ocv[0].rested_s ?? 0,
-              );
-              socState = { ...seeded, secondsSinceAnchor: ageS };
-            }
-          }
+          // ⚠️ THE ONE GUARDED SEED, SHARED WITH connectTo (W1-071). Stale
+          // anchors are refused rather than aged into a confident guess, and
+          // the age is carried so the decay clock does not restart.
+          socState = seedSocFromOcv(ocv[0] ?? null, chem, Math.floor(Date.now() / 1000));
         }
         // One row, not thirty days of them boxed into JS to read the last
         // element (W2-127). Both bounds are kept: see DB.latestSample.
@@ -714,11 +716,17 @@ export const useApp = create<AppState>((set, get) => ({
       }
       const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
 
-      // ⚠️ AND RE-STAMP ANYTHING ALREADY ORPHANED. The rows written before this
-      // fix carry NULL for ever otherwise - nothing else re-stamps them, and
-      // they are the earliest cranks, which is what the health baseline wants.
+      // ⚠️ AND RE-STAMP ANYTHING ALREADY ORPHANED - BUT ONLY FROM THE MOMENT
+      // THIS BATTERY COULD HAVE BEEN FITTED. The rows written before this fix
+      // carry NULL for ever otherwise - nothing else re-stamps them, and they
+      // are the earliest cranks, which is what the health baseline wants.
+      // startEpoch is attributionStart(): when the previous battery was
+      // recorded removed, null for a vehicle's first battery. Without it the
+      // old battery's last starts, downloaded after the swap, became the new
+      // battery's permanent "when new" baseline (appB:APP-BATT, W1-075).
+      const startEpoch = battery ? await DB.attributionStart(battery.id, battery.vehicle_id) : null;
       if (battery) {
-        try { await DB.adoptOrphanCranks(activeDeviceId, battery.id); }
+        try { await DB.adoptOrphanCranks(activeDeviceId, battery.id, startEpoch); }
         catch { /* a failed back-fill must never fail the sync */ }
       }
 
@@ -743,7 +751,8 @@ export const useApp = create<AppState>((set, get) => ({
         console.log(`[sync] device counter ${deviceCount} < local ${held} — treating as a reboot, refetching from 0`);
       }
       const cranks = await transport.listCranks(since, (p) => set({ syncProgress: p }));
-      const nCranks = await DB.insertCranks(activeDeviceId, battery?.id ?? null, cranks);
+      const nCranks = await DB.insertCranks(
+        activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
 
       // If this battery has no baseline yet and it was commissioned as new,
       // adopt the earliest measured resistance as the anchor for all future SoH.
@@ -758,9 +767,18 @@ export const useApp = create<AppState>((set, get) => ({
       const NEW_ENOUGH_S = 60 * 86400;
       const installedRecently = battery?.installed_at != null
         && (Math.floor(Date.now() / 1000) - battery.installed_at) < NEW_ENOUGH_S;
-      if (battery && battery.baseline_resistance == null && cranks.length && installedRecently) {
-        const all = await DB.listCranks(activeDeviceId, 200, battery.id);
-        const med = baselineFromCranks(all);
+      // ⚠️ listCranksForBattery, NOT listCranks. The lenient read also returns
+      // battery_id IS NULL rows so a crank is never hidden from the user;
+      // that is exactly what let the previous battery's unattributed starts
+      // anchor the new one. The baseline is built only from cranks positively
+      // attributed to this battery and timed at or after its boundary, graded
+      // against ITS chemistry (cross:APP-03) - a row with a chemistry the app
+      // has no curve for gets no baseline rather than a Flooded one.
+      if (battery && battery.baseline_resistance == null && cranks.length && installedRecently
+          && isChemistry(battery.chemistry)) {
+        const all = (await DB.listCranksForBattery(activeDeviceId, battery.id, 200))
+          .filter((c) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch));
+        const med = baselineFromCranks(all, battery.chemistry);
         if (med != null) {
           await DB.updateBattery(battery.id, { baseline_resistance: med, baseline_source: 'first-cranks' });
         }
@@ -938,14 +956,25 @@ export const useApp = create<AppState>((set, get) => ({
           //
           // recordOcv bounds the rate against what is already stored, so
           // re-reading the same unchanged anchor on every sync writes once.
-          if (raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null) {
-            const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+          //
+          // ⚠️ A SettledTerminal ANCHOR (ocvMethod 3, firmware 0.28) IS NOT
+          // "CONFIRMED". cross:X-10 caps a state seeded from one at
+          // confidence 0.6. The board publishes that method only at the
+          // 65-minute horizon, so the row carries rested_s 3900 and
+          // seedSocFromOcv's restConfidence(3900) is 0.17 -> confidence 0.35
+          // ('Estimated'): the cap holds by construction, with nothing to
+          // branch on here. If the firmware ever publishes it at a longer
+          // rest, ocv_readings needs a method column before this can be
+          // trusted - say so rather than widen it.
+          const anchorChem = battery?.chemistry ?? Chemistry.Flooded;
+          if (raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null && isChemistry(anchorChem)) {
             await DB.recordOcv(activeDeviceId, {
               epochS: raw.lastOcvEpoch,
               volts: raw.lastOcvVolts,
               tempC: raw.lastOcvTempC,
-              soc: socFromOcv(raw.lastOcvVolts, chem, raw.lastOcvTempC ?? 25),
+              soc: socFromOcv(raw.lastOcvVolts, anchorChem, raw.lastOcvTempC ?? 25),
               restedS: raw.lastOcvRestedS,
+              socMethod: 'bci-v1',
             });
           }
         }
@@ -1029,6 +1058,7 @@ export const useApp = create<AppState>((set, get) => ({
         await get().refreshFleet();
       }
       set({
+        lastPush: r,
         cloudError: r.skipped ?? null,
         cloudSyncedAt: r.skipped ? get().cloudSyncedAt : Date.now(),
         // ⚠️ STILL PENDING IF ANYTHING WAS SKIPPED. Clearing this
@@ -1217,14 +1247,16 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       try {
         const ocv = await DB.listOcv(info.deviceId, 0, 1);
         const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-        if (ocv.length) {
-          seeded = socStateFromOcv(
-            ocv[0].volts,
-            (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
-            ocv[0].temp_c ?? 25,
-            ocv[0].rested_s ?? 0,
-          );
-        }
+        // ⚠️ THE SAME GUARDED SEED AS refreshFleet (W1-071). This site seeded
+        // from a row of ANY age with secondsSinceAnchor reset to 0, so a fresh
+        // phone could show a weeks-old voltage as "Confirmed - Measured at
+        // rest" with the decay clock restarted. seedSocFromOcv refuses a row
+        // past MAX_OCV_SEED_AGE_S and carries the real age.
+        seeded = seedSocFromOcv(
+          ocv[0] ?? null,
+          (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
+          Math.floor(Date.now() / 1000),
+        );
       } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
     }
     dropCheck();
@@ -1287,6 +1319,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // calibration state at all.
     const cfg = await transport.readConfig();
     await DB.setDeviceZeroed(info.deviceId, cfg.zeroed);
+    // ⚠️ EVERY CONFIG READ IS A CALIBRATION SNAPSHOT (fw:FW-08). devices.zeroed
+    // caches the one bit the parked-draw verdict needs; device_calibration
+    // keeps the whole frame - when the zero was taken, at what temperature,
+    // the shunt and trims, and on 0.28 the ADC's reinit/CRC counters - so a
+    // sample or a crank can be traced to the calibration it was taken under.
+    // Its own try: a provenance row must never cost the CCA write-back below.
+    try { await DB.recordDeviceCalibration(info.deviceId, cfg); }
+    catch { /* the live zeroed bit above is what the verdicts read */ }
     const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
     if (battery?.rated_cca) {
       if (cfg.ratedCca !== battery.rated_cca
@@ -1322,7 +1362,13 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       tempC: t.tempC,
       dtSeconds: dt,
       chemistry: (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
-      capacityAh: battery?.rated_ah ?? 60,
+      // ⚠️ THE FIRMWARE'S OWN FALLBACK, SO THE TWO COUNTERS AGREE. The board
+      // scales its coulomb counter to the commissioned Ah, else CCA/10
+      // (Soc::setCapacity, cross:X-03); this used to divide by a flat 60 Ah
+      // whenever Ah was blank, so the app's percent-per-amp-second differed
+      // from the board's by the ratio of 60 to the real CCA/10. 60 remains
+      // only when there is no rating at all.
+      capacityAh: battery?.rated_ah ?? (battery?.rated_cca ? battery.rated_cca / 10 : 60),
       // The device's own engine state. Dropping these made every alternator
       // sample look like a rested battery — see SocStepInput.
       engineRunning: !!(t.flags & TFlag.ENGINE_RUNNING),
@@ -1350,11 +1396,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // and self-discharge, which is a different failure and invisible to the
     // crank test.
     //
-    // The gate is the SAME condition stepSoc uses to trust a reading - the
-    // engine off and 30 minutes of quiet - so a row is never written from a
-    // voltage that is still relaxing. recordOcv() bounds the rate against
-    // what is already stored, not against a timer in memory, because a parked
-    // car rests for days and this runs twice a second.
+    // ⚠️ FOUR HOURS OF QUIET, NOT THIRTY MINUTES (W2-084). At REST.minSeconds
+    // the terminal is still relaxing - 40-60 mV above the settled value, 4-6
+    // SOC points high - and a live row at that rest could block the board's
+    // own guarded 3900 s anchor from superseding it. shouldRecordLiveOcv is
+    // the one definition; stepSoc keeps using REST.minSeconds for its own
+    // correction weight. recordOcv() bounds the rate against what is already
+    // stored, not against a timer in memory, because a parked car rests for
+    // days and this runs twice a second.
     // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
     // Trips page is open would capture a walk around a car park and miss the
     // motorway; this is the same fact the trip derivation uses later, so the
@@ -1367,15 +1416,19 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       void stopTracking();
     }
 
-    if (next.restedSeconds >= REST.minSeconds
-        && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CHARGING)) {
-      const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+    const liveChem = battery?.chemistry ?? Chemistry.Flooded;
+    // isChemistry: socFromOcv throws RangeError on a chemistry outside 0-3,
+    // and a row with no curve to compute from is not written at all.
+    if (shouldRecordLiveOcv(next.restedSeconds, t.flags) && isChemistry(liveChem)) {
       void DB.recordOcv(info.deviceId, {
         epochS: Math.floor(now / 1000),
         volts: t.volts,
         tempC: t.tempC,
-        soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
+        soc: socFromOcv(t.volts, liveChem, t.tempC ?? 25),
         restedS: Math.round(next.restedSeconds),
+        // Which curve produced `soc` - the BCI table of cross:X-01. A stored
+        // soc is never recomputed, so the row says how it was made.
+        socMethod: 'bci-v1',
       });
     }
   });
@@ -1459,9 +1512,29 @@ function u32(v: number): Uint8Array {
   return b;
 }
 
-/** Evaluate every vehicle against the alert rules and persist what fires. */
+/**
+ * When each sustained condition was first observed, per vehicle, across
+ * passes. In memory on purpose: "sustained for 60 s" is a fact about the
+ * current unbroken run of readings, and a relaunch is a break.
+ */
+const alertFirstSeen = new Map<string, Partial<Record<AlertKind, number>>>();
+
+/**
+ * Evaluate every vehicle against the alert rules and persist what fires.
+ *
+ * ⚠️ THE RULES HAD HYSTERESIS AND THE PASS THREW IT AWAY (W1-073). shouldClear
+ * existed in alerts.ts and nothing called it: every open alert not among this
+ * pass's candidates was resolved, so an alternator reading that crossed 13.6 V
+ * five times raised five alerts. The pass now hands resolveMissingAlerts the
+ * candidates PLUS kindsToKeepOpen - the open kinds whose clear point has not
+ * been reached - and feeds the sustain clock (updateFirstSeen) so a condition
+ * must hold for SUSTAIN seconds before it raises. recentBoots is what
+ * device_unstable counts; zeroed is what lets parasitic_drain accuse the car
+ * at all (never on an unzeroed board, which today is every board).
+ */
 export async function runAlertPass(): Promise<number> {
   const state = useApp.getState();
+  const now = Math.floor(Date.now() / 1000);
   let raised = 0;
   for (const f of state.fleet) {
     if (!f.device) continue;
@@ -1476,7 +1549,11 @@ export async function runAlertPass(): Promise<number> {
       ? await DB.getWaveform(f.device.device_id, cranks[0].seq).catch(() => null)
       : null;
     const live = state.activeDeviceId === f.device.device_id ? state.telemetry : null;
-    const candidates = evaluateAlerts({
+    // Boots inside the trailing window, from the 'up' rows whose uptime said
+    // the board had only just started (appA:APP-03). A failed count is "not
+    // counted", which raises nothing, rather than a zero that would clear.
+    const boots = await DB.countRecentBoots(f.device.device_id, now - UNSTABLE_WINDOW_S).catch(() => null);
+    const base: AlertContext = {
       vehicleName: f.vehicle.name,
       telemetry: live,
       lastCrankWave,
@@ -1485,7 +1562,16 @@ export async function runAlertPass(): Promise<number> {
       recentCranks: cranks,
       installedAt: f.battery?.installed_at ?? null,
       lastSeenAt: f.device.last_seen_at,
-    });
+      now,
+      // null = never read Config from this board; the rule treats it as unzeroed.
+      zeroed: f.device.zeroed == null ? null : f.device.zeroed === 1,
+      firmware: f.device.firmware,
+      recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
+    };
+    const firstSeen = updateFirstSeen(alertFirstSeen.get(f.vehicle.id) ?? {}, sustainObservations(base), now);
+    alertFirstSeen.set(f.vehicle.id, firstSeen);
+    const ctx: AlertContext = { ...base, firstSeen };
+    const candidates = evaluateAlerts(ctx);
     for (const c of candidates) {
       const id = await DB.raiseAlert({
         vehicle_id: f.vehicle.id,
@@ -1507,7 +1593,15 @@ export async function runAlertPass(): Promise<number> {
     // The `continue` above guards the dangerous case - a vehicle whose monitor
     // is absent produces no candidates, and resolving on that would clear every
     // warning a monitor had raised simply by being out of range.
-    await DB.resolveMissingAlerts(f.vehicle.id, candidates.map((c) => c.kind));
+    //
+    // ⚠️ AND KEEP OPEN WHAT HAS NOT CLEARED. An open hysteresis kind is not
+    // resolved merely because it is not a candidate this pass; it stays until
+    // its own clear point (shouldClear) or until it no longer applies.
+    const open = await DB.listOpenAlertKinds(f.vehicle.id);
+    await DB.resolveMissingAlerts(f.vehicle.id, [
+      ...candidates.map((c) => c.kind),
+      ...kindsToKeepOpen(open, candidates, ctx),
+    ]);
   }
   return raised;
 }

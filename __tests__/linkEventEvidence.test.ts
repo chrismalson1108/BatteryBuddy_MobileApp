@@ -115,6 +115,30 @@ describe("the 'down' row always says something", () => {
   });
 });
 
+describe('a board that keeps restarting is said so, on the reconnect that shows it', () => {
+  test('three boots in six hours raise device_unstable without waiting for a completed sync', async () => {
+    // ⚠️ runAlertPass RAN ONLY AT THE END OF A COMPLETED sync(), and in a reset
+    // storm a sync rarely completes - the one condition the alert exists for
+    // starved it (appA:APP-03 items 3-4). A paired vehicle, two earlier boots
+    // on record, and a reconnect to a board up for 12 s is the third.
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.recordLinkEvent(FAKE_DEVICE_ID, 'up', 'boot=TASK_WDT', now - 3000, { resetReason: 6, uptimeMs: 9_000 });
+    await h.DB.recordLinkEvent(FAKE_DEVICE_ID, 'up', 'boot=TASK_WDT', now - 1500, { resetReason: 6, uptimeMs: 8_000 });
+
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', info: { firmware: '0.28.0' } }));
+    fake.status = fakeStatus({ lastErrorCode: 6, uptimeMs: 12_000 });
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle(40);
+
+    const alerts = await h.DB.listAlerts(false);
+    const unstable = alerts.find((a) => a.kind === 'device_unstable');
+    expect(unstable).toBeDefined();
+    expect(unstable!.body).toMatch(/TASK_WDT/);
+  });
+});
+
 describe('device health is refreshed on every sync, not once per connect', () => {
   test('a later status read updates clock_uptime_ms and free_heap', async () => {
     const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));

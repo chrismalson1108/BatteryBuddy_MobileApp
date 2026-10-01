@@ -86,16 +86,96 @@ describe('the anchored bit is persisted, not inferred from confidence', () => {
 });
 
 describe('the fleet list is the surface that was missing this', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src: string = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
+
   test('it seeds from ocv_readings when it holds no local state', () => {
-    const fs = require('fs');
-    const path = require('path');
-    const src = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
     const fleet = src.slice(src.indexOf('socState = await DB.loadSocState'));
     const block = fleet.slice(0, 2000);
     expect(block).toMatch(/if \(!socState\)/);
     expect(block).toMatch(/DB\.listOcv/);
-    expect(block).toMatch(/MAX_OCV_SEED_AGE_S/);
-    expect(block).toMatch(/socStateFromOcv/);
+    // ⚠️ RE-PINNED (lead amendment B15): the inline MAX_OCV_SEED_AGE_S guard
+    // and socStateFromOcv call moved into seedSocFromOcv, the ONE guarded seed
+    // both call sites share (appB:APP-SOC, W1-071). The guard did not weaken;
+    // it is now where connectTo cannot miss it.
+    expect(block).toMatch(/seedSocFromOcv/);
+  });
+
+  test('and connectTo seeds through the same guard, not an unbounded one', () => {
+    // Two call sites, one helper; no raw socStateFromOcv left in the store,
+    // because that is the call that took a row of any age.
+    const calls = src.match(/seedSocFromOcv\(/g) ?? [];
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(src).not.toMatch(/socStateFromOcv\(/);
+    const connect = src.slice(src.indexOf('let seeded = persisted'));
+    expect(connect.slice(0, 1500)).toMatch(/seedSocFromOcv/);
+  });
+});
+
+describe('connecting on a fresh phone seeds through the same guard as the fleet list', () => {
+  // The real store with a scripted radio. loadStore() resets the module
+  // registry, so nothing from src/state or src/db is imported at the top of
+  // this file; the harness returns the copies that share one database.
+  const { loadStore } = require('../test-utils/storeHarness');
+  const { FakeTransport, FAKE_DEVICE_ID } = require('../test-utils/fakeTransport');
+  const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' };
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick(); };
+  let h: any;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    FakeTransport.reset();
+    h = loadStore();
+  });
+  afterEach(async () => { await h.dispose(); jest.useRealTimers(); });
+
+  test('a 13-hour-old synced OCV does NOT come up as a Confirmed, freshly anchored charge', async () => {
+    // ⚠️ THIS SITE SEEDED FROM A ROW OF ANY AGE WITH THE DECAY CLOCK RESET
+    // (W1-071). refreshFleet refused the same row. Both now share
+    // seedSocFromOcv: past MAX_OCV_SEED_AGE_S the gauge stays honest at '—'.
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 13 * 3600, volts: 12.63, tempC: 25, soc: 0.95, restedS: 43200,
+    });
+    h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    expect(h.useApp.getState().liveSoc?.anchored).toBe(false);
+  });
+
+  test('a two-hour-old one does, carrying its real age', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 7200, volts: 12.63, tempC: 25, soc: 0.95, restedS: 43200,
+    });
+    h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const s = h.useApp.getState().liveSoc;
+    expect(s.anchored).toBe(true);
+    expect(s.secondsSinceAnchor).toBeGreaterThanOrEqual(7200);
+    expect(s.secondsSinceAnchor).toBeLessThan(7200 + 60);
+  });
+
+  test("the board's own anchor is stored with the curve that produced its soc", async () => {
+    // cross:X-01: a stored soc is never recomputed, so the row says how it
+    // was made. NULL would mean "the superseded line".
+    const { fakeRawState } = require('../test-utils/fakeTransport');
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.rawState = fakeRawState({
+      reboots: 20, tripChgAs: 5, lastOcvEpoch: 1_790_000_000, lastOcvVolts: 12.55,
+      lastOcvTempC: 20, lastOcvRestedS: 3900,
+    });
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    await h.useApp.getState().sync();
+    const rows = await h.DB.listOcv(FAKE_DEVICE_ID, 0, 5);
+    const anchor = rows.find((r: any) => r.epoch_s === 1_790_000_000);
+    expect(anchor).toBeDefined();
+    expect(anchor.soc_method).toBe('bci-v1');
+    expect(anchor.soc).toBeGreaterThan(0.5);
   });
 });
 
