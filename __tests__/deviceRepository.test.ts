@@ -134,6 +134,38 @@ describe('APP-03: countRecentBoots', () => {
     expect(await DB.countRecentBoots(DEV, T)).toEqual({ n: 0, lastResetReason: null });
   });
 
+  // ⚠️ "RESTARTED 3 TIMES" MUST BE A MEASURED COUNT. Every 'up' with uptime
+  // under two minutes was counted, so one boot followed by three quick
+  // reconnects - a flaky radio, not a flaky board - read as four restarts.
+  // A boot is an INSTANT, epoch_s - uptime_ms/1000, and reconnects inside one
+  // boot all imply the same one (to within the phone clock's whole seconds).
+  test('three reconnects inside one boot are ONE boot', async () => {
+    const DB = fresh();
+    const boot = T - 300;
+    await DB.recordLinkEvent(DEV, 'up', null, boot + 5, { resetReason: 6, uptimeMs: 5_400 });
+    await DB.recordLinkEvent(DEV, 'up', null, boot + 41, { resetReason: 6, uptimeMs: 40_900 });
+    await DB.recordLinkEvent(DEV, 'up', null, boot + 97, { resetReason: 6, uptimeMs: 96_200 });
+    expect(await DB.countRecentBoots(DEV, T - 3600)).toEqual({ n: 1, lastResetReason: 6 });
+  });
+
+  test('two real boots are two, even with reconnects inside each', async () => {
+    const DB = fresh();
+    const b1 = T - 900, b2 = T - 300;
+    await DB.recordLinkEvent(DEV, 'up', null, b1 + 6, { resetReason: 6, uptimeMs: 6_000 });
+    await DB.recordLinkEvent(DEV, 'up', null, b1 + 70, { resetReason: 6, uptimeMs: 69_500 });
+    await DB.recordLinkEvent(DEV, 'up', null, b2 + 4, { resetReason: 9, uptimeMs: 4_100 });
+    await DB.recordLinkEvent(DEV, 'up', null, b2 + 30, { resetReason: 9, uptimeMs: 30_700 });
+    expect(await DB.countRecentBoots(DEV, T - 3600)).toEqual({ n: 2, lastResetReason: 9 });
+  });
+
+  test('boots 12 s apart (faster than the post-sync reset loop can go) are NOT merged', async () => {
+    const DB = fresh();
+    for (let k = 0; k < 4; k++) {
+      await DB.recordLinkEvent(DEV, 'up', null, T - 200 + 12 * k + 3, { resetReason: 6, uptimeMs: 3_000 });
+    }
+    expect((await DB.countRecentBoots(DEV, T - 3600)).n).toBe(4);
+  });
+
   test('an "up" with no uptime recorded is not a boot', async () => {
     // Firmware before the STATUS read, or a readStatus that failed: unknown
     // uptime is not evidence of a restart.

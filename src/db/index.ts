@@ -900,16 +900,33 @@ export async function recordLinkEvent(
  * is that of the newest recent BOOT, which on a 0.25.0 board is null: "last
  * cause unknown" is the honest answer, not the most recent row that happened
  * to carry one. 120 000 ms is src/domain/resetReason.ts's isRecentBoot bound.
+ *
+ * ⚠️ AND IT COUNTS DISTINCT BOOTS, NOT 'up' ROWS. One boot followed by three
+ * quick reconnects inside its first two minutes is four rows with a small
+ * uptime, and was counted as four restarts - "restarted 4 times" about a
+ * board that restarted once and a radio that dropped thrice. Each row
+ * implies its boot INSTANT, epoch_s - uptime_ms/1000; rows whose instants
+ * lie within BOOT_SAME_S of a boot's first are that boot. 10 s covers the
+ * phone clock's whole seconds and the read latency; real boots closer than
+ * that cannot each complete a connect, so they are not split falsely.
  */
+const BOOT_SAME_S = 10;
+
 export async function countRecentBoots(
   deviceId: string, sinceEpoch: number,
 ): Promise<{ n: number; lastResetReason: number | null }> {
-  const d = await db();
-  const where = "device_id = ? AND event = 'up' AND epoch_s >= ? AND uptime_ms IS NOT NULL AND uptime_ms < 120000";
-  const n = await d.getFirstAsync<{ n: number }>(`SELECT COUNT(*) n FROM link_events WHERE ${where}`, [deviceId, sinceEpoch]);
-  const last = await d.getFirstAsync<{ reset_reason: number | null }>(
-    `SELECT reset_reason FROM link_events WHERE ${where} ORDER BY epoch_s DESC LIMIT 1`, [deviceId, sinceEpoch]);
-  return { n: n?.n ?? 0, lastResetReason: last?.reset_reason ?? null };
+  const rows = await (await db()).getAllAsync<{ epoch_s: number; uptime_ms: number; reset_reason: number | null }>(
+    `SELECT epoch_s, uptime_ms, reset_reason FROM link_events
+      WHERE device_id = ? AND event = 'up' AND epoch_s >= ?
+        AND uptime_ms IS NOT NULL AND uptime_ms < 120000
+      ORDER BY epoch_s ASC`, [deviceId, sinceEpoch]);
+  const instants = rows.map((r) => r.epoch_s - r.uptime_ms / 1000).sort((a, b) => a - b);
+  let n = 0;
+  let anchor = -Infinity;
+  for (const t of instants) {
+    if (t - anchor > BOOT_SAME_S) { n++; anchor = t; }
+  }
+  return { n, lastResetReason: rows.length ? rows[rows.length - 1].reset_reason ?? null : null };
 }
 
 export async function listLinkEvents(
