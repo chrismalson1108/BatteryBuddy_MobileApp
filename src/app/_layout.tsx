@@ -45,7 +45,18 @@ export default function RootLayout() {
     }, 5000);
     // Covers sign-in, sign-up, sign-out and token refresh in one place, so no
     // screen has to navigate after authenticating - the tree simply swaps.
-    const { data: sub } = sb.auth.onAuthStateChange((_e, session) => setAuthed(!!session));
+    //
+    // ⚠️ AN EXPLICIT SIGNED_OUT ALSO LETS GO OF THE MONITOR. Swapping the tree
+    // to the login screen unmounts the navigator and nothing else: the BLE
+    // transport, its 2 Hz telemetry handler, the autosync interval and
+    // background location kept running behind it (W2-060). The account screen
+    // tears down before signing out; this covers a sign-out it did not start,
+    // such as a refresh token the server rejected. Only SIGNED_OUT - an
+    // offline refresh failure does not emit it, and must not disconnect.
+    const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') void useApp.getState().disconnectByUser().catch(() => {});
+      setAuthed(!!session);
+    });
     return () => { alive = false; clearTimeout(watchdog); sub.subscription.unsubscribe(); };
   }, []);
 
