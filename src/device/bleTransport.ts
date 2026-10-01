@@ -209,6 +209,19 @@ export class BleTransport implements Transport {
       await this.startTelemetry();
       this.emitter.set({ phase: 'ready' });
     } catch (e: any) {
+      // ⚠️ RELEASE THE LINK FIRST, THEN SAY SO, as dropLink and every
+      // withTimeout onExpire do (APP-01(e)). This only emitted and rethrew:
+      // a failure after connectToDevice left the OS link up, the disconnect
+      // listener attached and `device` set, so the store's drop handler -
+      // which runs on this very phase - released a transport whose
+      // peripheral was still connected, and the next attempt raced it.
+      this.teardownSubscriptions();
+      // It returns a promise that REJECTS when connectToDevice itself failed
+      // (nothing to cancel); that is the expected case, not a fault.
+      try {
+        void Promise.resolve(mgr.cancelDeviceConnection(this.id)).catch(() => { /* never connected */ });
+      } catch { /* gone */ }
+      this.device = null;
       this.emitter.set({ phase: 'error', message: e?.message ?? String(e), recoverable: true });
       throw e;
     }

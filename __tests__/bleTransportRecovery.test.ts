@@ -9,7 +9,11 @@
  *     reusing the code getSamples has always retried. listCranks did not, so
  *     a start during a sync failed that sync's crank fetch outright.
  *  2. connectInner's failure path releases the link BEFORE it reports the
- *     error, as every withTimeout onExpire does.
+ *     error, as every withTimeout onExpire does (APP-01(e)). It only emitted
+ *     'error' and rethrew: the OS link stayed up with a disconnect listener
+ *     attached and `device` still set, so the store's drop handler - which
+ *     runs on that phase - released a transport whose peripheral was still
+ *     connected, and the next attempt raced it.
  *
  * The fake is the same shape as bulkAssembler.test.ts's, copied rather than
  * shared because jest.mock factories cannot import.
@@ -32,6 +36,8 @@ jest.mock('react-native-ble-plx', () => {
     }
     onDisconnected() { this.subs++; return { remove: () => { this.subs--; } }; }
     monitorCharacteristicForService(_s: any, uuid: any, cb: any) {
+      const fail = (global as any).__monitorFails;
+      if (fail) throw fail;
       this.monitors.set(String(uuid).toLowerCase(), cb);
       return sub();
     }
@@ -121,5 +127,39 @@ describe('listCranks: FRAME_ERROR 4 (a crank landed mid-listing) is retried once
     await feed(frame(0xff, 8, 0, 0, [2]));
     await expect(p).rejects.toThrow(BulkRefusedError);
     expect(bulkCtrlWrites(dev)).toHaveLength(1);
+  });
+});
+
+describe('connectInner: a failure after the link is up releases it BEFORE the error phase', () => {
+  afterEach(() => { delete (global as any).__monitorFails; delete (global as any).__discoverFails; });
+
+  async function failingConnect(id: string) {
+    const t = new BleTransport(id);
+    const atError: { cancelled: boolean; device: unknown; subs: number }[] = [];
+    t.onConnectionChange((s) => {
+      if (s.phase !== 'error') return;
+      const dev = mock().__devices.get(id);
+      atError.push({
+        cancelled: mock().__cancelled.includes(id),
+        device: (t as any).device,
+        subs: dev ? dev.subs : 0,
+      });
+    });
+    await expect(t.connect()).rejects.toThrow();
+    return { t, atError };
+  }
+
+  it('startTelemetry throwing (disconnect listener already attached): cancelled, listener removed, device null', async () => {
+    (global as any).__monitorFails = new Error('monitor refused');
+    const { atError } = await failingConnect('ci-1');
+    expect(atError).toHaveLength(1);
+    expect(atError[0]).toEqual({ cancelled: true, device: null, subs: 0 });
+  });
+
+  it('discovery throwing: the same order', async () => {
+    (global as any).__discoverFails = new Error('discovery failed');
+    const { atError } = await failingConnect('ci-2');
+    expect(atError).toHaveLength(1);
+    expect(atError[0]).toMatchObject({ cancelled: true, device: null });
   });
 });
