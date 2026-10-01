@@ -15,6 +15,53 @@ import { Wordmark } from '../../ui/Wordmark';
 import { exportCsv } from '../../lib/export';
 import { isCloudConfigured } from '../../lib/supabase';
 import { accountState, type AccountState } from '../../lib/account';
+import type { SyncResult } from '../../lib/sync';
+
+/** "1 crank trace", "2 crank traces"; null for zero. */
+function count(n: number, one: string, many = `${one}s`): string | null {
+  return n > 0 ? `${n} ${n === 1 ? one : many}` : null;
+}
+
+/** "a", "a and b", "a, b and c". */
+function list(parts: string[]): string {
+  return parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
+/**
+ * What one push SENT, in words, from the store's lastPush.
+ *
+ * ⚠️ ONLY TWO OF THESE COUNTS ARE "NEW", SO ONLY TWO ARE CALLED NEW (W1-091,
+ * W2-096). upsertChunked returns rows sent, not rows Postgres changed. Cranks
+ * go up past the crank watermark and traces only for the seqs the mirror said
+ * it lacks, so those two are exactly the new rows. Samples and rollups re-send
+ * an overlap on purpose and OCV goes up whole, so a run that changed nothing
+ * still sends some - reported as sent, with that stated. Vehicles, batteries
+ * and alerts are re-sent whole every run and are not reported at all: a
+ * number that is the same on every tap says nothing.
+ */
+export function sentSummary(r: SyncResult): string {
+  const p = r.pushed;
+  const fresh = [count(p.cranks, 'new crank record'), count(p.waveforms, 'new crank trace')]
+    .filter((x): x is string => x != null);
+  const windowed = [
+    count(p.samples, 'log row'), count(p.rollups, 'hourly summary', 'hourly summaries'),
+    count(p.ocv, 'resting-voltage reading'),
+  ].filter((x): x is string => x != null);
+  if (!fresh.length && !windowed.length) {
+    return 'Nothing new was sent: the cloud already had every crank, trace and log row on this phone.';
+  }
+  const lines = [fresh.length ? `Sent ${list(fresh)}.` : 'No new cranks or crank traces were sent.'];
+  if (windowed.length) {
+    lines.push(`Also sent ${list(windowed)}. Each send repeats a little of the last one, so some of these were already in the cloud.`);
+  }
+  return lines.join('\n\n');
+}
+
+/** True when a push sent any row this screen reports. */
+function sentAnything(r: SyncResult): boolean {
+  const p = r.pushed;
+  return p.cranks + p.waveforms + p.samples + p.rollups + p.ocv > 0;
+}
 
 export default function SettingsScreen() {
   const t = useTheme();
@@ -153,25 +200,28 @@ export default function SettingsScreen() {
                   // button ran a second full sync in parallel with the 60 s
                   // poll and the post-download push, each pushing the same rows
                   // (appA:APP-06 item 6). pushToCloud claims the in-flight flag,
-                  // checks the network first and never throws; what it found is
-                  // read back from the store.
+                  // checks the network first and never throws; what it sent is
+                  // read back from the store's lastPush.
                   //
-                  // ⚠️ AND IT SAYS "SENT", NOT "SYNCED N ROWS". The counts it
-                  // used to show were rows ATTEMPTED - a no-op sync reported
-                  // every waveform and resting reading on the phone again
-                  // (W1-091, W2-096) - so they are not repeated here.
-                  // TODO(app-store-link): when the store exposes `lastPush`,
-                  // show its per-table counts as "Sent N new ..." here.
+                  // ⚠️ AND IT SAYS "SENT", NEVER "SYNCED" OR "UPLOADED". See
+                  // sentSummary: the counts are rows sent, and only cranks and
+                  // traces are exactly the new ones (W1-091, W2-096).
                   setCloudBusy(true);
                   try {
-                    const before = useApp.getState().cloudSyncedAt;
-                    await pushToCloud();
+                    const before = useApp.getState().lastPush;
+                    await useApp.getState().pushToCloud();
                     const after = useApp.getState();
-                    if (after.cloudError) Alert.alert('Not sent', after.cloudError);
-                    else if (after.cloudPending) {
+                    const r = after.lastPush !== before ? after.lastPush : null;
+                    if (r?.skipped) {
+                      // A partial push still says what did go up; a refused one does not
+                      // claim the cloud has everything.
+                      Alert.alert('Not sent', sentAnything(r) ? `${r.skipped}\n\n${sentSummary(r)}` : r.skipped);
+                    } else if (r) {
+                      Alert.alert('Sent', sentSummary(r));
+                    } else if (after.cloudError) {
+                      Alert.alert('Not sent', after.cloudError);
+                    } else if (after.cloudPending) {
                       Alert.alert('Waiting', 'No connection right now. Nothing is lost; it will be sent when the phone is back online.');
-                    } else if (after.cloudSyncedAt != null && after.cloudSyncedAt !== before) {
-                      Alert.alert('Sent', 'Everything new on this phone has been sent to your account.');
                     } else {
                       Alert.alert('Already sending', 'A sync was already running; it will finish on its own.');
                     }
