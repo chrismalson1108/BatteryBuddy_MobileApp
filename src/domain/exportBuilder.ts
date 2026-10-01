@@ -147,6 +147,13 @@ const OCV_METHOD: Record<number, string> = {
   3: 'settled terminal voltage at 65 min (curve too flat to fit)',
 };
 
+/**
+ * The namespace of the GPX <extensions> this app writes (speed_mps,
+ * accuracy_m). A URN, not a URL: nothing is served at it, and a URL would
+ * read as a promise of a schema document.
+ */
+export const GPX_EXT_NS = 'urn:batterybuddy:gpx:1';
+
 /** CFlag bits, for the README. Kept beside the column rather than in a header. */
 const CFLAG_DOC = 'bit0 current clipped, bit1 waveform stored, bit2 temperature valid, '
   + 'bit3 rest uncertain, bit4 no start, bit5 pre sign fix, bit6 samples lost';
@@ -598,19 +605,29 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       // tracks loaded at once were indistinguishable as `441d644f733a`. The
       // raw name (xml-escaped, not slugged) with the device id kept in <desc>.
       // accuracy_m is NOT written to <hdop>: that is a unitless dilution of
-      // precision, not a radius in metres. GPX 1.1 has no speed element, so
-      // speed and accuracy stay in the CSV (W2-077).
+      // precision, not a radius in metres. GPX 1.1 has no speed or accuracy
+      // element, so both go in <extensions> under a namespace of our own -
+      // GPX's sanctioned escape hatch, ignored by tools that do not know it
+      // and kept by those that round-trip extensions (W2-077). A fix with
+      // neither gets no <extensions>: blank, never 0.
       const vName = dv.vehicle_id ? d.vehicles.find((x) => x.id === dv.vehicle_id)?.name : null;
+      const ext = (r: { speed_mps: number | null; accuracy_m: number | null }) => {
+        const parts = [
+          r.speed_mps != null ? `<bb:speed_mps>${r.speed_mps}</bb:speed_mps>` : '',
+          r.accuracy_m != null ? `<bb:accuracy_m>${r.accuracy_m}</bb:accuracy_m>` : '',
+        ].join('');
+        return parts ? `<extensions>${parts}</extensions>` : '';
+      };
       const gpx = [
         '<?xml version="1.0" encoding="UTF-8"?>',
-        '<gpx version="1.1" creator="BatteryBuddy" xmlns="http://www.topografix.com/GPX/1/1">',
+        `<gpx version="1.1" creator="BatteryBuddy" xmlns="http://www.topografix.com/GPX/1/1" xmlns:bb="${GPX_EXT_NS}">`,
         `  <metadata><time>${d.generatedAt.toISOString()}</time></metadata>`,
         `  <trk><name>${xml(vName || dv.device_id)}</name>`
           + `<desc>BatteryBuddy device ${xml(dv.device_id)}</desc><trkseg>`,
         ...rows.map((r) =>
           `    <trkpt lat="${r.lat}" lon="${r.lng}">` +
           (r.altitude_m != null ? `<ele>${r.altitude_m}</ele>` : '') +
-          `<time>${new Date(r.epoch_s * 1000).toISOString()}</time></trkpt>`),
+          `<time>${new Date(r.epoch_s * 1000).toISOString()}</time>${ext(r)}</trkpt>`),
         '  </trkseg></trk>',
         '</gpx>',
       ].join('\n');
@@ -809,7 +826,9 @@ function readme(
     '                    row was read, so park_* are a running total; 0 = the',
     '                    engine had started; blank = not reported (firmware',
     '                    before 0.21).',
-    '  accuracy_m speed_mps altitude_m  as the phone\'s location service gave them',
+    '  accuracy_m speed_mps altitude_m  as the phone\'s location service gave them;',
+    '                    in the GPX, speed_mps and accuracy_m are in each trkpt\'s',
+    '                    <extensions> under xmlns:bb="urn:batterybuddy:gpx:1"',
     '  matched_within_s  seconds between the location and the sample joined to it',
     '  reset_reason      esp_reset_reason() code on an \'up\' (firmware 0.26+); see',
     '                    devices.csv reset_reason for the words',
