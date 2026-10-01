@@ -571,4 +571,74 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE devices ADD COLUMN free_heap INTEGER;
   ALTER TABLE devices ADD COLUMN last_error_code INTEGER;
   `,
+
+  /* v16 - what firmware 0.28 reports about itself, and what the app now keeps
+   * about its own readings. Every column is nullable with no default: a row
+   * written before this entry, or from a 0.22-0.27 board, has nothing to say
+   * and must read as "not reported", never as 0.
+   *
+   * ⚠️ link_events.reset_reason / uptime_ms. Luke's "it keeps disconnecting"
+   * could not be told apart from "it keeps REBOOTING", because the only
+   * evidence kept was the absence of rows. The 'up' row now carries the
+   * esp_reset_reason() the board reports (STATUS byte 28, firmware >= 0.26;
+   * 0 = not reported) and its millis() at reconnect, so an uptime under two
+   * minutes IS a boot, and the reason says what kind.
+   *
+   * ⚠️ estimator_state.capacity_ah / park_rest_net / flags / min_free_heap.
+   * The coulomb counter is scaled to the commissioned Ah on 0.28 (fallback
+   * CCA/10); capacity_ah is the Ah the board was actually using, so a stored
+   * SoC can be re-derived. park_rest_net records whether the parked-draw
+   * accumulator was a signed net integral (0.28) or the rectified one before
+   * it, which inflates by ~30 mA of noise - the two are not comparable and a
+   * column that said only "amps" would average them. flags is RawState byte 2
+   * (bit0 ESTIMATORS_RAN, bit1 PARK_REST_IS_NET), LOCAL ONLY. min_free_heap is
+   * esp_get_minimum_free_heap_size(), the number that answers whether the
+   * Bluedroid heap is what drops the link.
+   *
+   * ⚠️ ocv_readings.soc_method. The OCV -> SoC curve changed on 2026-10-01
+   * from a hand-copied line to the fact-checked BCI table. A stored soc is
+   * what the app told the user at the time and is never recomputed, so it has
+   * to say which curve produced it or every old row is ambiguous. LOCAL ONLY;
+   * the cloud keeps soc as the method at write time (sync.ts says so).
+   *
+   * ⚠️ devices.last_raw_state_error. A RawState frame the app could not decode
+   * used to be swallowed as "characteristic absent". It is the opposite fault:
+   * the board is newer than the app. LOCAL ONLY, for the diagnostics screen.
+   *
+   * ⚠️ device_calibration IS A TIME SERIES, NOT A CURRENT-VALUE ROW. The
+   * Config frame carries the calibration registers the board holds in NVS -
+   * when it was zeroed, at what temperature, the shunt and trims - and on
+   * 0.28 the ADC's frame-integrity counters (reinits, CRC failures, the zero
+   * in counts). They are re-read on every connect, and a sample or a crank
+   * can then be traced to the calibration state it was taken under, which is
+   * the provenance a defensible measurement needs. Local only: the current
+   * state reaches the cloud as devices.zeroed. */
+  `
+  ALTER TABLE link_events ADD COLUMN reset_reason INTEGER;
+  ALTER TABLE link_events ADD COLUMN uptime_ms INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN capacity_ah INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN park_rest_net INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN flags INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN min_free_heap INTEGER;
+  ALTER TABLE ocv_readings ADD COLUMN soc_method TEXT;
+  ALTER TABLE devices ADD COLUMN last_raw_state_error TEXT;
+  CREATE TABLE IF NOT EXISTS device_calibration (
+    device_id        TEXT NOT NULL,
+    read_at          INTEGER NOT NULL,   -- when the PHONE read the Config frame
+    calibrated_at    INTEGER,            -- epoch of the last bench calibration; 0 = never
+    volts_calibrated INTEGER,
+    zeroed           INTEGER,
+    zero_temp_c      REAL,
+    shunt_micro_ohm  INTEGER,
+    v_gain_ppm       INTEGER,
+    v_offset_uv      INTEGER,
+    -- 0.28+ only (Config byte 30 bit7 FIELDS_PRESENT); NULL from older boards.
+    zero_counts      INTEGER,
+    crc_proven       INTEGER,
+    crc_enforced     INTEGER,
+    crc_bad          INTEGER,
+    reinits          INTEGER,
+    PRIMARY KEY (device_id, read_at)
+  );
+  `,
 ];

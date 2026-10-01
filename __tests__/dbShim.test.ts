@@ -53,6 +53,26 @@ describe('the real db() over the shim', () => {
     for (const t of expected) expect(names).toContain(t);
   });
 
+  test('the 0.28 contract columns and the calibration table exist on a fresh install', async () => {
+    // Pinned by name so a renumbered or dropped entry fails here and not on a
+    // phone. The cloud side of each is a migration FILE in supabase/migrations
+    // (app-db-migrations lane); estimator_state.flags, devices.last_raw_state_error
+    // and ocv_readings.soc_method are local only (shared contract B03).
+    const { DB } = fresh();
+    const d = await DB.db();
+    const cols = async (t: string) =>
+      (await d.getAllAsync<{ name: string }>(`PRAGMA table_info(${t})`)).map((c) => c.name);
+    expect(await cols('link_events')).toEqual(expect.arrayContaining(['reset_reason', 'uptime_ms']));
+    expect(await cols('estimator_state')).toEqual(
+      expect.arrayContaining(['capacity_ah', 'park_rest_net', 'flags', 'min_free_heap']));
+    expect(await cols('ocv_readings')).toContain('soc_method');
+    expect(await cols('devices')).toContain('last_raw_state_error');
+    expect(await cols('device_calibration')).toEqual([
+      'device_id', 'read_at', 'calibrated_at', 'volts_calibrated', 'zeroed', 'zero_temp_c',
+      'shunt_micro_ohm', 'v_gain_ppm', 'v_offset_uv', 'zero_counts', 'crc_proven', 'crc_enforced',
+      'crc_bad', 'reinits']);
+  });
+
   test('a second db() call returns the same connection, not a second migration run', async () => {
     const { DB } = fresh();
     const a = await DB.db();
