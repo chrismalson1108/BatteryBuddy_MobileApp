@@ -101,6 +101,32 @@ describe('resolveCrankTrace', () => {
     expect(d.saveLocal).toHaveBeenCalledWith(TRACE);
   });
 
+  it("a legacy cloud trace is shown through the phone's rebuilt axis on its FIRST open", async () => {
+    // ⚠️ W1-057 (re-audit round 2): the 23 cloud traces pushed before the
+    // axis fix carry integer-millisecond tMs. getWaveform rebuilds the axis
+    // from the record's bucket_ms/pre_points on read, but this function
+    // returned the cloud points as fetched, so the first open on a second
+    // phone drew (and exported) the 1 ms grid; only a re-open was right.
+    const legacy: WaveformPoint[] = [{ tMs: 0, volts: 12.6, amps: -1 }, { tMs: 1, volts: 9.1, amps: -600 }];
+    const rebuilt: WaveformPoint[] = [{ tMs: -10.24, volts: 12.6, amps: -1 }, { tMs: -9.984, volts: 9.1, amps: -600 }];
+    let stored: WaveformPoint[] | null = null;
+    const d = deps({
+      getLocal: jest.fn(async () => (stored ? rebuilt : null)),
+      fetchCloud: jest.fn(async () => legacy),
+      saveLocal: jest.fn(async (w: WaveformPoint[]) => { stored = w; }),
+    });
+    const r = await resolveCrankTrace(d);
+    expect(d.saveLocal).toHaveBeenCalledWith(legacy);
+    expect(r.wave).toEqual(rebuilt);
+    expect(r.note).toBeNull();
+  });
+
+  it('...and if the phone cannot read back what it saved, the cloud copy is still shown', async () => {
+    const d = deps({ fetchCloud: jest.fn(async () => TRACE) });
+    const r = await resolveCrankTrace(d);
+    expect(r.wave).toEqual(TRACE);
+  });
+
   it('an unknown event gets no note at all (the screen says "not found")', async () => {
     const r = await resolveCrankTrace(deps({ event: null }));
     expect(r).toEqual({ wave: null, note: null });

@@ -53,8 +53,13 @@ export async function resolveCrankTrace(
   if (!w?.length) {
     const cloud = await d.fetchCloud();
     if (cloud?.length) {
-      w = cloud;
       await d.saveLocal(cloud);
+      // ⚠️ READ IT BACK THROUGH THE PHONE (W1-057). Traces pushed before the
+      // axis fix carry integer-millisecond tMs; getWaveform rebuilds the axis
+      // from the record's bucket_ms/pre_points on read. Returning the cloud
+      // points as fetched drew - and exported - the 1 ms grid on the first
+      // open of every legacy trace on a second phone.
+      w = (await d.getLocal()) ?? cloud;
     }
   }
 
