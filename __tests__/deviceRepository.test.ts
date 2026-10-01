@@ -317,3 +317,21 @@ describe('FW-08: device_calibration is a per-read snapshot of the Config frame',
     expect(await DB.latestDeviceCalibration('nobody')).toBeNull();
   });
 });
+
+describe('X-04: a RawState frame the app could not decode is remembered, not swallowed', () => {
+  test('setLastRawStateError writes the message, clears with null, and the row reads it back', async () => {
+    const DB = fresh();
+    await DB.upsertDevice({ device_id: DEV, transport: 'ble' });
+    await DB.setLastRawStateError(DEV, 'RawState: 128 bytes, expected 124 or one of 80/96/104');
+    let row = (await DB.listDevices())[0];
+    expect(row.last_raw_state_error).toBe('RawState: 128 bytes, expected 124 or one of 80/96/104');
+    // An upsert that says nothing about it leaves it alone - it is not an
+    // upsertDevice field at all.
+    await DB.upsertDevice({ device_id: DEV, transport: 'ble', firmware: '0.29.0' });
+    row = (await DB.listDevices())[0];
+    expect(row.last_raw_state_error).toMatch(/128 bytes/);
+    await DB.setLastRawStateError(DEV, null);
+    row = (await DB.listDevices())[0];
+    expect(row.last_raw_state_error).toBeNull();
+  });
+});

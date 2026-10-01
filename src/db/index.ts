@@ -280,6 +280,12 @@ export interface DeviceRow {
   zeroed: number | null;
   /** Set when this board was swapped out. It keeps its vehicle_id — see schema v11. */
   replaced_at: number | null;
+  /**
+   * The last RawState frame this phone could not decode, or null. A board
+   * newer than the app - the opposite fault from "characteristic absent",
+   * which is what it used to be reported as. LOCAL ONLY; for diagnostics.
+   */
+  last_raw_state_error: string | null;
 }
 
 /** What upsertDevice will write. Everything else on DeviceRow is set by its own function. */
@@ -432,6 +438,18 @@ export async function getDeviceForVehicle(vehicleId: Id): Promise<DeviceRow | nu
 export async function setDeviceZeroed(deviceId: string, zeroed: boolean): Promise<void> {
   await (await db()).runAsync('UPDATE devices SET zeroed = ? WHERE device_id = ?',
     [zeroed ? 1 : 0, deviceId]);
+}
+
+/**
+ * Remember (or clear, with null) that this board's RawState frame could not be
+ * decoded. ⚠️ THIS WAS SWALLOWED. bleTransport.readRawState returned null for
+ * a ContractError exactly as for a missing characteristic, so a board running
+ * firmware newer than the app looked like one from before 0.9.0 and the sync
+ * carried on as if there were nothing to read. The diagnostics screen now
+ * tells the two apart from this column.
+ */
+export async function setLastRawStateError(deviceId: string, message: string | null): Promise<void> {
+  await (await db()).runAsync('UPDATE devices SET last_raw_state_error = ? WHERE device_id = ?', [message, deviceId]);
 }
 
 export async function setDeviceClock(deviceId: string, epochS: number, uptimeMs: number): Promise<void> {
