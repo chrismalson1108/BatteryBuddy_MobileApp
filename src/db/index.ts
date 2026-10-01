@@ -1205,6 +1205,14 @@ export async function snoozeAlert(id: Id, days: number): Promise<void> {
   await (await db()).runAsync('UPDATE alerts SET snoozed_until = ? WHERE id = ?', [nowS() + days * 86400, id]);
 }
 
+/**
+ * ⚠️ UNUSED UNTIL NOTIFICATIONS EXIST. Nothing calls this and alerts.notified_at
+ * is NULL on every live alert: expo-notifications is installed and imported by
+ * nothing, push_tokens is empty, and runAlertPass only runs inside a BLE sync,
+ * so an absent owner is never alerted even with this wired. Kept because it is
+ * the one write that feature needs and the column already exists on both
+ * sides; see OPEN_WORK "Push / local notifications are NOT implemented".
+ */
 export async function markAlertNotified(id: Id): Promise<void> {
   await (await db()).runAsync('UPDATE alerts SET notified_at = ? WHERE id = ?', [nowS(), id]);
 }
