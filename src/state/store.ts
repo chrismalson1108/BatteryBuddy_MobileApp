@@ -9,7 +9,7 @@
 
 import { create } from 'zustand';
 
-import { Chemistry, Command, TFlag, type Telemetry } from '../device/contract';
+import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
 import { REST, socFromOcv } from '../domain/chemistry';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
@@ -193,7 +193,9 @@ function scheduleReconnect(immediate = false) {
       // ⚠️ ONE ATTEMPT AT A TIME. autoConnectNearby walks the fleet and each
       // miss costs a radio timeout, so a second overlapping pass would double
       // the wake time and can leave the transport in a state neither screen
-      // expects - the reason autoConnectNearby has its own in-flight guard.
+      // expects. This flag covers the timer's own re-entry; autoConnectNearby
+      // itself returns while a connect is pending (connectsPending), and
+      // connectTo serialises whatever still gets through.
       if (reconnectInFlight) return;
       reconnectInFlight = true;
       try {
@@ -481,7 +483,10 @@ export const useApp = create<AppState>((set, get) => ({
    */
   async autoConnectNearby() {
     const st = get();
-    if (st.transport || st.connection.phase === 'connecting') return;
+    // connectsPending, not only the phase: the phase is 'disconnected' during
+    // the previous attempt's teardown and 'ready' before set({ transport }),
+    // and both windows let a second automatic attempt in (W1-062).
+    if (st.transport || st.connection.phase === 'connecting' || connectsPending > 0) return;
     // ⚠️ NOT THE FLEET'S ORDER. See connectOrder: the fleet is vehicles by
     // created_at ascending, so the oldest car's board goes first - and a board
     // that is not there costs a ~12 s CoreBluetooth timeout before the next is
@@ -526,7 +531,7 @@ export const useApp = create<AppState>((set, get) => ({
     // ⚠️ RESPECT A DELIBERATE DISCONNECT. Reconnecting over the top of one is
     // the app arguing with the user, and it is indistinguishable from a bug.
     if (st.userDisconnected) return;
-    if (st.transport || st.connection.phase === 'connecting') return;
+    if (st.transport || st.connection.phase === 'connecting' || connectsPending > 0) return;
     await get().autoConnectNearby();
   },
 
@@ -562,268 +567,23 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async connectTo(d, vehicleId) {
-    cancelReconnect();
-    await get().disconnect();
-    set({ lastError: null, userDisconnected: false, reconnecting: false, nextRetryAt: null });
-
-    let transport: Transport;
-    if (d.kind === 'sim') {
-      const seeded = SimScanner.FLEET.find((f) => f.deviceId === d.deviceId);
-      transport = new SimTransport({
-        deviceId: d.deviceId ?? undefined,
-        scenario: seeded?.scenario ?? 'healthy',
-        timeScale: 1,
-      });
-    } else {
-      // Imported lazily: react-native-ble-plx has no implementation in Expo Go
-      // or on web, and a top-level import would break those environments even
-      // when the user never opens the BLE path.
-      const { BleTransport } = require('../device/bleTransport') as typeof import('../device/bleTransport');
-      transport = new BleTransport(d.id);
-    }
-
-    connUnsub = transport.onConnectionChange((s) => {
-      set({ connection: s });
-      if (s.phase === 'error') set({ lastError: s.message });
-
-      // ⚠️ A DROP IS AN EVENT, NOT JUST A PHASE. Setting `connection` was the
-      // entire response to losing the board, which left a dead transport in
-      // state (blocking every auto-reconnect) and no record that anything had
-      // happened - so a drive simply stopped having data and the trip page
-      // drew that as the car standing still.
-      const dropped = s.phase === 'disconnected'
-        || (s.phase === 'error' && s.recoverable);
-      if (!dropped) return;
-      const { activeDeviceId, userDisconnected } = get();
-      if (userDisconnected) return;          // they asked; not a fault
-      if (!get().transport) return;          // already handled this drop
-
-      if (activeDeviceId) {
-        void DB.recordLinkEvent(
-          activeDeviceId, 'down', s.phase === 'error' ? s.message : null,
-        ).catch(() => { /* a lost breadcrumb must not break reconnection */ });
-      }
-      // ⚠️ THE WATCHER IS DELIBERATELY LEFT RUNNING. stopTracking() lives in
-      // disconnect(), and calling it here would end the route at the moment
-      // the radio dropped - which is precisely the drive Chris lost. The
-      // engine signal is gone, so tripTracker's own idle timeout is what
-      // eventually stops it; see startTracking.
-      releaseDroppedTransport();
-      noteLinkLost();
-      scheduleReconnect();
-    });
-
-    try {
-      await transport.connect();
-    } catch (e: any) {
-      set({ lastError: e?.message ?? String(e) });
-      throw e;
-    }
-
-    const info = await transport.readInfo();
-    await DB.upsertDevice({
-      device_id: info.deviceId,
-      vehicle_id: vehicleId,
-      firmware: info.firmware,
-      hardware: info.hardware,
-      transport: d.kind,
-      peripheral_id: d.id,
-      last_seen_at: Math.floor(Date.now() / 1000),
-    });
-
-    const persisted = await DB.loadSocState(info.deviceId);
-    /* ---- seed from a real measurement, not from 0.5 --------------------- *
-     * ⚠️ THE NUMBER WAS ALREADY IN THE DATABASE AND THE GAUGE IGNORED IT.
-     * Every sync stores the board's own rested OCV anchor through
-     * DB.recordOcv, so ocv_readings holds a genuine device-measured state of
-     * charge - while the headline rendered a hardcoded half. Luke installed on
-     * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and
-     * was shown 50 %.
-     *
-     * ⚠️ ONLY WHEN NOTHING IS PERSISTED. A saved state is the live integrator
-     * and is newer than any stored anchor; overwriting it with an older OCV
-     * would throw away everything counted since. */
-    let seeded = persisted;
-    if (!seeded) {
-      try {
-        const ocv = await DB.listOcv(info.deviceId, 0, 1);
-        const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-        if (ocv.length) {
-          seeded = socStateFromOcv(
-            ocv[0].volts,
-            (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
-            ocv[0].temp_c ?? 25,
-            ocv[0].rested_s ?? 0,
-          );
-        }
-      } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
-    }
-    set({
-      transport,
-      activeDeviceId: info.deviceId,
-      activeVehicleId: vehicleId,
-      liveSoc: seeded ?? initialSocState(),
-    });
-
-    // Pair the phone's wall clock to the device uptime so undated crank events
-    // captured while we were away can be placed on a timeline.
-    await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
-
-    /* ---- make sure the board knows what battery it is on ------------------ *
-     * ⚠️ THE RATING WAS ONLY EVER PUSHED AT COMMISSIONING, AND ONLY IF THE
-     * BOARD HAPPENED TO BE CONNECTED AT THAT MOMENT. If that write did not
-     * land - commissioned from the sofa, out of range, a failed write the user
-     * dismissed - the device sits at rated_cca = 0 for ever, and BOTH of its
-     * estimators go quiet: the SOH branch is gated on `ratedCca > 0` and the
-     * coulomb tracker has no capacity to divide by. The symptom is not an
-     * error; it is two blank readings that look like the battery is simply not
-     * being measured yet.
-     *
-     * Re-asserting on every connect costs one read and, almost always, no
-     * write. Doing it here rather than in commission.tsx is deliberate: this
-     * is the only code path that runs every time the two are actually talking.
-     */
-    try {
-      // ⚠️ READ CONFIG UNCONDITIONALLY, NOT ONLY WHEN A BATTERY IS
-      // COMMISSIONED. `zeroed` is cached from here and the parked-draw
-      // assessment refuses to judge without it; hanging that read off
-      // `battery?.rated_cca` meant an uncommissioned board never reported its
-      // calibration state at all.
-      const cfg = await transport.readConfig();
-      await DB.setDeviceZeroed(info.deviceId, cfg.zeroed);
-      const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-      if (battery?.rated_cca) {
-        if (cfg.ratedCca !== battery.rated_cca
-            || (battery.rated_ah && cfg.ratedAh !== battery.rated_ah)) {
-          await transport.writeConfig({
-            ...cfg,
-            chemistry: battery.chemistry ?? cfg.chemistry,
-            ratedCca: battery.rated_cca,
-            ratedAh: battery.rated_ah ?? cfg.ratedAh,
-          });
-        }
-      }
-    } catch { /* the board still works; its own estimates just stay quiet */ }
-
-    let lastAt = Date.now();
-    let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
-    telemetryUnsub = transport.subscribeTelemetry((t) => {
-      const now = Date.now();
-      const dt = Math.min(60, (now - lastAt) / 1000);
-      lastAt = now;
-
-      const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
-      const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
-      // No reading, no step. Feeding 0 V into the OCV correction would drag
-      // the estimate to empty every frame the ADC is absent.
-      // tempC too: stepSoc normalises the OCV curve by temperature, so feeding
-      // it a fabricated 0 would bias every correction.
-      if (t.volts == null || t.amps == null || t.tempC == null) { set({ telemetry: t }); return; }
-      const next = stepSoc(prev, {
-        volts: t.volts,
-        amps: t.amps,
-        tempC: t.tempC,
-        dtSeconds: dt,
-        chemistry: (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
-        capacityAh: battery?.rated_ah ?? 60,
-        // The device's own engine state. Dropping these made every alternator
-        // sample look like a rested battery — see SocStepInput.
-        engineRunning: !!(t.flags & TFlag.ENGINE_RUNNING),
-        charging: !!(t.flags & TFlag.CHARGING),
-      });
-      set({ telemetry: t, liveSoc: next });
-
-      // The device's lifetime crank counter. When it moves past what we have
-      // stored there is a new event to pull, and this is the only signal the
-      // app gets - there is no notification for it in the contract.
-      if (t.crankCount > lastKnownCrankCount) {
-        lastKnownCrankCount = t.crankCount;
-        void get().syncIfNeeded();
-      }
-
-      // Persist every ~30 samples rather than every sample — the estimate must
-      // survive an app restart, but not at the cost of a write per 200 ms.
-      if (++socPersistCounter % 30 === 0) void DB.saveSocState(info.deviceId, next);
-
-      // ⚠️ CAPTURE THE OCV WHILE THE BATTERY IS ACTUALLY RESTED, BECAUSE THAT
-      // WINDOW IS NOT REPRODUCIBLE. socFromOcv() was already being computed
-      // every frame to correct the coulomb counter and then discarded, so the
-      // one direct read of state of charge this product has left no history at
-      // all. Resistance catches plate degradation; OCV drift catches sulfation
-      // and self-discharge, which is a different failure and invisible to the
-      // crank test.
-      //
-      // The gate is the SAME condition stepSoc uses to trust a reading - the
-      // engine off and 30 minutes of quiet - so a row is never written from a
-      // voltage that is still relaxing. recordOcv() bounds the rate against
-      // what is already stored, not against a timer in memory, because a parked
-      // car rests for days and this runs twice a second.
-      // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
-      // Trips page is open would capture a walk around a car park and miss the
-      // motorway; this is the same fact the trip derivation uses later, so the
-      // route and the trip agree about when the drive was. It stops on engine
-      // off - a location watcher left running is the fastest way to flatten a
-      // phone, and a battery monitor doing that would be hard to defend.
-      if (t.flags & TFlag.ENGINE_RUNNING) {
-        void startTracking(info.deviceId);
-      } else if (tracking()) {
-        void stopTracking();
-      }
-
-      if (next.restedSeconds >= REST.minSeconds
-          && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CHARGING)) {
-        const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
-        void DB.recordOcv(info.deviceId, {
-          epochS: Math.floor(now / 1000),
-          volts: t.volts,
-          tempC: t.tempC,
-          soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
-          restedS: Math.round(next.restedSeconds),
-        });
-      }
-    });
-
-    // ⚠️ THE UPTIME USED TO BE THE LITERAL 0. clock_uptime_ms exists so past
-    // cranks can be dated after the fact and resolveEpoch() does exactly that -
-    // against a zero, which makes every resolution wrong by the board's whole
-    // uptime. It is also the only way to tell a REBOOT from a DROPPED LINK,
-    // which is the question Luke's mid-transfer disconnects turn on: uptime
-    // going backwards between two syncs is a reboot and nothing else is.
-    // Status is refreshed by the firmware on every telemetry push, so this is
-    // live, and it costs one characteristic read.
-    try {
-      const st = await transport.readStatus();
-      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
-    } catch {
-      // An older board, or a read that failed - keep the timestamp half, which
-      // is what the clock pairing needed before any of this.
-      await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
-    }
-    // The other half of the breadcrumb: a gap between a 'down' and the next
-    // 'up' is time the phone could not see the board, which is the one thing
-    // the sample log cannot tell you about itself.
-    await DB.recordLinkEvent(info.deviceId, 'up').catch(() => {});
-    noteLinkUp();
-    await get().refreshFleet();
-
-    // ⚠️ AND A PERIODIC SAFETY NET, BECAUSE ONE SIGNAL IS NOT ENOUGH. The
-    // telemetry trigger below depends on the device's crank counter being
-    // truthful, and it was not: firmware before ca9ddd5 seeded that counter
-    // below its ADC gate, so a board with a dead ADC reported 0 while holding
-    // records on flash. The app compared 0 against its own 0, concluded there
-    // was nothing to fetch, and the user had to press Sync now. Any single edge
-    // can be missed - a dropped frame, a reconnect, a counter that lies - so a
-    // slow unconditional re-check makes every one of those self-heal within a
-    // couple of minutes instead of never.
-    autoSyncTimer = setInterval(() => { void get().syncIfNeeded(true); }, 120000);
-
-    // ⚠️ SYNC ON CONNECT, AND AGAIN WHENEVER THE DEVICE SAYS THERE IS SOMETHING
-    // NEW. sync() had exactly one caller - a button on the vehicle screen - so
-    // connecting downloaded nothing and a crank taken on the driveway stayed on
-    // the board until somebody thought to press it. The device already tells us
-    // in every telemetry frame: crankCount is its lifetime counter, so a value
-    // above the highest seq we hold means there are records to fetch.
-    void get().syncIfNeeded();
+    // ⚠️ CLAIM THE FLAG SYNCHRONOUSLY, BEFORE THE CHAIN YIELDS. The guard in
+    // autoConnectNearby read `transport || phase === 'connecting'`, and both
+    // are false for the whole of the previous attempt's `await disconnect()`
+    // and again between phase 'ready' and set({ transport }) - so foreground +
+    // useFocusEffect, or the backoff timer + a tap, each built a BleTransport
+    // for the same peripheral and the second's disconnect() detached the
+    // first's listeners (W1-062). A pending COUNT rather than a boolean, so the
+    // microtask between one attempt's finally and the next one's start cannot
+    // read as "idle" either. `.catch` before `.then`: a rejected attempt must
+    // never block the chain behind it.
+    connectsPending++;
+    const run = connectChain
+      .catch(() => {})
+      .then(() => connectInner(d, vehicleId))
+      .finally(() => { connectsPending--; });
+    connectChain = run;
+    return run;
   },
 
   // Fetches only when the device's counter is ahead of what the phone holds, so
@@ -1155,6 +915,344 @@ export const useApp = create<AppState>((set, get) => ({
     if (t instanceof SimTransport) t.setTimeScale(x);
   },
 }));
+
+/* ---------------------------------------------------------------- */
+
+/* ---- connect serialisation ------------------------------------------- *
+ * connectTo queues connectInner behind whatever attempt is running. See the
+ * note in connectTo; `connectsPending` is what autoConnectNearby and
+ * reconnectIfIdle consult. */
+let connectChain: Promise<void> = Promise.resolve();
+let connectsPending = 0;
+
+/** One connection attempt. Only ever entered through connectTo's chain. */
+async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Promise<void> {
+  const set = useApp.setState;
+  const get = useApp.getState;
+  cancelReconnect();
+  await get().disconnect();
+  set({ lastError: null, userDisconnected: false, reconnecting: false, nextRetryAt: null });
+
+  let transport: Transport;
+  if (d.kind === 'sim') {
+    const seeded = SimScanner.FLEET.find((f) => f.deviceId === d.deviceId);
+    transport = new SimTransport({
+      deviceId: d.deviceId ?? undefined,
+      scenario: seeded?.scenario ?? 'healthy',
+      timeScale: 1,
+    });
+  } else {
+    // Imported lazily: react-native-ble-plx has no implementation in Expo Go
+    // or on web, and a top-level import would break those environments even
+    // when the user never opens the BLE path.
+    const { BleTransport } = require('../device/bleTransport') as typeof import('../device/bleTransport');
+    transport = new BleTransport(d.id);
+  }
+
+  /* ---- this attempt's drop handler ----------------------------------- *
+   * ⚠️ OWNED PER ATTEMPT, NOT PER STORE. The handler used to decide "already
+   * handled" from `!get().transport`, which is ALSO true for the whole window
+   * between connect() resolving and set({ transport }) - so a drop in that
+   * window (the board resetting while upsertDevice ran) was swallowed, no
+   * 'down' row was written, no reconnect was scheduled, and connectTo then
+   * installed the dead transport, which blocked every automatic reconnect
+   * until a force-quit (W2-055). `installed` names the window explicitly;
+   * `droppedEarly` is how the attempt learns it lost the link mid-handshake.
+   * `armed` skips StateEmitter's synchronous replay of the current phase on
+   * subscribe ('disconnected' on a fresh transport), which is not an event. */
+  let installed = false;
+  let droppedEarly = false;
+  let armed = false;
+  const myUnsub = transport.onConnectionChange((s) => {
+    set({ connection: s });
+    if (s.phase === 'error') set({ lastError: s.message });
+
+    // ⚠️ A DROP IS AN EVENT, NOT JUST A PHASE. Setting `connection` was the
+    // entire response to losing the board, which left a dead transport in
+    // state (blocking every auto-reconnect) and no record that anything had
+    // happened - so a drive simply stopped having data and the trip page
+    // drew that as the car standing still.
+    const dropped = s.phase === 'disconnected'
+      || (s.phase === 'error' && s.recoverable);
+    if (!dropped) return;
+    if (!armed) return;                            // the subscribe replay
+    const { activeDeviceId, userDisconnected } = get();
+    if (userDisconnected) return;          // they asked; not a fault
+    if (!installed) { droppedEarly = true; return; } // connectInner cleans up
+    if (get().transport !== transport) return;      // already handled this drop
+
+    if (activeDeviceId) {
+      void DB.recordLinkEvent(
+        activeDeviceId, 'down', s.phase === 'error' ? s.message : null,
+      ).catch(() => { /* a lost breadcrumb must not break reconnection */ });
+    }
+    // ⚠️ THE WATCHER IS DELIBERATELY LEFT RUNNING. stopTracking() lives in
+    // disconnect(), and calling it here would end the route at the moment
+    // the radio dropped - which is precisely the drive Chris lost. The
+    // engine signal is gone, so tripTracker's own idle timeout is what
+    // eventually stops it; see startTracking.
+    releaseDroppedTransport();
+    noteLinkLost();
+    scheduleReconnect();
+  });
+  armed = true;
+  connUnsub = myUnsub;
+
+  /* ---- the handshake, as one unit --------------------------------------- *
+   * ⚠️ ANYTHING THAT THROWS BETWEEN connect() AND set({ transport }) USED TO
+   * ORPHAN A LIVE LINK. A ContractError on DEVICE_INFO from a mismatched
+   * board, a SQLite failure in upsertDevice or loadSocState, an 'Empty read':
+   * connectTo rethrew and the peripheral stayed connected with a live
+   * telemetry monitor and no owner, so the next automatic attempt found the
+   * radio busy (W1-058). The link is released on every exit of this block,
+   * and a drop the handler saw mid-handshake is surfaced as the failure it
+   * was rather than being carried into an installed-but-dead transport. */
+  const dropCheck = () => {
+    if (droppedEarly) throw new Error('The monitor disconnected while connecting');
+  };
+  let info: DeviceInfo;
+  try {
+    await transport.connect();
+    dropCheck();
+
+    info = await transport.readInfo();
+    dropCheck();
+    await DB.upsertDevice({
+      device_id: info.deviceId,
+      vehicle_id: vehicleId,
+      firmware: info.firmware,
+      hardware: info.hardware,
+      transport: d.kind,
+      peripheral_id: d.id,
+      last_seen_at: Math.floor(Date.now() / 1000),
+    });
+    dropCheck();
+
+    const persisted = await DB.loadSocState(info.deviceId);
+    dropCheck();
+    /* ---- seed from a real measurement, not from 0.5 --------------------- *
+     * ⚠️ THE NUMBER WAS ALREADY IN THE DATABASE AND THE GAUGE IGNORED IT.
+     * Every sync stores the board's own rested OCV anchor through
+     * DB.recordOcv, so ocv_readings holds a genuine device-measured state of
+     * charge - while the headline rendered a hardcoded half. Luke installed on
+     * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and
+     * was shown 50 %.
+     *
+     * ⚠️ ONLY WHEN NOTHING IS PERSISTED. A saved state is the live integrator
+     * and is newer than any stored anchor; overwriting it with an older OCV
+     * would throw away everything counted since. */
+    let seeded = persisted;
+    if (!seeded) {
+      try {
+        const ocv = await DB.listOcv(info.deviceId, 0, 1);
+        const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+        if (ocv.length) {
+          seeded = socStateFromOcv(
+            ocv[0].volts,
+            (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
+            ocv[0].temp_c ?? 25,
+            ocv[0].rested_s ?? 0,
+          );
+        }
+      } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
+    }
+    dropCheck();
+    // Same synchronous block as the install: from here a drop belongs to the
+    // handler, not to this attempt's catch.
+    installed = true;
+    set({
+      transport,
+      activeDeviceId: info.deviceId,
+      activeVehicleId: vehicleId,
+      liveSoc: seeded ?? initialSocState(),
+    });
+  } catch (e: any) {
+    myUnsub();
+    if (connUnsub === myUnsub) connUnsub = null;
+    await transport.disconnect().catch(() => { /* already gone */ });
+    set({ lastError: e?.message ?? String(e) });
+    throw e;
+  }
+
+  /* ---- after install, every await can lose the race with the handler ---- *
+   * ⚠️ FROM HERE A DROP IS THE HANDLER'S, AND THIS ATTEMPT MUST STAND ASIDE.
+   * releaseDroppedTransport() has already nulled state.transport, cleared the
+   * timer and scheduled the reconnect; if this function then carried on it
+   * would re-arm telemetryUnsub and a 120 s autosync timer against a released
+   * transport, and scheduleReconnect's own `transport` check would see the
+   * dead one and cancel the retry. `gone()` is the one question each step
+   * asks before touching shared state. */
+  const gone = () => get().transport !== transport;
+
+  // Pair the phone's wall clock to the device uptime so undated crank events
+  // captured while we were away can be placed on a timeline.
+  try {
+    await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
+  } catch (e) {
+    if (gone()) return;   // the drop handler owns this failure
+    throw e;
+  }
+  if (gone()) return;
+
+  /* ---- make sure the board knows what battery it is on ------------------ *
+   * ⚠️ THE RATING WAS ONLY EVER PUSHED AT COMMISSIONING, AND ONLY IF THE
+   * BOARD HAPPENED TO BE CONNECTED AT THAT MOMENT. If that write did not
+   * land - commissioned from the sofa, out of range, a failed write the user
+   * dismissed - the device sits at rated_cca = 0 for ever, and BOTH of its
+   * estimators go quiet: the SOH branch is gated on `ratedCca > 0` and the
+   * coulomb tracker has no capacity to divide by. The symptom is not an
+   * error; it is two blank readings that look like the battery is simply not
+   * being measured yet.
+   *
+   * Re-asserting on every connect costs one read and, almost always, no
+   * write. Doing it here rather than in commission.tsx is deliberate: this
+   * is the only code path that runs every time the two are actually talking.
+   */
+  try {
+    // ⚠️ READ CONFIG UNCONDITIONALLY, NOT ONLY WHEN A BATTERY IS
+    // COMMISSIONED. `zeroed` is cached from here and the parked-draw
+    // assessment refuses to judge without it; hanging that read off
+    // `battery?.rated_cca` meant an uncommissioned board never reported its
+    // calibration state at all.
+    const cfg = await transport.readConfig();
+    await DB.setDeviceZeroed(info.deviceId, cfg.zeroed);
+    const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+    if (battery?.rated_cca) {
+      if (cfg.ratedCca !== battery.rated_cca
+          || (battery.rated_ah && cfg.ratedAh !== battery.rated_ah)) {
+        await transport.writeConfig({
+          ...cfg,
+          chemistry: battery.chemistry ?? cfg.chemistry,
+          ratedCca: battery.rated_cca,
+          ratedAh: battery.rated_ah ?? cfg.ratedAh,
+        });
+      }
+    }
+  } catch { /* the board still works; its own estimates just stay quiet */ }
+
+  let lastAt = Date.now();
+  let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
+  if (gone()) return;
+  telemetryUnsub = transport.subscribeTelemetry((t) => {
+    const now = Date.now();
+    const dt = Math.min(60, (now - lastAt) / 1000);
+    lastAt = now;
+
+    const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
+    const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
+    // No reading, no step. Feeding 0 V into the OCV correction would drag
+    // the estimate to empty every frame the ADC is absent.
+    // tempC too: stepSoc normalises the OCV curve by temperature, so feeding
+    // it a fabricated 0 would bias every correction.
+    if (t.volts == null || t.amps == null || t.tempC == null) { set({ telemetry: t }); return; }
+    const next = stepSoc(prev, {
+      volts: t.volts,
+      amps: t.amps,
+      tempC: t.tempC,
+      dtSeconds: dt,
+      chemistry: (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
+      capacityAh: battery?.rated_ah ?? 60,
+      // The device's own engine state. Dropping these made every alternator
+      // sample look like a rested battery — see SocStepInput.
+      engineRunning: !!(t.flags & TFlag.ENGINE_RUNNING),
+      charging: !!(t.flags & TFlag.CHARGING),
+    });
+    set({ telemetry: t, liveSoc: next });
+
+    // The device's lifetime crank counter. When it moves past what we have
+    // stored there is a new event to pull, and this is the only signal the
+    // app gets - there is no notification for it in the contract.
+    if (t.crankCount > lastKnownCrankCount) {
+      lastKnownCrankCount = t.crankCount;
+      void get().syncIfNeeded();
+    }
+
+    // Persist every ~30 samples rather than every sample — the estimate must
+    // survive an app restart, but not at the cost of a write per 200 ms.
+    if (++socPersistCounter % 30 === 0) void DB.saveSocState(info.deviceId, next);
+
+    // ⚠️ CAPTURE THE OCV WHILE THE BATTERY IS ACTUALLY RESTED, BECAUSE THAT
+    // WINDOW IS NOT REPRODUCIBLE. socFromOcv() was already being computed
+    // every frame to correct the coulomb counter and then discarded, so the
+    // one direct read of state of charge this product has left no history at
+    // all. Resistance catches plate degradation; OCV drift catches sulfation
+    // and self-discharge, which is a different failure and invisible to the
+    // crank test.
+    //
+    // The gate is the SAME condition stepSoc uses to trust a reading - the
+    // engine off and 30 minutes of quiet - so a row is never written from a
+    // voltage that is still relaxing. recordOcv() bounds the rate against
+    // what is already stored, not against a timer in memory, because a parked
+    // car rests for days and this runs twice a second.
+    // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
+    // Trips page is open would capture a walk around a car park and miss the
+    // motorway; this is the same fact the trip derivation uses later, so the
+    // route and the trip agree about when the drive was. It stops on engine
+    // off - a location watcher left running is the fastest way to flatten a
+    // phone, and a battery monitor doing that would be hard to defend.
+    if (t.flags & TFlag.ENGINE_RUNNING) {
+      void startTracking(info.deviceId);
+    } else if (tracking()) {
+      void stopTracking();
+    }
+
+    if (next.restedSeconds >= REST.minSeconds
+        && !(t.flags & TFlag.ENGINE_RUNNING) && !(t.flags & TFlag.CHARGING)) {
+      const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+      void DB.recordOcv(info.deviceId, {
+        epochS: Math.floor(now / 1000),
+        volts: t.volts,
+        tempC: t.tempC,
+        soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
+        restedS: Math.round(next.restedSeconds),
+      });
+    }
+  });
+
+  // ⚠️ THE UPTIME USED TO BE THE LITERAL 0. clock_uptime_ms exists so past
+  // cranks can be dated after the fact and resolveEpoch() does exactly that -
+  // against a zero, which makes every resolution wrong by the board's whole
+  // uptime. It is also the only way to tell a REBOOT from a DROPPED LINK,
+  // which is the question Luke's mid-transfer disconnects turn on: uptime
+  // going backwards between two syncs is a reboot and nothing else is.
+  // Status is refreshed by the firmware on every telemetry push, so this is
+  // live, and it costs one characteristic read.
+  try {
+    const st = await transport.readStatus();
+    await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+  } catch {
+    // An older board, or a read that failed - keep the timestamp half, which
+    // is what the clock pairing needed before any of this.
+    await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
+  }
+  // The other half of the breadcrumb: a gap between a 'down' and the next
+  // 'up' is time the phone could not see the board, which is the one thing
+  // the sample log cannot tell you about itself.
+  await DB.recordLinkEvent(info.deviceId, 'up').catch(() => {});
+  noteLinkUp();
+  await get().refreshFleet();
+  if (gone()) return;
+
+  // ⚠️ AND A PERIODIC SAFETY NET, BECAUSE ONE SIGNAL IS NOT ENOUGH. The
+  // telemetry trigger below depends on the device's crank counter being
+  // truthful, and it was not: firmware before ca9ddd5 seeded that counter
+  // below its ADC gate, so a board with a dead ADC reported 0 while holding
+  // records on flash. The app compared 0 against its own 0, concluded there
+  // was nothing to fetch, and the user had to press Sync now. Any single edge
+  // can be missed - a dropped frame, a reconnect, a counter that lies - so a
+  // slow unconditional re-check makes every one of those self-heal within a
+  // couple of minutes instead of never.
+  autoSyncTimer = setInterval(() => { void get().syncIfNeeded(true); }, 120000);
+
+  // ⚠️ SYNC ON CONNECT, AND AGAIN WHENEVER THE DEVICE SAYS THERE IS SOMETHING
+  // NEW. sync() had exactly one caller - a button on the vehicle screen - so
+  // connecting downloaded nothing and a crank taken on the driveway stayed on
+  // the board until somebody thought to press it. The device already tells us
+  // in every telemetry frame: crankCount is its lifetime counter, so a value
+  // above the highest seq we hold means there are records to fetch.
+  if (gone()) return;
+  void get().syncIfNeeded();
+}
 
 /* ---------------------------------------------------------------- */
 
