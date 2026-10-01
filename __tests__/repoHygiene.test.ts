@@ -421,8 +421,11 @@ describe('ARCHITECTURE and SUPABASE say what was built (W2-111, W2-112, W2-118, 
     expect(sb).toContain('the phone is a cache of it');
     expect(sb).toMatch(/purge_old_samples.*called by nothing/s);
     expect(sb).toContain('`samples` table');
-    expect(sb).toMatch(/16 tables/);
-    expect(sb).toMatch(/24\s+policies/);
+    // RE-PINNED 2026-10-01: the 20261001 migrations were applied to the live project
+    // (device_calibration adds a table and a policy). Read-only check that day:
+    // 17 tables and 25 policies in public. The doc must state the live counts.
+    expect(sb).toMatch(/17 tables/);
+    expect(sb).toMatch(/25\s+policies/);
   });
 
   it('SUPABASE.md names the migration files it cites, and they exist', () => {

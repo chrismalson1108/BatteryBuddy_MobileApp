@@ -161,20 +161,20 @@ That gets the whole schema up with no token and no keychain involvement.
 ## What the schema does
 
 Facts here come from the migration files (`ls supabase/migrations | wc -l` prints
-the count; it was 26 on 2026-10-01, of which the last nine were written that day
-and are not yet applied to the live project) and from read-only queries on the live
-project on 2026-10-01. Re-run the query rather than trusting the figure.
+the count; it was 26 on 2026-10-01, all of them applied to the live project, max
+version 20261001180000 in `supabase_migrations.schema_migrations`) and from
+read-only queries on the live project on 2026-10-01. Re-run the query rather than
+trusting the figure.
 
 - **The schema mirrors `src/db/schema.ts` closely**, not one-for-one: same column
   names and types, epoch-second integers, text UUID keys, so the sync layer is mostly
-  a column copy. The live project has 16 tables in `public`
+  a column copy. The live project has 17 tables in `public`
   (`select count(*) from pg_tables where schemaname = 'public'`), every one with row
   level security enabled. Local-only columns are listed in
   `__tests__/cloudSchemaDrift.test.ts`, which fails when the two drift.
-- **Every table is owner-scoped by row-level security.** The live project has 24
+- **Every table is owner-scoped by row-level security.** The live project has 25
   policies (`select count(*) from pg_policies where schemaname = 'public'`), and
-  none lets one user write another user's rows. The count moves when the pending
-  migrations are applied (`device_calibration` adds one); query it, do not copy it.
+  none lets one user write another user's rows. Query it, do not copy it.
 - **Sharing is read-only.** `vehicle_shares` grants visibility; a fleet manager can
   see a vehicle, never edit its history. Only a vehicle's owner can create or
   remove a share.
@@ -183,9 +183,12 @@ project on 2026-10-01. Re-run the query rather than trusting the figure.
   could shadow the tables it reads. It is **not sharing-only**: six SELECT policies
   call it (vehicles, devices, batteries, crank_events, alerts, waveforms), so it
   cannot be dropped, and revoking `EXECUTE` from `authenticated` would fail every
-  read of those tables. On the live project `anon` can still execute it (it
-  returns false: `auth.uid()` is null); the unapplied
-  `20261001110000_privilege_hygiene.sql` revokes that, deliberately.
+  read of those tables. `anon` can no longer execute it
+  (`20261001110000_privilege_hygiene.sql`, applied; check with
+  `has_function_privilege('anon','public.can_read_vehicle(uuid)','execute')`).
+  `vehicle_shares` has no writer in the app and 0 rows, so the function exists only
+  for six policies' owner check and the unbuilt sharing feature - a recorded
+  product decision (`OPEN_WORK.md` item 4), not an oversight.
 - **Crank events are keyed `(owner_id, device_id, seq)`**, and the same triple keys
   waveforms; devices are `(owner_id, device_id)`. The owner is part of the key
   because a device id is only unique within an owner: the simulator's ids were
@@ -193,15 +196,23 @@ project on 2026-10-01. Re-run the query rather than trusting the figure.
   old rows kept the ids (`20260820210000_owner_scoped_device_keys.sql`).
   The upsert is idempotent, which matters because a sync interrupted halfway is the
   normal case, not the exception.
-- **Raw samples DO reach the cloud, but only a window.** There is a `samples` table
-  (`(owner_id, device_id, epoch_s)`), and each sync re-sends the last 30 days of the
-  slow log (`src/lib/sync.ts`, `sampleCutoff`). Hourly rollups (`sample_rollups`) are
-  the long-range store. `purge_old_samples(keep_days)` exists to bound the table
-  and is **called by nothing**: there is no `pg_cron` (the extension is not
-  installed), so retention is a function nobody runs. It is `SECURITY INVOKER`, so
-  row level security scopes it to the caller's own rows, and until the pending
-  privilege migration is applied `anon` and `authenticated` can both execute it.
+- **Raw samples DO reach the cloud, incrementally.** There is a `samples` table
+  (`(owner_id, device_id, epoch_s)`). Each sync pushes the rows past a per-device
+  watermark, with an overlap of the reboot lookback plus an hour
+  (`src/domain/syncWindows.ts`, `SAMPLE_PUSH_OVERLAP_S`), never older than 30 days.
+  Hourly rollups (`sample_rollups`) are the long-range store.
+  `purge_old_samples(keep_days)` exists to bound the table and is
+  **called by nothing**: there is no `pg_cron` (the extension is not installed), so
+  retention is a function nobody runs. It is `SECURITY INVOKER` and executable by `service_role`
+  only (the privilege migration revoked `anon` and `authenticated`).
   `samples.soc` is non-null only for the simulator device.
+- **Analysing the cloud data: use the `_real` views.** 200 of the ~220
+  `crank_events` and every non-NULL `samples.soc` come from the simulator device
+  (`transport = 'sim'`). `crank_events_real` and `samples_real`
+  (`20261001180000_real_measurement_views.sql`) exclude them, and run with the
+  caller's row level security. Any figure quoted from the cloud should come from
+  those views, or from a join on `devices.transport <> 'sim'`. Not-sim is still not
+  the same as a valid crank: also filter on the record's flags.
 - **Nothing server-side evaluates alerts or sends push.** Alerts are raised on the
   phone inside a BLE sync; `alerts.notified_at` is NULL on every row and
   `push_tokens` is empty. See `OPEN_WORK.md`.

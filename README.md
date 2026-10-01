@@ -55,8 +55,8 @@ npx tsc --noEmit && npx jest
 
 and `docs/REPRODUCE.md` says what that proves and what it does not. Launching the
 app (`npx expo start`) on a Mac with no board and no iPhone reaches empty screens.
-The BLE scan screen (`src/app/connect.tsx`) still carries wording about "simulated
-monitors" that is stale; fixing it is a JS-only change. `app.json` also still has an
+The BLE scan screen no longer offers simulated monitors (the stale wording was
+removed; `src/app/connect.tsx`). `app.json` still has an
 `NSLocalNetworkUsageDescription` promising local-network discovery that does not
 exist (no Bonjour service, no mDNS code, so no prompt appears); removing it changes
 native config and waits for the next native build.

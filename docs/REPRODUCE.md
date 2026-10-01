@@ -53,25 +53,28 @@ bash scripts/run_host_tests.sh      # from anywhere; it cds to the repo root
 ls test/*_vectors.cpp                # the authoritative list
 ```
 
-On the merged tree this prints `HOST TESTS: PASS` after 22 C++ suites, one
-AddressSanitizer pass, three Python tests and an 18-header gnu++11 syntax check
+On the firmware branch at 0.29.0 this prints `HOST TESTS: PASS` after 26 C++ suites,
+one AddressSanitizer pass, three Python tests and a 22-header gnu++11 syntax check
 (`bash scripts/run_host_tests.sh | grep -c PASS` to count them). The suites, in
 the words of each file's own header:
 
 | Suite | What it pins |
 |---|---|
-| `bulkpack_vectors` | frame packing for a bulk log transfer: every byte once, exactly the announced frame count (a model of the packer, not the packer) |
+| `bulkpack_vectors` | frame packing for a bulk log transfer: every byte once, exactly the announced frame count, driven through the real `wire::Stager` in `BulkStage.h` |
 | `carstate_vectors` | the car-state classifier driven through whole scenarios |
 | `clock_vectors` | the clock's decisions: SetTime plausibility window (2020..2100), step versus drift |
 | `crankanalysis_vectors` | the plateau resistance stored in `CrankMeta.r_plateau`, on synthetic waveforms with a known answer |
 | `crankgate_vectors` | the gate `finishCrank` applies before a record exists, asserted against the real false cranks that made it necessary |
 | `crankmigrate_vectors` | the crank-ring migration, also under AddressSanitizer |
 | `crankslots_vectors` | which waveform is overwritten and in what order they are read back |
+| `crashreport_vectors` | the 0.29 crash report: which task starved, the phase enums the app copies, and the DeviceInfo bytes 16-29 golden |
 | `crc_vectors` | the OTA CRC-32 of the code that ships, not a copy |
 | `estimate_vectors` | the Critical Design Review's own worked examples run through `Estimate.h` |
 | `logcodec_vectors` | how a measurement becomes a `LogSample` field |
+| `mainwiring_vectors` | the `main.cpp` wiring no host build can execute, pinned as source text (cannot prove the board behaves; proves the wiring was not dropped) |
 | `ocvsoc_vectors` | the OCV to SOC curve, pinned to the same golden rows as the app's `__tests__/fixtures/ocvSocVectors.json` |
 | `ocvwindows_vectors` | the CDR's three-window OCV extrapolation against its own recovery curve, and the refusal of a fit that is not a relaxation |
+| `opcodes_vectors` | every command, bulk op and frame type value, pinned individually |
 | `ota_vectors` | the OTA rollback decisions and the begin refusal of `crc32 == 0` |
 | `park_vectors` | the parked-draw accumulator is a signed net mean |
 | `restwindow_vectors` | the crank baseline, asserted against four real cranks recorded 2026-09-29 |
@@ -82,6 +85,7 @@ the words of each file's own header:
 | `storepolicy_vectors` | when the slow log may write flash |
 | `trip_vectors` | the coulomb trip window: what opens it, closes it, and what may teach the gains |
 | `voltscale_vectors` | the voltage chain's compiled-in gain and the stored-trim migrations |
+| `wire_vectors` | the packers in `BleWire.h` against the identical hex literals in the app's `__tests__/fixtures/firmware_vectors.json` |
 
 ## 4. The app gate
 

@@ -11,6 +11,12 @@ about; an audit that ends in a chat transcript has not been recorded.
 Every item below was CONFIRMED against real code with a file:line, not
 speculated. Where a claim was refuted it was dropped rather than softened.
 
+⚠️ **LINE NUMBERS ROT.** The file:line anchors in the dated sections (K, N-W, T,
+T2, U and the numbered items) are as of the tree the section is dated by (firmware
+0.23-0.27, app builds up to 37); about half no longer land on the cited code
+(re-audit 2026-10-01, W2-116). Search for the symbol a section names, and trust
+section Z for the current state.
+
 ---
 
 ## Z. The full audit and fix pass, 2026-09-30 -> 2026-10-01 - READ THIS FIRST
@@ -29,7 +35,10 @@ reviewers. All of it is on branch `claude/kind-bell-k95ggb` in each repo, as thr
   (in progress)", because the notes are the merge commit's message. Editing `firmware_releases.notes` for 0.28.0 is
   a live write, so it is Chris's call.
 - **App build 38 is NOT published** (see Z2).
-- Nothing has run against the live database except read-only SELECTs.
+- **The nine 2026-10-01 migrations ARE applied to the live project** - by Chris,
+  not by this session (read-only check: `supabase_migrations.schema_migrations`
+  holds 20261001110000 .. 20261001180000; 17 tables and 25 policies in `public`).
+- This session ran nothing against the live database except read-only SELECTs.
 - The crash report (Z1) follows as firmware 0.29.0 in firmware PR #13.
 
 ### Z1. THE BLE DISCONNECTS ARE NOT SOLVED. Read the firmware repo's `docs/RESET_INVESTIGATION_2026-10-01.md`.
@@ -81,8 +90,9 @@ time order.
    wait ~13 s. The watchdog prints "The following tasks did not reset the watchdog in time:" and the task name. Save
    the whole capture. It settles Z1 by itself. Then read the core dump already on the board:
    `esptool.py --chip esp32 read_flash 0x3F0000 0x10000 coredump.bin`. Section 5.1 of the investigation has the rest.
-2. **`supabase db push`** the new migrations BEFORE installing JS build 38: `ls supabase/migrations`, everything
-   dated 2026-10-01. Build 38 sends new columns; until they exist those rows stay on the phone and retry.
+2. ~~`supabase db push` the 2026-10-01 migrations~~ **DONE** (verified read-only, see above). If the final
+   build-38 work adds a migration dated after 20261001180000, push it before publishing; until then, rows that
+   carry its columns stay on the phone and retry.
 3. **Publish JS build 38** with `scripts/ota.sh "..."` (preflights, publish, then `--record`).
 4. **Firmware 0.28.0 is on `stable` now; install it over USB**, not BLE: `pio run -t upload` from firmware `main`.
    Export cranks from the app first.
@@ -109,6 +119,27 @@ time order.
 10. OTA confirmation (`src/OtaPolicy.h` confirmCriteria) needs 90 s of uptime, 1000 loop passes and, when the ADC is
     online, more than 270,000 samples. A board with no ADC still confirms, and so does one with no phone in range.
     The 3-boot rollback is what a still-resetting board would trip.
+11. **Move the release secrets off repository level** (re-audit W2-029). `SUPABASE_URL` and
+    `SUPABASE_SERVICE_ROLE_KEY` are REPOSITORY secrets on the firmware repo, so the `firmware-publish` environment
+    and branch protection protect nothing on their own: a write collaborator's branch that deletes `environment:`
+    and runs workflow_dispatch still reads the key. Create the `firmware-publish` environment with a required
+    reviewer, move both secrets into it as ENVIRONMENT secrets, delete the repository copies, then turn on branch
+    protection on `main`. The service-role key administers the whole Supabase project.
+12. **The measurements that make the numbers defensible, in order** (re-audit W2-144):
+    1. `zero` with the vehicle cable off the busbar (step 5). It unblocks every current and amp-hour claim, but it is
+       not sufficient on its own.
+    2. Clamp-meter one crank, and measure REF hot and cold. That is the current scale factor, which nothing in the
+       code can check.
+    3. On 0.29.0, one clean cycle: a 13 h park, then an OCV, a drive, and a crank from rest. That dataset is what
+       the OCV, coulomb and SOH claims are demonstrated on.
+13. **Demo dress rehearsal** (re-audit W2-142). A charge % needs a 65-minute rest before it exists: no rest, no
+    number, by design.
+    - Flash first.
+    - Park for more than 65 minutes, then confirm a charge % appears with its qualifier.
+    - Confirm the parked-draw card.
+    - Run `zero`.
+    - Crank once from rest and check the trace and R.
+    - Rehearse the answers for the OCV methods panel.
 
 ### Z3. Decisions taken in the pass on your behalf - change any you disagree with
 
@@ -131,6 +162,17 @@ time order.
 - **The crank-record `cca_est`** keeps its stored meaning (the 5.4 V endpoint, no derate), documented rather than
   silently changed.
 - **History.** The app repo's history is NOT rewritten to shrink the ~36 MB pack.
+- **The board temperature stands in for the battery temperature** (W1-055). The coulomb counter's capacity
+  factor and gain band, and the R0 normalisation, use the P3T1755 on the board in the engine bay, not the
+  battery case. This is disclosed in HARDWARE_FINDINGS. The behaviour and qualifiers are unchanged until a
+  battery-case thermistor exists (V2).
+- **The firmware and app SOH gates differ on cold cranks.** The board refuses SOH for a crank at or below 0 C
+  (`est::sohGate`). The app admits it and normalises it (`measurementRefusal`). On a winter crank the board
+  publishes no SOH and the app grades one. Both refuse or normalise honestly; aligning them is a product call.
+- **Firmware releases are readable by any signed-in user** (W1-086), legacy anonymous sessions included. That
+  covers `firmware_releases` and the signed URLs to the private bucket. The app needs exactly that read to offer
+  updates, so the read stays. `battery_catalog_insert` is `WITH CHECK (true)` inside the new range constraints.
+  Tightening either needs a role model that does not exist yet.
 
 ### Z4. Recorded, not built
 
@@ -189,7 +231,7 @@ phase. That is the measurement that decides whether to pull this forward.
   single NVS blob plus CRC when Calib/SocStore next change.
 - **Sampler ADC retry (X-04/W1-031).** A board whose ADC did not answer at boot still says "fix the ADC, then
   reboot". A retry from loop() needs a board to test on.
-- **FactoryReset (0x0D).** It LOGs "not implemented" and does nothing, deliberately, until D2 exists.
+- **FactoryReset (0x05; 0x0D is the live SetAckedSeq).** It LOGs "not implemented" and does nothing, deliberately, until D2 exists.
 - **BULK_DIAG.** The full backtrace over BLE was not built. DeviceInfo carries the summary; serial `crash` has the
   rest.
 - **Pre-0.28 provenance.** Crank provenance (zeroed / js_build) cannot be reconstructed (docs/REPRODUCE.md).
@@ -200,6 +242,17 @@ phase. That is the measurement that decides whether to pull this forward.
   Real-measurement views exclude them now. Deleting them is a destructive live write: back up first, then decide.
 - **W1-113.** User-initiated disconnects are still not written to `link_events`, by design. Pair consecutive events
   when analysing.
+- **Per-row provenance** (W1-012). `samples` and `crank_events` carry no firmware version or app build per row:
+  `devices.firmware` is latest-only. From build 38, `device_calibration` (pushed per Config read) and
+  `devices.js_build` give per-sync provenance. A per-row column is deferred.
+- **WiFi opcodes with no firmware handler** (W2-117). `StartWifiProv` 0x06, `SetWifi` 0x07 and `ForgetWifi` 0x0f
+  exist in `src/device/contract.ts` and nothing in the firmware handles them. They are pinned so they are never
+  mistaken for live commands (section G).
+- **`calibrationComplete` has no consumer** (W2-117). It is decoded from Config byte 28 and nothing reads it, so
+  the commissioning gate in section B is still unbuilt.
+- **The crank save stays O(file)** (W2-012). A save is 60-190 erases, 3-10 s, during which the sampler's
+  detector is blind. The watchdog feeds bound each phase, not the total. D4 is the fix; 0.28.0's "saved in X ms"
+  log is the measurement that decides it.
 - **Native-build-only hygiene.** All of these move the EAS fingerprint, so none can ride an OTA:
   - remove the unused `expo-notifications`;
   - drop `NSLocalNetworkUsageDescription`;
@@ -223,7 +276,11 @@ _Empty. The four items here were closed on 2026-09-25 — see Closed._
 ## Open — fix eventually
 
 ### 4. MEDIUM — "visible from more than one phone" is not true in the shipped build
-`src/app/settings.tsx:76-78` · `src/lib/sync.ts:124-144`
+> **Status 2026-10-01: NARROWED, still open.** The cloud pull now restores vehicles, batteries, devices, cranks,
+> traces, samples and OCV for ONE account (app-sync, build 38). Cross-account sharing is still unbuilt: nothing in
+> `src/` writes `vehicle_shares` (0 live rows). That is a recorded product decision; see docs/SUPABASE.md.
+
+`src/app/(tabs)/settings.tsx` · `src/lib/sync.ts`
 
 Two independent blockers: identity is per-device anonymous with no sign-in, and
 **nothing in `src/` ever writes `vehicle_shares`** — so a second phone's
@@ -233,6 +290,11 @@ as empty shells. Sync today is a one-way backup of one phone, which is useful
 and worth having — the copy should say that instead.
 
 ### 5. MEDIUM — a lost anonymous identity is silent and unrecoverable
+> **Status 2026-10-01: CLOSED by design.** The app asks for an email and password before it opens, and
+> `ensureSession()` (`src/lib/supabase.ts`) no longer mints an anonymous session. Signing out of a legacy anonymous
+> session warns that it is permanent (`src/app/account.tsx`). The 21 orphaned anonymous accounts already in auth are
+> a data-cleanup item in Z4.
+
 `src/lib/supabase.ts:63` discards the error from `getSession()`, so a revoked
 token quietly mints a *second* anonymous user and everything under the old uid
 becomes unreachable. `signOutCloud` has zero callers, so there is no deliberate
@@ -240,6 +302,9 @@ reset either. `docs/SUPABASE.md:171-175` documents the limitation honestly; the
 in-app copy does not.
 
 ### 6. MEDIUM — "This cannot be undone" is false, and the wipe leaves ghost vehicles
+> **Status 2026-10-01: CLOSED.** No screen calls `DB.resetAll()` any more; the demo purge is `removeDemoData()` at
+> launch. The only "This cannot be undone" copy left is the anonymous sign-out warning, which is true.
+
 `src/app/settings.tsx:34-53` → `DB.resetAll()` touches local SQLite only. Wipe
 then Sync and the pull re-inserts the vehicles with no device, battery or
 history — permanently blank cards. "Load demo fleet" then returns silently
@@ -255,6 +320,9 @@ it. Note `scripts/invite-testers.sh` will stop working — `POST
 from the web UI.
 
 ### 8. LOW — the cloud rollup mirror fabricates three columns
+> **Status 2026-10-01: CLOSED.** `rollupRow` (`src/lib/sync.ts`) sends the real a_min, a_max and n, and is pinned
+> by value in `__tests__/rollupSyncColumns.test.ts`.
+
 `sync.ts` sends `a_min: null, a_max: null, n: 1` while the local row has real
 values, because `listRollups` never selects them. Harmless today (nothing reads
 the mirror), wrong the moment anything does.
@@ -264,6 +332,9 @@ Every tap prints the same "Uploaded 3 vehicles, 600 crank events…", including 
 no-op sync, which reads as a re-upload loop.
 
 ### 10. LOW — two screens give contradictory crank counts one tap apart
+> **Status 2026-10-01: CLOSED.** The vehicle screen says "See all" when it holds the 40-row limit, and a count
+> only when it has fewer (`src/app/vehicle/[id].tsx`).
+
 `vehicle/[id].tsx:36` fetches with limit 40 and renders "See all 40"; the screen
 it opens uses limit 300 and prints "200 recorded starts".
 
@@ -386,7 +457,8 @@ nvs/otadata/coredump.
 
 ⚠️ **THE MODULE IS SOCKETED, so option 1 is a part swap and not a board spin.**
 U3 is an `ESP32-DEVKITC-32D` sitting in two 19-pin sockets (J1/J2,
-`PPTC191LFBN-RC`) rather than a soldered WROOM, and V2 §9a keeps the DevKit. A
+`PPTC191LFBN-RC`) rather than a soldered WROOM. The V2 MCU choice is OPEN (hardware repo,
+`docs/V2-CHANGE-LIST.md` section 0 row 6). A
 higher-flash DevKit - ESP32-DevKitC with an N8 or N16 module - drops into the
 existing sockets with no PCB change at all. The blocker is a part to buy, not a
 revision to lay out.
@@ -417,7 +489,7 @@ one basis before quoting either) against a 50 Ah battery:
 
 | mode | average | per day |
 |---|---|---|
-| today, BLE only | 13 mA | 0.6 % |
+| today, BLE only (model; section O MEASURED 29-32 mA parked on an UNZEROED board, so up to +/-200 mA of offset) | 13 mA | 0.6 % |
 | **WiFi associated continuously** | **120 mA** | **5.8 %** |
 | WiFi 20 s every 5 min | 20 mA | 1.0 % |
 | WiFi 30 s every hour | 14 mA | 0.7 % |
