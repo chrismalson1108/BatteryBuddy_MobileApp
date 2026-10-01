@@ -1259,6 +1259,15 @@ Honesty note: ripple is a VOLTAGE measurement and an AC one, so the un-zeroed
 current channel (+/-200 mA) does not touch it. Loaded output does, and must stay
 qualified until `zero` has been run.
 
+**Step (1) built 2026-09-29, PR on `claude/alternator-view`, not yet shipped:**
+`app/alternator/[id].tsx` + `domain/alternator.ts`, reached from the vehicle
+screen and from each crank. 11a done (vMax and iMax off the cranking cards);
+11b across drives; 11c as "loaded output" = volts at the sample of peak charge
+current (null under 5 A, so offset noise is not called a load). Ripple is shown
+as NOT MEASURED with the reason. The 10 s log cannot see sub-10 s sag under a
+sudden load, so "loaded output" is regulation under recharge load, not a load
+step test. Steps (2) and (3) are firmware and untouched.
+
 Recommended order: (1) the app-only alternator view from data already on the wire,
 (2) the charging-scoped window + four scalars into the free bytes, (3) the OSR-burst
 ripple capture. Do NOT ship a ripple number from the present configuration.

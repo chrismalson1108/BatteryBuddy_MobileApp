@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
+import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert, Pressable } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import * as DB from '../../db';
 import { fetchCloudWaveform } from '../../lib/sync';
@@ -24,6 +24,8 @@ export default function CrankDetailScreen() {
   // The exported files name the vehicle, so a CSV that has left the phone still
   // says which car it came from. Falls back to the device id.
   const fleet = useApp((s) => s.fleet);
+  const router = useRouter();
+  const vehicleId = fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.id ?? null;
   const summaryName =
     fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.name ?? deviceId;
 
@@ -203,10 +205,9 @@ export default function CrankDetailScreen() {
           </Row>
           <Divider />
           <Row gap={space.lg}>
-            {/* ⚠️ null, not 0. A device on contract v1 never measured these, and
-                0.000 V would read as a measurement rather than as absent. */}
-            <Stat label="Highest" value={event.vMax != null ? event.vMax.toFixed(3) : '—'} unit="V"
-                  hint={event.vMax != null && event.vMax > event.vRest + 0.5 ? 'alternator' : undefined} />
+            {/* ⚠️ "Highest" (vMax) MOVED TO THE ALTERNATOR SCREEN. It is captured
+                after the engine catches - the alternator coming up, not the
+                start - and Luke asked for it out of the cranking section. */}
             <Stat label="Sustained" value={sustained != null ? sustained.toFixed(2) : '—'} unit="V"
                   hint={sustained != null ? 'mean while cranking' : undefined} />
             <Stat label="Held above" value={crankTrough != null ? crankTrough.toFixed(2) : '—'} unit="V"
@@ -221,9 +222,15 @@ export default function CrankDetailScreen() {
                   hint={clipped ? 'clipped — a lower bound' : undefined} />
             <Stat label="At the dip" value={event.iAtVmin != null ? Math.abs(event.iAtVmin).toFixed(0) : '—'} unit="A"
                   hint={event.iAtVmin != null ? 'same instant as Vmin' : undefined} />
-            <Stat label="Peak charge" value={event.iMax != null ? event.iMax.toFixed(0) : '—'} unit="A"
-                  hint={event.iMax != null ? 'alternator' : undefined} />
           </Row>
+          {/* ⚠️ "Peak charge" (iMax) MOVED TO THE ALTERNATOR SCREEN, with vMax -
+              both describe the charging system, not the crank (OPEN_WORK §S). */}
+          {vehicleId && (event.vMax != null || event.iMax != null) ? (
+            <Pressable onPress={() => router.push(`/alternator/${vehicleId}`)} accessibilityRole="button"
+              style={{ marginTop: space.sm }}>
+              <Caption style={{ color: t.accent }}>Alternator output after this start →</Caption>
+            </Pressable>
+          ) : null}
         </Card>
 
         <SectionHeader title="What happened, and when" />
