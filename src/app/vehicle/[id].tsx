@@ -561,6 +561,17 @@ export default function VehicleScreen() {
               <Heading>Why {Math.round(soh.soh * 100)}%</Heading>
               <Pill label={`${Math.round(soh.confidence * 100)}% confident`} color={soh.confidence > 0.6 ? t.good : t.watch} />
             </Row>
+            {/* ⚠️ A RANGE, NOT A SECOND POINT ESTIMATE (W2-137). The board reads
+                engine-bay AIR, and the two sanctioned temperature curves fed
+                that same air disagree by up to 19 points on the live board's
+                own cranks. Printing the Arrhenius figure as a second number
+                would read as disagreement; printing the spread says how much
+                the curve choice is worth at these temperatures. */}
+            {soh.sohByArrhenius != null && Math.abs(soh.sohByArrhenius - soh.soh) >= 0.005 ? (
+              <Caption style={{ marginTop: 2 }}>
+                {Math.round(Math.min(soh.soh, soh.sohByArrhenius) * 100)}–{Math.round(Math.max(soh.soh, soh.sohByArrhenius) * 100)}% depending on the temperature curve; the headline uses the CDR curve.
+              </Caption>
+            ) : null}
             <View style={{ marginTop: space.sm }}>
               {soh.factors.map((f, i) => (
                 <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 }}>

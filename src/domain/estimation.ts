@@ -430,7 +430,7 @@ export const MIN_SOC_FOR_SOH = 0.70;
 
 /**
  * ⚠️ THE SECOND PARAMETER IS NARROWED BECAUSE Array.filter PASSES THE INDEX.
- * `cranks.filter(isMeasurementGrade)` hands element, INDEX, array - so a plain
+ * A bare point-free filter over this hands element, INDEX, array - so a plain
  * `chem = Chemistry.Flooded` default is overridden by 0, 1, 2, 3... and
  * OCV_TABLE[4] is undefined, which crashes inside socFromOcv on the fifth
  * crank. Flooded happens to be 0, so the first element always looked fine.
@@ -448,9 +448,15 @@ export const MIN_SOC_FOR_SOH = 0.70;
 export const CFLAG_SAMPLES_LOST = 0x40;
 
 export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
-  const chem: Chemistry = (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg))
-    ? chemArg as Chemistry
-    : Chemistry.Flooded;
+  // ⚠️ AN UNKNOWN CHEMISTRY REFUSES RATHER THAN GUESSING FLOODED. The old
+  // narrowing defaulted anything that was not 0-3 to Flooded, which is how a
+  // bare point-free filter over isMeasurementGrade quietly gated index 4+ on
+  // the flooded curve while indices 1-3 were gated on AGM/EFB/Gel. undefined
+  // keeps its documented Flooded default; a NUMBER that is not a chemistry is
+  // not a curve, and a crank cannot be graded against no curve.
+  const chem: Chemistry | null = chemArg === undefined ? Chemistry.Flooded
+    : (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg)) ? chemArg as Chemistry : null;
+  if (chem == null) return false;
   if (c.flags & CFlag.NO_START) return false;        // never rested between attempts
   if (c.flags & CFlag.REST_UNCERTAIN) return false;  // firmware says R_int is soft
   if (c.flags & CFLAG_SAMPLES_LOST) return false;    // conversions dropped inside the crank
@@ -520,9 +526,21 @@ export function displaySoh(soh: SohResult | null | undefined): number | null {
  * Returns null when there are too few usable cranks to anchor anything. Falling
  * back to the rated CCA is honest; an invented baseline is not.
  */
-export function baselineFromCranks(cranks: CrankEvent[], min = 3, take = 5): number | null {
+/**
+ * ⚠️ `chemistry` DEFAULTS TO FLOODED ONLY UNTIL store.ts PASSES THE BATTERY'S.
+ * The default keeps the one remaining one-argument caller (store.ts, another
+ * lane's file) compiling and behaving exactly as it did; the lead drops the
+ * default at integration so no caller can grade against the wrong curve by
+ * omission. Every caller in this lane passes it explicitly.
+ */
+export function baselineFromCranks(
+  cranks: CrankEvent[], chemistry: Chemistry = Chemistry.Flooded, min = 3, take = 5,
+): number | null {
   const earliest = cranks
-    .filter(isMeasurementGrade)
+    // ⚠️ NOT A BARE POINT-FREE FILTER. Array.filter passes (element,
+    // index, array), so the index was read as the chemistry: cranks 1-3 were
+    // gated on AGM, EFB and Gel and crank 4+ on Flooded, whatever the battery.
+    .filter((c) => isMeasurementGrade(c, chemistry))
     // ⚠️ THE SEQ TIE-BREAK IS LOAD-BEARING, NOT TIDINESS. Against real firmware
     // every epochS in one download used to be identical — the device stamped
     // records at transfer time, not capture time — so this comparator returned
@@ -567,8 +585,15 @@ export interface SohInput {
 }
 
 export interface SohResult {
-  /** 0..1 overall health. */
+  /** 0..1 overall health, R_ref / R25 with R25 on the CDR temperature curve. */
   soh: number;
+  /**
+   * The same median with R25 on the Arrhenius curve instead, 0..1, or null
+   * when nothing was usable. Not a second verdict: the spread between this and
+   * `soh` is how much the choice of curve matters at the temperatures these
+   * cranks were taken, and the screen shows it as a range beside the headline.
+   */
+  sohByArrhenius: number | null;
   confidence: number;
   /** Median resistance across recent cranks, NORMALISED to 25 °C, in ohms. */
   resistance: number | null;
@@ -611,10 +636,17 @@ export function computeSoh(input: SohInput): SohResult {
   // condemn a battery, and a single warm one should not exonerate it.
   // Filter BEFORE slicing, so a morning of no-start attempts falls back to the
   // last ten trustworthy cranks rather than being scored on the bad ones.
-  const usable = cranks.filter(isMeasurementGrade);
+  // ⚠️ THE CHEMISTRY IS PASSED EXPLICITLY. A bare point-free filter over
+  // isMeasurementGrade handed Array.filter's INDEX in as the chemistry, so on the live board crank
+  // seq 9 (12.43 V at 36.1 C, index 3) was gated on the Gel curve and refused
+  // while the same crank passes on Flooded: cranksUsable read 9 of 10 and the
+  // median moved. Flooded is 0, so the first element always looked right.
+  const usable = cranks.filter((c) => isMeasurementGrade(c, chemistry));
   const recent = usable.slice(0, 10);
   // Every reading is normalised to 25 °C AS IT IS READ, before any median or
   // spread is taken across them. See below for why the order matters.
+  // isMeasurementGrade has refused every crank without a temperature, so the
+  // `?? 25` below is unreachable and exists only to satisfy the type.
   const resistances = recent
     .map((c) => {
       const r = internalResistance(c);
@@ -622,10 +654,23 @@ export function computeSoh(input: SohInput): SohResult {
     })
     .filter((r): r is number => r != null)
     .sort((a, b) => a - b);
+  // ⚠️ THE SAME MEDIAN ON THE OTHER SANCTIONED CURVE, carried out so the screen
+  // can show the spread as a range rather than a second point estimate. The
+  // board's P3T1755 reads engine-bay AIR with a ~40 min lag, not electrolyte;
+  // both curves are fed that, and on the live board's own cranks (36-55 C)
+  // they disagree by up to 19 points. Neither curve is changed here; the
+  // disagreement is reported. The real fix is a battery-case thermistor (V2).
+  const arrhenius = recent
+    .map((c) => {
+      const r = internalResistance(c);
+      return r != null && r > 0 ? resistanceAt25C(r, c.tempC ?? 25) : null;
+    })
+    .filter((r): r is number => r != null)
+    .sort((a, b) => a - b);
 
   if (resistances.length === 0) {
     return {
-      soh: 1, confidence: 0, resistance: null, estimatedCca: null,
+      soh: 1, sohByArrhenius: null, confidence: 0, resistance: null, estimatedCca: null,
       basis: 'insufficient-data', band: 'unknown',
       cranksSeen: cranks.length, cranksUsable: usable.length,
       factors: [{
@@ -665,6 +710,18 @@ export function computeSoh(input: SohInput): SohResult {
     label: 'Internal resistance',
     value: `${(resistance25 * 1000).toFixed(1)} mΩ vs ${(reference * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : 'expected'}`,
     impact: soh - 1,
+  });
+  const sohByArrhenius = arrhenius.length
+    ? sohFromResistance(arrhenius[Math.floor(arrhenius.length / 2)], reference) : null;
+  const temps = recent.map((c) => c.tempC).filter((t): t is number => t != null);
+  factors.push({
+    label: 'Temperature input',
+    value: `board temperature (engine-bay air, ~40 min lag), not electrolyte`
+      + (temps.length ? `: ${Math.min(...temps).toFixed(0)}–${Math.max(...temps).toFixed(0)} °C across these cranks` : '')
+      + `, normalised with the CDR curve`
+      + (sohByArrhenius != null && Math.abs(sohByArrhenius - soh) >= 0.005
+        ? `; the Arrhenius curve on the same cranks reads ${Math.round(sohByArrhenius * 100)} %` : ''),
+    impact: 0,
   });
 
   // Minimum crank voltage and calendar age are reported as CONTEXT, not as
@@ -726,7 +783,7 @@ export function computeSoh(input: SohInput): SohResult {
   }
 
   return {
-    soh, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
+    soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, band, factors,
     monthsRemaining: projectMonthsRemaining(usable, reference, ageMonths),
     cranksSeen: cranks.length, cranksUsable: usable.length,
   };

@@ -10,7 +10,7 @@
  */
 import {
   isMeasurementGrade, MIN_SOC_FOR_SOH, computeSoh, internalResistance,
-  resistanceAt25C_Cdr, ccaFromResistance,
+  resistanceAt25C_Cdr, ccaFromResistance, baselineFromCranks,
 } from '../src/domain/estimation';
 import { Chemistry, CFlag } from '../src/device/contract';
 
@@ -67,7 +67,36 @@ describe('Array.filter passes the index, which this signature survives', () => {
     // first element always looked fine and the crash arrived later.
     const five = [crank(12.6), crank(12.6), crank(12.6), crank(12.6), crank(12.6)];
     expect(() => five.filter(isMeasurementGrade)).not.toThrow();
-    expect(five.filter(isMeasurementGrade)).toHaveLength(5);
+    // RE-PINNED 2026-10-01 (APP-03/APP-CHEM): this expected 5, because index 4
+    // was silently graded on the FLOODED curve. 4 is not a chemistry, and a
+    // crank cannot be graded against no curve, so index 4 is now REFUSED; and
+    // indices 1-3 were being graded on AGM/EFB/Gel, which is the bug itself.
+    // The point-free form no longer exists in src/ - computeSoh and
+    // baselineFromCranks pass the real chemistry (asserted below).
+    expect(five.filter(isMeasurementGrade)).toHaveLength(4);
+  });
+
+  it('[source-text] computeSoh and baselineFromCranks no longer call the filter point-free', () => {
+    const fs = require('fs');
+    const src = fs.readFileSync(require.resolve('../src/domain/estimation.ts'), 'utf8');
+    expect(src).not.toMatch(/\.filter\(isMeasurementGrade\)/);
+  });
+
+  it('the live seq 9 crank, five times over, all survive on the real chemistry', () => {
+    // ⚠️ W2-137 VERIFIER: computeSoh called cranks.filter(isMeasurementGrade),
+    // so Array.filter passed the INDEX as the chemistry. 12.43 V at 36.1 C is
+    // 70.9 % on the flooded BCI curve and passes; on the Gel table (index 3)
+    // it is 59 % and was rejected. cranksUsable read 4 of 5 before this fix.
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...crank(12.43, { tempC: 36.1 }), seq: i + 1 }));
+    expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.Flooded }).cranksUsable).toBe(5);
+    // And the same five on an AGM battery are all refused: 12.43 V is 59 % AGM.
+    expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.AGM }).cranksUsable).toBe(0);
+  });
+
+  it('baselineFromCranks grades against the chemistry it is given', () => {
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...crank(12.43, { tempC: 36.1 }), seq: i + 1, iAtVmin: -570 }));
+    expect(baselineFromCranks(five, Chemistry.Flooded)).not.toBeNull();
+    expect(baselineFromCranks(five, Chemistry.AGM)).toBeNull();
   });
 
   it('still honours a chemistry that is passed deliberately', () => {

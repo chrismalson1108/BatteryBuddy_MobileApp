@@ -359,27 +359,27 @@ describe('commissioning baseline', () => {
   it.each([[-20], [0], [25], [40]])(
     'a new battery commissioned at %i °C anchors to its 25 °C resistance',
     (t) => {
-      const b = baselineFromCranks(cranksAt(1.0, t, RATED, 5));
+      const b = baselineFromCranks(cranksAt(1.0, t, RATED, 5), CHEM);
       expect(b).not.toBeNull();
       expect(b as number).toBeCloseTo(rNew, 6);
     });
 
   it('is still condemned when it genuinely wears out, even if commissioned cold', () => {
-    const baseline = baselineFromCranks(cranksAt(1.0, -20, RATED, 5)) as number;
+    const baseline = baselineFromCranks(cranksAt(1.0, -20, RATED, 5), CHEM) as number;
     const worn = computeSoh({ cranks: cranksAt(2.5, 20, RATED, 10), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
     expect(worn.soh).toBeCloseTo(0.4, 1);
     expect(worn.band).toBe('replace');
   });
 
   it('is not reported as weakening when new, even if commissioned in a hot engine bay', () => {
-    const baseline = baselineFromCranks(cranksAt(1.0, 40, RATED, 5)) as number;
+    const baseline = baselineFromCranks(cranksAt(1.0, 40, RATED, 5), CHEM) as number;
     const fresh = computeSoh({ cranks: cranksAt(1.0, 20, RATED, 10), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
     expect(fresh.soh).toBeGreaterThan(0.95);
     expect(fresh.band).toBe('good');
   });
 
   it('returns null rather than inventing an anchor from too few cranks', () => {
-    expect(baselineFromCranks(cranksAt(1.0, 25, RATED, 2))).toBeNull();
+    expect(baselineFromCranks(cranksAt(1.0, 25, RATED, 2), CHEM)).toBeNull();
   });
 });
 
@@ -422,7 +422,7 @@ describe('no-start mornings', () => {
   });
 
   it('never anchors a lifetime baseline on a no-start', () => {
-    expect(baselineFromCranks([...Array(6)].map((_, i) => noStart(i)))).toBeNull();
+    expect(baselineFromCranks([...Array(6)].map((_, i) => noStart(i)), CHEM)).toBeNull();
   });
 
   it('rejects a crank whose rest voltage is implausible even if the flags are clean', () => {
@@ -445,6 +445,30 @@ describe('a crank with no temperature cannot be graded (D3, fail closed)', () =>
   it('refuses a crank the sampler flagged SAMPLES_LOST (CFlag bit 6)', () => {
     expect(CFLAG_SAMPLES_LOST).toBe(0x40);
     expect(isMeasurementGrade({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST }, CHEM)).toBe(false);
+  });
+  it('refuses rather than guesses when the chemistry is not one the app knows', () => {
+    expect(isMeasurementGrade(good, 5)).toBe(false);
+    expect(isMeasurementGrade(good, 4)).toBe(false);
+    // undefined keeps the documented Flooded default for legacy callers.
+    expect(isMeasurementGrade(good)).toBe(true);
+  });
+});
+
+describe('the temperature feeding SOH is board air, and the result says so', () => {
+  // W2-137: the two sanctioned normalisations differ by up to 19 points on the
+  // live board's own cranks, and the whole divergence is engine-bay air fed to
+  // an electrolyte model. Neither curve changes; the spread is carried out so
+  // the screen can show a range beside the headline instead of a second point.
+  it('carries the Arrhenius-normalised SOH beside the CDR headline', () => {
+    const s = computeSoh({ cranks: cranksAt(1.35, 45), ratedCca: RATED, chemistry: CHEM });
+    expect(s.sohByArrhenius).not.toBeNull();
+    // Hot cranks: Arrhenius divides by a smaller factor, so it reads worse.
+    expect(s.sohByArrhenius!).toBeLessThan(s.soh);
+    expect(s.factors.find((f) => /temperature/i.test(f.label))!.value).toMatch(/engine-bay air/);
+  });
+  it('the two agree at 25 C, where the curves coincide', () => {
+    const s = computeSoh({ cranks: cranksAt(1.35, 25), ratedCca: RATED, chemistry: CHEM });
+    expect(s.sohByArrhenius!).toBeCloseTo(s.soh, 6);
   });
 });
 
@@ -527,7 +551,7 @@ describe('baselineFromCranks anchors on the OLDEST cranks, not whatever order it
 
   for (const [label, epoch] of [['tied epochs', 1_700_000_000], ['null epochs', null]] as const) {
     it(`picks the oldest five with ${label}`, () => {
-      const b = baselineFromCranks(worn(epoch));
+      const b = baselineFromCranks(worn(epoch), CHEM);
       // Oldest five are seq 1..5 = 4.0, 4.5, 5, 6, 7 mΩ, median 5 mΩ.
       // Newest five are seq 6..10 = 8, 9, 10, 11, 12 mΩ, median 10 mΩ.
       expect(b).not.toBeNull();
@@ -545,7 +569,7 @@ describe('baselineFromCranks anchors on the OLDEST cranks, not whatever order it
       vRest: 12.6, vMin: 12.59, iPeak: -3, durationMs: 600,
       rInt: 0.0033, ccaEst: 0, tempC: 25, sampleCount: 0, flags: 0x04,
     })) as CrankEvent[];
-    expect(baselineFromCranks(tiny)).toBeNull();
+    expect(baselineFromCranks(tiny, CHEM)).toBeNull();
   });
 });
 
