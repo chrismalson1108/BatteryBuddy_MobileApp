@@ -28,18 +28,15 @@ reviewers. All of it is on branch `claude/kind-bell-k95ggb` in each repo, as thr
 `chrismalson1108/BatteryBuddy#13`, `chrismalson1108/Senior-Design-2336-BatteryBuddy#12` and
 `chrismalson1108/BatteryBuddy-Hardware#1`.
 
-- The firmware becomes **0.28.0** and the app **JS build 38**.
-- **Firmware 0.28.0 IS PUBLISHED to `stable`.** Chris merged firmware PR #12 on 2026-10-01 at 20:18 UTC; release
-  run 23 published it at 20:22 (1,356,144 B, crc32 1001683632, git 5f6b6f4), with firmware.elf kept on the run.
-  Every phone's firmware screen now offers it. Its in-app release notes begin "Merge pull request #12 ... 0.28.0
-  (in progress)", because the notes are the merge commit's message. Editing `firmware_releases.notes` for 0.28.0 is
-  a live write, so it is Chris's call.
-- **App build 38 is NOT published** (see Z2).
-- **Nine of the ten 2026-10-01 migrations ARE applied to the live project** - by Chris,
-  not by this session (read-only check: `supabase_migrations.schema_migrations`
-  holds 20261001110000 .. 20261001180000; 17 tables and 25 policies in `public`).
-  **20261001190000 (the crash-report columns on `link_events`) is NOT applied.** It
-  was written after that check, and build 38 pushes its columns (Z2 step 2).
+- **Status 2026-10-01 ~23:30 UTC (corrected by the release session).** The work described in this file as "build
+  38" shipped in TWO over-the-air updates: **JS build 38** = commit 7e9728b, published ~20:20 UTC with migrations
+  20261001110000..180000 applied first; and **JS build 39** = everything after it on this branch (crash-report
+  decoding, calibration and js_build pushes, connect/sync fixes), published after 20261001190000 was applied.
+  Where a line below says "from build 38" about anything committed after 7e9728b, read 39.
+- **Firmware 0.28.0** was published to `stable` at 20:22 UTC (PR #12); **0.29.0** (crash report) at 23:03 UTC
+  (PR #13); **0.29.1** (current-zero guard, firmware PR #14) follows. Release notes for 0.28.0 begin "Merge pull
+  request #12 ... (in progress)" because the notes are the merge commit's message; editing
+  `firmware_releases.notes` is a live write, Chris's call.
 - This session ran nothing against the live database except read-only SELECTs.
 - The crash report (Z1) follows as firmware 0.29.0 in firmware PR #13.
 
@@ -92,14 +89,11 @@ time order.
    wait ~13 s. The watchdog prints "The following tasks did not reset the watchdog in time:" and the task name. Save
    the whole capture. It settles Z1 by itself. Then read the core dump already on the board:
    `esptool.py --chip esp32 read_flash 0x3F0000 0x10000 coredump.bin`. Section 5.1 of the investigation has the rest.
-2. **`supabase db push` BEFORE step 3: one migration is left, `20261001190000_link_events_crash_report.sql`.**
-   The other nine are applied (verified read-only, see above). Build 38 pushes this one's columns on each 'up'
-   row that carries a 0.29 crash report. Publish build 38 before the migration is applied, and once a 0.29 board
-   reports, that group is refused on every sync:
-   "link events" reports a failure, its watermark does not move, and the crash reports stay on the phone until
-   the migration lands. Nothing is lost, but the reports are the point of 0.29.0.
-3. **Publish JS build 38** with `scripts/ota.sh "..."` (preflights, publish, then `--record`).
-4. **Firmware 0.28.0 is on `stable` now; install it over USB**, not BLE: `pio run -t upload` from firmware `main`.
+2. **Done 2026-10-01:** `20261001190000_link_events_crash_report.sql` applied BEFORE build 39 was published
+   (build 39 pushes its columns on every 'up' row carrying a 0.29 crash report; without it that group is refused
+   on every sync and the reports wait on the phone).
+3. **Done 2026-10-01:** JS build 39 published with `scripts/ota.sh` (preflights, publish, `--record`).
+4. **Firmware 0.29.x is on `stable` now; install it over USB**, not BLE: `pio run -t upload` from firmware `main`.
    Export cranks from the app first.
    - BLE OTA is unreliable while the board dies 11 s into every sync.
    - ⚠️ A BLE-installed 0.28.0 confirms itself only after ~90 s of healthy running, and rolls back after 3
