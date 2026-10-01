@@ -18,7 +18,6 @@ import {
   CRANK_FLOOR_V,
   ccaFactor,
   chargeAcceptance,
-  ocvFromSoc,
   OCV_CHEMISTRIES,
   restConfidence,
   socFromOcv,
@@ -333,20 +332,49 @@ export function resistanceAt25C_Cdr(rMeasured: number, tempC: number): number {
  */
 export const CCA_DERATE = 0.42;
 
-function referenceOcv(chemistry: Chemistry): number {
-  return ocvFromSoc(1, chemistry, -18);
-}
+/**
+ * The fixed endpoints of the rule of thumb: a full 12 V block at 12.6 V, the
+ * SAE J537 7.2 V cutoff. R_new(cca) = (12.6 - 7.2) * CCA_DERATE / cca =
+ * 2.268 / cca ohm. Decision D3, 2026-10-01.
+ *
+ * ⚠️ THE 12.6 V IS A CONSTANT, NOT ocvFromSoc(1, chem, -18 C). It used to be
+ * the latter, which coupled every health figure to the OCV table AND to the
+ * tempco: D1's sign fix alone would have moved R_new from 12.795 V to
+ * 12.594 V and every SOH on screen by about 3.6 % with no decision having been
+ * made about health. The firmware (est::rNewRuleOfThumb) uses the same
+ * constant, and __tests__/sohVectors.test.ts pins both to one fixture.
+ */
+export const SOH_REFERENCE_V = 12.6;
+export const SOH_CUTOFF_V = 7.2;
 
 /** CCA implied by a resistance. Pass the measured resistance and its temperature. */
-export function ccaFromResistance(rOhm: number, tempC = 25, chemistry = Chemistry.Flooded): number {
+export function ccaFromResistance(rOhm: number, tempC = 25, _chemistry: Chemistry = Chemistry.Flooded): number {
   if (rOhm <= 0) return 0;
   const r25 = resistanceAt25C_Cdr(rOhm, tempC);
-  return Math.round(((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / r25);
+  return Math.round(((SOH_REFERENCE_V - SOH_CUTOFF_V) * CCA_DERATE) / r25);
 }
 
-/** The 25 °C resistance a healthy new battery of this rating should show. */
-export function expectedNewResistance(ratedCca: number, chemistry = Chemistry.Flooded): number {
-  return ((referenceOcv(chemistry) - 7.2) * CCA_DERATE) / Math.max(1, ratedCca);
+/**
+ * The 25 °C resistance a healthy new battery of this rating should show.
+ * `chemistry` is accepted for call compatibility and has no effect (see
+ * SOH_REFERENCE_V); `derate` exists so the sensitivity band can be computed
+ * at other plausible values of the rule-of-thumb constant.
+ */
+export function expectedNewResistance(
+  ratedCca: number, _chemistry: Chemistry = Chemistry.Flooded, derate = CCA_DERATE,
+): number {
+  return ((SOH_REFERENCE_V - SOH_CUTOFF_V) * derate) / Math.max(1, ratedCca);
+}
+
+/**
+ * The one SOH formula: clamp(R_ref / R25, 0, 1). The resistance ratio IS the
+ * CCA ratio, which is the unit the 65 % replace threshold is stated in, and
+ * the unit in which a per-battery baseline cancels the constant entirely.
+ * Identical to est::sohRatioPct in the firmware (which returns percent).
+ */
+export function sohFromResistance(resistance25: number, rRef: number): number {
+  const ratio = resistance25 / Math.max(1e-6, rRef);
+  return Math.max(0, Math.min(1, 1 / Math.max(1e-6, ratio)));
 }
 
 /**
@@ -409,14 +437,31 @@ export const MIN_SOC_FOR_SOH = 0.70;
  * Validating the argument rather than trusting the default makes the
  * point-free call safe wherever it already exists.
  */
+/**
+ * CFlag bit 6, SAMPLES_LOST: the firmware (0.28+) sets it when the sampler
+ * dropped conversions inside the crank, so the waveform and r_int were taken
+ * with gaps. Older boards never set it and the app reads 0.
+ *
+ * ⚠️ LOCAL CONSTANT UNTIL contract.ts GAINS CFlag.SAMPLES_LOST (another lane
+ * owns contract.ts; the lead folds this into the enum at integration).
+ */
+export const CFLAG_SAMPLES_LOST = 0x40;
+
 export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
   const chem: Chemistry = (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg))
     ? chemArg as Chemistry
     : Chemistry.Flooded;
   if (c.flags & CFlag.NO_START) return false;        // never rested between attempts
   if (c.flags & CFlag.REST_UNCERTAIN) return false;  // firmware says R_int is soft
+  if (c.flags & CFLAG_SAMPLES_LOST) return false;    // conversions dropped inside the crank
   if (c.vRest < MIN_REST_V) return false;
-  return socFromOcv(c.vRest, chem, c.tempC ?? 25) >= MIN_SOC_FOR_SOH;
+  // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
+  // crank from a board whose P3T1755 never answered as if it were a 25 C
+  // crank - up to 1.55x wrong at -20 C - and published a health figure with
+  // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
+  // same crank; so does this. Cranks that CAN be graded still are.
+  if (c.tempC == null || !Number.isFinite(c.tempC)) return false;
+  return socFromOcv(c.vRest, chem, c.tempC) >= MIN_SOC_FOR_SOH;
 }
 
 /**
@@ -615,8 +660,7 @@ export function computeSoh(input: SohInput): SohResult {
   // its replacement threshold in ("below ~65% of rated CCA"). Defining SoH this
   // way keeps the headline percentage and the CCA figure consistent by
   // construction rather than by coincidence.
-  const ratio = resistance25 / Math.max(1e-6, reference);
-  let soh = Math.max(0, Math.min(1, 1 / Math.max(1e-6, ratio)));
+  let soh = sohFromResistance(resistance25, reference);
   factors.push({
     label: 'Internal resistance',
     value: `${(resistance25 * 1000).toFixed(1)} mΩ vs ${(reference * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : 'expected'}`,

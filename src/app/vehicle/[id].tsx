@@ -149,8 +149,14 @@ export default function VehicleScreen() {
     if (newest.rInt == null || oldest.rInt == null) return null;
     const dtS = (newest.epochS ?? 0) - (oldest.epochS ?? 0);
     if (!(dtS > 14 * 86400)) return null;
-    const a = resistanceAt25C(newest.rInt, newest.tempC ?? 25);
-    const b = resistanceAt25C(oldest.rInt, oldest.tempC ?? 25);
+    // ⚠️ THE CDR CURVE, NOT ARRHENIUS (B18). The headline and
+    // projectMonthsRemaining normalise with resistanceAt25C_Cdr; a slope
+    // taken on the other curve put an end-of-life date next to a health figure
+    // computed on a different scale. gradeCranks all carry a temperature
+    // (isMeasurementGrade refuses null), so no 25 C substitution is needed.
+    if (newest.tempC == null || oldest.tempC == null) return null;
+    const a = resistanceAt25C_Cdr(newest.rInt, newest.tempC);
+    const b = resistanceAt25C_Cdr(oldest.rInt, oldest.tempC);
     return (a - b) / (dtS / 86400);
   })();
 
@@ -388,14 +394,21 @@ export default function VehicleScreen() {
         <MethodComparison
           title="State of health"
           methods={sohMethods({
-            r0At25: lastMeasurableCrank?.rInt != null
-              ? resistanceAt25C(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC ?? 25)
+            // ⚠️ NO TEMPERATURE, NO NORMALISED ROW. These read `tempC ?? 25`,
+            // which is the substitution isMeasurementGrade now refuses; a
+            // crank with no temperature gets null rows and the hint says so.
+            r0At25: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.tempC != null
+              ? resistanceAt25C(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
               : null,
             ratedCca: battery?.rated_cca ?? null,
             measuredCca: lastMeasurableCrank?.ccaEst ?? null,
-            r0At25Cdr: lastMeasurableCrank?.rInt != null
-              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC ?? 25)
+            r0At25Cdr: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.tempC != null
+              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
               : null,
+            baselineResistance: battery?.baseline_resistance ?? null,
+            r0Raw: lastMeasurableCrank?.rInt ?? null,
+            tempC: lastMeasurableCrank?.tempC ?? null,
+            chemistry: chem,
           })}
           hint={
             /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
@@ -458,10 +471,12 @@ export default function VehicleScreen() {
           title="End of life"
           methods={eolMethods({
             dR0PerDay: r0PerDay,
-            r0At25: lastGradeCrank?.rInt != null
-              ? resistanceAt25C(lastGradeCrank.rInt, lastGradeCrank.tempC ?? 25)
+            // B18: the same CDR curve as the headline and the slope above.
+            r0At25: lastGradeCrank?.rInt != null && lastGradeCrank.tempC != null
+              ? resistanceAt25C_Cdr(lastGradeCrank.rInt, lastGradeCrank.tempC)
               : null,
             ratedCca: battery?.rated_cca ?? null,
+            baselineResistance: battery?.baseline_resistance ?? null,
             sohHistory: [],
           })}
         />

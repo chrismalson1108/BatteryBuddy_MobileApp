@@ -106,22 +106,32 @@ describe('tempMethods', () => {
   });
 });
 
-describe('sohMethods carries the CDR-normalised row', () => {
-  test('both normalisations appear, and differ on a hot crank', () => {
+describe('sohMethods carries both normalisations', () => {
+  test('both appear, and differ on a hot crank', () => {
+    // RE-PINNED 2026-10-01 (D3): the primary row 'r0-endpoint' is now the
+    // CDR-normalised ratio against 2.268/CCA (the headline's formula) and the
+    // Arrhenius variant is 'r0-endpoint-arrhenius'. On the same 6.2 mOhm crank
+    // at 38 C the linear-vs-5.4/CCA form gave a 14.8-point gap; the ratio
+    // form gives 59.84 % (CDR) against 49.41 % (Arrhenius), a 10.4-point gap.
+    // The gap is the point: it is still the same two curves.
     const rows = sohMethods({
       r0At25: resistanceAt25C(0.0062, 38),
       r0At25Cdr: resistanceAt25C_Cdr(0.0062, 38),
       ratedCca: 600,
       measuredCca: 520,
     });
-    const a = rows.find((r) => r.id === 'r0-endpoint')!.value!;
-    const c = rows.find((r) => r.id === 'r0-endpoint-cdr')!.value!;
-    expect(c - a).toBeCloseTo(14.8, 0);
+    const c = rows.find((r) => r.id === 'r0-endpoint')!.value!;
+    const a = rows.find((r) => r.id === 'r0-endpoint-arrhenius')!.value!;
+    expect(c).toBeCloseTo(59.84, 1);
+    expect(a).toBeCloseTo(49.41, 1);
+    expect(c - a).toBeCloseTo(10.4, 0);
   });
 
-  test('the CDR row is absent-safe when the caller does not pass it', () => {
-    // It is optional: older call sites must not start rendering NaN.
+  test('the Arrhenius row is absent-safe when the caller does not pass the CDR value', () => {
+    // r0At25Cdr is optional: a call site that passes only the Arrhenius value
+    // gets a null primary (never NaN) and still gets the Arrhenius row.
     const rows = sohMethods({ r0At25: 0.006, ratedCca: 600, measuredCca: null });
-    expect(rows.find((r) => r.id === 'r0-endpoint-cdr')!.value).toBeNull();
+    expect(rows.find((r) => r.id === 'r0-endpoint')!.value).toBeNull();
+    expect(rows.find((r) => r.id === 'r0-endpoint-arrhenius')!.value).toBeCloseTo(63, 0);
   });
 });

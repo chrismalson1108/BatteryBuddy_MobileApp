@@ -12,6 +12,7 @@
 import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
   CCA_DERATE,
+  CFLAG_SAMPLES_LOST,
   R_TEMP_BETA_K,
   cdrTempFactor,
   baselineFromCranks,
@@ -426,6 +427,24 @@ describe('no-start mornings', () => {
 
   it('rejects a crank whose rest voltage is implausible even if the flags are clean', () => {
     expect(isMeasurementGrade({ ...noStart(1), flags: 0x04 })).toBe(false);
+  });
+});
+
+describe('a crank with no temperature cannot be graded (D3, fail closed)', () => {
+  // ⚠️ THIS READ `c.tempC ?? 25`. A board whose P3T1755 never answered
+  // produced cranks with tempC null, and they were normalised as 25 C cranks -
+  // up to 1.55x wrong at -20 C - then published as health with no qualifier
+  // change. The firmware's est::sohGate refuses NoTemp; so does the app now.
+  // Before this change the first assertion was TRUE.
+  const good = cranksAt(1.0, 20, RATED, 1)[0];
+  it('refuses tempC null and tempC NaN', () => {
+    expect(isMeasurementGrade({ ...good, tempC: null }, CHEM)).toBe(false);
+    expect(isMeasurementGrade({ ...good, tempC: NaN }, CHEM)).toBe(false);
+    expect(isMeasurementGrade(good, CHEM)).toBe(true);
+  });
+  it('refuses a crank the sampler flagged SAMPLES_LOST (CFlag bit 6)', () => {
+    expect(CFLAG_SAMPLES_LOST).toBe(0x40);
+    expect(isMeasurementGrade({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST }, CHEM)).toBe(false);
   });
 });
 
