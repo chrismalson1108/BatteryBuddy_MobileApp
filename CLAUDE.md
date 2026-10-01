@@ -23,7 +23,9 @@ measurement, not a plausible one.
 
 **THERE ARE TWO FIRMWARE TREES AND ONLY ONE SHIPS.** This repo contains
 `firmware/` - an ESP-IDF prototype, abandoned since 2026-09-24, with no
-`Version.h` and none of the current opcodes. **REMOVED 2026-09-28 in 24488c9**,
+`Version.h` and none of the current opcodes. **REMOVED 2026-09-28 in 24488c9**
+(its build output was re-committed by accident in 2e4552d and removed again on
+2026-09-29; `/firmware/` is now in `.gitignore`),
 so the trap below is now historical - but the reason it existed is not, and a
 future session that re-adds a firmware directory here recreates it exactly. The firmware on the board is the
 **PlatformIO / Arduino** tree in `Senior-Design-2336-BatteryBuddy`. Edit the
