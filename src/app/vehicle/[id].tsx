@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -26,7 +27,24 @@ export default function VehicleScreen() {
   const nav = useNavigation();
   const { width } = useWindowDimensions();
 
-  const { fleet, transport, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError, connectTo, disconnectByUser, reconnectIfIdle, reconnecting, reconnectAttempts, stopReconnecting, refreshFleet, deleteVehicle: removeVehicle } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
+  // the whole store, so every telemetry frame - twice a second while
+  // connected - re-rendered this screen and re-ran every method comparison
+  // and every crank filter below. useShallow re-renders only when one of the
+  // fields actually used changes identity; `transport` was destructured and
+  // never read, so it is gone.
+  const {
+    fleet, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError,
+    connectTo, disconnectByUser, reconnectIfIdle, reconnecting, reconnectAttempts, stopReconnecting,
+    refreshFleet, deleteVehicle: removeVehicle,
+  } = useApp(useShallow((s) => ({
+    fleet: s.fleet, connection: s.connection, telemetry: s.telemetry, liveSoc: s.liveSoc,
+    activeDeviceId: s.activeDeviceId, sync: s.sync, syncProgress: s.syncProgress,
+    autoSyncError: s.autoSyncError, connectTo: s.connectTo, disconnectByUser: s.disconnectByUser,
+    reconnectIfIdle: s.reconnectIfIdle, reconnecting: s.reconnecting,
+    reconnectAttempts: s.reconnectAttempts, stopReconnecting: s.stopReconnecting,
+    refreshFleet: s.refreshFleet, deleteVehicle: s.deleteVehicle,
+  })));
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
