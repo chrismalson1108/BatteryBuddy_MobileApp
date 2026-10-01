@@ -158,8 +158,9 @@ Read it honestly:
 
 - The secant is **higher** than the in-crank OLS slope on every crank, by 7.1 to
   14.7 %, mostly 10-14 %. It is a two-point estimate at the deepest instant of the
-  dip, where the starter's inrush and the cable inductance contribute. It is not
-  wrong; it is a different, larger quantity. Do not quote the secant as "the
+  dip; a plausible contributor to the gap is the starter's inrush and the cable
+  inductance, but that cause was not tested here. It is not wrong; it is a
+  different, larger quantity. Do not quote the secant as "the
   resistance" without saying which slope you mean.
 - Against the first-difference slope the gap is smaller, 3.8 to 8.7 %.
 - OLS r2 is 0.9945-0.9973 on all 12 cranks and the first-difference r2 is
@@ -226,9 +227,11 @@ evidence for the architecture, not a population statistic.
   above). No row carries whether the board's current channel had been zeroed at the
   time (`information_schema.columns` shows no `zeroed` or `js_build` column on
   `devices` today), and no row records which app build wrote it. Until the
-  migrations in this branch are applied and a 0.28 board syncs, that provenance is
-  absent, and it **cannot be reconstructed afterwards**: a zero run tomorrow does
-  not tell you the state of a board last week. Every current and amp-hour figure in
+  migrations in this branch are applied, the sync code that writes the new columns
+  has landed (the migrations alone add columns nothing fills: `devices.js_build` has
+  no writer yet and `zeroed` has no cloud column in the sync layer), and a 0.28
+  board syncs, that provenance is absent, and it
+  **cannot be reconstructed afterwards**: a zero run tomorrow does not tell you the state of a board last week. Every current and amp-hour figure in
   the existing archive is therefore unqualified, and must be read with the
   warning below.
 - **The current channel has never been zeroed on real hardware.** The amplifier's

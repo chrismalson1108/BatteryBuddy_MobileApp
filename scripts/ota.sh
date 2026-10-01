@@ -24,7 +24,7 @@
 # --platform ios is pinned: expo-sqlite's web build imports a .wasm file Metro
 # cannot resolve, so `--platform all` fails the export outright.
 #
-# WHAT IT DOES, IN THIS ORDER (it is the release path CLAUDE.md names):
+# WHAT IT DOES, IN THIS ORDER (the same steps CLAUDE.md lists under "The gate"):
 #   1. node scripts/check-rnmaps-defines.mjs   one byte drifts the EAS fingerprint
 #   2. node scripts/check-ota-runtime.mjs      refuses a publish no installed build
 #                                              can receive (and a JS_BUILD not bumped)
@@ -63,6 +63,9 @@ run node scripts/check-ota-runtime.mjs
 say "3/4 publish to production (ios)"
 echo "  \$ npx -y eas-cli@latest update --branch production --environment production --platform ios --message \"$MSG\""
 if [ "$DRY" = 1 ]; then
+  case "${EAS_DRY_EAS_EXIT:-0}" in
+    ''|*[!0-9]*) echo "EAS_DRY_EAS_EXIT must be a non-negative integer, got '${EAS_DRY_EAS_EXIT}'" >&2; exit 2;;
+  esac
   if [ "${EAS_DRY_EAS_EXIT:-0}" != 0 ]; then
     echo "  (dry run: pretending eas exited ${EAS_DRY_EAS_EXIT})"
     eas_rc="${EAS_DRY_EAS_EXIT}"

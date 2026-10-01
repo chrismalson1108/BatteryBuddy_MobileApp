@@ -10,7 +10,7 @@ measured hardware disagree, the hardware wins.
 
 # BatteryBuddy — Architecture & Build Decision Document
 **v1.0 · 2026-08-20 · Lead architect synthesis of 6 fact-checked research reports**
-**Status: DESIGN INTENT (2026-08-20), kept as history. Not normative.** The one normative spec is `src/device/contract.ts` together with `lib/Ble/src/Ble.cpp` in the firmware repo (`Senior-Design-2336-BatteryBuddy`); the vector and opcode tests pin their bytes. Section C and the D.4 constants below are superseded; the values that shipped are: UUID base `b0a7xxxx-9e1f-4b3a-8c2d-1f4e5a6b7c8d`, `CONTRACT_VERSION` 2, TELEMETRY 28 B, STATUS 40 B, CONFIG 40 B, RAW_STATE 124 B, DEVICE_INFO 32 B, crank record 64 B, OSR 1024 = 3906 SPS, no bonding. Section E (the data model) is NOT superseded; its tables exist. Where this document and measured hardware or the code disagree, the hardware and the code win.**
+**Status: DESIGN INTENT (2026-08-20), kept as history. Not normative.** The one normative spec is `src/device/contract.ts` together with `lib/Ble/src/Ble.cpp` in the firmware repo (`Senior-Design-2336-BatteryBuddy`); the vector and opcode tests pin their bytes. Section C and the D.4 constants below are superseded; the values that shipped are: UUID base `b0a7xxxx-9e1f-4b3a-8c2d-1f4e5a6b7c8d`, `CONTRACT_VERSION` 2, TELEMETRY 28 B, STATUS 40 B, CONFIG 40 B, RAW_STATE 124 B, DEVICE_INFO 32 B, crank record 64 B, OSR 1024 = 3906 SPS, no bonding. Section E (the data model) is NOT superseded; its tables exist. Where this document and measured hardware or the code disagree, the hardware and the code win.
 
 
 ## WHAT SHIPPED, SECTION BY SECTION (added 2026-10-01)
