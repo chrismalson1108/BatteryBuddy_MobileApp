@@ -54,7 +54,7 @@ describe('but a stale anchor is refused rather than aged into a guess', () => {
 });
 
 describe('the anchored bit is persisted, not inferred from confidence', () => {
-  test('the column exists in the migrations', () => {
+  test('[source-text] the column exists in the migrations', () => {
     // ⚠️ loadSocState HAS ALWAYS READ THIS COLUMN AND IT NEVER EXISTED, so it
     // fell back to `confidence > 0.25`. stepSoc decays confidence toward 0.1 as
     // a car sits, so a genuinely anchored estimate came back unanchored after a
@@ -64,7 +64,7 @@ describe('the anchored bit is persisted, not inferred from confidence', () => {
     expect(sql).toMatch(/ALTER TABLE soc_state ADD COLUMN anchored/i);
   });
 
-  test('saveSocState writes it', () => {
+  test('[source-text] saveSocState writes it', () => {
     const fs = require('fs');
     const path = require('path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'src/db/index.ts'), 'utf8');
@@ -74,7 +74,7 @@ describe('the anchored bit is persisted, not inferred from confidence', () => {
     expect(body).toMatch(/s\.anchored \? 1 : 0/);
   });
 
-  test('the decayed-confidence fallback is kept for rows that predate it', () => {
+  test('[source-text] the decayed-confidence fallback is kept for rows that predate it', () => {
     const fs = require('fs');
     const path = require('path');
     const src = fs.readFileSync(path.join(__dirname, '..', 'src/db/index.ts'), 'utf8');
@@ -90,7 +90,7 @@ describe('the fleet list is the surface that was missing this', () => {
   const path = require('path');
   const src: string = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
 
-  test('it seeds from ocv_readings when it holds no local state', () => {
+  test('[source-text] it seeds from ocv_readings when it holds no local state', () => {
     const fleet = src.slice(src.indexOf('socState = await DB.loadSocState'));
     const block = fleet.slice(0, 2000);
     expect(block).toMatch(/if \(!socState\)/);
@@ -102,7 +102,7 @@ describe('the fleet list is the surface that was missing this', () => {
     expect(block).toMatch(/seedSocFromOcv/);
   });
 
-  test('and connectTo seeds through the same guard, not an unbounded one', () => {
+  test('[source-text] and connectTo seeds through the same guard, not an unbounded one', () => {
     // Two call sites, one helper; no raw socStateFromOcv left in the store,
     // because that is the call that took a row of any age.
     const calls = src.match(/seedSocFromOcv\(/g) ?? [];
@@ -294,14 +294,22 @@ describe('the log\'s soc field agrees with the firmware that now writes it', () 
     expect(back.soc).not.toBe(0);
   });
 
-  test('the firmware\'s own arithmetic lands where the app expects', () => {
-    // firmware: (uint16_t)lroundf(clamp(socPct, 0, 100) * 10.0f)
-    const fw = (socPct: number) => Math.round(Math.max(0, Math.min(100, socPct)) * 10);
-    for (const pct of [0, 12.5, 50, 95.5, 100]) {
-      const [back] = decodeLogSamples(encodeLogSamples([
-        { epochS: 1790000000, volts: 12.8, amps: 0, tempC: 25, soc: fw(pct) / 1000 },
-      ]));
-      expect(back.soc! * 100).toBeCloseTo(pct, 1);
-    }
+  // ⚠️ REPLACED (W2-041 item 3): this asserted the codec against an in-test
+  // `fw = (pct) => Math.round(...)` lambda - the test's own idea of the
+  // firmware, so it could only fail if the test disagreed with itself. These
+  // are the rows the firmware's Store::poll packer emits: the hex in
+  // fixtures/firmware_vectors.json, which the firmware's test/wire_vectors.cpp
+  // asserts from its own packer, decoded against the percentages the
+  // firmware was given (`fields.socPct`).
+  test("the firmware's own packed rows land on the percentages it was given", () => {
+    const FW = require('./fixtures/firmware_vectors.json');
+    const v = FW.vectors.logSamplesSoc;
+    const bytes = new Uint8Array((v.hex.match(/../g) ?? []).map((h: string) => parseInt(h, 16)));
+    const rows = decodeLogSamples(bytes);
+    expect(rows).toHaveLength(v.fields.socPct.length);
+    rows.forEach((r: { soc: number | null }, i: number) => {
+      expect(r.soc).not.toBeNull();
+      expect(r.soc! * 100).toBeCloseTo(v.fields.socPct[i], 6);
+    });
   });
 });
