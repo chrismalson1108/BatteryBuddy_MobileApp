@@ -54,8 +54,9 @@ interface AppState {
   startupError: string | null;
   /**
    * Which step of init() failed: 'open' (DB.db()) or 'load' (everything after
-   * a good open - refreshFleet and the demo purge). null when nothing failed.
-   * The startup card names the database only for 'open'.
+   * a good open - listener registration and refreshFleet; the demo purge
+   * catches its own errors). null when nothing failed. The startup card names
+   * the database only for 'open'.
    */
   startupPhase: 'open' | 'load' | null;
   fleet: VehicleSummary[];

@@ -35,9 +35,11 @@ reviewers. All of it is on branch `claude/kind-bell-k95ggb` in each repo, as thr
   (in progress)", because the notes are the merge commit's message. Editing `firmware_releases.notes` for 0.28.0 is
   a live write, so it is Chris's call.
 - **App build 38 is NOT published** (see Z2).
-- **The nine 2026-10-01 migrations ARE applied to the live project** - by Chris,
+- **Nine of the ten 2026-10-01 migrations ARE applied to the live project** - by Chris,
   not by this session (read-only check: `supabase_migrations.schema_migrations`
   holds 20261001110000 .. 20261001180000; 17 tables and 25 policies in `public`).
+  **20261001190000 (the crash-report columns on `link_events`) is NOT applied.** It
+  was written after that check, and build 38 pushes its columns (Z2 step 2).
 - This session ran nothing against the live database except read-only SELECTs.
 - The crash report (Z1) follows as firmware 0.29.0 in firmware PR #13.
 
@@ -90,9 +92,12 @@ time order.
    wait ~13 s. The watchdog prints "The following tasks did not reset the watchdog in time:" and the task name. Save
    the whole capture. It settles Z1 by itself. Then read the core dump already on the board:
    `esptool.py --chip esp32 read_flash 0x3F0000 0x10000 coredump.bin`. Section 5.1 of the investigation has the rest.
-2. ~~`supabase db push` the 2026-10-01 migrations~~ **DONE** (verified read-only, see above). If the final
-   build-38 work adds a migration dated after 20261001180000, push it before publishing; until then, rows that
-   carry its columns stay on the phone and retry.
+2. **`supabase db push` BEFORE step 3: one migration is left, `20261001190000_link_events_crash_report.sql`.**
+   The other nine are applied (verified read-only, see above). Build 38 pushes this one's columns on each 'up'
+   row that carries a 0.29 crash report. Publish build 38 before the migration is applied, and once a 0.29 board
+   reports, that group is refused on every sync:
+   "link events" reports a failure, its watermark does not move, and the crash reports stay on the phone until
+   the migration lands. Nothing is lost, but the reports are the point of 0.29.0.
 3. **Publish JS build 38** with `scripts/ota.sh "..."` (preflights, publish, then `--record`).
 4. **Firmware 0.28.0 is on `stable` now; install it over USB**, not BLE: `pio run -t upload` from firmware `main`.
    Export cranks from the app first.
@@ -140,9 +145,12 @@ time order.
     Providers -> "Allow anonymous sign-ins" off.
     - The app has not minted an anonymous session since `ensureSession()` stopped signing in
       (`docs/SUPABASE.md`, "Accounts"), so nothing in the app depends on it.
+    - Two dev scripts do: `scripts/test-cloud-sync.mjs` and `scripts/test-demo-collision.mjs` call
+      `signInAnonymously` against the live project. They will fail after the switch, until they sign in with a
+      test account.
     - The 21 existing anonymous users keep their sessions.
     - What it closes is the zero-effort path: today anyone with the publishable key can mint a JWT that lists
-      every `firmware_releases` row, signs URLs for every image, and inserts `battery_catalog` rows.
+      every `firmware_releases` row, signs URLs for every firmware image, and inserts `battery_catalog` rows.
     - What stays open by design: any email-signed-up account can do the same, because the app's OTA reads the
       bucket. Whether catalog inserts need moderation is a product call.
 14. **Demo dress rehearsal** (re-audit W2-142). A charge % needs a 65-minute rest before it exists: no rest, no
@@ -249,10 +257,11 @@ phase. That is the measurement that decides whether to pull this forward.
   rest.
 - **Pre-0.28 provenance.** Crank provenance (zeroed / js_build) cannot be reconstructed (docs/REPRODUCE.md).
 - **Cloud waveforms.** All 23 cloud waveform rows (read-only check, 2026-10-01) store an integer `tMs`. They can
-  be repaired from `crank_events.bucket_ms/pre_points`. That is a live write, so it is Chris's call. From build 38
-  the app shows them correctly anyway: a trace fetched from the cloud is read back through `getWaveform`, which
-  rebuilds the axis (`src/lib/crankTrace.ts`). Only the stored copies, and anything reading Postgres directly, are
-  still on the 1 ms grid.
+  be repaired from `crank_events.bucket_ms/pre_points` where the crank row carries them. That is a live write, so
+  it is Chris's call. From build 38 the app shows them correctly anyway, with one exception. A trace fetched from
+  the cloud is read back through `getWaveform`, which rebuilds the axis (`src/lib/crankTrace.ts`), but only when
+  the crank row has `bucket_ms`. A v1 record has none, so it keeps its stored integer axis. The stored copies, and
+  anything reading Postgres directly, are still on the 1 ms grid.
 - **Data cleanup.** The phantom device `96AE`, simulator device `aabbcc010203` (200 of 220 crank_events), two
   `hour_s = 0` rollups, and 21 orphaned anonymous accounts (5 own a "Daily driver" vehicle, none hold measurements).
   Real-measurement views exclude them now. Deleting them is a destructive live write: back up first, then decide.
@@ -265,7 +274,7 @@ phase. That is the measurement that decides whether to pull this forward.
   `src/lib/database.types.ts`, then type `sb` as `SupabaseClient<Database>` and each pulled row as
   `Tables<'...'>['Row']`. It is deferred because it is a cross-cutting refactor of the sync layer with no
   behaviour change, and is better done alone than in an audit pass.
-- **A narrow release publisher** (W2-029 item 2). `firmware-release.yml` publishes with the account's
+- **A narrow release publisher** (W2-029 item 2). `firmware-release.yml` publishes with the project's
   `SUPABASE_SERVICE_ROLE_KEY`. Z2 item 11 contains the exposure. The full fix gives CI a credential that can only
   insert into `firmware_releases` and upload to the `firmware` bucket: an edge function holding the key, or a
   restricted role. Both are live deploys, so they are Chris's.
@@ -400,9 +409,11 @@ NVS, written on a cadence that respects erase cycles.
 > **Status 2026-10-01, P2-P4:**
 > - **P2 is BUILT.** RawEstimatorState is read over BLE: `RAW_STATE` 0x000b, 124 bytes, `src/device/contract.ts`.
 > - **P3 is BUILT.** Its rows go to `estimator_state` on the phone and in Supabase (`src/lib/sync.ts`).
-> - **P4's watermarks and summary split are BUILT.** SetAckedSeq/SetDurableSeq go to NVS. The 512-entry summary
->   ring is separate from the 12 waveform slots. `src/CrankSlots.h` evicts the oldest slot, which is the
->   durable one when any is.
+> - **P4 is BUILT IN PART.** SetAckedSeq/SetDurableSeq go to NVS, and the 512-entry summary ring is separate
+>   from the 12 waveform slots. But eviction is oldest-first and does NOT wait for `durable_seq`: when every slot
+>   is newer than the watermark, a waveform the cloud may not have is overwritten, and the board LOGs that it
+>   was. `src/CrankSlots.h` explains why a durability *preference* is a no-op. Only a durability *gate*
+>   (refuse to overwrite) would change anything, and that would drop new cranks instead.
 > - **Still open: section B and D4.** B is the calibration gate. D4 (Z4) is the per-slot file layout, which
 >   would make reclaim cheap.
 
@@ -436,9 +447,11 @@ asked for again. Anything he says to do goes here the moment he says it, before
 the work starts, so the next session finds it whether or not this one finishes.
 
 ### A. Flash reclaim once a record is safely in the cloud
-> **Status 2026-10-01: BUILT as designed below** (see the P2-P4 status above). It has two NVS watermarks,
-> lazy oldest-first eviction, and a 512-summary history beside 12 waveforms. Still open: the per-slot file
-> layout (Z4, D4).
+> **Status 2026-10-01: BUILT IN PART** (see the P2-P4 status above).
+> - **Built:** both NVS watermarks; lazy, oldest-first eviction; a 512-summary history beside the 12 waveforms.
+> - **Not built:** "only `durable_seq` may authorise reuse". The board overwrites a not-yet-durable waveform when
+>   it must, and logs the loss.
+> - **Still open:** the per-slot file layout (Z4, D4).
 
 His design, and it is right: the ESP32 should be able to reuse flash for new
 events once the existing ones are durable. Two things must be true first.
@@ -469,8 +482,11 @@ app-side flow that walks an installer through it, or the gate that refuses to
 commission an uncalibrated board.
 
 ### C. Raw accumulators over BLE
-> **Status 2026-10-01: BUILT.** RawEstimatorState (`RAW_STATE`, 124 bytes) carries the accumulators, OCV windows
-> and R0. The app stores it in `estimator_state` and pushes it.
+> **Status 2026-10-01: BUILT, with R0 carried elsewhere.**
+> - RawEstimatorState (`RAW_STATE`, 124 bytes) carries the accumulators and the OCV windows. The app stores it in
+>   `estimator_state` and pushes it.
+> - R0 is not in it. R0 with its temperature travels per crank, as `r_int` and `temp_c` in the crank record.
+>   0.29.0 deleted the unread `live::Estimates.r0Ohm`.
 
 Amp-seconds in and out, V0/V1/V2, R₀ with its temperature — so the estimators
 can be re-run over recorded history instead of only forward from now. He
@@ -479,7 +495,8 @@ decision about whether it rides the existing bulk channel.
 
 ### D. On-device OCV recovery windows, and SOC/learned gains persisted to NVS
 > **Status 2026-10-01: BUILT.** The windows are firmware `src/OcvWindows.h`, guarded by `looksLikeRelaxation()`.
-> SOC and the learned gains persist through `src/SocStore.h`, refused past 12 h.
+> SOC and the learned gains persist through `src/SocStore.h`. Past 12 h the SOC is restored UNANCHORED, and the
+> gains are still taken.
 
 The estimator learns and then forgets across a reboot.
 
@@ -611,8 +628,9 @@ Recorded when he asked, before any work started. Nothing below is diagnosed
 yet - these are his words turned into items, not findings.
 
 > **Status 2026-10-01.** These were not re-checked item by item in the audit pass. What is known:
-> - **1:** every drop is recorded with its reason in `link_events` and pushed. The drops are the ~13 s board
->   resets, which are not solved (Z1).
+> - **1:** from build 38 every drop is recorded with its reason in `link_events` and pushed. From a 0.29 board,
+>   each reconnect also records the reset cause. Whether the 2026-09-27 drop was a board reset is unknown: link
+>   events were local-only then, and the reset storms in Z1 start on 09-29.
 > - **3:** connects are serialised (build 38).
 > - **5:** the CDR comparison is section I.
 > - **9:** the flash budget is re-measured in section G. WiFi does not fit on a 4 MB part.
@@ -850,8 +868,8 @@ mean Stop is scoped to the current screen rather than to the session.
 ### N. link_events WAS LOCAL ONLY, so "is the Bluetooth working" could not be
 ### answered from the database
 > **Status 2026-10-01: CLOSED.** `link_events` has been pushed since 9e441af (migration 20260929120000). It carries
-> the reset cause and uptime from 20261001120000, and the crash report from 20261001190000. The body below is
-> the original record.
+> the reset cause and uptime from 20261001120000 (applied). It will carry the crash report once 20261001190000 is
+> applied (Z2 step 2; not yet). The body below is the original record.
 
 Schema v12 records when the phone could hear the board, and the trip page uses
 it - but it is never pushed to Supabase. So when Chris asked on 2026-09-27
