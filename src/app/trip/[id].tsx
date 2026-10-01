@@ -12,8 +12,21 @@ import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
 import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
 import { signSegments, currentTicks } from '../../domain/trace';
 import { RouteMap } from '../../ui/RouteMap';
+import { currentCaveat, fmtChargeAh } from '../../domain/currentCaveat';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
+
+/**
+ * An alternator that AVERAGES below this over a whole drive is worth a look.
+ *
+ * ⚠️ RENDERED FROM HERE, NOT TYPED INTO THE COPY. The caption said "13.5 V"
+ * while the test beside it was CHARGING_VOLTS + 0.3, so changing either one
+ * would have made the screen state a threshold it does not apply (W2-098
+ * item 3). It is deliberately not ALTERNATOR_OK.min (13.6 V): that is the
+ * alert's instantaneous floor for a running engine, and this is a mean over a
+ * drive that includes idle, which sits lower on a healthy car.
+ */
+const ALTERNATOR_AVG_WATCH_V = CHARGING_VOLTS + 0.3;
 
 /** Wall-clock time of day, in the phone's own zone. */
 const clockLabel = (epochS: number) =>
@@ -173,6 +186,10 @@ export default function TripScreen() {
   // 100 m covers GPS wander on a stationary vehicle without swallowing a real
   // trip round the block.
   const wentNowhere = route.length >= 2 && metres < 100;
+  // This trip's board, for the current channel's zero (appB:APP-CURRENT). A
+  // board not in the fleet is unknown, which reads as unzeroed.
+  const zeroed = fleet.find((f) => f.device?.device_id === trip.deviceId)?.device?.zeroed ?? null;
+  const caveat = currentCaveat(zeroed);
   const distanceLabel = metres >= 1609
     ? `${(metres / 1609.34).toFixed(1)} mi`
     : `${Math.round(metres * 3.28084)} ft`;
@@ -214,11 +231,15 @@ export default function TripScreen() {
           <Caption>{vehicleName} · {humanDuration(trip.durationS)}</Caption>
           <Divider />
           <Row style={{ justifyContent: 'space-between' }}>
-            <Stat label="Net charge" value={`${trip.netAh >= 0 ? '+' : ''}${trip.netAh.toFixed(2)}`} unit="Ah"
+            <Stat label="Net charge" value={`${trip.netAh >= 0 ? '+' : ''}${fmtChargeAh(trip.netAh, zeroed)}`} unit="Ah"
               color={trip.netAh >= 0 ? t.good : t.bad} />
-            <Stat label="Put in" value={(trip.chargeAs / 3600).toFixed(2)} unit="Ah" />
-            <Stat label="Taken out" value={(Math.abs(trip.dischargeAs) / 3600).toFixed(2)} unit="Ah" />
+            <Stat label="Put in" value={fmtChargeAh(trip.chargeAs / 3600, zeroed)} unit="Ah" />
+            <Stat label="Taken out" value={fmtChargeAh(Math.abs(trip.dischargeAs) / 3600, zeroed)} unit="Ah" />
           </Row>
+          {/* ⚠️ THE CAVEAT COMES FIRST, BEFORE THE VERDICT IT QUALIFIES. An
+              unzeroed channel can be out by 200 mA either way, which over an
+              hour is 0.2 Ah - enough to flip a small net charge's sign. */}
+          {caveat ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
           <Caption>
             {trip.netAh >= 0
               ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
@@ -256,10 +277,10 @@ export default function TripScreen() {
           <KeyValue k="Highest" v={`${trip.maxVolts.toFixed(2)} V`} />
           <KeyValue k="Lowest" v={`${trip.minVolts.toFixed(2)} V`} />
           <KeyValue k="Peak charge current" v={`${trip.peakChargeA.toFixed(0)} A`} />
-          {trip.meanChargingVolts != null && trip.meanChargingVolts < CHARGING_VOLTS + 0.3 ? (
+          {trip.meanChargingVolts != null && trip.meanChargingVolts < ALTERNATOR_AVG_WATCH_V ? (
             <Caption style={{ color: t.watch }}>
-              The alternator averaged below 13.5 V. That is low for a running engine and is worth a
-              look if it repeats across drives.
+              The alternator averaged below {ALTERNATOR_AVG_WATCH_V.toFixed(1)} V. That is low for a running engine
+              and is worth a look if it repeats across drives.
             </Caption>
           ) : null}
         </Card>

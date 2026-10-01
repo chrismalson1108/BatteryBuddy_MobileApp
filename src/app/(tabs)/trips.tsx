@@ -6,6 +6,7 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { deriveTrips, cranksWithoutTrip, type Trip } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
+import { currentCaveat, fmtChargeAh, isZeroed } from '../../domain/currentCaveat';
 import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 
@@ -50,6 +51,8 @@ export default function TripsScreen() {
   const [loose, setLoose] = useState<{ crank: CrankEvent; deviceId: string }[]>([]);
   const [busy, setBusy] = useState(false);
   const [names, setNames] = useState<Record<string, string>>({});
+  // devices.zeroed per board, for the precision and the caveat (APP-CURRENT).
+  const [zeroedBy, setZeroedBy] = useState<Record<string, number | null>>({});
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -57,9 +60,11 @@ export default function TripsScreen() {
       const all: Trip[] = [];
       const orphans: { crank: CrankEvent; deviceId: string }[] = [];
       const nameBy: Record<string, string> = {};
+      const zeroBy: Record<string, number | null> = {};
       for (const f of fleet) {
         if (!f.device) continue;
         nameBy[f.device.device_id] = f.vehicle.name;
+        zeroBy[f.device.device_id] = f.device.zeroed ?? null;
         const log = await DB.listSamples(f.device.device_id, 0);
         const cranks = await DB.listCranks(f.device.device_id, 500, null);
         const ts = deriveTrips(f.device.device_id, log, cranks);
@@ -70,6 +75,7 @@ export default function TripsScreen() {
       setTrips(all.sort((a, b) => b.startedAt - a.startedAt));
       setLoose(orphans.sort((a, b) => (b.crank.epochS ?? 0) - (a.crank.epochS ?? 0)).slice(0, 40));
       setNames(nameBy);
+      setZeroedBy(zeroBy);
     } finally {
       setBusy(false);
     }
@@ -94,6 +100,14 @@ export default function TripsScreen() {
         ) : null}
 
         {trips.length ? <SectionHeader title={`${trips.length} drive${trips.length === 1 ? '' : 's'}`} /> : null}
+        {/* ⚠️ ONE CAVEAT FOR THE LIST, NOT ONE PER ROW. Every net-charge figure
+            below comes from a current channel that has not been zeroed, which
+            can be out by 200 mA either way - 0.2 Ah over an hour's drive - so
+            the figures drop to one decimal and the list says why once
+            (appB:APP-CURRENT, W1-079). */}
+        {trips.some((tr) => !isZeroed(zeroedBy[tr.deviceId])) ? (
+          <Card><Caption style={{ color: t.watch }}>{currentCaveat(null)}</Caption></Card>
+        ) : null}
         {trips.map((trip) => (
           <Pressable key={trip.id} onPress={() => router.push(`/trip/${encodeURIComponent(trip.id)}`)}
             accessibilityRole="button"
@@ -109,7 +123,7 @@ export default function TripsScreen() {
                 <View>
                   <Caption>Net charge</Caption>
                   <Body style={{ color: trip.netAh >= 0 ? t.good : t.bad }}>
-                    {trip.netAh >= 0 ? '+' : ''}{trip.netAh.toFixed(2)} Ah
+                    {trip.netAh >= 0 ? '+' : ''}{fmtChargeAh(trip.netAh, zeroedBy[trip.deviceId])} Ah
                   </Body>
                 </View>
                 <View>
