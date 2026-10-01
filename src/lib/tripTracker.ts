@@ -61,7 +61,17 @@ const MAX_ACCURACY_M = 100;
  * day. If it ever needs to be longer it should be driven by movement, not by
  * raising the number.
  */
-const LINK_LOST_GRACE_MS = 45 * 60_000;
+export const LINK_LOST_GRACE_MS = 45 * 60_000;
+
+/**
+ * ⚠️ THE GRACE HAS TO OUTLIVE THE PROCESS, SO ITS DEADLINE IS STORED. iOS
+ * persists a startLocationUpdatesAsync registration across launches and
+ * relaunches the app into LOCATION_TASK to deliver fixes - with every module
+ * variable, and so the setTimeout below, gone. Epoch ms; absent = no grace
+ * running. The task checks it on every delivery because it is the only code
+ * guaranteed to run after a relaunch (W2-054).
+ */
+export const LINK_LOST_DEADLINE_KEY = 'trip.linkLostDeadline';
 
 /**
  * The background location task.
@@ -89,6 +99,24 @@ const ACTIVE_DEVICE_KEY = 'trip.activeDevice';
 
 TaskManager.defineTask(LOCATION_TASK, async ({ data, error }: any) => {
   if (error) return;
+  // ⚠️ THE DEADLINE FIRST. After a relaunch nothing else in this module knows a
+  // grace was running, so a passed deadline is enforced here or not at all -
+  // and the fixes in this delivery are not recorded, because they were taken
+  // after the drive was deemed over.
+  let deadline: number | null = null;
+  try {
+    const raw = await AsyncStorage.getItem(LINK_LOST_DEADLINE_KEY);
+    deadline = raw != null && Number.isFinite(Number(raw)) ? Number(raw) : null;
+  } catch { /* unreadable storage: keep recording rather than guess */ }
+  if (deadline != null && Date.now() >= deadline) {
+    // stopTracking resets this process's state (so a later startTracking is
+    // not short-circuited by a stale `backgrounded`) and clears both keys;
+    // the explicit stop covers a relaunch, where `backgrounded` is false and
+    // stopTracking would not touch the OS registration.
+    await stopTracking();
+    try { await Location.stopLocationUpdatesAsync(LOCATION_TASK); } catch { /* already stopped */ }
+    return;
+  }
   const deviceId = await AsyncStorage.getItem(ACTIVE_DEVICE_KEY);
   if (!deviceId) return;
   for (const loc of (data?.locations ?? [])) {
@@ -119,18 +147,45 @@ function clearGrace() {
 }
 
 /**
+ * Stored-deadline writes, run strictly in call order. noteLinkLost and
+ * noteLinkUp are synchronous and fire in bursts during a reconnect storm; an
+ * arm that finished after the clear that followed it would leave a deadline
+ * behind on a live link, and the task would end a drive that never lost its
+ * board.
+ */
+let deadlineOps: Promise<void> = Promise.resolve();
+function queueDeadline(op: () => Promise<void>): Promise<void> {
+  deadlineOps = deadlineOps.then(op).catch(() => { /* storage failure: the JS timer still runs */ });
+  return deadlineOps;
+}
+const clearDeadline = () => queueDeadline(() => AsyncStorage.removeItem(LINK_LOST_DEADLINE_KEY));
+
+/**
  * The monitor went quiet. Keep the route, but arm the stop we no longer have.
  *
  * Idempotent: a reconnect storm calls this repeatedly and must not shorten the
- * grace it already granted.
+ * grace it already granted - nor extend it, so a stored deadline is kept.
+ *
+ * ⚠️ `!sub && !backgrounded`, MATCHING tracking(). The guard used to be
+ * `!sub` alone, and `sub` is only the FOREGROUND watcher: on the background
+ * path - the one "Always" selects, and the one that keeps recording with the
+ * phone in a pocket - this returned without arming anything, so background
+ * GPS had no terminator after a link loss (W2-054).
  */
 export function noteLinkLost(): void {
-  if (!sub || graceTimer) return;
+  if ((!sub && !backgrounded) || graceTimer) return;
   graceTimer = setTimeout(() => { graceTimer = null; void stopTracking(); }, LINK_LOST_GRACE_MS);
+  void queueDeadline(async () => {
+    if (await AsyncStorage.getItem(LINK_LOST_DEADLINE_KEY)) return;
+    await AsyncStorage.setItem(LINK_LOST_DEADLINE_KEY, String(Date.now() + LINK_LOST_GRACE_MS));
+  });
 }
 
 /** The monitor is back, so its engine signal governs again. */
-export function noteLinkUp(): void { clearGrace(); }
+export function noteLinkUp(): void {
+  clearGrace();
+  void clearDeadline();
+}
 
 
 /** Has the user granted foreground location? Never prompts. */
@@ -196,6 +251,10 @@ export async function startTracking(deviceId: string): Promise<void> {
   activeDevice = deviceId;
   // The background task cannot be handed parameters, so it reads this.
   await AsyncStorage.setItem(ACTIVE_DEVICE_KEY, deviceId).catch(() => {});
+  // A drive is starting, so the engine signal is arriving: any deadline left
+  // by an earlier session (a relaunch that never delivered a fix) is stale and
+  // would end this drive.
+  await clearDeadline();
 
   /* ---- background first, foreground watcher as the fallback ------------- *
    * ⚠️ ONLY THE BACKGROUND PATH SURVIVES THE PHONE GOING INTO A POCKET, which
@@ -267,4 +326,5 @@ export async function stopTracking(): Promise<void> {
     } catch { /* already stopped */ }
   }
   await AsyncStorage.removeItem(ACTIVE_DEVICE_KEY).catch(() => {});
+  await clearDeadline();
 }
