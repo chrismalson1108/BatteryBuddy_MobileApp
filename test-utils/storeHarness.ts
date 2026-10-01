@@ -63,7 +63,7 @@ export interface StoreFakes {
   syncToCloud: jest.Mock;
   tripTracker: {
     startTracking: jest.Mock; stopTracking: jest.Mock; tracking: jest.Mock;
-    noteLinkLost: jest.Mock; noteLinkUp: jest.Mock; locationGranted: jest.Mock;
+    noteLinkLost: jest.Mock; noteLinkUp: jest.Mock;
   };
   network: { getNetworkStateAsync: jest.Mock; online: boolean };
   /** The FakeSupabase behind supabase(), or null. */
@@ -129,7 +129,6 @@ export function loadStore(opts: StoreHarnessOptions = {}): StoreHarness {
     tracking: jest.fn(() => false),
     noteLinkLost: jest.fn(),
     noteLinkUp: jest.fn(),
-    locationGranted: jest.fn(async () => false),
   };
   jest.doMock('../src/lib/tripTracker', () => tripTracker);
 

@@ -19,9 +19,6 @@ import path from 'path';
 const ROOT = path.join(__dirname, '..');
 const APP = path.join(ROOT, 'src/app');
 
-// TODO(app-store-link): commission.tsx is converted in that lane this wave; the
-// lead removes this exclusion at integration once both have merged.
-const SKIP = new Set(['src/app/commission.tsx']);
 
 function tsxFiles(dir: string): string[] {
   const out: string[] = [];
@@ -60,7 +57,6 @@ test('the identity-selector pattern catches the spellings it exists for', () => 
 
 describe('every useApp call passes a selector', () => {
   for (const rel of FILES) {
-    if (SKIP.has(rel)) continue;
     test(rel, () => {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
       // Comments explain the rule and must not trip the guard that enforces it.
