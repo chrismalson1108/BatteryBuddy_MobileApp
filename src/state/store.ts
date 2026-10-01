@@ -455,8 +455,9 @@ export const useApp = create<AppState>((set, get) => ({
         const cranks = await DB.listCranks(device.device_id, 30, battery?.id ?? null);
         // A battery row's chemistry is NOT NULL DEFAULT 0, so this default only
         // covers the no-battery case; a row carrying a value outside 0-3 is
-        // refused downstream (computeSoh, seedSocFromOcv) rather than graded
-        // on a curve nobody chose.
+        // refused downstream (computeSoh, seedSocFromOcv, and the telemetry
+        // handler's stepSoc in connectInner) rather than graded on a curve
+        // nobody chose.
         const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
         if (battery) {
           soh = computeSoh({
@@ -1356,12 +1357,55 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // tempC too: stepSoc normalises the OCV curve by temperature, so feeding
     // it a fabricated 0 would bias every correction.
     if (t.volts == null || t.amps == null || t.tempC == null) { set({ telemetry: t }); return; }
+
+    // The device's lifetime crank counter. When it moves past what we have
+    // stored there is a new event to pull, and this is the only signal the
+    // app gets - there is no notification for it in the contract.
+    const pullIfCrankCountMoved = () => {
+      if (t.crankCount > lastKnownCrankCount) {
+        lastKnownCrankCount = t.crankCount;
+        void get().syncIfNeeded();
+      }
+    };
+    // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
+    // Trips page is open would capture a walk around a car park and miss the
+    // motorway; this is the same fact the trip derivation uses later, so the
+    // route and the trip agree about when the drive was. It stops on engine
+    // off - a location watcher left running is the fastest way to flatten a
+    // phone, and a battery monitor doing that would be hard to defend.
+    const followTheEngine = () => {
+      if (t.flags & TFlag.ENGINE_RUNNING) {
+        void startTracking(info.deviceId);
+      } else if (tracking()) {
+        void stopTracking();
+      }
+    };
+
+    /* ---- one chemistry, resolved once, refused if unknown ----------------- *
+     * ⚠️ THIS WAS THE ONE CHEMISTRY CAST LEFT UNGUARDED. The live-OCV row below
+     * and the sync anchor refuse a chemistry outside 0-3; stepSoc did not, and
+     * chargeAcceptance()/socFromOcv() throw RangeError for one - so a battery
+     * row carrying an unknown chemistry (batteries.chemistry has no CHECK
+     * locally; a future catalog or cloud pull can carry one) threw out of this
+     * handler into the BLE monitor callback on every charging frame, and on
+     * every quiet frame once REST.minSeconds accrued. `telemetry` was never
+     * set and the crank-count trigger below was never reached. The frame is
+     * kept, the engine is still followed, and the step is refused: the gauge
+     * stays at the persisted value rather than being graded on a Flooded curve
+     * nobody chose (app-estimation hand-off, W1-078). */
+    const chem = battery?.chemistry ?? Chemistry.Flooded;
+    if (!isChemistry(chem)) {
+      set({ telemetry: t });
+      pullIfCrankCountMoved();
+      followTheEngine();
+      return;
+    }
     const next = stepSoc(prev, {
       volts: t.volts,
       amps: t.amps,
       tempC: t.tempC,
       dtSeconds: dt,
-      chemistry: (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
+      chemistry: chem,
       // ⚠️ THE FIRMWARE'S OWN FALLBACK, SO THE TWO COUNTERS AGREE. The board
       // scales its coulomb counter to the commissioned Ah, else CCA/10
       // (Soc::setCapacity, cross:X-03); this used to divide by a flat 60 Ah
@@ -1375,14 +1419,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       charging: !!(t.flags & TFlag.CHARGING),
     });
     set({ telemetry: t, liveSoc: next });
-
-    // The device's lifetime crank counter. When it moves past what we have
-    // stored there is a new event to pull, and this is the only signal the
-    // app gets - there is no notification for it in the contract.
-    if (t.crankCount > lastKnownCrankCount) {
-      lastKnownCrankCount = t.crankCount;
-      void get().syncIfNeeded();
-    }
+    pullIfCrankCountMoved();
 
     // Persist every ~30 samples rather than every sample — the estimate must
     // survive an app restart, but not at the cost of a write per 200 ms.
@@ -1404,27 +1441,16 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // correction weight. recordOcv() bounds the rate against what is already
     // stored, not against a timer in memory, because a parked car rests for
     // days and this runs twice a second.
-    // ⚠️ THE ROUTE FOLLOWS THE ENGINE, NOT THE APP. Recording whenever the
-    // Trips page is open would capture a walk around a car park and miss the
-    // motorway; this is the same fact the trip derivation uses later, so the
-    // route and the trip agree about when the drive was. It stops on engine
-    // off - a location watcher left running is the fastest way to flatten a
-    // phone, and a battery monitor doing that would be hard to defend.
-    if (t.flags & TFlag.ENGINE_RUNNING) {
-      void startTracking(info.deviceId);
-    } else if (tracking()) {
-      void stopTracking();
-    }
+    followTheEngine();
 
-    const liveChem = battery?.chemistry ?? Chemistry.Flooded;
-    // isChemistry: socFromOcv throws RangeError on a chemistry outside 0-3,
-    // and a row with no curve to compute from is not written at all.
-    if (shouldRecordLiveOcv(next.restedSeconds, t.flags) && isChemistry(liveChem)) {
+    // `chem` passed isChemistry above, so socFromOcv cannot throw here; a row
+    // with no curve to compute from was already refused with the step.
+    if (shouldRecordLiveOcv(next.restedSeconds, t.flags)) {
       void DB.recordOcv(info.deviceId, {
         epochS: Math.floor(now / 1000),
         volts: t.volts,
         tempC: t.tempC,
-        soc: socFromOcv(t.volts, liveChem, t.tempC ?? 25),
+        soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
         restedS: Math.round(next.restedSeconds),
         // Which curve produced `soc` - the BCI table of cross:X-01. A stored
         // soc is never recomputed, so the row says how it was made.

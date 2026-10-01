@@ -179,6 +179,95 @@ describe('connecting on a fresh phone seeds through the same guard as the fleet 
   });
 });
 
+describe('a battery row whose chemistry the app has no curve for', () => {
+  // ⚠️ THE TELEMETRY HANDLER WAS THE ONE CHEMISTRY CAST LEFT UNGUARDED. The
+  // live-OCV row and the sync anchor refused a chemistry outside 0-3; stepSoc
+  // did not, and chargeAcceptance()/socFromOcv() throw RangeError for one. A
+  // battery row carrying an unknown chemistry (a future catalog or cloud pull;
+  // batteries.chemistry has no CHECK locally) therefore threw out of the
+  // handler on every charging frame and on every quiet frame once 30 min of
+  // rest accrued - an uncaught exception inside the BLE monitor callback at
+  // ~2 Hz, with `telemetry` never set and the crank-count sync trigger never
+  // reached. The honest response is the same as at the other two sites:
+  // refuse the step, keep the frame, never grade it on a Flooded curve nobody
+  // chose (shared contract: 'never silently a Flooded number').
+  const { loadStore } = require('../test-utils/storeHarness');
+  const { FakeTransport, FAKE_DEVICE_ID } = require('../test-utils/fakeTransport');
+  const { TFlag } = require('../src/device/contract');
+  const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' };
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick(); };
+  let h: any;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    FakeTransport.reset();
+    h = loadStore();
+  });
+  afterEach(async () => { await h.dispose(); jest.useRealTimers(); });
+
+  async function connectWithChemistry(chemistry: number) {
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({
+      vehicle_id: vid, chemistry, rated_cca: 600, installed_at: Math.floor(Date.now() / 1000),
+    });
+    await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    expect(h.useApp.getState().fleet[0]?.battery?.chemistry).toBe(chemistry);
+    expect(fake.telemetrySubscribers).toBe(1);
+    return fake;
+  }
+
+  test('a charging frame is kept and the step is refused, not thrown', async () => {
+    const fake = await connectWithChemistry(5);
+    const before = h.useApp.getState().liveSoc;
+    expect(before.anchored).toBe(false);
+
+    // engine running + charging, amps > 0: stepSoc -> chargeAcceptance(soc, 5)
+    expect(() => fake.emitTelemetry({
+      amps: 2.0, volts: 14.1, crankCount: 3, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING,
+    })).not.toThrow();
+
+    const st = h.useApp.getState();
+    expect(st.telemetry).not.toBeNull();
+    expect(st.telemetry.crankCount).toBe(3);
+    // The gauge stays at the persisted value: no step, no anchor.
+    expect(st.liveSoc).toBe(before);
+  });
+
+  test('thirty-one quiet minutes do not anchor it from a curve the app does not have', async () => {
+    const fake = await connectWithChemistry(5);
+    const before = h.useApp.getState().liveSoc;
+    const base = Date.now();
+    const spy = jest.spyOn(Date, 'now');
+    try {
+      // 31 frames a minute apart cross REST.minSeconds, where stepSoc's
+      // correction calls socFromOcv(volts, 5, tempC).
+      for (let i = 1; i <= 31; i++) {
+        spy.mockReturnValue(base + i * 60_000);
+        expect(() => fake.emitTelemetry({ amps: -0.05, volts: 12.6, flags: 0 })).not.toThrow();
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    const st = h.useApp.getState();
+    expect(st.telemetry).not.toBeNull();
+    expect(st.liveSoc).toBe(before);
+    expect(st.liveSoc.anchored).toBe(false);
+    // And nothing was written as a live OCV reading for a chemistry without a curve.
+    expect(await h.DB.listOcv(FAKE_DEVICE_ID, 0, 5)).toHaveLength(0);
+  });
+
+  test('a known chemistry on the same path still steps (regression guard)', async () => {
+    const fake = await connectWithChemistry(0);
+    const before = h.useApp.getState().liveSoc;
+    fake.emitTelemetry({ amps: 2.0, volts: 14.1, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING });
+    expect(h.useApp.getState().liveSoc).not.toBe(before);
+  });
+});
+
 describe('the log\'s soc field agrees with the firmware that now writes it', () => {
   // ⚠️ THE UNITS ARE THOUSANDTHS OF A FRACTION, NOT PERCENT. The app decodes
   // `soc / 1000` into a 0..1 fraction (codec.ts), and the firmware writes
