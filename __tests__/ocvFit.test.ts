@@ -8,7 +8,7 @@
  * from one of the models would answer that by construction.
  */
 import {
-  ocvEstimates, aitken, powerLaw, stretched, singleExponential, at25C,
+  ocvEstimates, aitken, powerLaw, stretched, singleExponential, at25C, looksLikeRelaxation,
   OCV_TARGET_MINUTES, type RestPoint,
 } from '../src/domain/ocvFit';
 import raw from './fixtures/rest20260927.json';
@@ -58,7 +58,75 @@ describe('the CDR method, and why it reads high', () => {
     // difference, and it gets MORE likely the longer the battery rests.
     const late = REST.filter((p) => p.t >= 45).map((p) => ({ ...p, t: p.t - 40 }));
     const v = aitken(late, false);
-    if (v != null) expect(v).toBeLessThanOrEqual(12.32);
+    // RE-PINNED 2026-10-01 (X-11 item 2): this was `if (v != null) expect(...)`,
+    // which cannot fail. Run first and pinned to what the code does: the
+    // windows are 12.2860 / 12.2774 / 12.2677, the second step is LARGER than
+    // the first (k = 1.13, accelerating) and the raw formula gives 12.352 V,
+    // above every window. Refused before (above-max bound) and after (not a
+    // relaxation). Mutation tried: returning `v` unguarded makes this fail.
+    expect(v).toBeNull();
+  });
+});
+
+describe('aitken() uses exactly the firmware\'s looksLikeRelaxation', () => {
+  // ⚠️ THE APP REFUSED EVERY RISING RELAXATION, INCLUDING THE CDR'S OWN WORKED
+  // EXAMPLE (W2-004). The bound `v > max(V0, V1, V2)` is direction-blind: a
+  // battery recovering after a crank or a discharge relaxes UPWARD and its
+  // asymptote is above V2 by construction, so the firmware published the CDR
+  // slide's 12.3128 V and the app's row showed a dash. The port below mirrors
+  // OcvWindows.h looksLikeRelaxation: monotonic, first step >= 4 mV, decay
+  // ratio < kMaxDecayRatio (0.70, X-10), asymptote on the travel side of V2,
+  // plus Estimate.h's 10.5-13.5 V band and the app's own |v - V2| <= 0.5 V.
+  // The monotonicity and decay checks are NEW for falling rests here, which
+  // is a tightening. Vectors from firmware test/ocvwindows_vectors.cpp.
+  const windows = (v0: number, v1: number, v2: number): RestPoint[] => [
+    ...[6, 10, 15, 20, 24].map((t) => ({ t, volts: v0, tempC: null })),
+    ...[26, 30, 35, 40, 44].map((t) => ({ t, volts: v1, tempC: null })),
+    ...[46, 50, 55, 60, 64].map((t) => ({ t, volts: v2, tempC: null })),
+  ];
+
+  it('accepts the CDR slide\'s own rising example, 12.262 / 12.298 / 12.3085 -> 12.3128', () => {
+    expect(aitken(windows(12.262, 12.298, 12.3085), false)!).toBeCloseTo(12.3128, 3);
+  });
+  it('accepts a second rising rest, 12.20 / 12.21 / 12.213 -> 12.2143', () => {
+    expect(aitken(windows(12.20, 12.21, 12.213), false)!).toBeCloseTo(12.2143, 3);
+  });
+  it('still accepts the falling case it always did, 12.3151 / 12.2712 / 12.2550 -> 12.2455', () => {
+    expect(aitken(windows(12.3151, 12.2712, 12.2550), false)!).toBeCloseTo(12.2455, 3);
+  });
+  it('refuses the 2026-09-26 overnight case: 12.1797 / 12.1781 / 12.1755 is not a relaxation', () => {
+    // The firmware published 12.1871 V from this - 43.6 mV above its own 12-h
+    // truth. First step 1.6 mV (noise) and accelerating: refused.
+    expect(aitken(windows(12.1797, 12.1781, 12.1755), false)).toBeNull();
+  });
+  it('refuses a first step under 4 mV (kMinFirstStepV)', () => {
+    expect(aitken(windows(12.300, 12.297, 12.296), false)).toBeNull();
+    expect(looksLikeRelaxation(12.300, 12.297, 12.296, 12.2955)).toBe(false);
+    expect(looksLikeRelaxation(12.300, 12.296, 12.295, 12.2947)).toBe(true);
+  });
+  it('refuses a non-monotone triple', () => {
+    expect(aitken(windows(12.30, 12.25, 12.27), false)).toBeNull();
+    expect(looksLikeRelaxation(12.30, 12.25, 12.27, 12.26)).toBe(false);
+  });
+  it('refuses a decay ratio at or above 0.70, which puts the asymptote arbitrarily far', () => {
+    // Steps -40 mV then -29 mV: k = 0.725, refused. -40 then -27: 0.675,
+    // accepted. (Not pinned AT 0.70: in binary 0.029/0.040 is not exactly
+    // 0.725 either, and a boundary vector tests the FPU, not the rule.)
+    expect(looksLikeRelaxation(12.300, 12.260, 12.231, 12.16)).toBe(false);
+    expect(aitken(windows(12.300, 12.260, 12.231), false)).toBeNull();
+    expect(looksLikeRelaxation(12.300, 12.260, 12.233, 12.1769)).toBe(true);
+  });
+  it('refuses a fit on the wrong side of V2 for its direction', () => {
+    expect(looksLikeRelaxation(12.20, 12.21, 12.213, 12.212)).toBe(false);   // rising, fit below V2
+    expect(looksLikeRelaxation(12.30, 12.27, 12.255, 12.256)).toBe(false);   // falling, fit above V2
+    expect(looksLikeRelaxation(12.20, 12.21, 12.213, 12.2143)).toBe(true);
+  });
+  it('keeps the app\'s own 0.5 V bound and the 10.5-13.5 V band', () => {
+    expect(looksLikeRelaxation(NaN, 12.21, 12.213, 12.2143)).toBe(false);
+    // A geometric sequence whose asymptote is a volt away: k = 0.69 from a
+    // 400 mV first step travels 0.6 V past V2 - refused by the app's bound
+    // although the firmware's checks alone would pass it.
+    expect(aitken(windows(11.60, 12.00, 12.276), false)).toBeNull();
   });
 });
 

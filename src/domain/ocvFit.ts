@@ -40,11 +40,19 @@ export interface OcvEstimate {
 export const OCV_TARGET_MINUTES = 12 * 60;
 
 /**
- * ⚠️ CORRECT TO 25 C BEFORE FITTING, NOT AFTER. Measured on the 2026-09-27
- * rest: fitting the raw curve and predicting 136 min out-of-sample erred by
- * +4.6 mV; correcting first erred by -0.1 mV. The board cools by 13 C across
- * the first two hours, so an uncorrected curve is a relaxation with a thermal
- * ramp laid over it, and no relaxation model fits that.
+ * ⚠️ CORRECT TO 25 C BEFORE FITTING, NOT AFTER. The board cools by 13 C
+ * across the first two hours of a rest, so an uncorrected curve is a
+ * relaxation with a thermal ramp laid over it, and no relaxation model fits
+ * that cleanly.
+ *
+ * ⚠️ THE SIGN OF THE COEFFICIENT CHANGED UNDER THIS FUNCTION (D1, 2026-10-01).
+ * The 4.7 mV out-of-sample improvement measured on the 2026-09-27 rest was
+ * obtained with the old NEGATIVE coefficient (-0.0022 V/C), and that one
+ * fixture does empirically favour it - which is what a board-air sensor
+ * lagging the electrolyte looks like, not evidence about the electrolyte.
+ * The fact-checked research value is +0.0013 V/C (chemistry.ts), chosen
+ * pending a two-temperature measurement on one battery. Every method here
+ * inherits it, so the corrected-curve rows move together and stay comparable.
  */
 export function at25C(p: RestPoint): number {
   return p.tempC == null ? p.volts : p.volts - OCV_TEMPCO_V_PER_C * (p.tempC - 25);
@@ -73,6 +81,53 @@ function window(rest: RestPoint[], a: number, b: number, corrected: boolean): nu
  * looksLikeRelaxation() exists to refuse, and it is a property of the method
  * rather than of a bad reading.
  */
+/** 4 mV across the first twenty minutes: below this the windows are noise. Mirrors OcvWindows.h kMinFirstStepV. */
+export const OCV_MIN_FIRST_STEP_V = 0.004;
+/**
+ * Step 2 must be meaningfully smaller than step 1. Mirrors OcvWindows.h
+ * kMaxDecayRatio (0.70 since X-10). The remaining travel past V2 is
+ * d2*k/(1-k), so a ratio near 1 puts the asymptote arbitrarily far away on
+ * evidence that cannot support it.
+ */
+export const OCV_MAX_DECAY_RATIO = 0.70;
+/** Beyond this the app refuses a fit however well-shaped: its own extra bound, not the firmware's. */
+export const OCV_MAX_TRAVEL_PAST_V2 = 0.5;
+
+/**
+ * Do these three windows actually describe a battery relaxing, and is the
+ * fit on the side of V2 the relaxation is travelling towards?
+ *
+ * ⚠️ THIS MUST MIRROR OcvWindows.h looksLikeRelaxation IN THE FIRMWARE, PLUS
+ * Estimate.h ocvExtrapolate's 10.5-13.5 V band. The board and the app judge
+ * the same three windows; if one accepts a fit the other refuses, the vehicle
+ * screen prints a Device OCV with a dash beside it, or the reverse, and
+ * nothing says why. Vectors are shared with test/ocvwindows_vectors.cpp.
+ *
+ * ⚠️ DIRECTION-AWARE, NOT DIRECTION-BLIND. The old bound `v > max(V0,V1,V2)`
+ * refused every RISING relaxation - a battery recovering after a crank or a
+ * discharge - including the CDR slide's own worked example (12.262 / 12.298 /
+ * 12.3085 -> 12.3128 V), which the firmware published while the app's row
+ * showed a dash. A rising asymptote sits above V2 by construction. The
+ * monotonicity and decay-ratio checks were missing here altogether, so this is
+ * a loosening for rising rests the firmware already accepts and a tightening
+ * for falling ones.
+ *
+ * The app keeps one extra bound of its own: |fit - V2| <= 0.5 V.
+ */
+export function looksLikeRelaxation(v0: number, v1: number, v2: number, fit: number): boolean {
+  if (![v0, v1, v2, fit].every(Number.isFinite)) return false;
+  if (fit < 10.5 || fit > 13.5) return false;                 // Estimate.h plausibility band
+  const d1 = v1 - v0;
+  const d2 = v2 - v1;
+  if (Math.abs(d1) < OCV_MIN_FIRST_STEP_V) return false;      // nothing but noise
+  if ((d1 > 0) !== (d2 > 0)) return false;                    // not monotonic
+  const k = Math.abs(d2) / Math.abs(d1);
+  if (!(k < OCV_MAX_DECAY_RATIO)) return false;               // flat or accelerating
+  if (Math.abs(fit - v2) > OCV_MAX_TRAVEL_PAST_V2) return false; // the app's own bound
+  // The asymptote lies BEYOND the last window, in the direction of travel.
+  return d1 > 0 ? fit >= v2 : fit <= v2;
+}
+
 export function aitken(rest: RestPoint[], corrected: boolean): number | null {
   const V0 = window(rest, 5, 25, corrected);
   const V1 = window(rest, 25, 45, corrected);
@@ -80,11 +135,11 @@ export function aitken(rest: RestPoint[], corrected: boolean): number | null {
   if (V0 == null || V1 == null || V2 == null) return null;
   const den = V0 - 2 * V1 + V2;
   // The guard the CDR method needs: a vanishing second difference makes the
-  // quotient arbitrary, and a fit above its own windows is not a relaxation.
+  // quotient arbitrary. Everything else about whether the three numbers are a
+  // relaxation at all is looksLikeRelaxation's, shared with the board.
   if (!(Math.abs(den) > 1e-4)) return null;
   const v = (V0 * V2 - V1 * V1) / den;
-  if (!Number.isFinite(v)) return null;
-  if (v > Math.max(V0, V1, V2) || v < Math.min(V0, V1, V2) - 0.5) return null;
+  if (!looksLikeRelaxation(V0, V1, V2, v)) return null;
   return v;
 }
 
