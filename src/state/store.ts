@@ -26,6 +26,8 @@ import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from 
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { isUnpopulatedRawState } from '../domain/rawState';
+import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
+import { BulkRefusedError } from '../device/bulkAssembler';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -104,7 +106,12 @@ interface AppState {
   /** Try now, cancelling any pending backoff. Never throws. */
   retryNow(): Promise<void>;
   disconnect(): Promise<void>;
-  sync(): Promise<{ cranks: number; samples: number; waveforms: number }>;
+  /**
+   * `waveformsMissed` is how many traces the board still holds that this pass
+   * could not download; they are asked for again next time. Zero traces and
+   * N traces we could not fetch used to render identically.
+   */
+  sync(): Promise<{ cranks: number; samples: number; waveforms: number; waveformsMissed: number }>;
   /** Sync only if the device has something the phone does not. Never throws. */
   syncIfNeeded(periodic?: boolean): Promise<void>;
   sendCommand(cmd: Command, arg?: Uint8Array): Promise<void>;
@@ -224,6 +231,14 @@ function scheduleReconnect(immediate = false) {
   }, delay);
 }
 let socPersistCounter = 0;
+/**
+ * Per device, the crank seqs the board has answered "no crank with that seq"
+ * (FRAME_ERROR code 1) this session: the ring has rotated them out, so they
+ * are not re-requested and not counted as misses. In memory on purpose - a
+ * refusal is a fact about the board NOW, and the next launch may find a
+ * different ring.
+ */
+const refusedWaveforms = new Map<string, Set<number>>();
 let realtimeChannel: { unsubscribe: () => void } | null = null;
 let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
 
@@ -603,8 +618,10 @@ export const useApp = create<AppState>((set, get) => ({
     void periodic;
     autoSyncInFlight = true;
     try {
-      await get().sync();
-      set({ autoSyncError: null });
+      const r = await get().sync();
+      // A pass that could not fetch a trace is not a clean pass: sync() has
+      // written why, and clearing it here would hide the miss again.
+      if (r.waveformsMissed === 0) set({ autoSyncError: null });
       // ⚠️ THE CLOUD PUSH RIDES ON THE DEVICE SYNC RATHER THAN ITS OWN TIMER.
       // It has nothing to send until a device sync has written something, and
       // a second independent schedule would either duplicate that work or run
@@ -730,21 +747,44 @@ export const useApp = create<AppState>((set, get) => ({
       //
       // The cost is bounded by that same 12: a waveform is 8192 points x 4
       // bytes = 32 KB, so the entire device is 393 KB and a normal session is
-      // one or two traces. Failures are per-waveform and never fail the sync -
-      // a trace the ring has already dropped simply is not there.
+      // one or two traces. Failures are per-waveform and never fail the sync.
+      //
+      // ⚠️ WANTED IS THE PHONE'S HISTORY, NOT THIS BATCH. It was
+      // `cranks.filter(...)` over the summaries just downloaded, so a trace
+      // whose transfer dropped was never asked for again: the summary was
+      // stored, the next sync asked for seq > it, and twelve cranks later the
+      // ring overwrote the trace for good (W2-059). wantedWaveforms takes the
+      // newest twelve seqs the phone HOLDS minus the traces it has, so a miss
+      // self-heals on the next sync while the board still has it. A refusal
+      // with FRAME_ERROR code 1 means the ring has already rotated that seq
+      // out - remembered per session, not retried, and not a failure. Every
+      // other error is a miss, counted and reported, because "0 waveforms" and
+      // "3 we could not fetch" must stop looking identical.
       let nWaves = 0;
+      let waveformsMissed = 0;
       try {
         const haveTraces = await DB.waveformSeqs(activeDeviceId);
-        const wanted = cranks.filter((c) => !haveTraces.has(c.seq)).slice(-12);
+        let refused = refusedWaveforms.get(activeDeviceId);
+        if (!refused) { refused = new Set<number>(); refusedWaveforms.set(activeDeviceId, refused); }
+        const wanted = wantedWaveforms(
+          await DB.recentCrankSeqs(activeDeviceId, DEVICE_WAVEFORM_RING), haveTraces, refused);
+        const inBatch = new Map(cranks.map((c) => [c.seq, c]));
         for (let i = 0; i < wanted.length; i++) {
-          const c = wanted[i];
+          const seq = wanted[i];
           set({ syncProgress: { fraction: i / wanted.length, label: `Waveform ${i + 1} of ${wanted.length}` } });
           try {
-            const w = await transport.getWaveform(c.seq, {
-              bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs,
-            });
-            if (w?.length) { await DB.saveWaveform(activeDeviceId, c.seq, w); nWaves++; }
-          } catch { /* dropped from the ring, or a flaky link - the summary stands */ }
+            // The axis comes from the crank record, which for a retried seq is
+            // on the phone rather than in this batch.
+            const c = inBatch.get(seq) ?? await DB.getCrank(activeDeviceId, seq);
+            const w = await transport.getWaveform(seq, c
+              ? { bucketMs: c.bucketMs, prePoints: c.prePoints, durationMs: c.durationMs }
+              : undefined);
+            if (w?.length) { await DB.saveWaveform(activeDeviceId, seq, w); nWaves++; }
+          } catch (e: any) {
+            const refusal = e instanceof BulkRefusedError || e?.name === 'BulkRefusedError';
+            if (refusal && e.code === 1) refused.add(seq);   // rotated out: not a failure
+            else waveformsMissed++;                           // a flaky link - the summary stands
+          }
         }
       } catch { /* never let trace collection fail a sync that already got the cranks */ }
 
@@ -915,7 +955,12 @@ export const useApp = create<AppState>((set, get) => ({
       await runAlertPass();
       await get().refreshFleet();
 
-      return { cranks: nCranks, samples: nSamples, waveforms: nWaves };
+      // Recorded where the vehicle screen shows a background sync's trouble;
+      // syncIfNeeded leaves it standing until a pass misses nothing.
+      if (waveformsMissed > 0) {
+        set({ autoSyncError: `${waveformsMissed} waveform(s) could not be downloaded; will retry` });
+      }
+      return { cranks: nCranks, samples: nSamples, waveforms: nWaves, waveformsMissed };
     } finally {
       set({ syncProgress: null });
     }
