@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, View, Text } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useApp, type VehicleSummary } from '../../state/store';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
@@ -13,7 +14,11 @@ export default function FleetScreen() {
   const t = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { fleet, alerts, ready, refreshFleet, pushToCloud } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { fleet, alerts, ready, refreshFleet, pushToCloud } = useApp(useShallow((s) => ({
+    fleet: s.fleet, alerts: s.alerts, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
+  })));
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(useCallback(() => { void refreshFleet(); }, [refreshFleet]));

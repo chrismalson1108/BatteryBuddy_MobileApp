@@ -1,0 +1,66 @@
+/**
+ * Find a crank's waveform for the detail screen: phone, then cloud, then the
+ * monitor - and say honestly why there is none when there is none.
+ *
+ * Pure of React so the order and the wording can be tested; the screen owns
+ * the cancellation (a late run must not overwrite a newer one).
+ */
+import type { CrankEvent, WaveformPoint } from '../device/contract';
+import type { WaveformAxis } from '../device/transport';
+
+export const NEVER_STORED_NOTE =
+  'This event was recorded before the app connected, so only its summary was stored.';
+
+export interface CrankTraceDeps {
+  seq: number;
+  event: CrankEvent | null;
+  getLocal: () => Promise<WaveformPoint[] | null>;
+  fetchCloud: () => Promise<WaveformPoint[] | null>;
+  saveLocal: (w: WaveformPoint[]) => Promise<void>;
+  transport: { getWaveform: (seq: number, axis?: WaveformAxis) => Promise<WaveformPoint[]> } | null;
+}
+
+export async function resolveCrankTrace(
+  d: CrankTraceDeps,
+): Promise<{ wave: WaveformPoint[] | null; note: string | null }> {
+  let w = await d.getLocal();
+
+  // ⚠️ THE CLOUD BEFORE THE MONITOR, AND BEFORE GIVING UP. A second phone
+  // holds every crank SUMMARY after a sync but only the 60 newest traces, so
+  // the screen used to tell people a trace "was not stored" while it sat in
+  // Postgres - and the only other route was standing next to the car with
+  // Bluetooth on. Tried before the transport because it is faster than a BLE
+  // waveform transfer and works from anywhere; the monitor remains the
+  // fallback for a trace never uploaded at all.
+  if (!w?.length) {
+    const cloud = await d.fetchCloud();
+    if (cloud?.length) {
+      w = cloud;
+      await d.saveLocal(cloud);
+    }
+  }
+
+  let failure: string | null = null;
+  if (!w?.length && d.transport) {
+    try {
+      // The record carries its own time axis, so hand it over instead of
+      // rescaling the trace afterwards. The old rescale spread the points
+      // evenly across durationMs, which put the pre-trigger region at
+      // positive times along with everything else.
+      const e = d.event;
+      w = await d.transport.getWaveform(d.seq, e ? {
+        bucketMs: e.bucketMs, prePoints: e.prePoints, durationMs: e.durationMs,
+      } : undefined);
+      if (w?.length) await d.saveLocal(w);
+    } catch (err: any) {
+      failure = err?.message ?? 'Could not download the waveform';
+    }
+  }
+
+  if (w?.length) return { wave: w, note: null };
+  // ⚠️ THE TRANSPORT'S ERROR IS THE ANSWER WHEN THERE IS ONE. This sentence
+  // used to overwrite it unconditionally, so a stalled or refused download
+  // told the user the trace had never existed (W2-062).
+  if (failure) return { wave: null, note: failure };
+  return { wave: null, note: d.event ? NEVER_STORED_NOTE : null };
+}

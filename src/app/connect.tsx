@@ -3,6 +3,7 @@ import { ActivityIndicator, Platform, Pressable, ScrollView, View, Text } from '
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import * as DB from '../db';
@@ -22,7 +23,9 @@ export default function ConnectScreen() {
   const t = useTheme();
   const router = useRouter();
   const { vehicleId, replacing } = useLocalSearchParams<{ vehicleId?: string; replacing?: string }>();
-  const { connectTo, refreshFleet } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { connectTo, refreshFleet } = useApp(useShallow((s) => ({ connectTo: s.connectTo, refreshFleet: s.refreshFleet })));
 
   const [found, setFound] = useState<DiscoveredDevice[]>([]);
   const [scanning, setScanning] = useState(false);

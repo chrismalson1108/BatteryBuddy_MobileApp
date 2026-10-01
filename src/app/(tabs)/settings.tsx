@@ -3,6 +3,7 @@ import { ScrollView, View, Text, Alert } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
+import { useShallow } from 'zustand/react/shallow';
 import { appVersionLabel } from '../../version';
 
 import * as DB from '../../db';
@@ -19,11 +20,17 @@ import { syncToCloud } from '../../lib/sync';
 export default function SettingsScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { fleet, refreshFleet, disconnect , pushToCloud } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { fleet, refreshFleet, disconnect, pushToCloud } = useApp(useShallow((s) => ({
+    fleet: s.fleet, refreshFleet: s.refreshFleet, disconnect: s.disconnect, pushToCloud: s.pushToCloud,
+  })));
   const [busy, setBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudReady = isCloudConfigured();
-  const { cloudError, cloudSyncedAt, cloudPending } = useApp();
+  const { cloudError, cloudSyncedAt, cloudPending } = useApp(useShallow((s) => ({
+    cloudError: s.cloudError, cloudSyncedAt: s.cloudSyncedAt, cloudPending: s.cloudPending,
+  })));
   const [account, setAccount] = useState<AccountState>({ kind: 'no-cloud' });
   const [archived, setArchived] = useState<DB.VehicleRow[]>([]);
   // ⚠️ RE-READ ON FOCUS. Fetched once on mount, this still said "this data

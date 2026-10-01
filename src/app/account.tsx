@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, View, Alert, TextInput } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import {
@@ -18,7 +19,9 @@ export default function AccountScreen() {
   const t = useTheme();
   const nav = useNavigation();
   const router = useRouter();
-  const { pushToCloud, refreshFleet } = useApp();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
+  // screen on every store write, including 2 Hz telemetry it never shows.
+  const { pushToCloud, refreshFleet } = useApp(useShallow((s) => ({ pushToCloud: s.pushToCloud, refreshFleet: s.refreshFleet })));
 
   const [state, setState] = useState<AccountState>({ kind: 'no-cloud' });
   const [email, setEmail] = useState('');

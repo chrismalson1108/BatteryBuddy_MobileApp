@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ScrollView, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import { SimTransport } from '../device/simTransport';
@@ -38,8 +39,15 @@ const FLAG_NAMES: [number, string][] = [
 export default function DiagnosticsScreen() {
   const t = useTheme();
   const { width } = useWindowDimensions();
+  // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
+  // the whole store, so this screen re-rendered on every unrelated write as
+  // well as on the 2 Hz telemetry it actually shows.
   const { transport, telemetry, liveSoc, connection, sendCommand,
-          simStartEngine, simSetScenario, simAdvanceHours, simSetTimeScale } = useApp();
+          simStartEngine, simSetScenario, simAdvanceHours, simSetTimeScale } = useApp(useShallow((s) => ({
+    transport: s.transport, telemetry: s.telemetry, liveSoc: s.liveSoc, connection: s.connection,
+    sendCommand: s.sendCommand, simStartEngine: s.simStartEngine, simSetScenario: s.simSetScenario,
+    simAdvanceHours: s.simAdvanceHours, simSetTimeScale: s.simSetTimeScale,
+  })));
 
   const [info, setInfo] = useState<DeviceInfo | null>(null);
   const [status, setStatus] = useState<DeviceStatus | null>(null);
@@ -48,9 +56,12 @@ export default function DiagnosticsScreen() {
   const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
-  const vBuf = useRef<number[]>([]);
-  const aBuf = useRef<number[]>([]);
-  const [, force] = useState(0);
+  // ⚠️ STATE, NOT REFS + force(). The ring buffers used to live in refs that
+  // were read during render, with a force() bump after every frame - two
+  // renders per telemetry frame, and a ref read during render is exactly what
+  // makes React Compiler skip the heaviest screen in the app (W2-064). One
+  // setState per frame carries both buffers through render normally.
+  const [bufs, setBufs] = useState({ v: [] as number[], a: [] as number[] });
 
   const isSim = transport instanceof SimTransport;
 
@@ -77,9 +88,8 @@ export default function DiagnosticsScreen() {
     // A frame with no reading is not plotted - a 0 would draw a spike to the
     // floor and look like a real collapse.
     if (!telemetry || telemetry.volts == null || telemetry.amps == null) return;
-    vBuf.current = [...vBuf.current, telemetry.volts].slice(-120);
-    aBuf.current = [...aBuf.current, telemetry.amps].slice(-120);
-    force((n) => n + 1);
+    const { volts, amps } = telemetry;
+    setBufs((b) => ({ v: [...b.v, volts].slice(-120), a: [...b.a, amps].slice(-120) }));
   }, [telemetry]);
 
   if (!transport) {
@@ -231,10 +241,10 @@ export default function DiagnosticsScreen() {
               </Row>
 
               <View style={{ marginTop: space.md }}>
-                <Caption>Terminal voltage (last {vBuf.current.length} samples)</Caption>
-                <Sparkline values={vBuf.current} width={sparkW} height={44} color={t.accent} />
+                <Caption>Terminal voltage (last {bufs.v.length} samples)</Caption>
+                <Sparkline values={bufs.v} width={sparkW} height={44} color={t.accent} />
                 <Caption style={{ marginTop: space.sm }}>Current</Caption>
-                <Sparkline values={aBuf.current} width={sparkW} height={44} color={t.watch} />
+                <Sparkline values={bufs.a} width={sparkW} height={44} color={t.watch} />
               </View>
 
               <Divider />

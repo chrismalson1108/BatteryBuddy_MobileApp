@@ -4,6 +4,7 @@ import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
 import { fetchCloudWaveform } from '../../lib/sync';
+import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
 import { exportCrank } from '../../lib/export';
 import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
@@ -33,50 +34,44 @@ export default function CrankDetailScreen() {
   const [exporting, setExporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
+  // ⚠️ `transport` STAYS IN THE DEPS ON PURPOSE: connecting while a trace-less
+  // crank is open should fetch it. What it must not do is let an older run
+  // finish last. Before the `cancelled` guard, a link drop mid-transfer re-ran
+  // this with no transport, which wrote "recorded before the app connected",
+  // and then the first run's rejection landed on top - or a late success
+  // overwrote a newer screen. Every setState is now gated on the run still
+  // being current, the spinner only shows while there is nothing to show (a
+  // reconnect no longer blanks a loaded screen), and the note is cleared at
+  // the start of each run so a successful refetch does not keep a stale one
+  // (W2-062).
   useEffect(() => {
+    let cancelled = false;
     (async () => {
-      setLoading(true);
+      setNote(null);
+      if (!event) setLoading(true);
       try {
         const e = await DB.getCrank(deviceId, seq);
+        if (cancelled) return;
         setEvent(e);
-
-        let w = await DB.getWaveform(deviceId, seq);
-
-        // ⚠️ THE CLOUD BEFORE THE MONITOR, AND BEFORE GIVING UP. A second phone
-        // holds every crank SUMMARY after a sync but only the 60 newest traces,
-        // so this screen used to tell people a trace "was not stored" while it
-        // sat in Postgres - and the only other route was standing next to the
-        // car with Bluetooth on. Tried before the transport because it is
-        // faster than a BLE waveform transfer and works from anywhere; the
-        // monitor remains the fallback for a trace never uploaded at all.
-        if (!w) {
-          const cloud = await fetchCloudWaveform(deviceId, seq);
-          if (cloud?.length) {
-            w = cloud;
-            await DB.saveWaveform(deviceId, seq, cloud);
-          }
-        }
-
-        if (!w && transport) {
-          // Not cached — pull it from the device if we happen to be connected.
-          try {
-            // The record carries its own time axis, so hand it over instead of
-            // rescaling the trace afterwards. The old rescale spread the points
-            // evenly across durationMs, which put the pre-trigger region — the
-            // part that shows the battery at rest before the starter engaged —
-            // at positive times along with everything else.
-            w = await transport.getWaveform(seq, e ? {
-              bucketMs: e.bucketMs, prePoints: e.prePoints, durationMs: e.durationMs,
-            } : undefined);
-            if (w?.length) await DB.saveWaveform(deviceId, seq, w);
-          } catch (err: any) {
-            setNote(err?.message ?? 'Could not download the waveform');
-          }
-        }
-        if (!w && e) setNote('This event was recorded before the app connected, so only its summary was stored.');
-        setWave(w);
-      } finally { setLoading(false); }
+        const r = await resolveCrankTrace({
+          seq,
+          event: e,
+          getLocal: () => DB.getWaveform(deviceId, seq),
+          fetchCloud: () => fetchCloudWaveform(deviceId, seq),
+          saveLocal: (w) => DB.saveWaveform(deviceId, seq, w),
+          transport,
+        });
+        if (cancelled) return;
+        setWave(r.wave);
+        setNote(r.note);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     })();
+    return () => { cancelled = true; };
+    // `event` is read only to decide whether to show the spinner; re-running
+    // when it is set would loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deviceId, seq, transport]);
 
   if (loading) {

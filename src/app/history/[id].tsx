@@ -4,14 +4,21 @@ import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
-import type { CrankEvent, WaveformPoint } from '../../device/contract';
+import type { CrankEvent } from '../../device/contract';
 import { internalResistance } from '../../domain/estimation';
-import { isWeakCrank } from '../../domain/crankQuality';
+import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { WEAR_TREND_MIN_DAYS } from '../../domain/estimation';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
 import { Body, Caption, Card, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
+
+/**
+ * Weak verdicts already computed this app session, keyed `${deviceId}:${seq}`.
+ * Module-level so leaving and re-opening the screen, or a sync rebuilding
+ * `fleet`, does not re-read and re-parse traces whose verdict cannot change.
+ */
+const VERDICTS: VerdictCache = new Map();
 
 export default function HistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -30,7 +37,7 @@ export default function HistoryScreen() {
   const live = activeDeviceId === deviceId && connection.phase === 'ready';
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
   const [haveWave, setHaveWave] = useState<Set<number>>(new Set());
-  const [waves, setWaves] = useState<Map<number, WaveformPoint[]>>(new Map());
+  const [verdicts, setVerdicts] = useState<Map<number, boolean | null>>(new Map());
   const [fetching, setFetching] = useState<number | null>(null);
 
   // ⚠️ THE SUMMARY AND THE WAVEFORM ARE DIFFERENT DOWNLOADS, AND ONLY ONE IS
@@ -64,16 +71,16 @@ export default function HistoryScreen() {
     setCranks(rows);
     const seqs = await DB.waveformSeqs(deviceId);
     setHaveWave(seqs);
-    // The weak verdict needs the waveform, and these are already on the phone -
-    // the device ring holds at most 12, so this is bounded and local. Cranks we
-    // hold no waveform for simply get no badge, which is isWeakCrank's contract.
-    const m = new Map<number, WaveformPoint[]>();
-    for (const c of rows) {
-      if (!seqs.has(c.seq)) continue;
-      const w = await DB.getWaveform(deviceId, c.seq);
-      if (w) m.set(c.seq, w);
-    }
-    setWaves(m);
+    // ⚠️ THIS IS NOT BOUNDED AT 12. The device ring holds 12, but the PHONE's
+    // waveform store is never pruned - every sync can add 12 and a pull up to 60
+    // per device - and this ran again on every `fleet` change. Holding every
+    // parsed trace in state cost about 47 MB per 100 traces for one boolean per
+    // row (W2-130). So only the verdict is kept, computed once per (device,
+    // seq) and cached for the session; each trace is dropped as soon as
+    // isWeakCrank has read it. Cranks we hold no waveform for get no entry and
+    // so no badge, which is isWeakCrank's contract.
+    setVerdicts(await computeWeakVerdicts(
+      deviceId, rows, seqs, (seq) => DB.getWaveform(deviceId, seq), VERDICTS));
   }, [deviceId, summary?.battery?.id]);
 
   // Same staleness bug the vehicle screen had: `load` only changes identity
@@ -145,7 +152,7 @@ export default function HistoryScreen() {
           // cranks while opening any one of them said "Normal". A verdict that
           // disagrees with itself one tap apart is worse than no verdict.
           // null means no waveform, which means no verdict: render nothing.
-          const weak = isWeakCrank(item, waves.get(item.seq));
+          const weak = verdicts.get(item.seq) ?? null;
           return (
             <Card onPress={() => router.push(`/crank/${deviceId}:${item.seq}`)} style={{ paddingVertical: space.md }}>
               <Row style={{ justifyContent: 'space-between' }}>
