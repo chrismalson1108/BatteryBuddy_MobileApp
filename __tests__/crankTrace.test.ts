@@ -7,7 +7,7 @@
  * timeout or a device refusal all told the user the trace never existed, and
  * the real error was lost (W2-062, verifier point 1).
  */
-import { resolveCrankTrace } from '../src/lib/crankTrace';
+import { INTERRUPTED_NOTE, resolveCrankTrace } from '../src/lib/crankTrace';
 import type { CrankEvent, WaveformPoint } from '../src/device/contract';
 
 const EVENT = {
@@ -46,6 +46,34 @@ describe('resolveCrankTrace', () => {
     const r = await resolveCrankTrace(deps());
     expect(r.wave).toBeNull();
     expect(r.note).toContain(BEFORE);
+  });
+
+  it('after an interrupted download, a run with no link does not claim the trace was never stored', async () => {
+    // W2-062's own sequence: run 1 starts transport.getWaveform, the link
+    // drops mid-transfer, the screen re-runs with transport null and nothing
+    // local or cloud. The board still holds the trace; the download was cut.
+    const r = await resolveCrankTrace(deps({ interrupted: true }));
+    expect(r.wave).toBeNull();
+    expect(r.note).not.toContain(BEFORE);
+    expect(r.note).toBe(INTERRUPTED_NOTE);
+    expect(r.note).toContain('did not finish');
+  });
+
+  it('an interrupted download is retried, and its note dropped, once the monitor is back', async () => {
+    const getWaveform = jest.fn(async () => TRACE);
+    const r = await resolveCrankTrace(deps({ interrupted: true, transport: { getWaveform } }));
+    expect(r).toEqual({ wave: TRACE, note: null });
+    expect(getWaveform).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a fetch only when one was actually started', async () => {
+    const onTransportFetch = jest.fn();
+    await resolveCrankTrace(deps({ getLocal: jest.fn(async () => TRACE), onTransportFetch,
+      transport: { getWaveform: jest.fn(async () => TRACE) } }));
+    expect(onTransportFetch).not.toHaveBeenCalled();
+    await resolveCrankTrace(deps({ onTransportFetch,
+      transport: { getWaveform: jest.fn(async () => TRACE) } }));
+    expect(onTransportFetch).toHaveBeenCalledTimes(1);
   });
 
   it('a local copy wins and needs no note', async () => {

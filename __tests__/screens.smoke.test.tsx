@@ -239,6 +239,36 @@ describe('crank/[id]', () => {
     expect(text).toContain('not without a temperature');
   });
 
+  it('a link drop mid-download does not say the trace was never stored (W2-062)', async () => {
+    // The board holds crank 1's trace; the phone and the cloud do not. The
+    // download starts, the link drops (transport -> null re-runs the effect
+    // and cancels the first run), then the transfer rejects.
+    let cut: (e: Error) => void = () => {};
+    const t = fixtureTransport();
+    const getWaveform = jest.fn(() => new Promise<never>((_, reject) => { cut = reject; }));
+    (t as any).getWaveform = getWaveform;
+    setParams({ id: `${FIX.deviceId}:1` });
+    fixtureStore.setState({ transport: t });
+    const K = Screen();
+    const { tree } = await render(<K />);
+    expect(getWaveform).toHaveBeenCalledTimes(1);
+    await act(async () => { fixtureStore.setState({ transport: null }); });
+    cut(new Error('Disconnected'));
+    await settle();
+    const text = textOf(tree.toJSON());
+    expect(text).toMatch(/Event #\s*1/);
+    expect(text).not.toContain('before the app connected');
+    expect(text).toContain('did not finish');
+  });
+
+  it('control: opening a trace-less crank with no link does say it was never stored', async () => {
+    setParams({ id: `${FIX.deviceId}:1` });
+    fixtureStore.setState({ transport: null });
+    const K = Screen();
+    const { text } = await render(<K />);
+    expect(text).toContain('before the app connected');
+  });
+
   it('control: a crank with a temperature does imply one', async () => {
     setParams({ id: `${FIX.deviceId}:2` });
     fixtureStore.setState({ transport: null });

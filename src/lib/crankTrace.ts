@@ -11,6 +11,15 @@ import type { WaveformAxis } from '../device/transport';
 export const NEVER_STORED_NOTE =
   'This event was recorded before the app connected, so only its summary was stored.';
 
+/**
+ * ⚠️ AN INTERRUPTED DOWNLOAD IS NOT A TRACE THAT NEVER EXISTED. When the link
+ * drops mid-transfer the screen re-runs with no transport, and with nothing
+ * on the phone or in the cloud the only true statement is that the download
+ * did not finish - the board still holds the trace (W2-062).
+ */
+export const INTERRUPTED_NOTE =
+  'The waveform download from the monitor did not finish. It will be fetched again when the monitor reconnects.';
+
 export interface CrankTraceDeps {
   seq: number;
   event: CrankEvent | null;
@@ -18,6 +27,15 @@ export interface CrankTraceDeps {
   fetchCloud: () => Promise<WaveformPoint[] | null>;
   saveLocal: (w: WaveformPoint[]) => Promise<void>;
   transport: { getWaveform: (seq: number, axis?: WaveformAxis) => Promise<WaveformPoint[]> } | null;
+  /**
+   * An earlier run for this crank started a monitor download that did not
+   * return a trace - it was cut by a link drop, superseded, or failed. The
+   * screen carries this across runs, because the run that finds no
+   * transport is not the run whose download was interrupted.
+   */
+  interrupted?: boolean;
+  /** Called just before the monitor is asked, so the screen can carry `interrupted`. */
+  onTransportFetch?: () => void;
 }
 
 export async function resolveCrankTrace(
@@ -48,6 +66,7 @@ export async function resolveCrankTrace(
       // evenly across durationMs, which put the pre-trigger region at
       // positive times along with everything else.
       const e = d.event;
+      d.onTransportFetch?.();
       w = await d.transport.getWaveform(d.seq, e ? {
         bucketMs: e.bucketMs, prePoints: e.prePoints, durationMs: e.durationMs,
       } : undefined);
@@ -62,5 +81,10 @@ export async function resolveCrankTrace(
   // used to overwrite it unconditionally, so a stalled or refused download
   // told the user the trace had never existed (W2-062).
   if (failure) return { wave: null, note: failure };
+  // ⚠️ AND AN EARLIER RUN'S UNFINISHED DOWNLOAD RULES OUT THE SENTENCE BELOW.
+  // A link drop mid-transfer cancels that run (its error is discarded with
+  // it) and re-runs this with no transport; without this line the re-run
+  // told the user the trace was never captured while the board held it.
+  if (d.interrupted && d.event) return { wave: null, note: INTERRUPTED_NOTE };
   return { wave: null, note: d.event ? NEVER_STORED_NOTE : null };
 }

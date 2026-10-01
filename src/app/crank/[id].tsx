@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
 
@@ -34,6 +34,14 @@ export default function CrankDetailScreen() {
   const [exporting, setExporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
+  // ⚠️ WHICH CRANK HAD A MONITOR DOWNLOAD START AND NOT RETURN A TRACE. A
+  // link drop cancels the run that was downloading (its error goes with it)
+  // and the re-run has no transport, so only something that outlives a run
+  // can stop that re-run claiming the trace was never captured (W2-062).
+  // Keyed by crank so opening another one does not inherit it; cleared as
+  // soon as any run gets the trace.
+  const unfinishedFetch = useRef<string | null>(null);
+
   // ⚠️ `transport` STAYS IN THE DEPS ON PURPOSE: connecting while a trace-less
   // crank is open should fetch it. What it must not do is let an older run
   // finish last. Before the `cancelled` guard, a link drop mid-transfer re-ran
@@ -46,6 +54,7 @@ export default function CrankDetailScreen() {
   // (W2-062).
   useEffect(() => {
     let cancelled = false;
+    const key = `${deviceId}:${seq}`;
     (async () => {
       setNote(null);
       if (!event) setLoading(true);
@@ -60,7 +69,11 @@ export default function CrankDetailScreen() {
           fetchCloud: () => fetchCloudWaveform(deviceId, seq),
           saveLocal: (w) => DB.saveWaveform(deviceId, seq, w),
           transport,
+          interrupted: unfinishedFetch.current === key,
+          onTransportFetch: () => { unfinishedFetch.current = key; },
         });
+        // Even a superseded run that got the trace has saved it locally.
+        if (r.wave?.length && unfinishedFetch.current === key) unfinishedFetch.current = null;
         if (cancelled) return;
         setWave(r.wave);
         setNote(r.note);
