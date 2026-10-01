@@ -113,6 +113,28 @@ describe("the 'down' row always says something", () => {
     const [down] = (await h.DB.listLinkEvents(FAKE_DEVICE_ID, 0)).filter((r) => r.event === 'down');
     expect(down.reason).toBe('ble-error 201: Device disconnected');
   });
+
+  test("a link that drops during the status read writes 'down' and never an 'up' after it", async () => {
+    // ⚠️ THE 'up' ROW USED TO FOLLOW THE 'down'. The transport is installed
+    // before the status read, so a drop during it belongs to the handler,
+    // which writes 'down' and releases the link; readStatus then rejected and
+    // the catch recorded 'up' with 'status unreadable' for a link already
+    // gone - an 'up' with no later 'down', the shape the board-verification
+    // note says must not appear.
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.once('readStatus', () => {
+      fake.emitPhase({ phase: 'disconnected' });
+      throw new Error('ble-error 201: Device disconnected');
+    });
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+
+    const rows = await h.DB.listLinkEvents(FAKE_DEVICE_ID, 0);
+    expect(rows.filter((r) => r.event === 'down')).toHaveLength(1);
+    expect(rows.filter((r) => r.event === 'up')).toHaveLength(0);
+    expect(h.useApp.getState().transport).toBeNull();
+    expect(h.useApp.getState().reconnecting).toBe(true);
+  });
 });
 
 describe('a board that keeps restarting is said so, on the reconnect that shows it', () => {

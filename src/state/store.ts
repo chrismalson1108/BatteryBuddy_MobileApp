@@ -1484,8 +1484,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
    * Firmware 0.22-0.25 sends 0 at byte 28, which resetReasonFromWire maps to
    * null and the reason text reads 'not reported' - never 'code 0'. */
   let bootUptimeMs: number | null = null;
+  if (gone()) return;
   try {
     const st = await transport.readStatus();
+    if (gone()) return;   // the drop handler wrote 'down'; there is no 'up' to record
     bootUptimeMs = st.uptimeMs;
     const rr = resetReasonFromWire(st.lastErrorCode);
     try {
@@ -1498,6 +1500,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       { resetReason: rr, uptimeMs: st.uptimeMs },
     ).catch(() => {});
   } catch (e: any) {
+    // ⚠️ A READ THAT FAILED BECAUSE THE LINK DROPPED IS NOT AN 'up'. The
+    // handler has already written 'down' and released the transport; recording
+    // 'up ... status unreadable' after it is the one shape - an 'up' with no
+    // later 'down' - the board-verification step says must not appear.
+    if (gone()) return;
     await DB.recordLinkEvent(
       info.deviceId, 'up', `status unreadable: ${e?.message ?? String(e)}`,
     ).catch(() => {});
