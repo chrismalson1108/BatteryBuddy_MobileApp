@@ -31,6 +31,50 @@ const nowS = () => Math.floor(Date.now() / 1000);
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
+/** The slice of the connection the migration runner needs - and all it may touch. */
+export type MigrationDb = Pick<SQLite.SQLiteDatabase, 'execAsync' | 'getFirstAsync' | 'withTransactionAsync'>;
+
+/**
+ * Bring a connection from whatever user_version it is at to MIGRATIONS.length.
+ *
+ * ⚠️ CONNECTION_PRAGMAS MUST ALREADY HAVE RUN, OUTSIDE THIS AND OUTSIDE ANY
+ * TRANSACTION. SQLite refuses a journal-mode change from inside a transaction,
+ * so it cannot be the first migration once migrations are atomic - see
+ * schema.ts. This is a separate function so __tests__/migrationRunner.test.ts
+ * can run it against node:sqlite with an adapter that dies part-way through
+ * one entry; removing the transaction below used to change nothing any test
+ * could see.
+ */
+export async function runMigrations(d: MigrationDb): Promise<void> {
+  const row = await d.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+  const from = row?.user_version ?? 0;
+  // ⚠️ RECORD EACH MIGRATION AS IT SUCCEEDS, NOT ALL OF THEM AT THE END.
+  // user_version was written once after the loop, so an interruption
+  // part-way - a crash, a kill, a device out of storage - left it at the
+  // OLD value with some migrations already applied. The next launch then
+  // re-runs them, and an `ALTER TABLE ... ADD COLUMN` that already
+  // succeeded fails with "duplicate column name". That throws out of db(),
+  // every call awaits the same rejected promise, and the app cannot open
+  // its database again - permanently, with no way back except deleting it.
+  // Stamping per step makes a partial run resume instead of repeat.
+  // ⚠️ AND RUN EACH ONE ATOMICALLY, because per-step stamping only protects
+  // BETWEEN migrations and not WITHIN one. v13 is six `ALTER TABLE ... ADD
+  // COLUMN` statements in a single entry: fail after the third - storage
+  // full, the app killed, anything - and user_version is never stamped, so
+  // the next launch replays the whole entry, hits "duplicate column name"
+  // on the first three, and throws out of db(). Every later call then
+  // awaits the same rejected promise and the database can never be opened
+  // again, which is precisely the permanent failure the note above
+  // describes. SQLite DDL is transactional, so wrapping makes a partial
+  // run roll back and the retry clean.
+  for (let v = from; v < MIGRATIONS.length; v++) {
+    await d.withTransactionAsync(async () => {
+      await d.execAsync(MIGRATIONS[v]);
+      await d.execAsync(`PRAGMA user_version = ${v + 1}`);
+    });
+  }
+}
+
 export function db(): Promise<SQLite.SQLiteDatabase> {
   if (!dbPromise) {
     dbPromise = (async () => {
@@ -40,33 +84,7 @@ export function db(): Promise<SQLite.SQLiteDatabase> {
       // transaction, so this cannot be the first migration once migrations are
       // atomic.
       await d.execAsync(CONNECTION_PRAGMAS);
-      const row = await d.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-      const from = row?.user_version ?? 0;
-      // ⚠️ RECORD EACH MIGRATION AS IT SUCCEEDS, NOT ALL OF THEM AT THE END.
-      // user_version was written once after the loop, so an interruption
-      // part-way - a crash, a kill, a device out of storage - left it at the
-      // OLD value with some migrations already applied. The next launch then
-      // re-runs them, and an `ALTER TABLE ... ADD COLUMN` that already
-      // succeeded fails with "duplicate column name". That throws out of db(),
-      // every call awaits the same rejected promise, and the app cannot open
-      // its database again - permanently, with no way back except deleting it.
-      // Stamping per step makes a partial run resume instead of repeat.
-      // ⚠️ AND RUN EACH ONE ATOMICALLY, because per-step stamping only protects
-      // BETWEEN migrations and not WITHIN one. v13 is six `ALTER TABLE ... ADD
-      // COLUMN` statements in a single entry: fail after the third - storage
-      // full, the app killed, anything - and user_version is never stamped, so
-      // the next launch replays the whole entry, hits "duplicate column name"
-      // on the first three, and throws out of db(). Every later call then
-      // awaits the same rejected promise and the database can never be opened
-      // again, which is precisely the permanent failure the note above
-      // describes. SQLite DDL is transactional, so wrapping makes a partial
-      // run roll back and the retry clean.
-      for (let v = from; v < MIGRATIONS.length; v++) {
-        await d.withTransactionAsync(async () => {
-          await d.execAsync(MIGRATIONS[v]);
-          await d.execAsync(`PRAGMA user_version = ${v + 1}`);
-        });
-      }
+      await runMigrations(d);
       return d;
     })();
   }
