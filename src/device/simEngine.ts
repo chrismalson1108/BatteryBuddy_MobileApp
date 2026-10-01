@@ -109,6 +109,15 @@ export class SimEngine {
   /** Applied by a simulated OTA reboot. */
   setFirmwareVersion(v: string) { this.info = { ...this.info, firmware: v }; }
 
+  /**
+   * How many times the simulated board has come up. Starts at the 3 the
+   * simulator always reported, and advances when SimTransport is told to
+   * reboot on a drop - so the store's "the board rebooted, refetch the last
+   * six hours" path is reachable without hardware (appA:APP-13).
+   */
+  reboots = 3;
+  noteReboot() { this.reboots++; this.bootAt = this.simClock; this.restSeconds = 0; }
+
   info: DeviceInfo;
   config: DeviceConfig;
   status: DeviceStatus;

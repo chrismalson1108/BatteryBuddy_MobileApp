@@ -5,14 +5,53 @@
  * Latency and failure are deliberately simulated. A transport that always
  * succeeds instantly trains the UI to assume it will, and then the first real
  * BLE connection exposes every missing loading and error state at once.
+ *
+ * ⚠️ IT GOES THROUGH THE CODEC NOW (appA:APP-13, W1-066). This used to hand
+ * the engine's objects straight to the app - no bytes, no frames, no CRC, no
+ * xferId - so a developer could change a wire offset, run the app against the
+ * simulator, see correct numbers on every screen, and ship it; and every bulk-
+ * path bug in the audit was invisible here by construction. Every read below
+ * is encoded with the encoders whose bytes the firmware's packers mirror,
+ * split into bulk frames, reassembled through the same BulkAssembler
+ * bleTransport uses, and decoded with the same decoders. A contract change
+ * breaks the simulator too, which is the point.
+ *
+ * One consequence that is a feature: the slow log's current is DECI-AMPS on
+ * the wire, so a 28 mA parasitic draw reads 0.0 A here exactly as it does from
+ * the board. The simulator can no longer show a number the wire cannot carry.
  */
 
-import { OtaState, Command, OcvMethod, type RawEstimatorState, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus, type LogSample, type Telemetry, type WaveformPoint } from './contract';
+import {
+  OtaState, Command, OcvMethod, SIZE, BulkFrameType,
+  type RawEstimatorState, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus,
+  type LogSample, type Telemetry, type WaveformPoint,
+} from './contract';
+import {
+  decodeBulkFrame, decodeCrankEvent, decodeDeviceInfo, decodeLogSamples, decodeRawState, decodeStatus,
+  decodeWaveform, encodeBulkFrame, encodeCrankEvent, encodeDeviceInfo, encodeLogSamples, encodeRawState,
+  encodeStatus, encodeWaveform,
+} from './codec';
+import { BulkAssembler } from './bulkAssembler';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress, type WaveformAxis } from './transport';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Bulk chunk payload the simulated board emits. The frame's length byte caps it at 255. */
+const SIM_BULK_PAYLOAD = 240;
+
+export interface SimTransportOptions extends SimOptions {
+  /**
+   * Emit {phase: 'disconnected'} this long after each connect(), as a real
+   * board that resets every 13-14 s did on 2026-09-28. Off by default.
+   */
+  dropAfterMs?: number;
+  /** Flip one payload byte of this chunk index in every transfer, so its CRC fails. Off by default. */
+  corruptChunk?: number;
+  /** On each injected drop, advance the engine's reboot counter (RawState.reboots). Off by default. */
+  rebootOnDrop?: boolean;
+}
 
 export class SimTransport implements Transport {
   readonly kind = 'sim' as const;
@@ -22,12 +61,18 @@ export class SimTransport implements Transport {
   private emitter = new StateEmitter();
   private listeners = new Set<(t: Telemetry) => void>();
   private timer: ReturnType<typeof setInterval> | null = null;
+  private dropTimer: ReturnType<typeof setTimeout> | null = null;
   private lastTick = Date.now();
   /** Simulated BLE round-trip latency, ms. */
   private latency = 120;
+  private readonly faults: { dropAfterMs?: number; corruptChunk?: number; rebootOnDrop?: boolean };
+  /** Mirrors the firmware's ++g_xfer_id: every transfer and every Error frame gets a fresh one. */
+  private xferId = 0;
 
-  constructor(opts: SimOptions = {}) {
-    this.engine = new SimEngine(opts);
+  constructor(opts: SimTransportOptions = {}) {
+    const { dropAfterMs, corruptChunk, rebootOnDrop, ...engineOpts } = opts;
+    this.faults = { dropAfterMs, corruptChunk, rebootOnDrop };
+    this.engine = new SimEngine(engineOpts);
     this.id = `sim:${this.engine.info.deviceId}`;
   }
 
@@ -41,11 +86,30 @@ export class SimTransport implements Transport {
     await sleep(this.latency * 2);
     this.startStreaming();
     this.emitter.set({ phase: 'ready' });
+    this.armDrop();
   }
 
   async disconnect(): Promise<void> {
+    this.disarmDrop();
     this.stopStreaming();
     this.emitter.set({ phase: 'disconnected' });
+  }
+
+  /** The injected fault: the link goes away with no error, as a board reset looks from the phone. */
+  private armDrop() {
+    this.disarmDrop();
+    const ms = this.faults.dropAfterMs;
+    if (ms == null || ms <= 0) return;
+    this.dropTimer = setTimeout(() => {
+      this.dropTimer = null;
+      this.stopStreaming();
+      if (this.faults.rebootOnDrop) this.engine.noteReboot();
+      this.emitter.set({ phase: 'disconnected' });
+    }, ms);
+  }
+
+  private disarmDrop() {
+    if (this.dropTimer) { clearTimeout(this.dropTimer); this.dropTimer = null; }
   }
 
   private startStreaming() {
@@ -69,42 +133,90 @@ export class SimTransport implements Transport {
     return () => { this.listeners.delete(onSample); };
   }
 
-  async readInfo(): Promise<DeviceInfo> { await sleep(this.latency); return this.engine.info; }
+  /* ------------------------- simple characteristics -------------------- */
+
+  async readInfo(): Promise<DeviceInfo> {
+    await sleep(this.latency);
+    return decodeDeviceInfo(encodeDeviceInfo(this.engine.info));
+  }
+  /**
+   * Config is NOT round-tripped: encodeConfig deliberately zeroes the
+   * calibration provenance (the device is the authority on it), so passing the
+   * simulated board's config through it would un-zero the board and fire the
+   * "never zeroed" warning against hardware that has no channel to zero.
+   */
   async readConfig(): Promise<DeviceConfig> { await sleep(this.latency); return { ...this.engine.config }; }
   async writeConfig(c: DeviceConfig): Promise<void> { await sleep(this.latency * 2); this.engine.setConfig(c); }
-  async readStatus(): Promise<DeviceStatus> { await sleep(this.latency); return { ...this.engine.status }; }
+  async readStatus(): Promise<DeviceStatus> {
+    await sleep(this.latency);
+    return decodeStatus(encodeStatus(this.engine.status));
+  }
+
+  /* --------------------------- bulk transfer -------------------------- */
+
+  /**
+   * Frame a blob the way Ble.cpp's pumpBulk does - Header, chunks, End, one
+   * xferId - then feed the frames through decodeBulkFrame and BulkAssembler
+   * exactly as bleTransport's monitor callback does. Progress is paced so the
+   * UI's loading states are still exercised.
+   */
+  private async bulkTransfer(blob: Uint8Array, label: string, onProgress?: (p: TransportProgress) => void): Promise<Uint8Array> {
+    const xferId = ++this.xferId & 0xffff;
+    const total = Math.ceil(blob.length / SIM_BULK_PAYLOAD);
+    const frames: Uint8Array[] = [];
+    frames.push(encodeBulkFrame({ type: BulkFrameType.Header, xferId, chunkIndex: 0, totalChunks: total, payload: new Uint8Array(0) }));
+    for (let i = 0; i < total; i++) {
+      const f = encodeBulkFrame({
+        type: BulkFrameType.Chunk, xferId, chunkIndex: i, totalChunks: total,
+        payload: blob.subarray(i * SIM_BULK_PAYLOAD, Math.min(blob.length, (i + 1) * SIM_BULK_PAYLOAD)),
+      });
+      // The injected fault: one payload byte flipped AFTER sealing, so the
+      // frame's CRC no longer matches and decodeBulkFrame throws, as it would
+      // for a notification the stack mangled.
+      if (this.faults.corruptChunk === i) f[8] ^= 0xff;
+      frames.push(f);
+    }
+    frames.push(encodeBulkFrame({ type: BulkFrameType.End, xferId, chunkIndex: total, totalChunks: total, payload: new Uint8Array(0) }));
+
+    const asm = new BulkAssembler(label, null);
+    const pauseEvery = Math.max(1, Math.ceil(total / 6));
+    for (let i = 0; i < frames.length; i++) {
+      if (i % pauseEvery === 0) await sleep(this.latency / 2);
+      const r = asm.feed(decodeBulkFrame(frames[i]));
+      if (!r) continue;
+      if (r.error) throw r.error;
+      if (r.progress != null) onProgress?.({ fraction: r.progress, label });
+      if (r.done) return r.done;
+    }
+    throw new Error(`${label} ended without an End frame`);
+  }
 
   async listCranks(sinceSeq = 0, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]> {
     const all = this.engine.listCranks(sinceSeq);
-    // Mimic the chunked pull so progress UI is exercised.
-    const perChunk = 5;
-    const chunks = Math.max(1, Math.ceil(all.length / perChunk));
-    for (let i = 0; i < chunks; i++) {
-      await sleep(this.latency / 2);
-      onProgress?.({ fraction: (i + 1) / chunks, label: `Reading crank events ${Math.min((i + 1) * perChunk, all.length)}/${all.length}` });
-    }
-    return all;
+    // The record layout follows the simulated board's contract version, as
+    // bleTransport picks it from DeviceInfo.
+    const size = this.engine.info.contractVersion >= 2 ? SIZE.CRANK_RECORD : SIZE.CRANK_RECORD_V1;
+    const blob = new Uint8Array(all.length * size);
+    all.forEach((c, i) => blob.set(encodeCrankEvent(c, size), i * size));
+    const out = await this.bulkTransfer(blob, 'Reading crank events', onProgress);
+    const cranks: CrankEvent[] = [];
+    for (let o = 0; o + size <= out.length; o += size) cranks.push(decodeCrankEvent(out, o, size));
+    return cranks;
   }
 
-  async getWaveform(seq: number, _axis?: WaveformAxis, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]> {
+  async getWaveform(seq: number, axis?: WaveformAxis, onProgress?: (p: TransportProgress) => void): Promise<WaveformPoint[]> {
     const wf = this.engine.getWaveform(seq);
     if (!wf) throw new Error(`No waveform stored for crank #${seq}`);
-    const chunks = 6;
-    for (let i = 0; i < chunks; i++) {
-      await sleep(this.latency / 2);
-      onProgress?.({ fraction: (i + 1) / chunks, label: 'Downloading waveform' });
-    }
-    return wf;
+    const blob = await this.bulkTransfer(encodeWaveform(wf), 'Downloading waveform', onProgress);
+    // The axis belongs to the crank record the caller holds, as over BLE.
+    const n = blob.length / SIZE.WAVEFORM_SAMPLE;
+    return decodeWaveform(blob, axis?.durationMs ?? n * 8, axis?.bucketMs, axis?.prePoints ?? 0);
   }
 
   async getSamples(sinceEpoch = 0, untilEpoch = Number.MAX_SAFE_INTEGER, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]> {
     const all = this.engine.getSamples(sinceEpoch, untilEpoch);
-    const chunks = Math.max(1, Math.ceil(all.length / 200));
-    for (let i = 0; i < Math.min(chunks, 10); i++) {
-      await sleep(this.latency / 3);
-      onProgress?.({ fraction: (i + 1) / Math.min(chunks, 10), label: 'Downloading history' });
-    }
-    return all;
+    const blob = await this.bulkTransfer(encodeLogSamples(all), 'Downloading history', onProgress);
+    return decodeLogSamples(blob);
   }
 
   /* ------------------------------ firmware ---------------------------- */
@@ -119,10 +231,11 @@ export class SimTransport implements Transport {
   async supportsOta(): Promise<boolean> { return true; }
 
   /** The simulated board reports plausible accumulators so the storage and
-   *  export paths can be exercised without hardware. */
+   *  export paths can be exercised without hardware - through the 124-byte
+   *  packet, so the offsets are exercised too. */
   async readRawState(): Promise<RawEstimatorState | null> {
     await sleep(this.latency);
-    return {
+    const raw: RawEstimatorState = {
       version: 1,
       anchored: true,
       // The simulated board speaks 0.28: both validity bits set, resting.
@@ -139,7 +252,8 @@ export class SimTransport implements Transport {
       lastOcvEpoch: Math.floor(Date.now() / 1000) - 3600,
       lastOcvRestedS: 7200,
       stateSavedAt: Math.floor(Date.now() / 1000) - 600,
-      reboots: 3,
+      // A counter now, not the constant 3 - see SimEngine.noteReboot.
+      reboots: this.engine.reboots,
       ratedCca: 650,
       // A simulated rest that has passed 65 minutes but not 12 hours, so the
       // extrapolated path is what the app exercises without hardware.
@@ -155,11 +269,12 @@ export class SimTransport implements Transport {
       parkRestAs: -180.0,
       parkRestSeconds: 7200,
       parkOpen: true,
-          // The simulated board rests too, so the OCV countdown on the
+      // The simulated board rests too, so the OCV countdown on the
       // diagnostics screen can be exercised without sitting in a car park.
       resting: true,
       restedS: 42 * 60,
-};
+    };
+    return decodeRawState(encodeRawState(raw));
   }
 
   async installFirmware(image: Uint8Array, publishedCrc32: number | null, opts: SendOptions = {}): Promise<void> {
@@ -216,13 +331,19 @@ export class SimTransport implements Transport {
         }
         break;
       }
+      // ⚠️ THE REAL BOARD LOGS FactoryReset AND DOES NOTHING (lead amendment
+      // A09); the simulator treats it like Reboot, which is "sim reboots, real
+      // board ignores" - a known divergence, recorded in contract.ts.
       case Command.Reboot:
       case Command.FactoryReset:
+        this.disarmDrop();
         this.emitter.set({ phase: 'disconnected' });
         this.stopStreaming();
+        this.engine.noteReboot();
         await sleep(1200);
         this.startStreaming();
         this.emitter.set({ phase: 'ready' });
+        this.armDrop();
         break;
       default: break;
     }
