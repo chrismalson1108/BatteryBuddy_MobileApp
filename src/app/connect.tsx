@@ -8,7 +8,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { useApp } from '../state/store';
 import * as DB from '../db';
 import type { DiscoveredDevice, Scanner } from '../device/transport';
-import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
+import { isDeviceId, shouldRetireReplaced } from '../domain/transport';
+import { Body, Button, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
 /**
@@ -83,6 +84,13 @@ export default function ConnectScreen() {
     try {
       stopScan();
       await connectTo(d, vehicleId ?? null);
+      // ⚠️ THE CONNECTED BOARD'S ID, NOT THE SCAN'S. Over BLE `d.deviceId` is
+      // the 4-hex suffix of the advert name ('96AE'), never the 12-hex device
+      // id. Comparing it with `replacing` was always unequal, so reconnecting
+      // the SAME board through "Replace monitor" retired it, and commissioning
+      // was handed '96AE' and wrote nothing to the board (appB:APP-ID). The
+      // real id is DeviceInfo.deviceId, which connectTo stored.
+      const connectedId = useApp.getState().activeDeviceId;
 
       // ⚠️ RETIRE THE OLD BOARD ONLY ONCE THE NEW ONE IS PAIRED, never before
       // opening this screen. Retiring up front leaves the vehicle with no live
@@ -94,14 +102,14 @@ export default function ConnectScreen() {
       // Guarded on the ids differing: picking the SAME board again is a
       // reconnect, not a replacement, and retiring it would take the live
       // device away from a vehicle that still has exactly one.
-      if (vehicleId && replacing && d.deviceId && d.deviceId !== replacing) {
+      if (vehicleId && replacing && shouldRetireReplaced(replacing, connectedId)) {
         try { await DB.retireDevice(replacing); }
         catch { /* the new board is paired; a stale row is cosmetic and fixable */ }
       }
 
       await refreshFleet();
       if (vehicleId) router.back();
-      else router.replace({ pathname: '/commission', params: { deviceId: d.deviceId ?? '' } });
+      else router.replace({ pathname: '/commission', params: { deviceId: connectedId ?? '' } });
     } catch (e: any) {
       setConnectError(e?.message ?? String(e));
     } finally {
@@ -124,8 +132,7 @@ export default function ConnectScreen() {
               {Platform.OS === 'web'
                 ? 'The web build cannot use Bluetooth. '
                 : 'Expo Go and the iOS Simulator have no Bluetooth radio. '}
-              Build a development client to talk to real hardware. The simulated monitors below work everywhere and
-              behave the same as the real thing.
+              Build and install the development client on an iPhone to talk to real hardware.
             </Caption>
           </Card>
         ) : null}
@@ -134,7 +141,8 @@ export default function ConnectScreen() {
           <Card style={{ borderColor: t.watch + '55' }}>
             <Heading>Can't search for hardware</Heading>
             <Caption style={{ marginTop: 4 }}>
-              {scanError}. The simulated monitors below still work.
+              {scanError}. Check that Bluetooth is on and that BatteryBuddy has Bluetooth permission in Settings,
+              then tap Scan again.
             </Caption>
           </Card>
         ) : null}
@@ -155,12 +163,14 @@ export default function ConnectScreen() {
           <Card key={d.id} onPress={() => void pick(d)}>
             <Row style={{ justifyContent: 'space-between' }}>
               <View style={{ flex: 1 }}>
-                <Row gap={space.sm}>
-                  <Heading>{d.name}</Heading>
-                  {d.kind === 'sim' ? <Pill label="Simulated" color={t.accent} /> : null}
-                </Row>
+                <Heading>{d.name}</Heading>
+                {/* ⚠️ ONLY A REAL DEVICE ID IS LABELLED "ID". The BLE scan
+                    carries the advert suffix, which the name already shows and
+                    which is not the id the rest of the app uses; nothing offers
+                    simulated monitors any more, so the "Simulated" pill that
+                    lived here could never render and is gone. */}
                 <Caption>
-                  {d.deviceId ? `ID ${d.deviceId}` : d.id}
+                  {isDeviceId(d.deviceId) ? `ID ${d.deviceId}` : d.name}
                   {d.rssi != null ? ` · ${d.rssi} dBm` : ''}
                 </Caption>
               </View>
