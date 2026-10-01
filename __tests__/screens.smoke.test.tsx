@@ -349,7 +349,8 @@ describe('(tabs)/index - the fleet tab', () => {
     tree.root.findAll((n) => n.props?.label === label && typeof n.props?.onPress === 'function')[0];
 
   it('a database that would not open is a card with a Retry, not an empty fleet (W2-056)', async () => {
-    fixtureStore.setState({ fleet: [], startupError: 'database is locked' });
+    // startupPhase 'open': init() records which step failed (re-audit round 2).
+    fixtureStore.setState({ fleet: [], startupError: 'database is locked', startupPhase: 'open' });
     const F = Screen();
     const { tree, text } = await render(<F />);
     expect(text).toContain('The app could not open its database: database is locked');
@@ -363,11 +364,22 @@ describe('(tabs)/index - the fleet tab', () => {
   });
 
   it('the card also heads a populated fleet', async () => {
-    fixtureStore.setState({ startupError: 'no such table: vehicles' });
+    fixtureStore.setState({ startupError: 'no such table: vehicles', startupPhase: 'open' });
     const F = Screen();
     const { text } = await render(<F />);
     expect(text).toContain('The app could not open its database: no such table: vehicles');
     expect(text).toContain(FIX.vehicleName);
+  });
+
+  it('a failure after the database opened does not blame the database', async () => {
+    // ⚠️ The card said "could not open its database" for any init() failure,
+    // including a refreshFleet error after a good open (re-audit round 2).
+    fixtureStore.setState({ fleet: [], startupError: 'malformed row', startupPhase: 'load' });
+    const F = Screen();
+    const { tree, text } = await render(<F />);
+    expect(text).toContain('The app opened its database but could not load your vehicles: malformed row');
+    expect(text).not.toContain('could not open its database');
+    expect(button(tree, 'Retry')).toBeDefined();
   });
 
   it('control: no startup error, no card - the empty state as before', async () => {

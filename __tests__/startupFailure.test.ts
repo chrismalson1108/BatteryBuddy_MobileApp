@@ -43,6 +43,28 @@ describe('init() when the database will not open', () => {
     expect(st.fleet).toEqual([]);
   });
 
+  test("records that the OPEN failed, so the card may name the database", async () => {
+    h.fakes.sqlite.__failNextOpen(new Error('database is locked'));
+    await h.useApp.getState().init();
+    expect(h.useApp.getState().startupPhase).toBe('open');
+  });
+
+  test('a failure AFTER a good open is recorded as loading, not as the database (re-audit round 2)', async () => {
+    // ⚠️ THE CARD SAID "could not open its database" FOR ANY init() FAILURE.
+    // refreshFleet makes ten awaited DB calls per vehicle; a malformed row
+    // there threw after the open had succeeded and got the open's diagnosis.
+    const spy = jest.spyOn(h.DB, 'listVehicles').mockRejectedValueOnce(new Error('malformed row'));
+    await h.useApp.getState().init();
+    const st = h.useApp.getState();
+    expect(st.startupError).toMatch(/malformed row/);
+    expect(st.startupPhase).toBe('load');
+    expect(st.ready).toBe(true);
+    spy.mockRestore();
+    await h.useApp.getState().init();
+    expect(h.useApp.getState().startupError).toBeNull();
+    expect(h.useApp.getState().startupPhase).toBeNull();
+  });
+
   test('a second init() succeeds and clears the error', async () => {
     h.fakes.sqlite.__failNextOpen(new Error('database is locked'));
     await h.useApp.getState().init();

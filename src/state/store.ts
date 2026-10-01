@@ -52,6 +52,12 @@ interface AppState {
    * fleet with no cards were the two ways this used to look (W2-056).
    */
   startupError: string | null;
+  /**
+   * Which step of init() failed: 'open' (DB.db()) or 'load' (everything after
+   * a good open - refreshFleet and the demo purge). null when nothing failed.
+   * The startup card names the database only for 'open'.
+   */
+  startupPhase: 'open' | 'load' | null;
   fleet: VehicleSummary[];
   alerts: DB.AlertRow[];
 
@@ -268,6 +274,7 @@ let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
   startupError: null,
+  startupPhase: null,
   fleet: [],
   alerts: [],
   transport: null,
@@ -299,9 +306,11 @@ export const useApp = create<AppState>((set, get) => ({
      * whole of init is one try; the failure is recorded, ready is set so the
      * screen renders it, and init is re-entrant from a Retry button - the
      * listeners below register once, whatever the attempt count (W2-056). */
-    set({ startupError: null });
+    set({ startupError: null, startupPhase: null });
+    let phase: 'open' | 'load' = 'open';
     try {
       await DB.db();
+      phase = 'load';
       if (!listenersRegistered) {
         listenersRegistered = true;
         // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
@@ -422,7 +431,7 @@ export const useApp = create<AppState>((set, get) => ({
     } catch (e: any) {
       // Not swallowed: the message is the whole point. db() has already
       // forgotten the failed open, so the Retry button's init() tries afresh.
-      set({ startupError: e?.message ?? String(e), ready: true });
+      set({ startupError: e?.message ?? String(e), startupPhase: phase, ready: true });
     }
   },
 

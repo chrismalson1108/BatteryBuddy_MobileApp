@@ -16,9 +16,9 @@ export default function FleetScreen() {
   const insets = useSafeAreaInsets();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
-  const { fleet, alerts, ready, refreshFleet, pushToCloud, startupError, init } = useApp(useShallow((s) => ({
+  const { fleet, alerts, ready, refreshFleet, pushToCloud, startupError, startupPhase, init } = useApp(useShallow((s) => ({
     fleet: s.fleet, alerts: s.alerts, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
-    startupError: s.startupError, init: s.init,
+    startupError: s.startupError, startupPhase: s.startupPhase, init: s.init,
   })));
   const [refreshing, setRefreshing] = useState(false);
 
@@ -49,7 +49,11 @@ export default function FleetScreen() {
   const startupCard = startupError ? (
     <Card style={{ borderWidth: 1, borderColor: t.bad + '60' }}>
       <Heading style={{ color: t.bad }}>Could not start</Heading>
-      <Body>{`The app could not open its database: ${startupError}`}</Body>
+      <Body>{startupPhase === 'open'
+        ? `The app could not open its database: ${startupError}`
+        : startupPhase === 'load'
+          ? `The app opened its database but could not load your vehicles: ${startupError}`
+          : `The app could not start: ${startupError}`}</Body>
       <Button label="Retry" onPress={() => { void init(); }} style={{ marginTop: space.sm }} />
     </Card>
   ) : null;
