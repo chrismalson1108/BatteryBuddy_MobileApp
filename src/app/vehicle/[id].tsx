@@ -1050,8 +1050,11 @@ function LiveCard({ telemetry, zeroed, restedSeconds }: {
   const volts = telemetry.volts;
   const amps = telemetry.amps;
   const mA = amps != null ? Math.abs(amps) * 1000 : null;
-  // ONE gate and ONE threshold table, parasitic.ts's (W2-085(b)).
-  const drainConcern = liveDrainConcern({ amps, atRest, restedSeconds, zeroed: zeroed === 1 });
+  // ONE gate and ONE threshold table, parasitic.ts's (W2-085(b)):
+  // liveDrainConcern needs a zeroed channel, MIN_QUIESCENT_S of rest, AT_REST
+  // and a DISCHARGE above PARASITIC_CONCERN_A. The zeroed test is repeated
+  // here so the refusal is visible where the sentence is printed.
+  const drainConcern = zeroed === 1 && liveDrainConcern({ amps, atRest, restedSeconds, zeroed: true });
   const caveat = atRest && amps != null ? currentCaveat(zeroed) : null;
   const altBad = running && volts != null
     && (volts < ALTERNATOR_OK.min || volts > ALTERNATOR_OK.max);
