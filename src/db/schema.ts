@@ -641,4 +641,25 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (device_id, read_at)
   );
   `,
+
+  /* v17 - housekeeping that has to be a migration, because the statements
+   * that need undoing have already run on every phone.
+   *
+   * ⚠️ FIVE INDEXES DUPLICATED THEIR TABLE'S PRIMARY KEY. idx_samples_time
+   * (v1), idx_ocv_time (v4), idx_estimator_state_device (v8),
+   * idx_location_points_device (v10) and idx_link_events_device (v12) are each
+   * equal to - or for link_events a strict prefix of - the PRIMARY KEY, so
+   * SQLite kept a second identical b-tree and paid for it on every insert:
+   * 25-35 % extra on a 12k-sample bulk insert, measured. A composite PK's
+   * autoindex is walked in either direction, so the DESC orderings they were
+   * created for cost nothing without them; __tests__/duplicateIndexes.test.ts
+   * pins the query plans as SEARCHes on the PK. The CREATE statements stay in
+   * their historical entries - they ran once and will not run again. */
+  `
+  DROP INDEX IF EXISTS idx_samples_time;
+  DROP INDEX IF EXISTS idx_ocv_time;
+  DROP INDEX IF EXISTS idx_estimator_state_device;
+  DROP INDEX IF EXISTS idx_location_points_device;
+  DROP INDEX IF EXISTS idx_link_events_device;
+  `,
 ];
