@@ -6,7 +6,7 @@
 
 import * as SQLite from 'expo-sqlite';
 import { SQL_LIST_OPEN, SQL_FIND_LIVE, SQL_UPSERT_CLOUD, sqlResolveMissing } from './alertSql';
-import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState } from '../device/contract';
+import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState, DeviceConfig } from '../device/contract';
 import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
 import { shouldRecordOcv } from '../domain/estimation';
@@ -1651,6 +1651,64 @@ export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Pro
 /** One row; the pull now batches through insertCloudEstimatorStates. */
 export async function upsertCloudEstimatorState(r: EstimatorStateRow): Promise<void> {
   await insertCloudEstimatorStates([r]);
+}
+
+/* ------------------------ device calibration (v16) ----------------------- */
+
+export interface DeviceCalibrationRow {
+  device_id: string; read_at: number;
+  calibrated_at: number | null; volts_calibrated: number | null; zeroed: number | null;
+  zero_temp_c: number | null; shunt_micro_ohm: number | null;
+  v_gain_ppm: number | null; v_offset_uv: number | null;
+  /** 0.28+ only (Config byte 30 bit7); NULL from an older board. */
+  zero_counts: number | null; crc_proven: number | null; crc_enforced: number | null;
+  crc_bad: number | null; reinits: number | null;
+}
+
+/**
+ * The 0.28 Config fields, as the wire lane's decodeConfig will add them to
+ * DeviceConfig (bytes 30-35, read only when byte 30 bit7 FIELDS_PRESENT is
+ * set). Optional here so this compiles against today's contract, and a
+ * 0.22-0.27 frame stores NULL for all of them.
+ */
+type DeviceConfig028 = DeviceConfig & {
+  adcFlagsPresent?: boolean;
+  crcProven?: boolean | null; crcEnforced?: boolean | null;
+  reinits?: number | null; crcBad?: number | null; zeroCounts?: number | null;
+};
+
+/**
+ * One snapshot of the board's calibration registers, taken on every Config
+ * read.
+ *
+ * ⚠️ A TIME SERIES, NOT A CURRENT-VALUE ROW. devices.zeroed caches the one bit
+ * the parked-draw verdict needs; this keeps everything the frame says - when
+ * the zero was taken and at what temperature (the offset drifts ~5 mA/degC
+ * from it), the shunt and trims, and on 0.28 the ADC's reinit and CRC counters
+ * and the zero in raw counts - so a sample or a crank can be traced to the
+ * calibration state it was taken under. That provenance is what makes a
+ * current figure defensible rather than plausible. INSERT OR REPLACE on
+ * (device_id, read_at): a re-read in the same second is idempotent.
+ */
+export async function recordDeviceCalibration(
+  deviceId: string, cfg: DeviceConfig028, readAt = nowS(),
+): Promise<void> {
+  const b = (v: boolean | null | undefined) => (v == null ? null : (v ? 1 : 0));
+  await (await db()).runAsync(
+    `INSERT OR REPLACE INTO device_calibration
+       (device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
+        v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [deviceId, readAt, cfg.calibratedAt, b(cfg.voltsCalibrated), b(cfg.zeroed), cfg.zeroTempC,
+     cfg.shuntMicroOhm, cfg.vGainPpm, cfg.vOffsetUv,
+     cfg.zeroCounts ?? null, b(cfg.crcProven), b(cfg.crcEnforced), cfg.crcBad ?? null, cfg.reinits ?? null]
+  );
+}
+
+/** The newest calibration snapshot for a board, or null if Config was never read. */
+export async function latestDeviceCalibration(deviceId: string): Promise<DeviceCalibrationRow | null> {
+  return (await db()).getFirstAsync<DeviceCalibrationRow>(
+    'SELECT * FROM device_calibration WHERE device_id = ? ORDER BY read_at DESC LIMIT 1', [deviceId]);
 }
 
 /* --------------------------- location (v10) ----------------------------- */

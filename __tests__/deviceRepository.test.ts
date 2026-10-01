@@ -274,3 +274,46 @@ describe('X-03 / X-09 / X-04 / FW-03: recordEstimatorState keeps the 0.28 fields
     expect(rows.map((r) => r.flags)).toEqual([null, 0]);
   });
 });
+
+describe('FW-08: device_calibration is a per-read snapshot of the Config frame', () => {
+  const cfg = (): import('../src/device/contract').DeviceConfig => ({
+    chemistry: 0, ratedCca: 625, ratedAh: 50, reserveCapacityMin: 90, installedAt: T - 86400,
+    shuntMicroOhm: 100, vGainPpm: 1200, vOffsetUv: -300, calibratedAt: T - 3600, voltsCalibrated: true,
+    zeroed: true, calibrationComplete: true, zeroTempC: 23.5,
+  });
+
+  test('a 0.28 Config stores every register and the frame-integrity counters', async () => {
+    const DB = fresh();
+    await DB.recordDeviceCalibration(DEV, {
+      ...cfg(), adcFlagsPresent: true, crcProven: true, crcEnforced: false, reinits: 2, crcBad: 5, zeroCounts: -726,
+    } as any, T);
+    const r = (await DB.latestDeviceCalibration(DEV))!;
+    expect(r).toEqual({
+      device_id: DEV, read_at: T, calibrated_at: T - 3600, volts_calibrated: 1, zeroed: 1, zero_temp_c: 23.5,
+      shunt_micro_ohm: 100, v_gain_ppm: 1200, v_offset_uv: -300,
+      zero_counts: -726, crc_proven: 1, crc_enforced: 0, crc_bad: 5, reinits: 2,
+    });
+  });
+
+  test('a pre-0.28 Config stores NULL for the counters, and a null zero temperature stays NULL', async () => {
+    const DB = fresh();
+    await DB.recordDeviceCalibration(DEV, { ...cfg(), zeroTempC: null, calibratedAt: 0, zeroed: false }, T);
+    const r = (await DB.latestDeviceCalibration(DEV))!;
+    expect([r.zero_counts, r.crc_proven, r.crc_enforced, r.crc_bad, r.reinits]).toEqual([null, null, null, null, null]);
+    expect(r.zero_temp_c).toBeNull();
+    expect(r.calibrated_at).toBe(0);     // 0 = never, as the wire says; not null
+    expect(r.zeroed).toBe(0);
+  });
+
+  test('one row per read; a re-read in the same second replaces, and the newest is returned', async () => {
+    const DB = fresh();
+    await DB.recordDeviceCalibration(DEV, cfg(), T);
+    await DB.recordDeviceCalibration(DEV, { ...cfg(), zeroed: false }, T);
+    await DB.recordDeviceCalibration(DEV, { ...cfg(), vGainPpm: 1300 }, T + 10);
+    await DB.recordDeviceCalibration('441d645096ae', cfg(), T + 20);
+    const d = await DB.db();
+    expect((await d.getFirstAsync<{ n: number }>('SELECT COUNT(*) n FROM device_calibration WHERE device_id = ?', [DEV]))!.n).toBe(2);
+    expect((await DB.latestDeviceCalibration(DEV))!.v_gain_ppm).toBe(1300);
+    expect(await DB.latestDeviceCalibration('nobody')).toBeNull();
+  });
+});
