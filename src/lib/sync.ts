@@ -851,6 +851,26 @@ async function pushLinkEvents(ownerId: string, deviceId: string): Promise<void> 
   await DB.setSyncWatermark('link_events', deviceId, events.reduce((m, r) => Math.max(m, r.epoch_s), mark));
 }
 
+/** Overlap re-sent each run; the upsert on (owner_id, id) makes it free. */
+export const APP_EVENT_PUSH_OVERLAP_MS = 3_600_000;
+
+/**
+ * The app's own failure log (Settings -> Problems & events), past a
+ * watermark in milliseconds, oldest first so a partial push still advances.
+ * Not per device: an exception or a cloud failure belongs to no board.
+ */
+async function pushAppEvents(ownerId: string): Promise<void> {
+  const mark = await DB.syncWatermark('app_events', '');
+  const events = await DB.appEventsForSync(pushSince(mark, APP_EVENT_PUSH_OVERLAP_MS, 0));
+  if (!events.length) return;
+  await upsertChunked('app_events', events.map((e) => ({
+    owner_id: ownerId, id: e.id, epoch_ms: e.epoch_ms, category: e.category, severity: e.severity,
+    code: e.code, message: e.message, detail: e.detail, device_id: e.device_id,
+    js_build: e.js_build, firmware: e.firmware,
+  })), 'owner_id,id');
+  await DB.setSyncWatermark('app_events', '', events.reduce((m, e) => Math.max(m, e.epoch_ms), mark));
+}
+
 type LinkEventForSync = Awaited<ReturnType<typeof DB.linkEventsForSync>>[number];
 
 /**
@@ -1211,6 +1231,11 @@ export async function syncToCloud(): Promise<SyncResult> {
     } catch (e: any) {
       failures.push(`link events: ${e?.message ?? String(e)}`);
     }
+  }
+  try {
+    await pushAppEvents(ownerId);
+  } catch (e: any) {
+    failures.push(`problem log: ${e?.message ?? String(e)}`);
   }
 
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;

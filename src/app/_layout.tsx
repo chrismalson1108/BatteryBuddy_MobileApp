@@ -2,12 +2,44 @@ import React, { useEffect, useState } from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ActivityIndicator, useColorScheme, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, useColorScheme, View } from 'react-native';
 
+import type { ErrorBoundaryProps } from 'expo-router';
 import { useApp } from '../state/store';
+import { installCrashCapture } from '../lib/crashCapture';
+import { logError } from '../lib/eventLog';
 import { isCloudConfigured, supabase } from '../lib/supabase';
 import LoginScreen from '../ui/LoginScreen';
 import { darkTheme, lightTheme } from '../ui/theme';
+
+// Before any screen renders, so the first crash is caught too.
+installCrashCapture();
+
+/**
+ * ⚠️ A SCREEN THAT THROWS WHILE RENDERING USED TO TAKE THE WHOLE APP DOWN
+ * WITH NO RECORD. expo-router renders this instead and the error goes to
+ * Settings -> Problems & events. Plain React Native only: the theme and the
+ * shared components are exactly what might have thrown.
+ */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  useEffect(() => {
+    logError(error, { category: 'app', severity: 'error', code: 'screen.crashed',
+      message: 'A screen crashed while drawing' });
+  }, [error]);
+  return (
+    <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, backgroundColor: '#111' }}>
+      <Text style={{ color: '#fff', fontSize: 18, fontWeight: '600', marginBottom: 8 }}>Something went wrong</Text>
+      <Text style={{ color: '#bbb', textAlign: 'center', marginBottom: 20 }}>
+        This screen hit an error. It has been recorded under Settings, Problems &amp; events.
+      </Text>
+      <Text style={{ color: '#888', textAlign: 'center', marginBottom: 20 }} numberOfLines={4}>{error.message}</Text>
+      <Pressable onPress={retry} accessibilityRole="button"
+        style={{ paddingVertical: 12, paddingHorizontal: 24, borderRadius: 10, backgroundColor: '#60BD78' }}>
+        <Text style={{ color: '#000', fontWeight: '600' }}>Try again</Text>
+      </Pressable>
+    </View>
+  );
+}
 
 export default function RootLayout() {
   const scheme = useColorScheme();
@@ -105,6 +137,7 @@ export default function RootLayout() {
         <Stack.Screen name="account" options={{ title: 'Account' }} />
         <Stack.Screen name="diagnostics" options={{ title: 'Live diagnostics' }} />
         <Stack.Screen name="history/[id]" options={{ title: 'History' }} />
+        <Stack.Screen name="problems" options={{ title: 'Problems & events' }} />
       </Stack>
     </SafeAreaProvider>
   );

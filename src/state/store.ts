@@ -7,6 +7,7 @@
  * difference is the freshness stamp, not an empty screen.
  */
 
+import { logError, logEvent, setEventContext } from '../lib/eventLog';
 import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
@@ -898,6 +899,12 @@ export const useApp = create<AppState>((set, get) => ({
         console.log(`[sync] RawState unreadable: ${e?.message ?? e}`);
         if (e instanceof ContractError) {
           await DB.setLastRawStateError(activeDeviceId, e.message).catch(() => {});
+          // A frame the app cannot decode means the board is newer than the
+          // app (or the wire drifted). The estimator fields are lost until it
+          // is fixed, so it is recorded, not only shown on Diagnostics.
+          logEvent({ category: 'sync', severity: 'error', code: 'sync.rawstate_unreadable',
+            deviceId: activeDeviceId, message: 'The board\'s estimator data could not be read by this app version',
+            detail: e.message });
         }
       }
 
@@ -1043,7 +1050,25 @@ export const useApp = create<AppState>((set, get) => ({
       if (waveformsMissed > 0) {
         set({ autoSyncError: `${waveformsMissed} trace(s) could not be downloaded; will retry` });
       }
+      if (waveformsMissed > 0) {
+        logEvent({
+          category: 'sync', severity: 'warning', code: 'sync.traces_missed', deviceId: activeDeviceId,
+          message: `${waveformsMissed} crank trace(s) could not be downloaded from the board; the app will retry`,
+        });
+      }
       return { cranks: nCranks, samples: nSamples, waveforms: nWaves, waveformsMissed };
+    } catch (e: any) {
+      // ⚠️ LOGGED HERE, NOT IN THE CALLERS, so a manual "Sync now" and the
+      // 120 s autosync are recorded the same way, once. A dropped link mid-
+      // transfer is expected in a car and is a warning; anything else is an
+      // error worth reading.
+      const msg = e?.message ?? String(e);
+      logError(e, {
+        category: 'sync', code: 'sync.failed', deviceId: activeDeviceId,
+        severity: /not connected|disconnect|cancel|timed out|another transfer/i.test(msg) ? 'warning' : 'error',
+        message: `Downloading from the board failed: ${msg}`,
+      });
+      throw e;
     } finally {
       set({ syncProgress: null });
     }
@@ -1082,6 +1107,10 @@ export const useApp = create<AppState>((set, get) => ({
       if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv) {
         await get().refreshFleet();
       }
+      if (r.skipped) {
+        logEvent({ category: 'cloud', severity: 'error', code: 'cloud.push_partial',
+          message: 'Part of the cloud sync was refused', detail: r.skipped });
+      }
       set({
         lastPush: r,
         cloudError: r.skipped ?? null,
@@ -1101,6 +1130,10 @@ export const useApp = create<AppState>((set, get) => ({
       // is then cancelled mid-flight is the same event caught a moment later,
       // and it arrived here as a raw Swift stack trace on the settings screen.
       const msg = e?.message ?? String(e);
+      if (!isTransportFailure(msg)) {
+        logError(e, { category: 'cloud', severity: 'error', code: 'cloud.push_failed',
+          message: `Cloud sync failed: ${msg}` });
+      }
       set({
         cloudError: isTransportFailure(msg) ? null : msg,
         cloudPending: true,
@@ -1185,7 +1218,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
   let armed = false;
   const myUnsub = transport.onConnectionChange((s) => {
     set({ connection: s });
-    if (s.phase === 'error') set({ lastError: s.message });
+    if (s.phase === 'error') {
+      set({ lastError: s.message });
+      logEvent({ category: 'connection', severity: 'warning', code: 'connect.failed',
+        deviceId: d.deviceId ?? null, message: `Could not connect to the board: ${s.message}` });
+    }
 
     // ⚠️ A DROP IS AN EVENT, NOT JUST A PHASE. Setting `connection` was the
     // entire response to losing the board, which left a dead transport in
@@ -1244,6 +1281,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
     info = await transport.readInfo();
     dropCheck();
+    // Every problem logged from here on carries this board and its firmware.
+    setEventContext({ deviceId: info.deviceId, firmware: info.firmware });
     await DB.upsertDevice({
       device_id: info.deviceId,
       vehicle_id: vehicleId,

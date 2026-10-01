@@ -1,0 +1,42 @@
+/**
+ * Loads the Problems & events timeline and tracks what has been seen.
+ *
+ * "Seen" is a per-install watermark (sync_state scope 'problems:seen', in
+ * epoch milliseconds), set when the screen is opened, so Settings can say how
+ * many problems are new since the last look. It is deliberately per phone:
+ * reading the log on one phone must not mark it read on another.
+ */
+import * as DB from '../db';
+import { buildTimeline, type ProblemEntry } from '../domain/problems';
+
+/** How far back the timeline reaches. app_events itself keeps 90 days. */
+export const TIMELINE_DAYS = 30;
+const SEEN_SCOPE = 'problems:seen';
+
+export async function loadTimeline(nowMs = Date.now()): Promise<ProblemEntry[]> {
+  const sinceS = Math.floor(nowMs / 1000) - TIMELINE_DAYS * 86_400;
+  const [events, links, devices, vehicles] = await Promise.all([
+    DB.listAppEvents(1000),
+    DB.listAllLinkEvents(sinceS, 2000),
+    DB.listDevices(),
+    DB.listAllVehicles(),
+  ]);
+  const vehicleName = new Map(vehicles.map((v) => [v.id, v.name]));
+  const names = new Map<string, string>();
+  const firmware = new Map<string, string | null>();
+  for (const d of devices) {
+    const n = (d.vehicle_id && vehicleName.get(d.vehicle_id)) || d.label;
+    if (n) names.set(d.device_id, n);
+    firmware.set(d.device_id, d.firmware);
+  }
+  const cutoffMs = sinceS * 1000;
+  return buildTimeline(events.filter((e) => e.epoch_ms >= cutoffMs), links, names, firmware);
+}
+
+export async function seenMs(): Promise<number> {
+  return DB.syncWatermark(SEEN_SCOPE, '');
+}
+
+export async function markSeen(atMs = Date.now()): Promise<void> {
+  await DB.setSyncWatermark(SEEN_SCOPE, '', atMs);
+}

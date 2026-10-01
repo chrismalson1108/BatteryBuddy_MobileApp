@@ -148,3 +148,37 @@ describe('Sync now', () => {
     expect(push).not.toHaveBeenCalled();
   });
 });
+
+/* ------------------------- Problems & events card ------------------------- */
+
+describe('Problems & events (JS build 40)', () => {
+  function textOf(node: any): string {
+    if (node == null) return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(textOf).join(' ');
+    return textOf(node.children ?? null);
+  }
+
+  test('Settings has the card at the bottom, counts new problems, and opens /problems', async () => {
+    const DB = require('../src/db');
+    await DB.insertAppEvent({
+      id: 'p1', epoch_ms: Date.now() - 1000, category: 'cloud', severity: 'error', code: 'cloud.push_failed',
+      message: 'Cloud sync failed: 400', detail: null, device_id: null, js_build: 40, firmware: null,
+    });
+    await DB.setSyncWatermark('problems:seen', '', 0);
+    const S = require('../src/app/(tabs)/settings').default;
+    await act(async () => { tree = TestRenderer.create(<S />); });
+    await settle();
+    // textOf joins JSX pieces with spaces ("1  new problem  since"), so collapse them.
+    const text = textOf(tree!.toJSON()).replace(/\s+/g, ' ');
+    expect(text).toContain('Problems & events');
+    expect(text).toContain('1 new problem since you last looked');
+    // The card sits below everything except About (and About's content).
+    expect(text.indexOf('Problems & events')).toBeLessThan(text.indexOf('App version'));
+    expect(text.indexOf('Problems & events')).toBeGreaterThan(text.indexOf('Cloud sync'));
+    const open = tree!.root.findAll((n) => n.props?.label === 'Open problems & events' && typeof n.props?.onPress === 'function')[0];
+    expect(open).toBeDefined();
+    await act(async () => { open.props.onPress(); });
+    expect(require('expo-router').useRouter().push).toHaveBeenCalledWith('/problems');
+  });
+});

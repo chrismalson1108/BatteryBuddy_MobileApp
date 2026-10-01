@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { logError, logEvent } from '../lib/eventLog';
 import { Alert, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
@@ -194,6 +195,8 @@ export default function FirmwareScreen() {
     } catch (e: any) {
       const at = e instanceof OtaError && e.total ? ` (${e.at} of ${e.total} bytes)` : '';
       setInstall({ phase: 'failed', message: `${e?.message ?? 'Update failed.'}${at}` });
+      logError(e, { category: 'firmware', severity: 'error', code: 'ota.failed', deviceId: activeDeviceId,
+        message: `Firmware update to ${rel.version} failed${at}` });
       return;
     }
 
@@ -228,14 +231,27 @@ export default function FirmwareScreen() {
       if (!info) {
         setInstall({ phase: 'unconfirmed',
           message: 'The update was sent and verified, but the monitor has not come back on Bluetooth yet.' });
+        logEvent({ category: 'firmware', severity: 'warning', code: 'ota.unconfirmed', deviceId: activeDeviceId,
+          message: `Firmware ${rel.version} was sent, but the board did not come back to confirm it` });
         return;
       }
-      setInstall(info.firmware === rel.version
+      const verified = info.firmware === rel.version;
+      setInstall(verified
         ? { phase: 'verified', version: info.firmware }
         : { phase: 'reverted', version: info.firmware });
+      // ⚠️ REVERTED IS A WARNING, NOT AN ERROR: the rollback is the safety net
+      // working (see above). It is still recorded, because a board that keeps
+      // rejecting an image is exactly what nobody would otherwise notice.
+      logEvent(verified
+        ? { category: 'firmware', severity: 'info', code: 'ota.verified', deviceId: activeDeviceId,
+            message: `Firmware updated to ${info.firmware}` }
+        : { category: 'firmware', severity: 'warning', code: 'ota.reverted', deviceId: activeDeviceId,
+            message: `Firmware ${rel.version} was rejected by the board, which went back to ${info.firmware}` });
       await load();
     } catch (e: any) {
       setInstall({ phase: 'unconfirmed', message: e?.message ?? 'Could not read the version back.' });
+      logError(e, { category: 'firmware', severity: 'warning', code: 'ota.unconfirmed', deviceId: activeDeviceId,
+        message: `Could not confirm which firmware the board is running after updating to ${rel.version}` });
     }
     // ⚠️ device, activeDeviceId AND vehicleName ARE DEPENDENCIES. This list
     // was [transport, reconnectIfIdle, load], so the callback kept the

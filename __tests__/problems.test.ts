@@ -1,0 +1,259 @@
+/// <reference types="node" />
+/**
+ * Settings -> Problems & events (JS build 40): the app's own failure log, the
+ * timeline it shares with link_events, and the guarantees that make it safe
+ * to call from a catch block.
+ *
+ * ⚠️ WHAT FAILS IF THESE GO. The log is called from the BLE telemetry
+ * callback and the global JS error handler. A logEvent that throws turns a
+ * handled failure into a crash; one that writes every call fills the table at
+ * 2 Hz; a timeline that shows one restart per 'up' row says "restarted 4
+ * times" about one boot and three reconnects.
+ */
+jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
+
+import { buildTimeline, countNew, filterTimeline, timelineText, type LinkRowWithDevice } from '../src/domain/problems';
+import { lastResetFromColumns } from '../src/domain/crashReport';
+import type { AppEventRow } from '../src/db';
+import { CrashFlag } from '../src/device/contract';
+
+type Repo = typeof import('../src/db');
+type Log = typeof import('../src/lib/eventLog');
+
+function fresh(): { DB: Repo; L: Log } {
+  let DB!: Repo; let L!: Log;
+  jest.isolateModules(() => {
+    DB = require('../src/db');
+    L = require('../src/lib/eventLog');
+  });
+  return { DB, L };
+}
+
+const DEV = '441d644f733a';
+const T = 1_790_000_000;
+
+const noCrash = {
+  reset_reason: null, uptime_ms: null, crash_flags: null, loop_phase: null, ble_phase: null,
+  sampler_phase: null, bulk_op: null, exc_pc: null, ds_since_connect: null, ds_since_bulk: null,
+};
+
+function up(epoch: number, uptimeMs: number | null, extra: Partial<LinkRowWithDevice> = {}): LinkRowWithDevice {
+  return { device_id: DEV, epoch_s: epoch, event: 'up', reason: null, ...noCrash, uptime_ms: uptimeMs, ...extra } as LinkRowWithDevice;
+}
+function down(epoch: number, reason: string | null = null): LinkRowWithDevice {
+  return { device_id: DEV, epoch_s: epoch, event: 'down', reason, ...noCrash } as LinkRowWithDevice;
+}
+function appRow(over: Partial<AppEventRow>): AppEventRow {
+  return {
+    id: 'a1', epoch_ms: T * 1000, category: 'sync', severity: 'error', code: 'sync.failed',
+    message: 'Sync failed', detail: null, device_id: DEV, js_build: 40, firmware: '0.29.1', ...over,
+  };
+}
+
+/* --------------------------------- eventLog -------------------------------- */
+
+describe('eventLog: safe to call from anywhere', () => {
+  test('a repeating code becomes one row a minute, and the next row counts the repeats', () => {
+    const { L } = fresh();
+    const base = { category: 'connection' as const, severity: 'warning' as const, code: 'telemetry.decode_failed', message: 'x', deviceId: DEV };
+    expect(L.prepareEvent(base, 0)).not.toBeNull();
+    expect(L.prepareEvent(base, 1_000)).toBeNull();
+    expect(L.prepareEvent(base, 2_000)).toBeNull();
+    expect(L.prepareEvent(base, 59_999)).toBeNull();
+    const next = L.prepareEvent(base, 60_000)!;
+    expect(next).not.toBeNull();
+    expect(next.detail).toMatch(/^Repeated 3 more times/);
+  });
+
+  test('the limiter is per code AND per board, so one board cannot hide another', () => {
+    const { L } = fresh();
+    const base = { category: 'sync' as const, severity: 'error' as const, code: 'sync.failed', message: 'x' };
+    expect(L.prepareEvent({ ...base, deviceId: 'aaaaaaaaaaaa' }, 0)).not.toBeNull();
+    expect(L.prepareEvent({ ...base, deviceId: 'bbbbbbbbbbbb' }, 1)).not.toBeNull();
+    expect(L.prepareEvent({ ...base, code: 'cloud.push_failed', deviceId: 'aaaaaaaaaaaa' }, 2)).not.toBeNull();
+  });
+
+  test('a fatal event is never rate-limited: the last thing before a crash must not be swallowed', () => {
+    const { L } = fresh();
+    const base = { category: 'app' as const, severity: 'error' as const, code: 'js.exception', message: 'boom' };
+    expect(L.prepareEvent(base, 0)).not.toBeNull();
+    expect(L.prepareEvent({ ...base, fatal: true }, 10)).not.toBeNull();
+  });
+
+  test('stamps js_build and the connected board\'s firmware; truncates message and detail', () => {
+    const { L } = fresh();
+    L.setEventContext({ deviceId: DEV, firmware: '0.29.1' });
+    const r = L.prepareEvent({ category: 'app', severity: 'error', code: 'c', message: 'm'.repeat(900), detail: 'd'.repeat(9000) }, 0)!;
+    const { JS_BUILD } = require('../src/version');
+    expect(r.js_build).toBe(JS_BUILD);
+    expect(r.firmware).toBe('0.29.1');
+    expect(r.device_id).toBe(DEV);
+    expect(r.message.length).toBe(L.MAX_MESSAGE);
+    expect(r.detail!.length).toBe(L.MAX_DETAIL);
+  });
+
+  test('logEvent never throws, even when the row cannot be built', () => {
+    const { L } = fresh();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(() => L.logEvent(undefined as any)).not.toThrow();
+    expect(() => L.logError(new Error('x'), { category: 'app', severity: 'error', code: 'c' })).not.toThrow();
+    warn.mockRestore();
+  });
+
+  test('describeError handles an Error, a string and a plain object', () => {
+    const { L } = fresh();
+    expect(L.describeError(new Error('boom')).message).toBe('boom');
+    expect(L.describeError('text').message).toBe('text');
+    expect(L.describeError({ a: 1 }).message).toBe('{"a":1}');
+  });
+
+  test('logEvent writes the row to app_events (through the real repository)', async () => {
+    const { DB, L } = fresh();
+    L.logEvent({ category: 'cloud', severity: 'error', code: 'cloud.push_failed', message: 'Cloud upload failed', detail: 'link events: 400' });
+    // logEvent is fire and forget; let the async insert settle.
+    for (let i = 0; i < 5 && (await DB.listAppEvents()).length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    const rows = await DB.listAppEvents();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ category: 'cloud', severity: 'error', code: 'cloud.push_failed', detail: 'link events: 400' });
+  });
+});
+
+/* ------------------------------- repository -------------------------------- */
+
+describe('app_events repository', () => {
+  test('list is newest first; the sync read is oldest first past the watermark', async () => {
+    const { DB } = fresh();
+    await DB.insertAppEvent(appRow({ id: 'x1', epoch_ms: 1000 }));
+    await DB.insertAppEvent(appRow({ id: 'x2', epoch_ms: 3000 }));
+    await DB.insertAppEvent(appRow({ id: 'x3', epoch_ms: 2000 }));
+    expect((await DB.listAppEvents()).map((r) => r.id)).toEqual(['x2', 'x3', 'x1']);
+    expect((await DB.appEventsForSync(1000)).map((r) => r.id)).toEqual(['x3', 'x2']);
+  });
+
+  test('prune drops rows past 90 days and beyond the row cap', async () => {
+    const { DB } = fresh();
+    const now = 200 * 86_400_000;
+    await DB.insertAppEvent(appRow({ id: 'old', epoch_ms: now - 91 * 86_400_000 }));
+    await DB.insertAppEvent(appRow({ id: 'new', epoch_ms: now - 1 }));
+    expect(await DB.pruneAppEvents(now)).toBe(1);
+    expect((await DB.listAppEvents()).map((r) => r.id)).toEqual(['new']);
+  });
+
+  test('listAllLinkEvents returns every device\'s rows with the device id, newest first', async () => {
+    const { DB } = fresh();
+    await DB.recordLinkEvent(DEV, 'down', 'gone', T);
+    await DB.recordLinkEvent('bbbbbbbbbbbb', 'up', null, T + 5, { resetReason: 6, uptimeMs: 9000 });
+    const rows = await DB.listAllLinkEvents(T - 10);
+    expect(rows.map((r) => [r.device_id, r.event])).toEqual([['bbbbbbbbbbbb', 'up'], [DEV, 'down']]);
+  });
+});
+
+/* --------------------------------- timeline -------------------------------- */
+
+describe('timeline', () => {
+  test('a boot reconnected three times is ONE restart, not four', () => {
+    const rows = [
+      down(T - 20, 'ble-error: link lost'),
+      up(T, 12_000, { reset_reason: 6 }),
+      down(T + 20),
+      up(T + 40, 52_000, { reset_reason: 6 }),     // same boot: T - 12 vs T + 40 - 52 = T - 12
+      up(T + 90, 102_000, { reset_reason: 6 }),    // same boot again
+    ];
+    const t = buildTimeline([], rows);
+    expect(t.filter((e) => e.category === 'board')).toHaveLength(1);
+    // The two non-boot 'down's stay; the boot's 'up' rows are said by the restart.
+    expect(t.filter((e) => e.category === 'connection').map((e) => e.title))
+      .toEqual(['Lost the connection to the board', 'Lost the connection to the board']);
+  });
+
+  test('two boots minutes apart are two restarts', () => {
+    const t = buildTimeline([], [up(T, 5_000, { reset_reason: 6 }), up(T + 600, 5_000, { reset_reason: 6 })]);
+    expect(t.filter((e) => e.category === 'board')).toHaveLength(2);
+  });
+
+  test('an up after a long uptime is a radio reconnect, not a restart', () => {
+    const t = buildTimeline([], [up(T, 3_600_000)]);
+    expect(t).toHaveLength(1);
+    expect(t[0]).toMatchObject({ category: 'connection', severity: 'info', title: 'Reconnected to the board' });
+  });
+
+  test('a 0.29 crash report is described with the crash card\'s own words', () => {
+    const flags = CrashFlag.PRESENT | CrashFlag.CRUMBS_VALID | CrashFlag.STARVED_LOOP | CrashFlag.WAS_CONNECTED;
+    const t = buildTimeline([], [up(T, 13_000, {
+      reset_reason: 6, crash_flags: flags, loop_phase: 12, ble_phase: 0, sampler_phase: 0, bulk_op: 3,
+      exc_pc: null, ds_since_connect: 110, ds_since_bulk: 108,
+    })]);
+    expect(t).toHaveLength(1);
+    expect(t[0].severity).toBe('error');
+    expect(t[0].title).toMatch(/^Board restarted: /);
+    const text = t[0].detail.join(' ');
+    expect(text).toMatch(/starved/);
+    expect(text).toMatch(/10\.8 s after the last sync request/);
+  });
+
+  test('lastResetFromColumns is null when the board sent no report, and round-trips the flags', () => {
+    expect(lastResetFromColumns({ crash_flags: null })).toBeNull();
+    expect(lastResetFromColumns({ crash_flags: 0 })).toBeNull();
+    const r = lastResetFromColumns({ crash_flags: CrashFlag.PRESENT | CrashFlag.STARVED_IDLE0, ds_since_bulk: 25 })!;
+    expect(r.starvedIdle0).toBe(true);
+    expect(r.starvedLoop).toBe(false);
+    expect(r.sinceBulkS).toBe(2.5);
+  });
+
+  test('app events and link rows merge newest first, and filter by category', () => {
+    const t = buildTimeline(
+      [appRow({ id: 'e1', epoch_ms: (T + 30) * 1000, message: 'Sync failed' }),
+       appRow({ id: 'e2', epoch_ms: (T + 50) * 1000, category: 'cloud', message: 'Cloud upload failed' })],
+      [down(T + 40)],
+    );
+    expect(t.map((e) => e.title)).toEqual(['Cloud upload failed', 'Lost the connection to the board', 'Sync failed']);
+    expect(filterTimeline(t, 'cloud').map((e) => e.title)).toEqual(['Cloud upload failed']);
+    expect(filterTimeline(t, 'all')).toHaveLength(3);
+  });
+
+  test('countNew counts only problems after the last visit, not routine reconnects', () => {
+    const t = buildTimeline([appRow({ id: 'e1', epoch_ms: (T + 30) * 1000 })], [up(T + 40, 3_600_000), down(T + 10)]);
+    expect(countNew(t, T * 1000)).toBe(2);              // the sync error and the drop; not the reconnect
+    expect(countNew(t, (T + 35) * 1000)).toBe(0);
+  });
+
+  test('share text names the category, severity, board and detail of each entry', () => {
+    const t = buildTimeline([appRow({ id: 'e1', detail: 'link events: 400' })], [], new Map([[DEV, 'Millennium Falcon']]));
+    const s = timelineText(t, () => 'TIME');
+    expect(s).toContain('TIME  [Sync · error]  Sync failed');
+    expect(s).toContain('board: Millennium Falcon');
+    expect(s).toContain('link events: 400');
+    expect(s).toContain('app build 40');
+  });
+});
+
+/* ------------------------------ crash capture ------------------------------ */
+
+describe('crash capture', () => {
+  test('records an uncaught exception, then hands it to the original handler unchanged', async () => {
+    const g = globalThis as any;
+    const saved = g.ErrorUtils;
+    const previous = jest.fn();
+    let installedHandler: ((e: unknown, fatal?: boolean) => void) | null = null;
+    g.ErrorUtils = { getGlobalHandler: () => previous, setGlobalHandler: (h: any) => { installedHandler = h; } };
+    try {
+      let C!: typeof import('../src/lib/crashCapture');
+      let DB!: Repo;
+      jest.isolateModules(() => { DB = require('../src/db'); C = require('../src/lib/crashCapture'); });
+      await DB.db();                                       // open, so a fatal write can be synchronous
+      C.installCrashCapture();
+      C.installCrashCapture();                             // idempotent: still one wrapper
+      expect(installedHandler).not.toBeNull();
+      const err = new Error('render exploded');
+      installedHandler!(err, true);
+      expect(previous).toHaveBeenCalledWith(err, true);    // the app still crashes exactly as before
+      for (let i = 0; i < 5 && (await DB.listAppEvents()).length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+      const rows = await DB.listAppEvents();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ category: 'app', severity: 'error', code: 'js.fatal', message: 'The app crashed' });
+      expect(rows[0].detail).toContain('render exploded');
+    } finally {
+      g.ErrorUtils = saved;
+    }
+  });
+});

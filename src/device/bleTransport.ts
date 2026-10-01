@@ -119,6 +119,15 @@ async function withTimeout<T>(
  */
 const T = { discover: 15_000, mtu: 6_000, read: 10_000, write: 10_000, overall: 35_000 } as const;
 
+/**
+ * The problem log, required lazily: eventLog imports the database, and this
+ * module is loaded in environments (tests, Expo Go) where that is not wanted
+ * until a failure actually needs recording.
+ */
+function problemLog(): typeof import('../lib/eventLog') {
+  return require('../lib/eventLog') as typeof import('../lib/eventLog');
+}
+
 export class BleTransport implements Transport {
   readonly kind = 'ble' as const;
   readonly id: string;
@@ -253,12 +262,26 @@ export class BleTransport implements Transport {
       GATT.SERVICE, GATT.TELEMETRY,
       (err, ch) => {
         if (err || !ch?.value) return;
+        let t: Telemetry;
         try {
-          const t = decodeTelemetry(base64ToBytes(ch.value));
-          for (const l of this.telemetryListeners) l(t);
-        } catch {
-          // A malformed frame is not worth tearing the connection down for;
-          // a persistent mismatch shows up as a stale reading in the UI.
+          t = decodeTelemetry(base64ToBytes(ch.value));
+        } catch (e) {
+          // A malformed frame is not worth tearing the connection down for.
+          // ⚠️ BUT IT IS RECORDED: dropped silently, a contract mismatch looked
+          // exactly like a stale reading (register C4). The log rate-limits a
+          // repeating code to one row a minute, so 2 Hz cannot flood it.
+          problemLog().logError(e, { category: 'connection', severity: 'warning',
+            code: 'telemetry.decode_failed', message: 'A live reading from the board could not be decoded' });
+          return;
+        }
+        // ⚠️ A LISTENER THAT THROWS IS AN APP BUG, NOT A BAD FRAME, and the old
+        // single try swallowed both as the same thing. Each listener is
+        // isolated so one broken screen cannot stop the others updating.
+        for (const l of this.telemetryListeners) {
+          try { l(t); } catch (e) {
+            problemLog().logError(e, { category: 'app', severity: 'error', code: 'telemetry.listener_threw',
+              message: 'A screen failed while showing a live reading' });
+          }
         }
       }
     );

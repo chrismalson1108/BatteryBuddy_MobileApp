@@ -31,6 +31,8 @@ export function newId(): Id {
 const nowS = () => Math.floor(Date.now() / 1000);
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+/** The database once open, for the one caller that cannot await: insertAppEventSync. */
+let openedDb: SQLite.SQLiteDatabase | null = null;
 
 /** The slice of the connection the migration runner needs - and all it may touch. */
 export type MigrationDb = Pick<SQLite.SQLiteDatabase, 'execAsync' | 'getFirstAsync' | 'withTransactionAsync'>;
@@ -86,6 +88,7 @@ export function db(): Promise<SQLite.SQLiteDatabase> {
       // atomic.
       await d.execAsync(CONNECTION_PRAGMAS);
       await runMigrations(d);
+      openedDb = d;
       return d;
     })().catch((e) => {
       // ⚠️ FORGET A FAILED OPEN, OR IT IS FAILED FOR EVER. The rejected promise
@@ -1286,7 +1289,7 @@ export async function removeDemoData(): Promise<number> {
     // device_id: this runs on every launch beside real data.
     for (const t of ['waveforms', 'crank_events', 'samples', 'sample_rollups', 'soc_state',
                      'ocv_readings', 'estimator_state', 'location_points', 'link_events',
-                     'sync_state', 'device_calibration']) {
+                     'sync_state', 'device_calibration', 'app_events']) {
       await d.runAsync(`DELETE FROM ${t} WHERE device_id = ?`, [s.device_id]);
     }
     await d.runAsync('DELETE FROM devices WHERE device_id = ?', [s.device_id]);
@@ -1320,7 +1323,7 @@ export async function resetAll(): Promise<void> {
     DELETE FROM samples; DELETE FROM waveforms; DELETE FROM crank_events;
     DELETE FROM ocv_readings; DELETE FROM sync_state;
     DELETE FROM estimator_state; DELETE FROM location_points; DELETE FROM link_events;
-    DELETE FROM device_calibration;
+    DELETE FROM device_calibration; DELETE FROM app_events;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
 }
 
@@ -1870,4 +1873,89 @@ export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promis
   return (await db()).getAllAsync<LocationPoint>(
     `SELECT * FROM location_points WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC`,
     [deviceId, sinceEpoch]);
+}
+
+/* ----------------------------- app events ------------------------------ */
+
+export type AppEventCategory = 'board' | 'connection' | 'sync' | 'cloud' | 'firmware' | 'app';
+export type AppEventSeverity = 'error' | 'warning' | 'info';
+
+export interface AppEventRow {
+  id: Id;
+  epoch_ms: number;
+  category: AppEventCategory;
+  severity: AppEventSeverity;
+  code: string;
+  message: string;
+  detail: string | null;
+  device_id: string | null;
+  js_build: number | null;
+  firmware: string | null;
+}
+
+const APP_EVENT_COLS = 'id,epoch_ms,category,severity,code,message,detail,device_id,js_build,firmware';
+
+/** Retention for app_events: whichever bound is hit first. */
+export const APP_EVENT_KEEP_DAYS = 90;
+export const APP_EVENT_KEEP_ROWS = 5000;
+
+export async function insertAppEvent(e: AppEventRow): Promise<void> {
+  await (await db()).runAsync(
+    `INSERT OR IGNORE INTO app_events (${APP_EVENT_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [e.id, e.epoch_ms, e.category, e.severity, e.code, e.message, e.detail, e.device_id, e.js_build, e.firmware]);
+}
+
+/**
+ * The same insert, synchronously, for a FATAL JS exception: the process may
+ * be gone before an awaited write resolves. Only possible once the database
+ * is already open (openedDb), and only where expo-sqlite offers runSync.
+ * Returns false when it could not write synchronously; the caller then falls
+ * back to the async insert and hopes.
+ */
+export function insertAppEventSync(e: AppEventRow): boolean {
+  const d = openedDb as (SQLite.SQLiteDatabase & { runSync?: (sql: string, params: unknown[]) => unknown }) | null;
+  if (!d || typeof d.runSync !== 'function') return false;
+  d.runSync(
+    `INSERT OR IGNORE INTO app_events (${APP_EVENT_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    [e.id, e.epoch_ms, e.category, e.severity, e.code, e.message, e.detail, e.device_id, e.js_build, e.firmware]);
+  return true;
+}
+
+/** Newest first, for the Problems & events screen. */
+export async function listAppEvents(limit = 1000): Promise<AppEventRow[]> {
+  return (await db()).getAllAsync<AppEventRow>(
+    `SELECT ${APP_EVENT_COLS} FROM app_events ORDER BY epoch_ms DESC LIMIT ?`, [limit]);
+}
+
+/** Oldest first past a watermark, for the cloud push (sync.ts pushAppEvents). */
+export async function appEventsForSync(sinceMs = 0, limit = 5000): Promise<AppEventRow[]> {
+  return (await db()).getAllAsync<AppEventRow>(
+    `SELECT ${APP_EVENT_COLS} FROM app_events WHERE epoch_ms > ? ORDER BY epoch_ms ASC LIMIT ?`,
+    [sinceMs, limit]);
+}
+
+/**
+ * Every 'up'/'down' row for every device since `sinceEpoch`, newest first,
+ * with its device id. The Problems & events timeline reads this beside
+ * app_events.
+ */
+export async function listAllLinkEvents(sinceEpoch: number, limit = 2000):
+  Promise<(LinkEventRow & { device_id: string })[]> {
+  return (await db()).getAllAsync<LinkEventRow & { device_id: string }>(
+    `SELECT device_id, ${LINK_COLS} FROM link_events
+      WHERE epoch_s >= ? ORDER BY epoch_s DESC LIMIT ?`, [sinceEpoch, limit]);
+}
+
+/**
+ * Bound the table: older than APP_EVENT_KEEP_DAYS, or beyond the newest
+ * APP_EVENT_KEEP_ROWS. Returns rows deleted.
+ */
+export async function pruneAppEvents(nowMs = Date.now()): Promise<number> {
+  const d = await db();
+  const cutoff = nowMs - APP_EVENT_KEEP_DAYS * 86_400_000;
+  const a = await d.runAsync('DELETE FROM app_events WHERE epoch_ms < ?', [cutoff]);
+  const b = await d.runAsync(
+    `DELETE FROM app_events WHERE id NOT IN
+       (SELECT id FROM app_events ORDER BY epoch_ms DESC LIMIT ?)`, [APP_EVENT_KEEP_ROWS]);
+  return (a.changes ?? 0) + (b.changes ?? 0);
 }

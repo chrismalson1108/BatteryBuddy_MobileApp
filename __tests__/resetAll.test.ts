@@ -98,7 +98,10 @@ describe('removeDemoData', () => {
       await seedOne(d, 'alerts', { id: `alert-${dev}`, vehicle_id: veh, device_id: dev });
       for (const t of await deviceKeyed(d)) {
         if (t === 'alerts' || t === 'batteries') continue;
-        await seedOne(d, t, { device_id: dev, scope: 'samples' });
+        // A distinct `id` per device: app_events (v19) is the first device-keyed
+        // table whose primary key is `id`, and the default 'x' made the second
+        // device's row REPLACE the first, so the fixture seeded one row, not two.
+        await seedOne(d, t, { device_id: dev, scope: 'samples', id: `${t}-${dev}` });
       }
     }
     return d;
