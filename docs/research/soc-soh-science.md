@@ -1,5 +1,7 @@
 # Battery estimation science — OCV/SoC, coulomb counting, cranking and SoH
 
+> **Implementation status (2026-10-01):** this is a dated research snapshot, not the specification of what the firmware does. The shipped OCV anchor is `OcvWindows.h` (three windows, guarded by `looksLikeRelaxation()`) with the plan in the firmware repo's `docs/PLAN_ESTIMATORS_AND_POWER.md`; the 30-minute rest rule discussed here is **not** used for OCV anchoring. See the banners on `docs/ARCHITECTURE.md` D.2 and D.4.
+
 <!--
 Generated from a multi-agent research pass on 2026-08-20. Every report was
 written by a domain agent and then rewritten by an adversarial fact-checker

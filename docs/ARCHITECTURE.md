@@ -10,7 +10,7 @@ measured hardware disagree, the hardware wins.
 
 # BatteryBuddy — Architecture & Build Decision Document
 **v1.0 · 2026-08-20 · Lead architect synthesis of 6 fact-checked research reports**
-**Status: normative. Firmware and app build against this document. Where a report and this document disagree, this document wins; where this document and measured hardware disagree, the hardware wins and this document gets amended.**
+**Status: DESIGN INTENT (2026-08-20), kept as history. Not normative.** The one normative spec is `src/device/contract.ts` together with `lib/Ble/src/Ble.cpp` in the firmware repo (`Senior-Design-2336-BatteryBuddy`); the vector and opcode tests pin their bytes. Section C and the D.4 constants below are superseded; the values that shipped are: UUID base `b0a7xxxx-9e1f-4b3a-8c2d-1f4e5a6b7c8d`, `CONTRACT_VERSION` 2, TELEMETRY 28 B, STATUS 40 B, CONFIG 40 B, RAW_STATE 124 B, DEVICE_INFO 32 B, crank record 64 B, OSR 1024 = 3906 SPS, no bonding. Section E (the data model) is NOT superseded; its tables exist. Where this document and measured hardware or the code disagree, the hardware and the code win.**
 
 ---
 
@@ -119,7 +119,11 @@ Base UUID `A7E9xxxx-4C1B-4E9A-9E3F-6D2B1F0A8C10`.
 | `A7E90008-…` | `CONFIG` | Write, Read | chunked | commissioning TLV |
 | `A7E90009-…` | `NET_INFO` | Read, Notify | 24 | WiFi state + **device IP**, which replaces mDNS |
 
-**Security:** LE Secure Connections with Numeric Comparison bonding is required before `CONFIG`, `COMMAND` or `BULK_*` are writable. `STATUS` and `DEVICE_INFO` are readable unbonded so the app can identify a device before claiming it. Do not ship Just Works — the WiFi PSK crosses this link.
+**Security: NOT IMPLEMENTED in V1 (0.28.0).** Everything after this sentence in this paragraph is the 2026-08-20 design intent and was never built, so do not read it as a property of the board: *the design asked for LE Secure Connections (Numeric Comparison) bonding before `CONFIG`, `COMMAND` or `BULK_*` could be written, with `STATUS` and `DEVICE_INFO` readable unbonded and no Just Works.*
+
+What is true as of firmware 0.28.0 (checked against `lib/Ble/src/Ble.cpp`, which contains no `BLESecurity`, no bonding call and no encrypted-write permission anywhere): the GATT server has no encryption, bonding or authentication. Any central in radio range can issue every command and flash firmware. OTA integrity is a CRC-32 that the client supplies in `OtaBegin` and the board checks over the received bytes, which catches corruption and does not authenticate the sender; the `sha256` in a `firmware_releases` row names the exact bytes (provenance) and is checked by nothing in the field. Both are computed by whoever holds the upload key, so neither is a signature.
+
+Two hardenings did ship in 0.28.0, and it matters what they do not cover. (1) `ota::begin` refuses `crc32 == 0` (it used to switch verification off): it stops a malformed or lazy client, not an attacker, who simply supplies the CRC of their own image. (2) `SetTime` is refused outside 2020..2100 (`clockmath::kEpochMin/kEpochMax`): it stops a sign error or a millisecond value, not a wrong time inside the window, and the next connect's `SetTime` overwrites it. Neither adds authentication. The proposal for real protection (ECDSA P-256 image signatures first, passkey-protected writes second, Secure Boot v2 third) is `OPEN_WORK.md` section "D2 - BLE/OTA authentication proposal (not built)".
 
 #### `STATUS` — 20 bytes
 
@@ -191,7 +195,7 @@ Notify rate: 1 Hz while connected and foregrounded, 0.2 Hz otherwise.
 
 ### C.3 `COMMAND` characteristic
 
-Frame: `u8 opcode | u8 arg_len | u8 args[arg_len]`. Response by Indicate: `u8 opcode | u8 status | u8 resp_len | u8 resp[]`. Status: `0x00 OK · 0x01 BAD_ARG · 0x02 NOT_BONDED · 0x03 BUSY · 0x04 UNSUPPORTED_OP · 0x05 LOW_BATTERY · 0x06 NOT_COMMISSIONED`.
+Frame: `u8 opcode | u8 arg_len | u8 args[arg_len]`. Response by Indicate: `u8 opcode | u8 status | u8 resp_len | u8 resp[]`. Status: `0x00 OK · 0x01 BAD_ARG · 0x02 NOT_BONDED *(never returned: there is no bonding, see C.2)* · 0x03 BUSY · 0x04 UNSUPPORTED_OP · 0x05 LOW_BATTERY · 0x06 NOT_COMMISSIONED`.
 
 | Op | Args | Effect |
 |---|---|---|
@@ -533,6 +537,8 @@ If `cca_standard == unknown`, **SoH must be displayed as a band, never a point e
 
 ### D.2 Rest detection and OCV anchoring (runs on device)
 
+> **SUPERSEDED (banner dated 2026-10-01).** The firmware does not implement this section. OCV anchoring is `OcvWindows.h` (the CDR's three-window extrapolation over 5-25, 25-45 and 45-65 minutes since the load came off, guarded by `looksLikeRelaxation()`) driven from `main.cpp` `pollEstimators`, with the plan in the firmware repo's `docs/PLAN_ESTIMATORS_AND_POWER.md`. That replaces the 30-minute rest rule, `surface_sigma_v()`, the innovation gating and the `K_OCV_12V` anchor below. The 30-minute figure survives only as the parked-draw `MIN_QUIESCENT_S` / `Soc.h` `kMinParkRestSeconds`; it is **NOT** the OCV rest requirement, and nothing may anchor SOC on a 30-minute rest. Read the code below as the reasoning that was replaced, not as the specification.
+
 ```c
 bool rest_qualifies(void) {
   return  rest_s >= REST_MIN_S
@@ -619,6 +625,8 @@ void cc_apply_sleep_gap(float sleep_h, float t_mean_c) {
 **Reporting rule:** `soc_conf = RESTED` only within 6 h of an accepted anchor with `sigma_cc < 4`. `SETTLING` when `1800 s <= rest_s < 14400 s` — **report a range, not a number, and state the clock time at which the estimate becomes trustworthy.** `TRACKING` while driving or within 7 days of the last anchor. `UNKNOWN` otherwise, and the UI shows no percentage at all.
 
 ### D.4 Crank capture and internal resistance (runs on device)
+
+> **SUPERSEDED (banner dated 2026-10-01).** The shipped crank path is `Sampler.cpp` / `CrankGate.h` / `CrankAnalysis.h`: a fixed OSR of 1024 (3906 SPS), a pre-trigger ring, a gate that refuses a record before it is numbered, and `r_int` as a two-point secant plus the plateau `r_plateau`. The 8 kSPS / 32 kSPS OSR switching, the ULP ARMED state and the regression below were not built as written, and the `K_CCA_1S = 3400` CCA conversion (here and in D.1/D.4) is replaced by `Estimate.h` `kCcaDerate = 0.42`, i.e. `R_new = (12.6 - 7.2) * 0.42 / CCA`. The wire constants in this section are not the shipped ones either (`src/device/contract.ts` is). The simultaneity argument that justifies the architecture is evidenced in `docs/REPRODUCE.md`.
 
 ```
 ARMED state: analog rail on, ADS at 8 kSPS free-running into a 32 kB circular
