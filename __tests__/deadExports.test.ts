@@ -68,9 +68,11 @@ describe('the store action is archiveVehicle, because that is what it does', () 
     expect(await h.DB.listSamples('441d644f733a', 0, 2_000_000_000)).toHaveLength(1);
   });
 
-  test('deleteVehicle survives only as a deprecated alias of it (vehicle/[id].tsx still calls it)', () => {
-    const src = read('src/state/store.ts');
-    expect(src).toMatch(/@deprecated[^/]{0,120}use\s+(?:\*\s+)?archiveVehicle/);
-    expect(src).toMatch(/deleteVehicle\(vehicleId\) \{\s*return get\(\)\.archiveVehicle\(vehicleId\);/);
+  // RE-PINNED: the alias existed only because vehicle/[id].tsx still called it;
+  // that caller now uses archiveVehicle, so the misleading name is gone entirely.
+  test('no deleteVehicle remains anywhere: the action that archives is named archiveVehicle', () => {
+    expect(read('src/state/store.ts')).not.toMatch(/\bdeleteVehicle\b/);
+    expect(read('src/app/vehicle/[id].tsx')).not.toMatch(/\bdeleteVehicle\b/);
+    expect(read('src/app/vehicle/[id].tsx')).toMatch(/archiveVehicle\(vehicle\.id\)/);
   });
 });

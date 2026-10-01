@@ -42,7 +42,7 @@ export function isTransportFailure(message: string): boolean {
  * compared the suffix with a 12-hex id to decide whether a board was being
  * replaced; the comparison was always true, and it retired the board that had
  * just reconnected (appB:APP-ID). These keep the two shapes apart, and the
- * sync pull uses the suffix test to skip phantom device rows.
+ * sync pull keeps only isDeviceId rows (12 hex), which also skips these.
  * ------------------------------------------------------------------ */
 
 /** True only for a 12-character hex string: a real BatteryBuddy device id. */

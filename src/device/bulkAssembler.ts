@@ -43,8 +43,11 @@ import type { BulkFrame } from './codec';
  *      using it; try again later
  *   3  the stored record failed validation (corrupt point count or seq) - the
  *      board refused to serve a corrupt record rather than splice one
- *   4  the log ring moved under the transfer (a row was appended after the
- *      probe pass) - retry ONCE; the second pass latches a fresh base
+ *   4  the ring moved under the transfer - retry ONCE; the second pass
+ *      latches a fresh base. For Samples it is the log ring (a row overwrote
+ *      one the transfer had not read yet); for ListCranks (firmware 0.28+) a
+ *      crank landed between the probe and send passes, and listCranks
+ *      replaces this text with its own (bleTransport.ts).
  * Anything else is a code this app predates, and says so.
  */
 export function bulkRefusalMessage(code: number, label: string): string {

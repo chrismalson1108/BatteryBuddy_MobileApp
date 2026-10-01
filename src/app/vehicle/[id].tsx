@@ -37,14 +37,14 @@ export default function VehicleScreen() {
   const {
     fleet, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError,
     connectTo, disconnectByUser, reconnectIfIdle, reconnecting, reconnectAttempts, stopReconnecting,
-    refreshFleet, deleteVehicle: removeVehicle,
+    refreshFleet, archiveVehicle,
   } = useApp(useShallow((s) => ({
     fleet: s.fleet, connection: s.connection, telemetry: s.telemetry, liveSoc: s.liveSoc,
     activeDeviceId: s.activeDeviceId, sync: s.sync, syncProgress: s.syncProgress,
     autoSyncError: s.autoSyncError, connectTo: s.connectTo, disconnectByUser: s.disconnectByUser,
     reconnectIfIdle: s.reconnectIfIdle, reconnecting: s.reconnecting,
     reconnectAttempts: s.reconnectAttempts, stopReconnecting: s.stopReconnecting,
-    refreshFleet: s.refreshFleet, deleteVehicle: s.deleteVehicle,
+    refreshFleet: s.refreshFleet, archiveVehicle: s.archiveVehicle,
   })));
   const summary = fleet.find((f) => f.vehicle.id === id);
 
@@ -271,7 +271,7 @@ export default function VehicleScreen() {
           text: 'Archive',
           onPress: async () => {
             try {
-              await removeVehicle(vehicle.id);
+              await archiveVehicle(vehicle.id);
               router.back();
             } catch (e: any) {
               Alert.alert('Could not archive', e?.message ?? String(e));
