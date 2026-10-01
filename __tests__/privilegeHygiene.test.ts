@@ -147,3 +147,34 @@ describe('20261001110000_privilege_hygiene.sql', () => {
     expect(s).not.toContain('create trigger');
   });
 });
+
+/** `table.column -> type` for every `alter table public.<t> add column [if not exists] <c> <type>;`. */
+function addedColumns(sql: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of sql.matchAll(/alter table public\.([a-z_]+) add column (?:if not exists )?([a-z_][a-z0-9_]*) ([a-z ]+?);/g)) {
+    out[`${m[1]}.${m[2]}`] = m[3].trim();
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// appA:APP-02 (cloud half) - the reset cause on every 'up'
+// ---------------------------------------------------------------------------
+describe('20261001120000_link_events_reset_reason.sql', () => {
+  const sql = () => sqlOf('20261001120000_link_events_reset_reason.sql');
+
+  test('link_events gains reset_reason integer and uptime_ms bigint, nullable', () => {
+    const cols = addedColumns(sql());
+    expect(cols['link_events.reset_reason']).toBe('integer');
+    // millis() is u32: 4.29e9 does not fit a signed integer after 24.8 days.
+    expect(cols['link_events.uptime_ms']).toBe('bigint');
+    expect(sql()).not.toMatch(/link_events[^;]*not null/);
+  });
+
+  test('both columns and devices.last_error_code say what the number is', () => {
+    const s = sql();
+    expect(s).toMatch(/comment on column public\.link_events\.reset_reason is '[^']*esp_reset_reason/);
+    expect(s).toMatch(/comment on column public\.link_events\.uptime_ms is '[^']*millis/);
+    expect(s).toMatch(/comment on column public\.devices\.last_error_code is '[^']*esp_reset_reason[^']*status byte 28[^']*0\.26/);
+  });
+});
