@@ -46,6 +46,9 @@ import { isDeviceId, isTransportFailure, remoteDeviceIsFresher } from '../domain
 import { useApp } from '../state/store';
 import { Command, type CrankEvent, type WaveformPoint } from '../device/contract';
 import { selectPaged } from './paged';
+import {
+  SAMPLE_PUSH_OVERLAP_S, LOCATION_PUSH_OVERLAP_S, ESTIMATOR_PUSH_OVERLAP_S, LINK_PUSH_OVERLAP_S, pushSince,
+} from '../domain/syncWindows';
 
 export { isTransportFailure };
 
@@ -573,9 +576,18 @@ export const deviceRow = (d: DB.DeviceRow, ownerId: string): Row => ({
  * means they have to survive losing the phone.
  */
 async function pushEstimatorState(ownerId: string, deviceId: string): Promise<void> {
-  const rows = await DB.estimatorStateForSync(deviceId);
+  // ⚠️ WATERMARKED, AND THAT FIXES TWO THINGS. Every push re-read and re-sent
+  // the whole series (about 5.5 MB/day of identical upserts), and the read
+  // behind it is `LIMIT 5000 ORDER BY read_at ASC` - so past 5000 local rows,
+  // about six months in, the NEWEST readings silently stopped uploading while
+  // the oldest 5000 went up again and again (W1-095). Past a mark the limit
+  // is a page, and a partial push still advances.
+  const mark = await DB.syncWatermark('estimator', deviceId);
+  const rows = await DB.estimatorStateForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
   if (!rows.length) return;
   await upsertChunked('estimator_state', rows.map((r) => estimatorRow(r, ownerId)), 'owner_id,device_id,read_at');
+  // Only after the upsert resolved - a refused group threw above.
+  await DB.setSyncWatermark('estimator', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
 }
 
 /**
@@ -622,9 +634,14 @@ export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string): Row => (
  * monitor broken by a convenience feature.
  */
 async function pushLocations(ownerId: string, deviceId: string): Promise<void> {
-  const fixes = await DB.locationsForSync(deviceId);
+  // A month of driving is ~30,000 fixes, and every one went up on every push
+  // (W1-095). The 24 h overlap is for iOS delivering deferred background fixes
+  // late, stamped with the time they were taken.
+  const mark = await DB.syncWatermark('locations', deviceId);
+  const fixes = await DB.locationsForSync(deviceId, pushSince(mark, LOCATION_PUSH_OVERLAP_S, 0));
   if (!fixes.length) return;
   await upsertChunked('location_points', fixes.map((p) => locationRow(p, ownerId)), 'owner_id,device_id,epoch_s');
+  await DB.setSyncWatermark('locations', deviceId, fixes.reduce((m, p) => Math.max(m, p.epoch_s), mark));
 }
 
 export const locationRow = (p: DB.LocationPoint, ownerId: string): Row => ({
@@ -640,9 +657,16 @@ export const locationRow = (p: DB.LocationPoint, ownerId: string): Row => ({
  * from the reporter's own handset.
  */
 async function pushLinkEvents(ownerId: string, deviceId: string): Promise<void> {
-  const events = await DB.linkEventsForSync(deviceId);
+  // ⚠️ PAST A MARK, OLDEST FIRST, OR THE PUSH STARVES. The read was the newest
+  // 5000 with no lower bound, so a link that flapped for long enough re-sent
+  // the same five thousand rows for ever and never sent the ones beyond them -
+  // for the one table that holds the disconnect evidence (W1-067). With the
+  // mark, 5000 is a page: a partial push advances and the next run continues.
+  const mark = await DB.syncWatermark('link_events', deviceId);
+  const events = await DB.linkEventsForSync(deviceId, pushSince(mark, LINK_PUSH_OVERLAP_S, 0));
   if (!events.length) return;
   await upsertChunked('link_events', events.map((r) => linkEventRow(r, ownerId)), 'owner_id,device_id,epoch_s,event');
+  await DB.setSyncWatermark('link_events', deviceId, events.reduce((m, r) => Math.max(m, r.epoch_s), mark));
 }
 
 type LinkEventForSync = Awaited<ReturnType<typeof DB.linkEventsForSync>>[number];
@@ -710,30 +734,58 @@ export const crankRow = (c: CrankEvent & { batteryId: string | null }, deviceId:
 /**
  * ⚠️ THE WAVEFORM IS THE ONLY THING HERE THAT CANNOT BE RE-COLLECTED, and it
  * lived on one phone. Pushed AFTER the crank rows because waveforms_crank_fk
- * references (owner_id, device_id, seq) - upserting a waveform first fails the
- * foreign key, and chunked upserts mean that failure would land mid-batch.
+ * references (owner_id, device_id, seq) - so only traces whose seq is at or
+ * below the crank mark AFTER this run's summary push are candidates; one whose
+ * summary was refused waits for the next run rather than failing the key.
  *
  * ⚠️ NOT `cranks` FROM THE PUSH ABOVE - THAT IS ONLY THE ONES PAST THE
  * WATERMARK, AND A WAVEFORM IS ALWAYS FETCHED LATER THAN ITS SUMMARY. The
  * crank mark advances the moment the summaries upload; waveforms are
  * deliberately not pulled during a device sync, they are fetched on demand
  * when the user opens an event or taps "Get graph". By then the mark is long
- * past that seq, so the trace - the one artefact this codebase repeatedly
- * calls irreplaceable - was never mirrored at all. Ask the database which
- * waveforms exist locally instead.
+ * past that seq, so a 'waveforms' mark would never see the trace - the one
+ * artefact this codebase repeatedly calls irreplaceable.
+ *
+ * ⚠️ SO THE MIRROR IS ASKED WHICH seqs IT HOLDS, AND ONLY THE REST GO UP. The
+ * previous answer - re-send every local trace and let the upsert skip - was
+ * 1.1-1.3 MB per push today and grew with every trace ever downloaded; the
+ * mirror reported 122 MB/day of waveform bodies against 23 stored traces
+ * (W2-125). It also read the cranks through `listCranksForSyncSince(.., 0,
+ * 1000)`, ASC with LIMIT 1000, so past a thousand cranks the newest traces
+ * were never mirrored at all (W2-126). One extra `select seq` per device per
+ * push buys both. If THAT read fails, the trace push is skipped for this
+ * device and reported - an unanswerable question is never "it has everything".
  */
-async function pushWaveforms(ownerId: string, deviceId: string): Promise<number> {
-  const localWaves = await DB.waveformSeqs(deviceId);
-  const waveRows: Row[] = [];
-  for (const c of await DB.listCranksForSyncSince(deviceId, 0, 1000)) {
-    if (!localWaves.has(c.seq)) continue;
+async function pushWaveforms(sb: any, ownerId: string, deviceId: string, crankMark: number): Promise<number> {
+  const remote = new Set<number>((await selectPaged((from, to) => sb
+    .from('waveforms').select('seq').eq('device_id', deviceId)
+    .order('seq', { ascending: true }).range(from, to))).map((r: any) => Number(r.seq)));
+  const local = await DB.waveformSeqs(deviceId);
+  const candidates = [...local].filter((seq) => !remote.has(seq) && seq <= crankMark).sort((a, b) => a - b);
+
+  // Built one trace at a time and flushed by bytes, so a phone holding
+  // hundreds of traces never has them all serialized in memory at once.
+  let sent = 0;
+  let waveRows: Row[] = [];
+  let bytes = 0;
+  const flush = async () => {
+    sent += await upsertChunked('waveforms', waveRows, 'owner_id,device_id,seq', { maxBytes: WAVEFORM_MAX_BYTES });
+    waveRows = [];
+    bytes = 0;
+  };
+  for (const seq of candidates) {
     // getWaveform rebuilds the axis from the crank's bucket_ms and pre_points,
     // so a re-push repairs a mirror copy the old packer rounded (fw:APP-02).
-    const pts = await DB.getWaveform(deviceId, c.seq);
+    const pts = await DB.getWaveform(deviceId, seq);
     if (!pts?.length) continue;
-    waveRows.push(waveformRow(ownerId, deviceId, c.seq, pts));
+    const row = waveformRow(ownerId, deviceId, seq, pts);
+    const b = JSON.stringify(row).length;
+    if (waveRows.length && bytes + b > WAVEFORM_MAX_BYTES) await flush();
+    waveRows.push(row);
+    bytes += b;
   }
-  return upsertChunked('waveforms', waveRows, 'owner_id,device_id,seq', { maxBytes: WAVEFORM_MAX_BYTES });
+  if (waveRows.length) await flush();
+  return sent;
 }
 
 /**
@@ -778,16 +830,24 @@ export const ocvRow = (o: DB.OcvRow, ownerId: string): Row => ({
  * documented as a window store, not an archive.
  */
 async function pushSamples(ownerId: string, deviceId: string): Promise<number> {
-  const sampleCutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
-  const samples = await DB.listSamples(deviceId, sampleCutoff);
+  // ⚠️ PAST THE MARK MINUS SAMPLE_PUSH_OVERLAP_S, NEVER BELOW THE 30-DAY
+  // FLOOR. The whole window went up on every push - 95.6 MB/day against 1.1 MB
+  // of new rows (W2-125). The overlap is the one path that can insert a row
+  // below the mark after it was set, the reboot refetch, plus an hour; see
+  // syncWindows.ts, and the test that pins it against REBOOT_LOOKBACK_S.
+  const floor = Math.floor(Date.now() / 1000) - 30 * 86400;
+  const mark = await DB.syncWatermark('samples', deviceId);
+  const samples = await DB.listSamples(deviceId, pushSince(mark, SAMPLE_PUSH_OVERLAP_S, floor));
   const sent = await upsertChunked('samples', samples.map((sm) => sampleRow(sm, deviceId, ownerId)), 'owner_id,device_id,epoch_s');
   // ⚠️ RECORDED SO THE PRUNE CANNOT OUTRUN THE UPLOAD. rollupAndPrune deletes
   // raw samples after a fortnight whether or not they ever reached the
   // mirror, so a phone offline for two weeks lost full-resolution data
   // permanently - from the phone AND the cloud, since the cloud never had it.
-  // Only the hourly rollup survived. This is not a watermark for skipping
-  // work on the push (the window is re-sent every time and the upsert makes
-  // that free); it exists purely to tell the pruner what is safe to drop.
+  // Only the hourly rollup survived. The mark is the newest epoch SENT, and it
+  // does two jobs: it tells the pruner what is safe to drop, and it is where
+  // the next push starts (less the overlap). Both need "sent", not "now" - a
+  // mark at wall-clock time would let the pruner delete an hour the board had
+  // not even reported yet.
   if (samples.length) {
     await DB.setSyncWatermark('samples', deviceId,
       samples.reduce((m, sm) => Math.max(m, sm.epoch_s), 0));
@@ -983,13 +1043,14 @@ export async function syncToCloud(): Promise<SyncResult> {
       if (!device || !pushable.has(device.device_id)) continue;
       const id = device.device_id;
 
-      pushedCranks += (await pushCranks(ownerId, id)).sent;
+      const { sent: crankSent, mark: crankMark } = await pushCranks(ownerId, id);
+      pushedCranks += crankSent;
       // ⚠️ THE TRACES IN THEIR OWN try. A refused or timed-out waveform batch
       // used to skip this vehicle's OCV, samples and rollups too - and with
       // the samples mark then frozen, rollupAndPrune stopped deleting and the
       // local samples table grew without bound (W2-126).
       try {
-        pushedWaveforms += await pushWaveforms(ownerId, id);
+        pushedWaveforms += await pushWaveforms(sb, ownerId, id, crankMark);
       } catch (e: any) {
         failures.push(`${v.name} waveforms: ${e?.message ?? String(e)}`);
       }
