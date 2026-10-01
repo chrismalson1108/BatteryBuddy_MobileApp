@@ -19,13 +19,22 @@ measurement, not a plausible one.
 |---|---|---|
 | This repo - app + Supabase | `~/Documents/BatteryBuddy` | `chrismalson1108/BatteryBuddy` `main` |
 | **Firmware (the live one)** | `~/Documents/Senior-Design-2336-BatteryBuddy` | `LukeVoelker/Senior-Design-2336-BatteryBuddy` `main` |
-| PCB (KiCad) | `~/Documents/Senior Design PCB` | `chrismalson1108/BatteryBuddy-Hardware` `v2-changes` |
+| PCB (KiCad) | `~/Documents/Senior Design PCB` | `chrismalson1108/BatteryBuddy-Hardware` `main` (the Mac checkout may be on a local `v2-changes`; the remote had only `main` on 2026-10-01) |
 
-**THERE ARE TWO FIRMWARE TREES AND ONLY ONE SHIPS.** This repo contains
+**THERE ARE TWO FIRMWARE TREES AND ONLY ONE SHIPS.** This repo contained
 `firmware/` - an ESP-IDF prototype, abandoned since 2026-09-24, with no
-`Version.h` and none of the current opcodes. **REMOVED 2026-09-28 in 24488c9**,
-so the trap below is now historical - but the reason it existed is not, and a
-future session that re-adds a firmware directory here recreates it exactly. The firmware on the board is the
+`Version.h` and none of the current opcodes. Its **sources were removed
+2026-09-28 in 24488c9**, but `git add -A` in 2e4552d ("Record JS build 30 as
+published") swept 1,476 of its build products back in. They were removed again
+in 1ac9d34. `git ls-files firmware` must print nothing, and
+`__tests__/repoHygiene.test.ts` fails if it does not.
+
+The root `.gitignore` deliberately does NOT ignore `firmware/`. `.gitignore` is
+an expo-updates fingerprint input, so editing it changes the OTA runtime hash
+and strands every installed build.
+
+The trap is historical; the reason is not. A session that re-adds a firmware
+directory here recreates it exactly. The firmware on the board is the
 **PlatformIO / Arduino** tree in `Senior-Design-2336-BatteryBuddy`. Edit the
 wrong one and it builds, tests, commits, and never reaches the hardware. Check
 `src/Version.h` exists before believing you are in the firmware repo.
@@ -46,6 +55,9 @@ garbage if you are not. When you touch either:
   unchanged where it should be;
 - `__tests__/commandOpcodes.test.ts` pins the opcodes. `ForgetWifi` was once
   `0x0a`, which is `OtaBegin` - sending it would have begun a firmware transfer.
+- `__tests__/fixtures/firmware_vectors.json` holds hex emitted by the FIRMWARE's
+  own packers. The firmware's `test/wire_vectors.cpp` asserts the identical
+  literals, so a change on either side breaks a test on that side.
 
 ## The gate
 
@@ -53,7 +65,15 @@ garbage if you are not. When you touch either:
 npx tsc --noEmit && npx jest
 ```
 
-Shipping the app is an OTA and has two preflights that are not optional:
+CI runs the same gate on every pull request and every push to `main`
+(`.github/workflows/app-test.yml`: `npm ci`, `check-rnmaps-defines.mjs`,
+`tsc --noEmit`, `jest --ci`). It never runs `check-ota-runtime.mjs --record`
+and never calls eas.
+
+Shipping the app is an OTA and has two preflights that are not optional.
+`scripts/ota.sh "message"` runs all four steps below, in order, and runs
+`--record` only if the publish exited 0. `EAS_DRY=1` prints the steps and runs
+none of them.
 
 ```bash
 node scripts/check-rnmaps-defines.mjs   # one byte drifts the EAS fingerprint
@@ -74,6 +94,14 @@ Bump `JS_BUILD` in `src/version.ts` on **every** publish; `check-ota-runtime`
 enforces it. A bare `eas update` with no `--platform` tries to export web, fails,
 and publishes nothing.
 
+⚠️ **SOME EDITS MOVE THE EAS FINGERPRINT, AND AN OTA CANNOT CARRY THEM.**
+Verified: `app.json` version / `ios.buildNumber` / `android.versionCode`,
+`eas.json`, `.gitignore`, and adding or removing a native dependency.
+`package.json` "version" does not. Bundle these into the next native build and
+update `EXPECTED_RUNTIME` deliberately, in its own commit.
+`NSLocalNetworkUsageDescription` in `app.json` is stale (there is no Bonjour or
+mDNS code) and is left for that build.
+
 `patches/expo-modules-jsi+57.0.5.patch` is load-bearing - Xcode 26 rejects
 `SWIFT_RETURNS_RETAINED` on a constructor and the error reads like an SDK
 incompatibility. `patch-package` runs on postinstall; do not delete `patches/`.
@@ -89,8 +117,9 @@ one converter between the two channels.
 Lead-acid terminal voltage only means state of charge after the battery has
 rested. So every figure carries a qualifier (Confirmed / Good / Estimated /
 Rough), and the OCV estimate uses the CDR's three-window extrapolation -
-`V_OCV = (V0*V2 - V1^2) / (V0 - 2*V1 + V2)` over 5-25, 25-45 and 45-65 minutes
-after a five-minute settle - guarded by `looksLikeRelaxation()` so a fit that is
+`V_OCV = (V0*V2 - V1^2) / (V0 - 2*V1 + V2)`, with V0, V1, V2 averaged over 5-25,
+25-45 and 45-65 minutes since the load came off (the first five minutes are a
+discarded settle, not an offset) - guarded by `looksLikeRelaxation()` so a fit that is
 not physically a relaxation curve is **refused rather than published**.
 
 **Never widen a qualifier, loosen that guard, or publish an unguarded number to
@@ -104,6 +133,19 @@ counter integrates it into about 8 % of a 64 Ah battery per day of pure drift,
 producing a state of charge that looks entirely reasonable throughout. Treat
 every current and amp-hour figure as carrying that uncertainty until `zero` has
 been run with the vehicle cable off the busbar.
+
+## Known, accepted risk: the BLE GATT server is unauthenticated
+
+As of 0.28.0 the GATT server has no encryption, bonding or authentication. Any
+BLE central in range can issue every command (clear cranks, reboot, zero the
+current channel, set the clock) and can flash firmware. OTA integrity is a
+client-supplied CRC-32. That is integrity, not authenticity: the release row's
+sha256 is provenance, and nothing in the field checks it.
+
+The two hardenings that shipped stop a malformed client, not an attacker:
+`ota::begin` refuses `crc32 == 0`, and SetTime is refused outside 2020..2100.
+The proposal is in `OPEN_WORK.md`, "D2 - BLE/OTA authentication proposal (not
+built)". Do not describe the board as protected.
 
 ## How to work
 
@@ -147,8 +189,13 @@ axis, OCV with V0/V1/V2 and the fit, the estimator series with the gains split
 into columns, samples, rollups, locations and GPX. That answers the same
 questions as a live query with none of the blast radius.
 
-`npm ci`, `npx tsc --noEmit`, `npx jest`, `git` and `gh` all work, and
-`pip install -U platformio` then `pio run` builds the firmware.
+`npm ci`, `npx tsc --noEmit`, `npx jest` and `git` all work. In the firmware
+repo, `scripts/run_host_tests.sh` needs only g++ and python3.
+`pip install -U platformio` then `pio run` builds the firmware when the proxy
+allows `api.registry.platformio.org`.
+
+Mac-only paths (`~/Documents/...`) are Chris's. A cloud session clones the
+repos itself.
 
 **Branch and PR, never push to `main` on either repo.** Chris cannot review a
 firmware change by reading it - he has to flash it - so every change arrives as
@@ -164,7 +211,7 @@ src/device/   contract.ts  THE normative spec: GATT UUIDs, byte layouts
 src/domain/   chemistry.ts estimation.ts alerts.ts batteryCatalog.ts route.ts
 src/db/       SQLite schema + repository (batteries are a HISTORY, not a field)
 src/app/      expo-router screens     src/ui/ theme + components
-supabase/migrations/   14 files, project nykujnarummkpzvabcqc
+supabase/migrations/   `ls supabase/migrations | wc -l` files, project nykujnarummkpzvabcqc
 scripts/      OTA preflights, App Store Connect, Supabase doctor
 ```
 
@@ -172,17 +219,35 @@ scripts/      OTA preflights, App Store Connect, Supabase doctor
 |---|---|
 | `OPEN_WORK.md` | Every session, first |
 | `docs/AGENT_BRIEF.md` | Setting up a new session or subagent |
-| `docs/ARCHITECTURE.md` | Full design, device contract, estimation spec, risks |
-| `docs/HARDWARE_FINDINGS.md` | **Before trusting a current reading** |
+| `docs/ARCHITECTURE.md` | Design history (2026-08-20), not the spec - what shipped is the table at its top |
+| `docs/HARDWARE_FINDINGS.md` | **Before trusting a current reading.** It was written against the 2026-08-20 schematic. As-built facts are in the firmware repo's HARDWARE_FINDINGS.md and the hardware repo's V2-CHANGE-LIST.md |
+| `docs/REPRODUCE.md` | What a third party can verify, the simultaneity evidence, and what cannot be reproduced |
+| firmware `docs/RESET_INVESTIGATION_2026-10-01.md` | **Before diagnosing a BLE disconnect.** The ~13 s resets are real board resets, cause unproven |
 | `docs/SUPABASE.md` | **Before any `supabase` command** - the CLI defaults to the wrong account on this Mac |
 | `docs/TESTFLIGHT.md` | Shipping a build |
 | `docs/research/` | The six underlying fact-checked reports |
 
-## Facts true on 2026-09-27 that will rot - verify, do not trust
+## Facts that rot - derive them, do not trust this list
 
-- Firmware **0.19.0**; app **JS build 25**; OTA runtime
-  `ae8ceabefd239839664673f23d97da2f8b94ed4a`
+```bash
+grep -E 'kMajor|kMinor|kPatch' src/Version.h   # firmware repo
+grep JS_BUILD src/version.ts                    # this repo
+ls supabase/migrations | wc -l                  # this repo
+cat .last-published-build                       # the last JS build actually published
+```
+
+Snapshot 2026-10-01:
+- The firmware tree is 0.28.0 after the audit pass; 0.27.1 is the last one
+  published.
+- Chris's board runs 0.25.0 and the second board 0.22.0 (the `devices` table).
+- JS build 38 after the audit pass; 37 is the last published.
+- The OTA runtime is `ae8ceabefd239839664673f23d97da2f8b94ed4a`.
 - U3 is a **socketed** `ESP32-DEVKITC-32D` in two 19-pin `PPTC191LFBN-RC`
-  headers, so the module swaps without a PCB revision
-- WiFi is blocked on flash: WiFi + TLS measures 1.888 MB against a 1.5 MB app
-  slot on a 4 MB module (`OPEN_WORK.md` section G)
+  headers, so the module swaps without a PCB revision.
+- WiFi is blocked on flash. The app slot is 1.5 MiB (1,572,864 B).
+  - Firmware 0.19.0 measured 1,321,717 B (84.0 %).
+  - With WiFi, 1,718,637 B (109.3 %).
+  - With WiFi + TLS + HTTPClient, 1,887,965 B (120.0 %).
+
+  WiFi POWER figures anywhere in the docs are datasheet-model estimates, not
+  measurements (`OPEN_WORK.md` section G).
