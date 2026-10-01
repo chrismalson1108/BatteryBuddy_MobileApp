@@ -197,7 +197,10 @@ describe('diagnostics', () => {
     const D = Screen();
     const { text } = await render(<D />);
     expect(text).toContain('task watchdog');
-    expect(text).toContain('main loop was blocked');
+    // Re-pinned from 'main loop was blocked': firmware subscribes BOTH loop()
+    // (main.cpp enableLoopWDT) and the sampler task (Sampler.cpp
+    // esp_task_wdt_add) to the 10 s watchdog, so either can have hung.
+    expect(text).toContain('the main loop or the sampler task');
   });
 
   // The board's own SOH is labelled as the model that produced it, and only

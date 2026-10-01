@@ -33,7 +33,11 @@ const OCV_METHOD_LABEL: Record<number, string> = {
  * fault codes a 12 V engine-bay board actually produces.
  */
 const RESET_CAPTION: Record<number, string> = {
-  6: 'The task watchdog fired: the main loop was blocked for 10 s, so the board restarted itself.',
+  // ⚠️ NOT ONLY THE MAIN LOOP. The firmware subscribes loop() (enableLoopWDT)
+  // AND the sampler task (Sampler.cpp esp_task_wdt_add) to the same 10 s
+  // watchdog, and the reset code does not say which one stalled.
+  6: 'The task watchdog fired: a monitored task (the main loop or the sampler task) was blocked for 10 s, '
+    + 'so the board restarted itself.',
   9: 'Brownout: the supply voltage dipped below what the ESP32 can run on - a deep crank sag or a poor '
     + 'connection at the terminal.',
 };
