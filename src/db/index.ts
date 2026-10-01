@@ -273,21 +273,46 @@ export interface DeviceRow {
   replaced_at: number | null;
 }
 
-export async function upsertDevice(d: Partial<DeviceRow> & { device_id: string }): Promise<void> {
+/** What upsertDevice will write. Everything else on DeviceRow is set by its own function. */
+export type DeviceUpsert = { device_id: string } & Partial<Pick<DeviceRow,
+  'vehicle_id' | 'label' | 'firmware' | 'hardware' | 'transport' | 'peripheral_id' | 'last_seen_at'
+  | 'clock_epoch_s' | 'clock_uptime_ms' | 'free_heap' | 'last_error_code' | 'zeroed'>>;
+
+/**
+ * ⚠️ THE HEALTH COLUMNS ARE WRITTEN, AND NEVER ERASED BY OMISSION. The cloud
+ * pull has always passed clock_epoch_s, clock_uptime_ms, free_heap and
+ * last_error_code here, and the INSERT never named them - so a restore onto a
+ * fresh phone silently dropped what the board had said about itself. Every
+ * column that is an OBSERVATION is COALESCE(excluded.x, devices.x): a caller
+ * that does not mention it (the sync's "our copy is newer, adopt the pairing
+ * facts only" branch, the post-sync last_seen_at touch) leaves it alone, and
+ * a caller that passes null means "I have nothing newer", not "forget it".
+ * transport and last_seen_at are the two exceptions: both are facts about THIS
+ * connection and always current.
+ */
+export async function upsertDevice(d: DeviceUpsert): Promise<void> {
   const t = nowS();
   await (await db()).runAsync(
-    `INSERT INTO devices (device_id,vehicle_id,label,firmware,hardware,transport,peripheral_id,last_seen_at,created_at)
-     VALUES (?,?,?,?,?,?,?,?,?)
+    `INSERT INTO devices (device_id,vehicle_id,label,firmware,hardware,transport,peripheral_id,last_seen_at,
+                          clock_epoch_s,clock_uptime_ms,free_heap,last_error_code,zeroed,created_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(device_id) DO UPDATE SET
-       vehicle_id    = COALESCE(excluded.vehicle_id, devices.vehicle_id),
-       label         = COALESCE(excluded.label, devices.label),
-       firmware      = COALESCE(excluded.firmware, devices.firmware),
-       hardware      = COALESCE(excluded.hardware, devices.hardware),
-       transport     = excluded.transport,
-       peripheral_id = COALESCE(excluded.peripheral_id, devices.peripheral_id),
-       last_seen_at  = excluded.last_seen_at`,
+       vehicle_id      = COALESCE(excluded.vehicle_id, devices.vehicle_id),
+       label           = COALESCE(excluded.label, devices.label),
+       firmware        = COALESCE(excluded.firmware, devices.firmware),
+       hardware        = COALESCE(excluded.hardware, devices.hardware),
+       transport       = excluded.transport,
+       peripheral_id   = COALESCE(excluded.peripheral_id, devices.peripheral_id),
+       last_seen_at    = excluded.last_seen_at,
+       clock_epoch_s   = COALESCE(excluded.clock_epoch_s, devices.clock_epoch_s),
+       clock_uptime_ms = COALESCE(excluded.clock_uptime_ms, devices.clock_uptime_ms),
+       free_heap       = COALESCE(excluded.free_heap, devices.free_heap),
+       last_error_code = COALESCE(excluded.last_error_code, devices.last_error_code),
+       zeroed          = COALESCE(excluded.zeroed, devices.zeroed)`,
     [d.device_id, d.vehicle_id ?? null, d.label ?? null, d.firmware ?? null, d.hardware ?? null,
-     d.transport ?? 'ble', d.peripheral_id ?? null, d.last_seen_at ?? t, t]
+     d.transport ?? 'ble', d.peripheral_id ?? null, d.last_seen_at ?? t,
+     d.clock_epoch_s ?? null, d.clock_uptime_ms ?? null, d.free_heap ?? null,
+     d.last_error_code ?? null, d.zeroed ?? null, t]
   );
 }
 
@@ -762,7 +787,18 @@ export async function getWaveform(deviceId: string, seq: number): Promise<Wavefo
 /* ------------------------------ link events ---------------------------- */
 
 export type LinkEvent = 'down' | 'up';
-export interface LinkEventRow { epoch_s: number; event: LinkEvent; reason: string | null }
+export interface LinkEventRow {
+  epoch_s: number; event: LinkEvent; reason: string | null;
+  /**
+   * On an 'up': esp_reset_reason() as the board reported it at reconnect
+   * (STATUS byte 28, firmware >= 0.26; see src/domain/resetReason.ts for the
+   * names) and its millis(). null = not reported, never 0. An uptime under two
+   * minutes IS a boot, and the reason says what kind - the evidence that tells
+   * "it keeps disconnecting" from "it keeps rebooting".
+   */
+  reset_reason: number | null;
+  uptime_ms: number | null;
+}
 
 /**
  * Record that the phone lost or regained the monitor.
@@ -771,13 +807,18 @@ export interface LinkEventRow { epoch_s: number; event: LinkEvent; reason: strin
  * fire several callbacks inside the same second; without the primary key
  * swallowing those, one drop writes a handful of identical rows and the trip
  * page reports four disconnections that were one.
+ *
+ * `reason` is free text for humans reading a trip; nothing branches on it.
+ * `extra` is the structured part: the reset reason and uptime read from
+ * STATUS on an 'up', which the alerts pass counts (countRecentBoots).
  */
 export async function recordLinkEvent(
   deviceId: string, event: LinkEvent, reason: string | null = null, epochS = nowS(),
+  extra?: { resetReason?: number | null; uptimeMs?: number | null },
 ): Promise<void> {
   await (await db()).runAsync(
-    'INSERT OR IGNORE INTO link_events (device_id,epoch_s,event,reason) VALUES (?,?,?,?)',
-    [deviceId, epochS, event, reason]
+    'INSERT OR IGNORE INTO link_events (device_id,epoch_s,event,reason,reset_reason,uptime_ms) VALUES (?,?,?,?,?,?)',
+    [deviceId, epochS, event, reason, extra?.resetReason ?? null, extra?.uptimeMs ?? null]
   );
 }
 
@@ -785,7 +826,8 @@ export async function listLinkEvents(
   deviceId: string, sinceEpoch: number, untilEpoch = nowS(),
 ): Promise<LinkEventRow[]> {
   return (await db()).getAllAsync<LinkEventRow>(
-    'SELECT epoch_s,event,reason FROM link_events WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC',
+    `SELECT epoch_s,event,reason,reset_reason,uptime_ms FROM link_events
+      WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC`,
     [deviceId, sinceEpoch, untilEpoch]
   );
 }
@@ -1513,9 +1555,10 @@ export async function upsertCloudLocation(p: LocationPoint): Promise<void> {
  * hours of a link that cannot hold, and the newest are the ones worth having.
  */
 export async function linkEventsForSync(deviceId: string, limit = 5000):
-    Promise<{ device_id: string; epoch_s: number; event: string; reason: string | null }[]> {
+    Promise<{ device_id: string; epoch_s: number; event: string; reason: string | null;
+              reset_reason: number | null; uptime_ms: number | null }[]> {
   return (await db()).getAllAsync(
-    `SELECT device_id, epoch_s, event, reason FROM link_events
+    `SELECT device_id, epoch_s, event, reason, reset_reason, uptime_ms FROM link_events
       WHERE device_id = ? ORDER BY epoch_s DESC LIMIT ?`, [deviceId, limit]);
 }
 
