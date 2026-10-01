@@ -117,18 +117,6 @@ export async function setPassword(password: string): Promise<void> {
   if (error) throw error;
 }
 
-/** Whether this account can be signed into with a password at all. */
-export async function hasPassword(): Promise<boolean> {
-  const sb = supabase();
-  if (!sb) return false;
-  const { data } = await sb.auth.getUser();
-  // GoTrue lists the identity providers on the user. An account promoted from
-  // anonymous by updateUser has an 'email' identity whether or not a password
-  // was ever set, so this cannot be answered for certain from the client -
-  // treated as a hint, never as a gate.
-  return (data.user?.identities ?? []).some((i) => i.provider === 'email');
-}
-
 /**
  * Did the link in the email already do it?
  *

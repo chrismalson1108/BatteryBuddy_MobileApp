@@ -78,3 +78,26 @@ describe('computeWeakVerdicts', () => {
     expect(loadWave).toHaveBeenCalledTimes(2);
   });
 });
+
+/**
+ * The history list's heading, which used to call a capped list a total.
+ *
+ * ⚠️ "300 recorded starts" WAS THE QUERY'S LIMIT, NOT A COUNT. The screen asks
+ * for the newest 300, so a vehicle with 900 starts read as having 300
+ * (appB:APP-DEAD, history label).
+ */
+describe('history count label', () => {
+  // Imported from the route for its pure helper only; nothing renders it.
+  jest.doMock('../src/state/store', () => ({ useApp: () => null }));
+  jest.doMock('../src/db', () => ({}));
+  const { historyCountLabel, HISTORY_LIMIT } = require('../src/app/history/[id]');
+
+  it('says "latest" when the list is as long as the query allows', () => {
+    expect(HISTORY_LIMIT).toBe(300);
+    expect(historyCountLabel(300)).toBe('Latest 300 starts');
+  });
+  it('is a real total below the cap', () => {
+    expect(historyCountLabel(12)).toBe('12 recorded starts');
+    expect(historyCountLabel(1)).toBe('1 recorded start');
+  });
+});

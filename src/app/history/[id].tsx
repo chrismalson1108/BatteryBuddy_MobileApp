@@ -20,6 +20,19 @@ import { space, type as T, useTheme } from '../../ui/theme';
  */
 const VERDICTS: VerdictCache = new Map();
 
+/** How many cranks the list asks for: the newest this many. */
+export const HISTORY_LIMIT = 300;
+
+/**
+ * ⚠️ A FULL PAGE IS THE NEWEST N, NOT THE TOTAL. The heading read
+ * "300 recorded starts" for any vehicle with 300 or more, because 300 is the
+ * query's limit (appB:APP-DEAD).
+ */
+export function historyCountLabel(n: number, limit: number = HISTORY_LIMIT): string {
+  if (n >= limit) return `Latest ${limit} starts`;
+  return `${n} recorded start${n === 1 ? '' : 's'}`;
+}
+
 export default function HistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
@@ -67,7 +80,7 @@ export default function HistoryScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const rows = await DB.listCranks(deviceId, 300, summary?.battery?.id ?? null);
+    const rows = await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null);
     setCranks(rows);
     const seqs = await DB.waveformSeqs(deviceId);
     setHaveWave(seqs);
@@ -138,9 +151,9 @@ export default function HistoryScreen() {
                       + `Once starts are spread over ${WEAR_TREND_MIN_DAYS} days or more, the line starts to mean something.`}
                 </Caption>
               </Card>
-              <SectionHeader title={`${cranks.length} recorded starts`} />
+              <SectionHeader title={historyCountLabel(cranks.length)} />
             </View>
-          ) : <SectionHeader title={`${cranks.length} recorded starts`} />
+          ) : <SectionHeader title={historyCountLabel(cranks.length)} />
         }
         renderItem={({ item }) => {
           const r = internalResistance(item);

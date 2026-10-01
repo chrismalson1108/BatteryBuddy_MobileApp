@@ -188,12 +188,6 @@ export function noteLinkUp(): void {
 }
 
 
-/** Has the user granted foreground location? Never prompts. */
-export async function locationGranted(): Promise<boolean> {
-  const { status } = await Location.getForegroundPermissionsAsync();
-  return status === 'granted';
-}
-
 /**
  * Ask once, and only when a drive has actually begun.
  *
