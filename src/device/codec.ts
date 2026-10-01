@@ -549,6 +549,18 @@ export function decodeOtaStatus(bytes: Uint8Array): { state: number; received: n
   };
 }
 
+/** The inverse, for the simulator and the golden vectors. No CRC: the firmware
+ *  sends this packet bare (notifyOtaStatus), 12 bytes, nothing after errLen. */
+export function encodeOtaStatus(s: { state: number; received: number; total: number; errLen: number }): Uint8Array {
+  const b = new Uint8Array(OTA_STATUS_LAYOUT.SIZE);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(OTA_STATUS_LAYOUT.STATE, s.state);
+  dv.setUint32(OTA_STATUS_LAYOUT.RECEIVED, s.received >>> 0, true);
+  dv.setUint32(OTA_STATUS_LAYOUT.TOTAL, s.total >>> 0, true);
+  dv.setUint8(OTA_STATUS_LAYOUT.ERR_LEN, s.errLen);
+  return b;
+}
+
 /**
  * The raw estimator accumulators, SIZE.RAW_STATE bytes (see the length note
  * inside for the three older sizes).
