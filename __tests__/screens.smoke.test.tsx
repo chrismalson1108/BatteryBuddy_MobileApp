@@ -140,6 +140,7 @@ const ROUTES = [
   '../src/app/history/[id]',
   '../src/app/(tabs)/trips',
   '../src/app/(tabs)/index',
+  '../src/app/problems',
 ];
 
 beforeAll(async () => {
@@ -499,5 +500,51 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     patchFixtureDevice({ firmware: '0.27.0', last_error_code: 1 });
     const { text: t2 } = await render(<V />);
     expect(t2).not.toContain('Last reported restart');
+  });
+});
+
+describe('problems - Settings -> Problems & events (JS build 40)', () => {
+  const Screen = () => require('../src/app/problems').default;
+
+  it('lists app errors and board restarts, newest first, and filters by category', async () => {
+    const now = Date.now();
+    await DB.insertAppEvent({
+      id: 'smoke-1', epoch_ms: now - 60_000, category: 'sync', severity: 'error', code: 'sync.failed',
+      message: 'Downloading from the board failed: GATT timeout', detail: 'bulk Samples stalled',
+      device_id: FIX.deviceId, js_build: 40, firmware: '0.29.1',
+    });
+    await DB.recordLinkEvent(FIX.deviceId, 'up', 'boot=TASK_WDT', Math.floor(now / 1000) - 30,
+      { resetReason: 6, uptimeMs: 11_000 });
+    const P = Screen();
+    const { tree, text } = await render(<P />);
+    expect(text).toContain('Downloading from the board failed: GATT timeout');
+    expect(text).toContain('Board restarted');
+    // Newest first: the restart (30 s ago) above the sync failure (60 s ago).
+    expect(text.indexOf('Board restarted')).toBeLessThan(text.indexOf('Downloading from the board failed'));
+
+    const syncChip = tree.root.findAll((n) => n.props?.testID === 'problems-filter-sync' && typeof n.props?.onPress === 'function')[0];
+    await act(async () => { syncChip.props.onPress(); });
+    await settle();
+    const filtered = textOf(tree.toJSON());
+    expect(filtered).toContain('Downloading from the board failed');
+    expect(filtered).not.toContain('Board restarted');
+  });
+
+  it('opening the screen marks everything seen', async () => {
+    await DB.setSyncWatermark('problems:seen', '', 0);
+    const P = Screen();
+    await render(<P />);
+    expect(await DB.syncWatermark('problems:seen', '')).toBeGreaterThan(0);
+  });
+});
+
+describe('diagnostics - Problems & events link', () => {
+  it('the Last reset card links to every restart and problem', async () => {
+    const D = require('../src/app/diagnostics').default;
+    const { tree } = await render(<D />);
+    const btn = tree.root.findAll((n) => n.props?.label === 'See every restart and problem' && typeof n.props?.onPress === 'function')[0];
+    expect(btn).toBeDefined();
+    await act(async () => { btn.props.onPress(); });
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith('/problems');
   });
 });

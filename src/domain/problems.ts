@@ -1,0 +1,184 @@
+/**
+ * Settings -> Problems & events: one timeline from two tables.
+ *
+ * app_events is what the APP saw go wrong (eventLog.ts). link_events is the
+ * phone's record of the board coming and going, and from firmware 0.26 the
+ * board's own reset reason, and from 0.29 its crash report.
+ *
+ * ⚠️ ONE ENTRY PER BOARD RESTART, NOT PER 'up' ROW. The crash report is fixed
+ * for the life of a boot and is written on every 'up' inside it, and a board
+ * that resets mid-sync often reconnects two or three times in its first two
+ * minutes. Each such row implies the same boot INSTANT (epoch_s - uptime);
+ * rows within BOOT_SAME_S of one are that boot - the rule countRecentBoots in
+ * db/index.ts already uses for the "keeps restarting" alert, so the two
+ * cannot disagree about how many restarts there were.
+ *
+ * Pure: no database, no clock, no React. Tested in __tests__/problems.test.ts.
+ */
+import type { AppEventRow, AppEventCategory, AppEventSeverity, LinkEventRow } from '../db';
+import { describeLastReset, lastResetFromColumns } from './crashReport';
+import { isRecentBoot, resetReasonLabel } from './resetReason';
+
+export type ProblemCategory = AppEventCategory;
+export type ProblemSeverity = AppEventSeverity;
+
+export interface ProblemEntry {
+  /** Stable across rebuilds of the list, for React keys and "expanded". */
+  key: string;
+  atMs: number;
+  category: ProblemCategory;
+  severity: ProblemSeverity;
+  title: string;
+  /** The detail lines shown when the entry is expanded, and in the share text. */
+  detail: string[];
+  deviceId: string | null;
+  /** The device's name when known, else null. */
+  deviceName: string | null;
+}
+
+export const BOOT_SAME_S = 10;
+
+export const CATEGORY_LABELS: Readonly<Record<ProblemCategory, string>> = {
+  board: 'Board',
+  connection: 'Connection',
+  sync: 'Sync',
+  cloud: 'Cloud',
+  firmware: 'Firmware',
+  app: 'App',
+};
+
+export type LinkRowWithDevice = LinkEventRow & { device_id: string };
+
+function appEntry(e: AppEventRow, names: ReadonlyMap<string, string>): ProblemEntry {
+  const detail: string[] = [];
+  if (e.detail) detail.push(...e.detail.split('\n').filter((l) => l.trim() !== ''));
+  const ctx = [`code ${e.code}`];
+  if (e.js_build != null) ctx.push(`app build ${e.js_build}`);
+  if (e.firmware) ctx.push(`firmware ${e.firmware}`);
+  // The board id is not repeated here: the screen and the share text both
+  // name the board from deviceId already.
+  detail.push(ctx.join(' · '));
+  return {
+    key: `app:${e.id}`,
+    atMs: e.epoch_ms,
+    category: e.category,
+    severity: e.severity,
+    title: e.message,
+    detail,
+    deviceId: e.device_id,
+    deviceName: e.device_id ? names.get(e.device_id) ?? null : null,
+  };
+}
+
+/** A restart entry from the FIRST 'up' row of a boot. */
+function restartEntry(r: LinkRowWithDevice, bootS: number, names: ReadonlyMap<string, string>,
+  firmware: string | null): ProblemEntry {
+  const report = lastResetFromColumns(r);
+  let title: string;
+  let severity: ProblemSeverity;
+  const detail: string[] = [];
+  if (report) {
+    const d = describeLastReset(report);
+    title = `Board restarted: ${d.title}`;
+    severity = d.fault ? 'error' : 'info';
+    detail.push(...d.lines);
+    if (d.instruction) detail.push(d.instruction);
+  } else if (r.reset_reason != null && r.reset_reason > 0) {
+    const l = resetReasonLabel(r.reset_reason, firmware);
+    title = `Board restarted: ${l.label}`;
+    severity = l.fault ? 'error' : 'info';
+    detail.push('This firmware reports why it reset but not what it was doing; 0.29.0 and later say which task stalled.');
+  } else {
+    title = 'Board restarted';
+    severity = 'info';
+    detail.push('The board did not say why (firmware before 0.26 sends no reason).');
+  }
+  detail.push(`Up ${Math.round((r.uptime_ms ?? 0) / 1000)} s when the phone reconnected.`);
+  if (r.reason) detail.push(r.reason);
+  return {
+    key: `boot:${r.device_id}:${Math.round(bootS)}`,
+    atMs: Math.round(bootS * 1000),
+    category: 'board',
+    severity,
+    title,
+    detail,
+    deviceId: r.device_id,
+    deviceName: names.get(r.device_id) ?? null,
+  };
+}
+
+function linkEntry(r: LinkRowWithDevice, names: ReadonlyMap<string, string>): ProblemEntry {
+  const down = r.event === 'down';
+  return {
+    key: `link:${r.device_id}:${r.epoch_s}:${r.event}`,
+    atMs: r.epoch_s * 1000,
+    category: 'connection',
+    severity: down ? 'warning' : 'info',
+    title: down ? 'Lost the connection to the board' : 'Reconnected to the board',
+    detail: r.reason ? [r.reason] : [],
+    deviceId: r.device_id,
+    deviceName: names.get(r.device_id) ?? null,
+  };
+}
+
+/**
+ * The whole timeline, newest first.
+ *
+ * `names` maps device_id -> vehicle or device name; `firmware` maps
+ * device_id -> the firmware it last reported (for pre-0.29 reset labels).
+ */
+export function buildTimeline(
+  appEvents: readonly AppEventRow[],
+  linkRows: readonly LinkRowWithDevice[],
+  names: ReadonlyMap<string, string> = new Map(),
+  firmware: ReadonlyMap<string, string | null> = new Map(),
+): ProblemEntry[] {
+  const out: ProblemEntry[] = appEvents.map((e) => appEntry(e, names));
+
+  // Boots are found oldest-first per device, so the first row of a boot is
+  // the one that carries it.
+  const ups = linkRows
+    .filter((r) => r.event === 'up' && isRecentBoot(r.uptime_ms ?? null))
+    .slice()
+    .sort((a, b) => a.epoch_s - b.epoch_s);
+  const lastBoot = new Map<string, number>();
+  const bootRows = new Set<LinkRowWithDevice>();
+  for (const r of ups) {
+    const bootS = r.epoch_s - (r.uptime_ms ?? 0) / 1000;
+    const prev = lastBoot.get(r.device_id);
+    bootRows.add(r);
+    if (prev != null && bootS - prev <= BOOT_SAME_S) continue;
+    lastBoot.set(r.device_id, bootS);
+    out.push(restartEntry(r, bootS, names, firmware.get(r.device_id) ?? null));
+  }
+
+  // Every 'down', and every 'up' that is NOT a fresh boot (a radio drop and
+  // recovery). An 'up' that is part of a boot is already said by the restart.
+  for (const r of linkRows) {
+    if (r.event === 'up' && bootRows.has(r)) continue;
+    out.push(linkEntry(r, names));
+  }
+
+  return out.sort((a, b) => b.atMs - a.atMs || a.key.localeCompare(b.key));
+}
+
+export function filterTimeline(entries: readonly ProblemEntry[], category: ProblemCategory | 'all'): ProblemEntry[] {
+  return category === 'all' ? entries.slice() : entries.filter((e) => e.category === category);
+}
+
+/** How many entries are newer than the last time the screen was opened. Info rows do not count. */
+export function countNew(entries: readonly ProblemEntry[], seenMs: number): number {
+  return entries.filter((e) => e.atMs > seenMs && e.severity !== 'info').length;
+}
+
+/** Plain text for Share: newest first, one block per entry. */
+export function timelineText(entries: readonly ProblemEntry[], fmt: (ms: number) => string, max = 200): string {
+  const shown = entries.slice(0, max);
+  const blocks = shown.map((e) => {
+    const head = `${fmt(e.atMs)}  [${CATEGORY_LABELS[e.category]} · ${e.severity}]  ${e.title}`;
+    const who = e.deviceName ?? e.deviceId;
+    return [head, ...(who ? [`  board: ${who}`] : []), ...e.detail.map((l) => `  ${l}`)].join('\n');
+  });
+  const more = entries.length > shown.length ? `\n\n(${entries.length - shown.length} older entries not included)` : '';
+  return `BatteryBuddy problems & events\n\n${blocks.join('\n\n')}${more}`;
+}

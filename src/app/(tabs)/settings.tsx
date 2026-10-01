@@ -16,6 +16,8 @@ import { exportCsv } from '../../lib/export';
 import { isCloudConfigured } from '../../lib/supabase';
 import { accountState, type AccountState } from '../../lib/account';
 import type { SyncResult } from '../../lib/sync';
+import { loadTimeline, seenMs } from '../../lib/problemsData';
+import { countNew } from '../../domain/problems';
 
 /** "1 crank trace", "2 crank traces"; null for zero. */
 function count(n: number, one: string, many = `${one}s`): string | null {
@@ -84,6 +86,14 @@ export default function SettingsScreen() {
   // email on the account screen - telling them the thing they had fixed was
   // still broken, in red, directly under the button they had used to fix it.
   useFocusEffect(useCallback(() => { void accountState().then(setAccount); }, []));
+  // Problems & events: how many errors and warnings arrived since the screen
+  // was last opened. Re-read on focus, like the account state above.
+  const [problems, setProblems] = useState<{ total: number; fresh: number } | null>(null);
+  useFocusEffect(useCallback(() => {
+    void Promise.all([loadTimeline(), seenMs()])
+      .then(([list, seen]) => setProblems({ total: list.length, fresh: countNew(list, seen) }))
+      .catch(() => setProblems(null));
+  }, []));
 
   const doExport = async () => {
     setBusy(true);
@@ -286,7 +296,25 @@ export default function SettingsScreen() {
           </>
         ) : null}
 
-                <SectionHeader title="About" />
+        {/* At the bottom, by request: where to look when something went wrong. */}
+        <SectionHeader title="Problems & events" />
+        <Card>
+          <Body dim>
+            Board restarts and crashes, connection drops, failed downloads and uploads, firmware updates and app
+            errors, with the detail of each.
+          </Body>
+          {problems && problems.fresh > 0 ? (
+            <Caption style={{ color: t.bad, marginTop: space.sm }}>
+              {problems.fresh} new problem{problems.fresh === 1 ? '' : 's'} since you last looked.
+            </Caption>
+          ) : problems ? (
+            <Caption style={{ marginTop: space.sm }}>Nothing new since you last looked.</Caption>
+          ) : null}
+          <Button label="Open problems & events" variant="secondary" style={{ marginTop: space.md }}
+            onPress={() => router.push('/problems')} />
+        </Card>
+
+        <SectionHeader title="About" />
         <Card>
           <View style={{ alignItems: 'center', paddingVertical: space.md }}>
             <Wordmark size={21} />

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollView, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
+import { useRouter } from 'expo-router';
 
 import { useApp } from '../state/store';
 import { SimTransport } from '../device/simTransport';
@@ -729,6 +730,7 @@ function fmtDuration(sec: number): string {
 /** DeviceInfo bytes 16-29, in words (src/domain/crashReport.ts writes them). */
 function LastResetCard({ info }: { info: DeviceInfo }) {
   const t = useTheme();
+  const router = useRouter();
   const d = describeLastReset(info.lastReset);
   return (
     <>
@@ -747,6 +749,8 @@ function LastResetCard({ info }: { info: DeviceInfo }) {
           </>
         )}
         {d.fault ? <Caption style={{ color: t.bad }}>That reset was a fault, not a restart anyone asked for.</Caption> : null}
+        <Button label="See every restart and problem" variant="ghost" style={{ marginTop: space.md }}
+          onPress={() => router.push('/problems')} />
       </Card>
     </>
   );

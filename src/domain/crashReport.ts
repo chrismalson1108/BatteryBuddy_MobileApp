@@ -182,3 +182,39 @@ export function lastResetSummary(r: LastReset | null | undefined): string {
   }
   return parts.join(' ');
 }
+
+/**
+ * The inverse of crashColumns: a stored 'up' row's crash report, or null when
+ * the board did not send one (crash_flags NULL or PRESENT clear). The inverse
+ * of db/index.ts crashColumns, kept here so the domain never imports the DB. Used by the
+ * Problems & events timeline to describe a restart with describeLastReset().
+ */
+export interface CrashColumns {
+  reset_reason?: number | null; crash_flags?: number | null; loop_phase?: number | null;
+  ble_phase?: number | null; sampler_phase?: number | null; bulk_op?: number | null;
+  exc_pc?: number | null; ds_since_connect?: number | null; ds_since_bulk?: number | null;
+}
+
+export function lastResetFromColumns(r: CrashColumns): LastReset | null {
+  const f = r.crash_flags;
+  if (f == null || (f & CrashFlag.PRESENT) === 0) return null;
+  const sec = (ds: number | null) => (ds == null ? null : ds / 10);
+  return {
+    resetReason: r.reset_reason ?? null,
+    flags: f,
+    coreSummaryOk: (f & CrashFlag.CORE_SUMMARY_OK) !== 0,
+    crumbsValid: (f & CrashFlag.CRUMBS_VALID) !== 0,
+    starvedLoop: (f & CrashFlag.STARVED_LOOP) !== 0,
+    starvedSampler: (f & CrashFlag.STARVED_SAMPLER) !== 0,
+    starvedIdle0: (f & CrashFlag.STARVED_IDLE0) !== 0,
+    coredumpStale: (f & CrashFlag.COREDUMP_STALE) !== 0,
+    wasConnected: (f & CrashFlag.WAS_CONNECTED) !== 0,
+    loopPhase: r.loop_phase ?? 0,
+    blePhase: r.ble_phase ?? 0,
+    samplerPhase: r.sampler_phase ?? 0,
+    bulkOp: r.bulk_op ?? 0,
+    excPc: r.exc_pc ?? null,
+    sinceConnectS: sec(r.ds_since_connect ?? null),
+    sinceBulkS: sec(r.ds_since_bulk ?? null),
+  } as LastReset;
+}

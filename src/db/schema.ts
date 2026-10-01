@@ -712,4 +712,36 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE link_events ADD COLUMN ds_since_connect INTEGER;
   ALTER TABLE link_events ADD COLUMN ds_since_bulk INTEGER;
   `,
+
+  /* v19 - the app's own failures, which it recorded nowhere (JS build 40).
+   *
+   * ⚠️ BEFORE THIS, EVERY APP-SIDE FAILURE LIVED IN MEMORY OR NOWHERE.
+   * autoSyncError and cloudError were zustand state, an OTA failure was the
+   * firmware screen's component state, a telemetry frame that would not
+   * decode was dropped in a bare catch, and no JS exception was caught at
+   * all - so "it stopped syncing yesterday" could not be answered after the
+   * app restarted. Settings -> Problems & events reads this table beside
+   * link_events (src/domain/problems.ts).
+   *
+   * category: board | connection | sync | cloud | firmware | app.
+   * severity: error | warning | info. code is a stable machine code
+   * (e.g. 'sync.failed'); message is for a person; detail is free text.
+   * js_build and firmware are stamped at write time, because "which build
+   * was running" is the first question about any failure. Bounded by
+   * pruneAppEvents (90 days / 5,000 rows); pushed to public.app_events. */
+  `
+  CREATE TABLE IF NOT EXISTS app_events (
+    id        TEXT    PRIMARY KEY,
+    epoch_ms  INTEGER NOT NULL,
+    category  TEXT    NOT NULL,
+    severity  TEXT    NOT NULL,
+    code      TEXT    NOT NULL,
+    message   TEXT    NOT NULL,
+    detail    TEXT,
+    device_id TEXT,
+    js_build  INTEGER,
+    firmware  TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_app_events_time ON app_events(epoch_ms);
+  `,
 ];

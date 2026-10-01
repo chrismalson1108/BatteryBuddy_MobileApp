@@ -386,6 +386,49 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
+### DONE 2026-10-01 - Settings -> "Problems & events" (JS build 40, update group 054dbe2f, migration 20261001233700 applied first)
+
+> **Asked 2026-10-01:** "in the mobile app, if there's a crash or error, where would I see it? ... a separate
+> page in the settings at the very bottom that has errors ... that reads also the crashes." Then: "go ahead and
+> implement this ... test it in the iOS simulator ... plan, test, simulate ... then push it live."
+
+The app recorded almost none of its own failures (firmware repo docs/LINK_RISK_REGISTER.md, Part 6 C4):
+autoSyncError and cloudError lived in memory, OTA failures in component state, telemetry decode errors were
+dropped, and no JS exception was caught anywhere. Board restarts were in link_events but shown only as the
+latest one. This is register items B3 (app event log) and B4 (one timeline).
+
+1. **Local table `app_events` (SQLite v19)**: id, epoch_ms, category (board / connection / sync / cloud /
+   firmware / app), severity (error / warning / info), code (stable machine code), message (plain English),
+   detail (text), device_id, js_build, firmware. Capped: 90 days or 5,000 rows.
+2. **`src/lib/eventLog.ts` `logEvent()`**: never throws and is never awaited on a critical path; truncates;
+   rate-limits a repeating code to one row a minute and counts the repeats into the next row.
+3. **Recorded**: board sync failures and missed traces, RawState decode failures, cloud push failures, firmware
+   update failed / unconfirmed / reverted / verified, connect failures, telemetry decode failures, swallowed
+   local writes, every JS exception (global handler, written synchronously when it is fatal) and every screen
+   crash (expo-router ErrorBoundary).
+4. **Timeline** = `app_events` + `link_events`, one list: a board restart is ONE entry per boot (the crash
+   report repeats on every reconnect within a boot), described with the existing describeLastReset().
+5. **Screen `/problems`**: newest first, filters (All / Board / Connection / Sync / Cloud / Firmware / App),
+   tap to expand the detail, Share as text. Settings gets a bottom "Problems & events" card with the count of
+   new entries since last opened; Diagnostics' Last reset card links to it.
+6. **Cloud**: `public.app_events` (owner RLS), pushed past a watermark like link_events. Migration applied
+   BEFORE the OTA.
+7. **Tests** before each piece: logEvent, the DB functions, the timeline builder, the cloud row mapping, the
+   screen smoke test; cloudSchemaDrift and resetAll cover the new table by construction.
+8. **iOS simulator**: build the dev client, force an error of each kind, confirm each appears on the page and in
+   the local table. Then restore the react-native-maps fingerprint byte, run the gate, apply the migration,
+   publish build 40.
+
+**Result.** All of 1-8 shipped. Simulator (iOS 26.3, existing Debug dev client, no native change): every
+recording path exercised with a temporary dev-only harness that was not committed, each row read back from the
+app's SQLite file; the ErrorBoundary screen and Try again work; Share opens. Found and fixed in the simulator:
+the severity tag pushed off the card by a vehicle name; a refused cloud push logging a row a minute (now one per
+15 minutes); a "(tabs)" back label; a duplicated board id. The simulator app was uninstalled before the
+migration so its test rows could not reach the account. `expo start` rewrote `.gitignore` (a fingerprint
+input); reverted before publishing. Not built: the board-side journal (register B1), which needs the flash
+owner (S1) first. Other pushed screens still show a "(tabs)" back label (pre-existing, not fixed here).
+
+
 ### PLAN agreed 2026-09-25 — raw data, reclaim, reboot, export
 
 Four workstreams. Order is by dependency, not by size: nothing can be exported
