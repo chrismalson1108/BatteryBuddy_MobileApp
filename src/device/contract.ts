@@ -3,7 +3,7 @@
  * firmware and this app. Changing anything here means changing firmware too.
  *
  * Hardware this is written against (BatteryBuddy V1, traced from the KiCad netlist):
- *   MCU   ESP32-WROOM-32E (DevKitC) — WiFi b/g/n + BLE 4.2
+ *   MCU   ESP32-WROOM-32D on a socketed ESP32-DEVKITC-32D (U3) — WiFi b/g/n + BLE 4.2
  *   ADC   TI ADS131M02 — 2ch, 24-bit, simultaneous-sampling, VSPI
  *           MOSI=GPIO23  MISO=GPIO19  SCLK=GPIO18  CS=GPIO5  DRDY=GPIO4
  *           AIN0 = current  (MAX40056 bidirectional CSA across the shunt)
@@ -637,10 +637,11 @@ export interface DeviceInfo {
    * SPI flash on the module, in MB. 0 on firmware before 0.19.0.
    *
    * ⚠️ IT DECIDES WHETHER WiFi IS POSSIBLE AT ALL. The image with WiFi + TLS
-   * measures 1.888 MB against a 1.5 MB app slot on a 4 MB part, so a 4 MB
-   * module cannot carry it with dual OTA. The module is SOCKETED (U3 is an
-   * ESP32-DevKitC on 19-pin headers), so this can change without touching the
-   * PCB - which makes it worth reporting rather than assuming.
+   * measures 1,887,965 B (1.80 MiB) against the 1.5 MiB (1,572,864 B) slot,
+   * so a 4 MB module cannot carry it with dual OTA. The module is SOCKETED
+   * (U3 is an ESP32-DEVKITC-32D on two 19-pin headers), so this can change
+   * without touching the PCB - which makes it worth reporting rather than
+   * assuming.
    */
   flashMb: number;
   /**
