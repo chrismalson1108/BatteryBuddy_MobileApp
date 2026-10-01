@@ -31,11 +31,17 @@ describe('a missing sensor and a zero reading must stay distinguishable', () => 
   });
 });
 
-describe('the diagnostics screen warns on an impossible voltage', () => {
+describe('[source-text] the diagnostics screen warns on an impossible voltage', () => {
   const src = readFileSync(join(__dirname, '..', 'src', 'app', 'diagnostics.tsx'), 'utf8');
 
-  it('triggers on an exact 0 and not on null', () => {
-    expect(src).toContain('telemetry.volts === 0');
+  // ⚠️ RE-PINNED (cross:X-11 item 4, lead amendment B14): the predicate moved
+  // out of the screen into src/domain/impossibleReading.ts, where
+  // impossibleVoltage.test.ts tests WHAT it decides (exact 0 -> true, null ->
+  // false, 0.0001 -> false). This grep used to look for the inline
+  // `telemetry.volts === 0`; it now only checks the screen asks the tested
+  // predicate, which is all a grep can honestly claim.
+  it('triggers through the tested predicate', () => {
+    expect(src).toContain('isImpossibleVoltage(');
   });
 
   // ⚠️ CURRENT MUST NOT BE IN THE CONDITION. Engine off, parasitic draw through

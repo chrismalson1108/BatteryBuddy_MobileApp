@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
 import { SimTransport } from '../device/simTransport';
+import { isImpossibleVoltage } from '../domain/impossibleReading';
 import { SCENARIOS, type SimScenario } from '../device/simEngine';
 import { Command, OcvMethod, TFlag, WifiState, type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
@@ -198,23 +199,9 @@ export default function DiagnosticsScreen() {
               </Caption>
               {/* ⚠️ AN IMPOSSIBLE READING SHOULD SAY SO, because this screen
                   otherwise renders it as a fact and a person spends an hour
-                  suspecting the firmware. 0.0000 V is not a plausible
-                  measurement: the monitor is POWERED from the node its divider
-                  taps, so if it is talking to us at all, B+ is present.
-
-                  It is also distinguishable from a missing sensor, and the
-                  distinction is the whole diagnosis. volts() returns NAN when
-                  !haveData_, the firmware sends INT32_MIN for that, and the
-                  decoder maps it to null which renders as "—". So a numeric
-                  0.0000 means the ADC answered, the frame passed CRC, and it
-                  converted zero counts — the chip and the SPI bus are fine and
-                  the fault is in the analog path to AIN1.
-
-                  Current is NOT included in this check: engine off, a few tens
-                  of mA of parasitic draw through a ~100 uOhm shunt is single-
-                  digit microvolts, so 0.0000 A at rest is correct and flagging
-                  it would cry wolf on every healthy board. */}
-              {telemetry.volts === 0 ? (
+                  suspecting the firmware. isImpossibleVoltage explains why an
+                  exact 0 V (and never 0 A, and never a missing "—") is one. */}
+              {isImpossibleVoltage(telemetry) ? (
                 <>
                   <Divider />
                   <Caption style={{ color: t.bad }}>

@@ -11,6 +11,14 @@
  */
 import { readFileSync } from 'node:fs';
 
+// Imported for the pure rateLine only; nothing here renders the screen.
+jest.mock('../src/db', () => ({}));
+jest.mock('../src/state/store', () => ({ useApp: () => null }));
+jest.mock('../src/lib/firmwareUpdate', () => ({}));
+jest.mock('expo-router', () => ({}));
+
+import { rateLine } from '../src/app/firmware';
+
 const SRC = readFileSync('src/app/firmware.tsx', 'utf8');
 
 /**
@@ -25,7 +33,10 @@ const COPY = SRC
   .replace(/\/\*[\s\S]*?\*\//g, '')          // /* block comments */
   .replace(/^\s*\/\/[^\n]*$/gm, '');          // // line comments
 
-describe('the screen answers the question instead of leaving it to the user', () => {
+// ⚠️ [source-text] (cross:X-11 item 4): these read the screen's source, so they
+// prove the branches and the copy exist, not that a render reaches them. Only
+// rateLine is a pure function; it is tested on its output below.
+describe('[source-text] the screen answers the question instead of leaving it to the user', () => {
   test('it reconnects by itself after the reboot', () => {
     // It used to stop at "restarting" and leave the user to reconnect by hand
     // and compare version numbers, having had everything needed to answer.
@@ -57,7 +68,7 @@ describe('the screen answers the question instead of leaving it to the user', ()
   });
 });
 
-describe('the time it claims', () => {
+describe('[source-text] the time it claims', () => {
   test('no fixed promise of ninety seconds anywhere', () => {
     // The original copy said "about a minute and a half". The real transfer is
     // nearer three minutes, and an estimate at half the real time turns a
@@ -72,5 +83,20 @@ describe('the time it claims', () => {
     expect(SRC).toContain('function rateLine');
     expect(SRC).toMatch(/s\.sent < 8192/);
     expect(COPY).toContain('rateLine(install)');
+  });
+});
+
+describe('rateLine, on what it prints', () => {
+  const t0 = 1_000_000;
+  it('says nothing measured below 8 KB, however long it has run', () => {
+    expect(rateLine({ sent: 8191, total: 1_300_000, startedAt: t0 }, t0 + 60_000)).toBe('Starting…');
+  });
+  it('says nothing measured in the first three seconds', () => {
+    expect(rateLine({ sent: 20_000, total: 1_300_000, startedAt: t0 }, t0 + 2_000)).toBe('Starting…');
+  });
+  it('extrapolates from the measured rate once it has enough', () => {
+    // 102,400 B in 20 s = 5.0 KB/s; 1,331,200 B left at 5,120 B/s = 260 s.
+    expect(rateLine({ sent: 102_400, total: 1_433_600, startedAt: t0 }, t0 + 20_000))
+      .toBe('5.0 KB/s  ·  about 4 min 20s left');
   });
 });
