@@ -24,6 +24,7 @@ import { MAX_OCV_SEED_AGE_S, baselineFromCranks, computeSoh, displaySoh, initial
 import { evaluateAlerts } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
+import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -773,6 +774,17 @@ export const useApp = create<AppState>((set, get) => ({
       let raw: Awaited<ReturnType<typeof transport.readRawState>> | null = null;
       try { raw = await transport.readRawState(); } catch { /* pre-0.9.0 board */ }
 
+      // ⚠️ HEALTH IS REFRESHED PER SYNC, NOT ONCE PER CONNECT. Uptime going
+      // backwards between two syncs is the one unambiguous reboot signal, and
+      // free heap falling across a session is the leak signal; a single read
+      // at connect can show neither. The firmware repacks STATUS on every
+      // telemetry push, so this is one 40-byte characteristic read and never
+      // fails the sync around it (appA:APP-02 item 6).
+      try {
+        const st = await transport.readStatus();
+        await DB.setDeviceHealth(activeDeviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+      } catch { /* an older board, or a read that failed - the sync does not care */ }
+
       const seenReboots = await DB.maxRebootsSeen(activeDeviceId);
       const lastSamples = await DB.listSamples(activeDeviceId, Math.floor(Date.now() / 1000) - 90 * 86400);
       const sinceEpoch = sampleFetchSince({
@@ -982,8 +994,15 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     if (get().transport !== transport) return;      // already handled this drop
 
     if (activeDeviceId) {
+      // ⚠️ NEVER NULL. 712 of 712 live rows had reason NULL because every real
+      // drop arrives as 'disconnected' with no error from the stack, and NULL
+      // is indistinguishable from "nobody wrote one". The text is for a human
+      // reading a trip and nothing branches on it; the board's own account of
+      // a reset goes on the next 'up' row, which is the only place it can be
+      // read (W1-082, W1-026).
       void DB.recordLinkEvent(
-        activeDeviceId, 'down', s.phase === 'error' ? s.message : null,
+        activeDeviceId, 'down',
+        s.phase === 'error' ? s.message : 'link lost; BLE stack gave no error',
       ).catch(() => { /* a lost breadcrumb must not break reconnection */ });
     }
     // ⚠️ THE WATCHER IS DELIBERATELY LEFT RUNNING. stopTracking() lives in
@@ -1209,29 +1228,55 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     }
   });
 
-  // ⚠️ THE UPTIME USED TO BE THE LITERAL 0. clock_uptime_ms exists so past
-  // cranks can be dated after the fact and resolveEpoch() does exactly that -
-  // against a zero, which makes every resolution wrong by the board's whole
-  // uptime. It is also the only way to tell a REBOOT from a DROPPED LINK,
-  // which is the question Luke's mid-transfer disconnects turn on: uptime
-  // going backwards between two syncs is a reboot and nothing else is.
-  // Status is refreshed by the firmware on every telemetry push, so this is
-  // live, and it costs one characteristic read.
+  /* ---- the 'up' row: the board's own account of why it is back ---------- *
+   * ⚠️ THE RESET CAUSE WAS READ HERE AND THROWN INTO ONE OVERWRITTEN COLUMN.
+   * STATUS byte 28 carries esp_reset_reason() from firmware 0.26.0; the app
+   * stored it as devices.last_error_code, which the next connect replaced,
+   * and wrote the 'up' row with no reason at all - so after ~355 resets the
+   * database could not say whether one of them was a task watchdog (a
+   * firmware fault) or a brownout (a supply fault). link_events is
+   * append-only, so the cause and the uptime go on every 'up': a per-reboot
+   * history instead of a last-value column (W1-059, W1-083).
+   *
+   * ⚠️ AND A FAILED READ WRITES NOTHING, NOT ZERO. The fallback used to call
+   * setDeviceClock(id, now, 0): clock_uptime_ms = 0 is a claim that the board
+   * had just booted, and resolveEpoch() would date every uptime-stamped crank
+   * against it - wrong by the whole uptime. NULL makes resolveEpoch refuse,
+   * which is the honest direction; the 'up' row records that the status was
+   * unreadable, and why.
+   *
+   * Firmware 0.22-0.25 sends 0 at byte 28, which resetReasonFromWire maps to
+   * null and the reason text reads 'not reported' - never 'code 0'. */
+  let bootUptimeMs: number | null = null;
   try {
     const st = await transport.readStatus();
-    await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
-  } catch {
-    // An older board, or a read that failed - keep the timestamp half, which
-    // is what the clock pairing needed before any of this.
-    await DB.setDeviceClock(info.deviceId, Math.floor(Date.now() / 1000), 0);
+    bootUptimeMs = st.uptimeMs;
+    const rr = resetReasonFromWire(st.lastErrorCode);
+    try {
+      await DB.setDeviceHealth(info.deviceId, st.uptimeMs, st.freeHeap, st.lastErrorCode);
+    } catch { /* the 'up' row below still carries the same facts */ }
+    await DB.recordLinkEvent(
+      info.deviceId, 'up',
+      `boot=${resetReasonName(rr)} uptime=${(st.uptimeMs / 1000).toFixed(1)}s heap=${st.freeHeap}`,
+      Math.floor(Date.now() / 1000),
+      { resetReason: rr, uptimeMs: st.uptimeMs },
+    ).catch(() => {});
+  } catch (e: any) {
+    await DB.recordLinkEvent(
+      info.deviceId, 'up', `status unreadable: ${e?.message ?? String(e)}`,
+    ).catch(() => {});
   }
-  // The other half of the breadcrumb: a gap between a 'down' and the next
-  // 'up' is time the phone could not see the board, which is the one thing
-  // the sample log cannot tell you about itself.
-  await DB.recordLinkEvent(info.deviceId, 'up').catch(() => {});
   noteLinkUp();
   await get().refreshFleet();
   if (gone()) return;
+  // ⚠️ A RECONNECT TO A BOARD THAT HAS JUST BOOTED IS WHEN THE "KEEPS
+  // RESTARTING" ALERT CAN BE JUDGED. runAlertPass otherwise runs only at the
+  // end of a completed sync(), and in a reset storm a sync rarely completes -
+  // the one condition the alert exists for is the one that starved it
+  // (appA:APP-03 item 4). Not awaited: the connect must not wait on it.
+  if (isRecentBoot(bootUptimeMs)) {
+    void runAlertPass().then(() => get().refreshFleet()).catch(() => {});
+  }
 
   // ⚠️ AND A PERIODIC SAFETY NET, BECAUSE ONE SIGNAL IS NOT ENOUGH. The
   // telemetry trigger below depends on the device's crank counter being
