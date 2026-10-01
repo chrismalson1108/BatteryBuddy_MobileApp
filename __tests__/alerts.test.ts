@@ -4,7 +4,10 @@
  * where the app would otherwise be confidently wrong rather than silent.
  */
 
+import { DatabaseSync } from 'node:sqlite';
 import type { Telemetry } from '../src/device/contract';
+import { MIGRATIONS } from '../src/db/schema';
+import { SQL_LIST_OPEN } from '../src/db/alertSql';
 import {
   evaluateAlerts, kindsToKeepOpen, updateFirstSeen, sustainObservations, type AlertContext,
 } from '../src/domain/alerts';
@@ -90,9 +93,23 @@ describe('the alert list predicate', () => {
     { id: 'c', acknowledged_at: null, snoozed_until: nowS + 3 * 86400 },
     { id: 'd', acknowledged_at: null, snoozed_until: nowS - 86400 },
   ];
-  // The SQL predicate, expressed once so the intent is testable without a DB.
-  const visible = (r: typeof rows[number]) =>
-    r.acknowledged_at == null && (r.snoozed_until == null || r.snoozed_until <= nowS);
+  // ⚠️ THE REAL QUERY, AGAINST A REAL SQLITE. This used to restate the
+  // predicate as a lambda and test the lambda, so inverting the snooze test in
+  // SQL_LIST_OPEN (`snoozed_until > ?` - the original 49-alert inversion) left
+  // every case here green. Mutation checked 2026-10-01: with that inversion,
+  // the 'snoozed into the future' and 'expired snooze' cases fail.
+  const listed = (() => {
+    const db = new DatabaseSync(':memory:');
+    for (const m of MIGRATIONS) db.exec(m);
+    db.prepare('INSERT INTO vehicles (id,name,created_at,updated_at) VALUES (?,?,?,?)').run('v', 'v', nowS, nowS);
+    for (const r of rows) {
+      db.prepare(
+        'INSERT INTO alerts (id,vehicle_id,device_id,kind,severity,title,body,created_at,acknowledged_at,snoozed_until) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      ).run(r.id, 'v', 'dev', `k-${r.id}`, 'warn', 't', 'b', nowS - 60, r.acknowledged_at, r.snoozed_until);
+    }
+    return new Set((db.prepare(SQL_LIST_OPEN).all(nowS) as { id: string }[]).map((x) => x.id));
+  })();
+  const visible = (r: typeof rows[number]) => listed.has(r.id);
 
   it('hides an acknowledged alert', () => expect(visible(rows[1])).toBe(false));
   it('hides one snoozed into the future', () => expect(visible(rows[2])).toBe(false));
