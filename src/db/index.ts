@@ -11,6 +11,7 @@ import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
 import { shouldRecordOcv } from '../domain/estimation';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
+import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
 
 export type Id = string;
 
@@ -652,7 +653,19 @@ export async function listLinkEvents(
 
 /* -------------------------------- samples ------------------------------ */
 
-export async function insertSamples(deviceId: string, samples: LogSample[]): Promise<number> {
+/**
+ * The log, as the board sent it. No plausibility gate here: a 0.000 V frame is
+ * stored, mirrored and exported as the board logged it, and excluded from the
+ * AGGREGATE by rollupAndPrune. Rewriting or dropping it at the door would make
+ * the fault invisible, which is the one thing this table must never do.
+ *
+ * tempC is `number | null` because INT16_MIN on the wire is "no sensor"
+ * (decodeLogSamples maps it; 0.22-0.27 boards write 0, indistinguishable from
+ * 0.00 C). The column has always been nullable.
+ */
+export async function insertSamples(
+  deviceId: string, samples: Array<Omit<LogSample, 'tempC'> & { tempC: number | null }>,
+): Promise<number> {
   if (!samples.length) return 0;
   const d = await db();
   let n = 0;
@@ -681,22 +694,48 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
  * Fold raw samples into hourly buckets and drop raw rows older than the
  * retention window. Without this a device logging every minute accumulates half
  * a million rows a year and the history charts get slower every week.
+ *
+ * ⚠️ WHOLE HOURS ONLY, AND THE LARGER AGGREGATE WINS. This runs on every sync,
+ * so the retention cutoff walks through each hour minute by minute. It used to
+ * aggregate the slice of the hour below the cutoff, prune it, and on conflict
+ * REPLACE n, the averages and the current envelope with that slice's - so the
+ * last few minutes of every hour in history won, and the rollups the long-range
+ * charts read (and the mirror receives) were essentially all wrong once pruning
+ * began. Now the aggregate covers hours that are COMPLETELY behind the cutoff,
+ * raw rows are deleted only in whole hours, and a re-roll of an hour that still
+ * has raw rows therefore sees all of them. On conflict: envelope = widest of
+ * both; averages and n = whichever side summarises MORE samples. A late partial
+ * insert can never shrink n or overwrite an average; a fuller re-roll always
+ * can. There is deliberately no additive merge (n + excluded.n), because a
+ * re-roll of rows already counted would double them.
+ *
+ * ⚠️ IMPLAUSIBLE ROWS ARE EXCLUDED FROM THE AGGREGATE, NOT FROM THE TABLE.
+ * epoch_s below PLAUSIBLE_EPOCH_FLOOR is a pre-time-sync stamp (the 1970
+ * rollups in the mirror came from one); volts below MIN_PLAUSIBLE_VOLTS is a
+ * dead converter (the 98 zero-volt frames of 2026-09-25). Neither is a
+ * measurement of the battery, so neither may set an hour's v_min - but both
+ * are still pruned with their hour, still pushed, and still exported as logged.
  */
 export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise<void> {
   const d = await db();
-  const cutoff = nowS() - retainDays * 86400;
+  const hourCut = hourFloor(nowS() - retainDays * 86400);
   await d.runAsync(
     `INSERT INTO sample_rollups (device_id,hour_s,v_min,v_max,v_avg,a_min,a_max,a_avg,temp_avg,soc_avg,n)
      SELECT device_id, (epoch_s/3600)*3600, MIN(volts), MAX(volts), AVG(volts),
             MIN(amps), MAX(amps), AVG(amps), AVG(temp_c), AVG(soc), COUNT(*)
-     FROM samples WHERE device_id = ? AND epoch_s < ?
+     FROM samples WHERE device_id = ? AND epoch_s < ? AND epoch_s >= ? AND volts >= ?
      GROUP BY device_id, (epoch_s/3600)
      ON CONFLICT(device_id,hour_s) DO UPDATE SET
-       v_min=MIN(sample_rollups.v_min,excluded.v_min),
-       v_max=MAX(sample_rollups.v_max,excluded.v_max),
-       v_avg=excluded.v_avg, a_min=excluded.a_min, a_max=excluded.a_max, a_avg=excluded.a_avg,
-       temp_avg=excluded.temp_avg, soc_avg=excluded.soc_avg, n=excluded.n`,
-    [deviceId, cutoff]
+       v_min = MIN(COALESCE(sample_rollups.v_min, excluded.v_min), COALESCE(excluded.v_min, sample_rollups.v_min)),
+       v_max = MAX(COALESCE(sample_rollups.v_max, excluded.v_max), COALESCE(excluded.v_max, sample_rollups.v_max)),
+       a_min = MIN(COALESCE(sample_rollups.a_min, excluded.a_min), COALESCE(excluded.a_min, sample_rollups.a_min)),
+       a_max = MAX(COALESCE(sample_rollups.a_max, excluded.a_max), COALESCE(excluded.a_max, sample_rollups.a_max)),
+       v_avg    = CASE WHEN excluded.n >= sample_rollups.n THEN excluded.v_avg    ELSE sample_rollups.v_avg    END,
+       a_avg    = CASE WHEN excluded.n >= sample_rollups.n THEN excluded.a_avg    ELSE sample_rollups.a_avg    END,
+       temp_avg = CASE WHEN excluded.n >= sample_rollups.n THEN excluded.temp_avg ELSE sample_rollups.temp_avg END,
+       soc_avg  = CASE WHEN excluded.n >= sample_rollups.n THEN excluded.soc_avg  ELSE sample_rollups.soc_avg  END,
+       n        = CASE WHEN excluded.n >= sample_rollups.n THEN excluded.n        ELSE sample_rollups.n        END`,
+    [deviceId, hourCut, PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS]
   );
   // ⚠️ NEVER PRUNE A SAMPLE THE MIRROR HAS NOT SEEN. The time cutoff alone
   // deleted raw samples after `retainDays` regardless of whether they had ever
@@ -710,8 +749,11 @@ export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise
   // not signed in, or the first sync has not happened. Pruning by time alone
   // there is deliberate: an offline-only phone would otherwise grow without
   // bound, and there is no mirror whose contents we would be protecting.
+  //
+  // ⚠️ FLOORED TO THE HOUR, SO THE CUTOFF IS ONLY EVER LOWERED, NEVER RAISED.
+  // Deleting part of an hour is what made the next re-roll undercount it.
   const pushed = await syncWatermark('samples', deviceId);
-  const safeCutoff = pushed > 0 ? Math.min(cutoff, pushed) : cutoff;
+  const safeCutoff = hourFloor(pushed > 0 ? Math.min(hourCut, pushed) : hourCut);
   await d.runAsync('DELETE FROM samples WHERE device_id = ? AND epoch_s < ?', [deviceId, safeCutoff]);
 }
 
@@ -736,10 +778,16 @@ export interface RollupRow {
  * on the way to the mirror and could never be recovered from it.
  */
 export async function listRollups(deviceId: string, sinceEpoch: number): Promise<RollupRow[]> {
+  // ⚠️ hour_s >= PLAUSIBLE_EPOCH_FLOOR AS WELL AS THE CALLER'S BOUND. A
+  // pre-time-sync sample became a rollup at hour_s = 0, and because the
+  // rollups watermark starts at 0 it was re-pushed to the mirror on every
+  // sync and appeared in every export and every restore. The junk rows are
+  // left in place locally - they are evidence - and simply never listed; the
+  // two in the cloud are Chris's call.
   return (await db()).getAllAsync<RollupRow>(
     `SELECT hour_s,v_min,v_max,v_avg,a_min,a_max,a_avg,temp_avg,soc_avg,n
-       FROM sample_rollups WHERE device_id = ? AND hour_s >= ? ORDER BY hour_s ASC`,
-    [deviceId, sinceEpoch]
+       FROM sample_rollups WHERE device_id = ? AND hour_s >= ? AND hour_s >= ? ORDER BY hour_s ASC`,
+    [deviceId, sinceEpoch, PLAUSIBLE_EPOCH_FLOOR]
   );
 }
 
