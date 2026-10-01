@@ -386,7 +386,7 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
-### PLAN 2026-10-01 - Settings -> "Problems & events" (in progress, JS build 40)
+### DONE 2026-10-01 - Settings -> "Problems & events" (JS build 40, update group 054dbe2f, migration 20261001233700 applied first)
 
 > **Asked 2026-10-01:** "in the mobile app, if there's a crash or error, where would I see it? ... a separate
 > page in the settings at the very bottom that has errors ... that reads also the crashes." Then: "go ahead and
@@ -418,6 +418,15 @@ latest one. This is register items B3 (app event log) and B4 (one timeline).
 8. **iOS simulator**: build the dev client, force an error of each kind, confirm each appears on the page and in
    the local table. Then restore the react-native-maps fingerprint byte, run the gate, apply the migration,
    publish build 40.
+
+**Result.** All of 1-8 shipped. Simulator (iOS 26.3, existing Debug dev client, no native change): every
+recording path exercised with a temporary dev-only harness that was not committed, each row read back from the
+app's SQLite file; the ErrorBoundary screen and Try again work; Share opens. Found and fixed in the simulator:
+the severity tag pushed off the card by a vehicle name; a refused cloud push logging a row a minute (now one per
+15 minutes); a "(tabs)" back label; a duplicated board id. The simulator app was uninstalled before the
+migration so its test rows could not reach the account. `expo start` rewrote `.gitignore` (a fingerprint
+input); reverted before publishing. Not built: the board-side journal (register B1), which needs the flash
+owner (S1) first. Other pushed screens still show a "(tabs)" back label (pre-existing, not fixed here).
 
 
 ### PLAN agreed 2026-09-25 — raw data, reclaim, reboot, export
