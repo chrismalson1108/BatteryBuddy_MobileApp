@@ -1427,11 +1427,17 @@ export async function listCranksForSyncSince(
  *
  * ⚠️ WITHOUT THIS A DELETE IS UNDONE BY THE NEXT SYNC. pullEverything restores
  * every remote vehicle whose id it does not hold locally, filtered on
- * `deleted_at is null` - and nothing in the app has ever written deleted_at.
- * So removing a vehicle deleted it from the phone, the next pull recreated it
- * from the mirror, and the user watched it come back. Offline-first means the
- * deletion has to be durable locally and pushed when there is a connection,
- * exactly like a measurement.
+ * `deleted_at is null`. When this was written nothing in the app wrote
+ * deleted_at, so removing a vehicle deleted it from the phone, the next pull
+ * recreated it from the mirror, and the user watched it come back. The
+ * current build's push DOES write it - sync.ts, the tombstone consumer, sets
+ * `deleted_at` on the cloud row for every id pendingTombstones() returns and
+ * then clears the tombstone - which is why two of the mirror's vehicles carry
+ * it today. Offline-first means the deletion has to be durable locally and
+ * pushed when there is a connection, exactly like a measurement; this row is
+ * the durable part. Nothing in the UI produces one since Delete became
+ * Archive, and that is deliberate: the consumer is kept so the two existing
+ * cloud tombstones keep their meaning.
  */
 export async function tombstoneVehicle(vehicleId: Id): Promise<void> {
   await (await db()).runAsync(
