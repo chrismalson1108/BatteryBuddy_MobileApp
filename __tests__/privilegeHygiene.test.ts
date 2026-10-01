@@ -1,0 +1,149 @@
+/// <reference types="node" />
+/**
+ * The Supabase migrations that are written here but applied by Chris.
+ *
+ * ⚠️ NOTHING ELSE CAN SEE THESE FILES BEFORE THEY REACH PRODUCTION. tsc does not
+ * read SQL, jest never connects to Postgres, and `supabase db push` is the first
+ * thing that executes them - against the live project, which shares an account
+ * with a payments app. So the properties that matter are pinned here as text:
+ * the ones where a plausible-looking edit is a security hole (revoking EXECUTE
+ * from `authenticated` breaks every SELECT on six tables; a view without
+ * security_invoker reads every owner's rows) or a silent drift (the catalog
+ * CHECK bounds and the client's parser bounds are the same rule written twice).
+ *
+ * Read off disk, comments stripped, so a rule that is only DESCRIBED in a
+ * comment does not satisfy the test.
+ */
+import fs from 'fs';
+import path from 'path';
+
+// ⚠️ THE reference DIRECTIVE ABOVE IS LOAD-BEARING, for the reason given in
+// cloudSchemaDrift.test.ts: tsconfig does not list @types/node.
+const ROOT = process.cwd();
+const MIGRATIONS = path.join(ROOT, 'supabase/migrations');
+
+/** One migration's SQL, `--` comments removed, whitespace collapsed, lower-cased. */
+function sqlOf(file: string): string {
+  return fs.readFileSync(path.join(MIGRATIONS, file), 'utf8')
+    .replace(/--[^\n]*/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+/** The role list of every `<verb> ... on function <fn> from|to <roles>;`. */
+function rolesFor(sql: string, verb: 'revoke' | 'grant', what: string, fn: string): string[][] {
+  const esc = fn.replace(/[.()]/g, (c) => `\\${c}`);
+  const prep = verb === 'revoke' ? 'from' : 'to';
+  const re = new RegExp(`${verb} ${what} on function ${esc} ${prep} ([a-z_, ]+);`, 'g');
+  return [...sql.matchAll(re)].map((m) => m[1].split(',').map((r) => r.trim()));
+}
+
+/**
+ * The client's plausibility bounds, read from the source rather than copied.
+ *
+ * ⚠️ PARSED, NOT IMPORTED, because BOUNDS is module-private in productLookup.ts
+ * and this lane does not own that file. The parse is strict - it must find all
+ * three keys or the test fails - so a refactor that renames or moves BOUNDS
+ * breaks this loudly instead of letting the two rules drift apart.
+ */
+function clientBounds(): Record<'cca' | 'ah' | 'rc', [number, number]> {
+  const src = fs.readFileSync(path.join(ROOT, 'src/domain/productLookup.ts'), 'utf8');
+  const block = src.match(/const BOUNDS = \{([\s\S]*?)\}/);
+  if (!block) throw new Error('BOUNDS not found in src/domain/productLookup.ts');
+  const out: Partial<Record<'cca' | 'ah' | 'rc', [number, number]>> = {};
+  for (const m of block[1].matchAll(/(cca|ah|rc):\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/g)) {
+    out[m[1] as 'cca' | 'ah' | 'rc'] = [Number(m[2]), Number(m[3])];
+  }
+  if (!out.cca || !out.ah || !out.rc) throw new Error('BOUNDS is missing cca, ah or rc');
+  return out as Record<'cca' | 'ah' | 'rc', [number, number]>;
+}
+
+/** Every `add constraint <name> check (...) not valid` must be followed by `validate constraint <name>`. */
+function checksAreValidated(sql: string): { added: string[]; unvalidated: string[]; notNotValid: string[] } {
+  const added = [...sql.matchAll(/add constraint ([a-z0-9_]+) check /g)].map((m) => m[1]);
+  const notNotValid = added.filter((n) =>
+    !new RegExp(`add constraint ${n} check \\(.*?\\) not valid;`).test(sql));
+  const unvalidated = added.filter((n) => !sql.includes(`validate constraint ${n};`));
+  return { added, unvalidated, notNotValid };
+}
+
+// ---------------------------------------------------------------------------
+// appA:DB-01 - least-privilege EXECUTE, no TRUNCATE, bounded catalog writes
+// ---------------------------------------------------------------------------
+describe('20261001110000_privilege_hygiene.sql', () => {
+  const FILE = '20261001110000_privilege_hygiene.sql';
+  const sql = () => sqlOf(FILE);
+
+  test('can_read_vehicle loses EXECUTE for PUBLIC and anon', () => {
+    const revoked = rolesFor(sql(), 'revoke', 'execute', 'public.can_read_vehicle(uuid)').flat();
+    expect(revoked).toEqual(expect.arrayContaining(['public', 'anon']));
+  });
+
+  test('can_read_vehicle is NEVER revoked from authenticated, and is granted back to it', () => {
+    // ⚠️ SIX SELECT POLICIES CALL THIS FUNCTION. Revoking it from authenticated
+    // turns every read of vehicles, devices, batteries, crank_events, alerts
+    // and waveforms into "permission denied for function can_read_vehicle" -
+    // for the owner, not just for a sharer.
+    const s = sql();
+    const revoked = rolesFor(s, 'revoke', 'execute', 'public.can_read_vehicle(uuid)').flat();
+    expect(revoked).not.toContain('authenticated');
+    expect(s).not.toMatch(/revoke [a-z, ]*execute[a-z, ]* on all functions/);
+    const granted = rolesFor(s, 'grant', 'execute', 'public.can_read_vehicle(uuid)').flat();
+    expect(granted).toEqual(expect.arrayContaining(['authenticated', 'service_role']));
+  });
+
+  test('purge_old_samples is revoked from PUBLIC as well as anon and authenticated', () => {
+    // Revoking from the two named roles alone leaves the inherited PUBLIC grant
+    // in place, and has_function_privilege still answers true for both.
+    const revoked = rolesFor(sql(), 'revoke', 'execute', 'public.purge_old_samples(int)').flat();
+    expect(revoked).toEqual(expect.arrayContaining(['public', 'anon', 'authenticated']));
+    const granted = rolesFor(sql(), 'grant', 'execute', 'public.purge_old_samples(int)').flat();
+    expect(granted).toEqual(['service_role']);
+  });
+
+  test('purge_old_samples stays SECURITY INVOKER and clamps keep_days to at least one day', () => {
+    const s = sql();
+    const fn = s.match(/create or replace function public\.purge_old_samples\(keep_days int default 30\)([\s\S]*?)\$\$;/);
+    expect(fn).not.toBeNull();
+    expect(fn![1]).toContain('security invoker');
+    expect(fn![1]).not.toContain('security definer');
+    expect(fn![1]).toContain('keep_days := greatest(coalesce(keep_days, 30), 1);');
+  });
+
+  test('TRUNCATE is revoked from the API roles, now and for tables created later', () => {
+    const s = sql();
+    expect(s).toContain('revoke truncate on all tables in schema public from anon, authenticated;');
+    expect(s).toContain(
+      'alter default privileges for role postgres in schema public revoke truncate on tables from anon, authenticated;');
+  });
+
+  test('the catalog CHECK bounds are the client parser\'s BOUNDS, exactly', () => {
+    const b = clientBounds();
+    const s = sql();
+    const range = (col: string) => {
+      const m = s.match(new RegExp(`check \\(${col} is null or ${col} between (\\d+) and (\\d+)\\) not valid;`));
+      return m ? [Number(m[1]), Number(m[2])] : null;
+    };
+    expect(range('rated_cca')).toEqual(b.cca);
+    expect(range('rated_ah')).toEqual(b.ah);
+    expect(range('reserve_min')).toEqual(b.rc);
+  });
+
+  test('every CHECK it adds is NOT VALID and then VALIDATEd', () => {
+    const r = checksAreValidated(sql());
+    expect(r.added.length).toBe(3);
+    expect(r.notNotValid).toEqual([]);
+    expect(r.unvalidated).toEqual([]);
+  });
+
+  test('synced_at is documented as first-mirrored on all nine tables, with no trigger', () => {
+    const s = sql();
+    for (const t of ['vehicles', 'devices', 'batteries', 'crank_events', 'sample_rollups',
+      'alerts', 'waveforms', 'samples', 'ocv_readings']) {
+      expect(s).toMatch(new RegExp(`comment on column public\\.${t}\\.synced_at is '[^']*first mirrored`));
+    }
+    // A BEFORE UPDATE trigger would make it "last re-sent", which is not
+    // "last changed" either - sync re-sends whole windows every run.
+    expect(s).not.toContain('create trigger');
+  });
+});
