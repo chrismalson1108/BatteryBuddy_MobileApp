@@ -34,6 +34,31 @@ export interface ProblemEntry {
   deviceId: string | null;
   /** The device's name when known, else null. */
   deviceName: string | null;
+  /**
+   * An automatic attempt to reach a board that was not there - hidden unless
+   * the user asks for them. See isRoutineAttempt.
+   */
+  routine?: boolean;
+}
+
+/**
+ * Is this the app trying to reach a board that simply was not in range?
+ *
+ * ⚠️ THE APP TRIES EVERY BOARD ON THE ACCOUNT WHEN IT OPENS. Away from the
+ * car, every one of those attempts fails with "Operation timed out" (nothing
+ * answered) or, in the first second after launch, "BluetoothLE is in unknown
+ * state" (the phone's radio was not up yet). On 2026-10-02 those were all 28
+ * connection failures recorded, and they buried the entries that mattered -
+ * Chris: "I'm not even trying to connect to [Grandpa's car]". They are still
+ * recorded and uploaded; the Problems page hides them unless asked.
+ *
+ * Deliberately narrow: a failure PARTWAY through connecting to a board that
+ * did answer (service discovery, a GATT error, an app-timeout on a step) is
+ * NOT routine, and a drop of a link that was up is a link event, not this.
+ */
+export function isRoutineAttempt(code: string, message: string): boolean {
+  if (code !== 'connect.failed') return false;
+  return /operation timed out|unknown state|powered ?off|unauthori[sz]ed|resetting|not found|could not find/i.test(message);
 }
 
 export const BOOT_SAME_S = 10;
@@ -67,6 +92,7 @@ function appEntry(e: AppEventRow, names: ReadonlyMap<string, string>): ProblemEn
     detail,
     deviceId: e.device_id,
     deviceName: e.device_id ? names.get(e.device_id) ?? null : null,
+    ...(isRoutineAttempt(e.code, e.message) ? { routine: true } : {}),
   };
 }
 
@@ -225,13 +251,24 @@ export function missedRestarts(
   return out;
 }
 
-export function filterTimeline(entries: readonly ProblemEntry[], category: ProblemCategory | 'all'): ProblemEntry[] {
-  return category === 'all' ? entries.slice() : entries.filter((e) => e.category === category);
+/** The entries the page shows: routine attempts only when asked for. */
+export function visibleEntries(entries: readonly ProblemEntry[], showRoutine = false): ProblemEntry[] {
+  return showRoutine ? entries.slice() : entries.filter((e) => !e.routine);
 }
 
-/** How many entries are newer than the last time the screen was opened. Info rows do not count. */
+export function filterTimeline(entries: readonly ProblemEntry[], category: ProblemCategory | 'all',
+  showRoutine = false): ProblemEntry[] {
+  const v = visibleEntries(entries, showRoutine);
+  return category === 'all' ? v : v.filter((e) => e.category === category);
+}
+
+/**
+ * How many entries are newer than the last time the screen was opened. Info
+ * rows do not count, and neither do routine attempts - a phone opened away
+ * from the car must not light the Settings badge.
+ */
 export function countNew(entries: readonly ProblemEntry[], seenMs: number): number {
-  return entries.filter((e) => e.atMs > seenMs && e.severity !== 'info').length;
+  return entries.filter((e) => e.atMs > seenMs && e.severity !== 'info' && !e.routine).length;
 }
 
 /** Plain text for Share: newest first, one block per entry. */

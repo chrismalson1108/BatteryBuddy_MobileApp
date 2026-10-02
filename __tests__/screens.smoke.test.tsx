@@ -530,6 +530,31 @@ describe('problems - Settings -> Problems & events (JS build 40)', () => {
     expect(filtered).not.toContain('Board restarted');
   });
 
+  it('hides attempts to reach a board that was not nearby until the switch is on, and remembers it', async () => {
+    const now = Date.now();
+    await DB.setSyncWatermark('problems:show-routine', '', 0);
+    await DB.insertAppEvent({
+      id: 'smoke-away', epoch_ms: now - 10_000, category: 'connection', severity: 'warning', code: 'connect.failed',
+      message: 'Could not connect to the board: Operation timed out', detail: null,
+      device_id: FIX.deviceId, js_build: 44, firmware: null,
+    });
+    const P = Screen();
+    const { tree, text } = await render(<P />);
+    expect(text).toContain('Show connection attempts');
+    expect(text).not.toContain('Could not connect to the board: Operation timed out');
+
+    const sw = tree.root.findAll((n) => n.props?.testID === 'problems-show-routine' && typeof n.props?.onValueChange === 'function')[0];
+    await act(async () => { sw.props.onValueChange(true); });
+    await settle();
+    expect(textOf(tree.toJSON())).toContain('Could not connect to the board: Operation timed out');
+    expect(await DB.syncWatermark('problems:show-routine', '')).toBe(1);
+
+    // Remembered: a fresh render opens with them shown.
+    const again = await render(<P />);
+    expect(again.text).toContain('Could not connect to the board: Operation timed out');
+    await DB.setSyncWatermark('problems:show-routine', '', 0);
+  });
+
   it('opening the screen marks everything seen', async () => {
     await DB.setSyncWatermark('problems:seen', '', 0);
     const P = Screen();

@@ -12,7 +12,7 @@
  */
 jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 
-import { buildTimeline, countNew, filterTimeline, missedRestarts, timelineText, type LinkRowWithDevice } from '../src/domain/problems';
+import { buildTimeline, countNew, filterTimeline, isRoutineAttempt, missedRestarts, timelineText, visibleEntries, type LinkRowWithDevice } from '../src/domain/problems';
 import { lastResetFromColumns } from '../src/domain/crashReport';
 import type { AppEventRow } from '../src/db';
 import { CrashFlag } from '../src/device/contract';
@@ -369,5 +369,40 @@ describe('build 41: history pulled from the cloud and the storage columns', () =
     const r = await d.getFirstAsync<any>('SELECT fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused FROM estimator_state');
     expect(r).toEqual({ fs_free_blocks: 61, fs_free_min_blocks: 52, waves_stored: 12, last_save_result: 2, saves_refused: 3 });
     expect(await DB.rebootReadings(T - 1)).toEqual([{ device_id: DEV, read_at: T, reboots: 440 }]);
+  });
+});
+
+/* -------------------- routine connection attempts (build 44) ------------------- */
+
+describe('automatic attempts to reach a board that was not nearby are hidden by default', () => {
+  // The two messages that made up all 28 connection failures on 2026-10-02.
+  const away = appRow({ id: 'c1', category: 'connection', severity: 'warning', code: 'connect.failed',
+    message: 'Could not connect to the board: Operation timed out' });
+  const early = appRow({ id: 'c2', category: 'connection', severity: 'warning', code: 'connect.failed',
+    message: 'Could not connect to the board: BluetoothLE is in unknown state', epoch_ms: T * 1000 + 1 });
+  // A board that DID answer and then failed partway: not routine.
+  const partway = appRow({ id: 'c3', category: 'connection', severity: 'warning', code: 'connect.failed',
+    message: 'Could not connect to the board: app-timeout: discover services', epoch_ms: T * 1000 + 2 });
+  const real = appRow({ id: 's1', epoch_ms: T * 1000 + 3 });
+
+  test('classification', () => {
+    expect(isRoutineAttempt('connect.failed', away.message)).toBe(true);
+    expect(isRoutineAttempt('connect.failed', early.message)).toBe(true);
+    expect(isRoutineAttempt('connect.failed', partway.message)).toBe(false);
+    expect(isRoutineAttempt('sync.failed', 'Downloading history timed out')).toBe(false);
+  });
+
+  test('hidden unless asked for; everything else unchanged', () => {
+    const t = buildTimeline([away, early, partway, real], []);
+    expect(t).toHaveLength(4);
+    expect(visibleEntries(t).map((e) => e.key).sort()).toEqual(['app:c3', 'app:s1']);
+    expect(visibleEntries(t, true)).toHaveLength(4);
+    expect(filterTimeline(t, 'connection').map((e) => e.key)).toEqual(['app:c3']);
+    expect(filterTimeline(t, 'connection', true)).toHaveLength(3);
+  });
+
+  test('they never light the Settings badge, whatever the switch says', () => {
+    const t = buildTimeline([away, early], []);
+    expect(countNew(t, 0)).toBe(0);
   });
 });
