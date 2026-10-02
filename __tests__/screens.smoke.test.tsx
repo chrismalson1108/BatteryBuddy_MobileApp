@@ -353,6 +353,40 @@ describe('history/[id] and the drive list', () => {
     const { tree } = await render(<T />);
     expect(tree.toJSON()).not.toBeNull();
   });
+
+  /** A drive in the board's log: `mins` charging, then `restMins` parked (0 = the log stops). */
+  async function seedDrive(t0: number, mins: number, restMins: number) {
+    const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
+    for (let s = 0; s <= mins * 60; s += 10) rows.push({ epochS: t0 + s, volts: 14.1, amps: 18, tempC: 25, soc: null });
+    for (let s = 60; s <= restMins * 60; s += 60) rows.push({ epochS: t0 + mins * 60 + s, volts: s < 600 ? 12.9 : 12.62, amps: -0.05, tempC: 25, soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+  }
+
+  it('build 46: a drive tells its story - started, ended, how it rested - and a phone disconnect is not a warning', async () => {
+    const t0 = Math.floor(Date.now() / 1000) - 9 * 86400;
+    await seedDrive(t0, 20, 70);
+    await DB.recordLinkEvent(FIX.deviceId, 'down', 'link lost', t0 + 300);   // the phone dropped mid-drive
+    setParams({ id: `${FIX.deviceId}:${t0}` });
+    const D = require('../src/app/trip/[id]').default;
+    const { text } = await render(<D />);
+    expect(text).toContain('Started');
+    expect(text).toContain('Ended');
+    expect(text).toContain('Engine off');
+    expect(text).toContain('At the stop');
+    expect(text).toContain('Drawing while parked');
+    expect(text).toContain('the board kept recording on its own, so');
+    expect(text).not.toContain('The rest of this drive is not here yet');
+  });
+
+  it('build 46: control - when the board\'s own readings stop with the engine running, the page says so', async () => {
+    const t0 = Math.floor(Date.now() / 1000) - 3600;
+    await seedDrive(t0, 15, 0);
+    setParams({ id: `${FIX.deviceId}:${t0}` });
+    const D = require('../src/app/trip/[id]').default;
+    const { text } = await render(<D />);
+    expect(text).toContain('The rest of this drive is not here yet');
+    expect(text).toContain('Last reading');
+  });
 });
 
 describe('(tabs)/index - the fleet tab', () => {

@@ -6,6 +6,7 @@ import { ActivityIndicator, Pressable, Text, useColorScheme, View } from 'react-
 
 import type { ErrorBoundaryProps } from 'expo-router';
 import { useApp } from '../state/store';
+import { forgetRoutes } from '../lib/tripTracker';
 import { installCrashCapture } from '../lib/crashCapture';
 import { logError } from '../lib/eventLog';
 import { isCloudConfigured, supabase } from '../lib/supabase';
@@ -86,7 +87,12 @@ export default function RootLayout() {
     // such as a refresh token the server rejected. Only SIGNED_OUT - an
     // offline refresh failure does not emit it, and must not disconnect.
     const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') void useApp.getState().disconnectByUser().catch(() => {});
+      if (event === 'SIGNED_OUT') {
+        // ...and forget the parked-spot geofences: this account's cars must not
+        // keep relaunching the app to record drives for whoever signs in next.
+        void useApp.getState().disconnectByUser().catch(() => {})
+          .then(() => forgetRoutes()).catch(() => {});
+      }
       setAuthed(!!session);
     });
     return () => { alive = false; clearTimeout(watchdog); sub.subscription.unsubscribe(); };

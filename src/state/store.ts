@@ -27,7 +27,7 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, type AlertContext, type AlertKind } from '../domain/alerts';
-import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
+import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { lastResetSummary } from '../domain/crashReport';
@@ -325,6 +325,10 @@ export const useApp = create<AppState>((set, get) => ({
       phase = 'load';
       if (!listenersRegistered) {
         listenersRegistered = true;
+        // A drive started at the parked spot's geofence (app possibly closed):
+        // try to reach the board, which is in the car if this is a drive, so
+        // its engine signal confirms the route (src/lib/tripTracker.ts).
+        setReconnectHook(() => { void get().reconnectIfIdle(); });
         // ⚠️ THE MIRROR HAS TO CATCH UP WITHOUT THE MONITOR PRESENT. Until now the
         // only things that triggered a cloud push were a device sync and a timer
         // that runs while BLE is connected - so a crank recorded in an underground
@@ -450,7 +454,16 @@ export const useApp = create<AppState>((set, get) => ({
   async archiveVehicle(vehicleId) {
     // Disconnect first: deleting the row out from under a live transport leaves
     // telemetry writing SoC state for a device that no longer exists.
-    if (get().activeVehicleId === vehicleId) await get().disconnect();
+    if (get().activeVehicleId === vehicleId) {
+      await stopTracking().catch(() => {});
+      await get().disconnect();
+    }
+    // And forget its route state - a session, its parked spot, its geofence -
+    // whether or not it was the board connected (second review).
+    try {
+      const dev = await DB.getDeviceForVehicle(vehicleId);
+      if (dev) await forgetDevice(dev.device_id);
+    } catch { /* archiving must not fail over route state */ }
     // ⚠️ NO TOMBSTONE IS WRITTEN HERE, DESPITE THE NAME. The comment that
     // stood above this line said "tombstone before deleting"; nothing below
     // deletes, and DB.tombstoneVehicle has no caller (appB:APP-DEAD). The
@@ -635,6 +648,8 @@ export const useApp = create<AppState>((set, get) => ({
     set({ userDisconnected: true });
     cancelReconnect();
     set({ reconnecting: false, nextRetryAt: null, reconnectAttempts: 0 });
+    // A deliberate disconnect ends the route too (it no longer lives in disconnect()).
+    await stopTracking().catch(() => {});
     await get().disconnect();
   },
 
@@ -716,9 +731,20 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async disconnect() {
-    // Losing the monitor means losing the engine signal, so there is nothing
-    // left telling the watcher when to stop.
-    void stopTracking();
+    // ⚠️ BUT THE TRACKER IS TOLD THE LINK IS GONE. The drop handler is
+    // unsubscribed below, so a board SWITCH (connect to car B while car A's
+    // engine session is linked) never sent noteLinkLost, and a linked session
+    // waits for an engine signal that cannot come - recording until iOS killed
+    // the app (second review). After a real drop the session is already
+    // unlinked, so this is a no-op and the route survives the reconnect.
+    { const was = get().activeDeviceId; if (was) noteLinkLost(was); }
+    // ⚠️ NO stopTracking() HERE (build 46). connectInner calls disconnect() at
+    // the start of EVERY connection attempt - including the automatic
+    // reconnect two seconds after a mid-drive drop - so stopping the route
+    // here ended every drive at its first radio blip, which is exactly the
+    // "it disconnected" route of 2026-10-02 (found by review). The route now
+    // ends on the drive's own terms (src/lib/tripTracker.ts); the deliberate
+    // stops - disconnectByUser, archiveVehicle, sign-out - call it themselves.
     if (autoSyncTimer) { clearInterval(autoSyncTimer); autoSyncTimer = null; }
     telemetryUnsub?.(); telemetryUnsub = null;
     connUnsub?.(); connUnsub = null;
@@ -1286,7 +1312,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // engine signal is gone, so tripTracker's own idle timeout is what
     // eventually stops it; see startTracking.
     releaseDroppedTransport();
-    noteLinkLost();
+    noteLinkLost(activeDeviceId ?? undefined);
     scheduleReconnect();
   });
   armed = true;
@@ -1472,11 +1498,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // route and the trip agree about when the drive was. It stops on engine
     // off - a location watcher left running is the fastest way to flatten a
     // phone, and a battery monitor doing that would be hard to defend.
+    // Build 46: engine OFF ends the drive through endDrive(), which also notes
+    // where the car was left - the next drive's start, and its geofence
+    // (src/lib/tripTracker.ts). stopTracking() is for a deliberate disconnect.
     const followTheEngine = () => {
       if (t.flags & TFlag.ENGINE_RUNNING) {
-        void startTracking(info.deviceId);
+        startTracking(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       } else if (tracking()) {
-        void stopTracking();
+        endDrive(info.deviceId).catch(() => { /* the tracker reports its own failures */ });
       }
     };
 
@@ -1610,7 +1639,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       undefined, { lastReset: info.lastReset ?? null },
     ).catch(() => {});
   }
-  noteLinkUp();
+  // A drop during the two awaits above queued 'lost'; 'up' after it would
+  // leave the session linked with no link (second review).
+  if (gone()) return;
+  noteLinkUp(info.deviceId);
   await get().refreshFleet();
   if (gone()) return;
   // ⚠️ A RECONNECT TO A BOARD THAT HAS JUST BOOTED IS WHEN THE "KEEPS

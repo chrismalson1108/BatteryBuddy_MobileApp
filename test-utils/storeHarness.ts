@@ -64,6 +64,7 @@ export interface StoreFakes {
   tripTracker: {
     startTracking: jest.Mock; stopTracking: jest.Mock; tracking: jest.Mock;
     noteLinkLost: jest.Mock; noteLinkUp: jest.Mock;
+    endDrive: jest.Mock; setReconnectHook: jest.Mock; forgetDevice: jest.Mock;
   };
   network: { getNetworkStateAsync: jest.Mock; online: boolean };
   /** The FakeSupabase behind supabase(), or null. */
@@ -129,6 +130,11 @@ export function loadStore(opts: StoreHarnessOptions = {}): StoreHarness {
     tracking: jest.fn(() => false),
     noteLinkLost: jest.fn(),
     noteLinkUp: jest.fn(),
+    // Build 46: engine off ends the drive (and parks); the store hands the
+    // tracker its reconnect for a drive started at the parked spot's geofence.
+    endDrive: jest.fn(async () => {}),
+    setReconnectHook: jest.fn(),
+    forgetDevice: jest.fn(async () => {}),
   };
   jest.doMock('../src/lib/tripTracker', () => tripTracker);
 
