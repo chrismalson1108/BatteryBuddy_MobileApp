@@ -58,7 +58,13 @@ LINK_RISK_REGISTER Part 8).
 5. **UNCONFIRMED - both links dropped at 04:49 and the Falcon did not answer
    for 7 minutes.** Most likely the phones walked away; if someone was beside
    the Falcon then, it is a bug.
-6. **MEDIUM - a stale phone can roll back newer cloud data.** vehicles,
+6. **DONE 2026-10-02 (migration 20261002050000, applied) - a stale phone can
+   roll back newer cloud data.** BEFORE UPDATE guards on devices (observations
+   keep the newest last_seen_at), vehicles and batteries (an older updated_at is
+   ignored) and alerts (never un-acknowledged or un-resolved). Proven on the
+   live tables in a rolled-back probe (the 05:18 incident replayed: kept 0.30.1;
+   unguarded control: 0.29.1); shape held by __tests__/stalePushGuards.test.ts.
+   Original finding: vehicles,
    batteries, devices and alerts are pushed WHOLE on every sync
    (`src/lib/sync.ts` pushDevices / the vehicles, batteries and alerts
    upserts), and the server takes the last writer. The PULL side already
