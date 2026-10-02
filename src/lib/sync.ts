@@ -639,7 +639,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
     const held = new Set((await DB.listOcv(id, lowest, 100_000)).map((o) => o.epoch_s));
     // One transaction for the lot: recordOcv is a SELECT and an INSERT per
     // row, and autocommit made a restore fsync twice per reading.
-    await (await DB.db()).withTransactionAsync(async () => {
+    await DB.inTransaction(async () => {
       for (const o of remoteO) {
         if (held.has(o.epoch_s)) continue;
         // minGap 0: these are already rate-limited rows from the mirror, and
