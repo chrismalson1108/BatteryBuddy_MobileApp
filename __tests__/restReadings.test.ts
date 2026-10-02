@@ -1,0 +1,300 @@
+/**
+ * Resting-voltage readings, one entry per rest, with the reading that counts
+ * (build 47, docs/PLAN_OCV_READINGS_2026-10-02.md).
+ *
+ * The fixture is four real rests from production (fixtures/rests_2026-10-02.json):
+ *   - Lukesmobile 10-02: the 06:23 "settled" reading (12.6225 V), then the car
+ *     waking itself every two hours, and the board refusing all three of the
+ *     65-minute measurements it restarted;
+ *   - Lukesmobile 09-30: thirteen hours parked, three measurements, all refused
+ *     by the board, no restart in between;
+ *   - Falcon 09-28: a 65-minute prediction of 12.276 V that the battery was
+ *     115 mV under twelve hours later;
+ *   - Falcon 09-26: old firmware, a reading whose clock does not match its own
+ *     log, and a "12-hour" reading the log says came 6.2 hours into the rest.
+ *
+ * Every rule here has a control that fails when the rule is removed.
+ */
+import {
+  boardVerdict, buildRests, latestBest, logWindows, noReadingReason, ocvExtrapolate, parkedPeriods,
+  restSummaryLine, TRUE_REST_S, WINDOWS_END_S, type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv,
+} from '../src/domain/restReadings';
+import { OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN } from '../src/domain/ocvFit';
+import { SETTLED_REST_S } from '../src/domain/chemistry';
+import F from './fixtures/rests_2026-10-02.json';
+
+type Board = { deviceId: string; log: number[][]; board: BoardOcv[]; stored: StoredOcv[]; reads: BoardRead[] };
+const rowsOf = (l: number[][]): RestLogRow[] => l.map(([e, v, a, t]) => ({ epoch_s: e, volts: v, amps: a, temp_c: t }));
+const iso = (s: string) => Date.parse(`${s}Z`) / 1000;
+const build = (b: Board, over: Partial<{ log: RestLogRow[]; reads: BoardRead[] | undefined }> = {}) =>
+  buildRests({ log: over.log ?? rowsOf(b.log), board: b.board, stored: b.stored, reads: 'reads' in over ? over.reads : b.reads });
+const LUKE = (F as any).lukesmobile as Board;
+const FALCON = (F as any).falcon as Board;
+const restAt = (rests: Rest[], startIso: string) => {
+  const r = rests.find((x) => Math.abs(x.startS - iso(startIso)) <= 120);
+  if (!r) throw new Error(`no rest near ${startIso}: ${rests.map((x) => new Date(x.startS * 1000).toISOString()).join(', ')}`);
+  return r;
+};
+
+describe('the board\'s rules, mirrored (OcvWindows.h evaluate; vectors from test/ocvwindows_vectors.cpp)', () => {
+  test('the constants are the firmware\'s', () => {
+    expect(OCV_WINDOWS_MIN).toEqual([[5, 25], [25, 45], [45, 65]]);
+    expect(WINDOWS_END_S).toBe(3900);
+    expect(TRUE_REST_S).toBe(12 * 3600);
+    expect(OCV_MIN_FIRST_STEP_V).toBe(0.004);
+    expect(OCV_MAX_DECAY_RATIO).toBe(0.7);
+    expect(OCV_SETTLED_GROWTH_V).toBe(0.0005);
+  });
+
+  test('settled branch: flat and not speeding up publishes V2 - and only then', () => {
+    expect(boardVerdict(12.1797, 12.1790, 12.1786)).toEqual({ kind: 'settled', volts: 12.1786 });
+    expect(boardVerdict(12.2000, 12.1990, 12.1980).kind).toBe('settled');          // -1.0, -1.0
+    expect(boardVerdict(12.2000, 12.1990, 12.1976).kind).toBe('settled');          // -1.0, -1.4
+    expect(boardVerdict(12.2000, 12.1990, 12.1970)).toEqual({ kind: 'refused', why: 'speeding-up' }); // -1.0, -2.0
+    expect(boardVerdict(12.2000, 12.1990, 12.2000)).toEqual({ kind: 'refused', why: 'turned' });
+    expect(boardVerdict(12.2000, 12.2000, 12.1997).kind).toBe('settled');          // 0, -0.3
+    expect(boardVerdict(12.2000, 12.2000, 12.1990)).toEqual({ kind: 'refused', why: 'speeding-up' }); // 0, -1.0
+  });
+
+  test('the two real readings the current firmware refuses are refused here too', () => {
+    // The 22:45 rest (09-26) and the live board's 09-29 anchor: falls that sped up.
+    expect(boardVerdict(12.1797, 12.1781, 12.1755)).toEqual({ kind: 'refused', why: 'speeding-up' });
+    expect(boardVerdict(12.6335, 12.6325, 12.6295)).toEqual({ kind: 'refused', why: 'speeding-up' });
+  });
+
+  test('fit branch: a real decaying rest is fitted, below V2 on a falling curve', () => {
+    const v = boardVerdict(12.3151, 12.2712, 12.2550);
+    expect(v.kind).toBe('fitted');
+    expect((v as any).volts).toBeCloseTo(12.2455, 3);
+    expect((v as any).volts).toBeCloseTo(ocvExtrapolate(12.3151, 12.2712, 12.2550), 9);
+    expect(boardVerdict(12.300, 12.280, 12.270)).toEqual({ kind: 'fitted', volts: expect.closeTo(12.26, 6) }); // k = 0.5
+  });
+
+  test('fit branch refusals, in the board\'s own order', () => {
+    expect(boardVerdict(12.300, 12.280, 12.261)).toEqual({ kind: 'refused', why: 'not-slowing' });   // k = 0.95
+    expect(boardVerdict(12.300, 12.280, 12.264)).toEqual({ kind: 'refused', why: 'not-slowing' });   // k = 0.80
+    expect(boardVerdict(12.300, 12.301, 12.350)).toEqual({ kind: 'refused', why: 'first-step' });    // F10
+    expect(boardVerdict(9.000, 9.050, 9.075)).toEqual({ kind: 'refused', why: 'band' });             // a dead battery
+    expect(boardVerdict(NaN, 12.2, 12.1)).toEqual({ kind: 'refused', why: 'missing' });
+  });
+
+  test('ocvExtrapolate falls back to V2 exactly as Estimate.h does', () => {
+    expect(ocvExtrapolate(12.2, 12.2, 12.2)).toBe(12.2);                 // zero denominator
+    expect(ocvExtrapolate(9.0, 9.05, 9.075)).toBe(9.075);                // out of 10.5..13.5
+  });
+});
+
+describe('the log reproduces the board\'s windows', () => {
+  test('Lukesmobile 10-02: within a millivolt of the board on every window', () => {
+    const r = restAt(build(LUKE), '2026-10-02T04:47:16');
+    const b = r.readings65.find((x) => x.source === 'board')!;
+    expect(b.aligned).toBe(true);
+    expect(b.windowsAgree).toBe(true);
+    b.windows!.forEach((v, i) => expect(Math.abs(v - b.logWindows![i])).toBeLessThan(0.001));
+  });
+
+  test('logWindows averages [5,25), [25,45), [45,65) minutes from t0', () => {
+    const t0 = 1_800_000_000;
+    const rows: RestLogRow[] = [];
+    for (let s = 0; s < 70 * 60; s += 10) {
+      const m = s / 60;
+      rows.push({ epoch_s: t0 + s, volts: m < 5 ? 13 : m < 25 ? 12.3 : m < 45 ? 12.2 : m < 65 ? 12.1 : 11, amps: 0, temp_c: 25 });
+    }
+    const w = logWindows(rows, t0)!;
+    expect(w.v.map((v) => +v.toFixed(6))).toEqual([12.3, 12.2, 12.1]);
+    expect(w.n).toEqual([120, 120, 120]);
+  });
+});
+
+describe('Lukesmobile, 10-02: the car wakes itself and the later reading counts', () => {
+  const rests = build(LUKE);
+  const r = restAt(rests, '2026-10-02T04:47:16');
+
+  test('one rest from engine-off to the 15:38 start, three wake-ups (not the shutdown, not getting in)', () => {
+    expect(r.engineOff).toBe(true);
+    expect(r.endedByEngine).toBe(true);
+    expect(r.loads.map((l) => new Date(l.atS * 1000).toISOString().slice(11, 16))).toEqual(['09:47', '11:47', '14:18']);
+  });
+
+  test('the board\'s 06:23 reading is there, settled, at 12.6225 V', () => {
+    const b = r.readings65.find((x) => x.source === 'board')!;
+    expect(b.atS).toBe(iso('2026-10-02T06:23:17') + (b.atS - iso('2026-10-02T06:23:17')));
+    expect(new Date(b.atS * 1000).toISOString().slice(11, 16)).toBe('06:23');
+    expect(b.verdict).toEqual({ kind: 'settled', volts: expect.closeTo(12.6225, 4) });
+    expect(b.todayVerdict?.kind).toBe('settled');
+  });
+
+  test('the three measurements after each wake-up: the board ran them and published nothing', () => {
+    const later = r.readings65.filter((x) => x.source === 'log');
+    expect(later).toHaveLength(3);
+    for (const x of later) {
+      expect(x.boardFate).toBe('refused');
+      expect(x.volts).toBeNull();
+    }
+    expect(r.notes.join(' ')).toMatch(/published nothing/);
+  });
+
+  test('control: without the board\'s reads the 09:49 stretch looks settled from the log alone (by 0.2 mV)', () => {
+    const blind = restAt(build(LUKE, { reads: undefined }), '2026-10-02T04:47:16');
+    const s0949 = blind.readings65.filter((x) => x.source === 'log')[0];
+    expect(s0949.boardFate).toBe('unknown');
+    expect(s0949.verdict?.kind).toBe('settled');
+    expect(s0949.volts).toBeCloseTo(12.5943, 3);
+  });
+
+  test('the reading that counts is the latest one off the battery, 10.8 h after the engine stopped', () => {
+    expect(r.best).toMatchObject({ kind: 'direct', fromLog: true });
+    expect(r.best!.volts).toBeCloseTo(12.567, 3);
+    expect(r.best!.restedS! / 3600).toBeCloseTo(10.8, 1);
+    expect(r.check!.predicted.source).toBe('board');
+    expect(r.check!.deltaMv).toBeCloseTo(-55.5, 0);
+  });
+
+  test('"use that": under 4 h parked the 65-minute reading counts; from 4 h the latest direct reading does', () => {
+    const log = rowsOf(LUKE.log);
+    const cut = (iso_: string) => restAt(build(LUKE, { log: log.filter((x) => x.epoch_s <= iso(iso_)) }), '2026-10-02T04:47:16');
+    const at3h = cut('2026-10-02T08:00:00');      // 3.2 h parked
+    expect(at3h.best!.kind).toBe('prediction');
+    expect(at3h.best!.volts).toBeCloseTo(12.6225, 4);
+    const at4h = cut('2026-10-02T09:00:00');      // 4.2 h parked
+    expect(at4h.best!.kind).toBe('direct');
+    expect(at4h.best!.restedS!).toBeGreaterThanOrEqual(SETTLED_REST_S);
+    expect(at4h.best!.volts).toBeLessThan(12.6225);
+  });
+
+  test('latestBest picks this rest\'s reading over older ones', () => {
+    const lb = latestBest(rests)!;
+    expect(lb.rest).toBe(r);
+    expect(lb.best).toBe(r.best);
+  });
+});
+
+describe('Lukesmobile, 09-30: thirteen hours, three measurements, all refused by the board', () => {
+  const r = restAt(build(LUKE), '2026-09-30T03:29:00');
+
+  test('the board did not restart (same reboot count before and after) and held no reading', () => {
+    const logRebuilds = r.readings65.filter((x) => x.source === 'log');
+    expect(logRebuilds).toHaveLength(3);
+    expect(logRebuilds.every((x) => x.boardFate === 'refused' && x.volts == null)).toBe(true);
+    // And the logged windows say why: falling faster, or barely moving.
+    expect(logRebuilds.map((x) => (x.verdict as any).why)).toEqual(['not-slowing', 'not-slowing', 'first-step']);
+  });
+
+  test('still: a direct reading 12 hours in, and the latest one counts', () => {
+    const at12 = r.direct.find((d) => d.kind === 'at-12h')!;
+    expect(at12.parkedS! / 3600).toBeCloseTo(12, 1);
+    expect(r.best!.kind).toBe('direct');
+    expect(r.best!.volts).toBeCloseTo(12.611, 3);
+    expect(r.check).toBeNull();                                   // no accepted 65-minute reading to grade
+    expect(noReadingReason(r)).toBe('The board measured and published nothing');
+  });
+});
+
+describe('Falcon, 09-28: the prediction read 115 mV high', () => {
+  const r = restAt(build(FALCON), '2026-09-27T23:48:00');
+
+  test('the 65-minute prediction is graded against the reading 12 hours in', () => {
+    expect(r.check!.predicted.volts).toBeCloseTo(12.2761, 4);
+    expect(r.check!.against.kind).toBe('at-12h');
+    expect(r.check!.deltaMv).toBeCloseTo(-115.1, 0);
+    expect(r.best!.kind).toBe('direct');
+  });
+
+  test('old firmware: its windows disagree with its own log by 26 mV, and the page says so', () => {
+    const b = r.readings65.find((x) => x.source === 'board')!;
+    expect(b.windowsAgree).toBe(false);
+    expect(r.notes.join(' ')).toMatch(/differ from its logged readings by up to 25\.\d mV/);
+  });
+});
+
+describe('Falcon, 09-26: readings the log contradicts', () => {
+  const r = restAt(build(FALCON), '2026-09-26T00:55:00');
+
+  test('a "12-hour" reading 6.2 hours into the rest is shown at 6.2 h and never graded as 12 h', () => {
+    const b12 = r.direct.find((d) => d.kind === 'board-12h')!;
+    expect(b12.parkedS! / 3600).toBeCloseTo(6.2, 1);
+    expect(b12.quietS).toBe(43200);
+    expect(r.notes.join(' ')).toMatch(/counted 12 h of rest .* engine running 6\.2 h before it/);
+    expect(r.check!.against.kind).toBe('at-12h');
+  });
+
+  test('a reading whose clock does not match the log is kept, flagged, and not graded', () => {
+    const mis = r.readings65.find((x) => x.aligned === false)!;
+    expect(mis.volts).toBeCloseTo(12.2454, 4);
+    expect(r.check!.predicted).not.toBe(mis);
+    expect(r.notes.join(' ')).toMatch(/does not line up with its own log/);
+  });
+
+  test('a reading an older firmware published and today\'s would refuse is called out', () => {
+    expect(r.notes.join(' ')).toMatch(/Today's firmware would not publish/);
+  });
+});
+
+describe('readings with no log behind them', () => {
+  test('Lukesmobile 09-29 is the board\'s numbers alone, and today\'s firmware would refuse it', () => {
+    const r = restAt(build(LUKE), '2026-09-29T10:28:00');
+    expect(r.hasLog).toBe(false);
+    expect(r.best!.kind).toBe('prediction');
+    expect(r.readings65[0].todayVerdict).toEqual({ kind: 'refused', why: 'speeding-up' });
+    expect(restSummaryLine(r)).toBe('Board readings only');
+  });
+
+  test('an ocv_readings row at a board reading\'s second is that reading, not a second one', () => {
+    const rests = build(LUKE);
+    const all = rests.flatMap((x) => x.readings65.filter((y) => y.source === 'board'));
+    expect(all).toHaveLength(LUKE.board.length);
+  });
+
+  test('a phone reading after 4.5 h is a direct reading and counts over an older 65-minute one', () => {
+    const t0 = 1_800_000_000;
+    const board: BoardOcv[] = [{ epoch_s: t0 + 3900, method: 1, volts: 12.70, temp_c: 25, rested_s: 3900,
+      v0: 12.80, v1: 12.74, v2: 12.72, extrapolated: 12.70 }];
+    const stored: StoredOcv[] = [
+      { epoch_s: t0 + 3900, volts: 12.70, temp_c: 25, rested_s: 3900 },            // the board's, again
+      { epoch_s: t0 + 4.5 * 3600, volts: 12.64, temp_c: 22, rested_s: 4.5 * 3600 }, // the phone's
+      { epoch_s: t0 + 2000, volts: 12.9, temp_c: 22, rested_s: 1800 },             // an old 30-minute row: ignored
+    ];
+    const [r] = buildRests({ log: [], board, stored });
+    expect(r.readings65).toHaveLength(1);
+    expect(r.direct.map((d) => d.kind)).toEqual(['phone']);
+    expect(r.best).toMatchObject({ kind: 'direct', volts: 12.64, fromLog: false });
+    expect(r.check!.deltaMv).toBeCloseTo(-60, 6);
+  });
+});
+
+describe('splitting the log', () => {
+  const t0 = 1_800_000_000;
+  const row = (s: number, v: number, a = 0): RestLogRow => ({ epoch_s: t0 + s, volts: v, amps: a, temp_c: 25 });
+
+  test('a rest starts where the alternator lets go and ends where it runs again, or at a hole in the log', () => {
+    const log = [row(0, 14.1), row(10, 14.1), row(20, 12.9), row(80, 12.8), row(140, 14.0),
+      row(200, 12.7), row(260, 12.7), row(260 + 25 * 60, 12.7), row(260 + 26 * 60, 12.7)];
+    const p = parkedPeriods(log);
+    expect(p.map((x) => [x.startS - t0, x.engineOff, x.endedByEngine, x.rows.length])).toEqual([
+      [20, true, true, 2],
+      [200, true, false, 2],
+      [260 + 25 * 60, false, false, 2],     // after a 25-minute hole: not known to follow the engine
+    ]);
+  });
+
+  test('dead-converter frames are not readings: a bench board at 0 V has no rests', () => {
+    const log = Array.from({ length: 600 }, (_, i) => row(i * 60, 0.003));
+    expect(buildRests({ log, board: [], stored: [] })).toEqual([]);
+  });
+
+  test('a rest too short for any reading is not listed', () => {
+    const log = [row(0, 14.1), ...Array.from({ length: 50 }, (_, i) => row(60 + i * 60, 12.6))];
+    expect(buildRests({ log, board: [], stored: [] })).toEqual([]);
+  });
+
+  test('a reading taken inside a wake-up\'s recovery never counts: 30 minutes quiet first', () => {
+    // Engine off, 5 h quiet, a wake-up, then 10 minutes of recovering voltage.
+    const log: RestLogRow[] = [row(0, 14.1)];
+    for (let s = 60; s <= 5 * 3600; s += 60) log.push(row(s, 12.60));
+    log.push(row(5 * 3600 + 30, 12.50, -0.7));
+    for (let s = 5 * 3600 + 60; s <= 5 * 3600 + 600; s += 60) log.push(row(s, 12.55));
+    const [r] = buildRests({ log, board: [], stored: [] });
+    expect(r.best!.atS - t0).toBe(5 * 3600);          // the last reading before the wake-up
+    expect(r.best!.volts).toBe(12.60);
+  });
+});

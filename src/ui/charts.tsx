@@ -188,6 +188,116 @@ export function TrendChart({
   );
 }
 
+/* ------------------------------------------------------------------ *
+ * Rest curve
+ * ------------------------------------------------------------------ */
+
+/**
+ * A battery settling after it was parked: the logged terminal voltage, with
+ * the board's three averaging windows shaded and the readings drawn across it
+ * (build 47).
+ *
+ * ⚠️ THE Y AXIS IS MILLIVOLTS WIDE ON PURPOSE. A rest moves 10-60 mV and the
+ * difference between the board's prediction and the later reading is the
+ * whole story, so the axis is fitted to the data (never to 0-15 V) and the
+ * gridlines are labelled to three decimals.
+ */
+export function RestCurveChart({
+  points, width, height = 200, xMax, xUnit, bands, lines, marks, ticks,
+}: {
+  /** x in the chart's unit (minutes or hours since the rest began). */
+  points: { x: number; v: number }[];
+  width: number;
+  height?: number;
+  xMax?: number;
+  xUnit: 'min' | 'h';
+  /** Shaded spans, each with an optional average drawn across it. */
+  bands?: { x0: number; x1: number; v?: number | null; label: string }[];
+  /** Horizontal reference lines (a prediction, a later reading). */
+  lines?: { v: number; color: string; label: string; dashed?: boolean }[];
+  marks?: { x: number; v: number; color: string }[];
+  /** Events along the bottom edge (a load while parked). */
+  ticks?: { x: number; color: string }[];
+}) {
+  const t = useTheme();
+  const padL = 46, padR = 10, padT = 12, padB = 22;
+  const w = Math.max(80, width - padL - padR);
+  const h = height - padT - padB;
+
+  if (points.length < 2) {
+    return (
+      <View style={{ height: 80, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={[T.caption, { color: t.textFaint }]}>No logged readings for this stretch on this phone</Text>
+      </View>
+    );
+  }
+
+  const x1 = xMax ?? points[points.length - 1].x;
+  const span = x1 || 1;
+  const vs = [
+    ...points.map((p) => p.v),
+    ...(lines ?? []).map((l) => l.v),
+    ...(marks ?? []).map((m) => m.v),
+    ...(bands ?? []).flatMap((b) => (b.v != null ? [b.v] : [])),
+  ].filter(Number.isFinite);
+  let lo = Math.min(...vs);
+  let hi = Math.max(...vs);
+  // At least 10 mV tall, so a flat curve is not drawn as a cliff of noise.
+  if (hi - lo < 0.01) { const mid = (hi + lo) / 2; lo = mid - 0.005; hi = mid + 0.005; }
+  const pad = (hi - lo) * 0.08;
+  lo -= pad; hi += pad;
+
+  const x = (xx: number) => padL + (Math.max(0, Math.min(xx, x1)) / span) * w;
+  const y = (v: number) => padT + h - ((v - lo) / (hi - lo)) * h;
+  const inRange = points.filter((p) => p.x >= 0 && p.x <= x1);
+  const path = inRange.map((p, i) => `${i ? 'L' : 'M'} ${x(p.x).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
+  const fmtX = (xx: number) => (xUnit === 'min' ? `${Math.round(xx)} min` : `${xx < 10 ? xx.toFixed(1) : Math.round(xx)} h`);
+
+  return (
+    <View>
+      <Svg width={width} height={height}>
+        {gridTicks(lo, hi, 3).map((v) => (
+          <React.Fragment key={`g${v}`}>
+            <Line x1={padL} y1={y(v)} x2={padL + w} y2={y(v)} stroke={t.chartGrid} strokeWidth={1} />
+            <SvgText x={padL - 5} y={y(v) + 3.5} fontSize="9" fill={t.textFaint} textAnchor="end">{v.toFixed(3)}</SvgText>
+          </React.Fragment>
+        ))}
+        {bands?.map((b, i) => (
+          <React.Fragment key={`b${i}`}>
+            <Rect x={x(b.x0)} y={padT} width={Math.max(0, x(b.x1) - x(b.x0))} height={h} fill={t.unknown} opacity={i % 2 ? 0.07 : 0.13} />
+            <SvgText x={(x(b.x0) + x(b.x1)) / 2} y={padT + 9} fontSize="9" fill={t.textDim} textAnchor="middle">{b.label}</SvgText>
+            {b.v != null && Number.isFinite(b.v) ? (
+              <Line x1={x(b.x0)} y1={y(b.v)} x2={x(b.x1)} y2={y(b.v)} stroke={t.textDim} strokeWidth={2} />
+            ) : null}
+          </React.Fragment>
+        ))}
+        {lines?.map((l, i) => (
+          <React.Fragment key={`l${i}`}>
+            <Line x1={padL} y1={y(l.v)} x2={padL + w} y2={y(l.v)} stroke={l.color} strokeWidth={1.4}
+              strokeDasharray={l.dashed ? '5 3' : undefined} />
+          </React.Fragment>
+        ))}
+        <Path d={path} stroke={t.accent} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" />
+        {marks?.map((m, i) => (
+          <Circle key={`m${i}`} cx={x(m.x)} cy={y(m.v)} r={4} fill={m.color} stroke={t.surface} strokeWidth={1.5} />
+        ))}
+        {ticks?.map((k, i) => (
+          <Line key={`k${i}`} x1={x(k.x)} y1={padT + h - 8} x2={x(k.x)} y2={padT + h} stroke={k.color} strokeWidth={2.5} />
+        ))}
+        <SvgText x={padL} y={height - 6} fontSize="9" fill={t.textFaint}>0</SvgText>
+        <SvgText x={padL + w} y={height - 6} fontSize="9" fill={t.textFaint} textAnchor="end">{fmtX(x1)}</SvgText>
+      </Svg>
+      {lines?.length || ticks?.length ? (
+        <View style={{ flexDirection: 'row', gap: space.lg, marginTop: space.sm, flexWrap: 'wrap' }}>
+          <Legend color={t.accent} label="Terminal voltage" />
+          {lines?.map((l, i) => <Legend key={i} color={l.color} label={l.label} />)}
+          {ticks?.length ? <Legend color={ticks[0].color} label="Drew current" /> : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /* -------------------------------- utils -------------------------------- */
 
 function gridTicks(lo: number, hi: number, n: number): number[] {

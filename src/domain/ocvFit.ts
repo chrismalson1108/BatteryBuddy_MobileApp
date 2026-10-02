@@ -83,8 +83,21 @@ function window(rest: RestPoint[], a: number, b: number, corrected: boolean): nu
  * looksLikeRelaxation() exists to refuse, and it is a property of the method
  * rather than of a bad reading.
  */
+/**
+ * The CDR's three windows, in minutes since the load came off: V0, V1, V2.
+ * Mirrors OcvWindows.h kSettleMs / kW0EndMs / kW1EndMs / kW2EndMs - the first
+ * five minutes are discarded, and the third window closing is the 65-minute
+ * reading.
+ */
+export const OCV_WINDOWS_MIN: readonly (readonly [number, number])[] = [[5, 25], [25, 45], [45, 65]];
 /** 4 mV across the first twenty minutes: below this the windows are noise. Mirrors OcvWindows.h kMinFirstStepV. */
 export const OCV_MIN_FIRST_STEP_V = 0.004;
+/**
+ * The settled branch's allowance: both steps under the floor, and the second
+ * no more than half a millivolt bigger than the first. Mirrors OcvWindows.h
+ * kSettledGrowthV (cross:X-10).
+ */
+export const OCV_SETTLED_GROWTH_V = 0.0005;
 /**
  * Step 2 must be meaningfully smaller than step 1. Mirrors OcvWindows.h
  * kMaxDecayRatio (0.70 since X-10). The remaining travel past V2 is
@@ -131,9 +144,10 @@ export function looksLikeRelaxation(v0: number, v1: number, v2: number, fit: num
 }
 
 export function aitken(rest: RestPoint[], corrected: boolean): number | null {
-  const V0 = window(rest, 5, 25, corrected);
-  const V1 = window(rest, 25, 45, corrected);
-  const V2 = window(rest, 45, 65, corrected);
+  const [w0, w1, w2] = OCV_WINDOWS_MIN;
+  const V0 = window(rest, w0[0], w0[1], corrected);
+  const V1 = window(rest, w1[0], w1[1], corrected);
+  const V2 = window(rest, w2[0], w2[1], corrected);
   if (V0 == null || V1 == null || V2 == null) return null;
   const den = V0 - 2 * V1 + V2;
   // The guard the CDR method needs: a vanishing second difference makes the

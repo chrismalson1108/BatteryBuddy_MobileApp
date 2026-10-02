@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
@@ -16,6 +16,7 @@ import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
+import { buildRests, clock, hoursText, latestBest } from '../../domain/restReadings';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -56,6 +57,8 @@ export default function VehicleScreen() {
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
   const [restSamples, setRestSamples] = useState<DB.SampleRow[]>([]);
+  const [boardOcv, setBoardOcv] = useState<Awaited<ReturnType<typeof DB.listBoardOcv>>>([]);
+  const [boardReads, setBoardReads] = useState<Awaited<ReturnType<typeof DB.listBoardOcvReads>>>([]);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -102,6 +105,8 @@ export default function VehicleScreen() {
     // the rest to find where the rest begins. Handing it only the quiet
     // samples would put t=0 wherever the query happened to start.
     setRestSamples(await DB.listSamples(deviceId, Math.floor(Date.now() / 1000) - 86400));
+    setBoardOcv(await DB.listBoardOcv(deviceId));
+    setBoardReads(await DB.listBoardOcvReads(deviceId));
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
@@ -114,6 +119,16 @@ export default function VehicleScreen() {
   // SQLite. `fleet` is rebuilt by refreshFleet(), which every sync path calls,
   // so its identity is the signal that something landed.
   useEffect(() => { void load(); }, [load, fleet]);
+
+  // ⚠️ MEMOISED, AND BEFORE THE EARLY RETURN. This screen re-renders on every
+  // telemetry frame (twice a second while connected) and the rests are
+  // rebuilt from a day of samples; they only change when a load lands.
+  // Build 47: the reading that counts - the latest one off the battery once
+  // it has sat 4 hours, else the board's 65-minute reading (restReadings.ts).
+  const newestRest = useMemo(
+    () => latestBest(buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads })),
+    [restSamples, boardOcv, ocv, boardReads],
+  );
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -147,7 +162,9 @@ export default function VehicleScreen() {
     reading: isLive && telemetry && telemetry.volts != null
       ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC }
       : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c } : null,
-    lastRest: restedOcvForDisplay(ocv, nowS),
+    lastRest: newestRest
+      ? { volts: newestRest.best.volts, tempC: newestRest.best.tempC, ageS: nowS - newestRest.best.atS }
+      : restedOcvForDisplay(ocv, nowS),
     chemistry: chem,
     nowS,
   });
@@ -215,11 +232,9 @@ export default function VehicleScreen() {
     ? lastReportedRestart(device, Math.floor(Date.now() / 1000))?.text ?? null
     : null;
 
-  const restedForDisplay = restedOcvForDisplay(ocv, Math.floor(Date.now() / 1000));
-  const ocvTrend: TrendPoint[] = ocv
-    .filter((o) => o.rested_s >= SETTLED_REST_S)
-    .map((o) => ({ t: o.epoch_s, v: o.volts }))
-    .sort((a, b) => a.t - b.t);
+  const restedForDisplay = newestRest
+    ? { volts: newestRest.best.volts, tempC: newestRest.best.tempC, ageS: nowS - newestRest.best.atS }
+    : restedOcvForDisplay(ocv, nowS);
 
   // ⚠️ THE PROMPT USED TO COUNT WHAT WOULD BE LOST, BECAUSE THINGS WERE LOST.
   // It now counts what is KEPT. Archiving touches one column on the vehicle
@@ -565,24 +580,29 @@ export default function VehicleScreen() {
         <SectionHeader title="Parked current" />
         <ParkedDrawCard raw={rawState} zeroed={device?.zeroed} ratedAh={battery?.rated_ah ?? null} />
 
+        {/* ⚠️ THE READING THAT COUNTS, NOT THE NEWEST ROW (build 47). The board
+            measures once at 65 minutes and the voltage keeps sliding for hours -
+            20 to 115 mV on every real rest so far - so once the car has sat 4
+            hours the latest reading off the battery replaces the prediction.
+            Every reading, and how each was worked out, is one tap away. */}
         <SectionHeader
           title="Resting voltage"
-          action={ocv.length > 1 ? <Caption>{ocv.length} readings</Caption> : undefined}
+          action={(
+            <Pressable onPress={() => router.push(`/rests/${vehicle.id}`)} hitSlop={8} accessibilityRole="button">
+              <Caption style={{ color: t.accent, fontWeight: '600' }}>See all</Caption>
+            </Pressable>
+          )}
         />
-        <Card>
-          {ocv.length ? (
+        <Card onPress={newestRest && deviceId ? () => router.push(`/rest/${deviceId}:${newestRest.rest.id}`) : undefined}>
+          {newestRest ? (
             <>
               <Row gap={space.lg}>
-                <Stat label="Latest" value={ocv[0].volts.toFixed(2)} unit="V" />
-                {/* ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NOT READ FROM
-                    THE STORED soc (A08). Rows written by builds <= 37 carry the
-                    old table's number; volts and temp_c are the record, and
-                    recomputing here keeps this Stat on the same curve as the
-                    panel above it. The stored column is never rewritten.
-                    impliedSocPct is the isChemistry() boundary: an unknown
-                    chemistry byte renders '—', not a throw mid-render. */}
+                <Stat label="Latest" value={newestRest.best.volts.toFixed(3)} unit="V" />
+                {/* ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NEVER READ FROM A
+                    STORED soc (A08). impliedSocPct is the isChemistry() boundary:
+                    an unknown chemistry byte renders '—', not a throw mid-render. */}
                 {(() => {
-                  const implied = chemOk ? impliedSocPct(ocv[0].volts, chem, ocv[0].temp_c) : null;
+                  const implied = chemOk ? impliedSocPct(newestRest.best.volts, chem, newestRest.best.tempC) : null;
                   return (
                     <Stat
                       label="Implies"
@@ -594,31 +614,25 @@ export default function VehicleScreen() {
                 })()}
                 <Stat
                   label="Rested"
-                  value={(ocv[0].rested_s / 3600).toFixed(1)}
-                  unit="h"
-                  /* Under SETTLED_REST_S the reading is still relaxing and reads high. */
-                  hint={ocv[0].rested_s < SETTLED_REST_S ? 'still settling' : 'settled'}
+                  value={newestRest.best.restedS != null ? hoursText(newestRest.best.restedS).replace(' h', '') : '—'}
+                  unit={newestRest.best.restedS != null ? 'h' : undefined}
+                  hint={newestRest.best.kind === 'direct' ? 'settled'
+                    : newestRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
                 />
               </Row>
-              {ocvTrend.length > 3 ? (
-                <View style={{ marginTop: space.md }}>
-                  <TrendChart data={ocvTrend} width={width - space.lg * 4} color={t.good} unit="V" />
-                  <Caption style={{ marginTop: space.sm }}>
-                    A resting voltage trending down over months, on a battery that is being driven, is charge the plates
-                    are no longer holding — a different failure from the one the crank test measures.
-                  </Caption>
-                </View>
-              ) : (
-                <Caption style={{ marginTop: space.sm }}>
-                  A few more readings and the trend appears here. The monitor records one after its 65-minute rest
-                  measurement; the phone records one once the car has sat undisturbed for four hours with it connected.
+              <Caption style={{ marginTop: space.sm }}>{newestRest.best.label} · {clock(newestRest.best.atS)}</Caption>
+              {newestRest.rest.check ? (
+                <Caption style={{ marginTop: 2 }}>
+                  {`The 65-minute reading was ${newestRest.rest.check.predicted.volts!.toFixed(3)} V - `
+                    + `${newestRest.rest.check.deltaMv > 0 ? '+' : ''}${newestRest.rest.check.deltaMv.toFixed(0)} mV from the battery's later reading.`}
                 </Caption>
-              )}
+              ) : null}
+              <Caption style={{ marginTop: space.sm, color: t.accent }}>Every reading in this rest, and how it was worked out ›</Caption>
             </>
           ) : (
             <Body dim>
-              No resting readings yet. The monitor records one on its own after a 65-minute rest; the phone records one
-              once the car has sat for four hours with it connected — the engine off and nothing drawing.
+              No resting readings yet. The monitor measures one on its own once the car has been parked for an hour,
+              and keeps reading the battery for as long as it sits; they arrive with the next sync.
             </Body>
           )}
         </Card>

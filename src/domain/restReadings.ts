@@ -1,0 +1,779 @@
+/**
+ * Every resting-voltage (OCV) reading for one board, one entry per time the
+ * car was parked, with the reading that counts picked out (build 47,
+ * docs/PLAN_OCV_READINGS_2026-10-02.md).
+ *
+ * ⚠️ THE BOARD MEASURES ONCE AT 65 MINUTES, AND THE VOLTAGE KEEPS MOVING.
+ * On every real rest recorded so far the terminal voltage sat 20-115 mV under
+ * the 65-minute reading four to twelve hours later - 3 to 14 points of charge.
+ * The board says nothing more until 12 hours, and Lukesmobile draws half an
+ * amp every two hours on its own, which restarts the board's rest clock: on
+ * that car the 12-hour reading never comes. The board's log has the rest of
+ * the curve, so the later readings come from there.
+ *
+ * ⚠️ AND THE BOARD'S READING IS RAM-ONLY. A restart, or the next rest before a
+ * phone syncs, erases it. The log keeps the curve, and averaging it over the
+ * board's own windows reproduces the board's V0/V1/V2 to within a millivolt,
+ * so a lost reading is REBUILT with the board's own rules - and always
+ * labelled as one. A reading the board REFUSED is never rebuilt into one: see
+ * fateOf.
+ *
+ * ⚠️ NOTHING HERE IS STORED. Like ocvFit.ts, every entry is recomputed from
+ * what the board sent (estimator_state, ocv_readings) and logged (samples), so
+ * a better rule re-reads every rest already recorded, and a rebuilt or log
+ * reading can never later pass for one the board took.
+ *
+ * Pure, so __tests__/restReadings.test.ts runs it on real rests.
+ */
+import { CHARGING_VOLTS, OcvMethod } from '../device/contract';
+import { REST, SETTLED_REST_S } from './chemistry';
+import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
+import {
+  OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_TARGET_MINUTES, OCV_WINDOWS_MIN,
+} from './ocvFit';
+
+/* --------------------------------------------------------------- inputs */
+
+/** One logged sample (DB.SampleRow). */
+export interface RestLogRow { epoch_s: number; volts: number; amps: number; temp_c: number | null }
+
+/** One reading the board published, as estimator_state recorded it (DB.listBoardOcv). */
+export interface BoardOcv {
+  epoch_s: number;
+  /** ocvw::Method on the wire: 1 fitted, 2 after 12 h, 3 settled. Null from boards that did not send it. */
+  method: number | null;
+  volts: number;
+  temp_c: number | null;
+  rested_s: number;
+  v0: number | null; v1: number | null; v2: number | null;
+  /** The 65-minute prediction, kept even once a 12-hour reading supersedes it. */
+  extrapolated: number | null;
+}
+
+/** One ocv_readings row. */
+export interface StoredOcv { epoch_s: number; volts: number; temp_c: number | null; rested_s: number }
+
+/**
+ * What the board was holding each time a phone read it: estimator_state grouped
+ * by (reboots, last_ocv_epoch), with the first and last read of each group
+ * (DB.listBoardOcvReads). ocv_epoch 0 = no reading held.
+ */
+export interface BoardRead { reboots: number | null; ocv_epoch: number; first_read: number; last_read: number }
+
+/* ------------------------------------------------------------ constants */
+
+/** The 65-minute mark, in seconds: where the board's third window closes. */
+export const WINDOWS_END_S = OCV_WINDOWS_MIN[2][1] * 60;
+/** The board's 12-hour rest, in seconds - the CDR's definition of rested. */
+export const TRUE_REST_S = OCV_TARGET_MINUTES * 60;
+/**
+ * A hole in the log longer than this ends what can be said about a rest: the
+ * board may have been unplugged, and a battery may have been changed.
+ */
+export const LOG_GAP_S = 20 * 60;
+/**
+ * Logged readings a window needs before the app rebuilds a reading from it.
+ * The board logs every 10 s for the first 70 minutes of a rest (about 120 per
+ * window); 30 refuses a window the log only caught at its 60 s cadence.
+ */
+export const MIN_LOGGED_PER_WINDOW = 30;
+/** The board's and the log's window averages agree to well under this on every current-firmware reading. */
+export const WINDOWS_AGREE_V = 0.003;
+/** Loads this close together are one event: a wake-up lasts a minute or two. */
+const LOAD_MERGE_S = 120;
+/** The car shutting down after a drive, and somebody getting in before one, are not wake-ups. */
+const SHUTDOWN_S = 10 * 60;
+const GETTING_IN_S = 3 * 60;
+/** Slack between the board's own rest start and the log's. */
+const START_SLACK_S = 5 * 60;
+/** A board reading's time against an ocv_readings row's: the same reading if this close. */
+const SAME_READING_S = 2;
+/** ocv_readings rows the board wrote carry these rest lengths (OcvWindows.h). */
+const BOARD_65_S = WINDOWS_END_S;
+
+/* ---------------------------------------------------------- the board */
+
+export type Verdict =
+  | { kind: 'fitted'; volts: number }
+  | { kind: 'settled'; volts: number }
+  | { kind: 'refused'; why: RefusalReason };
+
+export type RefusalReason =
+  | 'turned' | 'speeding-up' | 'first-step' | 'not-slowing' | 'wrong-side' | 'band' | 'missing' | 'thin';
+
+/** Why a window set gave no reading, in words a person can act on. */
+export const REFUSAL_TEXT: Record<RefusalReason, string> = {
+  'turned': 'the voltage changed direction between the windows',
+  'speeding-up': 'the voltage was falling faster each window - something was draining it, not settling',
+  'first-step': 'the first 20 minutes barely moved, so there was nothing to fit',
+  'not-slowing': 'it was not slowing down enough to predict where it would settle',
+  'wrong-side': 'the fit landed on the wrong side of the readings',
+  'band': 'the fit gave a voltage no 12 V battery rests at',
+  'missing': 'a window had no readings',
+  'thin': 'the log has too few readings in a window to rebuild it',
+};
+
+/** est::ocvExtrapolate (Estimate.h), including both of its fallbacks to V2. */
+export function ocvExtrapolate(v0: number, v1: number, v2: number): number {
+  const den = v0 - 2 * v1 + v2;
+  if (!Number.isFinite(den) || Math.abs(den) < 1e-4) return v2;
+  const e = (v0 * v2 - v1 * v1) / den;
+  if (!Number.isFinite(e) || e < 10.5 || e > 13.5) return v2;
+  return e;
+}
+
+/**
+ * What the board does with three window averages at 65 minutes:
+ * OcvWindows.h evaluate() before its 12-hour tier, branch for branch, and
+ * looksLikeRelaxation in its own order so the reason given is the one the
+ * board would have hit first.
+ *
+ * ⚠️ TODAY'S RULES. A reading an older firmware published is judged by these
+ * too, which is how the 09-29 "settled" reading 12.6335/12.6325/12.6295 - a
+ * fall that TRIPLED from one window to the next - shows up as one the current
+ * board would refuse (test/ocvwindows_vectors.cpp says the same of it).
+ */
+export function boardVerdict(v0: number, v1: number, v2: number): Verdict {
+  if (![v0, v1, v2].every(Number.isFinite)) return { kind: 'refused', why: 'missing' };
+  const d1 = v1 - v0;
+  const d2 = v2 - v1;
+  if (Math.abs(d1) < OCV_MIN_FIRST_STEP_V && Math.abs(d2) < OCV_MIN_FIRST_STEP_V) {
+    const sameSign = d1 === 0 || d2 === 0 || (d1 > 0) === (d2 > 0);
+    const notSpeedingUp = Math.abs(d2) <= Math.abs(d1) + OCV_SETTLED_GROWTH_V;
+    if (sameSign && notSpeedingUp) return { kind: 'settled', volts: v2 };
+    return { kind: 'refused', why: sameSign ? 'speeding-up' : 'turned' };
+  }
+  const e = ocvExtrapolate(v0, v1, v2);
+  if (!(e > 10 && e < 14)) return { kind: 'refused', why: 'band' };
+  if (Math.abs(d1) < OCV_MIN_FIRST_STEP_V) return { kind: 'refused', why: 'first-step' };
+  if ((d1 > 0) !== (d2 > 0)) return { kind: 'refused', why: 'turned' };
+  if (!(Math.abs(d2) / Math.abs(d1) < OCV_MAX_DECAY_RATIO)) return { kind: 'refused', why: 'not-slowing' };
+  if (!(d1 > 0 ? e >= v2 : e <= v2)) return { kind: 'refused', why: 'wrong-side' };
+  return { kind: 'fitted', volts: e };
+}
+
+/**
+ * The board's three windows, averaged over the LOGGED readings, from `t0`.
+ * Counts come back so a caller can tell a window the log barely saw.
+ */
+export function logWindows(rows: RestLogRow[], t0: number): { v: [number, number, number]; n: [number, number, number] } | null {
+  const sum = [0, 0, 0];
+  const n: [number, number, number] = [0, 0, 0];
+  for (const r of rows) {
+    const m = (r.epoch_s - t0) / 60;
+    for (let i = 0; i < 3; i++) {
+      if (m >= OCV_WINDOWS_MIN[i][0] && m < OCV_WINDOWS_MIN[i][1]) { sum[i] += r.volts; n[i]++; }
+    }
+  }
+  if (!n.every((k) => k > 0)) return null;
+  return { v: [sum[0] / n[0], sum[1] / n[1], sum[2] / n[2]], n };
+}
+
+/* ------------------------------------------------------------- output */
+
+/** A load while parked: the car waking itself, a door, the key. */
+export interface Load { atS: number; durationS: number; peakA: number }
+
+/** A 65-minute reading: the board's, or the app's rebuild of one from the log. */
+export interface Reading65 {
+  source: 'board' | 'log';
+  /** When that quiet stretch began - the board's t = 0. */
+  startS: number;
+  /** When the reading was (or would have been) taken. */
+  atS: number;
+  /** The three averages the reading came from: the board's own for 'board'. */
+  windows: [number, number, number] | null;
+  /** The same windows averaged over the logged readings - the cross-check. */
+  logWindows: [number, number, number] | null;
+  /** What was published ('board'), or what the board's rules give ('log'). */
+  verdict: Verdict | null;
+  /** 'board' only: today's rules applied to the board's own windows. */
+  todayVerdict: Verdict | null;
+  volts: number | null;
+  tempC: number | null;
+  /** The board's wire method, or null. */
+  method: number | null;
+  /** 'board' only: its rest start lies inside the log's quiet time (null: no log to say). */
+  aligned: boolean | null;
+  /** 'board' only: the log's windows within WINDOWS_AGREE_V of the board's. */
+  windowsAgree: boolean | null;
+  /**
+   * 'log' only: what became of the board's own measurement of this stretch,
+   * from what the phones read off it afterwards (null for 'board').
+   *   'refused'   - read after the 65 minutes, same uptime, still holding an
+   *                 OLDER reading: the board measured and published nothing,
+   *                 whatever the logged readings suggest. No reading here.
+   *   'replaced'  - same uptime, but already holding a NEWER reading: any
+   *                 reading for this stretch was overwritten before a sync.
+   *   'restarted' - the board restarted before any phone read it again.
+   *   'unknown'   - no phone read the board after it.
+   */
+  boardFate: BoardFate | null;
+}
+
+export type BoardFate = 'refused' | 'replaced' | 'restarted' | 'unknown';
+
+export type DirectKind = 'board-12h' | 'latest' | 'at-12h' | 'phone';
+
+/** A voltage READ off the battery after it had rested - no prediction involved. */
+export interface DirectReading {
+  kind: DirectKind;
+  atS: number;
+  volts: number;
+  tempC: number | null;
+  /** Seconds since the engine stopped - a lower bound when the rest's engineOff is false; null with no log. */
+  parkedS: number | null;
+  /** Quiet before it: since the last load (log), or the board's or phone's own rest count. */
+  quietS: number | null;
+}
+
+export interface Best {
+  volts: number;
+  tempC: number | null;
+  atS: number;
+  /**
+   * 'direct' - read off the battery at least SETTLED_REST_S after it stopped;
+   * 'prediction' - a 65-minute reading (the board's, or rebuilt);
+   * 'settling' - a direct reading, but too early to have settled.
+   */
+  kind: 'direct' | 'prediction' | 'settling';
+  label: string;
+  /** How long it had rested when this was read. */
+  restedS: number | null;
+  /** True when it came from the app's rebuild or the log rather than the board or phone. */
+  fromLog: boolean;
+}
+
+export interface Rest {
+  /** Stable for the route: the rest's start, in seconds. */
+  id: string;
+  startS: number;
+  /** The log shows the engine stopping at startS. False: the log begins mid-rest, so times are lower bounds. */
+  engineOff: boolean;
+  /** The engine ran again after this; false = still parked as far as the log goes (or no log). */
+  endedByEngine: boolean;
+  /** The newest logged reading in this rest, or null with no log. */
+  lastLogS: number | null;
+  hasLog: boolean;
+  /** The logged readings of this rest, ascending (empty without a log). */
+  rows: RestLogRow[];
+  loads: Load[];
+  readings65: Reading65[];
+  direct: DirectReading[];
+  best: Best | null;
+  /**
+   * The first 65-minute reading against what the battery actually read later:
+   * at 12 hours when there is one, else the latest settled reading.
+   */
+  check: { predicted: Reading65; against: DirectReading; deltaMv: number } | null;
+  notes: string[];
+}
+
+/* -------------------------------------------------------- the log, split */
+
+interface Period {
+  startS: number;
+  engineOff: boolean;
+  endedByEngine: boolean;
+  rows: RestLogRow[];
+}
+
+/** Readings the board could not have taken at a terminal: dead-converter frames, bad stamps. */
+function usable(r: RestLogRow): boolean {
+  return Number.isFinite(r.epoch_s) && Number.isFinite(r.volts) && r.volts >= MIN_PLAUSIBLE_VOLTS;
+}
+
+const isLoad = (r: RestLogRow) => Number.isFinite(r.amps) && Math.abs(r.amps) >= REST.currentThresholdA;
+
+/**
+ * The log cut into the times the car was parked: from the engine stopping
+ * (the alternator letting go, CHARGING_VOLTS - the board's own threshold) to
+ * it running again, or to a hole in the log.
+ */
+export function parkedPeriods(log: RestLogRow[]): Period[] {
+  const rows = log.filter(usable).sort((a, b) => a.epoch_s - b.epoch_s);
+  const out: Period[] = [];
+  let cur: RestLogRow[] = [];
+  let curEngineOff = false;
+  let prev: RestLogRow | null = null;
+  const close = (endedByEngine: boolean) => {
+    if (cur.length) out.push({ startS: cur[0].epoch_s, engineOff: curEngineOff, endedByEngine, rows: cur });
+    cur = [];
+  };
+  for (const r of rows) {
+    const gap = prev ? r.epoch_s - prev.epoch_s : 0;
+    if (prev && gap > LOG_GAP_S) close(false);
+    if (r.volts >= CHARGING_VOLTS) {
+      close(true);
+    } else {
+      if (!cur.length) curEngineOff = !!prev && prev.volts >= CHARGING_VOLTS && gap <= LOG_GAP_S;
+      cur.push(r);
+    }
+    prev = r;
+  }
+  close(false);
+  return out;
+}
+
+interface Stretch { startS: number; endS: number; rows: RestLogRow[] }
+
+/**
+ * A parked period split at every load (|I| >= REST.currentThresholdA, the
+ * board's restingAmps): the quiet stretches the board would have counted as
+ * one rest each, and the loads between them.
+ */
+function splitAtLoads(p: Period): { stretches: Stretch[]; loads: Load[] } {
+  const stretches: Stretch[] = [];
+  const loads: Load[] = [];
+  let cur: RestLogRow[] = [];
+  let load: { first: number; last: number; peak: number } | null = null;
+  const closeStretch = () => {
+    if (cur.length) stretches.push({ startS: cur[0].epoch_s, endS: cur[cur.length - 1].epoch_s, rows: cur });
+    cur = [];
+  };
+  const closeLoad = () => {
+    if (load) loads.push({ atS: load.first, durationS: load.last - load.first, peakA: load.peak });
+    load = null;
+  };
+  for (const r of p.rows) {
+    if (isLoad(r)) {
+      closeStretch();
+      if (load && r.epoch_s - load.last <= LOAD_MERGE_S) {
+        load.last = r.epoch_s;
+        load.peak = Math.max(load.peak, Math.abs(r.amps));
+      } else {
+        closeLoad();
+        load = { first: r.epoch_s, last: r.epoch_s, peak: Math.abs(r.amps) };
+      }
+    } else {
+      cur.push(r);
+    }
+  }
+  closeStretch();
+  closeLoad();
+  return { stretches, loads };
+}
+
+/* --------------------------------------------------------------- build */
+
+const newest = <T extends { atS: number }>(xs: T[]): T | null =>
+  xs.reduce<T | null>((b, x) => (!b || x.atS > b.atS ? x : b), null);
+
+function restedOf(d: DirectReading): number {
+  return d.parkedS ?? d.quietS ?? 0;
+}
+
+const hrs = (s: number) => (s >= 10 * 3600 ? `${Math.round(s / 3600)} h` : `${(s / 3600).toFixed(1)} h`);
+
+function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boolean): Best | null {
+  const settled = newest(direct.filter((d) => restedOf(d) >= SETTLED_REST_S));
+  if (settled) {
+    return {
+      volts: settled.volts, tempC: settled.tempC, atS: settled.atS, kind: 'direct',
+      restedS: restedOf(settled), fromLog: settled.kind === 'latest' || settled.kind === 'at-12h',
+      label: directLabel(settled, engineOff),
+    };
+  }
+  const pred = newest(readings65.filter((r) => r.volts != null));
+  if (pred) {
+    return {
+      volts: pred.volts!, tempC: pred.tempC, atS: pred.atS, kind: 'prediction',
+      restedS: WINDOWS_END_S, fromLog: pred.source === 'log',
+      label: pred.source === 'board'
+        ? (pred.verdict?.kind === 'settled' ? "The board's 65-minute reading (settled)" : "The board's 65-minute prediction")
+        : 'Rebuilt from the log with the board\'s rules',
+    };
+  }
+  const early = newest(direct.filter((d) => restedOf(d) >= WINDOWS_END_S));
+  if (early) {
+    return {
+      volts: early.volts, tempC: early.tempC, atS: early.atS, kind: 'settling',
+      restedS: restedOf(early), fromLog: early.kind === 'latest' || early.kind === 'at-12h',
+      label: `${directLabel(early, engineOff)} - still settling`,
+    };
+  }
+  return null;
+}
+
+/** What a direct reading is, in a sentence fragment. */
+export function directLabel(d: DirectReading, engineOff = true): string {
+  const r = restedOf(d);
+  const after = d.parkedS != null
+    ? `${engineOff ? '' : 'more than '}${hrs(r)} after the engine stopped`
+    : `after ${hrs(r)} at rest`;
+  switch (d.kind) {
+    case 'board-12h': return `Measured by the board ${after}`;
+    case 'at-12h': return `Read from the log ${after}`;
+    case 'latest': return `Read from the log ${after}`;
+    case 'phone': return `Measured by the phone ${after}`;
+  }
+}
+
+/**
+ * Every rest, newest first.
+ *
+ * @param log    the board's logged samples, any range (DB.listSamples)
+ * @param board  the readings the board published (DB.listBoardOcv)
+ * @param stored ocv_readings rows (DB.listOcv)
+ */
+export function buildRests(a: {
+  log: RestLogRow[];
+  board: BoardOcv[];
+  stored: StoredOcv[];
+  reads?: BoardRead[];
+}): Rest[] {
+  const reads = a.reads ?? [];
+  /**
+   * ⚠️ THE LOG CANNOT SEE EVERYTHING THE BOARD SAW, SO ASK THE BOARD FIRST.
+   * Lukesmobile's 09:49 stretch on 10-02 reads as "settled" from the logged
+   * readings by 0.2 mV, and the board - averaging every pass at full
+   * resolution - published nothing: a phone read it at 15:42, same uptime,
+   * still holding 06:23. Presenting the rebuild as the reading the board
+   * would have taken would be inventing one.
+   */
+  const byFirst = [...reads].filter((g) => g.reboots != null).sort((x, y) => x.first_read - y.first_read);
+  const fateOf = (startS: number, markS: number): BoardFate => {
+    // The board's uptime when the stretch began: the latest observation before it.
+    let before: number | null = null;
+    for (const g of byFirst) if (g.first_read <= startS) before = g.reboots;
+    if (before == null) return 'unknown';
+    let restarted = false;
+    for (const g of byFirst) {
+      if (g.last_read < markS) continue;
+      if (g.reboots === before) {
+        if (g.ocv_epoch < startS) return 'refused';
+        return 'replaced';
+      }
+      if (g.reboots! > before) restarted = true;
+    }
+    return restarted ? 'restarted' : 'unknown';
+  };
+  const periods = parkedPeriods(a.log);
+
+  /* ---- what the board published, de-duplicated by (time, method) ------ */
+  const boardSeen = new Set<string>();
+  const board: BoardOcv[] = [];
+  for (const b of a.board) {
+    if (!(b.epoch_s > 0) || !Number.isFinite(b.volts)) continue;
+    const k = `${b.epoch_s}:${b.method ?? 'x'}`;
+    if (boardSeen.has(k)) continue;
+    boardSeen.add(k);
+    board.push(b);
+  }
+  // ⚠️ AN ocv_readings ROW IS THE BOARD'S UNLESS PROVED OTHERWISE BY TIME. The
+  // board's readings are copied there too (store.ts records them on sync), so
+  // a row at the same second as a board reading is that reading. A row with
+  // no board twin and the board's own 65-minute or 12-hour rest length came
+  // from a phone that never recorded estimator_state; anything else is the
+  // phone's own live reading. Rows under 65 minutes are the old 30-minute
+  // live rows restedOcvForDisplay already ignores.
+  const phone: StoredOcv[] = [];
+  for (const s of a.stored) {
+    if (!Number.isFinite(s.volts) || !(s.epoch_s > 0)) continue;
+    if (board.some((b) => Math.abs(b.epoch_s - s.epoch_s) <= SAME_READING_S)) continue;
+    if (Math.abs(s.rested_s - BOARD_65_S) <= 60) {
+      board.push({ epoch_s: s.epoch_s, method: null, volts: s.volts, temp_c: s.temp_c, rested_s: s.rested_s,
+        v0: null, v1: null, v2: null, extrapolated: null });
+    } else if (Math.abs(s.rested_s - TRUE_REST_S) <= 60) {
+      board.push({ epoch_s: s.epoch_s, method: OcvMethod.TrueRested, volts: s.volts, temp_c: s.temp_c,
+        rested_s: s.rested_s, v0: null, v1: null, v2: null, extrapolated: null });
+    } else if (s.rested_s >= WINDOWS_END_S) {
+      phone.push(s);
+    }
+  }
+
+  const rests: Rest[] = [];
+  const usedBoard = new Set<BoardOcv>();
+  const usedPhone = new Set<StoredOcv>();
+
+  for (const p of periods) {
+    const { stretches, loads } = splitAtLoads(p);
+    const firstS = p.startS;
+    const lastS = p.rows[p.rows.length - 1].epoch_s;
+    const inPeriod = (t: number) => t >= firstS - 60 && t <= lastS + 600;
+    const stretchAt = (t: number) => stretches.find((s) => t >= s.startS - START_SLACK_S && t <= s.endS) ?? null;
+    const notes: string[] = [];
+    const readings65: Reading65[] = [];
+    const direct: DirectReading[] = [];
+    const covered = new Set<Stretch>();
+
+    /* ---- the board's readings in this rest ---------------------------- */
+    // Each reading belongs to ONE rest: the first whose time span holds it.
+    const mine = board.filter((b) => !usedBoard.has(b) && inPeriod(b.epoch_s));
+    for (const b of mine) usedBoard.add(b);
+    const fmtT = (t: number) => clock(t);
+    for (const b of mine) {
+      const startB = b.epoch_s - b.rested_s;
+      const s = stretchAt(startB);
+      if (s) covered.add(s);
+      if (b.method === OcvMethod.TrueRested) {
+        const parked = b.epoch_s - firstS;
+        direct.push({ kind: 'board-12h', atS: b.epoch_s, volts: b.volts, tempC: b.temp_c, parkedS: parked, quietS: b.rested_s });
+        if (b.rested_s > parked + START_SLACK_S) {
+          notes.push(`The board counted ${hrs(b.rested_s)} of rest for its ${fmtT(b.epoch_s)} reading, but its own log shows `
+            + `the engine running ${hrs(Math.max(0, parked))} before it - so it is shown at ${hrs(Math.max(0, parked))}.`);
+        }
+      }
+      // A 65-minute reading: the board's own, or the prediction a 12-hour row
+      // still carries when the phone never saw the 65-minute one.
+      const isSixtyFive = b.method == null || b.method === OcvMethod.Extrapolated || b.method === OcvMethod.SettledTerminal;
+      const carried = b.method === OcvMethod.TrueRested && b.extrapolated != null && Number.isFinite(b.extrapolated)
+        && !mine.some((o) => o !== b && o.method !== OcvMethod.TrueRested && sameWindows(o, b));
+      if (!isSixtyFive && !carried) continue;
+      const windows = b.v0 != null && b.v1 != null && b.v2 != null
+        && [b.v0, b.v1, b.v2].every(Number.isFinite) ? [b.v0, b.v1, b.v2] as [number, number, number] : null;
+      const lw = s ? logWindows(s.rows, startB) : null;
+      const lwOk = lw && lw.n.every((k) => k >= MIN_LOGGED_PER_WINDOW) ? lw.v : null;
+      const agree = windows && lwOk ? Math.max(...windows.map((v, i) => Math.abs(v - lwOk[i]))) <= WINDOWS_AGREE_V : null;
+      const volts = carried ? b.extrapolated! : b.volts;
+      // ⚠️ A "FIT" THAT IS EXACTLY V2 WAS NOT A FIT. Before 0.28 the settled
+      // branch published V2 under method 1, and ocvExtrapolate falls back to
+      // V2 on a degenerate denominator; either way the number is the 45-65
+      // minute average, and saying "predicted" of it would be wrong.
+      const isV2 = !!windows && Math.abs(volts - windows[2]) < 1e-6;
+      const verdict: Verdict | null = b.method === OcvMethod.SettledTerminal ? { kind: 'settled', volts }
+        : (b.method === OcvMethod.Extrapolated || carried) ? (isV2 ? { kind: 'settled', volts } : { kind: 'fitted', volts })
+        : null;
+      const today = windows ? boardVerdict(...windows) : null;
+      readings65.push({
+        source: 'board', startS: startB, atS: carried ? startB + WINDOWS_END_S : b.epoch_s,
+        windows, logWindows: lwOk, verdict, todayVerdict: today, volts, tempC: carried ? null : b.temp_c,
+        method: b.method, aligned: !!s, windowsAgree: agree, boardFate: null,
+      });
+      if (!s) {
+        notes.push(`The board's ${fmtT(b.epoch_s)} reading does not line up with its own log - its clock was probably `
+          + 'corrected during this rest - so it is not drawn on the curve.');
+      } else if (agree === false) {
+        const off = Math.max(...windows!.map((v, i) => Math.abs(v - lwOk![i])));
+        notes.push(`The board's window averages for its ${fmtT(b.epoch_s)} reading differ from its logged readings by up to `
+          + `${(off * 1000).toFixed(1)} mV.`);
+      }
+      if (today && today.kind === 'refused' && verdict) {
+        notes.push(`Today's firmware would not publish the board's ${fmtT(b.epoch_s)} reading (${REFUSAL_TEXT[today.why]}); `
+          + 'an earlier firmware did.');
+      }
+    }
+
+    /* ---- quiet stretches the board said nothing about ----------------- */
+    const fates: Record<BoardFate, number> = { refused: 0, replaced: 0, restarted: 0, unknown: 0 };
+    for (const s of stretches) {
+      if (covered.has(s) || s.endS - s.startS < WINDOWS_END_S) continue;
+      const lw = logWindows(s.rows, s.startS);
+      const thin = !lw || !lw.n.every((k) => k >= MIN_LOGGED_PER_WINDOW);
+      const verdict: Verdict = thin ? { kind: 'refused', why: 'thin' } : boardVerdict(...lw!.v);
+      const at = s.startS + WINDOWS_END_S;
+      const near = s.rows.find((r) => r.epoch_s >= at) ?? s.rows[s.rows.length - 1];
+      const boardFate = fateOf(s.startS, at);
+      readings65.push({
+        source: 'log', startS: s.startS, atS: at, windows: lw ? lw.v : null, logWindows: lw ? lw.v : null,
+        verdict, todayVerdict: null,
+        // A stretch the board demonstrably refused gives no reading, whatever
+        // the logged readings make of it.
+        volts: verdict.kind === 'refused' || boardFate === 'refused' ? null : verdict.volts,
+        tempC: near.temp_c, method: null, aligned: null, windowsAgree: null, boardFate,
+      });
+      fates[boardFate]++;
+    }
+    readings65.sort((x, y) => x.atS - y.atS);
+    if (fates.refused) {
+      notes.push(`The board ran its 65-minute measurement on ${fates.refused === 1 ? 'one quiet stretch' : `${fates.refused} quiet stretches`} `
+        + 'of this rest and published nothing: a phone read it afterwards, with no restart in between, and it was still '
+        + 'holding an older reading. Its rules turned the curve down, so the logged windows are shown for reference and '
+        + 'never used.');
+    }
+    const rebuilt = fates.replaced + fates.restarted + fates.unknown;
+    if (rebuilt) {
+      const why = [
+        fates.restarted ? 'the board restarted before a phone read it' : null,
+        fates.replaced ? 'a later reading replaced it before a phone synced' : null,
+        fates.unknown ? 'no phone read the board afterwards' : null,
+      ].filter(Boolean).join('; ');
+      notes.push(`The board's own result for ${rebuilt === 1 ? 'one quiet stretch' : `${rebuilt} quiet stretches`} of 65 minutes or `
+        + `more is not on this phone (${why}), so the app rebuilt ${rebuilt === 1 ? 'it' : 'them'} from the board's log with `
+        + 'the board\'s own rules.');
+    }
+
+    /* ---- direct readings from the log --------------------------------- */
+    // ⚠️ AT LEAST REST.minSeconds AFTER A LOAD. A wake-up pulls the terminal
+    // down 70-90 mV and it takes tens of minutes to come back; a reading
+    // taken inside that is the wake-up, not the battery.
+    const quiet = REST.minSeconds;
+    const latestStretch = [...stretches].reverse().find((s) => s.endS - s.startS >= quiet);
+    if (latestStretch && latestStretch.endS - firstS >= WINDOWS_END_S) {
+      const r = latestStretch.rows[latestStretch.rows.length - 1];
+      direct.push({ kind: 'latest', atS: r.epoch_s, volts: r.volts, tempC: r.temp_c,
+        parkedS: r.epoch_s - firstS, quietS: r.epoch_s - latestStretch.startS });
+    }
+    if (p.engineOff) {
+      const mark = firstS + TRUE_REST_S;
+      for (const s of stretches) {
+        if (s.endS < mark) continue;
+        const from = Math.max(mark, s.startS + quiet);
+        const r = s.rows.find((x) => x.epoch_s >= from);
+        if (!r) continue;                         // a stretch too short to have settled
+        if (r.epoch_s > mark + 3 * 3600) break;   // nothing near 12 hours
+        // Not when it is the very reading 'latest' already is.
+        if (!direct.some((d) => d.kind === 'latest' && d.atS === r.epoch_s)) {
+          direct.push({ kind: 'at-12h', atS: r.epoch_s, volts: r.volts, tempC: r.temp_c,
+            parkedS: r.epoch_s - firstS, quietS: r.epoch_s - s.startS });
+        }
+        break;
+      }
+    }
+
+    /* ---- the phone's own readings ------------------------------------- */
+    for (const s of phone) {
+      if (usedPhone.has(s) || !inPeriod(s.epoch_s)) continue;
+      usedPhone.add(s);
+      direct.push({ kind: 'phone', atS: s.epoch_s, volts: s.volts, tempC: s.temp_c,
+        parkedS: s.epoch_s - firstS, quietS: s.rested_s });
+    }
+    direct.sort((x, y) => x.atS - y.atS);
+
+    if (!readings65.length && !direct.length) continue;   // too short to say anything
+
+    /* ---- loads: wake-ups, not the drive either side ------------------- */
+    const wakes = loads.filter((l) => !(p.engineOff && l.atS - firstS < SHUTDOWN_S)
+      && !(p.endedByEngine && lastS - l.atS < GETTING_IN_S));
+    const has12 = direct.some((d) => d.kind === 'board-12h');
+    if (wakes.length && !has12) {
+      const long = lastS - firstS >= TRUE_REST_S;
+      notes.unshift(`Something drew current ${wakes.length === 1 ? 'once' : `${wakes.length} times`} while it was parked `
+        + '(the car waking itself, a door, the key). Each one restarts the board\'s rest clock'
+        + (long ? ', which is why the board never reached its 12-hour reading.' : '.'));
+    }
+
+    rests.push(finish({
+      id: String(firstS), startS: firstS, engineOff: p.engineOff, endedByEngine: p.endedByEngine,
+      lastLogS: lastS, hasLog: true, rows: p.rows, loads: wakes, readings65, direct, notes,
+    }));
+  }
+
+  /* ---- readings with no log behind them ------------------------------- */
+  const orphans = board.filter((b) => !usedBoard.has(b)).sort((x, y) => x.epoch_s - y.epoch_s);
+  const groups: BoardOcv[][] = [];
+  for (const b of orphans) {
+    const startB = b.epoch_s - b.rested_s;
+    const g = groups.find((xs) => xs.some((o) => sameWindows(o, b) || Math.abs((o.epoch_s - o.rested_s) - startB) <= START_SLACK_S));
+    if (g) g.push(b); else groups.push([b]);
+  }
+  // ⚠️ A PHONE READING WITH NO LOG STILL BELONGS TO A REST. With the log gone
+  // (older than 14 days, or never synced) the only clue is time: a phone row
+  // taken after a board rest began, and before the next one did, was read in
+  // that rest - listing it as a rest of its own would show one night twice.
+  const groupStart = (g: BoardOcv[]) => Math.min(...g.map((b) => b.epoch_s - b.rested_s));
+  const starts = groups.map(groupStart);
+  const phoneFor = new Map<number, StoredOcv[]>();
+  for (const s of phone) {
+    if (usedPhone.has(s)) continue;
+    let gi = -1;
+    for (let i = 0; i < starts.length; i++) {
+      if (starts[i] <= s.epoch_s && s.epoch_s - starts[i] <= 24 * 3600 && (gi < 0 || starts[i] > starts[gi])) gi = i;
+    }
+    if (gi < 0) continue;
+    usedPhone.add(s);
+    phoneFor.set(gi, [...(phoneFor.get(gi) ?? []), s]);
+  }
+  groups.forEach((g, gi) => {
+    const startS = starts[gi];
+    const readings65: Reading65[] = [];
+    const direct: DirectReading[] = (phoneFor.get(gi) ?? []).map((s) => ({
+      kind: 'phone' as const, atS: s.epoch_s, volts: s.volts, tempC: s.temp_c, parkedS: null, quietS: s.rested_s,
+    }));
+    for (const b of g) {
+      if (b.method === OcvMethod.TrueRested) {
+        direct.push({ kind: 'board-12h', atS: b.epoch_s, volts: b.volts, tempC: b.temp_c, parkedS: null, quietS: b.rested_s });
+        if (b.extrapolated == null || !Number.isFinite(b.extrapolated)) continue;
+        if (g.some((o) => o !== b && o.method !== OcvMethod.TrueRested)) continue;
+      }
+      const windows = b.v0 != null && b.v1 != null && b.v2 != null
+        && [b.v0, b.v1, b.v2].every(Number.isFinite) ? [b.v0, b.v1, b.v2] as [number, number, number] : null;
+      const carried = b.method === OcvMethod.TrueRested;
+      const volts = carried ? b.extrapolated! : b.volts;
+      readings65.push({
+        source: 'board', startS: b.epoch_s - b.rested_s, atS: carried ? b.epoch_s - b.rested_s + WINDOWS_END_S : b.epoch_s,
+        windows, logWindows: null,
+        verdict: b.method === OcvMethod.SettledTerminal || (windows && Math.abs(volts - windows[2]) < 1e-6)
+          ? { kind: 'settled', volts } : b.method == null ? null : { kind: 'fitted', volts },
+        todayVerdict: windows ? boardVerdict(...windows) : null, volts, tempC: carried ? null : b.temp_c,
+        method: b.method, aligned: null, windowsAgree: null, boardFate: null,
+      });
+    }
+    const notes = ['The board\'s readings only - this phone holds no logged readings for this rest (they are kept for 14 days).'];
+    for (const r of readings65) {
+      if (r.todayVerdict?.kind === 'refused' && r.verdict && r.verdict.kind !== 'refused') {
+        notes.push(`Today's firmware would not publish the board's ${clock(r.atS)} reading (${REFUSAL_TEXT[r.todayVerdict.why]}); `
+          + 'an earlier firmware did.');
+      }
+    }
+    rests.push(finish({
+      id: String(startS), startS, engineOff: false, endedByEngine: false, lastLogS: null, hasLog: false, rows: [],
+      loads: [], readings65: readings65.sort((x, y) => x.atS - y.atS), direct: direct.sort((x, y) => x.atS - y.atS), notes,
+    }));
+  });
+  for (const s of phone) {
+    if (usedPhone.has(s)) continue;
+    const startS = s.epoch_s - s.rested_s;
+    rests.push(finish({
+      id: String(startS), startS, engineOff: false, endedByEngine: false, lastLogS: null, hasLog: false, rows: [],
+      loads: [], readings65: [],
+      direct: [{ kind: 'phone', atS: s.epoch_s, volts: s.volts, tempC: s.temp_c, parkedS: null, quietS: s.rested_s }],
+      notes: ['Measured by the phone while it was connected; this phone holds no logged readings for this rest.'],
+    }));
+  }
+
+  return rests.sort((x, y) => y.startS - x.startS);
+}
+
+function sameWindows(a: BoardOcv, b: BoardOcv): boolean {
+  if (a.v0 == null || a.v1 == null || a.v2 == null || b.v0 == null || b.v1 == null || b.v2 == null) return false;
+  if (![a.v0, a.v1, a.v2, b.v0, b.v1, b.v2].every(Number.isFinite)) return false;
+  return Math.abs(a.v0 - b.v0) < 1e-6 && Math.abs(a.v1 - b.v1) < 1e-6 && Math.abs(a.v2 - b.v2) < 1e-6;
+}
+
+function finish(r: Omit<Rest, 'best' | 'check'>): Rest {
+  const best = bestOf(r.direct, r.readings65, r.engineOff);
+  // The first 65-minute reading, against what the battery read later: at 12
+  // hours if there is such a reading, else the latest settled one.
+  // A board reading that does not line up with its own log is not compared.
+  const predicted = r.readings65.find((x) => x.volts != null && x.aligned !== false) ?? null;
+  const twelve = r.direct.find((d) => d.kind === 'board-12h' && (d.parkedS == null || d.parkedS >= TRUE_REST_S - START_SLACK_S))
+    ?? r.direct.find((d) => d.kind === 'at-12h') ?? null;
+  const later = twelve ?? newest(r.direct.filter((d) => restedOf(d) >= SETTLED_REST_S && (!predicted || d.atS > predicted.atS)));
+  const check = predicted && later && later.atS > predicted.atS
+    ? { predicted, against: later, deltaMv: (later.volts - predicted.volts!) * 1000 }
+    : null;
+  return { ...r, best, check };
+}
+
+/** The newest rest that has a reading worth showing, and that reading. */
+export function latestBest(rests: Rest[]): { rest: Rest; best: Best } | null {
+  for (const r of rests) if (r.best) return { rest: r, best: r.best };
+  return null;
+}
+
+/** "Oct 2, 6:23 AM" in the phone's own time zone. */
+export function clock(epochS: number): string {
+  return new Date(epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/** One line under a rest's date: how long it sat and what disturbed it. */
+export function restSummaryLine(r: Rest): string {
+  if (!r.hasLog) return r.readings65.length || r.direct.some((d) => d.kind === 'board-12h') ? 'Board readings only' : 'Phone reading only';
+  const parked = (r.lastLogS ?? r.startS) - r.startS;
+  const len = `${r.engineOff ? '' : 'more than '}${hrs(parked)}`;
+  const parts = [r.endedByEngine ? `Parked ${len}` : `Parked ${len} so far`];
+  if (r.loads.length) parts.push(`drew current ${r.loads.length === 1 ? 'once' : `${r.loads.length} times`}`);
+  return parts.join(' · ');
+}
+
+/** Why a rest has no reading worth showing. */
+export function noReadingReason(r: Rest): string {
+  if (r.readings65.some((x) => x.boardFate === 'refused')) return 'The board measured and published nothing';
+  const refused = r.readings65.find((x) => x.verdict?.kind === 'refused');
+  if (refused && refused.verdict?.kind === 'refused') return `No reading: ${REFUSAL_TEXT[refused.verdict.why]}`;
+  return 'Not parked long enough for a reading';
+}
+
+/** "6.2 h" / "15 h". */
+export function hoursText(s: number): string { return hrs(s); }

@@ -10,6 +10,7 @@ import type { CrankEvent, LogSample, WaveformPoint, RawEstimatorState, DeviceCon
 import { Chemistry } from '../device/contract';
 import type { SocState } from '../domain/estimation';
 import { shouldRecordOcv } from '../domain/estimation';
+import type { BoardOcv, BoardRead } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
 
@@ -1688,6 +1689,40 @@ export async function listEstimatorState(
   return (await db()).getAllAsync<EstimatorStateRow>(
     `SELECT * FROM estimator_state WHERE device_id = ? AND read_at >= ?
       ORDER BY read_at ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
+}
+
+/**
+ * Every resting-voltage reading the board has published, once each.
+ *
+ * ⚠️ estimator_state IS A SERIES OF READS, NOT OF READINGS. The board holds
+ * its last reading and every sync re-reads it, so one reading appears on
+ * hundreds of rows; (last_ocv_epoch, ocv_method) is the reading. A 65-minute
+ * reading and the 12-hour one that supersedes it share the epoch of neither,
+ * so both survive the grouping.
+ */
+export async function listBoardOcv(deviceId: string): Promise<BoardOcv[]> {
+  return (await db()).getAllAsync<BoardOcv>(
+    `SELECT last_ocv_epoch AS epoch_s, ocv_method AS method, last_ocv_volts AS volts,
+            last_ocv_temp_c AS temp_c, COALESCE(last_ocv_rested_s, 0) AS rested_s,
+            ocv_v0 AS v0, ocv_v1 AS v1, ocv_v2 AS v2, ocv_extrapolated AS extrapolated
+       FROM estimator_state
+      WHERE device_id = ? AND last_ocv_epoch > 0 AND last_ocv_volts IS NOT NULL
+      GROUP BY last_ocv_epoch, ocv_method
+      ORDER BY last_ocv_epoch DESC`, [deviceId]);
+}
+
+/**
+ * What the board was holding at each read, per uptime: the evidence for
+ * whether it measured a rest and published nothing, or lost the result
+ * (domain/restReadings.ts fateOf).
+ */
+export async function listBoardOcvReads(deviceId: string): Promise<BoardRead[]> {
+  return (await db()).getAllAsync<BoardRead>(
+    `SELECT reboots, COALESCE(last_ocv_epoch, 0) AS ocv_epoch,
+            MIN(read_at) AS first_read, MAX(read_at) AS last_read
+       FROM estimator_state
+      WHERE device_id = ?
+      GROUP BY reboots, COALESCE(last_ocv_epoch, 0)`, [deviceId]);
 }
 
 /** Everything not yet mirrored, for the cloud push. */
