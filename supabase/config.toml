@@ -5,3 +5,9 @@ project_id = "batterybuddy"
 
 [db]
 major_version = 17
+
+# The Google Sheet's data pages (docs/PLAN_SHEET_EXPORT_2026-10-02.md). Google
+# Sheets' IMPORTDATA cannot send a Supabase JWT; the function checks its own
+# SHEET_EXPORT_TOKEN key instead, in constant time.
+[functions.sheet-export]
+verify_jwt = false

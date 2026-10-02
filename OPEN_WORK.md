@@ -19,6 +19,43 @@ section Z for the current state.
 
 ---
 
+## SHEET. A live Google Sheet of every measurement and algorithm, 2026-10-02
+
+Chris: "a spreadsheet with all of our data that is constantly updated ... pages
+for OCV, cranking tests and coulomb counting ... the normalized numbers ... to
+confirm with other 3rd party battery testers." Not part of the phone app; plan:
+`docs/PLAN_SHEET_EXPORT_2026-10-02.md`.
+
+- **Live:** Edge Function `sheet-export` (read-only, `verify_jwt = false`, key
+  in the `SHEET_EXPORT_TOKEN` secret, account in `SHEET_EXPORT_OWNER`). Pages:
+  vehicles, cranking, ocv, ocv-methods, coulomb. Code on branch
+  `feature/sheet-export` only (Chris: separate branch, not main).
+- **The numbers are the app's:** `src/domain/sheetExport.ts` bundled by
+  `scripts/build-sheet-export.sh`; `__tests__/sheetExport.test.ts` fails if the
+  bundle is older than the domain code. After any domain change: rebuild, then
+  `bash scripts/supabase.sh functions deploy sheet-export --project-ref
+  nykujnarummkpzvabcqc --use-api --no-verify-jwt`.
+- **Rotating the key:** `secrets set SHEET_EXPORT_TOKEN=<new>` and paste the new
+  link into the sheet's Settings page.
+
+**Findings from building it (open):**
+1. **Crank #21 (Lukesmobile, 10-02 10:38) was refused for health** as "under
+   70 % charge": the rest voltage before a crank is read while the driver's
+   door/ignition load is on (12.389 V at -2.5 A), which the gate reads as 67 %,
+   while the rested reading that morning said 89 %. The SoC gate should probably
+   use the latest rested reading, not the loaded pre-crank voltage. Algorithm
+   call for Chris.
+2. **SoC/SoH are self-consistent, not validated.** Crank R at 25 C repeats
+   within 9 % (5.0-5.47 mOhm, 16 cranks) but health % hangs on the temperature
+   curve (70 % CDR vs 53 % Arrhenius on the same cranks) and the uncalibrated
+   0.42 derate (56-80 %). Needs third-party tester readings on 5-10 batteries
+   (the sheet's Tester log), then calibration.
+3. **The vehicle screen's method panel uses the board's r_int; the headline and
+   crank screens use internalResistance().** Usually within a few percent; the
+   sheet shows both. Pick one.
+
+---
+
 ## OCV. Resting-voltage readings you can see - JS build 47, 2026-10-02
 
 Chris: "show more information about the OCV readings, similar to cranks ... if
