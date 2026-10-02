@@ -11,13 +11,13 @@
  * what is new since the last look.
  */
 import React, { useCallback, useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, Share, Text, View } from 'react-native';
+import { FlatList, Pressable, RefreshControl, Share, Switch, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
 import {
-  CATEGORY_LABELS, filterTimeline, timelineText, type ProblemCategory, type ProblemEntry,
+  CATEGORY_LABELS, filterTimeline, timelineText, visibleEntries, type ProblemCategory, type ProblemEntry,
 } from '../domain/problems';
-import { loadTimeline, markSeen, seenMs, TIMELINE_DAYS } from '../lib/problemsData';
+import { loadTimeline, markSeen, seenMs, setShowRoutine, showRoutine, TIMELINE_DAYS } from '../lib/problemsData';
 import { logError } from '../lib/eventLog';
 import { Body, Button, Caption, Card, EmptyState, Screen } from '../ui/components';
 import { radius, space, type as T, useTheme, type Theme } from '../ui/theme';
@@ -46,12 +46,16 @@ export default function ProblemsScreen() {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [lastSeen, setLastSeen] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
+  // Automatic attempts to reach a board that was not nearby: hidden unless
+  // asked for (isRoutineAttempt). The choice is remembered on this phone.
+  const [routineOn, setRoutineOn] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [list, seen] = await Promise.all([loadTimeline(), seenMs()]);
+      const [list, seen, routine] = await Promise.all([loadTimeline(), seenMs(), showRoutine()]);
       setEntries(list);
       setLastSeen(seen);
+      setRoutineOn(routine);
       setLoadError(null);
       await markSeen();
     } catch (e: any) {
@@ -63,7 +67,15 @@ export default function ProblemsScreen() {
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  const shown = useMemo(() => (entries ? filterTimeline(entries, filter) : []), [entries, filter]);
+  const shown = useMemo(() => (entries ? filterTimeline(entries, filter, routineOn) : []), [entries, filter, routineOn]);
+  const visible = useMemo(() => (entries ? visibleEntries(entries, routineOn) : []), [entries, routineOn]);
+  const routineCount = useMemo(() => (entries ?? []).filter((e) => e.routine).length, [entries]);
+
+  const toggleRoutine = (on: boolean) => {
+    setRoutineOn(on);
+    setShowRoutine(on).catch((e) => logError(e, { category: 'app', severity: 'warning',
+      code: 'problems.setting_failed', message: 'Could not save the connection-attempts setting' }));
+  };
 
   const toggle = (key: string) => setOpen((cur) => {
     const next = new Set(cur);
@@ -89,7 +101,7 @@ export default function ProblemsScreen() {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, marginVertical: space.md }}>
         {FILTERS.map((f) => {
           const on = f === filter;
-          const n = f === 'all' ? entries?.length ?? 0 : (entries ?? []).filter((e) => e.category === f).length;
+          const n = f === 'all' ? visible.length : visible.filter((e) => e.category === f).length;
           return (
             <Pressable key={f} onPress={() => setFilter(f)} accessibilityRole="button"
               accessibilityState={{ selected: on }} testID={`problems-filter-${f}`}
@@ -103,6 +115,17 @@ export default function ProblemsScreen() {
             </Pressable>
           );
         })}
+      </View>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md, marginBottom: space.md }}>
+        <View style={{ flex: 1 }}>
+          <Text style={[T.body, { color: t.text }]}>Show connection attempts</Text>
+          <Caption>
+            The app tries every board when it opens. Attempts to reach one that was not nearby
+            {routineCount ? ` (${routineCount} recorded)` : ''} are hidden unless this is on.
+          </Caption>
+        </View>
+        <Switch testID="problems-show-routine" value={routineOn} onValueChange={toggleRoutine}
+          accessibilityLabel="Show connection attempts" />
       </View>
       {shown.length ? (
         <Button label="Share this list" variant="secondary" onPress={share} style={{ marginBottom: space.md }} />

@@ -41,3 +41,15 @@ export async function seenMs(): Promise<number> {
 export async function markSeen(atMs = Date.now()): Promise<void> {
   await DB.setSyncWatermark(SEEN_SCOPE, '', atMs);
 }
+
+/**
+ * Whether the page shows routine connection attempts (see isRoutineAttempt).
+ * Off by default; per phone, like "seen", and kept in sync_state as 0/1.
+ */
+const ROUTINE_SCOPE = 'problems:show-routine';
+export async function showRoutine(): Promise<boolean> {
+  return (await DB.syncWatermark(ROUTINE_SCOPE, '')) === 1;
+}
+export async function setShowRoutine(on: boolean): Promise<void> {
+  await DB.setSyncWatermark(ROUTINE_SCOPE, '', on ? 1 : 0);
+}
