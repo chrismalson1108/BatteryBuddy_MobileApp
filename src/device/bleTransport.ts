@@ -64,6 +64,20 @@ export function bleManager(): BleManager {
 }
 
 const BULK_TIMEOUT_MS = 15_000;
+/**
+ * How long a HISTORY request may wait for its first frame.
+ *
+ * ⚠️ THE BOARD IS SILENT WHILE IT COUNTS. For BulkOp.Samples the firmware
+ * scans the whole log (up to 10,000 rows, 64 per read, one read per slice of a
+ * loop pass) to size the transfer BEFORE it sends the Header - so the first
+ * frame arrives only after the entire scan. On 0.29.x that was already close
+ * to 15 s on a full log (Millennium Falcon timed out intermittently); on
+ * 0.30.0, where every 64-row read is a file lookup, open and close in the
+ * segmented log, Lukesmobile timed out on 3 of 3 attempts and uploaded no
+ * history at all (2026-10-02). Once frames flow, the 15 s stall limit applies
+ * as before, so a link that really stopped still fails fast.
+ */
+const SAMPLES_FIRST_FRAME_MS = 60_000;
 
 
 /**
@@ -466,7 +480,8 @@ export class BleTransport implements Transport {
     op: BulkOp,
     args: number[],
     onProgress?: (p: TransportProgress) => void,
-    label = 'Downloading'
+    label = 'Downloading',
+    firstFrameMs = BULK_TIMEOUT_MS,
   ): Promise<Uint8Array> {
     if (this.bulkBusy) throw new Error('Another transfer is already running');
     this.bulkBusy = true;
@@ -503,7 +518,7 @@ export class BleTransport implements Transport {
           reject(suffix && !(e instanceof BulkRefusedError) ? new Error(e.message + suffix) : e);
         });
 
-        let timer = setTimeout(() => fail(new Error(`${label} timed out`)), BULK_TIMEOUT_MS);
+        let timer = setTimeout(() => fail(new Error(`${label} timed out`)), firstFrameMs);
         const bump = () => {
           clearTimeout(timer);
           timer = setTimeout(() => fail(new Error(`${label} stalled`)), BULK_TIMEOUT_MS);
@@ -584,7 +599,8 @@ export class BleTransport implements Transport {
   }
 
   async getSamples(sinceEpoch = 0, untilEpoch = 0xffffffff, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]> {
-    const pull = () => this.bulkTransfer(BulkOp.Samples, [sinceEpoch, untilEpoch], onProgress, 'Downloading history');
+    const pull = () => this.bulkTransfer(BulkOp.Samples, [sinceEpoch, untilEpoch], onProgress, 'Downloading history',
+      SAMPLES_FIRST_FRAME_MS);
     let blob: Uint8Array;
     try {
       blob = await pull();

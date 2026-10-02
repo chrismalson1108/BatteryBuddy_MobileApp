@@ -71,6 +71,8 @@ export async function runMigrations(d: MigrationDb): Promise<void> {
   // describes. SQLite DDL is transactional, so wrapping makes a partial
   // run roll back and the retry clean.
   for (let v = from; v < MIGRATIONS.length; v++) {
+    // Its own handle, not inTransaction: this runs inside db(), before
+    // anything else can hold the connection.
     await d.withTransactionAsync(async () => {
       await d.execAsync(MIGRATIONS[v]);
       await d.execAsync(`PRAGMA user_version = ${v + 1}`);
@@ -238,10 +240,33 @@ export async function listArchivedVehicles(): Promise<VehicleRow[]> {
  * touch a real measurement. If you are about to call this from a screen, you
  * want archiveVehicle.
  */
+/**
+ * Every transaction goes through here, one at a time.
+ *
+ * ⚠️ expo-sqlite's withTransactionAsync IS NOT EXCLUSIVE. It runs BEGIN on the
+ * one shared connection and awaits the callback, so a second
+ * withTransactionAsync started meanwhile - the board download (insertSamples,
+ * insertCranks) racing the cloud restore (insertCloudEstimatorStates, the OCV
+ * pull) - issues its own BEGIN inside the first and fails with "cannot start a
+ * transaction within a transaction", and the first's error path then fails
+ * with "cannot rollback - no transaction is active". Both were in the field on
+ * 2026-10-02 (JS 42, Chris's phone, 03:44 UTC): a board sync and a restore
+ * failed together. Queueing them costs nothing that matters - each is a batch
+ * insert of milliseconds - and a transaction body must never call another
+ * transactional function, or it waits on itself.
+ */
+let txTail: Promise<void> = Promise.resolve();
+export async function inTransaction(fn: () => Promise<void>): Promise<void> {
+  const d = await db();
+  const run = txTail.then(() => d.withTransactionAsync(fn));
+  txTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 export async function deleteVehicleDeep(id: Id): Promise<void> {
   const d = await db();
   const dev = await getDeviceForVehicle(id);
-  await d.withTransactionAsync(async () => {
+  await inTransaction(async () => {
     if (dev) {
       // Ordered children-first. There are no ON DELETE CASCADE paths from
       // devices to these - they are joined by device_id, which is not a foreign
@@ -568,7 +593,7 @@ export async function replaceBattery(vehicleId: Id, next: Partial<BatteryRow>): 
   const d = await db();
   const cur = await currentBattery(vehicleId);
   let id!: Id;
-  await d.withTransactionAsync(async () => {
+  await inTransaction(async () => {
     if (cur) {
       const t = nowS();
       await d.runAsync(
@@ -648,7 +673,7 @@ export async function insertCranks(
   const bat = typeof battery === 'string' ? { id: battery, startEpoch: null } : battery;
   const d = await db();
   let n = 0;
-  await d.withTransactionAsync(async () => {
+  await inTransaction(async () => {
     for (const e of events) {
       const batteryId = bat ? attributeCrank(e.epochS, bat.id, bat.startEpoch) : null;
       const res = await d.runAsync(
@@ -960,7 +985,7 @@ export async function insertSamples(
   if (!samples.length) return 0;
   const d = await db();
   let n = 0;
-  await d.withTransactionAsync(async () => {
+  await inTransaction(async () => {
     for (const s of samples) {
       const res = await d.runAsync(
         'INSERT OR IGNORE INTO samples (device_id,epoch_s,volts,amps,temp_c,soc) VALUES (?,?,?,?,?,?)',
@@ -1529,7 +1554,7 @@ export async function insertRollups(
   if (!rows.length) return 0;
   const d = await db();
   let n = 0;
-  await d.withTransactionAsync(async () => {
+  await inTransaction(async () => {
     for (const r of rows) {
       const res = await d.runAsync(
         `INSERT OR IGNORE INTO sample_rollups
@@ -1686,7 +1711,7 @@ export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Pro
   if (!rows.length) return 0;
   const d = await db();
   let n = 0;
-  await d.withTransactionAsync(async () => {
+  await inTransaction(async () => {
     for (const r of rows) {
       const res = await d.runAsync(
         `INSERT OR IGNORE INTO estimator_state
@@ -1842,7 +1867,7 @@ export async function insertCloudLocations(rows: LocationPoint[]): Promise<numbe
   if (!rows.length) return 0;
   const d = await db();
   let n = 0;
-  await d.withTransactionAsync(async () => {
+  await inTransaction(async () => {
     for (const p of rows) {
       const res = await d.runAsync(
         `INSERT OR IGNORE INTO location_points

@@ -208,3 +208,81 @@ describe('the repository round-trips through the shim', () => {
     expect((await DB.listOcv('441d644f733a')).map((r) => r.epoch_s)).toEqual([300 * 3600, 200 * 3600, 100 * 3600]);
   });
 });
+
+describe('transactions are queued (field 2026-10-02: a board sync and a restore failed together)', () => {
+  const insert = (d: any, id: string) =>
+    d.runAsync('INSERT INTO vehicles (id,name,created_at,updated_at) VALUES (?,?,?,?)', [id, id, 1, 1]);
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  test('two raw withTransactionAsync calls at once collide - the failure inTransaction exists for', async () => {
+    const { DB } = fresh();
+    const d = await DB.db();
+    const results = await Promise.allSettled([
+      d.withTransactionAsync(async () => { await insert(d, 'a'); await tick(); await insert(d, 'b'); }),
+      d.withTransactionAsync(async () => { await insert(d, 'c'); }),
+    ]);
+    expect(results.some((r) => r.status === 'rejected')).toBe(true);
+  });
+
+  test('two inTransaction calls at once both commit, in order', async () => {
+    const { DB } = fresh();
+    const d = await DB.db();
+    await Promise.all([
+      DB.inTransaction(async () => { await insert(d, 'a'); await tick(); await insert(d, 'b'); }),
+      DB.inTransaction(async () => { await insert(d, 'c'); }),
+    ]);
+    const ids = (await d.getAllAsync<{ id: string }>('SELECT id FROM vehicles ORDER BY rowid')).map((r) => r.id);
+    expect(ids).toEqual(['a', 'b', 'c']);
+  });
+
+  test('a failed transaction rolls back alone and does not block the next one', async () => {
+    const { DB } = fresh();
+    const d = await DB.db();
+    const results = await Promise.allSettled([
+      DB.inTransaction(async () => { await insert(d, 'x'); await tick(); throw new Error('boom'); }),
+      DB.inTransaction(async () => { await insert(d, 'y'); }),
+    ]);
+    expect(results[0].status).toBe('rejected');
+    expect(results[1].status).toBe('fulfilled');
+    const ids = (await d.getAllAsync<{ id: string }>('SELECT id FROM vehicles')).map((r) => r.id);
+    expect(ids).toEqual(['y']);
+  });
+
+  test('no repository function calls withTransactionAsync directly except the migration runner', () => {
+    const fs = require('fs');
+    const src = fs.readFileSync(require.resolve('../src/db/index.ts'), 'utf8') as string;
+    const sync = fs.readFileSync(require.resolve('../src/lib/sync.ts'), 'utf8') as string;
+    const direct = (src.match(/\.withTransactionAsync\(/g) ?? []).length;
+    // runMigrations (inside db()) and inTransaction itself.
+    expect(direct).toBe(2);
+    expect(sync).not.toMatch(/\.withTransactionAsync\(/);
+  });
+});
+
+describe('v21 removes the four simulator rows and nothing else', () => {
+  test('the seeded rows go, the real PANIC report and real readings stay', async () => {
+    const { openDatabaseAsync } = require('expo-sqlite');
+    const { MIGRATIONS, CONNECTION_PRAGMAS } = require('../src/db/schema');
+    const { runMigrations } = require('../src/db/index');
+    const d = await openDatabaseAsync('v21');
+    await d.execAsync(CONNECTION_PRAGMAS);
+    const prev = MIGRATIONS.length - 1;
+    for (let v = 0; v < prev; v++) await d.execAsync(MIGRATIONS[v]);
+    await d.execAsync(`PRAGMA user_version = ${prev}`);
+    const D = '441d644f733a';
+    // Fake: the copied PANIC row (no reason), two bare reboot readings, the storage event.
+    await d.runAsync("INSERT INTO link_events (device_id,epoch_s,event,reason,uptime_ms,crash_flags) VALUES (?,1790903328,'up',NULL,383291,135)", [D]);
+    await d.runAsync('INSERT INTO estimator_state (device_id,read_at,anchored,reboots) VALUES (?,1790899728,1,424)', [D]);
+    await d.runAsync('INSERT INTO estimator_state (device_id,read_at,anchored,reboots) VALUES (?,1790904528,1,437)', [D]);
+    await d.runAsync("INSERT INTO app_events (id,epoch_ms,category,severity,code,message) VALUES ('seed-st-1',1,'board','error','board.save_refused','x')");
+    // Real: Luke's PANIC report 36 s earlier, and a real reading with heap.
+    await d.runAsync("INSERT INTO link_events (device_id,epoch_s,event,reason,uptime_ms,crash_flags) VALUES (?,1790903292,'up','boot=PANIC uptime=383.3s',383291,135)", [D]);
+    await d.runAsync('INSERT INTO estimator_state (device_id,read_at,anchored,reboots,min_free_heap) VALUES (?,1790903325,1,441,57676)', [D]);
+
+    await runMigrations(d as any);
+
+    expect((await d.getAllAsync('SELECT reason FROM link_events')).map((r: any) => r.reason)).toEqual(['boot=PANIC uptime=383.3s']);
+    expect((await d.getAllAsync('SELECT reboots FROM estimator_state')).map((r: any) => r.reboots)).toEqual([441]);
+    expect((await d.getFirstAsync('SELECT COUNT(*) n FROM app_events') as { n: number }).n).toBe(0);
+  });
+});

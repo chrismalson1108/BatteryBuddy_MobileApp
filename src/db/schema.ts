@@ -757,4 +757,21 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE estimator_state ADD COLUMN last_save_result INTEGER;
   ALTER TABLE estimator_state ADD COLUMN saves_refused INTEGER;
   `,
+
+  /* v21 - remove four rows that were never measured. On 2026-10-02 a
+   * simulator used to check build 41 still held a cloud session, and the rows
+   * seeded into it to exercise Problems & events were uploaded to the mirror:
+   * a storage event for a firmware no board then ran, a copy of Lukesmobile's
+   * real PANIC report, and two reboot-counter readings (424, 437) that made
+   * "restarted N times while no phone was connected" count restarts that never
+   * happened. They were deleted from the mirror the same day; build 41's pull
+   * had already copied them to phones, and pulls never delete. Matched on
+   * every identifying column, so no real row can match. */
+  `
+  DELETE FROM app_events WHERE id = 'seed-st-1' AND code = 'board.save_refused';
+  DELETE FROM link_events WHERE device_id = '441d644f733a' AND epoch_s = 1790903328
+    AND event = 'up' AND reason IS NULL AND uptime_ms = 383291;
+  DELETE FROM estimator_state WHERE device_id = '441d644f733a' AND read_at IN (1790899728, 1790904528)
+    AND min_free_heap IS NULL AND trip_chg_as IS NULL AND gains_chg IS NULL AND last_ocv_volts IS NULL;
+  `,
 ];
