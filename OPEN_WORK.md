@@ -19,6 +19,48 @@ section Z for the current state.
 
 ---
 
+## Y. Field test of firmware 0.30.x and app builds 41-44, 2026-10-02 - read with Z
+
+Luke updated both boards (Lukesmobile, Millennium Falcon) to 0.30.1 and both
+phones to JS build 44, and drove/tested. Firmware-side write-up, with the
+evidence: the firmware repo's `docs/FIELD_2026-10-02_0.30.md` (and
+LINK_RISK_REGISTER Part 8).
+
+**Fixed and confirmed by the data**
+
+| What | How | Where | Evidence |
+|---|---|---|---|
+| PANIC after every crank (FD1) | Luke's D4 storage layout: a file per waveform (tmp + rename), segment files for summaries and log, every growing write behind a free-space check | firmware 0.30.0 | cranks #19, #20 saved with waveforms; no restart after either |
+| Flash fullness invisible | storage health in RawState (bytes 75, 93-95, 121, flag 0x04); stored and shown | firmware 0.30.0 + build 41 (migration 20261002020000) | both boards report it: 74-93 free blocks, 0 refused |
+| Problems page blind to other phones, crash reports, missed restarts | pull link_events/app_events past synced_at; a crash report on reconnect counts as a restart; reboot-counter gaps become entries; firmware stamped only on its own board's rows | build 41 | rows from both phones on both |
+| History download timed out (FD5) | firmware decides whole log segments from per-segment epoch bounds instead of reading all 10,000 rows first; app waits 60 s for a history request's first frame | firmware 0.30.1 + build 43 | no timeout since 0.30.1; Lukesmobile's history back from 03:43 |
+| "cannot start a transaction within a transaction" (03:44) | every repository transaction queued through `DB.inTransaction` | build 43 | none since |
+| Routine connection attempts burying real problems | hidden behind "Show connection attempts", never counted in the badge | build 44 | - |
+| 0.30.1 bounds buffer on the sampler stack | `boundFromFile` noinline, keyed ring only; `SegRing::load()` back to 400 B | firmware 0.30.2 (published 04:56 UTC, not yet on a board) | measured in firmware.elf |
+
+**Open, from this data**
+
+1. **HIGH - every crank is still SAMPLES_LOST (FD2).** flags 70 on both 0.30.x
+   cranks, so `isMeasurementGrade` rejects them and state of health has not
+   learned from a crank since 0.29.x. The lost count is not on the BLE wire;
+   read it from the serial console first (firmware doc, Open).
+2. **LOW - the "keeps restarting" alert counts USB flashing.** device_unstable
+   counts every boot with uptime under two minutes in six hours
+   (`src/domain/alerts.ts` UNSTABLE_BOOTS); three flashes in an evening raise
+   it (Millennium Falcon, 03:42 UTC). Candidate: do not count a boot whose
+   firmware version differs from the boot before it.
+3. **LOW - iOS's speed -1 ("invalid") is stored as a speed.**
+   `src/lib/tripTracker.ts` writes `loc.coords.speed ?? null`, which keeps -1;
+   three of the nine points of Luke's drive have speed -1. Store null for any
+   negative speed.
+4. **WATCH - free heap bottoms out at ~23-25 KB** on both boards once the
+   33 KB waveform buffer is allocated. Nothing failed.
+5. **UNCONFIRMED - both links dropped at 04:49 and the Falcon did not answer
+   for 7 minutes.** Most likely the phones walked away; if someone was beside
+   the Falcon then, it is a bug.
+
+---
+
 ## Z. The full audit and fix pass, 2026-09-30 -> 2026-10-01 - READ THIS FIRST
 
 **What it was.** Every repo (app, live firmware, PCB) and the live Supabase data were audited in two waves. Every
