@@ -19,6 +19,65 @@ section Z for the current state.
 
 ---
 
+## OCV. Resting-voltage readings you can see - JS build 47, 2026-10-02
+
+Chris: "show more information about the OCV readings, similar to cranks ... if
+the car is rested and OCV keeps updated to be more accurate past the 65 min
+prediction, use that ... Is the firmware already up to date ... for just a new
+mobile app update?" Plan, data and reasoning: `docs/PLAN_OCV_READINGS_2026-10-02.md`.
+
+**Shipped (app only - the firmware already sends everything needed):**
+- `rests/[id]` (every rest, newest first) and `rest/[id]` (one rest: every
+  reading, the board's V0/V1/V2 workings, the curve, the six-method comparison
+  on that rest, notes), reached from the vehicle screen's Resting voltage card.
+- The reading that counts (`src/domain/restReadings.ts`): the latest reading off
+  the battery once the car has sat 4 h (`SETTLED_REST_S`), else the board's
+  65-minute reading, else the app's rebuild of it from the log. Feeds the
+  vehicle card, its Charge gauge, the SoC comparison and the fleet card's
+  "last rest" (`refreshFleet`, 26 h of log).
+- Nothing new is stored: every entry is recomputed from estimator_state,
+  ocv_readings and samples.
+
+**What the data showed (and the app now says on the page):**
+- The voltage kept falling after every 65-minute reading: 20-115 mV lower at
+  4-12 h (3-14 points of charge). Falcon 09-28: predicted 12.276, 12.161 at 12 h.
+- The log reproduces the board's window averages within 1 mV, so a lost reading
+  can be rebuilt - but the log is 1 mV / 10 s and the board is every pass, so a
+  borderline stretch can read "settled" from the log and be refused by the
+  board (Lukesmobile 10-02 09:49, by 0.2 mV). The app asks the board first: a
+  read after the stretch, same uptime, still holding an older reading = the
+  board refused it, and the rebuild is shown for reference only.
+- Lukesmobile 09-30: 13 h parked, NO restart, three 65-minute measurements, all
+  refused by the board's own rules (k > 0.70, and a sub-4 mV first step). The
+  missing readings were not only the 0.29.x restarts.
+
+**Firmware follow-ups - open, not needed for build 47, need Chris/Luke's call:**
+1. **The 12-hour reading cannot happen on Lukesmobile.** The car draws 0.5-0.7 A
+   for 1-2 min about every two hours (09:47, 11:47, 14:18 on 10-02); any 0.5 A
+   restarts the board's rest clock (`CarState.h restingAmps`), so its rest never
+   reaches 12 h, and the 65-minute measurement it restarts after each wake-up
+   has been refused every time (a recovery, then a drain). Option: a short
+   (< 3 min, < 2 A) load pauses the rest instead of restarting it.
+2. **The reading is RAM-only and only the latest is kept.** A restart, or the
+   next rest before a phone syncs, erases it. Keep the last few in NVS.
+3. **The 0.70 decay-ratio cap refuses a drain-dominated rest** (09-30). A rest
+   on a car drawing ~100 mA falls almost linearly; consider removing the drain
+   slope before judging the shape. Research item, not a bug.
+4. Window sample counts are not on the wire (minor; the app's own thin-window
+   rule stands in).
+
+**Found while simulating build 47 - needs Chris (security):** a BRAND-NEW iOS
+simulator (created 18:23 UTC, dev client from DerivedData, Metro with
+`EXPO_NO_DOTENV=1` and blank Supabase vars) showed the login screen, nobody
+signed in, and about a minute later it had pulled the whole account as owner
+d77728b9 (its local `sync_state.__owner__`). RLS on every cloud table requires
+`auth.uid()`, so the build obtained a real session by itself. This is the most
+likely explanation for both 10-02 simulator incidents. Production was not
+written this time (checked per table). The search for where the session comes
+from was permission-blocked earlier, so it is Chris's call whether to look.
+
+---
+
 ## X. Trips that work whatever the phone does - JS build 46, 2026-10-02
 
 Chris: "a crank at this time, a trip that started at this location, the current

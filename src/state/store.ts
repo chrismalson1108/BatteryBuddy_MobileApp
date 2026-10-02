@@ -26,6 +26,7 @@ import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
+import { buildRests, latestBest } from '../domain/restReadings';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, type AlertContext, type AlertKind } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -47,7 +48,11 @@ export interface VehicleSummary {
   sohProvisional?: ProvisionalSoh | null;
   socState: SocState | null;
   lastSample: DB.SampleRow | null;
-  /** The newest SETTLED rested reading, any age (restedOcvForDisplay), for the charge fallback. */
+  /**
+   * The reading that counts for the newest rest (restReadings.latestBest: the
+   * latest one off the battery after 4 h parked, else the board's 65-minute
+   * reading), else the newest settled stored row - for the charge fallback.
+   */
   lastRest?: { epochS: number; volts: number; tempC: number | null } | null;
   openAlerts: number;
   worstSeverity: 'info' | 'warn' | 'critical' | null;
@@ -537,8 +542,25 @@ export const useApp = create<AppState>((set, get) => ({
         }
         {
           const nowS = Math.floor(Date.now() / 1000);
-          const rested = restedOcvForDisplay(ocv, nowS);
-          lastRest = rested ? { epochS: nowS - rested.ageS, volts: rested.volts, tempC: rested.tempC } : null;
+          // ⚠️ THE READING THAT COUNTS, NOT THE NEWEST STORED ROW (build 47).
+          // The board measures once at 65 minutes and the voltage keeps
+          // sliding for hours - 20 to 115 mV on every real rest so far - so
+          // once the car has sat 4 hours the latest reading off the battery is
+          // the "last rest" (domain/restReadings.ts). A day of the log is
+          // enough: a rest that began before it has met every threshold. The
+          // stored pick stays the answer when there is no log at all.
+          let picked: { atS: number; volts: number; tempC: number | null } | null = null;
+          try {
+            picked = latestBest(buildRests({
+              log: await DB.listSamples(device.device_id, nowS - 26 * 3600),
+              board: await DB.listBoardOcv(device.device_id),
+              stored: ocv,
+              reads: await DB.listBoardOcvReads(device.device_id),
+            }))?.best ?? null;
+          } catch { /* the stored pick below still answers */ }
+          const rested = picked ? null : restedOcvForDisplay(ocv, nowS);
+          lastRest = picked ? { epochS: picked.atS, volts: picked.volts, tempC: picked.tempC }
+            : rested ? { epochS: nowS - rested.ageS, volts: rested.volts, tempC: rested.tempC } : null;
         }
         // One row, not thirty days of them boxed into JS to read the last
         // element (W2-127). Both bounds are kept: see DB.latestSample.

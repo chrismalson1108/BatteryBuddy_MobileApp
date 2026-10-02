@@ -142,6 +142,8 @@ const ROUTES = [
   '../src/app/(tabs)/trips',
   '../src/app/(tabs)/index',
   '../src/app/problems',
+  '../src/app/rests/[id]',
+  '../src/app/rest/[id]',
 ];
 
 beforeAll(async () => {
@@ -680,5 +682,102 @@ describe('diagnostics - board storage (firmware 0.30.0, build 41)', () => {
     expect(flat).toContain('The board had no room to save the last crank');
     expect(flat).toContain('48 KB free of 896 KB');
     expect(flat).toContain('3 writes were refused for lack of space');
+  });
+});
+
+/**
+ * Build 47: resting voltage, the way cranks have always been shown - a list,
+ * a detail page, and the vehicle card that leads to both. Appended LAST on
+ * purpose: these seed a day's rest into the shared database, and nothing
+ * after them reads the vehicle screen's last 24 hours.
+ */
+describe('build 47 - resting voltage (OCV) readings', () => {
+  /**
+   * A drive, then `hours` parked: the board's 10 s capture for 70 minutes of
+   * a battery relaxing from +40 mV, then a reading a minute with a slow drain.
+   * With `board`, the board's own 65-minute reading is recorded as a sync
+   * would record it. Returns when the rest began.
+   */
+  async function seedRest(t0: number, hours: number, board: boolean): Promise<number> {
+    const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: t0 + s, volts: 14.1, amps: 18, tempC: 30, soc: null });
+    const rest0 = t0 + 20 * 60 + 10;
+    const v = (s: number) => 12.62 + 0.04 * Math.exp(-s / 900) - 0.002 * (s / 3600);
+    for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) {
+      rows.push({ epochS: rest0 + s, volts: +v(s).toFixed(3), amps: -0.05, tempC: 28, soc: null });
+    }
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    if (board) {
+      const mean = (a: number, b: number) => { let n = 0, sum = 0; for (let s = a * 60; s < b * 60; s += 10) { sum += v(s); n++; } return sum / n; };
+      const v0 = mean(5, 25), v1 = mean(25, 45), v2 = mean(45, 65);
+      const ext = (v0 * v2 - v1 * v1) / (v0 - 2 * v1 + v2);
+      await DB.recordEstimatorState(FIX.deviceId, fakeRawState({
+        lastOcvEpoch: rest0 + 3900, lastOcvVolts: ext, lastOcvTempC: 28, lastOcvRestedS: 3900,
+        ocvMethod: 1 as any, ocvV0: v0, ocvV1: v1, ocvV2: v2, ocvExtrapolated: ext, reboots: 7,
+      }), rest0 + 3900 + 120);
+    }
+    return rest0;
+  }
+
+  it('the list shows each rest with the reading that counts, and how the prediction did', async () => {
+    const rest0 = await seedRest(Math.floor(Date.now() / 1000) - 6 * 86400, 5, true);
+    setParams({ id: FIX.vehicleId });
+    const L = require('../src/app/rests/[id]').default;
+    const { text, tree } = await render(<L />);
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).toContain('The reading that counts now');
+    expect(flat).toContain('Measured');
+    expect(flat).toMatch(/65-min 12\.\d{3} V → 12\.\d{3} V later \(-\d+ mV\)/);
+    // A row opens its rest.
+    const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
+      && textOf((n as any).children ?? null).includes('Parked'))[0];
+    await act(async () => { row.props.onPress(); });
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
+  });
+
+  it('the detail page shows every reading, the board\'s workings and the curve', async () => {
+    const rest0 = await seedRest(Math.floor(Date.now() / 1000) - 4 * 86400, 5, true);
+    setParams({ id: `${FIX.deviceId}:${rest0}` });
+    const D = require('../src/app/rest/[id]').default;
+    const { text } = await render(<D />);
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Every reading in this rest');
+    expect(flat).toContain('Board · 65-min prediction');
+    expect(flat).toContain('From the log · latest settled');
+    expect(flat).toContain('Counts');
+    expect(flat).toContain('V0 · 5–25 min');
+    expect(flat).toMatch(/\(V0·V2 − V1²\) \/ \(V0 − 2·V1 \+ V2\) = 12\.\d{3} V/);
+    expect(flat).toContain('The logged readings give the same windows to within 3 mV');
+    expect(flat).toContain('The first 70 minutes');
+    expect(flat).toContain('Other ways to predict it');
+  });
+
+  it('control: a rest the board never reported is rebuilt from its log, and says so', async () => {
+    const rest0 = await seedRest(Math.floor(Date.now() / 1000) - 2 * 86400, 3, false);
+    setParams({ id: `${FIX.deviceId}:${rest0}` });
+    const D = require('../src/app/rest/[id]').default;
+    const { text } = await render(<D />);
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Rebuilt from the log · 65-min');
+    expect(flat).toContain('rebuilt it from the board\'s log with the board\'s own rules');
+    expect(flat).not.toContain('Board · 65-min prediction');
+  });
+
+  it('the vehicle card shows the latest settled reading - not the 65-minute one - and links to all of them', async () => {
+    const rest0 = await seedRest(Math.floor(Date.now() / 1000) - 6 * 3600, 5, true);
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const { text, tree } = await render(<V />);
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Resting voltage');
+    expect(flat).toContain('See all');
+    expect(flat).toContain('Every reading in this rest, and how it was worked out');
+    // 4-5 h: a drive seeded earlier in this file, an hour ago, ends the rest.
+    expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log [45]\.\d h after the engine stopped/);
+    expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V; the battery read \d+ mV lower later\./);
+    const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
+      && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
+    await act(async () => { card.props.onPress(); });
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
   });
 });
