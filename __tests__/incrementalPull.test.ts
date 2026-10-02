@@ -280,3 +280,53 @@ describe('(5) the prefix trap: a crank another phone adds later, with a LOWER se
     expect(await DB.latestEstimatorState(DEV)).toMatchObject({ read_at: T - 30 * 60, anchored: 0, reboots: 4, flags: null });
   });
 });
+
+/* ------------------------------------------------------------------------- *
+ * Build 41: the history every phone on the account recorded.
+ *
+ * ⚠️ link_events and app_events were pushed and never pulled, so on 2026-10-01
+ * the PANICs Luke's phone recorded never reached Chris's Problems & events.
+ * ------------------------------------------------------------------------- */
+describe('build 41: link_events and app_events come down too, past a synced_at mark', () => {
+  function withHistory(): FakeSupabase {
+    const cloud = seedCloud();
+    cloud.seed('link_events', [
+      { owner_id: OWNER, device_id: DEV, epoch_s: T - H, event: 'up', reason: 'boot=PANIC uptime=1.5s',
+        reset_reason: 4, uptime_ms: 1501, crash_flags: 135, loop_phase: 4, ble_phase: 0, sampler_phase: 7,
+        bulk_op: 1, exc_pc: 1074812170, ds_since_connect: 74, ds_since_bulk: 51 },
+      { owner_id: OWNER, device_id: DEV, epoch_s: T - H - 7, event: 'down', reason: 'link lost',
+        reset_reason: null, uptime_ms: null, crash_flags: null, loop_phase: null, ble_phase: null,
+        sampler_phase: null, bulk_op: null, exc_pc: null, ds_since_connect: null, ds_since_bulk: null },
+    ]);
+    cloud.seed('app_events', [
+      { owner_id: OWNER, id: 'other-phone-1', epoch_ms: (T - H) * 1000, category: 'sync', severity: 'warning',
+        code: 'sync.failed', message: 'Downloading from the board failed', detail: null, device_id: DEV,
+        js_build: 40, firmware: '0.29.1' },
+    ]);
+    return cloud;
+  }
+
+  test('a second phone gets the other phone\'s restarts (with the crash report) and problem log', async () => {
+    const cloud = withHistory();
+    const { sync, DB } = load(cloud);
+    await sync.syncToCloud();
+    const links = await DB.listAllLinkEvents(0);
+    expect(links).toHaveLength(2);
+    expect(links.find((l) => l.event === 'up')).toMatchObject({ reset_reason: 4, crash_flags: 135, sampler_phase: 7 });
+    const events = await DB.listAppEvents();
+    expect(events.map((e) => e.id)).toContain('other-phone-1');
+  });
+
+  test('run 2 asks past the synced_at mark and duplicates nothing', async () => {
+    const cloud = withHistory();
+    const { sync, DB } = load(cloud);
+    await sync.syncToCloud();
+    const before = cloud.requests.length;
+    now += H;
+    await sync.syncToCloud();
+    expect(selectsOn(cloud, 'link_events', before).every((r) => hasSyncedAtFilter(r.filters))).toBe(true);
+    expect(selectsOn(cloud, 'app_events', before).every((r) => hasSyncedAtFilter(r.filters))).toBe(true);
+    expect(await DB.listAllLinkEvents(0)).toHaveLength(2);
+    expect((await DB.listAppEvents()).filter((e) => e.id === 'other-phone-1')).toHaveLength(1);
+  });
+});

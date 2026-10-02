@@ -30,6 +30,7 @@ import {
   type RawEstimatorState,
   OcvMethod,
   RawFlag,
+  SaveResult,
 } from './contract';
 
 /* ----------------------------- CRC-16/CCITT ----------------------------- */
@@ -709,6 +710,16 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
     parkRestAs: park_ ? dv.getFloat32(112, true) : null,
     parkRestSeconds: park_ ? dv.getUint32(116, true) : null,
     parkOpen: park_ ? dv.getUint8(120) !== 0 : null,
+    // Bytes 75, 93-95 and 121 were padding (always 0) before 0.30.0; the flag
+    // says they mean something. Without it there is no storage report at all,
+    // which is different from "0 blocks free".
+    storage: park_ && (flags & RawFlag.STORE_HEALTH) !== 0 ? {
+      freeBlocks: dv.getUint8(121),
+      freeMinBlocks: dv.getUint8(75),
+      wavesStored: dv.getUint8(93),
+      lastSaveResult: dv.getUint8(94) as SaveResult,
+      savesRefused: dv.getUint8(95),
+    } : null,
   };
 }
 
@@ -754,6 +765,13 @@ export function encodeRawState(r: RawEstimatorState): Uint8Array {
   dv.setFloat32(112, r.parkRestAs ?? 0, true);
   dv.setUint32(116, (r.parkRestSeconds ?? 0) >>> 0, true);
   dv.setUint8(120, r.parkOpen ? 1 : 0);
+  if (r.storage) {
+    dv.setUint8(75, r.storage.freeMinBlocks & 0xff);
+    dv.setUint8(93, r.storage.wavesStored & 0xff);
+    dv.setUint8(94, r.storage.lastSaveResult & 0xff);
+    dv.setUint8(95, r.storage.savesRefused & 0xff);
+    dv.setUint8(121, r.storage.freeBlocks & 0xff);
+  }
   return seal(b);
 }
 

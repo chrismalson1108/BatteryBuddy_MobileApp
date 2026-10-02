@@ -409,6 +409,29 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     }
   }
 
+  // ⚠️ THE PROBLEM LOG OF EVERY PHONE ON THE ACCOUNT (build 41). app_events was
+  // pushed and never pulled, so Settings -> Problems & events on one phone
+  // could not show what another phone recorded. In its own try: a project
+  // without migration 20261002020000 (no synced_at) must not stop the restore.
+  try {
+    const appMark = await DB.syncWatermark('pull:app_events', '');
+    const remoteE = await selectPaged((from, to) => sinceSyncedAt(sb
+      .from('app_events')
+      .select('id,epoch_ms,category,severity,code,message,detail,device_id,js_build,firmware,synced_at'), appMark)
+      .order('epoch_ms', { ascending: true }).range(from, to));
+    if (remoteE.length) {
+      await DB.insertPulledAppEvents(remoteE.map((e: any) => ({
+        id: e.id, epoch_ms: Number(e.epoch_ms), category: e.category, severity: e.severity, code: e.code,
+        message: e.message, detail: e.detail ?? null, device_id: e.device_id ?? null,
+        js_build: e.js_build ?? null, firmware: e.firmware ?? null,
+      })));
+      const seen = newestSyncedAt(remoteE);
+      if (seen != null) await DB.setSyncWatermark('pull:app_events', '', Math.max(appMark, seen));
+    }
+  } catch (e: any) {
+    deviceFailures.push(`problem log: ${e?.message ?? String(e)}`);
+  }
+
   const { data: remoteA } = await sb.from('alerts').select('*');
   for (const a of remoteA ?? []) {
     try {
@@ -534,6 +557,30 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
       await DB.saveWaveform(id, Number(w.seq), pts);
       out.waveforms++;
     }
+  }
+
+  // ⚠️ CONNECTION AND RESTART HISTORY FROM EVERY PHONE (build 41). link_events
+  // was pushed and never pulled, so a board's PANICs that Luke's phone recorded
+  // never reached Chris's Problems & events (2026-10-01). INSERT OR IGNORE on
+  // the local key; the crash columns come too, so the restart is described.
+  const linkMark = await DB.syncWatermark('pull:link_events', id);
+  const remoteLinks = await selectPaged((from, to) => sinceSyncedAt(sb
+    .from('link_events')
+    .select('device_id,epoch_s,event,reason,reset_reason,uptime_ms,crash_flags,loop_phase,ble_phase,'
+      + 'sampler_phase,bulk_op,exc_pc,ds_since_connect,ds_since_bulk,synced_at')
+    .eq('device_id', id), linkMark)
+    .order('epoch_s', { ascending: true }).range(from, to));
+  if (remoteLinks.length) {
+    await DB.insertPulledLinkEvents(remoteLinks.map((r: any) => ({
+      device_id: r.device_id, epoch_s: Number(r.epoch_s), event: r.event, reason: r.reason ?? null,
+      reset_reason: r.reset_reason ?? null, uptime_ms: r.uptime_ms == null ? null : Number(r.uptime_ms),
+      crash_flags: r.crash_flags ?? null, loop_phase: r.loop_phase ?? null, ble_phase: r.ble_phase ?? null,
+      sampler_phase: r.sampler_phase ?? null, bulk_op: r.bulk_op ?? null,
+      exc_pc: r.exc_pc == null ? null : Number(r.exc_pc),
+      ds_since_connect: r.ds_since_connect ?? null, ds_since_bulk: r.ds_since_bulk ?? null,
+    })));
+    const seen = newestSyncedAt(remoteLinks);
+    if (seen != null) await DB.setSyncWatermark('pull:link_events', id, Math.max(linkMark, seen));
   }
 
   // ⚠️ ROLLUPS AND SAMPLES ARE RESTORED TOO. They were pushed on every sync
@@ -674,6 +721,9 @@ function cloudEstimatorRow(r: any): DB.EstimatorStateRow {
     park_rest_net: r.park_rest_net == null ? null : (r.park_rest_net ? 1 : 0),
     flags: null,
     min_free_heap: r.min_free_heap ?? null,
+    fs_free_blocks: r.fs_free_blocks ?? null, fs_free_min_blocks: r.fs_free_min_blocks ?? null,
+    waves_stored: r.waves_stored ?? null, last_save_result: r.last_save_result ?? null,
+    saves_refused: r.saves_refused ?? null,
   };
 }
 
@@ -769,6 +819,12 @@ export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string): Row => (
     capacity_ah: r.capacity_ah,
     park_rest_net: r.park_rest_net == null ? null : r.park_rest_net !== 0,
     min_free_heap: r.min_free_heap,
+    // Firmware 0.30.0 storage health (migration 20261002020000). Absent unless
+    // the board reported it, so an older board's rows still match a project
+    // without the migration.
+    fs_free_blocks: r.fs_free_blocks, fs_free_min_blocks: r.fs_free_min_blocks,
+    waves_stored: r.waves_stored, last_save_result: r.last_save_result,
+    saves_refused: r.saves_refused,
   }),
 });
 

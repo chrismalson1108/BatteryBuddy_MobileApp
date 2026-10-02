@@ -12,7 +12,7 @@
  */
 jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 
-import { buildTimeline, countNew, filterTimeline, timelineText, type LinkRowWithDevice } from '../src/domain/problems';
+import { buildTimeline, countNew, filterTimeline, missedRestarts, timelineText, type LinkRowWithDevice } from '../src/domain/problems';
 import { lastResetFromColumns } from '../src/domain/crashReport';
 import type { AppEventRow } from '../src/db';
 import { CrashFlag } from '../src/device/contract';
@@ -264,5 +264,110 @@ describe('crash capture', () => {
     } finally {
       g.ErrorUtils = saved;
     }
+  });
+});
+
+/* ------------------------------ build 41 fixes ------------------------------ */
+
+describe('build 41: restarts the page used to miss', () => {
+  // The real row from 2026-10-01 20:08:12 CDT, Lukesmobile: the board came back
+  // 383 s before the phone reconnected and reported the PANIC it died of.
+  const field = up(T, 383_291, {
+    reset_reason: 4, crash_flags: 135, loop_phase: 4, ble_phase: 0, sampler_phase: 7, bulk_op: 1,
+    exc_pc: 1074812170, ds_since_connect: 1568, ds_since_bulk: 65534,
+    reason: 'boot=PANIC uptime=383.3s heap=63100 crash=PANIC in=BleBulk/None/SaveCrank',
+  });
+
+  test('a crash report on a long-uptime reconnect is a restart, not "Reconnected"', () => {
+    const t = buildTimeline([], [field]);
+    expect(t).toHaveLength(1);
+    expect(t[0].category).toBe('board');
+    expect(t[0].severity).toBe('error');
+    expect(t[0].title).toMatch(/^Board restarted: /);
+    // Dated at the boot, not at the reconnect.
+    expect(t[0].atMs).toBe(Math.round((T - 383.291) * 1000));
+    expect(t[0].detail.join(' ')).toMatch(/SaveCrank|Save|crank/i);
+  });
+
+  test('...and the same boot reported again on later reconnects is still one restart', () => {
+    const t = buildTimeline([], [field, up(T + 120, 503_291, { ...field, uptime_ms: 503_291 })]);
+    expect(t.filter((e) => e.category === 'board')).toHaveLength(1);
+  });
+
+  test('a long-uptime reconnect with NO crash report is still just a reconnect', () => {
+    const t = buildTimeline([], [up(T, 383_291)]);
+    expect(t[0].title).toBe('Reconnected to the board');
+  });
+
+  test('missed restarts: 424 -> 437 with none seen is 13 the phone never saw (the drive)', () => {
+    const m = missedRestarts([
+      { device_id: DEV, read_at: T, reboots: 424 },
+      { device_id: DEV, read_at: T + 4800, reboots: 437 },
+    ], []);
+    expect(m).toHaveLength(1);
+    expect(m[0].title).toBe('Board restarted 13 times while no phone was connected');
+    expect(m[0].severity).toBe('warning');
+    expect(m[0].detail[0]).toMatch(/from 424 to 437/);
+  });
+
+  test('missed restarts subtract the boots the phone did see', () => {
+    const seenBoot = up(T + 100, 5_000, { reset_reason: 4 });     // a boot inside the window
+    const m = missedRestarts([
+      { device_id: DEV, read_at: T, reboots: 437 },
+      { device_id: DEV, read_at: T + 200, reboots: 438 },
+    ], [seenBoot]);
+    expect(m).toHaveLength(0);                                   // the one rise was seen
+  });
+
+  test('a counter that goes down (NVS erased) says nothing', () => {
+    expect(missedRestarts([
+      { device_id: DEV, read_at: T, reboots: 440 },
+      { device_id: DEV, read_at: T + 60, reboots: 2 },
+    ], [])).toHaveLength(0);
+  });
+
+  test('buildTimeline includes the missed-restart entry', () => {
+    const t = buildTimeline([], [], new Map(), new Map(), [
+      { device_id: DEV, read_at: T, reboots: 1 },
+      { device_id: DEV, read_at: T + 60, reboots: 3 },
+    ]);
+    expect(t.map((e) => e.title)).toContain('Board restarted 2 times while no phone was connected');
+  });
+
+  test('the problem log stamps a firmware only on rows about the connected board', () => {
+    const { L } = fresh();
+    L.setEventContext({ deviceId: DEV, firmware: '0.29.1' });
+    expect(L.prepareEvent({ category: 'connection', severity: 'warning', code: 'connect.failed', message: 'x', deviceId: '441d645096ae' }, 0)!.firmware).toBeNull();
+    expect(L.prepareEvent({ category: 'sync', severity: 'error', code: 'sync.failed', message: 'x', deviceId: DEV }, 0)!.firmware).toBe('0.29.1');
+    expect(L.prepareEvent({ category: 'app', severity: 'error', code: 'js.exception', message: 'x' }, 0)!.firmware).toBe('0.29.1');
+  });
+});
+
+describe('build 41: history pulled from the cloud and the storage columns', () => {
+  test('pulled link events and app events land once, and a second pull adds nothing', async () => {
+    const { DB } = fresh();
+    const link = { device_id: DEV, epoch_s: T, event: 'up' as const, reason: 'boot=PANIC', reset_reason: 4,
+      uptime_ms: 1501, crash_flags: 135, loop_phase: 4, ble_phase: 0, sampler_phase: 7, bulk_op: 1,
+      exc_pc: 1074812170, ds_since_connect: 74, ds_since_bulk: 51 };
+    expect(await DB.insertPulledLinkEvents([link])).toBe(1);
+    expect(await DB.insertPulledLinkEvents([link])).toBe(0);
+    const rows = await DB.listAllLinkEvents(T - 10);
+    expect(rows[0]).toMatchObject({ crash_flags: 135, exc_pc: 1074812170, sampler_phase: 7 });
+    const ev = appRow({ id: 'remote-1' });
+    expect(await DB.insertPulledAppEvents([ev])).toBe(1);
+    expect(await DB.insertPulledAppEvents([ev])).toBe(0);
+  });
+
+  test('recordEstimatorState stores the storage health; rebootReadings reads the counter back', async () => {
+    const { DB } = fresh();
+    const { decodeRawState } = require('../src/device/codec');
+    const FW = require('./fixtures/firmware_vectors.json');
+    const hex: string = FW.vectors.rawStateStoreHealth.hex;
+    const bytes = new Uint8Array(hex.match(/../g)!.map((h: string) => parseInt(h, 16)));
+    await DB.recordEstimatorState(DEV, decodeRawState(bytes), T);
+    const d = await DB.db();
+    const r = await d.getFirstAsync<any>('SELECT fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused FROM estimator_state');
+    expect(r).toEqual({ fs_free_blocks: 61, fs_free_min_blocks: 52, waves_stored: 12, last_save_result: 2, saves_refused: 3 });
+    expect(await DB.rebootReadings(T - 1)).toEqual([{ device_id: DEV, read_at: T, reboots: 440 }]);
   });
 });

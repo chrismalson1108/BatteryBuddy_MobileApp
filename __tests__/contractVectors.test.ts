@@ -50,6 +50,7 @@ import {
   DEVICE_WAVEFORM_SLOTS,
   RAW_STATE_LEGACY,
   SIZE,
+  RawFlag, SaveResult,
 } from '../src/device/contract';
 import FW from './fixtures/firmware_vectors.json';
 import {
@@ -673,6 +674,22 @@ describe('firmware 0.28 goldens decode field for field', () => {
     expect(k.tRecoverMs).toBe(811);
     expect(k.tCatchMs).toBe(905);
     expect(k.flags).toBe(CFlag.WAVEFORM_STORED | CFlag.TEMP_VALID | CFlag.SAMPLES_LOST);
+  });
+
+  it('RawState 0.30.0: STORE_HEALTH (0x04) carries the storage health in bytes 75, 93-95, 121', () => {
+    const r = decodeRawState(unhex(FWV.rawStateStoreHealth.hex));
+    expect(r.flags & RawFlag.STORE_HEALTH).toBe(RawFlag.STORE_HEALTH);
+    expect(r.reboots).toBe(440);
+    expect(r.storage).toEqual({
+      freeBlocks: 61, freeMinBlocks: 52, wavesStored: 12,
+      lastSaveResult: SaveResult.RefusedSpace, savesRefused: 3,
+    });
+    // Round trip: the encoder writes exactly the firmware's bytes.
+    expect(hex(encodeRawState(r))).toBe(FWV.rawStateStoreHealth.hex);
+  });
+
+  it('RawState before 0.30.0 (flag clear) has NO storage report - not "0 blocks free"', () => {
+    expect(decodeRawState(unhex(FWV.rawState124.hex)).storage).toBeNull();
   });
 
   it('RawState 124 B: byte 2 = 0x01, byte 3 = Resting, 73-74 = 50 Ah, 100-103 = min heap', () => {

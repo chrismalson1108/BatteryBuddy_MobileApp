@@ -176,6 +176,9 @@ export interface RawEstimatorState {
    * mark that a free_heap snapshot cannot show (fw:FW-03). 0 = not reported.
    */
   minFreeHeap: number | null;
+  /** Firmware 0.30.0+ (RawFlag.STORE_HEALTH); null from older boards. Optional
+   *  so the simulator and older fixtures need not state it. */
+  storage?: StorageHealth | null;
 
   /* ---- how the last OCV was arrived at, and from what ------------------- *
    * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. An OCV extrapolated from three
@@ -264,7 +267,45 @@ export enum OcvMethod {
 export const RawFlag = {
   ESTIMATORS_RAN: 1 << 0,
   PARK_REST_IS_NET: 1 << 1,
+  /** Firmware 0.30.0+: RawState bytes 75, 93-95 and 121 carry StorageHealth. */
+  STORE_HEALTH: 1 << 2,
 } as const;
+
+/** RawState byte 94 (firmware store::SaveResult). */
+export enum SaveResult {
+  None = 0,
+  Ok = 1,
+  /** The waveform was not written: not enough free flash. */
+  RefusedSpace = 2,
+  /** The write itself failed (bad block, short write). */
+  WriteFailed = 3,
+  /** The waveform saved, its 96-byte summary did not. */
+  SummaryRefused = 4,
+}
+
+/**
+ * The board's own storage health, firmware 0.30.0+ (RawFlag.STORE_HEALTH).
+ *
+ * ⚠️ WHY THIS EXISTS. From late September every crank on Lukesmobile panicked
+ * the board ~10 s later: the flash filled up and esp_littlefs's littlefs
+ * crashes instead of reporting it (firmware docs/CRASH_2026-10-01_LFS_NOSPC.md).
+ * Nothing on the wire could have said "the board's flash is full", so it was
+ * found from a core dump. Blocks are 4 KB; the partition has 224.
+ */
+export interface StorageHealth {
+  /** Free 4 KB blocks now (saturates at 255). */
+  freeBlocks: number;
+  /** The lowest free count the board has seen since it booted. */
+  freeMinBlocks: number;
+  /** Waveform slots holding a crank (of 12). */
+  wavesStored: number;
+  lastSaveResult: SaveResult;
+  /** Writes refused for lack of space since boot (saturates at 255). */
+  savesRefused: number;
+}
+
+/** The partition the board's LittleFS lives on, in 4 KB blocks. */
+export const STORAGE_TOTAL_BLOCKS = 224;
 
 /**
  * Amp-seconds per percent of state of charge, per amp-hour of capacity:
