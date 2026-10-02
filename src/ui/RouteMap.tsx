@@ -37,14 +37,18 @@ export function mapsAvailable(): boolean {
 
 export interface RouteMapProps {
   points: RoutePoint[];
-  /** Crank locations to pin, if any fell inside the route's window. */
-  starts?: { lat: number; lng: number; label: string }[];
+  /**
+   * Places to pin: where the drive started and where the car was left. A pin
+   * draws a map on its own (build 46) - a drive the phone saw only at its ends
+   * still says where it went from and to.
+   */
+  starts?: { lat: number; lng: number; label: string; kind?: 'start' | 'end' }[];
   height?: number;
 }
 
 export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
   const t = useTheme();
-  const region = useMemo(() => boundsOf(points), [points]);
+  const region = useMemo(() => boundsOf([...points, ...starts]), [points, starts]);
   const segments = useMemo(() => routeSegments(points), [points]);
 
   if (!mapsAvailable()) {
@@ -57,13 +61,12 @@ export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
       </View>
     );
   }
-  if (!region || points.length < 2) {
+  if (!region || (points.length < 2 && starts.length === 0)) {
     return (
       <View style={{ padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
         <Caption>
-          No location was recorded for this drive. The phone records a route only while it is
-          connected to the monitor and the engine is running, so a bench test or a drive taken
-          without the phone has none.
+          No location was recorded for this drive. The route comes from the phone's location, so a
+          bench test, or a drive taken without the phone, has none.
         </Caption>
       </View>
     );
@@ -101,7 +104,7 @@ export function RouteMap({ points, starts = [], height = 240 }: RouteMapProps) {
             key={`m${i}`}
             coordinate={{ latitude: m.lat, longitude: m.lng }}
             title={m.label}
-            pinColor={t.accent}
+            pinColor={m.kind === 'end' ? t.watch : t.accent}
           />
         ))}
       </MapView>

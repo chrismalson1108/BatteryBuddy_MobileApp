@@ -13,6 +13,9 @@ import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
 import { signSegments, currentTicks } from '../../domain/trace';
 import { RouteMap } from '../../ui/RouteMap';
 import { currentCaveat, fmtChargeAh } from '../../domain/currentCaveat';
+import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '../../domain/tripStory';
+import { routePermission, type RoutePermission } from '../../lib/locationPermission';
+import { Linking } from 'react-native';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 
@@ -122,6 +125,8 @@ export default function TripScreen() {
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
   const [vehicleName, setVehicleName] = useState<string>('');
   const [route, setRoute] = useState<RoutePoint[]>([]);
+  const [story, setStory] = useState<TripStory | null>(null);
+  const [perm, setPerm] = useState<RoutePermission | null>(null);
 
   useEffect(() => { nav.setOptions({ title: 'Drive' }); }, [nav]);
 
@@ -136,16 +141,31 @@ export default function TripScreen() {
 
     const log = await DB.listSamples(deviceId, 0);
     const all = await DB.listCranks(deviceId, 500, null);
-    const found = deriveTrips(deviceId, log, all).find((x) => x.startedAt === startedAt) ?? null;
+    const trips = deriveTrips(deviceId, log, all);          // newest first
+    const idx = trips.findIndex((x) => x.startedAt === startedAt);
+    const found = idx >= 0 ? trips[idx] : null;
     setTrip(found);
     if (found) {
       const inTrip = log.filter((p) => p.epoch_s >= found.startedAt && p.epoch_s <= found.endedAt);
       setPoints(inTrip);
-      setCranks(all.filter((c) => found.crankSeqs.includes(c.seq)));
+      const tripCranks = all.filter((c) => found.crankSeqs.includes(c.seq));
+      setCranks(tripCranks);
+      // The board's neighbouring drives bound where this one's start and rest
+      // can be read from (domain/tripStory.ts).
+      const prevEnd = idx + 1 < trips.length ? trips[idx + 1].endedAt : null;
+      const nextStart = idx > 0 ? trips[idx - 1].startedAt : null;
+      // From a little BEFORE the previous drive's end: the engine-off fix often
+      // precedes the board's last charging sample (second review).
+      const from = Math.max((prevEnd ?? -Infinity) - 600, found.startedAt - PARKED_MAX_AGE_S);
+      const to = Math.min(nextStart ?? Infinity, found.endedAt + END_FIX_AFTER_S + 300);
+      const fixes = await DB.listLocations(deviceId, Math.floor(from), Math.floor(to));
       // The route is matched to the log by TIME, not by index - the two streams
       // run at different rates (see domain/route.ts).
-      const fixes = await DB.listLocations(deviceId, found.startedAt, found.endedAt);
-      setRoute(joinRoute(fixes, inTrip));
+      setRoute(joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip));
+      const first = tripCranks.find((c) => c.seq === found.startCrankSeq) ?? null;
+      setStory(tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
+        fixes, prevEnd, nextStart));
+      routePermission().then(setPerm).catch(() => setPerm(null));
 
       // ⚠️ LOOK PAST THE END OF THE DRIVE, because the end of the drive is the
       // thing in doubt. A trip is derived from the log, so when the link drops
@@ -170,18 +190,18 @@ export default function TripScreen() {
     );
   }
 
-  // A crank's pin is the nearest recorded fix to the moment it happened; a
-  // crank with no fix within the window gets no pin rather than one at the
-  // start of the route.
-  const startPins = cranks.flatMap((c) => {
-    if (!c.epochS || route.length === 0) return [];
-    let best = route[0];
-    for (const p of route) {
-      if (Math.abs(p.epoch_s - c.epochS) < Math.abs(best.epoch_s - c.epochS)) best = p;
-    }
-    if (Math.abs(best.epoch_s - c.epochS) > 120) return [];
-    return [{ lat: best.lat, lng: best.lng, label: `Start · dipped to ${c.vMin.toFixed(2)} V` }];
-  });
+  // Where the drive started and where the car was left, from the story: the
+  // fix at the crank (else the car's last parked spot) and the fix at the stop.
+  const startPins = [
+    ...(story?.start.place ? [{
+      lat: story.start.place.lat, lng: story.start.place.lng, kind: 'start' as const,
+      label: `Start · ${clockLabel(story.start.epochS)}`,
+    }] : []),
+    ...(story?.end.place ? [{
+      lat: story.end.place.lat, lng: story.end.place.lng, kind: 'end' as const,
+      label: `Parked · ${clockLabel(story.end.epochS)}`,
+    }] : []),
+  ];
   const metres = routeDistanceM(route);
   // 100 m covers GPS wander on a stationary vehicle without swallowing a real
   // trip round the block.
@@ -197,31 +217,24 @@ export default function TripScreen() {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
-        {/* ---------------- the monitor stopped being heard ---------------- *
-         * ⚠️ FIRST ON THE SCREEN, ABOVE THE NUMBERS IT UNDERMINES. Everything
-         * below is derived from the log, and a drive the phone stopped hearing
-         * part-way through produces a complete-looking set of figures that are
-         * simply the first few minutes: a short duration, a small net charge,
-         * a route that ends at a junction. On 2026-09-27 that rendered as a
-         * finished drive. A caveat printed under the totals would be read
-         * after they had already been believed. */}
-        {gaps.length ? (
+        {/* ---------------- the board's own data runs out ---------------- *
+         * ⚠️ ONLY WHEN THE BOARD'S READINGS STOP WITH THE ENGINE RUNNING. This
+         * used to fire on any phone disconnect during the drive - but the board
+         * keeps recording, and once those rows sync the drive is complete
+         * (domain/tripStory.ts). FIRST ON THE SCREEN when it does fire, above
+         * the totals it undermines. */}
+        {story && story.end.inProgress ? (
+          <Card>
+            <Heading>Drive in progress</Heading>
+            <Caption style={{ marginTop: 4 }}>The engine is still running; this page fills in as the board records.</Caption>
+          </Card>
+        ) : story && !story.end.confirmed ? (
           <Card style={{ borderColor: t.watch + '55', borderWidth: 1 }}>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <Heading>Monitor disconnected</Heading>
-            </Row>
-            {gaps.map((g, i) => (
-              <Caption key={i} style={{ marginTop: 4 }}>
-                {g.upAt == null
-                  ? `Lost the monitor at ${clockLabel(g.downAt)} and did not get it back during this drive.`
-                  : `Lost the monitor at ${clockLabel(g.downAt)}, back at ${clockLabel(g.upAt)} (${humanDuration(g.upAt - g.downAt)}).`}
-              </Caption>
-            ))}
-            <Divider />
-            <Caption>
-              {gaps.some((g) => g.upAt == null)
-                ? 'This drive may have continued past the last reading. The totals and the route cover only what the phone heard, so treat the end of this drive as unknown rather than as where the car stopped.'
-                : 'The board kept recording while it was out of contact and the gap is filled in from its own log, so the totals are complete. The route is not: the phone records position, and only the part it was connected for is drawn.'}
+            <Heading>The rest of this drive is not here yet</Heading>
+            <Caption style={{ marginTop: 4 }}>
+              The board's readings stop at {clockLabel(trip.endedAt)} with the engine still running. Either
+              the rest has not been downloaded yet - it appears once a phone next connects - or the board
+              stopped recording there (a restart). Until then the totals and the end are partial.
             </Caption>
           </Card>
         ) : null}
@@ -245,7 +258,31 @@ export default function TripScreen() {
               ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
               : 'The drive took out more than the alternator put back. Short trips do this; a long one that does is worth watching.'}
           </Caption>
+          {story?.end.confirmed && gaps.length ? (
+            <Caption style={{ marginTop: 4 }}>
+              The phone lost contact at {clockLabel(gaps[0].downAt)}; the board kept recording on its own, so
+              this drive is complete.
+            </Caption>
+          ) : null}
         </Card>
+
+        {/* ---------------- started ---------------- */}
+        {story ? (
+          <Card>
+            <SectionHeader title="Started" />
+            <KeyValue k="When" v={whenLabel(story.start.epochS)} />
+            <KeyValue k="Start" v={story.start.crank
+              ? `crank #${story.start.crank.seq}, dipped to ${story.start.crank.vMin.toFixed(2)} V`
+              : 'no crank recorded'} />
+            <Caption>
+              {story.start.placeSource === 'at-start'
+                ? 'Pinned on the map from the phone\'s location as the engine started.'
+                : story.start.placeSource === 'parked-before'
+                  ? 'Pinned where the car was last left, at ' + clockLabel(story.start.place!.epoch_s) + ' - the phone had no location at the start itself.'
+                  : 'No location for the start: the phone was not recording then.'}
+            </Caption>
+          </Card>
+        ) : null}
 
         <Card>
           <SectionHeader title="Current through the drive" />
@@ -255,6 +292,16 @@ export default function TripScreen() {
           </Caption>
           <Divider />
           <RouteMap points={route} starts={startPins} />
+          {perm && perm !== 'always' ? (
+            <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button"
+              accessibilityLabel="Open Settings to allow location Always">
+              <Caption style={{ color: t.watch }}>
+                {perm === 'while-using'
+                  ? 'Location is set to "While Using", so the route stops whenever the phone is locked. Allow "Always" for BatteryBuddy in Settings to record whole drives - tap here.'
+                  : 'Location is off for BatteryBuddy, so no route can be recorded. Allow it in Settings - tap here.'}
+              </Caption>
+            </Pressable>
+          ) : null}
           <Caption>
             {route.length < 2
               ? 'The route is drawn here when the phone recorded locations during the drive.'
@@ -270,6 +317,37 @@ export default function TripScreen() {
                 : `${route.length} location fixes · about ${distanceLabel} travelled. The line is green where the alternator was charging and red where the battery was being drawn down.`}
           </Caption>
         </Card>
+
+        {/* ---------------- ended, and how it rested ---------------- */}
+        {story ? (
+          <Card>
+            <SectionHeader title={story.end.confirmed ? 'Ended' : 'Last reading'} />
+            <KeyValue k={story.end.confirmed ? 'Engine off' : 'Readings stop'} v={whenLabel(story.end.epochS)} />
+            <Caption>
+              {story.end.place
+                ? 'Where the car was left is pinned on the map.'
+                : 'No location for the end: the phone was not recording then.'}
+            </Caption>
+            {story.rest ? (
+              <>
+                <Divider />
+                <KeyValue k="At the stop" v={`${story.rest.voltsAtStop.toFixed(2)} V`} />
+                <KeyValue k={`${story.rest.laterAfterMin} min later`} v={`${story.rest.voltsLater.toFixed(2)} V`} />
+                {story.rest.parkedDrawA != null ? (
+                  <KeyValue k="Drawing while parked" v={`${Math.abs(story.rest.parkedDrawA).toFixed(2)} A`} />
+                ) : null}
+                <Caption>
+                  How the battery rested after the drive, from the board's own readings. The voltage
+                  settles for about an hour after the engine stops; a reading taken after that is a
+                  measurement of charge.
+                </Caption>
+                {caveat && story.rest.parkedDrawA != null ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
+              </>
+            ) : story.end.confirmed ? (
+              <Caption>The board has not logged the rest after this drive yet.</Caption>
+            ) : null}
+          </Card>
+        ) : null}
 
         <Card>
           <SectionHeader title="Electrical" />

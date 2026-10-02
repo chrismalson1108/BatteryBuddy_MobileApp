@@ -19,6 +19,47 @@ section Z for the current state.
 
 ---
 
+## X. Trips that work whatever the phone does - JS build 46, 2026-10-02
+
+Chris: "a crank at this time, a trip that started at this location, the current
+throughout it, where it ended, and where the battery rested ... the phone
+shouldn't have to stay connected." Design and reasoning:
+`docs/PLAN_TRIPS_2026-10-02.md`.
+
+- **The trip page tells the board's story** (`src/domain/tripStory.ts`):
+  started (crank, time, place), current through the drive, ended (engine off
+  CONFIRMED from the board's log), and the rest after it (voltage at the stop
+  and later, parked draw). The "Monitor disconnected" warning now fires only
+  when the BOARD's readings stop with the engine running - a phone disconnect
+  is not missing data.
+- **GPS that keeps going without BLE** (`src/domain/routeSession.ts`, the pure
+  decisions; `src/lib/tripTracker.ts`, the adapter): after the link drops
+  mid-drive, record until the car has stopped (5 min without driving speed),
+  3 h backstop - not a flat 45 min. The link dropping while NOT driving ends
+  the session at once (a bench board must not record its owner's next drive).
+- **Routes when the app was not open**: a 150 m geofence at the parked spot
+  starts a PROBATION session on exit - held back until two fixes at driving
+  speed or the board's engine signal; a walk away records nothing. Armed only
+  after a drive where the board was heard while driving.
+- **Permission made visible**: Settings -> Trip routes, and the trip page,
+  show whether location is "Always"; a "While Using" drive logs a warning to
+  Problems & events. Luke's 04:40 drive had 8 fixes in two 4-second bursts -
+  the signature of "While Using".
+
+**Found by the pre-release review and fixed before shipping** (plan doc, last
+section): a restored session that could record for ever; the OS registration
+only stopped by the process that started it; and - predating this build - every
+reconnect ending the route (`connectInner` -> `disconnect()` -> `stopTracking()`),
+almost certainly the "it disconnected" route Chris saw. A second review of
+the fixes found one more (a board switch orphaning a linked session) and five
+should-fixes; all fixed, each with a test (plan doc, last section).
+
+**Not yet proven on a phone** - background delivery is the OS's. The test is in
+the plan: "Always" granted, phone locked, start the car without opening the
+app, drive five minutes, park, walk away, open the app later.
+
+---
+
 ## Y. Field test of firmware 0.30.x and app builds 41-44, 2026-10-02 - read with Z
 
 Luke updated both boards (Lukesmobile, Millennium Falcon) to 0.30.1 and both

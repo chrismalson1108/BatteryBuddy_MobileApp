@@ -4,6 +4,7 @@ import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useApp } from '../state/store';
+import { forgetRoutes } from '../lib/tripTracker';
 import {
   accountState, startLink, confirmLink, startSignIn, confirmSignIn,
   signOut, signOutIsDestructive, refreshAndCheckLink,
@@ -223,6 +224,10 @@ export default function AccountScreen() {
    */
   const teardownThenSignOut = async () => {
     try { await useApp.getState().disconnectByUser(); } catch { /* sign out regardless */ }
+    // The parked-spot geofences belong to this account's cars: without this
+    // they kept relaunching the app to record drives after sign-out, for
+    // whoever signs in next (build 46 review).
+    try { await forgetRoutes(); } catch { /* sign out regardless */ }
     await signOut();
   };
 
