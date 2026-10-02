@@ -49,3 +49,12 @@ describe('storageVerdict', () => {
     expect(storageVerdict({ ...base, freeBlocks: 255 })!.lines[0]).toMatch(/^1020 KB\+ free/);
   });
 });
+
+test('the save threshold is the firmware\'s: a 9-block waveform beside the old one plus the 8-block reserve', () => {
+  // FlashLayout.h: kWaveformWriteBlocks (= kSlotBlocks, 9) + kReserveBlocks (8).
+  // The board refuses the waveform below this, so "too full to save" must
+  // start exactly here - not one block early, not one late.
+  expect(BLOCKS_FOR_A_SAVE).toBe(17);
+  expect(storageVerdict({ ...base, freeBlocks: 17 })!.code).not.toBe('board.storage_full');
+  expect(storageVerdict({ ...base, freeBlocks: 16 })!.code).toBe('board.storage_full');
+});
