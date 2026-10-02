@@ -259,6 +259,108 @@ export function socQuality(s: SocState): { label: string; detail: string } {
 }
 
 /* ------------------------------------------------------------------ *
+ * What the Charge figure SHOWS (JS build 45)
+ * ------------------------------------------------------------------ */
+
+/**
+ * The charge to show, always, with what it is.
+ *
+ * ⚠️ "not measured" WAS SHOWN ON EVERY VEHICLE, AND IT WAS TRUE (Chris,
+ * 2026-10-02: "why aren't we always seeing the charge and health?"). A
+ * measured charge needs the battery parked and quiet for over an hour with the
+ * board recording, and a resting reading older than 12 h is refused as an
+ * anchor - Lukesmobile's one rested reading is from 09-29. So a parked car's
+ * voltage, which says roughly where it is, was thrown away in favour of a
+ * dash. Now, in order:
+ *
+ *   1. MEASURED - an anchored state (socQuality's labels, unchanged).
+ *   2. VOLTAGE  - the newest reading, if it is recent, parked (|I| <= 1 A) and
+ *      not charging (< 13.0 V): the OCV curve at that voltage. Labelled an
+ *      estimate: it reads high for a while after a drive (surface charge).
+ *   3. LAST REST - the newest SETTLED rested reading (restedOcvForDisplay),
+ *      however old, labelled with its age.
+ *   4. NONE - nothing at all to go on.
+ *
+ * Only (1) is a measurement; the others are figures to SHOW and feed nothing
+ * else - not the alerts, not the fleet order, not the SoC integrator.
+ */
+export interface ChargeFigure {
+  /** 0-100, or null only in case 4. */
+  pct: number | null;
+  kind: 'measured' | 'voltage' | 'last-rest' | 'none';
+  /** The caption under the number. */
+  label: string;
+  /** One sentence on where the number came from. */
+  detail: string;
+}
+
+export const CHARGE_PARKED_MAX_A = 1.0;
+export const CHARGE_NOT_CHARGING_BELOW_V = 13.0;
+export const CHARGE_VOLTAGE_MAX_AGE_S = 6 * 3600;
+/** Below this at the terminals there is no battery, only the board's own offset. */
+export const NO_BATTERY_BELOW_V = 3.0;
+
+function agoText(ageS: number): string {
+  if (ageS < 90 * 60) return `${Math.max(1, Math.round(ageS / 60))} min ago`;
+  if (ageS < 36 * 3600) return `${Math.round(ageS / 3600)} h ago`;
+  return `${Math.round(ageS / 86400)} d ago`;
+}
+
+const pctOf = (frac: number) => Math.max(0, Math.min(100, Math.round(frac * 100)));
+
+export function chargeFigure(a: {
+  socState: SocState | null | undefined;
+  /** The newest reading: live telemetry when connected, else the newest log row. */
+  reading: { epochS: number; volts: number | null; amps: number | null; tempC: number | null } | null | undefined;
+  /** restedOcvForDisplay's pick, or null. */
+  lastRest: { volts: number; tempC: number | null; ageS: number } | null | undefined;
+  chemistry: unknown;
+  nowS: number;
+}): ChargeFigure {
+  const s = a.socState;
+  if (s?.anchored) {
+    const q = socQuality(s);
+    return { pct: pctOf(s.soc), kind: 'measured', label: q.label, detail: q.detail };
+  }
+  // An unknown chemistry has no curve to read a voltage against.
+  const chem = isChemistry(a.chemistry) ? a.chemistry : null;
+  const r = a.reading;
+  // ⚠️ A BOARD WITH NO BATTERY ON IT IS NOT AT ITS LAST REST. The bench board
+  // reads 0.003 V with nothing on B+ (2026-10-02); falling through to a rest
+  // from four days ago would show a charge for a battery that is not there.
+  if (r && r.volts != null && Number.isFinite(r.volts) && r.volts < NO_BATTERY_BELOW_V
+      && a.nowS - r.epochS >= 0 && a.nowS - r.epochS <= CHARGE_VOLTAGE_MAX_AGE_S) {
+    return {
+      pct: null, kind: 'none', label: 'no battery connected',
+      detail: `The board reads ${r.volts.toFixed(2)} V at its battery terminals.`,
+    };
+  }
+  if (chem != null && r && r.volts != null && r.amps != null
+      && Number.isFinite(r.volts) && Number.isFinite(r.amps)) {
+    const age = a.nowS - r.epochS;
+    if (age >= 0 && age <= CHARGE_VOLTAGE_MAX_AGE_S && Math.abs(r.amps) <= CHARGE_PARKED_MAX_A
+        && r.volts >= MIN_REST_V && r.volts < CHARGE_NOT_CHARGING_BELOW_V) {
+      return {
+        pct: pctOf(socFromOcv(r.volts, chem, r.tempC ?? 25)),
+        kind: 'voltage',
+        label: age < 15 * 60 ? 'estimate' : `estimate, ${agoText(age)}`,
+        detail: `Estimated from ${r.volts.toFixed(2)} V while parked. It reads high for a while after a drive; a measured value replaces it after about an hour parked.`,
+      };
+    }
+  }
+  const o = a.lastRest;
+  if (chem != null && o && Number.isFinite(o.volts) && o.volts >= MIN_REST_V) {
+    return {
+      pct: pctOf(socFromOcv(o.volts, chem, o.tempC ?? 25)),
+      kind: 'last-rest',
+      label: `last rest, ${agoText(Math.max(0, o.ageS))}`,
+      detail: 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.',
+    };
+  }
+  return { pct: null, kind: 'none', label: 'not measured', detail: 'Needs the battery parked and quiet to measure' };
+}
+
+/* ------------------------------------------------------------------ *
  * Internal resistance and CCA
  * ------------------------------------------------------------------ */
 
@@ -535,6 +637,21 @@ export const MIN_SOC_FOR_SOH = 0.70;
  */
 export const CFLAG_SAMPLES_LOST = 0x40;
 
+/*
+ * ⚠️ SAMPLES_LOST NO LONGER REFUSES A CRANK (JS build 45, Chris 2026-10-02).
+ * It refused one outright, and every crank since firmware 0.29 carries it, so
+ * no new start could update health ("10 starts, none usable yet"). The flag
+ * means AT LEAST ONE conversion was missed anywhere in the record - the
+ * pre-trigger history included - out of thousands, and the count itself is
+ * not on the wire (firmware BleWire.h), so the app cannot weigh it. The
+ * evidence says the loss is small: Lukesmobile's cranks #14-#20, all flagged,
+ * read r_int 5.18-5.37 mOhm, v_min 7.95-8.27 V and i_peak 837-869 A - as tight
+ * as the unflagged #1-#13 (4.85-5.14 mOhm). And health is the MEDIAN of up to
+ * ten cranks, so one crank with a real hole in it cannot move the figure. The
+ * flag still shows on the crank (CFlag.SAMPLES_LOST) and in the method panel;
+ * it is just not a reason to throw the measurement away.
+ */
+
 /**
  * Why a crank is not a health measurement. One variant per gate in
  * measurementRefusal, in the order the gates are checked, so the screen can
@@ -545,7 +662,6 @@ export type MeasurementRefusal =
   | { reason: 'chemistry-unknown' }
   | { reason: 'no-start' }
   | { reason: 'rest-uncertain' }
-  | { reason: 'samples-lost' }
   | { reason: 'rest-too-low'; vRest: number }
   | { reason: 'no-temperature' }
   | { reason: 'below-soc-gate'; socPct: number };
@@ -575,7 +691,7 @@ export function measurementRefusal(c: CrankEvent, chemArg?: unknown): Measuremen
   if (chem == null) return { reason: 'chemistry-unknown' };
   if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
   if (c.flags & CFlag.REST_UNCERTAIN) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
-  if (c.flags & CFLAG_SAMPLES_LOST) return { reason: 'samples-lost' };      // conversions dropped inside the crank
+  // SAMPLES_LOST is deliberately NOT a gate - see the note under CFLAG_SAMPLES_LOST.
   if (c.vRest < MIN_REST_V) return { reason: 'rest-too-low', vRest: c.vRest };
   // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
   // crank from a board whose P3T1755 never answered as if it were a 25 C
@@ -608,8 +724,6 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
       return `The board flagged this crank NO_START: the engine did not catch and the battery never rested between attempts, so its rest voltage was read while already collapsed and the resistance flatters it. ${tail}`;
     case 'rest-uncertain':
       return `The board flagged this crank REST_UNCERTAIN: it was not sure the battery was at rest before the crank, so the resistance it measured is soft. ${tail}`;
-    case 'samples-lost':
-      return `The board flagged this crank SAMPLES_LOST: conversions were dropped inside the crank, so the waveform and the resistance taken from it have gaps. ${tail}`;
     case 'rest-too-low':
       return `This crank rested at only ${r.vRest.toFixed(2)} V before the start, below the ${MIN_REST_V.toFixed(1)} V at which a resting voltage can be read as charge at all. ${tail}`;
     case 'no-temperature':
@@ -973,6 +1087,73 @@ export function computeSoh(input: SohInput): SohResult {
     monthsRemaining: projectMonthsRemaining(usable, reference, ageMonths),
     cranksSeen: cranks.length, cranksUsable: usable.length,
   };
+}
+
+/* ------------------------------------------------------------------ *
+ * What the Health figure SHOWS when there is no band (JS build 45)
+ * ------------------------------------------------------------------ */
+
+/**
+ * A health figure to SHOW when computeSoh gives no band.
+ *
+ * ⚠️ PROVISIONAL, AND ONLY A FIGURE. computeSoh refuses to band fewer than
+ * MIN_CRANKS_FOR_A_BAND starts, and the gates refuse a crank taken below 70%
+ * charge or without a rest - for good reasons, kept: those figures read worse
+ * than the battery is. But the card then showed "—" for a vehicle with ten
+ * recorded starts (Chris, 2026-10-02). This returns the same median over what
+ * there is, with the reason it is provisional, for the screen to show muted.
+ * It never sets a band, so it moves no alert, no pill and no fleet order.
+ *
+ *   1. 1-2 usable starts: computeSoh's own median, "N of 3 starts needed".
+ *   2. none usable: the newest starts refused only for a SOFT reason -
+ *      below the 70% charge gate, or no rest before the start - normalised to
+ *      25 °C like any other. A no-start, a missing temperature or a rest below
+ *      11 V is not a measurement of the battery at all and is never used.
+ */
+export interface ProvisionalSoh {
+  soh: number;
+  estimatedCca: number | null;
+  /** The caption: why this is not a full health figure. */
+  reason: string;
+}
+
+export function provisionalSoh(input: SohInput, soh: SohResult | null | undefined): ProvisionalSoh | null {
+  if (soh && soh.band !== 'unknown') return null;          // the real figure is shown
+  const { cranks, ratedCca, chemistry, baselineResistance } = input;
+  if (!isChemistry(chemistry)) return null;
+  if (soh && soh.resistance != null) {
+    return {
+      soh: soh.soh,
+      estimatedCca: soh.estimatedCca,
+      reason: `${soh.cranksUsable} of ${MIN_CRANKS_FOR_A_BAND} starts needed`,
+    };
+  }
+  const reference = baselineResistance ?? expectedNewResistance(ratedCca, chemistry);
+  const soft: { r25: number; refusal: MeasurementRefusal }[] = [];
+  for (const c of cranks) {
+    if (soft.length >= 10) break;
+    const refusal = measurementRefusal(c, chemistry);
+    if (!refusal || (refusal.reason !== 'below-soc-gate' && refusal.reason !== 'rest-uncertain')) continue;
+    if (c.flags & CFlag.NO_START) continue;               // rest-uncertain is checked after it, but be explicit
+    if (c.tempC == null || !Number.isFinite(c.tempC) || c.vRest < MIN_REST_V) continue;
+    const r = internalResistance(c);
+    if (r == null || !(r > 0)) continue;
+    soft.push({ r25: resistanceAt25C_Cdr(r, c.tempC), refusal });
+  }
+  if (!soft.length) return null;
+  const sorted = soft.map((x) => x.r25).sort((a, b) => a - b);
+  const r25 = sorted[Math.floor(sorted.length / 2)];
+  const lowCharge = soft
+    .map((x) => x.refusal)
+    .filter((x): x is { reason: 'below-soc-gate'; socPct: number } => x.reason === 'below-soc-gate');
+  let reason: string;
+  if (lowCharge.length * 2 >= soft.length) {
+    const pcts = lowCharge.map((x) => x.socPct).sort((a, b) => a - b);
+    reason = `tested at ~${pcts[Math.floor(pcts.length / 2)]}% charge; reads low below 70%`;
+  } else {
+    reason = 'the battery had not rested before these starts';
+  }
+  return { soh: sohFromResistance(r25, reference), estimatedCca: ccaFromResistance(r25, 25, chemistry), reason };
 }
 
 /**

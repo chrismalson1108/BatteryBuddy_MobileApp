@@ -447,9 +447,14 @@ describe('a crank with no temperature cannot be graded (D3, fail closed)', () =>
     expect(isMeasurementGrade({ ...good, tempC: NaN }, CHEM)).toBe(false);
     expect(isMeasurementGrade(good, CHEM)).toBe(true);
   });
-  it('refuses a crank the sampler flagged SAMPLES_LOST (CFlag bit 6)', () => {
+  it('ACCEPTS a crank the sampler flagged SAMPLES_LOST (CFlag bit 6) - build 45, Chris 2026-10-02', () => {
+    // Every crank since firmware 0.29 carries it (one missed conversion is
+    // enough), and the count is not on the wire; refusing them meant no new
+    // start ever updated health. The median over ten absorbs one bad crank.
     expect(CFLAG_SAMPLES_LOST).toBe(0x40);
-    expect(isMeasurementGrade({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST }, CHEM)).toBe(false);
+    expect(isMeasurementGrade({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST }, CHEM)).toBe(true);
+    // ...and it does not mask a real refusal riding on the same crank.
+    expect(isMeasurementGrade({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST | CFlag.NO_START }, CHEM)).toBe(false);
   });
   it('refuses rather than guesses when the chemistry is not one the app knows', () => {
     expect(isMeasurementGrade(good, 5)).toBe(false);
@@ -509,7 +514,7 @@ describe('the vehicle screen explains WHY a crank was refused, and never throws 
     expect(measurementRefusal(good, 5)).toEqual({ reason: 'chemistry-unknown' });
     expect(measurementRefusal({ ...good, flags: good.flags | CFlag.NO_START }, CHEM)).toEqual({ reason: 'no-start' });
     expect(measurementRefusal({ ...good, flags: good.flags | CFlag.REST_UNCERTAIN }, CHEM)).toEqual({ reason: 'rest-uncertain' });
-    expect(measurementRefusal({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST }, CHEM)).toEqual({ reason: 'samples-lost' });
+    expect(measurementRefusal({ ...good, flags: good.flags | CFLAG_SAMPLES_LOST }, CHEM)).toBeNull();
     expect(measurementRefusal({ ...good, vRest: 10.9 }, CHEM)).toEqual({ reason: 'rest-too-low', vRest: 10.9 });
     expect(measurementRefusal({ ...good, tempC: null }, CHEM)).toEqual({ reason: 'no-temperature' });
     expect(measurementRefusal({ ...good, tempC: NaN }, CHEM)).toEqual({ reason: 'no-temperature' });
@@ -535,12 +540,11 @@ describe('the vehicle screen explains WHY a crank was refused, and never throws 
     expect(measurementRefusalHint({ reason: 'below-soc-gate', socPct: 69 })).toMatch(/about 69% charge, below the 70%/);
     for (const r of [
       { reason: 'chemistry-unknown' }, { reason: 'no-start' }, { reason: 'rest-uncertain' },
-      { reason: 'samples-lost' }, { reason: 'rest-too-low', vRest: 10.9 }, { reason: 'no-temperature' },
+      { reason: 'rest-too-low', vRest: 10.9 }, { reason: 'no-temperature' },
     ] as const) {
       expect(measurementRefusalHint(r)).not.toMatch(/below the 70%/);
     }
     expect(measurementRefusalHint({ reason: 'chemistry-unknown' })).toMatch(/chemistry unknown/i);
-    expect(measurementRefusalHint({ reason: 'samples-lost' })).toMatch(/SAMPLES_LOST/);
     expect(measurementRefusalHint({ reason: 'no-start' })).toMatch(/NO_START/);
     expect(measurementRefusalHint({ reason: 'rest-uncertain' })).toMatch(/REST_UNCERTAIN/);
     expect(measurementRefusalHint({ reason: 'rest-too-low', vRest: 10.9 })).toMatch(/10\.90 V/);

@@ -58,6 +58,27 @@ LINK_RISK_REGISTER Part 8).
 5. **UNCONFIRMED - both links dropped at 04:49 and the Falcon did not answer
    for 7 minutes.** Most likely the phones walked away; if someone was beside
    the Falcon then, it is a bug.
+6. **MEDIUM - a stale phone can roll back newer cloud data.** vehicles,
+   batteries, devices and alerts are pushed WHOLE on every sync
+   (`src/lib/sync.ts` pushDevices / the vehicles, batteries and alerts
+   upserts), and the server takes the last writer. The PULL side already
+   guards (devices by last_seen_at, vehicles/batteries by updated_at, alerts by
+   coalescing acknowledgements), so phones self-heal on their next sync - but
+   until then the cloud is wrong. Hit for real on 2026-10-02 ~05:18 UTC: a
+   simulator holding 3-hour-old copies pushed both boards back to firmware
+   0.29.1 and old last_seen/free_heap; restored by hand. Fix server-side so no
+   client can do it: BEFORE UPDATE triggers that keep the existing row when
+   NEW.last_seen_at < OLD.last_seen_at (devices) or NEW.updated_at <
+   OLD.updated_at (vehicles, batteries), and that never null an alert's
+   acknowledged_at / resolved_at.
+
+**Shipped in build 45 from this data** - cranks flagged SAMPLES_LOST count
+toward health (Lukesmobile 70% -> 68% from 16 starts instead of 10); Charge and
+Health always show a figure that says what it is (measured / estimate from a
+parked voltage / last rest with its age / "no battery connected" /
+provisional health with its reason). `chargeFigure` and `provisionalSoh` in
+`src/domain/estimation.ts`; tests in `__tests__/displayFigures.test.ts`
+against a fixture of the real cranks.
 
 ---
 
