@@ -66,6 +66,16 @@ mobile app update?" Plan, data and reasoning: `docs/PLAN_OCV_READINGS_2026-10-02
 4. Window sample counts are not on the wire (minor; the app's own thin-window
    rule stands in).
 
+**Found while simulating build 47 - needs Chris (security):** a BRAND-NEW iOS
+simulator (created 18:23 UTC, dev client from DerivedData, Metro with
+`EXPO_NO_DOTENV=1` and blank Supabase vars) showed the login screen, nobody
+signed in, and about a minute later it had pulled the whole account as owner
+d77728b9 (its local `sync_state.__owner__`). RLS on every cloud table requires
+`auth.uid()`, so the build obtained a real session by itself. This is the most
+likely explanation for both 10-02 simulator incidents. Production was not
+written this time (checked per table). The search for where the session comes
+from was permission-blocked earlier, so it is Chris's call whether to look.
+
 ---
 
 ## X. Trips that work whatever the phone does - JS build 46, 2026-10-02

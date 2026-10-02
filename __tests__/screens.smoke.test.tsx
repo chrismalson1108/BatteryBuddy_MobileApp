@@ -774,7 +774,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toContain('Every reading in this rest, and how it was worked out');
     // 4-5 h: a drive seeded earlier in this file, an hour ago, ends the rest.
     expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log [45]\.\d h after the engine stopped/);
-    expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V - -\d+ mV from the battery's later reading/);
+    expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V; the battery read \d+ mV lower later\./);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });

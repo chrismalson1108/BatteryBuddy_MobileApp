@@ -252,6 +252,12 @@ export interface Rest {
   engineOff: boolean;
   /** The engine ran again after this; false = still parked as far as the log goes (or no log). */
   endedByEngine: boolean;
+  /**
+   * The newest rest in the log, not ended by the engine: still parked as far as
+   * this phone knows. An OLDER rest not ended by the engine ended in a hole in
+   * the log, and must not read "so far".
+   */
+  ongoing: boolean;
   /** The newest logged reading in this rest, or null with no log. */
   lastLogS: number | null;
   hasLog: boolean;
@@ -487,6 +493,7 @@ export function buildRests(a: {
   const usedPhone = new Set<StoredOcv>();
 
   for (const p of periods) {
+    const ongoing = !p.endedByEngine && p === periods[periods.length - 1];
     const { stretches, loads } = splitAtLoads(p);
     const firstS = p.startS;
     const lastS = p.rows[p.rows.length - 1].epoch_s;
@@ -644,7 +651,7 @@ export function buildRests(a: {
     }
 
     rests.push(finish({
-      id: String(firstS), startS: firstS, engineOff: p.engineOff, endedByEngine: p.endedByEngine,
+      id: String(firstS), startS: firstS, engineOff: p.engineOff, endedByEngine: p.endedByEngine, ongoing,
       lastLogS: lastS, hasLog: true, rows: p.rows, loads: wakes, readings65, direct, notes,
     }));
   }
@@ -707,16 +714,17 @@ export function buildRests(a: {
       }
     }
     rests.push(finish({
-      id: String(startS), startS, engineOff: false, endedByEngine: false, lastLogS: null, hasLog: false, rows: [],
-      loads: [], readings65: readings65.sort((x, y) => x.atS - y.atS), direct: direct.sort((x, y) => x.atS - y.atS), notes,
+      id: String(startS), startS, engineOff: false, endedByEngine: false, ongoing: false, lastLogS: null, hasLog: false,
+      rows: [], loads: [], readings65: readings65.sort((x, y) => x.atS - y.atS), direct: direct.sort((x, y) => x.atS - y.atS),
+      notes,
     }));
   });
   for (const s of phone) {
     if (usedPhone.has(s)) continue;
     const startS = s.epoch_s - s.rested_s;
     rests.push(finish({
-      id: String(startS), startS, engineOff: false, endedByEngine: false, lastLogS: null, hasLog: false, rows: [],
-      loads: [], readings65: [],
+      id: String(startS), startS, engineOff: false, endedByEngine: false, ongoing: false, lastLogS: null, hasLog: false,
+      rows: [], loads: [], readings65: [],
       direct: [{ kind: 'phone', atS: s.epoch_s, volts: s.volts, tempC: s.temp_c, parkedS: null, quietS: s.rested_s }],
       notes: ['Measured by the phone while it was connected; this phone holds no logged readings for this rest.'],
     }));
@@ -762,7 +770,7 @@ export function restSummaryLine(r: Rest): string {
   if (!r.hasLog) return r.readings65.length || r.direct.some((d) => d.kind === 'board-12h') ? 'Board readings only' : 'Phone reading only';
   const parked = (r.lastLogS ?? r.startS) - r.startS;
   const len = `${r.engineOff ? '' : 'more than '}${hrs(parked)}`;
-  const parts = [r.endedByEngine ? `Parked ${len}` : `Parked ${len} so far`];
+  const parts = [r.endedByEngine ? `Parked ${len}` : r.ongoing ? `Parked ${len} so far` : `Parked ${len}, then the log stops`];
   if (r.loads.length) parts.push(`drew current ${r.loads.length === 1 ? 'once' : `${r.loads.length} times`}`);
   return parts.join(' · ');
 }

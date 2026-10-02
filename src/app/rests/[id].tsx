@@ -119,7 +119,11 @@ export default function RestsScreen() {
         }
         renderItem={({ item }) => {
           const b = item.best;
-          const charge = b ? pct(b.volts, b.tempC) : null;
+          // ⚠️ A READING STILL SETTLING IS SURFACE CHARGE, NOT CHARGE. An hour or
+          // two after a drive the terminal sits 100-200 mV high and the curve
+          // calls it 100 %, so the figure is muted and the percentage withheld.
+          const settling = b?.kind === 'settling';
+          const charge = b && !settling ? pct(b.volts, b.tempC) : null;
           const fromBoard = item.readings65.some((x) => x.source === 'board') || item.direct.some((d) => d.kind === 'board-12h');
           const rebuilt = item.readings65.some((x) => x.source === 'log' && x.volts != null);
           const fromPhone = item.direct.some((d) => d.kind === 'phone');
@@ -131,7 +135,7 @@ export default function RestsScreen() {
                   <Caption>{restSummaryLine(item)}</Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={[T.label, { color: b ? t.text : t.textDim, fontVariant: ['tabular-nums'] }]}>
+                  <Text style={[T.label, { color: b && !settling ? t.text : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {b ? `${b.volts.toFixed(3)} V` : '—'}
                   </Text>
                   {charge != null ? <Caption>{charge}%</Caption> : null}

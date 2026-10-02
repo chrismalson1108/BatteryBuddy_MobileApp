@@ -177,7 +177,7 @@ export function TrendChart({
       {gridTicks(lo, hi, 3).map((v) => (
         <React.Fragment key={v}>
           <Line x1={padL} y1={y(v)} x2={padL + w} y2={y(v)} stroke={t.chartGrid} strokeWidth={1} />
-          <SvgText x={padL - 5} y={y(v) + 3.5} fontSize="9" fill={t.textFaint} textAnchor="end">{fmtTick(v)}</SvgText>
+          <SvgText x={padL - 5} y={y(v) + 3.5} fontSize="9" fill={t.textFaint} textAnchor="end">{fmtTick(v, hi - lo)}</SvgText>
         </React.Fragment>
       ))}
       {band ? <Path d={band} fill={stroke} opacity={0.14} /> : null}
@@ -203,7 +203,7 @@ export function TrendChart({
  * gridlines are labelled to three decimals.
  */
 export function RestCurveChart({
-  points, width, height = 200, xMax, xUnit, bands, lines, marks, ticks,
+  points, width, height = 200, xMax, xUnit, bands, lines, marks, ticks, rangeFromX = 0,
 }: {
   /** x in the chart's unit (minutes or hours since the rest began). */
   points: { x: number; v: number }[];
@@ -218,6 +218,14 @@ export function RestCurveChart({
   marks?: { x: number; v: number; color: string }[];
   /** Events along the bottom edge (a load while parked). */
   ticks?: { x: number; color: string }[];
+  /**
+   * ⚠️ THE AXIS IS FITTED FROM HERE ON, AND EARLIER POINTS ARE CLAMPED TO IT.
+   * The first minutes of a rest are the alternator letting go and the
+   * accessories shutting down - 13.1 V and 12.38 V within two minutes on
+   * Lukesmobile 10-02 - and fitting the axis to them flattened the hours of
+   * settling the chart exists to show.
+   */
+  rangeFromX?: number;
 }) {
   const t = useTheme();
   const padL = 46, padR = 10, padT = 12, padB = 22;
@@ -235,7 +243,7 @@ export function RestCurveChart({
   const x1 = xMax ?? points[points.length - 1].x;
   const span = x1 || 1;
   const vs = [
-    ...points.map((p) => p.v),
+    ...points.filter((p) => p.x >= rangeFromX).map((p) => p.v),
     ...(lines ?? []).map((l) => l.v),
     ...(marks ?? []).map((m) => m.v),
     ...(bands ?? []).flatMap((b) => (b.v != null ? [b.v] : [])),
@@ -248,7 +256,7 @@ export function RestCurveChart({
   lo -= pad; hi += pad;
 
   const x = (xx: number) => padL + (Math.max(0, Math.min(xx, x1)) / span) * w;
-  const y = (v: number) => padT + h - ((v - lo) / (hi - lo)) * h;
+  const y = (v: number) => padT + h - ((Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo)) * h;
   const inRange = points.filter((p) => p.x >= 0 && p.x <= x1);
   const path = inRange.map((p, i) => `${i ? 'L' : 'M'} ${x(p.x).toFixed(1)} ${y(p.v).toFixed(1)}`).join(' ');
   const fmtX = (xx: number) => (xUnit === 'min' ? `${Math.round(xx)} min` : `${xx < 10 ? xx.toFixed(1) : Math.round(xx)} h`);
@@ -306,9 +314,14 @@ function gridTicks(lo: number, hi: number, n: number): number[] {
   return out;
 }
 
-function fmtTick(v: number): string {
+/**
+ * ⚠️ THE DECIMALS FOLLOW THE RANGE, NOT ONLY THE MAGNITUDE. A rested-voltage
+ * trend spans 12.55-12.80 V, and one decimal labelled two of its four
+ * gridlines "12.6" (build 47, seen in the simulator).
+ */
+function fmtTick(v: number, range = Infinity): string {
   if (Math.abs(v) >= 100) return v.toFixed(0);
-  if (Math.abs(v) >= 10) return v.toFixed(1);
+  if (Math.abs(v) >= 10) return v.toFixed(range < 2 ? 2 : 1);
   return v.toFixed(2);
 }
 

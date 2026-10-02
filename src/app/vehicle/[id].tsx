@@ -623,8 +623,8 @@ export default function VehicleScreen() {
               <Caption style={{ marginTop: space.sm }}>{newestRest.best.label} · {clock(newestRest.best.atS)}</Caption>
               {newestRest.rest.check ? (
                 <Caption style={{ marginTop: 2 }}>
-                  {`The 65-minute reading was ${newestRest.rest.check.predicted.volts!.toFixed(3)} V - `
-                    + `${newestRest.rest.check.deltaMv > 0 ? '+' : ''}${newestRest.rest.check.deltaMv.toFixed(0)} mV from the battery's later reading.`}
+                  {`The 65-minute reading was ${newestRest.rest.check.predicted.volts!.toFixed(3)} V; the battery read `
+                    + `${Math.abs(newestRest.rest.check.deltaMv).toFixed(0)} mV ${newestRest.rest.check.deltaMv < 0 ? 'lower' : 'higher'} later.`}
                 </Caption>
               ) : null}
               <Caption style={{ marginTop: space.sm, color: t.accent }}>Every reading in this rest, and how it was worked out ›</Caption>

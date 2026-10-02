@@ -69,8 +69,15 @@ export default function RestDetailScreen() {
       .filter((r) => r.epoch_s >= main.startS && r.epoch_s <= main.startS + 70 * 60)
       .map((r) => ({ x: (r.epoch_s - main.startS) / 60, v: r.volts }))
     : [];
-  const whole = stride(rest.rows, 600).map((r) => ({ x: (r.epoch_s - rest.startS) / 3600, v: r.volts }));
-  const wholeSpanH = rest.lastLogS != null ? (rest.lastLogS - rest.startS) / 3600 : 0;
+  // ⚠️ STOP AT THE LAST QUIET READING WHEN THE ENGINE ENDED THE REST. The
+  // rows after it are somebody getting in and the starter (a 250 mV dip on
+  // 09-30), which stretched the axis until the rest itself was a flat line.
+  const lastQuiet = rest.endedByEngine
+    ? rest.direct.filter((d) => d.kind === 'latest').map((d) => d.atS)[0] ?? null
+    : null;
+  const plotRows = lastQuiet != null ? rest.rows.filter((r) => r.epoch_s <= lastQuiet) : rest.rows;
+  const whole = stride(plotRows, 600).map((r) => ({ x: (r.epoch_s - rest.startS) / 3600, v: r.volts }));
+  const wholeSpanH = plotRows.length ? (plotRows[plotRows.length - 1].epoch_s - rest.startS) / 3600 : 0;
   // The quiet stretch the main reading came from, for the method comparison:
   // from its start to the first load after it.
   const stretchEnd = main ? (rest.loads.find((l) => l.atS > main.startS)?.atS ?? Infinity) : Infinity;
@@ -131,11 +138,13 @@ export default function RestDetailScreen() {
             <>
               <Row style={{ marginTop: space.sm }} gap={space.lg}>
                 <Stat label="Resting voltage" value={best.volts.toFixed(3)} unit="V" />
+                {/* A reading still settling is surface charge: no percentage. */}
                 <Stat
                   label="Implies"
-                  value={pct(best.volts, best.tempC)?.toString() ?? '—'}
-                  unit={pct(best.volts, best.tempC) != null ? '%' : undefined}
-                  hint={pct(best.volts, best.tempC) != null ? 'charge' : 'chemistry unknown'}
+                  value={best.kind !== 'settling' ? pct(best.volts, best.tempC)?.toString() ?? '—' : '—'}
+                  unit={best.kind !== 'settling' && pct(best.volts, best.tempC) != null ? '%' : undefined}
+                  hint={best.kind === 'settling' ? 'still settling - reads high'
+                    : pct(best.volts, best.tempC) != null ? 'charge' : 'chemistry unknown'}
                 />
                 <Stat
                   label="Rested"
@@ -148,9 +157,10 @@ export default function RestDetailScreen() {
               {rest.check ? (
                 <Body style={{ marginTop: space.sm }}>
                   {`The 65-minute reading was ${rest.check.predicted.volts!.toFixed(3)} V. `
-                    + `${directLabel(rest.check.against, rest.engineOff)}, the battery read ${rest.check.against.volts.toFixed(3)} V `
-                    + `(${rest.check.deltaMv > 0 ? '+' : ''}${rest.check.deltaMv.toFixed(0)} mV`
-                    + (checkPts != null ? `, ${checkPts > 0 ? '+' : ''}${checkPts} points of charge)` : ')')
+                    + `${capitalise(whenText(rest.check.against, rest.engineOff))} the battery read `
+                    + `${rest.check.against.volts.toFixed(3)} V, ${Math.abs(rest.check.deltaMv).toFixed(0)} mV `
+                    + `${rest.check.deltaMv < 0 ? 'lower' : 'higher'}`
+                    + (checkPts != null && checkPts !== 0 ? ` (${Math.abs(checkPts)} point${Math.abs(checkPts) === 1 ? '' : 's'} of charge)` : '')
                     + (best.kind === 'direct' ? ', so the later reading is the one used.' : '.')}
                 </Body>
               ) : null}
@@ -210,6 +220,7 @@ export default function RestDetailScreen() {
                 width={chartW}
                 xMax={70}
                 xUnit="min"
+                rangeFromX={OCV_WINDOWS_MIN[0][0]}
                 bands={OCV_WINDOWS_MIN.map(([a, b], k) => ({
                   x0: a, x1: b, v: main.windows ? main.windows[k] : null, label: `V${k}`,
                 }))}
@@ -234,6 +245,7 @@ export default function RestDetailScreen() {
                 width={chartW}
                 xMax={wholeSpanH}
                 xUnit="h"
+                rangeFromX={rest.engineOff ? 10 / 60 : 0}
                 marks={[
                   ...rest.readings65.filter((r) => r.volts != null && r.aligned !== false)
                     .map((r) => ({ x: (r.atS - rest.startS) / 3600, v: r.volts!, color: t.watch })),
@@ -363,6 +375,12 @@ function verdictText(r: Reading65, k: number | null): string {
     ? 'The board ran this measurement and published nothing. From the logged readings: '
     : '';
   if (!v) return 'The board did not say which method it used.';
+  return capitalise(verdictBody(r, v, k, lead));
+}
+
+function capitalise(s: string): string { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+function verdictBody(r: Reading65, v: Verdict, k: number | null, lead: string): string {
   if (v.kind === 'settled') {
     return `${lead}both steps were under 4 mV and not speeding up - the battery had stopped moving - so ${r.source === 'board' ? 'the board took' : 'it would take'} V2, `
       + `${v.volts.toFixed(3)} V, as the resting voltage. A measurement at 65 minutes, not a prediction.`
@@ -373,6 +391,12 @@ function verdictText(r: Reading65, k: number | null): string {
       + `so it solves for where the curve is heading: (V0·V2 − V1²) / (V0 − 2·V1 + V2) = ${v.volts.toFixed(3)} V.`;
   }
   return `${lead}no reading - ${REFUSAL_TEXT[v.why]}.`;
+}
+
+/** "11 h after the engine stopped" / "after 4.5 h at rest". */
+function whenText(d: DirectReading, engineOff: boolean): string {
+  if (d.parkedS != null) return `${engineOff ? '' : 'more than '}${hoursText(d.parkedS)} after the engine stopped`;
+  return `after ${hoursText(d.quietS ?? 0)} at rest`;
 }
 
 function directTitle(d: DirectReading): string {
