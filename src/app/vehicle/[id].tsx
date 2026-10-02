@@ -8,7 +8,7 @@ import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { computeSoh, displaySoh, internalResistance, socQuality, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
+import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
 import { lastReportedRestart } from '../../domain/lastRestart';
@@ -127,7 +127,6 @@ export default function VehicleScreen() {
   // confident green gauge on a battery nothing is known about. index.tsx was
   // corrected for exactly this; this screen was not.
   const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
-  const quality = socState ? socQuality(socState) : null;
   const lastCrank = cranks[0];
   // ⚠️ `chem` IS A RAW DB BYTE AND MAY NOT BE A CHEMISTRY. chemistry.ts throws
   // RangeError for anything outside 0-3, on purpose, and every direct lookup
@@ -138,6 +137,21 @@ export default function VehicleScreen() {
   // 'chemistry unknown', never a Flooded number (W1-078).
   const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const chemOk = isChemistry(chem);
+  // Build 45: the two gauges always carry a figure and say what it is - see
+  // chargeFigure / provisionalSoh. Live telemetry when connected, else the
+  // newest log row; the last SETTLED rest from the full OCV list.
+  const nowS = Math.floor(Date.now() / 1000);
+  const newestRow = restSamples.length ? restSamples[restSamples.length - 1] : summary.lastSample;
+  const charge = chargeFigure({
+    socState,
+    reading: isLive && telemetry && telemetry.volts != null
+      ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC }
+      : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c } : null,
+    lastRest: restedOcvForDisplay(ocv, nowS),
+    chemistry: chem,
+    nowS,
+  });
+  const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const restCurve = currentRest(restSamples);
   const restedMin = restCurve.length ? restCurve[restCurve.length - 1].t : 0;
   // Oldest-first so a decline reads left to right, and only settled readings -
@@ -357,29 +371,30 @@ export default function VehicleScreen() {
           <Row style={{ justifyContent: 'space-around', alignItems: 'flex-start' }}>
             <View style={{ alignItems: 'center' }}>
               <ArcGauge
-                value={socState?.anchored ? socState.soc : null}
-                color={t.accent}
-                label={socState?.anchored ? `${Math.round(socState.soc * 100)}%` : '—'}
+                value={charge.pct != null ? charge.pct / 100 : null}
+                color={charge.kind === 'measured' ? t.accent : t.unknown}
+                label={charge.pct == null ? '—' : charge.kind === 'measured' ? `${charge.pct}%` : `≈${charge.pct}%`}
                 sublabel="Charge"
-                caption={quality ? quality.label : 'not measured'}
+                caption={charge.label}
                 size={140}
               />
               <Caption style={{ textAlign: 'center', maxWidth: 150, marginTop: 2 }}>
-                {quality?.detail ?? 'Connect to measure'}
+                {charge.detail}
               </Caption>
             </View>
 
             <View style={{ alignItems: 'center' }}>
               <ArcGauge
-                value={soh?.band === 'unknown' ? null : soh?.soh ?? null}
-                color={hc}
-                label={displaySoh(soh) != null ? `${Math.round((displaySoh(soh) as number) * 100)}%` : '—'}
+                value={soh?.band === 'unknown' ? (prov ? prov.soh : null) : soh?.soh ?? null}
+                color={prov ? t.unknown : hc}
+                label={displaySoh(soh) != null ? `${Math.round((displaySoh(soh) as number) * 100)}%`
+                  : prov ? `≈${Math.round(prov.soh * 100)}%` : '—'}
                 sublabel="Health"
-                caption={healthLabel(displaySoh(soh))}
+                caption={prov ? 'Provisional' : healthLabel(displaySoh(soh))}
                 size={140}
               />
               <Caption style={{ textAlign: 'center', maxWidth: 150, marginTop: 2 }}>
-                {soh?.estimatedCca ? `cranks like ${soh.estimatedCca} CCA` : 'needs crank data'}
+                {prov ? prov.reason : soh?.estimatedCca ? `cranks like ${soh.estimatedCca} CCA` : 'needs crank data'}
               </Caption>
             </View>
           </Row>

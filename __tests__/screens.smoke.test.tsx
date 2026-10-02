@@ -82,6 +82,7 @@ import {
   FIX, fixtureStore, fixtureTelemetry, fixtureTransport, patchFixtureDevice, resetFixture, seedDatabase,
 } from '../test-utils/storeFixture';
 import { fakeRawState } from '../test-utils/fakeTransport';
+import type { VehicleSummary } from '../src/state/store';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -171,6 +172,18 @@ describe('vehicle/[id]', () => {
     expect(text).toContain('Right now');
     expect(text).not.toContain('drawing with everything off');
     expect(text).toContain('never been zeroed');
+  });
+
+  it('build 45: the Charge gauge reads the live voltage when nothing is measured, and says it is an estimate', async () => {
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097 } as any,
+    });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toMatch(/≈\d+%/);
+    expect(text).toContain('Estimated from 12.61 V while parked');
   });
 
   it('control: the same 97 mA after two hours of rest IS flagged once the channel is zeroed', async () => {
@@ -381,6 +394,47 @@ describe('(tabs)/index - the fleet tab', () => {
     expect(text).toContain('The app opened its database but could not load your vehicles: malformed row');
     expect(text).not.toContain('could not open its database');
     expect(button(tree, 'Retry')).toBeDefined();
+  });
+
+  it('build 45: an unmeasured charge shows an estimate and a no-band health a provisional figure, both saying what they are', async () => {
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({
+      startupError: null,
+      fleet: [{
+        ...base,
+        socState: { ...base.socState!, anchored: false, soc: 0.5 },
+        lastSample: { epoch_s: nowS - 300, volts: 12.6, amps: -0.05, temp_c: 25, soc: null },
+        soh: null,
+        sohProvisional: { soh: 0.38, estimatedCca: 242, reason: 'tested at ~25% charge; reads low below 70%' },
+      }],
+    });
+    const F = Screen();
+    const { text } = await render(<F />);
+    expect(text).toContain('≈38%');
+    // textOf joins text nodes with a space; on screen it is one string.
+    expect(text).toMatch(/provisional ·\s+tested at ~25% charge; reads low below 70%/);
+    expect(text).toMatch(/≈\d+%/);
+    expect(text).toContain('estimate');
+    expect(text).not.toContain('50%');            // never the unanchored placeholder
+    expect(text).not.toContain('not measured');
+  });
+
+  it('build 45: a board reading ~0 V says there is no battery, not a charge', async () => {
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({
+      startupError: null,
+      fleet: [{
+        ...base,
+        socState: null,
+        lastSample: { epoch_s: nowS - 300, volts: 0.003, amps: -0.1, temp_c: 28.6, soc: null },
+        lastRest: { epochS: nowS - 4 * 86400, volts: 12.276, tempC: 42.6 },
+      }],
+    });
+    const F = Screen();
+    const { text } = await render(<F />);
+    expect(text).toContain('no battery connected');
   });
 
   it('control: no startup error, no card - the empty state as before', async () => {

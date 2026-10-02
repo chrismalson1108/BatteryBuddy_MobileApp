@@ -25,7 +25,7 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type SocState, type SohResult } from '../domain/estimation';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, type AlertContext, type AlertKind } from '../domain/alerts';
 import { startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -40,8 +40,15 @@ export interface VehicleSummary {
   battery: DB.BatteryRow | null;
   device: DB.DeviceRow | null;
   soh: SohResult | null;
+  /**
+   * A health figure to SHOW when `soh` has no band (domain provisionalSoh,
+   * build 45). Never feeds alerts, the pill or the fleet order.
+   */
+  sohProvisional?: ProvisionalSoh | null;
   socState: SocState | null;
   lastSample: DB.SampleRow | null;
+  /** The newest SETTLED rested reading, any age (restedOcvForDisplay), for the charge fallback. */
+  lastRest?: { epochS: number; volts: number; tempC: number | null } | null;
   openAlerts: number;
   worstSeverity: 'info' | 'warn' | 'critical' | null;
 }
@@ -470,8 +477,10 @@ export const useApp = create<AppState>((set, get) => ({
       const battery = await DB.currentBattery(vehicle.id);
       const device = await DB.getDeviceForVehicle(vehicle.id);
       let soh: SohResult | null = null;
+      let sohProvisional: ProvisionalSoh | null = null;
       let socState: SocState | null = null;
       let lastSample: DB.SampleRow | null = null;
+      let lastRest: VehicleSummary['lastRest'] = null;
 
       if (device) {
         const cranks = await DB.listCranks(device.device_id, 30, battery?.id ?? null);
@@ -482,13 +491,15 @@ export const useApp = create<AppState>((set, get) => ({
         // nobody chose.
         const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
         if (battery) {
-          soh = computeSoh({
+          const sohInput = {
             cranks,
             ratedCca: battery.rated_cca ?? 600,
             chemistry: chem,
             baselineResistance: battery.baseline_resistance,
             installedAt: battery.installed_at,
-          });
+          };
+          soh = computeSoh(sohInput);
+          sohProvisional = provisionalSoh(sohInput, soh);
         }
         socState = await DB.loadSocState(device.device_id);
         // ⚠️ THE FLEET LIST READ ONLY THIS PHONE'S OWN FILTER STATE, AND THAT IS
@@ -502,12 +513,19 @@ export const useApp = create<AppState>((set, get) => ({
         // socStateFromOcv's own header says this data "was already in the app
         // and the gauge ignored it"; the connect path was taught to read it and
         // this path was not.
+        // Newest first; [0] is the seed below, and the settled pick is the
+        // charge figure's "last rest" when nothing fresher is known (build 45).
+        const ocv = await DB.listOcv(device.device_id, 0, 50);
         if (!socState) {
-          const ocv = await DB.listOcv(device.device_id, 0, 1);
           // ⚠️ THE ONE GUARDED SEED, SHARED WITH connectTo (W1-071). Stale
           // anchors are refused rather than aged into a confident guess, and
           // the age is carried so the decay clock does not restart.
           socState = seedSocFromOcv(ocv[0] ?? null, chem, Math.floor(Date.now() / 1000));
+        }
+        {
+          const nowS = Math.floor(Date.now() / 1000);
+          const rested = restedOcvForDisplay(ocv, nowS);
+          lastRest = rested ? { epochS: nowS - rested.ageS, volts: rested.volts, tempC: rested.tempC } : null;
         }
         // One row, not thirty days of them boxed into JS to read the last
         // element (W2-127). Both bounds are kept: see DB.latestSample.
@@ -521,7 +539,7 @@ export const useApp = create<AppState>((set, get) => ({
         return w ?? (a.severity as any);
       }, null);
 
-      summaries.push({ vehicle, battery, device, soh, socState, lastSample, openAlerts: mine.length, worstSeverity: worst });
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, openAlerts: mine.length, worstSeverity: worst });
     }
 
     // Worst health first — a fleet view exists so the problem finds you.

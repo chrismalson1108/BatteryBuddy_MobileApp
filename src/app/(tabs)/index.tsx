@@ -7,7 +7,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { useApp, type VehicleSummary } from '../../state/store';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
-import { MIN_CRANKS_FOR_A_BAND, displaySoh, socQuality } from '../../domain/estimation';
+import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
+import { Chemistry } from '../../device/contract';
 import { Mark, Wordmark } from '../../ui/Wordmark';
 
 export default function FleetScreen() {
@@ -133,13 +134,28 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const t = useTheme();
   const { vehicle, battery, soh, socState, lastSample, worstSeverity, device } = summary;
   const hc = healthColor(t, displaySoh(soh));
+  // Build 45: always a figure, and always saying what it is. A provisional
+  // health (no band yet) and an estimated charge are shown muted with their
+  // reason; neither moves the pill, the edge bar, the alerts or the order.
+  const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
+  const nowS = Math.floor(Date.now() / 1000);
+  const charge = chargeFigure({
+    socState,
+    reading: lastSample
+      ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c }
+      : null,
+    lastRest: summary.lastRest
+      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS }
+      : null,
+    chemistry: battery?.chemistry ?? Chemistry.Flooded,
+    nowS,
+  });
 
   const lastSeen = device?.last_seen_at ? relative(device.last_seen_at) : 'never connected';
-  // ⚠️ null UNTIL ANCHORED. An unanchored state carries the 0.5 placeholder,
-  // and rendering it as "50%" is the defect Luke reported on a battery resting
-  // at 12.78 V - which is ~100%.
-  const socPct = socState?.anchored ? Math.round(socState.soc * 100) : null;
-  const quality = socState ? socQuality(socState) : null;
+  // ⚠️ NEVER socState.soc UNLESS ANCHORED. An unanchored state carries the 0.5
+  // placeholder, and rendering it as "50%" is the defect Luke reported on a
+  // battery resting at 12.78 V - which is ~100%. chargeFigure reads the
+  // battery's voltage instead, and says so.
 
   return (
     <Card onPress={onPress} style={{ padding: 0, overflow: 'hidden' }}>
@@ -158,17 +174,23 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
             <Pill label={healthLabel(displaySoh(soh))} color={hc} />
           </Row>
 
-          <Row style={{ marginTop: space.lg, alignItems: 'flex-end' }} gap={space.xl}>
-            <View>
+          {/* ⚠️ HALF EACH, TOP-ALIGNED (build 45). A provisional health carries
+              a sentence of reason, and with auto-width columns it took the whole
+              row and pushed Charge off the card (seen in the simulator). */}
+          <Row style={{ marginTop: space.lg, alignItems: 'flex-start' }} gap={space.xl}>
+            <View style={{ flex: 1 }}>
               <Caption>Health</Caption>
-              <Text style={{ fontSize: 26, fontWeight: '700', color: hc, fontVariant: ['tabular-nums'] }}>
-                {soh?.soh != null && soh.band !== 'unknown' ? `${Math.round(soh.soh * 100)}%` : '—'}
+              <Text style={{ fontSize: 26, fontWeight: '700', color: prov ? t.textDim : hc, fontVariant: ['tabular-nums'] }}>
+                {soh?.soh != null && soh.band !== 'unknown' ? `${Math.round(soh.soh * 100)}%`
+                  : prov ? `≈${Math.round(prov.soh * 100)}%` : '—'}
               </Text>
               {/* ⚠️ "no crank data" IS ONLY TRUE OF ONE OF THESE. A vehicle
                   that has never been started with the monitor fitted and one
                   whose starts were all rejected want opposite advice, and the
                   card said the same thing to both. See SohResult.cranksSeen. */}
-              {soh?.estimatedCca
+              {prov
+                ? <Caption>provisional · {prov.reason}</Caption>
+                : soh?.estimatedCca
                 ? <Caption>≈{soh.estimatedCca} CCA</Caption>
                 : !soh || soh.cranksSeen === 0
                   ? <Caption>no starts recorded</Caption>
@@ -177,24 +199,22 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                     : <Caption>{soh.cranksUsable} of {MIN_CRANKS_FOR_A_BAND} usable starts</Caption>}
             </View>
 
-            <View>
+            <View style={{ flex: 1 }}>
               <Caption>Charge</Caption>
-              <Text style={{ fontSize: 26, fontWeight: '700', color: t.text, fontVariant: ['tabular-nums'] }}>
-                {socPct != null ? `${socPct}%` : '—'}
+              <Text style={{ fontSize: 26, fontWeight: '700', color: charge.kind === 'measured' ? t.text : t.textDim, fontVariant: ['tabular-nums'] }}>
+                {charge.pct == null ? '—' : charge.kind === 'measured' ? `${charge.pct}%` : `≈${charge.pct}%`}
               </Text>
-              <Caption>{quality?.label ?? 'not measured'}</Caption>
+              <Caption>{charge.label}</Caption>
             </View>
 
-            <View style={{ flex: 1, alignItems: 'flex-end' }}>
-              {soh?.monthsRemaining != null ? (
-                <>
-                  <Caption>Est. life left</Caption>
-                  <Text style={[T.label, { color: t.textDim }]}>
-                    {soh.monthsRemaining < 1 ? 'Replace now' : `~${soh.monthsRemaining} mo`}
-                  </Text>
-                </>
-              ) : null}
-            </View>
+            {soh?.monthsRemaining != null ? (
+              <View style={{ alignItems: 'flex-end' }}>
+                <Caption>Est. life left</Caption>
+                <Text style={[T.label, { color: t.textDim }]}>
+                  {soh.monthsRemaining < 1 ? 'Replace now' : `~${soh.monthsRemaining} mo`}
+                </Text>
+              </View>
+            ) : null}
           </Row>
 
           <Row style={{ marginTop: space.md, justifyContent: 'space-between' }}>
