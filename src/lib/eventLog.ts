@@ -107,7 +107,10 @@ export function prepareEvent(input: EventInput, nowMs = Date.now()): DB.AppEvent
     detail: detail == null ? null : clip(detail, MAX_DETAIL),
     device_id: deviceId,
     js_build: JS_BUILD,
-    firmware: context.firmware,
+    // ⚠️ ONLY THE CONNECTED BOARD'S FIRMWARE, ONLY ON ITS OWN ROWS. A row about
+    // another board was stamped with whatever board was last connected - a
+    // connect failure for the 0.14.0 Toyota board read "firmware 0.29.1".
+    firmware: deviceId == null || deviceId === context.deviceId ? context.firmware : null,
   };
 }
 

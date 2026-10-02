@@ -15,11 +15,12 @@ const SEEN_SCOPE = 'problems:seen';
 
 export async function loadTimeline(nowMs = Date.now()): Promise<ProblemEntry[]> {
   const sinceS = Math.floor(nowMs / 1000) - TIMELINE_DAYS * 86_400;
-  const [events, links, devices, vehicles] = await Promise.all([
+  const [events, links, devices, vehicles, reboots] = await Promise.all([
     DB.listAppEvents(1000),
     DB.listAllLinkEvents(sinceS, 2000),
     DB.listDevices(),
     DB.listAllVehicles(),
+    DB.rebootReadings(sinceS),
   ]);
   const vehicleName = new Map(vehicles.map((v) => [v.id, v.name]));
   const names = new Map<string, string>();
@@ -30,7 +31,7 @@ export async function loadTimeline(nowMs = Date.now()): Promise<ProblemEntry[]> 
     firmware.set(d.device_id, d.firmware);
   }
   const cutoffMs = sinceS * 1000;
-  return buildTimeline(events.filter((e) => e.epoch_ms >= cutoffMs), links, names, firmware);
+  return buildTimeline(events.filter((e) => e.epoch_ms >= cutoffMs), links, names, firmware, reboots);
 }
 
 export async function seenMs(): Promise<number> {

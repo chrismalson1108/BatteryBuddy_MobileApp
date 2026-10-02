@@ -744,4 +744,17 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS idx_app_events_time ON app_events(epoch_ms);
   `,
+
+  /* v20 - the board's storage health (firmware 0.30.0, RawState bytes 75,
+   * 93-95, 121 under RawFlag.STORE_HEALTH). On 2026-10-01 a board panicked
+   * after every crank because its flash had filled, and nothing it sent could
+   * have said so. NULL = the board did not report it, never 0. Pushed to the
+   * same columns of public.estimator_state (20261002020000). */
+  `
+  ALTER TABLE estimator_state ADD COLUMN fs_free_blocks INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN fs_free_min_blocks INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN waves_stored INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN last_save_result INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN saves_refused INTEGER;
+  `,
 ];

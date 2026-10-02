@@ -35,11 +35,72 @@
         "crankCapacity": 8,
         "flashMb": 4
       },
-      "report": {"resetReason": 6, "flags": 143, "loopPhase": 4, "blePhase": 13, "samplerPhase": 2, "bulkOp": 3, "excPc": 1074602288, "dsSinceConnect": 110, "dsSinceBulk": 103},
-      "loopPhaseNames": {"0": "Idle", "1": "BlePoll", "2": "BleAdvertise", "3": "BlePending", "4": "BleBulk", "5": "BleTelemetry", "6": "Estimators", "7": "SocStore", "8": "Console", "9": "TempSense", "10": "Monitor", "11": "FlashHold", "12": "StorePoll", "13": "StatusLed", "14": "OtaHealth", "15": "Yield"},
-      "blePhaseNames": {"0": "None", "1": "OnConnect", "2": "OnDisconnect", "3": "CommandWrite", "4": "CmdOtaBegin", "5": "CmdOtaFinish", "6": "ConfigWrite", "7": "BulkCtrlWrite", "8": "OtaDataWrite", "9": "RawStateRead", "10": "OnStatus", "11": "NotifyTelemetry", "12": "NotifyStatus", "13": "NotifyBulk", "14": "NotifyOta"},
-      "samplerPhaseNames": {"0": "Top", "1": "Parked", "2": "WaitDrdy", "3": "Sample", "4": "Accumulate", "5": "FinishCrank", "6": "CrankTemp", "7": "SaveCrank"},
-      "reportFlags": {"present": 1, "coreSummaryOk": 2, "crumbsValid": 4, "starvedLoop": 8, "starvedSampler": 16, "starvedIdle0": 32, "coredumpStale": 64, "wasConnected": 128},
+      "report": {
+        "resetReason": 6,
+        "flags": 143,
+        "loopPhase": 4,
+        "blePhase": 13,
+        "samplerPhase": 2,
+        "bulkOp": 3,
+        "excPc": 1074602288,
+        "dsSinceConnect": 110,
+        "dsSinceBulk": 103
+      },
+      "loopPhaseNames": {
+        "0": "Idle",
+        "1": "BlePoll",
+        "2": "BleAdvertise",
+        "3": "BlePending",
+        "4": "BleBulk",
+        "5": "BleTelemetry",
+        "6": "Estimators",
+        "7": "SocStore",
+        "8": "Console",
+        "9": "TempSense",
+        "10": "Monitor",
+        "11": "FlashHold",
+        "12": "StorePoll",
+        "13": "StatusLed",
+        "14": "OtaHealth",
+        "15": "Yield"
+      },
+      "blePhaseNames": {
+        "0": "None",
+        "1": "OnConnect",
+        "2": "OnDisconnect",
+        "3": "CommandWrite",
+        "4": "CmdOtaBegin",
+        "5": "CmdOtaFinish",
+        "6": "ConfigWrite",
+        "7": "BulkCtrlWrite",
+        "8": "OtaDataWrite",
+        "9": "RawStateRead",
+        "10": "OnStatus",
+        "11": "NotifyTelemetry",
+        "12": "NotifyStatus",
+        "13": "NotifyBulk",
+        "14": "NotifyOta"
+      },
+      "samplerPhaseNames": {
+        "0": "Top",
+        "1": "Parked",
+        "2": "WaitDrdy",
+        "3": "Sample",
+        "4": "Accumulate",
+        "5": "FinishCrank",
+        "6": "CrankTemp",
+        "7": "SaveCrank"
+      },
+      "reportFlags": {
+        "present": 1,
+        "coreSummaryOk": 2,
+        "crumbsValid": 4,
+        "starvedLoop": 8,
+        "starvedSampler": 16,
+        "starvedIdle0": 32,
+        "coredumpStale": 64,
+        "wasConnected": 128
+      },
       "hex": "0201001c0004441d645096ae420f0800068f040d020330210d406e0067005026"
     },
     "crankRecord2": {
@@ -297,6 +358,10 @@
         "encoding": "float32 little-endian"
       },
       "hex": "33335341"
+    },
+    "rawStateStoreHealth": {
+      "hex": "0100070200000000000000000000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f000000000000000000000000b80100000000c07f000000340000c07f0000c07f0000c07f0000c07f000c0203000000000000000000000000000000000000000000000000003d7673",
+      "note": "firmware 0.30.0 test/wire_vectors.cpp kRawStateStoreHealth: flags 0x07 (STORE_HEALTH), reboots 440, freeBlocks 61, freeMinBlocks 52, wavesStored 12, lastSaveResult 2 (RefusedSpace), savesRefused 3"
     }
   }
 }

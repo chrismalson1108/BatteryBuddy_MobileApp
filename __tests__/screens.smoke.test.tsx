@@ -548,3 +548,24 @@ describe('diagnostics - Problems & events link', () => {
     expect(require('expo-router').__router.push).toHaveBeenCalledWith('/problems');
   });
 });
+
+describe('diagnostics - board storage (firmware 0.30.0, build 41)', () => {
+  it('shows the board\'s own storage report, and says when firmware does not send one', async () => {
+    const D = require('../src/app/diagnostics').default;
+    // The fixture board (0.25.0) sends no storage report.
+    const { text: before } = await render(<D />);
+    expect(before).toContain('Board storage');
+    expect(before).toContain('not reported (firmware before 0.30.0)');
+
+    // A 0.30.0 board that refused its last save for lack of space.
+    const t = fixtureTransport({ firmware: '0.30.0' });
+    t.rawState = { ...t.rawState!, storage: {
+      freeBlocks: 12, freeMinBlocks: 9, wavesStored: 12, lastSaveResult: 2, savesRefused: 3 } } as any;
+    fixtureStore.setState({ transport: t } as any);
+    const { text } = await render(<D />);
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).toContain('The board had no room to save the last crank');
+    expect(flat).toContain('48 KB free of 896 KB');
+    expect(flat).toContain('3 writes were refused for lack of space');
+  });
+});

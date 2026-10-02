@@ -8,6 +8,7 @@
  */
 
 import { logError, logEvent, setEventContext } from '../lib/eventLog';
+import { storageVerdict } from '../domain/storageHealth';
 /** A refused cloud push retries every 60 s; one problem-log row per 15 minutes says it. */
 const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
@@ -977,6 +978,15 @@ export const useApp = create<AppState>((set, get) => ({
       try {
         if (raw && recordable) {
           await DB.recordEstimatorState(activeDeviceId, raw);
+          // Firmware 0.30.0+ reports its own storage. A full flash panicked a
+          // board after every crank on 2026-10-01 with nothing to show for it,
+          // so a bad report goes to Problems & events - at most once per six
+          // hours per board, because every sync re-reads the same state.
+          const sv = storageVerdict(raw.storage);
+          if (sv && sv.level !== 'ok' && sv.code) {
+            logEvent({ category: 'board', severity: sv.level === 'bad' ? 'error' : 'warning', code: sv.code,
+              deviceId: activeDeviceId, message: sv.title, detail: sv.lines.join('\n'), windowMs: 6 * 3_600_000 });
+          }
 
           // ⚠️ THE PHONE ONLY SEES AN OCV WHILE IT IS CONNECTED, AND THAT IS
           // THE WRONG TIME. ocv_readings is written from the live telemetry

@@ -1572,6 +1572,9 @@ export interface EstimatorStateRow {
    * byte 2 and LOCAL ONLY; min_free_heap is the heap low-water mark. */
   capacity_ah: number | null; park_rest_net: number | null;
   flags: number | null; min_free_heap: number | null;
+  /* v20, firmware 0.30.0: storage health. All null from older boards. */
+  fs_free_blocks?: number | null; fs_free_min_blocks?: number | null; waves_stored?: number | null;
+  last_save_result?: number | null; saves_refused?: number | null;
 }
 
 /**
@@ -1606,8 +1609,9 @@ export async function recordEstimatorState(
         state_saved_at,reboots,rated_cca,
         ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
         park_as,park_seconds,park_rest_as,park_rest_seconds,park_open,
-        capacity_ah,park_rest_net,flags,min_free_heap)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        capacity_ah,park_rest_net,flags,min_free_heap,
+        fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [deviceId, readAt, r.anchored ? 1 : 0, r.tripChgAs, r.tripDsgAs,
      JSON.stringify(r.gainsChg), JSON.stringify(r.gainsDsg),
      r.lastOcvVolts, r.lastOcvTempC, r.lastOcvEpoch, r.lastOcvRestedS,
@@ -1623,7 +1627,9 @@ export async function recordEstimatorState(
      r.capacityAh ?? null,
      r.parkRestIsNet == null ? null : (r.parkRestIsNet ? 1 : 0),
      r.flags ?? null,
-     r.minFreeHeap ?? null]
+     r.minFreeHeap ?? null,
+     r.storage?.freeBlocks ?? null, r.storage?.freeMinBlocks ?? null, r.storage?.wavesStored ?? null,
+     r.storage?.lastSaveResult ?? null, r.storage?.savesRefused ?? null]
   );
 }
 
@@ -1689,8 +1695,9 @@ export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Pro
             state_saved_at,reboots,rated_cca,
             ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
             park_as,park_seconds,park_rest_as,park_rest_seconds,park_open,
-            capacity_ah,park_rest_net,min_free_heap)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            capacity_ah,park_rest_net,min_free_heap,
+            fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [r.device_id, r.read_at, r.anchored, r.trip_chg_as, r.trip_dsg_as,
          r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
          r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca,
@@ -1703,7 +1710,9 @@ export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Pro
          r.park_open == null ? null : (r.park_open ? 1 : 0),
          r.capacity_ah ?? null,
          r.park_rest_net == null ? null : (r.park_rest_net ? 1 : 0),
-         r.min_free_heap ?? null]
+         r.min_free_heap ?? null,
+         r.fs_free_blocks ?? null, r.fs_free_min_blocks ?? null, r.waves_stored ?? null,
+         r.last_save_result ?? null, r.saves_refused ?? null]
       );
       n += res.changes;
     }
@@ -1958,4 +1967,54 @@ export async function pruneAppEvents(nowMs = Date.now()): Promise<number> {
     `DELETE FROM app_events WHERE id NOT IN
        (SELECT id FROM app_events ORDER BY epoch_ms DESC LIMIT ?)`, [APP_EVENT_KEEP_ROWS]);
   return (a.changes ?? 0) + (b.changes ?? 0);
+}
+
+/* ---------------------- history pulled from the cloud --------------------- */
+
+/**
+ * link_events another phone recorded, from the cloud (build 41). INSERT OR
+ * IGNORE on the local key, so a row this phone already holds is untouched.
+ */
+export async function insertPulledLinkEvents(rows: Array<{
+  device_id: string; epoch_s: number; event: LinkEvent; reason: string | null;
+  reset_reason: number | null; uptime_ms: number | null; crash_flags: number | null;
+  loop_phase: number | null; ble_phase: number | null; sampler_phase: number | null;
+  bulk_op: number | null; exc_pc: number | null; ds_since_connect: number | null; ds_since_bulk: number | null;
+}>): Promise<number> {
+  if (!rows.length) return 0;
+  const d = await db();
+  let n = 0;
+  for (const r of rows) {
+    const res = await d.runAsync(
+      `INSERT OR IGNORE INTO link_events
+         (device_id,epoch_s,event,reason,reset_reason,uptime_ms,crash_flags,loop_phase,ble_phase,
+          sampler_phase,bulk_op,exc_pc,ds_since_connect,ds_since_bulk)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [r.device_id, r.epoch_s, r.event, r.reason, r.reset_reason, r.uptime_ms, r.crash_flags,
+       r.loop_phase, r.ble_phase, r.sampler_phase, r.bulk_op, r.exc_pc, r.ds_since_connect, r.ds_since_bulk]);
+    n += res.changes ?? 0;
+  }
+  return n;
+}
+
+/** app_events another phone recorded, from the cloud (build 41). INSERT OR IGNORE on id. */
+export async function insertPulledAppEvents(rows: AppEventRow[]): Promise<number> {
+  let n = 0;
+  for (const r of rows) {
+    const before = await (await db()).getFirstAsync<{ n: number }>('SELECT COUNT(*) n FROM app_events WHERE id = ?', [r.id]);
+    if (before && before.n > 0) continue;
+    await insertAppEvent(r);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * The reboot counter as each sync read it, oldest first, for the Problems &
+ * events "restarted N times while not connected" entry.
+ */
+export async function rebootReadings(sinceEpoch: number): Promise<Array<{ device_id: string; read_at: number; reboots: number }>> {
+  return (await db()).getAllAsync<{ device_id: string; read_at: number; reboots: number }>(
+    `SELECT device_id, read_at, reboots FROM estimator_state
+      WHERE read_at >= ? AND reboots IS NOT NULL ORDER BY device_id, read_at ASC`, [sinceEpoch]);
 }

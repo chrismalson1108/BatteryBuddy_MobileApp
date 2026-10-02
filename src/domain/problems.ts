@@ -132,13 +132,20 @@ export function buildTimeline(
   linkRows: readonly LinkRowWithDevice[],
   names: ReadonlyMap<string, string> = new Map(),
   firmware: ReadonlyMap<string, string | null> = new Map(),
+  rebootRows: readonly RebootReading[] = [],
 ): ProblemEntry[] {
   const out: ProblemEntry[] = appEvents.map((e) => appEntry(e, names));
 
   // Boots are found oldest-first per device, so the first row of a boot is
   // the one that carries it.
+  //
+  // ⚠️ A CRASH REPORT IS A RESTART HOWEVER LONG AGO THE BOARD BOOTED (build 41).
+  // Only an 'up' within two minutes of the boot used to count, so on
+  // 2026-10-01 a PANIC the board reported 383 s after it came back read as
+  // "Reconnected to the board". The report is fixed for the life of a boot, so
+  // any 'up' carrying one dates a boot: epoch_s - uptime.
   const ups = linkRows
-    .filter((r) => r.event === 'up' && isRecentBoot(r.uptime_ms ?? null))
+    .filter((r) => r.event === 'up' && (isRecentBoot(r.uptime_ms ?? null) || lastResetFromColumns(r) != null))
     .slice()
     .sort((a, b) => a.epoch_s - b.epoch_s);
   const lastBoot = new Map<string, number>();
@@ -159,7 +166,63 @@ export function buildTimeline(
     out.push(linkEntry(r, names));
   }
 
+  out.push(...missedRestarts(rebootRows, ups, names));
+
   return out.sort((a, b) => b.atMs - a.atMs || a.key.localeCompare(b.key));
+}
+
+export interface RebootReading { device_id: string; read_at: number; reboots: number }
+
+/**
+ * Restarts no phone saw (build 41).
+ *
+ * ⚠️ THE BOARD COUNTS EVERY BOOT; A PHONE ONLY SEES THE ONES IT IS CONNECTED
+ * FOR. On 2026-10-01 Luke's board's counter went from 424 to 437 while his
+ * phone was disconnected and nothing anywhere said so. Between two readings
+ * of the counter, every rise the 'up' rows do not account for becomes one
+ * entry. A counter that goes DOWN (a board whose NVS was erased) says nothing.
+ */
+export function missedRestarts(
+  readings: readonly RebootReading[],
+  bootRows: readonly LinkRowWithDevice[],
+  names: ReadonlyMap<string, string> = new Map(),
+): ProblemEntry[] {
+  const out: ProblemEntry[] = [];
+  const byDev = new Map<string, RebootReading[]>();
+  for (const r of readings) (byDev.get(r.device_id) ?? byDev.set(r.device_id, []).get(r.device_id)!).push(r);
+  for (const [dev, rows] of byDev) {
+    rows.sort((a, b) => a.read_at - b.read_at);
+    const boots: number[] = [];
+    let anchor = -Infinity;
+    for (const r of bootRows.filter((b) => b.device_id === dev).slice().sort((a, b) => a.epoch_s - b.epoch_s)) {
+      const t = r.epoch_s - (r.uptime_ms ?? 0) / 1000;
+      if (t - anchor > BOOT_SAME_S) { boots.push(t); anchor = t; }
+    }
+    for (let i = 1; i < rows.length; i++) {
+      const prev = rows[i - 1], cur = rows[i];
+      const rise = cur.reboots - prev.reboots;
+      if (rise <= 0) continue;
+      const seen = boots.filter((t) => t > prev.read_at && t <= cur.read_at).length;
+      const missed = rise - seen;
+      if (missed <= 0) continue;
+      out.push({
+        key: `missed:${dev}:${cur.read_at}`,
+        atMs: cur.read_at * 1000,
+        category: 'board',
+        severity: 'warning',
+        title: missed === 1
+          ? 'Board restarted once while no phone was connected'
+          : `Board restarted ${missed} times while no phone was connected`,
+        detail: [
+          `The board's restart counter went from ${prev.reboots} to ${cur.reboots} between these two readings; the phone saw ${seen} of those restarts.`,
+          'The reasons were not recorded: the board keeps only the last restart\'s report, and the next one replaces it.',
+        ],
+        deviceId: dev,
+        deviceName: names.get(dev) ?? null,
+      });
+    }
+  }
+  return out;
 }
 
 export function filterTimeline(entries: readonly ProblemEntry[], category: ProblemCategory | 'all'): ProblemEntry[] {

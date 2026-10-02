@@ -15,6 +15,7 @@ import {
 import { ContractError } from '../device/codec';
 import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
 import { describeLastReset } from '../domain/crashReport';
+import { storageVerdict } from '../domain/storageHealth';
 import { currentCaveat } from '../domain/currentCaveat';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
@@ -467,6 +468,22 @@ export default function DiagnosticsScreen() {
                       timer, so if the count is climbing that is usually why no open-circuit reading has landed.
                     </Caption>
                   ) : null}
+
+                  <Divider />
+                  {/* Firmware 0.30.0+: the board's own flash. A full flash panicked a
+                      board after every crank on 2026-10-01 and nothing here could
+                      say so (storageHealth.ts). */}
+                  {(() => {
+                    const sv = storageVerdict(raw.storage);
+                    if (!sv) return <KeyValue k="Board storage" v="not reported (firmware before 0.30.0)" />;
+                    const color = sv.level === 'bad' ? t.bad : sv.level === 'low' ? t.watch : undefined;
+                    return (
+                      <>
+                        <KeyValue k="Board storage" v={sv.title} color={color} />
+                        {sv.lines.map((l) => <Caption key={l}>{l}</Caption>)}
+                      </>
+                    );
+                  })()}
                 </>
               ) : (
                 <Caption>
