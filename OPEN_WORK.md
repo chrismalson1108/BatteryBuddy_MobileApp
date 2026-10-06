@@ -59,8 +59,8 @@ later.
   The app stored it in ocv_readings as soc 1.0 and seeds the charge from it. The
   log kept falling at ~11 mV/h: 12.638 at 07:30, 12.600 at 12:00-14:00, 12.603
   at 15:19 just before the next drive (91% on the BCI table).
-- Every settled reading on this car has been 20-100 mV above where the voltage
-  ended up (09-29 -41, 10-01 -58, 10-02 -56, 10-05 -19, 10-06 -98 mV).
+- Every settled reading on this car has read 20-100 mV above a later direct
+  reading in the same rest (09-29 -41, 10-01 -58, 10-02 -56, 10-05 -19, 10-06 -98 mV).
 - App fix (build 48): the newest direct reading after 4 h+ parked wins over a
   board reading (the sheet already does this), never show an under-4 h value as
   "the resting voltage" (the card showed 12.778 V "100%" 1.3 h after a drive),
@@ -73,13 +73,12 @@ later.
 #35 (10-05 11:27, v_rest 12.407 V -> "69.5%") refused "battery under 70% charge",
 as were #21, #23, #29. The board's own settled reading that morning was 12.5875 V
 (07:09) and the log 12.546 V just before the crank. v_rest is taken with the key
-on (2-4 A), 150-200 mV low. Fix: gate on the last rested reading, not v_rest.
+on (2-4 A), 140-200 mV low. Fix: gate on the last rested reading, not v_rest.
 
 ### R4. alternator_low is a false alarm on hot afternoons. APP.
-- Raised 10-05 15:42 ("Only 13.38 V ... The battery is not being refilled"), and
-  6 times on 09-28/09-29. Charging sat at 13.3-13.5 V only on hot afternoon
+- Raised 10-05 15:42 ("Only 13.38 V ... The battery is not being refilled"), and 5 times on 09-28/09-29. Charging sat at 13.3-13.5 V only on hot afternoon
   drives (board 41-54 C: 10-04 13:08, 15:45; 10-05 15:30, 16:26; 10-06 16:19),
-  while the battery still took +1.4 to +2.0 A on average and finished full
+  while the battery still took +1.2 to +2.0 A on average and finished full
   (the next rest started at 12.70-12.78 V). Cool morning drives charge at
   14.0-14.1 V (10-02 10:38, 27 C). A temperature-compensated or smart charging
   system does exactly this; a weak alternator does not recover to 14.0 V the
@@ -94,7 +93,7 @@ on (2-4 A), 150-200 mV low. Fix: gate on the last rested reading, not v_rest.
 - device_calibration for 733a: zeroed false, zero_counts 0, volts_calibrated
   false, on every read including 10-06 17:34. (The Falcon board was zeroed at 33 C.)
 - 93 quiet parked hours since 09-27 (engine off 2 h+, no wake-up in the hour):
-  mean current = -433 + 10.2 mA/C x T, r = 0.93. About -200 mA on a 25 C night,
+  mean current = -433 + 10.2 mA/C x T, r = 0.93. About -180 to -230 mA on a 25 C night,
   +60 to +80 mA at 50 C. A parked car cannot charge itself, so that is the sensor.
   It is inside the amplifier's worst case noted in diagnostics.tsx (+/-200 mA).
 - Every amp-hour and parked-draw number on this car carries it (roughly 2 Ah a
@@ -108,16 +107,17 @@ on (2-4 A), 150-200 mV low. Fix: gate on the last rested reading, not v_rest.
   calibrated either, and 10 mV is about one point of charge.
 
 ### R6. Cloud uploads refused with "JWT expired" after the app sits in the background. APP.
-4 times in 3 days (10-04 21:37, 10-05 06:50, 10-06 11:35, and "No cloud
-session" 10-04 10:59). Nothing lost, but late: the 10-06 11:35 item reached the
+Three uploads refused "JWT expired" (10-04 21:37, 10-05 06:50,
+10-06 11:35) and one "No cloud session" (10-04 10:59). Nothing lost, but late: the 10-06 11:35 item reached the
 cloud at 16:56. This is part of "not updating" in the cloud and the sheet. Fix:
 refresh the session before each sync and retry once on an expired token. Needs a
 look at the app's sign-in/session code, which Chris asked to be consulted on
 before it is searched again.
 
 ### R7. Crank health stepped down ~3 points at firmware 0.29. QUESTION FOR LUKE.
-Cranks #1-#13 (0.28): R measured 4.85-5.14 mOhm, health 69-72%. #14-#42 (0.29+):
-5.04-5.51 mOhm, 66-68%, flat since 10-01, and every one flagged SAMPLES_LOST.
+Cranks #1-#13 (before 0.29, no SAMPLES_LOST): R measured 4.85-5.14 mOhm, health
+69-72%. #14-#42 (0.29 onward, every one flagged SAMPLES_LOST): 5.04-5.51 mOhm,
+66-68%, flat since 10-01.
 Temperature does not explain it (R at 25 C steps the same way). Did 0.29 change
 the crank capture? Until that is known, a third-party tester reading is the way to
 tell which set is right.
