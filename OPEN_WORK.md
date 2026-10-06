@@ -19,6 +19,116 @@ section Z for the current state.
 
 ---
 
+## R. Data review after the 10-03..10-06 drives (Lukesmobile), 2026-10-06
+
+Chris: "can you look at the updated data we got from the drives, app data,
+cranks, trips, any issues etc and see if anything needs to be fixed or updated?"
+
+Read-only: production via the Management API and the live sheet-export function.
+Nothing was changed. Data current to 10-06 17:36 CDT. Nothing below is built yet;
+R1-R4 and R6 wait on Chris's go (app build 48), R5 and R7 are for Luke.
+
+**Healthy, no action:** board 733a on 0.30.2 since the 10-05 11:36 OTA
+(ota.verified), up 30 h at 10-06 17:33 with no restart, heap 21-27 KB, 74 flash
+blocks free, 0 saves refused. Cranks #1-#42 all have traces in the cloud; the
+#39 trace reported missed (sync.traces_missed 10-05 19:27) was fetched a minute
+later.
+
+### R1. Drive-start auto-connect fails on a background launch, and one miss loses the next drive too. APP.
+- 10-06: the phone was in the car for the 15:38:49-15:56:20 drive (phone GPS
+  15:39-15:57). The parked-spot geofence woke the app, it tried once at 15:41:30,
+  failed "BluetoothLE is in unknown state", and nothing tried again. The drive was
+  never linked, so `armable()` (routeSession.ts, drivenWhileLinked) armed no
+  geofence where it parked, and the 16:19:31-16:39:42 drive was not noticed at all
+  (no GPS, no attempt). Link up at 17:33:14, 15 s after crank #42, when the app
+  was opened.
+- The same error at the start of 6 drives since 10-03 (10-03 11:18, 19:24;
+  10-04 11:26; 10-05 15:40, 18:33; 10-06 15:41), plus 2 when the phone left home
+  without the car (10-03 08:25, 09:06).
+- Cause: `BleTransport.connectInner` calls `connectToDevice` at once, and a
+  BleManager created on a background relaunch reports Unknown for a moment.
+  `BleScanner.start` already waits for PoweredOn; connect() does not, and
+  `autoConnectNearby` swallows the failure ("the next foreground tries again").
+- Fix: wait for PoweredOn (bounded, a few seconds) before connecting, as the
+  scanner does. Consider a retry from the location task while a route is on
+  probation and unlinked.
+
+### R2. The board's "settled" reading (method 3) reads high on this car, every time. APP + FIRMWARE.
+- 10-06 01:38: V0/V1/V2 12.7078 / 12.7044 / 12.7006, steps -3.4 and -3.8 mV.
+  Both under 4 mV and the second not 0.5 mV bigger, so "settled" at 12.7006 V.
+  The app stored it in ocv_readings as soc 1.0 and seeds the charge from it. The
+  log kept falling at ~11 mV/h: 12.638 at 07:30, 12.600 at 12:00-14:00, 12.603
+  at 15:19 just before the next drive (91% on the BCI table).
+- Every settled reading on this car has been 20-100 mV above where the voltage
+  ended up (09-29 -41, 10-01 -58, 10-02 -56, 10-05 -19, 10-06 -98 mV).
+- App fix (build 48): the newest direct reading after 4 h+ parked wins over a
+  board reading (the sheet already does this), never show an under-4 h value as
+  "the resting voltage" (the card showed 12.778 V "100%" 1.3 h after a drive),
+  and do not seed the charge from a settled reading whose steps are not shrinking.
+- Firmware note for Luke: "settled" should require the steps to shrink (as the fit
+  does, ratio < 0.70) or to be ~1 mV, not merely under 4 mV. A steady 3.5 mV per
+  20 minutes is ~10 mV/h, which is still moving.
+
+### R3. Morning cranks refused by the charge gate on a loaded rest voltage. APP.
+#35 (10-05 11:27, v_rest 12.407 V -> "69.5%") refused "battery under 70% charge",
+as were #21, #23, #29. The board's own settled reading that morning was 12.5875 V
+(07:09) and the log 12.546 V just before the crank. v_rest is taken with the key
+on (2-4 A), 150-200 mV low. Fix: gate on the last rested reading, not v_rest.
+
+### R4. alternator_low is a false alarm on hot afternoons. APP.
+- Raised 10-05 15:42 ("Only 13.38 V ... The battery is not being refilled"), and
+  6 times on 09-28/09-29. Charging sat at 13.3-13.5 V only on hot afternoon
+  drives (board 41-54 C: 10-04 13:08, 15:45; 10-05 15:30, 16:26; 10-06 16:19),
+  while the battery still took +1.4 to +2.0 A on average and finished full
+  (the next rest started at 12.70-12.78 V). Cool morning drives charge at
+  14.0-14.1 V (10-02 10:38, 27 C). A temperature-compensated or smart charging
+  system does exactly this; a weak alternator does not recover to 14.0 V the
+  next morning.
+- Fix: compensate the 13.6 V floor for temperature (about -18 mV/C above 25 C,
+  never below the 13.0 V fault line), sustain for ~10 min instead of 60 s, and
+  require that the battery is not gaining charge (mean current <= ~0.2 A) over that
+  window. Say what was measured instead of "not being refilled" unless the current
+  shows it.
+
+### R5. Lukesmobile's current channel has never been zeroed, and its zero moves ~10 mA per C. LUKE + FIRMWARE.
+- device_calibration for 733a: zeroed false, zero_counts 0, volts_calibrated
+  false, on every read including 10-06 17:34. (The Falcon board was zeroed at 33 C.)
+- 93 quiet parked hours since 09-27 (engine off 2 h+, no wake-up in the hour):
+  mean current = -433 + 10.2 mA/C x T, r = 0.93. About -200 mA on a 25 C night,
+  +60 to +80 mA at 50 C. A parked car cannot charge itself, so that is the sensor.
+  It is inside the amplifier's worst case noted in diagnostics.tsx (+/-200 mA).
+- Every amp-hour and parked-draw number on this car carries it (roughly 2 Ah a
+  night at 25 C); the counter stays near the OCV only because it re-anchors.
+- Luke: Diagnostics -> "Zero the current channel" with the vehicle cable off the
+  busbar (the app explains it). Then the temperature part still needs a per-board
+  coefficient (firmware i_offset_ua plus a tempco, or the app correcting samples);
+  the parked hours above give the slope.
+- Before comparing with a third-party tester, read the battery with a decent
+  multimeter at the same moment as the app: the voltage channel has never been
+  calibrated either, and 10 mV is about one point of charge.
+
+### R6. Cloud uploads refused with "JWT expired" after the app sits in the background. APP.
+4 times in 3 days (10-04 21:37, 10-05 06:50, 10-06 11:35, and "No cloud
+session" 10-04 10:59). Nothing lost, but late: the 10-06 11:35 item reached the
+cloud at 16:56. This is part of "not updating" in the cloud and the sheet. Fix:
+refresh the session before each sync and retry once on an expired token. Needs a
+look at the app's sign-in/session code, which Chris asked to be consulted on
+before it is searched again.
+
+### R7. Crank health stepped down ~3 points at firmware 0.29. QUESTION FOR LUKE.
+Cranks #1-#13 (0.28): R measured 4.85-5.14 mOhm, health 69-72%. #14-#42 (0.29+):
+5.04-5.51 mOhm, 66-68%, flat since 10-01, and every one flagged SAMPLES_LOST.
+Temperature does not explain it (R at 25 C steps the same way). Did 0.29 change
+the crank capture? Until that is known, a third-party tester reading is the way to
+tell which set is right.
+
+**Also seen, no action:** the board's 10-05 07:09 reading (12.5875 V) was erased
+by the OTA reboot at 11:36 (readings are RAM-only; NVS persistence is already a
+firmware note). Falcon (7402, bench) not seen since 10-01 on 0.30.1; grandpa car
+(96AE) not seen since 09-25 on 0.14.0 (device_silent open).
+
+---
+
 ## OCV. Resting-voltage readings you can see - JS build 47, 2026-10-02
 
 Chris: "show more information about the OCV readings, similar to cranks ... if
