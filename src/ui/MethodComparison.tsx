@@ -10,6 +10,7 @@ import React, { useState } from 'react';
 import { View, Text, Pressable } from 'react-native';
 
 import type { MethodResult } from '../domain/methods';
+import { CDR_REFUSAL_TEXT, type CdrWorkings } from '../domain/ocvFit';
 import { Body, Caption, Card, Divider, Row } from './components';
 import { radius, space, type as T, useTheme } from './theme';
 
@@ -49,9 +50,10 @@ export function MethodComparison({
       {/* ⚠️ WHY IT IS BLANK, NOT JUST THAT IT IS. A dash with no explanation on
           a health screen reads as a broken app; the caveat says which input is
           missing, which is usually something the user can supply. */}
-      {primary.value == null ? (
+      {primary.value == null && !primary.cdr ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>{primary.caveat}</Caption>
       ) : null}
+      {primary.cdr ? <CdrWindows w={primary.cdr} at25={primary.id.endsWith('25c')} /> : null}
 
       {others.length ? (
         <>
@@ -91,6 +93,7 @@ export function MethodComparison({
                   }}>
                     <Caption>{m.basis}</Caption>
                     <Caption style={{ marginTop: 4, color: t.watch }}>{m.caveat}</Caption>
+                    {m.cdr ? <CdrWindows w={m.cdr} at25={m.id.endsWith('25c')} inset /> : null}
                   </View>
                 ) : null}
               </Pressable>
@@ -101,4 +104,65 @@ export function MethodComparison({
       {hint ? <Caption style={{ marginTop: space.sm }}>{hint}</Caption> : null}
     </Card>
   );
+}
+
+/**
+ * What the CDR method actually computed: its three window averages, and the
+ * rule that refused them if one did.
+ *
+ * ⚠️ INPUTS, NOT A PREDICTION. Chris, 2026-10-07: on a rest the CDR refuses
+ * (Luke's 10-06 rest, two current draws in it) the row was a bare dash and
+ * the method could not be compared at all. The averages are shown so it can
+ * be - but a refused row is headed as diagnostic inputs and says why, the
+ * headline stays a dash, and the windows are dimmed rather than in the bold
+ * the methods' answers use.
+ */
+export function CdrWindows({ w, at25, inset }: { w: CdrWorkings; at25: boolean; inset?: boolean }) {
+  const t = useTheme();
+  const [v0, v1, v2] = w.windows.map((x) => x.volts);
+  const d1 = v0 != null && v1 != null ? (v1 - v0) * 1000 : null;
+  const d2 = v1 != null && v2 != null ? (v2 - v1) * 1000 : null;
+  const refused = w.refusal != null;
+  return (
+    <View
+      accessibilityLabel={refused ? 'CDR window averages, diagnostic inputs, not a prediction' : 'CDR window averages'}
+      style={inset
+        ? { marginTop: space.sm }
+        : { marginTop: space.sm, padding: 10, borderRadius: radius.md, backgroundColor: t.surfaceAlt }}
+    >
+      <Caption style={{ color: t.text, fontWeight: '600' }}>
+        {refused ? 'What it calculated - diagnostic inputs, not a prediction' : 'The window averages it used'}
+      </Caption>
+      <Caption style={{ marginBottom: 2 }}>
+        {`${at25 ? 'Averaged at 25 °C' : 'Averaged on the raw terminal voltage'}, minutes since the start of this quiet stretch`}
+      </Caption>
+      {w.windows.map((x, i) => (
+        <Row key={i} style={{ justifyContent: 'space-between', marginTop: 2 }}>
+          <Body dim style={{ flexShrink: 1 }}>{`V${i} · ${x.fromMin}–${x.toMin} min${x.n ? ` · ${x.n} readings` : ''}`}</Body>
+          <Body dim style={{ flexShrink: 0, fontVariant: ['tabular-nums'] }}>
+            {x.volts != null ? `${x.volts.toFixed(4)} V` : 'no readings'}
+          </Body>
+        </Row>
+      ))}
+      {d1 != null && d2 != null ? (
+        <Caption style={{ marginTop: space.xs }}>
+          {`Steps ${fmtMv(d1)}, then ${fmtMv(d2)}`}
+          {Math.abs(d1) > 1e-9 ? ` · the second is ${(Math.abs(d2) / Math.abs(d1)).toFixed(2)} of the first` : ''}
+        </Caption>
+      ) : null}
+      {refused ? (
+        <Caption style={{ marginTop: space.xs, color: t.watch }}>
+          {`No prediction: ${CDR_REFUSAL_TEXT[w.refusal!]}. These averages are what it had to work with, not a fourth estimate.`}
+        </Caption>
+      ) : (
+        <Caption style={{ marginTop: space.xs }}>
+          {`(V0·V2 − V1²) / (V0 − 2·V1 + V2) = ${w.volts!.toFixed(3)} V`}
+        </Caption>
+      )}
+    </View>
+  );
+}
+
+function fmtMv(mv: number): string {
+  return `${mv > 0 ? '+' : ''}${mv.toFixed(1)} mV`;
 }

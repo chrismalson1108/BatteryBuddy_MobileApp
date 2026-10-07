@@ -852,6 +852,22 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
+### BUILT 2026-10-07, on branch `feature/ocv-cdr-raw-averages` (PR, not merged, not published) - CDR row shows its V0/V1/V2
+
+> **Asked 2026-10-07 (Discord):** on the "Other ways to predict it" comparison, show what the CDR method
+> actually calculated - its V0/V1/V2 window averages - because on a rest it refuses (Luke's 10-06 rest, two
+> current draws) the row is blank and the four methods cannot be compared against the rested voltage.
+
+- `cdrWorkings()` (ocvFit.ts) returns the three windows (minutes, average, sample count) and, when it gives no
+  answer, WHICH gate refused it (`CDR_REFUSAL_TEXT`). `aitken()` is now its `volts`, so the reason and the
+  number cannot disagree. Both CDR rows carry it through `ocvMethods` as `MethodResult.cdr`.
+- `MethodComparison` renders it under the CDR headline (and in the 25 °C row's expanded panel). Refused: headed
+  "diagnostic inputs, not a prediction", the reason in the watch colour, the headline stays a dash. Accepted:
+  "the window averages it used" plus the formula's result. No window is ever offered as a value.
+- Tests: `__tests__/ocvCdrWorkings.test.tsx`. Simulator: synthetic rests only (no real rest on the simulator).
+- **Not done:** the export's `ocv_methods/*.csv` still has no V0/V1/V2 columns for refused rests.
+
+
 ### DONE 2026-10-01 - Settings -> "Problems & events" (JS build 40, update group 054dbe2f, migration 20261001233700 applied first)
 
 > **Asked 2026-10-01:** "in the mobile app, if there's a crash or error, where would I see it? ... a separate

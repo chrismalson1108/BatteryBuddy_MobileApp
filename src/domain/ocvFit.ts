@@ -36,6 +36,8 @@ export interface OcvEstimate {
   needsMinutes: number;
   /** RMS of the fit residual in mV, where the method fits a curve. */
   fitRmsMv?: number | null;
+  /** The CDR rows only: the window averages it computed, and why it refused. */
+  cdr?: CdrWorkings;
 }
 
 /** The horizon every method is asked to predict. The CDR's own target. */
@@ -143,20 +145,77 @@ export function looksLikeRelaxation(v0: number, v1: number, v2: number, fit: num
   return d1 > 0 ? fit >= v2 : fit <= v2;
 }
 
-export function aitken(rest: RestPoint[], corrected: boolean): number | null {
-  const [w0, w1, w2] = OCV_WINDOWS_MIN;
-  const V0 = window(rest, w0[0], w0[1], corrected);
-  const V1 = window(rest, w1[0], w1[1], corrected);
-  const V2 = window(rest, w2[0], w2[1], corrected);
-  if (V0 == null || V1 == null || V2 == null) return null;
+/** Which of aitken()'s gates turned a window set down, first hit first. */
+export type CdrRefusal =
+  | 'missing' | 'flat-curvature' | 'band' | 'first-step' | 'turned' | 'not-slowing' | 'too-far' | 'wrong-side';
+
+/** Why the CDR row is blank, in the same register as restReadings' REFUSAL_TEXT. */
+export const CDR_REFUSAL_TEXT: Record<CdrRefusal, string> = {
+  'missing': 'a window had no logged readings',
+  'flat-curvature': 'the two steps were almost exactly equal, so the formula divides by nearly zero',
+  'band': 'the formula gave a voltage no 12 V battery rests at',
+  'first-step': 'the first 20 minutes moved less than 4 mV, so there was nothing to fit',
+  'turned': 'the voltage changed direction between the windows',
+  'not-slowing': `the second step was not under ${OCV_MAX_DECAY_RATIO.toFixed(2)} of the first, so it was not settling`,
+  'too-far': `the formula put the answer more than ${OCV_MAX_TRAVEL_PAST_V2} V past the last window`,
+  'wrong-side': 'the formula landed on the wrong side of the last window',
+};
+
+/** One CDR window: where it sits, what it averaged, and how many samples. */
+export interface CdrWindow { fromMin: number; toMin: number; volts: number | null; n: number }
+
+export interface CdrWorkings {
+  windows: CdrWindow[];
+  /** The CDR's answer; null whenever `refusal` is set. */
+  volts: number | null;
+  refusal: CdrRefusal | null;
+}
+
+/**
+ * What the CDR method actually computed from one rest: the three window
+ * averages and, if it gave no answer, which rule refused them.
+ *
+ * ⚠️ THE WINDOWS ARE INPUTS, NOT A PREDICTION. A refused rest still has three
+ * perfectly good averages - Luke's 2026-10-06 rest, with two current draws in
+ * it, is exactly that - and the comparison screen shows them so the method can
+ * be argued with. It must never print them as the CDR's answer: `volts` is
+ * null whenever `refusal` is set, and the screen says why.
+ *
+ * aitken() is this function's `volts`, so the reason given is the gate that
+ * actually fired, in the order aitken and looksLikeRelaxation check them.
+ */
+export function cdrWorkings(rest: RestPoint[], corrected: boolean): CdrWorkings {
+  const windows: CdrWindow[] = OCV_WINDOWS_MIN.map(([a, b]) => ({
+    fromMin: a, toMin: b,
+    volts: window(rest, a, b, corrected),
+    n: rest.filter((p) => p.t >= a && p.t < b).length,
+  }));
+  const refuse = (refusal: CdrRefusal): CdrWorkings => ({ windows, volts: null, refusal });
+  const [V0, V1, V2] = windows.map((w) => w.volts);
+  if (V0 == null || V1 == null || V2 == null) return refuse('missing');
   const den = V0 - 2 * V1 + V2;
   // The guard the CDR method needs: a vanishing second difference makes the
   // quotient arbitrary. Everything else about whether the three numbers are a
   // relaxation at all is looksLikeRelaxation's, shared with the board.
-  if (!(Math.abs(den) > 1e-4)) return null;
+  if (!(Math.abs(den) > 1e-4)) return refuse('flat-curvature');
   const v = (V0 * V2 - V1 * V1) / den;
-  if (!looksLikeRelaxation(V0, V1, V2, v)) return null;
-  return v;
+  if (!looksLikeRelaxation(V0, V1, V2, v)) {
+    // looksLikeRelaxation answers yes or no; walk its gates again, in its own
+    // order, only to name the one that fired.
+    const d1 = V1 - V0;
+    const d2 = V2 - V1;
+    if (!Number.isFinite(v) || v < 10.5 || v > 13.5) return refuse('band');
+    if (Math.abs(d1) < OCV_MIN_FIRST_STEP_V) return refuse('first-step');
+    if ((d1 > 0) !== (d2 > 0)) return refuse('turned');
+    if (!(Math.abs(d2) / Math.abs(d1) < OCV_MAX_DECAY_RATIO)) return refuse('not-slowing');
+    if (Math.abs(v - V2) > OCV_MAX_TRAVEL_PAST_V2) return refuse('too-far');
+    return refuse('wrong-side');
+  }
+  return { windows, volts: v, refusal: null };
+}
+
+export function aitken(rest: RestPoint[], corrected: boolean): number | null {
+  return cdrWorkings(rest, corrected).volts;
 }
 
 interface Fit { vInf: number; a: number; shape: number; rmsMv: number }
@@ -236,6 +295,8 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
   const pw = powerLaw(rest);
   const st = stretched(rest);
   const ex = singleExponential(rest);
+  const cdrRaw = cdrWorkings(rest, false);
+  const cdr25 = cdrWorkings(rest, true);
 
   const settled = restedFor >= T
     ? (() => { const late = rest.filter((p) => p.t >= T); return late.length
@@ -246,7 +307,8 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
     {
       id: 'cdr-aitken-raw',
       label: 'CDR three windows, as specified',
-      volts: aitken(rest, false),
+      volts: cdrRaw.volts,
+      cdr: cdrRaw,
       basis: 'V0·V2 − V1² over V0 − 2V1 + V2, on the raw terminal voltage. The method in the CDR, and what the board reports.',
       caveat: 'Assumes the relaxation is a single exponential, which it is not — it reads high, and the curve can fall through it within the hour.',
       needsMinutes: 65,
@@ -254,7 +316,8 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
     {
       id: 'cdr-aitken-25c',
       label: 'CDR three windows, at 25 °C',
-      volts: aitken(rest, true),
+      volts: cdr25.volts,
+      cdr: cdr25,
       basis: 'The same formula, with every sample normalised to 25 °C before the windows are averaged.',
       caveat: 'Removes the thermal ramp but keeps the single-exponential assumption, so it still reads high.',
       needsMinutes: 65,
