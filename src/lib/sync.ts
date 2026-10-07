@@ -40,7 +40,7 @@
 
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
-import { isDeviceId, isTransportFailure, remoteDeviceIsFresher } from '../domain/transport';
+import { isDeviceId, isTransportFailure, isAuthExpiredFailure, remoteDeviceIsFresher } from '../domain/transport';
 // Imported lazily inside the function would be cleaner, but sync.ts is not a
 // React module and the store has no import cycle back to it.
 import { useApp } from '../state/store';
@@ -1163,16 +1163,22 @@ export const rollupRow = (r: DB.RollupRow, deviceId: string, ownerId: string): R
 
 /* ------------------------------------------------------------------------ */
 
-export async function syncToCloud(): Promise<SyncResult> {
+/**
+ * One sync attempt. Returns the raw failures alongside the result so
+ * syncToCloud can tell a JWT expiry (worth refreshing and retrying the whole
+ * pass once) from every other failure (worth reporting, not retrying here -
+ * withRetry inside upsertChunked already handles the transport-blip case).
+ */
+async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   const empty: SyncResult['pushed'] = { vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0,
                                         waveforms: 0, samples: 0, ocv: 0 };
 
   if (!isCloudConfigured()) {
-    return { pushed: empty, pulled: NOTHING_PULLED, skipped: 'Cloud sync is not configured' };
+    return { result: { pushed: empty, pulled: NOTHING_PULLED, skipped: 'Cloud sync is not configured' }, failures: [] };
   }
   const ownerId = await ensureSession();
   if (!ownerId) {
-    return { pushed: empty, pulled: NOTHING_PULLED, skipped: 'No cloud session' };
+    return { result: { pushed: empty, pulled: NOTHING_PULLED, skipped: 'No cloud session' }, failures: [] };
   }
   const sb = supabase()!;
 
@@ -1389,28 +1395,56 @@ export async function syncToCloud(): Promise<SyncResult> {
   }
 
   return {
-    pushed: {
-      vehicles: pushedVehicles, batteries: pushedBatteries,
-      cranks: pushedCranks, rollups: pushedRollups, alerts: pushedAlerts,
-      waveforms: pushedWaveforms, samples: pushedSamples, ocv: pushedOcv,
+    result: {
+      pushed: {
+        vehicles: pushedVehicles, batteries: pushedBatteries,
+        cranks: pushedCranks, rollups: pushedRollups, alerts: pushedAlerts,
+        waveforms: pushedWaveforms, samples: pushedSamples, ocv: pushedOcv,
+      },
+      pulled,
+      // Reported rather than thrown: the rest of the sync succeeded, and the
+      // caller shows this as a status line instead of an interruption.
+      // ⚠️ A DROPPED CONNECTION IS NOT A DEFECT AND MUST NOT READ LIKE ONE. The
+      // raw text of the failure that prompted this was a Swift stack trace -
+      // "fetch failed: UnexpectedException: cancelled (at
+      // ExpoModulesCore/Promise.swift:56)" - shown in orange directly above a
+      // line reading "nothing is lost". Both were true and together they were
+      // alarming nonsense. Transport failures get the sentence that describes
+      // what actually happened; a real rejection still shows its own message,
+      // because that one someone has to act on.
+      skipped: failures.length
+        ? (failures.every((f) => isTransportFailure(f))
+            ? 'Could not reach the server — will retry automatically.'
+            : `${failures.length} item(s) did not sync: ${failures.find((f) => !isTransportFailure(f)) ?? failures[0]}`)
+        : undefined,
     },
-    pulled,
-    // Reported rather than thrown: the rest of the sync succeeded, and the
-    // caller shows this as a status line instead of an interruption.
-    // ⚠️ A DROPPED CONNECTION IS NOT A DEFECT AND MUST NOT READ LIKE ONE. The
-    // raw text of the failure that prompted this was a Swift stack trace -
-    // "fetch failed: UnexpectedException: cancelled (at
-    // ExpoModulesCore/Promise.swift:56)" - shown in orange directly above a
-    // line reading "nothing is lost". Both were true and together they were
-    // alarming nonsense. Transport failures get the sentence that describes
-    // what actually happened; a real rejection still shows its own message,
-    // because that one someone has to act on.
-    skipped: failures.length
-      ? (failures.every((f) => isTransportFailure(f))
-          ? 'Could not reach the server — will retry automatically.'
-          : `${failures.length} item(s) did not sync: ${failures.find((f) => !isTransportFailure(f)) ?? failures[0]}`)
-      : undefined,
+    failures,
   };
+}
+
+/**
+ * R6 (field data 2026-10-06): three uploads refused "JWT expired" after the
+ * app sat in the background (10-04 21:37, 10-05 06:50, 10-06 11:35), plus one
+ * "No cloud session" (10-04 10:59) - nothing lost, but late: one item
+ * reached the cloud five hours after this refusal.
+ *
+ * ⚠️ ensureSession() ALREADY PROACTIVELY REFRESHES (supabase.ts, verified
+ * against node_modules/@supabase/auth-js: getSession() itself refreshes a
+ * token within 90 s of expiry before returning). This is the belt for
+ * whatever still slips past that - a request already in flight when the OS
+ * suspends the app for backgrounding, for one - every table push and the
+ * pull above are already individually caught, so a JWT expiry mid-sync is a
+ * `failures` entry, not a thrown exception, and without this the whole pass
+ * just reports a confusing partial failure instead of trying again with a
+ * fresh token.
+ */
+export async function syncToCloud(): Promise<SyncResult> {
+  const first = await syncOnce();
+  if (!first.failures.some(isAuthExpiredFailure)) return first.result;
+  // Best-effort: a failed refresh here just means the retry below fails the
+  // same way and reports a real error, same as it would have without this.
+  try { await supabase()?.auth.refreshSession(); } catch { /* retried below regardless */ }
+  return (await syncOnce()).result;
 }
 
 

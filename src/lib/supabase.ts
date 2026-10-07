@@ -68,6 +68,22 @@ export function supabase(): SupabaseClient | null {
  *
  * Callers must treat null as "not signed in", never as an error.
  */
+/**
+ * ⚠️ R6 CHECKED AND LEFT ALONE (field data 2026-10-06, "JWT expired" three
+ * times after the app sat in the background). getSession() already
+ * refreshes proactively: GoTrueClient.__loadSession compares the stored
+ * session's expires_at against EXPIRY_MARGIN_MS (90 s) and calls
+ * _callRefreshToken before returning if the token is at or past that margin
+ * - verified against node_modules/@supabase/auth-js (2.x), not assumed.
+ * Calling refreshSession() unconditionally here instead would NOT be an
+ * improvement on that - its own doc comment says it refreshes "whether the
+ * current one is expired or not", i.e. always a real network round trip,
+ * on every sync rather than only when actually needed. The fix for R6 is in
+ * sync.ts's syncToCloud: a retry-once-on-JWT-expired wrapper, for whatever
+ * residual race (background suspension mid-request, an old cached
+ * PostgREST header, ...) still got an expired token to the server despite
+ * this.
+ */
 export async function ensureSession(): Promise<string | null> {
   const sb = supabase();
   if (!sb) return null;
