@@ -1,34 +1,43 @@
 diff --git a/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI-Cxx/include/RuntimeScheduler.h b/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI-Cxx/include/RuntimeScheduler.h
-index 6115e87..928cdac 100644
+index 6115e87..057602e 100644
 --- a/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI-Cxx/include/RuntimeScheduler.h
 +++ b/node_modules/expo-modules-jsi/apple/Sources/ExpoModulesJSI-Cxx/include/RuntimeScheduler.h
-@@ -45,12 +45,19 @@ private:
+@@ -45,12 +45,28 @@ private:
    std::atomic<int> refCount{1};
  
  public:
-+  // NOTE (BatteryBuddy patch): SWIFT_RETURNS_RETAINED removed from the two
-+  // constructors below. Swift 6.2 / Xcode 26.x rejects that attribute on a
-+  // constructor outright ("cannot be annotated ... because it is not returning
-+  // a SWIFT_SHARED_REFERENCE type"), which fails the ExpoModulesJSI xcframework
-+  // build. It is also redundant: for a SWIFT_SHARED_REFERENCE type Swift always
-+  // imports constructors as returning an owned (+1) reference, which is exactly
-+  // what refCount{1} above establishes. Verified against a minimal repro.
++  // NOTE (BatteryBuddy patch): SWIFT_RETURNS_RETAINED on the two constructors
++  // below depends on the Swift toolchain. Swift 6.2 / Xcode 26.x rejects it on a
++  // constructor ("cannot be annotated ... because it is not returning a
++  // SWIFT_SHARED_REFERENCE type"), which fails the ExpoModulesJSI xcframework
++  // build. Swift 6.4 / Xcode 27 needs it: without it the importer warns "cannot
++  // infer ownership of foreign reference value", the nested build prints a
++  // spurious `error:` line, and Xcode fails the archive with "PhaseScriptExecution
++  // emitted errors". So apply it only on Swift >= 6.4 (`__swift__` is defined by
++  // Swift's Clang importer). Either way Swift imports the constructor as +1,
++  // matching refCount{1} above. Verified 2026-10-07 on Xcode 27.0 (Swift 6.4):
++  // 0 errors/0 warnings with the attribute, 1 error/8 warnings without.
++#if defined(__swift__) && __swift__ >= 60400
++#define BB_RUNTIME_SCHEDULER_CTOR_RETAINED SWIFT_RETURNS_RETAINED
++#else
++#define BB_RUNTIME_SCHEDULER_CTOR_RETAINED
++#endif
    /**
     Constructs a scheduler bound to a host-provided native RuntimeScheduler.
     `scheduleTask` dispatches through `fn`, which the host implements against
     the real react::RuntimeScheduler.
     */
 -  SWIFT_RETURNS_RETAINED RuntimeScheduler(void *scheduler, ScheduleFn fn) noexcept
-+  RuntimeScheduler(void *scheduler, ScheduleFn fn) noexcept
++  BB_RUNTIME_SCHEDULER_CTOR_RETAINED RuntimeScheduler(void *scheduler, ScheduleFn fn) noexcept
        : nativeScheduler(scheduler), scheduleFn(fn) {}
  
    /**
-@@ -58,7 +65,7 @@ public:
+@@ -58,7 +74,7 @@ public:
     caller's thread — intended for standalone runtimes (e.g. tests) that have
     no React scheduler.
     */
 -  SWIFT_RETURNS_RETAINED RuntimeScheduler() {}
-+  RuntimeScheduler() {}
++  BB_RUNTIME_SCHEDULER_CTOR_RETAINED RuntimeScheduler() {}
  
    RuntimeScheduler(const RuntimeScheduler &) = delete;
  
