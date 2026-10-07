@@ -8,7 +8,7 @@ import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay } from '../../domain/estimation';
+import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
 import { lastReportedRestart } from '../../domain/lastRestart';
@@ -177,7 +177,11 @@ export default function VehicleScreen() {
   // taken cold, or on a half-flat battery, measures those conditions rather
   // than the battery's health - feeding one into the comparison would put a
   // seasonal artefact next to a real number under a heading about accuracy.
-  const gradeCranks = cranks.filter((c) => isMeasurementGrade(c, chem));
+  // R3: ocv is every rested-voltage anchor this phone holds for the board, so
+  // the gate can use the last TRUE rest before each crank rather than that
+  // crank's own vRest (read with the key on, 140-200 mV low on a morning start).
+  const restedOcv = useMemo(() => ocv.map((r) => ({ epochS: r.epoch_s, volts: r.volts })), [ocv]);
+  const gradeCranks = cranks.filter((c) => isMeasurementGrade(c, chem, restedVoltsBefore(restedOcv, c.epochS)));
   const lastGradeCrank = gradeCranks.length ? gradeCranks[0] : null;
 
   /**
@@ -201,7 +205,9 @@ export default function VehicleScreen() {
   // threw inside render.
   // measurementRefusal names the gate that failed and only computes a charge
   // figure when it reached that gate with the crank's own temperature.
-  const comparisonRefusal = lastMeasurableCrank ? measurementRefusal(lastMeasurableCrank, chem) : null;
+  const comparisonRefusal = lastMeasurableCrank
+    ? measurementRefusal(lastMeasurableCrank, chem, restedVoltsBefore(restedOcv, lastMeasurableCrank.epochS))
+    : null;
 
   // Ohms per day from the oldest and newest qualifying cranks. Needs a real
   // span; a slope over two days is noise with a tiny denominator.

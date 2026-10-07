@@ -508,6 +508,19 @@ export const useApp = create<AppState>((set, get) => ({
         // handler's stepSoc in connectInner) rather than graded on a curve
         // nobody chose.
         const chem = (battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+        // Newest first; also the seed and the charge figure's "last rest"
+        // when nothing fresher is known (build 45/47), and the SOC gate's R3
+        // anchor below.
+        const ocv = await DB.listOcv(device.device_id, 0, 50);
+        const nowS = Math.floor(Date.now() / 1000);
+        // ⚠️ R3 (field data 2026-10-06): a crank's own vRest is read with the
+        // key ON, 140-200 mV low on a morning start - enough to refuse a
+        // genuinely-charged battery's crank at the 70 % SOC gate
+        // (measurementRefusal). Every ocv_readings row is a true rested
+        // anchor (the board's own, or the phone's own direct write), so
+        // feeding all of them lets the gate use whichever is newest before
+        // each individual crank, not just the newest overall.
+        const restedOcv = ocv.map((r) => ({ epochS: r.epoch_s, volts: r.volts }));
         if (battery) {
           const sohInput = {
             cranks,
@@ -515,6 +528,7 @@ export const useApp = create<AppState>((set, get) => ({
             chemistry: chem,
             baselineResistance: battery.baseline_resistance,
             installedAt: battery.installed_at,
+            restedOcv,
           };
           soh = computeSoh(sohInput);
           sohProvisional = provisionalSoh(sohInput, soh);
@@ -531,10 +545,6 @@ export const useApp = create<AppState>((set, get) => ({
         // socStateFromOcv's own header says this data "was already in the app
         // and the gauge ignored it"; the connect path was taught to read it and
         // this path was not.
-        // Newest first; the settled pick (below) is the seed and the charge
-        // figure's "last rest" when nothing fresher is known (build 45/47).
-        const ocv = await DB.listOcv(device.device_id, 0, 50);
-        const nowS = Math.floor(Date.now() / 1000);
         // ⚠️ THE READING THAT COUNTS, NOT THE NEWEST STORED ROW (build 47).
         // The board measures once at 65 minutes and the voltage keeps
         // sliding for hours - 20 to 115 mV on every real rest so far - so
@@ -885,7 +895,11 @@ export const useApp = create<AppState>((set, get) => ({
           && isChemistry(battery.chemistry)) {
         const all = (await DB.listCranksForBattery(activeDeviceId, battery.id, 200))
           .filter((c) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch));
-        const med = baselineFromCranks(all, battery.chemistry);
+        // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh -
+        // a new battery's own first cranks should not be excluded from its
+        // baseline by a morning key-on reading that undersells the charge.
+        const baselineOcv = (await DB.listOcv(activeDeviceId, 0, 50)).map((r) => ({ epochS: r.epoch_s, volts: r.volts }));
+        const med = baselineFromCranks(all, battery.chemistry, 3, 5, baselineOcv);
         if (med != null) {
           await DB.updateBattery(battery.id, { baseline_resistance: med, baseline_source: 'first-cranks' });
         }

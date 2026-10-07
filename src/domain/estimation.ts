@@ -679,7 +679,35 @@ export type MeasurementRefusal =
  * charge, below the 70%'. A wrong explanation under a heading about accuracy
  * is the same defect as a wrong number.
  */
-export function measurementRefusal(c: CrankEvent, chemArg?: unknown): MeasurementRefusal | null {
+/**
+ * A rested-voltage anchor the SOC gate may prefer over a crank's own vRest -
+ * typically an ocv_readings row (DB.listOcv mapped to this shape).
+ */
+export interface RestedAnchor { epochS: number; volts: number }
+
+/**
+ * The newest rested-voltage anchor strictly before `epochS`, or null.
+ *
+ * ⚠️ R3 (field data 2026-10-06). A crank's own vRest is read with the key ON
+ * (2-4 A for ignition/accessories) immediately before the crank, 140-200 mV
+ * low on a morning start versus the battery actually sitting all night -
+ * enough to put a genuinely ~85-90 % battery just under the 70 % SOC gate.
+ * #21, #23, #29 and #35 (12.407 V -> "69.5 %", refused "under 70 %") were all
+ * this: the board's own settled reading that same morning (12.5875 V) and the
+ * log just before the crank (12.546 V) both say the battery was fine.
+ * `anchors` need not be sorted; this is O(n) per call, which is fine for the
+ * handful of OCV rows a vehicle accumulates.
+ */
+export function restedVoltsBefore(anchors: RestedAnchor[], epochS: number | null): number | null {
+  if (epochS == null) return null;
+  let best: RestedAnchor | null = null;
+  for (const a of anchors) {
+    if (a.epochS < epochS && Number.isFinite(a.volts) && (!best || a.epochS > best.epochS)) best = a;
+  }
+  return best ? best.volts : null;
+}
+
+export function measurementRefusal(c: CrankEvent, chemArg?: unknown, lastRestedV?: number | null): MeasurementRefusal | null {
   // ⚠️ AN UNKNOWN CHEMISTRY REFUSES RATHER THAN GUESSING FLOODED. The old
   // narrowing defaulted anything that was not 0-3 to Flooded, which is how a
   // bare point-free filter over isMeasurementGrade quietly gated index 4+ on
@@ -699,13 +727,18 @@ export function measurementRefusal(c: CrankEvent, chemArg?: unknown): Measuremen
   // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
   // same crank; so does this. Cranks that CAN be graded still are.
   if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
-  const soc = socFromOcv(c.vRest, chem, c.tempC);
+  // ⚠️ R3: gate on the last TRUE rest, not vRest, when one is available and
+  // HIGHER - a key-on load can only pull vRest down, so a stale anchor lower
+  // than vRest is not preferred; it would be guessing the battery is worse
+  // off than the crank itself says.
+  const gateV = (lastRestedV != null && Number.isFinite(lastRestedV) && lastRestedV > c.vRest) ? lastRestedV : c.vRest;
+  const soc = socFromOcv(gateV, chem, c.tempC);
   if (soc < MIN_SOC_FOR_SOH) return { reason: 'below-soc-gate', socPct: Math.round(soc * 100) };
   return null;
 }
 
-export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown): boolean {
-  return measurementRefusal(c, chemArg) == null;
+export function isMeasurementGrade(c: CrankEvent, chemArg?: unknown, lastRestedV?: number | null): boolean {
+  return measurementRefusal(c, chemArg, lastRestedV) == null;
 }
 
 /**
@@ -817,12 +850,13 @@ export function displaySoh(soh: SohResult | null | undefined): number | null {
  */
 export function baselineFromCranks(
   cranks: CrankEvent[], chemistry: Chemistry = Chemistry.Flooded, min = 3, take = 5,
+  restedOcv: RestedAnchor[] = [],
 ): number | null {
   const earliest = cranks
     // ⚠️ NOT A BARE POINT-FREE FILTER. Array.filter passes (element,
     // index, array), so the index was read as the chemistry: cranks 1-3 were
     // gated on AGM, EFB and Gel and crank 4+ on Flooded, whatever the battery.
-    .filter((c) => isMeasurementGrade(c, chemistry))
+    .filter((c) => isMeasurementGrade(c, chemistry, restedVoltsBefore(restedOcv, c.epochS)))
     // ⚠️ THE SEQ TIE-BREAK IS LOAD-BEARING, NOT TIDINESS. Against real firmware
     // every epochS in one download used to be identical — the device stamped
     // records at transfer time, not capture time — so this comparator returned
@@ -864,6 +898,8 @@ export interface SohInput {
   baselineResistance?: number | null;
   installedAt?: number | null; // epoch seconds
   now?: number;                // epoch seconds
+  /** R3: rested-voltage anchors (ocv_readings), to gate the SOC check on the last true rest, not a loaded vRest. */
+  restedOcv?: RestedAnchor[];
 }
 
 export interface SohResult {
@@ -941,7 +977,7 @@ export function computeSoh(input: SohInput): SohResult {
       monthsRemaining: null,
     };
   }
-  const usable = cranks.filter((c) => isMeasurementGrade(c, chemistry));
+  const usable = cranks.filter((c) => isMeasurementGrade(c, chemistry, restedVoltsBefore(input.restedOcv ?? [], c.epochS)));
   const recent = usable.slice(0, 10);
   // Every reading is normalised to 25 °C AS IT IS READ, before any median or
   // spread is taken across them. See below for why the order matters.
@@ -1132,7 +1168,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   const soft: { r25: number; refusal: MeasurementRefusal }[] = [];
   for (const c of cranks) {
     if (soft.length >= 10) break;
-    const refusal = measurementRefusal(c, chemistry);
+    const refusal = measurementRefusal(c, chemistry, restedVoltsBefore(input.restedOcv ?? [], c.epochS));
     if (!refusal || (refusal.reason !== 'below-soc-gate' && refusal.reason !== 'rest-uncertain')) continue;
     if (c.flags & CFlag.NO_START) continue;               // rest-uncertain is checked after it, but be explicit
     if (c.tempC == null || !Number.isFinite(c.tempC) || c.vRest < MIN_REST_V) continue;
