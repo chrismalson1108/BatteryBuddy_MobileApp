@@ -319,7 +319,18 @@ export function chargeFigure(a: {
   nowS: number;
 }): ChargeFigure {
   const s = a.socState;
-  if (s?.anchored) {
+  // ⚠️ A STALE LOCAL ANCHOR MUST NOT OUTRANK A FRESHER SHARED ONE (cross-phone
+  // report, 2026-10-07). soc_state never syncs (store.ts's loadSocState has
+  // the why: sharing the live integrator would let whichever phone synced
+  // last overwrite the other's estimate mid-drive) - so a phone that has not
+  // connected in a while just keeps calling its last anchor "measured"
+  // forever, even once a newer rested reading from the SAME battery, synced
+  // from any OTHER phone's connection, is sitting in ocv_readings. Comparing
+  // ages costs nothing extra: a phone that is live right now has the newest
+  // anchor there is and keeps winning here; one that has drifted silently
+  // falls through to the shared tiers below, which read the newest thing
+  // every phone agrees on instead of this phone's private, aging count.
+  if (s?.anchored && !(a.lastRest && a.lastRest.ageS < s.secondsSinceAnchor)) {
     const q = socQuality(s);
     return { pct: pctOf(s.soc), kind: 'measured', label: q.label, detail: q.detail };
   }

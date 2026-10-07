@@ -210,6 +210,83 @@ describe('connecting on a fresh phone seeds through the same guard as the fleet 
   });
 });
 
+describe('secondsSinceAnchor is a wall-clock age, not a frozen runtime counter', () => {
+  // ⚠️ THE 2026-10-07 CROSS-PHONE FIX DEPENDS ON THIS. chargeFigure now defers
+  // to a newer synced rest when `lastRest.ageS < socState.secondsSinceAnchor`
+  // (estimation.ts). secondsSinceAnchor is only ever advanced inside stepSoc,
+  // which only runs on live BLE telemetry - so without this fix, a phone that
+  // disconnected right after anchoring and was not reopened for days would
+  // reload that anchor still reading ~0 s old, never defer, and keep showing
+  // its stale percentage as "measured" forever - precisely the bug the
+  // comparison exists to catch, reintroduced through the back door of a
+  // counter that stops advancing the moment nobody is listening.
+  const { loadStore } = require('../test-utils/storeHarness');
+  const { FakeTransport, FAKE_DEVICE_ID } = require('../test-utils/fakeTransport');
+  const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' };
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick(); };
+  let h: any;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    FakeTransport.reset();
+    h = loadStore();
+  });
+  afterEach(async () => { await h.dispose(); jest.useRealTimers(); });
+
+  test('a phone unopened for 20 hours after anchoring reloads a 20-hour-old anchor, not a few-seconds-old one', async () => {
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+
+    const base = Date.now();
+    const spy = jest.spyOn(Date, 'now');
+    // 241 quiet minutes crosses REST.goodSeconds (SETTLED_REST_S = 4 h): the
+    // last frame fully settles and hard re-anchors, resetting
+    // secondsSinceAnchor to 0.
+    for (let i = 1; i <= 241; i++) {
+      spy.mockReturnValue(base + i * 60_000);
+      fake.emitTelemetry({ amps: -0.05, volts: 12.6, flags: 0 });
+    }
+    await settle();
+    const anchored = h.useApp.getState().liveSoc;
+    expect(anchored.anchored).toBe(true);
+    expect(anchored.secondsSinceAnchor).toBe(0);
+
+    // Disconnect right here - saveSocState persists secondsSinceAnchor=0 with
+    // updated_at stamped at this instant - then the phone is not reopened for
+    // 20 hours. Nothing advances secondsSinceAnchor in that gap; stepSoc never
+    // runs without live telemetry.
+    await h.useApp.getState().disconnect();
+    spy.mockReturnValue(base + 241 * 60_000 + 20 * 3600 * 1000);
+
+    const persisted = await h.DB.loadSocState(FAKE_DEVICE_ID);
+    spy.mockRestore();
+    expect(persisted).not.toBeNull();
+    expect(persisted!.secondsSinceAnchor).toBeGreaterThanOrEqual(20 * 3600);
+    expect(persisted!.secondsSinceAnchor).toBeLessThan(20 * 3600 + 60);
+  });
+
+  test('a phone reloaded moments after disconnecting still reads its anchor as fresh', async () => {
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const base = Date.now();
+    const spy = jest.spyOn(Date, 'now');
+    for (let i = 1; i <= 241; i++) {
+      spy.mockReturnValue(base + i * 60_000);
+      fake.emitTelemetry({ amps: -0.05, volts: 12.6, flags: 0 });
+    }
+    await settle();
+    await h.useApp.getState().disconnect();
+    spy.mockReturnValue(base + 241 * 60_000 + 5_000); // five seconds later
+
+    const persisted = await h.DB.loadSocState(FAKE_DEVICE_ID);
+    spy.mockRestore();
+    expect(persisted!.secondsSinceAnchor).toBeLessThanOrEqual(5);
+  });
+});
+
 describe('a battery row whose chemistry the app has no curve for', () => {
   // ⚠️ THE TELEMETRY HANDLER WAS THE ONE CHEMISTRY CAST LEFT UNGUARDED. The
   // live-OCV row and the sync anchor refused a chemistry outside 0-3; stepSoc

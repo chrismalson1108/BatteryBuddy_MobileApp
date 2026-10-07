@@ -1133,7 +1133,19 @@ export async function loadSocState(deviceId: string): Promise<SocState | null> {
   if (!r) return null;
   return {
     soc: r.soc, confidence: r.confidence, restedSeconds: r.rested_seconds,
-    secondsSinceAnchor: r.seconds_since_anchor, driftAh: r.drift_ah,
+    // ⚠️ seconds_since_anchor IS A RUNTIME COUNTER, NOT A WALL-CLOCK ONE. It
+    // only advances inside stepSoc, which only runs on live BLE telemetry
+    // (store.ts's connectInner), so it freezes the instant the phone
+    // disconnects and simply resumes from that frozen value on reconnect -
+    // the gap spent disconnected is never counted. chargeFigure's cross-phone
+    // age comparison (2026-10-07) assumes this number IS the wall-clock age
+    // of the local anchor; without this, a phone that has been gone for days
+    // still reports an anchor only as old as its last CONNECTED session,
+    // which is exactly the case that comparison exists to catch. updated_at
+    // is the wall-clock instant this row was last written (saveSocState,
+    // below), so the gap since then is real elapsed time the counter missed.
+    secondsSinceAnchor: r.seconds_since_anchor + Math.max(0, nowS() - r.updated_at),
+    driftAh: r.drift_ah,
     // ⚠️ THE COLUMN DOES NOT EXIST YET, SO INFER IT RATHER THAN DEFAULT IT
     // true. A row persisted before this change could be the old hardcoded
     // 0.5/0.2 seed, and treating that as anchored would restore exactly the

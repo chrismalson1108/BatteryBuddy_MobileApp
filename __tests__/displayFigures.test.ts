@@ -132,4 +132,86 @@ describe('chargeFigure: always a number when there is anything to go on, and wha
     const f = chargeFigure({ socState: initialSocState(), reading: null, lastRest: null, chemistry: Chemistry.Flooded, nowS: NOW });
     expect(f.pct).toBeNull();
   });
+
+  /*
+   * Cross-phone report, 2026-10-07: two phones on the same board showed 81%
+   * ("Confirmed, Measured at rest") and 67% ("Rough") at the same moment.
+   * soc_state never syncs (store.ts), so the 67% phone was still quoting a
+   * coulomb count anchored days ago while a newer rested reading - from
+   * EITHER phone's connection - had long since synced into ocv_readings.
+   * These pin the fix: whichever anchor is actually newer wins.
+   */
+  test('a stale local anchor defers to a newer shared rest (the 2026-10-07 report)', () => {
+    const stale = { ...initialSocState(), soc: 0.665, confidence: 0.3, anchored: true, secondsSinceAnchor: 15 * 3600 };
+    const newerRest = { volts: 12.735, tempC: 25, ageS: 2 * 3600 };
+    const f = chargeFigure({ socState: stale, reading: null, lastRest: newerRest, chemistry: Chemistry.Flooded, nowS: NOW });
+    expect(f.kind).toBe('last-rest');
+    expect(f.pct).toBe(Math.round(socFromOcv(12.735, Chemistry.Flooded, 25) * 100));
+  });
+
+  test('a fresh local anchor still wins over an OLDER shared rest (the live phone keeps its own number)', () => {
+    const fresh = { ...initialSocState(), soc: 0.807, confidence: 0.9, anchored: true, secondsSinceAnchor: 60 };
+    const olderRest = { volts: 12.63, tempC: 25, ageS: 15 * 3600 };
+    const f = chargeFigure({ socState: fresh, reading: null, lastRest: olderRest, chemistry: Chemistry.Flooded, nowS: NOW });
+    expect(f).toEqual({ pct: 81, kind: 'measured', label: socQuality(fresh).label, detail: socQuality(fresh).detail });
+  });
+
+  test('a tie - the shared rest is exactly as old as the local anchor - keeps the local figure', () => {
+    const s = { ...initialSocState(), soc: 0.5, confidence: 0.9, anchored: true, secondsSinceAnchor: 3600 };
+    const tiedRest = { volts: 12.63, tempC: 25, ageS: 3600 };
+    const f = chargeFigure({ socState: s, reading: null, lastRest: tiedRest, chemistry: Chemistry.Flooded, nowS: NOW });
+    expect(f.kind).toBe('measured');
+  });
+
+  /*
+   * Chris, 2026-10-07: three more cases to pin before trusting the age
+   * comparison above: a battery that has never had a synced rest at all, a
+   * battery with no local anchor at all, and both anchors stale at once (so
+   * the fix is not just trading one staleness for another). The first two
+   * are the comparison's own null/false short-circuits; the third proves the
+   * comparison picks the LESS stale of the two rather than always deferring.
+   */
+  test('a battery that has never had ANY synced rest: lastRest is null, not a reading to compare against', () => {
+    // No other phone has ever connected to this board, so ocv_readings is
+    // empty and restedOcvForDisplay/settledPick both hand chargeFigure null.
+    // The comparison's `a.lastRest &&` guard must treat that as "nothing to
+    // defer to", not as an age of 0 that would beat any local anchor.
+    const stale = { ...initialSocState(), soc: 0.4, confidence: 0.15, anchored: true, secondsSinceAnchor: 9 * 86400 };
+    const f = chargeFigure({ socState: stale, reading: null, lastRest: null, chemistry: Chemistry.Flooded, nowS: NOW });
+    expect(f.kind).toBe('measured');
+    expect(f.pct).toBe(40);
+  });
+
+  test('no local anchor at all (never anchored on this phone): the comparison never runs, shared tiers answer as before', () => {
+    // socState null and socState unanchored are the two ways "no local
+    // anchor" shows up; the `s?.anchored` guard must short-circuit both
+    // before touching lastRest, regardless of how old or fresh lastRest is.
+    const freshRest = { volts: 12.735, tempC: 25, ageS: 600 };
+    expect(chargeFigure({ socState: null, reading: null, lastRest: freshRest, chemistry: Chemistry.Flooded, nowS: NOW }).kind)
+      .toBe('last-rest');
+    const unanchored = initialSocState();
+    expect(chargeFigure({ socState: unanchored, reading: null, lastRest: freshRest, chemistry: Chemistry.Flooded, nowS: NOW }).kind)
+      .toBe('last-rest');
+  });
+
+  test('both anchors are stale: the comparison still picks whichever is LESS old, not "stale shared" by default', () => {
+    // The local anchor (6 days) is staler than the shared rest (2 days): the
+    // shared one is the better of two bad options and wins, labelled with its
+    // own real age so nobody mistakes it for a current reading.
+    const localStaler = { ...initialSocState(), soc: 0.5, confidence: 0.1, anchored: true, secondsSinceAnchor: 6 * 86400 };
+    const sharedLessStale = { volts: 12.5, tempC: 25, ageS: 2 * 86400 };
+    const a = chargeFigure({ socState: localStaler, reading: null, lastRest: sharedLessStale, chemistry: Chemistry.Flooded, nowS: NOW });
+    expect(a.kind).toBe('last-rest');
+    expect(a.label).toBe('last rest, 2 d ago');
+
+    // Reversed: the shared rest (6 days) is staler than the local anchor (2
+    // days). The fresher one is the LOCAL anchor this time, and it must still
+    // win - "prefer the shared tier" would be exactly the new default staleness
+    // Chris is checking this is not.
+    const localLessStale = { ...initialSocState(), soc: 0.72, confidence: 0.2, anchored: true, secondsSinceAnchor: 2 * 86400 };
+    const sharedStaler = { volts: 12.3, tempC: 25, ageS: 6 * 86400 };
+    const b = chargeFigure({ socState: localLessStale, reading: null, lastRest: sharedStaler, chemistry: Chemistry.Flooded, nowS: NOW });
+    expect(b.kind).toBe('measured');
+    expect(b.pct).toBe(72);
+  });
 });
