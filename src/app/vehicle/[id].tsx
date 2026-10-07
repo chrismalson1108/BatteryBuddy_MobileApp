@@ -10,6 +10,7 @@ import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
+import { alternatorLowFloorV } from '../../domain/alerts';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
 import { lastReportedRestart } from '../../domain/lastRestart';
 import { currentCaveat } from '../../domain/currentCaveat';
@@ -1085,8 +1086,16 @@ function LiveCard({ telemetry, zeroed, restedSeconds }: {
   // here so the refusal is visible where the sentence is printed.
   const drainConcern = zeroed === 1 && liveDrainConcern({ amps, atRest, restedSeconds, zeroed: true });
   const caveat = atRest && amps != null ? currentCaveat(zeroed) : null;
+  // R4 (field data 2026-10-06): the same temperature compensation the
+  // alternator_low alert uses (domain/alerts.ts alternatorLowFloorV) - this
+  // card has no sustain window or current check (it is a live, instant
+  // readout, not a stored/notified alert), but showing the same amber
+  // "outside healthy band" caveat the moment a hot-afternoon charge voltage
+  // dips below an UNcompensated 13.6 V would be the same false alarm in a
+  // second place.
+  const lowFloor = alternatorLowFloorV(telemetry.tempC);
   const altBad = running && volts != null
-    && (volts < ALTERNATOR_OK.min || volts > ALTERNATOR_OK.max);
+    && (volts < lowFloor || volts > ALTERNATOR_OK.max);
 
   return (
     <Card>
@@ -1110,7 +1119,7 @@ function LiveCard({ telemetry, zeroed, restedSeconds }: {
       </Row>
       {altBad ? (
         <Caption style={{ marginTop: space.sm, color: t.watch }}>
-          Charging voltage is outside the healthy {ALTERNATOR_OK.min}–{ALTERNATOR_OK.max} V band.
+          Charging voltage is outside the healthy {lowFloor.toFixed(2)}–{ALTERNATOR_OK.max} V band.
         </Caption>
       ) : null}
       {drainConcern ? (

@@ -27,7 +27,7 @@ import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
 import { buildRests, latestBest, type Best } from '../domain/restReadings';
-import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, type AlertContext, type AlertKind } from '../domain/alerts';
+import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
@@ -1762,6 +1762,14 @@ function u32(v: number): Uint8Array {
 const alertFirstSeen = new Map<string, Partial<Record<AlertKind, number>>>();
 
 /**
+ * R4: mean amps while alternator_low's raw voltage condition has been
+ * observed, per vehicle, across passes - same in-memory-only lifetime as
+ * alertFirstSeen, and reset the same way (updateAmpsTracker resets whenever
+ * the condition drops out, mirroring updateFirstSeen).
+ */
+const alertAltLowAmps = new Map<string, AmpsTracker>();
+
+/**
  * Evaluate every vehicle against the alert rules and persist what fires.
  *
  * ⚠️ THE RULES HAD HYSTERESIS AND THE PASS THREW IT AWAY (W1-073). shouldClear
@@ -1810,9 +1818,17 @@ export async function runAlertPass(): Promise<number> {
       firmware: f.device.firmware,
       recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
     };
-    const firstSeen = updateFirstSeen(alertFirstSeen.get(f.vehicle.id) ?? {}, sustainObservations(base), now);
+    const observed = sustainObservations(base);
+    const firstSeen = updateFirstSeen(alertFirstSeen.get(f.vehicle.id) ?? {}, observed, now);
     alertFirstSeen.set(f.vehicle.id, firstSeen);
-    const ctx: AlertContext = { ...base, firstSeen };
+    // R4: accumulate amps into the same-window tracker only while
+    // alternator_low's raw voltage condition is actually observed, so it
+    // covers exactly the span firstSeen['alternator_low'] does.
+    const altLowAmps = updateAmpsTracker(
+      alertAltLowAmps.get(f.vehicle.id), observed.includes('alternator_low'), base.telemetry?.amps,
+    );
+    alertAltLowAmps.set(f.vehicle.id, altLowAmps);
+    const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps) };
     const candidates = evaluateAlerts(ctx);
     for (const c of candidates) {
       const id = await DB.raiseAlert({

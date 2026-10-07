@@ -929,4 +929,15 @@ describe('the unzeroed-channel caveat on every amp and amp-hour surface (W1-079)
     expect(live).toMatch(/currentCaveat\(/);
     expect(src).toMatch(/<LiveCard[^>]*zeroed=/);
   });
+  it('[source-text] LiveCard\'s altBad uses the temperature-compensated floor, not the flat 13.6 V (R4)', () => {
+    // Same reasoning as the alert this mirrors (domain/alerts.ts
+    // alternatorLowFloorV, pinned directly in alerts.test.ts) - a render
+    // harness would duplicate that coverage for a one-line expression, so
+    // this is pinned in the source instead, until APP-TEST-2's harness exists.
+    const fs = require('fs');
+    const src = fs.readFileSync(require.resolve('../src/app/vehicle/[id].tsx'), 'utf8');
+    const live = src.slice(src.indexOf('function LiveCard('));
+    expect(live).toMatch(/alternatorLowFloorV\(telemetry\.tempC\)/);
+    expect(live).not.toMatch(/volts < ALTERNATOR_OK\.min/);
+  });
 });

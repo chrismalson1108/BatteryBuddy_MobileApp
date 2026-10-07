@@ -9,7 +9,8 @@ import type { Telemetry } from '../src/device/contract';
 import { MIGRATIONS } from '../src/db/schema';
 import { SQL_LIST_OPEN } from '../src/db/alertSql';
 import {
-  evaluateAlerts, kindsToKeepOpen, updateFirstSeen, sustainObservations, type AlertContext,
+  evaluateAlerts, kindsToKeepOpen, updateFirstSeen, sustainObservations,
+  SUSTAIN_ALTERNATOR_LOW_S, ALTERNATOR_LOW_NOT_CHARGING_A, alternatorLowFloorV, type AlertContext,
 } from '../src/domain/alerts';
 import type { SocState } from '../src/domain/estimation';
 import {
@@ -225,26 +226,51 @@ describe('hysteresis: an open alert clears at its clear point, not its raise poi
  * ⚠️ SUSTAIN.alternator WAS DECLARED AND NEVER READ. A single out-of-band frame
  * raised the alert. It now needs the condition seen continuously for 60 s.
  */
-describe('alternator alerts need the condition sustained for 60 s', () => {
+describe('alternator alerts need the condition sustained', () => {
   const NOW = 1_800_000_000;
-  const low = telem(10, { volts: 13.4, flags: 0x01 | 0x04 });
+  // R4 (2026-10-06): alternator_low needs SUSTAIN_ALTERNATOR_LOW_S (10 min),
+  // not the shared 60 s, AND a mean current at or below
+  // ALTERNATOR_LOW_NOT_CHARGING_A over that window - amps 0.1 satisfies it.
+  const low = telem(0.1, { volts: 13.4, flags: 0x01 | 0x04 });
 
   it('is observed on the first pass but raises nothing', () => {
     expect(sustainObservations(ctx(low))).toEqual(['alternator_low']);
     const first = updateFirstSeen({}, sustainObservations(ctx(low)), NOW);
-    expect(kinds(low, undefined, { now: NOW, firstSeen: first })).not.toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen: first, altLowMeanAmps: 0.1 })).not.toContain('alternator_low');
     // And with no firstSeen at all (an unwired caller), never.
-    expect(kinds(low, undefined, { now: NOW })).not.toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, altLowMeanAmps: 0.1 })).not.toContain('alternator_low');
   });
 
-  it('raises once it was first seen 61 s earlier', () => {
-    expect(kinds(low, undefined, { now: NOW, firstSeen: { alternator_low: NOW - 61 } }))
+  it(`raises once it was first seen ${SUSTAIN_ALTERNATOR_LOW_S + 1} s earlier, with a qualifying mean current`, () => {
+    expect(kinds(low, undefined, {
+      now: NOW, firstSeen: { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S + 1) }, altLowMeanAmps: 0.1,
+    })).toContain('alternator_low');
+    expect(kinds(low, undefined, {
+      now: NOW, firstSeen: { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S - 1) }, altLowMeanAmps: 0.1,
+    })).not.toContain('alternator_low');
+  });
+
+  it('does NOT raise, however long sustained, once the mean current shows the battery gaining charge', () => {
+    // Exactly the field case (R4): 13.3-13.5 V on a hot afternoon while still
+    // taking +1.2 to +2.0 A - a temperature-compensated/smart charger, not a
+    // weak alternator.
+    const firstSeen = { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S + 1) };
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 1.5 })).not.toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: ALTERNATOR_LOW_NOT_CHARGING_A + 0.01 }))
+      .not.toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: ALTERNATOR_LOW_NOT_CHARGING_A }))
       .toContain('alternator_low');
-    expect(kinds(low, undefined, { now: NOW, firstSeen: { alternator_low: NOW - 59 } }))
+  });
+
+  it('an unknown mean current (nothing observed long enough yet) does not raise either', () => {
+    const firstSeen = { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S + 1) };
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: null }))
+      .not.toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen }))
       .not.toContain('alternator_low');
   });
 
-  it('alternator_high is gated the same way', () => {
+  it('alternator_high is gated the same way, still at 60 s and with no current requirement', () => {
     const high = telem(10, { volts: 15.3, flags: 0x01 | 0x04 });
     expect(kinds(high, undefined, { now: NOW, firstSeen: {} })).not.toContain('alternator_high');
     expect(kinds(high, undefined, { now: NOW, firstSeen: { alternator_high: NOW - 60 } }))
@@ -260,6 +286,44 @@ describe('alternator alerts need the condition sustained for 60 s', () => {
     expect(updateFirstSeen(c, ['alternator_low'], 460)).toEqual({ alternator_low: 460 });
     // Pure: the input is not mutated.
     expect(a).toEqual({ alternator_low: 100 });
+  });
+});
+
+describe('R4: the 13.6 V floor is temperature-compensated above 25 C', () => {
+  const NOW = 1_800_000_000;
+  const SUSTAINED_SINCE = { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S + 1) };
+
+  it('alternatorLowFloorV: flat below/at 25 C, -18 mV/C above it, floored at 13.0 V', () => {
+    expect(alternatorLowFloorV(25)).toBeCloseTo(13.6, 5);
+    expect(alternatorLowFloorV(0)).toBeCloseTo(13.6, 5);          // not raised when cold
+    expect(alternatorLowFloorV(null)).toBeCloseTo(13.6, 5);
+    expect(alternatorLowFloorV(45)).toBeCloseTo(13.6 - 0.018 * 20, 5);   // 13.24
+    expect(alternatorLowFloorV(200)).toBe(13.0);                  // never below the fault line
+  });
+
+  it('the exact field case: 13.38 V at 50 C, still gaining +1.5 A, must NOT raise', () => {
+    // 10-05 15:42 ("Only 13.38 V"), board 41-54 C, battery averaging +1.2 to
+    // +2.0 A over the window and finishing full.
+    const hot = telem(1.5, { volts: 13.38, tempC: 50, flags: 0x01 | 0x04 });
+    expect(alternatorLowFloorV(50)).toBeLessThan(13.38);
+    expect(sustainObservations(ctx(hot))).toEqual([]);             // not even a candidate
+    expect(kinds(hot, undefined, { now: NOW, firstSeen: SUSTAINED_SINCE, altLowMeanAmps: 1.5 }))
+      .not.toContain('alternator_low');
+  });
+
+  it('the same 13.38 V at 25 C, not gaining charge, DOES raise - the floor only moves above 25 C', () => {
+    const cool = telem(0.1, { volts: 13.38, tempC: 25, flags: 0x01 | 0x04 });
+    expect(sustainObservations(ctx(cool))).toEqual(['alternator_low']);
+    expect(kinds(cool, undefined, { now: NOW, firstSeen: SUSTAINED_SINCE, altLowMeanAmps: 0.1 }))
+      .toContain('alternator_low');
+  });
+
+  it('shouldClear uses the same compensated floor, so a hot day does not need an uncompensated 13.75 V to clear', () => {
+    const { shouldClear } = require('../src/domain/alerts');
+    const hotClearing = ctx(telem(0.1, { volts: 13.45, tempC: 50, flags: 0x01 | 0x04 }));
+    // 13.45 V is below the flat 13.75 V clear point but above the
+    // compensated one (13.24 + 0.15 = 13.39) at 50 C.
+    expect(shouldClear('alternator_low', hotClearing)).toBe(true);
   });
 });
 
