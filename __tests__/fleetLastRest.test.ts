@@ -81,3 +81,44 @@ function socFromOcvAt(volts: number): number {
   const { Chemistry } = require('../src/device/contract');
   return socFromOcv(volts, Chemistry.Flooded, 25);
 }
+
+
+test.each([3900, 14400, 43200])('R3 fleet only admits a loaded crank from a qualified %i-second rest', async (restedS) => {
+  const vid = await h.DB.createVehicle({ name: 'Car' });
+  const bid = await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_cca: 625 });
+  await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+  const at = Math.floor(Date.now() / 1000) - 60;
+  await h.DB.recordOcv(FAKE_DEVICE_ID, { epochS: at - 1000, volts: 12.6, tempC: 25, soc: null, restedS });
+  await h.DB.insertCranks(FAKE_DEVICE_ID, bid, [{ seq: 1, uptimeMs: 0, epochS: at,
+    vRest: 12.407, vMin: 8, iPeak: -600, durationMs: 1600, rInt: 0.007,
+    ccaEst: 500, tempC: 25, sampleCount: 6000, flags: 0, bucketMs: 0.256 } as any]);
+  await h.useApp.getState().refreshFleet();
+  expect(h.useApp.getState().fleet[0].soh?.cranksUsable).toBe(restedS >= 14400 ? 1 : 0);
+});
+
+
+test('R4 real alert pass raises once, clears on sustained charging, ignores hot positive-current drive', async () => {
+  const vid = await h.DB.createVehicle({ name: 'Car' });
+  await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+  await h.useApp.getState().refreshFleet();
+  const start = Date.now();
+  const clock = jest.spyOn(Date, 'now');
+  const pass = async (seconds: number, amps: number, volts = 13.3, tempC = 25) => {
+    clock.mockReturnValue(start + seconds * 1000);
+    h.useApp.setState({ activeDeviceId: FAKE_DEVICE_ID, telemetry: {
+      volts, amps, tempC, flags: 1, uptimeMs: seconds * 1000, receivedAt: start + seconds * 1000,
+      soc: null, soh: null, netAh: 0, crankCount: 0,
+    } });
+    await h.store.runAlertPass();
+    return (await h.DB.listAlerts(false)).filter((a) => a.kind === 'alternator_low');
+  };
+  try {
+    for (let t = 0; t < 600; t += 120) expect(await pass(t, -1)).toHaveLength(0);
+    expect(await pass(600, -1)).toHaveLength(1);
+    // All observed current is still averaged, so recovery is not instantaneous.
+    expect(await pass(720, 1.5)).toHaveLength(1);
+    for (let t = 840; t <= 2400; t += 120) await pass(t, 1.5);
+    expect(await pass(2520, 1.5)).toHaveLength(0);
+    for (let t = 2640; t <= 3840; t += 120) expect(await pass(t, 1.5, 13.38, 50)).toHaveLength(0);
+  } finally { clock.mockRestore(); }
+});

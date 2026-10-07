@@ -8,7 +8,7 @@ import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore } from '../../domain/estimation';
+import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
@@ -56,6 +56,7 @@ export default function VehicleScreen() {
   const [lastWave, setLastWave] = useState<WaveformPoint[] | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
+  const [batteryStartS, setBatteryStartS] = useState<number | null>(null);
   const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
   const [restSamples, setRestSamples] = useState<DB.SampleRow[]>([]);
   const [boardOcv, setBoardOcv] = useState<Awaited<ReturnType<typeof DB.listBoardOcv>>>([]);
@@ -99,6 +100,7 @@ export default function VehicleScreen() {
     const rows = await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null);
     setCranks(rows);
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
+    setBatteryStartS(summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null);
     setOcv(await DB.listOcv(deviceId, 0, 200));
     setRawState(await DB.latestEstimatorState(deviceId));
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
@@ -130,6 +132,9 @@ export default function VehicleScreen() {
     () => latestBest(buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads })),
     [restSamples, boardOcv, ocv, boardReads],
   );
+
+  // All hooks must run even while the fleet is loading or being archived.
+  const restedOcv = useMemo(() => qualifiedRestedAnchors(ocv, batteryStartS), [ocv, batteryStartS]);
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -178,10 +183,9 @@ export default function VehicleScreen() {
   // taken cold, or on a half-flat battery, measures those conditions rather
   // than the battery's health - feeding one into the comparison would put a
   // seasonal artefact next to a real number under a heading about accuracy.
-  // R3: ocv is every rested-voltage anchor this phone holds for the board, so
+  // R3: qualified anchors exclude early predictions and previous batteries, so
   // the gate can use the last TRUE rest before each crank rather than that
   // crank's own vRest (read with the key on, 140-200 mV low on a morning start).
-  const restedOcv = useMemo(() => ocv.map((r) => ({ epochS: r.epoch_s, volts: r.volts })), [ocv]);
   const gradeCranks = cranks.filter((c) => isMeasurementGrade(c, chem, restedVoltsBefore(restedOcv, c.epochS)));
   const lastGradeCrank = gradeCranks.length ? gradeCranks[0] : null;
 

@@ -1205,13 +1205,20 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // whatever it does not find locally, so a deletion that has not been pushed
   // is silently undone on the very next sync. Marking deleted_at is also what
   // stops a SECOND device resurrecting it.
+  const failures: string[] = [];
   const tombstones = await DB.pendingTombstones();
   for (const vid of tombstones) {
-    const { error } = await sb.from('vehicles')
-      .update({ deleted_at: Math.floor(Date.now() / 1000) }).eq('id', vid);
-    // Only forget the tombstone once the cloud has accepted it. A failure here
-    // must leave it pending, or the deletion is lost and the vehicle returns.
-    if (!error) await DB.clearTombstone(vid);
+    try {
+      const { error } = await sb.from('vehicles')
+        .update({ deleted_at: Math.floor(Date.now() / 1000) }).eq('id', vid);
+      if (error) throw new Error(error.message);
+      // Only forget a deletion after acceptance. Include refusals in the
+      // same failure list as uploads so JWT expiry gets the bounded retry,
+      // and a permanent refusal cannot masquerade as a successful sync.
+      await DB.clearTombstone(vid);
+    } catch (e: any) {
+      failures.push(`vehicle deletion: ${e?.message ?? String(e)}`);
+    }
   }
 
   /* ------------------------------ push ------------------------------ */
@@ -1225,7 +1232,6 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // Only real boards. The simulator's rows and any ghost row stay local.
   const devices = pushableDevices(await DB.listDevices());
   const pushable = new Set(devices.map((d) => d.device_id));
-  const failures: string[] = [];
   let pushedVehicles = 0;
 
   // ⚠️ THE PER-VEHICLE LOOP BELOW LEARNED THIS LESSON AND THESE NEVER DID.

@@ -105,3 +105,50 @@ describe('syncToCloud retries once, after a refresh, on a JWT-expired failure', 
     expect(r.skipped).toBe('No cloud session');
   });
 });
+
+
+describe('JWT retry includes pending deletion tombstones', () => {
+  async function pendingDelete() {
+    const cloud = new FakeSupabase({ userId: OWNER });
+    const { sync, DB } = load(cloud);
+    cloud.seed('vehicles', [{ id: 'deleted-car', owner_id: OWNER, name: 'Deleted', deleted_at: null }]);
+    await DB.setSyncOwner(OWNER);
+    await DB.tombstoneVehicle('deleted-car');
+    return { cloud, sync, DB };
+  }
+
+  test('an expired deletion retries once and clears the tombstone only on acceptance', async () => {
+    const { cloud, sync, DB } = await pendingDelete();
+    const refresh = jest.spyOn(cloud.auth, 'refreshSession');
+    cloud.fail('vehicles', 'update', 'JWT expired');
+    const r = await sync.syncToCloud();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(cloud.log('vehicles', 'update')).toHaveLength(2);
+    expect(r.skipped).toBeUndefined();
+    expect(await DB.pendingTombstones()).toEqual([]);
+    expect(cloud.rows('vehicles')[0].deleted_at).not.toBeNull();
+    expect(await DB.listAllVehicles()).toEqual([]);
+  });
+
+  test.each(['JWT expired', 'new row violates row-level security policy'])('%s stays pending, reported, and never resurrected', async (message) => {
+    const { cloud, sync, DB } = await pendingDelete();
+    const refresh = jest.spyOn(cloud.auth, 'refreshSession');
+    cloud.fail('vehicles', 'update', message, 3);
+    const r = await sync.syncToCloud();
+    expect(refresh).toHaveBeenCalledTimes(message === 'JWT expired' ? 1 : 0);
+    expect(cloud.log('vehicles', 'update')).toHaveLength(message === 'JWT expired' ? 2 : 1);
+    expect(r.skipped).toContain(message);
+    expect(await DB.pendingTombstones()).toEqual(['deleted-car']);
+    expect(await DB.listAllVehicles()).toEqual([]);
+  });
+
+  test('a refresh failure does not loop or acknowledge a refused deletion', async () => {
+    const { cloud, sync, DB } = await pendingDelete();
+    const refresh = jest.spyOn(cloud.auth, 'refreshSession').mockRejectedValue(new Error('network unavailable'));
+    cloud.fail('vehicles', 'update', 'JWT expired', 3);
+    const r = await sync.syncToCloud();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(r.skipped).toContain('JWT expired');
+    expect(await DB.pendingTombstones()).toEqual(['deleted-car']);
+  });
+});
