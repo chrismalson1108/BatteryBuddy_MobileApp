@@ -19,6 +19,41 @@ section Z for the current state.
 
 ---
 
+## B48. JS build 48 released over the air, 2026-10-07
+
+Chris: "pull the changes done to the main mobile app and fix everything and
+push the updates live".
+
+**What shipped (OTA to build 8, runtime ae8ceabe...):** R1-R6 as built on
+2026-10-07 (cloud sessions, PRs #25 and the data-review merge), plus this pass:
+- R2's display half: `latestSettledBest` (restReadings.ts). The vehicle card,
+  the rests list header and the fleet's "last rest" quote the last rest that
+  SETTLED; a newer rest still settling is named under it, and no percentage is
+  printed from surface charge. The seed is unchanged (newest rest, 'direct' only).
+- R3's log half: `preCrankRestReading` + store `preCrankLogAnchors`. The
+  stored-row anchors alone could not help Lukesmobile (it wakes every 2 h, so
+  no 4 h+ row is ever written: of #21/#23/#29/#35 only #23 had one). Each crank
+  the gate would refuse now also gets the settled reading of the rest it ended,
+  read from the log once and cached (#21: 12.567 V 90 s before the key, against
+  v_rest 12.389 V). The vehicle screen grades its list with the store's anchors.
+
+**Taken off main, not lost - Expo SDK 58 (PR #26 + f620069 + 84549c2):** parked
+on branch `sdk-58` by commit "Park the Expo SDK 58 upgrade..." on main. Why:
+every installed copy is SDK 57, so nothing on an SDK 58 main could ship over the
+air; 58 is a prerelease (npm `latest` is 57.0.27, 58 is on `next`) and pulls
+react-native 0.88.0-rc.3; CI was red since the merge (tsc). The iOS 27 launch
+crash it fixes applies to builds made with the iOS 27 SDK (Xcode 27); build 8
+was built with Xcode 26. **Needed before the first native build made with
+Xcode 27.** To re-land once Expo marks 58 stable: `git revert` the park commit,
+then fix the tsc errors CI reports.
+
+**Closed, not merged - PR #27** ("AsyncStorage.removeMany does not exist"):
+wrong for both lines. The live line (async-storage 2.2.0) already calls
+`multiRemove`; `removeMany` only appeared with the 3.1.1 bump on SDK 58, where
+3.x renamed it (3.1.1 has `removeMany` and no `multiRemove`).
+
+---
+
 ## R. Data review after the 10-03..10-06 drives (Lukesmobile), 2026-10-06
 
 Chris: "can you look at the updated data we got from the drives, app data,
@@ -102,6 +137,10 @@ later.
 > this app fix independently neutralises the harm either way (a reading that
 > hasn't genuinely rested 4 h is never trusted as an anchor regardless of
 > how it was classified). Tests: `__tests__/fleetLastRest.test.ts`.
+>
+> **Status 2026-10-07, release pass: display half BUILT (build 48).** The card,
+> the rests list header and the fleet's "last rest" still quoted a reading
+> still settling (`latestBest`); they now use `latestSettledBest`. See B48.
 
 ### R3. Morning cranks refused by the charge gate on a loaded rest voltage. APP.
 #35 (10-05 11:27, v_rest 12.407 V -> "69.5%") refused "battery under 70% charge",
@@ -119,6 +158,11 @@ on (2-4 A), 140-200 mV low. Fix: gate on the last rested reading, not v_rest.
 > battery baselining), and vehicle/[id].tsx's own grading (the detail
 > screen's comparison panel). Tests: `__tests__/sohAdmission.test.ts`'s R3
 > describe block.
+>
+> **Status 2026-10-07, release pass: log half BUILT (build 48).** The stored
+> anchors above exist only for rests of 4 h+ with no wake-up, which
+> Lukesmobile never has - only #23 of the four had one. The gate now also uses
+> each refused crank's own pre-crank settled reading from the log. See B48.
 
 ### R4. alternator_low is a false alarm on hot afternoons. APP.
 - Raised 10-05 15:42 ("Only 13.38 V ... The battery is not being refilled"), and 5 times on 09-28/09-29. Charging sat at 13.3-13.5 V only on hot afternoon

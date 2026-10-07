@@ -17,7 +17,7 @@ import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest } from '../../domain/restReadings';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest } from '../../domain/restReadings';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -128,13 +128,27 @@ export default function VehicleScreen() {
   // rebuilt from a day of samples; they only change when a load lands.
   // Build 47: the reading that counts - the latest one off the battery once
   // it has sat 4 hours, else the board's 65-minute reading (restReadings.ts).
-  const newestRest = useMemo(
-    () => latestBest(buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads })),
+  const rests = useMemo(
+    () => buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads }),
     [restSamples, boardOcv, ocv, boardReads],
   );
+  const newestRest = useMemo(() => latestBest(rests), [rests]);
+  // ⚠️ THE HEADLINE AND THE CHARGE FALLBACK QUOTE A SETTLED READING (R2). In
+  // the hours after a drive the newest rest is still settling - surface
+  // charge, 12.778 V "100%" on Lukesmobile 1.3 h after a hot drive - so the
+  // card leads with the last rest that settled and says the newer one is
+  // still settling, rather than printing surface charge as the charge.
+  const settledRest = useMemo(() => latestSettledBest(rests), [rests]);
 
   // All hooks must run even while the fleet is loading or being archived.
-  const restedOcv = useMemo(() => qualifiedRestedAnchors(ocv, batteryStartS), [ocv, batteryStartS]);
+  // R3: the store's anchors when it has them - they add each refused crank's
+  // own settled pre-crank reading from the log - so this list grades cranks
+  // exactly as the health figure above it did.
+  const storeAnchors = summary?.crankAnchors;
+  const restedOcv = useMemo(
+    () => storeAnchors ?? qualifiedRestedAnchors(ocv, batteryStartS),
+    [storeAnchors, ocv, batteryStartS],
+  );
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -168,8 +182,8 @@ export default function VehicleScreen() {
     reading: isLive && telemetry && telemetry.volts != null
       ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC }
       : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c } : null,
-    lastRest: newestRest
-      ? { volts: newestRest.best.volts, tempC: newestRest.best.tempC, ageS: nowS - newestRest.best.atS }
+    lastRest: settledRest
+      ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS }
       : restedOcvForDisplay(ocv, nowS),
     chemistry: chem,
     nowS,
@@ -243,9 +257,15 @@ export default function VehicleScreen() {
     ? lastReportedRestart(device, Math.floor(Date.now() / 1000))?.text ?? null
     : null;
 
-  const restedForDisplay = newestRest
-    ? { volts: newestRest.best.volts, tempC: newestRest.best.tempC, ageS: nowS - newestRest.best.atS }
+  const restedForDisplay = settledRest
+    ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS }
     : restedOcvForDisplay(ocv, nowS);
+  // The card's headline: the last settled rest, else (nothing has settled in
+  // the window) the newest one, labelled 'still settling' by its own hint.
+  // A newer rest still settling is named under it, not hidden.
+  const shownRest = settledRest ?? newestRest;
+  const settlingNow = newestRest && shownRest && newestRest.rest.id !== shownRest.rest.id
+    && newestRest.best.kind === 'settling' ? newestRest : null;
 
   // ⚠️ THE PROMPT USED TO COUNT WHAT WOULD BE LOST, BECAUSE THINGS WERE LOST.
   // It now counts what is KEPT. Archiving touches one column on the vehicle
@@ -604,38 +624,50 @@ export default function VehicleScreen() {
             </Pressable>
           )}
         />
-        <Card onPress={newestRest && deviceId ? () => router.push(`/rest/${deviceId}:${newestRest.rest.id}`) : undefined}>
-          {newestRest ? (
+        <Card onPress={shownRest && deviceId ? () => router.push(`/rest/${deviceId}:${shownRest.rest.id}`) : undefined}>
+          {shownRest ? (
             <>
               <Row gap={space.lg}>
-                <Stat label="Latest" value={newestRest.best.volts.toFixed(3)} unit="V" />
+                <Stat label="Latest" value={shownRest.best.volts.toFixed(3)} unit="V" />
                 {/* ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NEVER READ FROM A
                     STORED soc (A08). impliedSocPct is the isChemistry() boundary:
                     an unknown chemistry byte renders '—', not a throw mid-render. */}
+                {/* ⚠️ NO PERCENTAGE FOR A READING STILL SETTLING, as on the rests
+                    list: an hour or two after a drive the terminal sits
+                    100-200 mV high and the curve calls it 100 %. */}
                 {(() => {
-                  const implied = chemOk ? impliedSocPct(newestRest.best.volts, chem, newestRest.best.tempC) : null;
+                  const settling = shownRest.best.kind === 'settling';
+                  const implied = chemOk && !settling ? impliedSocPct(shownRest.best.volts, chem, shownRest.best.tempC) : null;
                   return (
                     <Stat
                       label="Implies"
                       value={implied != null ? implied.toString() : '—'}
                       unit={implied != null ? '%' : undefined}
-                      hint={implied != null ? 'charge, from voltage alone (BCI curve)' : 'chemistry unknown'}
+                      hint={settling ? 'not yet - it reads high until it settles'
+                        : implied != null ? 'charge, from voltage alone (BCI curve)' : 'chemistry unknown'}
                     />
                   );
                 })()}
                 <Stat
                   label="Rested"
-                  value={newestRest.best.restedS != null ? hoursText(newestRest.best.restedS).replace(' h', '') : '—'}
-                  unit={newestRest.best.restedS != null ? 'h' : undefined}
-                  hint={newestRest.best.kind === 'direct' ? 'settled'
-                    : newestRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
+                  value={shownRest.best.restedS != null ? hoursText(shownRest.best.restedS).replace(' h', '') : '—'}
+                  unit={shownRest.best.restedS != null ? 'h' : undefined}
+                  hint={shownRest.best.kind === 'direct' ? 'settled'
+                    : shownRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
                 />
               </Row>
-              <Caption style={{ marginTop: space.sm }}>{newestRest.best.label} · {clock(newestRest.best.atS)}</Caption>
-              {newestRest.rest.check ? (
+              <Caption style={{ marginTop: space.sm }}>{shownRest.best.label} · {clock(shownRest.best.atS)}</Caption>
+              {settlingNow ? (
                 <Caption style={{ marginTop: 2 }}>
-                  {`The 65-minute reading was ${newestRest.rest.check.predicted.volts!.toFixed(3)} V; the battery read `
-                    + `${Math.abs(newestRest.rest.check.deltaMv).toFixed(0)} mV ${newestRest.rest.check.deltaMv < 0 ? 'lower' : 'higher'} later.`}
+                  {`Driven since. Parked ${hoursText(settlingNow.best.restedS ?? 0)} now at `
+                    + `${settlingNow.best.volts.toFixed(3)} V, still settling: a battery reads high for a few hours `
+                    + 'after a drive, so the last settled reading stays here until this one settles.'}
+                </Caption>
+              ) : null}
+              {shownRest.rest.check ? (
+                <Caption style={{ marginTop: 2 }}>
+                  {`The 65-minute reading was ${shownRest.rest.check.predicted.volts!.toFixed(3)} V; the battery read `
+                    + `${Math.abs(shownRest.rest.check.deltaMv).toFixed(0)} mV ${shownRest.rest.check.deltaMv < 0 ? 'lower' : 'higher'} later.`}
                 </Caption>
               ) : null}
               <Caption style={{ marginTop: space.sm, color: t.accent }}>Every reading in this rest, and how it was worked out ›</Caption>

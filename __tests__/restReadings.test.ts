@@ -16,7 +16,8 @@
  * Every rule here has a control that fails when the rule is removed.
  */
 import {
-  boardVerdict, buildRests, latestBest, logWindows, noReadingReason, ocvExtrapolate, parkedPeriods,
+  boardVerdict, buildRests, latestBest, latestSettledBest, logWindows, noReadingReason, ocvExtrapolate, parkedPeriods,
+  preCrankRestReading, PRE_CRANK_MAX_GAP_S,
   restSummaryLine, TRUE_REST_S, WINDOWS_END_S, type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv,
 } from '../src/domain/restReadings';
 import { OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN } from '../src/domain/ocvFit';
@@ -296,5 +297,105 @@ describe('splitting the log', () => {
     const [r] = buildRests({ log, board: [], stored: [] });
     expect(r.best!.atS - t0).toBe(5 * 3600);          // the last reading before the wake-up
     expect(r.best!.volts).toBe(12.60);
+  });
+});
+
+/**
+ * R2 (field data 2026-10-06): in the hours after a drive the newest rest is
+ * still settling - surface charge, 12.778 V "100%" on Lukesmobile 1.3 h after
+ * a hot drive. latestBest returns it, honestly labelled; latestSettledBest is
+ * what a headline or a "last rest" charge figure may quote instead.
+ */
+describe('latestSettledBest: never a reading still settling', () => {
+  const T0 = 1_791_000_000;
+  /** Parked `hours` from `t0`: 10 s rows for 70 min, then a row a minute. */
+  const park = (t0: number, hours: number, v: (s: number) => number): RestLogRow[] => {
+    const rows: RestLogRow[] = [];
+    for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) {
+      rows.push({ epoch_s: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, temp_c: 30 });
+    }
+    return rows;
+  };
+  const drive = (t0: number, mins: number): RestLogRow[] => {
+    const rows: RestLogRow[] = [];
+    for (let s = 0; s <= mins * 60; s += 10) rows.push({ epoch_s: t0 + s, volts: 14.1, amps: 15, temp_c: 40 });
+    return rows;
+  };
+  // Rest A settles to 12.60 V over five hours: a direct reading at 4 h+.
+  const restA = park(T0, 5, (s) => 12.60 + 0.06 * Math.exp(-s / 1800));
+  const driveEnd = T0 + 5 * 3600 + 60 + 20 * 60;
+  // Rest B, after the drive, falls in a straight line - the board's rules
+  // refuse that curve (not slowing), so it has no 65-minute reading, and two
+  // hours in, its direct reading is too early to count: 'settling'.
+  const restB = (hours: number) => park(driveEnd + 10, hours, (s) => 12.78 - 0.015 * (s / 3600));
+  const rests = (hoursB: number) => buildRests({
+    log: [...restA, ...drive(T0 + 5 * 3600 + 60, 20), ...restB(hoursB)], board: [], stored: [], reads: [],
+  });
+
+  test('two hours after the drive: latestBest is the settling rest, latestSettledBest the one before it', () => {
+    const rs = rests(2);
+    const newest = latestBest(rs)!;
+    expect(newest.best.kind).toBe('settling');
+    expect(newest.best.volts).toBeGreaterThan(12.74);
+    const settled = latestSettledBest(rs)!;
+    expect(settled.best.kind).toBe('direct');
+    expect(settled.rest.startS).toBeLessThan(newest.rest.startS);
+    expect(settled.best.volts).toBeCloseTo(12.60, 2);
+  });
+
+  test('control: once the new rest has sat 4 h it is the one that counts', () => {
+    const rs = rests(4.5);
+    const settled = latestSettledBest(rs)!;
+    expect(settled.best.kind).toBe('direct');
+    expect(settled.rest.id).toBe(latestBest(rs)!.rest.id);
+  });
+
+  test('control: with nothing settled in the window there is no settled pick', () => {
+    const only = buildRests({ log: [...drive(T0, 20), ...park(T0 + 20 * 60 + 10, 2, (s) => 12.78 - 0.015 * (s / 3600))], board: [], stored: [], reads: [] });
+    expect(latestBest(only)!.best.kind).toBe('settling');
+    expect(latestSettledBest(only)).toBeNull();
+  });
+});
+
+/**
+ * R3, the log half (field data 2026-10-06): Lukesmobile's morning crank #21
+ * (10-02 10:38:20 CDT) read v_rest 12.389 V with the key on - "under 70 %" -
+ * after the car had sat 10.8 h. The log has the battery quiet at 12.567 V
+ * ninety seconds earlier, before the door and the key.
+ */
+describe('preCrankRestReading: the settled reading of the rest a crank ended', () => {
+  const C21 = iso('2026-10-02T15:38:20');
+  const log = rowsOf(LUKE.log);
+  const restsUntil = (t: number) => buildRests({ log: log.filter((x) => x.epoch_s < t), board: [], stored: [], reads: [] });
+
+  test('#21: the quiet reading before the key went on, not the loaded v_rest', () => {
+    const r = preCrankRestReading(restsUntil(C21), C21)!;
+    expect(r).not.toBeNull();
+    expect(r.volts).toBeCloseTo(12.567, 3);
+    expect(C21 - r.atS).toBeLessThan(120);
+    expect(r.volts - 12.3886).toBeGreaterThan(0.15);
+  });
+
+  test('control: a rest that has not sat 4 h gives nothing (a crank 1.7 h after the engine stopped)', () => {
+    const t = iso('2026-10-02T06:30:00');
+    expect(restsUntil(t)[0].best?.kind).not.toBe('direct');
+    expect(preCrankRestReading(restsUntil(t), t)).toBeNull();
+  });
+
+  test('control: a settled reading more than PRE_CRANK_MAX_GAP_S before the crank gives nothing', () => {
+    const cut = iso('2026-10-02T11:00:00');
+    const rests = buildRests({ log: log.filter((x) => x.epoch_s < cut), board: [], stored: [], reads: [] });
+    expect(rests[0].best?.kind).toBe('direct');
+    expect(preCrankRestReading(rests, cut + 60)).not.toBeNull();
+    expect(preCrankRestReading(rests, rests[0].best!.atS + PRE_CRANK_MAX_GAP_S + 60)).toBeNull();
+  });
+
+  test('control: a rest the engine already ended is not the one this crank ended', () => {
+    // The whole fixture: #21's drive runs to the end of the log, so the
+    // 10.8 h rest is closed by the engine, not open at this "crank".
+    const all = buildRests({ log, board: [], stored: [], reads: [] });
+    const t = log[log.length - 1].epoch_s + 60;
+    expect(all.find((x) => x.startS < t)!.endedByEngine).toBe(true);
+    expect(preCrankRestReading(all, t)).toBeNull();
   });
 });

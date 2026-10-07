@@ -6,7 +6,7 @@ import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
 import {
-  clock, latestBest, noReadingReason, restSummaryLine, TRUE_REST_S, type Rest,
+  clock, hoursText, latestBest, latestSettledBest, noReadingReason, restSummaryLine, TRUE_REST_S, type Rest,
 } from '../../domain/restReadings';
 import { loadRests } from '../../lib/restsData';
 import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
@@ -60,7 +60,13 @@ export default function RestsScreen() {
     );
   }
 
-  const now = latestBest(rests);
+  // ⚠️ THE HEADER QUOTES A SETTLED READING (R2), like the rows below that
+  // mute a settling one: after a drive the newest rest is surface charge. A
+  // newer rest still settling is named under the header instead.
+  const newest = latestBest(rests);
+  const now = latestSettledBest(rests) ?? newest;
+  const settlingNow = newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
+  const nowSettling = now?.best.kind === 'settling';
   const pct = (v: number, tempC: number | null) => impliedSocPct(v, chem, tempC);
   const trend: TrendPoint[] = rests
     .filter((r) => r.best)
@@ -85,10 +91,16 @@ export default function RestsScreen() {
                 <Caption>The reading that counts now</Caption>
                 <Row style={{ alignItems: 'baseline', marginTop: 4 }} gap={space.sm}>
                   <Text style={[T.title, { color: t.text, fontVariant: ['tabular-nums'] }]}>{now.best.volts.toFixed(3)} V</Text>
-                  {pct(now.best.volts, now.best.tempC) != null
+                  {!nowSettling && pct(now.best.volts, now.best.tempC) != null
                     ? <Body dim>{pct(now.best.volts, now.best.tempC)}% charge</Body> : null}
                 </Row>
                 <Caption style={{ marginTop: 2 }}>{now.best.label} · {clock(now.best.atS)}</Caption>
+                {settlingNow ? (
+                  <Caption style={{ marginTop: 2 }}>
+                    {`Driven since. Parked ${hoursText(settlingNow.best.restedS ?? 0)} now at `
+                      + `${settlingNow.best.volts.toFixed(3)} V, still settling - this stays the reading that counts until that one settles.`}
+                  </Caption>
+                ) : null}
                 <Caption style={{ marginTop: space.sm }}>
                   The monitor predicts the resting voltage 65 minutes after the car stops. The battery keeps settling for
                   hours after that, so once it has sat for 4 hours the latest reading off the battery counts instead.
