@@ -23,6 +23,7 @@ import {
   restConfidence,
   socFromOcv,
   REST,
+  SETTLED_REST_S,
 } from './chemistry';
 
 /* ------------------------------------------------------------------ *
@@ -685,6 +686,17 @@ export type MeasurementRefusal =
  */
 export interface RestedAnchor { epochS: number; volts: number }
 
+/** Stored predictions are not true rests; never borrow a previous battery's anchor. */
+export function qualifiedRestedAnchors(
+  rows: { epoch_s: number; volts: number; rested_s: number | null }[],
+  batteryStartS: number | null = null,
+): RestedAnchor[] {
+  return rows.filter((r) => Number.isFinite(r.epoch_s) && r.epoch_s > 0
+    && Number.isFinite(r.volts) && (r.rested_s ?? 0) >= SETTLED_REST_S
+    && (batteryStartS == null || r.epoch_s >= batteryStartS))
+    .map((r) => ({ epochS: r.epoch_s, volts: r.volts }));
+}
+
 /**
  * The newest rested-voltage anchor strictly before `epochS`, or null.
  *
@@ -699,10 +711,15 @@ export interface RestedAnchor { epochS: number; volts: number }
  * handful of OCV rows a vehicle accumulates.
  */
 export function restedVoltsBefore(anchors: RestedAnchor[], epochS: number | null): number | null {
-  if (epochS == null) return null;
+  if (epochS == null || !Number.isFinite(epochS)) return null;
   let best: RestedAnchor | null = null;
   for (const a of anchors) {
-    if (a.epochS < epochS && Number.isFinite(a.volts) && (!best || a.epochS > best.epochS)) best = a;
+    // A high reading days ago cannot exonerate a battery discharged since.
+    // Reuse the stored-SOC seed's 12 h ceiling; this is a bound, not proof
+    // that no load occurred between the rest and this crank.
+    const age = epochS - a.epochS;
+    if (age > 0 && age <= MAX_OCV_SEED_AGE_S && Number.isFinite(a.volts)
+        && (!best || a.epochS > best.epochS)) best = a;
   }
   return best ? best.volts : null;
 }

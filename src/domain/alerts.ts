@@ -420,13 +420,13 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
         // cannot yet characterise (null - not enough of the window observed)
         // must not raise the alert either.
         const meanA = ctx.altLowMeanAmps;
-        if (meanA != null && meanA <= ALTERNATOR_LOW_NOT_CHARGING_A) {
+        if (meanA != null && Number.isFinite(meanA) && meanA <= ALTERNATOR_LOW_NOT_CHARGING_A) {
           const mins = Math.round(SUSTAIN_ALTERNATOR_LOW_S / 60);
           out.push({
             kind: 'alternator_low',
             severity: 'warn',
             title: `${v}: charging system is undercharging`,
-            body: `${volts.toFixed(2)} V with the engine running, averaging ${meanA.toFixed(1)} A over the last ${mins} min — not gaining charge. A healthy alternator this warm would still hold at least ${alternatorLowFloorV(t.tempC).toFixed(2)} V.`,
+            body: `${volts.toFixed(2)} V with the engine running, averaging ${meanA.toFixed(1)} A across observations spanning at least ${mins} min — little or no charge current. A healthy alternator this warm would still hold at least ${alternatorLowFloorV(t.tempC).toFixed(2)} V.`,
           });
         }
       }
@@ -564,7 +564,14 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
       // R4: the same temperature-compensated floor the raise point uses,
       // so a hot-day clear point does not sit further above its own raise
       // point than a cool-day one does.
-      return t?.volts != null && t.volts > alternatorLowFloorV(t.tempC) + 0.15;
+      return t?.volts != null && (t.volts > alternatorLowFloorV(t.tempC) + 0.15
+        // The R4 current gate must resolve an existing warning too. Keep a
+        // positive-current margin and the same sustain requirement so one
+        // charging sample cannot flap the alert.
+        || ((t.flags & TFlag.ENGINE_RUNNING) !== 0
+          && ctx.altLowMeanAmps != null && Number.isFinite(ctx.altLowMeanAmps)
+          && ctx.altLowMeanAmps > ALTERNATOR_LOW_NOT_CHARGING_A + 0.2
+          && sustained(ctx, 'alternator_low', ctx.now ?? Math.floor(Date.now() / 1000), SUSTAIN_ALTERNATOR_LOW_S)));
     case 'alternator_high':
       return t?.volts != null && t.volts < OVERCHARGE_VOLTAGE - 0.2;
     case 'alternator_fault':

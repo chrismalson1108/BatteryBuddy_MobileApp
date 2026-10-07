@@ -25,7 +25,7 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
 import { buildRests, latestBest, type Best } from '../domain/restReadings';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
@@ -513,14 +513,10 @@ export const useApp = create<AppState>((set, get) => ({
         // anchor below.
         const ocv = await DB.listOcv(device.device_id, 0, 50);
         const nowS = Math.floor(Date.now() / 1000);
-        // ⚠️ R3 (field data 2026-10-06): a crank's own vRest is read with the
-        // key ON, 140-200 mV low on a morning start - enough to refuse a
-        // genuinely-charged battery's crank at the 70 % SOC gate
-        // (measurementRefusal). Every ocv_readings row is a true rested
-        // anchor (the board's own, or the phone's own direct write), so
-        // feeding all of them lets the gate use whichever is newest before
-        // each individual crank, not just the newest overall.
-        const restedOcv = ocv.map((r) => ({ epochS: r.epoch_s, volts: r.volts }));
+        // Only genuinely rested rows from this battery can lift the SOC gate.
+        // The board's 65-minute prediction is not a true rested measurement.
+        const batteryStartS = battery ? await DB.attributionStart(battery.id, vehicle.id) : null;
+        const restedOcv = qualifiedRestedAnchors(ocv, batteryStartS);
         if (battery) {
           const sohInput = {
             cranks,
@@ -898,7 +894,7 @@ export const useApp = create<AppState>((set, get) => ({
         // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh -
         // a new battery's own first cranks should not be excluded from its
         // baseline by a morning key-on reading that undersells the charge.
-        const baselineOcv = (await DB.listOcv(activeDeviceId, 0, 50)).map((r) => ({ epochS: r.epoch_s, volts: r.volts }));
+        const baselineOcv = qualifiedRestedAnchors(await DB.listOcv(activeDeviceId, 0, 50), startEpoch);
         const med = baselineFromCranks(all, battery.chemistry, 3, 5, baselineOcv);
         if (med != null) {
           await DB.updateBattery(battery.id, { baseline_resistance: med, baseline_source: 'first-cranks' });

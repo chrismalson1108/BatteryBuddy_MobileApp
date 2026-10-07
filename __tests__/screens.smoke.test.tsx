@@ -781,3 +781,18 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
   });
 });
+
+
+test('vehicle survives missing -> loaded -> missing fleet without changing hook order', async () => {
+  setParams({ id: FIX.vehicleId });
+  const fleet = fixtureStore.getState().fleet;
+  fixtureStore.setState({ fleet: [] });
+  const C = require('../src/app/vehicle/[id]').default;
+  const { tree } = await render(<C />);
+  expect(textOf(tree.toJSON())).toContain('Vehicle not found');
+  await act(async () => { fixtureStore.setState({ fleet }); });
+  await settle();
+  expect(textOf(tree.toJSON())).toContain('Archive this vehicle');
+  await act(async () => { fixtureStore.setState({ fleet: [] }); });
+  expect(textOf(tree.toJSON())).toContain('Vehicle not found');
+});

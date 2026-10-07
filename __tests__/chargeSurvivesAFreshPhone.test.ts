@@ -168,6 +168,26 @@ describe('connecting on a fresh phone seeds through the same guard as the fleet 
     expect(s.secondsSinceAnchor).toBeLessThan(7200 + 60);
   });
 
+  test.each([false, true])('R2 connect ignores a recent 65-minute row; direct anchor available: %s', async (withDirect) => {
+    const now = Math.floor(Date.now() / 1000);
+    if (withDirect) await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 7200, volts: 12.55, tempC: 25, soc: null, restedS: 14400,
+    });
+    await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 600, volts: 12.75, tempC: 25, soc: null, restedS: 3900,
+    });
+    h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const state = h.useApp.getState().liveSoc;
+    expect(state.anchored).toBe(withDirect);
+    if (withDirect) {
+      const { socFromOcv } = require('../src/domain/chemistry');
+      expect(state.soc).toBeCloseTo(socFromOcv(12.55, 0, 25), 5);
+      expect(state.secondsSinceAnchor).toBeGreaterThanOrEqual(7200);
+    }
+  });
+
   test("the board's own anchor is stored with the curve that produced its soc", async () => {
     // cross:X-01: a stored soc is never recomputed, so the row says how it
     // was made. NULL would mean "the superseded line".

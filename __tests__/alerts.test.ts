@@ -395,3 +395,14 @@ describe('sensor_fault names the dead-alternator misfire on boards that cannot t
     expect(body('0.28.0')).not.toMatch(/alternator/);
   });
 });
+
+
+test('R4 recovery: sustained positive current clears low-voltage warning', () => {
+  const c = ctx(telem(1.5, { volts: 13.3, flags: 1, tempC: 25 }), null,
+    { now: 2000, firstSeen: { alternator_low: 1000 }, altLowMeanAmps: 1.5 });
+  expect(kindsToKeepOpen(['alternator_low'], evaluateAlerts(c), c)).toEqual([]);
+  for (const over of [{ firstSeen: {} }, { altLowMeanAmps: null }, { altLowMeanAmps: Infinity }]) {
+    const partial = { ...c, ...over };
+    expect(kindsToKeepOpen(['alternator_low'], evaluateAlerts(partial), partial)).toEqual(['alternator_low']);
+  }
+});

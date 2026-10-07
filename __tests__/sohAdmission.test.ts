@@ -204,3 +204,24 @@ describe('THE GATE WITHHOLDS A VERDICT, NOT THE DATA', () => {
     expect(r.band).not.toBe('replace');
   });
 });
+
+
+describe('R3 audit: an anchor must actually be rested and recent', () => {
+  const at = 1_790_000_000;
+  it('rejects a stale HIGH anchor instead of admitting a discharged crank', () => {
+    const old = [{ epochS: at - 12 * 3600 - 1, volts: 12.8 }];
+    expect(restedVoltsBefore(old, at)).toBeNull();
+    expect(computeSoh({ cranks: [crank(12.1, { epochS: at })], ratedCca: 625,
+      chemistry: Chemistry.Flooded, restedOcv: old }).cranksUsable).toBe(0);
+    expect(restedVoltsBefore([{ ...old[0], epochS: at - 12 * 3600 }], at)).toBe(12.8);
+  });
+  it('does not promote 30/65-minute rows, invalid rows, or a previous battery', () => {
+    const { qualifiedRestedAnchors } = require('../src/domain/estimation');
+    const row = (epoch_s: number, rested_s: number, volts = 12.6) => ({ epoch_s, rested_s, volts });
+    expect(qualifiedRestedAnchors([
+      row(at - 100, 1800), row(at - 200, 3900), row(at - 300, 14400),
+      row(at - 400, 43200), row(at - 500, 14400), row(at - 250, 14400, NaN),
+      row(NaN, 14400),
+    ], at - 400)).toEqual([{ epochS: at - 300, volts: 12.6 }, { epochS: at - 400, volts: 12.6 }]);
+  });
+});
