@@ -24,7 +24,8 @@ section Z for the current state.
 Chris: "pull the changes done to the main mobile app and fix everything and
 push the updates live".
 
-**What shipped (OTA to build 8, runtime ae8ceabe...):** R1-R6 as built on
+**What shipped (OTA to build 8, runtime ae8ceabe..., update group
+b7ff37b5-cb7f-41f0-81ed-dd6f07722db9, from 1806de6 / PR #28):** R1-R6 as built on
 2026-10-07 (cloud sessions, PRs #25 and the data-review merge), plus this pass:
 - R2's display half: `latestSettledBest` (restReadings.ts). The vehicle card,
   the rests list header and the fleet's "last rest" quote the last rest that
