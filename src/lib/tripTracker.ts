@@ -183,7 +183,7 @@ async function save(s: RouteSession | null): Promise<void> {
       await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(s));
       await AsyncStorage.setItem(ACTIVE_DEVICE_KEY, s.deviceId);
     } else {
-      await AsyncStorage.removeMany([SESSION_KEY, ACTIVE_DEVICE_KEY, LINK_LOST_DEADLINE_KEY]);
+      await AsyncStorage.multiRemove([SESSION_KEY, ACTIVE_DEVICE_KEY, LINK_LOST_DEADLINE_KEY]);
     }
   } catch { /* storage failure: the in-process state still governs */ }
   if (s) ensureTick(); else clearTick();
@@ -610,7 +610,7 @@ export async function forgetRoutes(): Promise<void> {
   await stopTracking();
   try {
     const keys = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith(GEOFENCE_STATE_PREFIX));
-    await AsyncStorage.removeMany([PARKED_KEY, ...keys]);
+    await AsyncStorage.multiRemove([PARKED_KEY, ...keys]);
   } catch { /* best effort */ }
   try {
     if (await Location.hasStartedGeofencingAsync(GEOFENCE_TASK)) await Location.stopGeofencingAsync(GEOFENCE_TASK);

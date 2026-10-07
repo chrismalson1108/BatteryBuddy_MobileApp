@@ -13,7 +13,7 @@ import { storageVerdict } from '../domain/storageHealth';
 const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
 
-import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
+import { Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type Telemetry } from '../device/contract';
 import { isChemistry, socFromOcv, SETTLED_REST_S } from '../domain/chemistry';
 import { ContractError } from '../device/codec';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
@@ -25,8 +25,8 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
-import { buildRests, latestBest, type Best } from '../domain/restReadings';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, measurementRefusal, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, restedVoltsBefore, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { buildRests, latestBest, latestSettledBest, preCrankRestReading, type Best } from '../domain/restReadings';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -49,11 +49,20 @@ export interface VehicleSummary {
   socState: SocState | null;
   lastSample: DB.SampleRow | null;
   /**
-   * The reading that counts for the newest rest (restReadings.latestBest: the
-   * latest one off the battery after 4 h parked, else the board's 65-minute
-   * reading), else the newest settled stored row - for the charge fallback.
+   * The reading that counts for the newest rest that has SETTLED
+   * (restReadings.latestSettledBest: the latest one off the battery after 4 h
+   * parked, else the board's 65-minute reading - never one still settling
+   * after a drive), else the newest settled stored row - for the charge
+   * fallback.
    */
   lastRest?: { epochS: number; volts: number; tempC: number | null } | null;
+  /**
+   * R3: every rested-voltage anchor the SOC gate may use for this vehicle's
+   * recent cranks - qualified ocv_readings rows plus each refused crank's own
+   * settled pre-crank reading from the log (preCrankLogAnchors). The vehicle
+   * screen grades its crank list against these, so it agrees with `soh`.
+   */
+  crankAnchors?: RestedAnchor[];
   openAlerts: number;
   worstSeverity: 'info' | 'warn' | 'critical' | null;
 }
@@ -499,6 +508,7 @@ export const useApp = create<AppState>((set, get) => ({
       let socState: SocState | null = null;
       let lastSample: DB.SampleRow | null = null;
       let lastRest: VehicleSummary['lastRest'] = null;
+      let crankAnchors: RestedAnchor[] = [];
 
       if (device) {
         const cranks = await DB.listCranks(device.device_id, 30, battery?.id ?? null);
@@ -517,6 +527,12 @@ export const useApp = create<AppState>((set, get) => ({
         // The board's 65-minute prediction is not a true rested measurement.
         const batteryStartS = battery ? await DB.attributionStart(battery.id, vehicle.id) : null;
         const restedOcv = qualifiedRestedAnchors(ocv, batteryStartS);
+        // R3, the log half: a car that wakes itself every two hours never
+        // gets a 4 h+ stored row, so its morning cranks also need the rest
+        // each one ended, read from the log. Over the vehicle screen's 40.
+        crankAnchors = [...restedOcv, ...await preCrankLogAnchors(
+          device.device_id, await DB.listCranks(device.device_id, 40, battery?.id ?? null), chem, restedOcv,
+        )];
         if (battery) {
           const sohInput = {
             cranks,
@@ -524,7 +540,7 @@ export const useApp = create<AppState>((set, get) => ({
             chemistry: chem,
             baselineResistance: battery.baseline_resistance,
             installedAt: battery.installed_at,
-            restedOcv,
+            restedOcv: crankAnchors,
           };
           soh = computeSoh(sohInput);
           sohProvisional = provisionalSoh(sohInput, soh);
@@ -548,14 +564,21 @@ export const useApp = create<AppState>((set, get) => ({
         // the "last rest" (domain/restReadings.ts). A day of the log is
         // enough: a rest that began before it has met every threshold. The
         // stored pick stays the answer when there is no log at all.
+        // Two picks from one build. The SEED must come from the newest rest -
+        // a reading from before the last drive is not where the battery is
+        // now. The "last rest" a gauge quotes must have SETTLED, which in
+        // the hours after a drive the newest rest has not (latestSettledBest).
         let picked: Best | null = null;
+        let settledPick: Best | null = null;
         try {
-          picked = latestBest(buildRests({
+          const rests = buildRests({
             log: await DB.listSamples(device.device_id, nowS - 26 * 3600),
             board: await DB.listBoardOcv(device.device_id),
             stored: ocv,
             reads: await DB.listBoardOcvReads(device.device_id),
-          }))?.best ?? null;
+          });
+          picked = latestBest(rests)?.best ?? null;
+          settledPick = latestSettledBest(rests)?.best ?? null;
         } catch { /* the stored pick below still answers */ }
         if (!socState) {
           // ⚠️ THE ONE GUARDED SEED, SHARED WITH connectTo (W1-071). Stale
@@ -582,8 +605,13 @@ export const useApp = create<AppState>((set, get) => ({
             : null;
         }
         {
-          const rested = picked ? null : restedOcvForDisplay(ocv, nowS);
-          lastRest = picked ? { epochS: picked.atS, volts: picked.volts, tempC: picked.tempC }
+          // ⚠️ NEVER A READING STILL SETTLING (R2). chargeFigure shows this
+          // tier only once the newest log row is 6 h old - i.e. the phone
+          // left the car - and a settling pick then sat on the card all night
+          // as "100%, last rest" from surface charge. The stored rows answer
+          // when the log has no settled rest at all.
+          const rested = settledPick ? null : restedOcvForDisplay(ocv, nowS);
+          lastRest = settledPick ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempC }
             : rested ? { epochS: nowS - rested.ageS, volts: rested.volts, tempC: rested.tempC } : null;
         }
         // One row, not thirty days of them boxed into JS to read the last
@@ -598,7 +626,7 @@ export const useApp = create<AppState>((set, get) => ({
         return w ?? (a.severity as any);
       }, null);
 
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, openAlerts: mine.length, worstSeverity: worst });
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, openAlerts: mine.length, worstSeverity: worst });
     }
 
     // Worst health first — a fleet view exists so the problem finds you.
@@ -894,7 +922,9 @@ export const useApp = create<AppState>((set, get) => ({
         // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh -
         // a new battery's own first cranks should not be excluded from its
         // baseline by a morning key-on reading that undersells the charge.
-        const baselineOcv = qualifiedRestedAnchors(await DB.listOcv(activeDeviceId, 0, 50), startEpoch);
+        const storedOcv = qualifiedRestedAnchors(await DB.listOcv(activeDeviceId, 0, 50), startEpoch);
+        const baselineOcv = [...storedOcv,
+          ...await preCrankLogAnchors(activeDeviceId, [...all].reverse(), battery.chemistry, storedOcv)];
         const med = baselineFromCranks(all, battery.chemistry, 3, 5, baselineOcv);
         if (med != null) {
           await DB.updateBattery(battery.id, { baseline_resistance: med, baseline_source: 'first-cranks' });
@@ -1756,6 +1786,46 @@ function u32(v: number): Uint8Array {
  * current unbroken run of readings, and a relaunch is a break.
  */
 const alertFirstSeen = new Map<string, Partial<Record<AlertKind, number>>>();
+
+/** At most this many cranks are examined per call; only refused ones cost a log read. */
+const PRE_CRANK_ANCHOR_MAX_CRANKS = 40;
+
+/**
+ * A crank's pre-crank reading never changes once found, so it is read from
+ * the log once per crank, not on every fleet refresh. A miss is not cached:
+ * the log for a crank can arrive after the crank itself.
+ */
+const preCrankAnchorCache = new Map<string, RestedAnchor>();
+
+/**
+ * R3, the log half (field data 2026-10-06): for each crank the SOC gate would
+ * refuse on its own key-on v_rest - and no stored anchor already lifts - the
+ * settled reading of the rest it ended, from the board's log
+ * (restReadings.preCrankRestReading). Only those cranks cost a read, of the
+ * 26 h before each; the rest of the gate is untouched.
+ */
+async function preCrankLogAnchors(
+  deviceId: string, cranks: CrankEvent[], chem: Chemistry, have: RestedAnchor[],
+): Promise<RestedAnchor[]> {
+  const out: RestedAnchor[] = [];
+  for (const c of cranks.slice(0, PRE_CRANK_ANCHOR_MAX_CRANKS)) {
+    if (c.epochS == null || !Number.isFinite(c.epochS)) continue;
+    const key = `${deviceId}:${c.seq}:${c.epochS}`;
+    const hit = preCrankAnchorCache.get(key);
+    if (hit) { out.push(hit); continue; }
+    if (measurementRefusal(c, chem, restedVoltsBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
+    try {
+      const log = await DB.listSamples(deviceId, c.epochS - 26 * 3600, c.epochS - 1);
+      const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
+      if (r) {
+        const a = { epochS: r.atS, volts: r.volts };
+        preCrankAnchorCache.set(key, a);
+        out.push(a);
+      }
+    } catch { /* no anchor: the crank's own v_rest decides, as before */ }
+  }
+  return out;
+}
 
 /**
  * R4: mean amps while alternator_low's raw voltage condition has been

@@ -122,3 +122,79 @@ test('R4 real alert pass raises once, clears on sustained charging, ignores hot 
     for (let t = 2640; t <= 3840; t += 120) expect(await pass(t, 1.5, 13.38, 50)).toHaveLength(0);
   } finally { clock.mockRestore(); }
 });
+
+
+/**
+ * R2, the display half (field data 2026-10-06): an hour or two after a drive
+ * the newest rest is still settling - surface charge, 12.778 V "100%" on
+ * Lukesmobile 1.3 h after a hot drive. The fleet's "last rest" must stay on
+ * the rest before it that settled; chargeFigure shows that tier exactly when
+ * the log has stopped, which is when a settling value sat there all night.
+ */
+test('R2: two hours after a drive the last rest is the settled one before it, not surface charge', async () => {
+  const vid = await h.DB.createVehicle({ name: 'Car' });
+  await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+  const nowS = Math.floor(Date.now() / 1000);
+  const rows: any[] = [];
+  const park = (t0: number, hours: number, v: (s: number) => number) => {
+    for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) rows.push({ epochS: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, tempC: 28, soc: null });
+  };
+  const restB0 = nowS - 2 * 3600;                 // parked again two hours ago
+  const driveT0 = restB0 - 20 * 60 - 10;
+  const restA0 = driveT0 - 5 * 3600 - 60;         // five hours parked before that
+  park(restA0, 5, (s) => 12.60 + 0.06 * Math.exp(-s / 1800));
+  for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: driveT0 + s, volts: 14.1, amps: 15, tempC: 40, soc: null });
+  // Falling in a straight line: the board's rules refuse it, so no 65-minute reading.
+  park(restB0, 2, (s) => 12.78 - 0.015 * (s / 3600));
+  await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
+  await h.useApp.getState().refreshFleet();
+  const lr = h.useApp.getState().fleet[0].lastRest!;
+  expect(lr.volts).toBeCloseTo(12.60, 2);
+  expect(lr.epochS).toBeLessThan(restB0);
+  // The newest rest still settling is not an anchor either.
+  expect(h.useApp.getState().fleet[0].socState?.anchored ?? false).toBe(false);
+});
+
+/**
+ * R3, the log half: Lukesmobile wakes itself every two hours, so it never gets
+ * a 4 h+ stored row to lift the SOC gate, and its morning cranks stayed
+ * refused on a v_rest read with the key on. The log has the battery quiet
+ * before the key went on; that reading must count.
+ */
+describe('R3: a morning crank counts through the settled reading the log holds just before it', () => {
+  async function seed(withLog: boolean) {
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    const bid = await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_cca: 625 });
+    await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const at = Math.floor(Date.now() / 1000) - 60;
+    if (withLog) {
+      const rows: any[] = [];
+      const off = at - 10 * 3600;
+      for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: off - 20 * 60 + s, volts: 14.1, amps: 15, tempC: 30, soc: null });
+      for (let s = 10; at - (off + s) > 120; s += s < 70 * 60 ? 10 : 60) {
+        rows.push({ epochS: off + s, volts: +(12.55 + 0.08 * Math.exp(-s / 1800)).toFixed(4), amps: -0.03, tempC: 25, soc: null });
+      }
+      // The door and the key: 2.5 A for the last two minutes.
+      for (let s = 110; s >= 10; s -= 10) rows.push({ epochS: at - s, volts: 12.42, amps: -2.5, tempC: 25, soc: null });
+      await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
+    }
+    await h.DB.insertCranks(FAKE_DEVICE_ID, bid, [{ seq: 1, uptimeMs: 0, epochS: at,
+      vRest: 12.39, vMin: 8, iPeak: -600, durationMs: 1600, rInt: 0.007,
+      ccaEst: 500, tempC: 25, sampleCount: 6000, flags: 0, bucketMs: 0.256 } as any]);
+    await h.useApp.getState().refreshFleet();
+    return { at };
+  }
+
+  test('with the log: the crank is graded on 12.55 V, not the loaded 12.39 V, and counts', async () => {
+    const { at } = await seed(true);
+    const f = h.useApp.getState().fleet[0];
+    expect(f.soh?.cranksUsable).toBe(1);
+    const a = f.crankAnchors!.find((x) => x.epochS < at && at - x.epochS < 300)!;
+    expect(a.volts).toBeCloseTo(12.55, 2);
+  });
+
+  test('control: without the log the same crank is refused under 70 %', async () => {
+    await seed(false);
+    expect(h.useApp.getState().fleet[0].soh?.cranksUsable).toBe(0);
+  });
+});

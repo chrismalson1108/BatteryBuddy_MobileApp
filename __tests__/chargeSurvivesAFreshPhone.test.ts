@@ -100,8 +100,10 @@ describe('the fleet list is the surface that was missing this', () => {
     // precedes everything the test checks. The three things it actually
     // cares about (the guard, the stored-row read, the shared seed helper)
     // are unchanged.
+    // 6000, not 4000: R3's log half (preCrankLogAnchors, build 48) added the
+    // crank-anchor read between the anchor and the guard.
     const fleet = src.slice(src.indexOf('const cranks = await DB.listCranks'));
-    const block = fleet.slice(0, 4000);
+    const block = fleet.slice(0, 6000);
     expect(block).toMatch(/if \(!socState\)/);
     expect(block).toMatch(/DB\.listOcv/);
     // ⚠️ RE-PINNED (lead amendment B15): the inline MAX_OCV_SEED_AGE_S guard

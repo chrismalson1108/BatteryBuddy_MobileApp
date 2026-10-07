@@ -760,6 +760,56 @@ export function latestBest(rests: Rest[]): { rest: Rest; best: Best } | null {
   return null;
 }
 
+/**
+ * The newest rest whose reading is NOT still settling, and that reading: what
+ * a "last rest" charge figure or a headline resting voltage may quote.
+ *
+ * ⚠️ latestBest IS THE WRONG ANSWER FOR THOSE IN THE HOURS AFTER A DRIVE (R2,
+ * field data 2026-10-06). Its newest rest is then a 'settling' one - surface
+ * charge, 12.778 V "100%" on Lukesmobile 1.3 h after a hot drive, where the
+ * rest before it had settled at 12.60 V. The rests list mutes those rows and
+ * withholds their percentage; the vehicle card, the list's own header and the
+ * fleet's "last rest" fallback quoted them as the charge. The fallback is
+ * shown precisely when the log has stopped - the phone walked away from the
+ * car - so the settling value was what stayed on screen all night.
+ *
+ * A 65-minute reading ('prediction') still qualifies: it is labelled as one,
+ * and it is the best a rest without 4 h of quiet has. Null when every rest in
+ * the window is still settling; callers fall back to the stored rows.
+ */
+export function latestSettledBest(rests: Rest[]): { rest: Rest; best: Best } | null {
+  for (const r of rests) if (r.best && r.best.kind !== 'settling') return { rest: r, best: r.best };
+  return null;
+}
+
+/** How long before a crank its rest's settled reading may have been taken. */
+export const PRE_CRANK_MAX_GAP_S = 3 * 3600;
+
+/**
+ * The settled reading of the rest a crank ended, from the log: what the
+ * battery read, quiet, before the key went on.
+ *
+ * `rests` must be built from the log UP TO the crank (exclusive), so the rest
+ * the crank ended is the newest one and still open. Null unless that rest's
+ * reading is 'direct' - 4 h+ after the engine stopped - and taken within
+ * PRE_CRANK_MAX_GAP_S of the crank.
+ *
+ * ⚠️ R3, THE HALF THE STORED ROWS CANNOT COVER (field data 2026-10-06). The
+ * SOC gate's other anchors are ocv_readings rows rested 4 h+, and on a car
+ * that wakes itself every two hours (Lukesmobile) neither the board's 12 h
+ * reading nor the phone's own 4 h row ever happens - so its morning cranks
+ * (#21, #23, #29, #35) stayed refused on a v_rest read with the key on, 140-200
+ * mV low. Each had sat 9-17 h, and its log says so: #35's rest read 12.546 V
+ * at 11:27:09, 32 s before the 11:27:41 crank, against v_rest 12.407 V.
+ */
+export function preCrankRestReading(rests: Rest[], crankEpochS: number): { atS: number; volts: number } | null {
+  const r = rests.find((x) => x.hasLog && x.startS < crankEpochS);
+  if (!r || !r.ongoing || !r.best || r.best.kind !== 'direct') return null;
+  const gap = crankEpochS - r.best.atS;
+  if (gap < 0 || gap > PRE_CRANK_MAX_GAP_S) return null;
+  return { atS: r.best.atS, volts: r.best.volts };
+}
+
 /** "Oct 2, 6:23 AM" in the phone's own time zone. */
 export function clock(epochS: number): string {
   return new Date(epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });

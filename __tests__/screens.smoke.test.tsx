@@ -780,6 +780,48 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     await act(async () => { card.props.onPress(); });
     expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
   });
+
+  /**
+   * R2 (field data 2026-10-06): an hour or two after a drive the newest rest
+   * is surface charge - 12.778 V "100%" on Lukesmobile 1.3 h after a hot
+   * drive. The card and the list's header lead with the last rest that
+   * settled and name the newer one as still settling. Three days ahead of the
+   * rests above, so none of them is in the screen's 24 hours.
+   */
+  it('R2: after a drive the card and the list lead with the last settled reading, and say the newer one is settling', async () => {
+    const realNow = Date.now();
+    const later = realNow + 3 * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
+    const park = (t0: number, hours: number, v: (s: number) => number) => {
+      for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) rows.push({ epochS: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, tempC: 28, soc: null });
+    };
+    const restB0 = nowS - 3 * 3600;
+    const driveT0 = restB0 - 20 * 60 - 10;
+    const restA0 = driveT0 - 5 * 3600 - 60;
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: restA0 - 20 * 60 - 10 + s, volts: 14.1, amps: 15, tempC: 35, soc: null });
+    park(restA0, 5, (s) => 12.60 + 0.06 * Math.exp(-s / 1800));
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: driveT0 + s, volts: 14.1, amps: 15, tempC: 40, soc: null });
+    // A straight-line fall: the board's rules refuse it, so no 65-minute reading - 'settling'.
+    park(restB0, 3, (s) => 12.78 - 0.015 * (s / 3600));
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    jest.setSystemTime(later);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const V = require('../src/app/vehicle/[id]').default;
+      const v = (await render(<V />)).text.replace(/\s+/g, ' ');
+      expect(v).toMatch(/Latest 12\.60\d V .* Read from the log 5\.0 h after the engine stopped/);
+      expect(v).toMatch(/Driven since\. Parked 3\.0 h now at 12\.73\d V, still settling/);
+      expect(v).not.toMatch(/Latest 12\.7\d{2} V/);
+      await unmountAll();
+      const L = require('../src/app/rests/[id]').default;
+      const l = (await render(<L />)).text.replace(/\s+/g, ' ');
+      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge Read from the log 5\.0 h after the engine stopped/);
+      expect(l).toMatch(/Driven since\. Parked 3\.0 h now at 12\.73\d V, still settling/);
+    } finally {
+      jest.setSystemTime(realNow);
+    }
+  });
 });
 
 
