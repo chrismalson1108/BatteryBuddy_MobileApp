@@ -2,6 +2,20 @@
   "name": "batterybuddy",
   "main": "expo-router/entry",
   "version": "1.0.0",
+  "overrides": {
+    "react-native-maps": {
+      "react-native": "$react-native"
+    },
+    "react-native-reanimated": {
+      "react-native": "$react-native"
+    },
+    "react-native-worklets": {
+      "react-native": "$react-native"
+    },
+    "@react-native-masked-view/masked-view": {
+      "react-native": "$react-native"
+    }
+  },
   "dependencies": {
     "@expo/ui": "~58.0.14",
     "@react-native-async-storage/async-storage": "^3.1.1",
@@ -80,6 +94,10 @@
     ],
     "moduleNameMapper": {
       "^react-native/(asset-registry|react-private-interface|setup-env|unstable-internals-do-not-use)$": "<rootDir>/node_modules/react-native/src/$1.js"
-    }
+    },
+    "moduleDirectories": [
+      "node_modules",
+      "node_modules/expo/node_modules"
+    ]
   }
 }
