@@ -142,6 +142,59 @@ function problemLog(): typeof import('../lib/eventLog') {
   return require('../lib/eventLog') as typeof import('../lib/eventLog');
 }
 
+/** How long connectInner will wait for the adapter to report PoweredOn. */
+const POWERED_ON_WAIT_MS = 5_000;
+
+/**
+ * Wait for the BLE adapter to reach PoweredOn, bounded.
+ *
+ * ⚠️ connectToDevice HAD NO VERSION OF THIS AT ALL (R1, field data 2026-10-06).
+ * A BleManager constructed on a background relaunch - the geofence/location
+ * task waking the app, not the user opening it - reports 'Unknown' for a
+ * moment while CoreBluetooth/the Android stack finishes initializing.
+ * connectInner called connectToDevice immediately into that window, got
+ * "BluetoothLE is in unknown state", and autoConnectNearby swallowed it
+ * ("the next foreground tries again") - so a drive that starts during a
+ * background wake went entirely unlinked, 6 times since 10-03, once losing
+ * the NEXT drive too (the geofence that would have armed never got set).
+ * BleScanner.start already waits for PoweredOn, because a user-initiated scan
+ * can simply wait for the user to turn Bluetooth on; this is bounded instead,
+ * because autoConnectNearby already retries on the next foreground/geofence
+ * event and connect() has its own 35 s overall deadline (T.overall) - waiting
+ * out a radio that is genuinely off, not just initializing, would only burn
+ * that budget. PoweredOff/Unsupported/Unauthorized fail immediately rather
+ * than waiting the bound, since those are not the transient-at-launch case
+ * this exists for.
+ */
+async function waitForPoweredOn(mgr: BleManager, boundMs = POWERED_ON_WAIT_MS): Promise<void> {
+  const fails = (s: string) =>
+    s === 'PoweredOff' ? new Error('Bluetooth is turned off')
+      : s === 'Unauthorized' ? new Error('Bluetooth permission denied')
+      : s === 'Unsupported' ? new Error('Bluetooth is not available on this device')
+      : null;
+
+  const state = await mgr.state();
+  if (state === 'PoweredOn') return;
+  const immediate = fails(state);
+  if (immediate) throw immediate;
+
+  await new Promise<void>((resolve, reject) => {
+    let sub: Subscription | undefined;
+    const timer = setTimeout(() => {
+      sub?.remove();
+      reject(new Error(`BluetoothLE is in ${state} state`));
+    }, boundMs);
+    sub = mgr.onStateChange((s) => {
+      if (s === 'PoweredOn') {
+        clearTimeout(timer); sub?.remove(); resolve();
+        return;
+      }
+      const err = fails(s);
+      if (err) { clearTimeout(timer); sub?.remove(); reject(err); }
+    }, true);
+  });
+}
+
 export class BleTransport implements Transport {
   readonly kind = 'ble' as const;
   readonly id: string;
@@ -195,6 +248,7 @@ export class BleTransport implements Transport {
     const mgr = bleManager();
     try {
       this.emitter.set({ phase: 'connecting' });
+      await waitForPoweredOn(mgr);
       let dev = await mgr.connectToDevice(this.id, { timeout: 12_000 });
 
       this.emitter.set({ phase: 'discovering' });

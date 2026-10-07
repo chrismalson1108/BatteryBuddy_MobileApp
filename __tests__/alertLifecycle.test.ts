@@ -18,7 +18,8 @@ import {
 } from '../src/db/alertSql';
 import {
   evaluateAlerts, kindsToKeepOpen, updateFirstSeen, sustainObservations,
-  type AlertContext, type AlertKind,
+  updateAmpsTracker, trackerMeanA, SUSTAIN_ALTERNATOR_LOW_S,
+  type AlertContext, type AlertKind, type AmpsTracker,
 } from '../src/domain/alerts';
 import type { Telemetry } from '../src/device/contract';
 
@@ -274,25 +275,37 @@ describe('the v7 repair, against the shape of the real damage', () => {
  */
 describe('alternator_low at the raise threshold does not flap', () => {
   const RUNNING = 0x01 | 0x04;
+  // ⚠️ R3/R4 (2026-10-06): tempC 25 (no temperature compensation in play,
+  // see alternatorLowFloorV - this describe block is about the generic
+  // raise/clear hysteresis, not R4's compensation itself, which has its own
+  // describe block below) and amps 0.1 (not gaining charge, under
+  // ALTERNATOR_LOW_NOT_CHARGING_A) - the current-gate R4 added, satisfied
+  // throughout so these tests still exercise only the sustain/hysteresis
+  // behaviour they are named for.
   const frame = (volts: number, flags = RUNNING): Telemetry => ({
-    uptimeMs: 0, volts, amps: 12, tempC: 40, soc: null, soh: null,
+    uptimeMs: 0, volts, amps: 0.1, tempC: 25, soc: null, soh: null,
     netAh: 0, crankCount: 0, flags, receivedAt: 0,
   });
 
-  /** One runAlertPass for one vehicle. Returns the new firstSeen map. */
-  function pass(db: DatabaseSync, t: Telemetry, at: number, firstSeen: Partial<Record<AlertKind, number>>, i: number) {
+  /** One runAlertPass for one vehicle. Returns the new firstSeen/amps state. */
+  function pass(
+    db: DatabaseSync, t: Telemetry, at: number,
+    firstSeen: Partial<Record<AlertKind, number>>, amps: AmpsTracker | undefined, i: number,
+  ) {
     const base: AlertContext = {
       vehicleName: 'Lukesmobile', telemetry: t, socState: null, soh: null,
       recentCranks: [], installedAt: null, lastSeenAt: null, now: at, zeroed: true,
     };
-    const fs = updateFirstSeen(firstSeen, sustainObservations(base), at);
-    const ctx = { ...base, firstSeen: fs };
+    const observed = sustainObservations(base);
+    const fs = updateFirstSeen(firstSeen, observed, at);
+    const altLowAmps = updateAmpsTracker(amps, observed.includes('alternator_low'), t.amps);
+    const ctx: AlertContext = { ...base, firstSeen: fs, altLowMeanAmps: trackerMeanA(altLowAmps) };
     const candidates = evaluateAlerts(ctx);
     for (const c of candidates) raise(db, `p${i}-${c.kind}`, c.kind, VEH, at);
     const open = (db.prepare(SQL_LIST_OPEN_KINDS).all(VEH) as { kind: string }[]).map((r) => r.kind);
     const keep = [...candidates.map((c) => c.kind), ...kindsToKeepOpen(open, candidates, ctx)];
     db.prepare(sqlResolveMissing(keep.length)).run(at, VEH, ...keep);
-    return fs;
+    return { fs, altLowAmps };
   }
 
   const altRows = (db: DatabaseSync) =>
@@ -300,14 +313,22 @@ describe('alternator_low at the raise threshold does not flap', () => {
   const altOpen = (db: DatabaseSync) =>
     (db.prepare("SELECT count(*) c FROM alerts WHERE kind = 'alternator_low' AND resolved_at IS NULL").get() as any).c;
 
+  // ⚠️ R4 STRETCHED THE SUSTAIN FROM 60 s TO SUSTAIN_ALTERNATOR_LOW_S (10 min),
+  // so a dip has to be held continuously that long before it raises - "two
+  // passes" no longer reaches it. HOLD_PASSES * 120 s clears it with margin.
+  const HOLD_PASSES = Math.ceil(SUSTAIN_ALTERNATOR_LOW_S / 120) + 1;
+
   test('the recorded readings interleaved with 13.62 V produce exactly one alert', () => {
     const db = freshDb();
     let fs: Partial<Record<AlertKind, number>> = {};
+    let amps: AmpsTracker | undefined;
     let i = 0;
-    // Each dip is held for two passes (240 s - long enough to be sustained),
-    // then one pass reads 13.62 V: above the raise point, below the clear.
+    // Each dip is held long enough to be sustained, then one pass reads
+    // 13.62 V: above the raise point, below the clear - which also resets
+    // the sustain clock, so each cycle below re-earns its own raise.
     for (const v of [13.52, 13.43, 13.55, 13.52, 13.44]) {
-      for (const volts of [v, v, 13.62]) fs = pass(db, frame(volts), NOW + 120 * i, fs, i++);
+      const volts = [...Array(HOLD_PASSES).fill(v), 13.62];
+      for (const x of volts) ({ fs, altLowAmps: amps } = pass(db, frame(x), NOW + 120 * i, fs, amps, i++));
     }
     expect(altRows(db)).toBe(1);             // before: five
     expect(altOpen(db)).toBe(1);
@@ -317,10 +338,12 @@ describe('alternator_low at the raise threshold does not flap', () => {
     for (const [last, flags] of [[13.80, RUNNING], [12.76, 0x02]] as const) {
       const db = freshDb();
       let fs: Partial<Record<AlertKind, number>> = {};
+      let amps: AmpsTracker | undefined;
       let i = 0;
-      for (const volts of [13.5, 13.5, 13.62]) fs = pass(db, frame(volts), NOW + 120 * i, fs, i++);
+      const volts = [...Array(HOLD_PASSES).fill(13.5), 13.62];
+      for (const x of volts) ({ fs, altLowAmps: amps } = pass(db, frame(x), NOW + 120 * i, fs, amps, i++));
       expect(altOpen(db)).toBe(1);
-      pass(db, frame(last, flags), NOW + 120 * i, fs, i++);
+      pass(db, frame(last, flags), NOW + 120 * i, fs, amps, i++);
       expect(altOpen(db)).toBe(0);
     }
   });

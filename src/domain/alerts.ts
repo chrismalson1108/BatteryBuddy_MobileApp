@@ -6,10 +6,14 @@
  *
  *  1. SUSTAIN. Conditions in SUSTAINED_KINDS (the alternator ones) are only
  *     candidates once they have been observed continuously for
- *     SUSTAIN.alternator seconds. The caller keeps a per-vehicle firstSeen map,
- *     advanced each pass by updateFirstSeen(prev, sustainObservations(ctx),
- *     now) and passed back in as ctx.firstSeen. A caller that passes no
- *     firstSeen gets no alternator alert at all - the direction that stays
+ *     SUSTAIN.alternator seconds - SUSTAIN_ALTERNATOR_LOW_S (ten minutes,
+ *     R4) for alternator_low specifically, and ALSO a mean current over that
+ *     same window (ctx.altLowMeanAmps, kept by the caller the same way as
+ *     firstSeen) no higher than ALTERNATOR_LOW_NOT_CHARGING_A. The caller
+ *     keeps a per-vehicle firstSeen map, advanced each pass by
+ *     updateFirstSeen(prev, sustainObservations(ctx), now) and passed back in
+ *     as ctx.firstSeen. A caller that passes no firstSeen gets no alternator
+ *     alert at all - the direction that stays
  *     quiet. Other rules earn their confidence from their own gates: rest time
  *     for charge, the zeroed flag and MIN_QUIESCENT_S for parasitic draw, the
  *     health confidence for SOH, the waveform for a weak crank.
@@ -91,6 +95,14 @@ export interface AlertContext {
    */
   firstSeen?: Partial<Record<AlertKind, number>>;
   /**
+   * R4: the mean amps over the SAME window alternator_low has been sustained
+   * (AmpsTracker, kept by the caller in step with firstSeen). null when
+   * nothing has been observed long enough to say, which must NOT raise the
+   * alert - an unknown current is not evidence the battery is failing to
+   * charge.
+   */
+  altLowMeanAmps?: number | null;
+  /**
    * The board's firmware version string, when known. Only used to word
    * sensor_fault: before 0.28 the telemetry flags cannot distinguish a parked
    * car from a running engine on a failed alternator. Unknown is treated as
@@ -115,6 +127,17 @@ export interface AlertContext {
  */
 export const SUSTAIN = { alternator: 60, socLow: 30 * 60 } as const;
 
+/**
+ * R4 (field data 2026-10-06): alternator_low specifically waits ten minutes,
+ * not the shared 60 s SUSTAIN.alternator. Raised five times on hot afternoon
+ * drives (09-28/09-29, 10-04, 10-05, 10-06) where charging sat at 13.3-13.5 V
+ * while the battery still took +1.2 to +2.0 A on average and finished full -
+ * a temperature-compensated or smart charging system behaving normally, not
+ * a weak alternator. A load step clears in well under ten minutes; a
+ * genuinely undercharging system does not.
+ */
+export const SUSTAIN_ALTERNATOR_LOW_S = 10 * 60;
+
 /** Kinds that must be observed for SUSTAIN.alternator seconds before they raise. */
 export const SUSTAINED_KINDS: readonly AlertKind[] = ['alternator_low', 'alternator_high', 'alternator_fault'];
 
@@ -124,6 +147,50 @@ export const SUSTAINED_KINDS: readonly AlertKind[] = ['alternator_low', 'alterna
  * Thresholds::runningVolts - the same 13.0 V the crank gate uses.
  */
 const ALTERNATOR_FAULT_BELOW_V = 13.0;
+
+/**
+ * R4: the 13.6 V alternator_low floor, compensated for temperature above
+ * 25 C, never below ALTERNATOR_FAULT_BELOW_V.
+ *
+ * ⚠️ WHY. Charging sat at 13.3-13.5 V only on hot afternoon drives (board
+ * 41-54 C), while cool morning drives (27 C) charged at 14.0-14.1 V on the
+ * same car - a temperature-compensated or smart charging system does exactly
+ * this; a weak alternator does not recover to 14.0 V the next morning. About
+ * -18 mV/C above 25 C is a standard lead-acid charger compensation slope.
+ * Below 25 C the floor is NOT raised - there is no field evidence a cold
+ * alternator needs a higher bar, and raising it would make the gate more
+ * sensitive on a vehicle's coldest, hardest-to-start mornings, exactly
+ * backwards from what this alert is for.
+ */
+export function alternatorLowFloorV(tempC: number | null | undefined): number {
+  if (tempC == null || !Number.isFinite(tempC) || tempC <= 25) return ALTERNATOR_OK.min;
+  return Math.max(ALTERNATOR_FAULT_BELOW_V, ALTERNATOR_OK.min - 0.018 * (tempC - 25));
+}
+
+/** Above this mean current the battery IS gaining charge, whatever the voltage says. */
+export const ALTERNATOR_LOW_NOT_CHARGING_A = 0.2;
+
+/**
+ * A running mean of amps, kept only while the caller says the condition is
+ * being observed - mirrors updateFirstSeen's "advance while observed, reset
+ * otherwise" shape, so the sustain clock and the mean cover the same window
+ * by construction. Exported so the caller (runAlertPass) can hold one per
+ * vehicle across passes without reaching into this module's internals.
+ */
+export interface AmpsTracker { sumA: number; n: number }
+export const EMPTY_AMPS_TRACKER: AmpsTracker = { sumA: 0, n: 0 };
+
+export function updateAmpsTracker(
+  prev: AmpsTracker | undefined, observed: boolean, amps: number | null | undefined,
+): AmpsTracker {
+  if (!observed || amps == null || !Number.isFinite(amps)) return EMPTY_AMPS_TRACKER;
+  const p = prev ?? EMPTY_AMPS_TRACKER;
+  return { sumA: p.sumA + amps, n: p.n + 1 };
+}
+
+export function trackerMeanA(t: AmpsTracker | undefined): number | null {
+  return t && t.n > 0 ? t.sumA / t.n : null;
+}
 
 /**
  * Kinds with a clear point separate from their raise point (see shouldClear).
@@ -143,7 +210,7 @@ function alternatorCondition(t: Telemetry | null): AlertKind | null {
   if (!t || t.volts == null || t.amps == null) return null;
   if ((t.flags & TFlag.ENGINE_RUNNING) === 0) return null;
   if (t.volts > OVERCHARGE_VOLTAGE) return 'alternator_high';
-  if (t.volts < ALTERNATOR_OK.min) return 'alternator_low';
+  if (t.volts < alternatorLowFloorV(t.tempC)) return 'alternator_low';
   return null;
 }
 
@@ -191,9 +258,9 @@ export function updateFirstSeen(
   return next;
 }
 
-function sustained(ctx: AlertContext, kind: AlertKind, now: number): boolean {
+function sustained(ctx: AlertContext, kind: AlertKind, now: number, forS: number = SUSTAIN.alternator): boolean {
   const first = ctx.firstSeen?.[kind];
-  return first != null && now - first >= SUSTAIN.alternator;
+  return first != null && now - first >= forS;
 }
 
 /**
@@ -332,7 +399,10 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     // alternator_low is the same condition said less precisely, so a raised
     // alternator_fault supersedes it rather than adding a second alert.
     const alt = alternatorCondition(t);
-    if (alt && sustained(ctx, alt, now) && !(fault && alt === 'alternator_low')) {
+    // R4: alternator_low gets its own ten-minute sustain (SUSTAIN_ALTERNATOR_LOW_S), not the
+    // shared 60 s alternator_high/fault use.
+    const altSustainS = alt === 'alternator_low' ? SUSTAIN_ALTERNATOR_LOW_S : SUSTAIN.alternator;
+    if (alt && sustained(ctx, alt, now, altSustainS) && !(fault && alt === 'alternator_low')) {
       if (alt === 'alternator_high') {
         out.push({
           kind: 'alternator_high',
@@ -341,12 +411,24 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
           body: `${volts.toFixed(2)} V with the engine running. A regulator fault at this level boils the electrolyte and will destroy the battery.`,
         });
       } else {
-        out.push({
-          kind: 'alternator_low',
-          severity: 'warn',
-          title: `${v}: charging system is undercharging`,
-          body: `Only ${volts.toFixed(2)} V with the engine running — a healthy alternator holds ${ALTERNATOR_OK.min}–${ALTERNATOR_OK.max} V. The battery is not being refilled.`,
-        });
+        // ⚠️ R4: ALSO REQUIRE THE BATTERY IS NOT GAINING CHARGE, over the
+        // same sustained window the voltage was low. Charging sat at
+        // 13.3-13.5 V only on hot afternoon drives (board 41-54 C) while the
+        // battery still took +1.2 to +2.0 A on average and finished full -
+        // a temperature-compensated or smart charging system doing exactly
+        // what it should, not a weak alternator. A mean current this app
+        // cannot yet characterise (null - not enough of the window observed)
+        // must not raise the alert either.
+        const meanA = ctx.altLowMeanAmps;
+        if (meanA != null && meanA <= ALTERNATOR_LOW_NOT_CHARGING_A) {
+          const mins = Math.round(SUSTAIN_ALTERNATOR_LOW_S / 60);
+          out.push({
+            kind: 'alternator_low',
+            severity: 'warn',
+            title: `${v}: charging system is undercharging`,
+            body: `${volts.toFixed(2)} V with the engine running, averaging ${meanA.toFixed(1)} A over the last ${mins} min — not gaining charge. A healthy alternator this warm would still hold at least ${alternatorLowFloorV(t.tempC).toFixed(2)} V.`,
+          });
+        }
       }
     }
 
@@ -479,7 +561,10 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
     case 'parasitic_drain':
       return t?.amps != null && Math.abs(t.amps) < PARASITIC_NORMAL_A * 0.8;
     case 'alternator_low':
-      return t?.volts != null && t.volts > ALTERNATOR_OK.min + 0.15;
+      // R4: the same temperature-compensated floor the raise point uses,
+      // so a hot-day clear point does not sit further above its own raise
+      // point than a cool-day one does.
+      return t?.volts != null && t.volts > alternatorLowFloorV(t.tempC) + 0.15;
     case 'alternator_high':
       return t?.volts != null && t.volts < OVERCHARGE_VOLTAGE - 0.2;
     case 'alternator_fault':

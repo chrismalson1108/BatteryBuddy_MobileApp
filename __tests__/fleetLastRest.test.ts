@@ -51,3 +51,33 @@ test('control: with no log on this phone, the board\'s 65-minute reading still a
   expect(lr.volts).toBeCloseTo(12.66, 3);
   expect(lr.epochS).toBe(rest0 + 3900);
 });
+
+/**
+ * R2 (field data 2026-10-06): the board's 65-minute "settled" reading reads
+ * 20-100 mV high on this car - it had not finished relaxing - and refreshFleet
+ * used to seed the anchored charge estimate straight from ocv[0] (the newest
+ * STORED row), which was this same too-early reading. It must now seed from
+ * the DIRECT 4h+ reading when the log has one, and refuse to anchor at all
+ * (leaving the gauge to chargeFigure's honest lower tiers) when the only
+ * candidate is the board's 65-minute prediction.
+ */
+test('with the log: socState anchors from the direct 5 h reading, not the high 65-minute one', async () => {
+  await seed(true);
+  const s = h.useApp.getState().fleet[0].socState;
+  expect(s?.anchored).toBe(true);
+  expect(Math.round((s!.soc) * 1000) / 1000).not.toBeCloseTo(socFromOcvAt(12.66), 3);
+  // The seeded SOC should reflect ~12.60 V, not the board's ~12.66 V.
+  expect(s!.soc).toBeCloseTo(socFromOcvAt(12.60), 2);
+});
+
+test('control: with no log, the only candidate is the 65-minute prediction - it must not anchor', async () => {
+  await seed(false);
+  const s = h.useApp.getState().fleet[0].socState;
+  expect(s?.anchored ?? false).toBe(false);
+});
+
+function socFromOcvAt(volts: number): number {
+  const { socFromOcv } = require('../src/domain/chemistry');
+  const { Chemistry } = require('../src/device/contract');
+  return socFromOcv(volts, Chemistry.Flooded, 25);
+}

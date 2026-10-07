@@ -9,8 +9,8 @@
  * that as degradation produces a confident, entirely wrong verdict.
  */
 import {
-  isMeasurementGrade, MIN_SOC_FOR_SOH, computeSoh, internalResistance,
-  resistanceAt25C_Cdr, ccaFromResistance, baselineFromCranks,
+  isMeasurementGrade, measurementRefusal, MIN_SOC_FOR_SOH, computeSoh, internalResistance,
+  resistanceAt25C_Cdr, ccaFromResistance, baselineFromCranks, restedVoltsBefore,
 } from '../src/domain/estimation';
 import { Chemistry, CFlag } from '../src/device/contract';
 
@@ -66,14 +66,20 @@ describe('Array.filter passes the index, which this signature survives', () => {
     // which throws inside socFromOcv on the fifth crank. Flooded is 0, so the
     // first element always looked fine and the crash arrived later.
     const five = [crank(12.6), crank(12.6), crank(12.6), crank(12.6), crank(12.6)];
-    expect(() => five.filter(isMeasurementGrade)).not.toThrow();
+    // ⚠️ CAST, NOT A SIGNATURE CHANGE (R3, 2026-10-06 added a third parameter,
+    // lastRestedV). Array.filter now additionally hands the whole ARRAY as
+    // that third argument; Number.isFinite(array) is false, so the gate falls
+    // back to vRest exactly as before and the cast only defeats the compiler,
+    // not the runtime hazard this test exists to prove is harmless.
+    const pointFree = isMeasurementGrade as any;
+    expect(() => five.filter(pointFree)).not.toThrow();
     // RE-PINNED 2026-10-01 (APP-03/APP-CHEM): this expected 5, because index 4
     // was silently graded on the FLOODED curve. 4 is not a chemistry, and a
     // crank cannot be graded against no curve, so index 4 is now REFUSED; and
     // indices 1-3 were being graded on AGM/EFB/Gel, which is the bug itself.
     // The point-free form no longer exists in src/ - computeSoh and
     // baselineFromCranks pass the real chemistry (asserted below).
-    expect(five.filter(isMeasurementGrade)).toHaveLength(4);
+    expect(five.filter(pointFree)).toHaveLength(4);
   });
 
   it('[source-text] computeSoh and baselineFromCranks no longer call the filter point-free', () => {
@@ -113,6 +119,53 @@ describe('Array.filter passes the index, which this signature survives', () => {
   });
 });
 
+
+describe('R3: the gate reads the last TRUE rest, not a loaded vRest (field data 2026-10-06)', () => {
+  // #35, 2026-10-05 11:27: vRest 12.407 V -> 69.5% flooded, refused "under
+  // 70%". The board's own settled reading that morning was 12.5875 V at
+  // 07:09, and the log read 12.546 V just before the crank - both comfortably
+  // above 70%. vRest is read with the key on (2-4 A), 140-200 mV low.
+  const morningCrank = crank(12.407, { epochS: 1_790_000_000 });
+
+  it('restedVoltsBefore picks the newest anchor strictly before the crank, ignoring later ones', () => {
+    const anchors = [
+      { epochS: 1_790_000_000 - 4 * 3600, volts: 12.5875 },   // 07:09, before
+      { epochS: 1_790_000_000 - 1000, volts: 12.546 },        // just before, newer
+      { epochS: 1_790_000_000 + 60, volts: 12.0 },            // AFTER the crank - must not be used
+    ];
+    expect(restedVoltsBefore(anchors, 1_790_000_000)).toBe(12.546);
+    expect(restedVoltsBefore([], 1_790_000_000)).toBeNull();
+    expect(restedVoltsBefore(anchors, null)).toBeNull();
+  });
+
+  it('refused on vRest alone (the bug)', () => {
+    expect(isMeasurementGrade(morningCrank, Chemistry.Flooded)).toBe(false);
+    const r = measurementRefusal(morningCrank, Chemistry.Flooded);
+    expect(r).toEqual({ reason: 'below-soc-gate', socPct: 70 });
+  });
+
+  it('admitted once the last true rest is known (the fix)', () => {
+    const lastRested = restedVoltsBefore(
+      [{ epochS: 1_790_000_000 - 1000, volts: 12.546 }], morningCrank.epochS,
+    );
+    expect(isMeasurementGrade(morningCrank, Chemistry.Flooded, lastRested)).toBe(true);
+    expect(measurementRefusal(morningCrank, Chemistry.Flooded, lastRested)).toBeNull();
+  });
+
+  it('a STALE anchor lower than vRest is never preferred - never guesses worse than the crank itself says', () => {
+    const staleLow = restedVoltsBefore([{ epochS: morningCrank.epochS - 86400, volts: 12.0 }], morningCrank.epochS);
+    expect(isMeasurementGrade(morningCrank, Chemistry.Flooded, staleLow)).toBe(false);
+  });
+
+  it('computeSoh and baselineFromCranks admit it when given the same anchors', () => {
+    const anchors = [{ epochS: morningCrank.epochS - 1000, volts: 12.546 }];
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...morningCrank, seq: i + 1 }));
+    expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.Flooded }).cranksUsable).toBe(0);
+    expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.Flooded, restedOcv: anchors }).cranksUsable).toBe(5);
+    expect(baselineFromCranks(five, Chemistry.Flooded)).toBeNull();
+    expect(baselineFromCranks(five, Chemistry.Flooded, 3, 5, anchors)).not.toBeNull();
+  });
+});
 
 describe('THE GATE WITHHOLDS A VERDICT, NOT THE DATA', () => {
   // Chris, 2026-09-27: "if the state of charge is below 70%, is it still

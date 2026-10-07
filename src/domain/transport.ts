@@ -32,6 +32,18 @@ export function isTransportFailure(message: string): boolean {
     .test(message);
 }
 
+/**
+ * R6 (field data 2026-10-06): three uploads refused "JWT expired" after the
+ * app sat in the background. A THIRD class, distinct from both of the above:
+ * not a network blip (retrying with the same token is a loop, same as a
+ * rejected row) and not a permanent rejection either (refreshing the session
+ * and sending the exact same rows again succeeds). PGRST301 is PostgREST's
+ * own code for it; the literal text is what the field data actually showed.
+ */
+export function isAuthExpiredFailure(message: string): boolean {
+  return /jwt expired|pgrst301/i.test(message);
+}
+
 /* ------------------------------------------------------------------ *
  * Device identity: the 12-hex id versus the 4-hex advert suffix.
  *

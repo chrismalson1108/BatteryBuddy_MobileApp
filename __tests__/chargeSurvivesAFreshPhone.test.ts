@@ -93,8 +93,15 @@ describe('the fleet list is the surface that was missing this', () => {
   const src: string = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
 
   test('[source-text] it seeds from ocv_readings when it holds no local state', () => {
-    const fleet = src.slice(src.indexOf('socState = await DB.loadSocState'));
-    const block = fleet.slice(0, 2000);
+    // ⚠️ RE-ANCHORED (R2/R3, 2026-10-06): DB.listOcv moved earlier - it now
+    // also feeds the SOC gate's rested-anchor list (R3) and the
+    // buildRests/latestBest pick (R2) that gates the seed - so `socState =
+    // await DB.loadSocState` no longer precedes it. This anchor still
+    // precedes everything the test checks. The three things it actually
+    // cares about (the guard, the stored-row read, the shared seed helper)
+    // are unchanged.
+    const fleet = src.slice(src.indexOf('const cranks = await DB.listCranks'));
+    const block = fleet.slice(0, 4000);
     expect(block).toMatch(/if \(!socState\)/);
     expect(block).toMatch(/DB\.listOcv/);
     // ⚠️ RE-PINNED (lead amendment B15): the inline MAX_OCV_SEED_AGE_S guard
