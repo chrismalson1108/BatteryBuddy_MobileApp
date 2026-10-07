@@ -73,7 +73,8 @@
           "locationAlwaysAndWhenInUsePermission": "Records a drive in the background, so the route is captured with the phone in a pocket rather than only while the app is open.",
           "isIosBackgroundLocationEnabled": true
         }
-      ]
+      ],
+      "./plugins/with-ios-scene-lifecycle"
     ],
     "experiments": {
       "typedRoutes": true,
