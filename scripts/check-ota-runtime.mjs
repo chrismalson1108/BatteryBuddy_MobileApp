@@ -14,19 +14,53 @@
  * crank browser all shipped to a runtime that did not exist. Nothing in the
  * app changed; a comment in an ignore file did.
  *
- * EXPECTED_RUNTIME is the fingerprint of the build actually on the device.
- * Update it deliberately when a NEW BINARY ships - never to silence this.
+ * EXPECTED_RUNTIME is the fingerprint of the build actually on the device,
+ * read from .expected-runtime (tracked in git, same idiom as
+ * .last-published-build below). Update it deliberately when a NEW BINARY
+ * ships - never to silence this.
+ *
+ * ⚠️ THIS USED TO BE A HARDCODED CONSTANT IN THIS FILE, AND THAT WAS THE BUG
+ * CLASS, NOT JUST build 10's INSTANCE OF IT (2026-10-07). "Update the constant
+ * when a new binary ships" is exactly the kind of instruction that is honoured
+ * for a while and then quietly stops - build 10 shipped (commit a2825ac) and
+ * nobody edited this file, so the next OTA preflight refused, correctly, but
+ * only because this script does its job; nothing upstream of it had reminded
+ * anyone there was a job to do. scripts/testflight.sh now computes this file's
+ * value itself, from the exact tree it is about to archive, every time it
+ * ships a build - so there is a value to commit, not a hex string to
+ * re-derive from memory or from a shipped IPA days later. Committing
+ * .expected-runtime is still a deliberate, separate act (matching
+ * .last-published-build's own "write != record" split below), but it is now a
+ * one-line `git add`, not a research task.
  *
  *   node scripts/check-ota-runtime.mjs        # before every eas update
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 
-// Build 8 (EAS 18851f33, 2026-09-25) - the first binary containing
-// react-native-maps and expo-location. Taken from that build's own phase log
-// ("Using fingerprint from EXPO_UPDATES_FINGERPRINT_OVERRIDE"), never from what
-// the local tree happened to say, or the guard would just bless a drift.
-const EXPECTED_RUNTIME = 'ae8ceabefd239839664673f23d97da2f8b94ed4a';
+const expectedRuntimeFile = new URL('../.expected-runtime', import.meta.url);
+let EXPECTED_RUNTIME;
+try {
+  EXPECTED_RUNTIME = readFileSync(expectedRuntimeFile, 'utf8').trim();
+  if (!EXPECTED_RUNTIME) throw new Error('empty');
+} catch {
+  // ⚠️ SAME RULE AS "A CHECK THAT CANNOT MEASURE MUST FAIL" BELOW. No file, or
+  // an empty one, means there is no recorded answer to "what runtime is
+  // actually installed" - publishing anyway is exactly the blind guess this
+  // whole script exists to prevent.
+  console.error(`
+REFUSING: no .expected-runtime file (or it is empty).
+
+This should have been written by scripts/testflight.sh the last time a native
+build shipped. If one genuinely has and the file is missing, recreate it
+deliberately: find that build's real fingerprint (its EAS build log, or
+"Using fingerprint from EXPO_UPDATES_FINGERPRINT_OVERRIDE" in the archive log)
+and write it with
+  echo <hash> > .expected-runtime
+then commit it in its own commit before publishing.
+`);
+  process.exit(2);
+}
 
 let hash;
 try {
@@ -108,7 +142,8 @@ The usual culprit is NOT source. .gitignore, app.json, eas.json, package.json's
 scripts block and anything under ios/ are all fingerprint inputs, and
 \`npx expo start\` rewrites .gitignore by itself.
 
-If a new binary really has shipped, update EXPECTED_RUNTIME in this file - as a
-deliberate act, in its own commit.
+If a new binary really has shipped, scripts/testflight.sh already wrote its
+fingerprint to .expected-runtime when it built - commit that file (its own
+commit, not folded into an unrelated change) rather than editing a hash here.
 `);
 process.exit(1);

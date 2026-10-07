@@ -434,3 +434,54 @@ describe('ARCHITECTURE and SUPABASE say what was built (W2-111, W2-112, W2-118, 
     }
   });
 });
+
+describe('the OTA runtime guard reads EXPECTED_RUNTIME from a file, not a constant someone has to remember (2026-10-07)', () => {
+  // ⚠️ build 10 shipped (commit a2825ac) and nobody edited the old hardcoded
+  // EXPECTED_RUNTIME in check-ota-runtime.mjs, so the next OTA preflight
+  // correctly refused - the script did its job; nothing had reminded anyone
+  // there was a job to do. The fix is not "remember better next time", it is
+  // "there is nothing to remember": testflight.sh now writes
+  // .expected-runtime from the exact tree it is about to ship, every time.
+  const guard = read('scripts/check-ota-runtime.mjs');
+  const testflight = read('scripts/testflight.sh');
+
+  it('[source-text] check-ota-runtime.mjs no longer hardcodes a fingerprint hex string', () => {
+    // The old shape: `const EXPECTED_RUNTIME = '<40 hex chars>';`. Any other
+    // hex-looking assignment (a comment showing a past value, a URL fragment)
+    // is fine; what must be gone is a literal string assigned straight to it.
+    expect(guard).not.toMatch(/const EXPECTED_RUNTIME\s*=\s*['"][0-9a-f]{40}['"]/);
+    expect(guard).toMatch(/expected-runtime/);
+    expect(guard).toMatch(/readFileSync\(expectedRuntimeFile/);
+  });
+
+  it('[source-text] a missing or empty .expected-runtime refuses loudly, the same as every other "cannot measure" case', () => {
+    expect(guard).toMatch(/REFUSING: no \.expected-runtime file/);
+    expect(guard).toMatch(/process\.exit\(2\)/);
+  });
+
+  it('[source-text] testflight.sh records the fingerprint of the tree it is actually about to archive', () => {
+    const prebuild = testflight.indexOf('npx expo prebuild -p ios');
+    const record = testflight.indexOf('.expected-runtime', prebuild);
+    const archive = testflight.indexOf('xcodebuild -workspace', prebuild);
+    expect(prebuild).toBeGreaterThanOrEqual(0);
+    // Recorded strictly between the prebuild it reflects and the archive it is
+    // meant to describe, never after - a fingerprint taken post-archive could
+    // be measuring something a later step already changed.
+    expect(record).toBeGreaterThan(prebuild);
+    expect(archive).toBeGreaterThan(record);
+    expect(testflight).toMatch(/fingerprint:generate --platform ios/);
+  });
+
+  it('[source-text] a successful build ends with a loud, actionable reminder to commit it', () => {
+    const upload = testflight.indexOf('Uploading to App Store Connect');
+    const reminder = testflight.indexOf('.expected-runtime', upload);
+    expect(upload).toBeGreaterThanOrEqual(0);
+    expect(reminder).toBeGreaterThan(upload);
+    expect(testflight.slice(upload)).toMatch(/git add \.expected-runtime/);
+  });
+
+  it('[source-text] .expected-runtime is tracked, not ignored', () => {
+    const gi = read('.gitignore');
+    expect(gi).not.toMatch(/^\.expected-runtime$/m);
+  });
+});

@@ -51,6 +51,27 @@ export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 echo "▸ Regenerating the native project so app.json changes are picked up"
 npx expo prebuild -p ios
 
+# ⚠️ RECORDED HERE, FROM THIS EXACT TREE, NOT COPIED FROM MEMORY LATER. Build
+# 10 shipped (commit a2825ac) without anyone updating
+# scripts/check-ota-runtime.mjs's EXPECTED_RUNTIME, so every OTA since
+# correctly refused to publish to a runtime no installed build has - "update
+# a hardcoded constant when a new binary ships" is exactly the instruction
+# that got forgotten. Writing .expected-runtime here, right after the prebuild
+# whose output is about to be archived and uploaded, removes the remembering:
+# there is a file to `git add`, not a hash to re-derive from a shipped IPA.
+# Fingerprinting straight after prebuild - before the signing-pin patch below,
+# which touches project.pbxproj but is not a fingerprint input - matches
+# exactly what check-ota-runtime.mjs itself measures, so the two can never
+# disagree about what "this tree" means.
+echo "▸ Recording this build's runtime fingerprint for the OTA guard"
+FP_HASH=$(npx expo-updates fingerprint:generate --platform ios | python3 -c "import json,sys; print(json.load(sys.stdin)['hash'])")
+if [ -z "$FP_HASH" ]; then
+  echo "✗ Could not compute the runtime fingerprint - not recording .expected-runtime." >&2
+  exit 1
+fi
+echo "$FP_HASH" > .expected-runtime
+echo "  recorded: $FP_HASH"
+
 # Expo pins CODE_SIGN_IDENTITY[sdk=iphoneos*] to "iPhone Developer" in EVERY
 # build configuration, Release included. Left in place, archiving looks for an
 # iOS App *Development* profile and fails with "your team has no devices" — an
@@ -138,3 +159,10 @@ echo "✓ Uploaded. Processing takes 5-15 minutes."
 echo "  App Store Connect -> TestFlight -> Internal Testing -> add testers."
 echo "  Internal testing needs NO App Review; testers can install as soon as"
 echo "  processing finishes."
+echo
+echo "⚠️  .expected-runtime now reads $FP_HASH for this build."
+echo "   Commit it before the next OTA, in its own commit:"
+echo "     git add .expected-runtime && git commit -m 'Record build fingerprint' && git push"
+echo "   scripts/ota.sh (via check-ota-runtime.mjs) will correctly refuse to publish"
+echo "   until that commit is pushed - this message is the reminder that used to be"
+echo "   missing entirely."
