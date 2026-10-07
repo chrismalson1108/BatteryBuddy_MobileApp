@@ -25,9 +25,13 @@ jest.mock('react-native-ble-plx', () => {
     async connectToDevice(id: any) { const d = new FakeDevice(id); devices.set(id, d); return d; }
     cancelDeviceConnection() { return Promise.resolve(); }
     async state() { return (global as any).__bleState ?? 'PoweredOn'; }
-    onStateChange(cb: (s: string) => void, _emitCurrent: boolean) {
+    onStateChange(cb: (s: string) => void, emitCurrent: boolean) {
       (global as any).__stateListeners ??= [];
       (global as any).__stateListeners.push(cb);
+      // ble-plx emits the current state asynchronously when requested.
+      if (emitCurrent) Promise.resolve().then(() => {
+        if ((global as any).__stateListeners?.includes(cb)) cb((global as any).__bleState);
+      });
       return { remove: () => {
         const l = (global as any).__stateListeners;
         const i = l.indexOf(cb); if (i >= 0) l.splice(i, 1);
@@ -50,9 +54,11 @@ describe('connectInner waits (bounded) for PoweredOn before connectToDevice', ()
     jest.useFakeTimers();
     (global as any).__bleState = 'PoweredOn';
     (global as any).__stateListeners = [];
+    mock().__devices.clear();
   });
   afterEach(() => {
     jest.useRealTimers();
+    expect((global as any).__stateListeners).toHaveLength(0);
     delete (global as any).__bleState;
     delete (global as any).__stateListeners;
   });
@@ -89,6 +95,40 @@ describe('connectInner waits (bounded) for PoweredOn before connectToDevice', ()
     const t = new BleTransport('d4');
     await expect(t.connect()).rejects.toThrow(/turned off/);
     expect(mock().__devices.has('d4')).toBe(false);
+  });
+
+  it('Resetting recovers without connecting early', async () => {
+    (global as any).__bleState = 'Resetting';
+    const t = new BleTransport('resetting');
+    const p = t.connect();
+    await jest.advanceTimersByTimeAsync(4_000);
+    expect(mock().__devices.has('resetting')).toBe(false);
+    emitState('PoweredOn');
+    await p;
+    expect(mock().__devices.has('resetting')).toBe(true);
+  });
+
+  it.each(['PoweredOff', 'Unsupported', 'Unauthorized'])('terminal transition %s cleans up the wait', async (s) => {
+    (global as any).__bleState = 'Unknown';
+    const t = new BleTransport('terminal');
+    const p = t.connect(); p.catch(() => {});
+    await jest.advanceTimersByTimeAsync(1);
+    emitState(s);
+    await expect(p).rejects.toThrow();
+    expect(mock().__devices.has('terminal')).toBe(false);
+  });
+
+  it('an expired wait never connects late, but a new attempt can connect', async () => {
+    (global as any).__bleState = 'Unknown';
+    const t = new BleTransport('retry');
+    const p = t.connect(); p.catch(() => {});
+    await jest.advanceTimersByTimeAsync(5_000);
+    await expect(p).rejects.toThrow();
+    emitState('PoweredOn');
+    await jest.advanceTimersByTimeAsync(1);
+    expect(mock().__devices.has('retry')).toBe(false);
+    await t.connect();
+    expect(mock().__devices.has('retry')).toBe(true);
   });
 
   it('Unauthorized fails immediately with a permission message', async () => {
