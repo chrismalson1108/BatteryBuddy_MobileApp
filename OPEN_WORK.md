@@ -28,6 +28,13 @@ Read-only: production via the Management API and the live sheet-export function.
 Nothing was changed. Data current to 10-06 17:36 CDT. Nothing below is built yet;
 R1-R4 and R6 wait on Chris's go (app build 48), R5 and R7 are for Luke.
 
+> **Status 2026-10-07: R1-R4 and R6 BUILT and tested, on branch
+> `fix/data-review-2026-10-06`, merged to main as part of this pass. R5
+> confirmed already documented (no code change - it is Luke's physical
+> action). R7 investigated as far as data on this phone allows; still
+> blocked on the one live-serial step, see its own status below. See each
+> section for specifics and commit refs.
+
 **Healthy, no action:** board 733a on 0.30.2 since the 10-05 11:36 OTA
 (ota.verified), up 30 h at 10-06 17:33 with no restart, heap 21-27 KB, 74 flash
 blocks free, 0 saves refused. Cranks #1-#42 all have traces in the cloud; the
@@ -53,6 +60,15 @@ later.
   scanner does. Consider a retry from the location task while a route is on
   probation and unlinked.
 
+> **Status 2026-10-07: BUILT.** `waitForPoweredOn()` (device/bleTransport.ts),
+> bounded at 5 s, ahead of `connectToDevice` in `connectInner`. Deliberately
+> bounded, unlike the scanner's own unbounded wait: `autoConnectNearby`
+> already retries on the next foreground/geofence event, and `connect()` has
+> its own 35 s overall deadline - waiting out a radio that is genuinely off
+> would just burn that budget. The location-task retry idea is not built;
+> nothing in the data showed it was still needed once the root cause (no wait
+> at all) was fixed. Tests: `__tests__/blePoweredOnWait.test.ts`.
+
 ### R2. The board's "settled" reading (method 3) reads high on this car, every time. APP + FIRMWARE.
 - 10-06 01:38: V0/V1/V2 12.7078 / 12.7044 / 12.7006, steps -3.4 and -3.8 mV.
   Both under 4 mV and the second not 0.5 mV bigger, so "settled" at 12.7006 V.
@@ -69,11 +85,40 @@ later.
   does, ratio < 0.70) or to be ~1 mV, not merely under 4 mV. A steady 3.5 mV per
   20 minutes is ~10 mV/h, which is still moving.
 
+> **Status 2026-10-07: APP HALF BUILT, firmware note still open for Luke.**
+> refreshFleet now computes restReadings.ts's buildRests/latestBest pick
+> (already used for the "last rest" DISPLAY figure since build 47) BEFORE
+> deciding whether to seed the anchored estimate, and only seeds when the
+> pick is `kind: 'direct'` - bestOf()'s own "genuinely rested >=
+> SETTLED_REST_S (4 h)" category, which already prefers a later direct
+> reading over an earlier board one and already counts the board's 12 h
+> reading as direct. A bare 65-minute prediction no longer anchors the
+> estimate at all; connectTo's lighter-weight seed path gets the same effect
+> by picking the newest ocv_readings row with rested_s >= SETTLED_REST_S
+> directly (every row's rested_s already sorts cleanly into the three
+> categories - board's 65-min, board's 12 h, or the phone's own 4 h+ write -
+> with no need to re-run buildRests there). The firmware-side "require the
+> steps to shrink" change is NOT built - still Luke's / a firmware call, and
+> this app fix independently neutralises the harm either way (a reading that
+> hasn't genuinely rested 4 h is never trusted as an anchor regardless of
+> how it was classified). Tests: `__tests__/fleetLastRest.test.ts`.
+
 ### R3. Morning cranks refused by the charge gate on a loaded rest voltage. APP.
 #35 (10-05 11:27, v_rest 12.407 V -> "69.5%") refused "battery under 70% charge",
 as were #21, #23, #29. The board's own settled reading that morning was 12.5875 V
 (07:09) and the log 12.546 V just before the crank. v_rest is taken with the key
 on (2-4 A), 140-200 mV low. Fix: gate on the last rested reading, not v_rest.
+
+> **Status 2026-10-07: BUILT.** `measurementRefusal`/`isMeasurementGrade`
+> (domain/estimation.ts) take an optional `lastRestedV`, used for the 70% SOC
+> gate specifically when it is HIGHER than vRest - never lower, since a
+> key-on load can only pull vRest down. `restedVoltsBefore()` picks the
+> newest ocv_readings anchor strictly before a crank's own time. Threaded
+> through every caller that grades cranks against this gate: `computeSoh` /
+> `provisionalSoh` (SohInput gained `restedOcv`), `baselineFromCranks` (new
+> battery baselining), and vehicle/[id].tsx's own grading (the detail
+> screen's comparison panel). Tests: `__tests__/sohAdmission.test.ts`'s R3
+> describe block.
 
 ### R4. alternator_low is a false alarm on hot afternoons. APP.
 - Raised 10-05 15:42 ("Only 13.38 V ... The battery is not being refilled"), and 5 times on 09-28/09-29. Charging sat at 13.3-13.5 V only on hot afternoon
@@ -88,6 +133,19 @@ on (2-4 A), 140-200 mV low. Fix: gate on the last rested reading, not v_rest.
   require that the battery is not gaining charge (mean current <= ~0.2 A) over that
   window. Say what was measured instead of "not being refilled" unless the current
   shows it.
+
+> **Status 2026-10-07: BUILT.** `alternatorLowFloorV()` (domain/alerts.ts):
+> -18 mV/C above 25 C, never below the 13.0 V alternator_fault line, not
+> raised below 25 C. `SUSTAIN_ALTERNATOR_LOW_S` (10 min) replaces the shared
+> 60 s for alternator_low specifically; alternator_high/fault unchanged. A
+> new `AmpsTracker` (mean amps over the same observed window as the sustain
+> clock) additionally gates it on <= `ALTERNATOR_LOW_NOT_CHARGING_A` (0.2 A);
+> an unknown mean does not raise either. The alert body now states the
+> measured mean current. `shouldClear` uses the same compensated floor.
+> Adjacent: the vehicle detail screen's LiveCard showed the same "outside
+> healthy band" caveat instantly with no sustain window at all - switched its
+> low side to the same compensated floor. Tests: `__tests__/alerts.test.ts`'s
+> R4 describe blocks, extended `__tests__/alertLifecycle.test.ts`.
 
 ### R5. Lukesmobile's current channel has never been zeroed, and its zero moves ~10 mA per C. LUKE + FIRMWARE.
 - device_calibration for 733a: zeroed false, zero_counts 0, volts_calibrated
@@ -106,6 +164,19 @@ on (2-4 A), 140-200 mV low. Fix: gate on the last rested reading, not v_rest.
   multimeter at the same moment as the app: the voltage channel has never been
   calibrated either, and 10 mV is about one point of charge.
 
+> **Status 2026-10-07: CONFIRMED DOCUMENTED, STILL PENDING LUKE'S PHYSICAL
+> ACTION.** The in-app procedure already exists and is accurate: Diagnostics
+> -> "Zero the current channel" explains disconnecting the vehicle cable
+> from the busbar first (the board stays powered from the other post),
+> states the refusal condition in advance, and confirms success/failure by
+> re-reading Config rather than assuming the fire-and-forget command worked.
+> Also documented in the repo's CLAUDE.md. No doc or code change was made -
+> there was nothing stale to fix. Re-checked live 2026-10-07: device 733a
+> still reads zeroed false, zero_counts 0, volts_calibrated false - the
+> physical step has not happened yet. The temperature-coefficient half (a
+> per-board tempco in firmware, or the app correcting samples) is unbuilt and
+> out of scope here; it needs the zero done first to even start on.
+
 ### R6. Cloud uploads refused with "JWT expired" after the app sits in the background. APP.
 Three uploads refused "JWT expired" (10-04 21:37, 10-05 06:50,
 10-06 11:35) and one "No cloud session" (10-04 10:59). Nothing lost, but late: the 10-06 11:35 item reached the
@@ -114,6 +185,24 @@ refresh the session before each sync and retry once on an expired token. Needs a
 look at the app's sign-in/session code, which Chris asked to be consulted on
 before it is searched again.
 
+> **Status 2026-10-07: BUILT, after confirming the simpler fix would not
+> help.** `ensureSession()` (lib/supabase.ts) was checked first and left
+> alone: `getSession()` already refreshes proactively (verified against the
+> installed @supabase/auth-js, not assumed - GoTrueClient.__loadSession
+> calls `_callRefreshToken` whenever the stored session is within 90 s of
+> `expires_at`, every time `getSession()` runs). Calling `refreshSession()`
+> unconditionally instead would have made every sync pay for an actual
+> network round trip regardless of need - its own doc comment says it
+> refreshes "whether the current one is expired or not". The real fix is in
+> lib/sync.ts: `syncToCloud` now wraps the sync body (`syncOnce`, same
+> per-table try/catch as before) and retries the whole pass once, after
+> `auth.refreshSession()`, if any failure matches the new
+> `isAuthExpiredFailure` (domain/transport.ts - distinct from both a network
+> blip and an ordinary rejection). "No cloud session" is left as observed - a
+> single occurrence, and the architecture already degrades gracefully
+> (retried on the next periodic sync) with no reproducible cause to act on.
+> Tests: `__tests__/jwtExpiredRetry.test.ts`.
+
 ### R7. Crank health stepped down ~3 points at firmware 0.29. QUESTION FOR LUKE.
 Cranks #1-#13 (before 0.29, no SAMPLES_LOST): R measured 4.85-5.14 mOhm, health
 69-72%. #14-#42 (0.29 onward, every one flagged SAMPLES_LOST): 5.04-5.51 mOhm,
@@ -121,6 +210,59 @@ Cranks #1-#13 (before 0.29, no SAMPLES_LOST): R measured 4.85-5.14 mOhm, health
 Temperature does not explain it (R at 25 C steps the same way). Did 0.29 change
 the crank capture? Until that is known, a third-party tester reading is the way to
 tell which set is right.
+
+> **Status 2026-10-07: ONE QUESTION ANSWERED FROM CODE AND DATA, THE OTHER
+> STILL BLOCKED ON LIVE SERIAL ACCESS.**
+>
+> Re-ran the temperature check against all 44 cranks now on this board
+> (#1-#44; #43-#44 landed after this file's #42, same pattern) with a
+> per-group linear fit of r_int against temp_c rather than eyeballing the
+> range: predicted r_int at a common 45 C is 5.01 mOhm for #1-#13 and
+> 5.25 mOhm for #14-#44 - a ~5% step that survives controlling for
+> temperature, confirming "temperature does not explain it" rather than just
+> restating it.
+>
+> **Did 0.29 change the crank capture? Yes, but not the way the question
+> assumed - verified against the firmware repo's own history, not
+> inferred.** `kCflagSamplesLost` and `lost_samples` did not exist before
+> commit `c518741` ("A crank that lost conversions while recording looked
+> exactly like a complete one", 2026-10-01 13:53 UTC) - its own message says
+> so: "the record used to be silent about them... a record missing the
+> inrush edge looked exactly like a complete one". That commit landed
+> before firmware 0.28.0 published (20:21:59 UTC the same day), and 0.28.0
+> was superseded by 0.29.0 under three hours later (23:06:25 UTC) - too
+> short a window for this car to have recorded a crank on 0.28.0 specifically.
+> So **"#1-#13 have no SAMPLES_LOST" does not mean they lost no samples - it
+> means the firmware could not see it yet.** The sampler has been exposed to
+> the same starvation risk (a flash write or the BLE stack holding core 1)
+> on every firmware this board has run; 0.28/0.29 only taught it to notice
+> and say so. This also ties R7 to Z1/RESET_INVESTIGATION_2026-10-01.md's
+> mechanism (core-1 contention from flash ops and Bluedroid) - the same
+> contention that firmware 0.28.0 reduced (moving flash/NVS off the
+> Bluetooth task) could plausibly explain why cranks taken under worse
+> contention (whatever varied pass to pass) show it and others do not,
+> rather than a step change in the battery itself.
+>
+> **What is still blocked, exactly:** whether a given crank's r_int is
+> actually BIASED by its lost sample(s), and in which direction, needs the
+> `lost_samples` COUNT and ideally where in the waveform it fell - neither
+> travels over BLE today (`lib/Ble/src/BleWire.h`: "lost_samples, r_plateau
+> and points are NOT on the wire"), so it is not in ocv_readings, crank_events
+> or anywhere else this phone or Supabase can reach. The only way to get it
+> is `crank list`/`crank dump` on Lukesmobile's USB serial console, which
+> this session has no access to (no physical access to the vehicle or a
+> connected computer). Flagged per the standing instruction rather than
+> guessed: **this one diagnostic step needs Chris or Luke, on the car, with a
+> USB cable.**
+>
+> What was done instead, per that same instruction: the firmware-level
+> investigation above (git history, not speculation) and the temperature
+> re-analysis against the full live crank set via the read-only Supabase
+> key. No code change was made for R7 - the app-side half of the original
+> question (did the app wrongly reject SAMPLES_LOST cranks) was already
+> fixed in build 45, well before this review, and is confirmed still correct
+> (see the firmware-doc fix noted above, `src/CrankRecord.h`/`src/Estimate.h`
+> in the firmware repo, commit `f1b6bae`).
 
 **Also seen, no action:** the board's 10-05 07:09 reading (12.5875 V) was erased
 by the OTA reboot at 11:36 (readings are RAM-only; NVS persistence is already a
