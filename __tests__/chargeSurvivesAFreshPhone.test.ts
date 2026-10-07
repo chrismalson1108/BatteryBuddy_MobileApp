@@ -94,7 +94,13 @@ describe('the fleet list is the surface that was missing this', () => {
 
   test('[source-text] it seeds from ocv_readings when it holds no local state', () => {
     const fleet = src.slice(src.indexOf('socState = await DB.loadSocState'));
-    const block = fleet.slice(0, 2000);
+    // ⚠️ WIDENED (R2, 2026-10-06): the seed now waits on restReadings.ts's
+    // buildRests/latestBest pick (domain/restReadings.ts) before deciding
+    // whether to seed at all - see the block's own note on why ocv[0] alone
+    // is no longer trusted - which pushed `if (!socState)` further from this
+    // anchor than before. The three things this test actually cares about
+    // (the guard, the stored-row read, the shared seed helper) are unchanged.
+    const block = fleet.slice(0, 4000);
     expect(block).toMatch(/if \(!socState\)/);
     expect(block).toMatch(/DB\.listOcv/);
     // ⚠️ RE-PINNED (lead amendment B15): the inline MAX_OCV_SEED_AGE_S guard

@@ -14,7 +14,7 @@ const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type DeviceInfo, type Telemetry } from '../device/contract';
-import { isChemistry, socFromOcv } from '../domain/chemistry';
+import { isChemistry, socFromOcv, SETTLED_REST_S } from '../domain/chemistry';
 import { ContractError } from '../device/codec';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
@@ -26,7 +26,7 @@ import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import { baselineFromCranks, computeSoh, displaySoh, initialSocState, provisionalSoh, restedOcvForDisplay, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type SocState, type SohResult } from '../domain/estimation';
-import { buildRests, latestBest } from '../domain/restReadings';
+import { buildRests, latestBest, type Best } from '../domain/restReadings';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, type AlertContext, type AlertKind } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -531,33 +531,51 @@ export const useApp = create<AppState>((set, get) => ({
         // socStateFromOcv's own header says this data "was already in the app
         // and the gauge ignored it"; the connect path was taught to read it and
         // this path was not.
-        // Newest first; [0] is the seed below, and the settled pick is the
-        // charge figure's "last rest" when nothing fresher is known (build 45).
+        // Newest first; the settled pick (below) is the seed and the charge
+        // figure's "last rest" when nothing fresher is known (build 45/47).
         const ocv = await DB.listOcv(device.device_id, 0, 50);
+        const nowS = Math.floor(Date.now() / 1000);
+        // ⚠️ THE READING THAT COUNTS, NOT THE NEWEST STORED ROW (build 47).
+        // The board measures once at 65 minutes and the voltage keeps
+        // sliding for hours - 20 to 115 mV on every real rest so far - so
+        // once the car has sat 4 hours the latest reading off the battery is
+        // the "last rest" (domain/restReadings.ts). A day of the log is
+        // enough: a rest that began before it has met every threshold. The
+        // stored pick stays the answer when there is no log at all.
+        let picked: Best | null = null;
+        try {
+          picked = latestBest(buildRests({
+            log: await DB.listSamples(device.device_id, nowS - 26 * 3600),
+            board: await DB.listBoardOcv(device.device_id),
+            stored: ocv,
+            reads: await DB.listBoardOcvReads(device.device_id),
+          }))?.best ?? null;
+        } catch { /* the stored pick below still answers */ }
         if (!socState) {
           // ⚠️ THE ONE GUARDED SEED, SHARED WITH connectTo (W1-071). Stale
           // anchors are refused rather than aged into a confident guess, and
           // the age is carried so the decay clock does not restart.
-          socState = seedSocFromOcv(ocv[0] ?? null, chem, Math.floor(Date.now() / 1000));
+          //
+          // ⚠️ R2 (field data 2026-10-06): this used to seed from ocv[0] - the
+          // newest STORED row, whatever its source. On this car the board's
+          // 65-minute "settled" reading (method 3) reads 20-100 mV high every
+          // time - it has not finished relaxing - so the estimate anchored
+          // "Confirmed/Estimated" at a wrong, falling-for-hours voltage.
+          // picked.kind === 'direct' is bestOf()'s "genuinely rested >=
+          // SETTLED_REST_S" category (restReadings.ts), which already prefers
+          // a later direct reading over an earlier board one and already
+          // counts the board's own 12 h reading as direct - so a legitimate
+          // anchor is not refused, only the too-early one. 'prediction' and
+          // 'settling' picks are left for chargeFigure's lower, honestly
+          // labelled tiers via lastRest below, rather than anchored outright.
+          socState = picked && picked.kind === 'direct' && picked.restedS != null
+            ? seedSocFromOcv(
+                { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempC, rested_s: picked.restedS },
+                chem, nowS,
+              )
+            : null;
         }
         {
-          const nowS = Math.floor(Date.now() / 1000);
-          // ⚠️ THE READING THAT COUNTS, NOT THE NEWEST STORED ROW (build 47).
-          // The board measures once at 65 minutes and the voltage keeps
-          // sliding for hours - 20 to 115 mV on every real rest so far - so
-          // once the car has sat 4 hours the latest reading off the battery is
-          // the "last rest" (domain/restReadings.ts). A day of the log is
-          // enough: a rest that began before it has met every threshold. The
-          // stored pick stays the answer when there is no log at all.
-          let picked: { atS: number; volts: number; tempC: number | null } | null = null;
-          try {
-            picked = latestBest(buildRests({
-              log: await DB.listSamples(device.device_id, nowS - 26 * 3600),
-              board: await DB.listBoardOcv(device.device_id),
-              stored: ocv,
-              reads: await DB.listBoardOcvReads(device.device_id),
-            }))?.best ?? null;
-          } catch { /* the stored pick below still answers */ }
           const rested = picked ? null : restedOcvForDisplay(ocv, nowS);
           lastRest = picked ? { epochS: picked.atS, volts: picked.volts, tempC: picked.tempC }
             : rested ? { epochS: nowS - rested.ageS, volts: rested.volts, tempC: rested.tempC } : null;
@@ -1067,14 +1085,21 @@ export const useApp = create<AppState>((set, get) => ({
           // re-reading the same unchanged anchor on every sync writes once.
           //
           // ⚠️ A SettledTerminal ANCHOR (ocvMethod 3, firmware 0.28) IS NOT
-          // "CONFIRMED". cross:X-10 caps a state seeded from one at
-          // confidence 0.6. The board publishes that method only at the
-          // 65-minute horizon, so the row carries rested_s 3900 and
-          // seedSocFromOcv's restConfidence(3900) is 0.17 -> confidence 0.35
-          // ('Estimated'): the cap holds by construction, with nothing to
-          // branch on here. If the firmware ever publishes it at a longer
-          // rest, ocv_readings needs a method column before this can be
-          // trusted - say so rather than widen it.
+          // "CONFIRMED", AND AS OF R2 (field data 2026-10-06) IT IS NOT EVEN
+          // TRUSTED AS AN ANCHOR AT ALL. The board publishes that method only
+          // at the 65-minute horizon (rested_s 3900), and on Lukesmobile it
+          // reads 20-100 mV high EVERY TIME - it had not finished relaxing,
+          // not merely a figure worth a lower confidence label. Capping the
+          // confidence (cross:X-10, this row's restConfidence(3900) is 0.17
+          // -> floored to 0.35, 'Estimated') kept the label honest but the
+          // NUMBER was still wrong. The row is still written here, for
+          // history and for restReadings.ts's log-based rebuild; both
+          // seedSocFromOcv call sites in this file now additionally require
+          // rested_s >= SETTLED_REST_S before trusting a row as an anchor, so
+          // a bare method-3 row sits in ocv_readings without ever seeding the
+          // charge estimate on its own. If the firmware ever publishes this
+          // method at a longer rest, ocv_readings needs a method column
+          // before that changes - say so rather than widen it.
           const anchorChem = battery?.chemistry ?? Chemistry.Flooded;
           if (raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null && isChemistry(anchorChem)) {
             await DB.recordOcv(activeDeviceId, {
@@ -1388,7 +1413,17 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     let seeded = persisted;
     if (!seeded) {
       try {
-        const ocv = await DB.listOcv(info.deviceId, 0, 1);
+        // ⚠️ R2 (field data 2026-10-06): ocv[0] is the newest STORED row,
+        // whatever its source, and the board's 65-minute "settled" reading
+        // (rested_s ~3900) reads 20-100 mV high on this car - it has not
+        // finished relaxing. A row the phone itself wrote only exists past
+        // SETTLED_REST_S (shouldRecordLiveOcv), and the board's own 12 h
+        // reading is rested_s ~43200, so filtering on rested_s here keeps
+        // both of those and only refuses the too-early one. A few rows, not
+        // one, because the newest row overall can be the too-early one while
+        // an adequately-rested one from the same rest sits right behind it.
+        const ocv = await DB.listOcv(info.deviceId, 0, 10);
+        const settled = ocv.find((r) => (r.rested_s ?? 0) >= SETTLED_REST_S) ?? null;
         const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
         // ⚠️ THE SAME GUARDED SEED AS refreshFleet (W1-071). This site seeded
         // from a row of ANY age with secondsSinceAnchor reset to 0, so a fresh
@@ -1396,7 +1431,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
         // rest" with the decay clock restarted. seedSocFromOcv refuses a row
         // past MAX_OCV_SEED_AGE_S and carries the real age.
         seeded = seedSocFromOcv(
-          ocv[0] ?? null,
+          settled,
           (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
           Math.floor(Date.now() / 1000),
         );
