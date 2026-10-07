@@ -24,7 +24,7 @@ import {
   resistanceAt25C as arrheniusR25, resistanceAt25C_Cdr as cdrR25,
   expectedNewResistance, ccaFromResistance, SOH_REPLACE_BELOW,
 } from './estimation';
-import { ocvEstimates, type RestPoint } from './ocvFit';
+import { ocvEstimates, type CdrWorkings, type RestPoint } from './ocvFit';
 import { isChemistry, socFromOcv, socFromOcvCdrLine } from './chemistry';
 import { CHEMISTRY_LABEL, type Chemistry } from '../device/contract';
 
@@ -40,6 +40,11 @@ export interface MethodResult {
   unit: '%' | 'days' | 'mohm' | 'volts';
   /** The team's own algorithm, to be rendered as the headline. */
   primary?: boolean;
+  /**
+   * The CDR OCV rows only: the V0/V1/V2 it computed and why it refused, if it
+   * did. Inputs shown for diagnosis - never a value of their own.
+   */
+  cdr?: CdrWorkings;
 }
 
 /* ------------------------------------------------------------------ *
@@ -437,5 +442,6 @@ export function ocvMethods(rest: RestPoint[]): MethodResult[] {
     value: e.volts,
     unit: 'volts' as const,
     primary: e.id === 'cdr-aitken-raw',
+    ...(e.cdr ? { cdr: e.cdr } : {}),
   }));
 }
