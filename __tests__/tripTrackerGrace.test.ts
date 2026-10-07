@@ -19,7 +19,7 @@
  * storage, the two tasks, parking and the geofence - to them.
  */
 jest.mock('@react-native-async-storage/async-storage', () =>
-  require('@react-native-async-storage/async-storage/jest/async-storage-mock'));
+  require('@react-native-async-storage/async-storage/jest'));
 
 // The handlers are captured from the mock's calls: imports are hoisted above
 // any test-file variable, so the factory cannot write into one.
