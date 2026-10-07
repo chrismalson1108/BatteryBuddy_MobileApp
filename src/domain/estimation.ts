@@ -13,7 +13,7 @@
  */
 
 import { CFlag, Chemistry, TFlag } from '../device/contract';
-import type { CrankEvent } from '../device/contract';
+import type { CrankEvent, RawEstimatorState } from '../device/contract';
 import {
   CRANK_FLOOR_V,
   ccaFactor,
@@ -25,6 +25,7 @@ import {
   REST,
   SETTLED_REST_S,
 } from './chemistry';
+import { isUnpopulatedRawState } from './rawState';
 
 /* ------------------------------------------------------------------ *
  * State of charge — coulomb counting fused with rested OCV
@@ -120,6 +121,70 @@ export function seedSocFromOcv(
   const ageS = nowS - row.epoch_s;
   if (!(ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S)) return null;
   return { ...socStateFromOcv(row.volts, chemistry, row.temp_c ?? 25, row.rested_s ?? 0), secondsSinceAnchor: ageS };
+}
+
+/**
+ * A seed candidate from the board's own LIVE estimator frame - the same
+ * RawEstimatorState store.ts already reads on every sync pass - so a phone
+ * connecting right now is not limited to whatever OCV happens to already be
+ * in its local DB (its own past writes, or another phone's sync having
+ * already landed). The board has been counting the whole time regardless of
+ * who was connected; this reads that directly instead of waiting on a local
+ * row that may not exist yet.
+ *
+ * ⚠️ REUSES seedSocFromOcv'S OWN GUARDS, DELIBERATELY. Age, chemistry and a
+ * future epoch are already refused correctly there; a second copy of that
+ * logic here would just be a second place for the two to drift apart. This
+ * only adds the checks specific to a LIVE device frame, none of which
+ * seedSocFromOcv's row-shaped input could ever need:
+ *   - a virgin, not-yet-run struct (isUnpopulatedRawState - a reset board
+ *     answers with every field zeroed, which is not a measurement);
+ *   - an estimator explicitly flagged as not having run this boot
+ *     (estimatorsRan === false - initialiser gains and integrals, same
+ *     reason sync() itself refuses to record this frame as a reading);
+ *   - a voltage outside what a real rested 12 V lead-acid terminal reads. A
+ *     torn or misdecoded BLE frame is not a 0.001 V or 20 V battery, and
+ *     socFromOcv would otherwise just clamp it to a confident 0 % or 100 %.
+ */
+export function seedSocFromLiveEstimator(
+  raw: RawEstimatorState | null | undefined,
+  chemistry: Chemistry,
+  nowS: number,
+): SocState | null {
+  if (!raw || isUnpopulatedRawState(raw) || raw.estimatorsRan === false) return null;
+  const v = raw.lastOcvVolts;
+  if (v == null || !Number.isFinite(v) || v < MIN_REST_V || v >= CHARGE_NOT_CHARGING_BELOW_V) return null;
+  if (!(raw.lastOcvEpoch > 0)) return null;
+  return seedSocFromOcv(
+    { epoch_s: raw.lastOcvEpoch, volts: v, temp_c: raw.lastOcvTempC, rested_s: raw.lastOcvRestedS },
+    chemistry, nowS,
+  );
+}
+
+/**
+ * Which seed candidate actually wins, when more than one is available at
+ * connect time.
+ *
+ * ⚠️ NEWER WINS; A TIE OR AN UNAVAILABLE CHALLENGER KEEPS WHAT IS ALREADY
+ * RUNNING. Same principle as chargeFigure's cross-phone comparison
+ * (2026-10-07), applied here to which source SEEDS the integrator rather
+ * than which tier displays it. The live board read is generally the
+ * freshest anchor there is - the board never stopped counting regardless of
+ * who was connected - but a persisted state that is ALREADY at least as
+ * fresh (this phone reconnected moments ago, or never disconnected) must not
+ * be thrown away for it: seedSocFromOcv's own doc-comment already says why -
+ * "overwriting it with an older OCV would throw away everything counted
+ * since." `fallbackSeed` is the existing local-DB-OCV path, used only when
+ * there is no persisted state AND the live read was unavailable or invalid.
+ */
+export function pickSocSeed(
+  persisted: SocState | null,
+  liveSeed: SocState | null,
+  fallbackSeed: SocState | null,
+): SocState | null {
+  if (!persisted) return liveSeed ?? fallbackSeed;
+  if (liveSeed && liveSeed.secondsSinceAnchor < persisted.secondsSinceAnchor) return liveSeed;
+  return persisted;
 }
 
 /**

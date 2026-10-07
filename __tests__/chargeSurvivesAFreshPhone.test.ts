@@ -17,6 +17,9 @@ import {
   MAX_OCV_SEED_AGE_S,
   socStateFromOcv,
   socQuality,
+  seedSocFromLiveEstimator,
+  pickSocSeed,
+  initialSocState,
 } from '../src/domain/estimation';
 
 const FLOODED = 0;
@@ -114,13 +117,20 @@ describe('the fleet list is the surface that was missing this', () => {
   });
 
   test('[source-text] and connectTo seeds through the same guard, not an unbounded one', () => {
-    // Two call sites, one helper; no raw socStateFromOcv left in the store,
-    // because that is the call that took a row of any age.
+    // Two call sites in the store itself, one shared helper; no raw
+    // socStateFromOcv left in the store, because that is the call that took
+    // a row of any age. seedSocFromLiveEstimator (2026-10-07) calls
+    // seedSocFromOcv too, but from estimation.ts, not from here - this count
+    // is deliberately store.ts's own direct calls only.
     const calls = src.match(/seedSocFromOcv\(/g) ?? [];
     expect(calls.length).toBeGreaterThanOrEqual(2);
     expect(src).not.toMatch(/socStateFromOcv\(/);
-    const connect = src.slice(src.indexOf('let seeded = persisted'));
-    expect(connect.slice(0, 1500)).toMatch(/seedSocFromOcv/);
+    // ⚠️ RE-ANCHORED (live-seed wiring, 2026-10-07): `let seeded = persisted`
+    // became `const seeded = pickSocSeed(...)`, downstream of a new live-BLE
+    // seed attempt. `const persisted = await DB.loadSocState` still precedes
+    // everything this test cares about and is unique in the file.
+    const connect = src.slice(src.indexOf('const persisted = await DB.loadSocState'));
+    expect(connect.slice(0, 4000)).toMatch(/seedSocFromOcv/);
   });
 });
 
@@ -422,5 +432,208 @@ describe('the log\'s soc field agrees with the firmware that now writes it', () 
       expect(r.soc).not.toBeNull();
       expect(r.soc! * 100).toBeCloseTo(v.fields.socPct[i], 6);
     });
+  });
+});
+
+/*
+ * Live-seed wiring, 2026-10-07 (field-confirmed on Lukesmobile's own
+ * Diagnostics screen: "App SoC" started a connection from a stale persisted
+ * row and stayed wrong because the car had not rested long enough yet for
+ * stepSoc's own correction to pull it back). The board has been counting
+ * continuously the whole time regardless of who was connected, so its live
+ * RawEstimatorState - already read every sync pass - is a seed candidate at
+ * least as good as waiting on a local DB row, and often better. These pin
+ * the two new pure functions that decide it: seedSocFromLiveEstimator (is
+ * the live frame itself a real, plausible, usable anchor?) and pickSocSeed
+ * (given persisted/live/fallback, which one actually wins?).
+ */
+describe("seedSocFromLiveEstimator: the board's own live read as a seed candidate", () => {
+  const { fakeRawState } = require('../test-utils/fakeTransport');
+  const NOW = 1_790_010_000;
+
+  // reboots:20 and tripChgAs:5 defeat isUnpopulatedRawState's "every
+  // accumulator is zero" check - a board that has actually measured
+  // something, not the all-zero initialiser struct.
+  const realAnchor = (over: Record<string, unknown> = {}) => fakeRawState({
+    reboots: 20, tripChgAs: 5, lastOcvEpoch: NOW - 2 * 3600, lastOcvVolts: 12.63,
+    lastOcvTempC: 20, lastOcvRestedS: 3900, ...over,
+  });
+
+  test('a real, fresh board anchor seeds an anchored state carrying its true age', () => {
+    const s = seedSocFromLiveEstimator(realAnchor(), FLOODED, NOW);
+    expect(s).not.toBeNull();
+    expect(s!.anchored).toBe(true);
+    expect(s!.secondsSinceAnchor).toBe(2 * 3600);
+    expect(Math.round(s!.soc * 100)).toBeGreaterThanOrEqual(90);
+  });
+
+  test('null, or the all-zero virgin frame no override has touched, seeds nothing', () => {
+    expect(seedSocFromLiveEstimator(null, FLOODED, NOW)).toBeNull();
+    expect(seedSocFromLiveEstimator(fakeRawState(), FLOODED, NOW)).toBeNull();
+  });
+
+  test('an estimator explicitly flagged as not having run this boot seeds nothing', () => {
+    expect(seedSocFromLiveEstimator(realAnchor({ estimatorsRan: false }), FLOODED, NOW)).toBeNull();
+  });
+
+  test('an anchor older than MAX_OCV_SEED_AGE_S is refused, the same guard as a stored OCV row', () => {
+    const tooOld = realAnchor({ lastOcvEpoch: NOW - MAX_OCV_SEED_AGE_S - 1 });
+    expect(seedSocFromLiveEstimator(tooOld, FLOODED, NOW)).toBeNull();
+  });
+
+  test('no real anchor ever recorded on the board (lastOcvEpoch 0) seeds nothing', () => {
+    expect(seedSocFromLiveEstimator(realAnchor({ lastOcvEpoch: 0 }), FLOODED, NOW)).toBeNull();
+  });
+
+  test.each([
+    ['too low to be a real rested terminal', 2.0],
+    ['too high to be a rest rather than a charging rail', 14.5],
+    ['non-finite', NaN],
+  ])('an implausible voltage (%s) is refused, not clamped to a confident 0%% or 100%%', (_label, volts) => {
+    expect(seedSocFromLiveEstimator(realAnchor({ lastOcvVolts: volts as number }), FLOODED, NOW)).toBeNull();
+  });
+
+  test('an unknown chemistry seeds nothing (delegated straight to seedSocFromOcv)', () => {
+    expect(seedSocFromLiveEstimator(realAnchor(), 9 as any, NOW)).toBeNull();
+  });
+});
+
+describe('pickSocSeed: which candidate actually wins at connect time', () => {
+  test('nothing persisted: the live board read wins over the local-DB fallback', () => {
+    const liveSeed = { ...initialSocState(), anchored: true, soc: 0.9, secondsSinceAnchor: 10 };
+    const fallbackSeed = { ...initialSocState(), anchored: true, soc: 0.7, secondsSinceAnchor: 999 };
+    expect(pickSocSeed(null, liveSeed, fallbackSeed)).toBe(liveSeed);
+  });
+
+  test('nothing persisted and no live read: the local-DB fallback answers', () => {
+    const fallbackSeed = { ...initialSocState(), anchored: true, soc: 0.7, secondsSinceAnchor: 999 };
+    expect(pickSocSeed(null, null, fallbackSeed)).toBe(fallbackSeed);
+  });
+
+  test('nothing persisted, no live read, no fallback: null all the way (the gauge stays honest)', () => {
+    expect(pickSocSeed(null, null, null)).toBeNull();
+  });
+
+  test('persisted exists and the live read is OLDER: persisted is kept (not thrown away for a worse one)', () => {
+    const persisted = { ...initialSocState(), anchored: true, soc: 0.5, secondsSinceAnchor: 60 };
+    const liveSeed = { ...initialSocState(), anchored: true, soc: 0.9, secondsSinceAnchor: 7200 };
+    expect(pickSocSeed(persisted, liveSeed, null)).toBe(persisted);
+  });
+
+  test('persisted exists and the live read is FRESHER: the live read wins', () => {
+    const persisted = { ...initialSocState(), anchored: true, soc: 0.5, secondsSinceAnchor: 7200 };
+    const liveSeed = { ...initialSocState(), anchored: true, soc: 0.9, secondsSinceAnchor: 60 };
+    expect(pickSocSeed(persisted, liveSeed, null)).toBe(liveSeed);
+  });
+
+  test('an exact tie keeps what is already running, rather than swapping it out for nothing gained', () => {
+    const persisted = { ...initialSocState(), anchored: true, soc: 0.5, secondsSinceAnchor: 3600 };
+    const liveSeed = { ...initialSocState(), anchored: true, soc: 0.9, secondsSinceAnchor: 3600 };
+    expect(pickSocSeed(persisted, liveSeed, null)).toBe(persisted);
+  });
+
+  test('persisted exists and there is no live read at all: persisted is kept (unchanged from before this change)', () => {
+    const persisted = { ...initialSocState(), anchored: true, soc: 0.5, secondsSinceAnchor: 7200 };
+    expect(pickSocSeed(persisted, null, null)).toBe(persisted);
+  });
+});
+
+describe('connecting wires the live seed in without regressing the existing seed paths', () => {
+  const { loadStore } = require('../test-utils/storeHarness');
+  const { FakeTransport, FAKE_DEVICE_ID, fakeRawState } = require('../test-utils/fakeTransport');
+  const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' };
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  const settle = async (n = 20) => { for (let i = 0; i < n; i++) await tick(); };
+  let h: any;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    FakeTransport.reset();
+    h = loadStore();
+  });
+  afterEach(async () => { await h.dispose(); jest.useRealTimers(); });
+
+  test('a brand-new phone with no local state and no synced OCV rows seeds straight from the board\'s live read', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.rawState = fakeRawState({
+      reboots: 7, tripChgAs: 3, lastOcvEpoch: now - 3600, lastOcvVolts: 12.72,
+      lastOcvTempC: 25, lastOcvRestedS: 43200,
+    });
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const s = h.useApp.getState().liveSoc;
+    expect(s.anchored).toBe(true);
+    expect(s.secondsSinceAnchor).toBeGreaterThanOrEqual(3600);
+    expect(s.secondsSinceAnchor).toBeLessThan(3600 + 60);
+    expect(Math.round(s.soc * 100)).toBeGreaterThanOrEqual(95);
+  });
+
+  test('a stale persisted local anchor defers to a fresher live board read on reconnect', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    // A stale local anchor, as if this phone connected a day ago and has not
+    // reconnected since - saveSocState is how connectInner/disconnect persist it.
+    await h.DB.saveSocState(FAKE_DEVICE_ID, {
+      soc: 0.5, confidence: 0.3, restedSeconds: 0, secondsSinceAnchor: 20 * 3600, driftAh: 0, anchored: true,
+    });
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.rawState = fakeRawState({
+      reboots: 7, tripChgAs: 3, lastOcvEpoch: now - 1800, lastOcvVolts: 12.72,
+      lastOcvTempC: 25, lastOcvRestedS: 43200,
+    });
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const s = h.useApp.getState().liveSoc;
+    // The live board anchor (30 min old) beat the persisted one (20 h old).
+    expect(s.secondsSinceAnchor).toBeLessThan(1800 + 60);
+    expect(Math.round(s.soc * 100)).toBeGreaterThanOrEqual(95);
+  });
+
+  test('a fresh persisted local anchor is kept over an OLDER live board read (not thrown away for a worse one)', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.saveSocState(FAKE_DEVICE_ID, {
+      soc: 0.81, confidence: 0.9, restedSeconds: 0, secondsSinceAnchor: 60, driftAh: 0, anchored: true,
+    });
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.rawState = fakeRawState({
+      reboots: 7, tripChgAs: 3, lastOcvEpoch: now - 7200, lastOcvVolts: 12.3,
+      lastOcvTempC: 25, lastOcvRestedS: 43200,
+    });
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const s = h.useApp.getState().liveSoc;
+    expect(s.soc).toBeCloseTo(0.81, 5);
+    expect(s.secondsSinceAnchor).toBeLessThan(60 + 60);
+  });
+
+  test('an unreadable live frame (older firmware, a ContractError, a radio fault) never breaks connecting', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 7200, volts: 12.63, tempC: 25, soc: 0.95, restedS: 43200,
+    });
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.on('readRawState', new Error('GATT read failed'));
+    await expect(h.useApp.getState().connectTo(BLE, null)).resolves.not.toThrow();
+    await settle();
+    // The existing local-DB OCV fallback still answers, exactly as before
+    // this change - the failed live read did not take the connection down
+    // with it and did not block the fallback from running.
+    const s = h.useApp.getState().liveSoc;
+    expect(s.anchored).toBe(true);
+    expect(s.secondsSinceAnchor).toBeGreaterThanOrEqual(7200);
+  });
+
+  test('a live frame with no real anchor on the board falls through to the local-DB OCV fallback', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.recordOcv(FAKE_DEVICE_ID, {
+      epochS: now - 7200, volts: 12.63, tempC: 25, soc: 0.95, restedS: 43200,
+    });
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    fake.rawState = fakeRawState(); // the all-zero virgin default: never anchored
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    const s = h.useApp.getState().liveSoc;
+    expect(s.anchored).toBe(true);
+    expect(s.secondsSinceAnchor).toBeGreaterThanOrEqual(7200);
   });
 });

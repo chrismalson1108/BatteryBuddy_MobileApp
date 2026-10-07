@@ -25,7 +25,7 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, measurementRefusal, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, restedVoltsBefore, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { baselineFromCranks, computeSoh, displaySoh, initialSocState, measurementRefusal, pickSocSeed, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, restedVoltsBefore, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import { buildRests, latestBest, latestSettledBest, preCrankRestReading, type Best } from '../domain/restReadings';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
@@ -1439,6 +1439,31 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
     const persisted = await DB.loadSocState(info.deviceId);
     dropCheck();
+    const seedBattery = vehicleId ? await DB.currentBattery(vehicleId) : null;
+    const seedChem = (seedBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+
+    /* ---- a live seed from the board's own estimator, read right now ----- *
+     * ⚠️ TRIED BEFORE THE LOCAL-DB FALLBACK, NOT INSTEAD OF persisted. The
+     * board has been counting the whole time regardless of who was
+     * connected, so its own live anchor is generally the freshest thing
+     * available - fresher than waiting on a cloud-synced ocv_readings row
+     * that may not exist on this phone yet. pickSocSeed below still keeps
+     * `persisted` whenever it is already at least as fresh (this phone never
+     * disconnected, or reconnected moments ago) - same "overwriting it would
+     * throw away everything counted since" rule as the fallback below.
+     *
+     * ⚠️ A FAILED READ MUST NEVER FAIL THE CONNECT. Older firmware has no
+     * RAW_STATE characteristic, a newer frame than this app decodes throws a
+     * ContractError, and a BLE timeout is just a radio fault - sync() treats
+     * all three the same way (not fatal), and this optimisation gets no more
+     * license to break a connection than the periodic sync does. */
+    let liveSeed: SocState | null = null;
+    try {
+      const raw = await transport.readRawState();
+      if (raw) liveSeed = seedSocFromLiveEstimator(raw, seedChem, Math.floor(Date.now() / 1000));
+    } catch { /* an unreadable live frame just leaves the local/DB seed as the answer */ }
+    dropCheck();
+
     /* ---- seed from a real measurement, not from 0.5 --------------------- *
      * ⚠️ THE NUMBER WAS ALREADY IN THE DATABASE AND THE GAUGE IGNORED IT.
      * Every sync stores the board's own rested OCV anchor through
@@ -1447,11 +1472,12 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
      * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and
      * was shown 50 %.
      *
-     * ⚠️ ONLY WHEN NOTHING IS PERSISTED. A saved state is the live integrator
-     * and is newer than any stored anchor; overwriting it with an older OCV
-     * would throw away everything counted since. */
-    let seeded = persisted;
-    if (!seeded) {
+     * ⚠️ ONLY WHEN NOTHING ELSE IS AVAILABLE. A saved state is the live
+     * integrator and the live read above is the board's own truth; this is
+     * the last resort for a phone with no persisted state AND an unreadable
+     * or empty live frame (older firmware, a drop mid-read). */
+    let fallbackSeed: SocState | null = null;
+    if (!persisted && !liveSeed) {
       try {
         // ⚠️ R2 (field data 2026-10-06): ocv[0] is the newest STORED row,
         // whatever its source, and the board's 65-minute "settled" reading
@@ -1464,20 +1490,16 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
         // an adequately-rested one from the same rest sits right behind it.
         const ocv = await DB.listOcv(info.deviceId, 0, 10);
         const settled = ocv.find((r) => (r.rested_s ?? 0) >= SETTLED_REST_S) ?? null;
-        const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
         // ⚠️ THE SAME GUARDED SEED AS refreshFleet (W1-071). This site seeded
         // from a row of ANY age with secondsSinceAnchor reset to 0, so a fresh
         // phone could show a weeks-old voltage as "Confirmed - Measured at
         // rest" with the decay clock restarted. seedSocFromOcv refuses a row
         // past MAX_OCV_SEED_AGE_S and carries the real age.
-        seeded = seedSocFromOcv(
-          settled,
-          (battery?.chemistry ?? Chemistry.Flooded) as Chemistry,
-          Math.floor(Date.now() / 1000),
-        );
+        fallbackSeed = seedSocFromOcv(settled, seedChem, Math.floor(Date.now() / 1000));
       } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
     }
     dropCheck();
+    const seeded = pickSocSeed(persisted, liveSeed, fallbackSeed);
     // Same synchronous block as the install: from here a drop belongs to the
     // handler, not to this attempt's catch.
     installed = true;
