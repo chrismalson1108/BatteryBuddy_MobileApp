@@ -21,7 +21,7 @@ import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
 import { resistanceAt25C, resistanceAt25C_Cdr, ccaFromResistance } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
-import { allRests, ocvEstimates } from './ocvFit';
+import { allRests, CDR_REFUSAL_TEXT, ocvEstimates, type CdrWorkings } from './ocvFit';
 import { currentCaveat } from './currentCaveat';
 import { resetReasonLabel } from './resetReason';
 import {
@@ -128,6 +128,14 @@ const esc = (v: unknown): string => {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 const row = (...cells: unknown[]) => cells.map(esc).join(',');
+
+/** The ocv_methods CDR columns: blank for every method that is not the CDR's. */
+const cdrCells = (w: CdrWorkings | undefined): string[] => {
+  if (!w) return Array(9).fill('');
+  const win = w.windows.flatMap((x) => [x.volts?.toFixed(4) ?? '', String(x.n)]);
+  return [...win, w.formulaVolts?.toFixed(4) ?? '', w.refusal ?? '',
+    w.refusal ? CDR_REFUSAL_TEXT[w.refusal] : ''];
+};
 
 /**
  * ⚠️ SVG NEEDS XML ESCAPING, NOT CSV ESCAPING, AND I HAD IT USING esc().
@@ -548,8 +556,17 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       }
       const rests = allRests(samplesHere);
       if (rests.length) {
+        // ⚠️ THE CDR WORKINGS ARE APPENDED, NOT INSERTED. Existing columns
+        // keep their positions so a spreadsheet built on this file still
+        // reads. They are filled on the two CDR rows only: the three window
+        // averages and sample counts, what the formula gave on them, and the
+        // gate that refused it. `cdr_formula_v` is filled even on a refused
+        // rest, while `ocv_12h_v_at_25c` and `error_mv` stay blank there - the
+        // refused number is evidence for argument, never a scored prediction.
         const ll = [row('rest_started_iso', 'rest_minutes', 'method', 'ocv_12h_v_at_25c',
-                        'fit_rms_mv', 'measured_12h_v', 'error_mv')];
+                        'fit_rms_mv', 'measured_12h_v', 'error_mv',
+                        'cdr_v0', 'cdr_v0_n', 'cdr_v1', 'cdr_v1_n', 'cdr_v2', 'cdr_v2_n',
+                        'cdr_formula_v', 'cdr_refusal', 'cdr_refusal_text')];
         for (const r of rests) {
           const mins = r.points[r.points.length - 1].t;
           const est = ocvEstimates(r.points);
@@ -559,7 +576,8 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
             ll.push(row(iso(r.startedAt), mins.toFixed(1), e.id,
               e.volts?.toFixed(4) ?? '', e.fitRmsMv?.toFixed(2) ?? '',
               truth?.toFixed(4) ?? '',
-              (truth != null && e.volts != null) ? ((e.volts - truth) * 1000).toFixed(1) : ''));
+              (truth != null && e.volts != null) ? ((e.volts - truth) * 1000).toFixed(1) : '',
+              ...cdrCells(e.cdr)));
           }
         }
         // Rows WRITTEN - one per rest per method - not rests (W2-073).
