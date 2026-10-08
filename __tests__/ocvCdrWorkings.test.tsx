@@ -9,6 +9,12 @@
  *   - a refused row still carries no value - the windows are inputs, labelled
  *     as such, never a fourth prediction;
  *   - an accepted row shows the same windows beside its answer.
+ *
+ * Then, the same day: "the predicted OCV voltage must be shown, not blank".
+ * `formulaVolts` is the formula's own result, kept on refusal and shown in the
+ * headline marked "not accepted"; `volts` (and so MethodResult.value) stays
+ * null, and only a missing window or a vanishing second difference leaves no
+ * number at all.
  */
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
@@ -16,6 +22,9 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { aitken, cdrWorkings, CDR_REFUSAL_TEXT, ocvEstimates, type RestPoint } from '../src/domain/ocvFit';
 import { ocvMethods } from '../src/domain/methods';
 import { MethodComparison } from '../src/ui/MethodComparison';
+
+/** The formula itself, written out independently of ocvFit. */
+const formula = (v0: number, v1: number, v2: number) => (v0 * v2 - v1 * v1) / (v0 - 2 * v1 + v2);
 
 /** Five samples per window at the given levels, plus a stretch past 65 min. */
 const windows = (v0: number | null, v1: number | null, v2: number | null): RestPoint[] => [
@@ -42,7 +51,32 @@ describe('cdrWorkings names the rule that refused, and agrees with aitken', () =
     expect(w.volts).toBe(aitken(rest, false));
     if (why) expect(w.volts).toBeNull();
     else expect(w.volts).not.toBeNull();
+    // The formula's number exists unless there was nothing to divide.
+    if (why === 'missing' || why === 'flat-curvature') expect(w.formulaVolts).toBeNull();
+    else expect(w.formulaVolts).not.toBeNull();
+    if (!why) expect(w.formulaVolts).toBe(w.volts);
     expect(CDR_REFUSAL_TEXT[(why ?? 'missing') as keyof typeof CDR_REFUSAL_TEXT]).toBeTruthy();
+  });
+
+  it('a refused rest keeps the formula\'s own number, and it is the formula', () => {
+    const w = cdrWorkings(windows(12.30, 12.25, 12.27), false);
+    expect(w.refusal).toBe('turned');
+    expect(w.volts).toBeNull();
+    expect(w.formulaVolts!).toBeCloseTo(formula(12.30, 12.25, 12.27), 9);
+    // 'band': outside 10.5-13.5 V, still a number the formula produced.
+    const b = cdrWorkings(windows(12.30, 12.20, 12.1005), false);
+    expect(b.refusal).toBe('band');
+    expect(b.formulaVolts!).toBeCloseTo(formula(12.30, 12.20, 12.1005), 6);
+    expect(b.formulaVolts!).toBeLessThan(10.5);
+  });
+
+  it('the refused number reaches no MethodResult.value', () => {
+    const ms = ocvMethods(windows(12.30, 12.25, 12.27));
+    for (const id of ['cdr-aitken-raw', 'cdr-aitken-25c']) {
+      const m = ms.find((x) => x.id === id)!;
+      expect(m.value).toBeNull();
+      expect(m.cdr!.formulaVolts).not.toBeNull();
+    }
   });
 
   it('keeps the window averages when it refuses', () => {
@@ -87,18 +121,30 @@ describe('the comparison card', () => {
     return text;
   };
 
-  it('a refused CDR row shows its windows as diagnostic inputs, with the reason, and no value', () => {
-    const methods = ocvMethods(windows(12.30, 12.25, 12.27));
+  it('a refused CDR row headlines the formula\'s number, marked not accepted, with the reason and windows', () => {
+    const rest = windows(12.30, 12.25, 12.27);
+    const methods = ocvMethods(rest);
     expect(methods.find((m) => m.primary)!.value).toBeNull();
-    const text = render(windows(12.30, 12.25, 12.27));
+    const f = formula(12.30, 12.25, 12.27).toFixed(3);
+    const text = render(rest);
+    // The headline is the number, not a dash.
+    expect(text).toMatch(new RegExp(`Other ways to predict it\\s+${f.replace('.', '\\.')} V\\s+not accepted`));
+    expect(text).not.toMatch(/Other ways to predict it\s+—/);
     expect(text).toMatch(/diagnostic inputs, not a prediction/);
     expect(text).toContain('12.3000 V');
     expect(text).toContain('12.2500 V');
     expect(text).toContain('12.2700 V');
-    expect(text).toContain(CDR_REFUSAL_TEXT.turned);
-    expect(text).toMatch(/not a fourth estimate/);
-    // The headline stays a dash: no window is promoted to the CDR's answer.
-    expect(text).toMatch(/Other ways to predict it\s+—/);
+    expect(text).toContain(`= ${f} V, not accepted`);
+    expect(text).toContain(`Refused because ${CDR_REFUSAL_TEXT.turned}`);
+    // The 25 C row (no temperatures, so the same windows) shows it too, with its reason.
+    expect(text).toMatch(new RegExp(`CDR three windows, at 25 °C\\s+${f.replace('.', '\\.')} V\\s+not accepted\\s+Not accepted: ${CDR_REFUSAL_TEXT.turned}`));
+  });
+
+  it('a 25 C row refused while its number exists is never a dash', () => {
+    const rest = windows(12.30, 12.25, 12.27).map((p) => ({ ...p, tempC: 20 }));
+    const text = render(rest);
+    const f25 = cdrWorkings(rest, true).formulaVolts!.toFixed(3);
+    expect(text).toMatch(new RegExp(`CDR three windows, at 25 °C\\s+${f25.replace('.', '\\.')} V\\s+not accepted`));
   });
 
   it('an accepted CDR row shows the same windows beside its answer', () => {
@@ -115,6 +161,15 @@ describe('the comparison card', () => {
   it('a missing window says so instead of printing a number', () => {
     const text = render(windows(12.30, 12.28, null));
     expect(text).toMatch(/no readings/);
-    expect(text).toContain(CDR_REFUSAL_TEXT.missing);
+    expect(text).toContain(`No number: ${CDR_REFUSAL_TEXT.missing}`);
+    expect(text).toMatch(/Other ways to predict it\s+—/);
+    expect(text).not.toMatch(/not accepted/);
+  });
+
+  it('flat curvature has no number either, and says why', () => {
+    const text = render(windows(12.30, 12.28, 12.26));
+    expect(text).toContain(`No number: ${CDR_REFUSAL_TEXT['flat-curvature']}`);
+    expect(text).toMatch(/Other ways to predict it\s+—/);
+    expect(text).not.toMatch(/not accepted/);
   });
 });

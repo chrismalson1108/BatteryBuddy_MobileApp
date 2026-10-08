@@ -168,6 +168,18 @@ export interface CdrWorkings {
   windows: CdrWindow[];
   /** The CDR's answer; null whenever `refusal` is set. */
   volts: number | null;
+  /**
+   * What (V0·V2 − V1²) / (V0 − 2·V1 + V2) evaluated to, accepted or not.
+   * null only when there is no number at all: a window with no readings, or a
+   * second difference too close to zero to divide by (`missing`,
+   * `flat-curvature`).
+   *
+   * ⚠️ SHOWN, NEVER USED. This is for the comparison card's CDR row and the
+   * export, so a refused rest can still be argued with. Nothing that feeds a
+   * state of charge, a score or a headline elsewhere may read it - they read
+   * `volts`, which stays null on refusal.
+   */
+  formulaVolts: number | null;
   refusal: CdrRefusal | null;
 }
 
@@ -181,6 +193,11 @@ export interface CdrWorkings {
  * be argued with. It must never print them as the CDR's answer: `volts` is
  * null whenever `refusal` is set, and the screen says why.
  *
+ * `formulaVolts` is the formula's own result on those windows, kept even when
+ * refused (Chris, 2026-10-07: "the predicted OCV voltage must be shown, not
+ * blank"). The card prints it marked "not accepted" beside the reason; it is
+ * never `volts`, so SoC, scoring and the export's prediction column ignore it.
+ *
  * aitken() is this function's `volts`, so the reason given is the gate that
  * actually fired, in the order aitken and looksLikeRelaxation check them.
  */
@@ -190,7 +207,8 @@ export function cdrWorkings(rest: RestPoint[], corrected: boolean): CdrWorkings 
     volts: window(rest, a, b, corrected),
     n: rest.filter((p) => p.t >= a && p.t < b).length,
   }));
-  const refuse = (refusal: CdrRefusal): CdrWorkings => ({ windows, volts: null, refusal });
+  const refuse = (refusal: CdrRefusal, formulaVolts: number | null = null): CdrWorkings =>
+    ({ windows, volts: null, formulaVolts, refusal });
   const [V0, V1, V2] = windows.map((w) => w.volts);
   if (V0 == null || V1 == null || V2 == null) return refuse('missing');
   const den = V0 - 2 * V1 + V2;
@@ -204,14 +222,15 @@ export function cdrWorkings(rest: RestPoint[], corrected: boolean): CdrWorkings 
     // order, only to name the one that fired.
     const d1 = V1 - V0;
     const d2 = V2 - V1;
-    if (!Number.isFinite(v) || v < 10.5 || v > 13.5) return refuse('band');
-    if (Math.abs(d1) < OCV_MIN_FIRST_STEP_V) return refuse('first-step');
-    if ((d1 > 0) !== (d2 > 0)) return refuse('turned');
-    if (!(Math.abs(d2) / Math.abs(d1) < OCV_MAX_DECAY_RATIO)) return refuse('not-slowing');
-    if (Math.abs(v - V2) > OCV_MAX_TRAVEL_PAST_V2) return refuse('too-far');
-    return refuse('wrong-side');
+    const raw = Number.isFinite(v) ? v : null;
+    if (raw == null || v < 10.5 || v > 13.5) return refuse('band', raw);
+    if (Math.abs(d1) < OCV_MIN_FIRST_STEP_V) return refuse('first-step', raw);
+    if ((d1 > 0) !== (d2 > 0)) return refuse('turned', raw);
+    if (!(Math.abs(d2) / Math.abs(d1) < OCV_MAX_DECAY_RATIO)) return refuse('not-slowing', raw);
+    if (Math.abs(v - V2) > OCV_MAX_TRAVEL_PAST_V2) return refuse('too-far', raw);
+    return refuse('wrong-side', raw);
   }
-  return { windows, volts: v, refusal: null };
+  return { windows, volts: v, formulaVolts: v, refusal: null };
 }
 
 export function aitken(rest: RestPoint[], corrected: boolean): number | null {

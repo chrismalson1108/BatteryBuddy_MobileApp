@@ -30,6 +30,24 @@ function fmt(m: MethodResult): string {
   return `${m.value.toFixed(1)}%`;
 }
 
+/**
+ * The CDR formula's own result on a rest it refused, or null.
+ *
+ * ⚠️ DISPLAY ONLY. Chris, 2026-10-07: a refused CDR row must still show the
+ * voltage the formula calculated, "not blank". It is printed in the watch
+ * colour with "not accepted" beside it and the reason underneath; `m.value`
+ * stays null, so nothing that reads a method's value - SoC, scoring, the
+ * export's prediction column - ever sees it.
+ */
+function refusedFormula(m: MethodResult): number | null {
+  return m.value == null && m.cdr?.refusal != null ? m.cdr.formulaVolts : null;
+}
+
+function a11yValue(m: MethodResult): string {
+  const f = refusedFormula(m);
+  return f != null ? `formula gives ${f.toFixed(3)} volts, not accepted` : fmt(m);
+}
+
 export function MethodComparison({
   title, methods, hint,
 }: { title: string; methods: MethodResult[]; hint?: string }) {
@@ -37,14 +55,22 @@ export function MethodComparison({
   const [openId, setOpenId] = useState<string | null>(null);
   const primary = methods.find((m) => m.primary) ?? methods[0];
   const others = methods.filter((m) => m !== primary);
+  const primaryFormula = refusedFormula(primary);
 
   return (
     <Card>
       <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
         <Caption>{title}</Caption>
-        <Text style={[T.title, { color: primary.value == null ? t.textDim : t.text }]}>
-          {fmt(primary)}
-        </Text>
+        {primaryFormula != null ? (
+          <View style={{ alignItems: 'flex-end' }} accessibilityLabel={a11yValue(primary)}>
+            <Text style={[T.title, { color: t.watch }]}>{`${primaryFormula.toFixed(3)} V`}</Text>
+            <NotAccepted />
+          </View>
+        ) : (
+          <Text style={[T.title, { color: primary.value == null ? t.textDim : t.text }]}>
+            {fmt(primary)}
+          </Text>
+        )}
       </Row>
       <Caption style={{ marginTop: 2 }}>{primary.label}</Caption>
       {/* ⚠️ WHY IT IS BLANK, NOT JUST THAT IT IS. A dash with no explanation on
@@ -61,12 +87,13 @@ export function MethodComparison({
           <Caption style={{ marginBottom: space.xs }}>Compared with</Caption>
           {others.map((m) => {
             const open = openId === m.id;
+            const formula = refusedFormula(m);
             return (
               <Pressable
                 key={m.id}
                 onPress={() => setOpenId(open ? null : m.id)}
                 accessibilityRole="button"
-                accessibilityLabel={`${m.label}, ${fmt(m)}. Tap for how it is calculated.`}
+                accessibilityLabel={`${m.label}, ${a11yValue(m)}. Tap for how it is calculated.`}
                 style={{ paddingVertical: 8 }}
               >
                 {/* ⚠️ THE LABEL SHRINKS, THE NUMBER NEVER DOES. flexShrink
@@ -83,10 +110,25 @@ export function MethodComparison({
                     number instead of centring against it. */}
                 <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <Body dim style={{ flexShrink: 1 }}>{m.label}</Body>
-                  <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600', flexShrink: 0 }}>
-                    {fmt(m)}
-                  </Body>
+                  {formula != null ? (
+                    <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+                      <Body style={{ color: t.watch, fontWeight: '600' }}>{`${formula.toFixed(3)} V`}</Body>
+                      <NotAccepted />
+                    </View>
+                  ) : (
+                    <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600', flexShrink: 0 }}>
+                      {fmt(m)}
+                    </Body>
+                  )}
                 </Row>
+                {/* A refused CDR row says why on the row itself, not only when
+                    tapped: a number marked "not accepted" with no reason is
+                    half an answer. */}
+                {formula != null && !open ? (
+                  <Caption style={{ marginTop: 2, color: t.watch }}>
+                    {`Not accepted: ${CDR_REFUSAL_TEXT[m.cdr!.refusal!]}.`}
+                  </Caption>
+                ) : null}
                 {open ? (
                   <View style={{
                     marginTop: 6, padding: 10, borderRadius: radius.md, backgroundColor: t.surfaceAlt,
@@ -106,6 +148,11 @@ export function MethodComparison({
   );
 }
 
+function NotAccepted() {
+  const t = useTheme();
+  return <Caption style={{ color: t.watch, fontWeight: '600' }}>not accepted</Caption>;
+}
+
 /**
  * What the CDR method actually computed: its three window averages, and the
  * rule that refused them if one did.
@@ -113,9 +160,14 @@ export function MethodComparison({
  * ⚠️ INPUTS, NOT A PREDICTION. Chris, 2026-10-07: on a rest the CDR refuses
  * (Luke's 10-06 rest, two current draws in it) the row was a bare dash and
  * the method could not be compared at all. The averages are shown so it can
- * be - but a refused row is headed as diagnostic inputs and says why, the
- * headline stays a dash, and the windows are dimmed rather than in the bold
- * the methods' answers use.
+ * be - but a refused row is headed as diagnostic inputs and says why, and
+ * the windows are dimmed rather than in the bold the methods' answers use.
+ *
+ * Then, the same day: "the predicted OCV voltage must be shown, not blank".
+ * Where the formula produced a number it is in the headline, in the watch
+ * colour and marked "not accepted"; this panel shows the formula with that
+ * number and the rule that refused it. Only a missing window or a vanishing
+ * second difference leaves no number, and then the panel says which.
  */
 export function CdrWindows({ w, at25, inset }: { w: CdrWorkings; at25: boolean; inset?: boolean }) {
   const t = useTheme();
@@ -150,9 +202,18 @@ export function CdrWindows({ w, at25, inset }: { w: CdrWorkings; at25: boolean; 
           {Math.abs(d1) > 1e-9 ? ` · the second is ${(Math.abs(d2) / Math.abs(d1)).toFixed(2)} of the first` : ''}
         </Caption>
       ) : null}
-      {refused ? (
+      {refused && w.formulaVolts != null ? (
+        <>
+          <Caption style={{ marginTop: space.xs }}>
+            {`(V0·V2 − V1²) / (V0 − 2·V1 + V2) = ${w.formulaVolts.toFixed(3)} V, not accepted`}
+          </Caption>
+          <Caption style={{ marginTop: 2, color: t.watch }}>
+            {`Refused because ${CDR_REFUSAL_TEXT[w.refusal!]}. The number is what the formula gives on these windows, not a prediction the app stands behind.`}
+          </Caption>
+        </>
+      ) : refused ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>
-          {`No prediction: ${CDR_REFUSAL_TEXT[w.refusal!]}. These averages are what it had to work with, not a fourth estimate.`}
+          {`No number: ${CDR_REFUSAL_TEXT[w.refusal!]}. These averages are what it had to work with, not a fourth estimate.`}
         </Caption>
       ) : (
         <Caption style={{ marginTop: space.xs }}>

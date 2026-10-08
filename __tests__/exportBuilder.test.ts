@@ -791,6 +791,31 @@ describe('sections that depend on the slow log say so when it is missing (W2-073
       .toContain(`ocv_methods/toyota-grandpa-car.csv  ${t.rows.length} rows`);
   });
 
+  test('ocv_methods carries the CDR workings, and a refused rest\'s formula value is not scored', () => {
+    // 70 minutes of rest that turns between V1 and V2: the CDR refuses it.
+    const t0 = 1_790_200_000;
+    const lvl = (m: number) => (m < 25 ? 12.30 : m < 45 ? 12.25 : 12.27);
+    const samples = Array.from({ length: 71 }, (_, i) => ({
+      epoch_s: t0 + i * 60, volts: lvl(i), amps: -0.05, temp_c: null, soc: null,
+    }));
+    const t = table(buildExport(all, input({ samples: { dev1: samples } })), 'ocv_methods/toyota-grandpa-car.csv');
+    const at = (id: string) => t.rows.findIndex((r) => r[t.head.indexOf('method')] === id);
+    const raw = at('cdr-aitken-raw');
+    expect(t.col(raw, 'ocv_12h_v_at_25c')).toBe('');
+    expect(t.col(raw, 'error_mv')).toBe('');
+    expect(t.col(raw, 'cdr_v0')).toBe('12.3000');
+    expect(t.col(raw, 'cdr_v0_n')).toBe('20');
+    expect(t.col(raw, 'cdr_v1')).toBe('12.2500');
+    expect(t.col(raw, 'cdr_v2')).toBe('12.2700');
+    expect(t.col(raw, 'cdr_formula_v'))
+      .toBe(((12.30 * 12.27 - 12.25 ** 2) / (12.30 - 2 * 12.25 + 12.27)).toFixed(4));
+    expect(t.col(raw, 'cdr_refusal')).toBe('turned');
+    expect(t.col(raw, 'cdr_refusal_text')).toMatch(/changed direction/);
+    // Every other method leaves the CDR columns blank.
+    const pw = at('power-25c');
+    for (const c of ['cdr_v0', 'cdr_v0_n', 'cdr_formula_v', 'cdr_refusal']) expect(t.col(pw, c)).toBe('');
+  });
+
   test('estimator with no samples loaded: the README says ocv_methods was not built', () => {
     const r = text(buildExport(all, input({ samples: {} })), 'README.txt');
     expect(r).toMatch(/ocv_methods.*not built.*slow log/i);

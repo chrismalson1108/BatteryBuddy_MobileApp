@@ -865,7 +865,32 @@ it opens uses limit 300 and prints "200 recorded starts".
   "diagnostic inputs, not a prediction", the reason in the watch colour, the headline stays a dash. Accepted:
   "the window averages it used" plus the formula's result. No window is ever offered as a value.
 - Tests: `__tests__/ocvCdrWorkings.test.tsx`. Simulator: synthetic rests only (no real rest on the simulator).
-- **Not done:** the export's `ocv_methods/*.csv` still has no V0/V1/V2 columns for refused rests.
+- ~~**Not done:** the export's `ocv_methods/*.csv` still has no V0/V1/V2 columns for refused rests.~~ Done in the
+  follow-up below.
+
+### BUILT 2026-10-07, on branch `cc/20261007-185613-afa8` (PR, not merged, not published) - the refused CDR row shows the formula's number
+
+> **Asked 2026-10-07 (iMessage), repeated:** the CDR row should ALSO show the OCV the three-window formula
+> calculates, even when the method refuses - "it's still blank"; the predicted voltage must be shown, not a dash.
+
+- `cdrWorkings()` now returns `formulaVolts`: (V0·V2 − V1²)/(V0 − 2V1 + V2) whenever it is a finite number, accepted
+  or not. `volts` (= `aitken()` = `MethodResult.value`) is still null on refusal, so SoC, scoring, the export's
+  prediction/error columns and every headline elsewhere are unchanged. Only `missing` and `flat-curvature` leave
+  `formulaVolts` null, and the card then says "No number: <reason>".
+- `MethodComparison`: a refused CDR row's headline (raw) and the 25 °C row's value are the formula's number in the
+  watch colour with "not accepted"; the 25 °C row adds "Not accepted: <reason>" on the row itself; the panel shows
+  "= 12.xxx V, not accepted" and "Refused because ...". The accepted case is unchanged.
+- Export `ocv_methods/*.csv`: appended columns `cdr_v0, cdr_v0_n, cdr_v1, cdr_v1_n, cdr_v2, cdr_v2_n, cdr_formula_v,
+  cdr_refusal, cdr_refusal_text` (CDR rows only; existing columns keep their positions).
+- Real data (Lukesmobile `441d644f733a`, rest from 2026-10-06 00:32:54 UTC, two draws of -10.3/-9.1 A at its start):
+  - as `allRests`/the export sees it: raw V0/V1/V2 12.7500/12.7619/12.7602 (n=120 each), formula 12.7604 V, refused
+    `turned`; at 25 °C 12.7127/12.7251/12.7265, ACCEPTED at 12.7266 V. Measured at 12 h: 12.587 V.
+  - as the rest screen sees it (the quiet stretch after the last draw, 618 readings): 12.7620/12.7583/12.7545,
+    formula 12.838 V refused `first-step`; 25 °C formula 12.727 V refused `first-step`.
+- **Open, noticed here:** the `first-step` text says "the first 20 minutes moved less than 4 mV", but the gate is
+  |V1 − V0| (two window means 20 min apart). Wording only; not changed in this PR.
+- **Open, noticed here:** the screen and the export pick different start points for "the rest" (after the last
+  draw vs after the engine stopped), so they can show different V0/V1/V2 for the same park.
 
 
 ### DONE 2026-10-01 - Settings -> "Problems & events" (JS build 40, update group 054dbe2f, migration 20261001233700 applied first)
