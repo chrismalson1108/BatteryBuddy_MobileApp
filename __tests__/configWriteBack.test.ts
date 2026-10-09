@@ -86,3 +86,34 @@ describe('commissionInstalledAt - the date the board reads as "a different batte
     expect(commissionInstalledAt(storedNow, { storedForThisBattery: null, outgoingBattery: null })).toBe(storedNow);
   });
 });
+
+describe('configWriteBack - a phone that has not pulled the replacement yet', () => {
+  const OLD_ = 1_700_000_000;
+  const NEW_ = 1_790_000_000;
+  const oldBattery = { chemistry: 0, rated_cca: 625, rated_ah: 50, installed_at: OLD_ };
+  it('writes NOTHING when the board holds a later date that no battery on this phone carries', () => {
+    // Another phone re-commissioned the board for the new battery (700 CCA, NEW_);
+    // this phone has not pulled it and still holds the old battery.
+    const boardNew = fakeConfig({ ratedCca: 700, ratedAh: 60, installedAt: NEW_ });
+    expect(configWriteBack(boardNew, oldBattery, false)).toBeNull();
+  });
+  it('DOES write when that later date is one this phone knows (a replacement dated earlier than the old battery)', () => {
+    // This phone recorded a replacement away from the board; the new battery's
+    // picked/scanned date is EARLIER than the retired battery's to-the-second date,
+    // which the board still holds. The phone knows that date: it is not stale.
+    const boardHoldsRetired = fakeConfig({ ratedCca: 625, ratedAh: 50, installedAt: NEW_ });
+    const replacement = { chemistry: 0, rated_cca: 700, rated_ah: 60, installed_at: NEW_ - 5 * 86400 };
+    expect(configWriteBack(boardHoldsRetired, replacement, true))
+      .toMatchObject({ ratedCca: 700, ratedAh: 60, installedAt: NEW_ - 5 * 86400 });
+  });
+  it('still writes when the phone is ahead (the board missed the swap)', () => {
+    const boardOld = fakeConfig({ ratedCca: 625, ratedAh: 50, installedAt: OLD_ });
+    expect(configWriteBack(boardOld, { chemistry: 0, rated_cca: 700, rated_ah: 60, installed_at: NEW_ }, true))
+      .toMatchObject({ ratedCca: 700, installedAt: NEW_ });
+  });
+  it('a phone with no date never blocks on the board\'s (rating write-back as before)', () => {
+    const board = fakeConfig({ ratedCca: 0, ratedAh: 0, installedAt: NEW_ });
+    expect(configWriteBack(board, { chemistry: 0, rated_cca: 625, rated_ah: 50, installed_at: null }, false))
+      .toMatchObject({ ratedCca: 625, installedAt: NEW_ });
+  });
+});

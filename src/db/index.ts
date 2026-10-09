@@ -513,6 +513,21 @@ export async function currentBattery(vehicleId: Id): Promise<BatteryRow | null> 
   );
 }
 
+/**
+ * Does a battery of THIS vehicle, or one this monitor was on before (a board
+ * moved from another vehicle), carry exactly this install date - current or
+ * retired? The connect-time write-back asks it about the BOARD's date: one no
+ * such battery has is a battery this phone has not seen. Scoped, not global:
+ * picked dates are month-granular (the 1st at midday), so another vehicle's
+ * battery picked in the same month would otherwise "know" it.
+ */
+export async function isKnownInstallDate(epochS: number, vehicleId: Id, deviceId: string): Promise<boolean> {
+  const row = await (await db()).getFirstAsync<{ n: number }>(
+    'SELECT 1 AS n FROM batteries WHERE installed_at = ? AND (vehicle_id = ? OR device_id = ?) LIMIT 1',
+    [epochS, vehicleId, deviceId]);
+  return row != null;
+}
+
 export async function batteryHistory(vehicleId: Id): Promise<BatteryRow[]> {
   return (await db()).getAllAsync<BatteryRow>(
     'SELECT * FROM batteries WHERE vehicle_id = ? ORDER BY installed_at DESC', [vehicleId]
