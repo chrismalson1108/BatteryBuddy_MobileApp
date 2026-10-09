@@ -34,3 +34,34 @@ export function configWriteBack(cfg: DeviceConfig, battery: CommissionedBattery 
     installedAt: dateDiffers ? battery.installed_at : cfg.installedAt,
   };
 }
+
+/**
+ * The install date a commission save records and sends to the board.
+ *
+ * ⚠️ FIRMWARE 0.31.1 READS A CHANGED DATE AS A BATTERY SWAP: it clears the
+ * board's Rin baseline and its RIN_JUMP latch (rintrend::recommission). So the
+ * date has to change exactly when the battery does:
+ *  - editing the same battery: the pickers are month-granular (the 1st at
+ *    midday) and a scan writes the label's month, while the stored value may
+ *    be a to-the-second "now" - so re-picking the month already shown, or
+ *    re-scanning a label from the same month, would move the date and wipe a
+ *    real "sharp rise" warning. Same month and year as stored: keep stored.
+ *  - replacing it: a warranty swap in the same month picks the same 1st-of-
+ *    month date as the battery going out, and the board would carry the dud's
+ *    verdict over to its replacement. Equal to the outgoing date: one second
+ *    later (invisible at the pickers' month granularity).
+ * Months compare in LOCAL time, as the pickers build them.
+ */
+export function commissionInstalledAt(
+  picked: number,
+  opts: { storedForThisBattery: number | null; outgoingBattery: number | null },
+): number {
+  const { storedForThisBattery: stored, outgoingBattery: outgoing } = opts;
+  let t = picked;
+  if (stored != null && stored > 0 && t !== stored) {
+    const a = new Date(t * 1000), b = new Date(stored * 1000);
+    if (a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth()) t = stored;
+  }
+  if (outgoing != null && outgoing > 0 && t === outgoing) t += 1;
+  return t;
+}

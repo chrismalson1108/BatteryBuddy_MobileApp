@@ -4,7 +4,7 @@
  * baseline and RIN_JUMP latch, so a same-rating swap recorded while the board
  * was out of range must still reach it on the next connect.
  */
-import { configWriteBack, type CommissionedBattery } from '../src/domain/configWriteBack';
+import { commissionInstalledAt, configWriteBack, type CommissionedBattery } from '../src/domain/configWriteBack';
 import { encodeConfig } from '../src/device/codec';
 import { fakeConfig } from '../test-utils/fakeTransport';
 
@@ -54,5 +54,35 @@ describe('configWriteBack', () => {
     const cfg = board({ zeroed: true, zeroTempC: 19 });
     const next = configWriteBack(cfg, battery({ installed_at: NEW }))!;
     expect({ ...next, installedAt: cfg.installedAt }).toEqual(cfg);
+  });
+});
+
+describe('commissionInstalledAt - the date the board reads as "a different battery"', () => {
+  const local = (y: number, m: number, d = 1, h = 12) => Math.floor(new Date(y, m, d, h, 0, 0).getTime() / 1000);
+  const storedNow = local(2026, 3, 17, 9) + 37;   // a first commission stores "now", to the second
+
+  it('editing: re-picking the month already shown keeps the stored date (no false swap)', () => {
+    expect(commissionInstalledAt(local(2026, 3), { storedForThisBattery: storedNow, outgoingBattery: null })).toBe(storedNow);
+  });
+
+  it('editing: a label re-scan from the same month (local midnight on the 1st) keeps it too', () => {
+    expect(commissionInstalledAt(local(2026, 3, 1, 0), { storedForThisBattery: storedNow, outgoingBattery: null })).toBe(storedNow);
+  });
+
+  it('editing: a different month is a real correction and goes through', () => {
+    expect(commissionInstalledAt(local(2026, 2), { storedForThisBattery: storedNow, outgoingBattery: null })).toBe(local(2026, 2));
+  });
+
+  it('replacing in the same month as the outgoing battery: one second later, so the board sees a swap', () => {
+    const outgoing = local(2026, 9);
+    expect(commissionInstalledAt(local(2026, 9), { storedForThisBattery: null, outgoingBattery: outgoing })).toBe(outgoing + 1);
+  });
+
+  it('replacing with any other date: unchanged', () => {
+    expect(commissionInstalledAt(storedNow + 100, { storedForThisBattery: null, outgoingBattery: local(2024, 0) })).toBe(storedNow + 100);
+  });
+
+  it('a first commission: whatever was picked', () => {
+    expect(commissionInstalledAt(storedNow, { storedForThisBattery: null, outgoingBattery: null })).toBe(storedNow);
   });
 });

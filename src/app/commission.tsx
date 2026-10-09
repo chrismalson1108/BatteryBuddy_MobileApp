@@ -12,6 +12,7 @@ import { BCI_GROUPS, dateCodeToEpoch, findGroup, groupDefaults, searchGroups, ty
 import { awaitScan, cancelScan } from '../lib/scanBus';
 import { lookupBarcode } from '../lib/barcodeLookup';
 import { factsSummary } from '../domain/productLookup';
+import { commissionInstalledAt } from '../domain/configWriteBack';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -107,7 +108,12 @@ export default function CommissionScreen() {
         if (g) { setGroup(g); applyGroup(g); }
       }
       if (r.cca) setCca(String(r.cca));
-      if (r.dateCodes.length) setInstalledAt(dateCodeToEpoch(r.dateCodes[0]));
+      // ⚠️ NOT WHILE EDITING THIS BATTERY. The label's date code is when it was
+      // MADE, usually months before it went in, and firmware 0.31.1 reads a new
+      // install date as a battery swap - re-scanning to fill in the brand would
+      // wipe the board's Rin baseline and a real "sharp rise" warning. It is
+      // still one tap away on the "use this" row below.
+      if (r.dateCodes.length && !b) setInstalledAt(dateCodeToEpoch(r.dateCodes[0]));
 
       // ⚠️ THE SCAN CANNOT LOOK SPECS UP, SO IT REMEMBERS THEM INSTEAD. No
       // public database maps a car-battery barcode to its CCA and Ah - the
@@ -243,6 +249,12 @@ export default function CommissionScreen() {
       }
 
       const g = group ? groupDefaults(group) : null;
+      // The date the board will see - firmware 0.31.1 treats a changed one as a
+      // battery swap. See commissionInstalledAt.
+      const installedFinal = commissionInstalledAt(installedAt, {
+        storedForThisBattery: b?.installed_at ?? null,
+        outgoingBattery: isReplacing ? existing?.battery?.installed_at ?? null : null,
+      });
       const payload = {
         device_id: deviceId,
         chemistry,
@@ -257,7 +269,7 @@ export default function CommissionScreen() {
         // null over the barcode and destroyed the recall that scan-to-fill
         // depends on. The next scan of that battery then had nothing to match.
         barcode_raw: scan?.raw ?? b?.barcode_raw ?? null,
-        installed_at: installedAt,
+        installed_at: installedFinal,
       };
 
       if (isReplacing) {
@@ -309,7 +321,7 @@ export default function CommissionScreen() {
             ratedCca: payload.rated_cca ?? current.ratedCca,
             ratedAh: payload.rated_ah ?? current.ratedAh,
             reserveCapacityMin: payload.reserve_capacity_min ?? current.reserveCapacityMin,
-            installedAt,
+            installedAt: installedFinal,
           };
           await transport.writeConfig(next);
         } catch (e: any) {

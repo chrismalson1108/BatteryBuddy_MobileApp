@@ -471,8 +471,9 @@ export default function VehicleScreen() {
         {/* ---------------- sharp internal-resistance rise ---------------- */}
         {/* Firmware 0.31.0+ (RawFlag.RIN_JUMP), the same verdict the rin_jump
             alert raises, shown beside the health figure it bears on. ⚠️ ONLY
-            WITH A CRANK ON THIS BATTERY: the board latches the bit until its
-            next gated crank, so after a swap it is still the old battery's. */}
+            WITH A CRANK ON THIS BATTERY: 0.31.0 latches the bit until its next
+            gated crank, so after a swap it is still the old battery's. 0.31.1
+            clears it when the new battery's install date reaches the board. */}
         {cranks.length > 0 && rinJumpFromFlags(rawState?.flags) === true ? (
           <Card>
             <Row style={{ justifyContent: 'space-between' }}>

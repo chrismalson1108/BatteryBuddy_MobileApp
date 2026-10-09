@@ -869,6 +869,26 @@ it opens uses limit 300 and prints "200 recorded starts".
 > push the OTA so we can test it" - i.e. verify it as far as possible without a bench flash, then merge
 > firmware PR #27 so 0.31.1 is published to `stable` for them to install and test on the board.
 >
+> **Independent review of 0.31.1 (2026-10-09), fixed before publish:** (1) a clear kept only the last FOLDED
+> crank, so after a reboot the old battery's newest crank - refused by the SOH gate under the old chemistry,
+> passing under the new - seeded the new battery (reproduced); fixed by naming the newest crank SEQ at the clear
+> and refusing every crank at or below it (clock-free: the RC clock restarts from its floor after a swap's power
+> cut). (2) App: re-picking the shown month / re-scanning a label while EDITING moved the date and wiped a real
+> warning; (3) app: a same-month replacement sent the outgoing battery's date. Both fixed in PR #46
+> (`commissionInstalledAt`, no auto-applied scan date while editing). Also: a two-pass guard on the BLE-written
+> date (torn byte-wise writes), and `g_battery_cca` used for the clear.
+>
+> **Known and accepted, not fixed (for Luke):**
+> - A second phone that has not pulled the replacement yet writes the OLD date back on connect (write-back runs
+>   before that sync's cloud pull), so the board clears again; costs seeds and the latch, never a false alarm.
+> - A board whose stored date is 0 (commissioned only by the pre-#44 write-back, or a same-rating swap done on
+>   0.31.0) ADOPTS its first date, even if that date is a swap.
+> - A power cut during the first save after a clear loses that crank's seed (one crank).
+> - PRE-EXISTING, not this release: after a swap, the boot-time `evaluateCrankForSoh` publishes the board's SOH
+>   from the OLD battery's newest crank against the new rating, on every reboot until the new battery cranks.
+>   A wrong number that looks right; the app's own SOH is per battery and unaffected. Candidate fix: skip it when
+>   the Rin baseline is cleared and that crank's seq is at or below the clear's.
+>
 > **Known gap - FIX BUILT, NOT FLASHED (low):** the board rebased its Rin baseline only when the rated CCA
 > changed, so a same-rating swap kept the old battery's latched bit until the next GATED crank (and the app's
 > guard, "a crank on this battery", is also met by an ungated one). Fixed in firmware **0.31.1**, firmware PR
