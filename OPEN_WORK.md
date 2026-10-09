@@ -852,7 +852,7 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
-### IN PROGRESS 2026-10-08, branch `fix/luke-feedback-app-2026-10-09` - app fixes from the Luke-feedback audit
+### BUILT 2026-10-08, branch `fix/luke-feedback-app-2026-10-09` (PR, not merged, not published) - app fixes from the Luke-feedback audit
 
 > **Asked 2026-10-08 (OpenClaw job):** implement the confirmed app-side bugs from the read-only Luke-feedback
 > audit (hardware-repo PR #4, branch `audit/luke-feedback-2026-10-09`): #8 "Rest not found" (rest ID derived
@@ -861,6 +861,21 @@ it opens uses limit 300 and prints "200 recorded starts".
 > failed auto-sync outside the zero-cranks state; #19 (partial) the drive screen's flat 13.5 V alternator floor
 > vs `alternatorLowFloorV()`; #4 crank-list first-frame timeout 15 s vs 60 s for history; #2 restore the
 > SetStreamRate encoder. PR, not merged - Chris reviews and merges.
+
+- #8: the card passes its reading's time (`at`) with the windowed id; `findRest()` resolves exact id, then the rest
+  holding that reading, then the newest rest begun by then. Vehicle screen keeps its 24 h window.
+- #11: `settlingLine()` - "Parked X h now" from `nowS - startS`, only while `rest.ongoing`; past tense otherwise.
+  Rests-list pill "Measured" -> "Settled".
+- #26: SetAckedSeq sent after a complete pass (no missed trace); after a counter restart only this pass's highest
+  seq. Per-board `device:sync_ok_at` / `device:sync_failed_at` in sync_state -> "Last sync failed ..." on the
+  fleet card and vehicle screen; the fleet card's "Updated" quotes the last good sync.
+- #19 (partial): `tripAlternatorWatchV()` (13.5 V, same 18 mV/C allowance and 13.0 V bound as the alert) and
+  `tripAlternatorLow()` (also mean charging current <= 0.2 A). The charging-system tab itself is not built.
+- #4 (app half): crank list first-frame wait 15 s -> 60 s (`COUNTING_FIRST_FRAME_MS`).
+- #2 (app half): `argU16` / `argStreamRate()` restored (0 or 100..65535 ms). **No UI calls it** - a rate control
+  is a product call.
+- Not done: JS_BUILD not bumped and nothing published; partial-sync (cranks landed, history failed) is flagged
+  only as "last sync failed", not separately; manual vs automatic sync collision (audit #26 item 5) untouched.
 
 ### BUILT 2026-10-07, on branch `feature/ocv-cdr-raw-averages` (PR, not merged, not published) - CDR row shows its V0/V1/V2
 
