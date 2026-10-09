@@ -852,6 +852,25 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
+### BUILT 2026-10-09, branch `feat/rin-jump-flag-2026-10-09` (PR, not merged, not published) - decode firmware 0.31.0's RIN_JUMP
+
+> **Asked 2026-10-09 (OpenClaw job):** firmware 0.31.0 sets RawState byte 2 bit 3 (`live::kRawRinJump`) on a
+> sharp internal-resistance rise between gated cranks, and the app cannot read it. Add `RawFlag.RIN_JUMP`,
+> decode it, surface a user-facing warning in the same pattern as STORE_HEALTH, test it the way wire_vectors
+> checks the other flags. Own PR, not merged, no TestFlight.
+
+- `RawFlag.RIN_JUMP = 1 << 3`; `rinJumpFromFlags()` in codec.ts (byte 2 == 0 -> null, as for the other bits);
+  `RawEstimatorState.rinJump`. No offset moves and the packet size is unchanged.
+- New alert kind `rin_jump` (warn), raised from the newest stored `estimator_state.flags`, and only while a
+  crank is attributed to the current battery: the board latches the bit until its next gated crank, so right
+  after a swap it is still the old battery's verdict. Not a hysteresis kind, because the firmware latch
+  already holds it; it resolves when a later gated crank clears the bit.
+- Vehicle screen: a "Sharp internal-resistance rise" card under the Charge/Health gauges. Diagnostics: an
+  "Internal resistance" row after Board storage. A clear bit only reads "No sharp rise reported" on
+  firmware >= 0.31.0, because 0.28-0.30 never set it.
+- Not done: the size of the step is console-only on the board (RawState has no spare byte), so the app can't
+  say by how much. Nothing published; JS_BUILD not bumped.
+
 ### BUILT 2026-10-08, branch `fix/luke-feedback-app-2026-10-09` (PR, not merged, not published) - app fixes from the Luke-feedback audit
 
 > **Asked 2026-10-08 (OpenClaw job):** implement the confirmed app-side bugs from the read-only Luke-feedback

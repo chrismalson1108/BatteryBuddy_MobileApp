@@ -15,7 +15,7 @@ import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type Telemetry } from '../device/contract';
 import { isChemistry, socFromOcv, SETTLED_REST_S } from '../domain/chemistry';
-import { argU32, ContractError } from '../device/codec';
+import { argU32, ContractError, rinJumpFromFlags } from '../device/codec';
 import { SYNC_FAILED_SCOPE, SYNC_OK_SCOPE, type SyncHealth } from '../domain/syncHealth';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
@@ -1937,6 +1937,11 @@ export async function runAlertPass(): Promise<number> {
     // the board had only just started (appA:APP-03). A failed count is "not
     // counted", which raises nothing, rather than a zero that would clear.
     const boots = await DB.countRecentBoots(f.device.device_id, now - UNSTABLE_WINDOW_S).catch(() => null);
+    // Firmware 0.31.0+: the board's own "sharp Rin rise" latch, from the newest
+    // stored RawState. ⚠️ ONLY WITH A CRANK ON THIS BATTERY. The board holds the
+    // bit until its next gated crank, so right after a battery swap it is still
+    // the OLD battery's verdict; cranks is already filtered to this battery.
+    const est = cranks.length ? await DB.latestEstimatorState(f.device.device_id).catch(() => null) : null;
     const base: AlertContext = {
       vehicleName: f.vehicle.name,
       telemetry: live,
@@ -1951,6 +1956,7 @@ export async function runAlertPass(): Promise<number> {
       zeroed: f.device.zeroed == null ? null : f.device.zeroed === 1,
       firmware: f.device.firmware,
       recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
+      rinJump: rinJumpFromFlags(est?.flags),
     };
     const observed = sustainObservations(base);
     const firstSeen = updateFirstSeen(alertFirstSeen.get(f.vehicle.id) ?? {}, observed, now);

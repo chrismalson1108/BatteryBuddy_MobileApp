@@ -627,6 +627,17 @@ export function encodeOtaStatus(s: { state: number; received: number; total: num
 }
 
 /**
+ * RawState byte 2 bit 3 (RawFlag.RIN_JUMP, firmware 0.31.0+), read the same
+ * version-free way as the other byte-2 bits: 0 or a missing byte (before 0.28,
+ * or a stored row with no flags column) is null. Shared by the decoder and by
+ * the alert pass, which reads the stored estimator_state.flags.
+ */
+export function rinJumpFromFlags(flags: number | null | undefined): boolean | null {
+  if (flags == null || flags === 0) return null;
+  return (flags & RawFlag.RIN_JUMP) !== 0;
+}
+
+/**
  * The raw estimator accumulators, SIZE.RAW_STATE bytes (see the length note
  * inside for the three older sizes).
  *
@@ -680,6 +691,7 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
     flags,
     estimatorsRan: flags === 0 ? null : (flags & RawFlag.ESTIMATORS_RAN) !== 0,
     parkRestIsNet: flags === 0 ? null : (flags & RawFlag.PARK_REST_IS_NET) !== 0,
+    rinJump: rinJumpFromFlags(flags),
     carState: carState === 0 ? null : carState,
     // The trip accumulators are never "unknown" — zero is a real answer, so
     // these two do NOT go through f().

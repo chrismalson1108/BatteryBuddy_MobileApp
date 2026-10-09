@@ -484,6 +484,23 @@ export default function DiagnosticsScreen() {
                       </>
                     );
                   })()}
+
+                  <Divider />
+                  {/* Firmware 0.31.0+: RawState byte 2 bit 3, the board's own
+                      "sharp Rin rise" latch. Clear on 0.28-0.30 too, so a clear
+                      bit only means "no rise" once the firmware is known to send it. */}
+                  {raw.rinJump === true ? (
+                    <>
+                      <KeyValue k="Internal resistance" v="Sharp rise at the last qualifying start" color={t.watch} />
+                      <Caption>
+                        The board measured R25 more than 20% above its own baseline (temperature-corrected). It
+                        holds this until the next qualifying start. Check the terminals and clamps.
+                      </Caption>
+                    </>
+                  ) : (
+                    <KeyValue k="Internal resistance" v={firmwareAtLeast(firmware, '0.31.0') === true
+                      ? 'No sharp rise reported' : 'jump check not reported (firmware before 0.31.0)'} />
+                  )}
                 </>
               ) : (
                 <Caption>

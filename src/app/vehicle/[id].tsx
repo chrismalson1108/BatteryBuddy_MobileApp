@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
+import { rinJumpFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors } from '../../domain/estimation';
@@ -466,6 +467,26 @@ export default function VehicleScreen() {
             </Caption>
           </View>
         </Card>
+
+        {/* ---------------- sharp internal-resistance rise ---------------- */}
+        {/* Firmware 0.31.0+ (RawFlag.RIN_JUMP), the same verdict the rin_jump
+            alert raises, shown beside the health figure it bears on. ⚠️ ONLY
+            WITH A CRANK ON THIS BATTERY: the board latches the bit until its
+            next gated crank, so after a swap it is still the old battery's. */}
+        {cranks.length > 0 && rinJumpFromFlags(rawState?.flags) === true ? (
+          <Card>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Heading>Sharp internal-resistance rise</Heading>
+              <Pill label="Watch" color={t.watch} />
+            </Row>
+            <Caption style={{ marginTop: space.sm }}>
+              The last qualifying start measured internal resistance more than 20% above this battery's own baseline,
+              after correcting for temperature. A sudden rise is an early sign of a failing cell or a loose or corroded
+              connection, often before the health figure moves. Check the terminals and clamps, and watch the next
+              few starts; this clears by itself if the next qualifying start reads normally.
+            </Caption>
+          </Card>
+        ) : null}
 
         {/* ---------------- live readings ---------------- */}
         {/* ⚠️ A MONITOR WITH NO SENSOR BOARD LOOKS IDENTICAL TO A BROKEN ONE.
