@@ -378,17 +378,20 @@ describe('X-04: a RawState frame the app could not decode is remembered, not swa
 });
 
 describe('isKnownInstallDate - the connect-time write-back\'s "has this phone seen the board\'s battery"', () => {
-  test('true for a current or RETIRED battery\'s exact date, on any vehicle; false otherwise', async () => {
+  test('true for this vehicle\'s current or RETIRED battery, or one this monitor was on; false otherwise', async () => {
     const DB = fresh();
     const v = await DB.createVehicle({ name: 'Ute' });
     const w = await DB.createVehicle({ name: 'Van' });
+    const x = await DB.createVehicle({ name: 'Old car' });
     await DB.createBattery({ vehicle_id: v, chemistry: 0, rated_cca: 625, installed_at: T - 400 * 86400 });
     await DB.replaceBattery(v, { chemistry: 0, rated_cca: 700, installed_at: T - 10 * 86400 });   // the first one retired
     await DB.createBattery({ vehicle_id: w, chemistry: 0, rated_cca: 500, installed_at: T - 99 });
-    expect(await DB.isKnownInstallDate(T - 400 * 86400)).toBe(true);   // retired, still known
-    expect(await DB.isKnownInstallDate(T - 10 * 86400)).toBe(true);    // current
-    expect(await DB.isKnownInstallDate(T - 99)).toBe(true);            // another vehicle's
-    expect(await DB.isKnownInstallDate(T - 98)).toBe(false);           // exact match only
-    expect(await DB.isKnownInstallDate(T + 86400)).toBe(false);        // a battery this phone never saw
+    await DB.createBattery({ vehicle_id: x, device_id: DEV, chemistry: 0, rated_cca: 550, installed_at: T - 77 });
+    expect(await DB.isKnownInstallDate(T - 400 * 86400, v, DEV)).toBe(true);   // retired, still known
+    expect(await DB.isKnownInstallDate(T - 10 * 86400, v, DEV)).toBe(true);    // current
+    expect(await DB.isKnownInstallDate(T - 77, v, DEV)).toBe(true);            // the monitor's previous vehicle
+    expect(await DB.isKnownInstallDate(T - 99, v, DEV)).toBe(false);           // an unrelated vehicle's same date
+    expect(await DB.isKnownInstallDate(T - 98, v, DEV)).toBe(false);           // exact match only
+    expect(await DB.isKnownInstallDate(T + 86400, v, DEV)).toBe(false);        // a battery this phone never saw
   });
 });
