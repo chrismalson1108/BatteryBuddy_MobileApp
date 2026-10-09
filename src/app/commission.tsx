@@ -12,6 +12,7 @@ import { BCI_GROUPS, dateCodeToEpoch, findGroup, groupDefaults, searchGroups, ty
 import { awaitScan, cancelScan } from '../lib/scanBus';
 import { lookupBarcode } from '../lib/barcodeLookup';
 import { factsSummary } from '../domain/productLookup';
+import { commissionInstalledAt } from '../domain/configWriteBack';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -243,6 +244,12 @@ export default function CommissionScreen() {
       }
 
       const g = group ? groupDefaults(group) : null;
+      // The date the board will see - firmware 0.31.1 treats a changed one as a
+      // battery swap. See commissionInstalledAt.
+      const installedFinal = commissionInstalledAt(installedAt, {
+        storedForThisBattery: b?.installed_at ?? null,
+        outgoingBattery: isReplacing ? existing?.battery?.installed_at ?? null : null,
+      });
       const payload = {
         device_id: deviceId,
         chemistry,
@@ -257,7 +264,7 @@ export default function CommissionScreen() {
         // null over the barcode and destroyed the recall that scan-to-fill
         // depends on. The next scan of that battery then had nothing to match.
         barcode_raw: scan?.raw ?? b?.barcode_raw ?? null,
-        installed_at: installedAt,
+        installed_at: installedFinal,
       };
 
       if (isReplacing) {
@@ -309,7 +316,7 @@ export default function CommissionScreen() {
             ratedCca: payload.rated_cca ?? current.ratedCca,
             ratedAh: payload.rated_ah ?? current.ratedAh,
             reserveCapacityMin: payload.reserve_capacity_min ?? current.reserveCapacityMin,
-            installedAt,
+            installedAt: installedFinal,
           };
           await transport.writeConfig(next);
         } catch (e: any) {

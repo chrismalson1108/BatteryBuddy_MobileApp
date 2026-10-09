@@ -1931,9 +1931,10 @@ export async function runAlertPass(): Promise<number> {
     // counted", which raises nothing, rather than a zero that would clear.
     const boots = await DB.countRecentBoots(f.device.device_id, now - UNSTABLE_WINDOW_S).catch(() => null);
     // Firmware 0.31.0+: the board's own "sharp Rin rise" latch, from the newest
-    // stored RawState. ⚠️ ONLY WITH A CRANK ON THIS BATTERY. The board holds the
-    // bit until its next gated crank, so right after a battery swap it is still
-    // the OLD battery's verdict; cranks is already filtered to this battery.
+    // stored RawState. ⚠️ ONLY WITH A CRANK ON THIS BATTERY. Firmware 0.31.0
+    // holds the bit until its next gated crank, so right after a battery swap it
+    // is still the OLD battery's verdict (0.31.1 clears it once the new install
+    // date reaches the board); cranks is already filtered to this battery.
     const est = cranks.length ? await DB.latestEstimatorState(f.device.device_id).catch(() => null) : null;
     const base: AlertContext = {
       vehicleName: f.vehicle.name,
