@@ -47,7 +47,7 @@ export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
   | 'crank_weak' | 'no_start' | 'parasitic_drain' | 'alternator_low'
   | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme'
-  | 'sensor_fault' | 'alternator_fault' | 'device_unstable';
+  | 'sensor_fault' | 'alternator_fault' | 'device_unstable' | 'rin_jump';
 
 export type Severity = 'info' | 'warn' | 'critical';
 
@@ -116,6 +116,14 @@ export interface AlertContext {
    * before 0.26 sends 0). null/absent: not counted, so no device_unstable.
    */
   recentBoots?: { n6h: number; lastResetReason: number | null } | null;
+  /**
+   * RawState byte 2 bit 3 (RawFlag.RIN_JUMP, firmware 0.31.0+) from the
+   * newest stored estimator state: the board's last gated crank read R25 more
+   * than 20 % above its own persisted baseline. ONLY `true` raises rin_jump -
+   * false and null (older firmware, no row, a row from before this battery)
+   * are not evidence either way, and say nothing.
+   */
+  rinJump?: boolean | null;
 }
 
 /**
@@ -348,6 +356,22 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
         body: `Health is ${pct}%. Still starting reliably, but plan a replacement${ctx.soh.monthsRemaining != null ? ` within about ${ctx.soh.monthsRemaining} months` : ''}.`,
       });
     }
+  }
+
+  // ⚠️ THE BOARD'S VERDICT, NOT THE APP'S. The firmware compares each gated
+  // crank's temperature-normalised R25 with a baseline it persists in NVS and
+  // latches the bit until the next gated crank; the app has no copy of that
+  // baseline and does not second-guess it. Not a hysteresis kind: the latch
+  // already is one, so the alert resolves when a later crank clears the bit.
+  if (ctx.rinJump === true) {
+    out.push({
+      kind: 'rin_jump',
+      severity: 'warn',
+      title: `${v}: sharp internal-resistance rise`,
+      body: 'The last qualifying start measured the battery\'s internal resistance more than 20% above its own '
+        + 'baseline, after correcting for temperature. A sudden rise is an early sign of a failing cell or a '
+        + 'loose or corroded connection: check the terminals and clamps, and watch the next few starts.',
+    });
   }
 
   /* ------------------------- state of charge ----------------------- */

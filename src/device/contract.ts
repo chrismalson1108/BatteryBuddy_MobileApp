@@ -179,6 +179,13 @@ export interface RawEstimatorState {
   /** Firmware 0.30.0+ (RawFlag.STORE_HEALTH); null from older boards. Optional
    *  so the simulator and older fixtures need not state it. */
   storage?: StorageHealth | null;
+  /**
+   * Firmware 0.31.0+ (RawFlag.RIN_JUMP): a sharp internal-resistance rise
+   * between gated cranks. ⚠️ false IS "NO JUMP REPORTED", NOT "NO JUMP": a
+   * 0.28-0.30 board never sets the bit, so only true is evidence of anything.
+   * null when byte 2 is 0 (before 0.28). Optional like storage.
+   */
+  rinJump?: boolean | null;
 
   /* ---- how the last OCV was arrived at, and from what ------------------- *
    * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. An OCV extrapolated from three
@@ -269,6 +276,14 @@ export const RawFlag = {
   PARK_REST_IS_NET: 1 << 1,
   /** Firmware 0.30.0+: RawState bytes 75, 93-95 and 121 carry StorageHealth. */
   STORE_HEALTH: 1 << 2,
+  /**
+   * Firmware 0.31.0+ (live::kRawRinJump): the last crank that passed the SOH
+   * gate read a temperature-normalised R25 more than 20 % (rintrend::kJumpPct)
+   * ABOVE the board's persisted Rin baseline. Latched until the next gated
+   * crank and persisted across reboots. Moves no byte: the size of the step is
+   * on the console only, because RawState has no spare byte left.
+   */
+  RIN_JUMP: 1 << 3,
 } as const;
 
 /** RawState byte 94 (firmware store::SaveResult). */

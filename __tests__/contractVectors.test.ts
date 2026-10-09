@@ -688,6 +688,42 @@ describe('firmware 0.28 goldens decode field for field', () => {
     expect(hex(encodeRawState(r))).toBe(FWV.rawStateStoreHealth.hex);
   });
 
+  // Mirrors the firmware 0.31.0 block in test/wire_vectors.cpp: kRawRinJump is
+  // 0x08, collides with no earlier bit, and "every byte but 2 and the CRC is
+  // unchanged". The firmware emits no golden for it, so the frame is a firmware
+  // golden with bit 3 set and the CRC resealed.
+  it('RawState 0.31.0: RIN_JUMP (0x08) is byte 2 bit 3 and moves nothing else', () => {
+    expect(RawFlag.RIN_JUMP).toBe(0x08);
+    expect(RawFlag.RIN_JUMP & (RawFlag.ESTIMATORS_RAN | RawFlag.PARK_REST_IS_NET | RawFlag.STORE_HEALTH)).toBe(0);
+
+    const base = unhex(FWV.rawStateStoreHealth.hex);
+    const jumped = base.slice();
+    jumped[2] |= RawFlag.RIN_JUMP;
+    new DataView(jumped.buffer).setUint16(jumped.length - 2, crc16(jumped, 0, jumped.length - 2), true);
+    for (let i = 0; i < base.length - 2; i++) {
+      if (i !== 2) expect([i, jumped[i]]).toEqual([i, base[i]]);
+    }
+    expect(jumped[2]).toBe(0x0f);
+
+    const a = decodeRawState(base);
+    const b = decodeRawState(jumped);
+    expect(a.rinJump).toBe(false);
+    expect(b.rinJump).toBe(true);
+    // Every other decoded field, including the earlier byte-2 bits and the
+    // STORE_HEALTH report, reads exactly as it did without the bit.
+    expect({ ...b, flags: a.flags, rinJump: a.rinJump }).toEqual(a);
+    // Round trip: the encoder carries the bit back out byte-exact.
+    expect(hex(encodeRawState(b))).toBe(hex(jumped));
+  });
+
+  it('RawState before 0.31.0 decodes RIN_JUMP false, and byte 2 == 0 (before 0.28) null', () => {
+    expect(decodeRawState(unhex(FWV.rawState124.hex)).rinJump).toBe(false);
+    const pre028 = unhex(FWV.rawState124.hex);
+    pre028[2] = 0;
+    new DataView(pre028.buffer).setUint16(pre028.length - 2, crc16(pre028, 0, pre028.length - 2), true);
+    expect(decodeRawState(pre028).rinJump).toBeNull();
+  });
+
   it('RawState before 0.30.0 (flag clear) has NO storage report - not "0 blocks free"', () => {
     expect(decodeRawState(unhex(FWV.rawState124.hex)).storage).toBeNull();
   });

@@ -874,3 +874,52 @@ test('a failed last sync is said on the fleet card and the vehicle screen; a goo
   const v2 = (await render(<V />)).text;
   expect(v2).not.toContain('Last sync failed');
 });
+
+/**
+ * Firmware 0.31.0's sharp internal-resistance rise (RawState byte 2 bit 3,
+ * RawFlag.RIN_JUMP). LAST because it writes estimator rows, and the newest
+ * row wins latestEstimatorState for every vehicle-screen test after it.
+ */
+describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
+  let readAt = Math.floor(Date.now() / 1000) + 100_000;
+  const withFlags = async (flags: number) => {
+    readAt += 10;
+    await DB.recordEstimatorState(FIX.deviceId, fakeRawState({ flags }), readAt);
+  };
+
+  it('the vehicle screen shows a card beside the health figure when the board latches it', async () => {
+    await withFlags(0x0b);   // ESTIMATORS_RAN | PARK_REST_IS_NET | RIN_JUMP
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Sharp internal-resistance rise');
+    expect(flat).toContain('more than 20% above this battery\'s own baseline');
+  });
+
+  it('control: the same board with the bit clear shows no card', async () => {
+    await withFlags(0x03);
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    expect((await render(<V />)).text).not.toContain('Sharp internal-resistance rise');
+  });
+
+  it('Diagnostics reports it, and does not call a clear bit "no rise" on older firmware', async () => {
+    const D = require('../src/app/diagnostics').default;
+    const old = fixtureTransport({ firmware: '0.30.0' });
+    old.rawState = { ...old.rawState!, flags: 0x03, rinJump: false } as any;
+    fixtureStore.setState({ transport: old } as any);
+    const before = (await render(<D />)).text.replace(/\s+/g, ' ');
+    expect(before).toContain('jump check not reported (firmware before 0.31.0)');
+
+    const ok = fixtureTransport({ firmware: '0.31.0' });
+    ok.rawState = { ...ok.rawState!, flags: 0x03, rinJump: false } as any;
+    fixtureStore.setState({ transport: ok } as any);
+    expect((await render(<D />)).text).toContain('No sharp rise reported');
+
+    const t = fixtureTransport({ firmware: '0.31.0' });
+    t.rawState = { ...t.rawState!, flags: 0x0b, rinJump: true } as any;
+    fixtureStore.setState({ transport: t } as any);
+    const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Sharp rise at the last qualifying start');
+  });
+});
