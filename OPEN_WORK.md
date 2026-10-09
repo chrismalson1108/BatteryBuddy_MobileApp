@@ -852,6 +852,44 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
+### ASKED 2026-10-09 - Lukesmobile: why the resting voltage swings 12.5-12.7 V, and is its SOH right?
+
+> **Asked 2026-10-09 (OpenClaw job, mid-session):** "take a look at the resting voltages that we have with
+> Luke's mobile ... why there's such a large fluctuation in the resting voltage? It goes from like 12.5 to like
+> 12.7. Shouldn't this be a more consistent resting voltage? ... isn't this going to affect the state of
+> charge? And do you think the state of health is accurate given all of the information and data that we have
+> with Luke's mobile? at what point in the state of health do we deem the battery no longer up to par and that
+> should need replacing."
+
+**Answered 2026-10-09** (read-only SELECTs on production: 43,530 log samples 09-29..10-08, 6 ocv_readings,
+56 cranks; nothing changed). Full write-up: job artifact `lukesmobile-rest-soh-2026-10-09.md`.
+
+- **The 12.5-12.7 V spread is one rest's trajectory, not noise.** Every overnight rest reads 12.75-12.80 V one
+  hour after the engine stops and keeps falling: 12.67-12.72 at 4 h, 12.55-12.64 at 12 h. It only flattens around
+  16 h (10-05 rest: flat at 12.599-12.600 V from 16-18 h while the bay warmed 29->40 C). Falling board
+  temperature (52->25 C at +1.3 mV/C) explains about 35 mV of the ~170 mV drop; the rest is slow relaxation of
+  surface charge after 14.1 V charging. The settled value is fairly steady from day to day: 12.53-12.64 V,
+  about 85-95% on the flooded BCI table at 25 C.
+- **So two "rested" readings this app uses still read high on this car:**
+  - The board's 65-min CDR prediction ran 15-150 mV above the same rest's 12 h or flat value (worst after long
+    hot drives: 10-06 20:55 read 12.735, and that rest reached 12.557 at 12 h).
+  - `SETTLED_REST_S` = 4 h (BU-903 minimum) reads 60-110 mV high here, which is 7-14 SOC points. A 12.70 V
+    4-hour value is "100%" when the battery settles at ~93%.
+  - Not built: a candidate fix is to anchor charge only from a reading whose slope has flattened (< ~2 mV/h)
+    or from the board's 12 h reading, and to take the CDR-vs-settled bias to Luke as a measured result of
+    the method.
+- **SOH ~66% (app, CDR curve): the resistance is measured well, the percentage is weakly anchored.**
+  - The median R25 of the last 10 cranks is 5.39 mΩ (5.22-5.61). The cool-morning cranks at 26-28 C, which
+    need almost no temperature correction, read 5.33-5.51 mΩ, so the CDR temperature curve is consistent and
+    the Arrhenius curve (~49%) is not.
+  - The unzeroed current channel doesn't matter at 850 A (±0.2 A is 0.02%).
+  - The percentage is 3.54 mΩ (rule-of-thumb R_new = 2.268/640 CCA, D3) divided by 5.39. There is no measured
+    baseline for this battery, so the reference carries roughly ±15-20 points.
+  - Starts are strong today: v_min 7.8-8.5 V at ~850 A, ~1.1 s.
+  - To settle it: a conductance/CCA tester reading on this battery, compared with the app's ~420 CCA.
+- **Replace threshold:** app warns below 80% (`SOH_WATCH_BELOW`) and says replace below 65% of rated CCA
+  (`SOH_REPLACE_BELOW`). Lukesmobile sits ~1 point above that line, so normal crank-to-crank spread can flip it.
+
 ### BUILT 2026-10-08, branch `fix/luke-feedback-app-2026-10-09` (PR, not merged, not published) - app fixes from the Luke-feedback audit
 
 > **Asked 2026-10-08 (OpenClaw job):** implement the confirmed app-side bugs from the read-only Luke-feedback
