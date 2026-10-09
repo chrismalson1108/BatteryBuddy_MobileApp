@@ -108,7 +108,12 @@ export default function CommissionScreen() {
         if (g) { setGroup(g); applyGroup(g); }
       }
       if (r.cca) setCca(String(r.cca));
-      if (r.dateCodes.length) setInstalledAt(dateCodeToEpoch(r.dateCodes[0]));
+      // ⚠️ NOT WHILE EDITING THIS BATTERY. The label's date code is when it was
+      // MADE, usually months before it went in, and firmware 0.31.1 reads a new
+      // install date as a battery swap - re-scanning to fill in the brand would
+      // wipe the board's Rin baseline and a real "sharp rise" warning. It is
+      // still one tap away on the "use this" row below.
+      if (r.dateCodes.length && !b) setInstalledAt(dateCodeToEpoch(r.dateCodes[0]));
 
       // ⚠️ THE SCAN CANNOT LOOK SPECS UP, SO IT REMEMBERS THEM INSTEAD. No
       // public database maps a car-battery barcode to its CCA and Ah - the
