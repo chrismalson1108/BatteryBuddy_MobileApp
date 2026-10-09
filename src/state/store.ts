@@ -15,7 +15,7 @@ import { create } from 'zustand';
 
 import { Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type Telemetry } from '../device/contract';
 import { isChemistry, socFromOcv, SETTLED_REST_S } from '../domain/chemistry';
-import { ContractError } from '../device/codec';
+import { argU32, ContractError } from '../device/codec';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
 import { AppState as RNAppState } from 'react-native';
@@ -182,6 +182,8 @@ let telemetryUnsub: (() => void) | null = null;
 // One autosync at a time. Telemetry arrives every 500 ms, so without this a
 // slow transfer would be re-entered several times before the first finished.
 let autoSyncInFlight = false;
+/** The last SetAckedSeq sent per board this session, so an unchanged watermark is not re-sent every 2 min. */
+const ackedSent = new Map<string, number>();
 let autoSyncTimer: ReturnType<typeof setInterval> | null = null;
 let cloudPushInFlight = false;
 let netPoll: ReturnType<typeof setInterval> | null = null;
@@ -1178,6 +1180,28 @@ export const useApp = create<AppState>((set, get) => ({
       }
 
       await DB.rollupAndPrune(activeDeviceId);
+
+      // ⚠️ TELL THE BOARD WHAT THE PHONE NOW HOLDS - ONLY AFTER A COMPLETE PASS
+      // (Luke-feedback audit #26). Implemented on the board since SetAckedSeq
+      // was defined and never sent. The crank list and the history have both
+      // landed by here; a pass that missed a trace has not received that crank
+      // whole, so it acks nothing. On the board the value is DIAGNOSTICS ONLY
+      // (Store.h: only durableSeq gates reclaiming a waveform) and moves
+      // forward only, so a value too LOW is harmless and one too high would
+      // stick - hence after a counter restart, only what this pass listed.
+      // Best-effort: never fails a sync whose data is already safe.
+      if (waveformsMissed === 0) {
+        const acked = rebooted
+          ? cranks.reduce((m, c) => Math.max(m, c.seq), 0)
+          : await DB.maxCrankSeq(activeDeviceId);
+        if (acked > 0 && ackedSent.get(activeDeviceId) !== acked) {
+          try {
+            await transport.sendCommand(Command.SetAckedSeq, argU32(acked));
+            ackedSent.set(activeDeviceId, acked);
+          } catch { /* diagnostic watermark only; the next pass sends it again */ }
+        }
+      }
+
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
       // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
       // state.fleet, so the first refresh is what hands it this sync's cranks,

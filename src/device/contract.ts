@@ -530,8 +530,10 @@ export enum Command {
   OtaAbort = 0x0c,
   /**
    * u32 seq. The phone has RECEIVED every crank up to this. Does not authorise
-   * anything. Implemented on the board (Store::setAckedSeq); NOT sent by the
-   * app today - only SetDurableSeq moves a watermark from here.
+   * anything. Implemented on the board (Store::setAckedSeq, diagnostics only).
+   * Sent by store.sync() after a pass that landed the crank list, the history
+   * and every wanted trace; SetDurableSeq is still the only one that frees
+   * anything.
    */
   SetAckedSeq = 0x0d,
   /**
