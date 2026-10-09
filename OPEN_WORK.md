@@ -852,6 +852,16 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
+### IN PROGRESS 2026-10-08, branch `fix/luke-feedback-app-2026-10-09` - app fixes from the Luke-feedback audit
+
+> **Asked 2026-10-08 (OpenClaw job):** implement the confirmed app-side bugs from the read-only Luke-feedback
+> audit (hardware-repo PR #4, branch `audit/luke-feedback-2026-10-09`): #8 "Rest not found" (rest ID derived
+> from a 24 h window on the vehicle screen vs the full log on the detail screen); #11 "Parked X h now" uses the
+> reading's `restedS` and ignores `rest.ongoing`; #26 send SetAckedSeq after a complete sync and surface a
+> failed auto-sync outside the zero-cranks state; #19 (partial) the drive screen's flat 13.5 V alternator floor
+> vs `alternatorLowFloorV()`; #4 crank-list first-frame timeout 15 s vs 60 s for history; #2 restore the
+> SetStreamRate encoder. PR, not merged - Chris reviews and merges.
+
 ### BUILT 2026-10-07, on branch `feature/ocv-cdr-raw-averages` (PR, not merged, not published) - CDR row shows its V0/V1/V2
 
 > **Asked 2026-10-07 (Discord):** on the "Other ways to predict it" comparison, show what the CDR method

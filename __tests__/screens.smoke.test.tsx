@@ -778,7 +778,11 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });
-    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
+    // Audit #8: the reading's own time travels with the windowed id, so the
+    // detail screen (built from the whole log) can find it either way.
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith({
+      pathname: '/rest/[id]', params: { id: `${FIX.deviceId}:${rest0}`, at: expect.stringMatching(/^\d+$/) },
+    });
   });
 
   /**

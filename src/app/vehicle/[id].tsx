@@ -624,7 +624,7 @@ export default function VehicleScreen() {
             </Pressable>
           )}
         />
-        <Card onPress={shownRest && deviceId ? () => router.push(`/rest/${deviceId}:${shownRest.rest.id}`) : undefined}>
+        <Card onPress={shownRest && deviceId ? () => router.push({ pathname: '/rest/[id]', params: { id: `${deviceId}:${shownRest.rest.id}`, at: String(shownRest.best.atS) } }) : undefined}>
           {shownRest ? (
             <>
               <Row gap={space.lg}>
