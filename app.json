@@ -95,7 +95,7 @@
         "NSLocationWhenInUseUsageDescription": "Records where a drive went, so a crank or a charge can be placed on a map alongside what the battery was doing at the time.",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "Records a drive in the background, so the route is captured with the phone in a pocket rather than only while the app is open."
       },
-      "buildNumber": "10",
+      "buildNumber": "11",
       "config": {
         "usesNonExemptEncryption": false
       }
