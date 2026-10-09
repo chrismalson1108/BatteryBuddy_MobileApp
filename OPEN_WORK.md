@@ -861,11 +861,22 @@ it opens uses limit 300 and prints "200 recorded starts".
 > `1bacf11d...` before shipping. Firmware: nothing to publish - 0.31.0 (main 2464f2d) is already on `stable`
 > and no firmware PR is open.
 >
-> **Known gap, not fixed (low):** the board rebases its Rin baseline only when the rated CCA changes. A battery
-> swapped to the same rating keeps the old battery's latched bit until the next GATED crank, and the app's
-> guard ("a crank on this battery") is also met by an ungated one - so a stale warning can show for a start
-> or two after such a swap. Clean fix is firmware-side (clear `jumped` on re-commission / SetConfig
-> installedAt change), for Luke.
+> **Shipped 2026-10-09:** JS build 52 (build 10, EAS group 813f765e) and JS build 53 (build 11, EAS group
+> a88887c2), both with #38.
+>
+> **Asked 2026-10-09 (Chris, later):** ship the app write-back fix (this branch) as an OTA via bb-ota, and for
+> firmware 0.31.1: "do everything in your power to make sure that the firmware works as intended ... and then
+> push the OTA so we can test it" - i.e. verify it as far as possible without a bench flash, then merge
+> firmware PR #27 so 0.31.1 is published to `stable` for them to install and test on the board.
+>
+> **Known gap - FIX BUILT, NOT FLASHED (low):** the board rebased its Rin baseline only when the rated CCA
+> changed, so a same-rating swap kept the old battery's latched bit until the next GATED crank (and the app's
+> guard, "a crank on this battery", is also met by an ungated one). Fixed in firmware **0.31.1**, firmware PR
+> #27 (`rintrend::recommission`: a new install date or rating clears the baseline and the latch at once; the
+> old battery's last crank cannot re-seed it after a reboot). App half on branch
+> `fix/config-writeback-installed-at`: the connect-time Config write-back now sends the install date too, so a
+> swap recorded away from the board still reaches it. Firmware PR #27 must be flashed by Chris before merge
+> (a merge publishes to `stable`); the app half rides the next OTA (build 11 runtime, fingerprint unchanged).
 
 
 > **Asked 2026-10-09 (OpenClaw job):** firmware 0.31.0 sets RawState byte 2 bit 3 (`live::kRawRinJump`) on a

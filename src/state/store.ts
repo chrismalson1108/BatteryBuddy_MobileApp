@@ -34,6 +34,7 @@ import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, sh
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
 import { lastResetSummary } from '../domain/crashReport';
 import { isUnpopulatedRawState } from '../domain/rawState';
+import { configWriteBack } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
 import { BulkRefusedError } from '../device/bulkAssembler';
 
@@ -1619,17 +1620,9 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     try { await DB.recordDeviceCalibration(info.deviceId, cfg); }
     catch { /* the live zeroed bit above is what the verdicts read */ }
     const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
-    if (battery?.rated_cca) {
-      if (cfg.ratedCca !== battery.rated_cca
-          || (battery.rated_ah && cfg.ratedAh !== battery.rated_ah)) {
-        await transport.writeConfig({
-          ...cfg,
-          chemistry: battery.chemistry ?? cfg.chemistry,
-          ratedCca: battery.rated_cca,
-          ratedAh: battery.rated_ah ?? cfg.ratedAh,
-        });
-      }
-    }
+    // Rating, capacity and (firmware 0.31.1+) the install date - see configWriteBack.
+    const next = configWriteBack(cfg, battery);
+    if (next) await transport.writeConfig(next);
   } catch { /* the board still works; its own estimates just stay quiet */ }
 
   let lastAt = Date.now();
