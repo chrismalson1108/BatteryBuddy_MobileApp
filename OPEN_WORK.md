@@ -852,7 +852,21 @@ it opens uses limit 300 and prints "200 recorded starts".
 
 ## Asked for by Chris and not yet built
 
-### BUILT 2026-10-09, branch `feat/rin-jump-flag-2026-10-09` (PR, not merged, not published) - decode firmware 0.31.0's RIN_JUMP
+### SHIPPING 2026-10-09 - decode firmware 0.31.0's RIN_JUMP (PR #38 merged 16:30 UTC)
+
+> **Asked 2026-10-09 (Chris, OpenClaw job):** "go ahead and push live to the mobile app and the firmware".
+> App: two OTAs, because the fix must reach both installed binaries. 1) `bb-ota --merge-pr 38` -> JS build 52
+> on build 10's runtime `ed021139...`. 2) `bb-ota --merge-pr 40` (buildNumber 11, `.expected-runtime`
+> `1bacf11d...`) -> JS build 53 on build 11's runtime. Main + #38 + #40 was fingerprinted locally to
+> `1bacf11d...` before shipping. Firmware: nothing to publish - 0.31.0 (main 2464f2d) is already on `stable`
+> and no firmware PR is open.
+>
+> **Known gap, not fixed (low):** the board rebases its Rin baseline only when the rated CCA changes. A battery
+> swapped to the same rating keeps the old battery's latched bit until the next GATED crank, and the app's
+> guard ("a crank on this battery") is also met by an ungated one - so a stale warning can show for a start
+> or two after such a swap. Clean fix is firmware-side (clear `jumped` on re-commission / SetConfig
+> installedAt change), for Luke.
+
 
 > **Asked 2026-10-09 (OpenClaw job):** firmware 0.31.0 sets RawState byte 2 bit 3 (`live::kRawRinJump`) on a
 > sharp internal-resistance rise between gated cranks, and the app cannot read it. Add `RawFlag.RIN_JUMP`,
