@@ -13,19 +13,25 @@ export interface CommissionedBattery {
   installed_at: number | null;
 }
 
-export function configWriteBack(cfg: DeviceConfig, battery: CommissionedBattery | null): DeviceConfig | null {
+export function configWriteBack(
+  cfg: DeviceConfig,
+  battery: CommissionedBattery | null,
+  boardDateKnown = true,
+): DeviceConfig | null {
   if (!battery?.rated_cca) return null;
-  // ⚠️ A PHONE BEHIND THE BOARD WRITES NOTHING. This runs on connect, BEFORE
-  // that sync's cloud pull, so a second phone that has not yet pulled a
-  // replacement recorded on the first would write the OLD battery's rating and
-  // date back over the new one - and firmware 0.31.1+ reads that as another
-  // swap and clears the new battery's Rin baseline (then again when the first
-  // phone reconnects). A board holding a LATER install date than this phone's
-  // battery has seen a battery this phone has not. Cost: a date corrected to
-  // an EARLIER month while away from the board is not pushed from here (the
-  // commission screen writes it directly when connected).
+  // ⚠️ A PHONE THAT HAS NOT SEEN THE BOARD'S BATTERY WRITES NOTHING. This runs
+  // on connect, BEFORE that sync's cloud pull, so a second phone that has not
+  // yet pulled a replacement recorded on the first would write the OLD
+  // battery's rating and date back over the new one - and firmware 0.31.1+
+  // reads that as another swap and clears the new battery's Rin baseline (then
+  // again when the first phone reconnects). The tell is the board holding a
+  // LATER install date that NO battery on this phone carries. A later date this
+  // phone does know (a retired battery's: a replacement recorded with an
+  // earlier date than the battery it replaced) is not stale - the phone knows
+  // better, and writes.
   if (battery.installed_at != null && battery.installed_at > 0
-      && cfg.installedAt != null && cfg.installedAt > battery.installed_at) return null;
+      && cfg.installedAt != null && cfg.installedAt > battery.installed_at
+      && !boardDateKnown) return null;
   // ⚠️ THE INSTALL DATE TOO, NOT ONLY THE RATING. Firmware 0.31.1 takes a new
   // install date as "a different battery" and drops the old battery's Rin
   // baseline and RIN_JUMP latch (rintrend::recommission). A same-rating swap

@@ -1621,7 +1621,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     catch { /* the live zeroed bit above is what the verdicts read */ }
     const battery = vehicleId ? await DB.currentBattery(vehicleId) : null;
     // Rating, capacity and (firmware 0.31.1+) the install date - see configWriteBack.
-    const next = configWriteBack(cfg, battery);
+    // Is the board's date one this phone knows (any battery, any vehicle)? If
+    // not, and it is later than ours, this phone is behind - see configWriteBack.
+    const boardDateKnown = cfg.installedAt ? await DB.isKnownInstallDate(cfg.installedAt) : true;
+    const next = configWriteBack(cfg, battery, boardDateKnown);
     if (next) await transport.writeConfig(next);
   } catch { /* the board still works; its own estimates just stay quiet */ }
 

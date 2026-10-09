@@ -376,3 +376,19 @@ describe('X-04: a RawState frame the app could not decode is remembered, not swa
     expect(row.last_raw_state_error).toBeNull();
   });
 });
+
+describe('isKnownInstallDate - the connect-time write-back\'s "has this phone seen the board\'s battery"', () => {
+  test('true for a current or RETIRED battery\'s exact date, on any vehicle; false otherwise', async () => {
+    const DB = fresh();
+    const v = await DB.createVehicle({ name: 'Ute' });
+    const w = await DB.createVehicle({ name: 'Van' });
+    await DB.createBattery({ vehicle_id: v, chemistry: 0, rated_cca: 625, installed_at: T - 400 * 86400 });
+    await DB.replaceBattery(v, { chemistry: 0, rated_cca: 700, installed_at: T - 10 * 86400 });   // the first one retired
+    await DB.createBattery({ vehicle_id: w, chemistry: 0, rated_cca: 500, installed_at: T - 99 });
+    expect(await DB.isKnownInstallDate(T - 400 * 86400)).toBe(true);   // retired, still known
+    expect(await DB.isKnownInstallDate(T - 10 * 86400)).toBe(true);    // current
+    expect(await DB.isKnownInstallDate(T - 99)).toBe(true);            // another vehicle's
+    expect(await DB.isKnownInstallDate(T - 98)).toBe(false);           // exact match only
+    expect(await DB.isKnownInstallDate(T + 86400)).toBe(false);        // a battery this phone never saw
+  });
+});

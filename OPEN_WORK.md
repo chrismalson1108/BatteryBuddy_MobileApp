@@ -884,15 +884,22 @@ it opens uses limit 300 and prints "200 recorded starts".
 >   battery's, and every boot re-published SOH from the old battery's last crank - now cleared with the Rin
 >   baseline, and cranks at/below the clear's seq produce no SOH.
 > - FIXED (fw 0.31.2): a power cut during the first save after a clear lost the new battery's first seed
->   (r25 now written first whenever NVS holds none).
-> - FIXED (fw 0.31.2): a same-rating swap made on 0.31.0 - the first date a LIVE baseline sees clears it if
->   its newest crank predates the install date (coarse: can miss a swap, cannot invent one).
+>   (r25 now written first whenever NVS holds none); and when the clear and the first seed land in ONE save
+>   (both during a flash hold) a cut could restore the OLD baseline and its latch under the new date (found
+>   by the review, reproduced) - NaN is now written first, the seed last.
+> - NOT DONE, by decision: clearing a 0.31.0 baseline older than the battery's install date on upgrade. The
+>   newest folded crank can predate the install date on the SAME battery (a pre-commission crank folded by a
+>   boot re-evaluation, a lagging clock), so it could wipe a valid baseline to catch a same-rating swap made
+>   during 0.31.0's ~16 h on stable.
 > - FIXED (fw 0.31.2, pre-existing): `Sampler.begin()` sat inside `if (AdcSense.isOnline())`, so a board
 >   without the analog PCB reported crankCount 0 while holding cranks.
 > - FIXED (app, this PR): a second phone that had not pulled the replacement wrote the OLD rating/date back on
->   connect; a board holding a later install date than the phone's battery is now left alone. Trade-off: a
->   date corrected to an EARLIER month away from the board is not pushed by the write-back (the commission
->   screen still writes it when connected).
+>   connect. The write-back now stands down only when the board holds a LATER date that no battery on this
+>   phone carries (`DB.isKnownInstallDate`) - a replacement dated earlier than the battery it replaced still
+>   goes out (the review caught the first version blocking it). Trade-off: a date corrected to an EARLIER
+>   month away from the board is not pushed by the write-back (the commission screen writes it when connected).
+> - ACCEPTED (fw 0.31.2): a rating-only correction of the same battery blanks the BOARD's SOH until its next
+>   qualifying start (the app's own per-battery SOH is unaffected). Conservative, never a wrong number.
 >
 > **Still known (by design):** a board whose stored date is 0 adopts its first date (0.31.2 clears only when
 > the baseline is older than that date); a barcode-encoded CCA is still auto-applied while editing (a

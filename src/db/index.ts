@@ -513,6 +513,17 @@ export async function currentBattery(vehicleId: Id): Promise<BatteryRow | null> 
   );
 }
 
+/**
+ * Does any battery this phone holds - any vehicle, current or retired - carry
+ * exactly this install date? The connect-time write-back asks it about the
+ * BOARD's date: a date no battery here has is one this phone has not seen.
+ */
+export async function isKnownInstallDate(epochS: number): Promise<boolean> {
+  const row = await (await db()).getFirstAsync<{ n: number }>(
+    'SELECT 1 AS n FROM batteries WHERE installed_at = ? LIMIT 1', [epochS]);
+  return row != null;
+}
+
 export async function batteryHistory(vehicleId: Id): Promise<BatteryRow[]> {
   return (await db()).getAllAsync<BatteryRow>(
     'SELECT * FROM batteries WHERE vehicle_id = ? ORDER BY installed_at DESC', [vehicleId]
