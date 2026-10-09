@@ -17,7 +17,7 @@ import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest } from '../../domain/restReadings';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest, settlingLine } from '../../domain/restReadings';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -659,9 +659,10 @@ export default function VehicleScreen() {
               <Caption style={{ marginTop: space.sm }}>{shownRest.best.label} · {clock(shownRest.best.atS)}</Caption>
               {settlingNow ? (
                 <Caption style={{ marginTop: 2 }}>
-                  {`Driven since. Parked ${hoursText(settlingNow.best.restedS ?? 0)} now at `
-                    + `${settlingNow.best.volts.toFixed(3)} V, still settling: a battery reads high for a few hours `
-                    + 'after a drive, so the last settled reading stays here until this one settles.'}
+                  {settlingLine(settlingNow.rest, settlingNow.best, nowS)
+                    + (settlingNow.rest.ongoing
+                      ? ': a battery reads high for a few hours after a drive, so the last settled reading stays here until this one settles.'
+                      : '. The last settled reading stays here.')}
                 </Caption>
               ) : null}
               {shownRest.rest.check ? (

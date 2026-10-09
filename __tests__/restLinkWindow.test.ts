@@ -5,7 +5,7 @@
  * detail screen from all of it. A rest's id is its start, so for a rest the
  * window cuts the two disagree. findRest() follows the reading's own time.
  */
-import { buildRests, findRest, type BoardOcv, type BoardRead, type RestLogRow, type StoredOcv } from '../src/domain/restReadings';
+import { buildRests, findRest, settlingLine, type Best, type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv } from '../src/domain/restReadings';
 import F from './fixtures/rests_2026-10-02.json';
 
 type Board = { deviceId: string; log: number[][]; board: BoardOcv[]; stored: StoredOcv[]; reads: BoardRead[] };
@@ -55,4 +55,40 @@ it('no reading time and no id match: not found, rather than a guess', () => {
   const b = (F as any).lukesmobile as Board;
   const full = buildRests({ log: rowsOf(b.log), board: b.board, stored: b.stored, reads: b.reads });
   expect(findRest(full, 'nope', null)).toBeNull();
+});
+
+/**
+ * Luke-feedback audit #11: the "still settling" line under the settled reading
+ * said "Parked 2.1 h now" from the reading's own age, and said it for rests a
+ * drive had already ended.
+ */
+describe('settlingLine', () => {
+  const T0 = 1_790_000_000;
+  const rest = (over: Partial<Rest>): Rest => ({
+    id: String(T0), startS: T0, engineOff: true, endedByEngine: false, ongoing: true, lastLogS: T0 + 2.1 * 3600,
+    hasLog: true, rows: [], loads: [], readings65: [], direct: [], best: null, check: null, notes: [], ...over,
+  });
+  const best: Best = { volts: 12.734, tempC: 25, atS: T0 + 2.1 * 3600, kind: 'settling', label: '', restedS: 2.1 * 3600, fromLog: true };
+
+  it('an ongoing rest: parked time counts from now, the reading keeps its own age', () => {
+    const line = settlingLine(rest({}), best, T0 + 5 * 3600);
+    expect(line).toMatch(/^Driven since\. Parked 5\.0 h now; it last read 12\.734 V at .+, 2\.1 h in, still settling$/);
+    expect(line).not.toContain('Parked 2.1 h');
+  });
+
+  it('a log that began mid-rest says "more than"', () => {
+    expect(settlingLine(rest({ engineOff: false }), best, T0 + 5 * 3600)).toContain('Parked more than 5.0 h now');
+  });
+
+  it('a rest a drive ended: past tense, no "now", no "still settling"', () => {
+    const line = settlingLine(rest({ ongoing: false, endedByEngine: true }), best, T0 + 9 * 3600);
+    expect(line).not.toMatch(/now|still settling/);
+    expect(line).toMatch(/driven again before it settled: it last read 12\.734 V at .+, 2\.1 h in$/);
+  });
+
+  it('a rest the log stops in: says so, past tense', () => {
+    const line = settlingLine(rest({ ongoing: false, endedByEngine: false }), best, T0 + 9 * 3600);
+    expect(line).toContain('the log stops before it settled');
+    expect(line).not.toMatch(/now|still settling/);
+  });
 });

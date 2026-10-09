@@ -726,7 +726,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const { text, tree } = await render(<L />);
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).toContain('The reading that counts now');
-    expect(flat).toContain('Measured');
+    expect(flat).toContain('Settled');
     expect(flat).toMatch(/65-min 12\.\d{3} V → 12\.\d{3} V later \(-\d+ mV\)/);
     // A row opens its rest.
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
@@ -815,13 +815,18 @@ describe('build 47 - resting voltage (OCV) readings', () => {
       const V = require('../src/app/vehicle/[id]').default;
       const v = (await render(<V />)).text.replace(/\s+/g, ' ');
       expect(v).toMatch(/Latest 12\.60\d V .* Read from the log 5\.0 h after the engine stopped/);
-      expect(v).toMatch(/Driven since\. Parked 3\.0 h now at 12\.73\d V, still settling/);
+      expect(v).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       expect(v).not.toMatch(/Latest 12\.7\d{2} V/);
       await unmountAll();
       const L = require('../src/app/rests/[id]').default;
       const l = (await render(<L />)).text.replace(/\s+/g, ' ');
       expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge Read from the log 5\.0 h after the engine stopped/);
-      expect(l).toMatch(/Driven since\. Parked 3\.0 h now at 12\.73\d V, still settling/);
+      expect(l).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
+      await unmountAll();
+      // Audit #11: an hour on with no new reading, "now" moves and the reading's age does not.
+      jest.setSystemTime(later + 3600 * 1000);
+      const v2 = (await render(<V />)).text.replace(/\s+/g, ' ');
+      expect(v2).toMatch(/Driven since\. Parked 4\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
     } finally {
       jest.setSystemTime(realNow);
     }
