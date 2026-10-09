@@ -16,6 +16,7 @@ import { create } from 'zustand';
 import { Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type Telemetry } from '../device/contract';
 import { isChemistry, socFromOcv, SETTLED_REST_S } from '../domain/chemistry';
 import { argU32, ContractError } from '../device/codec';
+import { SYNC_FAILED_SCOPE, SYNC_OK_SCOPE, type SyncHealth } from '../domain/syncHealth';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
 // Aliased: this module already has its own AppState (the store's shape).
 import { AppState as RNAppState } from 'react-native';
@@ -63,6 +64,8 @@ export interface VehicleSummary {
    * screen grades its crank list against these, so it agrees with `soh`.
    */
   crankAnchors?: RestedAnchor[];
+  /** When this board's last sync succeeded and last failed (domain/syncHealth.ts). */
+  syncHealth?: SyncHealth | null;
   openAlerts: number;
   worstSeverity: 'info' | 'warn' | 'critical' | null;
 }
@@ -628,7 +631,16 @@ export const useApp = create<AppState>((set, get) => ({
         return w ?? (a.severity as any);
       }, null);
 
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, openAlerts: mine.length, worstSeverity: worst });
+      let syncHealth: SyncHealth | null = null;
+      if (device) {
+        try {
+          const okAt = await DB.syncWatermark(SYNC_OK_SCOPE, device.device_id);
+          const failedAt = await DB.syncWatermark(SYNC_FAILED_SCOPE, device.device_id);
+          syncHealth = { okAt: okAt || null, failedAt: failedAt || null };
+        } catch { /* a caption, never worth failing the fleet over */ }
+      }
+
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, syncHealth, openAlerts: mine.length, worstSeverity: worst });
     }
 
     // Worst health first — a fleet view exists so the problem finds you.
@@ -1203,6 +1215,9 @@ export const useApp = create<AppState>((set, get) => ({
       }
 
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
+      // The crank list and the history both landed: the data is as fresh as
+      // the board's (syncHealth.ts). A missed trace is reported separately.
+      await DB.setSyncWatermark(SYNC_OK_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000)).catch(() => {});
       // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
       // state.fleet, so the first refresh is what hands it this sync's cranks,
       // SoC and device row; the second repaints whatever alerts it raised or
@@ -1235,6 +1250,13 @@ export const useApp = create<AppState>((set, get) => ({
         severity: /not connected|disconnect|cancel|timed out|another transfer/i.test(msg) ? 'warning' : 'error',
         message: `Downloading from the board failed: ${msg}`,
       });
+      // ⚠️ AND REMEMBERED, so the home card and the vehicle screen stop
+      // presenting the last good sync's data as fresh (syncHealth.ts). The
+      // refresh is what lets them see it; neither may turn this into a new throw.
+      try {
+        await DB.setSyncWatermark(SYNC_FAILED_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000));
+        await get().refreshFleet();
+      } catch { /* the original error is the one to report */ }
       throw e;
     } finally {
       set({ syncProgress: null });

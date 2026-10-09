@@ -13,6 +13,7 @@ import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../..
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
 import { lastReportedRestart } from '../../domain/lastRestart';
+import { staleSyncLine } from '../../domain/syncHealth';
 import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
@@ -263,6 +264,7 @@ export default function VehicleScreen() {
   // The card's headline: the last settled rest, else (nothing has settled in
   // the window) the newest one, labelled 'still settling' by its own hint.
   // A newer rest still settling is named under it, not hidden.
+  const staleSync = staleSyncLine(summary?.syncHealth, nowS);
   const shownRest = settledRest ?? newestRest;
   const settlingNow = newestRest && shownRest && newestRest.rest.id !== shownRest.rest.id
     && newestRest.best.kind === 'settling' ? newestRest : null;
@@ -410,6 +412,16 @@ export default function VehicleScreen() {
             <Caption>{syncProgress.label}</Caption>
             <View style={{ marginTop: space.sm }}><ProgressBar fraction={syncProgress.fraction} /></View>
           </Card>
+        ) : null}
+
+        {/* ⚠️ A FAILED SYNC IS SAID HERE, NOT ONLY IN THE ZERO-CRANKS EMPTY STATE
+            (Luke-feedback audit #26). With older cranks on the phone and every
+            automatic sync failing, nothing on this screen used to differ from
+            a healthy one. */}
+        {!syncProgress && staleSync ? (
+          <Caption style={{ color: t.watch }}>
+            {staleSync}{autoSyncError && activeDeviceId === deviceId ? ` (${autoSyncError})` : ''}
+          </Caption>
         ) : null}
 
         {/* ---------------- the two gauges ---------------- */}

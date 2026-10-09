@@ -847,3 +847,30 @@ test('vehicle survives missing -> loaded -> missing fleet without changing hook 
   await act(async () => { fixtureStore.setState({ fleet: [] }); });
   expect(textOf(tree.toJSON())).toContain('Vehicle not found');
 });
+
+/**
+ * Luke-feedback audit #26: a failed sync used to be visible only in the
+ * zero-cranks empty state, and the fleet card's "Updated" came from
+ * last_seen_at, which connect writes before any download.
+ */
+test('a failed last sync is said on the fleet card and the vehicle screen; a good one says nothing', async () => {
+  const nowS = Math.floor(Date.now() / 1000);
+  const withHealth = (syncHealth: any) => fixtureStore.setState({
+    fleet: fixtureStore.getState().fleet.map((f: any) => ({ ...f, syncHealth })),
+  });
+  withHealth({ okAt: nowS - 2 * 86400, failedAt: nowS - 300 });
+  const F = require('../src/app/(tabs)/index').default;
+  const home = (await render(<F />)).text.replace(/\s+/g, ' ');
+  expect(home).toContain('Updated 2d ago');
+  expect(home).toContain('Last sync failed 5m ago');
+  setParams({ id: FIX.vehicleId });
+  const V = require('../src/app/vehicle/[id]').default;
+  const v = (await render(<V />)).text.replace(/\s+/g, ' ');
+  expect(v).toContain('Last sync failed 5m ago - data shown is from the last good sync, 2d ago.');
+
+  withHealth({ okAt: nowS - 60, failedAt: nowS - 300 });
+  const home2 = (await render(<F />)).text;
+  expect(home2).not.toContain('Last sync failed');
+  const v2 = (await render(<V />)).text;
+  expect(v2).not.toContain('Last sync failed');
+});
