@@ -511,7 +511,7 @@ export enum Command {
   /** u8 ssidLen, ssid[], u8 pskLen, psk[]. App-side WiFi opcode; no firmware case. */
   SetWifi = 0x07,
   ClearCranks = 0x08,
-  SetStreamRate = 0x09,  // u16 ms  (0 = stop streaming)
+  SetStreamRate = 0x09,  // u16 ms  (0 = stop streaming); codec.argStreamRate builds the argument
   /**
    * u32 total_bytes, u32 crc32. Both come from the published release row, so
    * the image is validated against what was PUBLISHED rather than against
