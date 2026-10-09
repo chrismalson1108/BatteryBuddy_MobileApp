@@ -864,6 +864,11 @@ it opens uses limit 300 and prints "200 recorded starts".
 > **Shipped 2026-10-09:** JS build 52 (build 10, EAS group 813f765e) and JS build 53 (build 11, EAS group
 > a88887c2), both with #38.
 >
+> **Asked 2026-10-09 (Chris, later):** ship the app write-back fix (this branch) as an OTA via bb-ota, and for
+> firmware 0.31.1: "do everything in your power to make sure that the firmware works as intended ... and then
+> push the OTA so we can test it" - i.e. verify it as far as possible without a bench flash, then merge
+> firmware PR #27 so 0.31.1 is published to `stable` for them to install and test on the board.
+>
 > **Known gap - FIX BUILT, NOT FLASHED (low):** the board rebased its Rin baseline only when the rated CCA
 > changed, so a same-rating swap kept the old battery's latched bit until the next GATED crank (and the app's
 > guard, "a crank on this battery", is also met by an ungated one). Fixed in firmware **0.31.1**, firmware PR
