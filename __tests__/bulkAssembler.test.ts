@@ -232,6 +232,31 @@ describe('bleTransport bulk transfers and BulkOp.Abort', () => {
     expect(phases).not.toContain('error');
   });
 
+  it.each([
+    ['crank list', (t: BleTransport) => t.listCranks(0), /Reading crank events timed out/],
+    ['history', (t: BleTransport) => t.getSamples(0, 100), /Downloading history timed out/],
+  ])('the %s waits 60 s for its first frame while the board counts (audit #4), then times out', async (_n, start, msg) => {
+    const { t } = await connected();
+    const p = start(t); p.catch(() => {});
+    await tick();
+    // Silent past the old 15 s budget: still waiting.
+    await jest.advanceTimersByTimeAsync(45_000);
+    let settled = false; p.then(() => { settled = true; }, () => { settled = true; });
+    await tick();
+    expect(settled).toBe(false);
+    await jest.advanceTimersByTimeAsync(15_001);
+    await expect(p).rejects.toThrow(msg);
+  });
+
+  it('a crank list that answers after 40 s of counting succeeds', async () => {
+    const { t, feed } = await connected();
+    const p = t.listCranks(0);
+    await tick();
+    await jest.advanceTimersByTimeAsync(40_000);
+    await feed(frame(1, 4, 0, 0), frame(3, 4, 0, 0));
+    await expect(p).resolves.toEqual([]);
+  });
+
   it("the previous transfer's stale tail no longer fails the next one", async () => {
     const { t, dev, feed } = await connected();
     // Transfer A: Header 6 arrives, then a chunk decodes badly -> rejection.

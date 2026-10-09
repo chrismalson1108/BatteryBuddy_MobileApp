@@ -65,7 +65,7 @@ export function bleManager(): BleManager {
 
 const BULK_TIMEOUT_MS = 15_000;
 /**
- * How long a HISTORY request may wait for its first frame.
+ * How long a HISTORY or CRANK-LIST request may wait for its first frame.
  *
  * ⚠️ THE BOARD IS SILENT WHILE IT COUNTS. For BulkOp.Samples the firmware
  * scans the whole log (up to 10,000 rows, 64 per read, one read per slice of a
@@ -76,8 +76,14 @@ const BULK_TIMEOUT_MS = 15_000;
  * segmented log, Lukesmobile timed out on 3 of 3 attempts and uploaded no
  * history at all (2026-10-02). Once frames flow, the 15 s stall limit applies
  * as before, so a link that really stopped still fails fast.
+ *
+ * ⚠️ THE CRANK LIST COUNTS TOO, AND HAD ONLY 15 s (Luke-feedback audit #4).
+ * BulkOp.ListCranks walks the crank summaries in flash (up to 512) to size the
+ * listing before its Header, the same silent phase - and "Sync failed: Reading
+ * crank events timed out" was the report. It gets the same allowance; the
+ * between-frame stall limit is unchanged.
  */
-const SAMPLES_FIRST_FRAME_MS = 60_000;
+const COUNTING_FIRST_FRAME_MS = 60_000;
 
 
 /**
@@ -610,7 +616,8 @@ export class BleTransport implements Transport {
   }
 
   async listCranks(sinceSeq = 0, onProgress?: (p: TransportProgress) => void): Promise<CrankEvent[]> {
-    const pull = () => this.bulkTransfer(BulkOp.ListCranks, [sinceSeq], onProgress, 'Reading crank events');
+    const pull = () => this.bulkTransfer(BulkOp.ListCranks, [sinceSeq], onProgress, 'Reading crank events',
+      COUNTING_FIRST_FRAME_MS);
     let blob: Uint8Array;
     try {
       blob = await pull();
@@ -654,7 +661,7 @@ export class BleTransport implements Transport {
 
   async getSamples(sinceEpoch = 0, untilEpoch = 0xffffffff, onProgress?: (p: TransportProgress) => void): Promise<LogSample[]> {
     const pull = () => this.bulkTransfer(BulkOp.Samples, [sinceEpoch, untilEpoch], onProgress, 'Downloading history',
-      SAMPLES_FIRST_FRAME_MS);
+      COUNTING_FIRST_FRAME_MS);
     let blob: Uint8Array;
     try {
       blob = await pull();
