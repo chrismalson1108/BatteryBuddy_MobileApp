@@ -878,16 +878,25 @@ it opens uses limit 300 and prints "200 recorded starts".
 > (`commissionInstalledAt`, no auto-applied scan date while editing). Also: a two-pass guard on the BLE-written
 > date (torn byte-wise writes), and `g_battery_cca` used for the clear.
 >
-> **Known and accepted, not fixed (for Luke):**
-> - A second phone that has not pulled the replacement yet writes the OLD date back on connect (write-back runs
->   before that sync's cloud pull), so the board clears again; costs seeds and the latch, never a false alarm.
-> - A board whose stored date is 0 (commissioned only by the pre-#44 write-back, or a same-rating swap done on
->   0.31.0) ADOPTS its first date, even if that date is a swap.
-> - A power cut during the first save after a clear loses that crank's seed (one crank).
-> - PRE-EXISTING, not this release: after a swap, the boot-time `evaluateCrankForSoh` publishes the board's SOH
->   from the OLD battery's newest crank against the new rating, on every reboot until the new battery cranks.
->   A wrong number that looks right; the app's own SOH is per battery and unaffected. Candidate fix: skip it when
->   the Rin baseline is cleared and that crank's seq is at or below the clear's.
+> **Asked 2026-10-09 (Chris, later still):** "fix everything until everything is fixed and tested and
+> verified", then push the final update. Done as firmware 0.31.2 (firmware PR #28) + JS build 56 (this PR):
+> - FIXED (fw 0.31.2): after a swap the board's own SOH (RAM smoother + published sohPct) was the old
+>   battery's, and every boot re-published SOH from the old battery's last crank - now cleared with the Rin
+>   baseline, and cranks at/below the clear's seq produce no SOH.
+> - FIXED (fw 0.31.2): a power cut during the first save after a clear lost the new battery's first seed
+>   (r25 now written first whenever NVS holds none).
+> - FIXED (fw 0.31.2): a same-rating swap made on 0.31.0 - the first date a LIVE baseline sees clears it if
+>   its newest crank predates the install date (coarse: can miss a swap, cannot invent one).
+> - FIXED (fw 0.31.2, pre-existing): `Sampler.begin()` sat inside `if (AdcSense.isOnline())`, so a board
+>   without the analog PCB reported crankCount 0 while holding cranks.
+> - FIXED (app, this PR): a second phone that had not pulled the replacement wrote the OLD rating/date back on
+>   connect; a board holding a later install date than the phone's battery is now left alone. Trade-off: a
+>   date corrected to an EARLIER month away from the board is not pushed by the write-back (the commission
+>   screen still writes it when connected).
+>
+> **Still known (by design):** a board whose stored date is 0 adopts its first date (0.31.2 clears only when
+> the baseline is older than that date); a barcode-encoded CCA is still auto-applied while editing (a
+> correction, which clears the baseline as a CCA change always has).
 >
 > **Known gap - FIX BUILT, NOT FLASHED (low):** the board rebased its Rin baseline only when the rated CCA
 > changed, so a same-rating swap kept the old battery's latched bit until the next GATED crank (and the app's

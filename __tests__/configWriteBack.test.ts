@@ -86,3 +86,24 @@ describe('commissionInstalledAt - the date the board reads as "a different batte
     expect(commissionInstalledAt(storedNow, { storedForThisBattery: null, outgoingBattery: null })).toBe(storedNow);
   });
 });
+
+describe('configWriteBack - a phone that has not pulled the replacement yet', () => {
+  const OLD_ = 1_700_000_000;
+  const NEW_ = 1_790_000_000;
+  it('writes NOTHING when the board holds a later install date (it has seen a newer battery)', () => {
+    // The board was re-commissioned for the new battery (700 CCA, NEW_) by another phone;
+    // this phone still holds the old battery (625 CCA, OLD_).
+    const boardNew = fakeConfig({ ratedCca: 700, ratedAh: 60, installedAt: NEW_ });
+    expect(configWriteBack(boardNew, { chemistry: 0, rated_cca: 625, rated_ah: 50, installed_at: OLD_ })).toBeNull();
+  });
+  it('still writes when the phone is ahead (the board missed the swap)', () => {
+    const boardOld = fakeConfig({ ratedCca: 625, ratedAh: 50, installedAt: OLD_ });
+    expect(configWriteBack(boardOld, { chemistry: 0, rated_cca: 700, rated_ah: 60, installed_at: NEW_ }))
+      .toMatchObject({ ratedCca: 700, installedAt: NEW_ });
+  });
+  it('a phone with no date never blocks on the board\'s (rating write-back as before)', () => {
+    const board = fakeConfig({ ratedCca: 0, ratedAh: 0, installedAt: NEW_ });
+    expect(configWriteBack(board, { chemistry: 0, rated_cca: 625, rated_ah: 50, installed_at: null }))
+      .toMatchObject({ ratedCca: 625, installedAt: NEW_ });
+  });
+});
