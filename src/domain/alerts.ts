@@ -38,7 +38,7 @@ import {
   PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, MIN_QUIESCENT_S,
 } from './parasitic';
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
-import { TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
+import { CHARGING_VOLTS, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 import { isAdmissibleCrankRecord } from './crankAdmission';
 import { firmwareAtLeast, resetReasonFromWire, resetReasonName } from './resetReason';
@@ -163,8 +163,43 @@ const ALTERNATOR_FAULT_BELOW_V = 13.0;
  * backwards from what this alert is for.
  */
 export function alternatorLowFloorV(tempC: number | null | undefined): number {
-  if (tempC == null || !Number.isFinite(tempC) || tempC <= 25) return ALTERNATOR_OK.min;
-  return Math.max(ALTERNATOR_FAULT_BELOW_V, ALTERNATOR_OK.min - 0.018 * (tempC - 25));
+  return Math.max(ALTERNATOR_FAULT_BELOW_V, ALTERNATOR_OK.min - alternatorTempAllowanceV(tempC));
+}
+
+/** How far a charging floor drops for temperature: 18 mV/C above 25 C, nothing below (see alternatorLowFloorV). */
+export function alternatorTempAllowanceV(tempC: number | null | undefined): number {
+  if (tempC == null || !Number.isFinite(tempC) || tempC <= 25) return 0;
+  return 0.018 * (tempC - 25);
+}
+
+/**
+ * The drive screen's floor for the alternator's MEAN while charging: 0.3 V
+ * above CHARGING_VOLTS (13.5 V), with the same temperature allowance and the
+ * same lower bound as alternator_low.
+ *
+ * ⚠️ NOT alternatorLowFloorV ITSELF. That is the alert's 13.6 V floor for a
+ * reading sustained with the engine running; this is a mean over a drive that
+ * includes idle, which sits lower on a healthy car (W2-098). What the two
+ * must share is the reasoning, so they cannot disagree about a hot drive
+ * (Luke-feedback audit #19): the flat 13.5 V here flagged exactly the 41-54 C
+ * afternoon drives R4 cleared in the alert.
+ */
+export function tripAlternatorWatchV(tempC: number | null | undefined): number {
+  return Math.max(ALTERNATOR_FAULT_BELOW_V, CHARGING_VOLTS + 0.3 - alternatorTempAllowanceV(tempC));
+}
+
+/**
+ * Whether a drive's charging looked low: its mean below tripAlternatorWatchV
+ * AND the battery not gaining charge on average while it was (the alert's
+ * ALTERNATOR_LOW_NOT_CHARGING_A). A mean current that cannot be computed does
+ * not raise it, as in the alert.
+ */
+export function tripAlternatorLow(t: {
+  meanChargingVolts: number | null; meanChargingTempC: number | null; meanChargingAmps: number | null;
+}): boolean {
+  if (t.meanChargingVolts == null || !(t.meanChargingVolts < tripAlternatorWatchV(t.meanChargingTempC))) return false;
+  return t.meanChargingAmps != null && Number.isFinite(t.meanChargingAmps)
+    && t.meanChargingAmps <= ALTERNATOR_LOW_NOT_CHARGING_A;
 }
 
 /** Above this mean current the battery IS gaining charge, whatever the voltage says. */

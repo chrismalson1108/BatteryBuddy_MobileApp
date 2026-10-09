@@ -52,6 +52,10 @@ export interface Trip {
   peakChargeA: number;
   /** Mean alternator voltage while charging — a health signal of its own. */
   meanChargingVolts: number | null;
+  /** Mean board temperature over the same charging rows (those with one), for the temperature-aware floor. */
+  meanChargingTempC: number | null;
+  /** Mean battery current over the same charging rows: positive is the battery gaining charge. */
+  meanChargingAmps: number | null;
   samples: number;
 }
 
@@ -96,12 +100,17 @@ export function deriveTrips(
     let chargeAs = 0, dischargeAs = 0;
     let minV = Infinity, maxV = -Infinity, peakChg = 0;
     let chgSum = 0, chgN = 0;
+    let chgTSum = 0, chgTN = 0, chgASum = 0, chgAN = 0;
     for (let i = 0; i < run.length; i++) {
       const p = run[i];
       if (Number.isFinite(p.volts)) {
         minV = Math.min(minV, p.volts);
         maxV = Math.max(maxV, p.volts);
-        if (p.volts >= CHARGING_VOLTS) { chgSum += p.volts; chgN++; }
+        if (p.volts >= CHARGING_VOLTS) {
+          chgSum += p.volts; chgN++;
+          if (p.temp_c != null && Number.isFinite(p.temp_c)) { chgTSum += p.temp_c; chgTN++; }
+          if (Number.isFinite(p.amps)) { chgASum += p.amps; chgAN++; }
+        }
       }
       // ⚠️ TRAPEZOIDAL OVER THE ACTUAL GAP, not a row count times a nominal
       // interval. The log rate changes - 10 s while driving, 60 s otherwise -
@@ -139,6 +148,8 @@ export function deriveTrips(
       maxVolts: Number.isFinite(maxV) ? maxV : NaN,
       peakChargeA: peakChg,
       meanChargingVolts: chgN ? chgSum / chgN : null,
+      meanChargingTempC: chgTN ? chgTSum / chgTN : null,
+      meanChargingAmps: chgAN ? chgASum / chgAN : null,
       samples: run.length,
     });
     run = [];

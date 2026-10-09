@@ -6,7 +6,7 @@ import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
 import {
-  clock, hoursText, latestBest, latestSettledBest, noReadingReason, restSummaryLine, TRUE_REST_S, type Rest,
+  clock, latestBest, latestSettledBest, noReadingReason, restSummaryLine, settlingLine, TRUE_REST_S, type Rest,
 } from '../../domain/restReadings';
 import { loadRests } from '../../lib/restsData';
 import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
@@ -97,8 +97,9 @@ export default function RestsScreen() {
                 <Caption style={{ marginTop: 2 }}>{now.best.label} · {clock(now.best.atS)}</Caption>
                 {settlingNow ? (
                   <Caption style={{ marginTop: 2 }}>
-                    {`Driven since. Parked ${hoursText(settlingNow.best.restedS ?? 0)} now at `
-                      + `${settlingNow.best.volts.toFixed(3)} V, still settling - this stays the reading that counts until that one settles.`}
+                    {settlingLine(settlingNow.rest, settlingNow.best, Math.floor(Date.now() / 1000))
+                      + (settlingNow.rest.ongoing ? ' - this stays the reading that counts until that one settles.'
+                        : '. This stays the reading that counts.')}
                   </Caption>
                 ) : null}
                 <Caption style={{ marginTop: space.sm }}>
@@ -161,7 +162,7 @@ export default function RestsScreen() {
                 </Caption>
               ) : null}
               <Row gap={6} style={{ marginTop: space.sm, flexWrap: 'wrap' }}>
-                {b?.kind === 'direct' ? <Pill label="Measured" color={t.good} /> : null}
+                {b?.kind === 'direct' ? <Pill label="Settled" color={t.good} /> : null}
                 {b?.kind === 'prediction' ? <Pill label="65-min reading" color={t.watch} /> : null}
                 {b?.kind === 'settling' ? <Pill label="Still settling" color={t.unknown} /> : null}
                 {fromBoard ? <Pill label="Board" color={t.textDim} filled={false} /> : null}

@@ -8,7 +8,7 @@ import { impliedSocPct } from '../../domain/estimation';
 import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, type RestPoint } from '../../domain/ocvFit';
 import { ocvMethods } from '../../domain/methods';
 import {
-  clock, directLabel, hoursText, noReadingReason, REFUSAL_TEXT, restSummaryLine,
+  clock, directLabel, findRest, hoursText, noReadingReason, REFUSAL_TEXT, restSummaryLine,
   type DirectReading, type Reading65, type Rest, type Verdict,
 } from '../../domain/restReadings';
 import { loadRests } from '../../lib/restsData';
@@ -24,8 +24,11 @@ import { radius, space, type as T, useTheme } from '../../ui/theme';
  * counterpart for the OTHER measurement this board makes.
  */
 export default function RestDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, at } = useLocalSearchParams<{ id: string; at?: string }>();
   const [deviceId, restId] = (id ?? '').split(':');
+  // The reading the link was made from (findRest): the vehicle screen's rests
+  // come from a 24 h window, so its id can name a rest this screen never builds.
+  const atS = at != null && at !== '' ? Number(at) : null;
   const t = useTheme();
   const nav = useNavigation();
   const { width } = useWindowDimensions();
@@ -38,8 +41,8 @@ export default function RestDetailScreen() {
   const load = useCallback(async () => {
     if (!deviceId) { setRest(null); return; }
     const rests = await loadRests(deviceId);
-    setRest(rests.find((r) => r.id === restId) ?? null);
-  }, [deviceId, restId]);
+    setRest(findRest(rests, restId, atS));
+  }, [deviceId, restId, atS]);
   useEffect(() => { void load(); }, [load, fleet]);
 
   useEffect(() => {

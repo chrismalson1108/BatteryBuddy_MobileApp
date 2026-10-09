@@ -726,7 +726,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const { text, tree } = await render(<L />);
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).toContain('The reading that counts now');
-    expect(flat).toContain('Measured');
+    expect(flat).toContain('Settled');
     expect(flat).toMatch(/65-min 12\.\d{3} V → 12\.\d{3} V later \(-\d+ mV\)/);
     // A row opens its rest.
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
@@ -778,7 +778,11 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });
-    expect(require('expo-router').__router.push).toHaveBeenCalledWith(`/rest/${FIX.deviceId}:${rest0}`);
+    // Audit #8: the reading's own time travels with the windowed id, so the
+    // detail screen (built from the whole log) can find it either way.
+    expect(require('expo-router').__router.push).toHaveBeenCalledWith({
+      pathname: '/rest/[id]', params: { id: `${FIX.deviceId}:${rest0}`, at: expect.stringMatching(/^\d+$/) },
+    });
   });
 
   /**
@@ -811,13 +815,18 @@ describe('build 47 - resting voltage (OCV) readings', () => {
       const V = require('../src/app/vehicle/[id]').default;
       const v = (await render(<V />)).text.replace(/\s+/g, ' ');
       expect(v).toMatch(/Latest 12\.60\d V .* Read from the log 5\.0 h after the engine stopped/);
-      expect(v).toMatch(/Driven since\. Parked 3\.0 h now at 12\.73\d V, still settling/);
+      expect(v).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       expect(v).not.toMatch(/Latest 12\.7\d{2} V/);
       await unmountAll();
       const L = require('../src/app/rests/[id]').default;
       const l = (await render(<L />)).text.replace(/\s+/g, ' ');
       expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge Read from the log 5\.0 h after the engine stopped/);
-      expect(l).toMatch(/Driven since\. Parked 3\.0 h now at 12\.73\d V, still settling/);
+      expect(l).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
+      await unmountAll();
+      // Audit #11: an hour on with no new reading, "now" moves and the reading's age does not.
+      jest.setSystemTime(later + 3600 * 1000);
+      const v2 = (await render(<V />)).text.replace(/\s+/g, ' ');
+      expect(v2).toMatch(/Driven since\. Parked 4\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
     } finally {
       jest.setSystemTime(realNow);
     }
@@ -837,4 +846,31 @@ test('vehicle survives missing -> loaded -> missing fleet without changing hook 
   expect(textOf(tree.toJSON())).toContain('Archive this vehicle');
   await act(async () => { fixtureStore.setState({ fleet: [] }); });
   expect(textOf(tree.toJSON())).toContain('Vehicle not found');
+});
+
+/**
+ * Luke-feedback audit #26: a failed sync used to be visible only in the
+ * zero-cranks empty state, and the fleet card's "Updated" came from
+ * last_seen_at, which connect writes before any download.
+ */
+test('a failed last sync is said on the fleet card and the vehicle screen; a good one says nothing', async () => {
+  const nowS = Math.floor(Date.now() / 1000);
+  const withHealth = (syncHealth: any) => fixtureStore.setState({
+    fleet: fixtureStore.getState().fleet.map((f: any) => ({ ...f, syncHealth })),
+  });
+  withHealth({ okAt: nowS - 2 * 86400, failedAt: nowS - 300 });
+  const F = require('../src/app/(tabs)/index').default;
+  const home = (await render(<F />)).text.replace(/\s+/g, ' ');
+  expect(home).toContain('Updated 2d ago');
+  expect(home).toContain('Last sync failed 5m ago');
+  setParams({ id: FIX.vehicleId });
+  const V = require('../src/app/vehicle/[id]').default;
+  const v = (await render(<V />)).text.replace(/\s+/g, ' ');
+  expect(v).toContain('Last sync failed 5m ago - data shown is from the last good sync, 2d ago.');
+
+  withHealth({ okAt: nowS - 60, failedAt: nowS - 300 });
+  const home2 = (await render(<F />)).text;
+  expect(home2).not.toContain('Last sync failed');
+  const v2 = (await render(<V />)).text;
+  expect(v2).not.toContain('Last sync failed');
 });

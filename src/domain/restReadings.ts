@@ -782,6 +782,56 @@ export function latestSettledBest(rests: Rest[]): { rest: Rest; best: Best } | n
   return null;
 }
 
+/**
+ * The line naming a newer rest that has not settled, under the settled reading
+ * a screen leads with. Ends without punctuation; the screen adds its own tail.
+ *
+ * ⚠️ "NOW" IS MEASURED FROM NOW, AND ONLY FOR A REST STILL GOING (Luke-feedback
+ * audit #11). This used to print the reading's own restedS as "Parked 2.1 h
+ * now" - the age when that reading was TAKEN - so hours later it still said
+ * 2.1 h, and it said it for a rest a drive had already ended. Present tense
+ * is used only while `rest.ongoing`; the parked time is then nowS - startS
+ * (a lower bound when the log began mid-rest). A rest that ended before it
+ * settled is described in the past tense with the age of its last reading.
+ */
+export function settlingLine(r: Rest, b: Best, nowS: number): string {
+  const v = `${b.volts.toFixed(3)} V`;
+  const read = `${v} at ${clock(b.atS)}${b.restedS != null ? `, ${hrs(b.restedS)} in` : ''}`;
+  if (r.ongoing) {
+    return `Driven since. Parked ${r.engineOff ? '' : 'more than '}${hrs(Math.max(0, nowS - r.startS))} now; `
+      + `it last read ${read}, still settling`;
+  }
+  return `Driven since, then parked from ${clock(r.startS)}, but ${r.endedByEngine ? 'driven again' : 'the log stops'} `
+    + `before it settled: it last read ${read}`;
+}
+
+/**
+ * The rest a link points at, in rests built from the FULL log.
+ *
+ * ⚠️ A REST'S id IS ITS START, AND THE START DEPENDS ON HOW MUCH LOG WAS READ
+ * (Luke-feedback audit #8). The vehicle screen builds its rests from the last
+ * 24 h of the log; the detail screen from all of it. For a rest older than the
+ * window the vehicle screen sees either a log cut at the window's edge (a later
+ * firstS) or no log at all (a board-only rest starting at epoch_s - rested_s),
+ * so its id names a rest the detail screen never builds - "Rest not found",
+ * every time, on the card that most often shows an older settled rest.
+ *
+ * `atS` is the timestamp of the reading the link was made from (Best.atS). It
+ * is a measured time, not a derived one, so it is the same whichever window
+ * built it: the rest holding a reading taken at atS is the one meant. Failing
+ * that, the newest rest that had begun by atS.
+ */
+export function findRest(rests: Rest[], id: string, atS?: number | null): Rest | null {
+  const exact = rests.find((r) => r.id === id);
+  if (exact) return exact;
+  if (atS == null || !Number.isFinite(atS)) return null;
+  const holds = rests.find((r) => r.best?.atS === atS
+    || r.direct.some((d) => d.atS === atS) || r.readings65.some((x) => x.atS === atS));
+  if (holds) return holds;
+  // Newest first: the first rest that had begun by atS is the one it fell in.
+  return rests.find((r) => r.startS <= atS) ?? null;
+}
+
 /** How long before a crank its rest's settled reading may have been taken. */
 export const PRE_CRANK_MAX_GAP_S = 3 * 3600;
 

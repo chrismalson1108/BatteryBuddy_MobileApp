@@ -784,10 +784,32 @@ export const argOtaBegin = (total: number, crc: number) => {
   return b;
 };
 
-// argU16 (SetStreamRate, ZeroCoulomb) and argWifi (SetWifi) were deleted as
-// dead exports (appB:APP-DEAD): no screen, test or script built either
-// argument. Re-add beside argU32 when a caller exists.
+// argWifi (SetWifi) was deleted as a dead export (appB:APP-DEAD). argU16 is
+// back for SetStreamRate (Luke-feedback audit #2): the board still handles
+// CMD_SET_STREAM_RATE and without it the app has no way to change its push rate.
 export const argU32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };
+export const argU16 = (v: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v & 0xffff, true); return b; };
+
+/** The fastest telemetry push SetStreamRate will ask for. */
+export const MIN_STREAM_RATE_MS = 100;
+
+/**
+ * The argument to Command.SetStreamRate: u16 milliseconds between telemetry
+ * notifications, little-endian (Ble.cpp: `memcpy(&ms, arg, 2)`). 0 stops the
+ * stream. The board's default is 500 ms (Ble.h) and it is not persisted.
+ *
+ * ⚠️ THE BOARD CLAMPS NOTHING, SO THIS DOES. Ble::setStreamRateMs stores the
+ * value as given, and a blocking notify() can stall the main loop
+ * (docs/RESET_INVESTIGATION_2026-10-01.md) - a 1 ms rate would ask for that a
+ * thousand times a second. Anything that is not 0 or an integer from
+ * MIN_STREAM_RATE_MS to 65535 is refused here rather than sent.
+ */
+export function argStreamRate(ms: number): Uint8Array {
+  if (!Number.isInteger(ms) || ms < 0 || ms > 0xffff || (ms !== 0 && ms < MIN_STREAM_RATE_MS)) {
+    throw new RangeError(`SetStreamRate: ${ms} ms is not 0 or ${MIN_STREAM_RATE_MS}..65535`);
+  }
+  return argU16(ms);
+}
 
 /* --------------------------- Bulk transfer ------------------------------ */
 

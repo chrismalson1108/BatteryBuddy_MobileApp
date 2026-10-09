@@ -9,6 +9,7 @@ import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row,
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
 import { Chemistry } from '../../device/contract';
+import { staleSyncShort } from '../../domain/syncHealth';
 import { Mark, Wordmark } from '../../ui/Wordmark';
 
 export default function FleetScreen() {
@@ -151,7 +152,12 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
     nowS,
   });
 
-  const lastSeen = device?.last_seen_at ? relative(device.last_seen_at) : 'never connected';
+  // ⚠️ THE LAST GOOD SYNC WHEN THERE IS ONE, NOT last_seen_at ALONE. That is
+  // written at connect, so a connect whose download then failed read "Updated
+  // just now" over data that was not (Luke-feedback audit #26).
+  const updatedAt = summary.syncHealth?.okAt ?? device?.last_seen_at ?? null;
+  const lastSeen = updatedAt ? relative(updatedAt) : 'never connected';
+  const stale = staleSyncShort(summary.syncHealth, nowS);
   // ⚠️ NEVER socState.soc UNLESS ANCHORED. An unanchored state carries the 0.5
   // placeholder, and rendering it as "50%" is the defect Luke reported on a
   // battery resting at 12.78 V - which is ~100%. chargeFigure reads the
@@ -221,6 +227,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
             <Caption>{battery ? `${battery.brand ?? 'Battery'}${battery.rated_cca ? ` · ${battery.rated_cca} CCA` : ''}` : 'No battery configured'}</Caption>
             <Caption>Updated {lastSeen}</Caption>
           </Row>
+          {stale ? <Caption style={{ marginTop: 2, color: t.watch }}>{stale}</Caption> : null}
         </View>
       </View>
     </Card>
