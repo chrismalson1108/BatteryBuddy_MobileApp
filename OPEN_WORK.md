@@ -19,6 +19,38 @@ section Z for the current state.
 
 ---
 
+## B49. JS build 49 NOT published - main no longer targets build 8's runtime, 2026-10-07
+
+Chris asked for 24766bb (chargeFigure age comparison + loadSocState wall-clock
+fix) and 437f31c (live-BLE SocState seed) to go out as JS build 49.
+`tsc --noEmit` and jest (105 suites / 1749 tests) are clean on the Mac, and a
+Simulator smoke test (fleet card, vehicle detail, Live diagnostics with a seeded
+vehicle + soc_state row) rendered without a red box. `scripts/ota.sh` step 2 refused:
+
+- main fingerprints to `ed0211396606ff7be6f8f753db5db1d92fa58b95`. That is
+  exactly the runtime embedded in iOS **build 10** (`EXUpdates.bundle/fingerprint`
+  in `~/.cache/eas-local/BatteryBuddy-0.1.0-b10.ipa` on the Mac mini). Build 9 is
+  `388707939ff0...`; build 8 is `ae8ceabefd23...`.
+- The move is a2825ac (UIScene plugin + app.json), which is native config. So
+  **no OTA from main can reach build 8 any more**, and `EXPECTED_RUNTIME` in
+  `scripts/check-ota-runtime.mjs` still names build 8.
+
+Needs Chris: which build are the phones on? If build 10 (TestFlight) is installed
+everywhere that matters, update `EXPECTED_RUNTIME` to `ed0211...` in its own
+commit, then bump JS_BUILD to 49 and run `scripts/ota.sh`. If any phone is still on
+build 8, it gets these fixes only from a build-10 install, or from a separate
+publish built from a tree without a2825ac. Not done here: that would publish code
+that is on no branch.
+
+Seen on the Simulator, not a regression: with no newer synced rest,
+`chargeFigure` keeps quoting a local anchor however old it is. A seeded
+soc_state row saved 20 h earlier (confidence 0.9) showed "81 % Confirmed /
+Measured at rest / Updated 20h ago". 24766bb only defers to a NEWER synced rest,
+by design. Whether an anchor this old should still be labelled Confirmed is
+open.
+
+---
+
 ## B48. JS build 48 released over the air, 2026-10-07
 
 Chris: "pull the changes done to the main mobile app and fix everything and
