@@ -6,24 +6,30 @@
  * computes, re-run as of an earlier moment, so a chart can never show a number
  * the headline would have refused:
  *
- *   SoH - computeSoh() over the cranks up to and including each
- *         measurement-grade crank. A point exists only where computeSoh would
- *         have given a band (displaySoh not null), so the line starts at the
- *         MIN_CRANKS_FOR_A_BAND-th usable crank. The newest point IS the
- *         headline when it is fed the same cranks.
+ *   SoH - computeSoh() over the HEADLINE_CRANK_WINDOW cranks up to and
+ *         including each crank that enters its median - the window
+ *         store.ts gives the headline. A point exists only where computeSoh
+ *         would have given a band (displaySoh not null). The newest point IS
+ *         the headline when fed the same cranks and anchors
+ *         (store.historyAnchors).
  *   SoC - the BOARD'S coulomb-counted state of charge as it logged it
  *         (samples.soc, hourly), and beside it every settled resting reading
- *         turned into a charge on the chemistry curve. The count drifts with
- *         the unzeroed current channel (currentCaveat); the rested readings
- *         are the independent check, which is why they are drawn as separate
- *         dots and never blended into the line.
+ *         turned into a charge on the chemistry curve at its own temperature.
+ *         The rested readings are drawn as separate dots, never blended in.
+ *
+ * ⚠️ NO "DRIFT" FIGURE BETWEEN THE LINE AND THE DOTS. The firmware resets its
+ * count to its own 65-minute reading at every rest, and again at a 12-hour
+ * one (main.cpp: setSoc on every OCV-method change) - so the count beside a
+ * settled reading has just been re-anchored to that same rest, and the gap
+ * measures the 65-minute reading against the later one, not drift. A version
+ * of this file printed that gap as drift; review caught it.
  *
  * Pure; __tests__/history.test.ts.
  */
 import { currentCaveat } from './currentCaveat';
 import {
-  computeSoh, CRANK_R_UNCERTAINTY, impliedSocPct, internalResistance, isMeasurementGrade, MONTHS_REMAINING_MIN_SPAN_DAYS, restedVoltsBefore,
-  WEAR_TREND_MIN_DAYS, type RestedAnchor, type SohInput, type SohResult,
+  computeSoh, CRANK_R_UNCERTAINTY, HEADLINE_CRANK_WINDOW, impliedSocPct, internalResistance, isMeasurementGrade,
+  MONTHS_REMAINING_MIN_SPAN_DAYS, restedVoltsBefore, WEAR_TREND_MIN_DAYS, type RestedAnchor, type SohInput, type SohResult,
 } from './estimation';
 
 /* ---------------------------------------------------------------- SoH */
@@ -59,8 +65,11 @@ export function sohHistory(input: Omit<SohInput, 'now'>): SohHistoryPoint[] {
     if (!isMeasurementGrade(c, input.chemistry, restedVoltsBefore(input.restedOcv ?? [], c.epochS))) continue;
     const r = internalResistance(c);
     if (r == null || !(r > 0)) continue;
-    // computeSoh takes newest first.
-    const s = computeSoh({ ...input, cranks: sorted.slice(0, i + 1).reverse(), now: c.epochS! });
+    // The headline's window as it stood then, newest first: computeSoh only
+    // ever sees listCranks(..., HEADLINE_CRANK_WINDOW). Also what keeps this
+    // linear in the number of cranks.
+    const window = sorted.slice(Math.max(0, i + 1 - HEADLINE_CRANK_WINDOW), i + 1).reverse();
+    const s = computeSoh({ ...input, cranks: window, now: c.epochS! });
     if (s.band === 'unknown') continue;
     out.push({
       t: c.epochS!, soh: s.soh, sohArrhenius: s.sohByArrhenius, band: s.band,
@@ -121,44 +130,25 @@ export function socHistory(a: {
   return { counted, rested };
 }
 
-/** The board's count against the rested reading nearest it in time, within an hour: how far it had drifted. */
-export function socDriftAtRests(h: SocHistory): { t: number; countedPct: number; restedPct: number; gapPts: number }[] {
-  const out: { t: number; countedPct: number; restedPct: number; gapPts: number }[] = [];
-  for (const r of h.rested) {
-    let best: { t: number; v: number } | null = null;
-    for (const c of h.counted) {
-      if (Math.abs(c.t + 1800 - r.t) <= 3600 && (!best || Math.abs(c.t + 1800 - r.t) < Math.abs(best.t + 1800 - r.t))) best = c;
-    }
-    if (best) out.push({ t: r.t, countedPct: best.v, restedPct: r.v, gapPts: Math.round((best.v - r.v) * 10) / 10 });
-  }
-  return out;
-}
-
-
 /* ------------------------------------------------------------ captions */
 
 const day = (t: number) => new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 /**
- * Under the charge chart: what the line and the dots are, how far apart they
- * were at the latest rested reading, and the current-channel caveat.
+ * Under the charge chart: what the line and the dots are, why the line steps,
+ * and the current-channel caveat.
  */
 export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null | undefined): string {
   const parts: string[] = [];
   parts.push(h.counted.length
-    ? "The line is the monitor's own coulomb count, averaged per hour; it breaks where nothing was logged."
+    ? "The line is the monitor's own coulomb count, averaged per hour; it breaks where nothing was logged. "
+      + 'The monitor resets it to its own 65-minute resting reading at every rest - a reading the app does not use as an anchor because it reads high - so the line steps at each rest.'
     : 'The monitor logged no charge count in this window - it counts only once a resting reading has anchored it.');
   parts.push(h.rested.length
-    ? `The dots are the ${h.rested.length} settled resting reading${h.rested.length === 1 ? '' : 's'} on the chemistry curve - the independent check on the count.`
-    : 'No settled resting reading in this window to check the count against.');
-  const drift = socDriftAtRests(h);
-  const last = drift[drift.length - 1];
-  if (last) {
-    parts.push(`At the latest one (${day(last.t)}) the count read ${Math.round(last.countedPct)} % and the battery ${last.restedPct} %`
-      + (Math.abs(last.gapPts) >= 1 ? `, ${Math.abs(Math.round(last.gapPts))} points apart.` : '.'));
-  }
+    ? `The ${h.rested.length === 1 ? 'dot is the settled resting reading' : `dots are the ${h.rested.length} settled resting readings`} (4 h or more after the engine stopped) on the chemistry curve at ${h.rested.length === 1 ? 'its' : 'their'} own temperature. Where the line and the dots disagree, trust the dots.`
+    : 'No settled resting reading (4 h or more after the engine stopped) in this window to check the count against.');
   const caveat = currentCaveat(zeroed);
-  if (caveat) parts.push(`${caveat} Until then the count drifts between rested readings; trust the dots over the line.`);
+  if (caveat && h.counted.length) parts.push(caveat);
   return parts.join(' ');
 }
 
@@ -177,9 +167,10 @@ export function sohHistoryCaption(series: SohHistoryPoint[]): string {
     'The shaded spread is the two temperature curves (the line is the CDR curve the headline uses, the other edge Arrhenius) - both fed engine-bay air, not the electrolyte.',
   ];
   if (spanDays < WEAR_TREND_MIN_DAYS) {
-    parts.push(`${Math.max(1, Math.round(spanDays))} day${Math.round(spanDays) === 1 ? '' : 's'} of cranks is too short for this line to show wear: one crank's resistance scatters about ${Math.round(CRANK_R_UNCERTAINTY * 100)} %, more than a healthy battery ages in a year.`);
+    const n = Math.max(1, Math.round(spanDays));
+    parts.push(`${spanDays < 1 ? 'Under a day' : `${n} day${n === 1 ? '' : 's'}`} of cranks is too short for this line to show wear: one crank's resistance scatters about ${Math.round(CRANK_R_UNCERTAINTY * 100)} %, more than a healthy battery ages in a year.`);
   } else if (spanDays < MONTHS_REMAINING_MIN_SPAN_DAYS) {
-    parts.push(`${Math.round(spanDays)} days of cranks: a real slope needs about ${MONTHS_REMAINING_MIN_SPAN_DAYS}, which is also when the end-of-life projection starts.`);
+    parts.push(`${Math.round(spanDays)} days of cranks: a real slope needs about ${MONTHS_REMAINING_MIN_SPAN_DAYS}, which is also what the months-of-service-left figure waits for.`);
   }
   return parts.join(' ');
 }

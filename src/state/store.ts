@@ -26,8 +26,9 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, computeSoh, displaySoh, initialSocState, measurementRefusal, pickSocSeed, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, restedVoltsBefore, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
-import { buildRests, latestBest, latestSettledBest, preCrankRestReading, type Best } from '../domain/restReadings';
+import { HEADLINE_CRANK_WINDOW, baselineFromCranks, computeSoh, displaySoh, initialSocState, pickSocSeed, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
+import { preCrankLogAnchors } from '../lib/crankAnchors';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -517,7 +518,7 @@ export const useApp = create<AppState>((set, get) => ({
       let crankAnchors: RestedAnchor[] = [];
 
       if (device) {
-        const cranks = await DB.listCranks(device.device_id, 30, battery?.id ?? null);
+        const cranks = await DB.listCranks(device.device_id, HEADLINE_CRANK_WINDOW, battery?.id ?? null);
         // A battery row's chemistry is NOT NULL DEFAULT 0, so this default only
         // covers the no-battery case; a row carrying a value outside 0-3 is
         // refused downstream (computeSoh, seedSocFromOcv, and the telemetry
@@ -1854,46 +1855,6 @@ function u32(v: number): Uint8Array {
  * current unbroken run of readings, and a relaunch is a break.
  */
 const alertFirstSeen = new Map<string, Partial<Record<AlertKind, number>>>();
-
-/** At most this many cranks are examined per call; only refused ones cost a log read. */
-const PRE_CRANK_ANCHOR_MAX_CRANKS = 40;
-
-/**
- * A crank's pre-crank reading never changes once found, so it is read from
- * the log once per crank, not on every fleet refresh. A miss is not cached:
- * the log for a crank can arrive after the crank itself.
- */
-const preCrankAnchorCache = new Map<string, RestedAnchor>();
-
-/**
- * R3, the log half (field data 2026-10-06): for each crank the SOC gate would
- * refuse on its own key-on v_rest - and no stored anchor already lifts - the
- * settled reading of the rest it ended, from the board's log
- * (restReadings.preCrankRestReading). Only those cranks cost a read, of the
- * 26 h before each; the rest of the gate is untouched.
- */
-async function preCrankLogAnchors(
-  deviceId: string, cranks: CrankEvent[], chem: Chemistry, have: RestedAnchor[],
-): Promise<RestedAnchor[]> {
-  const out: RestedAnchor[] = [];
-  for (const c of cranks.slice(0, PRE_CRANK_ANCHOR_MAX_CRANKS)) {
-    if (c.epochS == null || !Number.isFinite(c.epochS)) continue;
-    const key = `${deviceId}:${c.seq}:${c.epochS}`;
-    const hit = preCrankAnchorCache.get(key);
-    if (hit) { out.push(hit); continue; }
-    if (measurementRefusal(c, chem, restedVoltsBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
-    try {
-      const log = await DB.listSamples(deviceId, c.epochS - 26 * 3600, c.epochS - 1);
-      const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
-      if (r) {
-        const a = { epochS: r.atS, volts: r.volts };
-        preCrankAnchorCache.set(key, a);
-        out.push(a);
-      }
-    } catch { /* no anchor: the crank's own v_rest decides, as before */ }
-  }
-  return out;
-}
 
 /**
  * R4: mean amps while alternator_low's raw voltage condition has been

@@ -5,11 +5,11 @@
  * headline would have given a band, and the charge dots stay separate from
  * the board's count.
  */
-import { computeSoh, MIN_CRANKS_FOR_A_BAND, displaySoh, internalResistance, isMeasurementGrade } from '../src/domain/estimation';
-import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
-  socDriftAtRests, socHistory, socHistoryCaption, sohHistory, sohHistoryCaption,
-} from '../src/domain/history';
+  computeSoh, HEADLINE_CRANK_WINDOW, MIN_CRANKS_FOR_A_BAND, displaySoh, impliedSocPct, internalResistance, isMeasurementGrade,
+} from '../src/domain/estimation';
+import { Chemistry, type CrankEvent } from '../src/device/contract';
+import { socHistory, socHistoryCaption, sohHistory, sohHistoryCaption } from '../src/domain/history';
 import { socFromOcv } from '../src/domain/chemistry';
 
 const FX = require('./fixtures/cranks_2026-10-02.json').cranks as Array<{
@@ -55,10 +55,38 @@ describe('sohHistory on Lukesmobile\'s real cranks (2026-09-29..10-02)', () => {
     expect(sohHistory({ ...input, cranks: usable.slice(0, MIN_CRANKS_FOR_A_BAND - 1) })).toEqual([]);
   });
 
+  test('every point is computeSoh over the headline\'s window as it stood then - never a median it did not see', () => {
+    // The real cranks, then the same set twice more 4 and 8 days later with
+    // REST_UNCERTAIN on all but the newest: the newest HEADLINE_CRANK_WINDOW
+    // hold one usable crank, so the headline today has no band.
+    const DAY = 86400;
+    const later = [4, 8].flatMap((d, k) => luke.map((c, i) => ({
+      ...c, seq: c.seq + 100 * (k + 1), epochS: c.epochS! + d * DAY, flags: k === 1 && i === 0 ? c.flags : c.flags | 8,
+    })));
+    const all = [...luke, ...later];
+    expect(all.length).toBeGreaterThan(HEADLINE_CRANK_WINDOW);
+    const newest = [...all].sort((a, b) => b.epochS! - a.epochS! || b.seq - a.seq);
+    const headline = computeSoh({ ...input, cranks: newest.slice(0, HEADLINE_CRANK_WINDOW) });
+    expect(headline.band).toBe('unknown');
+    const s = sohHistory({ ...input, cranks: all });
+    // The one late usable crank makes no point: in its window the headline had no band.
+    expect(s[s.length - 1].t).toBeLessThan(luke[0].epochS! + 8 * DAY - 3 * 3600);
+    // And each point matches computeSoh over its own 30-crank window.
+    const asc = [...all].sort((a, b) => a.epochS! - b.epochS! || a.seq - b.seq);
+    for (const p of s) {
+      const i = asc.findIndex((c) => c.epochS === p.t);
+      const w = asc.slice(Math.max(0, i + 1 - HEADLINE_CRANK_WINDOW), i + 1).reverse();
+      expect(p.soh).toBeCloseTo(computeSoh({ ...input, cranks: w }).soh, 12);
+    }
+  });
+
   test('the caption says a 3-day span cannot show wear', () => {
     expect(sohHistoryCaption(series)).toMatch(/days? of cranks is too short for this line to show wear/);
     const long = [{ ...series[0] }, { ...series[0], t: series[0].t + 45 * 86400 }];
     expect(sohHistoryCaption(long)).toMatch(/45 days of cranks: a real slope needs about 90/);
+    const tiny = [{ ...series[0] }, { ...series[0], t: series[0].t + 3600 }];
+    expect(sohHistoryCaption(tiny)).toMatch(/^.*Under a day of cranks is too short/);
+    expect(sohHistoryCaption(tiny)).not.toContain('1 days');
   });
 });
 
@@ -91,17 +119,27 @@ describe('socHistory', () => {
     });
     expect(h.rested.map((r) => r.t)).toEqual([base + 100, base + 9000]);
     expect(h.rested[0].v).toBe(Math.round(socFromOcv(12.55, Chemistry.Flooded, 25) * 100));
+    // A reading keeps its own temperature: a cold one is not read as 25 C.
+    const cold = socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5, tempC: 2 }], chemistry: Chemistry.Flooded, sinceS: 0 });
+    expect(cold.rested[0].v).toBe(impliedSocPct(12.5, Chemistry.Flooded, 2));
     // An unknown chemistry has no curve: no dots, not Flooded ones.
     expect(socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5 }], chemistry: 9, sinceS: 0 }).rested).toEqual([]);
   });
 
-  test('drift: the count against the rested reading in the same hour, and the caption says so', () => {
+  test('caption: no "drift" figure (the board re-anchors at each rest), trust the dots whatever the channel', () => {
     const h = { counted: [{ t: base, v: 95 }, { t: base + H, v: 94 }], rested: [{ t: base + H + 600, v: 81, volts: 12.45 }] };
-    expect(socDriftAtRests(h)).toEqual([{ t: base + H + 600, countedPct: 94, restedPct: 81, gapPts: 13 }]);
     const cap = socHistoryCaption(h, 0);
     expect(cap).toContain("the monitor's own coulomb count");
-    expect(cap).toMatch(/the count read 94 % and the battery 81 %, 13 points apart/);
+    expect(cap).toContain('resets it to its own 65-minute resting reading at every rest');
+    expect(cap).not.toMatch(/points apart/);
+    expect(cap).toContain('trust the dots');
     expect(cap).toContain('never been zeroed');
-    expect(socHistoryCaption(h, 1)).not.toContain('never been zeroed');
+    const zeroed = socHistoryCaption(h, 1);
+    expect(zeroed).toContain('trust the dots');
+    expect(zeroed).not.toContain('never been zeroed');
+    // Dots alone: no count, so no current-channel caveat about a count.
+    const dotsOnly = socHistoryCaption({ counted: [], rested: h.rested }, 0);
+    expect(dotsOnly).toContain('logged no charge count');
+    expect(dotsOnly).not.toContain('never been zeroed');
   });
 });

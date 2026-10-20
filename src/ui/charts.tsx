@@ -139,8 +139,12 @@ export function TrendChart({
   data: TrendPoint[]; width: number; height?: number; color?: string; unit?: string;
   yMin?: number; yMax?: number;
   bands?: { from: number; to: number; color: string; label?: string }[];
-  /** Separate readings drawn as dots on the same axes - never joined into the line. */
-  marks?: { t: number; v: number; color: string }[];
+  /**
+   * Separate readings drawn as dots on the same axes - never joined into the
+   * line. A hollow ring (fill = the card) unless `fill` is given, so a dot
+   * stays distinct from a line of the same hue.
+   */
+  marks?: { t: number; v: number; color: string; fill?: string }[];
   /**
    * Break the line where consecutive points are further apart than this, in
    * seconds. A line drawn across hours with no data reads as data.
@@ -153,13 +157,16 @@ export function TrendChart({
   const w = Math.max(60, width - padL - padR);
   const h = height - padT - padB;
 
-  if (data.length < 2) {
+  const inMarks = (marks ?? []).filter((m) => Number.isFinite(m.t) && Number.isFinite(m.v));
+  // Marks alone are enough to draw: on a battery with settled readings and no
+  // count, they are the half of the chart worth seeing.
+  if (data.length + inMarks.length < 2) {
     return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text style={[T.caption, { color: t.textFaint }]}>Not enough history yet</Text></View>;
   }
 
-  const inMarks = (marks ?? []).filter((m) => Number.isFinite(m.t) && Number.isFinite(m.v));
-  const t0 = Math.min(data[0].t, ...inMarks.map((m) => m.t));
-  const t1 = Math.max(data[data.length - 1].t, ...inMarks.map((m) => m.t));
+  const allT = [...data.map((d) => d.t), ...inMarks.map((m) => m.t)];
+  const t0 = Math.min(...allT);
+  const t1 = Math.max(...allT);
   const span = t1 - t0 || 1;
   const values = [...data.flatMap((d) => [d.v, d.lo ?? d.v, d.hi ?? d.v]), ...inMarks.map((m) => m.v)];
   const lo = yMin ?? Math.min(...values);
@@ -171,6 +178,9 @@ export function TrendChart({
 
   const broken = (i: number) => i === 0 || (gapS != null && data[i].t - data[i - 1].t > gapS);
   const line = data.map((d, i) => `${broken(i) ? 'M' : 'L'} ${x(d.t).toFixed(1)} ${y(d.v).toFixed(1)}`).join(' ');
+  // ⚠️ A SEGMENT OF ONE POINT IS A BARE moveto, AND THAT STROKES NOTHING. An
+  // hour logged on its own between two gaps would vanish; it is drawn as a dot.
+  const lone = data.filter((_, i) => broken(i) && (i === data.length - 1 || broken(i + 1)));
   const hasBand = data.some((d) => d.lo != null && d.hi != null);
   const band = hasBand
     ? data.map((d, i) => `${i ? 'L' : 'M'} ${x(d.t).toFixed(1)} ${y(d.hi ?? d.v).toFixed(1)}`).join(' ') +
@@ -191,9 +201,10 @@ export function TrendChart({
         </React.Fragment>
       ))}
       {band ? <Path d={band} fill={stroke} opacity={0.14} /> : null}
-      <Path d={line} stroke={stroke} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" />
+      {data.length ? <Path d={line} stroke={stroke} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" /> : null}
+      {lone.map((d, i) => <Circle key={`l${i}`} cx={x(d.t)} cy={y(d.v)} r={1.8} fill={stroke} />)}
       {inMarks.map((m, i) => (
-        <Circle key={`m${i}`} cx={x(m.t)} cy={y(m.v)} r={3.5} fill={m.color} stroke={t.surface} strokeWidth={1} />
+        <Circle key={`m${i}`} cx={x(m.t)} cy={y(m.v)} r={4} fill={m.fill ?? t.surface} stroke={m.color} strokeWidth={2} />
       ))}
       <SvgText x={padL} y={height - 5} fontSize="9" fill={t.textFaint}>{fmtDate(t0)}</SvgText>
       <SvgText x={padL + w} y={height - 5} fontSize="9" fill={t.textFaint} textAnchor="end">{fmtDate(t1)}</SvgText>

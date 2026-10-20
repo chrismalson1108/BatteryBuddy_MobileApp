@@ -5,11 +5,12 @@ import { useShallow } from 'zustand/react/shallow';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
+import { historyAnchors } from '../../lib/crankAnchors';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { rinJumpFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors } from '../../domain/estimation';
+import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
@@ -64,6 +65,7 @@ export default function VehicleScreen() {
   const [historyCranks, setHistoryCranks] = useState<CrankEvent[]>([]);
   const [hourlySoc, setHourlySoc] = useState<{ hour_s: number; soc: number }[]>([]);
   const [socRollups, setSocRollups] = useState<{ hour_s: number; soc_avg: number | null }[]>([]);
+  const [historyAnchorRows, setHistoryAnchorRows] = useState<RestedAnchor[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [batteryStartS, setBatteryStartS] = useState<number | null>(null);
   const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
@@ -109,7 +111,8 @@ export default function VehicleScreen() {
     const rows = await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null);
     setCranks(rows);
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
-    setBatteryStartS(summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null);
+    const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
+    setBatteryStartS(startS);
     setOcv(await DB.listOcv(deviceId, 0, 200));
     setRawState(await DB.latestEstimatorState(deviceId));
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
@@ -124,7 +127,13 @@ export default function VehicleScreen() {
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
     setSocRollups(rollups);
     setHourlySoc(await DB.listHourlySoc(deviceId, since));
-    setHistoryCranks(await DB.listCranks(deviceId, 500, summary?.battery?.id ?? null));
+    // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
+    // cap cut the oldest points - the near-new end wear is judged against -
+    // and the store's anchors only cover its newest 40 cranks (historyAnchors).
+    const all = await DB.listCranks(deviceId, 100_000, summary?.battery?.id ?? null);
+    setHistoryAnchorRows(await historyAnchors(deviceId, all,
+      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS));
+    setHistoryCranks(all);
   }, [deviceId, summary?.battery?.id]);
 
   // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
@@ -171,20 +180,22 @@ export default function VehicleScreen() {
   // ⚠️ THE SAME INPUTS AS THE HEADLINE (store.ts computeSoh): rated CCA, the
   // battery's own baseline, its chemistry and these anchors. A history built
   // on different inputs would end on a different number from the gauge above.
-  const historyBattery = summary?.battery ?? null;
-  const sohSeries = useMemo(() => (historyBattery ? sohHistory({
-    cranks: historyCranks,
-    ratedCca: historyBattery.rated_cca ?? 600,
-    chemistry: (historyBattery.chemistry ?? Chemistry.Flooded) as Chemistry,
-    baselineResistance: historyBattery.baseline_resistance,
-    installedAt: historyBattery.installed_at,
-    restedOcv,
-  }) : []), [historyBattery, historyCranks, restedOcv]);
+  // Keyed on the battery's fields, not its row: refreshFleet hands over a new
+  // row object on every pass, and this is the screen's most expensive memo.
+  const hb = summary?.battery ?? null;
+  const hbId = hb?.id ?? null;
+  const hbCca = hb?.rated_cca ?? 600;
+  const hbChem = (hb?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const hbBaseline = hb?.baseline_resistance ?? null;
+  const hbInstalled = hb?.installed_at ?? null;
+  const sohSeries = useMemo(() => (hbId ? sohHistory({
+    cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
+    baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: historyAnchorRows,
+  }) : []), [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows]);
   const socSeries = useMemo(() => socHistory({
-    raw: hourlySoc, rollups: socRollups, anchors: restedOcv,
-    chemistry: historyBattery?.chemistry ?? Chemistry.Flooded,
+    raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
     sinceS: Math.floor(Date.now() / 1000) - 30 * 86400,
-  }), [hourlySoc, socRollups, restedOcv, historyBattery]);
+  }), [hourlySoc, socRollups, historyAnchorRows, hbChem]);
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -896,7 +907,7 @@ export default function VehicleScreen() {
          * would have given a band; the charge line is the board's own count,
          * with the settled resting readings as separate dots - the check on a
          * count that drifts with the unzeroed current channel. */}
-        {socSeries.counted.length >= 2 ? (
+        {socSeries.counted.length + socSeries.rested.length >= 2 ? (
           <>
             <SectionHeader title="State of charge over time" />
             <Card>
@@ -908,8 +919,18 @@ export default function VehicleScreen() {
                 yMin={0}
                 yMax={100}
                 gapS={3 * 3600}
-                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.good }))}
+                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.text }))}
               />
+              <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
+                <Row gap={6} style={{ alignItems: 'center' }}>
+                  <View style={{ width: 14, height: 3, borderRadius: 2, backgroundColor: t.accent }} />
+                  <Caption>monitor's count</Caption>
+                </Row>
+                <Row gap={6} style={{ alignItems: 'center' }}>
+                  <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
+                  <Caption>settled resting reading</Caption>
+                </Row>
+              </Row>
               <Caption style={{ marginTop: space.sm }}>
                 {socHistoryCaption(socSeries, device?.zeroed)}
               </Caption>

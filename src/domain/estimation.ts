@@ -791,17 +791,22 @@ export type MeasurementRefusal =
  * A rested-voltage anchor the SOC gate may prefer over a crank's own vRest -
  * typically an ocv_readings row (DB.listOcv mapped to this shape).
  */
-export interface RestedAnchor { epochS: number; volts: number }
+export interface RestedAnchor {
+  epochS: number;
+  volts: number;
+  /** The reading's own temperature, when the row had one: for turning it into a charge (history.ts). */
+  tempC?: number | null;
+}
 
 /** Stored predictions are not true rests; never borrow a previous battery's anchor. */
 export function qualifiedRestedAnchors(
-  rows: { epoch_s: number; volts: number; rested_s: number | null }[],
+  rows: { epoch_s: number; volts: number; rested_s: number | null; temp_c?: number | null }[],
   batteryStartS: number | null = null,
 ): RestedAnchor[] {
   return rows.filter((r) => Number.isFinite(r.epoch_s) && r.epoch_s > 0
     && Number.isFinite(r.volts) && (r.rested_s ?? 0) >= SETTLED_REST_S
     && (batteryStartS == null || r.epoch_s >= batteryStartS))
-    .map((r) => ({ epochS: r.epoch_s, volts: r.volts }));
+    .map((r) => ({ epochS: r.epoch_s, volts: r.volts, ...(r.temp_c != null && Number.isFinite(r.temp_c) ? { tempC: r.temp_c } : {}) }));
 }
 
 /**
@@ -935,6 +940,14 @@ export function impliedSocPct(volts: number, chemistry: unknown, tempC: number |
  * same way, so both now read this.
  */
 export const MIN_CRANKS_FOR_A_BAND = 3;
+
+/**
+ * How many of the newest cranks the headline state of health is computed
+ * over (store.ts refreshFleet). Exported so the health history (history.ts)
+ * gives every point the same window the headline had at that moment, and its
+ * newest point cannot be a median the headline never saw.
+ */
+export const HEADLINE_CRANK_WINDOW = 30;
 
 export function displaySoh(soh: SohResult | null | undefined): number | null {
   if (!soh || soh.band === 'unknown') return null;
