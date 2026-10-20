@@ -12,8 +12,8 @@
  * synthetic cases patched into the real goldens).
  *
  * The one real-data block at the end is an IN-SAMPLE COMPATIBILITY PIN, not
- * evidence of accuracy: it says every crank record the two boards have ever
- * uploaded decodes the new crank fields as null.
+ * evidence of accuracy: it says every crank record the real boards (733a,
+ * 7402, 96ae) have ever uploaded decodes the new crank fields as null.
  */
 import {
   ANCHOR_AGE,
@@ -23,6 +23,7 @@ import {
   CFLAG_CAPTURE_REV_MASK,
   CFLAG_LOST_LOG2_MASK,
   RawFlag,
+  RAW_FLAG_034_PACKED,
   RAW_STATE_LEGACY,
   SIZE,
   itcApplied,
@@ -69,6 +70,20 @@ function rawFrame(b1: number, flagsOr = 0): Uint8Array {
   return reseal(b);
 }
 
+/**
+ * Run `fn` as if the firmware that says 0.34.0 packed both byte-2 bits - the
+ * released 0.34.0 after B2.6 and B4.7. The default (RAW_FLAG_034_PACKED all
+ * false) is the interim build, where a clear bit is null on 0.34.0 too.
+ */
+type Packed = { OCV_UNANCHORED: boolean; CURRENT_REFUSED: boolean };
+const RELEASED: Packed = { OCV_UNANCHORED: true, CURRENT_REFUSED: true };
+function withPacked(packed: Packed, fn: () => void): void {
+  const target = RAW_FLAG_034_PACKED as Packed;
+  const a = jest.replaceProperty(target, 'OCV_UNANCHORED', packed.OCV_UNANCHORED);
+  const b = jest.replaceProperty(target, 'CURRENT_REFUSED', packed.CURRENT_REFUSED);
+  try { fn(); } finally { b.restore(); a.restore(); }
+}
+
 /** A seeded PRNG, so the property tests are reproducible. */
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -84,14 +99,44 @@ function mulberry32(seed: number) {
 /* ---------------------------------------------------------------------- */
 
 describe('rawStateMeaning: which bits a firmware version reports', () => {
-  it('0.34.0 and later report every 4.1 field and read anchored as bit 0 (C8)', () => {
+  it('the released 0.34.0 and later report every 4.1 field and read anchored as bit 0 (C8)', () => {
     expect(ACCURACY_FIELDS_FIRMWARE).toBe('0.34.0');
-    for (const fw of ['0.34.0', 'v0.34.0', '0.34.1', '0.35.0', '1.0.0']) {
-      const m = rawStateMeaning(fw);
-      expect([fw, m]).toEqual([fw, {
-        known: true, anchoredRule: 'bit0', anchorByte: true, ocvUnanchored: true, currentRefused: true,
-        rinJump: true, tempStuck: true, crankStamps: true, configCalProvenance: true,
-      }]);
+    withPacked(RELEASED, () => {
+      for (const fw of ['0.34.0', 'v0.34.0', '0.34.1', '0.35.0', '1.0.0']) {
+        const m = rawStateMeaning(fw);
+        expect([fw, m]).toEqual([fw, {
+          known: true, anchoredRule: 'bit0', anchorByte: true, ocvUnanchored: true, currentRefused: true,
+          rinJump: true, tempStuck: true, crankStamps: true, configCalProvenance: true,
+        }]);
+      }
+    });
+  });
+
+  it('INTERIM 0.34.0: a byte-2 bit the firmware does not pack yet is read version-free (null), each on its own', () => {
+    // The shipped default: feat/accuracy-0.34 says 0.34.0 since B1.8 but packs neither bit.
+    expect({ ...RAW_FLAG_034_PACKED }).toEqual({ OCV_UNANCHORED: false, CURRENT_REFUSED: false });
+    for (const fw of ['0.34.0', '0.35.0']) {
+      expect(rawStateMeaning(fw)).toMatchObject({ anchoredRule: 'bit0', anchorByte: true, ocvUnanchored: null, currentRefused: null });
+    }
+    // After B2.6 and before B4.7: bit 5 packed, bit 6 not.
+    withPacked({ OCV_UNANCHORED: true, CURRENT_REFUSED: false }, () => {
+      expect(rawStateMeaning('0.34.0')).toMatchObject({ ocvUnanchored: true, currentRefused: null });
+    });
+    // Older firmware is "known not to report" whatever the table says.
+    withPacked(RELEASED, () => {
+      expect(rawStateMeaning('0.33.0')).toMatchObject({ ocvUnanchored: false, currentRefused: false });
+    });
+  });
+
+  it('PIN: no firmware-emitted RawState vector sets a byte-2 bit RAW_FLAG_034_PACKED calls unpacked', () => {
+    // When B2.6 / B4.7 add a firmware vector carrying bit 5 / 6, this fails
+    // until the matching RAW_FLAG_034_PACKED field is flipped to true.
+    const vectors = FW.vectors as Record<string, { hex?: string }>;
+    for (const [name, v] of Object.entries(vectors)) {
+      if (!name.startsWith('rawState') || typeof v.hex !== 'string') continue;
+      const b2 = unhex(v.hex)[2];
+      if (b2 & RawFlag.OCV_UNANCHORED) expect([name, RAW_FLAG_034_PACKED.OCV_UNANCHORED]).toEqual([name, true]);
+      if (b2 & RawFlag.CURRENT_REFUSED) expect([name, RAW_FLAG_034_PACKED.CURRENT_REFUSED]).toEqual([name, true]);
     }
   });
 
@@ -250,22 +295,36 @@ describe('decodeRawState: byte 1 and the 0.34 byte-2 bits', () => {
     for (let b1 = 0; b1 < 256; b1++) expect(decodeRawState(rawFrame(b1)).anchored).toBe(b1 !== 0);
   });
 
-  it('with 0.34.0 the clear bits are false; without a firmware they are null; a set bit is true', () => {
+  it('with the released 0.34.0 the clear bits are false; without a firmware they are null; a set bit is true', () => {
+    withPacked(RELEASED, () => {
+      const clear = rawFrame(0x0f);
+      expect(decodeRawState(clear).ocvUnanchored).toBeNull();
+      expect(decodeRawState(clear).currentRefused).toBeNull();
+      expect(decodeRawState(clear, '0.34.0').ocvUnanchored).toBe(false);
+      expect(decodeRawState(clear, '0.34.0').currentRefused).toBe(false);
+
+      const ocv = rawFrame(0x0f, RawFlag.OCV_UNANCHORED);
+      expect(decodeRawState(ocv).ocvUnanchored).toBe(true);
+      expect(decodeRawState(ocv).currentRefused).toBeNull();
+      expect(decodeRawState(ocv, '0.34.0').ocvUnanchored).toBe(true);
+      expect(decodeRawState(ocv, '0.34.0').currentRefused).toBe(false);
+
+      const cur = rawFrame(0x0f, RawFlag.CURRENT_REFUSED);
+      expect(decodeRawState(cur).currentRefused).toBe(true);
+      expect(decodeRawState(cur, '0.34.0').currentRefused).toBe(true);
+    });
+  });
+
+  it('REFUSAL: an interim 0.34.0 board never reads a clear byte-2 bit as false ("never refused")', () => {
+    // RAW_FLAG_034_PACKED as shipped: neither bit packed yet.
     const clear = rawFrame(0x0f);
-    expect(decodeRawState(clear).ocvUnanchored).toBeNull();
-    expect(decodeRawState(clear).currentRefused).toBeNull();
-    expect(decodeRawState(clear, '0.34.0').ocvUnanchored).toBe(false);
-    expect(decodeRawState(clear, '0.34.0').currentRefused).toBe(false);
-
-    const ocv = rawFrame(0x0f, RawFlag.OCV_UNANCHORED);
-    expect(decodeRawState(ocv).ocvUnanchored).toBe(true);
-    expect(decodeRawState(ocv).currentRefused).toBeNull();
-    expect(decodeRawState(ocv, '0.34.0').ocvUnanchored).toBe(true);
-    expect(decodeRawState(ocv, '0.34.0').currentRefused).toBe(false);
-
-    const cur = rawFrame(0x0f, RawFlag.CURRENT_REFUSED);
-    expect(decodeRawState(cur).currentRefused).toBe(true);
-    expect(decodeRawState(cur, '0.34.0').currentRefused).toBe(true);
+    expect(decodeRawState(clear, '0.34.0').ocvUnanchored).toBeNull();
+    expect(decodeRawState(clear, '0.34.0').currentRefused).toBeNull();
+    // A set bit can only come from firmware that packs it: still true.
+    const both = rawFrame(0x0f, RawFlag.OCV_UNANCHORED | RawFlag.CURRENT_REFUSED);
+    expect(decodeRawState(both, '0.34.0').ocvUnanchored).toBe(true);
+    expect(decodeRawState(both, '0.34.0').currentRefused).toBe(true);
+    expect(withRawStateMeaning(decodeRawState(clear), '0.34.0')).toMatchObject({ ocvUnanchored: null, currentRefused: null });
   });
 
   it('a set bit from a firmware known NOT to report it is not evidence: null', () => {
@@ -316,25 +375,31 @@ describe('decodeRawState: byte 1 and the 0.34 byte-2 bits', () => {
 });
 
 describe('withRawStateMeaning: applying the firmware after a version-free decode', () => {
-  it('clear bits become false on 0.34+, stay null on older; kind and age follow the version', () => {
-    const r = decodeRawState(rawFrame(0x0f));
-    const on34 = withRawStateMeaning(r, '0.34.0');
-    expect(on34).toMatchObject({ anchored: true, anchorKind: 'rested12h', anchorAgeMaxS: 3 * H, ocvUnanchored: false, currentRefused: false });
-    const on33 = withRawStateMeaning(r, '0.33.0');
-    expect(on33).toMatchObject({ anchored: true, anchorKind: null, anchorAgeMaxS: null, ocvUnanchored: null, currentRefused: null });
-    // Unknown firmware leaves the self-describing decode as it was.
-    expect(withRawStateMeaning(r, null)).toEqual(r);
+  it('clear bits become false on the released 0.34+, stay null on older; kind and age follow the version', () => {
+    withPacked(RELEASED, () => {
+      const r = decodeRawState(rawFrame(0x0f));
+      const on34 = withRawStateMeaning(r, '0.34.0');
+      expect(on34).toMatchObject({ anchored: true, anchorKind: 'rested12h', anchorAgeMaxS: 3 * H, ocvUnanchored: false, currentRefused: false });
+      const on33 = withRawStateMeaning(r, '0.33.0');
+      expect(on33).toMatchObject({ anchored: true, anchorKind: null, anchorAgeMaxS: null, ocvUnanchored: null, currentRefused: null });
+      // Unknown firmware leaves the self-describing decode as it was.
+      expect(withRawStateMeaning(r, null)).toEqual(r);
+    });
   });
 
   it('matches decoding with the firmware directly, for every byte 1 and both new bits', () => {
-    for (let b1 = 0; b1 < 256; b1 += 7) {
-      for (const fl of [0, RawFlag.OCV_UNANCHORED, RawFlag.CURRENT_REFUSED]) {
-        const f = rawFrame(b1, fl);
-        for (const fw of ['0.33.0', '0.34.0']) {
-          expect(withRawStateMeaning(decodeRawState(f), fw)).toEqual(decodeRawState(f, fw));
+    const check = () => {
+      for (let b1 = 0; b1 < 256; b1 += 7) {
+        for (const fl of [0, RawFlag.OCV_UNANCHORED, RawFlag.CURRENT_REFUSED]) {
+          const f = rawFrame(b1, fl);
+          for (const fw of ['0.33.0', '0.34.0']) {
+            expect(withRawStateMeaning(decodeRawState(f), fw)).toEqual(decodeRawState(f, fw));
+          }
         }
       }
-    }
+    };
+    check();                    // interim: neither bit packed
+    withPacked(RELEASED, check);
   });
 
   it('a state edited after decoding is read from its fields, not a stale anchorByte', () => {
@@ -368,6 +433,37 @@ describe('withRawStateMeaning: applying the firmware after a version-free decode
       .toMatchObject({ anchored: true, anchorByte: 0x01, anchorKind: null, anchorAgeMaxS: null });
     // An unedited decoded state still keeps its own byte.
     expect(withRawStateMeaning(r, '0.34.0').anchorByte).toBe(0x0f);
+  });
+
+  it('an edited ocvUnanchored / currentRefused is never reverted to the stale clear bit in flags', () => {
+    const r = decodeRawState(rawFrame(0x0f));
+    expect(r.flags & (RawFlag.OCV_UNANCHORED | RawFlag.CURRENT_REFUSED)).toBe(0);
+    const pick = (x: RawEstimatorState) =>
+      [x.anchored, x.anchorByte, x.anchorKind, x.anchorAgeMaxS, x.ocvUnanchored, x.currentRefused, x.flags];
+    const edits: Partial<RawEstimatorState>[] = [
+      { ocvUnanchored: true, currentRefused: true },
+      { ocvUnanchored: true },
+      { currentRefused: true },
+    ];
+    const check = () => {
+      for (const e of edits) {
+        const edited: RawEstimatorState = { ...r, ...e };
+        for (const fw of ['0.34.0', null, '0.33.0']) {
+          const out = withRawStateMeaning(edited, fw);
+          const viaEncoder = decodeRawState(encodeRawState(edited), fw);
+          expect([e, fw, pick(out)]).toEqual([e, fw, pick(viaEncoder)]);
+          // The unsafe direction never happens: an edited true is not false.
+          if (e.currentRefused) expect(out.currentRefused).not.toBe(false);
+          if (e.ocvUnanchored) expect(out.ocvUnanchored).not.toBe(false);
+          if (fw !== '0.33.0') {
+            if (e.currentRefused) expect(out.currentRefused).toBe(true);
+            if (e.ocvUnanchored) expect(out.ocvUnanchored).toBe(true);
+          }
+        }
+      }
+    };
+    check();                    // interim: neither bit packed
+    withPacked(RELEASED, check);
   });
 });
 

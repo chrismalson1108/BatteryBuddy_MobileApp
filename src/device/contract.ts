@@ -130,7 +130,15 @@ export interface RawEstimatorState {
    * are optional so the simulator and older fixtures need not state them; the
    * decoder always sets them.
    * ----------------------------------------------------------------------- */
-  /** RawState byte 1 exactly as sent, for estimator_state.anchor_byte (4.4). */
+  /**
+   * RawState byte 1 exactly as sent, for estimator_state.anchor_byte (4.4).
+   *
+   * ⚠️ ONLY THE DECODER'S OUTPUT IS "AS SENT". withRawStateMeaning rebuilds
+   * this byte from the anchor fields when a state was edited after decoding,
+   * so its output can carry a byte the board never sent. Persistence of
+   * anchor_byte (B1.3 / B3.2) must take it from decodeRawState's result, not
+   * from withRawStateMeaning's result on an edited state.
+   */
   anchorByte?: number;
   /** null = not reported (older firmware, or unanchored). */
   anchorKind?: AnchorKind | null;
@@ -220,7 +228,9 @@ export interface RawEstimatorState {
    * result while already anchored. ⚠️ STRICTER THAN rinJump: the decoder never
    * says false unless it was told the firmware reports the bit (0.34.0+), so a
    * clear bit from a board of unknown or older firmware is null. A set bit is
-   * true whatever the firmware (no older firmware can set it). Optional.
+   * true on 0.34.0+ or unknown firmware; on firmware known not to report it,
+   * it is null (not evidence). While RAW_FLAG_034_PACKED says the bit is not
+   * packed yet, a clear bit is null on 0.34.0+ too. Optional.
    */
   ocvUnanchored?: boolean | null;
   /**
@@ -350,6 +360,30 @@ export const RawFlag = {
    */
   CURRENT_REFUSED: 1 << 6,
 } as const;
+
+/**
+ * Whether the firmware that reports 0.34.0 actually packs each 0.34 byte-2 bit
+ * yet. rawStateMeaning reads a clear bit as false only when this says true.
+ *
+ * ⚠️ AN INTERIM 0.34.0 BUILD IS NOT THE RELEASED 0.34.0. B1.8 set Version.h to
+ * 0.34.0 on feat/accuracy-0.34 (0f61bfe) in batch 1, but OCV_UNANCHORED is
+ * packed only from B2.6 and CURRENT_REFUSED only from B4.7. Reading a clear
+ * bit from such a board as false would report "current never refused" for a
+ * board that cannot say. While a field is false here, 0.34.0+ reads that bit
+ * version-free: set = true, clear = null.
+ *
+ * Flip a field to true in the same change that adds a firmware-emitted
+ * RawState vector carrying that bit to __tests__/fixtures/firmware_vectors.json
+ * (B2.6 for OCV_UNANCHORED, B4.7 for CURRENT_REFUSED). wireNewFields.test.ts
+ * fails if a vector sets a bit this still says is unpacked.
+ *
+ * Not frozen only so the tests can exercise the released behaviour with
+ * jest.replaceProperty; nothing else may write it (it is readonly in TS).
+ */
+export const RAW_FLAG_034_PACKED: { readonly OCV_UNANCHORED: boolean; readonly CURRENT_REFUSED: boolean } = {
+  OCV_UNANCHORED: false,
+  CURRENT_REFUSED: false,
+};
 
 /** RawState byte 1 anchor kind (bit 1), firmware 0.34.0+. */
 export type AnchorKind =

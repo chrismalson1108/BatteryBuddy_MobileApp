@@ -25,6 +25,7 @@
 import {
   ANCHOR_AGE,
   ANCHOR_BYTE,
+  RAW_FLAG_034_PACKED,
   RawFlag,
   type AnchorKind,
   type RawEstimatorState,
@@ -55,13 +56,15 @@ export function isUnpopulatedRawState(r: RawEstimatorState): boolean {
  * sets Version.h to 0.34.0 in batch 1, but RawState byte 2 bit 5
  * (OCV_UNANCHORED) arrives only with B2.6 and bit 6 (CURRENT_REFUSED) only
  * with B4.7, so an interim feat/accuracy-0.34 build reports "0.34.0" with
- * both bits clear, and this table would read them as false ("never
- * refused"). Until B4.7 has landed on feat/accuracy-0.34, NO CONSUMER MAY
- * PASS A FIRMWARE VERSION to decodeRawState / decodeAnchorByte /
- * accuracyRawFields or call withRawStateMeaning; the version-free decode
- * (set bit = true, clear bit = null) is the only safe reading of an interim
- * board. The self-describing fields (anchor age code 0, CAPTURE_REV 0, a
- * clear ITC_REPORTED) are null on such a board either way.
+ * both bits clear. Reading them as false would say "never refused" for a
+ * board that cannot say, so the gate is in code, not only in this comment:
+ * rawStateMeaning reports each bit as null ("read it version-free": set =
+ * true, clear = null) until contract.ts RAW_FLAG_034_PACKED says the
+ * firmware packs it. Every other 0.34 field is self-describing on an interim
+ * board (anchor age code 0, CAPTURE_REV 0, a clear ITC_REPORTED all read
+ * null), and byte 1 of such a board is 0x00 / 0x01, where the bit-0 and
+ * byte !== 0 rules agree. So passing a firmware version is safe on every
+ * build that says 0.34.0.
  */
 export const ACCURACY_FIELDS_FIRMWARE = '0.34.0';
 
@@ -83,10 +86,15 @@ export interface RawStateMeaning {
   anchoredRule: 'bit0' | 'nonzero';
   /** RawState byte 1 bits 1-7: anchor kind and age code (B2.6). */
   anchorByte: boolean;
-  /** RawState byte 2 bit 5 (B2.6). */
-  ocvUnanchored: boolean;
-  /** RawState byte 2 bit 6 (B4.7). */
-  currentRefused: boolean;
+  /**
+   * RawState byte 2 bit 5 (B2.6). true: a clear bit is false. false: the
+   * firmware is known not to report it (a set bit is not evidence, null).
+   * null: 0.34.0+ but RAW_FLAG_034_PACKED says the bit is not packed yet, so
+   * it is read version-free (set = true, clear = null).
+   */
+  ocvUnanchored: boolean | null;
+  /** RawState byte 2 bit 6 (B4.7). Same three states as ocvUnanchored. */
+  currentRefused: boolean | null;
   /** RawState byte 2 bit 3, firmware 0.31.0+. */
   rinJump: boolean;
   /** RawState byte 2 bit 4, firmware 0.33.0+. */
@@ -110,8 +118,8 @@ export function rawStateMeaning(firmware: string | null | undefined): RawStateMe
     known: firmwareAtLeast(firmware, '0.0.0') !== null,
     anchoredRule: acc ? 'bit0' : 'nonzero',
     anchorByte: acc,
-    ocvUnanchored: acc,
-    currentRefused: acc,
+    ocvUnanchored: acc ? (RAW_FLAG_034_PACKED.OCV_UNANCHORED ? true : null) : false,
+    currentRefused: acc ? (RAW_FLAG_034_PACKED.CURRENT_REFUSED ? true : null) : false,
     rinJump: atLeast(firmware, '0.31.0'),
     tempStuck: atLeast(firmware, '0.33.0'),
     crankStamps: acc,
@@ -256,6 +264,10 @@ export function accuracyRawFields(
  * decodes without it). Recomputes `anchored`, the anchor kind and age and the
  * two 0.34 byte-2 booleans from the raw bytes the decoder kept.
  *
+ * The returned anchorByte is NOT provenance when the state was edited: it is
+ * then rebuilt from the fields. Persist anchor_byte from decodeRawState's
+ * output (contract.ts anchorByte).
+ *
  * ⚠️ A STATE EDITED AFTER DECODING IS READ FROM ITS FIELDS, NOT ITS STALE
  * anchorByte. `{ ...decoded, anchored: true }` (the simulator, test fakes)
  * keeps the decoded byte 0x00; trusting it would silently un-anchor the
@@ -264,8 +276,16 @@ export function accuracyRawFields(
  * 12-hour one at most 3 h old. So the byte is used only when its version-free
  * decode agrees with EVERY anchor field the state carries (anchored, and
  * anchorKind / anchorAgeMaxS when present); otherwise it is rebuilt with
- * encodeAnchorByte from the fields, exactly as encodeRawState does, so the two
- * paths can never disagree.
+ * encodeAnchorByte from the fields, exactly as encodeRawState does.
+ *
+ * ⚠️ THE SAME HOLDS FOR THE TWO BYTE-2 BOOLEANS. `{ ...decoded,
+ * currentRefused: true }` keeps the decoded `flags`, whose bit is clear;
+ * re-reading that stale bit would turn "current was refused" into "never
+ * refused" (false on 0.34.0, null on unknown firmware). So a true
+ * ocvUnanchored / currentRefused is ORed into flags first, exactly as
+ * encodeRawState ORs it into byte 2, and the result carries those flags. With
+ * both rules mirrored, this path and decodeRawState(encodeRawState(r), fw)
+ * cannot disagree on any field the encoder writes.
  */
 export function withRawStateMeaning(r: RawEstimatorState, firmware: string | null | undefined): RawEstimatorState {
   const fb = r.anchorByte != null ? decodeAnchorByte(r.anchorByte) : null;
@@ -276,5 +296,8 @@ export function withRawStateMeaning(r: RawEstimatorState, firmware: string | nul
   const b1 = agrees
     ? (r.anchorByte as number)
     : encodeAnchorByte(r.anchored, r.anchorKind, r.anchorAgeMaxS);
-  return { ...r, ...accuracyRawFields(b1, r.flags, firmware) };
+  const flags = r.flags
+    | (r.ocvUnanchored ? RawFlag.OCV_UNANCHORED : 0)
+    | (r.currentRefused ? RawFlag.CURRENT_REFUSED : 0);
+  return { ...r, flags, ...accuracyRawFields(b1, flags, firmware) };
 }
