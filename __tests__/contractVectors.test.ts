@@ -444,8 +444,8 @@ describe('waveform time axis', () => {
    * A resistance the board could not measure (current clipped, dI too small)
    * is NaN on the board. packCrank used to cast it to uint32 - 0 on the wire -
    * and the app showed a 0-ohm crank, which no lead-acid battery produces.
-   * Both sides now use R_INT_NOT_MEASURED; the firmware's
-   * test/wire_vectors.cpp pins the same 0xFFFFFFFF.
+   * Both sides now use R_INT_NOT_MEASURED (the firmware's half is on its
+   * branch fix/rint-nan-sentinel until merged).
    */
   it('r_int "not measured" is 0xFFFFFFFF on the wire and null in the app, both ways', () => {
     expect(R_INT_NOT_MEASURED).toBe(0xffffffff);

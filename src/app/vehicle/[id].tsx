@@ -225,7 +225,12 @@ export default function VehicleScreen() {
    * headline gauge and computeSoh still honour the gate; this shows what was
    * measured and says plainly that it is below the bar.
    */
-  const lastMeasurableCrank = cranks.find((c) => internalResistance(c) != null) ?? null;
+  // ⚠️ PREFER ONE THE BOARD ALSO MEASURED. A clipped crank has the app's own
+  // dV/dI but no board r_int (R_INT_NOT_MEASURED, null), and every row below
+  // reads c.rInt - so the newest such crank would blank the panel while an
+  // older crank had both. Only when none has both does it fall back.
+  const lastMeasurableCrank = cranks.find((c) => internalResistance(c) != null && c.rInt != null)
+    ?? cranks.find((c) => internalResistance(c) != null) ?? null;
   // ⚠️ THE REASON, NOT A BOOLEAN. This was `!isMeasurementGrade(...)` plus a
   // charge figure looked up directly on the chemistry curve with `tempC ?? 25`,
   // and the hint explained every refusal as a part-discharged battery -
@@ -563,7 +568,9 @@ export default function VehicleScreen() {
               ? resistanceAt25C(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
               : null,
             ratedCca: battery?.rated_cca ?? null,
-            measuredCca: lastMeasurableCrank?.ccaEst ?? null,
+            // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
+            // packs 0, which is "not computed", not a 0-CCA battery.
+            measuredCca: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.ccaEst > 0 ? lastMeasurableCrank.ccaEst : null,
             r0At25Cdr: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.tempC != null
               ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
               : null,

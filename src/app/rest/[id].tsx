@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, View, Text, Pressable, useWindowDimensions, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
@@ -45,6 +45,9 @@ export default function RestDetailScreen() {
     setRest(findRest(rests, restId, atS));
   }, [deviceId, restId, atS]);
   useEffect(() => { void load(); }, [load, fleet]);
+  // The tracking average (ocvEma.ts): shown beside the 65-minute reading,
+  // never picked. Memoised before the early returns - it walks the whole log.
+  const ema = useMemo(() => (rest ? restEma(rest) : null), [rest]);
 
   useEffect(() => {
     nav.setOptions({ title: rest ? `Rest · ${new Date(rest.startS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Rest' });
@@ -63,8 +66,6 @@ export default function RestDetailScreen() {
   // The 65-minute reading the page is about: the one the check compares,
   // else the first one that lines up with the log.
   const main: Reading65 | null = mainReading65(rest);
-  // The tracking average beside it (ocvEma.ts): shown, never picked.
-  const ema = restEma(rest);
 
   /* ---- curves ---------------------------------------------------------- */
   const first70 = main && rest.hasLog

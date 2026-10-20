@@ -505,8 +505,10 @@ export const CFlag = {
  * ⚠️ BEFORE THIS SENTINEL THE FIRMWARE SENT 0 FOR "NOT MEASURED". packCrank
  * cast its NaN straight to uint32, which is 0, and a lead-acid battery under a
  * crank never reads 0 ohms - so the app decodes 0 as not measured too, which
- * is what every board flashed before the change still sends. Firmware
- * BleWire.h packCrank writes the identical value; test/wire_vectors.cpp pins it.
+ * is what every board flashed before the change still sends. The firmware
+ * change (BleWire.h packCrank, branch fix/rint-nan-sentinel, NOT yet on firmware
+ * main as of 2026-10-20) writes the identical value. Once it lands, add its
+ * emitted record to __tests__/fixtures/firmware_vectors.json.
  */
 export const R_INT_NOT_MEASURED = 0xffffffff;
 

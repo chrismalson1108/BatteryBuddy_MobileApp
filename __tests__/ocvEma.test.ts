@@ -49,8 +49,12 @@ function score(seq: number) {
     const t = t0 + h * 3600;
     const near = quiet.filter((r) => Math.abs(r.epoch_s - t) <= 300).map((r) => r.volts).sort((a, b) => a - b);
     const curve = near[Math.floor(near.length / 2)];
+    // Inside a wake-up that went on to restart the average there is no
+    // average (emaAt null); that hour is left out of BOTH scores.
+    const e = emaAt(segs, t);
+    if (!e || !near.length) continue;
     eFixed += (fixed - curve) ** 2;
-    eEma += (emaAt(segs, t)!.volts - curve) ** 2;
+    eEma += (e.volts - curve) ** 2;
     n++;
   }
   // Jitter: RMS of successive differences over the 60 s-cadence part of the
@@ -71,7 +75,7 @@ describe('on real overnight rests (board 733a)', () => {
   test.each([
     [40, 19, 117.2, 8.8],
     [57, 17, 154.1, 4.9],
-    [89, 17, 139.0, 1.9],
+    [89, 16, 142.5, 1.9],   // hour 5 falls inside the 649 s wake-up: unscored
   ])('rest ending at crank #%i: frozen 65-85 min vs EMA', (seq, hours, fixedMv, emaMv) => {
     const s = score(seq);
     expect(s.n).toBe(hours);
@@ -105,12 +109,25 @@ describe('on real overnight rests (board 733a)', () => {
     expect(e.settled).toBe(true);
     expect(e.parkedS).toBeGreaterThanOrEqual(SETTLED_REST_S);
     expect(e.restarts).toBe(1);
-    expect(e.paused).toBe(5);
+    expect(e.recovering).toBe(false);
+    // Pauses in the run shown only - not in the one the restart discarded.
+    const segs = ocvEma(rest.rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps })));
+    expect(e.paused).toBe(segs[segs.length - 1].pauses.length);
+    expect(e.paused).toBeLessThan(segs.reduce((n, g) => n + g.pauses.length, 0));
     const lastQuiet = [...rest.rows].reverse().find((r) => Math.abs(r.amps) < REST.currentThresholdA && r.volts < 13.2)!;
     expect(e.atS).toBe(lastQuiet.epoch_s);
     expect(e.volts).toBeGreaterThan(12.3);
     expect(e.volts).toBeLessThan(12.6);
   });
+});
+
+test('#40: restarted by a 4.5 A load minutes before the crank - recovering, so NOT settled, 10 h in', () => {
+  const e = restEma(restOf(40))!;
+  expect(e.parkedS).toBeGreaterThan(SETTLED_REST_S);
+  expect(e.atS - e.sinceS).toBeLessThan(REST.minSeconds);
+  expect(e.recovering).toBe(true);
+  expect(e.settled).toBe(false);
+  expect(restVoltageMethods(null, e)[1].label).toContain('recovering from a wake-up');
 });
 
 describe('the average itself', () => {
@@ -157,6 +174,19 @@ describe('the average itself', () => {
   test('the engine ends it, a hole in the log restarts it, dead frames are skipped', () => {
     const segs = ocvEma([q(0, 12.6), q(60, 13.9, 20), q(120, 12.7), q(120 + 21 * 60, 12.65), q(1500, 0)]);
     expect(segs.map((s) => [s.startS, s.endedBy])).toEqual([[0, 'engine'], [120, 'hole'], [1380, 'end']]);
+  });
+
+  test('emaAt: no value after a segment the engine ended; the last run holds past the end of the data', () => {
+    const segs = ocvEma([q(0, 12.6), q(60, 12.6), q(120, 13.9, 20), q(9000, 12.7), q(9060, 12.7)]);
+    expect(emaAt(segs, 60)!.volts).toBe(12.6);
+    expect(emaAt(segs, 8000)).toBeNull();
+    expect(emaAt(segs, 99999)!.atS).toBe(9060);
+  });
+
+  test('a reading with no current is quiet, as restReadings treats it', () => {
+    const segs = ocvEma([q(0, 12.6), q(60, 12.5, NaN), q(120, 12.6)]);
+    expect(segs).toHaveLength(1);
+    expect(segs[0].points).toHaveLength(3);
   });
 
   test('nothing quiet, nothing returned', () => {

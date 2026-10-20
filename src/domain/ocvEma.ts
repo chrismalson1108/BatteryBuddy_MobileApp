@@ -80,11 +80,19 @@ export function emaAlpha(dtS: number, tauS = OCV_EMA_TAU_S): number {
  * an upper bound, so a borderline wake-up restarts rather than pauses.
  * Across a pause the clock stops: the loaded readings contribute nothing, and
  * the next update counts only the time since the last of them.
+ *
+ * ⚠️ A PAUSE SKIPS THE LOAD, NOT THE RECOVERY AFTER IT. The quiet readings
+ * straight after a wake-up are still a little low and go in at full weight.
+ * On 733a's real pauses (10-60 s at 0.5-0.7 A) that is a millivolt or two; a
+ * 2-minute 1.9 A wake-up would pull it down further for a few tau. Holding the
+ * average through a recovery window would be a different rule from the one
+ * asked for (pause, < 3 min and < 2 A), so it is not done silently here.
  */
 export function ocvEma(samples: EmaSample[], tauS = OCV_EMA_TAU_S): EmaSegment[] {
   const rows = samples
-    .filter((r) => Number.isFinite(r.epochS) && Number.isFinite(r.volts) && Number.isFinite(r.amps)
-      && r.volts >= MIN_PLAUSIBLE_VOLTS)
+    // A row with no current reading stays in and counts as quiet - the same
+    // call restReadings' isLoad makes - so both see the same rest.
+    .filter((r) => Number.isFinite(r.epochS) && Number.isFinite(r.volts) && r.volts >= MIN_PLAUSIBLE_VOLTS)
     .sort((a, b) => a.epochS - b.epochS);
   const out: EmaSegment[] = [];
   let seg: EmaSegment | null = null;
@@ -104,7 +112,7 @@ export function ocvEma(samples: EmaSample[], tauS = OCV_EMA_TAU_S): EmaSegment[]
     prevS = r.epochS;
 
     if (r.volts >= CHARGING_VOLTS) { close('engine'); continue; }
-    if (Math.abs(r.amps) >= REST.currentThresholdA) {
+    if (Number.isFinite(r.amps) && Math.abs(r.amps) >= REST.currentThresholdA) {
       if (seg) {
         if (wake) wake.peakA = Math.max(wake.peakA, Math.abs(r.amps));
         else wake = { firstS: r.epochS, peakA: Math.abs(r.amps) };
@@ -141,6 +149,9 @@ export function emaAt(segments: EmaSegment[], atS: number): { volts: number; atS
   for (let i = segments.length - 1; i >= 0; i--) {
     const s = segments[i];
     if (s.startS > atS) continue;
+    // Past a segment the engine, a wake-up or a hole ended, there is no
+    // average: the value before the drive is not the value after it.
+    if (atS > s.endS && s.endedBy !== 'end') return null;
     let lo = 0;
     let hi = s.points.length - 1;
     while (lo < hi) {
@@ -160,13 +171,19 @@ export interface RestEma {
   atS: number;
   /** When this run of the average began: the first quiet reading, or the end of the last wake-up that restarted it. */
   sinceS: number;
-  /** Wake-ups it paused across, and how many times a bigger one restarted it. */
+  /** Wake-ups this run paused across, and how many times a bigger one restarted the average in this rest. */
   paused: number;
   restarts: number;
   /** Seconds from the engine stopping to atS; a lower bound when the log began mid-rest. */
   parkedS: number;
-  /** False until SETTLED_REST_S after the engine stopped: surface charge, reads high. */
+  /**
+   * False until SETTLED_REST_S after the engine stopped (surface charge, reads
+   * high) AND REST.minSeconds of this run (a run restarted by a wake-up begins
+   * on a terminal still recovering from it).
+   */
   settled: boolean;
+  /** This run is under REST.minSeconds old: the wake-up that restarted it is still in the reading. */
+  recovering: boolean;
   /** The whole run, for a chart. */
   points: EmaPoint[];
 }
@@ -182,11 +199,12 @@ export function restEma(rest: Rest): RestEma | null {
   if (!last || !last.points.length) return null;
   const p = last.points[last.points.length - 1];
   const parkedS = p.epochS - rest.startS;
+  const recovering = segs.length > 1 && p.epochS - last.startS < REST.minSeconds;
   return {
     volts: p.volts, atS: p.epochS, sinceS: last.startS,
-    paused: segs.reduce((n, s) => n + s.pauses.length, 0),
+    paused: last.pauses.length,
     restarts: segs.length - 1,
-    parkedS, settled: parkedS >= SETTLED_REST_S,
+    parkedS, recovering, settled: parkedS >= SETTLED_REST_S && !recovering,
     points: last.points,
   };
 }

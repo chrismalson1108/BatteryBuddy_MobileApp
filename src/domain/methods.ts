@@ -481,11 +481,14 @@ export function restVoltageMethods(r65: Reading65 | null, ema: RestEma | null): 
     },
     {
       id: 'rest-ema',
-      label: ema && !ema.settled ? 'Tracking average, 10-min EMA · still settling' : 'Tracking average, 10-min EMA',
+      label: ema?.recovering ? 'Tracking average, 10-min EMA · recovering from a wake-up'
+        : ema && !ema.settled ? 'Tracking average, 10-min EMA · still settling' : 'Tracking average, 10-min EMA',
       basis: 'Every quiet logged reading, smoothed with a 10-minute exponential moving average, right up to the latest. A wake-up under 3 minutes and 2 A pauses it; anything bigger starts it again.',
-      caveat: (ema && !ema.settled
-        ? 'Under 4 hours since the engine stopped: surface charge, so it reads high. '
-        : '')
+      caveat: (ema?.recovering
+        ? 'Started again under 30 minutes ago after a wake-up, so it still reads low. '
+        : ema && !ema.settled
+          ? 'Under 4 hours since the engine stopped: surface charge, so it reads high. '
+          : '')
         + 'A smoothed reading of the terminal, not a prediction - it follows the car\'s own parked draw and the engine bay cooling as well as the battery settling.',
       value: ema?.volts ?? null,
       unit: 'volts',
