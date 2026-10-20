@@ -828,7 +828,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
       await unmountAll();
       const L = require('../src/app/rests/[id]').default;
       const l = (await render(<L />)).text.replace(/\s+/g, ' ');
-      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
+      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge · may read high under 12 h Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
       expect(l).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       await unmountAll();
       // Audit #11: an hour on with no new reading, "now" moves and the reading's age does not.

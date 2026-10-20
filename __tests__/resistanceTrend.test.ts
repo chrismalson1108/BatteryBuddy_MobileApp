@@ -86,3 +86,15 @@ describe('internalResistance: a start draws current OUT of the battery', () => {
     expect(internalResistance({ vRest: 12.6, vMin: 8.4, iPeak: 600 })).toBeNull();
   });
 });
+
+describe('notAStart: positive current only, never a missing one', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { notAStart } = require('../src/domain/estimation');
+  test('a pre-sign-fix record (no current recorded: 0 / null on the wire) is not called a fault', () => {
+    expect(notAStart({ iPeak: 0, iAtVmin: null, flags: 0x20 })).toBe(false);
+    expect(notAStart({ iPeak: 0, iAtVmin: null, flags: 0 })).toBe(false);
+    expect(notAStart({ iPeak: NaN })).toBe(false);
+    expect(notAStart({ iPeak: -0.4, iAtVmin: 1200, flags: 95 })).toBe(true);
+    expect(notAStart({ iPeak: 1200, iAtVmin: 1200, flags: 0x20 })).toBe(false);   // pre-sign-fix sign is not evidence
+  });
+});

@@ -185,7 +185,7 @@ export default function HistoryScreen() {
                   </Text>
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'
-                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}`}
+                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}`}
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>

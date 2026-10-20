@@ -512,10 +512,17 @@ export function internalResistance(
 /**
  * A recorded "crank" whose current at the voltage minimum flowed INTO the
  * battery: not a start at all (the 10-18 front-end fault on 733a, #79-84).
- * internalResistance refuses it; screens say why instead of a bare dash.
+ * internalResistance refuses it; screens and the alert pass say why instead
+ * of a bare dash or a "failed to start".
+ *
+ * ⚠️ POSITIVE CURRENT, NOT "NOT NEGATIVE" (round-2 review). A record migrated
+ * from before the current-sign fix (PRE_SIGN_FIX) carries NO current - NaN on
+ * the board, 0 / null on the wire - and is not evidence of a fault.
  */
-export function notAStart(e: Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>): boolean {
-  return !((e.iAtVmin ?? e.iPeak) < 0);
+export function notAStart(e: Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags'>>): boolean {
+  if (e.flags != null && (e.flags & CFlag.PRE_SIGN_FIX)) return false;
+  const i = e.iAtVmin ?? e.iPeak;
+  return Number.isFinite(i) && i > 0;
 }
 
 /** What a screen says about one (notAStart). */

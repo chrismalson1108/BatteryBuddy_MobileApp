@@ -164,12 +164,12 @@ export default function CrankDetailScreen() {
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: 60, gap: space.md }}>
         <Card>
-          <Row style={{ justifyContent: 'space-between', marginBottom: space.sm }}>
-            <View>
+          <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: space.sm }} gap={space.sm}>
+            <View style={{ flex: 1, flexShrink: 1 }}>
               <Heading>
                 {event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}
               </Heading>
-              <Caption>Event #{event.seq}{event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}</Caption>
+              <Caption>Event #{event.seq}{event.tempFrozen ? ' · temperature stuck' : event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}</Caption>
               {notAStart(event) ? <Caption style={{ marginTop: 4, color: t.bad }}>{NOT_A_START_TEXT}</Caption> : null}
             </View>
             {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
@@ -241,7 +241,8 @@ export default function CrankDetailScreen() {
             <Stat label="Peak draw" value={Math.abs(event.iPeak).toFixed(0)} unit="A"
                   hint={clipped ? 'clipped — a lower bound' : undefined} />
             <Stat label="At the dip" value={event.iAtVmin != null ? Math.abs(event.iAtVmin).toFixed(0) : '—'} unit="A"
-                  hint={event.iAtVmin != null ? 'same instant as Vmin' : undefined} />
+                  hint={event.iAtVmin == null ? undefined
+                    : event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'same instant as Vmin'} />
             <Stat label="Peak charge" value={event.iMax != null ? event.iMax.toFixed(0) : '—'} unit="A"
                   hint={event.iMax != null ? 'alternator' : undefined} />
           </Row>
@@ -261,7 +262,8 @@ export default function CrankDetailScreen() {
               />
               <KeyValue
                 k="Engine caught"
-                v={event.tCatchMs != null ? `${event.tCatchMs} ms` : 'no catch — the engine did not start'}
+                v={event.tCatchMs != null ? `${event.tCatchMs} ms`
+                  : notAStart(event) ? 'not applicable - this was not a start' : 'no catch — the engine did not start'}
               />
               <Divider />
               <KeyValue k="Total recorded" v={`${event.durationMs} ms`} />
@@ -301,22 +303,30 @@ export default function CrankDetailScreen() {
             ratio of two unrelated numbers. Dividing the voltage collapse by the current that caused it gives the
             battery's internal resistance directly:
           </Body>
-          <View style={{ backgroundColor: t.surfaceAlt, borderRadius: 10, padding: space.md, marginVertical: space.md }}>
-            <Text style={[T.mono, { color: t.text, textAlign: 'center' }]}>
-              R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(3)} V ÷{' '}
-              {Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A ={' '}
-              <Text style={{ fontWeight: '700' }}>
-                {r && sound ? `${(r * 1000).toFixed(2)} ± ${(r * 1000 * CRANK_R_UNCERTAINTY).toFixed(2)} mΩ` : '—'}
+          {notAStart(event) ? (
+            <Caption style={{ marginVertical: space.md, color: t.bad }}>
+              Not applicable here: at the lowest voltage the current was flowing INTO the battery
+              ({(event.iAtVmin ?? event.iPeak).toFixed(0)} A), which no starter does. Dividing by it would give a
+              resistance a fraction of any real battery's, so none is taken.
+            </Caption>
+          ) : (
+            <View style={{ backgroundColor: t.surfaceAlt, borderRadius: 10, padding: space.md, marginVertical: space.md }}>
+              <Text style={[T.mono, { color: t.text, textAlign: 'center' }]}>
+                R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(3)} V ÷{' '}
+                {Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A ={' '}
+                <Text style={{ fontWeight: '700' }}>
+                  {r && sound ? `${(r * 1000).toFixed(2)} ± ${(r * 1000 * CRANK_R_UNCERTAINTY).toFixed(2)} mΩ` : '—'}
+                </Text>
               </Text>
-            </Text>
-          </View>
+            </View>
+          )}
           <Caption>
             Sampling the two channels one after the other instead would smear this measurement — the current slews by
             hundreds of amps per millisecond during a crank, so even a small delay between the voltage and current
             samples produces a resistance figure that is mostly timing error.
           </Caption>
 
-          {!sound ? (
+          {!sound && !notAStart(event) ? (
             <Caption style={{ marginTop: space.sm, color: t.watch }}>
               No resistance is shown for this start.{' '}
               {restUncertain

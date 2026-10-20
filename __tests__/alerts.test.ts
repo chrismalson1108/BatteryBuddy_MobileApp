@@ -406,3 +406,24 @@ test('R4 recovery: sustained positive current clears low-voltage warning', () =>
     expect(kindsToKeepOpen(['alternator_low'], evaluateAlerts(partial), partial)).toEqual(['alternator_low']);
   }
 });
+
+/**
+ * Round-2 review of build 58: the 10-18 rail fault on 733a (#79-84: current
+ * pinned at +1200 A INTO the battery, flagged NO_START) passes the |i| >= 50 A
+ * admission, and raised a critical "failed to start" about a monitor fault
+ * every screen calls "Not a start". The real #84 row.
+ */
+describe('a record with current into the battery is not a failed start', () => {
+  const c84 = {
+    seq: 84, uptimeMs: 0, epochS: 1792292024, vRest: 12.656697, vMin: 11.803, iPeak: -0.45476, iAtVmin: 1200,
+    durationMs: 900, rInt: 0.000711, ccaEst: 0, tempC: 53.69, sampleCount: 4000, flags: 95, bucketMs: 0.256,
+    prePoints: 0, vMax: 12.66, iMax: 1200, tVminMs: 0, tIpeakMs: 0, tRecoverMs: null, tCatchMs: null,
+  } as any;
+  test('no no_start alert for the real #84', () => {
+    expect(kinds(null, rested(), { recentCranks: [c84] })).not.toContain('no_start');
+  });
+  test('control: a real failed start (current out of the battery) still raises it', () => {
+    const failed = { ...c84, vMin: 9.1, iPeak: -640, iAtVmin: -640, flags: 0x14 };
+    expect(kinds(null, rested(), { recentCranks: [failed] })).toContain('no_start');
+  });
+});

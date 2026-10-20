@@ -92,7 +92,7 @@ export default function RestsScreen() {
                 <Row style={{ alignItems: 'baseline', marginTop: 4 }} gap={space.sm}>
                   <Text style={[T.title, { color: t.text, fontVariant: ['tabular-nums'] }]}>{now.best.volts.toFixed(3)} V</Text>
                   {!nowSettling && pct(now.best.volts, now.best.tempC) != null
-                    ? <Body dim>{pct(now.best.volts, now.best.tempC)}% charge</Body> : null}
+                    ? <Body dim>{pct(now.best.volts, now.best.tempC)}% charge{settledFully(now.best) || now.best.kind !== 'direct' ? '' : ' · may read high under 12 h'}</Body> : null}
                 </Row>
                 <Caption style={{ marginTop: 2 }}>{now.best.label} · {clock(now.best.atS)}</Caption>
                 {settlingNow ? (

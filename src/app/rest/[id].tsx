@@ -9,7 +9,7 @@ import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, type RestPoint } from '../../doma
 import { ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { restEma } from '../../domain/ocvEma';
 import {
-  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine,
+  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine, settledFully,
   type DirectReading, type Reading65, type Rest, type Verdict,
 } from '../../domain/restReadings';
 import { loadRests } from '../../lib/restsData';
@@ -148,7 +148,8 @@ export default function RestDetailScreen() {
                   value={best.kind !== 'settling' ? pct(best.volts, best.tempC)?.toString() ?? '—' : '—'}
                   unit={best.kind !== 'settling' && pct(best.volts, best.tempC) != null ? '%' : undefined}
                   hint={best.kind === 'settling' ? 'still settling - reads high'
-                    : pct(best.volts, best.tempC) != null ? 'charge' : 'chemistry unknown'}
+                    : pct(best.volts, best.tempC) == null ? 'chemistry unknown'
+                    : best.kind === 'direct' && !settledFully(best) ? 'charge - may read high under 12 h' : 'charge'}
                 />
                 <Stat
                   label="Rested"

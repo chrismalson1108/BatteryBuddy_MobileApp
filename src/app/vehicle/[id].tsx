@@ -219,6 +219,14 @@ export default function VehicleScreen() {
   // confident green gauge on a battery nothing is known about. index.tsx was
   // corrected for exactly this; this screen was not.
   const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
+  // The stuck-sensor card (frozenTemp.ts): the board's own flag (0.33.0+), or
+  // the newest crank marked frozen AND the newest logged temperature still at
+  // that value - so the card clears once a power-cycle brings the sensor back
+  // (round-2 review), rather than resting on a cached verdict about one crank.
+  const stuckByBoard = tempStuckFromFlags(rawState?.flags) === true;
+  const newestTemp = [...restSamples].reverse().find((r) => r.temp_c != null)?.temp_c ?? null;
+  const stuckByLog = !!cranks[0]?.tempFrozen && cranks[0].tempC != null && newestTemp != null
+    && Math.abs(newestTemp - cranks[0].tempC) <= 0.02;
   const lastCrank = cranks[0];
   // ⚠️ `chem` IS A RAW DB BYTE AND MAY NOT BE A CHEMISTRY. chemistry.ts throws
   // RangeError for anything outside 0-3, on purpose, and every direct lookup
@@ -299,7 +307,6 @@ export default function VehicleScreen() {
     if (gradeCranks.length < 2) return null;
     const newest = gradeCranks[0];
     const oldest = gradeCranks[gradeCranks.length - 1];
-    if (newest.rInt == null || oldest.rInt == null) return null;
     const dtS = (newest.epochS ?? 0) - (oldest.epochS ?? 0);
     // ⚠️ THE HEADLINE PROJECTION'S GATE, NOT 14 DAYS (data review 2026-10-20
     // 6.4, review of build 58 F11). Two cranks a fortnight apart published a
@@ -312,10 +319,21 @@ export default function VehicleScreen() {
     // taken on the other curve put an end-of-life date next to a health figure
     // computed on a different scale. gradeCranks all carry a temperature
     // (isMeasurementGrade refuses null), so no 25 C substitution is needed.
-    if (newest.tempC == null || oldest.tempC == null) return null;
-    const a = resistanceAt25C_Cdr(newest.rInt, newest.tempC);
-    const b = resistanceAt25C_Cdr(oldest.rInt, oldest.tempC);
-    return (a - b) / (dtS / 86400);
+    // ⚠️ A LEAST-SQUARES SLOPE OVER EVERY GRADED CRANK, NOT NEWEST MINUS
+    // OLDEST (round-2 review): two points let one crank's 5 % scatter set the
+    // days-to-replace. The app's own dV/dI (internalResistance), as computeSoh
+    // uses, on the CDR curve.
+    const pts = gradeCranks
+      .map((c) => {
+        const r = internalResistance(c);
+        return r != null && c.tempC != null && c.epochS != null ? { d: c.epochS / 86400, r: resistanceAt25C_Cdr(r, c.tempC) } : null;
+      })
+      .filter((p): p is { d: number; r: number } => p != null);
+    if (pts.length < MONTHS_REMAINING_MIN_CRANKS) return null;
+    const md = pts.reduce((s, p) => s + p.d, 0) / pts.length;
+    const mr = pts.reduce((s, p) => s + p.r, 0) / pts.length;
+    const den = pts.reduce((s, p) => s + (p.d - md) ** 2, 0);
+    return den > 0 ? pts.reduce((s, p) => s + (p.d - md) * (p.r - mr), 0) / den : null;
   })();
 
   // ⚠️ WHAT THE BOARD LAST REPORTED, WHILE IT IS RECONNECTING (appB:APP-RESET
@@ -562,14 +580,16 @@ export default function VehicleScreen() {
             RawFlag.TEMP_STUCK) or the app's own log check marked the newest
             crank (frozenTemp.ts) - which works on every firmware, and found
             733a's sensor at 19.625 C from 10-18 onward. */}
-        {tempStuckFromFlags(rawState?.flags) === true || cranks[0]?.tempFrozen ? (
+        {stuckByBoard || stuckByLog ? (
           <Card>
             <Row style={{ justifyContent: 'space-between' }}>
               <Heading>Temperature sensor stuck</Heading>
               <Pill label="Fault" color={t.bad} />
             </Row>
             <Caption style={{ marginTop: space.sm }}>
-              The monitor's temperature reading has held one value for hours, through drives, so it is not measuring.
+              {stuckByLog
+                ? "The monitor's temperature reading has held one value for hours, through drives, so it is not measuring. "
+                : 'The monitor reports its temperature sensor stuck and is withholding temperature. '}
               Starts taken while it is stuck are left out of the health figure, because they cannot be corrected to 25 °C.
               Disconnect the monitor from the battery for a few seconds to power-cycle the sensor; if it comes back
               stuck, the sensor needs looking at.
@@ -792,8 +812,8 @@ export default function VehicleScreen() {
                 <Caption style={{ marginTop: 2 }}>
                   {settlingLine(settlingNow.rest, settlingNow.best, nowS)
                     + (settlingNow.rest.ongoing
-                      ? ': a battery reads high for a few hours after a drive, so the last settled reading stays here until this one settles.'
-                      : '. The last settled reading stays here.')}
+                      ? ': a battery reads high for a few hours after a drive, so the last reading that counts stays here until this one has rested 4 hours.'
+                      : '. The last reading that counts stays here.')}
                 </Caption>
               ) : null}
               {shownRest.rest.check ? (
@@ -977,7 +997,7 @@ export default function VehicleScreen() {
                 </Row>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                  <Caption>resting 4-12 h (reads high)</Caption>
+                  <Caption>{socSeries.rested.some((r) => r.frozen) ? 'resting 4-12 h, or temperature stuck' : 'resting 4-12 h (reads high)'}</Caption>
                 </Row>
               </Row>
               <Caption style={{ marginTop: space.sm }}>
@@ -1389,7 +1409,7 @@ export function CrankCard({ event, deviceId, onPress, wave }: { event: CrankEven
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
         <View>
           <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}</Heading>
-          <Caption>{event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
+          <Caption>{event.tempFrozen ? 'temperature stuck · ' : event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
         </View>
         {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
           : weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}

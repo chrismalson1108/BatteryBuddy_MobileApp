@@ -215,8 +215,10 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
     parts.push([
       filled ? `Filled dots: ${filled} resting reading${filled === 1 ? '' : 's'} 12 h or more after the engine stopped - the best measure of charge here.` : '',
       hollow ? `Hollow dots: ${hollow} at 4-12 h, which still read high.` : '',
-      frozen ? `${frozen} ${frozen === 1 ? 'reading was' : 'readings were'} taken while the monitor's temperature was stuck: drawn hollow and converted at 25 °C, not at the stuck value.` : '',
-      'Each is on the chemistry curve at its own temperature. Where the line and the dots disagree, trust the dots.',
+      frozen ? `${frozen} ${frozen === 1 ? 'reading was' : 'readings were'} taken while the monitor's temperature was stuck: drawn hollow and converted at an assumed 25 °C, so treat ${frozen === 1 ? 'it' : 'them'} as approximate.` : '',
+      frozen
+        ? 'Every other dot is on the chemistry curve at its own temperature. Where the line and those dots disagree, trust the dots.'
+        : 'Each is on the chemistry curve at its own temperature. Where the line and the dots disagree, trust the dots.',
     ].filter(Boolean).join(' '));
   } else {
     parts.push('No resting reading (4 h or more after the engine stopped) in this window to check the count against.');
