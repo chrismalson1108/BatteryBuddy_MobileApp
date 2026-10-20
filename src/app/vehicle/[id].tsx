@@ -17,9 +17,10 @@ import { lastReportedRestart } from '../../domain/lastRestart';
 import { staleSyncLine } from '../../domain/syncHealth';
 import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
-import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods } from '../../domain/methods';
+import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest, settlingLine } from '../../domain/restReadings';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settlingLine } from '../../domain/restReadings';
+import { restEma } from '../../domain/ocvEma';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -141,6 +142,13 @@ export default function VehicleScreen() {
   // card leads with the last rest that settled and says the newer one is
   // still settling, rather than printing surface charge as the charge.
   const settledRest = useMemo(() => latestSettledBest(rests), [rests]);
+  // The shown rest's 65-minute reading beside its tracking average
+  // (ocvEma.ts), for the two-way panel under the card. Memoised for the same
+  // reason as the rests: it walks a day of samples.
+  const restTwoWays = useMemo(() => {
+    const r = (settledRest ?? newestRest)?.rest;
+    return r ? { r65: mainReading65(r), ema: restEma(r) } : null;
+  }, [settledRest, newestRest]);
 
   // All hooks must run even while the fleet is loading or being archived.
   // R3: the store's anchors when it has them - they add each refused crank's
@@ -714,6 +722,20 @@ export default function VehicleScreen() {
             </Body>
           )}
         </Card>
+
+        {/* ⚠️ BESIDE THE CARD, NOT IN IT. The card's headline is the reading
+            that counts (restReadings.ts) and stays so; this sets the board's
+            frozen 65-minute number next to the tracking average of the same
+            rest, labelled, without picking one (ocvEma.ts). */}
+        {restTwoWays && (restTwoWays.r65?.volts != null || restTwoWays.ema) ? (
+          <MethodComparison
+            title="Resting voltage, two ways"
+            methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema)}
+            hint={restTwoWays.ema
+              ? `Same rest as above. The tracking average is as of ${clock(restTwoWays.ema.atS)}; the 65-minute reading never changes after it is taken. Tap a row for how each is worked out.`
+              : 'Same rest as above. No tracking average: this phone holds no quiet logged readings for this rest.'}
+          />
+        ) : null}
 
         {/* ---------------- projected life ---------------- */}
         {soh?.monthsRemaining != null ? (

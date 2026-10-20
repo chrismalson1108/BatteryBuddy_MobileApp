@@ -6,9 +6,10 @@ import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
 import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, type RestPoint } from '../../domain/ocvFit';
-import { ocvMethods } from '../../domain/methods';
+import { ocvMethods, restVoltageMethods } from '../../domain/methods';
+import { restEma } from '../../domain/ocvEma';
 import {
-  clock, directLabel, findRest, hoursText, noReadingReason, REFUSAL_TEXT, restSummaryLine,
+  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine,
   type DirectReading, type Reading65, type Rest, type Verdict,
 } from '../../domain/restReadings';
 import { loadRests } from '../../lib/restsData';
@@ -61,10 +62,9 @@ export default function RestDetailScreen() {
   const best = rest.best;
   // The 65-minute reading the page is about: the one the check compares,
   // else the first one that lines up with the log.
-  const main: Reading65 | null = rest.check?.predicted
-    ?? rest.readings65.find((x) => x.volts != null && x.aligned !== false)
-    ?? rest.readings65.find((x) => x.aligned !== false && x.windows != null)
-    ?? null;
+  const main: Reading65 | null = mainReading65(rest);
+  // The tracking average beside it (ocvEma.ts): shown, never picked.
+  const ema = restEma(rest);
 
   /* ---- curves ---------------------------------------------------------- */
   const first70 = main && rest.hasLog
@@ -173,6 +173,19 @@ export default function RestDetailScreen() {
           )}
         </Card>
 
+        {/* ---- the 65-minute reading beside the tracking average -------- *
+         * ⚠️ TWO METHODS, NO WINNER PICKED - the tempMethods precedent. The
+         * board's reading is frozen at 65 minutes; the EMA follows the
+         * battery to its last quiet reading. "The reading that counts" above
+         * is chosen by its own rule and this panel does not change it. */}
+        {main?.volts != null || ema ? (
+          <MethodComparison
+            title="Resting voltage, two ways"
+            methods={restVoltageMethods(main, ema)}
+            hint={emaHint(main, ema)}
+          />
+        ) : null}
+
         {/* ---- every reading ------------------------------------------- */}
         <SectionHeader title="Every reading in this rest" />
         <Card>
@@ -258,6 +271,7 @@ export default function RestDetailScreen() {
                 ticks={rest.loads.map((l) => ({ x: (l.atS - rest.startS) / 3600, color: t.bad }))}
                 lines={[
                   ...(main?.volts != null ? [{ v: main.volts, color: t.watch, label: '65-min reading', dashed: true }] : []),
+                  ...(ema ? [{ v: ema.volts, color: t.textDim, label: 'Tracking average', dashed: true }] : []),
                   ...(best && best.kind === 'direct' ? [{ v: best.volts, color: t.good, label: 'The reading that counts' }] : []),
                 ]}
               />
@@ -292,6 +306,20 @@ export default function RestDetailScreen() {
       </ScrollView>
     </Screen>
   );
+}
+
+/** Under the two-way panel: when the average was read, what disturbed it, and the gap between the two. */
+function emaHint(r65: Reading65 | null, ema: ReturnType<typeof restEma>): string {
+  if (!ema) return 'No tracking average: this phone holds no quiet logged readings for this rest.';
+  const parts = [`The tracking average is as of ${clock(ema.atS)}, ${hoursText(ema.parkedS)} after the engine stopped`];
+  if (ema.restarts) parts.push(`started again at ${clock(ema.sinceS)} after a wake-up too big to pause across`);
+  else if (ema.paused) parts.push(`paused across ${ema.paused === 1 ? 'one short wake-up' : `${ema.paused} short wake-ups`}`);
+  let s = parts.join('; ') + '.';
+  if (r65?.volts != null) {
+    const mv = (ema.volts - r65.volts) * 1000;
+    s += ` It reads ${Math.abs(mv).toFixed(0)} mV ${mv < 0 ? 'below' : 'above'} the 65-minute reading.`;
+  }
+  return s + ' Tap a row for how each is worked out.';
 }
 
 /** One 65-minute reading's workings: the three windows, the steps, the verdict. */
