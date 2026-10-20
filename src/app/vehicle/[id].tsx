@@ -301,19 +301,17 @@ export default function VehicleScreen() {
     ? measurementRefusal(lastMeasurableCrank, chem, restedVoltsBefore(restedOcv, lastMeasurableCrank.epochS))
     : null;
 
-  // Ohms per day from the oldest and newest qualifying cranks. Needs a real
-  // span; a slope over two days is noise with a tiny denominator.
+  // Ohms per day, a least-squares slope over the qualifying cranks. Needs a
+  // real span; a slope over two days is noise with a tiny denominator.
   const r0PerDay: number | null = (() => {
-    if (gradeCranks.length < 2) return null;
-    const newest = gradeCranks[0];
-    const oldest = gradeCranks[gradeCranks.length - 1];
-    const dtS = (newest.epochS ?? 0) - (oldest.epochS ?? 0);
     // ⚠️ THE HEADLINE PROJECTION'S GATE, NOT 14 DAYS (data review 2026-10-20
     // 6.4, review of build 58 F11). Two cranks a fortnight apart published a
     // days-to-replace from a slope the measured scatter cannot resolve, while
     // projectMonthsRemaining waits for MONTHS_REMAINING_MIN_CRANKS over
-    // MONTHS_REMAINING_MIN_SPAN_DAYS. Narrowing a gate never widens a claim.
-    if (gradeCranks.length < MONTHS_REMAINING_MIN_CRANKS || !(dtS >= MONTHS_REMAINING_MIN_SPAN_DAYS * 86400)) return null;
+    // MONTHS_REMAINING_MIN_SPAN_DAYS - checked on the SAME points the slope is
+    // fitted on (gate review: a dropped null-epoch crank once passed the span).
+    // Narrowing a gate never widens a claim.
+    if (gradeCranks.length < MONTHS_REMAINING_MIN_CRANKS) return null;
     // ⚠️ THE CDR CURVE, NOT ARRHENIUS (B18). The headline and
     // projectMonthsRemaining normalise with resistanceAt25C_Cdr; a slope
     // taken on the other curve put an end-of-life date next to a health figure
@@ -330,6 +328,8 @@ export default function VehicleScreen() {
       })
       .filter((p): p is { d: number; r: number } => p != null);
     if (pts.length < MONTHS_REMAINING_MIN_CRANKS) return null;
+    const spanDays = Math.max(...pts.map((p) => p.d)) - Math.min(...pts.map((p) => p.d));
+    if (!(spanDays >= MONTHS_REMAINING_MIN_SPAN_DAYS)) return null;
     const md = pts.reduce((s, p) => s + p.d, 0) / pts.length;
     const mr = pts.reduce((s, p) => s + p.r, 0) / pts.length;
     const den = pts.reduce((s, p) => s + (p.d - md) ** 2, 0);
