@@ -19,6 +19,26 @@ section Z for the current state.
 
 ---
 
+## E2. Asked for by Chris, 2026-10-20 (not yet built)
+
+1. **Data review across everything recorded**: coulomb counting, OCV, cranks,
+   temperature now the weather is cooling. Is there enough data for end of
+   life and the health trend, and what should change in the algorithms?
+   Findings go in this file when done.
+2. **State of charge over time and state of health over time**, as charts in
+   the app.
+3. **Standing rule (Chris):** when he says push the OTA, push it - firmware
+   included - without waiting for a hand-flash test first. The firmware repo's
+   "merge only what Chris has flashed" applies only without his go.
+
+Done alongside: `measuredRInt` (contract.ts). Firmware 0.32.0 publishes the
+r_int sentinel before every phone has the JS that decodes it; an older app
+stores it as 4294.97 ohm and pushes it to the cloud. Every stored or pulled
+row now reads through measuredRInt, so the next OTA turns those rows back
+into "not measured". Cloud rows an old app pushed keep 4294.97 until a phone
+on the new JS re-pushes the crank; the sheet-export edge function reads the
+cloud directly and would show them.
+
 ## E1. r_int "not measured" sentinel + EMA resting-voltage estimate, 2026-10-20
 
 Chris-approved (relayed through OpenClaw): (1) cranks showed r_int = 0 ohm

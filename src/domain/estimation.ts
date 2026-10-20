@@ -12,7 +12,7 @@
  * absolute estimate (with a wider confidence band) only when no baseline exists.
  */
 
-import { CFlag, Chemistry, TFlag } from '../device/contract';
+import { CFlag, Chemistry, TFlag, measuredRInt } from '../device/contract';
 import type { CrankEvent, RawEstimatorState } from '../device/contract';
 import {
   CRANK_FLOOR_V,
@@ -523,7 +523,7 @@ export function resistanceTrendPoints(
   const out: { t: number; v: number }[] = [];
   for (const c of cranks) {
     if (c.epochS == null || !Number.isFinite(c.epochS) || c.epochS <= 0) continue;
-    if (c.rInt == null || !Number.isFinite(c.rInt) || c.rInt <= 0) continue;
+    if (measuredRInt(c.rInt) == null) continue;
     const r = internalResistance(c);
     if (r == null || !Number.isFinite(r) || r <= 0) continue;
     out.push({ t: c.epochS, v: r * 1000 });

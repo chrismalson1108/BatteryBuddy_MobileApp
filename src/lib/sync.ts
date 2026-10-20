@@ -44,7 +44,7 @@ import { isDeviceId, isTransportFailure, isAuthExpiredFailure, remoteDeviceIsFre
 // Imported lazily inside the function would be cleaner, but sync.ts is not a
 // React module and the store has no import cycle back to it.
 import { useApp } from '../state/store';
-import { Command, type CrankEvent, type WaveformPoint } from '../device/contract';
+import { Command, measuredRInt, type CrankEvent, type WaveformPoint } from '../device/contract';
 import { selectPaged } from './paged';
 import {
   SAMPLE_PUSH_OVERLAP_S, LOCATION_PUSH_OVERLAP_S, ESTIMATOR_PUSH_OVERLAP_S, LINK_PUSH_OVERLAP_S, pushSince,
@@ -508,7 +508,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
         group.map((c: any) => ({
           seq: c.seq, uptimeMs: c.uptime_ms, epochS: c.epoch_s,
           vRest: c.v_rest, vMin: c.v_min, iPeak: c.i_peak,
-          durationMs: c.duration_ms, rInt: c.r_int > 0 ? c.r_int : null, ccaEst: c.cca_est,
+          durationMs: c.duration_ms, rInt: measuredRInt(c.r_int), ccaEst: c.cca_est,
           tempC: c.temp_c, sampleCount: c.sample_count, flags: c.flags,
           bucketMs: c.bucket_ms ?? null, prePoints: c.pre_points ?? 0,
           vMax: c.v_max ?? null, iMax: c.i_max ?? null, iAtVmin: c.i_at_vmin ?? null,
