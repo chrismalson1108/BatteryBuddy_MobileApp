@@ -495,10 +495,32 @@ export function internalResistance(
   // the app was left doing it. iAtVmin is the current from the same conversion
   // that produced vMin; iPeak remains the fallback for contract-v1 devices,
   // which do not send one.
-  const dI = Math.abs(e.iAtVmin ?? e.iPeak);
+  const i = e.iAtVmin ?? e.iPeak;
+  // ⚠️ A START DRAWS CURRENT OUT OF THE BATTERY (negative here). This took
+  // |i|, so the 10-18 front-end fault on 733a (#79-84: current pinned at the
+  // +1200 A rail INTO the battery, voltage flat, no recovery tail) became six
+  // "cranks" at 0.64-0.72 mOhm - a seventh of every real start - on the
+  // resistance chart, the crank list and the crank screen. The firmware's
+  // CrankGate also tests |i| (data review 2026-10-20 4.2). No record in the
+  // cloud carries PRE_SIGN_FIX, and only #79-84 have i >= 0.
+  if (!(i < 0)) return null;           // not a discharge, so not a start
+  const dI = -i;
   if (dI < 20 || dV <= 0) return null; // not a real crank
   return dV / dI;
 }
+
+/**
+ * A recorded "crank" whose current at the voltage minimum flowed INTO the
+ * battery: not a start at all (the 10-18 front-end fault on 733a, #79-84).
+ * internalResistance refuses it; screens say why instead of a bare dash.
+ */
+export function notAStart(e: Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>): boolean {
+  return !((e.iAtVmin ?? e.iPeak) < 0);
+}
+
+/** What a screen says about one (notAStart). */
+export const NOT_A_START_TEXT =
+  'Not a start: the current sensor read current flowing into the battery, not out of it - a fault in the monitor, so no resistance is taken from it.';
 
 /**
  * The resistance-over-time series a chart may draw: one point per crank, in

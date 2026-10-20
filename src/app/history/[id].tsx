@@ -6,7 +6,7 @@ import * as DB from '../../db';
 import { markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import type { CrankEvent } from '../../device/contract';
-import { internalResistance, resistanceTrendPoints } from '../../domain/estimation';
+import { internalResistance, notAStart, resistanceTrendPoints } from '../../domain/estimation';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { WEAR_TREND_MIN_DAYS } from '../../domain/estimation';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
@@ -166,6 +166,7 @@ export default function HistoryScreen() {
         }
         renderItem={({ item }) => {
           const r = internalResistance(item);
+          const fault = notAStart(item);
           // ⚠️ NOT `vMin < CRANK_FLOOR_V`. That test was removed from the alert
           // and from the crank detail screen because it was wrong 10 times out
           // of 10 on real cranks - locked-rotor inrush takes every healthy
@@ -183,13 +184,13 @@ export default function HistoryScreen() {
                     {item.epochS ? new Date(item.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${item.seq}`}
                   </Text>
                   <Caption>
-                    dipped to {item.vMin.toFixed(2)} V · {Math.abs(item.iPeak).toFixed(0)} A
-                    {item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}
+                    {fault ? 'Not a start - a monitor fault (current read into the battery)'
+                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}`}
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
                   <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
-                    {r ? `${(r * 1000).toFixed(1)} mΩ` : '—'}
+                    {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
                   </Text>
                   <Row gap={6}>
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}

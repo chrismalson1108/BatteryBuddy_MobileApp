@@ -8,7 +8,7 @@ import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
 import { exportCrank } from '../../lib/export';
 import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
-import { CRANK_R_UNCERTAINTY, ccaFromResistance, internalResistance } from '../../domain/estimation';
+import { CRANK_R_UNCERTAINTY, ccaFromResistance, internalResistance, notAStart, NOT_A_START_TEXT } from '../../domain/estimation';
 import { isWeakCrank } from '../../domain/crankQuality';
 import { CRANK_FLOOR_V, ccaFactor } from '../../domain/chemistry';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
@@ -166,8 +166,10 @@ export default function CrankDetailScreen() {
                 {event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}
               </Heading>
               <Caption>Event #{event.seq}{event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}</Caption>
+              {notAStart(event) ? <Caption style={{ marginTop: 4, color: t.bad }}>{NOT_A_START_TEXT}</Caption> : null}
             </View>
-            {noStart ? <Pill label="No start" color={t.bad} />
+            {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
+              : noStart ? <Pill label="No start" color={t.bad} />
               : weak == null ? null
               : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
           </Row>

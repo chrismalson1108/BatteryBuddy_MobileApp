@@ -67,3 +67,22 @@ describe('a stored crank row reads r_int through measuredRInt', () => {
     expect(rowToCrank(row(0.0071)).rInt).toBe(0.0071);
   });
 });
+
+describe('internalResistance: a start draws current OUT of the battery', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { internalResistance, notAStart, NOT_A_START_TEXT } = require('../src/domain/estimation');
+  test('the real #79 (+1200 A into the battery) has no resistance, and says why', () => {
+    const c79 = { vRest: 12.654882, vMin: 11.800864, iPeak: -0.39711, iAtVmin: 1200.000122 };
+    expect(internalResistance(c79)).toBeNull();
+    expect(notAStart(c79)).toBe(true);
+    expect(NOT_A_START_TEXT).toContain('into the battery');
+  });
+  test('a real start is unchanged: dV / dI with dI the discharge current', () => {
+    const real = { vRest: 12.62, vMin: 8.3, iPeak: -830, iAtVmin: -830 };
+    expect(internalResistance(real)).toBeCloseTo(4.32 / 830, 12);
+    expect(notAStart(real)).toBe(false);
+    // contract v1 (no iAtVmin): the sign of iPeak decides.
+    expect(internalResistance({ vRest: 12.6, vMin: 8.4, iPeak: -600 })).toBeCloseTo(4.2 / 600, 12);
+    expect(internalResistance({ vRest: 12.6, vMin: 8.4, iPeak: 600 })).toBeNull();
+  });
+});
