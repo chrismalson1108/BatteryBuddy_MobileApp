@@ -93,7 +93,11 @@ describe('the anchored bit is persisted, not inferred from confidence', () => {
 describe('the fleet list is the surface that was missing this', () => {
   const fs = require('fs');
   const path = require('path');
-  const src: string = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
+  // B0.2 SEAMS moved refreshFleet's health and charge blocks verbatim into
+  // fleetHealth.ts and fleetCharge.ts; read them after the store, in the
+  // order refreshFleet runs them, so these pins still see the same code.
+  const src: string = ['src/state/store.ts', 'src/state/fleetHealth.ts', 'src/state/fleetCharge.ts']
+    .map((f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')).join('\n');
 
   test('[source-text] it seeds from ocv_readings when it holds no local state', () => {
     // ⚠️ RE-ANCHORED (R2/R3, 2026-10-06): DB.listOcv moved earlier - it now

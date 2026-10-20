@@ -1,0 +1,460 @@
+/**
+ * State of charge: coulomb counting fused with rested OCV, the charge figure
+ * the cards show, and the OCV bookkeeping. Split verbatim out of estimation.ts
+ * (B0.2 SEAMS); estimation.ts re-exports everything here, so importers keep
+ * the barrel path.
+ */
+
+import { Chemistry, TFlag } from '../device/contract';
+import type { RawEstimatorState } from '../device/contract';
+import {
+  chargeAcceptance,
+  isChemistry,
+  restConfidence,
+  socFromOcv,
+  REST,
+} from './chemistry';
+import { isUnpopulatedRawState } from './rawState';
+
+/* ------------------------------------------------------------------ *
+ * State of charge — coulomb counting fused with rested OCV
+ * ------------------------------------------------------------------ */
+
+export interface SocState {
+  /** Fused estimate, 0..1. */
+  soc: number;
+  /** 0..1 — how much to trust `soc`. Falls as the integrator runs unanchored. */
+  confidence: number;
+  /** Seconds of continuous quiet, used for rest detection. */
+  restedSeconds: number;
+  /** Seconds since the estimate was last anchored to a trusted OCV reading. */
+  secondsSinceAnchor: number;
+  /** Net amp-hours accumulated since the last anchor (signed). */
+  driftAh: number;
+  /**
+   * Has this estimate ever been tied to a real measurement?
+   *
+   * ⚠️ FALSE MEANS THE NUMBER IS A PLACEHOLDER AND MUST NOT BE SHOWN. The seed
+   * used to be a bare 0.5 with 20 % confidence, and 20 % renders as "Rough" -
+   * which is a hedge on a number, not a refusal to give one. Luke installed on
+   * a battery resting at 12.78 V, which is ~100 % on the flooded curve, and the
+   * app told him 50 %. socFromOcv would have said 100.0 % from the first frame.
+   *
+   * A wrong number that looks right is the worst thing this project can
+   * produce, and "Rough" is not enough of a warning to make one acceptable.
+   */
+  anchored: boolean;
+}
+
+/**
+ * ⚠️ NO SOC UNTIL SOMETHING REAL EXISTS. The default is deliberately unanchored
+ * rather than 0.5: callers that have a genuine rested OCV pass it in, and
+ * callers that do not get a state the UI renders as "—".
+ */
+export function initialSocState(soc = 0.5, confidence = 0.2, anchored = false): SocState {
+  return { soc, confidence, restedSeconds: 0, secondsSinceAnchor: 0, driftAh: 0, anchored };
+}
+
+/**
+ * Seed from a rested open-circuit voltage the device actually measured.
+ *
+ * ⚠️ THIS DATA WAS ALREADY IN THE APP AND THE GAUGE IGNORED IT. Every sync
+ * stores the board's own 30-minute rested anchor through DB.recordOcv, so a
+ * true, device-measured state of charge is sitting in ocv_readings while the
+ * headline renders a hardcoded half. No wire change and no new measurement is
+ * needed to fix Luke's complaint - only reading what is already there.
+ */
+/**
+ * Past this, a stored OCV is no longer worth showing as a charge estimate.
+ *
+ * ⚠️ MIRRORS THE FIRMWARE'S kMaxRestoreAgeS (SocStore.h), DELIBERATELY. Its
+ * reasoning applies unchanged on this side: at the ~25 mA a healthy car pulls,
+ * twelve hours is about 0.6 Ah - roughly 1% of a 60 Ah battery - and below the
+ * counter's own drift. Past it the error stops being negligible, and an honest
+ * "not measured" beats a confident wrong number on the screen someone checks
+ * before deciding whether their car will start.
+ */
+export const MAX_OCV_SEED_AGE_S = 12 * 3600;
+
+export function socStateFromOcv(
+  volts: number, chemistry: Chemistry, tempC = 25, restedSeconds = 0,
+): SocState {
+  return {
+    soc: socFromOcv(volts, chemistry, tempC),
+    // A rested OCV is the strongest anchor this system has; restConfidence
+    // decides how strong, so a 30-minute rest and a 12-hour one differ.
+    confidence: Math.max(0.35, restConfidence(restedSeconds)),
+    restedSeconds,
+    secondsSinceAnchor: 0,
+    driftAh: 0,
+    anchored: true,
+  };
+}
+
+/**
+ * The ONE guarded seed from a stored OCV row, for every call site.
+ *
+ * ⚠️ TWO CALL SITES DIVERGED (W1-071). refreshFleet refused a row older than
+ * MAX_OCV_SEED_AGE_S and carried its age; connectTo seeded from a row of ANY
+ * age and reset secondsSinceAnchor to 0, so a fresh phone could show a weeks-
+ * old voltage as "Confirmed - Measured at rest" with the decay clock restarted.
+ * Both now call this. Returns null for no row, a row from the future, a row
+ * past the seed age, or a chemistry the app has no curve for.
+ */
+export function seedSocFromOcv(
+  row: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null } | null,
+  chemistry: Chemistry,
+  nowS: number,
+): SocState | null {
+  if (!row || !isChemistry(chemistry)) return null;
+  const ageS = nowS - row.epoch_s;
+  if (!(ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S)) return null;
+  return { ...socStateFromOcv(row.volts, chemistry, row.temp_c ?? 25, row.rested_s ?? 0), secondsSinceAnchor: ageS };
+}
+
+/**
+ * The lowest voltage that can plausibly be a RESTED 12 V battery. Even a fully
+ * flat lead-acid battery sits near 11.8 V once it has settled; anything below
+ * this was measured while something was still happening.
+ */
+export const MIN_REST_V = 11.0;
+
+/**
+ * A seed candidate from the board's own LIVE estimator frame - the same
+ * RawEstimatorState store.ts already reads on every sync pass - so a phone
+ * connecting right now is not limited to whatever OCV happens to already be
+ * in its local DB (its own past writes, or another phone's sync having
+ * already landed). The board has been counting the whole time regardless of
+ * who was connected; this reads that directly instead of waiting on a local
+ * row that may not exist yet.
+ *
+ * ⚠️ REUSES seedSocFromOcv'S OWN GUARDS, DELIBERATELY. Age, chemistry and a
+ * future epoch are already refused correctly there; a second copy of that
+ * logic here would just be a second place for the two to drift apart. This
+ * only adds the checks specific to a LIVE device frame, none of which
+ * seedSocFromOcv's row-shaped input could ever need:
+ *   - a virgin, not-yet-run struct (isUnpopulatedRawState - a reset board
+ *     answers with every field zeroed, which is not a measurement);
+ *   - an estimator explicitly flagged as not having run this boot
+ *     (estimatorsRan === false - initialiser gains and integrals, same
+ *     reason sync() itself refuses to record this frame as a reading);
+ *   - a voltage outside what a real rested 12 V lead-acid terminal reads. A
+ *     torn or misdecoded BLE frame is not a 0.001 V or 20 V battery, and
+ *     socFromOcv would otherwise just clamp it to a confident 0 % or 100 %.
+ */
+export function seedSocFromLiveEstimator(
+  raw: RawEstimatorState | null | undefined,
+  chemistry: Chemistry,
+  nowS: number,
+): SocState | null {
+  if (!raw || isUnpopulatedRawState(raw) || raw.estimatorsRan === false) return null;
+  const v = raw.lastOcvVolts;
+  if (v == null || !Number.isFinite(v) || v < MIN_REST_V || v >= CHARGE_NOT_CHARGING_BELOW_V) return null;
+  if (!(raw.lastOcvEpoch > 0)) return null;
+  return seedSocFromOcv(
+    { epoch_s: raw.lastOcvEpoch, volts: v, temp_c: raw.lastOcvTempC, rested_s: raw.lastOcvRestedS },
+    chemistry, nowS,
+  );
+}
+
+/**
+ * Which seed candidate actually wins, when more than one is available at
+ * connect time.
+ *
+ * ⚠️ NEWER WINS; A TIE OR AN UNAVAILABLE CHALLENGER KEEPS WHAT IS ALREADY
+ * RUNNING. Same principle as chargeFigure's cross-phone comparison
+ * (2026-10-07), applied here to which source SEEDS the integrator rather
+ * than which tier displays it. The live board read is generally the
+ * freshest anchor there is - the board never stopped counting regardless of
+ * who was connected - but a persisted state that is ALREADY at least as
+ * fresh (this phone reconnected moments ago, or never disconnected) must not
+ * be thrown away for it: seedSocFromOcv's own doc-comment already says why -
+ * "overwriting it with an older OCV would throw away everything counted
+ * since." `fallbackSeed` is the existing local-DB-OCV path, used only when
+ * there is no persisted state AND the live read was unavailable or invalid.
+ */
+export function pickSocSeed(
+  persisted: SocState | null,
+  liveSeed: SocState | null,
+  fallbackSeed: SocState | null,
+): SocState | null {
+  if (!persisted) return liveSeed ?? fallbackSeed;
+  if (liveSeed && liveSeed.secondsSinceAnchor < persisted.secondsSinceAnchor) return liveSeed;
+  return persisted;
+}
+
+/**
+ * The newest OCV reading rested long enough to count as settled, for display.
+ *
+ * ⚠️ 3900 s, NOT MAX_OCV_SEED_AGE_S, AND NOT ocv[length - 1]. The vehicle
+ * screen's "Rested voltage" method read the OLDEST row of a DESC list (W1-070)
+ * and labelled it "genuinely settled" with no rested_s filter. Device anchors
+ * are recorded with rested_s 3900 (the three-window fit horizon) or 43200;
+ * the phone's own 30-minute rows are not settled and are skipped. The 12 h
+ * seed bound is deliberately NOT applied here: readings are rare, and
+ * blanking the row past 12 h would blank it for nearly every user. The age
+ * is returned so the row can say "measured 3 days ago" instead.
+ */
+export const OCV_DISPLAY_MIN_RESTED_S = 3900;
+
+export function restedOcvForDisplay(
+  rowsDesc: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null }[],
+  nowS: number,
+): { volts: number; tempC: number | null; ageS: number } | null {
+  let best: typeof rowsDesc[number] | null = null;
+  for (const r of rowsDesc) {
+    if ((r.rested_s ?? 0) < OCV_DISPLAY_MIN_RESTED_S) continue;
+    if (!best || r.epoch_s > best.epoch_s) best = r;
+  }
+  return best ? { volts: best.volts, tempC: best.temp_c, ageS: nowS - best.epoch_s } : null;
+}
+
+/**
+ * May the PHONE write an OCV row from the live terminal voltage?
+ *
+ * ⚠️ FOUR HOURS, NOT THIRTY MINUTES (W2-084). The live path stored raw volts
+ * at REST.minSeconds of app-observed quiet with no relaxation fit - a reading
+ * 40-60 mV above the settled value, 4-6 SOC points high - and because a
+ * better-rested row only supersedes at 2x the last rested_s, a live row at
+ * 2100 s could then block the board's own guarded 3900 s anchor. The 65-minute
+ * case is the device's three-window anchor, recorded separately; the phone
+ * writes only once the battery is settled by the BU-903 minimum. REST.minSeconds
+ * itself is unchanged: stepSoc and restConfidence still use it.
+ */
+export function shouldRecordLiveOcv(restedSeconds: number, flags: number): boolean {
+  if (!(restedSeconds >= REST.goodSeconds)) return false;
+  if (flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) return false;
+  return true;
+}
+
+export interface SocStepInput {
+  volts: number;
+  amps: number;      // + into the battery
+  tempC: number;
+  dtSeconds: number;
+  chemistry: Chemistry;
+  /** Usable capacity in Ah at 25 °C (the battery's rated C20). */
+  capacityAh: number;
+  /**
+   * The device's own view of the engine, from TFlag.ENGINE_RUNNING / CHARGING.
+   *
+   * ⚠️ CURRENT ALONE CANNOT TELL A RESTED BATTERY FROM A CHARGED ONE. `quiet`
+   * below is |amps| < 0.5, and an alternator holding 14.4 V into an already-full
+   * battery passes it easily — so the OCV correction fired on a running engine
+   * and anchored SoC at 100 % from a voltage that is the charging rail, not the
+   * battery's open-circuit voltage. The firmware knows the difference and says
+   * so in the telemetry flags; the call site was dropping them.
+   */
+  engineRunning?: boolean;
+  charging?: boolean;
+}
+
+/**
+ * Advance the SoC estimate by one sample.
+ *
+ * Coulomb counting carries the estimate moment to moment; a rested OCV reading
+ * pulls it back toward truth. The pull is proportional to how long the battery
+ * has actually been quiet, so a reading taken 40 minutes after a drive nudges
+ * gently while one taken overnight corrects hard.
+ */
+export function stepSoc(s: SocState, x: SocStepInput): SocState {
+  const { volts, amps, tempC, dtSeconds, chemistry, capacityAh } = x;
+
+  // --- rest tracking -------------------------------------------------
+  // Resting means the engine is off AND nothing is moving in or out. Either
+  // flag alone is enough to disqualify the sample as an open-circuit reading.
+  const quiet = Math.abs(amps) < REST.currentThresholdA
+    && !x.engineRunning && !x.charging;
+  const restedSeconds = quiet ? s.restedSeconds + dtSeconds : 0;
+
+  // --- coulomb counting ----------------------------------------------
+  // Charging is lossy; discharging is not. Applying efficiency only on the
+  // charge side is what keeps the integrator from drifting optimistic.
+  const efficiency = amps > 0 ? chargeAcceptance(s.soc, chemistry) : 1;
+  const deltaAh = (amps * efficiency * dtSeconds) / 3600;
+  let soc = s.soc + deltaAh / Math.max(1, capacityAh);
+  soc = Math.max(0, Math.min(1, soc));
+
+  const secondsSinceAnchor = s.secondsSinceAnchor + dtSeconds;
+  let driftAh = s.driftAh + Math.abs(deltaAh);
+
+  // Confidence decays as the integrator runs on its own. Full decay after
+  // roughly a day of unanchored counting, or one full capacity of throughput.
+  const timeDecay = Math.min(1, secondsSinceAnchor / 86400);
+  const chargeDecay = Math.min(1, driftAh / Math.max(1, capacityAh));
+  let confidence = Math.max(0.1, s.confidence * (1 - 0.5 * Math.max(timeDecay, chargeDecay) * (dtSeconds / 3600)));
+
+  // --- OCV correction -------------------------------------------------
+  const rc = restConfidence(restedSeconds);
+  if (rc > 0 && quiet) {
+    const ocvSoc = socFromOcv(volts, chemistry, tempC);
+    // Blend gain: how fast we pull toward OCV. Scaled by rest confidence and by
+    // how long this sample represents, capped so one sample cannot yank it.
+    const gain = Math.min(0.25, rc * (dtSeconds / 600));
+    soc = soc + (ocvSoc - soc) * gain;
+    confidence = Math.min(1, confidence + rc * gain * 2);
+    if (rc >= 1) {
+      // Fully settled — treat this as a hard re-anchor.
+      // ⚠️ THIS IS THE MOMENT THE NUMBER BECOMES REAL. A fully settled OCV is
+      // a measurement, so the estimate stops being a placeholder here and the
+      // gauge is allowed to show it.
+      return { soc, confidence: Math.max(confidence, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
+    }
+  }
+
+  // ⚠️ ANCHORED IS STICKY BUT NEVER SELF-AWARDED. Any OCV pull at all (rc > 0)
+  // means the estimate has touched a real rested reading, so it carries
+  // forward; integrating current alone never sets it.
+  return { soc, confidence, restedSeconds, secondsSinceAnchor, driftAh,
+           anchored: s.anchored || (rc > 0 && quiet) };
+}
+
+/** Human-readable qualifier so the UI never shows a precise-looking lie. */
+export function socQuality(s: SocState): { label: string; detail: string } {
+  // ⚠️ NOT "Rough" - "not measured". Rough is a hedge on a number; this state
+  // has no number to hedge.
+  if (!s.anchored) return { label: 'not measured', detail: 'Needs the battery parked and quiet to measure' };
+  if (s.confidence >= 0.85) return { label: 'Confirmed', detail: 'Measured at rest' };
+  if (s.confidence >= 0.6) return { label: 'Good', detail: 'Tracked since last rest' };
+  if (s.confidence >= 0.35) return { label: 'Estimated', detail: 'Battery has not rested recently' };
+  return { label: 'Rough', detail: 'Needs a few hours parked to confirm' };
+}
+
+/* ------------------------------------------------------------------ *
+ * What the Charge figure SHOWS (JS build 45)
+ * ------------------------------------------------------------------ */
+
+/**
+ * The charge to show, always, with what it is.
+ *
+ * ⚠️ "not measured" WAS SHOWN ON EVERY VEHICLE, AND IT WAS TRUE (Chris,
+ * 2026-10-02: "why aren't we always seeing the charge and health?"). A
+ * measured charge needs the battery parked and quiet for over an hour with the
+ * board recording, and a resting reading older than 12 h is refused as an
+ * anchor - Lukesmobile's one rested reading is from 09-29. So a parked car's
+ * voltage, which says roughly where it is, was thrown away in favour of a
+ * dash. Now, in order:
+ *
+ *   1. MEASURED - an anchored state (socQuality's labels, unchanged).
+ *   2. VOLTAGE  - the newest reading, if it is recent, parked (|I| <= 1 A) and
+ *      not charging (< 13.0 V): the OCV curve at that voltage. Labelled an
+ *      estimate: it reads high for a while after a drive (surface charge).
+ *   3. LAST REST - the newest SETTLED rested reading (restedOcvForDisplay),
+ *      however old, labelled with its age.
+ *   4. NONE - nothing at all to go on.
+ *
+ * Only (1) is a measurement; the others are figures to SHOW and feed nothing
+ * else - not the alerts, not the fleet order, not the SoC integrator.
+ */
+export interface ChargeFigure {
+  /** 0-100, or null only in case 4. */
+  pct: number | null;
+  kind: 'measured' | 'voltage' | 'last-rest' | 'none';
+  /** The caption under the number. */
+  label: string;
+  /** One sentence on where the number came from. */
+  detail: string;
+}
+
+export const CHARGE_PARKED_MAX_A = 1.0;
+export const CHARGE_NOT_CHARGING_BELOW_V = 13.0;
+export const CHARGE_VOLTAGE_MAX_AGE_S = 6 * 3600;
+/** Below this at the terminals there is no battery, only the board's own offset. */
+export const NO_BATTERY_BELOW_V = 3.0;
+
+function agoText(ageS: number): string {
+  if (ageS < 90 * 60) return `${Math.max(1, Math.round(ageS / 60))} min ago`;
+  if (ageS < 36 * 3600) return `${Math.round(ageS / 3600)} h ago`;
+  return `${Math.round(ageS / 86400)} d ago`;
+}
+
+const pctOf = (frac: number) => Math.max(0, Math.min(100, Math.round(frac * 100)));
+
+export function chargeFigure(a: {
+  socState: SocState | null | undefined;
+  /** The newest reading: live telemetry when connected, else the newest log row. */
+  reading: { epochS: number; volts: number | null; amps: number | null; tempC: number | null } | null | undefined;
+  /** restedOcvForDisplay's pick, or null. */
+  lastRest: { volts: number; tempC: number | null; ageS: number } | null | undefined;
+  chemistry: unknown;
+  nowS: number;
+}): ChargeFigure {
+  const s = a.socState;
+  // ⚠️ A STALE LOCAL ANCHOR MUST NOT OUTRANK A FRESHER SHARED ONE (cross-phone
+  // report, 2026-10-07). soc_state never syncs (store.ts's loadSocState has
+  // the why: sharing the live integrator would let whichever phone synced
+  // last overwrite the other's estimate mid-drive) - so a phone that has not
+  // connected in a while just keeps calling its last anchor "measured"
+  // forever, even once a newer rested reading from the SAME battery, synced
+  // from any OTHER phone's connection, is sitting in ocv_readings. Comparing
+  // ages costs nothing extra: a phone that is live right now has the newest
+  // anchor there is and keeps winning here; one that has drifted silently
+  // falls through to the shared tiers below, which read the newest thing
+  // every phone agrees on instead of this phone's private, aging count.
+  if (s?.anchored && !(a.lastRest && a.lastRest.ageS < s.secondsSinceAnchor)) {
+    const q = socQuality(s);
+    return { pct: pctOf(s.soc), kind: 'measured', label: q.label, detail: q.detail };
+  }
+  // An unknown chemistry has no curve to read a voltage against.
+  const chem = isChemistry(a.chemistry) ? a.chemistry : null;
+  const r = a.reading;
+  // ⚠️ A BOARD WITH NO BATTERY ON IT IS NOT AT ITS LAST REST. The bench board
+  // reads 0.003 V with nothing on B+ (2026-10-02); falling through to a rest
+  // from four days ago would show a charge for a battery that is not there.
+  if (r && r.volts != null && Number.isFinite(r.volts) && r.volts < NO_BATTERY_BELOW_V
+      && a.nowS - r.epochS >= 0 && a.nowS - r.epochS <= CHARGE_VOLTAGE_MAX_AGE_S) {
+    return {
+      pct: null, kind: 'none', label: 'no battery connected',
+      detail: `The board reads ${r.volts.toFixed(2)} V at its battery terminals.`,
+    };
+  }
+  if (chem != null && r && r.volts != null && r.amps != null
+      && Number.isFinite(r.volts) && Number.isFinite(r.amps)) {
+    const age = a.nowS - r.epochS;
+    if (age >= 0 && age <= CHARGE_VOLTAGE_MAX_AGE_S && Math.abs(r.amps) <= CHARGE_PARKED_MAX_A
+        && r.volts >= MIN_REST_V && r.volts < CHARGE_NOT_CHARGING_BELOW_V) {
+      return {
+        pct: pctOf(socFromOcv(r.volts, chem, r.tempC ?? 25)),
+        kind: 'voltage',
+        label: age < 15 * 60 ? 'estimate' : `estimate, ${agoText(age)}`,
+        detail: `Estimated from ${r.volts.toFixed(2)} V while parked. It reads high for a while after a drive; a measured value replaces it after about an hour parked.`,
+      };
+    }
+  }
+  const o = a.lastRest;
+  if (chem != null && o && Number.isFinite(o.volts) && o.volts >= MIN_REST_V) {
+    return {
+      pct: pctOf(socFromOcv(o.volts, chem, o.tempC ?? 25)),
+      kind: 'last-rest',
+      label: `last rest, ${agoText(Math.max(0, o.ageS))}`,
+      detail: 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.',
+    };
+  }
+  return { pct: null, kind: 'none', label: 'not measured', detail: 'Needs the battery parked and quiet to measure' };
+}
+
+/* --------------------------- OCV bookkeeping ---------------------------- */
+
+/**
+ * Should this open-circuit reading be stored?
+ *
+ * Pure so it can be tested: the storage layer only applies the answer. A parked
+ * car rests for days and telemetry arrives twice a second, so without a bound
+ * this writes ~170,000 near-identical rows a day — and the bound has to be
+ * against what is ALREADY STORED, not a timer in memory, because the app
+ * restarts and re-subscribes constantly.
+ */
+export function shouldRecordOcv(
+  last: { epochS: number; restedS: number } | null,
+  next: { epochS: number; restedS: number },
+  minGapSeconds = 3600,
+): boolean {
+  if (next.restedS < REST.minSeconds) return false;
+  if (!last) return true;
+  // ⚠️ A BETTER-RESTED READING SUPERSEDES A RECENT ONE. Four hours of quiet is a
+  // materially more trustworthy number than thirty minutes — restConfidence()
+  // scales from one to the other — so waiting out the cooldown would keep the
+  // early, relaxing reading and discard the settled one taken an hour later.
+  if (next.restedS > last.restedS * 2) return true;
+  return next.epochS - last.epochS >= minGapSeconds;
+}
