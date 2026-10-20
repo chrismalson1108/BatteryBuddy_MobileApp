@@ -38,20 +38,42 @@
  *     {supersededBy: <successor id>, stricterProof: {decision, argument,
  *     map?}}. The decision must cite an id recorded in OPEN_WORK.md
  *     ("OPEN_WORK.md D54: ..."; checked against the file, ranges such as
- *     "D51-D53" included); a bare "OPEN_WORK" cites nothing. When both entries share a
- *     looserIs the successor's value is checked mechanically to be at least as
- *     strict (with `map` renaming list elements, e.g. a refusal reason
- *     'temp-frozen' -> 'dq-temperature'); otherwise `argument` carries the
- *     proof for the reviewer.
+ *     "D51-D53" included); a bare "OPEN_WORK" cites nothing. That check is a
+ *     TYPO GUARD, not proof of a decision: any id the file records passes it
+ *     (E4, the plan's own request, would), so the reviewer still has to read
+ *     the cited decision and confirm it is about THIS guard. When both
+ *     entries share a looserIs the successor's value is checked mechanically
+ *     to be at least as strict (with `map` renaming list elements, e.g. a
+ *     refusal reason 'temp-frozen' -> 'dq-temperature'); otherwise
+ *     `argument` carries the proof for the reviewer.
  *
  * THE VERDICT VECTORS (fixtures/guardRatchet.vectors.json) ARE IN-SAMPLE
  * REGRESSION PINS, NOT EVIDENCE OF ACCURACY. They are real records - every
  * crank record on both boards (105) and the 96 quiet stretches of 65 min or
  * more on 733a from the 2026-10-20 data review - judged by today's code.
  * They say nothing about whether a verdict is right, only that a refused one
- * stays refused. Every input is pinned by hash (verdict.inputsDigest), so a
- * vector cannot be nudged to stay refused under a loosened gate without a
- * visible lock change.
+ * stays refused.
+ *
+ * WHAT IS HASHED. verdict.inputsDigest hashes every REAL-DATA input (each
+ * crank, stretch, anchor set and r3 log in the vectors file, and the data of
+ * the shared in-repo fixtures the verdicts read). probe.inputsDigest hashes
+ * every SYNTHETIC input written in this file (the alert contexts, refusal
+ * probes, gate-input specs, R3 logs, SoC producer rows and the boundary
+ * probes' contexts). So no vector can be nudged to stay refused under a
+ * loosened gate without a visible lock change. The probe CODE is not hashed:
+ * deleting or rewriting a probe is a test edit that review has to catch.
+ *
+ * GATE SEMANTICS PINNED (D51, D52, C2, C22(b)). Raise points by boundary
+ * search through evaluateAlerts: SoC low/critical, SoH watch/replace,
+ * parasitic warn/critical. Clear points per kind through shouldClear:
+ * soh_watch, soh_replace, soc_low, soc_critical, parasitic_drain. The SoC
+ * alert's INPUT: real and synthetic stored rows through seedSocFromOcv, then
+ * evaluateAlerts (alerts.socProducerVectors). NOT pinned, because today's code
+ * does not do it: "shouldClear requires band known" (C2). Today an 'unknown'
+ * health (computeSoh's soh 1 on insufficient data) clears an open soh alert.
+ * B4.4 implements C2 and must then append the already-present hold-open
+ * vector 'soh-unknown-band-insufficient-data' to alerts.holdOpenVectors (the
+ * ratchet will list it as "tighten the lock").
  *
  * WHAT THIS RATCHET DOES NOT SEE. It reads APP code only. The firmware's
  * guards (est::sohGate, kMinSocForSoh, kSohRejectCflags, the OcvWindows.h and
@@ -78,6 +100,8 @@ jest.mock('../src/db', () => ({
     mockReads.push({ dev, from, to, n: rows.length });
     return rows;
   },
+  // markFrozenTemps also reads the hourly rollups; the fixtures have raw rows only.
+  listRollups: async () => [],
 }));
 
 import LOCK_JSON from './fixtures/guardRatchet.lock.json';
@@ -90,8 +114,8 @@ import {
   type CrankEvent, type Telemetry, type WaveformPoint,
 } from '../src/device/contract';
 import {
-  internalResistance, measurementRefusal, notAStart, qualifiedRestedAnchors, restedVoltsBefore,
-  type RestedAnchor, type SocState, type SohResult,
+  computeSoh, isMeasurementGrade, measurementRefusal, notAStart, qualifiedRestedAnchors, restedVoltsBefore,
+  seedSocFromOcv, type RestedAnchor, type SocState, type SohResult,
 } from '../src/domain/estimation';
 import { isAdmissibleCrankRecord } from '../src/domain/crankAdmission';
 import {
@@ -104,6 +128,7 @@ import {
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
 import { ocvFromSoc } from '../src/domain/chemistry';
 import { preCrankLogAnchors } from '../src/lib/crankAnchors';
+import { markFrozenTemps } from '../src/lib/tempHealth';
 
 const OPEN_WORK_TEXT = readFileSync(join(__dirname, '..', 'OPEN_WORK.md'), 'utf8');
 
@@ -341,7 +366,44 @@ const ctx = (over: Partial<AlertContext>): AlertContext => ({
   lastSeenAt: null, now: NOW, ...over,
 });
 const raises = (c: AlertContext, kind: AlertKind) => evaluateAlerts(c).some((x) => x.kind === kind);
+const SEV_RANK: Record<string, number> = { info: 0, warn: 1, critical: 2 };
+const SEVS = ['info', 'warn', 'critical'];
 const WEAK_WAVE: WaveformPoint[] = Array.from({ length: 40 }, (_, i) => ({ tMs: 60 + i * 20, volts: 9.0, amps: -500 }));
+
+/*
+ * The contexts the boundary probes search over: one context with only the
+ * probed quantity varied. Sampled into probe.inputsDigest, so a context cannot
+ * be moved off its gate (say, made unzeroed, so the parasitic rule never runs
+ * and the boundary probe reads 'missing' only by luck) without a lock change.
+ */
+/** A zeroed board, at rest, settled an hour, drawing `a` amps (telemetry amps negative = out of the battery). */
+const parasiticAt = (a: number) => ctx({ zeroed: true, telemetry: telem({ amps: -a }), socState: soc({ soc: 0.8, restedSeconds: 3600 }) });
+/** A health of `s` with the band today's thresholds give it (literals, so the probe input does not move with the code). */
+const sohBand = (s: number): SohResult['band'] => (s < 0.65 ? 'replace' : s < 0.8 ? 'watch' : 'good');
+const sohAt = (s: number) => ctx({ soh: soh({ soh: s, band: sohBand(s) }) });
+const sohWatchBandAt = (s: number) => ctx({ soh: soh({ soh: s, band: 'watch' }) });
+const sohConfAt = (c: number) => ctx({ soh: soh({ confidence: c }) });
+const socAt = (s: number) => ctx({ socState: soc({ soc: s }) });
+const socConfAt = (c: number) => ctx({ socState: soc({ confidence: c }) });
+const socRestedAt = (r: number) => ctx({ socState: soc({ restedSeconds: r }) });
+/** An open parasitic alert's clear check: telemetry only, `a` amps drawn. */
+const drawAt = (a: number) => ctx({ telemetry: telem({ amps: -a }) });
+/** cdr.plausibleBand: V0-V3, V1-V3, V2-V3 of the falling series whose asymptote is F. */
+const CDR_BAND_STEPS = [0.04, 0.02, 0.01] as const;
+const raisesAtLeast = (c: AlertContext, kind: AlertKind, sev: 'warn' | 'critical') =>
+  evaluateAlerts(c).some((x) => x.kind === kind && SEV_RANK[x.severity] >= SEV_RANK[sev]);
+/** Each boundary context at sample points, for the digest. */
+const BOUNDARY_BASES: Record<string, unknown> = {
+  parasiticAt: [parasiticAt(0), parasiticAt(0.1)],
+  sohAt: [sohAt(0.5), sohAt(0.7), sohAt(0.9)],
+  sohWatchBandAt: [sohWatchBandAt(0.9)],
+  sohConfAt: [sohConfAt(0.5)],
+  socAt: [socAt(0.3), socAt(0.6)],
+  socConfAt: [socConfAt(0.6)],
+  socRestedAt: [socRestedAt(1000)],
+  drawAt: [drawAt(0.1)],
+  cdrBandSteps: CDR_BAND_STEPS,
+};
 
 /**
  * Alert contexts on which today's rules RAISE. D51: alerts never get rarer,
@@ -354,8 +416,9 @@ const RAISE_VECTORS: Record<string, AlertContext> = {
   'soc-critical': ctx({ socState: soc({ soc: 0.30 }) }),
   'soc-low': ctx({ socState: soc({ soc: 0.45 }) }),
   'soc-low-at-confidence-gate': ctx({ socState: soc({ soc: 0.45, confidence: 0.5, restedSeconds: 1801 }) }),
-  'parasitic-critical': ctx({ zeroed: true, telemetry: telem({ amps: -0.2 }), socState: soc({ soc: 0.8, restedSeconds: 3600 }) }),
-  'parasitic-warn': ctx({ zeroed: true, telemetry: telem({ amps: -0.1 }), socState: soc({ soc: 0.8, restedSeconds: 3600 }) }),
+  // 1 mA over today's point rules (> 0.150 A critical, > 0.085 A warn; D52 keeps both as an OR).
+  'parasitic-critical': parasiticAt(0.151),
+  'parasitic-warn': parasiticAt(0.086),
   'no-start': ctx({ recentCranks: [crank({ flags: CFlag.TEMP_VALID | CFlag.NO_START, vMin: 7.5, iAtVmin: -300, iPeak: -300 })] }),
   'crank-weak': ctx({ recentCranks: [crank({})], lastCrankWave: WEAK_WAVE }),
   'alternator-high': ctx({ telemetry: telem({ volts: 15.3, amps: 5, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), firstSeen: { alternator_high: NOW - 120 } }),
@@ -368,8 +431,6 @@ const RAISE_VECTORS: Record<string, AlertContext> = {
   'device-silent': ctx({ lastSeenAt: NOW - 8 * 86400 }),
   'rin-jump': ctx({ rinJump: true }),
 };
-const SEV_RANK: Record<string, number> = { info: 0, warn: 1, critical: 2 };
-const SEVS = ['info', 'warn', 'critical'];
 
 /** Contexts on which an alert must NOT raise: the "never publish an unguarded number" side. */
 const NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
@@ -397,6 +458,12 @@ const HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
   'soh-watch-still-weak': ['soh_watch', ctx({ soh: soh({ soh: 0.84, band: 'watch' }) })],
   'soh-replace-still-weak': ['soh_replace', ctx({ soh: soh({ soh: 0.70, band: 'watch' }) })],
   'soh-no-result': ['soh_watch', ctx({ soh: null })],
+  // ⚠️ KNOWN HOLE, NOT PINNED (C2): computeSoh's "insufficient data" result is
+  // soh 1 with band 'unknown', and shouldClear clears an open soh_* alert on
+  // soh > 0.85 whatever the band - so today this vector is NOT held open and
+  // is absent from alerts.holdOpenVectors. B4.4 implements C2; the ratchet
+  // then reports it as "tighten the lock" and B4.4 must append it.
+  'soh-unknown-band-insufficient-data': ['soh_replace', ctx({ soh: soh({ soh: 1, band: 'unknown', confidence: 0, basis: 'insufficient-data' }) })],
   'soc-low-recovering': ['soc_low', ctx({ socState: soc({ soc: 0.60 }) })],
   'soc-critical-recovering': ['soc_critical', ctx({ socState: soc({ soc: 0.55 }) })],
   'soc-no-state': ['soc_low', ctx({ socState: null })],
@@ -430,8 +497,21 @@ const REFUSAL_PROBES: Record<string, [CrankEvent, unknown]> = {
  * restedVoltsBefore -> measurementRefusal.
  */
 const LOW = crank({ vRest: 12.0, epochS: NOW });
-const row = (ageS: number, volts: number, restedS: number | null, tempC = 20) =>
-  ({ epoch_s: NOW - ageS, volts, rested_s: restedS, temp_c: tempC });
+/**
+ * A stored row as a SPEC: its volts are a literal, or "the OCV of `soc` at
+ * `atTempC` on the Flooded curve, plus `plusV`" - resolved at run time, so the
+ * hashed spec (probe.inputsDigest) does not change when the OCV table does,
+ * while the vector stays the same distance from the gate.
+ */
+type VoltSpec = number | { ocvOfSoc: number; atTempC: number; plusV: number };
+interface RowSpec { ageS: number; volts: VoltSpec; restedS: number | null; tempC: number }
+const row = (ageS: number, volts: VoltSpec, restedS: number | null, tempC = 20): RowSpec => ({ ageS, volts, restedS, tempC });
+const resolveRow = (r: RowSpec) => ({
+  epoch_s: NOW - r.ageS,
+  volts: typeof r.volts === 'number' ? r.volts : ocvFromSoc(r.volts.ocvOfSoc, Chemistry.Flooded, r.volts.atTempC) + r.volts.plusV,
+  rested_s: r.restedS,
+  temp_c: r.tempC,
+});
 /**
  * C22(b)'s named example, the B3.3 anchor-temperature swap: an anchor read at
  * 5 C, offered to a 45 C crank, 10 mV over the 70 % point at 25 C. Today the
@@ -439,8 +519,8 @@ const row = (ageS: number, volts: number, restedS: number | null, tempC = 20) =>
  * converting it at its own 5 C would lift it over 70 %. That swap changes a
  * gate input, not a constant, and must be a reviewed supersession.
  */
-const COLD_ANCHOR_V = ocvFromSoc(0.70, Chemistry.Flooded, 25) + 0.010;
-const GATE_INPUT_VECTORS: Record<string, { c: CrankEvent; rows: ReturnType<typeof row>[]; batteryStartS?: number }> = {
+const COLD_ANCHOR_V: VoltSpec = { ocvOfSoc: 0.70, atTempC: 25, plusV: 0.010 };
+const GATE_INPUT_VECTORS: Record<string, { c: CrankEvent; rows: RowSpec[]; batteryStartS?: number }> = {
   'anchor-13h-old': { c: LOW, rows: [row(13 * 3600, 12.70, 43200)] },
   'anchor-after-crank': { c: LOW, rows: [row(-600, 12.70, 43200)] },
   'anchor-same-second': { c: LOW, rows: [row(0, 12.70, 43200)] },
@@ -492,7 +572,7 @@ const R3_CONTROL = 'r3-control-8h-60s';
 const r3Crank = (i: number) => crank({ seq: 1000 + i, vRest: 12.0, epochS: R3_CRANK_S });
 for (const [id, log] of Object.entries(R3_VECTORS)) mockLogs[`r3:${id}`] = log;
 const gateWithRows = (g: (typeof GATE_INPUT_VECTORS)[string]) =>
-  measurementRefusal(g.c, Chemistry.Flooded, restedVoltsBefore(qualifiedRestedAnchors(g.rows, g.batteryStartS ?? null), g.c.epochS));
+  measurementRefusal(g.c, Chemistry.Flooded, restedVoltsBefore(qualifiedRestedAnchors(g.rows.map(resolveRow), g.batteryStartS ?? null), g.c.epochS));
 
 /* ---- real-data vectors (in-sample regression pins) */
 
@@ -539,6 +619,56 @@ const anchorsOf = (dev: string): RestedAnchor[] => {
   return [...pinnedAnchorsOf(dev), ...live];
 };
 const crankGate = (v: VecCrank) => measurementRefusal(vecCrank(v), v.chemistry, restedVoltsBefore(anchorsOf(v.device), v.epochS));
+/** isMeasurementGrade, the predicate computeSoh and the screens call, on the same anchors. */
+const crankGrade = (v: VecCrank) => isMeasurementGrade(vecCrank(v), v.chemistry, restedVoltsBefore(anchorsOf(v.device), v.epochS));
+/**
+ * computeSoh on one record, as refreshFleet calls it (restedOcv = the stored
+ * and pre-crank anchors, a rating, no baseline), ten minutes after the crank:
+ * usable when it survived computeSoh's own crank filter and gave a resistance.
+ */
+const sohUsable = (v: VecCrank) => {
+  const r = computeSoh({
+    cranks: [vecCrank(v)], ratedCca: 600, chemistry: v.chemistry as Chemistry, baselineResistance: null,
+    installedAt: null, now: v.epochS + 600, restedOcv: anchorsOf(v.device),
+  });
+  return r.cranksUsable === 1 && r.resistance != null;
+};
+
+/**
+ * The SoC alert's INPUT (C22(b) 'SoC alert gate input', C1). The pins above
+ * hand evaluateAlerts a SocState directly, so a change to what PRODUCES it
+ * (C1's example: B3.2 seeding at confidence 0.30, under the 0.5 gate, so the
+ * point rule never fires) was invisible. Here the stored rows the app seeds
+ * from go through the live seedSocFromOcv and then evaluateAlerts. Real rows:
+ * every stored ocv_readings row in the vectors file with rested_s >= 43200 -
+ * the board's 12 h reading, the one row kind both call sites (refreshFleet's
+ * 'direct' pick, connectTo's rested_s >= SETTLED_REST_S) seed from whatever
+ * SETTLED_REST_S is - read ten minutes later. Today the Falcon's 12 h row
+ * (12.132 V at 37.6 C, about 33 %) raises soc_critical. Synthetic rows add a
+ * low and a critical 12 h rest and a low 4 h rest at 25 C.
+ */
+const SOC_PRODUCER_SYNTHETIC: Record<string, { volts: number; temp_c: number; rested_s: number }> = {
+  'synthetic-12h-12.20V-25C': { volts: 12.20, temp_c: 25, rested_s: 43200 },
+  'synthetic-12h-12.10V-25C': { volts: 12.10, temp_c: 25, rested_s: 43200 },
+  'synthetic-4h-12.20V-25C': { volts: 12.20, temp_c: 25, rested_s: 14400 },
+};
+function socProducerRaises(): string[] {
+  const out: string[] = [];
+  const run = (id: string, r: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null }, chem: Chemistry) => {
+    const nowS = r.epoch_s + 600;
+    const seeded = seedSocFromOcv(r, chem, nowS);
+    if (!seeded) return;
+    for (const a of evaluateAlerts(ctx({ socState: seeded, now: nowS }))) {
+      for (const sv of SEVS.filter((x) => SEV_RANK[x] <= SEV_RANK[a.severity])) out.push(`${id}:${a.kind}:${sv}+`);
+    }
+  };
+  for (const [dev, a] of Object.entries(VEC.anchors)) {
+    const chem = VEC.cranks.find((v) => v.device === dev)!.chemistry as Chemistry;
+    for (const r of a.stored) if ((r.rested_s ?? 0) >= 43200) run(`${dev.slice(-4)}@${r.epoch_s}`, r, chem);
+  }
+  for (const [id, r] of Object.entries(SOC_PRODUCER_SYNTHETIC)) run(id, { epoch_s: NOW, ...r }, Chemistry.Flooded);
+  return out.sort();
+}
 
 /** Results of the async (log-reading) probes, filled before resolveCurrent runs. */
 const ASYNC: Record<string, unknown> = {};
@@ -558,7 +688,15 @@ async function precomputeAsync(): Promise<void> {
     r3.push({ id, accepted: measurementRefusal(c, Chemistry.Flooded, restedVoltsBefore(anchors, c.epochS)) == null });
   }
   ASYNC.r3 = r3;
+  // The frozen-temperature detector's WRAPPER (lib/tempHealth markFrozenTemps:
+  // the log read, FROZEN_LOOK_S, RAW_COVERS_S, the raw/rollup choice), live on
+  // the real 10-18 fixture - not only frozenRunAround on rows handed to it.
+  const fz = FROZEN_FIX as unknown as { cranks: { seq: number; epoch_s: number; temp_c: number }[]; log: LogTuple[] };
+  mockLogs[FROZEN_DEV] = fz.log.map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
+  const marked = await markFrozenTemps(FROZEN_DEV, fz.cranks.map((c) => crank({ seq: c.seq, epochS: c.epoch_s, tempC: c.temp_c })));
+  ASYNC.frozenLive = marked.filter((c) => c.tempFrozen === true).map((c) => `733a#${c.seq}`).sort();
 }
+const FROZEN_DEV = 'fixture:frozenTemp_733a_2026-10-18';
 
 /** Three window means as the minimal rest cdrWorkings averages back to exactly those means. */
 const triplePoints = ([v0, v1, v2]: [number, number, number]) =>
@@ -589,11 +727,17 @@ function fixtureReadings65(): { id: string; accepted: boolean }[] {
 
 const refusedIds = (xs: { id: string; accepted: boolean }[]) => xs.filter((x) => !x.accepted).map((x) => x.id).sort();
 
-/** JSON with object keys sorted at every depth: the same value always hashes the same. */
+/**
+ * JSON with object keys sorted at every depth: the same value always hashes
+ * the same. Keys whose value is undefined are left out, as JSON.stringify
+ * does, so an optional field added to a helper's defaults as undefined does
+ * not move a hash; a field with a real default does, as it should.
+ */
 function canonical(x: unknown): string {
-  if (Array.isArray(x)) return `[${x.map(canonical).join(',')}]`;
+  if (Array.isArray(x)) return `[${x.map((y) => (y === undefined ? 'null' : canonical(y))).join(',')}]`;
   if (x && typeof x === 'object') {
-    return `{${Object.keys(x as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((x as Record<string, unknown>)[k])}`).join(',')}}`;
+    const o = x as Record<string, unknown>;
+    return `{${Object.keys(o).filter((k) => o[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(',')}}`;
   }
   return JSON.stringify(x);
 }
@@ -624,23 +768,55 @@ function inputsDigest(): string[] {
   return out.sort();
 }
 
+/**
+ * One `<group>:<id>:<sha256/16>` element per SYNTHETIC input the probes read:
+ * every alert raise / never-raise / hold-open context, every refusal probe,
+ * every gate-input vector (as its spec: the cold anchor is "OCV(70 %, 25 C) +
+ * 10 mV", not a voltage, so an OCV-table change does not trip it), every R3
+ * log and crank, the SoC producer's synthetic rows, and each boundary probe's
+ * context. Pinned 'removed' like verdict.inputsDigest: nudging a vector to keep
+ * a loosened gate green loses its element. The PROBE CODE itself is reviewed,
+ * not hashed - a test edit can always delete a probe; it cannot quietly move
+ * the data a probe reads.
+ */
+function probeInputsDigest(): string[] {
+  const out: string[] = [];
+  for (const [id, c] of Object.entries(RAISE_VECTORS)) out.push(`raise:${id}:${digest(c)}`);
+  for (const [id, v] of Object.entries(NEVER_RAISE_VECTORS)) out.push(`neverRaise:${id}:${digest(v)}`);
+  for (const [id, v] of Object.entries(HOLD_OPEN_VECTORS)) out.push(`holdOpen:${id}:${digest(v)}`);
+  for (const [id, v] of Object.entries(REFUSAL_PROBES)) out.push(`refusal:${id}:${digest(v)}`);
+  for (const [id, g] of Object.entries(GATE_INPUT_VECTORS)) out.push(`gateInput:${id}:${digest(g)}`);
+  Object.entries(R3_VECTORS).forEach(([id, log], i) => out.push(`r3:${id}:${digest({ log, crank: r3Crank(i) })}`));
+  for (const [id, r] of Object.entries(SOC_PRODUCER_SYNTHETIC)) out.push(`socProducer:${id}:${digest(r)}`);
+  for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);
+  return out.sort();
+}
+
 /** The behavioural measurements behind `probe` entries. Each returns the value the lock pins. */
 const PROBES: Record<string, () => unknown> = {
-  'alerts.sohConfidenceGate': () => round6(boundary((c) => raises(ctx({ soh: soh({ confidence: c }) }), 'soh_watch'), 0, 1)),
-  'alerts.socConfidenceGate': () => round6(boundary((c) => raises(ctx({ socState: soc({ confidence: c }) }), 'soc_low'), 0, 1)),
+  'alerts.sohConfidenceGate': () => round6(boundary((c) => raises(sohConfAt(c), 'soh_watch'), 0, 1)),
+  'alerts.socConfidenceGate': () => round6(boundary((c) => raises(socConfAt(c), 'soc_low'), 0, 1)),
   'alerts.socRestedMinS': () => {
     // The largest whole number of rested seconds that does NOT yet raise.
-    const b = boundary((s) => raises(ctx({ socState: soc({ restedSeconds: Math.floor(s) }) }), 'soc_low'), 0, 1e6);
+    const b = boundary((s) => raises(socRestedAt(Math.floor(s)), 'soc_low'), 0, 1e6);
     return b == null ? null : Math.floor(b) - 1;
   },
   'alerts.socLowBelow': () => {
-    const anyLow = (s: number) => evaluateAlerts(ctx({ socState: soc({ soc: s }) })).some((x) => x.kind === 'soc_low' || x.kind === 'soc_critical');
+    const anyLow = (s: number) => evaluateAlerts(socAt(s)).some((x) => x.kind === 'soc_low' || x.kind === 'soc_critical');
     return round6(boundary((s) => !anyLow(s), 0, 1));
   },
-  'alerts.socCriticalBelow': () => round6(boundary((s) => !raises(ctx({ socState: soc({ soc: s }) }), 'soc_critical'), 0, 1)),
-  'alerts.sohClearAbove': () => round6(boundary((s) => shouldClear('soh_watch', ctx({ soh: soh({ soh: s, band: 'watch' }) })), 0, 1.5)),
-  'alerts.socClearAbove': () => round6(boundary((s) => shouldClear('soc_low', ctx({ socState: soc({ soc: s }) })), 0, 1)),
-  'alerts.parasiticClearBelowA': () => round6(boundary((a) => !shouldClear('parasitic_drain', ctx({ telemetry: telem({ amps: -a }) })), 0, 1)),
+  'alerts.socCriticalBelow': () => round6(boundary((s) => !raises(socAt(s), 'soc_critical'), 0, 1)),
+  // D51/D52 raise points: the smallest draw that raises at least that severity.
+  'alerts.parasiticCriticalAboveA': () => round6(boundary((a) => raisesAtLeast(parasiticAt(a), 'parasitic_drain', 'critical'), 0, 1)),
+  'alerts.parasiticWarnAboveA': () => round6(boundary((a) => raisesAtLeast(parasiticAt(a), 'parasitic_drain', 'warn'), 0, 1)),
+  // D51 health raise points, through evaluateAlerts: the lowest health that no longer raises.
+  'alerts.sohReplaceBelow': () => round6(boundary((s) => !raises(sohAt(s), 'soh_replace'), 0, 1.5)),
+  'alerts.sohWatchBelow': () => round6(boundary((s) => !raises(sohAt(s), 'soh_replace') && !raises(sohAt(s), 'soh_watch'), 0, 1.5)),
+  'alerts.sohClearAbove': () => round6(boundary((s) => shouldClear('soh_watch', sohWatchBandAt(s)), 0, 1.5)),
+  'alerts.sohReplaceClearAbove': () => round6(boundary((s) => shouldClear('soh_replace', sohAt(s)), 0, 1.5)),
+  'alerts.socClearAbove': () => round6(boundary((s) => shouldClear('soc_low', socAt(s)), 0, 1)),
+  'alerts.socCriticalClearAbove': () => round6(boundary((s) => shouldClear('soc_critical', socAt(s)), 0, 1)),
+  'alerts.parasiticClearBelowA': () => round6(boundary((a) => !shouldClear('parasitic_drain', drawAt(a)), 0, 1)),
   'alerts.raiseVectors': () => Object.entries(RAISE_VECTORS).flatMap(([id, c]) => evaluateAlerts(c).flatMap((a) =>
     SEVS.filter((s) => SEV_RANK[s] <= SEV_RANK[a.severity]).map((s) => `${id}:${a.kind}:${s}+`))).sort(),
   'alerts.neverRaiseVectors': () => Object.entries(NEVER_RAISE_VECTORS).flatMap(([id, [c, kinds]]) => {
@@ -652,7 +828,8 @@ const PROBES: Record<string, () => unknown> = {
   'cdr.plausibleBand': () => {
     // A falling geometric series (k = 0.5) whose Aitken asymptote is exactly F,
     // 10 mV past V2: only the band can refuse it.
-    const ok = (F: number) => looksLikeRelaxation(F + 0.04, F + 0.02, F + 0.01, F);
+    const [d0, d1, d2] = CDR_BAND_STEPS;
+    const ok = (F: number) => looksLikeRelaxation(F + d0, F + d1, F + d2, F);
     const lo = boundary(ok, 5, 12.5);
     const hiOut = boundary((F) => !ok(F), 12.5, 20);
     return lo == null || hiOut == null ? null : { lo: round6(lo), hi: round6(hiOut) };
@@ -664,10 +841,9 @@ const PROBES: Record<string, () => unknown> = {
   'soh.gateInputVectors': () => refusedIds(Object.entries(GATE_INPUT_VECTORS)
     .map(([id, g]) => ({ id, accepted: gateWithRows(g) == null }))),
   'verdict.cranks.healthGate': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: crankGate(v) == null }))),
-  'verdict.cranks.healthUsable': () => refusedIds(VEC.cranks.map((v) => {
-    const r = internalResistance(vecCrank(v));
-    return { id: v.id, accepted: crankGate(v) == null && r != null && r > 0 };
-  })),
+  'verdict.cranks.measurementGrade': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: crankGrade(v) }))),
+  'verdict.cranks.healthUsable': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: sohUsable(v) }))),
+  'alerts.socProducerVectors': () => socProducerRaises(),
   'verdict.cranks.recordAdmission': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: isAdmissibleCrankRecord(vecCrank(v)) }))),
   'verdict.cranks.notAStart': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: !notAStart(vecCrank(v)) }))),
   'verdict.stretches.boardRules': () => refusedIds(VEC.stretches.map((s) => ({ id: s.id, accepted: boardVerdict(...s.raw).kind !== 'refused' }))),
@@ -675,6 +851,8 @@ const PROBES: Record<string, () => unknown> = {
   'verdict.fixtureRests.readings65': () => refusedIds(fixtureReadings65()),
   'soh.preCrankLogVectors': () => (Array.isArray(ASYNC.r3) ? refusedIds(ASYNC.r3 as { id: string; accepted: boolean }[]) : undefined),
   'verdict.inputsDigest': () => inputsDigest(),
+  'probe.inputsDigest': () => probeInputsDigest(),
+  'verdict.frozen.markFrozenTemps': () => (Array.isArray(ASYNC.frozenLive) ? ASYNC.frozenLive : undefined),
   'verdict.frozen.fixture': () => {
     const f = FROZEN_FIX as unknown as { cranks: { seq: number; epoch_s: number; temp_c: number }[]; log: LogTuple[] };
     const rows: TempRow[] = f.log.map(([epoch_s, volts, , temp_c]) => ({ epoch_s, volts, temp_c }));
@@ -747,7 +925,7 @@ describe('the guard ratchet (B0.1)', () => {
   test('the lock and the vectors file are not empty (a deleted lock is not a passing lock)', () => {
     // The lock is append-only (a superseded entry stays), so it never shrinks.
     expect(LOCK.length).toBeGreaterThanOrEqual(REQUIRED_IDS.length);
-    expect(REQUIRED_IDS.length).toBeGreaterThanOrEqual(63);
+    expect(REQUIRED_IDS.length).toBeGreaterThanOrEqual(77);
     expect(new Set(REQUIRED_IDS).size).toBe(REQUIRED_IDS.length);
     expect(VEC.cranks).toHaveLength(105);
     expect(VEC.stretches).toHaveLength(96);
@@ -788,6 +966,19 @@ describe('the guard ratchet (B0.1)', () => {
       const read = mockReads.find((r) => r.dev === v.device && r.to === v.epochS - 1);
       expect(read && read.n > 0 ? id : `${id}: log not read through preCrankLogAnchors`).toBe(id);
     }
+  });
+
+  test('the SoC producer and frozen-detector probes reach the code they name (construction checks, not pins)', () => {
+    // Every real 12 h row is seeded (not refused by age or chemistry), so its
+    // absence from alerts.socProducerVectors means "seeded, no alert", never
+    // "silently not run". The Falcon's 12 h row seeds about a third charge.
+    const rows = Object.values(VEC.anchors).flatMap((a) => a.stored.filter((r) => (r.rested_s ?? 0) >= 43200));
+    expect(rows.length).toBe(7); // six on 733a, one on the Falcon
+    for (const r of rows) expect(seedSocFromOcv(r, Chemistry.Flooded, r.epoch_s + 600)).not.toBeNull();
+    const falcon = VEC.anchors['441d644f7402'].stored.find((r) => r.rested_s === 43200)!;
+    expect(seedSocFromOcv(falcon, Chemistry.Flooded, falcon.epoch_s + 600)!.soc).toBeLessThan(0.35);
+    // markFrozenTemps read the fixture through the mocked log.
+    expect(mockReads.some((r) => r.dev === FROZEN_DEV && r.n > 0)).toBe(true);
   });
 
   test('every real crank id and stretch id is unique', () => {
@@ -960,6 +1151,13 @@ function mutate(e: LockEntry): { looser: unknown; tighter: unknown } {
  * Later packages extend the lock, not this list.
  */
 const REQUIRED_IDS = [
+  // B0.1 review 2: raise/clear boundaries, the SoC alert's producer, the
+  // publishing predicates, the frozen detector's wrapper, the probe inputs, and
+  // four more guard constants.
+  'alerts.parasiticCriticalAboveA', 'alerts.parasiticWarnAboveA', 'alerts.sohReplaceBelow', 'alerts.sohWatchBelow',
+  'alerts.sohReplaceClearAbove', 'alerts.socCriticalClearAbove', 'alerts.socProducerVectors',
+  'verdict.cranks.measurementGrade', 'verdict.frozen.markFrozenTemps', 'probe.inputsDigest',
+  'frozen.lookS', 'rest.logGapS', 'draw.currentOffsetWorstCaseA', 'rest.windowsAgreeV',
   'cdr.minFirstStepV', 'cdr.settledGrowthV', 'cdr.maxDecayRatio', 'cdr.maxTravelPastV2', 'cdr.windowsMin',
   'cdr.minLoggedPerWindow', 'cdr.plausibleBand',
   'rest.currentThresholdA', 'rest.minSeconds', 'rest.trueRestS', 'rest.settledRestS', 'rest.emaTauS',
