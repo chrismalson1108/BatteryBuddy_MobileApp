@@ -17,9 +17,9 @@
  *
  * ⚠️ IT IS A SMOOTHED READING, NOT A PREDICTION. It never extrapolates; it
  * reports where the voltage has been for the last ten minutes or so. Early in a
- * rest that is surface charge and reads high - so it carries the same
- * "still settling" qualifier a direct reading does until SETTLED_REST_S after
- * the engine stopped, and it never feeds a charge figure on its own.
+ * rest that is surface charge and reads high - so it carries a "still
+ * settling" qualifier until TRUE_REST_S (12 h) after the engine stopped, and
+ * it never feeds a charge figure on its own.
  *
  * Rest, wake-up and engine are the definitions already in use:
  *   quiet     |I| < REST.currentThresholdA (the board's restingAmps) and
@@ -36,9 +36,9 @@
  * restReadings.ts: nothing here is stored.
  */
 import { CHARGING_VOLTS } from '../device/contract';
-import { REST, SETTLED_REST_S } from './chemistry';
+import { REST } from './chemistry';
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
-import { LOG_GAP_S, type Rest } from './restReadings';
+import { LOG_GAP_S, TRUE_REST_S, type Rest } from './restReadings';
 
 /** The average's time constant: 10 minutes, chosen on real rests (header). */
 export const OCV_EMA_TAU_S = 600;
@@ -177,9 +177,11 @@ export interface RestEma {
   /** Seconds from the engine stopping to atS; a lower bound when the log began mid-rest. */
   parkedS: number;
   /**
-   * False until SETTLED_REST_S after the engine stopped (surface charge, reads
-   * high) AND REST.minSeconds of this run (a run restarted by a wake-up begins
-   * on a terminal still recovering from it).
+   * False until TRUE_REST_S - 12 h - after the engine stopped. Not 4 h: on all
+   * 26 rests of 4 h+ on 733a the EMA was still 79-165 mV above the 12-hour
+   * value when a 4-hour flag would have turned on (data review 2026-10-20
+   * 3.7). Also false while `recovering`: a run restarted by a wake-up begins
+   * on a terminal still recovering from it.
    */
   settled: boolean;
   /** This run is under REST.minSeconds old: the wake-up that restarted it is still in the reading. */
@@ -204,7 +206,7 @@ export function restEma(rest: Rest): RestEma | null {
     volts: p.volts, atS: p.epochS, sinceS: last.startS,
     paused: last.pauses.length,
     restarts: segs.length - 1,
-    parkedS, recovering, settled: parkedS >= SETTLED_REST_S && !recovering,
+    parkedS, recovering, settled: parkedS >= TRUE_REST_S && !recovering,
     points: last.points,
   };
 }

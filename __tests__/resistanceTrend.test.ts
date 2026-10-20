@@ -8,7 +8,7 @@ import { resistanceTrendPoints } from '../src/domain/estimation';
 
 // vRest - vMin = 4.2 V over 600 A = 7.000 mOhm unless overridden.
 const crank = (epochS: number | null, over: Record<string, unknown> = {}) => ({
-  epochS, vRest: 12.6, vMin: 8.4, iPeak: -600, iAtVmin: -600, rInt: 0.007, ...over,
+  epochS, vRest: 12.6, vMin: 8.4, iPeak: -600, iAtVmin: -600, rInt: 0.007, flags: 0, ...over,
 }) as any;
 
 describe('resistanceTrendPoints', () => {
@@ -35,6 +35,16 @@ describe('resistanceTrendPoints', () => {
     expect(series[1].v).toBeCloseTo((4.3 / 615) * 1000, 9);
     expect(series[2].v).toBeCloseTo(7.5, 9);
     expect(series.every((p) => Number.isFinite(p.v) && p.v > 0)).toBe(true);
+  });
+
+  test('the 10-18 rail fault (#79-84): current INTO the battery at +1200 A is not a start', () => {
+    // Real #79: i_at_vmin = +1200 A, v 12.65 -> 11.89 V, flags NO_START | CURRENT_CLIPPED.
+    const rail = { vRest: 12.65, vMin: 11.89, iPeak: -0.4, iAtVmin: 1200, rInt: 0.000635 };
+    expect(resistanceTrendPoints([crank(1, rail)])).toEqual([]);                          // positive current alone
+    expect(resistanceTrendPoints([crank(1, { flags: 16 })])).toEqual([]);                 // NO_START
+    expect(resistanceTrendPoints([crank(1, { flags: 1 })])).toEqual([]);                  // CURRENT_CLIPPED
+    expect(resistanceTrendPoints([crank(1, { iAtVmin: undefined, iPeak: 600 })])).toEqual([]); // v1 record, wrong sign
+    expect(resistanceTrendPoints([crank(1, { flags: 0x44 })])).toHaveLength(1);           // SAMPLES_LOST | TEMP_VALID still count
   });
 
   test('a history of nothing but invalid cranks draws nothing, not a line at 0', () => {

@@ -487,7 +487,7 @@ export function restVoltageMethods(r65: Reading65 | null, ema: RestEma | null): 
       caveat: (ema?.recovering
         ? 'Started again under 30 minutes ago after a wake-up, so it still reads low. '
         : ema && !ema.settled
-          ? 'Under 4 hours since the engine stopped: surface charge, so it reads high. '
+          ? 'Under 12 hours since the engine stopped, so it still reads high: on 26 real rests it sat 79-165 mV above the 12-hour value at 4 h. '
           : '')
         + 'A smoothed reading of the terminal, not a prediction - it follows the car\'s own parked draw and the engine bay cooling as well as the battery settling.',
       value: ema?.volts ?? null,

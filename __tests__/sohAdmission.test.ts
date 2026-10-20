@@ -222,6 +222,6 @@ describe('R3 audit: an anchor must actually be rested and recent', () => {
       row(at - 100, 1800), row(at - 200, 3900), row(at - 300, 14400),
       row(at - 400, 43200), row(at - 500, 14400), row(at - 250, 14400, NaN),
       row(NaN, 14400),
-    ], at - 400)).toEqual([{ epochS: at - 300, volts: 12.6 }, { epochS: at - 400, volts: 12.6 }]);
+    ], at - 400)).toEqual([{ epochS: at - 300, volts: 12.6, restedS: 14400 }, { epochS: at - 400, volts: 12.6, restedS: 43200 }]);
   });
 });

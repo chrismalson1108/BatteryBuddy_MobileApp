@@ -915,6 +915,13 @@ export interface CrankEvent {
    * Null when the board could not measure one (R_INT_NOT_MEASURED on the wire).
    */
   rInt: number | null;
+  /**
+   * APP-ONLY, never on the wire: the log shows the board's temperature reading
+   * frozen at this crank's value (domain/frozenTemp.ts), so tempC is not a
+   * measurement and measurementRefusal refuses the crank ('temp-frozen').
+   * Set by lib/tempHealth.ts markFrozenTemps; absent everywhere else.
+   */
+  tempFrozen?: boolean;
   /** Device's own CCA estimate. The app recomputes this too and prefers its own. */
   ccaEst: number;
   tempC: number | null;

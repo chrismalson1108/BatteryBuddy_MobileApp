@@ -87,6 +87,11 @@ describe('sohHistory on Lukesmobile\'s real cranks (2026-09-29..10-02)', () => {
     const tiny = [{ ...series[0] }, { ...series[0], t: series[0].t + 3600 }];
     expect(sohHistoryCaption(tiny)).toMatch(/^.*Under a day of cranks is too short/);
     expect(sohHistoryCaption(tiny)).not.toContain('1 days');
+    // No Arrhenius "spread" (data review 2026-10-20 4.4); the capture step and frozen starts are said.
+    expect(sohHistoryCaption(series)).not.toMatch(/Arrhenius|spread/);
+    expect(sohHistoryCaption(series)).toContain('Firmware 0.29 changed how starts are captured');
+    expect(sohHistoryCaption(series, { frozenLeftOut: 9 })).toContain("9 starts are left out: the monitor's temperature reading was stuck");
+    expect(sohHistoryCaption(series, { frozenLeftOut: 0 })).not.toContain('left out');
   });
 });
 
@@ -119,6 +124,11 @@ describe('socHistory', () => {
     });
     expect(h.rested.map((r) => r.t)).toEqual([base + 100, base + 9000]);
     expect(h.rested[0].v).toBe(Math.round(socFromOcv(12.55, Chemistry.Flooded, 25) * 100));
+    // No rested length known: not claimed as a 12-hour reading.
+    expect(h.rested.every((r) => !r.settled)).toBe(true);
+    const tiers = socHistory({ raw: [], rollups: [], chemistry: Chemistry.Flooded, sinceS: 0,
+      anchors: [{ epochS: base, volts: 12.5, restedS: 5 * 3600 }, { epochS: base + 86400, volts: 12.5, restedS: 12 * 3600 }] });
+    expect(tiers.rested.map((r) => r.settled)).toEqual([false, true]);
     // A reading keeps its own temperature: a cold one is not read as 25 C.
     const cold = socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5, tempC: 2 }], chemistry: Chemistry.Flooded, sinceS: 0 });
     expect(cold.rested[0].v).toBe(impliedSocPct(12.5, Chemistry.Flooded, 2));
@@ -126,19 +136,43 @@ describe('socHistory', () => {
     expect(socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5 }], chemistry: 9, sinceS: 0 }).rested).toEqual([]);
   });
 
-  test('caption: no "drift" figure (the board re-anchors at each rest), trust the dots whatever the channel', () => {
-    const h = { counted: [{ t: base, v: 95 }, { t: base + H, v: 94 }], rested: [{ t: base + H + 600, v: 81, volts: 12.45 }] };
+  test('the count carries a band that widens with the time since the board last re-anchored it', () => {
+    const raw = Array.from({ length: 30 }, (_, i) => ({ hour_s: base + i * H, soc: 0.9 }));
+    const h = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0,
+      reanchorsS: [base + 10 * H + 900], ratedAh: 50, zeroed: 0 });
+    // 200 mA worst-case offset on 50 Ah = 0.4 points per hour since the re-anchor.
+    const at = (i: number) => h.counted[i];
+    expect(at(11).hi! - at(11).v).toBeCloseTo(0.4 * (11.5 - 10.25), 1);
+    expect(at(29).hi! - at(29).v).toBeCloseTo(0.4 * (29.5 - 10.25), 1);
+    // Before the first re-anchor the phone knows of, the age counts from the window's start (a lower bound).
+    expect(at(5).hi! - at(5).v).toBeCloseTo(0.4 * 5.5, 1);
+    expect(h.longestUnanchoredH).toBe(20);
+    // Zeroed, or no rated capacity: no band is invented.
+    expect(socHistory({ raw, rollups: [], anchors: [], chemistry: 0, sinceS: 0, reanchorsS: [], ratedAh: 50, zeroed: 1 }).counted[5].hi).toBeUndefined();
+    expect(socHistory({ raw, rollups: [], anchors: [], chemistry: 0, sinceS: 0, reanchorsS: [], ratedAh: null, zeroed: 0 }).counted[5].hi).toBeUndefined();
+  });
+
+  test('caption: an estimate between re-anchors, no "drift" figure, two tiers of dots, trust the dots whatever the channel', () => {
+    const h = {
+      counted: [{ t: base, v: 95, lo: 94, hi: 96 }, { t: base + H, v: 94, lo: 93, hi: 95 }],
+      rested: [{ t: base + H + 600, v: 81, volts: 12.45, settled: true }, { t: base + 2 * H, v: 86, volts: 12.5, settled: false }],
+      longestUnanchoredH: 92,
+    };
     const cap = socHistoryCaption(h, 0);
     expect(cap).toContain("the monitor's own coulomb count");
-    expect(cap).toContain('resets it to its own 65-minute resting reading at every rest');
-    expect(cap).not.toMatch(/points apart/);
+    expect(cap).toContain('an estimate');
+    expect(cap).toContain('the longest stretch without one here was 92 h');
+    expect(cap).toContain('the true band is at least this wide');
+    expect(cap).toContain('Filled dots: 1 resting reading 12 h or more');
+    expect(cap).toContain('Hollow dots: 1 at 4-12 h, which still read high');
+    expect(cap).not.toMatch(/at every rest|steps at each rest|points apart/);
     expect(cap).toContain('trust the dots');
     expect(cap).toContain('never been zeroed');
     const zeroed = socHistoryCaption(h, 1);
     expect(zeroed).toContain('trust the dots');
     expect(zeroed).not.toContain('never been zeroed');
     // Dots alone: no count, so no current-channel caveat about a count.
-    const dotsOnly = socHistoryCaption({ counted: [], rested: h.rested }, 0);
+    const dotsOnly = socHistoryCaption({ counted: [], rested: h.rested, longestUnanchoredH: null }, 0);
     expect(dotsOnly).toContain('logged no charge count');
     expect(dotsOnly).not.toContain('never been zeroed');
   });

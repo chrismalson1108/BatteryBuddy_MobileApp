@@ -17,16 +17,25 @@
  *         turned into a charge on the chemistry curve at its own temperature.
  *         The rested readings are drawn as separate dots, never blended in.
  *
- * ⚠️ NO "DRIFT" FIGURE BETWEEN THE LINE AND THE DOTS. The firmware resets its
- * count to its own 65-minute reading at every rest, and again at a 12-hour
- * one (main.cpp: setSoc on every OCV-method change) - so the count beside a
- * settled reading has just been re-anchored to that same rest, and the gap
- * measures the 65-minute reading against the later one, not drift. A version
- * of this file printed that gap as drift; review caught it.
+ * ⚠️ THE COUNT IS AN ESTIMATE BETWEEN RE-ANCHORS, AND THOSE CAN BE DAYS APART.
+ * The firmware re-anchors its count whenever it PUBLISHES a resting reading
+ * (main.cpp: setSoc on every OCV-method change). On a car that wakes itself
+ * it rarely does: on Lukesmobile the count ran 91.7 h without one, and 12-hour
+ * readings then corrected it by -14.1 to +7.6 points (data review 2026-10-20
+ * 2.1). So the line carries a band that widens with the time since the last
+ * re-anchor the phone knows of, sized from the current-channel offset - and
+ * no "drift" figure is printed between line and dots, because the gap beside
+ * a reading the board itself anchored to is not drift.
+ *
+ * ⚠️ AND A 4-HOUR READING STILL READS HIGH. The voltage is still falling at 12
+ * h (2026-10-20 3.3), so dots are drawn two ways: filled at 12 h or more,
+ * hollow at 4-12 h.
  *
  * Pure; __tests__/history.test.ts.
  */
-import { currentCaveat } from './currentCaveat';
+import { currentCaveat, isZeroed } from './currentCaveat';
+import { CURRENT_OFFSET_WORST_CASE_A } from './parasitic';
+import { TRUE_REST_S } from './restReadings';
 import {
   computeSoh, CRANK_R_UNCERTAINTY, HEADLINE_CRANK_WINDOW, impliedSocPct, internalResistance, isMeasurementGrade,
   MONTHS_REMAINING_MIN_SPAN_DAYS, restedVoltsBefore, WEAR_TREND_MIN_DAYS, type RestedAnchor, type SohInput, type SohResult,
@@ -85,10 +94,17 @@ export function sohHistory(input: Omit<SohInput, 'now'>): SohHistoryPoint[] {
 export interface HourlySoc { hour_s: number; soc: number }
 
 export interface SocHistory {
-  /** The board's coulomb count, percent, one point per hour it logged one. */
-  counted: { t: number; v: number }[];
-  /** Settled resting readings on the chemistry curve, percent. */
-  rested: { t: number; v: number; volts: number }[];
+  /**
+   * The board's coulomb count, percent, one point per hour it logged one;
+   * lo/hi the band a worst-case current offset could have carried it since
+   * the last re-anchor the phone knows of (absent once the channel is zeroed,
+   * or with no rated capacity).
+   */
+  counted: { t: number; v: number; lo?: number; hi?: number }[];
+  /** Resting readings (4 h+) on the chemistry curve, percent; `settled` at 12 h or more. */
+  rested: { t: number; v: number; volts: number; settled: boolean }[];
+  /** The longest stretch, in hours, the count ran without a re-anchor the phone knows of; null without one. */
+  longestUnanchoredH: number | null;
 }
 
 /**
@@ -100,9 +116,13 @@ export interface SocHistory {
 export function socHistory(a: {
   raw: HourlySoc[];
   rollups: { hour_s: number; soc_avg: number | null }[];
-  anchors: (RestedAnchor & { tempC?: number | null })[];
+  anchors: RestedAnchor[];
   chemistry: unknown;
   sinceS: number;
+  /** When the board published a resting reading - each one re-anchors its count (DB.listBoardOcv epochs). */
+  reanchorsS?: number[];
+  ratedAh?: number | null;
+  zeroed?: number | boolean | null;
 }): SocHistory {
   const byHour = new Map<number, number>();
   // Rollups first, so an hour that still has its raw samples is read from those.
@@ -112,10 +132,32 @@ export function socHistory(a: {
   for (const r of a.raw) {
     if (Number.isFinite(r.soc) && r.hour_s >= a.sinceS) byHour.set(r.hour_s, r.soc);
   }
-  const counted = [...byHour.entries()]
+  const pts = [...byHour.entries()]
     .filter(([, s]) => s >= 0 && s <= 1)
-    .sort((x, y) => x[0] - y[0])
-    .map(([t, s]) => ({ t, v: Math.round(s * 1000) / 10 }));
+    .sort((x, y) => x[0] - y[0]);
+  // Re-anchors, ascending. Before the first one the phone knows of, the time
+  // since the window's first counted hour is a LOWER bound on the true age.
+  const re = (a.reanchorsS ?? []).filter(Number.isFinite).sort((x, y) => x - y);
+  const firstT = pts.length ? pts[0][0] : 0;
+  const lastAnchorAt = (t: number) => {
+    let at: number | null = null;
+    for (const x of re) { if (x <= t) at = x; else break; }
+    return at ?? firstT;
+  };
+  const band = !isZeroed(a.zeroed) && a.ratedAh != null && a.ratedAh > 0;
+  const counted: SocHistory['counted'] = pts.map(([t, s]) => {
+    const v = Math.round(s * 1000) / 10;
+    if (!band) return { t, v };
+    const mid = t + 1800;   // hour_s is the hour's start
+    const hours = Math.max(0, (mid - lastAnchorAt(mid)) / 3600);
+    const w = (CURRENT_OFFSET_WORST_CASE_A * hours / a.ratedAh!) * 100;
+    return { t, v, lo: Math.max(0, Math.round((v - w) * 10) / 10), hi: Math.min(100, Math.round((v + w) * 10) / 10) };
+  });
+  let longest: number | null = null;
+  if (re.length && pts.length) {
+    const inWin = [firstT, ...re.filter((x) => x > firstT && x <= pts[pts.length - 1][0]), pts[pts.length - 1][0] + 3600];
+    for (let i = 1; i < inWin.length; i++) longest = Math.max(longest ?? 0, (inWin[i] - inWin[i - 1]) / 3600);
+  }
 
   const seen = new Set<number>();
   const rested: SocHistory['rested'] = [];
@@ -124,10 +166,10 @@ export function socHistory(a: {
     const pct = impliedSocPct(x.volts, a.chemistry, x.tempC ?? null);
     if (pct == null) continue;
     seen.add(x.epochS);
-    rested.push({ t: x.epochS, v: pct, volts: x.volts });
+    rested.push({ t: x.epochS, v: pct, volts: x.volts, settled: (x.restedS ?? 0) >= TRUE_REST_S });
   }
   rested.sort((x, y) => x.t - y.t);
-  return { counted, rested };
+  return { counted, rested, longestUnanchoredH: longest == null ? null : Math.round(longest) };
 }
 
 /* ------------------------------------------------------------ captions */
@@ -135,18 +177,35 @@ export function socHistory(a: {
 const day = (t: number) => new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
 
 /**
- * Under the charge chart: what the line and the dots are, why the line steps,
- * and the current-channel caveat.
+ * Under the charge chart: what the line, its band and the dots are, and the
+ * current-channel caveat.
  */
 export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null | undefined): string {
   const parts: string[] = [];
-  parts.push(h.counted.length
-    ? "The line is the monitor's own coulomb count, averaged per hour; it breaks where nothing was logged. "
-      + 'The monitor resets it to its own 65-minute resting reading at every rest - a reading the app does not use as an anchor because it reads high - so the line steps at each rest.'
-    : 'The monitor logged no charge count in this window - it counts only once a resting reading has anchored it.');
-  parts.push(h.rested.length
-    ? `The ${h.rested.length === 1 ? 'dot is the settled resting reading' : `dots are the ${h.rested.length} settled resting readings`} (4 h or more after the engine stopped) on the chemistry curve at ${h.rested.length === 1 ? 'its' : 'their'} own temperature. Where the line and the dots disagree, trust the dots.`
-    : 'No settled resting reading (4 h or more after the engine stopped) in this window to check the count against.');
+  if (h.counted.length) {
+    parts.push("The line is the monitor's own coulomb count, averaged per hour - an estimate. It jumps when the monitor "
+      + 'anchors it to a resting reading of its own and drifts in between'
+      + (h.longestUnanchoredH != null && h.longestUnanchoredH >= 24
+        ? `; the longest stretch without one here was ${h.longestUnanchoredH} h.` : '.'));
+    if (h.counted.some((p) => p.lo != null)) {
+      parts.push(`The shaded band is how far a ${Math.round(CURRENT_OFFSET_WORST_CASE_A * 1000)} mA current offset `
+        + "(the amplifier's datasheet worst case) could have carried it since the last re-anchor this phone knows of. "
+        + "This board's measured offset has been larger on cool nights, so the true band is at least this wide.");
+    }
+  } else {
+    parts.push('The monitor logged no charge count in this window - it counts only once a resting reading has anchored it.');
+  }
+  const filled = h.rested.filter((r) => r.settled).length;
+  const hollow = h.rested.length - filled;
+  if (h.rested.length) {
+    parts.push([
+      filled ? `Filled dots: ${filled} resting reading${filled === 1 ? '' : 's'} 12 h or more after the engine stopped - the best measure of charge here.` : '',
+      hollow ? `Hollow dots: ${hollow} at 4-12 h, which still read high.` : '',
+      'Each is on the chemistry curve at its own temperature. Where the line and the dots disagree, trust the dots.',
+    ].filter(Boolean).join(' '));
+  } else {
+    parts.push('No resting reading (4 h or more after the engine stopped) in this window to check the count against.');
+  }
   const caveat = currentCaveat(zeroed);
   if (caveat && h.counted.length) parts.push(caveat);
   return parts.join(' ');
@@ -157,15 +216,21 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
  * and - the part that matters - whether the span is long enough for the line
  * to mean wear at all.
  */
-export function sohHistoryCaption(series: SohHistoryPoint[]): string {
+export function sohHistoryCaption(series: SohHistoryPoint[], o: { frozenLeftOut?: number } = {}): string {
   if (!series.length) return '';
   const first = series[0];
   const last = series[series.length - 1];
   const spanDays = (last.t - first.t) / 86400;
+  // ⚠️ NO ARRHENIUS SPREAD (data review 2026-10-20 4.4): on board temperature
+  // its scatter was 13.9 % against 2.6 % for the CDR curve, so drawing it as a
+  // plausible edge of the health figure was drawing noise.
   const parts = [
-    `Health as the headline stood after each usable crank: ${series.length} points, ${day(first.t)} to ${day(last.t)}, each the median of up to ten cranks.`,
-    'The shaded spread is the two temperature curves (the line is the CDR curve the headline uses, the other edge Arrhenius) - both fed engine-bay air, not the electrolyte.',
+    `Health as the headline stood after each usable crank: ${series.length} points, ${day(first.t)} to ${day(last.t)}, each the median of up to ten cranks on the CDR temperature curve, fed the monitor's board temperature (engine-bay air), not the battery's.`,
+    'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not wear.',
   ];
+  if (o.frozenLeftOut) {
+    parts.push(`${o.frozenLeftOut} start${o.frozenLeftOut === 1 ? ' is' : 's are'} left out: the monitor's temperature reading was stuck, so ${o.frozenLeftOut === 1 ? 'it' : 'they'} cannot be corrected to 25 °C.`);
+  }
   if (spanDays < WEAR_TREND_MIN_DAYS) {
     const n = Math.max(1, Math.round(spanDays));
     parts.push(`${spanDays < 1 ? 'Under a day' : `${n} day${n === 1 ? '' : 's'}`} of cranks is too short for this line to show wear: one crank's resistance scatters about ${Math.round(CRANK_R_UNCERTAINTY * 100)} %, more than a healthy battery ages in a year.`);

@@ -752,7 +752,8 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toContain('Other ways to predict it');
     // The board's frozen reading beside the tracking average, neither replacing the other.
     expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction/);
-    expect(flat).toMatch(/Tracking average, 10-min EMA 12\.\d{3} V/);
+    // 5 h after the engine stopped: the EMA is labelled still settling until 12 h (data review 2026-10-20 3.7).
+    expect(flat).toMatch(/Tracking average, 10-min EMA · still settling 12\.\d{3} V/);
     expect(flat).toMatch(/The tracking average is as of .*, 5\.0 h after the engine stopped\. It reads \d+ mV below the 65-minute reading\./);
   });
 
@@ -779,7 +780,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // 4-5 h: a drive seeded earlier in this file, an hour ago, ends the rest.
     expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log [45]\.\d h after the engine stopped/);
     expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V; the battery read \d+ mV lower later\./);
-    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA 12\.\d{3} V/);
+    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA · still settling 12\.\d{3} V/);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });

@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { historyAnchors } from '../../lib/crankAnchors';
+import { markFrozenTemps } from '../../lib/tempHealth';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { rinJumpFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
@@ -108,7 +109,7 @@ export default function VehicleScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const rows = await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null);
+    const rows = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
     setCranks(rows);
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
@@ -130,7 +131,7 @@ export default function VehicleScreen() {
     // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
     // cap cut the oldest points - the near-new end wear is judged against -
     // and the store's anchors only cover its newest 40 cranks (historyAnchors).
-    const all = await DB.listCranks(deviceId, 100_000, summary?.battery?.id ?? null);
+    const all = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 100_000, summary?.battery?.id ?? null));
     setHistoryAnchorRows(await historyAnchors(deviceId, all,
       (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS));
     setHistoryCranks(all);
@@ -192,10 +193,17 @@ export default function VehicleScreen() {
     cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
     baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: historyAnchorRows,
   }) : []), [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows]);
+  const hbAh = hb?.rated_ah ?? null;
+  const zeroedFlag = summary?.device?.zeroed ?? null;
+  // Every resting reading the board published re-anchors its count
+  // (firmware main.cpp setSoc on an OCV-method change): the band's clock.
+  const reanchorsS = useMemo(() => boardOcv.map((b) => b.epoch_s).filter((e) => e > 0), [boardOcv]);
   const socSeries = useMemo(() => socHistory({
     raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
     sinceS: Math.floor(Date.now() / 1000) - 30 * 86400,
-  }), [hourlySoc, socRollups, historyAnchorRows, hbChem]);
+    reanchorsS, ratedAh: hbAh, zeroed: zeroedFlag,
+  }), [hourlySoc, socRollups, historyAnchorRows, hbChem, reanchorsS, hbAh, zeroedFlag]);
+  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length, [historyCranks]);
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -919,16 +927,20 @@ export default function VehicleScreen() {
                 yMin={0}
                 yMax={100}
                 gapS={3 * 3600}
-                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.text }))}
+                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}) }))}
               />
               <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 14, height: 3, borderRadius: 2, backgroundColor: t.accent }} />
-                  <Caption>monitor's count</Caption>
+                  <Caption>monitor's count (estimate)</Caption>
+                </Row>
+                <Row gap={6} style={{ alignItems: 'center' }}>
+                  <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: t.text }} />
+                  <Caption>resting 12 h+</Caption>
                 </Row>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                  <Caption>settled resting reading</Caption>
+                  <Caption>resting 4-12 h (reads high)</Caption>
                 </Row>
               </Row>
               <Caption style={{ marginTop: space.sm }}>
@@ -942,22 +954,19 @@ export default function VehicleScreen() {
             <SectionHeader title="State of health over time" />
             <Card>
               <TrendChart
-                data={sohSeries.map((p) => ({
-                  t: p.t, v: p.soh * 100,
-                  ...(p.sohArrhenius != null ? { lo: Math.min(p.soh, p.sohArrhenius) * 100, hi: Math.max(p.soh, p.sohArrhenius) * 100 } : {}),
-                }))}
+                data={sohSeries.map((p) => ({ t: p.t, v: p.soh * 100 }))}
                 width={width - space.lg * 2 - space.lg * 2}
                 color={hc}
                 unit="%"
                 yMin={0}
-                yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.sohArrhenius ?? 0) * 100))}
+                yMax={Math.max(100, ...sohSeries.map((p) => p.soh * 100))}
                 bands={[
                   { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
                   { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
                 ]}
               />
               <Caption style={{ marginTop: space.sm }}>
-                {sohHistoryCaption(sohSeries)}
+                {sohHistoryCaption(sohSeries, { frozenLeftOut })}
               </Caption>
             </Card>
           </>

@@ -517,13 +517,20 @@ export function internalResistance(
  *     a crank the board could not measure is not one to put on a health trend.
  */
 export function resistanceTrendPoints(
-  cranks: Pick<CrankEvent, 'epochS' | 'vRest' | 'vMin' | 'iPeak' | 'rInt'>[]
+  cranks: Pick<CrankEvent, 'epochS' | 'vRest' | 'vMin' | 'iPeak' | 'rInt' | 'flags'>[]
     & Partial<Pick<CrankEvent, 'iAtVmin'>>[],
 ): { t: number; v: number }[] {
   const out: { t: number; v: number }[] = [];
   for (const c of cranks) {
     if (c.epochS == null || !Number.isFinite(c.epochS) || c.epochS <= 0) continue;
     if (measuredRInt(c.rInt) == null) continue;
+    // ⚠️ NOT A START, NOT A DISCHARGE (data review 2026-10-20 4.2). #79-84
+    // sat at the +1200 A rail - current INTO the battery - and plotted at
+    // 0.64-0.72 mOhm, a seventh of every real crank. A start draws current
+    // out of the battery; NO_START and CURRENT_CLIPPED are not measurements.
+    if (c.flags & (CFlag.NO_START | CFlag.CURRENT_CLIPPED)) continue;
+    const iAt = c.iAtVmin ?? c.iPeak;
+    if (!(iAt < 0)) continue;
     const r = internalResistance(c);
     if (r == null || !Number.isFinite(r) || r <= 0) continue;
     out.push({ t: c.epochS, v: r * 1000 });
@@ -771,7 +778,9 @@ export type MeasurementRefusal =
   | { reason: 'no-start' }
   | { reason: 'rest-uncertain' }
   | { reason: 'rest-too-low'; vRest: number }
+  | { reason: 'current-clipped' }
   | { reason: 'no-temperature' }
+  | { reason: 'temp-frozen' }
   | { reason: 'below-soc-gate'; socPct: number };
 
 /**
@@ -796,6 +805,8 @@ export interface RestedAnchor {
   volts: number;
   /** The reading's own temperature, when the row had one: for turning it into a charge (history.ts). */
   tempC?: number | null;
+  /** How long it had rested when read, when known: 12 h+ is the settled tier (history.ts). */
+  restedS?: number | null;
 }
 
 /** Stored predictions are not true rests; never borrow a previous battery's anchor. */
@@ -806,7 +817,11 @@ export function qualifiedRestedAnchors(
   return rows.filter((r) => Number.isFinite(r.epoch_s) && r.epoch_s > 0
     && Number.isFinite(r.volts) && (r.rested_s ?? 0) >= SETTLED_REST_S
     && (batteryStartS == null || r.epoch_s >= batteryStartS))
-    .map((r) => ({ epochS: r.epoch_s, volts: r.volts, ...(r.temp_c != null && Number.isFinite(r.temp_c) ? { tempC: r.temp_c } : {}) }));
+    .map((r) => ({
+      epochS: r.epoch_s, volts: r.volts,
+      ...(r.temp_c != null && Number.isFinite(r.temp_c) ? { tempC: r.temp_c } : {}),
+      ...(r.rested_s != null && Number.isFinite(r.rested_s) ? { restedS: r.rested_s } : {}),
+    }));
 }
 
 /**
@@ -848,6 +863,11 @@ export function measurementRefusal(c: CrankEvent, chemArg?: unknown, lastRestedV
   if (chem == null) return { reason: 'chemistry-unknown' };
   if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
   if (c.flags & CFlag.REST_UNCERTAIN) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
+  // ⚠️ A CLIPPED CURRENT UNDERSTATES dI, SO R READS HIGH (data review
+  // 2026-10-20 4.6: the firmware's comment has the sign backwards). The six
+  // records carrying it so far (#79-84, a front-end fault at the +1200 A rail)
+  // were also NO_START; a real clipped crank is refused the same way.
+  if (c.flags & CFlag.CURRENT_CLIPPED) return { reason: 'current-clipped' };
   // SAMPLES_LOST is deliberately NOT a gate - see the note under CFLAG_SAMPLES_LOST.
   if (c.vRest < MIN_REST_V) return { reason: 'rest-too-low', vRest: c.vRest };
   // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
@@ -855,6 +875,10 @@ export function measurementRefusal(c: CrankEvent, chemArg?: unknown, lastRestedV
   // crank - up to 1.55x wrong at -20 C - and published a health figure with
   // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
   // same crank; so does this. Cranks that CAN be graded still are.
+  // ⚠️ A FROZEN SENSOR IS NO TEMPERATURE EITHER (data review 2026-10-20 5.1):
+  // 733a read 19.625 C for 55 h through six drives, flagged valid, and fed
+  // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks.
+  if (c.tempFrozen) return { reason: 'temp-frozen' };
   if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
   // ⚠️ R3: gate on the last TRUE rest, not vRest, when one is available and
   // HIGHER - a key-on load can only pull vRest down, so a stale anchor lower
@@ -888,6 +912,10 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
       return `The board flagged this crank REST_UNCERTAIN: it was not sure the battery was at rest before the crank, so the resistance it measured is soft. ${tail}`;
     case 'rest-too-low':
       return `This crank rested at only ${r.vRest.toFixed(2)} V before the start, below the ${MIN_REST_V.toFixed(1)} V at which a resting voltage can be read as charge at all. ${tail}`;
+    case 'current-clipped':
+      return `The board flagged this crank CURRENT_CLIPPED: the current ran past what the amplifier can measure, so the current is understated and the resistance reads high. ${tail}`;
+    case 'temp-frozen':
+      return `The monitor's temperature reading was stuck at this crank's value for hours, through drives, so it is not a measurement - this crank cannot be normalised to 25 °C. Power-cycling the monitor may bring the sensor back. ${tail}`;
     case 'no-temperature':
       return `No temperature was recorded with this crank, so it cannot be normalised to 25 °C and is not a health measurement — resistance moves up to 1.55× with temperature, and assuming 25 °C would be inventing that correction. ${tail}`;
     case 'below-soc-gate':

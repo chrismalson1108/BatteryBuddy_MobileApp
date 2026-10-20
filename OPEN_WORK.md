@@ -19,12 +19,58 @@ section Z for the current state.
 
 ---
 
-## E2. Asked for by Chris, 2026-10-20 (not yet built)
+## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
+
+Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each
+adversarially verified, plus a completeness critic). Headlines:
+
+- **The temperature sensor on 733a is frozen** at 19.625 C since 10-18
+  11:08Z, still flagged TEMP_VALID; cranks #85 onward and the 10-19 12-hour
+  OCV carry it. Unproven cause (sensor stopped converting, or `read_r16`
+  returning a stale buffer). **Needs Chris: power-cycle the board.**
+- **Health about 66 % = on the replace line, undetermined.** 95 % CI on the
+  median 64.6-66.1 %; the CCA derate alone spans 55-79 %. **End of life: not
+  enough data** - +30.5 +/- 17.2 %/yr per crank, not significant; resolving
+  10 %/yr needs 66-83 clean days (mid/late December at the earliest), and the
+  clock is paused while the sensor is frozen.
+- **SoC is not defensible yet:** 12-hour readings corrected the published
+  count by -14.1..+7.6 points; the unzeroed offset tracks board temperature at
+  about 11 mA/C (r = 0.95).
+- **OCV:** refusing the 65-minute fit is right on this car (35 of 37 refused;
+  the refused values read 130-397 mV high); 4 h is not settled.
+- **Arrhenius is rejected on board temperature** (scatter 13.9 % vs 2.6 %).
+
+Built (branch cc/20261020-data-review-fixes): frozen-temperature refusal
+(`domain/frozenTemp.ts`, `lib/tempHealth.ts`, measurementRefusal
+'temp-frozen' - may move the headline into 'replace', which is the honest
+result); CURRENT_CLIPPED refused; the resistance chart drops NO_START,
+CURRENT_CLIPPED and non-discharge records (#79-84 plotted at 0.64-0.72 mOhm)
+and no longer says "wearing out" on a day count; the SoC history caption no
+longer claims a reset at every rest, the count carries a band widening with
+time since the last re-anchor, dots split 12 h+ (filled) from 4-12 h
+(hollow, reads high); the SoH history drops the Arrhenius spread and says
+the 0.29 capture step and frozen starts; the EMA's "settled" moves to 12 h.
+Firmware stuck-sensor detector + `read_r16` fix + config console command:
+separate firmware PR.
+
+Not built (each needs a decision or Chris; see report section 7): zero +
+clamp reading (P0), DMM + `cal volts` (P0), current tempco `cal itc`,
+firmware integration/CrankGate sign fixes, stopping setSoc on 65-minute
+results, coulomb learning fixes, tightening "Confirmed at 4 h" app-wide
+(SETTLED_REST_S), SoH band hysteresis / "at threshold" state, demoting
+Arrhenius from the headline range, one EOL trend function for both screens
+(the vehicle screen's two-point r0PerDay can publish from 14 days), firmware
+version stamped on each crank row, the SAMPLES_LOST firmware gate,
+temperature-alert wording, a battery-temperature estimate, winter grading,
+rest-clock definitions, OCV persistence. #22 (nulling cloud r_int) is
+dropped: it would overwrite raw data.
+
+## E2. Asked for by Chris, 2026-10-20 (1 and 2 built; see E3)
 
 1. **Data review across everything recorded**: coulomb counting, OCV, cranks,
    temperature now the weather is cooling. Is there enough data for end of
    life and the health trend, and what should change in the algorithms?
-   Findings go in this file when done.
+   DONE - see E3.
 2. **State of charge over time and state of health over time**, as charts in
    the app. BUILT (branch cc/20261020-soc-soh-history): `src/domain/history.ts`
    + two cards on the vehicle screen. Health = computeSoh re-run after each
