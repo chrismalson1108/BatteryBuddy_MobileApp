@@ -1,0 +1,92 @@
+/**
+ * State-of-charge methods, side by side. Split verbatim out of methods.ts
+ * (B0.2 SEAMS); methods.ts re-exports everything here, so importers keep the
+ * barrel path.
+ */
+
+import { isChemistry, socFromOcv, socFromOcvCdrLine } from './chemistry';
+import { CHEMISTRY_LABEL, type Chemistry } from '../device/contract';
+import { fmtAge, type MethodResult } from './methodsCore';
+
+/* ------------------------------------------------------------------ *
+ * State of charge
+ * ------------------------------------------------------------------ */
+
+export interface SocInputs {
+  /** Continuous coulomb count, percent - already gated on `anchored` by the caller. */
+  coulombPct: number | null;
+  /**
+   * Which integrator produced coulombPct. The board's and the phone's are
+   * different accumulators, and after D1 they anchor on the SAME curve, so a
+   * gap between them is coulomb drift, not method drift - but only if the
+   * screen says which one it is printing.
+   */
+  coulombSource: 'device' | 'app' | null;
+  /** Most recent SETTLED open-circuit voltage, volts. */
+  restedOcv: number | null;
+  /** Board temperature when restedOcv was taken; null reads as 25 C. */
+  restedOcvTempC: number | null;
+  /** How old restedOcv is, seconds, so the row can say "measured 3 days ago". */
+  restedOcvAgeS?: number | null;
+  /** Terminal voltage right now - not rested, and that is the point. */
+  liveVolts: number | null;
+  liveTempC: number | null;
+  /** The battery's chemistry; every voltage row maps through its own curve. */
+  chemistry: Chemistry;
+}
+
+/**
+ * ⚠️ THERE IS NO socFromOcv IN THIS FILE ANY MORE. It carried a hand-copied
+ * 11.82-12.80 V line while chemistry.ts carried a table, so one scroll of the
+ * vehicle screen showed 82.6 % and 96 % for the same 12.63 V reading, both
+ * labelled as charge from resting voltage. Every voltage row now imports the
+ * one curve; the old line survives below as an explicitly superseded row.
+ */
+export function socMethods(i: SocInputs): MethodResult[] {
+  const chemOk = isChemistry(i.chemistry);
+  const pct = (v: number | null, tempC: number | null) =>
+    v != null && chemOk ? socFromOcv(v, i.chemistry, tempC ?? 25) * 100 : null;
+  const out: MethodResult[] = [
+    {
+      id: 'coulomb',
+      label: i.coulombSource === 'device' ? 'Coulomb counting (monitor)'
+        : i.coulombSource === 'app' ? 'Coulomb counting (phone)' : 'Coulomb counting',
+      basis: i.coulombSource === 'device'
+        ? 'The monitor’s own integrator: charge in and out since its last rested-voltage anchor. Since firmware 0.28 it anchors on the same BCI curve as the rows below; before that on the superseded CDR line.'
+        : 'The phone’s integrator: charge in and out, corrected against rested voltage on the BCI curve.',
+      caveat: i.coulombPct == null
+        ? 'Not anchored yet - the battery has not rested long enough for a measurement, so there is no charge figure to drift from.'
+        : 'Drifts between corrections; needs the monitor to have been powered throughout. The current channel’s zero offset integrates straight into it.',
+      value: i.coulombPct,
+      unit: '%',
+      primary: true,
+    },
+    {
+      id: 'ocv',
+      label: 'Rested voltage (BCI curve, 25 °C-corrected)',
+      basis: `BCI resting-voltage table for this chemistry${chemOk ? ` (${CHEMISTRY_LABEL[i.chemistry]})` : ''}, corrected to 25 °C at +1.3 mV/°C, applied to the newest reading taken after at least 65 minutes of rest.`,
+      caveat: !chemOk ? 'Battery chemistry is not one the app knows, so no curve applies.'
+        : i.restedOcv == null ? 'No settled resting reading recorded yet.'
+        : `Only valid at rest${i.restedOcvAgeS != null ? ` - measured ${fmtAge(i.restedOcvAgeS)}` : ''}; the car has been driven since, so this is what the charge WAS.`,
+      value: pct(i.restedOcv, i.restedOcvTempC),
+      unit: '%',
+    },
+    {
+      id: 'terminal',
+      label: 'Terminal voltage',
+      basis: 'The same BCI curve applied to the voltage right now, with no rest.',
+      caveat: 'Reads low under any load and high while charging. Shown to make that error visible, not to be trusted.',
+      value: pct(i.liveVolts, i.liveTempC),
+      unit: '%',
+    },
+    {
+      id: 'ocv-cdr-line',
+      label: 'CDR linear 11.82–12.80 V (superseded)',
+      basis: 'The CDR’s straight-line map on the same rested reading: no chemistry curve and no temperature correction. This is what firmware before 0.28 reports as the device’s own charge.',
+      caveat: 'Superseded by decision D1 (2026-10-01). Kept so the change of method is visible: the gap to the row above is the size of the correction, about 13 points at 12.63 V.',
+      value: i.restedOcv != null ? socFromOcvCdrLine(i.restedOcv) * 100 : null,
+      unit: '%',
+    },
+  ];
+  return out;
+}

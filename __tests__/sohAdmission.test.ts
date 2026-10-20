@@ -84,7 +84,10 @@ describe('Array.filter passes the index, which this signature survives', () => {
 
   it('[source-text] computeSoh and baselineFromCranks no longer call the filter point-free', () => {
     const fs = require('fs');
-    const src = fs.readFileSync(require.resolve('../src/domain/estimation.ts'), 'utf8');
+    // B0.2 SEAMS: estimation.ts is a barrel; computeSoh and baselineFromCranks
+    // now live in sohEstimation.ts, so read the barrel and both halves.
+    const src = ['estimation', 'socEstimation', 'sohEstimation']
+      .map((m) => fs.readFileSync(require.resolve(`../src/domain/${m}.ts`), 'utf8')).join('\n');
     expect(src).not.toMatch(/\.filter\(isMeasurementGrade\)/);
   });
 
