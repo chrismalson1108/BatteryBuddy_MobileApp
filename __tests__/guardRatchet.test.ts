@@ -36,7 +36,9 @@
  *   - Loosening: needs a SEPARATE commit whose message cites a decision
  *     recorded in OPEN_WORK.md. Prefer supersession: keep the old entry, add
  *     {supersededBy: <successor id>, stricterProof: {decision, argument,
- *     map?}}. The decision must name OPEN_WORK. When both entries share a
+ *     map?}}. The decision must cite an id recorded in OPEN_WORK.md
+ *     ("OPEN_WORK.md D54: ..."; checked against the file, ranges such as
+ *     "D51-D53" included); a bare "OPEN_WORK" cites nothing. When both entries share a
  *     looserIs the successor's value is checked mechanically to be at least as
  *     strict (with `map` renaming list elements, e.g. a refusal reason
  *     'temp-frozen' -> 'dq-temperature'); otherwise `argument` carries the
@@ -47,10 +49,36 @@
  * crank record on both boards (105) and the 96 quiet stretches of 65 min or
  * more on 733a from the 2026-10-20 data review - judged by today's code.
  * They say nothing about whether a verdict is right, only that a refused one
- * stays refused.
+ * stays refused. Every input is pinned by hash (verdict.inputsDigest), so a
+ * vector cannot be nudged to stay refused under a loosened gate without a
+ * visible lock change.
+ *
+ * WHAT THIS RATCHET DOES NOT SEE. It reads APP code only. The firmware's
+ * guards (est::sohGate, kMinSocForSoh, kSohRejectCflags, the OcvWindows.h and
+ * CrankGate constants) live in Senior-Design-2336-BatteryBuddy and are guarded
+ * only by the firmware's own host tests and the shared wire/real-data vectors
+ * (B2.4 adds a firmware mirror of this ratchet).
  */
-import { writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+/*
+ * The R3 pre-crank log path reads the board's log through src/db. Here that
+ * read is served from fixture rows (the real 26 h logs before the four real
+ * below-gate cranks, and the synthetic R3 vectors), so the LIVE
+ * preCrankLogAnchors -> buildRests -> preCrankRestReading path is judged.
+ */
+type MockRow = { epoch_s: number; volts: number; amps: number; temp_c: number | null };
+const mockLogs: Record<string, MockRow[]> = {};
+const mockReads: { dev: string; from: number; to: number; n: number }[] = [];
+jest.mock('../src/db', () => ({
+  listSamples: async (dev: string, from: number, to: number) => {
+    const rows = (mockLogs[dev] ?? []).filter((r) => r.epoch_s >= from && r.epoch_s <= to);
+    mockReads.push({ dev, from, to, n: rows.length });
+    return rows;
+  },
+}));
 
 import LOCK_JSON from './fixtures/guardRatchet.lock.json';
 import VEC_JSON from './fixtures/guardRatchet.vectors.json';
@@ -71,9 +99,13 @@ import {
 } from '../src/domain/alerts';
 import { cdrWorkings, looksLikeRelaxation } from '../src/domain/ocvFit';
 import {
-  boardVerdict, buildRests, type BoardOcv, type BoardRead, type RestLogRow, type StoredOcv,
+  boardVerdict, buildRests, preCrankRestReading, type BoardOcv, type BoardRead, type RestLogRow, type StoredOcv,
 } from '../src/domain/restReadings';
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
+import { ocvFromSoc } from '../src/domain/chemistry';
+import { preCrankLogAnchors } from '../src/lib/crankAnchors';
+
+const OPEN_WORK_TEXT = readFileSync(join(__dirname, '..', 'OPEN_WORK.md'), 'utf8');
 
 /* ------------------------------------------------------------ the engine */
 
@@ -81,7 +113,7 @@ type LooserIs = 'higher' | 'lower' | 'narrower' | 'wider' | 'removed' | 'any-cha
 const LOOSER_IS: readonly LooserIs[] = ['higher', 'lower', 'narrower', 'wider', 'removed', 'any-change'];
 
 interface StricterProof {
-  /** The OPEN_WORK.md decision that allows the change. Must name OPEN_WORK. */
+  /** The OPEN_WORK.md decision that allows the change: "OPEN_WORK.md <id>: ...", the id recorded in that file. */
   decision: string;
   /** Why the successor is at least as strict; required when it cannot be checked mechanically. */
   argument: string;
@@ -176,11 +208,37 @@ function malformed(lock: LockEntry[]): Violation[] {
  * successor must exist, the change must cite an OPEN_WORK decision, and the
  * successor must be at least as strict.
  */
-function supersession(e: LockEntry, byId: Map<string, LockEntry>): Violation[] {
+/**
+ * The decision id a stricterProof cites ("OPEN_WORK.md D54: ..." -> "D54"),
+ * if it occurs in OPEN_WORK.md as a whole id or inside a range such as
+ * "D51-D53". Bare "OPEN_WORK" cites nothing.
+ */
+function citedDecision(decision: unknown, openWork: string): string | null {
+  if (typeof decision !== 'string') return null;
+  const m = /OPEN_WORK(?:\.md)?[\s,:]+(?:section\s+)?([A-Z]+\d+(?:\.\d+)*)/.exec(decision);
+  if (!m) return null;
+  const id = m[1];
+  const esc = id.replace(/\./g, '\\.');
+  if (new RegExp(`(^|[^A-Za-z0-9.])${esc}(?![0-9])`).test(openWork)) return id;
+  // Inside a range "D51-D53" (same prefix, plain number).
+  const pm = /^([A-Z]+)(\d+)$/.exec(id);
+  if (pm) {
+    const re = new RegExp(`(?:^|[^A-Za-z0-9])${pm[1]}(\\d+)\\s*[-–]\\s*${pm[1]}?(\\d+)(?![0-9])`, 'g');
+    for (let r = re.exec(openWork); r; r = re.exec(openWork)) {
+      const n = Number(pm[2]);
+      if (n >= Number(r[1]) && n <= Number(r[2])) return id;
+    }
+  }
+  return null;
+}
+
+function supersession(e: LockEntry, byId: Map<string, LockEntry>, openWork: string): Violation[] {
   const out: Violation[] = [];
   const bad = (detail: string) => out.push({ id: e.id, kind: 'supersession', detail });
   const p = e.stricterProof;
-  if (!p || typeof p.decision !== 'string' || !/OPEN_WORK/.test(p.decision)) bad('stricterProof.decision must cite a decision recorded in OPEN_WORK.md');
+  if (!p || citedDecision(p.decision, openWork) == null) {
+    bad('stricterProof.decision must cite a decision id recorded in OPEN_WORK.md ("OPEN_WORK.md <id>: ...")');
+  }
   // Follow the chain to a live entry; a cycle never reaches one.
   const chain = new Set<string>([e.id]);
   let s = e.supersededBy ? byId.get(e.supersededBy) : undefined;
@@ -208,11 +266,11 @@ function supersession(e: LockEntry, byId: Map<string, LockEntry>): Violation[] {
  * The violations, given the live value of every entry. Pure.
  * `current[id] === undefined` means the export or probe no longer exists.
  */
-function checkRatchet(lock: LockEntry[], current: Record<string, unknown>): Violation[] {
+function checkRatchet(lock: LockEntry[], current: Record<string, unknown>, openWork: string = OPEN_WORK_TEXT): Violation[] {
   const out = malformed(lock);
   const byId = new Map(lock.map((e) => [e.id, e]));
   for (const e of lock) {
-    if (e.supersededBy != null) { out.push(...supersession(e, byId)); continue; }
+    if (e.supersededBy != null) { out.push(...supersession(e, byId, openWork)); continue; }
     if (!LOOSER_IS.includes(e.looserIs)) continue;
     const cur = current[e.id];
     if (cur === undefined) {
@@ -221,7 +279,10 @@ function checkRatchet(lock: LockEntry[], current: Record<string, unknown>): Viol
       const lost = e.looserIs === 'removed' && Array.isArray(cur) && Array.isArray(e.value)
         ? ` - lost: ${e.value.filter((x) => !new Set(cur.map(key)).has(key(x))).map((x) => key(x)).join(', ')}`
         : '';
-      out.push({ id: e.id, kind: 'looser', detail: `locked ${key(e.value)}, now ${key(cur)} (looser is ${e.looserIs})${lost}` });
+      // A long list (the digest, a verdict set) is reported by what it lost, not printed whole.
+      const long = Array.isArray(e.value) && e.value.length > 20;
+      const what = long ? `${(e.value as unknown[]).length} locked, ${Array.isArray(cur) ? cur.length : key(cur)} now` : `locked ${key(e.value)}, now ${key(cur)}`;
+      out.push({ id: e.id, kind: 'looser', detail: `${what} (looser is ${e.looserIs})${lost}` });
     }
   }
   return out;
@@ -231,7 +292,14 @@ function checkRatchet(lock: LockEntry[], current: Record<string, unknown>): Viol
 function ratchetTightenings(lock: LockEntry[], current: Record<string, unknown>): string[] {
   return lock
     .filter((e) => e.supersededBy == null && current[e.id] !== undefined && isTighter(e.looserIs, e.value, current[e.id]))
-    .map((e) => `${e.id}: locked ${key(e.value)}, now ${key(current[e.id])} - tighten the lock`);
+    .map((e) => {
+      const cur = current[e.id];
+      if (e.looserIs === 'removed' && Array.isArray(cur) && Array.isArray(e.value)) {
+        const had = new Set(e.value.map(key));
+        return `${e.id}: the code adds ${cur.filter((x) => !had.has(key(x))).map(key).join(', ')} - tighten the lock`;
+      }
+      return `${e.id}: locked ${key(e.value)}, now ${key(cur)} - tighten the lock`;
+    });
 }
 
 /* -------------------------------------------- probes: behaviour as values */
@@ -362,8 +430,16 @@ const REFUSAL_PROBES: Record<string, [CrankEvent, unknown]> = {
  * restedVoltsBefore -> measurementRefusal.
  */
 const LOW = crank({ vRest: 12.0, epochS: NOW });
-const row = (ageS: number, volts: number, restedS: number | null) =>
-  ({ epoch_s: NOW - ageS, volts, rested_s: restedS, temp_c: 20 });
+const row = (ageS: number, volts: number, restedS: number | null, tempC = 20) =>
+  ({ epoch_s: NOW - ageS, volts, rested_s: restedS, temp_c: tempC });
+/**
+ * C22(b)'s named example, the B3.3 anchor-temperature swap: an anchor read at
+ * 5 C, offered to a 45 C crank, 10 mV over the 70 % point at 25 C. Today the
+ * gate converts the anchor at the CRANK's temperature (45 C -> 68 %, refused);
+ * converting it at its own 5 C would lift it over 70 %. That swap changes a
+ * gate input, not a constant, and must be a reviewed supersession.
+ */
+const COLD_ANCHOR_V = ocvFromSoc(0.70, Chemistry.Flooded, 25) + 0.010;
 const GATE_INPUT_VECTORS: Record<string, { c: CrankEvent; rows: ReturnType<typeof row>[]; batteryStartS?: number }> = {
   'anchor-13h-old': { c: LOW, rows: [row(13 * 3600, 12.70, 43200)] },
   'anchor-after-crank': { c: LOW, rows: [row(-600, 12.70, 43200)] },
@@ -376,7 +452,45 @@ const GATE_INPUT_VECTORS: Record<string, { c: CrankEvent; rows: ReturnType<typeo
   'anchor-on-rest-uncertain': { c: { ...LOW, flags: CFlag.TEMP_VALID | CFlag.REST_UNCERTAIN }, rows: [row(2 * 3600, 12.70, 43200)] },
   'anchor-on-no-start': { c: { ...LOW, flags: CFlag.TEMP_VALID | CFlag.NO_START }, rows: [row(2 * 3600, 12.70, 43200)] },
   'anchor-also-low': { c: LOW, rows: [row(2 * 3600, 12.05, 43200)] },
+  'anchor-colder-than-crank-near-gate': { c: { ...LOW, tempC: 45 }, rows: [row(2 * 3600, COLD_ANCHOR_V, 43200, 5)] },
 };
+
+/**
+ * The R3 pre-crank LOG path (C22(b), the half the stored rows cannot cover):
+ * a below-gate crank whose own log is built so that exactly one of
+ * preCrankRestReading's conditions refuses it. Each runs the whole path
+ * refreshFleet / historyAnchors run: listSamples (26 h) -> buildRests ->
+ * preCrankRestReading -> restedVoltsBefore -> measurementRefusal, through the
+ * live preCrankLogAnchors. The quiet rest reads 12.70-12.75 V, far over the
+ * gate, so whichever condition is dropped lets the crank through.
+ */
+const R3_CRANK_S = NOW;
+function r3Log(spec: { quietS: number; endsBeforeCrankS: number; engineAfterS?: number }): MockRow[] {
+  const out: MockRow[] = [];
+  const quietEnd = R3_CRANK_S - spec.endsBeforeCrankS - (spec.engineAfterS ?? 0);
+  const quietStart = quietEnd - spec.quietS;
+  for (let t = quietStart - 600; t < quietStart; t += 60) out.push({ epoch_s: t, volts: 14.2, amps: 15, temp_c: 20 });
+  for (let t = quietStart; t <= quietEnd; t += 60) {
+    out.push({ epoch_s: t, volts: Math.round((12.70 + 0.05 * Math.exp(-(t - quietStart) / 3600)) * 1e4) / 1e4, amps: -0.02, temp_c: 20 });
+  }
+  if (spec.engineAfterS) {
+    for (let t = quietEnd + 60; t <= quietEnd + spec.engineAfterS; t += 60) out.push({ epoch_s: t, volts: 14.2, amps: 15, temp_c: 20 });
+  }
+  return out;
+}
+const R3_VECTORS: Record<string, MockRow[]> = {
+  // Construction control, NOT pinned: 8 h quiet up to 60 s before the key. Lifted today.
+  'r3-control-8h-60s': r3Log({ quietS: 8 * 3600, endsBeforeCrankS: 60 }),
+  // A settled, direct reading of the rest the crank ended - but 3 h + 60 s before it (PRE_CRANK_MAX_GAP_S).
+  'r3-gap-3h-plus-60s': r3Log({ quietS: 8 * 3600, endsBeforeCrankS: 3 * 3600 + 60 }),
+  // The rest is only 3.5 h long, so its reading is not 'direct' (SETTLED_REST_S).
+  'r3-rest-3.5h-not-direct': r3Log({ quietS: 3.5 * 3600, endsBeforeCrankS: 60 }),
+  // An 8 h rest closed by the engine 30 min before the crank: not the rest the crank ended (ongoing).
+  'r3-rest-ended-by-engine': r3Log({ quietS: 8 * 3600, endsBeforeCrankS: 20 * 60, engineAfterS: 10 * 60 }),
+};
+const R3_CONTROL = 'r3-control-8h-60s';
+const r3Crank = (i: number) => crank({ seq: 1000 + i, vRest: 12.0, epochS: R3_CRANK_S });
+for (const [id, log] of Object.entries(R3_VECTORS)) mockLogs[`r3:${id}`] = log;
 const gateWithRows = (g: (typeof GATE_INPUT_VECTORS)[string]) =>
   measurementRefusal(g.c, Chemistry.Flooded, restedVoltsBefore(qualifiedRestedAnchors(g.rows, g.batteryStartS ?? null), g.c.epochS));
 
@@ -392,17 +506,59 @@ interface Vectors {
   cranks: VecCrank[];
   anchors: Record<string, { stored: { epoch_s: number; volts: number; rested_s: number | null; temp_c: number | null }[]; log: RestedAnchor[] }>;
   stretches: VecStretch[];
+  /** The raw 26 h logs before the real below-gate cranks, for the live R3 path. */
+  r3logs: Record<string, LogTuple[]>;
 }
 const VEC = VEC_JSON as unknown as Vectors;
+for (const [dev, rows] of Object.entries(VEC.r3logs)) {
+  mockLogs[dev] = rows.map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
+}
 
 const vecCrank = (v: VecCrank): CrankEvent => crank({
   seq: v.seq, epochS: v.epochS, vRest: v.vRest, vMin: v.vMin, iPeak: v.iPeak, iAtVmin: v.iAtVmin,
   rInt: measuredRInt(v.rInt), tempC: v.tempC, flags: v.flags, ...(v.tempFrozen ? { tempFrozen: true } : {}),
 });
-/** refreshFleet / historyAnchors: stored rows through qualifiedRestedAnchors, plus the pinned pre-crank log anchors. */
-const anchorsOf = (dev: string): RestedAnchor[] =>
+
+/**
+ * Live pre-crank log anchors per device, filled by precomputeAsync(): the
+ * app's own preCrankLogAnchors over VEC.r3logs, given the stored and pinned
+ * anchors as `have` (so, as in the app, only cranks still below the gate are
+ * read - today the four whose logs are in r3logs).
+ */
+const LIVE_R3: Record<string, RestedAnchor[]> = {};
+/**
+ * refreshFleet / historyAnchors: stored rows through qualifiedRestedAnchors,
+ * the pinned pre-crank log anchors of cranks the gate admits, and the LIVE
+ * R3 anchors for the cranks it refuses.
+ */
+const pinnedAnchorsOf = (dev: string): RestedAnchor[] =>
   [...qualifiedRestedAnchors(VEC.anchors[dev].stored, null), ...VEC.anchors[dev].log];
+const anchorsOf = (dev: string): RestedAnchor[] => {
+  const live = LIVE_R3[dev];
+  if (!live) throw new Error(`live R3 anchors for ${dev} were not computed`);
+  return [...pinnedAnchorsOf(dev), ...live];
+};
 const crankGate = (v: VecCrank) => measurementRefusal(vecCrank(v), v.chemistry, restedVoltsBefore(anchorsOf(v.device), v.epochS));
+
+/** Results of the async (log-reading) probes, filled before resolveCurrent runs. */
+const ASYNC: Record<string, unknown> = {};
+
+async function precomputeAsync(): Promise<void> {
+  for (const dev of Object.keys(VEC.anchors)) {
+    const cranks = VEC.cranks.filter((v) => v.device === dev).map(vecCrank)
+      .sort((a, b) => (b.epochS ?? 0) - (a.epochS ?? 0));
+    const chem = VEC.cranks.find((v) => v.device === dev)!.chemistry as Chemistry;
+    LIVE_R3[dev] = await preCrankLogAnchors(dev, cranks, chem, pinnedAnchorsOf(dev), Infinity);
+  }
+  const r3: { id: string; accepted: boolean }[] = [];
+  let i = 0;
+  for (const id of Object.keys(R3_VECTORS)) {
+    const c = r3Crank(i++);
+    const anchors = await preCrankLogAnchors(`r3:${id}`, [c], Chemistry.Flooded, [], Infinity);
+    r3.push({ id, accepted: measurementRefusal(c, Chemistry.Flooded, restedVoltsBefore(anchors, c.epochS)) == null });
+  }
+  ASYNC.r3 = r3;
+}
 
 /** Three window means as the minimal rest cdrWorkings averages back to exactly those means. */
 const triplePoints = ([v0, v1, v2]: [number, number, number]) =>
@@ -432,6 +588,41 @@ function fixtureReadings65(): { id: string; accepted: boolean }[] {
 }
 
 const refusedIds = (xs: { id: string; accepted: boolean }[]) => xs.filter((x) => !x.accepted).map((x) => x.id).sort();
+
+/** JSON with object keys sorted at every depth: the same value always hashes the same. */
+function canonical(x: unknown): string {
+  if (Array.isArray(x)) return `[${x.map(canonical).join(',')}]`;
+  if (x && typeof x === 'object') {
+    return `{${Object.keys(x as object).sort().map((k) => `${JSON.stringify(k)}:${canonical((x as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(x);
+}
+const digest = (x: unknown) => createHash('sha256').update(canonical(x)).digest('hex').slice(0, 16);
+
+/**
+ * One `<kind>:<id>:<sha256/16>` element per input behind a verdict entry: each
+ * real crank, stretch, anchor set and log here, and each rest or board of the
+ * shared in-repo fixtures the verdicts also read. Pinned 'removed': editing or
+ * deleting an input loses its element (a violation even when every verdict is
+ * unchanged - the inputs cannot be nudged to keep a loosened gate green);
+ * appending one adds an element (a tightening).
+ */
+function inputsDigest(): string[] {
+  const out: string[] = [];
+  for (const c of VEC.cranks) out.push(`crank:${c.id}:${digest(c)}`);
+  for (const s of VEC.stretches) out.push(`stretch:${s.id}:${digest(s)}`);
+  for (const [dev, a] of Object.entries(VEC.anchors)) out.push(`anchors:${dev}:${digest(a)}`);
+  for (const [dev, l] of Object.entries(VEC.r3logs)) out.push(`r3log:${dev}:${digest(l)}`);
+  // The shared fixtures' data, not their _note prose.
+  const ema = EMA_RESTS as unknown as { rests: { endsCrankSeq: number }[] };
+  ema.rests.forEach((r, i) => out.push(`ocvEmaRests_733a:${i}/${r.endsCrankSeq}:${digest(r)}`));
+  for (const [k, v] of Object.entries(RESTS_1002 as unknown as Record<string, unknown>)) {
+    if (k !== '_note') out.push(`rests_2026-10-02:${k}:${digest(v)}`);
+  }
+  const fz = FROZEN_FIX as unknown as { cranks: unknown; log: unknown };
+  out.push(`frozenTemp_733a_2026-10-18:cranks:${digest(fz.cranks)}`, `frozenTemp_733a_2026-10-18:log:${digest(fz.log)}`);
+  return out.sort();
+}
 
 /** The behavioural measurements behind `probe` entries. Each returns the value the lock pins. */
 const PROBES: Record<string, () => unknown> = {
@@ -482,6 +673,8 @@ const PROBES: Record<string, () => unknown> = {
   'verdict.stretches.boardRules': () => refusedIds(VEC.stretches.map((s) => ({ id: s.id, accepted: boardVerdict(...s.raw).kind !== 'refused' }))),
   'verdict.stretches.cdr': () => refusedIds(VEC.stretches.map((s) => ({ id: s.id, accepted: cdrWorkings(triplePoints(s.raw), false).volts != null }))),
   'verdict.fixtureRests.readings65': () => refusedIds(fixtureReadings65()),
+  'soh.preCrankLogVectors': () => (Array.isArray(ASYNC.r3) ? refusedIds(ASYNC.r3 as { id: string; accepted: boolean }[]) : undefined),
+  'verdict.inputsDigest': () => inputsDigest(),
   'verdict.frozen.fixture': () => {
     const f = FROZEN_FIX as unknown as { cranks: { seq: number; epoch_s: number; temp_c: number }[]; log: LogTuple[] };
     const rows: TempRow[] = f.log.map(([epoch_s, volts, , temp_c]) => ({ epoch_s, volts, temp_c }));
@@ -528,12 +721,15 @@ function resolveCurrent(lock: LockEntry[]): Record<string, unknown> {
 /* --------------------------------------------------------------- tests */
 
 describe('the guard ratchet (B0.1)', () => {
-  const current = resolveCurrent(LOCK);
-
-  if (process.env.RATCHET_DUMP) {
-    // For a package adding entries: RATCHET_DUMP=/path npx jest guardRatchet writes every live value.
-    writeFileSync(process.env.RATCHET_DUMP, JSON.stringify(current, null, 1));
-  }
+  let current: Record<string, unknown> = {};
+  beforeAll(async () => {
+    await precomputeAsync();
+    current = resolveCurrent(LOCK);
+    if (process.env.RATCHET_DUMP) {
+      // For a package adding entries: RATCHET_DUMP=/path npx jest guardRatchet writes every live value.
+      writeFileSync(process.env.RATCHET_DUMP, JSON.stringify(current, null, 1));
+    }
+  });
 
   test('no guard has moved in its looser direction', () => {
     const v = checkRatchet(LOCK, current);
@@ -549,12 +745,49 @@ describe('the guard ratchet (B0.1)', () => {
   });
 
   test('the lock and the vectors file are not empty (a deleted lock is not a passing lock)', () => {
-    expect(LOCK.length).toBeGreaterThanOrEqual(40);
+    // The lock is append-only (a superseded entry stays), so it never shrinks.
+    expect(LOCK.length).toBeGreaterThanOrEqual(REQUIRED_IDS.length);
+    expect(REQUIRED_IDS.length).toBeGreaterThanOrEqual(63);
+    expect(new Set(REQUIRED_IDS).size).toBe(REQUIRED_IDS.length);
     expect(VEC.cranks).toHaveLength(105);
     expect(VEC.stretches).toHaveLength(96);
-    // Every guard the plan names for B0.1 is present (section 6, B0.1; C22).
+    // Every entry B0.1 added is present (section 6, B0.1; C22; the B0.1 review).
     const ids = new Set(LOCK.map((e) => e.id));
     for (const id of REQUIRED_IDS) expect(ids.has(id) ? id : `missing ${id}`).toBe(id);
+  });
+
+  test('the R3 vectors exercise the condition each one names (construction checks, not pins)', () => {
+    // If a deliberate TIGHTENING of R3 refuses the control, change the control
+    // here; the lock entry soh.preCrankLogVectors is what pins the refusals.
+    const r3 = ASYNC.r3 as { id: string; accepted: boolean }[];
+    expect(r3.find((x) => x.id === R3_CONTROL)?.accepted).toBe(true);
+    const rest = (id: string) => buildRests({ log: R3_VECTORS[id], board: [], stored: [], reads: [] })
+      .find((x) => x.hasLog && x.startS < R3_CRANK_S)!;
+    const gap = rest('r3-gap-3h-plus-60s');
+    expect([gap.ongoing, gap.best?.kind, R3_CRANK_S - (gap.best?.atS ?? 0)]).toEqual([true, 'direct', 3 * 3600 + 60]);
+    const short = rest('r3-rest-3.5h-not-direct');
+    expect(short.ongoing).toBe(true);
+    expect(short.best).not.toBeNull();
+    expect(short.best!.kind).not.toBe('direct');
+    expect(short.best!.volts).toBeGreaterThan(12.6);
+    const ended = rest('r3-rest-ended-by-engine');
+    expect([ended.ongoing, ended.endedByEngine, ended.best?.kind]).toEqual([false, true, 'direct']);
+    expect(R3_CRANK_S - ended.best!.atS).toBeLessThanOrEqual(3600);
+    // Each refused vector is refused by preCrankRestReading alone.
+    for (const id of ['r3-gap-3h-plus-60s', 'r3-rest-3.5h-not-direct', 'r3-rest-ended-by-engine']) {
+      expect(preCrankRestReading(buildRests({ log: R3_VECTORS[id], board: [], stored: [], reads: [] }), R3_CRANK_S)).toBeNull();
+    }
+  });
+
+  test('the four real below-gate cranks are judged through the live R3 path', () => {
+    // Construction: their 26 h logs were read and were not empty, so the
+    // verdict.cranks.healthGate refusals of 733a#4, 7402#4, #9, #10 come from
+    // the live preCrankLogAnchors, not from pinned output.
+    for (const id of ['733a#4', '7402#4', '7402#9', '7402#10']) {
+      const v = VEC.cranks.find((c) => c.id === id)!;
+      const read = mockReads.find((r) => r.dev === v.device && r.to === v.epochS - 1);
+      expect(read && read.n > 0 ? id : `${id}: log not read through preCrankLogAnchors`).toBe(id);
+    }
   });
 
   test('every real crank id and stretch id is unique', () => {
@@ -614,33 +847,54 @@ describe('checkRatchet semantics', () => {
     expect(ratchetTightenings([base({})], { x: 1 })).toEqual([]);
   });
 
+  // The decisions these synthetic entries cite, standing in for OPEN_WORK.md.
+  const OW = '### D98. a gate replaced\n- **D99.** a rename\nthe decisions D60-D62 taken together';
+  const chk = (lock: LockEntry[], cur: Record<string, unknown>) => checkRatchet(lock, cur, OW);
+
+  test('a decision is cited only by an id that OPEN_WORK.md records', () => {
+    expect(citedDecision('OPEN_WORK.md D99: rename', OW)).toBe('D99');
+    expect(citedDecision('OPEN_WORK D98', OW)).toBe('D98');
+    expect(citedDecision('OPEN_WORK.md D61: inside a range', OW)).toBe('D61');
+    expect(citedDecision('OPEN_WORK', OW)).toBeNull();
+    expect(citedDecision('OPEN_WORK.md', OW)).toBeNull();
+    expect(citedDecision('OPEN_WORK.md D97: not recorded', OW)).toBeNull();
+    expect(citedDecision('OPEN_WORK.md D9', OW)).toBeNull();      // D98/D99 do not cite D9
+    expect(citedDecision('OPEN_WORK.md D63', OW)).toBeNull();     // outside D60-D62
+    expect(citedDecision('D99', OW)).toBeNull();                  // must say where it is recorded
+    expect(citedDecision(undefined, OW)).toBeNull();
+    // The real file: E4 (this plan's request) is recorded there.
+    expect(citedDecision('OPEN_WORK.md E4', OPEN_WORK_TEXT)).toBe('E4');
+  });
+
   test('supersession: allowed only with an OPEN_WORK decision and a successor at least as strict', () => {
     const proof = { decision: 'OPEN_WORK.md D99: rename', argument: 'the same refusal under a new name, same inputs' };
     const old = base({ id: 'old', value: ['temp-frozen', 'no-start'], looserIs: 'removed', supersededBy: 'new', stricterProof: { ...proof, map: { 'temp-frozen': 'dq-temperature' } } });
     const ok = base({ id: 'new', value: ['dq-temperature', 'no-start'], looserIs: 'removed' });
-    expect(checkRatchet([old, ok], { new: ['dq-temperature', 'no-start'] })).toEqual([]);
+    expect(chk([old, ok], { new: ['dq-temperature', 'no-start'] })).toEqual([]);
     // The successor dropped a reason the old entry had.
     const weaker = base({ id: 'new', value: ['no-start'], looserIs: 'removed' });
-    expect(checkRatchet([old, weaker], { new: ['no-start'] }).map((v) => v.kind)).toEqual(['supersession']);
-    // No OPEN_WORK decision.
-    const noDecision = { ...old, stricterProof: { ...old.stricterProof!, decision: 'because' } };
-    expect(checkRatchet([noDecision, ok], { new: ['dq-temperature', 'no-start'] }).map((v) => v.kind)).toEqual(['supersession']);
+    expect(chk([old, weaker], { new: ['no-start'] }).map((v) => v.kind)).toEqual(['supersession']);
+    // No OPEN_WORK decision; a bare 'OPEN_WORK'; an id OPEN_WORK does not record.
+    for (const decision of ['because', 'OPEN_WORK', 'OPEN_WORK.md D97: never recorded']) {
+      const noDecision = { ...old, stricterProof: { ...old.stricterProof!, decision } };
+      expect(chk([noDecision, ok], { new: ['dq-temperature', 'no-start'] }).map((v) => v.kind)).toEqual(['supersession']);
+    }
     // A missing successor.
-    expect(checkRatchet([old], {}).map((v) => v.kind)).toEqual(['supersession']);
+    expect(chk([old], {}).map((v) => v.kind)).toEqual(['supersession']);
     // A numeric successor that is looser.
     const n0 = base({ id: 'n0', value: 10, looserIs: 'lower', supersededBy: 'n1', stricterProof: proof });
-    expect(checkRatchet([n0, base({ id: 'n1', value: 9, looserIs: 'lower' })], { n1: 9 }).map((v) => v.kind)).toEqual(['supersession']);
-    expect(checkRatchet([n0, base({ id: 'n1', value: 12, looserIs: 'lower' })], { n1: 12 })).toEqual([]);
+    expect(chk([n0, base({ id: 'n1', value: 9, looserIs: 'lower' })], { n1: 9 }).map((v) => v.kind)).toEqual(['supersession']);
+    expect(chk([n0, base({ id: 'n1', value: 12, looserIs: 'lower' })], { n1: 12 })).toEqual([]);
     // A removal (MONTHS_REMAINING_* replaced by something of another kind) needs the argument.
     const gone = base({ id: 'g', value: 90, looserIs: 'lower', supersededBy: 's', stricterProof: { decision: 'OPEN_WORK.md D98', argument: '' } });
     const succ = base({ id: 's', value: ['a'], looserIs: 'removed' });
-    expect(checkRatchet([gone, succ], { s: ['a'] }).map((v) => v.kind)).toEqual(['supersession']);
+    expect(chk([gone, succ], { s: ['a'] }).map((v) => v.kind)).toEqual(['supersession']);
     const argued = { ...gone, stricterProof: { decision: 'OPEN_WORK.md D98', argument: 'the interval gate refuses every case the span gate refused' } };
-    expect(checkRatchet([argued, succ], { s: ['a'] })).toEqual([]);
+    expect(chk([argued, succ], { s: ['a'] })).toEqual([]);
     // A cycle never reaches a live entry.
     const a = base({ id: 'a', supersededBy: 'b', stricterProof: proof });
     const b = base({ id: 'b', supersededBy: 'a', stricterProof: proof });
-    expect(checkRatchet([a, b], {}).some((v) => v.detail.includes('cycle'))).toBe(true);
+    expect(chk([a, b], {}).some((v) => v.detail.includes('cycle'))).toBe(true);
   });
 
   test('an export or probe that no longer resolves is missing, never a pass', () => {
@@ -700,20 +954,29 @@ function mutate(e: LockEntry): { looser: unknown; tighter: unknown } {
   }
 }
 
-/** The guards the plan names for B0.1 (section 6) and amendment C22. */
+/**
+ * Every entry B0.1 added - the guards the plan names (section 6) and C22, and
+ * those the B0.1 review added. The lock is append-only, so none may go.
+ * Later packages extend the lock, not this list.
+ */
 const REQUIRED_IDS = [
   'cdr.minFirstStepV', 'cdr.settledGrowthV', 'cdr.maxDecayRatio', 'cdr.maxTravelPastV2', 'cdr.windowsMin',
   'cdr.minLoggedPerWindow', 'cdr.plausibleBand',
   'rest.currentThresholdA', 'rest.minSeconds', 'rest.trueRestS', 'rest.settledRestS', 'rest.emaTauS',
-  'rest.wakePauseMaxS', 'rest.wakePauseMaxA',
+  'rest.wakePauseMaxS', 'rest.wakePauseMaxA', 'rest.preCrankMaxGapS',
   'soh.minSocForSoh', 'soh.minRestV', 'soh.crankFloorV', 'soh.refusalReasons', 'soh.refusalProbeVerdicts',
-  'frozen.runMinS', 'frozen.engineMinS', 'frozen.sameTempC',
+  'soh.anchorMaxAgeS', 'soh.gateInputVectors', 'soh.preCrankLogVectors',
+  'frozen.runMinS', 'frozen.engineMinS', 'frozen.sameTempC', 'verdict.frozen.fixture',
   'soh.minCranksForABand', 'soh.monthsRemainingMinCranks', 'soh.monthsRemainingMinSpanDays',
-  'soh.replaceBelow', 'soh.watchBelow',
-  'alerts.sohConfidenceGate', 'alerts.socConfidenceGate',
+  'soh.replaceBelow', 'soh.watchBelow', 'soh.wearTrendMinDays',
+  'alerts.sohConfidenceGate', 'alerts.socConfidenceGate', 'alerts.socRestedMinS', 'alerts.socLowBelow',
+  'alerts.socCriticalBelow', 'alerts.sohClearAbove', 'alerts.socClearAbove', 'alerts.parasiticClearBelowA',
+  'alerts.raiseVectors', 'alerts.neverRaiseVectors', 'alerts.holdOpenVectors',
   'bands.ccaDeratePlausible', 'bands.crankRUncertainty',
-  'draw.parasiticNormalA', 'draw.parasiticConcernA', 'draw.parasiticElevatedA',
-  'verdict.cranks.healthGate', 'verdict.stretches.boardRules', 'verdict.stretches.cdr',
-  'alerts.raiseVectors', 'alerts.holdOpenVectors', 'alerts.neverRaiseVectors',
-  'soh.anchorMaxAgeS', 'soh.gateInputVectors',
+  'draw.parasiticNormalA', 'draw.parasiticConcernA', 'draw.parasiticElevatedA', 'parasitic.minQuiescentS',
+  'ocv.displayMinRestedS', 'chem.ocvTempcoVPerC',
+  'crank.minAmps', 'crank.maxRestV', 'crank.minVminV',
+  'verdict.cranks.healthGate', 'verdict.cranks.healthUsable', 'verdict.cranks.recordAdmission',
+  'verdict.cranks.notAStart', 'verdict.stretches.boardRules', 'verdict.stretches.cdr',
+  'verdict.fixtureRests.readings65', 'verdict.inputsDigest',
 ];
