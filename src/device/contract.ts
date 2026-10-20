@@ -186,6 +186,8 @@ export interface RawEstimatorState {
    * null when byte 2 is 0 (before 0.28). Optional like storage.
    */
   rinJump?: boolean | null;
+  /** Firmware 0.33.0+ (RawFlag.TEMP_STUCK); false is "not reported" before 0.33.0. Optional like rinJump. */
+  tempStuck?: boolean | null;
 
   /* ---- how the last OCV was arrived at, and from what ------------------- *
    * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. An OCV extrapolated from three
@@ -284,6 +286,14 @@ export const RawFlag = {
    * on the console only, because RawState has no spare byte left.
    */
   RIN_JUMP: 1 << 3,
+  /**
+   * Firmware 0.33.0+ (live::kRawTempStuck, firmware PR #31): the board's own
+   * stuck-temperature detector has tripped - no 1-LSB change for 30 min of
+   * engine running or 3 h at any time - so it reports no temperature and
+   * re-initialises the sensor. Moves no byte. The app's log check
+   * (domain/frozenTemp.ts) finds the same fault on older firmware.
+   */
+  TEMP_STUCK: 1 << 4,
 } as const;
 
 /** RawState byte 94 (firmware store::SaveResult). */

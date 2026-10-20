@@ -6,12 +6,12 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markFrozenTemps } from '../../lib/tempHealth';
+import { markFrozenAnchors, markFrozenTemps } from '../../lib/tempHealth';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
-import { rinJumpFromFlags } from '../../device/codec';
+import { rinJumpFromFlags, tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, computeSoh, displaySoh, internalResistance, notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, computeSoh, displaySoh, internalResistance, notAStart, MONTHS_REMAINING_MIN_CRANKS, MONTHS_REMAINING_MIN_SPAN_DAYS, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
@@ -21,7 +21,7 @@ import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settlingLine } from '../../domain/restReadings';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settledFully, settlingLine } from '../../domain/restReadings';
 import { restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
@@ -132,8 +132,10 @@ export default function VehicleScreen() {
     // cap cut the oldest points - the near-new end wear is judged against -
     // and the store's anchors only cover its newest 40 cranks (historyAnchors).
     const all = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 100_000, summary?.battery?.id ?? null));
-    setHistoryAnchorRows(await historyAnchors(deviceId, all,
-      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS));
+    // Readings taken at a stuck temperature are marked too: the charge dots
+    // must not be corrected with it (the 10-19 12-hour row on 733a).
+    setHistoryAnchorRows(await markFrozenAnchors(deviceId, await historyAnchors(deviceId, all,
+      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS)));
     setHistoryCranks(all);
   }, [deviceId, summary?.battery?.id]);
 
@@ -284,6 +286,9 @@ export default function VehicleScreen() {
   // threw inside render.
   // measurementRefusal names the gate that failed and only computes a charge
   // figure when it reached that gate with the crank's own temperature.
+  // The comparison panels' temperature: none when the sensor was stuck for
+  // this crank (frozenTemp.ts) - the same rule as a crank with no temperature.
+  const lmTempC = lastMeasurableCrank && !lastMeasurableCrank.tempFrozen ? lastMeasurableCrank.tempC : null;
   const comparisonRefusal = lastMeasurableCrank
     ? measurementRefusal(lastMeasurableCrank, chem, restedVoltsBefore(restedOcv, lastMeasurableCrank.epochS))
     : null;
@@ -296,7 +301,12 @@ export default function VehicleScreen() {
     const oldest = gradeCranks[gradeCranks.length - 1];
     if (newest.rInt == null || oldest.rInt == null) return null;
     const dtS = (newest.epochS ?? 0) - (oldest.epochS ?? 0);
-    if (!(dtS > 14 * 86400)) return null;
+    // ⚠️ THE HEADLINE PROJECTION'S GATE, NOT 14 DAYS (data review 2026-10-20
+    // 6.4, review of build 58 F11). Two cranks a fortnight apart published a
+    // days-to-replace from a slope the measured scatter cannot resolve, while
+    // projectMonthsRemaining waits for MONTHS_REMAINING_MIN_CRANKS over
+    // MONTHS_REMAINING_MIN_SPAN_DAYS. Narrowing a gate never widens a claim.
+    if (gradeCranks.length < MONTHS_REMAINING_MIN_CRANKS || !(dtS >= MONTHS_REMAINING_MIN_SPAN_DAYS * 86400)) return null;
     // ⚠️ THE CDR CURVE, NOT ARRHENIUS (B18). The headline and
     // projectMonthsRemaining normalise with resistanceAt25C_Cdr; a slope
     // taken on the other curve put an end-of-life date next to a health figure
@@ -547,6 +557,26 @@ export default function VehicleScreen() {
           </Card>
         ) : null}
 
+        {/* ⚠️ A STUCK TEMPERATURE SENSOR, SAID WHERE THE HEALTH FIGURE IS (data
+            review 2026-10-20 5.1). Either the board says so (0.33.0+,
+            RawFlag.TEMP_STUCK) or the app's own log check marked the newest
+            crank (frozenTemp.ts) - which works on every firmware, and found
+            733a's sensor at 19.625 C from 10-18 onward. */}
+        {tempStuckFromFlags(rawState?.flags) === true || cranks[0]?.tempFrozen ? (
+          <Card>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Heading>Temperature sensor stuck</Heading>
+              <Pill label="Fault" color={t.bad} />
+            </Row>
+            <Caption style={{ marginTop: space.sm }}>
+              The monitor's temperature reading has held one value for hours, through drives, so it is not measuring.
+              Starts taken while it is stuck are left out of the health figure, because they cannot be corrected to 25 °C.
+              Disconnect the monitor from the battery for a few seconds to power-cycle the sensor; if it comes back
+              stuck, the sensor needs looking at.
+            </Caption>
+          </Card>
+        ) : null}
+
         {/* ---------------- live readings ---------------- */}
         {/* ⚠️ A MONITOR WITH NO SENSOR BOARD LOOKS IDENTICAL TO A BROKEN ONE.
             Running the ESP32 on USB without the analog PCB is a normal thing to
@@ -609,19 +639,19 @@ export default function VehicleScreen() {
             // ⚠️ NO TEMPERATURE, NO NORMALISED ROW. These read `tempC ?? 25`,
             // which is the substitution isMeasurementGrade now refuses; a
             // crank with no temperature gets null rows and the hint says so.
-            r0At25: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.tempC != null
-              ? resistanceAt25C(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
+            r0At25: lastMeasurableCrank?.rInt != null && lmTempC != null
+              ? resistanceAt25C(lastMeasurableCrank.rInt, lmTempC)
               : null,
             ratedCca: battery?.rated_cca ?? null,
             // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
             // packs 0, which is "not computed", not a 0-CCA battery.
             measuredCca: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.ccaEst > 0 ? lastMeasurableCrank.ccaEst : null,
-            r0At25Cdr: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.tempC != null
-              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
+            r0At25Cdr: lastMeasurableCrank?.rInt != null && lmTempC != null
+              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lmTempC)
               : null,
             baselineResistance: battery?.baseline_resistance ?? null,
             r0Raw: lastMeasurableCrank?.rInt ?? null,
-            tempC: lastMeasurableCrank?.tempC ?? null,
+            tempC: lmTempC ?? null,
             chemistry: chem,
           })}
           hint={
@@ -662,9 +692,12 @@ export default function VehicleScreen() {
             title="Temperature normalisation"
             methods={tempMethods({
               r0Raw: lastMeasurableCrank.rInt,
-              tempC: lastMeasurableCrank.tempC ?? null,
+              // A stuck sensor is no temperature (frozenTemp.ts): no correction from it.
+              tempC: lastMeasurableCrank.tempFrozen ? null : lastMeasurableCrank.tempC ?? null,
             })}
-            hint={`Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
+            hint={lastMeasurableCrank.tempFrozen
+              ? "The monitor's temperature reading was stuck for this crank, so neither curve can correct it to 25 °C."
+              : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
         ) : null}
         {/* ---------------- how the OCV is arrived at ---------------- *
@@ -738,7 +771,10 @@ export default function VehicleScreen() {
                       value={implied != null ? implied.toString() : '—'}
                       unit={implied != null ? '%' : undefined}
                       hint={settling ? 'not yet - it reads high until it settles'
-                        : implied != null ? 'charge, from voltage alone (BCI curve)' : 'chemistry unknown'}
+                        : implied == null ? 'chemistry unknown'
+                        : shownRest.best.kind === 'direct' && !settledFully(shownRest.best)
+                          ? 'charge from voltage (BCI curve) - may read high under 12 h'
+                          : 'charge, from voltage alone (BCI curve)'}
                     />
                   );
                 })()}
@@ -746,7 +782,8 @@ export default function VehicleScreen() {
                   label="Rested"
                   value={shownRest.best.restedS != null ? hoursText(shownRest.best.restedS).replace(' h', '') : '—'}
                   unit={shownRest.best.restedS != null ? 'h' : undefined}
-                  hint={shownRest.best.kind === 'direct' ? 'settled'
+                  hint={settledFully(shownRest.best) ? 'settled (12 h+)'
+                    : shownRest.best.kind === 'direct' ? 'under 12 h - may read high'
                     : shownRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
                 />
               </Row>

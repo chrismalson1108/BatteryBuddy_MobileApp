@@ -162,12 +162,14 @@ describe('socHistory', () => {
     expect(cap).toContain("the monitor's own coulomb count");
     expect(cap).toContain('an estimate');
     expect(cap).toContain('the longest stretch without one here was 92 h');
-    expect(cap).toContain('the true band is at least this wide');
+    expect(cap).toContain('the real error can be larger');
+    expect(cap).not.toMatch(/this board's measured offset/i);
+    // With the band shown, no conflicting "up to 200 mA" caveat.
+    expect(cap).not.toContain('can be out by up to');
     expect(cap).toContain('Filled dots: 1 resting reading 12 h or more');
     expect(cap).toContain('Hollow dots: 1 at 4-12 h, which still read high');
     expect(cap).not.toMatch(/at every rest|steps at each rest|points apart/);
     expect(cap).toContain('trust the dots');
-    expect(cap).toContain('never been zeroed');
     const zeroed = socHistoryCaption(h, 1);
     expect(zeroed).toContain('trust the dots');
     expect(zeroed).not.toContain('never been zeroed');

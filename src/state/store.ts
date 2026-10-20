@@ -937,7 +937,9 @@ export const useApp = create<AppState>((set, get) => ({
       // has no curve for gets no baseline rather than a Flooded one.
       if (battery && battery.baseline_resistance == null && cranks.length && installedRecently
           && isChemistry(battery.chemistry)) {
-        const all = (await markFrozenTemps(activeDeviceId, await DB.listCranksForBattery(activeDeviceId, battery.id, 200)))
+        // decidedOnly: the baseline is written once and never recomputed, so a
+        // crank whose log has not reached the phone yet does not enter it.
+        const all = (await markFrozenTemps(activeDeviceId, await DB.listCranksForBattery(activeDeviceId, battery.id, 200), { decidedOnly: true }))
           .filter((c) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch));
         // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh -
         // a new battery's own first cranks should not be excluded from its

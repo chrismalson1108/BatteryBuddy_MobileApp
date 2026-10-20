@@ -101,8 +101,12 @@ export interface SocHistory {
    * or with no rated capacity).
    */
   counted: { t: number; v: number; lo?: number; hi?: number }[];
-  /** Resting readings (4 h+) on the chemistry curve, percent; `settled` at 12 h or more. */
-  rested: { t: number; v: number; volts: number; settled: boolean }[];
+  /**
+   * Resting readings (4 h+) on the chemistry curve, percent; `settled` at 12 h
+   * or more. `frozen`: taken at a stuck temperature - converted at 25 C, never
+   * with the stuck value, and never drawn as settled.
+   */
+  rested: { t: number; v: number; volts: number; settled: boolean; frozen?: boolean }[];
   /** The longest stretch, in hours, the count ran without a re-anchor the phone knows of; null without one. */
   longestUnanchoredH: number | null;
 }
@@ -163,10 +167,13 @@ export function socHistory(a: {
   const rested: SocHistory['rested'] = [];
   for (const x of a.anchors) {
     if (!(x.epochS >= a.sinceS) || !Number.isFinite(x.volts) || seen.has(x.epochS)) continue;
-    const pct = impliedSocPct(x.volts, a.chemistry, x.tempC ?? null);
+    const pct = impliedSocPct(x.volts, a.chemistry, x.tempFrozen ? null : x.tempC ?? null);
     if (pct == null) continue;
     seen.add(x.epochS);
-    rested.push({ t: x.epochS, v: pct, volts: x.volts, settled: (x.restedS ?? 0) >= TRUE_REST_S });
+    rested.push({
+      t: x.epochS, v: pct, volts: x.volts, settled: !x.tempFrozen && (x.restedS ?? 0) >= TRUE_REST_S,
+      ...(x.tempFrozen ? { frozen: true } : {}),
+    });
   }
   rested.sort((x, y) => x.t - y.t);
   return { counted, rested, longestUnanchoredH: longest == null ? null : Math.round(longest) };
@@ -188,26 +195,36 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
       + (h.longestUnanchoredH != null && h.longestUnanchoredH >= 24
         ? `; the longest stretch without one here was ${h.longestUnanchoredH} h.` : '.'));
     if (h.counted.some((p) => p.lo != null)) {
+      // ⚠️ NOT "THIS BOARD'S MEASURED OFFSET" (review of build 58, F3): no
+      // board has a measured offset - none has been zeroed. What the data
+      // review found is that the apparent parked current moves with board
+      // temperature far more steeply than the firmware assumes, so the
+      // datasheet figure is a floor for the error, not a ceiling.
       parts.push(`The shaded band is how far a ${Math.round(CURRENT_OFFSET_WORST_CASE_A * 1000)} mA current offset `
-        + "(the amplifier's datasheet worst case) could have carried it since the last re-anchor this phone knows of. "
-        + "This board's measured offset has been larger on cool nights, so the true band is at least this wide.");
+        + "(the amplifier's datasheet figure) could have carried it since the last re-anchor this phone knows of. "
+        + 'The offset drifts with temperature, so the real error can be larger; zeroing the current channel '
+        + '(vehicle cable off the busbar) is what shrinks it.');
     }
   } else {
     parts.push('The monitor logged no charge count in this window - it counts only once a resting reading has anchored it.');
   }
   const filled = h.rested.filter((r) => r.settled).length;
-  const hollow = h.rested.length - filled;
+  const frozen = h.rested.filter((r) => r.frozen).length;
+  const hollow = h.rested.length - filled - frozen;
   if (h.rested.length) {
     parts.push([
       filled ? `Filled dots: ${filled} resting reading${filled === 1 ? '' : 's'} 12 h or more after the engine stopped - the best measure of charge here.` : '',
       hollow ? `Hollow dots: ${hollow} at 4-12 h, which still read high.` : '',
+      frozen ? `${frozen} ${frozen === 1 ? 'reading was' : 'readings were'} taken while the monitor's temperature was stuck: drawn hollow and converted at 25 °C, not at the stuck value.` : '',
       'Each is on the chemistry curve at its own temperature. Where the line and the dots disagree, trust the dots.',
     ].filter(Boolean).join(' '));
   } else {
     parts.push('No resting reading (4 h or more after the engine stopped) in this window to check the count against.');
   }
+  // The band sentence already says what the unzeroed channel does; the
+  // generic caveat's "up to 200 mA" would contradict "can be larger".
   const caveat = currentCaveat(zeroed);
-  if (caveat && h.counted.length) parts.push(caveat);
+  if (caveat && h.counted.length && !h.counted.some((p) => p.lo != null)) parts.push(caveat);
   return parts.join(' ');
 }
 

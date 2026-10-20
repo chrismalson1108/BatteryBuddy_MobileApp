@@ -3,6 +3,7 @@ import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert }
 import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
+import { markFrozenTemps } from '../../lib/tempHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
@@ -59,7 +60,10 @@ export default function CrankDetailScreen() {
       setNote(null);
       if (!event) setLoading(true);
       try {
-        const e = await DB.getCrank(deviceId, seq);
+        const raw = await DB.getCrank(deviceId, seq);
+        // The same frozen-sensor check every other surface applies (tempHealth.ts):
+        // no CCA and no "board at N C" from a temperature that was stuck.
+        const e = raw ? (await markFrozenTemps(deviceId, [raw]))[0] : raw;
         if (cancelled) return;
         setEvent(e);
         const r = await resolveCrankTrace({
@@ -153,7 +157,7 @@ export default function CrankDetailScreen() {
   // grading already refuses such a crank (isMeasurementGrade); this screen now
   // withholds the CCA for the same reason instead of inventing the input
   // (W2-091). The resistance itself is a measurement and still shows.
-  const cca = r && sound && event.tempC != null ? ccaFromResistance(r, event.tempC) : null;
+  const cca = r && sound && event.tempC != null && !event.tempFrozen ? ccaFromResistance(r, event.tempC) : null;
   const chartW = width - space.lg * 4;
 
   return (
@@ -326,7 +330,9 @@ export default function CrankDetailScreen() {
             <>
               <Divider />
               <KeyValue k="Implied cranking ability" v={cca != null ? `≈ ${cca} CCA` : 'not without a temperature'} />
-              {event.tempC != null ? (
+              {event.tempFrozen ? (
+                <KeyValue k="Board temperature" v="stuck - the monitor's sensor read one value for hours, so no correction" />
+              ) : event.tempC != null ? (
                 <KeyValue
                   k={`Board at ${event.tempC.toFixed(0)} °C`}
                   v={`${((ccaFactor(event.tempC) - 1) * 100).toFixed(0)}% easier than the -18 °C rating point`}

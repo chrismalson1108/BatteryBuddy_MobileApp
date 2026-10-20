@@ -829,6 +829,8 @@ export interface RestedAnchor {
   tempC?: number | null;
   /** How long it had rested when read, when known: 12 h+ is the settled tier (history.ts). */
   restedS?: number | null;
+  /** The log shows the board's temperature stuck at this reading's tempC (lib/tempHealth.ts). */
+  tempFrozen?: boolean;
 }
 
 /** Stored predictions are not true rests; never borrow a previous battery's anchor. */
@@ -883,6 +885,13 @@ export function measurementRefusal(c: CrankEvent, chemArg?: unknown, lastRestedV
   const chem: Chemistry | null = chemArg === undefined ? Chemistry.Flooded
     : (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg)) ? chemArg as Chemistry : null;
   if (chem == null) return { reason: 'chemistry-unknown' };
+  // ⚠️ A FROZEN SENSOR IS NO TEMPERATURE EITHER (data review 2026-10-20 5.1):
+  // 733a read 19.625 C for 55 h through six drives, flagged valid, and fed
+  // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks.
+  // FIRST, before the soft refusals: provisionalSoh corrects 'rest-uncertain'
+  // and 'below-soc-gate' cranks to 25 C, and a stuck temperature must not be
+  // the one it corrects with (review of this change, F1).
+  if (c.tempFrozen) return { reason: 'temp-frozen' };
   if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
   if (c.flags & CFlag.REST_UNCERTAIN) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
   // ⚠️ A CLIPPED CURRENT UNDERSTATES dI, SO R READS HIGH (data review
@@ -897,10 +906,6 @@ export function measurementRefusal(c: CrankEvent, chemArg?: unknown, lastRestedV
   // crank - up to 1.55x wrong at -20 C - and published a health figure with
   // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
   // same crank; so does this. Cranks that CAN be graded still are.
-  // ⚠️ A FROZEN SENSOR IS NO TEMPERATURE EITHER (data review 2026-10-20 5.1):
-  // 733a read 19.625 C for 55 h through six drives, flagged valid, and fed
-  // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks.
-  if (c.tempFrozen) return { reason: 'temp-frozen' };
   if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
   // ⚠️ R3: gate on the last TRUE rest, not vRest, when one is available and
   // HIGHER - a key-on load can only pull vRest down, so a stale anchor lower
@@ -1358,7 +1363,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
     const refusal = measurementRefusal(c, chemistry, restedVoltsBefore(input.restedOcv ?? [], c.epochS));
     if (!refusal || (refusal.reason !== 'below-soc-gate' && refusal.reason !== 'rest-uncertain')) continue;
     if (c.flags & CFlag.NO_START) continue;               // rest-uncertain is checked after it, but be explicit
-    if (c.tempC == null || !Number.isFinite(c.tempC) || c.vRest < MIN_REST_V) continue;
+    if (c.tempFrozen || c.tempC == null || !Number.isFinite(c.tempC) || c.vRest < MIN_REST_V) continue;
     const r = internalResistance(c);
     if (r == null || !(r > 0)) continue;
     soft.push({ r25: resistanceAt25C_Cdr(r, c.tempC), refusal });

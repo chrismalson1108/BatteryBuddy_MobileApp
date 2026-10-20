@@ -30,8 +30,12 @@ export const FROZEN_RUN_MIN_S = 2 * 3600;
 export const FROZEN_ENGINE_MIN_S = 10 * 60;
 /** Two logged temperatures are "the same" within this (samples keep 2 decimals; the sensor LSB is 0.0625 C). */
 export const SAME_TEMP_C = 0.02;
-/** How far either side of a crank the log is read. */
-export const FROZEN_LOOK_S = 8 * 3600;
+/**
+ * How far either side of a crank the log is read. The run (and its engine
+ * time) can only be seen inside this window, so it is a day each way: a
+ * frozen crank whose own drive was short still meets another drive.
+ */
+export const FROZEN_LOOK_S = 24 * 3600;
 
 export interface TempRow { epoch_s: number; temp_c: number | null; volts: number }
 

@@ -99,3 +99,15 @@ test('markFrozenTemps over the shim database: #85 and #86 marked, and the headli
   const soh = computeSoh({ cranks: marked, ratedCca: 640, chemistry: Chemistry.Flooded, now: 1792353600 });
   expect(soh.cranksUsable).toBe(1);
 });
+
+test('RawState byte 2 bit 4 (firmware 0.33.0 TEMP_STUCK) decodes; 0 is "not reported"', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { tempStuckFromFlags } = require('../src/device/codec');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { RawFlag } = require('../src/device/contract');
+  expect(RawFlag.TEMP_STUCK).toBe(0x10);
+  expect(tempStuckFromFlags(0x13)).toBe(true);
+  expect(tempStuckFromFlags(0x03)).toBe(false);
+  expect(tempStuckFromFlags(0)).toBeNull();
+  expect(tempStuckFromFlags(null)).toBeNull();
+});

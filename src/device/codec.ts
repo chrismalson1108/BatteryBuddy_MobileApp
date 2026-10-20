@@ -644,6 +644,12 @@ export function rinJumpFromFlags(flags: number | null | undefined): boolean | nu
   return (flags & RawFlag.RIN_JUMP) !== 0;
 }
 
+/** RawState byte 2 bit 4 (RawFlag.TEMP_STUCK, firmware 0.33.0+), read like rinJumpFromFlags. */
+export function tempStuckFromFlags(flags: number | null | undefined): boolean | null {
+  if (flags == null || flags === 0) return null;
+  return (flags & RawFlag.TEMP_STUCK) !== 0;
+}
+
 /**
  * The raw estimator accumulators, SIZE.RAW_STATE bytes (see the length note
  * inside for the three older sizes).
@@ -699,6 +705,7 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
     estimatorsRan: flags === 0 ? null : (flags & RawFlag.ESTIMATORS_RAN) !== 0,
     parkRestIsNet: flags === 0 ? null : (flags & RawFlag.PARK_REST_IS_NET) !== 0,
     rinJump: rinJumpFromFlags(flags),
+    tempStuck: tempStuckFromFlags(flags),
     carState: carState === 0 ? null : carState,
     // The trip accumulators are never "unknown" — zero is a real answer, so
     // these two do NOT go through f().

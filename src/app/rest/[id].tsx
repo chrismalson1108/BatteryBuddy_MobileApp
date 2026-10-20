@@ -434,7 +434,7 @@ function whenText(d: DirectReading, engineOff: boolean): string {
 function directTitle(d: DirectReading): string {
   switch (d.kind) {
     case 'board-12h': return 'Board · after a 12-hour rest';
-    case 'latest': return 'From the log · latest settled';
+    case 'latest': return 'From the log · latest quiet reading';
     case 'at-12h': return 'From the log · 12 hours parked';
     case 'phone': return 'Phone · while connected';
   }

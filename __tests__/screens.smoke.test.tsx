@@ -726,7 +726,9 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const { text, tree } = await render(<L />);
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).toContain('The reading that counts now');
-    expect(flat).toContain('Settled');
+    // A 5-hour reading is counted but not called settled (12 h, data review 2026-10-20 3.3).
+    expect(flat).toContain('Rested 4 h+ · may read high');
+    expect(flat).not.toMatch(/\bSettled\b/);
     expect(flat).toMatch(/65-min 12\.\d{3} V → 12\.\d{3} V later \(-\d+ mV\)/);
     // A row opens its rest.
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
@@ -743,7 +745,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).toContain('Every reading in this rest');
     expect(flat).toContain('Board · 65-min prediction');
-    expect(flat).toContain('From the log · latest settled');
+    expect(flat).toContain('From the log · latest quiet reading');
     expect(flat).toContain('Counts');
     expect(flat).toContain('V0 · 5–25 min');
     expect(flat).toMatch(/\(V0·V2 − V1²\) \/ \(V0 − 2·V1 \+ V2\) = 12\.\d{3} V/);
@@ -933,11 +935,22 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(flat).toContain('more than 20% above this battery\'s own baseline');
   });
 
+  it('firmware 0.33.0: the board\'s stuck-temperature bit shows the fault card', async () => {
+    await withFlags(0x13);   // ESTIMATORS_RAN | PARK_REST_IS_NET | TEMP_STUCK
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Temperature sensor stuck');
+    expect(flat).toContain('power-cycle the sensor');
+  });
+
   it('control: the same board with the bit clear shows no card', async () => {
     await withFlags(0x03);
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
-    expect((await render(<V />)).text).not.toContain('Sharp internal-resistance rise');
+    const plain = (await render(<V />)).text;
+    expect(plain).not.toContain('Sharp internal-resistance rise');
+    expect(plain).not.toContain('Temperature sensor stuck');
   });
 
   it('Diagnostics reports it, and does not call a clear bit "no rise" on older firmware', async () => {

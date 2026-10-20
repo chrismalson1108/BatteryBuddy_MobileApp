@@ -182,9 +182,14 @@ export function TrendChart({
   // hour logged on its own between two gaps would vanish; it is drawn as a dot.
   const lone = data.filter((_, i) => broken(i) && (i === data.length - 1 || broken(i + 1)));
   const hasBand = data.some((d) => d.lo != null && d.hi != null);
+  // ⚠️ ONE CLOSED SHAPE PER UNBROKEN SEGMENT, breaking where the line does:
+  // a band across a hole in the data shades hours nothing was logged in.
+  const segments: TrendPoint[][] = [];
+  data.forEach((d, i) => { if (broken(i)) segments.push([]); segments[segments.length - 1].push(d); });
   const band = hasBand
-    ? data.map((d, i) => `${i ? 'L' : 'M'} ${x(d.t).toFixed(1)} ${y(d.hi ?? d.v).toFixed(1)}`).join(' ') +
-      ' ' + [...data].reverse().map((d) => `L ${x(d.t).toFixed(1)} ${y(d.lo ?? d.v).toFixed(1)}`).join(' ') + ' Z'
+    ? segments.filter((seg) => seg.length > 1).map((seg) =>
+      seg.map((d, i) => `${i ? 'L' : 'M'} ${x(d.t).toFixed(1)} ${y(d.hi ?? d.v).toFixed(1)}`).join(' ') +
+      ' ' + [...seg].reverse().map((d) => `L ${x(d.t).toFixed(1)} ${y(d.lo ?? d.v).toFixed(1)}`).join(' ') + ' Z').join(' ')
     : null;
 
   return (

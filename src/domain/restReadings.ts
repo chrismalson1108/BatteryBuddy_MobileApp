@@ -777,6 +777,17 @@ export function mainReading65(rest: Rest): Reading65 | null {
     ?? null;
 }
 
+/**
+ * Whether a direct reading has truly settled: 12 h or more after the engine
+ * stopped. Between SETTLED_REST_S (4 h) and 12 h it is what the app counts,
+ * but it still reads high - on 26 real rests the voltage was 79-165 mV above
+ * its 12-hour value at 4 h (data review 2026-10-20 3.3, 3.7) - and every
+ * surface says so with this one test.
+ */
+export function settledFully(b: Pick<Best, 'kind' | 'restedS'>): boolean {
+  return b.kind === 'direct' && (b.restedS ?? 0) >= TRUE_REST_S;
+}
+
 /** The newest rest that has a reading worth showing, and that reading. */
 export function latestBest(rests: Rest[]): { rest: Rest; best: Best } | null {
   for (const r of rests) if (r.best) return { rest: r, best: r.best };

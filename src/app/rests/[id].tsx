@@ -6,7 +6,7 @@ import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
 import {
-  clock, latestBest, latestSettledBest, noReadingReason, restSummaryLine, settlingLine, TRUE_REST_S, type Rest,
+  clock, latestBest, latestSettledBest, noReadingReason, restSummaryLine, settledFully, settlingLine, TRUE_REST_S, type Rest,
 } from '../../domain/restReadings';
 import { loadRests } from '../../lib/restsData';
 import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
@@ -162,7 +162,8 @@ export default function RestsScreen() {
                 </Caption>
               ) : null}
               <Row gap={6} style={{ marginTop: space.sm, flexWrap: 'wrap' }}>
-                {b?.kind === 'direct' ? <Pill label="Settled" color={t.good} /> : null}
+                {b && settledFully(b) ? <Pill label="Settled" color={t.good} /> : null}
+                {b?.kind === 'direct' && !settledFully(b) ? <Pill label="Rested 4 h+ · may read high" color={t.good} filled={false} /> : null}
                 {b?.kind === 'prediction' ? <Pill label="65-min reading" color={t.watch} /> : null}
                 {b?.kind === 'settling' ? <Pill label="Still settling" color={t.unknown} /> : null}
                 {fromBoard ? <Pill label="Board" color={t.textDim} filled={false} /> : null}
