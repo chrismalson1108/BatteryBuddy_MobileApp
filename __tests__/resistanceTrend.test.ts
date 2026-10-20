@@ -21,6 +21,7 @@ describe('resistanceTrendPoints', () => {
       crank(2600, { rInt: NaN }),                // non-finite
       crank(2700, { rInt: Infinity }),           // non-finite
       crank(2800, { rInt: -0.002 }),             // not a resistance
+      crank(2850, { rInt: 0xffffffff / 1e6 }),   // the sentinel, divided by an old app
       crank(2900, { iPeak: -15, iAtVmin: -15 }), // dI < 20 A: not a real crank
       crank(3100, { vMin: 12.7 }),               // dV <= 0
       crank(3200, { vRest: Infinity }),          // app's own value non-finite
@@ -38,5 +39,21 @@ describe('resistanceTrendPoints', () => {
 
   test('a history of nothing but invalid cranks draws nothing, not a line at 0', () => {
     expect(resistanceTrendPoints([crank(1, { rInt: null }), crank(2, { rInt: 0 }), crank(3, { iPeak: -5, iAtVmin: -5 })])).toEqual([]);
+  });
+});
+
+describe('a stored crank row reads r_int through measuredRInt', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { rowToCrank } = require('../src/db');
+  const row = (r_int: number | null) => ({
+    seq: 1, uptime_ms: 0, epoch_s: 1000, v_rest: 12.6, v_min: 8.4, i_peak: -600, duration_ms: 900, r_int,
+    cca_est: 0, temp_c: 20, sample_count: 0, flags: 0, bucket_ms: null, pre_points: null, v_max: null, i_max: null,
+    i_at_vmin: null, t_vmin_ms: null, t_ipeak_ms: null, t_recover_ms: null, t_catch_ms: null,
+  });
+  test.each([[null], [0], [0xffffffff / 1e6]])('r_int %p -> null', (v) => {
+    expect(rowToCrank(row(v)).rInt).toBeNull();
+  });
+  test('a real reading survives', () => {
+    expect(rowToCrank(row(0.0071)).rInt).toBe(0.0071);
   });
 });

@@ -513,6 +513,23 @@ export const CFlag = {
 export const R_INT_NOT_MEASURED = 0xffffffff;
 
 /**
+ * A stored or pulled r_int (ohms) as a measurement, or null.
+ *
+ * ⚠️ THE SENTINEL CAN ARRIVE ALREADY DIVIDED. A phone still on a JS build
+ * from before R_INT_NOT_MEASURED decodes it as 0xFFFFFFFF / 1e6 = 4294.97
+ * ohm, stores it, and pushes it to the cloud - for as long as a board on the
+ * new firmware syncs to that phone before its app updates. So a row is
+ * "not measured" when it is NULL, non-finite, <= 0 (the old encoding), or at
+ * the sentinel's value in ohms (the firmware saturates real values one
+ * micro-ohm below it, so nothing a battery can produce comes near).
+ */
+export function measuredRInt(ohm: number | null | undefined): number | null {
+  if (ohm == null || !Number.isFinite(ohm) || ohm <= 0) return null;
+  if (ohm >= (R_INT_NOT_MEASURED - 1) / 1e6) return null;
+  return ohm;
+}
+
+/**
  * Config byte 28, the calibration provenance flags, as Ble.cpp publishConfig
  * packs them: voltsCalibrated 0x01 | hasZero 0x02 | complete 0x04. Named so the
  * decoder stops carrying them as literals (cross:APP-01, W2-099).

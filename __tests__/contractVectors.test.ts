@@ -50,7 +50,7 @@ import {
   DEVICE_WAVEFORM_SLOTS,
   RAW_STATE_LEGACY,
   SIZE,
-  RawFlag, SaveResult, R_INT_NOT_MEASURED,
+  RawFlag, SaveResult, R_INT_NOT_MEASURED, measuredRInt,
 } from '../src/device/contract';
 import FW from './fixtures/firmware_vectors.json';
 import {
@@ -463,6 +463,19 @@ describe('waveform time axis', () => {
     new DataView(legacy.buffer).setUint32(28, 0, true);
     new DataView(legacy.buffer).setUint16(legacy.length - 2, crc16(legacy, 0, legacy.length - 2), true);
     expect(decodeCrankEvent(legacy).rInt).toBeNull();
+  });
+
+  /**
+   * The window between the firmware and the app OTA: a phone on an older JS
+   * build divides the sentinel like any reading and stores / pushes 4294.97
+   * ohm. Every read of a stored or pulled row goes through measuredRInt.
+   */
+  it('a stored r_int at the sentinel (4294.97 ohm, from an old app) reads as not measured', () => {
+    const oldAppValue = 0xffffffff / 1e6;
+    expect(measuredRInt(oldAppValue)).toBeNull();
+    expect(measuredRInt(4294.967294)).toBeNull();   // the firmware's saturated ceiling
+    for (const v of [null, undefined, NaN, Infinity, 0, -0.004]) expect(measuredRInt(v)).toBeNull();
+    expect(measuredRInt(0.005123)).toBe(0.005123);
   });
 });
 
