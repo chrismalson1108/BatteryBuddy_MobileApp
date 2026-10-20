@@ -426,6 +426,7 @@ const ALERT_FAMILY: Partial<Record<AlertKind, string>> = {
   soh_replace: 'soh', soh_watch: 'soh', soc_critical: 'soc', soc_low: 'soc',
 };
 const alertFamily = (k: AlertKind) => ALERT_FAMILY[k] ?? k;
+const raisesFamily = (c: AlertContext, family: string) => evaluateAlerts(c).some((x) => alertFamily(x.kind) === family);
 /** '<id>:<family>:<sev>+' for every severity at or below each raised alert's (deduplicated). */
 function raisedAtLeast(id: string, alerts: readonly { kind: AlertKind; severity: string }[]): string[] {
   const out = new Set<string>();
@@ -981,11 +982,13 @@ function probeInputsDigest(): string[] {
 
 /** The behavioural measurements behind `probe` entries. Each returns the value the lock pins. */
 const PROBES: Record<string, () => unknown> = {
-  'alerts.sohConfidenceGate': () => round6(boundary((c) => raises(sohConfAt(c), 'soh_watch'), 0, 1)),
-  'alerts.socConfidenceGate': () => round6(boundary((c) => raises(socConfAt(c), 'soc_low'), 0, 1)),
+  // The gates are read by FAMILY, so an escalation of the probe context's band
+  // (soh 0.75 into replace, soc 0.45 into critical) cannot read as a lost gate.
+  'alerts.sohConfidenceGate': () => round6(boundary((c) => raisesFamily(sohConfAt(c), 'soh'), 0, 1)),
+  'alerts.socConfidenceGate': () => round6(boundary((c) => raisesFamily(socConfAt(c), 'soc'), 0, 1)),
   'alerts.socRestedMinS': () => {
     // The largest whole number of rested seconds that does NOT yet raise.
-    const b = boundary((s) => raises(socRestedAt(Math.floor(s)), 'soc_low'), 0, 1e6);
+    const b = boundary((s) => raisesFamily(socRestedAt(Math.floor(s)), 'soc'), 0, 1e6);
     return b == null ? null : Math.floor(b) - 1;
   },
   'alerts.socLowBelow': () => {
@@ -1187,8 +1190,11 @@ describe('the guard ratchet (B0.1)', () => {
     for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) {
       for (const c of sohHistory(s)) expect(isMeasurementGrade(c, Chemistry.Flooded, null) ? id : `${id}: crank ${c.seq} refused`).toBe(id);
       const r = sohOfSynthetic(s);
-      expect([id, r.cranksUsable, r.basis, r.band]).toEqual([id, s.n, s.baselineOhm == null ? 'rated' : 'baseline',
-        id.includes('6.4') ? 'replace' : 'watch']);
+      // A watch-named history may sit in 'replace' after a TIGHTENING (a higher
+      // SOH_REPLACE_BELOW); that must pass. Losing a band is pinned by
+      // alerts.sohProducerVectors, not here.
+      expect([id, r.cranksUsable, r.basis]).toEqual([id, s.n, s.baselineOhm == null ? 'rated' : 'baseline']);
+      expect([id, r.band]).toEqual([id, id.includes('6.4') ? 'replace' : expect.stringMatching(/^(watch|replace)$/)]);
       expect(r.confidence).toBeGreaterThanOrEqual(0.4);
       // n is the smallest count that raises today (one crank fewer: rated
       // 4/8 x 0.7 = 0.35, baseline 3/8 = 0.375, both under the 0.4 gate). Not
