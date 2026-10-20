@@ -9,7 +9,7 @@ import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { rinJumpFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors } from '../../domain/estimation';
+import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
@@ -21,6 +21,7 @@ import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltag
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
 import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settlingLine } from '../../domain/restReadings';
 import { restEma } from '../../domain/ocvEma';
+import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
@@ -58,6 +59,11 @@ export default function VehicleScreen() {
   // rather than the vMin test that was wrong 10 times out of 10.
   const [lastWave, setLastWave] = useState<WaveformPoint[] | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
+  // The two history charts (history.ts): every crank on this battery, and the
+  // board's logged charge per hour over the same 30 days as the voltage trend.
+  const [historyCranks, setHistoryCranks] = useState<CrankEvent[]>([]);
+  const [hourlySoc, setHourlySoc] = useState<{ hour_s: number; soc: number }[]>([]);
+  const [socRollups, setSocRollups] = useState<{ hour_s: number; soc_avg: number | null }[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [batteryStartS, setBatteryStartS] = useState<number | null>(null);
   const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
@@ -116,6 +122,9 @@ export default function VehicleScreen() {
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
+    setSocRollups(rollups);
+    setHourlySoc(await DB.listHourlySoc(deviceId, since));
+    setHistoryCranks(await DB.listCranks(deviceId, 500, summary?.battery?.id ?? null));
   }, [deviceId, summary?.battery?.id]);
 
   // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
@@ -159,6 +168,23 @@ export default function VehicleScreen() {
     () => storeAnchors ?? qualifiedRestedAnchors(ocv, batteryStartS),
     [storeAnchors, ocv, batteryStartS],
   );
+  // ⚠️ THE SAME INPUTS AS THE HEADLINE (store.ts computeSoh): rated CCA, the
+  // battery's own baseline, its chemistry and these anchors. A history built
+  // on different inputs would end on a different number from the gauge above.
+  const historyBattery = summary?.battery ?? null;
+  const sohSeries = useMemo(() => (historyBattery ? sohHistory({
+    cranks: historyCranks,
+    ratedCca: historyBattery.rated_cca ?? 600,
+    chemistry: (historyBattery.chemistry ?? Chemistry.Flooded) as Chemistry,
+    baselineResistance: historyBattery.baseline_resistance,
+    installedAt: historyBattery.installed_at,
+    restedOcv,
+  }) : []), [historyBattery, historyCranks, restedOcv]);
+  const socSeries = useMemo(() => socHistory({
+    raw: hourlySoc, rollups: socRollups, anchors: restedOcv,
+    chemistry: historyBattery?.chemistry ?? Chemistry.Flooded,
+    sinceS: Math.floor(Date.now() / 1000) - 30 * 86400,
+  }), [hourlySoc, socRollups, restedOcv, historyBattery]);
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -863,6 +889,58 @@ export default function VehicleScreen() {
             ) : null}
           </Card>
         )}
+
+        {/* ---------------- charge and health over time (history.ts) ------- *
+         * ⚠️ RE-RUNS OF THE FIGURES ABOVE, NOT NEW ONES. The health line is
+         * computeSoh as it stood after each usable crank, drawn only where it
+         * would have given a band; the charge line is the board's own count,
+         * with the settled resting readings as separate dots - the check on a
+         * count that drifts with the unzeroed current channel. */}
+        {socSeries.counted.length >= 2 ? (
+          <>
+            <SectionHeader title="State of charge over time" />
+            <Card>
+              <TrendChart
+                data={socSeries.counted}
+                width={width - space.lg * 2 - space.lg * 2}
+                color={t.accent}
+                unit="%"
+                yMin={0}
+                yMax={100}
+                gapS={3 * 3600}
+                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.good }))}
+              />
+              <Caption style={{ marginTop: space.sm }}>
+                {socHistoryCaption(socSeries, device?.zeroed)}
+              </Caption>
+            </Card>
+          </>
+        ) : null}
+        {sohSeries.length >= 2 ? (
+          <>
+            <SectionHeader title="State of health over time" />
+            <Card>
+              <TrendChart
+                data={sohSeries.map((p) => ({
+                  t: p.t, v: p.soh * 100,
+                  ...(p.sohArrhenius != null ? { lo: Math.min(p.soh, p.sohArrhenius) * 100, hi: Math.max(p.soh, p.sohArrhenius) * 100 } : {}),
+                }))}
+                width={width - space.lg * 2 - space.lg * 2}
+                color={hc}
+                unit="%"
+                yMin={0}
+                yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.sohArrhenius ?? 0) * 100))}
+                bands={[
+                  { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
+                  { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
+                ]}
+              />
+              <Caption style={{ marginTop: space.sm }}>
+                {sohHistoryCaption(sohSeries)}
+              </Caption>
+            </Card>
+          </>
+        ) : null}
 
         {/* ---------------- voltage trend ---------------- */}
         {trend.length > 2 ? (

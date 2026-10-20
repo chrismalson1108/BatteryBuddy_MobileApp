@@ -1131,6 +1131,21 @@ export interface RollupRow {
  * hold real data, the push hardcoded null, so the current envelope was dropped
  * on the way to the mirror and could never be recovered from it.
  */
+/**
+ * The board's logged state of charge, averaged per hour, over the raw samples
+ * still on the phone (rollupAndPrune keeps 14 days; older hours are in the
+ * rollups' soc_avg). For the vehicle screen's state-of-charge history.
+ */
+export async function listHourlySoc(deviceId: string, sinceEpoch: number): Promise<{ hour_s: number; soc: number }[]> {
+  return (await db()).getAllAsync<{ hour_s: number; soc: number }>(
+    `SELECT (epoch_s / 3600) * 3600 AS hour_s, AVG(soc) AS soc FROM samples
+      WHERE device_id = ? AND epoch_s >= ? AND soc IS NOT NULL
+      GROUP BY hour_s ORDER BY hour_s ASC`,
+    // The floor as well as the caller's bound: pre-time-sync rows sit at epoch ~0.
+    [deviceId, Math.max(sinceEpoch, PLAUSIBLE_EPOCH_FLOOR)],
+  );
+}
+
 export async function listRollups(deviceId: string, sinceEpoch: number): Promise<RollupRow[]> {
   // ⚠️ hour_s >= PLAUSIBLE_EPOCH_FLOOR AS WELL AS THE CALLER'S BOUND. A
   // pre-time-sync sample became a rollup at hour_s = 0, and because the

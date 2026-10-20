@@ -134,11 +134,18 @@ export interface TrendPoint { t: number; v: number; lo?: number; hi?: number }
  * hide exactly the excursions (a deep dip, an overcharge spike) worth seeing.
  */
 export function TrendChart({
-  data, width, height = 160, color, unit = '', yMin, yMax, bands,
+  data, width, height = 160, color, unit = '', yMin, yMax, bands, marks, gapS,
 }: {
   data: TrendPoint[]; width: number; height?: number; color?: string; unit?: string;
   yMin?: number; yMax?: number;
   bands?: { from: number; to: number; color: string; label?: string }[];
+  /** Separate readings drawn as dots on the same axes - never joined into the line. */
+  marks?: { t: number; v: number; color: string }[];
+  /**
+   * Break the line where consecutive points are further apart than this, in
+   * seconds. A line drawn across hours with no data reads as data.
+   */
+  gapS?: number;
 }) {
   const t = useTheme();
   const stroke = color ?? t.chartLine;
@@ -150,9 +157,11 @@ export function TrendChart({
     return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text style={[T.caption, { color: t.textFaint }]}>Not enough history yet</Text></View>;
   }
 
-  const t0 = data[0].t, t1 = data[data.length - 1].t;
+  const inMarks = (marks ?? []).filter((m) => Number.isFinite(m.t) && Number.isFinite(m.v));
+  const t0 = Math.min(data[0].t, ...inMarks.map((m) => m.t));
+  const t1 = Math.max(data[data.length - 1].t, ...inMarks.map((m) => m.t));
   const span = t1 - t0 || 1;
-  const values = data.flatMap((d) => [d.v, d.lo ?? d.v, d.hi ?? d.v]);
+  const values = [...data.flatMap((d) => [d.v, d.lo ?? d.v, d.hi ?? d.v]), ...inMarks.map((m) => m.v)];
   const lo = yMin ?? Math.min(...values);
   const hi = yMax ?? Math.max(...values);
   const range = hi - lo || 1;
@@ -160,7 +169,8 @@ export function TrendChart({
   const x = (tt: number) => padL + ((tt - t0) / span) * w;
   const y = (v: number) => padT + h - ((v - lo) / range) * h;
 
-  const line = data.map((d, i) => `${i ? 'L' : 'M'} ${x(d.t).toFixed(1)} ${y(d.v).toFixed(1)}`).join(' ');
+  const broken = (i: number) => i === 0 || (gapS != null && data[i].t - data[i - 1].t > gapS);
+  const line = data.map((d, i) => `${broken(i) ? 'M' : 'L'} ${x(d.t).toFixed(1)} ${y(d.v).toFixed(1)}`).join(' ');
   const hasBand = data.some((d) => d.lo != null && d.hi != null);
   const band = hasBand
     ? data.map((d, i) => `${i ? 'L' : 'M'} ${x(d.t).toFixed(1)} ${y(d.hi ?? d.v).toFixed(1)}`).join(' ') +
@@ -182,6 +192,9 @@ export function TrendChart({
       ))}
       {band ? <Path d={band} fill={stroke} opacity={0.14} /> : null}
       <Path d={line} stroke={stroke} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" />
+      {inMarks.map((m, i) => (
+        <Circle key={`m${i}`} cx={x(m.t)} cy={y(m.v)} r={3.5} fill={m.color} stroke={t.surface} strokeWidth={1} />
+      ))}
       <SvgText x={padL} y={height - 5} fontSize="9" fill={t.textFaint}>{fmtDate(t0)}</SvgText>
       <SvgText x={padL + w} y={height - 5} fontSize="9" fill={t.textFaint} textAnchor="end">{fmtDate(t1)}</SvgText>
     </Svg>
