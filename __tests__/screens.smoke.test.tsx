@@ -726,7 +726,9 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const { text, tree } = await render(<L />);
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).toContain('The reading that counts now');
-    expect(flat).toContain('Settled');
+    // A 5-hour reading is counted but not called settled (12 h, data review 2026-10-20 3.3).
+    expect(flat).toContain('Rested 4 h+ · may read high');
+    expect(flat).not.toMatch(/\bSettled\b/);
     expect(flat).toMatch(/65-min 12\.\d{3} V → 12\.\d{3} V later \(-\d+ mV\)/);
     // A row opens its rest.
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
@@ -743,7 +745,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).toContain('Every reading in this rest');
     expect(flat).toContain('Board · 65-min prediction');
-    expect(flat).toContain('From the log · latest settled');
+    expect(flat).toContain('From the log · latest quiet reading');
     expect(flat).toContain('Counts');
     expect(flat).toContain('V0 · 5–25 min');
     expect(flat).toMatch(/\(V0·V2 − V1²\) \/ \(V0 − 2·V1 \+ V2\) = 12\.\d{3} V/);
@@ -752,7 +754,8 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toContain('Other ways to predict it');
     // The board's frozen reading beside the tracking average, neither replacing the other.
     expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction/);
-    expect(flat).toMatch(/Tracking average, 10-min EMA 12\.\d{3} V/);
+    // 5 h after the engine stopped: the EMA is labelled still settling until 12 h (data review 2026-10-20 3.7).
+    expect(flat).toMatch(/Tracking average, 10-min EMA · still settling 12\.\d{3} V/);
     expect(flat).toMatch(/The tracking average is as of .*, 5\.0 h after the engine stopped\. It reads \d+ mV below the 65-minute reading\./);
   });
 
@@ -777,9 +780,9 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toContain('See all');
     expect(flat).toContain('Every reading in this rest, and how it was worked out');
     // 4-5 h: a drive seeded earlier in this file, an hour ago, ends the rest.
-    expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log [45]\.\d h after the engine stopped/);
+    expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log \(10-min average\) [45]\.\d h after the engine stopped/);
     expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V; the battery read \d+ mV lower later\./);
-    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA 12\.\d{3} V/);
+    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA · still settling 12\.\d{3} V/);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });
@@ -819,13 +822,13 @@ describe('build 47 - resting voltage (OCV) readings', () => {
       setParams({ id: FIX.vehicleId });
       const V = require('../src/app/vehicle/[id]').default;
       const v = (await render(<V />)).text.replace(/\s+/g, ' ');
-      expect(v).toMatch(/Latest 12\.60\d V .* Read from the log 5\.0 h after the engine stopped/);
+      expect(v).toMatch(/Latest 12\.60\d V .* Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
       expect(v).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       expect(v).not.toMatch(/Latest 12\.7\d{2} V/);
       await unmountAll();
       const L = require('../src/app/rests/[id]').default;
       const l = (await render(<L />)).text.replace(/\s+/g, ' ');
-      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge Read from the log 5\.0 h after the engine stopped/);
+      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge · may read high under 12 h Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
       expect(l).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       await unmountAll();
       // Audit #11: an hour on with no new reading, "now" moves and the reading's age does not.
@@ -932,11 +935,22 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     expect(flat).toContain('more than 20% above this battery\'s own baseline');
   });
 
+  it('firmware 0.33.0: the board\'s stuck-temperature bit shows the fault card', async () => {
+    await withFlags(0x13);   // ESTIMATORS_RAN | PARK_REST_IS_NET | TEMP_STUCK
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Temperature sensor stuck');
+    expect(flat).toContain('power-cycle the sensor');
+  });
+
   it('control: the same board with the bit clear shows no card', async () => {
     await withFlags(0x03);
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
-    expect((await render(<V />)).text).not.toContain('Sharp internal-resistance rise');
+    const plain = (await render(<V />)).text;
+    expect(plain).not.toContain('Sharp internal-resistance rise');
+    expect(plain).not.toContain('Temperature sensor stuck');
   });
 
   it('Diagnostics reports it, and does not call a clear bit "no rise" on older firmware', async () => {

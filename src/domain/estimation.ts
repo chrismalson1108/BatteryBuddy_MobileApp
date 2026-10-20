@@ -495,10 +495,39 @@ export function internalResistance(
   // the app was left doing it. iAtVmin is the current from the same conversion
   // that produced vMin; iPeak remains the fallback for contract-v1 devices,
   // which do not send one.
-  const dI = Math.abs(e.iAtVmin ?? e.iPeak);
+  const i = e.iAtVmin ?? e.iPeak;
+  // ⚠️ A START DRAWS CURRENT OUT OF THE BATTERY (negative here). This took
+  // |i|, so the 10-18 front-end fault on 733a (#79-84: current pinned at the
+  // +1200 A rail INTO the battery, voltage flat, no recovery tail) became six
+  // "cranks" at 0.64-0.72 mOhm - a seventh of every real start - on the
+  // resistance chart, the crank list and the crank screen. The firmware's
+  // CrankGate also tests |i| (data review 2026-10-20 4.2). No record in the
+  // cloud carries PRE_SIGN_FIX, and only #79-84 have i >= 0.
+  if (!(i < 0)) return null;           // not a discharge, so not a start
+  const dI = -i;
   if (dI < 20 || dV <= 0) return null; // not a real crank
   return dV / dI;
 }
+
+/**
+ * A recorded "crank" whose current at the voltage minimum flowed INTO the
+ * battery: not a start at all (the 10-18 front-end fault on 733a, #79-84).
+ * internalResistance refuses it; screens and the alert pass say why instead
+ * of a bare dash or a "failed to start".
+ *
+ * ⚠️ POSITIVE CURRENT, NOT "NOT NEGATIVE" (round-2 review). A record migrated
+ * from before the current-sign fix (PRE_SIGN_FIX) carries NO current - NaN on
+ * the board, 0 / null on the wire - and is not evidence of a fault.
+ */
+export function notAStart(e: Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags'>>): boolean {
+  if (e.flags != null && (e.flags & CFlag.PRE_SIGN_FIX)) return false;
+  const i = e.iAtVmin ?? e.iPeak;
+  return Number.isFinite(i) && i > 0;
+}
+
+/** What a screen says about one (notAStart). */
+export const NOT_A_START_TEXT =
+  'Not a start: the current sensor read current flowing into the battery, not out of it - a fault in the monitor, so no resistance is taken from it.';
 
 /**
  * The resistance-over-time series a chart may draw: one point per crank, in
@@ -517,13 +546,20 @@ export function internalResistance(
  *     a crank the board could not measure is not one to put on a health trend.
  */
 export function resistanceTrendPoints(
-  cranks: Pick<CrankEvent, 'epochS' | 'vRest' | 'vMin' | 'iPeak' | 'rInt'>[]
+  cranks: Pick<CrankEvent, 'epochS' | 'vRest' | 'vMin' | 'iPeak' | 'rInt' | 'flags'>[]
     & Partial<Pick<CrankEvent, 'iAtVmin'>>[],
 ): { t: number; v: number }[] {
   const out: { t: number; v: number }[] = [];
   for (const c of cranks) {
     if (c.epochS == null || !Number.isFinite(c.epochS) || c.epochS <= 0) continue;
     if (measuredRInt(c.rInt) == null) continue;
+    // ⚠️ NOT A START, NOT A DISCHARGE (data review 2026-10-20 4.2). #79-84
+    // sat at the +1200 A rail - current INTO the battery - and plotted at
+    // 0.64-0.72 mOhm, a seventh of every real crank. A start draws current
+    // out of the battery; NO_START and CURRENT_CLIPPED are not measurements.
+    if (c.flags & (CFlag.NO_START | CFlag.CURRENT_CLIPPED)) continue;
+    const iAt = c.iAtVmin ?? c.iPeak;
+    if (!(iAt < 0)) continue;
     const r = internalResistance(c);
     if (r == null || !Number.isFinite(r) || r <= 0) continue;
     out.push({ t: c.epochS, v: r * 1000 });
@@ -771,7 +807,9 @@ export type MeasurementRefusal =
   | { reason: 'no-start' }
   | { reason: 'rest-uncertain' }
   | { reason: 'rest-too-low'; vRest: number }
+  | { reason: 'current-clipped' }
   | { reason: 'no-temperature' }
+  | { reason: 'temp-frozen' }
   | { reason: 'below-soc-gate'; socPct: number };
 
 /**
@@ -796,6 +834,10 @@ export interface RestedAnchor {
   volts: number;
   /** The reading's own temperature, when the row had one: for turning it into a charge (history.ts). */
   tempC?: number | null;
+  /** How long it had rested when read, when known: 12 h+ is the settled tier (history.ts). */
+  restedS?: number | null;
+  /** The log shows the board's temperature stuck at this reading's tempC (lib/tempHealth.ts). */
+  tempFrozen?: boolean;
 }
 
 /** Stored predictions are not true rests; never borrow a previous battery's anchor. */
@@ -806,7 +848,11 @@ export function qualifiedRestedAnchors(
   return rows.filter((r) => Number.isFinite(r.epoch_s) && r.epoch_s > 0
     && Number.isFinite(r.volts) && (r.rested_s ?? 0) >= SETTLED_REST_S
     && (batteryStartS == null || r.epoch_s >= batteryStartS))
-    .map((r) => ({ epochS: r.epoch_s, volts: r.volts, ...(r.temp_c != null && Number.isFinite(r.temp_c) ? { tempC: r.temp_c } : {}) }));
+    .map((r) => ({
+      epochS: r.epoch_s, volts: r.volts,
+      ...(r.temp_c != null && Number.isFinite(r.temp_c) ? { tempC: r.temp_c } : {}),
+      ...(r.rested_s != null && Number.isFinite(r.rested_s) ? { restedS: r.rested_s } : {}),
+    }));
 }
 
 /**
@@ -846,8 +892,20 @@ export function measurementRefusal(c: CrankEvent, chemArg?: unknown, lastRestedV
   const chem: Chemistry | null = chemArg === undefined ? Chemistry.Flooded
     : (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg)) ? chemArg as Chemistry : null;
   if (chem == null) return { reason: 'chemistry-unknown' };
+  // ⚠️ A FROZEN SENSOR IS NO TEMPERATURE EITHER (data review 2026-10-20 5.1):
+  // 733a read 19.625 C for 55 h through six drives, flagged valid, and fed
+  // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks.
+  // FIRST, before the soft refusals: provisionalSoh corrects 'rest-uncertain'
+  // and 'below-soc-gate' cranks to 25 C, and a stuck temperature must not be
+  // the one it corrects with (review of this change, F1).
+  if (c.tempFrozen) return { reason: 'temp-frozen' };
   if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
   if (c.flags & CFlag.REST_UNCERTAIN) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
+  // ⚠️ A CLIPPED CURRENT UNDERSTATES dI, SO R READS HIGH (data review
+  // 2026-10-20 4.6: the firmware's comment has the sign backwards). The six
+  // records carrying it so far (#79-84, a front-end fault at the +1200 A rail)
+  // were also NO_START; a real clipped crank is refused the same way.
+  if (c.flags & CFlag.CURRENT_CLIPPED) return { reason: 'current-clipped' };
   // SAMPLES_LOST is deliberately NOT a gate - see the note under CFLAG_SAMPLES_LOST.
   if (c.vRest < MIN_REST_V) return { reason: 'rest-too-low', vRest: c.vRest };
   // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
@@ -888,6 +946,10 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
       return `The board flagged this crank REST_UNCERTAIN: it was not sure the battery was at rest before the crank, so the resistance it measured is soft. ${tail}`;
     case 'rest-too-low':
       return `This crank rested at only ${r.vRest.toFixed(2)} V before the start, below the ${MIN_REST_V.toFixed(1)} V at which a resting voltage can be read as charge at all. ${tail}`;
+    case 'current-clipped':
+      return `The board flagged this crank CURRENT_CLIPPED: the current ran past what the amplifier can measure, so the current is understated and the resistance reads high. ${tail}`;
+    case 'temp-frozen':
+      return `The monitor's temperature reading was stuck at this crank's value for hours, through drives, so it is not a measurement - this crank cannot be normalised to 25 °C. Power-cycling the monitor may bring the sensor back. ${tail}`;
     case 'no-temperature':
       return `No temperature was recorded with this crank, so it cannot be normalised to 25 °C and is not a health measurement — resistance moves up to 1.55× with temperature, and assuming 25 °C would be inventing that correction. ${tail}`;
     case 'below-soc-gate':
@@ -1308,7 +1370,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
     const refusal = measurementRefusal(c, chemistry, restedVoltsBefore(input.restedOcv ?? [], c.epochS));
     if (!refusal || (refusal.reason !== 'below-soc-gate' && refusal.reason !== 'rest-uncertain')) continue;
     if (c.flags & CFlag.NO_START) continue;               // rest-uncertain is checked after it, but be explicit
-    if (c.tempC == null || !Number.isFinite(c.tempC) || c.vRest < MIN_REST_V) continue;
+    if (c.tempFrozen || c.tempC == null || !Number.isFinite(c.tempC) || c.vRest < MIN_REST_V) continue;
     const r = internalResistance(c);
     if (r == null || !(r > 0)) continue;
     soft.push({ r25: resistanceAt25C_Cdr(r, c.tempC), refusal });

@@ -29,6 +29,7 @@ import * as DB from '../db';
 import { HEADLINE_CRANK_WINDOW, baselineFromCranks, computeSoh, displaySoh, initialSocState, pickSocSeed, provisionalSoh, qualifiedRestedAnchors, restedOcvForDisplay, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import { buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
+import { markFrozenTemps } from '../lib/tempHealth';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -518,7 +519,10 @@ export const useApp = create<AppState>((set, get) => ({
       let crankAnchors: RestedAnchor[] = [];
 
       if (device) {
-        const cranks = await DB.listCranks(device.device_id, HEADLINE_CRANK_WINDOW, battery?.id ?? null);
+        // markFrozenTemps: a crank whose temperature the log shows stuck is
+        // refused, not normalised with it (data review 2026-10-20 5.1).
+        const cranks = await markFrozenTemps(device.device_id,
+          await DB.listCranks(device.device_id, HEADLINE_CRANK_WINDOW, battery?.id ?? null));
         // A battery row's chemistry is NOT NULL DEFAULT 0, so this default only
         // covers the no-battery case; a row carrying a value outside 0-3 is
         // refused downstream (computeSoh, seedSocFromOcv, and the telemetry
@@ -933,7 +937,9 @@ export const useApp = create<AppState>((set, get) => ({
       // has no curve for gets no baseline rather than a Flooded one.
       if (battery && battery.baseline_resistance == null && cranks.length && installedRecently
           && isChemistry(battery.chemistry)) {
-        const all = (await DB.listCranksForBattery(activeDeviceId, battery.id, 200))
+        // decidedOnly: the baseline is written once and never recomputed, so a
+        // crank whose log has not reached the phone yet does not enter it.
+        const all = (await markFrozenTemps(activeDeviceId, await DB.listCranksForBattery(activeDeviceId, battery.id, 200), { decidedOnly: true }))
           .filter((c) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch));
         // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh -
         // a new battery's own first cranks should not be excluded from its
@@ -1883,7 +1889,7 @@ export async function runAlertPass(): Promise<number> {
   let raised = 0;
   for (const f of state.fleet) {
     if (!f.device) continue;
-    const cranks = await DB.listCranks(f.device.device_id, 10, f.battery?.id ?? null);
+    const cranks = await markFrozenTemps(f.device.device_id, await DB.listCranks(f.device.device_id, 10, f.battery?.id ?? null));
     // ⚠️ THE NEWEST CRANK'S TRACE, BECAUSE THE WEAK-CRANK VERDICT NEEDS IT.
     // evaluateAlerts suppresses that alert entirely without one rather than
     // falling back to vMin - see isWeakCrank for why vMin was wrong on 10 of 10

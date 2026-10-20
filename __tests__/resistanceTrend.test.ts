@@ -8,7 +8,7 @@ import { resistanceTrendPoints } from '../src/domain/estimation';
 
 // vRest - vMin = 4.2 V over 600 A = 7.000 mOhm unless overridden.
 const crank = (epochS: number | null, over: Record<string, unknown> = {}) => ({
-  epochS, vRest: 12.6, vMin: 8.4, iPeak: -600, iAtVmin: -600, rInt: 0.007, ...over,
+  epochS, vRest: 12.6, vMin: 8.4, iPeak: -600, iAtVmin: -600, rInt: 0.007, flags: 0, ...over,
 }) as any;
 
 describe('resistanceTrendPoints', () => {
@@ -37,6 +37,16 @@ describe('resistanceTrendPoints', () => {
     expect(series.every((p) => Number.isFinite(p.v) && p.v > 0)).toBe(true);
   });
 
+  test('the 10-18 rail fault (#79-84): current INTO the battery at +1200 A is not a start', () => {
+    // Real #79: i_at_vmin = +1200 A, v 12.65 -> 11.89 V, flags NO_START | CURRENT_CLIPPED.
+    const rail = { vRest: 12.65, vMin: 11.89, iPeak: -0.4, iAtVmin: 1200, rInt: 0.000635 };
+    expect(resistanceTrendPoints([crank(1, rail)])).toEqual([]);                          // positive current alone
+    expect(resistanceTrendPoints([crank(1, { flags: 16 })])).toEqual([]);                 // NO_START
+    expect(resistanceTrendPoints([crank(1, { flags: 1 })])).toEqual([]);                  // CURRENT_CLIPPED
+    expect(resistanceTrendPoints([crank(1, { iAtVmin: undefined, iPeak: 600 })])).toEqual([]); // v1 record, wrong sign
+    expect(resistanceTrendPoints([crank(1, { flags: 0x44 })])).toHaveLength(1);           // SAMPLES_LOST | TEMP_VALID still count
+  });
+
   test('a history of nothing but invalid cranks draws nothing, not a line at 0', () => {
     expect(resistanceTrendPoints([crank(1, { rInt: null }), crank(2, { rInt: 0 }), crank(3, { iPeak: -5, iAtVmin: -5 })])).toEqual([]);
   });
@@ -55,5 +65,36 @@ describe('a stored crank row reads r_int through measuredRInt', () => {
   });
   test('a real reading survives', () => {
     expect(rowToCrank(row(0.0071)).rInt).toBe(0.0071);
+  });
+});
+
+describe('internalResistance: a start draws current OUT of the battery', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { internalResistance, notAStart, NOT_A_START_TEXT } = require('../src/domain/estimation');
+  test('the real #79 (+1200 A into the battery) has no resistance, and says why', () => {
+    const c79 = { vRest: 12.654882, vMin: 11.800864, iPeak: -0.39711, iAtVmin: 1200.000122 };
+    expect(internalResistance(c79)).toBeNull();
+    expect(notAStart(c79)).toBe(true);
+    expect(NOT_A_START_TEXT).toContain('into the battery');
+  });
+  test('a real start is unchanged: dV / dI with dI the discharge current', () => {
+    const real = { vRest: 12.62, vMin: 8.3, iPeak: -830, iAtVmin: -830 };
+    expect(internalResistance(real)).toBeCloseTo(4.32 / 830, 12);
+    expect(notAStart(real)).toBe(false);
+    // contract v1 (no iAtVmin): the sign of iPeak decides.
+    expect(internalResistance({ vRest: 12.6, vMin: 8.4, iPeak: -600 })).toBeCloseTo(4.2 / 600, 12);
+    expect(internalResistance({ vRest: 12.6, vMin: 8.4, iPeak: 600 })).toBeNull();
+  });
+});
+
+describe('notAStart: positive current only, never a missing one', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { notAStart } = require('../src/domain/estimation');
+  test('a pre-sign-fix record (no current recorded: 0 / null on the wire) is not called a fault', () => {
+    expect(notAStart({ iPeak: 0, iAtVmin: null, flags: 0x20 })).toBe(false);
+    expect(notAStart({ iPeak: 0, iAtVmin: null, flags: 0 })).toBe(false);
+    expect(notAStart({ iPeak: NaN })).toBe(false);
+    expect(notAStart({ iPeak: -0.4, iAtVmin: 1200, flags: 95 })).toBe(true);
+    expect(notAStart({ iPeak: 1200, iAtVmin: 1200, flags: 0x20 })).toBe(false);   // pre-sign-fix sign is not evidence
   });
 });

@@ -46,7 +46,7 @@ export async function preCrankLogAnchors(
       const log = await DB.listSamples(deviceId, c.epochS - 26 * 3600, c.epochS - 1);
       const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
       if (r) {
-        const a = { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}) };
+        const a = { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS } : {}) };
         preCrankAnchorCache.set(key, a);
         out.push(a);
       } else if (c.epochS < logFloorS) {

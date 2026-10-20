@@ -19,7 +19,7 @@
 import type { CrankEvent, WaveformPoint } from '../device/contract';
 import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
-import { resistanceAt25C, resistanceAt25C_Cdr, ccaFromResistance } from './estimation';
+import { notAStart, resistanceAt25C, resistanceAt25C_Cdr, ccaFromResistance } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
 import { allRests, CDR_REFUSAL_TEXT, ocvEstimates, type CdrWorkings } from './ocvFit';
 import { currentCaveat } from './currentCaveat';
@@ -348,10 +348,13 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // ⚠️ NO TEMPERATURE, NO NORMALISATION. These used `tempC ?? 25`, which
         // wrote the raw value under an "at25" header as if it had been
         // normalised; blank is the honest cell (X-07, tightened).
-        const t = c.tempC != null && Number.isFinite(c.tempC) ? c.tempC : null;
+        // ...and none from a stuck sensor (tempFrozen, lib/tempHealth.ts).
+        const t = c.tempC != null && Number.isFinite(c.tempC) && !c.tempFrozen ? c.tempC : null;
         // r_int is null when the board could not measure one: a blank cell, never 0.
         const r = c.rInt != null && c.rInt > 0 ? c.rInt : null;
-        const derive = r != null && t != null;
+        // Not a start (current into the battery, the 10-18 rail fault): the raw
+        // r_int stays as recorded, nothing is derived from it (round-2 review).
+        const derive = r != null && t != null && !notAStart(c);
         lines.push(row(
           c.seq, iso(c.epochS), c.uptimeMs, c.vRest, c.vMin, c.vMax,
           c.iPeak, c.iAtVmin, c.iMax, c.durationMs, c.tempC,
@@ -774,7 +777,12 @@ function readme(
     '                    it - about 15 points of SOH at 38 C, 44 at 60 C. Both',
     '                    are given so either can be checked against the other.',
     '                    Both are blank when the crank has no temperature,',
-    '                    rather than computed at an assumed 25 C.',
+    '                    rather than computed at an assumed 25 C - and when the',
+    '                    log shows the board\'s temperature stuck at one value',
+    '                    through a drive (temp_c is then kept as recorded, but',
+    '                    it is not a measurement), and when the record is not a',
+    '                    start at all (current INTO the battery at the dip -',
+    '                    a monitor fault; r_int_ohm_RAW is kept as recorded).',
     '  t_ms              ms from the TRIGGER. NEGATIVE values are the pre-trigger',
     '                    history the board keeps so the start of the dip is',
     '                    captured; pre_points on the crank row is how many.',

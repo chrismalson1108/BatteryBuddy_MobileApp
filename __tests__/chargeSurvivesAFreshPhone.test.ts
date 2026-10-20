@@ -105,7 +105,9 @@ describe('the fleet list is the surface that was missing this', () => {
     // are unchanged.
     // 6000, not 4000: R3's log half (preCrankLogAnchors, build 48) added the
     // crank-anchor read between the anchor and the guard.
-    const fleet = src.slice(src.indexOf('const cranks = await DB.listCranks'));
+    // RE-ANCHORED (data review 2026-10-20): the headline's crank read is now
+    // wrapped in markFrozenTemps, so the anchor is the listCranks call inside it.
+    const fleet = src.slice(src.indexOf('await DB.listCranks(device.device_id, HEADLINE_CRANK_WINDOW'));
     const block = fleet.slice(0, 6000);
     expect(block).toMatch(/if \(!socState\)/);
     expect(block).toMatch(/DB\.listOcv/);

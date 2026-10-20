@@ -8,6 +8,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
 import * as DB from '../db';
+import { markFrozenTemps } from './tempHealth';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
 import { internalResistance } from '../domain/estimation';
 import { buildExport, type ExportInput } from '../domain/exportBuilder';
@@ -403,7 +404,8 @@ export async function gatherExportInput(
         if (page.length < CRANK_PAGE) break;
         since = page[page.length - 1].seq;
       }
-      cranks[d.device_id] = all;
+      // A stuck temperature corrects nothing in the export either (tempHealth.ts).
+      cranks[d.device_id] = await markFrozenTemps(d.device_id, all);
     }
     if (has(sel, 'waveforms') || has(sel, 'graphs')) {
       const have = await DB.waveformSeqs(d.device_id);

@@ -28,8 +28,10 @@
 import { CHARGING_VOLTS, OcvMethod } from '../device/contract';
 import { REST, SETTLED_REST_S } from './chemistry';
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
+import { LOG_GAP_S, TRUE_REST_S } from './restClock';
+import { emaAt, ocvEma } from './ocvEma';
 import {
-  OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_TARGET_MINUTES, OCV_WINDOWS_MIN,
+  OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN,
 } from './ocvFit';
 
 /* --------------------------------------------------------------- inputs */
@@ -64,13 +66,8 @@ export interface BoardRead { reboots: number | null; ocv_epoch: number; first_re
 
 /** The 65-minute mark, in seconds: where the board's third window closes. */
 export const WINDOWS_END_S = OCV_WINDOWS_MIN[2][1] * 60;
-/** The board's 12-hour rest, in seconds - the CDR's definition of rested. */
-export const TRUE_REST_S = OCV_TARGET_MINUTES * 60;
-/**
- * A hole in the log longer than this ends what can be said about a rest: the
- * board may have been unplugged, and a battery may have been changed.
- */
-export const LOG_GAP_S = 20 * 60;
+/** The board's 12-hour rest, and the log hole that ends a rest: restClock.ts. */
+export { LOG_GAP_S, TRUE_REST_S };
 /**
  * Logged readings a window needs before the app rebuilds a reading from it.
  * The board logs every 10 s for the first 70 minutes of a rest (about 120 per
@@ -409,8 +406,8 @@ export function directLabel(d: DirectReading, engineOff = true): string {
     : `after ${hrs(r)} at rest`;
   switch (d.kind) {
     case 'board-12h': return `Measured by the board ${after}`;
-    case 'at-12h': return `Read from the log ${after}`;
-    case 'latest': return `Read from the log ${after}`;
+    case 'at-12h': return `Read from the log (10-min average) ${after}`;
+    case 'latest': return `Read from the log (10-min average) ${after}`;
     case 'phone': return `Measured by the phone ${after}`;
   }
 }
@@ -605,10 +602,24 @@ export function buildRests(a: {
     // down 70-90 mV and it takes tens of minutes to come back; a reading
     // taken inside that is the wake-up, not the battery.
     const quiet = REST.minSeconds;
+    // ⚠️ THE 10-MINUTE AVERAGE AT THAT MOMENT, NOT ONE LOGGED SAMPLE (Chris,
+    // 2026-10-20: "implement the EMA ... for predicting the OCV"). A single
+    // row carries 1.8-3.3 mV of reading-to-reading noise and can catch a
+    // transient; the EMA (ocvEma.ts, tau 600 s, paused across short wake-ups)
+    // tracked 26 real rests to 1.6-10.2 mV RMS with 0.1-0.3 mV of noise, at
+    // the cost of reading 2-3 mV high from lag. Every log reading below -
+    // the reading that counts, the R3 pre-crank anchor, the charge figure's
+    // last rest - is that average. It is still a reading, not a prediction:
+    // its own qualifiers (4 h / 12 h) are unchanged.
+    const emaSegs = ocvEma(p.rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps })));
+    const smoothed = (r: RestLogRow) => {
+      const e = emaAt(emaSegs, r.epoch_s);
+      return e && e.atS === r.epoch_s ? e.volts : r.volts;
+    };
     const latestStretch = [...stretches].reverse().find((s) => s.endS - s.startS >= quiet);
     if (latestStretch && latestStretch.endS - firstS >= WINDOWS_END_S) {
       const r = latestStretch.rows[latestStretch.rows.length - 1];
-      direct.push({ kind: 'latest', atS: r.epoch_s, volts: r.volts, tempC: r.temp_c,
+      direct.push({ kind: 'latest', atS: r.epoch_s, volts: smoothed(r), tempC: r.temp_c,
         parkedS: r.epoch_s - firstS, quietS: r.epoch_s - latestStretch.startS });
     }
     if (p.engineOff) {
@@ -621,7 +632,7 @@ export function buildRests(a: {
         if (r.epoch_s > mark + 3 * 3600) break;   // nothing near 12 hours
         // Not when it is the very reading 'latest' already is.
         if (!direct.some((d) => d.kind === 'latest' && d.atS === r.epoch_s)) {
-          direct.push({ kind: 'at-12h', atS: r.epoch_s, volts: r.volts, tempC: r.temp_c,
+          direct.push({ kind: 'at-12h', atS: r.epoch_s, volts: smoothed(r), tempC: r.temp_c,
             parkedS: r.epoch_s - firstS, quietS: r.epoch_s - s.startS });
         }
         break;
@@ -766,6 +777,17 @@ export function mainReading65(rest: Rest): Reading65 | null {
     ?? null;
 }
 
+/**
+ * Whether a direct reading has truly settled: 12 h or more after the engine
+ * stopped. Between SETTLED_REST_S (4 h) and 12 h it is what the app counts,
+ * but it still reads high - on 26 real rests the voltage was 79-165 mV above
+ * its 12-hour value at 4 h (data review 2026-10-20 3.3, 3.7) - and every
+ * surface says so with this one test.
+ */
+export function settledFully(b: Pick<Best, 'kind' | 'restedS'>): boolean {
+  return b.kind === 'direct' && (b.restedS ?? 0) >= TRUE_REST_S;
+}
+
 /** The newest rest that has a reading worth showing, and that reading. */
 export function latestBest(rests: Rest[]): { rest: Rest; best: Best } | null {
   for (const r of rests) if (r.best) return { rest: r, best: r.best };
@@ -864,12 +886,12 @@ export const PRE_CRANK_MAX_GAP_S = 3 * 3600;
  * mV low. Each had sat 9-17 h, and its log says so: #35's rest read 12.546 V
  * at 11:27:09, 32 s before the 11:27:41 crank, against v_rest 12.407 V.
  */
-export function preCrankRestReading(rests: Rest[], crankEpochS: number): { atS: number; volts: number; tempC: number | null } | null {
+export function preCrankRestReading(rests: Rest[], crankEpochS: number): { atS: number; volts: number; tempC: number | null; restedS: number | null } | null {
   const r = rests.find((x) => x.hasLog && x.startS < crankEpochS);
   if (!r || !r.ongoing || !r.best || r.best.kind !== 'direct') return null;
   const gap = crankEpochS - r.best.atS;
   if (gap < 0 || gap > PRE_CRANK_MAX_GAP_S) return null;
-  return { atS: r.best.atS, volts: r.best.volts, tempC: r.best.tempC };
+  return { atS: r.best.atS, volts: r.best.volts, tempC: r.best.tempC, restedS: r.best.restedS };
 }
 
 /** "Oct 2, 6:23 AM" in the phone's own time zone. */

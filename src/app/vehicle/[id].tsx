@@ -6,11 +6,12 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { historyAnchors } from '../../lib/crankAnchors';
+import { markFrozenAnchors, markFrozenTemps } from '../../lib/tempHealth';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
-import { rinJumpFromFlags } from '../../device/codec';
+import { rinJumpFromFlags, tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, computeSoh, displaySoh, internalResistance, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, computeSoh, displaySoh, internalResistance, notAStart, MONTHS_REMAINING_MIN_CRANKS, MONTHS_REMAINING_MIN_SPAN_DAYS, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
@@ -20,7 +21,7 @@ import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settlingLine } from '../../domain/restReadings';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settledFully, settlingLine } from '../../domain/restReadings';
 import { restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
@@ -108,7 +109,7 @@ export default function VehicleScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const rows = await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null);
+    const rows = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
     setCranks(rows);
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
@@ -130,9 +131,11 @@ export default function VehicleScreen() {
     // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
     // cap cut the oldest points - the near-new end wear is judged against -
     // and the store's anchors only cover its newest 40 cranks (historyAnchors).
-    const all = await DB.listCranks(deviceId, 100_000, summary?.battery?.id ?? null);
-    setHistoryAnchorRows(await historyAnchors(deviceId, all,
-      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS));
+    const all = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 100_000, summary?.battery?.id ?? null));
+    // Readings taken at a stuck temperature are marked too: the charge dots
+    // must not be corrected with it (the 10-19 12-hour row on 733a).
+    setHistoryAnchorRows(await markFrozenAnchors(deviceId, await historyAnchors(deviceId, all,
+      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS)));
     setHistoryCranks(all);
   }, [deviceId, summary?.battery?.id]);
 
@@ -192,10 +195,17 @@ export default function VehicleScreen() {
     cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
     baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: historyAnchorRows,
   }) : []), [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows]);
+  const hbAh = hb?.rated_ah ?? null;
+  const zeroedFlag = summary?.device?.zeroed ?? null;
+  // Every resting reading the board published re-anchors its count
+  // (firmware main.cpp setSoc on an OCV-method change): the band's clock.
+  const reanchorsS = useMemo(() => boardOcv.map((b) => b.epoch_s).filter((e) => e > 0), [boardOcv]);
   const socSeries = useMemo(() => socHistory({
     raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
     sinceS: Math.floor(Date.now() / 1000) - 30 * 86400,
-  }), [hourlySoc, socRollups, historyAnchorRows, hbChem]);
+    reanchorsS, ratedAh: hbAh, zeroed: zeroedFlag,
+  }), [hourlySoc, socRollups, historyAnchorRows, hbChem, reanchorsS, hbAh, zeroedFlag]);
+  const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length, [historyCranks]);
 
   if (!summary) {
     return <Screen><View style={{ padding: space.xl }}><Body dim>Vehicle not found.</Body></View></Screen>;
@@ -209,6 +219,14 @@ export default function VehicleScreen() {
   // confident green gauge on a battery nothing is known about. index.tsx was
   // corrected for exactly this; this screen was not.
   const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
+  // The stuck-sensor card (frozenTemp.ts): the board's own flag (0.33.0+), or
+  // the newest crank marked frozen AND the newest logged temperature still at
+  // that value - so the card clears once a power-cycle brings the sensor back
+  // (round-2 review), rather than resting on a cached verdict about one crank.
+  const stuckByBoard = tempStuckFromFlags(rawState?.flags) === true;
+  const newestTemp = [...restSamples].reverse().find((r) => r.temp_c != null)?.temp_c ?? null;
+  const stuckByLog = !!cranks[0]?.tempFrozen && cranks[0].tempC != null && newestTemp != null
+    && Math.abs(newestTemp - cranks[0].tempC) <= 0.02;
   const lastCrank = cranks[0];
   // ⚠️ `chem` IS A RAW DB BYTE AND MAY NOT BE A CHEMISTRY. chemistry.ts throws
   // RangeError for anything outside 0-3, on purpose, and every direct lookup
@@ -276,28 +294,46 @@ export default function VehicleScreen() {
   // threw inside render.
   // measurementRefusal names the gate that failed and only computes a charge
   // figure when it reached that gate with the crank's own temperature.
+  // The comparison panels' temperature: none when the sensor was stuck for
+  // this crank (frozenTemp.ts) - the same rule as a crank with no temperature.
+  const lmTempC = lastMeasurableCrank && !lastMeasurableCrank.tempFrozen ? lastMeasurableCrank.tempC : null;
   const comparisonRefusal = lastMeasurableCrank
     ? measurementRefusal(lastMeasurableCrank, chem, restedVoltsBefore(restedOcv, lastMeasurableCrank.epochS))
     : null;
 
-  // Ohms per day from the oldest and newest qualifying cranks. Needs a real
-  // span; a slope over two days is noise with a tiny denominator.
+  // Ohms per day, a least-squares slope over the qualifying cranks. Needs a
+  // real span; a slope over two days is noise with a tiny denominator.
   const r0PerDay: number | null = (() => {
-    if (gradeCranks.length < 2) return null;
-    const newest = gradeCranks[0];
-    const oldest = gradeCranks[gradeCranks.length - 1];
-    if (newest.rInt == null || oldest.rInt == null) return null;
-    const dtS = (newest.epochS ?? 0) - (oldest.epochS ?? 0);
-    if (!(dtS > 14 * 86400)) return null;
+    // ⚠️ THE HEADLINE PROJECTION'S GATE, NOT 14 DAYS (data review 2026-10-20
+    // 6.4, review of build 58 F11). Two cranks a fortnight apart published a
+    // days-to-replace from a slope the measured scatter cannot resolve, while
+    // projectMonthsRemaining waits for MONTHS_REMAINING_MIN_CRANKS over
+    // MONTHS_REMAINING_MIN_SPAN_DAYS - checked on the SAME points the slope is
+    // fitted on (gate review: a dropped null-epoch crank once passed the span).
+    // Narrowing a gate never widens a claim.
+    if (gradeCranks.length < MONTHS_REMAINING_MIN_CRANKS) return null;
     // ⚠️ THE CDR CURVE, NOT ARRHENIUS (B18). The headline and
     // projectMonthsRemaining normalise with resistanceAt25C_Cdr; a slope
     // taken on the other curve put an end-of-life date next to a health figure
     // computed on a different scale. gradeCranks all carry a temperature
     // (isMeasurementGrade refuses null), so no 25 C substitution is needed.
-    if (newest.tempC == null || oldest.tempC == null) return null;
-    const a = resistanceAt25C_Cdr(newest.rInt, newest.tempC);
-    const b = resistanceAt25C_Cdr(oldest.rInt, oldest.tempC);
-    return (a - b) / (dtS / 86400);
+    // ⚠️ A LEAST-SQUARES SLOPE OVER EVERY GRADED CRANK, NOT NEWEST MINUS
+    // OLDEST (round-2 review): two points let one crank's 5 % scatter set the
+    // days-to-replace. The app's own dV/dI (internalResistance), as computeSoh
+    // uses, on the CDR curve.
+    const pts = gradeCranks
+      .map((c) => {
+        const r = internalResistance(c);
+        return r != null && c.tempC != null && c.epochS != null ? { d: c.epochS / 86400, r: resistanceAt25C_Cdr(r, c.tempC) } : null;
+      })
+      .filter((p): p is { d: number; r: number } => p != null);
+    if (pts.length < MONTHS_REMAINING_MIN_CRANKS) return null;
+    const spanDays = Math.max(...pts.map((p) => p.d)) - Math.min(...pts.map((p) => p.d));
+    if (!(spanDays >= MONTHS_REMAINING_MIN_SPAN_DAYS)) return null;
+    const md = pts.reduce((s, p) => s + p.d, 0) / pts.length;
+    const mr = pts.reduce((s, p) => s + p.r, 0) / pts.length;
+    const den = pts.reduce((s, p) => s + (p.d - md) ** 2, 0);
+    return den > 0 ? pts.reduce((s, p) => s + (p.d - md) * (p.r - mr), 0) / den : null;
   })();
 
   // ⚠️ WHAT THE BOARD LAST REPORTED, WHILE IT IS RECONNECTING (appB:APP-RESET
@@ -539,6 +575,28 @@ export default function VehicleScreen() {
           </Card>
         ) : null}
 
+        {/* ⚠️ A STUCK TEMPERATURE SENSOR, SAID WHERE THE HEALTH FIGURE IS (data
+            review 2026-10-20 5.1). Either the board says so (0.33.0+,
+            RawFlag.TEMP_STUCK) or the app's own log check marked the newest
+            crank (frozenTemp.ts) - which works on every firmware, and found
+            733a's sensor at 19.625 C from 10-18 onward. */}
+        {stuckByBoard || stuckByLog ? (
+          <Card>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Heading>Temperature sensor stuck</Heading>
+              <Pill label="Fault" color={t.bad} />
+            </Row>
+            <Caption style={{ marginTop: space.sm }}>
+              {stuckByLog
+                ? "The monitor's temperature reading has held one value for hours, through drives, so it is not measuring. "
+                : 'The monitor reports its temperature sensor stuck and is withholding temperature. '}
+              Starts taken while it is stuck are left out of the health figure, because they cannot be corrected to 25 °C.
+              Disconnect the monitor from the battery for a few seconds to power-cycle the sensor; if it comes back
+              stuck, the sensor needs looking at.
+            </Caption>
+          </Card>
+        ) : null}
+
         {/* ---------------- live readings ---------------- */}
         {/* ⚠️ A MONITOR WITH NO SENSOR BOARD LOOKS IDENTICAL TO A BROKEN ONE.
             Running the ESP32 on USB without the analog PCB is a normal thing to
@@ -601,19 +659,19 @@ export default function VehicleScreen() {
             // ⚠️ NO TEMPERATURE, NO NORMALISED ROW. These read `tempC ?? 25`,
             // which is the substitution isMeasurementGrade now refuses; a
             // crank with no temperature gets null rows and the hint says so.
-            r0At25: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.tempC != null
-              ? resistanceAt25C(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
+            r0At25: lastMeasurableCrank?.rInt != null && lmTempC != null
+              ? resistanceAt25C(lastMeasurableCrank.rInt, lmTempC)
               : null,
             ratedCca: battery?.rated_cca ?? null,
             // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
             // packs 0, which is "not computed", not a 0-CCA battery.
             measuredCca: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.ccaEst > 0 ? lastMeasurableCrank.ccaEst : null,
-            r0At25Cdr: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.tempC != null
-              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lastMeasurableCrank.tempC)
+            r0At25Cdr: lastMeasurableCrank?.rInt != null && lmTempC != null
+              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lmTempC)
               : null,
             baselineResistance: battery?.baseline_resistance ?? null,
             r0Raw: lastMeasurableCrank?.rInt ?? null,
-            tempC: lastMeasurableCrank?.tempC ?? null,
+            tempC: lmTempC ?? null,
             chemistry: chem,
           })}
           hint={
@@ -654,9 +712,12 @@ export default function VehicleScreen() {
             title="Temperature normalisation"
             methods={tempMethods({
               r0Raw: lastMeasurableCrank.rInt,
-              tempC: lastMeasurableCrank.tempC ?? null,
+              // A stuck sensor is no temperature (frozenTemp.ts): no correction from it.
+              tempC: lastMeasurableCrank.tempFrozen ? null : lastMeasurableCrank.tempC ?? null,
             })}
-            hint={`Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
+            hint={lastMeasurableCrank.tempFrozen
+              ? "The monitor's temperature reading was stuck for this crank, so neither curve can correct it to 25 °C."
+              : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
         ) : null}
         {/* ---------------- how the OCV is arrived at ---------------- *
@@ -730,7 +791,10 @@ export default function VehicleScreen() {
                       value={implied != null ? implied.toString() : '—'}
                       unit={implied != null ? '%' : undefined}
                       hint={settling ? 'not yet - it reads high until it settles'
-                        : implied != null ? 'charge, from voltage alone (BCI curve)' : 'chemistry unknown'}
+                        : implied == null ? 'chemistry unknown'
+                        : shownRest.best.kind === 'direct' && !settledFully(shownRest.best)
+                          ? 'charge from voltage (BCI curve) - may read high under 12 h'
+                          : 'charge, from voltage alone (BCI curve)'}
                     />
                   );
                 })()}
@@ -738,7 +802,8 @@ export default function VehicleScreen() {
                   label="Rested"
                   value={shownRest.best.restedS != null ? hoursText(shownRest.best.restedS).replace(' h', '') : '—'}
                   unit={shownRest.best.restedS != null ? 'h' : undefined}
-                  hint={shownRest.best.kind === 'direct' ? 'settled'
+                  hint={settledFully(shownRest.best) ? 'settled (12 h+)'
+                    : shownRest.best.kind === 'direct' ? 'under 12 h - may read high'
                     : shownRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
                 />
               </Row>
@@ -747,8 +812,8 @@ export default function VehicleScreen() {
                 <Caption style={{ marginTop: 2 }}>
                   {settlingLine(settlingNow.rest, settlingNow.best, nowS)
                     + (settlingNow.rest.ongoing
-                      ? ': a battery reads high for a few hours after a drive, so the last settled reading stays here until this one settles.'
-                      : '. The last settled reading stays here.')}
+                      ? ': a battery reads high for a few hours after a drive, so the last reading that counts stays here until this one has rested 4 hours.'
+                      : '. The last reading that counts stays here.')}
                 </Caption>
               ) : null}
               {shownRest.rest.check ? (
@@ -919,16 +984,20 @@ export default function VehicleScreen() {
                 yMin={0}
                 yMax={100}
                 gapS={3 * 3600}
-                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.text }))}
+                marks={socSeries.rested.map((r) => ({ t: r.t, v: r.v, color: t.text, ...(r.settled ? { fill: t.text } : {}) }))}
               />
               <Row gap={space.md} style={{ marginTop: space.xs, flexWrap: 'wrap' }}>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 14, height: 3, borderRadius: 2, backgroundColor: t.accent }} />
-                  <Caption>monitor's count</Caption>
+                  <Caption>monitor's count (estimate)</Caption>
+                </Row>
+                <Row gap={6} style={{ alignItems: 'center' }}>
+                  <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: t.text }} />
+                  <Caption>resting 12 h+</Caption>
                 </Row>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                  <Caption>settled resting reading</Caption>
+                  <Caption>{socSeries.rested.some((r) => r.frozen) ? 'resting 4-12 h, or temperature stuck' : 'resting 4-12 h (reads high)'}</Caption>
                 </Row>
               </Row>
               <Caption style={{ marginTop: space.sm }}>
@@ -942,22 +1011,19 @@ export default function VehicleScreen() {
             <SectionHeader title="State of health over time" />
             <Card>
               <TrendChart
-                data={sohSeries.map((p) => ({
-                  t: p.t, v: p.soh * 100,
-                  ...(p.sohArrhenius != null ? { lo: Math.min(p.soh, p.sohArrhenius) * 100, hi: Math.max(p.soh, p.sohArrhenius) * 100 } : {}),
-                }))}
+                data={sohSeries.map((p) => ({ t: p.t, v: p.soh * 100 }))}
                 width={width - space.lg * 2 - space.lg * 2}
                 color={hc}
                 unit="%"
                 yMin={0}
-                yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.sohArrhenius ?? 0) * 100))}
+                yMax={Math.max(100, ...sohSeries.map((p) => p.soh * 100))}
                 bands={[
                   { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
                   { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
                 ]}
               />
               <Caption style={{ marginTop: space.sm }}>
-                {sohHistoryCaption(sohSeries)}
+                {sohHistoryCaption(sohSeries, { frozenLeftOut })}
               </Caption>
             </Card>
           </>
@@ -1343,9 +1409,10 @@ export function CrankCard({ event, deviceId, onPress, wave }: { event: CrankEven
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
         <View>
           <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}</Heading>
-          <Caption>{event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
+          <Caption>{event.tempFrozen ? 'temperature stuck · ' : event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
         </View>
-        {weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
+        {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
+          : weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
       </Row>
       <Row gap={space.lg}>
         <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />

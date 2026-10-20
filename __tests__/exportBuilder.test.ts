@@ -768,6 +768,17 @@ describe('a missing temperature is blank, never 25 C (X-07)', () => {
     expect(t.col(0, 'cca_from_r_arrhenius')).toBe('');
     expect(t.col(0, 'r_int_ohm_RAW')).toBe('0.0062');
   });
+
+  test('a record that is not a start (current INTO the battery, the 10-18 rail fault) has no derived figures', () => {
+    // Real #84 on 733a: i_at_vmin +1200 A, r_int 0.711 mOhm. Round-2 review: the
+    // derived columns read about 3,000 CCA for a 640 CCA battery.
+    const t = table(buildExport(all, input({ cranks: { dev1: [crank({ iAtVmin: 1200, iPeak: -0.45, rInt: 0.000711, tempC: 53.69, flags: 95 })] } })),
+                    'cranks/toyota-grandpa-car.csv');
+    expect(t.col(0, 'r_int_at25_arrhenius_ohm')).toBe('');
+    expect(t.col(0, 'r_int_at25_cdr_ohm')).toBe('');
+    expect(t.col(0, 'cca_from_r_arrhenius')).toBe('');
+    expect(t.col(0, 'r_int_ohm_RAW')).toBe('0.000711');
+  });
 });
 
 describe('link events carry the board\'s reset cause (APP-02 / X-06)', () => {

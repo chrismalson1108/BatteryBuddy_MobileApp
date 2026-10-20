@@ -37,7 +37,7 @@ import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
 import {
   PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, MIN_QUIESCENT_S,
 } from './parasitic';
-import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import { notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import { CHARGING_VOLTS, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 import { isAdmissibleCrankRecord } from './crankAdmission';
@@ -404,7 +404,11 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   // start" on a car that started normally - one of them quoting "0.0 V". A
   // record the board now refuses as "not a crank" is not evidence of a weak
   // battery or a failed start, so neither branch below may judge it.
-  if (lastCrank && isAdmissibleCrankRecord(lastCrank)) {
+  // ⚠️ AND NOT A RECORD WITH CURRENT INTO THE BATTERY (round-2 review of
+  // build 58): the 10-18 rail fault (#79-84, +1200 A, flagged NO_START) passes
+  // the |i| >= 50 A admission and would raise a critical "failed to start"
+  // about a monitor fault every screen calls "Not a start".
+  if (lastCrank && isAdmissibleCrankRecord(lastCrank) && !notAStart(lastCrank)) {
     if (lastCrank.flags & CFlag.NO_START) {
       out.push({
         kind: 'no_start',

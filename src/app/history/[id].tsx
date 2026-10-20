@@ -3,9 +3,10 @@ import { FlatList, View, Text, Pressable, useWindowDimensions, Alert } from 'rea
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import * as DB from '../../db';
+import { markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import type { CrankEvent } from '../../device/contract';
-import { internalResistance, resistanceTrendPoints } from '../../domain/estimation';
+import { internalResistance, notAStart, resistanceTrendPoints } from '../../domain/estimation';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { WEAR_TREND_MIN_DAYS } from '../../domain/estimation';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
@@ -80,7 +81,7 @@ export default function HistoryScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const rows = await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null);
+    const rows = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
     setCranks(rows);
     const seqs = await DB.waveformSeqs(deviceId);
     setHaveWave(seqs);
@@ -141,13 +142,22 @@ export default function HistoryScreen() {
               <Card>
                 <TrendChart data={trend} width={chartW} color={t.watch} unit="mΩ" />
                 <Caption style={{ marginTop: space.sm }}>
+                  {/* ⚠️ NO "WEARING OUT" ON A DAY COUNT (data review 2026-10-20 4.3-4.5).
+                      This is RAW resistance: a start after a long cold soak reads
+                      about 5 % above a warm restart, the season moves it, and a
+                      firmware capture change stepped it 4-5 %. The three-week rise
+                      on Lukesmobile was all of those and no measurable wear, so 30
+                      days of starts earns a description of what the line is, not
+                      a verdict. The end-of-life card is where a trend is judged. */}
                   {trendIsWear
-                    ? 'Internal resistance climbing is the clearest sign of a battery wearing out — it is what makes the '
-                      + 'voltage sag further on every start. A flat line here means the battery is holding up.'
+                    ? `These ${trend.length} starts span ${Math.round(trendSpanDays)} days. This is resistance as measured, not corrected `
+                      + 'for temperature: a start after a long cold soak reads about 5 % higher than a warm restart, and the season '
+                      + 'moves it too, so a rise over weeks is not wear on its own. Wear shows as a rise that persists at the same '
+                      + 'temperature over months; the end-of-life card says when there is one.'
                     : `These ${trend.length} starts span ${trendSpanDays < 1 ? 'less than a day' : `${Math.round(trendSpanDays)} days`}, `
                       + 'which is far too short to show wear. What you are looking at is how much the measurement itself '
                       + 'moves with temperature and how hard each start happened to be — normally a few percent. '
-                      + `Once starts are spread over ${WEAR_TREND_MIN_DAYS} days or more, the line starts to mean something.`}
+                      + 'Wear shows only as a rise that persists over months at matching temperatures.'}
                 </Caption>
               </Card>
               <SectionHeader title={historyCountLabel(cranks.length)} />
@@ -156,6 +166,7 @@ export default function HistoryScreen() {
         }
         renderItem={({ item }) => {
           const r = internalResistance(item);
+          const fault = notAStart(item);
           // ⚠️ NOT `vMin < CRANK_FLOOR_V`. That test was removed from the alert
           // and from the crank detail screen because it was wrong 10 times out
           // of 10 on real cranks - locked-rotor inrush takes every healthy
@@ -173,13 +184,13 @@ export default function HistoryScreen() {
                     {item.epochS ? new Date(item.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${item.seq}`}
                   </Text>
                   <Caption>
-                    dipped to {item.vMin.toFixed(2)} V · {Math.abs(item.iPeak).toFixed(0)} A
-                    {item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}
+                    {fault ? 'Not a start - a monitor fault (current read into the battery)'
+                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}`}
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
                   <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
-                    {r ? `${(r * 1000).toFixed(1)} mΩ` : '—'}
+                    {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
                   </Text>
                   <Row gap={6}>
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}

@@ -103,11 +103,15 @@ describe('on real overnight rests (board 733a)', () => {
     expect(score(40).segs.map((g) => g.endedBy)).toEqual(['wake', 'wake', 'end']);
   });
 
-  test('restEma: as of the last quiet reading, settled after SETTLED_REST_S', () => {
+  test('restEma: as of the last quiet reading, settled only after 12 h (not 4 h)', () => {
     const rest = restOf(57);
     const e = restEma(rest)!;
     expect(e.settled).toBe(true);
-    expect(e.parkedS).toBeGreaterThanOrEqual(SETTLED_REST_S);
+    expect(e.parkedS).toBeGreaterThanOrEqual(12 * 3600);
+    // The same rest cut at 6 h: still settling (data review 2026-10-20 3.7).
+    const cut = { ...rest, rows: rest.rows.filter((r) => r.epoch_s <= rest.startS + 6 * 3600) };
+    expect(restEma(cut)!.settled).toBe(false);
+    expect(restEma(cut)!.parkedS).toBeGreaterThan(SETTLED_REST_S);
     expect(e.restarts).toBe(1);
     expect(e.recovering).toBe(false);
     // Pauses in the run shown only - not in the one the restart discarded.
@@ -210,5 +214,19 @@ describe('restVoltageMethods: the two side by side, no winner picked', () => {
     expect(early[1].label).toContain('still settling');
     expect(early[1].caveat).toContain('reads high');
     expect(early[0].value).toBeNull();
+  });
+});
+
+describe('the app\'s log readings are the EMA (Chris, 2026-10-20)', () => {
+  test.each([40, 57, 89])('rest ending at crank #%i: the "latest" direct reading is the 10-minute average at that row', (seq) => {
+    const rest = restOf(seq);
+    const latest = rest.direct.find((d) => d.kind === 'latest')!;
+    const segs = ocvEma(rest.rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps })));
+    const e = emaAt(segs, latest.atS)!;
+    expect(e.atS).toBe(latest.atS);
+    expect(latest.volts).toBe(e.volts);
+    // Not the raw sample (which it stays within a few millivolts of).
+    const raw = rest.rows.find((r) => r.epoch_s === latest.atS)!.volts;
+    expect(Math.abs(latest.volts - raw)).toBeLessThan(0.01);
   });
 });
