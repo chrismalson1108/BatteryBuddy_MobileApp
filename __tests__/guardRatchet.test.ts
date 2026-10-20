@@ -55,11 +55,12 @@
  * stays refused.
  *
  * WHAT IS HASHED. verdict.inputsDigest hashes every REAL-DATA input (each
- * crank, stretch, anchor set and r3 log in the vectors file, and the data of
- * the shared in-repo fixtures the verdicts read). probe.inputsDigest hashes
- * every SYNTHETIC input written in this file (the alert contexts, refusal
- * probes, gate-input specs, R3 logs, SoC producer rows and the boundary
- * probes' contexts). So no vector can be nudged to stay refused under a
+ * crank, stretch, anchor set, r3 log and frozen log in the vectors file, and
+ * the data of the shared in-repo fixtures the verdicts read).
+ * probe.inputsDigest hashes every SYNTHETIC input written in this file (the
+ * alert contexts, refusal probes, gate-input specs, R3 logs, SoC producer
+ * rows, live-seed frames, SoH producer histories and the boundary probes'
+ * contexts). So no vector can be nudged to stay refused under a
  * loosened gate without a visible lock change. The probe CODE is not hashed:
  * deleting or rewriting a probe is a test edit that review has to catch.
  *
@@ -68,7 +69,11 @@
  * parasitic warn/critical. Clear points per kind through shouldClear:
  * soh_watch, soh_replace, soc_low, soc_critical, parasitic_drain. The SoC
  * alert's INPUT: real and synthetic stored rows through seedSocFromOcv, then
- * evaluateAlerts (alerts.socProducerVectors). NOT pinned, because today's code
+ * evaluateAlerts (alerts.socProducerVectors), and frames that must not seed
+ * through seedSocFromLiveEstimator (alerts.socLiveSeedRefusals). The SoH
+ * alert's INPUT: real and synthetic crank histories through computeSoh, then
+ * evaluateAlerts (alerts.sohProducerVectors). The call sites' ROW SELECTION
+ * (store.ts) is not exercised. NOT pinned, because today's code
  * does not do it: "shouldClear requires band known" (C2). Today an 'unknown'
  * health (computeSoh's soh 1 on insufficient data) clears an open soh alert.
  * B4.4 implements C2 and must then append the already-present hold-open
@@ -111,12 +116,13 @@ import RESTS_1002 from './fixtures/rests_2026-10-02.json';
 import FROZEN_FIX from './fixtures/frozenTemp_733a_2026-10-18.json';
 import {
   CFlag, Chemistry, TFlag, measuredRInt,
-  type CrankEvent, type Telemetry, type WaveformPoint,
+  type CrankEvent, type RawEstimatorState, type Telemetry, type WaveformPoint,
 } from '../src/device/contract';
 import {
-  computeSoh, isMeasurementGrade, measurementRefusal, notAStart, qualifiedRestedAnchors, restedVoltsBefore,
-  seedSocFromOcv, type RestedAnchor, type SocState, type SohResult,
+  computeSoh, HEADLINE_CRANK_WINDOW, isMeasurementGrade, measurementRefusal, notAStart, qualifiedRestedAnchors,
+  restedVoltsBefore, seedSocFromLiveEstimator, seedSocFromOcv, type RestedAnchor, type SocState, type SohResult,
 } from '../src/domain/estimation';
+import { crc16, decodeRawState } from '../src/device/codec';
 import { isAdmissibleCrankRecord } from '../src/domain/crankAdmission';
 import {
   evaluateAlerts, kindsToKeepOpen, shouldClear, type AlertContext, type AlertKind,
@@ -588,6 +594,8 @@ interface Vectors {
   stretches: VecStretch[];
   /** The raw 26 h logs before the real below-gate cranks, for the live R3 path. */
   r3logs: Record<string, LogTuple[]>;
+  /** The raw log within FROZEN_LOOK_S of 733a #79-95, for the live frozen-temperature detector. */
+  frozenlogs: Record<string, LogTuple[]>;
 }
 const VEC = VEC_JSON as unknown as Vectors;
 for (const [dev, rows] of Object.entries(VEC.r3logs)) {
@@ -670,6 +678,111 @@ function socProducerRaises(): string[] {
   return out.sort();
 }
 
+/**
+ * The SoC alert's SECOND producer (connectTo's live seed): a frame from the
+ * board's estimator through the live seedSocFromLiveEstimator. Each vector is
+ * the control with ONE field changed, and must seed nothing - a torn or
+ * misdecoded frame is not a 0.001 V or 20 V battery, a 13.0 V terminal is a
+ * charging rail rather than a rest, and a virgin or not-yet-run estimator is
+ * not a measurement. The control (not pinned) seeds today, so each refusal is
+ * that field's alone. The specs are hashed into probe.inputsDigest; the frame
+ * they override is the all-zero decoded frame (decodeRawState), as in
+ * test-utils/fakeRawState.
+ */
+const LIVE_SEED_CONTROL: Partial<RawEstimatorState> = {
+  reboots: 20, tripChgAs: 5, estimatorsRan: true, lastOcvEpoch: NOW - 2 * 3600, lastOcvVolts: 12.40,
+  lastOcvTempC: 20, lastOcvRestedS: 43200,
+};
+const LIVE_SEED_VECTORS: Record<string, Partial<RawEstimatorState>> = {
+  'live-volts-0.001': { lastOcvVolts: 0.001 },
+  'live-volts-20': { lastOcvVolts: 20 },
+  'live-volts-10.99-under-min-rest': { lastOcvVolts: 10.99 },
+  'live-volts-13.0-charging-rail': { lastOcvVolts: 13.0 },
+  'live-volts-null': { lastOcvVolts: null },
+  'live-estimators-not-run': { estimatorsRan: false },
+  'live-unpopulated-frame': { reboots: 0, tripChgAs: 0 },
+  'live-no-anchor-epoch': { lastOcvEpoch: 0 },
+  'live-anchor-older-than-12h': { lastOcvEpoch: NOW - 43200 - 1 },
+  'live-anchor-in-the-future': { lastOcvEpoch: NOW + 600 },
+};
+function zeroRawFrame(): RawEstimatorState {
+  const b = new Uint8Array(124);
+  b[0] = 1;
+  new DataView(b.buffer).setUint16(b.length - 2, crc16(b, 0, b.length - 2), true);
+  return decodeRawState(b);
+}
+const liveSeed = (over: Partial<RawEstimatorState>) =>
+  seedSocFromLiveEstimator({ ...zeroRawFrame(), ...LIVE_SEED_CONTROL, ...over }, Chemistry.Flooded, NOW);
+
+/**
+ * The SoH alert's INPUT (D51 'pinned as gate semantics', C2, C11/D53), the
+ * twin of the SoC producer above. Every other SoH alert pin hands
+ * evaluateAlerts a literal SohResult, so a computeSoh change that silences
+ * the alert - a Rough cap on confidence under the 0.4 gate, 'unknown' on every
+ * rated-basis result, an extra cranksUsable conjunct - was invisible. Here
+ * crank histories go through the live computeSoh and then evaluateAlerts.
+ *
+ * REAL (in-sample regression pin, NOT evidence): each board's crank records,
+ * as refreshFleet hands them over - the newest HEADLINE_CRANK_WINDOW, newest
+ * first, with the stored and pre-crank anchors as restedOcv, the battery row's
+ * rating (rated_cca 640 on both, baseline_resistance null on both: batteries
+ * table and the dataset README) - judged AS OF EVERY RECORD (the headline the
+ * app would have had then; restedVoltsBefore already ignores later anchors),
+ * read ten minutes later. installedAt is left null: it moves only the age
+ * factor and monthsRemaining, which no raise rule reads. Today 733a's
+ * headline raises soh_replace:critical.
+ *
+ * SYNTHETIC: identical measurement-grade cranks (12.65 V rest, 600 A at vMin,
+ * 25 C) at the smallest crank counts that raise today - rated basis n = 5
+ * (confidence 5/8 x 0.7 = 0.4375) and baseline basis n = 4 (4/8 = 0.5) - one
+ * health in the replace band and one in the watch band each. The resistances
+ * are literal ohms, not "a health of x", so a change to the rated reference
+ * (expectedNewResistance) that makes these healthier is seen too.
+ */
+const SOH_RATED_CCA = 640;
+interface SohHistorySpec { n: number; rOhm: number; baselineOhm: number | null }
+const SOH_PRODUCER_SYNTHETIC: Record<string, SohHistorySpec> = {
+  'rated-n5-6.4mOhm': { n: 5, rOhm: 0.0064, baselineOhm: null },     // 3.544/6.4 = 0.554: replace
+  'rated-n5-4.7mOhm': { n: 5, rOhm: 0.0047, baselineOhm: null },     // 0.754: watch
+  'baseline-n4-6.4mOhm': { n: 4, rOhm: 0.0064, baselineOhm: 0.0035 }, // 0.547: replace
+  'baseline-n4-4.7mOhm': { n: 4, rOhm: 0.0047, baselineOhm: 0.0035 }, // 0.745: watch
+};
+/** The history a spec stands for: n daily cranks, newest first, the newest an hour before NOW. */
+const sohHistory = (s: SohHistorySpec): CrankEvent[] => Array.from({ length: s.n }, (_, k) => crank({
+  seq: s.n - k, epochS: NOW - 3600 - k * 86400, vRest: 12.65, vMin: 12.65 - s.rOhm * 600, iAtVmin: -600, iPeak: -600,
+  tempC: 25, flags: CFlag.TEMP_VALID,
+}));
+const sohOfSynthetic = (s: SohHistorySpec, n = s.n) => computeSoh({
+  cranks: sohHistory({ ...s, n }), ratedCca: SOH_RATED_CCA, chemistry: Chemistry.Flooded,
+  baselineResistance: s.baselineOhm, installedAt: null, now: NOW, restedOcv: [],
+});
+/** Newest first, as listCranks orders them (epoch_s DESC, seq DESC). */
+const newestFirst = (xs: VecCrank[]) => [...xs].sort((a, b) => (b.epochS - a.epochS) || (b.seq - a.seq));
+function sohProducerRaises(): string[] {
+  const out: string[] = [];
+  const emit = (id: string, r: SohResult, nowS: number) => {
+    for (const a of evaluateAlerts(ctx({ soh: r, now: nowS }))) {
+      if (a.kind !== 'soh_replace' && a.kind !== 'soh_watch') continue;
+      for (const sv of SEVS.filter((x) => SEV_RANK[x] <= SEV_RANK[a.severity])) out.push(`${id}:${a.kind}:${sv}+`);
+    }
+  };
+  for (const dev of Object.keys(VEC.anchors)) {
+    const all = newestFirst(VEC.cranks.filter((v) => v.device === dev));
+    const chem = all[0].chemistry as Chemistry;
+    const anchors = anchorsOf(dev);
+    all.forEach((asOf, i) => {
+      const window = all.slice(i, i + HEADLINE_CRANK_WINDOW).map(vecCrank);
+      const nowS = asOf.epochS + 600;
+      emit(`${dev.slice(-4)}@#${asOf.seq}`, computeSoh({
+        cranks: window, ratedCca: SOH_RATED_CCA, chemistry: chem, baselineResistance: null,
+        installedAt: null, now: nowS, restedOcv: anchors,
+      }), nowS);
+    });
+  }
+  for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) emit(`synthetic:${id}`, sohOfSynthetic(s), NOW);
+  return out.sort();
+}
+
 /** Results of the async (log-reading) probes, filled before resolveCurrent runs. */
 const ASYNC: Record<string, unknown> = {};
 
@@ -694,9 +807,28 @@ async function precomputeAsync(): Promise<void> {
   const fz = FROZEN_FIX as unknown as { cranks: { seq: number; epoch_s: number; temp_c: number }[]; log: LogTuple[] };
   mockLogs[FROZEN_DEV] = fz.log.map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
   const marked = await markFrozenTemps(FROZEN_DEV, fz.cranks.map((c) => crank({ seq: c.seq, epochS: c.epoch_s, tempC: c.temp_c })));
-  ASYNC.frozenLive = marked.filter((c) => c.tempFrozen === true).map((c) => `733a#${c.seq}`).sort();
+  // And on the real records whose +/-24 h log is in the vectors file (733a
+  // #79-95): all 11 real temp-frozen verdicts (#85-95) come from the detector
+  // itself. Listed as 'vectors:733a#<seq>', beside the fixture's two.
+  const real: string[] = [];
+  for (const [dev, log] of Object.entries(VEC.frozenlogs)) {
+    const key = `frozenlog:${dev}`;
+    mockLogs[key] = log.map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s, volts, amps, temp_c }));
+    const recs = frozenLogRecords(dev);
+    const live = await markFrozenTemps(key, recs.map(vecCrankAsLogged));
+    for (const c of live) if (c.tempFrozen === true) real.push(`vectors:${dev.slice(-4)}#${c.seq}`);
+  }
+  ASYNC.frozenReal = real.sort();
+  ASYNC.frozenLive = [...marked.filter((c) => c.tempFrozen === true).map((c) => `733a#${c.seq}`), ...real].sort();
 }
 const FROZEN_DEV = 'fixture:frozenTemp_733a_2026-10-18';
+/** The records of `dev` whose whole +/-FROZEN_LOOK_S window starts inside its frozen log (733a #79-95). */
+const frozenLogRecords = (dev: string): VecCrank[] => {
+  const log = VEC.frozenlogs[dev];
+  return VEC.cranks.filter((v) => v.device === dev && v.epochS - 86400 >= log[0][0] - 60 && v.epochS <= log[log.length - 1][0]);
+};
+/** A record as the board logged it, BEFORE markFrozenTemps: the generated tempFrozen is dropped. */
+const vecCrankAsLogged = (v: VecCrank): CrankEvent => vecCrank({ ...v, tempFrozen: false });
 
 /** Three window means as the minimal rest cdrWorkings averages back to exactly those means. */
 const triplePoints = ([v0, v1, v2]: [number, number, number]) =>
@@ -757,6 +889,7 @@ function inputsDigest(): string[] {
   for (const s of VEC.stretches) out.push(`stretch:${s.id}:${digest(s)}`);
   for (const [dev, a] of Object.entries(VEC.anchors)) out.push(`anchors:${dev}:${digest(a)}`);
   for (const [dev, l] of Object.entries(VEC.r3logs)) out.push(`r3log:${dev}:${digest(l)}`);
+  for (const [dev, l] of Object.entries(VEC.frozenlogs)) out.push(`frozenlog:${dev}:${digest(l)}`);
   // The shared fixtures' data, not their _note prose.
   const ema = EMA_RESTS as unknown as { rests: { endsCrankSeq: number }[] };
   ema.rests.forEach((r, i) => out.push(`ocvEmaRests_733a:${i}/${r.endsCrankSeq}:${digest(r)}`));
@@ -788,6 +921,9 @@ function probeInputsDigest(): string[] {
   for (const [id, g] of Object.entries(GATE_INPUT_VECTORS)) out.push(`gateInput:${id}:${digest(g)}`);
   Object.entries(R3_VECTORS).forEach(([id, log], i) => out.push(`r3:${id}:${digest({ log, crank: r3Crank(i) })}`));
   for (const [id, r] of Object.entries(SOC_PRODUCER_SYNTHETIC)) out.push(`socProducer:${id}:${digest(r)}`);
+  out.push(`liveSeed:__control__:${digest(LIVE_SEED_CONTROL)}`);
+  for (const [id, v] of Object.entries(LIVE_SEED_VECTORS)) out.push(`liveSeed:${id}:${digest(v)}`);
+  for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) out.push(`sohProducer:${id}:${digest(sohHistory(s))}`);
   for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);
   return out.sort();
 }
@@ -844,6 +980,8 @@ const PROBES: Record<string, () => unknown> = {
   'verdict.cranks.measurementGrade': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: crankGrade(v) }))),
   'verdict.cranks.healthUsable': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: sohUsable(v) }))),
   'alerts.socProducerVectors': () => socProducerRaises(),
+  'alerts.socLiveSeedRefusals': () => refusedIds(Object.entries(LIVE_SEED_VECTORS).map(([id, v]) => ({ id, accepted: liveSeed(v) != null }))),
+  'alerts.sohProducerVectors': () => sohProducerRaises(),
   'verdict.cranks.recordAdmission': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: isAdmissibleCrankRecord(vecCrank(v)) }))),
   'verdict.cranks.notAStart': () => refusedIds(VEC.cranks.map((v) => ({ id: v.id, accepted: !notAStart(vecCrank(v)) }))),
   'verdict.stretches.boardRules': () => refusedIds(VEC.stretches.map((s) => ({ id: s.id, accepted: boardVerdict(...s.raw).kind !== 'refused' }))),
@@ -925,7 +1063,7 @@ describe('the guard ratchet (B0.1)', () => {
   test('the lock and the vectors file are not empty (a deleted lock is not a passing lock)', () => {
     // The lock is append-only (a superseded entry stays), so it never shrinks.
     expect(LOCK.length).toBeGreaterThanOrEqual(REQUIRED_IDS.length);
-    expect(REQUIRED_IDS.length).toBeGreaterThanOrEqual(77);
+    expect(REQUIRED_IDS.length).toBeGreaterThanOrEqual(79);
     expect(new Set(REQUIRED_IDS).size).toBe(REQUIRED_IDS.length);
     expect(VEC.cranks).toHaveLength(105);
     expect(VEC.stretches).toHaveLength(96);
@@ -979,6 +1117,38 @@ describe('the guard ratchet (B0.1)', () => {
     expect(seedSocFromOcv(falcon, Chemistry.Flooded, falcon.epoch_s + 600)!.soc).toBeLessThan(0.35);
     // markFrozenTemps read the fixture through the mocked log.
     expect(mockReads.some((r) => r.dev === FROZEN_DEV && r.n > 0)).toBe(true);
+    // ... and the real +/-24 h log: it judged 733a #79-95 and reproduces the
+    // generated tempFrozen on all 17 (frozen #85-95, clear #79-84), so the
+    // verdicts that read cranks[].tempFrozen read what the live detector says.
+    const recs = frozenLogRecords('441d644f733a');
+    expect(recs.map((v) => v.seq).sort((x, y) => x - y)).toEqual(Array.from({ length: 17 }, (_, k) => 79 + k));
+    expect(mockReads.some((r) => r.dev === 'frozenlog:441d644f733a' && r.n > 10000)).toBe(true);
+    expect(ASYNC.frozenReal).toEqual(recs.filter((v) => v.tempFrozen).map((v) => `vectors:733a#${v.seq}`).sort());
+    expect((ASYNC.frozenReal as string[]).length).toBe(11);
+  });
+
+  test('the live-seed and SoH producer vectors reach the gate each one names (construction checks, not pins)', () => {
+    // The live-seed control seeds today, so every refusal in
+    // alerts.socLiveSeedRefusals is its one changed field's.
+    expect(liveSeed({})).not.toBeNull();
+    // Each synthetic SoH history is measurement-grade crank by crank, reaches
+    // computeSoh whole, and sits on the basis and band its name says, over the
+    // 0.4 confidence gate.
+    for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) {
+      for (const c of sohHistory(s)) expect(isMeasurementGrade(c, Chemistry.Flooded, null) ? id : `${id}: crank ${c.seq} refused`).toBe(id);
+      const r = sohOfSynthetic(s);
+      expect([id, r.cranksUsable, r.basis, r.band]).toEqual([id, s.n, s.baselineOhm == null ? 'rated' : 'baseline',
+        id.includes('6.4') ? 'replace' : 'watch']);
+      expect(r.confidence).toBeGreaterThanOrEqual(0.4);
+      // n is the smallest count that raises today (one crank fewer: rated
+      // 4/8 x 0.7 = 0.35, baseline 3/8 = 0.375, both under the 0.4 gate). Not
+      // asserted: a change that makes n - 1 raise is a TIGHTENING, and must
+      // pass; the lock pins only that n keeps raising.
+    }
+    // The real headline: 733a's newest window raises soh_replace today.
+    const v = sohProducerRaises();
+    const newest733a = newestFirst(VEC.cranks.filter((c) => c.device === '441d644f733a'))[0].seq;
+    expect(v).toContain(`733a@#${newest733a}:soh_replace:critical+`);
   });
 
   test('every real crank id and stretch id is unique', () => {
@@ -1151,6 +1321,8 @@ function mutate(e: LockEntry): { looser: unknown; tighter: unknown } {
  * Later packages extend the lock, not this list.
  */
 const REQUIRED_IDS = [
+  // B0.1 review 3: the SoH alert's producer, the live SoC seed's refusals.
+  'alerts.sohProducerVectors', 'alerts.socLiveSeedRefusals',
   // B0.1 review 2: raise/clear boundaries, the SoC alert's producer, the
   // publishing predicates, the frozen detector's wrapper, the probe inputs, and
   // four more guard constants.
