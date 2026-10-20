@@ -1016,8 +1016,10 @@ export interface DeviceConfig {
   calibrationComplete: boolean;
   /**
    * Board temperature when the zero was taken; the offset drifts from it -
-   * datasheet ~5 mA/degC; measured 9.4-11.0 mA/degC on two boards
-   * (DATA_REVIEW 2.3). Byte 29 as int8; -128 (0x80) is "unknown" and decodes null.
+   * datasheet ~5 mA/degC; measured ~11 mA/degC on 733a (10.3-11.2 across
+   * fits, DATA_REVIEW 2.3); the Falcon's 9.4 mA/degC is qualitative
+   * (OCV_PREDICTOR_AND_COULOMB_2026-10-20). Byte 29 as int8; -128 (0x80) is
+   * "unknown" and decodes null.
    * ⚠️ 0.22-0.27 boards clamp a NaN zero temperature to 127, not 0x80, so a
    * reading of 127 C from one of them is the sentinel the firmware got wrong;
    * 0.28 writes 0x80 and clamps real values to -127..127.

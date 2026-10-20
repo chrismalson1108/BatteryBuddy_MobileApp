@@ -112,7 +112,7 @@ describe('rawStateMeaning: which bits a firmware version reports', () => {
   });
 
   it('an unknown or unparseable firmware reports nothing', () => {
-    for (const fw of [null, undefined, '', 'garbage', '0.34']) {
+    for (const fw of [null, undefined, '', 'garbage', '0.34', '0.34.0-dev', '0.34.0garbage', '1.2.3.4']) {
       const m = rawStateMeaning(fw);
       expect(m.known).toBe(false);
       expect(m.anchoredRule).toBe('nonzero');
@@ -126,6 +126,8 @@ describe('the anchor age code (RawState byte 1 bits 2-7)', () => {
     const table: [number | null, number][] = [
       [0, 1], [3600, 1], [3601, 2], [31 * H, 31], [31 * H + 1, 32],
       [155 * H, 62], [155 * H + 1, 63], [10 * 24 * H, 63], [null, 63], [NaN, 63], [Infinity, 63],
+      // A negative age (clock stepped backwards) is unknown, never "at most 1 h".
+      [-1, 63], [-10 * H, 63], [-Infinity, 63],
     ];
     for (const [age, code] of table) expect([age, anchorAgeCode(age)]).toEqual([age, code]);
   });
@@ -341,6 +343,32 @@ describe('withRawStateMeaning: applying the firmware after a version-free decode
     const edited = { ...zero, anchored: true };
     expect(withRawStateMeaning(edited, '0.34.0').anchored).toBe(true);
   });
+
+  it('an edited anchor kind or age is never reverted to a fresher, stronger stale byte', () => {
+    const r = decodeRawState(rawFrame(0x0f));
+    expect(r).toMatchObject({ anchorByte: 0x0f, anchorKind: 'rested12h', anchorAgeMaxS: 3 * H });
+    const edited: RawEstimatorState = { ...r, anchorKind: 'rested65orRestored', anchorAgeMaxS: 40 * H };
+    for (const fw of ['0.34.0', null]) {
+      const out = withRawStateMeaning(edited, fw);
+      expect(out.anchorKind).toBe('rested65orRestored');
+      expect(out.anchorAgeMaxS!).toBeGreaterThanOrEqual(40 * H);
+      // The same object reads the same through the encoder path.
+      const viaEncoder = decodeRawState(encodeRawState(edited), fw);
+      const pick = (x: RawEstimatorState) => [x.anchored, x.anchorByte, x.anchorKind, x.anchorAgeMaxS, x.ocvUnanchored, x.currentRefused];
+      expect(pick(out)).toEqual(pick(viaEncoder));
+    }
+    // Age alone edited (kind kept): the bound follows the edit.
+    const older = withRawStateMeaning({ ...r, anchorAgeMaxS: 100 * H }, '0.34.0');
+    expect(older).toMatchObject({ anchorKind: 'rested12h' });
+    expect(older.anchorAgeMaxS!).toBeGreaterThanOrEqual(100 * H);
+    // Age edited to unknown: null, not the stale 3 h.
+    expect(withRawStateMeaning({ ...r, anchorAgeMaxS: null }, '0.34.0').anchorAgeMaxS).toBeNull();
+    // Kind edited to "not reported": the plain 0x01 reading, no kind and no age.
+    expect(withRawStateMeaning({ ...r, anchorKind: null }, '0.34.0'))
+      .toMatchObject({ anchored: true, anchorByte: 0x01, anchorKind: null, anchorAgeMaxS: null });
+    // An unedited decoded state still keeps its own byte.
+    expect(withRawStateMeaning(r, '0.34.0').anchorByte).toBe(0x0f);
+  });
 });
 
 describe('Config: itc and the calibration provenance bits (B3.6 allocation)', () => {
@@ -432,7 +460,10 @@ describe('crank flags bits 7-15: REST_8H, CAPTURE_REV, LOST_LOG2', () => {
     // An unknowable count is the worst class, never "none lost".
     expect(lostClass(NaN)).toBe(15);
     expect(lostClass(Infinity)).toBe(15);
-    expect(lostClass(-3)).toBe(0);
+    // A negative or infinite count is unknowable: the worst class, never "none lost".
+    expect(lostClass(-3)).toBe(15);
+    expect(lostClass(-Infinity)).toBe(15);
+    expect(lostClass(0.5)).toBe(0);
   });
 
   it('every count lies inside the range its class stands for', () => {

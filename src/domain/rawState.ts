@@ -29,6 +29,7 @@ import {
   type AnchorKind,
   type RawEstimatorState,
 } from '../device/contract';
+import { firmwareAtLeast } from './resetReason';
 
 export function isUnpopulatedRawState(r: RawEstimatorState): boolean {
   return r.reboots === 0
@@ -47,18 +48,29 @@ export function isUnpopulatedRawState(r: RawEstimatorState): boolean {
  * the one table consumers ask instead of comparing version strings.
  * ======================================================================== */
 
-/** The first firmware that packs every field allocated in section 4.1. */
+/**
+ * The first firmware that packs every field allocated in section 4.1.
+ *
+ * ⚠️ THIS MEANS THE RELEASED 0.34.0, NOT EVERY BUILD THAT SAYS 0.34.0. B1.8
+ * sets Version.h to 0.34.0 in batch 1, but RawState byte 2 bit 5
+ * (OCV_UNANCHORED) arrives only with B2.6 and bit 6 (CURRENT_REFUSED) only
+ * with B4.7, so an interim feat/accuracy-0.34 build reports "0.34.0" with
+ * both bits clear, and this table would read them as false ("never
+ * refused"). Until B4.7 has landed on feat/accuracy-0.34, NO CONSUMER MAY
+ * PASS A FIRMWARE VERSION to decodeRawState / decodeAnchorByte /
+ * accuracyRawFields or call withRawStateMeaning; the version-free decode
+ * (set bit = true, clear bit = null) is the only safe reading of an interim
+ * board. The self-describing fields (anchor age code 0, CAPTURE_REV 0, a
+ * clear ITC_REPORTED) are null on such a board either way.
+ */
 export const ACCURACY_FIELDS_FIRMWARE = '0.34.0';
 
-/** major.minor.patch as one comparable number, or null when unparseable. */
-function firmwareCode(fw: string | null | undefined): number | null {
-  if (!fw) return null;
-  const m = /^v?(\d{1,3})\.(\d{1,3})\.(\d{1,3})/.exec(fw.trim());
-  if (!m) return null;
-  return Number(m[1]) * 65536 + Number(m[2]) * 256 + Number(m[3]);
-}
-
-const atLeast = (code: number | null, fw: string) => code != null && code >= (firmwareCode(fw) as number);
+/**
+ * firmware >= min, through the one strict parser (resetReason.firmwareAtLeast:
+ * exactly major.minor.patch, an optional leading v, nothing after). An
+ * unparseable string such as '0.34.0-dev' is not known, so nothing is reported.
+ */
+const atLeast = (firmware: string | null | undefined, min: string) => firmwareAtLeast(firmware, min) === true;
 
 export interface RawStateMeaning {
   /** The firmware string parsed. false means nothing below is reported. */
@@ -93,16 +105,15 @@ export interface RawStateMeaning {
 }
 
 export function rawStateMeaning(firmware: string | null | undefined): RawStateMeaning {
-  const code = firmwareCode(firmware);
-  const acc = atLeast(code, ACCURACY_FIELDS_FIRMWARE);
+  const acc = atLeast(firmware, ACCURACY_FIELDS_FIRMWARE);
   return {
-    known: code != null,
+    known: firmwareAtLeast(firmware, '0.0.0') !== null,
     anchoredRule: acc ? 'bit0' : 'nonzero',
     anchorByte: acc,
     ocvUnanchored: acc,
     currentRefused: acc,
-    rinJump: atLeast(code, '0.31.0'),
-    tempStuck: atLeast(code, '0.33.0'),
+    rinJump: atLeast(firmware, '0.31.0'),
+    tempStuck: atLeast(firmware, '0.33.0'),
     crankStamps: acc,
     configCalProvenance: acc,
   };
@@ -132,11 +143,19 @@ export function anchorAgeMaxS(code: number): number | null {
 /**
  * The board's encoder (B2.6 packRawState), for the simulator and the property
  * test: h = max(1, ceil(age / 3600)); code = h <= 31 ? h : min(62, 31 +
- * ceil((h - 31) / 4)); unknown, non-finite or over 155 h is 63. Rounding up
- * means anchorAgeMaxS(anchorAgeCode(a)) >= a for every age it bounds.
+ * ceil((h - 31) / 4)); unknown, non-finite, negative or over 155 h is 63.
+ * Rounding up means anchorAgeMaxS(anchorAgeCode(a)) >= a for every age it
+ * bounds.
+ *
+ * ⚠️ A NEGATIVE AGE IS UNKNOWN (63), NOT "AT MOST 1 h". A cross-boot age
+ * (now - anchorEpoch) goes negative when the clock was stepped backwards, and
+ * max(1, ...) would then report the oldest anchor as the freshest. B2.6's
+ * firmware encoder must do the same (its vectors mirror this table).
  */
 export function anchorAgeCode(ageS: number | null | undefined): number {
-  if (ageS == null || !Number.isFinite(ageS) || ageS > ANCHOR_AGE.MAX_BOUNDED_H * H) return ANCHOR_AGE.UNKNOWN;
+  if (ageS == null || !Number.isFinite(ageS) || ageS < 0 || ageS > ANCHOR_AGE.MAX_BOUNDED_H * H) {
+    return ANCHOR_AGE.UNKNOWN;
+  }
   const h = Math.max(1, Math.ceil(ageS / H));
   if (h <= ANCHOR_AGE.LAST_HOURLY) return h;
   return Math.min(ANCHOR_AGE.LAST_BOUNDED, ANCHOR_AGE.LAST_HOURLY + Math.ceil((h - ANCHOR_AGE.LAST_HOURLY) / 4));
@@ -240,12 +259,22 @@ export function accuracyRawFields(
  * ⚠️ A STATE EDITED AFTER DECODING IS READ FROM ITS FIELDS, NOT ITS STALE
  * anchorByte. `{ ...decoded, anchored: true }` (the simulator, test fakes)
  * keeps the decoded byte 0x00; trusting it would silently un-anchor the
- * counter. When anchorByte is absent or disagrees with `anchored`, the byte
- * is rebuilt with encodeAnchorByte from anchored / anchorKind / anchorAgeMaxS.
+ * counter. Editing the kind or age is the same trap in the unsafe direction:
+ * a stale 0x0F would turn a 65-minute/restored anchor up to 40 h old into a
+ * 12-hour one at most 3 h old. So the byte is used only when its version-free
+ * decode agrees with EVERY anchor field the state carries (anchored, and
+ * anchorKind / anchorAgeMaxS when present); otherwise it is rebuilt with
+ * encodeAnchorByte from the fields, exactly as encodeRawState does, so the two
+ * paths can never disagree.
  */
 export function withRawStateMeaning(r: RawEstimatorState, firmware: string | null | undefined): RawEstimatorState {
-  const b1 = r.anchorByte != null && (r.anchorByte !== 0) === r.anchored
-    ? r.anchorByte
+  const fb = r.anchorByte != null ? decodeAnchorByte(r.anchorByte) : null;
+  const agrees = fb != null
+    && fb.anchored === r.anchored
+    && (r.anchorKind === undefined || fb.kind === r.anchorKind)
+    && (r.anchorAgeMaxS === undefined || fb.ageMaxS === r.anchorAgeMaxS);
+  const b1 = agrees
+    ? (r.anchorByte as number)
     : encodeAnchorByte(r.anchored, r.anchorKind, r.anchorAgeMaxS);
   return { ...r, ...accuracyRawFields(b1, r.flags, firmware) };
 }

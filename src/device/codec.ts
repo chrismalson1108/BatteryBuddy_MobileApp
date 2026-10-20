@@ -703,10 +703,11 @@ export function lostClassFromFlags(flags: number | null | undefined): number | n
 /**
  * The firmware's LOST_LOG2 class of a lost-sample count: 0 if none were lost,
  * else min(15, 1 + floor(log2 lost)). 0 -> 0, 1 -> 1, 39 -> 6, 65535 -> 15.
+ * A count that is not a finite number >= 0 (NaN, +/-Infinity, negative) is
+ * unknowable and gets the worst class, 15 - never 0, "none lost".
  */
 export function lostClass(lost: number): number {
-  // An unknowable count (NaN, +Infinity) is the worst class, never "none lost".
-  if (Number.isNaN(lost) || lost === Infinity) return 15;
+  if (!Number.isFinite(lost) || lost < 0) return 15;
   if (lost < 1) return 0;
   const n = Math.floor(lost);
   if (n >= 2 ** 31) return 15;
