@@ -216,3 +216,17 @@ describe('restVoltageMethods: the two side by side, no winner picked', () => {
     expect(early[0].value).toBeNull();
   });
 });
+
+describe('the app\'s log readings are the EMA (Chris, 2026-10-20)', () => {
+  test.each([40, 57, 89])('rest ending at crank #%i: the "latest" direct reading is the 10-minute average at that row', (seq) => {
+    const rest = restOf(seq);
+    const latest = rest.direct.find((d) => d.kind === 'latest')!;
+    const segs = ocvEma(rest.rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps })));
+    const e = emaAt(segs, latest.atS)!;
+    expect(e.atS).toBe(latest.atS);
+    expect(latest.volts).toBe(e.volts);
+    // Not the raw sample (which it stays within a few millivolts of).
+    const raw = rest.rows.find((r) => r.epoch_s === latest.atS)!.volts;
+    expect(Math.abs(latest.volts - raw)).toBeLessThan(0.01);
+  });
+});

@@ -28,8 +28,10 @@
 import { CHARGING_VOLTS, OcvMethod } from '../device/contract';
 import { REST, SETTLED_REST_S } from './chemistry';
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
+import { LOG_GAP_S, TRUE_REST_S } from './restClock';
+import { emaAt, ocvEma } from './ocvEma';
 import {
-  OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_TARGET_MINUTES, OCV_WINDOWS_MIN,
+  OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN,
 } from './ocvFit';
 
 /* --------------------------------------------------------------- inputs */
@@ -64,13 +66,8 @@ export interface BoardRead { reboots: number | null; ocv_epoch: number; first_re
 
 /** The 65-minute mark, in seconds: where the board's third window closes. */
 export const WINDOWS_END_S = OCV_WINDOWS_MIN[2][1] * 60;
-/** The board's 12-hour rest, in seconds - the CDR's definition of rested. */
-export const TRUE_REST_S = OCV_TARGET_MINUTES * 60;
-/**
- * A hole in the log longer than this ends what can be said about a rest: the
- * board may have been unplugged, and a battery may have been changed.
- */
-export const LOG_GAP_S = 20 * 60;
+/** The board's 12-hour rest, and the log hole that ends a rest: restClock.ts. */
+export { LOG_GAP_S, TRUE_REST_S };
 /**
  * Logged readings a window needs before the app rebuilds a reading from it.
  * The board logs every 10 s for the first 70 minutes of a rest (about 120 per
@@ -409,8 +406,8 @@ export function directLabel(d: DirectReading, engineOff = true): string {
     : `after ${hrs(r)} at rest`;
   switch (d.kind) {
     case 'board-12h': return `Measured by the board ${after}`;
-    case 'at-12h': return `Read from the log ${after}`;
-    case 'latest': return `Read from the log ${after}`;
+    case 'at-12h': return `Read from the log (10-min average) ${after}`;
+    case 'latest': return `Read from the log (10-min average) ${after}`;
     case 'phone': return `Measured by the phone ${after}`;
   }
 }
@@ -605,10 +602,24 @@ export function buildRests(a: {
     // down 70-90 mV and it takes tens of minutes to come back; a reading
     // taken inside that is the wake-up, not the battery.
     const quiet = REST.minSeconds;
+    // ⚠️ THE 10-MINUTE AVERAGE AT THAT MOMENT, NOT ONE LOGGED SAMPLE (Chris,
+    // 2026-10-20: "implement the EMA ... for predicting the OCV"). A single
+    // row carries 1.8-3.3 mV of reading-to-reading noise and can catch a
+    // transient; the EMA (ocvEma.ts, tau 600 s, paused across short wake-ups)
+    // tracked 26 real rests to 1.6-10.2 mV RMS with 0.1-0.3 mV of noise, at
+    // the cost of reading 2-3 mV high from lag. Every log reading below -
+    // the reading that counts, the R3 pre-crank anchor, the charge figure's
+    // last rest - is that average. It is still a reading, not a prediction:
+    // its own qualifiers (4 h / 12 h) are unchanged.
+    const emaSegs = ocvEma(p.rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps })));
+    const smoothed = (r: RestLogRow) => {
+      const e = emaAt(emaSegs, r.epoch_s);
+      return e && e.atS === r.epoch_s ? e.volts : r.volts;
+    };
     const latestStretch = [...stretches].reverse().find((s) => s.endS - s.startS >= quiet);
     if (latestStretch && latestStretch.endS - firstS >= WINDOWS_END_S) {
       const r = latestStretch.rows[latestStretch.rows.length - 1];
-      direct.push({ kind: 'latest', atS: r.epoch_s, volts: r.volts, tempC: r.temp_c,
+      direct.push({ kind: 'latest', atS: r.epoch_s, volts: smoothed(r), tempC: r.temp_c,
         parkedS: r.epoch_s - firstS, quietS: r.epoch_s - latestStretch.startS });
     }
     if (p.engineOff) {
@@ -621,7 +632,7 @@ export function buildRests(a: {
         if (r.epoch_s > mark + 3 * 3600) break;   // nothing near 12 hours
         // Not when it is the very reading 'latest' already is.
         if (!direct.some((d) => d.kind === 'latest' && d.atS === r.epoch_s)) {
-          direct.push({ kind: 'at-12h', atS: r.epoch_s, volts: r.volts, tempC: r.temp_c,
+          direct.push({ kind: 'at-12h', atS: r.epoch_s, volts: smoothed(r), tempC: r.temp_c,
             parkedS: r.epoch_s - firstS, quietS: r.epoch_s - s.startS });
         }
         break;

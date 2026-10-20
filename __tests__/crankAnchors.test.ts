@@ -48,7 +48,7 @@ test('#21 behind 45 newer cranks: the store\'s 40-crank pass misses its anchor, 
   const all = await A.historyAnchors(DEV, newestFirst, Chemistry.Flooded, null);
   const got = near(all);
   expect(got).toHaveLength(1);
-  expect(got[0].volts).toBeCloseTo(12.567, 3);
+  expect(got[0].volts).toBeCloseTo(12.5675, 3);   // the 10-minute EMA before the key (build 58)
   expect(got[0].tempC).not.toBeNull();
   expect(A.PRE_CRANK_ANCHOR_MAX_CRANKS).toBe(40);
 });

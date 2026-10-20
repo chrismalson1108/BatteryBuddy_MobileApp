@@ -50,6 +50,13 @@ longer claims a reset at every rest, the count carries a band widening with
 time since the last re-anchor, dots split 12 h+ (filled) from 4-12 h
 (hollow, reads high); the SoH history drops the Arrhenius spread and says
 the 0.29 capture step and frozen starts; the EMA's "settled" moves to 12 h.
+Also (Chris, 2026-10-20 "implement the EMA ... for predicting the OCV"): every
+log reading - the reading that counts, the R3 pre-crank anchor, the charge
+figure's last rest - is now the 10-minute EMA at that moment instead of one
+raw sample (labelled "(10-min average)"); it reads 0.5-1 mV above the raw
+sample on the pinned rests. No forecast past "now" is published: every fit
+the review tried read high. And internalResistance requires a discharge
+(i < 0), so the 10-18 rail fault (#79-84) has no resistance anywhere.
 Firmware stuck-sensor detector + `read_r16` fix + config console command:
 separate firmware PR.
 

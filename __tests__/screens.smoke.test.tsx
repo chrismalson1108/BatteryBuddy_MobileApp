@@ -778,7 +778,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toContain('See all');
     expect(flat).toContain('Every reading in this rest, and how it was worked out');
     // 4-5 h: a drive seeded earlier in this file, an hour ago, ends the rest.
-    expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log [45]\.\d h after the engine stopped/);
+    expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log \(10-min average\) [45]\.\d h after the engine stopped/);
     expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V; the battery read \d+ mV lower later\./);
     expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA · still settling 12\.\d{3} V/);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
@@ -820,13 +820,13 @@ describe('build 47 - resting voltage (OCV) readings', () => {
       setParams({ id: FIX.vehicleId });
       const V = require('../src/app/vehicle/[id]').default;
       const v = (await render(<V />)).text.replace(/\s+/g, ' ');
-      expect(v).toMatch(/Latest 12\.60\d V .* Read from the log 5\.0 h after the engine stopped/);
+      expect(v).toMatch(/Latest 12\.60\d V .* Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
       expect(v).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       expect(v).not.toMatch(/Latest 12\.7\d{2} V/);
       await unmountAll();
       const L = require('../src/app/rests/[id]').default;
       const l = (await render(<L />)).text.replace(/\s+/g, ' ');
-      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge Read from the log 5\.0 h after the engine stopped/);
+      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
       expect(l).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       await unmountAll();
       // Audit #11: an hour on with no new reading, "now" moves and the reading's age does not.

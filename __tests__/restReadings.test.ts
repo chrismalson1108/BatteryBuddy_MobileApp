@@ -145,10 +145,12 @@ describe('Lukesmobile, 10-02: the car wakes itself and the later reading counts'
 
   test('the reading that counts is the latest one off the battery, 10.8 h after the engine stopped', () => {
     expect(r.best).toMatchObject({ kind: 'direct', fromLog: true });
-    expect(r.best!.volts).toBeCloseTo(12.567, 3);
+    // The 10-minute EMA at that moment (build 58): 0.5 mV above the single logged sample's 12.567 V.
+    expect(r.best!.volts).toBeCloseTo(12.5675, 3);
     expect(r.best!.restedS! / 3600).toBeCloseTo(10.8, 1);
     expect(r.check!.predicted.source).toBe('board');
-    expect(r.check!.deltaMv).toBeCloseTo(-55.5, 0);
+    // Against the 10-minute EMA (build 58); -55.5 mV against the single sample.
+    expect(r.check!.deltaMv).toBeCloseTo(-55.0, 0);
   });
 
   test('"use that": under 4 h parked the 65-minute reading counts; from 4 h the latest direct reading does', () => {
@@ -185,7 +187,8 @@ describe('Lukesmobile, 09-30: thirteen hours, three measurements, all refused by
     const at12 = r.direct.find((d) => d.kind === 'at-12h')!;
     expect(at12.parkedS! / 3600).toBeCloseTo(12, 1);
     expect(r.best!.kind).toBe('direct');
-    expect(r.best!.volts).toBeCloseTo(12.611, 3);
+    // 10-minute EMA (build 58); the single sample read 12.611 V.
+    expect(r.best!.volts).toBeCloseTo(12.612, 3);
     expect(r.check).toBeNull();                                   // no accepted 65-minute reading to grade
     expect(noReadingReason(r)).toBe('The board measured and published nothing');
   });
@@ -197,7 +200,8 @@ describe('Falcon, 09-28: the prediction read 115 mV high', () => {
   test('the 65-minute prediction is graded against the reading 12 hours in', () => {
     expect(r.check!.predicted.volts).toBeCloseTo(12.2761, 4);
     expect(r.check!.against.kind).toBe('at-12h');
-    expect(r.check!.deltaMv).toBeCloseTo(-115.1, 0);
+    // Against the 12-hour reading as a 10-minute EMA (build 58); -115.1 mV against the single sample.
+    expect(r.check!.deltaMv).toBeCloseTo(-114.2, 0);
     expect(r.best!.kind).toBe('direct');
   });
 
@@ -371,7 +375,7 @@ describe('preCrankRestReading: the settled reading of the rest a crank ended', (
   test('#21: the quiet reading before the key went on, not the loaded v_rest', () => {
     const r = preCrankRestReading(restsUntil(C21), C21)!;
     expect(r).not.toBeNull();
-    expect(r.volts).toBeCloseTo(12.567, 3);
+    expect(r.volts).toBeCloseTo(12.5675, 3);   // 10-minute EMA (build 58)
     expect(C21 - r.atS).toBeLessThan(120);
     expect(r.volts - 12.3886).toBeGreaterThan(0.15);
   });

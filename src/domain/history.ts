@@ -35,7 +35,7 @@
  */
 import { currentCaveat, isZeroed } from './currentCaveat';
 import { CURRENT_OFFSET_WORST_CASE_A } from './parasitic';
-import { TRUE_REST_S } from './restReadings';
+import { TRUE_REST_S } from './restClock';
 import {
   computeSoh, CRANK_R_UNCERTAINTY, HEADLINE_CRANK_WINDOW, impliedSocPct, internalResistance, isMeasurementGrade,
   MONTHS_REMAINING_MIN_SPAN_DAYS, restedVoltsBefore, WEAR_TREND_MIN_DAYS, type RestedAnchor, type SohInput, type SohResult,

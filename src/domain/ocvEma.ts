@@ -38,7 +38,8 @@
 import { CHARGING_VOLTS } from '../device/contract';
 import { REST } from './chemistry';
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
-import { LOG_GAP_S, TRUE_REST_S, type Rest } from './restReadings';
+import { LOG_GAP_S, TRUE_REST_S } from './restClock';
+import type { Rest } from './restReadings';
 
 /** The average's time constant: 10 minutes, chosen on real rests (header). */
 export const OCV_EMA_TAU_S = 600;
