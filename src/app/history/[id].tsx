@@ -5,7 +5,7 @@ import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import type { CrankEvent } from '../../device/contract';
-import { internalResistance } from '../../domain/estimation';
+import { internalResistance, resistanceTrendPoints } from '../../domain/estimation';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { WEAR_TREND_MIN_DAYS } from '../../domain/estimation';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
@@ -107,10 +107,9 @@ export default function HistoryScreen() {
 
   // Resistance over time is the health story — rendered oldest-first so the
   // upward drift of a degrading battery reads left to right.
-  const trend: TrendPoint[] = cranks
-    .filter((c) => c.epochS && internalResistance(c))
-    .map((c) => ({ t: c.epochS!, v: internalResistance(c)! * 1000 }))
-    .sort((a, b) => a.t - b.t);
+  // resistanceTrendPoints drops any crank without a valid resistance - never
+  // a 0 on the line (estimation.ts).
+  const trend: TrendPoint[] = resistanceTrendPoints(cranks);
 
   // ⚠️ A TREND NEEDS A TIMEBASE, AND FOUR CRANKS IN ONE EVENING IS NOT ONE.
   // Luke's four starts span 30 minutes and rise 4.85 -> 5.14 mOhm, which this

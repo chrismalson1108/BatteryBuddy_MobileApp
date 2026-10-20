@@ -721,8 +721,11 @@ export interface CrankRow {
 
 export function rowToCrank(r: CrankRow): CrankEvent {
   return {
+    // ⚠️ r_int: NULL OR 0 IS "NOT MEASURED", NEVER A READING. This was
+    // `?? 0`, which turned a NULL into a 0-ohm crank; and rows decoded before
+    // R_INT_NOT_MEASURED hold the 0 the firmware sent for its NaN.
     seq: r.seq, uptimeMs: r.uptime_ms, epochS: r.epoch_s, vRest: r.v_rest, vMin: r.v_min,
-    iPeak: r.i_peak, durationMs: r.duration_ms, rInt: r.r_int ?? 0, ccaEst: r.cca_est ?? 0,
+    iPeak: r.i_peak, durationMs: r.duration_ms, rInt: r.r_int != null && r.r_int > 0 ? r.r_int : null, ccaEst: r.cca_est ?? 0,
     tempC: r.temp_c, sampleCount: r.sample_count, flags: r.flags,
     // ?? null, never ?? 0 — see the v2 migration. 0 is the wire's "this device
     // does not report an axis", and decodeWaveform keys on it.

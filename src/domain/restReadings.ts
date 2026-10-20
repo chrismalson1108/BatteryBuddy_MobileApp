@@ -754,6 +754,18 @@ function finish(r: Omit<Rest, 'best' | 'check'>): Rest {
   return { ...r, best, check };
 }
 
+/**
+ * The 65-minute reading a rest's screens are about: the one the check
+ * compares, else the first that lines up with the log, else the first with
+ * windows (a refused one - volts null - still has workings to show).
+ */
+export function mainReading65(rest: Rest): Reading65 | null {
+  return rest.check?.predicted
+    ?? rest.readings65.find((x) => x.volts != null && x.aligned !== false)
+    ?? rest.readings65.find((x) => x.aligned !== false && x.windows != null)
+    ?? null;
+}
+
 /** The newest rest that has a reading worth showing, and that reading. */
 export function latestBest(rests: Rest[]): { rest: Rest; best: Best } | null {
   for (const r of rests) if (r.best) return { rest: r, best: r.best };

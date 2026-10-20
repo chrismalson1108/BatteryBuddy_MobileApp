@@ -50,7 +50,7 @@ import {
   DEVICE_WAVEFORM_SLOTS,
   RAW_STATE_LEGACY,
   SIZE,
-  RawFlag, SaveResult,
+  RawFlag, SaveResult, R_INT_NOT_MEASURED,
 } from '../src/device/contract';
 import FW from './fixtures/firmware_vectors.json';
 import {
@@ -438,6 +438,31 @@ describe('waveform time axis', () => {
     // the 2.4 % stretch these bytes exist to prevent.
     const four = decodeCrankEvent(encodeCrankEvent({ ...e, bucketMs: 1.024, prePoints: 0 }));
     expect(four.bucketMs).toBeCloseTo(1.024, 6);
+  });
+
+  /**
+   * A resistance the board could not measure (current clipped, dI too small)
+   * is NaN on the board. packCrank used to cast it to uint32 - 0 on the wire -
+   * and the app showed a 0-ohm crank, which no lead-acid battery produces.
+   * Both sides now use R_INT_NOT_MEASURED (the firmware's half is on its
+   * branch fix/rint-nan-sentinel until merged).
+   */
+  it('r_int "not measured" is 0xFFFFFFFF on the wire and null in the app, both ways', () => {
+    expect(R_INT_NOT_MEASURED).toBe(0xffffffff);
+    const e = decodeCrankEvent(unhex(VECTORS.crankRecord), 0, SIZE.CRANK_RECORD_V1);
+    for (const rInt of [null, NaN, Infinity, 0, -0.001]) {
+      const bytes = encodeCrankEvent({ ...e, rInt });
+      expect(new DataView(bytes.buffer).getUint32(28, true)).toBe(0xffffffff);
+      expect(decodeCrankEvent(bytes).rInt).toBeNull();
+    }
+    // A real reading still survives exactly.
+    expect(decodeCrankEvent(encodeCrankEvent({ ...e, rInt: 0.005123 })).rInt).toBeCloseTo(0.005123, 9);
+    // The 0 every board flashed before the sentinel sends for its NaN decodes
+    // as not measured too, never as a 0-ohm reading.
+    const legacy = encodeCrankEvent({ ...e, rInt: 0.005 });
+    new DataView(legacy.buffer).setUint32(28, 0, true);
+    new DataView(legacy.buffer).setUint16(legacy.length - 2, crc16(legacy, 0, legacy.length - 2), true);
+    expect(decodeCrankEvent(legacy).rInt).toBeNull();
   });
 });
 

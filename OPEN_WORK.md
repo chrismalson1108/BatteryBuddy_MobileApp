@@ -19,6 +19,17 @@ section Z for the current state.
 
 ---
 
+## E1. r_int "not measured" sentinel + EMA resting-voltage estimate, 2026-10-20
+
+Chris-approved (relayed through OpenClaw): (1) cranks showed r_int = 0 ohm
+because packCrank cast the board's NaN to uint32; the wire now carries
+0xFFFFFFFF (`R_INT_NOT_MEASURED`) for "not measured", firmware side in a
+sibling PR, and the app decodes both it and the legacy 0 as null. (2) A
+continuously-updating EMA (tau 10 min) of the quiet terminal voltage, shown
+beside the board's 65-minute prediction - see `src/domain/ocvEma.ts`.
+Status: built on branch cc/20261020-111054-48cf; ships as a JS-only OTA after
+merge.
+
 ## B48. JS build 48 released over the air, 2026-10-07
 
 Chris: "pull the changes done to the main mobile app and fix everything and
