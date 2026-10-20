@@ -349,16 +349,18 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // wrote the raw value under an "at25" header as if it had been
         // normalised; blank is the honest cell (X-07, tightened).
         const t = c.tempC != null && Number.isFinite(c.tempC) ? c.tempC : null;
-        const derive = c.rInt > 0 && t != null;
+        // r_int is null when the board could not measure one: a blank cell, never 0.
+        const r = c.rInt != null && c.rInt > 0 ? c.rInt : null;
+        const derive = r != null && t != null;
         lines.push(row(
           c.seq, iso(c.epochS), c.uptimeMs, c.vRest, c.vMin, c.vMax,
           c.iPeak, c.iAtVmin, c.iMax, c.durationMs, c.tempC,
-          c.rInt, c.sampleCount, c.bucketMs, c.prePoints,
+          r, c.sampleCount, c.bucketMs, c.prePoints,
           c.flags, c.tVminMs, c.tIpeakMs, c.tRecoverMs, c.tCatchMs,
-          derive ? ohm7(resistanceAt25C(c.rInt, t!)) : '',
-          derive ? ohm7(resistanceAt25C_Cdr(c.rInt, t!)) : '',
+          derive ? ohm7(resistanceAt25C(r!, t!)) : '',
+          derive ? ohm7(resistanceAt25C_Cdr(r!, t!)) : '',
           c.ccaEst,
-          derive ? ccaFromResistance(c.rInt, t!) : '',
+          derive ? ccaFromResistance(r!, t!) : '',
           c.batteryId ?? '', ratedFor(c.batteryId),
         ));
       }
@@ -394,7 +396,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
             epochIso: iso(c?.epochS), tempC: c?.tempC ?? null,
             vRest: c?.vRest, vMin: c?.vMin, iPeak: c?.iPeak,
             iAtVmin: c?.iAtVmin ?? null, durationMs: c?.durationMs,
-            rIntOhm: c?.rInt, ccaEst: c?.ccaEst, ratedCca: rated,
+            rIntOhm: c?.rInt ?? undefined, ccaEst: c?.ccaEst, ratedCca: rated,
           })));
         }
       }

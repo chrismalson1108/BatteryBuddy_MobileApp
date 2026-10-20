@@ -499,6 +499,18 @@ export const CFlag = {
 } as const;
 
 /**
+ * Crank record bytes 28-31 (r_int, micro-ohms) when the board could not
+ * measure a resistance - the current amplifier clipped, or dI was too small.
+ *
+ * ⚠️ BEFORE THIS SENTINEL THE FIRMWARE SENT 0 FOR "NOT MEASURED". packCrank
+ * cast its NaN straight to uint32, which is 0, and a lead-acid battery under a
+ * crank never reads 0 ohms - so the app decodes 0 as not measured too, which
+ * is what every board flashed before the change still sends. Firmware
+ * BleWire.h packCrank writes the identical value; test/wire_vectors.cpp pins it.
+ */
+export const R_INT_NOT_MEASURED = 0xffffffff;
+
+/**
  * Config byte 28, the calibration provenance flags, as Ble.cpp publishConfig
  * packs them: voltsCalibrated 0x01 | hasZero 0x02 | complete 0x04. Named so the
  * decoder stops carrying them as literals (cross:APP-01, W2-099).
@@ -879,8 +891,11 @@ export interface CrankEvent {
   vMin: number;       // V, lowest point of the dip
   iPeak: number;      // A, most-negative current (reported as a negative number)
   durationMs: number;
-  /** Internal resistance in ohms, computed as ΔV/ΔI from simultaneous samples. */
-  rInt: number;
+  /**
+   * Internal resistance in ohms, computed as ΔV/ΔI from simultaneous samples.
+   * Null when the board could not measure one (R_INT_NOT_MEASURED on the wire).
+   */
+  rInt: number | null;
   /** Device's own CCA estimate. The app recomputes this too and prefers its own. */
   ccaEst: number;
   tempC: number | null;

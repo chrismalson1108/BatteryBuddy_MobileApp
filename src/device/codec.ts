@@ -30,6 +30,7 @@ import {
   type RawEstimatorState,
   OcvMethod,
   RawFlag,
+  R_INT_NOT_MEASURED,
   SaveResult,
 } from './contract';
 
@@ -216,6 +217,8 @@ export function encodeDeviceInfo(v: DeviceInfo): Uint8Array {
  *  saturates real readings at ±2147483000, so this value is unreachable. */
 const NOT_MEASURED = -2147483648;
 const micro = (v: number) => (v === NOT_MEASURED ? null : v / 1e6);
+/** Crank r_int, an unsigned micro-ohm field: R_INT_NOT_MEASURED, and the 0 older firmware sent instead, are null. */
+const rIntFromWire = (raw: number) => (raw === R_INT_NOT_MEASURED || raw === 0 ? null : raw / 1e6);
 
 export function decodeTelemetry(bytes: Uint8Array, receivedAt = Date.now()): Telemetry {
   const dv = checkFrame('Telemetry', bytes, SIZE.TELEMETRY);
@@ -419,7 +422,7 @@ export function decodeCrankEvent(
     vMin: dv.getInt32(16, true) / 1e6,
     iPeak: dv.getInt32(20, true) / 1e6,
     durationMs: dv.getUint32(24, true),
-    rInt: dv.getUint32(28, true) / 1e6,
+    rInt: rIntFromWire(dv.getUint32(28, true)),
     ccaEst: dv.getUint16(32, true),
     tempC: flags & CFlag.TEMP_VALID ? dv.getInt16(34, true) / 100 : null,
     sampleCount: dv.getUint16(36, true),
@@ -461,7 +464,11 @@ export function encodeCrankEvent(e: CrankEvent, size: number = SIZE.CRANK_RECORD
   dv.setInt32(16, Math.round(e.vMin * 1e6), true);
   dv.setInt32(20, Math.round(e.iPeak * 1e6), true);
   dv.setUint32(24, e.durationMs, true);
-  dv.setUint32(28, Math.round(e.rInt * 1e6), true);
+  // ⚠️ NOT Math.round(e.rInt * 1e6) ALONE: NaN and null both reach setUint32
+  // as NaN, which it silently writes as 0 - the "0 ohm" crank this sentinel
+  // replaced.
+  dv.setUint32(28, e.rInt != null && Number.isFinite(e.rInt) && e.rInt > 0
+    ? Math.min(R_INT_NOT_MEASURED - 1, Math.round(e.rInt * 1e6)) : R_INT_NOT_MEASURED, true);
   dv.setUint16(32, Math.min(65535, Math.round(e.ccaEst)), true);
   dv.setInt16(34, Math.round((e.tempC ?? 0) * 100), true);
   dv.setUint16(36, e.sampleCount, true);
