@@ -1,0 +1,82 @@
+/**
+ * Rested-voltage anchors for the SOC gate, from the board's log (R3) and the
+ * stored readings - shared by the store's headline (refreshFleet) and the
+ * vehicle screen's health and charge history (history.ts). Moved out of
+ * store.ts unchanged except for the `max` parameter, the miss cache for
+ * cranks older than the log, and historyAnchors.
+ */
+import * as DB from '../db';
+import type { Chemistry, CrankEvent } from '../device/contract';
+import { measurementRefusal, qualifiedRestedAnchors, restedVoltsBefore, type RestedAnchor } from '../domain/estimation';
+import { buildRests, preCrankRestReading } from '../domain/restReadings';
+
+/** At most this many cranks are examined per call; only refused ones cost a log read. */
+export const PRE_CRANK_ANCHOR_MAX_CRANKS = 40;
+
+/**
+ * A crank's pre-crank reading never changes once found, so it is read from
+ * the log once per crank, not on every fleet refresh. A miss is not cached:
+ * the log for a crank can arrive after the crank itself.
+ */
+const preCrankAnchorCache = new Map<string, RestedAnchor>();
+
+/**
+ * R3, the log half (field data 2026-10-06): for each crank the SOC gate would
+ * refuse on its own key-on v_rest - and no stored anchor already lifts - the
+ * settled reading of the rest it ended, from the board's log
+ * (restReadings.preCrankRestReading). Only those cranks cost a read, of the
+ * 26 h before each; the rest of the gate is untouched.
+ */
+export async function preCrankLogAnchors(
+  deviceId: string, cranks: CrankEvent[], chem: Chemistry, have: RestedAnchor[],
+  max = PRE_CRANK_ANCHOR_MAX_CRANKS,
+): Promise<RestedAnchor[]> {
+  const out: RestedAnchor[] = [];
+  // A crank older than the log the phone keeps (rollupAndPrune, 14 days, plus
+  // the 26 h read before it) can never gain a log anchor: remember the miss.
+  const logFloorS = Math.floor(Date.now() / 1000) - (14 * 86400 + 26 * 3600);
+  for (const c of cranks.slice(0, max)) {
+    if (c.epochS == null || !Number.isFinite(c.epochS)) continue;
+    const key = `${deviceId}:${c.seq}:${c.epochS}`;
+    const hit = preCrankAnchorCache.get(key);
+    if (hit) { out.push(hit); continue; }
+    if (preCrankAnchorGone.has(key)) continue;
+    if (measurementRefusal(c, chem, restedVoltsBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
+    try {
+      const log = await DB.listSamples(deviceId, c.epochS - 26 * 3600, c.epochS - 1);
+      const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
+      if (r) {
+        const a = { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}) };
+        preCrankAnchorCache.set(key, a);
+        out.push(a);
+      } else if (c.epochS < logFloorS) {
+        preCrankAnchorGone.add(key);
+      }
+    } catch { /* no anchor: the crank's own v_rest decides, as before */ }
+  }
+  return out;
+}
+
+/** Cranks whose log is older than the phone keeps and gave no anchor: never read again. */
+const preCrankAnchorGone = new Set<string>();
+
+/**
+ * The rested-voltage anchors for a battery's WHOLE crank history - for the
+ * vehicle screen's health and charge history (history.ts).
+ *
+ * ⚠️ NOT summary.crankAnchors. Those cover the newest 50 OCV rows and the
+ * newest PRE_CRANK_ANCHOR_MAX_CRANKS cranks, which is all the headline needs;
+ * graded with them, an older crank admitted at the time through its pre-crank
+ * reading (Lukesmobile #21/#29/#35) is re-graded on its key-on v_rest and
+ * refused, its point vanishes and every later median shifts. A crank older
+ * than the 14 days of log on the phone keeps a log anchor only if this session
+ * found it while the log was still there (preCrankAnchorCache); otherwise it
+ * is graded on the stored readings alone - the one way a history point can
+ * differ from what the headline said at the time.
+ */
+export async function historyAnchors(
+  deviceId: string, cranks: CrankEvent[], chem: Chemistry, batteryStartS: number | null,
+): Promise<RestedAnchor[]> {
+  const stored = qualifiedRestedAnchors(await DB.listOcv(deviceId, 0, 100_000), batteryStartS);
+  return [...stored, ...await preCrankLogAnchors(deviceId, cranks, chem, stored, Infinity)];
+}

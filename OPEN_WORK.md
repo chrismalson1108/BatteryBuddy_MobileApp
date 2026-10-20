@@ -26,7 +26,13 @@ section Z for the current state.
    life and the health trend, and what should change in the algorithms?
    Findings go in this file when done.
 2. **State of charge over time and state of health over time**, as charts in
-   the app.
+   the app. BUILT (branch cc/20261020-soc-soh-history): `src/domain/history.ts`
+   + two cards on the vehicle screen. Health = computeSoh re-run after each
+   usable crank (no point before a band exists; the newest point is the
+   headline); charge = the board's logged count per hour with settled rested
+   readings as separate dots. Not wired into eolMethods' `sohHistory` (still
+   []): its trend method only asks for 14 days, looser than the 90-day
+   projection gate - decide that on the data review.
 3. **Standing rule (Chris):** when he says push the OTA, push it - firmware
    included - without waiting for a hand-flash test first. The firmware repo's
    "merge only what Chris has flashed" applies only without his go.

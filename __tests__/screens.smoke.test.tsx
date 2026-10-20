@@ -881,6 +881,37 @@ test('a failed last sync is said on the fleet card and the vehicle screen; a goo
 });
 
 /**
+ * Chris, 2026-10-20: state of charge and state of health over time
+ * (src/domain/history.ts). Writes cranks and samples, so it sits just before
+ * the estimator-row block that has to stay last.
+ */
+describe('charge and health over time on the vehicle screen', () => {
+  it('draws both histories with their captions once there is enough of each', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    // Three more measurement-grade cranks on the fixture battery (it has two
+    // with a temperature): five usable, so the health line has three points.
+    const base = { uptimeMs: 1, vRest: 12.62, vMin: 9.9, iPeak: -560, iAtVmin: -560, durationMs: 900, rInt: 0.0049, ccaEst: 600,
+      tempC: 18, sampleCount: 3500, flags: 0, bucketMs: 0.256, prePoints: 40, vMax: 14.1, iMax: 0, tVminMs: 0, tIpeakMs: 0,
+      tRecoverMs: null, tCatchMs: 300 };
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [101, 102, 103].map((seq, i) => ({
+      ...base, seq, epochS: nowS - (3 - i) * 86400, vMin: 9.9 - i * 0.05,
+    })) as any);
+    // Six hours of the board's coulomb count.
+    const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
+    for (let s = 0; s <= 6 * 3600; s += 600) rows.push({ epochS: nowS - 8 * 3600 + s, volts: 12.6, amps: -0.05, tempC: 20, soc: 0.9 - s / 3600 * 0.002 });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('State of charge over time');
+    expect(flat).toContain("The line is the monitor's own coulomb count");
+    expect(flat).toContain('never been zeroed');
+    expect(flat).toContain('State of health over time');
+    expect(flat).toMatch(/Health as the headline stood after each usable crank: \d+ points/);
+  });
+});
+
+/**
  * Firmware 0.31.0's sharp internal-resistance rise (RawState byte 2 bit 3,
  * RawFlag.RIN_JUMP). LAST because it writes estimator rows, and the newest
  * row wins latestEstimatorState for every vehicle-screen test after it.

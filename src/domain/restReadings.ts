@@ -864,12 +864,12 @@ export const PRE_CRANK_MAX_GAP_S = 3 * 3600;
  * mV low. Each had sat 9-17 h, and its log says so: #35's rest read 12.546 V
  * at 11:27:09, 32 s before the 11:27:41 crank, against v_rest 12.407 V.
  */
-export function preCrankRestReading(rests: Rest[], crankEpochS: number): { atS: number; volts: number } | null {
+export function preCrankRestReading(rests: Rest[], crankEpochS: number): { atS: number; volts: number; tempC: number | null } | null {
   const r = rests.find((x) => x.hasLog && x.startS < crankEpochS);
   if (!r || !r.ongoing || !r.best || r.best.kind !== 'direct') return null;
   const gap = crankEpochS - r.best.atS;
   if (gap < 0 || gap > PRE_CRANK_MAX_GAP_S) return null;
-  return { atS: r.best.atS, volts: r.best.volts };
+  return { atS: r.best.atS, volts: r.best.volts, tempC: r.best.tempC };
 }
 
 /** "Oct 2, 6:23 AM" in the phone's own time zone. */
