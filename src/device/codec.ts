@@ -10,7 +10,12 @@
 import {
   CONTRACT_VERSION,
   MIN_CONTRACT_VERSION,
+  AdcFlag,
   CFlag,
+  CFLAG_CAPTURE_REV_MASK,
+  CFLAG_CAPTURE_REV_SHIFT,
+  CFLAG_LOST_LOG2_MASK,
+  CFLAG_LOST_LOG2_SHIFT,
   CalFlag,
   Chemistry,
   RAW_STATE_LEGACY,
@@ -33,6 +38,7 @@ import {
   R_INT_NOT_MEASURED,
   SaveResult,
 } from './contract';
+import { accuracyRawFields, encodeAnchorByte } from '../domain/rawState';
 
 /* ----------------------------- CRC-16/CCITT ----------------------------- */
 
@@ -288,7 +294,14 @@ export function decodeConfig(bytes: Uint8Array): DeviceConfig {
   // sends zeros there, and "0 re-inits, 0 bad frames, CRC not proven" would be
   // a confident claim about a board that said nothing (fw:FW-08).
   const adc = dv.getUint8(30);
-  const adcPresent = (adc & 0x80) !== 0;
+  const adcPresent = (adc & AdcFlag.FIELDS_PRESENT) !== 0;
+  // ⚠️ BYTE 30 BIT 2 (ITC_REPORTED, firmware 0.34.0+) SAYS WHETHER 36-37 AND
+  // BYTE 28 BITS 3-5 MEAN ANYTHING. Before 0.34 they are zero, and "itc 0,
+  // shunt not verified, no forced zero" would be a confident claim about a
+  // board that said nothing. Read only together with bit 7, which says byte 30
+  // is a flag byte at all - stricter than bit 2 alone, never looser.
+  const itcReported = adcPresent && (adc & AdcFlag.ITC_REPORTED) !== 0;
+  const cal = dv.getUint8(28);
   return {
     // ⚠️ THE RAW BYTE, NOT A CORRECTED ONE. A value outside 0-3 is kept as it
     // arrived; the consumer validates with isChemistry() and says "chemistry
@@ -313,11 +326,16 @@ export function decodeConfig(bytes: Uint8Array): DeviceConfig {
     // reporting that as a real -128 degC would make every drift estimate wild.
     zeroTempC: dv.getInt8(29) === -128 ? null : dv.getInt8(29),
     adcFlagsPresent: adcPresent,
-    crcProven: adcPresent ? (adc & 0x01) !== 0 : null,
-    crcEnforced: adcPresent ? (adc & 0x02) !== 0 : null,
+    crcProven: adcPresent ? (adc & AdcFlag.CRC_PROVEN) !== 0 : null,
+    crcEnforced: adcPresent ? (adc & AdcFlag.CRC_ENFORCED) !== 0 : null,
     reinits: adcPresent ? dv.getUint8(31) : null,
     crcBad: adcPresent ? dv.getUint16(32, true) : null,
     zeroCounts: adcPresent ? dv.getInt16(34, true) : null,
+    // int16 little-endian in 0.1 count/degC: byte 36 = 0x02, byte 37 = 0x03 is 770 -> 77.0 (C33).
+    itcCountsPerC: itcReported ? dv.getInt16(36, true) / 10 : null,
+    shuntVerified: itcReported ? (cal & CalFlag.SHUNT_VERIFIED) !== 0 : null,
+    zeroForced: itcReported ? (cal & CalFlag.ZERO_FORCED) !== 0 : null,
+    selfCurrentSet: itcReported ? (cal & CalFlag.SELF_CURRENT_SET) !== 0 : null,
   };
 }
 
@@ -650,6 +668,82 @@ export function tempStuckFromFlags(flags: number | null | undefined): boolean | 
   return (flags & RawFlag.TEMP_STUCK) !== 0;
 }
 
+/* ---------------- crank flag stamps, firmware 0.34.0+ (B4.7) -------------- *
+ * Allocation 4.1: bit 7 REST_8H, bits 8-11 CAPTURE_REV, bits 12-15 LOST_LOG2.
+ * ⚠️ A NON-ZERO CAPTURE_REV IS WHAT SAYS THE OTHER TWO ARE REPORTED. Every
+ * record before 0.34 has zeros in bits 7-15, which would otherwise read as
+ * "rested under 8 h, no samples lost" - two reassuring claims from a board
+ * that made neither. 0.34 always stamps kCaptureRev (4), so an unstamped
+ * record yields null for all three.
+ * ------------------------------------------------------------------------ */
+
+/** Crank flags bits 8-11 (section 4.3); 0 = not stamped = null. */
+export function captureRevFromFlags(flags: number | null | undefined): number | null {
+  if (flags == null) return null;
+  const rev = (flags & CFLAG_CAPTURE_REV_MASK) >> CFLAG_CAPTURE_REV_SHIFT;
+  return rev === 0 ? null : rev;
+}
+
+/**
+ * Crank flags bit 7 on a stamped record: true = 8 h or more since the engine
+ * last ran (clock synced); false = not established (less, an unsynced clock,
+ * or no stored engine-off time after a reboot); null = not reported.
+ */
+export function rest8hFromFlags(flags: number | null | undefined): boolean | null {
+  if (captureRevFromFlags(flags) == null) return null;
+  return ((flags as number) & CFlag.REST_8H) !== 0;
+}
+
+/** Crank flags bits 12-15 on a stamped record (see lostClass); null = not reported. */
+export function lostClassFromFlags(flags: number | null | undefined): number | null {
+  if (captureRevFromFlags(flags) == null) return null;
+  return ((flags as number) & CFLAG_LOST_LOG2_MASK) >> CFLAG_LOST_LOG2_SHIFT;
+}
+
+/**
+ * The firmware's LOST_LOG2 class of a lost-sample count: 0 if none were lost,
+ * else min(15, 1 + floor(log2 lost)). 0 -> 0, 1 -> 1, 39 -> 6, 65535 -> 15.
+ */
+export function lostClass(lost: number): number {
+  // An unknowable count (NaN, +Infinity) is the worst class, never "none lost".
+  if (Number.isNaN(lost) || lost === Infinity) return 15;
+  if (lost < 1) return 0;
+  const n = Math.floor(lost);
+  if (n >= 2 ** 31) return 15;
+  return Math.min(15, 1 + (31 - Math.clz32(n)));
+}
+
+/**
+ * The lost-sample counts a class stands for, inclusive: class 0 is [0, 0],
+ * class k in 1-14 is [2^(k-1), 2^k - 1], class 15 is [16384, Infinity).
+ */
+export function lostRangeFromClass(cls: number): [number, number] | null {
+  if (!Number.isInteger(cls) || cls < 0 || cls > 15) return null;
+  if (cls === 0) return [0, 0];
+  if (cls === 15) return [2 ** 14, Infinity];
+  return [2 ** (cls - 1), 2 ** cls - 1];
+}
+
+/**
+ * Stamp the 0.34 bits onto crank flags the way B4.7's firmware will, for the
+ * simulator and synthetic records. Bits 7-15 of `flags` are replaced; a
+ * captureRev of null/0 leaves the record unstamped (and then REST_8H and
+ * LOST_LOG2 are zeroed too, because an unstamped record cannot report them).
+ */
+export function stampCrankFlags(
+  flags: number,
+  s: { captureRev: number | null; rest8h?: boolean; lostSamples?: number },
+): number {
+  const low = flags & 0x7f;
+  const rev = s.captureRev ?? 0;
+  if (!Number.isInteger(rev) || rev < 0 || rev > 15) throw new RangeError(`capture revision ${rev} is not 0-15`);
+  if (rev === 0) return low;
+  return low
+    | (s.rest8h ? CFlag.REST_8H : 0)
+    | (rev << CFLAG_CAPTURE_REV_SHIFT)
+    | (lostClass(s.lostSamples ?? 0) << CFLAG_LOST_LOG2_SHIFT);
+}
+
 /**
  * The raw estimator accumulators, SIZE.RAW_STATE bytes (see the length note
  * inside for the three older sizes).
@@ -658,8 +752,15 @@ export function tempStuckFromFlags(flags: number | null | undefined): boolean | 
  * zero is a meaningful (catastrophic) efficiency and a rested voltage of zero
  * is a dead short; letting NaN coerce would put both in the database as facts.
  * The device writes NaN deliberately — see live::Estimates.
+ *
+ * `firmware` (DeviceInfo.firmware), when known, decides how byte 1 and the
+ * 0.34 byte-2 bits are read - see rawStateMeaning. Without it, `anchored` is
+ * byte 1 !== 0 as it has always been, the anchor kind and age are read
+ * self-describingly (an older board's 0x01 carries no age code), and
+ * ocvUnanchored / currentRefused are true when set and null when clear -
+ * never false for a board that may not report them.
  */
-export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
+export function decodeRawState(bytes: Uint8Array, firmware?: string | null): RawEstimatorState {
   // ⚠️ TWO LENGTHS ARE VALID. The packet grew from 80 to 96 when the OCV
   // provenance was added in firmware 0.11.0, and a board on 0.9.0 or 0.10.0 is
   // not broken - it simply has less to say. Refusing the short frame would
@@ -698,14 +799,20 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
   const carState = dv.getUint8(3);
   const u16orNull = (o: number) => { const v = dv.getUint16(o, true); return v === 0 ? null : v; };
   const u32orNull = (o: number) => { const v = dv.getUint32(o, true); return v === 0 ? null : v; };
+  const acc = accuracyRawFields(dv.getUint8(1), flags, firmware);
   return {
     version: dv.getUint8(0),
-    anchored: dv.getUint8(1) !== 0,
+    anchored: acc.anchored,
+    anchorByte: acc.anchorByte,
+    anchorKind: acc.anchorKind,
+    anchorAgeMaxS: acc.anchorAgeMaxS,
     flags,
     estimatorsRan: flags === 0 ? null : (flags & RawFlag.ESTIMATORS_RAN) !== 0,
     parkRestIsNet: flags === 0 ? null : (flags & RawFlag.PARK_REST_IS_NET) !== 0,
     rinJump: rinJumpFromFlags(flags),
     tempStuck: tempStuckFromFlags(flags),
+    ocvUnanchored: acc.ocvUnanchored,
+    currentRefused: acc.currentRefused,
     carState: carState === 0 ? null : carState,
     // The trip accumulators are never "unknown" — zero is a real answer, so
     // these two do NOT go through f().
@@ -755,14 +862,23 @@ export function decodeRawState(bytes: Uint8Array): RawEstimatorState {
  * __tests__/fixtures/firmware_vectors.json can be built from the contract
  * offsets. Mirrors Ble.cpp publishRawState field for field: null floats go out
  * as NaN (the device's own "not computed"), null integers as 0.
+ *
+ * Byte 1 and the 0.34 byte-2 bits (C33) are emitted from the decoded fields,
+ * so the simulator can drive them: byte 1 is encodeAnchorByte(anchored,
+ * anchorKind, anchorAgeMaxS) - 0x00/0x01 exactly when no kind is given, as
+ * every older board sends - and OCV_UNANCHORED / CURRENT_REFUSED are ORed into
+ * `flags` when true. A frame with none of the new fields encodes byte for
+ * byte as before.
  */
 export function encodeRawState(r: RawEstimatorState): Uint8Array {
   const b = new Uint8Array(SIZE.RAW_STATE);
   const dv = new DataView(b.buffer);
   const f32 = (o: number, v: number | null | undefined) => dv.setFloat32(o, v == null ? NaN : v, true);
   dv.setUint8(0, r.version);
-  dv.setUint8(1, r.anchored ? 1 : 0);
-  dv.setUint8(2, r.flags & 0xff);
+  dv.setUint8(1, encodeAnchorByte(r.anchored, r.anchorKind, r.anchorAgeMaxS));
+  dv.setUint8(2, (r.flags
+    | (r.ocvUnanchored ? RawFlag.OCV_UNANCHORED : 0)
+    | (r.currentRefused ? RawFlag.CURRENT_REFUSED : 0)) & 0xff);
   dv.setUint8(3, r.carState ?? 0);
   dv.setFloat32(4, r.tripChgAs, true);
   dv.setFloat32(8, r.tripDsgAs, true);

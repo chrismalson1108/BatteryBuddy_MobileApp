@@ -51,6 +51,7 @@ import {
   RAW_STATE_LEGACY,
   SIZE,
   RawFlag, SaveResult, R_INT_NOT_MEASURED, measuredRInt,
+  AdcFlag,
 } from '../src/device/contract';
 import FW from './fixtures/firmware_vectors.json';
 import {
@@ -80,6 +81,9 @@ import {
   encodeStatus,
   encodeTelemetry,
   encodeWaveform,
+  captureRevFromFlags,
+  rest8hFromFlags,
+  lostClassFromFlags,
 } from '../src/device/codec';
 
 /**
@@ -563,9 +567,13 @@ describe('Config spare bytes 30-37 (ADC provenance, gated on bit 7)', () => {
 
 describe('crank flag bits, including the 0.28 SAMPLES_LOST', () => {
   it('pins every CFlag value against CrankRecord.h', () => {
+    // REST_8H (0x80) is allocated app-first (plan 4.1, B1.4): the firmware's
+    // kCflagRest8h arrives with B4.7 and must take this same value. Bits 0-6
+    // are CrankRecord.h's today.
     expect(CFlag).toEqual({
       CURRENT_CLIPPED: 0x01, WAVEFORM_STORED: 0x02, TEMP_VALID: 0x04,
       REST_UNCERTAIN: 0x08, NO_START: 0x10, PRE_SIGN_FIX: 0x20, SAMPLES_LOST: 0x40,
+      REST_8H: 0x80,
     });
   });
 });
@@ -882,5 +890,131 @@ describe('firmware 0.28 goldens decode field for field', () => {
     expect(hex(encodeStatus(s, 2))).toBe(FWV.statusReset6.hex);
     const t = decodeTelemetry(unhex(FWV.telemetrySentinels.hex), 0);
     expect(hex(encodeTelemetry(t, 2))).toBe(FWV.telemetrySentinels.hex);
+  });
+});
+
+/* ====================================================================== *
+ * B1.4: APP-FIRST DECODE OF THE 0.34 FIELDS (plan 4.1, amendment C33).
+ *
+ * ⚠️ THESE ARE SYNTHETIC, APP-ENCODED VECTORS, NOT FIRMWARE GOLDENS. No
+ * firmware emits these fields yet; the firmware-emitted vectors arrive with
+ * B2.6 (RawState byte 1 and byte 2 bit 5), B3.6 (Config) and B4.7 (crank
+ * flags, RawState bit 6), which add them to firmware_vectors.json and the
+ * identical literals to test/wire_vectors.cpp. Each frame below is a sealed
+ * golden with only the named bytes patched and the CRC resealed, so the
+ * decode is pinned against the real layout. The goldens themselves are not
+ * modified.
+ * ====================================================================== */
+describe('B1.4: the 0.34 fields decode app-first, and every older frame reads them as null', () => {
+  const resealed = (x: Uint8Array) => {
+    new DataView(x.buffer, x.byteOffset, x.byteLength)
+      .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+    return x;
+  };
+
+  it('every existing golden decodes every new field as null, and re-encodes byte for byte', () => {
+    for (const h of [FWV.rawState124.hex, FWV.rawStateStoreHealth.hex]) {
+      const r = decodeRawState(unhex(h));
+      // A pre-0.34 board writes the bool: byte 1 is 0x00 or 0x01, nothing else.
+      expect([0x00, 0x01]).toContain(r.anchorByte);
+      expect(r.anchored).toBe(r.anchorByte === 0x01);
+      expect(r.anchorKind).toBeNull();
+      expect(r.anchorAgeMaxS).toBeNull();
+      expect(r.ocvUnanchored).toBeNull();
+      expect(r.currentRefused).toBeNull();
+      expect(hex(encodeRawState(r))).toBe(h);
+    }
+    for (const h of [VECTORS.config, FWV.config028.hex]) {
+      const c = decodeConfig(unhex(h));
+      expect(c.itcCountsPerC).toBeNull();
+      expect(c.shuntVerified).toBeNull();
+      expect(c.zeroForced).toBeNull();
+      expect(c.selfCurrentSet).toBeNull();
+    }
+    const k2 = decodeCrankEvent(unhex(FWV.crankRecord2.hex), 0, SIZE.CRANK_RECORD);
+    expect(captureRevFromFlags(k2.flags)).toBeNull();
+    expect(rest8hFromFlags(k2.flags)).toBeNull();
+    expect(lostClassFromFlags(k2.flags)).toBeNull();
+    const k1 = decodeCrankEvent(unhex(VECTORS.crankRecord), 0, SIZE.CRANK_RECORD_V1);
+    expect(captureRevFromFlags(k1.flags)).toBeNull();
+    expect(lostClassFromFlags(k1.flags)).toBeNull();
+  });
+
+  it('RawState byte 1 = 0x0F: anchored, kind rested12h, age at most 3 h', () => {
+    const b = unhex(FWV.rawState124.hex);
+    b[1] = 0x0f;
+    const r = decodeRawState(resealed(b));
+    expect(r.anchored).toBe(true);
+    expect(r.anchorKind).toBe('rested12h');
+    expect(r.anchorAgeMaxS).toBe(3 * 3600);
+    expect(hex(encodeRawState(r))).toBe(hex(b));
+  });
+
+  it('RawState byte 1 = 0xFD: anchored, kind 65-minute/restored, age unknown (code 63)', () => {
+    const b = unhex(FWV.rawState124.hex);
+    b[1] = 0xfd;
+    const r = decodeRawState(resealed(b));
+    expect(r.anchored).toBe(true);
+    expect(r.anchorKind).toBe('rested65orRestored');
+    expect(r.anchorAgeMaxS).toBeNull();
+    expect(hex(encodeRawState(r))).toBe(hex(b));
+  });
+
+  it('RawState byte 1 = 0x01 from older firmware: anchored, age and kind not reported', () => {
+    const r = decodeRawState(unhex(FWV.rawState124.hex), '0.31.2');
+    expect(r.anchored).toBe(true);
+    expect(r.anchorKind).toBeNull();
+    expect(r.anchorAgeMaxS).toBeNull();
+  });
+
+  it('RawState byte 2 bits 5 and 6: OCV_UNANCHORED and CURRENT_REFUSED move nothing else', () => {
+    expect(RawFlag.OCV_UNANCHORED).toBe(0x20);
+    expect(RawFlag.CURRENT_REFUSED).toBe(0x40);
+    const base = unhex(FWV.rawStateStoreHealth.hex);
+    const b = base.slice();
+    b[2] |= RawFlag.OCV_UNANCHORED | RawFlag.CURRENT_REFUSED;
+    resealed(b);
+    for (let i = 0; i < base.length - 2; i++) if (i !== 2) expect([i, b[i]]).toEqual([i, base[i]]);
+    const a = decodeRawState(base);
+    const r = decodeRawState(b);
+    expect(r.ocvUnanchored).toBe(true);
+    expect(r.currentRefused).toBe(true);
+    // Every older field, including RIN_JUMP / TEMP_STUCK / the storage report, is unchanged.
+    expect({ ...r, flags: a.flags, ocvUnanchored: a.ocvUnanchored, currentRefused: a.currentRefused }).toEqual(a);
+    expect(hex(encodeRawState(r))).toBe(hex(b));
+  });
+
+  it('crank flags 0x24C6: REST_8H, SAMPLES_LOST, TEMP_VALID, WAVEFORM_STORED, rev 4, lost class 2', () => {
+    const k = decodeCrankEvent(unhex(FWV.crankRecord2.hex), 0, SIZE.CRANK_RECORD);
+    const rec = decodeCrankEvent(encodeCrankEvent({ ...k, flags: 0x24c6 }), 0, SIZE.CRANK_RECORD);
+    expect(rec.flags).toBe(0x24c6);
+    expect(rec.flags & CFlag.REST_8H).toBe(CFlag.REST_8H);
+    expect(rec.flags & CFlag.SAMPLES_LOST).toBe(CFlag.SAMPLES_LOST);
+    expect(rec.flags & CFlag.TEMP_VALID).toBe(CFlag.TEMP_VALID);
+    expect(rec.flags & CFlag.WAVEFORM_STORED).toBe(CFlag.WAVEFORM_STORED);
+    expect(rec.flags & (CFlag.CURRENT_CLIPPED | CFlag.REST_UNCERTAIN | CFlag.NO_START | CFlag.PRE_SIGN_FIX)).toBe(0);
+    expect(captureRevFromFlags(rec.flags)).toBe(4);
+    expect(rest8hFromFlags(rec.flags)).toBe(true);
+    expect(lostClassFromFlags(rec.flags)).toBe(2);
+    // The temperature still decodes: bit 2 is untouched by the new bits.
+    expect(rec.tempC).toBeCloseTo(24.5, 2);
+  });
+
+  it('Config byte 30 bit 2 with bytes 36 = 0x02, 37 = 0x03 (little-endian 0x0302): itc 77.0', () => {
+    const b = unhex(FWV.config028.hex);
+    expect(b[30]).toBe(0x83);
+    b[30] |= AdcFlag.ITC_REPORTED;                         // 0x87
+    b[36] = 0x02; b[37] = 0x03;
+    b[28] |= CalFlag.SHUNT_VERIFIED | CalFlag.SELF_CURRENT_SET;
+    const c = decodeConfig(resealed(b));
+    expect(c.itcCountsPerC).toBeCloseTo(77.0, 9);
+    expect(c.shuntVerified).toBe(true);
+    expect(c.zeroForced).toBe(false);
+    expect(c.selfCurrentSet).toBe(true);
+    // Every 0.28 field reads exactly as it did.
+    expect(c).toMatchObject({
+      voltsCalibrated: true, zeroed: true, calibrationComplete: true, zeroTempC: null,
+      adcFlagsPresent: true, crcProven: true, crcEnforced: true, reinits: 2, crcBad: 5, zeroCounts: -726,
+    });
   });
 });
