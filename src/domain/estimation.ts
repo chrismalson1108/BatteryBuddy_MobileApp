@@ -501,6 +501,37 @@ export function internalResistance(
 }
 
 /**
+ * The resistance-over-time series a chart may draw: one point per crank, in
+ * milliohms, oldest first.
+ *
+ * ⚠️ A POINT IS DROPPED, NEVER DRAWN AS 0. Belt and braces behind the wire
+ * fix (R_INT_NOT_MEASURED): whatever produced a bad value - an old row, a
+ * cloud pull, a future decoder - a crank only reaches the chart when ALL of
+ * these hold:
+ *   - it has a real time (epochS finite and > 0);
+ *   - the app's own internalResistance() passes its dI >= 20 A, dV > 0 test
+ *     and gives a finite, positive value - which is what is plotted;
+ *   - the board measured one too: rInt finite and > 0. Null is the board
+ *     saying it could not (current clipped, or one of the pre-CrankGate
+ *     false triggers whose r_int was nulled in the cloud on 2026-10-20), and
+ *     a crank the board could not measure is not one to put on a health trend.
+ */
+export function resistanceTrendPoints(
+  cranks: Pick<CrankEvent, 'epochS' | 'vRest' | 'vMin' | 'iPeak' | 'rInt'>[]
+    & Partial<Pick<CrankEvent, 'iAtVmin'>>[],
+): { t: number; v: number }[] {
+  const out: { t: number; v: number }[] = [];
+  for (const c of cranks) {
+    if (c.epochS == null || !Number.isFinite(c.epochS) || c.epochS <= 0) continue;
+    if (c.rInt == null || !Number.isFinite(c.rInt) || c.rInt <= 0) continue;
+    const r = internalResistance(c);
+    if (r == null || !Number.isFinite(r) || r <= 0) continue;
+    out.push({ t: c.epochS, v: r * 1000 });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/**
  * Internal resistance falls as a battery warms, so a resistance measured on a
  * hot afternoon and one measured at dawn are not comparable until both are
  * normalised. Arrhenius form with beta ~= 1500 K.
