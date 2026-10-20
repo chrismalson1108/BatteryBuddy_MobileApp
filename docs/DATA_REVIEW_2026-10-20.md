@@ -18,6 +18,9 @@
 >   +/-4-8 SoC-point figure is an upper estimate, not a measured error.
 > - Recommendation #26(b) (restart the CDR clock after the shutdown steps) is
 >   a loosening: simulated, it publishes 3 rests that read 118-175 mV high.
+> - The 10-18 02:52Z "+1200 A" records and reboot cluster were a temporary
+>   ground test (board ground moved from S- to battery negative, then back);
+>   see 4.2.
 > - Built the same day: the app half of #3, #4, #5 and #6, plus the EMA's
 >   12-hour "settled" (#13 in part) - see OPEN_WORK E3.
 
@@ -228,7 +231,7 @@ The mean fall is **-162 mV** (-120 to -245) while board temperature falls 16-30 
 - The records happened in the first ~90 s after a board boot, and the board had a watchdog reset at 02:56:44Z. [cranks-2, temperature-13 corrected]
 - **`CrankGate.h:62` tests `fabsf(iAtVmin) >= 50`, which ignores sign.** [cranks-2]
 - Both SoH gates refuse these records (NO_START). However, `resistanceTrendPoints` plots #79, 81, 82, 83 and 84 at **0.635-0.718 mΩ** on the history chart; #80 drops out because its r_int is 0. Falcon #8 (a 22.8 A transient at 37.9 mΩ) plots the same way. [cranks-2, health-12]
-- Ask Luke what happened at the car at 21:52 CDT on 10-17. Work on a connector or cable would fit.
+- **Explained (Chris, 2026-10-20):** at 21:52 CDT on 10-17 Chris and Luke were testing moving the board's ground from the shunt's S- to the battery negative terminal; it was moved back to S- (the permanent ground) that night or the next day. The six records and the reboot cluster are that test. While it was on battery negative, parked current read about 40-68 mA more negative at the same board temperature, so that window is a separate measurement setup for any current analysis.
 
 ### 4.3 Resistance depends on the battery's recent history
 
@@ -429,7 +432,7 @@ The "Needs Chris/Luke" column means physically at the car or board, or a product
 4. A reference CCA or conductance test of the battery (#15).
 5. Decisions: SoH band hysteresis and the "at threshold" state (#14), the Arrhenius presentation (#16), the `SAMPLES_LOST` gate (#19), the temperature-alert trigger (#21), the rest-clock definitions (#26).
 6. Approve the cloud write nulling the false-crank resistances (#22).
-7. Ask Luke what happened at the car at **21:52 CDT on 10-17**. In the first 90 s after a boot the current railed at +1200 A and the temperature jumped between 36 and 69 °C, followed by a watchdog reset at 21:56 CDT.
+7. ~~Ask Luke what happened at the car at 21:52 CDT on 10-17.~~ Answered: a temporary ground test (S- -> battery negative, then back to S-). See 4.2.
 8. Review and flash the firmware PRs (#2, #10, #11, #12, #20).
 9. Publish an OTA once #3-#6 land, since today's merged history charts should not reach phones as they are.
 

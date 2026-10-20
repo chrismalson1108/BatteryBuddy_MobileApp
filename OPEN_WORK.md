@@ -19,6 +19,28 @@ section Z for the current state.
 
 ---
 
+## E4. Asked for by Chris, 2026-10-20: make every algorithm as accurate as the data allows (in progress)
+
+"Create a plan and then start executing based off all of our data ... the best
+way to go about altering our algorithms so that we're able to accurately do the
+open circuit voltage readings, state of charge, state of health, the coulomb
+counting, and the cranks ... rigorously test out these algorithms ... as
+universal as we can with varying cold cranking amps and vehicles." Then report
+every change: what it was, what it is, how it is calculated and derived, and
+how it compares on our data. Use the right agent/model per task.
+
+Inputs: docs/DATA_REVIEW_2026-10-20.md; the algorithm map and data inventory
+(job artifacts plan-map/); the OCV-predictor and coulomb study (analysis2/).
+Constraint stated up front: real data covers two batteries, both 640 CCA /
+50 Ah flooded, board temperature >= ~15 C - universality is by construction
+(ratings-scaled algorithms), cross-board validation and perturbation tests,
+with what only new batteries/winter can confirm said plainly.
+
+Context from Chris the same day: the 10-18 02:52Z "+1200 A cranks" were a
+temporary ground test (board ground S- -> battery negative, moved back to S-,
+the permanent ground, that night or the next day); flag that window in current
+analyses. A board that misbehaves after wiring work can simply be reset.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each
@@ -44,7 +66,7 @@ Built (branch cc/20261020-data-review-fixes): frozen-temperature refusal
 (`domain/frozenTemp.ts`, `lib/tempHealth.ts`, measurementRefusal
 'temp-frozen' - may move the headline into 'replace', which is the honest
 result); CURRENT_CLIPPED refused; the resistance chart drops NO_START,
-CURRENT_CLIPPED and non-discharge records (#79-84 plotted at 0.64-0.72 mOhm)
+CURRENT_CLIPPED and non-discharge records (#79-84, from a temporary ground test, plotted at 0.64-0.72 mOhm)
 and no longer says "wearing out" on a day count; the SoC history caption no
 longer claims a reset at every rest, the count carries a band widening with
 time since the last re-anchor, dots split 12 h+ (filled) from 4-12 h
