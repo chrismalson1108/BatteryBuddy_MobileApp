@@ -41,6 +41,14 @@ temporary ground test (board ground S- -> battery negative, moved back to S-,
 the permanent ground, that night or the next day); flag that window in current
 analyses. A board that misbehaves after wiring work can simply be reset.
 
+Also Chris, 2026-10-20: **no OTA - app or firmware - until all of this work is
+done and tested**; then the app and firmware are tested together. Firmware
+work stacks on PR #31 in `feat/accuracy-0.34` and stays unmerged.
+
+Plan: `docs/PLAN_ACCURACY_2026-10-20.md` (28 packages in 6 batches, 48
+decisions, 13 procedures for Chris and Luke; section 14 holds the critic's
+binding amendments and the decisions taken on Chris's behalf, D51-D53).
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each
