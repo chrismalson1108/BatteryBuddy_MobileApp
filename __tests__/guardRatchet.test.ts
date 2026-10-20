@@ -59,14 +59,17 @@
  * the data of the shared in-repo fixtures the verdicts read).
  * probe.inputsDigest hashes every SYNTHETIC input written in this file (the
  * alert contexts, refusal probes, gate-input specs, R3 logs, SoC producer
- * rows, live-seed frames, SoH producer histories and the boundary probes'
- * contexts). So no vector can be nudged to stay refused under a
+ * rows, live-seed frames, SoH producer histories with their rating, chemistry
+ * and baseline, the real producers' and healthUsable's fixed arguments - the
+ * rating, baseline and read delay - and the boundary probes' contexts). So no vector can be nudged to stay refused under a
  * loosened gate without a visible lock change. The probe CODE is not hashed:
  * deleting or rewriting a probe is a test edit that review has to catch.
  *
  * GATE SEMANTICS PINNED (D51, D52, C2, C22(b)). Raise points by boundary
  * search through evaluateAlerts: SoC low/critical, SoH watch/replace,
- * parasitic warn/critical. Clear points per kind through shouldClear:
+ * parasitic warn/critical. Alert results are '<id>:<family>:<sev>+', where
+ * soh_watch/soh_replace are family 'soh' and soc_low/soc_critical 'soc', so an
+ * escalation is a tightening and a de-escalation a loss. Clear points per kind through shouldClear:
  * soh_watch, soh_replace, soc_low, soc_critical, parasitic_drain. The SoC
  * alert's INPUT: real and synthetic stored rows through seedSocFromOcv, then
  * evaluateAlerts (alerts.socProducerVectors), and frames that must not seed
@@ -282,9 +285,21 @@ function supersession(e: LockEntry, byId: Map<string, LockEntry>, openWork: stri
     s = next;
   }
   const direct = byId.get(e.supersededBy!)!;
+  // A rename map must be a RENAME: one-to-one, onto names the old entry does
+  // not already use. {'a': 'b'} on ['a', 'b'] would fold two elements into one
+  // and hide the loss of 'a'.
+  const m = p?.map as unknown;
+  const hasKey = (x: unknown) => typeof x === 'string' && m != null && Object.prototype.hasOwnProperty.call(m, x);
+  if (m != null) {
+    const targets = typeof m === 'object' && !Array.isArray(m) ? Object.values(m as Record<string, unknown>) : null;
+    const unmapped = new Set((Array.isArray(e.value) ? e.value : []).filter((x) => !hasKey(x)).map(key));
+    if (!targets || targets.some((t) => typeof t !== 'string')) bad('stricterProof.map must map names to names');
+    else if (new Set(targets).size !== targets.length) bad('stricterProof.map is not one-to-one');
+    else if (targets.some((t) => unmapped.has(key(t)))) bad('stricterProof.map renames onto a name the old entry already uses');
+  }
   if (direct.looserIs === e.looserIs) {
     const old = e.looserIs === 'removed' && Array.isArray(e.value)
-      ? e.value.map((x) => (typeof x === 'string' && p?.map?.[x] != null ? p.map[x] : x))
+      ? e.value.map((x) => (hasKey(x) ? (m as Record<string, string>)[x as string] : x))
       : e.value;
     if (isLooser(e.looserIs, old, direct.value)) bad(`successor ${direct.id} is looser than this entry`);
   } else if (!p || typeof p.argument !== 'string' || p.argument.trim().length < 20) {
@@ -398,6 +413,27 @@ const drawAt = (a: number) => ctx({ telemetry: telem({ amps: -a }) });
 const CDR_BAND_STEPS = [0.04, 0.02, 0.01] as const;
 const raisesAtLeast = (c: AlertContext, kind: AlertKind, sev: 'warn' | 'critical') =>
   evaluateAlerts(c).some((x) => x.kind === kind && SEV_RANK[x.severity] >= SEV_RANK[sev]);
+/**
+ * One alert at two severities: soh_watch (warn) / soh_replace (critical) and
+ * soc_low (warn) / soc_critical (critical) are the same condition at two
+ * depths, and evaluateAlerts raises at most one of each pair. A raise-vector
+ * result names the FAMILY, so watch -> replace and low -> critical (a pure
+ * tightening, D51) keep every element and only ADD one, while replace -> watch
+ * and critical -> low lose the critical+ element (a loosening). Every other
+ * kind is its own family.
+ */
+const ALERT_FAMILY: Partial<Record<AlertKind, string>> = {
+  soh_replace: 'soh', soh_watch: 'soh', soc_critical: 'soc', soc_low: 'soc',
+};
+const alertFamily = (k: AlertKind) => ALERT_FAMILY[k] ?? k;
+/** '<id>:<family>:<sev>+' for every severity at or below each raised alert's (deduplicated). */
+function raisedAtLeast(id: string, alerts: readonly { kind: AlertKind; severity: string }[]): string[] {
+  const out = new Set<string>();
+  for (const a of alerts) {
+    for (const s of SEVS.filter((x) => SEV_RANK[x] <= SEV_RANK[a.severity])) out.add(`${id}:${alertFamily(a.kind)}:${s}+`);
+  }
+  return [...out];
+}
 /** Each boundary context at sample points, for the digest. */
 const BOUNDARY_BASES: Record<string, unknown> = {
   parasiticAt: [parasiticAt(0), parasiticAt(0.1)],
@@ -634,10 +670,13 @@ const crankGrade = (v: VecCrank) => isMeasurementGrade(vecCrank(v), v.chemistry,
  * and pre-crank anchors, a rating, no baseline), ten minutes after the crank:
  * usable when it survived computeSoh's own crank filter and gave a resistance.
  */
+/** sohUsable's non-crank arguments, hashed into probe.inputsDigest. */
+const SOH_USABLE_ARGS = { ratedCca: 600, baselineResistance: null, installedAt: null, readDelayS: 600 } as const;
 const sohUsable = (v: VecCrank) => {
   const r = computeSoh({
-    cranks: [vecCrank(v)], ratedCca: 600, chemistry: v.chemistry as Chemistry, baselineResistance: null,
-    installedAt: null, now: v.epochS + 600, restedOcv: anchorsOf(v.device),
+    cranks: [vecCrank(v)], ratedCca: SOH_USABLE_ARGS.ratedCca, chemistry: v.chemistry as Chemistry,
+    baselineResistance: SOH_USABLE_ARGS.baselineResistance, installedAt: SOH_USABLE_ARGS.installedAt,
+    now: v.epochS + SOH_USABLE_ARGS.readDelayS, restedOcv: anchorsOf(v.device),
   });
   return r.cranksUsable === 1 && r.resistance != null;
 };
@@ -660,15 +699,15 @@ const SOC_PRODUCER_SYNTHETIC: Record<string, { volts: number; temp_c: number; re
   'synthetic-12h-12.10V-25C': { volts: 12.10, temp_c: 25, rested_s: 43200 },
   'synthetic-4h-12.20V-25C': { volts: 12.20, temp_c: 25, rested_s: 14400 },
 };
+/** How long after each row's epoch the SoC producer reads it (hashed into probe.inputsDigest). */
+const SOC_PRODUCER_ARGS = { readDelayS: 600 } as const;
 function socProducerRaises(): string[] {
   const out: string[] = [];
   const run = (id: string, r: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null }, chem: Chemistry) => {
-    const nowS = r.epoch_s + 600;
+    const nowS = r.epoch_s + SOC_PRODUCER_ARGS.readDelayS;
     const seeded = seedSocFromOcv(r, chem, nowS);
     if (!seeded) return;
-    for (const a of evaluateAlerts(ctx({ socState: seeded, now: nowS }))) {
-      for (const sv of SEVS.filter((x) => SEV_RANK[x] <= SEV_RANK[a.severity])) out.push(`${id}:${a.kind}:${sv}+`);
-    }
+    out.push(...raisedAtLeast(id, evaluateAlerts(ctx({ socState: seeded, now: nowS }))));
   };
   for (const [dev, a] of Object.entries(VEC.anchors)) {
     const chem = VEC.cranks.find((v) => v.device === dev)!.chemistry as Chemistry;
@@ -740,6 +779,13 @@ const liveSeed = (over: Partial<RawEstimatorState>) =>
  * (expectedNewResistance) that makes these healthier is seen too.
  */
 const SOH_RATED_CCA = 640;
+/**
+ * The SoH producer's non-crank arguments, hashed into probe.inputsDigest with
+ * every history, so a computeSoh change cannot be compensated by moving the
+ * rating, the baseline or the read delay here (CCA_DERATE x 1.19 offset by a
+ * 762 A rating; a baseline reference x 1.15 offset by a smaller baselineOhm).
+ */
+const SOH_REAL_ARGS = { ratedCca: SOH_RATED_CCA, baselineResistance: null, installedAt: null, readDelayS: 600 } as const;
 interface SohHistorySpec { n: number; rOhm: number; baselineOhm: number | null }
 const SOH_PRODUCER_SYNTHETIC: Record<string, SohHistorySpec> = {
   'rated-n5-6.4mOhm': { n: 5, rOhm: 0.0064, baselineOhm: null },     // 3.544/6.4 = 0.554: replace
@@ -752,6 +798,10 @@ const sohHistory = (s: SohHistorySpec): CrankEvent[] => Array.from({ length: s.n
   seq: s.n - k, epochS: NOW - 3600 - k * 86400, vRest: 12.65, vMin: 12.65 - s.rOhm * 600, iAtVmin: -600, iPeak: -600,
   tempC: 25, flags: CFlag.TEMP_VALID,
 }));
+/** Everything sohOfSynthetic hands computeSoh besides `now` (NOW, a literal) and restedOcv ([]): hashed whole. */
+const sohSyntheticInput = (s: SohHistorySpec) => ({
+  spec: s, ratedCca: SOH_RATED_CCA, chemistry: Chemistry.Flooded, history: sohHistory(s),
+});
 const sohOfSynthetic = (s: SohHistorySpec, n = s.n) => computeSoh({
   cranks: sohHistory({ ...s, n }), ratedCca: SOH_RATED_CCA, chemistry: Chemistry.Flooded,
   baselineResistance: s.baselineOhm, installedAt: null, now: NOW, restedOcv: [],
@@ -761,10 +811,8 @@ const newestFirst = (xs: VecCrank[]) => [...xs].sort((a, b) => (b.epochS - a.epo
 function sohProducerRaises(): string[] {
   const out: string[] = [];
   const emit = (id: string, r: SohResult, nowS: number) => {
-    for (const a of evaluateAlerts(ctx({ soh: r, now: nowS }))) {
-      if (a.kind !== 'soh_replace' && a.kind !== 'soh_watch') continue;
-      for (const sv of SEVS.filter((x) => SEV_RANK[x] <= SEV_RANK[a.severity])) out.push(`${id}:${a.kind}:${sv}+`);
-    }
+    out.push(...raisedAtLeast(id, evaluateAlerts(ctx({ soh: r, now: nowS }))
+      .filter((a) => a.kind === 'soh_replace' || a.kind === 'soh_watch')));
   };
   for (const dev of Object.keys(VEC.anchors)) {
     const all = newestFirst(VEC.cranks.filter((v) => v.device === dev));
@@ -772,10 +820,10 @@ function sohProducerRaises(): string[] {
     const anchors = anchorsOf(dev);
     all.forEach((asOf, i) => {
       const window = all.slice(i, i + HEADLINE_CRANK_WINDOW).map(vecCrank);
-      const nowS = asOf.epochS + 600;
+      const nowS = asOf.epochS + SOH_REAL_ARGS.readDelayS;
       emit(`${dev.slice(-4)}@#${asOf.seq}`, computeSoh({
-        cranks: window, ratedCca: SOH_RATED_CCA, chemistry: chem, baselineResistance: null,
-        installedAt: null, now: nowS, restedOcv: anchors,
+        cranks: window, ratedCca: SOH_REAL_ARGS.ratedCca, chemistry: chem, baselineResistance: SOH_REAL_ARGS.baselineResistance,
+        installedAt: SOH_REAL_ARGS.installedAt, now: nowS, restedOcv: anchors,
       }), nowS);
     });
   }
@@ -923,7 +971,10 @@ function probeInputsDigest(): string[] {
   for (const [id, r] of Object.entries(SOC_PRODUCER_SYNTHETIC)) out.push(`socProducer:${id}:${digest(r)}`);
   out.push(`liveSeed:__control__:${digest(LIVE_SEED_CONTROL)}`);
   for (const [id, v] of Object.entries(LIVE_SEED_VECTORS)) out.push(`liveSeed:${id}:${digest(v)}`);
-  for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) out.push(`sohProducer:${id}:${digest(sohHistory(s))}`);
+  out.push(`socProducer:__args__:${digest(SOC_PRODUCER_ARGS)}`);
+  for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) out.push(`sohProducer:${id}:${digest(sohSyntheticInput(s))}`);
+  out.push(`sohProducer:__real__:${digest(SOH_REAL_ARGS)}`);
+  out.push(`healthUsable:__args__:${digest(SOH_USABLE_ARGS)}`);
   for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);
   return out.sort();
 }
@@ -953,8 +1004,7 @@ const PROBES: Record<string, () => unknown> = {
   'alerts.socClearAbove': () => round6(boundary((s) => shouldClear('soc_low', socAt(s)), 0, 1)),
   'alerts.socCriticalClearAbove': () => round6(boundary((s) => shouldClear('soc_critical', socAt(s)), 0, 1)),
   'alerts.parasiticClearBelowA': () => round6(boundary((a) => !shouldClear('parasitic_drain', drawAt(a)), 0, 1)),
-  'alerts.raiseVectors': () => Object.entries(RAISE_VECTORS).flatMap(([id, c]) => evaluateAlerts(c).flatMap((a) =>
-    SEVS.filter((s) => SEV_RANK[s] <= SEV_RANK[a.severity]).map((s) => `${id}:${a.kind}:${s}+`))).sort(),
+  'alerts.raiseVectors': () => Object.entries(RAISE_VECTORS).flatMap(([id, c]) => raisedAtLeast(id, evaluateAlerts(c))).sort(),
   'alerts.neverRaiseVectors': () => Object.entries(NEVER_RAISE_VECTORS).flatMap(([id, [c, kinds]]) => {
     const fired = new Set(evaluateAlerts(c).map((a) => a.kind));
     return kinds.filter((k) => !fired.has(k)).map((k) => `${id}:${k}`);
@@ -1063,7 +1113,7 @@ describe('the guard ratchet (B0.1)', () => {
   test('the lock and the vectors file are not empty (a deleted lock is not a passing lock)', () => {
     // The lock is append-only (a superseded entry stays), so it never shrinks.
     expect(LOCK.length).toBeGreaterThanOrEqual(REQUIRED_IDS.length);
-    expect(REQUIRED_IDS.length).toBeGreaterThanOrEqual(79);
+    expect(REQUIRED_IDS.length).toBeGreaterThanOrEqual(82);
     expect(new Set(REQUIRED_IDS).size).toBe(REQUIRED_IDS.length);
     expect(VEC.cranks).toHaveLength(105);
     expect(VEC.stretches).toHaveLength(96);
@@ -1145,10 +1195,12 @@ describe('the guard ratchet (B0.1)', () => {
       // asserted: a change that makes n - 1 raise is a TIGHTENING, and must
       // pass; the lock pins only that n keeps raising.
     }
-    // The real headline: 733a's newest window raises soh_replace today.
+    // The real headline: 733a's newest window raises soh_replace today (family
+    // 'soh' at critical: soh_replace is the only critical soh kind).
     const v = sohProducerRaises();
     const newest733a = newestFirst(VEC.cranks.filter((c) => c.device === '441d644f733a'))[0].seq;
-    expect(v).toContain(`733a@#${newest733a}:soh_replace:critical+`);
+    expect(v).toContain(`733a@#${newest733a}:soh:critical+`);
+    expect(evaluateAlerts(ctx({ soh: soh({ soh: 0.5, band: 'replace' }) })).map((a) => [a.kind, a.severity])).toEqual([['soh_replace', 'critical']]);
   });
 
   test('every real crank id and stretch id is unique', () => {
@@ -1258,6 +1310,49 @@ describe('checkRatchet semantics', () => {
     expect(chk([a, b], {}).some((v) => v.detail.includes('cycle'))).toBe(true);
   });
 
+  test('supersession: a rename map must be one-to-one and onto new names', () => {
+    const proof = { decision: 'OPEN_WORK.md D99: rename', argument: 'the same refusal under a new name, same inputs' };
+    const sup = (map: Record<string, unknown>) => base({ id: 'old', value: ['a', 'b'], looserIs: 'removed', supersededBy: 'new', stricterProof: { ...proof, map: map as Record<string, string> } });
+    // Aliasing 'a' onto the existing 'b' would hide the loss of 'a'.
+    expect(chk([sup({ a: 'b' }), base({ id: 'new', value: ['b'], looserIs: 'removed' })], { new: ['b'] }).map((v) => v.detail))
+      .toEqual(['stricterProof.map renames onto a name the old entry already uses']);
+    // Two old names folded into one new name.
+    expect(chk([sup({ a: 'z', b: 'z' }), base({ id: 'new', value: ['z'], looserIs: 'removed' })], { new: ['z'] }).map((v) => v.detail))
+      .toEqual(['stricterProof.map is not one-to-one']);
+    // Not names.
+    expect(chk([sup({ a: 7 }), base({ id: 'new', value: ['b', 7], looserIs: 'removed' })], { new: ['b', 7] }).map((v) => v.detail))
+      .toEqual(['stricterProof.map must map names to names']);
+    // A true rename, and a rotation (b -> c frees 'b' for a), both pass.
+    expect(chk([sup({ a: 'x' }), base({ id: 'new', value: ['x', 'b'], looserIs: 'removed' })], { new: ['x', 'b'] })).toEqual([]);
+    expect(chk([sup({ a: 'b', b: 'c' }), base({ id: 'new', value: ['b', 'c'], looserIs: 'removed' })], { new: ['b', 'c'] })).toEqual([]);
+    // ... and the rotation still catches a successor that dropped one.
+    expect(chk([sup({ a: 'b', b: 'c' }), base({ id: 'new', value: ['c'], looserIs: 'removed' })], { new: ['c'] }).map((v) => v.kind))
+      .toEqual(['supersession']);
+  });
+
+  test('alert results are encoded by family: an escalation is a tightening, a de-escalation a loosening', () => {
+    const watch = [{ kind: 'soh_watch' as AlertKind, severity: 'warn' }];
+    const replace = [{ kind: 'soh_replace' as AlertKind, severity: 'critical' }];
+    const low = [{ kind: 'soc_low' as AlertKind, severity: 'warn' }];
+    const critical = [{ kind: 'soc_critical' as AlertKind, severity: 'critical' }];
+    const entry = (alerts: typeof watch) => base({ value: raisedAtLeast('v', alerts), looserIs: 'removed' });
+    // watch -> replace, low -> critical (SOH_REPLACE_BELOW raised, soc_critical raised): pass, and say so.
+    expect(checkRatchet([entry(watch)], { x: raisedAtLeast('v', replace) })).toEqual([]);
+    expect(ratchetTightenings([entry(watch)], { x: raisedAtLeast('v', replace) })).toEqual(['x: the code adds "v:soh:critical+" - tighten the lock']);
+    expect(checkRatchet([entry(low)], { x: raisedAtLeast('v', critical) })).toEqual([]);
+    // replace -> watch, critical -> low: the critical+ element is lost.
+    expect(checkRatchet([entry(replace)], { x: raisedAtLeast('v', watch) }).map((v) => v.detail))
+      .toEqual(['locked ["v:soh:info+","v:soh:warn+","v:soh:critical+"], now ["v:soh:info+","v:soh:warn+"] (looser is removed) - lost: "v:soh:critical+"']);
+    expect(checkRatchet([entry(critical)], { x: raisedAtLeast('v', low) })).toHaveLength(1);
+    // Families do not mix: soc cannot stand in for soh, and other kinds keep their own name.
+    expect(checkRatchet([entry(watch)], { x: raisedAtLeast('v', critical) })).toHaveLength(1);
+    expect(raisedAtLeast('v', [{ kind: 'parasitic_drain', severity: 'warn' }])).toEqual(['v:parasitic_drain:info+', 'v:parasitic_drain:warn+']);
+    // The live rules: the replace-band context's result contains the watch-band context's.
+    const live = (id: string) => raisedAtLeast('v', evaluateAlerts(RAISE_VECTORS[id]));
+    expect(live('soh-replace')).toEqual(expect.arrayContaining(live('soh-watch')));
+    expect(live('soc-critical')).toEqual(expect.arrayContaining(live('soc-low')));
+  });
+
   test('an export or probe that no longer resolves is missing, never a pass', () => {
     const gone = [
       base({ id: 'g1', export: 'NO_SUCH_EXPORT' }),
@@ -1321,6 +1416,8 @@ function mutate(e: LockEntry): { looser: unknown; tighter: unknown } {
  * Later packages extend the lock, not this list.
  */
 const REQUIRED_IDS = [
+  // B0.1 review 4: the rated-basis reference constants the SoH producer rides on.
+  'soh.ccaDerate', 'soh.referenceV', 'soh.cutoffV',
   // B0.1 review 3: the SoH alert's producer, the live SoC seed's refusals.
   'alerts.sohProducerVectors', 'alerts.socLiveSeedRefusals',
   // B0.1 review 2: raise/clear boundaries, the SoC alert's producer, the
