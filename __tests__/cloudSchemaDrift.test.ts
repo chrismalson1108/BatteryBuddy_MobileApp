@@ -120,6 +120,23 @@ test('the parser actually found the payloads', () => {
   expect(migrated.get('crank_events')?.has('v_rest')).toBe(true);
 });
 
+test('the accuracy batch (B1.3): the parser sees every column the payloads now carry', () => {
+  // Without this, a mapper that dropped a new column would pass the drift
+  // check below vacuously: it only asks about columns it FOUND.
+  expect([...(pushed.get('data_annotations') ?? [])].sort()).toEqual(['created_at', 'detector', 'detector_version',
+    'device_id', 'from_s', 'id', 'kind', 'note', 'owner_id', 'params', 'retracted_at', 'source', 'to_s', 'updated_at']);
+  expect([...(pushed.get('temp_references') ?? [])].sort()).toEqual(['case_c', 'device_id', 'epoch_s', 'method', 'note', 'owner_id']);
+  const has = (t: string, cols: string[]) => expect([t, cols.filter((c) => !pushed.get(t)?.has(c))]).toEqual([t, []]);
+  has('estimator_state', ['flags', 'anchor_byte', 'firmware']);
+  has('device_calibration', ['itc_counts_per_c', 'shunt_verified', 'zero_forced', 'self_current_set']);
+  has('ocv_readings', ['soc_method', 'firmware']);
+  has('crank_events', ['capture_rev', 'capture_rev_source']);
+  has('batteries', ['rated_cca_source', 'rating_standard']);
+  // And the migrations carry them (the loop below checks every one; this names the file's tables).
+  expect(migrated.get('data_annotations')?.has('changed_at')).toBe(true);
+  expect(migrated.get('temp_references')?.has('case_c')).toBe(true);
+});
+
 /**
  * ⚠️ THE OTHER DIRECTION, AND IT WAS MISSING FOR A REASON WORTH REMEMBERING.
  * Everything above asks "does every column we PUSH exist in a migration?" - so

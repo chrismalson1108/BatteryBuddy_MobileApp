@@ -70,7 +70,9 @@ describe('the real db() over the shim', () => {
     expect(await cols('device_calibration')).toEqual([
       'device_id', 'read_at', 'calibrated_at', 'volts_calibrated', 'zeroed', 'zero_temp_c',
       'shunt_micro_ohm', 'v_gain_ppm', 'v_offset_uv', 'zero_counts', 'crc_proven', 'crc_enforced',
-      'crc_bad', 'reinits']);
+      'crc_bad', 'reinits',
+      // v22 (accuracy batch, B1.3): the 0.34.0 Config fields, appended.
+      'itc_counts_per_c', 'shunt_verified', 'zero_forced', 'self_current_set']);
   });
 
   test('a second db() call returns the same connection, not a second migration run', async () => {
@@ -266,7 +268,10 @@ describe('v21 removes the four simulator rows and nothing else', () => {
     const { runMigrations } = require('../src/db/index');
     const d = await openDatabaseAsync('v21');
     await d.execAsync(CONNECTION_PRAGMAS);
-    const prev = MIGRATIONS.length - 1;
+    // v21 is entry index 20. Pinned to it rather than to "the last entry", so
+    // later migrations (v22, B1.3) also run over these rows and must keep them.
+    const prev = 20;
+    expect(MIGRATIONS[prev]).toMatch(/DELETE FROM app_events WHERE id = 'seed-st-1'/);
     for (let v = 0; v < prev; v++) await d.execAsync(MIGRATIONS[v]);
     await d.execAsync(`PRAGMA user_version = ${prev}`);
     const D = '441d644f733a';

@@ -256,6 +256,10 @@ describe('through the fake cloud: one request per key set, and no local-only col
 
   test('a 0.25 row and a 0.28 row of estimator_state go up separately, flags in neither', async () => {
     const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000 });
+    // A project WITHOUT 20261021000000 (the fake accepts every table, so say
+    // so): flags has no cloud column there and must never be sent. With the
+    // migration it is mirrored - __tests__/syncAccuracySchema.test.ts.
+    cloud.fail('data_annotations', 'select', { message: 'relation "public.data_annotations" does not exist', code: '42P01' }, Infinity);
     const { sync, DB } = load(cloud);
     const vid = await DB.createVehicle({ name: 'Civic' });
     await DB.upsertDevice({ device_id: DEV, vehicle_id: vid, transport: 'ble', firmware: '0.25.0' });

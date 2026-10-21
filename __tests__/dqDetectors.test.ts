@@ -1,0 +1,339 @@
+/**
+ * The B1.3 detectors, on real rows and on synthetic ones.
+ *
+ * ⚠️ LABELS. Every assertion on fixtures/dq_2026-10-20.json is an IN-SAMPLE
+ * REGRESSION PIN: the thresholds were chosen knowing these faults, so passing
+ * shows the detectors find what the dataset review found, not that they
+ * generalise. The synthetic spike perturbation (200 spikes of 6-40 C on a clean
+ * real stretch) is the only generalisation check here, and it is synthetic.
+ * Universality rests on construction: the rail threshold is full scale from
+ * the board's own shunt, the spike threshold is in degrees, not in samples.
+ */
+jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
+
+import FX from './fixtures/dq_2026-10-20.json';
+import {
+  KNOWN_ANNOTATIONS, annotationId, excludedAt, knownAnnotationRow, type DqAnnotation,
+} from '../src/domain/dataQuality';
+import { detectRail, shuntInForce } from '../src/lib/dq/detectRail';
+import { detectBootBurst, faultBoots } from '../src/lib/dq/detectBootBurst';
+import { detectSpike, spikeIndices } from '../src/lib/dq/detectSpike';
+import { detectStuckReported } from '../src/lib/dq/detectStuckReported';
+import { detectAbsent } from '../src/lib/dq/detectAbsent';
+import { detectCalibrationChange } from '../src/lib/dq/detectCalibrationChange';
+import { detectFrozen } from '../src/lib/dq/detectFrozen';
+import { mergeCandidates } from '../src/lib/dq';
+import type { DetectorInput, DqCalibrationRead, DqSample } from '../src/lib/dq/types';
+import { RawFlag } from '../src/device/contract';
+
+type Repo = typeof import('../src/db');
+type Dq = typeof import('../src/lib/dq');
+function fresh(): { DB: Repo; dq: Dq } {
+  let DB!: Repo; let dq!: Dq;
+  jest.isolateModules(() => { DB = require('../src/db'); dq = require('../src/lib/dq'); });
+  return { DB, dq };
+}
+
+const A = '441d644f733a';
+const F = '441d644f7402';
+const NOW = 1_792_600_000;
+
+const samples = (rows: (number | null)[][]): DqSample[] =>
+  rows.map(([epoch_s, volts, amps, temp_c]) => ({ epoch_s: epoch_s!, volts: volts!, amps: amps!, temp_c }))
+    .sort((a, b) => a.epoch_s - b.epoch_s);
+const cal = (rows: (number | null)[][]): DqCalibrationRead[] =>
+  rows.map(([read_at, zero_counts, v_gain_ppm, v_offset_uv, shunt_micro_ohm, zeroed]) =>
+    ({ read_at: read_at!, zero_counts, v_gain_ppm, v_offset_uv, shunt_micro_ohm, zeroed }));
+const seeds = (dev: string): DqAnnotation[] =>
+  KNOWN_ANNOTATIONS.filter((k) => k.device_id === dev).map((k) => knownAnnotationRow(k, NOW));
+const undelta = (d: number[]) => d.reduce<number[]>((out, x, i) => (out.push(i ? out[i - 1] + x : x), out), []);
+
+function input(over: Partial<DetectorInput>): DetectorInput {
+  return {
+    deviceId: A, fromS: 0, toS: Number.MAX_SAFE_INTEGER, samples: [], cranks: [], linkEvents: [],
+    estimator: [], calibration: [], annotations: [], ...over,
+  };
+}
+
+const A733 = FX.a733;
+const CRANKS = A733.cranks.map(([seq, epochS, iAtVmin]) => ({ seq: seq as number, epochS: epochS as number, iAtVmin: iAtVmin as number }));
+const UPS = A733.ups.map(([epoch_s, reset_reason, uptime_ms]) => ({ epoch_s: epoch_s as number, event: 'up', reset_reason, uptime_ms }));
+
+describe('the fixture is what it says (provenance pins)', () => {
+  test('733a: 87,433 rows; only 5 reach 50 A and every other row stays under 48.8 A', () => {
+    expect(A733.rowCount).toBe(87_433);
+    expect(A733.railCandidates).toHaveLength(5);
+    expect(A733.maxAbsAmpsOtherRows).toBeLessThan(50);
+    expect(FX.f402.rowCount).toBe(9_651);
+    expect(undelta(FX.f402.lowVoltEpochsDelta).length + undelta(FX.f402.validVoltEpochsDelta).length).toBe(9_651);
+  });
+});
+
+describe('RAIL (in-sample regression pin)', () => {
+  const calA = cal(A733.calibration);
+
+  test('every 733a calibration read reports 100 uOhm, so full scale is 1,200 A and the bar 1,140 A', () => {
+    expect(new Set(A733.calibration.map((c) => c[4]))).toEqual(new Set([100]));
+    expect(shuntInForce(calA, 1_792_292_000)).toBe(100);
+  });
+
+  test('over all 87,433 733a rows: exactly the two logged +1200 A rows (board 10-18 02:52:23 and 02:52:42)', () => {
+    // The candidates are every row at 50 A or more; all the rest are under
+    // 48.8 A (pinned above), far below 0.95 x 1,200 A, so they cannot be RAIL.
+    const out = detectRail(input({ samples: samples([...A733.railCandidates, ...A733.window1018]), calibration: calA }));
+    const rows = out.filter((c) => c.params?.seq == null).map((c) => c.from_s);
+    expect([...new Set(rows)].sort()).toEqual([1792291943, 1792291962]);
+  });
+
+  test('crank records: exactly #79-84 (i_at_vmin +1200 A), and no other crank', () => {
+    const out = detectRail(input({ cranks: CRANKS, calibration: calA }));
+    expect(out.map((c) => c.params?.seq)).toEqual([79, 80, 81, 82, 83, 84]);
+    // The largest real crank is 902 A: 75 % of the rail.
+    const real = A733.cranks.filter(([seq]) => (seq as number) < 79 || (seq as number) > 84);
+    expect(Math.max(...real.map((c) => Math.abs(c[4] as number)))).toBeLessThan(0.8 * 1200);
+  });
+
+  test('a crank (I < 0, V < 10.5 V) at the rail is a crank; the bar follows the shunt', () => {
+    const s = (v: number, a: number) => samples([[1000, v, a, 20]]);
+    expect(detectRail(input({ samples: s(8.0, -1190) }))).toHaveLength(0);     // a crank
+    expect(detectRail(input({ samples: s(11.0, -1190) }))).toHaveLength(1);    // pinned negative, volts fine
+    expect(detectRail(input({ samples: s(12.6, 1139) }))).toHaveLength(0);
+    expect(detectRail(input({ samples: s(12.6, 1140) }))).toHaveLength(1);
+    // A 200 uOhm shunt halves full scale: 570 A is now the rail.
+    const c200 = cal([[0, null, null, null, 200, 0]]);
+    expect(detectRail(input({ samples: s(12.6, 570), calibration: c200 }))).toHaveLength(1);
+    expect(detectRail(input({ samples: s(12.6, 569), calibration: c200 }))).toHaveLength(0);
+  });
+});
+
+describe('BOOT_BURST (in-sample regression pin)', () => {
+  test('one fault boot per boot: the 10-18 WDT is reported on 8 ups and is one boot at phone 02:56:44Z', () => {
+    expect(UPS.filter((u) => u.reset_reason === 7)).toHaveLength(8);
+    const boots = faultBoots(UPS);
+    const wdt = boots.filter((b) => b.resetReason === 7);
+    expect(wdt.map((b) => b.bootTrueS)).toEqual([1792292204]);
+    // Every 'up' with a fault code is accounted for by one of the boots.
+    for (const u of UPS.filter((x) => [4, 5, 6, 7, 9].includes(x.reset_reason as number))) {
+      const t = u.epoch_s - (u.uptime_ms as number) / 1000;
+      expect(boots.some((b) => Math.abs(b.bootTrueS - t) <= 10)).toBe(true);
+    }
+  });
+
+  test('with the CLOCK_SHIFTED seed it covers board 02:52:23-02:58:00 on 10-18', () => {
+    const shift = seeds(A).filter((a) => a.kind === 'CLOCK_SHIFTED');
+    const c = detectBootBurst(input({ linkEvents: UPS, annotations: shift })).find((x) => x.params?.reset_reason === 7)!;
+    expect(c.from_s).toBe(1792291943);
+    expect(c.to_s).toBe(1792291943 + 360);
+    expect(c.from_s).toBeLessThanOrEqual(1792291943);
+    expect(c.to_s).toBeGreaterThanOrEqual(1792292280);
+  });
+
+  test('SW and power-on reboots are not bursts', () => {
+    const out = detectBootBurst(input({ linkEvents: [
+      { epoch_s: 5000, event: 'up', reset_reason: 3, uptime_ms: 1000 },
+      { epoch_s: 6000, event: 'up', reset_reason: 1, uptime_ms: 1000 },
+      { epoch_s: 7000, event: 'down', reset_reason: 7, uptime_ms: 1000 },
+      { epoch_s: 8000, event: 'up', reset_reason: 9, uptime_ms: 2000 },
+    ] }));
+    expect(out.map((c) => [c.from_s, c.params?.reset_reason])).toEqual([[7998, 9]]);
+  });
+
+  test('merged with the seeds, the analyst\'s burst stands and the detector adds no second row', () => {
+    const anns = seeds(A);
+    const c = detectBootBurst(input({ linkEvents: UPS, annotations: anns }));
+    const rows = mergeCandidates(A, c, anns, NOW);
+    expect(rows.filter((r) => r.kind === 'BOOT_BURST' && Math.abs(r.from_s - 1792291943) <= 10)).toEqual([]);
+    for (const t of [1792291943, 1792292100, 1792292280]) expect(excludedAt(anns, A, t, 'temperature')).toBe(true);
+  });
+});
+
+describe('TEMP_INVALID spike (in-sample pin, then synthetic evidence)', () => {
+  test('contains the 41.25 C row at board 10-18 11:06:56Z (21.5 C from 19.75, 21.62 C from 19.63)', () => {
+    const xs = samples(A733.spikeWindow);
+    const out = detectSpike(input({ samples: xs }));
+    expect(out.map((c) => c.from_s)).toContain(1792321616);
+    expect(out.find((c) => c.from_s === 1792321616)!.params).toEqual({ temp_c: 41.25, prev_c: 19.75, next_c: 19.63 });
+    expect(out).toHaveLength(1);
+  });
+
+  test('a clean real stretch (733a 10-17 00:00-12:00Z, 3,063 rows) has no spike', () => {
+    expect(A733.cleanStretch).toHaveLength(3063);
+    expect(spikeIndices(samples(A733.cleanStretch))).toEqual([]);
+  });
+
+  test('200 synthetic single-row spikes of 6-40 C on that stretch are all flagged; 1.7 C ones are not', () => {
+    const base = samples(A733.cleanStretch);
+    let seed = 20261020;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const eligible = base.map((_, i) => i).filter((i) => i > 0 && i < base.length - 1 && base[i].temp_c != null
+      && spikeIndices(base.map((r, j) => (j === i ? { ...r, temp_c: r.temp_c! + 40 } : r)), base[i].epoch_s, base[i].epoch_s).length === 1);
+    expect(eligible.length).toBeGreaterThan(2500);
+    let flagged = 0, small = 0;
+    for (let n = 0; n < 200; n++) {
+      const i = eligible[Math.floor(rnd() * eligible.length)];
+      const mag = 6 + rnd() * 34;
+      const sign = rnd() < 0.5 ? -1 : 1;
+      const spiked = base.map((r, j) => (j === i ? { ...r, temp_c: r.temp_c! + sign * mag } : r));
+      if (spikeIndices(spiked).includes(i) && spikeIndices(spiked).length === 1) flagged++;
+      const tiny = base.map((r, j) => (j === i ? { ...r, temp_c: r.temp_c! + sign * 1.7 } : r));
+      small += spikeIndices(tiny).length;
+    }
+    expect(flagged).toBe(200);
+    expect(small).toBe(0);
+  });
+
+  test('neighbours are walked across null rows through a contiguous log, never across a hole', () => {
+    const s = (rows: (number | null)[][]) => spikeIndices(samples(rows));
+    expect(s([[0, 12.6, 0, 20], [60, 12.6, 0, null], [120, 12.6, 0, 40], [180, 12.6, 0, null], [240, 12.6, 0, 20]])).toEqual([2]);
+    // A 200 s hole before it: no left neighbour, so it is not judged.
+    expect(s([[0, 12.6, 0, 20], [200, 12.6, 0, 40], [260, 12.6, 0, 20]])).toEqual([]);
+    // Off from one neighbour only: a step, not a spike.
+    expect(s([[0, 12.6, 0, 20], [60, 12.6, 0, 30], [120, 12.6, 0, 29]])).toEqual([]);
+    // Exactly 5.0 C is not more than 5.0 C.
+    expect(s([[0, 12.6, 0, 20], [60, 12.6, 0, 25], [120, 12.6, 0, 20]])).toEqual([]);
+  });
+});
+
+describe('BENCH (in-sample pin): 2,812 of 2,812 7402 rows below 6 V are BENCH', () => {
+  const anns = seeds(F);
+  test('every low-voltage row is covered, and no valid-voltage row is', () => {
+    const low = undelta(FX.f402.lowVoltEpochsDelta);
+    const ok = undelta(FX.f402.validVoltEpochsDelta);
+    expect(low).toHaveLength(2812);
+    expect(low.filter((t) => excludedAt(anns, F, t, 'voltage_abs'))).toHaveLength(2812);
+    expect(ok.filter((t) => excludedAt(anns, F, t, 'voltage_abs'))).toEqual([]);
+  });
+});
+
+describe('TEMP_STUCK_REPORTED', () => {
+  const read = (read_at: number, flags: number | null, firmware: string | null = '0.33.0') => ({ read_at, flags, firmware });
+  test('from the first read with the bit to the first without; still set = open', () => {
+    const S = RawFlag.TEMP_STUCK | RawFlag.ESTIMATORS_RAN;
+    const out = detectStuckReported(input({ estimator: [
+      read(100, 1), read(200, S), read(300, S), read(400, 1), read(500, S), read(600, null), read(700, S),
+    ] }));
+    expect(out.map((c) => [c.from_s, c.to_s])).toEqual([[200, 400], [500, null]]);
+  });
+
+  test('a read from firmware known to predate 0.33.0 says nothing; unknown firmware is trusted', () => {
+    const out = detectStuckReported(input({ estimator: [
+      read(100, RawFlag.TEMP_STUCK, '0.31.2'), read(200, 0, '0.31.2'), read(300, RawFlag.TEMP_STUCK, null),
+    ] }));
+    expect(out.map((c) => [c.from_s, c.to_s])).toEqual([[300, null]]);
+  });
+});
+
+describe('TEMP_ABSENT', () => {
+  const row = (t: number, temp: number | null, v = 12.6): (number | null)[] => [t, v, -0.3, temp];
+  test('30 min of valid volts with no temperature; open at the newest row; a hole or a reading ends it', () => {
+    const rows = [row(0, 20)];
+    for (let t = 60; t <= 1860; t += 60) rows.push(row(t, null));   // 1,800 s of nulls
+    rows.push(row(1920, 20));
+    for (let t = 5000; t <= 5000 + 1740; t += 60) rows.push(row(t, null)); // 1,740 s: too short
+    rows.push(row(9000, 20));
+    for (let t = 9060; t <= 9060 + 3600; t += 60) rows.push(row(t, null)); // still going
+    const out = detectAbsent(input({ samples: samples(rows) }));
+    expect(out.map((c) => [c.from_s, c.to_s])).toEqual([[60, 1860], [9060, null]]);
+  });
+
+  test('a bench row (V < 6) neither counts nor breaks a run; the 733a lead-up nulls are too short', () => {
+    expect(detectAbsent(input({ samples: samples(A733.spikeWindow) }))).toEqual([]);
+    const rows: (number | null)[][] = [];
+    for (let t = 0; t <= 1800; t += 60) rows.push(row(t, null, t === 900 ? 0.003 : 12.6));
+    rows.push(row(1860, 20));
+    expect(detectAbsent(input({ samples: samples(rows) })).map((c) => [c.from_s, c.to_s])).toEqual([[0, 1800]]);
+  });
+});
+
+describe('CALIBRATION_CHANGE (in-sample pin)', () => {
+  test('733a: none over 86 reads; 7402: the three bench zeroings', () => {
+    expect(detectCalibrationChange(input({ calibration: cal(A733.calibration) }))).toEqual([]);
+    const out = detectCalibrationChange(input({ deviceId: F, calibration: cal(FX.f402.calibration) }));
+    expect(out.map((c) => [c.from_s, c.params?.changed])).toEqual([
+      [1790890828, ['zero_counts', 'zeroed']], [1790897179, ['zero_counts']], [1790897367, ['zero_counts']],
+    ]);
+  });
+
+  test('NULL is "not reported": a field compares with the last read that reported it', () => {
+    const c = cal([[1, null, 0, 0, 100, 0], [2, 500, 0, 0, 100, 0], [3, null, 0, 0, 100, 0], [4, 500, 0, 0, 100, 1], [5, 700, 0, 0, 100, 1]]);
+    expect(detectCalibrationChange(input({ calibration: c })).map((x) => [x.from_s, x.params?.changed]))
+      .toEqual([[4, ['zeroed']], [5, ['zero_counts']]]);
+  });
+});
+
+test('detectFrozen is the stub B1.6 replaces', () => {
+  expect(detectFrozen(input({ samples: samples(A733.spikeWindow) }))).toEqual([]);
+});
+
+describe('mergeCandidates', () => {
+  const absent = (from: number, to: number | null) => ({
+    kind: 'TEMP_ABSENT' as const, from_s: from, to_s: to, params: null, detector: 'detectAbsent', detector_version: 1, extendable: true,
+  });
+  const stored = (from: number, to: number | null, over: Partial<DqAnnotation> = {}): DqAnnotation => ({
+    id: annotationId(A, 'TEMP_ABSENT', from), device_id: A, kind: 'TEMP_ABSENT', from_s: from, to_s: to, source: 'detector',
+    detector: 'detectAbsent', detector_version: 1, params: null, note: null, retracted_at: null, created_at: 1, updated_at: 1, ...over,
+  });
+
+  test('an open run is extended in place, then closed by the rows that end it', () => {
+    expect(mergeCandidates(A, [absent(500, null)], [stored(100, null)], NOW).map((r) => [r.from_s, r.to_s])).toEqual([[100, null]]);
+    expect(mergeCandidates(A, [absent(500, 4000)], [stored(100, null)], NOW).map((r) => [r.from_s, r.to_s])).toEqual([[100, 4000]]);
+  });
+
+  test('a run found to start earlier is its own row and closes the stale open one', () => {
+    const rows = mergeCandidates(A, [absent(50, 4000)], [stored(100, null)], NOW);
+    expect(rows.map((r) => [r.from_s, r.to_s]).sort()).toEqual([[100, 4000], [50, 4000]]);
+  });
+
+  test('a stored owner or analysis row under the id wins; a retraction is carried, never cleared', () => {
+    expect(mergeCandidates(A, [absent(100, 200)], [stored(100, 150, { source: 'owner' })], NOW)).toEqual([]);
+    const r = mergeCandidates(A, [absent(100, null)], [stored(100, 300, { retracted_at: 9 })], NOW);
+    expect(r[0]).toMatchObject({ retracted_at: 9, to_s: null });
+  });
+});
+
+describe('runDetectors end to end over the repository (determinism)', () => {
+  test('seeds the known faults, finds the 10-18 rails and burst, and a second run adds nothing', async () => {
+    const { DB, dq } = fresh();
+    await DB.upsertDevice({ device_id: A, transport: 'ble', firmware: '0.31.2' });
+    const xs = samples([...A733.window1018, ...A733.spikeWindow]);
+    await DB.insertSamples(A, xs.map((s) => ({ epochS: s.epoch_s, volts: s.volts, amps: s.amps, tempC: s.temp_c, soc: null })));
+    for (const u of UPS) {
+      await (await DB.db()).runAsync(
+        'INSERT OR IGNORE INTO link_events (device_id,epoch_s,event,reason,reset_reason,uptime_ms) VALUES (?,?,?,?,?,?)',
+        [A, u.epoch_s, 'up', null, u.reset_reason, u.uptime_ms]);
+    }
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(NOW * 1000);
+    try {
+      const first = await dq.runDetectors(A);
+      expect(first.failed).toEqual([]);
+      const after1 = await DB.listAnnotations(A, { includeRetracted: true });
+      // The spike, as a detector row; the rails and burst are the seeds (same ids / within the snap).
+      expect(after1.some((a) => a.kind === 'TEMP_INVALID' && a.from_s === 1792321616 && a.source === 'detector')).toBe(true);
+      expect(after1.filter((a) => a.kind === 'RAIL').map((a) => [a.from_s, a.source])).toEqual([
+        [1792291943, 'analysis'], [1792291962, 'analysis']]);
+      expect(after1.filter((a) => a.kind === 'BOOT_BURST' && Math.abs(a.from_s - 1792291943) <= 10)).toHaveLength(1);
+
+      const second = await dq.runDetectors(A, { fromS: 0 });
+      expect(second.written).toBe(0);
+      expect(await DB.listAnnotations(A, { includeRetracted: true })).toEqual(after1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('a detector that throws decides nothing: the others still write, and the window mark stays', async () => {
+    const { DB, dq } = fresh();
+    await DB.insertSamples(A, samples(A733.spikeWindow).map((s) => ({ epochS: s.epoch_s, volts: s.volts, amps: s.amps, tempC: s.temp_c, soc: null })));
+    const list = dq.DQ_DETECTORS as Array<{ name: string; run: (i: DetectorInput) => unknown }>;
+    const orig = list[0].run;
+    list[0].run = () => { throw new Error('boom'); };
+    try {
+      const r = await dq.runDetectors(A);
+      expect(r.failed).toEqual(['detectRail']);
+      expect((await DB.listAnnotations(A)).some((a) => a.kind === 'TEMP_INVALID' && a.source === 'detector')).toBe(true);
+      expect(await DB.syncWatermark(dq.DQ_MARK_SCOPE, A)).toBe(0);
+    } finally {
+      list[0].run = orig;
+    }
+  });
+});

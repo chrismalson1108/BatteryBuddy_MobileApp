@@ -53,6 +53,9 @@ import {
 } from '../domain/syncWindows';
 import { hourFloor } from '../domain/plausibility';
 import { JS_BUILD } from '../version';
+import type { DqAnnotation } from '../domain/dataQuality';
+import { runDetectors, seedKnownAnnotations } from './dq';
+import { logEvent } from './eventLog';
 
 export { isTransportFailure };
 
@@ -190,6 +193,75 @@ function known<T extends Row>(o: T): Partial<T> {
   return out;
 }
 
+/* ------------------------------------------------------------------------ *
+ * The accuracy-batch cloud schema (supabase/migrations/20261021000000).
+ *
+ * ⚠️ THE APP SHIPS BEFORE ANY PHONE CAN BE SURE THE MIGRATION IS APPLIED, AND
+ * MUST KEEP SYNCING EITHER WAY. Chris pushes the migration at release, before
+ * the OTA (plan section 11) - but a db push that failed, or a phone on a
+ * project behind it, would otherwise have every estimator, crank, OCV and
+ * calibration row refused for the new columns, every sync reporting a
+ * failure, and reportDurableToDevice never running (it needs a clean sync),
+ * so the board keeps treating every stored trace as irreplaceable.
+ *
+ * So each sync asks once whether data_annotations exists:
+ *  - present: the new columns and the two new tables travel; the answer is
+ *    remembered (state 2) and never asked again for this owner;
+ *  - absent, or no answer (offline): today's column lists exactly, no request
+ *    to either new table, and state 1 records that rows went up without the
+ *    new columns.
+ * The first time the schema is found after state 1, the estimator,
+ * calibration and crank push marks are reset once, so the rows that went up
+ * without their new columns are sent again with them (an upsert: harmless).
+ * ------------------------------------------------------------------------ */
+
+export const ACCURACY_SCHEMA_SCOPE = 'cloud_schema:accuracy';
+const SCHEMA_PUSHED_WITHOUT = 1;
+const SCHEMA_CONFIRMED = 2;
+
+/** A PostgREST / Postgres error that means "this table does not exist here". */
+export function isMissingRelation(e: { message?: string | null; code?: string | null } | null | undefined): boolean {
+  if (!e) return false;
+  return e.code === 'PGRST205' || e.code === '42P01'
+    || /could not find the table|does not exist/i.test(e.message ?? '');
+}
+
+/** 'present' | 'absent' | 'unknown' (a transport failure, or any other refusal). */
+export async function probeAccuracySchema(sb: any): Promise<'present' | 'absent' | 'unknown'> {
+  try {
+    const { error } = await sb.from('data_annotations').select('id').limit(1);
+    if (!error) return 'present';
+    return isMissingRelation(error) ? 'absent' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Whether this sync may send the accuracy-batch columns and tables. See the block above. */
+async function accuracySchemaPresent(sb: any, deviceIds: string[]): Promise<boolean> {
+  const state = await DB.syncWatermark(ACCURACY_SCHEMA_SCOPE, '');
+  if (state >= SCHEMA_CONFIRMED) return true;
+  if ((await probeAccuracySchema(sb)) === 'present') {
+    if (state === SCHEMA_PUSHED_WITHOUT) {
+      for (const id of deviceIds) {
+        for (const scope of ['estimator', 'calibration', 'cranks']) await DB.setSyncWatermark(scope, id, 0);
+      }
+    }
+    await DB.setSyncWatermark(ACCURACY_SCHEMA_SCOPE, '', SCHEMA_CONFIRMED);
+    return true;
+  }
+  await DB.setSyncWatermark(ACCURACY_SCHEMA_SCOPE, '', SCHEMA_PUSHED_WITHOUT);
+  return false;
+}
+
+/** The known faults are written before the first annotation push; a failure there is not a sync failure. */
+async function seedKnownAnnotationsQuietly(): Promise<void> {
+  try { await seedKnownAnnotations(); } catch { /* retried by the next run's detectors */ }
+}
+
+/** Re-sent each run: an annotation changed within the hour may share a second with the mark. */
+export const ANNOTATION_PUSH_OVERLAP_S = 3600;
+
 /**
  * The devices whose data may leave the phone: a real 12-hex id over a real
  * transport. A simulated board's rows are demo data and must never reach a
@@ -236,6 +308,24 @@ export async function fetchCloudWaveform(
 }
 
 /**
+ * The v22 rating columns of a mirrored battery, only when the mirror row HAS
+ * them: a project without 20261021000000 returns no such key, and passing
+ * `undefined ?? null` to updateBattery would erase what this phone recorded.
+ * A value outside the set (the cloud CHECKs it, so only a hand edit) is left
+ * out rather than allowed to abort the restore.
+ */
+function batteryRatingFields(b: any): Partial<DB.BatteryRow> {
+  const out: Partial<DB.BatteryRow> = {};
+  if ('rated_cca_source' in b && (b.rated_cca_source == null || DB.RATED_CCA_SOURCES.includes(b.rated_cca_source))) {
+    out.rated_cca_source = b.rated_cca_source ?? null;
+  }
+  if ('rating_standard' in b && (b.rating_standard == null || DB.RATING_STANDARDS.includes(b.rating_standard))) {
+    out.rating_standard = b.rating_standard ?? null;
+  }
+  return out;
+}
+
+/**
  * Restore from the mirror.
  *
  * ⚠️ THIS USED TO PULL VEHICLE NAMES AND NOTHING ELSE, which meant the cloud
@@ -250,7 +340,9 @@ export async function fetchCloudWaveform(
  * roll back a measurement recorded while offline, which is precisely the case
  * offline-first exists to protect.
  */
-async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ vehicles: number; cranks: number; waveforms: number; ocv: number }> {
+async function pullEverything(
+  sb: any, localVehicleIds: string[], acc = false,
+): Promise<{ vehicles: number; cranks: number; waveforms: number; ocv: number }> {
   const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
   const known = new Set(localVehicleIds);
   // Anything deleted here but not yet accepted by the cloud must not come back
@@ -324,6 +416,7 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
           installed_at: b.installed_at, removed_at: b.removed_at,
           baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
           notes: b.notes,
+          ...batteryRatingFields(b),
         });
       }
       continue;
@@ -336,6 +429,7 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
       installed_at: b.installed_at, removed_at: b.removed_at,
       baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
       notes: b.notes,
+      ...batteryRatingFields(b),
     });
   }
 
@@ -403,7 +497,7 @@ async function pullEverything(sb: any, localVehicleIds: string[]): Promise<{ veh
     if (d.vehicle_id != null && !activeVehicles.has(d.vehicle_id)) continue;
 
     try {
-      await pullDeviceData(sb, d, out);
+      await pullDeviceData(sb, d, out, acc);
     } catch (e: any) {
       deviceFailures.push(`${d.device_id}: ${e?.message ?? String(e)}`);
     }
@@ -473,13 +567,22 @@ function newestSyncedAt(rows: any[]): number | null {
 }
 
 /** Apply `gt(synced_at, mark - margin)` to a query, or nothing on a first pull. */
-function sinceSyncedAt(q: any, mark: number): any {
+function sinceSyncedAt(q: any, mark: number, col = 'synced_at'): any {
   const since = pullSince(mark, PULL_SYNCED_AT_MARGIN_S);
-  return since == null ? q : q.gt('synced_at', new Date(since * 1000).toISOString());
+  return since == null ? q : q.gt(col, new Date(since * 1000).toISOString());
 }
 
-async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promise<void> {
+/** The newest `changed_at` among `rows`, as epoch seconds (data_annotations' server stamp). */
+function newestChangedAt(rows: any[]): number | null {
+  return newestSyncedAt(rows.map((r) => ({ synced_at: r.changed_at })));
+}
+
+async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = false): Promise<void> {
   const id: string = d.device_id;
+  // The oldest board epoch this pull brought, so the detectors re-judge rows
+  // another phone restored into the past, not only the newest.
+  let pulledFrom = Infinity;
+  const saw = (t: unknown) => { const n = Number(t); if (Number.isFinite(n)) pulledFrom = Math.min(pulledFrom, n); };
 
   // ⚠️ THIS ONE SAT EXACTLY ON THE CAP. `.limit(1000)` against max_rows=1000
   // looks deliberate and is indistinguishable from the truncation - the 1001st
@@ -530,6 +633,9 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
       const bat = await DB.currentBattery(d.vehicle_id);
       if (bat) await DB.adoptOrphanCranks(id, bat.id, await DB.attributionStart(bat.id, d.vehicle_id));
     }
+    // v22: a capture revision another phone stamped, where this one has none.
+    await DB.adoptPulledCaptureRevs(id, remoteC);
+    for (const c of remoteC) saw(c.epoch_s);
     const seen = newestSyncedAt(remoteC);
     if (seen != null) await DB.setSyncWatermark('pull:crank_events', id, Math.max(crankMark, seen));
   }
@@ -579,6 +685,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
       exc_pc: r.exc_pc == null ? null : Number(r.exc_pc),
       ds_since_connect: r.ds_since_connect ?? null, ds_since_bulk: r.ds_since_bulk ?? null,
     })));
+    for (const r of remoteLinks) saw(Number(r.epoch_s) - (r.uptime_ms == null ? 0 : Number(r.uptime_ms) / 1000));
     const seen = newestSyncedAt(remoteLinks);
     if (seen != null) await DB.setSyncWatermark('pull:link_events', id, Math.max(linkMark, seen));
   }
@@ -620,6 +727,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
     await DB.insertSamples(id, remoteS.map((r: any) => ({
       epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
     })));
+    for (const r of remoteS) saw(r.epoch_s);
     const seen = newestSyncedAt(remoteS);
     if (seen != null) await DB.setSyncWatermark('pull:samples', id, Math.max(sampleMark, seen));
   }
@@ -644,8 +752,11 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
         if (held.has(o.epoch_s)) continue;
         // minGap 0: these are already rate-limited rows from the mirror, and
         // applying the live bound again would silently drop most of the history.
+        // soc_method and firmware from 20261021000000; absent before it, so null -
+        // never today's firmware stamped onto a past reading.
         if (await DB.recordOcv(id, {
           epochS: o.epoch_s, volts: o.volts, tempC: o.temp_c, soc: o.soc, restedS: o.rested_s,
+          socMethod: o.soc_method ?? null, firmware: o.firmware ?? null,
         }, 0)) out.ocv++;
       }
     });
@@ -695,14 +806,79 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled']): Promi
     await DB.setSyncWatermark('pull:locations', id,
       remoteL.reduce((m: number, r: any) => Math.max(m, Number(r.epoch_s) || 0), locMark));
   }
+
+  if (acc) await pullAccuracyTables(sb, id);
+
+  // ⚠️ THE DETECTORS RUN LAST, OVER EVERYTHING NOW ON THE PHONE (plan B1.3). In
+  // their own try: a detector failure decides nothing and must not turn a
+  // restore into a failed sync - it is logged, and the rows are judged again
+  // next run.
+  try {
+    const run = await runDetectors(id, { fromS: Number.isFinite(pulledFrom) ? pulledFrom : null });
+    if (run.failed.length) {
+      logEvent({ category: 'sync', severity: 'warning', code: 'dq.detector_failed', deviceId: id,
+        message: 'A data-quality check could not run; it will be retried.', detail: run.failed.join(', ') });
+    }
+  } catch (e: any) {
+    logEvent({ category: 'sync', severity: 'warning', code: 'dq.detector_failed', deviceId: id,
+      message: 'The data-quality checks could not run; they will be retried.', detail: e?.message ?? String(e) });
+  }
+}
+
+/**
+ * The accuracy-batch tables and the calibration series, from the mirror
+ * (20261021000000). Only when accuracySchemaPresent said so.
+ *
+ * - data_annotations past `changed_at` (server time, moved by the update
+ *   trigger), so a retraction or an extended interval made on another phone
+ *   arrives - a synced_at mark would only ever see new rows;
+ * - temp_references past synced_at;
+ * - device_calibration past read_at with the estimator's margin (it has no
+ *   server stamp), INSERT OR IGNORE.
+ */
+async function pullAccuracyTables(sb: any, id: string): Promise<void> {
+  const annMark = await DB.syncWatermark('pull:annotations', id);
+  const remoteA = await selectPaged((from, to) => sinceSyncedAt(sb
+    .from('data_annotations')
+    .select('id,device_id,kind,from_s,to_s,source,detector,detector_version,params,note,retracted_at,'
+      + 'created_at,updated_at,changed_at')
+    .eq('device_id', id), annMark, 'changed_at')
+    .order('changed_at', { ascending: true }).range(from, to));
+  if (remoteA.length) {
+    await DB.insertPulledAnnotations(remoteA);
+    const seen = newestChangedAt(remoteA);
+    if (seen != null) await DB.setSyncWatermark('pull:annotations', id, Math.max(annMark, seen));
+  }
+
+  const refMark = await DB.syncWatermark('pull:temp_references', id);
+  const remoteT = await selectPaged((from, to) => sinceSyncedAt(sb
+    .from('temp_references').select('device_id,epoch_s,case_c,method,note,synced_at').eq('device_id', id), refMark)
+    .order('epoch_s', { ascending: true }).range(from, to));
+  if (remoteT.length) {
+    await DB.insertPulledTempReferences(remoteT);
+    const seen = newestSyncedAt(remoteT);
+    if (seen != null) await DB.setSyncWatermark('pull:temp_references', id, Math.max(refMark, seen));
+  }
+
+  const calMark = await DB.syncWatermark('pull:calibration', id);
+  const calSince = pullSince(calMark, PULL_ESTIMATOR_MARGIN_S);
+  const remoteK = await selectPaged((from, to) => {
+    const q = sb.from('device_calibration').select('*').eq('device_id', id);
+    return (calSince == null ? q : q.gt('read_at', calSince)).order('read_at', { ascending: true }).range(from, to);
+  });
+  if (remoteK.length) {
+    await DB.insertCloudCalibrations(remoteK);
+    await DB.setSyncWatermark('pull:calibration', id,
+      remoteK.reduce((m: number, r: any) => Math.max(m, Number(r.read_at) || 0), calMark));
+  }
 }
 
 /**
  * A mirrored estimator row as the local table takes it. Explicit, like the
  * push: anchored arrives as a Postgres boolean and is stored 1/0; the three
  * 0.28 columns and park_open are `?? null` because a row written before their
- * migration has no such key; `flags` is LOCAL ONLY and is never taken from
- * the cloud (insertCloudEstimatorStates does not write it either).
+ * migration has no such key; `flags`, `anchor_byte` and `firmware` likewise
+ * (20261021000000 mirrors them).
  */
 function cloudEstimatorRow(r: any): DB.EstimatorStateRow {
   return {
@@ -719,7 +895,8 @@ function cloudEstimatorRow(r: any): DB.EstimatorStateRow {
     park_open: r.park_open == null ? null : (r.park_open ? 1 : 0),
     capacity_ah: r.capacity_ah ?? null,
     park_rest_net: r.park_rest_net == null ? null : (r.park_rest_net ? 1 : 0),
-    flags: null,
+    // 20261021000000; absent from a row written before it, so null.
+    flags: r.flags ?? null, anchor_byte: r.anchor_byte ?? null, firmware: r.firmware ?? null,
     min_free_heap: r.min_free_heap ?? null,
     fs_free_blocks: r.fs_free_blocks ?? null, fs_free_min_blocks: r.fs_free_min_blocks ?? null,
     waves_stored: r.waves_stored ?? null, last_save_result: r.last_save_result ?? null,
@@ -771,7 +948,7 @@ export const deviceRow = (d: DB.DeviceRow, ownerId: string, jsBuild: number | nu
  * accumulators is being able to re-derive algorithms from them later, which
  * means they have to survive losing the phone.
  */
-async function pushEstimatorState(ownerId: string, deviceId: string): Promise<void> {
+async function pushEstimatorState(ownerId: string, deviceId: string, acc = false): Promise<void> {
   // ⚠️ WATERMARKED, AND THAT FIXES TWO THINGS. Every push re-read and re-sent
   // the whole series (about 5.5 MB/day of identical upserts), and the read
   // behind it is `LIMIT 5000 ORDER BY read_at ASC` - so past 5000 local rows,
@@ -781,7 +958,7 @@ async function pushEstimatorState(ownerId: string, deviceId: string): Promise<vo
   const mark = await DB.syncWatermark('estimator', deviceId);
   const rows = await DB.estimatorStateForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
   if (!rows.length) return;
-  await upsertChunked('estimator_state', rows.map((r) => estimatorRow(r, ownerId)), 'owner_id,device_id,read_at');
+  await upsertChunked('estimator_state', rows.map((r) => estimatorRow(r, ownerId, acc)), 'owner_id,device_id,read_at');
   // Only after the upsert resolved - a refused group threw above.
   await DB.setSyncWatermark('estimator', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
 }
@@ -794,15 +971,16 @@ async function pushEstimatorState(ownerId: string, deviceId: string): Promise<vo
  * `boolean`s. Converting here costs nothing and does not depend on being right
  * about how PostgREST coerces a JSON number.
  *
- * ⚠️ flags IS NOT HERE, ON PURPOSE: RawState byte 2 is kept locally and only
- * the one bit an analysis needs, park_rest_net, is a cloud column. The three
+ * ⚠️ flags GOES UP ONLY WITH THE ACCURACY SCHEMA (acc): before 20261021000000
+ * RawState byte 2 was kept locally and only park_rest_net was a cloud column,
+ * and sending it to a project without the column refuses the series. The three
  * 0.28 columns travel only when the board reported them, so a 0.22-0.27
  * board's rows match today's production schema and a 0.28 board's rows are
  * refused - and retried - until migration 20261001121000 is applied. A
  * rectified (pre-0.28) park integral and an unknown one are different facts:
  * park_rest_net 0 goes up as FALSE, null stays absent.
  */
-export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string): Row => ({
+export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string, acc = false): Row => ({
   owner_id: ownerId, device_id: r.device_id, read_at: r.read_at,
   anchored: r.anchored !== 0,
   trip_chg_as: r.trip_chg_as, trip_dsg_as: r.trip_dsg_as,
@@ -826,6 +1004,11 @@ export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string): Row => (
     waves_stored: r.waves_stored, last_save_result: r.last_save_result,
     saves_refused: r.saves_refused,
   }),
+  // 20261021000000, only once accuracySchemaPresent found it, and only when
+  // known: RawState byte 2 and byte 1 as decoded, and the firmware.
+  ...(acc ? known({
+    flags: r.flags, anchor_byte: r.anchor_byte, firmware: r.firmware,
+  }) : {}),
 });
 
 /**
@@ -838,11 +1021,11 @@ export const estimatorRow = (r: DB.EstimatorStateRow, ownerId: string): Row => (
  * hour of overlap re-sends a snapshot re-read within the same second, which
  * the local INSERT OR REPLACE can rewrite.
  */
-async function pushCalibration(ownerId: string, deviceId: string): Promise<void> {
+async function pushCalibration(ownerId: string, deviceId: string, acc = false): Promise<void> {
   const mark = await DB.syncWatermark('calibration', deviceId);
   const rows = await DB.deviceCalibrationForSync(deviceId, pushSince(mark, ESTIMATOR_PUSH_OVERLAP_S, 0));
   if (!rows.length) return;
-  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId)), 'owner_id,device_id,read_at');
+  await upsertChunked('device_calibration', rows.map((r) => calibrationRow(r, ownerId, acc)), 'owner_id,device_id,read_at');
   await DB.setSyncWatermark('calibration', deviceId, rows.reduce((m, r) => Math.max(m, r.read_at), mark));
 }
 
@@ -852,7 +1035,7 @@ async function pushCalibration(ownerId: string, deviceId: string): Promise<void>
  * NULL - a 0.22-0.27 board did not report the 0.28 fields, and "false" or
  * "0 bad frames" would be a measurement nobody made.
  */
-export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string): Row => ({
+export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string, acc = false): Row => ({
   owner_id: ownerId, device_id: r.device_id, read_at: r.read_at,
   calibrated_at: r.calibrated_at,
   volts_calibrated: r.volts_calibrated == null ? null : r.volts_calibrated !== 0,
@@ -862,6 +1045,13 @@ export const calibrationRow = (r: DB.DeviceCalibrationRow, ownerId: string): Row
   crc_proven: r.crc_proven == null ? null : r.crc_proven !== 0,
   crc_enforced: r.crc_enforced == null ? null : r.crc_enforced !== 0,
   crc_bad: r.crc_bad, reinits: r.reinits,
+  // 0.34.0 Config fields (20261021000000): with the schema, and only when reported.
+  ...(acc ? known({
+    itc_counts_per_c: r.itc_counts_per_c,
+    shunt_verified: r.shunt_verified == null ? null : r.shunt_verified !== 0,
+    zero_forced: r.zero_forced == null ? null : r.zero_forced !== 0,
+    self_current_set: r.self_current_set == null ? null : r.self_current_set !== 0,
+  }) : {}),
 });
 
 /**
@@ -960,10 +1150,10 @@ export const linkEventRow = (r: LinkEventForSync, ownerId: string): Row => ({
  * Returns rows sent and the crank mark after this run, which the waveform
  * push needs: a trace may only go up once its summary is in the mirror.
  */
-async function pushCranks(ownerId: string, deviceId: string): Promise<{ sent: number; mark: number }> {
+async function pushCranks(ownerId: string, deviceId: string, acc = false): Promise<{ sent: number; mark: number }> {
   const crankMark = await DB.syncWatermark('cranks', deviceId);
   const cranks = await DB.listCranksForSyncSince(deviceId, crankMark, 500);
-  const sent = await upsertChunked('crank_events', cranks.map((c) => crankRow(c, deviceId, ownerId)), 'owner_id,device_id,seq');
+  const sent = await upsertChunked('crank_events', cranks.map((c) => crankRow(c, deviceId, ownerId, acc)), 'owner_id,device_id,seq');
   // Only after the upsert resolved. A throw above leaves the mark alone and
   // the next run re-sends, which an upsert makes free.
   const mark = cranks.reduce((m, c) => Math.max(m, c.seq), crankMark);
@@ -984,7 +1174,10 @@ async function pushCranks(ownerId: string, deviceId: string): Promise<{ sent: nu
  * than defaulted - 0 A of peak charge and 0 ms to the minimum are both real
  * readings, so a default would fabricate measurements in the cloud.
  */
-export const crankRow = (c: CrankEvent & { batteryId: string | null }, deviceId: string, ownerId: string): Row => ({
+export const crankRow = (
+  c: CrankEvent & { batteryId: string | null; captureRev?: number | null; captureRevSource?: string | null },
+  deviceId: string, ownerId: string, acc = false,
+): Row => ({
   owner_id: ownerId, device_id: deviceId, seq: c.seq,
   battery_id: c.batteryId ?? null,
   epoch_s: c.epochS, uptime_ms: c.uptimeMs,
@@ -995,6 +1188,8 @@ export const crankRow = (c: CrankEvent & { batteryId: string | null }, deviceId:
   v_max: c.vMax, i_max: c.iMax, i_at_vmin: c.iAtVmin,
   t_vmin_ms: c.tVminMs, t_ipeak_ms: c.tIpeakMs,
   t_recover_ms: c.tRecoverMs, t_catch_ms: c.tCatchMs,
+  // The capture revision (20261021000000), with the schema and only when known.
+  ...(acc ? known({ capture_rev: c.captureRev, capture_rev_source: c.captureRevSource }) : {}),
 });
 
 /**
@@ -1079,15 +1274,54 @@ export const waveformRow = (ownerId: string, deviceId: string, seq: number, pts:
  * construction, so re-upserting them is cheap and a watermark here buys
  * nothing but a way to be wrong.
  */
-async function pushOcv(ownerId: string, deviceId: string): Promise<number> {
+async function pushOcv(ownerId: string, deviceId: string, acc = false): Promise<number> {
   const ocv = await DB.listOcv(deviceId, 0, 2000);
-  return upsertChunked('ocv_readings', ocv.map((o) => ocvRow(o, ownerId)), 'owner_id,device_id,epoch_s');
+  return upsertChunked('ocv_readings', ocv.map((o) => ocvRow(o, ownerId, acc)), 'owner_id,device_id,epoch_s');
 }
 
-/** soc_method is local-only provenance (B03); the cloud keeps soc as written. */
-export const ocvRow = (o: DB.OcvRow, ownerId: string): Row => ({
+/**
+ * soc_method and firmware are provenance the cloud gained in 20261021000000:
+ * sent only once accuracySchemaPresent found it, and only when known, so a
+ * project without the migration still accepts every reading (B03).
+ */
+export const ocvRow = (o: DB.OcvRow, ownerId: string, acc = false): Row => ({
   owner_id: ownerId, device_id: o.device_id, epoch_s: o.epoch_s,
   volts: o.volts, temp_c: o.temp_c, soc: o.soc, rested_s: o.rested_s,
+  ...(acc ? known({ soc_method: o.soc_method, firmware: o.firmware }) : {}),
+});
+
+/**
+ * ⚠️ THE DATA-QUALITY ANNOTATIONS (20261021000000), past a watermark on the
+ * phone's updated_at. A retraction bumps updated_at, so it goes up like an
+ * edit; the cloud trigger keeps the earliest retraction and refuses to let a
+ * stale or foreign-source copy roll a row back. Never deleted, anywhere.
+ */
+async function pushAnnotations(ownerId: string, deviceId: string): Promise<void> {
+  const mark = await DB.syncWatermark('annotations', deviceId);
+  const rows = await DB.annotationsForSync(deviceId, pushSince(mark, ANNOTATION_PUSH_OVERLAP_S, 0));
+  if (!rows.length) return;
+  await upsertChunked('data_annotations', rows.map((a) => annotationRow(a, ownerId)), 'owner_id,id');
+  await DB.setSyncWatermark('annotations', deviceId, rows.reduce((m, a) => Math.max(m, a.updated_at), mark));
+}
+
+/** One annotation as the mirror stores it: every column, params as JSON (jsonb). */
+export const annotationRow = (a: DqAnnotation, ownerId: string): Row => ({
+  owner_id: ownerId, id: a.id, device_id: a.device_id, kind: a.kind,
+  from_s: a.from_s, to_s: a.to_s, source: a.source,
+  detector: a.detector, detector_version: a.detector_version, params: a.params,
+  note: a.note, retracted_at: a.retracted_at, created_at: a.created_at, updated_at: a.updated_at,
+});
+
+/** Hand-taken battery-case temperatures (B4.3). A handful per board, so sent whole each run. */
+async function pushTempReferences(ownerId: string, deviceId: string): Promise<void> {
+  const refs = await DB.listTempReferences(deviceId);
+  if (!refs.length) return;
+  await upsertChunked('temp_references', refs.map((r) => tempReferenceRow(r, ownerId)), 'owner_id,device_id,epoch_s');
+}
+
+export const tempReferenceRow = (r: DB.TempReference, ownerId: string): Row => ({
+  owner_id: ownerId, device_id: r.device_id, epoch_s: r.epoch_s,
+  case_c: r.case_c, method: r.method, note: r.note,
 });
 
 /**
@@ -1233,6 +1467,8 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   const devices = pushableDevices(await DB.listDevices());
   const pushable = new Set(devices.map((d) => d.device_id));
   let pushedVehicles = 0;
+  // Asked once per sync, before any push: see accuracySchemaPresent.
+  const acc = await accuracySchemaPresent(sb, devices.map((d) => d.device_id));
 
   // ⚠️ THE PER-VEHICLE LOOP BELOW LEARNED THIS LESSON AND THESE NEVER DID.
   // upsertChunked throws, and these were outside every catch in the function -
@@ -1274,14 +1510,14 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // per table rather than once per chunk.
   for (const dev of devices) {
     try {
-      await pushEstimatorState(ownerId, dev.device_id);
+      await pushEstimatorState(ownerId, dev.device_id, acc);
     } catch (e: any) {
       failures.push(`estimator: ${e?.message ?? String(e)}`);
     }
   }
   for (const dev of devices) {
     try {
-      await pushCalibration(ownerId, dev.device_id);
+      await pushCalibration(ownerId, dev.device_id, acc);
     } catch (e: any) {
       failures.push(`calibration: ${e?.message ?? String(e)}`);
     }
@@ -1304,6 +1540,23 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
     await pushAppEvents(ownerId);
   } catch (e: any) {
     failures.push(`problem log: ${e?.message ?? String(e)}`);
+  }
+  // The two accuracy-batch tables, only on a project that has them, each in
+  // its own try: a data-quality row must never cost a measurement its push.
+  if (acc) {
+    await seedKnownAnnotationsQuietly();
+    for (const dev of devices) {
+      try {
+        await pushAnnotations(ownerId, dev.device_id);
+      } catch (e: any) {
+        failures.push(`annotations: ${e?.message ?? String(e)}`);
+      }
+      try {
+        await pushTempReferences(ownerId, dev.device_id);
+      } catch (e: any) {
+        failures.push(`temperature references: ${e?.message ?? String(e)}`);
+      }
+    }
   }
 
   let pushedBatteries = 0, pushedCranks = 0, pushedRollups = 0;
@@ -1330,13 +1583,15 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
           installed_at: b.installed_at, removed_at: b.removed_at,
           baseline_resistance: b.baseline_resistance, baseline_source: b.baseline_source,
           notes: b.notes, created_at: b.created_at, updated_at: b.updated_at,
+          // 20261021000000: with the schema, and only when recorded.
+          ...(acc ? known({ rated_cca_source: b.rated_cca_source, rating_standard: b.rating_standard }) : {}),
         })), 'id');
 
       const device = await DB.getDeviceForVehicle(v.id);
       if (!device || !pushable.has(device.device_id)) continue;
       const id = device.device_id;
 
-      const { sent: crankSent, mark: crankMark } = await pushCranks(ownerId, id);
+      const { sent: crankSent, mark: crankMark } = await pushCranks(ownerId, id, acc);
       pushedCranks += crankSent;
       // ⚠️ THE TRACES IN THEIR OWN try. A refused or timed-out waveform batch
       // used to skip this vehicle's OCV, samples and rollups too - and with
@@ -1347,7 +1602,7 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
       } catch (e: any) {
         failures.push(`${v.name} waveforms: ${e?.message ?? String(e)}`);
       }
-      pushedOcv += await pushOcv(ownerId, id);
+      pushedOcv += await pushOcv(ownerId, id, acc);
       pushedSamples += await pushSamples(ownerId, id);
       pushedRollups += await pushRollups(ownerId, id);
     } catch (e: any) {
@@ -1377,7 +1632,7 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // prevent a restore, which is the half the user notices.
   let pulled = NOTHING_PULLED;
   try {
-    pulled = await pullEverything(sb, vehicles.map((v) => v.id));
+    pulled = await pullEverything(sb, vehicles.map((v) => v.id), acc);
   } catch (e: any) {
     // Symmetrical with the push: a failed restore is reported, not thrown, so
     // whatever DID upload is still recorded and the watermarks stay honest.
