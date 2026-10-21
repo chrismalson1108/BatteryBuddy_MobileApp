@@ -35,15 +35,23 @@ export function hourFloor(s: number): number {
  * ------------------------------------------------------------------ */
 
 /**
- * B4.7's CurrentGuard rules and constants, copied exactly (plan B4.7
- * "Change: CurrentGuard.h"). LOCAL CONSTANTS WITH A PROVENANCE COMMENT, as the
- * plan says: the firmware header does not exist yet, and B4.7 adds the
- * cross-repo equality test against firmware_vectors.json `currentGuard`.
- *  - railFrac 0.95: the largest real crank (902 A) is 75 % of the 1,200 A
- *    rail (B1.3's RAIL detector uses the same fraction);
- *  - rFloorOhm 0.001: no 12 V starter battery accepts charge through less;
- *  - ocvFloorV 11.6 / ocvCeilV 13.1: the resting band a battery can sit in;
- *  - noiseA 5.0: below this a positive reading is never refused;
+ * The firmware's CurrentGuard rules and constants (src/CurrentGuard.h, 0.34.0,
+ * plan B4.7), copied exactly. LOCAL CONSTANTS WITH A PROVENANCE COMMENT; the
+ * firmware emits its compiled values as firmware_vectors.json `currentGuard`
+ * and __tests__/plausibility.test.ts requires each to equal Math.fround of
+ * the value here, so the two copies cannot drift.
+ *  - railFrac 0.95: under the ADC clip (0.99897 of full scale); the largest
+ *    real crank (902 A) is 75 % of the 1,200 A rail (B1.3's RAIL detector
+ *    uses the same fraction);
+ *  - rFloorOhm 0.001: half the lowest internal resistance of any 12 V starter
+ *    battery (2.268 / CCA: 2.27 mOhm at 1000 CCA);
+ *  - ocvFloorV 11.6: below the lowest 0 % OCV in any table (Gel 11.77 V);
+ *  - ocvCeilV 13.1: above a surface-charged rest - the highest observed
+ *    post-drive quiet voltage is 12.986 V (733a) and 12.859 V (7402), C32;
+ *  - noiseA 5.0: below this a positive reading is never refused. C32's
+ *    corrected arithmetic: 5.5 x the worst unzeroed offset at -20 C at
+ *    100 uOhm (0.915 A), 2.7 x at 50 uOhm (1.83 A). Fixed, not scaled with
+ *    full scale (scaling it up would accept more implausible charge);
  *  - full scale = adcFsrV (1.2 V) / (ampGain 10 x R_shunt).
  * ⚠️ AN EXCLUSION, NOT A CORRECTION: a refused sample is left out of a
  * coulomb count or a log-derived amp-hour; the row itself is never rewritten.

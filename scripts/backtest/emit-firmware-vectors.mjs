@@ -6,7 +6,8 @@
  *        [--fw <firmware checkout>] [--check]
  *
  * Writes __tests__/fixtures/shared/{ocvStretchVerdicts_733a, ocvWindowVectors, crankRVectors, tempStuckVectors,
- * railSliceVectors}.json, each with the sha256 of its canonical rows (test-support/backtest/sharedCanon.js).
+ * railSliceVectors, crankGateVectors}.json, each with the sha256 of its canonical rows
+ * (test-support/backtest/sharedCanon.js). crankGateVectors (plan B4.7) is built from BOTH boards' fixtures.
  * With --fw it also writes <fw>/test/shared_vectors.h: the same canonical text as C string literals, which the
  * firmware's host suites parse and hash (they declare `static const char* kSharedSha`), and which the
  * firmware's scripts/check_shared_vectors.py compares against this repo.
@@ -45,6 +46,7 @@ const canon = require(path.join(ROOT, 'test-support', 'backtest', 'sharedCanon.j
 const FIXTURE_DIR = path.join(ROOT, '__tests__', 'fixtures', 'backtest');
 const SHARED_DIR = path.join(ROOT, '__tests__', 'fixtures', 'shared');
 const FIXTURE = '441d644f733a_20260929_20261020.bbfx.json.gz';
+const FIXTURE_7402 = '441d644f7402_20260925_20261002.bbfx.json.gz';
 const RAW_SHA_FILE = path.join(ROOT, 'scripts', 'backtest', 'raw_pull_20261020T190429Z.sha256');
 
 /* ------------------------------------------------------------------ constants (each one sourced) */
@@ -107,12 +109,12 @@ const median = (xs) => {
 };
 const sha256File = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 
-function loadFixture() {
+function loadFixture(name = FIXTURE) {
   const manifest = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'MANIFEST.json'), 'utf8'));
-  const entry = manifest.files.find((f) => f.file === FIXTURE);
-  if (!entry) throw new Error(`${FIXTURE} is not in MANIFEST.json`);
-  const text = codec.gunzip(fs.readFileSync(path.join(FIXTURE_DIR, FIXTURE)));
-  if (codec.sha256(text) !== entry.sha256) throw new Error(`${FIXTURE} does not match MANIFEST.json`);
+  const entry = manifest.files.find((f) => f.file === name);
+  if (!entry) throw new Error(`${name} is not in MANIFEST.json`);
+  const text = codec.gunzip(fs.readFileSync(path.join(FIXTURE_DIR, name)));
+  if (codec.sha256(text) !== entry.sha256) throw new Error(`${name} does not match MANIFEST.json`);
   return { entry, fx: codec.decodeFixture(text) };
 }
 
@@ -578,6 +580,49 @@ function buildRailSlice(fx, entry) {
   };
 }
 
+/* ------------------------------------------------------------------ crankGateVectors (plan B4.7) */
+// Firmware CrankGate.h gate(), 0.34.0, ported here in the firmware's order: ChargeNotDraw first (a finite
+// i_at_vmin of +50 A or more is current INTO the battery), then the draw (!(finite && i <= -50)), the rest
+// ceiling (a FINITE v_rest above 13.0 V), the v_min floor (non-finite or under 4.0 V). On the integers the
+// file carries, so the C++ suite decides the same inputs.
+const GATE_MIN_AMPS = 50.0, GATE_MAX_REST_V = 13.0, GATE_MIN_VMIN_V = 4.0;
+function gateWord(iA, vRest, vMin) {
+  if (Number.isFinite(iA) && iA >= GATE_MIN_AMPS) return 'charge-not-draw';
+  if (!(Number.isFinite(iA) && iA <= -GATE_MIN_AMPS)) return 'no-starter';
+  if (Number.isFinite(vRest) && vRest > GATE_MAX_REST_V) return 'engine-running';
+  if (!Number.isFinite(vMin) || vMin < GATE_MIN_VMIN_V) return 'impossible-vmin';
+  return 'none';
+}
+function buildCrankGate(fx733, entry733, fx7402, entry7402) {
+  const rows = [];
+  for (const [device, fx] of [['733a', fx733], ['7402', fx7402]]) {
+    for (const { row } of fx.cranks) {
+      const iAtVminMa = Math.round(row.i_at_vmin * 1000), vRestUv = Math.round(row.v_rest * 1e6), vMinUv = Math.round(row.v_min * 1e6);
+      rows.push({
+        device, seq: row.seq, iAtVminMa, vRestUv, vMinUv,
+        verdict: gateWord(iAtVminMa / 1000, vRestUv / 1e6, vMinUv / 1e6),
+        flags: row.flags, firmware: null,
+      });
+    }
+  }
+  rows.sort((p, q) => (p.device === q.device ? p.seq - q.seq : p.device < q.device ? -1 : 1));
+  for (const r of rows) delete r.firmware;
+  return {
+    format: canon.FORMATS.crankGate,
+    _note: [
+      'IN-SAMPLE REGRESSION PINS, not accuracy evidence: every crank record stored on both boards (733a #1-95, 7402 #1-10), as firmware CrankGate.h gate() sees it, with the verdict of the 0.34.0 gate (plan B4.7 SOH-1).',
+      'Integers: iAtVminMa milliamps (+ = into the battery), vRestUv / vMinUv microvolts. verdict: none (a crank), charge-not-draw, no-starter, engine-running, impossible-vmin.',
+      'This is the #79 vector plan B2.4 deferred so that no vector ever asserted the sign-blind bug: 733a #79-84 (the 10-18 ground test, +1200 A) are charge-not-draw; the sign-blind gate before 0.34.0 kept them. No real start is lost.',
+      'The app side (isAdmissibleCrankRecord) must keep exactly the records the firmware keeps.',
+    ],
+    source: {
+      fixtures: { [FIXTURE]: entry733.sha256, [FIXTURE_7402]: entry7402.sha256 },
+      devices: { '733a': '441d644f733a', '7402': '441d644f7402' },
+    },
+    records: rows,
+  };
+}
+
 /* ------------------------------------------------------------------ output */
 function finish(doc) {
   return { ...doc, sha256: canon.canonicalSha(doc) };
@@ -649,7 +694,9 @@ function main() {
     crankR = JSON.parse(fs.readFileSync(crankPath, 'utf8'));
     console.error('no --raw: keeping the committed crankRVectors.json');
   } else throw new Error('crankRVectors.json needs --raw the first time');
-  const docs = [stretches, windows, crankR, tempStuck, railSlice];
+  const f7402 = loadFixture(FIXTURE_7402);
+  const crankGate = finish(buildCrankGate(fx, entry, f7402.fx, f7402.entry));
+  const docs = [stretches, windows, crankR, tempStuck, railSlice, crankGate];
 
   if (args.check) {
     let bad = 0;

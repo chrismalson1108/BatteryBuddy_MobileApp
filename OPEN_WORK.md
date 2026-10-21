@@ -382,10 +382,80 @@ the gauge and the methods panel show.
   0x80 (unknown) or a stuck value; the bands treat an unknown T0 as unzeroed,
   a stuck one they cannot see. Proposal: refuse (or flag ZERO_FORCED-like) a
   zero while `tempstuck` is set or the reading is NaN.
+  **Not taken by B4.7** (B4.7 was built and reviewed before B4.3 merged;
+  firmware feat/accuracy-0.34 has no temperature check in the zero path).
+  **Handed to B5.2**, the only firmware package left in this batch: refuse,
+  or flag ZERO_FORCED-like, a zero while `tempstuck` is set or the
+  temperature is NaN. If B5.2 does not take it, B5.3 puts it on the release's
+  "Needs Chris" list.
 - **Plan (B5.3 report): an owner's "other" setup change is stored as
   INSTALL_CHANGE** with params.setup 'other' (there is no OTHER kind in
   DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
   charge and crank resistance and split trends - the safe direction.
+
+### E4 hand-offs recorded by B4.7 (FW-SAMPLER), binding on the named package
+
+- **B4.8 (synthetic REST_8H truth): the firmware's rule is stricter than
+  scenario.ts `rest8hBoard`.** Firmware 0.34.0 (src/CrankRecord.h
+  `crank::EngineClock`, `crank::rest8h`) counts as engine evidence the
+  ENGINE_RUNNING states (Cranking, Charging, RunningNotCharging), any pass with
+  |I| >= 5 A, and every kept crank's end; ignores evidence that began less than
+  120 s before the trigger (the key-on); takes the RC clock's residual off both
+  ends (soc::clockAllowanceS / ReadS); moves a value restored from NVS later by
+  720 s; and is CLEAR (never set) when the reference is unknown - no evidence
+  since a reboot with no `eng_ep` or one older than the newest crank (a
+  crank's epoch is a run's start and never stands in), or activity seen while
+  the clock was not synced THIS boot (the floor clock restored at a reset is
+  not synced; B4.7 review round 1). The
+  generator instead uses the board's boot as the reference and, on 'smart-alt',
+  only the crank end. The generator therefore sets REST_8H more often than the
+  board would (harder for the app's restClass, so no test is weakened), but a
+  scenario that scores the firmware's bit against truth should use the rule
+  above. Also from B2.3's notes: on 0.34.0 the pre-trigger clip is judged at
+  0.98 of the clip in amps (1,174.8 A at 100 uOhm, crank::kPreClipFrac), not
+  only at the 1,198.77 A raw-count clip.
+- **B5.2 (SocStore in batch 5): B4.7 added two NVS keys.** `refs` (blob of two
+  doubles: the guard's refused As and non-blanked seconds since the anchor; part
+  of the snapshot, before the magic, restored only with a restored anchor) and
+  `eng_ep` (u32, when the engine last ran, 0xFFFFFFFF = recorded unknown; NOT
+  under the snapshot magic). Both are in `clear()`'s key list. Keep them when
+  you add the OCV snapshot, and keep `eng_ep` written only through
+  `noteEngineEpoch` + `poll()` (it waits for the flash hold).
+- **A later package with wire capacity: the "current sign reversed?" Fault is
+  console-only.** FaultId::CurrentSign (three ChargeNotDraw records in a row
+  above 300 A) shows on USB only - console `faults`, the monitor and the boot
+  log - because the Fault mask is not on the BLE wire. The plan's risk line
+  "the Fault makes that visible" therefore holds only with someone on USB.
+  The app still sees the effect (no new crank records; the board's RawState
+  CURRENT_REFUSED if the rail also hit the count). Putting it on the wire needs
+  a spare bit and a firmware-emitted vector in both repos.
+- **Recharging an over-discharged battery (OCV < 11.6 V) is refused by the
+  guard's rule 3** for 5 A < I < (11.6 − OCV)/(R − 1 mΩ) (e.g. 5-216 A at
+  11.0 V, 600 CCA). Flagged through CURRENT_REFUSED, the count reads low, never
+  filled. Pinned as a known gap in firmware test/currentguard_vectors.cpp and
+  stated in plan section 9; a real deep-discharge recovery is the data that
+  would decide whether rule 3 needs an OCV-aware floor (a loosening, Chris's
+  call).
+- **Chris / B5.3 (before merge): confirm the ADS131M02 settling time in SBASAE7.**
+  `iguard::kBlankConversions` = 8 is the plan's "3-4 conversion periods" doubled;
+  nobody has checked it against the datasheet. A longer figure raises it.
+- **Chris (P7, amendment C15): the path test is now written into plan section 8
+  P7.** `cal self <mA> --bypass` is the only thing that makes 0.34.0 subtract
+  the board's own draw; without `--bypass` the value is recorded and nothing is
+  subtracted.
+- **A later package with wire capacity (B3.6 follow-up): the P7 "in the shunt
+  path" verdict cannot be recorded.** Without `--bypass` SELF_CURRENT_SET stays
+  clear whether the draw was measured in path or never measured, so `bands.ts`
+  keeps the one-sided 0.030 A × h unmeasured term in both cases (the wider,
+  safe direction). Narrowing it for a board proven in path needs a spare
+  Config bit ("self-current measured, in path"), a firmware-emitted vector in
+  both repos, and bands.ts reading it; until then plan P7 says so.
+- **B5.2: `refs` now reaches NVS through poll() (B4.7 review round 2).**
+  SocStore saves at once (outside the flash hold, retried at most once a
+  minute) on the pass where `currentRefused()` first turns true, and treats
+  more refused time as a change worth the periodic save. Keep both rules when
+  you add the OCV snapshot; the four rin_harness boots under "a refusal at
+  rest reaches NVS through poll() alone" pin them.
 
 ### E4 hand-offs recorded by B4.5 (EXPORT), binding on the named package
 

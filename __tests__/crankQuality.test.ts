@@ -203,8 +203,9 @@ describe('isAdmissibleCrankRecord mirrors Sampler.cpp finishCrank() at its edges
   });
 
   it('SOH-1 (B3.3): the current must flow OUT of the battery - +50 A or the +1200 A rail is not a crank; PRE_SIGN_FIX is refused', () => {
-    // The app's one departure from the firmware's |i|, in the strict direction (CrankGate still tests |i|
-    // until B4.7). #79-84 on 733a: +1200 A into the battery, voltage flat.
+    // Firmware 0.34.0 (B4.7) refuses the same records (CrankGate Reject::ChargeNotDraw, tested first); older
+    // firmware tested |i| and stored them, so the app's check still matters for every pre-0.34 record.
+    // #79-84 on 733a: +1200 A into the battery, voltage flat. PRE_SIGN_FIX stays the app's own strictness.
     expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: 50 })).toBe(false);
     expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: 1200 })).toBe(false);
     expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: null, iPeak: 600 })).toBe(false);
