@@ -22,14 +22,16 @@ import { loadFixture } from '../../test-support/backtest/load';
 import { assertMetric, metric } from '../../test-support/backtest/registry';
 import { recordNeedsNewData, recordNote } from '../../test-support/backtest/report';
 import {
-  B22_ACCEPTANCE, TEMP_BANDS, appSegment, backToBackPairs, crankVerdicts, cvPct, gateTally, mean, median, scorable,
-  tempBand, type CrankVerdict,
+  B22_ACCEPTANCE, R_FAULT_KINDS, TEMP_BANDS, TIME_FAULT_KINDS, appSegment, backToBackPairs, crankVerdicts, cvPct, gateTally,
+  mean, median, scorable, tempBand, type CrankVerdict,
 } from '../../test-support/backtest/sohBacktest';
+import { BIT_KINDS, FAULT_PURPOSES } from '../../test-support/backtest/exclusions';
 import { REPO_ROOT } from '../../test-support/backtest/adapters';
 import {
   computeSoh, internalResistance, notAStart, provisionalSoh, resistanceTrendPoints,
 } from '../../src/domain/estimation';
 import { buildExport, type ExportInput } from '../../src/domain/exportBuilder';
+import { buildCrankCsv } from '../../src/lib/export';
 import { DEFAULT_SELECTION } from '../../src/domain/exportSelection';
 import type { Chemistry } from '../../src/device/contract';
 
@@ -81,17 +83,37 @@ describe('admission gate tally (today\'s measurementRefusal, R3 anchors as fleet
     expect(scorable(v2)).toEqual([]);
   });
 
-  it('no admitted crank comes from a CLOCK_UNRELIABLE, GROUND_TEST, RAIL, boot or frozen window (acceptance bar)', () => {
+  it('the exclusion set is plan 4.2\'s: every kind that excludes crank_r or temperature, plus CLOCK_UNRELIABLE', () => {
+    // Derived from exclusions.ts FAULT_PURPOSES, so a kind 4.2 adds is excluded without an edit here.
+    for (const k of BIT_KINDS) {
+      const hits = FAULT_PURPOSES[k].some((p) => p === 'crank_r' || p === 'temperature');
+      expect([k, R_FAULT_KINDS.includes(k)]).toEqual([k, hits || k === 'CLOCK_UNRELIABLE']);
+      expect([k, TIME_FAULT_KINDS.includes(k)]).toEqual([k, FAULT_PURPOSES[k].includes('time')]);
+    }
+    expect([...R_FAULT_KINDS].sort()).toEqual([
+      'BENCH', 'BOOT_BURST', 'CLOCK_UNRELIABLE', 'GROUND_TEST', 'INSTALL_CHANGE', 'INTERLEAVED', 'RAIL', 'TEMP_ABSENT',
+      'TEMP_FROZEN', 'TEMP_INVALID', 'TEMP_STUCK_REPORTED',
+    ]);
+    expect([...TIME_FAULT_KINDS].sort()).toEqual(['BENCH', 'CLOCK_SHIFTED', 'CLOCK_UNRELIABLE', 'INTERLEAVED']);
+    // The acceptance bar names every one (TEMP_FROZEN reads as TEMP_INVALID).
+    for (const k of R_FAULT_KINDS) expect([k, B22_ACCEPTANCE.excludedWindows.includes(k === 'TEMP_FROZEN' ? 'TEMP_INVALID' : k)]).toEqual([k, true]);
+  });
+
+  it('no admitted crank comes from a window of any excluded kind (acceptance bar, both boards)', () => {
     const bad = [...admitted, ...crankVerdicts(loadFixture(F7402)).filter((v) => !v.refusal)]
       .filter((v) => v.exclusions.some((k) => B22_ACCEPTANCE.excludedWindows.includes(k)));
     const m = metric('crank.admittedFromExcludedWindow', {
       algorithm: 'crank', unit: 'cranks', value: bad.length, n: admitted.length, direction: 'lower-is-better', inSample: true,
       role: 'refusal', held: bad.length === 0, threshold: { op: '==', value: 0 }, baselineKey: 'crank.admittedFromExcludedWindow',
-      note: 'Plan B2.2 refusals: no crank scored from TEMP_FROZEN, GROUND_TEST, RAIL or CLOCK_UNRELIABLE windows (both boards).',
+      note: 'Plan B2.2 refusals with plan 4.2: no crank admitted from a GROUND_TEST, RAIL, CLOCK_UNRELIABLE, BOOT_BURST, TEMP_* (frozen, invalid, stuck-reported, absent), BENCH, INSTALL_CHANGE or INTERLEAVED window (both boards).',
     });
     expect(assertMetric(m)).toBe(0);
-    // The excluded cranks on 733a are exactly the ground-test window (#79-94, provisional D20) and the freeze.
-    expect(seqsOf(vs.filter((v) => v.exclusions.length))).toEqual([...GROUND_TEST_SEQS, ...FROZEN_SEQS]);
+    // The excluded cranks on 733a are the ground-test window (#79-94, provisional D20), the freeze, and #4,
+    // which lies inside an INTERLEAVED annotation (09-29 01:04:12-01:15:04Z; plan 4.2 drops temperature and
+    // time there). #4 is refused below the SoC gate anyway, so no admitted figure moves.
+    expect(seqsOf(vs.filter((v) => v.exclusions.length))).toEqual([4, ...GROUND_TEST_SEQS, ...FROZEN_SEQS]);
+    expect(seqsOf(vs.filter((v) => v.exclusions.includes('INTERLEAVED')))).toEqual([4]);
+    expect(seqsOf(vs.filter((v) => v.timeExclusions.length))).toEqual([4, ...GROUND_TEST_SEQS, 85]);
     expect(seqsOf(vs.filter((v) => v.exclusions.includes('GROUND_TEST')))).toEqual([...GROUND_TEST_SEQS, ...FROZEN_SEQS.slice(0, 10)]);
     expect(seqsOf(vs.filter((v) => v.exclusions.includes('TEMP_INVALID')))).toEqual([...GROUND_TEST_SEQS, ...FROZEN_SEQS]);
     expect(seqsOf(vs.filter((v) => v.exclusions.includes('RAIL')))).toEqual(GROUND_TEST_SEQS);
@@ -125,7 +147,7 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
     expect(provisionalSoh(input, soh)).toBeNull();
   });
 
-  it('the export derives no resistance from them (the RAW board column stays as recorded)', () => {
+  it('the export derives no resistance from them; the board\'s raw r_int still prints on two paths (recorded, one-way bound)', () => {
     const device = fx.header.device;
     const input: ExportInput = {
       generatedAt: new Date('2026-10-20T00:00:00Z'), appVersion: 'backtest',
@@ -148,12 +170,30 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
     for (const s of GROUND_TEST_SEQS) expect(derived.map((i) => bySeq(s)[i])).toEqual(['', '', '']);
     // The frozen cranks get no normalised value either (no temperature, no normalisation).
     for (const s of FROZEN_SEQS) expect(derived.slice(0, 2).map((i) => bySeq(s)[i])).toEqual(['', '']);
-    // Recorded, not asserted: r_int_ohm_RAW still carries the board's stored value for 5 of the six (as
-    // recorded; #80's is null). It is labelled RAW and nothing is derived from it, but it is a resistance
-    // cell from the ground-test window with no data-quality flag beside it. B4.5 adds dq_flags to the export.
-    const raw = GROUND_TEST_SEQS.map((s) => bySeq(s)[col('r_int_ohm_RAW')]).filter((x) => x !== '').length;
-    recordNote({ id: 'crank.groundTestRawExportCells', algorithm: 'crank', text: `${raw} of #79-84 carry the board's raw r_int in r_int_ohm_RAW (no derived R); B4.5 should flag them (dq_flags).` });
-    expect(raw).toBe(5);
+    // ⚠️ THE PLAN'S REFUSAL PIN "#79-84 HAVE NO R IN THE EXPORT" DOES NOT HOLD TODAY. Two export paths still
+    // print the board's stored r_int for 5 of the six (#80's is null), with no data-quality flag beside it:
+    //   1. src/domain/exportBuilder.ts, the archive's cranks CSV, column r_int_ohm_RAW;
+    //   2. src/lib/export.ts buildCrankCsv, the per-crank CSV header line '# r_int_mohm'.
+    // Neither file is B2.2's: B4.5 flags or blanks them. So the count is recorded as a metric with a == 0 bar
+    // (the report shows it failing) and bounded ONE WAY here, so B4.5's fix cannot break this test.
+    const raw = GROUND_TEST_SEQS.filter((s) => bySeq(s)[col('r_int_ohm_RAW')] !== '');
+    const perCrank = six.filter((v) => {
+      const line = buildCrankCsv(v.app, [], 'backtest').split('\n').find((l) => l.startsWith('# r_int_mohm,'))!;
+      return line !== '# r_int_mohm,';
+    }).map((v) => v.seq);
+    const either = GROUND_TEST_SEQS.filter((s) => raw.includes(s) || perCrank.includes(s));
+    const m = metric('crank.groundTestExportRCells', {
+      algorithm: 'crank', unit: 'cranks with an R cell', value: either.length, n: six.length, direction: 'lower-is-better',
+      inSample: true, role: 'count', threshold: { op: '==', value: 0 }, baselineKey: 'crank.groundTestExportRCells', fixture: F733,
+      note: 'Plan B2.2 refusal "#79-84 have no R in the export" - NOT held today: exportBuilder r_int_ohm_RAW and lib/export buildCrankCsv "# r_int_mohm" print the board r_int. B4.5 fixes.',
+    });
+    recordNote({
+      id: 'crank.groundTestRawExportCells', algorithm: 'crank',
+      text: `Plan B2.2 refusal "#79-84 have no R in the export" does NOT hold: ${raw.length} of #79-84 carry the board's r_int in exportBuilder r_int_ohm_RAW (#${raw.join(', #')}) and ${perCrank.length} in lib/export buildCrankCsv '# r_int_mohm' (#${perCrank.join(', #')}). The derived columns are blank. B4.5 should flag or blank both (dq_flags).`,
+    });
+    expect(raw.length).toBeLessThanOrEqual(5);
+    expect(perCrank.length).toBeLessThanOrEqual(5);
+    expect(assertMetric(m)).toBeLessThanOrEqual(5);
   });
 });
 
@@ -306,7 +346,7 @@ describe('board r_int / app R - 1, by firmware era', () => {
       return [rv, x.length, +median(x)!.toFixed(3), +Math.min(...x).toFixed(3), +Math.max(...x).toFixed(3)];
     });
     expect(rows).toEqual([
-      [1, 13, 0.001, -0.007, 0.010],
+      [1, 12, 0.001, -0.007, 0.010], // 12, not 13: #4 (INTERLEAVED window, plan 4.2) is not scorable
       [null, 5, 0.005, -0.006, 0.009],
       [2, 42, 0.001, -0.008, 0.009],
       [3, 18, 0.199, 0.123, 0.636],
@@ -322,6 +362,8 @@ describe('board r_int / app R - 1, by firmware era', () => {
 
 describe('soaked starts, the capture-era step and the clip headroom', () => {
   const sc = scorable(vs);
+  // Time since the engine ran is a 'time' quantity: plan 4.2's time kinds drop a crank from this split too.
+  const scTimed = sc.filter((v) => v.timeExclusions.length === 0);
   const h = (v: CrankVerdict) => v.crank.ctx.hSinceEngine;
   const soakVsWarm = (s: readonly CrankVerdict[]) => {
     const soaked = s.filter((v) => v.crank.ctx.soaked === true);
@@ -329,20 +371,23 @@ describe('soaked starts, the capture-era step and the clip headroom', () => {
     return { soaked: soaked.length, warm: warm.length, pct: pct(mean(soaked.map((v) => v.r))!, mean(warm.map((v) => v.r))!) };
   };
 
-  it('soaked (6 h+) against warm (< 1 h) starts: +4.60 % compliant; the plan\'s +4.8 % sat between +4.72 and +4.86', () => {
-    const c = soakVsWarm(sc);
+  it('soaked (6 h+) against warm (< 1 h) starts: +4.57 % compliant; the plan\'s +4.8 % sat between +4.72 and +4.86', () => {
+    expect(scTimed.length).toBe(sc.length); // every time-excluded crank is already out of the scorable set
+    const c = soakVsWarm(scTimed);
     const m = metric('crank.soakedVsWarm', {
       algorithm: 'crank', unit: '% mean raw R', value: c.pct, n: c.soaked + c.warm, direction: 'none', inSample: true,
       baselineKey: 'crank.soakedVsWarm', fixture: F733,
-      note: 'Recorded (plan B2.2 "+4.8 %"): soaked = ctx.soaked, warm = hSinceEngine < 1 h, scorable cranks only.',
+      note: 'Recorded (plan B2.2 "+4.8 %"): soaked = ctx.soaked, warm = hSinceEngine < 1 h, scorable cranks with no plan 4.2 time fault only.',
     });
-    expect([c.soaked, c.warm, +assertMetric(m).toFixed(2)]).toEqual([16, 27, 4.60]);
+    // 26 warm, not 27: #4 (09-29 01:12Z, inside an INTERLEAVED window, so its time base and temperature are
+    // not measurements under plan 4.2) is out. It was +4.60 % with #4 in.
+    expect([c.soaked, c.warm, +assertMetric(m).toFixed(2)]).toEqual([16, 26, 4.57]);
     // With the frozen-window restarts in (ctx groundTest/rail only removed) and with every crank that has an R:
     const loose1 = soakVsWarm(vs.filter((v) => v.r != null && !v.crank.ctx.groundTest && !v.crank.ctx.railFault));
     const loose2 = soakVsWarm(vs.filter((v) => v.r != null));
     expect([+loose1.pct.toFixed(2), +loose2.pct.toFixed(2)]).toEqual([4.72, 4.86]);
     // Per segment (C17): A has one soaked start, so only B says anything.
-    const b = soakVsWarm(sc.filter((v) => appSegment(v.rev) === 'B'));
+    const b = soakVsWarm(scTimed.filter((v) => appSegment(v.rev) === 'B'));
     expect([b.soaked, b.warm, +b.pct.toFixed(2)]).toEqual([15, 21, 4.50]);
   });
 

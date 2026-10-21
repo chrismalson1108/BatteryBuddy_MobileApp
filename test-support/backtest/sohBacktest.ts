@@ -13,10 +13,15 @@
  * ⚠️ ONE CLOCK: THE TRUE CLOCK (rests.ts). Crank times are ctx.epochTrueS.
  *
  * ⚠️ NO RESISTANCE FIGURE FROM AN EXCLUDED WINDOW (plan B2.2 refusals, C35). resistanceExclusions() names
- * every reason a crank may not feed an R statistic: the GROUND_TEST window (#79-84 - the 10-18 ground move,
- * +1200 A, NO_START / CURRENT_CLIPPED - and the provisional window after it), RAIL, CLOCK_UNRELIABLE,
- * BOOT_BURST, a temperature that is not a measurement (733a's freeze from 10-18 10:54Z, B1.6), or current
- * that did not flow out of the battery. The scored statistics use only cranks with none, and are reported
+ * every reason a crank may not feed an R statistic. The set is DERIVED from plan 4.2 (exclusions.ts
+ * FAULT_PURPOSES): every kind that excludes crank_r or temperature (GROUND_TEST - #79-84, the 10-18 ground
+ * move, +1200 A, NO_START / CURRENT_CLIPPED, and the provisional window after it - RAIL, BOOT_BURST, BENCH,
+ * INSTALL_CHANGE, INTERLEAVED, TEMP_STUCK_REPORTED, TEMP_ABSENT, and TEMP_FROZEN / TEMP_INVALID, which are
+ * reported as TEMP_INVALID: on 733a the invalid temperature from 10-18 10:58:26Z true clock and the freeze
+ * from 11:12:37Z, B1.6), plus CLOCK_UNRELIABLE, which the B2.2 refusals name, plus current that did not flow
+ * out of the battery. timeExclusions() names the kinds that exclude 'time' (CLOCK_SHIFTED, INTERLEAVED,
+ * BENCH, CLOCK_UNRELIABLE), which a statistic built on time since the engine ran also has to drop. The
+ * scored statistics use only cranks with none, and are reported
  * per board, per capture revision and per temperature band before any pooling (C17). Where the plan's own
  * number was computed with some of those cranks in, it is reproduced as a labelled in-sample pin beside the
  * compliant figure, never instead of it.
@@ -28,6 +33,7 @@ import {
 } from '../../src/domain/estimation';
 import { buildRests, preCrankRestReading } from '../../src/domain/restReadings';
 import { mean, median } from './metrics';
+import { BIT_KINDS, FAULT_PURPOSES, type DqPurpose } from './exclusions';
 import { crankTime, sliceRows } from './replay';
 import { harnessRows, storedOcvOf } from './rests';
 import { DQ_BITS, type Fixture, type FixtureCrank } from './types';
@@ -43,9 +49,12 @@ export const C35_SPLIT_S = Date.UTC(2026, 9, 8) / 1000;
  * Acceptance bars for the batch-3 SoH PRs (plan B2.2), one object so B3.3 imports them rather than restating
  * them. Pinned in guardRatchet.lock.json (soh.accept.*): moving one in its looser direction fails the gate.
  *
- * The flip bar is HARMONISED (C35): B2.2 said "at most 1 per 30 days", B3.3 "at most 3". One rule now:
- * at most flipsPer30DaysMax band changes per started 30 days of the scored span, and never more than
- * flipsTotalMax (flipBar). On a scored span of 30 days or less that is 1, the stricter of the two readings.
+ * The flip bar is HARMONISED (C35): B2.2 said "at most 1 per 30 days", B3.3 "at most 3". One rule now,
+ * at least as strict as both wherever they disagree, and it binds over the WHOLE replay as well as after
+ * the split (flipSplit().passes):
+ *   - no closed 30-day window holds more than flipsPer30DaysMax band changes (a sliding window: two
+ *     changes 30 days apart or less fail, whatever the span), and
+ *   - never more than flipsTotalMax in all (flipBar caps the count: 1 on a span of 30 days or less).
  */
 export const B22_ACCEPTANCE = {
   /** Every refusal pin (gate tallies, #79-84, Falcon, EOL withheld) holds on 100 % of its cases. */
@@ -60,13 +69,34 @@ export const B22_ACCEPTANCE = {
   /** The EOL refusal holds at this fraction of replay points. */
   eolWithheldFrac: 1,
   /** No admitted crank may come from a window of these kinds. */
-  excludedWindows: ['GROUND_TEST', 'RAIL', 'CLOCK_UNRELIABLE', 'BOOT_BURST', 'TEMP_INVALID'] as readonly string[],
+  excludedWindows: [
+    'GROUND_TEST', 'RAIL', 'CLOCK_UNRELIABLE', 'BOOT_BURST', 'TEMP_INVALID',
+    'TEMP_STUCK_REPORTED', 'TEMP_ABSENT', 'BENCH', 'INSTALL_CHANGE', 'INTERLEAVED',
+  ] as readonly string[],
 } as const;
 
-/** The harmonised flip bar for a scored span of `spanS` seconds (see B22_ACCEPTANCE). */
+const FLIP_WINDOW_S = 30 * 86400;
+
+/**
+ * The most band changes a span of `spanS` seconds may hold under the harmonised bar (see B22_ACCEPTANCE):
+ * with no two changes inside one closed 30-day window, at most ceil(span / 30 d) (at least 1), never more
+ * than flipsTotalMax.
+ */
 export function flipBar(spanS: number): number {
-  const per = B22_ACCEPTANCE.flipsPer30DaysMax * Math.max(1, Math.ceil(spanS / (30 * 86400)));
+  const per = B22_ACCEPTANCE.flipsPer30DaysMax * Math.max(1, Math.ceil(spanS / FLIP_WINDOW_S));
   return Math.min(B22_ACCEPTANCE.flipsTotalMax, per);
+}
+
+/** The most of `times` (seconds) inside any closed window of 30 days: a sliding window, not calendar blocks. */
+export function maxFlipsIn30Days(times: readonly number[]): number {
+  const t = [...times].sort((a, b) => a - b);
+  let best = 0;
+  let lo = 0;
+  for (let hi = 0; hi < t.length; hi++) {
+    while (t[hi] - t[lo] > FLIP_WINDOW_S) lo++;
+    best = Math.max(best, hi - lo + 1);
+  }
+  return best;
 }
 
 export interface BandPoint { seq: number; tS: number; band: string }
@@ -76,13 +106,24 @@ export interface FlipSplit {
   flips: number[];
   before: number[];
   after: number[];
+  /** The times (true clock) of `flips`. */
+  flipTimesS: number[];
   /** Known updates before / after the split. */
   nBefore: number;
   nAfter: number;
   /** First to last known update after the split, seconds (the scored span). */
   scoredSpanS: number;
-  /** flipBar(scoredSpanS) and whether the after-split flips meet it. */
+  /** flipBar(scoredSpanS): the count the after-split flips may reach. */
   bar: number;
+  /** First to last known update over the whole replay, and flipBar of it. */
+  wholeSpanS: number;
+  wholeBar: number;
+  /** The most flips in any closed 30-day window, over the whole replay. */
+  maxIn30Days: number;
+  /**
+   * The harmonised bar, all of: after-split flips <= bar; whole-replay flips <= wholeBar; and no 30-day
+   * window anywhere in the replay (before the split included) holds more than flipsPer30DaysMax.
+   */
   passes: boolean;
 }
 
@@ -93,19 +134,25 @@ export interface FlipSplit {
 export function flipSplit(points: readonly BandPoint[], splitS = C35_SPLIT_S): FlipSplit {
   const known = points.filter((p) => p.band !== 'unknown');
   const flips: number[] = [];
+  const flipTimesS: number[] = [];
   const before: number[] = [];
   const after: number[] = [];
   for (let i = 1; i < known.length; i++) {
     if (known[i].band === known[i - 1].band) continue;
     flips.push(known[i].seq);
+    flipTimesS.push(known[i].tS);
     (known[i].tS < splitS ? before : after).push(known[i].seq);
   }
   const post = known.filter((p) => p.tS >= splitS);
   const scoredSpanS = post.length ? post[post.length - 1].tS - post[0].tS : 0;
   const bar = flipBar(scoredSpanS);
+  const wholeSpanS = known.length ? known[known.length - 1].tS - known[0].tS : 0;
+  const wholeBar = flipBar(wholeSpanS);
+  const maxIn30Days = maxFlipsIn30Days(flipTimesS);
   return {
-    flips, before, after, nBefore: known.length - post.length, nAfter: post.length, scoredSpanS, bar,
-    passes: after.length <= bar,
+    flips, before, after, flipTimesS, nBefore: known.length - post.length, nAfter: post.length, scoredSpanS, bar,
+    wholeSpanS, wholeBar, maxIn30Days,
+    passes: after.length <= bar && flips.length <= wholeBar && maxIn30Days <= B22_ACCEPTANCE.flipsPer30DaysMax,
   };
 }
 
@@ -121,45 +168,81 @@ export function appSegment(rev: number | null): 'A' | 'B' | 'C' | null {
 
 /* ------------------------------------------------------------ exclusions */
 
-export type RExclusion = 'GROUND_TEST' | 'RAIL' | 'CLOCK_UNRELIABLE' | 'BOOT_BURST' | 'TEMP_INVALID' | 'NOT_A_DISCHARGE';
+export type RExclusion =
+  | 'GROUND_TEST' | 'RAIL' | 'CLOCK_UNRELIABLE' | 'BOOT_BURST' | 'TEMP_INVALID' | 'TEMP_STUCK_REPORTED'
+  | 'TEMP_ABSENT' | 'BENCH' | 'INSTALL_CHANGE' | 'INTERLEAVED' | 'NOT_A_DISCHARGE';
 
 /** A crank's neighbourhood in the log for the row-bit test: the rows within this many seconds. */
 export const EXCLUSION_NEAR_S = 120;
 
-const ANNOTATION_KIND: Partial<Record<string, RExclusion>> = {
-  GROUND_TEST: 'GROUND_TEST', RAIL: 'RAIL', CLOCK_UNRELIABLE: 'CLOCK_UNRELIABLE', BOOT_BURST: 'BOOT_BURST',
-  TEMP_FROZEN: 'TEMP_INVALID', TEMP_INVALID: 'TEMP_INVALID',
-};
+/** The plan 4.2 purposes a resistance statistic rests on: the crank R itself and its temperature. */
+export const R_PURPOSES: readonly DqPurpose[] = ['crank_r', 'temperature'];
+
+/** Plan 4.2 kinds that exclude an R statistic, as named in RExclusion (TEMP_FROZEN reads as TEMP_INVALID). */
+const R_KIND_NAME = (k: string): RExclusion => (k === 'TEMP_FROZEN' ? 'TEMP_INVALID' : k as RExclusion);
+export const R_FAULT_KINDS: readonly string[] = [
+  ...BIT_KINDS.filter((k) => FAULT_PURPOSES[k].some((p) => R_PURPOSES.includes(p))),
+  // Not a crank_r / temperature kind in 4.2, but a B2.2 refusal by name (7402's clock cannot place a crank).
+  'CLOCK_UNRELIABLE',
+];
+
+/** Plan 4.2 kinds that exclude 'time': a statistic on time since the engine ran drops these as well. */
+export const TIME_FAULT_KINDS: readonly string[] = BIT_KINDS.filter((k) => FAULT_PURPOSES[k].includes('time'));
+
+const R_ORDER: readonly RExclusion[] = [
+  'GROUND_TEST', 'RAIL', 'CLOCK_UNRELIABLE', 'BOOT_BURST', 'TEMP_INVALID', 'TEMP_STUCK_REPORTED', 'TEMP_ABSENT',
+  'BENCH', 'INSTALL_CHANGE', 'INTERLEAVED', 'NOT_A_DISCHARGE',
+];
 
 /**
- * Every reason a crank's resistance may not be scored (plan B2.2 refusals), in a fixed order; [] = none.
- * Sources: the crank's ctx (groundTest, railFault, tempFrozen), the fixture's annotation intervals at the
- * crank's time, and the dq bits of the kept rows within EXCLUSION_NEAR_S of it.
+ * The plan 4.2 kinds in force at a crank: the fixture's annotation intervals at its time, and the dq bits of
+ * the samples within EXCLUSION_NEAR_S of it. Every sample is read, the INTERLEAVED and BENCH rows included,
+ * which the harness's kept series (harnessRows) leaves out.
+ */
+export function faultKindsAt(fx: Fixture, c: FixtureCrank): Set<string> {
+  const out = new Set<string>();
+  const t = crankTime(c);
+  if (t == null) return out;
+  for (const a of fx.annotations) {
+    if (a.from_s <= t && (a.to_s == null || t < a.to_s)) out.add(a.kind);
+  }
+  let dq = 0;
+  for (const r of samplesNear(fx, t)) dq |= r.dq;
+  for (const k of BIT_KINDS) if (dq & DQ_BITS[k]) out.add(k);
+  return out;
+}
+
+const sampleCache = new WeakMap<Fixture, Fixture['samples']>();
+function samplesNear(fx: Fixture, t: number): Fixture['samples'] {
+  let s = sampleCache.get(fx);
+  if (!s) { s = [...fx.samples].sort((a, b) => a.epoch_s - b.epoch_s); sampleCache.set(fx, s); }
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (s[m].epoch_s < t - EXCLUSION_NEAR_S) lo = m + 1; else hi = m; }
+  const out: Fixture['samples'] = [];
+  for (let i = lo; i < s.length && s[i].epoch_s <= t + EXCLUSION_NEAR_S; i++) out.push(s[i]);
+  return out;
+}
+
+/**
+ * Every reason a crank's resistance may not be scored (plan B2.2 refusals, plan 4.2), in a fixed order;
+ * [] = none. Sources: the crank's ctx (groundTest, railFault, tempFrozen) and faultKindsAt.
  */
 export function resistanceExclusions(fx: Fixture, c: FixtureCrank): RExclusion[] {
   const out = new Set<RExclusion>();
-  const t = crankTime(c);
   if (c.ctx.groundTest) out.add('GROUND_TEST');
   if (c.ctx.railFault) out.add('RAIL');
   if (c.ctx.tempFrozen) out.add('TEMP_INVALID');
-  if (t != null) {
-    for (const a of fx.annotations) {
-      const k = ANNOTATION_KIND[a.kind];
-      if (!k || a.kind === 'CLOCK_SHIFTED') continue;
-      if (a.from_s <= t && (a.to_s == null || t < a.to_s)) out.add(k);
-    }
-    let dq = 0;
-    for (const r of sliceRows(harnessRows(fx), t - EXCLUSION_NEAR_S, t + EXCLUSION_NEAR_S)) dq |= r.dq;
-    if (dq & DQ_BITS.GROUND_TEST) out.add('GROUND_TEST');
-    if (dq & DQ_BITS.RAIL) out.add('RAIL');
-    if (dq & DQ_BITS.CLOCK_UNRELIABLE) out.add('CLOCK_UNRELIABLE');
-    if (dq & DQ_BITS.BOOT_BURST) out.add('BOOT_BURST');
-    if (dq & (DQ_BITS.TEMP_FROZEN | DQ_BITS.TEMP_INVALID)) out.add('TEMP_INVALID');
-  }
+  for (const k of faultKindsAt(fx, c)) if (R_FAULT_KINDS.includes(k)) out.add(R_KIND_NAME(k));
   const i = c.iAtVmin ?? c.iPeak;
   if (!(i < 0)) out.add('NOT_A_DISCHARGE');
-  const order: RExclusion[] = ['GROUND_TEST', 'RAIL', 'CLOCK_UNRELIABLE', 'BOOT_BURST', 'TEMP_INVALID', 'NOT_A_DISCHARGE'];
-  return order.filter((k) => out.has(k));
+  return R_ORDER.filter((k) => out.has(k));
+}
+
+/** The plan 4.2 'time' kinds in force at a crank (TIME_FAULT_KINDS order); [] = its time base is sound. */
+export function timeExclusions(fx: Fixture, c: FixtureCrank): string[] {
+  const at = faultKindsAt(fx, c);
+  return TIME_FAULT_KINDS.filter((k) => at.has(k));
 }
 
 /* ------------------------------------------------------------ verdicts */
@@ -184,6 +267,8 @@ export interface CrankVerdict {
   rev: number | null;
   firmware: string | null;
   exclusions: RExclusion[];
+  /** timeExclusions: the 'time' kinds in force at the crank. */
+  timeExclusions: string[];
 }
 
 /**
@@ -228,6 +313,7 @@ export function crankVerdicts(fx: Fixture, opts: { frozen?: 'fixture' | 'none' }
       rev: c.ctx.captureRev,
       firmware: c.ctx.firmware,
       exclusions: resistanceExclusions(fx, c),
+      timeExclusions: timeExclusions(fx, c),
     };
   });
 }

@@ -43,6 +43,8 @@ const MAIN_5FB267F: Record<string, readonly string[]> = {
   'src/domain/ocvFit': ['OCV_TARGET_MINUTES'],
   'src/domain/plausibility': ['MIN_PLAUSIBLE_VOLTS'],
   'src/domain/restReadings': ['LOG_GAP_S', 'buildRests', 'latestBest', 'latestSettledBest', 'parkedPeriods', 'preCrankRestReading'],
+  // B2.2 fix: the per-crank CSV, the second export path that prints #79-84's board r_int.
+  'src/lib/export': ['buildCrankCsv'],
 };
 
 interface StaticImport { file: string; module: string; names: string[] }

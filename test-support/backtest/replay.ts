@@ -457,8 +457,8 @@ export function replaySohAtEachCrank(fx: Fixture, opts: SohReplayOpts = {}): Soh
     const tS = crankTime(k)!;
     const view = replayAt(fx, tS);
     const listed = view.cranks.filter(mine).map(asAppCrank);
-    const window = listed.slice(0, HEADLINE_CRANK_WINDOW);
-    const cranks = opts.frozenCheck === false ? window : markFrozen(view, device, window, verdicts, viewAnnotations(fx, tS));
+    const headWindow = listed.slice(0, HEADLINE_CRANK_WINDOW);
+    const cranks = opts.frozenCheck === false ? headWindow : markFrozen(view, device, headWindow, verdicts, viewAnnotations(fx, tS));
     const ocv = view.stored.slice(0, FLEET_OCV_ROWS);
     const restedOcv = qualifiedRestedAnchors(ocv, opts.batteryStartS ?? null);
     const crankAnchors = [...restedOcv, ...preCrankAnchors(view, device, listed.slice(0, R3_CRANKS), chem, restedOcv, anchorCache, anchorGone)];

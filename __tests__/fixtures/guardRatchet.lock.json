@@ -3861,7 +3861,7 @@
    "export": "B22_ACCEPTANCE.flipsPer30DaysMax",
    "value": 1,
    "looserIs": "higher",
-   "why": "C35 harmonised flip bar: at most 1 headline band change per started 30 days of the scored (after 10-08) span. Today's code makes 5 in 12.75 days; the bar binds batch-3 SoH PRs. More flips per 30 days is looser.",
+   "why": "C35 harmonised flip bar: at most 1 headline band change in any closed 30-day window, over the whole replay and after the 10-08 split. Today's code makes 5 in 12.75 days after it; the bar binds batch-3 SoH PRs. More flips per 30 days is looser.",
    "addedBy": "B2.2"
   },
   {
@@ -3891,10 +3891,15 @@
     "RAIL",
     "CLOCK_UNRELIABLE",
     "BOOT_BURST",
-    "TEMP_INVALID"
+    "TEMP_INVALID",
+    "TEMP_STUCK_REPORTED",
+    "TEMP_ABSENT",
+    "BENCH",
+    "INSTALL_CHANGE",
+    "INTERLEAVED"
    ],
    "looserIs": "removed",
-   "why": "No admitted crank may come from a window of these kinds (plan B2.2 refusals, C35: #79-84 and the 10-18 ground-test window, the rail, 7402's unreliable clock, boot bursts, the frozen sensor). Removing a kind lets cranks from it be scored.",
+   "why": "No admitted crank may come from a window of these kinds (plan B2.2 refusals, C35: #79-84 and the 10-18 ground-test window, the rail, 7402's unreliable clock, boot bursts, the frozen sensor; and with plan 4.2 every other kind that excludes crank_r or temperature: the firmware's stuck-sensor report, an absent sensor, the bench, an install change, the interleaved stream). Removing a kind lets cranks from it be scored.",
    "addedBy": "B2.2"
   },
   {

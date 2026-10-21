@@ -16,16 +16,18 @@ import { assertMetric, metric } from '../../test-support/backtest/registry';
 import { recordNote } from '../../test-support/backtest/report';
 import { replaySohAtEachCrank, type SohReplayPoint } from '../../test-support/backtest/replay';
 import {
-  APP_R_SEGMENT_DEFAULT, B22_ACCEPTANCE, C35_SPLIT_S, appSegment, crankVerdicts, flipBar, flipSplit, type BandPoint,
+  APP_R_SEGMENT_DEFAULT, B22_ACCEPTANCE, C35_SPLIT_S, appSegment, crankVerdicts, flipBar, flipSplit, maxFlipsIn30Days,
+  type BandPoint,
 } from '../../test-support/backtest/sohBacktest';
 import { HEADLINE_CRANK_WINDOW, displaySoh } from '../../src/domain/estimation';
 
 const F733 = '441d644f733a_20260929_20261020';
 const F7402 = '441d644f7402_20260925_20261002';
-const FREEZE_START_S = 1792321696; // 733a's TEMP_FROZEN interval (B1.6), board 10-18 11:08:16Z
 const DAY = 86400;
 
 const fx = loadFixture(F733);
+/** 733a's TEMP_FROZEN annotation start, true clock (10-18 11:12:37Z; TEMP_INVALID runs from 10:58:26Z before it). */
+const FREEZE_START_S = fx.annotations.find((a) => a.kind === 'TEMP_FROZEN')!.from_s;
 const bands = (pts: readonly SohReplayPoint[]): BandPoint[] => pts.map((p) => ({ seq: p.seq, tS: p.tS, band: p.soh.band }));
 const known = (pts: readonly SohReplayPoint[]) => pts.filter((p) => p.soh.band !== 'unknown');
 let todayCache: SohReplayPoint[] | null = null;
@@ -37,13 +39,43 @@ describe('the acceptance bars batch-3 SoH PRs are held to (plan B2.2, C35 harmon
     expect(B22_ACCEPTANCE).toEqual({
       refusalHoldFrac: 1, repeatMedianPctMax: 1.5, repeatWorstPctMax: 4.0, cdrCvAdmittedPctMax: 2.8,
       flipsPer30DaysMax: 1, flipsTotalMax: 3, eolWithheldFrac: 1,
-      excludedWindows: ['GROUND_TEST', 'RAIL', 'CLOCK_UNRELIABLE', 'BOOT_BURST', 'TEMP_INVALID'],
+      excludedWindows: [
+        'GROUND_TEST', 'RAIL', 'CLOCK_UNRELIABLE', 'BOOT_BURST', 'TEMP_INVALID',
+        'TEMP_STUCK_REPORTED', 'TEMP_ABSENT', 'BENCH', 'INSTALL_CHANGE', 'INTERLEAVED',
+      ],
     });
-    // B2.2 said "<= 1 per 30 days", B3.3 "<= 3": one rule, the stricter wherever they disagree.
+    // B2.2 said "<= 1 per 30 days", B3.3 "<= 3": one rule, at least as strict as both wherever they disagree.
     expect([flipBar(0), flipBar(12 * DAY), flipBar(30 * DAY), flipBar(31 * DAY), flipBar(61 * DAY), flipBar(400 * DAY)]).toEqual([1, 1, 1, 2, 3, 3]);
+    expect(new Date(FREEZE_START_S * 1000).toISOString()).toBe('2026-10-18T11:12:37.000Z');
     expect(new Date(C35_SPLIT_S * 1000).toISOString()).toBe('2026-10-08T00:00:00.000Z');
     // C17: rev 4 is its own segment C until a later change cites a passing post-flash check.
     expect(APP_R_SEGMENT_DEFAULT).toEqual({ 1: 'A', 2: 'B', 3: 'B', 4: 'C' });
+  });
+});
+
+describe('the harmonised flip bar binds over the whole replay, on a sliding 30-day window (synthetic series)', () => {
+  // Synthetic band series (no real data): the bar's semantics, which B3.3 imports.
+  const S = C35_SPLIT_S;
+  const series = (bandsAt: [number, string][]): BandPoint[] => bandsAt.map(([d, band], i) => ({ seq: i + 1, tS: S + d * DAY, band }));
+
+  it('flips before the split count: two pre-split flips fail although none follows the split', () => {
+    const s = flipSplit(series([[-20, 'good'], [-15, 'watch'], [-10, 'good'], [1, 'good'], [12, 'good']]));
+    expect([s.before.length, s.after.length, s.bar, s.maxIn30Days, s.passes]).toEqual([2, 0, 1, 2, false]);
+  });
+
+  it('a sliding window: two flips one day apart fail on a 31-60-day span, which "per started 30 days" allowed', () => {
+    const s = flipSplit(series([[0, 'good'], [40, 'good'], [41, 'watch'], [42, 'replace'], [45, 'replace']]));
+    expect([s.after.length, s.bar, s.maxIn30Days, s.passes]).toEqual([2, 2, 2, false]);
+    // Spaced more than 30 days apart, the same two flips pass.
+    const ok = flipSplit(series([[0, 'good'], [5, 'watch'], [36, 'replace'], [45, 'replace']]));
+    expect([ok.after.length, ok.bar, ok.maxIn30Days, ok.passes]).toEqual([2, 2, 1, true]);
+  });
+
+  it('a closed window: two flips exactly 30 days apart fail; never more than 3 in all', () => {
+    expect(maxFlipsIn30Days([0, 30 * DAY])).toBe(2);
+    expect(maxFlipsIn30Days([0, 30 * DAY + 1])).toBe(1);
+    const four = flipSplit(series([[0, 'good'], [1, 'watch'], [40, 'good'], [80, 'watch'], [120, 'good'], [125, 'good']]));
+    expect([four.flips.length, four.maxIn30Days, four.wholeBar, four.passes]).toEqual([4, 1, 3, false]);
   });
 });
 
@@ -126,11 +158,13 @@ describe('C35: choose before 10-08, score after; the harmonised flip bar', () =>
     const m = metric('soh.flipsAfterSplit', {
       algorithm: 'soh', unit: 'band changes', value: s.after.length, n: s.nAfter, direction: 'lower-is-better', inSample: true,
       threshold: { op: '<=', value: s.bar }, baselineKey: 'soh.flipsAfterSplit', fixture: F733,
-      note: 'C35 harmonised bar: <= 1 band change per started 30 days of scored span (<= 3 in all). Applies to batch-3 SoH PRs (after B3.3); today\'s code is the "before".',
+      note: 'C35 harmonised bar: <= 1 band change in any 30-day window, over the whole replay and after the split (<= 3 in all). Applies to batch-3 SoH PRs (after B3.3); today\'s code is the "before".',
     });
     expect([s.before.length, s.nBefore, assertMetric(m), s.nAfter]).toEqual([0, 47, 5, 44]);
     expect(+(s.scoredSpanS / DAY).toFixed(2)).toBe(12.75);
     expect([s.bar, m.pass, s.passes]).toEqual([1, false, false]);
+    // The whole replay (under 30 days of known updates): all 5 flips sit inside one 30-day window.
+    expect([s.wholeBar, s.maxIn30Days]).toEqual([1, 5]);
   });
 
   it('headline-set candidates across the split: all 0 flips before 10-08, so the split cannot choose; after it all 5, rested 1, restarts 1', () => {
@@ -144,15 +178,16 @@ describe('C35: choose before 10-08, score after; the harmonised flip bar', () =>
     const rows = Object.entries(cand).map(([name, keep]) => {
       const p = name === 'all' ? today() : replaySohAtEachCrank({ ...fx, cranks: fx.cranks.filter(keep) });
       const s = flipSplit(bands(p));
-      return [name, s.nBefore, s.before.length, s.nAfter, s.after.length, s.after, +(displaySoh(p[p.length - 1].soh)! * 100).toFixed(2)];
+      return [name, s.nBefore, s.before.length, s.nAfter, s.after.length, s.after, +(displaySoh(p[p.length - 1].soh)! * 100).toFixed(2), s.passes];
     });
     expect(rows).toEqual([
-      ['all', 47, 0, 44, 5, [54, 56, 60, 61, 73], 64.78],
-      ['rested', 5, 0, 10, 1, [53], 64.06],
-      ['restarts', 37, 0, 34, 1, [78], 64.90],
+      ['all', 47, 0, 44, 5, [54, 56, 60, 61, 73], 64.78, false],
+      ['rested', 5, 0, 10, 1, [53], 64.06, true],
+      ['restarts', 37, 0, 34, 1, [78], 64.90, true],
     ]);
+    const rested = rows.find((r) => r[0] === 'rested')!;
     const m = metric('soh.candidateRestedFlipsAfterSplit', {
-      algorithm: 'soh', unit: 'band changes', value: 1, n: 10, direction: 'lower-is-better', inSample: true,
+      algorithm: 'soh', unit: 'band changes', value: rested[4] as number, n: rested[3] as number, direction: 'lower-is-better', inSample: true,
       baselineKey: 'soh.candidateRestedFlipsAfterSplit', fixture: F733,
       note: 'In-sample (C35): every candidate has 0 flips before 10-08, so nothing was chosen on the pre-split cranks; D13 stays an in-sample choice.',
     });
