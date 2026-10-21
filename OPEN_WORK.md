@@ -230,6 +230,60 @@ the gauge and the methods panel show.
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
 
+### E4 hand-offs recorded by B4.8 (PERTURB), binding on the named package
+
+All figures below are SYNTHETIC, MODEL-CONDITIONAL (B2.3's generator), never accuracy.
+
+- **Chris (D1 applied, reversible by decision): health now sums its terms
+  linearly.** health_pct failed B4.8's synthetic coverage bar: 85.9 % of 277
+  answered in-box figures over 512 Latin-hypercube batteries held the truth
+  against the 93 % bar, every miss at a true derate above 0.45 (the derate
+  bound alone reaches the band's edge, so any R25 that reads slightly high -
+  the rested-start step, a board warmer than the battery, a steeper cold
+  curve - leaves the truth outside). D1 says such a quantity falls back to a
+  fully linear sum, so `qualifier.ts LINEAR_FALLBACK = ['health_pct']`
+  (97.8 % after; the ratchet lock is tightened to it). **Consequence: 733a's
+  headline health tier goes from Estimated to Rough** (its half-width passes
+  the 15-point bar). Bands only widen; nothing is published that was not.
+  B4.1 / B4.2: expect "Rough" on 733a's health.
+- **B3.2 / B4.1 (charge path): the DQ 'ocv' purpose is not honoured.**
+  chargeFigure's voltage tier reads a reading inside a MULTISTREAM_WINDOW or
+  INTERLEAVED window (its reading carries only tempValid), and stepSoc's phone
+  count re-anchors on quiet frames inside one (chargeExcluded skips the
+  charge, not the anchor). On the synthetic interleaved scenario 2 voltage
+  figures and 1 count were shown above Rough inside the window (each held the
+  truth, because the kept rows were the true stream). Pass the 'ocv'
+  exclusion with the reading and the step, and refuse there.
+  `perturbation.test.ts` pins the gap (it fails on any other violation).
+- **B3.2 / Chris: plan B4.8 item 4 says no Charge of ANY tier above Rough
+  within 4 h of the engine stop; the phone count can be Estimated there.**
+  Near full charge the anchor band's upper half is clipped at 100 % and its
+  lower half sits under the 15-point bar (seen at 99.7-99.9 %, truth inside,
+  on 640/50 flooded fault scenarios; 0 of 296 count figures in the final gate
+  run). The suite enforces the rule on the voltage and last-rest tiers and
+  requires every Estimated count within 4 h to hold the truth. Decide whether
+  the count needs the cap, or restate the plan's rule.
+- **B3.2 / Chris (zero procedure): an unzeroed board never anchors the count
+  in the cold.** At a 0 °C daily minimum 733a's offset fit reads -0.47 to
+  -0.38 A; with the 40 mA row noise the parked current crosses the 0.5 A quiet
+  line, so the 12 h of quiet never accrue (0 count figures in 4 days; zeroed
+  at 20 °C, counts every night). Safe direction (no figure), but the count is
+  unavailable all winter until `zero` is run.
+- **B5.1 (ledger): every validated box is narrower than the perturbation
+  range.** OCV_BOX (16-60 °C, 640 CCA / 50 Ah, flooded, 733a), SOH_BOX
+  (21-67 °C crank board temperature, 640 / 50, flooded, 733a), OFFSET_BOX
+  (19.8-60 °C, 733a and 7402) against CCA 300-1000, Ah 35-100, flooded / AGM /
+  EFB, -20..60 °C. Every synthetic answer outside them carries
+  outside-validated-domain (pinned).
+- **B5.3: run the factorial.** `BACKTEST_FULL=1` runs the 512-case scenario
+  hypercube and the 20,160-case factorial; about 4.5 s a case on a loaded
+  machine, so shard it: `PERTURB_SHARD=i/n`, `PERTURB_REPORT=<file>` for the
+  table. Gate mode runs 4 hypercube scenarios.
+- **B4.7 (firmware) / B2.3 forward work, still open:** `vehicle.ts ADC_CLIP_A`
+  is the 0.31-0.33 clip for every firmware label; once B4.7's pre-trigger clip
+  (~1,175 A on 0.34.0+) exists, make it depend on the firmware and record it
+  in the truth.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each

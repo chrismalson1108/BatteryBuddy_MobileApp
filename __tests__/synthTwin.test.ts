@@ -31,7 +31,7 @@ import {
 import { OCTOBER_NORTH_TEXAS, type Climate } from '../test-support/synth/thermal';
 import * as M from '../test-support/synth/twinMetrics';
 import {
-  ADC_CLIP_A, CRANK_MAX_REST_V, CRANK_MIN_AMPS, CRANK_VMIN_GATE_V, crankGate, profileOf, starterCurrentA, starterLoad, starterPeakA, STARTER_REF, VEHICLE_PROFILES, type VehicleProfileId,
+  ADC_CLIP_A, CRANK_MAX_REST_V, CRANK_MIN_AMPS, CRANK_VMIN_GATE_V, crankGate, profileOf, starterCurrentA, starterLoad, starterPeakA, STARTER_CLIP_A, STARTER_REF, VEHICLE_PROFILES, type VehicleProfileId,
 } from '../test-support/synth/vehicle';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -595,8 +595,11 @@ describe('starter physics across the universality grid (plan section 1: CCA 300-
           expect([c.iAtVmin, c.iPeak]).toEqual([-1200, -1200]);
           expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(CFlag.CURRENT_CLIPPED);
           // dV over a current pinned at 1,200 A overstates R (the true current is higher), which is why the app
-          // refuses it. 0.999: in the narrow 1,198.77-1,200 A band the logged 1,200 A slightly exceeds the physical.
-          expect(c.row.r_int as number).toBeGreaterThan(t.rMeasOhm * 0.999);
+          // refuses it. The bound is DERIVED (B4.8, B2.3 hand-off 1), not a hand-picked 0.999: r_int = R x I / 1200
+          // with I >= ADC_CLIP_A, so r_int >= R x ADC_CLIP_A / 1200 = R x 0.998974 (in the 1,198.77-1,200 A band
+          // the logged 1,200 A slightly exceeds the physical current), less half of r_int's stored 1 µΩ step.
+          expect(ADC_CLIP_A / STARTER_CLIP_A).toBeCloseTo(0.998974, 6);
+          expect(c.row.r_int as number).toBeGreaterThanOrEqual(t.rMeasOhm * (ADC_CLIP_A / STARTER_CLIP_A) - 0.5e-6);
         } else {
           expect(Math.abs(t.iA - c.vRest / (t.rMeasOhm + t.rLoadOhm))).toBeLessThanOrEqual(0.05 + 1e-9);
           expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(0);

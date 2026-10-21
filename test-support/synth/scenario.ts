@@ -45,9 +45,12 @@
  *   no waveforms are generated; calibration is one read a day.
  * - REST_8H (stamped only for firmware 0.34.0+) follows plan 14.1 C16's FIRMWARE rule, not the ideal flag:
  *   8 h or more since max(last crank end, last logged row above 13.2 V = ENGINE_RUNNING), with the board's
- *   boot (the pre-roll start) as the reference before any such evidence (ASSUMPTION). On 'smart-alt' only
- *   the crank end counts. truth.cranks[].rest8hBoard holds it for every crank; the true time since the
- *   engine ran is truth.cranks[].hSinceEngine.
+ *   boot (the pre-roll start) as the reference before any such evidence (ASSUMPTION). A crank the firmware
+ *   refuses as EngineRunning (v_rest above 13.0 V, CarState's runningVolts) counts as such evidence too (B4.8).
+ *   On 'smart-alt' only the crank end counts. truth.cranks[].rest8hBoard holds it for every crank; the true
+ *   time since the engine ran is truth.cranks[].hSinceEngine.
+ * - The relaxation amplitude after a drive scales with the drive's charging overvoltage (relax.ts
+ *   chargeAmpScale, B4.8): full on 13.5-14.4 V profiles, smaller on 'smart-alt' (12.8-13.0 V).
  * - cca_est is the board's own endpoint figure, (v_rest − 7.2 V) / r_int (firmware Sampler.cpp).
  * - Temperature limits are checked BEFORE generating (thermal.ts thermalPreflight); truth.thermalBounds
  *   holds the bounds the scenario was admitted under.
@@ -69,7 +72,7 @@ import { applyFaults, boardCcaEst, captureRevOf, type FaultRecord, type FaultSpe
 import {
   CRANK_NOISE, LOG_CADENCE, OffsetProcess, drawOffset, logAmps, logTemp, logVolts, makeRng, type OffsetSpec, type OffsetTruth,
 } from './noise';
-import { drawRelax, relaxV, type RelaxParams } from './relax';
+import { chargeAmpScale, drawRelax, relaxV, type RelaxParams } from './relax';
 import {
   BOARD_TEMP_LIMITS_C, OCTOBER_NORTH_TEXAS, TEMP_LIMITS_C, ThermalModel, thermalPreflight, type Climate, type SoakParams,
   type ThermalBounds, type ThermalTruth,
@@ -173,8 +176,8 @@ export interface CrankTruth {
    * What a 0.34.0+ board puts in REST_8H for this crank (plan 14.1 C16's firmware rule): 8 h or more since
    * max(last crank end, last ENGINE_RUNNING), ENGINE_RUNNING being a logged voltage above 13.2 V (BleWire.h
    * telemetry: volts > chargingVolts). Before any such evidence the reference is the board's boot, taken as
-   * the generator's pre-roll start (ASSUMPTION). NOT the ideal flag: on 'smart-alt' (12.8-13.0 V running)
-   * only the crank end counts.
+   * the generator's pre-roll start (ASSUMPTION). An EngineRunning refusal's end counts too (B4.8). NOT the
+   * ideal flag: on 'smart-alt' (12.8-13.0 V running) only the crank end counts.
    */
   rest8hBoard: boolean;
   repeatability: number;
@@ -334,15 +337,18 @@ export function makeScenario(o: ScenarioOpts): Scenario {
   let altV = 0;
 
   const rests: RestTruth[] = [];
-  const newRest = (stopS: number, driveS: number): RestTruth => {
+  // The surface charge a drive leaves follows its charging overvoltage (relax.ts chargeAmpScale, B4.8 / B2.3
+  // hand-off 3): altV is the drive's running voltage, OCV_eq the battery's at the stop. The pre-roll rest's
+  // assumed drive runs at the profile's mid voltage. No draw, so no stream shifts.
+  const newRest = (stopS: number, driveS: number, runV: number): RestTruth => {
     const soak = thermal.stop(stopS, driveS);
-    const relax = drawRelax(rRest, b.ratings.chem, driveS, relaxTauScale);
+    const relax = drawRelax(rRest, b.ratings.chem, driveS, relaxTauScale, chargeAmpScale(runV, ocvEqV(b, soc, env.tBattC)));
     const loads = restLoads(p, rRest).map((l) => ({ ...l, absStartS: stopS + l.startS }));
     const r: RestTruth = { stopS, endS: end, driveBeforeS: driveS, relax, soak, loads, v12TrueV: null, ocvEq12V: null, soc12: null, tBatt12C: null };
     rests.push(r);
     return r;
   };
-  let rest = newRest(t, 30 * 60);
+  let rest = newRest(t, 30 * 60, (p.altV[0] + p.altV[1]) / 2);
   let quietSince = t;
   let lastEngineEndS = t;
   /** C16's firmware evidence that the engine ran: last crank end, last logged row above 13.2 V; boot before. */
@@ -491,6 +497,11 @@ export function makeScenario(o: ScenarioOpts): Scenario {
         vRestV: vRest, vMinV: vMin, reason: reject,
       });
       lastCrankS = d.startS;
+      // B4.8 (B2.3 hand-off 2): an EngineRunning refusal is engine evidence for the board's REST_8H. Its v_rest
+      // is above CrankGate.h kMaxCrankRestV 13.0 V, which is CarState's runningVolts: the board read the engine
+      // as running there (plan 14.1 C16: REST_8H from max(last crank end, last ENGINE_RUNNING)). An
+      // ImpossibleVmin refusal is not: the board browns out near 4.0 V (its reboot is not simulated).
+      if (reject === 'engine-running') lastBoardEngineS = Math.max(lastBoardEngineS, d.startS + durMs / 1000);
       takeCharge();
       keyOnA = 0;
     } else {
@@ -554,7 +565,7 @@ export function makeScenario(o: ScenarioOpts): Scenario {
 
     /* ---- the stop ---- */
     mode = 'parked';
-    rest = newRest(d.endS, d.endS - d.startS);
+    rest = newRest(d.endS, d.endS - d.startS, altV);
     quietSince = d.endS;
     emitParked();
   }
