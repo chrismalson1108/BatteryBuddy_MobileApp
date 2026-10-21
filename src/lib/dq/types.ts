@@ -16,6 +16,8 @@ export interface DqCrank {
   seq: number; epochS: number | null; iAtVmin: number | null;
   /** crank_events.capture_rev as stored (a known revision only; null = not stamped). detectCapture seeds from it. */
   captureRev?: number | null;
+  /** crank_events.flags as stored. detectCapture reads the record's own CAPTURE_REV bits (0.34+) from it, as captureRevFor does everywhere else. */
+  flags?: number | null;
 }
 /** A link_events row. epoch_s is the PHONE clock. */
 export interface DqLinkEvent { epoch_s: number; event: string; reset_reason: number | null; uptime_ms: number | null }

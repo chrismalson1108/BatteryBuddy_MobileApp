@@ -121,12 +121,18 @@ export const ARRHENIUS_CAVEAT =
  */
 function subsetRow(id: string, label: string, basis: string, s: SohSubset | undefined): MethodResult {
   const ok = s != null && s.soh != null && s.n >= 3 && s.precisionLo != null && s.precisionHi != null;
-  const v = ok ? s!.soh! * 100 : null;
+  // ⚠️ A WITHHELD QUALIFIED WITHHOLDS THE NUMBER TOO (B3.3 review round 3).
+  // The row used to keep `value` and drop only `qualified`, so it showed a
+  // bare number its own Qualified refuses (range wider than the Rough bar).
+  // The rank interval stays in the caveat as text, with the reason.
+  const withheld = ok && s!.q != null && s!.q.value == null;
+  const v = ok && !withheld ? s!.soh! * 100 : null;
   const q = ok && s!.q != null && s!.q.value != null ? s!.q : null;
   return {
     id, label, basis,
     caveat: s == null || s.n === 0 ? 'No such starts in the window.'
       : ok ? `${s.n} starts; rank interval ${Math.round(s.precisionLo! * 100)}-${Math.round(s.precisionHi! * 100)} % (${Math.round((s.coverage ?? 0) * 1000) / 10} % coverage), band ${s.band}.`
+          + (withheld ? ' Withheld: the range with the reference terms is wider than the Rough bar.' : '')
         : `${s.n} start${s.n === 1 ? '' : 's'}: 3 are needed for a figure.`,
     value: v, unit: '%',
     ...(q ? { qualified: q } : {}),

@@ -383,7 +383,9 @@ export function preCrankTemp(rows: readonly { epoch_s: number; temp_c: number | 
  * 15 °C bar - while the previous hour alone reaches 27.5 °C on a real heat
  * soak (#54) and would refuse good cranks. It is weaker than the raw check (733a #4 and
  * #84, 22 and 17 °C off their 10-minute medians, sit within 15 °C of an
- * hour mean), so markCrankContext also keeps each verdict taken on raw rows.
+ * hour mean), so markCrankContext also keeps each verdict taken on raw rows,
+ * for the session and as a TEMP_INVALID point row (round 3). The figures
+ * above are pinned in __tests__/preTempRollupEvidence.test.ts.
  */
 export function preCrankTempFromRollups(
   hours: readonly { hour_s: number; temp_avg: number | null; n: number }[], t: number, tempC: number | null,
@@ -984,6 +986,14 @@ export interface SohInput {
   now?: number;                // epoch seconds
   /** R3: rested-voltage anchors (ocv_readings and the pre-crank log readings), for the SOC gate. */
   restedOcv?: RestedAnchor[];
+  /**
+   * D51's `legacy` (today's rule) reads the newest HEADLINE_CRANK_WINDOW
+   * records REGARDLESS OF AGE, as batch-1 code did (B3.3 review round 3):
+   * over the 45-day window, a battery whose cranks reach the phone more than
+   * 45 days late would raise nothing where today's code raises an alert.
+   * Newest first, marked as `cranks` is. Absent: `cranks`.
+   */
+  legacyCranks?: GradedCrank[];
   /** For the qualifier (sohTerms): where the rating came from, its group range, the Ah and the device. */
   ratedCcaSource?: SohTermArgs['ratedCcaSource'];
   groupRange?: { ccaMin: number; ccaMax: number } | null;
@@ -1126,13 +1136,18 @@ export function computeSoh(input: SohInput): SohResult {
   const refInfo = referenceFor(input);
   const ref = refInfo?.ref ?? null;
 
-  // D51 for B4.4: today's rule, over the same window (no segment, no rest filter, point band).
-  const legacySet = sohSubset(usable, ref, 'unclassified');
+  // D51 for B4.4: today's rule - the newest HEADLINE_CRANK_WINDOW records of
+  // any age (legacyCranks; else the same window), no segment, no rest filter,
+  // point band. The gate is today's gate, so no refused crank enters it.
+  const legacyUsable = input.legacyCranks
+    ? input.legacyCranks.slice(0, HEADLINE_CRANK_WINDOW).filter((c) => isMeasurementGrade(c, chemistry, restedAnchorBefore(anchors, c.epochS)))
+    : usable;
+  const legacySet = sohSubset(legacyUsable, ref, 'unclassified');
   const legacy: SohResult['legacy'] = legacySet.soh != null && legacySet.r25 != null && refInfo
     ? {
       soh: legacySet.soh,
       band: legacySet.n < MIN_CRANKS_FOR_A_BAND ? 'unknown' : sohBand(legacySet.soh),
-      confidence: confidenceOf(usable.map(r25Of).filter((x): x is number => x != null).slice(0, HEADLINE_MEDIAN_N), legacySet.r25, refInfo.basis),
+      confidence: confidenceOf(legacyUsable.map(r25Of).filter((x): x is number => x != null).slice(0, HEADLINE_MEDIAN_N), legacySet.r25, refInfo.basis),
       n: legacySet.n,
     }
     : { soh: null, band: 'unknown', confidence: 0, n: legacySet.n };
@@ -1330,7 +1345,8 @@ export { SOC_R_EFFECT, RESTART_R_BIAS };
  *      rank interval when there are 3 or more;
  *   0. the newest usable starts sit in an ambiguity window (segment 'null'):
  *      "recorded around a firmware update", no rank interval;
- *   3. starts refused only below the 70 % gate or with an uncertain rest. D53
+ *   3. starts refused only below the 70 % gate or with an uncertain rest (a
+ *      rest-uncertain start is tested against the gate as well). D53
  *      / C18: Rough, a one-sided term for the charge effect, and NO rank
  *      interval (the narrow range would hide the largest error): "measured
  *      at about N % charge - not a health measurement; charge and re-test".
@@ -1352,7 +1368,10 @@ export interface ProvisionalSoh {
    * a rank interval, plus the one-sided charge term when any below-gate crank
    * is used and the one-sided restart term when any rest-uncertain one is;
    * capped Rough or lower. Restarts source: the reference terms, the rank
-   * interval and the restart term (they read high). null on the others.
+   * interval and the restart term (they read high). Segment-unknown source:
+   * the reference terms without a rank interval, the restart term when any
+   * member is classified and not rested, capped outside-validated-domain.
+   * null on 'rested-few' (its rank interval is shown as lo/hi).
    */
   q: Qualified | null;
   n: number;
@@ -1383,8 +1402,29 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       // An ambiguity window: computeSoh gives no band (it may straddle a
       // capture step), so a figure only, and no rank interval.
       const restedOnly = inSeg.filter((c) => !classified || c.restClass === 'rested');
-      const s0 = sohSubset(restedOnly.length ? restedOnly : inSeg, ref, restedOnly.length ? (classified ? 'rested' : 'unclassified') : 'restarts');
-      return fig(s0, 'recorded around a firmware update - capture revision not known', 'segment-unknown', false);
+      const members = restedOnly.length ? restedOnly : inSeg;
+      const s0 = sohSubset(members, ref, restedOnly.length ? (classified ? 'rested' : 'unclassified') : 'restarts');
+      const f0 = fig(s0, 'recorded around a firmware update - capture revision not known', 'segment-unknown', false);
+      if (!f0) return null;
+      // ⚠️ THE SAME QUALIFIED AS THE RESTARTS SOURCE (B3.3 review round 3):
+      // the reference terms (no rank interval here), the one-sided restart
+      // term when any member is classified and not rested (a figure from
+      // restarts reads high), and capped outside-validated-domain, since the
+      // set may straddle a capture step no term sizes. A zero-width range is
+      // withheld, never shown as exact.
+      const used = s0.seqs.map((q) => members.find((c) => c.seq === q)?.tempC ?? null);
+      const t0 = sohTerms({
+        precisionLo: f0.soh, precisionHi: f0.soh, value: f0.soh, basis: refInfo.basis,
+        ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+        crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+      });
+      const terms0: Term[] = t0.terms.filter((t) => t.id !== 'soh-precision');
+      const notRested = s0.seqs.some((q) => { const rc = members.find((c) => c.seq === q)?.restClass; return rc !== undefined && rc !== 'rested'; });
+      if (notRested) terms0.push(restartBiasTerm(f0.soh));
+      const caps0: Cap[] = [...new Set<Cap>([...t0.caps, 'outside-validated-domain'])];
+      let q0 = qualify('health_pct', f0.soh * 100, terms0, caps0);
+      if (q0.value != null && !(q0.hi! > q0.lo!)) q0 = qualify('health_pct', null, terms0, caps0);
+      return { ...f0, q: q0 };
     }
     const rested = sohSubset(inSeg.filter((c) => !classified || c.restClass === 'rested'), ref, classified ? 'rested' : 'unclassified');
     if (rested.n >= 1 && rested.n < MIN_CRANKS_FOR_A_BAND) {
@@ -1428,14 +1468,29 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   // set, sized at the LOWEST charge among them (C18). A rest-uncertain set
   // without a below-gate crank still carries the reference terms: never a
   // zero-width range that would claim the battery is no worse than the reading.
-  const lowCharge = sameSeg
-    .map((g) => g.refusal!)
-    .filter((x): x is { reason: 'below-soc-gate'; socPct: number } => x.reason === 'below-soc-gate');
-  const unrested = sameSeg.length - lowCharge.length;
+  //
+  // ⚠️ A REST-UNCERTAIN CRANK IS ALSO TESTED AGAINST THE GATE (B3.3 review
+  // round 3). refusalCore returns 'rest-uncertain' BEFORE it reaches the SoC
+  // gate, so a rest-uncertain start on a discharged battery used to count as
+  // unrested only: no charge term, no charge caption, and a narrow range
+  // biased low - a flat battery shown as worn (C18 / D53, the Falcon failure
+  // mode). A weak battery's second attempt after a quick failure is exactly
+  // where REST_UNCERTAIN is likely. Its charge is read with the same
+  // sohSocGate and anchor rule the gate uses; under the gate it joins the
+  // low-charge set (and keeps its restart term).
+  const chargeOf = (g: (typeof sameSeg)[number]): number | null => {
+    const r = g.refusal!;
+    if (r.reason === 'below-soc-gate') return r.socPct;
+    if (r.reason !== 'rest-uncertain') return null;
+    const gate = sohSocGate(g.c, chemistry, restedAnchorBefore(anchors, g.c.epochS));
+    return gate.soc == null || gate.soc < MIN_SOC_FOR_SOH ? Math.round((gate.soc ?? 0) * 100) : null;
+  };
+  const lowCharge = sameSeg.map(chargeOf).filter((x): x is number => x != null);
+  const unrested = sameSeg.filter((g) => g.refusal!.reason === 'rest-uncertain').length;
   let reason: string;
   let hiTerm = 0;
   if (lowCharge.length) {
-    const pcts = lowCharge.map((x) => x.socPct).sort((a, b) => a - b);
+    const pcts = lowCharge.slice().sort((a, b) => a - b);
     const pct = pcts[Math.floor(pcts.length / 2)];
     reason = `measured at about ${pct} % charge`
       + (unrested > 0 ? ` (${unrested} of ${sameSeg.length} starts without a full rest)` : '')

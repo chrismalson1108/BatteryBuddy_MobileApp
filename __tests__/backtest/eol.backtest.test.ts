@@ -184,13 +184,21 @@ describe('the day-mean wear slope the refusal protects people from (recorded, no
     // figure; the compliant fit drops the cranks before the boundary.
     const segB = adm.filter((v) => appSegment(v.rev) === 'B');
     const spanning = dayMeanWearSlope(segB)!;
-    expect([spanning.n, spanning.days, +spanning.slopePctPerYr.toFixed(1), +spanning.sePctPerYr.toFixed(1), +spanning.t.toFixed(2)]).toEqual([54, 14, 60.1, 35.0, 1.72]);
+    // ⚠️ ONE KEY, ONE QUANTITY (B3.3 review round 3). Round 1 kept the baselineKey 'eol.dayMeanSlopeSegmentB'
+    // and changed what it measured (60.1 -> 53.4 %/yr), so the before/after table compared two quantities.
+    // The original key keeps the original (spanning) definition; the compliant fit has its own key.
+    const ms = metric('eol.dayMeanSlopeSegmentB', {
+      algorithm: 'eol', unit: '%/yr (ln CDR R25, day means)', value: spanning.slopePctPerYr, n: spanning.days, direction: 'none', inSample: true,
+      baselineKey: 'eol.dayMeanSlopeSegmentB', fixture: F733,
+      note: `Segment B, spanning the EARLY_FW_ERA boundary (the B2.2 definition): ± ${spanning.sePctPerYr.toFixed(1)} %/yr, t = ${spanning.t.toFixed(2)}.`,
+    });
+    expect([spanning.n, spanning.days, +assertMetric(ms).toFixed(1), +spanning.sePctPerYr.toFixed(1), +spanning.t.toFixed(2)]).toEqual([54, 14, 60.1, 35.0, 1.72]);
     const EARLY_FW_ERA_END_S = Date.UTC(2026, 9, 2, 4, 38, 53) / 1000; // true clock = board clock there (no shift)
     const w = dayMeanWearSlope(segB.filter((v) => v.t >= EARLY_FW_ERA_END_S))!;
-    const m = metric('eol.dayMeanSlopeSegmentB', {
+    const m = metric('eol.dayMeanSlopeSegmentBAfterBoundary', {
       algorithm: 'eol', unit: '%/yr (ln CDR R25, day means)', value: w.slopePctPerYr, n: w.days, direction: 'none', inSample: true,
-      baselineKey: 'eol.dayMeanSlopeSegmentB', fixture: F733,
-      note: `Segment B after the EARLY_FW_ERA boundary: ± ${w.sePctPerYr.toFixed(1)} %/yr, t = ${w.t.toFixed(2)} (spanning it: +60.1 ± 35.0, t 1.72).`,
+      baselineKey: 'eol.dayMeanSlopeSegmentBAfterBoundary', fixture: F733,
+      note: `Segment B after the EARLY_FW_ERA boundary: ± ${w.sePctPerYr.toFixed(1)} %/yr, t = ${w.t.toFixed(2)} (spanning it: +60.1 ± 35.0, t 1.72, eol.dayMeanSlopeSegmentB).`,
     });
     expect([w.n, w.days, +assertMetric(m).toFixed(1), +w.sePctPerYr.toFixed(1), +w.t.toFixed(2)]).toEqual(EOL_SEG_B_AFTER);
     expect(w.t).toBeLessThan(2);

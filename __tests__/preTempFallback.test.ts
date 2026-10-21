@@ -11,15 +11,21 @@
  * temp_avg, each at the parked row count or more).
  */
 import { Chemistry } from '../src/device/contract';
+import { annotationProblem, type DqAnnotation } from '../src/domain/dataQuality';
 import {
   measurementRefusal, preCrankTempFromRollups, measurementRefusalHint, TEMP_IMPLAUSIBLE_C, type GradedCrank,
 } from '../src/domain/sohEstimation';
 
 type Row = { epoch_s: number; volts: number; amps: number | null; temp_c: number | null };
 type Hour = { hour_s: number; v_min: number; v_max: number; v_avg: number; a_min: number | null; a_max: number | null; a_avg: number; temp_avg: number | null; soc_avg: number | null; n: number };
-const db: { rows: Row[]; hours: Hour[] } = { rows: [], hours: [] };
+const db: { rows: Row[]; hours: Hour[]; anns: DqAnnotation[]; failWrites: boolean } = { rows: [], hours: [], anns: [], failWrites: false };
 jest.mock('../src/db', () => ({
-  listAnnotations: async () => [],
+  listAnnotations: async (d: string) => db.anns.filter((a) => a.device_id === d),
+  upsertAnnotation: async (a: DqAnnotation) => {
+    if (db.failWrites) throw new Error('disk full');
+    db.anns = [...db.anns.filter((x) => x.id !== a.id), a];
+    return true;
+  },
   listSamples: async (_d: string, from: number, to: number) => db.rows.filter((r) => r.epoch_s >= from && r.epoch_s <= to),
   listRollups: async (_d: string, from: number) => db.hours.filter((h) => h.hour_s >= from),
 }));
@@ -70,9 +76,12 @@ describe('preCrankTempFromRollups (pure)', () => {
 
 describe('markCrankContext: a crank refused on raw rows stays refused once only its rollups remain', () => {
   const anchor = { volts: 12.75, epochS: T - 600, restedS: 12 * 3600, tempC: 25 };
-  beforeEach(() => { db.rows = []; db.hours = []; });
+  beforeEach(() => { db.rows = []; db.hours = []; db.anns = []; db.failWrites = false; });
 
   it('raw rows, then the session verdict after the prune', async () => {
+    // The durable TEMP_INVALID row (round 3, below) would refuse it first as dq-temperature; the write fails here
+    // so this test still isolates the in-session verdict.
+    db.failWrites = true;
     db.rows = parkedRows(T - 9 * 3600, T - 5, 25);
     const [a] = await markCrankContext('dev-a', [crank(7, 55)]);
     expect([a.preTempMedianC, a.preTempRows, a.preTempSource]).toEqual([25, 10, undefined]);
@@ -102,5 +111,72 @@ describe('markCrankContext: a crank refused on raw rows stays refused once only 
     const [raw] = await markCrankContext('dev-c', [crank(9, 30)]);
     expect([raw.preTempMedianC, raw.preTempSource]).toEqual([50, undefined]);
     expect(measurementRefusal(raw, Chemistry.Flooded, anchor)?.reason).toBe('temp-implausible');
+  });
+});
+
+describe('the raw-row verdict is DURABLE: a TEMP_INVALID point survives the app restart (B3.3 review round 3)', () => {
+  const anchor = { volts: 12.75, epochS: T - 600, restedS: 12 * 3600, tempC: 25 };
+  beforeEach(() => { db.rows = []; db.hours = []; db.anns = []; db.failWrites = false; });
+  // A fresh module = a fresh app session: the in-memory verdict Map is gone.
+  const freshSession = (): typeof import('../src/lib/tempHealth') => {
+    let mod: typeof import('../src/lib/tempHealth') | undefined;
+    jest.isolateModules(() => {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      mod = require('../src/lib/tempHealth');
+    });
+    return mod!;
+  };
+
+  it('a raw-row refusal writes one valid TEMP_INVALID point at the crank; a later session with neither rows nor rollups still refuses', async () => {
+    db.rows = parkedRows(T - 9 * 3600, T - 5, 25);
+    const s1 = freshSession();
+    await s1.markCrankContext('dev-d', [crank(7, 45)]);
+    expect(db.anns).toHaveLength(1);
+    const a = db.anns[0];
+    expect(annotationProblem(a)).toBeNull();
+    expect([a.kind, a.from_s, a.to_s, a.source, a.detector, a.detector_version]).toEqual(['TEMP_INVALID', T, T, 'detector', 'markCrankContext', 1]);
+    expect(a.params).toEqual({ seq: 7, temp_c: 45, log_median_c: 25, rows: 10, rule: 'temp-implausible' });
+    // Re-marking in the same session writes nothing new.
+    await s1.markCrankContext('dev-d', [crank(7, 45)]);
+    expect(db.anns).toHaveLength(1);
+    // 45 °C against 25 °C hourly averages is refused on the rollups too; this test removes them as well, so only the
+    // durable row can refuse it (the 733a #4 / #84 case: 17-22 °C off the 10-minute median, inside the rollup check).
+    db.rows = [];
+    const s2 = freshSession();
+    const [b] = await s2.markCrankContext('dev-d', [crank(7, 45)]);
+    expect(b.dqKinds).toContain('TEMP_INVALID');
+    expect(measurementRefusal(b, Chemistry.Flooded, anchor)?.reason).toBe('dq-temperature');
+    // Without the row, that later session would have admitted it.
+    db.anns = [];
+    const [c] = await freshSession().markCrankContext('dev-d', [crank(7, 45)]);
+    expect(measurementRefusal(c, Chemistry.Flooded, anchor)).toBeNull();
+  });
+
+  it('nothing is written for a plausible crank, for a rollup-only verdict, or over an existing TEMP_INVALID; a failed write is retried', async () => {
+    db.rows = parkedRows(T - 9 * 3600, T - 5, 25);
+    await freshSession().markCrankContext('dev-e', [crank(7, 39)]);   // 14 °C off: admitted, nothing written
+    expect(db.anns).toEqual([]);
+    db.rows = [];
+    db.hours = [hour(H0 - 3600, 25), hour(H0, 26)];
+    const [r] = await freshSession().markCrankContext('dev-e', [crank(8, 55)]);
+    expect(measurementRefusal(r, Chemistry.Flooded, anchor)?.reason).toBe('temp-implausible');
+    expect(db.anns).toEqual([]);                                       // the coarser rollup check never writes
+    // An existing TEMP_INVALID at the crank (a spike row) is not rewritten.
+    db.rows = parkedRows(T - 9 * 3600, T - 5, 25);
+    const spike = { id: `dev-e:TEMP_INVALID:${T}`, device_id: 'dev-e', kind: 'TEMP_INVALID' as const, from_s: T, to_s: T, source: 'detector' as const,
+      detector: 'detectSpike', detector_version: 1, params: null, note: null, retracted_at: null, created_at: 1, updated_at: 1 };
+    db.anns = [spike];
+    await freshSession().markCrankContext('dev-e', [crank(9, 55)]);
+    expect(db.anns).toEqual([spike]);
+    // A failed write: the session still refuses, and the next refresh writes it.
+    db.anns = [];
+    db.failWrites = true;
+    const s = freshSession();
+    const [f] = await s.markCrankContext('dev-e', [crank(10, 55)]);
+    expect(measurementRefusal(f, Chemistry.Flooded, anchor)?.reason).toBe('temp-implausible');
+    expect(db.anns).toEqual([]);
+    db.failWrites = false;
+    await s.markCrankContext('dev-e', [crank(10, 55)]);
+    expect(db.anns.map((x) => x.params)).toEqual([{ seq: 10, temp_c: 55, log_median_c: 25, rows: 10, rule: 'temp-implausible' }]);
   });
 });

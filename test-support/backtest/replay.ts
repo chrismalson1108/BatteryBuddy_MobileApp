@@ -611,8 +611,13 @@ function sohPointB33(
     };
   });
   const cranks = he.headlineWindow(marked, tS);
+  // fleetHealth: legacyCranks = the newest HEADLINE_CRANK_WINDOW marked records in listCranksForBattery's
+  // order (epoch_s DESC, seq DESC), of any age (D51, B3.3 review round 3).
+  const legacyCranks = marked.slice().sort((a, b) => ((b.epochS ?? -Infinity) - (a.epochS ?? -Infinity)) || (b.seq - a.seq))
+    .slice(0, HEADLINE_CRANK_WINDOW);
   const sohInput = {
     cranks,
+    legacyCranks,
     ratedCca: battery.rated_cca,
     chemistry: chem,
     baselineResistance: opts.baselineResistance ?? null,

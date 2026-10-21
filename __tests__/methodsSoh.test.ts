@@ -8,6 +8,7 @@
 import { sohMethods, eolMethods, R_NEW_ENDPOINT, R_NEW_CDR_SLIDE, sohCdrLinearPct } from '../src/domain/methodsSoh';
 import { expectedNewResistance, computeSoh, cdrTempFactor, resistanceAt25C_Cdr, SOH_REPLACE_BELOW } from '../src/domain/sohEstimation';
 import { Chemistry } from '../src/device/contract';
+import { qualify } from '../src/domain/qualifier';
 
 const by = (rs: ReturnType<typeof sohMethods>, id: string) => rs.find((r) => r.id === id)!;
 
@@ -223,6 +224,20 @@ describe('SOH-14: one resistance - with the crank in hand every row reads intern
     expect(by(rb, 'soh-rested').qualified).toBeUndefined();
     expect(by(rb, 'soh-rested').value).toBeCloseTo(s.subsets.rested.soh! * 100, 9);
     expect(by(rb, 'soh-rested').caveat).toMatch(/rank interval/);
+  });
+  test('a subset whose own Qualified is withheld shows no number: the rank interval and the reason stay in the caveat (B3.3 review round 3)', () => {
+    const s = computeSoh({ cranks: restedAt(0.64, 10), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
+    const q = s.subsets.rested.q!;
+    // A range too wide for Rough is withheld (the qualifier itself decides; this test adds a wide one-sided term).
+    const wide = qualify('health_pct', q.value, [...q.terms, { id: 'soc-r-effect', label: 'wide', kind: 'bound', lo: 0, hi: 60, resolved: false }], q.caps);
+    expect([wide.tier, wide.value]).toEqual(['withheld', null]);
+    const withheld = { ...s.subsets, rested: { ...s.subsets.rested, q: wide } };
+    const row = by(sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: withheld }), 'soh-rested');
+    expect([row.value, row.qualified]).toEqual([null, undefined]);
+    expect(row.caveat).toMatch(/rank interval \d+-\d+ %/);
+    expect(row.caveat).toMatch(/Withheld: the range with the reference terms is wider than the Rough bar\.$/);
+    // The same subset with its shown Qualified keeps the number.
+    expect(by(sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: s.subsets }), 'soh-rested').value).toBeCloseTo(s.subsets.rested.soh! * 100, 9);
   });
 
   test('a temperature the gate refuses is not normalised at: any live kind that excludes temperature voids the rows (B3.3 review)', () => {

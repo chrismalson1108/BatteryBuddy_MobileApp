@@ -23,7 +23,7 @@
 import { Chemistry } from '../device/contract';
 import * as DB from '../db';
 import {
-  changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
+  HEADLINE_CRANK_WINDOW, changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
   type ChangeSinceStart, type GradedCrank, type ProvisionalSoh, type RestedAnchor, type SohResult,
 } from '../domain/estimation';
 import { boundaries, type DqAnnotation } from '../domain/dataQuality';
@@ -125,6 +125,9 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
     const group = battery.group_size ? findGroup(battery.group_size) : null;
     const sohInput = {
       cranks,
+      // D51: today's rule reads the newest 30 records of any age (B3.3 review round 3);
+      // `marked` keeps listCranksForBattery's order (epoch_s DESC, seq DESC).
+      legacyCranks: marked.slice(0, HEADLINE_CRANK_WINDOW),
       ratedCca: battery.rated_cca,
       chemistry: chem,
       baselineResistance: battery.baseline_resistance,

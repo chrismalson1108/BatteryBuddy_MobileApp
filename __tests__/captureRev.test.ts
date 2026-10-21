@@ -184,6 +184,38 @@ describe('detectCapture: CAPTURE_CHANGE trend boundaries (TEM-8)', () => {
       { seq: 1, epochS: 500, iAtVmin: -500, captureRev: 2 }, { seq: 2, epochS: 1000, iAtVmin: -500, captureRev: null }, { seq: 3, epochS: 5000, iAtVmin: -500 },
     ]))).toEqual([]);
   });
+
+  it('a 0.34+ board: the seed and the judged cranks are placed by the same rule, so no false 4 -> null boundary (B3.3 review round 3)', () => {
+    // The reviewer's reproduction. Every 0.34 record is stamped CAPTURE_REV 4, backfillCaptureRevs stores 4
+    // ('record'), and revForVersion('0.34.0') is null. Placing the judged crank with flags 0 read null, and
+    // every run wrote a 4 -> null boundary that restarted the wear trend.
+    const stamped = stampCrankFlags(CFlag.TEMP_VALID, { captureRev: 4 });
+    const reads34 = [{ read_at: 3000, flags: 0, firmware: '0.34.0' }, { read_at: 6000, flags: 0, firmware: '0.34.0' }];
+    type C = { seq: number; epochS: number; iAtVmin: number; captureRev?: number | null; flags?: number | null };
+    const board = (cranks: C[], estimator = reads34) => ({ ...input(4000, 10000), deviceId: 'new-board', cranks, estimator });
+    expect(detectCapture(board([
+      { seq: 1, epochS: 1000, iAtVmin: -500, captureRev: 4, flags: stamped }, { seq: 2, epochS: 5000, iAtVmin: -500, flags: stamped },
+    ]))).toEqual([]);
+    // A run of stamped cranks across the whole judged window: still nothing.
+    expect(detectCapture({ ...board([1000, 3500, 4500, 5000, 5500].map((t, i) => ({ seq: i + 1, epochS: t, iAtVmin: -500, captureRev: 4, flags: stamped }))), fromS: 0 })).toEqual([]);
+    // The real 0.33 -> 0.34 step is 3 -> 4 at the first stamped crank, on both the seeded and the in-evidence paths.
+    expect(detectCapture(board([
+      { seq: 1, epochS: 1000, iAtVmin: -500, captureRev: 3, flags: CFlag.TEMP_VALID }, { seq: 2, epochS: 5000, iAtVmin: -500, flags: stamped },
+    ])).map((c) => [c.params!.seq, c.params!.prev, c.params!.rev])).toEqual([[2, 3, 4]]);
+    const mixed = [{ read_at: 1500, flags: 0, firmware: '0.33.0' }, { read_at: 2500, flags: 0, firmware: '0.33.0' }, { read_at: 4500, flags: 0, firmware: '0.34.0' }, { read_at: 6000, flags: 0, firmware: '0.34.0' }];
+    expect(detectCapture({ ...board([
+      { seq: 1, epochS: 2000, iAtVmin: -500, flags: CFlag.TEMP_VALID }, { seq: 2, epochS: 5000, iAtVmin: -500, flags: stamped },
+    ], mixed), fromS: 0 }).map((c) => [c.params!.seq, c.params!.prev, c.params!.rev])).toEqual([[2, 3, 4]]);
+  });
+
+  it('the runner hands detectCapture the stored flags (the line that makes the 0.34 case above real)', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const fs = require('fs') as typeof import('fs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const path = require('path') as typeof import('path');
+    const src = fs.readFileSync(path.join(__dirname, '../src/lib/dq/index.ts'), 'utf8');
+    expect(src).toMatch(/captureRev: c\.captureRev \?\? null, flags: c\.flags \?\? null/);
+  });
 });
 
 describe('backfillCaptureRevs writes the derived column only, once per crank per session (TEM-8)', () => {

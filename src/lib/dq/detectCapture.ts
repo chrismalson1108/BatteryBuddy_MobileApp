@@ -10,10 +10,13 @@
  * ambiguity window has revision null, and the step into and out of it is a
  * boundary too (null is never pooled with a known revision).
  *
- * The runner's DqCrank carries no flags, so on this path a 0.34+ record is
- * placed by its timeline span; 0.34 is not mapped from the timeline
- * (revForVersion), so such a crank reads null and its boundary is marked
- * where the version changed. fleetHealth reads the stamped bits directly.
+ * The runner's DqCrank carries the stored flags, so a 0.34+ record reads its
+ * own stamped revision here exactly as backfillCaptureRevs and fleetHealth
+ * read it (B3.3 review round 3). It used to be placed with flags 0, and
+ * revForVersion('0.34.x') is null, so the seed (stored 4, from the bits) and
+ * the judged crank (null, from the timeline) disagreed: a false 4 -> null
+ * boundary on every run on every 0.34+ board, each one restarting the wear
+ * trend. Both sides now go through the same captureRevFor call.
  *
  * Written as the point at the FIRST crank of the new revision (board epoch),
  * params { rev, prev, seq }. Cranks after the newest firmware evidence are
@@ -63,7 +66,7 @@ export function detectCapture(input: DetectorInput): DqCandidate[] {
   for (const c of dated) {
     if (c.epochS! < firstEvidence) continue;
     if (c.epochS! > lastEvidence) break;
-    const rev = captureRevFor({ flags: 0, epochS: c.epochS }, timeline).rev;
+    const rev = captureRevFor({ flags: c.flags ?? 0, epochS: c.epochS }, timeline).rev;
     if (prev !== undefined && rev !== prev && c.epochS! >= input.fromS && c.epochS! <= input.toS) {
       out.push({
         kind: 'CAPTURE_CHANGE', from_s: c.epochS!, to_s: c.epochS!,
