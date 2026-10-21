@@ -152,7 +152,25 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the 0\.42 rule-of-thumb derate\)/);
     expect(text).not.toContain('middle of the range');
     // B4.2 review round 2: the range spans R's own range as well as the derate's, and carries R's tier.
-    expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the 0\.42 rule-of-thumb derate\) - Estimated, as R is/);
+    // RE-PINNED (review round 3): this start is at 18.0 °C, below the CDR curve's checked 21 °C, so the range also
+    // carries the cold-curve width u and is capped Rough (history.crankCcaShown) - a tightening: wider, lower tier.
+    expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the 0\.42 rule-of-thumb derate\) - Rough, as below 21 °C the cold curve was never checked against data/);
+    expect(text).not.toContain('Estimated, as R is');
+    expect(text).toContain('Below 21 °C that curve was never checked against data, so the range also carries its width');
+    {
+      // The shown edges are crankCcaShown's, rounded outward to 5, and wider than R's range alone.
+      const { crankRTerms, impliedCcaRange } = require('../src/domain/bands');
+      const { resistanceAt25C_Cdr } = require('../src/domain/estimation');
+      const { crankCcaShown } = require('../src/domain/history');
+      const rOhm = 2.72 / 540;
+      const b = crankRTerms(rOhm * 1000);
+      const rq = qualify('r_mohm', rOhm * 1000, b.terms, b.caps);
+      const r25 = resistanceAt25C_Cdr(rOhm, 18);
+      const s = crankCcaShown({ rOhm, r25Ohm: r25, tempC: 18, rQ: rq })!;
+      expect(text).toContain(`${Math.floor(s.lo / 5) * 5}–${Math.ceil(s.hi / 5) * 5} CCA`);
+      expect(s.lo).toBeLessThan(impliedCcaRange(r25 * (rq.hi! / (rOhm * 1000))).lo);
+      expect(s.hi).toBeGreaterThan(impliedCcaRange(r25 * (rq.lo! / (rOhm * 1000))).hi);
+    }
     expect(text).toContain("from the rule-of-thumb derate of 0.35 to 0.50 across the resistance's own range");
     expect(text).toContain('Board temperature 18.0 °C (engine-bay air at the monitor)');
     expect(text).not.toMatch(/easier than the -18 °C|% easier/);
@@ -301,10 +319,45 @@ describe('rests/[id] and rest/[id] (OCV-1, OCV-2 caller)', () => {
     setParams({ id: `${FIX.deviceId}:${rest13}` });
     const D = require('../src/app/rest/[id]').default;
     const text = await render(<D />);
-    expect(text).toMatch(/Implies \d+ % Rough, \d+–\d+% - /);
+    // RE-PINNED (review round 3, D2 / B1.5 displayText): the figure is the qualifier's own display - '≈' and,
+    // Rough, the nearest 5 % - the same text the rests list shows. It was `Math.round(value)` with no '≈'.
+    expect(text).toMatch(/Implies ≈\d*[05] % Rough, \d+–\d+% - /);
+    expect(text).not.toMatch(/Implies \d/);
+    const { loadRestsQualified } = require('../src/lib/restsData');
+    const { findRest } = require('../src/domain/restReadings');
+    const { restSocQ, restChargeText } = require('../src/ui/restTier');
+    const q = await loadRestsQualified(FIX.deviceId, { chemistry: require('../src/device/contract').Chemistry.Flooded /* the fixture's */ });
+    const r = findRest(q.rests, String(rest13), null);
+    const bq = restSocQ(r.best);
+    expect(bq.tier).toBe('rough');
+    const shown = Math.round(bq.value / 5) * 5;
+    expect(text).toContain(`Implies ≈${shown} % Rough`);
+    // The negative: this rest's whole percent (93 from 92.54) is not a multiple of 5, and it is never shown.
+    expect(Math.round(bq.value) % 5).not.toBe(0);
+    expect(text).not.toContain(`${Math.round(bq.value)} %`);
+    // And the list shows the same figure for the same reading.
+    expect(restChargeText(r.best)).toBe(`≈${shown}%`);
     expect(text).toMatch(/Rough 13\.0 h after engine stop/);
     expect(text).toMatch(/1\.1 h after engine stop · /);
     expect(text).toContain('Projected 12-hour voltage (EMA slope at 6 h)');
+  });
+
+  it('when the temperature annotations cannot be read, every Best is refused - buildRests gets the fail-closed verdict (review round 3)', async () => {
+    const { loadRestsQualified } = require('../src/lib/restsData');
+    const { findRest } = require('../src/domain/restReadings');
+    const flooded = require('../src/device/contract').Chemistry.Flooded;
+    // Control: the 13 h rest's Best is a measured temperature.
+    const ok = await loadRestsQualified(FIX.deviceId, { chemistry: flooded });
+    expect(findRest(ok.rests, String(rest13), null).best.tempValid).toBe(true);
+    const th = require('../src/lib/tempHealth');
+    const fail = jest.spyOn(th, 'tempInvalidAtFor').mockRejectedValue(new Error('B42fix3 test: annotations unreadable'));
+    try {
+      const q = await loadRestsQualified(FIX.deviceId, { chemistry: flooded });
+      const bests = q.rests.map((r: any) => r.best).filter(Boolean);
+      expect(bests.length).toBeGreaterThan(0);
+      for (const b of bests) expect(b.tempValid).toBe(false);
+      expect(q.tempValidAt(NOW, 25)).toBe(false);
+    } finally { fail.mockRestore(); }
   });
 
   it('the detail of a 5 h rest: no percentage, and why', async () => {
@@ -426,6 +479,29 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah/);
   });
 
+  it('the verdict is never read off the bare sign of the net: the band is there before the route loads, and with no band there is no direction (review round 3)', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: `${FIX.deviceId}:${t0}` });
+    const D = require('../src/app/trip/[id]').default;
+    // The route's location read never returns: the band (and the verdict it gives) is already on screen.
+    const hang = jest.spyOn(DB, 'listLocations').mockReturnValue(new Promise(() => {}) as any);
+    try {
+      const text = await render(<D />);
+      expect(text).toMatch(/Net charge \+\d+\.\d\d Ah ± \d\.\d\d Ah/);
+      expect(text).toContain('The alternator replaced more than the drive used');
+    } finally { hang.mockRestore(); }
+    // No band at all (tripBands fails): no direction, and the net is not coloured as one.
+    const tb = require('../src/domain/tripBands');
+    const fail = jest.spyOn(tb, 'tripBands').mockImplementation(() => { throw new Error('B42fix3 test: no band'); });
+    try {
+      const text = await render(<D />);
+      expect(text).toContain('No direction is read off this drive until its band is worked out.');
+      expect(text).not.toContain('The alternator replaced more than the drive used');
+      expect(text).not.toContain('The drive took out more than the alternator put back');
+      expect(text).not.toMatch(/Net charge [^A]*Ah ±/);
+    } finally { fail.mockRestore(); }
+  });
+
   // Last in this block: the annotation it adds stays in the database.
   it('a drive that clears its band but lies in a ground-test window reads no direction (B4.2 review round 2)', async () => {
     patchFixtureDevice({ zeroed: 1 });
@@ -458,5 +534,22 @@ describe('ResistanceChart (SOH-14; B4.2 review round 2)', () => {
     // Control: finite whiskers are all drawn.
     act(() => { tree!.update(<ResistanceChart points={[pt(1, 0.3), pt(2, 0.2), pt(3, 0.3)]} width={300} />); });
     expect(tree!.root.findAll((n) => n.type === Circle).length).toBe(3);
+  });
+
+  it('a dropped point that opened a new capture segment keeps its break on the next kept point (review round 3)', () => {
+    const { ResistanceChart } = require('../src/ui/ResistanceChart');
+    const { Path } = require('react-native-svg');
+    const pt = (t: number, segment: string, whisker: number, breakBefore: boolean) => ({ t, v: 5, u: 0.1, segment, restClass: null, whisker, breakBefore, rested: false });
+    let tree: ReactTestRenderer;
+    // A | B(dropped, carried the break) B : the line must still move ('M'), not join ('L'), at the third point.
+    act(() => { tree = TestRenderer.create(<ResistanceChart points={[pt(1, 'A', 0.3, false), pt(2, 'B', NaN, true), pt(3, 'B', 0.3, false)]} width={300} />); });
+    const d = (tree!.root.findAll((n) => n.type === Path)[0].props.d as string);
+    expect(d.match(/M /g)!.length).toBe(2);
+    expect(d).not.toMatch(/ L /);
+    // Control: one segment, nothing dropped - one move, the rest joined.
+    act(() => { tree!.update(<ResistanceChart points={[pt(1, 'A', 0.3, false), pt(2, 'A', 0.3, false), pt(3, 'A', 0.3, false)]} width={300} />); });
+    const d2 = (tree!.root.findAll((n) => n.type === Path)[0].props.d as string);
+    expect(d2.match(/M /g)!.length).toBe(1);
+    expect(d2.match(/L /g)!.length).toBe(2);
   });
 });

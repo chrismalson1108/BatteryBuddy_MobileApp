@@ -28,7 +28,11 @@ export function ResistanceChart({
   const h = height - padT - padB;
   // ⚠️ A POINT WHOSE WHISKER IS NOT A FINITE NUMBER IS DROPPED, never drawn with none (B4.2 review round 2): no
   // whisker reads as the MOST precise point. (isMeasurementGrade refuses such a crank today; this keeps it so.)
-  const pts = points.filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && Number.isFinite(p.whisker) && p.whisker >= 0);
+  // The breaks are worked out again on the KEPT points (review round 3): a dropped point that opened a new capture
+  // segment must not take its break with it, or the line would join across the firmware change.
+  const pts = points
+    .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && Number.isFinite(p.whisker) && p.whisker >= 0)
+    .map((p, i, kept) => ({ ...p, breakBefore: i > 0 && (p.breakBefore || kept[i - 1].segment !== p.segment) }));
   if (pts.length < 2) {
     return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text style={[T.caption, { color: t.textFaint }]}>Not enough starts yet</Text></View>;
   }

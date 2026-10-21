@@ -58,7 +58,7 @@
  * Pure; __tests__/history.test.ts.
  */
 import { CHARGING_VOLTS, type Chemistry } from '../device/contract';
-import { currentOffsetBandA, counterTerms, type OffsetCal } from './bands';
+import { cdrCurveUncertainty, currentOffsetBandA, counterTerms, impliedCcaRange, type OffsetCal } from './bands';
 import { isChemistry } from './chemistry';
 import { currentCaveat, isZeroed, zeroDriftCaveat } from './currentCaveat';
 import { coveringAnnotations, type DqAnnotation } from './dataQuality';
@@ -69,7 +69,7 @@ import {
 } from './estimation';
 import { isImplausibleCurrentSample } from './plausibility';
 import { CRANK_R_SIGMA } from './provenance';
-import { qualify, type Cap, type Qualified, type Term, type Tier } from './qualifier';
+import { lowerTier, qualify, type Cap, type Qualified, type Term, type Tier } from './qualifier';
 import { qualifiedReading, type ReadingSource } from './ocvQuality';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
 import { LOG_GAP_S } from './restClock';
@@ -579,12 +579,17 @@ type BandAnswer = Qualified | NoBand;
 interface WindowBand { terms: Term[]; caps: Cap[]; constituents: Term[] }
 
 /** Term-by-term union (each id at its widest lo and hi; ids in only one kept): never narrower than either. */
-function unionTerms(x: readonly Term[], y: readonly Term[]): Term[] {
+/**
+ * The term-by-term union of two sides of a straddling hour: each term at its widest, and resolved only when
+ * BOTH sides resolved it (review round 3) - an unresolved term on either side keeps the union unresolved, so
+ * qualify's Confirmed-to-Good demotion is never lost. Exported for its unit test.
+ */
+export function unionTerms(x: readonly Term[], y: readonly Term[]): Term[] {
   const out = x.map((t) => ({ ...t }));
   for (const t of y) {
     const i = out.findIndex((u) => u.id === t.id);
     if (i < 0) out.push({ ...t });
-    else out[i] = { ...out[i], lo: Math.max(out[i].lo, t.lo), hi: Math.max(out[i].hi, t.hi) };
+    else out[i] = { ...out[i], lo: Math.max(out[i].lo, t.lo), hi: Math.max(out[i].hi, t.hi), resolved: out[i].resolved && t.resolved };
   }
   return out;
 }
@@ -1002,4 +1007,42 @@ export function sohHistoryCaption(
     parts.push(`${Math.round(spanDays)} days of cranks: a wear trend needs at least ${WEAR_MIN_SPAN_DAYS} days of overnight starts, which is also what the service-life figure waits for.`);
   }
   return parts.join(' ');
+}
+
+/* ------------------------------------------------------------------ *
+ * The crank screen's implied CCA (PRE-4, D49; B4.2 review rounds 2-3)
+ * ------------------------------------------------------------------ */
+
+/** The CCA range shown for one start, with the tier it is shown at. */
+export interface CrankCcaShown { lo: number; hi: number; point: number; tier: Tier; coldCapped: boolean }
+
+/**
+ * The implied-CCA range for one admitted start. ⚠️ IT CARRIES EVERY WIDTH THE R25 IT COMES FROM CARRIES:
+ * - R's own qualified range (rQ: repeatability, condition, the unverified shunt) - CCA goes as 1/R, so
+ *   R's high edge gives the low CCA and its low edge the high CCA;
+ * - the per-crank cold-curve width u = bands.cdrCurveUncertainty(tempC) (0 at 21 °C or warmer), applied
+ *   as R25 x (1 ± u) - the same ± r25·u the history screen's resistance whisker draws for this start
+ *   (sohEstimation.resistanceTrendPoints), so the range is never narrower than that interval;
+ * - the 0.35-0.50 rule-of-thumb derate (bands.impliedCcaRange).
+ * Below 21 °C (u > 0) the tier is capped Rough, as SOH_BOX caps the health figure outside the CDR curve's
+ * checked range. Null - no range - when R is withheld or unqualified, the temperature is missing or
+ * non-finite, or the low edge reaches zero (u >= 1).
+ */
+export function crankCcaShown(a: {
+  rOhm: number | null | undefined; r25Ohm: number | null | undefined; tempC: number | null | undefined; rQ: Qualified | null | undefined;
+}): CrankCcaShown | null {
+  const { rOhm, r25Ohm, tempC, rQ } = a;
+  if (rOhm == null || !(rOhm > 0) || r25Ohm == null || !(r25Ohm > 0) || tempC == null || !Number.isFinite(tempC)) return null;
+  if (!rQ || rQ.tier === 'withheld' || rQ.lo == null || rQ.hi == null || !Number.isFinite(rQ.lo) || !Number.isFinite(rQ.hi)) return null;
+  const u = cdrCurveUncertainty(tempC);
+  if (!Number.isFinite(u) || u < 0) return null;
+  const mOhm = rOhm * 1000;
+  const rHi = r25Ohm * (rQ.hi / mOhm) * (1 + u);
+  const rLo = r25Ohm * (rQ.lo / mOhm) * (1 - u);
+  const atHi = impliedCcaRange(rHi);
+  const atLo = rLo > 0 ? impliedCcaRange(rLo) : null;
+  const mid = impliedCcaRange(r25Ohm);
+  if (!atHi || !atLo || !mid) return null;
+  const coldCapped = u > 0 && lowerTier(rQ.tier, 'rough') !== rQ.tier;
+  return { lo: atHi.lo, hi: atLo.hi, point: mid.point, tier: u > 0 ? lowerTier(rQ.tier, 'rough') : rQ.tier, coldCapped };
 }

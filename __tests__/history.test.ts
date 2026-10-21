@@ -16,7 +16,7 @@ import {
 } from '../src/domain/estimation';
 import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
-  ROLLUP_MIN_ROWS, SOC_DOT_FILLED_TIERS, dotFilled, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, socHistory, socHistoryCaption, socHistoryHours,
+  ROLLUP_MIN_ROWS, SOC_DOT_FILLED_TIERS, crankCcaShown, dotFilled, unionTerms, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, socHistory, socHistoryCaption, socHistoryHours,
   sohHistory, sohHistoryCaption, sohTempGaps, type SocAnchor, type SocHistory, type SocHour,
 } from '../src/domain/history';
 import { chargeCalFromSnapshots } from '../src/domain/socCharge';
@@ -915,5 +915,64 @@ describe('the second real board, 7402 (cross-board refusal check; in-sample)', (
     expect(carRows.length).toBeGreaterThan(0);
     const carHours = new Set(carRows.map((s) => Math.floor(s.epoch_s / 3600) * 3600));
     expect(hours.filter((h) => carHours.has(h.hour_s)).every((h) => h.fault)).toBe(true);
+  });
+});
+
+describe('crankCcaShown: the crank screen\'s implied-CCA range (PRE-4; B4.2 review round 3; synthetic)', () => {
+  const { crankRTerms, cdrCurveUncertainty, impliedCcaRange } = require('../src/domain/bands');
+  const { qualify } = require('../src/domain/qualifier');
+  const { resistanceAt25C_Cdr } = require('../src/domain/estimation');
+  const rOhm = 0.0062;
+  const rQ = (() => { const b = crankRTerms(rOhm * 1000); return qualify('r_mohm', rOhm * 1000, b.terms, b.caps); })();
+  const at = (tempC: number) => crankCcaShown({ rOhm, r25Ohm: resistanceAt25C_Cdr(rOhm, tempC), tempC, rQ });
+
+  it('at 21 °C or warmer: R\'s range and the derate only, at R\'s tier', () => {
+    expect(rQ.tier).toBe('estimated');
+    const r25 = resistanceAt25C_Cdr(rOhm, 25);
+    const s = at(25)!;
+    expect(cdrCurveUncertainty(25)).toBe(0);
+    expect(s.lo).toBeCloseTo(impliedCcaRange(r25 * (rQ.hi / (rOhm * 1000))).lo, 9);
+    expect(s.hi).toBeCloseTo(impliedCcaRange(r25 * (rQ.lo / (rOhm * 1000))).hi, 9);
+    expect(s.tier).toBe('estimated');
+    expect(s.coldCapped).toBe(false);
+  });
+
+  it.each([10, 0, -20])('at %d °C: the range also carries the cold-curve width u, R25 x (1 ± u), and is capped Rough', (tempC) => {
+    const r25 = resistanceAt25C_Cdr(rOhm, tempC);
+    const u = cdrCurveUncertainty(tempC);
+    expect(u).toBeGreaterThan(0);
+    const m = rOhm * 1000;
+    const without = { lo: impliedCcaRange(r25 * (rQ.hi / m)).lo, hi: impliedCcaRange(r25 * (rQ.lo / m)).hi };
+    const s = at(tempC)!;
+    // Wider on both sides than R's range alone, by exactly the whisker's ± r25·u.
+    expect(s.lo).toBeCloseTo(without.lo / (1 + u), 9);
+    expect(s.hi).toBeCloseTo(without.hi / (1 - u), 9);
+    expect(s.lo).toBeLessThan(without.lo);
+    expect(s.hi).toBeGreaterThan(without.hi);
+    // Never narrower than the history whisker's R25 interval [r25(1-u), r25(1+u)] at R's own edges.
+    expect(s.hi).toBeGreaterThanOrEqual(impliedCcaRange(r25 * (1 - u) * (rQ.lo / m)).hi - 1e-9);
+    expect(s.tier).toBe('rough');
+    expect(s.coldCapped).toBe(true);
+  });
+
+  it('refuses (null) when R is withheld or unqualified, or the temperature is missing or non-finite', () => {
+    const r25 = resistanceAt25C_Cdr(rOhm, 25);
+    const withheld = { ...rQ, tier: 'withheld', value: null, lo: null, hi: null };
+    expect(crankCcaShown({ rOhm, r25Ohm: r25, tempC: 25, rQ: withheld })).toBeNull();
+    expect(crankCcaShown({ rOhm, r25Ohm: r25, tempC: 25, rQ: null })).toBeNull();
+    expect(crankCcaShown({ rOhm, r25Ohm: r25, tempC: null, rQ })).toBeNull();
+    expect(crankCcaShown({ rOhm, r25Ohm: r25, tempC: NaN, rQ })).toBeNull();
+    expect(crankCcaShown({ rOhm, r25Ohm: null, tempC: 25, rQ })).toBeNull();
+  });
+});
+
+describe('unionTerms: a straddling hour\'s two sides (B4.2 review round 3; synthetic)', () => {
+  const term = (id: string, lo: number, hi: number, resolved: boolean): any => ({ id, label: id, kind: 'sigma', lo, hi, resolved });
+  it('each term at its widest, and resolved only when both sides resolved it', () => {
+    const u = unionTerms([term('a', 1, 2, true), term('b', 3, 1, true)], [term('a', 2, 1, false), term('c', 1, 1, false)]);
+    expect(u).toEqual([term('a', 2, 2, false), term('b', 3, 1, true), term('c', 1, 1, false)]);
+    // Either order: an unresolved side keeps the union unresolved.
+    expect(unionTerms([term('a', 2, 1, false)], [term('a', 1, 2, true)])).toEqual([term('a', 2, 2, false)]);
+    expect(unionTerms([term('a', 2, 1, true)], [term('a', 1, 2, true)])).toEqual([term('a', 2, 2, true)]);
   });
 });

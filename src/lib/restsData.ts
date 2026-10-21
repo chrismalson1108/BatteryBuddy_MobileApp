@@ -85,7 +85,9 @@ export async function loadRestsQualified(
     } catch { voltsCalibrated = false; }
   }
   const rests = buildRests({
-    log, board, stored, reads, tempInvalidAt: judge,
+    // The fail-closed wrapper, not the raw judge (review round 3): when the annotations cannot be read, every
+    // Best is refused here too, as the screen's own tempValidAt refuses - never a conversion nobody judged.
+    log, board, stored, reads, tempInvalidAt,
     ...(opts.chemistry !== undefined ? { quality: { chemistry: opts.chemistry, voltsCalibrated } } : {}),
   });
   return { rests, tempValidAt: (e, t) => !tempInvalidAt(e, t), tempInvalidAt, voltsCalibrated, tempRows, annotations };

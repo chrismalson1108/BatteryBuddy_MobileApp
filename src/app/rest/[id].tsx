@@ -14,7 +14,7 @@ import {
 } from '../../domain/restReadings';
 import { loadRestsQualified, type QualifiedRests } from '../../lib/restsData';
 import { projectionsForRests } from '../../domain/ocvProjection';
-import { hoursAfterStopText, restChargeHint, restSocQ, restTierPill } from '../../ui/restTier';
+import { hoursAfterStopText, restChargeHint, restChargeText, restSocQ, restTierPill } from '../../ui/restTier';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { Body, Caption, Card, Divider, EmptyState, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { RestCurveChart } from '../../ui/charts';
@@ -83,6 +83,10 @@ export default function RestDetailScreen() {
   const tempValidAt = loaded?.tempValidAt ?? (() => false);
   const qctx = { voltsCalibrated: loaded?.voltsCalibrated ?? false, chem };
   const bestQ = restSocQ(best);
+  // Review round 3: the figure is the qualifier's own display (displayText, D2 / B1.5) - '≈' on Estimated
+  // and Rough, Rough to the nearest 5 % - the same text the rests list shows (restChargeText). Null when
+  // settling, withheld or unqualified.
+  const bestText = restChargeText(best);
   const bestPill = restTierPill(best);
   // B3.1's single rest clock: the time since the stop the log saw; with no log, the board's own rest count.
   const bestWhen = !best ? null : best.parkedS != null ? hoursAfterStopText(best.parkedS, rest.engineOff)
@@ -190,8 +194,8 @@ export default function RestDetailScreen() {
                     no number where the qualifier withholds one. */}
                 <Stat
                   label="Implies"
-                  value={best.kind !== 'settling' && bestQ && bestQ.tier !== 'withheld' && bestQ.value != null ? Math.round(bestQ.value).toString() : '—'}
-                  unit={best.kind !== 'settling' && bestQ && bestQ.tier !== 'withheld' && bestQ.value != null ? '%' : undefined}
+                  value={bestText != null ? bestText.replace(/%$/, '') : '—'}
+                  unit={bestText != null ? '%' : undefined}
                   hint={best.kind === 'settling' ? 'still settling - reads high'
                     : !best.tempValid ? (best.pctWithheld ?? 'temperature not measured')
                     : bestQ ? (restChargeHint(best) ?? 'charge')

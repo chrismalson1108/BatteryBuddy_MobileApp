@@ -203,7 +203,7 @@ export default function TripsScreen() {
               <Row style={{ justifyContent: 'space-between' }}>
                 <View>
                   <Caption>Net charge</Caption>
-                  <Body style={{ color: bandsBy[trip.id]?.netVerdict === 'unknown' || (bandsBy[trip.id]?.currentExcludedBy.length ?? 0) > 0 ? t.textDim : trip.netAh >= 0 ? t.good : t.bad }}>
+                  <Body style={{ color: !bandsBy[trip.id] || bandsBy[trip.id].netVerdict === 'unknown' || bandsBy[trip.id].currentExcludedBy.length > 0 ? t.textDim : bandsBy[trip.id].netVerdict === 'in' ? t.good : t.bad }}>
                     {trip.netAh >= 0 ? '+' : ''}{fmtChargeAh(trip.netAh, bandsBy[trip.id]?.calApplied.zeroed === true)} Ah
                   </Body>
                   {bandsBy[trip.id] ? <Caption>{bandText(bandsBy[trip.id].net, 'Ah')}</Caption> : null}

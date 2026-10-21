@@ -20,6 +20,7 @@ import { crankRTerms, impliedCcaRange } from '../../domain/bands';
 import { CCA_DERATE } from '../../domain/sohReference';
 import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
+import { crankCcaShown } from '../../domain/history';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
@@ -215,17 +216,11 @@ export default function CrankDetailScreen() {
   const ccaRange = r25 != null ? impliedCcaRange(r25) : null;
   // R in mΩ with its qualifier (crank repeatability and condition; the shunt is unverified: Estimated at best).
   const rQ: Qualified | null = r && sound ? (() => { const b = crankRTerms(r * 1000); return qualify('r_mohm', r * 1000, b.terms, b.caps); })() : null;
-  // ⚠️ THE CCA RANGE CARRIES R'S OWN RANGE TOO (B4.2 review round 2). The derate's spread alone left out the
-  // repeatability, condition and unverified-shunt terms that make R Estimated: the range is the derate's 0.35-0.50
-  // at R's high edge to its low edge (CCA goes as 1/R), and it is shown with R's tier. R withheld: no range.
-  const ccaShown = (() => {
-    if (ccaRange == null || r25 == null || !r || !rQ || rQ.tier === 'withheld' || rQ.lo == null || rQ.hi == null) return null;
-    const mOhm = r * 1000;
-    const atHi = impliedCcaRange(r25 * (rQ.hi / mOhm));
-    const atLo = rQ.lo > 0 ? impliedCcaRange(r25 * (rQ.lo / mOhm)) : null;
-    if (!atHi || !atLo) return null;
-    return { lo: atHi.lo, hi: atLo.hi, point: ccaRange.point, tier: rQ.tier };
-  })();
+  // ⚠️ THE CCA RANGE CARRIES R'S OWN RANGE TOO (B4.2 review round 2), AND THE COLD-CURVE WIDTH (round 3). The
+  // derate's spread alone left out the repeatability, condition and unverified-shunt terms that make R Estimated,
+  // and the per-crank cold-curve width u_i the history whisker draws for the same start. history.crankCcaShown
+  // takes all three; below 21 °C it is shown Rough. R withheld: no range.
+  const ccaShown = ccaRange != null ? crankCcaShown({ rOhm: r, r25Ohm: r25, tempC: event.tempC, rQ }) : null;
   const refusalText = refusal ? measurementRefusalHint(refusal).replace(/ Shown so you can see the measurement.*$/, '') : null;
   const chartW = width - space.lg * 4;
 
@@ -417,7 +412,7 @@ export default function CrankDetailScreen() {
               <KeyValue
                 k="Implied cranking ability"
                 v={ccaShown != null
-                  ? `${Math.floor(ccaShown.lo / 5) * 5}–${Math.ceil(ccaShown.hi / 5) * 5} CCA (≈ ${Math.round(ccaShown.point / 5) * 5} CCA at the ${CCA_DERATE} rule-of-thumb derate) - ${tierWord(ccaShown.tier)}, as R is`
+                  ? `${Math.floor(ccaShown.lo / 5) * 5}–${Math.ceil(ccaShown.hi / 5) * 5} CCA (≈ ${Math.round(ccaShown.point / 5) * 5} CCA at the ${CCA_DERATE} rule-of-thumb derate) - ${tierWord(ccaShown.tier)}${ccaShown.coldCapped ? ', as below 21 °C the cold curve was never checked against data' : ', as R is'}`
                   : ccaRange != null ? 'not while the resistance\'s own range is withheld'
                   : event.tempC == null || event.tempFrozen ? 'not without a temperature'
                     : refusal === undefined ? '…' : 'not from a start the health figure refuses'}
@@ -442,6 +437,7 @@ export default function CrankDetailScreen() {
                 The resistance is normalised to 25 °C on the CDR temperature curve. A new battery with that resistance
                 would be rated in the range shown, from the rule-of-thumb derate of 0.35 to 0.50 across the resistance's
                 own range - an indication, not a load test. The trend across many starts is what the health estimate leans on.
+                {ccaShown?.coldCapped ? ' Below 21 °C that curve was never checked against data, so the range also carries its width (as each start\'s whisker on the health chart does) and is shown Rough.' : ''}
               </Caption>
             </>
           ) : null}
