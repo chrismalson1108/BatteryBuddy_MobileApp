@@ -11,10 +11,16 @@
  *
  * Every real-data number here is an IN-SAMPLE REGRESSION PIN on 733a (fixture
  * 441d644f733a_20260929_20261020, true clock), not accuracy evidence.
+ *
+ * Baseline mode (C21) on a checkout without B1.6 (main 5fb267f) skips the suite: these rules are B1.6's,
+ * and there the replay mirrors main, which has none of them. Outside baseline mode a missing B1.6 entry
+ * point throws while the suite is collected, so the gate fails (tempValidityEntries, adapters.need).
  */
+import { baselineMode } from '../../test-support/backtest/adapters';
 import { loadFixture } from '../../test-support/backtest/load';
 import {
-  replayAt, replayChargeHourly, replaySohAtEachCrank, replayTempGate, replayTempValidAt, viewAnnotations,
+  replayAt, replayChargeHourly, replaySohAtEachCrank, replayTempGate, replayTempValidAt, tempValidityEntries,
+  viewAnnotations, type ChargeHour,
 } from '../../test-support/backtest/replay';
 
 const F733 = '441d644f733a_20260929_20261020';
@@ -23,7 +29,9 @@ const FREEZE_HOUR = 1792321200;
 /** The fixture's TEMP_INVALID lead-up start: the app's seed (board 1792320845) + the 261 s clock shift. */
 const LEAD_UP_TRUE_S = 1792321106;
 
-describe('replay temperature validity (B1.6 x B1.2)', () => {
+const suite = baselineMode() && tempValidityEntries() == null ? describe.skip : describe;
+
+suite('replay temperature validity (B1.6 x B1.2)', () => {
   const fx = loadFixture(F733);
   const last = fx.samples[fx.samples.length - 1].epoch_s;
 
@@ -51,6 +59,19 @@ describe('replay temperature validity (B1.6 x B1.2)', () => {
     expect(replayTempGate(replayAt(fx, FREEZE_HOUR - 24 * 3600), []).valid).toBe(true);
   });
 
+  it('an open annotation closes the gate from its start, newer than the newest row or with no log at all, as liveTempGate does (synthetic)', () => {
+    const tS = last + 3600;
+    const view = replayAt(fx, tS);
+    const seed = viewAnnotations(fx, tS).find((a) => a.kind === 'TEMP_FROZEN')!;
+    // Begun after the newest logged row but by tS: a phone at tS holds it, and liveTempGate counts an open
+    // annotation without a from_s bound.
+    const after = { ...seed, from_s: last + 60, to_s: null };
+    expect(replayTempGate(view, [after])).toEqual({ valid: false, sinceS: last + 60 });
+    expect(replayTempGate({ ...view, log: [] }, [after])).toEqual({ valid: false, sinceS: last + 60 });
+    // A closed one still has to cover the newest row (no log here, so the frozen-run rule cannot close it).
+    expect(replayTempGate({ ...view, log: [] }, [{ ...after, to_s: last + 120 }]).valid).toBe(true);
+  });
+
   it('a stuck reading is refused per reading as tempValidAt refuses it, a pre-freeze one is not', () => {
     const view = replayAt(fx, last);
     const anns = viewAnnotations(fx, last);
@@ -65,7 +86,9 @@ describe('replay temperature validity (B1.6 x B1.2)', () => {
   });
 
   describe.each(['connected', 'disconnected'] as const)('replayChargeHourly %s', (mode) => {
-    const hours = replayChargeHourly(fx, mode);
+    // In beforeAll, not at collection: a skipped suite (baseline mode on main) must not replay at all.
+    let hours: ChargeHour[] = [];
+    beforeAll(() => { hours = replayChargeHourly(fx, mode); });
 
     it('no percentage from a temperature nobody measured once the sensor stopped', () => {
       const frozen = hours.filter((h) => h.t >= FREEZE_HOUR);
@@ -102,6 +125,27 @@ describe('replay temperature validity (B1.6 x B1.2)', () => {
       // Observed: connected 307 measured hours, disconnected 328 over the whole fixture, all before the freeze.
       expect(pre.filter((h) => h.figure.kind === 'measured' && h.state?.anchored).length).toBeGreaterThan(200);
     });
+  });
+
+  it('before the first hour\'s gate the live count is held: no re-anchor until a sync has judged the log (in-sample pin)', () => {
+    // store.ts gateUnjudged: frames before the first refreshTempGate step with holdCorrection (counted, no
+    // OCV pull, no re-anchor). The replay's first hour is that first sync, so every row before it - here
+    // almost sixteen days of rests, 09-29 to 10-15 11:00Z - re-anchors nothing. Mutation-checked: with
+    // replay.ts's holdCorrection forced false, the first assertion on `anchored` fails.
+    const fromS = FREEZE_HOUR - 3 * 86400;
+    const mid = replayChargeHourly(fx, 'connected', { fromS, toS: fromS + 6 * 86400 });
+    expect(mid[0].t).toBe(fromS);
+    expect(mid[0].state).not.toBeNull();
+    expect(mid[0].state!.anchored).toBe(false);
+    expect(mid[0].figure.kind).not.toBe('measured');
+    // Control: the whole-fixture replay was anchored at that same hour, so the rows before it do carry
+    // rests that re-anchor once the gate is judged (a replay that dropped holdCorrection anchors here).
+    const whole = replayChargeHourly(fx, 'connected', { toS: fromS });
+    const same = whole[whole.length - 1];
+    expect(same.t).toBe(fromS);
+    expect(same.state!.anchored).toBe(true);
+    // And once judged, the mid-fixture replay anchors on its own at a later rest.
+    expect(mid.some((h) => h.state?.anchored)).toBe(true);
   });
 
   it('the health replay marks the cranks markFrozenTemps marks: #85-95, inside the seeded TEMP_FROZEN (in-sample pin)', () => {

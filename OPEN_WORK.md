@@ -69,6 +69,17 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   qualifier, built on `counterTerms`, must carry that cap until the next
   re-anchor. It must not follow `SocState.tempValid`, which describes the
   current frame.
+- **B3.2 / B4.4: during a freeze a newer unconvertible rest hides the capped
+  count.** `chargeFigure` (socEstimation.ts) lets the home screen's last rest
+  outrank an anchored count whenever the rest is newer than the anchor. B1.6
+  sends that rest with `tempC` null when its temperature is not a
+  measurement. So during 733a's freeze a connected phone shows "not computed"
+  (temperature not measured), not the "Rough - temperature unavailable" count
+  it holds. That is the safe direction, and the card says why. **B3.2**
+  decides whether a rest that cannot be converted should still outrank a
+  count. If it should not, the count must keep its Rough cap. **B4.4**'s
+  alert replay must score alerts from the SocState, as `alerts.ts` reads it,
+  never from the figure's kind: a "not computed" card is not a missing count.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
