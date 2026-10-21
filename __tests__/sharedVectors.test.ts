@@ -107,8 +107,9 @@ describe('ocvWindowVectors: the board\'s own 12 readings, 20 refused triples, an
     }
     // ⚠️ FOUND HERE, NOT FIXED HERE: the board's fitted value (10-07, 12.7351 V) is 0.90 mV from the same
     // formula in double on its own float32 windows. Estimate.h ocvExtrapolate works in float32, and
-    // v0*v2 - v1^2 (about 162 V^2, float ulp 1.5e-5) over a 3.7 mV denominator carries millivolts of rounding.
-    // The verdict is the same on both sides; the published value is not bit-identical. Pinned as found.
+    // v0*v2 - v1^2 (about 162 V^2, float ulp 1.5e-5) over a 3.7 mV denominator carries ~1 mV of rounding. The
+    // published value is exactly the board's float32 order (fused (v0*v2) - v1*v1), bit for bit - pinned in
+    // the parity block below. The verdict is the same on both sides; the value differs by that rounding.
     expect(fittedDiff).toHaveLength(1);
     expect(fittedDiff[0] * 1000).toBeCloseTo(0.899, 2);
   });
@@ -207,6 +208,13 @@ describe('the firmware decides in float32: the app/firmware parity report', () =
   // v0*v2 - (v1*v1); fused (v0*v2) - v1*v1), computed in double (a product of two floats is exact there, and one
   // rounding to float reproduces the float operation). The same classification runs in C++ in the firmware's
   // test/ocvwindows_vectors.cpp and pins the same sets. The app's verdicts (double) are not changed by this.
+  //
+  // ⚠️ "UNDECIDABLE" IS ABOUT HOST BUILDS, NOT THE BOARD. The board's compiler emits one order: order 2, fused
+  // (v0*v2) - v1*v1. The 0.34.0 ELF's ocvw::Windows::evaluate disassembles to `mul.s f0,f2,f3` (v0*v2) then
+  // `msub.s f0,f1,f1` (minus v1^2, fused) then a correctly rounded software divide, and the board's own
+  // published 10-07 fit is order 2 bit for bit (pinned below). Host test builds compile order 0 (x86) or order 1
+  // (Apple clang), so only they can refuse a triple the board fits. BOARD_ORDER models the board itself.
+  const BOARD_ORDER = 2;
   const f = Math.fround;
   const extF = (v0: number, v1: number, v2: number, mode: number) => {
     const den = f(f(v0 - 2 * v1) + v2);
@@ -237,30 +245,68 @@ describe('the firmware decides in float32: the app/firmware parity report', () =
   };
   const meanF = (sumMv: number, n: number) => f(sumMv / (n * 1000));
 
-  it('the 96 real triples: 95 decided identically by every float32 order and the app; 1 undecidable in float32', () => {
+  const boardWordOf = (v: number[]) => wordF(v[0], v[1], v[2], extF(v[0], v[1], v[2], BOARD_ORDER));
+
+  it('the board\'s order is pinned by its own output: the published 10-07 fit is order 2 bit for bit', () => {
+    const b = WINDOWS.boardReadings.find((x: { epoch: number }) => x.epoch === 1791338120);
+    expect([b.method, b.verdict, b.voltsF32]).toEqual([1, 'fitted', '0x414bc305']);
+    const v = [b.v0F32, b.v1F32, b.v2F32].map(fromF32hex);
+    const pub = fromF32hex(b.voltsF32);
+    expect(extF(v[0], v[1], v[2], BOARD_ORDER)).toBe(pub);
+    expect(extF(v[0], v[1], v[2], 0)).toBe(fromF32hex('0x414bc8a4'));   // plain: not what the board sent
+    expect(extF(v[0], v[1], v[2], 1)).toBe(fromF32hex('0x414bc4f6'));   // fused v0*v2 - (v1*v1): not either
+  });
+
+  it('on the BOARD\'s order all 96 real triples get the app\'s word (96/96, zero board/app mismatches)', () => {
+    const mism: number[] = [];
+    const tally: Record<string, number> = {};
+    for (const r of STRETCHES.rows as { q0: number; n: number[]; sumMv: number[]; verdict: string }[]) {
+      const w = boardWordOf(r.sumMv.map((s, i) => meanF(s, r.n[i])));
+      tally[w] = (tally[w] ?? 0) + 1;
+      if (w !== r.verdict) mism.push(r.q0);
+    }
+    expect(mism).toEqual([]);
+    expect(tally).toEqual({ 'refused:not-slowing': 61, 'refused:first-step': 12, 'refused:speeding-up': 8,
+      'refused:turned': 3, settled: 10, fitted: 2 });
+  });
+
+  it('host portability: 95 real triples decided identically by every float32 order; 1 is not, and the board fits it', () => {
     const j = STRETCHES.rows.map((r: { q0: number; n: number[]; sumMv: number[]; verdict: string }) =>
       ({ q0: r.q0, ...judge(r.sumMv.map((s, i) => meanF(s, r.n[i])), r.verdict) }));
     expect(j.filter((x: { kind: string }) => x.kind === 'agree')).toHaveLength(95);
     expect(j.filter((x: { kind: string }) => x.kind === 'disagree')).toEqual([]);
-    // 10-02 04:50Z: d1 +17.76 mV, d2 +0.56 mV, so the exact fit is V2 + 0.018 mV. The app fits it; a float32
-    // build may refuse it as wrong-side (the host builds do). The one real row the two sides may decide apart.
+    // 10-02 04:50Z: d1 +17.76 mV, d2 +0.56 mV, so the exact fit is V2 + 0.018 mV, inside float32's ~1 mV.
+    // Order 2 (the board) gives V2 + 0.39 mV and fits it, as the app does; orders 0 and 1 give V2 - 0.03 and
+    // V2 - 0.40 mV and refuse it as wrong-side, so x86 and Apple-clang HOST builds refuse it. The board does not.
     expect(j.filter((x: { kind: string }) => x.kind === 'undecidable').map((x: { q0: number }) => x.q0)).toEqual([1790916617]);
     const r = STRETCHES.rows.find((x: { q0: number }) => x.q0 === 1790916617);
     expect((ocvExtrapolate(...(r.v as [number, number, number])) - r.v[2]) * 1000).toBeCloseTo(0.018, 3);
+    const v = r.sumMv.map((s: number, i: number) => meanF(s, r.n[i]));
+    expect((extF(v[0], v[1], v[2], BOARD_ORDER) - v[2]) * 1000).toBeCloseTo(0.391, 2);
+    expect(boardWordOf(v)).toBe('fitted');
+    expect([0, 1].map((m) => wordF(v[0], v[1], v[2], extF(v[0], v[1], v[2], m)))).toEqual(['refused:wrong-side', 'refused:wrong-side']);
   });
 
-  it('the board\'s 12 readings and the 20 refused triples: every one decided identically', () => {
+  it('the board\'s 12 readings and the 20 refused triples: every one decided identically, and so on the board\'s order', () => {
     for (const b of WINDOWS.boardReadings) {
       expect(judge([b.v0F32, b.v1F32, b.v2F32].map(fromF32hex), b.verdict).kind).toBe('agree');
+      expect(boardWordOf([b.v0F32, b.v1F32, b.v2F32].map(fromF32hex))).toBe(b.verdict);
     }
-    for (const r of WINDOWS.refused) expect(judge(r.sumMv.map((s: number, i: number) => meanF(s, r.n[i])), r.verdict).kind).toBe('agree');
+    for (const r of WINDOWS.refused) {
+      const v = r.sumMv.map((s: number, i: number) => meanF(s, r.n[i]));
+      expect(judge(v, r.verdict).kind).toBe('agree');
+      expect(boardWordOf(v)).toBe(r.verdict);
+    }
   });
 
-  it('the drain grid in float32: 8 undecidable, 2 refused by every order, and the property fails once (group 30/1/76)', () => {
+  it('the drain grid in float32: 8 undecidable, 2 refused by every order, the property fails once (group 30/1/76); on the board\'s order 5 refused that the app fits', () => {
     const g = WINDOWS.drain;
     const und: string[] = [];
     const dis: string[] = [];
     const groups = new Map<string, { x: number; refused: boolean }[]>();
+    const boardDis: string[] = [];
+    const undOnBoard: string[] = [];
+    const boardGroups = new Map<string, { x: number; refused: boolean; id: string }[]>();
     for (const p of g.points) {
       const v: number[] = [];
       for (const [a, b] of [[300, 1500], [1500, 2700], [2700, 3900]]) {
@@ -273,8 +319,11 @@ describe('the firmware decides in float32: the app/firmware parity report', () =
       }
       const key = `${p.ampMv}/${p.sign}/${p.slopeDeciMvPerPct}`;
       const id = `${key}/${p.drainMa}/${p.capacityAh}`;
+      const bw = boardWordOf(v);
+      if (bw !== p.verdict) boardDis.push(id);
+      boardGroups.set(key, [...(boardGroups.get(key) ?? []), { x: p.drainMa / p.capacityAh, refused: bw.startsWith('refused'), id }]);
       const jj = judge(v, p.verdict);
-      if (jj.kind === 'undecidable') { und.push(id); continue; }
+      if (jj.kind === 'undecidable') { und.push(id); undOnBoard.push(`${id} ${bw}`); continue; }
       if (jj.kind === 'disagree') dis.push(id);
       groups.set(key, [...(groups.get(key) ?? []), { x: p.drainMa / p.capacityAh, refused: jj.word!.startsWith('refused') }]);
     }
@@ -290,6 +339,29 @@ describe('the firmware decides in float32: the app/firmware parity report', () =
       }
     }
     expect(violations).toEqual(['30/1/76']);
+
+    // ON THE BOARD'S ORDER (SYNTHETIC; no real triple involved - the 96 agree above). The 8 host-undecidable
+    // points are decided: 5 fitted as the app, 3 refused wrong-side (the fit lands 0.18-0.95 mV below V2 on a
+    // rising curve whose exact fit is 0.0002-1.04 mV above it). With the 2 every order refuses, the board
+    // refuses 5 drain points the app fits, all on the rising A = 30 mV shape and all in the safe direction
+    // (refused, never published), and more-drain-only-refuses fails on the board in groups 30/1/76 and 30/1/105.
+    expect(undOnBoard).toEqual(['30/1/76/100/50 fitted', '30/1/76/300/35 refused:wrong-side',
+      '30/1/105/50/35 refused:wrong-side', '30/1/105/50/100 fitted', '30/1/105/300/35 refused:wrong-side',
+      '30/1/105/300/100 fitted', '10/-1/76/300/50 fitted', '10/-1/105/100/35 fitted']);
+    expect(boardDis).toEqual(['30/1/76/300/35', '30/1/76/300/100', '30/1/105/50/35', '30/1/105/300/35', '30/1/105/300/50']);
+    for (const id of boardDis) {
+      const p = g.points.find((q: Record<string, number>) => `${q.ampMv}/${q.sign}/${q.slopeDeciMvPerPct}/${q.drainMa}/${q.capacityAh}` === id);
+      expect(p.verdict).toBe('fitted');   // the board never publishes what the app refuses
+    }
+    const boardViolations: string[] = [];
+    for (const ps of boardGroups.values()) {
+      let refusedYet = false;
+      for (const q of [...ps].sort((a, b) => a.x - b.x)) {
+        if (refusedYet && !q.refused) boardViolations.push(q.id);
+        refusedYet = refusedYet || q.refused;
+      }
+    }
+    expect(boardViolations).toEqual(['30/1/76/300/50', '30/1/105/100/50', '30/1/105/100/35', '30/1/105/300/100']);
   });
 });
 
@@ -436,8 +508,12 @@ describe('railSliceVectors: true 10-18 02:56:30-02:58:30Z', () => {
     expect(as).toBe(0);
   });
 
-  it('trips.deriveTrips over the slice integrates 0 A.s (no charging run: the rail rows are at rest voltage)', () => {
+  it('trips.deriveTrips finds no trip in the slice, so it integrates 0 A.s (NOT evidence that rail rows are excluded)', () => {
+    // ⚠️ VACUOUS AS AN EXCLUSION TEST: the slice holds no charging run (the rail rows sit at rest voltage), so
+    // deriveTrips opens no trip and would report 0 A.s even if it counted rail rows. It pins only that no trip
+    // appears. The real acceptance - 0 A.s in the coulomb counter - is the stepSoc it.todo below (B3.2).
     const trips = deriveTrips('441d644f733a', rows.map((r) => ({ epoch_s: r.t, volts: r.mv / 1000, amps: r.da / 10, temp_c: null, soc: null })), []);
+    expect(trips).toEqual([]);
     expect(trips.reduce((s, t) => s + t.chargeAs + t.dischargeAs, 0)).toBe(0);
   });
 

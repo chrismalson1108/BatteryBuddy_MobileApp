@@ -186,6 +186,10 @@ describe('what the guard refuses after a drive (why it stays exactly as it is, D
   const post = ROWS.filter((r) => r.postDrive);
   const refused = post.filter((r) => r.verdict.startsWith('refused'));
 
+  it('postDrive (not hashed) is exactly what the hashed engineStopS and q0 say: q0 - engineStopS <= 600 s', () => {
+    for (const r of ROWS) expect(r.postDrive).toBe(r.engineStopS != null && r.q0 - r.engineStopS <= 600);
+  });
+
   it('the first stretch after a drive is refused 35 of 37 times', () => {
     expect(post).toHaveLength(37);
     expect(refused).toHaveLength(35);
@@ -209,21 +213,34 @@ describe('what the guard refuses after a drive (why it stays exactly as it is, D
     expect(Math.min(...mv)).toBeCloseTo(129.744, 2);
     expect(Math.max(...mv)).toBeCloseTo(412.526, 2);
     expect(median(mv)).toBeCloseTo(208.144, 2);
-    // The eleventh: the formula itself says 8.70 V (a negative curvature), which the board's
-    // ocvExtrapolate replaces with V2 - and then refuses as not-slowing.
+    // The eleventh: a near-linear fall (k = 0.999, second difference 0.008 mV), so the formula's asymptote lands
+    // 4.05 V below V2 at 8.70 V, which the board's ocvExtrapolate replaces with V2 - and then refuses as
+    // not-slowing.
     const out = checked.filter((r) => !inBand.includes(r));
     expect(out.map((r) => r.q0)).toEqual([1790644338]);
     expect(formula(out[0].v)).toBeCloseTo(8.7018, 3);
     expect(ocvExtrapolate(...out[0].v)).toBe(out[0].v[2]);
   });
 
-  it('of all 35, the raw formula sits above V2 on 28 (the other 7 have curvature the wrong way, k > 1)', () => {
+  it('of all 35, the raw formula sits above V2 on 28; the other 7 fall and decelerate too slowly (0.70 < k < 1), their formula is below V2 on the right side, and only the 0.70 cap refuses them', () => {
     const below = refused.filter((r) => !(formula(r.v) > r.v[2]));
     expect(refused.length - below.length).toBe(28);
     expect(below.map((r) => r.q0)).toEqual([
       1790644338, 1790703843, 1791074114, 1791560967, 1791581775, 1791989711, 1791995690,
     ]);
-    for (const r of below) expect(Math.abs(r.v[2] - r.v[1]) / Math.abs(r.v[1] - r.v[0])).toBeGreaterThan(0.70);
+    // ⚠️ THESE 7 ARE WHAT A LOOSER CAP WOULD PUBLISH (D46). Monotone falling, decelerating (k 0.726-0.999), the
+    // formula 35 mV to 4.05 V below V2 - the right side of a falling curve - so the shape tests pass and only
+    // kMaxDecayRatio = 0.70 stands between them and a published reading.
+    for (const r of below) {
+      const d1 = r.v[1] - r.v[0];
+      const d2 = r.v[2] - r.v[1];
+      expect(d1).toBeLessThan(0);
+      expect(d2).toBeLessThan(0);
+      const k = Math.abs(d2) / Math.abs(d1);
+      expect(k).toBeGreaterThan(0.70);
+      expect(k).toBeLessThan(1);
+      expect(r.verdict).toBe('refused:not-slowing');
+    }
   });
 });
 
