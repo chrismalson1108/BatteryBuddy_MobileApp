@@ -77,10 +77,35 @@ export const STARTER_CLIP_A = 1200;
  * them from the committed fixture.
  */
 export const STARTER_REF = Object.freeze({ vRestV: 12.622, rBattOhm: 0.005256 });
-/** The firmware's clip test (Sampler.cpp kAdcClipCounts 8,380,000 of 2^23 counts at ±1,200 A full scale). */
+/**
+ * The firmware's clip test (Sampler.cpp kAdcClipCounts 8,380,000 of 2^23 counts at ±1,200 A full scale), as
+ * on 0.31-0.33, for every firmware label. FORWARD WORK (B4.8): plan B4.7 adds a pre-trigger clip near 0.98 ×
+ * full scale (about 1,175 A) on 0.34.0+; once that firmware exists, make this depend on the firmware and
+ * record it in the truth.
+ */
 export const ADC_CLIP_A = (STARTER_CLIP_A * 8380000) / 8388608;
 /** Firmware CrankGate.h kMinCrankVminV: a record whose v_min is below it is refused (ImpossibleVmin). */
 export const CRANK_VMIN_GATE_V = 4.0;
+/** Firmware CrankGate.h kMaxCrankRestV: a record whose (finite) v_rest is above it is refused (EngineRunning). */
+export const CRANK_MAX_REST_V = 13.0;
+/** Firmware CrankGate.h kMinCrankAmps: a record whose |i_at_vmin| is below it is refused (NoStarter). */
+export const CRANK_MIN_AMPS = 50.0;
+
+/** Why the firmware refuses a finished crank record; null when it records it. */
+export type CrankGateReject = 'no-starter' | 'engine-running' | 'vmin-below-firmware-gate';
+
+/**
+ * Firmware CrankGate.h crank::gate() on the numbers the board would hold: the LOGGED current at v_min, the
+ * logged v_rest and v_min. The tests run in the firmware's order and the FIRST failing one is the reason
+ * (NoStarter, then EngineRunning, then ImpossibleVmin). The NaN handling is the firmware's: a non-finite
+ * v_rest is not refused, a non-finite v_min or current is. The generator's values are always finite.
+ */
+export function crankGate(iAtVminA: number, vRestV: number, vMinV: number): CrankGateReject | null {
+  if (!(Math.abs(iAtVminA) >= CRANK_MIN_AMPS)) return 'no-starter';
+  if (Number.isFinite(vRestV) && vRestV > CRANK_MAX_REST_V) return 'engine-running';
+  if (!Number.isFinite(vMinV) || vMinV < CRANK_VMIN_GATE_V) return 'vmin-below-firmware-gate';
+  return null;
+}
 
 const shortWake = (rng: Rng, atH: number): LoadEvent => {
   const a = rng.uniform(0.5, 0.8);

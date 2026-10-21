@@ -17,7 +17,8 @@
  *   the condition term shared by back-to-back restarts; I = v_rest / (R + R_load), the starter a load
  *   calibrated so the plan's displacement formula holds at 733a's battery (vehicle.ts header); v_min =
  *   v_rest − I × R. A current at the ADC's full scale is logged clipped at 1,200 A with CURRENT_CLIPPED, and a
- *   v_min under the firmware's 4.0 V gate leaves no record (truth.unrecordedCranks). Repeatability (1.22 %)
+ *   crank the firmware's CrankGate.h refuses (vehicle.ts crankGate: v_rest above 13.0 V, EngineRunning, or
+ *   v_min under 4.0 V, ImpossibleVmin) leaves no record (truth.unrecordedCranks). Repeatability (1.22 %)
  *   is empirical; the +4.8 % soaked step is the plan's spec number (a raw-R, all-revision mean contrast, not
  *   a within-capture one); the condition σ (1.24 %) is an ASSUMPTION tuned so the twin lands on the plan's
  *   POOLED 2.6 % CV, which on 733a includes the 0.29 capture step a twin does not simulate - so a twin's
@@ -36,7 +37,8 @@
  *   and most of the rest over two minutes).
  * - Charge acceptance while driving: I = clamp((V_alt − OCV_eq) / R_acc, 0, 60 A), R_acc = 0.018 Ω × (50 Ah /
  *   Ah) / (1 − SoC): about 10 A at 90 % and 2 A at 98 % on a 50 Ah battery at 14.4 V.
- * - A crank the board does not record (v_min under the 4.0 V gate; it would brown out near there too) still
+ * - A crank the board does not record (v_min under the 4.0 V gate, where it would brown out too; or v_rest
+ *   above 13.0 V, which a hot restart on a full AGM battery reaches through its surface charge) still
  *   happens physically: its charge is taken, the drive runs, and no seq is used. The board's reboot is NOT
  *   simulated (ASSUMPTION); truth.unrecordedCranks lists every such crank so a consumer can count or exclude.
  * - The board's published SoC (samples.soc) is not simulated: it is null. No estimator rows, no OCV rows,
@@ -73,8 +75,8 @@ import {
   type ThermalBounds, type ThermalTruth,
 } from './thermal';
 import {
-  ADC_CLIP_A, CRANK_VMIN_GATE_V, driveSchedule, loadAmps, profileOf, restLoads, STARTER_CLIP_A, starterCurrentA, starterLoad,
-  type Drive, type LoadEvent, type VehicleProfile, type VehicleProfileId,
+  ADC_CLIP_A, crankGate, driveSchedule, loadAmps, profileOf, restLoads, STARTER_CLIP_A, starterCurrentA, starterLoad,
+  type CrankGateReject, type Drive, type LoadEvent, type VehicleProfile, type VehicleProfileId,
 } from './vehicle';
 
 export const SYNTH_LABEL = 'synthetic, model-conditional' as const;
@@ -219,8 +221,11 @@ export interface ScenarioTruth {
   rests: RestTruth[];
   /** The RECORDED cranks, aligned by index with fixture.cranks (before faults). iA is the physical current. */
   cranks: CrankTruth[];
-  /** Cranks that happened but left no record (v_min under the firmware's 4.0 V gate). No seq. */
-  unrecordedCranks: (Omit<CrankTruth, 'seq' | 'rest8hBoard'> & { vMinV: number; reason: 'vmin-below-firmware-gate' })[];
+  /**
+   * Cranks that happened but left no record: the firmware's CrankGate.h refused them (vehicle.ts crankGate;
+   * reason is its FIRST failing test). vRestV and vMinV are what the record would have carried. No seq.
+   */
+  unrecordedCranks: (Omit<CrankTruth, 'seq' | 'rest8hBoard'> & { vRestV: number; vMinV: number; reason: CrankGateReject })[];
   /** The crank noise this scenario used (CRANK_NOISE, or the scenario's override). */
   crankNoise: { repeatabilitySd: number; conditionSd: number; soakedStep: number; overridden: boolean };
   drives: Drive[];
@@ -477,12 +482,13 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     const iMaxA = rCrank.uniform(40, 80);
     // The crank's charge: about one second at the physical current, recorded or not.
     const takeCharge = () => { soc = Math.max(0, soc - (iA * durMs) / 1000 / (3600 * capacityAhAt(b, env.tBattC))); };
-    if (vMin < CRANK_VMIN_GATE_V) {
-      // Firmware CrankGate.h refuses it (ImpossibleVmin): no record, no seq, no crank-end evidence.
+    const reject = crankGate(-iLogged, vRest, vMin);
+    if (reject != null) {
+      // Firmware CrankGate.h refuses it (EngineRunning or ImpossibleVmin): no record, no seq, no crank-end evidence.
       unrecorded.push({
         epochTrueS: d.startS, iA, rTrueOhm: rTrue, rMeasOhm: rMeas, r25TrueOhm: r25At(b, months(t)), tBattC: env.tBattC,
         tBoardC: env.boardC, soc, hSinceEngine: hSince, soaked, rLoadOhm, clipped, repeatability: repeat, condition,
-        vMinV: vMin, reason: 'vmin-below-firmware-gate',
+        vRestV: vRest, vMinV: vMin, reason: reject,
       });
       lastCrankS = d.startS;
       takeCharge();
@@ -499,7 +505,8 @@ export function makeScenario(o: ScenarioOpts): Scenario {
       const row: FixtureCrankRow = {
         seq, battery_id: `synth-battery-${o.seed}`, epoch_s: d.startS, uptime_ms: Math.round((d.startS - (start - PRE_S)) * 1000),
         v_rest: vRest, v_min: vMin, i_peak: -iLogged, duration_ms: durMs,
-        // The board's arithmetic: dV over the LOGGED current (a clipped record understates R, firmware Sampler.cpp).
+        // The board's arithmetic: dV over the LOGGED current. A clipped record OVERSTATES R: the logged current is a
+        // lower bound (the firmware Sampler.cpp comment saying "understates" is the one plan B4.7 rewrites).
         r_int: Math.round(((vRest - vMin) / iLogged) * 1e6) / 1e6, cca_est: 0, temp_c: tBoard,
         sample_count: Math.round((durMs + 250) / 0.256), flags, bucket_ms: 0.256, pre_points: 976,
         v_max: Math.round((vRest + vMaxUp) * 1e6) / 1e6, i_max: Math.round(iMaxA * 10) / 10,

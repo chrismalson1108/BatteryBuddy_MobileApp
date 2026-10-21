@@ -31,7 +31,7 @@ import {
 import { OCTOBER_NORTH_TEXAS, type Climate } from '../test-support/synth/thermal';
 import * as M from '../test-support/synth/twinMetrics';
 import {
-  ADC_CLIP_A, CRANK_VMIN_GATE_V, profileOf, starterCurrentA, starterLoad, starterPeakA, STARTER_REF, VEHICLE_PROFILES, type VehicleProfileId,
+  ADC_CLIP_A, CRANK_MAX_REST_V, CRANK_MIN_AMPS, CRANK_VMIN_GATE_V, crankGate, profileOf, starterCurrentA, starterLoad, starterPeakA, STARTER_REF, VEHICLE_PROFILES, type VehicleProfileId,
 } from '../test-support/synth/vehicle';
 
 const ROOT = path.resolve(__dirname, '..');
@@ -110,7 +110,7 @@ describe('C13: the hidden truths never reach what an estimator sees', () => {
       'etaChargeTrue', 'rGrowthPerMonth', 'rNewTrueOhm', 'hoodCoupling', 'batteryTauS', 'interceptA', 'slopeAPerC',
       'relax', 'soak', 'tBattC', 'ocvEqV', 'vTrueV', 'offsetA', 'rMeasOhm', 'rTrueOhm', 'condition', 'repeatability',
       'rest8hBoard', 'offsetZero', 'thermalBounds', 'hoodCouplingCap', 'stratum', 'r_step', 'rStep', 'rLoadOhm',
-      'unrecordedCranks', 'crankNoise', 'soakedStep', 'conditionSd']) {
+      'unrecordedCranks', 'crankNoise', 'soakedStep', 'conditionSd', 'vRestV', 'vMinV']) {
       expect({ key, inFixture: json.includes(`"${key}"`) }).toEqual({ key, inFixture: false });
     }
   });
@@ -561,7 +561,7 @@ describe('starter physics across the universality grid (plan section 1: CCA 300-
   }
   const admitted = cells.filter((c) => c.sc != null) as { cca: number; climate: string; vehicle: VehicleProfileId; sc: Scenario }[];
 
-  it('every emitted crank is physical: v_min above 0 V and at or above the firmware\'s 4.0 V gate', () => {
+  it('every emitted crank is physical and passes the firmware\'s CrankGate: v_min above 0 V and at or above 4.0 V, v_rest at or below 13.0 V', () => {
     expect(admitted.length).toBeGreaterThanOrEqual(60);
     let n = 0;
     for (const { sc } of admitted) {
@@ -569,8 +569,16 @@ describe('starter physics across the universality grid (plan section 1: CCA 300-
         n++;
         expect(c.vMin).toBeGreaterThan(0);
         expect(c.vMin).toBeGreaterThanOrEqual(CRANK_VMIN_GATE_V);
+        expect(c.vRest).toBeLessThanOrEqual(CRANK_MAX_REST_V);
+        expect(c.iAtVmin).not.toBeNull();
+        expect(crankGate(c.iAtVmin as number, c.vRest, c.vMin)).toBeNull();
       }
-      for (const u of sc.truth.unrecordedCranks) expect(u.vMinV).toBeLessThan(CRANK_VMIN_GATE_V);
+      for (const u of sc.truth.unrecordedCranks) {
+        expect(u.reason).not.toBeNull();
+        expect(crankGate(-u.iA, u.vRestV, u.vMinV)).toBe(u.reason);
+        if (u.reason === 'vmin-below-firmware-gate') expect(u.vMinV).toBeLessThan(CRANK_VMIN_GATE_V);
+        if (u.reason === 'engine-running') expect(u.vRestV).toBeGreaterThan(CRANK_MAX_REST_V);
+      }
     }
     expect(n).toBeGreaterThan(500);
   });
@@ -586,8 +594,9 @@ describe('starter physics across the universality grid (plan section 1: CCA 300-
           expect(t.iA).toBeGreaterThanOrEqual(ADC_CLIP_A);
           expect([c.iAtVmin, c.iPeak]).toEqual([-1200, -1200]);
           expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(CFlag.CURRENT_CLIPPED);
-          // The board's dV / 1,200 A understates R (firmware Sampler.cpp), which is why the app refuses it.
-          expect(c.row.r_int as number).toBeLessThan(t.rMeasOhm);
+          // dV over a current pinned at 1,200 A overstates R (the true current is higher), which is why the app
+          // refuses it. 0.999: in the narrow 1,198.77-1,200 A band the logged 1,200 A slightly exceeds the physical.
+          expect(c.row.r_int as number).toBeGreaterThan(t.rMeasOhm * 0.999);
         } else {
           expect(Math.abs(t.iA - c.vRest / (t.rMeasOhm + t.rLoadOhm))).toBeLessThanOrEqual(0.05 + 1e-9);
           expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(0);
@@ -650,7 +659,42 @@ describe('starter physics across the universality grid (plan section 1: CCA 300-
       // v_min is the battery's at the physical current; r_int is the board's dV / 1,200 A.
       expect(c.vMin).toBeCloseTo(c.vRest - t.iA * t.rMeasOhm, 5);
       expect(c.row.r_int as number).toBeCloseTo((c.vRest - c.vMin) / 1200, 6);
+      // The true current is above 1,200 A, so dV / 1,200 A reads HIGH (sohEstimation's refusal: 'the resistance
+      // reads high'), never low.
+      expect(c.row.r_int as number).toBeGreaterThan(t.rMeasOhm);
     });
+  });
+
+  it('a crank whose v_rest is above 13.0 V is refused as the firmware refuses it (EngineRunning): no record, no seq', () => {
+    // A hot restart on a full AGM battery: the surface charge left by the drive holds the terminal above 13.0 V,
+    // which the firmware reads as the alternator still being up (CrankGate.h kMaxCrankRestV).
+    const sc = makeScenario({
+      battery: makeBattery({ cca: 800, ah: 70, chem: Chemistry.AGM, seed: 1, sohTrue: 1 }),
+      vehicle: 'camry', climate: { label: 'hot grid', minC: 30, ampC: 15, tzOffsetH: -5, dailyJitterC: 2, front: null },
+      days: 3, drivesPerDay: 12, seed: 1, initialSoc: 1, hopP: 1,
+    });
+    const running = sc.truth.unrecordedCranks.filter((u) => u.reason === 'engine-running');
+    expect(running.length).toBeGreaterThan(0);
+    for (const u of running) {
+      expect(u.vRestV).toBeGreaterThan(CRANK_MAX_REST_V);
+      expect(u.iA).toBeGreaterThanOrEqual(CRANK_MIN_AMPS);
+      expect(sc.fixture.cranks.some((c) => c.ctx.epochTrueS === u.epochTrueS)).toBe(false);
+    }
+    expect(sc.fixture.cranks.length).toBeGreaterThan(0);
+    expect(sc.fixture.cranks.every((c) => c.vRest <= CRANK_MAX_REST_V)).toBe(true);
+    expect(sc.fixture.cranks.map((c) => c.seq)).toEqual(sc.fixture.cranks.map((_, k) => k + 1));
+  });
+
+  it('crankGate applies the firmware\'s three tests in the firmware\'s order, with its NaN handling', () => {
+    expect(crankGate(-800, 12.6, 8.0)).toBeNull();
+    expect(crankGate(-49.9, 13.5, 3.0)).toBe('no-starter');        // the first failing test is the reason
+    expect(crankGate(Number.NaN, 12.6, 8.0)).toBe('no-starter');   // a non-finite draw fails closed
+    expect(crankGate(-800, 13.01, 3.0)).toBe('engine-running');
+    expect(crankGate(-800, 13.0, 8.0)).toBeNull();                 // strictly above 13.0 V
+    expect(crankGate(-800, Number.NaN, 8.0)).toBeNull();           // a NaN rest is NOT refused
+    expect(crankGate(-800, 12.6, 3.99)).toBe('vmin-below-firmware-gate');
+    expect(crankGate(-800, 12.6, 4.0)).toBeNull();
+    expect(crankGate(-800, 12.6, Number.NaN)).toBe('vmin-below-firmware-gate');
   });
 });
 
