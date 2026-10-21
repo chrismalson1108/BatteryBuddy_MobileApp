@@ -16,6 +16,24 @@ import {
   REST,
 } from './chemistry';
 import { isUnpopulatedRawState } from './rawState';
+import { isImplausibleCurrentSample } from './plausibility';
+import { TRUE_REST_S } from './restClock';
+// Types only (erased): bands, qualifier and provenance import sohEstimation, which imports this module, so a
+// VALUE import of any of them here would close a load-order cycle (provenance builds PROVENANCE from
+// sohEstimation's constants at load). Their values are reached through socCharge() below, at call time.
+import type { Qualified } from './qualifier';
+import type * as SocChargeModule from './socCharge';
+
+/**
+ * The charge figure's qualifier logic (B3.2), loaded on first use. See the type-only imports above for why
+ * this is not a static import: socCharge imports bands, and bands -> provenance -> sohEstimation -> here.
+ */
+let socChargeMod: typeof SocChargeModule | null = null;
+function socCharge(): typeof SocChargeModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  if (!socChargeMod) socChargeMod = require('./socCharge') as typeof SocChargeModule;
+  return socChargeMod;
+}
 
 /* ------------------------------------------------------------------ *
  * State of charge — coulomb counting fused with rested OCV
@@ -58,6 +76,124 @@ export interface SocState {
    * carried, else the first invalid step's nowS; null when unknown or valid.
    */
   tempInvalidSinceS?: number | null;
+  /**
+   * The SOC-7 count (plan B3.2): what the Charge figure shows for the phone.
+   * Absent on states saved before B3.2 (no phone tier until a 12-hour rest or
+   * a 12-hour seed). See PhoneCount.
+   */
+  count?: PhoneCount;
+}
+
+/**
+ * ⚠️ TWO COUNTS IN ONE STATE, ON PURPOSE (B3.2, with C1/D51). The top-level
+ * fields of SocState (soc, confidence, restedSeconds, anchored, ...) keep
+ * TODAY's semantics exactly: the 30-minute OCV pull, seeds from any settled
+ * row, the seed's rest clock carried. They are what alerts.ts reads, and D51
+ * (pinned by the guard ratchet's alerts.socProducerVectors) says no alert may
+ * become rarer - so they are not changed until B4.4 moves the alert gate.
+ *
+ * PhoneCount is the plan's SOC-7 count. The charge gauge (chargeFigure) and the
+ * vehicle screen's methods panel show it and never the top-level fields.
+ * ⚠️ NOT YET THE DIAGNOSTICS SCREEN: its "App SoC", "SoC confidence" and rest
+ * timer still print the legacy fields; that screen is B4.3's (its spec: "App
+ * SoC shows '—' unless anchored"), handed over in the B3.2 notes.
+ *  - it pulls toward the OCV ONLY as a hard re-anchor, after SOC_ANCHOR_REST_S
+ *    (12 h) of PHONE-OBSERVED quiet at a measured temperature; before that it
+ *    only integrates (the 30-minute pull read +6.5 points high at 4 h);
+ *  - quietS starts at 0 on every seed and every load: no rest clock is carried
+ *    across a disconnect or out of a stored row;
+ *  - it is seeded only from a reading rested 12 h (SEED_MIN_RESTED_S);
+ *  - it counts only with a battery rating (capacityFor), never an assumed 60 Ah;
+ *  - it skips any sample the current guard refuses or the caller excludes
+ *    (plausibility.ts, DQ 'charge' purposes) and remembers that it did;
+ *  - it keeps, since its anchor, what its band needs (bands.counterTerms):
+ *    seconds per 1 °C of measured temperature, seconds at an unmeasured one,
+ *    throughput, the coldest temperature, unobserved gaps.
+ */
+export interface PhoneCount {
+  /** 0..1. Meaningful only when anchored. */
+  soc: number;
+  anchored: boolean;
+  /** Seconds of continuous quiet this phone has watched; 0 after a seed, a load or any frame that was not quiet. */
+  quietS: number;
+  /** 'rested12h': this phone watched 12 h of quiet; 'seed12h': seeded from a reading rested 12 h. */
+  anchorKind: 'rested12h' | 'seed12h' | null;
+  anchorEpochS: number | null;
+  /** Seconds parked (quiet) when the anchor reading was taken. */
+  anchorParkedS: number | null;
+  anchorTempC: number | null;
+  anchorTempValid: boolean | null;
+  anchorVoltsCalibrated: boolean | null;
+  anchorVolts: number | null;
+  /** The count's value at the anchor, 0..1 (for the counted change). */
+  anchorSoc: number | null;
+  /** Seconds since the anchor: counted + unobserved. */
+  sinceAnchorS: number;
+  /** Seconds this phone counted since the anchor, split by the temperature's validity. */
+  countedS: number;
+  validS: number;
+  invalidS: number;
+  /** Seconds whose current was refused (guard or exclusion): the charge then is unknown. */
+  refusedS: number;
+  /** Valid counted seconds per 1 °C bin, keyed by Math.floor(T) (in memory; not persisted). */
+  tempBins: Record<string, number>;
+  tMinC: number | null;
+  tMaxC: number | null;
+  /** Throughput since the anchor, Ah, both >= 0. */
+  chargeAh: number;
+  dischargeAh: number;
+  /** Seconds since the anchor this phone did not observe (a disconnected gap, the age of a seed). */
+  gapS: number;
+  /** Counted seconds whose temperature record was lost (a reload without the bins). */
+  unknownS: number;
+  /**
+   * ⚠️ SET WHILE THE GAP THIS COUNT RESTS ON HAS NOT BEEN CHECKED (B3.2 review round 2, C5). A count installed
+   * at connect (a persisted one, or a 12-hour seed) rests on time nobody watched; the log of that time is
+   * judged only after the connection's first sync (store.ts recheckCountGap). Until then this holds the gap's
+   * start, epoch s, and the count is not shown (socCharge phoneCountQualified withholds it), so a drive in the
+   * gap is never published as a measured figure. Cleared only by a clean check; a count re-anchored on
+   * watched quiet starts without it. In memory only: the persisted mark (socPersist markGapUnverified)
+   * re-arms it on the next connect.
+   */
+  gapUnverifiedFromS?: number | null;
+}
+
+/**
+ * The SOC-7 rest: the phone pulls its count toward the OCV only after this
+ * much phone-observed quiet, and then as a hard re-anchor. It IS the CDR's
+ * 12-hour rested definition (restClock.ts TRUE_REST_S).
+ */
+export const SOC_ANCHOR_REST_S = TRUE_REST_S;
+/** A stored reading seeds the count only when rested this long: 12 h less a minute of logging slack. */
+export const SEED_MIN_RESTED_S = SOC_ANCHOR_REST_S - 60;
+/**
+ * soc_method of a row the phone writes from its own live terminal voltage (B3.2, OCV-10). One definition:
+ * restReadings' PHONE_SOC_METHOD (B3.1), which isPhoneSocMethod reads back (B3.2 review round 5 note).
+ */
+export { PHONE_SOC_METHOD as PHONE_LIVE_SOC_METHOD } from './restReadings';
+
+/** A count with nothing in it: unanchored, no quiet, nothing counted. */
+export function emptyPhoneCount(): PhoneCount {
+  return {
+    soc: 0, anchored: false, quietS: 0, anchorKind: null, anchorEpochS: null, anchorParkedS: null,
+    anchorTempC: null, anchorTempValid: null, anchorVoltsCalibrated: null, anchorVolts: null, anchorSoc: null,
+    sinceAnchorS: 0, countedS: 0, validS: 0, invalidS: 0, refusedS: 0, tempBins: {}, tMinC: null, tMaxC: null,
+    chargeAh: 0, dischargeAh: 0, gapS: 0, unknownS: 0,
+  };
+}
+
+/**
+ * The capacity the phone's count divides by: the rated Ah ('rated'), else
+ * CCA/10 ('cca', the firmware's own fallback, Soc::setCapacity), else null -
+ * and with null there is no phone count at all (plan B3.2: no assumed 60 Ah).
+ */
+export function capacityFor(battery: { rated_ah?: number | null; rated_cca?: number | null } | null | undefined):
+  { ah: number; source: 'rated' | 'cca' } | null {
+  const ah = battery?.rated_ah;
+  if (ah != null && Number.isFinite(ah) && ah > 0) return { ah, source: 'rated' };
+  const cca = battery?.rated_cca;
+  if (cca != null && Number.isFinite(cca) && cca > 0) return { ah: cca / 10, source: 'cca' };
+  return null;
 }
 
 /**
@@ -135,13 +271,128 @@ export function seedSocFromOcv(
   row: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null } | null,
   chemistry: Chemistry,
   nowS: number,
-  opts: { tempValid?: boolean } = {},
+  opts: SeedOpts = {},
 ): SocState | null {
   if (!row || !isChemistry(chemistry)) return null;
   const ageS = nowS - row.epoch_s;
   if (!(ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S)) return null;
   if (opts.tempValid === false || row.temp_c == null || !Number.isFinite(row.temp_c)) return null;
-  return { ...socStateFromOcv(row.volts, chemistry, row.temp_c, row.rested_s ?? 0), secondsSinceAnchor: ageS };
+  return {
+    ...socStateFromOcv(row.volts, chemistry, row.temp_c, row.rested_s ?? 0), secondsSinceAnchor: ageS,
+    count: seedPhoneCount(row, chemistry, ageS, opts),
+  };
+}
+
+/** What a seed's caller knows beyond the row. */
+export interface SeedOpts {
+  /** The caller's validity verdict for the reading's temperature (plan B1.6); false refuses the seed. */
+  tempValid?: boolean;
+  /** Was the board's voltage gain calibrated (`cal volts`) when the reading was taken? Unknown counts as not. */
+  voltsCalibrated?: boolean;
+  /**
+   * Does the log since the reading show the battery used (a row at 13.2 V or
+   * above, |I| >= 0.5 A, a crank)? true: the COUNT is not seeded (C5: the
+   * reading is no longer where the battery is). undefined: not known yet -
+   * the caller must re-judge once the log reaches the present (store.ts).
+   */
+  gapActive?: boolean;
+}
+
+/**
+ * ⚠️ THE COUNT IS SEEDED ONLY FROM A 12-HOUR READING, WITH NO REST CLOCK
+ * (plan B3.2, SOC-7). A reading rested less than SEED_MIN_RESTED_S reads high
+ * (the 65-minute one by 130-397 mV on 733a), and carrying its rested_s into
+ * the count's quiet clock let the very first quiet frame re-anchor. The seed's
+ * age is time the phone did not watch, so it is carried as an unobserved gap
+ * (its band: the offset plus the worst-case parked draw, C5). The legacy
+ * top-level fields are seeded as before (see PhoneCount).
+ */
+export function seedPhoneCount(
+  row: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null },
+  chemistry: Chemistry, ageS: number, opts: SeedOpts = {},
+): PhoneCount {
+  const rested = row.rested_s ?? 0;
+  if (!(rested >= SEED_MIN_RESTED_S) || opts.gapActive === true || opts.tempValid === false
+      || row.temp_c == null || !Number.isFinite(row.temp_c) || !Number.isFinite(row.volts) || !(ageS >= 0)) {
+    return emptyPhoneCount();
+  }
+  const soc = socFromOcv(row.volts, chemistry, row.temp_c);
+  return {
+    ...emptyPhoneCount(), soc, anchored: true, anchorKind: 'seed12h', anchorEpochS: row.epoch_s,
+    anchorParkedS: rested, anchorTempC: row.temp_c, anchorTempValid: true,
+    anchorVoltsCalibrated: opts.voltsCalibrated === true, anchorVolts: row.volts, anchorSoc: soc,
+    sinceAnchorS: ageS, gapS: ageS,
+  };
+}
+
+/**
+ * The tier a seed's reading has on its own (no counting yet): the anchor band
+ * of a reading rested `rested_s`, through the qualifier. The confidence the
+ * plan asks for is TIER_CONFIDENCE of this tier (B3.2); it is reported for
+ * B4.4's gate, while SocState.confidence keeps today's value (see PhoneCount).
+ */
+export function seedTier(
+  row: { volts: number; temp_c: number | null; rested_s: number | null }, chemistry: Chemistry,
+  opts: { voltsCalibrated?: boolean } = {},
+): { tier: Qualified['tier']; confidence: number } {
+  return socCharge().seedTier(row, chemistry, opts);
+}
+
+/**
+ * ⚠️ A STORED STATE IS RE-JUDGED BEFORE ITS COUNT IS SHOWN (plan B3.2 with
+ * C5). The phone never counts while disconnected, so a persisted count is
+ * stale by exactly the gap since it was saved:
+ *  - its quiet clock restarts at 0 (no rest carried across a disconnect);
+ *  - a gap over MAX_OCV_SEED_AGE_S (12 h), a negative one, an unknown save time,
+ *    or a gap whose log shows the battery used (gap.active: a row at 13.2 V or
+ *    above, |I| >= 0.5 A, or a crank - gapShowsActivity) refuses the COUNT: a
+ *    drive or a charge in the gap moved real amp-hours, not offset drift;
+ *  - otherwise the gap is carried as unobserved time, so its band adds the
+ *    offset over the gap AND the worst-case parked draw (UNOBSERVED_GAP_DRAW_A x
+ *    gap), never offset drift alone.
+ * The legacy top-level fields are returned as they were loaded (D51; see
+ * PhoneCount): the alert path reads them exactly as today.
+ */
+export function freshenLoadedSocState(
+  s: SocState | null, nowS: number, savedAtS: number | null | undefined, gap: { active?: boolean } = {},
+): SocState | null {
+  if (!s) return null;
+  const c = s.count;
+  if (!c || !c.anchored) return { ...s, count: { ...(c ?? emptyPhoneCount()), quietS: 0 } };
+  const g = savedAtS != null && Number.isFinite(savedAtS) ? nowS - savedAtS : NaN;
+  if (!(g >= 0) || g > MAX_OCV_SEED_AGE_S || gap.active === true) return { ...s, count: emptyPhoneCount() };
+  return { ...s, count: { ...c, quietS: 0, gapS: c.gapS + g, sinceAnchorS: c.sinceAnchorS + g } };
+}
+
+/**
+ * ⚠️ TIME THE PHONE DID NOT SEE, WHILE STILL CONNECTED, IS UNOBSERVED TIME (B3.2 review). A frame gap
+ * longer than the store's 60 s step cap, a frame skipped for a missing voltage or current, or a frame whose
+ * battery could not be looked up neither steps the count nor watches the battery. That time resets the
+ * phone-observed quiet clock (SOC-7: 12 h of quiet THIS PHONE WATCHED) and is carried as an unobserved gap
+ * in the count's band (C5: the offset at an unmeasured temperature plus the worst-case parked draw), as a
+ * disconnect is. The legacy fields are untouched (D51).
+ */
+export function noteUnobservedTime(s: SocState, gapS: number): SocState {
+  const c = s.count;
+  if (!c || !(gapS > 0) || !Number.isFinite(gapS)) return s;
+  if (!c.anchored) return { ...s, count: { ...c, quietS: 0 } };
+  return { ...s, count: { ...c, quietS: 0, gapS: c.gapS + gapS, sinceAnchorS: c.sinceAnchorS + gapS } };
+}
+
+/**
+ * Of several candidate counts, the freshest anchored one (newest anchor), or
+ * an empty count. pickSocSeed chooses the legacy state; the count rides with
+ * the freshest anchored count among the candidates, so a refused persisted
+ * count does not hide a valid 12-hour seed read from the board at connect.
+ */
+export function freshestCount(...xs: (SocState | null | undefined)[]): PhoneCount {
+  let best: PhoneCount | null = null;
+  for (const x of xs) {
+    const c = x?.count;
+    if (!c?.anchored) continue;
+    if (!best || c.sinceAnchorS < best.sinceAnchorS) best = c;
+  }
+  return best ? { ...best } : emptyPhoneCount();
 }
 
 /**
@@ -182,7 +433,7 @@ export function seedSocFromLiveEstimator(
   raw: RawEstimatorState | null | undefined,
   chemistry: Chemistry,
   nowS: number,
-  opts: { tempValid?: boolean } = {},
+  opts: SeedOpts = {},
 ): SocState | null {
   if (!raw || isUnpopulatedRawState(raw) || raw.estimatorsRan === false) return null;
   if (raw.lastOcvTempC == null || !Number.isFinite(raw.lastOcvTempC) || raw.tempStuck === true) return null;
@@ -250,7 +501,15 @@ export function restedOcvForDisplay(
 /**
  * May the PHONE write an OCV row from the live terminal voltage?
  *
- * ⚠️ FOUR HOURS, NOT THIRTY MINUTES (W2-084). The live path stored raw volts
+ * ⚠️ TWELVE HOURS OF PHONE-OBSERVED QUIET (plan B3.2, OCV-10), NOT FOUR.
+ * `restedSeconds` here is the caller's PhoneCount.quietS - quiet this phone
+ * watched, never a seed's carried rest - and the threshold is
+ * SOC_ANCHOR_REST_S, the CDR's 12-hour rested definition: a 4-hour terminal
+ * voltage is not settled (the settling bound is still 212 mV at 4 h) and a
+ * stored soc is never recomputed. The row says how it was made
+ * (PHONE_LIVE_SOC_METHOD) and converts with socFromOcvChecked.
+ *
+ * The history this replaced: FOUR HOURS, NOT THIRTY MINUTES (W2-084). The live path stored raw volts
  * at REST.minSeconds of app-observed quiet with no relaxation fit - a reading
  * 40-60 mV above the settled value, 4-6 SOC points high - and because a
  * better-rested row only supersedes at 2x the last rested_s, a live row at
@@ -266,7 +525,7 @@ export function restedOcvForDisplay(
  */
 export function shouldRecordLiveOcv(restedSeconds: number, flags: number, tempValid: boolean): boolean {
   if (!tempValid) return false;
-  if (!(restedSeconds >= REST.goodSeconds)) return false;
+  if (!(restedSeconds >= SOC_ANCHOR_REST_S)) return false;
   if (flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) return false;
   return true;
 }
@@ -321,6 +580,29 @@ export interface SocStepInput {
    * either way (capacity factor 1.0).
    */
   holdCorrection?: boolean;
+  /**
+   * The capacity the SOC-7 count divides by (capacityFor(battery)?.ah). null:
+   * no rating, so the count does not run (no assumed 60 Ah). undefined: take
+   * `capacityAh` (callers that predate B3.2). `capacityAh` itself still drives
+   * the legacy fields, with the caller's fallback, unchanged (D51).
+   */
+  counterCapacityAh?: number | null;
+  /**
+   * The caller's data-quality verdict for this sample (an annotation whose
+   * plan 4.2 purposes include 'charge': RAIL, BOOT_BURST, GROUND_TEST, ...).
+   * true: the count integrates nothing for it and remembers the refusal.
+   */
+  chargeExcluded?: boolean;
+  /** The board's shunt, µΩ, for the current guard's full scale (null: 100 µΩ). */
+  shuntMicroOhm?: number | null;
+  /** Was the board's voltage gain calibrated? Stamped on a re-anchor (anchorVoltsCalibrated). */
+  voltsCalibrated?: boolean;
+  /**
+   * The caller could not tell the battery's rating for this frame (the fleet list was being rebuilt).
+   * true: the count neither counts nor clears; the frame's time is unobserved (noteUnobservedTime), so a
+   * transient lookup failure never throws away a 12-hour anchor. The legacy fields step as before.
+   */
+  countSkip?: boolean;
 }
 
 /**
@@ -392,7 +674,8 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
       // ⚠️ THIS IS THE MOMENT THE NUMBER BECOMES REAL. A fully settled OCV is
       // a measurement, so the estimate stops being a placeholder here and the
       // gauge is allowed to show it.
-      return { soc, confidence: Math.max(confidence, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true, ...tempFields };
+      return { soc, confidence: Math.max(confidence, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true, ...tempFields,
+        count: stepPhoneCount(s.count, x, quiet, tempValid, hold) };
     }
   }
 
@@ -400,7 +683,74 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   // means the estimate has touched a real rested reading, so it carries
   // forward; integrating current alone never sets it.
   return { soc, confidence, restedSeconds, secondsSinceAnchor, driftAh,
-           anchored: s.anchored || (rc > 0 && quiet), ...tempFields };
+           anchored: s.anchored || (rc > 0 && quiet), ...tempFields,
+           count: stepPhoneCount(s.count, x, quiet, tempValid, hold) };
+}
+
+/**
+ * One step of the SOC-7 count (see PhoneCount). `quiet`, `tempValid` and
+ * `hold` are the step's own verdicts, shared with the legacy fields.
+ *  - The quiet clock is phone-observed: + dt on a quiet frame, 0 otherwise.
+ *  - No rating (counterCapacityAh null, or no capacity): no count.
+ *  - A refused sample (the current guard, or the caller's exclusion) adds no
+ *    charge and is remembered (refusedS: the band then withholds the figure
+ *    as a fault in its window until the next re-anchor).
+ *  - The ONLY OCV correction is the hard re-anchor after SOC_ANCHOR_REST_S of
+ *    phone-observed quiet at a measured temperature, not held: the count is
+ *    then socFromOcv(V, chemistry, T) and everything since the anchor resets.
+ *    Counting done at an unmeasured temperature stays in invalidS until then,
+ *    so its band keeps the cap `temperature-invalid` and the -20 °C capacity
+ *    term (B1.6 hand-off N2), whatever the current frame's tempValid says.
+ */
+function stepPhoneCount(c0: PhoneCount | undefined, x: SocStepInput, quiet: boolean, tempValid: boolean, hold: boolean): PhoneCount {
+  const dt = Number.isFinite(x.dtSeconds) && x.dtSeconds > 0 ? x.dtSeconds : 0;
+  const prev = c0 ?? emptyPhoneCount();
+  if (x.countSkip === true) {
+    return prev.anchored ? { ...prev, quietS: 0, gapS: prev.gapS + dt, sinceAnchorS: prev.sinceAnchorS + dt } : { ...prev, quietS: 0 };
+  }
+  const quietS = quiet ? prev.quietS + dt : 0;
+  const cap = x.counterCapacityAh === undefined ? x.capacityAh : x.counterCapacityAh;
+  if (cap == null || !Number.isFinite(cap) || !(cap > 0)) return { ...emptyPhoneCount(), quietS };
+  const finiteT = x.tempC != null && Number.isFinite(x.tempC);
+  if (tempValid && !hold && quiet && quietS >= SOC_ANCHOR_REST_S) {
+    const soc = socFromOcv(x.volts, x.chemistry, x.tempC);
+    return {
+      ...emptyPhoneCount(), soc, anchored: true, quietS, anchorKind: 'rested12h',
+      anchorEpochS: x.nowS != null && Number.isFinite(x.nowS) ? x.nowS : null, anchorParkedS: quietS,
+      anchorTempC: x.tempC, anchorTempValid: true, anchorVoltsCalibrated: x.voltsCalibrated === true,
+      anchorVolts: x.volts, anchorSoc: soc,
+    };
+  }
+  if (!prev.anchored) return { ...prev, quietS };
+  const c: PhoneCount = { ...prev, quietS, tempBins: prev.tempBins };
+  if (dt === 0) return c;
+  c.sinceAnchorS = prev.sinceAnchorS + dt;
+  c.countedS = prev.countedS + dt;
+  const refused = x.chargeExcluded === true || isImplausibleCurrentSample(x.volts, x.amps, x.shuntMicroOhm);
+  if (refused || !Number.isFinite(x.amps)) {
+    c.refusedS = prev.refusedS + dt;
+  } else {
+    const eff = x.amps > 0 ? chargeAcceptance(prev.soc, x.chemistry) : 1;
+    c.soc = Math.max(0, Math.min(1, prev.soc + (x.amps * eff * dt) / 3600 / cap));
+    if (x.amps > 0) c.chargeAh = prev.chargeAh + (x.amps * dt) / 3600;
+    else c.dischargeAh = prev.dischargeAh + (-x.amps * dt) / 3600;
+  }
+  // The temperature this interval was counted at: a measurement (binned), or not.
+  if (tempValid && finiteT) {
+    const bin = String(Math.floor(x.tempC));
+    c.tempBins = { ...prev.tempBins, [bin]: (prev.tempBins[bin] ?? 0) + dt };
+    c.validS = prev.validS + dt;
+    c.tMinC = prev.tMinC == null ? x.tempC : Math.min(prev.tMinC, x.tempC);
+    c.tMaxC = prev.tMaxC == null ? x.tempC : Math.max(prev.tMaxC, x.tempC);
+  } else {
+    c.invalidS = prev.invalidS + dt;
+  }
+  return c;
+}
+
+/** "temperature unavailable since <time>" (or without the time when unknown): B1.6's caption, shared with the charge figure. */
+export function tempUnavailableText(sinceS: number | null | undefined): string {
+  return sinceS != null && Number.isFinite(sinceS) ? `temperature unavailable since ${sinceText(sinceS)}` : 'temperature unavailable';
 }
 
 const sinceText = (epochS: number) =>
@@ -408,6 +758,11 @@ const sinceText = (epochS: number) =>
 
 /**
  * Human-readable qualifier so the UI never shows a precise-looking lie.
+ *
+ * @deprecated Legacy: it reads the top-level (alert-path) fields, and nothing
+ * in src calls it any more - chargeFigure's qualifier (socCharge.ts) replaced
+ * it on every screen (B3.2). Kept, with its tests, as the record of what the
+ * legacy fields mean until B4.4 moves the alert gate (D51); do not add callers.
  *
  * ⚠️ TEMPERATURE UNAVAILABLE CAPS THE LABEL AT "Rough" (plan B1.6 with C7).
  * The count runs on at capacity factor 1.0 and cannot be re-anchored, and
@@ -454,7 +809,8 @@ export function socQuality(s: SocState): { label: string; detail: string } {
  * voltage, which says roughly where it is, was thrown away in favour of a
  * dash. Now, in order:
  *
- *   1. MEASURED - an anchored state (socQuality's labels, unchanged).
+ *   1. MEASURED - an anchored count (B3.2: the board's or the phone's
+ *      PhoneCount, labelled by its qualifier's tier; see chargeFigure).
  *   2. VOLTAGE  - the newest reading, if it is recent, parked (|I| <= 1 A) and
  *      not charging (< 13.0 V): the OCV curve at that voltage. Labelled an
  *      estimate: it reads high for a while after a drive (surface charge).
@@ -466,13 +822,47 @@ export function socQuality(s: SocState): { label: string; detail: string } {
  * else - not the alerts, not the fleet order, not the SoC integrator.
  */
 export interface ChargeFigure {
-  /** 0-100, or null only in case 4. */
+  /** 0-100, or null when no number is shown (withheld, or nothing to go on). */
   pct: number | null;
   kind: 'measured' | 'voltage' | 'last-rest' | 'none';
   /** The caption under the number. */
   label: string;
   /** One sentence on where the number came from. */
   detail: string;
+  /** For kind 'measured': whose count it is - the board's own (0.34.0+) or the phone's. */
+  source?: 'board' | 'phone';
+  /** Why the board's count was not shown, when the board reported one (B3.2: a capacity mismatch, a withheld band). */
+  boardRefused?: string;
+}
+
+/** chargeFigure's result: the figure and its qualifier (B3.2). q is withheld whenever pct is null. */
+export type QualifiedChargeFigure = ChargeFigure & { q: Qualified };
+
+/** What chargeFigure takes. Every B3.2 field is optional: a caller that predates it gets the conservative answer. */
+export interface ChargeFigureArgs {
+  socState: SocState | null | undefined;
+  /**
+   * The newest reading: live telemetry when connected, else the newest log
+   * row. `tempValid` false (the caller's gate: TEMP_STUCK, a frozen run, a
+   * temperature annotation) withholds its percentage, as a null tempC does.
+   */
+  reading: { epochS: number; volts: number | null; amps: number | null; tempC: number | null; tempValid?: boolean } | null | undefined;
+  /**
+   * restedOcvForDisplay's pick, or null. `tempValid` as for `reading`.
+   * restedS: how long it had rested when read (unknown: the settling bound of
+   * an unknown stop). drivenSince: an engine row is newer than it.
+   */
+  lastRest: { volts: number; tempC: number | null; ageS: number; tempValid?: boolean; restedS?: number | null; drivenSince?: boolean } | null | undefined;
+  chemistry: unknown;
+  nowS: number;
+  /** The battery's ratings: the count's capacity (capacityFor) and the validated-box check. Absent: no rating. */
+  battery?: { rated_ah?: number | null; rated_cca?: number | null } | null;
+  /** The board's calibration state (DeviceConfig fields and the device id). Absent: unzeroed, unverified, uncalibrated. */
+  cal?: import('./socCharge').ChargeCal | null;
+  /** The board's own count (RawState and the log since its anchor), firmware 0.34.0+ only. */
+  board?: import('./socCharge').BoardCountInput | null;
+  /** When the engine last stopped, epoch s (RawState.parkSeconds when live, else the log's last row at 13.2 V or above). */
+  stopS?: number | null;
 }
 
 export const CHARGE_PARKED_MAX_A = 1.0;
@@ -481,95 +871,29 @@ export const CHARGE_VOLTAGE_MAX_AGE_S = 6 * 3600;
 /** Below this at the terminals there is no battery, only the board's own offset. */
 export const NO_BATTERY_BELOW_V = 3.0;
 
-function agoText(ageS: number): string {
+/** "N min ago" / "N h ago" / "N d ago", the age wording every charge caption uses. */
+export function chargeAgoText(ageS: number): string {
   if (ageS < 90 * 60) return `${Math.max(1, Math.round(ageS / 60))} min ago`;
   if (ageS < 36 * 3600) return `${Math.round(ageS / 3600)} h ago`;
   return `${Math.round(ageS / 86400)} d ago`;
 }
 
-const pctOf = (frac: number) => Math.max(0, Math.min(100, Math.round(frac * 100)));
-
-export function chargeFigure(a: {
-  socState: SocState | null | undefined;
-  /**
-   * The newest reading: live telemetry when connected, else the newest log
-   * row. `tempValid` false (the caller's gate: TEMP_STUCK, a frozen run, a
-   * temperature annotation) withholds its percentage, as a null tempC does.
-   */
-  reading: { epochS: number; volts: number | null; amps: number | null; tempC: number | null; tempValid?: boolean } | null | undefined;
-  /** restedOcvForDisplay's pick, or null. `tempValid` as for `reading`. */
-  lastRest: { volts: number; tempC: number | null; ageS: number; tempValid?: boolean } | null | undefined;
-  chemistry: unknown;
-  nowS: number;
-}): ChargeFigure {
-  const s = a.socState;
-  // ⚠️ A STALE LOCAL ANCHOR MUST NOT OUTRANK A FRESHER SHARED ONE (cross-phone
-  // report, 2026-10-07). soc_state never syncs (store.ts's loadSocState has
-  // the why: sharing the live integrator would let whichever phone synced
-  // last overwrite the other's estimate mid-drive) - so a phone that has not
-  // connected in a while just keeps calling its last anchor "measured"
-  // forever, even once a newer rested reading from the SAME battery, synced
-  // from any OTHER phone's connection, is sitting in ocv_readings. Comparing
-  // ages costs nothing extra: a phone that is live right now has the newest
-  // anchor there is and keeps winning here; one that has drifted silently
-  // falls through to the shared tiers below, which read the newest thing
-  // every phone agrees on instead of this phone's private, aging count.
-  if (s?.anchored && !(a.lastRest && a.lastRest.ageS < s.secondsSinceAnchor)) {
-    const q = socQuality(s);
-    return { pct: pctOf(s.soc), kind: 'measured', label: q.label, detail: q.detail };
-  }
-  // An unknown chemistry has no curve to read a voltage against.
-  const chem = isChemistry(a.chemistry) ? a.chemistry : null;
-  const r = a.reading;
-  // ⚠️ A BOARD WITH NO BATTERY ON IT IS NOT AT ITS LAST REST. The bench board
-  // reads 0.003 V with nothing on B+ (2026-10-02); falling through to a rest
-  // from four days ago would show a charge for a battery that is not there.
-  if (r && r.volts != null && Number.isFinite(r.volts) && r.volts < NO_BATTERY_BELOW_V
-      && a.nowS - r.epochS >= 0 && a.nowS - r.epochS <= CHARGE_VOLTAGE_MAX_AGE_S) {
-    return {
-      pct: null, kind: 'none', label: 'no battery connected',
-      detail: `The board reads ${r.volts.toFixed(2)} V at its battery terminals.`,
-    };
-  }
-  // ⚠️ NO TEMPERATURE, NO PERCENTAGE (plan B1.6, D6). Both voltage tiers read
-  // `tempC ?? 25`; a tier whose temperature is not a measurement is skipped,
-  // and if that leaves nothing the card says why instead of "not measured".
-  let tempRefused = false;
-  if (chem != null && r && r.volts != null && r.amps != null
-      && Number.isFinite(r.volts) && Number.isFinite(r.amps)) {
-    const age = a.nowS - r.epochS;
-    const p = socFromOcvChecked(r.volts, chem, r.tempC, r.tempValid !== false);
-    if (age >= 0 && age <= CHARGE_VOLTAGE_MAX_AGE_S && Math.abs(r.amps) <= CHARGE_PARKED_MAX_A
-        && r.volts >= MIN_REST_V && r.volts < CHARGE_NOT_CHARGING_BELOW_V && p == null) tempRefused = true;
-    if (p != null && age >= 0 && age <= CHARGE_VOLTAGE_MAX_AGE_S && Math.abs(r.amps) <= CHARGE_PARKED_MAX_A
-        && r.volts >= MIN_REST_V && r.volts < CHARGE_NOT_CHARGING_BELOW_V) {
-      return {
-        pct: pctOf(p),
-        kind: 'voltage',
-        label: age < 15 * 60 ? 'estimate' : `estimate, ${agoText(age)}`,
-        detail: `Estimated from ${r.volts.toFixed(2)} V while parked. It reads high for a while after a drive; a measured value replaces it after about an hour parked.`,
-      };
-    }
-  }
-  const o = a.lastRest;
-  const po = chem != null && o && Number.isFinite(o.volts) && o.volts >= MIN_REST_V
-    ? socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false) : null;
-  if (chem != null && o && Number.isFinite(o.volts) && o.volts >= MIN_REST_V && po == null) tempRefused = true;
-  if (chem != null && o && po != null) {
-    return {
-      pct: pctOf(po),
-      kind: 'last-rest',
-      label: `last rest, ${agoText(Math.max(0, o.ageS))}`,
-      detail: 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.',
-    };
-  }
-  if (tempRefused) {
-    return {
-      pct: null, kind: 'none', label: 'not computed (temperature not measured)',
-      detail: "The monitor's temperature is not a measurement right now (missing or stuck), so no charge is computed from the voltage; assuming 25 °C could be off by 3-10 points.",
-    };
-  }
-  return { pct: null, kind: 'none', label: 'not measured', detail: 'Needs the battery parked and quiet to measure' };
+/**
+ * The charge to show, always with what it is, and its qualifier (B3.2). The
+ * logic lives in socCharge.ts (chargeFigureImpl), which needs the band
+ * catalogue; see socCharge() above for why it is loaded at call time. In
+ * order, the first tier that applies:
+ *   1. the BOARD's count (firmware 0.34.0+, anchored, band not withheld,
+ *      capacity agreeing with the battery's);
+ *   2. the PHONE's count (PhoneCount, anchored at a 12-hour rest or seed);
+ *   3. VOLTAGE - the newest parked reading, labelled with the hours since the
+ *      engine stopped, its settling bound included;
+ *   4. LAST REST - the newest settled reading, as a single observation.
+ * Only (1) and (2) are counts; (3) and (4) are figures to SHOW and feed
+ * nothing else - not the alerts, not the fleet order, not the integrator.
+ */
+export function chargeFigure(a: ChargeFigureArgs): QualifiedChargeFigure {
+  return socCharge().chargeFigureImpl(a);
 }
 
 /* --------------------------- OCV bookkeeping ---------------------------- */

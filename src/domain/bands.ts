@@ -254,6 +254,8 @@ export interface OffsetBand {
  *     was not recorded is banded as no zero, so it is capped as none)
  *   Zeroed, no itc:                        (5.0 µV + s x |T - T0|) / R
  *   Zeroed, itc applied:                   (5.0 µV + 0.24 µV/°C x |T - T0|) / R
+ *     (temperature invalid: the full slope s x 35, whatever itc says - the
+ *     board cannot apply itc without a temperature; B3.2 / B3.6 review)
  * s = 1.2 µV/°C for a board with its own parked-offset regression (the two
  * boards in the fit, or a measured itc), else the C10 envelope 4.34 µV/°C and
  * the cap `outside-validated-domain`. An invalid temperature takes |ΔT| = 35
@@ -287,7 +289,12 @@ export function currentOffsetBandA(cal: OffsetCal, tempC: number | null | undefi
   } else {
     const dT = tValid ? Math.abs((tempC as number) - t0) : INVALID_DELTA_T_C;
     parts.push({ id: 'offset-zeroed-floor', uV: OFFSET_UV.zeroedFloor });
-    parts.push(itc ? { id: 'offset-itc-residual', uV: OFFSET_UV.itcResidualPerC * dT } : { id: driftId, uV: slope * dT });
+    // ⚠️ THE itc RESIDUAL ONLY WHILE THE TEMPERATURE IS A MEASUREMENT (B3.6
+    // review, handed to B3.2). The board applies itc x (T - T0) from the
+    // temperature it reads; with no usable temperature it holds the zero from
+    // the last good one, so the error is the FULL drift, not the 20 % residual:
+    // up to 1.2 µV/°C x 35 = 42 µV (420 mA at 100 µΩ), not 0.24 x 35 = 8.4 µV.
+    parts.push(itc && tValid ? { id: 'offset-itc-residual', uV: OFFSET_UV.itcResidualPerC * dT } : { id: driftId, uV: slope * dT });
   }
   const uV = parts.reduce((s, p) => s + p.uV, 0);
   return { a: uV * 1e-6 / shuntOhm, uV, parts, shuntOhm, caps: [...new Set(caps)] };

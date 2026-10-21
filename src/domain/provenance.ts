@@ -26,6 +26,7 @@
  */
 import { Chemistry } from '../device/contract';
 import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohReference';
+import { PARASITIC_ELEVATED_A } from './parasiticThresholds';
 
 export type ProvenanceKind = 'datasheet' | 'datasheet-typical' | 'literature' | 'cdr' | 'design' | 'data-fit' | 'assumption';
 /** Kinds with no bound or measurement behind them: the batch report's "unvalidated" list. */
@@ -246,6 +247,12 @@ export const OFFSET_FITS = {
 
 /** Self-current, amps: one-sided (the count reads high) until measured; ± once measured. */
 export const SELF_CURRENT_A = { unmeasured: 0.030, measured: 0.003 } as const;
+/**
+ * C5 (B3.2): the worst-case parked draw over a disconnected gap the phone did
+ * not count, A, one-sided (the count may read high by this x the gap). It IS
+ * PARASITIC_ELEVATED_A, the elevated-draw line, by C5's own words.
+ */
+export const UNOBSERVED_GAP_DRAW_A = PARASITIC_ELEVATED_A;
 /** Current gain, fraction of throughput. 2 % only once SHUNT_VERIFIED. */
 export const CURRENT_GAIN = { unverified: 0.03, verified: 0.02 } as const;
 /** Charge efficiency, fraction of charge Ah. */
@@ -346,7 +353,7 @@ export const PROVENANCE_IDS = [
   'ocv-table-flooded', 'ocv-table-efb', 'ocv-table-agm', 'ocv-table-gel', 'ocv-band',
   'offset-csa-max', 'offset-adc-max', 'offset-drift-field', 'offset-drift-envelope',
   'offset-zeroed-floor', 'offset-itc-residual',
-  'self-current', 'current-gain', 'charge-eff', 'capacity', 'capacity-cold',
+  'self-current', 'current-gain', 'charge-eff', 'capacity', 'capacity-cold', 'unobserved-gap',
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
   'soc-r-effect', 'restart-r-bias',
@@ -472,6 +479,11 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     value: CAPACITY_COLD_FRACTION, unit: 'fraction of (1 - capacityFactor)', kind: 'assumption',
     citation: '0.5 x (1 - capacityFactor(T_min)) x |ΔSoC|, capacityFactor from the firmware Soc.h seed curve (CAPACITY_FACTOR_KNOTS: 0.60 / 0.80 / 1.00 / 1.02 at -20 / 0 / 25 / 40 °C; published discharge curves, not measured here). C7: an invalid temperature uses capacityFactor(-20 °C).',
     remedy: 'Winter data with a battery-case probe.', date: DATE,
+  },
+  'unobserved-gap': {
+    value: UNOBSERVED_GAP_DRAW_A, unit: 'A (one-sided, x hours unobserved)', kind: 'assumption',
+    citation: 'C5 (plan 14.1): the phone counter never counts while disconnected (db/index.ts loadSocState). A gap is admitted only when the log synced on reconnect shows no row at 13.2 V or above, no |I| >= 0.5 A and no crank inside it; even then the battery may have been drawn down at up to PARASITIC_ELEVATED_A (0.150 A, parasiticThresholds.ts, the elevated-draw line) for the whole gap, so the count may read HIGH by that much. One-sided low; the offset band over the gap is added beside it (temperature taken as invalid).',
+    remedy: 'Keep the phone connected while parked, or flash firmware 0.34.0+ so the board\'s own count (which never stops) is the headline.', date: DATE,
   },
   'soh-precision': {
     value: MEDIAN_INTERVAL, unit: 'rank interval', kind: 'literature',

@@ -407,7 +407,8 @@ describe('charge efficiency (critic gap): re-fit on the board\'s full-rate trip 
     for (const [f, q] of [[55, co[3].qChgAs], [63, co[4].qChgAs], [68, co[5].qChgAs]] as const) {
       expect([f, Math.abs(byKey(f).chargeAs / q - 1) < 0.12]).toEqual([f, true]);
     }
-    // Pre-declared coverage rule (TRIP_COVERAGE_TOL, TRIP_MAX_BLIND_S): 4 of the 9 intervals are complete.
+    // The coverage rule (TRIP_MAX_BLIND_S, and TRIP_COVERAGE_TOL - chosen AFTER seeing the data, as its header
+    // says, so its sensitivity is reported in soc.etaFitTripTotalsRefused): 4 of the 9 intervals are complete.
     expect(cov.filter((c) => c.complete).map((c) => c.from)).toEqual([33, 45, 50, 55]);
     recordNote({
       id: 'soc.tripCoverage', algorithm: 'soc',
