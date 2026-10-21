@@ -146,6 +146,16 @@ export interface PhoneCount {
   gapS: number;
   /** Counted seconds whose temperature record was lost (a reload without the bins). */
   unknownS: number;
+  /**
+   * ⚠️ SET WHILE THE GAP THIS COUNT RESTS ON HAS NOT BEEN CHECKED (B3.2 review round 2, C5). A count installed
+   * at connect (a persisted one, or a 12-hour seed) rests on time nobody watched; the log of that time is
+   * judged only after the connection's first sync (store.ts recheckCountGap). Until then this holds the gap's
+   * start, epoch s, and the count is not shown (socCharge phoneCountQualified withholds it), so a drive in the
+   * gap is never published as a measured figure. Cleared only by a clean check; a count re-anchored on
+   * watched quiet starts without it. In memory only: the persisted mark (socPersist markGapUnverified)
+   * re-arms it on the next connect.
+   */
+  gapUnverifiedFromS?: number | null;
 }
 
 /**

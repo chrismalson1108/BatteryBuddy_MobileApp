@@ -94,6 +94,82 @@ describe('C5 across a dropped connect', () => {
   });
 });
 
+describe('C5 on the live screen: a connect count is not shown before its gap has been checked (review round 2)', () => {
+  /** A count persisted at T0 - 2 h from a 12-hour reading, on a 50 Ah battery. */
+  async function setUpRecent(): Promise<string> {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    jest.setSystemTime((T0 - 2 * H) * 1000);
+    h = loadStore();
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+    await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    const seeded = est.seedSocFromOcv({ epoch_s: T0 - 2 * H - 600, volts: 12.6, temp_c: 21.5, rested_s: 12 * H }, Chemistry.Flooded, T0 - 2 * H)!;
+    expect(seeded.count!.anchored).toBe(true);
+    await persist.persistSocState(FAKE_DEVICE_ID, seeded, T0 - 2 * H);
+    return vid;
+  }
+  /** Parked every 10 minutes over the 2 h gap; `drive` adds a 30-minute 30 A run at 14.2 V an hour in. */
+  function recentLog(drive: boolean): Sample[] {
+    const out: Sample[] = [];
+    for (let t = T0 - 2 * H; t <= T0 + 300; t += 600) out.push({ epochS: t, volts: 12.6, amps: -0.05, tempC: 21.5, soc: 0.9, flags: 0 });
+    if (drive) for (let t = T0 - H; t < T0 - H + 1800; t += 120) out.push({ epochS: t + 1, volts: 14.2, amps: 30, tempC: 21.5, soc: 0.9, flags: 0 });
+    return out.sort((a, b) => a.epochS - b.epochS);
+  }
+  const figure = () => {
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    return est.chargeFigure({
+      socState: h.useApp.getState().liveSoc, reading: null, lastRest: null, chemistry: Chemistry.Flooded,
+      nowS: Math.floor(Date.now() / 1000), battery: { rated_ah: 50, rated_cca: 640 }, cal: { deviceId: FAKE_DEVICE_ID },
+    });
+  };
+
+  test('a drive in the gap and a first sync that keeps failing: no measured figure for the whole connection', async () => {
+    const vid = await setUpRecent();
+    jest.setSystemTime(T0 * 1000);
+    await connect(vid, recentLog(true), { failSync: true });
+    // Before any sync, and after a failed one: the count is installed (it keeps counting) but not shown.
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(true);
+    expect(h.useApp.getState().liveSoc!.count!.gapUnverifiedFromS).toBe(T0 - 2 * H);
+    let f = figure();
+    expect(f.pct).toBeNull();
+    expect(f.kind).not.toBe('measured');
+    expect(f.q.tier).toBe('withheld');
+    await h.useApp.getState().sync().catch(() => {});
+    jest.setSystemTime((T0 + 300) * 1000);
+    await h.useApp.getState().sync().catch(() => {});
+    f = figure();
+    expect(f.pct).toBeNull();
+    expect(f.kind).not.toBe('measured');
+    expect(h.useApp.getState().liveSoc!.count!.gapUnverifiedFromS).toBe(T0 - 2 * H);
+  });
+
+  test('a drive in the gap and a sync that lands it: the count is dropped, still no measured figure', async () => {
+    const vid = await setUpRecent();
+    jest.setSystemTime(T0 * 1000);
+    await connect(vid, recentLog(true));
+    await h.useApp.getState().sync().catch(() => {});
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(false);
+    expect(figure().pct).toBeNull();
+  });
+
+  test('control: a clean sync with no drive in the gap clears the mark and the count is shown', async () => {
+    const vid = await setUpRecent();
+    jest.setSystemTime(T0 * 1000);
+    await connect(vid, recentLog(false));
+    expect(figure().pct).toBeNull();
+    await h.useApp.getState().sync().catch(() => {});
+    const c = h.useApp.getState().liveSoc!.count!;
+    expect(c.anchored).toBe(true);
+    expect(c.gapUnverifiedFromS ?? null).toBeNull();
+    const f = figure();
+    expect(f.kind).toBe('measured');
+    expect(f.source).toBe('phone');
+    expect(f.pct).not.toBeNull();
+  });
+});
+
 describe('frames the count did not see', () => {
   async function connected(): Promise<FakeTransport> {
     const vid = await setUp();
@@ -182,4 +258,20 @@ test('a 0.34.0 board\'s RawState reaches the summary as the board count (anchor 
   expect(Math.abs((b.socAtS as number) - b.atS)).toBeLessThanOrEqual(300);
   expect(b.window!.toS).toBe(b.atS);
   expect(b.window!.fromS).toBe(b.atS - 3 * H);
+});
+
+describe('a save cut off between the anchor columns and the count\'s integers (review round 2)', () => {
+  test('the reload refuses a count whose integers belong to another anchor; control: an intact save reloads', async () => {
+    await setUp();
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    const intact = await persist.loadPersistedSocState(FAKE_DEVICE_ID);
+    expect(intact.state!.count!.anchored).toBe(true);
+    const a = intact.state!.count!;
+    // The crash: a new anchor's columns are written, the integers (and their anchor mark) are not.
+    await h.DB.saveSocAnchor(FAKE_DEVICE_ID, {
+      kind: 'rested12h', epochS: (a.anchorEpochS as number) + 6 * H, parkedS: 12 * H, tempC: 5, tempValid: true, voltsCalibrated: false,
+    });
+    const torn = await persist.loadPersistedSocState(FAKE_DEVICE_ID);
+    expect(torn.state!.count!.anchored).toBe(false);
+  });
 });

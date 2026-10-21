@@ -38,6 +38,22 @@ export const SOC_COUNT_SCOPES = {
   since: 'soc:count_since_s',
 } as const;
 
+/**
+ * ⚠️ THE COUNT'S INTEGERS NAME THE ANCHOR THEY BELONG TO (B3.2 review round 2). The anchor columns
+ * (soc_state) and the integers (sync_state) are separate writes with no transaction between them, so a
+ * crash after a new anchor's columns and before its integers reloaded the new anchor's kind, epoch and
+ * temperature over the old count's value, anchor volts and intervals: a band mixing two anchors. The
+ * anchor's epoch is stored with the integers, written after them; a reload whose anchor columns disagree
+ * refuses the count.
+ */
+export const SOC_COUNT_ANCHOR_SCOPE = 'soc:count_anchor_epoch';
+
+/** The mark stored in SOC_COUNT_ANCHOR_SCOPE: 0 for no count, epoch + 1 (1 when the epoch is unknown) for an anchored one. */
+export function countAnchorMark(anchored: boolean, anchorEpochS: number | null | undefined): number {
+  if (!anchored) return 0;
+  return anchorEpochS != null && Number.isFinite(anchorEpochS) ? Math.round(anchorEpochS) + 1 : 1;
+}
+
 /** A temperature as a positive integer (milli-°C + 1e6), 0 for none. */
 const encT = (t: number | null) => (t != null && Number.isFinite(t) ? Math.round(t * 1000) + 1_000_000 : 0);
 const decT = (v: number) => (v > 0 ? (v - 1_000_000) / 1000 : null);
@@ -106,6 +122,9 @@ export async function persistSocState(deviceId: string, s: SocState, nowS = Math
       : { kind: null, epochS: null, parkedS: null, tempC: null, tempValid: null, voltsCalibrated: null });
     const enc = encodeCount(c);
     for (const k of Object.keys(SOC_COUNT_SCOPES) as (keyof typeof SOC_COUNT_SCOPES)[]) await put(SOC_COUNT_SCOPES[k], deviceId, enc[k]);
+    // After the integers: a save cut off before this leaves the previous anchor's mark, which the reload
+    // finds disagreeing with the new anchor columns and refuses (countAnchorMark).
+    await put(SOC_COUNT_ANCHOR_SCOPE, deviceId, countAnchorMark(c.anchored, c.anchorEpochS));
     await DB.setSyncWatermark(SOC_SAVED_AT_SCOPE, deviceId, nowS);
   } catch { /* the live state is in memory; the next save tries again */ }
 }
@@ -126,6 +145,7 @@ export async function loadPersistedSocState(deviceId: string): Promise<{ state: 
     const v = {} as Record<keyof typeof SOC_COUNT_SCOPES, number>;
     for (const k of Object.keys(SOC_COUNT_SCOPES) as (keyof typeof SOC_COUNT_SCOPES)[]) v[k] = await DB.syncWatermark(SOC_COUNT_SCOPES[k], deviceId);
     count = decodeCount(v, anchor);
+    if (count.anchored && (await DB.syncWatermark(SOC_COUNT_ANCHOR_SCOPE, deviceId)) !== countAnchorMark(true, count.anchorEpochS)) count = emptyPhoneCount();
   } catch { count = emptyPhoneCount(); }
   const unverifiedFromS = count.anchored ? await loadGapUnverified(deviceId, count.anchorEpochS) : null;
   return { state: { ...state, count }, savedAtS, unverifiedFromS };

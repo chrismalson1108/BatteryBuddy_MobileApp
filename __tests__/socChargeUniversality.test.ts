@@ -32,9 +32,11 @@ const OUT_FRACTION = 1 / 6;
 const DUMP = process.env.B32_DUMP_MC;
 
 interface Score {
-  seed: number; stratum: 'in-box' | 'out-of-box'; cca: number; ah: number; chem: Chemistry; meanC: number;
+  seed: number; stratum: 'in-box' | 'out-of-box'; calibrated: boolean; cca: number; ah: number; chem: Chemistry; meanC: number;
   scored: number; covered: number; coveredHalf: number; halfWidths: number[]; overCover: number[];
   tiers: Record<string, number>; withheldHours: number; anchoredHours: number; confirmedBad: number;
+  /** Hours whose figure carried the 'uncalibrated-volts' cap. */
+  uncalCapped: number;
 }
 
 /** One history, drawn deterministically from `seed`. Retries a draw the generator's thermal pre-flight refuses. */
@@ -71,7 +73,7 @@ function history(seed: number, outOfBox: boolean): { sc: Scenario; meta: Pick<Sc
 }
 
 /** The phone counting connected through the history; each hour, its figure against the true SoC. */
-function score(seed: number, outOfBox: boolean): Score {
+function score(seed: number, outOfBox: boolean, calibrated = false): Score {
   const { sc, meta } = history(seed, outOfBox);
   const fx = asFixture(sc.fixture);
   const rows = fx.samples;
@@ -81,8 +83,8 @@ function score(seed: number, outOfBox: boolean): Score {
   const battery = { rated_ah: meta.ah, rated_cca: meta.cca };
   let s: SocState = initialSocState();
   const out: Score = {
-    seed, stratum: outOfBox ? 'out-of-box' : 'in-box', ...meta, scored: 0, covered: 0, coveredHalf: 0, halfWidths: [], overCover: [],
-    tiers: {}, withheldHours: 0, anchoredHours: 0, confirmedBad: 0,
+    seed, stratum: outOfBox ? 'out-of-box' : 'in-box', calibrated, ...meta, scored: 0, covered: 0, coveredHalf: 0, halfWidths: [], overCover: [],
+    tiers: {}, withheldHours: 0, anchoredHours: 0, confirmedBad: 0, uncalCapped: 0,
   };
   let nextHour = Math.ceil(rows[0].epoch_s / 3600) * 3600;
   for (let k = 0; k < rows.length; k++) {
@@ -93,7 +95,7 @@ function score(seed: number, outOfBox: boolean): Score {
     s = stepSoc(s, {
       volts: v, amps: a, tempC: r.temp_c ?? NaN, tempValid: r.temp_c != null && Number.isFinite(r.temp_c), dtSeconds: dt > 0 && dt <= LOG_GAP_S ? dt : 0,
       chemistry: meta.chem, capacityAh: meta.ah, counterCapacityAh: meta.ah, engineRunning: v >= CHARGING_VOLTS, charging: v >= CHARGING_VOLTS,
-      nowS: r.epoch_s, shuntMicroOhm: 100, voltsCalibrated: false,
+      nowS: r.epoch_s, shuntMicroOhm: 100, voltsCalibrated: calibrated,
     });
     if (r.epoch_s < nextHour || !sc.truth.samples.generated[k]) continue;
     nextHour += 3600;
@@ -101,8 +103,9 @@ function score(seed: number, outOfBox: boolean): Score {
     out.anchoredHours++;
     const q = phoneCountQualified(s, { battery, cal, chem: meta.chem });
     out.tiers[q.tier] = (out.tiers[q.tier] ?? 0) + 1;
-    // Confirmed needs a 12-hour anchor, calibrated volts, a valid temperature and resolved terms; this board is
-    // uncalibrated and the beyond-12 h term is unresolved, so any Confirmed (or Good) is a fault.
+    if (q.caps.includes('uncalibrated-volts')) out.uncalCapped++;
+    // Confirmed needs a 12-hour anchor, calibrated volts, a valid temperature and resolved terms; the beyond-12 h
+    // term is unresolved (and the main run's board is uncalibrated), so any Confirmed (or Good) is a fault.
     if (q.tier === 'confirmed' || q.tier === 'good') out.confirmedBad++;
     if (q.tier === 'withheld' || q.value == null) { out.withheldHours++; continue; }
     const t = truth[k] * 100;
@@ -130,10 +133,13 @@ const median = (xs: number[]) => {
 describe('the phone count\'s band on synthetic batteries across ratings, chemistries and climates (synthetic, model-conditional)', () => {
   const nOut = Math.max(1, Math.round(N * OUT_FRACTION));
   const scores: Score[] = [];
+  /** The out-of-box histories again with the voltage gain calibrated, so the Rough ceiling is not the uncalibrated cap's. */
+  const scoresCal: Score[] = [];
   beforeAll(() => {
     for (let i = 0; i < N; i++) scores.push(score(1000 + i, i >= N - nOut));
+    for (let i = N - nOut; i < N; i++) scoresCal.push(score(1000 + i, true, true));
     if (DUMP) fs.writeFileSync(DUMP, JSON.stringify(scores.map((x) => ({ ...x, halfWidths: undefined, overCover: undefined, medianHalf: median(x.halfWidths) })), null, 1));
-  }, Math.max(120_000, N * 2_000));
+  }, Math.max(120_000, N * 2_400));
   const pool = (stratum: Score['stratum']) => {
     const xs = scores.filter((x) => x.stratum === stratum);
     const scored = xs.reduce((a, x) => a + x.scored, 0);
@@ -168,7 +174,7 @@ describe('the phone count\'s band on synthetic batteries across ratings, chemist
   });
 
   test('never Confirmed (nor Good) without a 12-hour anchor, calibrated volts, a valid temperature and resolved terms', () => {
-    expect(scores.reduce((a, x) => a + x.confirmedBad, 0)).toBe(0);
+    expect([...scores, ...scoresCal].reduce((a, x) => a + x.confirmedBad, 0)).toBe(0);
   });
 
   test('the power mutation (every band x 0.5) fails the 95 % bar: the bar has teeth', () => {
@@ -182,7 +188,13 @@ describe('the phone count\'s band on synthetic batteries across ratings, chemist
     if (DUMP) console.log('out-of-box', JSON.stringify({ ...o, ratings: undefined }));
     expect(o.n).toBeGreaterThan(0);
     // Every out-of-box figure that was shown is capped at Rough or below (no tier above it on this board).
-    for (const x of scores.filter((s) => s.stratum === 'out-of-box')) {
+    // ⚠️ CHECKED CALIBRATED TOO (B3.2 review round 2): on the uncalibrated board the 'uncalibrated-volts' cap
+    // alone holds every figure at Rough, in-box or not, so that half of the check could not fail. With the
+    // gain calibrated the cap is gone (asserted), and Rough-or-below has to come from the band itself.
+    expect(scoresCal.length).toBe(o.n);
+    expect(scoresCal.reduce((a, x) => a + x.uncalCapped, 0)).toBe(0);
+    expect(scoresCal.reduce((a, x) => a + x.anchoredHours - x.withheldHours, 0)).toBeGreaterThan(0);
+    for (const x of [...scores.filter((s) => s.stratum === 'out-of-box'), ...scoresCal]) {
       expect(x.tiers.confirmed ?? 0).toBe(0);
       expect(x.tiers.good ?? 0).toBe(0);
       expect(x.tiers.estimated ?? 0).toBe(0);

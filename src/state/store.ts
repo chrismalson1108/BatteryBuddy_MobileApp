@@ -398,9 +398,12 @@ async function recheckCountGap(deviceId: string, get: () => AppState, set: (p: P
   const c = cur?.count;
   const same = !!cur && !!c?.anchored && c.anchorEpochS === r.anchorEpochS && c.anchorKind === r.anchorKind;
   if (used && same && cur && c) {
-    const dropped: SocState = { ...cur, count: { ...c, anchored: false, soc: 0 } };
+    const dropped: SocState = { ...cur, count: { ...c, anchored: false, soc: 0, gapUnverifiedFromS: null } };
     set({ liveSoc: dropped });
     await persistSocState(deviceId, dropped);
+  } else if (same && cur && c && c.gapUnverifiedFromS != null) {
+    // A clean check: the count may be shown from here.
+    set({ liveSoc: { ...cur, count: { ...c, gapUnverifiedFromS: null } } });
   }
   // Checked (clear, refused, or the count it belonged to is gone): the persisted mark has done its job.
   await clearGapUnverified(deviceId);
@@ -1751,8 +1754,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     dropCheck();
     const picked = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
     // The count rides with the freshest anchored count among the candidates (B3.2).
-    const count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
-    const seeded = picked ? { ...picked, count } : (count.anchored ? { ...initialSocState(), count } : null);
+    let count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
     tempInvalidWritten.delete(info.deviceId);
     seedRecheck.delete(info.deviceId);
     countGapRecheck.delete(info.deviceId);
@@ -1763,11 +1765,19 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       const fromPersisted = persistedCapped?.count?.anchored && persistedCapped.count.anchorEpochS === count.anchorEpochS
         && persistedCapped.count.anchorKind === count.anchorKind;
       const fromS = fromPersisted ? unverifiedGapFrom(persistedRow) : count.anchorEpochS;
-      if (fromS != null) {
+      if (fromS != null && Number.isFinite(fromS)) {
         countGapRecheck.set(info.deviceId, { fromS, toS: connectS, anchorEpochS: count.anchorEpochS, anchorKind: count.anchorKind });
         await markGapUnverified(info.deviceId, fromS, count.anchorEpochS);
+        // ⚠️ AND NOT SHOWN UNTIL THAT CHECK HAS RUN (review round 2): liveSoc is the vehicle screen's
+        // figure, so a count installed here would be published as measured over a gap nobody has looked
+        // at - for the whole connection if the first sync keeps failing. recheckCountGap clears the mark.
+        count = { ...count, gapUnverifiedFromS: fromS };
+      } else {
+        // A gap whose start is unknown cannot be checked (C5: refused).
+        count = { ...count, anchored: false, soc: 0 };
       }
     }
+    const seeded = picked ? { ...picked, count } : (count.anchored ? { ...initialSocState(), count } : null);
     // The seed's reading is judged again once this connect's sync has the log
     // that ends in it (seedRecheck).
     if (picked && picked === liveSeed && liveRaw) {

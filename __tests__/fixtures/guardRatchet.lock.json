@@ -4163,6 +4163,24 @@
    "looserIs": "higher",
    "why": "B3.2 review: frames further apart than this break the live engine watch, so a drive in the gap cannot be missed when the voltage tier quotes the hours since the engine stopped. Higher lets an unwatched stretch count as watched.",
    "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.liveWatchLogSlackS",
+   "module": "src/domain/socCharge",
+   "export": "LIVE_WATCH_LOG_SLACK_S",
+   "value": 120,
+   "looserIs": "higher",
+   "why": "B3.2 review round 2: live frames stand in for the log after its end only when they began no later than this after it. Higher lets a short drive between a disconnect and a reconnect hide from both, and the voltage tier quotes the older stop (a narrower settling term).",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.boardCountAsOfS",
+   "module": "src/domain/socCharge",
+   "export": "BOARD_COUNT_AS_OF_S",
+   "value": 900,
+   "looserIs": "higher",
+   "why": "B3.2 review round 2: a board count read longer ago than this is captioned 'as of N ago'. Higher shows an older count without its age.",
+   "addedBy": "B3.2"
   }
  ]
 }

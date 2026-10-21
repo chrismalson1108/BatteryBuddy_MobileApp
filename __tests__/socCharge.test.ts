@@ -15,7 +15,7 @@ import {
   type PhoneCount, type SocState, type SocStepInput,
 } from '../src/domain/socEstimation';
 import {
-  BOARD_CAPACITY_TOLERANCE_AH, BOARD_SOC_READ_SLACK_S, anchorBand, boardCountFromEstimator, boardCountQualified, calForWindow,
+  BOARD_CAPACITY_TOLERANCE_AH, BOARD_SOC_READ_SLACK_S, LIVE_WATCH_LOG_SLACK_S, anchorBand, boardCountFromEstimator, boardCountQualified, calForWindow,
   chargeCalFromSnapshots, countWindowFromLog, engineStopFromLog, gapShowsActivity, phoneCountIntervals, phoneCountQualified,
   stopForReading, withLiveBoardSoc, type BoardCountInput,
 } from '../src/domain/socCharge';
@@ -320,6 +320,26 @@ describe('the board\'s count (firmware 0.34.0+)', () => {
     expect(f.label).toBe('last count, 8 h ago');
   });
 
+  test('a count read 15 min to 6 h ago says "as of", and its band carries the unwatched time since (review round 2 note)', () => {
+    const at = (ageS: number) => {
+      const atS = NOW - ageS;
+      const w = countWindowFromLog(
+        Array.from({ length: 19 }, (_, i) => ({ epoch_s: atS - 3 * 3600 + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25 })), atS - 3 * 3600, atS);
+      return { b: board({ atS, window: w }), f: chargeFigure({ socState: null, reading: null, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, board: board({ atS, window: w }) }) };
+    };
+    const fresh = at(0);
+    const old = at(2 * 3600);
+    expect(fresh.f.label).not.toMatch(/as of/);
+    expect(at(14 * 60).f.label).not.toMatch(/as of/);
+    expect(old.f.label).toMatch(/, as of 2 h ago$/);
+    // One-sided: the worst-case parked draw over the 2 h joins the low side (combined as the phone's gap term is,
+    // qualifier.combine), the high end does not move.
+    const pts = (UNOBSERVED_GAP_DRAW_A * 2) / 50 * 100;
+    const loFresh = 85 - (fresh.f.q.lo as number);
+    expect(85 - (old.f.q.lo as number)).toBeCloseTo(Math.sqrt(loFresh * loFresh + pts * pts), 6);
+    expect(old.f.q.hi as number).toBeCloseTo(fresh.f.q.hi as number, 6);
+  });
+
   test('no log window, a hole in it, or a refused row: withheld or faulted', () => {
     expect(boardCountQualified(board({ window: null }), ctx).q.tier).toBe('withheld');
     const holed = countWindowFromLog([{ epoch_s: NOW - 3 * 3600, volts: 12.6, amps: 0, temp_c: 25 }, { epoch_s: NOW - 600, volts: 12.6, amps: 0, temp_c: 25 }], NOW - 3 * 3600, NOW);
@@ -410,6 +430,15 @@ describe('the inputs the app builds for chargeFigure (fleetCharge chargeInputsFo
     expect(stopForReading(null, NOW)).toBeNull();
   });
 
+  test('stopForReading: frames that began more than LIVE_WATCH_LOG_SLACK_S after the log ends do not cover it (review round 2: a short drive before a reconnect)', () => {
+    const stop = { stopS: NOW - 20 * 3600, asOfS: NOW - 3600 };
+    // Disconnect at the log's end, a 15-minute drive, reconnect: the frames begin 18 min after the log ends.
+    expect(stopForReading(stop, NOW, { sinceS: stop.asOfS + 18 * 60, lastEngineS: null })).toBeNull();
+    expect(stopForReading(stop, NOW, { sinceS: stop.asOfS + LIVE_WATCH_LOG_SLACK_S + 1, lastEngineS: null })).toBeNull();
+    // Within the sync cadence the frames take over from the log.
+    expect(stopForReading(stop, NOW, { sinceS: stop.asOfS + LIVE_WATCH_LOG_SLACK_S, lastEngineS: null })).toBe(NOW - 20 * 3600);
+  });
+
   test('a voltage-tier figure quotes the stop it is given; with none it says so and takes the 65-minute bound', () => {
     const reading = { epochS: NOW, volts: 12.62, amps: -0.05, tempC: 25, tempValid: true };
     const known = chargeFigure({ socState: null, reading, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, stopS: NOW - 14 * 3600 });
@@ -453,8 +482,46 @@ describe('the inputs the app builds for chargeFigure (fleetCharge chargeInputsFo
     ];
     expect(chargeCalFromSnapshots(snaps, 'd')).toEqual({
       deviceId: 'd', shuntMicroOhm: 100, zeroed: true, zeroTempC: 22, voltsCalibrated: true, zeroedAtS: NOW - 10 * 86400,
+      // Review round 2: when the voltage calibration took effect, built the same way (only the newest snapshot has it).
+      voltsCalibratedAtS: NOW - 86400,
     });
-    expect(chargeCalFromSnapshots([{ read_at: NOW, zeroed: false }], 'd')).toMatchObject({ zeroed: false, zeroedAtS: null });
+    expect(chargeCalFromSnapshots([{ read_at: NOW, zeroed: false }], 'd')).toMatchObject({ zeroed: false, zeroedAtS: null, voltsCalibratedAtS: null });
+  });
+
+  test('chargeCalFromSnapshots: voltsCalibratedAtS is the first read of the newest calibrated run, raised to calibrated_at', () => {
+    const run3 = [
+      { read_at: NOW - 9 * 86400, volts_calibrated: 1 },
+      { read_at: NOW - 8 * 86400, volts_calibrated: 0 },            // a reset breaks the run
+      { read_at: NOW - 5 * 86400, volts_calibrated: 1 },
+      { read_at: NOW - 86400, volts_calibrated: true },
+    ];
+    expect(chargeCalFromSnapshots(run3, 'd').voltsCalibratedAtS).toBe(NOW - 5 * 86400);
+    const later = [...run3.slice(0, 3), { read_at: NOW - 86400, volts_calibrated: 1, calibrated_at: NOW - 2 * 86400 }];
+    expect(chargeCalFromSnapshots(later, 'd').voltsCalibratedAtS).toBe(NOW - 2 * 86400);
+    expect(chargeCalFromSnapshots([...run3, { read_at: NOW, volts_calibrated: 0 }], 'd')).toMatchObject({ voltsCalibrated: false, voltsCalibratedAtS: null });
+  });
+
+  test('a reading taken before `cal volts` keeps the uncalibrated band and cap (review round 2; unknown time: not calibrated)', () => {
+    const rest = { volts: 12.6, tempC: 25, ageS: 3 * 86400, restedS: 12 * 3600 };
+    const fig = (cal: Record<string, unknown>) => chargeFigure({ socState: null, reading: null, lastRest: rest, chemistry: FL, nowS: NOW, battery: BAT, cal: cal as never });
+    const uncal = fig({ ...CAL, voltsCalibrated: false });
+    const calYesterday = fig({ ...CAL, voltsCalibrated: true, voltsCalibratedAtS: NOW - 86400 });
+    const calUnknown = fig({ ...CAL, voltsCalibrated: true });
+    const calBefore = fig({ ...CAL, voltsCalibrated: true, voltsCalibratedAtS: NOW - 10 * 86400 });
+    expect(uncal.kind).toBe('last-rest');
+    for (const f of [calYesterday, calUnknown]) {
+      expect(f.q.caps).toContain('uncalibrated-volts');
+      expect(f.q.lo).toBeCloseTo(uncal.q.lo as number, 9);
+      expect(f.q.hi).toBeCloseTo(uncal.q.hi as number, 9);
+    }
+    // Control: calibrated before the reading, the calibrated gain applies.
+    expect(calBefore.q.caps).not.toContain('uncalibrated-volts');
+    expect((calBefore.q.hi as number) - (calBefore.q.lo as number)).toBeLessThan((uncal.q.hi as number) - (uncal.q.lo as number));
+    // The voltage tier reads its reading's own time the same way.
+    const reading = { epochS: NOW - 3 * 3600, volts: 12.6, amps: -0.05, tempC: 25 };
+    const vfig = (cal: Record<string, unknown>) => chargeFigure({ socState: null, reading, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: cal as never, stopS: NOW - 15 * 3600 });
+    expect(vfig({ ...CAL, voltsCalibrated: true, voltsCalibratedAtS: NOW - 3600 }).q.caps).toContain('uncalibrated-volts');
+    expect(vfig({ ...CAL, voltsCalibrated: true, voltsCalibratedAtS: NOW - 5 * 3600 }).q.caps).not.toContain('uncalibrated-volts');
   });
 
   test('calForWindow: a zero made after the window began does not zero the window (it is banded unzeroed)', () => {
