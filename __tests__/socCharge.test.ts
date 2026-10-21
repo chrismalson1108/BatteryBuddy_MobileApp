@@ -646,3 +646,72 @@ describe('the methods panel row keeps a withheld count\'s reason (review round 3
     expect(bare.qualified!.reason).toBe('not anchored');
   });
 });
+
+describe('the methods panel shows both counts, each with its own basis and qualifier (B3.2 Risk line; review round 4)', () => {
+  const { socMethods } = require('../src/domain/methodsSoc') as typeof import('../src/domain/methodsSoc');
+  const base = {
+    restedOcv: null, restedOcvTempC: null, restedOcvTempValid: true,
+    liveVolts: null, liveTempC: null, liveTempValid: true, chemistry: FL,
+  };
+  const anchored = run(seedSocFromOcv(row12h(), FL, NOW)!, 30, { amps: -0.5 });
+  const phoneQ = phoneCountQualified(anchored, { battery: BAT, cal: CAL, chem: FL });
+  const boardQ = { ...phoneQ, value: 81 };
+
+  test('the monitor\'s count and an anchored phone count: two rows, monitor first and primary, phone under it', () => {
+    expect(phoneQ.tier).not.toBe('withheld');
+    const rows = socMethods({
+      ...base, coulombPct: 81, coulombSource: 'device', coulombQualified: boardQ,
+      phoneCount: { pct: anchored.count!.soc * 100, qualified: phoneQ },
+    });
+    const ids = rows.map((r) => r.id);
+    expect(ids.slice(0, 2)).toEqual(['coulomb', 'coulomb-phone']);
+    const [mon, ph] = rows;
+    expect(mon.label).toBe('Coulomb counting (monitor)');
+    expect(mon.basis).toMatch(/monitor’s own integrator/);
+    expect(mon.value).toBe(81);
+    expect(mon.qualified).toBe(boardQ);
+    expect(mon.primary).toBe(true);
+    expect(ph.label).toBe('Coulomb counting (phone)');
+    expect(ph.basis).toMatch(/^The phone’s integrator/);
+    expect(ph.basis).toMatch(/separate accumulator/);
+    expect(ph.value).toBeCloseTo(anchored.count!.soc * 100, 9);
+    expect(ph.qualified).toBe(phoneQ);
+    expect(ph.primary).toBe(false);
+  });
+
+  test('a phone count whose gap is not checked yet: its row stays, with no value and the withheld reason', () => {
+    const pending = { ...anchored, count: { ...anchored.count!, gapUnverifiedFromS: NOW - 7200 } };
+    const q = phoneCountQualified(pending, { battery: BAT, cal: CAL, chem: FL });
+    const rows = socMethods({ ...base, coulombPct: 81, coulombSource: 'device', coulombQualified: boardQ, phoneCount: { pct: null, qualified: q } });
+    const ph = rows.find((r) => r.id === 'coulomb-phone')!;
+    expect(ph.value).toBeNull();
+    expect(ph.qualified!.tier).toBe('withheld');
+    expect(ph.caveat).toBe(`Not shown: ${q.reason}.`);
+  });
+
+  test('only one count present: one coulomb row', () => {
+    // The monitor's alone (no phone count): no phone row.
+    const mon = socMethods({ ...base, coulombPct: 81, coulombSource: 'device', coulombQualified: boardQ, phoneCount: null });
+    expect(mon.filter((r) => r.id.startsWith('coulomb')).map((r) => r.id)).toEqual(['coulomb']);
+    // The phone's alone: it is the 'coulomb' row, and a phoneCount passed alongside is not shown twice.
+    const ph = socMethods({
+      ...base, coulombPct: 70, coulombSource: 'app', coulombQualified: phoneQ,
+      phoneCount: { pct: 70, qualified: phoneQ },
+    });
+    expect(ph.filter((r) => r.id.startsWith('coulomb')).map((r) => r.id)).toEqual(['coulomb']);
+    expect(ph[0].label).toBe('Coulomb counting (phone)');
+  });
+});
+
+describe('the live row is classified as the phone\'s by OCV-10 (B3.1 hand-off)', () => {
+  test('store.ts writes PHONE_LIVE_SOC_METHOD, which is restReadings\' PHONE_SOC_METHOD and reads as a phone method', () => {
+    const { PHONE_LIVE_SOC_METHOD } = require('../src/domain/socEstimation') as typeof import('../src/domain/socEstimation');
+    const rr = require('../src/domain/restReadings') as typeof import('../src/domain/restReadings');
+    expect(PHONE_LIVE_SOC_METHOD).toBe(rr.PHONE_SOC_METHOD);
+    expect(rr.isPhoneSocMethod(PHONE_LIVE_SOC_METHOD)).toBe(true);
+    const fs = require('fs') as typeof import('fs');
+    const path = require('path') as typeof import('path');
+    const store = fs.readFileSync(path.join(__dirname, '..', 'src/state/store.ts'), 'utf8');
+    expect(store).toMatch(/socMethod: PHONE_LIVE_SOC_METHOD/);
+  });
+});

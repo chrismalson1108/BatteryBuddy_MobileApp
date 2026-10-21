@@ -402,4 +402,46 @@ describe('a count seeded from the board\'s 12-hour reading is judged on the sync
     expect(h.useApp.getState().liveSoc!.count!).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
     expect(figureAt(TN + 90).kind).toBe('measured');
   });
+  /**
+   * Review round 4 (home card): a persisted seed12h count whose synced gap is quiet, read by refreshFleet
+   * BEFORE recheckCountSeed has run - and with no "unchecked since" mark, as when writing it failed. The
+   * night is in the log (inserted directly, as a sync's insertSamples leaves it); nothing else judges it.
+   */
+  async function persistedSeedOnly(frozen: boolean): Promise<{ vid: string; readingS: number; legacySoc: number }> {
+    const vid = await setUpLegacy();
+    const { samples, readingS } = night(frozen);
+    await h.DB.insertSamples(FAKE_DEVICE_ID, samples as never);
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    const seeded = est.seedSocFromOcv({ epoch_s: readingS, volts: 12.55, temp_c: 18, rested_s: 43200 }, Chemistry.Flooded, readingS + 60)!;
+    expect(seeded.count!).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
+    await persist.persistSocState(FAKE_DEVICE_ID, seeded, readingS + 60);
+    const saved = await persist.loadPersistedSocState(FAKE_DEVICE_ID);
+    expect(saved.state!.count!.anchored).toBe(true);
+    expect(saved.unverifiedFromS).toBeNull();
+    return { vid, readingS, legacySoc: saved.state!.soc };
+  }
+  async function homeCardCount(vid: string, nowS: number) {
+    jest.useRealTimers();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(nowS * 1000);
+    try { await h.useApp.getState().refreshFleet(); } finally { clock.mockRestore(); }
+    return h.useApp.getState().fleet.find((f) => f.vehicle.id === vid)!.socState?.count ?? null;
+  }
+
+  test('the home card judges a persisted seed count\'s temperature itself: a frozen night drops the count (not the legacy fields)', async () => {
+    const { vid, readingS, legacySoc } = await persistedSeedOnly(true);
+    const { tempValidAt } = require('../src/lib/tempHealth');
+    expect(await tempValidAt(FAKE_DEVICE_ID, readingS, 18)).toEqual({ valid: false, reason: 'frozen-parked' });
+    const c = await homeCardCount(vid, readingS + 120);
+    expect(c?.anchored ?? false).toBe(false);
+    const s = h.useApp.getState().fleet.find((f) => f.vehicle.id === vid)!.socState!;
+    // The legacy fields stay as loaded (D51): only the count is dropped.
+    expect(s.soc).toBeCloseTo(legacySoc, 9);
+  });
+
+  test('control: the same persisted seed count over a working sensor is kept on the home card', async () => {
+    const { vid, readingS } = await persistedSeedOnly(false);
+    const c = await homeCardCount(vid, readingS + 120);
+    expect(c).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
+  });
 });

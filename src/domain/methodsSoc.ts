@@ -51,6 +51,17 @@ export interface SocInputs {
    * qualified is withheld with that reason.
    */
   coulombQualified?: Qualified | null;
+  /**
+   * The phone's SOC-7 count, when the row above is the MONITOR's (B3.2 Risk:
+   * "Both sources are shown in the methods panel with their basis"; section 1
+   * rule 2, the board's count next to the phone's). A 0.34.0+ board's count
+   * can be the headline, and without this the phone's count appeared nowhere
+   * on the vehicle screen (B3.2 review round 4). pct: null while the count is
+   * not showable (its gap not yet checked); qualified: chargeFigure's q when
+   * the phone's count is the headline, else phoneCountQualified. Ignored when
+   * coulombSource is not 'device' - the row above is then the phone's own.
+   */
+  phoneCount?: { pct: number | null; qualified: Qualified } | null;
   /** How long restedOcv had rested when read, s (its settling term); unknown takes the unknown-stop bound. */
   restedOcvRestedS?: number | null;
   /** Was the board's voltage gain calibrated (`cal volts`)? Unknown counts as not. */
@@ -74,26 +85,38 @@ export function socMethods(i: SocInputs): MethodResult[] {
     const soc = socFromOcvChecked(v, i.chemistry, tempC, tempValid === true);
     return soc == null ? null : soc * 100;
   };
+  const PHONE_BASIS = 'The phone’s integrator: charge in and out, corrected against rested voltage on the BCI curve.';
+  const coulombRow = (id: string, label: string, basis: string, value: number | null, q: Qualified | null | undefined, primary: boolean): MethodResult => ({
+    id,
+    label,
+    basis,
+    caveat: value == null
+      ? (q?.tier === 'withheld' && q.reason
+        ? `Not shown: ${q.reason}.`
+        : 'Not anchored yet - the battery has not rested long enough for a measurement, so there is no charge figure to drift from.')
+      : 'Drifts between corrections; needs the monitor to have been powered throughout. The current channel’s zero offset integrates straight into it.',
+    value,
+    unit: '%',
+    primary,
+    // A count withheld upstream keeps its own reason (review round 3: a connect count before its gap check).
+    qualified: value == null ? (q?.tier === 'withheld' ? q : withheldCharge('not anchored'))
+      : (q ?? withheldCharge('no band was computed for this count on this screen')),
+  });
   const out: MethodResult[] = [
-    {
-      id: 'coulomb',
-      label: i.coulombSource === 'device' ? 'Coulomb counting (monitor)'
+    coulombRow('coulomb',
+      i.coulombSource === 'device' ? 'Coulomb counting (monitor)'
         : i.coulombSource === 'app' ? 'Coulomb counting (phone)' : 'Coulomb counting',
-      basis: i.coulombSource === 'device'
+      i.coulombSource === 'device'
         ? 'The monitor’s own integrator: charge in and out since its last rested-voltage anchor. Since firmware 0.28 it anchors on the same BCI curve as the rows below; before that on the superseded CDR line.'
-        : 'The phone’s integrator: charge in and out, corrected against rested voltage on the BCI curve.',
-      caveat: i.coulombPct == null
-        ? (i.coulombQualified?.tier === 'withheld' && i.coulombQualified.reason
-          ? `Not shown: ${i.coulombQualified.reason}.`
-          : 'Not anchored yet - the battery has not rested long enough for a measurement, so there is no charge figure to drift from.')
-        : 'Drifts between corrections; needs the monitor to have been powered throughout. The current channel’s zero offset integrates straight into it.',
-      value: i.coulombPct,
-      unit: '%',
-      primary: true,
-      // A count withheld upstream keeps its own reason (review round 3: a connect count before its gap check).
-      qualified: i.coulombPct == null ? (i.coulombQualified?.tier === 'withheld' ? i.coulombQualified : withheldCharge('not anchored'))
-        : (i.coulombQualified ?? withheldCharge('no band was computed for this count on this screen')),
-    },
+        : PHONE_BASIS,
+      i.coulombPct, i.coulombQualified, true),
+    // Both counts, each with its own basis and qualifier (B3.2 Risk line): the
+    // phone's sits under the monitor's, never folded into it.
+    ...(i.coulombSource === 'device' && i.phoneCount
+      ? [coulombRow('coulomb-phone', 'Coulomb counting (phone)',
+        `${PHONE_BASIS} A separate accumulator from the monitor’s row above, over the time this phone watched; a gap between the two is drift in one or both.`,
+        i.phoneCount.pct, i.phoneCount.qualified, false)]
+      : []),
     {
       id: 'ocv',
       label: 'Rested voltage (BCI curve, 25 °C-corrected)',

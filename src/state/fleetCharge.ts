@@ -88,6 +88,23 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     const from = unverifiedGapFrom(persisted);
     socState = freshenLoadedSocState(persisted.state, nowS, persisted.savedAtS,
       { active: from != null ? gapUsed(from) : true });
+    // ⚠️ A PERSISTED SEED COUNT'S READING IS JUDGED HERE TOO, EVERY TIME (B3.2 review round 4). The live
+    // path re-judges a seed12h count's temperature after its first sync (store.ts recheckCountSeed), but
+    // the home card can read the saved count before that runs: a refresh between insertSamples and
+    // recheckCountSeed, a device switch mid-sync, the app killed between the two - and the "unchecked
+    // since" mark that re-arms the live check is written best-effort. So a freshly synced, quiet gap could
+    // pass here with the seed's temperature never judged. Judged on the log as it now stands; refused or
+    // unreadable drops ONLY the count (the legacy fields stay as loaded, D51). Not saved: the live path
+    // judges it again at connect.
+    const pc = socState?.count;
+    if (socState && pc?.anchored && pc.anchorKind === 'seed12h') {
+      let ok = false;
+      if (pc.anchorTempValid !== false && pc.anchorEpochS != null && Number.isFinite(pc.anchorEpochS)
+        && pc.anchorTempC != null && Number.isFinite(pc.anchorTempC)) {
+        try { ok = (await tempValidAt(device.device_id, pc.anchorEpochS, pc.anchorTempC)).valid; } catch { ok = false; }
+      }
+      if (!ok) socState = { ...socState, count: { ...pc, anchored: false, soc: 0, gapUnverifiedFromS: null } };
+    }
   }
   try { tempInvalidAt = await tempInvalidAtFor(device.device_id, log); } catch { tempInvalidAt = undefined; }
   const confirm = (b: Best | null) => confirmBest(device.device_id, b);
