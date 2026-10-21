@@ -528,6 +528,14 @@ const REFUSAL_PROBES: Record<string, [CrankEvent, unknown]> = {
   'rest-too-low': [crank({ vRest: 10.8 }), Chemistry.Flooded],
   'no-temperature': [crank({ tempC: null, flags: 0 }), Chemistry.Flooded],
   'below-soc-gate': [crank({ vRest: 12.0 }), Chemistry.Flooded],
+  // B3.3 (appended: each adds a refused id and a reason, a tightening). The crank's app-only marks are what
+  // lib/tempHealth.ts markCrankContext attaches; a probe without them is unchanged.
+  'too-cold': [crank({ tempC: -1 }), Chemistry.Flooded],
+  'temp-implausible': [crank({ preTempMedianC: 0, preTempRows: 8 } as Partial<CrankEvent>), Chemistry.Flooded],
+  'dq-temperature': [crank({ dqKinds: ['TEMP_FROZEN'] } as Partial<CrankEvent>), Chemistry.Flooded],
+  'dq-rail': [crank({ dqKinds: ['RAIL'] } as Partial<CrankEvent>), Chemistry.Flooded],
+  'dq-setup': [crank({ dqKinds: ['GROUND_TEST'] } as Partial<CrankEvent>), Chemistry.Flooded],
+  'dq-boot': [crank({ dqKinds: ['BOOT_BURST'] } as Partial<CrankEvent>), Chemistry.Flooded],
 };
 
 /**
