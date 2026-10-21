@@ -340,11 +340,13 @@ describe('the parked current offset against board temperature (GROUND_TEST and R
   });
 
   it('the Falcon (cross-board): -371.0 + 9.40 mA/°C, r 0.976, n = 36 hours; slope <= 12 mA/°C', () => {
+    // Integrator (after B5.3): a qualitative check, not evidence - its own note says so (unreliable clock, few rests),
+    // as B5.3 relabelled ocv.falconSettlingCoverage. baseline.json keeps the old label until a re-record Chris accepts.
     expect(FIT7402.n).toBe(36);
     expect(FIT7402.b).toBeCloseTo(9.40, 2);
     expect(FIT7402.a).toBeCloseTo(-371.0, 1);
     const m = metric('counter.offsetTempSlopeFalcon', {
-      algorithm: 'counter', unit: 'mA/°C', value: FIT7402.b, n: FIT7402.n, direction: 'none', inSample: false, evidence: 'cross-board',
+      algorithm: 'counter', unit: 'mA/°C', value: FIT7402.b, n: FIT7402.n, direction: 'none', inSample: false, evidence: 'qualitative',
       baselineKey: 'counter.offsetTempSlopeFalcon', role: 'derivation', fixture: F7402, threshold: { op: '<=', value: 12 },
       note: `Qualitative: 7402's clock is unreliable and only ${new Set(valid7402.map((h) => h.idx)).size} rests give quiet hours (T ${Math.min(...valid7402.map((h) => h.T!)).toFixed(1)}-${Math.max(...valid7402.map((h) => h.T!)).toFixed(1)} °C). Same sign and size as 733a: a property of the design, on the two boards there are.`,
     });

@@ -123,7 +123,8 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 - **Boxes:** `OFFSET_BOX.tempC`
 - **Metrics:** `counter.offsetTempSlope`, `counter.offsetTempSlopeFalcon`, `counter.offsetBandCoversDrift`
 - **Evidence:** 733a's parked offset slope 10.83 mA/°C, CI 10.16-11.52, n 266 parked hours (in-sample); the Falcon
-  9.40 mA/°C, n 36 (evidence, cross-board; no CI). The band covers the drift on 9 of 9 intervals (in-sample). Both
+  9.40 mA/°C, n 36 (a qualitative cross-board check, not evidence: its clock is unreliable and few rests give quiet
+  hours; no CI; relabelled by the integrator after B5.3, baseline.json keeps the old label until a re-record). The band covers the drift on 9 of 9 intervals (in-sample). Both
   are UNZEROED offsets. 733a has never been zeroed (bb-read 2026-10-21). The Falcon's calibration rows show a zero on
   2026-10-01 21:40Z (zero counts 1011, then 3147 and 475 the same evening); its fixture ends on 10-02 and its clock
   is unreliable, so there is no post-zero park to score. The zeroed floor and the itc residual are assumptions.

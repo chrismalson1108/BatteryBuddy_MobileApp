@@ -100,7 +100,7 @@ The board temperature has never been below about 15 °C. The minimum was 16.13 �
   - 35 of 37 post-drive stretches were refused.
   - The refused values read 130-397 mV above V(12 h).
 - **The board's TrueRested reading is late and lower.** It arrives 17.2-21.7 h after the stop, because each wake restarts the board's rest clock. It then reads 20-62 mV below V(12 h after stop).
-- **The comparison panel's truth is wrong.** "Measured after 12 hours" reads 10.3-102.7 mV below V(12 h).
+- **The comparison panel's truth is wrong.** "Measured after 12 hours" reads 10.3-102.7 mV below V(12 h). *(B5.3: the range mixes two spaces: +9.5 to +91.0 mV at 25 °C (n 10), +11.5 to +102.7 mV raw (n 12), `ocv.backtest.test.ts`.)*
 - **The 6-hour EMA-slope projection is accurate but has a guard hole.**
   - Accuracy: 8.7 mV RMS [5.6-11.4], bias -5.4 mV, n = 10.
   - The hole: a late pause gets through. With the +5 h wake moved, 110 of 170 cases are accepted, with a worst error of 47 mV.
@@ -413,7 +413,7 @@ The packages in a batch can be built in parallel. Where two packages in the same
 | 2 | B2.1 24b7b35; B2.2 7966bd3; B2.3 2406f78; B2.4 6b9c56b (firmware 9ca6c22); B2.5 349b78c; B2.6 727baec (firmware 3643d98) |
 | 3 | B3.1 861cc01; B3.2 8091825; B3.3 4535035; B3.4 1cd3772; B3.5 9dea5e8; B3.6 fc70470 (firmware 15f882e) |
 | 4 | B4.1 78720ab; B4.2 f46ea88; B4.3 bfd2142; B4.4 b220f53; B4.5 36b0368; B4.6 8f6ef93; B4.7 b50390c (firmware 803c44c); B4.8 9a12b74 |
-| 5 | B5.1 a7164a6; B5.2 firmware 74abdf8 (no app change); B5.3 code and document corrections on `acc/B5.3`, not yet merged; B5.4 UI-FIXES (added by the orchestrator after the Simulator check) not yet merged. The procedural parts of B5.3 (report, preflights, PRs, JS_BUILD) are the session's. |
+| 5 | B5.1 a7164a6; B5.2 firmware 74abdf8 (no app change); B5.3 77ee570; B5.4 UI-FIXES 22638dc (added by the orchestrator after the Simulator check); firmware 2d9dee3 and c797d1c (PR #29 folded into 0.34.0) by the integrator. The procedural parts of B5.3 (report, preflights, PRs, JS_BUILD) are the session's. |
 
 **Deviation recorded for B5.2 (amendment C9).** C9 says the snapshot restore sets `g_last_ocv_method` to the restored method. As built it does NOT: the anchor block compares the LIVE windows' result (`g_ocv.evaluate`) with `g_last_ocv_method`, and a restored reading never enters those windows, so the hazard C9 names (a restored method read as a change and re-anchoring from an hours-old reading) cannot occur through that path. Everything else in C9 is built: `g_ocv_unanchored = true`, no `ocvAnchorDecision` or `setSoc` on the restore, the ocvsnapshot vector and the mainwiring grep. The restore also ignores the snapshot's own "unanchored" flag and always sets the bit (B5.2 notes, deviation 1-2).
 
@@ -1339,7 +1339,7 @@ So a single garbage transfer, like the 41.25 °C read, lands in whichever consum
 - **CDR answers:** 1 of 13 raw, 2 of 13 at 25 °C.
 - **Post-drive refusals:** 35 of 37 refused. Most refused formula values sit above V2 (28 of 35 on B2.4's stretch set; 33 of 37 refused on B2.1's harness port, 37 of 39 refused there), and 130-397 mV above V12 on the 10 rests where that can be checked (the study's 10 rests; B2.4's 10 in-band stretches, a different set, give 130-413 mV, line 1535). *(B5.3: this said "every refused formula value sits above V2"; the others are slow decelerating falls that only the 0.70 cap refuses, D46.)*
 - **Board TrueRested:** 20-62 mV below V12 (n = 6).
-- **Old panel truth:** reads 10.3-102.7 mV low.
+- **Old panel truth:** reads 10.3-102.7 mV low *(mixed spaces; +9.5 to +91.0 mV at 25 °C, n 10; +11.5 to +102.7 mV raw, n 12; B5.3)*.
 - **Projection prototype** (harness port): per-rest errors -8.8, -8.0, +1.7, +1.4, +1.6, +4.7, -11.0, -12.1, -16.3, -7.5 mV, each ± 0.2.
 
 **Derivations.** These feed the 4.5 provenance entries. A failure means the constant must change, and the ratchet allows a change only in the tightening direction.

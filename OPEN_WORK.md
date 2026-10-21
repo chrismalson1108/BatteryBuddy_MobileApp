@@ -45,6 +45,57 @@ Also Chris, 2026-10-20: **no OTA - app or firmware - until all of this work is
 done and tested**; then the app and firmware are tested together. Firmware
 work stacks on PR #31 in `feat/accuracy-0.34` and stays unmerged.
 
+**Status 2026-10-21: all 34 packages merged; release approved by Chris.** App
+JS build 58 (this branch, PR #55) ships first via `bb-ota --merge-pr 55` after
+`scripts/supabase.sh db push`; then firmware PR #32 (0.34.0, now targeting
+`main` and carrying #31 and #29) once the phones report build 58.
+
+**Follow-up for build 59 (found after the code was frozen for build 58; none
+changes a pinned real-data figure).** Recorded here so none is dropped:
+1. `sohEstimation.ts` (~1512, B3.3 path): a 'restarts' provisional with 1-2
+   starts has no rank interval and, unlike rested-few since B5.3, no scatter
+   term, so its high side is narrower than the rested-few rule. Still capped
+   Rough. Fix: add `crankRTerms(1)` scaled by soh x 100 when restarts.n < 3
+   (widens only). B5.3 review round 3.
+2. `history.ts` bandFor: pass `selfCurrentNote` like the board card (the label
+   says "not measured" once the flag is reported). Latent: no caller sets
+   `selfCurrentSet`. B5.3 review round 3.
+3. `alerts.ts` legacy soh_watch body: "including restarts after a drive" is not
+   guaranteed by the newest-10 set; say "starts not known to follow 8 h of
+   rest". B5.3 review round 3.
+4. `alerts.ts` `alternatorLowFloorV(t.tempC)`: gate on a valid temperature
+   (B5.4 hand-off). The data-quality owner decides whether INTERLEAVED's
+   'current' purpose applies to crank captures (export `rIntExclusions`).
+5. `arrhenius-scatter` (0.137) sets a displayed band but is pinned only by
+   literal tests: add it to the guard ratchet and the ledger's C23 list. Also
+   `PROJECTION_RMS_V` and `OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C` are in no ratchet
+   (B5.1 review round 2).
+6. `headlineCcaRange` multiplies the rank interval by each crank's own R band,
+   counting crank-to-crank scatter twice (conservative): describe 315-535 CCA
+   that way or fix.
+7. Copy: 733a's open soh_replace says "at the replace threshold" while the
+   screen (since D1) says "Watch or replace - undetermined". Both true of their
+   own interval; Chris's call on wording. The trip detail's "at the current
+   temperature" names the drive's newest valid temperature (D11's wording class).
+8. B5.4 review round 3: the `comparisonOnly` guard pin is vacuous (a mutation
+   survived); `coulombRows` gives a false "no anchor yet" reason when the
+   battery row's chemistry byte is not a chemistry; the closed-park log window
+   is cut short when the run before the read lasted over 600 s.
+9. B4.8: the `offOutFrac` "lower bound" comment is not strictly true;
+   `REPORT.ratedOutOfBox` has no median half-width (C13); the RunningNotCharging
+   gap is missing from the not-modelled lists; the pre-trigger-clip hand-off has
+   no owner. Plan B4.8 item 4 (phone count Estimated within 4 h: gate cases
+   1003/1009, full-mode #243) needs a cap or a restated bar.
+10. B5.1 review round 2 (permissive, inside the widening gate): the temperature
+   span is taken from the whole fixture, fixtures outside the box's other
+   dimensions still count, and the post-zero park count never checks the zero
+   held.
+11. The backtest report's `qualifiers` list is empty (plan B5.3 item 3 asks for
+   733a's qualifier states); the report takes them from the tests for now.
+12. Done by the integrator after B5.3: `counter.offsetTempSlopeFalcon` relabelled
+   'qualitative' (its own note said so; it was counted as the counter's one
+   evidence row), as B5.3 did for `ocv.falconSettlingCoverage`.
+
 **Recorded by B3.5 (ALG-TLAG, lagged board temperature), for the orchestrator
 or Chris to decide - two plan claims the data contradicts.** Neither was
 forced; both are pinned in `__tests__/batteryTemp.test.ts`. (1) The plan's
