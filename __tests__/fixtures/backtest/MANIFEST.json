@@ -1,0 +1,95 @@
+{
+ "format": "bbfx-manifest/1",
+ "files": [
+  {
+   "file": "441d644f733a_20260929_20261020.bbfx.json.gz",
+   "device": "441d644f733a",
+   "period": {
+    "from_s": 1790642189,
+    "to_s": 1792520631
+   },
+   "source": "bb-read",
+   "pulled_at": "2026-10-20T19:04:29Z",
+   "sha256": "880ff9cab0381204eb4e082536a167eccae63b54cb9eafebc184e0a794e67f7b",
+   "sha256_rows": "8529d0e40e84c3c5840f64899eea8fc3b422bb92305e3e8334eaa2786720fd94",
+   "json_bytes": 894885,
+   "gz_bytes": 391467,
+   "waveforms_gz_bytes": 260392,
+   "row_counts": {
+    "samples": 87433,
+    "samples_kept": 87206,
+    "cranks": 95,
+    "waveforms": 89,
+    "waveform_points": 187817,
+    "estimator": 617,
+    "calibration": 86,
+    "ocvReadings": 12,
+    "annotations": 24,
+    "waveforms_dropped_no_crank": 1,
+    "waveforms_dropped_empty_window": 0
+   },
+   "dq_counts": {
+    "TEMP_FROZEN": 10968,
+    "TEMP_INVALID": 119,
+    "RAIL": 2,
+    "CLOCK_SHIFTED": 3279,
+    "BOOT_BURST": 34,
+    "INTERLEAVED": 227,
+    "BENCH": 0,
+    "MULTISTREAM_WINDOW": 308,
+    "GROUND_TEST": 10030,
+    "INSTALL_CHANGE": 0,
+    "TEMP_STUCK_REPORTED": 0,
+    "TEMP_ABSENT": 0,
+    "EARLY_FW_ERA": 12830,
+    "CLOCK_UNRELIABLE": 0
+   },
+   "clock_unreliable": false
+  },
+  {
+   "file": "441d644f7402_20260925_20261002.bbfx.json.gz",
+   "device": "441d644f7402",
+   "period": {
+    "from_s": 1790379792,
+    "to_s": 1790916576
+   },
+   "source": "bb-read",
+   "pulled_at": "2026-10-20T19:04:29Z",
+   "sha256": "df2cc3875e3d4f50ee6d047e9f98ebfba895a2cbfd38f5f03504186a9df945f4",
+   "sha256_rows": "579df8eb39bbce2575aae1e31e89da5322efab38fbb9ffbab6cea34dc71cb6e0",
+   "json_bytes": 122356,
+   "gz_bytes": 44980,
+   "waveforms_gz_bytes": 18811,
+   "row_counts": {
+    "samples": 9651,
+    "samples_kept": 4777,
+    "cranks": 10,
+    "waveforms": 10,
+    "waveform_points": 16416,
+    "estimator": 194,
+    "calibration": 18,
+    "ocvReadings": 6,
+    "annotations": 19,
+    "waveforms_dropped_no_crank": 0,
+    "waveforms_dropped_empty_window": 0
+   },
+   "dq_counts": {
+    "TEMP_FROZEN": 0,
+    "TEMP_INVALID": 0,
+    "RAIL": 1,
+    "CLOCK_SHIFTED": 0,
+    "BOOT_BURST": 0,
+    "INTERLEAVED": 2062,
+    "BENCH": 2812,
+    "MULTISTREAM_WINDOW": 3147,
+    "GROUND_TEST": 0,
+    "INSTALL_CHANGE": 0,
+    "TEMP_STUCK_REPORTED": 0,
+    "TEMP_ABSENT": 0,
+    "EARLY_FW_ERA": 6950,
+    "CLOCK_UNRELIABLE": 6950
+   },
+   "clock_unreliable": true
+  }
+ ]
+}
