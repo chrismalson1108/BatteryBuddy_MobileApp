@@ -293,6 +293,35 @@ describe('frozenTemp: INTERLEAVED rows skipped, refusing more and never less', (
     }
   });
 
+  test('one value per interval: a skip-view run is cut where an all-view run at another value overlaps it (synthetic)', () => {
+    // 3.5 h at A, 3.5 h of rows at B (annotated INTERLEAVED), then 1 h at A again. All rows: A closes at
+    // the B pair, B is a 3.5 h run of its own. Without the B rows: one A run from t0 to the newest row.
+    // The old union merged these into ONE interval labelled A while B was frozen inside it (review note).
+    const Atemp = 19.63;
+    const Btemp = 23.5;
+    const rows = [...parked(t0, t0 + 3.5 * H, Atemp), ...parked(t0 + 3.5 * H + 60, t0 + 7 * H, Btemp),
+      ...parked(t0 + 7 * H + 60, t0 + 8 * H, Atemp)];
+    const anns = [il(t0 + 3.5 * H + 60, t0 + 7 * H)];
+    const plain = frozenRuns(rows);
+    expect(plain.map((r) => r.tempC)).toEqual([Atemp, Btemp]);
+    const skipOnly = frozenRuns(withoutInterleaved(rows, anns, A));
+    expect(skipOnly).toHaveLength(1);
+    expect(skipOnly[0]).toMatchObject({ fromS: t0, tempC: Atemp, open: true });
+    const got = frozenRunsSkippingInterleaved(rows, anns, A);
+    expect(got.map((r) => r.tempC)).toEqual([Atemp, Btemp, Atemp]);
+    // No two intervals at different values overlap...
+    for (const a of got) for (const b of got) {
+      if (a === b || Math.abs(a.tempC - b.tempC) <= 0.02) continue;
+      expect((a.open ? Infinity : a.toS) < b.fromS || (b.open ? Infinity : b.toS) < a.fromS).toBe(true);
+    }
+    // ...every all-rows run is still covered (strictly additive), and the A after the B run stays open.
+    for (const r of plain) {
+      expect(got.some((g) => Math.abs(g.tempC - r.tempC) <= 0.02 && g.fromS <= r.fromS && (g.open || g.toS >= r.toS))).toBe(true);
+    }
+    expect(got[1]).toMatchObject({ fromS: t0 + 3.5 * H + 60, toS: t0 + 7 * H, open: false });
+    expect(got[2]).toMatchObject({ fromS: t0 + 7 * H + 1, open: true });
+  });
+
   test('detectFrozen: two moved rows of a second stream do not close a stored open freeze (synthetic)', () => {
     const open: DqAnnotation = {
       id: `${A}:TEMP_FROZEN:${t0}`, device_id: A, kind: 'TEMP_FROZEN', from_s: t0, to_s: null, source: 'detector',

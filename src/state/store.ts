@@ -1701,8 +1701,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
   // Pair the phone's wall clock to the device uptime so undated crank events
   // captured while we were away can be placed on a timeline.
+  // B4.6: the value sent is the value recorded below (not a later Date.now()).
+  const sentS = Math.floor(Date.now() / 1000);
   try {
-    await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
+    await transport.sendCommand(Command.SetTime, u32(sentS));
   } catch (e) {
     if (gone()) return;   // the drop handler owns this failure
     throw e;
@@ -1713,8 +1715,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
   // a clock that ran wrong since a reboot (733a, 10-18: 261 s behind for 13.5 h,
   // found only by the gap the sync left in the log). Phone time; a 'settime'
   // row is kept out of every link-event reader and the cloud push (db
-  // listSetTimes). Best-effort: a lost breadcrumb must not fail the connect.
-  void DB.recordLinkEvent(info.deviceId, 'settime', null, Math.floor(Date.now() / 1000))
+  // listSetTimes). Stamped with the value SENT (sentS), so a slow write cannot
+  // move the breadcrumb past rows the board logged after the sync. Best-effort:
+  // a lost breadcrumb must not fail the connect.
+  void DB.recordLinkEvent(info.deviceId, 'settime', null, sentS)
     .catch(() => { /* detectClock falls back to the 'up' row of this connect */ });
 
   /* ---- make sure the board knows what battery it is on ------------------ *

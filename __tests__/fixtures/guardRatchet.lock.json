@@ -4067,7 +4067,7 @@
     "CLOCK_BOOT_DRIFT_PPM": 50
    },
    "looserIs": "any-change",
-   "why": "B4.6: the gap rule's evidence guards (sync slack, the 'up'-as-sync allowance, the largest log hole a post-boot span may hold, how 'up' reports group into one boot). Either direction trades a missed shift for a false re-time of correct rows, so any change needs review against 733a's 16 boots and 7402's 6 (B4.6 build notes).",
+   "why": "B4.6: the gap rule's evidence guards (sync slack, the 'up'-as-sync allowance, the largest log hole a post-boot span may hold, how 'up' reports group into one boot). Either direction trades a missed shift for a false re-time of correct rows, so any change needs review against 733a's 16 boots (only 4 of them have a boot-to-sync span long enough to exercise these guards, all in-sample; 7402's 6 boots all synced within 30 s of the boot and cannot fire) and the per-guard synthetic tests in __tests__/clockShift.test.ts (B4.6 build notes).",
    "addedBy": "B4.6"
   },
   {
@@ -4094,7 +4094,7 @@
     "SPIKE_PASS_V": 0.012
    },
    "looserIs": "any-change",
-   "why": "B4.6: the dataset tracker's constants, which reproduce its drop sets (733a 227 -> 229 with all 227 found; 7402 2,062 -> 2,068 with all found). The drop count is not monotonic in any of them (1 C / 20 mV drops 228 / 2,066 but misses 7 / 1 reference rows), so any change needs the drop-set comparison re-run.",
+   "why": "B4.6: the dataset tracker's constants, which reproduce its drop sets (733a 227 -> 229 with all 227 found; 7402 2,062 -> 2,068 with all found). The drop count is not monotonic in any of them (1 C / 20 mV drops 228 / 2,070 but misses 7 / 1 reference rows and adds 8 / 9, measured with the shipped code including the undecided rule), so any change needs the drop-set comparison re-run.",
    "addedBy": "B4.6"
   },
   {
@@ -4104,6 +4104,33 @@
    "value": 900,
    "looserIs": "lower",
    "why": "B4.6: dropped rows this close together are one INTERLEAVED interval (the 50 seeds' clustering gap). Lower splits a window into narrower intervals and un-excludes the kept stream's rows between them.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.contextMaxS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CONTEXT_MAX_S",
+   "value": 604800,
+   "looserIs": "lower",
+   "why": "B4.6 review fix: how far back the runner reaches for one boot-to-sync span so a run that could not decide (no row after the sync yet) does not lose the boot when the mark moves. Lower leaves a longer span out of view: rule 1 then refuses and the shifted rows stay unannotated.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.contextMarginS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CONTEXT_MARGIN_S",
+   "value": 3600,
+   "looserIs": "lower",
+   "why": "B4.6 review fix: samples loaded before a pending span's start, so rule 1's row-near-start check and rule 2's stream start are in view. Lower risks cutting the span start and missing the shift.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.uncertaintySteps",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_UNCERTAINTY_STEPS",
+   "value": 3,
+   "looserIs": "lower",
+   "why": "B4.6 review note: uncertainty_s is at least the largest of this many steps before the gap, so a cadence change just before the sync widens it. Lower states a tighter uncertainty than the steps support.",
    "addedBy": "B4.6"
   }
  ]

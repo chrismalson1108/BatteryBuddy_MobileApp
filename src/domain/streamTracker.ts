@@ -35,8 +35,9 @@
  * ⚠️ THE PLAN TEXT SAYS 1 °C AND 20 mV; THE DATASET'S TRACKER USES 1.5 °C AND
  * 30 mV. The acceptance is the dataset's drop set (227 rows on 733a, 2,062 on
  * 7402), and only the dataset's constants reproduce it: on board time, 1.5 °C /
- * 30 mV gives 229 / 2,062 with every reference row found; 1 °C / 20 mV gives
- * 228 / 2,066 but misses 7 / 1 reference rows and adds 8 / 5 others (B4.6 build
+ * 30 mV gives 229 / 2,068 with every reference row found (2 / 6 extra);
+ * 1 °C / 20 mV gives 228 / 2,070 but misses 7 / 1 reference rows and adds
+ * 8 / 9 others (measured with this code, undecided rule included; B4.6 build
  * notes). The constants are therefore the dataset's.
  *
  * ⚠️ NO DECISION ON FEWER THAN 20 ROWS (plan B4.6 refusals). Fewer than

@@ -24,6 +24,7 @@ import {
 import { detectAbsent } from './detectAbsent';
 import { detectBootBurst } from './detectBootBurst';
 import { detectCalibrationChange } from './detectCalibrationChange';
+import { bootSyncsToJudge, spanContextFrom } from '../../domain/clockShift';
 import { detectClock } from './detectClock';
 import { FROZEN_LOOKBACK_S, detectFrozen } from './detectFrozen';
 import { detectInterleave } from './detectInterleave';
@@ -57,13 +58,23 @@ export interface RegisteredDetector {
    * to what later detectors see; what is written is unchanged.
    */
   informs?: boolean;
+  /**
+   * B4.6: this detector is handed samples back to the start of every
+   * boot-to-sync span still being judged (clockContextFrom), not only
+   * detectorContextS() before the window. Without it a run that could not
+   * decide - the backlog on the phone, no row after the sync yet - moved the
+   * mark past the backlog, and every later run started hours after the boot
+   * (B4.6 review: 733a 10-18 then never placed). The other detectors keep the
+   * window they were written for.
+   */
+  wideSamples?: boolean;
 }
 
 /** Every detector the runner calls. A later package registers one by adding a line here. */
 export const DQ_DETECTORS: ReadonlyArray<RegisteredDetector> = [
   { name: 'detectRail', run: detectRail },
   // B4.6: CLOCK_SHIFTED and INTERLEAVED (clockShift.ts, streamTracker.ts).
-  { name: 'detectClock', run: detectClock, informs: true },
+  { name: 'detectClock', run: detectClock, informs: true, wideSamples: true },
   { name: 'detectInterleave', run: detectInterleave, informs: true },
   { name: 'detectBootBurst', run: detectBootBurst },
   { name: 'detectSpike', run: detectSpike },
@@ -332,6 +343,28 @@ function withEvidence(deviceId: string, stored: readonly DqAnnotation[], found: 
   return [...stored.filter((a) => !ids.has(a.id)), ...rows];
 }
 
+/**
+ * The earliest board epoch detectClock must see (B4.6): for every observed
+ * boot whose first sync is at or after the judged window's start, the start of
+ * its boot-to-sync span (clockShift spanContextFrom), found from the newest
+ * stored row before the sync. Infinity when no span is pending. The rows that
+ * decide a shift (the first one after the sync) may arrive a run later than
+ * the backlog; loading back to the span keeps the boot in view until they do.
+ */
+export async function clockContextFrom(
+  deviceId: string, linkEvents: readonly { epoch_s: number; event: string; uptime_ms: number | null }[], fromS: number,
+): Promise<number> {
+  const ups = linkEvents.filter((l) => l.event === 'up').map((l) => ({ epoch_s: l.epoch_s, uptime_ms: l.uptime_ms }));
+  const syncs = linkEvents.filter((l) => l.event === 'settime' || l.event === 'up')
+    .map((l) => ({ epoch_s: l.epoch_s, source: l.event === 'settime' ? 'settime' as const : 'up' as const }));
+  let from = Infinity;
+  for (const p of bootSyncsToJudge(ups, syncs, fromS)) {
+    const last = await DB.latestSample(deviceId, 0, Math.ceil(p.probeS) - 1);
+    if (last) from = Math.min(from, spanContextFrom(p, last.epoch_s));
+  }
+  return from;
+}
+
 export interface DetectorRun {
   /** Rows inserted or changed. */
   written: number;
@@ -375,6 +408,15 @@ export async function runDetectors(deviceId: string, window: { fromS?: number | 
     ? [...links, ...setTimes].sort((a, b) => a.epoch_s - b.epoch_s)
     : links;
 
+  // B4.6: detectClock's samples reach back to every boot-to-sync span still pending.
+  let wide: readonly DB.SampleRow[] = samples;
+  if (DQ_DETECTORS.some((d) => d.wideSamples)) {
+    const clockFrom = Math.max(0, Math.floor(await clockContextFrom(deviceId, linkEvents, fromS)));
+    if (Number.isFinite(clockFrom) && clockFrom < contextFrom) {
+      wide = [...await DB.listSamples(deviceId, clockFrom, contextFrom - 1), ...samples];
+    }
+  }
+
   const input: DetectorInput = {
     deviceId, fromS, toS, samples,
     cranks: cranks.map((c) => ({ seq: c.seq, epochS: c.epochS ?? null, iAtVmin: c.iAtVmin ?? null })),
@@ -385,7 +427,7 @@ export async function runDetectors(deviceId: string, window: { fromS?: number | 
   let seen = input;
   for (const d of DQ_DETECTORS) {
     try {
-      const found = d.run(seen);
+      const found = d.run(d.wideSamples && wide !== samples ? { ...seen, samples: wide } : seen);
       cands.push(...found);
       if (d.informs && found.length) seen = { ...seen, annotations: withEvidence(deviceId, seen.annotations, found) };
     } catch { failed.push(d.name); }

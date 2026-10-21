@@ -4,11 +4,23 @@
  * after every successful SetTime, and the repository's handling of it.
  *
  * LABELS (plan section 1). Every real-data pin below is an IN-SAMPLE
- * REGRESSION PIN unless it says otherwise: the gap rule's guards were written
- * after looking at all 16 boots 733a's phone observed, so 733a cannot also be
- * the evidence that they work. 7402's 6 observed boots are CROSS-BOARD
- * EVIDENCE that the guards do not fire on another board's reboots (it has no
- * known clock shift, so it can only show the absence of false positives).
+ * REGRESSION PIN: the gap rule's guards were written after looking at all 16
+ * boots 733a's phone observed, so 733a cannot also be the evidence that they
+ * work.
+ *
+ * ⚠️ THE GUARDS HAVE NO OUT-OF-SAMPLE EVIDENCE (B4.6 review). Rule 1 needs 21
+ * cadence rows inside the boot's life (200 s at 10 s) and rule 2 a stream of
+ * 20+ rows that fits inside S - B + c, so a boot synced within a minute of
+ * itself cannot fire either rule. Sync minus boot (S - B), from the link
+ * events fixture:
+ *   7402, all 6 boots: 2, 30, 6, 20, 18, 20 s - none can fire;
+ *   733a: 12 of 16 boots at 54 s or less; only 10-01 23:38 (3,783 s), 10-02
+ *   01:01 (383 s), 10-02 01:12 (4,972 s) and 10-18 02:56 (48,638 s) exercise
+ *   the guards, all four in-sample.
+ * So the 7402 pin is a STRUCTURAL CHECK that cannot fire, not evidence. The
+ * per-guard synthetic cases below show each guard refuses the case it was
+ * written for; whether the guards hold on another board's long boot-to-sync
+ * span is untested.
  * Synthetic cases are labelled synthetic; they test the rule as written, not
  * the physics.
  *
@@ -164,6 +176,14 @@ describe('733a: the 10-18 watchdog reboot (in-sample regression pin)', () => {
     expect(shifts).toHaveLength(1);
   });
 
+  test('only 4 of the 16 boots have a boot-to-sync span long enough for either rule to fire (in-sample; the rest are structural)', () => {
+    const boots = observedBoots(upsOf(ev));
+    const syncs = upSyncs(ev).map((x) => x.epoch_s).sort((a, b) => a - b);
+    const spans = boots.map((B, i) => Math.round(syncs.find((x) => x >= B && x < (boots[i + 1] ?? Infinity))! - B));
+    expect(spans.filter((x) => x <= 54)).toHaveLength(12);
+    expect(spans.filter((x) => x > 54)).toEqual([3783, 383, 4972, 48638]);
+  });
+
   test('with the shift re-timed, the rows land on the true clock: the last behind row is true 16:27:15, before the 16:27:22 sync', () => {
     const ann: DqAnnotation = { ...knownAnnotationRow(A_SEED, NOW) };
     expect(new Date(trueEpoch([ann], A, shifts[0].toS) * 1000).toISOString()).toBe('2026-10-18T16:27:15.000Z');
@@ -176,10 +196,16 @@ describe('733a: the 10-18 watchdog reboot (in-sample regression pin)', () => {
   });
 });
 
-describe('7402: no false shift on another board (cross-board evidence)', () => {
-  test('6 observed boots, none re-timed', () => {
+describe('7402: a structural check that cannot fire (NOT evidence: every boot synced within 30 s of itself)', () => {
+  test('6 observed boots, S - B of 2, 30, 6, 20, 18 and 20 s: none re-timed, as both rules require', () => {
+    // Rule 1 needs 21 cadence rows inside S - B, rule 2 a 20-row stream inside S - B + c: on these spans
+    // both refuse by construction, so this says nothing about false positives on a long span.
     const ev = linkEvents(F);
-    expect(observedBoots(upsOf(ev))).toHaveLength(6);
+    const boots = observedBoots(upsOf(ev));
+    expect(boots).toHaveLength(6);
+    const syncs = upSyncs(ev).map((x) => x.epoch_s).sort((a, b) => a - b);
+    const spans = boots.map((B, i) => Math.round(syncs.find((x) => x >= B && x < (boots[i + 1] ?? Infinity))! - B));
+    expect(spans).toEqual([2, 30, 6, 20, 18, 20]);
     expect(detectClockShift(F_ROWS(), upsOf(ev), upSyncs(ev))).toEqual([]);
   });
 });
@@ -288,6 +314,54 @@ describe('the gap rule (synthetic)', () => {
   });
 });
 
+describe('the gap rule: each evidence guard refuses a false shift on its own (synthetic; review: no test failed when one was deleted)', () => {
+  // Each scene below is a correct clock (or a clock nobody can place) that the gap rule WITHOUT the named
+  // guard re-times. Every other guard passes on it, so deleting that one `if` fails exactly this test.
+  const settime = (S: number, B: number): [UpReport[], SetTimeEvent[]] =>
+    [[{ epoch_s: S + 2, uptime_ms: (S + 2 - B) * 1000 }], [{ epoch_s: S, source: 'settime' }, { epoch_s: S + 2, source: 'up' }]];
+
+  test('the board was logging at the sync (first <= S + c + 5): a board that resumes logging 10 min after the sync is not shifted', () => {
+    // Pre-boot rows, a 30 s reboot on the RIGHT clock, an hour of rows, then the board stops logging at
+    // B + 3600 and resumes at S + 600. The gap (700 s) is silence, not clock error.
+    const B = T0 + 7200;
+    const S = B + 3700;
+    const rows: TrackRow[] = [];
+    for (let t = T0; t <= B - 30; t += 10) rows.push(row(t));
+    for (let t = B + 1; t <= B + 3600; t += 10) rows.push(row(t));
+    for (let t = S + 600; t <= S + 4200; t += 10) rows.push(row(t));
+    const [ups, syncs] = settime(S, B);
+    expect(detectClockShift(rows, ups, syncs)).toEqual([]);
+  });
+
+  test("the cadence rows fit in the boot's life (last - window[0] <= S - B): pre-boot rows on the right clock, no post-boot row before the sync", () => {
+    // The pre-boot stream logs to B - 100, the board boots at B, the phone syncs 197 s later, and the
+    // first row is S + 13. Gap - c = X = 300 puts the span start exactly at the cadence window's first
+    // row (the window guard passes), but 21 rows at 10 s span 200 s, longer than the 197 s the board had
+    // been up: they cannot be this boot's.
+    const B = T0 + 7200;
+    const S = B + 197;
+    const rows: TrackRow[] = [];
+    for (let t = T0; t <= B - 100; t += 10) rows.push(row(t));
+    for (let t = S + 13; t <= S + 3600; t += 10) rows.push(row(t));
+    const [ups, syncs] = settime(S, B);
+    expect(detectClockShift(rows, ups, syncs)).toEqual([]);
+  });
+
+  test('no log hole longer than CLOCK_SPAN_HOLE_S in the span: a board off for 35 min before a right-clock boot is not shifted', () => {
+    // Pre-boot rows, 2,100 s off, a boot on the RIGHT clock, 1,000 s of rows, then the board is silent
+    // until the sync. The gap reads X = 2,993 s, reaching back across the off hole into the pre-boot
+    // rows; the hole says the span is not one post-boot stream.
+    const B = T0 + 20_000;
+    const S = B + 4000;
+    const rows: TrackRow[] = [];
+    for (let t = T0; t <= B - 2100; t += 10) rows.push(row(t));
+    for (let t = B + 1; t <= B + 1000; t += 10) rows.push(row(t));
+    for (let t = S + 3; t <= S + 3600; t += 10) rows.push(row(t));
+    const [ups, syncs] = settime(S, B);
+    expect(detectClockShift(rows, ups, syncs)).toEqual([]);
+  });
+});
+
 describe('the boot-stamp rule (synthetic)', () => {
   test('no row after the sync yet (parked at 60 s, the history pulled at once): the post-boot stream stamped before the boot places it', () => {
     // Board parked at 60 s; reboots; clock restored 900 s behind; logs 2 h; the phone syncs and the
@@ -309,10 +383,22 @@ describe('the boot-stamp rule (synthetic)', () => {
   });
 
   test('a pre-boot stream on the right clock, then silence until the sync, is not a shift (the landing check)', () => {
-    const rows: TrackRow[] = [];
+    // An earlier, separate log first, so the tested stream's start is in view and only the landing check
+    // can refuse it.
+    const rows: TrackRow[] = Array.from({ length: 60 }, (_, k) => row(T0 - 10_000 + k * 60, 25));
     for (let t = T0; t <= T0 + 1560; t += 60) rows.push(row(t, 18));
     const B = T0 + 2100;
     const S = T0 + 5800;
+    expect(detectClockShift(rows, [{ epoch_s: S, uptime_ms: (S - B) * 1000 }], [{ epoch_s: S, source: 'up' }])).toEqual([]);
+  });
+
+  test("the stream's start must be in view: rows handed in from 45 s before a boot, a right clock across it, are not re-timed", () => {
+    // Review: a 60 s stream that runs straight across a reboot on the RIGHT clock, the samples cut 45 s
+    // before the boot. Without the guard t0 = rows[0], X = B - t0 = 45 s and every other check passes.
+    const B = T0 + 36_000;
+    const S = B + 3600;
+    const rows: TrackRow[] = [];
+    for (let t = B - 45; t < S; t += 60) rows.push(row(t, 18));
     expect(detectClockShift(rows, [{ epoch_s: S, uptime_ms: (S - B) * 1000 }], [{ epoch_s: S, source: 'up' }])).toEqual([]);
   });
 });
@@ -333,8 +419,18 @@ describe('refusals (synthetic)', () => {
 
   test('no decision on fewer than 20 rows', () => {
     const few = scene({ boot: T0 + 150, downS: 0, behindS: 261, sync: T0 + 150 + 3600, start: T0 });
-    // 15 pre-boot rows; the post-boot rows give 20 cadence steps, so the decision stands on those...
-    expect(detectClockShift(few.rows, few.ups, few.syncs)).toHaveLength(1);
+    // 15 pre-boot rows; the post-boot rows give 20 cadence steps, so the decision stands on those -
+    // provided the start of the post-boot stream is in view. Stamped 261 s behind, it begins BEFORE the
+    // first pre-boot row (rows[0]), so on these rows alone it may have begun earlier still: no decision
+    // (review: rule 2 placed it from where the rows happened to start)...
+    expect(few.rows[0].epoch_s).toBe(T0 + 151 - 261);
+    expect(detectClockShift(few.rows, few.ups, few.syncs)).toEqual([]);
+    // ...and with an earlier log in view (an hour's rows ending an hour before, a separate stream), it is placed.
+    const earlier = Array.from({ length: 360 }, (_, k) => row(T0 - 7200 + k * 10, 30));
+    const inView = [...earlier, ...few.rows];
+    const placed = detectClockShift(inView, few.ups, few.syncs);
+    expect(placed).toHaveLength(1);
+    expect(Math.abs(placed[0].offsetS - 261)).toBeLessThanOrEqual(placed[0].uncertaintyS);
     // ...but with only 15 post-boot rows before the sync there are not 20 steps of this boot: no decision.
     // (Here they are also written over the pre-boot stream, 261 s behind a 30 s reboot: the gap at
     // the sync is then the downtime after the pre-boot rows, and the one-stream guard refuses it.)
@@ -404,6 +500,61 @@ describe("'settime' rows in link_events", () => {
     expect(r2.written).toBe(0);
   });
 
+  test('runDetectors, staged as a phone ingests it (seedless copy of the 733a 10-18 rows, in-sample regression pin): no post-sync row at the backlog run, the shift is still placed when it arrives', async () => {
+    // Review finding (B4.6 round 1): the first run after the backlog lands may see no row stamped
+    // after the sync (60 s parked cadence; a pull racing the BLE insert). Rule 1 has no `first`,
+    // rule 2's stream breaks at the 174 s hole, the run decides nothing - and the watermark moved
+    // to board 16:22:54, so later runs loaded samples only from 11:22 and never saw the boot. The
+    // runner now hands detectClock the whole boot-to-sync span of every boot whose first sync is in
+    // the judged window (clockContextFrom), so the decision waits for the row it needs.
+    const { DB, dq } = fresh();
+    const dev = 'aa00000f733a';
+    const fx = loadFixture('441d644f733a_20260929_20261020');
+    const lo = A_SEED.from_s - 6 * 3600;
+    const hi = A_SEED.to_s! + 2 * 3600;
+    const all = fx.samples.filter((s) => s.board_epoch_s >= lo && s.board_epoch_s <= hi && s.volts != null);
+    const shifted = (s: typeof all[number]) => (s.dq & DQ_BITS.CLOCK_SHIFTED) !== 0;
+    const pre = all.filter((s) => !shifted(s) && s.board_epoch_s <= A_SEED.to_s!);
+    const backlog = all.filter(shifted);
+    const post = all.filter((s) => !shifted(s) && s.board_epoch_s > A_SEED.to_s!);
+    expect(backlog).toHaveLength(3279);
+    expect(post.length).toBeGreaterThan(0);
+    const put = (rs: typeof all) => DB.insertSamples(dev, rs.map((s) => ({
+      epochS: s.board_epoch_s, volts: s.volts!, amps: s.amps ?? 0, tempC: s.temp_raw, soc: s.soc })));
+    const SYNC_UP = 1792340842;   // the 16:27:22Z 'up' that reports the 02:56:44Z boot
+    const links = (from: number, to: number) => DB.insertPulledLinkEvents(LINKS.devices[A]
+      .filter(([e]) => e >= from && e < to)
+      .map(([epoch_s, event, reset_reason, uptime_ms]) => ({
+        device_id: dev, epoch_s, event: event as 'up' | 'down', reason: null, reset_reason, uptime_ms, crash_flags: null,
+        loop_phase: null, ble_phase: null, sampler_phase: null, bulk_op: null, exc_pc: null, ds_since_connect: null, ds_since_bulk: null,
+      })));
+    expect(LINKS.devices[A].some(([e, ev, , up]) => e === SYNC_UP && ev === 'up' && up != null)).toBe(true);
+    const shiftsOf = async () => (await DB.listAnnotations(dev, { includeRetracted: true })).filter((a) => a.kind === 'CLOCK_SHIFTED');
+
+    // (1) The pre-reboot rows and the link history before the reboot.
+    await put(pre);
+    await links(lo - 86_400, A_SEED.from_s);
+    expect((await dq.runDetectors(dev)).failed).toEqual([]);
+    // (2) The backlog up to board 16:22:54 and the 16:27:22 'up' - no row after the sync yet.
+    await put(backlog);
+    await links(A_SEED.from_s, SYNC_UP + 1);
+    const r2 = await dq.runDetectors(dev);
+    expect(r2.failed).toEqual([]);
+    expect(await shiftsOf()).toEqual([]);       // nothing decided: the gap is not in view
+    // (3) The rows logged on the corrected clock, and the later link events.
+    await put(post);
+    await links(SYNC_UP + 1, hi + 86_400);
+    const r3 = await dq.runDetectors(dev);
+    expect(r3.failed).toEqual([]);
+    const got = await shiftsOf();
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ source: 'detector', detector: 'detectClock', from_s: 1792291943, to_s: 1792340574 });
+    expect([got[0].from_s, got[0].to_s]).toEqual([A_SEED.from_s, A_SEED.to_s]);
+    expect(got[0].params).toMatchObject({ offset_s: 261, uncertainty_s: 10, rule: 'gap' });
+    // And a further run adds nothing.
+    expect((await dq.runDetectors(dev)).written).toBe(0);
+  });
+
   test("runDetectors on a board with no seed: one detector row from the phone's own 'settime', and re-syncing the same window adds nothing", async () => {
     const { DB, dq } = fresh();
     const dev = 'aabbccddeeff';
@@ -451,12 +602,20 @@ describe("store.ts writes the 'settime' breadcrumb right after a successful SetT
 
   test('one settime row stamped with the time sent, before the up row; the readers of link events do not see it', async () => {
     const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    // A slow SetTime write: the phone clock moves 30 s while it is in flight. The row must carry the
+    // value SENT, not the time the write returned (review note: a later stamp lands after rows the
+    // board logged on the corrected clock, and probe = S - 5 then misses the gap).
+    fake.once('sendCommand', () => { jest.setSystemTime(Date.now() + 30_000); return undefined; });
     await h.useApp.getState().connectTo(BLE, null);
     await settle();
     const sent = fake.calls.sendCommand.find((c) => c[0] === Command.SetTime);
     expect(sent).toBeDefined();
+    const payload = sent![1] as Uint8Array;
+    const sentS = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true);
     const st = await h.DB.listSetTimes(FAKE_DEVICE_ID, 0);
     expect(st).toHaveLength(1);
+    expect(st[0].epoch_s).toBe(sentS);
+    expect(Math.floor(Date.now() / 1000) - sentS).toBeGreaterThanOrEqual(30);
     const ups = (await h.DB.listLinkEvents(FAKE_DEVICE_ID, 0)).filter((r) => r.event === 'up');
     expect(ups).toHaveLength(1);
     expect(st[0].epoch_s).toBeLessThanOrEqual(ups[0].epoch_s);

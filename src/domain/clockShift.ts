@@ -31,7 +31,14 @@
  *   gap   = first - last.
  * If gap - c > CLOCK_SHIFT_MIN_S, the rows from boot to sync were stamped
  * X = gap - c seconds early: CLOCK_SHIFTED over board [B - X, last], offset X,
- * uncertainty c.
+ * uncertainty c - or the largest of the last CLOCK_UNCERTAINTY_STEPS steps
+ * before the gap, if larger (the cadence changed just before the sync).
+ *
+ * ⚠️ KNOWN OVER-REACH (B4.6 review). [B - X, last] also covers any pre-boot
+ * rows stamped in [B - X, end of the pre-boot stream] - rows that had the
+ * right clock and that trueEpoch moves by X. The INTERLEAVED annotation
+ * (streamTracker) masks them only where each stream has 3+ rows in the
+ * overlap. On 733a 10-18 that is 5 rows, all under the INTERLEAVED seed.
  *
  * ⚠️ ONLY A POSITIVE EXCESS. The plan writes |gap - c| > 30. A gap SHORTER than
  * the cadence is a cadence change at the reconnect (733a 10-11: parked at 60 s,
@@ -67,9 +74,11 @@
  * B, fits inside the boot's life (last - t0 <= S - B + c), and - re-timed by
  * X = B - t0 - its last row lands at the sync (|last + X - S| <= c + 30 s),
  * then those rows were logged after the boot with a clock X behind: shifted
- * over [t0, last], offset X, uncertainty max(c, 30 s) (the boot-to-first-row
- * latency is not known, so X is a lower bound). The landing check is what
- * keeps a pre-boot stream (correct clock, board then silent until the sync)
+ * over [t0, last], offset X, uncertainty max(c, 30 s, the last few steps) (the
+ * boot-to-first-row latency is not known, so X is a lower bound). The stream's
+ * start must be in view: a stream beginning within one cadence of the first
+ * row handed in decides nothing (t0 would be where the load began). The
+ * landing check is what keeps a pre-boot stream (correct clock, board then silent until the sync)
  * from reading as a shift: 733a's 10-01 23:38 power-on would otherwise be one.
  *
  * ⚠️ AN 'up' ROW IS A TIME SYNC. Before B4.6 nothing recorded SetTime, but
@@ -103,6 +112,18 @@ export const CLOCK_SPAN_HOLE_S = 1200;
 export const CLOCK_BOOT_SAME_S = 10;
 /** Crystal drift allowance when grouping reports of one boot (lib/dq detectBootBurst: 733a measured 11.5 ppm). */
 export const CLOCK_BOOT_DRIFT_PPM = 50;
+
+/**
+ * How far back the runner may reach for one boot-to-sync span (lib/dq
+ * clockContextFrom): a boot first observed more than this before its sync is
+ * judged on the samples it has, and rule 1 then refuses (the span start is not
+ * in view). A reach, not a guard: shorter misses shifts, it never invents one.
+ */
+export const CLOCK_CONTEXT_MAX_S = 7 * 86_400;
+/** Samples loaded before the would-be span start: rule 1's row-near-start check and rule 2's stream start need them. */
+export const CLOCK_CONTEXT_MARGIN_S = 3600;
+/** uncertainty_s is at least the largest of this many steps before the gap (a cadence change just before the sync). */
+export const CLOCK_UNCERTAINTY_STEPS = 3;
 
 /** The gap rule's evidence guards, as one value for the guard ratchet ('any-change'). */
 export const CLOCK_GUARDS = Object.freeze({
@@ -171,6 +192,13 @@ function modalStep(epochs: readonly number[]): number {
   return best;
 }
 
+/** The largest step between consecutive epochs (0 for fewer than two). */
+function maxStep(epochs: readonly number[]): number {
+  let m = 0;
+  for (let k = 1; k < epochs.length; k++) m = Math.max(m, epochs[k] - epochs[k - 1]);
+  return m;
+}
+
 /** First index with epoch >= x (rows ascending). */
 function lowerBound(rows: readonly { epoch_s: number }[], x: number): number {
   let lo = 0;
@@ -186,6 +214,58 @@ function countIn(rows: readonly { epoch_s: number }[], from: number, to: number)
   return lowerBound(rows, to + 1) - lowerBound(rows, from);
 }
 
+/** An observed boot and the first sync after it (before the next observed boot). */
+export interface BootSync {
+  /** PHONE epochs. */
+  bootS: number;
+  sync: SetTimeEvent;
+  /** first = the first row at or after this (S - SETTIME_SLACK_S, less SETTIME_PROXY_LAG_S for an 'up'). */
+  probeS: number;
+}
+
+/** Every observed boot that has a sync of its own, ascending. */
+export function bootSyncs(ups: readonly UpReport[], settimes: readonly SetTimeEvent[]): BootSync[] {
+  const boots = observedBoots(ups);
+  const syncs = settimes.filter((s) => Number.isFinite(s.epoch_s)).slice()
+    .sort((a, b) => a.epoch_s - b.epoch_s || (a.source === 'settime' ? -1 : 1));
+  const out: BootSync[] = [];
+  for (let bi = 0; bi < boots.length; bi++) {
+    const B = boots[bi];
+    const next = bi + 1 < boots.length ? boots[bi + 1] : Infinity;
+    // The first sync after the boot. A sync before it would have fixed the clock.
+    const sync = syncs.find((s) => s.epoch_s >= B && s.epoch_s < next);
+    if (!sync) continue;
+    out.push({ bootS: B, sync, probeS: sync.epoch_s - SETTIME_SLACK_S - (sync.source === 'up' ? SETTIME_PROXY_LAG_S : 0) });
+  }
+  return out;
+}
+
+/**
+ * The boot-to-sync spans a detector run must still be able to judge: every
+ * observed boot whose first sync is at or after `sinceS` (the judged window's
+ * start). lib/dq loads samples back to each span's start for detectClock, so
+ * a run that could not decide - no row after the sync on the phone yet - does
+ * not lose the boot when the window mark moves past the backlog (B4.6 review).
+ * The sync is a phone epoch and sinceS a board one; on a clock that ran
+ * behind, every pre-sync row is stamped before S, so a sync whose post-sync
+ * rows are not yet judged is never before sinceS.
+ */
+export function bootSyncsToJudge(ups: readonly UpReport[], settimes: readonly SetTimeEvent[], sinceS: number): BootSync[] {
+  return bootSyncs(ups, settimes).filter((p) => p.sync.epoch_s >= sinceS);
+}
+
+/**
+ * Where the samples for one span must start (board epoch): its last row
+ * before the sync, less the boot's life (S - B, at most CLOCK_CONTEXT_MAX_S),
+ * less CLOCK_CONTEXT_MARGIN_S. On a clock X behind, the span is
+ * [B - X, last] and last = S - X - (up to a cadence), so this is the span's
+ * start less the margin. `lastBeforeProbe`: the board stamp of the newest row
+ * stamped before probeS.
+ */
+export function spanContextFrom(p: BootSync, lastBeforeProbe: number): number {
+  return lastBeforeProbe - Math.min(Math.max(0, p.sync.epoch_s - p.bootS), CLOCK_CONTEXT_MAX_S) - CLOCK_CONTEXT_MARGIN_S;
+}
+
 /**
  * Every clock shift the evidence places (rules 1 and 2 of the header).
  * `rows` ascending by board epoch_s (volts/amps/temp_c are read only by rule
@@ -195,21 +275,12 @@ function countIn(rows: readonly { epoch_s: number }[], from: number, to: number)
 export function detectClockShift(
   rows: readonly TrackRow[], ups: readonly UpReport[], settimes: readonly SetTimeEvent[],
 ): ClockShift[] {
-  const boots = observedBoots(ups);
-  const syncs = settimes.filter((s) => Number.isFinite(s.epoch_s)).slice()
-    .sort((a, b) => a.epoch_s - b.epoch_s || (a.source === 'settime' ? -1 : 1));
   const out: ClockShift[] = [];
   if (rows.length <= CLOCK_CADENCE_STEPS) return out;
   let tracked: ReturnType<typeof trackStreams> | null = null;
 
-  for (let bi = 0; bi < boots.length; bi++) {
-    const B = boots[bi];
-    const next = bi + 1 < boots.length ? boots[bi + 1] : Infinity;
-    // The first sync after the boot. A sync before it would have fixed the clock.
-    const sync = syncs.find((s) => s.epoch_s >= B && s.epoch_s < next);
-    if (!sync) continue;
+  for (const { bootS: B, sync, probeS: probe } of bootSyncs(ups, settimes)) {
     const S = sync.epoch_s;
-    const probe = S - SETTIME_SLACK_S - (sync.source === 'up' ? SETTIME_PROXY_LAG_S : 0);
     const j = lowerBound(rows, probe);
     if (j < 1) continue;
     const last = rows[j - 1].epoch_s;
@@ -228,12 +299,16 @@ export function detectClockShift(
     const t0 = rows[st[0]].epoch_s;
     const c = modalStep(st.slice(-CLOCK_CADENCE_STEPS - 1).map((k) => rows[k].epoch_s));
     if (!Number.isFinite(c) || c <= 0) continue;
+    // The stream's start must be in view: one that begins at (or within a cadence of) the first row
+    // handed in may have begun earlier, and X = B - t0 would then come from where the load started.
+    if (t0 - rows[0].epoch_s <= c) continue;
     if (!(t0 < B - CLOCK_SHIFT_MIN_S)) continue;
     if (last - t0 > S - B + c) continue;
     const X = Math.round(B - t0);
     if (Math.abs(last + X - S) > c + CLOCK_SHIFT_MIN_S) continue;
+    const tail = st.slice(-CLOCK_UNCERTAINTY_STEPS - 1).map((k) => rows[k].epoch_s);
     out.push({
-      fromS: t0, toS: last, offsetS: X, uncertaintyS: Math.max(c, CLOCK_SHIFT_MIN_S),
+      fromS: t0, toS: last, offsetS: X, uncertaintyS: Math.max(c, CLOCK_SHIFT_MIN_S, maxStep(tail)),
       bootS: B, settimeS: S, settimeSource: sync.source, rule: 'boot-stamp', gapS: null, cadenceS: c,
       rows: countIn(rows, t0, last),
     });
@@ -267,7 +342,7 @@ function gapRule(rows: readonly TrackRow[], j: number, B: number, S: number, syn
     if (rows[k].epoch_s - rows[k - 1].epoch_s > CLOCK_SPAN_HOLE_S) return null;
   }
   return {
-    fromS, toS: last, offsetS: X, uncertaintyS: c, bootS: B, settimeS: S, settimeSource: sync.source,
+    fromS, toS: last, offsetS: X, uncertaintyS: Math.max(c, maxStep(window.slice(-CLOCK_UNCERTAINTY_STEPS - 1))), bootS: B, settimeS: S, settimeSource: sync.source,
     rule: 'gap', gapS: gap, cadenceS: c, rows: countIn(rows, fromS, last),
   };
 }
