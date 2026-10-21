@@ -94,8 +94,11 @@ export function buildReport(records, manifest, run) {
       algorithm: a,
       metrics: ms.length,
       regressionPins: ms.filter((m) => m.inSample).length,
-      evidence: ms.filter((m) => !m.inSample && m.evidence !== 'synthetic').length,
+      // Evidence counts only LOO / time-ordered / cross-board rows: a synthetic result and a qualitative
+      // cross-board check are counted in their own columns and may not be quoted as accuracy (B5.3).
+      evidence: ms.filter((m) => !m.inSample && m.evidence !== 'synthetic' && m.evidence !== 'qualitative').length,
       synthetic: ms.filter((m) => m.evidence === 'synthetic').length,
+      qualitative: ms.filter((m) => m.evidence === 'qualitative').length,
       insufficient: ms.filter((m) => m.status === 'insufficient').length,
       notApplicable: ms.filter((m) => m.status === 'n/a').length,
       thresholdsFailed: ms.filter((m) => m.pass === false).map((m) => m.id),
@@ -151,8 +154,8 @@ export function renderHtml(rep) {
 
   parts.push('<h2>Summary per algorithm</h2>');
   parts.push(rep.summary.length ? table(
-    ['Algorithm', 'Metrics', 'Regression pins (in-sample)', 'Evidence', 'Synthetic', 'Insufficient (n < 3)', 'n/a', 'Thresholds failed', 'Refusal pins broken'],
-    rep.summary.map((s) => [td(esc(s.algorithm)), td(s.metrics), td(s.regressionPins), td(s.evidence), td(s.synthetic), td(s.insufficient), td(s.notApplicable),
+    ['Algorithm', 'Metrics', 'Regression pins (in-sample)', 'Evidence', 'Synthetic', 'Qualitative (not evidence)', 'Insufficient (n < 3)', 'n/a', 'Thresholds failed', 'Refusal pins broken'],
+    rep.summary.map((s) => [td(esc(s.algorithm)), td(s.metrics), td(s.regressionPins), td(s.evidence), td(s.synthetic), td(s.qualitative ?? 0), td(s.insufficient), td(s.notApplicable),
       td(s.thresholdsFailed.length ? `<span class="bad">${s.thresholdsFailed.map(esc).join(', ')}</span>` : '0'),
       td(s.refusalsBroken.length ? `<span class="bad">${s.refusalsBroken.map(esc).join(', ')}</span>` : '0')]),
   ) : '<p class="muted">No metrics recorded in this run.</p>');

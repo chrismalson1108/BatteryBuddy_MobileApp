@@ -98,6 +98,22 @@ describe('render-report.mjs', () => {
     expect(html).toMatchSnapshot('report.html');
   });
 
+  it('never counts a qualitative cross-board check as evidence (B5.3)', () => {
+    const { dir, status, stderr } = renderIn([...LINES,
+      M({ id: 'ocv.falconSettlingCoverage', value: 1, inSample: false, evidence: 'qualitative', label: 'qualitative check (cross-board, not evidence)', unit: 'fraction' })]);
+    expect([status, stderr]).toEqual([0, '']);
+    const rep = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8'));
+    const ocv = rep.summary.find((s: { algorithm: string }) => s.algorithm === 'ocv');
+    // ocv carries two in-sample pins, one loo row (evidence) and the qualitative row.
+    expect({ metrics: ocv.metrics, pins: ocv.regressionPins, evidence: ocv.evidence, qualitative: ocv.qualitative, synthetic: ocv.synthetic })
+      .toEqual({ metrics: 4, pins: 2, evidence: 1, qualitative: 1, synthetic: 0 });
+    const html = fs.readFileSync(path.join(dir, 'report.html'), 'utf8');
+    expect(html).toContain('<th>Qualitative (not evidence)</th>');
+    // The row itself is styled as a pin, never as evidence.
+    expect(html).toContain('<td class="pin">qualitative check (cross-board, not evidence)</td>');
+    expect(html).not.toContain('<td class="ev">qualitative check');
+  });
+
   it('is independent of the order jest appended the lines in, and rewrites results.jsonl canonically', () => {
     const a = renderIn(LINES);
     const b = renderIn([...LINES].reverse());

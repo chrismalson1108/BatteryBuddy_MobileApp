@@ -81,7 +81,7 @@ function check(id: string, spec: MetricSpec, reason?: string): void {
   if (!spec.algorithm || !spec.unit || !spec.baselineKey) throw new Error(`metric ${id}: algorithm, unit and baselineKey are required`);
   if (!Number.isInteger(spec.n) || spec.n < 0) throw new Error(`metric ${id}: n must be a non-negative integer`);
   if (spec.inSample && spec.evidence) throw new Error(`metric ${id}: an in-sample pin cannot also claim evidence (${spec.evidence})`);
-  if (!spec.inSample && !spec.evidence) throw new Error(`metric ${id}: an out-of-sample metric must say which evidence (loo, time-ordered, cross-board, synthetic)`);
+  if (!spec.inSample && !spec.evidence) throw new Error(`metric ${id}: an out-of-sample metric must say which evidence (loo, time-ordered, cross-board, synthetic, qualitative)`);
   if (spec.value != null && !Number.isFinite(spec.value)) throw new Error(`metric ${id}: value must be finite or null`);
   if (reason == null) {
     if (spec.role === 'refusal' && typeof spec.held !== 'boolean') throw new Error(`metric ${id}: a refusal pin must say whether it held`);

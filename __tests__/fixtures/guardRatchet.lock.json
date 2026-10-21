@@ -2066,10 +2066,16 @@
     "no-rating:not-confirmed",
     "no-rating:not-good",
     "no-rating:not-estimated",
-    "no-rating:not-rough"
+    "no-rating:not-rough",
+    "unwatched-time:not-confirmed",
+    "unwatched-time:not-good",
+    "unwatched-time:not-estimated",
+    "few-starts:not-confirmed",
+    "few-starts:not-good",
+    "few-starts:not-estimated"
    ],
    "looserIs": "removed",
-   "why": "CAP_CEILING as '<cap>:not-<tier>' for every tier above each cap's ceiling. Raising a ceiling loses elements (looser); lowering one adds them; removing a cap loses all of its claims.",
+   "why": "CAP_CEILING as '<cap>:not-<tier>' for every tier above each cap's ceiling. Raising a ceiling loses elements (looser); lowering one adds them; removing a cap loses all of its claims. B5.3 tightened the lock with its two new Rough caps: unwatched-time (unwatched phone-count time, which temperature-invalid's ratcheted Rough ceiling covered before) and few-starts (a health figure from 1-2 rested starts).",
    "addedBy": "B1.5"
   },
   {
@@ -2737,10 +2743,12 @@
     "r-repeat",
     "r25-condition",
     "projection-method-error",
-    "restart-r-bias"
+    "restart-r-bias",
+    "cdr-method-error",
+    "fit-method-error"
    ],
    "looserIs": "removed",
-   "why": "C11: provenance entries that carry a validated box. Dropping validated: from one removes outside-validated-domain from every figure that uses it.",
+   "why": "C11: provenance entries that carry a validated box. Dropping validated: from one removes outside-validated-domain from every figure that uses it. B5.3 tightened the lock with cdr-method-error and fit-method-error, which already carried OCV_BOX at a7164a6 but were not pinned (the ratchet reported 'tighten the lock').",
    "addedBy": "B1.5"
   },
   {
