@@ -414,11 +414,13 @@ export const ANCHOR_BYTE = {
 
 /**
  * The six-bit anchor age code (RawState byte 1 bits 2-7). Every code is an
- * UPPER bound. The board rounds the age up; latches a millis() age at 63 once
- * past 155 h (so the 49.7-day wrap cannot read small); and widens both
- * wall-clock ends by 10 % of the time since the last phone sync (soc::
- * clockAllowanceS, the RC clock's derived worst case). Within that clock bound
- * the age is not under-reported:
+ * UPPER bound. The board rounds the age up; ages an anchor taken this boot
+ * from millis() alone, latched at 63 once past 155 h (so the 49.7-day wrap
+ * cannot read small); and for a restored anchor widens the wall-clock ends by
+ * the RC clock's derived worst case since the last phone sync - the stamp by
+ * 10 % (soc::clockAllowanceS), the read by f/(1-f) = 11.1 %
+ * (soc::clockAllowanceReadS, firmware B3.6). Within that clock bound the age
+ * is not under-reported:
  *   0       not reported (older firmware, or unanchored)
  *   1-31    at most N hours
  *   32-62   at most 31 + 4(N - 31) hours (4-hour steps to 155 h)
