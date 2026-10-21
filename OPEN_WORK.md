@@ -56,6 +56,8 @@ starts with the board at 39-45 C and the lag at 32-38 C. `SETTLED_GAP_C`
 stays 5 (widening it to pass is a loosening); `thermallySettled` stays a
 display/export label, never a gate. Proposed amendment: restate the bar as
 observed (12/16) or drop it, and do not cite 5 C as a clean separator.
+**Done by B5.3:** the plan (B3.5 section) restates the bar as observed and
+says 5 C is not a clean separator for soaked starts.
 (2) The C35 time split (choose tau and fit on cranks before 10-08, score
 after): without a days term the lag beats the board (2.496 % vs 2.754 %);
 WITH a days term it LOSES (2.958 % vs 2.276 %). Nested leave-one-day-out
@@ -310,6 +312,10 @@ the gauge and the methods panel show.
   removing them means moving those assertions onto `pointRuleSeverity` /
   `parkedDraw`, not deleting them. The backtests that import the
   months-remaining constants must keep loading on main (C21).
+  **B5.3:** history.ts and alerts.ts no longer use any of them; the
+  allow-list is now exact (each name's only src user is its definition).
+  No definition was removed: the backtest harness and the parasitic tests
+  still call them.
 - **B3.3 owner / Chris (SOH-8, C13): outside the derate box the health range
   misses the truth.** Synthetic, model-conditional: B2.3 batteries with a
   true derate of 0.30 or 0.55 (the C13 out-of-box stratum) gave a range that
@@ -343,6 +349,8 @@ the gauge and the methods panel show.
   without its tier". B5.3 closes it one of two ways: give `provisionalSoh` a
   Qualified for 'rested-few', or make the product call to withhold it and
   re-pin build 45's '≈38%' citing that call.
+  **Closed by B5.3:** `provisionalSoh` gives it a Qualified (reference
+  terms, one start's resistance scatter, cap few-starts: Rough at best).
 - **B3.3 owner / B5.3 (wording): the 'restarts' provisional caption says
   "from restarts after a drive"**, but that source (and the C2 all-grade
   headline) also takes starts whose rest class is 'unknown'. It is a
@@ -350,6 +358,8 @@ the gauge and the methods panel show.
   `provisionalSoh` (sohEstimation.ts, B3.3's file). B4.1's own stale-health
   line now says "No start known to follow 8 h of rest ... (not after 8 h of
   rest, rest not determined, or a different firmware capture)".
+  **Closed by B5.3:** `RESTARTS_CAPTION` = "from starts not known to follow
+  8 h of rest".
 - **Orchestrator / Chris (OCV-1 against R2): the resting-voltage card keeps
   R2's rule.** It leads with the last settled reading and names a newer
   rest as settling. When only the 10-minute average exists for a rest of
@@ -428,7 +438,8 @@ the gauge and the methods panel show.
 - **B5 (from B4.3's hand-off, not B4.1's file): "Device SoC" on Diagnostics
   still prints the board's bare telemetry.soc.** diagnostics.tsx is B4.3's
   file and was not on B4.1's base; show it through `boardCountQualified`, or
-  label it as the board's raw count.
+  label it as the board's raw count. **Done by B5.3:** labelled "Device SoC
+  (raw count)", with a caption saying it carries no tier.
 - **B4.2 (trip screens, from B4.3's hand-off): the today's-zero pattern.**
   The trip screens are B4.2's files (plan 5.2); B4.1 owns no trip screen.
 - **B4.2 / B3.1 owner (B4.5's 'ocv' exclusion hand-off): done on the
@@ -530,7 +541,7 @@ the gauge and the methods panel show.
   "No charge figure - still settling" (8 of 54 rests) far more often than
   "Rough - still settling" (2). No percentage is printed where the qualifier
   withholds one; before B4.2 the list and the rest page printed impliedSocPct
-  beside "may read high".
+  beside "may read high". **Done by B5.3:** the plan text says so.
 - **Known, not built (B3.4's "consider"):** the trip screen still bounds a
   park's closing read by the next derived drive's first engine-off row, not
   by the board's own park close; on 733a 4 of 72 rests lose or shorten their
@@ -614,12 +625,14 @@ the gauge and the methods panel show.
     here the 10 min between the reading and the seed), which is placed at an
     invalid temperature. Conservative, but the reason is wrong for "time
     with no record": give that time its own reason, or confirm and reword.
+    **Closed by B5.3:** that time now carries the cap `unwatched-time` (same
+    band, same Rough ceiling, its own reason and remedy).
   - Diagnostics and the vehicle methods panel call `phoneCountQualified`
     without `domain`; `chargeFigure` passes `domainFor(...)`. They agree
     today; if the cap above goes, pass the same domain in all three.
 - **B4.1/B5: "Device SoC" on Diagnostics still prints the board's bare
   telemetry.soc.** Show it through `boardCountQualified`, or label it as the
-  board's raw count.
+  board's raw count. **Done by B5.3** (labelled "(raw count)").
 - **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
   0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
   SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not
@@ -636,11 +649,14 @@ the gauge and the methods panel show.
   **Handed to B5.2**, the only firmware package left in this batch: refuse,
   or flag ZERO_FORCED-like, a zero while `tempstuck` is set or the
   temperature is NaN. If B5.2 does not take it, B5.3 puts it on the release's
-  "Needs Chris" list.
+  "Needs Chris" list. **Taken by B5.2** (firmware 74abdf8): refused with no
+  usable temperature unless forced; forced sets ZERO_FORCED (recorded by
+  B5.3).
 - **Plan (B5.3 report): an owner's "other" setup change is stored as
   INSTALL_CHANGE** with params.setup 'other' (there is no OTHER kind in
   DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
   charge and crank resistance and split trends - the safe direction.
+  **Done by B5.3:** the plan's setup-change line says so.
 
 ### E4 hand-offs recorded by B4.8 (PERTURB), binding on the named package
 
@@ -897,7 +913,7 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   "≈65 %", a soh_watch / soh_replace body "Health 64 % (range ...)". Fix:
   when `s.q` is present print `displayText(s.q)`, keep the outward-rounded
   precision range, and pin the 733a body. Not B4.8's file (B4.4 owns
-  alerts.ts).
+  alerts.ts). **Done by B5.3** (733a: "Health ≈65% (range 64-68 %)").
 
 ### E4 hand-offs recorded by B4.7 (FW-SAMPLER), binding on the named package
 
@@ -1204,7 +1220,7 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   shipped is: soc_low / soc_critical = today's legacy rule OR the band rule
   at any non-withheld tier OR the point rule at Estimated+, plus the seed
   and ceiling OR rules taken provisionally (both above). Record that in
-  the plan.
+  the plan. **Done by B5.3** (plan D39 row).
 - **Done in review round 2 (for the record):**
   - The qualified soh rule needs the health figure's own qualifier to
     publish it (q not withheld; q undefined is only the pre-B3.3
@@ -1263,9 +1279,10 @@ unreliable), so no box can widen yet.
   The merged harness gives `soc.publishedRms` 5.70 (n 10),
   `soc.runningMeanRms` 4.93 (n 9), `soc.publishedVsRunningMean` +0.99
   [-3.04, +5.04] (n 9). Same conclusion (no skill); the numbers differ.
+  **Done by B5.3.**
 - **B5.3 (re-addressed from "B5", not B5.1's file):** "Device SoC" on
   Diagnostics still prints the board's bare telemetry.soc (diagnostics.tsx;
-  items above under B4.1 and B4.3).
+  items above under B4.1 and B4.3). **Done by B5.3.**
 - **Integrator (re-addressed: no batch-5 package owns store.ts):** the
   B4.6 item "batch 5 / a store.ts slot: the dq runner runs only at the end
   of the cloud pull" has no owner in batch 5.
