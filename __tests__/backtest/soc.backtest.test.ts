@@ -439,15 +439,19 @@ describe('charge efficiency (critic gap): re-fit on the board\'s full-rate trip 
     expect(ok2.map((j) => co[j].from)).toEqual([33, 45, 50, 55, 63]);
     dump.eta = { logged, trip, loggedSub, ok, cov, ok2, trip2 };
     expect(ok.length).toBeLessThan(ETA_MIN_INTERVALS);
-    // Refused: only 4 complete intervals, under the 5 a two-parameter fit needs. Recorded n/a with the reason.
+    // Refused: only 4 complete intervals, under the 5 a two-parameter fit needs. Recorded with no value
+    // ('insufficient') and the reason. B2.5: not metricNA - n/a means an entry point absent at the main
+    // commit (C21), and record-baseline refuses n/a in any non-main column, so the batch1 column could not
+    // be recorded. The value stays withheld either way; no figure is published.
     const reason = `only ${ok.length} of ${cov.length} intervals have complete trip coverage (TRIP_COVERAGE_TOL ${TRIP_COVERAGE_TOL}); a two-parameter fit needs ${ETA_MIN_INTERVALS}`;
-    const na = metricNA('soc.etaFitTripTotals', {
-      algorithm: 'soc', unit: 'charge efficiency', direction: 'none', inSample: true, baselineKey: 'soc.etaFitTripTotals', role: 'derivation', fixture: F733,
-    }, reason);
-    expect(na.status).toBe('n/a');
+    const withheld = metric('soc.etaFitTripTotals', {
+      algorithm: 'soc', unit: 'charge efficiency', value: null, n: ok.length, direction: 'none', inSample: true, baselineKey: 'soc.etaFitTripTotals',
+      role: 'derivation', fixture: F733, note: `withheld: ${reason}`,
+    });
+    expect([withheld.status, withheld.value]).toEqual(['insufficient', null]);
     recordNote({
       id: 'soc.etaFitTripTotalsRefused', algorithm: 'soc',
-      text: `soc.etaFitTripTotals is n/a: ${reason}. For audit only, not a figure: on those ${ok.length} intervals (#${sub.map((c) => `${c.from}->#${c.to}`).join(', #')}) the trip totals give ${trip.eta.toFixed(2)} ± ${trip.seEta.toFixed(2)} and the logged rows ${loggedSub.eta.toFixed(2)} ± ${loggedSub.seEta.toFixed(2)}. Sensitivity: at ${2 * TRIP_COVERAGE_TOL} #63->#68 (unplaced ${(100 * cov[4].unplacedAs / cov[4].chargeAs).toFixed(1)} %) would join, and the ${ok2.length}-interval trip fit would read ${trip2.eta.toFixed(2)} ± ${trip2.seEta.toFixed(2)} (parameter correlation ${trip2.corr.toFixed(2)}): unidentifiable either way. The earlier 0.77 ± 0.23 attributed each whole trip to the interval of its last read (74,160 A.s to #68->#71 and none to #55->#63 or #63->#68): an artefact, withdrawn.`,
+      text: `soc.etaFitTripTotals is withheld: ${reason}. For audit only, not a figure: on those ${ok.length} intervals (#${sub.map((c) => `${c.from}->#${c.to}`).join(', #')}) the trip totals give ${trip.eta.toFixed(2)} ± ${trip.seEta.toFixed(2)} and the logged rows ${loggedSub.eta.toFixed(2)} ± ${loggedSub.seEta.toFixed(2)}. Sensitivity: at ${2 * TRIP_COVERAGE_TOL} #63->#68 (unplaced ${(100 * cov[4].unplacedAs / cov[4].chargeAs).toFixed(1)} %) would join, and the ${ok2.length}-interval trip fit would read ${trip2.eta.toFixed(2)} ± ${trip2.seEta.toFixed(2)} (parameter correlation ${trip2.corr.toFixed(2)}): unidentifiable either way. The earlier 0.77 ± 0.23 attributed each whole trip to the interval of its last read (74,160 A.s to #68->#71 and none to #55->#63 or #63->#68): an artefact, withdrawn.`,
     });
     recordNeedsNewData({ id: 'soc.etaIdentifiable', algorithm: 'soc', text: 'Charge efficiency is not identifiable from these intervals (offset and efficiency correlate near -1). It needs matched rest-drive-rest pairs after the current zero (study 6.5).' });
   });
