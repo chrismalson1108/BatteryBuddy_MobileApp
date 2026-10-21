@@ -23,15 +23,25 @@
  *     step, i.e. treated as white noise: over N steps it grows as sqrt(N). B1.5's counterTerms instead bounds the
  *     gain error LINEARLY in throughput (a random constant), so this filter under-states the gain term over a
  *     long interval. A correlated (random-constant) gain state would fix that; it is not modelled because the
- *     evaluation's verdict cannot turn on it (the rule fails on post-zero truths alone, below);
- *   - offset drift with temperature: sigma_b += driftAPerC |dT| / 2 per step (dT between valid readings);
- *     a step with no valid temperature adds a day-scaled share of the whole offset band instead;
+ *     evaluation's verdict cannot turn on it (the rule fails on post-zero truths alone, below). The option
+ *     gainModel = 'since-truth' ties it to the interval's throughput instead, for the sensitivity;
+ *   - offset drift with temperature: sigma_b += driftAPerC |dT| / 2 per step (dT between valid readings), ALSO
+ *     added in quadrature step by step. B1.5 bounds the drift LINEARLY in |dT|; summed per step it grows only as
+ *     the root-sum-square of the small steps, so on 733a it adds 54-91 mA of sd per inter-truth interval against
+ *     184-249 mA from the linear bound over each interval's 31-41 °C range (soc.backtest.test.ts computes both). A step with no valid temperature adds a
+ *     day-scaled share of the whole offset band instead;
  *   - a span with no current at all (counterBlindSpans: excluded rows or a log hole): the count is held and
  *     sigma_s grows as if an unknown current of offsetBandA / 2 had flowed for the whole span.
- *   - NOT MODELLED: the charge-efficiency term (B1.5's +/-0.10 x charge Ah). Adding it as a further per-step
- *     sigma on charge steps left the RMS unchanged to four places on the real data (8.8277 points both ways, as
- *     reported by the B2.1 reviewer's scratch run; not re-run in this file), so it is left out and named here
- *     rather than silently dropped.
+ *   - NOT MODELLED by default: the charge-efficiency term (B1.5's CHARGE_EFF_FRACTION x charge Ah). Summed per step
+ *     in quadrature, as the two terms above are, it shrinks from 0.5-0.9 point of sd per interval (the linear
+ *     bound, 1.0-1.9 points at 2 sigma) to 0.03-0.05 point, which is why adding it that way leaves the RMS at 8.8277: that check alone does not show the term
+ *     is small. Tied to each interval's charge (option efficiency.model = 'since-truth') it moves the RMS only to
+ *     8.8214, because the drift dominates; that, not the per-step run, is the reason it is left out.
+ * THE PER-STEP QUADRATURE IS A MODELLING CHOICE, AND ONE CONCLUSION DEPENDS ON IT. With the drift tied to the
+ * interval's temperature range (driftModel = 'range-since-truth'), the RMS is 9.22 and the comparison with the
+ * running mean becomes +4.30 [-0.93, +7.61] instead of +3.90 [+0.04, +6.70]. soc.backtest.test.ts pins every
+ * variant (gainModel, driftModel, efficiency) and reports them in soc.fusionNoiseSensitivity. The adoption verdict
+ * cannot turn on any of them: it fails on the post-zero truths alone.
  * Measurements: each 12-hour truth with sigma = its anchor band half-width / 2, and each 65-minute reading with
  * sigma = 12 points (plan B2.1). The prediction at a truth is taken BEFORE that truth is assimilated.
  */
@@ -62,6 +72,25 @@ export interface FusionInputs {
   driftAPerC: number;
   /** Current-gain bound as a fraction of |I| (B1.5 CURRENT_GAIN.unverified). */
   gainFraction: number;
+  /**
+   * SENSITIVITY ONLY (header, "the per-step quadrature"). 'per-step' (the default, the evaluated model): the drift
+   * sigma driftAPerC |dT| / 2 is added in quadrature step by step. 'range-since-truth': the drift variance added
+   * since the last assimilated truth is (driftAPerC x (max T - min T since that truth) / 2)^2, i.e. B1.5's linear
+   * |dT| bound applied to the interval's temperature range.
+   */
+  driftModel?: 'per-step' | 'range-since-truth';
+  /**
+   * SENSITIVITY ONLY. 'per-step' (default): the gain sigma is added in quadrature per step (white). 'since-truth':
+   * the variance added since the last truth is (gainFraction x |I| throughput Ah since it / C x 100 / 2)^2, B1.5's
+   * linear-in-throughput bound (a random constant within each interval).
+   */
+  gainModel?: 'per-step' | 'since-truth';
+  /**
+   * SENSITIVITY ONLY: the charge-efficiency term (B1.5 counterTerms, fraction x charge Ah), absent by default.
+   * 'per-step': sigma_s += (fraction x charge Ah of the step / C x 100) / 2 in quadrature per charge step.
+   * 'since-truth': the variance added since the last truth is (fraction x charge Ah since it / C x 100 / 2)^2.
+   */
+  efficiency?: { fraction: number; model: 'per-step' | 'since-truth' };
 }
 
 export interface FusionPrediction { t: number; soc: number; sd: number; offsetA: number; truth: number }
@@ -102,6 +131,15 @@ export function runFusion(inp: FusionInputs): FusionResult {
   let e = 0;
   let lastT: number | null = T0;
   let cursor = t0;
+  const rangeDrift = inp.driftModel === 'range-since-truth';
+  const eff = inp.efficiency ?? null;
+  // Since the last assimilated truth (the sensitivity models only): temperature range and charge, Ah.
+  let rLo: number | null = T0;
+  let rHi: number | null = T0;
+  let chgSinceAh = 0;
+  let thruSinceAh = 0;
+  const gainSince = inp.gainModel === 'since-truth';
+  const resetSinceTruth = () => { rLo = lastT; rHi = lastT; chgSinceAh = 0; thruSinceAh = 0; };
   const blindGrow = (from: number, to: number) => {
     // Time with no current information: held count, growing uncertainty (see the header).
     for (const b of inp.blind) {
@@ -123,6 +161,7 @@ export function runFusion(inp: FusionInputs): FusionResult {
         predictions.push({ t: ev.t, soc: x[0], sd: Math.sqrt(P[0]), offsetA: x[1], truth: ev.soc });
       }
       [x, P] = update(x, P, ev.soc, ev.sigma);
+      if (ev.kind === 'truth') resetSinceTruth();
     }
   };
   for (const s of inp.steps) {
@@ -146,12 +185,39 @@ export function runFusion(inp: FusionInputs): FusionResult {
     let Pss = P[0] - 2 * k * P[1] + k * k * P[2];
     let Psb = P[1] - k * P[2];
     let Pbb = P[2];
-    const qs = ((inp.gainFraction * Math.abs(s.amps) * dt) / 3600 / C * 100) / 2;
-    Pss += qs * qs;
+    if (gainSince) {
+      const before = ((inp.gainFraction * thruSinceAh) / C * 100) / 2;
+      thruSinceAh += (Math.abs(s.amps) * dt) / 3600;
+      const after = ((inp.gainFraction * thruSinceAh) / C * 100) / 2;
+      Pss += after * after - before * before;
+    } else {
+      const qs = ((inp.gainFraction * Math.abs(s.amps) * dt) / 3600 / C * 100) / 2;
+      Pss += qs * qs;
+    }
+    if (eff && net > 0) {
+      const stepAh = (net * dt) / 3600;
+      if (eff.model === 'per-step') {
+        const qe = ((eff.fraction * stepAh) / C * 100) / 2;
+        Pss += qe * qe;
+      } else {
+        const before = ((eff.fraction * chgSinceAh) / C * 100) / 2;
+        chgSinceAh += stepAh;
+        const after = ((eff.fraction * chgSinceAh) / C * 100) / 2;
+        Pss += after * after - before * before;
+      }
+    }
     if (Tv != null) {
-      const dT = lastT != null ? Math.abs(Tv - lastT) : 0;
-      const qb = (inp.driftAPerC * dT) / 2;
-      Pbb += qb * qb;
+      if (rangeDrift) {
+        const before = rLo != null && rHi != null ? (inp.driftAPerC * (rHi - rLo)) / 2 : 0;
+        rLo = rLo == null ? Tv : Math.min(rLo, Tv);
+        rHi = rHi == null ? Tv : Math.max(rHi, Tv);
+        const after = (inp.driftAPerC * (rHi - rLo)) / 2;
+        Pbb += after * after - before * before;
+      } else {
+        const dT = lastT != null ? Math.abs(Tv - lastT) : 0;
+        const qb = (inp.driftAPerC * dT) / 2;
+        Pbb += qb * qb;
+      }
       lastT = Tv;
     } else {
       const qb = (inp.offsetBandA(null) / 2) * Math.sqrt(dt / 86400);
@@ -184,10 +250,12 @@ export interface AdoptionInputs {
 }
 
 export interface PairedSummary {
+  /** Truths where the fusion has a finite error (the coverage clause's n). */
   n: number;
   rmsFusion: number | null;
-  vsPublished: { diff: number | null; ci: Ci | null };
-  vsRunningMean: { diff: number | null; ci: Ci | null };
+  /** n: the pairs the comparison actually rests on (both errors finite); pairedDiff drops every other truth. */
+  vsPublished: { n: number; diff: number | null; ci: Ci | null };
+  vsRunningMean: { n: number; diff: number | null; ci: Ci | null };
   covered: number;
   coverage: number | null;
   coverageWilsonLower: number | null;
@@ -213,7 +281,7 @@ function summarise(list: readonly AdoptionTruth[]): PairedSummary {
   const n = scored.length;
   const covered = scored.filter((x) => x.covered).length;
   return {
-    n, rmsFusion: rms(fusion), vsPublished: { diff: vp.diff, ci: vp.ci }, vsRunningMean: { diff: vr.diff, ci: vr.ci },
+    n, rmsFusion: rms(fusion), vsPublished: { n: vp.n, diff: vp.diff, ci: vp.ci }, vsRunningMean: { n: vr.n, diff: vr.diff, ci: vr.ci },
     covered, coverage: n ? covered / n : null, coverageWilsonLower: n ? wilsonLower(covered, n) : null,
   };
 }
@@ -222,12 +290,21 @@ function summarise(list: readonly AdoptionTruth[]): PairedSummary {
  * The pre-registered rule (header): every clause must hold, and each one that fails is named. The RMS
  * comparisons and the coverage are computed ON THE POST-ZERO TRUTHS ONLY (t > zeroedFrom); pre-zero truths
  * passed in cannot help a verdict, however many there are.
+ *
+ * The minimum of ADOPTION_MIN_TRUTHS holds for EVERY comparison, not only for the truths the fusion scored:
+ * pairedDiff silently drops a pair with a null on either side, so each paired comparison's own n is checked. A
+ * paired n can never exceed the fusion-scored n, so when that one is already short the paired shortfalls are
+ * implied by it and are not repeated.
  */
 export function adoptionRule(a: AdoptionInputs): AdoptionVerdict {
   const post = a.zeroedFrom == null ? [] : a.truths.filter((x) => x.t > a.zeroedFrom!);
   const sum = summarise(post);
   const reasons: string[] = [];
   if (sum.n < ADOPTION_MIN_TRUTHS) reasons.push(`only ${sum.n} post-zero 12-hour truths (needs ${ADOPTION_MIN_TRUTHS})`);
+  else {
+    if (sum.vsPublished.n < ADOPTION_MIN_TRUTHS) reasons.push(`the comparison with the published count rests on only ${sum.vsPublished.n} post-zero truths where both are scored (needs ${ADOPTION_MIN_TRUTHS})`);
+    if (sum.vsRunningMean.n < ADOPTION_MIN_TRUTHS) reasons.push(`the comparison with the running mean rests on only ${sum.vsRunningMean.n} post-zero truths where both are scored (needs ${ADOPTION_MIN_TRUTHS})`);
+  }
   if (!(sum.vsPublished.ci && sum.vsPublished.ci.hi < 0)) reasons.push('does not beat the published count on the post-zero truths (paired CI upper bound not below 0)');
   if (!(sum.vsRunningMean.ci && sum.vsRunningMean.ci.hi < 0)) reasons.push('does not beat the running mean of earlier truths on the post-zero truths (paired CI upper bound not below 0)');
   if (!(sum.coverage != null && sum.coverage >= ADOPTION_MIN_COVERAGE)) reasons.push(`post-zero band coverage ${sum.coverage == null ? 'n/a' : sum.coverage.toFixed(2)} under ${ADOPTION_MIN_COVERAGE}`);

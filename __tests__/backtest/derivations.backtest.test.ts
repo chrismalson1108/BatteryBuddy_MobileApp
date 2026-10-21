@@ -26,7 +26,7 @@ import { loadFixture } from '../../test-support/backtest/load';
 import { clusterBootstrap, finite, pearson, wilsonLower } from '../../test-support/backtest/metrics';
 import { assertMetric, metric, metricNA } from '../../test-support/backtest/registry';
 import { recordNote } from '../../test-support/backtest/report';
-import { counterSteps, replayCounter } from '../../test-support/backtest/replay';
+import { counterBlindSpans, counterSteps, replayCounter } from '../../test-support/backtest/replay';
 import { harnessRows, primaryRestsReaching, restsOf, type HarnessRest } from '../../test-support/backtest/rests';
 import { horizonValue, socTruth, truthWindow, v12Truth, v12TruthDetail } from '../../test-support/backtest/truth';
 import { DQ_BITS, type Fixture } from '../../test-support/backtest/types';
@@ -365,10 +365,14 @@ describe('the counter band (counterTerms, unzeroed offset) against the counter\'
   const chem = fx.header.battery.chemistry;
   const truths = truthRests.map((r) => ({ idx: r.idx, s: socTruth(r, chem) })).filter((x) => x.s != null).map((x) => ({ idx: x.idx, t: v12Truth(truthRests.find((r) => r.idx === x.idx)!)!.atS, soc: x.s!.soc * 100 }));
   const steps = counterSteps(fx);
+  const blind = counterBlindSpans(fx);
 
+  // ⚠️ AS-BUILT: like soc.backtest's counterOnly, the count is held through counterBlindSpans instead of the interval
+  // being skipped (B1.2's scorer contract). Three intervals hold one 6-7 minute span (soc.counterBlindSpans); they
+  // are flagged per row and the coverage without them is pinned beside the 9-interval figure.
   withApi('9 intervals between the 10 valid-temperature truths: counter-only drift is covered on 9 of 9', () => {
     expect(truths.map((x) => x.idx)).toEqual([33, 45, 50, 55, 63, 68, 71, 73, 78, 82]);
-    const rows: { from: number; to: number; driftPts: number; lo: number; hi: number; covered: boolean }[] = [];
+    const rows: { from: number; to: number; driftPts: number; lo: number; hi: number; covered: boolean; blindSpan: boolean }[] = [];
     for (let k = 1; k < truths.length; k++) {
       const a = truths[k - 1];
       const b = truths[k];
@@ -385,13 +389,19 @@ describe('the counter band (counterTerms, unzeroed offset) against the counter\'
       });
       const { lo, hi } = A!.combine(band.terms);
       // The truth lies inside [count - lo, count + hi].
-      rows.push({ from: a.idx, to: b.idx, driftPts: count - b.soc, lo, hi, covered: b.soc >= count - lo && b.soc <= count + hi });
+      rows.push({
+        from: a.idx, to: b.idx, driftPts: count - b.soc, lo, hi, covered: b.soc >= count - lo && b.soc <= count + hi,
+        blindSpan: blind.some((x) => x.t0 < b.t && x.t1 > a.t),
+      });
     }
     const k = rows.filter((r) => r.covered).length;
+    const clean = rows.filter((r) => !r.blindSpan);
+    expect(rows.filter((r) => r.blindSpan).map((r) => r.from)).toEqual([33, 45, 71]);
+    expect([clean.length, clean.filter((r) => r.covered).length]).toEqual([6, 6]);
     const m = metric('counter.offsetBandCoversDrift', {
       algorithm: 'counter', unit: 'fraction of intervals covered', value: k / rows.length, n: rows.length, direction: 'higher-is-better',
       inSample: true, baselineKey: 'counter.offsetBandCoversDrift', role: 'coverage', fixture: F733, threshold: { op: '>=', value: 0.9 },
-      note: `Counter re-anchored at each valid-temperature 12-hour truth and run to the next, as-built current from the logged rows (charge-purpose rows excluded), no other anchor: drift ${Math.min(...rows.map((r) => r.driftPts)).toFixed(1)}..${Math.max(...rows.map((r) => r.driftPts)).toFixed(1)} points; band half-widths ${Math.min(...rows.map((r) => r.lo)).toFixed(1)}-${Math.max(...rows.map((r) => r.lo)).toFixed(1)} low. Wilson lower ${wilsonLower(k, rows.length)!.toFixed(3)}. In-sample: the 1.2 µV/°C drift came from this board. 733a only (the Falcon has no truth).`,
+      note: `Counter re-anchored at each valid-temperature 12-hour truth and run to the next, as-built current from the logged rows (charge-purpose rows excluded), no other anchor: drift ${Math.min(...rows.map((r) => r.driftPts)).toFixed(1)}..${Math.max(...rows.map((r) => r.driftPts)).toFixed(1)} points; band half-widths ${Math.min(...rows.map((r) => r.lo)).toFixed(1)}-${Math.max(...rows.map((r) => r.lo)).toFixed(1)} low. Wilson lower ${wilsonLower(k, rows.length)!.toFixed(3)}. As-built: 3 intervals (#33, #45, #71 on) count through a blind span; without them ${clean.filter((r) => r.covered).length} of ${clean.length} (Wilson lower ${wilsonLower(clean.filter((r) => r.covered).length, clean.length)!.toFixed(3)}). In-sample: the 1.2 µV/°C drift came from this board. 733a only (the Falcon has no truth).`,
     });
     expect(assertMetric(m)).toBe(1);
     recordNote({ id: 'counter.driftIntervals', algorithm: 'counter', text: JSON.stringify(rows.map((r) => ({ ...r, driftPts: +r.driftPts.toFixed(2), lo: +r.lo.toFixed(2), hi: +r.hi.toFixed(2) }))) });

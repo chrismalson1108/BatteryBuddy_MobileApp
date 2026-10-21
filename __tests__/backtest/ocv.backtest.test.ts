@@ -483,7 +483,8 @@ describe('refusals', () => {
     });
     expect(verdicts(bumped)).toEqual(verdicts(items));
     // Every method still answers exactly the rests it answered before. (The curve fits are left out here only for
-    // time: they read rows up to 6 h after the stop, never the 12-hour window, so the bump cannot reach them.)
+    // time: since FIT_HORIZONS = HORIZONS they read rows up to 11 h after the stop, 55 min before the 12 h ± 5 min
+    // truth window, so the bump cannot reach them.)
     const cheap = (t: MethodRow) => !t.fitted && !['power25', 'stretched25', 'exp25'].includes(t.method);
     const before = TABLE.filter(cheap).map((t) => t.preds.map((p) => p != null));
     const after = methodTable(bumped, { fits: false }).filter(cheap).map((t) => t.preds.map((p) => p != null));
