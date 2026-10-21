@@ -21,10 +21,11 @@ import { OCV_GOOD_FROM_S, OCV_ROUGH_FROM_S } from './ocvQuality';
 import { displayRange, displayText, lowerTier, TIER_LABEL, tierText, TIER_ORDER, type Qualified, type Tier } from './qualifier';
 import { SOH_BOX } from './provenance';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
-import type { BoardCountInput } from './socCharge';
+import { voltsCalibratedAt, type BoardCountInput, type ChargeCal } from './socCharge';
+import type { Rest } from './restReadings';
 import type { QualifiedChargeFigure } from './socEstimation';
 import {
-  CCA_DERATE_PLAUSIBLE, type MeasurementRefusal, type SohBand, type SohResult, type SohSubset,
+  CCA_DERATE, CCA_DERATE_PLAUSIBLE, type MeasurementRefusal, type SohBand, type SohResult, type SohSubset,
 } from './sohEstimation';
 import { WEAR_MIN_SPAN_DAYS, type WearTrend } from './wearTrend';
 import { eolMethods } from './methodsSoh';
@@ -123,6 +124,18 @@ export function chargeDetail(charge: Pick<QualifiedChargeFigure, 'source' | 'det
 }
 
 /**
+ * The words beside a provisional health figure that has no Qualified (a
+ * 'rested-few' one: provisionalSoh gives it q = null by B3.3's design), so its
+ * missing tier is SAID rather than left out (B4.1: no figure is shown without
+ * its tier). Null when there is no such figure. No tier is computed here: a
+ * Qualified for it is B3.3's (owner now B5.3 or the orchestrator, OPEN_WORK E4).
+ */
+export const UNTIERED_PROVISIONAL_TEXT = 'no tier: its uncertainty is not sized yet';
+export function untieredProvisionalLine(prov: { q?: Qualified | null } | null | undefined): string | null {
+  return prov && !prov.q ? UNTIERED_PROVISIONAL_TEXT : null;
+}
+
+/**
  * Why a shown (not withheld) figure has the tier it has: "Rough: single
  * observation." (plan B4.1: the gauge shows TIER_TEXT AND q.reason). null when
  * there is no reason (nothing capped it), when the figure is withheld (its
@@ -165,6 +178,22 @@ export function headlineSubset(soh: SohResult | null | undefined): SohSubset | n
 }
 
 const pts = (x: number) => (Math.abs(x) >= 10 ? `${Math.round(x)}` : `${Math.round(x * 10) / 10}`);
+
+/**
+ * The caption under a health figure measured on the RATED basis (W2-139): the
+ * reference is a textbook constant, named from sohReference's own CCA_DERATE
+ * and CCA_DERATE_PLAUSIBLE (one constant per quantity, B4.1 review round 2).
+ * The "range above includes it" sentence only when a range IS shown above: a
+ * withheld figure shows none.
+ */
+export function ratedBasisCaption(ratedCca: number | null | undefined, rangeShown: boolean): string {
+  const cca = finite(ratedCca) ? `${Math.round(ratedCca)}` : '—';
+  const spread = `${CCA_DERATE_PLAUSIBLE.lo.toFixed(2)}-${CCA_DERATE_PLAUSIBLE.hi.toFixed(2)}`;
+  return `Measured against what a NEW battery of the rated ${cca} CCA should read, using a rule-of-thumb derate `
+    + `(${CCA_DERATE.toFixed(2)}) never calibrated on this hardware — not against this battery's own baseline. `
+    + (rangeShown ? `The range above includes that constant's plausible ${spread}. ` : `That constant's plausible spread is ${spread}. `)
+    + 'Treat it as indicative; a baseline from a known-new battery removes that term.';
+}
 
 /**
  * One line per term of the health figure, in plain words and points, for the
@@ -390,7 +419,9 @@ export interface ReanchorRead {
  *  - A published reading whose read carried OCV_UNANCHORED is never one.
  *  - A reading read only by firmware without the anchor byte (before 0.34.0)
  *    is one, as today: that firmware re-anchors on every published reading
- *    (main.cpp setSoc on an OCV-method change).
+ *    (main.cpp setSoc on an OCV-method change). Once the board has reported
+ *    0.34.0+, a reading before that first report counts this way only when a
+ *    read shows firmware KNOWN to predate the byte held it or ran after it.
  *  - A reading read by 0.34.0+ firmware is one only when the decoded anchor
  *    byte says the count is anchored on it: OCV_UNANCHORED reported clear, or
  *    (the bit unknown) the anchor's age bound reaches back to this reading and
@@ -400,6 +431,15 @@ export interface ReanchorRead {
  *  - A reading published after the board first reported 0.34.0+ firmware
  *    and never read with the anchor byte is left out too (the same wider
  *    direction): that firmware re-anchors only when the byte says so.
+ *
+ * ⚠️ A CLEAR OCV_UNANCHORED IS TRUSTED ONLY BECAUSE NO REBOOT CAN CARRY THE
+ * READING WITHOUT THE BIT (B4.1 review round 2). Firmware 0.34.0 holds the bit
+ * in RAM only, so it reads clear after a reboot - but 0.34.0 does not restore
+ * lastOcv* either (Live.h lastOcvEpoch starts at 0 on boot), so a read after a
+ * reboot carries last_ocv_epoch 0 and matches no reading here. B5.2 restores
+ * lastOcv* and, by plan C9, sets the bit on that restore, so a restored
+ * reading reads UNANCHORED and is left out (wider). A firmware that restored
+ * lastOcv* without the bit would break this; the pin is in vehicleView.test.ts.
  */
 export function reanchorEpochs(readings: readonly { epoch_s: number }[], reads: readonly ReanchorRead[]): number[] {
   const epochs = [...new Set(readings.map((r) => r.epoch_s).filter((e) => finite(e) && e > 0))].sort((a, b) => a - b);
@@ -408,13 +448,21 @@ export function reanchorEpochs(readings: readonly { epoch_s: number }[], reads: 
   // is left out (the wider band; B4.1 review). Before it, today's rule: every reading re-anchored.
   const byteEraFromS = reads.reduce<number | null>((m, r) => (finite(r.read_at) && rawStateMeaning(r.firmware).anchorByte
     ? (m == null ? r.read_at : Math.min(m, r.read_at)) : m), null);
+  // ⚠️ THE ERA BEGAN BEFORE THE PHONE SAW IT (B4.1 review round 2). 0.34.0 may have published a reading,
+  // then rebooted (the bit is RAM-only, lastOcv* is not restored), before the first 0.34 read. So before
+  // the era only a reading known to be older firmware's counts by today's rule: one read by a firmware
+  // KNOWN to predate the byte, or published no later than the last such read. A reading between that read
+  // and the first 0.34 one may be either firmware's, and is left out (the wider band).
+  const isOld = (r: ReanchorRead) => rawStateMeaning(r.firmware).known && !rawStateMeaning(r.firmware).anchorByte;
+  const oldUntilS = byteEraFromS == null ? null : reads.reduce<number | null>((m, r) => (finite(r.read_at)
+    && r.read_at < byteEraFromS && isOld(r) ? (m == null ? r.read_at : Math.max(m, r.read_at)) : m), null);
   const out: number[] = [];
   for (const e of epochs) {
     const rs = reads.filter((r) => r.last_ocv_epoch === e);
     if (rs.some((r) => finite(r.flags) && (r.flags & RawFlag.OCV_UNANCHORED) !== 0)) continue;
     const byteReads = rs.filter((r) => finite(r.anchor_byte) && rawStateMeaning(r.firmware).anchorByte);
     if (!byteReads.length) {
-      if (byteEraFromS == null || e < byteEraFromS) out.push(e);
+      if (byteEraFromS == null || rs.some(isOld) || (oldUntilS != null && e <= oldUntilS)) out.push(e);
       continue;
     }
     const confirmed = byteReads.some((r) => {
@@ -429,6 +477,48 @@ export function reanchorEpochs(readings: readonly { epoch_s: number }[], reads: 
     if (confirmed) out.push(e);
   }
   return out;
+}
+
+/* ------------------------------------------------------------------ *
+ * The voltage calibration, judged at each reading's own time
+ * ------------------------------------------------------------------ */
+
+/**
+ * The earliest moment any voltage behind a rest's readings can have been
+ * measured: the rest's start, its first logged row, each 65-minute reading's
+ * own start (the board's t = 0, epoch_s - rested_s), each direct reading's
+ * time less its quiet count, and the Best's time less its rest. A calibration
+ * that took effect after this did not calibrate every input of the rest, so
+ * it is not credited (B4.1 review round 2; the same rule as B3.2 round 2 and
+ * B4.3 round 3: today's calibration does not calibrate an older reading).
+ * Null when any of those times is not finite, which credits nothing.
+ */
+export function restInputsFromS(r: Pick<Rest, 'startS' | 'rows' | 'readings65' | 'direct' | 'best'>): number | null {
+  const ts: number[] = [r.startS];
+  if (r.rows.length) ts.push(r.rows[0].epoch_s);
+  for (const x of r.readings65) ts.push(x.startS);
+  for (const d of r.direct) ts.push(d.atS - (finite(d.quietS) ? Math.max(0, d.quietS) : 0));
+  if (r.best) ts.push(r.best.atS - (finite(r.best.restedS) ? Math.max(0, r.best.restedS) : 0));
+  return ts.every(finite) ? Math.min(...ts) : null;
+}
+
+/** Is this rest's voltage calibrated: the calibration took effect before every input of it (voltsCalibratedAt). */
+export function restVoltsCalibrated(
+  cal: ChargeCal | null | undefined, r: Parameters<typeof restInputsFromS>[0] | null | undefined,
+): boolean {
+  return !!r && voltsCalibratedAt(cal, restInputsFromS(r));
+}
+
+/**
+ * The rests as the screen shows them: each rest qualified as calibrated only
+ * when the calibration predates every input of THAT rest. `uncal` and `cal`
+ * are the same buildRests call with voltsCalibrated false and true (the rest
+ * structure does not depend on it); a rest whose pair does not line up keeps
+ * the uncalibrated build, the wider side.
+ */
+export function restsCalibratedPerRest<R extends Rest>(uncal: R[], cal: R[] | null, credit: ChargeCal | null | undefined): R[] {
+  if (!cal || cal.length !== uncal.length) return uncal;
+  return uncal.map((r, i) => (cal[i].id === r.id && restVoltsCalibrated(credit, r) ? cal[i] : r));
 }
 
 /* ------------------------------------------------------------------ *

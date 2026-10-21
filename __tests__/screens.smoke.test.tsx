@@ -665,6 +665,9 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
     expect(flat).toMatch(/Why ≈\d+%/);
     expect(flat).toContain('CCA rule-of-thumb constant 0.35-0.50:');
+    // B4.1 review round 2: the rated-basis caption reads the constants and, with a range shown, points at it.
+    expect(flat).toContain("rule-of-thumb derate (0.42) never calibrated on this hardware");
+    expect(flat).toContain("The range above includes that constant's plausible 0.35-0.50.");
     expect(flat).toContain('temperature curve: ±');
     expect(flat).toContain('spread of the newest 10 overnight starts');
     expect(flat).toMatch(/As of the start on /);
@@ -887,6 +890,10 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(arcs.length).toBeGreaterThanOrEqual(1);
     expect(arcs[0].props.band).toBeUndefined();
     expect(arcs[0].props.value).toBeNull();
+    // B4.1 review round 2: the rated-basis caption never points at "the range above" when none is shown.
+    expect(soh.basis).toBe('rated');
+    expect(flat).not.toContain('The range above includes');
+    expect(flat).toContain("That constant's plausible spread is 0.35-0.50.");
   });
 
   it('B4.1 review: a PROVISIONAL health with its own Qualified shows its tier pill and range on the vehicle screen, as on the fleet card', async () => {
@@ -913,6 +920,26 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
     expect(home).toContain(`provisional · ${pv.range} · Rough · ${sohProvisional.reason}`);
+  });
+
+  it('B4.1 review round 2: a "rested-few" provisional health (no Qualified) SAYS it has no tier, on both screens', async () => {
+    // provisionalSoh's own path: two rested starts, fewer than a band needs. SYNTHETIC wiring check.
+    const nowS = Math.floor(Date.now() / 1000);
+    const input = { cranks: cranksAt(0.6, nowS - 3600).slice(0, 2), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
+    const soh = SE().computeSoh(input);
+    const sohProvisional = SE().provisionalSoh(input, soh)!;
+    expect([sohProvisional.source, sohProvisional.q]).toEqual(['rested-few', null]);
+    const { UNTIERED_PROVISIONAL_TEXT } = require('../src/domain/vehicleView');
+    withSummary({ soh, sohProvisional });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toContain(`≈${Math.round(sohProvisional.soh * 100)}% Health Provisional`);
+    expect(flat).toContain(sohProvisional.reason);
+    expect(flat).toContain(`Provisional, ${UNTIERED_PROVISIONAL_TEXT}.`);
+    const Fs = F();
+    const home = flatOf((await render(<Fs />)).text);
+    expect(home).toContain(`provisional · ${sohProvisional.reason} · ${UNTIERED_PROVISIONAL_TEXT}`);
   });
 
   it('B4.1 review: a shown charge figure says WHY it has its tier (the parked reading 14 h after the stop)', async () => {
@@ -1104,6 +1131,26 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
     // On the live card itself, right under the instant reading (the sentence also appears elsewhere).
     expect(flat).toMatch(/\(not a verdict\) This monitor's current channel has never been zeroed/);
+  });
+
+  it('B4.1 review round 2: with no zeroed in the charge inputs, the newest Config snapshot decides before the devices row', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId } } as any }] });
+    const spy = jest.spyOn(DB, 'latestDeviceCalibration').mockResolvedValue({
+      device_id: FIX.deviceId, read_at: Math.floor(Date.now() / 1000) - 60, calibrated_at: null, volts_calibrated: 0, zeroed: 0,
+      zero_temp_c: null, shunt_micro_ohm: null, v_gain_ppm: null, v_offset_uv: null, zero_counts: null, crc_proven: null,
+      crc_enforced: null, crc_bad: null, reinits: null,
+    } as any);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const V = Screen();
+      const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+      expect(flat).toMatch(/\(not a verdict\) This monitor's current channel has never been zeroed/);
+    } finally {
+      spy.mockRestore();
+      fixtureStore.setState({ fleet: [base] });
+    }
   });
 });
 
@@ -1481,6 +1528,62 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
     } finally {
       jest.setSystemTime(realNow);
     }
+  });
+
+  /*
+   * B4.1 review round 2: a calibration made AFTER a reading never calibrates it. The reviewer's case: a
+   * voltage calibration 5 days ago, the shown rest a settled board 65-minute reading 10 days ago, and a 24 h
+   * log (whose oldest row the screen used to judge every reading by). SYNTHETIC wiring check.
+   */
+  const twoWaysCaps = async (calAgeDays: number) => {
+    const realNow = Date.now();
+    const later = realNow + (60 + calAgeDays) * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    const rows: any[] = [];
+    // A drive and 20 minutes parked in the last hour: the log is current but holds no reading of its own.
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: nowS - 40 * 60 + s, volts: 14.1, amps: 15, tempC: 35, soc: null });
+    park(rows, nowS - 20 * 60 + 10, 19, (s) => 12.75 + 0.05 * Math.exp(-s / 900));
+    await DB.insertSamples(FIX.deviceId, rows);
+    jest.setSystemTime(later);
+    const readAt = nowS - 10 * 86400;
+    const b1 = jest.spyOn(DB, 'listBoardOcv').mockResolvedValue([{
+      epoch_s: readAt, method: 3, volts: 12.58, temp_c: 25, rested_s: 65 * 60, v0: 12.6, v1: 12.59, v2: 12.58, extrapolated: null,
+    }] as any);
+    const b2 = jest.spyOn(DB, 'listOcv').mockResolvedValue([]);
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    fixtureStore.setState({
+      startupError: null,
+      fleet: [{
+        ...base,
+        chargeInputs: {
+          ...(base.chargeInputs ?? {}),
+          cal: { deviceId: FIX.deviceId, zeroed: false, voltsCalibrated: true, voltsCalibratedAtS: nowS - calAgeDays * 86400 },
+        } as any,
+      }],
+    });
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Vs = V();
+      const { tree } = await render(<Vs />);
+      const panel = tree.root.findAll((n) => n.props?.title === 'Resting voltage, two ways' && Array.isArray(n.props?.methods))[0];
+      expect(panel).toBeDefined();
+      const row = panel.props.methods.find((m: any) => m.id === 'rest-65min');
+      expect(row.value).toBeCloseTo(12.58, 6);
+      return row.qualified.caps as string[];
+    } finally {
+      b1.mockRestore();
+      b2.mockRestore();
+      fixtureStore.setState({ fleet: [base] });
+      jest.setSystemTime(realNow);
+    }
+  };
+
+  it('B4.1 review round 2: a calibration 5 days ago does not calibrate a board reading 10 days old (the two-ways panel)', async () => {
+    expect(await twoWaysCaps(5)).toContain('uncalibrated-volts');
+  });
+
+  it('B4.1 review round 2, control: a calibration 11 days ago, before the reading, is credited', async () => {
+    expect(await twoWaysCaps(11)).not.toContain('uncalibrated-volts');
   });
 });
 

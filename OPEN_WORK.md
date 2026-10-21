@@ -257,9 +257,16 @@ the gauge and the methods panel show.
 - **B4.2 / B3.5 owner: the vehicle screen passes no lagged temperature to
   `tempMethods`.** batteryTemp's import allow-list does not include
   `vehicle/[id].tsx`; the crank screen (B4.2) carries that row.
-- **B3.3 owner: a 'rested-few' provisional health has no Qualified.** The
-  screens show it as "≈N %, Provisional" with its reason, as before, and so
-  it is the one figure still shown without a tier. Every other provisional
+- **B5.3 or the orchestrator (B3.3 is merged, so its owner no longer
+  exists): a 'rested-few' provisional health has no Qualified.** The
+  screens show it as "≈N %, Provisional" with its reason, and since B4.1
+  review round 2 they SAY it has no tier ("no tier: its uncertainty is not
+  sized yet", vehicleView.untieredProvisionalLine), so the missing tier is
+  stated rather than silent. It is still the one figure shown without a
+  tier. The fix belongs in `provisionalSoh` (a Qualified built from its rank
+  interval lo/hi and the reference terms, as the 'restarts' source does);
+  the UI never computes one. Withholding it instead ('—') would re-pin the
+  build-45 smoke test's '≈38%', a product call. Every other provisional
   source ('soft', 'restarts', 'segment-unknown') shows its qualifier's text,
   tier pill, range and reason on both the vehicle screen and the fleet card
   (fixed in B4.1 review round 1: the vehicle screen had dropped the pill
@@ -294,6 +301,30 @@ the gauge and the methods panel show.
   log rows from `park.fromS - FROZEN_LOOK_S`.
 - **Merge (orchestrator): B4.3 edited `screens.smoke.test.tsx`** (one test
   sets SOH_VALID). B4.1 did not take that edit; keep both sides at merge.
+- **Orchestrator (integration round after B4.2 and B4.8 merge; B4.1's base
+  8091825 has neither).** (1) B4.2.md asks the vehicle screen to pass
+  sohHistory / socHistory their new inputs (marked cranks, store anchors,
+  ribbons and breaks, socHistoryHours, rebootSpansFrom, cal, annotations).
+  (2) B4.8's D1 moves 733a's health tier to Rough: B4.1's 'Estimated' pins in
+  `vehicleViewReal.test.ts` must be re-pinned citing D1, never loosened.
+  (3) B4.8 asks that a board re-anchor inside a DQ 'ocv' window be honoured:
+  `reanchorEpochs` ignores DQ annotations today, so decide whether it (or
+  history.socHistory) drops that re-anchor or breaks the band there (the
+  wider direction either way).
+- **B3.1 owner (optional): `buildRests` takes one `voltsCalibrated` for
+  every rest.** Since B4.1 review round 2 the vehicle screen builds the rests
+  twice when (and only when) the board reports a voltage calibration, and
+  keeps each rest's calibrated build only when the calibration predates every
+  input of that rest (`vehicleView.restsCalibratedPerRest`,
+  `restInputsFromS`). A per-reading predicate in `buildRests` (for example
+  `voltsCalibratedAt: (fromS) => boolean`) would remove the second build, and
+  the rest screens (B4.2) need the same rule.
+- **B5.2 (C9) is load-bearing for the re-anchor marks.** `reanchorEpochs`
+  trusts a clear OCV_UNANCHORED on 0.34.0+ because 0.34.0 restores neither
+  the bit nor lastOcv* after a reboot (a post-reboot read carries
+  last_ocv_epoch 0). When B5.2 restores lastOcv* it must set the bit on that
+  restore (C9), or a refused reading read after a reboot would be marked as a
+  re-anchor and narrow the history band. Pinned in `vehicleView.test.ts`.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

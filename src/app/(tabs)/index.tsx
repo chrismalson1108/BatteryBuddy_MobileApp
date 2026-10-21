@@ -9,7 +9,7 @@ import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { ccaRangeShort, gaugeView, tierReasonLine } from '../../domain/vehicleView';
+import { ccaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { staleSyncShort } from '../../domain/syncHealth';
 import { Mark, Wordmark } from '../../ui/Wordmark';
@@ -217,7 +217,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                   whose starts were all rejected want opposite advice, and the
                   card said the same thing to both. See SohResult.cranksSeen. */}
               {prov
-                ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}`}</Caption>
+                ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}${untieredProvisionalLine(prov) ? ` · ${untieredProvisionalLine(prov)}` : ''}`}</Caption>
                 : hq && ccaRangeShort(soh?.resistance)
                 ? <Caption>{ccaRangeShort(soh?.resistance)}</Caption>
                 : hq

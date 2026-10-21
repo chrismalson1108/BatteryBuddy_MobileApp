@@ -21,8 +21,12 @@ import type { ParkedDraw } from '../src/domain/parasitic';
 import {
   GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail, crankTempVoid,
   gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText, parkedCard,
-  reanchorEpochs, restCard, rinJumpCard, staleHealthLine, tierReasonLine, topUnlocks, wearCard,
+  ratedBasisCaption, reanchorEpochs, restCard, restInputsFromS, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  staleHealthLine, tierReasonLine, topUnlocks, UNTIERED_PROVISIONAL_TEXT, untieredProvisionalLine, wearCard,
 } from '../src/domain/vehicleView';
+import { buildRests, latestBest, mainReading65 } from '../src/domain/restReadings';
+import { restVoltageMethods } from '../src/domain/methodsRest';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from '../src/domain/sohEstimation';
 import { healthColor, healthLabel, lightTheme as t } from '../src/ui/theme';
 import { makeBattery } from '../test-support/synth/battery';
 
@@ -271,9 +275,14 @@ describe('re-anchor marks (OCV-6 / SOC-6): only re-anchors that happened', () =>
     expect(reanchorEpochs([{ epoch_s: T0 }], [{ ...ok, flags: null, anchor_byte: encodeAnchorByte(true, 'rested12h', null) }])).toEqual([]);
     // Status bits unknown, the age bound reaches back only to this reading: it is the anchor.
     expect(reanchorEpochs([{ epoch_s: T0 }], [{ ...ok, flags: null }])).toEqual([T0]);
-    // ... but not when another published reading also lies inside the window.
-    expect(reanchorEpochs([{ epoch_s: T0 - 1800 }, { epoch_s: T0 }], [{ ...ok, flags: null, anchor_byte: encodeAnchorByte(true, 'rested12h', 2 * 3600) }]))
-      .toEqual([T0 - 1800]);
+    // ... but not when another published reading also lies inside the window: T0 is not confirmed. (Re-pinned
+    // in B4.1 review round 2: T0 - 1800 itself, read by nothing, may be the 0.34 board's own reading from
+    // before the phone's first 0.34 read, so it no longer counts by the pre-0.34 rule either - the wider band.)
+    const wide = { ...ok, flags: null, anchor_byte: encodeAnchorByte(true, 'rested12h', 2 * 3600) };
+    expect(reanchorEpochs([{ epoch_s: T0 - 1800 }, { epoch_s: T0 }], [wide])).toEqual([]);
+    // With a read showing older firmware held T0 - 1800, it counts by today's rule; T0 is still not confirmed.
+    const old = { read_at: T0 - 1700, last_ocv_epoch: T0 - 1800, firmware: '0.33.0', flags: 0x01, anchor_byte: null };
+    expect(reanchorEpochs([{ epoch_s: T0 - 1800 }, { epoch_s: T0 }], [old, wide])).toEqual([T0 - 1800]);
   });
   it('B4.1 review: a reading published after the board first reported 0.34.0+, never read with the byte, is left out (the wider band)', () => {
     const byte = encodeAnchorByte(true, 'rested12h', 3600);
@@ -460,5 +469,106 @@ describe('B4.1 review: the temperature panel voids an annotated temperature, as 
     expect(crankTempVoid({ dqKinds: ['NOT_A_KIND'] })).toBe(false);
     expect(crankTempVoid({})).toBe(false);
     expect(crankTempVoid(null)).toBe(false);
+  });
+});
+
+describe('B4.1 review round 2: a voltage calibration is judged at each rest\'s own time (SYNTHETIC)', () => {
+  const DAY = 86400;
+  const NOW = T0 + 30 * DAY;
+  // A settled board 65-minute reading (method 3) that began `ageDays` ago, with no log behind it.
+  const board = (ageDays: number, volts: number) => ({
+    epoch_s: NOW - ageDays * DAY + 65 * 60, method: 3, volts, temp_c: 25, rested_s: 65 * 60,
+    v0: volts + 0.02, v1: volts + 0.01, v2: volts, extrapolated: null,
+  });
+  const cal = (agoDays: number) => ({ voltsCalibrated: true, voltsCalibratedAtS: NOW - agoDays * DAY });
+  const build = (b: ReturnType<typeof board>[], on: boolean) => buildRests({
+    log: [], board: b as any, stored: [], tempInvalidAt: () => false,
+    quality: { chemistry: Chemistry.Flooded, voltsCalibrated: on },
+  });
+
+  it('a rest\'s inputs begin at its earliest time: the 65-minute reading\'s start, not the time it was taken', () => {
+    const [r] = build([board(10, 12.58)], false);
+    expect(r.best!.atS).toBe(NOW - 10 * DAY + 65 * 60);
+    expect(restInputsFromS(r)).toBe(NOW - 10 * DAY);
+    // A calibration between the rest's start and the reading (the OCV-1 card used to judge by best.atS).
+    expect(restVoltsCalibrated({ voltsCalibrated: true, voltsCalibratedAtS: NOW - 10 * DAY + 60 }, r)).toBe(false);
+    expect(restVoltsCalibrated({ voltsCalibrated: true, voltsCalibratedAtS: NOW - 10 * DAY }, r)).toBe(true);
+    // Unknown time, no calibration, or no rest: never credited.
+    expect(restVoltsCalibrated({ voltsCalibrated: true, voltsCalibratedAtS: null }, r)).toBe(false);
+    expect(restVoltsCalibrated({ voltsCalibrated: false, voltsCalibratedAtS: NOW - 20 * DAY }, r)).toBe(false);
+    expect(restVoltsCalibrated(cal(20), null)).toBe(false);
+    expect(restInputsFromS({ ...r, startS: Number.NaN })).toBeNull();
+  });
+
+  it('the reviewer\'s case: calibrated 5 days ago, a settled board reading 10 days ago keeps uncalibrated-volts and the wider range', () => {
+    const bs = [board(10, 12.58)];
+    const rests = restsCalibratedPerRest(build(bs, false), build(bs, true), cal(5));
+    const r = latestBest(rests)!.rest;
+    expect(r.best!.quality!.voltsQ.caps).toContain('uncalibrated-volts');
+    const credited = restVoltsCalibrated(cal(5), r);
+    expect(credited).toBe(false);
+    const row = (on: boolean) => restVoltageMethods(mainReading65(r), null, undefined, { voltsCalibrated: on, chem: Chemistry.Flooded })
+      .find((m) => m.id === 'rest-65min')!.qualified!;
+    const shown = row(credited);
+    expect(shown.caps).toContain('uncalibrated-volts');
+    // The wider range is the one shown: never narrower than the calibrated one.
+    const narrow = row(true);
+    expect(shown.lo!).toBeLessThanOrEqual(narrow.lo!);
+    expect(shown.hi!).toBeGreaterThanOrEqual(narrow.hi!);
+    expect(shown.hi! - shown.lo!).toBeGreaterThan(narrow.hi! - narrow.lo!);
+  });
+
+  it('per rest: a reading after the calibration is credited, one before it is not', () => {
+    const bs = [board(10, 12.58), board(2, 12.62)];
+    const rests = restsCalibratedPerRest(build(bs, false), build(bs, true), cal(5));
+    const byAge = [...rests].sort((a, b) => a.startS - b.startS);
+    expect(byAge.map((r) => r.best!.quality!.voltsQ.caps.includes('uncalibrated-volts'))).toEqual([true, false]);
+    // No calibrated build (no calibration reported) or a pair that does not line up: the uncalibrated build.
+    const un = build(bs, false);
+    expect(restsCalibratedPerRest(un, null, cal(20))).toBe(un);
+    expect(restsCalibratedPerRest(un, build([board(2, 12.62)], true), cal(20))).toBe(un);
+  });
+});
+
+describe('B4.1 review round 2: captions that restate constants read them', () => {
+  it('the rated-basis caption names CCA_DERATE and CCA_DERATE_PLAUSIBLE, and "the range above" only when one is shown', () => {
+    const spread = `${CCA_DERATE_PLAUSIBLE.lo.toFixed(2)}-${CCA_DERATE_PLAUSIBLE.hi.toFixed(2)}`;
+    const shown = ratedBasisCaption(640, true);
+    expect(shown).toContain(`rated 640 CCA`);
+    expect(shown).toContain(`(${CCA_DERATE.toFixed(2)})`);
+    expect(shown).toContain(`The range above includes that constant's plausible ${spread}.`);
+    const withheld = ratedBasisCaption(null, false);
+    expect(withheld).toContain('rated — CCA');
+    expect(withheld).not.toContain('range above');
+    expect(withheld).toContain(`That constant's plausible spread is ${spread}.`);
+  });
+
+  it('a provisional health with no Qualified says it has no tier; one with a Qualified, or none, says nothing', () => {
+    expect(untieredProvisionalLine({ q: null })).toBe(UNTIERED_PROVISIONAL_TEXT);
+    expect(untieredProvisionalLine({})).toBe(UNTIERED_PROVISIONAL_TEXT);
+    expect(untieredProvisionalLine({ q: hq(0.5, 0.7, 'rough') })).toBeNull();
+    expect(untieredProvisionalLine(null)).toBeNull();
+  });
+});
+
+describe('B4.1 review round 2: a reboot cannot carry a reading without its OCV_UNANCHORED bit (C9)', () => {
+  const byte = encodeAnchorByte(true, 'rested12h', 3600);
+  it('0.34.0 does not restore lastOcv*: a read after a reboot (epoch 0, bit clear) confirms no reading', () => {
+    const afterReboot = { read_at: T0 + 7200, last_ocv_epoch: 0, firmware: '0.34.0', flags: 0x01, anchor_byte: byte };
+    // The reading predates the phone's first 0.34 read, but nothing shows older firmware held it: left out.
+    expect(reanchorEpochs([{ epoch_s: T0 }], [afterReboot])).toEqual([]);
+    // An older-firmware read after it places it in the old era (today's rule); one before it does not.
+    const oldAfter = { read_at: T0 + 600, last_ocv_epoch: 0, firmware: '0.33.0', flags: 0x01, anchor_byte: null };
+    expect(reanchorEpochs([{ epoch_s: T0 }], [oldAfter, afterReboot])).toEqual([T0]);
+    const oldBefore = { ...oldAfter, read_at: T0 - 600 };
+    expect(reanchorEpochs([{ epoch_s: T0 }], [oldBefore, afterReboot])).toEqual([]);
+    // Unknown firmware is not older firmware.
+    expect(reanchorEpochs([{ epoch_s: T0 }], [{ ...oldAfter, firmware: null }, afterReboot])).toEqual([]);
+  });
+  it('B5.2 restores lastOcv* with the bit set (C9): the reading is left out even if a read before the reboot showed it clear', () => {
+    const before = { read_at: T0 + 600, last_ocv_epoch: T0, firmware: '0.34.0', flags: 0x01, anchor_byte: byte };
+    const restored = { read_at: T0 + 7200, last_ocv_epoch: T0, firmware: '0.34.0', flags: 0x01 | RawFlag.OCV_UNANCHORED, anchor_byte: byte };
+    expect(reanchorEpochs([{ epoch_s: T0 }], [before])).toEqual([T0]);
+    expect(reanchorEpochs([{ epoch_s: T0 }], [before, restored])).toEqual([]);
   });
 });

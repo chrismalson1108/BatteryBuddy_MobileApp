@@ -34,7 +34,8 @@ import { ocvEma, restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import {
   ccaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  liveCurrentText, ocvHorizonText, parkedCard, reanchorEpochs, restCard, rinJumpCard, staleHealthLine, tierReasonLine, wearCard,
+  liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
@@ -233,19 +234,37 @@ export default function VehicleScreen() {
   // Not yet judged is not valid (B1.6 review round 2): until load has set the
   // verdict, every reading's temperature counts as unmeasured.
   const judgedInvalidAt = useMemo(() => tempInvalidAt ?? (() => true), [tempInvalidAt]);
-  // B4.1 (B3.1 hand-off): every Best carries its qualifier. The voltage counts as calibrated only when the
-  // calibration took effect before the oldest row in hand (voltsCalibratedAt; unknown = not), so no reading
-  // here is credited with a calibration made after it.
+  // B4.1 (B3.1 hand-off): every Best carries its qualifier. ⚠️ THE CALIBRATION IS JUDGED AT EACH REST'S OWN
+  // TIME (B4.1 review round 2). The board's readings (unbounded) and the stored ones (200 rows) reach back
+  // days or weeks before this 24 h log, so one flag from the log's oldest row credited a calibration made
+  // after them. Each rest is qualified as calibrated only when the calibration took effect before every input
+  // of THAT rest (vehicleView.restsCalibratedPerRest; unknown = not). `restVoltsCal` (the log's oldest row)
+  // is for the current rest's curve only, which lies inside the log.
   const restChem = summary?.battery?.chemistry ?? Chemistry.Flooded;
   const restCal = summary?.chargeInputs?.cal ?? null;
-  const oldestRowS = restSamples.length ? restSamples[0].epoch_s : null;
+  const oldestRowS = restSamples.length ? Math.min(...restSamples.map((r) => r.epoch_s)) : null;
   const restVoltsCal = voltsCalibratedAt(restCal, oldestRowS);
-  const rests = useMemo(
+  const restCalOn = restCal?.voltsCalibrated === true;
+  const restCalAtS = restCal?.voltsCalibratedAtS ?? null;
+  const restQualityChem = isChemistry(restChem) ? restChem : null;
+  const restsUncal = useMemo(
     () => buildRests({
       log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt,
-      quality: { chemistry: isChemistry(restChem) ? restChem : null, voltsCalibrated: restVoltsCal },
+      quality: { chemistry: restQualityChem, voltsCalibrated: false },
     }),
-    [restSamples, boardOcv, ocv, boardReads, judgedInvalidAt, restChem, restVoltsCal],
+    [restSamples, boardOcv, ocv, boardReads, judgedInvalidAt, restQualityChem],
+  );
+  // The calibrated build only exists once the board reports a voltage calibration (none does today).
+  const restsCal = useMemo(
+    () => (restCalOn ? buildRests({
+      log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt,
+      quality: { chemistry: restQualityChem, voltsCalibrated: true },
+    }) : null),
+    [restCalOn, restSamples, boardOcv, ocv, boardReads, judgedInvalidAt, restQualityChem],
+  );
+  const rests = useMemo(
+    () => restsCalibratedPerRest(restsUncal, restsCal, { voltsCalibrated: restCalOn, voltsCalibratedAtS: restCalAtS }),
+    [restsUncal, restsCal, restCalOn, restCalAtS],
   );
   // This battery's own settling (it only raises the bound), for re-qualifying the shown reading with its domain.
   const ownSettling = useMemo(() => observedSettling(rests.flatMap((r) => {
@@ -271,8 +290,13 @@ export default function VehicleScreen() {
     const r = (settledRest ?? newestRest)?.rest;
     if (!r) return null;
     const i = rests.indexOf(r);
-    return { r65: mainReading65(r), ema: restEma(r), proj: projections && i >= 0 ? projections[i] ?? null : null };
-  }, [settledRest, newestRest, rests, projections]);
+    // Calibrated only when the calibration predates every input of THIS rest, which can be a board reading
+    // days older than the log (B4.1 review round 2), never from the log's oldest row.
+    return {
+      r65: mainReading65(r), ema: restEma(r), proj: projections && i >= 0 ? projections[i] ?? null : null,
+      voltsCalibrated: restVoltsCalibrated({ voltsCalibrated: restCalOn, voltsCalibratedAtS: restCalAtS }, r),
+    };
+  }, [settledRest, newestRest, rests, projections, restCalOn, restCalAtS]);
 
   // All hooks must run even while the fleet is loading or being archived.
   // R3: the store's anchors when it has them - they add each refused crank's
@@ -411,7 +435,8 @@ export default function VehicleScreen() {
   const pv = prov?.q ? gaugeView(prov.q) : null;
   // B4.1 review: the health figure that is SHOWN - the headline's, else a provisional one with its own
   // Qualified - carries its tier pill and range on this screen as on the fleet card. A 'rested-few'
-  // provisional has no Qualified (B3.3 design) and keeps its rank wording (OPEN_WORK E4).
+  // provisional has no Qualified (B3.3 design): it keeps its rank wording and SAYS it has no tier
+  // (untieredProvisionalLine); a Qualified for it is owed by B5.3 or the orchestrator (OPEN_WORK E4).
   const shownHv = hq ? hv : pv;
   const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
   // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' with the reason and
@@ -448,7 +473,9 @@ export default function VehicleScreen() {
   const offsetCal: OffsetCal = {
     ...(ci?.cal ?? {}),
     deviceId: device?.device_id ?? null,
-    zeroed: ci?.cal?.zeroed ?? (device?.zeroed === 1),
+    // The newest Config snapshot before the devices row, which can lag it (B4.1 review round 2): the same
+    // order the live caveat uses, so the band, the caveat and the Ah precision agree.
+    zeroed: ci?.cal?.zeroed ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : device?.zeroed === 1),
     zeroTempC: latestCal?.zero_temp_c ?? ci?.cal?.zeroTempC ?? null,
     itcCountsPerC: latestCal?.itc_counts_per_c ?? null,
     shuntVerified: latestCal?.shunt_verified === 1,
@@ -778,6 +805,9 @@ export default function VehicleScreen() {
                   : hq ? [ccaRangeText(soh?.resistance), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
                     : soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
               </Caption>
+              {untieredProvisionalLine(prov) ? (
+                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{`Provisional, ${untieredProvisionalLine(prov)}.`}</Caption>
+              ) : null}
               {shownHv && shownHv.tier === 'withheld' ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{shownHv.tierSentence}</Caption>
               ) : healthReason ? (
@@ -1025,7 +1055,7 @@ export default function VehicleScreen() {
          * a card that only works with the monitor in range answers the
          * question at the one moment you do not need to ask it. */}
         <SectionHeader title="Parked current" />
-        <ParkedDrawCard parked={parked} raw={rawState} zeroed={device?.zeroed} cal={offsetCal} />
+        <ParkedDrawCard parked={parked} raw={rawState} zeroed={offsetCal.zeroed} cal={offsetCal} />
 
         {/* ⚠️ THE READING THAT COUNTS, NOT THE NEWEST ROW (build 47). The board
             measures once at 65 minutes and the voltage keeps sliding for hours -
@@ -1051,7 +1081,7 @@ export default function VehicleScreen() {
                 const src: ReadingSource = b.readingSource ?? (b.kind === 'prediction' ? 'board-65' : 'log');
                 const qr = qualifiedReading(b.volts, {
                   source: src, parkedS: b.parkedS ?? null, quietS: b.quietS ?? null, restedS: b.restedS,
-                  tempValid: b.tempValid, tempC: b.tempC, voltsCalibrated: voltsCalibratedAt(ci?.cal ?? null, b.atS),
+                  tempValid: b.tempValid, tempC: b.tempC, voltsCalibrated: restVoltsCalibrated(ci?.cal ?? null, shownRest.rest),
                   chemistry: chemOk ? chem : null, isEma: src === 'log', own: ownSettling,
                   domain: {
                     tempC: b.tempValid ? b.tempC : null, cca: battery?.rated_cca ?? null, ah: battery?.rated_ah ?? null,
@@ -1129,7 +1159,7 @@ export default function VehicleScreen() {
         {restTwoWays && (restTwoWays.r65?.volts != null || restTwoWays.ema) ? (
           <MethodComparison
             title="Resting voltage, two ways"
-            methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema, restTwoWays.proj, { voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
+            methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema, restTwoWays.proj, { voltsCalibrated: restTwoWays.voltsCalibrated, chem: chemOk ? chem : null })}
             hint={restTwoWays.ema
               ? `Same rest as above. The tracking average is as of ${clock(restTwoWays.ema.atS)}; the 65-minute reading never changes after it is taken. Tap a row for how each is worked out.`
               : 'Same rest as above. No tracking average: this phone holds no quiet logged readings for this rest.'}
@@ -1192,13 +1222,8 @@ export default function VehicleScreen() {
               <>
                 <Divider />
                 {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
-                    (W2-139). Its plausible spread is a term of the range above. */}
-                <Caption>
-                  Measured against what a NEW battery of the rated {battery?.rated_cca ?? '—'} CCA should read, using a
-                  rule-of-thumb derate (0.42) never calibrated on this hardware — not against this battery's own baseline.
-                  The range above includes that constant's plausible 0.35-0.50. Treat it as indicative; a baseline from
-                  a known-new battery removes that term.
-                </Caption>
+                    (W2-139). Its plausible spread is a term of the range above, when one is shown. */}
+                <Caption>{ratedBasisCaption(battery?.rated_cca, hv.tier !== 'withheld' && !!hv.range)}</Caption>
               </>
             ) : null}
           </Card>
@@ -1487,7 +1512,7 @@ export default function VehicleScreen() {
  */
 function ParkedDrawCard({
   parked, raw, zeroed, cal,
-}: { parked: ParkedDraw; raw: DB.EstimatorStateRow | null; zeroed: number | null | undefined; cal: OffsetCal }) {
+}: { parked: ParkedDraw; raw: DB.EstimatorStateRow | null; zeroed: boolean | null | undefined; cal: OffsetCal }) {
   const t = useTheme();
   const v = parkedCard(parked);
   const colour = v.pill?.band === 'high' ? t.bad : v.pill?.band === 'elevated' ? t.watch : v.pill?.band === 'normal' ? t.good : t.textFaint;
