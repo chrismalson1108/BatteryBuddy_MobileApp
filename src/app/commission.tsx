@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View, Text, TextInput, Pressable, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
@@ -8,10 +8,13 @@ import { supabase } from '../lib/supabase';
 import { useApp } from '../state/store';
 import { commissionDeviceId } from '../domain/transport';
 import { CHEMISTRY_LABEL, Chemistry, type DeviceConfig } from '../device/contract';
-import { BCI_GROUPS, dateCodeToEpoch, findGroup, groupDefaults, searchGroups, type BarcodeReading, type GroupSpec } from '../domain/batteryCatalog';
+import {
+  ccaForSave, ccaSourceText, dateCodeToEpoch, fillCca, findGroup, groupCca, groupDefaults, relabelTyped, searchGroups, typedCca,
+  RATING_STANDARD_CHOICES, type BarcodeReading, type CcaField, type CcaSource, type GroupSpec, type RatingStandard,
+} from '../domain/batteryCatalog';
 import { awaitScan, cancelScan } from '../lib/scanBus';
 import { lookupBarcode } from '../lib/barcodeLookup';
-import { factsSummary } from '../domain/productLookup';
+import { factsSummary, listingCcaSource } from '../domain/productLookup';
 import { commissionInstalledAt } from '../domain/configWriteBack';
 import { Body, Button, Caption, Card, Divider, Heading, Pill, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -75,7 +78,19 @@ export default function CommissionScreen() {
   const [groupQuery, setGroupQuery] = useState('');
   const [group, setGroup] = useState<GroupSpec | null>(b?.group_size ? findGroup(b.group_size) : null);
   const [chemistry, setChemistry] = useState<Chemistry>((b?.chemistry ?? Chemistry.Flooded) as Chemistry);
-  const [cca, setCca] = useState(b?.rated_cca ? String(b.rated_cca) : '');
+  // ⚠️ THE RATING AND WHERE IT CAME FROM TRAVEL TOGETHER (plan B4.3, SOH-9).
+  // Health widens its band for a catalogue midpoint or a listing's title
+  // (bands.ts sohTerms), so every write to the field says which it was:
+  // typed ('label' or 'user'), a barcode that encodes it ('label'), a battery
+  // entered before (its own source), a listing ('barcode-title') or a group
+  // default ('catalog-midpoint'). An unedited stored value keeps its source.
+  const [ccaField, setCcaField] = useState<CcaField>({
+    text: b?.rated_cca ? String(b.rated_cca) : '',
+    source: b?.rated_cca ? (b.rated_cca_source ?? null) : null,
+  });
+  const cca = ccaField.text;
+  const [fromLabel, setFromLabel] = useState(b?.rated_cca_source === 'label');
+  const [standard, setStandard] = useState<RatingStandard | null>(b?.rating_standard ?? null);
   const [ah, setAh] = useState(b?.rated_ah ? String(b.rated_ah) : '');
   const [brand, setBrand] = useState(b?.brand ?? '');
   const [installedAt, setInstalledAt] = useState<number>(b?.installed_at ?? Math.floor(Date.now() / 1000));
@@ -107,7 +122,9 @@ export default function CommissionScreen() {
         const g = findGroup(r.groupSize);
         if (g) { setGroup(g); applyGroup(g); }
       }
-      if (r.cca) setCca(String(r.cca));
+      // A rating the label's own code encodes ("650CCA", Motorcraft's
+      // BXT-<group>-<CCA>) is read off the label: it overrides, as before.
+      if (r.cca) setCcaField({ text: String(r.cca), source: 'label' });
       // ⚠️ NOT WHILE EDITING THIS BATTERY. The label's date code is when it was
       // MADE, usually months before it went in, and firmware 0.31.1 reads a new
       // install date as a battery swap - re-scanning to fill in the brand would
@@ -140,7 +157,14 @@ export default function CommissionScreen() {
           // Only into fields the user has not already filled, and never over
           // something the barcode itself encoded - a remembered value is weaker
           // evidence than one printed on the label.
-          if (known.rated_cca && !r.cca) setCca((c) => c || String(known!.rated_cca));
+          if (known.rated_cca && !r.cca) {
+            // ⚠️ AN UNRECORDED SOURCE STAYS UNRECORDED (B4.3 review). A battery
+            // saved before the column existed may have had its CCA filled from
+            // a group midpoint; calling it 'user' would claim it was typed, and
+            // editing the same battery directly keeps NULL - the two must agree.
+            const src: CcaSource | null = known.rated_cca_source ?? null;
+            setCcaField((f) => fillCca(f, known!.rated_cca, src));
+          }
           if (known.rated_ah) setAh((a) => a || String(known!.rated_ah));
           if (known.brand) setBrand((b2) => b2 || known!.brand!);
           if (known.group_size && !r.groupSize) {
@@ -172,7 +196,8 @@ export default function CommissionScreen() {
             const g = findGroup(hit.groupSize);
             if (g) setGroup((cur) => cur ?? g);
           }
-          if (hit.cca) setCca((c) => c || String(hit.cca));
+          const listed = listingCcaSource(hit);
+          if (listed) setCcaField((f) => fillCca(f, hit.cca, listed));
           if (hit.ah) setAh((a) => a || String(hit.ah));
           if (hit.brand) setBrand((b2) => b2 || hit.brand!);
           // Same nullish trap as the recall above: Chemistry.Flooded is 0.
@@ -189,10 +214,16 @@ export default function CommissionScreen() {
     router.push('/scan');
   };
 
+  // The Ah text a group default last put in the field: a later group pick
+  // replaces it (another group's midpoint is not evidence), anything typed stays.
+  const groupAh = useRef<string | null>(null);
   const applyGroup = (g: GroupSpec) => {
     const d = groupDefaults(g);
-    setCca((c) => c || String(d.ratedCca));
-    setAh((a) => a || String(d.ratedAh));
+    setCcaField((f) => groupCca(f, g));
+    const prev = groupAh.current;
+    const next = String(d.ratedAh);
+    setAh((a) => (!a || a === prev ? next : a));
+    groupAh.current = next;
   };
 
   const results = useMemo(() => searchGroups(groupQuery).slice(0, 8), [groupQuery]);
@@ -249,6 +280,7 @@ export default function CommissionScreen() {
       }
 
       const g = group ? groupDefaults(group) : null;
+      const rating = ccaForSave(ccaField, group);
       // The date the board will see - firmware 0.31.1 treats a changed one as a
       // battery swap. See commissionInstalledAt.
       const installedFinal = commissionInstalledAt(installedAt, {
@@ -258,7 +290,9 @@ export default function CommissionScreen() {
       const payload = {
         device_id: deviceId,
         chemistry,
-        rated_cca: cca ? Number(cca) : g?.ratedCca ?? null,
+        rated_cca: rating.rated_cca,
+        rated_cca_source: rating.rated_cca_source,
+        rating_standard: standard,
         rated_ah: ah ? Number(ah) : g?.ratedAh ?? null,
         reserve_capacity_min: g?.reserveCapacityMin ?? null,
         group_size: group?.group ?? null,
@@ -474,10 +508,56 @@ export default function CommissionScreen() {
                     by it and a wrong Ah scales every state-of-charge reading.
                     The CDR's own relation is C_Ah ~= CCA / 10, so it is derived
                     unless the label says otherwise. */}
-                <Field label="Cold cranking amps (CCA)" value={cca} onChange={setCca} placeholder="650" keyboardType="number-pad" />
+                <Field label="Cold cranking amps (CCA)" value={cca} onChange={(v) => setCcaField(typedCca(v, fromLabel))} placeholder="650" keyboardType="number-pad" />
                 <Caption style={{ marginTop: -space.xs, marginBottom: space.sm }}>
                   On the label, usually the biggest number. Everything else can be worked out from it.
                 </Caption>
+                {/* SOH-9: where the rating came from, said plainly, and the
+                    switch that records a typed figure as read off the label. */}
+                <Row gap={6} style={{ flexWrap: 'wrap', marginBottom: space.xs }}>
+                  {([[true, 'Read off the label'], [false, 'My own figure']] as const).map(([v, label]) => (
+                    <Pressable
+                      key={label}
+                      accessibilityRole="button"
+                      accessibilityLabel={label}
+                      onPress={() => { setFromLabel(v); setCcaField((f) => relabelTyped(f, v)); }}
+                      style={{
+                        paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.pill,
+                        backgroundColor: fromLabel === v ? t.accent : t.surfaceAlt,
+                      }}
+                    >
+                      <Text style={[T.caption, { color: fromLabel === v ? '#fff' : t.textDim, fontWeight: '600' }]}>{label}</Text>
+                    </Pressable>
+                  ))}
+                </Row>
+                {cca || group ? (
+                  <Caption style={{ marginBottom: space.sm }}>
+                    {ccaSourceText(cca ? ccaField.source : 'catalog-midpoint', group)}
+                  </Caption>
+                ) : null}
+                <Caption>Rating standard on the label (optional)</Caption>
+                <Row gap={6} style={{ flexWrap: 'wrap', marginTop: 4, marginBottom: space.sm }}>
+                  {([null, ...RATING_STANDARD_CHOICES] as (RatingStandard | null)[]).map((sd) => (
+                    <Pressable
+                      key={sd ?? 'none'}
+                      accessibilityRole="button"
+                      accessibilityLabel={sd ?? 'Not stated'}
+                      onPress={() => setStandard(sd)}
+                      style={{
+                        paddingHorizontal: 12, paddingVertical: 6, borderRadius: radius.pill,
+                        backgroundColor: standard === sd ? t.accent : t.surfaceAlt,
+                      }}
+                    >
+                      <Text style={[T.caption, { color: standard === sd ? '#fff' : t.textDim, fontWeight: '600' }]}>{sd ?? 'Not stated'}</Text>
+                    </Pressable>
+                  ))}
+                </Row>
+                {standard && standard !== 'SAE' ? (
+                  <Caption style={{ marginBottom: space.sm }}>
+                    {standard} ratings are measured differently from SAE CCA; health compares them as if SAE, with no
+                    conversion, and says so.
+                  </Caption>
+                ) : null}
 
                 <Pressable onPress={() => setShowMore((v) => !v)} hitSlop={8} accessibilityRole="button">
                   <Body style={{ color: t.accent, fontWeight: '600' }}>
