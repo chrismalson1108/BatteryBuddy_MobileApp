@@ -52,7 +52,7 @@ JS build 58 (this branch, PR #55) ships first via `bb-ota --merge-pr 55` after
 
 **Follow-up for build 59 (found after the code was frozen for build 58; none
 changes a pinned real-data figure).** Recorded here so none is dropped:
-1. **Done by B5.5 (in build 58).** `sohEstimation.ts` (~1512, B3.3 path): a 'restarts' provisional with 1-2
+1. **Fixed on the B5.5 follow-up branch (build 59; not in build 58).** `sohEstimation.ts` (~1512, B3.3 path): a 'restarts' provisional with 1-2
    starts has no rank interval and, unlike rested-few since B5.3, no scatter
    term, so its high side is narrower than the rested-few rule. Still capped
    Rough. Fix: add `crankRTerms(1)` scaled by soh x 100 when restarts.n < 3
@@ -60,7 +60,7 @@ changes a pinned real-data figure).** Recorded here so none is dropped:
 2. `history.ts` bandFor: pass `selfCurrentNote` like the board card (the label
    says "not measured" once the flag is reported). Latent: no caller sets
    `selfCurrentSet`. B5.3 review round 3.
-3. **Done by B5.5 (in build 58; alertsQualified pin re-pinned as wording only).** `alerts.ts` legacy soh_watch body: "including restarts after a drive" is not
+3. **Fixed on the B5.5 follow-up branch (build 59; not in build 58; alertsQualified pin re-pinned as wording only).** `alerts.ts` legacy soh_watch body: "including restarts after a drive" is not
    guaranteed by the newest-10 set; say "starts not known to follow 8 h of
    rest". B5.3 review round 3.
 4. `alerts.ts` `alternatorLowFloorV(t.tempC)`: gate on a valid temperature
@@ -96,8 +96,12 @@ changes a pinned real-data figure).** Recorded here so none is dropped:
    'qualitative' (its own note said so; it was counted as the counter's one
    evidence row), as B5.3 did for `ocv.falconSettlingCoverage`.
 
-**B5.5 SCREEN-HONESTY (orchestrator-added, blocks the build 58 OTA; found by
-Simulator attempt 3, artifacts/ui/attempt3). Done:**
+**B5.5 SCREEN-HONESTY (orchestrator-added; found by Simulator attempt 3,
+artifacts/ui/attempt3). PARKED AS A POST-RELEASE FOLLOW-UP by Chris,
+2026-10-21 22:55Z: build 58 ships without these fixes (they are screen
+honesty issues, not a crash, a wrong cloud write or a break with the firmware
+in the cars). This branch carries them for build 59; it still needs its
+adversarial review, the gate and a Simulator check. Built, not yet reviewed:**
 - NEW-1: the Falcon's vehicle screen printed "≈35 % Rough, last rest, 23 d ago"
   on the charge gauge and the SoC panel, and CDR 12.272 V / measured 12.161 V
   "from 15.0 h of rest so far" on the OCV panel, from a rest inside
