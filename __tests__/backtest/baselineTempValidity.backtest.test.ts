@@ -23,7 +23,13 @@ import { metric } from '../../test-support/backtest/registry';
 import { replayChargeHourly, replaySohAtEachCrank, tempValidityEntries, type ChargeHour } from '../../test-support/backtest/replay';
 
 const F733 = '441d644f733a_20260929_20261020';
-/** 10-18 11:00Z (true clock), the first replay hour after the sensor stopped (as replayTempValidity). */
+/**
+ * 10-18 11:00Z (true clock), the replay hour in which the sensor stopped (as replayTempValidity). B5.3 made the
+ * wording exact: the 56 replay hours from here are that 11:00Z hour, whose temperature is null from the TEMP_INVALID
+ * lead-up (44 null readings and a 41.25 C spike) that starts at board 10:54:05Z (dataset README flag 2;
+ * dataQuality.ts), plus 55 hours with the sensor stuck at 19.63 C (the freeze is about 55.4 h long, B3.6/B4.3). The
+ * first STUCK reading, the date alerts.ts gives the fault, is 11:08:16Z.
+ */
 const FREEZE_HOUR = 1792321200;
 
 describe('B1.6 frozen-temperature refusals, measured on both baseline columns (B2.5)', () => {

@@ -365,12 +365,17 @@ describe('[source-text] C4: the deprecated names are gone from the vehicle scree
     }
     for (const n of NAMES) users[n] = (users[n] ?? []).sort();
     // Each list may only lose entries. The definitions stay until their last caller goes.
+    // B5.3 (report draft 3, Appendix C.2 item 15): shrunk to the users left. history.ts no longer uses
+    // MONTHS_REMAINING_MIN_SPAN_DAYS or restedVoltsBefore (B4.2), and alerts.ts names monthsRemaining only in a
+    // comment (B4.4). No definition is removed: each still has callers outside src that must keep loading
+    // (C21: the backtest harness in test-support/backtest and eol.backtest run the main column through them;
+    // parasitic.test.ts / liveDrainConcern.test.ts hold the parasitic wrappers' assertions).
     const ALLOWED: Record<string, string[]> = {
       MONTHS_REMAINING_MIN_CRANKS: ['domain/sohEstimation.ts'],
-      MONTHS_REMAINING_MIN_SPAN_DAYS: ['domain/history.ts', 'domain/sohEstimation.ts'],
-      monthsRemaining: ['domain/alerts.ts', 'domain/sohEstimation.ts'],
+      MONTHS_REMAINING_MIN_SPAN_DAYS: ['domain/sohEstimation.ts'],
+      monthsRemaining: ['domain/sohEstimation.ts'],
       projectMonthsRemaining: [],
-      restedVoltsBefore: ['domain/history.ts', 'domain/sohEstimation.ts'],
+      restedVoltsBefore: ['domain/sohEstimation.ts'],
       assessParasitic: ['domain/parasitic.ts'],
       liveDrainConcern: ['domain/parasitic.ts'],
       quiescentDrawAmps: ['domain/parasitic.ts'],
@@ -378,5 +383,7 @@ describe('[source-text] C4: the deprecated names are gone from the vehicle scree
     for (const n of NAMES) {
       for (const u of users[n]) expect([n, u, ALLOWED[n].includes(u)]).toEqual([n, u, true]);
     }
+    // B5.3: the list is exact, so a user that goes away must be taken off it (it cannot sit there as a free slot).
+    for (const n of NAMES) expect([n, users[n]]).toEqual([n, ALLOWED[n]]);
   });
 });

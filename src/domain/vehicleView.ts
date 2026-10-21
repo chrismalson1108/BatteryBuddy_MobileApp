@@ -155,11 +155,12 @@ export function chargeDetail(charge: Pick<QualifiedChargeFigure, 'source' | 'det
 }
 
 /**
- * The words beside a provisional health figure that has no Qualified (a
- * 'rested-few' one: provisionalSoh gives it q = null by B3.3's design), so its
+ * The words beside a provisional health figure that has no Qualified, so its
  * missing tier is SAID rather than left out (B4.1: no figure is shown without
- * its tier). Null when there is no such figure. No tier is computed here: a
- * Qualified for it is B3.3's (owner now B5.3 or the orchestrator, OPEN_WORK E4).
+ * its tier). Null when there is no such figure. No tier is computed here.
+ * Since B5.3 every source provisionalSoh returns carries a Qualified (the
+ * 'rested-few' one gained it, cap few-starts), so this is only a guard for a
+ * hand-built provisional figure without one.
  */
 export const UNTIERED_PROVISIONAL_TEXT = 'no tier: its uncertainty is not sized yet';
 export function untieredProvisionalLine(prov: { q?: Qualified | null } | null | undefined): string | null {

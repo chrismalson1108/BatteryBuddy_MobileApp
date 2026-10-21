@@ -30,7 +30,16 @@ jest.mock('fs', () => {
 const RENDER = path.join(REPO_ROOT, 'scripts', 'backtest', 'render-report.mjs');
 const RECORD = path.join(REPO_ROOT, 'scripts', 'backtest', 'record-baseline.mjs');
 const node = (args: string[], cwd = REPO_ROOT) => spawnSync(process.execPath, args, { cwd, encoding: 'utf8' });
-const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+/**
+ * B5.3 (B2.5's note): every temp directory this suite makes is removed after it, so repeated runs do not leave
+ * them in the OS temp directory. fs.rmSync is not one of the wrapped writers above, so removing them records
+ * nothing in mockFsWrites.
+ */
+const TMP_DIRS: string[] = [];
+const tmp = (p: string) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); TMP_DIRS.push(d); return d; };
+afterAll(() => {
+  for (const d of TMP_DIRS.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
 
 const M = (o: Record<string, unknown>) => JSON.stringify({
   type: 'metric', algorithm: 'ocv', unit: 'mV', direction: 'lower-is-better', baselineKey: o.id, n: 13, ci: null,
@@ -87,6 +96,22 @@ describe('render-report.mjs', () => {
     }
     expect(json).toMatchSnapshot('report.json');
     expect(html).toMatchSnapshot('report.html');
+  });
+
+  it('never counts a qualitative cross-board check as evidence (B5.3)', () => {
+    const { dir, status, stderr } = renderIn([...LINES,
+      M({ id: 'ocv.falconSettlingCoverage', value: 1, inSample: false, evidence: 'qualitative', label: 'qualitative check (cross-board, not evidence)', unit: 'fraction' })]);
+    expect([status, stderr]).toEqual([0, '']);
+    const rep = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8'));
+    const ocv = rep.summary.find((s: { algorithm: string }) => s.algorithm === 'ocv');
+    // ocv carries two in-sample pins, one loo row (evidence) and the qualitative row.
+    expect({ metrics: ocv.metrics, pins: ocv.regressionPins, evidence: ocv.evidence, qualitative: ocv.qualitative, synthetic: ocv.synthetic })
+      .toEqual({ metrics: 4, pins: 2, evidence: 1, qualitative: 1, synthetic: 0 });
+    const html = fs.readFileSync(path.join(dir, 'report.html'), 'utf8');
+    expect(html).toContain('<th>Qualitative (not evidence)</th>');
+    // The row itself is styled as a pin, never as evidence.
+    expect(html).toContain('<td class="pin">qualitative check (cross-board, not evidence)</td>');
+    expect(html).not.toContain('<td class="ev">qualitative check');
   });
 
   it('is independent of the order jest appended the lines in, and rewrites results.jsonl canonically', () => {

@@ -506,7 +506,28 @@ describe('fix 3: the cap travels with the persisted state to the home card', () 
     await h.useApp.getState().refreshFleet();
     // The kind first (B3.2 review): a refused count would pass the detail check below trivially.
     expect(card().kind).toBe('measured');
+    // RE-PINNED (B5.3, report Appendix C.2 item 1): the home card reads the PERSISTED count, saved before the
+    // null-temperature frames (invalidS 0), freshened with the 110 s since as time the phone did not watch. That
+    // time is banded exactly as before (an invalid temperature, the -20 °C capacity floor) and keeps the Rough
+    // ceiling, but its cap is now `unwatched-time`, not `temperature-invalid`. This assertion used to pass only
+    // because unwatched time was mislabelled as an unmeasured temperature; the live count above, which holds
+    // the 100 s really counted without a temperature, still carries temperature-invalid.
+    const home = h.useApp.getState().fleet[0].socState!.count!;
+    expect(home.invalidS).toBe(0);
+    expect(home.gapS).toBeGreaterThan(0);
+    expect(card().q.caps).toContain('unwatched-time');
+    expect(card().q.tier).toBe('rough');
+    expect(card().detail).not.toMatch(/temperature unavailable since/);
+    // N2 for the home card itself (B5.3 review round 1): once the live count is persisted (a disconnect saves
+    // liveSoc), the home card carries the 100 s counted without a temperature and keeps temperature-invalid
+    // until a re-anchor, even though the interim flag has cleared.
+    await h.useApp.getState().disconnect().catch(() => {});
+    await h.useApp.getState().refreshFleet();
+    const persisted = h.useApp.getState().fleet[0].socState!.count!;
+    expect(persisted.invalidS).toBe(100);
+    expect(card().kind).toBe('measured');
     expect(card().q.caps).toContain('temperature-invalid');
+    expect(card().q.tier).toBe('rough');
     expect(card().detail).not.toMatch(/temperature unavailable since/);
   });
 

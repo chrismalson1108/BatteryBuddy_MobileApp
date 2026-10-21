@@ -279,7 +279,7 @@ There is one table, `DQ_POLICY` in `src/domain/dataQuality.ts`. It is used by:
 **When to bump.** `kCaptureRev` is bumped on any change to the trigger, the buckets, how v_rest / v_min / i_at_vmin are chosen, the `r_int` arithmetic, or the crank temperature source. This rule is written into the firmware's CLAUDE.md.
 
 **Segments.** The app's own resistance (dV/|I| from zero) is used everywhere (B3.3).
-- App resistance: `APP_R_SEGMENT` = {1: A, 2: B, 3: B, 4: B}. Rev 4 joins segment B only if the post-flash check passes: the median R25 of the first 10 rested starts falls inside the rev-3 rank interval. Otherwise rev 4 becomes segment C.
+- App resistance: `APP_R_SEGMENT` = {1: A, 2: B, 3: B, 4: C} (amendment C17; B5.3 corrected this line, which had 4: B). Rev 4 joins segment B only by a later code change citing a passing post-flash check: the median R25 of the first 10 rested starts falls inside the rev-3 rank interval.
 - The board's `r_int`: each revision is its own segment.
 
 **Unstamped records.** These take their revision from the firmware timeline (B3.3). A record inside the ambiguity window around an OTA gets `null` and is never pooled with known revisions.
@@ -403,6 +403,19 @@ The packages in a batch can be built in parallel. Where two packages in the same
 | **3** | Algorithms (pure logic and their tests) | B3.1 ALG-OCV, B3.2 ALG-SOC, B3.3 ALG-SOH, B3.4 ALG-PARK, B3.5 ALG-TLAG, B3.6 FW-CAL |
 | **4** | Surfaces, alerts, export, ingest; firmware sampler | B4.1 UI-VEHICLE, B4.2 UI-SECONDARY, B4.3 UI-DIAG, B4.4 ALERTS, B4.5 EXPORT, B4.6 INGEST-CLOCK, B4.7 FW-SAMPLER, B4.8 PERTURB |
 | **5** | Ledger, firmware P2, batch report and release preparation | B5.1 LEDGER, B5.2 FW-LOG, B5.3 RELEASE-PREP |
+
+**Status, 2026-10-21 (recorded by B5.3).** App: the merge commit of each package on `cc/20261020-accuracy-plan` (the batch integration branch the plan calls `cc/accuracy-batch`). Firmware: the package's last commit on `feat/accuracy-0.34` (unmerged, stacked on PR #31).
+
+| Batch | Merged (app merge sha; firmware head) |
+|---|---|
+| 0 | B0.1 d562218; B0.2 5dbe408 |
+| 1 | B1.1 b760eea; B1.2 909288a; B1.3 d339265; B1.4 6504663; B1.5 2dcfac3; B1.6 b576b79; B1.7 475f42f; B1.8 firmware 4350816 |
+| 2 | B2.1 24b7b35; B2.2 7966bd3; B2.3 2406f78; B2.4 6b9c56b (firmware 9ca6c22); B2.5 349b78c; B2.6 727baec (firmware 3643d98) |
+| 3 | B3.1 861cc01; B3.2 8091825; B3.3 4535035; B3.4 1cd3772; B3.5 9dea5e8; B3.6 fc70470 (firmware 15f882e) |
+| 4 | B4.1 78720ab; B4.2 f46ea88; B4.3 bfd2142; B4.4 b220f53; B4.5 36b0368; B4.6 8f6ef93; B4.7 b50390c (firmware 803c44c); B4.8 9a12b74 |
+| 5 | B5.1 a7164a6; B5.2 firmware 74abdf8 (no app change); B5.3 code and document corrections on `acc/B5.3`, not yet merged; B5.4 UI-FIXES (added by the orchestrator after the Simulator check) not yet merged. The procedural parts of B5.3 (report, preflights, PRs, JS_BUILD) are the session's. |
+
+**Deviation recorded for B5.2 (amendment C9).** C9 says the snapshot restore sets `g_last_ocv_method` to the restored method. As built it does NOT: the anchor block compares the LIVE windows' result (`g_ocv.evaluate`) with `g_last_ocv_method`, and a restored reading never enters those windows, so the hazard C9 names (a restored method read as a change and re-anchoring from an hours-old reading) cannot occur through that path. Everything else in C9 is built: `g_ocv_unanchored = true`, no `ocvAnchorDecision` or `setSoc` on the restore, the ocvsnapshot vector and the mainwiring grep. The restore also ignores the snapshot's own "unanchored" flag and always sets the bit (B5.2 notes, deviation 1-2).
 
 **Merge order inside a batch:**
 - Batch 1: B1.1 → B1.2 → B1.3 → B1.6 → B1.7. B1.4, B1.5 and B1.8 can merge at any time.
@@ -957,8 +970,12 @@ B1.6 replaces the `detectFrozen.ts` stub.
   |---|---|
   | Good | `uncalibrated-volts`, `unresolved-term`, `rest-under-24h` |
   | Estimated | `unzeroed-current`, `projection`, `no-skill-vs-baseline`, `rated-basis`, `unverified-shunt`, `rest-under-12h` |
-  | Rough | `outside-validated-domain`, `temperature-invalid`, `single-observation`, `board-65-prediction`, `capacity-from-cca` |
+  | Rough | `outside-validated-domain`, `temperature-invalid`, `single-observation`, `board-65-prediction`, `capacity-from-cca`, `unwatched-time` (B5.3), `few-starts` (B5.3) |
   | Withheld | `fault-in-window`, `settling-under-65min`, `no-rating` |
+
+  `unwatched-time` (added by B5.3) is time the phone did not watch inside a count's window: a disconnected gap, a seed's age, time with no record. It is banded exactly as an invalid temperature (the same offset term, the same −20 °C capacity floor, the same share outside the offset box) and carries the same Rough ceiling. Only its words differ: before B5.3 that time carried `temperature-invalid`, which told a user with a working sensor to fix or replace it.
+
+  `few-starts` (added by B5.3) caps a provisional health figure taken from 1-2 starts after 8 h of rest. Before B5.3 that figure had no Qualified at all (the only figure shown without a tier); it now carries the reference terms, one start's resistance scatter (`r-repeat`, `r25-condition`) in place of the rank interval it cannot have, and this cap.
 
 - **`qualify(quantity, value, terms, caps, ctx?)`** returns `Qualified {quantity, value|null, lo|null, hi|null, tier, caps, terms, reason, unlocks[]}`.
   - Tier = the lower of the bar tier and every cap's ceiling.
@@ -1197,10 +1214,10 @@ B1.6 replaces the `detectFrozen.ts` stub.
 Merge after B1.6.
 
 **Change.** Exact replacements:
-1. **The `rest-65min` caveat:** "Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h later, 42-116 mV above 8 h and 75-186 mV above 12 h (11 rests, data review 2026-10-20)."
+1. **The `rest-65min` caveat:** "Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h later, 42-116 mV above 8 h and 75-186 mV above 12 h (11 rests, data review 2026-10-20)." *(B5.3: as shipped, `methodsRest.REST_65MIN_CAVEAT` reads "4 h after the rest began", "above it at 8 h", "above it at 12 h" and **10 rests**, the 10 with a 25 °C truth.)*
 2. **The `ocvMethods` doc:** "Five rows are the 12-hour OCV at 25 °C; the CDR-as-specified row and its truth are raw."
-3. **The power-law caveat:** "Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (13 rests, one car). Its infinite-time value is not meaningful - a power law never settles."
-4. **The stretched-exponential caveat** gains: "Reads high at 12 h like the power law (76-205 mV from 65 minutes)."
+3. **The power-law caveat:** "Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (13 rests, one car). Its infinite-time value is not meaningful - a power law never settles." *(B5.3: as shipped, `ocvFit.POWER_LAW_CAVEAT` says **10 rests**: the fits are scored on the 10 primary rests with a 25 °C truth, not 13.)*
+4. **The stretched-exponential caveat** gains: "Reads high at 12 h like the power law (76-205 mV from 65 minutes)." *(B5.3: as shipped, `ocvFit.STRETCHED_HIGH_TEXT` says **77-206 mV**, the stretched fit's own range; 76-205 is the power law's.)*
 5. **The `measured-12h` basis** becomes: "The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then." B3.1 later replaces the truth definition itself. *(Corrected 2026-10-21 by B3.1: this item first said "2-10 mV/h". 1.9-9.7 mV/h is the average fall from 12 h to the next start; the slope AT 12 h, by least squares over 11.5-12.5 h, is -5.2 to -16.8 mV/h on 12 rests. `staleOcvText.test.ts` part 3 pins it.)*
 6. **The `cdr-aitken-raw` "first-step" refusal** gains: "(the board's own settled branch may still publish V2 here - see the 65-minute row)".
 7. **The `ocvEma.ts` header** gets the same wake-schedule text as B1.6's `restReadings.ts` header.
@@ -1320,7 +1337,7 @@ So a single garbage transfer, like the 41.25 °C read, lands in whichever consum
 - **EMA against V12, RMS:** 174 / 155 / 120 / 84 / 54 mV (± 1) at 65 min / 2 / 4 / 6 / 8 h.
 - **Constant guess:** 39 ± 1 mV.
 - **CDR answers:** 1 of 13 raw, 2 of 13 at 25 °C.
-- **Post-drive refusals:** 35 of 37 refused. Every refused formula value sits above V2, and 130-397 mV above V12 on the 10 rests where that can be checked.
+- **Post-drive refusals:** 35 of 37 refused. Most refused formula values sit above V2 (28 of 35 on B2.4's stretch set; 33 of 37 refused on B2.1's harness port, 37 of 39 refused there), and 130-397 mV above V12 on the 10 rests where that can be checked (the study's 10 rests; B2.4's 10 in-band stretches, a different set, give 130-413 mV, line 1535). *(B5.3: this said "every refused formula value sits above V2"; the others are slow decelerating falls that only the 0.70 cap refuses, D46.)*
 - **Board TrueRested:** 20-62 mV below V12 (n = 6).
 - **Old panel truth:** reads 10.3-102.7 mV low.
 - **Projection prototype** (harness port): per-rest errors -8.8, -8.0, +1.7, +1.4, +1.6, +4.7, -11.0, -12.1, -16.3, -7.5 mV, each ± 0.2.
@@ -1515,7 +1532,7 @@ The same seed gives the same bytes.
   - `restReadings.boardVerdict` reproduces 61 not-slowing / 12 first-step / 8 speeding-up / 3 turned / 10 settled / 2 fitted **exactly**;
   - `looksLikeRelaxation` agrees on every fit;
   - `ocvFit.cdrWorkings` refuses the 10 settled triples as "first-step". This is the documented difference between the CDR-as-specified row and the board's settled branch;
-  - every refused formula value is above V2, and 130-397 mV above V12, where a later V12 exists.
+  - every in-band refused formula value is above V2, and 130-413 mV above V12, where a later V12 exists (10 stretches; as built by B2.4). Over all 35 refused stretches the formula is above V2 on 28 only (B5.3 corrected "every refused formula value is above V2").
 - **Drain perturbation (OCV-9):** the single exponential (VINF 12.3514, A 0.30, τ 18 min) plus a drain term, over I ∈ {0, 0.05, 0.1, 0.3} A, Ah ∈ {35, 50, 100} and slopes {7.6, 10.5} mV per %. Decisions may only move from accept to refuse as I/Ah grows.
 - **Other shared files:**
   - `ocvWindowVectors.json`: the 12 board readings' windows and 20 refused triples;
@@ -1615,7 +1632,7 @@ The same seed gives the same bytes.
 - **O5:** `Store.setSoc(g_soc.soc(), g_soc.anchored() && g_soc.capacityAh() > 0)`, so the log writes 0xffff whenever the estimator's socPct would be NaN.
 - **Comments:**
   - `OcvWindows.h:53-54` and `main.cpp:821`: "duty cycling is disabled (CarState.h dutyFor); a window can still be thin after a reboot or a busy loop".
-  - `OcvWindows.h:65`: "On 733a the post-drive median d2/d1 is 1.27 (IQR 0.99-1.71); 35 of 37 refused; the refused values read 130-397 mV above V(12 h)".
+  - `OcvWindows.h:65`: "On 733a the post-drive median d2/d1 is 1.27 (IQR 0.99-1.71); 35 of 37 refused; the refused values read 130-397 mV above V(12 h)". *(B5.3: B2.4 measured the median as 1.25, quartiles 1.00 / 1.62, on the 37 post-drive stretches (`ocvStretchVerdicts.test.ts`); the firmware comment's 1.27 is the data review's figure. Correcting it is a firmware comment-only change, handed to the firmware owner.)*
   - Check whether `main.cpp:1101-1103` or `Soc.h:117-132` is right about NaN in the window divisor, and fix the wrong one.
 
 **Derivation.**
@@ -1691,7 +1708,7 @@ The same seed gives the same bytes.
   2. time since engine stop;
   3. quiet time since the last load;
   4. the phone seed's carried-over `rested_s`.
-- The panel truth is a mean of everything after 720 min, with no current filter. It reads 10-103 mV low, and is labelled as at 25 °C even beside raw rows.
+- The panel truth is a mean of everything after 720 min, with no current filter. It reads 10-103 mV low, and is labelled as at 25 °C even beside raw rows. *(B5.3: the range mixes two spaces. Like for like at 25 °C it reads +9.5 to +91.0 mV low (n 10); against the raw 12-hour truth +11.5 to +102.7 mV (n 12) (`ocv.backtest.test.ts`).)*
 - The 6-hour projection has a guard hole, and the panel can show a refused formula value only through `m.cdr`.
 - Phone-written OCV rows can be misread as board readings.
 
@@ -1895,7 +1912,7 @@ The same seed gives the same bytes.
 **Wire/firmware.** None.
 
 **Risk.**
-- Raising the panel truth makes every method look 10-103 mV better on long parks. The PR shows a before/after table.
+- Raising the panel truth makes every method look 10-103 mV better on long parks (B5.3: +9.5 to +91.0 mV at 25 °C, n 10; +11.5 to +102.7 mV raw, n 12). The PR shows a before/after table.
 - The tiers get worse. That is intended.
 
 **Decisions.** D3, D4, D5, D26, D43.
@@ -2369,7 +2386,7 @@ Captions disagree as well: "8 %/day of 64 Ah", "a few percent a day", against a 
   | Board at the crank | 1.91 % |
   | Overnight minimum (rejected) | 2.26-2.59 % |
 
-- 5 °C separates restarts (median +6.7 °C) from soaked starts (median -0.3 °C).
+- 5 °C separates restarts (median +6.7 °C) from soaked starts (median -0.3 °C) by their medians only. *(B5.3, from B3.5's measurement: it is not a clean separator for soaked starts. 4 of 16 cranks 6 h or more after a stop (#40, #45, #53, #60, afternoon starts with the board at 39-45 °C and the lag at 32-38 °C) sit more than 5 °C from the lag; `SETTLED_GAP_C` stays 5, a display and export label only, never a gate.)*
 
 **Universality.**
 - τ probably scales with battery mass, roughly (Ah/50)^(1/3). That is a hypothesis and is not applied.
@@ -2379,7 +2396,7 @@ Captions disagree as well: "8 %/day of 64 Ah", "a few percent a day", against a 
 - the low-pass improves leave-one-day-out RMSE over board-at-crank by ≥ 0.2 points, with and without a days term (observed 0.32 and 0.22);
 - the grid minimum lies within 2-4 h;
 - the overnight-minimum candidates (6, 12 and 24 h) score worse than board-at-crank;
-- of cranks 6 h or more after the stop, ≥ 80 % are settled; of cranks less than 1 h after, ≤ 40 % are;
+- of cranks 6 h or more after the stop, ≥ 80 % are settled; of cranks less than 1 h after, ≤ 40 % are. *(B5.3 restates the first bar as observed: **12 of 16 = 75 %** settled on 733a, under the planner's 80 %, which was not derived from the data; the restart bar holds, 5 of 23. Widening `SETTLED_GAP_C` to pass would be a loosening and was not done. Pinned in `batteryTemp.test.ts`.)*
 - synthetic first-order batteries (τ 2/3/5 h) are recovered within 1 °C RMS when τ matches, with the bias reported when it does not.
 
 **Refusals.**
@@ -2601,7 +2618,7 @@ Captions disagree as well: "8 %/day of 64 Ah", "a few percent a day", against a 
   - The lagged temperature is shown as "estimate (3 h lag), unvalidated".
   - The refusal reason is shown.
 - **`rest/[id].tsx` and `rests/[id].tsx`:**
-  - Tier pills ("Estimated", "Rough - still settling") replace "Settled" and "Rested 4 h+ - may read high".
+  - Tier pills ("Estimated", "Rough - still settling") replace "Settled" and "Rested 4 h+ - may read high". *(B5.3, from B4.2: on 733a "Rough - still settling" is rare - 2 of 54 rests. Most 4-10 h readings are withheld, because the settling bound plus the unresolved beyond-12 h term exceed the Rough bar, so the pill reads "No charge figure - still settling" (8 of 54). No percentage is printed where the qualifier withholds one.)*
   - Each reading shows "N h after engine stop".
   - The projection row caller is wired (`:186`).
 - **`trip/[id].tsx` and `(tabs)/trips.tsx`:**
@@ -2639,7 +2656,7 @@ Captions disagree as well: "8 %/day of 64 Ah", "a few percent a day", against a 
 - `__tests__/screensDiag.smoke.test.tsx` (new), `__tests__/commissionRatingSource.test.ts` (new)
 
 **Change.**
-- **"Record a setup change":** pick a kind (GROUND_TEST, INSTALL_CHANGE or other), a start, an end or "still open", and a note. It writes `source='owner'`, and an annotation can be retracted.
+- **"Record a setup change":** pick a kind (GROUND_TEST, INSTALL_CHANGE or other), a start, an end or "still open", and a note. It writes `source='owner'`, and an annotation can be retracted. *(B5.3, from B4.3: "other" is stored as INSTALL_CHANGE with `params.setup` 'other' - there is no OTHER kind in DQ_POLICY or the cloud's kind set - so an unclassified change excludes current, charge and crank resistance and splits trends, the safe direction. Every owner entry restarts the 90-day wear trend (an interval adds boundaries at its start and its end + 1); only the Calibration-step help says so. Recorded for Chris in OPEN_WORK E4.)*
 - **"Reference battery-case temperature":** an epoch plus °C, written to `temp_references`.
 - **Calibration display:**
   - current tempco: off, or "N counts/°C ≈ N × 0.143 mA/°C at the reported shunt";
@@ -3419,7 +3436,7 @@ These are approximate. B5.3's report computes the exact values.
 **Release sequence, at batch end only:**
 1. **Supabase.** `supabase db push` the accuracy-batch migration, per `docs/SUPABASE.md` (the CLI defaults to the wrong account). It is additive.
 2. **App OTA first.** Run `scripts/ota.sh "accuracy batch"`, bumping `JS_BUILD`. It runs `check-rnmaps-defines`, then `check-ota-runtime`, then `eas update --platform ios`, then `--record` only on success. **This must precede any 0.33.0 or 0.34.0 flash.** It decodes every new field and keeps crank sync and the counter running on a null temperature.
-3. **Firmware.** Merge and flash, in order:
+3. **Firmware.** ⚠️ **MERGING FIRMWARE `main` IS ITSELF AN OTA PUBLISH** (amendment C25): CI publishes main to the `stable` channel, so a merge is held under "no OTA until the batch is done" exactly as `eas update` is. A phone picks up an app OTA only on its next launch, so **before merging firmware, confirm with `bb-read` (`app_events` or `devices`) that both phones report the new `JS_BUILD`**; a phone still on the build it reports now (`devices.js_build`: 57 on all three boards in a 2026-10-21 bb-read, while `JS_BUILD` and `.last-published-build` read 56 on main and on B5.3's branch; the orchestrator settles which build is installed) returns early from the telemetry handler on a null temperature, which stops crank sync against a 0.33+ board. Then merge and flash, in order:
    - PR #31 (0.33.0);
    - PR #29 (GPIO27 LDO), rebased;
    - the `feat/accuracy-0.34` PR (0.34.0).
@@ -3434,7 +3451,11 @@ These are approximate. B5.3's report computes the exact values.
 **Needs Chris:**
 - Answer P1 (the ground-test restore time).
 - Do P2-P8 at the car; P9-P12 as decided.
-- Confirm the repo is private before the fixtures land, or accept device IDs and timings in a public repo.
+- ~~Confirm the repo is private before the fixtures land.~~ Confirmed: both repositories are private (section 14.0, C34); dropped.
+- Decide how 'Replace' is judged (B4.1 review round 4; OPEN_WORK E4). Today the label is read from the SHOWN range, so a health figure whose computed band lies wholly under 65 % but whose upper edge rounds onto 65 % reads 'At replace line' (colour already bad; no alert reads the label). The alternative: judge 'Replace' on the computed hi < 0.65 and print the upper edge as "<65%". Not changed by B5.3.
+- Decide whether the export's estimator scoreboard (`ocv_methods/*.csv`, B3.1's three fits on every rest of 20 min or more; about 35-60 s in node on 733a, slower on a phone) keeps scoring every such rest, or scores only rests of 65 min or more, where a fit is not withheld anyway (fast, but it stops scoring the 20-65 min rests). B4.5; OPEN_WORK E4. Not changed by B5.3.
+- Confirm the ADS131M02 settling time in SBASAE7 against `iguard::kBlankConversions` = 8 (the plan's "3-4 conversion periods" doubled; nobody has checked it against the datasheet; a longer figure raises it). From B4.7.
+- If B5.2 had not taken it, the zero refusal on a stuck or NaN temperature would be here: **B5.2 took it** (firmware 0.34.0 refuses a zero with no usable temperature unless forced; forced sets ZERO_FORCED).
 - Approve or amend the decisions in section 12. Each one marked "Chris's call" changes what a screen says.
 - Approve the CLAUDE.md drift-sentence correction (B5.3).
 - Read each PR. Flash the firmware PRs in the order above.
@@ -3454,7 +3475,7 @@ Chris delegated judgement ("do what you think is best"). Each decision below has
 | D4 | When can an OCV figure be Confirmed? | Only at 24 h or more after the stop, with a calibrated voltage, a valid temperature inside the validated box, a flooded battery, and the beyond-12 h term resolved. | Each condition removes a measured error source of 4-20 points. Today nothing qualifies, and that is honest. |
 | D5 | Which rest clocks? | Keep the board's continuous-quiet clock (no wake pause) and the CDR t = 0 (no restart after the shutdown steps). The app's qualifiers use the time since engine stop plus 30 min of quiet. | Both alternatives were measured as loosenings (+20..+73 mV; 118-175 mV). The board's later reading stays visible at its true time since the stop. |
 | D6 | What happens when the temperature is invalid (null, NaN, stuck, frozen)? | Refuse: no SoC, no stored soc, no seed, no 25 °C row, and no board anchor or learn. Volts are still shown. | Assuming 25 °C is as wrong in winter as the frozen 19.6 °C was in autumn: 2.5-10 points. The error grows in exactly the conditions we have no data for. |
-| D7 | Should 65-minute board results keep re-anchoring the count? | No. They anchor only an unanchored counter, labelled 'rested65'. They ship together with the anchor-age band. | They read 17-186 mV high (2-23 points), and 4 of 9 ended at exactly 100 %. **Chris's call.** |
+| D7 | Should 65-minute board results keep re-anchoring the count? | No. They anchor only an unanchored counter, labelled 'rested65'. They ship together with the anchor-age band. | They read 17-186 mV high (2-23 points), and 5 of 9 ended at exactly 100 % (B5.3 recount on the 733a samples; the study's 4 came from `rests.json` `soc_jumps`, which keeps only steps of 0.4 points or more and misses the +0.3-point step to 100 % at 10-12 05:24Z, 65 min after the 7.01 h wake of that rest; DATA_REVIEW line 72). **Chris's call.** |
 | D8 | Should per-trip gain learning continue? | Turn it off and reset the gains to the seeds (NVS migration). Keep `learn()` compiled and tested. | The per-trip SE is ≥ 0.79, so the EMA wanders ± 0.18, more than the seed's own uncertainty. The one learned value is an artefact, and turning learning off costs 0.0 [-2.6, +2.7] in the study. **Chris's call.** |
 | D9 | What is the source of the headline Charge figure? | The board's count with its band, whenever the board reports the anchor byte (0.34.0 and later). The phone integrator is the fallback. | The board counts all the time at full rate. The phone misses every disconnected hour, and its first "Confirmed" read +6.5 points high. **Chris's call:** the displayed number changes. |
 | D10 | When may the phone pull toward the OCV, seed, or write a live OCV row? | Only at 12 h or more: phone-observed quiet for the pull and the live row; `rested_s` ≥ 12 h for seeds. Rest time never carries over a disconnect. | The early pull is the measured source of the +6.5-point bias. A carried-over clock let a reconnect anchor as Confirmed minutes after a drive. |
@@ -3469,7 +3490,7 @@ Chris delegated judgement ("do what you think is best"). Each decision below has
 | D19 | Should `no_start` severity drop when the log shows the engine running? | No. Keep it critical, and state the contradicting evidence in the body. | Lowering severity loosens an alert. Honest text fixes the misleading part. |
 | D20 | What window does the 10-18 ground test cover? | Provisionally [2026-10-18T02:50Z, 2026-10-20T05:00Z), until Chris or Luke give the restore time. | Exclusion is the safe direction. The end cannot be found from data while the temperature is frozen. |
 | D21 | How is the remaining spare wire capacity used? | Config bytes 36-37 for itc (the last Config spare bytes). RawState byte 2 bits 5-6; bit 7 is the last spare. Anchor-age presence through code 0, not a bit. Crank flag bits 7-15 fully used. | itc is the one calibration value that changes the meaning of every current figure. Merging the three bit-5 claims saved two bits. The next additions need frame growth, app first. |
-| D22 | How are capture revisions numbered? | 1 / 2 / 3 as in 4.3; 0.34.0 stamps rev 4. App-R segment B covers revs 2-4, subject to the post-flash check. No `fw_at_sync` column. | The revision dates a capture honestly. Firmware-at-sync mislabels cranks captured before an OTA. |
+| D22 | How are capture revisions numbered? | 1 / 2 / 3 as in 4.3; 0.34.0 stamps rev 4. App-R segment B covers revs 2-3; rev 4 is its own segment C until a later code change cites a passing post-flash check (amended by C17, as the code does: `crankSegmentKey` gives rev 4 'C'; B5.3 corrected this row, which said B covers revs 2-4). No `fw_at_sync` column. | The revision dates a capture honestly. Firmware-at-sync mislabels cranks captured before an OTA. |
 | D23 | How big is the current-offset band? | Unzeroed: 37.5 µV + 1.2 µV/°C × \|T − 25\| over the shunt for the two boards in the fit; other boards take max(1.5 µV/°C, the MAX40056 over-temperature envelope 4.34 µV/°C) and `outside-validated-domain` (C10). Merging is gated on confirming the ADC offset against SBASAE7 (done by B1.5: ±175 µV typical, no maximum published). Zeroed floor 5.0 µV until measured. | It scales with the shunt, it covers both boards' fits, and it explains the observed 9-13 %/day. Only its 37.5 µV is datasheet; the drift is a two-board fit (C10). A narrower floor needs a measurement. |
 | D24 | What OCV tempco and uncertainty? | Point 1.3 mV/°C unchanged. Uncertainty box K ∈ [0, 4.3] mV/°C, crossed with a battery-board gap box that depends on time since the stop. The lagged estimate never narrows it. | Literature 0.6-1.8, late-park data 2.0-4.3; the 1-9 apparent range is confounded with lag. No centre value moves. |
 | D25 | Which settling bound, and how does it adapt? | One bound: the maximum of 25 mV/h × (12 − h) and 1.25 × the EMA table, with knots in 4.5. It adapts upward only, per battery. | Covers 13/13 in-sample, and LOO per horizon. Shrinking it on one battery's rests would narrow a band without independent evidence. |
@@ -3486,7 +3507,7 @@ Chris delegated judgement ("do what you think is best"). Each decision below has
 | D36 | When should the physical procedures happen? | Start P1-P8 now, in the order P1, P2, P3, P4, P5, P6, P7, P8, in parallel with the software. | They need no new firmware (fallbacks are given), and post-zero evidence takes about 4 weeks to accumulate. |
 | D37 | In what order does it ship? | Supabase push, then the app OTA, then flash #31, #29 and 0.34.0. | The app must decode the new fields and handle a null temperature before any 0.33.0+ board sends one. |
 | D38 | Should files be split mechanically before the work starts? | Yes: split `estimation.ts`, `methods.ts`, `refreshFleet` and two test files in batch 0, with no behaviour change. | Without it, every batch would have two packages in the same 1,484-line file. tsc plus jest verify a pure move. |
-| D39 | What gates the SoC alerts? | The displayed Charge figure, at `TIER_CONFIDENCE` ≥ 0.5 (the same number as today), not withheld. Thresholds unchanged. Reject the extra W ≤ 25 gate. Accept only if the replay loses no truth-confirmed low; otherwise also raise on the legacy rule. | A protective alert must not get rarer. An alert must not quote a figure the screen withholds. |
+| D39 | What gates the SoC alerts? | **As shipped (rewritten by B5.3 per C1 and D51; B4.4 built it):** soc_low / soc_critical (thresholds 50 % / 35 %, unchanged) raise on ANY of: (1) today's legacy rule on the top-level SocState (confidence ≥ 0.5, rested > 30 min, below the line); (2) the band rule: the displayed Charge figure is not withheld and its whole band is below the line (`bandVerdict`, at any tier, Rough included); (3) the point rule at Estimated or better (`TIER_CONFIDENCE[q.tier]` ≥ 0.5); plus two OR rules taken provisionally on Chris's behalf (OPEN_WORK E4, B4.4): (4) the ceiling rule (a phone count withheld only for width whose upper edge is below the line) and (5) today's seed (an unanchored state read against the newest reading taken after 4 h or more of rest, no older than 12 h). An alert never quotes a figure the screen withholds; (4) and (5) quote none. The W ≤ 25 gate is rejected. *(The first text gated on the displayed figure at Estimated+ alone, with a legacy fallback used only if the replay lost a truth-confirmed low.)* | A protective alert must not get rarer (D51). An alert must not quote a figure the screen withholds. |
 | D40 | Should GROUND_TEST exclude crank resistance? | Yes, until Chris confirms whether the divider reference crosses the shunt. | It costs no usable crank: the only cranks in the window are rail-fault or frozen. |
 | D41 | What is the current-gain term? | An assumption of 3 % of throughput (2 % once verified), plus the cap `unverified-shunt`, until a reference check. | A counter band needs a number. The assumption is labelled 'assumption', listed as unvalidated, and capped at Estimated. |
 | D43 | Should the panel's 12-hour truth be raw or at 25 °C? | Both, side by side. Raw methods are scored against raw, 25 °C against 25 °C. | It keeps unlike quantities apart and needs no assumed temperature for the raw comparison. |

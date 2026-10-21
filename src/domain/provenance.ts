@@ -320,13 +320,23 @@ export const MEDIAN_INTERVAL = { alphaPerSide: 0.025, minN: 3 } as const;
 /** End of life: hi/lo ratios for Estimated and Rough (qualifier). */
 export const EOL_RATIO = { estimated: 3, rough: 10 } as const;
 
-/** The 6-hour projection's measured error on 733a (8.7 mV RMS [5.6-11.4], bias -5.4 mV, n 10). */
+/**
+ * The 6-hour projection's measured error on 733a: 8.7 mV RMS, bootstrap 95 % interval [5.83, 11.28] (B2.1,
+ * 'ocv.projectionRms'; the study rounded it to [5.6-11.4]), bias -5.4 mV, n 10. In-sample: the horizon and window
+ * were chosen on the same 10 rests. The band the app publishes is NOT this figure: it is the per-rest band from
+ * the battery's own comparable rests (ocvProjection.ts, floor 23 mV = 2 x the 11.4 mV upper bound).
+ */
 export const PROJECTION_RMS_V = 0.0087;
 
 /**
  * Has the charge counter beaten the no-counting baseline on real data? It has
- * not (published count RMS 5.90 points vs running mean 4.52, n 13; paired
- * difference +1.55 [-1.6, +4.7]). Flipped only by EVIDENCE (B2.1's SOC-9 rule),
+ * not. The merged harness (B2.5 baseline, 733a, the C20 truth): published
+ * count RMS 5.70 points (n 10, 'soc.publishedRms', in-sample regression pin)
+ * against the running mean's 4.93 (n 9, 'soc.runningMeanRms', evidence:
+ * time-ordered); paired difference +0.99 points, 95 % interval [-3.04, +5.04]
+ * (n 9, 'soc.publishedVsRunningMean', in-sample regression pin). The batch-1 run first quoted here
+ * (5.90 vs 4.52, n 13; +1.55 [-1.6, +4.7]) reached the same conclusion on the
+ * old truth (B5.3 corrected the figures). Flipped only by EVIDENCE (B2.1's SOC-9 rule),
  * never by hand; while false every counter figure carries the cap
  * `no-skill-vs-baseline` (Estimated at best).
  */
@@ -556,19 +566,19 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'projection-method-error': {
     value: PROJECTION_RMS_V, unit: 'V RMS', kind: 'data-fit',
-    citation: '6-hour EMA-slope projection: 8.7 mV RMS [5.6-11.4], bias -5.4 mV, n = 10 (DATA_REVIEW / study).',
+    citation: '6-hour EMA-slope projection on 733a: 8.7 mV RMS, bootstrap 95 % [5.83, 11.28] (B2.1, ocv.projectionRms; the study rounded it to [5.6-11.4]), bias -5.4 mV, n = 10, in-sample (the horizon was chosen on the same rests). The published band is per rest: the one-sided 95 % chi-square bound on the RMS of this battery\'s own comparable rests, floor 23 mV (ocvProjection.ts).',
     n: 10, fixture: `${DATASET} rests.json`, metric: 'ocv.projectionRms', validated: OCV_BOX,
     remedy: 'Wait for the measured 12-hour reading.', date: DATE,
   },
   'cdr-method-error': {
     value: 0.131, unit: 'V (one-sided, reads high)', kind: 'data-fit',
-    citation: 'B3.1: the CDR three-window formula against the C20 12-hour truth on 733a\'s primary rests: +130.3 mV on #78 (raw, the only raw answer), +90.7 / +103.7 mV on #50 / #78 at 25 °C. The worst observed, rounded up to 131 mV (ocvQuality.CDR_METHOD_ERROR_V). Three answers: the cap single-observation keeps the row Rough.',
+    citation: 'B3.1: the CDR three-window formula against the C20 12-hour truth on 733a\'s primary rests, on B2.1\'s backtest points (no current, so wakes stay inside the windows): +130.3 mV on #78 (raw; B2.1\'s only raw answer), +90.7 / +103.7 mV on #50 / #78 at 25 °C, rounded up to 131 mV (ocvQuality.CDR_METHOD_ERROR_V). All three come from contaminated windows (#78 wakes inside window 0, #50 inside window 1). On the app\'s own points (restPointsFrom, loads left out) the CDR rows answer NONE of the 13 primary rests (8 refused by the board\'s guard, 5 load-excluded), so 131 mV is a bound kept from those windows, not the error of an accepted answer. The cap single-observation keeps the row Rough.',
     n: 3, fixture: 'backtest/441d644f733a_20260929_20261020', metric: 'ocv.cdrMethodErrorMax', validated: OCV_BOX,
     remedy: 'Wait for the measured 12-hour reading.', date: '2026-10-21',
   },
   'fit-method-error': {
     value: 'ocvQuality.FIT_METHOD_ERROR_MV', unit: 'mV by hours of data (one-sided, reads high)', kind: 'data-fit',
-    citation: 'B3.1: 1.25 x max(fit - V12 at 25 °C) for the power-law, stretched and single-exponential fits at 65 min, 2, 4, 6, 8, 10 and 11 h of data, on the 10 733a primary rests with a C20 25 °C truth (B2.1\'s fit cells), rounded up; the single exponential\'s small negative errors give a 1-3 mV upper side.',
+    citation: 'B3.1: 1.25 x max(fit - V12 at 25 °C) for the power-law, stretched and single-exponential fits at 65 min, 2, 4, 6, 8, 10 and 11 h of data, on the 10 733a primary rests with a C20 25 °C truth, rounded up. Each cell is the LARGER of two derivations: B2.1\'s backtest points and the app\'s points (restPointsFrom, loads and the 30 min after each left out; D54), so no cell is narrower than either. The single exponential\'s small negative errors give a 1-3 mV upper side.',
     n: 10, fixture: 'backtest/441d644f733a_20260929_20261020', metric: 'ocv.fitMethodErrorMax', validated: OCV_BOX,
     remedy: 'Wait for the measured 12-hour reading.', date: '2026-10-21',
   },

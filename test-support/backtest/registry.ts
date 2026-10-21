@@ -5,7 +5,9 @@
  * ⚠️ THE LABEL IS NOT OPTIONAL. Plan section 1: only evidence rows may be quoted as accuracy. A metric is
  * either
  *   - inSample: true  -> "regression pin (in-sample)": it guards against drift and claims nothing; or
- *   - inSample: false -> "evidence (loo | time-ordered | cross-board)", or "synthetic, model-conditional".
+ *   - inSample: false -> "evidence (loo | time-ordered | cross-board)", or "synthetic, model-conditional",
+ *     or "qualitative check (cross-board, not evidence)" (B5.3: a check on another board whose own data cannot
+ *     support an accuracy claim - the Falcon, whose clock is unreliable - is labelled as what it is).
  * An out-of-sample metric that does not say which kind it is is refused.
  *
  * ⚠️ n < 3 IS "insufficient", NEVER ASSERTED (plan B1.2 refusals). The value is still reported; assertable()
@@ -21,7 +23,7 @@ import { ABSENT_TEXT } from './adapters';
 import { appendRecord } from './report';
 
 export type MetricDirection = 'lower-is-better' | 'higher-is-better' | 'closer-to-zero' | 'none';
-export type EvidenceKind = 'loo' | 'time-ordered' | 'cross-board' | 'synthetic';
+export type EvidenceKind = 'loo' | 'time-ordered' | 'cross-board' | 'synthetic' | 'qualitative';
 export type MetricRole = 'accuracy' | 'refusal' | 'count' | 'derivation' | 'coverage';
 export type ThresholdOp = '<=' | '<' | '>=' | '>' | '==';
 
@@ -69,6 +71,7 @@ const registry = new Map<string, RegisteredMetric>();
 export function labelOf(spec: Pick<MetricSpec, 'inSample' | 'evidence'>): string {
   if (spec.inSample) return 'regression pin (in-sample)';
   if (spec.evidence === 'synthetic') return 'synthetic, model-conditional';
+  if (spec.evidence === 'qualitative') return 'qualitative check (cross-board, not evidence)';
   return `evidence (${spec.evidence})`;
 }
 
@@ -78,7 +81,7 @@ function check(id: string, spec: MetricSpec, reason?: string): void {
   if (!spec.algorithm || !spec.unit || !spec.baselineKey) throw new Error(`metric ${id}: algorithm, unit and baselineKey are required`);
   if (!Number.isInteger(spec.n) || spec.n < 0) throw new Error(`metric ${id}: n must be a non-negative integer`);
   if (spec.inSample && spec.evidence) throw new Error(`metric ${id}: an in-sample pin cannot also claim evidence (${spec.evidence})`);
-  if (!spec.inSample && !spec.evidence) throw new Error(`metric ${id}: an out-of-sample metric must say which evidence (loo, time-ordered, cross-board, synthetic)`);
+  if (!spec.inSample && !spec.evidence) throw new Error(`metric ${id}: an out-of-sample metric must say which evidence (loo, time-ordered, cross-board, synthetic, qualitative)`);
   if (spec.value != null && !Number.isFinite(spec.value)) throw new Error(`metric ${id}: value must be finite or null`);
   if (reason == null) {
     if (spec.role === 'refusal' && typeof spec.held !== 'boolean') throw new Error(`metric ${id}: a refusal pin must say whether it held`);

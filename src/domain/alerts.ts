@@ -449,15 +449,31 @@ const edgePct = (x: number, dir: 'down' | 'up') => {
   return Math.abs(n - Math.round(n)) < 1e-9 ? Math.round(n) : dir === 'down' ? Math.floor(n) : Math.ceil(n);
 };
 
+/** A printed range edge moved out to the shown point (never in); a non-finite point leaves the edge as it is. */
+const widen = (edge: number, point: number, f: (a: number, b: number) => number) => (Number.isFinite(point) ? f(edge, point) : edge);
+
 /** "Health N % (range lo-hi %)" on the precision interval the band is judged on (SOH-8), when it exists; edges outward. */
 function healthWithRange(s: SohResult): string {
   const lo = s.precisionLo;
   const hi = s.precisionHi;
-  const range = lo != null && hi != null && Number.isFinite(lo) && Number.isFinite(hi) ? ` (range ${edgePct(lo, 'down')}-${edgePct(hi, 'up')} %)` : '';
-  return `Health ${pct0(s.soh)} %${range}`;
+  // B5.3 (B4.8 review round 4): the figure exactly as the screen shows it when it has a published qualifier -
+  // displayText, so a Rough health reads '≈65%' on the 5 % grid, never a 1 % figure the screen does not print.
+  // The precision range keeps its outward-rounded edges. A hand-built result with no qualifier keeps pct0.
+  const tiered = !!(s.q && s.q.tier !== 'withheld' && s.q.value != null && Number.isFinite(s.soh));
+  const shown = tiered ? displayText({ ...s.q!, value: s.soh * 100 }) : `${pct0(s.soh)} %`;
+  // ⚠️ THE POINT NEVER SITS OUTSIDE ITS OWN PRINTED RANGE (B5.3 review round 2). A Rough point is on the 5-point
+  // grid while the range edges are on 1 point, so a precision interval under ~2.5 points wide on one side printed
+  // 'Health ≈65% (range 66-69 %)' (soh 0.674, [0.662, 0.688]). The printed range is WIDENED to the shown point -
+  // never narrowed, so it still contains the computed interval. shownPct is displayText's own rounding
+  // (qualifier.fmtNumber: Rough to the nearest 5, else whole percent). No 733a replay body moves (59 of 59 already
+  // had the point inside).
+  const shownPct = tiered && s.q!.tier === 'rough' ? Math.round((s.soh * 100) / 5) * 5 : pct0(s.soh);
+  const range = lo != null && hi != null && Number.isFinite(lo) && Number.isFinite(hi)
+    ? ` (range ${widen(edgePct(lo, 'down'), shownPct, Math.min)}-${widen(edgePct(hi, 'up'), shownPct, Math.max)} %)` : '';
+  return `Health ${shown}${range}`;
 }
 
-/** The headline's caption, when it is not over rested starts ('from restarts after a drive'). */
+/** The headline's caption, when it is not over rested starts alone (sohEstimation ALL_GRADE_CAPTION). */
 function captionSuffix(s: SohResult): string {
   return s.caption ? `, ${s.caption}` : '';
 }

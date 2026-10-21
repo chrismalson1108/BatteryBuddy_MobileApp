@@ -858,7 +858,9 @@ describe('universality: the Falcon checked qualitatively against the settling bo
     dump.falconSlides = slides;
     const m = metric('ocv.falconSettlingCoverage', {
       algorithm: 'ocv', unit: 'fraction inside', value: inside.length / slides.length, n: slides.length, direction: 'higher-is-better',
-      inSample: false, evidence: 'cross-board', baselineKey: 'ocv.falconSettlingCoverage', role: 'coverage', fixture: F7402,
+      // B5.3 (B2.1's own wording, the B2.4 review): QUALITATIVE, not evidence - 7402's horizon times are uncertain.
+      // baseline.json still holds the old label 'evidence (cross-board)' until Chris accepts a re-record.
+      inSample: false, evidence: 'qualitative', baselineKey: 'ocv.falconSettlingCoverage', role: 'coverage', fixture: F7402,
       threshold: { op: '>=', value: 1 },
       note: `Qualitative only: 7402's horizon times are uncertain (CLOCK_UNRELIABLE), so this is not an accuracy figure. Slides ${Math.min(...slides.map((s) => s.mv)).toFixed(1)}..${Math.max(...slides.map((s) => s.mv)).toFixed(1)} mV over 2 rests (Wilson lower ${wilsonLower(inside.length, slides.length)!.toFixed(3)}). Only 733a supports the bound itself.`,
     });
@@ -870,7 +872,7 @@ describe('universality: the Falcon checked qualitatively against the settling bo
     // The same id as the branch metric above; held in a variable so the literal id appears once (harnessCore's uniqueness scan).
     const id = ['ocv', 'falconSettlingCoverage'].join('.');
     metricNA(id, {
-      algorithm: 'ocv', unit: 'fraction inside', direction: 'higher-is-better', inSample: false, evidence: 'cross-board',
+      algorithm: 'ocv', unit: 'fraction inside', direction: 'higher-is-better', inSample: false, evidence: 'qualitative',
       baselineKey: id, role: 'coverage', fixture: F7402,
     });
   });

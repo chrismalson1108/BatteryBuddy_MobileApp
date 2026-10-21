@@ -182,6 +182,12 @@ export type ChargeCal = OffsetCal & {
    * (voltsCalibratedAt).
    */
   voltsCalibratedAtS?: number | null;
+  /**
+   * The LATEST the board's self-current subtraction (SELF_CURRENT_SET, `cal self --bypass`) can have taken
+   * effect, epoch s. The board's count is banded as subtracted only when this is known and no later than its
+   * window's start; unknown or later, the firmware counted part of the window without subtracting (B5.3).
+   */
+  selfCurrentAtS?: number | null;
 };
 
 /**
@@ -209,15 +215,25 @@ export function calForWindow(cal: ChargeCal | null | undefined, windowFromS: num
 }
 
 /**
+ * Did the board subtract its own draw over a whole window starting at `windowFromS`? Only when SELF_CURRENT_SET
+ * is reported AND its effect time is known and no later than the window's start (unknown = not applied).
+ */
+export function selfSubtractedFrom(cal: ChargeCal | null | undefined, windowFromS: number | null): boolean {
+  return cal?.selfCurrentSet === true && finite(cal.selfCurrentAtS) && finite(windowFromS) && cal.selfCurrentAtS <= windowFromS;
+}
+
+/**
  * The counted intervals of a PhoneCount as bands.counterTerms takes them. Each 1 °C bin is placed at the
  * edge of the bin whose offset band is wider (the band is convex in T, so that is the larger of the two),
  * never at its middle. Valid time with no bins (a reloaded count) goes to whichever of tMin / tMax gives
  * the wider band when both ends lie inside the offset box, else at an invalid temperature. Time at an unmeasured
- * temperature, time whose record was lost and time the phone did not watch are intervals at an INVALID
- * temperature (|ΔT| = 35, cap temperature-invalid).
+ * temperature and time whose record was lost are intervals at an INVALID temperature (|ΔT| = 35, cap
+ * temperature-invalid). Time the phone did not watch (the gap, and time since the anchor nothing accounts for)
+ * is banded the same way but marked `unobserved`, so counterTerms gives it the cap unwatched-time instead: same
+ * band, same Rough ceiling, and no claim that the temperature sensor failed (B5.3, report Appendix C.2 item 1).
  */
-export function phoneCountIntervals(c: PhoneCount, cal: OffsetCal): { dtS: number; tC: number | null }[] {
-  const out: { dtS: number; tC: number | null }[] = [];
+export function phoneCountIntervals(c: PhoneCount, cal: OffsetCal): { dtS: number; tC: number | null; unobserved?: boolean }[] {
+  const out: { dtS: number; tC: number | null; unobserved?: boolean }[] = [];
   const wider = (a: number, b: number) => (currentOffsetBandA(cal, a).a >= currentOffsetBandA(cal, b).a ? a : b);
   let binned = 0;
   for (const [k, dt] of Object.entries(c.tempBins ?? {})) {
@@ -237,10 +253,14 @@ export function phoneCountIntervals(c: PhoneCount, cal: OffsetCal): { dtS: numbe
       && !outsideBox({ tempC: OFFSET_BOX.tempC }, { tempC: lo }) && !outsideBox({ tempC: OFFSET_BOX.tempC }, { tempC: hi });
     out.push({ dtS: rest, tC: inside ? wider(lo as number, hi as number) : null });
   }
-  // Time since the anchor nothing above accounts for is time with no record: an invalid temperature too.
-  const unaccounted = Math.max(0, (c.sinceAnchorS ?? 0) - Math.max(0, c.countedS) - Math.max(0, c.gapS));
-  const dark = Math.max(0, c.invalidS) + Math.max(0, c.unknownS) + Math.max(0, c.gapS) + unaccounted;
+  // Counted time at an unmeasured temperature, or whose temperature record was lost: an invalid temperature.
+  const dark = Math.max(0, c.invalidS) + Math.max(0, c.unknownS);
   if (dark > 0) out.push({ dtS: dark, tC: null });
+  // Time since the anchor nothing above accounts for is time with no record; with the gap, time nobody watched.
+  // Banded exactly as an invalid temperature; only the cap's words differ.
+  const unaccounted = Math.max(0, (c.sinceAnchorS ?? 0) - Math.max(0, c.countedS) - Math.max(0, c.gapS));
+  const unwatched = Math.max(0, c.gapS) + unaccounted;
+  if (unwatched > 0) out.push({ dtS: unwatched, tC: null, unobserved: true });
   return out;
 }
 
@@ -294,7 +314,12 @@ export function phoneCountQualified(s: SocState | null | undefined, ctx: CountCo
     intervals: phoneCountIntervals(c, cal),
     chargeAh: c.chargeAh, dischargeAh: c.dischargeAh, netDeltaPct,
     ratedAh: cap?.ah ?? null, capacitySource: cap?.source ?? 'none',
-    cal, selfCurrentSet: ctx.cal?.selfCurrentSet === true, shuntVerified: ctx.cal?.shuntVerified === true,
+    // ⚠️ NEVER THE BOARD'S SELF_CURRENT_SET HERE (B5.3, report Appendix C.2 item 2). The phone integrates the
+    // current the board REPORTS, which is the shunt's: 0.34.0 subtracts a `cal self --bypass` draw only inside its
+    // own count. Passing the flag swapped the one-sided 30 mA x h term for a two-sided 3 mA x h one on a count
+    // that still reads high by the whole draw (about 1 point a day at 20 mA on 50 Ah).
+    cal, selfCurrentSet: false, selfCurrentNote: ctx.cal?.selfCurrentSet === true ? 'not-subtracted' : 'not-measured',
+    shuntVerified: ctx.cal?.shuntVerified === true,
     // The anchor is the window's first instant: its (measured) temperature is in the window too, so a count
     // re-anchored a moment ago is not "no valid temperature" (counterTerms reads a null tMin as invalid).
     tMinC: minFinite(c.tMinC, c.anchorTempValid !== false ? c.anchorTempC : null),
@@ -477,7 +502,12 @@ export function boardCountQualified(
     chargeAh: w.chargeAh, dischargeAh: w.dischargeAh,
     netDeltaPct: ((w.chargeAh - w.dischargeAh) / cap.ah) * 100,
     ratedAh: cap.ah, capacitySource: cap.source, cal: calForWindow(ctx.cal, fromS),
-    selfCurrentSet: ctx.cal?.selfCurrentSet === true, shuntVerified: ctx.cal?.shuntVerified === true,
+    // The firmware subtracts the draw inside this count (Soc.h), but only from when it was set: a flag of unknown
+    // age, or one set inside the window, leaves part of the window unsubtracted (B5.3; history.ts calFor has the
+    // same rule since B5.3 review round 2, an absent effect time included). The label says so: not 'not subtracted'.
+    selfCurrentSet: selfSubtractedFrom(ctx.cal, fromS),
+    selfCurrentNote: ctx.cal?.selfCurrentSet === true ? 'not-whole-window' : 'not-measured',
+    shuntVerified: ctx.cal?.shuntVerified === true,
     tMinC: intervals.reduce<number | null>((m, iv) => (finite(iv.tC) ? (m == null ? iv.tC : Math.min(m, iv.tC)) : m), null),
     faultInWindow: w.faultInWindow || b.currentRefused === true || headGap > LOG_GAP_S || tailGap > LOG_GAP_S,
   });

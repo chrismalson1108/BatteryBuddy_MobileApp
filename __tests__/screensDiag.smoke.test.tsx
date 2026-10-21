@@ -169,6 +169,9 @@ describe('Diagnostics (B4.3)', () => {
     // Unzeroed fixture board: one decimal (fmtChargeAh), netAh -0.19.
     expect(t).toContain('Net charge since boot -0.2 Ah');
     expect(t).toContain('The app runs its own counter while connected; the board counts all the time.');
+    // B5.3: the board's bare count is labelled as raw, never presented as a qualified figure.
+    expect(t).toMatch(/Device SoC \(raw count\) (\d+(\.\d)?|—) %/);
+    expect(t).toContain('Device SoC is the board\'s raw count, shown without a tier or range');
     // The fixture's liveSoc is a legacy state (anchored: true, no count): "—".
     expect(t).toMatch(/App SoC — %/);
     expect(t).toContain('App count anchor none');

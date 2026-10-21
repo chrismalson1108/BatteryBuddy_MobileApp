@@ -57,7 +57,9 @@ describe('the file is what it says it is', () => {
     expect(DOC.source.fixtureSha256).toBe(entry.sha256);
   });
 
-  it('agreed with the analysis script on all 96 when it was built (window means within 2 ulp)', () => {
+  // B5.3 (B2.4 review note): a METADATA check - these are the agreement counts recorded in the file when it was
+  // built against the analysis script; nothing here recomputes them (the rebuild below recomputes the stretches).
+  it('METADATA (recorded at build, not recomputed): the file says the analysis script agreed on all 96 (window means within 2 ulp)', () => {
     expect(DOC.source.analysis.stretchesAgree).toBe(96);
     expect(DOC.source.analysis.verdictsAgree).toBe(96);
     expect(DOC.source.analysis.windowMeansMaxDiffV).toBeLessThanOrEqual(4e-15);
@@ -256,13 +258,17 @@ describe('the board\'s own readings of these stretches', () => {
     }
   });
 
-  it('today\'s rule refuses all six stretches that later got a 12-hour reading', () => {
-    expect(ROWS.filter((r) => r.board12).map((r) => r.verdict).every((v) => v.startsWith('refused'))).toBe(true);
+  it('today\'s rule refuses all six stretches that later got a 12-hour reading (recomputed with boardVerdict, and as recorded)', () => {
+    const six = ROWS.filter((r) => r.board12);
+    expect(six).toHaveLength(6);
+    // B5.3: recomputed, not only the recorded verdict field (the B2.4 review's note).
+    expect(six.map((r) => word(boardVerdict(...r.v))).every((v) => v.startsWith('refused'))).toBe(true);
+    expect(six.map((r) => r.verdict).every((v) => v.startsWith('refused'))).toBe(true);
   });
 });
 
-describe('the whole fixture, past the analysis cut (for the record)', () => {
-  it('101 stretches either way; the 5 after the cut are all refused', () => {
+describe('the whole fixture, past the analysis cut (for the record; METADATA recorded at build, not recomputed here)', () => {
+  it('METADATA: the file records 101 stretches either way, the 5 after the cut all refused', () => {
     expect(DOC.wholeFixture.boardClockAllRows.stretches).toBe(101);
     expect(DOC.wholeFixture.trueClockKeptRows.stretches).toBe(101);
     expect(DOC.wholeFixture.boardClockAllRows.counts).toEqual({

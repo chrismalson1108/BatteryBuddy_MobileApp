@@ -11,8 +11,9 @@
  *    C21): an app entry point absent on this checkout is recorded as n/a instead of failing.
  * 3. Writes <dir>/run.json: the commit, the uncommitted paths, jest's exit code, baseline mode and any
  *    extra jest arguments (record-baseline refuses a run that had them: a filtered run is partial).
- *    With --archive-of (B2.5, amendment C21: the main column is run on a `git archive` of main with the
- *    harness copied in, never on a pushable worktree of main) this checkout has no .git, so the commit
+ *    With --archive-of (B2.5: the main column is run on a `git archive` of main with the harness copied in,
+ *    never on a pushable worktree of main - the session's safety rule for B2.5, not amendment C21, which asks
+ *    only for the baseline mode and its n/a cells; B5.3 corrected the attribution) this checkout has no .git, so the commit
  *    and the uncommitted paths come from archive-provenance.mjs: the full sha of <sha> in <repo>, and the
  *    archive's difference from that commit's tree. run.json then carries checkout.kind 'git-archive'.
  *    --archive-of requires --baseline and --source-repo, and is refused (before jest runs) inside a git

@@ -371,8 +371,10 @@ export function calibrationRows(cfg: DeviceConfig, x: ZeroHoldInput): DiagRow[] 
   if (cfg.zeroForced === true) {
     rows.push({
       k: 'Zero forced',
-      v: 'yes - the stored zero was accepted past the amplifier-offset band (`zero force`), so it may hold real '
-        + 'current. Re-zero with the vehicle cable off the busbar.',
+      // B5.3 (B5.2's second meaning of the bit): forced past the band, or stored with no usable temperature.
+      v: 'yes - the stored zero was forced (`zero force`): either past the amplifier-offset band, so it may hold '
+        + 'real current, or stored with no usable board temperature (unstamped, so its drift cannot be corrected). '
+        + 'Re-zero with the vehicle cable off the busbar while the temperature reads normally.',
       tone: 'bad',
     });
   }

@@ -12,6 +12,7 @@ import {
   LEGACY_ASSUMED_RATING_TEXT, NO_START_ENGINE_LOOK_S, SOC_POINT_CONFIDENCE, WIDTH_REASON,
   type AlertContext, type Candidate,
 } from '../src/domain/alerts';
+import { ALL_GRADE_CAPTION } from '../src/domain/sohEstimation';
 import {
   chargeFigure, computeSoh, initialSocState, stepSoc, cdrTempFactor, expectedNewResistance,
   LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type SocState, type SohResult,
@@ -54,30 +55,47 @@ const sohR = (over: Partial<SohResult>): SohResult => ({
 
 /* ===================================================================== SoH */
 
+// RE-PINNED by B5.3 (B4.8 review round 4, handed to B5.3): a body now prints the health exactly as the screen does,
+// through qualifier.displayText on the result's own tier ('≈N%', on the 5 % grid when Rough), never a bare 1 %
+// figure the screen does not show; the precision range keeps its outward-rounded edges. These hand-built results
+// carry an Estimated qualifier, so they read '≈N%' to the whole percent.
 describe('SOH-10: soh alert bodies follow the qualified figure; months never single', () => {
   test('replace band: "<v>: replace the battery", health with its precision range and the implied CCA', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.55, band: 'replace', precisionLo: 0.53, precisionHi: 0.58, estimatedCca: 330 }) }), 'soh_replace')!;
-    expect([a.severity, a.title, a.body]).toEqual(['critical', 'Car: replace the battery', 'Health 55 % (range 53-58 %), cranking like a 330 CCA battery.']);
+    expect([a.severity, a.title, a.body]).toEqual(['critical', 'Car: replace the battery', 'Health ≈55% (range 53-58 %), cranking like a 330 CCA battery.']);
   });
   test('threshold band: "at the replace threshold", on the line within uncertainty, and the reference spread from the derate term', () => {
     const q = qualify('health_pct', 66, [{ id: 'derate', label: 'd', lo: 66 * (1 - 0.35 / 0.42), hi: 66 * (0.5 / 0.42 - 1), resolved: true } as never]);
     const a = one(ctx({ soh: sohR({ soh: 0.66, band: 'threshold', precisionLo: 0.64, precisionHi: 0.68, q }) }), 'soh_replace')!;
     expect(a.title).toBe('Car: battery is at the replace threshold');
-    expect(a.body).toBe('Health 66 % (range 64-68 %): on the replacement line within measurement uncertainty. The rule-of-thumb reference alone moves it 55-79 %.');
+    expect(a.body).toBe('Health ≈66% (range 64-68 %): on the replacement line within measurement uncertainty. The rule-of-thumb reference alone moves it 55-79 %.');
   });
   test('watch band: the range, and no months figure (monthsRemaining is always null now)', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.72, band: 'watch', monthsRemaining: 14 }) }), 'soh_watch')!;
-    expect(a.body).toBe('Health 72 % (range 68-72 %). Still starting reliably, but plan a replacement.');
+    expect(a.body).toBe('Health ≈72% (range 68-72 %). Still starting reliably, but plan a replacement.');
     expect(a.body).not.toMatch(/month/i);
   });
-  test('C2 restarts caption carried into the body', () => {
-    const a = one(ctx({ soh: sohR({ soh: 0.6, band: 'replace', headlineSet: 'all-grade', caption: 'from restarts after a drive', estimatedCca: null, precisionLo: 0.58, precisionHi: 0.63 }) }), 'soh_replace')!;
-    expect(a.body).toBe('Health 60 % (range 58-63 %), from restarts after a drive.');
+  // RE-PINNED by B5.3 review round 2 (wording only): the all-grade caption is ALL_GRADE_CAPTION.
+  test('C2 all-grade caption carried into the body', () => {
+    const a = one(ctx({ soh: sohR({ soh: 0.6, band: 'replace', headlineSet: 'all-grade', caption: ALL_GRADE_CAPTION, estimatedCca: null, precisionLo: 0.58, precisionHi: 0.63 }) }), 'soh_replace')!;
+    expect(a.body).toBe('Health ≈60% (range 58-63 %), from measurement-grade starts, including starts not known to follow 8 h of rest.');
+  });
+  test('B5.3 review round 2: a Rough point is never printed outside its own range - the range widens to it, never narrows', () => {
+    const roughQ = (v: number) => ({ quantity: 'health_pct', value: v, lo: v - 10, hi: v + 10, tier: 'rough', caps: ['few-starts'], terms: [], reason: '', unlocks: [] } as unknown as Qualified);
+    // soh 0.674 on [0.662, 0.688]: the point rounds to 65 on the 5-point grid, below the outward edge 66.
+    const a = one(ctx({ soh: sohR({ soh: 0.674, band: 'threshold', precisionLo: 0.662, precisionHi: 0.688, q: roughQ(67.4) }) }), 'soh_replace')!;
+    expect(a.body).toMatch(/^Health ≈65% \(range 65-69 %\)/);
+    // And above: soh 0.676 on [0.664, 0.674] rounds to 70, over the outward edge 68 (hi edge widens to 70).
+    const b = one(ctx({ soh: sohR({ soh: 0.676, band: 'threshold', precisionLo: 0.664, precisionHi: 0.674, q: roughQ(67.6) }) }), 'soh_replace')!;
+    expect(b.body).toMatch(/^Health ≈70% \(range 66-70 %\)/);
+    // A point already inside its range leaves the outward edges exactly as before.
+    const c = one(ctx({ soh: sohR({ soh: 0.66, band: 'threshold', precisionLo: 0.64, precisionHi: 0.68, q: roughQ(66) }) }), 'soh_replace')!;
+    expect(c.body).toMatch(/^Health ≈65% \(range 64-68 %\)/);
   });
   test('E4 (1): a good rested headline beside a soh_watch from restarts says which starts each figure is over', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, legacy: { soh: 0.75, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
     // Round-2 review (D16): today's rule raises, but its body prints no number; the qualified overnight figure stays.
-    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. The overnight-start figure reads 90 % (range 88-92 %), good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower. Still starting reliably, but plan a replacement.');
+    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. The overnight-start figure reads ≈90% (range 88-92 %), good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower. Still starting reliably, but plan a replacement.');
     expect(a.body).not.toMatch(/75/);
   });
   test('round-2 review (D16): the legacy-only bodies say which side of the line, never the number', () => {
@@ -283,7 +301,7 @@ describe('C1 / D51: four SoC rules, any one raises; the most severe wins', () =>
     expect(one(ctx({ charge: chargeQ(30.4, 26.6, 34.2, 'estimated') }), 'soc_critical')!.body.startsWith('Charge is ≈30% (26–35%, Estimated).')).toBe(true);
     // Health: the precision interval's edges outward too (64.6-66.1 % prints 64-67 %, not 65-66 %).
     const h = one(ctx({ soh: sohR({ soh: 0.653, band: 'replace', precisionLo: 0.646, precisionHi: 0.661, estimatedCca: null }) }), 'soh_replace')!.body;
-    expect(h).toBe('Health 65 % (range 64-67 %).');
+    expect(h).toBe('Health ≈65% (range 64-67 %).');
   });
   test('clear: today\'s 62 % on the legacy integrator AND no shown figure or count range at or under 62 % (never sooner)', () => {
     expect(shouldClear('soc_low', ctx({ socState: legacySoc({ soc: 0.7 }) }))).toBe(true);
@@ -312,6 +330,8 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
     expect(countCeilingPct(20, qualify('charge_pct', 120, terms(40, 12)))).toBeNull();
   });
 
+  /** What the last gate-failure history fed stepSoc (B5.3: proves it is not the frozen history's inputs). */
+  const GATE_FAILURE_INPUTS = { temps: new Set<number>(), sinceGiven: [] as (number | null)[] };
   /** 13 h quiet at a measured 20 °C at `trueSoc` (both the legacy fields and the count anchor), then the sensor fault. */
   function freezeHistory(trueSoc: number, fault: 'null' | 'frozen' | 'gate-failure', zeroed: boolean, deviceId = '441d644f733a') {
     const chem = Chemistry.Flooded;
@@ -319,20 +339,38 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
     const v0 = ocvFromSoc(trueSoc, chem, 20);
     let s = initialSocState();
     let t = NOW;
-    const step = (tempC: number, tempValid: boolean, amps: number) => {
+    const step = (tempC: number, tempValid: boolean, amps: number, invalidSinceS?: number | null) => {
       t += 60;
-      s = stepSoc(s, { volts: v0, amps, tempC, tempValid, dtSeconds: 60, chemistry: chem, capacityAh: cap, counterCapacityAh: cap, engineRunning: false, charging: false, nowS: t });
+      s = stepSoc(s, { volts: v0, amps, tempC, tempValid, dtSeconds: 60, chemistry: chem, capacityAh: cap, counterCapacityAh: cap, engineRunning: false, charging: false, nowS: t, ...(invalidSinceS !== undefined ? { invalidSinceS } : {}) });
     };
+    /**
+     * B5.3 (report draft 3, Appendix C.2 item 8): the gate-failure history used to feed the frozen one's inputs.
+     * A temperature-gate failure is a WORKING sensor (a measured, moving temperature) whose judgement failed:
+     * store.ts refreshTempGate catches a liveTempGate database error and closes the gate with valid false and
+     * sinceS null, so every frame steps tempValid false with invalidSinceS null and its real tempC.
+     */
+    const gateFailureTempC = (k: number) => 20 + 0.25 * Math.sin(k / 30);
+    if (fault === 'gate-failure') { GATE_FAILURE_INPUTS.temps.clear(); GATE_FAILURE_INPUTS.sinceGiven.length = 0; }
     for (let k = 0; k < 13 * 60; k++) step(20, true, -0.02);
     const cal = { deviceId, zeroed, zeroTempC: zeroed ? 20 : null, zeroedAtS: zeroed ? NOW - 100 * 86400 : null };
     const battery = { rated_ah: cap, rated_cca: 500, chemistry: chem };
     const hours: { h: number; ctx: AlertContext }[] = [];
+    let k = 0;
     for (let h = 0; h <= 48; h++) {
-      const reading = { epoch_s: t, volts: v0, amps: -0.03, temp_c: fault === 'null' ? null : 19.625 };
+      const readingTemp = fault === 'null' ? null : fault === 'gate-failure' ? gateFailureTempC(k) : 19.625;
+      const reading = { epoch_s: t, volts: v0, amps: -0.03, temp_c: readingTemp };
       const inputs = chargeAlertInputs({ socState: s, lastSample: reading, tempValid: false, chargeInputs: { stop: { stopS: NOW - 3600, asOfS: t } as never, board: null, cal }, battery }, t);
       hours.push({ h, ctx: ctx({ now: t, socState: s, ...inputs }) });
-      // null: no reading at all; frozen: a stuck value judged invalid; gate failure: a DB error closes the gate.
-      for (let k = 0; k < 60; k++) step(fault === 'null' ? Number.NaN : 19.625, false, -0.03);
+      // null: no reading at all; frozen: a stuck value judged invalid; gate failure: a DB error closes the gate
+      // (the gate's sinceS is null, the sensor still reads a moving temperature).
+      for (let j = 0; j < 60; j++, k++) {
+        if (fault === 'gate-failure') {
+          GATE_FAILURE_INPUTS.temps.add(+gateFailureTempC(k).toFixed(3));
+          GATE_FAILURE_INPUTS.sinceGiven.push(null);
+          step(gateFailureTempC(k), false, -0.03, null);
+        }
+        else step(fault === 'null' ? Number.NaN : 19.625, false, -0.03);
+      }
     }
     return hours;
   }
@@ -345,6 +383,13 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
       test(`${fault}-temperature history, ${zeroed ? 'zeroed' : 'unzeroed'}, true SoC 20 %: a confidence-decayed state still RAISES, and the alert stays open`, () => {
         const hours = freezeHistory(0.2, fault, zeroed);
         const at12 = hours[12].ctx;
+        if (fault === 'gate-failure') {
+          // A distinct history, not the frozen one's inputs: the frames carried a moving, measured temperature
+          // that the closed gate refused (not a stuck 19.625 °C), with no "unavailable since" from the gate.
+          expect(GATE_FAILURE_INPUTS.temps.size).toBeGreaterThan(40);
+          expect(GATE_FAILURE_INPUTS.temps.has(19.625)).toBe(false);
+          expect(GATE_FAILURE_INPUTS.sinceGiven.every((x) => x === null)).toBe(true);
+        }
         // The B1.6 hand-off's state: counting, confidence decayed under the 0.5 gate, the figure withheld.
         expect(at12.socState!.confidence).toBeLessThan(0.5);
         expect(at12.socState!.tempValid).toBe(false);
@@ -431,9 +476,14 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
   });
 });
 
-describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the raise rate is at least the batch-1-head rule\'s', () => {
+describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the raise rate is at least the batch-1-head rule\'s (PROXY before column)', () => {
   // The batch-1-head rule is evaluateAlerts on the legacy SocState alone (alerts.ts's legacy branch is that
   // code, unchanged); B4.4 is evaluateAlerts with the displayed figure and the count ceiling as well.
+  // ⚠️ THE "BEFORE" COLUMN IS A PROXY (B5.3, report draft 3, Appendix C.2 item 9). It is today's legacy rule run
+  // on THIS branch's SocState (B3.2's stepSoc, B1.6's temperature validity), not batch-1 code replayed in a
+  // `git archive` through the B2.5 baseline archive mode. So 402 -> 439 of 459 compares the two rules on one
+  // integrator; it is not a measured before/after of the release. The real-data before columns (batch-1 head and
+  // main in archives) are alertReplay.backtest.test.ts's.
   test('across CCA 300-1000, Ah 35-100, flooded/AGM/EFB, unzeroed and zeroed', () => {
     const rows: { seed: number; scored: number; before: number; after: number }[] = [];
     for (let seed = 0; seed < 8; seed++) {
@@ -483,10 +533,11 @@ describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the ra
     const tot = rows.reduce((a, r) => ({ scored: a.scored + r.scored, before: a.before + r.before, after: a.after + r.after }), { scored: 0, before: 0, after: 0 });
     expect(tot.scored).toBeGreaterThan(50);
     expect(tot.after).toBeGreaterThanOrEqual(tot.before);
-    // Pinned (synthetic, model-conditional, seeds 4400-4407): 402 -> 439 of 459 low-SoC hours raise.
+    // Pinned (synthetic, model-conditional, seeds 4400-4407): 402 (PROXY: today's legacy rule on this branch's
+    // integrator, not batch-1 code) -> 439 of 459 low-SoC hours raise.
     expect(tot).toEqual({ scored: 459, before: 402, after: 439 });
     // eslint-disable-next-line no-console
-    console.log(`B4.4 C1 synthetic low-SoC hours (true SoC 20-45 %): ${JSON.stringify(tot)} per history ${JSON.stringify(rows)}`);
+    console.log(`B4.4 C1 synthetic low-SoC hours (true SoC 20-45 %; 'before' is a proxy: the legacy rule on this branch's integrator): ${JSON.stringify(tot)} per history ${JSON.stringify(rows)}`);
   });
 
   test('unit: a SocState seeded from a 6 h reading (legacy fields) raises on today\'s rule with the count unanchored', () => {

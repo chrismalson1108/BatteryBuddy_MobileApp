@@ -207,10 +207,21 @@ function clockShiftWindows(anns: readonly DqAnnotation[], deviceId?: string): [n
     .sort((x, y) => x[0] - y[0]);
 }
 
-/** Index of the first CLOCK_SHIFTED window containing t, or -1 (outside every window). */
-function shiftWindowOf(ws: readonly [number, number][], t: number): number {
-  for (let i = 0; i < ws.length; i++) if (t >= ws[i][0] && t <= ws[i][1]) return i;
-  return -1;
+/**
+ * Index of the LATEST-STARTING CLOCK_SHIFTED window containing t, or -1 (outside every window). The windows are
+ * sorted by start, so that is the last one containing t. ⚠️ NESTED WINDOWS (B5.3, from the B3.5 review): a window
+ * inside another carries its own offset, and dataQuality.trueEpoch reads a moment through the latest-starting
+ * window that contains it. Taking the first (outer) window here kept the filter running across the inner window's
+ * edges, where the clock jumped; now each inner edge restarts the segment too (for NESTED windows a tightening: more
+ * restarts, never fewer). For PARTIALLY OVERLAPPING windows (A = [0, 100], B = [50, 150]) the rule moves the restart
+ * from t = 100 to t = 50: the same number of restarts, each segment on the offset trueEpoch uses, but the filter now
+ * runs across A's end at t = 100. Restarting at every window edge would be strictly tighter for any layout; it was
+ * not built because the real data holds one CLOCK_SHIFTED window (B5.3 review round 1 note).
+ */
+export function shiftWindowOf(ws: readonly [number, number][], t: number): number {
+  let k = -1;
+  for (let i = 0; i < ws.length; i++) if (t >= ws[i][0] && t <= ws[i][1]) k = i;
+  return k;
 }
 
 function inExclusions(ex: readonly [number, number][], t: number): boolean {

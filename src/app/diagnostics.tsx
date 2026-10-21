@@ -479,7 +479,9 @@ export default function DiagnosticsScreen() {
                     the unzeroed time before it in the figure (review round 3).
                     The offset caveat follows below. */}
                 <Stat label="Net charge since boot" value={fmtChargeAh(telemetry.netAh, netZeroed)} unit="Ah" />
-                <Stat label="Device SoC" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
+                {/* B5.3 (OPEN_WORK E4, from B4.1 / B4.3 / B5.1): the board's bare telemetry.soc has no qualifier
+                    here, so it is LABELLED as the raw count (the caption says where the qualified figure is). */}
+                <Stat label="Device SoC (raw count)" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
                 {/* SOC-8 / B3.2: the SOC-7 phone count, "—" unless anchored, and through phoneCountQualified (its tier, or "—" with the reason). */}
                 <Stat label="App SoC" value={appFig.value} unit="%" />
               </Row>
@@ -487,6 +489,7 @@ export default function DiagnosticsScreen() {
                 {/* plan B4.3 caption fix: the app runs its own counter while
                     connected; the board counts all the time. */}
                 {'The app runs its own counter while connected; the board counts all the time. '}
+                {'Device SoC is the board\'s raw count, shown without a tier or range; the charge figure on the vehicle screen is the qualified one. '}
                 {sameCurve === true
                   ? 'Both turn a rested voltage into charge with the same curve (the BCI table, temperature-corrected), '
                     + 'so a gap between Device SoC and App SoC that persists is coulomb-counting drift or a different '

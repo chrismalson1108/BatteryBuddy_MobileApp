@@ -627,7 +627,8 @@ export function socHistory(a: {
    * The board's calibration (socCharge.chargeCalFromSnapshots, or tripParkData.offsetCalFrom with the itc and
    * shunt-check effect times). Each window is banded under the calibration it was counted under (tripCalAt:
    * zero, itc and shunt check only from when each took effect; zeroed only when `zeroed` agrees), and the
-   * self-current flag likewise from `selfCurrentAtS` (null = unknown time = not applied). Absent: `zeroed` with
+   * self-current flag likewise from `selfCurrentAtS` (null or absent = unknown time = not applied; the same rule
+   * as socCharge.selfSubtractedFrom, B5.3 review round 2). Absent: `zeroed` with
    * no zero temperature and no known zero time, so no past window is banded as zeroed.
    */
   cal?: (TripCal & { selfCurrentAtS?: number | null }) | null;
@@ -673,8 +674,11 @@ export function socHistory(a: {
   const deviceId = baseCal.deviceId ?? a.deviceId ?? null;
   /** The calibration a window counted from `fromS` was under (tripCalAt's rule, as each drive is banded). */
   const calFor = (fromS: number): OffsetCal & { selfCurrentSet: boolean } => {
+    // ⚠️ UNKNOWN EFFECT TIME = NOT APPLIED, absent included (B5.3 review round 2). An absent selfCurrentAtS used
+    // to count as applied, unlike socCharge.selfSubtractedFrom; latent (no caller sets selfCurrentSet today), and
+    // it can only widen a window (the one-sided term in place of the measured two-sided one).
     const at = baseCal.selfCurrentAtS;
-    const selfApplied = at === undefined || (finite(at) && at <= fromS);
+    const selfApplied = finite(at) && at <= fromS;
     return { ...tripCalAt(baseCal, fromS, a.zeroed), deviceId, selfCurrentSet: baseCal.selfCurrentSet === true && selfApplied };
   };
   const chem = isChemistry(a.chemistry) ? (a.chemistry as Chemistry) : null;

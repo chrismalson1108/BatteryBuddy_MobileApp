@@ -112,7 +112,10 @@ describe('caps', () => {
     const at = (t: string) => CAPS.filter((c) => CAP_CEILING[c] === t).sort();
     expect(at('good')).toEqual(['rest-under-24h', 'uncalibrated-volts', 'unresolved-term']);
     expect(at('estimated')).toEqual(['no-skill-vs-baseline', 'projection', 'rated-basis', 'rest-under-12h', 'unverified-shunt', 'unzeroed-current']);
-    expect(at('rough')).toEqual(['board-65-prediction', 'capacity-from-cca', 'outside-validated-domain', 'single-observation', 'temperature-invalid']);
+    // B5.3 added 'unwatched-time' (time the phone did not watch), at temperature-invalid's ceiling, which it
+    // replaced for that time only, and 'few-starts' (a health figure from 1-2 rested starts, which before had no
+    // Qualified at all): the plan's table (section 4.5) lists both.
+    expect(at('rough')).toEqual(['board-65-prediction', 'capacity-from-cca', 'few-starts', 'outside-validated-domain', 'single-observation', 'temperature-invalid', 'unwatched-time']);
     expect(at('withheld')).toEqual(['fault-in-window', 'no-rating', 'settling-under-65min']);
   });
   test('CAP_CEILING_CLAIMS: a lowered ceiling adds claims, a raised one loses them', () => {

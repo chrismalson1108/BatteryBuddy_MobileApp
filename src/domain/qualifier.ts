@@ -57,7 +57,7 @@ export const CAPS = [
   'uncalibrated-volts', 'unresolved-term', 'rest-under-24h',
   'unzeroed-current', 'projection', 'no-skill-vs-baseline', 'rated-basis', 'unverified-shunt', 'rest-under-12h',
   'outside-validated-domain', 'temperature-invalid', 'single-observation', 'board-65-prediction', 'capacity-from-cca',
-  'fault-in-window', 'settling-under-65min', 'no-rating',
+  'fault-in-window', 'settling-under-65min', 'no-rating', 'unwatched-time', 'few-starts',
 ] as const;
 export type Cap = typeof CAPS[number];
 
@@ -159,6 +159,10 @@ export const CAP_CEILING: Readonly<Record<Cap, Tier>> = {
   'fault-in-window': 'withheld',
   'settling-under-65min': 'withheld',
   'no-rating': 'withheld',
+  // B5.3: time nobody watched carries exactly temperature-invalid's ceiling (and the same band); only its words differ.
+  'unwatched-time': 'rough',
+  // B5.3: a health figure from 1-2 starts after 8 h of rest - no rank interval exists under 3 (SOH-8).
+  'few-starts': 'rough',
 };
 
 /**
@@ -225,6 +229,14 @@ export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>>
   'fault-in-window': { reason: 'a recorded fault falls inside the window', remedy: 'Wait for a fault-free window.' },
   'settling-under-65min': { reason: 'less than 65 min since the engine stopped', remedy: 'Wait 65 minutes after the engine stops.' },
   'no-rating': { reason: 'no battery rating', remedy: 'Set the battery\'s CCA and Ah rating.' },
+  'unwatched-time': {
+    reason: 'part of the count is time the phone did not watch',
+    remedy: 'Keep the phone near the monitor with the app open while parked; the next 12-hour rest re-anchors the count.',
+  },
+  'few-starts': {
+    reason: 'fewer than 3 starts after 8 h of rest, so the spread between starts is not measured yet',
+    remedy: 'More starts after 8 h of rest: 3 give a range.',
+  },
 };
 
 /** The tier's own word, as every pill and caption prints it (one table: QualifiedFigure and vehicleView use this). */

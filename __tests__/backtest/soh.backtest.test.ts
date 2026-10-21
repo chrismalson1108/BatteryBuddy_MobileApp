@@ -142,7 +142,9 @@ describe('headline replay (frozen cranks refused)', () => {
     // The ambiguity window (#14-18): no band, a provisional figure only, and no update ever headlined from it.
     expect(pts.filter((p) => p.soh.segment === 'null').map((p) => [p.seq, p.soh.band, p.provisional?.source]))
       .toEqual([14, 15, 16, 17, 18].map((q) => [q, 'unknown', 'segment-unknown']));
-    expect(pts.filter((p) => p.soh.headlineSet === 'all-grade').every((p) => p.soh.caption === 'from restarts after a drive')).toBe(true);
+    // RE-PINNED by B5.3 review round 2 (wording only; in-sample regression pin): #24-26 hold rested #21 and #23,
+    // so the caption is the all-grade one, which does not claim that no start in the set was rested.
+    expect(pts.filter((p) => p.soh.headlineSet === 'all-grade').every((p) => p.soh.caption === 'from measurement-grade starts, including starts not known to follow 8 h of rest')).toBe(true);
     const last = pts[pts.length - 1].soh;
     expect([last.headlineSet, last.band, last.subsets.rested.n]).toEqual(['rested', 'threshold', 10]);
     expect(last.soh * 100).toBeCloseTo(64.06, 2);

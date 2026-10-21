@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 /**
- * Provenance of a `git archive` checkout (plan B2.5, amendment C21).
+ * Provenance of a `git archive` checkout (plan B2.5).
  *
  * The "before" column of the baseline is run on a `git archive` of main 5fb267f with the harness paths
  * copied in - never on a `git worktree` of main, which shares the real repository and could be pushed.
+ * That choice is the session's safety rule for B2.5. Amendment C21 asks only for the baseline mode (an entry
+ * point absent at 5fb267f records n/a) and is honoured by run.mjs --baseline and record-baseline.mjs; B5.3
+ * corrected this header, which attributed the archive-not-worktree rule to C21.
  * An archive has no .git, so `git rev-parse HEAD` and `git status` cannot say which commit it is or what
  * was changed in it, and record-baseline.mjs refuses a run that does not say whether it was clean.
  *

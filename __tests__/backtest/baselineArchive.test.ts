@@ -1,6 +1,7 @@
 /**
  * The baseline's main column is run on a `git archive` of main 5fb267f, never on a pushable worktree of
- * main (plan B2.5, amendment C21). An archive has no .git, so its commit and its changes are measured
+ * main (plan B2.5; the session's safety rule, not amendment C21, which asks only for the baseline mode's n/a
+ * cells - B5.3 corrected the attribution). An archive has no .git, so its commit and its changes are measured
  * against the source repository's objects (scripts/backtest/archive-provenance.mjs), and record-baseline
  * refuses an archive run in a non-main column or under another commit's name.
  *
@@ -62,7 +63,7 @@ const provenance = (root: string, repo: string, of: string, extra: string[] = []
   return { status: r.status, stderr: r.stderr, out: r.status === 0 ? JSON.parse(r.stdout) as { sha: string; dirtyPaths: string[] } : null };
 };
 
-describe('archive-provenance.mjs (C21: the main column runs on a git archive)', () => {
+describe('archive-provenance.mjs (B2.5: the main column runs on a git archive)', () => {
   it('an untouched archive is clean and resolves to the full sha of the commit it came from', () => {
     const { repo, first } = sourceRepo();
     const dir = extract(repo, first);

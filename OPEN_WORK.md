@@ -56,6 +56,8 @@ starts with the board at 39-45 C and the lag at 32-38 C. `SETTLED_GAP_C`
 stays 5 (widening it to pass is a loosening); `thermallySettled` stays a
 display/export label, never a gate. Proposed amendment: restate the bar as
 observed (12/16) or drop it, and do not cite 5 C as a clean separator.
+**Done by B5.3:** the plan (B3.5 section) restates the bar as observed and
+says 5 C is not a clean separator for soaked starts.
 (2) The C35 time split (choose tau and fit on cranks before 10-08, score
 after): without a days term the lag beats the board (2.496 % vs 2.754 %);
 WITH a days term it LOSES (2.958 % vs 2.276 %). Nested leave-one-day-out
@@ -310,6 +312,10 @@ the gauge and the methods panel show.
   removing them means moving those assertions onto `pointRuleSeverity` /
   `parkedDraw`, not deleting them. The backtests that import the
   months-remaining constants must keep loading on main (C21).
+  **B5.3:** history.ts and alerts.ts no longer use any of them; the
+  allow-list is now exact (each name's only src user is its definition).
+  No definition was removed: the backtest harness and the parasitic tests
+  still call them.
 - **B3.3 owner / Chris (SOH-8, C13): outside the derate box the health range
   misses the truth.** Synthetic, model-conditional: B2.3 batteries with a
   true derate of 0.30 or 0.55 (the C13 out-of-box stratum) gave a range that
@@ -343,6 +349,8 @@ the gauge and the methods panel show.
   without its tier". B5.3 closes it one of two ways: give `provisionalSoh` a
   Qualified for 'rested-few', or make the product call to withhold it and
   re-pin build 45's '≈38%' citing that call.
+  **Closed by B5.3:** `provisionalSoh` gives it a Qualified (reference
+  terms, one start's resistance scatter, cap few-starts: Rough at best).
 - **B3.3 owner / B5.3 (wording): the 'restarts' provisional caption says
   "from restarts after a drive"**, but that source (and the C2 all-grade
   headline) also takes starts whose rest class is 'unknown'. It is a
@@ -350,6 +358,12 @@ the gauge and the methods panel show.
   `provisionalSoh` (sohEstimation.ts, B3.3's file). B4.1's own stale-health
   line now says "No start known to follow 8 h of rest ... (not after 8 h of
   rest, rest not determined, or a different firmware capture)".
+  **Closed by B5.3:** `RESTARTS_CAPTION` = "from starts not known to follow
+  8 h of rest" on the 'restarts' provisional source (which filters rested
+  starts out). The C2 all-grade headline is every measurement-grade start of
+  the segment and can hold 1-2 rested starts (733a #24-26 hold rested #21,
+  #23), so it carries `ALL_GRADE_CAPTION` = "from measurement-grade starts,
+  including starts not known to follow 8 h of rest" (B5.3 review round 2).
 - **Orchestrator / Chris (OCV-1 against R2): the resting-voltage card keeps
   R2's rule.** It leads with the last settled reading and names a newer
   rest as settling. When only the 10-minute average exists for a rest of
@@ -417,7 +431,8 @@ the gauge and the methods panel show.
   restore (C9), or a refused reading read after a reboot would be marked as a
   re-anchor and narrow the history band. Pinned in `vehicleView.test.ts`.
 - **Chris / B5.3 (deliberate trade-off, B4.1 review round 4): 'Replace' is
-  judged on the SHOWN range.** Since round 3 `healthLabel` reads the edges
+  judged on the SHOWN range.** *(B5.3: carried to plan section 11 "Needs
+  Chris" and B5.3's "For Chris" list below; not changed, a decision.)* Since round 3 `healthLabel` reads the edges
   the screen prints (displayEdges, rounded outward), so a Rough figure whose
   computed band lies wholly under 65 % with hi in (60, 65) is shown "..–65%"
   and labelled 'At replace line', not the plan's 'Replace' (hi < 0.65); an
@@ -428,7 +443,8 @@ the gauge and the methods panel show.
 - **B5 (from B4.3's hand-off, not B4.1's file): "Device SoC" on Diagnostics
   still prints the board's bare telemetry.soc.** diagnostics.tsx is B4.3's
   file and was not on B4.1's base; show it through `boardCountQualified`, or
-  label it as the board's raw count.
+  label it as the board's raw count. **Done by B5.3:** labelled "Device SoC
+  (raw count)", with a caption saying it carries no tier.
 - **B4.2 (trip screens, from B4.3's hand-off): the today's-zero pattern.**
   The trip screens are B4.2's files (plan 5.2); B4.1 owns no trip screen.
 - **B4.2 / B3.1 owner (B4.5's 'ocv' exclusion hand-off): done on the
@@ -530,7 +546,7 @@ the gauge and the methods panel show.
   "No charge figure - still settling" (8 of 54 rests) far more often than
   "Rough - still settling" (2). No percentage is printed where the qualifier
   withholds one; before B4.2 the list and the rest page printed impliedSocPct
-  beside "may read high".
+  beside "may read high". **Done by B5.3:** the plan text says so.
 - **Known, not built (B3.4's "consider"):** the trip screen still bounds a
   park's closing read by the next derived drive's first engine-off row, not
   by the board's own park close; on 733a 4 of 72 rests lose or shorten their
@@ -614,12 +630,14 @@ the gauge and the methods panel show.
     here the 10 min between the reading and the seed), which is placed at an
     invalid temperature. Conservative, but the reason is wrong for "time
     with no record": give that time its own reason, or confirm and reword.
+    **Closed by B5.3:** that time now carries the cap `unwatched-time` (same
+    band, same Rough ceiling, its own reason and remedy).
   - Diagnostics and the vehicle methods panel call `phoneCountQualified`
     without `domain`; `chargeFigure` passes `domainFor(...)`. They agree
     today; if the cap above goes, pass the same domain in all three.
 - **B4.1/B5: "Device SoC" on Diagnostics still prints the board's bare
   telemetry.soc.** Show it through `boardCountQualified`, or label it as the
-  board's raw count.
+  board's raw count. **Done by B5.3** (labelled "(raw count)").
 - **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
   0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
   SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not
@@ -636,11 +654,14 @@ the gauge and the methods panel show.
   **Handed to B5.2**, the only firmware package left in this batch: refuse,
   or flag ZERO_FORCED-like, a zero while `tempstuck` is set or the
   temperature is NaN. If B5.2 does not take it, B5.3 puts it on the release's
-  "Needs Chris" list.
+  "Needs Chris" list. **Taken by B5.2** (firmware 74abdf8): refused with no
+  usable temperature unless forced; forced sets ZERO_FORCED (recorded by
+  B5.3).
 - **Plan (B5.3 report): an owner's "other" setup change is stored as
   INSTALL_CHANGE** with params.setup 'other' (there is no OTHER kind in
   DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
   charge and crank resistance and split trends - the safe direction.
+  **Done by B5.3:** the plan's setup-change line says so.
 
 ### E4 hand-offs recorded by B4.8 (PERTURB), binding on the named package
 
@@ -897,7 +918,7 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   "≈65 %", a soh_watch / soh_replace body "Health 64 % (range ...)". Fix:
   when `s.q` is present print `displayText(s.q)`, keep the outward-rounded
   precision range, and pin the 733a body. Not B4.8's file (B4.4 owns
-  alerts.ts).
+  alerts.ts). **Done by B5.3** (733a: "Health ≈65% (range 64-68 %)").
 
 ### E4 hand-offs recorded by B4.7 (FW-SAMPLER), binding on the named package
 
@@ -973,7 +994,9 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   window. `src/app/crank/[id].tsx` still calls it with three arguments, so
   from that screen only the record's own evidence (not a start, a clipped
   current) flags it. The archive path (`gatherExportInput`) is complete.
-- **B5.3 / Chris: the scoreboard is slow.** The estimator selection's
+- **B5.3 / Chris: the scoreboard is slow.** *(B5.3: carried to plan section
+  11 "Needs Chris" and B5.3's "For Chris" list below; not changed, because it
+  changes what is scored.)* The estimator selection's
   `ocv_methods/*.csv` runs `ocvEstimates` (B3.1's three fits) on every rest of
   20 min or more: about 35-60 s in node on 733a's 87,433 rows, several times
   that on a phone. It was already there before B4.5 (B4.5 adds the qualifier,
@@ -1156,7 +1179,9 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
     #95. B4.4: watch #8-23, soh_replace from #24 (the first threshold update)
     to #95, never both.
   - The Falcon's soc alert opened 7 h (connected) / 4 h (disconnected) later
-    on batch-1 head than on main, from 2026-10-02 01:00Z. That is B1.6's
+    on batch-1 head than on main, on 2026-09-26 (the pinned epochs: from
+    03:00Z connected, 05:00Z disconnected; B5.3 corrected this date, which
+    read 2026-10-02 01:00Z). That is B1.6's
     frozen-temperature refusal (batch 1), not B4.4: B4.4 equals batch-1 head
     at every one of those hours, except the 7th connected hour, which
     today's seed now raises (6 h later than main, 1 h sooner than batch-1).
@@ -1202,7 +1227,7 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   shipped is: soc_low / soc_critical = today's legacy rule OR the band rule
   at any non-withheld tier OR the point rule at Estimated+, plus the seed
   and ceiling OR rules taken provisionally (both above). Record that in
-  the plan.
+  the plan. **Done by B5.3** (plan D39 row).
 - **Done in review round 2 (for the record):**
   - The qualified soh rule needs the health figure's own qualifier to
     publish it (q not withheld; q undefined is only the pre-B3.3
@@ -1320,9 +1345,10 @@ unreliable), so no box can widen yet.
   The merged harness gives `soc.publishedRms` 5.70 (n 10),
   `soc.runningMeanRms` 4.93 (n 9), `soc.publishedVsRunningMean` +0.99
   [-3.04, +5.04] (n 9). Same conclusion (no skill); the numbers differ.
+  **Done by B5.3.**
 - **B5.3 (re-addressed from "B5", not B5.1's file):** "Device SoC" on
   Diagnostics still prints the board's bare telemetry.soc (diagnostics.tsx;
-  items above under B4.1 and B4.3).
+  items above under B4.1 and B4.3). **Done by B5.3.**
 - **Integrator (re-addressed: no batch-5 package owns store.ts):** the
   B4.6 item "batch 5 / a store.ts slot: the dq runner runs only at the end
   of the cloud pull" has no owner in batch 5.
@@ -1330,6 +1356,225 @@ unreliable), so no box can widen yet.
   report step proposed in `docs/ci/app-test-backtest-report.patch` could
   render with `--ledger docs/VALIDATION_LEDGER.md`, so the CI artifact
   shows every ledger row beside its metrics. Proposed only.
+
+### E4 hand-offs recorded by B5.3 (RELEASE-PREP, code and document corrections), binding on the named package
+
+B5.3 here is the agent part only: code, test and document corrections and the
+hand-offs addressed to it. The procedural part (report, baseline re-record
+after Chris accepts, JS_BUILD, preflights, PRs, the CLAUDE.md proposal) is the
+session's.
+
+**Closed by B5.3 (for the record):**
+- **The phone count's self-current band no longer narrows (report draft 3,
+  Appendix C.2 item 2; the only finding that published a band narrower than
+  the data).** `phoneCountQualified` passes `selfCurrentSet: false`: the phone
+  integrates the current the board reports, which is the shunt's, and 0.34.0
+  subtracts a `cal self --bypass` draw only inside its own count. The term
+  stays one-sided (0.030 A x h), labelled "not subtracted from this count".
+  The board's count uses the flag only when its effect time is known and no
+  later than the window's start (`socCharge.selfSubtractedFrom`, new
+  `ChargeCal.selfCurrentAtS`); the app never sets that time today
+  (`chargeCalFromSnapshots` passes no self-current), so the board's count
+  stays one-sided too until a caller supplies it. Latent on every board today
+  (no board has `--bypass`).
+- **Unwatched time is no longer called an unmeasured temperature (Appendix
+  C.2 item 1; the B4.3 round-3 note to the B3.2 owner).** New cap
+  `unwatched-time` (Rough, the same ceiling): the time is banded exactly as
+  before, only the words change ("part of the count is time the phone did not
+  watch"; remedy: keep the phone near the monitor; no "fix or replace the
+  temperature sensor"). A count withheld for width after a long gap now reads
+  "not computed (<its reason>)", not "not computed (temperature not
+  measured)". `tempUnavailable.test.ts` re-pinned the home card's cap (it
+  passed before only because of the mislabel).
+- **'rested-few' provisional health has a Qualified** (the B4.1 "track to
+  closure" item). Reference terms, one start's resistance scatter (r-repeat,
+  r25-condition, never divided by the root of n) in place of the rank
+  interval it cannot have, and the new cap `few-starts` (Rough at best). The
+  screens now show its tier and range like every other provisional source;
+  `untieredProvisionalLine` remains only as a guard for a hand-built figure.
+  Build 45's '≈38%' smoke pin is unchanged (hand-built, no Qualified).
+- **The 'restarts' caption is true** (`sohEstimation.RESTARTS_CAPTION`: "from
+  starts not known to follow 8 h of rest", the provisional 'restarts' source),
+  and so is the C2 all-grade one (`ALL_GRADE_CAPTION`: "from measurement-grade
+  starts, including starts not known to follow 8 h of rest", in the 733a #24
+  soh_replace body and the 'Starts used' factor; review round 2: that set can
+  hold rested starts). No figure or band moves.
+- **A soh body never prints its point outside its own range** (review round
+  2): a Rough point on the 5-point grid widens the printed 1-point edges to
+  itself, never narrows them; no 733a body moves.
+- **Self-current, review round 2:** history.ts `calFor` treats an ABSENT
+  `selfCurrentAtS` as unknown (not applied), as socCharge `selfSubtractedFrom`
+  does; the board count's term reads "not known to be subtracted over this
+  whole window" when the flag is set at an unknown time or inside the window.
+  Both latent (no caller sets `selfCurrentSet` today); both only widen.
+- **Deprecated unclassified rested-few** (review round 2) now carries the
+  restart term. Recorded, not changed: the cap `few-starts` reason still says
+  "fewer than 3 starts after 8 h of rest" on that path, where the starts are
+  not classified (fleetHealth always classifies; the shared cap table is not
+  reworded for a deprecated caller).
+- **soh alert bodies print health as the screen does** (B4.8 r4):
+  `displayText` on the result's tier ("Health ≈65% (range 64-68 %)" on 733a),
+  the precision range unchanged.
+- **Diagnostics "Device SoC" is labelled "(raw count)"** with a caption
+  saying it carries no tier; the qualified figure is the vehicle screen's.
+- **ZERO_FORCED's second meaning** is in `contract.ts` and the Diagnostics
+  "Zero forced" row (B5.2 r2). `contract.ts` also says a restored OCV
+  reading always carries OCV_UNANCHORED (C9).
+- **The firmware zero refusal (B4.3 -> B5.2): taken by B5.2** (firmware
+  74abdf8): refused with no usable temperature unless forced; forced sets
+  ZERO_FORCED.
+- Text and tests: provenance citations (fit / CDR / projection method error,
+  COUNTER_SKILL_DEMONSTRATED's figures now the merged harness's 5.70 / 4.93 /
+  +0.99 [-3.04, +5.04]); export README cites `Sampler.cpp finishCrank`, not a
+  line; the gate-failure alert replay is a distinct history; the Falcon
+  alert date (2026-09-26); the streamTracker title; C4's allow-list is exact
+  (no definition removed: each still has callers in the backtest harness or
+  the parasitic tests, which must keep loading, C21); C1 acceptance 2's
+  before column labelled a proxy; nested CLOCK_SHIFTED windows take the
+  latest-starting one (batteryTemp, a tightening) and the stale-rule test;
+  `ocv.falconSettlingCoverage` labelled "qualitative check (cross-board, not
+  evidence)" (new harness kind; baseline.json keeps the old label until a
+  re-record); ocvStretchVerdicts metadata checks say so; B2.5's comments;
+  reportRender cleans its temp directories.
+- Plan and data review: see the B5.3 commit "plan and data review
+  corrections" (D39 rewritten as shipped, D22 / C17, B3.5's bar as observed,
+  the status table and the C9 deviation in section 5, C25 in section 11).
+
+**For Chris:**
+- **Every owner setup entry restarts the 90-day wear trend** (report draft 3,
+  C.2 item 6): an interval entry adds trend boundaries at its start and at
+  its end + 1 (`dataQuality.boundaries`; `diagnosticsView`). Only the
+  Calibration-step help says so. Recording a P2 power-cycle as "Other"
+  restarts the 90-day clock. By design (an unclassified change splits trends,
+  the safe direction), or should some kinds not split? Not changed.
+- **'Replace' is judged on the SHOWN range** (B4.1 review round 4, the item
+  addressed "Chris / B5.3" above). A Rough health figure whose computed band
+  lies wholly under 65 % but whose upper edge rounds outward onto 65 % reads
+  'At replace line', not 'Replace'. Decision: keep it (the label agrees with
+  the range printed beside it; the colour is already t.bad and no alert
+  reads the label), or judge 'Replace' on the computed hi < 0.65 and print
+  the upper edge as "<65%" instead of rounding it onto the line. Not changed.
+- **The estimator scoreboard is slow** (B4.5, the item addressed "B5.3 /
+  Chris" above): the export's `ocv_methods/*.csv` runs B3.1's three fits on
+  every rest of 20 min or more, about 35-60 s in node on 733a and several
+  times that on a phone. Decision: keep scoring every rest of 20 min or more
+  (slow, complete), or score only rests of 65 min or more, where a fit is not
+  withheld anyway (fast, but the export no longer scores the 20-65 min rests).
+  Not changed.
+- **The data review's "5 of 9 65-minute anchors ended at 100 %" is right,
+  and the "4 of 9" is not** (the orchestrator's brief said the reverse). The
+  steps in the 733a samples (kept rows, true clock, 120 s or less) are
+  10-06 02:08Z +6.2, 10-06 06:39Z +0.6, 10-07 01:55Z +1.3, 10-12 03:24Z +15.6
+  and 10-12 05:24Z +0.3 points, each to exactly 1.000. The study's 4 came from
+  `rests.json` `soc_jumps`, which keeps steps of 0.4 points or more and so
+  misses the +0.3. **Firmware owner (comment only, no behaviour):**
+  `main.cpp` at `ocvAnchorDecision` says "4 of 9"; `OcvWindows.h:65` says
+  d2/d1 1.27 (B2.4 measured 1.25, quartiles 1.00 / 1.62); any firmware
+  comment that says every refused post-drive value is above V2 should say 28
+  of 35 (B2.4) / 33 of 37 (B2.1).
+
+**Review notes on merged code that were never recorded here (report draft
+3, Appendix C.2), owner: the integrator or a follow-up package:**
+- B4.5 review round 5 (export): `ocv_methods` and `ocv_projection` ignore the
+  'ocv' exclusion (15 Rough `value_v` rows on 7402 from excluded rests);
+  `soc_band` takes `dq_flags` at the instant (23 of 66 hours disagree with
+  `estimator` on 733a); the README's "both normalisations are given" is
+  stale; `r25_median_ohm` has no tier; the firmware timeline leaves out the
+  app events; the per-crank CSV prints a frozen board temperature;
+  `temp_references` are not exported.
+- B4.3 review round 5 (Diagnostics): the PRE-3 credit ignores a live "not
+  calibrated"; `Date.now()` is used for the boot time; a `cal volts` inside
+  a 65-minute reading's windows is credited; the before-the-zero sentence
+  quotes the band at today's temperature.
+- B5.2 (held in B5.2's notes; B5.2 had no app branch): a same-month battery
+  swap defeats the install-date check (the app should gate live seeds and
+  the OCV display on lastOcvEpoch >= the battery's installed_at); re-anchor
+  marks are lost after a restore; 0.34 edge rows against the app's
+  interleave tracker (next item).
+- **B4.6 owner / integrator (from B5.2 r1-r3): 0.34.0's edge rows restart the
+  log cadence at an arbitrary phase.** `streamTracker.trackInterleave` joins
+  rows only on a 10 s or 60 s step (+/- 3 s); B5.2's reviewer found false
+  INTERLEAVED marks on 1 of 200 nights with 20 clean wakes and 7 of 200 with
+  flapping wakes. That errs toward exclusion (rows are annotated, never
+  deleted), but a rested crank can fall to rest class 'unknown'. Wanted: an
+  app test running 0.34 edge rows (start, end, a flapping wake) through
+  `trackInterleave`, and a tracker rule that an off-cadence row followed by
+  rows at cadence from it is a cadence restart. **Not done by B5.3:** it
+  makes a data-quality detector exclude less, which needs its own review
+  against the 733a and 7402 pins (`streamTracker.test.ts`), not a release-prep
+  edit.
+
+**Firmware tooling (B2.4 note, firmware owner; not edited by B5.3):**
+`scripts/check_shared_vectors.py --app` does NOT fail when a shared file the
+firmware declares is missing from the app. Run against a scratch copy of this
+branch's fixtures with `crankRVectors.json` deleted, it printed
+"SHARED VECTORS: PASS" (exit 0): `check_app` loops over the app's files only.
+Proposed: after that loop, FAIL every name in the suites' declarations or the
+header's canons that has no `__tests__/fixtures/shared/<name>` in the app.
+On this branch as it stands the check passes (5 declared files, 6 app files;
+`railSliceVectors.json` is carried but no firmware suite runs it yet).
+
+**Perturbation (B4.8 hand-offs to B5.3):**
+- **Gate runtime over the plan's 25 s: not moved.** The options were to move
+  the parasitic mutation and the counter-bias run to a nightly job. No
+  nightly job exists (`.github` is off limits to agents), so moving them
+  would take them out of every run; each was asked for as evidence. Proposed
+  CI (Chris): a nightly job running `BACKTEST_FULL=1 PERTURB_SHARD=i/n` and
+  writing `PERTURB_REPORT`; then the two runs can move there.
+- **The factorial (full mode):** SYNTHETIC, MODEL-CONDITIONAL, never accuracy. Run on 10 of 40
+  shards (`PERTURB_SHARD=0..9/40`; shard 0 inside run.mjs on this branch,
+  shards 1-9 from a snapshot at 2d68a1f, whose perturbation inputs are the
+  same): 5,040 of the 20,160 cells, 4,500 run, 540 refused as outside the
+  physical range (502 CCA/Ah ratio, 38 board temperature) and never scored.
+  Every answered figure is Rough (all factorial boards are unzeroed and off
+  the validated box); pooled in-box coverage 99.990 % of 790,667 answered
+  figures: phone count 142,288 / last rest 122,205 / parasitic 92,896 all
+  covered; voltage tier 35 misses of 326,814; resting-voltage unit 33 of
+  102,473; health 10 of 3,991 (99.75 %, against the 93 % bar). Unrecorded
+  cranks: 10,572 engine-running, 181 below the firmware's Vmin gate. Every
+  shard's 50 tests pass except shard 0's `WITHIN_4H_GAP` (below); the other
+  30 shards (75 %) were not run in this session - about 23 min per shard, 3
+  in parallel on this machine. **Owner of shards 10-39: the orchestrator
+  (session), or the proposed nightly CI job above once Chris applies it**;
+  until then every quote of the 99.990 % says "factorial on 10 of 40
+  shards". Pooled table:
+  `artifacts/report/backtest/factorial_pooled_10of40.json`; per-shard reports
+  and logs in `artifacts/report/backtest/shards/`.
+- **Weak statistics at gate size: full mode does not strengthen them.**
+  The health bias slope is computed on the 512 unit cases in both modes
+  (-0.41 points per 100 CCA, bootstrap 90 % -1.08 to +1.05, the same in every
+  shard), and the counter-bias run is 8 fixed batteries in both modes (one,
+  35 Ah, still at 0.11 points a day against 0.73-0.96). Resolving the 0.5 bar
+  needs more unit cases or seeds in those two runs, not the factorial.
+- **The 97 % Good bar:** still never judged. No Good or Confirmed figure
+  appears in the gate or in any full-mode shard run (ledger row (z)).
+
+**Backtest on this branch (B5.3 item 9; `BACKTEST_FULL=1
+PERTURB_SHARD=0/40 node scripts/backtest/run.mjs`, report in the job's
+`artifacts/report/backtest/`):** 181 metrics. jest exit 1, on the one
+expected full-mode failure: `WITHIN_4H_GAP` grows - hypercube case #243 (in
+box, at the validated rating) adds 3 Estimated phone counts within 4 h of the
+stop, values >= 98.65 %, the truth inside (70 of 71 such figures cover it).
+Plan B4.8 item 4 fails on the phone count in full mode as in the gate; the
+decision is still the B3.2 owner's / Chris's (above). Against baseline.json's
+batch1 column: one threshold fails, `soh.forwardCoverageDisjoint` 0.25 against
+0.917 (B3.3, the SOH-8 2-of-8 item above, in-sample); 24 metrics moved
+against their direction, all of them the power, stretched and exponential fit
+cells at 6, 8, 10 and 11 h (RMS and the paired difference against the
+constant; e.g. power 6 h 74.4 -> 81.6 mV) - D54, B3.1's load exclusion,
+disclosed and ruled on Chris's behalf; nothing else moved against batch1.
+baseline.json was not re-recorded.
+
+**Still open, not B5.3's:** the store.ts slot for the dq runner after a BLE
+sync (integrator); the commissioning baseline's strict side (recorded, a
+decision); C.2 items 3-5 moved to B5.4 (screens). **Integrator: B5.3 and B5.4 both edit
+`src/app/diagnostics.tsx`** (different lines); after merging both, re-run
+`screensDiag.smoke.test.tsx` and `diagnosticsView.test.ts` so both packages'
+pins survive the merge. **Integrator / B5.4:** `src/app/vehicle/[id].tsx`
+(~line 535) still says a 'rested-few' provisional has no Qualified and that one
+is owed by B5.3; since B5.3 it carries one (cap few-starts). Reword after both
+merge (B5.4's file, so B5.3 did not edit it). **Orchestrator:** wherever the
+factorial's 99.990 % is quoted, say "on 10 of 40 shards" until shards 10-39 run.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

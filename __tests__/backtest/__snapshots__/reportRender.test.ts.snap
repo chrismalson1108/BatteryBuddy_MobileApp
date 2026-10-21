@@ -16,7 +16,7 @@ td.pin{background:var(--pin)}td.ev{background:var(--ev)}td.syn{background:var(--
 <h1>BatteryBuddy backtest report</h1>
 <p class="muted">No run.json: rendered from results.jsonl alone. Only rows labelled evidence may be quoted as accuracy; a regression pin guards against drift and claims nothing.</p>
 <h2>Summary per algorithm</h2>
-<div class="wrap"><table><thead><tr><th>Algorithm</th><th>Metrics</th><th>Regression pins (in-sample)</th><th>Evidence</th><th>Synthetic</th><th>Insufficient (n &lt; 3)</th><th>n/a</th><th>Thresholds failed</th><th>Refusal pins broken</th></tr></thead><tbody><tr><td>ocv</td><td>3</td><td>2</td><td>1</td><td>0</td><td>1</td><td>0</td><td>0</td><td>0</td></tr><tr><td>soc</td><td>2</td><td>2</td><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td><td>0</td></tr><tr><td>soh</td><td>1</td><td>0</td><td>0</td><td>1</td><td>0</td><td>0</td><td><span class="bad">soh.synthCoverage</span></td><td>0</td></tr></tbody></table></div>
+<div class="wrap"><table><thead><tr><th>Algorithm</th><th>Metrics</th><th>Regression pins (in-sample)</th><th>Evidence</th><th>Synthetic</th><th>Qualitative (not evidence)</th><th>Insufficient (n &lt; 3)</th><th>n/a</th><th>Thresholds failed</th><th>Refusal pins broken</th></tr></thead><tbody><tr><td>ocv</td><td>3</td><td>2</td><td>1</td><td>0</td><td>0</td><td>1</td><td>0</td><td>0</td><td>0</td></tr><tr><td>soc</td><td>2</td><td>2</td><td>0</td><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td><td>0</td></tr><tr><td>soh</td><td>1</td><td>0</td><td>0</td><td>1</td><td>0</td><td>0</td><td>0</td><td><span class="bad">soh.synthCoverage</span></td><td>0</td></tr></tbody></table></div>
 <h2>Metrics</h2>
 <h3>ocv</h3>
 <div class="wrap"><table><thead><tr><th>Id</th><th>Label</th><th>Value</th><th>95 % interval</th><th>Unit</th><th>n</th><th>Status</th><th>Threshold</th><th>Note</th></tr></thead><tbody><tr><td><code>ocv.cdrAnswers</code></td><td class="pin">regression pin (in-sample)</td><td>1</td><td>—</td><td>rests</td><td>2</td><td>insufficient</td><td></td><td></td></tr><tr><td><code>ocv.emaRms65m</code></td><td class="pin">regression pin (in-sample)</td><td>174.2</td><td>154 to 193</td><td>mV</td><td>13</td><td>ok</td><td></td><td></td></tr><tr><td><code>ocv.offsetLoo65m</code></td><td class="ev">evidence (loo)</td><td>38.100</td><td>—</td><td>mV</td><td>13</td><td>ok</td><td>&lt;= 39 met</td><td></td></tr></tbody></table></div>
@@ -279,6 +279,7 @@ exports[`render-report.mjs renders every section, labelled (snapshot): report.js
    "insufficient": 1,
    "metrics": 3,
    "notApplicable": 0,
+   "qualitative": 0,
    "refusalsBroken": [],
    "regressionPins": 2,
    "synthetic": 0,
@@ -290,6 +291,7 @@ exports[`render-report.mjs renders every section, labelled (snapshot): report.js
    "insufficient": 0,
    "metrics": 2,
    "notApplicable": 1,
+   "qualitative": 0,
    "refusalsBroken": [],
    "regressionPins": 2,
    "synthetic": 0,
@@ -301,6 +303,7 @@ exports[`render-report.mjs renders every section, labelled (snapshot): report.js
    "insufficient": 0,
    "metrics": 1,
    "notApplicable": 0,
+   "qualitative": 0,
    "refusalsBroken": [],
    "regressionPins": 0,
    "synthetic": 1,

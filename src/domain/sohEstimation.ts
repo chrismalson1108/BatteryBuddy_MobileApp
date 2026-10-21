@@ -26,7 +26,7 @@ import {
 } from './chemistry';
 import { MAX_OCV_SEED_AGE_S, MIN_REST_V } from './socEstimation';
 import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
-import { cdrCurveUncertainty, medianInterval, settlingBoundV, sohTerms, type SohTermArgs } from './bands';
+import { cdrCurveUncertainty, crankRTerms, medianInterval, settlingBoundV, sohTerms, type SohTermArgs } from './bands';
 import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { appSegment } from './firmwareTimeline';
 import { RESTART_R_BIAS, SOC_R_EFFECT } from './provenance';
@@ -442,6 +442,9 @@ export interface RestedAnchor {
    * SOH-5: seconds since the engine stopped when read; the settling bound is
    * taken at it. Absent: restedS stands for it (the board's rest clock, which
    * restarts at every 0.5 A load, so it is never longer than the true time).
+   * The store's pre-crank LOG anchors (lib/crankAnchors.ts) carry the log's
+   * parkedS here - time since the engine stop, B3.1's single rest clock - not
+   * the board's rest clock (B5.3 corrected this comment).
    */
   clockS?: number | null;
   /**
@@ -1042,15 +1045,20 @@ export interface SohResult {
    *  'rested'       the newest 10 rested starts of the newest segment (SOH-7, D13);
    *  'all-grade'    no rested figure, and the segment's measurement-grade
    *                 starts put the battery at or under the replace line
-   *                 (threshold / replace): shown "from restarts after a
-   *                 drive" so the soh_replace today's code raises is not lost
-   *                 (C2). 'watch' and 'good' are never taken from restarts;
+   *                 (threshold / replace): shown ALL_GRADE_CAPTION, "from
+   *                 measurement-grade starts, including starts not known to
+   *                 follow 8 h of rest", so the soh_replace today's code
+   *                 raises is not lost (C2). The set is every measurement-grade
+   *                 start of the segment, so it can hold 1-2 rested starts
+   *                 beside the restarts and the starts whose rest was not
+   *                 determined (733a #24-26: #21 and #23 are rested). 'watch'
+   *                 and 'good' are never taken from it;
    *  'unclassified' DEPRECATED: a caller that classified no crank's rest gets
    *                 every measurement-grade start, as before B3.3 (C4);
    *  null           no figure.
    */
   headlineSet: 'rested' | 'all-grade' | 'unclassified' | null;
-  /** The headline's caption, when it needs one ('from restarts after a drive'). */
+  /** The headline's caption, when it needs one (ALL_GRADE_CAPTION on 'all-grade'). */
   caption: string | null;
   /** SOH-8: the precision (rank) interval on health, capped at 1; null without a band. */
   precisionLo: number | null;
@@ -1257,7 +1265,7 @@ export function computeSoh(input: SohInput): SohResult {
     // subsets.all and `legacy` for the comparison row and B4.4's OR (D51).
     headline = subsets.all;
     headlineSet = 'all-grade';
-    caption = 'from restarts after a drive';
+    caption = ALL_GRADE_CAPTION;
   }
 
   const setNote = (s: SohSubset) => `${s.n} of ${HEADLINE_MEDIAN_N}`;
@@ -1290,7 +1298,7 @@ export function computeSoh(input: SohInput): SohResult {
   factors.push({
     label: 'Starts used',
     value: headlineSet === 'rested' ? `Overnight starts (8 h or more): ${setNote(headline)}`
-      : headlineSet === 'all-grade' ? `No 3 starts after 8 h of rest; ${setNote(headline)} measurement-grade starts, from restarts after a drive`
+      : headlineSet === 'all-grade' ? `No 3 starts after 8 h of rest; ${setNote(headline)} measurement-grade starts, ${NOT_RESTED_INCLUDED}`
         : `${setNote(headline)} measurement-grade starts (rest not classified)`,
     impact: 0,
     state: 'context',
@@ -1361,14 +1369,37 @@ export function computeSoh(input: SohInput): SohResult {
 export { SOC_R_EFFECT, RESTART_R_BIAS };
 
 /**
+ * The caption of the 'restarts' provisional source: every start whose rest class is not 'rested' - restarts after
+ * a drive AND starts whose rest was not determined ('unknown'). That source filters rested starts out, so "not
+ * known to follow 8 h of rest" is true of every start in it. B5.3: it read "from restarts after a drive", which
+ * was true of only the first kind (a conservative mislabel; no figure or band changes with the words).
+ */
+export const RESTARTS_CAPTION = 'from starts not known to follow 8 h of rest';
+
+/** What the C2 all-grade set holds besides its rested starts (the 'Starts used' factor and ALL_GRADE_CAPTION). */
+const NOT_RESTED_INCLUDED = 'including starts not known to follow 8 h of rest';
+
+/**
+ * The caption of the C2 all-grade headline (B5.3 review round 2). That set is EVERY measurement-grade start of
+ * the segment (subsets.all), taken only when fewer than 3 rested starts exist - so it can hold 1-2 rested starts
+ * as well as restarts and starts whose rest was not determined. RESTARTS_CAPTION ("from starts not known to
+ * follow 8 h of rest") claimed none of them was rested, false on 733a #24-26 (rested #21 and #23 are in the set).
+ * Under 3 rested starts out of 3 or more, at least one start in it is not known to be rested, so "including" is
+ * true whatever the mix. Words only: no figure, band or term changes.
+ */
+export const ALL_GRADE_CAPTION = `from measurement-grade starts, ${NOT_RESTED_INCLUDED}`;
+
+/**
  * A health figure to SHOW when computeSoh gives no band (SOH-12).
  *
  * ⚠️ PROVISIONAL, AND ONLY A FIGURE. It never sets a band, so it moves no
  * alert, no pill and no fleet order. Sources, in order, from the newest
  * capture segment only:
  *   1. 1-2 rested starts (or, for an unclassified caller, 1-2 usable starts):
- *      "N of 3 starts after 8 h of rest needed";
- *   2. measurement-grade restarts: "from restarts after a drive", with the
+ *      "N of 3 starts after 8 h of rest needed". No rank interval exists under
+ *      3 starts (medianInterval returns null), so lo/hi are null;
+ *   2. measurement-grade starts not known to follow 8 h of rest (restarts
+ *      after a drive, and rest class 'unknown'): RESTARTS_CAPTION, with the
  *      rank interval when there are 3 or more;
  *   0. the newest usable starts sit in an ambiguity window (segment 'null'):
  *      "recorded around a firmware update", no rank interval;
@@ -1398,7 +1429,13 @@ export interface ProvisionalSoh {
    * interval and the restart term (they read high). Segment-unknown source:
    * the reference terms without a rank interval, the restart term when any
    * member is classified and not rested, capped outside-validated-domain.
-   * null on 'rested-few' (its rank interval is shown as lo/hi).
+   * Rested-few source (B5.3, closing the OPEN_WORK E4 item "a 'rested-few'
+   * provisional health has no Qualified"; it was null, and the comment said
+   * its rank interval was shown as lo/hi, which medianInterval never gives
+   * under 3 starts): the reference terms without a rank interval, the
+   * per-crank resistance scatter in its place (r-repeat and r25-condition, a
+   * single start's, not divided by the root of n), and the cap few-starts
+   * (Rough at best); single-observation as well on one start (sohTerms).
    */
   q: Qualified | null;
   n: number;
@@ -1453,16 +1490,36 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       if (q0.value != null && !(q0.hi! > q0.lo!)) q0 = qualify('health_pct', null, terms0, caps0);
       return { ...f0, q: q0 };
     }
-    const rested = sohSubset(inSeg.filter((c) => !classified || c.restClass === 'rested'), ref, classified ? 'rested' : 'unclassified');
+    const restedMembers = inSeg.filter((c) => !classified || c.restClass === 'rested');
+    const rested = sohSubset(restedMembers, ref, classified ? 'rested' : 'unclassified');
     if (rested.n >= 1 && rested.n < MIN_CRANKS_FOR_A_BAND) {
-      return fig(rested, classified
+      const fr = fig(rested, classified
         ? `${rested.n} of ${MIN_CRANKS_FOR_A_BAND} starts after 8 h of rest needed`
         : `${rested.n} of ${MIN_CRANKS_FOR_A_BAND} starts needed`, 'rested-few', true);
+      if (!fr) return null;
+      // ⚠️ NO FIGURE WITHOUT ITS TIER (B5.3; B4.1's refusal). With 1-2 starts there is no rank interval, so the
+      // spread between starts stands in for it: one start's 1-sigma repeatability and condition scatter (health
+      // moves with R to first order), never divided by the root of n. Plus every reference term the headline
+      // carries, and the cap few-starts (Rough at best). A zero-width range is withheld, never shown as exact.
+      const usedR = rested.seqs.map((q) => restedMembers.find((c) => c.seq === q)?.tempC ?? null);
+      const tr = sohTerms({
+        precisionLo: fr.soh, precisionHi: fr.soh, value: fr.soh, basis: refInfo.basis,
+        ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+        crankTemps: usedR, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+      });
+      const spread: Term[] = crankRTerms(1).terms.map((x) => ({ ...x, lo: x.lo * fr.soh * 100, hi: x.hi * fr.soh * 100 }));
+      // B5.3 review round 2: the DEPRECATED unclassified path takes every usable start, restarts included, so its
+      // figure carries the one-sided restart term too (only ever widens; fleetHealth always classifies).
+      const termsR: Term[] = [...tr.terms.filter((x) => x.id !== 'soh-precision'), ...spread, ...(classified ? [] : [restartBiasTerm(fr.soh)])];
+      const capsR: Cap[] = [...new Set<Cap>([...tr.caps, 'few-starts'])];
+      let qr = qualify('health_pct', fr.soh * 100, termsR, capsR);
+      if (qr.value != null && !(qr.hi! > qr.lo!)) qr = qualify('health_pct', null, termsR, capsR);
+      return { ...fr, q: qr };
     }
     if (classified) {
       const restartCranks = inSeg.filter((c) => c.restClass !== 'rested');
       const restarts = sohSubset(restartCranks, ref, 'restarts');
-      const f = restarts.n >= 1 ? fig(restarts, 'from restarts after a drive', 'restarts', true) : null;
+      const f = restarts.n >= 1 ? fig(restarts, RESTARTS_CAPTION, 'restarts', true) : null;
       if (f) {
         // ⚠️ A FIGURE FROM RESTARTS READS HIGH (B3.3 review round 2): its
         // Qualified carries the reference terms, the rank interval when there
