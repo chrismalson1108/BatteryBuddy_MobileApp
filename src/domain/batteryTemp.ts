@@ -12,8 +12,10 @@
  * side by side only - never the input of a headline figure, an alert trigger or
  * a qualifier - until a case probe shows an RMS error under 3 °C over 20 or more
  * pairs (docs/DATA_REVIEW_2026-10-20.md section 8). __tests__/batteryTemp.test.ts
- * scans the headline, alert and qualifier modules for an import of this file,
- * and scans every string next to the value for a claim that it is measured.
+ * lets only the named side-by-side consumers import this file (an allow-list),
+ * checks that no headline, alert, qualifier or normalisation module reaches it
+ * through the import graph, and scans every string and JSX text in this file
+ * and its importers for a claim that the value is a battery temperature.
  *
  * WHERE τ = 3 h COMES FROM (an in-sample data fit, labelled as such; C35).
  * Over the 65 post-0.29 733a cranks with a measured temperature (#14-#78),
@@ -35,11 +37,13 @@
  * TEMP_ABSENT, TEMP_STUCK_REPORTED, INTERLEAVED, BENCH) ends the filter's
  * segment, and the estimate is null until LAG_MIN_HISTORY_S of contiguous valid
  * history has built up again. Nothing is substituted: no 25 °C, no last good
- * value, no board reading.
+ * value, no board reading. A row under CLOCK_UNRELIABLE is refused the same way
+ * (LAG_TIME_REFUSAL_KINDS): the filter integrates the time between rows, and
+ * those rows' times are known to be wrong.
  *
  * Pure: no database, no clock.
  */
-import { boardEpoch, DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
+import { boardEpoch, DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
 import * as frozenTemp from './frozenTemp';
 
 /** The filter's time constant, s (3 h). A data fit on one car (header). */
@@ -59,7 +63,11 @@ export const LAG_MAX_HOLD_S = 1800;
 /**
  * Board and lagged estimate within this many °C: "thermally settled". It
  * separates restarts (board − lag median +6.7 °C, cranks under 2 h after a
- * stop) from soaked starts (median −0.3 °C, 6 h or more) on 733a.
+ * stop) from soaked starts (median −0.3 °C, 6 h or more) on 733a - but not
+ * cleanly: only 12 of 16 soaked starts are within it (75 %, UNDER the plan's
+ * 80 % acceptance bar; the four are afternoon starts with the board at 39-45 °C
+ * and the lag at 32-38 °C). Kept at 5, not widened to pass; recorded in
+ * OPEN_WORK.md E4 for a decision. Display and export only.
  */
 export const SETTLED_GAP_C = 5;
 
@@ -71,7 +79,19 @@ export const SETTLED_GAP_C = 5;
 export const LAG_TEMP_LABEL = 'Board temperature lagged 3 h (estimate, unvalidated)';
 export const LAG_TEMP_CAPTION =
   'Engine-bay air at the monitor, smoothed over about 3 hours as a rough guide to how warm the battery itself may be. '
-  + 'Not measured at the battery, and not used in any other figure.';
+  + 'Not measured at the battery, and never used for a headline figure, an alert or a grade.';
+
+/**
+ * Kinds that refuse a row for the filter although their policy does not list
+ * 'temperature', because the filter's step depends on the time between rows.
+ * CLOCK_UNRELIABLE (purposes 'time', 'ocv', 'charge'; 7402's car period, whose
+ * sample times are not reliable) has no correction, so a dt taken across those
+ * rows is not the elapsed time. A tightening (B3.5 review). CLOCK_SHIFTED also
+ * excludes 'time' but is NOT here: it is a constant, known offset, so the board
+ * clock the rows are on keeps every dt exact, and a moment on the phone's clock
+ * is moved onto it through boardEpoch. INTERLEAVED already excludes 'temperature'.
+ */
+export const LAG_TIME_REFUSAL_KINDS: readonly DqKind[] = ['CLOCK_UNRELIABLE'];
 
 /** One logged row: the samples table's own shape (src/db SampleRow) is enough. */
 export interface LagRow {
@@ -100,7 +120,7 @@ export interface LagOpts {
 export type LagRefusal =
   /** No valid row at or before the moment. */
   | 'no-rows'
-  /** The moment itself is under an annotation excluding 'temperature'. */
+  /** The moment itself is under an annotation excluding 'temperature', or under one of LAG_TIME_REFUSAL_KINDS. */
   | 'excluded'
   /** The newest row with a temperature at or before the moment is refused by the validity layer. */
   | 'invalid-row'
@@ -147,11 +167,15 @@ export const B16_SEAM_ACTIVE = b16MarkRowValidity != null;
 
 const finite = (x: number | null | undefined): x is number => typeof x === 'number' && Number.isFinite(x);
 
-/** Disjoint, sorted [from, to] (inclusive; to may be Infinity) of the live annotations excluding 'temperature'. */
+/**
+ * Disjoint, sorted [from, to] (inclusive; to may be Infinity) of the live
+ * annotations that refuse a row for the filter: every kind excluding
+ * 'temperature', and LAG_TIME_REFUSAL_KINDS.
+ */
 function temperatureExclusions(anns: readonly DqAnnotation[], deviceId?: string): [number, number][] {
   const iv = anns
     .filter((a) => a.retracted_at == null && isDqKind(a.kind) && (deviceId == null || a.device_id === deviceId)
-      && DQ_POLICY[a.kind].purposes.includes('temperature') && finite(a.from_s))
+      && (DQ_POLICY[a.kind].purposes.includes('temperature') || LAG_TIME_REFUSAL_KINDS.includes(a.kind)) && finite(a.from_s))
     .map((a): [number, number] => [a.from_s, a.to_s == null ? Infinity : a.to_s])
     .sort((x, y) => x[0] - y[0]);
   const out: [number, number][] = [];
@@ -178,7 +202,8 @@ function inExclusions(ex: readonly [number, number][], t: number): boolean {
 /**
  * Per row (in the order given): is its temperature a measurement the filter may
  * take? False when the temperature is null or not finite, when a live
- * annotation excluding 'temperature' covers it, when B1.6's frozen-run verdict
+ * annotation excluding 'temperature' (or one of LAG_TIME_REFUSAL_KINDS) covers
+ * it, when B1.6's frozen-run verdict
  * refuses it (B16_SEAM_ACTIVE), or when `extra` refuses it.
  */
 export function rowTempValidity(
@@ -310,12 +335,17 @@ export function lagFromSeries(series: readonly LagPoint[], atS: number, anns: re
  * than LAG_MIN_HISTORY_S of it, the newest valid row more than LAG_MAX_HOLD_S
  * old, or the moment or the row before it refused by the validity layer. Never
  * a substituted value. Causal: only rows at or before `atS` are used.
+ *
+ * ⚠️ ONE CALL SORTS AND VALIDATES THE WHOLE LOG (about 80 ms on 733a's 87k rows
+ * in node, B3.5 review). For many moments - every crank of a battery (B3.3's
+ * method row, B4.2's crank column, B4.5's export) - build one lagTempSeries and
+ * read each moment with lagFromSeries; the answers are identical (tested).
  */
 export function lagTempAt(rows: readonly LagRow[], atS: number, anns: readonly DqAnnotation[] = [], opts: LagOpts = {}): number | null {
   return lagTempDetail(rows, atS, anns, opts).tempC;
 }
 
-/** lagTempAt with the reason for a refusal. */
+/** lagTempAt with the reason for a refusal (same cost note as lagTempAt). */
 export function lagTempDetail(rows: readonly LagRow[], atS: number, anns: readonly DqAnnotation[] = [], opts: LagOpts = {}): LagResult {
   if (!finite(atS)) return { tempC: null, refusal: 'no-rows' };
   return lagFromSeries(lagTempSeries(rows.filter((r) => r.epoch_s <= atS), anns, opts), atS, anns, opts);
@@ -390,10 +420,19 @@ export interface ReferenceCheck {
  * and paired with the estimate at that moment from the same validity layer as
  * everything else; a reading with no estimate is counted as refused, never
  * paired with a substitute.
+ *
+ * `opts.deviceId` is REQUIRED: the rows are one board's, so only that board's
+ * readings may be paired with them, and only through that board's clock
+ * shifts. Without it nothing is paired and meetsD50Bar is false - two boards'
+ * readings must never add up to the 20 pairs D50 asks for.
  */
 export function checkAgainstReferences(
-  rows: readonly LagRow[], refs: readonly CaseReading[], anns: readonly DqAnnotation[] = [], opts: LagOpts = {},
+  rows: readonly LagRow[], refs: readonly CaseReading[], anns: readonly DqAnnotation[], opts: LagOpts & { deviceId: string },
 ): ReferenceCheck {
+  const deviceId = opts?.deviceId;
+  if (typeof deviceId !== 'string' || deviceId === '') {
+    return { pairs: [], refused: {}, rmsC: null, biasC: null, boardRmsC: null, hotRestarts: 0, settled: 0, meetsD50Bar: false };
+  }
   const series = lagTempSeries(rows, anns, opts);
   const boardSeries = rows.filter((r) => finite(r.epoch_s)).slice().sort((a, b) => a.epoch_s - b.epoch_s);
   const boardValid = rowTempValidity(boardSeries, anns, opts.deviceId, opts.extraValidity);
@@ -409,9 +448,9 @@ export function checkAgainstReferences(
   const pairs: ReferencePair[] = [];
   const refused: Partial<Record<LagRefusal, number>> = {};
   for (const ref of refs) {
-    if (opts.deviceId != null && ref.device_id !== opts.deviceId) continue;
+    if (ref.device_id !== deviceId) continue;
     if (!finite(ref.case_c) || !finite(ref.epoch_s)) continue;
-    const atS = opts.deviceId != null ? boardEpoch(anns, opts.deviceId, ref.epoch_s) : ref.epoch_s;
+    const atS = boardEpoch(anns, deviceId, ref.epoch_s);
     const lag = lagFromSeries(series, atS, anns, opts);
     if (lag.refusal != null) { refused[lag.refusal] = (refused[lag.refusal] ?? 0) + 1; continue; }
     const boardC = boardAt(atS);

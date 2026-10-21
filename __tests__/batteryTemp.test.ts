@@ -23,10 +23,11 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import * as ts from 'typescript';
 import { Chemistry } from '../src/device/contract';
 import {
   B16_SEAM_ACTIVE, BATTERY_TAU_S, LAG_MAX_HOLD_S, LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION,
-  LAG_TEMP_LABEL, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS, PROBE_MIN_PAIRS, SETTLED_GAP_C, checkAgainstReferences,
+  LAG_TEMP_LABEL, LAG_TIME_REFUSAL_KINDS, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS, PROBE_MIN_PAIRS, SETTLED_GAP_C, checkAgainstReferences,
   lagFromSeries, lagTempAt, lagTempDetail, lagTempSeries, rowTempValidity, thermallySettled, type CaseReading, type LagRow,
 } from '../src/domain/batteryTemp';
 import {
@@ -68,6 +69,8 @@ describe('constants (plan B3.5)', () => {
     expect(LAG_RESTART_GAP_S).toBe(21600);
     expect(SETTLED_GAP_C).toBe(5);
     expect(LAG_MAX_HOLD_S).toBe(1800);
+    // A tightening from the B3.5 review: the filter integrates dt, so rows whose times are known wrong refuse.
+    expect(LAG_TIME_REFUSAL_KINDS).toEqual(['CLOCK_UNRELIABLE']);
   });
 });
 
@@ -198,10 +201,15 @@ describe('refusals: a temperature the validity layer refuses is never fed in, ne
     expect(lagTempSeries(rows, anns).filter((p) => p.epoch_s >= frozenFrom && p.lagC != null)).toEqual([]);
   });
 
-  it('every kind whose policy excludes temperature refuses; kinds that do not, do not', () => {
+  it('every kind whose policy excludes temperature refuses, and CLOCK_UNRELIABLE; the other kinds do not', () => {
     const tempKinds: DqKind[] = ['TEMP_FROZEN', 'TEMP_INVALID', 'BOOT_BURST', 'INTERLEAVED', 'BENCH', 'TEMP_STUCK_REPORTED', 'TEMP_ABSENT'];
     for (const k of tempKinds) expect([k, lagTempAt(rows, frozenTo + H, [ann(k, frozenFrom, frozenTo)])]).toEqual([k, null]);
-    const otherKinds: DqKind[] = ['RAIL', 'CLOCK_SHIFTED', 'MULTISTREAM_WINDOW', 'GROUND_TEST', 'INSTALL_CHANGE', 'EARLY_FW_ERA', 'CLOCK_UNRELIABLE'];
+    // CLOCK_UNRELIABLE excludes 'time', not 'temperature', and still refuses: the filter's step is e^(−dt/τ), and
+    // those rows' dt is not the elapsed time (B3.5 review; a tightening). Inside it the moment is 'excluded'.
+    expect(lagTempAt(rows, frozenTo + H, [ann('CLOCK_UNRELIABLE', frozenFrom, frozenTo)])).toBeNull();
+    expect(lagTempDetail(rows, frozenFrom + H, [ann('CLOCK_UNRELIABLE', frozenFrom, frozenTo)]).refusal).toBe('excluded');
+    // CLOCK_SHIFTED (a constant, known offset: every dt on the board clock is exact) does not.
+    const otherKinds: DqKind[] = ['RAIL', 'CLOCK_SHIFTED', 'MULTISTREAM_WINDOW', 'GROUND_TEST', 'INSTALL_CHANGE', 'EARLY_FW_ERA'];
     for (const k of otherKinds) expect([k, lagTempAt(rows, frozenTo + H, [ann(k, frozenFrom, frozenTo)])]).toEqual([k, lagTempAt(rows, frozenTo + H)]);
   });
 
@@ -290,6 +298,21 @@ describe('the B1.6 seam', () => {
     expect(B16_SEAM_ACTIVE).toBe(b16);
   });
 
+  it('the seam cannot go quietly dead: once B1.6\'s other exports are here, markRowValidity must be too', () => {
+    // If B1.6 lands with the export renamed, B16_SEAM_ACTIVE would turn false, the conditional test below would
+    // skip, and the frozen-run refusal without an annotation would stay off on a green suite. B1.6 adds
+    // frozenRuns, judgedRows and FROZEN_PARKED_RUN_S in the same file; any of them present means B1.6 is merged.
+    // When it is, replace the run-time lookup with a plain import and make the conditional test unconditional.
+    const ft = frozenTemp as unknown as Record<string, unknown>;
+    const b16Landed = ['frozenRuns', 'judgedRows', 'FROZEN_PARKED_RUN_S'].some((k) => k in ft);
+    if (b16Landed) {
+      expect(typeof ft.markRowValidity).toBe('function');
+      expect(B16_SEAM_ACTIVE).toBe(true);
+    } else {
+      expect(B16_SEAM_ACTIVE).toBe(false);
+    }
+  });
+
   // A working sensor for 8 h, then 4 h of exactly 19.63 °C parked, with no annotation at all.
   const rows = [
     ...series(T0, T0 + 8 * H, 60, moving),
@@ -363,6 +386,24 @@ describe('the probe check (D50): the estimate against hand-taken case readings',
     expect(early.meetsD50Bar).toBe(false);
   });
 
+  it('only the named board\'s readings are paired; with no board named nothing is (never two boards\' readings toward 20)', () => {
+    const mine = readings(all, 1);
+    const theirs = mine.map((r) => ({ ...r, device_id: 'ffffffffffff' }));
+    const r = checkAgainstReferences(rows, [...mine.slice(0, 10), ...theirs.slice(0, 12)], [], { deviceId: DEV });
+    expect(r.pairs.length).toBe(10);
+    expect(r.meetsD50Bar).toBe(false);
+    // A JavaScript caller (or a cast) that omits the board gets nothing paired, not every board's readings.
+    const none = checkAgainstReferences(rows, mine, [], {} as unknown as { deviceId: string });
+    expect(none.pairs).toEqual([]);
+    expect(none.rmsC).toBeNull();
+    expect(none.meetsD50Bar).toBe(false);
+    expect(checkAgainstReferences(rows, mine, [], { deviceId: '' }).pairs).toEqual([]);
+    // Another board's clock shift does not move this board's readings.
+    const otherShift = ann('CLOCK_SHIFTED', T0, T0 + 24 * H, { device_id: 'ffffffffffff', params: { offset_s: 261 } });
+    const s = checkAgainstReferences(rows, [{ device_id: DEV, epoch_s: T0 + 12.5 * H, case_c: 30 }], [otherShift], { deviceId: DEV });
+    expect(s.pairs.map((p) => p.atS)).toEqual([T0 + 12.5 * H]);
+  });
+
   it('a reading on the phone\'s clock is moved onto the board\'s through CLOCK_SHIFTED', () => {
     const shift = ann('CLOCK_SHIFTED', T0 + 10 * H, T0 + 14 * H, { params: { offset_s: 261 } });
     const r = checkAgainstReferences(rows, [{ device_id: DEV, epoch_s: T0 + 12.5 * H, case_c: 30 }], [shift], { deviceId: DEV });
@@ -376,68 +417,169 @@ describe('the probe check (D50): the estimate against hand-taken case readings',
 describe('labels and use (D50: side by side only)', () => {
   const ROOT = path.resolve(__dirname, '..');
   const SRC = path.join(ROOT, 'src');
+  const LAG = path.join(SRC, 'domain', 'batteryTemp.ts');
+  const rel = (f: string) => path.relative(ROOT, f).split(path.sep).join('/');
   const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const p = path.join(dir, e.name);
-    return e.isDirectory() ? walk(p) : /\.(ts|tsx)$/.test(e.name) ? [p] : [];
+    return e.isDirectory() ? walk(p) : /\.(ts|tsx)$/.test(e.name) && !/\.d\.ts$/.test(e.name) ? [p] : [];
   });
-  const IMPORTS_LAG = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"][^'"]*\/batteryTemp['"]/;
 
-  /** The string literals of a TS source, comments removed. */
-  function stringLiterals(src: string): string[] {
-    const out: string[] = [];
-    let i = 0;
-    while (i < src.length) {
-      const c = src[i];
-      const n = src[i + 1];
-      if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
-      if (c === '/' && n === '*') { i = src.indexOf('*/', i + 2); if (i < 0) break; i += 2; continue; }
-      if (c === '"' || c === "'" || c === '`') {
-        let j = i + 1;
-        let s = '';
-        while (j < src.length && src[j] !== c) { if (src[j] === '\\') { s += src[j + 1]; j += 2; continue; } s += src[j]; j++; }
-        out.push(s);
-        i = j + 1;
-        continue;
+  /**
+   * One parse of a TS/TSX source with the compiler itself (no hand-rolled tokenizer: an apostrophe in JSX text,
+   * a regex literal or a comment cannot derail it).
+   * - texts: what a reader could see - every string literal, template literal (spans joined by '${}') and JSX
+   *   text (an element's text children joined, each {expression} a space). MODULE SPECIFIERS ARE NOT TEXT:
+   *   './batteryTemp' in an import, export, require() or import() is a path, not a label.
+   * - specifiers: those module specifiers, for the import graph.
+   */
+  function parseSource(src: string, fileName: string): { texts: string[]; specifiers: string[] } {
+    const sf = ts.createSourceFile(fileName, src, ts.ScriptTarget.Latest, true, /\.tsx$/.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const texts: string[] = [];
+    const specifiers: string[] = [];
+    const isSpecifier = (n: ts.Node): boolean => {
+      const p = n.parent;
+      if (!p) return false;
+      if ((ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) && p.moduleSpecifier === n) return true;
+      if (ts.isExternalModuleReference(p)) return true;
+      if (ts.isLiteralTypeNode(p) && p.parent != null && ts.isImportTypeNode(p.parent)) return true;
+      return ts.isCallExpression(p) && p.arguments[0] === n
+        && (p.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(p.expression) && p.expression.text === 'require'));
+    };
+    const jsxText = (children: ts.NodeArray<ts.JsxChild>) => children
+      .map((c) => (ts.isJsxText(c) ? c.text : ' '))
+      .join('').replace(/\s+/g, ' ').trim();
+    const visit = (n: ts.Node): void => {
+      if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) {
+        if (isSpecifier(n)) specifiers.push(n.text); else texts.push(n.text);
+      } else if (ts.isTemplateExpression(n)) {
+        texts.push([n.head.text, ...n.templateSpans.map((sp) => sp.literal.text)].join('${}'));
+      } else if (ts.isJsxElement(n) || ts.isJsxFragment(n)) {
+        const t = jsxText(n.children);
+        if (t) texts.push(t);
       }
-      i++;
-    }
-    return out;
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    return { texts, specifiers };
   }
 
-  it('the string scanner finds strings and skips comments', () => {
-    expect(stringLiterals("// 'battery temperature'\nconst a = 'x'; /* \"y\" */ const b = `z ${1}`;")).toEqual(['x', 'z ${1}']);
+  const CALLS_IT_BATTERY_TEMP = /battery[\s_-]*temp/i;
+  /** Only an explicit negation of the claim excuses a string - not any string that happens to contain "not". */
+  const NEGATIONS = [/\bnot (a |the )?(measured )?battery[\s_-]*temp/i, /\bnot measured at the battery\b/i];
+  const labelOffenders = (src: string, fileName: string): string[] => parseSource(src, fileName).texts
+    .filter((s) => CALLS_IT_BATTERY_TEMP.test(s) && !NEGATIONS.some((re) => re.test(s)));
+
+  /** Resolve a specifier from `from` to a file under src, or null (a package, or not found). */
+  function resolve(from: string, spec: string): string | null {
+    let base: string;
+    if (spec.startsWith('@/')) base = path.join(SRC, spec.slice(2));
+    else if (spec.startsWith('.')) base = path.resolve(path.dirname(from), spec);
+    else return null;
+    for (const c of [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
+      if (fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+    }
+    return null;
+  }
+
+  const files = walk(SRC);
+  const graph = new Map<string, Set<string>>(files.map((f) => {
+    const out = new Set<string>();
+    for (const sp of parseSource(fs.readFileSync(f, 'utf8'), f).specifiers) { const r = resolve(f, sp); if (r) out.add(r); }
+    return [f, out];
+  }));
+  /** A shortest import path from `from` to `to`, or null. */
+  function importPath(from: string, to: string): string[] | null {
+    const prev = new Map<string, string | null>([[from, null]]);
+    const queue = [from];
+    while (queue.length) {
+      const x = queue.shift()!;
+      if (x === to) { const p: string[] = []; for (let y: string | null = x; y != null; y = prev.get(y)!) p.unshift(rel(y)); return p; }
+      for (const y of graph.get(x) ?? []) if (!prev.has(y)) { prev.set(y, x); queue.push(y); }
+    }
+    return null;
+  }
+
+  it('the scanner: strings, template literals and JSX text are text; comments and module specifiers are not', () => {
+    expect(parseSource("// 'battery temperature'\nconst a = 'x'; /* \"y\" */ const b = `z ${1} w`;", 'a.ts').texts).toEqual(['x', 'z ${} w']);
+    const imp = [
+      "import { lagTempAt } from '../domain/batteryTemp';", 'import * as B from "./batteryTemp";',
+      "export { thermallySettled } from './batteryTemp';", "const m = require('../domain/batteryTemp');",
+      "const n = import('@/domain/batteryTemp');", "import './batteryTemp';",
+    ].join('\n');
+    const p = parseSource(imp, 'b.ts');
+    expect(p.texts).toEqual([]);
+    expect(p.specifiers).toEqual(['../domain/batteryTemp', './batteryTemp', './batteryTemp', '../domain/batteryTemp', '@/domain/batteryTemp', './batteryTemp']);
+    expect(parseSource("const el = <Text>Don't {x} panic</Text>; const s = 'after';", 'c.tsx').texts).toEqual(["Don't panic", 'after']);
   });
 
-  it('no string in this module, or in any module that imports it, calls the value a battery temperature', () => {
-    const files = [path.join(SRC, 'domain', 'batteryTemp.ts'), ...walk(SRC).filter((f) => IMPORTS_LAG.test(fs.readFileSync(f, 'utf8')))];
-    const offenders = files.flatMap((f) => stringLiterals(fs.readFileSync(f, 'utf8'))
-      .filter((s) => /battery[\s_-]*temp/i.test(s) && !/\bnot\b/i.test(s))
-      .map((s) => `${path.relative(ROOT, f)}: ${s}`));
+  it('the label check: a legitimate consumer passes; a mislabel in a string, in JSX text or behind "(not validated)" fails', () => {
+    // B3.3's planned method row: imports the module and labels the value honestly.
+    const consumer = [
+      "import { lagTempAt } from '../domain/batteryTemp';",
+      "import * as batteryTemp from './batteryTemp';",
+      "export const LABEL = 'R25 on lagged board temperature (3 h), estimate';",
+      "export const CAPTION = 'unvalidated against a battery-case sensor';",
+      'export const f = (rows: never[]) => batteryTemp.lagTempAt(rows, 0) ?? lagTempAt(rows, 0);',
+    ].join('\n');
+    expect(labelOffenders(consumer, 'src/domain/methodsSoh.ts')).toEqual([]);
+    expect(labelOffenders('const el = <Text>Battery temperature {v}</Text>;', 'x.tsx')).toEqual(['Battery temperature']);
+    expect(labelOffenders("const el = <Caption>It's the battery temp: {v} °C</Caption>;", 'x.tsx')).toEqual(["It's the battery temp: °C"]);
+    expect(labelOffenders("const s = 'Battery temperature (not validated)';", 'x.ts')).toEqual(['Battery temperature (not validated)']);
+    expect(labelOffenders('const el = <Text accessibilityLabel="battery_temp">{v}</Text>;', 'x.tsx')).toEqual(['battery_temp']);
+    expect(labelOffenders('const s = `Battery temp ${v} °C`;', 'x.ts')).toEqual(['Battery temp ${} °C']);
+    // Explicit negations are allowed.
+    expect(labelOffenders("const s = 'An estimate, not a measured battery temperature';", 'x.ts')).toEqual([]);
+    expect(labelOffenders("const s = 'Smoothed board air, not measured at the battery';", 'x.ts')).toEqual([]);
+  });
+
+  it('no string or JSX text in this module, or in any module that imports it, calls the value a battery temperature', () => {
+    const importers = files.filter((f) => graph.get(f)!.has(LAG));
+    const offenders = [LAG, ...importers].flatMap((f) => labelOffenders(fs.readFileSync(f, 'utf8'), f).map((s) => `${rel(f)}: ${s}`));
     expect(offenders).toEqual([]);
     expect(LAG_TEMP_LABEL).toMatch(/estimate/i);
     expect(LAG_TEMP_LABEL).toMatch(/board/i);
     expect(LAG_TEMP_CAPTION).toMatch(/not measured at the battery/i);
+    expect(LAG_TEMP_CAPTION).toMatch(/never used for a headline figure, an alert or a grade/i);
   });
 
-  it('no headline, alert, qualifier or normalisation module imports it', () => {
-    // D50 / plan B3.5 refusals: never a normalisation input for the headline, an alert trigger or a
-    // qualifier input. B3.3's side-by-side method row lives in methodsSoh.ts, which is not on this list.
-    const forbidden = [
-      'src/domain/alerts.ts', 'src/domain/qualifier.ts', 'src/domain/bands.ts', 'src/domain/provenance.ts',
-      'src/domain/socEstimation.ts', 'src/domain/sohEstimation.ts', 'src/domain/chemistry.ts',
-      'src/domain/crankAdmission.ts', 'src/domain/estimation.ts', 'src/state/fleetHealth.ts', 'src/state/fleetCharge.ts',
-    ];
-    const offenders = forbidden.filter((f) => fs.existsSync(path.join(ROOT, f)) && IMPORTS_LAG.test(fs.readFileSync(path.join(ROOT, f), 'utf8')));
-    expect(offenders).toEqual([]);
-    // The scan is live: at least most of these files exist on this checkout.
-    expect(forbidden.filter((f) => fs.existsSync(path.join(ROOT, f))).length).toBeGreaterThanOrEqual(9);
+  /**
+   * D50 / plan B3.5 refusals: never a normalisation input for the headline, an alert trigger or a qualifier
+   * input. An ALLOW-LIST of the side-by-side consumers the plan names: B3.3's method row (methodsSoh.ts), B4.2's
+   * history logic and crank screen, B4.5's export, B4.3's Diagnostics reference entry. Any other importer fails
+   * here and has to be argued for in review by adding it.
+   */
+  const ALLOWED_IMPORTERS = [
+    'src/domain/methodsSoh.ts', 'src/domain/history.ts', 'src/app/crank/[id].tsx', 'src/domain/exportBuilder.ts', 'src/app/diagnostics.tsx',
+  ];
+  /** Modules that compute or carry the headline charge or health, an alert, a grade or a qualifier. */
+  const NEVER_REACHES = [
+    'src/domain/alerts.ts', 'src/domain/qualifier.ts', 'src/domain/bands.ts', 'src/domain/provenance.ts',
+    'src/domain/socEstimation.ts', 'src/domain/sohEstimation.ts', 'src/domain/chemistry.ts', 'src/domain/crankAdmission.ts',
+    'src/domain/estimation.ts', 'src/domain/restReadings.ts', 'src/domain/methodsSoc.ts', 'src/domain/ocvFit.ts',
+    'src/domain/parasitic.ts', 'src/domain/crankQuality.ts', 'src/state/store.ts', 'src/state/fleetHealth.ts', 'src/state/fleetCharge.ts',
+  ];
+
+  it('only the named side-by-side consumers import it (allow-list)', () => {
+    const importers = files.filter((f) => graph.get(f)!.has(LAG)).map(rel);
+    expect(importers.filter((f) => !ALLOWED_IMPORTERS.includes(f))).toEqual([]);
   });
 
-  it('the import pattern catches the forms used in this repo', () => {
-    for (const s of ["import { lagTempAt } from '../domain/batteryTemp';", 'import * as B from "./batteryTemp";', "const m = require('../domain/batteryTemp');"]) {
-      expect(IMPORTS_LAG.test(s)).toBe(true);
-    }
-    expect(IMPORTS_LAG.test("import { x } from './batteryTempNotes';")).toBe(false);
+  it('no headline, alert, grade, qualifier or normalisation module reaches it, directly or through any chain of imports', () => {
+    const present = NEVER_REACHES.filter((f) => fs.existsSync(path.join(ROOT, f)));
+    // The scan is live: these files exist on this checkout.
+    expect(present.length).toBeGreaterThanOrEqual(15);
+    const reaches = present.map((f) => importPath(path.join(ROOT, f), LAG)).filter((p): p is string[] => p != null).map((p) => p.join(' -> '));
+    expect(reaches).toEqual([]);
+  });
+
+  it('the import graph is live: it resolves relative, @/ and index imports this repo uses', () => {
+    // methods.ts is the barrel of the method rows; it imports methodsSoh.
+    expect(graph.get(path.join(SRC, 'domain', 'methods.ts'))!.has(path.join(SRC, 'domain', 'methodsSoh.ts'))).toBe(true);
+    expect(importPath(path.join(SRC, 'domain', 'methods.ts'), path.join(SRC, 'domain', 'methodsSoh.ts'))).toEqual(['src/domain/methods.ts', 'src/domain/methodsSoh.ts']);
+    expect(resolve(path.join(SRC, 'app', 'x.tsx'), '@/domain/batteryTemp')).toBe(LAG);
+    expect(resolve(path.join(SRC, 'domain', 'x.ts'), './batteryTemp')).toBe(LAG);
+    expect(resolve(path.join(SRC, 'domain', 'x.ts'), './batteryTempNotes')).toBeNull();
+    expect(resolve(path.join(SRC, 'domain', 'x.ts'), 'react')).toBeNull();
   });
 });
 
@@ -445,8 +587,14 @@ describe('labels and use (D50: side by side only)', () => {
 
 /**
  * Real data: 733a, the committed B1.1 fixture, on the BOARD clock with the app's own seeded annotations
- * (KNOWN_ANNOTATIONS + KNOWN_CONTINUATIONS for 733a) - what a phone holding this log would compute. The
- * rows carry temp_raw (the logged value, stuck or not), so every refusal comes from the validity layer.
+ * (KNOWN_ANNOTATIONS + KNOWN_CONTINUATIONS for 733a). The rows carry temp_raw (the logged value, stuck or not),
+ * so every refusal comes from the validity layer.
+ *
+ * ⚠️ MOST BLOCKS BELOW RUN ON THE KEPT ROWS (keptSamples), the derivation's own input - NOT the whole log a
+ * phone holds. The fixture drops 227 rows before this (the INTERLEAVED old stream and BENCH); a phone holds
+ * them. The block 'the whole log a phone holds' runs on every row (fx.samples): all 227 are refused by the
+ * validity layer, their refusals restart the filter, and crank #20 is refused there ('history') although it
+ * has a value on the kept rows. Every difference is in the stricter direction (refusals only added).
  */
 describe('real data, 733a (B1.1 fixture)', () => {
   const name = fixtureNames().find((n) => n.includes('441d644f733a'));
@@ -480,6 +628,35 @@ describe('real data, 733a (B1.1 fixture)', () => {
     const firstAfter = ser3.find((p) => p.epoch_s > (burst.to_s as number) && p.lagC != null);
     // Either the freeze arrives first (no value at all) or the value waits 2τ.
     if (firstAfter) expect(firstAfter.epoch_s - (burst.to_s as number)).toBeGreaterThanOrEqual(LAG_MIN_HISTORY_S);
+  });
+
+  it('the whole log a phone holds (every row, not only the kept ones): the 227 dropped rows are all refused, and refusals only add', () => {
+    const keptSet = new Set(kept);
+    const full: LagRow[] = fx.samples.map((s) => ({ epoch_s: s.board_epoch_s, temp_c: s.temp_raw, volts: s.volts }));
+    const dropped = fx.samples.map((s, i) => (keptSet.has(s) ? -1 : i)).filter((i) => i >= 0);
+    expect(dropped.length).toBe(227);
+    expect(dropped.every((i) => full[i].temp_c != null)).toBe(true);      // each carries a reading...
+    const v = rowTempValidity(full, anns, dev);
+    expect(dropped.filter((i) => v[i])).toEqual([]);                      // ...and every one is refused
+    const serFull = lagTempSeries(full, anns, opts);
+    // The field-fault refusal holds on the whole log.
+    expect(serFull.filter((p) => p.epoch_s >= FREEZE_FROM && p.lagC != null)).toEqual([]);
+    // Cranks #14-#78 two minutes before the crank (as the 65-crank block reads them): refusals only add.
+    const changed: string[] = [];
+    let moved = 0;
+    let maxMove = 0;
+    for (const c of fx.cranks.filter((k) => k.seq >= 14 && k.seq <= 78)) {
+      const t = (c.row.epoch_s as number) - 120;
+      const a = lagFromSeries(ser3, t, anns, opts);
+      const b = lagFromSeries(serFull, t, anns, opts);
+      if (a.refusal !== b.refusal) changed.push(`#${c.seq} ${a.refusal ?? 'value'} -> ${b.refusal ?? 'value'}`);
+      expect([c.seq, a.refusal != null && b.refusal == null]).toEqual([c.seq, false]);   // never un-refused
+      if (a.tempC != null && b.tempC != null && Math.abs(a.tempC - b.tempC) > 1e-9) { moved++; maxMove = Math.max(maxMove, Math.abs(a.tempC - b.tempC)); }
+    }
+    expect(changed).toEqual(['#20 value -> history']);
+    // In-sample regression pin: 18 other cranks read a restarted segment, at most 0.21 °C away.
+    expect(moved).toBe(18);
+    expect(Number(maxMove.toFixed(2))).toBe(0.21);
   });
 
   /* ---------------------------------------------------------------- the 65 cranks */
