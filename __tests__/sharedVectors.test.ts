@@ -17,6 +17,8 @@ import { boardVerdict, ocvExtrapolate, type Verdict } from '../src/domain/restRe
 import { internalResistance } from '../src/domain/sohEstimation';
 import { frozenRunAround, frozenRuns, ocvTempValid, FROZEN_PARKED_RUN_S, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
 import { deriveTrips } from '../src/domain/trips';
+import { emptyPhoneCount, initialSocState, stepSoc, type SocState } from '../src/domain/socEstimation';
+import { Chemistry } from '../src/device/contract';
 import { canonicalSha, FILES, FORMATS, fromF32hex } from '../test-support/backtest/sharedCanon';
 import { loadFixture, readManifest } from '../test-support/backtest/load';
 import { tempFrom16 } from '../test-support/backtest/bbfxCodec';
@@ -584,9 +586,43 @@ describe('railSliceVectors: true 10-18 02:56:30-02:58:30Z', () => {
     }
   });
 
-  // socEstimation.stepSoc has no data-quality input today: fed these rows raw it would count the two +1200 A
-  // rows. The exclusion belongs to the algorithm packages (B1.3's DQ_POLICY, B3.2's counter), not to a test.
-  it.todo('socEstimation.stepSoc counts 0 A.s over the rail slice (when B3.2 gives it the DQ policy)');
+  // B3.2: the phone's SOC-7 count (socEstimation PhoneCount) takes the plan 4.2 'charge' verdict per sample
+  // (SocStepInput.chargeExcluded, which the store sets from the live annotations) and refuses on its own any
+  // sample the current guard refuses (plausibility.ts, B4.7's rules). Over the slice it adds 0 A.s: the two
+  // +1200 A rows are refused by the guard alone, and the rest by their 'charge'-purpose bits.
+  it('socEstimation.stepSoc: the phone count adds 0 A.s over the rail slice (B3.2; in-sample regression pin)', () => {
+    const chargeBits = Object.values(RAIL.policy as Record<string, { bit: number; excludedFrom: string[] }>)
+      .filter((p) => p.bit != null && p.excludedFrom.includes('charge')).reduce((m, p) => m | p.bit, 0);
+    const anchoredCount = (soc: number) => ({
+      ...emptyPhoneCount(), soc, anchored: true, anchorKind: 'rested12h' as const, anchorEpochS: rows[0].t - 3600,
+      anchorParkedS: 43200, anchorTempC: 20, anchorTempValid: true, anchorVoltsCalibrated: false, anchorVolts: 12.65, anchorSoc: soc,
+    });
+    const run = (excludedFor: (r: (typeof rows)[number]) => boolean) => {
+      let s: SocState = { ...initialSocState(0.8, 0.9, true), count: anchoredCount(0.8) };
+      for (let k = 1; k < rows.length; k++) {
+        const r = rows[k - 1];
+        s = stepSoc(s, {
+          volts: r.mv / 1000, amps: r.da / 10, tempC: 20, tempValid: true, dtSeconds: rows[k].t - r.t, chemistry: Chemistry.Flooded,
+          capacityAh: 50, counterCapacityAh: 50, chargeExcluded: excludedFor(r), shuntMicroOhm: null, nowS: r.t,
+        });
+      }
+      return s.count!;
+    };
+    const honoured = run((r) => (r.dq & chargeBits) !== 0);
+    expect(honoured.soc).toBe(0.8);
+    expect(honoured.chargeAh + honoured.dischargeAh).toBe(0);
+    expect(honoured.refusedS).toBe(rows[rows.length - 1].t - rows[0].t);
+    // The guard alone (no annotation): the two +1200 A rows add nothing; the boot-burst rows' -0.1..-0.3 A
+    // are real-looking current and are integrated (their exclusion is the annotation's job).
+    const guardOnly = run(() => false);
+    expect(guardOnly.chargeAh).toBe(0);
+    expect(guardOnly.dischargeAh).toBeGreaterThan(0);
+    expect(guardOnly.dischargeAh).toBeLessThan(0.01);
+    expect(guardOnly.refusedS).toBe((rows[1].t - rows[0].t) + (rows[3].t - rows[2].t));
+    // And the counterfactual the old todo described: with no guard (a row the guard accepted) the +1200 A
+    // row alone would add 1200 A x 9 s = 3.0 Ah.
+    expect(1200 * (rows[1].t - rows[0].t) / 3600).toBeCloseTo(3.0, 1);
+  });
 });
 
 describe('the shared verdict words are the app\'s own', () => {

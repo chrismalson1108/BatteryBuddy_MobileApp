@@ -9,7 +9,7 @@ import { isImpossibleVoltage } from '../domain/impossibleReading';
 import { SCENARIOS, type SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import {
-  CAR_STATE_LABEL, CarState, Command, DEVICE_WAVEFORM_SLOTS, OcvMethod, TFlag, WifiState,
+  CAR_STATE_LABEL, CarState, Chemistry, Command, DEVICE_WAVEFORM_SLOTS, OcvMethod, TFlag, WifiState,
   type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState,
 } from '../device/contract';
 import { ContractError } from '../device/codec';
@@ -20,7 +20,7 @@ import { currentCaveat, fmtChargeAh, offsetSentence, zeroDriftCaveat } from '../
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { liveTempGate, type LiveTempGate } from '../lib/tempHealth';
 import {
-  appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, invalidStretchSince,
+  appCountFigure, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, invalidStretchSince,
   netChargeCaveatText, ocvTierText,
   parseLocalDateTime, replaceReferencePrompt, rinJumpLine, sameMomentReference, setupChangeAnnotation, setupChangeText,
   setupKindSpec, tempReferenceFromInput, zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
@@ -29,6 +29,8 @@ import {
 // the lagged estimate is display-only and must never reach a headline.
 import { checkAgainstReferences, LAG_TEMP_LABEL, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS, PROBE_MIN_PAIRS, type ReferenceCheck } from '../domain/batteryTemp';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
+import { phoneCountQualified, withheldCharge } from '../domain/socCharge';
+import { isChemistry } from '../domain/chemistry';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -86,10 +88,14 @@ export default function DiagnosticsScreen() {
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
   // the whole store, so this screen re-rendered on every unrelated write as
   // well as on the 2 Hz telemetry it actually shows.
-  const { transport, telemetry, liveSoc, connection, activeDeviceId, sendCommand, syncing,
+  const { transport, telemetry, liveSoc, connection, activeDeviceId, countSummary, sendCommand, syncing,
           simStartEngine, simSetScenario, simAdvanceHours, simSetTimeScale } = useApp(useShallow((s) => ({
     transport: s.transport, telemetry: s.telemetry, liveSoc: s.liveSoc, connection: s.connection,
     activeDeviceId: s.activeDeviceId,
+    // The fleet summary of the vehicle this board is on (its battery and the
+    // board's calibration), for App SoC's qualifier (B3.2 x B4.3). Matched by
+    // device, never by vehicle alone, so another board's battery is never used.
+    countSummary: s.fleet.find((f) => s.activeDeviceId != null && f.device?.device_id === s.activeDeviceId) ?? null,
     // A boolean, not syncProgress itself: the screen re-judges the
     // temperature when a sync ENDS, and must not re-render on every progress tick.
     syncing: s.syncProgress != null,
@@ -300,6 +306,17 @@ export default function DiagnosticsScreen() {
   // SOC-8 / B3.2 hand-off: the SOC-7 count, "—" unless anchored. `count` is
   // B3.2's PhoneCount; read structurally so this compiles either side of it.
   const appCount = appCountView(liveSoc as ({ count?: CountLike | null } | null));
+  // B3.2 x B4.3 integration: the anchored count is shown through B3.2's
+  // phoneCountQualified - its tier, or "—" with the reason - with the same
+  // inputs the vehicle screen's methods panel uses (the battery's rating, the
+  // board's calibration from the fleet summary, the battery's chemistry).
+  const countBattery = countSummary?.battery ?? null;
+  const countChem = (countBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const countCal = countSummary?.chargeInputs?.cal ?? (offsetDeviceId ? { deviceId: offsetDeviceId } : null);
+  const appCountQ = appCount.soc == null ? null
+    : !isChemistry(countChem) ? withheldCharge('the battery chemistry is unknown')
+      : phoneCountQualified(liveSoc, { battery: countBattery, cal: countCal, chem: countChem });
+  const appFig = appCountFigure(appCount, appCountQ);
   // PRE-3: the board's last resting-voltage reading, with its tier. Its
   // temperature counts only if nothing marks it invalid at the reading's own
   // moment (and the live gate did not already fail before it).
@@ -442,8 +459,8 @@ export default function DiagnosticsScreen() {
                     second a noise digit. The offset caveat follows below. */}
                 <Stat label="Net charge since boot" value={fmtChargeAh(telemetry.netAh, zeroedNow)} unit="Ah" />
                 <Stat label="Device SoC" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
-                {/* SOC-8 / B3.2: the SOC-7 phone count, "—" unless anchored. */}
-                <Stat label="App SoC" value={appCount.soc != null ? (appCount.soc * 100).toFixed(1) : '—'} unit="%" />
+                {/* SOC-8 / B3.2: the SOC-7 phone count, "—" unless anchored, and through phoneCountQualified (its tier, or "—" with the reason). */}
+                <Stat label="App SoC" value={appFig.value} unit="%" />
               </Row>
               <Caption style={{ marginTop: 6 }}>
                 {/* plan B4.3 caption fix: the app runs its own counter while
@@ -459,6 +476,7 @@ export default function DiagnosticsScreen() {
                       + 'and App SoC is the method, not drift. Firmware 0.28 puts both on one curve.'
                     : 'A gap between the two that persists means one of them has drifted or anchored differently.'}
                 {` ${appCount.detail}`}
+                {appFig.tier ? ` ${appFig.tier}` : ''}
                 {raw?.ocvMethod === OcvMethod.SettledTerminal
                   ? ' The board\'s last anchor was a settled terminal voltage - the three windows were too flat to '
                     + 'fit - which is a weaker reading than an extrapolation or a 12-hour rest.'

@@ -40,7 +40,7 @@ import {
 } from './dataQuality';
 import { isZeroed, offsetSentence, type CaveatContext } from './currentCaveat';
 import { qualifiedReading } from './ocvQuality';
-import type { Qualified } from './qualifier';
+import { displayRange, displayText, type Qualified } from './qualifier';
 import { firmwareAtLeast } from './resetReason';
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
@@ -493,6 +493,30 @@ export function appCountView(s: { count?: CountLike | null } | null | undefined)
       ? 'The phone count was seeded from a reading rested 12 h and has counted since.'
       : 'The phone count re-anchored on 12 h of quiet this phone watched and has counted since.',
     quietS: q, sinceAnchorS: since,
+  };
+}
+
+/**
+ * The App SoC figure as shown (B3.2 x B4.3 integration, the E4 hand-off "render
+ * App SoC through B3.2's phoneCountQualified"). appCountView decides WHETHER
+ * there is a count to show (anchored, gap checked); `q` - phoneCountQualified
+ * over the same state, the vehicle's battery rating, the board's calibration
+ * and the chemistry - decides HOW: its tier and band, or "—" with the reason
+ * when it withholds (an anchor with no measured temperature, no battery
+ * rating, a band beyond Rough). Never looser than appCountView: no count there
+ * is "—" here whatever `q` says. The value is displayText's (whole percent,
+ * Rough to 5 %, "≈" on Estimated and Rough) without its "%": the Stat carries
+ * the unit.
+ */
+export function appCountFigure(view: Pick<AppCountView, 'soc'>, q: Qualified | null | undefined): { value: string; tier: string | null } {
+  if (view.soc == null) return { value: '—', tier: null };
+  if (!q || q.tier === 'withheld' || q.value == null) {
+    return { value: '—', tier: `App SoC withheld: ${q?.reason || 'the count has no qualifier'}.` };
+  }
+  const range = displayRange(q);
+  return {
+    value: displayText(q).replace(/%$/, ''),
+    tier: `App SoC: ${TIER_WORD[q.tier]}${range ? `, ${range}` : ''}.`,
   };
 }
 

@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useApp, type VehicleSummary } from '../../state/store';
+import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
@@ -140,16 +141,25 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   // reason; neither moves the pill, the edge bar, the alerts or the order.
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const nowS = Math.floor(Date.now() / 1000);
+  // B3.2: the inputs fleetCharge built (chargeInputsFor): the engine stop as the log shows it, the board's
+  // count, the board's calibration.
+  const ci = summary.chargeInputs ?? null;
   const charge = chargeFigure({
     socState,
     reading: lastSample
       ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c, tempValid: summary.tempValid !== false }
       : null,
+    stopS: lastSample ? stopForReading(ci?.stop, lastSample.epoch_s) : null,
+    board: ci?.board ?? null,
     lastRest: summary.lastRest
-      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS }
+      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS,
+          restedS: summary.lastRest.restedS ?? null, drivenSince: summary.lastRest.drivenSince === true }
       : null,
     chemistry: battery?.chemistry ?? Chemistry.Flooded,
     nowS,
+    // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
+    battery,
+    cal: ci?.cal ?? (device ? { deviceId: device.device_id } : null),
   });
 
   // ⚠️ THE LAST GOOD SYNC WHEN THERE IS ONE, NOT last_seen_at ALONE. That is

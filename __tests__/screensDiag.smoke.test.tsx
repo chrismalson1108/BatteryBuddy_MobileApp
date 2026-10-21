@@ -5,7 +5,9 @@
  * fixture (test-utils/storeFixture.ts: a 625 CCA flooded battery on a board
  * running 0.25.0, never zeroed, parked two hours):
  *   - no "Re-anchor charge counter to 100 %" button (D11);
- *   - "App SoC" is "—" unless the SOC-7 count is anchored (B3.2 hand-off);
+ *   - "App SoC" is "—" unless the SOC-7 count is anchored (B3.2 hand-off),
+ *     and is shown through phoneCountQualified: its tier and range, or "—"
+ *     with the reason (B3.2 x B4.3 integration);
  *   - "Net charge since boot", at the precision the channel allows;
  *   - the calibration provenance in all three states (pre-0.34, 0.34 with
  *     nothing set, 0.34 with everything set) and the zero hold's age;
@@ -65,10 +67,13 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 
 import { Alert } from 'react-native';
 import * as DB from '../src/db';
-import { Command, OcvMethod, TFlag } from '../src/device/contract';
+import { Chemistry, Command, OcvMethod, TFlag } from '../src/device/contract';
 import { FIX, fixtureStore, fixtureTransport, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import { fakeConfig } from '../test-utils/fakeTransport';
 import { ZERO_REFUSAL_HEAD, fmtLocalDateTimeExact, parseLocalDateTime } from '../src/domain/diagnosticsView';
+import { seedSocFromOcv, stepSoc } from '../src/domain/socEstimation';
+import { phoneCountQualified } from '../src/domain/socCharge';
+import { displayRange, displayText } from '../src/domain/qualifier';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -170,16 +175,52 @@ describe('Diagnostics (B4.3)', () => {
     expect(t).toContain('quiet watched — of 12h');
   });
 
-  test('App SoC shows the SOC-7 count only while it is anchored', async () => {
+  test('App SoC shows the SOC-7 count only while it is anchored, and only through its qualifier', async () => {
+    // B3.2 x B4.3 integration: an anchored count whose anchor has no measured
+    // temperature (this partial count carries none) is withheld by B3.2's
+    // phoneCountQualified, so the screen shows "—" with the reason - before
+    // the integration it printed the bare 71.2 % (E4 hand-off).
     fixtureStore.setState({ liveSoc: { ...fixtureStore.getState().liveSoc, count: { soc: 0.712, anchored: true, anchorKind: 'rested12h', quietS: 1800, sinceAnchorS: 7200 } } });
     const Screen = D();
     const { text } = await render(<Screen />);
-    expect(text()).toContain('App SoC 71.2 %');
+    expect(text()).toMatch(/App SoC — %/);
+    expect(text()).not.toContain('71.2');
+    expect(text()).toContain('App SoC withheld: the reading the count was anchored on has no measured temperature.');
     expect(text()).toContain('App count anchor 12-h rest');
 
     fixtureStore.setState({ liveSoc: { ...fixtureStore.getState().liveSoc, count: { soc: 0.712, anchored: false, quietS: 1800 } } });
     const again = await render(<Screen />);
     expect(again.text()).toMatch(/App SoC — %/);
+    expect(again.text()).not.toContain('App SoC withheld');
+  });
+
+  test('B3.2 x B4.3: a qualified count shows its tier and range; no battery for this board withholds it', async () => {
+    const FIX_NOW_S = Math.floor(Date.now() / 1000);
+    // A real PhoneCount from B3.2's seed and step: a 12-hour reading at 25 °C,
+    // then 30 min at -0.5 A on the fixture's 60 Ah flooded battery.
+    let s = seedSocFromOcv({ epoch_s: FIX_NOW_S - 2400, volts: 12.6, temp_c: 25, rested_s: 43200 }, Chemistry.Flooded, FIX_NOW_S - 1800)!;
+    for (let i = 0; i < 30; i++) {
+      s = stepSoc(s, {
+        volts: 12.55, amps: -0.5, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: Chemistry.Flooded,
+        capacityAh: 60, counterCapacityAh: 60, nowS: FIX_NOW_S - 1800 + 60 * (i + 1),
+      });
+    }
+    const q = phoneCountQualified(s, { battery: { rated_ah: 60 }, cal: { deviceId: FIX.deviceId }, chem: Chemistry.Flooded });
+    expect(q.tier).not.toBe('withheld');
+    fixtureStore.setState({ liveSoc: s });
+    const Screen = D();
+    const t = (await render(<Screen />)).text();
+    expect(t).toContain(`App SoC ${displayText(q).replace(/%$/, '')} %`);
+    expect(t).toContain(`App SoC: ${q.tier[0].toUpperCase()}${q.tier.slice(1)}, ${displayRange(q)}.`);
+    expect(t).toContain('App count anchor 12-h reading');
+
+    // The fleet has no summary for the connected board: no battery rating, so
+    // no qualifier - "—" with the reason, never the bare count, and never a
+    // different board's battery.
+    fixtureStore.setState({ fleet: fixtureStore.getState().fleet.map((f: any) => ({ ...f, device: { ...f.device, device_id: 'aaaaaaaaaaaa' } })) });
+    const t2 = (await render(<Screen />)).text();
+    expect(t2).toMatch(/App SoC — %/);
+    expect(t2).toContain('App SoC withheld: no battery rating.');
   });
 
   describe('calibration provenance, three states', () => {

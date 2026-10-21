@@ -151,6 +151,85 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   over an existing TEMP_INVALID; a failed write is retried next refresh. It
   is not a registered dq detector, so the runner does not re-judge it.
 
+### E4 hand-offs recorded by B3.2 (ALG-SOC), binding on the named package
+
+B3.2 keeps two counts in one `SocState` (D51). The top-level fields keep
+today's semantics for the alert path: the 30-minute pull, seeds from any
+settled row, the 60 Ah fallback. `SocState.count` is the SOC-7 count that
+the gauge and the methods panel show.
+
+- **B4.1 (vehicle screen, MethodComparison): render `MethodResult.qualified`,
+  and keep BOTH coulomb rows.** B3.2's Risk line says "Both sources are shown
+  in the methods panel with their basis" (section 1 rule 2 asks for the
+  board's count next to the phone's). The panel now gets two rows when both
+  counts exist:
+  - `coulomb` is the monitor's count: its live frame when the connected
+    board is THIS vehicle's (`isLive`), otherwise the logged count that
+    chargeFigure made the headline. `telemetry` is whichever board is
+    connected, so every live input to this panel is gated on `isLive`
+    (review round 5: the count, `liveVolts` and `liveTempC`). Keep that gate
+    when you rework the screen; `socPanelTwoCounts.test.tsx` pins it with
+    another board connected.
+  - `coulomb-phone` is the phone's SOC-7 count, with its own basis and
+    qualifier.
+
+  With only one count there is one row, `coulomb`. MethodComparison does not
+  yet render `qualified`. When the tier is withheld it should show '—' with
+  `qualified.reason`, on the board row too (that row prints its value today
+  even when withheld). Keep both rows when you reconcile
+  `screens.smoke.test.tsx`; `socPanelTwoCounts.test.tsx` pins them.
+- **B4.4 (C1 / D51 alerts): the SoC gates.**
+  1. Keep today's rule as an OR, on the top-level SocState fields
+     (`alerts.ts` `confidence >= 0.5 && restedSeconds > 1800`). B3.2 did not
+     change their semantics.
+  2. Add C1's band rule from `chargeFigure(...).q`: raise when the tier is
+     not withheld and `bandVerdict(q.value, {lo: q.value - q.lo, hi: q.hi -
+     q.value}, 50 | 35)` is 'below'. `q.lo` and `q.hi` are band EDGES, not
+     half-widths.
+  3. Add the point rule only at Estimated or better
+     (`TIER_CONFIDENCE[q.tier] >= 0.5`).
+  4. `TIER_CONFIDENCE` is unchanged. The seed confidence the plan names is
+     `seedTier(row, chem).confidence` (0.30 for a 12-hour reading), NOT
+     `SocState.confidence`. Never gate the new rule on the latter.
+  5. Changed inputs to replay:
+     - phone OCV rows are written only after 12 h of phone quiet (was 4 h);
+     - a failed temperature judgement now holds the legacy pull too;
+     - include null-temperature, frozen-sensor and gate-failure histories,
+       and histories with no board 12-hour reading and only 4-12 h phone
+       rests, scored against batch-1 head.
+  6. Score alerts from the SocState that `alerts.ts` reads, never from the
+     figure's kind. During a freeze or fault `q` is withheld, so only the
+     legacy OR can raise.
+- **B4.3 (diagnostics): show the SOC-7 count, not the legacy fields.** Today
+  'App SoC', 'SoC confidence' and the rest timer print the top-level
+  SocState fields. Per B4.3's spec they show `count.soc`, and '—' unless
+  `count.anchored` (and not while `count.gapUnverifiedFromS` is set).
+- **B4.6 (store.ts in batch 4): the commissioning baseline receives unmarked
+  cranks.** This is the B3.3 hand-off "B3.2 / store.ts", not done in B3.2.
+  `baselineFromCranks` (SOH-9) now needs each crank's `restClass` and
+  `captureRev`. `sync()` passes cranks that only `markFrozenTemps` has
+  marked, so no first-cranks baseline is written: strict, the rated-CCA
+  basis stays.
+  - Wiring `markCrankContext(..., { timeline, deviceCranks })` there is not
+    enough by itself. The baseline is written once, so it needs a
+    decided-only rest class: refuse while any earlier crank of the battery is
+    still 'unknown' (its log not yet synced). Otherwise the "earliest five"
+    can be taken from later cranks and kept for good.
+  - `deviceTimeline` is private to `fleetHealth.ts`.
+- **Known, not assigned: two open items from B3.2's reviews.**
+  - A torn save within one anchor (`socPersist`). A save generation number
+    written before and after the count's integers would close it.
+  - The board-count staleness term is low-side only. A drive or charge after
+    the RawState read, up to 6 h, can leave the true SoC above the band. A
+    candidate fix: withhold when a live phone shows engine activity since
+    `atS`.
+- **Done in B3.2 (for the record): the persisted seed count on the home
+  card.** `fleetCharge.vehicleCharge` now judges a persisted `seed12h`
+  count's anchor temperature on every refresh (`tempValidAt`). It drops only
+  the count when the temperature is refused or the check throws. This closes
+  the windows before `recheckCountSeed` runs, and the case where the
+  best-effort "unchecked since" mark failed to write.
+
 ### E4 hand-offs recorded by B4.3 (UI-DIAG), binding on the named package
 
 - **Chris (product call, from B3.6): the firmware zero hold has no time
@@ -180,6 +259,14 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   falls to the integrator at the B4.3 merge, or to B4.1 if B4.1 lands first;
   B4.3 does not carry it because B3.2 is not on its base. Merge note: B3.2
   also adds an E4 subsection here; keep both, B3.2's then B4.3's.
+  **Done at the B4.3 merge (integration fixer):** CountLike matches
+  PhoneCount's names unchanged; "App SoC" now prints
+  `diagnosticsView.appCountFigure(appCountView(s), phoneCountQualified(s,
+  ...))` - displayText's value and "App SoC: <tier>, <range>.", or "—" and
+  "App SoC withheld: <reason>." The battery, calibration and chemistry come
+  from the fleet summary whose device is the connected board (never matched
+  by vehicle alone); no such summary means no rating, so withheld. Pinned in
+  diagnosticsView.test.ts and screensDiag.smoke.test.tsx.
 - **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
   0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
   SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not

@@ -14,7 +14,7 @@ import {
   type DqAnnotation, type DqPurpose,
 } from '../src/domain/dataQuality';
 import {
-  ampsPerCount, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, itcMilliampsPerC, ocvTierText,
+  ampsPerCount, appCountFigure, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, itcMilliampsPerC, ocvTierText,
   parseLocalDateTime, rinJumpLine, setupChangeAnnotation, tempReferenceFromInput, zeroHoldLine, zeroRefusal,
   boardHoldsZero, fmtLocalAndUtc, fmtLocalDateTimeExact, replaceReferencePrompt, sameMomentReference, setupChangeText,
   SETUP_KINDS, ZERO_REFUSAL_HEAD, type ZeroGateInput,
@@ -22,7 +22,9 @@ import {
 } from '../src/domain/diagnosticsView';
 import { currentCaveat, zeroDriftCaveat } from '../src/domain/currentCaveat';
 import { unavailableSince } from '../src/lib/tempHealth';
-import { TIER_ORDER } from '../src/domain/qualifier';
+import { TIER_ORDER, displayRange, displayText } from '../src/domain/qualifier';
+import { seedSocFromOcv, stepSoc, type SocState } from '../src/domain/socEstimation';
+import { phoneCountQualified } from '../src/domain/socCharge';
 import { fakeConfig } from '../test-utils/fakeTransport';
 
 const A = '441d644f733a';
@@ -299,6 +301,66 @@ describe('SOC-8 / B3.2 hand-off: App SoC is the SOC-7 count, "—" unless anchor
     expect(v.anchor).toBe('12-h reading');
     expect(v.quietS).toBe(1200);
     expect(v.sinceAnchorS).toBe(7200);
+  });
+});
+
+/**
+ * B3.2 x B4.3 integration (E4 hand-off): "App SoC" is rendered through B3.2's
+ * phoneCountQualified. Synthetic states built by B3.2's own seed and step, so
+ * the qualifier sees a real PhoneCount; universality across ratings and
+ * chemistries, not accuracy evidence.
+ */
+describe('B3.2 x B4.3: App SoC through phoneCountQualified', () => {
+  const NOW = 1_792_500_000;
+  /** Seeded from a 12-hour reading at `tempC`, then 30 min at -0.5 A. */
+  function anchored(chem: Chemistry, ah: number, tempC: number | null): SocState {
+    let s = seedSocFromOcv({ epoch_s: NOW - 2400, volts: 12.6, temp_c: tempC, rested_s: 43200 }, chem, NOW - 1800)!;
+    for (let i = 0; i < 30; i++) {
+      s = stepSoc(s, {
+        volts: 12.55, amps: -0.5, tempC: tempC ?? 25, tempValid: tempC != null, dtSeconds: 60, chemistry: chem,
+        capacityAh: ah, counterCapacityAh: ah, nowS: NOW - 1800 + 60 * (i + 1),
+      });
+    }
+    return s;
+  }
+
+  test('no count to show is "—" with no tier line, whatever the qualifier says', () => {
+    const fake = { quantity: 'charge_pct', value: 70, lo: 60, hi: 80, tier: 'estimated', reason: '' } as any;
+    expect(appCountFigure({ soc: null }, fake)).toEqual({ value: '—', tier: null });
+  });
+
+  test('a withheld qualifier (or none) is "—" with the reason, never the bare count', () => {
+    expect(appCountFigure({ soc: 0.71 }, null)).toEqual({ value: '—', tier: 'App SoC withheld: the count has no qualifier.' });
+    // The partial count the screen test used before B3.2 merged: no anchor temperature, so the qualifier withholds.
+    const q = phoneCountQualified({ count: { soc: 0.712, anchored: true, anchorKind: 'rested12h', quietS: 1800, sinceAnchorS: 7200 } } as any,
+      { battery: { rated_ah: 60 }, cal: { deviceId: A }, chem: Chemistry.Flooded });
+    expect(q.tier).toBe('withheld');
+    const f = appCountFigure({ soc: 0.712 }, q);
+    expect(f.value).toBe('—');
+    expect(f.tier).toBe(`App SoC withheld: ${q.reason}.`);
+  });
+
+  test.each([
+    [Chemistry.Flooded, 40], [Chemistry.Flooded, 60], [Chemistry.Flooded, 100], [Chemistry.AGM, 70], [Chemistry.EFB, 60], [Chemistry.Gel, 50],
+  ])('an anchored count on %s %d Ah shows the qualifier\'s displayed value and its tier and range', (chem, ah) => {
+    const s = anchored(chem, ah, 25);
+    expect(appCountView(s).soc).not.toBeNull();
+    const q = phoneCountQualified(s, { battery: { rated_ah: ah }, cal: { deviceId: A }, chem });
+    const f = appCountFigure(appCountView(s), q);
+    // A 12-hour seed then 30 counted minutes qualifies (B3.2's tiering; Rough on every case today).
+    expect(q.tier).not.toBe('withheld');
+    expect(f.value).toBe(displayText(q).replace(/%$/, ''));
+    // Whole percent (Rough: to 5), never the one-decimal bare count it replaced.
+    expect(f.value).toMatch(/^≈?\d+$/);
+    expect(f.tier).toBe(`App SoC: ${q.tier[0].toUpperCase()}${q.tier.slice(1)}, ${displayRange(q)}.`);
+  });
+
+  test('no battery rating: the count is never shown bare', () => {
+    const s = anchored(Chemistry.Flooded, 60, 25);
+    const q = phoneCountQualified(s, { battery: null, cal: { deviceId: A }, chem: Chemistry.Flooded });
+    const f = appCountFigure(appCountView(s), q);
+    expect(q.tier).toBe('withheld');
+    expect(f).toEqual({ value: '—', tier: `App SoC withheld: ${q.reason}.` });
   });
 });
 

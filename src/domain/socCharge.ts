@@ -1,0 +1,899 @@
+/**
+ * The Charge figure's qualifier (plan B3.2: SOC-6 logic, SOC-8 logic, OCV-1 seeds, PRE-3 logic, the
+ * board-capacity cross-check, amendment C5).
+ *
+ * Every charge figure the app publishes is a value, a range and a tier (qualifier.ts). This module builds
+ * the terms for each of the four tiers chargeFigure chooses between, and chooses:
+ *   1. the BOARD's count - firmware 0.34.0+ (rawStateMeaning says it reports the anchor byte), anchored,
+ *      capacity agreeing with the battery's within 1 Ah, band not withheld. Anchor terms from the anchor
+ *      kind (a 12-hour reading: the reading terms at clock >= 12 h; a 65-minute result or a restore: the
+ *      cap board-65-prediction and the 313 mV unknown-stop settling term - effectively withheld), plus
+ *      bands.counterTerms over the hourly board temperatures since the anchor.
+ *   2. the PHONE's count (socEstimation PhoneCount): its anchor band, counterTerms over what it counted
+ *      (seconds per 1 °C, seconds at an unmeasured temperature), and for time it did not watch (a seed's
+ *      age, a disconnected gap) the offset at an unmeasured temperature PLUS the one-sided worst-case
+ *      parked draw (C5).
+ *   3. VOLTAGE (SOC-8): the newest parked reading, with the settling bound for the hours since the engine
+ *      stopped (unknown: the 65-minute bound), the voltage gain, the tempco, the table and the beyond-12 h
+ *      term. Labelled "estimate, reads high · N h after engine off".
+ *   4. LAST REST: the newest settled reading, as a single observation.
+ *
+ * ⚠️ IT ONLY LOWERS. Nothing here narrows a band bands.ts computes or lifts a cap: when an input is unknown
+ * the term is taken at its widest (an unmeasured temperature for time with no record, the 65-minute bound
+ * for an unknown stop, no rating = no count), and a figure whose band cannot be bounded is withheld.
+ *
+ * ⚠️ AN UNCONVERTIBLE REST DOES NOT HIDE A CAPPED COUNT (B1.6 hand-off, decided here). Before B3.2 a last
+ * rest newer than the anchor outranked the count even when that rest could not be converted (its
+ * temperature not a measurement): during 733a's freeze the card read "not computed" for 56 of 56 hours
+ * while an anchored count existed. Now only a rest that CAN be converted outranks the count; an
+ * unconvertible one falls through to the count, which keeps its Rough cap (temperature-invalid, from the
+ * counted intervals and from the current frame) and is withheld once its band passes the Rough bar.
+ *
+ * Imports bands/qualifier/provenance freely: nothing on their import chain imports this module
+ * (socEstimation reaches it only at call time).
+ */
+import { CHARGING_VOLTS, Chemistry, RawFlag, type AnchorKind } from '../device/contract';
+import { isChemistry, socFromOcvChecked } from './chemistry';
+import {
+  beyond12hTerm, counterTerms, currentOffsetBandA, settlingTerm, socFromVoltsBand, tempcoTerm, voltsTerms,
+  type OffsetCal,
+} from './bands';
+import { OFFSET_BOX, SETTLING_MIN_H, UNOBSERVED_GAP_DRAW_A } from './provenance';
+import {
+  TIER_CONFIDENCE, combine, outsideBox, qualify, type Band, type Cap, type DomainContext, type Qualified, type Term, type Tier,
+} from './qualifier';
+import { isImplausibleCurrentSample } from './plausibility';
+import { accuracyRawFields, rawStateMeaning } from './rawState';
+import { LOG_GAP_S } from './restClock';
+import {
+  CHARGE_NOT_CHARGING_BELOW_V, CHARGE_PARKED_MAX_A, CHARGE_VOLTAGE_MAX_AGE_S, MIN_REST_V, NO_BATTERY_BELOW_V,
+  SEED_MIN_RESTED_S, capacityFor, chargeAgoText, tempUnavailableText,
+  type ChargeFigureArgs, type PhoneCount, type QualifiedChargeFigure, type SocState,
+} from './socEstimation';
+
+/* ------------------------------------------------------------------ *
+ * Rules (ratchet-pinned)
+ * ------------------------------------------------------------------ */
+
+/** The board's count is refused when its capacity and the battery's differ by more than this, Ah. */
+export const BOARD_CAPACITY_TOLERANCE_AH = 1;
+/** A board count read longer ago than this is captioned with its age ("Rough, as of 40 min ago"). */
+export const BOARD_COUNT_AS_OF_S = 15 * 60;
+/**
+ * Live frames stand in for the log after its end only when they began no later than this after it, s:
+ * the sync cadence (store.ts autoSyncTimer, 120 s), which also covers the log's 60 s row spacing.
+ */
+export const LIVE_WATCH_LOG_SLACK_S = 120;
+/** A board count older than this is labelled "last count, N h ago". */
+export const BOARD_COUNT_FRESH_S = 6 * 3600;
+/** C5: a gap shows the battery in use when the log holds a row at or above this (the engine's rail)... */
+export const GAP_ENGINE_V = CHARGING_VOLTS;
+/** ...or a current of at least this magnitude, A (REST.currentThresholdA: not quiet). */
+export const GAP_ACTIVE_A = 0.5;
+/**
+ * The board's count and its anchor report (RawState) must be read within this many seconds of each other,
+ * or the count may belong to a different anchor than the one its band is built from (a re-anchor between
+ * the two reads). The phone syncs every 120 s while connected, so 300 s holds for a live read.
+ */
+export const BOARD_SOC_READ_SLACK_S = 300;
+
+/* ------------------------------------------------------------------ *
+ * Shared helpers
+ * ------------------------------------------------------------------ */
+
+const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+const merge = (...bs: Band[]): Band => ({ terms: bs.flatMap((b) => b.terms), caps: [...new Set(bs.flatMap((b) => b.caps))] });
+
+/** A withheld charge figure with this reason (qualify's own shape). */
+export function withheldCharge(reason: string, caps: Cap[] = []): Qualified {
+  return { ...qualify('charge_pct', null, [], caps), reason };
+}
+
+/** The word a tier is captioned with. */
+export function tierWord(t: Tier): string {
+  return t === 'confirmed' ? 'Confirmed' : t === 'good' ? 'Good' : t === 'estimated' ? 'Estimated' : t === 'rough' ? 'Rough' : 'withheld';
+}
+
+/** The smaller of the finite arguments, or null. */
+function minFinite(...xs: (number | null | undefined)[]): number | null {
+  const f = xs.filter(finite);
+  return f.length ? Math.min(...f) : null;
+}
+
+/** "N min" under 90 minutes, else "N h". */
+function durationText(s: number): string {
+  return s < 90 * 60 ? `${Math.max(1, Math.round(s / 60))} min` : `${Math.round(s / 3600)} h`;
+}
+
+/** 0-100, rounded and clamped, for ChargeFigure.pct. */
+const pctOf = (pct: number) => Math.max(0, Math.min(100, Math.round(pct)));
+
+/* ------------------------------------------------------------------ *
+ * Anchor bands
+ * ------------------------------------------------------------------ */
+
+export type AnchorBandKind = 'rested12h' | 'seed12h' | 'rested65orRestored';
+
+/**
+ * The band of the reading an anchor was set from, in points, as ONE 'ocv-band' term (exact through the
+ * table) and its caps:
+ *  - a 12-hour anchor ('rested12h', 'seed12h'): voltage gain, settling at the hours it was parked (0 at
+ *    12 h or more), the beyond-12 h term (unresolved, cap unresolved-term), the tempco and the table;
+ *  - 'rested65orRestored' (the board's 65-minute result or an anchor restored after a reboot): the
+ *    unknown-stop settling term (313 mV, both rest caps) and the cap board-65-prediction.
+ * null when the reading's temperature is not a measurement or its voltage is missing: such an anchor
+ * cannot be banded, so the figure on it is withheld (never a band at an assumed 25 °C).
+ */
+export function anchorBand(a: {
+  volts: number | null; tempC: number | null; tempValid: boolean | null; parkedS: number | null;
+  voltsCalibrated: boolean | null; chem: Chemistry; kind: AnchorBandKind;
+}): { term: Term; value: number; caps: Cap[]; constituents: Term[] } | null {
+  if (!finite(a.volts) || !finite(a.tempC) || a.tempValid === false || !isChemistry(a.chem)) return null;
+  const h = a.kind === 'rested65orRestored' ? null : (finite(a.parkedS) ? a.parkedS / 3600 : null);
+  const band = merge(
+    voltsTerms({ voltsCalibrated: a.voltsCalibrated === true, volts: a.volts, isEma: false }),
+    settlingTerm(h), beyond12hTerm(), tempcoTerm(a.tempC, h),
+  );
+  const r = socFromVoltsBand(a.volts, band, a.chem, a.tempC);
+  if (r.value == null || r.terms.length === 0) return null;
+  const caps: Cap[] = a.kind === 'rested65orRestored' ? [...new Set<Cap>([...r.caps, 'board-65-prediction'])] : r.caps;
+  return { term: r.terms[0], value: r.value, caps, constituents: r.constituents };
+}
+
+/**
+ * The tier a seed's reading has on its own, and TIER_CONFIDENCE of it (plan B3.2's seed confidence; see
+ * socEstimation PhoneCount for why SocState.confidence keeps today's value). A reading under
+ * SEED_MIN_RESTED_S is not a seed for the count: 'withheld', 0.
+ */
+export function seedTier(
+  row: { volts: number; temp_c: number | null; rested_s: number | null }, chem: Chemistry, opts: { voltsCalibrated?: boolean } = {},
+): { tier: Tier; confidence: number } {
+  if (!((row.rested_s ?? 0) >= SEED_MIN_RESTED_S)) return { tier: 'withheld', confidence: TIER_CONFIDENCE.withheld };
+  const b = anchorBand({
+    volts: row.volts, tempC: row.temp_c, tempValid: true, parkedS: row.rested_s, voltsCalibrated: opts.voltsCalibrated ?? false,
+    chem, kind: 'seed12h',
+  });
+  if (!b) return { tier: 'withheld', confidence: TIER_CONFIDENCE.withheld };
+  const q = qualify('charge_pct', b.value, [b.term], b.caps);
+  return { tier: q.tier, confidence: TIER_CONFIDENCE[q.tier] };
+}
+
+/* ------------------------------------------------------------------ *
+ * The phone's count
+ * ------------------------------------------------------------------ */
+
+/** The counter's calibration and the battery, as chargeFigure passes them on. */
+export interface CountContext {
+  battery: { rated_ah?: number | null; rated_cca?: number | null } | null | undefined;
+  cal: ChargeCal | null | undefined;
+  chem: Chemistry;
+}
+
+/**
+ * The board's calibration as a charge figure takes it: Config's fields, the device id, and when the current
+ * channel's zero took effect (zeroedAtS). The phone keeps only snapshots, so zeroedAtS is the LATEST time
+ * the zero could have been made (chargeCalFromSnapshots).
+ */
+export type ChargeCal = OffsetCal & {
+  voltsCalibrated?: boolean | null; selfCurrentSet?: boolean | null; zeroedAtS?: number | null;
+  /**
+   * The LATEST the voltage calibration can have taken effect, epoch s (chargeCalFromSnapshots). A reading
+   * older than this - or any reading when it is unknown - was taken with the gain uncalibrated
+   * (voltsCalibratedAt).
+   */
+  voltsCalibratedAtS?: number | null;
+};
+
+/**
+ * ⚠️ TODAY'S CALIBRATION DOES NOT CALIBRATE AN OLDER READING (B3.2 review round 2). Was the voltage gain
+ * calibrated when the reading at `readingEpochS` was taken? Only when the calibration is known to have taken
+ * effect at or before it; an unknown time counts as not calibrated (the wider gain term and the
+ * 'uncalibrated-volts' cap).
+ */
+export function voltsCalibratedAt(cal: ChargeCal | null | undefined, readingEpochS: number | null | undefined): boolean {
+  return cal?.voltsCalibrated === true && finite(cal.voltsCalibratedAtS) && finite(readingEpochS) && cal.voltsCalibratedAtS <= readingEpochS;
+}
+
+/**
+ * ⚠️ A ZERO MADE INSIDE A WINDOW DOES NOT ZERO THE WHOLE WINDOW. The offset band a count carries is for
+ * every second since its anchor; when the channel was zeroed after the anchor (or the window's start is
+ * unknown), the time before the zero ran unzeroed, so the window is banded as unzeroed. Applies only when
+ * the caller says when the zero took effect (zeroedAtS); the app always does (chargeCalFromSnapshots).
+ */
+export function calForWindow(cal: ChargeCal | null | undefined, windowFromS: number | null): OffsetCal {
+  const c: ChargeCal = cal ?? {};
+  if (c.zeroed === true && c.zeroedAtS !== undefined && !(finite(c.zeroedAtS) && finite(windowFromS) && c.zeroedAtS <= windowFromS)) {
+    return { ...c, zeroed: false };
+  }
+  return c;
+}
+
+/**
+ * The counted intervals of a PhoneCount as bands.counterTerms takes them. Each 1 °C bin is placed at the
+ * edge of the bin whose offset band is wider (the band is convex in T, so that is the larger of the two),
+ * never at its middle. Valid time with no bins (a reloaded count) goes to whichever of tMin / tMax gives
+ * the wider band when both ends lie inside the offset box, else at an invalid temperature. Time at an unmeasured
+ * temperature, time whose record was lost and time the phone did not watch are intervals at an INVALID
+ * temperature (|ΔT| = 35, cap temperature-invalid).
+ */
+export function phoneCountIntervals(c: PhoneCount, cal: OffsetCal): { dtS: number; tC: number | null }[] {
+  const out: { dtS: number; tC: number | null }[] = [];
+  const wider = (a: number, b: number) => (currentOffsetBandA(cal, a).a >= currentOffsetBandA(cal, b).a ? a : b);
+  let binned = 0;
+  for (const [k, dt] of Object.entries(c.tempBins ?? {})) {
+    const t = Number(k);
+    if (!Number.isFinite(t) || !(dt > 0)) continue;
+    out.push({ dtS: dt, tC: wider(t, t + 1) });
+    binned += dt;
+  }
+  const rest = Math.max(0, c.validS - binned);
+  if (rest > 0) {
+    // Both ends inside the offset box: the wider end. Otherwise (or unknown) the time is placed at an
+    // invalid temperature: wider than either end, and counted outside the box.
+    // The range is widened to whole-degree bin edges, so a reloaded count is never narrower than the binned one.
+    const lo = finite(c.tMinC) ? Math.floor(c.tMinC) : null;
+    const hi = finite(c.tMaxC) ? Math.floor(c.tMaxC) + 1 : null;
+    const inside = lo != null && hi != null
+      && !outsideBox({ tempC: OFFSET_BOX.tempC }, { tempC: lo }) && !outsideBox({ tempC: OFFSET_BOX.tempC }, { tempC: hi });
+    out.push({ dtS: rest, tC: inside ? wider(lo as number, hi as number) : null });
+  }
+  // Time since the anchor nothing above accounts for is time with no record: an invalid temperature too.
+  const unaccounted = Math.max(0, (c.sinceAnchorS ?? 0) - Math.max(0, c.countedS) - Math.max(0, c.gapS));
+  const dark = Math.max(0, c.invalidS) + Math.max(0, c.unknownS) + Math.max(0, c.gapS) + unaccounted;
+  if (dark > 0) out.push({ dtS: dark, tC: null });
+  return out;
+}
+
+/**
+ * ⚠️ THE UNWATCHED TIME'S PARKED DRAW LANDS ON THE LOW EDGE IN FULL (C5; review round 3). C5: a quiet gap
+ * widens the band by AT LEAST UNOBSERVED_GAP_DRAW_A x gap / C. Pushed as a plain ungrouped term it was
+ * root-sum-squared with the ~22-point anchor band, so a 2 h gap on 50 Ah widened the low edge 0.30 points
+ * where C5 requires 0.60 (0.03 of 0.15 at 0.5 h). A one-sided worst case of known direction is not a random
+ * error to be averaged against the others: it is added linearly (GUM F.2.4.5, an uncorrected bias bound).
+ *
+ * qualify() combines groups by RSS (B1.5's module, not this package's), so the term carries the magnitude
+ * whose RSS with everything else equals that else PLUS `pts`: with R = combine(others).lo,
+ *   lo = sqrt((R + pts)^2 - R^2) = sqrt(pts x (2R + pts)),
+ * and the low half-width becomes exactly R + pts. Under the linear fallback (LINEAR_FALLBACK) the band is
+ * R_linear + lo >= R_linear + pts, wider still. Never narrower than `pts`. The label says that the term's
+ * listed size is what it adds to the edge, not the draw alone. A non-finite R (the band is already open)
+ * keeps `pts`; the figure is withheld either way.
+ */
+export function lowEdgeLinearLo(others: readonly Term[], pts: number): number {
+  if (!(pts > 0)) return Math.max(0, pts);
+  const r = combine(others).lo;
+  if (!Number.isFinite(r)) return pts;
+  return Math.max(pts, Math.sqrt(pts * (2 * r + pts)));
+}
+const UNOBSERVED_GAP_LABEL_PHONE = 'Time the phone did not watch: the battery may have been drawn down (worst-case parked draw, added in full to the low edge)';
+const UNOBSERVED_GAP_LABEL_BOARD = 'Time since the monitor\'s count was read: the battery may have been drawn down (worst-case parked draw, added in full to the low edge)';
+
+/** Why a connect count is not shown before its gap has been checked (PhoneCount.gapUnverifiedFromS). */
+export const GAP_UNCHECKED_REASON = 'checking the log since the last connection';
+
+/**
+ * The phone count's qualifier: counterTerms since its anchor (the anchor band included), the gap's
+ * one-sided worst-case parked draw (C5), and the cap temperature-invalid while the current frame's
+ * temperature is not a measurement (B1.6's interim cap, kept beside the counted intervals' own).
+ */
+export function phoneCountQualified(s: SocState | null | undefined, ctx: CountContext & { domain?: DomainContext }): Qualified {
+  const c = s?.count;
+  if (!c || !c.anchored) return withheldCharge('the phone has not anchored its count (it needs 12 h of quiet it watched, or a 12-hour reading)');
+  // C5 before its check has run: the gap may hold a drive nobody has looked for yet (store.ts recheckCountGap).
+  if (c.gapUnverifiedFromS != null) return withheldCharge(GAP_UNCHECKED_REASON);
+  const cap = capacityFor(ctx.battery);
+  const cal: OffsetCal = calForWindow(ctx.cal, finite(c.anchorEpochS) ? c.anchorEpochS : null);
+  const anchor = anchorBand({
+    volts: c.anchorVolts, tempC: c.anchorTempC, tempValid: c.anchorTempValid, parkedS: c.anchorParkedS,
+    voltsCalibrated: c.anchorVoltsCalibrated, chem: ctx.chem, kind: c.anchorKind ?? 'rested12h',
+  });
+  if (!anchor) return withheldCharge('the reading the count was anchored on has no measured temperature', ['temperature-invalid']);
+  const netDeltaPct = finite(c.anchorSoc) ? (c.soc - c.anchorSoc) * 100 : Infinity;
+  const band = counterTerms({
+    anchorTerms: [anchor.term], anchorCaps: anchor.caps,
+    intervals: phoneCountIntervals(c, cal),
+    chargeAh: c.chargeAh, dischargeAh: c.dischargeAh, netDeltaPct,
+    ratedAh: cap?.ah ?? null, capacitySource: cap?.source ?? 'none',
+    cal, selfCurrentSet: ctx.cal?.selfCurrentSet === true, shuntVerified: ctx.cal?.shuntVerified === true,
+    // The anchor is the window's first instant: its (measured) temperature is in the window too, so a count
+    // re-anchored a moment ago is not "no valid temperature" (counterTerms reads a null tMin as invalid).
+    tMinC: minFinite(c.tMinC, c.anchorTempValid !== false ? c.anchorTempC : null),
+    faultInWindow: c.refusedS > 0,
+  });
+  const terms = [...band.terms];
+  if (cap && c.gapS > 0) {
+    const pts = (UNOBSERVED_GAP_DRAW_A * c.gapS / 3600) / cap.ah * 100;
+    terms.push({ id: 'unobserved-gap', label: UNOBSERVED_GAP_LABEL_PHONE, kind: 'bound', lo: lowEdgeLinearLo(terms, pts), hi: 0, resolved: true });
+  }
+  const caps: Cap[] = [...band.caps];
+  if (s?.tempValid === false) caps.push('temperature-invalid');
+  return qualify('charge_pct', c.soc * 100, terms, caps, ctx.domain ? { domain: ctx.domain, constituents: anchor.constituents } : { constituents: anchor.constituents });
+}
+
+/* ------------------------------------------------------------------ *
+ * The board's count
+ * ------------------------------------------------------------------ */
+
+/** What the board's count needs, from RawState, the live frame (or newest log row) and the log since its anchor. */
+export interface BoardCountInput {
+  firmware: string | null | undefined;
+  /** The board's published count, 0..1 (Telemetry.soc, or the log row's soc read with the RawState). */
+  soc: number | null;
+  /**
+   * When the RawState below was read, epoch s. Its anchor age is an upper bound AT THIS MOMENT, so the
+   * oldest the anchor can be is atS - anchorAgeMaxS (the window's origin).
+   */
+  atS: number;
+  /**
+   * When `soc` was read, epoch s (default atS). Must lie within BOARD_SOC_READ_SLACK_S of atS, or the
+   * count may rest on a different anchor than the one reported: the tier is then refused.
+   */
+  socAtS?: number | null;
+  anchored: boolean;
+  anchorKind: AnchorKind | null | undefined;
+  /** RawState's upper bound on the anchor's age, s (null: not reported or 155 h+). */
+  anchorAgeMaxS: number | null | undefined;
+  lastOcvVolts: number | null;
+  lastOcvTempC: number | null;
+  /** The board's own stuck-sensor flag on its last reading (RawFlag.TEMP_STUCK), when reported. */
+  lastOcvTempStuck?: boolean | null;
+  /** RawState capacityAh: what the board divides by. */
+  capacityAh: number | null;
+  /** countWindowFromLog over the log since the anchor; absent: the board's band cannot be bounded. */
+  window?: CountWindow | null;
+  /** RawState byte 2 bit 6 (B4.7, CURRENT_REFUSED since the last anchor), when reported. */
+  currentRefused?: boolean | null;
+  /**
+   * RawState byte 2 bit 5 (B2.6, OCV_UNANCHORED): the reading in lastOcv* did NOT anchor the counter. true:
+   * the anchor's reading is unknown, so the count cannot be banded and the tier is refused.
+   */
+  ocvUnanchored?: boolean | null;
+  /**
+   * false: RawState byte 2 was not stored with this read (a row mirrored from before the column existed),
+   * so OCV_UNANCHORED, CURRENT_REFUSED and TEMP_STUCK are unknown rather than clear. The tier is refused:
+   * an unknown status bit is never read as the narrow answer. boardCountFromEstimator sets it.
+   */
+  statusBitsKnown?: boolean | null;
+  /**
+   * Was the board's voltage gain calibrated WHEN THE ANCHOR WAS TAKEN? Unknown counts as not: today's Config
+   * says nothing about a reading taken before a `cal volts`.
+   */
+  anchorVoltsCalibrated?: boolean | null;
+}
+
+/** The board's counted window, summarised from the log (countWindowFromLog). */
+export interface CountWindow {
+  fromS: number;
+  toS: number;
+  intervals: { dtS: number; tC: number | null }[];
+  chargeAh: number;
+  dischargeAh: number;
+  /** A refused sample, an excluded row, or a log hole longer than LOG_GAP_S inside the window. */
+  faultInWindow: boolean;
+}
+
+/**
+ * The board's window from its own log, [fromS, toS]: each row's current held until the next row (at most
+ * LOG_GAP_S), at that row's temperature when it is a measurement (tempValid !== false), else at an invalid
+ * one. A hole in the log longer than LOG_GAP_S, a row the current guard refuses or a row the caller
+ * excludes (DQ 'charge' purposes) marks the window faulted (the board counted something nobody can bound);
+ * the time before the first row and after the last is an interval at an invalid temperature.
+ */
+export function countWindowFromLog(
+  rows: readonly { epoch_s: number; volts: number | null; amps: number | null; temp_c: number | null; tempValid?: boolean; excluded?: boolean }[],
+  fromS: number, toS: number, opts: { shuntMicroOhm?: number | null } = {},
+): CountWindow {
+  const inW = rows.filter((r) => r.epoch_s >= fromS && r.epoch_s <= toS).sort((a, b) => a.epoch_s - b.epoch_s);
+  const intervals: { dtS: number; tC: number | null }[] = [];
+  let chargeAh = 0;
+  let dischargeAh = 0;
+  let fault = false;
+  if (!inW.length) return { fromS, toS, intervals: toS > fromS ? [{ dtS: toS - fromS, tC: null }] : [], chargeAh, dischargeAh, faultInWindow: toS - fromS > LOG_GAP_S };
+  if (inW[0].epoch_s - fromS > 0) intervals.push({ dtS: inW[0].epoch_s - fromS, tC: null });
+  if (inW[0].epoch_s - fromS > LOG_GAP_S) fault = true;
+  for (let k = 0; k < inW.length; k++) {
+    const r = inW[k];
+    const next = k + 1 < inW.length ? inW[k + 1].epoch_s : toS;
+    const dt = next - r.epoch_s;
+    if (!(dt > 0)) continue;
+    if (dt > LOG_GAP_S) fault = true;
+    const tC = finite(r.temp_c) && r.tempValid !== false ? r.temp_c : null;
+    intervals.push({ dtS: dt, tC });
+    if (r.excluded === true || isImplausibleCurrentSample(r.volts, r.amps, opts.shuntMicroOhm)) { fault = true; continue; }
+    if (!finite(r.amps)) continue;
+    const held = Math.min(dt, LOG_GAP_S);
+    if (r.amps > 0) chargeAh += (r.amps * held) / 3600; else dischargeAh += (-r.amps * held) / 3600;
+  }
+  return { fromS, toS, intervals, chargeAh, dischargeAh, faultInWindow: fault };
+}
+
+/** Does the board's count apply at all (before its band)? The reason it does not, or null. */
+function boardInapplicable(b: BoardCountInput): string | null {
+  if (!rawStateMeaning(b.firmware).anchorByte) return 'the monitor\'s firmware does not report how its count was anchored (0.34.0 or later does)';
+  if (!b.anchored) return 'the monitor\'s count is not anchored';
+  if (b.anchorKind == null) return 'the monitor did not say how its count was anchored';
+  if (!finite(b.soc)) return 'the monitor sent no count';
+  return null;
+}
+
+/**
+ * The board count's qualifier, or the reason it is refused. The capacity cross-check comes first: a board
+ * counting against a different capacity than the battery's is refused with "board counting with N Ah,
+ * battery says M Ah - re-send the battery to the board".
+ */
+export function boardCountQualified(
+  b: BoardCountInput, ctx: CountContext & { nowS: number; domain?: DomainContext },
+): { q: Qualified; refused: string | null } {
+  const na = boardInapplicable(b);
+  if (na) return { q: withheldCharge(na), refused: na };
+  if (b.statusBitsKnown === false) {
+    const why = 'the monitor\'s anchor report was stored without its status bits, so a refused current or an unanchored reading cannot be ruled out';
+    return { q: withheldCharge(why), refused: why };
+  }
+  if (b.ocvUnanchored === true) {
+    const why = 'the monitor\'s last resting reading did not anchor its count, so the anchor cannot be banded';
+    return { q: withheldCharge(why), refused: why };
+  }
+  const socAtS = finite(b.socAtS) ? b.socAtS : b.atS;
+  if (!finite(b.atS) || Math.abs(socAtS - b.atS) > BOARD_SOC_READ_SLACK_S) {
+    const why = 'the monitor\'s count was not read together with its anchor report';
+    return { q: withheldCharge(why), refused: why };
+  }
+  const cap = capacityFor(ctx.battery);
+  if (!cap) return { q: withheldCharge('no battery rating', ['no-rating']), refused: 'no battery rating to check the monitor\'s capacity against' };
+  if (!finite(b.capacityAh) || Math.abs(b.capacityAh - cap.ah) > BOARD_CAPACITY_TOLERANCE_AH) {
+    const why = finite(b.capacityAh)
+      ? `board counting with ${Math.round(b.capacityAh)} Ah, battery says ${Math.round(cap.ah)} Ah - re-send the battery to the board`
+      : 'the monitor did not report the capacity it counts with - re-send the battery to the board';
+    return { q: withheldCharge(why), refused: why };
+  }
+  const kind: AnchorBandKind = b.anchorKind === 'rested12h' ? 'rested12h' : 'rested65orRestored';
+  const anchor = anchorBand({
+    volts: b.lastOcvVolts, tempC: b.lastOcvTempC, tempValid: b.lastOcvTempStuck === true ? false : null,
+    // The calibration in force at the ANCHOR, not today's Config (unknown: not calibrated).
+    parkedS: kind === 'rested12h' ? 12 * 3600 : null, voltsCalibrated: b.anchorVoltsCalibrated === true, chem: ctx.chem, kind,
+  });
+  if (!anchor) {
+    const why = 'the reading the monitor anchored on has no measured temperature';
+    return { q: withheldCharge(why, ['temperature-invalid']), refused: why };
+  }
+  const w = b.window;
+  const ageMax = finite(b.anchorAgeMaxS) ? b.anchorAgeMaxS : null;
+  if (!w || ageMax == null) {
+    const why = !w ? 'the log since the monitor\'s anchor is not available' : 'the monitor did not report its anchor\'s age';
+    return { q: withheldCharge(why), refused: why };
+  }
+  // The window is [atS - ageMax, atS]: from the OLDEST the anchor can be (the age is an upper bound at
+  // the moment RawState was read, atS - never "now") to that read. What the log does not cover at either
+  // end is counted at an invalid temperature, and an uncovered stretch longer than LOG_GAP_S is a fault.
+  const fromS = b.atS - ageMax;
+  const intervals = [...w.intervals];
+  const headGap = Math.max(0, w.fromS - fromS);
+  const tailGap = Math.max(0, b.atS - w.toS);
+  if (headGap > 0) intervals.push({ dtS: headGap, tC: null });
+  if (tailGap > 0) intervals.push({ dtS: tailGap, tC: null });
+  const band = counterTerms({
+    anchorTerms: [anchor.term], anchorCaps: anchor.caps, intervals,
+    chargeAh: w.chargeAh, dischargeAh: w.dischargeAh,
+    netDeltaPct: ((w.chargeAh - w.dischargeAh) / cap.ah) * 100,
+    ratedAh: cap.ah, capacitySource: cap.source, cal: calForWindow(ctx.cal, fromS),
+    selfCurrentSet: ctx.cal?.selfCurrentSet === true, shuntVerified: ctx.cal?.shuntVerified === true,
+    tMinC: intervals.reduce<number | null>((m, iv) => (finite(iv.tC) ? (m == null ? iv.tC : Math.min(m, iv.tC)) : m), null),
+    faultInWindow: w.faultInWindow || b.currentRefused === true || headGap > LOG_GAP_S || tailGap > LOG_GAP_S,
+  });
+  const terms = [...band.terms];
+  // ⚠️ THE COUNT IS THE BOARD'S VALUE WHEN IT WAS READ, NOT NOW (review round 2 note). Time since that read
+  // nobody watched, as for the phone's gap (C5): the one-sided worst-case parked draw. chargeFigure also
+  // captions a count read more than BOARD_COUNT_AS_OF_S ago with its age.
+  const staleS = Math.max(0, ctx.nowS - socAtS);
+  if (staleS > 0) {
+    const pts = (UNOBSERVED_GAP_DRAW_A * staleS / 3600) / cap.ah * 100;
+    terms.push({ id: 'unobserved-gap', label: UNOBSERVED_GAP_LABEL_BOARD, kind: 'bound', lo: lowEdgeLinearLo(terms, pts), hi: 0, resolved: true });
+  }
+  const q = qualify('charge_pct', (b.soc as number) * 100, terms, band.caps,
+    ctx.domain ? { domain: ctx.domain, constituents: anchor.constituents } : { constituents: anchor.constituents });
+  return { q, refused: q.tier === 'withheld' ? `the monitor's count is withheld: ${q.reason}` : null };
+}
+
+/* ------------------------------------------------------------------ *
+ * The C5 gap check
+ * ------------------------------------------------------------------ */
+
+/**
+ * Did the battery get used in (fromS, toS]? (C5.) Any log row at or above GAP_ENGINE_V (13.2 V, the
+ * engine's rail), any |I| >= GAP_ACTIVE_A (0.5 A) - a refused or excluded row counts too, since its real
+ * current is unknown - or any crank in the gap. A gap the log does not cover at all is NOT shown quiet:
+ * `covered` false means the caller cannot clear it (the count is then refused by the caller).
+ */
+export function gapShowsActivity(
+  rows: readonly { epoch_s: number; volts: number | null; amps: number | null }[],
+  crankEpochs: readonly (number | null | undefined)[], fromS: number, toS: number,
+): { active: boolean; covered: boolean } {
+  const inGap = rows.filter((r) => r.epoch_s > fromS && r.epoch_s <= toS);
+  const active = inGap.some((r) => (finite(r.volts) && r.volts >= GAP_ENGINE_V) || (finite(r.amps) && Math.abs(r.amps) >= GAP_ACTIVE_A)
+    || isImplausibleCurrentSample(r.volts, r.amps, null))
+    || crankEpochs.some((t) => finite(t) && t > fromS && t <= toS);
+  // Covered: rows reach both ends of the gap within LOG_GAP_S and no hole between them is longer.
+  const ts = inGap.map((r) => r.epoch_s).sort((a, b) => a - b);
+  let covered = toS - fromS <= LOG_GAP_S;
+  if (ts.length) {
+    covered = ts[0] - fromS <= LOG_GAP_S && toS - ts[ts.length - 1] <= LOG_GAP_S;
+    for (let k = 1; k < ts.length && covered; k++) if (ts[k] - ts[k - 1] > LOG_GAP_S) covered = false;
+  }
+  return { active, covered };
+}
+
+/* ------------------------------------------------------------------ *
+ * The figure
+ * ------------------------------------------------------------------ */
+
+/** Hours since the engine stopped at `atS`, or null when the stop is unknown or after atS. */
+function hoursSinceStop(stopS: number | null | undefined, atS: number): number | null {
+  return finite(stopS) && atS >= stopS ? (atS - stopS) / 3600 : null;
+}
+
+/** A resting-voltage figure (voltage tier, last-rest tier) through the band catalogue. */
+function voltsFigure(a: {
+  volts: number; tempC: number; h: number | null; chem: Chemistry; voltsCalibrated: boolean; extraCaps?: Cap[]; domain?: DomainContext;
+}): Qualified {
+  const band = merge(
+    voltsTerms({ voltsCalibrated: a.voltsCalibrated, volts: a.volts, isEma: false }),
+    settlingTerm(a.h), beyond12hTerm(), tempcoTerm(a.tempC, a.h),
+  );
+  const r = socFromVoltsBand(a.volts, band, a.chem, a.tempC);
+  if (r.value == null) return withheldCharge('the temperature was not measured', r.caps);
+  return qualify('charge_pct', r.value, r.terms, [...r.caps, ...(a.extraCaps ?? [])],
+    a.domain ? { domain: a.domain, constituents: r.constituents } : { constituents: r.constituents });
+}
+
+/**
+ * A resting voltage's charge figure for display (the methods panel's rested row; chargeFigure's tiers 3
+ * and 4 use the same terms): null temperature or an invalid one is withheld (D6); restedS unknown takes
+ * the unknown-stop settling term.
+ */
+export function restingVoltsQualified(a: {
+  volts: number | null; tempC: number | null; tempValid: boolean; restedS: number | null | undefined; chem: Chemistry;
+  voltsCalibrated?: boolean; extraCaps?: Cap[]; domain?: DomainContext;
+}): Qualified {
+  if (!finite(a.volts) || !isChemistry(a.chem)) return withheldCharge('no reading');
+  if (!a.tempValid || !finite(a.tempC)) return withheldCharge('the temperature was not measured', ['temperature-invalid']);
+  return voltsFigure({
+    volts: a.volts, tempC: a.tempC, h: finite(a.restedS) ? a.restedS / 3600 : null, chem: a.chem,
+    voltsCalibrated: a.voltsCalibrated === true, extraCaps: a.extraCaps, domain: a.domain,
+  });
+}
+
+/** The domain a figure is checked against (C11, fail closed: an unknown field is outside every box that constrains it). */
+function domainFor(a: ChargeFigureArgs, chem: Chemistry | null, tempC: number | null): DomainContext {
+  return {
+    tempC: finite(tempC) ? tempC : null,
+    cca: finite(a.battery?.rated_cca) ? (a.battery!.rated_cca as number) : null,
+    ah: finite(a.battery?.rated_ah) ? (a.battery!.rated_ah as number) : null,
+    chem, device: a.cal?.deviceId ?? null,
+  };
+}
+
+const D6_LABEL = 'not computed (temperature not measured)';
+const D6_DETAIL = "The monitor's temperature is not a measurement right now (missing or stuck), so no charge is computed from the voltage; assuming 25 °C could be off by 3-10 points.";
+
+/** chargeFigure (socEstimation.ts) - see the module header for the tiers. */
+export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
+  const s = a.socState;
+  const chem = isChemistry(a.chemistry) ? a.chemistry : null;
+  const cal = a.cal ?? null;
+  let boardRefused: string | undefined;
+  let tempRefused = false;
+  let withheldVoltage: QualifiedChargeFigure | null = null;
+  let withheldCount: Qualified | null = null;
+  const extra = () => (boardRefused ? { boardRefused } : {});
+
+  // ⚠️ A BOARD WITH NO BATTERY ON IT IS NOT AT ITS LAST REST. The bench board reads 0.003 V with nothing on
+  // B+ (2026-10-02); falling through to a rest from four days ago would show a charge for a battery that is
+  // not there.
+  const r = a.reading;
+  if (r && finite(r.volts) && r.volts < NO_BATTERY_BELOW_V && a.nowS - r.epochS >= 0 && a.nowS - r.epochS <= CHARGE_VOLTAGE_MAX_AGE_S) {
+    return {
+      pct: null, kind: 'none', label: 'no battery connected',
+      detail: `The board reads ${r.volts.toFixed(2)} V at its battery terminals.`, q: withheldCharge('no battery connected'),
+    };
+  }
+
+  // 1. The board's own count.
+  if (a.board && chem != null) {
+    const b = boardCountQualified(a.board, { battery: a.battery, cal, chem, nowS: a.nowS, domain: domainFor(a, chem, a.board.lastOcvTempC) });
+    if (b.q.tier !== 'withheld' && b.q.value != null) {
+      const age = a.nowS - (finite(a.board.socAtS) ? a.board.socAtS : a.board.atS);
+      return {
+        pct: pctOf(b.q.value), kind: 'measured', source: 'board',
+        label: age > BOARD_COUNT_FRESH_S ? `last count, ${chargeAgoText(age)}`
+          : age >= BOARD_COUNT_AS_OF_S ? `${tierWord(b.q.tier)}, as of ${chargeAgoText(age)}` : tierWord(b.q.tier),
+        detail: `The monitor's own count since its ${a.board.anchorKind === 'rested12h' ? '12-hour' : '65-minute or restored'} anchor; it counts whether or not a phone is connected.${b.q.reason ? ` ${b.q.tier === 'rough' ? 'Rough' : 'Capped'}: ${b.q.reason}.` : ''}`,
+        q: b.q,
+      };
+    }
+    // Only a board that reports its anchor (0.34.0+) has a refusal worth showing.
+    if (rawStateMeaning(a.board.firmware).anchorByte) boardRefused = b.refused ?? undefined;
+  }
+
+  // 2. The phone's count. A newer shared rest outranks it ONLY when that rest can be converted (module header).
+  const c = s?.count;
+  if (c?.anchored && chem != null) {
+    const anchorAge = finite(c.anchorEpochS) ? a.nowS - c.anchorEpochS : c.sinceAnchorS;
+    const o = a.lastRest;
+    const restConvertible = !!o && finite(o.volts) && o.volts >= MIN_REST_V && socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false) != null;
+    if (!(o && restConvertible && o.ageS < anchorAge)) {
+      const q = phoneCountQualified(s, { battery: a.battery, cal, chem, domain: domainFor(a, chem, c.anchorTempC) });
+      if (q.tier !== 'withheld' && q.value != null) {
+        // B1.6's caption, verbatim, while the current frame's temperature is not a measurement.
+        if (s?.tempValid === false) {
+          return {
+            pct: pctOf(q.value), kind: 'measured', source: 'phone', label: tierWord(q.tier),
+            detail: `Counted, not re-measured: ${tempUnavailableText(s.tempInvalidSinceS)}`, q, ...extra(),
+          };
+        }
+        const tempCaption = c.invalidS > 0 ? `Counted through ${durationText(c.invalidS)} without a measured temperature; the range carries it until the next 12-hour rest.`
+          : `Counted since the last 12-hour ${c.anchorKind === 'seed12h' ? 'reading' : 'rest'}.`;
+        return {
+          pct: pctOf(q.value), kind: 'measured', source: 'phone', label: tierWord(q.tier),
+          detail: `${tempCaption}${q.reason ? ` ${tierWord(q.tier)}: ${q.reason}.` : ''}`, q, ...extra(),
+        };
+      }
+      withheldCount = q;
+      if (q.caps.includes('temperature-invalid')) tempRefused = true;
+    }
+  }
+
+  // 3. Voltage: the newest parked reading, with the hours since the engine stopped.
+  if (chem != null && r && finite(r.volts) && finite(r.amps)) {
+    const age = a.nowS - r.epochS;
+    const parked = age >= 0 && age <= CHARGE_VOLTAGE_MAX_AGE_S && Math.abs(r.amps) <= CHARGE_PARKED_MAX_A
+      && r.volts >= MIN_REST_V && r.volts < CHARGE_NOT_CHARGING_BELOW_V;
+    if (parked) {
+      const p = socFromOcvChecked(r.volts, chem, r.tempC, r.tempValid !== false);
+      if (p == null) {
+        tempRefused = true;
+      } else {
+        const h = hoursSinceStop(a.stopS, r.epochS);
+        const q = voltsFigure({
+          volts: r.volts, tempC: r.tempC as number, h: h ?? SETTLING_MIN_H, chem,
+          voltsCalibrated: voltsCalibratedAt(cal, r.epochS), domain: domainFor(a, chem, r.tempC),
+        });
+        const when = h == null ? 'engine-off time unknown (taken as 65 min)' : `${h < 1 ? h.toFixed(1) : Math.round(h)}h after engine off`;
+        const label = `estimate, reads high · ${when}${age >= 15 * 60 ? `, ${chargeAgoText(age)}` : ''}`;
+        const detail = `Estimated from ${r.volts.toFixed(2)} V while parked. A resting voltage reads high for hours after a drive; the range includes that, and a measured value replaces it after a 12-hour rest.`;
+        if (q.tier !== 'withheld' && q.value != null) return { pct: pctOf(q.value), kind: 'voltage', label, detail, q, ...extra() };
+        // No number: kind 'none' (a figure with pct null is always 'none'), with the voltage tier's label and why.
+        withheldVoltage = { pct: null, kind: 'none', label, detail: `${detail} Not shown: ${q.reason}.`, q, ...extra() };
+      }
+    }
+  }
+
+  // 4. The last settled rest, as a single observation.
+  const o = a.lastRest;
+  if (chem != null && o && finite(o.volts) && o.volts >= MIN_REST_V) {
+    const p = socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false);
+    if (p == null) {
+      tempRefused = true;
+    } else {
+      const h = finite(o.restedS) ? o.restedS / 3600 : null;
+      const q = voltsFigure({
+        volts: o.volts, tempC: o.tempC as number, h, chem, voltsCalibrated: voltsCalibratedAt(cal, a.nowS - o.ageS),
+        extraCaps: ['single-observation'], domain: domainFor(a, chem, o.tempC),
+      });
+      if (q.tier !== 'withheld' && q.value != null) {
+        return {
+          pct: pctOf(q.value), kind: 'last-rest',
+          label: `last rest, ${chargeAgoText(Math.max(0, o.ageS))}${o.drivenSince ? ' · has been driven since' : ''}`,
+          detail: 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.',
+          q, ...extra(),
+        };
+      }
+    }
+  }
+
+  if (withheldVoltage) return withheldVoltage;
+  // The count's own refusal when there is one (its caps say temperature-invalid, and any fault): the D6 caption either way.
+  if (tempRefused) return { pct: null, kind: 'none', label: D6_LABEL, detail: D6_DETAIL, q: withheldCount ?? withheldCharge('the temperature was not measured', ['temperature-invalid']), ...extra() };
+  if (withheldCount) {
+    return {
+      pct: null, kind: 'none', label: `not computed (${withheldCount.reason})`,
+      detail: withheldCount.reason === GAP_UNCHECKED_REASON
+        ? 'The count rests on time the phone did not watch; it is shown once this connection has synced the log of that time and found no drive, charge or crank in it.'
+        : 'The count is too uncertain to show a number; a 12-hour rest re-anchors it.',
+      q: withheldCount, ...extra(),
+    };
+  }
+  return {
+    pct: null, kind: 'none', label: 'not measured', detail: 'Needs the battery parked and quiet to measure',
+    q: withheldCharge(chem == null ? 'the battery chemistry is not one the app knows' : 'nothing measured yet'), ...extra(),
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * The inputs the app builds for chargeFigure (fleetCharge, the screens, the replay)
+ * ------------------------------------------------------------------ */
+
+/** What the app hands chargeFigure beyond the state and the readings (VehicleSummary.chargeInputs). */
+export interface ChargeInputs {
+  /** engineStopFromLog over the fleet's log, at its newest row; stopForReading turns it into chargeFigure's stopS. */
+  stop: EngineStop;
+  /** boardCountFromEstimator over the newest RawState read, or null (no 0.34.0+ read with an anchor byte). */
+  board: BoardCountInput | null;
+  /** chargeCalFromSnapshots over the board's Config snapshots. */
+  cal: ChargeCal | null;
+}
+
+/** When the engine last stopped, as far as a log shows it, and the end of that log. */
+export interface EngineStop {
+  /** The LATEST the engine can have stopped, epoch s; null when the log has no row at or before asOfS. */
+  stopS: number | null;
+  /** The newest log row the verdict rests on, epoch s (null: no log). */
+  asOfS: number | null;
+}
+
+/**
+ * When the engine last stopped, from a log ending at or before `atS` (plan B3.2 SOC-8: the log's last row at
+ * 13.2 V or above). Always the LATEST stop the log allows, which gives the WIDER settling term:
+ *  - the newest row at or above CHARGING_VOLTS (the engine's or a charger's rail);
+ *  - a crank (an engine start whose run the log may not show, e.g. a dead alternator);
+ *  - the far end of any hole longer than LOG_GAP_S (a drive could hide in it);
+ *  - the log's first row when none of these exists (the engine stopped at or before it).
+ * Optional `parkStartS` (RawState: read_at - park_seconds of an open park) is one more candidate.
+ */
+export function engineStopFromLog(
+  rows: readonly { epoch_s: number; volts: number | null }[], atS: number,
+  opts: { crankEpochs?: readonly (number | null | undefined)[]; parkStartS?: number | null } = {},
+): EngineStop {
+  const r = rows.filter((x) => x.epoch_s <= atS).sort((a, b) => a.epoch_s - b.epoch_s);
+  if (!r.length) return { stopS: null, asOfS: null };
+  let stop = r[0].epoch_s;
+  for (let k = 0; k < r.length; k++) {
+    if (finite(r[k].volts) && (r[k].volts as number) >= CHARGING_VOLTS) stop = Math.max(stop, r[k].epoch_s);
+    if (k > 0 && r[k].epoch_s - r[k - 1].epoch_s > LOG_GAP_S) stop = Math.max(stop, r[k].epoch_s);
+  }
+  const asOfS = r[r.length - 1].epoch_s;
+  for (const t of opts.crankEpochs ?? []) if (finite(t) && t <= asOfS) stop = Math.max(stop, t);
+  if (finite(opts.parkStartS) && opts.parkStartS <= asOfS) stop = Math.max(stop, opts.parkStartS);
+  return { stopS: stop, asOfS };
+}
+
+/**
+ * What the phone saw of the engine while connected (store.ts liveEngineStop): frames cover [sinceS, now]
+ * without a gap longer than a minute, and the newest one showing the engine (ENGINE_RUNNING, CHARGING or
+ * 13.2 V and above) was at lastEngineS.
+ */
+export interface LiveEngineWatch { sinceS: number; lastEngineS: number | null }
+
+/**
+ * The stop to quote for a reading taken at `readingEpochS` - or null (the 65-minute bound) when nothing
+ * covers the time between the log's end and the reading: a drive in that stretch would make the reading
+ * read high with nobody knowing. The live frames cover it only when they begin no later than
+ * LIVE_WATCH_LOG_SLACK_S after the log ends; their own engine sightings are then candidates too.
+ *
+ * ⚠️ NOT LOG_GAP_S (review round 2). With 20 minutes of slack, a disconnect, a drive of under 20 minutes
+ * and a reconnect before the fleet refreshed left the drive in neither the log nor the frames, and the
+ * reading was quoted against the older stop (a narrower settling term). The log is 60 s rows and the
+ * fleet is rebuilt after every sync (store.ts, every 120 s), so once this connection has synced its log
+ * reaches the frames; until then the stop is unknown and the 65-minute bound applies.
+ */
+export function stopForReading(stop: EngineStop | null | undefined, readingEpochS: number, live?: LiveEngineWatch | null): number | null {
+  if (!stop || !finite(stop.stopS) || !finite(stop.asOfS)) return null;
+  let coveredTo = stop.asOfS;
+  let s = stop.stopS;
+  if (live && finite(live.sinceS) && live.sinceS <= stop.asOfS + LIVE_WATCH_LOG_SLACK_S) {
+    coveredTo = Math.max(coveredTo, readingEpochS);
+    if (finite(live.lastEngineS)) s = Math.max(s, live.lastEngineS);
+  }
+  if (!finite(readingEpochS) || readingEpochS - coveredTo > LOG_GAP_S) return null;
+  return Math.min(s, readingEpochS);
+}
+
+/**
+ * The board count with a live count in place of the logged one, when the live one was read within
+ * BOARD_SOC_READ_SLACK_S of the RawState (otherwise the logged one stands, with its "last count" age).
+ */
+export function withLiveBoardSoc(board: BoardCountInput | null | undefined, soc: number | null | undefined, nowS: number): BoardCountInput | null {
+  if (!board) return null;
+  if (!finite(soc) || Math.abs(nowS - board.atS) > BOARD_SOC_READ_SLACK_S) return board;
+  return { ...board, soc, socAtS: nowS };
+}
+
+/** The estimator_state columns the board count reads (DB.EstimatorStateRow, or a fixture's row). */
+export interface EstimatorForCount {
+  read_at: number;
+  anchor_byte?: number | null;
+  flags?: number | null;
+  firmware?: string | null;
+  capacity_ah?: number | null;
+  last_ocv_volts?: number | null;
+  last_ocv_temp_c?: number | null;
+  last_ocv_epoch?: number | null;
+}
+
+/**
+ * The board count's input from the newest stored RawState read and the log (fleetCharge, the replay):
+ * byte 1 and byte 2 decoded with the firmware (rawState.accuracyRawFields), the count from the log row
+ * nearest the read (within BOARD_SOC_READ_SLACK_S), and the window [read_at - ageMax, read_at] from the
+ * log (rows the caller marks excluded or at an invalid temperature carried as such). null when no read
+ * carries an anchor byte. `anchorTempInvalid` is the caller's verdict on the anchor reading's temperature
+ * (the board's TEMP_STUCK bit counts as invalid too).
+ */
+export function boardCountFromEstimator(a: {
+  row: EstimatorForCount | null | undefined;
+  firmware?: string | null;
+  rows: readonly { epoch_s: number; volts: number | null; amps: number | null; temp_c: number | null; soc?: number | null; tempValid?: boolean; excluded?: boolean }[];
+  shuntMicroOhm?: number | null;
+  anchorTempInvalid?: (epochS: number, tempC: number | null) => boolean;
+}): BoardCountInput | null {
+  const row = a.row;
+  if (!row || row.anchor_byte == null || !Number.isInteger(row.anchor_byte)) return null;
+  const firmware = row.firmware ?? a.firmware ?? null;
+  // A null flags column decodes as 0 only to read byte 1; statusBitsKnown: false then refuses the tier.
+  const flags = row.flags ?? 0;
+  const acc = accuracyRawFields(row.anchor_byte, flags, firmware);
+  let soc: number | null = null;
+  let socAtS: number | null = null;
+  for (const r of a.rows) {
+    if (!finite(r.soc) || Math.abs(r.epoch_s - row.read_at) > BOARD_SOC_READ_SLACK_S) continue;
+    if (socAtS == null || Math.abs(r.epoch_s - row.read_at) < Math.abs(socAtS - row.read_at)) { soc = r.soc; socAtS = r.epoch_s; }
+  }
+  const ageMax = acc.anchorAgeMaxS;
+  const window = finite(ageMax) ? countWindowFromLog(a.rows, row.read_at - ageMax, row.read_at, { shuntMicroOhm: a.shuntMicroOhm ?? null }) : null;
+  const tC = row.last_ocv_temp_c ?? null;
+  const stuck = (flags & RawFlag.TEMP_STUCK) !== 0
+    || (finite(row.last_ocv_epoch) && row.last_ocv_epoch > 0 && a.anchorTempInvalid?.(row.last_ocv_epoch, tC) === true);
+  return {
+    firmware, soc, atS: row.read_at, socAtS, anchored: acc.anchored, anchorKind: acc.anchorKind, anchorAgeMaxS: ageMax,
+    lastOcvVolts: row.last_ocv_volts ?? null, lastOcvTempC: tC, lastOcvTempStuck: stuck,
+    capacityAh: row.capacity_ah ?? null, window, currentRefused: acc.currentRefused, ocvUnanchored: acc.ocvUnanchored,
+    statusBitsKnown: row.flags != null,
+    anchorVoltsCalibrated: false,
+  };
+}
+
+/** A calibration snapshot (DB.DeviceCalibrationRow, 0/1 flags, or a fixture's, booleans). */
+export interface CalSnapshot {
+  read_at: number;
+  calibrated_at?: number | null;
+  volts_calibrated?: number | boolean | null;
+  zeroed?: number | boolean | null;
+  zero_temp_c?: number | null;
+  shunt_micro_ohm?: number | null;
+}
+
+/**
+ * The board's calibration from its Config snapshots, as chargeFigure's cal (fleetCharge, the screens, the
+ * replay): the newest snapshot's zero, zero temperature and voltage calibration, the newest shunt any
+ * snapshot reported, voltsCalibratedAtS (built as zeroedAtS is, from the volts_calibrated run), and zeroedAtS - the LATEST the zero can have taken effect: the first read of the
+ * newest unbroken run of zeroed snapshots at the same zero temperature, or calibrated_at when that is later. Nothing else (itc, shunt
+ * verified, self-current) is passed: absent counts as not done, the wider band.
+ */
+export function chargeCalFromSnapshots(snaps: readonly CalSnapshot[], deviceId: string | null): ChargeCal {
+  const yes = (v: number | boolean | null | undefined) => v === true || v === 1;
+  const s = [...snaps].sort((x, y) => x.read_at - y.read_at);
+  const newest = s[s.length - 1];
+  const shunt = [...s].reverse().find((r) => finite(r.shunt_micro_ohm))?.shunt_micro_ohm ?? null;
+  const zeroed = yes(newest?.zeroed);
+  const voltsCalibrated = yes(newest?.volts_calibrated);
+  // The same rule for the voltage calibration: the first read of the newest unbroken run of calibrated
+  // snapshots, or calibrated_at when that is later (a reading before it is banded as uncalibrated).
+  let voltsCalibratedAtS: number | null = null;
+  if (voltsCalibrated) {
+    let k = s.length - 1;
+    while (k > 0 && yes(s[k - 1].volts_calibrated)) k--;
+    voltsCalibratedAtS = s[k].read_at;
+    if (finite(newest.calibrated_at) && newest.calibrated_at <= newest.read_at) voltsCalibratedAtS = Math.max(voltsCalibratedAtS, newest.calibrated_at);
+  }
+  let zeroedAtS: number | null = null;
+  if (zeroed) {
+    let k = s.length - 1;
+    // A re-zero (a different zero temperature) starts a new run: the older zero is not this one.
+    while (k > 0 && yes(s[k - 1].zeroed) && (s[k - 1].zero_temp_c ?? null) === (newest.zero_temp_c ?? null)) k--;
+    zeroedAtS = s[k].read_at;
+    if (finite(newest.calibrated_at) && newest.calibrated_at <= newest.read_at) zeroedAtS = Math.max(zeroedAtS, newest.calibrated_at);
+  }
+  return {
+    deviceId, shuntMicroOhm: shunt, zeroed, zeroTempC: newest?.zero_temp_c ?? null, voltsCalibrated,
+    zeroedAtS, voltsCalibratedAtS,
+  };
+}
