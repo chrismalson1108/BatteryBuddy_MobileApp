@@ -14,11 +14,18 @@
  *   I = −(base draw + shutdown load + wakes + key-on); the board logs I + offset(T_board) (noise.ts);
  * - driving: the alternator holds V; the battery takes a charge-acceptance current (below);
  * - each crank: R = R(T_batt, SoC, age) × (1 + repeatability) × (1 + condition) × (1.048 if soaked), with
- *   the condition term shared by back-to-back restarts; v_min = v_rest − I_peak × R. Repeatability (1.22 %)
+ *   the condition term shared by back-to-back restarts; I = v_rest / (R + R_load), the starter a load
+ *   calibrated so the plan's displacement formula holds at 733a's battery (vehicle.ts header); v_min =
+ *   v_rest − I × R. A current at the ADC's full scale is logged clipped at 1,200 A with CURRENT_CLIPPED, and a
+ *   v_min under the firmware's 4.0 V gate leaves no record (truth.unrecordedCranks). Repeatability (1.22 %)
  *   is empirical; the +4.8 % soaked step is the plan's spec number (a raw-R, all-revision mean contrast, not
  *   a within-capture one); the condition σ (1.24 %) is an ASSUMPTION tuned so the twin lands on the plan's
  *   POOLED 2.6 % CV, which on 733a includes the 0.29 capture step a twin does not simulate - so a twin's
- *   crank scatter sits above real within-revision scatter (1.45-2.10 %). noise.ts CRANK_NOISE has the detail;
+ *   crank scatter sits above real within-revision scatter (1.45-2.10 %). noise.ts CRANK_NOISE has the detail.
+ *   ⚠️ The +4.8 % soaked step lands on every soaked start, i.e. on exactly the rested-only headline set B3.3
+ *   scores: a synthetic headline R25 reads about 4.8 % above R25_true (SoH about 4.6 % low) from the
+ *   generator alone, where within one capture revision 733a shows only +0.8 to +1.5 %. `crankNoise`
+ *   overrides the step (and the condition σ) per scenario so B4.8 can run 0.8-1.5 % as well;
  * - SoC: ΔSoC = η × I × dt / (3600 × capacity(T_batt)), η = the battery's charge efficiency when charging, 1
  *   when discharging.
  *
@@ -29,6 +36,9 @@
  *   and most of the rest over two minutes).
  * - Charge acceptance while driving: I = clamp((V_alt − OCV_eq) / R_acc, 0, 60 A), R_acc = 0.018 Ω × (50 Ah /
  *   Ah) / (1 − SoC): about 10 A at 90 % and 2 A at 98 % on a 50 Ah battery at 14.4 V.
+ * - A crank the board does not record (v_min under the 4.0 V gate; it would brown out near there too) still
+ *   happens physically: its charge is taken, the drive runs, and no seq is used. The board's reboot is NOT
+ *   simulated (ASSUMPTION); truth.unrecordedCranks lists every such crank so a consumer can count or exclude.
  * - The board's published SoC (samples.soc) is not simulated: it is null. No estimator rows, no OCV rows,
  *   no waveforms are generated; calibration is one read a day.
  * - REST_8H (stamped only for firmware 0.34.0+) follows plan 14.1 C16's FIRMWARE rule, not the ideal flag:
@@ -63,8 +73,8 @@ import {
   type ThermalBounds, type ThermalTruth,
 } from './thermal';
 import {
-  driveSchedule, loadAmps, profileOf, restLoads, starterPeakA, type Drive, type LoadEvent, type VehicleProfile,
-  type VehicleProfileId,
+  ADC_CLIP_A, CRANK_VMIN_GATE_V, driveSchedule, loadAmps, profileOf, restLoads, STARTER_CLIP_A, starterCurrentA, starterLoad,
+  type Drive, type LoadEvent, type VehicleProfile, type VehicleProfileId,
 } from './vehicle';
 
 export const SYNTH_LABEL = 'synthetic, model-conditional' as const;
@@ -107,6 +117,13 @@ export interface ScenarioOpts {
   faults?: FaultSpec[];
   skipDayP?: number;
   hopP?: number;
+  /** A car that never rests longer than this many hours (vehicle.ts ScheduleOpts.maxParkH, 7-48). */
+  maxParkH?: number;
+  /**
+   * Overrides of noise.ts CRANK_NOISE for this scenario (header): the soaked step (0-0.10, default the plan's
+   * 0.048) and the condition σ (0-0.05, default the tuned 0.0124). Recorded in truth.crankNoise.
+   */
+  crankNoise?: { soakedStep?: number; conditionSd?: number };
 }
 
 /** The fixture header as the generator writes it: identical to FixtureHeader except `source: 'synth'`. */
@@ -146,6 +163,10 @@ export interface CrankTruth {
   hSinceEngine: number;
   /** The soaked step applied: the start event's (6 h or more since the engine ran, at its first crank). */
   soaked: boolean;
+  /** The starter circuit's resistance for this crank (vehicle.ts starterLoad). */
+  rLoadOhm: number;
+  /** The physical current reached the ADC's full scale: the record carries 1,200 A and CURRENT_CLIPPED. */
+  clipped: boolean;
   /**
    * What a 0.34.0+ board puts in REST_8H for this crank (plan 14.1 C16's firmware rule): 8 h or more since
    * max(last crank end, last ENGINE_RUNNING), ENGINE_RUNNING being a logged voltage above 13.2 V (BleWire.h
@@ -196,7 +217,12 @@ export interface ScenarioTruth {
     tBattC: number[]; tBoardC: number[]; ambientC: number[];
   };
   rests: RestTruth[];
+  /** The RECORDED cranks, aligned by index with fixture.cranks (before faults). iA is the physical current. */
   cranks: CrankTruth[];
+  /** Cranks that happened but left no record (v_min under the firmware's 4.0 V gate). No seq. */
+  unrecordedCranks: (Omit<CrankTruth, 'seq' | 'rest8hBoard'> & { vMinV: number; reason: 'vmin-below-firmware-gate' })[];
+  /** The crank noise this scenario used (CRANK_NOISE, or the scenario's override). */
+  crankNoise: { repeatabilitySd: number; conditionSd: number; soakedStep: number; overridden: boolean };
   drives: Drive[];
   faults: FaultRecord[];
 }
@@ -242,11 +268,19 @@ export function makeScenario(o: ScenarioOpts): Scenario {
   const rDrive = rng.fork('drive');
   const rFault = rng.fork('faults');
 
+  const cn = o.crankNoise ?? {};
+  if (cn.soakedStep != null && !(cn.soakedStep >= 0 && cn.soakedStep <= 0.10)) throw new RangeError(`crankNoise.soakedStep ${cn.soakedStep} outside 0..0.10`);
+  if (cn.conditionSd != null && !(cn.conditionSd >= 0 && cn.conditionSd <= 0.05)) throw new RangeError(`crankNoise.conditionSd ${cn.conditionSd} outside 0..0.05`);
+  const crankNoise = {
+    repeatabilitySd: CRANK_NOISE.repeatabilitySd, conditionSd: cn.conditionSd ?? CRANK_NOISE.conditionSd,
+    soakedStep: cn.soakedStep ?? CRANK_NOISE.soakedStep, overridden: cn.soakedStep != null || cn.conditionSd != null,
+  };
+
+  const PRE_S = 6 * 3600;
   const drives = driveSchedule(p, rSched, {
     startEpochS: start, days: o.days, drivesPerDay: o.drivesPerDay, tzOffsetH: o.climate.tzOffsetH,
-    skipDayP: o.skipDayP, hopP: o.hopP,
+    skipDayP: o.skipDayP, hopP: o.hopP, maxParkH: o.maxParkH, restRefS: start - PRE_S,
   });
-  const PRE_S = 6 * 3600;
   // The drives the loop below will run: a drive whose key-on falls before the previous drive's end is skipped.
   const ranDrives: Drive[] = [];
   {
@@ -393,6 +427,7 @@ export function makeScenario(o: ScenarioOpts): Scenario {
 
   const cranks: FixtureCrank[] = [];
   const crankTruth: CrankTruth[] = [];
+  const unrecorded: ScenarioTruth['unrecordedCranks'] = [];
   let lastCrankS = -Infinity;
   let condition = 0;
   let eventSoaked = false;
@@ -417,62 +452,83 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     // 16.3 h) differed by 1.25 %, not by the 4.8 % step.
     const newEvent = d.startS - lastCrankS > 1200;
     if (newEvent) {
-      condition = rCrank.normal(0, CRANK_NOISE.conditionSd);
+      condition = rCrank.normal(0, crankNoise.conditionSd);
       eventSoaked = d.startS - lastEngineEndS >= CRANK_NOISE.soakedAfterS;
     }
     const soaked = eventSoaked;
     const repeat = rCrank.normal(0, CRANK_NOISE.repeatabilitySd);
     const rTrue = rTrueOhm(b, env.tBattC, soc, months(t));
-    const rMeas = rTrue * (1 + repeat) * (1 + condition) * (soaked ? 1 + CRANK_NOISE.soakedStep : 1);
-    const iA = starterPeakA(p, rCrank);
+    const rMeas = rTrue * (1 + repeat) * (1 + condition) * (soaked ? 1 + crankNoise.soakedStep : 1);
     const vRest = Math.round(vRestTrue * 1e6) / 1e6;
-    const vMin = Math.round((vRest - iA * rMeas) * 1e6) / 1e6;
+    // The starter is a load (vehicle.ts header): the current falls as the battery's resistance rises.
+    const { rLoadOhm } = starterLoad(p, rCrank);
+    const iA = starterCurrentA(rLoadOhm, vRest, rMeas);
+    const clipped = iA >= ADC_CLIP_A;
+    // What the board logs: the current, or its full scale when the ADC clipped.
+    const iLogged = clipped ? STARTER_CLIP_A : Math.round(iA * 10) / 10;
+    // v_min is the battery's terminal at the PHYSICAL current. Unclipped, it is computed from the stored
+    // current so the record is self-consistent to the rounding.
+    const vMin = Math.round((vRest - (clipped ? iA : iLogged) * rMeas) * 1e6) / 1e6;
     const tBoard = logTemp(env.boardC);
     const durMs = Math.round(rCrank.uniform(900, 1300));
-    seq += 1;
-    const rev = captureRevOf(firmware);
-    const rest8hBoard = d.startS - lastBoardEngineS >= 8 * 3600;
-    let flags = CFlag.TEMP_VALID;
-    if (rev != null && rev >= 4) {
-      flags |= rev << CFLAG_CAPTURE_REV_SHIFT;
-      if (rest8hBoard) flags |= CFlag.REST_8H;
-    }
     const tVmin = Math.round(rCrank.uniform(-6, 10));
     const tRecover = Math.round(rCrank.uniform(450, 650));
-    const row: FixtureCrankRow = {
-      seq, battery_id: `synth-battery-${o.seed}`, epoch_s: d.startS, uptime_ms: Math.round((d.startS - (start - PRE_S)) * 1000),
-      v_rest: vRest, v_min: vMin, i_peak: -Math.round(iA * 10) / 10, duration_ms: durMs,
-      r_int: Math.round(rMeas * 1e6) / 1e6, cca_est: 0, temp_c: tBoard,
-      sample_count: Math.round((durMs + 250) / 0.256), flags, bucket_ms: 0.256, pre_points: 976,
-      v_max: Math.round((vRest + rCrank.uniform(0.2, 0.4)) * 1e6) / 1e6, i_max: Math.round(rCrank.uniform(40, 80) * 10) / 10,
-      i_at_vmin: -Math.round(iA * 10) / 10, t_vmin_ms: tVmin, t_ipeak_ms: tVmin, t_recover_ms: tRecover, t_catch_ms: tRecover + 5,
-    };
-    // v_min was computed from the unrounded current; keep the record self-consistent with the stored current.
-    row.v_min = Math.round((vRest - Math.abs(row.i_at_vmin as number) * rMeas) * 1e6) / 1e6;
-    // The board's own endpoint estimate (firmware Sampler.cpp): (v_rest − 7.2) / r_int.
-    row.cca_est = boardCcaEst(row.v_rest, row.r_int);
-    const ev: CrankEvent = {
-      seq: row.seq, uptimeMs: row.uptime_ms, epochS: row.epoch_s, vRest: row.v_rest, vMin: row.v_min,
-      iPeak: row.i_peak, durationMs: row.duration_ms, rInt: measuredRInt(row.r_int), ccaEst: row.cca_est ?? 0,
-      tempC: row.temp_c, sampleCount: row.sample_count, flags: row.flags, bucketMs: row.bucket_ms, prePoints: row.pre_points ?? 0,
-      vMax: row.v_max, iMax: row.i_max, iAtVmin: row.i_at_vmin, tVminMs: row.t_vmin_ms, tIpeakMs: row.t_ipeak_ms,
-      tRecoverMs: row.t_recover_ms, tCatchMs: row.t_catch_ms,
-    };
-    const ctx: CrankCtx = {
-      epochTrueS: d.startS, firmware, captureRev: rev, tempFrozen: false, railFault: false, groundTest: false,
-      hSinceEngine: null, preQuietV: null, soaked: null, rested8h: null, pairId: null,
-    };
-    cranks.push({ ...ev, batteryId: row.battery_id, ctx, row });
-    crankTruth.push({
-      seq, epochTrueS: d.startS, iA: Math.abs(row.i_at_vmin as number), rTrueOhm: rTrue, rMeasOhm: rMeas,
-      r25TrueOhm: r25At(b, months(t)), tBattC: env.tBattC, tBoardC: env.boardC, soc, hSinceEngine: hSince, soaked,
-      rest8hBoard, repeatability: repeat, condition,
-    });
-    lastCrankS = d.startS;
-    lastBoardEngineS = Math.max(lastBoardEngineS, d.startS + durMs / 1000);
-    // The crank's charge: about one second at I_peak.
-    soc = Math.max(0, soc - (iA * durMs) / 1000 / (3600 * capacityAhAt(b, env.tBattC)));
-    keyOnA = 0;
+    const vMaxUp = rCrank.uniform(0.2, 0.4);
+    const iMaxA = rCrank.uniform(40, 80);
+    // The crank's charge: about one second at the physical current, recorded or not.
+    const takeCharge = () => { soc = Math.max(0, soc - (iA * durMs) / 1000 / (3600 * capacityAhAt(b, env.tBattC))); };
+    if (vMin < CRANK_VMIN_GATE_V) {
+      // Firmware CrankGate.h refuses it (ImpossibleVmin): no record, no seq, no crank-end evidence.
+      unrecorded.push({
+        epochTrueS: d.startS, iA, rTrueOhm: rTrue, rMeasOhm: rMeas, r25TrueOhm: r25At(b, months(t)), tBattC: env.tBattC,
+        tBoardC: env.boardC, soc, hSinceEngine: hSince, soaked, rLoadOhm, clipped, repeatability: repeat, condition,
+        vMinV: vMin, reason: 'vmin-below-firmware-gate',
+      });
+      lastCrankS = d.startS;
+      takeCharge();
+      keyOnA = 0;
+    } else {
+      seq += 1;
+      const rev = captureRevOf(firmware);
+      const rest8hBoard = d.startS - lastBoardEngineS >= 8 * 3600;
+      let flags = CFlag.TEMP_VALID | (clipped ? CFlag.CURRENT_CLIPPED : 0);
+      if (rev != null && rev >= 4) {
+        flags |= rev << CFLAG_CAPTURE_REV_SHIFT;
+        if (rest8hBoard) flags |= CFlag.REST_8H;
+      }
+      const row: FixtureCrankRow = {
+        seq, battery_id: `synth-battery-${o.seed}`, epoch_s: d.startS, uptime_ms: Math.round((d.startS - (start - PRE_S)) * 1000),
+        v_rest: vRest, v_min: vMin, i_peak: -iLogged, duration_ms: durMs,
+        // The board's arithmetic: dV over the LOGGED current (a clipped record understates R, firmware Sampler.cpp).
+        r_int: Math.round(((vRest - vMin) / iLogged) * 1e6) / 1e6, cca_est: 0, temp_c: tBoard,
+        sample_count: Math.round((durMs + 250) / 0.256), flags, bucket_ms: 0.256, pre_points: 976,
+        v_max: Math.round((vRest + vMaxUp) * 1e6) / 1e6, i_max: Math.round(iMaxA * 10) / 10,
+        i_at_vmin: -iLogged, t_vmin_ms: tVmin, t_ipeak_ms: tVmin, t_recover_ms: tRecover, t_catch_ms: tRecover + 5,
+      };
+      // The board's own endpoint estimate (firmware Sampler.cpp): (v_rest − 7.2) / r_int.
+      row.cca_est = boardCcaEst(row.v_rest, row.r_int);
+      const ev: CrankEvent = {
+        seq: row.seq, uptimeMs: row.uptime_ms, epochS: row.epoch_s, vRest: row.v_rest, vMin: row.v_min,
+        iPeak: row.i_peak, durationMs: row.duration_ms, rInt: measuredRInt(row.r_int), ccaEst: row.cca_est ?? 0,
+        tempC: row.temp_c, sampleCount: row.sample_count, flags: row.flags, bucketMs: row.bucket_ms, prePoints: row.pre_points ?? 0,
+        vMax: row.v_max, iMax: row.i_max, iAtVmin: row.i_at_vmin, tVminMs: row.t_vmin_ms, tIpeakMs: row.t_ipeak_ms,
+        tRecoverMs: row.t_recover_ms, tCatchMs: row.t_catch_ms,
+      };
+      const ctx: CrankCtx = {
+        epochTrueS: d.startS, firmware, captureRev: rev, tempFrozen: false, railFault: false, groundTest: false,
+        hSinceEngine: null, preQuietV: null, soaked: null, rested8h: null, pairId: null,
+      };
+      cranks.push({ ...ev, batteryId: row.battery_id, ctx, row });
+      crankTruth.push({
+        seq, epochTrueS: d.startS, iA: clipped ? iA : iLogged, rTrueOhm: rTrue, rMeasOhm: rMeas,
+        r25TrueOhm: r25At(b, months(t)), tBattC: env.tBattC, tBoardC: env.boardC, soc, hSinceEngine: hSince, soaked,
+        rLoadOhm, clipped, rest8hBoard, repeatability: repeat, condition,
+      });
+      lastCrankS = d.startS;
+      lastBoardEngineS = Math.max(lastBoardEngineS, d.startS + durMs / 1000);
+      takeCharge();
+      keyOnA = 0;
+    }
 
     /* ---- the drive ---- */
     mode = 'driving';
@@ -630,7 +686,8 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     thermal: thermal.truth, vehicle: vehicleId, climate: o.climate, condemnSoh: SOH_REPLACE_BELOW,
     sohTrueStart: sohAt(b, 0), sohTrueEnd: sohAt(b, months(end)), r25TrueOhmStart: r25At(b, 0),
     monthsToCondemn: monthsToCondemn(b, SOH_REPLACE_BELOW, 0),
-    samples: truthSamples, rests: rests.filter((r) => r.endS > start), cranks: crankTruth, drives, faults,
+    samples: truthSamples, rests: rests.filter((r) => r.endS > start), cranks: crankTruth, unrecordedCranks: unrecorded,
+    crankNoise, drives, faults,
   };
   return { fixture, truth };
 }

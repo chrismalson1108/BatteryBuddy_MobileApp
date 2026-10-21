@@ -30,7 +30,9 @@ import {
 } from '../test-support/synth/scenario';
 import { OCTOBER_NORTH_TEXAS, type Climate } from '../test-support/synth/thermal';
 import * as M from '../test-support/synth/twinMetrics';
-import { profileOf, starterPeakA, VEHICLE_PROFILES } from '../test-support/synth/vehicle';
+import {
+  ADC_CLIP_A, CRANK_VMIN_GATE_V, profileOf, starterCurrentA, starterLoad, starterPeakA, STARTER_REF, VEHICLE_PROFILES, type VehicleProfileId,
+} from '../test-support/synth/vehicle';
 
 const ROOT = path.resolve(__dirname, '..');
 const SYNTH_DIR = path.join(ROOT, 'test-support', 'synth');
@@ -55,9 +57,10 @@ describe('C13: the hidden truths never reach what an estimator sees', () => {
   /**
    * An import specifier, not any mention: a comment that NAMES test-support (src/domain/ocvFit.ts says which
    * harness file imports its constants) is not an import. Static imports and re-exports (`from '...'`, also
-   * across line breaks), side-effect imports (`import '...'`), require(), dynamic import() and jest.mock().
+   * across line breaks), side-effect imports (`import '...'`), require(), dynamic import() and jest.mock(),
+   * with or without whitespace before the parenthesis.
    */
-  const IMPORTS_TEST_SUPPORT = /(?:\bfrom\s*|\bimport\s*|\brequire\(\s*|\bimport\(\s*|\bjest\.(?:mock|requireActual|doMock)\(\s*)['"`][^'"`]*test-support/;
+  const IMPORTS_TEST_SUPPORT = /(?:\bfrom\s*|\bimport\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|\bjest\.(?:mock|requireActual|doMock)\s*\(\s*)['"`][^'"`]*test-support/;
 
   it('nothing in src/ imports test-support', () => {
     const offenders = walk(path.join(ROOT, 'src')).filter((f) => IMPORTS_TEST_SUPPORT.test(fs.readFileSync(f, 'utf8')));
@@ -74,16 +77,19 @@ describe('C13: the hidden truths never reach what an estimator sees', () => {
       "const m = require( '../test-support/synth/relax');",
       "const m = await import('../test-support/synth/vehicle');",
       "jest.mock('../test-support/synth/thermal');",
+      'const m = require ("../test-support/x");',
+      'const m = await import ("../test-support/x");',
+      "jest.requireActual ('../test-support/synth/noise');",
     ]) expect({ src, hit: IMPORTS_TEST_SUPPORT.test(src) }).toEqual({ src, hit: true });
     for (const src of [
       '// test-support/backtest/truth.ts imports these',
       ' * the harness in test-support/backtest reads this constant',
       "const label = 'see test-support for the harness';",
     ]) expect({ src, hit: IMPORTS_TEST_SUPPORT.test(src) }).toEqual({ src, hit: false });
-    // The one real mention in src/ today is a comment, and it is not an import.
+    // src/domain/ocvFit.ts (owned by B1.7/B3.1) names test-support in a comment today. If it still does, the
+    // scan must not flag it; if that comment is reworded or removed, there is nothing to check here.
     const ocvFit = fs.readFileSync(path.join(ROOT, 'src', 'domain', 'ocvFit.ts'), 'utf8');
-    expect(/test-support/.test(ocvFit)).toBe(true);
-    expect(IMPORTS_TEST_SUPPORT.test(ocvFit)).toBe(false);
+    if (/test-support/.test(ocvFit)) expect(IMPORTS_TEST_SUPPORT.test(ocvFit)).toBe(false);
   });
 
   it('the generator never writes a file (so never into __tests__/fixtures)', () => {
@@ -103,7 +109,8 @@ describe('C13: the hidden truths never reach what an estimator sees', () => {
     for (const key of ['r25TrueOhm', 'derateTrue', 'sohTrue', 'capFactorTrue', 'curveVariant', 'kTrueVPerC', 'rSocGain',
       'etaChargeTrue', 'rGrowthPerMonth', 'rNewTrueOhm', 'hoodCoupling', 'batteryTauS', 'interceptA', 'slopeAPerC',
       'relax', 'soak', 'tBattC', 'ocvEqV', 'vTrueV', 'offsetA', 'rMeasOhm', 'rTrueOhm', 'condition', 'repeatability',
-      'rest8hBoard', 'offsetZero', 'thermalBounds', 'hoodCouplingCap', 'stratum']) {
+      'rest8hBoard', 'offsetZero', 'thermalBounds', 'hoodCouplingCap', 'stratum', 'r_step', 'rStep', 'rLoadOhm',
+      'unrecordedCranks', 'crankNoise', 'soakedStep', 'conditionSd']) {
       expect({ key, inFixture: json.includes(`"${key}"`) }).toEqual({ key, inFixture: false });
     }
   });
@@ -357,7 +364,7 @@ describe('noise and vehicle sources', () => {
     expect(logTemp(40.3)).toBe(40.31);
   });
 
-  it('starter current: the Camry lands in its measured 795-902 A; the rail clips at 1,200 A', () => {
+  it('starter current: the plan formula holds at the reference battery, where the Camry lands in its measured 795-902 A', () => {
     const rng = makeRng(9);
     const camry = profileOf('camry');
     for (let k = 0; k < 500; k++) {
@@ -366,6 +373,36 @@ describe('noise and vehicle sources', () => {
       expect(a).toBeLessThanOrEqual(901.9);
     }
     expect(starterPeakA({ ...camry, displacementL: 5.7 }, rng)).toBe(1200);
+    // The starter is a load calibrated to that formula: at the reference battery it draws exactly I_ref, and
+    // v_min / I = R_load sits in 8.73-10.62 mOhm for the Camry.
+    const r2 = makeRng(10);
+    for (let k = 0; k < 500; k++) {
+      const { iRefA, rLoadOhm } = starterLoad(camry, r2);
+      expect(starterCurrentA(rLoadOhm, STARTER_REF.vRestV, STARTER_REF.rBattOhm)).toBeCloseTo(iRefA, 9);
+      expect(rLoadOhm).toBeGreaterThanOrEqual(STARTER_REF.vRestV / 901.95 - STARTER_REF.rBattOhm);
+      expect(rLoadOhm).toBeLessThanOrEqual(STARTER_REF.vRestV / 794.65 - STARTER_REF.rBattOhm);
+    }
+    // The I_ref cap keeps R_load positive for any displacement.
+    expect(starterLoad({ ...camry, displacementL: 10 }, r2).rLoadOhm).toBeCloseTo(STARTER_REF.vRestV / 1200 - STARTER_REF.rBattOhm, 12);
+    expect(() => starterCurrentA(0, 12.6, 0.005)).toThrow(RangeError);
+  });
+
+  it('the starter reference is 733a\'s, and its load band holds both real vehicles (IN-SAMPLE PIN; the Falcon a magnitude check)', () => {
+    const real = loadFixture(REAL).cranks.filter((c) => (c.iAtVmin as number) < -50);
+    expect(real.length).toBe(89);
+    const medianOf = (xs: number[]) => { const q = [...xs].sort((a, b) => a - b); return q.length % 2 ? q[(q.length - 1) / 2] : (q[q.length / 2 - 1] + q[q.length / 2]) / 2; };
+    expect(medianOf(real.map((c) => c.vRest))).toBeCloseTo(STARTER_REF.vRestV, 3);
+    expect(medianOf(real.map((c) => (c.vRest - c.vMin) / -(c.iAtVmin as number)))).toBeCloseTo(STARTER_REF.rBattOhm, 6);
+    // 733a's measured v_min / I (its starter circuit) lies inside the Camry's R_load band.
+    const load = real.map((c) => c.vMin / -(c.iAtVmin as number));
+    expect(Math.min(...load)).toBeGreaterThanOrEqual(STARTER_REF.vRestV / 901.95 - STARTER_REF.rBattOhm);
+    expect(Math.max(...load)).toBeLessThanOrEqual(STARTER_REF.vRestV / 794.65 - STARTER_REF.rBattOhm);
+    expect([Math.min(...load), Math.max(...load)].map((x) => Math.round(x * 1e5) / 1e5)).toEqual([0.00893, 0.01018]);
+    // The Falcon (7402, dataset crank_events.json, 3 starts, displacement not recorded): 570-606 A at 9.3 mOhm,
+    // v_min / I 10.85-11.60 mOhm, inside the hull of the profiles' bands (2.5 L 8.73-10.62, 2.0 L 12.24-14.60).
+    const twoL = [STARTER_REF.vRestV / (2 * 340 * 1.061) - STARTER_REF.rBattOhm, STARTER_REF.vRestV / (2 * 340 * 0.935) - STARTER_REF.rBattOhm];
+    expect(twoL.map((x) => Math.round(x * 1e5) / 1e5)).toEqual([0.01224, 0.0146]);
+    for (const x of [0.01085, 0.0116]) { expect(x).toBeGreaterThan(STARTER_REF.vRestV / 901.95 - STARTER_REF.rBattOhm); expect(x).toBeLessThan(twoL[1]); }
   });
 
   it("the profiles: 'smart-alt' runs below the app's 13.2 V engine threshold, 'chatty' wakes every 2 h", () => {
@@ -395,6 +432,7 @@ describe('scenario output', () => {
   it('cranks: v_min = v_rest − |I| × R, and the record carries the board temperature', () => {
     for (const [k, c] of fx.cranks.entries()) {
       const t = sc.truth.cranks[k];
+      expect(t.clipped).toBe(false);   // the twin's ~770-920 A is well under the 1,200 A full scale
       expect(M.appR(c as unknown as M.MetricCrank)).toBeCloseTo(t.rMeasOhm, 6);
       expect(c.tempC).toBe(logTemp(t.tBoardC));
       expect(c.flags & CFlag.TEMP_VALID).toBe(CFlag.TEMP_VALID);
@@ -428,6 +466,41 @@ describe('scenario output', () => {
     }
   });
 
+  it('maxParkH: a car that never rests 8 h (plan B4.4\'s replay vehicle), with every other draw unchanged', () => {
+    const b = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 6 });
+    const opts = { battery: b, vehicle: 'camry' as const, climate: OCTOBER_NORTH_TEXAS, days: 6, drivesPerDay: 4, seed: 6, firmware: '0.34.0' };
+    const free = makeScenario(opts);
+    const busy = makeScenario({ ...opts, maxParkH: 7 });
+    // Default schedules always leave an overnight park of 8.8 h or more.
+    expect(free.truth.cranks.some((c) => c.hSinceEngine >= 8.8)).toBe(true);
+    // Every park, the pre-roll one included, is 7 h or less; so no crank is rested 8 h, by truth or by the board.
+    expect(busy.truth.cranks.length).toBeGreaterThan(free.truth.cranks.length);
+    expect(busy.truth.cranks.every((c) => c.hSinceEngine <= 7)).toBe(true);
+    expect(busy.fixture.cranks.every((c) => (c.flags & CFlag.REST_8H) === 0 && c.ctx.rested8h !== true)).toBe(true);
+    const lastEnd = busy.truth.drives[busy.truth.drives.length - 1].endS;
+    expect(DEFAULT_START_S + 6 * 86400 - lastEnd).toBeLessThanOrEqual(7 * 3600);
+    // The original drives are all still there: the insertions come from their own stream.
+    for (const d of free.truth.drives) expect(busy.truth.drives.some((x) => x.startS === d.startS && x.endS === d.endS)).toBe(true);
+    expect(() => makeScenario({ ...opts, maxParkH: 6 })).toThrow(/maxParkH/);
+  });
+
+  it('crankNoise overrides the soaked step and the condition sigma per scenario (B4.8 runs 0.8-1.5 % as well)', () => {
+    const b = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 9 });
+    const opts = { battery: b, vehicle: 'camry' as const, climate: OCTOBER_NORTH_TEXAS, days: 6, drivesPerDay: 4, seed: 9 };
+    const def = makeScenario(opts);
+    const low = makeScenario({ ...opts, crankNoise: { soakedStep: 0.012, conditionSd: 0.008 } });
+    expect(def.truth.crankNoise).toEqual({ repeatabilitySd: CRANK_NOISE.repeatabilitySd, conditionSd: CRANK_NOISE.conditionSd, soakedStep: 0.048, overridden: false });
+    expect(low.truth.crankNoise).toEqual({ repeatabilitySd: CRANK_NOISE.repeatabilitySd, conditionSd: 0.008, soakedStep: 0.012, overridden: true });
+    for (const s of [def, low]) {
+      expect(s.truth.cranks.some((c) => c.soaked)).toBe(true);
+      for (const c of s.truth.cranks) {
+        expect(c.rMeasOhm).toBeCloseTo(c.rTrueOhm * (1 + c.repeatability) * (1 + c.condition) * (c.soaked ? 1 + s.truth.crankNoise.soakedStep : 1), 12);
+      }
+    }
+    expect(() => makeScenario({ ...opts, crankNoise: { soakedStep: 0.2 } })).toThrow(/soakedStep/);
+    expect(() => makeScenario({ ...opts, crankNoise: { conditionSd: -0.01 } })).toThrow(/conditionSd/);
+  });
+
   it("REST_8H on 0.34.0+ is C16's firmware rule (crank end or a row above 13.2 V), not the ideal flag", () => {
     const b = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 4 });
     const s = makeScenario({ battery: b, vehicle: 'smart-alt', climate: OCTOBER_NORTH_TEXAS, days: 4, drivesPerDay: 4, seed: 4, firmware: '0.34.0' });
@@ -455,6 +528,129 @@ describe('scenario output', () => {
     for (const c of camFw.truth.cranks.filter((x) => Math.abs(x.hSinceEngine - 8) > 1 / 60 && x.epochTrueS > DEFAULT_START_S + 8 * 3600)) {
       expect({ seq: c.seq, rest8h: c.rest8hBoard }).toEqual({ seq: c.seq, rest8h: c.hSinceEngine >= 8 });
     }
+  });
+});
+
+/* ======================================================================== */
+
+describe('starter physics across the universality grid (plan section 1: CCA 300-1000, cold to hot)', () => {
+  // Default draws (SoH U(0.55, 1), derate U(0.35, 0.50)), every profile, three climates from a -20 °C to a
+  // 30 °C daily minimum. Before the starter became a load, a 300 CCA battery in the 2.5 L profile at -20 °C
+  // logged v_min below 0 V on 37 of 101 cranks.
+  const climates: Climate[] = [
+    { label: 'cold grid', minC: -20, ampC: 8, tzOffsetH: -5, dailyJitterC: 2, front: null },
+    OCTOBER_NORTH_TEXAS,
+    { label: 'hot grid', minC: 30, ampC: 15, tzOffsetH: -5, dailyJitterC: 2, front: null },
+  ];
+  const profiles = Object.keys(VEHICLE_PROFILES) as VehicleProfileId[];
+  const cells: { cca: number; climate: string; vehicle: VehicleProfileId; sc: Scenario | null }[] = [];
+  let seed = 100;
+  for (const cca of [300, 400, 500, 650, 800, 1000]) {
+    for (const climate of climates) {
+      for (const vehicle of profiles) {
+        seed += 1;
+        let sc: Scenario | null = null;
+        try {
+          sc = makeScenario({ battery: makeBattery({ cca, ah: 50, chem: Chemistry.Flooded, seed }), vehicle, climate, days: 3, drivesPerDay: 4, seed });
+        } catch (e) {
+          if (!/refused before generating/.test(String(e))) throw e;
+        }
+        cells.push({ cca, climate: climate.label, vehicle, sc });
+      }
+    }
+  }
+  const admitted = cells.filter((c) => c.sc != null) as { cca: number; climate: string; vehicle: VehicleProfileId; sc: Scenario }[];
+
+  it('every emitted crank is physical: v_min above 0 V and at or above the firmware\'s 4.0 V gate', () => {
+    expect(admitted.length).toBeGreaterThanOrEqual(60);
+    let n = 0;
+    for (const { sc } of admitted) {
+      for (const c of sc.fixture.cranks) {
+        n++;
+        expect(c.vMin).toBeGreaterThan(0);
+        expect(c.vMin).toBeGreaterThanOrEqual(CRANK_VMIN_GATE_V);
+      }
+      for (const u of sc.truth.unrecordedCranks) expect(u.vMinV).toBeLessThan(CRANK_VMIN_GATE_V);
+    }
+    expect(n).toBeGreaterThan(500);
+  });
+
+  it('the current falls as the battery\'s resistance rises, and each record is what the board would log', () => {
+    for (const { sc } of admitted) {
+      sc.fixture.cranks.forEach((c, k) => {
+        const t = sc.truth.cranks[k];
+        expect(t.seq).toBe(c.seq);
+        // I = v_rest / (R + R_load): the physical current, whatever the board then logs of it.
+        expect(t.iA).toBeCloseTo(c.vRest / (t.rMeasOhm + t.rLoadOhm), t.clipped ? 6 : 0);
+        if (t.clipped) {
+          expect(t.iA).toBeGreaterThanOrEqual(ADC_CLIP_A);
+          expect([c.iAtVmin, c.iPeak]).toEqual([-1200, -1200]);
+          expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(CFlag.CURRENT_CLIPPED);
+          // The board's dV / 1,200 A understates R (firmware Sampler.cpp), which is why the app refuses it.
+          expect(c.row.r_int as number).toBeLessThan(t.rMeasOhm);
+        } else {
+          expect(Math.abs(t.iA - c.vRest / (t.rMeasOhm + t.rLoadOhm))).toBeLessThanOrEqual(0.05 + 1e-9);
+          expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(0);
+          expect(M.appR(c as unknown as M.MetricCrank)).toBeCloseTo(t.rMeasOhm, 6);
+          // v_min / I is the starter circuit, as on both real boards.
+          expect(c.vMin / t.iA).toBeCloseTo(t.rLoadOhm, 5);
+        }
+      });
+    }
+    // Weak, cold batteries draw less than the reference; strong, warm ones more.
+    const meanI = (pred: (x: (typeof admitted)[number]) => boolean) => {
+      const is = admitted.filter(pred).flatMap(({ sc }) => sc.truth.cranks.map((c) => c.iA));
+      return is.reduce((a, b) => a + b, 0) / is.length;
+    };
+    const weakCold = meanI((x) => x.cca === 300 && x.climate === 'cold grid' && x.vehicle === 'camry');
+    const strongMild = meanI((x) => x.cca === 1000 && x.climate !== 'cold grid' && x.vehicle === 'camry');
+    expect(weakCold).toBeLessThan(795);
+    expect(strongMild).toBeGreaterThan(weakCold * 1.2);
+  });
+
+  it('cranks the board cannot record are listed in the truth, with no seq used', () => {
+    for (const { sc } of admitted) {
+      expect(sc.fixture.cranks.map((c) => c.seq)).toEqual(sc.fixture.cranks.map((_, k) => k + 1));
+      const all = sc.truth.cranks.length + sc.truth.unrecordedCranks.length;
+      expect(all).toBeLessThanOrEqual(sc.truth.drives.length);
+    }
+    // The worst corner: a 300 CCA battery at the bottom of the SoH and top of the derate box, in the 2.5 L car
+    // at -20 °C. Some of its starts pull the terminal under the firmware's 4.0 V gate: no record, no seq.
+    const sc = makeScenario({
+      battery: makeBattery({ cca: 300, ah: 50, chem: Chemistry.Flooded, seed: 3, sohTrue: 0.55, derateTrue: 0.5 }),
+      vehicle: 'camry', climate: climates[0], days: 4, drivesPerDay: 4, seed: 3,
+    });
+    expect(sc.truth.unrecordedCranks.length).toBeGreaterThan(0);
+    expect(sc.truth.cranks.length).toBeGreaterThan(0);
+    for (const u of sc.truth.unrecordedCranks) {
+      expect(u.reason).toBe('vmin-below-firmware-gate');
+      expect(u.vMinV).toBeGreaterThan(0);
+      expect(u.vMinV).toBeLessThan(CRANK_VMIN_GATE_V);
+      expect(sc.fixture.cranks.some((c) => c.ctx.epochTrueS === u.epochTrueS)).toBe(false);
+    }
+    expect(sc.fixture.cranks.every((c) => c.vMin >= CRANK_VMIN_GATE_V)).toBe(true);
+    expect(sc.fixture.cranks.map((c) => c.seq)).toEqual(sc.fixture.cranks.map((_, k) => k + 1));
+  });
+
+  it('a current past the ADC full scale is logged as the firmware logs it: 1,200 A and CURRENT_CLIPPED', () => {
+    // A 5.7 L engine (I_ref capped at 1,200 A) on a strong battery: the physical current passes 1,200 A.
+    const big = { ...VEHICLE_PROFILES.camry, displacementL: 5.7 };
+    const sc = makeScenario({
+      battery: makeBattery({ cca: 1000, ah: 70, chem: Chemistry.AGM, seed: 8, sohTrue: 1, derateTrue: 0.35 }),
+      vehicle: big, climate: OCTOBER_NORTH_TEXAS, days: 2, drivesPerDay: 3, seed: 8,
+    });
+    const clipped = sc.fixture.cranks.filter((_, k) => sc.truth.cranks[k].clipped);
+    expect(clipped.length).toBe(sc.fixture.cranks.length);
+    expect(clipped.length).toBeGreaterThan(0);
+    sc.fixture.cranks.forEach((c, k) => {
+      const t = sc.truth.cranks[k];
+      expect(t.iA).toBeGreaterThan(1200);
+      expect([c.iAtVmin, c.row.i_at_vmin, c.iPeak]).toEqual([-1200, -1200, -1200]);
+      expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(CFlag.CURRENT_CLIPPED);
+      // v_min is the battery's at the physical current; r_int is the board's dV / 1,200 A.
+      expect(c.vMin).toBeCloseTo(c.vRest - t.iA * t.rMeasOhm, 5);
+      expect(c.row.r_int as number).toBeCloseTo((c.vRest - c.vMin) / 1200, 6);
+    });
   });
 });
 
@@ -553,19 +749,47 @@ describe('faults: every plan 4.2 kind has an injector, and none edits the truth'
     const after = dirty.fixture.cranks.filter((c) => c.ctx.epochTrueS >= h(48));
     const before = dirty.fixture.cranks.filter((c) => c.ctx.epochTrueS < h(48));
     expect(after.length).toBeGreaterThan(0);
+    // The calibration reads carry the firmware era too.
+    for (const c of dirty.fixture.calibration) expect(c.firmware).toBe(c.read_at >= h(48) ? '0.34.0' : '0.31.2');
+    // The OTA onto 0.34.0 is a reboot with no stored engine-off time (0.31.2 never wrote eng_ep): REST_8H stays
+    // clear until the board has seen the engine after h(48) - a crank, or a logged row above 13.2 V.
+    const rec = dirty.truth.faults.find((f) => f.spec.kind === 'CAPTURE_CHANGE')!;
+    const engineSeen = (c: (typeof after)[number]) => after.some((x) => x.ctx.epochTrueS < c.ctx.epochTrueS)
+      || dirty.fixture.samples.some((r) => r.epoch_s >= h(48) && r.epoch_s < c.ctx.epochTrueS && (r.volts as number) > 13.2);
+    expect(engineSeen(after[0])).toBe(false);
+    expect(after[0].flags & CFlag.REST_8H).toBe(0);
+    // The first post-flash crank is a morning start the old firmware's evidence would have stamped rested.
+    expect(dirty.truth.cranks.find((x) => x.seq === after[0].seq)!.rest8hBoard).toBe(true);
+    expect(rec.rest8hClearedByReboot).toEqual([after[0].seq]);
     for (const c of after) {
       const t = dirty.truth.cranks.find((x) => x.seq === c.seq)!;
       const base = clean.fixture.cranks.find((x) => x.seq === c.seq)!;
       expect(c.ctx.firmware).toBe('0.34.0');
       expect(c.ctx.captureRev).toBe(4);
       expect((c.flags & CFLAG_CAPTURE_REV_MASK) >> CFLAG_CAPTURE_REV_SHIFT).toBe(4);
-      expect((c.flags & CFlag.REST_8H) !== 0).toBe(t.rest8hBoard);
+      expect((c.flags & CFlag.REST_8H) !== 0).toBe(t.rest8hBoard && engineSeen(c));
+      expect(rec.rest8hClearedByReboot!.includes(c.seq)).toBe(t.rest8hBoard && !engineSeen(c));
       expect(c.row.v_rest - c.row.v_min).toBeCloseTo((base.row.v_rest - base.row.v_min) * 1.04, 5);
       expect(c.row.cca_est).toBe(Math.trunc((c.row.v_rest - 7.2) / (c.row.r_int as number)));
     }
     for (const c of before) {
       expect(c.ctx.firmware).toBe('0.31.2');
       expect(c.flags & (CFLAG_CAPTURE_REV_MASK | CFlag.REST_8H)).toBe(0);
+    }
+    // The annotation carries the revision only: the step size is truth (C13), never input.
+    const ann = dirty.fixture.annotations.filter((a) => a.kind === 'CAPTURE_CHANGE');
+    expect(ann.map((a) => a.params)).toEqual([{ rev: 4 }]);
+    const dirtyJson = JSON.stringify(dirty.fixture);
+    for (const key of ['r_step', 'rStep', 'rest8hClearedByReboot']) expect({ key, inFixture: dirtyJson.includes(`"${key}"`) }).toEqual({ key, inFixture: false });
+    expect(dirty.truth.faults.find((f) => f.spec.kind === 'CAPTURE_CHANGE')!.spec).toMatchObject({ rStep: 0.04 });
+    // An OTA between two 0.34+ versions keeps the stored engine-off time: nothing is cleared.
+    const fw34 = makeScenario({
+      battery: makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 11 }), vehicle: 'camry', climate: OCTOBER_NORTH_TEXAS,
+      days: 3, drivesPerDay: 4, seed: 11, firmware: '0.34.0', faults: [{ kind: 'CAPTURE_CHANGE', atS: h(48), rev: 5, firmware: '0.35.0' }],
+    });
+    expect(fw34.truth.faults[0].rest8hClearedByReboot).toBeUndefined();
+    for (const c of fw34.fixture.cranks.filter((x) => x.ctx.epochTrueS >= h(48))) {
+      expect((c.flags & CFlag.REST_8H) !== 0).toBe(fw34.truth.cranks.find((x) => x.seq === c.seq)!.rest8hBoard);
     }
     // Refusals: a rev-4 stamp on pre-0.34 firmware, a rev that firmware cannot have, a pre-0.34 rev on 0.34.
     expect(() => shortScenario(11, [{ kind: 'CAPTURE_CHANGE', atS: h(48), rev: 4 }])).toThrow(/0\.34\.0\+/);
@@ -634,8 +858,9 @@ describe('provenance pins on the real 733a fixture (IN-SAMPLE REGRESSION PINS, n
     expect(sl.byHorizon.map((x) => Math.round(x.medianMv * 10) / 10)).toEqual([173.5, 149.9, 109.0, 76.8, 49.4]);
     // Plan 4.5 takes 1.25 × these maxima for its settling knots (312, 281, 211, 142, 96 mV).
     expect(sl.byHorizon.map((x) => Math.round(x.maxMv * 10) / 10)).toEqual([250.2, 225.3, 169.5, 113.7, 76.6]);
-    // The same slide against B1.2's C20 truth (the scoring truth): one rest fewer - 1792281988 has a load
-    // 35 min before its 12 h point, which the dataset's ± 300 s horizon does not see.
+    // The same slide against B1.2's C20 truth (the scoring truth): one rest fewer - 1792281988 has a -0.5 A
+    // wake at 11.55 h (27 min before 12 h), inside C20's [T - 35, T + 5] min window, which the dataset's
+    // ± 300 s horizon does not see.
     const c20 = M.slideToV12(rests, undefined, 'c20');
     expect(c20.n).toBe(12);
     expect(sl.restStarts.filter((x) => !c20.restStarts.includes(x))).toEqual([1792281988]);
@@ -686,10 +911,12 @@ describe('provenance pins on the real 733a fixture (IN-SAMPLE REGRESSION PINS, n
     });
   });
 
-  it('the tail past 12 h implies a 12-36 h fall inside the long parks\' observed range', () => {
+  it('the tail past 12 h implies a 12-36 h fall of 57-144 mV: it OVERLAPS the long parks\' 73-161 mV but does not cover it', () => {
     const falls = RELAX_733A.map((f) => 1000 * (excessAt12V(f) * (1 - Math.exp(-3))) + 19);
     expect(Math.round(Math.min(...falls))).toBe(57);
     expect(Math.round(Math.max(...falls))).toBe(144);
+    // Below the worst observed park (161 mV): the in-box tail is milder than reality's worst (relax.ts, B4.8).
+    expect(Math.max(...falls)).toBeLessThan(161);
     // Continuous at the anchor.
     for (const f of RELAX_733A) expect(relaxShapeV(f, RELAX_ANCHOR_S + 1e-6)).toBeCloseTo(relaxShapeV(f, RELAX_ANCHOR_S), 6);
   });
@@ -755,6 +982,15 @@ describe(`the 733a twin (${SYNTH_LABEL})`, () => {
     expect(twin.groups.map((g) => g.rev)).toEqual([3]);
     const realWithin = M.crankCvByRevision(real.cranks as unknown as M.MetricCrank[]).pooledWithinPct;
     expect(twin.pooledWithinPct).toBeGreaterThan(realWithin * 1.15);
+  });
+
+  it('the twin\'s starts draw 733a\'s currents through the load model (calibrated in-sample on 733a: a plumbing check)', () => {
+    const tw = runs.flatMap((r) => r.fixture.cranks);
+    const re = real.cranks.filter((c) => (c.iAtVmin as number) < -50);
+    const med = (xs: number[]) => { const q = [...xs].sort((a, b) => a - b); return q[Math.floor(q.length / 2)]; };
+    expect(Math.abs(med(tw.map((c) => -(c.iAtVmin as number))) / med(re.map((c) => -(c.iAtVmin as number))) - 1)).toBeLessThanOrEqual(0.05);
+    expect(Math.abs(med(tw.map((c) => c.vMin)) - med(re.map((c) => c.vMin)))).toBeLessThanOrEqual(0.3);
+    expect(tw.every((c) => c.vMin > 7 && c.vMin < 9 && (c.flags & CFlag.CURRENT_CLIPPED) === 0)).toBe(true);
   });
 
   it('the back-to-back median is 1.1 ± 0.3 %', () => {

@@ -298,6 +298,11 @@ export class OffsetProcess {
  *   six seeds) sits about 30 % ABOVE real within-segment scatter. Treat the condition term as an assumption
  *   that makes the twin noisier than one real segment, not as a measured number; synthTwin.test.ts pins the
  *   real per-revision CVs beside the twin's so the gap stays visible.
+ *   ⚠️ CONSEQUENCE FOR SoH SCORING: the step is a fixed bias on EVERY soaked start, and soaked starts are
+ *   exactly B3.3's rested-only headline set. A synthetic headline R25 therefore reads about 4.8 % above
+ *   R25_true (SoH about 4.6 % low) from the generator alone, where within one capture revision 733a shows
+ *   only +0.8 to +1.5 %. ScenarioOpts.crankNoise overrides soakedStep (and conditionSd) per scenario, so B4.8
+ *   should also run with 0.008-0.015 and report SoH accuracy on rested starts under both.
  * - The condition term and the soaked step are shared by the cranks of one start event (a back-to-back pair,
  *   20 min or less apart): 733a's pair median of 1.08 % leaves no room for a condition term that changes
  *   within 20 minutes, and its one pair with a soaked first crank (#45, 16.3 h) differed by 1.25 %.

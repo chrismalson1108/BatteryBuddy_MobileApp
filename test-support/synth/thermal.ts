@@ -22,7 +22,8 @@
  *   AR(1) level; the board-over-ambient rise while driving (+16 °C ± 3, τ 15 min) and the spread of the
  *   per-rest soak rise (± 3 °C) - chosen together so the board at the stop sits in 733a's observed 38-54 °C
  *   evening stop temperatures over a high-20s °C evening, and an afternoon stop's soak peak rarely passes
- *   733a's highest logged board temperature in 21 days, 69.75 °C; the soak's scaling with drive length.
+ *   733a's highest PARKED (V < 13.2 V) board temperature in 21 days, 69.75 °C (70.44 °C overall, logged
+ *   while driving on 2026-10-10 00:40Z); the soak's scaling with drive length.
  * - PLAN B2.3 REFUSAL: no temperature outside −30..70 °C. The climate's minimum and maximum, every ambient
  *   value and every battery temperature outside that range throws, rather than being clipped into it.
  *   ⚠️ THE REFUSAL COMES BEFORE GENERATING, NEVER MID-RUN: makeScenario first runs thermalPreflight (below),
@@ -37,8 +38,8 @@
  *   ⚠️ BUILD DEVIATION for the BOARD (engine-bay air) temperature: it is refused outside −30..95 °C, not
  *   70. The plan's own grid has a 30 °C daily minimum with an 8-15 °C amplitude; with 733a's measured
  *   heat soak (+16.4 °C over a stop temperature already ~20 °C above ambient) that is a board at ~80 °C,
- *   so a 70 °C board limit would refuse the plan's own grid point. 733a's board itself reached 69.75 °C in
- *   October. The battery, whose temperature every model uses, keeps the 70 °C limit.
+ *   so a 70 °C board limit would refuse the plan's own grid point. 733a's board itself reached 69.75 °C
+ *   parked and 70.44 °C while driving in October. The battery, whose temperature every model uses, keeps the 70 °C limit.
  */
 import type { Rng } from './noise';
 

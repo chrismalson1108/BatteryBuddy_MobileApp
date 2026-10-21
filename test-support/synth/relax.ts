@@ -25,9 +25,13 @@
  * - The asymptote is not identifiable from 12 h (study 5.1 item 3). Free fits put V∞ 94-568 mV under V12
  *   and imply a 12-24 h fall of 55-182 mV where the three rests that reach 24 h fell 14, 45 and 71 mV.
  *   So only the SHAPE over 0-12 h is taken from the fit; past 12 h an explicit tail takes over.
- * - τ_tail = 8 h is an ASSUMPTION, chosen so the implied 12-36 h fall, R12 (1 − e^−3) plus a nominal 19 mV
- *   of drain (plan 4.5), spans the three long parks' observed 73, 107 and 161 mV (plan 4.5 "Beyond 12 h" uses
- *   the same three). Over the 13 fits it gives 57-144 mV; per fit in the build notes.
+ * - τ_tail = 8 h is an ASSUMPTION. The implied 12-36 h fall, R12 (1 − e^−3) plus a nominal 19 mV of drain
+ *   (plan 4.5), is 57-144 mV over the 13 fits (per fit in the build notes). That OVERLAPS the three long
+ *   parks' observed 73, 107 and 161 mV (plan 4.5 "Beyond 12 h" uses the same three) but does not cover it:
+ *   57 is below the observed minimum and 144 below the observed maximum.
+ *   ⚠️ FOR B4.8: the in-box tail is MILDER than the worst observed park (161 mV), the direction that would
+ *   flatter a beyond-12 h band in synthetic coverage. Report beyond-12 h coverage with that caveat, or run
+ *   an out-of-box tail as well.
  *
  * ⚠️ WHAT THE FIT ABSORBS, AND HOW DOUBLE COUNTING IS AVOIDED.
  * - DRAIN is added back before fitting (RELAX_FIT_DRAIN, below): the fitted shape is the terminal voltage net

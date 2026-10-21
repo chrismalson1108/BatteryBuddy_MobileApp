@@ -84,7 +84,8 @@ export function v12V(rest: MetricRest): number | null {
  * any method is scored against - that is v12V (B1.2's v12Truth). It is kept for ONE purpose: the plan's
  * published EMA − V12 figures (174/150/109/77/49 mV over 13 rests, plan 4.5 and the B2.3 twin targets) were
  * computed with it, so reproducing them, and comparing the twin with them like for like, needs the same
- * definition. On 733a the two differ by one rest (1792281988: a load 35 min before 12 h; C20 refuses it).
+ * definition. On 733a the two differ by one rest (1792281988: a −0.5 A wake at 11.55 h, 27 min before 12 h,
+ * inside C20's [T − 35, T + 5] min window; C20 refuses it, the ± 300 s horizon does not see it).
  */
 export function datasetHorizonV(rest: MetricRest, hS: number): number | null {
   if (rest.engineStopS == null) return null;

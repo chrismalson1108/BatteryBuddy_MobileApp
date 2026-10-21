@@ -20,6 +20,25 @@
  *   is BELOW the app's 13.2 V engine threshold - a deliberate trap, its rests are not engine-bounded in the
  *   log); starter peak = displacement × 340 A/L × a demand factor, clipped at 1,200 A. 340 A/L is an
  *   ASSUMPTION; with the demand factor 0.935-1.061 it reproduces the Camry's (2.5 L) measured 795-902 A.
+ * - ⚠️ BUILD DEVIATION, THE STARTER IS A LOAD, NOT A CURRENT SOURCE (ASSUMPTION, 2-vehicle provenance). The
+ *   plan's formula alone fixes the current whatever the battery, so v_min = v_rest − I × R went NEGATIVE for
+ *   a weak or cold battery (a 300 CCA battery in the 2.5 L profile at −20 °C: 37 of 101 cranks below 0 V in
+ *   review). Real data shows the current FALLING as R rises: 733a at 5.3 mΩ drew 795-902 A with v_min
+ *   7.6-8.5 V; the Falcon (7402) at 9.3 mΩ drew 570-606 A with v_min 6.5-6.8 V. So the plan's formula is kept
+ *   as the draw AT A REFERENCE BATTERY, and the starter circuit is a resistance calibrated to it:
+ *     I_ref  = min(1,200 A, displacement × 340 A/L × demand)          (the plan's formula)
+ *     R_load = V_ref / I_ref − R_ref                                  (starter + cables + contacts)
+ *     I      = v_rest / (R_batt + R_load)                             (per crank)
+ *   with V_ref 12.622 V and R_ref 5.256 mΩ, the medians of 733a's 89 real starts (v_rest, and dV / |I|;
+ *   dataset crank_events.json, IN-SAMPLE). At 733a's battery the Camry still draws exactly the plan's
+ *   795-902 A, and v_min / I = R_load = 8.73-10.62 mΩ against 733a's measured 8.93-10.18 mΩ (in-sample) and
+ *   the Falcon's 10.85-11.60 mΩ (a second vehicle of unrecorded displacement: a magnitude check, not a fit).
+ *   The I_ref cap keeps R_load at 5.26 mΩ or more for any displacement. v_min = v_rest × R_load / (R_batt +
+ *   R_load) is then always positive. Two vehicles is thin: B4.8 should treat the R_load band as an assumption.
+ * - What the BOARD records of such a start (scenario.ts): a physical current at or above the ADC's full scale
+ *   (±1,200 A, clip at 8,380,000 of 8,388,608 counts, firmware Sampler.cpp) is logged pinned at 1,200 A with
+ *   CURRENT_CLIPPED and r_int = dV / 1,200 A, as the firmware does; a v_min below the firmware's 4.0 V gate
+ *   (CrankGate.h kMinCrankVminV, ImpossibleVmin; the board browns out near there too) leaves NO record.
  * - ASSUMPTIONS: base parked draws (camry 35 mA: modern cars draw 20-50 mA; 733a's true draw is unknown
  *   because the channel was never zeroed); key-on load 3-5 A for 5-25 s; the charge-acceptance model (see
  *   scenario.ts); the drive schedule's shape (departure 07:30-11:00 local, drives 10-40 min, stops mostly
@@ -52,6 +71,16 @@ export interface VehicleProfile {
 /** Plan B2.3: starter peak = L × 340 A × demand, clipped at 1,200 A (the front end's rail). */
 export const STARTER_A_PER_L = 340;
 export const STARTER_CLIP_A = 1200;
+/**
+ * The reference battery the plan's formula is read at (header): medians of 733a's 89 real starts
+ * (i_at_vmin below −50 A) in analysis2/dataset/crank_events.json. IN-SAMPLE; synthTwin.test.ts re-derives
+ * them from the committed fixture.
+ */
+export const STARTER_REF = Object.freeze({ vRestV: 12.622, rBattOhm: 0.005256 });
+/** The firmware's clip test (Sampler.cpp kAdcClipCounts 8,380,000 of 2^23 counts at ±1,200 A full scale). */
+export const ADC_CLIP_A = (STARTER_CLIP_A * 8380000) / 8388608;
+/** Firmware CrankGate.h kMinCrankVminV: a record whose v_min is below it is refused (ImpossibleVmin). */
+export const CRANK_VMIN_GATE_V = 4.0;
 
 const shortWake = (rng: Rng, atH: number): LoadEvent => {
   const a = rng.uniform(0.5, 0.8);
@@ -117,9 +146,21 @@ export function profileOf(v: VehicleProfileId | VehicleProfile): VehicleProfile 
   return p;
 }
 
-/** The starter's peak draw for one crank (A, positive). */
+/** The plan's formula: the starter's draw AT THE REFERENCE BATTERY for one crank (A, positive; header). */
 export function starterPeakA(p: VehicleProfile, rng: Rng): number {
   return Math.min(STARTER_CLIP_A, p.displacementL * STARTER_A_PER_L * rng.uniform(p.demandFactor[0], p.demandFactor[1]));
+}
+
+/** The starter circuit of one crank (header): R_load = V_ref / I_ref − R_ref. One draw, as starterPeakA. */
+export function starterLoad(p: VehicleProfile, rng: Rng): { iRefA: number; rLoadOhm: number } {
+  const iRefA = starterPeakA(p, rng);
+  return { iRefA, rLoadOhm: STARTER_REF.vRestV / iRefA - STARTER_REF.rBattOhm };
+}
+
+/** The physical starter current (A, positive, NOT clipped) from a battery at vRestV with resistance rBattOhm. */
+export function starterCurrentA(rLoadOhm: number, vRestV: number, rBattOhm: number): number {
+  if (!(rLoadOhm > 0) || !(rBattOhm > 0) || !(vRestV > 0)) throw new RangeError(`starter circuit needs positive R_load ${rLoadOhm}, R_batt ${rBattOhm}, v_rest ${vRestV}`);
+  return vRestV / (rBattOhm + rLoadOhm);
 }
 
 /** The loads of one rest: the shutdown load at the stop, then the scheduled wakes. */
@@ -159,6 +200,16 @@ export interface ScheduleOpts {
   skipDayP?: number;
   /** Probability that a drive starts with a short hop (default 0.18, header). */
   hopP?: number;
+  /**
+   * A vehicle that never rests long (plan B4.4's "synthetic vehicle that never rests 8 h"): when set, short
+   * drives (10-20 min) are inserted until no park - a drive's end, or `restRefS`, to the next crank, or to the
+   * scenario end - is longer than maxParkH hours. 7-48 h (7 h leaves room for an inserted drive after the
+   * generator's 6 h pre-roll). The insertions draw from their own forked stream,
+   * so every other draw of a scenario is unchanged.
+   */
+  maxParkH?: number;
+  /** Where the first park starts (the engine stop the generator assumes before its pre-roll). */
+  restRefS?: number;
 }
 
 /** The drives of the whole scenario, in time order, never overlapping, never past the end. */
@@ -198,5 +249,41 @@ export function driveSchedule(p: VehicleProfile, rng: Rng, o: ScheduleOpts): Dri
       t += u < 0.25 ? 60 * rng.uniform(15, 60) : 3600 * rng.uniform(1, 4);
     }
   }
+  if (o.maxParkH != null) return fillParks(p, rng.fork('fill'), out, o, endS);
+  return out;
+}
+
+/**
+ * Inserts short drives so that no park is longer than maxParkH (ScheduleOpts.maxParkH). Default schedules
+ * always leave an overnight park of 8.8 h or more (no drive starts after 22:00 local, none departs before
+ * 07:30), so without this no profile can produce a car that never rests 8 h.
+ */
+function fillParks(p: VehicleProfile, rng: Rng, drives: Drive[], o: ScheduleOpts, endS: number): Drive[] {
+  const maxS = (o.maxParkH as number) * 3600;
+  if (!(maxS >= 7 * 3600 && maxS <= 48 * 3600)) throw new RangeError(`maxParkH ${o.maxParkH} outside 7..48 h`);
+  const out: Drive[] = [];
+  let prevEnd = o.restRefS ?? o.startEpochS;
+  const insertUntil = (limitS: number, hardS: number) => {
+    // limitS: the next crank, or the scenario end. hardS: the next key-on, or the scenario end.
+    while (limitS - prevEnd > maxS) {
+      const keyOnS = Math.round(rng.uniform(p.keyOn.durS[0], p.keyOn.durS[1]));
+      const keyOnA = rng.uniform(p.keyOn.amps[0], p.keyOn.amps[1]);
+      // Never before the scenario start (the generator's own first-drive rule: 600 s + key-on + 60 s).
+      const earliest = Math.max(prevEnd + keyOnS + 61, o.startEpochS + 600 + keyOnS + 61);
+      const s = Math.round(Math.max(earliest, prevEnd + maxS * rng.uniform(0.55, 0.9)));
+      const durS = Math.round(60 * rng.uniform(10, 20));
+      if (s + durS >= endS - 60 || s + durS + 61 >= hardS) {
+        throw new RangeError(`maxParkH ${o.maxParkH}: no room for a drive in a ${((limitS - prevEnd) / 3600).toFixed(2)} h park`);
+      }
+      out.push({ startS: s, endS: s + durS, keyOnS, keyOnA, hop: false });
+      prevEnd = s + durS;
+    }
+  };
+  for (const d of drives) {
+    insertUntil(d.startS, d.startS - d.keyOnS);
+    out.push(d);
+    prevEnd = d.endS;
+  }
+  insertUntil(endS, endS);
   return out;
 }

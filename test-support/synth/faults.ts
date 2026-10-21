@@ -20,7 +20,7 @@
  * ⚠️ SYNTHETIC, MODEL-CONDITIONAL. The shapes follow the real faults on 733a and 7402; their magnitudes
  * (261 s, 19.625 °C, 41.25 °C, +1200 A, 36-69 °C, 0.002-0.003 V) are the real ones, cited per injector.
  */
-import { CFlag, CFLAG_CAPTURE_REV_MASK, CFLAG_CAPTURE_REV_SHIFT, measuredRInt } from '../../src/device/contract';
+import { CFlag, CFLAG_CAPTURE_REV_MASK, CFLAG_CAPTURE_REV_SHIFT, CHARGING_VOLTS, measuredRInt } from '../../src/device/contract';
 import type { DqKind, FixtureAnnotation, FixtureCalibration, FixtureCrank } from '../backtest/types';
 import { DQ_BITS } from '../backtest/types';
 import type { Rng } from './noise';
@@ -115,12 +115,23 @@ export type FaultSpec =
    * `firmware` the change moves to (the timeline and ctx.firmware split at atS), or the cranks must already be
    * on 0.34.0+ firmware; otherwise refused. rev < 4 sets ctx.captureRev only (no flag bits exist before 0.34)
    * and is refused on 0.34.0+ firmware. `rStep` scales every later record's logged voltage drop (and r_int)
-   * by (1 + rStep): the real capture changes moved R by +2.9 to +5 %.
+   * by (1 + rStep): the real capture changes moved R by +2.9 to +5 %. rStep is TRUTH: it stays in
+   * truth.faults[].spec and never reaches the annotation (the step size is what B3.3's post-flash segment
+   * check, C17, estimates). Calibration reads from atS carry the new firmware. A move from pre-0.34 firmware
+   * onto 0.34.0+ is an OTA reboot, and the old firmware never wrote the NVS engine-off time (eng_ep), so
+   * REST_8H stays clear (plan B4.7) until the board sees engine evidence after atS - a crank, or a logged
+   * row above 13.2 V; FaultRecord.rest8hClearedByReboot lists the cranks it clears.
    */
   | { kind: 'CAPTURE_CHANGE'; atS: number; rev: number; firmware?: string; rStep?: number };
 
 /** What an injector did: the spec, the rows and cranks it touched. Part of the scenario truth. */
-export interface FaultRecord { spec: FaultSpec; rows: number; cranks: number[] }
+export interface FaultRecord {
+  spec: FaultSpec;
+  rows: number;
+  cranks: number[];
+  /** CAPTURE_CHANGE onto 0.34.0+ only: cranks whose REST_8H the reboot cleared (no engine evidence yet). */
+  rest8hClearedByReboot?: number[];
+}
 
 /** Every kind in plan 4.2, so a test can assert each has an injector. */
 export const FAULT_KINDS: readonly DqKind[] = Object.freeze([
@@ -174,6 +185,7 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
   for (const spec of specs) {
     let rows = 0;
     let touched: FixtureCrank[] = [];
+    let cleared: number[] | undefined;
     switch (spec.kind) {
       case 'TEMP_FROZEN': {
         const first = w.rows.find((r) => r.epoch_s >= spec.fromS);
@@ -316,6 +328,7 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
         if (!(Number.isInteger(spec.rev) && spec.rev >= 1 && spec.rev <= 15)) throw new RangeError(`capture rev ${spec.rev} outside 1..15`);
         if (spec.rStep != null && !(spec.rStep > -0.5 && spec.rStep <= 0.5)) throw new RangeError(`rStep ${spec.rStep} outside (-0.5, 0.5]`);
         touched = w.cranks.filter((c) => c.ctx.epochTrueS >= spec.atS);
+        let rebootClears = false;
         if (spec.firmware != null) {
           const fwRev = captureRevOf(spec.firmware);
           if (fwRev == null) throw new RangeError(`firmware '${spec.firmware}' is not a version`);
@@ -325,10 +338,18 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
           // Split the timeline at atS: the open entry ends there and the new firmware begins.
           const open = w.firmwareTimeline.find((e) => e.to_s == null && (e.from_s == null || e.from_s < spec.atS));
           if (!open) throw new RangeError('no open firmware timeline entry before atS to split');
+          const fromRev = captureRevOf(open.version);
+          rebootClears = fwRev >= 4 && (fromRev == null || fromRev < 4);
           open.to_s = spec.atS;
           w.firmwareTimeline.push({ from_s: spec.atS, to_s: null, version: spec.firmware });
           for (const c of touched) c.ctx.firmware = spec.firmware;
+          for (const c of w.calibration) if (c.read_at >= spec.atS) c.firmware = spec.firmware;
         }
+        // Engine evidence the rebooted board has seen before crank c: an earlier crank after atS, or a logged
+        // row above 13.2 V (ENGINE_RUNNING) in [atS, c).
+        const evidenceBefore = (c: FixtureCrank) => w.cranks.some((x) => x.ctx.epochTrueS >= spec.atS && x.ctx.epochTrueS < c.ctx.epochTrueS)
+          || w.rows.some((r) => r.epoch_s >= spec.atS && r.epoch_s < c.ctx.epochTrueS && r.volts != null && r.volts > CHARGING_VOLTS);
+        if (rebootClears) cleared = [];
         for (const c of touched) {
           const fwRev = captureRevOf(c.ctx.firmware);
           if (spec.rev >= 4 && !(fwRev != null && fwRev >= 4)) {
@@ -339,9 +360,12 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
           }
           c.ctx.captureRev = spec.rev;
           if (spec.rev >= 4) {
-            // 0.34.0+ stamps the revision and REST_8H (C16's firmware rule, computed by the scenario).
+            // 0.34.0+ stamps the revision and REST_8H (C16's firmware rule, computed by the scenario), except
+            // that after the OTA reboot it has no engine-off time until it sees the engine again.
+            let rest8h = !!w.rest8hBoard.get(c.seq);
+            if (rest8h && rebootClears && !evidenceBefore(c)) { rest8h = false; cleared!.push(c.seq); }
             c.flags = (c.flags & ~CFLAG_CAPTURE_REV_MASK & ~CFlag.REST_8H) | (spec.rev << CFLAG_CAPTURE_REV_SHIFT)
-              | (w.rest8hBoard.get(c.seq) ? CFlag.REST_8H : 0);
+              | (rest8h ? CFlag.REST_8H : 0);
             c.row.flags = c.flags;
           }
           if (spec.rStep != null && spec.rStep !== 0) {
@@ -352,7 +376,8 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
             c.vMin = c.row.v_min; c.rInt = measuredRInt(c.row.r_int); c.ccaEst = c.row.cca_est;
           }
         }
-        annotate(w, 'CAPTURE_CHANGE', spec.atS, spec.atS + 1, spec.rStep != null ? { rev: spec.rev, r_step: spec.rStep } : { rev: spec.rev });
+        // { rev } only: the step size is truth (truth.faults[].spec.rStep), never input (plan 14.1 C13).
+        annotate(w, 'CAPTURE_CHANGE', spec.atS, spec.atS + 1, { rev: spec.rev });
         break;
       }
       default: {
@@ -360,7 +385,7 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
         throw new RangeError(`unknown fault ${JSON.stringify(k)}`);
       }
     }
-    out.push({ spec, rows, cranks: touched.map((c) => c.seq) });
+    out.push(cleared ? { spec, rows, cranks: touched.map((c) => c.seq), rest8hClearedByReboot: cleared } : { spec, rows, cranks: touched.map((c) => c.seq) });
   }
   return out;
 }
