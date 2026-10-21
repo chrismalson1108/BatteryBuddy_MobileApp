@@ -235,6 +235,10 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                 {cv.label}
               </Text>
               {cv.range ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
+              {/* B4.1 review round 3: a WITHHELD figure says so and why, as the Health block does - not only
+                  chargeFigure's label (on the voltage path "estimate, reads high · ..." under a dash). Only
+                  when there is a qualifier to withhold: "not measured" (no q) stays as its label says. */}
+              {charge.q && cv.tier === 'withheld' ? <Caption>{`${cv.tierWord} · ${cv.reason}`}</Caption> : null}
               {charge.label !== cv.tierWord ? <Caption>{charge.label}</Caption> : null}
               {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
               {chargeReason ? <Caption>{chargeReason}</Caption> : null}

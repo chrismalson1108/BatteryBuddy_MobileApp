@@ -12,7 +12,7 @@ import { useColorScheme } from 'react-native';
 import type { TextStyle } from 'react-native';
 
 import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from '../domain/sohEstimation';
-import type { Qualified } from '../domain/qualifier';
+import { displayEdges, type Qualified } from '../domain/qualifier';
 
 /**
  * Impulse Engineering brand.
@@ -109,7 +109,8 @@ export const type: Record<'display' | 'title' | 'heading' | 'body' | 'label' | '
  * compare the point value with the two lines, so 64 % read "Replace" while its
  * own range ran 54-77 % - most of it above the replace line. The label now
  * comes from [q.lo, q.hi], the full range (precision, derate, temperature
- * curve, catalogue rating), and the lines are SOH_REPLACE_BELOW and
+ * curve, catalogue rating) as the screen shows it (rounded outward on the
+ * display grid, see healthInterval), and the lines are SOH_REPLACE_BELOW and
  * SOH_WATCH_BELOW, never literals (oneConstantPerQuantity scans src/ui):
  *   'Good'                            lo >= watch
  *   'At watch line'                   replace <= lo < watch <= hi
@@ -123,11 +124,19 @@ export const type: Record<'display' | 'title' | 'heading' | 'body' | 'label' | '
  */
 export type HealthFigure = Pick<Qualified, 'tier' | 'value' | 'lo' | 'hi'>;
 
-/** The interval as health fractions, or null when there is no figure to judge. */
+/**
+ * The interval as health fractions, or null when there is no figure to judge.
+ * B4.1 review round 3: the edges are the ones the screen SHOWS beside the label
+ * (displayEdges: displayRange's outward rounding - 5 points for Rough, 1
+ * otherwise), not the raw band. A Rough [54, 77] is shown "50–80%", which
+ * touches the watch line, so it is 'Watch or replace - undetermined', not 'At
+ * replace line'. The shown edges contain the band, so this can only make a
+ * label less definite (and a colour more severe), never the reverse.
+ */
 function healthInterval(q: HealthFigure | null | undefined): { lo: number; hi: number } | null {
-  if (!q || q.tier === 'withheld' || q.value == null || q.lo == null || q.hi == null) return null;
-  if (!Number.isFinite(q.lo) || !Number.isFinite(q.hi)) return null;
-  return { lo: Math.min(q.lo, q.hi) / 100, hi: Math.max(q.lo, q.hi) / 100 };
+  if (!q) return null;
+  const e = displayEdges({ quantity: 'health_pct', tier: q.tier, value: q.value, lo: q.lo, hi: q.hi });
+  return e ? { lo: e.lo / 100, hi: e.hi / 100 } : null;
 }
 
 export type HealthLabel =

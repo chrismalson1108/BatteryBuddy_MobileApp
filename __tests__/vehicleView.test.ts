@@ -10,7 +10,7 @@
  *    Ah and chemistry. The out-of-box stratum shows what happens outside it.
  */
 import { CFlag, Chemistry, RawFlag, TFlag, type CrankEvent } from '../src/device/contract';
-import { qualify, type Cap, type Qualified, type Term } from '../src/domain/qualifier';
+import { displayRange, qualify, type Cap, type Qualified, type Term } from '../src/domain/qualifier';
 import {
   cdrTempFactor, computeSoh, type GradedCrank, type SohResult,
 } from '../src/domain/sohEstimation';
@@ -51,11 +51,47 @@ describe('theme: the health label and colour come from the full interval (SOH-8,
     expect(healthLabel(hq(0.70, 0.80))).toBe('At watch line');              // hi touches the watch line
     expect(healthLabel(hq(0.65, 0.79))).toBe('Watch');                      // lo exactly at replace
     expect(healthLabel(hq(0.60, 0.65))).toBe('At replace line');            // hi exactly at replace
-    expect(healthLabel(hq(0.50, 0.649))).toBe('Replace');
+    expect(healthLabel(hq(0.50, 0.64))).toBe('Replace');                   // hi under replace, shown 50–64%
+    // RE-PINNED by B4.1 review round 3 (judged on the range AS SHOWN): [50, 64.9] is shown "50–65%", which
+    // reaches the replace line, so it is no longer 'Replace' beside it.
+    expect(healthLabel(hq(0.50, 0.649))).toBe('At replace line');
     expect(healthLabel(hq(0.60, 0.80))).toBe('Watch or replace - undetermined');
     expect(healthLabel(hq(0.6, 0.9, 'withheld'))).toBe('Unknown');
     expect(healthLabel(null)).toBe('Unknown');
     expect(healthLabel({ tier: 'rough', value: 70, lo: null, hi: null })).toBe('Unknown');
+  });
+
+  it('B4.1 review round 3: the label is judged on the range as shown (outward-rounded), never on a narrower one', () => {
+    // The reviewer's probes. Rough [54, 77] is shown "50–80%" (5-point grid): it touches the watch line.
+    expect(displayRange(hq(0.54, 0.77, 'rough'))).toBe('50–80%');
+    expect(healthLabel(hq(0.54, 0.77, 'rough'))).toBe('Watch or replace - undetermined');
+    // Estimated [55, 64.8] is shown "55–65%": it reaches the replace line, so not 'Replace'.
+    expect(displayRange(hq(0.55, 0.648))).toBe('55–65%');
+    expect(healthLabel(hq(0.55, 0.648))).toBe('At replace line');
+    // The colour follows the same shown edges: Rough [66, 90] is shown "65–90%", watch not bad; [64.5, 90] is "60–90%", bad.
+    expect(healthColor(t, hq(0.66, 0.90, 'rough'))).toBe(t.watch);
+    expect(healthColor(t, hq(0.645, 0.90, 'rough'))).toBe(t.bad);
+    // Property: the label from the shown range is never more definite than the label from the raw band.
+    const definite = new Set(['Good', 'Watch', 'Replace']);
+    let seed = 11;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    for (let i = 0; i < 5000; i++) {
+      const a = rnd() * 1.1, b = rnd() * 1.1;
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      for (const tier of ['estimated', 'rough'] as const) {
+        const q = hq(lo, hi, tier);
+        const shown = displayRange(q)!.match(/^(\d+)–(\d+)%$/)!;
+        const label = healthLabel(q);
+        if (label === 'Good') expect(+shown[1]).toBeGreaterThanOrEqual(80);
+        if (label === 'Replace') expect(+shown[2]).toBeLessThan(65);
+        if (label === 'Watch') { expect(+shown[1]).toBeGreaterThanOrEqual(65); expect(+shown[2]).toBeLessThan(80); }
+        if (definite.has(label)) {
+          // A definite label from the shown range is the same definite label from the raw band.
+          if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(0.8);
+          if (label === 'Replace') expect(hi).toBeLessThan(0.65);
+        }
+      }
+    }
   });
 
   it('colour: bad whenever the interval reaches under the replace line, watch under the watch line', () => {
@@ -331,6 +367,20 @@ describe('OCV-1: the resting-voltage card by the time since the engine stopped',
     expect(c.pct.tier).toBe('rough');
     expect(c.pct.text).toBe('≈85%');
     expect(c.headline).toMatch(/65-minute reading \(Rough at best\)/);
+    // B4.1 review round 3: the volts suffix is capped too. voltsQ here is Estimated (terminal volts as read,
+    // no settling term); the row is Rough at best, so the line must not print a better tier than the row.
+    expect(c.voltsLine).toBe('12.74 V, 2.0 h after engine stop (Rough)');
+    const d = restCard({ kind: 'settling', volts: 12.74, clockS: 2 * 3600, ongoing: true, stopObserved: true, voltsQ, socQ: socQ('estimated') });
+    expect(d.headline).toBe('The 10-minute average (Rough at best)');
+    expect(d.voltsLine).toBe('12.74 V, 2.0 h after engine stop (Rough)');
+    // Never raised: a Rough voltsQ stays Rough, and a withheld voltsQ prints no tier.
+    expect(restCard({ kind: 'prediction', volts: 12.74, clockS: 2 * 3600, ongoing: true, stopObserved: true,
+      voltsQ: { ...voltsQ, tier: 'rough' }, socQ: socQ('estimated') }).voltsLine).toBe('12.74 V, 2.0 h after engine stop (Rough)');
+    expect(restCard({ kind: 'prediction', volts: 12.74, clockS: 2 * 3600, ongoing: true, stopObserved: true,
+      voltsQ: { ...voltsQ, tier: 'withheld', value: null }, socQ: socQ('estimated') }).voltsLine).toBe('12.74 V, 2.0 h after engine stop');
+    // The mid and settled phases keep voltsQ's own tier (the cap is the 65 min-4 h row's only).
+    expect(restCard({ kind: 'direct', volts: 12.62, clockS: 13 * 3600, ongoing: false, stopObserved: true, voltsQ, socQ: socQ('rough') }).voltsLine)
+      .toBe('12.62 V, 13.0 h after engine stop (Estimated)');
   });
   it('4-12 h: volts with their tier and "N h after engine stop"; the percentage withheld while over the Rough bar', () => {
     const c = restCard({ kind: 'direct', volts: 12.7, clockS: 4.2 * 3600, ongoing: true, stopObserved: true, voltsQ, socQ: socQ('withheld') });
@@ -456,7 +506,15 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
     const s = sohOf(b, D733);
     expect(s.q!.tier).toBe('estimated');
     expect(healthLabel(s.q)).toBe('At replace line');
-    expect(healthLabel(sohOf(b, 'synthX').q)).toBe('At replace line');
+    // RE-PINNED by B4.1 review round 3 (the label is judged on the range AS SHOWN): off the validated box the
+    // same battery is Rough, shown on the 5-point grid. Its band stays under the watch line, but the shown range
+    // reaches it, so the label is the less definite one. The box still decides the tier; the shown range (which
+    // the tier's grid sets) decides how definite the label may be, and only ever less so.
+    const x = sohOf(b, 'synthX').q!;
+    expect(x.tier).toBe('rough');
+    expect(x.hi!).toBeLessThan(80);
+    expect(displayRange(x)).toMatch(/–80%$/);
+    expect(healthLabel(x)).toBe('Watch or replace - undetermined');
   });
 });
 
@@ -570,5 +628,28 @@ describe('B4.1 review round 2: a reboot cannot carry a reading without its OCV_U
     const restored = { read_at: T0 + 7200, last_ocv_epoch: T0, firmware: '0.34.0', flags: 0x01 | RawFlag.OCV_UNANCHORED, anchor_byte: byte };
     expect(reanchorEpochs([{ epoch_s: T0 }], [before])).toEqual([T0]);
     expect(reanchorEpochs([{ epoch_s: T0 }], [before, restored])).toEqual([]);
+  });
+});
+
+describe('B4.1 review round 3: the estimator read and what judges its park land in one render', () => {
+  it('[source-text] vehicle/[id].tsx sets rawState with the annotations, calibration, reads and park rows, no await between', () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const fs = require('fs');
+    const src: string = fs.readFileSync(require.resolve('../src/app/vehicle/[id].tsx'), 'utf8');
+    expect(src.match(/setRawState\(/g)).toHaveLength(1);
+    const from = src.indexOf('setRawState(est);');
+    const to = src.indexOf('setParkRows(parkLog);');
+    expect(from).toBeGreaterThan(0);
+    expect(to).toBeGreaterThan(from);
+    const block = src.slice(from, to);
+    // One synchronous block (React batches it): nothing awaited between the read and its judges.
+    expect(block).not.toMatch(/\bawait\b/);
+    for (const set of ['setAnnotations(annRows)', 'setLatestCal(calRow)', 'setEstReads(readRowsEst)']) expect(block).toContain(set);
+    // Every fetch that feeds them comes before the read is set.
+    for (const fetch of ['DB.listAnnotations(', 'DB.latestDeviceCalibration(', 'DB.listEstimatorState(', 'openPark.fromS - FROZEN_LOOK_S']) {
+      const at = src.indexOf(fetch);
+      expect(at).toBeGreaterThan(0);
+      expect(at).toBeLessThan(from);
+    }
   });
 });

@@ -149,23 +149,34 @@ export default function VehicleScreen() {
     setBatteryStartS(startS);
     const ocvRows = await DB.listOcv(deviceId, 0, 200);
     const est = await DB.latestEstimatorState(deviceId);
-    setRawState(est);
-    setAnnotations(await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]));
-    setLatestCal(await DB.latestDeviceCalibration(deviceId).catch(() => null));
+    const annRows = await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]);
+    const calRow = await DB.latestDeviceCalibration(deviceId).catch(() => null);
+    let readRowsEst: ReanchorRead[] = [];
     try {
-      setEstReads((await DB.listEstimatorState(deviceId, 0, 100_000)).map((r) => ({
+      readRowsEst = (await DB.listEstimatorState(deviceId, 0, 100_000)).map((r) => ({
         read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
-      })));
-    } catch { setEstReads([]); }
+      }));
+    } catch { readRowsEst = []; }
     // The park the newest read describes, on the log's clock, when it is still open (a closed read's park
     // cannot be placed from the read alone: parkedDraw then treats it as unplaced - the refusing side).
     const openPark = est && est.park_open === 1 && est.park_seconds != null && Number.isFinite(est.park_seconds) && est.park_seconds > 0
       ? { fromS: est.read_at - est.park_seconds, toS: est.read_at } : null;
+    let parkLog: ParkTempRow[] | null = null;
     try {
-      setParkRows(openPark
+      parkLog = openPark
         ? (await DB.listSamples(deviceId, openPark.fromS - FROZEN_LOOK_S, openPark.toS)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))
-        : null);
-    } catch { setParkRows(null); }
+        : null;
+    } catch { parkLog = null; }
+    // ⚠️ THE ESTIMATOR READ AND EVERYTHING THAT JUDGES ITS PARK LAND IN ONE RENDER (B4.1 review round 3, the
+    // B1.6 round 2 rule). setRawState used to run before the annotations, the calibration, the reads and the
+    // park's log rows were fetched, so for a render or two parkedDraw judged the new park by the previous
+    // (on first load, empty) annotations and calibration - a verdict could flash before 'Not judged'. One
+    // synchronous block: React batches these into a single render.
+    setRawState(est);
+    setAnnotations(annRows);
+    setLatestCal(calRow);
+    setEstReads(readRowsEst);
+    setParkRows(parkLog);
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
     // most recent sample that was still charging, so it needs the drive before
     // the rest to find where the rest begins. Handing it only the quiet
@@ -242,7 +253,8 @@ export default function VehicleScreen() {
   // is for the current rest's curve only, which lies inside the log.
   const restChem = summary?.battery?.chemistry ?? Chemistry.Flooded;
   const restCal = summary?.chargeInputs?.cal ?? null;
-  const oldestRowS = restSamples.length ? Math.min(...restSamples.map((r) => r.epoch_s)) : null;
+  // A reduce, not Math.min(...rows): a spread of the whole log runs into the engine's argument cap on a denser log.
+  const oldestRowS = restSamples.length ? restSamples.reduce((m, r) => (r.epoch_s < m ? r.epoch_s : m), Infinity) : null;
   const restVoltsCal = voltsCalibratedAt(restCal, oldestRowS);
   const restCalOn = restCal?.voltsCalibrated === true;
   const restCalAtS = restCal?.voltsCalibratedAtS ?? null;
@@ -325,7 +337,12 @@ export default function VehicleScreen() {
     baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: historyAnchorRows,
   }) : []), [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows]);
   const hbAh = hb?.rated_ah ?? null;
-  const zeroedFlag = summary?.device?.zeroed ?? null;
+  // ⚠️ ONE ZERO FLAG FOR EVERY CURRENT FIGURE ON THIS SCREEN (B4.1 review round 3): the charge inputs, then
+  // the newest Config snapshot, then the devices row (which can lag it) - the order the live card and the
+  // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
+  // devices.zeroed = 1 under an unzeroed Config dropped the whole band (socHistory draws none when zeroed).
+  const zeroedFlag: boolean = summary?.chargeInputs?.cal?.zeroed
+    ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : summary?.device?.zeroed === 1);
   // The band's clock: when the board's count was re-anchored (OCV-6 / SOC-6). Before 0.34.0 every
   // published reading re-anchors (main.cpp setSoc on an OCV-method change); from 0.34.0 the decoded anchor
   // byte decides, and a reading whose read carried OCV_UNANCHORED never counts (vehicleView.reanchorEpochs).
@@ -475,7 +492,7 @@ export default function VehicleScreen() {
     deviceId: device?.device_id ?? null,
     // The newest Config snapshot before the devices row, which can lag it (B4.1 review round 2): the same
     // order the live caveat uses, so the band, the caveat and the Ah precision agree.
-    zeroed: ci?.cal?.zeroed ?? (latestCal?.zeroed != null ? latestCal.zeroed === 1 : device?.zeroed === 1),
+    zeroed: zeroedFlag,
     zeroTempC: latestCal?.zero_temp_c ?? ci?.cal?.zeroTempC ?? null,
     itcCountsPerC: latestCal?.itc_counts_per_c ?? null,
     shuntVerified: latestCal?.shunt_verified === 1,
@@ -1309,7 +1326,7 @@ export default function VehicleScreen() {
                 </Row>
               </Row>
               <Caption style={{ marginTop: space.sm }}>
-                {socHistoryCaption(socSeries, device?.zeroed)}
+                {socHistoryCaption(socSeries, zeroedFlag)}
               </Caption>
             </Card>
           </>

@@ -660,7 +660,13 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const Vs = V();
     const { text, tree } = await render(<Vs />);
     const flat = flatOf(text);
-    expect(flat).toContain('At replace line');
+    // RE-PINNED by B4.1 review round 3 (the label is judged on the range AS SHOWN): this Rough 64 % figure's
+    // band is about [54, 77] and is shown on the 5-point grid as "Range 50–80%", which touches the watch line.
+    // It read "At replace line" beside a range reaching 80; it now reads "Watch or replace - undetermined",
+    // the less definite label (theme.healthInterval uses displayEdges).
+    expect(flat).toContain('Health Watch or replace - undetermined');
+    expect(flat).not.toContain('At replace line');
+    expect(flat).toContain('Range 50–80%');
     expect(flat).toMatch(/Range \d+–\d+%/);
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
     expect(flat).toMatch(/Why ≈\d+%/);
@@ -763,7 +769,11 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     withSummary({ soh: sohAt(0.64, nowS - 3600) });
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
-    expect(home).toContain('At replace line');
+    // RE-PINNED by B4.1 review round 3: the same Rough "50–80%" range as the vehicle screen, so the same
+    // label judged on the shown range (was 'At replace line' beside a range reaching the watch line).
+    expect(home).toContain('Watch or replace - undetermined');
+    expect(home).not.toContain('At replace line');
+    expect(home).toContain('50–80% · Rough');
     expect(home).toMatch(/≈\d+%/);
     expect(home).toMatch(/\d+–\d+% · Rough/);
     expect(home).toMatch(/\d+–\d+ CCA/);
@@ -967,6 +977,24 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const home = flatOf((await render(<Fs />)).text);
     expect(home).toMatch(/\d+–\d+% · Rough/);
     expect(home).toContain(`Rough: ${reason}.`);
+  });
+
+  it('B4.1 review round 3: a WITHHELD charge figure on the fleet card says "Withheld" and why, as Health does', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    // Parked, the engine stop not known: the voltage path's range is over the Rough bar, so it is withheld.
+    withSummary({
+      tempValid: true,
+      socState: { ...base.socState!, anchored: false, soc: 0.5 },
+      lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
+      chargeInputs: { stop: null, board: null, cal: null } as any,
+    });
+    const Fs = F();
+    const home = flatOf((await render(<Fs />)).text);
+    const m = home.match(/Charge — Withheld · ([^·]+?) (estimate, reads high|Battery)/);
+    expect(m).not.toBeNull();
+    expect(m![1].length).toBeGreaterThan(5);
+    expect(home).not.toMatch(/Charge ≈\d/);
   });
 });
 
@@ -1585,6 +1613,63 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
   it('B4.1 review round 2, control: a calibration 11 days ago, before the reading, is credited', async () => {
     expect(await twoWaysCaps(11)).not.toContain('uncalibrated-volts');
   });
+
+  /*
+   * B4.1 review round 3: the 65 min-4 h row is "Rough at best" for the WHOLE line (plan B4.1 table), the volts
+   * as well as the percentage. The reviewer's case: a board 65-minute reading taken 2 h ago leads the card
+   * (R2), and the line used to end in voltsQ's own "(Estimated)" under a "(Rough at best)" headline, while the
+   * two-ways panel below rated the same reading Rough. SYNTHETIC wiring check.
+   */
+  it('B4.1 review round 3: 65 min-4 h - a board 65-minute reading 2 h old is Rough at best on the whole line', async () => {
+    const realNow = Date.now();
+    const later = realNow + 120 * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    jest.setSystemTime(later);
+    const b1 = jest.spyOn(DB, 'listBoardOcv').mockResolvedValue([{
+      epoch_s: nowS - 2 * 3600, method: 3, volts: 12.62, temp_c: 25, rested_s: 65 * 60, v0: 12.64, v1: 12.63, v2: 12.625, extrapolated: null,
+    }] as any);
+    const b2 = jest.spyOn(DB, 'listOcv').mockResolvedValue([]);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Vs = V();
+      const flat = (await render(<Vs />)).text.replace(/\s+/g, ' ');
+      const line = flat.match(/The board's 65-minute reading \(Rough at best\): 12\.62 V, [^()]*?(\([^)]*\) )?\(([A-Za-z]+)\)/);
+      expect(line).not.toBeNull();
+      // The volts tier is never better than the row: Rough (the cap only lowers).
+      expect(line![2]).toBe('Rough');
+      expect(flat).not.toMatch(/The board's 65-minute reading \(Rough at best\): [^.]*\((Estimated|Good|Confirmed)\)/);
+    } finally {
+      b1.mockRestore();
+      b2.mockRestore();
+      jest.setSystemTime(realNow);
+    }
+  });
+
+  /* B4.1 review round 3: the 12 h+ state, a 14 h logged rest after a drive, with no board or stored reading. */
+  it('B4.1 review round 3: 12 h or more - "Rested 12 h or more" with the volts, the time since the stop and the tier', async () => {
+    const realNow = Date.now();
+    const later = realNow + 140 * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    const rows: any[] = [];
+    const rest0 = nowS - 14 * 3600;
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: rest0 - 20 * 60 - 10 + s, volts: 14.1, amps: 15, tempC: 35, soc: null });
+    park(rows, rest0, 14 * 60, (s) => 12.62 + 0.04 * Math.exp(-s / 900) - 0.002 * (s / 3600));
+    await DB.insertSamples(FIX.deviceId, rows);
+    jest.setSystemTime(later);
+    const b1 = jest.spyOn(DB, 'listBoardOcv').mockResolvedValue([]);
+    const b2 = jest.spyOn(DB, 'listOcv').mockResolvedValue([]);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Vs = V();
+      const flat = (await render(<Vs />)).text.replace(/\s+/g, ' ');
+      expect(flat).toMatch(/Rested 12 h or more: 12\.\d\d V, 1[34]\.\d h after engine stop \((Rough|Estimated|Good|Confirmed)\)/);
+      expect(flat).not.toContain('(Rough at best)');
+    } finally {
+      b1.mockRestore();
+      b2.mockRestore();
+      jest.setSystemTime(realNow);
+    }
+  });
 });
 
 describe('B4.1 - MethodComparison renders a withheld qualifier as "—" with its reason', () => {
@@ -1687,6 +1772,22 @@ describe('charge and health over time on the vehicle screen', () => {
     expect(flat).toContain('never been zeroed');
     expect(flat).toContain('State of health over time');
     expect(flat).toMatch(/Health as the headline stood after each usable crank: \d+ points/);
+  });
+
+  it('B4.1 review round 3: the history caption takes the same zero flag as the live and parked cards - Config "unzeroed" over a stale devices.zeroed = 1', async () => {
+    // The rows the test above seeded are still in the database: the coulomb-count line is drawn.
+    patchFixtureDevice({ zeroed: 1 });
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId, zeroed: false } } as any }] });
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const { tree } = await render(<V />);
+    const caption = tree.root.findAll((n) => typeof n.props?.children === 'string'
+      && n.props.children.startsWith("The line is the monitor's own coulomb count"))[0];
+    expect(caption).toBeDefined();
+    // devices.zeroed alone said "zeroed", and socHistory draws no band on a zeroed board, so the band and its
+    // sentence were dropped. The newest calibration says it never was zeroed: the band stays.
+    expect(caption.props.children).toContain('The shaded band is how far a 200 mA current offset');
   });
 });
 

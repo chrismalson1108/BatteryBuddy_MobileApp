@@ -270,7 +270,11 @@ the gauge and the methods panel show.
   source ('soft', 'restarts', 'segment-unknown') shows its qualifier's text,
   tier pill, range and reason on both the vehicle screen and the fleet card
   (fixed in B4.1 review round 1: the vehicle screen had dropped the pill
-  and range).
+  and range). **Track to closure, not optional (B4.1 review round 3):** as
+  long as it stands it conflicts with B4.1's refusal "No figure is shown
+  without its tier". B5.3 closes it one of two ways: give `provisionalSoh` a
+  Qualified for 'rested-few', or make the product call to withhold it and
+  re-pin build 45's '≈38%' citing that call.
 - **B3.3 owner / B5.3 (wording): the 'restarts' provisional caption says
   "from restarts after a drive"**, but that source (and the C2 all-grade
   headline) also takes starts whose rest class is 'unknown'. It is a
@@ -319,6 +323,17 @@ the gauge and the methods panel show.
   `restInputsFromS`). A per-reading predicate in `buildRests` (for example
   `voltsCalibratedAt: (fromS) => boolean`) would remove the second build, and
   the rest screens (B4.2) need the same rule.
+- **Every screen that prints a health label (B4.2 / B4.4 / B5.3): the label
+  is judged on the range AS SHOWN** (B4.1 review round 3).
+  `theme.healthLabel` / `healthColor` now take `qualifier.displayEdges`, the
+  outward-rounded edges `displayRange` prints (5 points for Rough, 1
+  otherwise). A Rough [54, 77] is shown "50–80%" and is now 'Watch or
+  replace - undetermined', not 'At replace line' beside a range touching 80.
+  This only ever makes a label less definite. 733a's Estimated "53–77%" keeps
+  'At replace line'. Under B4.8's D1 (733a to Rough) its shown range moves to
+  the 5-point grid ("50–80%"), so the integration round's re-pin of 733a must
+  take the label from the shown range too: never re-pin it to a definite
+  label the shown range contradicts.
 - **B5.2 (C9) is load-bearing for the re-anchor marks.** `reanchorEpochs`
   trusts a clear OCV_UNANCHORED on 0.34.0+ because 0.34.0 restores neither
   the bit nor lastOcv* after a reboot (a post-reboot read carries

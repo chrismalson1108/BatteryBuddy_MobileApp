@@ -585,7 +585,12 @@ export function restCard(a: {
     : c < REST_SETTLING_S ? 'settling' : c < FOUR_H_S ? 'early' : c < TWELVE_H_S ? 'mid' : 'settled';
   const since = c == null ? 'time since the engine stopped not known'
     : `${hoursText(c)} after ${a.clockFrom === 'board' ? 'the board\'s own rest count began (at least)' : a.stopObserved ? 'engine stop' : 'the log on this phone began'}`;
-  const vTier = a.voltsQ && a.voltsQ.tier !== 'withheld' ? ` (${TIER_WORD[a.voltsQ.tier]})` : '';
+  // 65 min-4 h is "Rough at best" for the whole row (plan B4.1 table), the volts as well as the percentage:
+  // voltsQ is the terminal-voltage-as-read qualifier (gain and EMA-lag terms, no settling term), so its own
+  // tier would rate an unsettled reading better than the row allows. lowerTier only ever lowers.
+  const voltsTier = a.voltsQ && a.voltsQ.tier !== 'withheld'
+    ? (phase === 'early' ? lowerTier(a.voltsQ.tier, 'rough') : a.voltsQ.tier) : null;
+  const vTier = voltsTier ? ` (${TIER_WORD[voltsTier]})` : '';
   const voltsLine = `${a.volts.toFixed(2)} V, ${since}${vTier}`;
   const none = (reason: string): RestCardView['pct'] => ({ text: '—', range: null, tier: 'withheld', reason });
   if (phase === 'settling') {
