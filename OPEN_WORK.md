@@ -98,6 +98,42 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   alert replay must score alerts from the SocState, as `alerts.ts` reads it,
   never from the figure's kind: a "not computed" card is not a missing count.
 
+### E4 hand-offs recorded by B3.3 (ALG-SOH), binding on the named package
+
+- **B4.4 (alerts.ts, D51): B3.3 edited your file.** `evaluateAlerts` now ORs
+  the qualified band with `SohResult.legacy` (today's rule: newest 10
+  measurement-grade starts, any rest, any segment, point band, confidence >=
+  0.4). Without it a car that never rests 8 h, or whose newest starts sit in
+  a firmware-change window, loses today's soh alert. B4.4 restates the bodies
+  and reconciles: (1) a 'good' rested headline can coexist with a soh_watch
+  raised from restarts; (2) on the 733a replay #29-39 band 'threshold' on 3-7
+  rested starts with confidence under 0.4, so only legacy's soh_watch fires,
+  not D12's soh_replace; (3) #18 (firmware-change window) now raises today's
+  soh_watch, not the builder's soh_replace.
+- **Chris (D16 against D51): an unrated battery loses its soh alerts.**
+  Today's code grades an unrated battery at 600 CCA; D16 says no rating, no
+  grade, so `legacy` carries no figure and no soh alert is raised. D51 says
+  alerts never get rarer. One has to give; nothing was forced.
+- **Chris / lead (SOH-8): the forward-coverage bar is not met on disjoint
+  starts.** The builder's 66/66 used windows sharing up to 9 of 10 starts. On
+  disjoint starts (the next rested starts not in the window, up to 10), 2 of
+  8 distinct rested windows hold the next median, in-sample
+  (`soh.forwardCoverageDisjoint`). The next starts read higher, which is the
+  drift wear and season both predict. The rank interval is the precision of
+  the current median, not a prediction. Widening the band interval would
+  change bands, so it is left for a decision.
+- **B4.6 (src/lib/dq): B3.3 changed one more line.** The runner now passes
+  each crank's stored `capture_rev` (`DqCrank.captureRev`, optional) so
+  detectCapture can seed the revision at the first judged crank. The
+  alternative, loading estimator reads back to the newest pre-window crank,
+  would change detectStuckReported's context and is yours to choose.
+- **Store / B4.x: the temp-implausible verdict persists only per session.**
+  markCrankContext keeps each verdict judged on raw rows for the session, and
+  falls back to the hourly rollups once the raw rows are pruned (14 days).
+  The rollup check is coarser (the nearer of two hour means): on 733a it
+  would miss #4 and #84 (22 and 17 C off their 10-minute medians, refused
+  first as dq-temperature anyway). A durable verdict needs a stored column.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each
