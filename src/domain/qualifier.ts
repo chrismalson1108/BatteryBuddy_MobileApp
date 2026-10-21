@@ -38,6 +38,8 @@ export type Quantity =
  * One uncertainty term. lo and hi are NON-NEGATIVE magnitudes in the units of
  * the quantity it is applied to: lo widens the band downward (the true value
  * may be lower than the figure), hi upward. A one-sided term has 0 on one side.
+ * A negative magnitude is a producer bug; combine() takes its absolute value
+ * so the side is never silently dropped.
  */
 export interface Term {
   id: ProvenanceId;
@@ -108,10 +110,9 @@ export const lowerTier = (a: Tier, b: Tier): Tier => (rank(a) >= rank(b) ? a : b
  *    3 points is about what the BCI table supports (8 mV per point on flooded
  *    against the 1 mV log LSB and 0.3 mV noise); 6 is twice that.
  *    ⚠️ 15 IS A DESIGN CHOICE (C31), not fitted to any battery: the
- *    sequence doubles from 3 to 6, then steps to the half-widths at which a
- *    figure still separates the BCI table's 25-point segments (15: a 30-point
- *    range spans at most two neighbouring segments) and the widest band still
- *    worth a number (30). It happens to sit just above 733a's rated-basis
+ *    sequence doubles from 3 to 6, then steps to 15 (a range 30 points wide
+ *    contains at most two of the BCI table's 25-point segment boundaries) and
+ *    to the widest band still worth a number (30). It happens to sit just above 733a's rated-basis
  *    health half-width (-11.1/+12.6); at a 10-point bar 733a's health would be
  *    Rough (B5.3 reports it).
  *  - relative: cca, r_mohm, amps, amp_hours, as a fraction of |value|; 1 % is
@@ -203,8 +204,14 @@ export function tierText(q: Pick<Qualified, 'tier' | 'reason'>): string {
  * Combination
  * ------------------------------------------------------------------ */
 
+/**
+ * One side's contribution: a sigma counts as 2 sigma. A non-finite magnitude
+ * is Infinity (the figure is withheld), and a negative one counts by its
+ * absolute value: a signed term from a buggy producer still widens its side,
+ * it is never clamped to 0 and dropped.
+ */
 const contribution = (t: Term, side: 'lo' | 'hi') => {
-  const v = Math.max(0, Number.isFinite(t[side]) ? t[side] : Infinity);
+  const v = Number.isFinite(t[side]) ? Math.abs(t[side]) : Infinity;
   return t.kind === 'sigma' ? 2 * v : v;
 };
 
@@ -417,11 +424,45 @@ export function displayText(q: Qualified): string {
   return `${approx(q.tier)}${fmtNumber(q, q.value)}`;
 }
 
-/** The range as text ("62–79%"), or null when withheld. */
+/**
+ * The display step of a range edge: the same grid the point value is shown
+ * on (5 points for Rough percentages, 1 otherwise; 5 CCA; the shown decimals
+ * for volts, mΩ, A and Ah), as {step, decimals}.
+ */
+function rangeGrid(q: Qualified): { step: number; decimals: number; unit: string } {
+  const u = q.value != null && q.lo != null && q.hi != null ? Math.max(q.value - q.lo, q.hi - q.value) : Infinity;
+  switch (q.quantity) {
+    case 'charge_pct': case 'health_pct': return { step: q.tier === 'rough' ? 5 : 1, decimals: 0, unit: '%' };
+    case 'rest_volts': return u * 1000 < 5 - 1e-9 ? { step: 0.001, decimals: 3, unit: ' V' } : { step: 0.01, decimals: 2, unit: ' V' };
+    case 'cca': return { step: 5, decimals: 0, unit: ' CCA' };
+    case 'r_mohm': return { step: 0.01, decimals: 2, unit: ' mΩ' };
+    case 'amps': return { step: 0.01, decimals: 2, unit: ' A' };
+    case 'amp_hours': return { step: 0.1, decimals: 1, unit: ' Ah' };
+    case 'eol_months': return { step: 1, decimals: 0, unit: ' months' };
+  }
+}
+
+/**
+ * Round a range edge OUTWARD on its display grid (lo down, hi up), so the
+ * shown range always contains the computed one. The 1e-9 grid tolerance only
+ * absorbs floating-point noise (12.62 / 0.01 = 1261.9999999999998).
+ */
+function outward(x: number, step: number, decimals: number, dir: 'down' | 'up'): string {
+  const n = x / step;
+  const r = Math.abs(n - Math.round(n)) < 1e-9 ? Math.round(n) : dir === 'down' ? Math.floor(n) : Math.ceil(n);
+  const v = r * step;
+  return (Object.is(v, -0) ? 0 : v).toFixed(decimals);
+}
+
+/**
+ * The range as text ("62–79%"), or null when withheld. ⚠️ THE EDGES ROUND
+ * OUTWARD (lo down, hi up) on the display grid, never to the nearest: the
+ * shown range must never be narrower than the band qualify() computed. The
+ * point value keeps its nearest rounding (displayText).
+ */
 export function displayRange(q: Qualified): string | null {
   if (q.tier === 'withheld' || q.value == null || q.lo == null || q.hi == null) return null;
   if (q.quantity === 'eol_months') return displayText(q).replace(/^≈/, '');
-  const strip = (s: string) => s.replace(/ (V|CCA|mΩ|A|Ah|months)$/, '').replace(/%$/, '');
-  const unit = fmtNumber(q, q.value).match(/(%| V| CCA| mΩ| A| Ah)$/)?.[0] ?? '';
-  return `${strip(fmtNumber(q, q.lo))}–${strip(fmtNumber(q, q.hi))}${unit}`;
+  const g = rangeGrid(q);
+  return `${outward(q.lo, g.step, g.decimals, 'down')}–${outward(q.hi, g.step, g.decimals, 'up')}${g.unit}`;
 }

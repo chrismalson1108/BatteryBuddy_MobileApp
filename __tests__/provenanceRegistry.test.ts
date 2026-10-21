@@ -11,12 +11,13 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  COUNTER_SKILL_DEMONSTRATED, OFFSET_UV, PROVENANCE, PROVENANCE_IDS, UNVALIDATED_IDS, inOffsetFit, type ProvenanceId,
+  COUNTER_SKILL_DEMONSTRATED, OCV_BOX, OFFSET_UV, PROVENANCE, PROVENANCE_IDS, UNVALIDATED_IDS, UNVALIDATED_KINDS,
+  VALIDATED_BOX_IDS, inOffsetFit, type ProvenanceId,
 } from '../src/domain/provenance';
 import LOCK_JSON from './fixtures/guardRatchet.lock.json';
 
 const ROOT = join(__dirname, '..');
-const KINDS = ['datasheet', 'literature', 'cdr', 'design', 'data-fit', 'assumption'];
+const KINDS = ['datasheet', 'datasheet-typical', 'literature', 'cdr', 'design', 'data-fit', 'assumption'];
 
 function files(dir: string, re: RegExp): string[] {
   const out: string[] = [];
@@ -79,13 +80,23 @@ describe('the registry', () => {
     }
   });
 
-  test('assumption entries are the "unvalidated" list, and include the ones the amendments name', () => {
-    expect([...UNVALIDATED_IDS].sort()).toEqual(PROVENANCE_IDS.filter((id) => PROVENANCE[id].kind === 'assumption').sort());
+  test('assumption and datasheet-typical entries are the "unvalidated" list, and include the ones the amendments name', () => {
+    expect([...UNVALIDATED_KINDS].sort()).toEqual(['assumption', 'datasheet-typical']);
+    expect([...UNVALIDATED_IDS].sort()).toEqual(PROVENANCE_IDS.filter((id) => ['assumption', 'datasheet-typical'].includes(PROVENANCE[id].kind)).sort());
+    // The ADC offset is a typical with no published maximum: not a bound, so unvalidated.
+    expect(UNVALIDATED_IDS).toContain('offset-adc-max');
     // C15: self-current is an assumption until the path test; C11: the cold
     // curve's 0.5 is an assumption; D41: the current gain is an assumption.
     for (const id of ['self-current', 'cold-curve', 'current-gain', 'offset-zeroed-floor', 'v-gain-uncal'] as ProvenanceId[]) {
       expect(UNVALIDATED_IDS).toContain(id);
     }
+  });
+
+  test('C11: VALIDATED_BOX_IDS lists every entry with a box: all data-fit entries and the ocv-band term', () => {
+    expect([...VALIDATED_BOX_IDS].sort()).toEqual(PROVENANCE_IDS.filter((id) => PROVENANCE[id].validated != null).sort());
+    for (const id of PROVENANCE_IDS.filter((x) => PROVENANCE[x].kind === 'data-fit')) expect(VALIDATED_BOX_IDS).toContain(id);
+    expect(VALIDATED_BOX_IDS).toContain('ocv-band');
+    expect(PROVENANCE['ocv-band'].validated).toBe(OCV_BOX);
   });
 
   test('C10: the field offset drift is a two-board data-fit, not a datasheet value, and its box is 19.8-60 °C', () => {
@@ -103,7 +114,7 @@ describe('the registry', () => {
   test('the merge gate: datasheet rows cited where they govern a number', () => {
     // ADS131M02-Q1, TI SBASAE7 section 6.5: +/-175 uV is a TYPICAL; no maximum is published.
     const adc = PROVENANCE['offset-adc-max'];
-    expect(adc.kind).toBe('datasheet');
+    expect(adc.kind).toBe('datasheet-typical');
     expect(adc.citation).toMatch(/SBASAE7/);
     expect(adc.citation).toMatch(/TYPICAL/);
     expect(adc.citation).toMatch(/NO MAXIMUM/);
@@ -181,4 +192,8 @@ const B15_RATCHET_IDS = [
   'bands.healthTempCurveFraction', 'bands.coldCurveCheckedMinC', 'bands.coldCurveFactor',
   'bands.medianIntervalAlpha', 'bands.medianIntervalMinN',
   'bands.sohBoxTempC', 'bands.ocvBoxTempC',
+  // B1.5 review fixes: the rest of each validated box, the claims lists, the ADC k.
+  'bands.sohBoxCca', 'bands.sohBoxAh', 'bands.sohBoxChem', 'bands.sohBoxDevices',
+  'bands.ocvBoxCca', 'bands.ocvBoxAh', 'bands.ocvBoxChem', 'bands.ocvBoxDevices',
+  'prov.validatedBoxIds', 'prov.unvalidatedIds', 'bands.offsetAdcTypicalKOutsideFit',
 ];

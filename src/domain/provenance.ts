@@ -17,15 +17,19 @@
  * whenever a figure is computed outside the box. That is how a number fitted
  * on one 2015 Camry stays honest on every other vehicle.
  *
- * Kinds: 'datasheet' (a manufacturer's table row, cited), 'literature',
- * 'cdr' (the team's Critical Design Review), 'design' (a deliberate choice,
- * stated as one), 'data-fit' (fitted on the job dataset, n and fixture
- * given), 'assumption' (no measurement behind it; listed as UNVALIDATED).
+ * Kinds: 'datasheet' (a manufacturer's table row, a MAXIMUM, cited),
+ * 'datasheet-typical' (a manufacturer's TYPICAL with no published maximum:
+ * not a bound, listed as UNVALIDATED), 'literature', 'cdr' (the team's
+ * Critical Design Review), 'design' (a deliberate choice, stated as one),
+ * 'data-fit' (fitted on the job dataset, n and fixture given), 'assumption'
+ * (no measurement behind it; listed as UNVALIDATED).
  */
 import { Chemistry } from '../device/contract';
 import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohEstimation';
 
-export type ProvenanceKind = 'datasheet' | 'literature' | 'cdr' | 'design' | 'data-fit' | 'assumption';
+export type ProvenanceKind = 'datasheet' | 'datasheet-typical' | 'literature' | 'cdr' | 'design' | 'data-fit' | 'assumption';
+/** Kinds with no bound or measurement behind them: the batch report's "unvalidated" list. */
+export const UNVALIDATED_KINDS: readonly ProvenanceKind[] = ['assumption', 'datasheet-typical'];
 
 /** A closed numeric interval. */
 export interface Range { readonly lo: number; readonly hi: number }
@@ -103,8 +107,15 @@ export const BEYOND_12H_RESOLVED = false;
 
 /** Voltage gain, as a fraction of the reading. */
 export const V_GAIN = { uncalibrated: 0.005, calibrated: 0.0016 } as const;
-/** The EMA lags a falling voltage, so it reads high: one-sided low, volts. */
-export const EMA_LAG_V = 0.003;
+/**
+ * The EMA lags a falling voltage, so it reads high: one-sided low, volts.
+ * 1.25 x the largest EMA(12 h) - V(12 h) over 733a's 13 primary rests that
+ * reach 12 h (analysis2/dataset rests.json, horizons['12h'].ema_v - v: max
+ * 3.24 mV, min 0.63) = 4.05, rounded UP to 4.1 mV. Below 12 h the settling
+ * knots (EMA(h) - V12) already contain the lag. Was 3 mV, which sat under the
+ * data it cites (B1.5 review).
+ */
+export const EMA_LAG_V = 0.0041;
 
 /**
  * OCV tempco uncertainty box (D24). The point value stays
@@ -158,7 +169,7 @@ export const OFFSET_UV = {
   adcInputTyp: 175,
   adcDriftTypNvPerC: 300,
   csaGain: 10,
-  /** csaMax25C + adcInputTyp / csaGain. */
+  /** csaMax25C + adcInputTyp / csaGain: the floor for the two boards IN the fit, whose field data sit inside it. */
   unzeroedFloor: 37.5,
   /** 733a's field slope, upper end of its CI (11.8 mA/°C at 100 µΩ). Boards IN the fit only. */
   driftFieldPerC: 1.2,
@@ -182,6 +193,16 @@ export const OFFSET_UV = {
  * the reference temperature, which over-covers the hot side (280 / 100).
  */
 export const OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C = 1.18;
+
+/**
+ * The ADC offset is a datasheet TYPICAL with no maximum (SBASAE7 6.5), so it
+ * is not a bound. The two boards in the fit are covered by their own field
+ * data (19.3 / 13.6 µV-equivalent at 25 °C, inside the 37.5 µV floor). A board
+ * OUTSIDE the fit has only the datasheet, so the typical is read as one sigma
+ * and taken at k = 2 (the same coverage combine() gives a sigma term):
+ * 2 x 17.5 = 35 µV at the shunt, an unzeroed floor of 20 + 35 = 55 µV.
+ */
+export const OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT = 2;
 export const OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C = Math.max(
   1.25 * OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C,
   (OFFSET_UV.csaMaxOverTemp - OFFSET_UV.csaMax25C) / (25 - -40) + OFFSET_UV.adcDriftTypNvPerC / 1000 / OFFSET_UV.csaGain,
@@ -247,6 +268,11 @@ export const COUNTER_SKILL_DEMONSTRATED = false;
 
 const D733A = '441d644f733a';
 const D7402 = '441d644f7402';
+/**
+ * Both batteries in the data: flooded, 640 CCA, 50 Ah. ⚠️ PINNED BY THE RATCHET
+ * (bands.ocvBox* / bands.sohBox*): widening a rating range, adding a chemistry
+ * or adding a device drops `outside-validated-domain` where there is no data.
+ */
 const OBSERVED_RATING = { cca: { lo: 640, hi: 640 }, ah: { lo: 50, hi: 50 }, chem: [Chemistry.Flooded] } as const;
 
 /** OCV / resting voltage: board 16-60 °C, 733a only. */
@@ -289,7 +315,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'ema-lag': {
     value: EMA_LAG_V, unit: 'V', kind: 'data-fit',
-    citation: 'The 10-minute EMA (ocvEma.ts) lags a falling rest voltage; one-sided low (plan 4.5).',
+    citation: 'The 10-minute EMA (ocvEma.ts) lags a falling rest voltage; one-sided low. 1.25 x max(EMA(12 h) - V(12 h)) = 1.25 x 3.24 mV over the 13 primary rests reaching 12 h, rounded up to 4.1 mV (B1.5 review; plan 4.5 had 3 mV).',
     n: 13, fixture: `${DATASET} rests.json horizons (ema_v vs v)`, metric: 'ocv.emaLagV', validated: OCV_BOX, date: DATE,
   },
   'settling-to-12h': {
@@ -331,8 +357,8 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'ocv-band': {
     value: 'socFromOcv(V - U_lo) .. socFromOcv(V + U_hi)', unit: 'points', kind: 'design',
-    citation: 'The voltage band mapped exactly (non-linearly) through the OCV table (plan B1.5, socFromVoltsBand). Its constituents are listed with their own provenance.',
-    date: DATE,
+    citation: 'The voltage band mapped exactly (non-linearly) through the OCV table (plan B1.5, socFromVoltsBand). Its constituents are listed with their own provenance; it carries the OCV box so qualify()\'s domain check sees it (C11).',
+    validated: OCV_BOX, date: DATE,
   },
   'offset-csa-max': {
     value: OFFSET_UV.csaMax25C, unit: 'µV at the shunt', kind: 'datasheet',
@@ -340,8 +366,8 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     remedy: ZERO_REMEDY, date: DATE,
   },
   'offset-adc-max': {
-    value: OFFSET_UV.adcInputTyp / OFFSET_UV.csaGain, unit: 'µV at the shunt', kind: 'datasheet',
-    citation: 'ADS131M02-Q1 datasheet TI SBASAE7 (Aug 2022) section 6.5, Offset error (input referred) ±175 µV TYPICAL, gain 1, global chop off; NO MAXIMUM is published (same in SBAS853A). / 10 (MAX40056U gain) = 17.5 µV. A typical, not a bound: labelled so.',
+    value: OFFSET_UV.adcInputTyp / OFFSET_UV.csaGain, unit: 'µV at the shunt', kind: 'datasheet-typical',
+    citation: 'ADS131M02-Q1 datasheet TI SBASAE7 (Aug 2022) section 6.5, Offset error (input referred) ±175 µV TYPICAL, gain 1, global chop off; NO MAXIMUM is published (same in SBAS853A). / 10 (MAX40056U gain) = 17.5 µV. A typical, not a bound: listed as unvalidated. Boards in the fit: covered by field data; boards outside it take k = 2 (35 µV).',
     remedy: ZERO_REMEDY, date: DATE,
   },
   'offset-drift-field': {
@@ -439,9 +465,21 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
 };
 
-/** Assumption entries: exported to the batch report's "unvalidated" list. */
+/**
+ * Assumption and datasheet-typical entries: the batch report's "unvalidated"
+ * list. Pinned 'removed' by the ratchet: relabelling one as data-fit or as a
+ * datasheet maximum drops it from the list.
+ */
 export const UNVALIDATED_IDS: readonly ProvenanceId[] =
-  PROVENANCE_IDS.filter((id) => PROVENANCE[id].kind === 'assumption');
+  PROVENANCE_IDS.filter((id) => UNVALIDATED_KINDS.includes(PROVENANCE[id].kind));
+
+/**
+ * Entries that carry a validated box (C11). Pinned 'removed' by the ratchet:
+ * dropping `validated:` from an entry removes `outside-validated-domain` for
+ * every figure that uses it.
+ */
+export const VALIDATED_BOX_IDS: readonly ProvenanceId[] =
+  PROVENANCE_IDS.filter((id) => PROVENANCE[id].validated != null);
 
 /** Does this device have its own parked-offset regression (C10)? */
 export function inOffsetFit(deviceId: string | null | undefined): boolean {

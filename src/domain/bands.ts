@@ -20,7 +20,8 @@ import { OCV_TEMPCO_V_PER_C, isChemistry, socFromOcv } from './chemistry';
 import {
   BEYOND_12H_RESOLVED, BEYOND_12H_V, CAPACITY_COLD_FRACTION, CAPACITY_RANGE, CHARGE_EFF_FRACTION, CHEM_TABLE_V,
   COLD_CURVE, COUNTER_SKILL_DEMONSTRATED, CRANK_R_SIGMA, CURRENT_GAIN, EMA_LAG_V, HEALTH_TEMP_CURVE_FRACTION,
-  MEDIAN_INTERVAL, OCV_TEMPCO_BOX, OFFSET_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C, OFFSET_UV, SELF_CURRENT_A,
+  MEDIAN_INTERVAL, OCV_TEMPCO_BOX, OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT, OFFSET_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C,
+  OFFSET_UV, SELF_CURRENT_A,
   SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
@@ -165,7 +166,6 @@ export function chemistryTableTerm(chem: Chemistry): Band {
   return { terms: [term(CHEM_ID[chem], 'OCV table for this chemistry', v, v)], caps: [] };
 }
 
-const asBand = (b: Band | readonly Term[]): Band => (Array.isArray(b) ? { terms: [...b], caps: [] } : b as Band);
 const merge = (...bs: Band[]): Band => ({ terms: bs.flatMap((b) => b.terms), caps: [...new Set(bs.flatMap((b) => b.caps))] });
 
 /**
@@ -175,13 +175,22 @@ const merge = (...bs: Band[]): Band => ({ terms: bs.flatMap((b) => b.terms), cap
  * table term. Returns the point in percent, ONE charge_pct term 'ocv-band'
  * for qualify(), and the volts constituents for display only (they must not
  * be combined a second time). An invalid temperature refuses (D6). With
- * `domain`, every data-fit constituent is checked against its validated box.
+ * `domain`, every data-fit constituent is checked against its validated box;
+ * the returned 'ocv-band' term also carries OCV_BOX, so qualify(..., {domain})
+ * applies C11 to it as well.
+ *
+ * ⚠️ IT TAKES A Band, NEVER A BARE Term[]: the caps (settling-under-65min,
+ * rest-under-12h, uncalibrated-volts, unresolved-term) travel with the terms,
+ * and a Term[] overload let a caller drop them silently (B1.5 review).
  */
 export function socFromVoltsBand(
-  volts: number, vTerms: Band | readonly Term[], chem: Chemistry, tempC: number | null | undefined,
+  volts: number, vTerms: Band, chem: Chemistry, tempC: number | null | undefined,
   domain?: DomainContext,
 ): { value: number | null; terms: Term[]; constituents: Term[]; caps: Cap[] } {
-  const v0 = merge(asBand(vTerms), chemistryTableTerm(chem));
+  if (vTerms == null || !Array.isArray(vTerms.terms) || !Array.isArray(vTerms.caps)) {
+    throw new TypeError('socFromVoltsBand takes a Band {terms, caps}; a bare Term[] would drop its caps');
+  }
+  const v0 = merge(vTerms, chemistryTableTerm(chem));
   // C11: a data-fit constituent used outside its validated box caps at Rough.
   const v = domain ? { terms: v0.terms, caps: [...new Set([...v0.caps, ...domainCaps(v0.terms, domain)])] } : v0;
   if (!finite(tempC) || !finite(volts)) {
@@ -229,6 +238,7 @@ export interface OffsetBand {
 /**
  * The current-offset half-width at a temperature.
  *   Unzeroed (or zero temperature unknown): (37.5 µV + s x |T - 25|) / R
+ *     (55 µV for a board outside the fit: the ADC typical taken at k = 2)
  *   Zeroed, no itc:                        (5.0 µV + s x |T - T0|) / R
  *   Zeroed, itc applied:                   (5.0 µV + 0.24 µV/°C x |T - T0|) / R
  * s = 1.2 µV/°C for a board with its own parked-offset regression (the two
@@ -258,7 +268,8 @@ export function currentOffsetBandA(cal: OffsetCal, tempC: number | null | undefi
   if (t0 == null) {
     const dT = tValid ? Math.abs((tempC as number) - 25) : INVALID_DELTA_T_C;
     parts.push({ id: 'offset-csa-max', uV: OFFSET_UV.csaMax25C });
-    parts.push({ id: 'offset-adc-max', uV: OFFSET_UV.adcInputTyp / OFFSET_UV.csaGain });
+    // The ADC offset is a datasheet typical, not a bound: boards outside the fit take it at k = 2.
+    parts.push({ id: 'offset-adc-max', uV: (own ? 1 : OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT) * OFFSET_UV.adcInputTyp / OFFSET_UV.csaGain });
     parts.push({ id: driftId, uV: slope * dT });
   } else {
     const dT = tValid ? Math.abs((tempC as number) - t0) : INVALID_DELTA_T_C;
@@ -440,6 +451,10 @@ function binomBelow(n: number, k: number): number {
  *  n 3-5:  [min, max], coverage 75 / 87.5 / 93.75 %;
  *  n < 3, or any non-finite r25: null.
  * The lower bound is ranked on r25_i (1 - u_i), the upper on r25_i (1 + u_i).
+ * An ABSENT u_i (u shorter than r25s, or undefined) is 0. A SUPPLIED u_i that
+ * is NaN, ±Infinity, null or negative refuses (null): cdrCurveUncertainty
+ * returns Infinity for a crank with no valid temperature, and that crank's
+ * width must withhold the interval, never be dropped to 0 (B1.5 review).
  */
 export function medianInterval(
   r25s: readonly number[], u: readonly number[] = [],
@@ -452,7 +467,10 @@ export function medianInterval(
   if (n >= 6) {
     while (binomBelow(n, k + 1) <= MEDIAN_INTERVAL.alphaPerSide) k++;
   }
-  const w = (i: number) => (finite(u[i]) ? Math.max(0, u[i]) : 0);
+  for (let i = 0; i < n; i++) {
+    if (i < u.length && u[i] !== undefined && !(finite(u[i]) && u[i] >= 0)) return null;
+  }
+  const w = (i: number) => (u[i] === undefined ? 0 : u[i]);
   const lows = r25s.map((r, i) => r * (1 - w(i))).sort((a, b) => a - b);
   const highs = r25s.map((r, i) => r * (1 + w(i))).sort((a, b) => a - b);
   return { lo: lows[k - 1], hi: highs[n - k], k, n, coverage: 1 - 2 * binomBelow(n, k) };
@@ -471,13 +489,23 @@ export interface SohTermArgs {
   chem: Chemistry | null;
   /** Board temperature at each headline crank (null = invalid). */
   crankTemps: readonly (number | null)[];
+  /**
+   * The battery's rated CCA and Ah and the device id, checked against SOH_BOX
+   * (C11). Absent or null is unknown and counts as OUTSIDE the box: an
+   * unknown rating or vehicle cannot be claimed inside the data.
+   */
+  ratedCca?: number | null;
+  ratedAh?: number | null;
+  deviceId?: string | null;
 }
 
 /**
  * Health terms in points (D12's FULL interval: precision + derate +
  * temperature curve + catalogue rating). Caps: `rated-basis` on the rated
  * basis; `no-rating`; `outside-validated-domain` for a non-flooded battery
- * (D17), for any crank outside 21-67 °C (C11); `temperature-invalid` for a
+ * (D17), for a rating, chemistry or device outside SOH_BOX (C11: 640 CCA,
+ * 50 Ah, flooded, 733a; unknown counts as outside), for any crank outside
+ * 21-67 °C (C11); `temperature-invalid` for a
  * crank without a valid temperature; `single-observation` for one crank.
  */
 export function sohTerms(x: SohTermArgs): Band {
@@ -500,6 +528,10 @@ export function sohTerms(x: SohTermArgs): Band {
     terms.push(term('catalog-rating', 'Rating taken from the size group, not the label', frac * v * 100, frac * v * 100));
   }
   if (x.chem !== Chemistry.Flooded) caps.push('outside-validated-domain');
+  // C11: the rest of SOH_BOX (its temperature is checked per crank below).
+  if (outsideBox({ ...SOH_BOX, tempC: undefined }, {
+    cca: x.ratedCca ?? null, ah: x.ratedAh ?? null, chem: x.chem, device: x.deviceId ?? null,
+  })) caps.push('outside-validated-domain');
   if (x.crankTemps.some((t) => !finite(t))) caps.push('temperature-invalid');
   if (x.crankTemps.some((t) => finite(t) && outsideBox({ tempC: SOH_BOX.tempC }, { tempC: t }))) caps.push('outside-validated-domain');
   if (x.crankTemps.length <= 1) caps.push('single-observation');

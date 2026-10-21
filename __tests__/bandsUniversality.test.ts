@@ -42,7 +42,7 @@ describe('finite, non-negative, no NaN anywhere in the sweep', () => {
         { id: 'settling-to-12h' as const, label: 's', kind: 'bound' as const, lo: settlingBoundV(h), hi: 0, resolved: true }];
       expect(finiteTerms(vt)).toBe(true);
       expect(finiteTerms(chemistryTableTerm(chem).terms)).toBe(true);
-      const r = socFromVoltsBand(v, vt, chem, t);
+      const r = socFromVoltsBand(v, { terms: vt, caps: [] }, chem, t);
       expect(Number.isFinite(r.value!) && finiteTerms(r.terms)).toBe(true);
     }
     for (const cca of CCAS) {

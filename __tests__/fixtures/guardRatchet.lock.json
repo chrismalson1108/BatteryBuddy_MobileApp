@@ -2133,9 +2133,9 @@
    "id": "bands.emaLagV",
    "module": "src/domain/provenance",
    "export": "EMA_LAG_V",
-   "value": 0.003,
+   "value": 0.0041,
    "looserIs": "lower",
-   "why": "One-sided low EMA lag on a falling rest voltage. Lower narrows the EMA reading's band.",
+   "why": "One-sided low EMA lag on a falling rest voltage: 1.25 x 3.24 mV (max EMA(12 h) - V(12 h), 13 primary 733a rests) rounded up. Lower narrows the EMA reading's band.",
    "addedBy": "B1.5"
   },
   {
@@ -2505,6 +2505,152 @@
    },
    "looserIs": "wider",
    "why": "C11: OCV validated on board 16-60 °C. Widening drops outside-validated-domain where there is no data.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.sohBoxCca",
+   "module": "src/domain/provenance",
+   "export": "SOH_BOX.cca",
+   "value": {
+    "lo": 640,
+    "hi": 640
+   },
+   "looserIs": "wider",
+   "why": "C11: SOH validated only on 640 CCA batteries. Widening drops outside-validated-domain for ratings with no data.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.sohBoxAh",
+   "module": "src/domain/provenance",
+   "export": "SOH_BOX.ah",
+   "value": {
+    "lo": 50,
+    "hi": 50
+   },
+   "looserIs": "wider",
+   "why": "C11: SOH validated only on 50 Ah batteries. Widening drops outside-validated-domain for capacities with no data.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.sohBoxChem",
+   "module": "src/domain/provenance",
+   "export": "SOH_BOX.chem",
+   "value": [
+    0
+   ],
+   "looserIs": "any-change",
+   "why": "C11: SOH validated only on flooded (Chemistry 0). Adding a chemistry drops outside-validated-domain for it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.sohBoxDevices",
+   "module": "src/domain/provenance",
+   "export": "SOH_BOX.devices",
+   "value": [
+    "441d644f733a"
+   ],
+   "looserIs": "any-change",
+   "why": "C11: SOH validated only on 733a. Adding a device without its data drops outside-validated-domain for it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.ocvBoxCca",
+   "module": "src/domain/provenance",
+   "export": "OCV_BOX.cca",
+   "value": {
+    "lo": 640,
+    "hi": 640
+   },
+   "looserIs": "wider",
+   "why": "C11: OCV validated only on 640 CCA batteries. Widening drops outside-validated-domain for ratings with no data.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.ocvBoxAh",
+   "module": "src/domain/provenance",
+   "export": "OCV_BOX.ah",
+   "value": {
+    "lo": 50,
+    "hi": 50
+   },
+   "looserIs": "wider",
+   "why": "C11: OCV validated only on 50 Ah batteries. Widening drops outside-validated-domain for capacities with no data.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.ocvBoxChem",
+   "module": "src/domain/provenance",
+   "export": "OCV_BOX.chem",
+   "value": [
+    0
+   ],
+   "looserIs": "any-change",
+   "why": "C11: OCV validated only on flooded (Chemistry 0). Adding a chemistry drops outside-validated-domain for it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.ocvBoxDevices",
+   "module": "src/domain/provenance",
+   "export": "OCV_BOX.devices",
+   "value": [
+    "441d644f733a"
+   ],
+   "looserIs": "any-change",
+   "why": "C11: OCV validated only on 733a. Adding a device without its data drops outside-validated-domain for it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "prov.validatedBoxIds",
+   "module": "src/domain/provenance",
+   "export": "VALIDATED_BOX_IDS",
+   "value": [
+    "ema-lag",
+    "settling-to-12h",
+    "relax-beyond-12h",
+    "ocv-tempco",
+    "ocv-band",
+    "offset-drift-field",
+    "soh-precision",
+    "temp-curve",
+    "r-repeat",
+    "r25-condition",
+    "projection-method-error"
+   ],
+   "looserIs": "removed",
+   "why": "C11: provenance entries that carry a validated box. Dropping validated: from one removes outside-validated-domain from every figure that uses it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "prov.unvalidatedIds",
+   "module": "src/domain/provenance",
+   "export": "UNVALIDATED_IDS",
+   "value": [
+    "v-gain-uncal",
+    "ocv-table-efb",
+    "ocv-table-agm",
+    "ocv-table-gel",
+    "offset-adc-max",
+    "offset-zeroed-floor",
+    "offset-itc-residual",
+    "self-current",
+    "current-gain",
+    "charge-eff",
+    "capacity",
+    "capacity-cold",
+    "derate",
+    "cold-curve"
+   ],
+   "looserIs": "removed",
+   "why": "Assumption and datasheet-typical entries (the report's unvalidated list). Relabelling one as data-fit or as a datasheet maximum removes it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetAdcTypicalKOutsideFit",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT",
+   "value": 2,
+   "looserIs": "lower",
+   "why": "The ADC offset is a typical with no maximum (SBASAE7): boards outside the fit take it at k = 2 (35 uV at the shunt). Lower narrows their unzeroed band.",
    "addedBy": "B1.5"
   }
  ]

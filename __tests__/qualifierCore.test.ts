@@ -35,6 +35,13 @@ describe('combine (D1: linear inside a group, RSS across groups)', () => {
   test('the linear fallback sums everything', () => {
     expect(combine([b(3), b(4)], true)).toEqual({ lo: 7, hi: 7 });
   });
+  test('a negative magnitude (a producer bug) counts by its absolute value, never dropped to 0', () => {
+    const r = combine([b(-5), b(3)]);
+    expect(r.lo).toBeCloseTo(Math.sqrt(34), 12);
+    expect(r.hi).toBeCloseTo(Math.sqrt(34), 12);
+    expect(combine([b(0, -4)])).toEqual({ lo: 0, hi: 4 });
+    expect(combine([s(-2)])).toEqual({ lo: 4, hi: 4 });
+  });
   test('a non-finite term widens to infinity, never drops out', () => {
     expect(combine([b(1), b(Infinity)]).lo).toBe(Infinity);
     expect(combine([b(1), b(NaN)]).hi).toBe(Infinity);
@@ -191,6 +198,32 @@ describe('display', () => {
   test('the range text', () => {
     expect(displayRange(qualify('charge_pct', 70, [b(8, 4)]))).toBe('62–74%');
     expect(displayRange(qualify('rest_volts', 12.5, [b(0.02)]))).toBe('12.48–12.52 V');
+  });
+  test('the range rounds OUTWARD on the display grid, never narrower than the computed band', () => {
+    // 733a's 85.0 % with a 21.3-point low side: lo 63.7 shows as 60, not 65.
+    const soc = qualify('charge_pct', 85, [b(21.3, 8)]);
+    expect(soc.tier).toBe('rough');
+    expect(`${displayText(soc)}, ${displayRange(soc)}`).toBe('≈85%, 60–95%');
+    // CCA 512 ± 30 (482-542): 480-545, not 480-540.
+    expect(displayRange(qualify('cca', 512, [b(30)]))).toBe('480–545 CCA');
+    // Health 53.9-77.2: 53-78 at whole percent (Estimated).
+    expect(displayRange(qualify('health_pct', 64.8, [b(10.9, 12.4)]))).toBe('53–78%');
+    // Volts, mΩ, amps, amp-hours at their shown decimals; signed amps round away on each side.
+    expect(displayRange(qualify('rest_volts', 12.5, [b(0.0234, 0.0111)]))).toBe('12.47–12.52 V');
+    expect(displayRange(qualify('r_mohm', 5.47, [b(0.123)]))).toBe('5.34–5.60 mΩ');
+    expect(displayRange(qualify('amps', -0.05, [b(0.0123)]))).toBe('-0.07–-0.03 A');
+    expect(displayRange(qualify('amp_hours', 10, [b(0.44)]))).toBe('9.5–10.5 Ah');
+    // An edge already on the grid stays put (floating-point noise does not push it a step out).
+    expect(displayRange(qualify('rest_volts', 12.62, [b(0.01)]))).toBe('12.61–12.63 V');
+    expect(displayRange(qualify('charge_pct', 50, [b(20)]))).toBe('30–70%');
+    // Property: the shown range always contains the computed one.
+    for (let v = 0; v <= 100; v += 0.7) for (const u of [0.3, 2.2, 7.7, 14.9, 22.6, 29.9]) {
+      const q = qualify('charge_pct', v, [b(u, u / 2)]);
+      if (q.tier === 'withheld') continue;
+      const [lo, hi] = displayRange(q)!.replace('%', '').split('–').map(Number);
+      expect(lo).toBeLessThanOrEqual(q.lo! + 1e-9);
+      expect(hi).toBeGreaterThanOrEqual(q.hi! - 1e-9);
+    }
   });
   test('TIER_TEXT and TIER_CONFIDENCE', () => {
     expect(TIER_CONFIDENCE).toEqual({ confirmed: 0.90, good: 0.75, estimated: 0.50, rough: 0.30, withheld: 0 });

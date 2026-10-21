@@ -17,7 +17,7 @@ import {
   socFromVoltsBand, tempcoTerm, voltsTerms, type CounterArgs, type OffsetCal,
 } from '../src/domain/bands';
 import {
-  BEYOND_12H_V, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C, OFFSET_FITS, SETTLING_KNOTS,
+  BEYOND_12H_V, EMA_LAG_V, OCV_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C, OFFSET_FITS, PROVENANCE, SETTLING_KNOTS,
 } from '../src/domain/provenance';
 import { combine, qualify, type Band } from '../src/domain/qualifier';
 import { cdrTempFactor } from '../src/domain/sohEstimation';
@@ -65,6 +65,13 @@ describe('settling to 12 h (OCV-1, D25)', () => {
     const observedMaxMv = [250.2, 225.3, 169.5, 113.7, 76.6];
     observedMaxMv.forEach((mv, i) => expect(SETTLING_KNOTS.mV[i]).toBeGreaterThanOrEqual(1.25 * mv));
   });
+  test('[IN-SAMPLE REGRESSION PIN] the EMA lag >= 1.25 x the max EMA(12 h) - V(12 h) over the same rests', () => {
+    // Recomputed by the B1.5 review fix from analysis2/dataset/rests.json
+    // (primary_set, the 13 rests reaching 12 h, horizons['12h'].ema_v - v):
+    // max 3.24 mV. Derived from the same rests: an identity guard (C12), not LOO.
+    expect(EMA_LAG_V).toBeGreaterThanOrEqual(1.25 * 3.24e-3);
+    expect(EMA_LAG_V).toBe(0.0041);
+  });
 });
 
 describe('beyond 12 h, volts, tempco, chemistry', () => {
@@ -77,7 +84,7 @@ describe('beyond 12 h, volts, tempco, chemistry', () => {
   test('volts: ±0.5 % uncalibrated with its cap, ±0.16 % calibrated, EMA lag one-sided low 3 mV', () => {
     const u = voltsTerms({ voltsCalibrated: false, volts: 12.6, isEma: true });
     expect(u.terms[0]).toEqual(expect.objectContaining({ id: 'v-gain-uncal', lo: 0.063, hi: 0.063 }));
-    expect(u.terms[1]).toEqual(expect.objectContaining({ id: 'ema-lag', lo: 0.003, hi: 0 }));
+    expect(u.terms[1]).toEqual(expect.objectContaining({ id: 'ema-lag', lo: 0.0041, hi: 0 }));
     expect(u.caps).toEqual(['uncalibrated-volts']);
     const c = voltsTerms({ voltsCalibrated: true, volts: 12.6, isEma: false });
     expect(c.terms).toHaveLength(1);
@@ -133,7 +140,7 @@ describe('socFromVoltsBand', () => {
   test('the band is exact through the non-linear table (not slope x U)', () => {
     const t = { id: 'v-gain-uncal' as const, label: 't', kind: 'bound' as const, lo: 0.1, hi: 0.1, resolved: true };
     // Straddling the 12.24/12.45 knot: segment slopes differ, so lo != hi.
-    const r = socFromVoltsBand(12.45, [t], Chemistry.Flooded, 25);
+    const r = socFromVoltsBand(12.45, { terms: [t], caps: [] }, Chemistry.Flooded, 25);
     expect(r.terms[0].lo).toBeCloseTo(75 - 100 * socFromOcv(12.35, Chemistry.Flooded), 9);
     expect(r.terms[0].hi).toBeCloseTo(100 * socFromOcv(12.55, Chemistry.Flooded) - 75, 9);
     expect(r.terms[0].lo).not.toBeCloseTo(r.terms[0].hi, 3);
@@ -149,10 +156,26 @@ describe('socFromVoltsBand', () => {
     }
   });
   test('an invalid temperature refuses the percentage (D6)', () => {
-    const r = socFromVoltsBand(12.5, [], Chemistry.Flooded, null);
+    const r = socFromVoltsBand(12.5, { terms: [], caps: [] }, Chemistry.Flooded, null);
     expect(r.value).toBeNull();
     expect(r.caps).toContain('temperature-invalid');
     expect(qualify('charge_pct', r.value, r.terms, r.caps).tier).toBe('withheld');
+  });
+  test('it takes a Band only: a bare Term[] would drop its caps, so it throws', () => {
+    const v = merge(voltsTerms({ voltsCalibrated: false, volts: 12.5, isEma: false }), settlingTerm(3));
+    expect(() => socFromVoltsBand(12.5, v.terms as unknown as Band, Chemistry.Flooded, 25)).toThrow(TypeError);
+    // Passed as a Band, the caps survive.
+    expect(socFromVoltsBand(12.5, v, Chemistry.Flooded, 25).caps).toEqual(expect.arrayContaining(['uncalibrated-volts', 'rest-under-12h']));
+  });
+  test('C11: the ocv-band term carries OCV_BOX, so qualify\'s own domain check catches it', () => {
+    expect(PROVENANCE['ocv-band'].validated).toBe(OCV_BOX);
+    const v = merge(voltsTerms({ voltsCalibrated: true, volts: 12.5, isEma: false }), settlingTerm(30), tempcoTerm(30, 30));
+    const r = socFromVoltsBand(12.5, v, Chemistry.Flooded, 30); // no domain given here
+    const inside = { tempC: 30, device: D733A, cca: 640, ah: 50, chem: Chemistry.Flooded };
+    expect(qualify('charge_pct', r.value, r.terms, r.caps, { domain: inside }).caps).not.toContain('outside-validated-domain');
+    const out = qualify('charge_pct', r.value, r.terms, r.caps, { domain: { ...inside, device: D7402 } });
+    expect(out.caps).toContain('outside-validated-domain');
+    expect(out.tier).toBe('rough');
   });
 });
 
@@ -168,9 +191,13 @@ describe('current offset (D23 with C10)', () => {
     const b = currentOffsetBandA(cal({ deviceId: 'aabbccddeeff' }), 30);
     expect(OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C).toBeCloseTo((300 - 20) / 65 + 0.03, 12);
     expect(OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C).toBeGreaterThan(1.25 * 1.18);
-    expect(b.a).toBeCloseTo((37.5 + OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C * 5) / 100, 12);
+    // The ADC typical (17.5 µV, no published maximum) is taken at k = 2 for a board outside the fit: 20 + 35 µV.
+    expect(b.a).toBeCloseTo((20 + 2 * 17.5 + OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C * 5) / 100, 12);
+    expect(b.parts.find((p) => p.id === 'offset-adc-max')!.uV).toBeCloseTo(35, 12);
     expect(b.caps).toEqual(expect.arrayContaining(['outside-validated-domain', 'unzeroed-current']));
     expect(b.parts.map((p) => p.id)).toContain('offset-drift-envelope');
+    // In the fit the field data cover the typical: 17.5 µV.
+    expect(currentOffsetBandA(cal(), 30).parts.find((p) => p.id === 'offset-adc-max')!.uV).toBeCloseTo(17.5, 12);
   });
   test('zeroed: 5.0 µV floor plus drift from T0; with itc the 0.24 µV/°C residual', () => {
     expect(currentOffsetBandA(cal({ zeroed: true, zeroTempC: 20 }), 30).a).toBeCloseTo((5 + 1.2 * 10) / 100, 12);
@@ -227,9 +254,10 @@ describe('counter terms (SOC-6)', () => {
     expect(b.caps).toEqual(expect.arrayContaining(['unzeroed-current', 'unverified-shunt', 'no-skill-vs-baseline']));
     expect(b.caps).not.toContain('outside-validated-domain');
   });
-  test('a board outside the fit: 28.4 points and Rough (C10)', () => {
+  test('a board outside the fit: 36.8 points and Rough (C10; ADC typical at k = 2)', () => {
     const b = counterTerms(base({ cal: { shuntMicroOhm: 100, zeroed: false, zeroTempC: null, deviceId: 'aabbccddeeff' } }));
-    expect(sumGroup(b, 'offset')).toBeCloseTo((37.5 + OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C * 5) / 100 * 24 / 50 * 100, 9);
+    expect(sumGroup(b, 'offset')).toBeCloseTo((20 + 35 + OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C * 5) / 100 * 24 / 50 * 100, 9);
+    expect(sumGroup(b, 'offset')).toBeCloseTo(36.81, 2);
     expect(b.caps).toContain('outside-validated-domain');
   });
   test('self-current one-sided until measured, gain on throughput, efficiency on charge', () => {
@@ -279,7 +307,7 @@ describe('counter terms (SOC-6)', () => {
 
 describe('health, cranks, end of life', () => {
   test('worked example: 733a rated-basis health 0.648 -> derate lo 0.108, hi 0.123', () => {
-    const b = sohTerms({ precisionLo: 0.62, precisionHi: 0.67, value: 0.648, basis: 'rated', ratedCcaSource: 'user', chem: Chemistry.Flooded, crankTemps: [30, 35, 40] });
+    const b = sohTerms({ precisionLo: 0.62, precisionHi: 0.67, value: 0.648, basis: 'rated', ratedCcaSource: 'user', chem: Chemistry.Flooded, crankTemps: [30, 35, 40], ratedCca: 640, ratedAh: 50, deviceId: D733A });
     const d = b.terms.find((t) => t.id === 'derate')!;
     expect(d.lo / 100).toBeCloseTo(0.108, 3);
     expect(d.hi / 100).toBeCloseTo(0.1234, 3);
@@ -289,7 +317,7 @@ describe('health, cranks, end of life', () => {
     expect(qualify('health_pct', 64.8, b.terms, b.caps).tier).toBe('estimated');
   });
   test('catalogue rating, no rating, chemistry, crank temperatures (C11), single observation', () => {
-    const base = { precisionLo: 0.7, precisionHi: 0.8, value: 0.75, basis: 'baseline' as const, ratedCcaSource: 'label' as const, chem: Chemistry.Flooded, crankTemps: [30, 31] };
+    const base = { precisionLo: 0.7, precisionHi: 0.8, value: 0.75, basis: 'baseline' as const, ratedCcaSource: 'label' as const, chem: Chemistry.Flooded, crankTemps: [30, 31], ratedCca: 640, ratedAh: 50, deviceId: D733A };
     const cat = sohTerms({ ...base, ratedCcaSource: 'catalog-midpoint', groupRange: { ccaMin: 525, ccaMax: 800 } });
     expect(cat.terms.find((t) => t.id === 'catalog-rating')!.lo).toBeCloseTo((275 / 1325) * 75, 9);
     const noRange = sohTerms({ ...base, ratedCcaSource: 'catalog-midpoint' });
@@ -300,6 +328,15 @@ describe('health, cranks, end of life', () => {
     expect(sohTerms({ ...base, crankTemps: [21, 67] }).caps).toEqual([]);
     expect(sohTerms({ ...base, crankTemps: [null, 30] }).caps).toContain('temperature-invalid');
     expect(sohTerms({ ...base, crankTemps: [30] }).caps).toContain('single-observation');
+  });
+  test('C11: a rating, capacity or vehicle outside SOH_BOX caps at Rough; unknown counts as outside', () => {
+    const base = { precisionLo: 0.7, precisionHi: 0.8, value: 0.75, basis: 'baseline' as const, ratedCcaSource: 'label' as const, chem: Chemistry.Flooded, crankTemps: [30, 31], ratedCca: 640, ratedAh: 50, deviceId: D733A };
+    expect(sohTerms(base).caps).toEqual([]);
+    for (const over of [{ ratedCca: 1000 }, { ratedAh: 70 }, { deviceId: D7402 }, { ratedCca: null }, { ratedAh: undefined }, { deviceId: null }]) {
+      const s = sohTerms({ ...base, ...over });
+      expect([over, s.caps]).toEqual([over, ['outside-validated-domain']]);
+      expect(qualify('health_pct', 75, s.terms, s.caps).tier).toBe('rough');
+    }
   });
   test('cold-curve width: 0 at 21 °C and warmer, rising as it gets colder', () => {
     expect(cdrCurveUncertainty(21)).toBe(0);
@@ -334,6 +371,20 @@ describe('health, cranks, end of life', () => {
   test('median rank interval: the cold-curve width widens each side', () => {
     const m = medianInterval([5, 5, 5], [0.1, 0, 0])!;
     expect([m.lo, m.hi]).toEqual([4.5, 5.5]);
+  });
+  test('median rank interval: a supplied non-finite or negative width refuses; only an ABSENT width is 0', () => {
+    // A crank with no valid temperature has cdrCurveUncertainty = Infinity: its width must not drop to 0.
+    expect(medianInterval([5, 5.1, 5.2], [Infinity, 0, 0])).toBeNull();
+    expect(medianInterval([5, 5.1, 5.2], [NaN, 0, 0])).toBeNull();
+    expect(medianInterval([5, 5.1, 5.2], [0, -Infinity, 0])).toBeNull();
+    expect(medianInterval([5, 5.1, 5.2], [0, 0, -0.1])).toBeNull();
+    expect(medianInterval([5, 5.1, 5.2], [0, null as unknown as number, 0])).toBeNull();
+    expect(medianInterval([5, 5.1, 5.2], [5, 10, 15].map(cdrCurveUncertainty).concat())).not.toBeNull();
+    expect(medianInterval([5, 5.1, 5.2], [NaN].map(cdrCurveUncertainty))).toBeNull();
+    // Absent widths (u shorter than r25s) are 0.
+    expect(medianInterval([5, 5.1, 5.2], [0.1])).toEqual(expect.objectContaining({ lo: 4.5, hi: 5.5 }));
+    expect(medianInterval([5, 5.1, 5.2], [0, 0])).toEqual(expect.objectContaining({ lo: 5, hi: 5.2 }));
+    expect(medianInterval([5, 5.1, 5.2])).toEqual(expect.objectContaining({ lo: 5, hi: 5.2 }));
   });
   test('crank R: 1.22 % and 2.36 % sigmas, the shunt as a cap', () => {
     const b = crankRTerms(5.47);
