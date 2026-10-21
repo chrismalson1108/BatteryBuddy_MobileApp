@@ -148,7 +148,9 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     expect(text).toMatch(/R = ΔV ÷? ?\/? ?.*= \d\.\d\d ± \d\.\d\d mΩ/);
     expect(text).toContain('Estimated: the shunt value has not been checked against a reference');
     expect(text).toContain('the ± 5 % stays until the shunt is checked');
-    expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the middle of the range\)/);
+    // RE-PINNED (B4.2 review): the point is CCA_DERATE = 0.42, not the middle of 0.35-0.50 (0.425), so it says so.
+    expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the 0\.42 rule-of-thumb derate\)/);
+    expect(text).not.toContain('middle of the range');
     expect(text).toContain('Board temperature 18.0 °C (engine-bay air at the monitor)');
     expect(text).not.toMatch(/easier than the -18 °C|% easier/);
     expect(text).toContain(LAG_TEMP_LABEL);
@@ -192,6 +194,23 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     expect(text).toMatch(new RegExp(`${LAG_TEMP_LABEL.replace(/[()]/g, '\\$&')} \\d+\\.\\d °C`));
     expect(text).toContain('Board temperature 30.0 °C');
   });
+
+  it('the lagged estimate\'s refusals, each in words: a log that stopped over half an hour before, and under 6 h of log', async () => {
+    const tS = NOW - 4.2 * 86400;
+    const stale: Row[] = [];
+    for (let s = -8 * H; s < -H; s += 60) stale.push({ epochS: tS + s, volts: 12.6, amps: -0.03, tempC: 30 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+    const tH = NOW - 3.9 * 86400;
+    const short: Row[] = [];
+    for (let s = -2 * H; s < 0; s += 60) short.push({ epochS: tH + s, volts: 12.6, amps: -0.03, tempC: 30 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+    await DB.insertSamples(FIX.deviceId, [...stale, ...short] as any);
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [crank(72, tS, { tempC: 30 }), crank(73, tH, { tempC: 30 })] as any);
+    fixtureStore.setState({ transport: null });
+    setParams({ id: `${FIX.deviceId}:72` });
+    const C = Crank();
+    expect(await render(<C />)).toContain('not computed: no logged temperature in the half hour before this start');
+    setParams({ id: `${FIX.deviceId}:73` });
+    expect(await render(<C />)).toContain('not computed: less than 6 h of logged temperature before this start');
+  });
 });
 
 /* ------------------------------------------------------------------ history */
@@ -211,6 +230,17 @@ describe('history/[id] (SOH-14)', () => {
     expect(text).toContain('Filled points (');
     expect(text).toMatch(/\d+ starts? (is|are) not plotted: the health figure refuses/);
     expect(text).not.toContain('normally a few percent');
+  });
+
+  it('a capture-revision change breaks the line and the caption says so (B4.2 review)', async () => {
+    const rev = (n: number) => (FIXTURE_CRANKS[1].flags & ~0x0f00) | (n << 8);
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null },
+      [84, 85, 86, 87].map((seq, i) => crank(seq, NOW - (9.5 - i * 0.5) * 86400, { tempC: 26, flags: rev(i < 2 ? 1 : 2) })) as any);
+    setParams({ id: FIX.vehicleId });
+    const Hs = require('../src/app/history/[id]').default;
+    const text = await render(<Hs />);
+    expect(text).toContain("The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery.");
+    expect(text).not.toContain('Firmware 0.29 changed how starts are captured');
   });
 });
 
@@ -282,6 +312,8 @@ describe('rests/[id] and rest/[id] (OCV-1, OCV-2 caller)', () => {
     expect(text).toContain('Implies — no charge figure yet - still settling (the range is wider than the Rough bar)');
     // No withheld figure printed in its place ("— (reason)") anywhere on the page.
     expect(text).not.toMatch(/— \(/);
+    // The 6-hour projection row is there for a rest under 6 h, with no value (its "Not shown: <refusal>" opens on a tap).
+    expect(text).toMatch(/Projected 12-hour voltage \(EMA slope at 6 h\) — /);
   });
 
   it('the pill labels for the states today\'s data cannot reach (synthetic qualifiers)', () => {
@@ -365,5 +397,29 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     const T = require('../src/app/(tabs)/trips').default;
     const text = await render(<T />);
     expect(text).toMatch(/never been zeroed, so amps and amp-hours can be out by up to \d+ mA either way at the current temperature \(\d+ °C\)/);
+    // The devices row says unzeroed: no drive is banded as zeroed, so the zeroed drift caveat is not printed either.
+    expect(text).not.toContain('Zeroed at 25 °C');
+  });
+
+  it('a drive BEFORE the zero keeps the unzeroed band, precision and caveat; the list names which drives each caveat covers (B4.2 review)', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    const early = t0 - 3 * 86400;   // the zero took effect at t0 - 86400 + 60
+    const rows: Row[] = [];
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: early + s, volts: 14.1, amps: 18, tempC: working(25, s), soc: null });
+    for (let s = 60; s < 2 * H; s += 60) rows.push({ epochS: early + 20 * 60 + s, volts: 12.62, amps: -0.2, tempC: working(25, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    setParams({ id: `${FIX.deviceId}:${early}` });
+    const D = require('../src/app/trip/[id]').default;
+    const text = await render(<D />);
+    expect(text).toContain('never been zeroed, so amps and amp-hours can be out by up to');
+    expect(text).not.toContain('Zeroed at 25 °C');
+    expect(text).toMatch(/Net charge \+\d+\.\d Ah ± \d\.\d\d Ah/);   // one decimal: measured unzeroed
+    const T = require('../src/app/(tabs)/trips').default;
+    const list = await render(<T />);
+    expect(list).toMatch(/Drives (on|from) .{3,40}?: This monitor's current channel has never been zeroed/);
+    expect(list).toMatch(/Drives (on|from) .{3,40}?: Zeroed at 25 °C; the current channel drifts about/);
+    // The early drive's net is at one decimal (measured unzeroed); the zeroed drives' at two.
+    expect(list).toMatch(/Net charge \+ ?\d+\.\d Ah/);
+    expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah/);
   });
 });

@@ -3,11 +3,14 @@
  * shown with the band"; TEM-5, SOC-8 on the trip screens).
  *
  * The drive's charge is integrated from the board's log (trips.deriveTrips:
- * trapezoids between neighbouring rows at most MAX_GAP_S apart, any pair with
- * a refused row left out). The band covers exactly those intervals. Its band is the same algebra every other current figure uses
- * (bands.ts):
+ * trapezoids between neighbouring CHARGING rows of the run - volts at or above
+ * CHARGING_VOLTS; a dip row below it is not in the run and is integrated
+ * across - at most MAX_GAP_S apart, any pair with a refused row left out). The
+ * band covers exactly those intervals, each at the widest band of any logged
+ * row inside it (the dip rows' temperatures included). Its band is the same
+ * algebra every other current figure uses (bands.ts):
  *  - the current offset, integrated interval by interval over the time the
- *    integral covers, at the wider of the two rows' bands - each at its board
+ *    integral covers, at the widest of the rows' bands - each at its board
  *    temperature when that is a measurement, at the invalid-temperature band
  *    otherwise (currentOffsetBandA: unzeroed
  *    (37.5 µV + 1.2 µV/°C x |T - 25|) / R, ...) - one correlated quantity, so
@@ -26,13 +29,45 @@
  * (the trip block) cover it.
  */
 import { currentOffsetBandA, type OffsetCal } from './bands';
+import { isZeroed } from './currentCaveat';
 import { coveringAnnotations, type DqAnnotation, type DqKind } from './dataQuality';
 import { isImplausibleCurrentSample } from './plausibility';
 import { CURRENT_GAIN, type ProvenanceId } from './provenance';
 import { combine, LINEAR_FALLBACK, qualify, type Cap, type Qualified, type Term } from './qualifier';
+import { calForWindow, type ChargeCal } from './socCharge';
+import { CHARGING_VOLTS } from '../device/contract';
 import { MAX_GAP_S, type LogPoint, type Trip } from './trips';
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+
+/**
+ * The board's calibration as the trip screens hold it (tripParkData.offsetCalFrom): the newest Config's
+ * fields plus WHEN each one can have taken effect - the zero (zeroedAtS, socCharge.chargeCalFromSnapshots),
+ * the itc (itcAtS) and the shunt check (shuntVerifiedAtS), each the LATEST it can have been made.
+ */
+export type TripCal = ChargeCal & { itcAtS?: number | null; shuntVerifiedAtS?: number | null };
+
+/**
+ * ⚠️ TODAY'S CALIBRATION DOES NOT CALIBRATE AN OLDER DRIVE (B4.2 review). The calibration a drive starting
+ * at `fromS` was measured under:
+ *  - the zero only when it took effect at or before the drive (socCharge.calForWindow);
+ *  - the itc and the shunt check likewise - a time given as null (unknown) counts as not applied, the
+ *    wider band; a field with no time given at all (undefined) is taken as the caller passed it;
+ *  - with `deviceZeroed` given (the devices.zeroed column), a board that row does not call zeroed is
+ *    unzeroed whatever the snapshot says - zeroed only when both say so, the wider side of a disagreement.
+ */
+export function tripCalAt(cal: TripCal | OffsetCal | null | undefined, fromS: number, deviceZeroed?: number | boolean | null): OffsetCal {
+  const c = (cal ?? {}) as TripCal;
+  const out: OffsetCal = { ...calForWindow(c, fromS) };
+  const applied = (at: number | null | undefined) => at === undefined || (finite(at) && at <= fromS);
+  if (out.itcCountsPerC != null && !applied(c.itcAtS)) out.itcCountsPerC = null;
+  if (out.shuntVerified === true && !applied(c.shuntVerifiedAtS)) out.shuntVerified = false;
+  if (deviceZeroed !== undefined && !isZeroed(deviceZeroed)) out.zeroed = false;
+  return {
+    shuntMicroOhm: out.shuntMicroOhm, zeroed: out.zeroed, zeroTempC: out.zeroTempC,
+    itcCountsPerC: out.itcCountsPerC, shuntVerified: out.shuntVerified, deviceId: out.deviceId,
+  };
+}
 
 const OFFSET_LABEL: Partial<Record<ProvenanceId, string>> = {
   'offset-csa-max': 'Current amplifier offset (unzeroed)',
@@ -54,8 +89,10 @@ export interface TripBands {
   peakCharge: Qualified | null;
   /** 'in' / 'out' when the net band clears zero; 'unknown' when it spans it. */
   netVerdict: 'in' | 'out' | 'unknown';
-  /** Rows of the drive the plausibility guard refused (their current is left out of every figure). */
+  /** Run rows of the drive the plausibility guard refused (their current is left out of every figure; = trip.flaggedSamples). */
   refusedRows: number;
+  /** The calibration this drive was banded with (tripCalAt at its start): the precision and the caveat follow it. */
+  calApplied: OffsetCal;
   /**
    * Live annotations excluding 'current' that overlap the drive (the 2026-10-18 ground test, an install
    * change, a rail, interleaved streams...): its amps are from another measurement setup, or unknown.
@@ -71,13 +108,17 @@ export interface TripBands {
 export function tripBands(
   trip: Pick<Trip, 'startedAt' | 'endedAt' | 'chargeAs' | 'dischargeAs' | 'netAh' | 'peakChargeA'>,
   log: readonly Pick<LogPoint, 'epoch_s' | 'volts' | 'amps' | 'temp_c'>[],
-  cal: OffsetCal,
+  calIn: TripCal | OffsetCal,
   opts: {
+    /** The devices.zeroed column; given, a board it does not call zeroed is banded unzeroed (tripCalAt). */
+    deviceZeroed?: number | boolean | null;
     tempValidAt?: (epochS: number, tempC: number | null) => boolean;
     /** The device's annotations; with them, currentExcludedBy names the windows that exclude this drive's current. */
     annotations?: readonly DqAnnotation[] | null;
   } = {},
 ): TripBands {
+  // The calibration the drive was measured under, not today's (a zero after the drive does not narrow it).
+  const cal = tripCalAt(calIn, trip.startedAt, opts.deviceZeroed);
   const rows = log.filter((p) => p.epoch_s >= trip.startedAt && p.epoch_s <= trip.endedAt).slice().sort((a, b) => a.epoch_s - b.epoch_s);
   const byId = new Map<ProvenanceId, number>();
   const caps = new Set<Cap>();
@@ -89,20 +130,28 @@ export function tripBands(
     try { return opts.tempValidAt(p.epoch_s, p.temp_c) ? p.temp_c : null; } catch { return null; }
   };
   const refused = rows.map((p) => isImplausibleCurrentSample(p.volts, p.amps, cal.shuntMicroOhm ?? null));
-  for (let i = 0; i < rows.length; i++) {
+  // The run deriveTrips integrates: the charging rows (a dip row is integrated across, never into).
+  const run: number[] = [];
+  for (let i = 0; i < rows.length; i++) if (finite(rows[i].volts) && rows[i].volts >= CHARGING_VOLTS) run.push(i);
+  for (let k = 0; k < run.length; k++) {
+    const i = run[k];
     const p = rows[i];
     if (refused[i]) { refusedRows += 1; continue; }
     if (finite(p.amps) && p.amps > 0 && (peakRow == null || p.amps > (peakRow.amps as number))) peakRow = p;
-    // The same intervals deriveTrips integrates: each pair of neighbouring rows, neither refused, at most MAX_GAP_S
-    // apart - banded at the wider of the two rows' offsets (the band is convex in temperature).
-    if (i === 0 || refused[i - 1]) continue;
-    const dt = p.epoch_s - rows[i - 1].epoch_s;
+    // The same intervals deriveTrips integrates: each pair of neighbouring run rows, neither refused, at most
+    // MAX_GAP_S apart - banded at the widest offset of every logged row from one to the other (the band is
+    // convex in temperature, and a dip row's temperature is the board's too).
+    if (k === 0 || refused[run[k - 1]]) continue;
+    const j = run[k - 1];
+    const dt = p.epoch_s - rows[j].epoch_s;
     if (!(dt > 0 && dt <= MAX_GAP_S)) continue;
-    const a = currentOffsetBandA(cal, tOf(rows[i - 1]));
-    const b = currentOffsetBandA(cal, tOf(p));
-    const off = a.a >= b.a ? a : b;
+    let off = currentOffsetBandA(cal, tOf(rows[j]));
+    for (let m = j; m <= i; m++) {
+      const b = m === j ? off : currentOffsetBandA(cal, tOf(rows[m]));
+      for (const c of b.caps) caps.add(c);
+      if (b.a > off.a) off = b;
+    }
     for (const part of off.parts) byId.set(part.id, (byId.get(part.id) ?? 0) + (part.uV * 1e-6 / off.shuntOhm) * dt / 3600);
-    for (const c of [...a.caps, ...b.caps]) caps.add(c);
   }
   if (!rows.length) for (const c of currentOffsetBandA(cal, null).caps) caps.add(c);
   const verified = cal.shuntVerified === true;
@@ -136,7 +185,7 @@ export function tripBands(
   const currentExcludedBy = dev && opts.annotations?.length
     ? [...new Set(coveringAnnotations(opts.annotations, dev, trip.startedAt, trip.endedAt, 'current').map((a) => a.kind as DqKind))]
     : [];
-  return { net, charge, discharge, offsetAh, peakCharge, netVerdict, refusedRows, currentExcludedBy };
+  return { net, charge, discharge, offsetAh, peakCharge, netVerdict, refusedRows, calApplied: cal, currentExcludedBy };
 }
 
 /**

@@ -4,6 +4,7 @@ import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
+import { deviceTimeline } from '../../state/fleetHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
@@ -16,6 +17,7 @@ import {
 import { isWeakCrank } from '../../domain/crankQuality';
 import { CRANK_FLOOR_V } from '../../domain/chemistry';
 import { crankRTerms, impliedCcaRange } from '../../domain/bands';
+import { CCA_DERATE } from '../../domain/sohReference';
 import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
@@ -82,7 +84,13 @@ export default function CrankDetailScreen() {
         // temperature, the rest class), so the refusal shown is the gate's own.
         let e: GradedCrank | null = frozen ?? null;
         if (frozen) {
-          try { e = (await markCrankContext(deviceId, [frozen]))[0]; } catch { e = frozen; }
+          // With the device's timeline and EVERY crank of the device as the rest evidence, exactly as
+          // fleetHealth marks it (B4.2 review): the verdict is cached for the session and the headline reuses it.
+          try {
+            const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
+            const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+            e = (await markCrankContext(deviceId, [frozen], { timeline, deviceCranks }))[0];
+          } catch { e = frozen; }
         }
         if (cancelled) return;
         setEvent(e);
@@ -398,7 +406,7 @@ export default function CrankDetailScreen() {
               <KeyValue
                 k="Implied cranking ability"
                 v={ccaRange != null
-                  ? `${Math.floor(ccaRange.lo / 5) * 5}–${Math.ceil(ccaRange.hi / 5) * 5} CCA (≈ ${Math.round(ccaRange.point / 5) * 5} CCA at the middle of the range)`
+                  ? `${Math.floor(ccaRange.lo / 5) * 5}–${Math.ceil(ccaRange.hi / 5) * 5} CCA (≈ ${Math.round(ccaRange.point / 5) * 5} CCA at the ${CCA_DERATE} rule-of-thumb derate)`
                   : event.tempC == null || event.tempFrozen ? 'not without a temperature'
                     : refusal === undefined ? '…' : 'not from a start the health figure refuses'}
               />

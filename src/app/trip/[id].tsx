@@ -13,7 +13,7 @@ import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
 import { signSegments, currentTicks } from '../../domain/trace';
 import { RouteMap } from '../../ui/RouteMap';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
-import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
+import { bandText, tripBands, tripCalAt, type TripBands } from '../../domain/tripBands';
 import { tripBoardContext } from '../../lib/tripParkData';
 import type { OffsetCal } from '../../domain/bands';
 import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '../../domain/tripStory';
@@ -151,7 +151,7 @@ export default function TripScreen() {
     // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
     const ratedAh = fleet.find((f) => f.device?.device_id === deviceId)?.battery?.rated_ah ?? null;
     const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
-    setCal(board.cal);
+    const deviceZeroed = fleet.find((f) => f.device?.device_id === deviceId)?.device?.zeroed ?? null;
     const trips = deriveTrips(deviceId, log, all, { shuntMicroOhm: board.cal.shuntMicroOhm ?? null });   // newest first
     const idx = trips.findIndex((x) => x.startedAt === startedAt);
     const found = idx >= 0 ? trips[idx] : null;
@@ -175,9 +175,14 @@ export default function TripScreen() {
       setRoute(joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip));
       const first = tripCranks.find((c) => c.seq === found.startCrankSeq) ?? null;
       // LogPoint rows carry volts, so frozenTemp's engine rule applies at the park's edges (B3.4 hand-off).
+      // ⚠️ THE CALIBRATION THE DRIVE AND ITS PARK WERE MEASURED UNDER, NOT TODAY'S (B4.2 review): a zero made
+      // after the drive does not narrow its band or its park's (tripCalAt; the park from the drive's end, the
+      // earlier and so wider side).
       setStory(tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
-        fixes, prevEnd, nextStart, undefined, board.park));
-      setBands(tripBands(found, inTrip, board.cal, { tempValidAt: board.tempValidAt, annotations: board.annotations }));
+        fixes, prevEnd, nextStart, undefined, { ...board.park, cal: tripCalAt(board.cal, found.endedAt, deviceZeroed) }));
+      const b = tripBands(found, inTrip, board.cal, { tempValidAt: board.tempValidAt, annotations: board.annotations, deviceZeroed });
+      setBands(b);
+      setCal(b.calApplied);
       // The caption's temperature: the drive's newest logged one that is a measurement (else unknown: the wider band).
       const lastValid = [...inTrip].reverse().find((p) => board.tempValidAt(p.epoch_s, p.temp_c));
       setTempNow(lastValid?.temp_c ?? null);
@@ -222,15 +227,15 @@ export default function TripScreen() {
   // 100 m covers GPS wander on a stationary vehicle without swallowing a real
   // trip round the block.
   const wentNowhere = route.length >= 2 && metres < 100;
-  // This trip's board, for the current channel's zero (appB:APP-CURRENT). A
-  // board not in the fleet is unknown, which reads as unzeroed.
-  const zeroed = fleet.find((f) => f.device?.device_id === trip.deviceId)?.device?.zeroed ?? null;
+  // This drive's zero (appB:APP-CURRENT): the calibration it was banded with (tripBands.calApplied) - zeroed
+  // only when the zero took effect before the drive AND the devices row calls the board zeroed. A board not
+  // in the fleet, or a drive not banded yet, is unknown, which reads as unzeroed.
+  const caveatCal: OffsetCal = cal ?? { deviceId: trip.deviceId, zeroed: false };
+  const zeroed = caveatCal.zeroed === true;
   const ratedAh = fleet.find((f) => f.device?.device_id === trip.deviceId)?.battery?.rated_ah ?? null;
-  // B3.4 acceptance: the caption gets the device, its shunt and a VALID board temperature; a zeroed board
-  // gets the drift caveat instead.
-  const caveatCal: OffsetCal = cal ?? { deviceId: trip.deviceId };
-  const caveat = currentCaveat(zeroed, { cal: caveatCal, tempC: tempNow, ratedAh })
-    ?? zeroDriftCaveat({ ...caveatCal, zeroed: caveatCal.zeroed ?? (zeroed === 1) }, tempNow);
+  // B3.4 acceptance: the caption gets the device, its shunt and a VALID board temperature; a drive measured
+  // after the zero gets the drift caveat instead.
+  const caveat = currentCaveat(zeroed, { cal: caveatCal, tempC: tempNow, ratedAh }) ?? zeroDriftCaveat(caveatCal, tempNow);
   const distanceLabel = metres >= 1609
     ? `${(metres / 1609.34).toFixed(1)} mi`
     : `${Math.round(metres * 3.28084)} ft`;

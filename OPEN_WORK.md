@@ -236,8 +236,11 @@ the gauge and the methods panel show.
   charts on `src/app/vehicle/[id].tsx` still call `sohHistory` / `socHistory`
   with the old arguments, which compile but under-use them:
   - `sohHistory`: pass the cranks MARKED as fleetHealth marks them
-    (`markCrankContext(dev, markFrozenTemps(dev, cranks), { timeline })`;
-    `deviceTimeline` is now exported from `state/fleetHealth.ts`), the store's
+    (`markCrankContext(dev, markFrozenTemps(dev, cranks), { timeline, deviceCranks })`,
+    with `deviceCranks` = EVERY crank of the device, `DB.listCranks(dev, 100_000)`
+    mapped to `{ seq, epochS }`, exactly as fleetHealth passes it - without it the
+    rest verdict is used but not cached (B4.2 review); `deviceTimeline` is now
+    exported from `state/fleetHealth.ts`), the store's
     `crankAnchors`, `ratedCca` as stored (no `?? 600`, D16), and
     `ratedCcaSource`, `groupRange`, `ratedAh`, `deviceId`, `ratingStandard`.
     Draw each point's precision ribbon (`precisionLo/Hi`) and full ribbon
@@ -251,6 +254,16 @@ the gauge and the methods panel show.
     rebootSpansFrom(reads)`, `cal: chargeCalFromSnapshots(...)`, `deviceId`,
     `ratedCca`, `voltsCalibratedAt`, `annotations`. A dot is filled only when
     `settled` (tier Good or better); a counted point with no `lo` has no band.
+  - The vehicle legend still says a filled dot is "resting 12 h+": it now
+    means tier Good or better (Estimated and Rough are hollow). Change the
+    legend text.
+  - The charge caption's current caveat now comes from `socSeries.caveats`
+    (this board's band at the newest MEASURED temperature in `hours`; the
+    zeroed board's drift caveat whether or not a band is drawn, B3.4
+    acceptance). It is board-specific only once `cal`, `deviceId` and `hours`
+    are passed; until then it is the unknown board's figure at an unknown
+    temperature (the wide side). Without `hours` the hours are counted as
+    "the log summary ... was not read here", not as faults.
   - Until then the vehicle chart draws NO band (no hours, and the epoch-only
     re-anchors carry no reading to band from) and its dots are qualified with
     an uncalibrated voltage - the refusing direction.

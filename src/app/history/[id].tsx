@@ -7,7 +7,7 @@ import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import { deviceTimeline } from '../../state/fleetHealth';
 import { Chemistry, type CrankEvent } from '../../device/contract';
-import { internalResistance, notAStart, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
+import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
 import { resistanceChartSeries } from '../../domain/history';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
@@ -85,9 +85,13 @@ export default function HistoryScreen() {
     // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
     // needs the same marks - data quality, the pre-crank temperature, the rest class, the capture revision.
     let rows: GradedCrank[] = frozen;
+    // ⚠️ WITH EVERY CRANK OF THE DEVICE AS restedStart'S EVIDENCE, as fleetHealth passes it (B4.2 review): the
+    // rest verdict is cached for the session, so one taken from this screen's 300 rows of one battery would be
+    // the verdict the headline reuses.
     try {
       const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
-      rows = await markCrankContext(deviceId, frozen, { timeline });
+      const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+      rows = await markCrankContext(deviceId, frozen, { timeline, deviceCranks });
     } catch { rows = frozen; }
     setCranks(rows);
     const seqs = await DB.waveformSeqs(deviceId);
@@ -125,7 +129,12 @@ export default function HistoryScreen() {
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const chart = resistanceChartSeries(resistanceTrendPoints(cranks, { chemistry: chem, anchors: summary?.crankAnchors ?? [] }));
   const trend = chart.points;
-  const leftOut = cranks.filter((c) => c.epochS != null && !notAStart(c)).length - trend.length;
+  // Starts left off the chart, by why: the health gate's own refusal, or no resistance to plot (no measured R).
+  const starts = cranks.filter((c) => c.epochS != null && !notAStart(c));
+  const plotted = new Set(trend.map((p) => p.seq));
+  const refusedN = starts.filter((c) => !plotted.has(c.seq)
+    && measurementRefusal(c, chem, restedAnchorBefore(summary?.crankAnchors ?? [], c.epochS)) != null).length;
+  const noRN = starts.filter((c) => !plotted.has(c.seq)).length - refusedN;
   const restedN = trend.filter((p) => p.rested).length;
 
   // ⚠️ A TREND NEEDS A TIMEBASE, AND FOUR CRANKS IN ONE EVENING IS NOT ONE.
@@ -164,7 +173,8 @@ export default function HistoryScreen() {
                     + (chart.segments.length > 1
                       ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
                       : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')
-                    + (leftOut > 0 ? `${leftOut} start${leftOut === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${leftOut === 1 ? 'it' : 'them'} (open one for why). ` : '')}
+                    + (refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
+                    + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '')}
                   {/* ⚠️ NO "WEARING OUT" ON A DAY COUNT (data review 2026-10-20 4.3-4.5).
                       Season and soak still move R25, and the Lukesmobile three-week rise was
                       that and no measurable wear. The end-of-life card is where a trend is judged. */}

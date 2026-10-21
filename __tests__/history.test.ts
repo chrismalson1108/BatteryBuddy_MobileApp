@@ -49,8 +49,14 @@ const PIN = {
   restedChartPoints: 14,
   /** [dots drawn (all Rough), readings withheld (wider than the Rough bar), readings at an unmeasured temperature]. */
   dots: [12, 2, 1] as number[],
-  /** [counted hours, banded hours (all Rough), why the rest carry no band]. */
-  counted: [463, 85, { noAnchor: 0, fault: 22, reboot: 101, withheld: 255 }] as unknown[],
+  /**
+   * [counted hours, banded hours (all Rough), why the rest carry no band].
+   * RE-PINNED (B4.2 review): withheld 255 -> 252. The 3 hours after an anchor whose reading cannot be banded
+   * were counted as "range too wide"; they are now `anchorUnknown` (PIN.anchorUnknown). No hour gained a band.
+   */
+  counted: [463, 85, { noAnchor: 0, fault: 22, reboot: 101, withheld: 252 }] as unknown[],
+  /** Hours after an anchor whose reading cannot be banded (split out of withheld above). */
+  anchorUnknown: 3,
 };
 
 describe('sohHistory on Lukesmobile\'s real cranks (2026-09-29..10-02)', () => {
@@ -303,7 +309,13 @@ describe('socHistory', () => {
       detector: null, detector_version: null, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0 }];
     const h = socHistory({ raw: [], rollups: [], anchors, chemistry: Chemistry.Flooded, sinceS: 0, deviceId: 'dev', annotations: anns as any });
     expect(h.rested).toEqual([]);
-    expect(h.notPlotted).toBe(1);
+    // RE-PINNED (B4.2 review): an 'ocv'-purpose exclusion is not a temperature verdict, so it is counted on its
+    // own (excludedOcv) and the caption names it - it used to be counted as "temperature was not measured".
+    expect(h.notPlotted).toBeUndefined();
+    expect(h.excludedOcv).toBe(1);
+    const cap = socHistoryCaption(h, 1);
+    expect(cap).toContain('1 resting reading not plotted: it falls in a window the data-quality checks exclude for resting voltage');
+    expect(cap).not.toContain('temperature was not measured');
   });
 
   test('SOC-6: the band is counterTerms since the last re-anchor - it widens with the hours counted, and breaks before the first', () => {
@@ -405,7 +417,8 @@ describe('socHistory', () => {
       { epoch_s: base + 2 * H + 160, volts: 12.6, amps: -0.05, temp_c: 26 },
     ];
     const hs = socHistoryHours(rows, [
-      { hour_s: base + 5 * H, a_min: -0.2, a_max: 3, a_avg: 0.1, n: 60 },
+      // A parked hour (v_max under CHARGING_VOLTS): the 60 s cadence the ROLLUP_MIN_ROWS count assumes.
+      { hour_s: base + 5 * H, a_min: -0.2, a_max: 3, a_avg: 0.1, n: 60, v_max: 12.7 },
       { hour_s: base + 6 * H, a_min: -0.2, a_max: 0.1, a_avg: 0, n: ROLLUP_MIN_ROWS - 1 },
       { hour_s: base, a_min: 9, a_max: 9, a_avg: 9, n: 60 },   // raw covers this hour: ignored
     ]);
@@ -418,7 +431,39 @@ describe('socHistory', () => {
     expect(h2.fault).toBe(true);                              // the excluded row
     const r5 = hs.find((x) => x.hour_s === base + 5 * H)!;
     expect([r5.source, r5.invalidS, r5.chargeAh, r5.dischargeAh, r5.fault]).toEqual(['rollup', 3600, 3, 0.2, false]);
+    // Its net is only bounded: max(|a_max|, |a_min|) x 1 h, either sign.
+    expect(r5.netBoundAh).toBe(3);
     expect(hs.find((x) => x.hour_s === base + 6 * H)!.fault).toBe(true);
+  });
+
+  test('a rollup hour at the driving cadence, or with no v_max, is a fault whatever its n (B4.2 review)', () => {
+    const at = (v_max: number | null | undefined) => socHistoryHours([], [{ hour_s: base, a_min: -0.2, a_max: 15, a_avg: 8, n: 300, v_max }])[0];
+    expect(at(14.1).fault).toBe(true);   // 10 s rows: 300 of them can sit beside a hole longer than LOG_GAP_S
+    expect(at(13.2).fault).toBe(true);   // at CHARGING_VOLTS
+    expect(at(null).fault).toBe(true);   // unknown counts as charging
+    expect(at(undefined).fault).toBe(true);
+    expect(at(12.9).fault).toBe(false);  // control: parked, enough rows
+  });
+
+  test('a rollup hour\'s net has no sign: the capacity term covers both signs of its bound (B4.2 review)', () => {
+    const anchorsAt = [{ epochS: base, kind: 'rested12h' as const, volts: 12.6, tempC: 25, tempValid: true, parkedS: 13 * H, source: 'reading' as const }];
+    const hourRaw = (h: number, amps: number): SocHour => ({ hour_s: base + h * H, bins: { 25: 3600 }, invalidS: 0, chargeAh: Math.max(0, amps), dischargeAh: Math.max(0, -amps), fault: false, source: 'raw' });
+    // Hour 1 parked; hour 2 a rollup with a_max +5 A, a_min -5 A: its "net" (charge - discharge) is 0, but |net| can be 5 Ah.
+    const roll: SocHour = { hour_s: base + 2 * H, bins: {}, invalidS: 3600, chargeAh: 5, dischargeAh: 5, fault: false, source: 'rollup', netBoundAh: 5 };
+    const asRaw: SocHour = { ...roll, source: 'raw', netBoundAh: undefined };
+    const run = (h2: SocHour) => socHistory({
+      raw: [0, 1, 2].map((i) => ({ hour_s: base + i * H, soc: 0.8 })), rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0,
+      countAnchors: anchorsAt, hours: [hourRaw(0, -0.05), hourRaw(1, -0.05), h2], ratedAh: 60, cal: { deviceId: '441d644f733a', shuntMicroOhm: 100 },
+    }).bandQ!;
+    const capOf = (q: any) => q.terms.find((t: any) => t.id === 'capacity');
+    const withRollup = capOf(run(roll));
+    const signedZero = capOf(run(asRaw));
+    // Read as a signed net of ~0 the capacity term is ~0; as a bound it is the 5 Ah term on BOTH sides.
+    expect(Math.max(signedZero.lo, signedZero.hi)).toBeLessThan(0.5);
+    expect(withRollup.lo).toBeGreaterThan(Math.max(signedZero.lo, signedZero.hi));
+    expect(withRollup.hi).toBeGreaterThan(Math.max(signedZero.lo, signedZero.hi));
+    // Near-symmetric: each side carries the larger-term reading of a ~5 Ah net (the raw hours' -0.1 Ah shifts it slightly).
+    expect(Math.min(withRollup.lo, withRollup.hi)).toBeGreaterThan(0.9 * Math.max(withRollup.lo, withRollup.hi));
   });
 
   test('an epoch marked unanchored does not reset the band (OCV_UNANCHORED, firmware 0.34)', () => {
@@ -489,6 +534,92 @@ describe('socHistory', () => {
     expect(bare).toContain('never been zeroed');
     expect(socHistoryCaption({ counted: [{ t: base, v: 90 }], rested: [], longestUnanchoredH: null }, 1)).not.toContain('never been zeroed');
   });
+
+  test('caption caveat: from THIS board\'s band at its newest measured temperature; a zeroed board keeps the drift caveat (B3.4 acceptance, B4.2 review)', () => {
+    const raw = Array.from({ length: 6 }, (_, i) => ({ hour_s: base + i * H, soc: 0.9 }));
+    const hours = raw.map((r) => quietHour(r.hour_s, { bins: { 31: 3600 } }));
+    // Unzeroed, no band drawn (no re-anchor known): the unzeroed sentence at 31-32 °C, with this battery's points a day.
+    const un = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50,
+      zeroed: 0, cal: { deviceId: '441d644f733a', shuntMicroOhm: 100, zeroed: false }, deviceId: '441d644f733a' });
+    const capUn = socHistoryCaption(un, 0);
+    expect(capUn).toMatch(/never been zeroed, so amps and amp-hours can be out by up to \d+ mA either way at the current temperature \(3[12] °C\) \(about [\d.]+ points a day of this battery\)/);
+    expect(capUn).not.toContain('at an unknown board temperature');
+    // The figure is the band's at 32 °C (the wider edge of the 31 °C bin) on this board, not the unknown board's.
+    const { currentOffsetBandA } = require('../src/domain/bands');
+    const mA = Math.round(currentOffsetBandA({ deviceId: '441d644f733a', shuntMicroOhm: 100, zeroed: false }, 32).a * 1000);
+    expect(capUn).toContain(`${mA} mA`);
+    // A 50 µΩ shunt doubles it (universality).
+    const un50 = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50,
+      zeroed: 0, cal: { deviceId: '441d644f733a', shuntMicroOhm: 50, zeroed: false }, deviceId: '441d644f733a' });
+    expect(socHistoryCaption(un50, 0)).toContain(`${2 * mA} mA`);
+    // Zeroed at 25 °C (before the window): the drift caveat, whether or not a band is drawn.
+    const zcal = { deviceId: '441d644f733a', shuntMicroOhm: 100, zeroed: true, zeroTempC: 25, zeroedAtS: base - 86400 };
+    const z = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50, zeroed: 1, cal: zcal, deviceId: '441d644f733a' });
+    const capZ = socHistoryCaption(z, 1);
+    expect(capZ).toContain('Zeroed at 25 °C; the current channel drifts about');
+    expect(capZ).not.toContain('never been zeroed');
+    const zBand = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50, zeroed: 1, cal: zcal,
+      deviceId: '441d644f733a', countAnchors: [a12(base)] });
+    expect(zBand.counted.some((p) => p.lo != null)).toBe(true);
+    expect(socHistoryCaption(zBand, 1)).toContain('Zeroed at 25 °C; the current channel drifts about');
+    // The devices row says unzeroed while the snapshot says zeroed: unzeroed (zeroed only when both say so).
+    const disagree = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50, zeroed: 0, cal: zcal, deviceId: '441d644f733a' });
+    expect(disagree.caveats!.zeroedNow).toBe(false);
+    expect(socHistoryCaption(disagree, 0)).toContain('never been zeroed');
+  });
+
+  test('no log summary passed is not a fault: its own reason, out of the fault sentence (B4.2 review)', () => {
+    const raw = Array.from({ length: 6 }, (_, i) => ({ hour_s: base + i * H, soc: 0.9 }));
+    const h = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, ratedAh: 50, zeroed: 0,
+      deviceId: '441d644f733a', countAnchors: [a12(base)] });
+    expect(h.breaks!.fault).toBe(0);
+    expect(h.unsummarized).toBe(6);
+    expect(h.counted.every((p) => p.lo == null)).toBe(true);
+    const cap = socHistoryCaption(h, 0);
+    expect(cap).toContain('6 hours carry no band because the log summary the band is built from was not read here.');
+    expect(cap).not.toContain('after a fault');
+    // Control: with summaries passed, a missing hour IS a gap in the log.
+    const gap = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, ratedAh: 50, zeroed: 0,
+      deviceId: '441d644f733a', countAnchors: [a12(base)], hours: raw.filter((_, i) => i !== 2).map((r) => quietHour(r.hour_s)) });
+    expect(gap.breaks!.fault).toBeGreaterThan(0);
+    expect(gap.unsummarized).toBeUndefined();
+  });
+
+  test('byte anchors with no reading: one per anchor, not one per read, and not a re-anchor for the longest stretch (B4.2 review)', () => {
+    const fw = '0.34.0';
+    const OCV_UNANCHORED = 1 << 5;
+    // Three reads an hour apart naming the same unplaced anchor (age code moving 5 h -> 6 h -> 7 h).
+    const reads = [5, 6, 7].map((k) => ({
+      read_at: base + 10 * H + (k - 5) * H, firmware: fw, flags: OCV_UNANCHORED,
+      anchor_byte: encodeAnchorByte(true, 'rested65orRestored', k * H - 1800),
+      last_ocv_epoch: base + 9 * H, last_ocv_volts: 12.7, last_ocv_temp_c: 25, last_ocv_rested_s: 3900,
+    }));
+    const a = socAnchorsFrom({ reads, firmware: fw });
+    const pseudo = a.filter((x) => x.source === 'byte' && x.volts == null);
+    expect(pseudo.length).toBe(1);
+    // At the OLDEST edge any of them names (the widest band).
+    expect(pseudo[0].epochS).toBe(Math.min(...reads.map((r, i) => r.read_at - (5 + i) * H)));
+    // Not merged across an anchor whose reading is known: two wide (4 h) windows that overlap, a known anchor between their edges.
+    const wide = (readAt: number, age: number) => ({ read_at: readAt, firmware: fw, flags: OCV_UNANCHORED,
+      anchor_byte: encodeAnchorByte(true, 'rested65orRestored', age), last_ocv_epoch: base + 3 * H, last_ocv_volts: 12.7, last_ocv_temp_c: 25, last_ocv_rested_s: 3900 });
+    const pA = wide(base + 50 * H, 40 * H);   // [7 h, 11 h]
+    const pB = wide(base + 52 * H, 42 * H);   // [9 h, 13 h]
+    const known = { read_at: base + 8 * H, firmware: fw, flags: 0, anchor_byte: encodeAnchorByte(true, 'rested12h', H),
+      last_ocv_epoch: base + 7.5 * H, last_ocv_volts: 12.6, last_ocv_temp_c: 25, last_ocv_rested_s: 13 * H };
+    expect(socAnchorsFrom({ reads: [pA, pB], firmware: fw }).filter((x) => x.volts == null).length).toBe(1);
+    const split = socAnchorsFrom({ reads: [known, pA, pB], firmware: fw });
+    expect(split.filter((x) => x.volts == null).map((x) => x.epochS)).toEqual([base + 7 * H, base + 9 * H]);
+    expect(split.some((x) => x.epochS === base + 7.5 * H && x.volts === 12.6)).toBe(true);
+    // Hours after a volts-null anchor: 'anchorUnknown', not 'range too wide'; the stretch is not shortened by it.
+    const raw = Array.from({ length: 30 }, (_, i) => ({ hour_s: base + i * H, soc: 0.9 }));
+    const hours = raw.map((r) => quietHour(r.hour_s));
+    const h = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50, zeroed: 0,
+      deviceId: '441d644f733a', countAnchors: [a12(base), ...a] });
+    expect(h.anchorUnknown).toBeGreaterThan(0);
+    expect(h.breaks!.withheld).toBe(0);
+    expect(h.longestUnanchoredH).toBe(30);
+    expect(socHistoryCaption(h, 0)).toContain('the reading the count was last anchored on is not one this phone holds');
+  });
 });
 
 describe('733a: the charge history (SOC-6, OCV-1; in-sample regression pins)', () => {
@@ -543,6 +674,7 @@ describe('733a: the charge history (SOC-6, OCV-1; in-sample regression pins)', (
     expect(h.counted.length).toBe(raw.length);
     const bandedN = h.counted.filter((p) => p.lo != null).length;
     expect([h.counted.length, bandedN, h.breaks]).toEqual(PIN.counted);
+    expect(h.anchorUnknown ?? 0).toBe(PIN.anchorUnknown);
   });
 });
 

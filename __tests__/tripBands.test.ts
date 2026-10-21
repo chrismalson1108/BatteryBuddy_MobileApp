@@ -7,7 +7,8 @@
 import { currentOffsetBandA } from '../src/domain/bands';
 import { CURRENT_GAIN } from '../src/domain/provenance';
 import { deriveTrips, type LogPoint } from '../src/domain/trips';
-import { bandText, halfWidth, tripBands } from '../src/domain/tripBands';
+import { bandText, halfWidth, tripBands, tripCalAt } from '../src/domain/tripBands';
+import { offsetCalFrom } from '../src/lib/tripParkData';
 import { loadFixture } from '../test-support/backtest/load';
 import { excludedFor } from '../test-support/backtest/exclusions';
 import { viewAnnotations } from '../test-support/backtest/replay';
@@ -83,6 +84,82 @@ test('a drive overlapping an annotation that excludes current names it; another 
   expect(tripBands(t, log, cal, { annotations: [ann('D2', 'GROUND_TEST')] as any }).currentExcludedBy).toEqual([]);
   // TEMP_FROZEN excludes temperature, not current.
   expect(tripBands(t, log, cal, { annotations: [ann('D1', 'TEMP_FROZEN')] as any }).currentExcludedBy).toEqual([]);
+});
+
+describe('the calibration a drive was measured under, not today\'s (B4.2 review)', () => {
+  const dev = '441d644f733a';
+  /** A Config snapshot as the phone stores it (device_calibration). */
+  const snap = (read_at: number, o: Record<string, unknown> = {}) => ({
+    device_id: dev, read_at, calibrated_at: null, volts_calibrated: 0, zeroed: 0, zero_temp_c: null, shunt_micro_ohm: 100,
+    itc_counts_per_c: null, shunt_verified: 0, zero_forced: null, self_current_set: null, ...o,
+  }) as any;
+  /** A 1 h drive at 0.3 A (10 s rows, 25 °C) from T0. */
+  const hourDrive = (): LogPoint[] => {
+    const out: LogPoint[] = [];
+    for (let s = 0; s <= 3600; s += 10) out.push(row(T0 + s, 14.1, 0.3, 25));
+    return out;
+  };
+
+  test('a zero a day AFTER the drive: the unzeroed band and no direction, not the zeroed band', () => {
+    const log = hourDrive();
+    const t = tripOf(log);
+    const snaps = [snap(T0 - 86400), snap(T0 + 86400, { zeroed: 1, zero_temp_c: 25, calibrated_at: T0 + 86400 - 60 })];
+    const { cal } = offsetCalFrom(snaps, dev);
+    expect(cal.zeroed).toBe(true);
+    expect(cal.zeroedAtS).toBe(T0 + 86400);   // the LATEST the zero can have taken effect (its first zeroed read)
+    const b = tripBands(t, log, cal, { tempValidAt: () => true, deviceZeroed: 1 });
+    expect(b.calApplied.zeroed).toBe(false);
+    // 375 mA x 1 h of the unzeroed offset at 25 °C, plus the gain: the 0.3 Ah net does not clear it.
+    expect(b.offsetAh).toBeCloseTo(currentOffsetBandA({ deviceId: dev, shuntMicroOhm: 100 }, 25).a, 3);
+    expect(b.netVerdict).toBe('unknown');
+    expect(b.net.caps).toContain('unzeroed-current');
+    // Control: the same drive a day after the zero takes the zeroed band, and its net clears it.
+    const later = hourDrive().map((p) => ({ ...p, epoch_s: p.epoch_s + 2 * 86400 }));
+    const b2 = tripBands(tripOf(later), later, cal, { tempValidAt: () => true, deviceZeroed: 1 });
+    expect(b2.calApplied.zeroed).toBe(true);
+    expect(b2.offsetAh).toBeLessThan(0.1);
+    expect(b2.netVerdict).toBe('in');
+  });
+
+  test('the devices row and the snapshot must both say zeroed; an itc or shunt check of unknown age is not applied', () => {
+    const z = { deviceId: dev, shuntMicroOhm: 100, zeroed: true, zeroTempC: 25, zeroedAtS: T0 - 86400, itcCountsPerC: 3, itcAtS: null, shuntVerified: true, shuntVerifiedAtS: null };
+    const at = tripCalAt(z, T0, 1);
+    expect(at.zeroed).toBe(true);
+    expect(at.itcCountsPerC).toBeNull();
+    expect(at.shuntVerified).toBe(false);
+    expect(tripCalAt(z, T0, 0).zeroed).toBe(false);
+    expect(tripCalAt(z, T0, null).zeroed).toBe(false);
+    // Known to predate the drive: applied.
+    const known = tripCalAt({ ...z, itcAtS: T0 - 3600, shuntVerifiedAtS: T0 - 3600 }, T0, 1);
+    expect([known.itcCountsPerC, known.shuntVerified]).toEqual([3, true]);
+    // Set after the drive: not applied.
+    const after = tripCalAt({ ...z, itcAtS: T0 + 3600, shuntVerifiedAtS: T0 + 3600 }, T0, 1);
+    expect([after.itcCountsPerC, after.shuntVerified]).toEqual([null, false]);
+  });
+
+  test('offsetCalFrom: when the itc and the shunt check took effect, from the newest unbroken run of snapshots', () => {
+    const snaps = [
+      snap(T0, { itc_counts_per_c: 2 }),
+      snap(T0 + 100, { itc_counts_per_c: 3, shunt_verified: 1 }),
+      snap(T0 + 200, { itc_counts_per_c: 3, shunt_verified: 1 }),
+    ];
+    const { cal } = offsetCalFrom(snaps, dev);
+    expect([cal.itcCountsPerC, cal.itcAtS, cal.shuntVerified, cal.shuntVerifiedAtS]).toEqual([3, T0 + 100, true, T0 + 100]);
+    expect(offsetCalFrom([], dev).cal).toEqual({ deviceId: dev });
+  });
+
+  test('the band covers exactly the run deriveTrips integrates: a dip row is integrated across, at the widest temperature inside', () => {
+    // A 30 min drive with one 12.9 V dip row in the middle (a refused, railed one): deriveTrips integrates across it.
+    const log = drive(30, 18).map((p, i) => (i === 90 ? { ...p, volts: 12.9, amps: 1250 } : p));
+    const t = tripOf(log);
+    const b = tripBands(t, log, { deviceId: dev, shuntMicroOhm: 100 });
+    expect(b.refusedRows).toBe(t.flaggedSamples);
+    expect(b.offsetAh).toBeCloseTo(currentOffsetBandA({ deviceId: dev, shuntMicroOhm: 100 }, 25).a * (30 * 60) / 3600, 6);
+    // A hot dip row (45 °C) widens the interval it sits in, though its current is not integrated.
+    const hot = log.map((p, i) => (i === 90 ? { ...p, temp_c: 45 } : p));
+    const bh = tripBands(tripOf(hot), hot, { deviceId: dev, shuntMicroOhm: 100 });
+    expect(bh.offsetAh).toBeGreaterThan(b.offsetAh);
+  });
 });
 
 describe('733a drives (IN-SAMPLE REGRESSION PIN)', () => {

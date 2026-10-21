@@ -6,10 +6,10 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { deriveTrips, cranksWithoutTrip, type Trip } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
-import { currentCaveat, fmtChargeAh, isZeroed, zeroDriftCaveat } from '../../domain/currentCaveat';
+import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
 import { offsetCalFrom } from '../../lib/tripParkData';
-import type { OffsetCal } from '../../domain/bands';
+import type { TripCal } from '../../domain/tripBands';
 import type { DqAnnotation } from '../../domain/dataQuality';
 import { tempInvalidAtFor } from '../../lib/tempHealth';
 import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader } from '../../ui/components';
@@ -21,6 +21,13 @@ export function humanDuration(s: number): string {
   const m = Math.round(s / 60);
   if (m < 90) return `${m} min`;
   return `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+/** The first index whose epoch_s is at or after `t` (rows sorted by epoch_s, as DB.listSamples returns them). */
+function lowerBound(rows: readonly { epoch_s: number }[], t: number): number {
+  let lo = 0, hi = rows.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s < t) lo = m + 1; else hi = m; }
+  return lo;
 }
 
 export function whenLabel(epochS: number): string {
@@ -71,12 +78,11 @@ export default function TripsScreen() {
   // showing it looked like the tab refreshing itself for no reason.
   const [pulling, setPulling] = useState(false);
   const [names, setNames] = useState<Record<string, string>>({});
-  // devices.zeroed per board, for the precision and the caveat (APP-CURRENT).
-  const [zeroedBy, setZeroedBy] = useState<Record<string, number | null>>({});
-  // Plan B4.2 (TEM-5, SOC-8): each drive's net with its band, and each board's caveat generated from its own
-  // calibration and a VALID board temperature (B3.4 acceptance: no unknown-board figure where the board is known).
+  // Plan B4.2 (TEM-5, SOC-8): each drive's net with its band, and each board's caveats generated from the
+  // calibration each drive was measured under and a VALID board temperature (B3.4 acceptance: no unknown-board
+  // figure where the board is known). The precision (APP-CURRENT) follows the drive's own band.
   const [bandsBy, setBandsBy] = useState<Record<string, TripBands>>({});
-  const [caveatBy, setCaveatBy] = useState<Record<string, string | null>>({});
+  const [caveatBy, setCaveatBy] = useState<Record<string, string[]>>({});
 
   const load = useCallback(async (byUser: boolean) => {
     const mine = ++generation.current;
@@ -85,19 +91,17 @@ export default function TripsScreen() {
       const all: Trip[] = [];
       const orphans: { crank: CrankEvent; deviceId: string }[] = [];
       const nameBy: Record<string, string> = {};
-      const zeroBy: Record<string, number | null> = {};
       const bandBy: Record<string, TripBands> = {};
-      const cavBy: Record<string, string | null> = {};
+      const cavBy: Record<string, string[]> = {};
       for (const f of fleetRef.current) {
         if (!f.device) continue;
         const dev = f.device.device_id;
         nameBy[dev] = f.vehicle.name;
-        zeroBy[dev] = f.device.zeroed ?? null;
         // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
         // only while the cloud mirror has not seen them), so this is bounded.
         const log = await DB.listSamples(dev, 0);
         const cranks = await DB.listCranks(dev, 500, null);
-        let cal: OffsetCal = { deviceId: dev };
+        let cal: TripCal = { deviceId: dev };
         try { cal = offsetCalFrom(await DB.listDeviceCalibration(dev), dev).cal; } catch { /* the unknown board's band */ }
         let invalid: ((e: number, t: number | null) => boolean) | null = null;
         try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
@@ -105,11 +109,31 @@ export default function TripsScreen() {
         const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null });
         let anns: DqAnnotation[] = [];
         try { anns = await DB.listAnnotations(dev); } catch { anns = []; }
-        for (const tr of ts) bandBy[tr.id] = tripBands(tr, log, cal, { tempValidAt, annotations: anns });
-        const lastValid = [...log].reverse().find((r) => tempValidAt(r.epoch_s, r.temp_c));
         const zeroed = f.device.zeroed ?? null;
-        cavBy[dev] = currentCaveat(zeroed, { cal, tempC: lastValid?.temp_c ?? null, ratedAh: f.battery?.rated_ah ?? null })
-          ?? zeroDriftCaveat({ ...cal, zeroed: cal.zeroed ?? isZeroed(zeroed) }, lastValid?.temp_c ?? null);
+        // ⚠️ EACH DRIVE UNDER THE CALIBRATION IT WAS MEASURED UNDER (tripBands.tripCalAt, B4.2 review): a zero made
+        // after a drive does not narrow its band. Each drive gets its own slice of the log (sorted by epoch_s),
+        // not the whole log once per drive.
+        for (const tr of ts) {
+          const lo = lowerBound(log, tr.startedAt);
+          const hi = lowerBound(log, tr.endedAt + 1);
+          bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns, deviceZeroed: zeroed });
+        }
+        const lastValid = [...log].reverse().find((r) => tempValidAt(r.epoch_s, r.temp_c));
+        const tempC = lastValid?.temp_c ?? null;
+        const ratedAh = f.battery?.rated_ah ?? null;
+        // One caveat per calibration the listed drives were measured under; when there is more than one (drives
+        // either side of a zero), each says which drives it covers.
+        const groups = new Map<string, { from: number; to: number }>();
+        for (const tr of ts) {
+          const c = bandBy[tr.id].calApplied;
+          const text = currentCaveat(c.zeroed === true, { cal: c, tempC, ratedAh }) ?? zeroDriftCaveat(c, tempC);
+          if (!text) continue;
+          const g = groups.get(text);
+          groups.set(text, g ? { from: Math.min(g.from, tr.startedAt), to: Math.max(g.to, tr.startedAt) } : { from: tr.startedAt, to: tr.startedAt });
+        }
+        cavBy[dev] = [...groups.entries()].sort((a, b) => a[1].from - b[1].from).map(([text, g]) => (groups.size > 1
+          ? `Drives ${g.from === g.to ? `on ${whenLabel(g.from)}` : `from ${whenLabel(g.from)} to ${whenLabel(g.to)}`}: ${text}`
+          : text));
         all.push(...ts);
         orphans.push(...cranksWithoutTrip(cranks, ts)
           .map((c) => ({ crank: c, deviceId: f.device!.device_id })));
@@ -118,7 +142,6 @@ export default function TripsScreen() {
       setTrips(all.sort((a, b) => b.startedAt - a.startedAt));
       setLoose(orphans.sort((a, b) => (b.crank.epochS ?? 0) - (a.crank.epochS ?? 0)).slice(0, 40));
       setNames(nameBy);
-      setZeroedBy(zeroBy);
       setBandsBy(bandBy);
       setCaveatBy(cavBy);
     } finally {
@@ -155,14 +178,13 @@ export default function TripsScreen() {
             (appB:APP-CURRENT, W1-079). */}
         {(() => {
           // One caveat per board with drives listed, each from that board's own band.
-          const devs = [...new Set(trips.map((tr) => tr.deviceId))].filter((d) => caveatBy[d]);
+          const devs = [...new Set(trips.map((tr) => tr.deviceId))].filter((d) => caveatBy[d]?.length);
           if (!devs.length) return null;
+          const lines = devs.flatMap((d) => caveatBy[d].map((text, k) => ({ key: `${d}:${k}`, text: `${devs.length > 1 ? `${names[d] ?? d}: ` : ''}${text}` })));
           return (
             <Card>
-              {devs.map((d, i) => (
-                <Caption key={d} style={{ color: t.watch, marginTop: i ? 4 : 0 }}>
-                  {devs.length > 1 ? `${names[d] ?? d}: ` : ''}{caveatBy[d]}
-                </Caption>
+              {lines.map((l, i) => (
+                <Caption key={l.key} style={{ color: t.watch, marginTop: i ? 4 : 0 }}>{l.text}</Caption>
               ))}
             </Card>
           );
@@ -182,7 +204,7 @@ export default function TripsScreen() {
                 <View>
                   <Caption>Net charge</Caption>
                   <Body style={{ color: bandsBy[trip.id]?.netVerdict === 'unknown' ? t.textDim : trip.netAh >= 0 ? t.good : t.bad }}>
-                    {trip.netAh >= 0 ? '+' : ''}{fmtChargeAh(trip.netAh, zeroedBy[trip.deviceId])} Ah
+                    {trip.netAh >= 0 ? '+' : ''}{fmtChargeAh(trip.netAh, bandsBy[trip.id]?.calApplied.zeroed === true)} Ah
                   </Body>
                   {bandsBy[trip.id] ? <Caption>{bandText(bandsBy[trip.id].net, 'Ah')}</Caption> : null}
                 </View>

@@ -12,29 +12,58 @@
  * the parked draw says "not measured" - never the log's 0.1 A amps.
  */
 import * as DB from '../db';
-import type { OffsetCal } from '../domain/bands';
 import type { DqAnnotation } from '../domain/dataQuality';
 import type { TempRow } from '../domain/frozenTemp';
 import { chargeCalFromSnapshots } from '../domain/socCharge';
+import type { TripCal } from '../domain/tripBands';
 import type { TripParkContext } from '../domain/tripStory';
 import { tempInvalidAtFor } from './tempHealth';
 
 export interface TripBoardContext {
   park: TripParkContext;
-  cal: OffsetCal;
+  /** The calibration with when each part took effect: band a drive with tripBands.tripCalAt(cal, its start). */
+  cal: TripCal;
   /** The B1.6 verdict on a logged temperature (false = not a measurement, or not judged). */
   tempValidAt: (epochS: number, tempC: number | null) => boolean;
   annotations: DqAnnotation[];
 }
 
-/** The board's calibration as the offset band takes it, from its Config snapshots (newest wins). */
-export function offsetCalFrom(snaps: readonly DB.DeviceCalibrationRow[], deviceId: string): { cal: OffsetCal; calibratedAt: number | null } {
+/**
+ * The latest a field of the newest snapshot can have taken effect: the first read of the newest unbroken run
+ * of snapshots carrying the same value, or the newest calibrated_at when that is later - the rule
+ * socCharge.chargeCalFromSnapshots applies to the zero. null when the newest snapshot does not carry it.
+ */
+function runStartS<T>(s: readonly DB.DeviceCalibrationRow[], value: (r: DB.DeviceCalibrationRow) => T | null): number | null {
+  const newest = s[s.length - 1];
+  const v = value(newest);
+  if (v == null) return null;
+  let k = s.length - 1;
+  while (k > 0 && value(s[k - 1]) === v) k--;
+  let at = s[k].read_at;
+  const c = newest.calibrated_at;
+  if (c != null && Number.isFinite(c) && c > 0 && c <= newest.read_at) at = Math.max(at, c);
+  return at;
+}
+
+/**
+ * The board's calibration as the offset band takes it, from its Config snapshots (newest wins), WITH when
+ * each part took effect (zeroedAtS, itcAtS, shuntVerifiedAtS): a drive or park is banded with the
+ * calibration it was measured under (tripBands.tripCalAt), never today's.
+ */
+export function offsetCalFrom(snaps: readonly DB.DeviceCalibrationRow[], deviceId: string): { cal: TripCal; calibratedAt: number | null } {
   if (!snaps.length) return { cal: { deviceId }, calibratedAt: null };
   const c = chargeCalFromSnapshots(snaps, deviceId);
-  const newest = [...snaps].sort((a, b) => a.read_at - b.read_at)[snaps.length - 1];
-  const cal: OffsetCal = {
+  const s = [...snaps].sort((a, b) => a.read_at - b.read_at);
+  const newest = s[s.length - 1];
+  const itc = newest.itc_counts_per_c ?? null;
+  const verified = newest.shunt_verified == null ? null : newest.shunt_verified === 1;
+  const cal: TripCal = {
     deviceId, shuntMicroOhm: c.shuntMicroOhm ?? null, zeroed: c.zeroed === true, zeroTempC: c.zeroTempC ?? null,
-    itcCountsPerC: newest.itc_counts_per_c ?? null, shuntVerified: newest.shunt_verified == null ? null : newest.shunt_verified === 1,
+    zeroedAtS: c.zeroedAtS ?? null,
+    itcCountsPerC: itc,
+    itcAtS: itc != null ? runStartS(s, (r) => r.itc_counts_per_c ?? null) : null,
+    shuntVerified: verified,
+    shuntVerifiedAtS: verified === true ? runStartS(s, (r) => (r.shunt_verified === 1 ? 1 : null)) : null,
   };
   const at = newest.calibrated_at;
   return { cal, calibratedAt: at != null && Number.isFinite(at) && at > 0 ? at : null };

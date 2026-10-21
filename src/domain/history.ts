@@ -50,10 +50,10 @@
  *
  * Pure; __tests__/history.test.ts.
  */
-import type { Chemistry } from '../device/contract';
+import { CHARGING_VOLTS, type Chemistry } from '../device/contract';
 import { currentOffsetBandA, counterTerms, type OffsetCal } from './bands';
 import { isChemistry } from './chemistry';
-import { currentCaveat, isZeroed } from './currentCaveat';
+import { currentCaveat, isZeroed, zeroDriftCaveat } from './currentCaveat';
 import { coveringAnnotations, type DqAnnotation } from './dataQuality';
 import {
   anchorTempValid, computeSoh, CRANK_R_UNCERTAINTY, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance,
@@ -239,6 +239,11 @@ export interface SocHour {
   /** A refused or DQ 'charge'-excluded row, or a log hole longer than LOG_GAP_S, in this hour. */
   fault: boolean;
   source: 'raw' | 'rollup';
+  /**
+   * A rollup hour only: a bound on |net| over the hour, Ah - max(|a_max|, |a_min|) x 1 h. Its chargeAh and
+   * dischargeAh are throughput bounds, and their difference is NOT a bound on the net (B4.2 review).
+   */
+  netBoundAh?: number;
 }
 
 /** A moment the board's count was (or may have been) re-anchored, with the reading it was anchored on. */
@@ -283,6 +288,8 @@ export interface SocHistory {
   notPlotted?: number;
   /** Resting readings left out because their figure is withheld (wider than the Rough bar). */
   withheld?: number;
+  /** Resting readings left out because a data-quality annotation excludes them for 'ocv' (not a temperature verdict). */
+  excludedOcv?: number;
   /** The longest stretch, in hours, the count ran without a re-anchor the phone knows of; null without one. */
   longestUnanchoredH: number | null;
   /** Why points carry no band, counted (for the caption). */
@@ -291,6 +298,21 @@ export interface SocHistory {
   bandQ?: Qualified | null;
   /** The offset term's growth for a day at the newest logged temperature, points of capacity (unzeroed only). */
   offsetPtsPerDay?: number | null;
+  /**
+   * Hours carrying no band because the caller passed no log summary (`hours`) at all - not a fault in the
+   * log, so not counted under breaks.fault (B4.2 review).
+   */
+  unsummarized?: number;
+  /** Hours carrying no band because the reading the count was last anchored on is not known (or cannot be banded). */
+  anchorUnknown?: number;
+  /**
+   * The current-channel caveat from THIS board's band (B3.4 acceptance): its calibration, its shunt, the
+   * newest MEASURED board temperature in the summaries (else unknown) and its capacity. `currentCaveat` is
+   * the unzeroed sentence (null once zeroed); `driftCaveat` the zeroed board's drift sentence (null while
+   * unzeroed or once the itc is set); `zeroedNow` which of the two applies. Absent from an old caller's
+   * result; the caption then falls back to the generic sentence.
+   */
+  caveats?: { zeroedNow: boolean; currentCaveat: string | null; driftCaveat: string | null };
 }
 
 /** A row of the board's log as socHistoryHours reads it (DB SampleRow fits). */
@@ -308,12 +330,17 @@ export interface SocLogRow {
 /** A rollup hour as socHistoryHours reads it (DB RollupRow fits). */
 export interface SocRollupHour {
   hour_s: number; a_min?: number | null; a_max?: number | null; a_avg?: number | null; n?: number | null;
+  /** The hour's highest voltage: at or above CHARGING_VOLTS the engine ran (10 s rows), and unknown counts as that. */
+  v_max?: number | null;
 }
 
 /**
  * A rollup hour with fewer samples than this may hide a hole longer than
  * LOG_GAP_S (at the slowest 60 s parked cadence, 60 - 20 = 40 rows), so it is a
- * fault: the count cannot be banded across it. Lower is looser.
+ * fault: the count cannot be banded across it. Lower is looser. The count only
+ * holds at the parked cadence: an hour whose v_max shows charging (10 s rows
+ * while driving, so 40 rows can sit beside a long hole), or whose v_max is
+ * unknown, is a fault whatever its n (B4.2 review).
  */
 export const ROLLUP_MIN_ROWS = 40;
 
@@ -374,8 +401,9 @@ export function socHistoryHours(
     const hi = finite(r.a_max) ? r.a_max : finite(r.a_avg) ? r.a_avg : null;
     const lo = finite(r.a_min) ? r.a_min : finite(r.a_avg) ? r.a_avg : null;
     if (hi == null || lo == null) h.fault = true;
-    else { h.chargeAh = Math.max(0, hi); h.dischargeAh = Math.max(0, -lo); }
+    else { h.chargeAh = Math.max(0, hi); h.dischargeAh = Math.max(0, -lo); h.netBoundAh = Math.max(Math.abs(hi), Math.abs(lo)); }
     if (!(finite(r.n) && r.n >= ROLLUP_MIN_ROWS)) h.fault = true;
+    if (!finite(r.v_max) || r.v_max >= CHARGING_VOLTS) h.fault = true;
   }
   return [...by.values()].sort((a, b) => a.hour_s - b.hour_s);
 }
@@ -424,6 +452,8 @@ export function socAnchorsFrom(a: {
   voltsCalibratedAt?: (epochS: number) => boolean;
 }): SocAnchor[] {
   const out = new Map<number, SocAnchor>();
+  // Byte anchors whose reading is not known: [read_at - ageMax, read_at - ageMin], merged below.
+  const pseudo: { lo: number; hi: number; anchor: SocAnchor }[] = [];
   const unanchoredEpochs = new Set<number>();
   let byteFrom = Infinity;
   const invalid = (e: number, t: number | null): boolean | null => (a.tempInvalidAt ? a.tempInvalidAt(e, t) : null);
@@ -453,10 +483,41 @@ export function socAnchorsFrom(a: {
       parkedS: known && finite(r.last_ocv_rested_s) ? r.last_ocv_rested_s : null,
       voltsCalibrated: a.voltsCalibratedAt ? a.voltsCalibratedAt(at) : false, source: 'byte',
     };
+    if (!known) {
+      // The age code's lower edge: an hour under its upper one through 31 h, four hours under it beyond.
+      const ageMin = Math.max(0, ageMax - (ageMax <= 31 * 3600 ? 3600 : 4 * 3600));
+      pseudo.push({ lo: at, hi: r.read_at - ageMin, anchor });
+      continue;
+    }
     const cur = out.get(at);
     // The same anchor named again: keep the one that knows its reading.
     if (!cur || (cur.volts == null && anchor.volts != null)) out.set(at, anchor);
   }
+  // ⚠️ ONE PSEUDO-ANCHOR PER ANCHOR, NOT ONE PER READ (B4.2 review). Each read naming an anchor it cannot
+  // place adds a volts-null anchor at read_at - ageMax, which moves with the quantised age code; reads whose
+  // windows overlap are taken as one, kept at the OLDEST edge (the widest band) - but never merged across an
+  // anchor whose reading is known, so no hour moves from a volts-null anchor to a banded one.
+  pseudo.sort((x, y) => x.lo - y.lo);
+  const knownAt = [...out.values()].filter((x) => x.volts != null).map((x) => x.epochS);
+  let group: { lo: number; hi: number; anchor: SocAnchor } | null = null;
+  const flush = () => {
+    if (!group) return;
+    const cur = out.get(group.lo);
+    if (!cur) out.set(group.lo, group.anchor);
+    group = null;
+  };
+  for (const p of pseudo) {
+    const g = group as { lo: number; hi: number; anchor: SocAnchor } | null;
+    if (g && p.lo <= g.hi && !knownAt.some((k) => k > g.lo && k <= p.lo)) {
+      g.hi = Math.max(g.hi, p.hi);
+      // 12 h kind only when every merged read says so (the wider anchor band otherwise).
+      if (p.anchor.kind !== g.anchor.kind) g.anchor = { ...g.anchor, kind: 'rested65orRestored' };
+      continue;
+    }
+    flush();
+    group = { lo: p.lo, hi: p.hi, anchor: p.anchor };
+  }
+  flush();
   for (const r of a.readings ?? []) {
     if (!finite(r.epoch_s) || r.epoch_s <= 0 || r.epoch_s >= byteFrom) continue;
     if (unanchoredEpochs.has(r.epoch_s) || out.has(r.epoch_s)) continue;
@@ -487,7 +548,7 @@ export function rebootSpansFrom(reads: readonly { read_at: number; reboots?: num
 }
 
 /** The answer for one counted hour: its qualified band, or why it has none. */
-type BandAnswer = Qualified | 'no-anchor' | 'fault' | 'reboot';
+type BandAnswer = Qualified | 'no-anchor' | 'fault' | 'reboot' | 'no-summary' | 'anchor-unknown';
 
 /**
  * @param raw     hourly averages of the raw samples still on the phone (DB.listHourlySoc)
@@ -556,6 +617,8 @@ export function socHistory(a: {
   const chem = isChemistry(a.chemistry) ? (a.chemistry as Chemistry) : null;
   const breaks = { noAnchor: 0, fault: 0, reboot: 0, withheld: 0 };
   let bandQ: Qualified | null = null;
+  let unsummarized = 0;
+  let anchorUnknown = 0;
 
   const banded = (hourS: number, v: number): BandAnswer => {
     // The anchor at or before the hour BEGAN: an hour that holds a re-anchor averages both sides of it.
@@ -569,9 +632,14 @@ export function socHistory(a: {
     const intervals: { dtS: number; tC: number | null }[] = [];
     let chargeAh = 0;
     let dischargeAh = 0;
+    // The net: signed over the raw hours, only bounded (either sign) over the rollup hours.
+    let rawNetAh = 0;
+    let rollupNetBoundAh = 0;
     let tMin: number | null = null;
     for (let h = fromH; h < toS; h += HOUR) {
       const x = hours.get(h);
+      // No summaries passed at all: nothing to band from, but no fault either (the caption says which).
+      if (!x && a.hours == null) return 'no-summary';
       if (!x || x.fault) return 'fault';
       for (const [k, dt] of Object.entries(x.bins)) {
         const t = Number(k);
@@ -582,20 +650,36 @@ export function socHistory(a: {
       if (x.invalidS > 0) intervals.push({ dtS: x.invalidS, tC: null });
       chargeAh += x.chargeAh;
       dischargeAh += x.dischargeAh;
+      if (x.source === 'rollup') rollupNetBoundAh += x.netBoundAh ?? Math.max(x.chargeAh, x.dischargeAh);
+      else rawNetAh += x.chargeAh - x.dischargeAh;
     }
     if (!cap || chem == null) return qualify('charge_pct', null, [], ['no-rating']);
     const anchorQ = anchorBand({
       volts: anc.volts, tempC: anc.tempC, tempValid: anc.tempValid, parkedS: anc.parkedS,
       voltsCalibrated: anc.voltsCalibrated ?? false, chem, kind: anc.kind,
     });
-    if (!anchorQ) return { ...qualify('charge_pct', null, [], []), reason: 'the reading the count was anchored on cannot be banded' };
-    const band = counterTerms({
+    if (!anchorQ) return 'anchor-unknown';
+    const bandFor = (netAh: number) => counterTerms({
       anchorTerms: [anchorQ.term], anchorCaps: anchorQ.caps, intervals,
-      chargeAh, dischargeAh, netDeltaPct: ((chargeAh - dischargeAh) / cap.ah) * 100,
+      chargeAh, dischargeAh, netDeltaPct: (netAh / cap.ah) * 100,
       ratedAh: cap.ah, capacitySource: cap.source, cal,
       selfCurrentSet: baseCal.selfCurrentSet === true, shuntVerified: baseCal.shuntVerified === true,
       tMinC: tMin, faultInWindow: false,
     });
+    // ⚠️ A ROLLUP HOUR'S NET HAS NO SIGN (B4.2 review): the capacity terms are asymmetric in the net's sign, so
+    // with rollup hours in the window the band is the union of the two extremes, term by term.
+    let band = bandFor(rawNetAh);
+    if (rollupNetBoundAh > 0) {
+      const up = bandFor(rawNetAh + rollupNetBoundAh);
+      const down = bandFor(rawNetAh - rollupNetBoundAh);
+      band = {
+        terms: up.terms.map((t, i) => {
+          const d = down.terms[i]?.id === t.id ? down.terms[i] : down.terms.find((x) => x.id === t.id);
+          return d ? { ...t, lo: Math.max(t.lo, d.lo), hi: Math.max(t.hi, d.hi) } : t;
+        }),
+        caps: [...new Set([...up.caps, ...down.caps])],
+      };
+    }
     return qualify('charge_pct', v, band.terms, band.caps, { constituents: anchorQ.constituents });
   };
 
@@ -606,13 +690,16 @@ export function socHistory(a: {
     if (q === 'no-anchor') { breaks.noAnchor += 1; return base; }
     if (q === 'fault') { breaks.fault += 1; return base; }
     if (q === 'reboot') { breaks.reboot += 1; return base; }
+    if (q === 'no-summary') { unsummarized += 1; return base; }
+    if (q === 'anchor-unknown') { anchorUnknown += 1; return base; }
     if (q.tier === 'withheld' || !finite(q.lo) || !finite(q.hi)) { breaks.withheld += 1; return base; }
     bandQ = q;
     return { ...base, lo: Math.round(q.lo * 10) / 10, hi: Math.round(q.hi * 10) / 10, tier: q.tier };
   });
 
   let longest: number | null = null;
-  const re = anchorList.map((x) => x.epochS);
+  // A byte anchor with no reading is not a re-anchor this phone knows of: it does not shorten the stretch.
+  const re = anchorList.filter((x) => !(x.source === 'byte' && x.volts == null)).map((x) => x.epochS);
   if (re.length && pts.length) {
     const firstT = pts[0][0];
     const inWin = [firstT, ...re.filter((x) => x > firstT && x <= pts[pts.length - 1][0]), pts[pts.length - 1][0] + HOUR];
@@ -624,13 +711,16 @@ export function socHistory(a: {
   const rested: SocHistory['rested'] = [];
   const unmeasured = new Set<number>();
   const withheldSet = new Set<number>();
+  // Inside an annotation that excludes the reading for 'ocv' (boot burst, interleaved streams, clock): counted on its own.
+  const excludedSet = new Set<number>();
   for (const x of a.anchors) {
     if (!(x.epochS >= a.sinceS) || !Number.isFinite(x.volts) || seen.has(x.epochS)) continue;
     // An unknown chemistry has no curve for any reading (not a temperature problem): no dots, uncounted.
     if (chem == null) continue;
     const ocvExcluded = a.deviceId != null && (a.annotations ?? []).length > 0
       && coveringAnnotations(a.annotations!, a.deviceId, x.epochS, x.epochS, 'ocv').length > 0;
-    if (!anchorTempValid(x) || ocvExcluded) { unmeasured.add(x.epochS); continue; }
+    if (ocvExcluded) { excludedSet.add(x.epochS); continue; }
+    if (!anchorTempValid(x)) { unmeasured.add(x.epochS); continue; }
     const source: ReadingSource = x.source ?? 'log';
     const clock = finite(x.clockS) ? x.clockS : finite(x.restedS) ? x.restedS : null;
     const q = qualifiedReading(x.volts, {
@@ -648,23 +738,40 @@ export function socHistory(a: {
       ...(finite(q.lo) && finite(q.hi) ? { lo: q.lo, hi: q.hi } : {}),
     });
   }
-  for (const t of seen) { unmeasured.delete(t); withheldSet.delete(t); }
+  for (const t of seen) { unmeasured.delete(t); withheldSet.delete(t); excludedSet.delete(t); }
+  for (const t of excludedSet) { unmeasured.delete(t); withheldSet.delete(t); }
   for (const t of unmeasured) withheldSet.delete(t);
   rested.sort((x, y) => x.t - y.t);
 
+  // The newest MEASURED board temperature in the summaries (bins hold only measured time), at the edge of its
+  // 1 °C bin whose band is wider; else unknown (the band's |ΔT| = 35 °C).
+  const newestBinned = [...(a.hours ?? [])].sort((x, y) => x.hour_s - y.hour_s).reverse().find((h) => Object.keys(h.bins).length > 0);
+  const tNow = newestBinned ? Math.max(...Object.keys(newestBinned.bins).map(Number)) : null;
+  // The channel as it stands now: zeroed only when the calibration says so AND a passed devices.zeroed agrees.
+  // (A finite 'now': calForWindow reads an infinite window start as unknown, which would unzero every board.)
+  const calNow: OffsetCal = calFor(Number.MAX_SAFE_INTEGER);
+  const zeroedNow = calNow.zeroed === true && (a.zeroed === undefined || isZeroed(a.zeroed));
+  const caveatCal: OffsetCal = { ...calNow, zeroed: zeroedNow };
+  const tCav = tNow == null ? null : (currentOffsetBandA(caveatCal, tNow + 1).a > currentOffsetBandA(caveatCal, tNow).a ? tNow + 1 : tNow);
+  const caveats = {
+    zeroedNow,
+    currentCaveat: currentCaveat(zeroedNow, { cal: caveatCal, tempC: tCav, ratedAh: cap?.ah ?? null }),
+    driftCaveat: zeroDriftCaveat(caveatCal, tCav),
+  };
   // What a day of the unzeroed offset adds, at the newest logged temperature (the caption's figure).
   let offsetPtsPerDay: number | null = null;
-  if (cap && baseCal.zeroed !== true) {
-    const newest = [...(a.hours ?? [])].reverse().find((h) => Object.keys(h.bins).length > 0);
-    const tNow = newest ? Math.max(...Object.keys(newest.bins).map(Number)) : null;
-    offsetPtsPerDay = ((currentOffsetBandA(calFor(Infinity), tNow).a * 24) / cap.ah) * 100;
+  if (cap && !zeroedNow) {
+    offsetPtsPerDay = ((currentOffsetBandA(caveatCal, tNow).a * 24) / cap.ah) * 100;
   }
 
   return {
     counted, rested, longestUnanchoredH: longest == null ? null : Math.round(longest),
     ...(unmeasured.size ? { notPlotted: unmeasured.size } : {}),
     ...(withheldSet.size ? { withheld: withheldSet.size } : {}),
-    breaks, bandQ, offsetPtsPerDay,
+    ...(excludedSet.size ? { excludedOcv: excludedSet.size } : {}),
+    breaks, bandQ, offsetPtsPerDay, caveats,
+    ...(unsummarized ? { unsummarized } : {}),
+    ...(anchorUnknown ? { anchorUnknown } : {}),
   };
 }
 
@@ -684,6 +791,8 @@ function largestTerms(q: Qualified, n: number): Term[] {
  */
 export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null | undefined): string {
   const parts: string[] = [];
+  // The board's own state when socHistory computed it (its calibration and devices.zeroed); else the passed column.
+  const zeroedNow = h.caveats ? h.caveats.zeroedNow : isZeroed(zeroed);
   if (h.counted.length) {
     parts.push("The line is the monitor's own coulomb count, each point an hourly average - an estimate. It jumps when the monitor "
       + 'anchors it to a resting reading of its own and drifts in between, and an hour that holds a re-anchor averages both sides of the jump'
@@ -697,7 +806,7 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
       const names = largestTerms(q, 3).map((t) => t.label.charAt(0).toLowerCase() + t.label.slice(1));
       parts.push(`The shaded band is the count's range since its last re-anchor this phone knows of (${tierWord(q.tier)} at the newest banded hour), `
         + `widest from: ${names.join('; ')}.`);
-      if (!isZeroed(zeroed) && h.offsetPtsPerDay != null) {
+      if (!zeroedNow && h.offsetPtsPerDay != null) {
         parts.push(`The current channel has never been zeroed, so the offset part alone grows by up to ${h.offsetPtsPerDay.toFixed(1)} points a day at the newest logged temperature; zeroing it (vehicle cable off the busbar) is what shrinks it.`);
       }
     }
@@ -711,6 +820,12 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
       ].filter(Boolean);
       parts.push(`No band where it cannot be bounded: ${why.join(', ')} (each until the next re-anchor).`);
     }
+    if (h.anchorUnknown) {
+      parts.push(`${plural(h.anchorUnknown, 'hour')} carry no band because the reading the count was last anchored on is not one this phone holds (until the next re-anchor).`);
+    }
+    if (h.unsummarized) {
+      parts.push(`${plural(h.unsummarized, 'hour')} carry no band because the log summary the band is built from was not read here.`);
+    }
   } else {
     parts.push('The monitor logged no charge count in this window - it counts only once a resting reading has anchored it.');
   }
@@ -718,25 +833,33 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
   const hollow = h.rested.length - filled;
   const left = h.notPlotted ?? 0;
   const wide = h.withheld ?? 0;
+  const excl = h.excludedOcv ?? 0;
   if (h.rested.length) {
     parts.push([
       filled ? `Filled dots: ${plural(filled, 'resting reading')} rated Good or better.` : '',
       hollow ? `Hollow dots: ${hollow} rated Estimated or Rough - an indication; a reading under 12 h after the engine stopped still reads high.` : '',
       'Each is on the chemistry curve at its own temperature, with its settling and temperature terms; where the line and a dot disagree, the dot is the better guide.',
     ].filter(Boolean).join(' '));
-  } else if (!left && !wide) {
+  } else if (!left && !wide && !excl) {
     parts.push('No resting reading (4 h or more after the engine stopped) in this window to check the count against.');
   }
   // ⚠️ COUNTED, NOT DRAWN (plan B1.6, OCV-1).
   if (left) {
     parts.push(`${left} resting reading${left === 1 ? '' : 's'} not plotted: ${left === 1 ? 'its' : 'their'} temperature was not measured.`);
   }
+  if (excl) {
+    parts.push(`${excl} resting reading${excl === 1 ? '' : 's'} not plotted: ${excl === 1 ? 'it falls' : 'they fall'} in a window the data-quality checks exclude for resting voltage (a boot burst, interleaved streams or an unreliable clock).`);
+  }
   if (wide) {
     parts.push(`${wide} resting reading${wide === 1 ? '' : 's'} not plotted: ${wide === 1 ? 'its' : 'their'} range is wider than the Rough bar (mostly readings taken before the battery settled).`);
   }
-  // With no band drawn, the generic caveat (generated from the band, at an unknown temperature) says what the channel does.
-  const caveat = currentCaveat(zeroed);
+  // With no band drawn, the unzeroed caveat says what the channel does - from THIS board's band at its newest
+  // measured temperature (B3.4 acceptance), or, from an old caller, the generic one at an unknown temperature.
+  // A zeroed board's drift caveat stands whether or not a band is drawn: the band does not say it.
+  const caveat = h.caveats ? h.caveats.currentCaveat : currentCaveat(zeroed);
   if (caveat && h.counted.length && !h.counted.some((p) => p.lo != null)) parts.push(caveat);
+  const drift = h.caveats?.driftCaveat ?? null;
+  if (drift && h.counted.length) parts.push(drift);
   return parts.join(' ');
 }
 
