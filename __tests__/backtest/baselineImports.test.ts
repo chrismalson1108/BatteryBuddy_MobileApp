@@ -26,7 +26,7 @@ const MAIN_SHA = '5fb267f';
 const MAIN_5FB267F: Record<string, readonly string[]> = {
   'src/db': ['rowToCrank'],
   'src/device/contract': ['CHARGING_VOLTS', 'Chemistry', 'measuredRInt'],
-  'src/domain/chemistry': ['REST', 'isChemistry', 'ocvAt25C', 'socFromOcv'],
+  'src/domain/chemistry': ['OCV_TABLE', 'REST', 'isChemistry', 'ocvAt25C', 'socFromOcv'],
   'src/domain/estimation': [
     'HEADLINE_CRANK_WINDOW', 'MAX_OCV_SEED_AGE_S', 'chargeFigure', 'computeSoh', 'displaySoh', 'initialSocState',
     'measurementRefusal', 'provisionalSoh', 'qualifiedRestedAnchors', 'restedOcvForDisplay', 'restedVoltsBefore',
@@ -34,9 +34,11 @@ const MAIN_5FB267F: Record<string, readonly string[]> = {
   ],
   'src/domain/frozenTemp': ['FROZEN_LOOK_S', 'frozenHoursAround', 'frozenRunAround'],
   'src/domain/ocvEma': ['emaAt', 'ocvEma'],
-  'src/domain/ocvFit': ['OCV_TARGET_MINUTES'],
+  'src/domain/ocvFit': ['OCV_TARGET_MINUTES', 'cdrWorkings', 'ocvEstimates'],
   'src/domain/plausibility': ['MIN_PLAUSIBLE_VOLTS'],
-  'src/domain/restReadings': ['LOG_GAP_S', 'buildRests', 'latestBest', 'latestSettledBest', 'parkedPeriods', 'preCrankRestReading'],
+  'src/domain/restReadings': [
+    'LOG_GAP_S', 'boardVerdict', 'buildRests', 'latestBest', 'latestSettledBest', 'logWindows', 'parkedPeriods', 'preCrankRestReading',
+  ],
 };
 
 interface StaticImport { file: string; module: string; names: string[] }

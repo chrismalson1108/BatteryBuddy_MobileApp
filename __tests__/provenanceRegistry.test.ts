@@ -70,13 +70,28 @@ describe('the registry', () => {
     }
     expect(new Set(metrics).size).toBe(metrics.length);
     // ⚠️ The cross-check against the metric ids the batch-2 suites register
-    // activates when B2.1 lands (plan B1.5 "Registry test"): once
-    // __tests__/backtest/derivations.backtest.test.ts exists, every data-fit
-    // metric id must be registered by a file in __tests__/backtest/.
-    const marker = join(ROOT, '__tests__', 'backtest', 'derivations.backtest.test.ts');
-    if (existsSync(marker)) {
+    // activates with the package that owns them (plan B1.5 "Registry test"):
+    // the resting-voltage and counter ids (ocv.*, counter.*) once B2.1's
+    // __tests__/backtest/derivations.backtest.test.ts exists; the health and
+    // crank ids (soh.*, crank.*) once B2.2's soh.backtest.test.ts or
+    // cranks.backtest.test.ts exists. B2.1 and B2.2 build in parallel, so one
+    // marker for both would fail whichever lands first. An id with any other
+    // prefix is checked from the first marker on. Once its marker exists,
+    // every data-fit metric id must be registered by a file in __tests__/backtest/.
+    const bt = (f: string) => existsSync(join(ROOT, '__tests__', 'backtest', f));
+    const active = (m: string): boolean => {
+      const group = m.split('.')[0];
+      if (group === 'soh' || group === 'crank') return bt('soh.backtest.test.ts') || bt('cranks.backtest.test.ts');
+      return bt('derivations.backtest.test.ts') || bt('soh.backtest.test.ts') || bt('cranks.backtest.test.ts');
+    };
+    const checked = metrics.filter(active);
+    if (checked.length) {
       const src = files(join(ROOT, '__tests__', 'backtest'), /\.(ts|tsx)$/).map((f) => readFileSync(f, 'utf8')).join('\n');
-      for (const m of metrics) expect([m, src.includes(`'${m}'`) || src.includes(`"${m}"`)]).toEqual([m, true]);
+      for (const m of checked) expect([m, src.includes(`'${m}'`) || src.includes(`"${m}"`)]).toEqual([m, true]);
+    }
+    // While B2.1's marker exists the check is not vacuous: it covers B2.1's own ids.
+    if (bt('derivations.backtest.test.ts')) {
+      expect(checked).toEqual(expect.arrayContaining(['ocv.settlingKnotCoverage', 'counter.offsetTempSlope', 'ocv.projectionRms']));
     }
   });
 

@@ -80,13 +80,17 @@ export interface ProvenanceEntry {
  * at 12 h): max 250.2 / 225.3 / 169.5 / 113.7 / 76.6 mV at 65 min / 2 / 4 /
  * 6 / 8 h, so 1.25 x max = 312.8 / 281.6 / 211.9 / 142.2 / 95.7. The plan's
  * 312 / 281 / 211 sat 0.6-0.9 mV UNDER its own rule; a bound rounded down is
- * not a bound. 10 h and 11 h use 1.25 x the quiet maxima 41 and 18 mV
+ * not a bound. 10 h and 11 h used 1.25 x the quiet maxima 41 and 18 mV
  * (DATA_REVIEW section 2): 51.25 -> 52, and 22.5 -> the rate bound 25.
- * B2.1 recomputes them on the EMA and may only RAISE them.
+ * B2.1 recomputed them on the EMA (__tests__/backtest/derivations.backtest
+ * .test.ts, the 12 C20 truths): max EMA(h) - V12 = 36.9 mV at 10 h (x 1.25 =
+ * 46.1, under 52: unchanged) and 21.33 mV at 11 h (x 1.25 = 26.7 > 25), so the
+ * 11 h knot was RAISED 25 -> 27 mV (stricter). LOO with the knot refitted
+ * (C12) covers 12/12 at every horizon; time-ordered 9/9.
  */
 export const SETTLING_KNOTS = {
   hours: [65 / 60, 2, 4, 6, 8, 10, 11, 12],
-  mV: [313, 282, 212, 150, 100, 52, 25, 0],
+  mV: [313, 282, 212, 150, 100, 52, 27, 0],
 } as const;
 /** 25 mV/h x (12 - h): the worst observed slide 22.4 mV/h plus a 12 % margin. */
 export const SETTLING_RATE_MV_PER_H = 25;
@@ -353,7 +357,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'settling-to-12h': {
     value: SETTLING_KNOTS, unit: 'mV at h hours since stop', kind: 'data-fit',
-    citation: 'Max of 1.25 x max(EMA(h) - V12) over 733a\'s 13 primary rests and 25 mV/h x (12 - h); knots recomputed by B1.5 from rests.json and rounded UP (see SETTLING_KNOTS). LOO 13/13 per horizon; time-ordered 10, 10, 10, 9, 9 of 10 (plan 4.5; C12: the <= knot check is in-sample).',
+    citation: 'Max of 1.25 x max(EMA(h) - V12) over 733a\'s 13 primary rests and 25 mV/h x (12 - h); knots recomputed by B1.5 from rests.json and rounded UP (see SETTLING_KNOTS). B2.1 (C12) on the 12 C20 truths: LOO with the knot refitted on the other 11 covers 12/12 at every horizon, time-ordered 9/9; the <= knot check itself is in-sample. 11 h raised 25 -> 27 mV on the EMA maximum.',
     n: 13, fixture: `${DATASET} rests.json`, metric: 'ocv.settlingKnotCoverage', validated: OCV_BOX,
     remedy: 'Wait until 12 h after the engine stopped.', date: DATE,
   },
