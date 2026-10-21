@@ -1,0 +1,91 @@
+{
+ "format": "bbfx-manifest/1",
+ "files": [
+  {
+   "file": "441d644f733a_20260929_20261020.bbfx.json.gz",
+   "device": "441d644f733a",
+   "period": {
+    "from_s": 1790642189,
+    "to_s": 1792520631
+   },
+   "source": "bb-read",
+   "pulled_at": "2026-10-20T19:04:29Z",
+   "sha256": "3264b2f61f4bdce2d231fec9ecbc0d8ee924975247884f5ad5e12b9e5c5e4f9f",
+   "sha256_rows": "b6b674232e1ec5bb36c47ad6a5aa7695ec7401198ddd8813325fbb5fd80a2869",
+   "json_bytes": 893479,
+   "gz_bytes": 390910,
+   "waveforms_gz_bytes": 260392,
+   "row_counts": {
+    "samples": 87433,
+    "samples_kept": 87206,
+    "cranks": 95,
+    "waveforms": 89,
+    "waveform_points": 187817,
+    "estimator": 617,
+    "calibration": 86,
+    "ocvReadings": 12,
+    "annotations": 24
+   },
+   "dq_counts": {
+    "TEMP_FROZEN": 10968,
+    "TEMP_INVALID": 119,
+    "RAIL": 2,
+    "CLOCK_SHIFTED": 3279,
+    "BOOT_BURST": 34,
+    "INTERLEAVED": 227,
+    "BENCH": 0,
+    "MULTISTREAM_WINDOW": 308,
+    "GROUND_TEST": 10030,
+    "INSTALL_CHANGE": 0,
+    "TEMP_STUCK_REPORTED": 0,
+    "TEMP_ABSENT": 0,
+    "EARLY_FW_ERA": 12830,
+    "CLOCK_UNRELIABLE": 0
+   },
+   "clock_unreliable": false
+  },
+  {
+   "file": "441d644f7402_20260925_20261002.bbfx.json.gz",
+   "device": "441d644f7402",
+   "period": {
+    "from_s": 1790379792,
+    "to_s": 1790916576
+   },
+   "source": "bb-read",
+   "pulled_at": "2026-10-20T19:04:29Z",
+   "sha256": "0dffb5af7e61c8b4f2890584b79e7b7d6ed1974561332d367a4591dc11861cfc",
+   "sha256_rows": "579df8eb39bbce2575aae1e31e89da5322efab38fbb9ffbab6cea34dc71cb6e0",
+   "json_bytes": 121006,
+   "gz_bytes": 44375,
+   "waveforms_gz_bytes": 18811,
+   "row_counts": {
+    "samples": 9651,
+    "samples_kept": 4777,
+    "cranks": 10,
+    "waveforms": 10,
+    "waveform_points": 16416,
+    "estimator": 194,
+    "calibration": 18,
+    "ocvReadings": 6,
+    "annotations": 19
+   },
+   "dq_counts": {
+    "TEMP_FROZEN": 0,
+    "TEMP_INVALID": 0,
+    "RAIL": 1,
+    "CLOCK_SHIFTED": 0,
+    "BOOT_BURST": 0,
+    "INTERLEAVED": 2062,
+    "BENCH": 2812,
+    "MULTISTREAM_WINDOW": 3147,
+    "GROUND_TEST": 0,
+    "INSTALL_CHANGE": 0,
+    "TEMP_STUCK_REPORTED": 0,
+    "TEMP_ABSENT": 0,
+    "EARLY_FW_ERA": 6950,
+    "CLOCK_UNRELIABLE": 6950
+   },
+   "clock_unreliable": true
+  }
+ ]
+}
