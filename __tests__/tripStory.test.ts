@@ -5,8 +5,11 @@
  */
 import { CHARGING_VOLTS, deriveTrips, MAX_GAP_S, type LogPoint, type Trip } from '../src/domain/trips';
 import { tripStory, START_FIX_WINDOW_S, PARKED_MAX_AGE_S, PARKED_NOT_MEASURED_TEXT, type Fix } from '../src/domain/tripStory';
+import { parkReadFor, type ParkRead } from '../src/domain/parasitic';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadFixture } from '../test-support/backtest/load';
+import { harnessRows, restsOf } from '../test-support/backtest/rests';
 
 const FX = require('./fixtures/lukesmobile_2026-10-02_drive.json') as {
   log: [number, number, number][]; fixes: [number, number, number][]; cranks: [number, number][];
@@ -180,6 +183,50 @@ describe('the parked draw after a drive comes from the board accumulator through
     expect(story.rest!.parked.draw!.drawA).toBeNull();
   });
 
+  /*
+   * B3.4 review: parkedFor passed no upper bound, so the closing-read search
+   * took the first closed read of matching length however much later - on
+   * 733a, a 10.8 h park took a read 361 h later. The bound is the next park's
+   * start: the first engine-off row after the next drive.
+   */
+  describe('a closed read of a LATER park of the same length is not this park\'s', () => {
+    const nextStop = next + 10 * 60 + 60;                    // the park after the next drive
+    const third = nextStop + parkH * 3600;                   // ...also parkH long, then a third drive
+    const log3 = [
+      ...log,
+      ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map((p) => ({ ...p, temp_c: 31 })),
+      ...drive(third, 10),
+    ];
+    const trip1 = deriveTrips('D', log3, []).find((t) => t.startedAt === T0)!;
+    const laterRead = read(0.2, { read_at: third + 120 });   // park 2's closing read, same length
+
+    test('derived from the log: not measured', () => {
+      const story = tripStory(trip1, log3, null, [], null, next, third + 3600, { reads: [laterRead], cal, ratedAh: 50 });
+      expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
+    });
+
+    test('given by the caller: not measured', () => {
+      const story = tripStory(trip1, log3, null, [], null, next, third + 3600,
+        { reads: [laterRead], cal, ratedAh: 50, nextParkFromS: nextStop });
+      expect(story.rest!.parked.draw).toBeNull();
+    });
+
+    test("control: this park's own closing read, among them, is still found", () => {
+      const story = tripStory(trip1, log3, null, [], null, next, third + 3600, { reads: [laterRead, read(0.2)], cal, ratedAh: 50 });
+      expect(story.rest!.parked.draw!.band).toBe('high');
+    });
+
+    test('a next drive the log does not show: the bound is unknown, so no closing read', () => {
+      // 60 s before the logged drive: no derived drive starts there, so the next
+      // park cannot be placed. The read would match this park's length (60 s off).
+      const story = tripStory(trip, log, null, [], null, next - 60, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50 });
+      expect(story.rest!.parked.draw).toBeNull();
+      // Control: the same read, with the caller placing the next park, is found.
+      const placed = tripStory(trip, log, null, [], null, next - 60, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50, nextParkFromS: next + 3600 });
+      expect(placed.rest!.parked.draw!.band).toBe('high');
+    });
+  });
+
   test('[source-text] tripStory exports no parkedDrawA and computes nothing from the log amps', () => {
     const src = readFileSync(join(__dirname, '..', 'src', 'domain', 'tripStory.ts'), 'utf8');
     expect(src).not.toMatch(/parkedDrawA/);
@@ -196,4 +243,63 @@ test('a drive with no fixes at all still has a full story apart from the places'
   expect(story.end.place).toBeNull();
   expect(story.rest!.readings).toBeGreaterThan(60);
   expect(MAX_GAP_S).toBe(300);                                 // the end rule leans on it
+});
+
+/* ---- real data: the parked draw through tripStory [in-sample regression pin] ----
+ * B3.4 review: with no bound, 28 of 76 rests on 733a took another park's
+ * read. Every derived drive of the 733a and 7402 fixtures is run through
+ * tripStory with the board's estimator reads, as B4.2 will pass them, and
+ * every parked draw it publishes must come from a read taken before the next
+ * park began (the app's own rest cut, restsOf). Not accuracy evidence.
+ */
+describe.each([
+  ['441d644f733a_20260929_20261020.bbfx.json.gz', 37, [1, 45, 57, 71]],
+  ['441d644f7402_20260925_20261002.bbfx.json.gz', 1, []],
+])('%s: no parked draw from another park\'s read [in-sample regression pin]', (name, wantDraws, boundaryIdx) => {
+  const fx = loadFixture(name);
+  const rows = harnessRows(fx) as unknown as LogPoint[];
+  const rests = restsOf(fx);
+  const reads = fx.estimator as unknown as ParkRead[];
+  const lastS = rows[rows.length - 1].epoch_s;
+  const trips = deriveTrips('D', rows, []).sort((a, b) => a.startedAt - b.startedAt);
+  const stories = trips.map((t, i) => {
+    const next = trips[i + 1]?.startedAt ?? null;
+    return { next, story: tripStory(t, rows, null, [], null, next, lastS + 86400,
+      { reads, cal: { zeroed: false, deviceId: fx.header.device }, ratedAh: fx.header.battery.rated_ah }) };
+  }).filter((x) => x.story.rest != null);
+
+  /** The reads a published ParkedDraw could have come from. */
+  const sourcesOf = (d: { quiescentS: number | null; drawA: number | null }) => reads.filter((r) =>
+    r.park_rest_seconds === d.quiescentS
+    && (d.drawA == null || Math.abs(-(r.park_rest_as as number) / (r.park_rest_seconds as number) - d.drawA) < 1e-12));
+
+  test('every published draw comes from a read inside its own park', () => {
+    const published = stories.filter((x) => x.story.rest!.parked.draw != null);
+    expect(published.length).toBe(wantDraws);
+    for (const { next, story } of published) {
+      const nextRest = next == null ? null : rests.find((r) => r.startS > next) ?? null;
+      const ok = sourcesOf(story.rest!.parked.draw!).some((r) =>
+        r.read_at > story.rest!.fromS && (nextRest == null || r.read_at <= nextRest.startS + 30));
+      expect(ok).toBe(true);
+    }
+  });
+
+  test("it picks the bounded parks.py read, except where the log's drive boundary is not the board's", () => {
+    // On the listed rests the next DRIVE starts later than the board's park
+    // closed (a short engine run, or a log hole), so the closing read falls
+    // before the rest's end and tripStory takes a partial read of the same
+    // park or none: the refusing direction (open issue for B4.2).
+    const differ: number[] = [];
+    for (const { story } of stories) {
+      const k = rests.findIndex((r) => r.startS === story.rest!.fromS);
+      expect(k).toBeGreaterThanOrEqual(0);
+      const r = rests[k];
+      const want = parkReadFor(reads, r.startS, r.endS, rests[k + 1]?.startS ?? (r.endS != null ? lastS : null));
+      const got = story.rest!.parked.draw;
+      if ((want == null) === (got == null) && (got == null || got.quiescentS === want!.read.park_rest_seconds)) continue;
+      differ.push(r.idx);
+      if (got != null) expect(sourcesOf(got).some((x) => x.read_at > r.startS && x.read_at <= (r.endS ?? Infinity) + 30)).toBe(true);
+    }
+    expect(differ).toEqual(boundaryIdx);
+  });
 });

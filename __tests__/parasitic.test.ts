@@ -196,6 +196,27 @@ describe('the band: time-weighted offset over the park [synthetic]', () => {
     expect(INVALID_DELTA_T_C).toBe(35);
   });
 
+  /*
+   * B3.4 review: bands.ts's invalid formula (|ΔT| = 35 °C) is narrower than a
+   * valid row 50 °C from the zero temperature, so "over half invalid takes the
+   * invalid formula" narrowed U from 650 to 470 mA and turned a 530 mA draw
+   * into 'elevated'. Missing data may never narrow the band.
+   */
+  it('missing temperatures never narrow U below what the valid rows give', () => {
+    const cold = (fracInvalid: number) => Array.from({ length: 601 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: k / 600 < fracInvalid ? null : -20 }));
+    const allValid = parkOffsetBandA(cal, { fromS: T0, toS: T0 + 10 * H }, cold(0), []);
+    expect(allValid.a).toBeCloseTo(0.650, 6);                        // (5.0 + 1.2 x 50) µV / 100 µΩ
+    expect(currentOffsetBandA(cal, null).a).toBeCloseTo(0.470, 6);   // the invalid formula is narrower
+    for (const f of [0.2, 0.4, 0.6, 0.9]) {
+      expect(parkOffsetBandA(cal, { fromS: T0, toS: T0 + 10 * H }, cold(f), []).a).toBeGreaterThanOrEqual(allValid.a - 1e-12);
+    }
+    // The review's reproduction: 60 % invalid, 530 mA - inconclusive, as all-valid data gives.
+    const rows = cold(0.6);
+    expect(parkedDraw(input(0.530, 10, -20, { parkTempRows: rows })).kind).toBe('inconclusive');
+    expect(parkedDraw(input(0.530, 10, -20)).kind).toBe('inconclusive');
+    expect(parasiticAlertSeverity({ parked: parkedDraw(input(0.530, 10, -20, { parkTempRows: rows })) })).toBeNull();
+  });
+
   it('a hole in the log is time with no temperature; a row reaches 10 minutes either side', () => {
     expect(PARK_TEMP_ROW_REACH_S).toBe(600);
     const rows = [{ epoch_s: T0, temp_c: 31 }, { epoch_s: T0 + 10 * H, temp_c: 31 }];
@@ -276,6 +297,21 @@ describe('the interval verdict [synthetic]', () => {
     expect(parkedDraw(input(0.200, 10, 30, { ratedAh: null })).detail).not.toMatch(/days|weeks|hours/);
     expect(parkedDraw(input(0.120, 10, 20)).daysToFlat).toBeUndefined();
   });
+
+  it('a rectified mean under the normal line still clears the car, with the upper-bound caveat', () => {
+    // An upper bound below the line means the real draw is lower still.
+    const v = parkedDraw(input(0.0, 10, 30, { parkRestIsNet: false, cal: zeroedCal(30, { shuntMicroOhm: 300 }) }));
+    expect(v.kind).toBe('assessed');
+    expect(v.band).toBe('normal');
+    expect(v.detail).toMatch(/upper bound/);
+  });
+
+  it('a net assessment does not carry the upper-bound caveat', () => {
+    const v = atT0(0.200);
+    expect(v.band).toBe('high');
+    expect(v.net).toBe(true);
+    expect(v.detail).not.toMatch(/upper bound/);
+  });
 });
 
 describe('sign: a current into the battery is never a drain [synthetic]', () => {
@@ -286,7 +322,10 @@ describe('sign: a current into the battery is never a drain [synthetic]', () => 
         expect(v.drawA).toBeCloseTo(-0.08, 9);                       // signed, never abs
         expect(v.charging).toBe(true);
         expect(['high', 'elevated']).not.toContain(v.band);
-        if (v.kind === 'inconclusive') expect(v.detail).toMatch(/reads as charging while parked - an offset, not a car fault/);
+        // Never 'normal' either (D52): beyond U or inside it, inconclusive.
+        expect(v.kind).toBe('inconclusive');
+        expect(v.band).toBeUndefined();
+        expect(v.detail).toMatch(/reads as charging while parked - an offset, not a car fault/);
         expect(parasiticAlertSeverity({ parked: v })).toBeNull();
       }
     }
@@ -298,11 +337,54 @@ describe('sign: a current into the battery is never a drain [synthetic]', () => 
     expect(v.detail).toMatch(/^Measured -300 mA ± 62 mA: this reads as charging while parked - an offset, not a car fault\./);
   });
 
+  /*
+   * B3.4 review: a negative draw INSIDE U went on to the band and came out
+   * "-10 mA ± 50 mA parked, which is normal". D52 / C14: a negative draw is
+   * 'inconclusive'. Net charge in may be a maintainer supplying the car's
+   * draw, so -10 mA net can hide a 300 mA fault; it cannot clear the car.
+   */
+  it('a negative draw inside U is inconclusive too, never "normal", on any shunt', () => {
+    for (const shunt of [100, 300]) {
+      for (const t of [30, 31]) {
+        const cal = zeroedCal(30, { shuntMicroOhm: shunt });
+        const U = currentOffsetBandA(cal, t).a;
+        for (const frac of [0.05, 0.3, 0.6, 0.99]) {
+          for (const net of [true, false]) {
+            const v = parkedDraw(input(-frac * U, 10, t, { cal, parkRestIsNet: net }));
+            expect(v.charging).toBe(true);
+            expect(v.kind).toBe('inconclusive');
+            expect(v.band).toBeUndefined();
+            expect(v.detail).toMatch(/reads as charging while parked - an offset, not a car fault, or a charger or maintainer/);
+            expect(v.detail).toMatch(/cannot show that the car's draw is normal/);
+            expect(v.detail).not.toMatch(/which is normal/);
+            expect(parasiticAlertSeverity({ parked: v })).toBeNull();
+          }
+        }
+      }
+    }
+    // The review's reproductions, exactly.
+    expect(parkedDraw(input(-0.010, 10, 30)).kind).toBe('inconclusive');
+    expect(parkedDraw(input(-0.020, 10, 31)).kind).toBe('inconclusive');
+    for (const d of [-0.005, -0.015]) {
+      expect(parkedDraw(input(d, 10, 30, { cal: zeroedCal(30, { shuntMicroOhm: 300 }) })).kind).toBe('inconclusive');
+    }
+    // Control: zero itself is not charging, and on 300 µΩ at T0 it is normal.
+    expect(parkedDraw(input(0, 10, 30, { cal: zeroedCal(30, { shuntMicroOhm: 300 }) })).band).toBe('normal');
+  });
+
   it('the point rule is sign-correct: +0.2 A at rest never raises', () => {
     const p = { amps: 0.2, atRest: true, restedSeconds: 7200, zeroed: true };
     expect(pointRuleSeverity(p)).toBeNull();
     expect(liveDrainConcern(p)).toBe(false);
     expect(pointRuleSeverity({ ...p, amps: -0.2 })).toBe('critical');
+  });
+
+  it("the point rule keeps today's sensor-fault gate: an implausible reading is a broken channel, not a drain", () => {
+    const p = { amps: -50, atRest: true, restedSeconds: 7200, zeroed: true };
+    expect(pointRuleSeverity(p)).toBe('critical');                    // the gate is what stops it
+    expect(pointRuleSeverity({ ...p, sensorFault: true })).toBeNull();
+    expect(parasiticAlertSeverity({ point: { ...p, sensorFault: true } })).toBeNull();
+    expect(pointRuleSeverity({ ...p, amps: -0.2, sensorFault: false })).toBe('critical');
   });
 });
 
@@ -387,6 +469,14 @@ describe('the deprecated wrappers (C4) delegate to parkedDraw', () => {
     }
   });
 
+  it('does not claim the zero temperature is unknown when the card simply was not given it', () => {
+    // B3.4 review: the board may report zeroTempC (the Falcon does); this path
+    // only does not pass it. A null zero temperature still says "not known".
+    const v = assessParasitic(park(0.2, 10)) as any;
+    expect(v.detail).toMatch(/not yet given the temperature the current channel was zeroed at/);
+    expect(v.detail).not.toMatch(/is not known/);
+  });
+
   it('keeps the rectified caveat', () => {
     const v = assessParasitic(park(0.300, 10, { zeroed: false, parkRestIsNet: false })) as any;
     expect(v.detail).toMatch(/upper bound/);
@@ -456,9 +546,27 @@ describe('the alert severity (D52) [synthetic]', () => {
     expect(lowered.every((c) => c.draw < 0)).toBe(true);           // the sign fix, and only it
     expect(lowered.every((c) => c.to === null)).toBe(true);
     const raised = changes.filter((c) => rank(c.to as any) > rank(c.from as any));
-    // The band adds warns where the point rule was silent (0.100-0.085 A at T0), never a lowered one.
     expect(raised.every((c) => c.draw > 0)).toBe(true);
     expect(changes.length).toBe(lowered.length + raised.length);
+    // The full change list (C14 asks for every change), pinned exactly:
+    // - lowered: every charging current the old Math.abs rule raised, at every
+    //   temperature and both accumulator semantics, and nothing else
+    //   (-0.400..-0.155 A critical -> none, -0.150..-0.090 A warn -> none);
+    // - raised: one cell, 0.150 A at T0 on a net accumulator, warn -> critical
+    //   (the point rule needs > 0.150; the band 'high' needs >= 0.150 with the
+    //   lower edge 0.100 A clearing 0.085).
+    const expectLowered = [];
+    for (let d = -400; d <= 400; d += 5) {
+      for (const t of [15, 20, 25, 30, 35, 40, 50]) {
+        for (const net of [true, false]) {
+          const from = batch1(-d / 1000);
+          if (d < 0 && from != null) expectLowered.push({ draw: d / 1000, t, net, from, to: null });
+        }
+      }
+    }
+    expect(lowered).toEqual(expectLowered);
+    expect(raised).toEqual([{ draw: 0.150, t: 30, net: true, from: 'warn', to: 'critical' }]);
+    expect(changes.length).toBe(883);
   });
 });
 
@@ -489,7 +597,36 @@ describe('parkReadFor: which accumulator read belongs to a park [synthetic]', ()
     expect(hit.read).toBe(p2);
     expect(hit.park).toEqual({ fromS: T0 + 20, toS: T0 + 2 * H });
     const fin = read({ read_at: T0 + 3 * H + 10, park_seconds: 3 * H, park_open: 0 });
-    expect(parkReadFor([p1, p2, fin], T0, T0 + 3 * H, null)!.read).toBe(fin);
+    expect(parkReadFor([p1, p2, fin], T0, T0 + 3 * H, T0 + 4 * H)!.read).toBe(fin);
+  });
+
+  /*
+   * B3.4 review: an unbounded closing-read search took another park's read on
+   * 28 of 76 rests of 733a (a 10.8 h park matched a read 361 h later). Closed
+   * reads only say how long SOME park lasted, and park lengths recur.
+   */
+  it('with the next park\'s start unknown there is no final read, only a partial one', () => {
+    const fin = read({ read_at: T0 + 3 * H + 10, park_seconds: 3 * H, park_open: 0 });
+    expect(parkReadFor([fin], T0, T0 + 3 * H, null)).toBeNull();
+    expect(parkReadFor([fin], T0, T0 + 3 * H, NaN)).toBeNull();
+    const p2 = read({ read_at: T0 + 2 * H, park_seconds: 2 * H - 20, park_open: 1 });
+    const hit = parkReadFor([p2, fin], T0, T0 + 3 * H, null)!;
+    expect(hit.final).toBe(false);
+    expect(hit.read).toBe(p2);
+  });
+
+  it('a closed read of a later park of the same length is not this park\'s, however the bound is given', () => {
+    // Park A: T0 .. T0+3h. A drive, then park B (T0+4h .. T0+7h, also 3 h) opens.
+    const openB = read({ read_at: T0 + 5 * H, park_seconds: H, park_open: 1 });
+    const closedB = read({ read_at: T0 + 7 * H + 60, park_seconds: 3 * H, park_open: 0 });
+    expect(parkReadFor([closedB], T0, T0 + 3 * H, T0 + 4 * H)).toBeNull();          // past the bound
+    // Even with no later park known to the caller (Infinity), the open read of
+    // park B ends the search: everything after it is a later park's.
+    expect(parkReadFor([openB, closedB], T0, T0 + 3 * H, Infinity)).toBeNull();
+    // An open read of THIS park (running back to its start) does not stop it.
+    const openA = read({ read_at: T0 + 3 * H - 5, park_seconds: 3 * H - 5, park_open: 1 });
+    const closedA = read({ read_at: T0 + 3 * H + 40, park_seconds: 3 * H + 10, park_open: 0 });
+    expect(parkReadFor([openA, closedA], T0, T0 + 3 * H, Infinity)!.read).toBe(closedA);
   });
 
   it('parkedDrawFromRead takes the accumulators and the net flag from the row', () => {
@@ -539,9 +676,13 @@ function replay(name: string): ParkRow[] {
   ];
   const samples = fx.samples.filter((s) => (s.dq & NOT_KEPT) === 0);
   const rests = restsOf(fx);
+  // The next park's start bounds the closing-read search (parks.py). After the
+  // last rest no later park is in the log: the log ends with the engine
+  // running, so its last row bounds it (as tripStory's nextParkStart does).
+  const lastLoggedS = Math.max(...samples.map((s) => s.epoch_s));
   const out: ParkRow[] = [];
   rests.forEach((r, k) => {
-    const hit = parkReadFor(fx.estimator as unknown as ParkRead[], r.startS, r.endS, rests[k + 1]?.startS ?? null);
+    const hit = parkReadFor(fx.estimator as unknown as ParkRead[], r.startS, r.endS, rests[k + 1]?.startS ?? (r.endS != null ? lastLoggedS : null));
     if (!hit) return;
     const cal = fx.calibration.filter((c) => c.read_at <= hit.read.read_at).pop() ?? null;
     // The logged temperature, stuck or not: the annotations decide validity, as on the phone.

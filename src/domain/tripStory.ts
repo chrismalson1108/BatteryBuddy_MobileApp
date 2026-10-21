@@ -20,7 +20,7 @@ import { CHARGING_VOLTS } from '../device/contract';
 import type { OffsetCal } from './bands';
 import type { DqAnnotation } from './dataQuality';
 import { PARK_TEMP_ROW_REACH_S, parkReadFor, parkedDrawFromRead, type ParkRead, type ParkedDraw } from './parasitic';
-import { MAX_GAP_S, type LogPoint, type Trip } from './trips';
+import { deriveTrips, MAX_GAP_S, type LogPoint, type Trip } from './trips';
 
 export interface Fix { epoch_s: number; lat: number; lng: number }
 
@@ -77,6 +77,15 @@ export interface TripParkContext {
   cal: OffsetCal | null;
   annotations?: readonly DqAnnotation[] | null;
   ratedAh: number | null;
+  /**
+   * When the park AFTER the next drive began (that drive's first engine-off
+   * row), on the samples' clock. It bounds the search for this park's closing
+   * read: past it, a closed read of the same length is some later park's
+   * (parasitic.ts parkReadFor). Absent: derived from the log (the drive that
+   * starts at nextTripStart, and its first engine-off row). When neither can
+   * place it, no closing read is taken and the draw is "not measured".
+   */
+  nextParkFromS?: number | null;
 }
 
 /**
@@ -161,9 +170,7 @@ export function tripStory(
   let rest: TripStory['rest'] = null;
   // The first engine-off reading AFTER this drive - and soon after it, or it
   // is some later day's reading, not this rest (build 46 review).
-  const first = log.find((p) => p.epoch_s > trip.endedAt
-    && p.epoch_s <= trip.endedAt + MAX_GAP_S + END_FIX_AFTER_S
-    && Number.isFinite(p.volts) && p.volts < CHARGING_VOLTS);
+  const first = firstEngineOff(log, trip.endedAt);
   if (first) {
     const limit = Math.min(first.epoch_s + REST_WINDOW_S, nextTripStart != null ? nextTripStart - 1 : Infinity);
     const rows = log.filter((p) => p.epoch_s >= first.epoch_s && p.epoch_s <= limit && Number.isFinite(p.volts));
@@ -189,15 +196,45 @@ export function tripStory(
 }
 
 /**
+ * The first engine-off reading AFTER a drive that ended at `endedAt`, and soon
+ * after it, or it is some later day's reading, not this rest (build 46 review).
+ */
+function firstEngineOff(log: LogPoint[], endedAt: number): LogPoint | undefined {
+  return log.find((p) => p.epoch_s > endedAt
+    && p.epoch_s <= endedAt + MAX_GAP_S + END_FIX_AFTER_S
+    && Number.isFinite(p.volts) && p.volts < CHARGING_VOLTS);
+}
+
+/**
+ * When the park after the drive that starts at `nextStartS` began: that
+ * drive's first engine-off row. If the log shows the drive but not its stop
+ * (still running, or not synced yet), the drive's last logged row: the engine
+ * still ran then, so no later park had begun. null when the log does not show
+ * that drive at all - then the bound is unknown.
+ */
+function nextParkStart(log: LogPoint[], nextStartS: number): number | null {
+  const next = deriveTrips('', log, []).find((t) => t.startedAt === nextStartS);
+  if (!next) return null;
+  return firstEngineOff(log, next.endedAt)?.epoch_s ?? next.endedAt;
+}
+
+/**
  * The parked draw for the park that began at `fromS` and ended at the next
  * drive (or is still going): the board's accumulator read that brackets it,
  * judged by parkedDraw against the offset band at the logged temperatures.
+ *
+ * ⚠️ THE CLOSING-READ SEARCH IS BOUNDED BY THE NEXT PARK'S START (B3.4
+ * review): unbounded, 28 of 76 rests on 733a took another park's read, one of
+ * them 361 h later - another park's accumulator shown as this one's draw.
  */
 function parkedFor(
   fromS: number, nextStartS: number | null, log: LogPoint[], ctx: TripParkContext | null,
 ): { draw: ParkedDraw | null; text: string } {
   if (!ctx) return { draw: null, text: PARKED_NOT_MEASURED_TEXT };
-  const hit = parkReadFor(ctx.reads, fromS, nextStartS);
+  const nextParkFromS = nextStartS == null ? null
+    : ctx.nextParkFromS != null && Number.isFinite(ctx.nextParkFromS) ? ctx.nextParkFromS
+      : nextParkStart(log, nextStartS);
+  const hit = parkReadFor(ctx.reads, fromS, nextStartS, nextParkFromS);
   if (!hit) return { draw: null, text: PARKED_NOT_MEASURED_TEXT };
   const lo = hit.park.fromS - PARK_TEMP_ROW_REACH_S;
   const hi = hit.park.toS + PARK_TEMP_ROW_REACH_S;

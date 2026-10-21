@@ -17,6 +17,7 @@ import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
 import { describeLastReset } from '../domain/crashReport';
 import { storageVerdict } from '../domain/storageHealth';
 import { currentCaveat, offsetSentence, zeroDriftCaveat } from '../domain/currentCaveat';
+import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -91,6 +92,9 @@ export default function DiagnosticsScreen() {
   // The stored row: the reset cause and zero flag the last sync saw, for when
   // the live read has not answered (or failed).
   const [deviceRow, setDeviceRow] = useState<DB.DeviceRow | null>(null);
+  // The device's data-quality annotations, for whether the board temperature
+  // is valid now (TEMP_FROZEN and friends). null = not loaded: not valid.
+  const [annotations, setAnnotations] = useState<DqAnnotation[] | null>(null);
   const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
@@ -141,11 +145,14 @@ export default function DiagnosticsScreen() {
   }, [transport]);
 
   useEffect(() => {
-    if (!activeDeviceId) { setDeviceRow(null); return; }
+    if (!activeDeviceId) { setDeviceRow(null); setAnnotations(null); return; }
     let cancelled = false;
     void DB.listDevices()
       .then((ds) => { if (!cancelled) setDeviceRow(ds.find((d) => d.device_id === activeDeviceId) ?? null); })
       .catch(() => {});
+    void DB.listAnnotations(activeDeviceId)
+      .then((a) => { if (!cancelled) setAnnotations(a); })
+      .catch(() => { if (!cancelled) setAnnotations(null); });
     return () => { cancelled = true; };
   }, [activeDeviceId, transport]);
 
@@ -179,9 +186,19 @@ export default function DiagnosticsScreen() {
   // is treated as unzeroed, the direction that does not accuse the car.
   // B3.4: every offset figure is generated from bands.ts currentOffsetBandA at
   // the latest board temperature, scaled by the reported shunt.
+  //
+  // ⚠️ ONLY A TEMPERATURE THAT IS VALID NOW (B3.4 review). 733a's sensor has
+  // been frozen at 19.625 °C since 10-18 under an open TEMP_FROZEN annotation;
+  // passing that reading would say "at the current temperature (20 °C)" and
+  // quote 440 mA where the honest unknown-temperature figure is 795 mA. So the
+  // board's own TEMP_STUCK flag, or any live annotation excluding temperature
+  // now, or annotations not loaded yet, all give the unknown-temperature band.
+  const offsetDeviceId = deviceRow?.device_id ?? activeDeviceId ?? null;
+  const tempValidNow = raw?.tempStuck !== true && annotations != null && offsetDeviceId != null
+    && !excludedAt(annotations, offsetDeviceId, Math.floor(Date.now() / 1000), 'temperature');
   const offsetCtx = {
-    cal: { ...(cfg ?? {}), deviceId: deviceRow?.device_id ?? activeDeviceId ?? null },
-    tempC: telemetry?.tempC ?? null,
+    cal: { ...(cfg ?? {}), deviceId: offsetDeviceId },
+    tempC: tempValidNow ? telemetry?.tempC ?? null : null,
     ratedAh: raw?.capacityAh ?? null,
   };
   const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);

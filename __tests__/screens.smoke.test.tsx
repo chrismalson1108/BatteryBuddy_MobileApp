@@ -263,6 +263,49 @@ describe('diagnostics', () => {
     expect(text).not.toContain('Shown for comparison only');
   });
 
+  /*
+   * B3.4 review: the offset caption took telemetry.tempC with no validity
+   * check, so a board under an open TEMP_FROZEN annotation (733a since 10-18)
+   * read "at the current temperature (20 °C)" with a band narrower than the
+   * honest unknown-temperature one.
+   */
+  describe('the offset caption uses the board temperature only while it is valid', () => {
+    const frozen = {
+      id: `${FIX.deviceId}:TEMP_FROZEN:1700000000`, device_id: FIX.deviceId, kind: 'TEMP_FROZEN' as const,
+      from_s: 1_700_000_000, to_s: null, source: 'analysis' as const, detector: null, detector_version: 1,
+      params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
+    };
+
+    it('control: a valid reading is quoted as the current temperature', async () => {
+      const D = Screen();
+      const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+      expect(flat).toMatch(/either way at the current temperature \(20 °C\)/);
+      expect(flat).not.toContain('unknown board temperature');
+    });
+
+    it('a TEMP_FROZEN-covered board gets the unknown-temperature figure', async () => {
+      await DB.upsertAnnotation(frozen);
+      try {
+        const D = Screen();
+        const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+        expect(flat).toContain('either way at an unknown board temperature');
+        expect(flat).not.toMatch(/at the current temperature \(/);
+      } finally {
+        await DB.retractAnnotation(frozen.id);
+      }
+    });
+
+    it("the board's own TEMP_STUCK flag does the same", async () => {
+      const t = fixtureTransport({ firmware: '0.33.0' });
+      t.rawState = { ...t.rawState!, tempStuck: true } as any;
+      fixtureStore.setState({ transport: t } as any);
+      const D = Screen();
+      const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+      expect(flat).toContain('either way at an unknown board temperature');
+      expect(flat).not.toMatch(/at the current temperature \(/);
+    });
+  });
+
   it('says "not connected" rather than throwing with no transport', async () => {
     fixtureStore.setState({ transport: null });
     const D = Screen();

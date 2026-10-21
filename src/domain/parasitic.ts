@@ -21,8 +21,8 @@
  * at loop rate; that accumulator is the only place this number exists at all.
  *
  * ⚠️ AND NO VERDICT WHILE THE BAND STRADDLES A LINE. On the unzeroed 733a the
- * band is 0.4-0.6 A, so every park there is 'inconclusive' - which is the
- * truth: its offset follows board temperature at about 11 mA/°C, and the same
+ * band is 0.40-0.80 A (the hot parks reach 0.80 A), so every park there is
+ * 'inconclusive' - which is the truth: its offset follows board temperature at about 11 mA/°C, and the same
  * channel read +0.19 to +0.27 A on cool nights and -0.05 to -0.16 A on hot
  * evenings (docs/DATA_REVIEW_2026-10-20.md, coulomb-2).
  */
@@ -36,7 +36,7 @@ import { coveringAnnotations, type DqAnnotation, type DqKind } from './dataQuali
 /**
  * @deprecated B3.4. A single fixed figure for the unzeroed offset. Every
  * caption and verdict now takes its number from bands.ts currentOffsetBandA,
- * which scales with the shunt and the temperature (and is 0.4-0.6 A on the
+ * which scales with the shunt and the temperature (and is 0.40-0.80 A on the
  * unzeroed 733a, not 0.2). Kept, unchanged and ratchet-pinned, only for
  * history.ts's charge-history drift band until B4.2 moves it onto the band.
  */
@@ -171,8 +171,10 @@ function deviceIds(anns: readonly DqAnnotation[], deviceId: string | null | unde
  * Each row stands for half the time to each neighbour, at most
  * PARK_TEMP_ROW_REACH_S either side; time no row reaches, and rows whose
  * temperature is missing or excluded for 'temperature' (TEMP_FROZEN,
- * TEMP_INVALID, ...), take the band's invalid-temperature formula. Over
- * PARK_TEMP_INVALID_FRACTION of the park invalid, the whole park takes it.
+ * TEMP_INVALID, ...), take the band's invalid-temperature formula, or the
+ * widest valid row's band when that is wider. Over PARK_TEMP_INVALID_FRACTION
+ * of the park invalid, the whole park takes the invalid formula, or the
+ * time-weighted band when that is wider: missing data never narrows U.
  */
 export function parkOffsetBandA(
   cal: OffsetCal | null,
@@ -194,6 +196,7 @@ export function parkOffsetBandA(
 
   let validS = 0;
   let weightedA = 0;
+  let widestValidA = 0;
   const caps = new Set<Cap>();
   for (let i = 0; i < all.length; i++) {
     const t = all[i].epoch_s;
@@ -206,13 +209,22 @@ export function parkOffsetBandA(
     const b = currentOffsetBandA(c, temp);
     validS += s;
     weightedA += b.a * s;
+    widestValidA = Math.max(widestValidA, b.a);
     for (const cap of b.caps) caps.add(cap);
   }
   const invalidS = Math.max(0, span - validS);
   const invalidFraction = invalidS / span;
-  if (invalidFraction > PARK_TEMP_INVALID_FRACTION) return { a: invalid.a, caps: invalid.caps, invalidFraction };
+  // ⚠️ MISSING DATA MAY NEVER NARROW THE BAND (B3.4 review). bands.ts's
+  // invalid formula (|ΔT| = 35 °C) is narrower than a valid reading further
+  // than 35 °C from the zero temperature (e.g. -20 °C on a board zeroed at
+  // 30 °C). So the invalid share takes the wider of the invalid formula and
+  // the widest valid row, and over PARK_TEMP_INVALID_FRACTION the park takes
+  // the wider of the invalid formula and that time-weighted band.
+  const invalidShareA = Math.max(invalid.a, widestValidA);
+  const weighted = (weightedA + invalidShareA * invalidS) / span;
   if (invalidS > 0) for (const cap of invalid.caps) caps.add(cap);
-  return { a: (weightedA + invalid.a * invalidS) / span, caps: [...caps], invalidFraction };
+  if (invalidFraction > PARK_TEMP_INVALID_FRACTION) return { a: Math.max(invalid.a, weighted), caps: [...caps], invalidFraction };
+  return { a: weighted, caps: [...caps], invalidFraction };
 }
 
 /**
@@ -226,6 +238,8 @@ export function parkOffsetBandA(
  *   6. the verdict:
  *      - a negative draw beyond U: 'inconclusive', "reads as charging while
  *        parked - an offset, not a car fault";
+ *      - any other negative draw: 'inconclusive' too, never 'normal' (D52:
+ *        net charge in may be a maintainer hiding the car's draw);
  *      - 'high' only if net, draw >= PARASITIC_ELEVATED_A and
  *        draw - U >= PARASITIC_CONCERN_A (amendment C14 / D52: today's
  *        critical point, with the band's lower edge clearing today's warn
@@ -307,6 +321,19 @@ export function parkedDraw(i: ParkedDrawInput): ParkedDraw {
   // the alert (guard ratchet alerts.neverRaiseVectors). Stricter than the
   // plan's bare band rule, never looser than today's refusal.
   const judged = !u.caps.includes('unzeroed-current');
+
+  // ⚠️ A NEGATIVE DRAW IS NEVER 'normal' (D52 / C14: "a negative draw is
+  // 'inconclusive'"). Net current INTO the battery while parked is positive
+  // evidence that something is charging it - a maintainer or a solar trickle -
+  // or of the channel's offset. Either way it cannot clear the car: -10 mA net
+  // under a maintainer can hide a 300 mA fault. So 'normal' needs draw >= 0.
+  if (judged && charging) {
+    return {
+      ...common, kind: 'inconclusive',
+      detail: `Measured ${fmtMilliamps(draw)} ${pm}: this reads as charging while parked - an offset, not a car fault, or a charger or maintainer supplying what the car draws. Either way it cannot show that the car's draw is normal.${why}${rect}`,
+    };
+  }
+
   const band: ParasiticBand | null = !judged ? null
     : net && draw >= PARASITIC_ELEVATED_A && draw - U >= PARASITIC_CONCERN_A ? 'high'
       : draw - U >= PARASITIC_NORMAL_A ? 'elevated'
@@ -338,9 +365,14 @@ export function parkedDraw(i: ParkedDrawInput): ParkedDraw {
 function whyWide(cal: OffsetCal | null, u: { caps: Cap[]; invalidFraction: number }): string {
   const parts: string[] = [];
   if (u.caps.includes('unzeroed-current')) {
-    parts.push(cal?.zeroed === true
-      ? 'The zero temperature of this monitor\'s current channel is not known, so its zero cannot be credited.'
-      : 'This monitor\'s current channel has never been zeroed; run the zero with the vehicle cable off the busbar.');
+    // zeroTempC undefined = the caller did not pass it (the deprecated card
+    // path, assessParasitic); null = passed and not known. Only the second
+    // may say "not known" (B3.4 review): the board may well report it.
+    parts.push(cal?.zeroed !== true
+      ? 'This monitor\'s current channel has never been zeroed; run the zero with the vehicle cable off the busbar.'
+      : cal.zeroTempC === undefined
+        ? 'This view is not yet given the temperature the current channel was zeroed at, so its zero cannot be credited here.'
+        : 'The zero temperature of this monitor\'s current channel is not known, so its zero cannot be credited.');
   }
   if (u.invalidFraction > PARK_TEMP_INVALID_FRACTION) {
     parts.push('The board temperature is unknown for most of this park, so the widest temperature allowance is used.');
@@ -376,22 +408,34 @@ const truthy = (x: number | boolean | null | undefined) => x === true || x === 1
  * `fromS` (the first engine-off row) and ended at `toS` (the next engine
  * start; null = still parked). The same matching as the coulomb study
  * (analysis2/coulomb/scripts/parks.py):
- * - final: a CLOSED park read taken after the park ended (and before the next
- *   one began), whose park_seconds matches the park's length to
- *   max(120 s, 2 %); the first such read;
+ * - final: a CLOSED park read taken after the park ended and before the next
+ *   one began (`nextFromS`, the next park's first engine-off row), whose
+ *   park_seconds matches the park's length to max(120 s, 2 %); the first such
+ *   read;
  * - partial: an OPEN park read taken inside the park whose park_seconds runs
  *   back to the park's start to max(180 s, 2 %); the latest such read.
  * A final read wins. Returns the park's span on the samples' clock too.
+ *
+ * ⚠️ THE FINAL-READ SEARCH IS ALWAYS BOUNDED (B3.4 review). A closed read only
+ * says how long SOME park lasted, and parks of similar length recur: unbounded,
+ * a 10.8 h park on 733a took a read 361 h later. So:
+ * - `nextFromS` null (the next park's start is not known) gives NO final read,
+ *   only a partial one. Pass Infinity only when it is known that no later park
+ *   has begun;
+ * - and whatever the bound, the search stops at the first OPEN read of a park
+ *   that began after this one ended: from there on, a later park's totals.
  */
 export function parkReadFor(
   reads: readonly ParkRead[], fromS: number, toS: number | null, nextFromS: number | null = null,
 ): { read: ParkRead; final: boolean; park: { fromS: number; toS: number } } | null {
   const sorted = [...reads].filter((r) => finite(r.read_at)).sort((a, b) => a.read_at - b.read_at);
-  if (toS != null) {
+  if (toS != null && nextFromS != null && !Number.isNaN(nextFromS)) {
     const dur = toS - fromS;
     for (const r of sorted) {
       if (r.read_at < toS - READ_SLACK_S) continue;
-      if (nextFromS != null && r.read_at > nextFromS + READ_SLACK_S) break;
+      if (r.read_at > nextFromS + READ_SLACK_S) break;
+      // A new park has begun (open, and started after this one ended): stop.
+      if (truthy(r.park_open) && (!finite(r.park_seconds) || r.read_at - r.park_seconds > toS - READ_SLACK_S)) break;
       if (r.park_open == null || truthy(r.park_open) || !finite(r.park_seconds)) continue;
       if (Math.abs(r.park_seconds - dur) <= Math.max(FINAL_MATCH.absS, FINAL_MATCH.frac * dur)) {
         return { read: r, final: true, park: { fromS, toS: fromS + r.park_seconds } };
@@ -434,15 +478,23 @@ export interface ParasiticPoint {
   restedSeconds: number;
   /** devices.zeroed === 1 / Config.zeroed === true; unknown is false. */
   zeroed: boolean;
+  /**
+   * The reading is already raised as a sensor fault (alerts.ts's at-rest
+   * plausibility check, sensor_fault). Today's rule carries `!sensorFault`;
+   * an implausible reading (say -50 A at rest) is a broken channel, not a car
+   * "draining the battery". True gives no severity.
+   */
+  sensorFault?: boolean;
 }
 
 /**
- * Today's point rule, sign-corrected (D52): zeroed, settled, at rest, and a
- * DISCHARGE above the line. Critical above PARASITIC_ELEVATED_A, warn above
+ * Today's point rule, sign-corrected (D52): zeroed, settled, at rest, not a
+ * sensor fault (alerts.ts's `!sensorFault` gate), and a DISCHARGE above the
+ * line. B4.4 must pass `sensorFault` when it replaces the alerts.ts block. Critical above PARASITIC_ELEVATED_A, warn above
  * PARASITIC_CONCERN_A. A charging current is never a drain (no Math.abs).
  */
 export function pointRuleSeverity(p: ParasiticPoint | null | undefined): 'critical' | 'warn' | null {
-  if (!p || p.zeroed !== true || !p.atRest || !(p.restedSeconds >= MIN_QUIESCENT_S) || !finite(p.amps)) return null;
+  if (!p || p.sensorFault === true || p.zeroed !== true || !p.atRest || !(p.restedSeconds >= MIN_QUIESCENT_S) || !finite(p.amps)) return null;
   const draw = -p.amps;
   return draw > PARASITIC_ELEVATED_A ? 'critical' : draw > PARASITIC_CONCERN_A ? 'warn' : null;
 }
