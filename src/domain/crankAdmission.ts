@@ -18,12 +18,16 @@
  * boundaries so a drift shows up as a failing test rather than a silent
  * disagreement.
  *
+ * ⚠️ ONE DEPARTURE, STRICTER (SOH-1): the current must flow OUT of the
+ * battery, and a PRE_SIGN_FIX record is refused. The firmware's CrankGate
+ * still tests |i| until B4.7 fixes it there.
+ *
  * ⚠️ IT DOES NOT LOOK AT CFlag.NO_START. That bit is the genuine "the engine
  * did not catch" signal, and a real failed start - a starter pulling 50+ A
  * with the terminal sagging to 7-9 V and never catching - must still raise the
  * critical alert. Gating on the flag would remove the feature it exists for.
  */
-import type { CrankEvent } from '../device/contract';
+import { CFlag, type CrankEvent } from '../device/contract';
 
 /** Sampler.cpp kMinCrankAmps: the |I| only a starter draws (Thresholds::crankAmps). */
 export const MIN_CRANK_AMPS = 50.0;
@@ -38,11 +42,21 @@ export function isAdmissibleCrankRecord(c: CrankEvent): boolean {
   if (!(c.vMin >= MIN_CRANK_VMIN_V)) return false;
   // The firmware skips this test when v_rest is not finite; so does this.
   if (Number.isFinite(c.vRest) && c.vRest > MAX_CRANK_REST_V) return false;
-  // ⚠️ i_at_vmin, NOT i_peak, IS WHAT THE FIRMWARE GATES ON (`fabsf(i_at_vmin)`).
-  // iPeak is only the fallback for a v1 record that predates the field. A
-  // non-finite current is refused here where the firmware would let it through:
-  // a record whose dip current is unreadable is not evidence of a start.
+  // ⚠️ A RECORD FROM BEFORE THE CURRENT-SIGN FIX (PRE_SIGN_FIX) CARRIES NO
+  // CURRENT THE APP CAN SIGN (SOH-1, B3.3): it is not evidence of a start.
+  if (c.flags != null && (c.flags & CFlag.PRE_SIGN_FIX)) return false;
+  // ⚠️ i_at_vmin, NOT i_peak, IS WHAT THE FIRMWARE GATES ON. iPeak is only the
+  // fallback for a v1 record that predates the field. A non-finite current is
+  // refused here where the firmware would let it through: a record whose dip
+  // current is unreadable is not evidence of a start.
+  // ⚠️ AND A START DRAWS CURRENT OUT OF THE BATTERY (SOH-1, B3.3). This tested
+  // |i| as the firmware's CrankGate still does (`fabsf(i_at_vmin)`, data
+  // review 4.2), so 733a #79-84 - the 10-18 ground test, current pinned at the
+  // +1200 A rail INTO the battery, voltage flat - passed as six admissible
+  // cranks and could raise a "failed to start". The sign is the app's own
+  // tightening, ahead of B4.7's firmware fix: real starts lost on the data, 0
+  // (__tests__/crankQuality.test.ts).
   const i = c.iAtVmin ?? c.iPeak;
-  if (!(Math.abs(i) >= MIN_CRANK_AMPS)) return false;
+  if (!(i <= -MIN_CRANK_AMPS)) return false;
   return true;
 }

@@ -110,36 +110,78 @@ describe('state of health', () => {
   });
 });
 
-describe('end of life', () => {
-  test('a rising resistance gives a finite estimate, to the headline\'s own condemn point', () => {
-    // RE-PINNED 2026-10-01 (D3): rDead was 2 x 5.4/CCA = 18 mOhm, the
-    // superseded linear form's zero. It is now R_new / 0.65 = 5.815 mOhm at
-    // 600 CCA, where computeSoh itself says 'replace'; 10 mOhm is already
-    // past it, so the probe moved to 4 mOhm.
+describe('end of life (SOH-11: the wear trend; C29: the superseded regression kept with no number)', () => {
+  // ⚠️ RE-PINNED (B3.3, C4): the 'dr0' row extrapolated the screen's own
+  // per-crank slope (dR0PerDay) and the 'soh-regression' row a straight line
+  // through health readings. Both are superseded: the primary row is the wear
+  // trend (wearTrend.ts, day means, rested starts, newest segment), whose
+  // months the qualifier shows only as a bounded range; the regression row
+  // stays with no number (C29). The deprecated inputs are accepted and ignored.
+  const wear = (over: Partial<import('../src/domain/wearTrend').WearTrend>): import('../src/domain/wearTrend').WearTrend => ({
+    status: 'published', reason: 'Rising 10.0 ± 2.0 %/yr over 30 days of rested starts.', slopePctPerYr: 10, sePctPerYr: 2,
+    t: 5, nDays: 30, spanDays: 120, usedCovariate: false, monthsLo: 20, monthsMid: 30, monthsHi: 45,
+    atThresholdNow: false, rNowOhm: 0.005, segment: 'B', fromS: 0, ...over,
+  });
+  test('a published trend shows its middle months (in days) with its range; the condemn point is the headline\'s own', () => {
     const rDead = expectedNewResistance(600) / SOH_REPLACE_BELOW;
     expect(rDead * 1000).toBeCloseTo(5.815, 2);
+    const r = eolMethods({ wear: wear({}) });
+    expect(r[0].id).toBe('wear-trend');
+    expect(r[0].primary).toBe(true);
+    expect(r[0].value).toBeCloseTo(30 * 30.44, 6);
+    expect(r[0].qualified!.lo).toBeCloseTo(20, 6);
+    expect(r[0].qualified!.hi).toBeCloseTo(45, 6);
+  });
+  test('an open or very wide range is withheld; a refused trend gives no number and says why', () => {
+    expect(eolMethods({ wear: wear({ monthsHi: Infinity }) })[0].value).toBeNull();
+    expect(eolMethods({ wear: wear({ monthsLo: 2, monthsHi: 60 }) })[0].value).toBeNull(); // 30 to 1
+    const refused = eolMethods({ wear: wear({ status: 'span', reason: '16 days of rested starts: a real slope needs 90.', monthsMid: null }) });
+    expect(refused[0].value).toBeNull();
+    expect(refused[0].caveat).toMatch(/90/);
+  });
+  test('the deprecated screen inputs are ignored: a "rising" dR0PerDay alone gives nothing', () => {
     const r = eolMethods({ dR0PerDay: 1e-5, r0At25: 0.004, ratedCca: 600, sohHistory: [] });
-    expect(r[0].value).toBeCloseTo((rDead - 0.004) / 1e-5, 0);
-    expect(eolMethods({ dR0PerDay: 1e-5, r0At25: 0.010, ratedCca: 600, sohHistory: [] })[0].value).toBe(0);
+    expect(r.map((x) => x.value)).toEqual([null, null]);
   });
-  test('a flat trend gives NO estimate rather than infinity', () => {
-    const r = eolMethods({ dR0PerDay: 0, r0At25: 0.010, ratedCca: 600, sohHistory: [] });
-    expect(r[0].value).toBeNull();
-  });
-  test('an improving battery gives no estimate either', () => {
-    const r = eolMethods({ dR0PerDay: -1e-6, r0At25: 0.010, ratedCca: 600, sohHistory: [] });
-    expect(r[0].value).toBeNull();
-  });
-  test('the regression refuses a span too short to have a slope', () => {
-    const day = 86400;
-    const hist = [0, 1, 2].map((d) => ({ t: d * day, soh: 90 - d }));
-    const r = eolMethods({ dR0PerDay: null, r0At25: null, ratedCca: null, sohHistory: hist });
-    expect(r[1].value).toBeNull();
-  });
-  test('and accepts one with months behind it', () => {
+  test('C29: the superseded per-crank regression stays as a row, with no number, saying why', () => {
     const day = 86400;
     const hist = [0, 60, 120].map((d) => ({ t: d * day, soh: 100 - d * 0.1 }));
-    const r = eolMethods({ dR0PerDay: null, r0At25: null, ratedCca: null, sohHistory: hist });
-    expect(r[1].value).toBeGreaterThan(0);
+    const r = eolMethods({ wear: wear({}), sohHistory: hist });
+    const reg = r.find((x) => x.id === 'soh-regression')!;
+    expect(reg.value).toBeNull();
+    expect(reg.basis).toBe('superseded: per-crank OLS across capture breaks - refused (not robust)');
+  });
+});
+
+describe('SOH-14: one resistance - with the crank in hand every row reads internalResistance with CDR R25', () => {
+  const crank = { vRest: 12.6, vMin: 8.4, iPeak: -900, iAtVmin: -800, rInt: 0.00530, tempC: 30 };
+  test('the primary row equals the headline formula on internalResistance; the board\'s r_int is its own row', () => {
+    const r = sohMethods({ crank, r0At25: 0.009, r0At25Cdr: 0.009, ratedCca: 640, measuredCca: null });
+    const rApp = (12.6 - 8.4) / 800;
+    expect(by(r, 'r0-endpoint').value).toBeCloseTo((expectedNewResistance(640) / resistanceAt25C_Cdr(rApp, 30)) * 100, 9);
+    expect(by(r, 'board-rint').value).toBeCloseTo(5.30, 9);
+    expect(by(r, 'board-rint').label).toBe('Board’s dV/dI (subtracts the pre-crank current)');
+  });
+  test('a crank with a frozen temperature has no normalised rows', () => {
+    const r = sohMethods({ crank: { ...crank, tempFrozen: true }, r0At25: null, ratedCca: 640, measuredCca: null });
+    expect(by(r, 'r0-endpoint').value).toBeNull();
+    expect(by(r, 'r0-endpoint-arrhenius').value).toBeNull();
+  });
+  test('SOH-7 / SOH-9 rows: the three headline sets with their intervals, and the relative change', () => {
+    const cs = Array.from({ length: 6 }, (_, i) => ({
+      seq: i + 1, uptimeMs: 0, epochS: 1_790_000_000 + i * 3600, vRest: 12.6, vMin: 12.6 - 250 * 0.0040, iPeak: -250, durationMs: 600,
+      rInt: 0.004, ccaEst: 0, tempC: 25, sampleCount: 0, flags: 0x04, bucketMs: null, prePoints: 0, vMax: null, iMax: null,
+      iAtVmin: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null, restClass: 'rested' as const, captureRev: 3,
+    }));
+    const s = computeSoh({ cranks: cs.reverse(), ratedCca: 640, chemistry: Chemistry.Flooded });
+    const r = sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: s.subsets, changeSinceStart: null });
+    expect(by(r, 'soh-rested').label).toBe('Overnight starts (8 h or more, the headline)');
+    expect(by(r, 'soh-all').label).toBe('All measurement-grade starts');
+    expect(by(r, 'soh-restarts').label).toBe('Restarts within 8 h');
+    expect(by(r, 'soh-rested').value).toBeCloseTo(s.subsets.rested.soh! * 100, 9);
+    expect(by(r, 'soh-rested').qualified).toBeDefined();
+    expect(by(r, 'soh-restarts').value).toBeNull();
+    expect(by(r, 'soh-change').label).toMatch(/relative, not health/);
+    expect(by(r, 'soh-change').value).toBeNull();
   });
 });

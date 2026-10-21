@@ -111,8 +111,13 @@ describe('the fleet list is the surface that was missing this', () => {
     // crank-anchor read between the anchor and the guard.
     // RE-ANCHORED (data review 2026-10-20): the headline's crank read is now
     // wrapped in markFrozenTemps, so the anchor is the listCranks call inside it.
-    const fleet = src.slice(src.indexOf('await DB.listCranks(device.device_id, HEADLINE_CRANK_WINDOW'));
-    const block = fleet.slice(0, 6000);
+    // RE-ANCHORED (B3.3): fleetHealth no longer reads the newest 30 cranks
+    // (the headline is the battery's cranks of the last 45 days), so the
+    // anchor is the stored-row read it has always made, and the window grew
+    // with the crank marking B3.3 added between it and the seed (8000).
+    const fleet = src.slice(src.indexOf('const ocv = await DB.listOcv(device.device_id, 0, 50);'));
+    expect(fleet.length).toBeGreaterThan(0);
+    const block = fleet.slice(0, 8000);
     expect(block).toMatch(/if \(!socState\)/);
     expect(block).toMatch(/DB\.listOcv/);
     // ⚠️ RE-PINNED (lead amendment B15): the inline MAX_OCV_SEED_AGE_S guard

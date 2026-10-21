@@ -123,7 +123,7 @@ import {
 } from '../src/device/contract';
 import {
   computeSoh, HEADLINE_CRANK_WINDOW, isMeasurementGrade, measurementRefusal, notAStart, qualifiedRestedAnchors,
-  restedVoltsBefore, seedSocFromLiveEstimator, seedSocFromOcv, type RestedAnchor, type SocState, type SohResult,
+  restedAnchorBefore, seedSocFromLiveEstimator, seedSocFromOcv, type RestedAnchor, type SocState, type SohResult,
 } from '../src/domain/estimation';
 import { crc16, decodeRawState } from '../src/device/codec';
 import { isAdmissibleCrankRecord } from '../src/domain/crankAdmission';
@@ -588,13 +588,17 @@ const GATE_INPUT_VECTORS: Record<string, { c: CrankEvent; rows: RowSpec[]; batte
  * gate, so whichever condition is dropped lets the crank through.
  */
 const R3_CRANK_S = NOW;
-function r3Log(spec: { quietS: number; endsBeforeCrankS: number; engineAfterS?: number }): MockRow[] {
+function r3Log(spec: { quietS: number; endsBeforeCrankS: number; engineAfterS?: number; workingSensor?: boolean }): MockRow[] {
   const out: MockRow[] = [];
   const quietEnd = R3_CRANK_S - spec.endsBeforeCrankS - (spec.engineAfterS ?? 0);
   const quietStart = quietEnd - spec.quietS;
-  for (let t = quietStart - 600; t < quietStart; t += 60) out.push({ epoch_s: t, volts: 14.2, amps: 15, temp_c: 20 });
+  // workingSensor (B3.3): the temperature steps one LSB every 10 min. A flat 20.00 °C for 8 h is a stuck
+  // sensor under B1.6's parked rule, and SOH-5 converts the anchor at its own temperature, so a flat log's
+  // anchor no longer lifts the crank (the original control is now refused - a tightening).
+  const tempAt = (t: number) => (spec.workingSensor ? 20 + (Math.floor(t / 600) % 2) * 0.0625 : 20);
+  for (let t = quietStart - 600; t < quietStart; t += 60) out.push({ epoch_s: t, volts: 14.2, amps: 15, temp_c: tempAt(t) });
   for (let t = quietStart; t <= quietEnd; t += 60) {
-    out.push({ epoch_s: t, volts: Math.round((12.70 + 0.05 * Math.exp(-(t - quietStart) / 3600)) * 1e4) / 1e4, amps: -0.02, temp_c: 20 });
+    out.push({ epoch_s: t, volts: Math.round((12.70 + 0.05 * Math.exp(-(t - quietStart) / 3600)) * 1e4) / 1e4, amps: -0.02, temp_c: tempAt(t) });
   }
   if (spec.engineAfterS) {
     for (let t = quietEnd + 60; t <= quietEnd + spec.engineAfterS; t += 60) out.push({ epoch_s: t, volts: 14.2, amps: 15, temp_c: 20 });
@@ -610,12 +614,15 @@ const R3_VECTORS: Record<string, MockRow[]> = {
   'r3-rest-3.5h-not-direct': r3Log({ quietS: 3.5 * 3600, endsBeforeCrankS: 60 }),
   // An 8 h rest closed by the engine 30 min before the crank: not the rest the crank ended (ongoing).
   'r3-rest-ended-by-engine': r3Log({ quietS: 8 * 3600, endsBeforeCrankS: 20 * 60, engineAfterS: 10 * 60 }),
+  // B3.3 construction control, NOT pinned: the same 8 h rest with a working temperature sensor. Lifted today
+  // (its anchor at 8 h less settlingBoundV(8) = 100 mV is still far over the gate).
+  'r3-control-8h-60s-working-sensor': r3Log({ quietS: 8 * 3600, endsBeforeCrankS: 60, workingSensor: true }),
 };
-const R3_CONTROL = 'r3-control-8h-60s';
+const R3_CONTROL = 'r3-control-8h-60s-working-sensor';
 const r3Crank = (i: number) => crank({ seq: 1000 + i, vRest: 12.0, epochS: R3_CRANK_S });
 for (const [id, log] of Object.entries(R3_VECTORS)) mockLogs[`r3:${id}`] = log;
 const gateWithRows = (g: (typeof GATE_INPUT_VECTORS)[string]) =>
-  measurementRefusal(g.c, Chemistry.Flooded, restedVoltsBefore(qualifiedRestedAnchors(g.rows.map(resolveRow), g.batteryStartS ?? null), g.c.epochS));
+  measurementRefusal(g.c, Chemistry.Flooded, restedAnchorBefore(qualifiedRestedAnchors(g.rows.map(resolveRow), g.batteryStartS ?? null), g.c.epochS));
 
 /* ---- real-data vectors (in-sample regression pins) */
 
@@ -663,9 +670,12 @@ const anchorsOf = (dev: string): RestedAnchor[] => {
   if (!live) throw new Error(`live R3 anchors for ${dev} were not computed`);
   return [...pinnedAnchorsOf(dev), ...live];
 };
-const crankGate = (v: VecCrank) => measurementRefusal(vecCrank(v), v.chemistry, restedVoltsBefore(anchorsOf(v.device), v.epochS));
+// B3.3 (SOH-5, C3): every gate call passes the WHOLE anchor (restedAnchorBefore), as the app's call sites
+// do; the deprecated volts-only restedVoltsBefore is never converted and would pin a stricter path the app
+// no longer takes.
+const crankGate = (v: VecCrank) => measurementRefusal(vecCrank(v), v.chemistry, restedAnchorBefore(anchorsOf(v.device), v.epochS));
 /** isMeasurementGrade, the predicate computeSoh and the screens call, on the same anchors. */
-const crankGrade = (v: VecCrank) => isMeasurementGrade(vecCrank(v), v.chemistry, restedVoltsBefore(anchorsOf(v.device), v.epochS));
+const crankGrade = (v: VecCrank) => isMeasurementGrade(vecCrank(v), v.chemistry, restedAnchorBefore(anchorsOf(v.device), v.epochS));
 /**
  * computeSoh on one record, as refreshFleet calls it (restedOcv = the stored
  * and pre-crank anchors, a rating, no baseline), ten minutes after the crank:
@@ -847,7 +857,7 @@ async function precomputeAsync(): Promise<void> {
   for (const id of Object.keys(R3_VECTORS)) {
     const c = r3Crank(i++);
     const anchors = await preCrankLogAnchors(`r3:${id}`, [c], Chemistry.Flooded, [], Infinity);
-    r3.push({ id, accepted: measurementRefusal(c, Chemistry.Flooded, restedVoltsBefore(anchors, c.epochS)) == null });
+    r3.push({ id, accepted: measurementRefusal(c, Chemistry.Flooded, restedAnchorBefore(anchors, c.epochS)) == null });
   }
   ASYNC.r3 = r3;
   // The frozen-temperature detector's WRAPPER (lib/tempHealth markFrozenTemps:

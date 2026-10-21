@@ -22,6 +22,7 @@ import {
   annotationId, annotationProblem, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
 } from '../../domain/dataQuality';
 import { detectAbsent } from './detectAbsent';
+import { detectCapture } from './detectCapture';
 import { detectBootBurst } from './detectBootBurst';
 import { detectCalibrationChange } from './detectCalibrationChange';
 import { FROZEN_LOOKBACK_S, detectFrozen } from './detectFrozen';
@@ -55,6 +56,7 @@ export const DQ_DETECTORS: ReadonlyArray<RegisteredDetector> = [
   { name: 'detectAbsent', run: detectAbsent },
   { name: 'detectCalibrationChange', run: detectCalibrationChange },
   { name: 'detectFrozen', run: detectFrozen, lookbackS: FROZEN_LOOKBACK_S },
+  { name: 'detectCapture', run: detectCapture },
 ];
 
 /** How far before the judged window samples are loaded: the longest any registered detector asks for. */

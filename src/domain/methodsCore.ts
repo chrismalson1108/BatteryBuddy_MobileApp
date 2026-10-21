@@ -5,6 +5,7 @@
  */
 
 import type { CdrWorkings } from './ocvFit';
+import type { Qualified } from './qualifier';
 
 export interface MethodResult {
   id: string;
@@ -23,6 +24,13 @@ export interface MethodResult {
    * did. Inputs shown for diagnosis - never a value of their own.
    */
   cdr?: CdrWorkings;
+  /**
+   * SEAM (B3.3, ahead of B3.1 which owns this file and adds the same two
+   * fields): the row's Qualified figure, when it has a range.
+   */
+  qualified?: Qualified;
+  /** SEAM (B3.1): a value shown for diagnosis but not used, and why. */
+  shownNotUsed?: { volts: number; reason: string };
 }
 
 export function fmtAge(s: number): string {

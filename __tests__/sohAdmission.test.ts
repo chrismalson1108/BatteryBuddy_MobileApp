@@ -10,7 +10,7 @@
  */
 import {
   isMeasurementGrade, measurementRefusal, MIN_SOC_FOR_SOH, computeSoh, internalResistance,
-  resistanceAt25C_Cdr, ccaFromResistance, baselineFromCranks, restedVoltsBefore,
+  resistanceAt25C_Cdr, ccaFromResistance, baselineFromCranks, restedVoltsBefore, restedAnchorBefore,
 } from '../src/domain/estimation';
 import { Chemistry, CFlag } from '../src/device/contract';
 
@@ -103,7 +103,8 @@ describe('Array.filter passes the index, which this signature survives', () => {
   });
 
   it('baselineFromCranks grades against the chemistry it is given', () => {
-    const five = Array.from({ length: 5 }, (_, i) => ({ ...crank(12.43, { tempC: 36.1 }), seq: i + 1, iAtVmin: -570 }));
+    // SOH-9 (B3.3): a baseline reads rested starts of one known capture segment, so they are marked so.
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...crank(12.43, { tempC: 36.1 }), seq: i + 1, iAtVmin: -570, restClass: 'rested', captureRev: 3 }));
     expect(baselineFromCranks(five, Chemistry.Flooded)).not.toBeNull();
     expect(baselineFromCranks(five, Chemistry.AGM)).toBeNull();
   });
@@ -147,12 +148,24 @@ describe('R3: the gate reads the last TRUE rest, not a loaded vRest (field data 
     expect(r).toEqual({ reason: 'below-soc-gate', socPct: 70 });
   });
 
+  // ⚠️ RE-PINNED (B3.3, SOH-5 / C3 / C4): the gate converts the anchor at its
+  // OWN temperature and the crank's, less the settling bound at its rest
+  // clock - so the anchor must carry both. The real log reading before #35
+  // was 12.546 V after 14.9 h parked at about 27 °C (B3.3 probe on the 733a
+  // fixture; settling bound 0 past 12 h). A bare volts value (the deprecated
+  // restedVoltsBefore) has no temperature and lifts nothing: the strict
+  // direction, pinned below.
+  const real35 = { epochS: 1_790_000_000 - 1000, volts: 12.546, tempC: 27.2, restedS: 53645 };
+
   it('admitted once the last true rest is known (the fix)', () => {
-    const lastRested = restedVoltsBefore(
-      [{ epochS: 1_790_000_000 - 1000, volts: 12.546 }], morningCrank.epochS,
-    );
+    const lastRested = restedAnchorBefore([real35], morningCrank.epochS);
     expect(isMeasurementGrade(morningCrank, Chemistry.Flooded, lastRested)).toBe(true);
     expect(measurementRefusal(morningCrank, Chemistry.Flooded, lastRested)).toBeNull();
+    // The bare volts value of the same reading (C4 wrapper) is never converted.
+    expect(measurementRefusal(morningCrank, Chemistry.Flooded, restedVoltsBefore([real35], morningCrank.epochS))?.reason).toBe('below-soc-gate');
+    // Without its temperature, or 4 h into its rest (bound 212 mV), it does not lift the crank either.
+    expect(isMeasurementGrade(morningCrank, Chemistry.Flooded, restedAnchorBefore([{ ...real35, tempC: null }], morningCrank.epochS))).toBe(false);
+    expect(isMeasurementGrade(morningCrank, Chemistry.Flooded, restedAnchorBefore([{ ...real35, restedS: 4 * 3600 }], morningCrank.epochS))).toBe(false);
   });
 
   it('a STALE anchor lower than vRest is never preferred - never guesses worse than the crank itself says', () => {
@@ -161,8 +174,8 @@ describe('R3: the gate reads the last TRUE rest, not a loaded vRest (field data 
   });
 
   it('computeSoh and baselineFromCranks admit it when given the same anchors', () => {
-    const anchors = [{ epochS: morningCrank.epochS - 1000, volts: 12.546 }];
-    const five = Array.from({ length: 5 }, (_, i) => ({ ...morningCrank, seq: i + 1 }));
+    const anchors = [real35];
+    const five = Array.from({ length: 5 }, (_, i) => ({ ...morningCrank, seq: i + 1, restClass: 'rested', captureRev: 3 }));
     expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.Flooded }).cranksUsable).toBe(0);
     expect(computeSoh({ cranks: five, ratedCca: 625, chemistry: Chemistry.Flooded, restedOcv: anchors }).cranksUsable).toBe(5);
     expect(baselineFromCranks(five, Chemistry.Flooded)).toBeNull();

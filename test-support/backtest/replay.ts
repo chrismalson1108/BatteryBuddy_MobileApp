@@ -39,6 +39,14 @@
  * temperature validity: no annotations, no live gate, no tempValid on any step, pick or reading, and the
  * frozen-crank check is the engine rule alone - exactly the replay as it stood before B1.6 (6b9c56b).
  *
+ * ⚠️ B3.3 (ALG-SOH) CHANGED fleetHealth, AND THE MIRROR FOLLOWS IT WHEN ITS ENTRY POINTS EXIST
+ * (headlineEntries(), all or nothing, through adapters like B1.6's): the battery's own cranks
+ * (listCranksForBattery: strict attribution), every one marked - tempFrozen, then dqKinds, the pre-crank
+ * temperature, restClass and captureRev as lib/tempHealth.ts markCrankContext marks them - the anchors
+ * carrying markFrozenAnchors' verdict, the 45-day headlineWindow, rated_cca as it is, and the SoC gate asked
+ * with restedAnchorBefore. On a checkout without them (baseline mode on main) it mirrors that checkout's
+ * fleetHealth / refreshFleet exactly as before (the 30-crank window, restedVoltsBefore, ?? 600).
+ *
  * ⚠️ THE VIEW HOLDS THE KEPT ROWS ONLY (harnessRows). The phone also stored rows the fixture marks not
  * kept - on 733a the 227 INTERLEAVED rows of the old stream - and replayAt leaves them out. That is a small
  * departure from "what the phone held"; the B2.2 replay pins reproduce exactly without them.
@@ -47,7 +55,7 @@ import { CHARGING_VOLTS, type Chemistry, type CrankEvent } from '../../src/devic
 import {
   HEADLINE_CRANK_WINDOW, chargeFigure, computeSoh, initialSocState, measurementRefusal, provisionalSoh,
   qualifiedRestedAnchors, restedOcvForDisplay, restedVoltsBefore, seedSocFromOcv, stepSoc,
-  type ChargeFigure, type ProvisionalSoh, type RestedAnchor, type SocState, type SocStepInput, type SohResult,
+  type ChargeFigure, type GradedCrank, type ProvisionalSoh, type RestedAnchor, type SocState, type SocStepInput, type SohResult,
 } from '../../src/domain/estimation';
 // Type-only: erased by babel, so main 5fb267f (no dataQuality.ts) still loads this file. The values come
 // through tempValidityEntries() below.
@@ -231,6 +239,65 @@ export function tempValidityEntries(): TempValidityEntries | null {
   return tvCache;
 }
 
+/* ------------------------------------------------- B3.3's headline entry points */
+
+type SohMod = typeof import('../../src/domain/sohEstimation');
+type RcMod = typeof import('../../src/domain/restClass');
+type FwMod = typeof import('../../src/domain/firmwareTimeline');
+
+/** B3.3's entry points (ALG-SOH), reached at run time: main 5fb267f has none of them. */
+export interface HeadlineEntries {
+  headlineWindow: SohMod['headlineWindow'];
+  restedAnchorBefore: SohMod['restedAnchorBefore'];
+  dqKindsAt: SohMod['dqKindsAt'];
+  preCrankTemp: SohMod['preCrankTemp'];
+  restedStart: RcMod['restedStart'];
+  timeFaultsOf: RcMod['timeFaultsOf'];
+  firmwareTimeline: FwMod['firmwareTimeline'];
+  captureRevFor: FwMod['captureRevFor'];
+}
+
+let heCache: HeadlineEntries | null | undefined;
+
+/** As tempValidityEntries: null only in baseline mode on a checkout without B3.3; a partial set counts as none. */
+export function headlineEntries(): HeadlineEntries | null {
+  if (heCache !== undefined) return heCache;
+  const E = 'src/domain/estimation';
+  const RC = 'src/domain/restClass';
+  const FW = 'src/domain/firmwareTimeline';
+  const W = 'replay (B3.3 headline)';
+  const got = {
+    headlineWindow: need<SohMod['headlineWindow']>(E, 'headlineWindow', W),
+    restedAnchorBefore: need<SohMod['restedAnchorBefore']>(E, 'restedAnchorBefore', W),
+    dqKindsAt: need<SohMod['dqKindsAt']>(E, 'dqKindsAt', W),
+    preCrankTemp: need<SohMod['preCrankTemp']>(E, 'preCrankTemp', W),
+    restedStart: need<RcMod['restedStart']>(RC, 'restedStart', W),
+    timeFaultsOf: need<RcMod['timeFaultsOf']>(RC, 'timeFaultsOf', W),
+    firmwareTimeline: need<FwMod['firmwareTimeline']>(FW, 'firmwareTimeline', W),
+    captureRevFor: need<FwMod['captureRevFor']>(FW, 'captureRevFor', W),
+  };
+  heCache = Object.values(got).every((v) => v != null) ? (got as HeadlineEntries) : null;
+  return heCache;
+}
+
+/** db rollupAndPrune's hourly summary with the current envelope (restClass's rollup fallback). */
+export function restHoursOf(rows: readonly HarnessRow[]): { hour_s: number; v_max: number; a_min: number | null; a_max: number | null; n: number }[] {
+  const by = new Map<number, { hour_s: number; v_max: number; a_min: number | null; a_max: number | null; n: number }>();
+  for (const r of rows) {
+    if (!(r.volts >= MIN_PLAUSIBLE_VOLTS)) continue;
+    const h = Math.floor(r.epoch_s / 3600) * 3600;
+    const b = by.get(h) ?? { hour_s: h, v_max: -Infinity, a_min: null, a_max: null, n: 0 };
+    b.v_max = Math.max(b.v_max, r.volts);
+    if (Number.isFinite(r.amps)) {
+      b.a_min = b.a_min == null ? r.amps : Math.min(b.a_min, r.amps);
+      b.a_max = b.a_max == null ? r.amps : Math.max(b.a_max, r.amps);
+    }
+    b.n++;
+    by.set(h, b);
+  }
+  return [...by.values()].sort((a, b) => a.hour_s - b.hour_s);
+}
+
 const tempRowsOf = (rows: readonly HarnessRow[]): TempRow[] => rows.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
 
 /**
@@ -381,6 +448,17 @@ function markFrozen(view: PhoneView, device: string, cranks: CrankEvent[], verdi
   return cranks.map((c) => (annotated(c) || v.get(key(c)) ? { ...c, tempFrozen: true } : c));
 }
 
+/** lib/tempHealth.ts markFrozenAnchors over a view (the anchors' B1.6 verdict, which SOH-5's gate reads). */
+function markFrozenAnchorsView(view: PhoneView, device: string, anchors: RestedAnchor[], verdicts: Map<string, boolean>, anns: readonly DqAnnotation[]): RestedAnchor[] {
+  const key = (x: RestedAnchor) => `${device}:a:${x.epochS}:${x.tempC}`;
+  const annotated = (x: RestedAnchor) => inTempFault(anns, device, x.epochS);
+  const probes = anchors
+    .filter((x) => x.tempC != null && Number.isFinite(x.tempC) && Number.isFinite(x.epochS) && !annotated(x))
+    .map((x) => ({ key: key(x), epochS: x.epochS, tempC: x.tempC! }));
+  const v = judgeFrozen(view, probes, verdicts);
+  return anchors.map((x) => (annotated(x) || v.get(key(x)) ? { ...x, tempFrozen: true } : x));
+}
+
 /* ------------------------------------------------- preCrankLogAnchors, over a view */
 
 /** lib/crankAnchors.ts preCrankLogAnchors, with its two session caches passed in. */
@@ -396,11 +474,16 @@ function preCrankAnchors(
     const hit = cache.get(key);
     if (hit) { out.push(hit); continue; }
     if (gone.has(key)) continue;
-    if (measurementRefusal(c, chem, restedVoltsBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
+    const he = headlineEntries();
+    const anchor = he ? he.restedAnchorBefore(have, c.epochS) : restedVoltsBefore(have, c.epochS);
+    if (measurementRefusal(c, chem, anchor)?.reason !== 'below-soc-gate') continue;
     const log = sliceRows(view.log, c.epochS - 26 * 3600, c.epochS - 1);
     const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
     if (r) {
-      const a: RestedAnchor = { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS } : {}) };
+      // B3.3 (crankAnchors.ts): the anchor carries its rest clock and temperature verdict.
+      const a: RestedAnchor = he
+        ? { epochS: r.atS, volts: r.volts, tempValid: r.tempC != null, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS, clockS: r.restedS } : {}) }
+        : { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS } : {}) };
       cache.set(key, a);
       out.push(a);
     } else if (c.epochS < logFloorS) {
@@ -420,6 +503,9 @@ export interface SohReplayPoint {
   anchors: number;
   /** Headline-window cranks the frozen check marked. */
   frozenMarked: number;
+  /** B3.3 mirror only: every battery crank as fleetHealth marked it at this point (newest first), and the anchors. */
+  marked?: GradedCrank[];
+  crankAnchors?: RestedAnchor[];
 }
 
 export interface SohReplayOpts {
@@ -452,9 +538,15 @@ export function replaySohAtEachCrank(fx: Fixture, opts: SohReplayOpts = {}): Soh
     .filter((c) => crankTime(c) != null && mine(c))
     .sort((a, b) => (crankTime(a)! - crankTime(b)!) || (a.seq - b.seq));
   const out: SohReplayPoint[] = [];
+  const he = headlineEntries();
+  const restVerdicts = new Map<string, string>();
   for (const k of order) {
     if (opts.untilSeq != null && k.seq > opts.untilSeq) break;
     const tS = crankTime(k)!;
+    if (he) {
+      out.push(sohPointB33(fx, tS, k.seq, he, opts, verdicts, anchorCache, anchorGone, restVerdicts));
+      continue;
+    }
     const view = replayAt(fx, tS);
     const listed = view.cranks.filter(mine).map(asAppCrank);
     const headWindow = listed.slice(0, HEADLINE_CRANK_WINDOW);
@@ -478,6 +570,63 @@ export function replaySohAtEachCrank(fx: Fixture, opts: SohReplayOpts = {}): Soh
     });
   }
   return out;
+}
+
+/**
+ * One refresh of the B3.3 fleetHealth, over the view at tS (see the header). Mirrors vehicleHealth line for
+ * line: anchors (stored + R3 log, marked), the battery's cranks marked (frozen, then context), the 45-day
+ * headline window, computeSoh and provisionalSoh with rated_cca as it is.
+ */
+function sohPointB33(
+  fx: Fixture, tS: number, seq: number, he: HeadlineEntries, opts: SohReplayOpts,
+  verdicts: Map<string, boolean>, anchorCache: Map<string, RestedAnchor>, anchorGone: Set<string>, restVerdicts: Map<string, string>,
+): SohReplayPoint {
+  const device = fx.header.device;
+  const battery = fx.header.battery;
+  const chem = battery.chemistry;
+  const view = replayAt(fx, tS);
+  const anns = viewAnnotations(fx, tS);
+  const ocv = view.stored.slice(0, FLEET_OCV_ROWS);
+  const restedOcv = qualifiedRestedAnchors(ocv, opts.batteryStartS ?? null);
+  // DB.listCranksForBattery(device, battery, 100000): strictly this battery's; the R3 pass reads all of them.
+  const all = view.cranks.filter((c) => c.batteryId === battery.id).map(asAppCrank);
+  const crankAnchors = markFrozenAnchorsView(view, device,
+    [...restedOcv, ...preCrankAnchors(view, device, all, chem, restedOcv, anchorCache, anchorGone, Infinity)], verdicts, anns);
+  const frozen = opts.frozenCheck === false ? all : markFrozen(view, device, all, verdicts, anns);
+  const timeline = he.firmwareTimeline(device);
+  const hours = restHoursOf(view.history);
+  const timeFaults = he.timeFaultsOf(anns, device);
+  const deviceCranks = view.cranks.map((c) => ({ seq: c.seq, epochS: crankTime(c) }));
+  const marked: GradedCrank[] = frozen.map((c) => {
+    const pt = he.preCrankTemp(view.log, c.epochS!);
+    const key = `${device}:${c.seq}:${c.epochS}`;
+    let rc = restVerdicts.get(key) as GradedCrank['restClass'] | undefined;
+    if (!rc) {
+      rc = he.restedStart(c, view.log, { cranks: deviceCranks, hours, timeFaults });
+      if (rc !== 'unknown') restVerdicts.set(key, rc);
+    }
+    return {
+      ...c, dqKinds: he.dqKindsAt(anns, device, c.epochS), captureRev: he.captureRevFor(c, timeline).rev,
+      preTempMedianC: pt.medianC, preTempRows: pt.n, restClass: rc,
+    };
+  });
+  const cranks = he.headlineWindow(marked, tS);
+  const sohInput = {
+    cranks,
+    ratedCca: battery.rated_cca,
+    chemistry: chem,
+    baselineResistance: opts.baselineResistance ?? null,
+    installedAt: battery.installed_at,
+    restedOcv: crankAnchors,
+    now: tS,
+    ratedAh: battery.rated_ah,
+    deviceId: device,
+  };
+  const soh = computeSoh(sohInput);
+  return {
+    seq, tS, soh, provisional: provisionalSoh(sohInput, soh),
+    anchors: crankAnchors.length, frozenMarked: cranks.filter((c) => c.tempFrozen).length, marked, crankAnchors,
+  };
 }
 
 /* ------------------------------------------------- the charge figure, hourly */

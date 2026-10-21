@@ -341,7 +341,10 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   /* ---------------------------- health ---------------------------- */
   if (ctx.soh && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4) {
     const pct = Math.round(ctx.soh.soh * 100);
-    if (ctx.soh.soh < SOH_REPLACE_BELOW) {
+    // D12 (B3.3, a tightening kept minimal for B4.4 to restate): a precision
+    // interval that reaches the replace line ('threshold') or sits under it
+    // raises soh_replace, beside today's point rule (D51: never rarer).
+    if (ctx.soh.soh < SOH_REPLACE_BELOW || ctx.soh.band === 'threshold' || ctx.soh.band === 'replace') {
       out.push({
         kind: 'soh_replace',
         severity: 'critical',

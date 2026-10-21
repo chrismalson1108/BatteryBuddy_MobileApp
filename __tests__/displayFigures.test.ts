@@ -6,7 +6,7 @@
  * SAMPLES_LOST gate change.
  */
 import {
-  CFLAG_SAMPLES_LOST, chargeFigure, computeSoh, initialSocState, provisionalSoh, socQuality,
+  CFLAG_SAMPLES_LOST, chargeFigure, computeSoh, expectedNewResistance, initialSocState, provisionalSoh, socQuality,
   CHARGE_VOLTAGE_MAX_AGE_S, MIN_CRANKS_FOR_A_BAND,
 } from '../src/domain/estimation';
 import { CFlag, Chemistry, type CrankEvent } from '../src/device/contract';
@@ -51,7 +51,12 @@ describe('provisionalSoh: a figure to show when there is no band', () => {
     const p = provisionalSoh(falconInput, soh)!;
     expect(p).not.toBeNull();
     expect(Math.round(p.soh * 100)).toBe(38);
-    expect(p.reason).toBe('tested at ~25% charge; reads low below 70%');
+    // ⚠️ RE-PINNED (B3.3, C18 / D53): the caption says it is not a health
+    // measurement, the figure is capped Rough with a one-sided term for the
+    // charge effect, and NO rank interval is shown (the narrow range would
+    // hide the largest error: R read at ~25 % charge is inflated).
+    expect(p.reason).toBe('measured at about 25 % charge - not a health measurement; charge and re-test');
+    expect([p.lo, p.hi, p.q?.tier, p.source]).toEqual([null, null, 'rough', 'soft']);
   });
 
   test('one or two usable starts: computeSoh\'s own median, "N of 3 starts needed"', () => {
@@ -60,7 +65,10 @@ describe('provisionalSoh: a figure to show when there is no band', () => {
     const soh = computeSoh(input);
     expect(soh.band).toBe('unknown');
     const p = provisionalSoh(input, soh)!;
-    expect(p.soh).toBe(soh.soh);
+    // B3.3 (C2): computeSoh carries NaN, not a figure, without a band; the
+    // provisional figure is the same median, against the same reference.
+    expect(Number.isNaN(soh.soh)).toBe(true);
+    expect(p.soh).toBeCloseTo(Math.min(1, expectedNewResistance(625, Chemistry.Flooded) / soh.resistance!), 12);
     expect(p.reason).toBe(`2 of ${MIN_CRANKS_FOR_A_BAND} starts needed`);
   });
 
