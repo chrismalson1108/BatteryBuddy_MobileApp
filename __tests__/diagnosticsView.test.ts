@@ -18,7 +18,10 @@ import {
   parseLocalDateTime, rinJumpLine, setupChangeAnnotation, tempReferenceFromInput, zeroHoldLine, zeroRefusal,
   boardHoldsZero, fmtLocalAndUtc, fmtLocalDateTimeExact, replaceReferencePrompt, sameMomentReference, setupChangeText,
   SETUP_KINDS, ZERO_REFUSAL_HEAD, type ZeroGateInput,
+  calibratedText, invalidStretchSince, netChargeCaveatText,
 } from '../src/domain/diagnosticsView';
+import { currentCaveat, zeroDriftCaveat } from '../src/domain/currentCaveat';
+import { unavailableSince } from '../src/lib/tempHealth';
 import { TIER_ORDER } from '../src/domain/qualifier';
 import { fakeConfig } from '../test-utils/fakeTransport';
 
@@ -65,11 +68,16 @@ describe('TEM-7: calibration rows, in all three states', () => {
     expect(t).not.toMatch(/verified against/);
   });
 
-  test('0.34, nothing set: itc off, shunt assumed, self-current not measured', () => {
+  test('0.34, nothing set: itc off, shunt assumed, self-current not set', () => {
     const t = text(fakeConfig({ itcCountsPerC: 0, shuntVerified: false, zeroForced: false, selfCurrentSet: false }));
     expect(t).toContain('Current tempco (itc): off');
     expect(t).toContain('Shunt: 100 µΩ, assumed - not checked against a reference meter');
-    expect(t).toContain('Self-current: not measured');
+    // B4.3 review round 2 (C15): SELF_CURRENT_SET needs a `cal self` value AND --bypass, so a clear flag may
+    // still have a measured value behind it - "not set", with both causes, never a flat "not measured".
+    expect(t).toContain('Self-current: not set (not measured, or its path around the shunt not confirmed: P7) - not subtracted');
+    expect(t).not.toMatch(/Self-current: not measured/);
+    expect(t).toContain('Calibrated: no stamp (not calibrated on 0.34, calibrated only by older firmware that never stamped, '
+      + 'or last calibrated while the board\'s clock was not set)');
     expect(t).not.toContain('Zero forced');
     expect(t).toContain('Zero hold: not in use: no temperature coefficient is set');
   });
@@ -103,10 +111,90 @@ describe('TEM-7: calibration rows, in all three states', () => {
     const f = text(fakeConfig({ zeroed: true, zeroTempC: 33, shuntMicroOhm: 100, calibratedAt: 0, zeroCounts: 475 }));
     for (const t of [a, f]) {
       expect(t).toContain('Current tempco (itc): not reported (firmware before 0.34)');
-      expect(t).toContain('Calibrated: no stamp');
+      // B4.3 review round 2: released firmware before 0.34 never stamps (setCalibratedAt has no caller on
+      // firmware main 0.31.2), so a 0 here is not reported - never "never calibrated".
+      expect(t).toContain('Calibrated: not reported (firmware before 0.34 never stamps a calibration)');
+      expect(t).not.toContain('never calibrated');
+      expect(t).not.toContain('no stamp');
     }
     // 7402's stored zero is 475 counts, about 68 mA through 100 uOhm: the size of the offset it removed.
     expect(475 * ampsPerCount(100) * 1000).toBeCloseTo(67.9, 1);
+  });
+});
+
+describe('TEM-7: the calibration stamp claims only what the firmware can have said (review round 2)', () => {
+  test('pre-0.34 zeroed with no stamp (7402\'s shape): not reported, never a cause', () => {
+    const v = calibratedText(fakeConfig({ zeroed: true, zeroTempC: 33, calibratedAt: 0 }));
+    expect(v).toBe('not reported (firmware before 0.34 never stamps a calibration)');
+    expect(v).not.toMatch(/never calibrated|clock was not set/);
+  });
+  test('pre-0.34 with a stamp (no released build writes one): the date, saying it cannot be attributed', () => {
+    expect(calibratedText(fakeConfig({ calibratedAt: 1_792_500_000 })))
+      .toBe('2026-10-20T12:40Z (a stamp from firmware before 0.34, which does not say which step set it)');
+  });
+  test('0.34: a stamp names the steps that write it; 0 lists every cause, including a zero carried from older firmware', () => {
+    expect(calibratedText(fakeConfig({ itcCountsPerC: 0, calibratedAt: 1_792_500_000 })))
+      .toBe('2026-10-20T12:40Z (the board\'s stamp of its last zero, `cal volts`, `cal shunt` or `cal itc`; `cal self` does not stamp)');
+    const z = calibratedText(fakeConfig({ itcCountsPerC: 77, zeroed: true, zeroTempC: 25, calibratedAt: 0 }));
+    expect(z).toContain('calibrated only by older firmware that never stamped');
+    expect(z).toContain('not calibrated on 0.34');
+    expect(z).toContain('clock was not set');
+    // Non-finite or negative is no stamp, never a 1970 date.
+    expect(calibratedText(fakeConfig({ itcCountsPerC: 0, calibratedAt: NaN }))).toMatch(/^no stamp/);
+    expect(calibratedText(fakeConfig({ itcCountsPerC: 0, calibratedAt: -5 }))).toMatch(/^no stamp/);
+  });
+});
+
+describe('TEM-7: the zero hold is dated from the start of the whole invalid stretch (review round 2)', () => {
+  const ann = (id: string, from: number, to: number | null, kind = 'TEMP_FROZEN'): DqAnnotation => ({
+    ...knownAnnotationRow(KNOWN_ANNOTATIONS.find((k) => k.kind === 'TEMP_FROZEN')!, 1),
+    id, device_id: A, kind: kind as any, from_s: from, to_s: to, retracted_at: null,
+  });
+  test('a closed row followed by its open continuation dates from the closed row, not the continuation', () => {
+    const rows = [ann('a', 1000, 2000), ann('b', 2001, null)];
+    expect(invalidStretchSince(rows, A, 5000)).toBe(1000);
+    expect(invalidStretchSince(rows, A, 5000)).toBe(unavailableSince(rows, A, 2001));
+  });
+  test('a gap of more than one second breaks the chain; a retracted row is not walked; no cover is null', () => {
+    expect(invalidStretchSince([ann('a', 1000, 1999), ann('b', 2001, null)], A, 5000)).toBe(2001);
+    expect(invalidStretchSince([{ ...ann('a', 1000, 2000), retracted_at: 3 }, ann('b', 2001, null)], A, 5000)).toBe(2001);
+    expect(invalidStretchSince([ann('a', 1000, 2000)], A, 5000)).toBeNull();
+    expect(invalidStretchSince([ann('b', 2001, null)], F, 5000)).toBeNull();
+  });
+  test('real data (in-sample): 733a\'s seeded freeze + open continuation date back to 10-18, as unavailableSince does', () => {
+    const now = 1_792_600_000;
+    const cont = SEEDS.filter((a) => a.device_id === A && a.to_s == null && excludedAt([a], A, now, 'temperature'));
+    expect(cont.length).toBeGreaterThan(0);
+    const since = invalidStretchSince(SEEDS, A, now)!;
+    expect(since).toBe(unavailableSince(SEEDS, A, Math.min(...cont.map((a) => a.from_s))));
+    // Older than the continuation's own start by days: the hold is not made to look fresh.
+    expect(Math.min(...cont.map((a) => a.from_s)) - since).toBeGreaterThan(48 * 3600);
+    expect(new Date(since * 1000).toISOString().slice(0, 10)).toBe('2026-10-18');
+  });
+});
+
+describe('SOC-8: the net-charge figure always carries an offset caveat (review round 2)', () => {
+  const ctx = (cal: any, tempC: number | null = 21) => ({ cal: { shuntMicroOhm: 100, ...cal }, tempC, ratedAh: 64 });
+  test('unzeroed: the never-zeroed sentence', () => {
+    const c = ctx({ zeroed: false });
+    expect(netChargeCaveatText(currentCaveat(false, c), null, false, c)).toBe(currentCaveat(false, c));
+  });
+  test('zeroed, no itc (7402\'s shape, 33 °C): the drift sentence beside the figure', () => {
+    const c = ctx({ zeroed: true, zeroTempC: 33, itcCountsPerC: null });
+    const d = zeroDriftCaveat(c.cal, c.tempC)!;
+    expect(netChargeCaveatText(currentCaveat(true, c), d, true, c)).toBe(d);
+  });
+  test('zeroed with itc applied: still a sentence - the floor left after the zero', () => {
+    const c = ctx({ zeroed: true, zeroTempC: 25, itcCountsPerC: 77 });
+    expect(currentCaveat(true, c)).toBeNull();
+    expect(zeroDriftCaveat(c.cal, c.tempC)).toBeNull();
+    const v = netChargeCaveatText(null, null, true, c)!;
+    expect(v).toMatch(/^Net charge integrates the offset left after the zero: amps and amp-hours can be out by up to \d+ mA either way at the current temperature \(21 °C\)/);
+    // At least the 5.0 uV floor over 100 uOhm.
+    expect(Number(v.match(/up to (\d+) mA/)![1])).toBeGreaterThanOrEqual(50);
+  });
+  test('zeroed unknown (no config, no row): no sentence of its own', () => {
+    expect(netChargeCaveatText(null, null, null, ctx({}))).toBeNull();
   });
 });
 

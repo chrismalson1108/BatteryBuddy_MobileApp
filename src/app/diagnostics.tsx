@@ -20,7 +20,8 @@ import { currentCaveat, fmtChargeAh, offsetSentence, zeroDriftCaveat } from '../
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { liveTempGate, type LiveTempGate } from '../lib/tempHealth';
 import {
-  appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, ocvTierText,
+  appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, invalidStretchSince,
+  netChargeCaveatText, ocvTierText,
   parseLocalDateTime, replaceReferencePrompt, rinJumpLine, sameMomentReference, setupChangeAnnotation, setupChangeText,
   setupKindSpec, tempReferenceFromInput, zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
 } from '../domain/diagnosticsView';
@@ -279,15 +280,15 @@ export default function DiagnosticsScreen() {
     excludedNow, gateValid: logTempValid,
   });
   // When the temperature stopped being a measurement, for the zero hold's age:
-  // the gate's own start, else the earliest live temperature annotation's
-  // (the start of the continuous invalid stretch that covers now).
+  // the gate's own start, else the start of the continuous invalid stretch of
+  // temperature annotations that covers now, walked back through adjoining
+  // closed rows (diagnosticsView.invalidStretchSince). With the board's stuck
+  // flag set the gate has no start of its own, so the walk-back is what keeps
+  // a split chain (733a's seed + open continuation) from dating the hold ~57 h
+  // too young (B4.3 review round 2).
   const invalidSinceS = tempValidNow ? null
     : gate && !gate.valid && gate.sinceS != null ? gate.sinceS
-      : annotations && offsetDeviceId
-        ? (annotations
-          .filter((a) => a.device_id === offsetDeviceId && a.from_s <= nowS && (a.to_s == null || a.to_s >= nowS)
-            && excludedAt([a], offsetDeviceId, nowS, 'temperature'))
-          .map((a) => a.from_s).sort((a, b) => a - b)[0] ?? null)
+      : annotations && offsetDeviceId ? invalidStretchSince(annotations, offsetDeviceId, nowS)
         : null;
   // The zero hold is decided by the BOARD's rule (stuck flag, or a live reading
   // that is NaN or outside -45..130 °C); the app's verdict only dates it.
@@ -315,6 +316,7 @@ export default function DiagnosticsScreen() {
   };
   const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);
   const zeroDrift = cfg?.zeroed ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
+  const netChargeCaveat = netChargeCaveatText(caveat, zeroDrift, zeroedNow, offsetCtx);
   // The board's reset cause: the live STATUS when it has answered, else what
   // the last sync stored. resetReasonLabel refuses 0 and pre-0.26 codes.
   const resetCode = status?.lastErrorCode ?? deviceRow?.last_error_code ?? null;
@@ -462,7 +464,12 @@ export default function DiagnosticsScreen() {
                     + 'fit - which is a weaker reading than an extrapolation or a 12-hour rest.'
                   : ''}
               </Caption>
-              {caveat ? <Caption style={{ marginTop: 6, color: t.watch }}>{caveat}</Caption> : null}
+              {/* plan B4.3: net charge "with the offset caveat", beside the
+                  figure on every board: the unzeroed sentence, else the zeroed
+                  board's drift sentence, else (itc applied) the residual
+                  offset band - bands.ts keeps a floor even then, and netAh
+                  integrates it over the uptime (B4.3 review round 2). */}
+              {netChargeCaveat ? <Caption style={{ marginTop: 6, color: t.watch }}>{netChargeCaveat}</Caption> : null}
               {/* ⚠️ THE BOARD'S OWN HEALTH FIGURE, LABELLED AS ITS MODEL. It is
                   rated-basis (the battery's CCA, not its own baseline, which
                   only the app knows), and before 0.28 it was the CDR linear

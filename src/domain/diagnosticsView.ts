@@ -35,9 +35,10 @@ import {
 } from '../device/contract';
 import {
   ADC_FULL_SCALE_V, CURRENT_AMP_GAIN, DEFAULT_SHUNT_MICRO_OHM, DQ_POLICY,
-  annotationId, annotationProblem, boardEpoch,
+  annotationId, annotationProblem, boardEpoch, coveringAnnotations, isDqKind,
   type DqAnnotation, type DqKind,
 } from './dataQuality';
+import { isZeroed, offsetSentence, type CaveatContext } from './currentCaveat';
 import { qualifiedReading } from './ocvQuality';
 import type { Qualified } from './qualifier';
 import { firmwareAtLeast } from './resetReason';
@@ -233,20 +234,93 @@ export function zeroHoldLine(
 }
 
 /**
+ * The caveat under "Net charge since boot" (plan B4.3 SOC-8: "with the offset
+ * caveat"): the unzeroed sentence (currentCaveat), else the zeroed board's
+ * drift sentence (zeroDriftCaveat, until itc is applied), else - zeroed, itc
+ * applied - the residual band itself. ⚠️ A ZEROED BOARD IS NOT OFFSET-FREE:
+ * bands.ts keeps a floor (5.0 µV over the shunt, 50 mA at 100 µΩ) after a
+ * zero and itc, and netAh integrates it over the whole uptime, so the figure
+ * never stands without the sentence. null only when zeroed is unknown and
+ * neither caller sentence exists (nothing to say about a board not read).
+ */
+export function netChargeCaveatText(
+  unzeroedCaveat: string | null, driftCaveat: string | null,
+  zeroed: number | boolean | null | undefined, ctx: CaveatContext,
+): string | null {
+  if (unzeroedCaveat) return unzeroedCaveat;
+  if (driftCaveat) return driftCaveat;
+  if (!isZeroed(zeroed)) return null;
+  return `Net charge integrates the offset left after the zero: amps and amp-hours ${offsetSentence(true, ctx)}.`;
+}
+
+/**
+ * When the temperature stopped being a measurement, from the annotations
+ * alone: the earliest live annotation excluding 'temperature' that covers
+ * `nowS`, walked back through every adjoining closed one (ending at or within
+ * one second of the current start) - the same walk as lib/tempHealth
+ * unavailableSince (B1.6 F3), which the unit test cross-checks. null when no
+ * annotation covers now.
+ *
+ * ⚠️ THE WALK-BACK IS WHAT KEEPS A HELD ZERO FROM LOOKING FRESH (B4.3 review
+ * round 2). The screen dates the zero hold from here when the board flags its
+ * sensor stuck (the live gate then has no start of its own). 733a's freeze is
+ * a closed seeded TEMP_FROZEN row plus an open continuation from its to_s + 1;
+ * dating from the continuation alone said the stretch began 10-20, about 57 h
+ * later than the 10-18 start - the direction that flatters the held zero.
+ */
+export function invalidStretchSince(anns: readonly DqAnnotation[], deviceId: string, nowS: number): number | null {
+  const covering = coveringAnnotations(anns, deviceId, nowS, nowS, 'temperature');
+  if (!covering.length) return null;
+  const temp = anns.filter((a) => a.device_id === deviceId && a.retracted_at == null && a.to_s != null
+    && isDqKind(a.kind) && DQ_POLICY[a.kind].purposes.includes('temperature'));
+  let since = Math.min(...covering.map((a) => a.from_s));
+  for (;;) {
+    const prev = temp.filter((a) => a.from_s < since && (a.to_s as number) >= since - 1);
+    if (!prev.length) return since;
+    since = Math.min(...prev.map((a) => a.from_s));
+  }
+}
+
+/**
  * The calibration provenance rows (plan B4.3 "Calibration display", TEM-7):
  *  - current tempco: off, or "N counts/°C ≈ N x 0.143 mA/°C at the reported
  *    shunt" (the conversion scales with the shunt the board reports);
  *  - shunt: verified or assumed;
  *  - "zero forced" when it is;
- *  - self-current: measured or not;
- *  - the calibration stamp (calibratedAt; 0 is never, or done while the
- *    board's clock was unset - firmware 0.34 never back-dates it);
+ *  - self-current: set (a `cal self` value AND the `--bypass` attestation,
+ *    C15) or not set - and "not set" may still have a value stored, so it
+ *    never says "not measured";
+ *  - the calibration stamp (calibratedAt). ⚠️ ONLY 0.34 STAMPS. Released
+ *    firmware before 0.34 defines setCalibratedAt and never calls it (B3.6:
+ *    "setCalibratedAt had no caller"; firmware main 0.31.2), so its 0 says
+ *    nothing - 7402 is zeroed at 33 °C with calibrated_at 0. Before 0.34 a 0
+ *    reads "not reported"; on 0.34 a 0 is "not calibrated on 0.34, calibrated
+ *    only by older firmware, or last calibrated while the clock was unset"
+ *    (0.34 writes 0 then, never the previous date). `cal self` does not stamp;
+ *    the stamp is the last zero, `cal volts`, `cal shunt` or `cal itc`;
  *  - the zero hold (zeroHoldLine).
  *
  * ⚠️ NOT REPORTED IS NOT FALSE. Before 0.34 the four provenance fields are
  * null (decodeConfig), and "shunt not verified" would be a claim about a
  * board that said nothing; those rows read "not reported".
  */
+/** The "Calibrated" row's sentence; see calibrationRows. Exported for tests. */
+export function calibratedText(cfg: Pick<DeviceConfig, 'itcCountsPerC' | 'calibratedAt'>): string {
+  const stamped = finite(cfg.calibratedAt) && cfg.calibratedAt > 0;
+  const date = stamped ? `${new Date((cfg.calibratedAt as number) * 1000).toISOString().slice(0, 16)}Z` : '';
+  // ITC_REPORTED is set on every 0.34 board (decodeConfig: itcCountsPerC is
+  // null without it), so a null itc is firmware before 0.34.
+  if (cfg.itcCountsPerC == null) {
+    return stamped
+      ? `${date} (a stamp from firmware before 0.34, which does not say which step set it)`
+      : 'not reported (firmware before 0.34 never stamps a calibration)';
+  }
+  return stamped
+    ? `${date} (the board's stamp of its last zero, \`cal volts\`, \`cal shunt\` or \`cal itc\`; \`cal self\` does not stamp)`
+    : 'no stamp (not calibrated on 0.34, calibrated only by older firmware that never stamped, '
+      + 'or last calibrated while the board\'s clock was not set)';
+}
+
 export function calibrationRows(cfg: DeviceConfig, x: ZeroHoldInput): DiagRow[] {
   const rows: DiagRow[] = [];
   const { uOhm, reported } = shuntText(cfg);
@@ -289,17 +363,11 @@ export function calibrationRows(cfg: DeviceConfig, x: ZeroHoldInput): DiagRow[] 
     v: cfg.selfCurrentSet === true
       ? 'measured and subtracted (`cal self --bypass`)'
       : cfg.selfCurrentSet === false
-        ? 'not measured - the board\'s own supply current is not subtracted'
+        ? 'not set (not measured, or its path around the shunt not confirmed: P7) - not subtracted'
         : 'not reported (firmware before 0.34)',
     tone: null,
   });
-  rows.push({
-    k: 'Calibrated',
-    v: finite(cfg.calibratedAt) && cfg.calibratedAt > 0
-      ? `${new Date(cfg.calibratedAt * 1000).toISOString().slice(0, 16)}Z (the board's stamp of its last calibration)`
-      : 'no stamp (never calibrated, or calibrated while the board\'s clock was not set)',
-    tone: null,
-  });
+  rows.push({ k: 'Calibrated', v: calibratedText(cfg), tone: null });
   const hold = zeroHoldLine(cfg, x);
   if (hold) rows.push(hold);
   return rows;

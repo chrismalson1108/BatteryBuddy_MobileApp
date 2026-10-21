@@ -190,6 +190,9 @@ describe('Diagnostics (B4.3)', () => {
       expect(t).toContain('Current tempco (itc) not reported (firmware before 0.34)');
       expect(t).toContain('firmware before 0.34 does not say whether it was checked');
       expect(t).not.toContain('Zero forced');
+      // Review round 2: pre-0.34 never stamps, so its 0 is not reported - never "never calibrated".
+      expect(t).toContain('Calibrated not reported (firmware before 0.34 never stamps a calibration)');
+      expect(t).not.toContain('never calibrated');
     });
 
     test('0.34, nothing set', async () => {
@@ -200,7 +203,8 @@ describe('Diagnostics (B4.3)', () => {
       const t = (await render(<Screen />)).text();
       expect(t).toContain('Current tempco (itc) off');
       expect(t).toContain('assumed - not checked against a reference meter');
-      expect(t).toContain('Self-current not measured');
+      expect(t).toContain('Self-current not set (not measured, or its path around the shunt not confirmed: P7) - not subtracted');
+      expect(t).toContain('Calibrated no stamp (not calibrated on 0.34');
       expect(t).not.toContain('Zero forced');
     });
 
@@ -219,6 +223,8 @@ describe('Diagnostics (B4.3)', () => {
         expect(t).toContain('verified against a reference meter');
         expect(t).toContain('Zero forced yes');
         expect(t).toContain('measured and subtracted');
+        // Review round 2: zeroed with itc applied still carries the offset floor beside the net charge.
+        expect(t).toContain('Net charge integrates the offset left after the zero: amps and amp-hours can be out by up to');
         // B4.3 review: the board still reports a finite 19.5 °C, so by the FIRMWARE's rule it corrects with it;
         // the app's frozen verdict is said, not passed off as a hold.
         expect(t).toContain('Zero hold not holding: the board is correcting its zero with its reading of 19.5 °C, a temperature this app judges not a measurement');
@@ -238,6 +244,26 @@ describe('Diagnostics (B4.3)', () => {
       expect(t).toContain('Zero hold holding the last temperature-corrected zero');
       expect(t).toContain('its sensor is flagged stuck');
       expect(t).toContain('sets no time limit');
+    });
+
+    test('0.34, stuck flag, a split annotation chain: the hold is dated from the closed row, not the continuation (review round 2)', async () => {
+      const tr = fixtureTransport({ firmware: '0.34.0' });
+      tr.config = fakeConfig({ ratedCca: FIX.ratedCca, itcCountsPerC: 77, zeroed: true, zeroTempC: 25 });
+      tr.rawState = { ...tr.rawState!, tempStuck: true } as any;
+      fixtureStore.setState({ transport: tr });
+      const seed = { ...frozen, id: `${FIX.deviceId}:TEMP_FROZEN:1600000000`, from_s: 1_600_000_000, to_s: 1_650_000_000 };
+      const cont = { ...frozen, id: `${FIX.deviceId}:TEMP_FROZEN:1650000001`, from_s: 1_650_000_001, to_s: null };
+      await DB.upsertAnnotation(seed);
+      await DB.upsertAnnotation(cont);
+      try {
+        const Screen = D();
+        const t = (await render(<Screen />)).text();
+        expect(t).toContain(`(since ${new Date(1_600_000_000 * 1000).toISOString().slice(0, 16)}Z)`);
+        expect(t).not.toContain(`(since ${new Date(1_650_000_001 * 1000).toISOString().slice(0, 16)}Z)`);
+      } finally {
+        await DB.retractAnnotation(cont.id);
+        await DB.retractAnnotation(seed.id);
+      }
     });
 
     test('0.34, itc applied, temperature valid: not holding (review control)', async () => {

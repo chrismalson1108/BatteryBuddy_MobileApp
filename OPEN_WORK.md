@@ -165,7 +165,7 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   it, the row says so instead of claiming a hold. Options: bound the hold and fall back to the stamp,
   or report "holding" on the wire (Config byte 28 bits 6-7, the last spare
   bits). No firmware behaviour was changed. No board has itc applied yet.
-- **B3.2 (or the integrator): Diagnostics reads `SocState.count`
+- **The integrator at the B4.3 merge (else B4.1): Diagnostics reads `SocState.count`
   structurally** (`diagnosticsView.CountLike`: soc, anchored, quietS,
   sinceAnchorS, anchorKind, gapUnverifiedFromS - B3.2 head ccca3cc's
   PhoneCount names). "App SoC", "App count anchor" and the phone-count clocks
@@ -176,7 +176,10 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   an anchor with no measured temperature, a band beyond Rough), as the Device
   SoH row is labelled. Until then an anchored, gap-checked count prints a
   bare number the Charge figure may refuse (no looser than the legacy
-  liveSoc.soc it replaced).
+  liveSoc.soc it replaced). B3.2 has already merged (8091825), so this
+  falls to the integrator at the B4.3 merge, or to B4.1 if B4.1 lands first;
+  B4.3 does not carry it because B3.2 is not on its base. Merge note: B3.2
+  also adds an E4 subsection here; keep both, B3.2's then B4.3's.
 - **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
   0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
   SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not
