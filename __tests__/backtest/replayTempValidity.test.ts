@@ -149,13 +149,15 @@ suite('replay temperature validity (B1.6 x B1.2)', () => {
     it('every voltage-tier figure quotes a known engine stop, never the unknown-stop bound (in-sample pin)', () => {
       // 733a's log always shows the stop (a 13.2 V row, a crank, a hole's end, or the 26 h log's start), so the
       // voltage tier is never "engine-off time unknown". Observed: 123 connected / 43 disconnected voltage-tier
-      // hours, every one Rough, 82-100 % (the review's scratch replay, with the old stop rule: 124 / 44).
+      // hours, every one Rough, 82-100 % connected / 85-100 % disconnected (the review's scratch replay, with
+      // the old newest-13.2 V-row stop rule: 124 / 44). No hour shows the board's count (no 0.34.0 reads).
       const volt = hours.filter((h) => h.figure.kind === 'voltage');
       expect(volt.length).toBeGreaterThan(mode === 'connected' ? 100 : 30);
       for (const h of volt) {
         expect(h.figure.label).toMatch(/^estimate, reads high · \d+(\.\d)?h after engine off/);
         expect(h.figure.q!.tier).toBe('rough');
       }
+      expect(hours.filter((h) => h.figure.source === 'board').length).toBe(0);
     });
   });
 

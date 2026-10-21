@@ -295,6 +295,12 @@ export interface BoardCountInput {
    */
   ocvUnanchored?: boolean | null;
   /**
+   * false: RawState byte 2 was not stored with this read (a row mirrored from before the column existed),
+   * so OCV_UNANCHORED, CURRENT_REFUSED and TEMP_STUCK are unknown rather than clear. The tier is refused:
+   * an unknown status bit is never read as the narrow answer. boardCountFromEstimator sets it.
+   */
+  statusBitsKnown?: boolean | null;
+  /**
    * Was the board's voltage gain calibrated WHEN THE ANCHOR WAS TAKEN? Unknown counts as not: today's Config
    * says nothing about a reading taken before a `cal volts`.
    */
@@ -366,6 +372,10 @@ export function boardCountQualified(
 ): { q: Qualified; refused: string | null } {
   const na = boardInapplicable(b);
   if (na) return { q: withheldCharge(na), refused: na };
+  if (b.statusBitsKnown === false) {
+    const why = 'the monitor\'s anchor report was stored without its status bits, so a refused current or an unanchored reading cannot be ruled out';
+    return { q: withheldCharge(why), refused: why };
+  }
   if (b.ocvUnanchored === true) {
     const why = 'the monitor\'s last resting reading did not anchor its count, so the anchor cannot be banded';
     return { q: withheldCharge(why), refused: why };
@@ -740,6 +750,7 @@ export function boardCountFromEstimator(a: {
   const row = a.row;
   if (!row || row.anchor_byte == null || !Number.isInteger(row.anchor_byte)) return null;
   const firmware = row.firmware ?? a.firmware ?? null;
+  // A null flags column decodes as 0 only to read byte 1; statusBitsKnown: false then refuses the tier.
   const flags = row.flags ?? 0;
   const acc = accuracyRawFields(row.anchor_byte, flags, firmware);
   let soc: number | null = null;
@@ -757,6 +768,7 @@ export function boardCountFromEstimator(a: {
     firmware, soc, atS: row.read_at, socAtS, anchored: acc.anchored, anchorKind: acc.anchorKind, anchorAgeMaxS: ageMax,
     lastOcvVolts: row.last_ocv_volts ?? null, lastOcvTempC: tC, lastOcvTempStuck: stuck,
     capacityAh: row.capacity_ah ?? null, window, currentRefused: acc.currentRefused, ocvUnanchored: acc.ocvUnanchored,
+    statusBitsKnown: row.flags != null,
     anchorVoltsCalibrated: false,
   };
 }

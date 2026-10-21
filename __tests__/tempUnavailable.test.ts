@@ -504,6 +504,9 @@ describe('fix 3: the cap travels with the persisted state to the home card', () 
     expect(c.q.tier).toBe('rough');
     // The home card (the persisted state, through refreshFleet) no longer says "since" either.
     await h.useApp.getState().refreshFleet();
+    // The kind first (B3.2 review): a refused count would pass the detail check below trivially.
+    expect(card().kind).toBe('measured');
+    expect(card().q.caps).toContain('temperature-invalid');
     expect(card().detail).not.toMatch(/temperature unavailable since/);
   });
 

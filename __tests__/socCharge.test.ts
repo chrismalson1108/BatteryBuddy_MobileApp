@@ -431,6 +431,13 @@ describe('the inputs the app builds for chargeFigure (fleetCharge chargeInputsFo
     expect(boardCountFromEstimator({ row: { read_at: NOW, anchor_byte: 0x0f, flags: 0x01, firmware: '0.34.0', last_ocv_epoch: NOW - 3600 }, rows: log, anchorTempInvalid: () => true })!.lastOcvTempStuck).toBe(true);
     // OCV_UNANCHORED decoded as reported by 0.34.0.
     expect(boardCountFromEstimator({ row: { read_at: NOW, anchor_byte: 0x0f, flags: 0x01 | RawFlag.OCV_UNANCHORED, firmware: '0.34.0' }, rows: log })!.ocvUnanchored).toBe(true);
+    // byte 2 not stored (flags null, a row mirrored from before the column): the status bits are unknown,
+    // and the tier is refused rather than reading them as clear.
+    const unknownBits = boardCountFromEstimator({ row: { read_at: NOW - 30, anchor_byte: 0x0f, flags: null, firmware: '0.34.0', capacity_ah: 50, last_ocv_volts: 12.6, last_ocv_temp_c: 25 }, rows: log })!;
+    expect(unknownBits.statusBitsKnown).toBe(false);
+    expect(b.statusBitsKnown).toBe(true);
+    expect(boardCountQualified(unknownBits, { battery: BAT, cal: CAL, chem: FL, nowS: NOW }).refused).toMatch(/without its status bits/);
+    expect(boardCountQualified(b, { battery: BAT, cal: CAL, chem: FL, nowS: NOW }).refused).toBeNull();
     // No log row within the slack: no count.
     expect(boardCountFromEstimator({ row: { read_at: NOW + 3600, anchor_byte: 0x0f, flags: 0x01, firmware: '0.34.0' }, rows: log })!.soc).toBeNull();
     // No anchor byte stored: nothing to build.

@@ -379,6 +379,10 @@ function calAt(fx: Fixture, tS: number): { deviceId: string; shuntMicroOhm?: num
  * first row; the newest estimator read's open park), turned into stopS by stopForReading exactly as
  * index.tsx does; and the board count from the newest estimator read (boardCountFromEstimator), with the
  * log's rows marked excluded by the 'charge' purposes and at an invalid temperature where temp_c is null.
+ * The board count is INERT on the real fixtures: the cloud estimator rows carry no anchor_byte (load.ts
+ * toEstimatorRow; no board has run 0.34.0), so boardCountFromEstimator returns null and no replay hour
+ * shows a board figure. Its row-validity rule (temp_c null only, not the app's tempInvalidAtFor with the
+ * frozen-run verdict) is therefore unexercised here; a fixture with 0.34.0 reads must mirror the app's.
  */
 function chargeInputsAt(view: PhoneView, sc: SocCountEntries, readingS: number | null, shuntMicroOhm: number | null):
   { stopS: number | null; board: ReturnType<SocCountEntries['boardCountFromEstimator']> } {

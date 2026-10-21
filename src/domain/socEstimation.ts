@@ -746,6 +746,11 @@ const sinceText = (epochS: number) =>
 /**
  * Human-readable qualifier so the UI never shows a precise-looking lie.
  *
+ * @deprecated Legacy: it reads the top-level (alert-path) fields, and nothing
+ * in src calls it any more - chargeFigure's qualifier (socCharge.ts) replaced
+ * it on every screen (B3.2). Kept, with its tests, as the record of what the
+ * legacy fields mean until B4.4 moves the alert gate (D51); do not add callers.
+ *
  * ⚠️ TEMPERATURE UNAVAILABLE CAPS THE LABEL AT "Rough" (plan B1.6 with C7).
  * The count runs on at capacity factor 1.0 and cannot be re-anchored, and
  * its cold-capacity term is taken at -20 C with the cap temperature-invalid,
