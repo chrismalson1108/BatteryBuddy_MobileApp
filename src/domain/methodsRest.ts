@@ -21,9 +21,11 @@ import type { MethodResult } from './methodsCore';
  * wins would make the panel agree with itself and quietly change what the app
  * claims without anybody deciding to.
  *
- * All six estimate the SAME quantity - the 12-hour rested OCV at 25 C - so the
- * column is directly comparable. See src/domain/ocvFit.ts for why that horizon
- * rather than an asymptote at infinity.
+ * Five rows are the 12-hour OCV at 25 °C; the CDR-as-specified row and its
+ * truth are raw. That row is the board's method on the raw terminal voltage,
+ * so it is to be scored against the raw 12-hour voltage, never the 25 °C one;
+ * the other five are directly comparable with each other. See src/domain/ocvFit.ts
+ * for why a 12-hour horizon rather than an asymptote at infinity.
  */
 export function ocvMethods(rest: RestPoint[]): MethodResult[] {
   return ocvEstimates(rest).map((e) => ({
@@ -43,6 +45,16 @@ export function ocvMethods(rest: RestPoint[]): MethodResult[] {
 /* ------------------------------------------------------------------ *
  * Resting voltage - the board's 65-minute reading beside the EMA
  * ------------------------------------------------------------------ */
+
+/**
+ * The 65-minute row's caveat (plan B1.7 item 1). The ranges are the data
+ * review's (docs/DATA_REVIEW_2026-10-20.md 3.2): every 65-minute reading on
+ * 733a, rebuilt by the board's rules or published by the board, against the
+ * quiet median 4, 8 and 12 h after its stretch began. Those readings fall in
+ * 10 rests. __tests__/staleOcvText.test.ts reproduces them through buildRests
+ * on the backtest fixture (an in-sample regression pin, not accuracy evidence).
+ */
+export const REST_65MIN_CAVEAT = 'Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h later, 42-116 mV above 8 h and 75-186 mV above 12 h (10 rests, data review 2026-10-20).';
 
 /**
  * The two resting-voltage numbers a rest has, side by side.
@@ -65,7 +77,7 @@ export function restVoltageMethods(r65: Reading65 | null, ema: RestEma | null): 
       id: 'rest-65min',
       label: boardLabel,
       basis: "The board's three 20-minute averages (5-25, 25-45, 45-65 min) extrapolated with (V0·V2 − V1²) / (V0 − 2·V1 + V2), or V2 when it has settled. Taken once, at 65 minutes.",
-      caveat: 'Frozen at 65 minutes. On every real rest recorded the voltage kept moving for hours afterwards - 20-115 mV after 4-12 h.',
+      caveat: REST_65MIN_CAVEAT,
       value: r65?.volts ?? null,
       unit: 'volts',
       primary: true,

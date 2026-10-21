@@ -10,7 +10,7 @@ import React, { useState } from 'react';
 import { View, Text, Pressable } from 'react-native';
 
 import type { MethodResult } from '../domain/methods';
-import { CDR_REFUSAL_TEXT, type CdrWorkings } from '../domain/ocvFit';
+import { cdrRefusalText, type CdrWorkings } from '../domain/ocvFit';
 import { Body, Caption, Card, Divider, Row } from './components';
 import { radius, space, type as T, useTheme } from './theme';
 
@@ -126,7 +126,7 @@ export function MethodComparison({
                     half an answer. */}
                 {formula != null && !open ? (
                   <Caption style={{ marginTop: 2, color: t.watch }}>
-                    {`Not accepted: ${CDR_REFUSAL_TEXT[m.cdr!.refusal!]}.`}
+                    {`Not accepted: ${cdrRefusalText(m.cdr!.refusal!, m.id === 'cdr-aitken-raw')}.`}
                   </Caption>
                 ) : null}
                 {open ? (
@@ -208,12 +208,12 @@ export function CdrWindows({ w, at25, inset }: { w: CdrWorkings; at25: boolean; 
             {`(V0·V2 − V1²) / (V0 − 2·V1 + V2) = ${w.formulaVolts.toFixed(3)} V, not accepted`}
           </Caption>
           <Caption style={{ marginTop: 2, color: t.watch }}>
-            {`Refused because ${CDR_REFUSAL_TEXT[w.refusal!]}. The number is what the formula gives on these windows, not a prediction the app stands behind.`}
+            {`Refused because ${cdrRefusalText(w.refusal!, !at25)}. The number is what the formula gives on these windows, not a prediction the app stands behind.`}
           </Caption>
         </>
       ) : refused ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>
-          {`No number: ${CDR_REFUSAL_TEXT[w.refusal!]}. These averages are what it had to work with, not a fourth estimate.`}
+          {`No number: ${cdrRefusalText(w.refusal!, !at25)}. These averages are what it had to work with, not a fourth estimate.`}
         </Caption>
       ) : (
         <Caption style={{ marginTop: space.xs }}>

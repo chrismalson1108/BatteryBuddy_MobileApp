@@ -694,21 +694,22 @@ function readme(
   counts: string[], notes: string[],
 ): string {
   const sim = d.devices.filter((x) => x.transport === 'sim').map((x) => x.device_id);
-  // ⚠️ ONE BLOCK PER UNZEROED DEVICE, AT THE TOP. The amplifier's worst-case
-  // offset through the shunt is +/-200 mA - ten times a 20 mA parked-draw
-  // figure - and the archive is what a professor, a co-author or a later
-  // analysis reads instead of the app. A current that cannot be told from
-  // its offset must say so where it is read (W2-068). currentCaveat() is the
-  // same sentence every screen uses, so the two cannot disagree.
+  // ⚠️ ONE BLOCK PER UNZEROED DEVICE, AT THE TOP. The unzeroed offset is
+  // hundreds of mA - many times a 20 mA parked-draw figure - and the archive
+  // is what a professor, a co-author or a later analysis reads instead of the
+  // app. A current that cannot be told from its offset must say so where it
+  // is read (W2-068). currentCaveat() is the same sentence every screen uses,
+  // with its figure from bands.ts currentOffsetBandA (B3.4), so the two
+  // cannot disagree.
   const unzeroed: string[] = [];
   for (const dv of devices) {
-    const caveat = currentCaveat(dv.zeroed ?? null);
+    const caveat = currentCaveat(dv.zeroed ?? null, { cal: { deviceId: dv.device_id } });
     if (!caveat) continue;
     unzeroed.push(
       `CURRENT NOT ZEROED - device ${dv.device_id}${dv.zeroed == null ? ' (zero state never read)' : ''}:`,
       `  ${caveat}`,
-      '  The current channel has never been zeroed on this board; the worst-case',
-      '  offset is +/-200 mA. Until zero is run with the vehicle cable off the',
+      '  The figure is the offset band of plan 4.5 (src/domain/bands.ts) at an',
+      '  unknown board temperature. Until zero is run with the vehicle cable off the',
       '  busbar it applies to amps (samples, locations), a_min, a_max and a_avg',
       '  (rollups), and park_as, park_rest_as, park_quiescent_mean_mA, trip_chg_As',
       '  and trip_dsg_As (estimator) - an amp-second integral carries it per second.',

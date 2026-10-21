@@ -3818,6 +3818,224 @@
    "looserIs": "lower",
    "why": "The 12-hour truth needs at least 3 quiet rows in its window (C20); fewer lets one logged reading, with its 1.8-3.3 mV noise or a transient, become the truth.",
    "addedBy": "B1.2"
+  },
+  {
+   "id": "parasitic.parkTempInvalidFraction",
+   "module": "src/domain/parasitic",
+   "export": "PARK_TEMP_INVALID_FRACTION",
+   "value": 0.5,
+   "looserIs": "higher",
+   "why": "parkedDraw (B3.4): over this fraction of a park with no valid board temperature, the whole park takes the offset band's invalid-temperature formula (|dT| = 35 C) instead of the time-weighted mean of the readings it has. Higher lets a park that is mostly unknown-temperature be banded from its few valid rows.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.parkTempRowReachS",
+   "module": "src/domain/parasitic",
+   "export": "PARK_TEMP_ROW_REACH_S",
+   "value": 600,
+   "looserIs": "higher",
+   "why": "parkedDraw (B3.4): a logged temperature stands for at most 600 s either side of itself (half LOG_GAP_S); time in a log hole beyond that has no temperature and is banded at the invalid formula. Higher credits a hole's time to a temperature nobody measured.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.finalMatchAbsS",
+   "module": "src/domain/parasitic",
+   "export": "FINAL_MATCH.absS",
+   "value": 120,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. A CLOSED read is taken as this park's only when its park_seconds matches the park's length to max(120 s, 2 %) (coulomb/scripts/parks.py). Higher admits another park of similar length: unbounded matching gave a 10.8 h park on 733a a read 361 h later.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.finalMatchFrac",
+   "module": "src/domain/parasitic",
+   "export": "FINAL_MATCH.frac",
+   "value": 0.02,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. The fractional half of the closed-read length match, max(120 s, 2 %). Higher admits a read of another park whose length is merely similar.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.partialMatchAbsS",
+   "module": "src/domain/parasitic",
+   "export": "PARTIAL_MATCH.absS",
+   "value": 180,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. An OPEN read is taken as this park's only when read_at - park_seconds lies within max(180 s, 2 %) of the park's first engine-off row. Higher credits a different park's running totals to this one.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.partialMatchFrac",
+   "module": "src/domain/parasitic",
+   "export": "PARTIAL_MATCH.frac",
+   "value": 0.02,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. The fractional half of the open-read start match, max(180 s, 2 %). Higher credits a different park's running totals to this one.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.readSlackS",
+   "module": "src/domain/parasitic",
+   "export": "READ_SLACK_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. Reads are on the phone's clock and the log on the board's, so each read-window edge is widened by 30 s. Higher lets a read taken after the next park began (or before this one ended) count as this park's.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "batteryTemp.minHistoryS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_MIN_HISTORY_S",
+   "value": 21600,
+   "looserIs": "lower",
+   "why": "The lagged board temperature is null until 2 tau (6 h) of contiguous valid history (plan B3.5). Less history shows a value still dominated by the segment's first reading - after a refusal or a restart that is the board temperature itself, not a lag of it.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.restartGapS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_RESTART_GAP_S",
+   "value": 21600,
+   "looserIs": "higher",
+   "why": "A gap of more than 6 h between valid rows restarts the filter (plan B3.5). A longer bridge carries the state across hours nobody logged, as if the temperature had held.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.maxHoldS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_MAX_HOLD_S",
+   "value": 1800,
+   "looserIs": "higher",
+   "why": "The newest valid row may be at most 30 min older than the moment asked about (the derivation's own look-up rule, battemp.py at()); past it the estimate is null rather than held. A longer hold shows a stale value for a moment the log never reached.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.settledGapC",
+   "module": "src/domain/batteryTemp",
+   "export": "SETTLED_GAP_C",
+   "value": 5,
+   "looserIs": "higher",
+   "why": "'Thermally settled' means board and lagged estimate within 5 C (plan B3.5; restarts median +6.7 C, soaked starts -0.3 C on 733a). A wider gap labels restarts as settled. On 733a 12 of 16 soaked starts pass at 5 C, under the plan's 80 % bar; widening it to pass would be this loosening (B3.5 notes).",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.probeMinPairs",
+   "module": "src/domain/batteryTemp",
+   "export": "PROBE_MIN_PAIRS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "D50: the lagged estimate is judged against at least 20 hand-taken battery-case readings before anyone may consider it for more than side-by-side display. Fewer pairs lets a handful of lucky readings pass.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.probeMaxRmsC",
+   "module": "src/domain/batteryTemp",
+   "export": "PROBE_MAX_RMS_C",
+   "value": 3,
+   "looserIs": "higher",
+   "why": "D50: the estimate must come within 3 C RMS of the case readings. A higher bar accepts an estimate that is no closer to the battery than the error it is meant to remove.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.probeMinEachClass",
+   "module": "src/domain/batteryTemp",
+   "export": "PROBE_MIN_EACH_CLASS",
+   "value": 5,
+   "looserIs": "lower",
+   "why": "At least 5 hot restarts and 5 settled readings among the pairs (data review section 8). Without the hot restarts a set taken on soaked mornings, where board, estimate and case agree anyway, would pass.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "soh.accept.refusalHoldFrac",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.refusalHoldFrac",
+   "value": 1,
+   "looserIs": "lower",
+   "why": "Plan B2.2 acceptance bar for batch-3 SoH PRs: every refusal pin (gate tallies, #79-84, the Falcon below the SoC gate, EOL withheld) must hold on 100 % of its cases; a lower fraction lets a refusal quietly stop holding.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.repeatMedianPctMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.repeatMedianPctMax",
+   "value": 1.5,
+   "looserIs": "higher",
+   "why": "Back-to-back repeatability bar: the median |dR|/mean over same-revision pairs of scorable cranks must stay <= 1.5 % (733a today 0.94 %, plan figure 1.16 %). A higher bar accepts a noisier resistance.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.repeatWorstPctMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.repeatWorstPctMax",
+   "value": 4.0,
+   "looserIs": "higher",
+   "why": "Back-to-back repeatability bar: the worst pair must stay <= 4.0 % (733a today 3.30 %, #10-#11). A higher bar accepts a noisier resistance.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.cdrCvAdmittedPctMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.cdrCvAdmittedPctMax",
+   "value": 2.8,
+   "looserIs": "higher",
+   "why": "CDR-normalised CV (population sd) on the admitted set must stay <= 2.8 % (733a today 2.48 %). A higher bar accepts a temperature treatment or admission set that scatters more.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.flipsPer30DaysMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.flipsPer30DaysMax",
+   "value": 1,
+   "looserIs": "higher",
+   "why": "C35 harmonised flip bar: at most 1 headline band change in any closed 30-day window, over the whole replay and after the 10-08 split. Today's code makes 5 in 12.75 days after it; the bar binds batch-3 SoH PRs. More flips per 30 days is looser.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.flipsTotalMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.flipsTotalMax",
+   "value": 3,
+   "looserIs": "higher",
+   "why": "C35 harmonised flip bar: never more than 3 band changes in a scored span whatever its length (B3.3's ceiling). Higher is looser.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.eolWithheldFrac",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.eolWithheldFrac",
+   "value": 1,
+   "looserIs": "lower",
+   "why": "The EOL refusal must hold at 100 % of replay points on the real fixtures (21 days of cranks against the 10-crank / 90-day gate). A lower fraction lets a days-to-replace out from a span the scatter cannot resolve.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.excludedWindows",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.excludedWindows",
+   "value": [
+    "GROUND_TEST",
+    "RAIL",
+    "CLOCK_UNRELIABLE",
+    "BOOT_BURST",
+    "TEMP_INVALID",
+    "TEMP_STUCK_REPORTED",
+    "TEMP_ABSENT",
+    "BENCH",
+    "INSTALL_CHANGE",
+    "INTERLEAVED"
+   ],
+   "looserIs": "removed",
+   "why": "No admitted crank may come from a window of these kinds (plan B2.2 refusals, C35: #79-84 and the 10-18 ground-test window, the rail, 7402's unreliable clock, boot bursts, the frozen sensor; and with plan 4.2 every other kind that excludes crank_r or temperature: the firmware's stuck-sensor report, an absent sensor, the bench, an install change, the interleaved stream). Removing a kind lets cranks from it be scored.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.c35SplitS",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "C35_SPLIT_S",
+   "value": 1791417600,
+   "looserIs": "any-change",
+   "why": "C35: a headline rule is chosen on the cranks before 2026-10-08T00:00Z and scored on those after. Moving the split after looking at the scores is choosing on the data that scores the rule.",
+   "addedBy": "B2.2"
   }
  ]
 }

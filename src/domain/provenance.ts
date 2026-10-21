@@ -466,7 +466,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'temp-curve': {
     value: HEALTH_TEMP_CURVE_FRACTION, unit: 'fraction of health', kind: 'data-fit',
     citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks, 2.0-2.4 % on 15 starts after 8 h of rest; ±2.4 % of the value (plan 4.5).',
-    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'soh.cdrCurveCv', validated: SOH_BOX,
+    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.cvPlanAdmitted', validated: SOH_BOX,
     remedy: 'Winter cranks to check the CDR temperature curve.', date: DATE,
   },
   'cold-curve': {
@@ -482,11 +482,11 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'r-repeat': {
     value: CRANK_R_SIGMA.repeat, unit: 'fraction (1 sigma)', kind: 'data-fit',
     citation: 'Back-to-back repeatability on 17 pairs: median 1.16 %, worst 3.3 %; sigma 1.22 % (plan 4.5).',
-    n: 17, fixture: `${DATASET} crank_events.json`, metric: 'crank.repeatPairs', validated: SOH_BOX, date: DATE,
+    n: 17, fixture: `${DATASET} crank_events.json`, metric: 'crank.repeatPlanMedian', validated: SOH_BOX, date: DATE,
   },
   'r25-condition': {
     value: CRANK_R_SIGMA.condition, unit: 'fraction (1 sigma)', kind: 'data-fit',
-    citation: 'Crank-condition scatter, sigma 2.36 % (plan 4.5, SoH domain design). Derivation file not located in the job artifacts by B1.5; B2.2 recomputes it.',
+    citation: 'Crank-condition scatter, sigma 2.36 % (plan 4.5, SoH domain design). The original derivation file was not located in the job artifacts (B1.5). Re-checked in-sample (__tests__/backtest/derivations.backtest.test.ts, crank.conditionSigma): sqrt(CDR CV^2 - sigma_repeat^2) on the 68 admitted 733a cranks, sigma_repeat from the 13 compliant back-to-back pairs (median / (0.6745 x sqrt 2)), is 2.27 %, under 2.36 %: the constant is not below the scatter it stands for.',
     n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.conditionSigma', validated: SOH_BOX, date: DATE,
   },
   'eol-trend': {

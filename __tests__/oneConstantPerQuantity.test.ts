@@ -11,8 +11,8 @@
  * constant this repo cannot import, so it is pinned by value with the file
  * named, and its behaviour at the boundary is pinned too.
  */
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 
 import { PARASITIC } from '../src/domain/chemistry';
 import {
@@ -109,6 +109,108 @@ describe('constants the firmware emits, read from its own vectors', () => {
   test("the Unknown-state fallback is strictly above the threshold, as the firmware's", () => {
     expect(telemetryFlagsForCarState(CarState.Unknown, 13.2)).toBe(TFlag.AT_REST);
     expect(telemetryFlagsForCarState(CarState.Unknown, 13.25)).toBe(TFlag.CHARGING | TFlag.ENGINE_RUNNING);
+  });
+});
+
+/*
+ * B3.4 (plan TEM-6(3)): the current offset is ONE quantity with ONE source,
+ * bands.ts currentOffsetBandA, and every caption that sizes it is generated
+ * from it (currentCaveat.ts). The captions used to restate three different
+ * figures for it - "up to 200 mA", "a few percent a day", "8 % of a 64 Ah
+ * battery a day" - none of them the measured 9-13 %/day on 733a.
+ *
+ * The scan reads every .ts/.tsx under src/ with its comments removed, so it
+ * checks what can reach a screen, an alert or an export (string literals,
+ * template text, JSX text), not the engineering notes in comments.
+ */
+describe('[source-text] no caption restates a fixed offset figure (B3.4)', () => {
+  /** Remove // and /* *\/ comments, keeping strings, templates and JSX text. */
+  function stripComments(src: string): string {
+    let out = '';
+    let i = 0;
+    type St = 'code' | 'sq' | 'dq' | 'tpl';
+    const stack: { st: St; depth: number }[] = [{ st: 'code', depth: 0 }];
+    while (i < src.length) {
+      const top = stack[stack.length - 1];
+      const c = src[i];
+      const d = src[i + 1];
+      if (top.st === 'code') {
+        if (c === '/' && d === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+        if (c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 2; out += ' '; continue; }
+        if (c === "'") stack.push({ st: 'sq', depth: 0 });
+        else if (c === '"') stack.push({ st: 'dq', depth: 0 });
+        else if (c === '`') stack.push({ st: 'tpl', depth: 0 });
+        else if (c === '{') top.depth++;
+        else if (c === '}') {
+          if (top.depth === 0 && stack.length > 1) { stack.pop(); out += c; i++; continue; }
+          top.depth--;
+        }
+        out += c; i++; continue;
+      }
+      if (c === '\\') { out += c + (d ?? ''); i += 2; continue; }
+      // A quote in JSX text ("the board's") opens a "string" that ends at the line.
+      if (top.st === 'sq' && (c === "'" || c === '\n')) stack.pop();
+      else if (top.st === 'dq' && (c === '"' || c === '\n')) stack.pop();
+      else if (top.st === 'tpl' && c === '`') stack.pop();
+      else if (top.st === 'tpl' && c === '$' && d === '{') { out += '${'; i += 2; stack.push({ st: 'code', depth: 0 }); continue; }
+      out += c; i++;
+    }
+    return out;
+  }
+  const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
+    const p = join(dir, f);
+    return statSync(p).isDirectory() ? files(p) : /\.(ts|tsx)$/.test(f) ? [p] : [];
+  });
+  const SRC = join(__dirname, '..', 'src');
+  const BANNED = /200\s*mA|few percent|(^|[^\d.])8\s?%/i;
+  /**
+   * The one use left, with its reason. Each entry must still match, so the
+   * list can only shrink.
+   */
+  const ALLOWED: { file: string; text: string; why: string }[] = [
+    { file: 'app/history/[id].tsx', text: 'how hard each start happened to be — normally a few percent',
+      why: 'crank-resistance scatter between starts, not the current offset' },
+  ];
+
+  test('the scanner sees captions and ignores comments', () => {
+    const probe = [
+      '// up to 200 mA in a comment',
+      '/* a few percent a day, in a block */',
+      "const a = 'can be out by 200 mA';",
+      'const b = <Caption>drift by up to a few percent a day</Caption>;',
+      'const c = `about ${x} 8 % of a 64 Ah battery`;',
+      "const d = 'the board\\'s 0.8 % and 18 % are fine';",
+    ].join('\n');
+    const lines = stripComments(probe).split('\n').filter((l) => BANNED.test(l));
+    expect(lines).toEqual([
+      "const a = 'can be out by 200 mA';",
+      'const b = <Caption>drift by up to a few percent a day</Caption>;',
+      'const c = `about ${x} 8 % of a 64 Ah battery`;',
+    ]);
+  });
+
+  test("no caption in src/ restates '200 mA', 'few percent' or '8 %'", () => {
+    const hits: string[] = [];
+    for (const f of files(SRC)) {
+      const rel = relative(SRC, f).split('\\').join('/');
+      for (const line of stripComments(readFileSync(f, 'utf8')).split('\n')) {
+        if (!BANNED.test(line)) continue;
+        if (ALLOWED.some((a) => a.file === rel && line.includes(a.text))) continue;
+        hits.push(`${rel}: ${line.trim()}`);
+      }
+    }
+    expect(hits).toEqual([]);
+    for (const a of ALLOWED) {
+      expect(stripComments(readFileSync(join(SRC, a.file), 'utf8'))).toContain(a.text);
+    }
+  });
+
+  test('the fixed 200 mA constant feeds no caption but the history band B4.2 replaces (shrink-only)', () => {
+    const users = files(SRC)
+      .filter((f) => stripComments(readFileSync(f, 'utf8')).includes('CURRENT_OFFSET_WORST_CASE_A'))
+      .map((f) => relative(SRC, f).split('\\').join('/'))
+      .sort();
+    expect(users).toEqual(['domain/history.ts', 'domain/parasitic.ts']);
   });
 });
 

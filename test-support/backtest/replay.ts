@@ -429,6 +429,11 @@ export interface SohReplayOpts {
   batteryStartS?: number | null;
   /** Only replay up to this crank seq (inclusive). */
   untilSeq?: number;
+  /**
+   * false: skip markFrozenTemps altogether (default true). The data review's 6.1 replay ran on the app as it
+   * was before the frozen-sensor refusal existed; B2.2 reproduces it with this off. Never a product path.
+   */
+  frozenCheck?: boolean;
 }
 
 /**
@@ -452,7 +457,8 @@ export function replaySohAtEachCrank(fx: Fixture, opts: SohReplayOpts = {}): Soh
     const tS = crankTime(k)!;
     const view = replayAt(fx, tS);
     const listed = view.cranks.filter(mine).map(asAppCrank);
-    const cranks = markFrozen(view, device, listed.slice(0, HEADLINE_CRANK_WINDOW), verdicts, viewAnnotations(fx, tS));
+    const headWindow = listed.slice(0, HEADLINE_CRANK_WINDOW);
+    const cranks = opts.frozenCheck === false ? headWindow : markFrozen(view, device, headWindow, verdicts, viewAnnotations(fx, tS));
     const ocv = view.stored.slice(0, FLEET_OCV_ROWS);
     const restedOcv = qualifiedRestedAnchors(ocv, opts.batteryStartS ?? null);
     const crankAnchors = [...restedOcv, ...preCrankAnchors(view, device, listed.slice(0, R3_CRANKS), chem, restedOcv, anchorCache, anchorGone)];

@@ -208,7 +208,7 @@ export default function TripScreen() {
   // This trip's board, for the current channel's zero (appB:APP-CURRENT). A
   // board not in the fleet is unknown, which reads as unzeroed.
   const zeroed = fleet.find((f) => f.device?.device_id === trip.deviceId)?.device?.zeroed ?? null;
-  const caveat = currentCaveat(zeroed);
+  const caveat = currentCaveat(zeroed, { cal: { deviceId: trip.deviceId } });
   const distanceLabel = metres >= 1609
     ? `${(metres / 1609.34).toFixed(1)} mi`
     : `${Math.round(metres * 3.28084)} ft`;
@@ -332,15 +332,15 @@ export default function TripScreen() {
                 <Divider />
                 <KeyValue k="At the stop" v={`${story.rest.voltsAtStop.toFixed(2)} V`} />
                 <KeyValue k={`${story.rest.laterAfterMin} min later`} v={`${story.rest.voltsLater.toFixed(2)} V`} />
-                {story.rest.parkedDrawA != null ? (
-                  <KeyValue k="Drawing while parked" v={`${Math.abs(story.rest.parkedDrawA).toFixed(2)} A`} />
-                ) : null}
                 <Caption>
                   How the battery rested after the drive, from the board's own readings. The voltage
                   settles for about an hour after the engine stops; a reading taken after that is a
                   measurement of charge.
                 </Caption>
-                {caveat && story.rest.parkedDrawA != null ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
+                {/* B3.4 (D31): the parked draw comes from the board's park accumulator
+                    through parkedDraw, or is "not measured" - never the log's
+                    0.1 A median, which printed Math.abs of an unzeroed offset. */}
+                <Caption style={{ marginTop: 4 }}>{story.rest.parked.text}</Caption>
               </>
             ) : story.end.confirmed ? (
               <Caption>The board has not logged the rest after this drive yet.</Caption>

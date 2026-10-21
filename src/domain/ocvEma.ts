@@ -7,9 +7,11 @@
  * The board's three-window fit (ocvFit.ts, restReadings.ts) is the CDR's method
  * and stays the method of record. This answers a different question - "what
  * does the battery read, rested, right now?" - which the 65-minute number
- * stops answering the moment it is frozen: on every real rest recorded the
- * voltage kept sliding for hours after it (docs/PLAN_OCV_READINGS_2026-10-02.md,
- * 20-115 mV after 4-12 h). On three overnight rests of board 733a
+ * stops answering the moment it is frozen. The voltage sat 79-165 mV above
+ * its 12-hour value at 4 hours on every long rest of 733a. That car wakes at
+ * about +0.5, +5.0, +7.0 and +9.5 h after key-off; each wake of 0.5 A or more
+ * restarts the board's rest clock, so its 12-hour readings arrived 17-22 h
+ * after the engine stopped (6 in 21 days). On three overnight rests of board 733a
  * (__tests__/ocvEma.test.ts) a value frozen at 65-85 minutes was 117-154 mV
  * RMS off the curve over the hours that followed; the EMA tracked it to
  * 1.9-8.8 mV, and cut the reading-to-reading noise from 1.8-3.3 mV to

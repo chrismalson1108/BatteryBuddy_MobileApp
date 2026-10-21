@@ -16,7 +16,9 @@ import { ContractError } from '../device/codec';
 import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
 import { describeLastReset } from '../domain/crashReport';
 import { storageVerdict } from '../domain/storageHealth';
-import { currentCaveat } from '../domain/currentCaveat';
+import { currentCaveat, offsetSentence, zeroDriftCaveat } from '../domain/currentCaveat';
+import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { liveTempGate } from '../lib/tempHealth';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -91,6 +93,13 @@ export default function DiagnosticsScreen() {
   // The stored row: the reset cause and zero flag the last sync saw, for when
   // the live read has not answered (or failed).
   const [deviceRow, setDeviceRow] = useState<DB.DeviceRow | null>(null);
+  // The device's data-quality annotations, for whether the board temperature
+  // is valid now (TEMP_FROZEN and friends). null = not loaded: not valid.
+  const [annotations, setAnnotations] = useState<DqAnnotation[] | null>(null);
+  // The B1.6 live gate on the stored log (lib/tempHealth liveTempGate): false
+  // while the newest rows sit in a frozen run even with no annotation yet.
+  // null = not judged yet: not valid.
+  const [logTempValid, setLogTempValid] = useState<boolean | null>(null);
   const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
@@ -141,11 +150,17 @@ export default function DiagnosticsScreen() {
   }, [transport]);
 
   useEffect(() => {
-    if (!activeDeviceId) { setDeviceRow(null); return; }
+    if (!activeDeviceId) { setDeviceRow(null); setAnnotations(null); setLogTempValid(null); return; }
     let cancelled = false;
     void DB.listDevices()
       .then((ds) => { if (!cancelled) setDeviceRow(ds.find((d) => d.device_id === activeDeviceId) ?? null); })
       .catch(() => {});
+    void DB.listAnnotations(activeDeviceId)
+      .then((a) => { if (!cancelled) setAnnotations(a); })
+      .catch(() => { if (!cancelled) setAnnotations(null); });
+    void liveTempGate(activeDeviceId)
+      .then((g) => { if (!cancelled) setLogTempValid(g.valid); })
+      .catch(() => { if (!cancelled) setLogTempValid(null); });
     return () => { cancelled = true; };
   }, [activeDeviceId, transport]);
 
@@ -177,7 +192,28 @@ export default function DiagnosticsScreen() {
   const sameCurve = firmwareAtLeast(firmware, '0.28.0');
   // Live Config first; the stored flag when Config has not been read. Unknown
   // is treated as unzeroed, the direction that does not accuse the car.
-  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null);
+  // B3.4: every offset figure is generated from bands.ts currentOffsetBandA at
+  // the latest board temperature, scaled by the reported shunt.
+  //
+  // ⚠️ ONLY A TEMPERATURE THAT IS VALID NOW (B3.4 review). 733a's sensor has
+  // been frozen at 19.625 °C since 10-18 under an open TEMP_FROZEN annotation;
+  // passing that reading would say "at the current temperature (20 °C)" and
+  // quote 440 mA where the honest unknown-temperature figure is 795 mA. So the
+  // board's own TEMP_STUCK flag, or any live annotation excluding temperature
+  // now, or annotations not loaded yet, all give the unknown-temperature band.
+  // So does the B1.6 live gate on the log (an open frozen run with no
+  // annotation yet, or not judged yet) - B1.6 x B3.4 integration.
+  const offsetDeviceId = deviceRow?.device_id ?? activeDeviceId ?? null;
+  const tempValidNow = raw?.tempStuck !== true && annotations != null && offsetDeviceId != null
+    && logTempValid === true
+    && !excludedAt(annotations, offsetDeviceId, Math.floor(Date.now() / 1000), 'temperature');
+  const offsetCtx = {
+    cal: { ...(cfg ?? {}), deviceId: offsetDeviceId },
+    tempC: tempValidNow ? telemetry?.tempC ?? null : null,
+    ratedAh: raw?.capacityAh ?? null,
+  };
+  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);
+  const zeroDrift = cfg?.zeroed ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
   // The board's reset cause: the live STATUS when it has answered, else what
   // the last sync stored. resetReasonLabel refuses 0 and pre-0.26 codes.
   const resetCode = status?.lastErrorCode ?? deviceRow?.last_error_code ?? null;
@@ -613,10 +649,12 @@ export default function DiagnosticsScreen() {
                     v={cfg.ratedCca ? `${cfg.ratedCca} CCA` : 'NOT SET'} />
                   {!cfg.zeroed ? (
                     <Caption style={{ color: t.bad }}>
-                      The current channel has never been zeroed, so charge counting will drift by
-                      up to a few percent a day. Use “Zero the current channel” below with the vehicle
-                      cable off the busbar.
+                      The current channel has never been zeroed, so charge counting drifts: amps
+                      {' '}{offsetSentence(false, offsetCtx)}. Use “Zero the current channel” below with
+                      the vehicle cable off the busbar.
                     </Caption>
+                  ) : zeroDrift ? (
+                    <Caption style={{ color: t.watch }}>{zeroDrift}</Caption>
                   ) : null}
                   {!cfg.ratedCca ? (
                     <Caption style={{ color: t.bad }}>

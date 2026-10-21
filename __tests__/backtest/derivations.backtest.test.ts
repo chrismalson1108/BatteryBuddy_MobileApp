@@ -30,6 +30,7 @@ import { counterBlindSpans, counterSteps, replayCounter } from '../../test-suppo
 import { harnessRows, primaryRestsReaching, restsOf, type HarnessRest } from '../../test-support/backtest/rests';
 import { horizonValue, socTruth, truthWindow, v12Truth, v12TruthDetail } from '../../test-support/backtest/truth';
 import { DQ_BITS, type Fixture } from '../../test-support/backtest/types';
+import { backToBackPairs, crankVerdicts, cvPct, median } from '../../test-support/backtest/sohBacktest';
 
 const F733 = '441d644f733a_20260929_20261020';
 const F7402 = '441d644f7402_20260925_20261002';
@@ -56,6 +57,7 @@ interface Api {
   currentOffsetBandA: (cal: Record<string, unknown>, tempC: number | null) => { a: number; caps: string[] };
   counterTerms: (x: Record<string, unknown>) => Band;
   combine: (terms: Band['terms']) => { lo: number; hi: number };
+  crankRSigma: { repeat: number; condition: number };
 }
 function api(): Api | null {
   const P = 'src/domain/provenance';
@@ -75,6 +77,7 @@ function api(): Api | null {
     currentOffsetBandA: need<Api['currentOffsetBandA']>('src/domain/bands', 'currentOffsetBandA')!,
     counterTerms: need<Api['counterTerms']>('src/domain/bands', 'counterTerms')!,
     combine: need<Api['combine']>('src/domain/qualifier', 'combine')!,
+    crankRSigma: needValue<Api['crankRSigma']>(P, 'CRANK_R_SIGMA')!,
   };
 }
 const A = api();
@@ -409,6 +412,52 @@ describe('the counter band (counterTerms, unzeroed offset) against the counter\'
 });
 
 /* ------------------------------------------------------------ baseline mode (C21) */
+
+/* ------------------------------------------------------------ crank-condition sigma (provenance r25-condition) */
+
+describe('crank-condition sigma (provenance r25-condition, CRANK_R_SIGMA.condition 2.36 %)', () => {
+  // B1.5 entered 2.36 % from plan 4.5 without a located derivation. Here it is re-checked on B2.2's crank
+  // verdicts: the admitted set's CDR scatter is repeat noise plus crank-to-crank condition, so
+  //   sigma_condition = sqrt(CV_CDR^2 - sigma_repeat^2),
+  // with sigma_repeat from the compliant back-to-back pairs: dPct = |dR| / pair mean ~ |N(0, sqrt2 x sigma)|,
+  // whose median is 0.6745 x sqrt2 x sigma. Compliant pairs only (same known capture revision, no exclusion):
+  // no current-derived figure from GROUND_TEST, CLOCK_UNRELIABLE or the frozen window (plan B2.1 refusals).
+  // The scatter also carries 19 days of any wear, so this over- rather than under-states condition.
+  // ⚠️ IN-SAMPLE (733a, the set the constant describes). It cannot validate 2.36 % out of sample; it only
+  // fails if the constant sits BELOW the scatter it stands for, and the fix is then to raise it (stricter).
+  const vs733 = crankVerdicts(fx);
+  const admitted = vs733.filter((v) => !v.refusal);
+  const cdrCv = cvPct(admitted.map((v) => v.r25Cdr))!;
+  const pairs = backToBackPairs(vs733);
+  const sigmaRepeat = median(pairs.map((x) => x.dPct))! / (0.6745 * Math.SQRT2);
+  const sigmaCondition = Math.sqrt(cdrCv * cdrCv - sigmaRepeat * sigmaRepeat);
+  const planPairs = backToBackPairs(vs733, 'plan');
+  const sigmaRepeatPlan = median(planPairs.map((x) => x.dPct))! / (0.6745 * Math.SQRT2);
+
+  it('[IN-SAMPLE REGRESSION PIN] 68 admitted, CDR CV 2.48 %, 13 compliant pairs (sigma_repeat 0.99 %): sigma_condition 2.27 %', () => {
+    expect([admitted.length, pairs.length, planPairs.length]).toEqual([68, 13, 17]);
+    expect(cdrCv).toBeCloseTo(2.477, 2);
+    expect(sigmaRepeat).toBeCloseTo(0.985, 2);
+    // The plan's 17-pair median 1.16 % gives the repeat sigma 1.22 % that provenance r-repeat records.
+    expect(sigmaRepeatPlan).toBeCloseTo(1.216, 2);
+    const m = metric('crank.conditionSigma', {
+      algorithm: 'crank', unit: '% (1 sigma)', value: sigmaCondition, n: admitted.length, direction: 'none', inSample: true,
+      baselineKey: 'crank.conditionSigma', role: 'derivation', fixture: F733,
+      note: `sqrt(CV_CDR^2 - sigma_repeat^2) = sqrt(${cdrCv.toFixed(3)}^2 - ${sigmaRepeat.toFixed(3)}^2) on ${admitted.length} admitted cranks; sigma_repeat = median ${median(pairs.map((x) => x.dPct))!.toFixed(3)} % / (0.6745 x sqrt 2) over ${pairs.length} compliant pairs. With the plan's 17 pairs (sigma_repeat ${sigmaRepeatPlan.toFixed(2)} %) it is ${Math.sqrt(cdrCv * cdrCv - sigmaRepeatPlan * sigmaRepeatPlan).toFixed(2)} %. Provenance r25-condition records 2.36 %; in-sample for 733a.`,
+    });
+    expect(assertMetric(m)).toBeCloseTo(2.273, 2);
+  });
+
+  withApi('[IN-SAMPLE] CRANK_R_SIGMA.condition is not below the recomputed condition scatter, and the two crank terms together cover the admitted CDR CV', () => {
+    const c = A!.crankRSigma;
+    expect(c.condition * 100).toBeGreaterThanOrEqual(sigmaCondition);
+    expect(c.condition * 100).toBeGreaterThanOrEqual(Math.sqrt(cdrCv * cdrCv - sigmaRepeatPlan * sigmaRepeatPlan));
+    // r-repeat is the plan-pair figure (1.16 % median -> 1.22 %), which bounds the compliant pairs' 0.99 %.
+    expect(c.repeat * 100).toBeGreaterThanOrEqual(sigmaRepeat);
+    expect(Math.abs(c.repeat * 100 - sigmaRepeatPlan)).toBeLessThanOrEqual(0.01);
+    expect(Math.hypot(c.repeat, c.condition) * 100).toBeGreaterThanOrEqual(cdrCv);
+  });
+});
 
 describe('baseline mode', () => {
   naOnly('the B1.5 constants are absent on this checkout: their derivations are n/a', () => {

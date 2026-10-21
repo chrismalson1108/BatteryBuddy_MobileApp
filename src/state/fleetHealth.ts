@@ -49,7 +49,7 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   // anchor below.
   const ocv = await DB.listOcv(device.device_id, 0, 50);
   const nowS = Math.floor(Date.now() / 1000);
-  // Only genuinely rested rows from this battery can lift the SOC gate.
+  // Only rows read after a long rest, from this battery, can lift the SOC gate.
   // The board's 65-minute prediction is not a true rested measurement.
   const batteryStartS = battery ? await DB.attributionStart(battery.id, vehicle.id) : null;
   const restedOcv = qualifiedRestedAnchors(ocv, batteryStartS);
