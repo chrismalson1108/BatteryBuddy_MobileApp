@@ -46,8 +46,9 @@ describe('combine (D1: linear inside a group, RSS across groups)', () => {
     expect(combine([b(1), b(Infinity)]).lo).toBe(Infinity);
     expect(combine([b(1), b(NaN)]).hi).toBe(Infinity);
   });
-  test('no quantity is on the linear fallback yet', () => {
-    expect(LINEAR_FALLBACK).toEqual([]);
+  test('the linear fallback holds exactly the quantities that failed a coverage bar (D1)', () => {
+    // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar at RSS (85.9 % of 248 in-box figures < 93 % over 512 LHS batteries; 90.3 % with the rested-start step drawn within one capture revision, 0.8-1.5 %), so it combines fully linearly (qualifier LINEAR_FALLBACK). The failure is conditional on that step (unmeasured above 1.5 % within one revision) together with the board-above-battery gap and the cold-curve variants: see the LINEAR_FALLBACK doc. SYNTHETIC; reversing it is Chris's call (D1). Was: [] ('no quantity is on the linear fallback yet').
+    expect(LINEAR_FALLBACK).toEqual(['health_pct']);
   });
 });
 
@@ -134,7 +135,10 @@ describe('qualify: refusals and clamping', () => {
   test('it never narrows a supplied band: lo/hi are value -/+ the combined terms', () => {
     const terms = [b(2, 1), s(1.5), b(1, 0, { group: 'g' }), b(2, 0, { group: 'g' })];
     const q = qualify('health_pct', 60, terms);
-    const u = combine(terms);
+    // B4.8: health_pct is on the D1 linear fallback, so its band is the LINEAR combination (wider still).
+    const u = combine(terms, LINEAR_FALLBACK.includes('health_pct'));
+    expect(LINEAR_FALLBACK.includes('health_pct')).toBe(true);
+    expect(u.lo).toBeGreaterThanOrEqual(combine(terms).lo);
     expect(q.lo).toBeCloseTo(60 - u.lo, 12);
     expect(q.hi).toBeCloseTo(60 + u.hi, 12);
     expect(q.terms).toEqual(terms);

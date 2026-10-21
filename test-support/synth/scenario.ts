@@ -43,11 +43,21 @@
  *   simulated (ASSUMPTION); truth.unrecordedCranks lists every such crank so a consumer can count or exclude.
  * - The board's published SoC (samples.soc) is not simulated: it is null. No estimator rows, no OCV rows,
  *   no waveforms are generated; calibration is one read a day.
- * - REST_8H (stamped only for firmware 0.34.0+) follows plan 14.1 C16's FIRMWARE rule, not the ideal flag:
- *   8 h or more since max(last crank end, last logged row above 13.2 V = ENGINE_RUNNING), with the board's
- *   boot (the pre-roll start) as the reference before any such evidence (ASSUMPTION). On 'smart-alt' only
- *   the crank end counts. truth.cranks[].rest8hBoard holds it for every crank; the true time since the
- *   engine ran is truth.cranks[].hSinceEngine.
+ * - REST_8H (stamped only for firmware 0.34.0+) follows firmware 0.34.0's rule (src/CrankRecord.h
+ *   crank::EngineClock and crank::rest8h; B4.7 hand-off, taken by B4.8 review round 4) through
+ *   FirmwareEngineClock below: engine evidence is a crank's end, a drive row above 13.2 V (ENGINE_RUNNING), an
+ *   EngineRunning refusal's end, and ANY row with |I| >= 5 A (crank::kEngineEvidenceAmps; driving on 'smart-alt',
+ *   the shutdown load after a stop); evidence closer than 120 s is one episode, and a crank triggered while
+ *   the current episode is under 120 s old (key-on) is judged against the episode before it. The board's
+ *   reference before any such evidence is the pre-roll start, which is an engine stop the board saw (the
+ *   scenario begins after a 30-min drive, newRest below), so eng_ep is known. Not modelled (ASSUMPTIONS, each
+ *   named in OPEN_WORK E4): the clock residual (soc::clockAllowanceS, seconds on a synced clock), reboots and
+ *   NVS's 720 s restore lag, an unsynced clock, parked rows above 13.2 V (CarState's dwell is not modelled),
+ *   and the board's per-pass evidence between logged rows (rows are 10 s apart at the fast cadence, so the
+ *   generator's episode can end up to 10 s earlier than the board's). truth.cranks[].rest8hBoard holds it for
+ *   every crank; the true time since the engine ran is truth.cranks[].hSinceEngine.
+ * - The relaxation amplitude after a drive scales with the drive's charging overvoltage (relax.ts
+ *   chargeAmpScale, B4.8): full on 13.5-14.4 V profiles, smaller on 'smart-alt' (12.8-13.0 V).
  * - cca_est is the board's own endpoint figure, (v_rest − 7.2 V) / r_int (firmware Sampler.cpp).
  * - Temperature limits are checked BEFORE generating (thermal.ts thermalPreflight); truth.thermalBounds
  *   holds the bounds the scenario was admitted under.
@@ -69,7 +79,7 @@ import { applyFaults, boardCcaEst, captureRevOf, type FaultRecord, type FaultSpe
 import {
   CRANK_NOISE, LOG_CADENCE, OffsetProcess, drawOffset, logAmps, logTemp, logVolts, makeRng, type OffsetSpec, type OffsetTruth,
 } from './noise';
-import { drawRelax, relaxV, type RelaxParams } from './relax';
+import { chargeAmpScale, drawRelax, relaxV, type RelaxParams } from './relax';
 import {
   BOARD_TEMP_LIMITS_C, OCTOBER_NORTH_TEXAS, TEMP_LIMITS_C, ThermalModel, thermalPreflight, type Climate, type SoakParams,
   type ThermalBounds, type ThermalTruth,
@@ -170,11 +180,11 @@ export interface CrankTruth {
   /** The physical current reached the ADC's full scale: the record carries 1,200 A and CURRENT_CLIPPED. */
   clipped: boolean;
   /**
-   * What a 0.34.0+ board puts in REST_8H for this crank (plan 14.1 C16's firmware rule): 8 h or more since
-   * max(last crank end, last ENGINE_RUNNING), ENGINE_RUNNING being a logged voltage above 13.2 V (BleWire.h
-   * telemetry: volts > chargingVolts). Before any such evidence the reference is the board's boot, taken as
-   * the generator's pre-roll start (ASSUMPTION). NOT the ideal flag: on 'smart-alt' (12.8-13.0 V running)
-   * only the crank end counts.
+   * What a 0.34.0+ board puts in REST_8H for this crank: firmware 0.34.0's rule (crank::EngineClock and
+   * crank::rest8h) through FirmwareEngineClock - 8 h or more since the reference, the reference being the newest
+   * engine evidence (a crank's end, a drive row above 13.2 V, an EngineRunning refusal's end, any row with
+   * |I| >= 5 A), or the episode before it while the current one is a key-on under 120 s old. The pre-roll start
+   * is an engine stop the board saw. NOT the ideal flag (module header lists what is not modelled).
    */
   rest8hBoard: boolean;
   repeatability: number;
@@ -245,6 +255,53 @@ const med = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
 };
+
+/**
+ * B4.8 (B2.3 hand-off 2): which board refusals are engine evidence for REST_8H. EngineRunning only: its v_rest is
+ * above CrankGate.h kMaxCrankRestV 13.0 V, CarState's runningVolts, so the board read the engine as running (plan
+ * 14.1 C16: REST_8H from max(last crank end, last ENGINE_RUNNING)). A no-starter or impossible-Vmin refusal is not
+ * (the board browns out near 4.0 V; its reboot is not simulated). Exported so the rule has a test that can fail
+ * (B4.8 review round 2): no generated schedule makes such a refusal the SOLE engine evidence before a start.
+ */
+export function refusalIsEngineEvidence(reason: CrankGateReject | null): boolean {
+  return reason === 'engine-running';
+}
+
+/** firmware src/CrankRecord.h crank::kEngineEvidenceAmps (the app's restClass RESTART_AMPS): |I| at or above it is engine evidence. */
+export const ENGINE_EVIDENCE_A = 5;
+/** crank::kKeyOnS and crank::kJoinS, seconds. */
+export const ENGINE_KEY_ON_S = 120;
+export const ENGINE_JOIN_S = 120;
+
+/**
+ * Firmware 0.34.0's crank::EngineClock (src/CrankRecord.h), ported for the generator (B4.7 hand-off; B4.8 review
+ * round 4). note() takes one piece of engine evidence at time `nowS`; refForCrankNow() is the reference a crank
+ * triggered then is judged against: the previous episode's end while the current episode is YOUNG (it began
+ * within ENGINE_KEY_ON_S and its newest evidence is within ENGINE_JOIN_S - the key-on, the start itself), else
+ * the newest evidence. 0 is unknown. The clock is taken as synced with a zero residual (module header).
+ */
+export class FirmwareEngineClock {
+  lastActive: number;
+  prevEnd: number;
+  lastActiveRaw = 0;
+  episodeStartRaw = 0;
+  /** `knownS`: an engine stop the board saw (the pre-roll start), or 0 for unknown. */
+  constructor(knownS: number) { this.lastActive = knownS; this.prevEnd = knownS; }
+  note(nowS: number): void {
+    if (this.lastActiveRaw === 0 || nowS > this.lastActiveRaw + ENGINE_JOIN_S) { this.prevEnd = this.lastActive; this.episodeStartRaw = nowS; }
+    this.lastActiveRaw = nowS;
+    if (nowS > this.lastActive) this.lastActive = nowS;
+  }
+  refForCrankNow(nowS: number): number {
+    const young = this.lastActiveRaw !== 0 && nowS <= this.lastActiveRaw + ENGINE_JOIN_S && nowS <= this.episodeStartRaw + ENGINE_KEY_ON_S;
+    return young ? this.prevEnd : this.lastActive;
+  }
+}
+
+/** crank::rest8h with a synced clock and a zero residual: both epochs known and 8 h or more between them. */
+export function rest8hFirmware(crankS: number, refS: number): boolean {
+  return refS > 0 && crankS > refS && crankS - refS >= 8 * 3600;
+}
 
 /* ------------------------------------------------------------------ make */
 
@@ -334,19 +391,22 @@ export function makeScenario(o: ScenarioOpts): Scenario {
   let altV = 0;
 
   const rests: RestTruth[] = [];
-  const newRest = (stopS: number, driveS: number): RestTruth => {
+  // The surface charge a drive leaves follows its charging overvoltage (relax.ts chargeAmpScale, B4.8 / B2.3
+  // hand-off 3): altV is the drive's running voltage, OCV_eq the battery's at the stop. The pre-roll rest's
+  // assumed drive runs at the profile's mid voltage. No draw, so no stream shifts.
+  const newRest = (stopS: number, driveS: number, runV: number): RestTruth => {
     const soak = thermal.stop(stopS, driveS);
-    const relax = drawRelax(rRest, b.ratings.chem, driveS, relaxTauScale);
+    const relax = drawRelax(rRest, b.ratings.chem, driveS, relaxTauScale, chargeAmpScale(runV, ocvEqV(b, soc, env.tBattC)));
     const loads = restLoads(p, rRest).map((l) => ({ ...l, absStartS: stopS + l.startS }));
     const r: RestTruth = { stopS, endS: end, driveBeforeS: driveS, relax, soak, loads, v12TrueV: null, ocvEq12V: null, soc12: null, tBatt12C: null };
     rests.push(r);
     return r;
   };
-  let rest = newRest(t, 30 * 60);
+  let rest = newRest(t, 30 * 60, (p.altV[0] + p.altV[1]) / 2);
   let quietSince = t;
   let lastEngineEndS = t;
-  /** C16's firmware evidence that the engine ran: last crank end, last logged row above 13.2 V; boot before. */
-  let lastBoardEngineS = t;
+  /** Firmware 0.34.0's engine evidence (FirmwareEngineClock); the pre-roll start is a stop the board saw. */
+  const engineClock = new FirmwareEngineClock(t);
 
   const months = (x: number) => Math.max(0, (x - start) / MONTH_S);
   const loadDraw = (x: number) => rest.loads.reduce((s, l) => s + loadAmps(l, x - l.absStartS), 0);
@@ -395,11 +455,15 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     t: [], generated: [], soc: [], ocvEqV: [], vTrueV: [], ampsTrueA: [], offsetA: [], tBattC: [], tBoardC: [], ambientC: [],
   };
   const emit = (vTrue: number, vLogged: number, iTrue: number) => {
-    if (t < start) return;
+    // |I| >= 5 A is engine evidence (crank::kEngineEvidenceAmps). Before the period no row is logged, so the board's
+    // reading there is taken without the white noise (drawing it would move every later random number).
+    if (t < start) { if (Math.abs(iTrue + slowOffset) >= ENGINE_EVIDENCE_A) engineClock.note(t); return; }
     const ti = tr.t.length;
     const T = logTemp(env.boardC);
+    const ampsLogged = logAmps(iTrue + slowOffset + offset.white());
+    if (Number.isFinite(ampsLogged) && Math.abs(ampsLogged) >= ENGINE_EVIDENCE_A) engineClock.note(t);
     rows.push({
-      epoch_s: t, board_epoch_s: t, volts: vLogged, amps: logAmps(iTrue + slowOffset + offset.white()),
+      epoch_s: t, board_epoch_s: t, volts: vLogged, amps: ampsLogged,
       temp_c: T, temp_raw: T, soc: null, dq: 0, ti,
     });
     tr.t.push(t); tr.generated.push(true); tr.soc.push(soc); tr.ocvEqV.push(ocvEqV(b, soc, env.tBattC));
@@ -491,12 +555,17 @@ export function makeScenario(o: ScenarioOpts): Scenario {
         vRestV: vRest, vMinV: vMin, reason: reject,
       });
       lastCrankS = d.startS;
+      // B4.8 (B2.3 hand-off 2): an EngineRunning refusal is engine evidence for the board's REST_8H. Its v_rest
+      // is above CrankGate.h kMaxCrankRestV 13.0 V, which is CarState's runningVolts: the board read the engine
+      // as running there (plan 14.1 C16: REST_8H from max(last crank end, last ENGINE_RUNNING)). An
+      // ImpossibleVmin refusal is not: the board browns out near 4.0 V (its reboot is not simulated).
+      if (refusalIsEngineEvidence(reject)) engineClock.note(d.startS + durMs / 1000);
       takeCharge();
       keyOnA = 0;
     } else {
       seq += 1;
       const rev = captureRevOf(firmware);
-      const rest8hBoard = d.startS - lastBoardEngineS >= 8 * 3600;
+      const rest8hBoard = rest8hFirmware(d.startS, engineClock.refForCrankNow(d.startS));
       let flags = CFlag.TEMP_VALID | (clipped ? CFlag.CURRENT_CLIPPED : 0);
       if (rev != null && rev >= 4) {
         flags |= rev << CFLAG_CAPTURE_REV_SHIFT;
@@ -532,7 +601,7 @@ export function makeScenario(o: ScenarioOpts): Scenario {
         rLoadOhm, clipped, rest8hBoard, repeatability: repeat, condition,
       });
       lastCrankS = d.startS;
-      lastBoardEngineS = Math.max(lastBoardEngineS, d.startS + durMs / 1000);
+      engineClock.note(d.startS + durMs / 1000);
       takeCharge();
       keyOnA = 0;
     }
@@ -547,14 +616,14 @@ export function makeScenario(o: ScenarioOpts): Scenario {
       const v = altV + rDrive.normal(0, ALT_NOISE_V);
       const vLogged = Math.round(v * 1000) / 1000;
       emit(altV, vLogged, chargeCurrent());
-      if (vLogged > CHARGING_VOLTS) lastBoardEngineS = t;
+      if (vLogged > CHARGING_VOLTS) engineClock.note(t);
     }
     advance(d.endS, chargeCurrent());
     lastEngineEndS = d.endS;
 
     /* ---- the stop ---- */
     mode = 'parked';
-    rest = newRest(d.endS, d.endS - d.startS);
+    rest = newRest(d.endS, d.endS - d.startS, altV);
     quietSince = d.endS;
     emitParked();
   }

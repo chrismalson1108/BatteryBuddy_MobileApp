@@ -1260,9 +1260,10 @@ describe('no band from an ambiguity window (segment \'null\'; B3.3 review)', () 
     expect(ids).toEqual(expect.arrayContaining(['derate', 'temp-curve', 'restart-r-bias']));
     expect(ids).not.toContain('soh-precision');
     expect(p.q!.caps).toEqual(expect.arrayContaining(['rated-basis', 'outside-validated-domain']));
-    // At 2 x R_new (health 50 %): Rough [41.3-59.6]; the restart term widens the LOW side only.
+    // At 2 x R_new (health 50 %): Rough; the restart term widens the LOW side only.
+    // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar at RSS (85.9 % of 248 in-box figures < 93 % over 512 LHS batteries; 90.3 % with the rested-start step drawn within one capture revision, 0.8-1.5 %), so it combines fully linearly (qualifier LINEAR_FALLBACK). The failure is conditional on that step (unmeasured above 1.5 % within one revision) together with the board-above-battery gap and the cold-curve variants: see the LINEAR_FALLBACK doc. SYNTHETIC; reversing it is Chris's call (D1). Was [41.3-59.6] (RSS).
     expect(p.q!.tier).toBe('rough');
-    expect([+p.q!.value!.toFixed(1), +p.q!.lo!.toFixed(1), +p.q!.hi!.toFixed(1)]).toEqual([50.0, 41.3, 59.6]);
+    expect([+p.q!.value!.toFixed(1), +p.q!.lo!.toFixed(1), +p.q!.hi!.toFixed(1)]).toEqual([50.0, 38.3, 60.7]);
     const noBias = qualify('health_pct', p.q!.value, p.q!.terms.filter((t) => t.id !== 'restart-r-bias'), p.q!.caps);
     expect(p.q!.lo!).toBeLessThan(noBias.lo!);
     expect(p.q!.hi!).toBeCloseTo(noBias.hi!, 9);

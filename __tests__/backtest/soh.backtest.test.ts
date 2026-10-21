@@ -156,8 +156,9 @@ describe('headline replay (frozen cranks refused)', () => {
       .toEqual([65.69, 64.1, 66.82]);
     // SOH-8 acceptance: no update labelled 'replace' while its interval reaches 65 %.
     expect(k.filter((p) => p.soh.band === 'replace' && p.soh.precisionHi! >= 0.65)).toEqual([]);
-    // The Qualified figure: rated basis (derate + temperature curve + precision), capped Estimated.
-    expect(last.q!.tier).toBe('estimated');
+    // The Qualified figure: rated basis (derate + temperature curve + precision), IN-SAMPLE REGRESSION PIN.
+    // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar at RSS (85.9 % of 248 in-box figures < 93 % over 512 LHS batteries; 90.3 % with the rested-start step drawn within one capture revision, 0.8-1.5 %), so it combines fully linearly (qualifier LINEAR_FALLBACK). The failure is conditional on that step (unmeasured above 1.5 % within one revision) together with the board-above-battery gap and the cold-curve variants: see the LINEAR_FALLBACK doc. SYNTHETIC; reversing it is Chris's call (D1). Was 'estimated' (RSS 12.6 points, under the 15-point bar); summed linearly it is over 15: Rough.
+    expect(last.q!.tier).toBe('rough');
   });
 
   it(B33 ? 'B3.3 forward check: the next update\'s median R25 lies inside the current rank interval (overlapping windows, in-sample)' : 'forward check (B3.3 only)', () => {

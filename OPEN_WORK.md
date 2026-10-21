@@ -642,6 +642,263 @@ the gauge and the methods panel show.
   DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
   charge and crank resistance and split trends - the safe direction.
 
+### E4 hand-offs recorded by B4.8 (PERTURB), binding on the named package
+
+All figures below are SYNTHETIC, MODEL-CONDITIONAL (B2.3's generator), never
+accuracy. Unless a line says otherwise they come from ONE gate-mode run of
+`__tests__/backtest/perturbation.test.ts` (6 hypercube scenarios plus three
+fixed ones - an out-of-box scenario whose count anchors, and since review
+round 3 a warm quiet car at the validated rating with in-box (1003) and
+out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
+`PERTURB_REPORT=<file>` writes it).
+
+- **B5.1 (ledger) / Chris: C13 is NOT met at the validated rating (review
+  round 3).** Off 640 CCA / 50 Ah / flooded on 733a, every out-of-box figure
+  carries outside-validated-domain for its rating and so is Rough whatever
+  its physics: the capped-on-a-miss rule passed by construction there, and
+  the suite used to report it as passing. Out-of-box batteries put AT the
+  validated rating (half the unit layers' out-of-box cases, plus chain case
+  1009) get 128 figures above Rough, 12 of which miss the truth (pinned
+  exactly in `RATED_OUT_OF_BOX_GAP`): (a) rated-basis health at a true derate
+  of 0.55, outside the 0.35-0.50 the reference assumes - 8 of 8 Estimated
+  health figures miss, reading 16-25 points low (e.g. 42.0 [33.1-52.2]
+  against 59.5); 18 of the 43 unit cases there are at 0.55, and 7 of them
+  answer Estimated; (b) K = 5 mV/°C, above
+  the 0-4.3 box, at 22-32 °C: the resting-voltage reading clips at 100 % and
+  its band collapses onto it - 2 Good rest-charge figures (100 [99.3-100]
+  against 98.6) and 2 Estimated counts miss; of 3 Good figures only 1 holds
+  the truth. The same scenario with in-box physics (1003) has 41 figures
+  above Rough in the chain (with case 3), all covered. Possible remedies,
+  for Chris: cap rated-basis health at Rough until a battery's own baseline
+  exists (its derate is not known), and make a band clipped at 100 % not
+  narrow the tier (judge the tier on the unclipped half-width). Nothing was
+  loosened; the pin fails on a new miss, a changed tier or a removed one.
+- **B3.2 owner / Chris: plan B4.8 item 4 now FAILS on the phone count (review
+  round 3).** The warm quiet car at the validated rating (zeroed, four drives
+  a day) shows the count Estimated within 4 h of a stop: 18 figures with
+  in-box physics (1003), 50 with out-of-box (1009), all at 98.7-100 %, 67 of
+  68 holding the truth. Pinned exactly in `WITHIN_4H_GAP`. A scratch sweep
+  (not in the gate) also found the VOLTAGE tier Estimated within 4 h on a
+  camry at 22-28 °C with K 3-4.2 mV/°C, inside the box (1 figure in each of 3
+  of 4 runs; 0 at K 1.3). Decide: a 4 h cap on the
+  count and the voltage tier, or restate the plan's rule; then empty the pin.
+- **B5.3 / Chris: the plan's Good-or-better bar (>= 97 %) is not exercised.**
+  The gate's in-box figures include no Good or Confirmed one (unit layers
+  and chain; `REPORT.goodBar` prints the counts beside each bar). In box,
+  Good needs the reading clipped at 100 %: a scratch sweep at the validated
+  rating (camry / quiet, 22-28 °C, K 1.3-4.2 mV/°C) found 1 Good figure in 8
+  runs. The 97 % bar has never been judged; the only Good figures seen are
+  out-of-box (above: 1 of 3 covered).
+
+- **Chris (D1 applied, reversible by decision): health now sums its terms
+  linearly.** At RSS health_pct held the truth in 85.9 % of 248 answered
+  in-box figures over 512 Latin-hypercube batteries (bar 93 %); linearly
+  98.0 %. (Round 2 of the B4.8 review moved the unrated one-in-12 cases off
+  the out-of-box ones, so 248 answer, not 277; round 1 quoted 86.3 % / 98.2 %
+  of 277. No conclusion changed.) **The D1 split B2.3 asked for:** the generator's rested-start step
+  is drawn 0.8-4.8 %, but +4.8 % is the raw step pooled across the 0.29
+  capture change - within one revision 733a shows +0.8 % (rev 3) and +1.5 %
+  (rev 2). Drawn 0.8-1.5 %, RSS holds 90.3 % (still under the bar) and linear
+  99.2 %. Taking the biases away one at a time: within one revision RSS fails
+  only with BOTH the board-above-battery gap (data review, +2.6 °C) and the
+  cold-curve variants (an assumption) present - without the gap 94.2 %,
+  without the variants 93.5 %; with no step at all 94.4 %. So the failure is
+  conditional on the unmeasured step together with those thermal biases. (The
+  review's figure of 97.8 % at RSS within one revision was not reproduced:
+  89.9 % on its own case set, round 1.) All pinned in `D1_SPLIT_PINS` and the
+  attribution test. **Consequence: 733a's headline health tier goes from
+  Estimated to Rough.** Bands only widen. B4.1 / B4.2: expect "Rough" on 733a.
+- **B3.3 owner / integrator follow-up / Chris: a false "replace" on a cold
+  quiet car.** Hypercube scenario 4 (918 CCA / 94 Ah flooded, -13.4 °C
+  minimum, quiet car, zeroed with ITC, true SoH 74.5 %, in box): health 52.8 %
+  [36.2-72.0] Rough misses the truth, the band reads "replace" and soh_replace
+  is raised. Its crank R25 reads +16.6 % (median) high. Across the 9 gate
+  scenarios (round 3) crank R25 reads +2.0 % (median) on rested starts and
+  +4.6 % on restarts (p90 +15.2 %), +8.1 % below 0 °C, +4.0 % on the quiet
+  car (round 2's 7 scenarios: +2.1 %, +5.8 %, p90 +17.7 %, +8.1 %, +7.9 %).
+  Case 1009 (out-of-box physics, derate 0.55, true SoH 80 %) also raises
+  soh_replace from an Estimated 60.4 % (the C13 gap above). Report
+  only (no published band on one crank; B4.4 owns the alert replay).
+- **Integrator follow-up + Chris (charge path; B3.2 is merged and no batch-4
+  package owns socEstimation.ts / socCharge.ts): the DQ 'ocv' purpose is not
+  honoured.** chargeFigure's voltage tier reads a reading inside a
+  MULTISTREAM_WINDOW or INTERLEAVED window (its reading carries only
+  tempValid), and stepSoc's phone count re-anchors on quiet frames inside one
+  (chargeExcluded skips the charge, not the anchor). Plan B4.8 item 3 wants
+  100 %. On the synthetic interleaved scenario 2 voltage figures and 1 count
+  were Estimated inside the window (each held the truth). Neither function has
+  an input that can carry the exclusion, so the harness cannot honour it
+  without doing the app's job: `perturbation.test.ts` pins the gap exactly
+  (those two kinds, at most 3 figures, truth inside). Fix: pass the 'ocv'
+  exclusion with the reading and the step, and refuse there; then make the
+  test strict.
+- **B3.2 / Chris: plan B4.8 item 4 (no Charge of ANY tier above Rough within
+  4 h of the engine stop) is now enforced on every kind, the phone count
+  included.** Round 2: it passed (0 of 591 charge points within 4 h; 341 of
+  them counts). Round 3: it fails on the warm validated-rating cases, pinned
+  (the bullet above; 755 points within 4 h, 505 of them counts). The count can reach Estimated near full charge (the anchor band's
+  upper half clipped at 100 %): the 18 Estimated figures in the fault
+  scenarios (640 / 50 flooded on 733a: 11 counts, 5 voltage, 2 rest charge)
+  are all at 100 % and all hold the truth, but none is within 4 h of a stop.
+  The gate now shows the count does reach Estimated within 4 h (above):
+  decide whether the count needs the cap or the plan's rule is restated.
+- **B3.2 / Chris (zero procedure): an unzeroed board never anchors the count
+  in the cold.** At a 0 °C daily minimum 733a's offset fit reads -0.47 to
+  -0.38 A; with the 40 mA row noise the parked current crosses the 0.5 A quiet
+  line, so the 12 h of quiet never accrue (0 count figures in 4 days; zeroed
+  at 20 °C, counts every night). The gate's out-of-box hypercube case (an
+  unzeroed board, -5 °C) shows it too. Safe direction (no figure), but the
+  count is unavailable all winter until `zero` is run.
+- **B5.1 (ledger): every validated box is narrower than the perturbation
+  range.** OCV_BOX (16-60 °C, 640 CCA / 50 Ah, flooded, 733a), SOH_BOX
+  (21-67 °C crank board temperature, 640 / 50, flooded, 733a), OFFSET_BOX
+  (19.8-60 °C, 733a and 7402) against CCA 300-1000, Ah 35-110, flooded / AGM /
+  EFB. Temperatures sampled: ambient daily minimum -20..30 °C with an 8-15 °C
+  amplitude (ambient -20..45 °C); the OCV unit layer's ambient -20..45 °C; the
+  board, with heat soak, up to about 60 °C. Every synthetic answer outside a
+  box carries outside-validated-domain (pinned), and since review round 2 so
+  does every resting-voltage figure (rest charge, voltage tier, last rest,
+  unit layer) whose own temperature is outside OCV_BOX's 16-60 °C, at the
+  validated rating too: 335 such figures in the gate (round 2: 336), 96 at
+  640 / 50 / flooded on 733a (round 2: 89), all capped; widening OCV_BOX.tempC fails the check (part
+  8). Since round 3 OFFSET_BOX is checked the same way in every scenario:
+  each count is tagged with the share of its window counted outside
+  19.8-60 °C or at an untrusted temperature (a lower bound on what
+  counterTerms computes), and every answered count above 25 % carries the
+  cap (261 of 1175 in the gate, in 11 scenarios). Clamping the window's
+  temperatures into the box before the 25 % rule fails the check on the
+  warm validated-rating cases (4 + 4 counts). On the cold fault scenario it
+  does not: those counts also inherit the cap from their cold anchor and
+  reading. **And where the generator has
+  no power:** with every band halved, coverage stays 100 % for the voltage and
+  last-rest tiers and 84.0-92.6 % for the parasitic, rest charge and
+  resting-voltage unit figures (count 71.3 %, health 63.3 %; pooled 99.5 % ->
+  80.5 %; round 3 numbers, which include the fixed cases 1003 and 1009). The 161 mV unresolved
+  beyond-12 h term dominates the OCV bands, and the generator's beyond-12 h
+  tail is milder than the worst real park (relax.ts caveat), so the suite
+  cannot discriminate those bands.
+- **B5.3: run the factorial.** `BACKTEST_FULL=1` runs the 512-case scenario
+  hypercube and the 20,160-case factorial (Ah 35 / 60 / 85 / 110), with per-cell
+  board refusals and unrecorded cranks by reason and the hood-coupling cap in
+  `REPORT.factorial.cells`. About 4.5 s a case on a loaded machine, so shard
+  it: `PERTURB_SHARD=i/n`, `PERTURB_REPORT=<file>`. Proposed CI (not made:
+  `.github` is off limits): a nightly sharded job writing the report.
+- **B5.3 / integrator: the statistics are weak at gate size.** Health bias
+  slope -0.41 points per 100 CCA against the 0.5 bar, bootstrap 90 % interval
+  -1.08 to +1.05 (sd 0.69): it cannot resolve the bar. The counter's per-day
+  residual passes on the half-median spread (-0.02) but one battery (35 Ah,
+  0.11 points a day) sits far from the rest (0.73-0.96). (Counter batteries
+  now run at 9 CCA per Ah, 315-990 CCA, inside the plan's space; round 1 ran
+  them at 12 per Ah, up to 1320 CCA.) Run both at full size.
+- **B5.3 / integrator: gate runtime over the plan's 25 s.** Round 3 adds two
+  fixed 21-day chains (1003, 1009) and the offset-box mutation (about 6-8 s):
+  52 s alone on a loaded machine. The perturbation
+  file alone took about 30-50 s before that (27 s on an idle machine in review round 1,
+  51 s with other jobs running; about 80 s inside the loaded full gate). The
+  cost is the 7 21-day chain scenarios round 1 asked for (about 15-25 s:
+  generation about 1.4 s and the chain about 2 s each), the 8-seed smart-alt,
+  invariance and counter-bias runs (about 8 s), and round 2's parasitic
+  mutation (two out-of-box chains, about 4-8 s). Not trimmed: each was
+  asked for as evidence, and fewer seeds would weaken a check. Options for
+  B5.3: move the parasitic mutation and the counter-bias run to the nightly
+  job, or share the counter-bias scenarios with the chain set.
+- **B3.2 owner / integrator follow-up: on a smart alternator the voltage
+  tier's stop is the crank, which is the EARLIEST stop of the drive.** Plan
+  B4.8 item 3 expects the voltage tier withheld when no row reaches 13.2 V
+  (the stop is unknown to the log). The app never withholds it: 11 of 11
+  Rough, truth inside, 0 withheld. `engineStopFromLog` takes the crank epoch
+  as the stop, but the true stop is 18-33 min later on these drives, so the
+  rest clock is overstated by the drive's length. Harmless in the gate (the
+  tier answers only 8.8 h or more after the stop, inside its 65-min floor and
+  Rough), but a short park after a long smart-alt drive would read as more
+  settled than it is. Fix: with no 13.2 V row after the crank, treat the stop
+  as unknown (settling term at its unknown-stop bound) or bound it by the
+  last row above the parked level. The test pins the parent rule (withheld or
+  Rough with the truth inside), not the sub-bullet.
+- **Integrator (after B4.7 merges): the hand-off 2 REST_8H test.** The
+  scenario test passes with the generator's refusal-evidence update removed
+  (the drive before an EngineRunning refusal already moves the board's engine
+  time; no generated schedule makes the refusal the sole evidence). Round 2
+  factored the rule into `scenario.ts refusalIsEngineEvidence` with its own
+  test, which fails if the rule changes but not if its call is removed. With
+  B4.7's schedule forking, add a case with a refused restart and no 13.2 V
+  row or recorded crank in the 8 h before the next start.
+- **B5.3: full-mode shards.** `PERTURB_SHARD=i/n` now shards the 512-case
+  hypercube as well as the factorial (round 1 recomputed the whole hypercube
+  in every shard). Since round 3 the hypercube is sharded in whole blocks of
+  6 cases (`floor(k / 6) % n`), so every shard holds an out-of-box and an
+  in-box-rating case for any n up to 85; the three fixed scenarios run in
+  every shard. (Round 2's `k % n` left even shard counts with no out-of-box
+  chain case.) In full mode `WITHIN_4H_GAP` is expected to grow and fail
+  loudly; `RATED_OUT_OF_BOX_GAP` is the same in every mode.
+- **B4.7 (firmware) / B2.3 forward work, still open:** `vehicle.ts ADC_CLIP_A`
+  is the 0.31-0.33 clip for every firmware label; once B4.7's pre-trigger clip
+  (~1,175 A on 0.34.0+) exists, make it depend on the firmware and record it
+  in the truth. Merge B4.7 and B4.8 in sequence and re-run synthTwin and
+  perturbation (both edit synthTwin.test.ts and vehicle.ts crankGate); B4.8
+  picks up B4.7's rest8hBoard hand-off after that merge. **Rest8hBoard: DONE
+  in B4.8 review round 4** (after B4.7 merged into acc/B4.8): scenario.ts
+  `FirmwareEngineClock` ports firmware 0.34.0's `crank::EngineClock` (episodes
+  joined within 120 s; a crank inside a key-on episode under 120 s old is
+  judged against the episode before) and counts ANY row with |I| >= 5 A as
+  evidence (`crank::kEngineEvidenceAmps`), beside the crank end, the drive rows
+  above 13.2 V and the EngineRunning refusal. perturbation.test.ts runs the
+  firmware's own allowance-0 vectors (test/crankgate_vectors.cpp) and a
+  scenario with 8 A parked wakes that the old rule stamped rested and 0.34.0
+  does not (the mutation removing the |I| rule fails it). Generated rows are
+  byte-identical to before; in 12 probe scenarios (6 seeds each on
+  smart-alt and camry, 308 cranks) no REST_8H bit moved. **Still not modelled (B5.1 ledger / B2.3 forward work):** the clock
+  residual (`soc::clockAllowanceS`, seconds on a synced clock), reboots and
+  NVS's 720 s restore lag and unknown-after-reboot, an unsynced clock, parked
+  rows above 13.2 V (CarState's dwell), and the board's per-pass evidence
+  between 10 s log rows. Each is the direction where the generator stamps
+  slightly MORE often than the board.
+- **Merge note (B4.8 into the plan branch, after B4.5).** Two semantic
+  interactions (the first merge note said one; B4.8 review round 4 found the
+  second). (1) B4.5's export pin on 733a's final health row expected
+  64.1 % Estimated [53.2-76.5] (RSS). With B4.8's D1 linear fallback the
+  export reads 64.1 % Rough [50.8-79.9]; the pin in
+  `exportBuilderQualified.test.ts` now says so and also asserts the band is no
+  narrower than B4.5's on either side. (2) B4.5's `qualifiers/README.txt`, in
+  every archive, said every band combines groups by root-sum-square, which
+  became false for health. `exportBuilder.ts qualifiersReadme` now generates a
+  "Linear fallback" line from `qualifier.ts LINEAR_FALLBACK` (absent when the
+  list is empty), and `exportBuilderQualified.test.ts` checks the line names
+  every listed quantity and that qualify() really sums them linearly.
+- **Merge note (B4.1, B4.2, B4.6, B4.7 into acc/B4.8, review round 4).** The
+  only expectations changed are B4.1's and B4.2's 733a health pins, each in
+  the safe direction and labelled RE-PINNED: `history.test.ts` (final point
+  Rough, band containing 53.2-76.5; the 14 history points 3 Estimated / 11
+  Rough, none above Estimated, every band no narrower than RSS of the same
+  terms) and `vehicleViewReal.test.ts` (final gauge "≈65%, 50–80%, Rough,
+  Watch or replace - undetermined", was "≈64%, 53–77%, Estimated, At replace
+  line"; across the 70 banded replay points 5 read "At replace line" and 65
+  the less definite "Watch or replace - undetermined", none more definite).
+  B4.6 annotates CLOCK_SHIFTED only; `dataQuality.trueEpoch` still has no
+  caller, so perturb.ts's clock-shift deviation holds.
+- **B5.1 / B5.3: the perturbation chain's alert report now runs B4.4's charge
+  and parked-draw rules, but only their silent side is exercised.** Since
+  review round 4 runChain feeds `socLevel` at every evaluation with
+  `chargeAlertInputs` (the home card's figure and the withheld count's
+  ceiling), the live SocState (today's rule) and today's seed
+  (`legacySeedState`), scores each park's `parasiticAlertSeverity` against
+  today's point rule on the TRUE draw, and passes `LEGACY_ASSUMED_RATED_CCA`
+  to computeSoh as fleetHealth does. Gate run: 1,440 evaluations, true SoC
+  never below 50 %, 0 raised; 264 parks, every one `inconclusive` (the
+  synthetic boards are unzeroed), 0 raised, true draw never over 85 mA. So
+  no false alarm is seen, and no miss CAN be seen. A scenario with a deep
+  discharge (true SoC under 35 %) and a zeroed board with a 100-200 mA drain
+  is needed to score the raising side; B4.4's alertReplay and synthetic tests
+  cover it meanwhile.
+- **B5.3 (B4.4's alert copy; reported in B4.8 review round 4): the soh
+  alert body prints health to 1 % with no '≈'.** `alerts.ts healthWithRange`
+  prints `pct0(s.soh)`, while the screen rounds a Rough health to 5 % with
+  '≈' (displayText). Under D1 733a's health is Rough: the screen shows
+  "≈65 %", a soh_watch / soh_replace body "Health 64 % (range ...)". Fix:
+  when `s.q` is present print `displayText(s.q)`, keep the outward-rounded
+  precision range, and pin the 733a body. Not B4.8's file (B4.4 owns
+  alerts.ts).
+
 ### E4 hand-offs recorded by B4.7 (FW-SAMPLER), binding on the named package
 
 - **B4.8 (synthetic REST_8H truth): the firmware's rule is stricter than

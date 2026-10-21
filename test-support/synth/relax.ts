@@ -45,7 +45,8 @@
  *   14 % over. A perturbation run's K is "the tempco beyond what the 733a shapes already carry".
  *
  * ASSUMPTIONS, flagged: the amplitude scale min(1, drive / 15 min) for short drives (no rest after a short
- * drive is in the fitted set); the chemistry scaling of τ (AGM and Gel × U(0.5, 1), EFB × U(0.75, 1.25),
+ * drive is in the fitted set), times the drive's charge factor (chargeAmpScale, B4.8: a drive at a low charging
+ * overvoltage - a smart alternator - leaves proportionally less surface charge); the chemistry scaling of τ (AGM and Gel × U(0.5, 1), EFB × U(0.75, 1.25),
  * plan B2.3) - so AGM/EFB/Gel runs test robustness, never AGM accuracy.
  */
 import { Chemistry } from '../../src/device/contract';
@@ -197,8 +198,10 @@ export interface RelaxParams extends Shape {
   sourceRestId: string;
   /** Chemistry × stratum time scale k: R is evaluated at t / k. */
   tauScale: number;
-  /** min(1, drive / 15 min). */
+  /** min(1, drive / 15 min) x chargeScale. */
   ampScale: number;
+  /** The drive's charge factor (chargeAmpScale; 1 for the assumed pre-roll drive of a 13.5 V+ profile). */
+  chargeScale: number;
 }
 
 /** ASSUMPTION (plan B2.3): τ scale per chemistry. */
@@ -216,16 +219,41 @@ export function chemistryTauScale(chem: Chemistry, rng: Rng): number {
 export const RELAX_FULL_DRIVE_S = 15 * 60;
 
 /**
- * One rest's relaxation: a fit drawn from RELAX_733A (a bootstrap over the 13 rests), its time axis scaled by
- * chemistry and by `stratumTauScale` (plan 14.1 C13's out-of-box stratum uses 2).
+ * ASSUMPTION (plan B4.8, B2.3 hand-off 3): the charging overvoltage at which a drive leaves the FULL fitted
+ * surface charge. The 13 fitted 733a rests followed drives at a running terminal of 13.46-13.59 V over an
+ * OCV of about 12.6-12.75 V, an overvoltage of about 0.7-1.0 V. Below this the excess scales linearly with
+ * the overvoltage, to zero at none: the surface charge a drive leaves is what its charging polarisation put
+ * there, and in this generator's acceptance model (scenario.ts ACCEPTANCE) the same overvoltage sets the
+ * drive's charge current, so the amplitude follows the drive's charge. 0.5 V keeps every 13.5-14.4 V profile
+ * (camry, quiet, chatty) at full amplitude for any in-box battery: 13.5 V over the highest in-box OCV_eq
+ * (AGM 12.85 V + 4.3 mV/°C x 25 °C = 12.96 V) is 0.54 V. It bites on 'smart-alt' (12.8-13.0 V running), whose
+ * drives charge little and so leave little surface charge: before this a smart-alt restart inherited the
+ * camry's full 733a excess and could read above 13.0 V, which the firmware then refuses as EngineRunning - a
+ * generator artefact, not a property of such cars.
  */
-export function drawRelax(rng: Rng, chem: Chemistry, driveS: number, stratumTauScale = 1): RelaxParams {
+export const RELAX_FULL_OVERVOLT_V = 0.5;
+
+/** The drive's charge factor (see RELAX_FULL_OVERVOLT_V): clamp((V_alt − OCV_eq) / 0.5 V, 0, 1). */
+export function chargeAmpScale(altV: number, ocvEqV: number): number {
+  if (!Number.isFinite(altV) || !Number.isFinite(ocvEqV)) throw new RangeError(`chargeAmpScale needs finite volts (${altV}, ${ocvEqV})`);
+  return Math.max(0, Math.min(1, (altV - ocvEqV) / RELAX_FULL_OVERVOLT_V));
+}
+
+/**
+ * One rest's relaxation: a fit drawn from RELAX_733A (a bootstrap over the 13 rests), its time axis scaled by
+ * chemistry and by `stratumTauScale` (plan 14.1 C13's out-of-box stratum uses 2). `chargeScale` (chargeAmpScale
+ * of the drive that ended at the stop; default 1) multiplies the amplitude. It draws nothing, so no random
+ * stream shifts.
+ */
+export function drawRelax(rng: Rng, chem: Chemistry, driveS: number, stratumTauScale = 1, chargeScale = 1): RelaxParams {
   if (!RELAX_733A.length) throw new Error('RELAX_733A is empty');
+  if (!(chargeScale >= 0 && chargeScale <= 1)) throw new RangeError(`chargeScale ${chargeScale} outside 0..1`);
   const fit = rng.pick(RELAX_733A);
   return {
     sourceRestId: fit.restId, a1V: fit.a1V, tau1S: fit.tau1S, a2V: fit.a2V, tau2S: fit.tau2S,
     tauScale: chemistryTauScale(chem, rng) * stratumTauScale,
-    ampScale: Math.max(0, Math.min(1, driveS / RELAX_FULL_DRIVE_S)),
+    ampScale: Math.max(0, Math.min(1, driveS / RELAX_FULL_DRIVE_S)) * chargeScale,
+    chargeScale,
   };
 }
 

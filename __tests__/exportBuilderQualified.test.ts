@@ -20,7 +20,7 @@ import {
   DQ_POLICY, GROUND_TEST_733A, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, annotationId, dqFlagsFor, knownAnnotationRow,
   knownContinuationRow, type DqAnnotation, type DqKind,
 } from '../src/domain/dataQuality';
-import { CAPS, TIER_ORDER, qualify } from '../src/domain/qualifier';
+import { CAPS, LINEAR_FALLBACK, TIER_ORDER, combine, qualify, type Term } from '../src/domain/qualifier';
 import { PROVENANCE_IDS } from '../src/domain/provenance';
 import { currentOffsetBandA } from '../src/domain/bands';
 import { encodeAnchorByte } from '../src/domain/rawState';
@@ -709,6 +709,30 @@ describe('B4.5 synthetic: annotations.csv and qualifiers/README.txt', () => {
     for (const id of PROVENANCE_IDS) expect(r).toMatch(new RegExp(`^  ${id.replace(/[-]/g, '\\-')}$`, 'm'));
   });
 
+  // B4.8 review round 4: the combination sentence follows qualifier.ts. A quantity on LINEAR_FALLBACK
+  // is built as a linear sum, so the README must name it on the linear-fallback line (and the line
+  // must not exist when the list is empty), or the archive misdescribes how its band was built.
+  it('the README names every LINEAR_FALLBACK quantity on its linear-fallback line (generated, never stale)', () => {
+    const r = text(es, 'qualifiers/README.txt');
+    const line = r.split('\n').find((l) => l.startsWith('Linear fallback'));
+    if (!LINEAR_FALLBACK.length) { expect(line).toBeUndefined(); return; }
+    expect(line).toBeDefined();
+    for (const qn of LINEAR_FALLBACK) expect(line).toContain(qn);
+    expect(r).toMatch(/every term and group adds linearly per side; no root-sum-square across groups/);
+  });
+
+  it('a LINEAR_FALLBACK quantity really is combined linearly (the README line describes qualify(), not a wish)', () => {
+    expect(LINEAR_FALLBACK).toContain('health_pct');
+    const terms: Term[] = [
+      { id: PROVENANCE_IDS[0], label: 'a', kind: 'bound', lo: 3, hi: 3, resolved: true },
+      { id: PROVENANCE_IDS[1], label: 'b', kind: 'bound', lo: 4, hi: 4, resolved: true },
+    ];
+    const lin = qualify('health_pct', 60, terms);
+    expect(lin.hi! - 60).toBeCloseTo(7, 9);
+    expect(lin.hi! - 60).toBeCloseTo(combine(terms, true).hi, 9);
+    expect(combine(terms, false).hi).toBeCloseTo(5, 9);
+  });
+
   it('the README names every provenance id used in any _terms cell of the archive', () => {
     const full = buildExport(ALL, input());
     const used = new Set<string>();
@@ -1108,11 +1132,19 @@ describe('B4.5 real data, 733a (IN-SAMPLE REGRESSION PINS on the committed fixtu
     expect(t.all('to_s')).toEqual(seeded.map((a) => (a.to_s == null ? '' : String(a.to_s))));
   });
 
-  it('the health history: one row per admitted crank, the final headline 64.1 % Estimated (rated basis), never Good', () => {
+  it('the health history: one row per admitted crank, the final headline 64.1 % Rough (rated basis, D1 linear fallback), never Good', () => {
+    // SUPERSEDES B4.5's 'estimated' (band 53.2-76.5, root-sum-square). B4.8 applied plan D1's fallback: health
+    // failed its synthetic coverage bar at RSS (85.9 % of 248 in-box figures, bar 93 %; linear 98.0 %), so health
+    // now sums its terms linearly (OPEN_WORK E4, "B4.8 ... health now sums its terms linearly"). The value is
+    // unchanged; the band only widens, so the tier can only drop. Integration pin from the B4.5 x B4.8 merge.
     const h = table(es, 'health/car.csv');
     expect(h.rows.length).toBe(67);
     const last = h.rows.length - 1;
-    expect([h.col(last, 'crank_seq'), h.col(last, 'health_pct'), h.col(last, 'health_pct_tier')]).toEqual(['78', '64.1', 'estimated']);
+    expect([h.col(last, 'crank_seq'), h.col(last, 'health_pct'), h.col(last, 'health_pct_tier')]).toEqual(['78', '64.1', 'rough']);
+    expect([h.col(last, 'health_pct_lo'), h.col(last, 'health_pct_hi')]).toEqual(['50.8', '79.9']);
+    // Bands only widen under D1: never narrower than B4.5's RSS band on either side.
+    expect(Number(h.col(last, 'health_pct_lo'))).toBeLessThanOrEqual(53.2);
+    expect(Number(h.col(last, 'health_pct_hi'))).toBeGreaterThanOrEqual(76.5);
     expect(h.col(last, 'health_pct_caps').split(';')).toContain('rated-basis');
     for (const t of h.all('health_pct_tier')) expect(['estimated', 'rough', 'withheld']).toContain(t);
     checkCompanions(h, 'health');
