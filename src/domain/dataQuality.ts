@@ -469,13 +469,28 @@ export const KNOWN_CONTINUATIONS: readonly KnownContinuation[] = [
 export const KNOWN_CONTINUATION_IDS: readonly string[] = Object.freeze(
   KNOWN_CONTINUATIONS.map((c) => annotationId(c.device_id, c.kind, c.from_s)).sort());
 
+/**
+ * updated_at of a seeded continuation: a constant older than any detector
+ * write (a detector stamps the time of its run).
+ *
+ * ⚠️ NOT THE SEEDING PHONE'S CLOCK. Detector rows are last-write-wins on
+ * updated_at, on the phone (db insertPulledAnnotations) and in the cloud
+ * (guard_annotation_update), and sync seeds before it pushes. Stamped with
+ * "now", a fresh install would push an open copy NEWER than the row a
+ * detector had already closed, re-opening it in the cloud and on every phone
+ * (review round 3). With this stamp every phone seeds the identical row, and
+ * any detector write beats it everywhere. It is 1, not 0, so a phone's first
+ * push (updated_at > 0) still sends it.
+ */
+export const CONTINUATION_UPDATED_AT = 1;
+
 /** A KnownContinuation as the open detector row seedKnownAnnotations() inserts if absent. */
 export function knownContinuationRow(c: KnownContinuation, nowS: number): DqAnnotation {
   return {
     id: annotationId(c.device_id, c.kind, c.from_s),
     device_id: c.device_id, kind: c.kind, from_s: c.from_s, to_s: null,
     source: 'detector', detector: c.detector, detector_version: CONTINUATION_DETECTOR_VERSION,
-    params: null, note: c.note, retracted_at: null, created_at: nowS, updated_at: nowS,
+    params: null, note: c.note, retracted_at: null, created_at: nowS, updated_at: CONTINUATION_UPDATED_AT,
   };
 }
 

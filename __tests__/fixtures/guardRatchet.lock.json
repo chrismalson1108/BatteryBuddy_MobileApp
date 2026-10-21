@@ -2220,6 +2220,15 @@
    "addedBy": "B1.3"
   },
   {
+   "id": "dq.bootDriftPpm",
+   "module": "src/lib/dq/detectBootBurst",
+   "export": "BOOT_DRIFT_PPM",
+   "value": 50,
+   "looserIs": "higher",
+   "why": "How far, in ppm of uptime, a same-reason fault report may compute its boot EARLIER than the boot it joins (a crystal drifting that way). 733a measured 11.5 ppm the other way (6.12 s over 147.5 h). Higher joins reports that might be a separate fault boot, so a BOOT_BURST window could be lost.",
+   "addedBy": "B1.3"
+  },
+  {
    "id": "dq.seed.continuationIds",
    "module": "src/domain/dataQuality",
    "export": "KNOWN_CONTINUATION_IDS",

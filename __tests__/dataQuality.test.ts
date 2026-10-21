@@ -228,12 +228,13 @@ describe('KNOWN_ANNOTATIONS (faults.json, README, D20)', () => {
     const mine = new Map(lock.entries.filter((e) => e.addedBy === 'B1.3').map((e) => [e.export, e.looserIs]));
     expect(Object.fromEntries(['DQ_SPIKE_C', 'DQ_NEIGHBOUR_GAP_S', 'DQ_RAIL_FRACTION', 'DQ_CRANK_V', 'DQ_BOOT_BURST_S',
       'DQ_ABSENT_S', 'RESET_FAULT_CODES', 'GROUND_TEST_733A', 'TEMP_FROZEN_733A_SEED', 'KNOWN_ANNOTATION_IDS',
-      'KNOWN_CONTINUATION_IDS', 'FROZEN_LOOKBACK_S', 'DQ_CONTEXT_S']
+      'KNOWN_CONTINUATION_IDS', 'FROZEN_LOOKBACK_S', 'DQ_CONTEXT_S', 'BOOT_DRIFT_PPM']
       .map((x) => [x, mine.get(x)]))).toEqual({
       DQ_SPIKE_C: 'higher', DQ_NEIGHBOUR_GAP_S: 'lower', DQ_RAIL_FRACTION: 'higher', DQ_CRANK_V: 'higher',
       DQ_BOOT_BURST_S: 'lower', DQ_ABSENT_S: 'higher', RESET_FAULT_CODES: 'removed', GROUND_TEST_733A: 'narrower',
       TEMP_FROZEN_733A_SEED: 'narrower', KNOWN_ANNOTATION_IDS: 'removed',
       KNOWN_CONTINUATION_IDS: 'removed', FROZEN_LOOKBACK_S: 'lower', DQ_CONTEXT_S: 'lower',
+      BOOT_DRIFT_PPM: 'higher',
     });
     for (const k of DQ_KINDS) expect([k, mine.get(`DQ_POLICY.${k}.purposes`)]).toEqual([k, 'removed']);
     // Every seed's window, one entry per id.

@@ -5,6 +5,16 @@
  * (domain/frozenTemp.ts, per crank), and 733a's known freeze is a seeded
  * annotation plus an open continuation row (dataQuality KNOWN_ANNOTATIONS,
  * KNOWN_CONTINUATIONS) that this detector extends and closes.
+ *
+ * ⚠️ FOR B1.6: AN OPEN ROW CLOSES ONLY WHEN THIS DETECTOR SAYS SO. mergeCandidates
+ * closes an open TEMP_FROZEN row only when a TEMP_FROZEN candidate starts
+ * inside it. If 733a's sensor recovered before the oldest raw row a phone
+ * holds (14 days), a detector that only reports frozen runs emits nothing and
+ * the continuation stays open for ever (over-exclusion). So when a stored
+ * open live TEMP_FROZEN row (input.annotations) has rows after its start that
+ * show the sensor moving, emit a CLOSING candidate
+ * [row.from_s, last frozen row, or first moved row - 1], extendable; the host
+ * path turns that into a close (review round 3 note).
  */
 import type { DetectorInput, DqCandidate } from './types';
 

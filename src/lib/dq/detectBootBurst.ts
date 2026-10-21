@@ -18,8 +18,14 @@
  * also the same boot when its computed time is more than BOOT_SAME_S before
  * the latest report of that boot already seen: the board was demonstrably
  * still up in that boot then, so a new boot cannot have started earlier.
- * (Within BOOT_SAME_S the rule is unchanged, so this only ever joins reports
- * that cannot be a new boot.)
+ * A crystal that runs the other way moves the computed time EARLIER; a report
+ * of the same reason whose computed time is before the boot's own, but by no
+ * more than BOOT_SAME_S plus BOOT_DRIFT_PPM of the uptime between them, is the
+ * same boot too (a boot that started before one the board was seen up in
+ * cannot still be running unless the clocks drifted). Beyond that bound it is
+ * counted as another boot - more exclusion, never less. (Within BOOT_SAME_S
+ * the rule is unchanged, so this only ever joins reports that cannot be a new
+ * boot.)
  *
  * ⚠️ AND THE PHONE TIMED IT, THE BOARD DID NOT. The burst is written in board
  * time (boardEpoch, through the CLOCK_SHIFTED annotations): on 10-18 the boot
@@ -32,6 +38,15 @@ import type { DetectorInput, DqCandidate, DqLinkEvent } from './types';
 export const BOOT_BURST_DETECTOR_VERSION = 1;
 /** Two computed boot times this close are one boot (db/index.ts BOOT_SAME_S, the same rule). */
 export const BOOT_SAME_S = 10;
+/**
+ * The most the board's uptime clock may drift against the phone's, either
+ * way, in parts per million, for a report computed EARLIER than its boot to
+ * still join it. 733a measured 11.5 ppm (6.12 s over 147.5 h, link_events
+ * 2026-10-20); 50 ppm is over four times that and covers an ordinary crystal's
+ * tolerance plus ageing. Pinned in the guard ratchet ('higher' is looser: it
+ * joins reports that might be a separate boot).
+ */
+export const BOOT_DRIFT_PPM = 50;
 
 export interface FaultBoot { bootTrueS: number; resetReason: number; uptimeMs: number }
 
@@ -48,7 +63,8 @@ export function faultBoots(links: readonly DqLinkEvent[]): FaultBoot[] {
   for (const r of reports) {
     const same = boots
       .filter((g) => Math.abs(r.bootS - g.best.bootTrueS) <= BOOT_SAME_S
-        || (r.resetReason === g.best.resetReason && r.bootS >= g.best.bootTrueS - BOOT_SAME_S
+        || (r.resetReason === g.best.resetReason
+          && r.bootS >= g.best.bootTrueS - BOOT_SAME_S - BOOT_DRIFT_PPM * 1e-6 * Math.max(0, r.seenS - g.best.bootTrueS)
           && r.bootS <= g.lastSeenS - BOOT_SAME_S))
       .sort((a, b) => Math.abs(r.bootS - a.best.bootTrueS) - Math.abs(r.bootS - b.best.bootTrueS))[0];
     const b: FaultBoot = { bootTrueS: r.bootS, resetReason: r.resetReason, uptimeMs: r.uptimeMs };

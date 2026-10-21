@@ -98,7 +98,9 @@ const nowS = () => Math.floor(Date.now() / 1000);
  * - A row this version (or a newer one, pulled from another phone) wrote, and
  *   any row of another source under the same id, is left exactly as it is.
  * - KNOWN_CONTINUATIONS (an open detector row carrying on a seed whose fault
- *   was still present at its last row) are inserted if absent, never updated.
+ *   was still present at its last row) are inserted if absent, never updated,
+ *   stamped CONTINUATION_UPDATED_AT (1) so that any detector write beats
+ *   them on every phone and in the cloud.
  *
  * Returns how many rows were inserted or corrected.
  */
@@ -121,7 +123,11 @@ export async function seedKnownAnnotations(now = nowS()): Promise<number> {
       }
     }
     // An open continuation is inserted once and then belongs to its detector:
-    // the seeder never rewrites it, closes it or re-opens it.
+    // the seeder never rewrites it. ACROSS PHONES TOO: a fresh install seeds
+    // and pushes it again, so it carries the constant stamp
+    // CONTINUATION_UPDATED_AT, older than any detector write. Last-write-wins
+    // on updated_at (insertPulledAnnotations, guard_annotation_update) then
+    // keeps a row a detector closed or extended, and never re-opens it.
     for (const c of KNOWN_CONTINUATIONS) {
       const row = knownContinuationRow(c, now);
       if (!stored.has(row.id) && await DB.insertAnnotationIfAbsent(row)) n++;
@@ -151,12 +157,13 @@ const judgedEnd = (a: { to_s: number | null; retracted_at: number | null }) =>
  *   same event; its id is reused and its interval never shrinks. A candidate
  *   that lies inside it changes nothing (its from_s, to_s and params stay),
  *   so a boot re-timed from a later reconnect does not rewrite its row.
- * - extendable: a stored detector row of the same kind that the candidate
- *   continues (it starts inside it, or within DQ_NEIGHBOUR_GAP_S of its end)
- *   is extended, or closed when the candidate is closed. A candidate that
- *   starts EARLIER than an open stored row (more context arrived) is written
- *   as its own row and closes the stored one with it, so no stale open
- *   interval is left behind.
+ * - extendable: a stored live detector row of the same kind that the
+ *   candidate continues (it starts inside it, or within DQ_NEIGHBOUR_GAP_S of
+ *   its end) is extended, or closed when the candidate is closed. Whenever
+ *   the row written is closed, every other live OPEN detector row of the kind
+ *   that starts inside it is closed at its end too - in the host path and the
+ *   new-row path alike - so two open rows of one kind (an earlier-starting
+ *   candidate after a pull brought older rows) never leave one open for ever.
  * - continuation: an extendable candidate that starts at or inside a CLOSED,
  *   live analysis or owner row of its kind (the seeded 733a freeze, whose
  *   run the TEMP_FROZEN detector finds from the same first row) continues as
@@ -165,9 +172,11 @@ const judgedEnd = (a: { to_s: number | null; retracted_at: number | null }) =>
  *   The human row itself is never modified. A candidate wholly inside it, or
  *   inside an OPEN live human row, adds nothing.
  * - retracted rows judge only up to judgedEnd (their to_s, or their
- *   retracted_at if earlier): a candidate starting inside that keeps the
- *   retraction (a re-detection never overturns it); one starting after it is
- *   a new fault, written under its own id or continued from judgedEnd + 1.
+ *   retracted_at if earlier). A retracted row, of any source, is never
+ *   rewritten: a candidate wholly inside what it judged adds nothing (a
+ *   re-detection never overturns a retraction), and the part of a candidate
+ *   past judgedEnd - rows the retraction never judged - continues from
+ *   judgedEnd + 1 as a live detector row, exactly like the human-row path.
  * - Otherwise a new row; the same id twice keeps the wider interval.
  */
 export function mergeCandidates(
@@ -191,6 +200,19 @@ export function mergeCandidates(
   };
   const sameKind = (c: DqCandidate) => [...new Map([...byId, ...out]).values()]
     .filter((e) => e.device_id === deviceId && e.kind === c.kind);
+  /**
+   * The row just written spans [fromS, toS]. If it is closed, every other live
+   * open detector row of the kind starting in (fromS, toS] is closed at toS:
+   * rows show the fault over by then, and an open row left behind would
+   * exclude for ever (review round 3).
+   */
+  const closeOpenInside = (c: DqCandidate, fromS: number, toS: number | null, writtenId: string) => {
+    if (toS == null) return;
+    for (const e of sameKind(c)) {
+      if (e.id === writtenId || e.source !== 'detector' || e.retracted_at != null || e.to_s != null) continue;
+      if (e.from_s > fromS && e.from_s <= toS) out.set(e.id, { ...e, to_s: Math.max(e.from_s, toS), updated_at: now });
+    }
+  };
 
   for (const cand of cands) {
     let c = cand;
@@ -223,22 +245,28 @@ export function mergeCandidates(
     }
 
     if (c.extendable) {
-      const mine = sameKind(c).filter((e) => e.source === 'detector');
-      // A live row also hosts a candidate just past its end (a neighbour gap);
-      // a retracted one only what it judged.
-      const host = mine.find((e) => e.from_s <= c.from_s
-        && c.from_s <= (e.retracted_at == null ? endOf(e) + DQ_NEIGHBOUR_GAP_S : judgedEnd(e)));
+      const mine = () => sameKind(c).filter((e) => e.source === 'detector');
+      // A retracted detector row the candidate starts in: it keeps what it
+      // judged, and only the rest of the candidate goes on (as for a human row).
+      const retracted = mine().filter((e) => e.retracted_at != null
+        && e.from_s <= c.from_s && c.from_s <= judgedEnd(e))
+        .sort((a, b) => judgedEnd(b) - judgedEnd(a))[0];
+      if (retracted) {
+        const end = judgedEnd(retracted);
+        if (endOf(c) <= end) continue;
+        c = { ...c, from_s: end + 1 };
+        const atRest = current(annotationId(deviceId, c.kind, c.from_s));
+        if (atRest && atRest.source !== 'detector') continue;
+      }
+      // A live row also hosts a candidate just past its end (a neighbour gap).
+      const host = mine().filter((e) => e.retracted_at == null
+        && e.from_s <= c.from_s && c.from_s <= endOf(e) + DQ_NEIGHBOUR_GAP_S)
+        .sort((a, b) => a.from_s - b.from_s)[0];
       if (host) {
         const to = c.to_s == null ? null : (host.to_s == null ? c.to_s : Math.max(host.to_s, c.to_s));
         write(host, c, host.from_s, to);
+        closeOpenInside(c, host.from_s, to, host.id);
         continue;
-      }
-      // Stored open rows this earlier-starting candidate covers: close them with it.
-      for (const e of mine) {
-        if (e.to_s == null && e.from_s > c.from_s && e.from_s <= endOf(c) && c.to_s != null) {
-          const cur = current(e.id)!;
-          out.set(e.id, { ...cur, to_s: Math.max(cur.from_s, c.to_s), updated_at: now });
-        }
       }
     }
 
@@ -247,6 +275,7 @@ export function mergeCandidates(
       ? (c.to_s == null || prior.to_s == null ? null : Math.max(prior.to_s, c.to_s))
       : c.to_s;
     write(undefined, c, c.from_s, to);
+    if (c.extendable) closeOpenInside(c, c.from_s, to, annotationId(deviceId, c.kind, c.from_s));
   }
   return [...out.values()];
 }
