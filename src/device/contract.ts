@@ -381,7 +381,11 @@ export const RawFlag = {
  * jest.replaceProperty; nothing else may write it (it is readonly in TS).
  */
 export const RAW_FLAG_034_PACKED: { readonly OCV_UNANCHORED: boolean; readonly CURRENT_REFUSED: boolean } = {
-  OCV_UNANCHORED: false,
+  // Packed since B2.6 (feat/accuracy-0.34): est::ocvAnchorDecision sets
+  // kRawOcvUnanchored, and firmware_vectors.json rawStateOcvUnanchored is the
+  // firmware's own frame carrying it.
+  OCV_UNANCHORED: true,
+  // Not yet: B4.7 flips it with its firmware vector.
   CURRENT_REFUSED: false,
 };
 

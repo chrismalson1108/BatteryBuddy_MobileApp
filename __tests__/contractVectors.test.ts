@@ -1018,3 +1018,78 @@ describe('B1.4: the 0.34 fields decode app-first, and every older frame reads th
     });
   });
 });
+
+/* ====================================================================== *
+ * B2.6: THE FIRMWARE-EMITTED 0.34 RAWSTATE VECTORS (plan 4.1, C8).
+ *
+ * Unlike the B1.4 block above, these frames were packed by the FIRMWARE's
+ * own packRawState (feat/accuracy-0.34, test/wire_vectors.cpp asserts the
+ * identical literals kRawStateAnchor12h / kRawStateAnchorRestored /
+ * kRawStateOcvUnanchored). Each is rawState124's fields with only byte 1
+ * (and, for the last, byte 2) changed, so the decode below pins B1.4's
+ * decoder against what the board actually sends. RAW_FLAG_034_PACKED
+ * .OCV_UNANCHORED is true from this change on (wireNewFields.test.ts PIN).
+ * ====================================================================== */
+describe('B2.6: firmware-emitted RawState byte 1 (kind, age) and byte 2 bit 5 decode', () => {
+  const base = unhex(FWV.rawState124.hex);
+  const differsOnlyAt = (b: Uint8Array, idx: number[]) => {
+    for (let i = 0; i < base.length - 2; i++) if (!idx.includes(i)) expect([i, b[i]]).toEqual([i, base[i]]);
+  };
+
+  it('rawStateAnchor12h: byte 1 = 0x0F -> anchored, rested12h, at most 3 h; nothing else moves', () => {
+    const b = unhex(FWV.rawStateAnchor12h.hex);
+    expect(b.length).toBe(SIZE.RAW_STATE);
+    expect(b[1]).toBe(0x0f);
+    differsOnlyAt(b, [1]);
+    for (const fw of ['0.34.0', undefined]) {
+      const r = decodeRawState(b, fw);
+      expect([fw, r.anchored, r.anchorKind, r.anchorAgeMaxS, r.anchorByte]).toEqual([fw, true, 'rested12h', 3 * 3600, 0x0f]);
+      // On 0.34.0 a clear bit 5 is now a statement: the reading anchored.
+      expect(r.ocvUnanchored).toBe(fw === '0.34.0' ? false : null);
+    }
+    const r = decodeRawState(b);
+    // Every pre-0.34 field reads exactly as rawState124's.
+    const a = decodeRawState(base);
+    expect({ ...r, anchorByte: a.anchorByte, anchorKind: a.anchorKind, anchorAgeMaxS: a.anchorAgeMaxS }).toEqual(a);
+    expect(hex(encodeRawState(r))).toBe(FWV.rawStateAnchor12h.hex);
+    expect(FWV.rawStateAnchor12h.fields).toMatchObject({ anchorKind: 'rested12h', anchorAgeMaxS: 10800 });
+  });
+
+  it('rawStateAnchorRestored: byte 1 = 0xFD -> anchored, 65-minute/restored, age unknown (null, not 0)', () => {
+    const b = unhex(FWV.rawStateAnchorRestored.hex);
+    expect(b[1]).toBe(0xfd);
+    differsOnlyAt(b, [1]);
+    for (const fw of ['0.34.0', undefined]) {
+      const r = decodeRawState(b, fw);
+      expect([fw, r.anchored, r.anchorKind, r.anchorAgeMaxS]).toEqual([fw, true, 'rested65orRestored', null]);
+    }
+    expect(hex(encodeRawState(decodeRawState(b)))).toBe(FWV.rawStateAnchorRestored.hex);
+  });
+
+  it('rawStateOcvUnanchored: byte 2 = 0x21 -> ocvUnanchored true; every other field as rawStateAnchorRestored', () => {
+    const b = unhex(FWV.rawStateOcvUnanchored.hex);
+    expect(b[2]).toBe(0x21);
+    expect(b[2] & RawFlag.OCV_UNANCHORED).toBe(RawFlag.OCV_UNANCHORED);
+    differsOnlyAt(b, [1, 2]);
+    const r = decodeRawState(b, '0.34.0');
+    expect(r.ocvUnanchored).toBe(true);
+    expect(r.currentRefused).toBeNull();          // bit 6 is B4.7's: not packed yet, so clear = not reported
+    expect(decodeRawState(b).ocvUnanchored).toBe(true);
+    const restored = decodeRawState(unhex(FWV.rawStateAnchorRestored.hex), '0.34.0');
+    expect({ ...r, flags: restored.flags, ocvUnanchored: restored.ocvUnanchored }).toEqual(restored);
+    expect(hex(encodeRawState(decodeRawState(b)))).toBe(FWV.rawStateOcvUnanchored.hex);
+  });
+
+  it('C8: an older app (byte !== 0) still reads every 0.34 anchored frame as anchored, and 0.33 firmware reads none of the new fields', () => {
+    for (const h of [FWV.rawStateAnchor12h.hex, FWV.rawStateAnchorRestored.hex, FWV.rawStateOcvUnanchored.hex]) {
+      const b = unhex(h);
+      expect(b[1] !== 0).toBe(true);
+      expect(b[1] & 0x01).toBe(1);                  // bit 0 set whenever any anchor bit is
+      const old = decodeRawState(b, '0.33.0');
+      expect(old.anchored).toBe(true);
+      expect(old.anchorKind).toBeNull();
+      expect(old.anchorAgeMaxS).toBeNull();
+      expect(old.ocvUnanchored).toBeNull();
+    }
+  });
+});

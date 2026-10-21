@@ -113,14 +113,18 @@ describe('rawStateMeaning: which bits a firmware version reports', () => {
   });
 
   it('INTERIM 0.34.0: a byte-2 bit the firmware does not pack yet is read version-free (null), each on its own', () => {
-    // The shipped default: feat/accuracy-0.34 says 0.34.0 since B1.8 but packs neither bit.
-    expect({ ...RAW_FLAG_034_PACKED }).toEqual({ OCV_UNANCHORED: false, CURRENT_REFUSED: false });
+    // The shipped default since B2.6 (and before B4.7): feat/accuracy-0.34
+    // packs bit 5 (kRawOcvUnanchored, firmware vector rawStateOcvUnanchored)
+    // but not yet bit 6.
+    expect({ ...RAW_FLAG_034_PACKED }).toEqual({ OCV_UNANCHORED: true, CURRENT_REFUSED: false });
     for (const fw of ['0.34.0', '0.35.0']) {
-      expect(rawStateMeaning(fw)).toMatchObject({ anchoredRule: 'bit0', anchorByte: true, ocvUnanchored: null, currentRefused: null });
+      expect(rawStateMeaning(fw)).toMatchObject({ anchoredRule: 'bit0', anchorByte: true, ocvUnanchored: true, currentRefused: null });
     }
-    // After B2.6 and before B4.7: bit 5 packed, bit 6 not.
-    withPacked({ OCV_UNANCHORED: true, CURRENT_REFUSED: false }, () => {
-      expect(rawStateMeaning('0.34.0')).toMatchObject({ ocvUnanchored: true, currentRefused: null });
+    // The B1.8-only interim (says 0.34.0, packs neither bit): both read version-free.
+    withPacked({ OCV_UNANCHORED: false, CURRENT_REFUSED: false }, () => {
+      for (const fw of ['0.34.0', '0.35.0']) {
+        expect(rawStateMeaning(fw)).toMatchObject({ anchoredRule: 'bit0', anchorByte: true, ocvUnanchored: null, currentRefused: null });
+      }
     });
     // Older firmware is "known not to report" whatever the table says.
     withPacked(RELEASED, () => {
@@ -316,15 +320,26 @@ describe('decodeRawState: byte 1 and the 0.34 byte-2 bits', () => {
   });
 
   it('REFUSAL: an interim 0.34.0 board never reads a clear byte-2 bit as false ("never refused")', () => {
-    // RAW_FLAG_034_PACKED as shipped: neither bit packed yet.
+    // The B1.8-only interim build: neither bit packed yet.
+    withPacked({ OCV_UNANCHORED: false, CURRENT_REFUSED: false }, () => {
+      const clear = rawFrame(0x0f);
+      expect(decodeRawState(clear, '0.34.0').ocvUnanchored).toBeNull();
+      expect(decodeRawState(clear, '0.34.0').currentRefused).toBeNull();
+      // A set bit can only come from firmware that packs it: still true.
+      const both = rawFrame(0x0f, RawFlag.OCV_UNANCHORED | RawFlag.CURRENT_REFUSED);
+      expect(decodeRawState(both, '0.34.0').ocvUnanchored).toBe(true);
+      expect(decodeRawState(both, '0.34.0').currentRefused).toBe(true);
+      expect(withRawStateMeaning(decodeRawState(clear), '0.34.0')).toMatchObject({ ocvUnanchored: null, currentRefused: null });
+    });
+    // As shipped since B2.6: bit 5 is packed (clear = the reading anchored),
+    // bit 6 still is not (clear = not reported, never "never refused").
     const clear = rawFrame(0x0f);
-    expect(decodeRawState(clear, '0.34.0').ocvUnanchored).toBeNull();
+    expect(decodeRawState(clear, '0.34.0').ocvUnanchored).toBe(false);
     expect(decodeRawState(clear, '0.34.0').currentRefused).toBeNull();
-    // A set bit can only come from firmware that packs it: still true.
     const both = rawFrame(0x0f, RawFlag.OCV_UNANCHORED | RawFlag.CURRENT_REFUSED);
     expect(decodeRawState(both, '0.34.0').ocvUnanchored).toBe(true);
     expect(decodeRawState(both, '0.34.0').currentRefused).toBe(true);
-    expect(withRawStateMeaning(decodeRawState(clear), '0.34.0')).toMatchObject({ ocvUnanchored: null, currentRefused: null });
+    expect(withRawStateMeaning(decodeRawState(clear), '0.34.0')).toMatchObject({ ocvUnanchored: false, currentRefused: null });
   });
 
   it('a set bit from a firmware known NOT to report it is not evidence: null', () => {

@@ -362,6 +362,21 @@
     "rawStateStoreHealth": {
       "hex": "0100070200000000000000000000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f0000c07f000000000000000000000000b80100000000c07f000000340000c07f0000c07f0000c07f0000c07f000c0203000000000000000000000000000000000000000000000000003d7673",
       "note": "firmware 0.30.0 test/wire_vectors.cpp kRawStateStoreHealth: flags 0x07 (STORE_HEALTH), reboots 440, freeBlocks 61, freeMinBlocks 52, wavesStored 12, lastSaveResult 2 (RefusedSpace), savesRefused 3"
+    },
+    "rawStateAnchor12h": {
+      "fields": { "anchored": true, "anchorKind": "rested12h", "anchorAgeCode": 3, "anchorAgeMaxS": 10800, "flags": 1 },
+      "hex": "010f010100a4964500889dc43333333fcdcc4c3fc3f5683fae47613f7b146e3f3333733fec51783fa4707d3fcdcc48410000ac4150a8b56a201c000008b4b56a0f00000000401c4403320000583944416abc4441c3f5444168224541010000003c0f000040e20100000070c34c1d0000000034c3201c00000100a212",
+      "note": "firmware 0.34.0 (B2.6) test/wire_vectors.cpp kRawStateAnchor12h, emitted by packRawState: rawState124's fields with anchorKind 1 and anchorAgeCode 3, so byte 1 = 0x0F (anchored | 12 h << 1 | 3 << 2). Only byte 1 and the CRC differ from rawState124."
+    },
+    "rawStateAnchorRestored": {
+      "fields": { "anchored": true, "anchorKind": "rested65orRestored", "anchorAgeCode": 63, "anchorAgeMaxS": null, "flags": 1 },
+      "hex": "01fd010100a4964500889dc43333333fcdcc4c3fc3f5683fae47613f7b146e3f3333733fec51783fa4707d3fcdcc48410000ac4150a8b56a201c000008b4b56a0f00000000401c4403320000583944416abc4441c3f5444168224541010000003c0f000040e20100000070c34c1d0000000034c3201c00000100bff8",
+      "note": "firmware 0.34.0 (B2.6) test/wire_vectors.cpp kRawStateAnchorRestored: rawState124's fields with anchorKind 0 and anchorAgeCode 63, so byte 1 = 0xFD (a 65-minute or restored anchor, age 155 h or more or unknown)."
+    },
+    "rawStateOcvUnanchored": {
+      "fields": { "anchored": true, "anchorKind": "rested65orRestored", "anchorAgeCode": 63, "anchorAgeMaxS": null, "flags": 33, "ocvUnanchored": true },
+      "hex": "01fd210100a4964500889dc43333333fcdcc4c3fc3f5683fae47613f7b146e3f3333733fec51783fa4707d3fcdcc48410000ac4150a8b56a201c000008b4b56a0f00000000401c4403320000583944416abc4441c3f5444168224541010000003c0f000040e20100000070c34c1d0000000034c3201c00000100ea4d",
+      "note": "firmware 0.34.0 (B2.6) test/wire_vectors.cpp kRawStateOcvUnanchored: as rawStateAnchorRestored plus byte 2 bit 5 (kRawOcvUnanchored 0x20), so byte 2 = 0x21: the reading in lastOcv* did not re-anchor the counter."
     }
   }
 }
