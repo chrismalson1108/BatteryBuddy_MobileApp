@@ -13,15 +13,15 @@
  * Then, the same day: "the predicted OCV voltage must be shown, not blank".
  * `formulaVolts` is the formula's own result, kept on refusal and shown in the
  * headline marked "not accepted"; `volts` (and so MethodResult.value) stays
- * null, and only a missing window or a vanishing second difference leaves no
- * number at all.
+ * null, and only a missing window, a window emptied by a wake's recovery, or a
+ * vanishing second difference leaves no number at all.
  */
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
 import {
   aitken, boardSettledBranch, cdrRefusalText, cdrWorkings, CDR_RAW_FIRST_STEP_NOTE, CDR_REFUSAL_TEXT, ocvEstimates,
-  type RestPoint,
+  OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION, restPointsFrom, type RestPoint,
 } from '../src/domain/ocvFit';
 import { boardVerdict } from '../src/domain/restReadings';
 import { ocvMethods } from '../src/domain/methods';
@@ -113,13 +113,69 @@ describe('cdrWorkings names the rule that refused, and agrees with aitken', () =
   it('B3.1: loads and the 30 minutes after one are left out of every window (t still from the engine stop)', () => {
     const rest = windows(12.3151, 12.2712, 12.2550).map((p) => ({ ...p, amps: -0.05 }));
     expect(cdrWorkings(rest, false).refusal).toBeNull();
-    // A 1 A load at 3 min empties the first window (5-25 min is all within 30 min of it): missing.
-    const shut = [{ t: 3, volts: 12.2, tempC: null, amps: -1.0 }, ...rest];
-    expect(cdrWorkings(shut, false)).toMatchObject({ refusal: 'missing' });
-    expect(cdrWorkings(shut, false).windows[0].n).toBe(0);
+    // A 1 A load at 3 min that is NOT marked as the car's shutdown (the stop was not observed) leaves nothing of the
+    // first window (5-25 min is all within 30 min of it). Its readings were logged, so the reason is the load
+    // ('load-excluded'), never 'missing' (B3.1 review round 1, finding 1); with a window empty there is no formula.
+    const wake = [{ t: 3, volts: 12.2, tempC: null, amps: -1.0 }, ...rest];
+    expect(cdrWorkings(wake, false)).toMatchObject({ refusal: 'load-excluded', volts: null, formulaVolts: null });
+    expect(cdrWorkings(wake, false).windows[0].n).toBe(0);
+    expect(CDR_REFUSAL_TEXT['load-excluded']).toContain('drew current');
+    // The same draw marked as the car's own shutdown starts no recovery exclusion: the windows are whole again.
+    const shut = [{ t: 3, volts: 12.2, tempC: null, amps: -1.0, shutdown: true }, ...rest];
+    expect(cdrWorkings(shut, false)).toEqual(cdrWorkings(rest, false));
+    // A shutdown mark is honoured only under OCV_SHUTDOWN_S (10 min), whoever set it.
+    const late = [{ t: 12, volts: 12.2, tempC: null, amps: -1.0, shutdown: true }, ...rest];
+    expect(cdrWorkings(late, false).refusal).toBe('load-excluded');
     // No current reading counts as quiet, as restReadings' isLoad does.
     const noAmps = [{ t: 3, volts: 12.2, tempC: null, amps: null }, ...rest];
     expect(cdrWorkings(noAmps, false).refusal).toBeNull();
+    // 'missing' is only a window with no logged readings at all.
+    expect(cdrWorkings(windows(12.30, 12.28, null), false).refusal).toBe('missing');
+  });
+
+  it('B3.1 fix: a window may lose at most 10 % of its logged readings to a wake; more is load-excluded, with the formula on what is left shown', () => {
+    // One reading a minute, 5-80 min, a clean falling relaxation.
+    const curve = (t: number) => 12.25 + 0.08 * Math.exp(-t / 20);
+    const dense: RestPoint[] = [];
+    for (let t = 5; t <= 80; t += 1) dense.push({ t, volts: curve(t), tempC: null, amps: -0.05 });
+    const clean = cdrWorkings(dense, false);
+    expect(clean.refusal).toBeNull();
+    expect(OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION).toBe(0.10);
+    // A wake at 63 min: window 2 (45-65) loses 63 and 64, 2 of 20 = 10 %: kept, its mean over the 18 quiet readings.
+    const at = (tw: number) => dense.map((p) => (p.t === tw ? { ...p, amps: -0.8 } : p));
+    const w63 = cdrWorkings(at(63), false);
+    expect(w63.refusal).toBeNull();
+    expect(w63.windows[2].n).toBe(18);
+    // A wake at 62 min: 3 of 20 = 15 %: refused, and the formula on the part-windows is shown, never used.
+    const w62 = cdrWorkings(at(62), false);
+    expect(w62).toMatchObject({ refusal: 'load-excluded', volts: null });
+    expect(w62.formulaVolts).not.toBeNull();
+    expect(w62.windows.map((w) => w.n)).toEqual([20, 20, 17]);
+  });
+
+  it('B3.1 fix: restPointsFrom marks only the FIRST load event after an observed stop as the shutdown, and only under 10 min', () => {
+    const t0 = 1_000_000;
+    const row = (min: number, amps: number) => ({ epoch_s: t0 + Math.round(min * 60), volts: 12.4 - 0.001 * min, temp_c: 30, amps });
+    const rows = [
+      ...[0, 0.2, 0.4, 0.6].map((m) => row(m, -8)),          // the shutdown draw, 0-0.6 min
+      ...Array.from({ length: 70 }, (_, i) => row(1 + i, -0.05)).filter((r) => r.epoch_s !== t0 + 6.5 * 60),
+      row(6.5, -2.8),                                         // a separate event at 6.5 min (#78's step): a wake
+    ].sort((a, b) => a.epoch_s - b.epoch_s);
+    const seen = restPointsFrom(rows, t0, { stopObserved: true });
+    expect(seen.filter((p) => p.shutdown).map((p) => p.t)).toEqual([0, 0.2, 0.4, 0.6]);
+    // Not observed: nothing is the shutdown, the literal rule applies to every load.
+    expect(restPointsFrom(rows, t0).some((p) => p.shutdown)).toBe(false);
+    // The wake at 6.5 min removes 6.5-36.5 min from windows 0 and 1: load-excluded, not 'missing'.
+    expect(cdrWorkings(seen, false).refusal).toBe('load-excluded');
+    // Without it the windows are whole and only the board's own guard judges them.
+    const noWake = restPointsFrom(rows.filter((r) => r.epoch_s !== t0 + 6.5 * 60), t0, { stopObserved: true });
+    expect(cdrWorkings(noWake, false).refusal).not.toBe('load-excluded');
+    expect(cdrWorkings(noWake, false).windows.map((w) => w.n)).toEqual([20, 20, 20]);
+    // A draw that runs on past 10 min: its rows from 10 min on start the recovery exclusion.
+    const long = [...Array.from({ length: 12 }, (_, i) => row(i, -3)), ...Array.from({ length: 60 }, (_, i) => row(12 + i, -0.05))];
+    const lp = restPointsFrom(long, t0, { stopObserved: true });
+    expect(lp.filter((p) => p.shutdown).map((p) => p.t)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(cdrWorkings(lp, false).refusal).toBe('load-excluded');
   });
 
   it('B1.7 review item a: the raw row\'s settled-branch note follows the board\'s settled condition, not the refusal label', () => {

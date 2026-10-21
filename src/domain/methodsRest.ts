@@ -5,8 +5,8 @@
  */
 
 import { Chemistry } from '../device/contract';
-import { voltsTerms } from './bands';
-import { ocvEstimates, type OcvEstimate, type RestPoint } from './ocvFit';
+import { tempcoTerm, voltsTerms } from './bands';
+import { ocvEstimates, type OcvEstimate, type RestPoint, type TempSpan } from './ocvFit';
 import type { RestEma } from './ocvEma';
 import { CDR_METHOD_ERROR_V, fitMethodErrorV, type FitModel } from './ocvQuality';
 import {
@@ -22,17 +22,41 @@ export interface MethodQualityContext { voltsCalibrated?: boolean | null; chem?:
 const FIT_MODEL: Record<string, FitModel> = { 'power-25c': 'power', 'stretched-25c': 'stretched', 'exp-25c': 'exp' };
 
 /**
+ * The OCV tempco term of a 25 °C row (B3.1 review round 1, finding 3):
+ * bands.tempcoTerm at both ends of the measured temperatures the row was
+ * corrected from, in the battery-board gap box of its earliest point (the
+ * early box is the wider), the wider side kept. The term is linear in the
+ * temperature, so this is its extreme over every point the row used. No
+ * measured temperature: no term and the cap `temperature-invalid` (a 25 °C
+ * row with a value always has one).
+ */
+function tempcoOver(span: TempSpan | null | undefined): { terms: Term[]; caps: Cap[] } {
+  if (!span) return tempcoTerm(null, null);
+  const a = tempcoTerm(span.minC, span.fromH);
+  const b = tempcoTerm(span.maxC, span.fromH);
+  const [ta, tb] = [a.terms[0], b.terms[0]];
+  if (!ta || !tb) return { terms: [...a.terms, ...b.terms], caps: [...new Set([...a.caps, ...b.caps])] };
+  return { terms: [{ ...ta, lo: Math.max(ta.lo, tb.lo), hi: Math.max(ta.hi, tb.hi) }], caps: [...new Set([...a.caps, ...b.caps])] };
+}
+
+/**
  * One OCV row qualified as rest_volts (plan B3.1 "Row tiers from B1.5"):
  *  - CDR rows: the cap `single-observation` and a one-sided method-error
  *    bound of CDR_METHOD_ERROR_V (the worst observed on answered rests,
  *    rounded up): Rough.
  *  - Fits: a one-sided method-error bound of 1.25 x max(fit - V12) at the
- *    horizon the fit's data reached (fitMethodErrorV): Rough or withheld.
- *  - Truth rows: the voltage gain only - a reading, not a prediction.
+ *    horizon the fit's data reached (fitMethodErrorV), and the cap
+ *    `curve-fit`: Rough or withheld (the plan's ruling; the bound alone let
+ *    them reach Estimated at 8-12 h of data - B3.1 review round 1, finding 3).
+ *  - Truth rows: the voltage gain - a reading, not a prediction.
  * Every row carries the voltage gain (and `uncalibrated-volts` until the
- * board's voltage is checked against a meter).
+ * board's voltage is checked against a meter), and every 25 °C row (the
+ * 25 °C CDR, the three fits, the 25 °C truth) the OCV tempco term
+ * (tempcoOver): its value is only as good as the 1.3 mV/°C it was corrected
+ * with. `dataMin`: the minutes after the stop the rest's data reached (ocvMethods
+ * passes the latest point's t).
  */
-function qualifyOcvRow(e: OcvEstimate, dataMin: number, ctx: MethodQualityContext): Qualified {
+export function qualifyOcvRow(e: OcvEstimate, dataMin: number, ctx: MethodQualityContext): Qualified {
   const calibrated = ctx.voltsCalibrated === true;
   const v = e.volts;
   const gain = voltsTerms({ voltsCalibrated: calibrated, volts: v ?? 12.6, isEma: false });
@@ -44,6 +68,12 @@ function qualifyOcvRow(e: OcvEstimate, dataMin: number, ctx: MethodQualityContex
   } else if (FIT_MODEL[e.id]) {
     const m = fitMethodErrorV(FIT_MODEL[e.id], dataMin / 60);
     terms.push({ id: 'fit-method-error', label: 'This curve reads high at 12 h (1.25 x the worst observed)', kind: 'bound', lo: m.lo, hi: m.hi, resolved: true });
+    caps.push('curve-fit');
+  }
+  if (e.space === '25c' && v != null) {
+    const tc = tempcoOver(e.tempSpan);
+    terms.push(...tc.terms);
+    caps.push(...tc.caps);
   }
   return qualify('rest_volts', v, terms, caps, { chem: ctx.chem ?? Chemistry.Flooded });
 }

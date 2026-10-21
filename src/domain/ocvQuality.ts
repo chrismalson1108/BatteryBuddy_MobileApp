@@ -254,12 +254,25 @@ export function qualifiedReading(volts: number, ctx: QualifiedReadingContext): Q
 
 /**
  * The CDR rows' one-sided method error (plan B3.1 row tiers: "+130 mV, the
- * worst observed on answered rests"): the CDR three-window formula read
- * +130.3 mV above V12 on 733a #78 raw (the only raw answer; at 25 °C #50
- * +90.7, #78 +103.7), on the C20 truth. Rounded UP to 131 mV. One-sided low:
- * the formula reads high. [IN-SAMPLE REGRESSION PIN: ocv.backtest.test.ts
- * 'ocv.cdrMethodErrorMax' asserts it is at least the worst observed.] Lower
- * is looser.
+ * worst observed on answered rests"). Rounded UP. One-sided low: the formula
+ * reads high. Lower is looser.
+ *
+ * ⚠️ NO ACCEPTED CDR ANSWER ON THE APP'S OWN POINTS HAS EVER BEEN OBSERVED
+ * (B3.1 review round 1). B2.1 measured +130.3 mV on 733a #78 raw (its only
+ * raw answer; at 25 °C #50 +90.7, #78 +103.7) on points with no current, so
+ * every wake stayed inside the windows. All three came from contaminated
+ * windows: #78 wakes (2.8 A) at 6.62 min, inside window 0; #50 (and #91,
+ * #95, #102) at about 30.4 min, inside window 1. On the points the screens
+ * use (restPointsFrom, with the current, the car's own shutdown draw exempt)
+ * the CDR rows answer none of the 13 primary rests: raw 8 refused by the
+ * board's own guard (#33 #45 #55 #73 #82 not-slowing, #63 #68 #71
+ * first-step) and 5 'load-excluded' (#50 #78 #91 #95 #102); at 25 °C the
+ * same, except #95 and #102 'temperature-invalid'. So this value is the
+ * B2.1 figure, kept because the ratchet allows only a rise, and it is a
+ * bound from contaminated windows, not a measured error of an accepted
+ * answer; the cap `single-observation` keeps the row Rough whatever the
+ * bound. [IN-SAMPLE REGRESSION PIN: ocv.backtest.test.ts asserts it equals
+ * max(ceil(worst on B2.1's points), ceil(worst on the app's points)).]
  */
 export const CDR_METHOD_ERROR_V = 0.131;
 
@@ -273,18 +286,32 @@ export const FIT_METHOD_ERROR_HOURS: readonly number[] = [65 / 60, 2, 4, 6, 8, 1
  * B3.1: "1.25 x max(fit - V12) at the fitted horizon, computed by B2.1").
  * lo: 1.25 x the largest amount the fit read ABOVE the 25 °C 12-hour truth
  * (it reads high, so the true value is lower); hi: 1.25 x the largest amount
- * it read below (0 where it never did). Each rounded UP to the mV. Source:
- * ocv.backtest.test.ts' fit cells (733a, 10 rests with a 25 °C truth):
- *   power     max +205.42 / +192.96 / +169.84 / +101.89 / +79.41 / +69.49 / +65.78
- *   stretched max +205.55 / +193.23 / +170.32 / +102.43 / +80.06 / +70.15 / +66.45
- *   exp       max +165.50 / +144.03 / +125.77 / +72.65 / +56.87 / +47.57 / +44.29,
- *             min -2.27 (65 min), -0.33 (10 h), -1.06 (11 h).
- * [IN-SAMPLE REGRESSION PIN 'ocv.fitMethodErrorMax'.] Lower is looser.
+ * it read below (0 where it never did). Each rounded UP to the mV. 733a, the
+ * 10 rests with a 25 °C truth.
+ *
+ * ⚠️ EACH CELL IS THE LARGER OF TWO DERIVATIONS (B3.1 review round 1,
+ * finding 2). B2.1's backtest points carried no current, so wakes and their
+ * recovery stayed in the fits; the screens fit the points restPointsFrom
+ * gives (loads and the 30 minutes after each left out, the car's shutdown
+ * draw exempt). The ratchet lets a cell only rise, so each holds the larger.
+ *   B2.1 points:  power     +205.42 / +192.96 / +169.84 / +101.89 / +79.41 / +69.49 / +65.78
+ *                 stretched +205.55 / +193.23 / +170.32 / +102.43 / +80.06 / +70.15 / +66.45
+ *                 exp       +165.50 / +144.03 / +125.77 / +72.65 / +56.87 / +47.57 / +44.29,
+ *                           min -2.27 (65 min), -0.33 (10 h), -1.06 (11 h).
+ *   App points:   power     +205.42 / +192.96 / +169.84 / +108.67 / +90.65 / +72.45 / +67.05
+ *                 stretched +205.55 / +193.23 / +170.32 / +109.17 / +91.24 / +73.10 / +67.70
+ *                 exp       +154.87 / +144.03 / +125.77 / +75.59 / +62.87 / +53.09 / +44.18,
+ *                           min -2.27 (65 min), never below after.
+ * The app's points raised power and stretched from 6 h on and exp at
+ * 6/8/10 h (the wakes at +5, +7 and +9.5 h now leave their recovery out);
+ * the B2.1 points keep exp's 65-min lo and its 10/11 h hi.
+ * [IN-SAMPLE REGRESSION PIN: ocv.backtest.test.ts asserts each cell equals
+ * that max, 'ocv.fitMethodErrorMax'.] Lower is looser.
  */
 export const FIT_METHOD_ERROR_MV: Readonly<Record<FitModel, { lo: readonly number[]; hi: readonly number[] }>> = {
-  power: { lo: [257, 242, 213, 128, 100, 87, 83], hi: [0, 0, 0, 0, 0, 0, 0] },
-  stretched: { lo: [257, 242, 213, 129, 101, 88, 84], hi: [0, 0, 0, 0, 0, 0, 0] },
-  exp: { lo: [207, 181, 158, 91, 72, 60, 56], hi: [3, 0, 0, 0, 0, 1, 2] },
+  power: { lo: [257, 242, 213, 136, 114, 91, 84], hi: [0, 0, 0, 0, 0, 0, 0] },
+  stretched: { lo: [257, 242, 213, 137, 115, 92, 85], hi: [0, 0, 0, 0, 0, 0, 0] },
+  exp: { lo: [207, 181, 158, 95, 79, 67, 56], hi: [3, 0, 0, 0, 0, 1, 2] },
 };
 
 /**

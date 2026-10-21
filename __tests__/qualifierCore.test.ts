@@ -107,11 +107,11 @@ describe('caps', () => {
     expect(qualify('charge_pct', 50, [b(0, 0, { resolved: false })]).tier).toBe('good');
     for (const c of CAPS) expect(qualify('charge_pct', 50, [b(0)], [c]).tier).not.toBe('confirmed');
   });
-  test('CAP_CEILING matches the plan table', () => {
+  test('CAP_CEILING matches the plan table (plus B3.1\'s curve-fit, Rough: a recorded deviation, the plan rules the OCV fits "Rough or withheld")', () => {
     const at = (t: string) => CAPS.filter((c) => CAP_CEILING[c] === t).sort();
     expect(at('good')).toEqual(['rest-under-24h', 'uncalibrated-volts', 'unresolved-term']);
     expect(at('estimated')).toEqual(['no-skill-vs-baseline', 'projection', 'rated-basis', 'rest-under-12h', 'unverified-shunt', 'unzeroed-current']);
-    expect(at('rough')).toEqual(['board-65-prediction', 'capacity-from-cca', 'outside-validated-domain', 'single-observation', 'temperature-invalid']);
+    expect(at('rough')).toEqual(['board-65-prediction', 'capacity-from-cca', 'curve-fit', 'outside-validated-domain', 'single-observation', 'temperature-invalid']);
     expect(at('withheld')).toEqual(['fault-in-window', 'no-rating', 'settling-under-65min']);
   });
   test('CAP_CEILING_CLAIMS: a lowered ceiling adds claims, a raised one loses them', () => {

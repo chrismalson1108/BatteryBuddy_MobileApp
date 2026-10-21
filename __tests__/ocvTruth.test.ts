@@ -19,7 +19,9 @@ import LINK from './fixtures/rests_2026-10-02.json';
 import {
   MEASURED_12H_BASIS, OCV_TRUTH_HALF_WINDOW_MIN, OCV_TRUTH_MIN_ROWS, OCV_TRUTH_QUIET_BEFORE_MIN, at25C, currentRest,
   measured12h, ocvEstimates, restPointsFrom, truthFor, type RestPoint,
+  OCV_STOP_OBSERVED_MAX_GAP_S,
 } from '../src/domain/ocvFit';
+import { LOG_GAP_S } from '../src/domain/restClock';
 import { buildRests, type BoardOcv, type BoardRead, type RestLogRow, type StoredOcv } from '../src/domain/restReadings';
 import { loadFixture } from '../test-support/backtest/load';
 import { primaryRestsReaching } from '../test-support/backtest/rests';
@@ -216,9 +218,36 @@ describe('the vehicle and rest screens produce identical estimates for one rest 
       // The vehicle screen sees the log as it stood at the end of this rest: its current rest is this one.
       const upTo = log.filter((x) => x.epoch_s <= rest.rows[rest.rows.length - 1].epoch_s);
       const vehicle = ocvEstimates(currentRest(upTo));
-      const restScreen = ocvEstimates(restPointsFrom(rest.rows, rest.startS));
+      // rest/[id].tsx: the rest's rows from its start, the stop observed when the rest says so (engineOff).
+      const restScreen = ocvEstimates(restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff }));
       expect(vehicle.map((e) => [e.id, e.volts, e.cdr?.refusal ?? null]))
         .toEqual(restScreen.map((e) => [e.id, e.volts, e.cdr?.refusal ?? null]));
     }
+  });
+
+  it('Lukesmobile 10-02: the CDR rows answer again (12.6258 V raw, 12.5998 V at 25 °C) - the car\'s shutdown draw is not a wake (B3.1 review round 1, finding 1; IN-SAMPLE REGRESSION PIN)', () => {
+    const b = (LINK as unknown as Record<string, Board>).lukesmobile;
+    const log = rowsOf(b.log);
+    const rests = buildRests({ log, board: b.board, stored: b.stored, reads: b.reads })
+      .filter((r) => r.hasLog && r.engineOff && r.rows.length >= 100);
+    const rest = rests.find((r) => new Date(r.startS * 1000).toISOString().startsWith('2026-10-02'))!;
+    const pts = restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff });
+    const est = ocvEstimates(pts);
+    const raw = est.find((e) => e.id === 'cdr-aitken-raw')!;
+    const c25 = est.find((e) => e.id === 'cdr-aitken-25c')!;
+    expect(raw.volts!).toBeCloseTo(12.6258, 4);
+    expect(c25.volts!).toBeCloseTo(12.5998, 4);
+    // The draw at the stop is marked as the shutdown and nothing else is; with the stop unknown, the literal rule
+    // leaves nothing of the first window and both rows refuse 'load-excluded' - never 'missing'.
+    expect(pts.some((p) => p.shutdown)).toBe(true);
+    const unknown = ocvEstimates(restPointsFrom(rest.rows, rest.startS));
+    expect(unknown.find((e) => e.id === 'cdr-aitken-raw')!.cdr!.refusal).toBe('load-excluded');
+    expect(unknown.find((e) => e.id === 'cdr-aitken-25c')!.cdr!.refusal).toBe('load-excluded');
+  });
+});
+
+describe('B3.1 fix: the observed-stop rule is restReadings\' engineOff rule', () => {
+  it('OCV_STOP_OBSERVED_MAX_GAP_S equals restClock.LOG_GAP_S (written out in ocvFit because restClock imports it)', () => {
+    expect(OCV_STOP_OBSERVED_MAX_GAP_S).toBe(LOG_GAP_S);
   });
 });

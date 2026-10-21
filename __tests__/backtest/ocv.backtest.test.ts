@@ -78,12 +78,39 @@ const items: Item[] = p12.map((r) => {
   return { rest: r, idx: r.idx, stopS: r.engineStopS!, truth: t, v12: t?.volts ?? null, v25: t?.volts25 ?? null };
 });
 
-/** The rest's logged rows up to h hours after the stop, as the app's fitters take them (minutes, valid temperature only). */
+/**
+ * B2.1's points: the rest's logged rows up to h hours after the stop (minutes, valid temperature only), with NO
+ * current, so a wake and its recovery stay in every window and fit. Kept for the legacy side of the method-error
+ * derivations (the ratchet lets those constants only rise) and the plan's legacy figures; every scored CDR and fit
+ * cell uses appPoints (B3.1 review round 1, finding 2).
+ */
 function restPoints(r: HarnessRest, hours: number): RestPoint[] {
   const stop = r.engineStopS!;
   return r.rows.filter((x) => x.epoch_s <= stop + hours * 3600).map((x) => ({ t: (x.epoch_s - stop) / 60, volts: x.volts, tempC: x.tempValidC }));
 }
 const allTempValid = (p: RestPoint[]) => p.length > 0 && p.every((x) => x.tempC != null && Number.isFinite(x.tempC));
+/**
+ * The points the screens fit (B3.1 review round 1, finding 2): restPointsFrom on the rest's rows up to h hours
+ * after the stop, with the current (loads and the 30 minutes after each left out, the car's own shutdown draw
+ * exempt after the observed stop), each temperature judged on the whole rest's rows (frozen runs) and on the
+ * fixture's own validity (tempValidC: annotations). rest/[id].tsx passes the same rows with
+ * stopObserved = rest.engineOff; every primary rest's stop is observed.
+ */
+type AppRow = { epoch_s: number; volts: number; temp_c: number | null; amps: number | null };
+type PointsFrom = (rows: readonly AppRow[], t0S: number, opts?: {
+  judgeRows?: readonly AppRow[]; tempInvalidAt?: (epochS: number, tempC: number | null) => boolean; stopObserved?: boolean;
+}) => RestPoint[];
+/** ocvFit.restPointsFrom (B3.1). Absent on main 5fb267f: there, in baseline mode only, the cells keep B2.1's points. */
+const restPointsFromFn = need<PointsFrom>('src/domain/ocvFit', 'restPointsFrom', 'the app\'s points');
+function appPoints(r: HarnessRest, hours: number): RestPoint[] {
+  if (!restPointsFromFn) return restPoints(r, hours);
+  const stop = r.engineStopS!;
+  const all = r.rows.map((x) => ({ epoch_s: x.epoch_s, volts: x.volts, temp_c: x.temp_c, amps: Number.isFinite(x.amps) ? x.amps : null }));
+  const bad = new Set(r.rows.filter((x) => x.tempValidC == null).map((x) => x.epoch_s));
+  return restPointsFromFn(all.filter((x) => x.epoch_s <= stop + hours * 3600), stop, {
+    stopObserved: r.rest?.engineOff ?? false, judgeRows: all, tempInvalidAt: (e) => bad.has(e),
+  });
+}
 /**
  * As restPoints, with the current and each row's temperature validity: what the app's 12-hour truth
  * (ocvFit.measured12h, B3.1) needs to apply the C20 load rule and the D6 temperature rule.
@@ -119,7 +146,9 @@ interface MethodRow { method: string; k: string; space: Space; preds: (number | 
  * raw terminal volts (scored against V12) or 25 °C volts (scored against V12 at 25 °C, D6: only where
  * every row the method and the truth used has a valid temperature; never an assumed 25 °C).
  */
-function methodTable(list: readonly Item[], opts: { fits?: boolean } = {}): MethodRow[] {
+function methodTable(list: readonly Item[], opts: { fits?: boolean; points?: (r: HarnessRest, h: number) => RestPoint[] } = {}): MethodRow[] {
+  const pointsOf = opts.points ?? appPoints;
+  const legacy = pointsOf === restPoints || !restPointsFromFn;
   const out: MethodRow[] = [];
   for (const { h, k } of HORIZONS) {
     out.push({ method: 'raw', k, space: 'raw', preds: list.map((it) => horizonValue(it.rest, h, 'raw')), fitted: false });
@@ -128,13 +157,15 @@ function methodTable(list: readonly Item[], opts: { fits?: boolean } = {}): Meth
     out.push({ method: 'offsetLoo', k, space: 'raw', preds: loo(hi, offsetBaseline(h * 3600)), fitted: 'loo' });
     out.push({ method: 'offsetTime', k, space: 'raw', preds: timeOrdered(hi, offsetBaseline(h * 3600), 3, (x) => x.t), fitted: 'time-ordered' });
   }
-  const c65 = list.map((it) => restPoints(it.rest, 65 / 60));
+  // The CDR and the fits on the app's own points; the 25 °C rows refuse a missing temperature themselves. B2.1's
+  // points (legacy) had no temperature validity, so there the 25 °C cells are gated on every row being valid (D6).
+  const c65 = list.map((it) => pointsOf(it.rest, 65 / 60));
   out.push({ method: 'cdrRaw', k: '65m', space: 'raw', preds: c65.map((p) => cdrWorkings(p, false).volts), fitted: false });
-  out.push({ method: 'cdr25', k: '65m', space: '25c', preds: c65.map((p) => (allTempValid(p) ? cdrWorkings(p, true).volts : null)), fitted: false });
+  out.push({ method: 'cdr25', k: '65m', space: '25c', preds: c65.map((p) => (!legacy || allTempValid(p) ? cdrWorkings(p, true).volts : null)), fitted: false });
   for (const { h, k } of opts.fits === false ? [] : FIT_HORIZONS) {
     const est = list.map((it) => {
-      const p = restPoints(it.rest, h);
-      return allTempValid(p) ? ocvEstimates(p) : null;
+      const p = pointsOf(it.rest, h);
+      return !legacy || allTempValid(p) ? ocvEstimates(p) : null;
     });
     for (const [method, id] of [['power25', 'power-25c'], ['stretched25', 'stretched-25c'], ['exp25', 'exp-25c']] as const) {
       out.push({ method, k, space: '25c', preds: est.map((e) => e?.find((x) => x.id === id)?.volts ?? null), fitted: false });
@@ -198,6 +229,9 @@ function score(list: readonly Item[], rows: readonly MethodRow[]): Scored[] {
 
 const TABLE = methodTable(items);
 const SCORED = score(items, TABLE);
+/** The same cells on B2.1's points (no current): only the legacy side of the B3.1 method-error derivations reads it. */
+const LEGACY_SCORED = score(items, methodTable(items, { points: restPoints }));
+const legacyRow = (method: string, k: string) => LEGACY_SCORED.find((s) => s.method === method && s.k === k)!;
 const row = (method: string, k: string) => SCORED.find((s) => s.method === method && s.k === k)!;
 dump.scored = SCORED.map(({ errsMv, ...s }) => ({ ...s, errsMv }));
 
@@ -272,27 +306,66 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
     dump.constant = { loo: s.rmsMv, time: t.rmsMv };
   });
 
-  it('CDR answers 1 of 13 rests raw (#78) and 2 of 13 at 25 °C (#50, #78); the 2 rests frozen from the stop are refused for temperature', () => {
+  it('CDR on the app\'s points answers 0 of 13 rests, raw or 25 °C: 8 refused by the board\'s own guard, 5 load-excluded (wakes inside a window); never "no logged readings"', () => {
     const raw = row('cdrRaw', '65m');
     const c25 = row('cdr25', '65m');
     const ans = (s: Scored) => TABLE.find((t) => t.method === s.method && t.k === s.k)!.preds
       .map((p, i) => (p != null ? items[i].idx : null)).filter((x) => x != null);
-    expect(ans(raw)).toEqual([78]);
-    expect(ans(c25)).toEqual([50, 78]);
-    // The 25 °C row is never computed at an assumed 25 °C: the rests with no valid temperature in the first hour are refused
-    // upstream (#95, #102; #91's first hour predates its freeze, and its 25 °C truth is refused instead).
-    const c65 = items.map((it) => restPoints(it.rest, 65 / 60));
-    expect(items.filter((_, i) => !allTempValid(c65[i])).map((i) => i.idx)).toEqual([95, 102]);
+    const appSide = restPointsFromFn != null;
+    if (!appSide) {
+      // Baseline mode on main 5fb267f (C21): no restPointsFrom, so the cells are B2.1's points (#78; #50, #78).
+      expect(ans(raw)).toEqual([78]);
+      expect(ans(c25)).toEqual([50, 78]);
+    } else {
+      expect(ans(raw)).toEqual([]);
+      expect(ans(c25)).toEqual([]);
+      // Per rest, through restPointsFrom with the current (the screens' points). REGRESSION PIN (in-sample).
+      const c65 = items.map((it) => appPoints(it.rest, 65 / 60));
+      const why = (corrected: boolean) => Object.fromEntries(items.map((it, i) => [it.idx, cdrWorkings(c65[i], corrected).refusal]));
+      expect(why(false)).toEqual({
+        33: 'not-slowing', 45: 'not-slowing', 50: 'load-excluded', 55: 'not-slowing', 63: 'first-step', 68: 'first-step', 71: 'first-step',
+        73: 'not-slowing', 78: 'load-excluded', 82: 'not-slowing', 91: 'load-excluded', 95: 'load-excluded', 102: 'load-excluded',
+      });
+      expect(why(true)).toEqual({
+        33: 'not-slowing', 45: 'not-slowing', 50: 'load-excluded', 55: 'not-slowing', 63: 'not-slowing', 68: 'first-step', 71: 'first-step',
+        73: 'not-slowing', 78: 'load-excluded', 82: 'not-slowing', 91: 'load-excluded', 95: 'temperature-invalid', 102: 'temperature-invalid',
+      });
+      // The wakes behind 'load-excluded': #78 at 6.62 min (window 0), #50 #91 #95 #102 at about 30.4 min (window 1).
+      // Every window still has its readings logged, and every refused raw row shows its formula value (Chris, 2026-10-07).
+      for (const [i, it] of items.entries()) {
+        const w = cdrWorkings(c65[i], false);
+        expect([it.idx, w.refusal === 'missing']).toEqual([it.idx, false]);
+        expect([it.idx, w.formulaVolts != null]).toEqual([it.idx, true]);
+      }
+      const wakeMin = (it: Item) => {
+        const pts = c65[items.indexOf(it)];
+        return pts.filter((p) => p.amps != null && Math.abs(p.amps) >= 0.5 && !p.shutdown).map((p) => Number(p.t.toFixed(2)));
+      };
+      expect(Object.fromEntries(items.filter((it) => wakeMin(it).length).map((it) => [it.idx, wakeMin(it)])))
+        .toEqual({ 50: [30.37, 30.53], 78: [6.62], 91: [30.48], 95: [30.48], 102: [30.25] });
+      // The car's own shutdown draw (0-1.9 min after the stop) is exempt on every rest; it is the first load event.
+      for (const [i, it] of items.entries()) {
+        const shut = c65[i].filter((p) => p.shutdown);
+        expect([it.idx, shut.length > 0, shut.every((p) => p.t < 2)]).toEqual([it.idx, true, true]);
+      }
+      // B2.1's points (no current) answered #78 raw and #50, #78 at 25 °C - from the windows those wakes sit in.
+      const legacyAns = (m: string) => {
+        const s2 = legacyRow(m, '65m');
+        return s2.errsMv.map((e, i) => (e != null ? items[i].idx : null)).filter((x) => x != null);
+      };
+      expect(legacyAns('cdrRaw')).toEqual([78]);
+      expect(legacyAns('cdr25')).toEqual([50, 78]);
+    }
     const rawM = metric('ocv.cdrRawAnswered', {
       algorithm: 'ocv', unit: 'rests answered', value: raw.answered, n: items.length, direction: 'none', inSample: true,
-      baselineKey: 'ocv.cdrRawAnswered', role: 'count', fixture: F733, note: 'CDR three windows on the raw terminal voltage (cdrWorkings, guarded by looksLikeRelaxation).',
+      baselineKey: 'ocv.cdrRawAnswered', role: 'count', fixture: F733, note: 'CDR three windows on the raw terminal voltage (cdrWorkings, guarded by looksLikeRelaxation), on the app\'s points since B3.1 fix round 1 (with the current; B2.1\'s points answered #78 from a window with a wake in it).',
     });
     const m25 = metric('ocv.cdr25Answered', {
       algorithm: 'ocv', unit: 'rests answered', value: c25.answered, n: items.length, direction: 'none', inSample: true,
-      baselineKey: 'ocv.cdr25Answered', role: 'count', fixture: F733, note: 'CDR at 25 °C; refused on the 2 rests whose first hour has no measured temperature (#95, #102; D6).',
+      baselineKey: 'ocv.cdr25Answered', role: 'count', fixture: F733, note: 'CDR at 25 °C on the app\'s points; #95 and #102 refused for temperature (D6), #50 #78 #91 load-excluded, the rest by the board\'s guard.',
     });
-    expect(assertMetric(rawM)).toBe(1);
-    expect(assertMetric(m25)).toBe(2);
+    expect(assertMetric(rawM)).toBe(appSide ? 0 : 1);
+    expect(assertMetric(m25)).toBe(appSide ? 0 : 2);
   });
 
   (HAS_B31_TRUTH ? it.skip : it)('baseline mode: the old panel truth ("Measured after 12 hours", ocvEstimates) reads 9.5-91.0 mV below V12 at 25 °C (n = 10)', () => {
@@ -335,7 +408,8 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
     expect(Math.min(...dRaw)).toBeCloseTo(11.5, 1);
     expect(Math.max(...dRaw)).toBeCloseTo(102.7, 1);
     // Every 25 °C method, scored against the old truth and the new 25 °C truth (same rests).
-    const methods = SCORED.filter((x) => x.space === '25c' && !x.method.startsWith('measured'));
+    // (The CDR at 25 °C answers no rest on the app's points since B3.1 fix round 1, so it has no row here.)
+    const methods = SCORED.filter((x) => x.space === '25c' && !x.method.startsWith('measured') && x.n > 0);
     const table = methods.map((m) => {
       const preds = TABLE.find((t) => t.method === m.method && t.k === m.k)!.preds;
       const eOld = finite(preds.map((p, i) => (p != null && items[i].v25 != null && rows[i].old != null ? (p - rows[i].old!) * 1000 : null)));
@@ -358,45 +432,102 @@ describe('B3.1: the comparison rows\' method errors hold the worst observed (in-
   const fitTable = needValue<Record<'power' | 'stretched' | 'exp', { lo: readonly number[]; hi: readonly number[] }>>('src/domain/ocvQuality', 'FIT_METHOD_ERROR_MV', 'fit method error');
   const fitHours = needValue<readonly number[]>('src/domain/ocvQuality', 'FIT_METHOD_ERROR_HOURS', 'fit method error');
 
-  (cdrErr != null ? it : it.skip)('CDR rows: CDR_METHOD_ERROR_V >= the worst amount either CDR row read above its truth (+130.3 mV, #78 raw)', () => {
-    const errs = [...finite(row('cdrRaw', '65m').errsMv), ...finite(row('cdr25', '65m').errsMv)];
-    const worstMv = Math.max(...errs);
-    expect(errs.length).toBe(3);
-    expect(worstMv).toBeCloseTo(130.3, 1);
+  (cdrErr != null ? it : it.skip)('CDR rows: CDR_METHOD_ERROR_V = max over B2.1\'s points (+130.3 mV, #78 raw, a contaminated window) and the app\'s points (no answer), rounded up', () => {
+    const legacy = [...finite(legacyRow('cdrRaw', '65m').errsMv), ...finite(legacyRow('cdr25', '65m').errsMv)];
+    const app = [...finite(row('cdrRaw', '65m').errsMv), ...finite(row('cdr25', '65m').errsMv)];
+    expect(legacy.length).toBe(3);
+    expect(Math.max(...legacy)).toBeCloseTo(130.3, 1);
+    // On the app's points the CDR rows answer nothing (the test above): no accepted answer has an observed error.
+    expect(app.length).toBe(0);
+    const worstMv = Math.max(...legacy, ...app);
     const m = metric('ocv.cdrMethodErrorMax', {
-      algorithm: 'ocv', unit: 'mV (max, prediction - V12)', value: worstMv, n: errs.length, direction: 'none', inSample: true,
+      algorithm: 'ocv', unit: 'mV (max, prediction - V12)', value: worstMv, n: legacy.length + app.length, direction: 'none', inSample: true,
       baselineKey: 'ocv.cdrMethodErrorMax', role: 'derivation', fixture: F733,
-      note: `The CDR rows answered 3 times on the primary 12-hour rests (raw #78; 25 °C #50, #78), all high. ocvQuality.CDR_METHOD_ERROR_V = ${(cdrErr! * 1000).toFixed(0)} mV is the worst, rounded up; the cap single-observation keeps the row Rough whatever the bound.`,
+      note: `The CDR rows' worst error above the truth. On B2.1's points (no current) they answered 3 times (raw #78; 25 °C #50, #78), all high, and all from windows with a wake in them (#78 at 6.62 min in window 0, #50 at 30.4 min in window 1). On the app's points they answer none of the 13 (8 refused by the board's guard, 5 load-excluded). ocvQuality.CDR_METHOD_ERROR_V = ${(cdrErr! * 1000).toFixed(0)} mV is the larger worst, rounded up (the ratchet allows only a rise); the cap single-observation keeps the row Rough whatever the bound.`,
     });
+    // The table is exactly the derivation it cites, so it cannot drift from the computation.
+    expect(Math.round(cdrErr! * 1000)).toBe(Math.max(Math.ceil(Math.max(...legacy)), ...app.map((e) => Math.ceil(e))));
     expect(cdrErr! * 1000).toBeGreaterThanOrEqual(assertMetric(m)!);
     // One-sided: no CDR answer read below its truth.
-    expect(Math.min(...errs)).toBeGreaterThan(0);
+    expect(Math.min(...legacy, ...app)).toBeGreaterThan(0);
   });
 
-  (fitTable != null ? it : it.skip)('fits: FIT_METHOD_ERROR_MV >= 1.25 x the worst amount above (lo) and below (hi) the 25 °C truth at every horizon', () => {
+  (fitTable != null ? it : it.skip)('fits: FIT_METHOD_ERROR_MV = max(ceil 1.25 x the worst on the app\'s points, the same on B2.1\'s points), above (lo) and below (hi) the 25 °C truth, at every horizon', () => {
     const models = [['power', 'power25'], ['stretched', 'stretched25'], ['exp', 'exp25']] as const;
     let tightest = Infinity;
     let worstAll = 0;
+    const cells: string[] = [];
     for (const [model, method] of models) {
       HORIZONS.forEach(({ k, h }, i) => {
         expect(Math.abs(fitHours![i] - h) < 1e-9).toBe(true);
         const e = finite(row(method, k).errsMv);
-        expect([model, k, e.length]).toEqual([model, k, 10]);
+        const eL = finite(legacyRow(method, k).errsMv);
+        expect([model, k, e.length, eL.length]).toEqual([model, k, 10, 10]);
+        const need = (xs: number[], side: 1 | -1) => Math.ceil(1.25 * Math.max(0, ...xs.map((x) => side * x)));
         const above = Math.max(0, ...e);
-        const below = Math.max(0, ...e.map((x) => -x));
-        worstAll = Math.max(worstAll, above);
-        expect([model, k, fitTable![model].lo[i] >= 1.25 * above]).toEqual([model, k, true]);
-        expect([model, k, fitTable![model].hi[i] >= 1.25 * below]).toEqual([model, k, true]);
+        worstAll = Math.max(worstAll, above, ...eL);
+        // Exactly the larger of the two derivations: the ratchet lets a cell only rise, so B2.1's value stays where it is larger.
+        expect([model, k, 'lo', fitTable![model].lo[i]]).toEqual([model, k, 'lo', Math.max(need(e, 1), need(eL, 1))]);
+        expect([model, k, 'hi', fitTable![model].hi[i]]).toEqual([model, k, 'hi', Math.max(need(e, -1), need(eL, -1))]);
         tightest = Math.min(tightest, fitTable![model].lo[i] - 1.25 * above);
+        cells.push(`${model}@${k} ${Math.max(...e).toFixed(1)}/${Math.max(...eL).toFixed(1)}`);
       });
     }
+    // Every app cell sits inside its bound (the in-sample claim the term makes).
+    expect(tightest).toBeGreaterThanOrEqual(0);
     const m = metric('ocv.fitMethodErrorMax', {
       algorithm: 'ocv', unit: 'mV (max, fit - V12 at 25 °C)', value: worstAll, n: 10, direction: 'none', inSample: true,
       baselineKey: 'ocv.fitMethodErrorMax', role: 'derivation', fixture: F733,
-      note: `The largest amount any app fit read above the 25 °C 12-hour truth, over 3 models x 7 horizons on 10 rests. ocvQuality.FIT_METHOD_ERROR_MV holds 1.25 x each cell's worst, rounded up (smallest headroom ${tightest.toFixed(2)} mV). Rough or withheld on every row.`,
+      note: `The largest amount any fit read above the 25 °C 12-hour truth, over 3 models x 7 horizons on 10 rests, on the app's points and on B2.1's (worst app/B2.1 per cell, mV: ${cells.join(', ')}). ocvQuality.FIT_METHOD_ERROR_MV holds the larger of 1.25 x each cell's worst on either, rounded up (smallest headroom on the app's points ${tightest.toFixed(2)} mV). Every fit row is Rough or withheld (cap curve-fit), asserted on these rests at every horizon below.`,
     });
     expect(assertMetric(m)).toBeCloseTo(205.5, 1);
   });
+
+  type QRow = { tier: string; caps: string[]; terms: { id: string; lo: number; hi: number }[] };
+  const qualifyRow = needValue<(e: ReturnType<typeof ocvEstimates>[number], dataMin: number, ctx: { voltsCalibrated?: boolean | null }) => QRow>(
+    'src/domain/methods', 'qualifyOcvRow', 'row tiers');
+
+  (fitTable != null && qualifyRow != null ? it : it.skip)('row tiers on the 13 rests at 65 min / 2 / 4 / 6 / 8 / 10 / 11 / 12 h, calibrated and not: every fit row Rough or withheld (cap curve-fit); every 25 °C row with a value carries the OCV tempco term; the 25 °C truth is never Confirmed', () => {
+    const H = [65 / 60, 2, 4, 6, 8, 10, 11, 12, 13];
+    const FITS = ['power-25c', 'stretched-25c', 'exp-25c'];
+    const tally: Record<string, Record<string, number>> = {};
+    let fitRows = 0;
+    let truth25 = 0;
+    for (const it of items) {
+      for (const h of H) {
+        const pts = appPoints(it.rest, h);
+        const dataMin = Math.max(...pts.map((p) => p.t));
+        const est = ocvEstimates(pts);
+        for (const cal of [false, true]) {
+          for (const e of est) {
+            const q = qualifyRow!(e, dataMin, { voltsCalibrated: cal });
+            const key = `${e.id}${cal ? ' (calibrated)' : ''}`;
+            (tally[key] ??= {})[q.tier] = ((tally[key] ??= {})[q.tier] ?? 0) + 1;
+            if (FITS.includes(e.id)) {
+              fitRows += 1;
+              expect([it.idx, h, cal, e.id, ['rough', 'withheld'].includes(q.tier)]).toEqual([it.idx, h, cal, e.id, true]);
+              expect([it.idx, h, e.id, q.caps.includes('curve-fit')]).toEqual([it.idx, h, e.id, true]);
+            }
+            if (e.space === '25c' && e.volts != null) {
+              expect([it.idx, h, e.id, q.terms.some((t) => t.id === 'ocv-tempco')]).toEqual([it.idx, h, e.id, true]);
+            }
+            if (e.id === 'measured-12h-25c' && e.volts != null) {
+              truth25 += 1;
+              expect([it.idx, cal, q.tier === 'confirmed']).toEqual([it.idx, cal, false]);
+            }
+          }
+        }
+      }
+    }
+    expect(fitRows).toBe(items.length * H.length * 2 * FITS.length);
+    // The 25 °C truth answers on the 10 rests with a measured temperature, at 13 h of data, both ways.
+    expect(truth25).toBe(20);
+    recordNote({
+      id: 'ocv.rowTiers', algorithm: 'ocv',
+      text: `B3.1 fix round 1: OCV comparison-row tiers on 733a's 13 primary rests through the app's points at 65 min / 2 / 4 / 6 / 8 / 10 / 11 / 12 / 13 h of data, uncalibrated and calibrated (count per tier): ${Object.entries(tally).map(([k, v]) => `${k} ${Object.entries(v).map(([t, n]) => `${t} ${n}`).join(', ')}`).join('; ')}. Every fit row is Rough or withheld (cap curve-fit), every 25 °C row with a value carries the OCV tempco term, and the 25 °C truth is never Confirmed.`,
+    });
+    dump.rowTiers = tally;
+  }, 600000);
 
   (cdrErr != null && fitTable != null ? it.skip : it)('baseline mode: the B3.1 method-error constants are absent on this checkout (n/a)', () => {
     // The same ids as the branch metrics above; joined so each literal id appears once (harnessCore's uniqueness scan).

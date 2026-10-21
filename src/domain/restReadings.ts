@@ -40,7 +40,7 @@ import { LOG_GAP_S, TRUE_REST_S } from './restClock';
 import { emaAt, ocvEma } from './ocvEma';
 import { frozenRuns, ocvTempValid } from './frozenTemp';
 import {
-  OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_WINDOWS_MIN, boardSettledBranch,
+  OCV_LOAD_MERGE_S, OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SHUTDOWN_S, OCV_WINDOWS_MIN, boardSettledBranch,
 } from './ocvFit';
 import {
   observedSettling, qualifiedReading, settlingSampleOf, type QualifiedReading, type ReadingSource,
@@ -106,10 +106,15 @@ export { LOG_GAP_S, TRUE_REST_S };
 export const MIN_LOGGED_PER_WINDOW = 30;
 /** The board's and the log's window averages agree to well under this on every current-firmware reading. */
 export const WINDOWS_AGREE_V = 0.003;
-/** Loads this close together are one event: a wake-up lasts a minute or two. */
-const LOAD_MERGE_S = 120;
-/** The car shutting down after a drive, and somebody getting in before one, are not wake-ups. */
-const SHUTDOWN_S = 10 * 60;
+/** Loads this close together are one event: a wake-up lasts a minute or two. ocvFit's OCV_LOAD_MERGE_S (one number). */
+const LOAD_MERGE_S = OCV_LOAD_MERGE_S;
+/**
+ * The car shutting down after a drive, and somebody getting in before one, are not wake-ups.
+ * SHUTDOWN_S is ocvFit's OCV_SHUTDOWN_S (one number). ⚠️ The wake NOTE leaves out every load
+ * that begins in the first 10 minutes; the OCV windows and fits exempt only the FIRST load event
+ * (ocvFit.OCV_SHUTDOWN_S), the stricter reading, because they decide which readings a value uses.
+ */
+const SHUTDOWN_S = OCV_SHUTDOWN_S;
 const GETTING_IN_S = 3 * 60;
 /** Slack between the board's own rest start and the log's. */
 const START_SLACK_S = 5 * 60;

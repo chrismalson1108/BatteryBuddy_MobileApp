@@ -57,7 +57,7 @@ export const CAPS = [
   'uncalibrated-volts', 'unresolved-term', 'rest-under-24h',
   'unzeroed-current', 'projection', 'no-skill-vs-baseline', 'rated-basis', 'unverified-shunt', 'rest-under-12h',
   'outside-validated-domain', 'temperature-invalid', 'single-observation', 'board-65-prediction', 'capacity-from-cca',
-  'fault-in-window', 'settling-under-65min', 'no-rating',
+  'fault-in-window', 'settling-under-65min', 'no-rating', 'curve-fit',
 ] as const;
 export type Cap = typeof CAPS[number];
 
@@ -159,6 +159,8 @@ export const CAP_CEILING: Readonly<Record<Cap, Tier>> = {
   'fault-in-window': 'withheld',
   'settling-under-65min': 'withheld',
   'no-rating': 'withheld',
+  // B3.1 (review round 1, finding 3): the plan rules the OCV curve fits "Rough or withheld".
+  'curve-fit': 'rough',
 };
 
 /**
@@ -195,6 +197,7 @@ export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>>
   'fault-in-window': { reason: 'a recorded fault falls inside the window', remedy: 'Wait for a fault-free window.' },
   'settling-under-65min': { reason: 'less than 65 min since the engine stopped', remedy: 'Wait 65 minutes after the engine stops.' },
   'no-rating': { reason: 'no battery rating', remedy: 'Set the battery\'s CCA and Ah rating.' },
+  'curve-fit': { reason: 'a curve fitted to the first hours of this rest and carried on to 12 h; its range is only the worst error seen on the rests it was set from', remedy: 'Wait for the measured 12-hour reading.' },
 };
 
 /** One sentence per tier; '<reason>' is filled in by tierText(). */

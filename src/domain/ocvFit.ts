@@ -42,6 +42,16 @@ export interface RestPoint {
   tempC: number | null;
   amps?: number | null;
   tempValid?: boolean;
+  /**
+   * A load row that is the car SHUTTING DOWN after an observed engine stop:
+   * a row of the first load event, under OCV_SHUTDOWN_S. Set only by
+   * restPointsFrom with `stopObserved`. The row itself is still left out of
+   * every window and fit, but it does not start the 30-minute recovery
+   * exclusion (quietPoints), because the CDR windows run from the engine stop
+   * with the shutdown in them (plan D5, D46: no restart after the shutdown
+   * steps).
+   */
+  shutdown?: boolean;
 }
 
 export interface OcvEstimate {
@@ -72,6 +82,37 @@ export interface OcvEstimate {
   fitRmsMv?: number | null;
   /** The CDR rows only: the window averages it computed, and why it refused. */
   cdr?: CdrWorkings;
+  /**
+   * A 25 °C row with a value only: the measured temperatures its points were
+   * corrected from (B3.1 review round 1, finding 3). methodsRest turns it
+   * into the OCV tempco term (bands.tempcoTerm), which every 25 °C row
+   * carries.
+   */
+  tempSpan?: TempSpan | null;
+}
+
+/**
+ * The range of measured temperatures a 25 °C value was corrected from, and
+ * the earliest of its points in hours since the stop (which picks the
+ * battery-board gap box: the early one is the wider). The tempco term is
+ * linear in the temperature, so its extremes over the points lie at minC and
+ * maxC.
+ */
+export interface TempSpan { minC: number; maxC: number; fromH: number }
+
+/** TempSpan of the points with a measured temperature, or null when there are none. */
+function tempSpanOf(pts: readonly RestPoint[]): TempSpan | null {
+  let minC = Infinity;
+  let maxC = -Infinity;
+  let fromT = Infinity;
+  for (const p of pts) {
+    if (!tempOk(p)) continue;
+    const c = p.tempC as number;
+    if (c < minC) minC = c;
+    if (c > maxC) maxC = c;
+    if (p.t < fromT) fromT = p.t;
+  }
+  return Number.isFinite(minC) ? { minC, maxC, fromH: fromT / 60 } : null;
 }
 
 /** The horizon every method is asked to predict. The CDR's own target. */
@@ -113,19 +154,86 @@ export function tempOk(p: Pick<RestPoint, 'tempC' | 'tempValid'>): boolean {
 const isLoadPoint = (p: RestPoint) => p.amps != null && Number.isFinite(p.amps) && Math.abs(p.amps) >= REST.currentThresholdA;
 
 /**
+ * THE CAR'S OWN SHUTDOWN DRAW (B3.1 review round 1, finding 1). After an
+ * OBSERVED engine stop the car draws 1.9-16.8 A for 0.2-1.9 min from the
+ * stop (every one of 733a's 13 primary rests). That draw is the load the
+ * CDR's windows are timed from ("minutes since the load came off", the first
+ * five discarded as the settle), and plan D5 / D46 keep the CDR's t = 0 at
+ * the engine stop with no restart after it (restarting was measured as a
+ * loosening: 3 rests published 118-175 mV high). So its rows are left out of
+ * every window and fit, but they do NOT start the 30-minute recovery
+ * exclusion a wake does (quietPoints). Treating it as a wake emptied the
+ * 5-25 min window on all 13 primary rests, and both CDR rows refused on every
+ * one of them.
+ *
+ * ⚠️ ONLY THE FIRST LOAD EVENT, AND ONLY ITS ROWS UNDER THIS TIME. The
+ * shutdown is the first load event after the stop (load rows merged while
+ * each is within OCV_LOAD_MERGE_S of the last, as restReadings merges them),
+ * provided it begins under OCV_SHUTDOWN_S. Its rows at or after
+ * OCV_SHUTDOWN_S, and EVERY later event however early, start the recovery
+ * exclusion like any wake. #78's 2.8 A step at 6.62 min, 5.8 min after its
+ * shutdown draw ended, is a wake inside the 5-25 min window: its CDR rows are
+ * refused 'load-excluded'. restReadings' wake NOTE ("something drew current
+ * N times") still leaves out every load that begins in the first 10 minutes;
+ * that note counts wakes for a sentence, while this rule decides which
+ * readings a 12-hour value may use, so it takes the stricter reading.
+ *
+ * restReadings' SHUTDOWN_S reads this constant. Higher is looser (more of a
+ * draw escapes the recovery rule).
+ */
+export const OCV_SHUTDOWN_S = 10 * 60;
+
+/**
+ * Load rows this close together are one load event: restReadings'
+ * LOAD_MERGE_S, which reads this constant (a wake lasts a minute or two and
+ * the log can miss a row of it). Used here only to find where the shutdown
+ * draw ends (OCV_SHUTDOWN_S). Higher is looser (a later load can join the
+ * shutdown event).
+ */
+export const OCV_LOAD_MERGE_S = 120;
+
+/**
+ * The longest gap between the last charging row and the rest's first row for
+ * the engine stop to count as observed: restClock.LOG_GAP_S (20 min), the
+ * same rule as restReadings.parkedPeriods' engineOff. Written out here
+ * because restClock imports this module; ocvTruth.test pins the equality.
+ * Higher is looser.
+ */
+export const OCV_STOP_OBSERVED_MAX_GAP_S = 20 * 60;
+
+/**
+ * A CDR window that lost more than this fraction of its logged readings to
+ * wakes (the load rows themselves and the 30 minutes after each; the
+ * shutdown draw does not count) is refused 'load-excluded': on a relaxing
+ * curve a part-window mean is biased, and the formula needs three 20-minute
+ * means of a resting battery. The same 10 % the 25 °C rule allows. Higher is
+ * looser.
+ */
+export const OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION = 0.10;
+
+/** A shutdown row honoured only while its own t is under OCV_SHUTDOWN_S, whoever marked it. */
+const isShutdownPoint = (p: RestPoint) => p.shutdown === true && p.t >= 0 && p.t * 60 < OCV_SHUTDOWN_S;
+
+/**
  * The points a window or a fit may use: not a load (|I| >= 0.5 A), and not
  * within REST.minSeconds (30 min) after one - a wake-up pulls the terminal
  * down 70-90 mV and it takes tens of minutes to come back. t is still
  * measured from the engine stop. Points with no current reading count as
  * quiet (plan B3.1: "both screens exclude rows with |I| >= 0.5 A, and rows
  * within REST.minSeconds after one, from fits and windows").
+ *
+ * ⚠️ EXCEPT THE CAR'S OWN SHUTDOWN DRAW. A row marked `shutdown` (only
+ * restPointsFrom with `stopObserved` marks one: the first load event's rows
+ * under OCV_SHUTDOWN_S) is left out itself but starts no recovery exclusion
+ * (plan D5, D46). With the stop unknown nothing is marked and the literal
+ * rule applies to every load.
  */
 export function quietPoints(rest: readonly RestPoint[]): RestPoint[] {
   const asc = [...rest].sort((a, b) => a.t - b.t);
   const out: RestPoint[] = [];
   let lastLoadT: number | null = null;
   for (const p of asc) {
-    if (isLoadPoint(p)) { lastLoadT = p.t; continue; }
+    if (isLoadPoint(p)) { if (!isShutdownPoint(p)) lastLoadT = p.t; continue; }
     if (lastLoadT != null && (p.t - lastLoadT) * 60 < REST.minSeconds) continue;
     out.push(p);
   }
@@ -258,7 +366,7 @@ export function looksLikeRelaxation(v0: number, v1: number, v2: number, fit: num
  * points had no measured temperature (plan B3.1), so there is no 25 °C window.
  */
 export type CdrRefusal =
-  | 'missing' | 'temperature-invalid' | 'flat-curvature' | 'band' | 'first-step' | 'turned' | 'not-slowing' | 'too-far'
+  | 'missing' | 'load-excluded' | 'temperature-invalid' | 'flat-curvature' | 'band' | 'first-step' | 'turned' | 'not-slowing' | 'too-far'
   | 'wrong-side';
 
 /**
@@ -267,6 +375,7 @@ export type CdrRefusal =
  */
 export const CDR_REFUSAL_TEXT: Record<CdrRefusal, string> = {
   'missing': 'a window had no logged readings',
+  'load-excluded': `something drew current (a wake-up) inside a window or in the 30 minutes before it, so more than ${Math.round(OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION * 100)} % of that window's readings were still recovering and are left out`,
   'temperature-invalid': 'more than 10 % of a window\'s readings have no measured temperature, so there is no 25 °C value',
   'flat-curvature': 'the two steps were almost exactly equal, so the formula divides by nearly zero',
   'band': 'the formula gave a voltage no 12 V battery rests at',
@@ -326,9 +435,11 @@ export interface CdrWorkings {
   volts: number | null;
   /**
    * What (V0·V2 − V1²) / (V0 − 2·V1 + V2) evaluated to, accepted or not.
-   * null only when there is no number at all: a window with no readings, or a
-   * second difference too close to zero to divide by (`missing`,
-   * `flat-curvature`).
+   * null only when there is no number at all: a window with no readings, a
+   * window every reading of which was left out after a wake, or a second
+   * difference too close to zero to divide by (`missing`, `load-excluded`,
+   * `flat-curvature`). On `load-excluded` it is the formula on what the
+   * windows kept (`windows`), shown with the reason.
    *
    * ⚠️ SHOWN, NEVER USED. This is for the comparison card's CDR row and the
    * export, so a refused rest can still be argued with. Nothing that feeds a
@@ -358,15 +469,32 @@ export interface CdrWorkings {
  * actually fired, in the order aitken and looksLikeRelaxation check them.
  */
 export function cdrWorkings(rest: RestPoint[], corrected: boolean): CdrWorkings {
+  // Each window is the mean of its QUIET readings (quietPoints: not a load,
+  // not within 30 minutes after a wake; the car's own shutdown draw after an
+  // observed stop is not a wake, OCV_SHUTDOWN_S). A window that lost more than
+  // OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION of its logged readings that way is
+  // refused 'load-excluded' - never 'missing', which is only for a window with
+  // no logged readings at all - and the formula on the part-windows that are
+  // left is shown, never used (Chris, 2026-10-07).
   const quiet = quietPoints(rest);
-  const ws = OCV_WINDOWS_MIN.map(([a, b]) => ({ a, b, w: window(quiet, a, b, corrected) }));
+  const inWin = (pts: readonly RestPoint[], a: number, b: number) => pts.filter((p) => p.t >= a && p.t < b).length;
+  const ws = OCV_WINDOWS_MIN.map(([a, b]) => {
+    const logged = inWin(rest, a, b);
+    return { a, b, w: window(quiet, a, b, corrected), logged, lost: logged - inWin(quiet, a, b) };
+  });
   const windows: CdrWindow[] = ws.map(({ a, b, w }) => ({ fromMin: a, toMin: b, volts: w.volts, n: w.n }));
   const refuse = (refusal: CdrRefusal, formulaVolts: number | null = null): CdrWorkings =>
     ({ windows, volts: null, formulaVolts, refusal });
   // A 25 °C window more than 10 % of whose points have no measured
   // temperature is no 25 °C window: refused before any formula (plan B3.1).
   if (corrected && ws.some(({ w }) => w.tempRefused)) return refuse('temperature-invalid');
+  if (ws.some(({ logged }) => logged === 0)) return refuse('missing');
   const [V0, V1, V2] = windows.map((w) => w.volts);
+  if (ws.some(({ logged, lost }) => lost > OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION * logged)) {
+    const d = V0 != null && V1 != null && V2 != null ? V0 - 2 * V1 + V2 : NaN;
+    const f = Math.abs(d) > 1e-4 ? (V0! * V2! - V1! * V1!) / d : NaN;
+    return refuse('load-excluded', Number.isFinite(f) ? f : null);
+  }
   if (V0 == null || V1 == null || V2 == null) return refuse('missing');
   const den = V0 - 2 * V1 + V2;
   // The guard the CDR method needs: a vanishing second difference makes the
@@ -491,15 +619,20 @@ export function singleExponential(rest: RestPoint[]): Fit | null {
  * very fitters on the backtest fixture. They are in-sample regression pins on
  * one car, not accuracy evidence.
  *
- * - The fit errors: points from the engine stop up to 65 min (or 4 h), the
+ * - The fit errors: the points the screens fit (restPointsFrom with the
+ *   current: loads and the 30 minutes after each left out, the car's own
+ *   shutdown draw exempt) from the engine stop up to 65 min (or 4 h), the
  *   prediction at 720 min minus the shared 12-hour truth at 25 °C
  *   (test-support backtest truth.ts volts25). The truth refuses one of the 13
  *   (a load in the 35 minutes before 12 h), and since B3.1 a fit is refused
  *   on the 2 rests whose readings have no measured temperature (at25C no
  *   longer passes raw volts off as 25 °C), so n = 10.
  *   Power law: +76..+205 mV from 65 min, +60..+170 mV from 4 h. Stretched
- *   exponential: +77..+206 mV from 65 min. (Unchanged from the 12-rest
- *   figures: the two refused rests were never the extremes.)
+ *   exponential: +77..+206 mV from 65 min. (B3.1 review round 1 recomputed
+ *   them on these points, which leave out #50's +30 min and #78's +6.6 min
+ *   wakes and their recovery: the same ranges, since neither rest is an
+ *   extreme. Without the shutdown exemption the first 30-61 min of every
+ *   rest would have gone and the ranges would read +51..+179 / +47..+141.)
  * - The slope AT 12 h: least squares over the quiet rows from 11.5 to 12.5 h,
  *   raw, on the 12 rests with no load in that hour: -5.2 to -16.8 mV/h. (The
  *   study's 1.9-9.7 mV/h is the average fall from 12 h to the next start,
@@ -621,6 +754,12 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
     pre: f.refusal === 'temperature-invalid' ? FIT_REFUSED_TEXT : '',
   });
   const truthRefusal = (m: Measured12h) => (m.refusal === 'too-early' ? null : m.refusal);
+  // The points each 25 °C value was corrected from, for its tempco term.
+  const quiet = quietPoints(rest);
+  const fitSpan = tempSpanOf(quiet.filter((p) => p.t >= 5));
+  const span = (v: number | null, s: TempSpan | null) => (v != null ? s : null);
+  const cdrSpan = tempSpanOf(quiet.filter((p) => p.t >= OCV_WINDOWS_MIN[0][0] && p.t < OCV_WINDOWS_MIN[OCV_WINDOWS_MIN.length - 1][1]));
+  const truthSpan = tempSpanOf(rest.filter((p) => Math.abs(p.t - T) <= OCV_TRUTH_HALF_WINDOW_MIN));
 
   return [
     {
@@ -641,6 +780,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       space: '25c',
       role: 'method',
       cdr: cdr25,
+      tempSpan: span(cdr25.volts, cdrSpan),
       basis: 'The same formula, with every sample normalised to 25 °C before the windows are averaged.',
       caveat: 'Removes the thermal ramp but keeps the single-exponential assumption, so it still reads high.',
       needsMinutes: 65,
@@ -656,6 +796,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       caveat: `${fitRow(pw).pre}${POWER_LAW_CAVEAT}`,
       needsMinutes: 20,
       fitRmsMv: pw.fit?.rmsMv ?? null,
+      tempSpan: span(predict(pw.fit, PL_BASIS, T), fitSpan),
     },
     {
       id: 'stretched-25c',
@@ -668,6 +809,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       caveat: `${fitRow(st).pre}Fits nearly as well as the power law and does settle, so its asymptote is meaningful where the power law’s is not. ${STRETCHED_HIGH_TEXT}`,
       needsMinutes: 20,
       fitRmsMv: st.fit?.rmsMv ?? null,
+      tempSpan: span(predict(st.fit, SE_BASIS, T), fitSpan),
     },
     {
       id: 'exp-25c',
@@ -680,6 +822,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       caveat: `${fitRow(ex).pre}Shown to make the model error visible: its residual is several times the others on the same data. If this one fits best, the assumption was fine after all.`,
       needsMinutes: 20,
       fitRmsMv: ex.fit?.rmsMv ?? null,
+      tempSpan: span(predict(ex.fit, EX_BASIS, T), fitSpan),
     },
     {
       id: 'measured-12h',
@@ -699,6 +842,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       space: '25c',
       role: 'truth',
       refusal: truthRefusal(m12c),
+      tempSpan: span(m12c.volts, truthSpan),
       basis: MEASURED_12H_BASIS,
       caveat: MEASURED_12H_25C_CAVEAT,
       needsMinutes: T + OCV_TRUTH_HALF_WINDOW_MIN,
@@ -770,10 +914,20 @@ export function restPointsFrom(
     /** frozenRuns(judgeRows), when the caller converts many rests from one series. */
     runs?: ReturnType<typeof frozenRuns>;
     tempInvalidAt?: (epochS: number, tempC: number | null) => boolean;
+    /**
+     * t0S is an OBSERVED engine stop (a charging row within
+     * OCV_STOP_OBSERVED_MAX_GAP_S before it; restReadings' engineOff). Only
+     * then is the car's shutdown draw marked `shutdown` (shutdownEpochs).
+     * Default false: an unknown stop never exempts a draw from the recovery
+     * rule.
+     */
+    stopObserved?: boolean;
   } = {},
 ): RestPoint[] {
   const runs = opts.runs ?? frozenRuns((opts.judgeRows ?? rows).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
-  return rows.filter(plausible).map((s) => {
+  const kept = rows.filter(plausible);
+  const shutdown = opts.stopObserved === true ? shutdownEpochs(kept, t0S) : new Set<number>();
+  return kept.map((s) => {
     let valid = ocvTempValid({ tempC: s.temp_c, atS: s.epoch_s, runs }).valid;
     if (valid && opts.tempInvalidAt) {
       try { valid = !opts.tempInvalidAt(s.epoch_s, s.temp_c); } catch { valid = false; }
@@ -784,8 +938,29 @@ export function restPointsFrom(
       tempC: s.temp_c,
       tempValid: valid,
       ...(s.amps !== undefined ? { amps: s.amps } : {}),
+      ...(shutdown.has(s.epoch_s) ? { shutdown: true } : {}),
     };
   });
+}
+
+/**
+ * The epochs of the car's shutdown draw after an observed stop at t0S
+ * (OCV_SHUTDOWN_S): the rows of the FIRST load event (load rows each within
+ * OCV_LOAD_MERGE_S of the last), if it begins under OCV_SHUTDOWN_S, cut at
+ * OCV_SHUTDOWN_S. Every later load row is a wake.
+ */
+function shutdownEpochs(rows: readonly RestSample[], t0S: number): Set<number> {
+  const out = new Set<number>();
+  const isLoadRow = (s: RestSample) => s.amps != null && Number.isFinite(s.amps) && Math.abs(s.amps) >= REST.currentThresholdA;
+  const loads = rows.filter((s) => isLoadRow(s) && s.epoch_s >= t0S).map((s) => s.epoch_s).sort((a, b) => a - b);
+  if (!loads.length || loads[0] - t0S >= OCV_SHUTDOWN_S) return out;
+  let last = loads[0];
+  for (const e of loads) {
+    if (e - last > OCV_LOAD_MERGE_S || e - t0S >= OCV_SHUTDOWN_S) break;
+    out.add(e);
+    last = e;
+  }
+  return out;
 }
 
 export function currentRest(
@@ -802,8 +977,10 @@ export function currentRest(
   }
   const window = asc.slice(startIdx);
   if (!window.length) return [];
+  // The stop was observed when a charging row sits just before the rest (restReadings' engineOff rule).
+  const stopObserved = startIdx > 0 && window[0].epoch_s - asc[startIdx - 1].epoch_s <= OCV_STOP_OBSERVED_MAX_GAP_S;
   // Frozen runs are judged on the whole series handed in: a freeze that began before the stop still counts.
-  return restPointsFrom(window, window[0].epoch_s, { judgeRows: asc, tempInvalidAt });
+  return restPointsFrom(window, window[0].epoch_s, { judgeRows: asc, tempInvalidAt, stopObserved });
 }
 
 /**
@@ -828,17 +1005,19 @@ export function allRests(
   const runs = frozenRuns(asc.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
   const out: { startedAt: number; points: RestPoint[] }[] = [];
   let cur: typeof asc = [];
+  let lastChargingS: number | null = null;
   const flush = () => {
     if (cur.length) {
       const t0 = cur[0].epoch_s;
+      const stopObserved = lastChargingS != null && t0 - lastChargingS <= OCV_STOP_OBSERVED_MAX_GAP_S;
       // Dead-converter frames are gaps (see plausible); t0 still counts them.
-      const pts = restPointsFrom(cur, t0, { runs });
+      const pts = restPointsFrom(cur, t0, { runs, stopObserved });
       if (pts.length && pts[pts.length - 1].t >= minMinutes) out.push({ startedAt: t0, points: pts });
     }
     cur = [];
   };
   for (const s of asc) {
-    if (s.volts >= chargingVolts) flush();          // the engine ran: rest over
+    if (s.volts >= chargingVolts) { flush(); lastChargingS = s.epoch_s; }   // the engine ran: rest over
     else cur.push(s);
   }
   flush();

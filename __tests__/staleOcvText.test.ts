@@ -20,7 +20,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import {
   CDR_RAW_FIRST_STEP_NOTE, CDR_REFUSAL_TEXT, MEASURED_12H_BASIS, MEASURED_12H_CAVEAT, POWER_LAW_CAVEAT, STRETCHED_HIGH_TEXT,
-  cdrRefusalText, ocvEstimates, powerLaw, singleExponential, stretched, type CdrRefusal, type RestPoint,
+  cdrRefusalText, ocvEstimates, powerLaw, restPointsFrom, singleExponential, stretched, type CdrRefusal, type RestPoint,
 } from '../src/domain/ocvFit';
 import { REST_65MIN_CAVEAT, ocvMethods, restVoltageMethods } from '../src/domain/methods';
 import { MethodComparison } from '../src/ui/MethodComparison';
@@ -181,20 +181,23 @@ describe('3. the numbers in the texts, recomputed on 733a (IN-SAMPLE REGRESSION 
   const isLoad = (a: number) => Number.isFinite(a) && Math.abs(a) >= REST.currentThresholdA;
 
   /**
-   * Every logged row from the engine stop, loads included, t in minutes - cut
-   * at `upToMin` - with the temperature only where it is a measurement (the
-   * fixture's tempValidC; tempValid false otherwise). ⚠️ THIS IS NOT WHAT THE
-   * SCREENS HAND OVER (B1.7 review item d): rest/[id].tsx and the vehicle
-   * screen pass samples.temp_c as stored, a frozen sensor's 19.625 °C
-   * included; since B3.1 ocvFit.restPointsFrom judges each row's temperature
-   * (frozen runs) and at25C refuses an invalid one, so the screens reach the
-   * same 25 °C points this builds. Since B3.1 a fit with no measured
-   * temperature is refused (at25C no longer passes raw volts off as 25 °C),
-   * so the 2 frozen rests with a truth (#95, #102) give no fit.
+   * The points the screens fit (B3.1 review round 1, finding 2): restPointsFrom on the rest's rows from the
+   * engine stop, cut at `upToMin`, WITH the current - loads and the 30 minutes after each are left out of every
+   * fit (quietPoints), the car's own shutdown draw after the observed stop exempt - and every temperature
+   * judged: frozen runs over the whole rest (restPointsFrom) and the fixture's own validity (tempValidC,
+   * annotations). rest/[id].tsx passes the same rows with stopObserved = rest.engineOff. (Until the fix these
+   * captions were computed on rows with no current, so a wake and its recovery stayed in the fit; on these
+   * points #50's +30 min and #78's +6.6 min wakes are left out, and the ranges are unchanged.) Since B3.1 a fit
+   * with no measured temperature is refused (at25C no longer passes raw volts off as 25 °C), so the 2 frozen
+   * rests with a truth (#95, #102) give no fit.
    */
-  const points = (r: HarnessRest, upToMin: number): RestPoint[] => r.rows
-    .map((x) => ({ t: (x.epoch_s - r.engineStopS!) / 60, volts: x.volts, tempC: x.tempValidC, tempValid: x.tempValidC != null }))
-    .filter((p) => p.t <= upToMin);
+  const points = (r: HarnessRest, upToMin: number): RestPoint[] => {
+    const all = r.rows.map((x) => ({ epoch_s: x.epoch_s, volts: x.volts, temp_c: x.temp_c, amps: Number.isFinite(x.amps) ? x.amps : null }));
+    const bad = new Set(r.rows.filter((x) => x.tempValidC == null).map((x) => x.epoch_s));
+    return restPointsFrom(all.filter((x) => x.epoch_s <= r.engineStopS! + upToMin * 60), r.engineStopS!, {
+      stopObserved: r.rest?.engineOff ?? false, judgeRows: all, tempInvalidAt: (e) => bad.has(e),
+    });
+  };
 
   /** Prediction at 12 h minus the shared 25 °C truth, mV, per rest with a truth and a fit (a refused fit has no error). */
   function errors(fit: typeof powerLaw, basis: (t: number, s: number) => number, upToMin: number): number[] {
