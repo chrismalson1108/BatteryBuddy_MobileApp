@@ -100,7 +100,9 @@ describe('constants the firmware emits, read from its own vectors', () => {
   test('[source-text] ocvFit.ts and contract.ts restate no 13.2 of their own', () => {
     const ocv = readFileSync(join(__dirname, '..', 'src', 'domain', 'ocvFit.ts'), 'utf8');
     expect(ocv).not.toMatch(/chargingVolts\s*=\s*13/);
-    expect(ocv.match(/chargingVolts = CHARGING_VOLTS/g)).toHaveLength(2);
+    // Three defaults, all the shared constant: currentRest, allRests, and currentRestStop (B4.1: the
+    // vehicle screen's "was the engine stop seen" for its OCV hint, the same walk-back currentRest makes).
+    expect(ocv.match(/chargingVolts = CHARGING_VOLTS/g)).toHaveLength(3);
     const contract = readFileSync(join(__dirname, '..', 'src', 'device', 'contract.ts'), 'utf8');
     const fn = contract.slice(contract.indexOf('export function telemetryFlagsForCarState'));
     expect(fn.slice(0, fn.indexOf('\n}\n'))).not.toMatch(/13\.2/);
@@ -167,10 +169,9 @@ describe('[source-text] no caption restates a fixed offset figure (B3.4)', () =>
    * The one use left, with its reason. Each entry must still match, so the
    * list can only shrink.
    */
-  const ALLOWED: { file: string; text: string; why: string }[] = [
-    { file: 'app/history/[id].tsx', text: 'how hard each start happened to be — normally a few percent',
-      why: 'crank-resistance scatter between starts, not the current offset' },
-  ];
+  // B4.2 emptied it: the history screen's resistance caption no longer says "a few percent" (it names the
+  // 1.2 % repeatability the whiskers are drawn from instead).
+  const ALLOWED: { file: string; text: string; why: string }[] = [];
 
   test('the scanner sees captions and ignores comments', () => {
     const probe = [
@@ -205,12 +206,13 @@ describe('[source-text] no caption restates a fixed offset figure (B3.4)', () =>
     }
   });
 
-  test('the fixed 200 mA constant feeds no caption but the history band B4.2 replaces (shrink-only)', () => {
+  test('the fixed 200 mA constant feeds no caption: only its deprecated definition is left (shrink-only)', () => {
     const users = files(SRC)
       .filter((f) => stripComments(readFileSync(f, 'utf8')).includes('CURRENT_OFFSET_WORST_CASE_A'))
       .map((f) => relative(SRC, f).split('\\').join('/'))
       .sort();
-    expect(users).toEqual(['domain/history.ts', 'domain/parasitic.ts']);
+    // B4.2: history.ts's band is bands.counterTerms (SOC-6), so its last user is gone.
+    expect(users).toEqual(['domain/parasitic.ts']);
   });
 });
 
@@ -259,5 +261,122 @@ describe('one charging threshold (plan B1.6)', () => {
     const sim = strip(readFileSync(join(__dirname, '..', 'src', 'device', 'simEngine.ts'), 'utf8'));
     expect(sim).toMatch(/volts > CHARGING_VOLTS \? TFlag\.CHARGING : 0/);
     expect(sim).not.toMatch(/CHARGING_VOLTAGE/);
+  });
+});
+
+/**
+ * Plan B4.1 (TEM-6(2), SOH-8): the health lines live in ONE place,
+ * sohEstimation's SOH_REPLACE_BELOW / SOH_WATCH_BELOW. theme.ts compared a
+ * point with its own 0.65 and 0.8, so a change to the lines would have moved
+ * the alerts and left every pill and edge bar where it was.
+ *
+ * ⚠️ SCOPE, AND WHY NOT "NO 0.8 ANYWHERE IN src/ui". The plan's sentence is "a
+ * source test asserts that src/ui contains no 0.65 or 0.8". src/ui carries two
+ * 0.8 literals that are opacities (components.tsx pressed state, charts.tsx
+ * floor line), not health lines; a blanket scan would fail on them, and
+ * renaming them would prove nothing. So: no 0.65 anywhere in src/ui, no
+ * comparison against 0.65 or 0.8 anywhere in src/ui or src/app, no number at
+ * all in theme.ts's health functions, and theme.ts imports the two constants.
+ */
+describe('[source-text] the health lines are named, never restated (B4.1, TEM-6(2))', () => {
+  const { readdirSync: rd, statSync: st } = require('node:fs') as typeof import('node:fs');
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+  const walk = (dir: string): string[] => rd(dir).flatMap((f) => {
+    const p = join(dir, f);
+    return st(p).isDirectory() ? walk(p) : /\.(ts|tsx)$/.test(f) ? [p] : [];
+  });
+  const UI = join(__dirname, '..', 'src', 'ui');
+  const APP = join(__dirname, '..', 'src', 'app');
+
+  test('the scan finds the files it scans', () => {
+    expect(walk(UI).some((p) => p.endsWith('theme.ts'))).toBe(true);
+    expect(walk(APP).length).toBeGreaterThan(15);
+  });
+
+  test('theme.ts imports SOH_REPLACE_BELOW and SOH_WATCH_BELOW, and its health functions hold no number', () => {
+    const src = readFileSync(join(UI, 'theme.ts'), 'utf8');
+    expect(src).toMatch(/import \{[^}]*SOH_REPLACE_BELOW[^}]*SOH_WATCH_BELOW[^}]*\} from '\.\.\/domain\/sohEstimation'/);
+    const code = strip(src);
+    for (const fn of ['export function healthLabel(', 'export function healthColor(', 'function healthInterval(']) {
+      const at = code.indexOf(fn);
+      expect(at).toBeGreaterThanOrEqual(0);
+      const body = code.slice(at, code.indexOf('\n}\n', at));
+      // Only the percent-to-fraction 100 may appear.
+      expect(body.replace(/\b100\b/g, '')).not.toMatch(/\d/);
+    }
+  });
+
+  test('no 0.65 in src/ui, and no comparison against 0.65 or 0.8 in src/ui or src/app', () => {
+    const hits: string[] = [];
+    for (const p of [...walk(UI), ...walk(APP)]) {
+      const code = strip(readFileSync(p, 'utf8'));
+      if (p.startsWith(UI) && /(^|[^\d.])0?\.65(?!\d)/.test(code)) hits.push(`${p}: 0.65`);
+      if (/[<>]=?\s*0?\.(65|80?)(?!\d)/.test(code)) hits.push(`${p}: comparison`);
+    }
+    expect(hits).toEqual([]);
+  });
+
+  test('self-test: the comparison pattern sees `soh < 0.8` and `x >= .65`, not an opacity', () => {
+    const re = /[<>]=?\s*0?\.(65|80?)(?!\d)/;
+    expect(re.test('if (soh < 0.8) return')).toBe(true);
+    expect(re.test('x >= .65')).toBe(true);
+    expect(re.test('opacity: pressed ? 0.8 : 1')).toBe(false);
+  });
+});
+
+/**
+ * Plan 14.1 C4: batch 3 deprecated old helpers in place, and the batch-4 owners
+ * remove them. B4.1 removed every use from the vehicle screen and the fleet
+ * home. The wrappers stay exported while other files still call them (B4.2's
+ * history.ts, B4.4's alerts.ts, the backtests that must load on main in
+ * baseline mode, C21); this list of remaining src users can only shrink.
+ * (B2.2 hand-off: the backtests that still import them are
+ * __tests__/backtest/{cranks,soh,eol}.backtest.test.ts and baselineImports.)
+ */
+describe('[source-text] C4: the deprecated names are gone from the vehicle screen and the fleet home', () => {
+  const { readdirSync: rd, statSync: st } = require('node:fs') as typeof import('node:fs');
+  const strip = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+  const walk = (dir: string): string[] => rd(dir).flatMap((f) => {
+    const p = join(dir, f);
+    return st(p).isDirectory() ? walk(p) : /\.(ts|tsx)$/.test(f) ? [p] : [];
+  });
+  const SRC = join(__dirname, '..', 'src');
+  const NAMES = [
+    'MONTHS_REMAINING_MIN_CRANKS', 'MONTHS_REMAINING_MIN_SPAN_DAYS', 'monthsRemaining', 'projectMonthsRemaining',
+    'restedVoltsBefore', 'assessParasitic', 'liveDrainConcern', 'quiescentDrawAmps',
+  ];
+  const re = (n: string) => new RegExp(`\\b${n}\\b`);
+
+  test('vehicle/[id].tsx and (tabs)/index.tsx use none of them, nor SETTLED_REST_S nor an invented 600 CCA', () => {
+    for (const f of ['app/vehicle/[id].tsx', 'app/(tabs)/index.tsx']) {
+      const code = strip(readFileSync(join(SRC, f), 'utf8'));
+      for (const n of NAMES) expect([f, n, re(n).test(code)]).toEqual([f, n, false]);
+      expect(code).not.toMatch(/\bSETTLED_REST_S\b/);
+      expect(code).not.toMatch(/rated_cca\s*\?\?\s*600/);
+    }
+  });
+
+  test('the remaining src users of each deprecated name (shrink-only)', () => {
+    const users: Record<string, string[]> = {};
+    for (const p of walk(SRC)) {
+      const code = strip(readFileSync(p, 'utf8'));
+      const rel = relative(SRC, p).split('\\').join('/');
+      for (const n of NAMES) if (re(n).test(code)) (users[n] ??= []).push(rel);
+    }
+    for (const n of NAMES) users[n] = (users[n] ?? []).sort();
+    // Each list may only lose entries. The definitions stay until their last caller goes.
+    const ALLOWED: Record<string, string[]> = {
+      MONTHS_REMAINING_MIN_CRANKS: ['domain/sohEstimation.ts'],
+      MONTHS_REMAINING_MIN_SPAN_DAYS: ['domain/history.ts', 'domain/sohEstimation.ts'],
+      monthsRemaining: ['domain/alerts.ts', 'domain/sohEstimation.ts'],
+      projectMonthsRemaining: [],
+      restedVoltsBefore: ['domain/history.ts', 'domain/sohEstimation.ts'],
+      assessParasitic: ['domain/parasitic.ts'],
+      liveDrainConcern: ['domain/parasitic.ts'],
+      quiescentDrawAmps: ['domain/parasitic.ts'],
+    };
+    for (const n of NAMES) {
+      for (const u of users[n]) expect([n, u, ALLOWED[n].includes(u)]).toEqual([n, u, true]);
+    }
   });
 });

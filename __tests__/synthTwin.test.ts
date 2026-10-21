@@ -698,6 +698,14 @@ describe('starter physics across the universality grid (plan section 1: CCA 300-
     expect(crankGate(-800, 12.6, 3.99)).toBe('vmin-below-firmware-gate');
     expect(crankGate(-800, 12.6, 4.0)).toBeNull();
     expect(crankGate(-800, 12.6, Number.NaN)).toBe('vmin-below-firmware-gate');
+    // Firmware 0.34.0 (B4.7 SOH-1): current INTO the battery is not a start, tested first; an infinite draw
+    // fails closed like a NaN one.
+    expect(crankGate(1200, 12.65, 11.8)).toBe('charge-not-draw');      // 733a #79, the ground test's rail
+    expect(crankGate(50, 13.5, 3.0)).toBe('charge-not-draw');         // first, whatever else fails
+    expect(crankGate(49.9, 12.6, 8.0)).toBe('no-starter');
+    expect(crankGate(-50, 12.6, 8.0)).toBeNull();
+    expect(crankGate(Number.NEGATIVE_INFINITY, 12.6, 8.0)).toBe('no-starter');
+    expect(crankGate(Number.POSITIVE_INFINITY, 12.6, 8.0)).toBe('no-starter');
   });
 });
 

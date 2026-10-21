@@ -15,7 +15,7 @@ import { REPO_ROOT } from '../../test-support/backtest/adapters';
 import { loadFixture } from '../../test-support/backtest/load';
 import { assertMetric, metric } from '../../test-support/backtest/registry';
 import { headlineEntries, replaySohAtEachCrank } from '../../test-support/backtest/replay';
-import { need } from '../../test-support/backtest/adapters';
+import { exported, need } from '../../test-support/backtest/adapters';
 import {
   B22_ACCEPTANCE, appSegment, crankVerdicts, dayMeanWearSlope, mean, ols, type CrankVerdict,
 } from '../../test-support/backtest/sohBacktest';
@@ -108,13 +108,33 @@ describe('EOL is withheld at 100 % of replay points (refusal pins)', () => {
     expect([pts.length, assertMetric(m)]).toEqual([10, 1]);
   });
 
-  it('the screen still gates dr0 on the headline projection\'s 10 cranks over 90 days, and passes no health history', () => {
+  /*
+   * SUPERSEDED BY B4.1 (C4, SOH-11). This B2.2 pin ("the screen still gates dr0 on the headline
+   * projection's 10 cranks over 90 days, and passes no health history") pinned the vehicle screen's own
+   * per-crank slope. B4.1 removes that slope (C4: the batch-4 owner removes the deprecated
+   * MONTHS_REMAINING_* path) and the screen passes the wear trend instead, whose own gate is stricter:
+   * B3.3's acceptance line "publish only nDays >= 20, span >= 90 d, slope > 0, t >= 2" (wearTrend.ts,
+   * ratchet wear.minDays 20 / wear.minSpanDays 90, superseding the 10 cranks / 90 days). eolMethods
+   * ignored dR0PerDay since B3.3, so the replay metrics above are unchanged either way. On a checkout
+   * without B4.1 (baseline mode, main 5fb267f) the original assertions still run.
+   */
+  it('the screen gates end of life on a measured trend, never a per-crank slope, and passes no health history (B2.2 pin, superseded by B4.1 where present)', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'app', 'vehicle', '[id].tsx'), 'utf8');
-    expect(src).toMatch(/if \(gradeCranks\.length < MONTHS_REMAINING_MIN_CRANKS\) return null;/);
-    expect(src).toMatch(/if \(pts\.length < MONTHS_REMAINING_MIN_CRANKS\) return null;/);
-    expect(src).toMatch(/if \(!\(spanDays >= MONTHS_REMAINING_MIN_SPAN_DAYS\)\) return null;/);
+    if (/wear: summary\.wear \?\? null/.test(src)) {
+      // B4.1: no slope of its own, no months-remaining gate, the wear trend into eolMethods.
+      expect(src).not.toMatch(/MONTHS_REMAINING_MIN_CRANKS|MONTHS_REMAINING_MIN_SPAN_DAYS/);
+      expect(src).not.toMatch(/dR0PerDay/);
+      expect(src).not.toMatch(/monthsRemaining/);
+      expect(src).toMatch(/eolMethods\(\{[\s\S]{0,200}wear: summary\.wear \?\? null,/);
+      expect(src).not.toMatch(/sohHistory:/);
+      expect([exported<number>('src/domain/wearTrend', 'WEAR_MIN_DAYS'), exported<number>('src/domain/wearTrend', 'WEAR_MIN_SPAN_DAYS')]).toEqual([20, 90]);
+    } else {
+      expect(src).toMatch(/if \(gradeCranks\.length < MONTHS_REMAINING_MIN_CRANKS\) return null;/);
+      expect(src).toMatch(/if \(pts\.length < MONTHS_REMAINING_MIN_CRANKS\) return null;/);
+      expect(src).toMatch(/if \(!\(spanDays >= MONTHS_REMAINING_MIN_SPAN_DAYS\)\) return null;/);
+      expect(src).toMatch(/sohHistory: \[\],/);
+    }
     expect(src).toMatch(/DB\.listCranks\(deviceId, 40, /);
-    expect(src).toMatch(/sohHistory: \[\],/);
     expect([MONTHS_REMAINING_MIN_CRANKS, MONTHS_REMAINING_MIN_SPAN_DAYS]).toEqual([10, 90]);
   });
 });

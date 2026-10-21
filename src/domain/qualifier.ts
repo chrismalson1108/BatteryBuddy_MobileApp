@@ -227,6 +227,11 @@ export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>>
   'no-rating': { reason: 'no battery rating', remedy: 'Set the battery\'s CCA and Ah rating.' },
 };
 
+/** The tier's own word, as every pill and caption prints it (one table: QualifiedFigure and vehicleView use this). */
+export const TIER_LABEL: Readonly<Record<Tier, string>> = {
+  confirmed: 'Confirmed', good: 'Good', estimated: 'Estimated', rough: 'Rough', withheld: 'Withheld',
+};
+
 /** One sentence per tier; '<reason>' is filled in by tierText(). */
 export const TIER_TEXT: Readonly<Record<Tier, string>> = {
   confirmed: 'Measured directly at its reference condition with every input calibrated.',
@@ -492,7 +497,7 @@ export function displayText(q: Qualified): string {
  * on (5 points for Rough percentages, 1 otherwise; 5 CCA; the shown decimals
  * for volts, mΩ, A and Ah), as {step, decimals}.
  */
-function rangeGrid(q: Qualified): { step: number; decimals: number; unit: string } {
+function rangeGrid(q: Pick<Qualified, 'quantity' | 'tier' | 'value' | 'lo' | 'hi'>): { step: number; decimals: number; unit: string } {
   const u = q.value != null && q.lo != null && q.hi != null ? Math.max(q.value - q.lo, q.hi - q.value) : Infinity;
   switch (q.quantity) {
     case 'charge_pct': case 'health_pct': return { step: q.tier === 'rough' ? 5 : 1, decimals: 0, unit: '%' };
@@ -528,4 +533,21 @@ export function displayRange(q: Qualified): string | null {
   if (q.quantity === 'eol_months') return displayText(q).replace(/^≈/, '');
   const g = rangeGrid(q);
   return `${outward(q.lo, g.step, g.decimals, 'down')}–${outward(q.hi, g.step, g.decimals, 'up')}${g.unit}`;
+}
+
+/**
+ * The range's edges AS SHOWN (displayRange's outward rounding), as numbers, or
+ * null when there is no range. A label judged beside a displayed range uses
+ * these (B4.1 review round 3: theme.healthLabel), so the label never claims the
+ * range stays clear of a line the shown range touches. The edges are the wider
+ * interval (lo down, hi up), so a label from them is never more definite than
+ * one from the computed band.
+ */
+export function displayEdges(q: Pick<Qualified, 'quantity' | 'tier' | 'value' | 'lo' | 'hi'>): { lo: number; hi: number } | null {
+  if (q.tier === 'withheld' || q.value == null || q.lo == null || q.hi == null) return null;
+  if (!Number.isFinite(q.lo) || !Number.isFinite(q.hi)) return null;
+  const lo = Math.min(q.lo, q.hi), hi = Math.max(q.lo, q.hi);
+  if (q.quantity === 'eol_months') return { lo, hi };
+  const g = rangeGrid(q);
+  return { lo: Number(outward(lo, g.step, g.decimals, 'down')), hi: Number(outward(hi, g.step, g.decimals, 'up')) };
 }

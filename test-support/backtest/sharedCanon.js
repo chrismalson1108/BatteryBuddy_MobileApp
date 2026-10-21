@@ -25,6 +25,7 @@ const FORMATS = Object.freeze({
   crankR: 'bb-shared/crankRVectors/1',
   tempStuck: 'bb-shared/tempStuckVectors/1',
   railSlice: 'bb-shared/railSliceVectors/1',
+  crankGate: 'bb-shared/crankGateVectors/1',
 });
 
 const FILES = Object.freeze({
@@ -33,6 +34,7 @@ const FILES = Object.freeze({
   [FORMATS.crankR]: 'crankRVectors.json',
   [FORMATS.tempStuck]: 'tempStuckVectors.json',
   [FORMATS.railSlice]: 'railSliceVectors.json',
+  [FORMATS.crankGate]: 'crankGateVectors.json',
 });
 
 function sha256(text) {
@@ -139,12 +141,27 @@ function railLines(doc) {
   return out;
 }
 
+/**
+ * crankGateVectors (plan B4.7, the #79 vector B2.4 deferred so no vector ever asserted the sign-blind bug):
+ * every stored crank record on both boards as the firmware's CrankGate.h gate() sees it - the device, seq,
+ * i_at_vmin in milliamps, v_rest and v_min in microvolts - and the verdict the 0.34.0 gate gives.
+ */
+function crankGateLines(doc) {
+  const out = [doc.format];
+  for (const r of doc.records) {
+    out.push(['G', word(r.device, 'device'), int(r.seq, 'seq'), int(r.iAtVminMa, 'i'), int(r.vRestUv, 'vRest'),
+      int(r.vMinUv, 'vMin'), word(r.verdict, 'verdict')].join(','));
+  }
+  return out;
+}
+
 const BUILDERS = Object.freeze({
   [FORMATS.stretches]: stretchLines,
   [FORMATS.windows]: windowLines,
   [FORMATS.crankR]: crankLines,
   [FORMATS.tempStuck]: tempLines,
   [FORMATS.railSlice]: railLines,
+  [FORMATS.crankGate]: crankGateLines,
 });
 
 /** The canonical text of one shared file: its lines, each ended by "\n". */

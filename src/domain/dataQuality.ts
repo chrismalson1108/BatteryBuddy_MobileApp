@@ -125,9 +125,46 @@ export interface DqAnnotation {
   updated_at: number;
 }
 
-/** The deterministic id every writer uses, so writing twice is one row (plan 4.4). */
-export function annotationId(deviceId: string, kind: DqKind, fromS: number): string {
-  return `${deviceId}:${kind}:${fromS}`;
+/**
+ * Writers OUTSIDE the dq runner (src/lib/dq) whose rows live in their own id
+ * namespace: `${device_id}:${kind}:${from_s}:${detector}`.
+ *
+ * ⚠️ TWO JUDGEMENTS MUST NOT SHARE ONE ROW (B4.6, the B3.3 hand-off).
+ * markCrankContext (src/lib/tempHealth.ts) writes a TEMP_INVALID point at a
+ * crank refused temp-implausible; detectSpike writes a TEMP_INVALID point at a
+ * single garbage reading. A spike logged in the crank's own second gave both
+ * the same id, so whichever came second rewrote the first's detector and
+ * params (upsertAnnotation updates a row of the same source), and a
+ * retraction of one - the owner withdrawing the spike - silently withdrew the
+ * crank's refusal too: markCrankContext's next write hit the retracted row,
+ * and nothing un-retracts. Each writer here keeps its own row; neither rule
+ * changes what it detects.
+ *
+ * Only detector rows can be scoped, and a scoped writer's rows MUST carry the
+ * suffix (annotationProblem), so its rows never land in the runner's namespace.
+ */
+export const DQ_SCOPED_WRITERS: readonly string[] = ['markCrankContext'];
+
+/**
+ * The deterministic id every writer uses, so writing twice is one row (plan
+ * 4.4). `writer` is passed only by a DQ_SCOPED_WRITERS writer, its detector name.
+ */
+export function annotationId(deviceId: string, kind: DqKind, fromS: number, writer?: string): string {
+  return writer == null ? `${deviceId}:${kind}:${fromS}` : `${deviceId}:${kind}:${fromS}:${writer}`;
+}
+
+/** True for a row written by a DQ_SCOPED_WRITERS writer (its id carries the detector name). */
+export function isScopedWriterRow(a: { source: string; detector: string | null }): boolean {
+  return a.source === 'detector' && a.detector != null && DQ_SCOPED_WRITERS.includes(a.detector);
+}
+
+/** The id a row must have: the plain id, or for a scoped writer's row the id with its detector name. */
+export function expectedAnnotationId(
+  a: { device_id: string; kind: string; from_s: number; source: string; detector: string | null },
+): string {
+  return isScopedWriterRow(a)
+    ? annotationId(a.device_id, a.kind as DqKind, a.from_s, a.detector!)
+    : annotationId(a.device_id, a.kind as DqKind, a.from_s);
 }
 
 export const DQ_SOURCES: readonly DqSource[] = ['detector', 'owner', 'analysis'];
@@ -146,8 +183,8 @@ export function annotationProblem(a: DqAnnotation): string | null {
   if (a.to_s != null && (!Number.isInteger(a.to_s) || a.to_s < a.from_s)) {
     return 'annotation to_s must be null (open) or an integer epoch >= from_s';
   }
-  if (a.id !== annotationId(a.device_id, a.kind, a.from_s)) {
-    return `annotation id must be ${annotationId(a.device_id, a.kind, a.from_s)}`;
+  if (a.id !== expectedAnnotationId(a)) {
+    return `annotation id must be ${expectedAnnotationId(a)}`;
   }
   return null;
 }

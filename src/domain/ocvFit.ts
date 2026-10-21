@@ -1024,23 +1024,38 @@ function shutdownEpochs(rows: readonly RestSample[], t0S: number): Set<number> {
   return out;
 }
 
-export function currentRest(
-  samples: RestSample[],
-  chargingVolts = CHARGING_VOLTS,
-  tempInvalidAt?: (epochS: number, tempC: number | null) => boolean,
-): RestPoint[] {
-  if (!samples.length) return [];
+/**
+ * Where the current rest begins and whether its engine stop was seen (B4.1:
+ * the vehicle screen words its OCV hint from this, as the rest screen does
+ * from Rest.engineOff). The same walk-back currentRest makes: from the newest
+ * sample to the last one still charging. null with no rest in `samples`.
+ */
+export function currentRestStop(
+  samples: readonly RestSample[], chargingVolts = CHARGING_VOLTS,
+): { startS: number; stopGapS: number | null; stopObserved: boolean; startIdx: number; asc: RestSample[] } | null {
+  if (!samples.length) return null;
   const asc = [...samples].sort((a, b) => a.epoch_s - b.epoch_s);
   // Walk back from the newest sample to the last one that was still charging.
   let startIdx = 0;
   for (let i = asc.length - 1; i >= 0; i--) {
     if (asc[i].volts >= chargingVolts) { startIdx = i + 1; break; }
   }
-  const window = asc.slice(startIdx);
-  if (!window.length) return [];
+  if (startIdx >= asc.length) return null;
   // The stop was observed when a charging row sits just before the rest (restReadings' engineOff rule).
-  const stopGapS = startIdx > 0 ? window[0].epoch_s - asc[startIdx - 1].epoch_s : null;
+  const stopGapS = startIdx > 0 ? asc[startIdx].epoch_s - asc[startIdx - 1].epoch_s : null;
   const stopObserved = stopGapS != null && stopGapS <= OCV_STOP_OBSERVED_MAX_GAP_S;
+  return { startS: asc[startIdx].epoch_s, stopGapS, stopObserved, startIdx, asc };
+}
+
+export function currentRest(
+  samples: RestSample[],
+  chargingVolts = CHARGING_VOLTS,
+  tempInvalidAt?: (epochS: number, tempC: number | null) => boolean,
+): RestPoint[] {
+  const stop = currentRestStop(samples, chargingVolts);
+  if (!stop) return [];
+  const { asc, startIdx, stopObserved, stopGapS } = stop;
+  const window = asc.slice(startIdx);
   // Frozen runs are judged on the whole series handed in: a freeze that began before the stop still counts.
   return restPointsFrom(window, window[0].epoch_s, { judgeRows: asc, tempInvalidAt, stopObserved, stopGapS });
 }
