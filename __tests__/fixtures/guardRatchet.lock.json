@@ -3818,6 +3818,93 @@
    "looserIs": "lower",
    "why": "The 12-hour truth needs at least 3 quiet rows in its window (C20); fewer lets one logged reading, with its 1.8-3.3 mV noise or a transient, become the truth.",
    "addedBy": "B1.2"
+  },
+  {
+   "id": "soh.accept.refusalHoldFrac",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.refusalHoldFrac",
+   "value": 1,
+   "looserIs": "lower",
+   "why": "Plan B2.2 acceptance bar for batch-3 SoH PRs: every refusal pin (gate tallies, #79-84, the Falcon below the SoC gate, EOL withheld) must hold on 100 % of its cases; a lower fraction lets a refusal quietly stop holding.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.repeatMedianPctMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.repeatMedianPctMax",
+   "value": 1.5,
+   "looserIs": "higher",
+   "why": "Back-to-back repeatability bar: the median |dR|/mean over same-revision pairs of scorable cranks must stay <= 1.5 % (733a today 0.94 %, plan figure 1.16 %). A higher bar accepts a noisier resistance.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.repeatWorstPctMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.repeatWorstPctMax",
+   "value": 4.0,
+   "looserIs": "higher",
+   "why": "Back-to-back repeatability bar: the worst pair must stay <= 4.0 % (733a today 3.30 %, #10-#11). A higher bar accepts a noisier resistance.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.cdrCvAdmittedPctMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.cdrCvAdmittedPctMax",
+   "value": 2.8,
+   "looserIs": "higher",
+   "why": "CDR-normalised CV (population sd) on the admitted set must stay <= 2.8 % (733a today 2.48 %). A higher bar accepts a temperature treatment or admission set that scatters more.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.flipsPer30DaysMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.flipsPer30DaysMax",
+   "value": 1,
+   "looserIs": "higher",
+   "why": "C35 harmonised flip bar: at most 1 headline band change per started 30 days of the scored (after 10-08) span. Today's code makes 5 in 12.75 days; the bar binds batch-3 SoH PRs. More flips per 30 days is looser.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.flipsTotalMax",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.flipsTotalMax",
+   "value": 3,
+   "looserIs": "higher",
+   "why": "C35 harmonised flip bar: never more than 3 band changes in a scored span whatever its length (B3.3's ceiling). Higher is looser.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.eolWithheldFrac",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.eolWithheldFrac",
+   "value": 1,
+   "looserIs": "lower",
+   "why": "The EOL refusal must hold at 100 % of replay points on the real fixtures (21 days of cranks against the 10-crank / 90-day gate). A lower fraction lets a days-to-replace out from a span the scatter cannot resolve.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.accept.excludedWindows",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "B22_ACCEPTANCE.excludedWindows",
+   "value": [
+    "GROUND_TEST",
+    "RAIL",
+    "CLOCK_UNRELIABLE",
+    "BOOT_BURST",
+    "TEMP_INVALID"
+   ],
+   "looserIs": "removed",
+   "why": "No admitted crank may come from a window of these kinds (plan B2.2 refusals, C35: #79-84 and the 10-18 ground-test window, the rail, 7402's unreliable clock, boot bursts, the frozen sensor). Removing a kind lets cranks from it be scored.",
+   "addedBy": "B2.2"
+  },
+  {
+   "id": "soh.c35SplitS",
+   "module": "test-support/backtest/sohBacktest",
+   "export": "C35_SPLIT_S",
+   "value": 1791417600,
+   "looserIs": "any-change",
+   "why": "C35: a headline rule is chosen on the cranks before 2026-10-08T00:00Z and scored on those after. Moving the split after looking at the scores is choosing on the data that scores the rule.",
+   "addedBy": "B2.2"
   }
  ]
 }

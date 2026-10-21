@@ -25,14 +25,20 @@ const MAIN_SHA = '5fb267f';
 /** Repo-relative module (no extension) -> the value exports main 5fb267f has that the harness may import. */
 const MAIN_5FB267F: Record<string, readonly string[]> = {
   'src/db': ['rowToCrank'],
-  'src/device/contract': ['CHARGING_VOLTS', 'Chemistry', 'measuredRInt'],
+  'src/device/contract': ['CFlag', 'CHARGING_VOLTS', 'Chemistry', 'measuredRInt'],
   'src/domain/chemistry': ['REST', 'isChemistry', 'ocvAt25C', 'socFromOcv'],
   'src/domain/estimation': [
     'HEADLINE_CRANK_WINDOW', 'MAX_OCV_SEED_AGE_S', 'chargeFigure', 'computeSoh', 'displaySoh', 'initialSocState',
     'measurementRefusal', 'provisionalSoh', 'qualifiedRestedAnchors', 'restedOcvForDisplay', 'restedVoltsBefore',
     'seedSocFromOcv', 'stepSoc',
+    // B2.2 (SoH, crank and EOL backtests):
+    'MONTHS_REMAINING_MIN_CRANKS', 'MONTHS_REMAINING_MIN_SPAN_DAYS', 'internalResistance', 'notAStart',
+    'resistanceAt25C', 'resistanceAt25C_Cdr', 'resistanceTrendPoints',
   ],
+  'src/domain/exportBuilder': ['buildExport'],
+  'src/domain/exportSelection': ['DEFAULT_SELECTION'],
   'src/domain/frozenTemp': ['FROZEN_LOOK_S', 'frozenHoursAround', 'frozenRunAround'],
+  'src/domain/methods': ['eolMethods'],
   'src/domain/ocvEma': ['emaAt', 'ocvEma'],
   'src/domain/ocvFit': ['OCV_TARGET_MINUTES'],
   'src/domain/plausibility': ['MIN_PLAUSIBLE_VOLTS'],
