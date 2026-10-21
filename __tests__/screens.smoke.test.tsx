@@ -935,24 +935,32 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     expect(home).toContain(`provisional · ${pv.range} · Rough · ${sohProvisional.reason}`);
   });
 
-  it('B4.1 review round 2: a "rested-few" provisional health (no Qualified) SAYS it has no tier, on both screens', async () => {
+  // RE-PINNED by B5.3 (closing the OPEN_WORK E4 item B4.1 tracked to closure): a 'rested-few' provisional health
+  // now carries a Qualified (reference terms, one start's resistance scatter, cap few-starts: Rough at best), so it
+  // shows its tier pill, range and reason like every other provisional source, and no longer needs the "no tier"
+  // line. That line stays for a hand-built provisional with no Qualified (build 45's '≈38%' above is unchanged).
+  it('B5.3 (was B4.1 review round 2): a "rested-few" provisional health shows its own tier and range, on both screens', async () => {
     // provisionalSoh's own path: two rested starts, fewer than a band needs. SYNTHETIC wiring check.
     const nowS = Math.floor(Date.now() / 1000);
     const input = { cranks: cranksAt(0.6, nowS - 3600).slice(0, 2), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
     const soh = SE().computeSoh(input);
     const sohProvisional = SE().provisionalSoh(input, soh)!;
-    expect([sohProvisional.source, sohProvisional.q]).toEqual(['rested-few', null]);
-    const { UNTIERED_PROVISIONAL_TEXT } = require('../src/domain/vehicleView');
+    expect(sohProvisional.source).toBe('rested-few');
+    expect(sohProvisional.q?.caps).toContain('few-starts');
+    expect(sohProvisional.q?.tier).toBe('rough');
+    const { UNTIERED_PROVISIONAL_TEXT, gaugeView } = require('../src/domain/vehicleView');
+    const pv = gaugeView(sohProvisional.q);
     withSummary({ soh, sohProvisional });
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const flat = flatOf((await render(<Vs />)).text);
-    expect(flat).toContain(`≈${Math.round(sohProvisional.soh * 100)}% Health Provisional`);
     expect(flat).toContain(sohProvisional.reason);
-    expect(flat).toContain(`Provisional, ${UNTIERED_PROVISIONAL_TEXT}.`);
+    expect(flat).not.toContain(UNTIERED_PROVISIONAL_TEXT);
+    expect(flat).toContain(`${pv.label} Health Provisional Rough Range ${pv.range}`);
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
-    expect(home).toContain(`provisional · ${sohProvisional.reason} · ${UNTIERED_PROVISIONAL_TEXT}`);
+    expect(home).not.toContain(UNTIERED_PROVISIONAL_TEXT);
+    expect(home).toContain(`provisional · ${pv.range} · Rough · ${sohProvisional.reason}`);
   });
 
   it('B4.1 review: a shown charge figure says WHY it has its tier (the parked reading 14 h after the stop)', async () => {

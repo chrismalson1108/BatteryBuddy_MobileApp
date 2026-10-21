@@ -957,10 +957,12 @@ B1.6 replaces the `detectFrozen.ts` stub.
   |---|---|
   | Good | `uncalibrated-volts`, `unresolved-term`, `rest-under-24h` |
   | Estimated | `unzeroed-current`, `projection`, `no-skill-vs-baseline`, `rated-basis`, `unverified-shunt`, `rest-under-12h` |
-  | Rough | `outside-validated-domain`, `temperature-invalid`, `single-observation`, `board-65-prediction`, `capacity-from-cca`, `unwatched-time` (B5.3) |
+  | Rough | `outside-validated-domain`, `temperature-invalid`, `single-observation`, `board-65-prediction`, `capacity-from-cca`, `unwatched-time` (B5.3), `few-starts` (B5.3) |
   | Withheld | `fault-in-window`, `settling-under-65min`, `no-rating` |
 
   `unwatched-time` (added by B5.3) is time the phone did not watch inside a count's window: a disconnected gap, a seed's age, time with no record. It is banded exactly as an invalid temperature (the same offset term, the same −20 °C capacity floor, the same share outside the offset box) and carries the same Rough ceiling. Only its words differ: before B5.3 that time carried `temperature-invalid`, which told a user with a working sensor to fix or replace it.
+
+  `few-starts` (added by B5.3) caps a provisional health figure taken from 1-2 starts after 8 h of rest. Before B5.3 that figure had no Qualified at all (the only figure shown without a tier); it now carries the reference terms, one start's resistance scatter (`r-repeat`, `r25-condition`) in place of the rank interval it cannot have, and this cap.
 
 - **`qualify(quantity, value, terms, caps, ctx?)`** returns `Qualified {quantity, value|null, lo|null, hi|null, tier, caps, terms, reason, unlocks[]}`.
   - Tier = the lower of the bar tier and every cap's ceiling.

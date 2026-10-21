@@ -71,8 +71,8 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
     expect(a.body).not.toMatch(/month/i);
   });
   test('C2 restarts caption carried into the body', () => {
-    const a = one(ctx({ soh: sohR({ soh: 0.6, band: 'replace', headlineSet: 'all-grade', caption: 'from restarts after a drive', estimatedCca: null, precisionLo: 0.58, precisionHi: 0.63 }) }), 'soh_replace')!;
-    expect(a.body).toBe('Health 60 % (range 58-63 %), from restarts after a drive.');
+    const a = one(ctx({ soh: sohR({ soh: 0.6, band: 'replace', headlineSet: 'all-grade', caption: 'from starts not known to follow 8 h of rest', estimatedCca: null, precisionLo: 0.58, precisionHi: 0.63 }) }), 'soh_replace')!;
+    expect(a.body).toBe('Health 60 % (range 58-63 %), from starts not known to follow 8 h of rest.');
   });
   test('E4 (1): a good rested headline beside a soh_watch from restarts says which starts each figure is over', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, legacy: { soh: 0.75, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
@@ -312,6 +312,8 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
     expect(countCeilingPct(20, qualify('charge_pct', 120, terms(40, 12)))).toBeNull();
   });
 
+  /** What the last gate-failure history fed stepSoc (B5.3: proves it is not the frozen history's inputs). */
+  const GATE_FAILURE_INPUTS = { temps: new Set<number>(), sinceGiven: [] as (number | null)[] };
   /** 13 h quiet at a measured 20 °C at `trueSoc` (both the legacy fields and the count anchor), then the sensor fault. */
   function freezeHistory(trueSoc: number, fault: 'null' | 'frozen' | 'gate-failure', zeroed: boolean, deviceId = '441d644f733a') {
     const chem = Chemistry.Flooded;
@@ -319,20 +321,38 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
     const v0 = ocvFromSoc(trueSoc, chem, 20);
     let s = initialSocState();
     let t = NOW;
-    const step = (tempC: number, tempValid: boolean, amps: number) => {
+    const step = (tempC: number, tempValid: boolean, amps: number, invalidSinceS?: number | null) => {
       t += 60;
-      s = stepSoc(s, { volts: v0, amps, tempC, tempValid, dtSeconds: 60, chemistry: chem, capacityAh: cap, counterCapacityAh: cap, engineRunning: false, charging: false, nowS: t });
+      s = stepSoc(s, { volts: v0, amps, tempC, tempValid, dtSeconds: 60, chemistry: chem, capacityAh: cap, counterCapacityAh: cap, engineRunning: false, charging: false, nowS: t, ...(invalidSinceS !== undefined ? { invalidSinceS } : {}) });
     };
+    /**
+     * B5.3 (report draft 3, Appendix C.2 item 8): the gate-failure history used to feed the frozen one's inputs.
+     * A temperature-gate failure is a WORKING sensor (a measured, moving temperature) whose judgement failed:
+     * store.ts refreshTempGate catches a liveTempGate database error and closes the gate with valid false and
+     * sinceS null, so every frame steps tempValid false with invalidSinceS null and its real tempC.
+     */
+    const gateFailureTempC = (k: number) => 20 + 0.25 * Math.sin(k / 30);
+    if (fault === 'gate-failure') { GATE_FAILURE_INPUTS.temps.clear(); GATE_FAILURE_INPUTS.sinceGiven.length = 0; }
     for (let k = 0; k < 13 * 60; k++) step(20, true, -0.02);
     const cal = { deviceId, zeroed, zeroTempC: zeroed ? 20 : null, zeroedAtS: zeroed ? NOW - 100 * 86400 : null };
     const battery = { rated_ah: cap, rated_cca: 500, chemistry: chem };
     const hours: { h: number; ctx: AlertContext }[] = [];
+    let k = 0;
     for (let h = 0; h <= 48; h++) {
-      const reading = { epoch_s: t, volts: v0, amps: -0.03, temp_c: fault === 'null' ? null : 19.625 };
+      const readingTemp = fault === 'null' ? null : fault === 'gate-failure' ? gateFailureTempC(k) : 19.625;
+      const reading = { epoch_s: t, volts: v0, amps: -0.03, temp_c: readingTemp };
       const inputs = chargeAlertInputs({ socState: s, lastSample: reading, tempValid: false, chargeInputs: { stop: { stopS: NOW - 3600, asOfS: t } as never, board: null, cal }, battery }, t);
       hours.push({ h, ctx: ctx({ now: t, socState: s, ...inputs }) });
-      // null: no reading at all; frozen: a stuck value judged invalid; gate failure: a DB error closes the gate.
-      for (let k = 0; k < 60; k++) step(fault === 'null' ? Number.NaN : 19.625, false, -0.03);
+      // null: no reading at all; frozen: a stuck value judged invalid; gate failure: a DB error closes the gate
+      // (the gate's sinceS is null, the sensor still reads a moving temperature).
+      for (let j = 0; j < 60; j++, k++) {
+        if (fault === 'gate-failure') {
+          GATE_FAILURE_INPUTS.temps.add(+gateFailureTempC(k).toFixed(3));
+          GATE_FAILURE_INPUTS.sinceGiven.push(null);
+          step(gateFailureTempC(k), false, -0.03, null);
+        }
+        else step(fault === 'null' ? Number.NaN : 19.625, false, -0.03);
+      }
     }
     return hours;
   }
@@ -345,6 +365,13 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
       test(`${fault}-temperature history, ${zeroed ? 'zeroed' : 'unzeroed'}, true SoC 20 %: a confidence-decayed state still RAISES, and the alert stays open`, () => {
         const hours = freezeHistory(0.2, fault, zeroed);
         const at12 = hours[12].ctx;
+        if (fault === 'gate-failure') {
+          // A distinct history, not the frozen one's inputs: the frames carried a moving, measured temperature
+          // that the closed gate refused (not a stuck 19.625 °C), with no "unavailable since" from the gate.
+          expect(GATE_FAILURE_INPUTS.temps.size).toBeGreaterThan(40);
+          expect(GATE_FAILURE_INPUTS.temps.has(19.625)).toBe(false);
+          expect(GATE_FAILURE_INPUTS.sinceGiven.every((x) => x === null)).toBe(true);
+        }
         // The B1.6 hand-off's state: counting, confidence decayed under the 0.5 gate, the figure withheld.
         expect(at12.socState!.confidence).toBeLessThan(0.5);
         expect(at12.socState!.tempValid).toBe(false);
@@ -431,9 +458,14 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
   });
 });
 
-describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the raise rate is at least the batch-1-head rule\'s', () => {
+describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the raise rate is at least the batch-1-head rule\'s (PROXY before column)', () => {
   // The batch-1-head rule is evaluateAlerts on the legacy SocState alone (alerts.ts's legacy branch is that
   // code, unchanged); B4.4 is evaluateAlerts with the displayed figure and the count ceiling as well.
+  // ⚠️ THE "BEFORE" COLUMN IS A PROXY (B5.3, report draft 3, Appendix C.2 item 9). It is today's legacy rule run
+  // on THIS branch's SocState (B3.2's stepSoc, B1.6's temperature validity), not batch-1 code replayed in a
+  // `git archive` through the B2.5 baseline archive mode. So 402 -> 439 of 459 compares the two rules on one
+  // integrator; it is not a measured before/after of the release. The real-data before columns (batch-1 head and
+  // main in archives) are alertReplay.backtest.test.ts's.
   test('across CCA 300-1000, Ah 35-100, flooded/AGM/EFB, unzeroed and zeroed', () => {
     const rows: { seed: number; scored: number; before: number; after: number }[] = [];
     for (let seed = 0; seed < 8; seed++) {
@@ -483,10 +515,11 @@ describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the ra
     const tot = rows.reduce((a, r) => ({ scored: a.scored + r.scored, before: a.before + r.before, after: a.after + r.after }), { scored: 0, before: 0, after: 0 });
     expect(tot.scored).toBeGreaterThan(50);
     expect(tot.after).toBeGreaterThanOrEqual(tot.before);
-    // Pinned (synthetic, model-conditional, seeds 4400-4407): 402 -> 439 of 459 low-SoC hours raise.
+    // Pinned (synthetic, model-conditional, seeds 4400-4407): 402 (PROXY: today's legacy rule on this branch's
+    // integrator, not batch-1 code) -> 439 of 459 low-SoC hours raise.
     expect(tot).toEqual({ scored: 459, before: 402, after: 439 });
     // eslint-disable-next-line no-console
-    console.log(`B4.4 C1 synthetic low-SoC hours (true SoC 20-45 %): ${JSON.stringify(tot)} per history ${JSON.stringify(rows)}`);
+    console.log(`B4.4 C1 synthetic low-SoC hours (true SoC 20-45 %; 'before' is a proxy: the legacy rule on this branch's integrator): ${JSON.stringify(tot)} per history ${JSON.stringify(rows)}`);
   });
 
   test('unit: a SocState seeded from a 6 h reading (legacy fields) raises on today\'s rule with the count unanchored', () => {

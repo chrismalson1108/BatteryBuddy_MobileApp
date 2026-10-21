@@ -704,8 +704,11 @@ describe('the README states the caveats a reader needs (W2-068, W2-072)', () => 
     const r = readme(1);
     expect(r).toMatch(/clamp meter/);
     expect(r).toMatch(/BOARD temperature/);
-    // RE-PINNED by plan B4.5 README fixes: "Sampler.cpp:329" becomes 366-371.
-    expect(r).toContain('5.4 V endpoint, no derate (Sampler.cpp:366-371)');
+    // RE-PINNED by plan B4.5 README fixes: "Sampler.cpp:329" became 366-371. RE-PINNED by B5.3 (report draft 3,
+    // Appendix C.2 item 7): B4.7 moved the code to line 405, so the README cites the function and the symbol, which
+    // do not move with every edit, and no line number at all.
+    expect(r).toContain('5.4 V endpoint, no derate (Sampler.cpp finishCrank, g_live.cca_est)');
+    expect(r).not.toMatch(/\.(cpp|h):\d/);
     expect(r).toContain('2.268');
   });
 

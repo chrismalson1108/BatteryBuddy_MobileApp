@@ -29,11 +29,11 @@ import {
   sohFromResistance,
   sohSensitivity,
   bandFromInterval, crankSegmentKey, dqRefusalFor, headlineWindow, provisionalSoh, restedAnchorBefore, restedVoltsBefore,
-  sohBand, sohSocGate, sohSubset, anchorTempValid, restartBiasTerm, RESTART_R_BIAS, HEADLINE_WINDOW_DAYS, HEADLINE_CRANK_WINDOW, MIN_SOC_FOR_SOH, TEMP_IMPLAUSIBLE_C, TOO_COLD_C,
+  sohBand, sohSocGate, sohSubset, anchorTempValid, restartBiasTerm, RESTART_R_BIAS, RESTARTS_CAPTION, HEADLINE_WINDOW_DAYS, HEADLINE_CRANK_WINDOW, MIN_SOC_FOR_SOH, TEMP_IMPLAUSIBLE_C, TOO_COLD_C,
   type GradedCrank, type RestedAnchor,
 } from '../src/domain/sohEstimation';
 import { socFromOcv } from '../src/domain/chemistry';
-import { qualify } from '../src/domain/qualifier';
+import { combine, qualify } from '../src/domain/qualifier';
 import { cdrCurveUncertainty, settlingBoundV } from '../src/domain/bands';
 import { DQ_KINDS, DQ_POLICY } from '../src/domain/dataQuality';
 import { evaluateAlerts, shouldClear, type AlertContext } from '../src/domain/alerts';
@@ -1024,7 +1024,7 @@ describe('SOH-7 / C2 / C17: which starts the headline is over', () => {
 
   it('C2: no 3 rested starts, restarts at or under the replace line -> banded "from restarts after a drive"; watch or good -> unknown', () => {
     const worn = computeSoh({ cranks: series(2.0, 6, 'restart'), ratedCca: RATED, chemistry: CHEM });
-    expect([worn.headlineSet, worn.band, worn.caption]).toEqual(['all-grade', 'replace', 'from restarts after a drive']);
+    expect([worn.headlineSet, worn.band, worn.caption]).toEqual(['all-grade', 'replace', 'from starts not known to follow 8 h of rest']);
     const watch = computeSoh({ cranks: series(1.4, 6, 'restart'), ratedCca: RATED, chemistry: CHEM });
     expect([watch.headlineSet, watch.band, Number.isNaN(watch.soh)]).toEqual([null, 'unknown', true]);
     expect(watch.subsets.all.band).toBe('watch');
@@ -1073,10 +1073,46 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     const p = provisionalSoh(input, computeSoh(input))!;
     expect([p.source, p.reason, p.lo]).toEqual(['rested-few', '2 of 3 starts after 8 h of rest needed', null]);
   });
-  it('restarts only: "from restarts after a drive", with the rank interval from 3 starts', () => {
+  // B5.3 (closing OPEN_WORK E4 "a 'rested-few' provisional health has no Qualified", tracked to closure by B4.1):
+  // it was the one figure shown without a tier. Now: the reference terms, one start's resistance scatter in place
+  // of the rank interval it cannot have (medianInterval needs 3), and the cap few-starts (Rough at best).
+  it('B5.3: 1-2 rested starts carry a Qualified - never above Rough, wider than the reference terms alone, no rank interval', () => {
+    for (const n of [1, 2]) {
+      const input = { cranks: mark(cranksAt(0.8, 25, RATED, n), 'rested'), ratedCca: RATED, chemistry: CHEM };
+      const p = provisionalSoh(input, computeSoh(input))!;
+      expect([p.source, p.lo, p.hi]).toEqual(['rested-few', null, null]);
+      expect(p.q).not.toBeNull();
+      const q = p.q!;
+      expect(q.caps).toContain('few-starts');
+      if (n === 1) expect(q.caps).toContain('single-observation');
+      expect(['rough', 'withheld']).toContain(q.tier);
+      expect(q.terms.some((t) => t.id === 'soh-precision')).toBe(false);
+      expect(q.terms.filter((t) => t.id === 'r-repeat' || t.id === 'r25-condition')).toHaveLength(2);
+      expect(q.terms.some((t) => t.id === 'derate')).toBe(true);
+      if (q.value != null) {
+        expect(q.value).toBeCloseTo(p.soh * 100, 9);
+        // The scatter widens the band beyond the reference terms alone (never narrower than them).
+        const refOnly = q.terms.filter((t) => t.id !== 'r-repeat' && t.id !== 'r25-condition');
+        expect(q.value - q.lo!).toBeGreaterThan(combine(refOnly, true).lo - 1e-9);
+      }
+    }
+    // A baseline basis (no derate term) still cannot reach Estimated on 2 starts: the cap holds it.
+    const b = { cranks: mark(cranksAt(1.0, 25, RATED, 2), 'rested'), ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) };
+    const pb = provisionalSoh(b, computeSoh(b))!;
+    expect(pb.source).toBe('rested-few');
+    expect(['rough', 'withheld']).toContain(pb.q!.tier);
+  });
+  it('B5.3: the restarts caption is true of a start whose rest was not determined (rest class unknown)', () => {
+    const input = { cranks: mark(cranksAt(1.3, 25, RATED, 4), 'unknown'), ratedCca: RATED, chemistry: CHEM };
+    const p = provisionalSoh(input, computeSoh(input))!;
+    expect([p.source, p.reason]).toEqual(['restarts', RESTARTS_CAPTION]);
+    expect(RESTARTS_CAPTION).not.toMatch(/after a drive/);
+  });
+  // RE-PINNED by B5.3: the caption was "from restarts after a drive", false for rest class 'unknown' (above).
+  it('restarts only: RESTARTS_CAPTION, with the rank interval from 3 starts', () => {
     const input = { cranks: mark(cranksAt(1.3, 25, RATED, 4), 'restart'), ratedCca: RATED, chemistry: CHEM };
     const p = provisionalSoh(input, computeSoh(input))!;
-    expect([p.source, p.reason]).toEqual(['restarts', 'from restarts after a drive']);
+    expect([p.source, p.reason]).toEqual(['restarts', 'from starts not known to follow 8 h of rest']);
     expect(p.lo).not.toBeNull();
   });
   // ⚠️ SUPERSEDES the builder's 'below the gate: Rough' on a healthy-reading set (B3.3 review round 2). The

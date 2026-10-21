@@ -86,7 +86,8 @@ describe('D51 on the real fixtures: no alert rarer and no severity lower than ba
           const lower = a.filter((s, i) => depth(s.cands, 'soc') < depth(b[i].cands, 'soc') || depth(s.open, 'soc') < depth(b[i].open, 'soc'));
           if (col === 'batch1_349b78c') { expect(lower.map((s) => s.t)).toEqual([]); continue; }
           // Against MAIN only: the Falcon's alert opened 7 h (connected) / 4 h (disconnected) later on
-          // batch-1 head than on main, from 2026-10-02 01:00Z - B1.6's frozen-temperature refusal (batch 1),
+          // batch-1 head than on main, on 2026-09-26 (the pinned epochs below: from 03:00Z connected, 05:00Z
+          // disconnected; B5.3 corrected the date, which read 2026-10-02 01:00Z) - B1.6's frozen-temperature refusal (batch 1),
           // not B4.4: batch-1 head is exactly as low at every one of those hours. B4.4 equals it there except
           // the 7th connected hour, which today's seed (AlertContext.legacySeed, review round 1) now raises
           // while the live integrator is still unanchored - one hour sooner than batch-1 head.
@@ -240,7 +241,7 @@ describe('733a health alerts, crank by crank (in-sample regression pins)', () =>
     }
     expect(checked).toBeGreaterThan(0);
     const s24 = AFTER[F733].soh.find((s) => s.seq === 24)!;
-    expect(s24.bodies[0]).toMatch(/^Health 66 % \(range 64-68 %\), from restarts after a drive: on the replacement line within measurement uncertainty\. The rule-of-thumb reference alone moves it 54-79 %\.$/);
+    expect(s24.bodies[0]).toMatch(/^Health 66 % \(range 64-68 %\), from starts not known to follow 8 h of rest: on the replacement line within measurement uncertainty\. The rule-of-thumb reference alone moves it 54-79 %\.$/);
   });
 
   test('C2: sixty days after the last crank with no admitted crank, soh_replace stays open (and batch-1 still raised)', () => {

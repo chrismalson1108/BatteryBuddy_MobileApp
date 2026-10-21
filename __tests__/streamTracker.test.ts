@@ -94,7 +94,10 @@ describe.each([
 });
 
 describe('the constants are the dataset tracker\'s', () => {
-  test('1.5 C and 30 mV (the plan text says 1 C and 20 mV; only the dataset values reproduce its drop set)', () => {
+  // B5.3 (report draft 3, Appendix C.2 item 14): the old title said only these values reproduce the dataset's drop
+  // set. The plan text's 1 C / 20 mV also meets the count acceptance (228 vs 227; 2,070 vs 2,062) but misses 7
+  // (733a) and 1 (7402) reference rows; 1.5 C / 30 mV misses none (B4.6 notes, re-measured on the shipped code).
+  test('1.5 C and 30 mV, the dataset tracker\'s (build.py 159-177): the plan text\'s 1 C / 20 mV meets the counts but misses 7 / 1 reference rows', () => {
     expect(TRACKER_TEMP_TOL_C).toBe(1.5);
     expect(TRACKER_QUIET_V_TOL).toBe(0.030);
     expect(TRACKER_MIN_ROWS).toBe(20);

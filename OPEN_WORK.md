@@ -1156,7 +1156,9 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
     #95. B4.4: watch #8-23, soh_replace from #24 (the first threshold update)
     to #95, never both.
   - The Falcon's soc alert opened 7 h (connected) / 4 h (disconnected) later
-    on batch-1 head than on main, from 2026-10-02 01:00Z. That is B1.6's
+    on batch-1 head than on main, on 2026-09-26 (the pinned epochs: from
+    03:00Z connected, 05:00Z disconnected; B5.3 corrected this date, which
+    read 2026-10-02 01:00Z). That is B1.6's
     frozen-temperature refusal (batch 1), not B4.4: B4.4 equals batch-1 head
     at every one of those hours, except the 7th connected hour, which
     today's seed now raises (6 h later than main, 1 h sooner than batch-1).

@@ -457,7 +457,7 @@ function healthWithRange(s: SohResult): string {
   return `Health ${pct0(s.soh)} %${range}`;
 }
 
-/** The headline's caption, when it is not over rested starts ('from restarts after a drive'). */
+/** The headline's caption, when it is not over rested starts (sohEstimation RESTARTS_CAPTION). */
 function captionSuffix(s: SohResult): string {
   return s.caption ? `, ${s.caption}` : '';
 }
