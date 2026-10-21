@@ -175,14 +175,32 @@ export const CAP_CEILING_CLAIMS: readonly string[] = CAPS.flatMap((c) =>
  *
  * health_pct (B4.8, 2026-10-21): failed the synthetic coverage bar of
  * __tests__/backtest/perturbation.test.ts. Over 512 Latin-hypercube batteries
- * (CCA 300-1000, Ah 35-100, flooded/AGM/EFB, -20..30 °C, true derate
- * 0.35-0.50) the RSS band held the truth in 85.9 % of answered in-box figures
- * against the 93 % bar; every miss had a true derate above 0.45, where the
- * derate bound alone reaches the band's edge and any R25 that reads slightly
- * high (the rested-start step, a board warmer than the battery, a steeper cold
- * curve) leaves the truth outside. Summed linearly it holds 97.8 %. SYNTHETIC,
- * MODEL-CONDITIONAL; reversible only by a decision (D1 is Chris's call) or a
- * re-derived band that passes the bar.
+ * (CCA 300-1000, Ah 35-110, flooded/AGM/EFB, -20..30 °C daily minimum, true
+ * derate 0.35-0.50, twelve rested starts in ONE capture revision) the RSS band
+ * held the truth in 86.3 % of 277 answered in-box figures against the 93 % bar.
+ * Summed linearly it holds 98.2 %.
+ *
+ * What the failure rests on (the D1 split B2.3's noise.ts asked for). The
+ * generator's rested-start step (R25 reading high after a soak) is drawn
+ * 0.8-4.8 %. +4.8 % is the raw step POOLED across the 0.29 capture change;
+ * within one revision 733a shows only +0.8 % (rev 3) and +1.5 % (rev 2). With
+ * the step drawn 0.8-1.5 % instead, RSS holds 90.3 % - still under the bar
+ * (misses from a true derate of 0.36) - and linear 99.3 %. Taking the
+ * biases away one at a time (same 512 cases, RSS; pinned): within one
+ * revision RSS fails only with BOTH thermal biases present - removing the
+ * board-above-battery gap gives 94.1 %, removing the cold-curve variants
+ * 93.5 %; with the step up to 4.8 %, either thermal bias alone fails it
+ * (88.8 %, 89.5 %); with no step at all it holds 93.9 %. So the failure is
+ * conditional on the rested-start step (unmeasured above 1.5 % within one
+ * revision) together with the board gap (data review: +2.6 °C median) and the
+ * cold-curve variants (an assumption: the CDR's 0-25 °C slope x 0.5 or x 1.5);
+ * it is not the 4.8 % step alone. An earlier review figure of 97.8 % at RSS
+ * within one revision was not reproduced (89.9 % on that review's own case
+ * set, Ah 35-100).
+ *
+ * SYNTHETIC, MODEL-CONDITIONAL (pinned in perturbation.test.ts D1_SPLIT_PINS).
+ * Reversible only by a decision (D1 is Chris's call) or a re-derived band that
+ * passes the bar.
  */
 export const LINEAR_FALLBACK: readonly Quantity[] = ['health_pct'];
 

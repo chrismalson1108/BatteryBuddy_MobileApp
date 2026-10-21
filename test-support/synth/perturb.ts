@@ -14,14 +14,27 @@
  * dqKindsAt, headlineWindow), wearTrend / eolMethods, parkedDraw (B3.4), restingVoltsQualified, evaluateAlerts.
  * This file only feeds them a synthetic fixture and scores their answers against the generator's hidden truth.
  *
+ * WHAT THE APP IS FED: WHAT A PHONE HOLDS (B4.8 review round 1). Rows carry the LOGGED temperature
+ * (temp_raw: stuck values included) and the BOARD clock (board_epoch_s: a CLOCK_SHIFTED window's rows and
+ * cranks stay on the board clock, as the phone stores them; no app code re-times them - dataQuality.trueEpoch
+ * has no caller - so nothing here does either). A TEMP_FROZEN annotation or row bit is NOT passed: the phone
+ * holds none for a new freeze, so the app's own detector (frozenRuns, frozenRunAround, ocvTempValid) must
+ * find it. Truth is joined by the row's index, never by its time. The other annotation kinds stand in for the
+ * cloud-pull detectors this file does not run (spike, boot burst, absence, rail, ground test), as in B1.2.
+ *
  * WHERE IT IS LIGHTER THAN THE B1.2 MIRROR (test-support/backtest/replay.ts), said out loud:
  * - the charge chain steps one live integrator over every kept row ('connected' mode) and evaluates
- *   chargeFigure every few hours, as replayChargeHourly does, but judges a row's temperature from the
- *   fixture's own annotations and the log's frozen runs (no per-hour annotation views) and passes no stored
- *   OCV rows, no estimator reads and no board count (a synthetic board publishes none);
- * - the last rest is the newest settled rest whose rows all lie before the evaluation time;
+ *   chargeFigure every few hours, as replayChargeHourly does. A row's temperature is judged as the phone at
+ *   that row's time could judge it: under a fixture annotation excluding 'temperature', or inside a frozen
+ *   run of the logged values from the moment the app's detector (frozenRuns over the last FROZEN_LOOK_S of
+ *   log, liveTempGate's rule) first finds it - never earlier. No per-hour annotation views; no stored OCV
+ *   rows, estimator reads or board count (a synthetic board publishes none);
+ * - the rests are built once over the whole log (their temperature judged with every row, as a phone at the
+ *   period's end judges them); the last rest at an evaluation is the newest settled rest whose rows all lie
+ *   before it. That is a lookahead of at most the detector's lag on a rest inside a freeze;
  * - computeSoh gets no rested anchors (the SoC gate then reads the crank's own v_rest), as B3.3's
- *   sohUniversality runs it.
+ *   sohUniversality runs it. Cranks are marked tempFrozen as lib/tempHealth markFrozenTemps marks them
+ *   (frozenRunAround over the logged rows a day either side, then ocvTempValid with frozenRuns).
  *
  * DEVICE IDS. The fixture's own device id (`synth-...`) keys the firmware timeline. The board id given to
  * the validated-box checks (cal.deviceId, SohInput.deviceId, the domain) is the board whose REAL offset fit the
@@ -32,10 +45,10 @@ import { CFlag, CHARGING_VOLTS, Chemistry, type CrankEvent } from '../../src/dev
 import { ocvFromSoc } from '../../src/domain/chemistry';
 import { evaluateAlerts, type AlertKind } from '../../src/domain/alerts';
 import { captureRevFor, firmwareTimeline } from '../../src/domain/firmwareTimeline';
-import { frozenRuns } from '../../src/domain/frozenTemp';
+import { FROZEN_LOOK_S, TEMP_FAULT_KINDS, frozenRunAround, frozenRuns, ocvTempValid, type FrozenInterval } from '../../src/domain/frozenTemp';
 import { eolMethods } from '../../src/domain/methodsSoh';
 import { parkedDraw } from '../../src/domain/parasitic';
-import { type Cap, type Qualified, type Tier } from '../../src/domain/qualifier';
+import { combine, type Cap, type Qualified, type Tier } from '../../src/domain/qualifier';
 import { restedStart, timeFaultsOf } from '../../src/domain/restClass';
 import { LOG_GAP_S, buildRests, latestSettledBest, type Rest, type RestLogRow } from '../../src/domain/restReadings';
 import {
@@ -43,7 +56,7 @@ import {
 } from '../../src/domain/socCharge';
 import { capacityFor, chargeFigure, initialSocState, noteUnobservedTime, stepSoc, type SocState } from '../../src/domain/socEstimation';
 import {
-  computeSoh, dqKindsAt, headlineWindow, HEADLINE_CRANK_WINDOW, type GradedCrank, type SohResult,
+  computeSoh, dqKindsAt, headlineWindow, HEADLINE_CRANK_WINDOW, sohBand, type GradedCrank, type SohResult,
 } from '../../src/domain/sohEstimation';
 import { wearTrend, type WearTrend } from '../../src/domain/wearTrend';
 import type { DqAnnotation, DqKind } from '../../src/domain/dataQuality';
@@ -78,10 +91,21 @@ export const PERTURB_BARS = Object.freeze({ answered: 0.93, goodOrBetter: 0.97 }
 export const BIAS_BARS = Object.freeze({ sohSlopePtsPer100Cca: 0.5, counterPtsPerDay: 0.3 });
 /** C13: 15-20 % of cases in the out-of-box stratum. Every OUT_OF_BOX_EVERY-th case: 1/6 = 16.7 %. */
 export const OUT_OF_BOX_EVERY = 6;
+/**
+ * B4.8 review round 1: the case ids (i + 1) with (i + 1) % OUT_OF_BOX_EVERY === RATED_BOX_AT are the in-box-rating
+ * stratum: exactly 640 CCA / 50 Ah / flooded on 733a's board (C11's validated rating; every other dimension
+ * still varies), so figures that can reach Estimated or better are scored too. 1 case in 6, never out-of-box.
+ */
+export const RATED_BOX_AT = 3;
+export const RATED_BOX = Object.freeze({ cca: 640, ah: 50, chem: Chemistry.Flooded, fit: '733a' as const });
+const ratedBoxCase = (i: number) => (i + 1) % OUT_OF_BOX_EVERY === RATED_BOX_AT;
 
-/** Plan B4.8 item 2's space. */
+/**
+ * Plan B4.8 item 2's space. Capacity 35-110 Ah (the orchestrator brief); ambient minimum -20..30 °C, so with
+ * the 8-15 °C daily amplitude the ambient spans -20..45 °C (the board, with heat soak, reaches about 60 °C).
+ */
 export const SPACE = Object.freeze({
-  cca: [300, 1000] as const, ah: [35, 100] as const, minC: [-20, 30] as const, soh: [0.5, 1.0] as const,
+  cca: [300, 1000] as const, ah: [35, 110] as const, minC: [-20, 30] as const, soh: [0.5, 1.0] as const,
   derate: [0.35, 0.50] as const, kMv: [K_BOX_MV.lo, K_BOX_MV.hi] as const,
   chems: [Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB] as const,
   vehicles: ['camry', 'quiet', 'chatty', 'smart-alt'] as const,
@@ -211,6 +235,8 @@ export interface ScenarioCase {
   days: number;
   drivesPerDay: number;
   seed: number;
+  /** The in-box-rating stratum (RATED_BOX_AT). */
+  ratedBox?: boolean;
 }
 
 /**
@@ -223,15 +249,18 @@ export function scenarioCases(n: number, seed: number, o: { days?: number; drive
   const U = lhs(n, 13, seed);
   return U.map((u, i): ScenarioCase => {
     const out = (i + 1) % OUT_OF_BOX_EVERY === 0;
+    const rb = ratedBoxCase(i);
     return {
       id: i + 1, stratum: out ? 'out-of-box' : 'in-box',
-      cca: Math.round(lerp(u[0], SPACE.cca)), ah: Math.round(lerp(u[1], SPACE.ah)), chem: pickU(u[2], SPACE.chems),
+      cca: rb ? RATED_BOX.cca : Math.round(lerp(u[0], SPACE.cca)), ah: rb ? RATED_BOX.ah : Math.round(lerp(u[1], SPACE.ah)),
+      chem: rb ? RATED_BOX.chem : pickU(u[2], SPACE.chems),
       minC: Math.round(lerp(u[3], SPACE.minC) * 10) / 10, ampC: Math.round(lerp(u[4], [8, 15]) * 10) / 10,
       vehicle: pickU(u[5], SPACE.vehicles), sohTrue: lerp(u[6], SPACE.soh),
       derateTrue: out ? (u[7] < 0.5 ? 0.30 : 0.55) : lerp(u[7], SPACE.derate),
       kMv: out ? lerp(u[8], [K_BOX_MV.outLo, K_BOX_MV.outHi]) : lerp(u[8], SPACE.kMv),
-      curve: pickU(u[9], SPACE.curves), zero: pickU(u[10], SPACE.zero), fit: u[11] < 0.5 ? '733a' : 'falcon',
+      curve: pickU(u[9], SPACE.curves), zero: pickU(u[10], SPACE.zero), fit: rb ? RATED_BOX.fit : u[11] < 0.5 ? '733a' : 'falcon',
       soakedStep: lerp(u[12], [0.008, 0.048]), days: o.days ?? 21, drivesPerDay: o.drivesPerDay ?? 4, seed: seed * 1000 + i + 1,
+      ratedBox: rb,
     };
   });
 }
@@ -312,11 +341,22 @@ export interface ChainOut {
   alerts: AlertKind[];
   /** Restarts (true time since the engine ran < 8 h) the app classed 'rested' (C16: must be 0). */
   restartsClassedRested: number;
+  /** Cranks the board refused (truth.unrecordedCranks), by reason. */
   unrecorded: Record<string, number>;
+  /** B2.3 (thermal.ts): the hood-coupling cap the scenario ran under, and the coupling drawn. */
+  hoodCouplingCap: number;
+  hoodCoupling: number;
+  /** Frozen runs of the logged temperature, and when the app's live gate first found each (Infinity: never). */
+  frozen: { fromS: number; toS: number; detectedS: number }[];
+  /** The truth's SoH band at the end (sohBand of min(1, sohTrueEnd)) against the app's. */
+  sohTrueBand: 'good' | 'watch' | 'replace';
+  /** Rows fed on a board clock that differs from the true clock (a CLOCK_SHIFTED window). */
+  boardClockRows: number;
   rows: number;
 }
 
-interface KeptRow extends RestLogRow { k: number; dq: number }
+/** A row as the phone holds it: board clock, logged temperature. `trueS` is for scoring only. */
+interface KeptRow extends RestLogRow { k: number; dq: number; trueS: number }
 
 /** Binary search: first index with epoch_s > t. */
 function upper(rows: readonly { epoch_s: number }[], t: number): number {
@@ -348,6 +388,64 @@ function hoursSinceStop(sc: Scenario, t: number): number {
   return (t - last) / 3600;
 }
 
+/** First index with epoch_s >= t. */
+function lower(rows: readonly { epoch_s: number }[], t: number): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (rows[m].epoch_s < t) lo = m + 1; else hi = m;
+  }
+  return lo;
+}
+
+/**
+ * When the phone's live gate (lib/tempHealth liveTempGate: an OPEN frozen run, either rule, in the last
+ * FROZEN_LOOK_S of log) first finds `run`: the earliest row time inside it at which frozenRuns over the log
+ * up to that row holds an open run at its temperature. Infinity if the gate never finds it while it lasts.
+ * Bisection (the gate's verdict only grows along a run: its length and engine time only grow).
+ */
+export function liveDetectionS(rows: readonly { epoch_s: number; temp_c: number | null; volts: number }[], run: FrozenInterval): number {
+  const a = lower(rows, run.fromS);
+  const b = upper(rows, run.toS) - 1;
+  const seen = (j: number) => {
+    const t = rows[j].epoch_s;
+    return frozenRuns(rows.slice(lower(rows, t - FROZEN_LOOK_S), j + 1))
+      .some((r) => r.open && Math.abs(r.tempC - run.tempC) <= 0.02);
+  };
+  if (a > b || !seen(b)) return Infinity;
+  let lo = a;
+  let hi = b;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (seen(m)) hi = m; else lo = m + 1;
+  }
+  return rows[lo].epoch_s;
+}
+
+/** lib/tempHealth.ts RAW_COVERS_S: the raw log speaks for a crank when a row lies within 15 min of it. */
+const RAW_COVERS_S = 15 * 60;
+
+/**
+ * lib/tempHealth.ts markFrozenTemps for one crank, over the logged rows (the phone at the period's end): inside a
+ * live annotation of TEMP_FAULT_KINDS, or - where the raw log covers it - frozenRunAround over the rows a day
+ * either side, then ocvTempValid with frozenRuns (the parked rule too, B1.6 review round 2).
+ */
+export function crankTempFrozen(
+  rows: readonly { epoch_s: number; temp_c: number | null; volts: number }[], runs: readonly FrozenInterval[],
+  anns: readonly DqAnnotation[], e: Pick<CrankEvent, 'epochS' | 'tempC'>,
+): boolean {
+  const t = e.epochS;
+  if (t == null || !Number.isFinite(t)) return false;
+  if (anns.some((a) => a.retracted_at == null && TEMP_FAULT_KINDS.includes(a.kind) && a.from_s <= t && (a.to_s == null || a.to_s >= t))) return true;
+  if (e.tempC == null || !Number.isFinite(e.tempC)) return false;
+  const slice = rows.slice(lower(rows, t - FROZEN_LOOK_S), upper(rows, t + FROZEN_LOOK_S));
+  const i = lower(slice, t);
+  const nearest = Math.min(i < slice.length ? Math.abs(slice[i].epoch_s - t) : Infinity, i > 0 ? Math.abs(slice[i - 1].epoch_s - t) : Infinity);
+  if (nearest > RAW_COVERS_S) return false;
+  return frozenRunAround([...slice], t, e.tempC) != null || !ocvTempValid({ tempC: e.tempC, atS: t, runs }).valid;
+}
+
 /**
  * Runs the app chain over one synthetic scenario and scores it (module header). `boardId` is the board for
  * the validated-box checks.
@@ -362,17 +460,32 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
   const cMask = purposeMask('charge');
   const truthSoc = sc.truth.samples.soc;
   const rows: KeptRow[] = [];
+  // What the phone holds (module header): the board clock, the logged temperature, no TEMP_FROZEN bit.
   fx.samples.forEach((s, k) => {
     if ((s.dq & codec.NOT_KEPT) !== 0 || s.volts == null) return;
-    rows.push({ epoch_s: s.epoch_s, volts: s.volts, amps: s.amps ?? NaN, temp_c: s.temp_c, k, dq: s.dq });
+    rows.push({
+      epoch_s: s.board_epoch_s ?? s.epoch_s, volts: s.volts, amps: s.amps ?? NaN, temp_c: s.temp_raw, k,
+      dq: s.dq & ~codec.DQ_BITS.TEMP_FROZEN, trueS: s.epoch_s,
+    });
   });
   rows.sort((a, b) => a.epoch_s - b.epoch_s);
-  const anns = annotationsOf(fx);
-  const runs = frozenRuns(rows.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
+  const anns = annotationsOf(fx).filter((a) => a.kind !== 'TEMP_FROZEN');
+  const tRows = rows.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
+  const runs = frozenRuns(tRows);
+  const detected = runs.map((run) => ({ run, atS: liveDetectionS(tRows, run) }));
+  // Judged with the whole log (the rests, built once: module header).
   const inRun = (t: number) => runs.some((x) => x.fromS <= t && t <= x.toS);
+  // Judged as the phone could at the row's own time: a frozen run counts only once the live gate has found it.
+  const inDetectedRun = (t: number) => detected.some((d) => d.atS <= t && d.run.fromS <= t && t <= d.run.toS);
   const okByRow = new Map<KeptRow, boolean>();
-  for (const r of rows) okByRow.set(r, finite(r.temp_c) && (r.dq & tMask) === 0 && !inRun(r.epoch_s));
+  const liveOkByRow = new Map<KeptRow, boolean>();
+  for (const r of rows) {
+    const base = finite(r.temp_c) && (r.dq & tMask) === 0;
+    okByRow.set(r, base && !inRun(r.epoch_s));
+    liveOkByRow.set(r, base && !inDetectedRun(r.epoch_s));
+  }
   const tempOk = (r: KeptRow) => okByRow.get(r) === true;
+  const liveTempOk = (r: KeptRow) => liveOkByRow.get(r) === true;
   const rowAt = (t: number): KeptRow | null => { const i = upper(rows, t) - 1; return i >= 0 ? rows[i] : null; };
   const domain = { tempC: 25, cca: battery.rated_cca, ah: battery.rated_ah, chem, device: boardId };
   let tick = Date.now();
@@ -403,7 +516,8 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
   /* ---- charge: one live integrator over every row, chargeFigure every evalEveryS ---- */
   const capAh = battery.rated_ah ?? (battery.rated_cca ? battery.rated_cca / 10 : 60);
   const counterCapacityAh = capacityFor(battery)?.ah ?? null;
-  const crankEpochs = fx.cranks.map((c) => c.ctx.epochTrueS);
+  // The board-clock epochs the phone stores (a CLOCK_SHIFTED window's cranks included).
+  const crankEpochs = fx.cranks.map((c) => c.epochS ?? c.ctx.epochTrueS);
   const settledOrder = rests.filter((r) => r.lastLogS != null).sort((a, b) => a.lastLogS! - b.lastLogS!);
   const step = o.evalEveryS ?? 3 * 3600;
   const from = fx.header.period.from_s + (o.warmupS ?? 86400);
@@ -434,7 +548,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
           volts: r.volts, amps: r.amps, tempC: r.temp_c ?? NaN, dtSeconds: dt > 0 && dt <= LOG_GAP_S ? dt : 0,
           chemistry: chem, capacityAh: capAh, engineRunning: engine, charging: engine, counterCapacityAh,
           chargeExcluded: (r.dq & cMask) !== 0, shuntMicroOhm: 100, voltsCalibrated: false,
-          tempValid: tempOk(r), invalidSinceS: null, holdCorrection: false, nowS: r.epoch_s,
+          tempValid: liveTempOk(r), invalidSinceS: null, holdCorrection: false, nowS: r.epoch_s,
         });
         // replay.ts REPLAY_OUTAGE_S: a row gap over 122 s is unobserved time beyond the 60 s step cap.
         if (dt > 122) live = noteUnobservedTime(live, dt > LOG_GAP_S ? dt : dt - 60);
@@ -455,14 +569,14 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
       volts: settled.volts, tempC: settled.tempValid === false ? null : settled.tempC, ageS: H - settled.atS,
       restedS: settled.restedS ?? null, drivenSince: log26.some((x) => x.epoch_s > settled.atS && x.volts >= CHARGING_VOLTS),
     } : null;
-    const state: SocState = live.tempValid === false || !tempOk(newest) ? { ...live, tempValid: false } : live;
+    const state: SocState = live.tempValid === false || !liveTempOk(newest) ? { ...live, tempValid: false } : live;
     const fig = chargeFigure({
       socState: state,
-      reading: { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c, tempValid: tempOk(newest) },
+      reading: { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c, tempValid: liveTempOk(newest) },
       lastRest, chemistry: chem, nowS: H, battery, cal, stopS: stopForReading(stop, newest.epoch_s), board: null,
     });
     const kind = fig.kind === 'measured' ? `count-${fig.source ?? 'phone'}` : fig.kind;
-    const hStop = hoursSinceStop(sc, newest.epoch_s);
+    const hStop = hoursSinceStop(sc, newest.trueS);
     const c = live.count;
     // ⚠️ 'last-rest' says what the battery read at its last settled rest ("last rest, N ago"), not what it holds
     // now: it is scored against the truth at that reading. Its distance from the truth now is reported apart
@@ -490,14 +604,14 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     { read_at: s.from_s ?? fx.header.period.from_s, firmware: s.version }, { read_at: s.to_s ?? end, firmware: s.version },
   ]));
   const restRows = rows.map((r) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: Number.isFinite(r.amps) ? r.amps : null }));
-  const all = fx.cranks.map((c) => ({ seq: c.seq, epochS: c.ctx.epochTrueS }));
+  const all = fx.cranks.map((c) => ({ seq: c.seq, epochS: c.epochS ?? c.ctx.epochTrueS }));
   const timeFaults = timeFaultsOf(anns, fx.header.device);
   const marked: GradedCrank[] = fx.cranks.map((c) => {
     const { ctx, row: _row, batteryId: _b, ...ev } = c;
-    const e: CrankEvent = { ...ev, epochS: ctx.epochTrueS };
+    const e: CrankEvent = { ...ev, epochS: ev.epochS ?? ctx.epochTrueS };
     return {
       ...e, restClass: restedStart(e, restRows, { cranks: all, timeFaults }), captureRev: captureRevFor(e, tl).rev,
-      dqKinds: dqKindsAt(anns, fx.header.device, ctx.epochTrueS),
+      dqKinds: dqKindsAt(anns, fx.header.device, e.epochS!), tempFrozen: crankTempFrozen(tRows, runs, anns, e) || undefined,
     };
   }).reverse();
   const soh = computeSoh({
@@ -573,7 +687,12 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
   lap('alerts');
   const unrecorded: Record<string, number> = {};
   for (const u of sc.truth.unrecordedCranks) unrecorded[u.reason] = (unrecorded[u.reason] ?? 0) + 1;
-  return { figures, charge, soh, marked, wear, eolTier, rests: restOut, crankR, alerts, restartsClassedRested, unrecorded, rows: rows.length };
+  return {
+    figures, charge, soh, marked, wear, eolTier, rests: restOut, crankR, alerts, restartsClassedRested, unrecorded,
+    hoodCouplingCap: sc.truth.thermal.hoodCouplingCap, hoodCoupling: sc.truth.thermal.hoodCoupling,
+    frozen: detected.map((d) => ({ fromS: d.run.fromS, toS: d.run.toS, detectedS: d.atS })),
+    sohTrueBand: sohBand(Math.min(1, sc.truth.sohTrueEnd)), boardClockRows: rows.filter((r) => r.epoch_s !== r.trueS).length, rows: rows.length,
+  };
 }
 
 /* ------------------------------------------------------------------ unit layer: the resting-voltage figure */
@@ -581,6 +700,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
 export interface OcvUnitCase {
   id: number; stratum: Stratum; chem: Chemistry; cca: number; ah: number; soc: number; ambC: number; hours: number;
   fitIdx: number; tauScale: number; kMv: number; battWarmC: number; battTauH: number; driveMin: number; fit: '733a' | 'falcon';
+  ratedBox?: boolean;
 }
 
 /** Plan B4.8 item 2 for the OCV layer: n LHS cases (C13 out-of-box: K 4.3-6, relaxation tau x 2). */
@@ -589,16 +709,19 @@ export function ocvUnitCases(n: number, seed: number): OcvUnitCase[] {
   const rng = makeRng(seed + 7);
   return U.map((u, i): OcvUnitCase => {
     const out = (i + 1) % OUT_OF_BOX_EVERY === 0;
-    const chem = pickU(u[0], SPACE.chems);
+    const rb = ratedBoxCase(i);
+    const chem = rb ? RATED_BOX.chem : pickU(u[0], SPACE.chems);
     return {
-      id: i + 1, stratum: out ? 'out-of-box' : 'in-box', chem, cca: Math.round(lerp(u[1], SPACE.cca)), ah: Math.round(lerp(u[2], SPACE.ah)),
+      id: i + 1, stratum: out ? 'out-of-box' : 'in-box', chem, cca: rb ? RATED_BOX.cca : Math.round(lerp(u[1], SPACE.cca)),
+      ah: rb ? RATED_BOX.ah : Math.round(lerp(u[2], SPACE.ah)),
       soc: lerp(u[3], [0.35, 1.0]), ambC: lerp(u[4], [-20, 45]),
       // Hours since the stop, log-uniform over 1.1-36 h (the figure is withheld before 65 min anyway).
       hours: Math.exp(lerp(u[5], [Math.log(1.1), Math.log(36)])),
       fitIdx: Math.min(RELAX_733A.length - 1, Math.floor(u[6] * RELAX_733A.length)),
       tauScale: chemistryTauScale(chem, rng) * (out ? 2 : 1),
       kMv: out ? lerp(u[7], [K_BOX_MV.outLo, K_BOX_MV.outHi]) : lerp(u[7], SPACE.kMv),
-      battWarmC: lerp(u[8], [0, 10]), battTauH: lerp(u[9], [2, 8]), driveMin: lerp(u[10], [10, 40]), fit: u[11] < 0.5 ? '733a' : 'falcon',
+      battWarmC: lerp(u[8], [0, 10]), battTauH: lerp(u[9], [2, 8]), driveMin: lerp(u[10], [10, 40]),
+      fit: rb ? RATED_BOX.fit : u[11] < 0.5 ? '733a' : 'falcon', ratedBox: rb,
     };
   });
 }
@@ -626,7 +749,9 @@ export function runOcvUnit(c: OcvUnitCase, deps: { restingVoltsQualified?: typeo
     volts: v, tempC: tBoard, tempValid: true, restedS: tS, chem: c.chem, voltsCalibrated: false,
     domain: { tempC: tBoard, cca: b.ratings.cca, ah: c.ah, chem: c.chem, device: BOARD_OF_FIT[c.fit] },
   });
-  return figureOf('ocv-unit', q, c.soc * 100, c.stratum, { chem: c.chem, hours: Math.round(c.hours), tBoard, cca: b.ratings.cca, ah: c.ah });
+  return figureOf('ocv-unit', q, c.soc * 100, c.stratum, {
+    chem: c.chem, hours: Math.round(c.hours), tBoard, cca: b.ratings.cca, ah: c.ah, board: BOARD_OF_FIT[c.fit], ratedBox: c.ratedBox === true,
+  });
 }
 
 /* ------------------------------------------------------------------ unit layer: health from cranks */
@@ -634,25 +759,47 @@ export function runOcvUnit(c: OcvUnitCase, deps: { restingVoltsQualified?: typeo
 export interface SohUnitCase {
   id: number; stratum: Stratum; cca: number; ah: number; chem: Chemistry; minC: number; sohTrue: number; derateTrue: number;
   curve: CurveVariant; soakedStep: number; displacementL: number; boardGapC: number; rated: boolean; fit: '733a' | 'falcon'; seed: number;
+  ratedBox?: boolean;
 }
 
+/**
+ * The rested-start step ranges of the D1 split (B2.3 noise.ts CRANK_NOISE.soakedStep; B4.8 review round 1):
+ * 'within-rev' is what 733a shows inside one capture revision (+0.78 % rev 3, +1.53 % rev 2: 0.8-1.5 %);
+ * 'mixed' spans that to the plan's +4.8 %, which is the raw step POOLED across the 0.29 capture change (not
+ * measured within one revision). The unit cases are all one revision (captureRev 3).
+ */
+export const SOAKED_STEP_RANGES = Object.freeze({ 'within-rev': [0.008, 0.015] as const, mixed: [0.008, 0.048] as const });
+export type SoakedStepRange = keyof typeof SOAKED_STEP_RANGES;
+
 /** Plan B4.8 item 2 for the health layer: n LHS cases; every 12th unrated (the D16 refusal; the 600 CCA mutation's prey). */
-export function sohUnitCases(n: number, seed: number): SohUnitCase[] {
+export function sohUnitCases(n: number, seed: number, o: { step?: SoakedStepRange } = {}): SohUnitCase[] {
   const U = lhs(n, 11, seed);
+  const stepRange = SOAKED_STEP_RANGES[o.step ?? 'mixed'];
   return U.map((u, i): SohUnitCase => {
     const out = (i + 1) % OUT_OF_BOX_EVERY === 0;
+    const rb = ratedBoxCase(i);
     return {
-      id: i + 1, stratum: out ? 'out-of-box' : 'in-box', cca: Math.round(lerp(u[0], SPACE.cca)), ah: Math.round(lerp(u[1], SPACE.ah)),
-      chem: pickU(u[2], SPACE.chems), minC: lerp(u[3], SPACE.minC), sohTrue: lerp(u[4], SPACE.soh),
+      id: i + 1, stratum: out ? 'out-of-box' : 'in-box', cca: rb ? RATED_BOX.cca : Math.round(lerp(u[0], SPACE.cca)),
+      ah: rb ? RATED_BOX.ah : Math.round(lerp(u[1], SPACE.ah)),
+      chem: rb ? RATED_BOX.chem : pickU(u[2], SPACE.chems), minC: lerp(u[3], SPACE.minC), sohTrue: lerp(u[4], SPACE.soh),
       derateTrue: out ? (u[5] < 0.5 ? 0.30 : 0.55) : lerp(u[5], SPACE.derate), curve: pickU(u[6], SPACE.curves),
-      soakedStep: lerp(u[7], [0.008, 0.048]), displacementL: lerp(u[8], [1.6, 3.5]),
+      soakedStep: lerp(u[7], stepRange), displacementL: lerp(u[8], [1.6, 3.5]),
       // Board minus battery at a rested start: 0-3 °C in box (data review: +2.6 °C median model gap), 0-8 out.
-      boardGapC: lerp(u[9], out ? [0, 8] : [0, 3]), rated: (i + 1) % 12 !== 0, fit: u[10] < 0.5 ? '733a' : 'falcon', seed: seed * 1000 + i + 1,
+      boardGapC: lerp(u[9], out ? [0, 8] : [0, 3]), rated: (i + 1) % 12 !== 0, fit: rb ? RATED_BOX.fit : u[10] < 0.5 ? '733a' : 'falcon',
+      seed: seed * 1000 + i + 1, ratedBox: rb,
     };
   });
 }
 
-export interface SohUnitOut { figure: Figure; soh: SohResult; skipped: string | null; unrecorded: number; clipped: number; coldHeadline: boolean }
+export interface SohUnitOut {
+  figure: Figure;
+  /**
+   * The same figure with its band combined by RSS across groups (qualifier.combine(terms, false)), as it was before
+   * D1 put health_pct on the linear fallback; same value, clamped to 0-100 as qualify clamps. For the D1 split.
+   */
+  rssFigure: Figure;
+  soh: SohResult; skipped: string | null; unrecorded: number; clipped: number; coldHeadline: boolean;
+}
 
 /**
  * Twelve rested morning starts over twelve days, built with the generator's battery physics (rTrueOhm with the
@@ -662,7 +809,10 @@ export interface SohUnitOut { figure: Figure; soh: SohResult; skipped: string | 
  */
 export function runSohUnit(c: SohUnitCase, deps: { computeSoh?: typeof computeSoh } = {}): SohUnitOut {
   const truth = Math.min(1, c.sohTrue) * 100;
-  const skip = (why: string): SohUnitOut => ({ figure: figureOf('health-unit', null, truth, c.stratum), soh: null as unknown as SohResult, skipped: why, unrecorded: 0, clipped: 0, coldHeadline: false });
+  const skip = (why: string): SohUnitOut => {
+    const f = figureOf('health-unit', null, truth, c.stratum);
+    return { figure: f, rssFigure: f, soh: null as unknown as SohResult, skipped: why, unrecorded: 0, clipped: 0, coldHeadline: false };
+  };
   if (c.cca / c.ah < 3 || c.cca / c.ah > 28) return skip('CCA/Ah outside 3-28');
   const b = makeBattery({ cca: c.cca, ah: c.ah, chem: c.chem, seed: c.seed, stratum: c.stratum, sohTrue: c.sohTrue, derateTrue: c.derateTrue, curveVariant: c.curve, kTrue: c.stratum === 'out-of-box' ? 5 : 1.3 });
   const rng: Rng = makeRng(c.seed);
@@ -697,10 +847,15 @@ export function runSohUnit(c: SohUnitCase, deps: { computeSoh?: typeof computeSo
   });
   const headline = soh.subsets?.rested?.seqs ?? [];
   const coldHeadline = cranks.some((k) => headline.includes(k.seq) && (k.tempC ?? 99) < 21);
-  return {
-    figure: figureOf('health-unit', soh.q, truth, c.stratum, { cca: c.cca, ah: c.ah, chem: c.chem, rated: c.rated, cold: coldHeadline }),
-    soh, skipped: null, unrecorded, clipped, coldHeadline,
-  };
+  const tags = { id: c.id, cca: c.cca, ah: c.ah, chem: c.chem, rated: c.rated, cold: coldHeadline, board: BOARD_OF_FIT[c.fit], ratedBox: c.ratedBox === true };
+  const figure = figureOf('health-unit', soh.q, truth, c.stratum, tags);
+  let rssFigure = figure;
+  if (answered(figure) && soh.q) {
+    const u = combine(soh.q.terms, false);
+    const clamp = (x: number) => Math.min(100, Math.max(0, x));
+    rssFigure = { ...figure, lo: clamp(figure.value! - u.lo), hi: clamp(figure.value! + u.hi) };
+  }
+  return { figure, rssFigure, soh, skipped: null, unrecorded, clipped, coldHeadline };
 }
 
 /* ------------------------------------------------------------------ synthetic end of life (PRE-9) */
@@ -770,7 +925,7 @@ export { trueCapacityFactor, ocvFromSoc };
  */
 export { APP } from './perturbApp';
 /** The generator pieces the test drives directly (the same lazy-load reason as APP). */
-export { makeBattery, makeScenario, asFixture };
+export { makeBattery, makeScenario, asFixture, makeRng };
 export { makeTwin733a, DEFAULT_START_S } from './scenario';
 export { OCTOBER_NORTH_TEXAS } from './thermal';
 export { VEHICLE_PROFILES, CRANK_MAX_REST_V } from './vehicle';

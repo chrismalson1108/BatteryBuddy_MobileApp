@@ -339,7 +339,7 @@ describe('health, cranks, end of life', () => {
     expect(d.hi / 100).toBeCloseTo(0.1234, 3);
     expect(b.caps).toEqual(['rated-basis']);
     expect(b.terms.find((t) => t.id === 'temp-curve')!.lo).toBeCloseTo(0.024 * 64.8, 9);
-    // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar (in-box 85.9 % < 93 % over 512 LHS batteries, every miss at a true derate above 0.45 with the R25 reading even slightly high), so it combines fully linearly (qualifier LINEAR_FALLBACK).
+    // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar at RSS (86.3 % of 277 in-box figures < 93 % over 512 LHS batteries; 90.3 % with the rested-start step drawn within one capture revision, 0.8-1.5 %), so it combines fully linearly (qualifier LINEAR_FALLBACK). The failure is conditional on that step (unmeasured above 1.5 % within one revision) together with the board-above-battery gap and the cold-curve variants: see the LINEAR_FALLBACK doc. SYNTHETIC; reversing it is Chris's call (D1).
     // Was 'estimated' (derate alone, 12.3 points, under the 15-point bar). Linear, derate 12.3 + temperature curve
     // 1.6 + precision (2 x 1.4) is over 15 points: Rough.
     expect(qualify('health_pct', 64.8, b.terms, b.caps).tier).toBe('rough');

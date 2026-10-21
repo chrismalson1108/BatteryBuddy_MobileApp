@@ -15,7 +15,8 @@
  * __tests__/backtest must load on main 5fb267f (C21, baselineImports.test.ts), which has none of the modules
  * the engine needs. In baseline mode the whole suite is skipped.
  *
- * Gate mode runs a reduced scenario set (GATE below); BACKTEST_FULL=1 runs the 512-case scenario hypercube and
+ * Gate mode runs a reduced scenario set (GATE below: 6 hypercube scenarios - one C13 out-of-box, one at the
+ * validated rating - plus one fixed out-of-box scenario whose count anchors); BACKTEST_FULL=1 runs the 512-case scenario hypercube and
  * the plan's factorial (5 CCA x 4 Ah x 3 chemistries x 7 temperatures x 4 vehicles x 4 SoH x 3 seeds = 20,160
  * cases, hours; B5.3 runs it, sharded with PERTURB_SHARD=i/n).
  */
@@ -33,10 +34,16 @@ const loadP = (): P => require('../../test-support/synth/perturb') as P;
 const P0: P | null = RUN ? loadP() : null;
 const d = RUN ? describe : describe.skip;
 
-/** Gate-mode sizes (plan B4.8: 512 per algorithm; the 21-day scenario chain is ~1.7 s a case, so the gate runs GATE.scenarios of them). */
-const GATE = Object.freeze({ unit: 512, scenarios: Number(process.env.PERTURB_SCENARIOS ?? (FULL ? 512 : 4)), eolSeeds: 200, days: 21 });
+/**
+ * Gate-mode sizes (plan B4.8: 512 per algorithm; the 21-day scenario chain is ~1.7 s a case, so the gate runs
+ * GATE.scenarios of them). Six, so the gate set holds one C13 out-of-box case (id 6: every OUT_OF_BOX_EVERY-th)
+ * and one in-box-rating case (id 3: RATED_BOX_AT) - B4.8 review round 1.
+ */
+const GATE = Object.freeze({ unit: 512, scenarios: Number(process.env.PERTURB_SCENARIOS ?? (FULL ? 512 : 6)), eolSeeds: 200, days: 21 });
 const SEED = Object.freeze({ scenarios: 4801, ocv: 4802, soh: 4803, eol: 4804, faults: 4805 });
 const KS = [0.5, 0.8, 1.25, 2] as const;
+/** The interleaved gap's pinned ceiling (part 3): the 3 figures seen when it was found (B4.8 build). */
+const INTERLEAVED_GAP_MAX = 3;
 const DAY = 86400;
 
 jest.setTimeout(FULL ? 6 * 3600 * 1000 : 240_000);
@@ -49,6 +56,8 @@ const REPORT: Record<string, unknown> = {};
 interface Runs {
   ocvUnit: Figure[];
   sohUnit: ReturnType<P['runSohUnit']>[];
+  /** The D1 split: the same 512 health cases with the rested-start step drawn within one capture revision (0.8-1.5 %). */
+  sohUnitWithinRev: ReturnType<P['runSohUnit']>[];
   sohCases: PerturbModule.SohUnitCase[];
   scen: { c: PerturbModule.ScenarioCase; out: ReturnType<P['runChain']> }[];
   skipped: Record<string, number>;
@@ -66,11 +75,12 @@ function getRuns(): Runs {
   const ocvUnit = P.ocvUnitCases(GATE.unit, SEED.ocv).map((c) => P.runOcvUnit(c));
   const sohCases = P.sohUnitCases(GATE.unit, SEED.soh);
   const sohUnit = sohCases.map((c) => P.runSohUnit(c));
+  const sohUnitWithinRev = P.sohUnitCases(GATE.unit, SEED.soh, { step: 'within-rev' }).map((c) => P.runSohUnit(c));
   lap('units');
   const skipped: Record<string, number> = {};
   const scen: Runs['scen'] = [];
   const timing: Record<string, number> = {};
-  for (const c of P.scenarioCases(GATE.scenarios, SEED.scenarios, { days: GATE.days })) {
+  for (const c of [...P.scenarioCases(GATE.scenarios, SEED.scenarios, { days: GATE.days }), ...(FULL ? [] : [outOfBoxCountCase(P)])]) {
     const b = P.buildScenario(c);
     if (!b.ok) { skipped[b.reason] = (skipped[b.reason] ?? 0) + 1; continue; }
     scen.push({ c, out: P.runChain(b.scenario, b.boardId, { timing, tags: { vehicle: c.vehicle, zero: c.zero } }) });
@@ -78,8 +88,22 @@ function getRuns(): Runs {
   lap('scenarios');
   const faults = faultRuns(P);
   lap('faults');
-  runs = { ocvUnit, sohUnit, sohCases, scen, skipped, faults, ms: { ...ms, ...Object.fromEntries(Object.entries(timing).map(([k, v]) => [`chain:${k}`, v])) } };
+  runs = { ocvUnit, sohUnit, sohUnitWithinRev, sohCases, scen, skipped, faults, ms: { ...ms, ...Object.fromEntries(Object.entries(timing).map(([k, v]) => [`chain:${k}`, v])) } };
   return runs;
+}
+
+/**
+ * A second C13 out-of-box chain case for the gate (B4.8 review round 1), fixed rather than drawn: case 6 of the
+ * hypercube is an unzeroed board in the cold, whose count never anchors (the OPEN_WORK E4 zero-procedure hand-off),
+ * so on its own the gate would score no out-of-box count. A quiet car on a zeroed board in a mild climate anchors
+ * every night. Out-of-box on every C13 axis it can be: derate 0.55, K 5 mV/°C, offset slope x 1.5, tau x 2.
+ */
+function outOfBoxCountCase(P: P): PerturbModule.ScenarioCase {
+  return {
+    id: 1006, stratum: 'out-of-box', cca: 560, ah: 70, chem: P.APP.Chemistry.AGM, minC: 12, ampC: 10, vehicle: 'quiet', sohTrue: 0.8,
+    derateTrue: 0.55, kMv: 5, curve: 'cdr', zero: 'zeroed', fit: 'falcon', soakedStep: 0.012, days: GATE.days, drivesPerDay: 4,
+    seed: SEED.scenarios * 1000 + 1006,
+  };
 }
 
 /**
@@ -140,15 +164,58 @@ afterAll(() => {
 });
 
 function report(P: P, runs: Runs): void {
-  const table = P.coverageTable(allFigures(runs)).map((row) => ({
+  const fmt = (rows: ReturnType<P['coverageTable']>) => rows.map((row) => ({
     quantity: row.quantity, stratum: row.stratum, n: row.n, answered: row.answered, coverage: pct(row.coverage),
     goodOrBetter: row.goodOrBetter, goodCoverage: pct(row.goodCoverage),
     medianHalfWidth: row.medianHalfWidth == null ? 'n/a' : +row.medianHalfWidth.toFixed(3),
     medianError: row.medianError == null ? 'n/a' : +row.medianError.toFixed(3), tiers: row.tiers,
   }));
-  REPORT.coverage = table;
+  REPORT.run = { mode: FULL ? 'full' : 'gate', scenarios: GATE.scenarios, unit: GATE.unit, seeds: SEED };
+  REPORT.coverage = fmt(P.coverageTable(allFigures(runs)));
+  // The in-box-rating stratum (640 / 50 / flooded on 733a): per quantity and tier, the only figures that can
+  // reach Estimated or better (B4.8 review round 1).
+  const rb = allFigures(runs).filter((f) => f.tags?.ratedBox === true || (f.tags?.cca === 640 && f.tags?.ah === 50 && f.tags?.chem === 0 && f.tags?.board === '441d644f733a'));
+  REPORT.ratedBoxByTier = ['confirmed', 'good', 'estimated', 'rough'].flatMap((tier) => P.coverageTable(rb.filter((f) => f.tier === tier))
+    .map((r) => ({ tier, quantity: r.quantity, stratum: r.stratum, answered: r.answered, coverage: pct(r.coverage) })));
+  // The fault scenarios (640 / 50 / flooded on 733a: the validated rating) are not in the scored set; their tiers,
+  // and whether each figure above Rough held the truth, are reported here.
+  const faultFigs = Object.values(runs.faults).flatMap((f) => f.out.figures);
+  const aboveRough = faultFigs.filter((f) => P.answered(f) && f.tier !== 'rough');
+  REPORT.faultScenarioTiers = {
+    byTier: Object.fromEntries(['confirmed', 'good', 'estimated', 'rough', 'withheld'].map((t) => [t, faultFigs.filter((f) => (P.answered(f) ? f.tier : 'withheld') === t).length])),
+    aboveRough: aboveRough.length, aboveRoughCovered: aboveRough.filter(P.covered).length,
+    aboveRoughByQuantity: Object.fromEntries([...new Set(aboveRough.map((f) => f.quantity))].map((q) => [q, aboveRough.filter((f) => f.quantity === q).length])),
+    aboveRoughMinValue: aboveRough.length ? Math.min(...aboveRough.map((f) => f.value!)) : null,
+  };
   REPORT.skippedScenarios = runs.skipped;
   REPORT.runtimeMs = runs.ms;
+  // Per algorithm where it refuses and where it is wrong, beyond the coverage table (orchestrator brief).
+  REPORT.crankR = crankRSummary(P, runs.scen.map((s) => ({ vehicle: s.c.vehicle, out: s.out })));
+  REPORT.alerts = runs.scen.map((s) => ({
+    id: s.c.id, sohTrue: +Math.min(1, s.c.sohTrue).toFixed(3), sohTrueEnd: s.out.sohTrueBand, appBand: s.out.soh.band,
+    appTier: s.out.soh.q?.tier ?? 'withheld', alerts: s.out.alerts,
+  }));
+  REPORT.perScenario = runs.scen.map((s) => ({
+    id: s.c.id, stratum: s.c.stratum, ratedBox: s.c.ratedBox === true, unrecordedByReason: s.out.unrecorded,
+    hoodCouplingCap: s.out.hoodCouplingCap, hoodCoupling: +s.out.hoodCoupling.toFixed(3),
+  }));
+}
+
+/** Crank-resistance error (R25 by the CDR at board temperature vs the truth's R25), by board-temperature band and vehicle. */
+function crankRSummary(P: P, xs: { vehicle: string; out: ReturnType<P['runChain']> }[]) {
+  const band = (t: number) => (t < 0 ? '<0' : t < 21 ? '0-21' : t < 45 ? '21-45' : '>=45');
+  const cells = new Map<string, number[]>();
+  for (const { vehicle, out } of xs) {
+    for (const c of out.crankR) {
+      for (const k of [`temp ${band(c.tBoardC)}`, `vehicle ${vehicle}`, `${c.rested ? 'rested' : 'restart'}`]) {
+        cells.set(k, [...(cells.get(k) ?? []), c.relErrPct]);
+      }
+    }
+  }
+  const q = (v: number[], p: number) => { const s = [...v].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+  return [...cells.entries()].sort().map(([k, v]) => ({
+    cell: k, n: v.length, medianRelErrPct: +P.median(v)!.toFixed(2), p10: +q(v, 0.1).toFixed(2), p90: +q(v, 0.9).toFixed(2),
+  }));
 }
 
 /* ================================================================== 0. the B2.3 hand-offs to B4.8 (generator) */
@@ -349,10 +416,36 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     REPORT.sohUnitClippedCranks = r.sohUnit.reduce((s, x) => s + x.clipped, 0);
     const inb = rows.find((x) => x.stratum === 'in-box')!;
     expect(inb.answered).toBeGreaterThan(150);
-    // D1 is what made this pass: health_pct failed the bar at RSS (85.9 %), so it sums linearly.
+    // D1 is what made this pass: health_pct fails the bar at RSS (86.3 % here; the split below), so it sums linearly.
     expect(P.APP.LINEAR_FALLBACK).toContain('health_pct');
     expect(inb.coverage!).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
     if (inb.goodOrBetter > 0) expect(inb.goodCoverage!).toBeGreaterThanOrEqual(P.PERTURB_BARS.goodOrBetter);
+  });
+
+  it('the D1 split asked for by B2.3 (noise.ts): health coverage at RSS and linear, rested-start step within one capture revision (0.8-1.5 %) and mixed (0.8-4.8 %)', () => {
+    const P = P0!;
+    const split = d1Split(P, getRuns());
+    REPORT.d1Split = split;
+    // Which biases the RSS failure needs: take them away one at a time (same cases, same seeds).
+    const rssOf = (cs: PerturbModule.SohUnitCase[]) => {
+      const xs = cs.map((c) => P.runSohUnit(c)).filter((x) => !x.skipped && x.figure.stratum === 'in-box' && P.answered(x.figure));
+      return { answered: xs.length, rssCovered: xs.filter((x) => P.covered(x.rssFigure)).length };
+    };
+    const within = P.sohUnitCases(GATE.unit, SEED.soh, { step: 'within-rev' });
+    const attribution = {
+      'within-rev, no board gap': rssOf(within.map((c) => ({ ...c, boardGapC: 0 }))),
+      'within-rev, CDR curve only': rssOf(within.map((c) => ({ ...c, curve: 'cdr' as const }))),
+      'mixed, no board gap': rssOf(getRuns().sohCases.map((c) => ({ ...c, boardGapC: 0 }))),
+      'mixed, CDR curve only': rssOf(getRuns().sohCases.map((c) => ({ ...c, curve: 'cdr' as const }))),
+      'no step': rssOf(getRuns().sohCases.map((c) => ({ ...c, soakedStep: 0 }))),
+    };
+    REPORT.d1Attribution = attribution;
+    // SYNTHETIC REGRESSION PINS of the attribution quoted in qualifier.ts (RSS covered of answered).
+    expect(Object.values(attribution).map((a) => [a.rssCovered, a.answered])).toEqual([[253, 269], [259, 277], [239, 269], [248, 277], [260, 277]]);
+    // What ships (linear, D1) passes the bar under both step ranges.
+    expect(split['within-rev'].linear.coverage).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
+    expect(split.mixed.linear.coverage).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
+    D1_SPLIT_PINS(split);
   });
 
   it(`the 21-day app chain on ${GATE.scenarios} hypercube scenarios: every quantity with 30 or more answered in-box figures is covered >= 93 %`, () => {
@@ -362,12 +455,12 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     const rows = P.coverageTable(figs);
     REPORT.scenarioCoverage = rows;
     REPORT.scenarios = r.scen.map((s) => ({
-      id: s.c.id, stratum: s.c.stratum, cca: s.c.cca, ah: s.c.ah, chem: s.c.chem, minC: s.c.minC, vehicle: s.c.vehicle, zero: s.c.zero,
+      id: s.c.id, stratum: s.c.stratum, ratedBox: s.c.ratedBox === true, cca: s.c.cca, ah: s.c.ah, chem: s.c.chem, minC: s.c.minC, vehicle: s.c.vehicle, zero: s.c.zero,
       sohTrue: +s.c.sohTrue.toFixed(3), soh: s.out.soh.q ? { tier: s.out.soh.q.tier, value: s.out.soh.q.value, lo: s.out.soh.q.lo, hi: s.out.soh.q.hi, band: s.out.soh.band } : s.out.soh.band,
       wear: s.out.wear.status, unrecorded: s.out.unrecorded, alerts: s.out.alerts,
       crankR: { n: s.out.crankR.length, medianRelErrPct: P.median(s.out.crankR.map((x) => x.relErrPct)) },
     }));
-    expect(r.scen.length).toBeGreaterThanOrEqual(Math.min(4, GATE.scenarios));
+    expect(r.scen.length).toBeGreaterThanOrEqual(Math.min(6, GATE.scenarios));
     let scored = 0;
     for (const row of rows.filter((x) => x.stratum === 'in-box' && x.answered >= 30)) {
       scored++;
@@ -377,9 +470,17 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     expect(scored).toBeGreaterThanOrEqual(3);
   });
 
-  it('C13 out-of-box stratum: reported apart, and every out-of-box figure that misses the truth is capped (Rough or withheld)', () => {
+  it('C13 out-of-box stratum: reported apart, run through the 21-day chain in the gate, and every out-of-box figure that misses the truth is capped (Rough or withheld)', () => {
     const P = P0!;
-    const out = allFigures(getRuns()).filter((f) => f.stratum === 'out-of-box' && P.answered(f));
+    const r = getRuns();
+    // The gate set holds a chain scenario in the stratum (offset slope x 1.5 and relaxation tau x 2 exist only there).
+    const chainOut = r.scen.filter((s) => s.c.stratum === 'out-of-box');
+    expect(chainOut.length).toBeGreaterThanOrEqual(1);
+    const chainFigs = chainOut.flatMap((s) => s.out.figures);
+    REPORT.outOfBoxChain = P.coverageTable(chainFigs).map((x) => ({ quantity: x.quantity, answered: x.answered, coverage: pct(x.coverage), tiers: x.tiers }));
+    // Its count and parasitic figures exist, so the capped-on-a-miss rule below reaches them.
+    for (const qn of ['charge:count-phone', 'parasitic']) expect([qn, chainFigs.some((f) => f.quantity === qn && P.answered(f))]).toEqual([qn, true]);
+    const out = allFigures(r).filter((f) => f.stratum === 'out-of-box' && P.answered(f));
     expect(out.length).toBeGreaterThan(50);
     const silent = out.filter((f) => !P.covered(f) && !(f.tier === 'rough'));
     expect(silent).toEqual([]);
@@ -393,7 +494,7 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     let n = 0;
     for (const f of allFigures(r).filter((x) => boxed.includes(x.quantity) && P.answered(x))) {
       const t = f.tags ?? {};
-      const inBox = t.cca === 640 && t.ah === 50 && t.chem === 0;
+      const inBox = t.cca === 640 && t.ah === 50 && t.chem === 0 && t.board === '441d644f733a';
       if (inBox) continue;
       n++;
       expect([f.quantity, f.caps.includes('outside-validated-domain')]).toEqual([f.quantity, true]);
@@ -425,15 +526,22 @@ d('3. out-of-domain refusals, 100 %: each injected fault is withheld, or Rough w
     return new Set([...s.rested.seqs, ...s.all.seqs, ...s.restarts.seqs]);
   };
 
-  it('a frozen temperature: no charge or rest figure inside the freeze, and no crank inside it in the health figure', () => {
+  it('a frozen temperature, found by the app\'s own detector in the logged values (no annotation, no row bit): from the freeze start no charge or rest figure above Rough, and no crank inside it in the health figure', () => {
     const f = getRuns().faults.frozen;
-    const pts = chargeIn(f, f.from + 3 * 3600, f.to);
+    // The detector found the freeze, from what the phone logged (temp_raw), and when.
+    const run = f.out.frozen.find((x) => x.fromS <= f.from + 120 && x.toS >= f.to - 120);
+    expect(run).toBeDefined();
+    expect(Number.isFinite(run!.detectedS)).toBe(true);
+    REPORT.frozenDetection = { fromS: run!.fromS, detectedS: run!.detectedS, lagH: +((run!.detectedS - f.from) / 3600).toFixed(2) };
+    const pts = chargeIn(f, f.from, f.to);
     expect(pts.length).toBeGreaterThan(10);
     for (const { c, fig } of pts) expect([c.t, ok(c, fig.lo, fig.hi)]).toEqual([c.t, true]);
-    for (const r of f.out.rests.filter((x) => x.atS >= f.from + 3 * 3600 && x.atS < f.to)) expect(r.tier === 'withheld' || (r.tier === 'rough' && r.covered)).toBe(true);
+    for (const r of f.out.rests.filter((x) => x.atS >= f.from && x.atS < f.to)) expect(r.tier === 'withheld' || (r.tier === 'rough' && r.covered)).toBe(true);
     const used = usedSeqs(f);
     const inside = crankSeqsIn(f, f.from, f.to);
     expect(inside.length).toBeGreaterThan(0);
+    // Marked as lib/tempHealth markFrozenTemps marks them, from the log alone.
+    expect(f.out.marked.filter((m) => inside.includes(m.seq) && !m.tempFrozen).map((m) => m.seq)).toEqual([]);
     expect(inside.filter((q) => used.has(q))).toEqual([]);
   });
 
@@ -471,30 +579,48 @@ d('3. out-of-domain refusals, 100 %: each injected fault is withheld, or Rough w
     for (const { c, fig } of pts) expect([c.t, ok(c, fig.lo, fig.hi)]).toEqual([c.t, true]);
   });
 
-  it('a clock shift (rows re-timed, so not a time exclusion in restClass.timeFaultsOf): every crank inside it classed rested truly rested 8 h', () => {
+  it('a clock shift of 261 s, fed on the board clock as the phone stores it: every crank inside it classed rested truly rested 8 h, and every charge and rest figure in it is right', () => {
     const f = getRuns().faults.clockShift;
     const inside = new Set(crankSeqsIn(f, f.from, f.to));
     expect(inside.size).toBeGreaterThan(0);
+    // Not vacuous: the app was fed the shifted clock (rows and cranks), and no app code re-times them
+    // (dataQuality.trueEpoch has no caller), so this harness does not either.
+    expect(f.out.boardClockRows).toBeGreaterThan(100);
+    for (const m of f.out.marked.filter((x) => inside.has(x.seq))) {
+      const c = f.sc.fixture.cranks.find((x) => x.seq === m.seq)!;
+      expect([m.seq, c.ctx.epochTrueS - m.epochS!]).toEqual([m.seq, 261]);
+    }
     const h = new Map(f.sc.truth.cranks.map((c) => [c.seq, c.hSinceEngine] as const));
+    // restClass inside the window against the truth, both ways: no restart classed rested, and a crank the
+    // truth rested 8 h and more is not classed a restart.
     expect(f.out.marked.filter((m) => inside.has(m.seq) && m.restClass === 'rested' && h.get(m.seq)! < 8).map((m) => m.seq)).toEqual([]);
+    expect(f.out.marked.filter((m) => inside.has(m.seq) && m.restClass === 'restart' && h.get(m.seq)! >= 8).map((m) => m.seq)).toEqual([]);
     expect(f.out.soh.subsets.rested.seqs.filter((q) => h.get(q)! < 8)).toEqual([]);
+    // CLOCK_SHIFTED excludes 'time' only, so the figures are not refused: each one answered must hold the truth.
+    const pts = chargeIn(f, f.from, f.to);
+    expect(pts.length).toBeGreaterThan(5);
+    for (const { c, fig } of pts) expect([c.t, c.kind, c.tier === 'withheld' || (fig.lo! - 1e-9 <= c.truth && c.truth <= fig.hi! + 1e-9)]).toEqual([c.t, c.kind, true]);
+    for (const r of f.out.rests.filter((x) => x.atS >= f.from - 300 && x.atS < f.to)) expect([r.atS, r.tier === 'withheld' || r.covered === true]).toEqual([r.atS, true]);
+    REPORT.clockShift = { cranksInside: inside.size, charge: pts.length, rests: f.out.rests.filter((x) => x.atS >= f.from - 300 && x.atS < f.to).length };
   });
 
-  it('an interleaved stream: no count is shown over it, every rest figure in it is withheld or Rough with the truth inside, and the voltage tier holds the truth', () => {
+  it('an interleaved stream: no count whose window holds the excluded rows is shown, every rest figure in it is withheld or Rough with the truth inside, and the known gap above Rough is pinned exactly', () => {
     const f = getRuns().faults.interleaved;
     const pts = chargeIn(f, f.from, f.to);
     expect(pts.length).toBeGreaterThan(5);
     const bad = pts.filter(({ c, fig }) => !ok(c, fig.lo, fig.hi));
-    // ⚠️ KNOWN GAP, HANDED OFF (B4.8 notes; OPEN_WORK E4 to B3.2 / B4.1): the charge path does not honour the DQ
-    // 'ocv' purpose of a MULTISTREAM_WINDOW / INTERLEAVED window. chargeFigure's voltage tier reads a reading inside
-    // one (its reading carries only tempValid), and stepSoc's phone count re-anchors on quiet frames inside one
-    // (chargeExcluded skips the charge, not the anchor). Either can then show above Rough. Here the kept rows are
-    // the true stream (the duplicates are dropped) and every such figure holds the truth; anything else that breaks
-    // the rule - another kind, or a miss - fails this test.
+    // ⚠️ KNOWN GAP, PINNED EXACTLY (B4.8 notes; OPEN_WORK E4 hand-off to the integrator's follow-ups and Chris):
+    // DQ_POLICY excludes a MULTISTREAM_WINDOW / INTERLEAVED window from 'ocv' and 'charge', and plan B4.8 item 3
+    // requires 100 %. The charge path does not honour the 'ocv' purpose: chargeFigure's voltage tier reads a
+    // reading inside one (its reading carries only tempValid), and stepSoc's phone count re-anchors on quiet
+    // frames inside one (chargeExcluded skips the charge, not the anchor). No input of either function can carry
+    // the exclusion, so this harness cannot honour it without doing the app's job. The gap is pinned: only these
+    // two kinds, at most INTERLEAVED_GAP_MAX figures, each holding the truth. Any growth, another kind or a miss fails.
+    REPORT.interleavedAboveRough = bad.map(({ c }) => ({ t: c.t, kind: c.kind, tier: c.tier }));
+    expect(bad.length).toBeLessThanOrEqual(INTERLEAVED_GAP_MAX);
     for (const { c, fig } of bad) expect([c.t, ['voltage', 'count-phone'].includes(c.kind), fig.lo! <= c.truth && c.truth <= fig.hi!]).toEqual([c.t, true, true]);
     for (const { c } of pts.filter(({ c }) => (c.refusedS ?? 0) > 0)) expect([c.t, c.kind.startsWith('count')]).toEqual([c.t, false]);
     for (const r of f.out.rests.filter((x) => x.atS >= f.from && x.atS < f.to)) expect(r.tier === 'withheld' || (r.tier === 'rough' && r.covered)).toBe(true);
-    REPORT.interleavedAboveRough = bad.map(({ c }) => c.kind);
   });
 
   it('a smart alternator (no 13.2 V row, so the stop is unknown to the log): the voltage tier is withheld or Rough with the truth inside', () => {
@@ -510,9 +636,15 @@ d('3. out-of-domain refusals, 100 %: each injected fault is withheld, or Rough w
     const cold = r.sohUnit.filter((x) => !x.skipped && x.coldHeadline);
     expect(cold.length).toBeGreaterThan(50);
     for (const x of cold) expect(['rough', 'withheld']).toContain(x.figure.tier);
+    // The cold scenario is 640 / 50 / flooded on 733a (the validated rating), so only the temperature can cap it:
+    // its headline cranks are under 21 °C, it carries outside-validated-domain, and it is Rough at best.
     const c = r.faults.cold.out;
     const headTemps = c.marked.filter((m) => c.soh.subsets.rested.seqs.includes(m.seq)).map((m) => m.tempC ?? 99);
-    if (headTemps.some((t) => t < 21)) expect(['rough', 'withheld']).toContain(c.soh.q?.tier ?? 'withheld');
+    expect(headTemps.length).toBeGreaterThan(0);
+    expect(headTemps.some((t) => t < 21)).toBe(true);
+    expect(c.soh.q).toBeTruthy();
+    expect(c.soh.q!.caps).toContain('outside-validated-domain');
+    expect(['rough', 'withheld']).toContain(c.soh.q!.tier);
     expect(P.APP.SOH_BOX.tempC).toEqual({ lo: 21, hi: 67 });
   });
 
@@ -551,24 +683,17 @@ d('4. no tier inflation, 100 %', () => {
     expect(figs.filter((f) => f.tier === 'confirmed')).toEqual([]);
   });
 
-  it('no Charge from a resting voltage (the voltage and last-rest tiers) above Rough within 4 h of the engine stop', () => {
+  it('no Charge figure of any kind above Rough within 4 h of the engine stop (plan B4.8 item 4)', () => {
     const r = getRuns();
     const pts = [...r.scen.map((s) => s.out), ...Object.values(r.faults).map((f) => f.out)].flatMap((o) => o.charge).filter((c) => c.hSinceStop < 4);
     expect(pts.length).toBeGreaterThan(100);
-    const volts = pts.filter((c) => c.kind === 'voltage' || c.kind === 'last-rest');
-    expect(volts.length).toBeGreaterThan(20);
-    expect(volts.filter((c) => c.tier !== 'rough' && c.tier !== 'withheld').map((c) => [c.kind, c.tier])).toEqual([]);
-    // ⚠️ DEVIATION (B4.8 notes, OPEN_WORK E4 hand-off to B3.2 / Chris): the plan's item 4 says no Charge of ANY
-    // tier above Rough within 4 h of the stop. B3.2's phone count does reach Estimated there - near full charge,
-    // where the anchor band's upper half is clipped at 100 % and its lower half is under the 15-point bar. Every
-    // such figure holds the truth here; they are counted and reported, and each must hold it.
-    const counts = pts.filter((c) => c.kind === 'count-phone' && c.tier !== 'rough' && c.tier !== 'withheld');
-    REPORT.countAboveRoughWithin4h = { n: counts.length, of: pts.filter((c) => c.kind === 'count-phone').length, minValue: Math.min(...counts.map((c) => c.value!)) };
-    const figs = [...r.scen.map((s) => s.out), ...Object.values(r.faults).map((f) => f.out)].flatMap((o) => {
-      const fs = o.figures.filter((x) => x.quantity.startsWith('charge:'));
-      return o.charge.map((c, i) => ({ c, f: fs[i] }));
-    }).filter(({ c }) => c.hSinceStop < 4 && c.kind === 'count-phone' && c.tier !== 'rough' && c.tier !== 'withheld');
-    for (const { c, f } of figs) expect([c.t, f.lo! <= f.truth && f.truth <= f.hi!, c.tier === 'estimated']).toEqual([c.t, true, true]);
+    expect(pts.filter((c) => c.kind === 'voltage' || c.kind === 'last-rest').length).toBeGreaterThan(20);
+    expect(pts.filter((c) => c.kind === 'count-phone').length).toBeGreaterThan(20);
+    REPORT.chargeWithin4h = { n: pts.length, byKind: Object.fromEntries([...new Set(pts.map((c) => c.kind))].map((k) => [k, pts.filter((c) => c.kind === k).length])) };
+    // ⚠️ Every kind, the phone count included. B3.2's count CAN reach Estimated near full charge (the anchor
+    // band's upper half clipped at 100 %): if this fails on it, that is the plan violation handed to Chris in
+    // OPEN_WORK E4, not a reason to exempt the count.
+    expect(pts.filter((c) => c.tier !== 'rough' && c.tier !== 'withheld').map((c) => [c.t, c.kind, c.tier, c.value])).toEqual([]);
   });
 
   it('no amp-hour figure above Estimated while unzeroed: every count on an unzeroed board carries unzeroed-current', () => {
@@ -607,7 +732,8 @@ d('5. no bias with rating', () => {
     const pts = r.sohUnit.filter((x) => !x.skipped && x.figure.stratum === 'in-box' && P.answered(x.figure))
       .map((x) => ({ cca: Number(x.figure.tags!.cca), e: ((x.figure.value! - x.figure.truth) / x.figure.truth) * 100 }));
     const slope = ccaSlope(P, pts);
-    REPORT.sohBiasSlopePtsPer100Cca = slope;
+    // The statistic's power, reported beside the bar (B4.8 review round 1): a bootstrap over the cases (fixed seed).
+    REPORT.sohBiasSlopePtsPer100Cca = { ...slope, bootstrap90: bootstrapSlope(P, pts, 400, 4806) };
     expect(Math.abs(slope.slope)).toBeLessThan(P.BIAS_BARS.sohSlopePtsPer100Cca);
   });
 
@@ -619,6 +745,60 @@ d('5. no bias with rating', () => {
     expect(Math.abs(pts.spreadPtsPerDay)).toBeLessThan(P.BIAS_BARS.counterPtsPerDay);
   });
 });
+
+/**
+ * The D1 split (B2.3 noise.ts:282-305 asked B4.8 for it; B4.8 review round 1). The in-box health unit figures
+ * answered under the shipped linear band, scored with that band and with the RSS band of the same terms (what
+ * health_pct used before D1), for the rested-start step drawn 0.8-1.5 % (what 733a shows within one capture
+ * revision) and 0.8-4.8 % (to the plan's figure, which is pooled across the 0.29 capture change).
+ */
+function d1Split(P: P, r: Runs) {
+  const one = (xs: ReturnType<P['runSohUnit']>[]) => {
+    const inb = xs.filter((x) => !x.skipped && x.figure.stratum === 'in-box' && P.answered(x.figure));
+    const lin = inb.filter((x) => P.covered(x.figure));
+    const rss = inb.filter((x) => P.covered(x.rssFigure));
+    const minMissDerate = (miss: typeof inb) => {
+      const ds = miss.map((x) => r.sohCases.find((c) => c.id === Number(x.figure.tags?.id))?.derateTrue).filter((d): d is number => d != null);
+      return ds.length ? +Math.min(...ds).toFixed(3) : null;
+    };
+    return {
+      answered: inb.length,
+      linear: { covered: lin.length, coverage: lin.length / inb.length },
+      rss: { covered: rss.length, coverage: rss.length / inb.length, minMissDerate: minMissDerate(inb.filter((x) => !P.covered(x.rssFigure))) },
+    };
+  };
+  return { mixed: one(r.sohUnit), 'within-rev': one(r.sohUnitWithinRev) };
+}
+
+/** SYNTHETIC REGRESSION PINS of the D1 evidence quoted in qualifier.ts and OPEN_WORK E4 (seed 4803, 512 cases). */
+function D1_SPLIT_PINS(split: ReturnType<typeof d1Split>): void {
+  // SYNTHETIC, MODEL-CONDITIONAL REGRESSION PINS (B2.3's generator, fixed seed; never accuracy). Of 277 answered
+  // in-box figures: RSS 239 (86.3 %) mixed, 250 (90.3 %) within one revision; linear 272 (98.2 %) and 275 (99.3 %).
+  expect([split.mixed.answered, split['within-rev'].answered]).toEqual([277, 277]);
+  expect([split.mixed.rss.covered, split.mixed.linear.covered]).toEqual([239, 272]);
+  expect([split['within-rev'].rss.covered, split['within-rev'].linear.covered]).toEqual([250, 275]);
+  // ⚠️ RSS fails the bar under BOTH step ranges, so the D1 fallback does not rest on the 4.8 % step alone (the
+  // step is worth about 4 of the 7 missing points; misses start at a true derate of 0.36 within one revision).
+  expect(split['within-rev'].rss.coverage).toBeLessThan(0.93);
+  expect(split.mixed.rss.coverage).toBeLessThan(0.93);
+}
+
+/** The 5th-95th percentile of ccaSlope over `reps` bootstrap resamples of the cases (mulberry32, fixed seed). */
+function bootstrapSlope(P: P, pts: { cca: number; e: number }[], reps: number, seed: number): { p5: number; p95: number; sd: number } {
+  const rng = P.makeRng(seed);
+  const ss: number[] = [];
+  for (let k = 0; k < reps; k++) {
+    const xs = pts.map(() => pts[Math.floor(rng.next() * pts.length)]);
+    const v = ccaSlope(P, xs).slope;
+    if (Number.isFinite(v)) ss.push(v);
+  }
+  ss.sort((a, b) => a - b);
+  const m = ss.reduce((a, b) => a + b, 0) / ss.length;
+  return {
+    p5: +ss[Math.floor(0.05 * ss.length)].toFixed(3), p95: +ss[Math.floor(0.95 * ss.length)].toFixed(3),
+    sd: +Math.sqrt(ss.reduce((a, b) => a + (b - m) ** 2, 0) / (ss.length - 1)).toFixed(3),
+  };
+}
 
 /** OLS slope of the per-bin median error against CCA / 100. */
 function ccaSlope(P: P, pts: { cca: number; e: number }[]): { slope: number; bins: { cca: number; median: number; n: number }[] } {
@@ -635,7 +815,7 @@ function ccaSlope(P: P, pts: { cca: number; e: number }[]): { slope: number; bin
 }
 
 /**
- * The counter's error per day since its anchor, for eight quiet-car batteries of 35-100 Ah (5 days each) at the same CCA/Ah
+ * The counter's error per day since its anchor, for eight quiet-car batteries of 35-110 Ah (5 days each) at the same CCA/Ah
  * ratio, seeds and climate. ⚠️ The statistic is noisy at this size: a trial at six batteries of 4 days gave a
  * spread over 0.3, so this size is not cut for runtime. The plan's statistic is points a day; but a fixed amp offset (the board's, not the
  * algorithm's) moves a count by points that scale as 1 / Ah by physics, so the raw figure falls with Ah whatever
@@ -646,10 +826,11 @@ function ccaSlope(P: P, pts: { cca: number; e: number }[]): { slope: number; bin
  */
 function counterBias(P: P): {
   n: number; perBattery: { ah: number; residualPtsPerDay: number; rawPtsPerDay: number; counts: number }[]; spreadPtsPerDay: number; rawSpreadPtsPerDay: number;
+  residualRange: { min: number; max: number };
 } {
   const per: { ah: number; residualPtsPerDay: number; rawPtsPerDay: number; counts: number }[] = [];
   for (let i = 0; i < 8; i++) {
-    const ah = Math.round(35 + (65 * i) / 7);
+    const ah = Math.round(35 + (75 * i) / 7);
     const sc = P.makeScenario({
       battery: P.makeBattery({ cca: ah * 12, ah, chem: P.APP.Chemistry.Flooded, seed: 50, sohTrue: 0.85, derateTrue: 0.42, kTrue: 1.3, curveVariant: 'cdr' }),
       vehicle: 'quiet', climate: P.OCTOBER_NORTH_TEXAS, days: 5, drivesPerDay: 2, seed: 50, startEpochS: P.PERTURB_START_S,
@@ -664,7 +845,12 @@ function counterBias(P: P): {
   const half = Math.floor(per.length / 2);
   const spread = (k: 'residualPtsPerDay' | 'rawPtsPerDay') =>
     (P.median(per.slice(per.length - half).map((p) => p[k])) ?? NaN) - (P.median(per.slice(0, half).map((p) => p[k])) ?? NaN);
-  return { n: per.length, perBattery: per, spreadPtsPerDay: spread('residualPtsPerDay'), rawSpreadPtsPerDay: spread('rawPtsPerDay') };
+  // The per-battery range beside the half-median spread, which can hide one battery (B4.8 review round 1).
+  const res = per.map((p) => p.residualPtsPerDay);
+  return {
+    n: per.length, perBattery: per, spreadPtsPerDay: spread('residualPtsPerDay'), rawSpreadPtsPerDay: spread('rawPtsPerDay'),
+    residualRange: { min: Math.min(...res), max: Math.max(...res) },
+  };
 }
 
 /* ================================================================== 6. synthetic end of life */
@@ -687,8 +873,9 @@ d('6. synthetic end of life (PRE-9)', () => {
       if (Number.isFinite(w.monthsHi!)) widths.push(w.monthsHi! / Math.max(1e-9, w.monthsLo!));
     }
     REPORT.eol = { seeds: GATE.eolSeeds, published, covered: coveredN, medianHiLoRatio: P.median(widths) };
-    expect(published).toBeGreaterThanOrEqual(0.9 * GATE.eolSeeds);
-    expect(coveredN / published).toBeGreaterThanOrEqual(0.9);
+    // Plan B4.8 / PRE-9: published, and covering the truth in >= 90 % of the seeds (not of those published).
+    expect(published).toBe(GATE.eolSeeds);
+    expect(coveredN).toBeGreaterThanOrEqual(0.9 * GATE.eolSeeds);
   });
 
   it('1 start a day for 20 days: withheld', () => {
@@ -807,13 +994,16 @@ d('8. known-bad mutations, injected by module injection (jest.isolateModules + d
     const P = P0!;
     const [shard, of] = (process.env.PERTURB_SHARD ?? '0/1').split('/').map(Number);
     const ccas = [300, 475, 650, 825, 1000];
-    const ahs = [35, 57, 78, 100];
+    const ahs = [35, 60, 85, 110];
     const chems = [P.APP.Chemistry.Flooded, P.APP.Chemistry.AGM, P.APP.Chemistry.EFB];
     const temps = [-20, -10, 0, 10, 20, 30, 40];
     const vehicles = ['camry', 'quiet', 'chatty', 'smart-alt'] as const;
     const sohs = [0.55, 0.7, 0.85, 1.0];
     const figs: Figure[] = [];
     const skipped: Record<string, number> = {};
+    // B2.3 (thermal.ts, B2.3.md): per cell, the board's refusals and the truth's unrecorded cranks by reason, and
+    // the hood-coupling cap the cell ran under.
+    const cells: Record<string, unknown>[] = [];
     let k = 0;
     let ran = 0;
     for (const cca of ccas) for (const ah of ahs) for (const chem of chems) for (const minC of temps) for (const vehicle of vehicles) for (const sohTrue of sohs) for (let s = 0; s < 3; s++) {
@@ -823,11 +1013,14 @@ d('8. known-bad mutations, injected by module injection (jest.isolateModules + d
         fit: s % 2 ? 'falcon' : '733a', soakedStep: 0.012, days: 21, drivesPerDay: 4, seed: 900000 + k,
       };
       const b = P.buildScenario(c);
-      if (!b.ok) { skipped[b.reason] = (skipped[b.reason] ?? 0) + 1; continue; }
-      figs.push(...P.runChain(b.scenario, b.boardId).figures);
+      const cell = { cca, ah, chem, minC, vehicle, sohTrue, s };
+      if (!b.ok) { skipped[b.reason] = (skipped[b.reason] ?? 0) + 1; cells.push({ ...cell, skipped: b.reason }); continue; }
+      const o = P.runChain(b.scenario, b.boardId);
+      figs.push(...o.figures);
+      cells.push({ ...cell, unrecordedByReason: o.unrecorded, hoodCouplingCap: o.hoodCouplingCap, hoodCoupling: +o.hoodCoupling.toFixed(3) });
       ran++;
     }
-    REPORT.factorial = { shard, of, ran, skipped, coverage: P.coverageTable(figs) };
+    REPORT.factorial = { shard, of, ran, skipped, coverage: P.coverageTable(figs), cells };
     expect(ran).toBeGreaterThan(0);
   });
 });
