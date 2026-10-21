@@ -1,0 +1,299 @@
+/**
+ * The metrics the synthetic twin is accepted on (plan B2.3 "Validation"), written ONCE and run on BOTH the
+ * real 733a fixture and the twin, so the twin is compared with real data through identical code.
+ *
+ * ⚠️ INTERIM HOME. The plan says the twin is validated "through the B2.1/B2.2 metric code". Those packages
+ * are built in the same batch and were not on the integration branch when this was written, so these are
+ * self-contained definitions - each one the dataset's or the analysis' own (cited per function), built on
+ * the app's functions (parkedPeriods, buildRests, ocvEma/emaAt, cdrTempFactor) rather than reimplementing
+ * them. synthTwin.test.ts first runs each on the real fixture and pins the published real figure (an
+ * IN-SAMPLE regression pin of the metric code), then runs it on the twin. Rewire to B2.1/B2.2 once merged.
+ */
+import { CFlag, CHARGING_VOLTS } from '../../src/device/contract';
+import { REST } from '../../src/domain/chemistry';
+import { emaAt, ocvEma } from '../../src/domain/ocvEma';
+import { buildRests, parkedPeriods, type RestLogRow } from '../../src/domain/restReadings';
+import { cdrTempFactor } from '../../src/domain/sohEstimation';
+import { RELAX_FIT_DRAIN } from './relax';
+
+/** The fields of a fixture sample these metrics read (real FixtureSample and synthetic rows both have them). */
+export interface MetricSample { epoch_s: number; volts: number | null; amps: number | null; temp_c: number | null; dq: number }
+
+/** The fields of a fixture crank these metrics read. */
+export interface MetricCrank {
+  seq: number; vRest: number; vMin: number; iAtVmin: number | null; tempC: number | null; flags: number;
+  ctx: { epochTrueS: number; tempFrozen: boolean; railFault: boolean };
+}
+
+/** DQ bits (plan 4.2) that take a rest out of the dataset's primary set (`clock_ok` false). */
+export const NOT_CLOCK_OK = 4096 /* EARLY_FW_ERA */ | 128 /* MULTISTREAM_WINDOW */ | 32 /* INTERLEAVED */
+  | 8192 /* CLOCK_UNRELIABLE */;
+/** Rows a series built from the log leaves out (B1.1 keptSamples: INTERLEAVED | BENCH). */
+export const NOT_KEPT = 32 | 64;
+
+export interface MetricRest {
+  startS: number;
+  endS: number;
+  /** The first row, when the log shows the engine stopping there (dataset `engine_stop_s`). */
+  engineStopS: number | null;
+  /** Last engine row to the first parked row (dataset `engine_stop_gap_s`). */
+  stopGapS: number | null;
+  rows: RestLogRow[];
+  dqAny: number;
+  /** Dataset `primary_set`: engine stop known within 30 s, and clock ok. */
+  primary: boolean;
+}
+
+const toLog = (s: MetricSample): RestLogRow => ({
+  epoch_s: s.epoch_s, volts: s.volts ?? NaN, amps: s.amps ?? NaN, temp_c: s.temp_c,
+});
+
+/**
+ * Every parked period of the kept rows: the app's parkedPeriods (dataset README "Rest (parked period)").
+ */
+export function restsOf(samples: readonly MetricSample[]): MetricRest[] {
+  const kept = samples.filter((s) => (s.dq & NOT_KEPT) === 0).slice().sort((a, b) => a.epoch_s - b.epoch_s);
+  const dqAt = new Map<number, number>();
+  for (const s of kept) dqAt.set(s.epoch_s, (dqAt.get(s.epoch_s) ?? 0) | s.dq);
+  const log = kept.map(toLog);
+  const usable = log.filter((r) => Number.isFinite(r.volts) && r.volts >= 6);
+  const times = usable.map((r) => r.epoch_s);
+  const out: MetricRest[] = [];
+  for (const p of parkedPeriods(log)) {
+    const first = p.rows[0];
+    const last = p.rows[p.rows.length - 1];
+    let stopGapS: number | null = null;
+    if (p.engineOff) {
+      // The row before the period's first one in the usable series is the last engine row.
+      let lo = 0, hi = times.length - 1, idx = -1;
+      while (lo <= hi) { const m = (lo + hi) >> 1; if (times[m] < first.epoch_s) { idx = m; lo = m + 1; } else hi = m - 1; }
+      if (idx >= 0 && usable[idx].volts >= CHARGING_VOLTS) stopGapS = first.epoch_s - usable[idx].epoch_s;
+    }
+    let dqAny = 0;
+    for (const r of p.rows) dqAny |= dqAt.get(r.epoch_s) ?? 0;
+    const engineStopS = p.engineOff ? first.epoch_s : null;
+    out.push({
+      startS: first.epoch_s, endS: last.epoch_s, engineStopS, stopGapS, rows: p.rows, dqAny,
+      primary: engineStopS != null && stopGapS != null && stopGapS <= 30 && (dqAny & NOT_CLOCK_OK) === 0,
+    });
+  }
+  return out;
+}
+
+const median = (xs: readonly number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  const n = s.length;
+  if (!n) return NaN;
+  return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+};
+export { median };
+
+const isLoad = (r: RestLogRow) => Number.isFinite(r.amps) && Math.abs(r.amps) >= REST.currentThresholdA;
+const isQuiet = (r: RestLogRow) => r.volts < CHARGING_VOLTS && !isLoad(r);
+
+/**
+ * Canonical V at a horizon (dataset README "horizons"): median of the rest's quiet rows within ± 300 s of
+ * stop + h, null unless that window holds no load row and at least 3 quiet rows, or past the rest's end.
+ */
+export function horizonV(rest: MetricRest, hS: number): number | null {
+  if (rest.engineStopS == null) return null;
+  const target = rest.engineStopS + hS;
+  if (target > rest.endS) return null;
+  const w = rest.rows.filter((r) => Math.abs(r.epoch_s - target) <= 300);
+  if (w.some(isLoad)) return null;
+  const q = w.filter(isQuiet).map((r) => r.volts);
+  return q.length >= 3 ? median(q) : null;
+}
+
+/** The app's 10-minute EMA at stop + h, run over the rest's rows (dataset `ema_v`, as restEma does). */
+export function emaAtHorizon(rest: MetricRest, hS: number): number | null {
+  if (rest.engineStopS == null) return null;
+  const target = rest.engineStopS + hS;
+  if (target > rest.endS) return null;
+  const segs = ocvEma(rest.rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps })));
+  return emaAt(segs, target)?.volts ?? null;
+}
+
+export const SLIDE_HORIZONS_S = Object.freeze([65 * 60, 2 * 3600, 4 * 3600, 6 * 3600, 8 * 3600]);
+
+/**
+ * EMA(h) − V12 over the primary rests that have a canonical V at 12 h (study 3.1 target (a); plan 4.5's
+ * "13 primary rests"). Medians and maxima in mV per horizon.
+ */
+export function slideToV12(rests: readonly MetricRest[], horizonsS: readonly number[] = SLIDE_HORIZONS_S) {
+  const use = rests.filter((r) => r.primary && horizonV(r, 12 * 3600) != null);
+  return {
+    n: use.length,
+    restStarts: use.map((r) => r.startS),
+    byHorizon: horizonsS.map((h) => {
+      const d: number[] = [];
+      for (const r of use) {
+        const e = emaAtHorizon(r, h);
+        if (e != null) d.push(1000 * (e - (horizonV(r, 12 * 3600) as number)));
+      }
+      return { hS: h, n: d.length, medianMv: median(d), maxMv: d.length ? Math.max(...d) : NaN };
+    }),
+  };
+}
+
+/**
+ * Points for a relaxation fit (relax.ts): quiet rows from 5 min to 12 h 5 min after the stop, no load rows,
+ * and nothing in the 10 minutes after any load that began more than 10 minutes into the rest.
+ *
+ * The drain is added back (relax.ts RELAX_FIT_DRAIN): each point's voltage is raised by 16 mV/Ah times the
+ * charge drawn since the stop - the assumed base draw for the whole time plus the logged current of every
+ * load row - so the fitted shape does not carry a drain that a scenario then draws a second time.
+ */
+export function relaxFitPoints(rest: MetricRest): { tS: number; v: number }[] {
+  if (rest.engineStopS == null) return [];
+  const stop = rest.engineStopS;
+  const loadEnds: number[] = [];
+  let inLoad = false, loadStart = 0, lastLoadRow = 0;
+  // Cumulative logged load charge (Ah) at each row, forward rectangles over gaps of 120 s or less.
+  const loadAh = new Map<number, number>();
+  let ah = 0;
+  let prev: RestLogRow | null = null;
+  for (const r of rest.rows) {
+    // A rail row (|I| >= 1000 A below 13.2 V, dataset fault 2) is the front end at its limit, not a load:
+    // excluded from every amp-hour integral, as the dataset does.
+    if (prev && isLoad(prev) && Math.abs(prev.amps) < 1000 && r.epoch_s - prev.epoch_s <= 120) {
+      ah += (Math.abs(prev.amps) * (r.epoch_s - prev.epoch_s)) / 3600;
+    }
+    loadAh.set(r.epoch_s, ah);
+    prev = r;
+    if (isLoad(r)) {
+      if (!inLoad) { inLoad = true; loadStart = r.epoch_s; }
+      lastLoadRow = r.epoch_s;
+    } else if (inLoad) {
+      inLoad = false;
+      if (loadStart - stop > 600) loadEnds.push(lastLoadRow);
+    }
+  }
+  const { baseDrawA, vPerAh } = RELAX_FIT_DRAIN;
+  return rest.rows
+    .filter((r) => r.epoch_s - stop >= 300 && r.epoch_s - stop <= 12 * 3600 + 300 && isQuiet(r))
+    .filter((r) => !loadEnds.some((e) => r.epoch_s >= e && r.epoch_s - e < 600))
+    .map((r) => {
+      const drawnAh = (baseDrawA * (r.epoch_s - stop)) / 3600 + (loadAh.get(r.epoch_s) ?? 0);
+      return { tS: r.epoch_s - stop, v: r.volts + vPerAh * drawnAh };
+    });
+}
+
+/**
+ * Offset slope: analysis2/coulomb/scripts/offset_temp.py method A. Hours from (rest start + 2 h) in steps
+ * of 1 h inside rests of 3 h or more; an hour counts with >= 50 rows, no |I| > 0.45 A and a valid
+ * temperature on every row. OLS of mean current (mA) on mean board temperature.
+ */
+export function offsetSlope(samples: readonly MetricSample[], rests: readonly MetricRest[]) {
+  const kept = samples.filter((s) => (s.dq & NOT_KEPT) === 0).slice().sort((a, b) => a.epoch_s - b.epoch_s);
+  const ts = kept.map((s) => s.epoch_s);
+  const lowerBound = (x: number) => { let lo = 0, hi = ts.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ts[m] < x) lo = m + 1; else hi = m; } return lo; };
+  const hours: { T: number; I: number }[] = [];
+  for (const r of rests) {
+    if (r.endS - r.startS < 3 * 3600) continue;
+    for (let t0 = r.startS + 2 * 3600; t0 + 3600 <= r.endS; t0 += 3600) {
+      const rows = kept.slice(lowerBound(t0), lowerBound(t0 + 3600));
+      if (rows.length < 50) continue;
+      if (rows.some((x) => x.amps == null || Math.abs(x.amps) > 0.45)) continue;
+      if (rows.some((x) => x.temp_c == null)) continue;
+      hours.push({
+        T: rows.reduce((s, x) => s + (x.temp_c as number), 0) / rows.length,
+        I: 1000 * rows.reduce((s, x) => s + (x.amps as number), 0) / rows.length,
+      });
+    }
+  }
+  const n = hours.length;
+  if (n < 3) return { n, aMa: NaN, bMaPerC: NaN, r: NaN };
+  const mx = hours.reduce((s, h) => s + h.T, 0) / n;
+  const my = hours.reduce((s, h) => s + h.I, 0) / n;
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const h of hours) { sxx += (h.T - mx) ** 2; sxy += (h.T - mx) * (h.I - my); syy += (h.I - my) ** 2; }
+  const b = sxy / sxx;
+  return { n, aMa: my - b * mx, bMaPerC: b, r: sxy / Math.sqrt(sxx * syy) };
+}
+
+/** The app's resistance, dV / |I at V_min| (plan 4.3: "the app's own resistance ... from zero"). */
+export function appR(c: MetricCrank): number | null {
+  if (c.iAtVmin == null || !(Math.abs(c.iAtVmin) > 0)) return null;
+  const r = (c.vRest - c.vMin) / Math.abs(c.iAtVmin);
+  return Number.isFinite(r) && r > 0 ? r : null;
+}
+
+const crankOk = (c: MetricCrank) => !c.ctx.railFault && (c.flags & CFlag.NO_START) === 0 && appR(c) != null;
+
+/**
+ * Crank CV (data review 4.4 [cranks-3]): population CV of the app's R normalised with the CDR curve at the
+ * record's temperature, over cranks with TEMP_VALID, a temperature, not frozen, not a rail fault, not a
+ * no-start. Real 733a: 2.61 % over 78.
+ */
+export function crankCv(cranks: readonly MetricCrank[]) {
+  const ok = cranks.filter((c) => crankOk(c) && (c.flags & CFlag.TEMP_VALID) !== 0 && c.tempC != null && !c.ctx.tempFrozen);
+  const r = ok.map((c) => (appR(c) as number) / cdrTempFactor(c.tempC as number));
+  const n = r.length;
+  if (n < 3) return { n, cvPct: NaN };
+  const m = r.reduce((s, x) => s + x, 0) / n;
+  const sd = Math.sqrt(r.reduce((s, x) => s + (x - m) ** 2, 0) / n);
+  return { n, cvPct: (100 * sd) / m };
+}
+
+/**
+ * Back-to-back pairs (data review 4.2 [cranks-8]): consecutive cranks 20 min or less apart, both usable and
+ * neither frozen; median |ΔR| / mean(R) of the raw app R. Real 733a: 1.08 % over 16 pairs.
+ */
+export function backToBack(cranks: readonly MetricCrank[]) {
+  const s = [...cranks].sort((a, b) => a.ctx.epochTrueS - b.ctx.epochTrueS);
+  const d: number[] = [];
+  for (let i = 1; i < s.length; i++) {
+    const a = s[i - 1], b = s[i];
+    if (b.ctx.epochTrueS - a.ctx.epochTrueS > 1200) continue;
+    if (!crankOk(a) || !crankOk(b) || a.ctx.tempFrozen || b.ctx.tempFrozen) continue;
+    const ra = appR(a) as number, rb = appR(b) as number;
+    d.push((100 * Math.abs(rb - ra)) / ((ra + rb) / 2));
+  }
+  return { n: d.length, medianPct: median(d) };
+}
+
+/**
+ * Wake-ups per night: in each primary rest of 12 h or more, the app's own wake list (buildRests loads:
+ * shutdown and getting-in excluded, loads merged within 120 s) that start in the first 12 h.
+ */
+export function wakesPerNight(samples: readonly MetricSample[], rests: readonly MetricRest[]) {
+  const kept = samples.filter((s) => (s.dq & NOT_KEPT) === 0).map(toLog);
+  const appRests = buildRests({ log: kept, board: [], stored: [] });
+  const byStart = new Map(appRests.map((r) => [r.startS, r]));
+  const counts: number[] = [];
+  const slotsH: number[] = [];
+  for (const r of rests) {
+    if (!r.primary || r.engineStopS == null || r.endS - r.startS < 12 * 3600) continue;
+    const a = byStart.get(r.startS);
+    if (!a) continue;
+    const w = a.loads.filter((l) => l.atS - r.engineStopS! < 12 * 3600);
+    counts.push(w.length);
+    for (const l of w) slotsH.push((l.atS - r.engineStopS!) / 3600);
+  }
+  return { n: counts.length, counts, median: median(counts), mean: counts.reduce((s, x) => s + x, 0) / Math.max(1, counts.length), slotsH };
+}
+
+/**
+ * Heat soak (analysis/temperature/scripts/a5.py): rests of 4 h or more that start at an engine stop; the
+ * rise is the highest valid board temperature in the first 90 min minus the first valid one, and the time
+ * to that peak.
+ */
+export function heatSoak(samples: readonly MetricSample[], rests: readonly MetricRest[]) {
+  const kept = samples.filter((s) => (s.dq & NOT_KEPT) === 0 && s.temp_c != null).slice().sort((a, b) => a.epoch_s - b.epoch_s);
+  const ts = kept.map((s) => s.epoch_s);
+  const lb = (x: number) => { let lo = 0, hi = ts.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ts[m] < x) lo = m + 1; else hi = m; } return lo; };
+  const rise: number[] = [];
+  const tPeakMin: number[] = [];
+  for (const r of rests) {
+    if (r.engineStopS == null || r.endS - r.startS < 4 * 3600) continue;
+    const seg = kept.slice(lb(r.startS), lb(r.endS + 1));
+    if (seg.length < 20) continue;
+    const f = seg.filter((x) => x.epoch_s - r.startS <= 5400);
+    let pk = f[0];
+    for (const x of f) if ((x.temp_c as number) > (pk.temp_c as number)) pk = x;
+    rise.push((pk.temp_c as number) - (seg[0].temp_c as number));
+    tPeakMin.push((pk.epoch_s - r.startS) / 60);
+  }
+  return { n: rise.length, medianRiseC: median(rise), medianPeakMin: median(tPeakMin) };
+}

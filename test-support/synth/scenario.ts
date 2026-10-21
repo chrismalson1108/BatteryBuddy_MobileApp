@@ -1,0 +1,588 @@
+/**
+ * makeScenario: a synthetic battery in a synthetic car, logged the way the board logs, emitted as a
+ * Fixture-shaped object plus the ground truth (plan B2.3, PRE-10).
+ *
+ * ⚠️ SYNTHETIC, MODEL-CONDITIONAL. Every report row computed on this output must say so
+ * (`SYNTH_LABEL`). The truth uses perturbed models the app does not know - the derate, the temperature-curve
+ * variant, the OCV tempco K, the capacity factor, the current offset - and the app sees ONLY `fixture`.
+ * `truth` holds the answers. Keep them apart (plan 14.1 C13): pass `fixture` to an estimator, `truth` only
+ * to the scoring code. synthTwin.test.ts asserts that no hidden truth key or value appears in `fixture`, and
+ * that nothing in src/ imports test-support.
+ *
+ * What is simulated, per logged row:
+ * - parked: V = OCV_eq(SoC, T_batt) + relaxation (relax.ts) − load polarisation + I × R(T_batt, SoC);
+ *   I = −(base draw + shutdown load + wakes + key-on); the board logs I + offset(T_board) (noise.ts);
+ * - driving: the alternator holds V; the battery takes a charge-acceptance current (below);
+ * - each crank: R = R(T_batt, SoC, age) × (1 + repeatability) × (1 + condition) × (1.048 if soaked), with
+ *   the condition term shared by back-to-back restarts; v_min = v_rest − I_peak × R;
+ * - SoC: ΔSoC = η × I × dt / (3600 × capacity(T_batt)), η = the battery's charge efficiency when charging, 1
+ *   when discharging.
+ *
+ * ASSUMPTIONS defined here (the others are in their own modules):
+ * - Load polarisation: steady state 0.05 V × asinh(|I| / 0.3 A), in three first-order parts (50 % τ 12 s,
+ *   40 % τ 60 s, 10 % τ 900 s). Shape read off 733a rest #73's 5.0 h wake (rows 18,012-18,192 s after the
+ *   stop: a 0.5 A draw pulls the terminal 12-64 mV down over 60 s, and it recovers 24 mV in the first 10 s
+ *   and most of the rest over two minutes).
+ * - Charge acceptance while driving: I = clamp((V_alt − OCV_eq) / R_acc, 0, 60 A), R_acc = 0.018 Ω × (50 Ah /
+ *   Ah) / (1 − SoC): about 10 A at 90 % and 2 A at 98 % on a 50 Ah battery at 14.4 V.
+ * - The board's published SoC (samples.soc) is not simulated: it is null. No estimator rows, no OCV rows,
+ *   no waveforms are generated; calibration is one read a day.
+ */
+import { CFlag, CFLAG_CAPTURE_REV_SHIFT, CHARGING_VOLTS, Chemistry, measuredRInt, type CrankEvent } from '../../src/device/contract';
+import { SOH_REPLACE_BELOW } from '../../src/domain/sohEstimation';
+import * as codec from '../backtest/bbfxCodec';
+import type {
+  CrankCtx, Fixture, FixtureAnnotation, FixtureCalibration, FixtureCrank, FixtureCrankRow, FixtureHeader, FixtureSample,
+} from '../backtest/types';
+import { DQ_BITS } from '../backtest/types';
+import {
+  capacityAhAt, makeBattery, monthsToCondemn, ocvEqV, r25At, rTrueOhm, sohAt, curveFactor, type BatteryTruth,
+  type BatteryRatings, type SynthBattery, CDR_KNOTS,
+} from './battery';
+import { applyFaults, type FaultRecord, type FaultSpec, type WorkRow } from './faults';
+import {
+  CRANK_NOISE, LOG_CADENCE, OffsetProcess, drawOffset, logAmps, logTemp, logVolts, makeRng, type OffsetSpec, type OffsetTruth,
+} from './noise';
+import { drawRelax, relaxV, type RelaxParams } from './relax';
+import { OCTOBER_NORTH_TEXAS, ThermalModel, type Climate, type SoakParams, type ThermalTruth } from './thermal';
+import {
+  driveSchedule, loadAmps, profileOf, restLoads, starterPeakA, type Drive, type LoadEvent, type VehicleProfile,
+  type VehicleProfileId,
+} from './vehicle';
+
+export const SYNTH_LABEL = 'synthetic, model-conditional' as const;
+export const SYNTH_GENERATOR = 'bb-synth/1' as const;
+
+/** 2026-09-29T05:00:00Z: the start of 733a's fixture period, so a twin lines up with the real pull. */
+export const DEFAULT_START_S = 1790658000;
+export const MONTH_S = 30.4375 * 86400;
+
+/** ASSUMPTIONS, header. */
+export const POLARISATION = Object.freeze({
+  aV: 0.05, i0A: 0.3,
+  parts: [{ frac: 0.5, tauS: 12 }, { frac: 0.4, tauS: 60 }, { frac: 0.1, tauS: 900 }] as const,
+});
+export const ACCEPTANCE = Object.freeze({ r0Ohm: 0.018, refAh: 50, maxA: 60 });
+/** ASSUMPTION: alternator regulation noise on the logged running voltage. */
+export const ALT_NOISE_V = 0.01;
+
+/* ------------------------------------------------------------------ types */
+
+export interface ScenarioOpts {
+  battery: SynthBattery;
+  vehicle: VehicleProfileId | VehicleProfile;
+  climate: Climate;
+  /** 1-62 days. */
+  days: number;
+  /** 0-12 drives on a driving day. */
+  drivesPerDay: number;
+  seed: number;
+  startEpochS?: number;
+  /** Default: unzeroed, the 733a fit. */
+  offset?: OffsetSpec;
+  /** True SoC at the start, default 0.92. */
+  initialSoc?: number;
+  thermal?: { batteryTauS?: number; soakScale?: number; hoodCoupling?: number };
+  /** Plan 14.1 C13's out-of-box stratum doubles the relaxation time constants. Default 1. */
+  relaxTauScale?: number;
+  /** Firmware label for the timeline and the capture revision (plan 4.3). Default '0.31.2' (733a's). */
+  firmware?: string;
+  faults?: FaultSpec[];
+  skipDayP?: number;
+  hopP?: number;
+}
+
+/** The fixture header as the generator writes it: identical to FixtureHeader except `source: 'synth'`. */
+export type SynthHeader = Omit<FixtureHeader, 'source'> & { source: 'synth' };
+
+/** What the app may see. It carries NO hidden truth. */
+export type SynthFixture = Omit<Fixture, 'header'> & {
+  header: SynthHeader;
+  synthetic: { label: typeof SYNTH_LABEL; generator: typeof SYNTH_GENERATOR; seed: number; vehicle: VehicleProfileId; climate: string };
+};
+
+export interface RestTruth {
+  stopS: number;
+  /** The key-on of the next drive, or the scenario end. */
+  endS: number;
+  driveBeforeS: number;
+  relax: RelaxParams;
+  soak: SoakParams;
+  loads: (LoadEvent & { absStartS: number })[];
+  /** The noise-free terminal voltage at stop + 12 h (null when the rest is shorter), and what made it. */
+  v12TrueV: number | null;
+  ocvEq12V: number | null;
+  soc12: number | null;
+  tBatt12C: number | null;
+}
+
+export interface CrankTruth {
+  seq: number;
+  epochTrueS: number;
+  iA: number;
+  rTrueOhm: number;
+  rMeasOhm: number;
+  r25TrueOhm: number;
+  tBattC: number;
+  tBoardC: number;
+  soc: number;
+  hSinceEngine: number;
+  /** The soaked step applied: the start event's (6 h or more since the engine ran, at its first crank). */
+  soaked: boolean;
+  repeatability: number;
+  condition: number;
+}
+
+/** HIDDEN. For scoring code only. Sample arrays are aligned by index with fixture.samples. */
+export interface ScenarioTruth {
+  label: typeof SYNTH_LABEL;
+  seed: number;
+  ratings: BatteryRatings;
+  battery: BatteryTruth;
+  offset: OffsetTruth;
+  thermal: ThermalTruth;
+  vehicle: VehicleProfileId;
+  climate: Climate;
+  condemnSoh: number;
+  sohTrueStart: number;
+  sohTrueEnd: number;
+  r25TrueOhmStart: number;
+  /** Months from the scenario start to the condemn line, or null if it is never reached. */
+  monthsToCondemn: number | null;
+  samples: {
+    /** False on rows a fault added (no truth). */
+    generated: boolean[];
+    soc: number[]; ocvEqV: number[]; vTrueV: number[]; ampsTrueA: number[]; offsetA: number[];
+    tBattC: number[]; tBoardC: number[]; ambientC: number[];
+  };
+  rests: RestTruth[];
+  cranks: CrankTruth[];
+  drives: Drive[];
+  faults: FaultRecord[];
+}
+
+export interface Scenario { fixture: SynthFixture; truth: ScenarioTruth }
+
+/** A synthetic fixture where a consumer's type asks for `Fixture`: same shape, runtime `source` stays 'synth'. */
+export function asFixture(f: SynthFixture): Fixture {
+  return f as unknown as Fixture;
+}
+
+/* ---------------------------------------------------------------- helpers */
+
+function captureRevOf(fw: string): number | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(fw);
+  if (!m) return null;
+  const v = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+  if (v < 2900) return 1;
+  if (v < 3100) return 2;
+  if (v < 3400) return 3;
+  return 4;
+}
+
+/** The board's own CCA estimate (est::), CDR-normalised: 2.268 × factor(T) / r. */
+function boardCca(rOhm: number, tC: number): number {
+  return Math.round((5.4 * 0.42 * curveFactor('cdr', tC)) / rOhm);
+}
+
+const med = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+};
+
+/* ------------------------------------------------------------------ make */
+
+export function makeScenario(o: ScenarioOpts): Scenario {
+  if (!Number.isInteger(o.days) || o.days < 1 || o.days > 62) throw new RangeError(`days ${o.days} outside 1..62`);
+  if (!Number.isInteger(o.drivesPerDay) || o.drivesPerDay < 0 || o.drivesPerDay > 12) throw new RangeError(`drivesPerDay ${o.drivesPerDay} outside 0..12`);
+  if (!Number.isInteger(o.seed)) throw new RangeError(`seed ${o.seed} is not an integer`);
+  const start = o.startEpochS ?? DEFAULT_START_S;
+  if (!Number.isInteger(start) || start < codec.MIN_TRUE_EPOCH_S) throw new RangeError(`startEpochS ${start} is not a true-clock time`);
+  const initialSoc = o.initialSoc ?? 0.92;
+  if (!(initialSoc >= 0.05 && initialSoc <= 1)) throw new RangeError(`initialSoc ${initialSoc} outside 0.05..1`);
+  const relaxTauScale = o.relaxTauScale ?? 1;
+  if (!(relaxTauScale > 0 && relaxTauScale <= 4)) throw new RangeError(`relaxTauScale ${relaxTauScale} outside (0, 4]`);
+  const firmware = o.firmware ?? '0.31.2';
+  const b = o.battery;
+  const p = profileOf(o.vehicle);
+  const end = start + o.days * 86400;
+
+  const rng = makeRng(o.seed);
+  const rSched = rng.fork('schedule');
+  const rTherm = rng.fork('thermal');
+  const rOff = rng.fork('offset');
+  const rNoise = rng.fork('noise');
+  const rRest = rng.fork('rest');
+  const rCrank = rng.fork('crank');
+  const rDrive = rng.fork('drive');
+  const rFault = rng.fork('faults');
+
+  const drives = driveSchedule(p, rSched, {
+    startEpochS: start, days: o.days, drivesPerDay: o.drivesPerDay, tzOffsetH: o.climate.tzOffsetH,
+    skipDayP: o.skipDayP, hopP: o.hopP,
+  });
+  const PRE_S = 6 * 3600;
+  const thermal = new ThermalModel(o.climate, rTherm, start - PRE_S, o.days + 1, o.thermal ?? {});
+  const offsetTruth = drawOffset(o.offset ?? { kind: 'unzeroed', fit: '733a' }, rOff);
+  const offset = new OffsetProcess(offsetTruth, rOff.fork('process'));
+
+  /* ---- state ---- */
+  let t = start - PRE_S;
+  let soc = initialSoc;
+  let env = thermal.advance(t, 0, 'parked');
+  let slowOffset = offset.step(0, env.boardC);
+  const eta = [0, 0, 0];
+  let mode: 'parked' | 'driving' = 'parked';
+  let keyOnA = 0;
+  let altV = 0;
+
+  const rests: RestTruth[] = [];
+  const newRest = (stopS: number, driveS: number): RestTruth => {
+    const soak = thermal.stop(stopS, driveS);
+    const relax = drawRelax(rRest, b.ratings.chem, driveS, relaxTauScale);
+    const loads = restLoads(p, rRest).map((l) => ({ ...l, absStartS: stopS + l.startS }));
+    const r: RestTruth = { stopS, endS: end, driveBeforeS: driveS, relax, soak, loads, v12TrueV: null, ocvEq12V: null, soc12: null, tBatt12C: null };
+    rests.push(r);
+    return r;
+  };
+  let rest = newRest(t, 30 * 60);
+  let quietSince = t;
+  let lastEngineEndS = t;
+
+  const months = (x: number) => Math.max(0, (x - start) / MONTH_S);
+  const loadDraw = (x: number) => rest.loads.reduce((s, l) => s + loadAmps(l, x - l.absStartS), 0);
+  const parkedCurrent = (x: number) => -(p.baseDrawA + loadDraw(x) + keyOnA);
+  const etaSum = () => eta[0] + eta[1] + eta[2];
+  const parkedV = (x: number, iA: number) =>
+    ocvEqV(b, soc, env.tBattC) + relaxV(rest.relax, x - rest.stopS) - etaSum() + iA * rTrueOhm(b, env.tBattC, soc, months(x));
+  const chargeCurrent = () => {
+    const rAcc = (ACCEPTANCE.r0Ohm * (ACCEPTANCE.refAh / b.ratings.ah)) / Math.max(0.005, 1 - soc);
+    return Math.max(0, Math.min(ACCEPTANCE.maxA, (altV - ocvEqV(b, soc, env.tBattC)) / rAcc));
+  };
+
+  /** Physics from t to `next` with the current `iA` held over the step. */
+  const advance = (next: number, iA: number) => {
+    const dt = next - t;
+    if (dt <= 0) return;
+    const cap = capacityAhAt(b, env.tBattC);
+    const gain = iA > 0 ? b.truth.etaChargeTrue : 1;
+    soc = Math.max(0, Math.min(1, soc + (gain * iA * dt) / (3600 * cap)));
+    if (mode === 'parked') {
+      const target = iA < 0 ? POLARISATION.aV * Math.asinh(-iA / POLARISATION.i0A) : 0;
+      POLARISATION.parts.forEach((part, k) => { eta[k] += (part.frac * target - eta[k]) * (1 - Math.exp(-dt / part.tauS)); });
+    }
+    env = thermal.advance(next, dt, mode);
+    slowOffset = offset.step(dt, env.boardC);
+    // The 12-hour truth of the current rest, when this step crosses it.
+    const at12 = rest.stopS + 12 * 3600;
+    if (mode === 'parked' && rest.v12TrueV == null && t < at12 && next >= at12) {
+      const i12 = parkedCurrent(at12);
+      rest.ocvEq12V = ocvEqV(b, soc, env.tBattC);
+      rest.v12TrueV = rest.ocvEq12V + relaxV(rest.relax, 12 * 3600) - etaSum() + i12 * rTrueOhm(b, env.tBattC, soc, months(at12));
+      rest.soc12 = soc;
+      rest.tBatt12C = env.tBattC;
+    }
+    t = next;
+  };
+
+  /* ---- rows ---- */
+  const rows: WorkRow[] = [];
+  const tr: ScenarioTruth['samples'] & { t: number[] } = {
+    t: [], generated: [], soc: [], ocvEqV: [], vTrueV: [], ampsTrueA: [], offsetA: [], tBattC: [], tBoardC: [], ambientC: [],
+  };
+  const emit = (vTrue: number, vLogged: number, iTrue: number) => {
+    if (t < start) return;
+    const ti = tr.t.length;
+    const T = logTemp(env.boardC);
+    rows.push({
+      epoch_s: t, board_epoch_s: t, volts: vLogged, amps: logAmps(iTrue + slowOffset + offset.white()),
+      temp_c: T, temp_raw: T, soc: null, dq: 0, ti,
+    });
+    tr.t.push(t); tr.generated.push(true); tr.soc.push(soc); tr.ocvEqV.push(ocvEqV(b, soc, env.tBattC));
+    tr.vTrueV.push(vTrue); tr.ampsTrueA.push(iTrue); tr.offsetA.push(slowOffset);
+    tr.tBattC.push(env.tBattC); tr.tBoardC.push(env.boardC); tr.ambientC.push(env.ambientC);
+  };
+  const emitParked = () => {
+    const i = parkedCurrent(t);
+    const v = parkedV(t, i);
+    emit(v, logVolts(v, rNoise), i);
+  };
+
+  const park = (until: number) => {
+    while (t < until) {
+      const iNow = parkedCurrent(t);
+      const inLoad = rest.loads.some((l) => t >= l.absStartS && t < l.absStartS + l.durS) || keyOnA > 0;
+      const fast = inLoad || t - quietSince < LOG_CADENCE.fastWindowS;
+      let next = t + (fast ? LOG_CADENCE.fastS : LOG_CADENCE.slowS);
+      for (const l of rest.loads) if (l.absStartS > t && l.absStartS < next) next = l.absStartS;
+      if (next > until) next = until;
+      const prev = t;
+      advance(next, iNow);
+      for (const l of rest.loads) {
+        const e = l.absStartS + l.durS;
+        if (e > prev && e <= t) quietSince = Math.max(quietSince, e);
+      }
+      if (t < until) emitParked();
+    }
+  };
+
+  const cranks: FixtureCrank[] = [];
+  const crankTruth: CrankTruth[] = [];
+  let lastCrankS = -Infinity;
+  let condition = 0;
+  let eventSoaked = false;
+  let seq = 0;
+
+  emitParked();
+  for (const d of drives) {
+    const keyOnStart = d.startS - d.keyOnS;
+    if (keyOnStart < t) continue;
+    park(keyOnStart);
+    rest.endS = keyOnStart;
+    keyOnA = d.keyOnA;
+    emitParked();
+    park(d.startS);
+
+    /* ---- the crank ---- */
+    const iPre = parkedCurrent(t);
+    const vRestTrue = parkedV(t, iPre);
+    const hSince = (d.startS - lastEngineEndS) / 3600;
+    // The condition term and the soaked step belong to the START EVENT: a back-to-back restart (20 min or
+    // less after the previous crank) keeps both. On 733a the one pair whose first crank was soaked (#45,
+    // 16.3 h) differed by 1.25 %, not by the 4.8 % step.
+    const newEvent = d.startS - lastCrankS > 1200;
+    if (newEvent) {
+      condition = rCrank.normal(0, CRANK_NOISE.conditionSd);
+      eventSoaked = d.startS - lastEngineEndS >= CRANK_NOISE.soakedAfterS;
+    }
+    const soaked = eventSoaked;
+    const repeat = rCrank.normal(0, CRANK_NOISE.repeatabilitySd);
+    const rTrue = rTrueOhm(b, env.tBattC, soc, months(t));
+    const rMeas = rTrue * (1 + repeat) * (1 + condition) * (soaked ? 1 + CRANK_NOISE.soakedStep : 1);
+    const iA = starterPeakA(p, rCrank);
+    const vRest = Math.round(vRestTrue * 1e6) / 1e6;
+    const vMin = Math.round((vRest - iA * rMeas) * 1e6) / 1e6;
+    const tBoard = logTemp(env.boardC);
+    const durMs = Math.round(rCrank.uniform(900, 1300));
+    seq += 1;
+    const rev = captureRevOf(firmware);
+    let flags = CFlag.TEMP_VALID;
+    if (rev != null && rev >= 4) {
+      flags |= rev << CFLAG_CAPTURE_REV_SHIFT;
+      if (hSince >= 8) flags |= CFlag.REST_8H;
+    }
+    const tVmin = Math.round(rCrank.uniform(-6, 10));
+    const tRecover = Math.round(rCrank.uniform(450, 650));
+    const row: FixtureCrankRow = {
+      seq, battery_id: `synth-battery-${o.seed}`, epoch_s: d.startS, uptime_ms: Math.round((d.startS - (start - PRE_S)) * 1000),
+      v_rest: vRest, v_min: vMin, i_peak: -Math.round(iA * 10) / 10, duration_ms: durMs,
+      r_int: Math.round(rMeas * 1e6) / 1e6, cca_est: boardCca(rMeas, tBoard), temp_c: tBoard,
+      sample_count: Math.round((durMs + 250) / 0.256), flags, bucket_ms: 0.256, pre_points: 976,
+      v_max: Math.round((vRest + rCrank.uniform(0.2, 0.4)) * 1e6) / 1e6, i_max: Math.round(rCrank.uniform(40, 80) * 10) / 10,
+      i_at_vmin: -Math.round(iA * 10) / 10, t_vmin_ms: tVmin, t_ipeak_ms: tVmin, t_recover_ms: tRecover, t_catch_ms: tRecover + 5,
+    };
+    // v_min was computed from the unrounded current; keep the record self-consistent with the stored current.
+    row.v_min = Math.round((vRest - Math.abs(row.i_at_vmin as number) * rMeas) * 1e6) / 1e6;
+    const ev: CrankEvent = {
+      seq: row.seq, uptimeMs: row.uptime_ms, epochS: row.epoch_s, vRest: row.v_rest, vMin: row.v_min,
+      iPeak: row.i_peak, durationMs: row.duration_ms, rInt: measuredRInt(row.r_int), ccaEst: row.cca_est ?? 0,
+      tempC: row.temp_c, sampleCount: row.sample_count, flags: row.flags, bucketMs: row.bucket_ms, prePoints: row.pre_points ?? 0,
+      vMax: row.v_max, iMax: row.i_max, iAtVmin: row.i_at_vmin, tVminMs: row.t_vmin_ms, tIpeakMs: row.t_ipeak_ms,
+      tRecoverMs: row.t_recover_ms, tCatchMs: row.t_catch_ms,
+    };
+    const ctx: CrankCtx = {
+      epochTrueS: d.startS, firmware, captureRev: rev, tempFrozen: false, railFault: false, groundTest: false,
+      hSinceEngine: null, preQuietV: null, soaked: null, rested8h: null, pairId: null,
+    };
+    cranks.push({ ...ev, batteryId: row.battery_id, ctx, row });
+    crankTruth.push({
+      seq, epochTrueS: d.startS, iA: Math.abs(row.i_at_vmin as number), rTrueOhm: rTrue, rMeasOhm: rMeas,
+      r25TrueOhm: r25At(b, months(t)), tBattC: env.tBattC, tBoardC: env.boardC, soc, hSinceEngine: hSince, soaked,
+      repeatability: repeat, condition,
+    });
+    lastCrankS = d.startS;
+    // The crank's charge: about one second at I_peak.
+    soc = Math.max(0, soc - (iA * durMs) / 1000 / (3600 * capacityAhAt(b, env.tBattC)));
+    keyOnA = 0;
+
+    /* ---- the drive ---- */
+    mode = 'driving';
+    altV = rDrive.uniform(p.altV[0], p.altV[1]);
+    for (let e = 0; e < 3; e++) eta[e] = 0;
+    while (t + LOG_CADENCE.fastS < d.endS) {
+      const i = chargeCurrent();
+      advance(t + LOG_CADENCE.fastS, i);
+      const v = altV + rDrive.normal(0, ALT_NOISE_V);
+      emit(altV, Math.round(v * 1000) / 1000, chargeCurrent());
+    }
+    advance(d.endS, chargeCurrent());
+    lastEngineEndS = d.endS;
+
+    /* ---- the stop ---- */
+    mode = 'parked';
+    rest = newRest(d.endS, d.endS - d.startS);
+    quietSince = d.endS;
+    emitParked();
+  }
+  park(end);
+  rest.endS = end;
+
+  /* ---- calibration: one read a day, 12 h into each day of the period (phone clock = true clock here) ---- */
+  const calibration: FixtureCalibration[] = [];
+  for (let k = 0; k < o.days; k++) {
+    const at = Math.round(start + k * 86400 + 12 * 3600);
+    const zeroed = offsetTruth.kind === 'zeroed';
+    calibration.push({
+      read_at: at, calibrated_at: null, volts_calibrated: false, zeroed,
+      zero_temp_c: zeroed ? offsetTruth.zeroTempC : null, shunt_micro_ohm: 100, v_gain_ppm: 0, v_offset_uv: 0,
+      zero_counts: zeroed ? 0 : null, crc_proven: null, crc_enforced: null, crc_bad: null, reinits: null, firmware,
+    });
+  }
+
+  /* ---- faults ---- */
+  const annotations: FixtureAnnotation[] = [];
+  const work = { rows, cranks, calibration, annotations };
+  const faults = applyFaults(work, o.faults ?? [], rFault);
+  const finalRows = work.rows;
+
+  /* ---- crank context, from the kept rows as B1.1 computes it ---- */
+  const kept = finalRows.filter((r) => (r.dq & codec.NOT_KEPT) === 0 && r.volts != null && r.volts >= 6);
+  const keptT = kept.map((r) => r.epoch_s);
+  const lb = (x: number) => { let lo = 0, hi = keptT.length; while (lo < hi) { const m = (lo + hi) >> 1; if (keptT[m] < x) lo = m + 1; else hi = m; } return lo; };
+  const ub = (x: number) => { let lo = 0, hi = keptT.length; while (lo < hi) { const m = (lo + hi) >> 1; if (keptT[m] <= x) lo = m + 1; else hi = m; } return lo; };
+  const sortedCranks = [...cranks].sort((x, y) => x.ctx.epochTrueS - y.ctx.epochTrueS || x.seq - y.seq);
+  for (const c of cranks) {
+    const tc = c.ctx.epochTrueS;
+    const win = kept.slice(lb(tc - 30 * 3600), ub(tc - 120));
+    const eng = win.filter((r) => (r.volts as number) >= CHARGING_VOLTS);
+    const h = eng.length ? Math.round(((tc - eng[eng.length - 1].epoch_s) / 3600) * 1e4) / 1e4 : null;
+    c.ctx.hSinceEngine = h;
+    const covered = win.length > 0 && win[0].epoch_s - (tc - 30 * 3600) <= 1200 && (tc - 120) - win[win.length - 1].epoch_s <= 1200
+      && win.every((r, k) => k === 0 || r.epoch_s - win[k - 1].epoch_s <= 1200);
+    if (h != null) {
+      const tail = kept.slice(lb(eng[eng.length - 1].epoch_s), ub(tc - 120));
+      const ends = tail.map((r) => r.epoch_s).concat([tc - 120]);
+      const holes: number[] = [];
+      for (let k = 1; k < ends.length; k++) if (ends[k] - ends[k - 1] > 1200) holes.push(k);
+      const sureH = !holes.length ? h : holes[holes.length - 1] < tail.length ? (tc - tail[holes[holes.length - 1]].epoch_s) / 3600 : 0;
+      c.ctx.soaked = h < 6 ? false : sureH >= 6 ? true : null;
+      c.ctx.rested8h = h < 8 ? false : sureH >= 8 ? true : null;
+    } else if (covered) {
+      c.ctx.soaked = true;
+      c.ctx.rested8h = true;
+    } else {
+      c.ctx.soaked = null;
+      c.ctx.rested8h = null;
+    }
+    const qv = kept.slice(lb(tc - 660), ub(tc - 60))
+      .filter((r) => (r.volts as number) < CHARGING_VOLTS && (r.amps == null || Math.abs(r.amps) < 0.5)).map((r) => r.volts as number);
+    c.ctx.preQuietV = qv.length ? Math.round(med(qv) * 1e4) / 1e4 : null;
+    const k = sortedCranks.indexOf(c);
+    let j = k;
+    while (j > 0 && sortedCranks[j].ctx.epochTrueS - sortedCranks[j - 1].ctx.epochTrueS <= 1200) j--;
+    const inGroup = (k > 0 && tc - sortedCranks[k - 1].ctx.epochTrueS <= 1200)
+      || (k + 1 < sortedCranks.length && sortedCranks[k + 1].ctx.epochTrueS - tc <= 1200);
+    c.ctx.pairId = inGroup ? sortedCranks[j].seq : null;
+  }
+
+  /* ---- assemble ---- */
+  const samples: FixtureSample[] = finalRows.map((r) => ({
+    epoch_s: r.epoch_s, board_epoch_s: r.board_epoch_s, volts: r.volts, amps: r.amps,
+    temp_c: (r.dq & codec.TEMP_NOT_MEASURED) !== 0 ? null : r.temp_c, temp_raw: r.temp_raw, soc: r.soc, dq: r.dq,
+  }));
+  const NaNs = () => finalRows.map(() => NaN);
+  const truthSamples: ScenarioTruth['samples'] = {
+    generated: finalRows.map((r) => r.ti >= 0), soc: NaNs(), ocvEqV: NaNs(), vTrueV: NaNs(), ampsTrueA: NaNs(),
+    offsetA: NaNs(), tBattC: NaNs(), tBoardC: NaNs(), ambientC: NaNs(),
+  };
+  finalRows.forEach((r, k) => {
+    if (r.ti < 0) return;
+    truthSamples.soc[k] = tr.soc[r.ti]; truthSamples.ocvEqV[k] = tr.ocvEqV[r.ti]; truthSamples.vTrueV[k] = tr.vTrueV[r.ti];
+    truthSamples.ampsTrueA[k] = tr.ampsTrueA[r.ti]; truthSamples.offsetA[k] = tr.offsetA[r.ti];
+    truthSamples.tBattC[k] = tr.tBattC[r.ti]; truthSamples.tBoardC[k] = tr.tBoardC[r.ti]; truthSamples.ambientC[k] = tr.ambientC[r.ti];
+  });
+
+  const dqCounts = Object.fromEntries(Object.entries(DQ_BITS).map(([k, bit]) => [k, samples.filter((s) => (s.dq & bit) !== 0).length])) as FixtureHeader['dq_counts'];
+  const body = { samples, cranks, waveforms: [], estimator: [], calibration, ocvReadings: [], annotations };
+  const vehicleId = p.id;
+  const header: SynthHeader = {
+    format: 'bbfx/1',
+    device: `synth-${vehicleId}-${o.seed >>> 0}`,
+    battery: { id: `synth-battery-${o.seed}`, chemistry: b.ratings.chem, rated_cca: b.ratings.cca, rated_ah: b.ratings.ah, installed_at: null },
+    vehicle: { make_model_year: p.label },
+    period: { from_s: start, to_s: end },
+    source: 'synth',
+    pulled_at: new Date(end * 1000).toISOString(),
+    pulled_at_by_section: null,
+    row_counts: {
+      samples: samples.length, samples_kept: samples.filter((s) => (s.dq & codec.NOT_KEPT) === 0).length,
+      cranks: cranks.length, waveforms: 0, estimator: 0, calibration: calibration.length, ocvReadings: 0, annotations: annotations.length,
+    },
+    dq_counts: dqCounts,
+    firmware_timeline: [{ from_s: start, to_s: null, version: firmware }],
+    units: {
+      synthetic: `${SYNTH_LABEL}: generated by ${SYNTH_GENERATOR} (plan B2.3). Not a measurement of any battery.`,
+      samples: 'epoch_s TRUE clock (s); volts 1 mV; amps 0.1 A (true current plus the board offset); temp_c 1/16 °C board temperature; soc null (the board counter is not simulated); dq plan 4.2 bits',
+      clocks: 'samples, crank ctx.epochTrueS: the TRUE clock; crank row.epoch_s: the BOARD clock (differs only under CLOCK_SHIFTED); calibration read_at: the true clock',
+      annotations: 'from_s inclusive, to_s exclusive, null = open; TRUE clock except CLOCK_SHIFTED (BOARD clock)',
+    },
+    sha256_rows: codec.sha256(JSON.stringify(body)),
+  };
+  const fixture: SynthFixture = {
+    name: `synth:${vehicleId}:${o.seed >>> 0}`,
+    header,
+    ...body,
+    synthetic: { label: SYNTH_LABEL, generator: SYNTH_GENERATOR, seed: o.seed, vehicle: vehicleId, climate: o.climate.label },
+  };
+
+  const truth: ScenarioTruth = {
+    label: SYNTH_LABEL, seed: o.seed, ratings: { ...b.ratings }, battery: { ...b.truth }, offset: offsetTruth,
+    thermal: thermal.truth, vehicle: vehicleId, climate: o.climate, condemnSoh: SOH_REPLACE_BELOW,
+    sohTrueStart: sohAt(b, 0), sohTrueEnd: sohAt(b, months(end)), r25TrueOhmStart: r25At(b, 0),
+    monthsToCondemn: monthsToCondemn(b, SOH_REPLACE_BELOW, 0),
+    samples: truthSamples, rests: rests.filter((r) => r.endS > start), cranks: crankTruth, drives, faults,
+  };
+  return { fixture, truth };
+}
+
+/* --------------------------------------------------------------- the twin */
+
+/**
+ * The synthetic 733a twin's settings (plan B2.3 Validation): 640 CCA / 50 Ah / flooded / camry / October
+ * north Texas. Each truth below is a CHOICE for this scenario, not a measurement:
+ * - derate 0.42 and SoH 0.67: the app's own derate and about the app's 733a headline (64.8-66.6 %), so the
+ *   synthetic R25 sits where 733a's measured R25 does (5.3 mΩ, CDR at 25 °C);
+ * - curve 'cdr', capacity factor 1.0, charge efficiency 0.90;
+ * - K = 0, NOT decision D1's 1.3 mV/°C: the relaxation shapes (relax.ts) are 733a's own nights and already
+ *   carry 733a's overnight temperature effect; a twin that added K × ΔT on top would count it twice (with
+ *   1.3 the pooled twin's 8 h slide is 22 % over 733a's, outside the plan's ± 20 %; with 0 it is 14 % over);
+ * - battery lag 4 h (the middle of plan B2.3's 2-8 h) and hood coupling 0 (plan B2.3's literal model,
+ *   thermal.ts);
+ * - offset unzeroed from the 733a fit (733a was never zeroed);
+ * - 21 days, 4 drives a day, firmware 0.31.2 (733a's).
+ */
+export const TWIN_733A = Object.freeze({
+  cca: 640, ah: 50, derateTrue: 0.42, sohTrue: 0.67, curveVariant: 'cdr' as const, kTrue: 0, capFactorTrue: 1.0,
+  etaChargeTrue: 0.90, rSocGain: 0.3, batteryTauS: 4 * 3600, hoodCoupling: 0, days: 21, drivesPerDay: 4,
+});
+
+/**
+ * The 733a twin for one seed: TWIN_733A's battery in the 'camry' profile in OCTOBER_NORTH_TEXAS, 21 days
+ * from `startEpochS` (default DEFAULT_START_S). Synthetic, model-conditional.
+ */
+export function makeTwin733a(seed: number, extra: Partial<Pick<ScenarioOpts, 'startEpochS' | 'faults' | 'offset' | 'days'>> = {}): Scenario {
+  const T = TWIN_733A;
+  const battery = makeBattery({
+    cca: T.cca, ah: T.ah, chem: Chemistry.Flooded, seed, derateTrue: T.derateTrue, sohTrue: T.sohTrue,
+    curveVariant: T.curveVariant, kTrue: T.kTrue, capFactorTrue: T.capFactorTrue, etaChargeTrue: T.etaChargeTrue,
+    rSocGain: T.rSocGain,
+  });
+  return makeScenario({
+    battery, vehicle: 'camry', climate: OCTOBER_NORTH_TEXAS, days: extra.days ?? T.days, drivesPerDay: T.drivesPerDay, seed,
+    thermal: { batteryTauS: T.batteryTauS, hoodCoupling: T.hoodCoupling },
+    startEpochS: extra.startEpochS, faults: extra.faults, offset: extra.offset,
+  });
+}
+
+/** Re-exported so tests can name the CDR knots the 'cdr' variant uses. */
+export { CDR_KNOTS };
