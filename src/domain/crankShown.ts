@@ -13,7 +13,8 @@
  *  - resistance: none from a start the firmware condemned (REST_UNCERTAIN,
  *    NO_START), a "Not a start" fault, a clipped start (an overestimate), a
  *    start inside a window excluding 'crank_r' (the 10-18 ground test, D20/D40),
- *    or with the marks unread; otherwise R with its qualifier (crank
+ *    inside a window excluding the crank's 'current' (R divides by it: B5.4 review round 1), or with the marks
+ *    unread (crankRRefusal, the one rule); otherwise R with its qualifier (crank
  *    repeatability and condition, capped Estimated while the shunt is
  *    unverified: bands.crankRTerms, as the crank screen);
  *  - peak current: marked "not a measurement" inside a window excluding
@@ -25,9 +26,10 @@
  */
 import { CFlag, type CrankEvent } from '../device/contract';
 import { crankRTerms } from './bands';
-import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords } from './history';
+import { crankDqExcludedBy, dqWindowWords } from './history';
+import { crankRRefusal } from './crankRRefusal';
 import { qualify, TIER_LABEL, type Qualified } from './qualifier';
-import { internalResistance, notAStart } from './sohEstimation';
+import { internalResistance } from './sohEstimation';
 import { crankTempVoid } from './vehicleView';
 
 export interface CrankShown {
@@ -56,16 +58,11 @@ export function crankShown(
         : c.tempC != null && Number.isFinite(c.tempC) ? `${c.tempC.toFixed(0)} °C` : null;
 
   const r = internalResistance(c);
-  const rExcluded = crankRExcludedBy(c.dqKinds);
-  const condemned = (c.flags & (CFlag.REST_UNCERTAIN | CFlag.NO_START)) !== 0;
+  // B5.4 review round 1: the one R-refusal rule (crankRRefusal), shared with the crank screen and the methods
+  // panels. It now also withholds R inside a window that excludes the crank's CURRENT (INTERLEAVED): the card
+  // marked the peak "not a measurement" and still gave R = dV/dI from that same current "Estimated".
+  const rWhy = r == null ? null : crankRRefusal(c, { marksFailed });
   const clipped = (c.flags & CFlag.CURRENT_CLIPPED) !== 0;
-  const rWhy = r == null ? null
-    : notAStart(c) ? 'not a start'
-      : marksFailed ? 'data-quality marks unread'
-        : rExcluded.length ? `${dqWindowWords(rExcluded)} window`
-          : clipped ? 'current clipped'
-            : condemned ? ((c.flags & CFlag.NO_START) !== 0 ? 'no start' : 'rest uncertain')
-              : null;
   const rOhm = r != null && r > 0 && rWhy == null ? r : null;
   const rQ = rOhm != null ? (() => { const b = crankRTerms(rOhm * 1000); return qualify('r_mohm', rOhm * 1000, b.terms, b.caps); })() : null;
 

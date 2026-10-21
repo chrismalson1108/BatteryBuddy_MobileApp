@@ -27,7 +27,7 @@ import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { DQ_POLICY, isDqKind } from './dataQuality';
 import { cdrCurveUncertainty, crankRTerms, sohTerms } from './bands';
 import { CRANK_R_SIGMA } from './provenance';
-import { crankRExcludedBy, dqWindowWords } from './history';
+import { crankRRefusal } from './crankRRefusal';
 import type { WearTrend } from './wearTrend';
 
 /* ------------------------------------------------------------------ *
@@ -42,8 +42,15 @@ export interface SohInputs {
    * is shown in its own row - the legacy r0* fields below are ignored.
    */
   crank?: (Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak' | 'iAtVmin' | 'rInt' | 'tempC' | 'tempFrozen'>
+    /** The firmware's flags (NO_START, REST_UNCERTAIN, CURRENT_CLIPPED refuse the resistance: crankRRefusal). */
+    & Partial<Pick<CrankEvent, 'flags'>>
     /** The live data-quality kinds over the crank (fleetHealth's marks): one that excludes 'temperature' voids tempC. */
     & { dqKinds?: readonly string[] }) | null;
+  /**
+   * B5.4 review round 1: the crank's data-quality marks could not be read, so its windows are unknown and its
+   * resistance is not shown (crankRRefusal fails closed, as the crank card and the crank screen do).
+   */
+  marksFailed?: boolean;
   /** DEPRECATED (C4, B4.1 passes `crank`): the resistance normalised with Arrhenius, ohms. */
   r0At25: number | null;
   /** The battery's rating as commissioned. */
@@ -97,7 +104,7 @@ function withheldRow(quantity: Qualified['quantity'], reason: string): Qualified
  */
 function singleCrankHealthQ(pct: number | null, a: {
   basis: 'rated' | 'baseline'; tempC: number | null; chem: Chemistry | null | undefined; ratedCca: number | null;
-  i: SohInputs;
+  i: SohInputs; extraCaps?: Cap[];
 }): Qualified | undefined {
   if (pct == null || !Number.isFinite(pct)) return undefined;
   if (pct > 100) {
@@ -119,7 +126,7 @@ function singleCrankHealthQ(pct: number | null, a: {
     // R25 may be (1 ± u) of the figure, so health R_ref/R25 may be 1/(1 ± u) of it.
     terms.push({ id: 'cold-curve', label: 'CDR curve below 21 °C', kind: 'bound', lo: pct - pct / (1 + u), hi: u < 1 ? pct / (1 - u) - pct : Infinity, resolved: false });
   }
-  const caps: Cap[] = [...new Set([...ref.caps, 'unverified-shunt' as Cap])];
+  const caps: Cap[] = [...new Set([...ref.caps, 'unverified-shunt' as Cap, ...(a.extraCaps ?? [])])];
   return qualify('health_pct', pct, terms, caps);
 }
 
@@ -160,6 +167,15 @@ function sohRatioPct(r25: number, rRef: number): number {
 }
 
 const ARRHENIUS_REJECTED = 'Arrhenius (beta 1500 K) - rejected by this battery\'s data';
+/** The reason an Arrhenius figure leads with (D14): shown for comparison, never used. */
+export const ARRHENIUS_SHOWN_REASON = 'rejected by this battery\'s data (D14), shown for comparison';
+/**
+ * B5.4 review round 1: an Arrhenius figure's Qualified, its reason led by D14's label. A withheld one keeps the
+ * qualifier's own reason (why its range has no tier); a shown one says first that the method is rejected.
+ */
+function rejectedForComparison(q: Qualified): Qualified {
+  return q.tier === 'withheld' ? q : { ...q, reason: q.reason ? `${ARRHENIUS_SHOWN_REASON}; ${q.reason}` : ARRHENIUS_SHOWN_REASON };
+}
 /** SOH-6 / D14: the measured case against Arrhenius, stated on every row that shows it. */
 export const ARRHENIUS_CAVEAT =
   'Crank-to-crank scatter 13.7 % against 2.5 % for the CDR curve on 68 starts, and 11.5 % against 2.4 % on starts after 8 h or more of rest; it assumes about 1.5 %/°C where the data show under 0.2 %/°C at 21-67 °C.';
@@ -220,16 +236,32 @@ export function sohMethods(i: SohInputs): MethodResult[] {
   const arr = c ? (raw != null && tC != null ? arrheniusR25(raw, tC) : null) : (i.r0At25 != null && i.r0At25 > 0 ? i.r0At25 : null);
   const appCca = raw != null && tC != null ? ccaFromResistance(raw, tC, i.chemistry) : null;
   const board = c ? measuredRInt(c.rInt) : null;
-  // ⚠️ B5.4 (D6/D2): A START INSIDE A WINDOW THAT EXCLUDES CRANK RESISTANCE HAS NO RESISTANCE ROW (D20, D40): the
-  // 10-18 ground test moved the voltage reference, so its dV/dI is not comparable with any other start. The crank
-  // screen withholds R there; every resistance-derived row here is withheld with the same reason.
-  const rExcluded = c ? crankRExcludedBy(c.dqKinds) : [];
-  const rExcludedWhy = rExcluded.length
-    ? `this start falls in a window excluded for crank resistance (${dqWindowWords(rExcluded)})` : null;
+  // ⚠️ B5.4 (D6/D2): A START WHOSE RESISTANCE THE CRANK SCREEN WITHHOLDS HAS NO RESISTANCE ROW HERE EITHER.
+  // Review round 1: the only refusal here was a window excluding 'crank_r' (the 10-18 ground test, D20/D40), so a
+  // NO_START, REST_UNCERTAIN or clipped newest crank - lastMeasurableCrank does not filter them - still got three
+  // health ratios "Rough" and the board's dV/dI "Estimated" beside a card that said "Resistance — no start". Now
+  // the one rule (crankRRefusal: not a start, marks unread, a crank_r or current window, clipped, no start, rest
+  // uncertain) withholds every resistance-derived row, with the same reason the card gives.
+  const rWhy = c ? crankRRefusal(c, { marksFailed: i.marksFailed === true }) : null;
+  const rExcludedWhy = rWhy == null ? null
+    : /window$/.test(rWhy) && !/^current /.test(rWhy)
+      ? `this start falls in a window excluded for crank resistance (${rWhy.replace(/ window$/, '')})`
+      : `this start's resistance is not a measurement (${rWhy})`;
   const basis: 'rated' | 'baseline' = i.baselineResistance != null && i.baselineResistance > 0 ? 'baseline' : 'rated';
   const healthQ = (pct: number | null, b: 'rated' | 'baseline'): Qualified | undefined => (rExcludedWhy && pct != null
     ? withheldRow('health_pct', rExcludedWhy)
     : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i }));
+  // ⚠️ ARRHENIUS STAYS VISIBLE (D14: "Arrhenius stays visible, labelled 'rejected by this battery's data' ... keeps
+  // Chris's 'show both'"; section 1: CDR next to Arrhenius). B5.4 review round 1: the builder had withheld it.
+  // Its number carries the same single-crank terms as the primary row plus the cap 'outside-validated-domain'
+  // (Rough at best: the data reject it), and its reason says so first.
+  const arrPct = arr != null && rRef != null ? sohRatioPct(arr, rRef) : null;
+  const arrQ = (() => {
+    if (arrPct == null) return undefined;
+    if (rExcludedWhy) return withheldRow('health_pct', rExcludedWhy);
+    const q = singleCrankHealthQ(arrPct, { basis, tempC: tC, chem: i.chemistry, ratedCca: rated, i, extraCaps: ['outside-validated-domain'] });
+    return q ? rejectedForComparison(q) : undefined;
+  })();
   const primaryPct = cdr != null && rRef != null ? sohRatioPct(cdr, rRef) : null;
   const slidePct = cdr != null && rated != null ? sohRatioPct(cdr, R_NEW_CDR_SLIDE(rated)) : null;
   const ccaPct = appCca != null && rated != null ? (appCca / rated) * 100 : null;
@@ -252,11 +284,10 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       label: `Same ratio, ${ARRHENIUS_REJECTED}`,
       basis: 'The same reference and mapping, with R₀ normalised by an Arrhenius law (beta 1500 K) instead of the CDR’s four gains.',
       caveat: ARRHENIUS_CAVEAT,
-      value: arr != null && rRef != null ? sohRatioPct(arr, rRef) : null,
+      value: arrPct,
       unit: '%',
-      // B5.4 (D2): a rejected method's number is not qualified - as the SoC panel's superseded CDR line is
-      // withheld with its reason. The comparison stays visible in the temperature panel and the "Why" card.
-      ...(arr != null && rRef != null ? { qualified: withheldRow('health_pct', 'rejected by this battery\'s data (D14); the temperature panel sets the two curves side by side') } : {}),
+      // B5.4 (D2, review round 1): shown for comparison with its qualifier, Rough at best (D14).
+      ...(arrQ ? { qualified: arrQ } : {}),
     },
     {
       id: 'r0-cdr-slide',
@@ -409,6 +440,12 @@ export interface TempInputs {
    * only: it never normalises the headline.
    */
   lagTempC?: number | null;
+  /**
+   * B5.4 review round 1: why this crank's resistance is not a measurement (crankRRefusal: not a start, marks
+   * unread, a crank_r or current window, clipped, no start, rest uncertain), or null. When set, every mΩ row is
+   * withheld with it - the SoH panel above withholds the same crank's rows for the same reason.
+   */
+  rRefused?: string | null;
 }
 
 /**
@@ -434,10 +471,14 @@ export function tempMethods(i: TempInputs): MethodResult[] {
   const canLag = r0Raw != null && r0Raw > 0 && lag != null && Number.isFinite(lag);
   // ⚠️ B5.4: EVERY mΩ HERE CARRIES R'S QUALIFIER (the crank screen's: repeatability, condition, unverified shunt),
   // and a normalised one the CDR curve's width below 21 °C at its temperature (history.crankCcaShown's u). The
-  // rejected Arrhenius row is withheld with its reason, as in the SoH panel; the lagged estimate is capped
-  // Rough as unvalidated against a battery-case sensor (D50: beside the others, never used).
+  // rejected Arrhenius row stays visible (D14) capped Rough as outside the validated domain, its reason led by
+  // "rejected by this battery's data"; the lagged estimate is capped Rough as unvalidated against a battery-case
+  // sensor (D50: beside the others, never used). Review round 1: a crank whose resistance is refused
+  // (rRefused) has every mΩ row withheld with that reason.
+  const refusedWhy = i.rRefused ? `this start's resistance is not a measurement (${i.rRefused})` : null;
   const rQ = (mOhm: number | null, atC: number | null, extra: Cap[] = []): Qualified | undefined => {
     if (mOhm == null || !Number.isFinite(mOhm)) return undefined;
+    if (refusedWhy) return withheldRow('r_mohm', refusedWhy);
     const b = crankRTerms(mOhm);
     const u = atC != null ? cdrCurveUncertainty(atC) : 0;
     const terms: Term[] = [...b.terms];
@@ -447,6 +488,11 @@ export function tempMethods(i: TempInputs): MethodResult[] {
   const cdrV = can ? cdrR25(r0Raw, tempC) * 1000 : null;
   const rawV = can ? r0Raw * 1000 : null;
   const lagV = canLag ? cdrR25(r0Raw!, lag!) * 1000 : null;
+  const arrV = can ? arrheniusR25(r0Raw, tempC) * 1000 : null;
+  const arrQ = (() => {
+    const q = rQ(arrV, tempC, ['outside-validated-domain']);
+    return q && !refusedWhy ? rejectedForComparison(q) : q;
+  })();
   return [
     {
       id: 'temp-cdr',
@@ -463,9 +509,10 @@ export function tempMethods(i: TempInputs): MethodResult[] {
       label: ARRHENIUS_REJECTED,
       basis: 'A continuous exponential law, the standard physical model for how electrolyte conductivity moves with temperature.',
       caveat: `${ARRHENIUS_CAVEAT} ${boardAir}`,
-      value: can ? arrheniusR25(r0Raw, tempC) * 1000 : null,
+      value: arrV,
       unit: 'mohm',
-      ...(can ? { qualified: withheldRow('r_mohm', 'rejected by this battery\'s data (D14); the CDR row is the curve the figures use') } : {}),
+      // B5.4 review round 1 (D14): shown for comparison with its qualifier, Rough at best.
+      ...(arrQ ? { qualified: arrQ } : {}),
     },
     {
       id: 'temp-none',

@@ -24,6 +24,7 @@ import { staleSyncLine } from '../../domain/syncHealth';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
 import { crankShown } from '../../domain/crankShown';
+import { crankRRefusal } from '../../domain/crankRRefusal';
 import { CAP_TEXT } from '../../domain/qualifier';
 import { terminalTrend } from '../../domain/terminalTrend';
 import { MethodComparison } from '../../ui/MethodComparison';
@@ -1106,6 +1107,7 @@ export default function VehicleScreen() {
               boardPanelSoc, phoneCountRow, charge, boardIn,
               boardLogged: newestRow?.soc != null && Number.isFinite(newestRow.soc),
               restTempValid: restedForDisplay ? restedForDisplay.tempValid === true : null,
+              firmware: device?.firmware ?? null,
             }),
             restedOcvRestedS: restedForDisplay?.restedS ?? null,
             // ⚠️ THE NEWEST SETTLED READING, NOT ocv[ocv.length - 1] - which on a
@@ -1132,6 +1134,8 @@ export default function VehicleScreen() {
             // dV/|I| on the CDR curve and a refused temperature voids the normalised rows; the board's r_int
             // gets its own row. The deprecated normalised inputs are not passed.
             crank: lastMeasurableCrank,
+            // B5.4 review round 1: with the marks unread its windows are unknown - no resistance row (fail closed).
+            marksFailed: cranksMarksFailed,
             r0At25: null,
             ratedCca: battery?.rated_cca ?? null,
             // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
@@ -1188,8 +1192,13 @@ export default function VehicleScreen() {
               // A stuck sensor is no temperature (frozenTemp.ts), and neither is one under a temperature-purpose
               // annotation (TEMP_INVALID, ...; sohMethods voids its rows the same way): no correction from it.
               tempC: lastCrankTempVoid ? null : lastMeasurableCrank.tempC ?? null,
+              // B5.4 review round 1: the same R-refusal rule as the SoH panel above and the crank card (a ground
+              // test, an interleaved window, no start, rest uncertain, clipped, marks unread): no mΩ row then.
+              rRefused: crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed }),
             })}
-            hint={lastCrankTempVoid
+            hint={crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })
+              ? `The newest crank's resistance is not a measurement (${crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })}), so no curve is applied to it.`
+              : lastCrankTempVoid
               ? "The monitor's temperature reading for this crank is not a measurement (stuck, or marked invalid), so neither curve can correct it to 25 °C."
               : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
@@ -1906,7 +1915,7 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
         <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
           hint={shown.currentNote} />
         <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
-          hint={shown.rQ ? TIER_LABEL[shown.rQ.tier] : shown.rWhy ?? undefined} />
+          hint={shown.rQ ? `${TIER_LABEL[shown.rQ.tier]}${shown.rQ.reason ? `: ${shown.rQ.reason}` : ''}` : shown.rWhy ?? undefined} />
       </Row>
     </Card>
   );

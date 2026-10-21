@@ -459,7 +459,7 @@ export function zeroBoardRefusalText(firmware: string | null | undefined, kind: 
   if (firmwareAtLeast(firmware, '0.34.0') === false) return `${lead} On this firmware the only reason is that ${current}.`;
   return `${lead} The board does not say which of its two rules refused it:\n`
     + `• ${current[0].toUpperCase()}${current.slice(1)}.\n`
-    + '• Its own temperature reading was not usable at that moment (missing, held stuck, or more than 5 s old), so the zero could not be stamped with a temperature (firmware 0.34.0 and newer): wait until the board\'s live temperature is updating, then try again. Disconnecting the cable does not help with this one.\n'
+    + '• Its own temperature reading was not usable at that moment (missing, out of range, held stuck, or more than 5 s old), so the zero could not be stamped with a temperature (firmware 0.34.0 and newer): wait until the board\'s live temperature is updating, then try again. Disconnecting the cable does not help with this one.\n'
     + 'The serial console\'s log of the zero names the rule.';
 }
 

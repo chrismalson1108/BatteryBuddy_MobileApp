@@ -199,10 +199,22 @@ export function phoneCountNotStartedReason(restTempValid: boolean | null): strin
     + (restTempValid === false ? '; the newest rested reading here was taken at a temperature that was not measured' : '');
 }
 
-/** The board's logged count, refused as the headline, in words (B5.4, D1/D3). */
-export function boardCountNotShownReason(boardIn: { firmware?: string | null } | null | undefined, refused: string | null | undefined): string {
+/**
+ * The board's logged count, refused as the headline, in words (B5.4, D1/D3). With no board read in hand
+ * (`boardIn` null: no estimator read stored, or one that could not be decoded) the firmware is blamed only when
+ * it is KNOWN to be older than 0.34.0 (review round 1: a 0.34.0+ board could be told its firmware was too old);
+ * otherwise it says no anchor information has been read yet. `firmware` is the device's, when boardIn has none.
+ */
+export function boardCountNotShownReason(
+  boardIn: { firmware?: string | null } | null | undefined, refused: string | null | undefined, firmware?: string | null,
+): string {
   if (refused) return `the monitor's logged count has no band here (${refused})`;
-  if (!boardIn) return 'this monitor\'s firmware does not report how its logged count was anchored, so the count cannot be banded (firmware 0.34.0 or newer reports it)';
+  if (!boardIn) {
+    const m = rawStateMeaning(firmware ?? null);
+    return m.known && !m.anchorByte
+      ? 'this monitor\'s firmware does not report how its logged count was anchored, so the count cannot be banded (firmware 0.34.0 or newer reports it)'
+      : 'no anchor information has been read from this monitor yet, so its logged count cannot be banded';
+  }
   return 'the monitor\'s logged count is not the headline figure on this screen, so it has no band here';
 }
 
@@ -227,6 +239,8 @@ export function coulombRows(a: {
   boardLogged: boolean;
   /** The B1.6 verdict on the newest rested reading's temperature (null: no rested reading). */
   restTempValid: boolean | null;
+  /** The device's firmware, for the reason when no board read is in hand (boardCountNotShownReason). */
+  firmware?: string | null;
 }): {
   coulombPct: number | null; coulombSource: 'device' | 'app' | null; coulombQualified: Qualified | null;
   phoneCount: { pct: number | null; qualified: Qualified } | null;
@@ -246,7 +260,7 @@ export function coulombRows(a: {
   if (a.boardLogged || a.boardIn?.soc != null) {
     return {
       coulombPct: null, coulombSource: 'device',
-      coulombQualified: withheldCharge(boardCountNotShownReason(a.boardIn, a.charge.boardRefused)),
+      coulombQualified: withheldCharge(boardCountNotShownReason(a.boardIn, a.charge.boardRefused, a.firmware)),
       phoneCount: { pct: null, qualified: phoneWhy },
     };
   }
@@ -956,7 +970,8 @@ export const CLOSED_PARK_SLACK_S = 120;
  * the log's clock as the open park's is), and the closed read gives its length. Only when every check holds -
  * the open read is the newest one with an open park before the closed read; no closed read between them
  * reports a different park; the park only grew (seconds and |amp-seconds|); it ends between the open read and
- * the closed read; and no logged row inside it shows the engine running. Failing that, the log places it
+ * the closed read; the log reaches the whole span (review round 1); and no logged row inside it shows the engine
+ * running. Failing that, the log places it
  * (closedParkFromLog). Otherwise null, and parkedDraw keeps the unplaced (refusing) side.
  */
 export function closedParkSpan(
@@ -984,7 +999,16 @@ function closedParkFromReads(
   const fromS = o.read_at - (o.park_seconds as number);
   const toS = fromS + est.park_seconds;
   if (toS < o.read_at - CLOSED_PARK_SLACK_S || toS > est.read_at + CLOSED_PARK_SLACK_S) return null;
-  if (log && chargingV != null && log.some((r) => finite(r.epoch_s) && finite(r.volts) && r.volts >= chargingV
+  // ⚠️ THE LOG MUST REACH THE WHOLE SPAN (B5.4 review round 1). "No engine row inside it" passed vacuously when
+  // the loaded log began after the park did (2 of 733a's read-placed parks), so a span the log never saw was
+  // accepted. As closedParkFromLog requires: the log present and reaching from the park's start to its end
+  // (within CLOSED_PARK_LOG_TOLERANCE_S or 2 %); otherwise null, the refusing side.
+  if (!log || chargingV == null) return null;
+  let first = Infinity, last = -Infinity;
+  for (const r of log) if (finite(r.epoch_s)) { if (r.epoch_s < first) first = r.epoch_s; if (r.epoch_s > last) last = r.epoch_s; }
+  const tol = Math.max(CLOSED_PARK_LOG_TOLERANCE_S, 0.02 * est.park_seconds);
+  if (!(first <= fromS + tol) || !(last >= toS - tol)) return null;
+  if (log.some((r) => finite(r.epoch_s) && finite(r.volts) && r.volts >= chargingV
     && r.epoch_s > fromS + CLOSED_PARK_SLACK_S && r.epoch_s < toS - CLOSED_PARK_SLACK_S)) return null;
   return { fromS, toS };
 }

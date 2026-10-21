@@ -14,6 +14,9 @@ import { headlineEntries, replaySohAtEachCrank } from '../test-support/backtest/
 import { CFlag, CHARGING_VOLTS, Chemistry } from '../src/device/contract';
 import { currentMeasuredTempC, measuredTempText, TEMP_NOT_MEASURED_TEXT } from '../src/domain/measuredTemp';
 import { crankShown } from '../src/domain/crankShown';
+import { crankRRefusal } from '../src/domain/crankRRefusal';
+import { meanValidChargingTempC } from '../src/domain/trips';
+import { tripAlternatorLow, tripAlternatorWatchV } from '../src/domain/alerts';
 import { sohMethods } from '../src/domain/methodsSoh';
 import { computeSoh, cdrTempFactor, expectedNewResistance, resistanceAt25C_Cdr } from '../src/domain/sohEstimation';
 import {
@@ -62,6 +65,25 @@ describe('D9 / D11: a temperature is printed, or called current, only when it is
   });
 });
 
+describe('review round 1 (D9 class): the drive\'s alternator floor uses a measured temperature only', () => {
+  const T = 1_800_000_000;
+  const rows = Array.from({ length: 60 }, (_, i) => ({ epoch_s: T + i * 10, volts: 13.4, temp_c: 39 as number | null }));
+  it('a stuck 39 °C on every charging row: no temperature (the 25 °C floor), never "the floor for 39 °C"', () => {
+    expect(meanValidChargingTempC(rows, () => false)).toBeNull();
+    // The ungated mean (39 °C) lowered the floor and cleared this drive; with no temperature the drive is flagged.
+    const drive = { meanChargingVolts: 13.4, meanChargingAmps: 0, meanChargingOffsetA: null };
+    expect(tripAlternatorLow({ ...drive, meanChargingTempC: 39 })).toBe(false);
+    expect(tripAlternatorLow({ ...drive, meanChargingTempC: meanValidChargingTempC(rows, () => false) })).toBe(true);
+    expect(tripAlternatorWatchV(null)).toBeGreaterThan(tripAlternatorWatchV(39));
+  });
+  it('the mean of only the valid charging rows; non-charging rows never count', () => {
+    const mixed = [...rows.slice(0, 30).map((r) => ({ ...r, temp_c: 30 })), ...rows.slice(30), { epoch_s: T + 900, volts: 12.6, temp_c: 50 }];
+    expect(meanValidChargingTempC(mixed, (_e, t) => t === 30)).toBe(30);
+    expect(meanValidChargingTempC(mixed, () => true)).toBeCloseTo(34.5, 9);
+    expect(meanValidChargingTempC([{ epoch_s: T, volts: 14, temp_c: null }], () => true)).toBeNull();
+  });
+});
+
 /* ------------------------------------------------------------------ D6: the crank summaries */
 
 describe('D6: what a crank summary may show (crankShown, the crank screen\'s rules)', () => {
@@ -85,6 +107,19 @@ describe('D6: what a crank summary may show (crankShown, the crank screen\'s rul
     expect(s.rWhy).toBe('ground test window');
     expect(s.currentExcluded).toBe(true);
     expect(s.currentNote).toBe('not a measurement (ground test window)');
+  });
+  it('review round 1: inside a window that excludes the crank\'s current but not crank_r (INTERLEAVED), no R either', () => {
+    // R = dV/dI divides by the current the card calls "not a measurement": one consistent rule (crankRRefusal).
+    const s = crankShown({ ...base, dqKinds: ['INTERLEAVED'] });
+    expect(s.currentExcluded).toBe(true);
+    expect([s.rOhm, s.rQ]).toEqual([null, null]);
+    expect(s.rWhy).toBe('current not a measurement (interleaved log streams window)');
+    expect(crankRRefusal({ ...base, dqKinds: ['INTERLEAVED'] })).toBe(s.rWhy);
+    // Every kind whose policy excludes current withholds R (synthetic: each kind alone).
+    for (const k of DQ_KINDS) {
+      const ex = crankShown({ ...base, dqKinds: [k] });
+      if (ex.currentExcluded) expect([k, ex.rOhm]).toEqual([k, null]);
+    }
   });
   it('no R from a condemned, clipped, not-a-start or unmarked start', () => {
     expect(crankShown({ ...base, flags: base.flags | CFlag.NO_START }).rWhy).toBe('no start');
@@ -135,10 +170,44 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
     expect(own.terms.map((t) => t.id)).not.toContain('derate');
     expect(own.caps).not.toContain('rated-basis');
   });
-  it('the rejected Arrhenius and superseded SAE rows are withheld with their reasons (the SoC panel\'s precedent)', () => {
+  it('review round 1 (D14): the rejected Arrhenius row stays visible, Rough at best, its reason led by the rejection; the superseded SAE row is withheld', () => {
+    // RE-PINNED (B5.4 review round 1): the builder withheld this row, which overrode D14 ("Arrhenius stays
+    // visible, labelled 'rejected by this battery's data'") and section 1 ("CDR next to Arrhenius").
     const rs = sohMethods({ crank, ...base });
-    expect(by(rs, 'r0-endpoint-arrhenius').qualified!.reason).toMatch(/rejected by this battery's data/);
+    const a = by(rs, 'r0-endpoint-arrhenius');
+    expect(a.value).not.toBeNull();
+    expect(a.qualified!.value).toBeCloseTo(a.value!, 9);
+    expect(a.qualified!.tier).toBe('rough');
+    expect(a.qualified!.caps).toEqual(expect.arrayContaining(['outside-validated-domain', 'single-observation', 'unverified-shunt']));
+    expect(a.qualified!.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison/);
+    expect(a.qualified!.reason).not.toMatch(/temperature panel sets the two curves side by side/);
     expect(by(rs, 'r0-sae-endpoint').qualified!.reason).toMatch(/superseded by decision D3/);
+    // Never better than Rough, cold or warm; withheld (not clamped) above 100 %.
+    for (const tC of [-20, 0, 21, 40, 60]) {
+      const q = by(sohMethods({ crank: { ...crank, tempC: tC }, ...base }), 'r0-endpoint-arrhenius').qualified;
+      if (q) expect(['rough', 'withheld']).toContain(q.tier);
+    }
+  });
+  it('review round 1: a start whose R the crank screen withholds has every resistance row withheld here too, with the card\'s reason', () => {
+    const cases: [string, Record<string, unknown>, { marksFailed?: boolean }, string][] = [
+      ['NO_START', { flags: CFlag.TEMP_VALID | CFlag.NO_START }, {}, 'this start\'s resistance is not a measurement (no start)'],
+      ['REST_UNCERTAIN', { flags: CFlag.TEMP_VALID | CFlag.REST_UNCERTAIN }, {}, 'this start\'s resistance is not a measurement (rest uncertain)'],
+      ['CURRENT_CLIPPED', { flags: CFlag.TEMP_VALID | CFlag.CURRENT_CLIPPED }, {}, 'this start\'s resistance is not a measurement (current clipped)'],
+      ['INTERLEAVED', { dqKinds: ['INTERLEAVED'] }, {}, 'this start\'s resistance is not a measurement (current not a measurement (interleaved log streams window))'],
+      ['marks unread', {}, { marksFailed: true }, 'this start\'s resistance is not a measurement (data-quality marks unread)'],
+    ];
+    for (const [name, over, o, why] of cases) {
+      const rs = sohMethods({ crank: { ...crank, ...over }, ...base, ...o });
+      for (const id of ['r0-endpoint', 'r0-endpoint-arrhenius', 'r0-cdr-slide', 'cca-ratio', 'board-rint']) {
+        const r = by(rs, id);
+        if (r.value == null) continue;   // INTERLEAVED voids the temperature too, so the normalised rows have no value
+        expect([name, id, r.qualified!.tier, r.qualified!.reason]).toEqual([name, id, 'withheld', why]);
+      }
+      // The board's dV/dI always has a value here: it is the row the rendered NO_START case showed "Estimated".
+      expect([name, by(rs, 'board-rint').qualified!.tier]).toEqual([name, 'withheld']);
+    }
+    // A sound start keeps its tiers (the control).
+    expect(by(sohMethods({ crank: { ...crank, flags: CFlag.TEMP_VALID }, ...base }), 'board-rint').qualified!.tier).toBe('estimated');
   });
   it('a ground-test start: every resistance row withheld with the window, the board\'s too', () => {
     const rs = sohMethods({ crank: { ...crank, dqKinds: ['GROUND_TEST'] }, ...base });
@@ -172,18 +241,29 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
   });
 });
 
-describe('D2 (the same rule on the temperature panel): every mΩ carries R\'s qualifier, Arrhenius is withheld', () => {
+describe('D2 (the same rule on the temperature panel): every mΩ carries R\'s qualifier, Arrhenius Rough at best', () => {
   const { tempMethods } = require('../src/domain/methodsSoh');
   const by = (rs: any[], id: string) => rs.find((r) => r.id === id)!;
   it('warm: CDR and as-measured Estimated; cold: the CDR row carries the cold-curve width; the lag Rough', () => {
     const warm = tempMethods({ r0Raw: 0.0062, tempC: 38, lagTempC: 32 });
     expect([by(warm, 'temp-cdr').qualified.tier, by(warm, 'temp-none').qualified.tier, by(warm, 'temp-lag3h').qualified.tier]).toEqual(['estimated', 'estimated', 'rough']);
-    expect(by(warm, 'temp-arrhenius').qualified.tier).toBe('withheld');
-    expect(by(warm, 'temp-arrhenius').qualified.reason).toMatch(/rejected by this battery's data/);
+    // RE-PINNED (B5.4 review round 1, D14): visible for comparison, capped Rough, the rejection named first.
+    expect(by(warm, 'temp-arrhenius').value).not.toBeNull();
+    expect(by(warm, 'temp-arrhenius').qualified.tier).toBe('rough');
+    expect(by(warm, 'temp-arrhenius').qualified.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison/);
+    expect(by(warm, 'temp-arrhenius').qualified.caps).toContain('outside-validated-domain');
     const cold = tempMethods({ r0Raw: 0.0062, tempC: 5 });
     expect(by(cold, 'temp-cdr').qualified.terms.map((t: any) => t.id)).toContain('cold-curve');
     expect(by(cold, 'temp-cdr').qualified.value).toBeCloseTo(by(cold, 'temp-cdr').value, 9);
     expect(tempMethods({ r0Raw: 0.0062, tempC: null }).every((r: any) => r.value != null || r.qualified == null)).toBe(true);
+  });
+  it('review round 1: a refused resistance (ground test, no start, ...) withholds every mΩ row with the reason', () => {
+    const rs = tempMethods({ r0Raw: 0.0062, tempC: 38, lagTempC: 32, rRefused: 'ground test window' });
+    for (const r of rs) {
+      expect([r.id, r.qualified.tier, r.qualified.reason]).toEqual([r.id, 'withheld', 'this start\'s resistance is not a measurement (ground test window)']);
+    }
+    // No refusal: the control keeps its tiers.
+    expect(by(tempMethods({ r0Raw: 0.0062, tempC: 38, rRefused: null }), 'temp-cdr').qualified.tier).toBe('estimated');
   });
 });
 
@@ -220,14 +300,23 @@ describe('D1 / D3: the coulomb row gives the true reason, and keeps both counts 
   const q = withheldCharge('x');
   const charge = { source: undefined, q, boardRefused: undefined };
   it('the board logged a count, this firmware does not report its anchor: the monitor\'s row says so, the phone\'s says why it has none', () => {
-    const r = coulombRows({ boardPanelSoc: null, phoneCountRow: null, charge, boardIn: null, boardLogged: true, restTempValid: false });
+    const r = coulombRows({ boardPanelSoc: null, phoneCountRow: null, charge, boardIn: null, boardLogged: true, restTempValid: false, firmware: '0.33.0' });
     expect([r.coulombPct, r.coulombSource]).toEqual([null, 'device']);
-    expect(r.coulombQualified!.reason).toBe(boardCountNotShownReason(null, undefined));
+    expect(r.coulombQualified!.reason).toBe(boardCountNotShownReason(null, undefined, '0.33.0'));
     expect(r.coulombQualified!.reason).toMatch(/firmware does not report how its logged count was anchored/);
     expect(r.phoneCount!.pct).toBeNull();
     expect(r.phoneCount!.qualified.reason).toBe(phoneCountNotStartedReason(false));
     expect(r.phoneCount!.qualified.reason).toMatch(/at a temperature that was not measured/);
     expect(JSON.stringify(r)).not.toMatch(/has not rested long enough/);
+  });
+  it('review round 1: with no board read in hand, the firmware is blamed only when it is KNOWN to be older than 0.34.0', () => {
+    for (const fw of ['0.34.0', '0.35.2', null, undefined, 'garbage']) {
+      const r = coulombRows({ boardPanelSoc: null, phoneCountRow: null, charge, boardIn: null, boardLogged: true, restTempValid: null, firmware: fw });
+      expect([fw, r.coulombQualified!.reason]).toEqual([fw, 'no anchor information has been read from this monitor yet, so its logged count cannot be banded']);
+    }
+    for (const fw of ['0.33.0', '0.25.0', '0.22.0']) {
+      expect(boardCountNotShownReason(null, undefined, fw)).toMatch(/firmware does not report how its logged count was anchored.*0\.34\.0 or newer/);
+    }
   });
   it('a 0.34.0+ board refused as the headline: its own refusal; no board count at all: the phone\'s reason, unlabelled', () => {
     const refused = coulombRows({ boardPanelSoc: null, phoneCountRow: null, charge: { ...charge, boardRefused: 'its anchor is too old' }, boardIn: { soc: 0.8 }, boardLogged: true, restTempValid: true });
@@ -269,11 +358,23 @@ describe('D7: a closed park is placed when the reads or the log prove where it l
   });
   it('by the reads: the newest read that saw the same park open dates its start', () => {
     const open = { read_at: end - 2 * H, park_open: 1, park_seconds: L - 2 * H, park_as: -10000 };
-    expect(closedParkSpan(est, [open, est])).toEqual({ fromS: end - L, toS: end });
+    // A log of the quiet stretch only (no drive at its end, so the log route cannot place it): the reads do.
+    const quietOnly = quiet(end - L, end + 600);
+    expect(closedParkSpan(est, [open, est], quietOnly, CHARGING_VOLTS)).toEqual({ fromS: end - L, toS: end });
     // A park that shrank, or a closed read of another park between them, is not the same park.
-    expect(closedParkSpan(est, [{ ...open, park_seconds: L + H }, est])).toBeNull();
-    expect(closedParkSpan(est, [open, { read_at: end, park_open: 0, park_seconds: H, park_as: -1 }, est])).toBeNull();
-    expect(closedParkSpan(est, [{ ...open, park_as: -20000 }, est])).toBeNull();
+    expect(closedParkSpan(est, [{ ...open, park_seconds: L + H }, est], quietOnly, CHARGING_VOLTS)).toBeNull();
+    expect(closedParkSpan(est, [open, { read_at: end, park_open: 0, park_seconds: H, park_as: -1 }, est], quietOnly, CHARGING_VOLTS)).toBeNull();
+    expect(closedParkSpan(est, [{ ...open, park_as: -20000 }, est], quietOnly, CHARGING_VOLTS)).toBeNull();
+  });
+  it('review round 1: the reads place a park only where the log reaches the whole span (no vacuous "no engine row")', () => {
+    const open = { read_at: end - 2 * H, park_open: 1, park_seconds: L - 2 * H, park_as: -10000 };
+    // No log at all, and a log that begins 3 h after the park did: refused, the refusing side.
+    expect(closedParkSpan(est, [open, est])).toBeNull();
+    expect(closedParkSpan(est, [open, est], quiet(end - L + 3 * H, end + 600), CHARGING_VOLTS)).toBeNull();
+    // ... and one that stops 3 h before the park ended.
+    expect(closedParkSpan(est, [open, est], quiet(end - L, end - 3 * H), CHARGING_VOLTS)).toBeNull();
+    // Within the tolerance (the first row 5 min in): placed.
+    expect(closedParkSpan(est, [open, est], quiet(end - L, end + 600), CHARGING_VOLTS)).toEqual({ fromS: end - L, toS: end });
   });
   it('[real data, in-sample regression pin] 733a\'s newest read (17.48 h, closed) is placed by the log; the open-read route cannot place it', () => {
     const fx = loadFixture('441d644f733a_20260929_20261020');
@@ -468,7 +569,8 @@ describe('C.2 item 5 (moved from B5.3, C): a refused zero names every cause the 
     for (const fw of ['0.34.0', '0.35.1', null, 'garbage']) {
       const t = zeroBoardRefusalText(fw, 'refused');
       expect(t).toMatch(/real current through the shunt/);
-      expect(t).toMatch(/temperature reading was not usable at that moment \(missing, held stuck, or more than 5 s old\)/);
+      // Review round 1: the firmware's tempstuck::stampable also requires the reading in range (AdcSense.cpp).
+      expect(t).toMatch(/temperature reading was not usable at that moment \(missing, out of range, held stuck, or more than 5 s old\)/);
       expect(t).toMatch(/Disconnecting the cable does not help with this one/);
     }
   });

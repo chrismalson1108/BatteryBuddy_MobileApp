@@ -2385,7 +2385,7 @@ export async function runAlertPass(): Promise<number> {
       ...holdOpen.filter((k) => open!.includes(k)),
     ]);
   }
-  // B5.4: when the pass last ran, for the Alerts tab's empty state ("No alerts raised", and when it was checked).
+  // B5.4: when the pass last ran, for the Alerts tab's empty state ("No open alerts", and when it was checked).
   useApp.setState({ alertsCheckedAt: Date.now() });
   return raised;
 }

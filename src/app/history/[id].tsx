@@ -250,7 +250,8 @@ export default function HistoryScreen() {
                   <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
                   </Text>
-                  {r && shown.rQ ? <Caption>{TIER_LABEL[shown.rQ.tier]}</Caption> : null}
+                  {!r && !fault && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
+                  {r && shown.rQ ? <Caption style={{ textAlign: 'right' }}>{`${TIER_LABEL[shown.rQ.tier]}${shown.rQ.reason ? `: ${shown.rQ.reason}` : ''}`}</Caption> : null}
                   <Row gap={6}>
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}
                     {haveWave.has(item.seq)

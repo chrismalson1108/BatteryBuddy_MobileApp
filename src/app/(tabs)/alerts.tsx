@@ -45,7 +45,7 @@ export default function AlertsScreen() {
     return (
       <Screen>
         <EmptyState
-          title={showAll ? 'No alerts recorded' : 'No alerts raised'}
+          title={showAll ? 'No alerts recorded' : 'No open alerts'}
           body={showAll ? 'Nothing has been raised yet.' : alertsEmptyBody(alertsCheckedAt, Date.now())}
           action={<Button label={showAll ? 'Show open only' : 'Show acknowledged too'} variant="ghost" onPress={() => setShowAll((v) => !v)} />}
         />

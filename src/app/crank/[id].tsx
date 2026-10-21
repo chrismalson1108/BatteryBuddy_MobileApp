@@ -20,6 +20,7 @@ import { crankRTerms, impliedCcaRange } from '../../domain/bands';
 import { CCA_DERATE } from '../../domain/sohReference';
 import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
+import { crankRRefusal } from '../../domain/crankRRefusal';
 import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords } from '../../domain/history';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
@@ -246,7 +247,12 @@ export default function CrankDetailScreen() {
   // ⚠️ AND NONE FROM A CLIPPED START (review round 5 note), as the archive blanks it (export.rIntExclusions
   // 'current-clipped'): the current is understated, so the R is not a measurement, only an upper bound. Nor
   // from a start whose data-quality marks could not be read (marksFailed): its windows are unknown.
-  const rShown = r && sound && !rExcluded.length && !clipped && !marksFailed ? r : null;
+  // B5.4 review round 1: ONE RULE (crankRRefusal), shared with the vehicle card, the history list and the methods
+  // panels - which also withholds R inside a window that excludes this start's CURRENT (INTERLEAVED): R divides by
+  // the current this screen marks "not a measurement", so it cannot carry a tier either.
+  const rRefusal = crankRRefusal(event, { marksFailed });
+  const rCurrentExcluded = !rExcluded.length && currentExcluded.length > 0;
+  const rShown = r && sound && !rExcluded.length && !clipped && !marksFailed && rRefusal == null ? r : null;
   const r25 = rShown && admitted && tempShown != null ? resistanceAt25C_Cdr(rShown, tempShown) : null;
   const ccaRange = r25 != null ? impliedCcaRange(r25) : null;
   // R in mΩ with its qualifier (crank repeatability and condition; the shunt is unverified: Estimated at best).
@@ -428,7 +434,12 @@ export default function CrankDetailScreen() {
           {marksFailed && !notAStart(event) ? (
             <Caption style={{ marginBottom: space.sm, color: t.watch }}>{MARKS_FAILED_TEXT}</Caption>
           ) : null}
-          {clipped && sound && !rExcluded.length && !notAStart(event) ? (
+          {rCurrentExcluded && sound && !marksFailed && !notAStart(event) ? (
+            <Caption style={{ marginBottom: space.sm, color: t.watch }}>
+              {`No resistance from this start: R divides by the current, and its current is not a measurement inside the ${dqWindowWords(currentExcluded)} window.`}
+            </Caption>
+          ) : null}
+          {clipped && sound && !rExcluded.length && !rCurrentExcluded && !notAStart(event) ? (
             <Caption style={{ marginBottom: space.sm, color: t.watch }}>{CLIPPED_R_TEXT}</Caption>
           ) : null}
           {/* D49: the "± 5 %" stays until the shunt is checked against a reference; the tier says why it is not narrower. */}
@@ -462,6 +473,7 @@ export default function CrankDetailScreen() {
                   ? `${Math.floor(ccaShown.lo / 5) * 5}–${Math.ceil(ccaShown.hi / 5) * 5} CCA (≈ ${Math.round(ccaShown.point / 5) * 5} CCA at the ${CCA_DERATE} rule-of-thumb derate) - ${tierWord(ccaShown.tier)}${ccaShown.coldCapped ? ', as below 21 °C the cold curve was never checked against data' : ', as R is'}`
                   : ccaRange != null ? 'not while the resistance\'s own range is withheld'
                   : rExcluded.length ? 'not from a start whose resistance is excluded'
+                  : rCurrentExcluded ? 'not from a start whose current is not a measurement'
                   : marksFailed ? 'not while this start\'s data-quality marks are unread'
                   : clipped ? 'not from a start whose current was clipped'
                   : tempShown == null ? 'not without a temperature'

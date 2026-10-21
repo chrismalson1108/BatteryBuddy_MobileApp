@@ -104,7 +104,7 @@ async function render(el: React.ReactElement): Promise<string> {
 
 const ROUTES = [
   '../src/app/vehicle/[id]', '../src/app/rest/[id]', '../src/app/crank/[id]', '../src/app/(tabs)/trips',
-  '../src/app/(tabs)/alerts', '../src/app/(tabs)/index', '../src/app/history/[id]',
+  '../src/app/(tabs)/alerts', '../src/app/(tabs)/index', '../src/app/history/[id]', '../src/app/trip/[id]',
 ];
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -238,7 +238,7 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
   const V = () => require('../src/app/vehicle/[id]').default;
   const C = () => require('../src/app/crank/[id]').default;
 
-  it('a start inside an interleaved window: no "39 °C" on the card, and its current (excluded there too) not printed; R with its tier', async () => {
+  it('a start inside an interleaved window: no "39 °C" on the card, its current (excluded there too) not printed, and no R from it', async () => {
     const dev = 'b54crnk00001';
     const { vid, summary } = await addVehicle(dev);
     const at = NOW - 2 * H;
@@ -250,8 +250,23 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     const text = await render(<Vs />);
     expect(text).toMatch(/temperature not a measurement · \d+ ms crank/);
     expect(text).not.toContain('39 °C');
-    // INTERLEAVED excludes current as well as temperature (DQ_POLICY), but not crank R.
-    expect(text).toMatch(/Peak draw — A not a measurement \(interleaved log streams window\) Resistance 5\.\d mΩ Estimated/);
+    // INTERLEAVED excludes current as well as temperature (DQ_POLICY), but not crank R. RE-PINNED (B5.4 review
+    // round 1): R = dV/dI divides by that current, so the card withholds R too and says why (crankRRefusal);
+    // the builder's pin showed "Resistance 5.x mΩ Estimated" beside "not a measurement" - the contradiction.
+    expect(text).toMatch(/Peak draw — A not a measurement \(interleaved log streams window\) Resistance — mΩ current not a measurement \(interleaved log streams window\)/);
+    expect(text).not.toMatch(/Resistance 5\.\d mΩ/);
+    // The crank screen and the history list follow the same rule.
+    setParams({ id: `${dev}:1` });
+    fixtureStore.setState({ transport: null });
+    const Cs = C();
+    const detail = await render(<Cs />);
+    expect(detail).toMatch(/R = ΔV \/ ΔI = 4\.200 V ÷ 800 A = —/);
+    expect(detail).toContain('No resistance from this start: R divides by the current, and its current is not a measurement inside the interleaved log streams window.');
+    expect(detail).toContain('not from a start whose current is not a measurement');
+    setParams({ id: vid });
+    const Hs = require('../src/app/history/[id]').default;
+    const list = await render(<Hs />);
+    expect(list).toMatch(/820 A \(current not a measurement here\) · temperature not a measurement — current not a measurement \(interleaved log streams window\)/);
   });
 
   it('a ground-test start: the card shows no R and no current, and says why; the crank screen marks the current', async () => {
@@ -282,7 +297,7 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     setParams({ id: FIX.vehicleId });
     const Hs = require('../src/app/history/[id]').default;
     const list = await render(<Hs />);
-    expect(list).toMatch(/dipped to 9\.90 V · 560 A 5\.0 mΩ Estimated/);
+    expect(list).toMatch(/dipped to 9\.90 V · 560 A 5\.0 mΩ Estimated: the shunt value has not been checked against a reference/);
   });
 
   it('D10: a "Not a start" fault with NO_START set: no "the starter turned but the engine did not catch"', async () => {
@@ -375,7 +390,8 @@ describe('D5 / D2 / D1-D3 on the vehicle screen', () => {
     expect(text).not.toMatch(/against the rating 100\.0%/);
     expect(text).toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated 4\.90 mΩ/);
     // D6: the card's R and peak current with their tiers on an ordinary start (the fixture's newest, #3).
-    expect(text).toMatch(/Peak draw 560 A Estimated: the shunt value has not been checked against a reference Resistance 5\.0 mΩ Estimated/);
+    // Review round 1: R's hint gives its reason as well as its tier, as the peak current's does.
+    expect(text).toMatch(/Peak draw 560 A Estimated: the shunt value has not been checked against a reference Resistance 5\.0 mΩ Estimated: the shunt value has not been checked against a reference/);
   });
 
   it('D1/D3: the board logged a count and nothing is live - each count\'s true reason, never "has not rested long enough"', async () => {
@@ -440,10 +456,13 @@ describe('D7: a closed park is judged on its own time; D8: the last 14 days are 
 /* ------------------------------------------------------------------ alerts, fleet card */
 
 describe('alerts empty state, and the fleet card\'s charge reason', () => {
-  it('no alert pass yet: "No alerts raised" and "Not checked yet", never "within its normal range"', async () => {
+  it('no alert pass yet: "No open alerts" and "Not checked yet", never "within its normal range"', async () => {
+    // RE-PINNED (B5.4 review round 1): "No alerts raised" was untrue when an alert was raised and then
+    // acknowledged or snoozed - the default list hides those.
     const A = require('../src/app/(tabs)/alerts').default;
     let text = await render(<A />);
-    expect(text).toContain('No alerts raised');
+    expect(text).toContain('No open alerts');
+    expect(text).not.toContain('No alerts raised');
     expect(text).toContain('Not checked yet since the app opened');
     expect(text).not.toContain('within its normal range');
     fixtureStore.setState({ alertsCheckedAt: Date.now() - 5 * 60_000 });
@@ -462,5 +481,105 @@ describe('alerts empty state, and the fleet card\'s charge reason', () => {
     const text = await render(<I />);
     expect(text).toContain('Withheld · the temperature was not measured');
     expect(text).not.toContain('not computed (temperature not measured)');
+  });
+});
+
+/* ------------------------------------------------------------------ B5.4 review round 1 */
+
+describe('review round 1: the methods panels refuse the resistance the crank card refuses; Arrhenius visible (D14)', () => {
+  const V = () => require('../src/app/vehicle/[id]').default;
+  /** The SoH panel through the end of the temperature panel. */
+  const panels = (text: string) => {
+    const a = text.indexOf('State of health ');
+    const b = text.indexOf('so no curve is applied to it.');
+    expect(a).toBeGreaterThanOrEqual(0);
+    expect(b).toBeGreaterThan(a);
+    return text.slice(a, b);
+  };
+  const TIER_WORD = /\b(Confirmed|Good|Estimated|Rough)\b/;
+
+  it('the newest crank inside the ground test: no tier word in either panel, every mΩ withheld with the window', async () => {
+    const dev = 'b54meth00001';
+    const { vid, summary } = await addVehicle(dev);
+    const at = NOW - 3 * H;
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [crankAt(1, at, { tempC: 22 })] as any);
+    await DB.upsertAnnotation(owner(dev, 'GROUND_TEST', at - 3600, at + 3600));
+    only(summary);
+    setParams({ id: vid });
+    const Vs = V();
+    const text = await render(<Vs />);
+    const p = panels(text);
+    expect(p).not.toMatch(TIER_WORD);
+    expect(p).toContain('Temperature normalisation');
+    expect(p).toContain('Not shown: this start falls in a window excluded for crank resistance (ground test)');
+    expect(p).toContain('Not shown: this start\'s resistance is not a measurement (ground test window)');
+    expect(p).not.toMatch(/CDR piecewise gains · Estimated/);
+    expect(text).toContain('The newest crank\'s resistance is not a measurement (ground test window), so no curve is applied to it.');
+  });
+
+  it('the newest crank NO_START: no tier word in either panel, beside a card that says "no start"', async () => {
+    const dev = 'b54meth00002';
+    const { vid, summary } = await addVehicle(dev);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [crankAt(1, NOW - 3 * H, { tempC: 30, flags: CFlag.TEMP_VALID | CFlag.NO_START })] as any);
+    only(summary);
+    setParams({ id: vid });
+    const Vs = V();
+    const text = await render(<Vs />);
+    expect(text).toMatch(/Resistance — mΩ no start/);
+    const p = panels(text);
+    expect(p).not.toMatch(TIER_WORD);
+    expect(p).not.toMatch(/≈?\d+% · Rough/);
+    expect(p).toContain('Not shown: this start\'s resistance is not a measurement (no start)');
+    expect(p).not.toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated/);
+  });
+
+  it('control and D14: a sound newest crank keeps its tiers, and Arrhenius is shown Rough in both panels', async () => {
+    const dev = 'b54meth00003';
+    const { vid, summary } = await addVehicle(dev);
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [crankAt(1, NOW - 3 * H, { tempC: 30 })] as any);
+    only(summary);
+    setParams({ id: vid });
+    const Vs = V();
+    const text = await render(<Vs />);
+    expect(text).toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated 5\.25 mΩ/);
+    expect(text).toMatch(/Same ratio, Arrhenius \(beta 1500 K\) - rejected by this battery's data · Rough ≈\d+%/);
+    expect(text).toMatch(/Arrhenius \(beta 1500 K\) - rejected by this battery's data · Rough \d+\.\d{2} mΩ/);
+    expect(text).not.toContain('the temperature panel sets the two curves side by side');
+    expect(text).toContain('The further from 25 °C, the more the two curves disagree.');
+  });
+});
+
+describe('review round 1 (D9 class): the trip detail\'s alternator floor never uses a stuck temperature', () => {
+  const T = () => require('../src/app/trip/[id]').default;
+  const driveRows = (t0: number, temp: (s: number) => number): Row[] => {
+    const rows: Row[] = [];
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: t0 + s, volts: 13.22, amps: 0.1, tempC: temp(s), soc: null });
+    for (let s = 60; s <= 2 * H; s += 60) rows.push({ epochS: t0 + 20 * 60 + s, volts: 12.6, amps: -0.04, tempC: temp(s), soc: null });
+    return rows;
+  };
+  it('a stuck 39 °C: the 25 °C floor and no "(the floor for 39 °C)"', async () => {
+    const dev = 'b54trpd00001';
+    const { summary } = await addVehicle(dev);
+    const t0 = NOW - 6 * H;
+    await DB.insertSamples(dev, driveRows(t0, () => 39) as any);
+    await DB.upsertAnnotation(owner(dev, 'TEMP_FROZEN', t0 - 4 * H, null));
+    only(summary);
+    setParams({ id: `${dev}:${t0}` });
+    const Tr = T();
+    const text = await render(<Tr />);
+    expect(text).toContain('Alternator, average');
+    expect(text).toMatch(/The alternator averaged below 13\.50 V/);
+    expect(text).not.toContain('the floor for 39 °C');
+  });
+  it('control: a working sensor near 39 °C keeps its allowance and says so', async () => {
+    const dev = 'b54trpd00002';
+    const { summary } = await addVehicle(dev);
+    const t0 = NOW - 6 * H;
+    await DB.insertSamples(dev, driveRows(t0, (s) => working(39, s)) as any);
+    only(summary);
+    setParams({ id: `${dev}:${t0}` });
+    const Tr = T();
+    const text = await render(<Tr />);
+    expect(text).toMatch(/The alternator averaged below 13\.2\d V \(the floor for 39 °C\)/);
   });
 });
