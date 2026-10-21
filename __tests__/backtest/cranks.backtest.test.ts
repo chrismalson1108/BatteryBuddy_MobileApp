@@ -19,7 +19,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { loadFixture } from '../../test-support/backtest/load';
-import { assertMetric, metric } from '../../test-support/backtest/registry';
+import { assertMetric, metric, metricNA } from '../../test-support/backtest/registry';
 import { recordNeedsNewData, recordNote } from '../../test-support/backtest/report';
 import {
   B22_ACCEPTANCE, R_FAULT_KINDS, TEMP_BANDS, TIME_FAULT_KINDS, appSegment, backToBackPairs, crankAnchorsOf, crankVerdicts, cvPct, gateTally,
@@ -195,8 +195,16 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
     expect(provisionalSoh(input, soh)).toBeNull();
   });
 
-  it('the export derives no resistance from them; the board\'s raw r_int still prints on two paths (recorded, one-way bound)', () => {
+  it('the export derives no resistance from them; the board\'s raw r_int is flagged on both paths (B4.5: refusal held)', () => {
     const device = fx.header.device;
+    // B4.5 (the B2.2 hand-off): the app's own seeded annotations for this device, on the board clock, as a
+    // phone holds them - through adapters, because main 5fb267f has no src/domain/dataQuality (C21).
+    type Ann = { device_id: string };
+    const known = exported<readonly Ann[]>('src/domain/dataQuality', 'KNOWN_ANNOTATIONS') ?? [];
+    const toRow = exported<(a: Ann, nowS: number) => unknown>('src/domain/dataQuality', 'knownAnnotationRow');
+    const anns = toRow ? known.filter((a) => a.device_id === device).map((a) => toRow(a, 0)) : [];
+    /** Present on a B4.5 checkout: the export flags the board's r_int (absent on main: n/a, C21). */
+    const b45 = exported<number>('src/domain/exportBuilder', 'EXPORT_FORMAT_VERSION') != null;
     const input: ExportInput = {
       generatedAt: new Date('2026-10-20T00:00:00Z'), appVersion: 'backtest',
       vehicles: [{ id: 'v', name: 'backtest', make: null, model: null, year: null, vin: null, plate: null, archived_at: null }],
@@ -206,7 +214,8 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
       devices: [{ device_id: device, vehicle_id: 'v', firmware: null, transport: 'ble' }],
       cranks: { [device]: vs.map((v) => ({ ...v.app, batteryId: v.crank.batteryId })) },
       waveforms: {}, ocv: {}, samples: {}, rollups: {}, estimator: {}, alerts: [],
-    };
+      ...(b45 ? { annotations: { [device]: anns } } : {}),
+    } as ExportInput;
     const entries = buildExport({ ...DEFAULT_SELECTION, kinds: ['cranks'] }, input);
     const csv = new TextDecoder().decode(entries.find((e) => e.name.startsWith('cranks/'))!.data).split('\n');
     const head = csv[0].split(',');
@@ -218,30 +227,66 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
     for (const s of GROUND_TEST_SEQS) expect(derived.map((i) => bySeq(s)[i])).toEqual(['', '', '']);
     // The frozen cranks get no normalised value either (no temperature, no normalisation).
     for (const s of FROZEN_SEQS) expect(derived.slice(0, 2).map((i) => bySeq(s)[i])).toEqual(['', '']);
-    // ⚠️ THE PLAN'S REFUSAL PIN "#79-84 HAVE NO R IN THE EXPORT" DOES NOT HOLD TODAY. Two export paths still
-    // print the board's stored r_int for 5 of the six (#80's is null), with no data-quality flag beside it:
+    // ⚠️ THE PLAN'S REFUSAL PIN "#79-84 HAVE NO R IN THE EXPORT" (B2.2 recorded it NOT holding: two paths
+    // printed the board's stored r_int for 5 of the six, #80's being null, with no flag beside it):
     //   1. src/domain/exportBuilder.ts, the archive's cranks CSV, column r_int_ohm_RAW;
     //   2. src/lib/export.ts buildCrankCsv, the per-crank CSV header line '# r_int_mohm'.
-    // Neither file is B2.2's: B4.5 flags or blanks them. So the count is recorded as a metric with a == 0 bar
-    // (the report shows it failing) and bounded ONE WAY here, so B4.5's fix cannot break this test.
+    // B4.5 FLAGS path 1 (the raw record is kept; r_int_raw_excluded names the reasons and dq_flags carries
+    // the GROUND_TEST bit) and BLANKS path 2 (the value moves to '# r_int_mohm_excluded' with the reasons).
+    // An UNFLAGGED cell is one a reader could take as a measurement: path 1 a non-empty r_int_ohm_RAW with
+    // an empty r_int_raw_excluded or no GROUND_TEST bit; path 2 a non-blank '# r_int_mohm'. The refusal
+    // holds when there are none (supersedes B2.2's one-way <= 5 bound, which recorded the defect).
+    const GROUND_TEST_BIT = 256;
     const raw = GROUND_TEST_SEQS.filter((s) => bySeq(s)[col('r_int_ohm_RAW')] !== '');
+    const unflaggedRaw = raw.filter((s) => {
+      const r = bySeq(s);
+      const ex = col('r_int_raw_excluded') >= 0 ? r[col('r_int_raw_excluded')] : '';
+      const dq = col('dq_flags') >= 0 ? Number(r[col('dq_flags')]) : 0;
+      return ex === '' || (dq & GROUND_TEST_BIT) === 0;
+    });
     const perCrank = six.filter((v) => {
-      const line = buildCrankCsv(v.app, [], 'backtest').split('\n').find((l) => l.startsWith('# r_int_mohm,'))!;
+      const line = (buildCrankCsv as (...a: unknown[]) => string)(v.app, [], 'backtest', { annotations: anns, deviceId: device })
+        .split('\n').find((l) => l.startsWith('# r_int_mohm,'))!;
       return line !== '# r_int_mohm,';
     }).map((v) => v.seq);
-    const either = GROUND_TEST_SEQS.filter((s) => raw.includes(s) || perCrank.includes(s));
-    const m = metric('crank.groundTestExportRCells', {
-      algorithm: 'crank', unit: 'cranks with an R cell', value: either.length, n: six.length, direction: 'lower-is-better',
-      inSample: true, role: 'count', threshold: { op: '==', value: 0 }, baselineKey: 'crank.groundTestExportRCells', fixture: F733,
-      note: 'Plan B2.2 refusal "#79-84 have no R in the export" - NOT held today: exportBuilder r_int_ohm_RAW and lib/export buildCrankCsv "# r_int_mohm" print the board r_int. B4.5 fixes.',
-    });
+    // 3. src/domain/exportBuilder.ts graphs/<stem>-crank-<seq>.svg (B4.5 review round 2: the chart printed
+    //    the board's r_int and its CCA estimate bare). Unflagged = a value cell for either that starts with a
+    //    digit. The trace is a PLACEHOLDER (the fixture holds no waveforms): the value block is the record's.
+    //    Main 5fb267f is n/a (C21), so the chart is only built on a B4.5 checkout.
+    const svgUnflagged = !b45 ? [] : (() => {
+      const pts = [{ tMs: 0, volts: 12.6, amps: 0 }, { tMs: 40, volts: 9, amps: -400 }];
+      const g = buildExport({ ...DEFAULT_SELECTION, kinds: ['graphs'], crankSeqs: [...GROUND_TEST_SEQS] },
+        { ...input, waveforms: { [device]: GROUND_TEST_SEQS.map((seq) => ({ seq, points: pts })) } });
+      return GROUND_TEST_SEQS.filter((s) => {
+        const e = g.find((x) => x.name.endsWith(`-crank-${s}.svg`));
+        if (!e) return true; // a chart that was not written cannot be shown to hold the refusal
+        const t = [...new TextDecoder().decode(e.data).matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+        const val = (label: string) => t[t.indexOf(label) + 1] ?? '';
+        return /^\d/.test(val('Internal resistance (as measured)')) || /^\d/.test(val('Cranking amps (device estimate)'));
+      });
+    })();
+    const either = GROUND_TEST_SEQS.filter((s) => unflaggedRaw.includes(s) || perCrank.includes(s) || svgUnflagged.includes(s));
+    const spec = {
+      algorithm: 'crank', unit: 'cranks with an unflagged R cell', direction: 'lower-is-better' as const,
+      inSample: true, role: 'refusal' as const, threshold: { op: '==' as const, value: 0 }, baselineKey: 'crank.groundTestExportRCells', fixture: F733,
+      note: 'Plan B2.2 refusal "#79-84 have no R in the export": B4.5 flags exportBuilder r_int_ohm_RAW (r_int_raw_excluded + dq_flags GROUND_TEST), blanks lib/export buildCrankCsv "# r_int_mohm" (value moved to "# r_int_mohm_excluded") and prints no r_int or device CCA on graphs/*-crank-<seq>.svg (the reasons instead).',
+    };
+    // main 5fb267f (C21 baseline mode) has no flag: recorded n/a there, never a claim either way. One
+    // registration site, so the id stays a single literal (harnessCore: metric ids are unique).
+    const register = b45 ? metric : (id: string, x: typeof spec) => metricNA(id, x);
+    const m = register('crank.groundTestExportRCells', { ...spec, value: either.length, n: six.length, held: either.length === 0 });
+    if (!b45) return;
     recordNote({
       id: 'crank.groundTestRawExportCells', algorithm: 'crank',
-      text: `Plan B2.2 refusal "#79-84 have no R in the export" does NOT hold: ${raw.length} of #79-84 carry the board's r_int in exportBuilder r_int_ohm_RAW (#${raw.join(', #')}) and ${perCrank.length} in lib/export buildCrankCsv '# r_int_mohm' (#${perCrank.join(', #')}). The derived columns are blank. B4.5 should flag or blank both (dq_flags).`,
+      text: `Plan B2.2 refusal "#79-84 have no R in the export": ${raw.length} of #79-84 keep the board's r_int in exportBuilder r_int_ohm_RAW (#${raw.join(', #')}), each flagged (r_int_raw_excluded, dq_flags GROUND_TEST); ${unflaggedRaw.length} unflagged; ${perCrank.length} in lib/export buildCrankCsv '# r_int_mohm'; ${svgUnflagged.length} with an r_int or device CCA printed on graphs/*-crank-<seq>.svg. The derived columns are blank.`,
     });
-    expect(raw.length).toBeLessThanOrEqual(5);
-    expect(perCrank.length).toBeLessThanOrEqual(5);
-    expect(assertMetric(m)).toBeLessThanOrEqual(5);
+    // Every one of the five recorded values is still in the archive, flagged (raw kept as recorded).
+    expect(raw).toEqual([79, 81, 82, 83, 84]);
+    for (const s of raw) expect(bySeq(s)[col('r_int_raw_excluded')].split(';')).toEqual(expect.arrayContaining(['not-a-start', 'GROUND_TEST']));
+    expect(unflaggedRaw).toEqual([]);
+    expect(perCrank).toEqual([]);
+    expect(svgUnflagged).toEqual([]);
+    expect(assertMetric(m)).toBe(0);
   });
 });
 
