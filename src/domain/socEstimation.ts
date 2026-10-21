@@ -309,6 +309,18 @@ export interface SocStepInput {
    * the sensor stopped - not this connection's first frame (B1.6 review).
    */
   invalidSinceS?: number | null;
+  /**
+   * The caller has NOT YET JUDGED whether tempC is a measurement (B1.6 review
+   * round 2: the store between a connect and its first sync's samples, when
+   * the live gate has only seen the phone's pre-sync log - which in the
+   * morning flow stops at last night's drive and cannot show a freeze that
+   * began during the rest). true: no OCV pull and no re-anchor, as for
+   * tempValid false, but the state's temperature fields carry over unchanged
+   * rather than claiming either verdict. A frame already known invalid
+   * (tempValid false) is invalid whatever this says. Integration is identical
+   * either way (capacity factor 1.0).
+   */
+  holdCorrection?: boolean;
 }
 
 /**
@@ -330,7 +342,10 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   const tempInvalidSinceS = tempValid ? null
     : (carried != null || given != null ? Math.min(carried ?? Infinity, given ?? Infinity)
       : (fin(x.nowS) ? x.nowS : null));
-  const tempFields = { tempValid, tempInvalidSinceS };
+  const hold = x.holdCorrection === true;
+  const tempFields = hold && tempValid
+    ? { tempValid: s.tempValid, tempInvalidSinceS: s.tempInvalidSinceS }
+    : { tempValid, tempInvalidSinceS };
 
   // --- rest tracking -------------------------------------------------
   // Resting means the engine is off AND nothing is moving in or out. Either
@@ -363,7 +378,8 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   // --- OCV correction -------------------------------------------------
   // Only at a measured temperature: with tempValid false there is no pull and
   // no re-anchor, however long the battery has been quiet.
-  const rc = tempValid ? restConfidence(restedSeconds) : 0;
+  // Nor while the caller has not yet judged it (holdCorrection).
+  const rc = tempValid && !hold ? restConfidence(restedSeconds) : 0;
   if (rc > 0 && quiet) {
     const ocvSoc = socFromOcv(volts, chemistry, tempC);
     // Blend gain: how fast we pull toward OCV. Scaled by rest confidence and by

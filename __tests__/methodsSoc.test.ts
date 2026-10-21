@@ -13,8 +13,11 @@ const by = (rs: ReturnType<typeof sohMethods>, id: string) => rs.find((r) => r.i
 
 describe('state of charge', () => {
   const soc = (over: Partial<Parameters<typeof socMethods>[0]>) => socMethods({
-    coulombPct: null, coulombSource: null, restedOcv: null, restedOcvTempC: null,
-    liveVolts: null, liveTempC: null, chemistry: Chemistry.Flooded, ...over,
+    // The validity verdicts default to "a measurement": every test below that
+    // is about something else uses a measured temperature (B1.6 review round 2
+    // made both fields required).
+    coulombPct: null, coulombSource: null, restedOcv: null, restedOcvTempC: null, restedOcvTempValid: true,
+    liveVolts: null, liveTempC: null, liveTempValid: true, chemistry: Chemistry.Flooded, ...over,
   });
   test('rested voltage maps per the BCI curve for the chemistry, 25 C-corrected', () => {
     // RE-PINNED 2026-10-01 (D1): this asserted 12.31 V -> 50 % on the CDR's
@@ -49,6 +52,27 @@ describe('state of charge', () => {
     // The CDR line uses no temperature at all, so it is unchanged.
     expect(by(r as any, 'ocv-cdr-line').value).not.toBeNull();
     expect(by(soc({ restedOcv: 12.45, restedOcvTempC: 25 }) as any, 'ocv').value).toBeCloseTo(75, 1);
+  });
+  test('B1.6 review round 2: a STUCK temperature - finite, but not a measurement - gives null rows with the reason', () => {
+    // 733a's 10-19 12-hour reading: 12.55 V at a frozen 19.625 C. Fed as the
+    // vehicle screen fed it (tempValid hard-coded true) this printed 88.4 %.
+    const measured = soc({ restedOcv: 12.55, restedOcvTempC: 19.625, liveVolts: 12.55, liveTempC: 19.625 });
+    expect(by(measured as any, 'ocv').value).toBeCloseTo(88.4, 0);
+    expect(by(measured as any, 'terminal').value).toBeCloseTo(88.4, 0);
+    const stuck = soc({
+      restedOcv: 12.55, restedOcvTempC: 19.625, restedOcvTempValid: false,
+      liveVolts: 12.55, liveTempC: 19.625, liveTempValid: false,
+    });
+    expect(by(stuck as any, 'ocv').value).toBeNull();
+    expect(by(stuck as any, 'ocv').caveat).toMatch(/temperature was not measured/);
+    expect(by(stuck as any, 'terminal').value).toBeNull();
+    expect(by(stuck as any, 'terminal').caveat).toMatch(/temperature is not being measured/);
+    // Each verdict gates only its own row.
+    const restOnly = soc({ restedOcv: 12.55, restedOcvTempC: 19.625, restedOcvTempValid: false, liveVolts: 12.55, liveTempC: 19.625 });
+    expect(by(restOnly as any, 'ocv').value).toBeNull();
+    expect(by(restOnly as any, 'terminal').value).not.toBeNull();
+    // The superseded CDR line uses no temperature, and says so in its own label.
+    expect(by(stuck as any, 'ocv-cdr-line').value).not.toBeNull();
   });
   test('missing inputs give null, not a fallback', () => {
     const r = soc({});

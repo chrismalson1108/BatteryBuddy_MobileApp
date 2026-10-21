@@ -352,6 +352,23 @@ async function rowSeedTemp(deviceId: string, row: { epoch_s: number; temp_c: num
  */
 const seedRecheck = new Map<string, { epochS: number; tempC: number | null; tempStuck: boolean }>();
 
+/**
+ * ⚠️ AND UNTIL THAT SYNC, THE LIVE GATE HAS NOT JUDGED ANYTHING (B1.6 review
+ * round 2). The gate computed at connect reads the same pre-sync log, so it
+ * says "valid" through a freeze it cannot see - and a seed carries the
+ * board's rested_s (43,200 s for its 12-hour reading), so the FIRST quiet
+ * frame after connect hard re-anchored at that frame's stuck temperature,
+ * twice a second, while the sync was still fetching the night; recheckSeed
+ * then read the fresh anchor as "re-anchored since, at a measured
+ * temperature" and kept it. So from connect until the first sync of THIS
+ * connection has landed its samples, re-judged the gate and re-judged the
+ * seed, frames step with holdCorrection: counted, no OCV pull, no re-anchor,
+ * no live OCV row. Keyed by the transport, so a sync left over from an
+ * earlier connection cannot clear it. A sync that never completes leaves it
+ * held - no anchor, the safe direction.
+ */
+const gateUnjudged = new Map<string, unknown>();
+
 /** How far the live anchor may have drifted from the seed's epoch and still be that seed (stepSoc counts dt, not the wall clock). */
 const SEED_RECHECK_SLACK_S = 300;
 
@@ -365,7 +382,9 @@ async function recheckSeed(deviceId: string, get: () => AppState, set: (p: Parti
   const cur = get().liveSoc;
   if (!cur || !cur.anchored) return;
   const anchorS = Math.floor(Date.now() / 1000) - cur.secondsSinceAnchor;
-  if (Math.abs(anchorS - r.epochS) > SEED_RECHECK_SLACK_S) return;   // re-anchored since, at a measured temperature
+  // Re-anchored since: frames are held until after this runs (gateUnjudged),
+  // so within this connection that cannot happen; kept as a guard.
+  if (Math.abs(anchorS - r.epochS) > SEED_RECHECK_SLACK_S) return;
   const revoked: SocState = { ...cur, anchored: false, confidence: Math.min(cur.confidence, 0.2) };
   set({ liveSoc: revoked });
   try { await DB.saveSocState(deviceId, revoked); } catch { /* the live state is already corrected */ }
@@ -1264,6 +1283,8 @@ export const useApp = create<AppState>((set, get) => ({
       } catch { /* never let the evidence-gathering lose the measurements */ }
       // The connect seed, judged again on the log that now ends in it.
       await recheckSeed(activeDeviceId, get, set);
+      // The gate has now judged a log that reaches the present: frames may correct again.
+      if (gateUnjudged.get(activeDeviceId) === transport) gateUnjudged.delete(activeDeviceId);
       // ⚠️ ONLY NOW is the reboot handled: its refetch has landed. A throw
       // above leaves the mark where it was and the next attempt reaches back
       // again, which is the whole point of keeping it apart from the row.
@@ -1643,6 +1664,9 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     } else if (seeded && seeded === fallbackSeed && fallbackRow) {
       seedRecheck.set(info.deviceId, { epochS: fallbackRow.epoch_s, tempC: fallbackRow.temp_c, tempStuck: false });
     }
+    // No correction until this connection's first sync has judged the
+    // temperature on the log that reaches the present (gateUnjudged).
+    gateUnjudged.set(info.deviceId, transport);
     // Same synchronous block as the install: from here a drop belongs to the
     // handler, not to this attempt's catch.
     installed = true;
@@ -1788,6 +1812,9 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     const gateHere = tempGate.deviceId === info.deviceId ? tempGate.valid : true;
     const tempValid = t.tempC != null && Number.isFinite(t.tempC)
       && boardTempStuck.get(info.deviceId) !== true && gateHere;
+    // ...and has the gate judged a log that reaches the present yet? Not
+    // between connect and this connection's first sync (gateUnjudged).
+    const gateJudged = !gateUnjudged.has(info.deviceId);
 
     /* ---- one chemistry, resolved once, refused if unknown ----------------- *
      * ⚠️ THIS WAS THE ONE CHEMISTRY CAST LEFT UNGUARDED. The live-OCV row below
@@ -1818,6 +1845,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       // When the gate closed, if it knows: the label then names when the
       // sensor stopped, not this connection's first frame (B1.6 review).
       invalidSinceS: tempGate.deviceId === info.deviceId && !tempGate.valid ? tempGate.sinceS : null,
+      holdCorrection: !gateJudged,
       nowS: Math.floor(now / 1000),
       dtSeconds: dt,
       chemistry: chem,
@@ -1863,12 +1891,12 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // a row with no curve to compute from was already refused with the step.
     // ⚠️ AND NO ROW AT A TEMPERATURE THAT IS NOT A MEASUREMENT (plan B1.6):
     // shouldRecordLiveOcv refuses it, so the `tempC ?? 25` this used is gone.
-    if (shouldRecordLiveOcv(next.restedSeconds, t.flags, tempValid)) {
+    if (shouldRecordLiveOcv(next.restedSeconds, t.flags, tempValid && gateJudged)) {
       void DB.recordOcv(info.deviceId, {
         epochS: Math.floor(now / 1000),
         volts: t.volts,
         tempC: t.tempC,
-        soc: socFromOcvChecked(t.volts, chem, t.tempC, tempValid),
+        soc: socFromOcvChecked(t.volts, chem, t.tempC, tempValid && gateJudged),
         restedS: Math.round(next.restedSeconds),
         // Which curve produced `soc` - the BCI table of cross:X-01. A stored
         // soc is never recomputed, so the row says how it was made.

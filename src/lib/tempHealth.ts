@@ -72,6 +72,21 @@ async function judge(deviceId: string, probes: Probe[]): Promise<Map<string, boo
       .filter((h) => h.hour_s <= to)
       .map((h) => ({ hour_s: h.hour_s, temp_avg: h.temp_avg, v_max: h.v_max, n: h.n }))
       .sort((a, b) => a.hour_s - b.hour_s);
+    // ⚠️ THE PARKED RULE TOO, NOT ONLY THE ENGINE RULE (B1.6 review round 2).
+    // This judged with frozenRunAround / frozenHoursAround alone, so a stored
+    // resting reading inside a parked freeze (11.5 h at one value, no engine)
+    // kept its history dot on a phone whose detectors had not run - while
+    // tempValidAt refused the same reading and sync stored its soc null.
+    // frozenRuns (both rules) once over the whole log read, then each probe as
+    // ocvTempValid tests it. The hourly fallback (raw pruned after 14 days)
+    // keeps the engine rule only: with no engine, a working sensor dithering
+    // one LSB in a stable garage averages the same to a hundredth hour after
+    // hour, so "identical hourly averages" is not evidence of a freeze there.
+    // Readings that old are refused by their TEMP_FROZEN annotation, written
+    // while the raw rows still existed (cloud pull today; B4.6 phone-side). The
+    // 733a crank set refused is unchanged (#85-95): no natural run there is
+    // longer than 16 min (data review; frozenRuns.test.ts pins the set).
+    const runs = frozenRuns(rows);
     const rawEnd = rows.length ? rows[rows.length - 1].epoch_s : -Infinity;
     const rollEnd = hours.length ? hours[hours.length - 1].hour_s + 3600 : -Infinity;
     for (const p of open) {
@@ -84,7 +99,9 @@ async function judge(deviceId: string, probes: Probe[]): Promise<Map<string, boo
         i > 0 ? Math.abs(slice[i - 1].epoch_s - p.epochS) : Infinity,
       );
       const raw = nearest <= RAW_COVERS_S;
-      const run = raw ? frozenRunAround(slice, p.epochS, p.tempC) : frozenHoursAround(hours, p.epochS, p.tempC);
+      const run = raw
+        ? frozenRunAround(slice, p.epochS, p.tempC) ?? (ocvTempValid({ tempC: p.tempC, atS: p.epochS, runs }).valid ? null : true)
+        : frozenHoursAround(hours, p.epochS, p.tempC);
       if (run) {
         verdicts.set(p.key, true);
         out.set(p.key, true);

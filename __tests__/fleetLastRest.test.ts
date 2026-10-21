@@ -233,7 +233,12 @@ test('R2: two hours after a drive the last rest is the settled one before it, no
  * before the key went on; that reading must count.
  */
 describe('R3: a morning crank counts through the settled reading the log holds just before it', () => {
-  async function seed(withLog: boolean) {
+  // ⚠️ A WORKING SENSOR: one LSB every 10 min through the night (B1.6 review
+  // round 2). This held a flat 25.00 C for 10 h, which by the parked rule
+  // (3 h at one value) is a stuck sensor, and the crank at that value is now
+  // refused as temp-frozen on a phone with no annotations too. The flat night
+  // is kept below as its own refusal test.
+  async function seed(withLog: boolean, flatNight = false) {
     const vid = await h.DB.createVehicle({ name: 'Car' });
     const bid = await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_cca: 625 });
     await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
@@ -243,7 +248,8 @@ describe('R3: a morning crank counts through the settled reading the log holds j
       const off = at - 10 * 3600;
       for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: off - 20 * 60 + s, volts: 14.1, amps: 15, tempC: 30, soc: null });
       for (let s = 10; at - (off + s) > 120; s += s < 70 * 60 ? 10 : 60) {
-        rows.push({ epochS: off + s, volts: +(12.55 + 0.08 * Math.exp(-s / 1800)).toFixed(4), amps: -0.03, tempC: 25, soc: null });
+        const tempC = flatNight ? 25 : 25 + (Math.floor(s / 600) % 2) * 0.0625;
+        rows.push({ epochS: off + s, volts: +(12.55 + 0.08 * Math.exp(-s / 1800)).toFixed(4), amps: -0.03, tempC, soc: null });
       }
       // The door and the key: 2.5 A for the last two minutes.
       for (let s = 110; s >= 10; s -= 10) rows.push({ epochS: at - s, volts: 12.42, amps: -2.5, tempC: 25, soc: null });
@@ -267,5 +273,14 @@ describe('R3: a morning crank counts through the settled reading the log holds j
   test('control: without the log the same crank is refused under 70 %', async () => {
     await seed(false);
     expect(h.useApp.getState().fleet[0].soh?.cranksUsable).toBe(0);
+  });
+
+  test('B1.6 review round 2: the same night at a flat 25.00 C for 10 h (parked rule, no annotation) refuses the crank as temp-frozen', async () => {
+    const { at } = await seed(true, true);
+    expect(h.useApp.getState().fleet[0].soh?.cranksUsable).toBe(0);
+    const { markFrozenTemps } = require('../src/lib/tempHealth');
+    const [c] = await markFrozenTemps(FAKE_DEVICE_ID, await h.DB.listCranks(FAKE_DEVICE_ID, 10, null));
+    expect(c.epochS).toBe(at);
+    expect(c.tempFrozen).toBe(true);
   });
 });

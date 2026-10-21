@@ -196,12 +196,51 @@ describe('the rules, on synthetic runs', () => {
   test('an open run stays open; a closed one closes at its last frozen row', () => {
     const open = run(4);
     expect(frozenRuns(open)[0].open).toBe(true);
-    const closed = bracket(run(4));
+    // B1.6 review round 2: closed takes TWO moved rows in a row (the detector's
+    // closingCandidates rule). This asserted a close on bracket()'s ONE trailing
+    // moved row, which is exactly the single-row close the review found; the
+    // close is now asserted on two, and one trailing row is asserted open below.
+    const end = T0 + 4 * 3600;
+    const closed = [...run(4), { epoch_s: end + 60, temp_c: 21.5, volts: 12.6 }, { epoch_s: end + 120, temp_c: 21.5625, volts: 12.6 }];
     expect(frozenRuns(closed)[0].open).toBe(false);
-    expect(frozenRuns(closed)[0].toS).toBe(T0 + 4 * 3600);
+    expect(frozenRuns(closed)[0].toS).toBe(end);
+    // One moved row at the end of the log (bracket's trailing row, or a garbage
+    // newest read that judgedRows cannot test as a spike): still open.
+    expect(frozenRuns(bracket(run(4)))[0].open).toBe(true);
+    expect(frozenRuns([...run(4), { epoch_s: end + 60, temp_c: 41.25, volts: 12.6 }])[0].open).toBe(true);
     // Trailing rows with no temperature do not close it.
     const tail = [...run(4), { epoch_s: T0 + 5 * 3600, temp_c: null, volts: 12.6 }];
     expect(frozenRuns(tail)[0].open).toBe(true);
+  });
+
+  test('B1.6 review round 2: one stray row does not close a qualified run; two in a row do; qualification itself is unchanged', () => {
+    // The review's case: 250 min at 19.63, one 19.69, then 50 min at 19.63.
+    const at = (i: number, temp_c: number | null): TempRow => ({ epoch_s: T0 + i * 60, temp_c, volts: 12.6 });
+    const xs: TempRow[] = [];
+    for (let i = 0; i <= 250; i++) xs.push(at(i, 19.63));
+    xs.push(at(251, 19.69));
+    for (let i = 252; i <= 302; i++) xs.push(at(i, 19.63));
+    const r = frozenRuns(xs);
+    expect(r).toHaveLength(1);
+    // One interval, still open, running through the stray row to the newest one.
+    expect(r[0]).toEqual(expect.objectContaining({ fromS: T0, toS: T0 + 302 * 60, rule: 'parked', open: true }));
+    // So a reading in the 50 minutes after the stray row is still refused.
+    expect(ocvTempValid({ tempC: 19.63, atS: T0 + 280 * 60, rows: xs })).toEqual({ valid: false, reason: 'frozen-parked' });
+    // Two moved rows in a row then close it, at the last row still at the value.
+    const recovered = [...xs, at(303, 20.0), at(304, 20.5), at(305, 21.0)];
+    expect(frozenRuns(recovered)[0]).toEqual(expect.objectContaining({ toS: T0 + 302 * 60, open: false }));
+    expect(ocvTempValid({ tempC: 21.0, atS: T0 + 305 * 60, rows: recovered }).valid).toBe(true);
+    // Qualification is on the contiguous rows, exactly as before: 2 h + one
+    // stray row + 2 h is two runs of 2 h, neither qualifies (a working sensor
+    // is never joined into a freeze), and a 1-LSB dither never forms a run.
+    const halves: TempRow[] = [];
+    for (let i = 0; i <= 120; i++) halves.push(at(i, 20));
+    halves.push(at(121, 20.0625));
+    for (let i = 122; i <= 242; i++) halves.push(at(i, 20));
+    halves.push(at(243, 21.5), at(244, 21.5625));
+    expect(frozenRuns(halves)).toEqual([]);
+    const dither = Array.from({ length: 12 * 60 }, (_, i) => at(i, 20 + (i % 2) * 0.0625));
+    expect(frozenRuns(dither)).toEqual([]);
   });
 
   test('200 synthetic 3-hour freezes with 10 min or more of engine: 100 % detected', () => {
@@ -341,6 +380,16 @@ describe('detectFrozen as a detector (lib/dq)', () => {
     expect(detectFrozen(base(rows(T0, 60, (i) => (i === 30 ? 19.69 : 19.63)), open))).toEqual([]);
     // A single moved row at the newest end: waits for the next sync.
     expect(detectFrozen(base(rows(T0, 60, (i) => (i === 59 ? 20.5 : 19.63)), open))).toEqual([]);
+    // B1.6 review round 2: and the RUN rule agrees. 250 min at 19.63, one 19.69,
+    // 50 more: frozenRuns used to emit a CLOSED candidate [T0, T0 + 249 min]
+    // here, which mergeCandidates let the open row host - closing it on one row.
+    const stray = rows(T0, 301, (i) => (i === 250 ? 19.69 : 19.63));
+    const c = detectFrozen(base(stray, open));
+    expect(c.every((x) => x.to_s === null)).toBe(true);
+    expect(mergeCandidates('d', c, open, 2_000_000_000).find((x) => x.id === open[0].id)?.to_s ?? null).toBeNull();
+    // A garbage newest row (not testable as a spike) does not close it either.
+    const garbageLast = rows(T0, 301, (i) => (i === 300 ? 41.25 : 19.63));
+    expect(detectFrozen(base(garbageLast, open)).every((x) => x.to_s === null)).toBe(true);
     // Two moved rows, both under a live TEMP_INVALID annotation: no close; retracted, it closes.
     const inv = (retracted: number | null): DqAnnotation => ({
       id: `d:TEMP_INVALID:${T0 + 30 * 60}`, device_id: 'd', kind: 'TEMP_INVALID', from_s: T0 + 30 * 60, to_s: T0 + 31 * 60,
@@ -440,6 +489,34 @@ describe('markFrozenTemps / markFrozenAnchors read the temperature annotations (
     expect((await T.liveTempGate('d4')).valid).toBe(true);
     // ...but it still refuses a reading inside it.
     expect(await T.tempValidAt('d4', t0 + 900, 20.25)).toEqual({ valid: false, reason: 'annotation' });
+  });
+
+  test('B1.6 review round 2: a stored 12 h reading inside a parked freeze, no annotation at all: no history dot, notPlotted 1', async () => {
+    let DB!: typeof import('../src/db');
+    let T!: typeof import('../src/lib/tempHealth');
+    jest.isolateModules(() => {
+      DB = require('../src/db');
+      T = require('../src/lib/tempHealth');
+    });
+    const { socHistory } = require('../src/domain/history');
+    const t0 = 1_791_000_000;
+    // A drive, then 13 h parked at one logged value (18.00 C) - no engine in the run.
+    const drive = Array.from({ length: 180 }, (_, i) => ({ epochS: t0 - 1800 + i * 10, volts: 14.1, amps: 12, tempC: 30 + (i % 5) * 0.0625, soc: null }));
+    const park = Array.from({ length: 13 * 60 + 1 }, (_, i) => ({ epochS: t0 + i * 60, volts: 12.55, amps: -0.03, tempC: 18, soc: null }));
+    await DB.insertSamples('d6', [...drive, ...park] as any);
+    expect(await DB.listAnnotations('d6')).toEqual([]);
+    const readingS = t0 + 12 * 3600;
+    expect(await T.tempValidAt('d6', readingS, 18)).toEqual({ valid: false, reason: 'frozen-parked' });
+    const [a] = await T.markFrozenAnchors('d6', [{ epochS: readingS, volts: 12.55, tempC: 18, restedS: 43200 }]);
+    expect(a.tempFrozen).toBe(true);
+    const h = socHistory({ raw: [], rollups: [], anchors: [a], chemistry: 0, sinceS: 0 });
+    expect(h.rested).toEqual([]);
+    expect(h.notPlotted).toBe(1);
+    // Control: the same night with a working sensor (one LSB every 10 min) keeps its dot.
+    await DB.insertSamples('d7', [...drive, ...park.map((r, i) => ({ ...r, tempC: 18 + (Math.floor(i / 10) % 2) * 0.0625 }))] as any);
+    const [b] = await T.markFrozenAnchors('d7', [{ epochS: readingS, volts: 12.55, tempC: 18, restedS: 43200 }]);
+    expect(b.tempFrozen).toBeFalsy();
+    expect(socHistory({ raw: [], rollups: [], anchors: [b], chemistry: 0, sinceS: 0 }).rested).toHaveLength(1);
   });
 
   test('tempInvalidAtFor reads the log rows it is handed (B1.6 review): a frozen reading is refused with no annotation; without the rows only annotations decide', async () => {

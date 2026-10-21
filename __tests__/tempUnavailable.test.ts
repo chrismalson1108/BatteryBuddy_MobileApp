@@ -42,7 +42,7 @@ jest.doMock('../src/domain/estimation', () => {
 });
 
 const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' as const };
-const T0 = 1_792_330_000;           // board 2026-10-18 ~13:46Z, inside the real freeze
+const T0 = 1_792_330_000;           // board 2026-10-18 13:26:40Z, inside the real freeze
 
 let h: StoreHarness;
 let fake: FakeTransport;
@@ -375,6 +375,73 @@ describe('fix 1: a connect seed is judged again once the first sync\'s samples l
     await syncAt(T0 + 30);
     expect(live().anchored).toBe(true);
     expect(live().soc).toBeCloseTo(socFromOcv(12.55, 0, 18), 6);
+  });
+});
+
+describe('round 2, fix 2: between connect and the first sync the gate has judged nothing, so nothing re-anchors', () => {
+  const quiet = (from: number, n: number, tempC: number) => {
+    for (let k = 1; k <= n; k++) frame(from + k, { volts: 12.55, amps: -0.03, tempC, flags: TFlag.AT_REST });
+  };
+
+  test('20 quiet frames at the stuck 18.00 C while the sync is still fetching the night: held, then the seed is revoked', async () => {
+    const { samples, readingS } = overnight(true);
+    await connect({ persisted: null, rawState: nightRaw(readingS), samples });
+    expect(live().anchored).toBe(true);
+    const seedAge = live().secondsSinceAnchor;
+    // The seed carries the board's rested_s (43,200 s), so before this fix the
+    // FIRST of these frames hard re-anchored at 18.00 C, and recheckSeed read
+    // the fresh anchor as "re-anchored since" and kept it.
+    quiet(T0, 20, 18);
+    expect(live().secondsSinceAnchor).toBeGreaterThanOrEqual(seedAge + 19);
+    expect(steps.every((x) => x.after.secondsSinceAnchor > 0)).toBe(true);
+    expect(fed.every((x) => x.holdCorrection === true)).toBe(true);
+    // Held is not "invalid": the label is not capped by a verdict nobody made.
+    expect(live().tempValid).not.toBe(false);
+    await new Promise((r) => setImmediate(r));
+    expect((await h.DB.listOcv(FAKE_DEVICE_ID, 0, 100)).filter((r) => r.epoch_s > readingS)).toEqual([]);
+    await syncAt(T0 + 30);
+    expect(h.store.liveTempGateState()).toEqual(expect.objectContaining({ deviceId: FAKE_DEVICE_ID, valid: false }));
+    expect(live().anchored).toBe(false);
+    expect((await h.DB.loadSocState(FAKE_DEVICE_ID))?.anchored).toBe(false);
+    expect(h.useApp.getState().fleet[0].socState?.anchored ?? false).toBe(false);
+  });
+
+  test('control: a working sensor - held until the sync, then the next quiet frame re-anchors at a judged temperature', async () => {
+    const { samples, readingS } = overnight(false);
+    await connect({ persisted: null, rawState: nightRaw(readingS), samples });
+    quiet(T0, 20, 18.0625);
+    expect(fed.every((x) => x.holdCorrection === true)).toBe(true);
+    expect(steps.every((x) => x.after.secondsSinceAnchor > 0)).toBe(true);
+    await syncAt(T0 + 30);
+    expect(h.store.liveTempGateState()).toEqual(expect.objectContaining({ deviceId: FAKE_DEVICE_ID, valid: true }));
+    expect(live().anchored).toBe(true);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    fed.length = 0;
+    steps.length = 0;
+    quiet(T0 + 40, 3, 18.0625);
+    expect(fed.every((x) => x.holdCorrection === false)).toBe(true);
+    expect(live().anchored).toBe(true);
+    expect(live().secondsSinceAnchor).toBeLessThan(3);
+    expect(live().tempValid).toBe(true);
+  });
+
+  test('a reconnect holds again until ITS OWN sync: a completed sync of the previous link does not carry over', async () => {
+    const { samples, readingS } = overnight(false);
+    await connect({ persisted: null, rawState: nightRaw(readingS), samples });
+    await syncAt(T0 + 30);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    fed.length = 0;
+    quiet(T0 + 40, 2, 18.0625);
+    expect(fed.every((x) => x.holdCorrection === false)).toBe(true);
+    await h.useApp.getState().disconnect().catch(() => {});
+    fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', samples }));
+    fake.rawState = nightRaw(readingS);
+    jest.setSystemTime((T0 + 100) * 1000);
+    await h.useApp.getState().connectTo(BLE, h.useApp.getState().fleet[0].vehicle.id);
+    fed.length = 0;
+    quiet(T0 + 100, 5, 18.0625);
+    expect(fed.length).toBe(5);
+    expect(fed.every((x) => x.holdCorrection === true)).toBe(true);
   });
 });
 

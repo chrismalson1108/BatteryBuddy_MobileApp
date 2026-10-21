@@ -49,6 +49,27 @@ Plan: `docs/PLAN_ACCURACY_2026-10-20.md` (28 packages in 6 batches, 48
 decisions, 13 procedures for Chris and Luke; section 14 holds the critic's
 binding amendments and the decisions taken on Chris's behalf, D51-D53).
 
+### E4 hand-offs recorded by B1.6 (TEMPV), binding on the named package
+
+- **B4.4 (C1/D51 alert replay): SoC alerts during a missing or frozen
+  temperature.** B1.6 removed the OCV pull and the re-anchor while the board
+  temperature is not a measurement (plan B1.6). So over a long freeze the
+  counter's confidence decays as any unanchored count does. It falls under the
+  0.5 SoC-alert gate (`alerts.ts`) about half a day in, and soc_low and
+  soc_critical stop firing. Before B1.6, each rest re-anchored at the stuck value.
+  B4.4's replay **must include a null-temperature history and a frozen-sensor
+  history, each a confidence-decayed counting state with a truly low SoC, and
+  both must still raise.**
+- **B3.2 (qualifier): counting done at an unmeasured temperature outlives the
+  interim cap.** B1.6's interim "Rough - temperature unavailable since ..."
+  cap lifts on the first frame with a measured temperature. But the count
+  since the last anchor still includes the counting done while it was not
+  measured, and bands.ts `counterTerms` keeps the cap `temperature-invalid`
+  and the -20 C capacity term for that whole window, until a re-anchor. B3.2's
+  qualifier, built on `counterTerms`, must carry that cap until the next
+  re-anchor. It must not follow `SocState.tempValid`, which describes the
+  current frame.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each

@@ -194,15 +194,50 @@ export function parkedRunAround(rows: TempRow[], atS: number): FrozenRun | null 
 }
 
 /**
+ * ⚠️ ONE ROW OFF THE VALUE DOES NOT CLOSE A FROZEN RUN; TWO IN A ROW DO (B1.6
+ * review round 2). The detector closes a stored open row only on two
+ * consecutive moved rows (lib/dq/detectFrozen closingCandidates), but
+ * frozenRuns used to close a run at its first moved row - so one stray read
+ * (250 min at 19.63 C, one 19.69, 50 more at 19.63) produced a CLOSED
+ * candidate that closed the stored row anyway, and the 50 minutes after it
+ * were refused by nothing until they were 3 h long again. A garbage NEWEST
+ * row (judgedRows cannot test a last row for a spike) closed it the same way.
+ *
+ * So, once a run QUALIFIES (on its contiguous rows, exactly as before - a
+ * 1-LSB toggle or a dither still breaks a run for qualification, so a working
+ * sensor is never joined into a freeze), its interval runs on through every
+ * single moved row with the value after it, to the last row at the value
+ * before the first PAIR of moved rows; with no such pair it is open. A single
+ * moved row at the end of the log leaves it open until the next row says
+ * whether it moved. Qualification is unchanged, and an interval only gets
+ * longer or stays open: it refuses more, never less.
+ *
+ * From the qualified core [lo..hi]: the interval's last row and whether it
+ * may still be going on.
+ */
+function extendRun(xs: readonly TempRow[], hi: number, tempC: number): { end: number; open: boolean } {
+  const same = (k: number) => Math.abs(xs[k].temp_c! - tempC) <= SAME_TEMP_C;
+  let end = hi;
+  let k = hi + 1;
+  while (k < xs.length) {
+    if (same(k)) { end = k; k++; continue; }
+    if (k + 1 >= xs.length || !same(k + 1)) break;   // the last row, or the first of two moved rows
+    k++;                                             // one moved row with the value after it
+  }
+  return { end, open: k >= xs.length - 1 };
+}
+
+/**
  * Every run of one logged temperature that qualifies under the engine rule
  * (FROZEN_RUN_MIN_S with FROZEN_ENGINE_MIN_S of the engine inside, unchanged)
  * or the parked rule (FROZEN_PARKED_RUN_S or longer), oldest first.
  *
  * A run is the longest stretch of rows within SAME_TEMP_C of its FIRST row;
  * rows with no temperature, and lone spikes (judgedRows), neither break nor
- * extend it. `open` when the run
- * reaches the newest row with a temperature: only a later row that MOVED can
- * close it - never a hole, never the clock (the detector's rule, lib/dq).
+ * extend it. A run that qualifies then runs on through single moved rows to
+ * the first PAIR of moved rows (extendRun), and is `open` when there is no
+ * such pair: only two later rows in a row that MOVED close it - never a hole,
+ * never the clock, never one stray read (the detector's rule, lib/dq).
  */
 export function frozenRuns(rows: readonly TempRow[]): FrozenInterval[] {
   const xs = judgedRows(rows);
@@ -213,11 +248,13 @@ export function frozenRuns(rows: readonly TempRow[]): FrozenInterval[] {
     let hi = lo;
     while (hi < xs.length - 1 && Math.abs(xs[hi + 1].temp_c! - tempC) <= SAME_TEMP_C) hi++;
     const fromS = xs[lo].epoch_s;
-    const toS = xs[hi].epoch_s;
     const engineS = engineSecondsIn(xs, lo, hi);
-    const rule = ruleOf(toS - fromS, engineS);
-    if (rule) out.push({ fromS, toS, tempC, engineS, rule, open: hi === xs.length - 1 });
-    lo = hi + 1;
+    const rule = ruleOf(xs[hi].epoch_s - fromS, engineS);
+    if (!rule) { lo = hi + 1; continue; }
+    // Qualified on its contiguous rows; closed only by two moved rows (extendRun).
+    const { end, open } = extendRun(xs, hi, tempC);
+    out.push({ fromS, toS: xs[end].epoch_s, tempC, engineS, rule, open });
+    lo = end + 1;
   }
   return out;
 }
