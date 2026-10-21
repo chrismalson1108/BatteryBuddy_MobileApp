@@ -1,0 +1,3769 @@
+{
+ "columns": {
+  "batch1": {
+   "baselineMode": false,
+   "checkout": {
+    "kind": "git"
+   },
+   "metrics": {
+    "counter.offsetBandCoversDrift": {
+     "ci": null,
+     "id": "counter.offsetBandCoversDrift",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "fraction of intervals covered",
+     "value": 1
+    },
+    "counter.offsetTempSlope": {
+     "ci": {
+      "hi": 11.524462950490804,
+      "lo": 10.155590907147209
+     },
+     "id": "counter.offsetTempSlope",
+     "label": "regression pin (in-sample)",
+     "n": 266,
+     "status": "ok",
+     "unit": "mA/°C",
+     "value": 10.83423717001474
+    },
+    "counter.offsetTempSlopeFalcon": {
+     "ci": null,
+     "id": "counter.offsetTempSlopeFalcon",
+     "label": "evidence (cross-board)",
+     "n": 36,
+     "status": "ok",
+     "unit": "mA/°C",
+     "value": 9.4000170685954
+    },
+    "crank.admittedFromExcludedWindow": {
+     "ci": null,
+     "id": "crank.admittedFromExcludedWindow",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "cranks",
+     "value": 0
+    },
+    "crank.boardVsAppPlan031": {
+     "ci": null,
+     "id": "crank.boardVsAppPlan031",
+     "label": "regression pin (in-sample)",
+     "n": 29,
+     "status": "ok",
+     "unit": "% (r_int / app R - 1)",
+     "value": 0.19495080689015953
+    },
+    "crank.captureStepRev2": {
+     "ci": null,
+     "id": "crank.captureStepRev2",
+     "label": "regression pin (in-sample)",
+     "n": 48,
+     "status": "ok",
+     "unit": "% median CDR R25",
+     "value": 4.4833747224029885
+    },
+    "crank.clipHeadroom": {
+     "ci": null,
+     "id": "crank.clipHeadroom",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "A",
+     "value": 902.200012
+    },
+    "crank.conditionSigma": {
+     "ci": null,
+     "id": "crank.conditionSigma",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "% (1 sigma)",
+     "value": 2.271716873698029
+    },
+    "crank.cvPlanAdmitted": {
+     "ci": null,
+     "id": "crank.cvPlanAdmitted",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 2.477135129739989
+    },
+    "crank.cvPlanAfter029": {
+     "ci": null,
+     "id": "crank.cvPlanAfter029",
+     "label": "regression pin (in-sample)",
+     "n": 58,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 1.7886722305078613
+    },
+    "crank.cvPlanRested15": {
+     "ci": null,
+     "id": "crank.cvPlanRested15",
+     "label": "regression pin (in-sample)",
+     "n": 15,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 2.4228191118141016
+    },
+    "crank.cvSegmentB": {
+     "ci": null,
+     "id": "crank.cvSegmentB",
+     "label": "regression pin (in-sample)",
+     "n": 54,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 1.8438574167170922
+    },
+    "crank.falconBelowGate": {
+     "ci": null,
+     "id": "crank.falconBelowGate",
+     "label": "regression pin (in-sample)",
+     "n": 3,
+     "status": "ok",
+     "unit": "cranks refused",
+     "value": 3
+    },
+    "crank.gateAdmitted733a": {
+     "ci": null,
+     "id": "crank.gateAdmitted733a",
+     "label": "regression pin (in-sample)",
+     "n": 95,
+     "status": "ok",
+     "unit": "cranks",
+     "value": 68
+    },
+    "crank.groundTestExportRCells": {
+     "ci": null,
+     "id": "crank.groundTestExportRCells",
+     "label": "regression pin (in-sample)",
+     "n": 6,
+     "status": "ok",
+     "unit": "cranks with an R cell",
+     "value": 5
+    },
+    "crank.repeatMedian": {
+     "ci": null,
+     "id": "crank.repeatMedian",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "% |ΔR|/mean",
+     "value": 0.9421299027740785
+    },
+    "crank.repeatPlanMedian": {
+     "ci": null,
+     "id": "crank.repeatPlanMedian",
+     "label": "regression pin (in-sample)",
+     "n": 17,
+     "status": "ok",
+     "unit": "% |ΔR|/mean",
+     "value": 1.1562804154579365
+    },
+    "crank.repeatWorst": {
+     "ci": null,
+     "id": "crank.repeatWorst",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "% |ΔR|/mean",
+     "value": 3.3018681492584507
+    },
+    "crank.soakedVsWarm": {
+     "ci": null,
+     "id": "crank.soakedVsWarm",
+     "label": "regression pin (in-sample)",
+     "n": 42,
+     "status": "ok",
+     "unit": "% mean raw R",
+     "value": 4.574868938984111
+    },
+    "eol.dayMeanSlopePlan": {
+     "ci": null,
+     "id": "eol.dayMeanSlopePlan",
+     "label": "regression pin (in-sample)",
+     "n": 14,
+     "status": "ok",
+     "unit": "%/yr (ln CDR R25, day means)",
+     "value": 51.75833774938282
+    },
+    "eol.dayMeanSlopeSegmentB": {
+     "ci": null,
+     "id": "eol.dayMeanSlopeSegmentB",
+     "label": "regression pin (in-sample)",
+     "n": 14,
+     "status": "ok",
+     "unit": "%/yr (ln CDR R25, day means)",
+     "value": 60.11933457761004
+    },
+    "eol.synthCommuterWithheld": {
+     "ci": null,
+     "id": "eol.synthCommuterWithheld",
+     "label": "synthetic, model-conditional",
+     "n": 40,
+     "status": "ok",
+     "unit": "withheld (1 = yes)",
+     "value": 1
+    },
+    "eol.withheldFrac733a": {
+     "ci": null,
+     "id": "eol.withheldFrac733a",
+     "label": "regression pin (in-sample)",
+     "n": 95,
+     "status": "ok",
+     "unit": "fraction of replay points",
+     "value": 1
+    },
+    "eol.withheldFrac7402": {
+     "ci": null,
+     "id": "eol.withheldFrac7402",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "fraction of replay points",
+     "value": 1
+    },
+    "harness.counterReplayP95": {
+     "ci": null,
+     "id": "harness.counterReplayP95",
+     "label": "regression pin (in-sample)",
+     "n": 70792,
+     "status": "ok",
+     "unit": "SoC points",
+     "value": 0.988844142012482
+    },
+    "harness.sohReplayFlips": {
+     "ci": null,
+     "id": "harness.sohReplayFlips",
+     "label": "regression pin (in-sample)",
+     "n": 91,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 5
+    },
+    "harness.truthCheckPublishedRms": {
+     "ci": null,
+     "id": "harness.truthCheckPublishedRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "SoC points",
+     "value": 5.701838472835968
+    },
+    "ocv.beyond12hFall": {
+     "ci": null,
+     "id": "ocv.beyond12hFall",
+     "label": "regression pin (in-sample)",
+     "n": 3,
+     "status": "ok",
+     "unit": "mV (largest 12-to-36 h fall at 25 °C)",
+     "value": 147.51250000000127
+    },
+    "ocv.boardTrueRestedVsV12": {
+     "ci": null,
+     "id": "ocv.boardTrueRestedVsV12",
+     "label": "regression pin (in-sample)",
+     "n": 6,
+     "status": "ok",
+     "unit": "mV (mean, reading - V12)",
+     "value": -40.63262430828315
+    },
+    "ocv.cdr25.rms65m": {
+     "ci": null,
+     "id": "ocv.cdr25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 2,
+     "status": "insufficient",
+     "unit": "mV RMS",
+     "value": 97.40468685565726
+    },
+    "ocv.cdr25.vsConstant65m": {
+     "ci": null,
+     "id": "ocv.cdr25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 2,
+     "status": "insufficient",
+     "unit": "mV (RMS difference)",
+     "value": 60.31966523299798
+    },
+    "ocv.cdr25Answered": {
+     "ci": null,
+     "id": "ocv.cdr25Answered",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "rests answered",
+     "value": 2
+    },
+    "ocv.cdrRaw.rms65m": {
+     "ci": null,
+     "id": "ocv.cdrRaw.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 1,
+     "status": "insufficient",
+     "unit": "mV RMS",
+     "value": 130.32204548544792
+    },
+    "ocv.cdrRaw.vsConstant65m": {
+     "ci": null,
+     "id": "ocv.cdrRaw.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 1,
+     "status": "insufficient",
+     "unit": "mV (RMS difference)",
+     "value": 111.41295457635715
+    },
+    "ocv.cdrRawAnswered": {
+     "ci": null,
+     "id": "ocv.cdrRawAnswered",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "rests answered",
+     "value": 1
+    },
+    "ocv.constantLoo.rms": {
+     "ci": {
+      "hi": 56.65613254866548,
+      "lo": 24.33512578778683
+     },
+     "id": "ocv.constantLoo.rms",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 40.73620032021804
+    },
+    "ocv.constantTime.rms": {
+     "ci": {
+      "hi": 64.82145726808713,
+      "lo": 15.45215335187512
+     },
+     "id": "ocv.constantTime.rms",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 40.266298469470996
+    },
+    "ocv.constantTime.vsConstant": {
+     "ci": {
+      "hi": 6.4949018858986705,
+      "lo": -11.9237451549328
+     },
+     "id": "ocv.constantTime.vsConstant",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 0.3633859912765729
+    },
+    "ocv.ema.rms10h": {
+     "ci": {
+      "hi": 28.240415415902245,
+      "lo": 18.118814535043082
+     },
+     "id": "ocv.ema.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 23.545653072968683
+    },
+    "ocv.ema.rms11h": {
+     "ci": {
+      "hi": 16.833614208519823,
+      "lo": 12.530086340119142
+     },
+     "id": "ocv.ema.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 14.723834817181295
+    },
+    "ocv.ema.rms2h": {
+     "ci": {
+      "hi": 176.2654896599356,
+      "lo": 136.88538241868667
+     },
+     "id": "ocv.ema.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 155.93681289786477
+    },
+    "ocv.ema.rms4h": {
+     "ci": {
+      "hi": 137.1718839587154,
+      "lo": 105.70801769190079
+     },
+     "id": "ocv.ema.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 121.4335023800848
+    },
+    "ocv.ema.rms65m": {
+     "ci": {
+      "hi": 196.08472022677316,
+      "lo": 153.11321473346433
+     },
+     "id": "ocv.ema.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 173.72764502587785
+    },
+    "ocv.ema.rms6h": {
+     "ci": {
+      "hi": 95.80694140315542,
+      "lo": 74.69125187100471
+     },
+     "id": "ocv.ema.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 85.32263568110154
+    },
+    "ocv.ema.rms8h": {
+     "ci": {
+      "hi": 63.224389538347445,
+      "lo": 46.573134611482814
+     },
+     "id": "ocv.ema.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 54.97604169287966
+    },
+    "ocv.ema.vsConstant10h": {
+     "ci": {
+      "hi": 0.3680085972298599,
+      "lo": -36.01427159759717
+     },
+     "id": "ocv.ema.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -17.190547247249356
+    },
+    "ocv.ema.vsConstant11h": {
+     "ci": {
+      "hi": -9.186833220823583,
+      "lo": -43.24491681069416
+     },
+     "id": "ocv.ema.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -26.012365503036744
+    },
+    "ocv.ema.vsConstant2h": {
+     "ci": {
+      "hi": 139.85846642207127,
+      "lo": 87.00456845150899
+     },
+     "id": "ocv.ema.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 115.20061257764672
+    },
+    "ocv.ema.vsConstant4h": {
+     "ci": {
+      "hi": 102.24799310020674,
+      "lo": 54.582743349705325
+     },
+     "id": "ocv.ema.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 80.69730205986676
+    },
+    "ocv.ema.vsConstant65m": {
+     "ci": {
+      "hi": 159.2100524111059,
+      "lo": 103.93161580390293
+     },
+     "id": "ocv.ema.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 132.9914447056598
+    },
+    "ocv.ema.vsConstant6h": {
+     "ci": {
+      "hi": 65.01043925264393,
+      "lo": 22.324010571411257
+     },
+     "id": "ocv.ema.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 44.586435360883506
+    },
+    "ocv.ema.vsConstant8h": {
+     "ci": {
+      "hi": 34.028090363064614,
+      "lo": -6.249458524097179
+     },
+     "id": "ocv.ema.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 14.239841372661623
+    },
+    "ocv.emaLagV": {
+     "ci": null,
+     "id": "ocv.emaLagV",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "V (max EMA(12 h) - V12)",
+     "value": 0.003243328582900773
+    },
+    "ocv.exp25.rms10h": {
+     "ci": {
+      "hi": 38.26645279526194,
+      "lo": 19.775814072422246
+     },
+     "id": "ocv.exp25.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 30.07357608510474
+    },
+    "ocv.exp25.rms11h": {
+     "ci": {
+      "hi": 34.65546891375381,
+      "lo": 17.561655102543927
+     },
+     "id": "ocv.exp25.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 27.17742369796188
+    },
+    "ocv.exp25.rms2h": {
+     "ci": {
+      "hi": 122.44543600536198,
+      "lo": 89.09895448779402
+     },
+     "id": "ocv.exp25.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 106.72853277045775
+    },
+    "ocv.exp25.rms4h": {
+     "ci": {
+      "hi": 100.03035224325345,
+      "lo": 71.08463236020002
+     },
+     "id": "ocv.exp25.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 86.2107355281394
+    },
+    "ocv.exp25.rms65m": {
+     "ci": {
+      "hi": 145.24902074868157,
+      "lo": 109.52794849840457
+     },
+     "id": "ocv.exp25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 130.66626274073002
+    },
+    "ocv.exp25.rms6h": {
+     "ci": {
+      "hi": 60.09526268180293,
+      "lo": 37.70647581884747
+     },
+     "id": "ocv.exp25.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 49.68602832969927
+    },
+    "ocv.exp25.rms8h": {
+     "ci": {
+      "hi": 45.974506254650656,
+      "lo": 26.608661678367913
+     },
+     "id": "ocv.exp25.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 37.03535723500465
+    },
+    "ocv.exp25.vsConstant10h": {
+     "ci": {
+      "hi": 8.722783601444938,
+      "lo": -39.27997295222656
+     },
+     "id": "ocv.exp25.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -13.785558532384904
+    },
+    "ocv.exp25.vsConstant11h": {
+     "ci": {
+      "hi": 5.060838502147863,
+      "lo": -41.64798202443264
+     },
+     "id": "ocv.exp25.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -16.681710919527763
+    },
+    "ocv.exp25.vsConstant2h": {
+     "ci": {
+      "hi": 89.63609746635862,
+      "lo": 30.79204553717461
+     },
+     "id": "ocv.exp25.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 62.8693981529681
+    },
+    "ocv.exp25.vsConstant4h": {
+     "ci": {
+      "hi": 65.2154821924097,
+      "lo": 12.675406409646314
+     },
+     "id": "ocv.exp25.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 42.35160091064975
+    },
+    "ocv.exp25.vsConstant65m": {
+     "ci": {
+      "hi": 117.910361615027,
+      "lo": 47.26606244125042
+     },
+     "id": "ocv.exp25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 86.80712812324037
+    },
+    "ocv.exp25.vsConstant6h": {
+     "ci": {
+      "hi": 30.277065822647366,
+      "lo": -21.993482545903177
+     },
+     "id": "ocv.exp25.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 5.826893712209625
+    },
+    "ocv.exp25.vsConstant8h": {
+     "ci": {
+      "hi": 16.461020284097962,
+      "lo": -32.78758464234261
+     },
+     "id": "ocv.exp25.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -6.823777382484991
+    },
+    "ocv.falconAccuracyRefused": {
+     "ci": null,
+     "id": "ocv.falconAccuracyRefused",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "truths scored",
+     "value": 0
+    },
+    "ocv.falconSettlingCoverage": {
+     "ci": null,
+     "id": "ocv.falconSettlingCoverage",
+     "label": "evidence (cross-board)",
+     "n": 14,
+     "status": "ok",
+     "unit": "fraction inside",
+     "value": 1
+    },
+    "ocv.measured12h.rms": {
+     "ci": {
+      "hi": 61.66879272917674,
+      "lo": 32.155347004307316
+     },
+     "id": "ocv.measured12h.rms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 47.0078183423933
+    },
+    "ocv.measured12h.vsConstant": {
+     "ci": {
+      "hi": 31.258885364609178,
+      "lo": -25.040107766873554
+     },
+     "id": "ocv.measured12h.vsConstant",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 3.1486837249036554
+    },
+    "ocv.offsetLoo.rms10h": {
+     "ci": {
+      "hi": 14.986423608456205,
+      "lo": 7.629654446478421
+     },
+     "id": "ocv.offsetLoo.rms10h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 11.645174056857826
+    },
+    "ocv.offsetLoo.rms11h": {
+     "ci": {
+      "hi": 5.560357544981139,
+      "lo": 2.297951431619588
+     },
+     "id": "ocv.offsetLoo.rms11h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 4.108087414978314
+    },
+    "ocv.offsetLoo.rms2h": {
+     "ci": {
+      "hi": 49.34543288133817,
+      "lo": 24.152487983655735
+     },
+     "id": "ocv.offsetLoo.rms2h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 36.896859272453426
+    },
+    "ocv.offsetLoo.rms4h": {
+     "ci": {
+      "hi": 37.571507042651454,
+      "lo": 22.00421237167468
+     },
+     "id": "ocv.offsetLoo.rms4h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 30.08572815759682
+    },
+    "ocv.offsetLoo.rms65m": {
+     "ci": {
+      "hi": 53.84045830331084,
+      "lo": 25.840628032679533
+     },
+     "id": "ocv.offsetLoo.rms65m",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 40.08696717522819
+    },
+    "ocv.offsetLoo.rms6h": {
+     "ci": {
+      "hi": 25.18951267148743,
+      "lo": 14.596634932016658
+     },
+     "id": "ocv.offsetLoo.rms6h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 20.278531348633926
+    },
+    "ocv.offsetLoo.rms8h": {
+     "ci": {
+      "hi": 19.10390447146932,
+      "lo": 11.95521364651827
+     },
+     "id": "ocv.offsetLoo.rms8h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 15.703445196649241
+    },
+    "ocv.offsetLoo.vsConstant10h": {
+     "ci": {
+      "hi": -15.601346116037682,
+      "lo": -42.58604767746008
+     },
+     "id": "ocv.offsetLoo.vsConstant10h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -29.091026263360213
+    },
+    "ocv.offsetLoo.vsConstant11h": {
+     "ci": {
+      "hi": -20.80444417129066,
+      "lo": -52.58327441546515
+     },
+     "id": "ocv.offsetLoo.vsConstant11h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -36.628112905239725
+    },
+    "ocv.offsetLoo.vsConstant2h": {
+     "ci": {
+      "hi": 10.78809411935578,
+      "lo": -19.843136061132
+     },
+     "id": "ocv.offsetLoo.vsConstant2h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -3.839341047764613
+    },
+    "ocv.offsetLoo.vsConstant4h": {
+     "ci": {
+      "hi": 0.867265945995662,
+      "lo": -24.30861338028962
+     },
+     "id": "ocv.offsetLoo.vsConstant4h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -10.65047216262122
+    },
+    "ocv.offsetLoo.vsConstant65m": {
+     "ci": {
+      "hi": 15.607859317558777,
+      "lo": -19.07369896206462
+     },
+     "id": "ocv.offsetLoo.vsConstant65m",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -0.6492331449898501
+    },
+    "ocv.offsetLoo.vsConstant6h": {
+     "ci": {
+      "hi": -5.177634123225474,
+      "lo": -35.17842583999663
+     },
+     "id": "ocv.offsetLoo.vsConstant6h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -20.457668971584113
+    },
+    "ocv.offsetLoo.vsConstant8h": {
+     "ci": {
+      "hi": -10.018592138854169,
+      "lo": -40.38041586501633
+     },
+     "id": "ocv.offsetLoo.vsConstant8h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -25.032755123568798
+    },
+    "ocv.offsetTime.rms10h": {
+     "ci": {
+      "hi": 17.541059293804256,
+      "lo": 6.319839003025362
+     },
+     "id": "ocv.offsetTime.rms10h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 12.719355337353116
+    },
+    "ocv.offsetTime.rms11h": {
+     "ci": {
+      "hi": 5.741929805278407,
+      "lo": 2.3831148492330585
+     },
+     "id": "ocv.offsetTime.rms11h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 4.278000839519942
+    },
+    "ocv.offsetTime.rms2h": {
+     "ci": {
+      "hi": 41.90529070074502,
+      "lo": 15.527852635210989
+     },
+     "id": "ocv.offsetTime.rms2h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 29.739157382743684
+    },
+    "ocv.offsetTime.rms4h": {
+     "ci": {
+      "hi": 36.63209199144235,
+      "lo": 16.054318909852515
+     },
+     "id": "ocv.offsetTime.rms4h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 26.532526253785903
+    },
+    "ocv.offsetTime.rms65m": {
+     "ci": {
+      "hi": 43.51566294956098,
+      "lo": 15.996592812762339
+     },
+     "id": "ocv.offsetTime.rms65m",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 31.699360062661757
+    },
+    "ocv.offsetTime.rms6h": {
+     "ci": {
+      "hi": 29.09915555720286,
+      "lo": 15.594880338462227
+     },
+     "id": "ocv.offsetTime.rms6h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 22.84505523444798
+    },
+    "ocv.offsetTime.rms8h": {
+     "ci": {
+      "hi": 23.671543430325286,
+      "lo": 12.164503518287463
+     },
+     "id": "ocv.offsetTime.rms8h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 18.046654833156094
+    },
+    "ocv.offsetTime.vsConstant10h": {
+     "ci": {
+      "hi": -10.417110882480655,
+      "lo": -43.29237308857931
+     },
+     "id": "ocv.offsetTime.vsConstant10h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -27.18355714084131
+    },
+    "ocv.offsetTime.vsConstant11h": {
+     "ci": {
+      "hi": -14.023418460486894,
+      "lo": -56.12582224167384
+     },
+     "id": "ocv.offsetTime.vsConstant11h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -35.62491163867448
+    },
+    "ocv.offsetTime.vsConstant2h": {
+     "ci": {
+      "hi": 8.513817629744658,
+      "lo": -21.641286406849815
+     },
+     "id": "ocv.offsetTime.vsConstant2h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -10.163755095450739
+    },
+    "ocv.offsetTime.vsConstant4h": {
+     "ci": {
+      "hi": 3.6978825955822643,
+      "lo": -25.378760957506522
+     },
+     "id": "ocv.offsetTime.vsConstant4h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -13.37038622440852
+    },
+    "ocv.offsetTime.vsConstant65m": {
+     "ci": {
+      "hi": 13.331914300682588,
+      "lo": -21.925212733544026
+     },
+     "id": "ocv.offsetTime.vsConstant65m",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -8.203552415532666
+    },
+    "ocv.offsetTime.vsConstant6h": {
+     "ci": {
+      "hi": -1.0908587001419185,
+      "lo": -32.71597543006304
+     },
+     "id": "ocv.offsetTime.vsConstant6h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -17.057857243746444
+    },
+    "ocv.offsetTime.vsConstant8h": {
+     "ci": {
+      "hi": -3.9462207801035145,
+      "lo": -40.31898894745234
+     },
+     "id": "ocv.offsetTime.vsConstant8h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -21.85625764503833
+    },
+    "ocv.postDriveRefused": {
+     "ci": null,
+     "id": "ocv.postDriveRefused",
+     "label": "regression pin (in-sample)",
+     "n": 39,
+     "status": "ok",
+     "unit": "stretches refused",
+     "value": 37
+    },
+    "ocv.power25.rms10h": {
+     "ci": {
+      "hi": 57.18855564303543,
+      "lo": 37.844325394813964
+     },
+     "id": "ocv.power25.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 48.16463516954718
+    },
+    "ocv.power25.rms11h": {
+     "ci": {
+      "hi": 52.76634346565867,
+      "lo": 32.982699872942746
+     },
+     "id": "ocv.power25.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 43.639331463045224
+    },
+    "ocv.power25.rms2h": {
+     "ci": {
+      "hi": 148.04973414739206,
+      "lo": 103.7579951726084
+     },
+     "id": "ocv.power25.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 125.79164938823831
+    },
+    "ocv.power25.rms4h": {
+     "ci": {
+      "hi": 131.79325909166636,
+      "lo": 92.137768561912
+     },
+     "id": "ocv.power25.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 112.36626978417446
+    },
+    "ocv.power25.rms65m": {
+     "ci": {
+      "hi": 158.62738569051808,
+      "lo": 113.75138468029758
+     },
+     "id": "ocv.power25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 135.9150973637755
+    },
+    "ocv.power25.rms6h": {
+     "ci": {
+      "hi": 85.68422139904476,
+      "lo": 61.83947126394419
+     },
+     "id": "ocv.power25.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 74.38378390818202
+    },
+    "ocv.power25.rms8h": {
+     "ci": {
+      "hi": 66.90184549407047,
+      "lo": 47.11831073158638
+     },
+     "id": "ocv.power25.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 57.674425959130176
+    },
+    "ocv.power25.vsConstant10h": {
+     "ci": {
+      "hi": 26.979758005368556,
+      "lo": -22.153020593977637
+     },
+     "id": "ocv.power25.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 4.305500552057538
+    },
+    "ocv.power25.vsConstant11h": {
+     "ci": {
+      "hi": 22.350459585612032,
+      "lo": -26.125215634722736
+     },
+     "id": "ocv.power25.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -0.21980315444442056
+    },
+    "ocv.power25.vsConstant2h": {
+     "ci": {
+      "hi": 112.37426371179727,
+      "lo": 44.51192917990861
+     },
+     "id": "ocv.power25.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 81.93251477074867
+    },
+    "ocv.power25.vsConstant4h": {
+     "ci": {
+      "hi": 96.53336194211593,
+      "lo": 33.309523316813255
+     },
+     "id": "ocv.power25.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 68.50713516668482
+    },
+    "ocv.power25.vsConstant65m": {
+     "ci": {
+      "hi": 122.39380536226243,
+      "lo": 54.25326782286386
+     },
+     "id": "ocv.power25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 92.05596274628584
+    },
+    "ocv.power25.vsConstant6h": {
+     "ci": {
+      "hi": 54.456423240158514,
+      "lo": 1.7570312298267083
+     },
+     "id": "ocv.power25.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 30.52464929069238
+    },
+    "ocv.power25.vsConstant8h": {
+     "ci": {
+      "hi": 36.79436483307867,
+      "lo": -12.911145601892848
+     },
+     "id": "ocv.power25.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 13.815291341640531
+    },
+    "ocv.projectionRms": {
+     "ci": {
+      "hi": 11.281001183021585,
+      "lo": 5.826285783891874
+     },
+     "id": "ocv.projectionRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 8.704072473189587
+    },
+    "ocv.raw.rms10h": {
+     "ci": {
+      "hi": 32.29551052391074,
+      "lo": 23.412959374386414
+     },
+     "id": "ocv.raw.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 27.822727520260713
+    },
+    "ocv.raw.rms11h": {
+     "ci": {
+      "hi": 15.997395621371417,
+      "lo": 11.769487386174562
+     },
+     "id": "ocv.raw.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 13.864673334293249
+    },
+    "ocv.raw.rms2h": {
+     "ci": {
+      "hi": 174.48501607110384,
+      "lo": 135.45486640698223
+     },
+     "id": "ocv.raw.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 154.4467276010298
+    },
+    "ocv.raw.rms4h": {
+     "ci": {
+      "hi": 135.57500998832091,
+      "lo": 104.39767717722447
+     },
+     "id": "ocv.raw.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 120.02803491962489
+    },
+    "ocv.raw.rms65m": {
+     "ci": {
+      "hi": 193.7138138251031,
+      "lo": 151.48019672551249
+     },
+     "id": "ocv.raw.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 171.71591122160658
+    },
+    "ocv.raw.rms6h": {
+     "ci": {
+      "hi": 94.32876902974307,
+      "lo": 73.54703710324851
+     },
+     "id": "ocv.raw.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 84.0109119896534
+    },
+    "ocv.raw.rms8h": {
+     "ci": {
+      "hi": 61.99596761080493,
+      "lo": 45.55033845465184
+     },
+     "id": "ocv.raw.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 53.84932682958991
+    },
+    "ocv.raw.vsConstant10h": {
+     "ci": {
+      "hi": 5.366098747620935,
+      "lo": -31.18761222860144
+     },
+     "id": "ocv.raw.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -12.913472799957326
+    },
+    "ocv.raw.vsConstant11h": {
+     "ci": {
+      "hi": -10.09110307997444,
+      "lo": -44.133785853402216
+     },
+     "id": "ocv.raw.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -26.87152698592479
+    },
+    "ocv.raw.vsConstant2h": {
+     "ci": {
+      "hi": 138.2558803624645,
+      "lo": 85.24823602020368
+     },
+     "id": "ocv.raw.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 113.71052728081176
+    },
+    "ocv.raw.vsConstant4h": {
+     "ci": {
+      "hi": 100.82711435728137,
+      "lo": 53.24357851024327
+     },
+     "id": "ocv.raw.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 79.29183459940685
+    },
+    "ocv.raw.vsConstant65m": {
+     "ci": {
+      "hi": 156.79999100908725,
+      "lo": 102.07557643087438
+     },
+     "id": "ocv.raw.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 130.97971090138853
+    },
+    "ocv.raw.vsConstant6h": {
+     "ci": {
+      "hi": 63.57972896873045,
+      "lo": 21.23594135803785
+     },
+     "id": "ocv.raw.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 43.274711669435355
+    },
+    "ocv.raw.vsConstant8h": {
+     "ci": {
+      "hi": 32.86133258190101,
+      "lo": -7.193473058563789
+     },
+     "id": "ocv.raw.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 13.113126509371874
+    },
+    "ocv.settlingKnotCoverage": {
+     "ci": null,
+     "id": "ocv.settlingKnotCoverage",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "fraction covered (worst horizon)",
+     "value": 1
+    },
+    "ocv.settlingKnotCoverageTimeOrdered": {
+     "ci": null,
+     "id": "ocv.settlingKnotCoverageTimeOrdered",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "fraction covered (worst horizon)",
+     "value": 1
+    },
+    "ocv.settlingKnotHeadroomMin": {
+     "ci": null,
+     "id": "ocv.settlingKnotHeadroomMin",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (knot - 1.25 x max slide, smallest over horizons)",
+     "value": 0.15450613928160806
+    },
+    "ocv.stretched25.rms10h": {
+     "ci": {
+      "hi": 57.83520474902832,
+      "lo": 38.420258406217094
+     },
+     "id": "ocv.stretched25.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 48.77633599984196
+    },
+    "ocv.stretched25.rms11h": {
+     "ci": {
+      "hi": 53.40614565516591,
+      "lo": 33.57672696735847
+     },
+     "id": "ocv.stretched25.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 44.2304247982355
+    },
+    "ocv.stretched25.rms2h": {
+     "ci": {
+      "hi": 148.3072774431824,
+      "lo": 103.46173032475384
+     },
+     "id": "ocv.stretched25.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 125.85735338383557
+    },
+    "ocv.stretched25.rms4h": {
+     "ci": {
+      "hi": 132.12526688285527,
+      "lo": 92.68100729151419
+     },
+     "id": "ocv.stretched25.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 112.88256155207571
+    },
+    "ocv.stretched25.rms65m": {
+     "ci": {
+      "hi": 157.93734980161935,
+      "lo": 111.74117671985859
+     },
+     "id": "ocv.stretched25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 134.6224240199109
+    },
+    "ocv.stretched25.rms6h": {
+     "ci": {
+      "hi": 86.24127208212087,
+      "lo": 62.32840930456398
+     },
+     "id": "ocv.stretched25.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 74.94059400473374
+    },
+    "ocv.stretched25.rms8h": {
+     "ci": {
+      "hi": 67.54353467340408,
+      "lo": 47.70843554626334
+     },
+     "id": "ocv.stretched25.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 58.2814962212811
+    },
+    "ocv.stretched25.vsConstant10h": {
+     "ci": {
+      "hi": 27.550746910104433,
+      "lo": -21.58869427361188
+     },
+     "id": "ocv.stretched25.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 4.917201382352317
+    },
+    "ocv.stretched25.vsConstant11h": {
+     "ci": {
+      "hi": 22.881934899108767,
+      "lo": -25.609140974529907
+     },
+     "id": "ocv.stretched25.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 0.3712901807458522
+    },
+    "ocv.stretched25.vsConstant2h": {
+     "ci": {
+      "hi": 112.65669105547146,
+      "lo": 44.330225222816054
+     },
+     "id": "ocv.stretched25.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 81.99821876634593
+    },
+    "ocv.stretched25.vsConstant4h": {
+     "ci": {
+      "hi": 97.10809899851131,
+      "lo": 33.87024143975465
+     },
+     "id": "ocv.stretched25.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 69.02342693458607
+    },
+    "ocv.stretched25.vsConstant65m": {
+     "ci": {
+      "hi": 121.59681861501653,
+      "lo": 52.78910684409647
+     },
+     "id": "ocv.stretched25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 90.76328940242126
+    },
+    "ocv.stretched25.vsConstant6h": {
+     "ci": {
+      "hi": 54.987905706902794,
+      "lo": 2.2075014991981945
+     },
+     "id": "ocv.stretched25.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 31.081459387244095
+    },
+    "ocv.stretched25.vsConstant8h": {
+     "ci": {
+      "hi": 37.346635681714595,
+      "lo": -12.4654815360026
+     },
+     "id": "ocv.stretched25.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 14.422361603791458
+    },
+    "ocv.tempcoLatePark": {
+     "ci": null,
+     "id": "ocv.tempcoLatePark",
+     "label": "regression pin (in-sample)",
+     "n": 3,
+     "status": "ok",
+     "unit": "mV/°C (largest late-park K)",
+     "value": 3.923518255161979
+    },
+    "soc.dayToDayCorrelation": {
+     "ci": null,
+     "id": "soc.dayToDayCorrelation",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "Pearson r",
+     "value": -0.24679102205993764
+    },
+    "soc.etaFitLoggedRows": {
+     "ci": null,
+     "id": "soc.etaFitLoggedRows",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "charge efficiency",
+     "value": 0.6519678079482947
+    },
+    "soc.etaFitTripTotals": {
+     "ci": null,
+     "id": "soc.etaFitTripTotals",
+     "label": "regression pin (in-sample)",
+     "n": 4,
+     "status": "insufficient",
+     "unit": "charge efficiency",
+     "value": null
+    },
+    "soc.falconAccuracyRefused": {
+     "ci": null,
+     "id": "soc.falconAccuracyRefused",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "truths scored",
+     "value": 0
+    },
+    "soc.freezeConvertedHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeConvertedHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeConvertedHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeConvertedHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeUncappedCountHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeUncappedCountHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeUncappedCountHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeUncappedCountHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.fusionAdoptionMet": {
+     "ci": null,
+     "id": "soc.fusionAdoptionMet",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "rule met (1) or not (0)",
+     "value": 0
+    },
+    "soc.fusionRms": {
+     "ci": null,
+     "id": "soc.fusionRms",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "SoC points RMS",
+     "value": 8.827711371386828
+    },
+    "soc.groundTestScored": {
+     "ci": null,
+     "id": "soc.groundTestScored",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "truths scored inside GROUND_TEST",
+     "value": 0
+    },
+    "soc.publishedRms": {
+     "ci": null,
+     "id": "soc.publishedRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "SoC points RMS",
+     "value": 5.701838472835968
+    },
+    "soc.publishedVsRunningMean": {
+     "ci": {
+      "hi": 5.042861843789245,
+      "lo": -3.0358430028396826
+     },
+     "id": "soc.publishedVsRunningMean",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "SoC points (RMS difference)",
+     "value": 0.992100846270862
+    },
+    "soc.railRemovedReplayRms": {
+     "ci": null,
+     "id": "soc.railRemovedReplayRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "SoC points RMS",
+     "value": 5.711734961819378
+    },
+    "soc.runningMeanRms": {
+     "ci": null,
+     "id": "soc.runningMeanRms",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "SoC points RMS",
+     "value": 4.928465075000933
+    },
+    "soh.candidateRestedFlipsAfterSplit": {
+     "ci": null,
+     "id": "soh.candidateRestedFlipsAfterSplit",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 1
+    },
+    "soh.flipsAfterSplit": {
+     "ci": null,
+     "id": "soh.flipsAfterSplit",
+     "label": "regression pin (in-sample)",
+     "n": 44,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 5
+    },
+    "soh.frozenMarkedAt95": {
+     "ci": null,
+     "id": "soh.frozenMarkedAt95",
+     "label": "regression pin (in-sample)",
+     "n": 95,
+     "status": "ok",
+     "unit": "cranks",
+     "value": 11
+    },
+    "soh.headlineMixedSegments": {
+     "ci": null,
+     "id": "soh.headlineMixedSegments",
+     "label": "regression pin (in-sample)",
+     "n": 91,
+     "status": "ok",
+     "unit": "updates",
+     "value": 14
+    },
+    "soh.replayFinal": {
+     "ci": null,
+     "id": "soh.replayFinal",
+     "label": "regression pin (in-sample)",
+     "n": 1,
+     "status": "insufficient",
+     "unit": "% health",
+     "value": 64.77777315161171
+    },
+    "soh.replayFlips": {
+     "ci": null,
+     "id": "soh.replayFlips",
+     "label": "regression pin (in-sample)",
+     "n": 91,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 5
+    },
+    "soh.reviewReplayFlips": {
+     "ci": null,
+     "id": "soh.reviewReplayFlips",
+     "label": "regression pin (in-sample)",
+     "n": 86,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 6
+    }
+   },
+   "recorded": "2026-10-21",
+   "runDirtyPaths": [],
+   "sha": "0cae87516948e88ccb0489219329a209269584ff"
+  },
+  "main_5fb267f": {
+   "baselineMode": true,
+   "checkout": {
+    "kind": "git-archive",
+    "of": "5fb267f7939e633f1e8a5930a1f812be067ce983"
+   },
+   "metrics": {
+    "counter.offsetBandCoversDrift": {
+     "ci": null,
+     "id": "counter.offsetBandCoversDrift",
+     "label": "regression pin (in-sample)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "n/a",
+     "value": null
+    },
+    "counter.offsetTempSlope": {
+     "ci": {
+      "hi": 11.524462950490804,
+      "lo": 10.155590907147209
+     },
+     "id": "counter.offsetTempSlope",
+     "label": "regression pin (in-sample)",
+     "n": 266,
+     "status": "ok",
+     "unit": "mA/°C",
+     "value": 10.83423717001474
+    },
+    "counter.offsetTempSlopeFalcon": {
+     "ci": null,
+     "id": "counter.offsetTempSlopeFalcon",
+     "label": "evidence (cross-board)",
+     "n": 36,
+     "status": "ok",
+     "unit": "mA/°C",
+     "value": 9.4000170685954
+    },
+    "crank.admittedFromExcludedWindow": {
+     "ci": null,
+     "id": "crank.admittedFromExcludedWindow",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "cranks",
+     "value": 0
+    },
+    "crank.boardVsAppPlan031": {
+     "ci": null,
+     "id": "crank.boardVsAppPlan031",
+     "label": "regression pin (in-sample)",
+     "n": 29,
+     "status": "ok",
+     "unit": "% (r_int / app R - 1)",
+     "value": 0.19495080689015953
+    },
+    "crank.captureStepRev2": {
+     "ci": null,
+     "id": "crank.captureStepRev2",
+     "label": "regression pin (in-sample)",
+     "n": 48,
+     "status": "ok",
+     "unit": "% median CDR R25",
+     "value": 4.4833747224029885
+    },
+    "crank.clipHeadroom": {
+     "ci": null,
+     "id": "crank.clipHeadroom",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "A",
+     "value": 902.200012
+    },
+    "crank.conditionSigma": {
+     "ci": null,
+     "id": "crank.conditionSigma",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "% (1 sigma)",
+     "value": 2.271716873698029
+    },
+    "crank.cvPlanAdmitted": {
+     "ci": null,
+     "id": "crank.cvPlanAdmitted",
+     "label": "regression pin (in-sample)",
+     "n": 68,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 2.477135129739989
+    },
+    "crank.cvPlanAfter029": {
+     "ci": null,
+     "id": "crank.cvPlanAfter029",
+     "label": "regression pin (in-sample)",
+     "n": 58,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 1.7886722305078613
+    },
+    "crank.cvPlanRested15": {
+     "ci": null,
+     "id": "crank.cvPlanRested15",
+     "label": "regression pin (in-sample)",
+     "n": 15,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 2.4228191118141016
+    },
+    "crank.cvSegmentB": {
+     "ci": null,
+     "id": "crank.cvSegmentB",
+     "label": "regression pin (in-sample)",
+     "n": 54,
+     "status": "ok",
+     "unit": "% CV (CDR)",
+     "value": 1.8438574167170922
+    },
+    "crank.falconBelowGate": {
+     "ci": null,
+     "id": "crank.falconBelowGate",
+     "label": "regression pin (in-sample)",
+     "n": 3,
+     "status": "ok",
+     "unit": "cranks refused",
+     "value": 3
+    },
+    "crank.gateAdmitted733a": {
+     "ci": null,
+     "id": "crank.gateAdmitted733a",
+     "label": "regression pin (in-sample)",
+     "n": 95,
+     "status": "ok",
+     "unit": "cranks",
+     "value": 68
+    },
+    "crank.groundTestExportRCells": {
+     "ci": null,
+     "id": "crank.groundTestExportRCells",
+     "label": "regression pin (in-sample)",
+     "n": 6,
+     "status": "ok",
+     "unit": "cranks with an R cell",
+     "value": 5
+    },
+    "crank.repeatMedian": {
+     "ci": null,
+     "id": "crank.repeatMedian",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "% |ΔR|/mean",
+     "value": 0.9421299027740785
+    },
+    "crank.repeatPlanMedian": {
+     "ci": null,
+     "id": "crank.repeatPlanMedian",
+     "label": "regression pin (in-sample)",
+     "n": 17,
+     "status": "ok",
+     "unit": "% |ΔR|/mean",
+     "value": 1.1562804154579365
+    },
+    "crank.repeatWorst": {
+     "ci": null,
+     "id": "crank.repeatWorst",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "% |ΔR|/mean",
+     "value": 3.3018681492584507
+    },
+    "crank.soakedVsWarm": {
+     "ci": null,
+     "id": "crank.soakedVsWarm",
+     "label": "regression pin (in-sample)",
+     "n": 42,
+     "status": "ok",
+     "unit": "% mean raw R",
+     "value": 4.574868938984111
+    },
+    "eol.dayMeanSlopePlan": {
+     "ci": null,
+     "id": "eol.dayMeanSlopePlan",
+     "label": "regression pin (in-sample)",
+     "n": 14,
+     "status": "ok",
+     "unit": "%/yr (ln CDR R25, day means)",
+     "value": 51.75833774938282
+    },
+    "eol.dayMeanSlopeSegmentB": {
+     "ci": null,
+     "id": "eol.dayMeanSlopeSegmentB",
+     "label": "regression pin (in-sample)",
+     "n": 14,
+     "status": "ok",
+     "unit": "%/yr (ln CDR R25, day means)",
+     "value": 60.11933457761004
+    },
+    "eol.synthCommuterWithheld": {
+     "ci": null,
+     "id": "eol.synthCommuterWithheld",
+     "label": "synthetic, model-conditional",
+     "n": 40,
+     "status": "ok",
+     "unit": "withheld (1 = yes)",
+     "value": 1
+    },
+    "eol.withheldFrac733a": {
+     "ci": null,
+     "id": "eol.withheldFrac733a",
+     "label": "regression pin (in-sample)",
+     "n": 95,
+     "status": "ok",
+     "unit": "fraction of replay points",
+     "value": 1
+    },
+    "eol.withheldFrac7402": {
+     "ci": null,
+     "id": "eol.withheldFrac7402",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "fraction of replay points",
+     "value": 1
+    },
+    "harness.counterReplayP95": {
+     "ci": null,
+     "id": "harness.counterReplayP95",
+     "label": "regression pin (in-sample)",
+     "n": 70792,
+     "status": "ok",
+     "unit": "SoC points",
+     "value": 0.988844142012482
+    },
+    "harness.sohReplayFlips": {
+     "ci": null,
+     "id": "harness.sohReplayFlips",
+     "label": "regression pin (in-sample)",
+     "n": 91,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 5
+    },
+    "harness.truthCheckPublishedRms": {
+     "ci": null,
+     "id": "harness.truthCheckPublishedRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "SoC points",
+     "value": 5.701838472835968
+    },
+    "ocv.beyond12hFall": {
+     "ci": null,
+     "id": "ocv.beyond12hFall",
+     "label": "regression pin (in-sample)",
+     "n": 3,
+     "status": "ok",
+     "unit": "mV (largest 12-to-36 h fall at 25 °C)",
+     "value": 147.51250000000127
+    },
+    "ocv.boardTrueRestedVsV12": {
+     "ci": null,
+     "id": "ocv.boardTrueRestedVsV12",
+     "label": "regression pin (in-sample)",
+     "n": 6,
+     "status": "ok",
+     "unit": "mV (mean, reading - V12)",
+     "value": -40.63262430828315
+    },
+    "ocv.cdr25.rms65m": {
+     "ci": null,
+     "id": "ocv.cdr25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 2,
+     "status": "insufficient",
+     "unit": "mV RMS",
+     "value": 97.40468685565726
+    },
+    "ocv.cdr25.vsConstant65m": {
+     "ci": null,
+     "id": "ocv.cdr25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 2,
+     "status": "insufficient",
+     "unit": "mV (RMS difference)",
+     "value": 60.31966523299798
+    },
+    "ocv.cdr25Answered": {
+     "ci": null,
+     "id": "ocv.cdr25Answered",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "rests answered",
+     "value": 2
+    },
+    "ocv.cdrRaw.rms65m": {
+     "ci": null,
+     "id": "ocv.cdrRaw.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 1,
+     "status": "insufficient",
+     "unit": "mV RMS",
+     "value": 130.32204548544792
+    },
+    "ocv.cdrRaw.vsConstant65m": {
+     "ci": null,
+     "id": "ocv.cdrRaw.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 1,
+     "status": "insufficient",
+     "unit": "mV (RMS difference)",
+     "value": 111.41295457635715
+    },
+    "ocv.cdrRawAnswered": {
+     "ci": null,
+     "id": "ocv.cdrRawAnswered",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "rests answered",
+     "value": 1
+    },
+    "ocv.constantLoo.rms": {
+     "ci": {
+      "hi": 56.65613254866548,
+      "lo": 24.33512578778683
+     },
+     "id": "ocv.constantLoo.rms",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 40.73620032021804
+    },
+    "ocv.constantTime.rms": {
+     "ci": {
+      "hi": 64.82145726808713,
+      "lo": 15.45215335187512
+     },
+     "id": "ocv.constantTime.rms",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 40.266298469470996
+    },
+    "ocv.constantTime.vsConstant": {
+     "ci": {
+      "hi": 6.4949018858986705,
+      "lo": -11.9237451549328
+     },
+     "id": "ocv.constantTime.vsConstant",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 0.3633859912765729
+    },
+    "ocv.ema.rms10h": {
+     "ci": {
+      "hi": 28.240415415902245,
+      "lo": 18.118814535043082
+     },
+     "id": "ocv.ema.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 23.545653072968683
+    },
+    "ocv.ema.rms11h": {
+     "ci": {
+      "hi": 16.833614208519823,
+      "lo": 12.530086340119142
+     },
+     "id": "ocv.ema.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 14.723834817181295
+    },
+    "ocv.ema.rms2h": {
+     "ci": {
+      "hi": 176.2654896599356,
+      "lo": 136.88538241868667
+     },
+     "id": "ocv.ema.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 155.93681289786477
+    },
+    "ocv.ema.rms4h": {
+     "ci": {
+      "hi": 137.1718839587154,
+      "lo": 105.70801769190079
+     },
+     "id": "ocv.ema.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 121.4335023800848
+    },
+    "ocv.ema.rms65m": {
+     "ci": {
+      "hi": 196.08472022677316,
+      "lo": 153.11321473346433
+     },
+     "id": "ocv.ema.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 173.72764502587785
+    },
+    "ocv.ema.rms6h": {
+     "ci": {
+      "hi": 95.80694140315542,
+      "lo": 74.69125187100471
+     },
+     "id": "ocv.ema.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 85.32263568110154
+    },
+    "ocv.ema.rms8h": {
+     "ci": {
+      "hi": 63.224389538347445,
+      "lo": 46.573134611482814
+     },
+     "id": "ocv.ema.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 54.97604169287966
+    },
+    "ocv.ema.vsConstant10h": {
+     "ci": {
+      "hi": 0.3680085972298599,
+      "lo": -36.01427159759717
+     },
+     "id": "ocv.ema.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -17.190547247249356
+    },
+    "ocv.ema.vsConstant11h": {
+     "ci": {
+      "hi": -9.186833220823583,
+      "lo": -43.24491681069416
+     },
+     "id": "ocv.ema.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -26.012365503036744
+    },
+    "ocv.ema.vsConstant2h": {
+     "ci": {
+      "hi": 139.85846642207127,
+      "lo": 87.00456845150899
+     },
+     "id": "ocv.ema.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 115.20061257764672
+    },
+    "ocv.ema.vsConstant4h": {
+     "ci": {
+      "hi": 102.24799310020674,
+      "lo": 54.582743349705325
+     },
+     "id": "ocv.ema.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 80.69730205986676
+    },
+    "ocv.ema.vsConstant65m": {
+     "ci": {
+      "hi": 159.2100524111059,
+      "lo": 103.93161580390293
+     },
+     "id": "ocv.ema.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 132.9914447056598
+    },
+    "ocv.ema.vsConstant6h": {
+     "ci": {
+      "hi": 65.01043925264393,
+      "lo": 22.324010571411257
+     },
+     "id": "ocv.ema.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 44.586435360883506
+    },
+    "ocv.ema.vsConstant8h": {
+     "ci": {
+      "hi": 34.028090363064614,
+      "lo": -6.249458524097179
+     },
+     "id": "ocv.ema.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 14.239841372661623
+    },
+    "ocv.emaLagV": {
+     "ci": null,
+     "id": "ocv.emaLagV",
+     "label": "regression pin (in-sample)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "n/a",
+     "value": null
+    },
+    "ocv.exp25.rms10h": {
+     "ci": {
+      "hi": 38.26645279526194,
+      "lo": 19.775814072422246
+     },
+     "id": "ocv.exp25.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 30.07357608510474
+    },
+    "ocv.exp25.rms11h": {
+     "ci": {
+      "hi": 34.65546891375381,
+      "lo": 17.561655102543927
+     },
+     "id": "ocv.exp25.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 27.17742369796188
+    },
+    "ocv.exp25.rms2h": {
+     "ci": {
+      "hi": 122.44543600536198,
+      "lo": 89.09895448779402
+     },
+     "id": "ocv.exp25.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 106.72853277045775
+    },
+    "ocv.exp25.rms4h": {
+     "ci": {
+      "hi": 100.03035224325345,
+      "lo": 71.08463236020002
+     },
+     "id": "ocv.exp25.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 86.2107355281394
+    },
+    "ocv.exp25.rms65m": {
+     "ci": {
+      "hi": 145.24902074868157,
+      "lo": 109.52794849840457
+     },
+     "id": "ocv.exp25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 130.66626274073002
+    },
+    "ocv.exp25.rms6h": {
+     "ci": {
+      "hi": 60.09526268180293,
+      "lo": 37.70647581884747
+     },
+     "id": "ocv.exp25.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 49.68602832969927
+    },
+    "ocv.exp25.rms8h": {
+     "ci": {
+      "hi": 45.974506254650656,
+      "lo": 26.608661678367913
+     },
+     "id": "ocv.exp25.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 37.03535723500465
+    },
+    "ocv.exp25.vsConstant10h": {
+     "ci": {
+      "hi": 8.722783601444938,
+      "lo": -39.27997295222656
+     },
+     "id": "ocv.exp25.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -13.785558532384904
+    },
+    "ocv.exp25.vsConstant11h": {
+     "ci": {
+      "hi": 5.060838502147863,
+      "lo": -41.64798202443264
+     },
+     "id": "ocv.exp25.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -16.681710919527763
+    },
+    "ocv.exp25.vsConstant2h": {
+     "ci": {
+      "hi": 89.63609746635862,
+      "lo": 30.79204553717461
+     },
+     "id": "ocv.exp25.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 62.8693981529681
+    },
+    "ocv.exp25.vsConstant4h": {
+     "ci": {
+      "hi": 65.2154821924097,
+      "lo": 12.675406409646314
+     },
+     "id": "ocv.exp25.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 42.35160091064975
+    },
+    "ocv.exp25.vsConstant65m": {
+     "ci": {
+      "hi": 117.910361615027,
+      "lo": 47.26606244125042
+     },
+     "id": "ocv.exp25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 86.80712812324037
+    },
+    "ocv.exp25.vsConstant6h": {
+     "ci": {
+      "hi": 30.277065822647366,
+      "lo": -21.993482545903177
+     },
+     "id": "ocv.exp25.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 5.826893712209625
+    },
+    "ocv.exp25.vsConstant8h": {
+     "ci": {
+      "hi": 16.461020284097962,
+      "lo": -32.78758464234261
+     },
+     "id": "ocv.exp25.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -6.823777382484991
+    },
+    "ocv.falconAccuracyRefused": {
+     "ci": null,
+     "id": "ocv.falconAccuracyRefused",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "truths scored",
+     "value": 0
+    },
+    "ocv.falconSettlingCoverage": {
+     "ci": null,
+     "id": "ocv.falconSettlingCoverage",
+     "label": "evidence (cross-board)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "fraction inside",
+     "value": null
+    },
+    "ocv.measured12h.rms": {
+     "ci": {
+      "hi": 61.66879272917674,
+      "lo": 32.155347004307316
+     },
+     "id": "ocv.measured12h.rms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 47.0078183423933
+    },
+    "ocv.measured12h.vsConstant": {
+     "ci": {
+      "hi": 31.258885364609178,
+      "lo": -25.040107766873554
+     },
+     "id": "ocv.measured12h.vsConstant",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 3.1486837249036554
+    },
+    "ocv.offsetLoo.rms10h": {
+     "ci": {
+      "hi": 14.986423608456205,
+      "lo": 7.629654446478421
+     },
+     "id": "ocv.offsetLoo.rms10h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 11.645174056857826
+    },
+    "ocv.offsetLoo.rms11h": {
+     "ci": {
+      "hi": 5.560357544981139,
+      "lo": 2.297951431619588
+     },
+     "id": "ocv.offsetLoo.rms11h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 4.108087414978314
+    },
+    "ocv.offsetLoo.rms2h": {
+     "ci": {
+      "hi": 49.34543288133817,
+      "lo": 24.152487983655735
+     },
+     "id": "ocv.offsetLoo.rms2h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 36.896859272453426
+    },
+    "ocv.offsetLoo.rms4h": {
+     "ci": {
+      "hi": 37.571507042651454,
+      "lo": 22.00421237167468
+     },
+     "id": "ocv.offsetLoo.rms4h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 30.08572815759682
+    },
+    "ocv.offsetLoo.rms65m": {
+     "ci": {
+      "hi": 53.84045830331084,
+      "lo": 25.840628032679533
+     },
+     "id": "ocv.offsetLoo.rms65m",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 40.08696717522819
+    },
+    "ocv.offsetLoo.rms6h": {
+     "ci": {
+      "hi": 25.18951267148743,
+      "lo": 14.596634932016658
+     },
+     "id": "ocv.offsetLoo.rms6h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 20.278531348633926
+    },
+    "ocv.offsetLoo.rms8h": {
+     "ci": {
+      "hi": 19.10390447146932,
+      "lo": 11.95521364651827
+     },
+     "id": "ocv.offsetLoo.rms8h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 15.703445196649241
+    },
+    "ocv.offsetLoo.vsConstant10h": {
+     "ci": {
+      "hi": -15.601346116037682,
+      "lo": -42.58604767746008
+     },
+     "id": "ocv.offsetLoo.vsConstant10h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -29.091026263360213
+    },
+    "ocv.offsetLoo.vsConstant11h": {
+     "ci": {
+      "hi": -20.80444417129066,
+      "lo": -52.58327441546515
+     },
+     "id": "ocv.offsetLoo.vsConstant11h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -36.628112905239725
+    },
+    "ocv.offsetLoo.vsConstant2h": {
+     "ci": {
+      "hi": 10.78809411935578,
+      "lo": -19.843136061132
+     },
+     "id": "ocv.offsetLoo.vsConstant2h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -3.839341047764613
+    },
+    "ocv.offsetLoo.vsConstant4h": {
+     "ci": {
+      "hi": 0.867265945995662,
+      "lo": -24.30861338028962
+     },
+     "id": "ocv.offsetLoo.vsConstant4h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -10.65047216262122
+    },
+    "ocv.offsetLoo.vsConstant65m": {
+     "ci": {
+      "hi": 15.607859317558777,
+      "lo": -19.07369896206462
+     },
+     "id": "ocv.offsetLoo.vsConstant65m",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -0.6492331449898501
+    },
+    "ocv.offsetLoo.vsConstant6h": {
+     "ci": {
+      "hi": -5.177634123225474,
+      "lo": -35.17842583999663
+     },
+     "id": "ocv.offsetLoo.vsConstant6h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -20.457668971584113
+    },
+    "ocv.offsetLoo.vsConstant8h": {
+     "ci": {
+      "hi": -10.018592138854169,
+      "lo": -40.38041586501633
+     },
+     "id": "ocv.offsetLoo.vsConstant8h",
+     "label": "evidence (loo)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -25.032755123568798
+    },
+    "ocv.offsetTime.rms10h": {
+     "ci": {
+      "hi": 17.541059293804256,
+      "lo": 6.319839003025362
+     },
+     "id": "ocv.offsetTime.rms10h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 12.719355337353116
+    },
+    "ocv.offsetTime.rms11h": {
+     "ci": {
+      "hi": 5.741929805278407,
+      "lo": 2.3831148492330585
+     },
+     "id": "ocv.offsetTime.rms11h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 4.278000839519942
+    },
+    "ocv.offsetTime.rms2h": {
+     "ci": {
+      "hi": 41.90529070074502,
+      "lo": 15.527852635210989
+     },
+     "id": "ocv.offsetTime.rms2h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 29.739157382743684
+    },
+    "ocv.offsetTime.rms4h": {
+     "ci": {
+      "hi": 36.63209199144235,
+      "lo": 16.054318909852515
+     },
+     "id": "ocv.offsetTime.rms4h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 26.532526253785903
+    },
+    "ocv.offsetTime.rms65m": {
+     "ci": {
+      "hi": 43.51566294956098,
+      "lo": 15.996592812762339
+     },
+     "id": "ocv.offsetTime.rms65m",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 31.699360062661757
+    },
+    "ocv.offsetTime.rms6h": {
+     "ci": {
+      "hi": 29.09915555720286,
+      "lo": 15.594880338462227
+     },
+     "id": "ocv.offsetTime.rms6h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 22.84505523444798
+    },
+    "ocv.offsetTime.rms8h": {
+     "ci": {
+      "hi": 23.671543430325286,
+      "lo": 12.164503518287463
+     },
+     "id": "ocv.offsetTime.rms8h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 18.046654833156094
+    },
+    "ocv.offsetTime.vsConstant10h": {
+     "ci": {
+      "hi": -10.417110882480655,
+      "lo": -43.29237308857931
+     },
+     "id": "ocv.offsetTime.vsConstant10h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -27.18355714084131
+    },
+    "ocv.offsetTime.vsConstant11h": {
+     "ci": {
+      "hi": -14.023418460486894,
+      "lo": -56.12582224167384
+     },
+     "id": "ocv.offsetTime.vsConstant11h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -35.62491163867448
+    },
+    "ocv.offsetTime.vsConstant2h": {
+     "ci": {
+      "hi": 8.513817629744658,
+      "lo": -21.641286406849815
+     },
+     "id": "ocv.offsetTime.vsConstant2h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -10.163755095450739
+    },
+    "ocv.offsetTime.vsConstant4h": {
+     "ci": {
+      "hi": 3.6978825955822643,
+      "lo": -25.378760957506522
+     },
+     "id": "ocv.offsetTime.vsConstant4h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -13.37038622440852
+    },
+    "ocv.offsetTime.vsConstant65m": {
+     "ci": {
+      "hi": 13.331914300682588,
+      "lo": -21.925212733544026
+     },
+     "id": "ocv.offsetTime.vsConstant65m",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -8.203552415532666
+    },
+    "ocv.offsetTime.vsConstant6h": {
+     "ci": {
+      "hi": -1.0908587001419185,
+      "lo": -32.71597543006304
+     },
+     "id": "ocv.offsetTime.vsConstant6h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -17.057857243746444
+    },
+    "ocv.offsetTime.vsConstant8h": {
+     "ci": {
+      "hi": -3.9462207801035145,
+      "lo": -40.31898894745234
+     },
+     "id": "ocv.offsetTime.vsConstant8h",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -21.85625764503833
+    },
+    "ocv.postDriveRefused": {
+     "ci": null,
+     "id": "ocv.postDriveRefused",
+     "label": "regression pin (in-sample)",
+     "n": 39,
+     "status": "ok",
+     "unit": "stretches refused",
+     "value": 37
+    },
+    "ocv.power25.rms10h": {
+     "ci": {
+      "hi": 57.18855564303543,
+      "lo": 37.844325394813964
+     },
+     "id": "ocv.power25.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 48.16463516954718
+    },
+    "ocv.power25.rms11h": {
+     "ci": {
+      "hi": 52.76634346565867,
+      "lo": 32.982699872942746
+     },
+     "id": "ocv.power25.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 43.639331463045224
+    },
+    "ocv.power25.rms2h": {
+     "ci": {
+      "hi": 148.04973414739206,
+      "lo": 103.7579951726084
+     },
+     "id": "ocv.power25.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 125.79164938823831
+    },
+    "ocv.power25.rms4h": {
+     "ci": {
+      "hi": 131.79325909166636,
+      "lo": 92.137768561912
+     },
+     "id": "ocv.power25.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 112.36626978417446
+    },
+    "ocv.power25.rms65m": {
+     "ci": {
+      "hi": 158.62738569051808,
+      "lo": 113.75138468029758
+     },
+     "id": "ocv.power25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 135.9150973637755
+    },
+    "ocv.power25.rms6h": {
+     "ci": {
+      "hi": 85.68422139904476,
+      "lo": 61.83947126394419
+     },
+     "id": "ocv.power25.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 74.38378390818202
+    },
+    "ocv.power25.rms8h": {
+     "ci": {
+      "hi": 66.90184549407047,
+      "lo": 47.11831073158638
+     },
+     "id": "ocv.power25.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 57.674425959130176
+    },
+    "ocv.power25.vsConstant10h": {
+     "ci": {
+      "hi": 26.979758005368556,
+      "lo": -22.153020593977637
+     },
+     "id": "ocv.power25.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 4.305500552057538
+    },
+    "ocv.power25.vsConstant11h": {
+     "ci": {
+      "hi": 22.350459585612032,
+      "lo": -26.125215634722736
+     },
+     "id": "ocv.power25.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -0.21980315444442056
+    },
+    "ocv.power25.vsConstant2h": {
+     "ci": {
+      "hi": 112.37426371179727,
+      "lo": 44.51192917990861
+     },
+     "id": "ocv.power25.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 81.93251477074867
+    },
+    "ocv.power25.vsConstant4h": {
+     "ci": {
+      "hi": 96.53336194211593,
+      "lo": 33.309523316813255
+     },
+     "id": "ocv.power25.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 68.50713516668482
+    },
+    "ocv.power25.vsConstant65m": {
+     "ci": {
+      "hi": 122.39380536226243,
+      "lo": 54.25326782286386
+     },
+     "id": "ocv.power25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 92.05596274628584
+    },
+    "ocv.power25.vsConstant6h": {
+     "ci": {
+      "hi": 54.456423240158514,
+      "lo": 1.7570312298267083
+     },
+     "id": "ocv.power25.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 30.52464929069238
+    },
+    "ocv.power25.vsConstant8h": {
+     "ci": {
+      "hi": 36.79436483307867,
+      "lo": -12.911145601892848
+     },
+     "id": "ocv.power25.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 13.815291341640531
+    },
+    "ocv.projectionRms": {
+     "ci": {
+      "hi": 11.281001183021585,
+      "lo": 5.826285783891874
+     },
+     "id": "ocv.projectionRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 8.704072473189587
+    },
+    "ocv.raw.rms10h": {
+     "ci": {
+      "hi": 32.29551052391074,
+      "lo": 23.412959374386414
+     },
+     "id": "ocv.raw.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 27.822727520260713
+    },
+    "ocv.raw.rms11h": {
+     "ci": {
+      "hi": 15.997395621371417,
+      "lo": 11.769487386174562
+     },
+     "id": "ocv.raw.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 13.864673334293249
+    },
+    "ocv.raw.rms2h": {
+     "ci": {
+      "hi": 174.48501607110384,
+      "lo": 135.45486640698223
+     },
+     "id": "ocv.raw.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 154.4467276010298
+    },
+    "ocv.raw.rms4h": {
+     "ci": {
+      "hi": 135.57500998832091,
+      "lo": 104.39767717722447
+     },
+     "id": "ocv.raw.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 120.02803491962489
+    },
+    "ocv.raw.rms65m": {
+     "ci": {
+      "hi": 193.7138138251031,
+      "lo": 151.48019672551249
+     },
+     "id": "ocv.raw.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 171.71591122160658
+    },
+    "ocv.raw.rms6h": {
+     "ci": {
+      "hi": 94.32876902974307,
+      "lo": 73.54703710324851
+     },
+     "id": "ocv.raw.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 84.0109119896534
+    },
+    "ocv.raw.rms8h": {
+     "ci": {
+      "hi": 61.99596761080493,
+      "lo": 45.55033845465184
+     },
+     "id": "ocv.raw.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 53.84932682958991
+    },
+    "ocv.raw.vsConstant10h": {
+     "ci": {
+      "hi": 5.366098747620935,
+      "lo": -31.18761222860144
+     },
+     "id": "ocv.raw.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -12.913472799957326
+    },
+    "ocv.raw.vsConstant11h": {
+     "ci": {
+      "hi": -10.09110307997444,
+      "lo": -44.133785853402216
+     },
+     "id": "ocv.raw.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": -26.87152698592479
+    },
+    "ocv.raw.vsConstant2h": {
+     "ci": {
+      "hi": 138.2558803624645,
+      "lo": 85.24823602020368
+     },
+     "id": "ocv.raw.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 113.71052728081176
+    },
+    "ocv.raw.vsConstant4h": {
+     "ci": {
+      "hi": 100.82711435728137,
+      "lo": 53.24357851024327
+     },
+     "id": "ocv.raw.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 79.29183459940685
+    },
+    "ocv.raw.vsConstant65m": {
+     "ci": {
+      "hi": 156.79999100908725,
+      "lo": 102.07557643087438
+     },
+     "id": "ocv.raw.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 130.97971090138853
+    },
+    "ocv.raw.vsConstant6h": {
+     "ci": {
+      "hi": 63.57972896873045,
+      "lo": 21.23594135803785
+     },
+     "id": "ocv.raw.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 43.274711669435355
+    },
+    "ocv.raw.vsConstant8h": {
+     "ci": {
+      "hi": 32.86133258190101,
+      "lo": -7.193473058563789
+     },
+     "id": "ocv.raw.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 12,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 13.113126509371874
+    },
+    "ocv.settlingKnotCoverage": {
+     "ci": null,
+     "id": "ocv.settlingKnotCoverage",
+     "label": "evidence (loo)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "n/a",
+     "value": null
+    },
+    "ocv.settlingKnotCoverageTimeOrdered": {
+     "ci": null,
+     "id": "ocv.settlingKnotCoverageTimeOrdered",
+     "label": "evidence (time-ordered)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "n/a",
+     "value": null
+    },
+    "ocv.settlingKnotHeadroomMin": {
+     "ci": null,
+     "id": "ocv.settlingKnotHeadroomMin",
+     "label": "regression pin (in-sample)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "n/a",
+     "value": null
+    },
+    "ocv.stretched25.rms10h": {
+     "ci": {
+      "hi": 57.83520474902832,
+      "lo": 38.420258406217094
+     },
+     "id": "ocv.stretched25.rms10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 48.77633599984196
+    },
+    "ocv.stretched25.rms11h": {
+     "ci": {
+      "hi": 53.40614565516591,
+      "lo": 33.57672696735847
+     },
+     "id": "ocv.stretched25.rms11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 44.2304247982355
+    },
+    "ocv.stretched25.rms2h": {
+     "ci": {
+      "hi": 148.3072774431824,
+      "lo": 103.46173032475384
+     },
+     "id": "ocv.stretched25.rms2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 125.85735338383557
+    },
+    "ocv.stretched25.rms4h": {
+     "ci": {
+      "hi": 132.12526688285527,
+      "lo": 92.68100729151419
+     },
+     "id": "ocv.stretched25.rms4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 112.88256155207571
+    },
+    "ocv.stretched25.rms65m": {
+     "ci": {
+      "hi": 157.93734980161935,
+      "lo": 111.74117671985859
+     },
+     "id": "ocv.stretched25.rms65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 134.6224240199109
+    },
+    "ocv.stretched25.rms6h": {
+     "ci": {
+      "hi": 86.24127208212087,
+      "lo": 62.32840930456398
+     },
+     "id": "ocv.stretched25.rms6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 74.94059400473374
+    },
+    "ocv.stretched25.rms8h": {
+     "ci": {
+      "hi": 67.54353467340408,
+      "lo": 47.70843554626334
+     },
+     "id": "ocv.stretched25.rms8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV RMS",
+     "value": 58.2814962212811
+    },
+    "ocv.stretched25.vsConstant10h": {
+     "ci": {
+      "hi": 27.550746910104433,
+      "lo": -21.58869427361188
+     },
+     "id": "ocv.stretched25.vsConstant10h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 4.917201382352317
+    },
+    "ocv.stretched25.vsConstant11h": {
+     "ci": {
+      "hi": 22.881934899108767,
+      "lo": -25.609140974529907
+     },
+     "id": "ocv.stretched25.vsConstant11h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 0.3712901807458522
+    },
+    "ocv.stretched25.vsConstant2h": {
+     "ci": {
+      "hi": 112.65669105547146,
+      "lo": 44.330225222816054
+     },
+     "id": "ocv.stretched25.vsConstant2h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 81.99821876634593
+    },
+    "ocv.stretched25.vsConstant4h": {
+     "ci": {
+      "hi": 97.10809899851131,
+      "lo": 33.87024143975465
+     },
+     "id": "ocv.stretched25.vsConstant4h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 69.02342693458607
+    },
+    "ocv.stretched25.vsConstant65m": {
+     "ci": {
+      "hi": 121.59681861501653,
+      "lo": 52.78910684409647
+     },
+     "id": "ocv.stretched25.vsConstant65m",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 90.76328940242126
+    },
+    "ocv.stretched25.vsConstant6h": {
+     "ci": {
+      "hi": 54.987905706902794,
+      "lo": 2.2075014991981945
+     },
+     "id": "ocv.stretched25.vsConstant6h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 31.081459387244095
+    },
+    "ocv.stretched25.vsConstant8h": {
+     "ci": {
+      "hi": 37.346635681714595,
+      "lo": -12.4654815360026
+     },
+     "id": "ocv.stretched25.vsConstant8h",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "mV (RMS difference)",
+     "value": 14.422361603791458
+    },
+    "ocv.tempcoLatePark": {
+     "ci": null,
+     "id": "ocv.tempcoLatePark",
+     "label": "regression pin (in-sample)",
+     "n": 3,
+     "status": "ok",
+     "unit": "mV/°C (largest late-park K)",
+     "value": 3.923518255161979
+    },
+    "soc.dayToDayCorrelation": {
+     "ci": null,
+     "id": "soc.dayToDayCorrelation",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "Pearson r",
+     "value": -0.24679102205993764
+    },
+    "soc.etaFitLoggedRows": {
+     "ci": null,
+     "id": "soc.etaFitLoggedRows",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "charge efficiency",
+     "value": 0.6519678079482947
+    },
+    "soc.etaFitTripTotals": {
+     "ci": null,
+     "id": "soc.etaFitTripTotals",
+     "label": "regression pin (in-sample)",
+     "n": 4,
+     "status": "insufficient",
+     "unit": "charge efficiency",
+     "value": null
+    },
+    "soc.falconAccuracyRefused": {
+     "ci": null,
+     "id": "soc.falconAccuracyRefused",
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "status": "ok",
+     "unit": "truths scored",
+     "value": 0
+    },
+    "soc.freezeConvertedHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeConvertedHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 29
+    },
+    "soc.freezeConvertedHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeConvertedHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 16
+    },
+    "soc.freezeUncappedCountHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeUncappedCountHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 27
+    },
+    "soc.freezeUncappedCountHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeUncappedCountHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 40
+    },
+    "soc.fusionAdoptionMet": {
+     "ci": null,
+     "id": "soc.fusionAdoptionMet",
+     "label": "regression pin (in-sample)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "rule met (1) or not (0)",
+     "value": null
+    },
+    "soc.fusionRms": {
+     "ci": null,
+     "id": "soc.fusionRms",
+     "label": "regression pin (in-sample)",
+     "n": 0,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "unit": "SoC points RMS",
+     "value": null
+    },
+    "soc.groundTestScored": {
+     "ci": null,
+     "id": "soc.groundTestScored",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "truths scored inside GROUND_TEST",
+     "value": 0
+    },
+    "soc.publishedRms": {
+     "ci": null,
+     "id": "soc.publishedRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "SoC points RMS",
+     "value": 5.701838472835968
+    },
+    "soc.publishedVsRunningMean": {
+     "ci": {
+      "hi": 5.042861843789245,
+      "lo": -3.0358430028396826
+     },
+     "id": "soc.publishedVsRunningMean",
+     "label": "regression pin (in-sample)",
+     "n": 9,
+     "status": "ok",
+     "unit": "SoC points (RMS difference)",
+     "value": 0.992100846270862
+    },
+    "soc.railRemovedReplayRms": {
+     "ci": null,
+     "id": "soc.railRemovedReplayRms",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "SoC points RMS",
+     "value": 5.711734961819378
+    },
+    "soc.runningMeanRms": {
+     "ci": null,
+     "id": "soc.runningMeanRms",
+     "label": "evidence (time-ordered)",
+     "n": 9,
+     "status": "ok",
+     "unit": "SoC points RMS",
+     "value": 4.928465075000933
+    },
+    "soh.candidateRestedFlipsAfterSplit": {
+     "ci": null,
+     "id": "soh.candidateRestedFlipsAfterSplit",
+     "label": "regression pin (in-sample)",
+     "n": 10,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 1
+    },
+    "soh.flipsAfterSplit": {
+     "ci": null,
+     "id": "soh.flipsAfterSplit",
+     "label": "regression pin (in-sample)",
+     "n": 44,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 5
+    },
+    "soh.frozenMarkedAt95": {
+     "ci": null,
+     "id": "soh.frozenMarkedAt95",
+     "label": "regression pin (in-sample)",
+     "n": 95,
+     "status": "ok",
+     "unit": "cranks",
+     "value": 11
+    },
+    "soh.headlineMixedSegments": {
+     "ci": null,
+     "id": "soh.headlineMixedSegments",
+     "label": "regression pin (in-sample)",
+     "n": 91,
+     "status": "ok",
+     "unit": "updates",
+     "value": 14
+    },
+    "soh.replayFinal": {
+     "ci": null,
+     "id": "soh.replayFinal",
+     "label": "regression pin (in-sample)",
+     "n": 1,
+     "status": "insufficient",
+     "unit": "% health",
+     "value": 64.77777315161171
+    },
+    "soh.replayFlips": {
+     "ci": null,
+     "id": "soh.replayFlips",
+     "label": "regression pin (in-sample)",
+     "n": 91,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 5
+    },
+    "soh.reviewReplayFlips": {
+     "ci": null,
+     "id": "soh.reviewReplayFlips",
+     "label": "regression pin (in-sample)",
+     "n": 86,
+     "status": "ok",
+     "unit": "band changes",
+     "value": 6
+    }
+   },
+   "recorded": "2026-10-21",
+   "runDirtyPaths": [
+    "__tests__/backtest/__snapshots__/reportRender.test.ts.snap",
+    "__tests__/backtest/baselineArchive.test.ts",
+    "__tests__/backtest/baselineImports.test.ts",
+    "__tests__/backtest/baselineTempValidity.backtest.test.ts",
+    "__tests__/backtest/buildDatasetSourceChecks.test.ts",
+    "__tests__/backtest/cranks.backtest.test.ts",
+    "__tests__/backtest/derivations.backtest.test.ts",
+    "__tests__/backtest/eol.backtest.test.ts",
+    "__tests__/backtest/fixtureIntegrity.test.ts",
+    "__tests__/backtest/harnessCore.test.ts",
+    "__tests__/backtest/ocv.backtest.test.ts",
+    "__tests__/backtest/replayTempValidity.test.ts",
+    "__tests__/backtest/reportRender.test.ts",
+    "__tests__/backtest/soc.backtest.test.ts",
+    "__tests__/backtest/soh.backtest.test.ts",
+    "__tests__/fixtures/backtest/441d644f733a_20260929_20261020.bbfx.json.gz",
+    "__tests__/fixtures/backtest/441d644f7402_20260925_20261002.bbfx.json.gz",
+    "__tests__/fixtures/backtest/MANIFEST.json",
+    "scripts/backtest/archive-provenance.mjs",
+    "scripts/backtest/build_dataset.py",
+    "scripts/backtest/emit-firmware-vectors.mjs",
+    "scripts/backtest/pack_fixture.mjs",
+    "scripts/backtest/raw_pull_20261020T190429Z.sha256",
+    "scripts/backtest/record-baseline.mjs",
+    "scripts/backtest/render-report.mjs",
+    "scripts/backtest/run.mjs",
+    "scripts/backtest/test_build_dataset.py",
+    "test-support/backtest/adapters.ts",
+    "test-support/backtest/baselines.ts",
+    "test-support/backtest/bbfxCodec.d.ts",
+    "test-support/backtest/bbfxCodec.js",
+    "test-support/backtest/exclusions.ts",
+    "test-support/backtest/load.ts",
+    "test-support/backtest/metrics.ts",
+    "test-support/backtest/prng.ts",
+    "test-support/backtest/registry.ts",
+    "test-support/backtest/replay.ts",
+    "test-support/backtest/report.ts",
+    "test-support/backtest/rests.ts",
+    "test-support/backtest/sharedCanon.d.ts",
+    "test-support/backtest/sharedCanon.js",
+    "test-support/backtest/socFusionEval.ts",
+    "test-support/backtest/sohBacktest.ts",
+    "test-support/backtest/truth.ts",
+    "test-support/backtest/types.ts",
+    "test-support/synth/battery.ts",
+    "test-support/synth/faults.ts",
+    "test-support/synth/noise.ts",
+    "test-support/synth/relax.ts",
+    "test-support/synth/scenario.ts",
+    "test-support/synth/thermal.ts",
+    "test-support/synth/twinMetrics.ts",
+    "test-support/synth/vehicle.ts"
+   ],
+   "sha": "5fb267f7939e633f1e8a5930a1f812be067ce983"
+  }
+ },
+ "format": "bb-backtest-baseline/1",
+ "note": "Written by scripts/backtest/record-baseline.mjs by hand (plan B1.2/B2.5); never by jest or CI. A main_ column may carry n/a for entry points absent at that commit (amendment C21)."
+}
