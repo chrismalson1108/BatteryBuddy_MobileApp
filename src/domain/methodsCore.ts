@@ -36,6 +36,15 @@ export interface MethodResult {
    * The 6-hour projection sets it only for refusals 7-8 (C19).
    */
   shownNotUsed?: { volts: number; reason: string };
+  /**
+   * B5.4 review round 2 (D14): a REJECTED method's figure whose own qualifier is withheld (the Arrhenius rows: their
+   * own 13.7 % crank-to-crank scatter puts the range past the Rough bar), SHOWN FOR COMPARISON AND NEVER USED.
+   * MethodComparison prints `value` with "not used" and this reason, and no tier and no range: D14 keeps the row
+   * visible, and a tier on a band that is not the method's own would be a widened qualifier. Set only when the
+   * row's `qualified` is withheld by its own range; a refused input (a resistance that is not a measurement)
+   * withholds the row outright and never sets it.
+   */
+  comparisonOnly?: string;
 }
 
 export function fmtAge(s: number): string {

@@ -195,6 +195,27 @@ export function deriveTrips(
   return out.sort((a, b) => b.startedAt - a.startedAt);
 }
 
+/**
+ * ⚠️ THE DRIVE'S MEAN CHARGING TEMPERATURE FROM MEASUREMENTS ONLY (B5.4 review round 1, the D9 class).
+ * Trip.meanChargingTempC averages every finite temp_c on the charging rows, a stuck sensor's included, and the
+ * drive screen both printed it ("the floor for 39 °C") and lowered the alternator floor with it - so a stuck high
+ * reading made the "alternator averaged below" caption rarer. This is the same average over the same charging
+ * rows (volts at or above CHARGING_VOLTS) of only those whose temperature passes the board's B1.6 verdict
+ * (tempValidAt). Null when none does: the caller then uses no temperature allowance (the 25 °C floor, stricter).
+ */
+export function meanValidChargingTempC(
+  rows: readonly { epoch_s: number; volts: number; temp_c: number | null }[],
+  tempValidAt: (epochS: number, tempC: number | null) => boolean,
+): number | null {
+  let sum = 0, n = 0;
+  for (const p of rows) {
+    if (!Number.isFinite(p.volts) || p.volts < CHARGING_VOLTS) continue;
+    if (p.temp_c == null || !Number.isFinite(p.temp_c) || !tempValidAt(p.epoch_s, p.temp_c)) continue;
+    sum += p.temp_c; n++;
+  }
+  return n ? sum / n : null;
+}
+
 /** Cranks that belong to no trip — a bench test, or an engine that never caught. */
 export function cranksWithoutTrip(cranks: CrankEvent[], trips: Trip[]): CrankEvent[] {
   const claimed = new Set(trips.flatMap((t) => t.crankSeqs));

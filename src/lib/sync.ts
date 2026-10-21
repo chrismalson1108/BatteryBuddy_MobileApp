@@ -38,6 +38,7 @@
  * the migrations.
  */
 
+import { SKIP_NOT_CONFIGURED, SKIP_NO_SESSION } from './cloudSkip';
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
 import { isDeviceId, isTransportFailure, isAuthExpiredFailure, remoteDeviceIsFresher } from '../domain/transport';
@@ -1433,11 +1434,11 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
                                         waveforms: 0, samples: 0, ocv: 0 };
 
   if (!isCloudConfigured()) {
-    return { result: { pushed: empty, pulled: NOTHING_PULLED, skipped: 'Cloud sync is not configured' }, failures: [] };
+    return { result: { pushed: empty, pulled: NOTHING_PULLED, skipped: SKIP_NOT_CONFIGURED }, failures: [] };
   }
   const ownerId = await ensureSession();
   if (!ownerId) {
-    return { result: { pushed: empty, pulled: NOTHING_PULLED, skipped: 'No cloud session' }, failures: [] };
+    return { result: { pushed: empty, pulled: NOTHING_PULLED, skipped: SKIP_NO_SESSION }, failures: [] };
   }
   const sb = supabase()!;
 

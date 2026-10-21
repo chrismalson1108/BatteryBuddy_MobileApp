@@ -23,7 +23,7 @@ import {
   appCountFigure, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, invalidStretchSince,
   netChargeCaveatText, ocvTierText, ocvVoltsCalibratedAtReading, zeroCoversWindow, zeroInsideWindowSentence,
   parseLocalDateTime, replaceReferencePrompt, rinJumpLine, sameMomentReference, setupChangeAnnotation, setupChangeText,
-  setupKindSpec, tempReferenceFromInput, zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
+  setupKindSpec, tempReferenceFromInput, zeroBoardRefusalText, zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
 } from '../domain/diagnosticsView';
 // ⚠️ B3.5's import scan allows batteryTemp here and in four other files only:
 // the lagged estimate is display-only and must never reach a headline.
@@ -397,7 +397,8 @@ export default function DiagnosticsScreen() {
       + 'terminal, disconnect the vehicle cable from its busbar first — the board stays '
       + 'powered from the other post.\n\n'
       + 'The device refuses any offset large enough to be real current, so if the load is '
-      + 'still connected this will fail and say so.',
+      + 'still connected this will fail and say so. From firmware 0.34.0 it also refuses while its own '
+      + 'temperature reading is not usable.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -428,17 +429,13 @@ export default function DiagnosticsScreen() {
                 // ⚠️ A REFUSAL ON A BOARD ALREADY ZEROED LOOKED LIKE SUCCESS:
                 // `zeroed` stays true either way, so only a changed zero (counts,
                 // temperature or stamp) says a new one was stored.
-                Alert.alert('Not changed',
-                  'The stored zero is unchanged, so the board most likely refused the new measurement as real '
-                  + 'current through the shunt. Disconnect the vehicle cable from the busbar and try again.');
+                // B5.4 (C.2 item 5): every cause the board has, each with its own remedy (zeroBoardRefusalText).
+                Alert.alert('Not changed', zeroBoardRefusalText(firmware, 'unchanged'));
               } else if (after?.zeroed && before) {
                 Alert.alert('Re-zeroed', 'The stored offset was replaced with a fresh measurement. Check it as in '
                   + 'procedure P3, and record the cable-off window below as a wiring change.');
               } else {
-                Alert.alert('Refused',
-                  'The device measured more current than an amplifier offset can account for, '
-                  + 'so it kept the previous value rather than calibrating real current away. '
-                  + 'Disconnect the vehicle cable from the busbar and try again.');
+                Alert.alert('Refused', zeroBoardRefusalText(firmware, 'refused'));
               }
             } catch (e: any) {
               Alert.alert('Could not zero', e?.message ?? String(e));

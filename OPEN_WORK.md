@@ -1232,6 +1232,65 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   `sohEstimation.ts`, `fleetHealth.ts`, `fleetCharge.ts`. Re-run
   tempUnavailable / commissioningBaseline after B4.6 rebases.
 
+### E4: B5.4 UI-FIXES added by the orchestrator after the Simulator check
+
+The orchestrator opened the merged screens in the iOS Simulator with the real 733a and 7402 data and the cloud
+off (job artifacts `ui/REPORT.md`) and added this package for what it found (D1-D12, the alerts copy, the
+cosmetic items) plus B5.3's items C-E (Appendix C.2 items 3-5 of the B3.2/B4/B5 report draft). Done on
+`acc/B5.4`; tests in `__tests__/uiFixesB54.test.ts` and `__tests__/uiFixesB54.screens.test.tsx`.
+
+- **Done:** rest detail prints a temperature only when measured (D9); the trips caveat's "current temperature"
+  only from a current, valid newest row (D11); SoH methods and temperature-panel rows each carry a Qualified or
+  are withheld with the reason (D2); the vehicle crank card follows the crank screen's rules, and crank detail
+  marks a current excluded by its window (D6); the resting card's day ends at the newest stored sample and
+  reaches back to the drive before a long rest (D4); the coulomb row's true reason (D1/D3); "check" not "ok"
+  beside a failing factor (D5); a closed park placed by the reads or the log, its amp-hours "not a judged draw"
+  (D7); the terminal-voltage chart's last 14 days from the raw log (D8); no no-start caveat on a "Not a start"
+  event (D10); no Error row for the deliberate cloud skip, "not configured" (D12); the alerts empty state says what was checked and
+  when; refused zero names both firmware rules (C); the history anchors' 'ocv' check uses the longer span (D);
+  the headline CCA range carries R's range and the cold-curve width (E); "(tabs)" back label, chart unit,
+  plain data-quality words, withheld-row reasons, the temperature remedy for a window, the home card's reason
+  said once.
+- **Hand-off to B5.3 (owns socCharge.ts / bands.ts):** the "Fix or replace the temperature sensor" remedy is now
+  replaced on the vehicle gauge only when a live annotation shows the cause is a data-quality WINDOW
+  (`vehicleView.unlocksForTempCause`). When the `temperature-invalid` cap comes from time the phone did not
+  watch (Appendix C.2 item 1), the cause is neither and the sensor remedy still shows; that cap's reason and
+  remedy belong to B5.3's attribution fix in socCharge.ts / bands.ts.
+- **Review round 1 (done):** one R-refusal rule (`src/domain/crankRRefusal.ts`) for the crank screen, the
+  vehicle crank card, the history list and both methods panels, so the SoH and temperature panels no longer
+  tier a resistance the card withholds (no start, rest uncertain, clipped, a crank_r window, marks unread); R
+  is also withheld wherever the crank's own current is excluded (INTERLEAVED), because R divides by it.
+  Arrhenius is visible again in both panels (D14) (round 2 replaced the round-1 Rough tier: see below). The trip
+  detail's alternator floor and its "(the floor for N °C)" use only measured charging rows. Smaller notes: a
+  read-placed closed park needs the log to reach its whole span; the board-count reason blames the firmware
+  only when it is known to be older than 0.34.0; R's hint gives its reason; the alerts empty state reads "No
+  open alerts"; a refused zero lists "out of range" among the temperature causes.
+- **Hand-off to the alerts owner:** `alerts.ts` `alternatorLowFloorV(t.tempC)` (the alternator_low alert, and
+  its body text) takes the raw telemetry temperature. A stuck high reading lowers the floor and makes
+  alternator_low rarer. The vehicle screen's charging card already passes the gated temperature; the alert
+  should too (`liveTempOk`-style gate, else no allowance).
+- **Hand-off to the data-quality policy owner:** INTERLEAVED excludes `current` but not `crank_r`. The screens
+  now treat an excluded crank current as voiding that crank's R (the tightening); the export's crank file
+  (`exportBuilder` rIntExclusions) still blanks R only for `crank_r` windows, and marks the current excluded in
+  its own column. Decide whether INTERLEAVED's `current` purpose is meant for crank captures (they are separate
+  firmware records, not log rows). If it is not, narrow the policy; if it is, add `current` windows to
+  rIntExclusions.
+- **Not changed, noted:** the SAE row (CDR linear vs 5.4/CCA) stays withheld with its reason, "superseded by
+  decision D3": it clamps at 100 % and saturates until the battery has degraded about 1.7x, so it has no band.
+  The trip detail's offset caveat quotes the drive's newest valid temperature as "the current temperature"
+  (the number is the drive's own; the wording is loose, and `currentCaveat.ts` wording is shared).
+- **Review round 2 (done):** both Arrhenius rows now carry the method's OWN measured scatter (13.7 %, the new
+  provenance entry `arrhenius-scatter`), not the CDR curve's 2.4 % / 2.36 % / cold-curve terms. On that band the
+  mΩ row is past the Rough bar at every temperature, and the SoH ratio is past it except at low health, so they
+  are shown untiered, "not used", with the reason (D14 keeps them visible; `MethodResult.comparisonOnly`). "No
+  cloud session" logs again, as its own Error code `cloud.no_session` (only "not configured" is a deliberate,
+  silent skip). A closed park placed from the log now needs the newest logged run to be the run the read was
+  taken in. The history list marks the current "not graded" when the marks are unread.
+- **B5.1's ledger:** the new provenance entry `arrhenius-scatter` (data-fit, SOH_BOX, metric
+  `crank.cvPlanAdmitted`) is listed in `docs/VALIDATION_LEDGER.md` row (b), and the generated block is
+  regenerated (B5.4 merged the plan branch for this, with B5.1's E4 subsection kept below).
+- **For the orchestrator (Simulator re-check):** the states to re-open are listed in the B5.4 build notes.
+
 ### E4 hand-offs recorded by B5.1 (LEDGER), binding on the named package
 
 `docs/VALIDATION_LEDGER.md` now holds rows (a)-(k), five assumption rows

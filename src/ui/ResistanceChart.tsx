@@ -16,6 +16,14 @@ import { type as T, useTheme } from './theme';
  * resistanceTrendPoints, which drops every refused crank, and history.ts
  * resistanceChartSeries, which only adds the whiskers and breaks.
  */
+/**
+ * B5.4 (Simulator check): the "mΩ" unit sat at y = 9 and the top tick's label at padT + 3.5 = 13.5, both 9 pt
+ * text at the left edge, so the unit overprinted the top value ("mΩ5.88"). The plot now starts lower, so the
+ * top tick's baseline is a full line (font size plus a gap) under the unit's.
+ */
+export const RESISTANCE_CHART_UNIT_Y = 9;
+export const RESISTANCE_CHART_PAD_T = 22;
+
 export function ResistanceChart({
   points, width, height = 180, color,
 }: {
@@ -23,7 +31,7 @@ export function ResistanceChart({
 }) {
   const t = useTheme();
   const stroke = color ?? t.chartLine;
-  const padL = 36, padR = 8, padT = 10, padB = 20;
+  const padL = 36, padR = 8, padT = RESISTANCE_CHART_PAD_T, padB = 20;
   const w = Math.max(60, width - padL - padR);
   const h = height - padT - padB;
   // ⚠️ A POINT WHOSE WHISKER IS NOT A FINITE NUMBER IS DROPPED, never drawn with none (B4.2 review round 2): no
@@ -68,7 +76,7 @@ export function ResistanceChart({
       ))}
       <SvgText x={padL} y={height - 5} fontSize="9" fill={t.textFaint}>{day(t0)}</SvgText>
       <SvgText x={padL + w} y={height - 5} fontSize="9" fill={t.textFaint} textAnchor="end">{day(t1)}</SvgText>
-      <SvgText x={2} y={9} fontSize="9" fill={t.textFaint}>mΩ</SvgText>
+      <SvgText x={2} y={RESISTANCE_CHART_UNIT_Y} fontSize="9" fill={t.textFaint}>mΩ</SvgText>
     </Svg>
   );
 }

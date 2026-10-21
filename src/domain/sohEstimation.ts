@@ -1074,7 +1074,14 @@ export interface SohResult {
    * Signals behind the number. `impact` is the share of the score attributable
    * to that signal; rows with impact 0 are context, not deductions.
    */
-  factors: { label: string; value: string; impact: number }[];
+  /**
+   * `state` (B5.4, D5): what a factor with no impact on the score is. 'warn' when its own text reports a
+   * failure or an unchecked assumption (the cranking voltage below the floor, a reference not checked for the
+   * chemistry, a non-SAE rating), 'context' when it is information only; absent = nothing wrong ("ok"). A
+   * screen never renders "ok" beside a factor whose text says something failed: impact 0 means "not counted
+   * twice in the score", not "fine".
+   */
+  factors: { label: string; value: string; impact: number; state?: 'warn' | 'context' }[];
   /**
    * How many cranks were considered, and how many survived isMeasurementGrade.
    *
@@ -1286,6 +1293,7 @@ export function computeSoh(input: SohInput): SohResult {
       : headlineSet === 'all-grade' ? `No 3 starts after 8 h of rest; ${setNote(headline)} measurement-grade starts, from restarts after a drive`
         : `${setNote(headline)} measurement-grade starts (rest not classified)`,
     impact: 0,
+    state: 'context',
   });
   const arr = recent
     .map((c) => { const r = internalResistance(c); return r != null && r > 0 ? resistanceAt25C(r, c.tempC!) : null; })
@@ -1300,12 +1308,13 @@ export function computeSoh(input: SohInput): SohResult {
       + (sohByArrhenius != null && Math.abs(sohByArrhenius - soh) >= 0.005
         ? `; Arrhenius (rejected by this battery's data) would read ${Math.round(sohByArrhenius * 100)} %` : ''),
     impact: 0,
+    state: 'context',
   });
   if (basis === 'rated' && DERATE_CHECKED[chemistry] == null) {
-    factors.push({ label: 'Reference', value: `reference not checked for ${CHEM_NAME[chemistry]}`, impact: 0 });
+    factors.push({ label: 'Reference', value: `reference not checked for ${CHEM_NAME[chemistry]}`, impact: 0, state: 'warn' });
   }
   if (basis === 'rated' && input.ratingStandard != null && input.ratingStandard !== 'SAE') {
-    factors.push({ label: 'Rating', value: `rated in ${input.ratingStandard}, compared as if SAE CCA (no conversion is made)`, impact: 0 });
+    factors.push({ label: 'Rating', value: `rated in ${input.ratingStandard}, compared as if SAE CCA (no conversion is made)`, impact: 0, state: 'warn' });
   }
 
   // Minimum crank voltage and calendar age are reported as CONTEXT, not as
@@ -1319,10 +1328,11 @@ export function computeSoh(input: SohInput): SohResult {
       ? `dips to ${worstVMin.toFixed(2)} V — below the ${CRANK_FLOOR_V} V floor`
       : `holds ${worstVMin.toFixed(2)} V`,
     impact: 0,
+    ...(worstVMin < CRANK_FLOOR_V ? { state: 'warn' as const } : {}),
   });
   if (installedAt) {
     const ageMonths = (now - installedAt) / (30.44 * 86400);
-    factors.push({ label: 'Age', value: `${(ageMonths / 12).toFixed(1)} years in service`, impact: 0 });
+    factors.push({ label: 'Age', value: `${(ageMonths / 12).toFixed(1)} years in service`, impact: 0, state: 'context' });
   }
 
   const confidence = confidenceOf(r25s, resistance25, basis);

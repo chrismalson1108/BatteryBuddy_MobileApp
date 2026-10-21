@@ -5,7 +5,7 @@ import Svg, { Path, Rect, Line, Text as SvgText } from 'react-native-svg';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
-import { deriveTrips, type Trip, type LogPoint } from '../../domain/trips';
+import { deriveTrips, meanValidChargingTempC, type Trip, type LogPoint } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { humanDuration, whenLabel } from '../(tabs)/trips';
 import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
@@ -151,6 +151,7 @@ export default function TripScreen() {
   const [bands, setBands] = useState<TripBands | null>(null);
   const [cal, setCal] = useState<OffsetCal | null>(null);
   const [tempNow, setTempNow] = useState<number | null>(null);
+  const [chgTempC, setChgTempC] = useState<number | null>(null);
 
   useEffect(() => { nav.setOptions({ title: 'Drive' }); }, [nav]);
 
@@ -185,6 +186,10 @@ export default function TripScreen() {
     if (found) {
       const inTrip = log.filter((p) => p.epoch_s >= found.startedAt && p.epoch_s <= found.endedAt);
       setPoints(inTrip);
+      // B5.4 review round 1: the alternator floor's temperature from measured rows only (a stuck sensor's 39 °C
+      // lowered the floor and was printed as "the floor for 39 °C"); none measured: the 25 °C floor. Set in the
+      // same synchronous run as the trip, so the caption never renders on the wrong floor.
+      setChgTempC(meanValidChargingTempC(inTrip, board.tempValidAt));
       // The bands are set in the same synchronous run as the trip (review round 3), before any await, so the
       // drive never renders with a verdict read off the bare sign of its net.
       // A band that cannot be worked out is no band: the drive still renders, with no direction and the
@@ -441,10 +446,10 @@ export default function TripScreen() {
           <KeyValue k="Peak charge current" v={`${trip.peakChargeA.toFixed(0)} A${bands?.peakCharge ? ` ${bandText(bands.peakCharge, 'A')}` : ''}`} />
           {/* B4.4 hand-off: the mean current is judged with its offset band, as alternator_low judges it - an
               inconclusive current no longer clears the drive. No bands (none computed): today's point rule. */}
-          {tripAlternatorLow({ ...trip, meanChargingOffsetA: bands?.chargingOffsetA ?? null }) ? (
+          {tripAlternatorLow({ ...trip, meanChargingTempC: chgTempC, meanChargingOffsetA: bands?.chargingOffsetA ?? null }) ? (
             <Caption style={{ color: t.watch }}>
-              The alternator averaged below {tripAlternatorWatchV(trip.meanChargingTempC).toFixed(2)} V
-              {trip.meanChargingTempC != null && trip.meanChargingTempC > 25 ? ` (the floor for ${trip.meanChargingTempC.toFixed(0)} °C)` : ''}
+              The alternator averaged below {tripAlternatorWatchV(chgTempC).toFixed(2)} V
+              {chgTempC != null && chgTempC > 25 ? ` (the floor for ${chgTempC.toFixed(0)} °C)` : ''}
               {' '}{altCurrentClause(trip.meanChargingAmps, bands?.chargingOffsetA ?? null)} That is low for a running engine
               and is worth a look if it repeats across drives.
             </Caption>

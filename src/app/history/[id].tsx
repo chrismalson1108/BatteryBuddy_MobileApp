@@ -9,6 +9,8 @@ import { deviceTimeline } from '../../state/fleetHealth';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
+import { crankShown } from '../../domain/crankShown';
+import { TIER_LABEL } from '../../domain/qualifier';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
@@ -217,7 +219,11 @@ export default function HistoryScreen() {
           const tempExcluded = crankDqExcludedBy(item.dqKinds, 'temperature').length > 0;
           // A clipped start's R is an overestimate (the archive blanks it), and with the marks unread no row's
           // windows are known: no R either way (review round 5).
-          const r = rExcluded.length || marksFailed || (item.flags & CFlag.CURRENT_CLIPPED) !== 0 ? null : internalResistance(item);
+          // B5.4: the crank screen's rules in one place (crankShown): also no R from a start the firmware condemned
+          // (REST_UNCERTAIN, NO_START), R with its tier, and the current marked inside a window excluding current
+          // (GROUND_TEST excludes current too).
+          const shown = crankShown(item, { marksFailed });
+          const r = rExcluded.length || marksFailed || (item.flags & CFlag.CURRENT_CLIPPED) !== 0 ? null : shown.rOhm;
           const fault = notAStart(item);
           // ⚠️ NOT `vMin < CRANK_FLOOR_V`. That test was removed from the alert
           // and from the crank detail screen because it was wrong 10 times out
@@ -237,13 +243,15 @@ export default function HistoryScreen() {
                   </Text>
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'
-                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
+                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
                   <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
                   </Text>
+                  {!r && !fault && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
+                  {r && shown.rQ ? <Caption style={{ textAlign: 'right' }}>{`${TIER_LABEL[shown.rQ.tier]}${shown.rQ.reason ? `: ${shown.rQ.reason}` : ''}`}</Caption> : null}
                   <Row gap={6}>
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}
                     {haveWave.has(item.seq)

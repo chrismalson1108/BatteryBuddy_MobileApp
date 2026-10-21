@@ -23,6 +23,10 @@ import { lastReportedRestart } from '../../domain/lastRestart';
 import { staleSyncLine } from '../../domain/syncHealth';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
+import { crankShown } from '../../domain/crankShown';
+import { crankRRefusal } from '../../domain/crankRRefusal';
+import { CAP_TEXT } from '../../domain/qualifier';
+import { terminalTrend } from '../../domain/terminalTrend';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { TIER_LABEL, tierColor } from '../../ui/QualifiedFigure';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
@@ -40,8 +44,8 @@ import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
-  ccaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  historyCountAnchors, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
+  closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -86,10 +90,14 @@ export default function VehicleScreen() {
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<GradedCrank[]>([]);
+  const [cranksMarksFailed, setCranksMarksFailed] = useState(false);
   // The latest crank's waveform, so the card can give a real weak verdict
   // rather than the vMin test that was wrong 10 times out of 10.
   const [lastWave, setLastWave] = useState<WaveformPoint[] | null>(null);
   const [trend, setTrend] = useState<TrendPoint[]>([]);
+  // B5.4 (D8): whether the trend's recent hours came from the raw log ('raw'), there were none ('none'), or the
+  // raw log could not be read ('unread': the chart then ends where the rollups do, and says so).
+  const [trendRecent, setTrendRecent] = useState<'raw' | 'none' | 'unread'>('none');
   // The two history charts (history.ts): every crank on this battery, and the
   // board's logged charge per hour over the same 30 days as the voltage trend.
   // B4.2 hand-off (integration round): every crank MARKED as fleetHealth marks the headline's (data quality,
@@ -104,6 +112,8 @@ export default function VehicleScreen() {
   const [historyCal, setHistoryCal] = useState<TripCal | null>(null);
   const [historyTempInvalidAt, setHistoryTempInvalidAt] = useState<((epochS: number, tempC: number | null) => boolean) | null>(null);
   const [historyAnchorRows, setHistoryAnchorRows] = useState<RestedAnchor[]>([]);
+  // B5.4: the history log's rest clock, so the count's 'ocv' check spans what the card and the export span.
+  const [historyRestClock, setHistoryRestClock] = useState<((epochS: number) => number | null) | null>(null);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [batteryStartS, setBatteryStartS] = useState<number | null>(null);
   const [rawState, setRawState] = useState<DB.EstimatorStateRow | null>(null);
@@ -118,6 +128,8 @@ export default function VehicleScreen() {
   const [annotations, setAnnotations] = useState<DqAnnotation[]>([]);
   const [latestCal, setLatestCal] = useState<DB.DeviceCalibrationRow | null>(null);
   const [parkRows, setParkRows] = useState<ParkTempRow[] | null>(null);
+  // B5.4 (D7): the newest read's park when it is closed and the reads place it (else null: unplaced).
+  const [closedPark, setClosedPark] = useState<{ fromS: number; toS: number } | null>(null);
   const [estReads, setEstReads] = useState<(ReanchorRead & SocAnchorRead & { reboots: number | null })[]>([]);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
@@ -159,7 +171,10 @@ export default function VehicleScreen() {
     // B4.1: marked as fleetHealth marks them (data quality, pre-crank temperature, rest class), so the
     // refusals this screen names are the gate's own. A failed read marks nothing (strict either way).
     let rows: GradedCrank[] = frozenMarked;
-    try { rows = await markCrankContext(deviceId, frozenMarked); } catch { rows = frozenMarked; }
+    let marksFailed = false;
+    try { rows = await markCrankContext(deviceId, frozenMarked); } catch { rows = frozenMarked; marksFailed = true; }
+    // B5.4 (D6): an unmarked crank has no dqKinds and would pass every window check; the card fails closed.
+    setCranksMarksFailed(marksFailed);
     setCranks(rows);
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
@@ -169,8 +184,11 @@ export default function VehicleScreen() {
     const annRows = await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]);
     const calRow = await DB.latestDeviceCalibration(deviceId).catch(() => null);
     let readRowsEst: (ReanchorRead & SocAnchorRead & { reboots: number | null })[] = [];
+    let parkReads: ParkRead[] = [];
     try {
-      readRowsEst = (await DB.listEstimatorState(deviceId, 0, 100_000)).map((r) => ({
+      const estAll = await DB.listEstimatorState(deviceId, 0, 100_000);
+      parkReads = estAll.map((r) => ({ read_at: r.read_at, park_open: r.park_open, park_seconds: r.park_seconds, park_as: r.park_as }));
+      readRowsEst = estAll.map((r) => ({
         read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
         last_ocv_volts: r.last_ocv_volts, last_ocv_temp_c: r.last_ocv_temp_c, last_ocv_rested_s: r.last_ocv_rested_s, reboots: r.reboots,
       }));
@@ -179,12 +197,22 @@ export default function VehicleScreen() {
     // cannot be placed from the read alone: parkedDraw then treats it as unplaced - the refusing side).
     const openPark = est && est.park_open === 1 && est.park_seconds != null && Number.isFinite(est.park_seconds) && est.park_seconds > 0
       ? { fromS: est.read_at - est.park_seconds, toS: est.read_at } : null;
+    // B5.4 (D7): a closed park placed by the reads that saw it open (vehicleView.closedParkSpan), checked against
+    // its own log rows; an unplaceable one stays unplaced (parkedDraw's refusing side).
+    let closedSpan: { fromS: number; toS: number } | null = null;
     let parkLog: ParkTempRow[] | null = null;
     try {
-      parkLog = openPark
-        ? (await DB.listSamples(deviceId, openPark.fromS - FROZEN_LOOK_S, openPark.toS)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))
-        : null;
-    } catch { parkLog = null; }
+      if (openPark) {
+        parkLog = (await DB.listSamples(deviceId, openPark.fromS - FROZEN_LOOK_S, openPark.toS)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
+      } else if (est && est.park_open === 0 && est.park_seconds != null && Number.isFinite(est.park_seconds) && est.park_seconds > 0) {
+        // The log over the longest the closed park can reach (it ended by the read), with FROZEN_LOOK_S before it.
+        const span = await DB.listSamples(deviceId, est.read_at - est.park_seconds - FROZEN_LOOK_S - CLOSED_PARK_LOG_TOLERANCE_S, est.read_at + CLOSED_PARK_LOG_TOLERANCE_S);
+        closedSpan = closedParkSpan(est, parkReads, span, CHARGING_VOLTS);
+        const cs = closedSpan;
+        parkLog = cs ? span.filter((r) => r.epoch_s >= cs.fromS - FROZEN_LOOK_S && r.epoch_s <= cs.toS)
+          .map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })) : null;
+      }
+    } catch { parkLog = null; closedSpan = null; }
     // ⚠️ THE ESTIMATOR READ AND EVERYTHING THAT JUDGES ITS PARK LAND IN ONE RENDER (B4.1 review round 3, the
     // B1.6 round 2 rule). setRawState used to run before the annotations, the calibration, the reads and the
     // park's log rows were fetched, so for a render or two parkedDraw judged the new park by the previous
@@ -195,12 +223,24 @@ export default function VehicleScreen() {
     setLatestCal(calRow);
     setEstReads(readRowsEst);
     setParkRows(parkLog);
+    setClosedPark(closedSpan);
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
     // most recent sample that was still charging, so it needs the drive before
     // the rest to find where the rest begins. Handing it only the quiet
     // samples would put t=0 wherever the query happened to start.
     const loadNowS = Math.floor(Date.now() / 1000);
-    const restRows = await DB.listSamples(deviceId, loadNowS - 86400);
+    // ⚠️ B5.4 (D4): THE DAY BEFORE THE NEWEST STORED SAMPLE, NOT BEFORE NOW (vehicleView.restLogWindowFromS), and
+    // back to the drive before it when the rest is longer than that day (rowsBackToLastDrive) - so the card, the
+    // rest detail and the rests list build the same rest from the same rows.
+    const newestSample = await DB.latestSample(deviceId, 0, loadNowS).catch(() => null);
+    const restFromS = restLogWindowFromS(newestSample?.epoch_s ?? null, loadNowS);
+    const windowRows = await DB.listSamples(deviceId, restFromS);
+    let restRows = windowRows;
+    try {
+      const before = rowsBackToLastDrive(
+        await DB.listSamples(deviceId, restFromS - REST_LOG_LOOKBACK_S, restFromS - 1), windowRows, CHARGING_VOLTS);
+      if (before.length) restRows = [...before, ...windowRows];
+    } catch { restRows = windowRows; }
     const boardRows = await DB.listBoardOcv(deviceId);
     const readRows = await DB.listBoardOcvReads(deviceId);
     // Plan B1.6: a resting reading at a temperature that was not measured keeps
@@ -233,7 +273,9 @@ export default function VehicleScreen() {
     setTempInvalidAt(() => invalidAt);
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
-    setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
+    // B5.4 (D8): the rollups alone until the raw log below is read (then the recent hours join them).
+    let trendHours: TrendPoint[] = rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max }));
+    let trendRaw = false;
     setSocRollups(rollups);
     setHourlySoc(await DB.listHourlySoc(deviceId, since));
     // ⚠️ THE COUNT'S BAND NEEDS THE LOG ITSELF (history.socHistoryHours; B4.2 hand-off). Each row carries the
@@ -244,8 +286,17 @@ export default function VehicleScreen() {
     try { histCal = offsetCalFrom(await DB.listDeviceCalibration(deviceId), deviceId).cal; } catch { histCal = null; }
     let hoursSummary: SocHour[] | null = null;
     let histInvalid: (epochS: number, tempC: number | null) => boolean = () => true;
+    let histClock: ((epochS: number) => number | null) | null = null;
     try {
       const histLog = await DB.listSamples(deviceId, since);
+      histClock = restClockFromLog(histLog, CHARGING_VOLTS);
+      // ⚠️ B5.4 (D8): THE LAST 14 DAYS TOO. Rollups exist only for hours older than now - 14 d (rollupAndPrune), so
+      // the chart stopped a fortnight back; the newer whole hours are averaged here from the raw log with the
+      // rollup's own row rules (terminalTrend.ts).
+      const th = terminalTrend(rollups, histLog, { nowS: Math.floor(Date.now() / 1000), sinceS: since, annotations: annRows, deviceId });
+      trendHours = th.map((h) => ({ t: h.t, v: h.v, lo: h.lo, hi: h.hi }));
+      trendRaw = true;
+      setTrendRecent(th.some((h) => h.fromRaw) ? 'raw' : 'none');
       const judge = await tempInvalidAtFor(deviceId, histLog);
       histInvalid = (e, tc) => {
         if (tc == null || !Number.isFinite(tc)) return true;
@@ -256,6 +307,8 @@ export default function VehicleScreen() {
         tempValid: !histInvalid(r.epoch_s, r.temp_c), excluded: excludedAt(annRows, deviceId, r.epoch_s, 'charge'),
       })), rollups, { shuntMicroOhm: histCal?.shuntMicroOhm ?? null });
     } catch { hoursSummary = null; histInvalid = () => true; }
+    if (!trendRaw) setTrendRecent('unread');
+    setTrend(trendHours);
     // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
     // cap cut the oldest points - the near-new end wear is judged against -
     // and the store's anchors only cover its newest 40 cranks (historyAnchors).
@@ -277,6 +330,7 @@ export default function VehicleScreen() {
     setSocHours(hoursSummary);
     setHistoryCal(histCal);
     setHistoryTempInvalidAt(() => histInvalid);
+    setHistoryRestClock(() => histClock);
     setHistoryAnchorRows(anchorRows);
     setHistoryCranks(allMarked);
   }, [deviceId, summary?.battery?.id]);
@@ -423,8 +477,8 @@ export default function VehicleScreen() {
     return historyCountAnchors(socAnchorsFrom({
       reads: estReads, readings: boardOcv, firmware: hbFirmware, tempInvalidAt: invalid,
       voltsCalibratedAt: (e) => voltsCalibratedAt(historyCalV, e),
-    }), reanchorsS, { annotations, deviceId });
-  }, [estReads, boardOcv, hbFirmware, historyTempInvalidAt, historyCalV, reanchorsS, annotations, deviceId]);
+    }), reanchorsS, { annotations, deviceId, restClockS: historyRestClock });
+  }, [estReads, boardOcv, hbFirmware, historyTempInvalidAt, historyCalV, reanchorsS, annotations, deviceId, historyRestClock]);
   const rebootSpans = useMemo(() => rebootSpansFrom(estReads), [estReads]);
   const socSeries = useMemo(() => socHistory({
     raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
@@ -540,6 +594,11 @@ export default function VehicleScreen() {
   // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' with the reason and
   // what would unlock it when withheld. The board's count names its anchor kind and age.
   const cgv = gaugeView(charge.q);
+  // B5.4: "Fix or replace the temperature sensor" only when the sensor is the cause; a data-quality window (the
+  // Falcon's interleaved streams) gets its own remedy (vehicleView.unlocksForTempCause).
+  const chargeUnlocks = unlocksForTempCause(cgv.unlocks, tempInvalidCause({
+    stuck: stuckByBoard || stuckByLog, annotations, deviceId, atS: chargeReading?.epochS ?? null,
+  }), CAP_TEXT['temperature-invalid'].remedy);
   const chargeDetailText = chargeDetail(charge, boardIn, nowS);
   // Why a shown charge figure has its tier (plan B4.1: the gauge shows q.reason), unless the detail says it.
   const chargeReason = tierReasonLine(cgv, [chargeDetailText, charge.label]);
@@ -592,13 +651,15 @@ export default function VehicleScreen() {
   // TEM-5: the one parked-draw definition, on the board's park accumulator.
   const openPark = rawState && rawState.park_open === 1 && rawState.park_seconds != null && rawState.park_seconds > 0
     ? { fromS: rawState.read_at - rawState.park_seconds, toS: rawState.read_at } : null;
+  // B5.4 (D7): a closed park with its span when the reads place it, so it is judged on its own time.
+  const parkSpan = openPark ?? (rawState && rawState.park_open === 0 ? closedPark : null);
   const parked = parkedDraw({
     parkRestAs: rawState?.park_rest_as ?? null,
     parkRestSeconds: rawState?.park_rest_seconds ?? null,
     parkRestIsNet: rawState?.park_rest_net == null ? null : rawState.park_rest_net === 1,
     cal: offsetCal,
-    park: openPark,
-    parkTempRows: openPark ? parkRows : null,
+    park: parkSpan,
+    parkTempRows: parkSpan ? parkRows : null,
     annotations,
     calibratedAt: calibratedAtS,
     ratedAh: battery?.rated_ah ?? null,
@@ -882,9 +943,9 @@ export default function VehicleScreen() {
               {chargeReason ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.textFaint }}>{chargeReason}</Caption>
               ) : null}
-              {cgv.tier === 'withheld' && cgv.unlocks.length ? (
+              {cgv.tier === 'withheld' && chargeUnlocks.length ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.accent }}>
-                  {`To improve: ${cgv.unlocks.join(' ')}`}
+                  {`To improve: ${chargeUnlocks.join(' ')}`}
                 </Caption>
               ) : null}
             </View>
@@ -905,7 +966,7 @@ export default function VehicleScreen() {
               {shownHv?.range ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${shownHv.range}`}</Caption> : null}
               <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
                 {prov ? prov.reason
-                  : hq ? [ccaRangeText(soh?.resistance), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
+                  : hq ? [headlineCcaRangeText(soh), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
                     : soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
               </Caption>
               {untieredProvisionalLine(prov) ? (
@@ -1037,12 +1098,17 @@ export default function VehicleScreen() {
             // rule 2). The monitor's row is its live count (this vehicle's board only, review round 5), or -
             // otherwise - the logged count chargeFigure made the headline; the phone's SOC-7 count goes under it
             // as its own row with its own qualifier.
-            coulombPct: boardPanelSoc != null ? boardPanelSoc * 100 : phoneCountRow ? phoneCountRow.pct : null,
-            coulombSource: boardPanelSoc != null ? 'device' : phoneCountRow ? 'app' : null,
-            coulombQualified: boardPanelSoc != null
-              ? (charge.source === 'board' ? charge.q : withheldCharge(charge.boardRefused ?? 'the monitor\'s count has no band on this screen'))
-              : phoneCountRow ? phoneCountRow.qualified : null,
-            phoneCount: boardPanelSoc != null ? phoneCountRow : null,
+            // ⚠️ B5.4 (D1/D3): THE TRUE REASON WHEN NEITHER COUNT IS SHOWN. With no live frame and no phone count the
+            // row said "Not anchored yet - the battery has not rested long enough" while 12 rested readings and the
+            // board's logged count existed. coulombRows gives each count's real reason (the board's logged count
+            // not the headline, or not bandable on this firmware; the phone's count with no 12-hour anchor) and
+            // keeps both counts and B3.2's isLive gates: no value is shown that was not shown before.
+            ...coulombRows({
+              boardPanelSoc, phoneCountRow, charge, boardIn,
+              boardLogged: newestRow?.soc != null && Number.isFinite(newestRow.soc),
+              restTempValid: restedForDisplay ? restedForDisplay.tempValid === true : null,
+              firmware: device?.firmware ?? null,
+            }),
             restedOcvRestedS: restedForDisplay?.restedS ?? null,
             // ⚠️ THE NEWEST SETTLED READING, NOT ocv[ocv.length - 1] - which on a
             // DESC list is the OLDEST row in the window (W1-070).
@@ -1068,6 +1134,8 @@ export default function VehicleScreen() {
             // dV/|I| on the CDR curve and a refused temperature voids the normalised rows; the board's r_int
             // gets its own row. The deprecated normalised inputs are not passed.
             crank: lastMeasurableCrank,
+            // B5.4 review round 1: with the marks unread its windows are unknown - no resistance row (fail closed).
+            marksFailed: cranksMarksFailed,
             r0At25: null,
             ratedCca: battery?.rated_cca ?? null,
             // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
@@ -1078,6 +1146,10 @@ export default function VehicleScreen() {
             // SOH-7 / SOH-9: the headline's three labelled sets and the change since monitoring began.
             subsets: soh?.subsets ?? null,
             changeSinceStart: summary.changeSinceStart ?? null,
+            // B5.4 (D2): the single-crank rows are qualified with the headline's own reference terms.
+            ratedCcaSource: hbCcaSource as Parameters<typeof sohMethods>[0]['ratedCcaSource'],
+            groupRange: (() => { const g = hbGroup ? findGroup(hbGroup) : null; return g ? { ccaMin: g.ccaMin, ccaMax: g.ccaMax } : null; })(),
+            ratedAh: hbAh, deviceId,
           })}
           hint={
             /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
@@ -1120,8 +1192,13 @@ export default function VehicleScreen() {
               // A stuck sensor is no temperature (frozenTemp.ts), and neither is one under a temperature-purpose
               // annotation (TEMP_INVALID, ...; sohMethods voids its rows the same way): no correction from it.
               tempC: lastCrankTempVoid ? null : lastMeasurableCrank.tempC ?? null,
+              // B5.4 review round 1: the same R-refusal rule as the SoH panel above and the crank card (a ground
+              // test, an interleaved window, no start, rest uncertain, clipped, marks unread): no mΩ row then.
+              rRefused: crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed }),
             })}
-            hint={lastCrankTempVoid
+            hint={crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })
+              ? `The newest crank's resistance is not a measurement (${crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })}), so no curve is applied to it.`
+              : lastCrankTempVoid
               ? "The monitor's temperature reading for this crank is not a measurement (stuck, or marked invalid), so neither curve can correct it to 25 °C."
               : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
@@ -1320,11 +1397,13 @@ export default function VehicleScreen() {
                     <Text style={[T.body, { color: t.text }]}>{f.label}</Text>
                     <Caption>{f.value}</Caption>
                   </View>
-                  {f.impact < -0.001 ? (
-                    <Text style={[T.label, { color: t.watch }]}>{Math.round(f.impact * 100)}%</Text>
-                  ) : (
-                    <Text style={[T.label, { color: t.good }]}>ok</Text>
-                  )}
+                  {/* ⚠️ B5.4 (D5): "ok" ONLY FOR A FACTOR THAT REPORTS NOTHING WRONG. A green "ok" sat beside
+                      "dips to 7.65 V — below the 9.6 V floor": impact 0 means the dip is not counted twice in the
+                      score, not that it passed (factorMark). */}
+                  {(() => {
+                    const m = factorMark(f);
+                    return <Text style={[T.label, { color: m.tone === 'watch' ? t.watch : m.tone === 'good' ? t.good : t.textFaint }]}>{m.text}</Text>;
+                  })()}
                 </View>
               ))}
             </View>
@@ -1355,7 +1434,7 @@ export default function VehicleScreen() {
           ) : null}
         />
         {lastCrank ? (
-          <CrankCard event={lastCrank} deviceId={deviceId!} wave={lastWave} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}`)} />
+          <CrankCard event={lastCrank} deviceId={deviceId!} wave={lastWave} marksFailed={cranksMarksFailed} onPress={() => router.push(`/crank/${deviceId}:${lastCrank.seq}`)} />
         ) : (
           <Card>
             <Body dim>
@@ -1488,6 +1567,11 @@ export default function VehicleScreen() {
               <Caption style={{ marginTop: space.sm }}>
                 Shaded band is the average; the lighter fill spans the minimum and maximum in each hour.
                 Below 12.4 V at rest is a partly discharged battery; below 12.0 V it is deeply discharged.
+                {trendRecent === 'raw'
+                  ? ' Hours from the last 14 days are averaged on this phone from the raw readings; older hours come from the stored hourly summaries.'
+                  : trendRecent === 'unread'
+                    ? ' The last 14 days are not shown: only older hours are kept as hourly summaries, and the raw readings for the recent ones could not be read.'
+                    : ''}
               </Caption>
             </Card>
           </>
@@ -1653,6 +1737,8 @@ function ParkedDrawCard({
               label="Taken out"
               value={`${fmtChargeAh(Math.abs(raw.park_as) / 3600, zeroed)} ± ${fmtChargeAh(bandA * raw.park_seconds / 3600, zeroed)}`}
               unit="Ah"
+              // B5.4 (D7): under a verdict short of 'assessed' the amp-hours are not a judged draw, and say so.
+              hint={parkedAhNote(parked.kind) ?? undefined}
             />
           </Row>
         </>
@@ -1800,9 +1886,17 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh }: {
   );
 }
 
-export function CrankCard({ event, deviceId, onPress, wave }: { event: CrankEvent; deviceId: string; onPress: () => void; wave?: WaveformPoint[] | null }) {
+export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
+  event: CrankEvent & { tempFrozen?: boolean; dqKinds?: readonly string[] }; deviceId: string; onPress: () => void;
+  wave?: WaveformPoint[] | null;
+  /** The data-quality marks could not be read: no temperature, no R, the current not graded (fail closed). */
+  marksFailed?: boolean;
+}) {
   const t = useTheme();
-  const r = internalResistance(event);
+  // ⚠️ B5.4 (D6): THE CRANK SCREEN'S RULES, NOT THE TEMPERATURE-STUCK FLAG ALONE. The card printed "39 °C"
+  // inside the Falcon's interleaved window, a bare R and peak current, and an R for a ground-test start that
+  // the crank screen one tap away withholds (crankShown.ts).
+  const shown = crankShown(event, { marksFailed });
   // ⚠️ See the note in app/history/[id].tsx - vMin is not the test. null means
   // we hold no waveform for this crank and therefore have no verdict.
   const weak = isWeakCrank(event, wave);
@@ -1811,15 +1905,17 @@ export function CrankCard({ event, deviceId, onPress, wave }: { event: CrankEven
       <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
         <View>
           <Heading>{event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}</Heading>
-          <Caption>{event.tempFrozen ? 'temperature stuck · ' : event.tempC != null ? `${event.tempC.toFixed(0)} °C · ` : ''}{event.durationMs} ms crank</Caption>
+          <Caption>{shown.tempText ? `${shown.tempText} · ` : ''}{event.durationMs} ms crank</Caption>
         </View>
         {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
           : weak == null ? null : <Pill label={weak ? 'Weak' : 'Normal'} color={weak ? t.watch : t.good} />}
       </Row>
       <Row gap={space.lg}>
         <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />
-        <Stat label="Peak draw" value={Math.abs(event.iPeak).toFixed(0)} unit="A" />
-        <Stat label="Resistance" value={r ? (r * 1000).toFixed(1) : '—'} unit="mΩ" />
+        <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
+          hint={shown.currentNote} />
+        <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
+          hint={shown.rQ ? `${TIER_LABEL[shown.rQ.tier]}${shown.rQ.reason ? `: ${shown.rQ.reason}` : ''}` : shown.rWhy ?? undefined} />
       </Row>
     </Card>
   );

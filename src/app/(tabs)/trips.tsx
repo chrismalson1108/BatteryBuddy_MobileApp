@@ -7,6 +7,7 @@ import { useApp } from '../../state/store';
 import { deriveTrips, cranksWithoutTrip, type Trip } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
+import { currentMeasuredTempC } from '../../domain/measuredTemp';
 import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
 import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
@@ -118,8 +119,12 @@ export default function TripsScreen() {
           const hi = lowerBound(log, tr.endedAt + 1);
           bandBy[tr.id] = tripBands(tr, log.slice(lo, hi), cal, { tempValidAt, annotations: anns, deviceZeroed: zeroed });
         }
-        const lastValid = [...log].reverse().find((r) => tempValidAt(r.epoch_s, r.temp_c));
-        const tempC = lastValid?.temp_c ?? null;
+        // ⚠️ THE CURRENT TEMPERATURE, OR NONE (B5.4, D11). This walked back to the newest VALID row, so on 733a's
+        // stuck sensor it quoted the band "at the current temperature (20 °C)" (439 mA) where the unknown-temperature
+        // band is 795 mA, and the Falcon's line cited 30 °C from a log that ended on 10-01. Only the newest row,
+        // only when it is a measurement and current (measuredTemp.currentMeasuredTempC); otherwise null, and the
+        // caveat gives the invalid-temperature band and says the board temperature is unknown.
+        const tempC = currentMeasuredTempC(log, tempValidAt, Math.floor(Date.now() / 1000));
         const ratedAh = f.battery?.rated_ah ?? null;
         // One caveat per calibration the listed drives were measured under; when there is more than one (drives
         // either side of a zero), each says which drives it covers.

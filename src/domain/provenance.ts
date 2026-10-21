@@ -279,6 +279,15 @@ export const CAPACITY_FACTOR_KNOTS = {
 
 /** Crank resistance, 1-sigma fractions. */
 export const CRANK_R_SIGMA = { repeat: 0.0122, condition: 0.0236 } as const;
+/**
+ * B5.4 review round 2: the REJECTED Arrhenius curve's own crank-to-crank scatter, as a 1-sigma fraction of R25.
+ * Population CV of the Arrhenius-normalised R on the 68 admitted 733a cranks: 13.65 % (cranks.backtest.test.ts,
+ * 'plan sets reproduced', crank.cvPlanAdmitted's note; 2.48 % for the CDR curve on the same set). Rounded UP to the
+ * 13.7 % ARRHENIUS_CAVEAT cites. It stands in for r25-condition on an Arrhenius figure (the CDR's 2.36 % is that
+ * curve's residual, not this one's); it already contains the back-to-back repeat, which is kept beside it anyway
+ * (conservative). In-sample, one battery: the Arrhenius rows also carry outside-validated-domain.
+ */
+export const ARRHENIUS_R_SCATTER = 0.137;
 
 /** Health: the CDR temperature curve's own uncertainty, fraction of the value. */
 export const HEALTH_TEMP_CURVE_FRACTION = 0.024;
@@ -357,6 +366,8 @@ export const PROVENANCE_IDS = [
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
   'soc-r-effect', 'restart-r-bias',
+  // B5.4 review round 2: the rejected Arrhenius curve's own scatter (methodsSoh's comparison rows only).
+  'arrhenius-scatter',
   // B3.1: the comparison rows' method errors (ocvQuality.ts).
   'cdr-method-error', 'fit-method-error',
 ] as const;
@@ -520,6 +531,12 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     value: CRANK_R_SIGMA.condition, unit: 'fraction (1 sigma)', kind: 'data-fit',
     citation: 'Crank-condition scatter, sigma 2.36 % (plan 4.5, SoH domain design). The original derivation file was not located in the job artifacts (B1.5). Re-checked in-sample (__tests__/backtest/derivations.backtest.test.ts, crank.conditionSigma): sqrt(CDR CV^2 - sigma_repeat^2) on the 68 admitted 733a cranks, sigma_repeat from the 13 compliant back-to-back pairs (median / (0.6745 x sqrt 2)), is 2.27 %, under 2.36 %: the constant is not below the scatter it stands for.',
     n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.conditionSigma', validated: SOH_BOX, date: DATE,
+  },
+  'arrhenius-scatter': {
+    value: ARRHENIUS_R_SCATTER, unit: 'fraction (1 sigma)', kind: 'data-fit',
+    citation: 'The Arrhenius (beta 1500 K) curve, rejected by D14, normalises R25 with a crank-to-crank population CV of 13.65 % on the 68 admitted 733a cranks (11.51 % on the plan\'s 15 rested starts), against 2.48 % for the CDR curve (cranks.backtest.test.ts, crank.cvPlanAdmitted, which pins all three treatments to +/-0.02). Rounded up to 13.7 %. Used only on the comparison rows that show an Arrhenius figure (B5.4 review round 2), in place of the CDR curve\'s r25-condition, temp-curve and cold-curve terms. In-sample, one battery.',
+    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.cvPlanAdmitted', validated: SOH_BOX,
+    date: DATE,
   },
   'soc-r-effect': {
     value: SOC_R_EFFECT, unit: 'R gain per unit of charge below the knee', kind: 'assumption',

@@ -94,7 +94,7 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 
 ### (b) The CDR temperature curve below 21 °C
 - **Claim:** health read through the CDR temperature curve keeps its curve, repeatability and condition terms at any crank temperature.
-- **Provenance:** `temp-curve`, `cold-curve`, `r-repeat`, `r25-condition`, `soh-precision`, `restart-r-bias`, `CRANK_R_SIGMA.repeat`, `CRANK_R_SIGMA.condition`, `HEALTH_TEMP_CURVE_FRACTION`, `RESTART_R_BIAS`
+- **Provenance:** `temp-curve`, `cold-curve`, `r-repeat`, `r25-condition`, `soh-precision`, `restart-r-bias`, `arrhenius-scatter`, `CRANK_R_SIGMA.repeat`, `CRANK_R_SIGMA.condition`, `HEALTH_TEMP_CURVE_FRACTION`, `RESTART_R_BIAS`
 - **Boxes:** `SOH_BOX.tempC`
 - **Metrics:** `soh.tempCurveResidual`, `crank.cvPlanAdmitted`, `crank.cvPlanRested15`, `crank.repeatPlanMedian`, `crank.repeatMedian`, `crank.conditionSigma`, `crank.soakedVsWarm`
 - **Evidence:** 733a fixture, all in-sample. CDR residual CV 2.48 % on 68 plan-admitted cranks (the plan's admission,
@@ -102,6 +102,10 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
   rested starts; net of the back-to-back repeat term 2.27 %, under the 2.4 % constant. Repeat median 1.16 % on 17
   pairs (0.94 % on the 13 compliant pairs). Condition sigma 2.27 % on 68, under 2.36 %. Soaked against warm starts
   +4.57 %, n 42. The coldest valid crank is 21.25 °C; no admitted crank below 21 °C (generated table).
+  The rejected Arrhenius curve (D14) scatters 13.65 % on the same 68 (`crank.cvPlanAdmitted`'s note), rounded up to
+  13.7 % as `arrhenius-scatter`: the comparison rows that show an Arrhenius figure carry it instead of the CDR
+  curve's terms (B5.4 review round 2). That puts the mΩ row past the Rough bar at every temperature and the health
+  ratio past it except at low health; past the bar a row is shown untiered and "not used".
 - **Pinned by:** `__tests__/backtest/derivations.backtest.test.ts`, `__tests__/backtest/cranks.backtest.test.ts`, `__tests__/validationLedger.test.ts`
 - **Validated box:** crank board temperature 21-67 °C, 640 CCA / 50 Ah flooded, 733a. Below 21 °C the cold-curve
   term (an assumption, factor 0.5) applies and the figure is Rough.
@@ -633,7 +637,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 |---|---|---|---|---|---|---|---|---|
 | `OCV_BOX` | 16 to 60 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `ema-lag`, `settling-to-12h`, `relax-beyond-12h`, `ocv-tempco`, `ocv-band`, `projection-method-error`, `cdr-method-error`, `fit-method-error` | tempC: (a); cca: (h); ah: (h); chem: (h); devices: (i) |
 | `OFFSET_BOX` | 19.8 to 60 | any | any | any | 441d644f733a, 441d644f7402 | tempC | `offset-drift-field` | tempC: (c) |
-| `SOH_BOX` | 21 to 67 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `soh-precision`, `temp-curve`, `r-repeat`, `r25-condition`, `restart-r-bias` | tempC: (b); cca: (h); ah: (h); chem: (h); devices: (h) |
+| `SOH_BOX` | 21 to 67 | 640 | 50 | Flooded | 441d644f733a | tempC, cca, ah, chem, devices | `soh-precision`, `temp-curve`, `r-repeat`, `r25-condition`, `restart-r-bias`, `arrhenius-scatter` | tempC: (b); cca: (h); ah: (h); chem: (h); devices: (h) |
 
 #### Entries that carry a validated box
 
@@ -651,6 +655,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 | `r25-condition` | data-fit | 0.0236 | fraction (1 sigma) | 68 | `crank.conditionSigma` | `SOH_BOX` | (b) |
 | `projection-method-error` | data-fit | 0.0087 | V RMS | 10 | `ocv.projectionRms` | `OCV_BOX` | (i) |
 | `restart-r-bias` | data-fit | 0.0457 | fraction of R (soaked over warm, minus 1) | 42 | `crank.soakedVsWarm` | `SOH_BOX` | (b) |
+| `arrhenius-scatter` | data-fit | 0.137 | fraction (1 sigma) | 68 | `crank.cvPlanAdmitted` | `SOH_BOX` | (b) |
 | `cdr-method-error` | data-fit | 0.131 | V (one-sided, reads high) | 3 | `ocv.cdrMethodErrorMax` | `OCV_BOX` | (i) |
 | `fit-method-error` | data-fit | ocvQuality.FIT_METHOD_ERROR_MV | mV by hours of data (one-sided, reads high) | 10 | `ocv.fitMethodErrorMax` | `OCV_BOX` | (i) (s) |
 

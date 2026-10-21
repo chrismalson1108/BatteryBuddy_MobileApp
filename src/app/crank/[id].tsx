@@ -20,6 +20,7 @@ import { crankRTerms, impliedCcaRange } from '../../domain/bands';
 import { CCA_DERATE } from '../../domain/sohReference';
 import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
+import { crankRRefusal } from '../../domain/crankRRefusal';
 import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords } from '../../domain/history';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
@@ -237,10 +238,21 @@ export default function CrankDetailScreen() {
   // bench, as well as the temperature faults markFrozenTemps already marks) is not printed as one.
   const tempExcluded = crankDqExcludedBy(event.dqKinds, 'temperature');
   const tempShown = event.tempFrozen || tempExcluded.length || marksFailed ? null : event.tempC;
+  // B5.4 (D6): a window that excludes CURRENT (the ground test, an installation change, a rail, a boot burst,
+  // interleaved streams, the bench) marks every current figure here as not a measurement, as GROUND_TEST excludes
+  // current as well as crank R (733a #85, #90). The figures stay, so the workings can be read; each says so.
+  const currentExcluded = crankDqExcludedBy(event.dqKinds, 'current');
+  const currentMark = currentExcluded.length ? `not a measurement (${dqWindowWords(currentExcluded)} window)`
+    : marksFailed ? 'not graded: data-quality marks unread' : null;
   // ⚠️ AND NONE FROM A CLIPPED START (review round 5 note), as the archive blanks it (export.rIntExclusions
   // 'current-clipped'): the current is understated, so the R is not a measurement, only an upper bound. Nor
   // from a start whose data-quality marks could not be read (marksFailed): its windows are unknown.
-  const rShown = r && sound && !rExcluded.length && !clipped && !marksFailed ? r : null;
+  // B5.4 review round 1: ONE RULE (crankRRefusal), shared with the vehicle card, the history list and the methods
+  // panels - which also withholds R inside a window that excludes this start's CURRENT (INTERLEAVED): R divides by
+  // the current this screen marks "not a measurement", so it cannot carry a tier either.
+  const rRefusal = crankRRefusal(event, { marksFailed });
+  const rCurrentExcluded = !rExcluded.length && currentExcluded.length > 0;
+  const rShown = r && sound && !rExcluded.length && !clipped && !marksFailed && rRefusal == null ? r : null;
   const r25 = rShown && admitted && tempShown != null ? resistanceAt25C_Cdr(rShown, tempShown) : null;
   const ccaRange = r25 != null ? impliedCcaRange(r25) : null;
   // R in mΩ with its qualifier (crank repeatability and condition; the shunt is unverified: Estimated at best).
@@ -332,12 +344,15 @@ export default function CrankDetailScreen() {
         <Card>
           <Row gap={space.lg}>
             <Stat label="Peak draw" value={Math.abs(event.iPeak).toFixed(0)} unit="A"
-                  hint={clipped ? 'clipped — a lower bound' : undefined} />
+                  hint={currentMark ?? (clipped ? 'clipped — a lower bound' : undefined)}
+                  color={currentMark ? t.watch : undefined} />
             <Stat label="At the dip" value={event.iAtVmin != null ? Math.abs(event.iAtVmin).toFixed(0) : '—'} unit="A"
                   hint={event.iAtVmin == null ? undefined
-                    : event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'same instant as Vmin'} />
+                    : currentMark ?? (event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'same instant as Vmin')}
+                  color={currentMark && event.iAtVmin != null ? t.watch : undefined} />
             <Stat label="Peak charge" value={event.iMax != null ? event.iMax.toFixed(0) : '—'} unit="A"
-                  hint={event.iMax != null ? 'alternator' : undefined} />
+                  hint={event.iMax != null ? (currentMark ?? 'alternator') : undefined}
+                  color={currentMark && event.iMax != null ? t.watch : undefined} />
           </Row>
         </Card>
 
@@ -419,7 +434,12 @@ export default function CrankDetailScreen() {
           {marksFailed && !notAStart(event) ? (
             <Caption style={{ marginBottom: space.sm, color: t.watch }}>{MARKS_FAILED_TEXT}</Caption>
           ) : null}
-          {clipped && sound && !rExcluded.length && !notAStart(event) ? (
+          {rCurrentExcluded && sound && !marksFailed && !notAStart(event) ? (
+            <Caption style={{ marginBottom: space.sm, color: t.watch }}>
+              {`No resistance from this start: R divides by the current, and its current is not a measurement inside the ${dqWindowWords(currentExcluded)} window.`}
+            </Caption>
+          ) : null}
+          {clipped && sound && !rExcluded.length && !rCurrentExcluded && !notAStart(event) ? (
             <Caption style={{ marginBottom: space.sm, color: t.watch }}>{CLIPPED_R_TEXT}</Caption>
           ) : null}
           {/* D49: the "± 5 %" stays until the shunt is checked against a reference; the tier says why it is not narrower. */}
@@ -453,6 +473,7 @@ export default function CrankDetailScreen() {
                   ? `${Math.floor(ccaShown.lo / 5) * 5}–${Math.ceil(ccaShown.hi / 5) * 5} CCA (≈ ${Math.round(ccaShown.point / 5) * 5} CCA at the ${CCA_DERATE} rule-of-thumb derate) - ${tierWord(ccaShown.tier)}${ccaShown.coldCapped ? ', as below 21 °C the cold curve was never checked against data' : ', as R is'}`
                   : ccaRange != null ? 'not while the resistance\'s own range is withheld'
                   : rExcluded.length ? 'not from a start whose resistance is excluded'
+                  : rCurrentExcluded ? 'not from a start whose current is not a measurement'
                   : marksFailed ? 'not while this start\'s data-quality marks are unread'
                   : clipped ? 'not from a start whose current was clipped'
                   : tempShown == null ? 'not without a temperature'
@@ -493,12 +514,14 @@ export default function CrankDetailScreen() {
           ) : null}
         </Card>
 
-        {(restUncertain || noStart || clipped) ? (
+        {/* B5.4 (D10): a "Not a start" fault event (current read INTO the battery) is not a no-start: the
+            starter did not turn and fail to catch, so the no-start caveat is not said of it. */}
+        {(restUncertain || (noStart && !notAStart(event)) || clipped) ? (
           <Card>
             <Heading>Caveats on this reading</Heading>
             <View style={{ marginTop: space.sm, gap: space.sm }}>
               {restUncertain ? <Caption>• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.</Caption> : null}
-              {noStart ? <Caption>• The starter turned but the engine did not catch, so this crank ran much longer than a normal start.</Caption> : null}
+              {noStart && !notAStart(event) ? <Caption>• The starter turned but the engine did not catch, so this crank ran much longer than a normal start.</Caption> : null}
               {clipped ? <Caption>• Peak current exceeded the recording range and was clipped, so the true peak was higher and the resistance worked out from it would be an overestimate - so none is shown.</Caption> : null}
             </View>
           </Card>

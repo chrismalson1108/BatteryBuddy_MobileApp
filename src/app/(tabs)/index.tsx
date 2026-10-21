@@ -9,7 +9,7 @@ import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { ccaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine } from '../../domain/vehicleView';
+import { chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { staleSyncShort } from '../../domain/syncHealth';
 import { Mark, Wordmark } from '../../ui/Wordmark';
@@ -218,8 +218,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                   card said the same thing to both. See SohResult.cranksSeen. */}
               {prov
                 ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}${untieredProvisionalLine(prov) ? ` · ${untieredProvisionalLine(prov)}` : ''}`}</Caption>
-                : hq && ccaRangeShort(soh?.resistance)
-                ? <Caption>{ccaRangeShort(soh?.resistance)}</Caption>
+                : hq && headlineCcaRangeShort(soh)
+                ? <Caption>{headlineCcaRangeShort(soh)}</Caption>
                 : hq
                   ? null
                 : !soh || soh.cranksSeen === 0
@@ -239,7 +239,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                   chargeFigure's label (on the voltage path "estimate, reads high · ..." under a dash). Only
                   when there is a qualifier to withhold: "not measured" (no q) stays as its label says. */}
               {charge.q && cv.tier === 'withheld' ? <Caption>{`${cv.tierWord} · ${cv.reason}`}</Caption> : null}
-              {charge.label !== cv.tierWord ? <Caption>{charge.label}</Caption> : null}
+              {/* B5.4: not the reason a second time (chargeLabelLine). */}
+              {chargeLabelLine(charge.label, cv, !!charge.q && cv.tier === 'withheld') ? <Caption>{charge.label}</Caption> : null}
               {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
               {chargeReason ? <Caption>{chargeReason}</Caption> : null}
             </View>

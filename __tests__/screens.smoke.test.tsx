@@ -1721,7 +1721,9 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
         detector_version: null, params: null, note: 'B4.1 round 4 smoke', retracted_at: null, created_at: nowS, updated_at: nowS,
       });
       const after = (await render(<Vs />)).text.replace(/\s+/g, ' ');
-      expect(after).toMatch(/Resting voltage See all Latest 12\.\d{3} V Implies — withheld - inside a data-quality window that excludes resting voltage \(MULTISTREAM_WINDOW\)/);
+      // RE-PINNED (B5.4, Simulator check): the window in plain words; the raw kind name reached the user.
+      expect(after).toMatch(/Resting voltage See all Latest 12\.\d{3} V Implies — withheld - inside a data-quality window that excludes resting voltage \(two log streams from one board\)/);
+      expect(after).not.toContain('MULTISTREAM_WINDOW');
       expect(after).not.toMatch(/Implies ≈\d+%/);
     } finally {
       await DB.retractAnnotation(id);
