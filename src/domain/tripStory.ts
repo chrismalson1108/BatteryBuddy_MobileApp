@@ -17,6 +17,9 @@
  * Pure, so __tests__/tripStory.test.ts can check it without a phone or a map.
  */
 import { CHARGING_VOLTS } from '../device/contract';
+import type { OffsetCal } from './bands';
+import type { DqAnnotation } from './dataQuality';
+import { PARK_TEMP_ROW_REACH_S, parkReadFor, parkedDrawFromRead, type ParkRead, type ParkedDraw } from './parasitic';
 import { MAX_GAP_S, type LogPoint, type Trip } from './trips';
 
 export interface Fix { epoch_s: number; lat: number; lng: number }
@@ -47,10 +50,33 @@ export interface TripStory {
     /** The latest reading in the window, and how long after the stop it was taken. */
     voltsLater: number;
     laterAfterMin: number;
-    /** Median current once the first five minutes had passed: what the parked car draws. */
-    parkedDrawA: number | null;
+    /**
+     * What the parked car draws (B3.4, D31): parasitic.ts parkedDraw on the
+     * board's park accumulator for THIS park, when an estimator read brackets
+     * it (parkReadFor); otherwise draw is null and text says it was not
+     * measured.
+     *
+     * ⚠️ NEVER FROM THE LOG. This used to be the median of the logged amps
+     * after a five-minute settle: 0.1 A-quantised (LogSample int16
+     * deci-amps), unzeroed, and with no 30-minute gate - a wrong number that
+     * looked right. The log cannot resolve the 50 mA range at all.
+     */
+    parked: { draw: ParkedDraw | null; text: string };
     readings: number;
   } | null;
+}
+
+/** What the trip screen says when no accumulator read covers the park. */
+export const PARKED_NOT_MEASURED_TEXT =
+  "Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current, and no reading of the board's own park accumulator covers this park.";
+
+/** What parkedDraw needs besides the log: the board's reads, calibration and annotations. */
+export interface TripParkContext {
+  /** The device's estimator reads (DB EstimatorStateRow fits), any order. */
+  reads: readonly ParkRead[];
+  cal: OffsetCal | null;
+  annotations?: readonly DqAnnotation[] | null;
+  ratedAh: number | null;
 }
 
 /**
@@ -65,8 +91,6 @@ export const START_FIX_AFTER_S = 60;
 export const END_FIX_AFTER_S = 600;
 /** The rest shown after a drive: the board's 10 s recovery capture runs 70 minutes. */
 export const REST_WINDOW_S = 70 * 60;
-/** The first minutes after engine-off are accessories winding down, not the parked draw. */
-export const REST_SETTLE_S = 5 * 60;
 /** A parked spot older than this is not trusted as the next start. */
 export const PARKED_MAX_AGE_S = 7 * 86400;
 /** Readings this fresh with the engine on: the drive is still going (> the 120 s autosync). */
@@ -87,6 +111,8 @@ function nearest(fixes: Fix[], t: number, lo: number, hi: number): Fix | null {
  * @param previousTripEnd  when the board's previous drive ended, or null if none -
  *                 a fix before THAT is not where this drive started (the car moved)
  * @param nextTripStart    when the next drive started, or null - the rest stops there
+ * @param park     the board's estimator reads, calibration and annotations for
+ *                 the parked draw; null = not measured (never the log's amps)
  */
 export function tripStory(
   trip: Trip,
@@ -96,6 +122,7 @@ export function tripStory(
   previousTripEnd: number | null,
   nextTripStart: number | null,
   nowS: number = Math.floor(Date.now() / 1000),
+  park: TripParkContext | null = null,
 ): TripStory {
   /* ---- start ----------------------------------------------------------- */
   const startS = crank?.epochS && crank.epochS > 0 ? crank.epochS : trip.startedAt;
@@ -142,15 +169,13 @@ export function tripStory(
     const rows = log.filter((p) => p.epoch_s >= first.epoch_s && p.epoch_s <= limit && Number.isFinite(p.volts));
     if (rows.length >= 2) {
       const lastRow = rows[rows.length - 1];
-      const settled = rows.filter((p) => p.epoch_s >= first.epoch_s + REST_SETTLE_S && Number.isFinite(p.amps))
-        .map((p) => p.amps).sort((a, b) => a - b);
       rest = {
         fromS: first.epoch_s,
         toS: lastRow.epoch_s,
         voltsAtStop: first.volts,
         voltsLater: lastRow.volts,
         laterAfterMin: Math.round((lastRow.epoch_s - first.epoch_s) / 60),
-        parkedDrawA: settled.length >= 3 ? settled[Math.floor(settled.length / 2)] : null,
+        parked: parkedFor(first.epoch_s, nextTripStart, log, park),
         readings: rows.length,
       };
     }
@@ -161,4 +186,24 @@ export function tripStory(
     end: { epochS: trip.endedAt, confirmed, inProgress: !confirmed && nowS - trip.endedAt < IN_PROGRESS_S, place: endPlace },
     rest,
   };
+}
+
+/**
+ * The parked draw for the park that began at `fromS` and ended at the next
+ * drive (or is still going): the board's accumulator read that brackets it,
+ * judged by parkedDraw against the offset band at the logged temperatures.
+ */
+function parkedFor(
+  fromS: number, nextStartS: number | null, log: LogPoint[], ctx: TripParkContext | null,
+): { draw: ParkedDraw | null; text: string } {
+  if (!ctx) return { draw: null, text: PARKED_NOT_MEASURED_TEXT };
+  const hit = parkReadFor(ctx.reads, fromS, nextStartS);
+  if (!hit) return { draw: null, text: PARKED_NOT_MEASURED_TEXT };
+  const lo = hit.park.fromS - PARK_TEMP_ROW_REACH_S;
+  const hi = hit.park.toS + PARK_TEMP_ROW_REACH_S;
+  const draw = parkedDrawFromRead(hit.read, {
+    cal: ctx.cal, park: hit.park, ratedAh: ctx.ratedAh, annotations: ctx.annotations ?? null,
+    parkTempRows: log.filter((p) => p.epoch_s >= lo && p.epoch_s <= hi),
+  });
+  return { draw, text: draw.detail };
 }

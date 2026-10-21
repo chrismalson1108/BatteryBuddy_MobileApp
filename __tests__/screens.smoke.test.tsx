@@ -375,7 +375,12 @@ describe('history/[id] and the drive list', () => {
     expect(text).toContain('Ended');
     expect(text).toContain('Engine off');
     expect(text).toContain('At the stop');
-    expect(text).toContain('Drawing while parked');
+    // RE-PINNED by B3.4 (D31): the "Drawing while parked" figure was the
+    // median of the log's 0.1 A amps (here -0.05 A, an unzeroed offset), shown
+    // as Math.abs. It is gone; without the board's park accumulator for this
+    // park the screen says the draw was not measured.
+    expect(text).not.toContain('Drawing while parked');
+    expect(text).toContain("Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current");
     expect(text).toContain('the board kept recording on its own, so');
     expect(text).not.toContain('The rest of this drive is not here yet');
   });
@@ -532,14 +537,23 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     } finally { alert.mockRestore(); }
   });
 
-  it('a NET (0.28) park integral on a zeroed board is banded Too high (W2-085)', async () => {
+  it('a NET (0.28) park integral on a zeroed board is not banded without its zero temperature (B3.4)', async () => {
+    // RE-PINNED by B3.4 (plan TEM-5, D31, amendment C4). This used to be
+    // banded 'Too high' from the zeroed flag alone, with no temperature term.
+    // The verdict is now the interval one against the offset band, and the
+    // card (until B4.1 passes the calibration) carries only `zeroed`: an
+    // unknown zero temperature is banded as no zero (plan 4.5), so 200 mA is
+    // shown with its band and no verdict. 'Too high' on the zeroed, net,
+    // banded path is pinned in parasitic.test.ts.
     await parkedAt200mA(true);
     patchFixtureDevice({ zeroed: 1 });
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
     expect(text).toContain('Parked current');
-    expect(text).toContain('Too high');
+    expect(text).toContain('Measured 200 mA ±');
+    expect(text).toContain('zero cannot be credited');
+    expect(text).not.toContain('Too high');
     expect(text).not.toContain('upper bound');
   });
 

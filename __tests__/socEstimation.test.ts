@@ -163,10 +163,14 @@ describe('the unzeroed-channel caveat on every amp and amp-hour surface (W1-079)
   // from a channel with a +/-200 mA offset.
   const { currentCaveat, fmtChargeAh } = require('../src/domain/currentCaveat');
 
-  it('names the 200 mA offset for an unzeroed (0) and an unknown (null/undefined) board', () => {
+  it('names the offset for an unzeroed (0) and an unknown (null/undefined) board', () => {
+    // RE-PINNED by B3.4 (plan TEM-6(3)): the figure is generated from
+    // bands.ts currentOffsetBandA, never the old fixed "200 mA"; the full
+    // pins are in currentCaveat.test.ts.
     for (const z of [0, null, undefined, false]) {
       const s = currentCaveat(z);
-      expect(s).toMatch(/200 mA/);
+      expect(s).toMatch(/can be out by up to \d+(\.\d+)? (mA|A) either way/);
+      expect(s).not.toMatch(/200 mA/);
       expect(s).toMatch(/never been zeroed/);
       expect(s).toMatch(/cable off the busbar/);
     }

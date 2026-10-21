@@ -9,7 +9,9 @@
  */
 
 import { Chemistry } from '../device/contract';
-import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from './parasitic';
+// The leaf, not parasitic.ts: parasitic.ts imports bands.ts, which imports this
+// file, and PARASITIC below is computed at load (B3.4, parasiticThresholds.ts).
+import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from './parasiticThresholds';
 
 /* ------------------------------------------------------------------ *
  * Open-circuit voltage -> state of charge

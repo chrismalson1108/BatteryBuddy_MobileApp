@@ -4,7 +4,9 @@
  * of 2026-10-02; the rest are built so each rule is shown discriminating.
  */
 import { CHARGING_VOLTS, deriveTrips, MAX_GAP_S, type LogPoint, type Trip } from '../src/domain/trips';
-import { tripStory, START_FIX_WINDOW_S, PARKED_MAX_AGE_S, REST_SETTLE_S, type Fix } from '../src/domain/tripStory';
+import { tripStory, START_FIX_WINDOW_S, PARKED_MAX_AGE_S, PARKED_NOT_MEASURED_TEXT, type Fix } from '../src/domain/tripStory';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const FX = require('./fixtures/lukesmobile_2026-10-02_drive.json') as {
   log: [number, number, number][]; fixes: [number, number, number][]; cranks: [number, number][];
@@ -34,7 +36,7 @@ describe('the real 04:40 drive (Lukesmobile, crank #20)', () => {
     expect(story.end.place!.epoch_s).toBe(1790916394);
   });
 
-  test('the rest after it is read from the board: voltage at the stop and the parked draw', () => {
+  test('the rest after it is read from the board: the voltage at the stop', () => {
     expect(story.rest).not.toBeNull();
     // 13.08 V just after the engine stopped: surface charge, below the
     // charging threshold that ended the drive, settling from there.
@@ -113,11 +115,11 @@ test('an engine-off reading days later is not this drive\'s rest', () => {
   expect(tripStory(tripOf(log), log, null, [], null, null).rest).toBeNull();
 });
 
-test('the rest: voltage at the stop and later, and the parked draw after the settle, never the next drive', () => {
+test('the rest: voltage at the stop and later, never the next drive; no parked draw from the log', () => {
   const stop = T0 + 21 * 60;
   const rest = [
     ...parked(stop, 4, 12.9, -2.5),                          // accessories winding down
-    ...parked(stop + REST_SETTLE_S, 60, 12.6, -0.04),        // the parked draw
+    ...parked(stop + 5 * 60, 60, 12.6, -0.4),                // a log that reads a 400 mA "draw"
   ];
   const next = stop + 40 * 60;                               // a new drive 40 min later
   const log = [...drive(T0, 20), ...rest, ...drive(next, 10)];
@@ -125,9 +127,64 @@ test('the rest: voltage at the stop and later, and the parked draw after the set
   const first = trips.find((t) => t.startedAt === T0)!;
   const story = tripStory(first, log, null, [], null, next);
   expect(story.rest!.voltsAtStop).toBe(12.9);
-  expect(story.rest!.parkedDrawA).toBe(-0.04);                // the settle was skipped
+  // B3.4 (D31): the 0.1 A log cannot resolve parked current; without the
+  // board's accumulator the draw is "not measured", whatever the log reads.
+  expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
+  expect(PARKED_NOT_MEASURED_TEXT).toMatch(/not measured: the log's 0\.1 A resolution cannot resolve parked current/);
   expect(story.rest!.toS).toBeLessThan(next);                 // stops at the next drive
   expect(story.rest!.laterAfterMin).toBeLessThanOrEqual(40);
+});
+
+/* ---- the parked draw from the board's accumulator (B3.4) [synthetic] ------ */
+
+describe('the parked draw after a drive comes from the board accumulator through parkedDraw', () => {
+  const stop = T0 + 20 * 60 + 60;                            // first engine-off row
+  const parkH = 6;
+  const next = stop + parkH * 3600;                          // the next drive
+  const log = [...drive(T0, 20), ...parked(stop, parkH * 60 - 1, 12.6, 0, 60).map((p) => ({ ...p, temp_c: 31 })), ...drive(next, 10)];
+  const trip = deriveTrips('D', log, []).find((t) => t.startedAt === T0)!;
+  /** The closed-park read the board reports once the next drive starts. */
+  const read = (drawA: number, over: object = {}) => ({
+    read_at: next + 120, park_seconds: parkH * 3600, park_rest_as: -drawA * (parkH * 3600 - 300),
+    park_rest_seconds: parkH * 3600 - 300, park_open: 0, park_rest_net: 1, ...over,
+  });
+  const cal = { zeroed: true, zeroTempC: 30, shuntMicroOhm: 100, deviceId: '441d644f733a' };
+
+  test('a read that brackets the park gives parkedDraw, judged at the logged temperature', () => {
+    const story = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50 });
+    const d = story.rest!.parked.draw!;
+    expect(d.kind).toBe('assessed');
+    expect(d.band).toBe('high');                             // 200 mA ± 62 mA at 31 °C, zeroed at 30 °C
+    expect(d.bandA).toBeCloseTo(0.062, 3);
+    expect(story.rest!.parked.text).toBe(d.detail);
+  });
+
+  test('an unzeroed board: a number, no verdict', () => {
+    const story = tripStory(trip, log, null, [], null, next, next + 3600,
+      { reads: [read(0.2)], cal: { zeroed: false, shuntMicroOhm: 100, deviceId: '441d644f733a' }, ratedAh: 50 });
+    expect(story.rest!.parked.draw!.kind).toBe('inconclusive');
+    expect(story.rest!.parked.text).toMatch(/never been zeroed/);
+  });
+
+  test('a read of another park is not this one: not measured', () => {
+    const story = tripStory(trip, log, null, [], null, next, next + 3600,
+      { reads: [read(0.2, { park_seconds: 2 * 3600 })], cal, ratedAh: 50 });
+    expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
+  });
+
+  test('a park under a ground test is excluded, with no figure', () => {
+    const gt = { id: 'g', device_id: '441d644f733a', kind: 'GROUND_TEST' as const, from_s: stop + 3600, to_s: null,
+      source: 'analysis' as const, detector: null, detector_version: 1, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0 };
+    const story = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, ratedAh: 50, annotations: [gt] });
+    expect(story.rest!.parked.draw!.kind).toBe('excluded');
+    expect(story.rest!.parked.draw!.drawA).toBeNull();
+  });
+
+  test('[source-text] tripStory exports no parkedDrawA and computes nothing from the log amps', () => {
+    const src = readFileSync(join(__dirname, '..', 'src', 'domain', 'tripStory.ts'), 'utf8');
+    expect(src).not.toMatch(/parkedDrawA/);
+    expect(src).not.toMatch(/\.amps\b/);
+  });
 });
 
 test('a drive with no fixes at all still has a full story apart from the places', () => {

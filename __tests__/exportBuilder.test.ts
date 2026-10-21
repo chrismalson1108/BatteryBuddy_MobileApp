@@ -668,10 +668,14 @@ describe('the README states the caveats a reader needs (W2-068, W2-072)', () => 
     devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble', zeroed }],
   })), 'README.txt');
 
-  test('an unzeroed board: the +/-200 mA warning names the columns it applies to', () => {
+  test('an unzeroed board: the offset warning names the columns it applies to', () => {
     const r = readme(0);
     expect(r).toContain('never been zeroed');
-    expect(r).toContain('200 mA');
+    // B3.4: the figure is generated from bands.ts currentOffsetBandA (here at an
+    // unknown temperature, for a board outside the offset fit), never the old
+    // fixed "+/-200 mA".
+    expect(r).toMatch(/can be out by up to \d+(\.\d+)? (mA|A) either way at an unknown board temperature/);
+    expect(r).not.toContain('200 mA');
     for (const c of ['amps', 'a_avg', 'park_as', 'park_rest_as', 'park_quiescent_mean_mA',
                      'trip_chg_As', 'trip_dsg_As']) expect(r).toContain(c);
   });

@@ -3795,6 +3795,24 @@
    "looserIs": "lower",
    "why": "The 12-hour truth needs at least 3 quiet rows in its window (C20); fewer lets one logged reading, with its 1.8-3.3 mV noise or a transient, become the truth.",
    "addedBy": "B1.2"
+  },
+  {
+   "id": "parasitic.parkTempInvalidFraction",
+   "module": "src/domain/parasitic",
+   "export": "PARK_TEMP_INVALID_FRACTION",
+   "value": 0.5,
+   "looserIs": "higher",
+   "why": "parkedDraw (B3.4): over this fraction of a park with no valid board temperature, the whole park takes the offset band's invalid-temperature formula (|dT| = 35 C) instead of the time-weighted mean of the readings it has. Higher lets a park that is mostly unknown-temperature be banded from its few valid rows.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.parkTempRowReachS",
+   "module": "src/domain/parasitic",
+   "export": "PARK_TEMP_ROW_REACH_S",
+   "value": 600,
+   "looserIs": "higher",
+   "why": "parkedDraw (B3.4): a logged temperature stands for at most 600 s either side of itself (half LOG_GAP_S); time in a log hole beyond that has no temperature and is banded at the invalid formula. Higher credits a hole's time to a temperature nobody measured.",
+   "addedBy": "B3.4"
   }
  ]
 }

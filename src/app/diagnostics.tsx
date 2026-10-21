@@ -16,7 +16,7 @@ import { ContractError } from '../device/codec';
 import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
 import { describeLastReset } from '../domain/crashReport';
 import { storageVerdict } from '../domain/storageHealth';
-import { currentCaveat } from '../domain/currentCaveat';
+import { currentCaveat, offsetSentence, zeroDriftCaveat } from '../domain/currentCaveat';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -177,7 +177,15 @@ export default function DiagnosticsScreen() {
   const sameCurve = firmwareAtLeast(firmware, '0.28.0');
   // Live Config first; the stored flag when Config has not been read. Unknown
   // is treated as unzeroed, the direction that does not accuse the car.
-  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null);
+  // B3.4: every offset figure is generated from bands.ts currentOffsetBandA at
+  // the latest board temperature, scaled by the reported shunt.
+  const offsetCtx = {
+    cal: { ...(cfg ?? {}), deviceId: deviceRow?.device_id ?? activeDeviceId ?? null },
+    tempC: telemetry?.tempC ?? null,
+    ratedAh: raw?.capacityAh ?? null,
+  };
+  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);
+  const zeroDrift = cfg?.zeroed ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
   // The board's reset cause: the live STATUS when it has answered, else what
   // the last sync stored. resetReasonLabel refuses 0 and pre-0.26 codes.
   const resetCode = status?.lastErrorCode ?? deviceRow?.last_error_code ?? null;
@@ -613,10 +621,12 @@ export default function DiagnosticsScreen() {
                     v={cfg.ratedCca ? `${cfg.ratedCca} CCA` : 'NOT SET'} />
                   {!cfg.zeroed ? (
                     <Caption style={{ color: t.bad }}>
-                      The current channel has never been zeroed, so charge counting will drift by
-                      up to a few percent a day. Use “Zero the current channel” below with the vehicle
-                      cable off the busbar.
+                      The current channel has never been zeroed, so charge counting drifts: amps
+                      {' '}{offsetSentence(false, offsetCtx)}. Use “Zero the current channel” below with
+                      the vehicle cable off the busbar.
                     </Caption>
+                  ) : zeroDrift ? (
+                    <Caption style={{ color: t.watch }}>{zeroDrift}</Caption>
                   ) : null}
                   {!cfg.ratedCca ? (
                     <Caption style={{ color: t.bad }}>
