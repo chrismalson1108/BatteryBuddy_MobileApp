@@ -17,6 +17,7 @@ import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
 import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
 import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
+import { legacySeedBest, legacySeedState } from '../domain/alertInputs';
 
 export interface VehicleChargeArgs {
   device: DB.DeviceRow;
@@ -31,6 +32,12 @@ export interface VehicleCharge {
   lastSample: DB.SampleRow | null;
   /** What chargeFigure needs beyond the state and the readings: the engine stop, the board's count, the calibration (B3.2). */
   chargeInputs: ChargeInputs;
+  /**
+   * B4.4 (D51, alerts only, never displayed): today's seed from the newest reading after 4 h or more of
+   * rest - what batch-1's connect fallback seeded from a 4 h phone row B3.2 no longer writes. The alert
+   * reads it only while the state holds no anchor (alerts.ts AlertContext.legacySeed).
+   */
+  legacySeed?: SocState | null;
 }
 
 export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCharge> {
@@ -68,6 +75,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // the hours after a drive the newest rest has not (latestSettledBest).
   let picked: Best | null = null;
   let settledPick: Best | null = null;
+  let seedBest: Best | null = null;
   // ⚠️ A READING AT A TEMPERATURE NOBODY MEASURED SEEDS NOTHING AND QUOTES NO
   // PERCENTAGE (plan B1.6, D6): Best.tempValid follows the annotations AND the
   // log (confirmBest, below), and an invalid one travels on as a null
@@ -118,6 +126,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     });
     picked = await confirm(latestBest(rests)?.best ?? null);
     settledPick = await confirm(latestSettledBest(rests)?.best ?? null);
+    seedBest = await confirm(legacySeedBest(rests));
   } catch { /* the stored pick below still answers */ }
   // ⚠️ A REFUSED PERSISTED COUNT DOES NOT HIDE A VALID 12-HOUR SEED (the connect path's freshestCount):
   // the legacy fields stay as loaded (D51); only the count is taken from the seed.
@@ -176,7 +185,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
   const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt);
-  return { socState, lastRest, lastSample, chargeInputs };
+  return { socState, lastRest, lastSample, chargeInputs, legacySeed: legacySeedState(seedBest, chem, nowS) };
 }
 
 /**

@@ -1001,7 +1001,18 @@ export interface SohInput {
   deviceId?: string | null;
   /** SOH-9: a rating not stated as SAE CCA gets a caption only; no conversion is made. */
   ratingStandard?: 'SAE' | 'EN' | 'DIN' | 'JIS' | null;
+  /**
+   * B4.4, PROVISIONAL (D16 against D51, OPEN_WORK.md E4, for Chris): the rating
+   * `legacy` - the ALERT input only - is graded against when the battery has
+   * no rating and no baseline, as batch-1 code graded every unrated battery
+   * (`rated_cca ?? 600`). The headline, the bands and every displayed figure
+   * still have no reference (D16); `legacy.ratingAssumed` says it was used.
+   */
+  legacyAssumedRatedCca?: number | null;
 }
+
+/** The rating batch-1 code assumed for an unrated battery; fleetHealth passes it as legacyAssumedRatedCca (B4.4). */
+export const LEGACY_ASSUMED_RATED_CCA = 600;
 
 export interface SohResult {
   /**
@@ -1058,7 +1069,7 @@ export interface SohResult {
    * measurement-grade starts of the window, any rest, any segment, POINT band
    * - so the alert pass can keep today's raise rule as an OR.
    */
-  legacy: { soh: number | null; band: 'good' | 'watch' | 'replace' | 'unknown'; confidence: number; n: number };
+  legacy: { soh: number | null; band: 'good' | 'watch' | 'replace' | 'unknown'; confidence: number; n: number; ratingAssumed?: boolean };
   /**
    * Signals behind the number. `impact` is the share of the score attributable
    * to that signal; rows with impact 0 are context, not deductions.
@@ -1142,13 +1153,19 @@ export function computeSoh(input: SohInput): SohResult {
   const legacyUsable = input.legacyCranks
     ? input.legacyCranks.slice(0, HEADLINE_CRANK_WINDOW).filter((c) => isMeasurementGrade(c, chemistry, restedAnchorBefore(anchors, c.epochS)))
     : usable;
-  const legacySet = sohSubset(legacyUsable, ref, 'unclassified');
-  const legacy: SohResult['legacy'] = legacySet.soh != null && legacySet.r25 != null && refInfo
+  // B4.4 (D51 over D16 for ALERTS only, provisional): with no rating and no
+  // baseline, `legacy` is graded at the rating batch-1 code assumed, and says so.
+  const assumed = input.legacyAssumedRatedCca;
+  const legacyRefInfo = refInfo ?? (assumed != null && Number.isFinite(assumed) && assumed > 0
+    ? { ref: expectedNewResistance(assumed, chemistry), basis: 'rated' as const } : null);
+  const legacySet = sohSubset(legacyUsable, legacyRefInfo?.ref ?? null, 'unclassified');
+  const legacy: SohResult['legacy'] = legacySet.soh != null && legacySet.r25 != null && legacyRefInfo
     ? {
       soh: legacySet.soh,
       band: legacySet.n < MIN_CRANKS_FOR_A_BAND ? 'unknown' : sohBand(legacySet.soh),
-      confidence: confidenceOf(legacyUsable.map(r25Of).filter((x): x is number => x != null).slice(0, HEADLINE_MEDIAN_N), legacySet.r25, refInfo.basis),
+      confidence: confidenceOf(legacyUsable.map(r25Of).filter((x): x is number => x != null).slice(0, HEADLINE_MEDIAN_N), legacySet.r25, legacyRefInfo.basis),
       n: legacySet.n,
+      ...(refInfo ? {} : { ratingAssumed: true }),
     }
     : { soh: null, band: 'unknown', confidence: 0, n: legacySet.n };
 
