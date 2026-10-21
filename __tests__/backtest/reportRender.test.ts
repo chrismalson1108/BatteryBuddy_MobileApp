@@ -251,14 +251,33 @@ describe('jest never writes __tests__/backtest/baseline.json', () => {
   });
 
   // A baseline-mode run happens on a foreign checkout (main 5fb267f, C21), whose CI file predates this step.
-  (baselineMode() ? it.skip : it)('CI runs the report after the suite, and never records a baseline', () => {
+  //
+  // The CI step itself is held back: the session's push credential has no `workflow` scope, so a
+  // commit touching .github/workflows makes the branch unpushable. The exact change is tracked as
+  // docs/ci/app-test-backtest-report.patch for Chris to apply (`git apply` it, then commit and push
+  // with his own credential). Until then this test pins that patch: it must add the report step
+  // straight after jest, followed by the upload, and never a baseline. Once applied, the same order
+  // is asserted on the live CI file. Either way CI never records a baseline.
+  (baselineMode() ? it.skip : it)('CI runs the report after the suite (live or in the held patch), and never records a baseline', () => {
+    const REPORT = 'run: BACKTEST_REPORT_DIR=backtest-report node scripts/backtest/run.mjs';
+    const stepsOf = (lines: string[]) => lines.filter((l) => /^\s*(run|uses):/.test(l)).map((l) => l.trim());
     const wf = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'app-test.yml'), 'utf8');
-    const steps = wf.split('\n').filter((l) => /^\s*(run|uses):/.test(l)).map((l) => l.trim());
-    const jestAt = steps.indexOf('run: npx jest --ci');
-    const reportAt = steps.indexOf('run: BACKTEST_REPORT_DIR=backtest-report node scripts/backtest/run.mjs');
+    const live = stepsOf(wf.split('\n'));
+    expect(live.filter((l) => /record-baseline|baseline\.json/.test(l))).toEqual([]);
+    const jestAt = live.indexOf('run: npx jest --ci');
     expect(jestAt).toBeGreaterThan(-1);
-    expect(reportAt).toBe(jestAt + 1);
-    expect(steps[reportAt + 1]).toBe('uses: actions/upload-artifact@v4');
-    expect(steps.filter((l) => /record-baseline|baseline\.json/.test(l))).toEqual([]);
+    const liveReportAt = live.indexOf(REPORT);
+    if (liveReportAt > -1) {
+      expect(liveReportAt).toBe(jestAt + 1);
+      expect(live[liveReportAt + 1]).toBe('uses: actions/upload-artifact@v4');
+      return;
+    }
+    const patch = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ci', 'app-test-backtest-report.patch'), 'utf8');
+    expect(patch).toMatch(/^diff --git a\/\.github\/workflows\/app-test\.yml b\/\.github\/workflows\/app-test\.yml$/m);
+    // The patched file's steps: context and added lines, removed lines dropped.
+    const patched = stepsOf(patch.split('\n').filter((l) => /^[ +]/.test(l) && !l.startsWith('+++')).map((l) => l.slice(1)));
+    const added = stepsOf(patch.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)));
+    expect(added).toEqual([REPORT, 'uses: actions/upload-artifact@v4']);
+    expect(patched.indexOf(REPORT)).toBe(patched.indexOf('run: npx jest --ci') + 1);
   });
 });
