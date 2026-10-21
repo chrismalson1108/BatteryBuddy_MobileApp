@@ -36,7 +36,17 @@ export interface FixtureHeader {
   vehicle: { make_model_year: string };
   period: { from_s: number; to_s: number };
   source: 'bb-read' | 'export';
+  /** The pull of the sample series. */
   pulled_at: string;
+  /**
+   * Each section's own pull time: samples, cranks, waveforms, estimator, calibration, ocvReadings. A table
+   * re-pulled later differs (733a's waveforms were pulled at 23:56:46Z, the rest at 19:04:29Z).
+   */
+  pulled_at_by_section: Record<'samples' | 'cranks' | 'waveforms' | 'estimator' | 'calibration' | 'ocvReadings', string> | null;
+  /**
+   * Rows per section, plus waveforms_dropped_no_crank (a stored waveform with no record in the crank pull)
+   * and waveforms_dropped_empty_window (no point in [-50, +500] ms): stored waveforms that were not packed.
+   */
   row_counts: Record<string, number>;
   /** Rows carrying each 4.2 bit. */
   dq_counts: Record<keyof typeof DQ_BITS, number>;
@@ -131,6 +141,11 @@ export interface FixtureAnnotation {
   from_s: number;
   /** Exclusive; null = still open at the pull. */
   to_s: number | null;
+  /**
+   * CLOCK_SHIFTED (board clock): offset_s, board_clock = 1, and the pre-reboot-stream exception
+   * old_stream_board_to (exclusive) + old_stream_soc - rows with board epoch < old_stream_board_to and
+   * soc == old_stream_soc are NOT shifted. The rows already carry the true clock; see header.units.clock_shift.
+   */
   params?: Record<string, number>;
   source: 'analysis' | 'owner';
 }

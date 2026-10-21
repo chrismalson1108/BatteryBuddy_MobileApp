@@ -20,6 +20,8 @@ bd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bd)
 
 RAW = os.environ.get("BB_BACKTEST_RAW")
+# sha256 of every file of the raw pull the committed fixtures came from (the pull itself is not committed)
+RAW_SHA_LIST = os.path.join(HERE, "raw_pull_20261020T190429Z.sha256")
 REF = os.environ.get("BB_BACKTEST_REFERENCE")
 A, B = "441d644f733a", "441d644f7402"
 
@@ -76,6 +78,37 @@ class SourceChecks(unittest.TestCase):
     def test_strip_forbidden(self):
         self.assertEqual(bd.strip_forbidden([dict(a=1, owner_id="x", email="y")]), [dict(a=1)])
 
+    def test_soaked_is_never_assumed_across_a_log_hole(self):
+        """Synthetic rows: an engine row, rest rows every 60 s, and optionally a hole. hSinceEngine is the
+        time since the last LOGGED engine row; across a hole it is an upper bound only."""
+        dev, t0 = "000000000000", 1_790_000_000
+
+        def ctx(rest_h, hole=None):
+            t = t0 + int(rest_h * 3600)
+            rows = [dict(t=t0, v=14.2, a=10.0)]
+            rows += [dict(t=x, v=12.6, a=-0.1) for x in range(t0 + 60, t - 60, 60)
+                     if not (hole and hole[0] <= x < hole[1])]
+            crank = dict(epoch_true_s=t, seq=1, temp_frozen=False, rail_fault=False)
+            return bd.crank_ctx(dev, crank, rows, [r["t"] for r in rows], [crank])
+        self.assertEqual((ctx(10)["soaked"], ctx(10)["rested8h"]), (True, True))
+        self.assertEqual((ctx(5)["soaked"], ctx(5)["rested8h"]), (False, False))
+        # a 2 h hole 1 h after the engine row: the tail after it is 7 h - soaked yes, 8 h unknown
+        c = ctx(10, hole=(t0 + 3600, t0 + 3 * 3600))
+        self.assertEqual((c["hSinceEngine"], c["soaked"], c["rested8h"]), (10.0, True, None))
+        # a hole ending 8 min before the crank (733a #14's shape): both unknown
+        c = ctx(20, hole=(t0 + 3600, t0 + int(19.86 * 3600)))
+        self.assertEqual((c["soaked"], c["rested8h"]), (None, None))
+        # a hole cannot make a short rest long: still False
+        c = ctx(5, hole=(t0 + 3600, t0 + 3 * 3600))
+        self.assertEqual((c["soaked"], c["rested8h"]), (False, False))
+
+    def test_raw_pull_hash_list_names_every_input_table(self):
+        names = [ln.split()[1] for ln in read(RAW_SHA_LIST).splitlines() if ln and not ln.startswith("#")]
+        for dev in (A, B):
+            for tab in ("samples", "crank_events", "waveforms", "estimator_state", "device_calibration", "ocv_readings"):
+                self.assertIn(f"{tab}_{dev}.json", names)
+        self.assertIn("_pull.json", names)
+
 
 @needs_raw
 class BuildFromRaw(unittest.TestCase):
@@ -89,6 +122,46 @@ class BuildFromRaw(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.out, ignore_errors=True)
+
+    def test_raw_pull_is_the_one_the_fixtures_came_from(self):
+        """Every file the committed fixtures were built from has the sha256 recorded in the repository."""
+        want = {ln.split()[1]: ln.split()[0] for ln in read(RAW_SHA_LIST).splitlines() if ln and not ln.startswith("#")}
+        got = {n: sha(os.path.join(RAW, n)) for n in want if os.path.exists(os.path.join(RAW, n))}
+        self.assertEqual(got, want)
+
+    def test_crank_ctx_unknown_rest_across_a_hole_is_733a_14_only(self):
+        """In-sample pin: #14 (10-01 23:12Z) is 19.77 h after the last logged engine row, across a 2.12 h hole
+        ending 8 min before it, so soaked and rested8h are unknown (null), not true."""
+        ctx = {c["row"]["seq"]: c["ctx"] for c in self.packs[A]["cranks"]}
+        unknown = [s for s, c in ctx.items() if c["hSinceEngine"] is not None and (c["soaked"] is None or c["rested8h"] is None)]
+        self.assertEqual(unknown, [14])
+        self.assertEqual((ctx[14]["hSinceEngine"], ctx[14]["soaked"], ctx[14]["rested8h"]), (19.7739, None, None))
+        for s, c in ctx.items():
+            if c["hSinceEngine"] is not None and s != 14:
+                self.assertEqual((c["soaked"], c["rested8h"]), (c["hSinceEngine"] >= 6, c["hSinceEngine"] >= 8), s)
+        for c in self.packs[B]["cranks"]:
+            if c["ctx"]["hSinceEngine"] is not None:
+                self.assertIsNotNone(c["ctx"]["soaked"], c["row"]["seq"])
+
+    def test_clock_shift_annotation_carries_the_old_stream_exception(self):
+        p = self.packs[A]
+        (a,) = [x for x in p["annotations"] if x["kind"] == "CLOCK_SHIFTED"]
+        self.assertEqual(a["params"], dict(offset_s=261, board_clock=1, old_stream_board_to=bd.D("2026-10-18 02:53:54") + 1,
+                                           old_stream_soc=0.826))
+        # re-timing every row from the annotation gives back each row's own true clock
+        for t, b, _v, _i, _T, soc, dq in p["samples"]:
+            inside = a["from_s"] <= b < a["to_s"]
+            old = b < a["params"]["old_stream_board_to"] and soc == a["params"]["old_stream_soc"]
+            self.assertEqual(b + (261 if inside and not old else 0), t)
+            self.assertEqual(bool(dq & bd.DQ["CLOCK_SHIFTED"]), inside and not old)
+
+    def test_section_pull_times_and_dropped_waveforms(self):
+        for dev, orphans in ((A, 1), (B, 0)):
+            p = self.packs[dev]
+            self.assertEqual(p["pulled_at_by_section"]["waveforms"], "2026-10-20T23:56:46Z")
+            self.assertEqual({k for k, v in p["pulled_at_by_section"].items() if v != "2026-10-20T19:04:29Z"}, {"waveforms"})
+            self.assertEqual(p["dropped"], dict(waveforms_no_crank=orphans, waveforms_empty_window=0))
+        self.assertEqual(len(bd.load_raw_dir(RAW)["per_device"][A]["waveforms"]), 90)  # 89 packed + #96
 
     def test_counts_literal_pins(self):
         c = self.counts[A]

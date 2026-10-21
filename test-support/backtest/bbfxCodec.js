@@ -8,7 +8,7 @@
  * are in bbfxCodec.d.ts.
  *
  * Layout of a decompressed .bbfx.json (keys in this order):
- *   header       format, device, battery, vehicle, source, pulled_at, period, row_counts, dq_counts,
+ *   header       format, device, battery, vehicle, source, pulled_at, pulled_at_by_section, period, row_counts, dq_counts,
  *                firmware_timeline, units, sha256_rows
  *   samples      columnar. t: epoch s (TRUE clock); tb: t - board epoch (run-length; 261 on CLOCK_SHIFTED
  *                rows); v: mV; i: 0.1 A; T: 1/16 degC (decoded to the logged 2-decimal value); soc: per mil
@@ -298,8 +298,19 @@ function quantise(values, scale, name) {
   });
 }
 
-/** Temperature: stored in 1/16 degC (the sensor LSB), decoded to the logged 2-decimal value. */
-const tempFrom16 = (q) => Math.round((q * 25) / 4) / 100;
+/**
+ * Temperature: stored in 1/16 degC (the sensor LSB), decoded to the logged 2-decimal value.
+ *
+ * The firmware logs centi-degrees with lroundf (firmware src/LogCodec.h encodeCentiC), which rounds half
+ * AWAY FROM ZERO: -5.125 C is logged as -5.13. JS Math.round rounds half UP (-512.5 -> -512), which would
+ * decode q = -82 as -5.12, refuse the logged -5.13 as LOSSY and so refuse the whole pack on the first
+ * sub-zero half step. q * 25 / 4 is exact in a double for any sensor reading, so the tie test is exact.
+ * For q >= 0 this is identical to Math.round, so no file packed before the fix decodes differently.
+ */
+const tempFrom16 = (q) => {
+  const c = (q * 25) / 4;
+  return (c < 0 ? -Math.round(-c) : Math.round(c)) / 100;
+};
 function quantiseTemp(values, name) {
   return values.map((x, k) => {
     if (x === null || x === undefined) return null;
@@ -495,6 +506,14 @@ function validatePackInput(input) {
   (input.ocvReadings || []).forEach((o, k) => {
     if (!trueTime(o.epoch_true_s)) throw new Refusal('NO_TRUE_CLOCK', `ocvReadings[${k}] has no true-clock time`);
   });
+  const bySec = input.pulled_at_by_section;
+  if (bySec != null && (typeof bySec !== 'object' || Object.values(bySec).some((x) => typeof x !== 'string' || !x))) {
+    throw new Refusal('BAD_INPUT', 'pulled_at_by_section must map each section to a pull time');
+  }
+  const dropped = input.dropped;
+  if (dropped != null && Object.values(dropped).some((x) => !Number.isSafeInteger(x) || x < 0)) {
+    throw new Refusal('BAD_INPUT', 'dropped counts must be whole numbers');
+  }
   const p = input.period;
   if (!p || !trueTime(p.from_s) || !trueTime(p.to_s) || p.to_s < p.from_s) throw new Refusal('BAD_INPUT', 'bad period');
   if (p.to_s - p.from_s > BUDGET.maxPeriodDays * 86400) {
@@ -561,6 +580,9 @@ const UNITS = Object.freeze({
   waveforms: 'tMs = (residual + prediction) / 1000, prediction "exact" = (i0 + j - pre) * bucketUs, "ms" = that rounded to whole ms, "none" = 0; i 0.1 A increments; v mV, increment minus round(kv * di / 1000); both adaptive Rice, base64',
   clocks: 'samples, cranks ctx.epochTrueS and ocvReadings epoch_true_s are the TRUE clock; estimator read_at and calibration read_at are the PHONE clock; crank row.epoch_s and ocv epoch_s are the BOARD clock as stored',
   annotations: 'from_s inclusive, to_s exclusive, null = still open at the pull; TRUE clock except CLOCK_SHIFTED, which is on the BOARD clock (params.offset_s is added)',
+  annotations_authority: 'the row dq bits are authoritative. GROUND_TEST, EARLY_FW_ERA, CLOCK_UNRELIABLE and BOOT_BURST hold exactly their rows; INTERLEAVED, MULTISTREAM_WINDOW, RAIL, BENCH, TEMP_FROZEN and TEMP_INVALID are summaries of row runs (INTERLEAVED merges dropped rows 130 s apart, so its intervals also cover kept rows): exclude by the bit, not by the interval',
+  clock_shift: 'rows, crank ctx.epochTrueS and ocv epoch_true_s ALREADY carry the true clock and the CLOCK_SHIFTED bit: never re-apply the annotation to them. Re-timing a board epoch b from the annotation: b + offset_s for from_s <= b < to_s, EXCEPT a row of the pre-reboot stream (b < params.old_stream_board_to and soc == params.old_stream_soc), whose clock was right',
+  pulled_at: 'pulled_at names the pull of the sample series; pulled_at_by_section gives each section its own pull time (a table re-pulled later differs). row_counts.waveforms_dropped_* count stored waveforms not packed: no_crank = no crank record in the crank pull, empty_window = no point in [-50, +500] ms',
 });
 
 /** input (bbfx-input/1, from build_dataset.py) -> {text, header}. Refuses rather than writes anything lossy. */
@@ -598,6 +620,7 @@ function encodeFixture(input) {
     vehicle: { make_model_year: (input.vehicle && input.vehicle.make_model_year) || '' },
     source: input.source,
     pulled_at: input.pulled_at,
+    pulled_at_by_section: input.pulled_at_by_section == null ? null : { ...input.pulled_at_by_section },
     period: { from_s: input.period.from_s, to_s: input.period.to_s },
     row_counts: {
       samples: input.samples.length,
@@ -606,6 +629,8 @@ function encodeFixture(input) {
       waveform_points: body.waveforms.reduce((n, w) => n + w.n, 0),
       estimator: body.estimator.n, calibration: body.calibration.length, ocvReadings: body.ocvReadings.length,
       annotations: body.annotations.length,
+      waveforms_dropped_no_crank: (input.dropped && input.dropped.waveforms_no_crank) || 0,
+      waveforms_dropped_empty_window: (input.dropped && input.dropped.waveforms_empty_window) || 0,
     },
     dq_counts: dqCounts,
     firmware_timeline: input.firmware_timeline || [],

@@ -263,6 +263,8 @@ def load_raw_dir(d):
              devices=load("devices.json", []), batteries=load("batteries.json", []),
              vehicles=load("vehicles.json", []))
     pull = load("_pull.json", {})
+    # per-table pull times: a table re-pulled later (B1.1 pulled the waveforms after the rest) keeps its own
+    T["pulled_at_by_table"] = {k: v["pulled_at_utc"] for k, v in pull.get("tables", {}).items() if v.get("pulled_at_utc")}
     T["pulled_at"] = pull.get("pulled_at_utc") or datetime.datetime.fromtimestamp(
         os.path.getmtime(os.path.join(d, "app_events_all.json")), datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     devs = sorted(n[len("samples_"):-len(".json")] for n in os.listdir(d) if n.startswith("samples_") and n.endswith(".json"))
@@ -1123,7 +1125,21 @@ def crank_ctx(dev, c, kept, kept_t, all_cranks):
         (t - CTX_ENGINE_GUARD_S) - win[-1]["t"] <= LOG_GAP_S and \
         all(q["t"] - p["t"] <= LOG_GAP_S for p, q in zip(win, win[1:]))
     if h is not None:
-        ctx["soaked"], ctx["rested8h"] = h >= CTX_SOAKED_H, h >= CTX_RESTED_H
+        # hSinceEngine is the time since the last LOGGED engine row. Across a log hole over LOG_GAP_S the
+        # engine may have run unlogged, so h is then only an upper bound: False stays False (a hole can only
+        # shorten the true rest), but True needs the hole-free tail alone - from the first row after the
+        # last hole to the crank - to reach the threshold; otherwise the answer is unknown (null).
+        tail = kept[bisect.bisect_left(kept_t, eng[-1]["t"]):hi]
+        ends = [p["t"] for p in tail] + [t - CTX_ENGINE_GUARD_S]
+        holes = [k for k in range(1, len(ends)) if ends[k] - ends[k - 1] > LOG_GAP_S]
+        if not holes:
+            sure_h = h
+        elif holes[-1] < len(tail):
+            sure_h = (t - tail[holes[-1]]["t"]) / 3600
+        else:
+            sure_h = 0.0  # the hole runs up to the crank's guard: nothing is known about the rest
+        ctx["soaked"], ctx["rested8h"] = (
+            False if h < thr else True if sure_h >= thr else None for thr in (CTX_SOAKED_H, CTX_RESTED_H))
     elif covered:
         ctx["soaked"], ctx["rested8h"] = True, True
     else:
@@ -1195,7 +1211,12 @@ def annotations_for(dev, rows, cinfo):
             add("RAIL", r["t"], r["t"] + 1, dict(amps=r["a"]))
     s = SHIFT.get(dev)
     if s:
-        add("CLOCK_SHIFTED", s["board_from"], s["board_to"] + 1, dict(offset_s=s["offset_s"], board_clock=1))
+        # The board window also holds the last rows of the PRE-REBOOT stream (board <= old_stream_until with
+        # soc == old_soc), whose clock was right and which are NOT shifted. The rows already carry their true
+        # epoch_s and the CLOCK_SHIFTED bit; the exception is carried here so a consumer that re-times from
+        # the annotation cannot move those rows onto the new stream.
+        add("CLOCK_SHIFTED", s["board_from"], s["board_to"] + 1,
+            dict(offset_s=s["offset_s"], board_clock=1, old_stream_board_to=s["old_stream_until"] + 1, old_stream_soc=s["old_soc"]))
     drop = sorted(r["t"] for r in rows if r["flags"] & FLAG["INTERLEAVE_DROPPED"])
     for a, b in interval_runs(drop, 130):
         add("INTERLEAVED", a, b + 1)
@@ -1268,15 +1289,26 @@ def pack_input(dev, T, rows, cinfo, cranks, est, ocvrows, cal, waves):
         row = {k: v for k, v in c.items() if k not in ("epoch_true_s", "firmware", "temp_frozen", "rail_fault", "device_id")}
         out_cranks.append(dict(row=row, ctx=crank_ctx(dev, c, kept, kept_t, cranks)))
     out_w = []
+    dropped = dict(waveforms_no_crank=0, waveforms_empty_window=0)
     for w in sorted(waves, key=lambda x: x["seq"]):
         if w["seq"] not in by_seq:
-            continue  # a waveform newer than the crank pull: no record to hang it on
+            # a waveform newer than the crank pull (733a #96: waveforms were pulled ~5 h after the cranks):
+            # no record to hang it on. Counted in header.row_counts, never silently lost.
+            dropped["waveforms_no_crank"] += 1
+            continue
         tw = trim_waveform(w, by_seq[w["seq"]])
         if tw:
             out_w.append(tw)
+        else:
+            dropped["waveforms_empty_window"] += 1
+    by_table = T.get("pulled_at_by_table", {})
+    pulled_at_by_section = {sec: by_table.get(f"{tab}_{dev}", T["pulled_at"]) for sec, tab in (
+        ("samples", "samples"), ("cranks", "crank_events"), ("waveforms", "waveforms"), ("estimator", "estimator_state"),
+        ("calibration", "device_calibration"), ("ocvReadings", "ocv_readings"))}
     strip = ("device_id", "synced_at")
     out = dict(
         format="bbfx-input/1", device=dev, source=T["source"], pulled_at=T["pulled_at"],
+        pulled_at_by_section=pulled_at_by_section, dropped=dropped,
         period=dict(from_s=period[0], to_s=period[1]),
         battery=None if batt is None else dict(id=batt["id"], chemistry=batt.get("chemistry"), rated_cca=batt.get("rated_cca"),
                                                rated_ah=batt.get("rated_ah"), installed_at=batt.get("installed_at") or None),

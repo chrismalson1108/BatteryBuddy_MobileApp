@@ -75,6 +75,8 @@ export interface CodecHeader {
   vehicle: { make_model_year: string };
   source: 'bb-read' | 'export';
   pulled_at: string;
+  /** Each section's own pull time (null on a file packed without it). */
+  pulled_at_by_section: Record<string, string> | null;
   period: { from_s: number; to_s: number };
   row_counts: Record<string, number>;
   dq_counts: Record<string, number>;

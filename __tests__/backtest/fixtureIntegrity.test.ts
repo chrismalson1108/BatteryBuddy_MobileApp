@@ -93,6 +93,10 @@ describe('headers: ratings, chemistry and vehicle travel with the data', () => {
     expect(h.vehicle.make_model_year).toBe(vehicle);
     expect(h.source).toBe('bb-read');
     expect(h.pulled_at).toBe('2026-10-20T19:04:29Z');
+    // the waveforms were re-pulled read-only by B1.1 ~5 h after the analysis2 pull; each section says when
+    expect(h.pulled_at_by_section).toEqual({ samples: '2026-10-20T19:04:29Z', cranks: '2026-10-20T19:04:29Z',
+      waveforms: '2026-10-20T23:56:46Z', estimator: '2026-10-20T19:04:29Z', calibration: '2026-10-20T19:04:29Z',
+      ocvReadings: '2026-10-20T19:04:29Z' });
     expect(h.period.to_s - h.period.from_s).toBeLessThanOrEqual(codec.BUDGET.maxPeriodDays * 86400);
   });
 });
@@ -120,7 +124,7 @@ describe('flag counts reproduce the analysis2 dataset (in-sample regression pins
     expect(count(fx, DQ_BITS.INTERLEAVED)).toBe(227);
     expect(count(fx, DQ_BITS.RAIL)).toBe(2);
     expect(count(fx, DQ_BITS.BENCH)).toBe(0);
-    expect(count(fx, DQ_BITS.TEMP_INVALID)).toBe(119); // 44 nulls + the 41.25 C read + 74 others in the lead-up, and the burst
+    expect(count(fx, DQ_BITS.TEMP_INVALID)).toBe(119); // 85 in the lead-up (44 nulls, the 41.25 C read, 40 others) + 34 in the boot burst
     expect(count(fx, DQ_BITS.BOOT_BURST)).toBe(34);
     expect(count(fx, DQ_BITS.MULTISTREAM_WINDOW)).toBe(308);
     expect(count(fx, DQ_BITS.GROUND_TEST)).toBe(10030);
@@ -278,13 +282,33 @@ describe('cranks: every column, the app\'s CrankEvent, and the context', () => {
       const want = fw === '0.31.2' ? 3 : fw && fw.startsWith('0.30.') ? 2 : fw === '0.23.0' || fw === '0.25.0' ? 1 : null;
       expect([c.seq, c.ctx.captureRev]).toEqual([c.seq, want]);
     }
-    // soaked / rested8h follow hSinceEngine; with no engine row in 30 h they are true only without a hole
+    // soaked / rested8h: hSinceEngine is the time since the last LOGGED engine row, so across a log hole
+    // (> 1200 s) it is only an upper bound. False when h is short; true when the log has no hole since the
+    // engine row, or when the hole-free tail alone reaches the threshold; otherwise null, never assumed.
+    // Recomputed here from the packed kept rows, independently of the builder.
+    const kept = keptSamples(fx).map((s) => s.epoch_s);
+    const nullWithH: number[] = [];
     for (const c of fx.cranks) {
-      if (c.ctx.hSinceEngine != null) {
-        expect(c.ctx.soaked).toBe(c.ctx.hSinceEngine >= 6);
-        expect(c.ctx.rested8h).toBe(c.ctx.hSinceEngine >= 8);
+      const h = c.ctx.hSinceEngine;
+      if (h == null) continue;
+      const t = c.ctx.epochTrueS;
+      const engineT = t - h * 3600;
+      const ends = [...kept.filter((x) => x >= engineT - 1 && x <= t - 120), t - 120];
+      let tailFrom: number | null = null;
+      for (let k = 1; k < ends.length; k++) if (ends[k] - ends[k - 1] > 1200) tailFrom = k < ends.length - 1 ? ends[k] : t;
+      const sureH = tailFrom == null ? h : (t - tailFrom) / 3600;
+      for (const [key, thr] of [['soaked', 6], ['rested8h', 8]] as const) {
+        const want = h < thr ? false : sureH >= thr ? true : null;
+        expect([c.seq, key, c.ctx[key]]).toEqual([c.seq, key, want]);
       }
+      if (c.ctx.soaked === null || c.ctx.rested8h === null) nullWithH.push(c.seq);
     }
+    // In-sample pin: exactly one crank has a logged engine row but an unknown rest. #14 (10-01 23:12Z) is
+    // 19.77 h after the last engine row, across a 2.12 h log hole (20:56:20-23:03:42Z) that ends 8 min before it.
+    expect(nullWithH).toEqual([14]);
+    expect(fx.cranks.find((c) => c.seq === 14)!.ctx).toEqual({ epochTrueS: 1790896324, firmware: '0.28.0/0.29.x',
+      captureRev: null, tempFrozen: false, railFault: false, groundTest: false, hSinceEngine: 19.7739, soaked: null,
+      rested8h: null, preQuietV: 12.463, pairId: null });
     expect(fx.cranks[0].ctx).toMatchObject({ hSinceEngine: null, soaked: null, rested8h: null }); // the log starts 6 min before it
     // back-to-back groups share the first crank's seq
     const pair = (s: number) => fx.cranks.find((c) => c.seq === s)!.ctx.pairId;
@@ -293,9 +317,13 @@ describe('cranks: every column, the app\'s CrankEvent, and the context', () => {
 });
 
 describe('waveforms: [trigger - 50 ms, trigger + 500 ms] at full rate, one per crank record that has one', () => {
-  it.each([[F733, 89], [F7402, 10]])('%s: %i waveforms', (file, n) => {
+  it.each([[F733, 89, 1], [F7402, 10, 0]])('%s: %i waveforms; %i stored waveform(s) with no crank record, counted', (file, n, orphans) => {
     const fx = loadFixture(file);
     expect(fx.waveforms).toHaveLength(n);
+    // 733a: the raw waveform pull holds 90; #96 came after the 19:04Z crank pull and has no record to hang on
+    expect(fx.header.row_counts.waveforms_dropped_no_crank).toBe(orphans);
+    expect(fx.header.row_counts.waveforms_dropped_empty_window).toBe(0);
+    expect(fx.cranks.filter((c) => c.seq === 96)).toEqual([]);
     const bySeq = new Map(fx.cranks.map((c) => [c.seq, c]));
     for (const w of fx.waveforms) {
       const c = bySeq.get(w.seq)!;
@@ -329,7 +357,7 @@ describe('annotations: plan 4.2 kinds, and the rows agree with them', () => {
     expect(one('GROUND_TEST')).toEqual([{ kind: 'GROUND_TEST', from_s: GROUND_FROM, to_s: GROUND_TO, source: 'analysis', params: { provisional: 1 } }]);
     expect(one('TEMP_FROZEN')).toEqual([{ kind: 'TEMP_FROZEN', from_s: at('2026-10-18T11:12:37Z'), to_s: null, source: 'analysis', params: { value_c: 19.63 } }]);
     expect(one('CLOCK_SHIFTED')).toEqual([{ kind: 'CLOCK_SHIFTED', from_s: at('2026-10-18T02:52:23Z'), to_s: at('2026-10-18T16:22:54Z') + 1,
-      source: 'analysis', params: { offset_s: 261, board_clock: 1 } }]);
+      source: 'analysis', params: { offset_s: 261, board_clock: 1, old_stream_board_to: at('2026-10-18T02:53:54Z') + 1, old_stream_soc: 0.826 } }]);
     expect(one('RAIL').map((a) => a.from_s)).toEqual([at('2026-10-18T02:56:44Z'), at('2026-10-18T02:57:03Z')]);
   });
 
@@ -348,6 +376,28 @@ describe('annotations: plan 4.2 kinds, and the rows agree with them', () => {
     }
     const shifted = byKind('CLOCK_SHIFTED');
     expect(fx.samples.filter((s) => s.dq & DQ_BITS.CLOCK_SHIFTED && !shifted.some((a) => inside(a, s.board_epoch_s)))).toEqual([]);
+    // ...and the reverse: re-timing every row from the annotation, with its old-stream exception, gives
+    // back exactly the rows' own bits and true clock
+    const oldStream = (a: (typeof shifted)[number], s: Fixture['samples'][number]) =>
+      s.board_epoch_s < a.params!.old_stream_board_to && s.soc === a.params!.old_stream_soc;
+    const retimed = (s: Fixture['samples'][number]) => {
+      const a = shifted.find((x) => inside(x, s.board_epoch_s));
+      return a && !oldStream(a, s) ? s.board_epoch_s + a.params!.offset_s : s.board_epoch_s;
+    };
+    expect(fx.samples.filter((s) => retimed(s) !== s.epoch_s || (retimed(s) !== s.board_epoch_s) !== Boolean(s.dq & DQ_BITS.CLOCK_SHIFTED))
+      .map((s) => s.board_epoch_s)).toEqual([]);
+  });
+
+  it('733a: the CLOCK_SHIFTED board window holds 5 unshifted pre-reboot rows (board 02:52:56-02:53:50Z, soc 0.826)', () => {
+    const fx = loadFixture(F733);
+    const [a] = fx.annotations.filter((x) => x.kind === 'CLOCK_SHIFTED');
+    const unshifted = fx.samples.filter((s) => inside(a, s.board_epoch_s) && !(s.dq & DQ_BITS.CLOCK_SHIFTED));
+    expect(unshifted.map((s) => [s.board_epoch_s, s.epoch_s, s.soc])).toEqual(unshifted.map((s) => [s.board_epoch_s, s.board_epoch_s, 0.826]));
+    expect(unshifted).toHaveLength(5);
+    expect([unshifted[0].board_epoch_s, unshifted[4].board_epoch_s]).toEqual([at('2026-10-18T02:52:56Z'), at('2026-10-18T02:53:50Z')]);
+    expect(unshifted.every((s) => s.board_epoch_s < a.params!.old_stream_board_to)).toBe(true);
+    expect(fx.header.units.clock_shift).toMatch(/never re-apply/);
+    expect(fx.header.units.annotations_authority).toMatch(/row dq bits are authoritative/);
   });
 });
 
@@ -380,9 +430,10 @@ describe('the fixture bits are plan 4.2\'s, and match src/domain/dataQuality.ts 
     });
   });
 
-  it('agrees with dataQuality.ts (B1.3) when present', () => {
-    const p = path.resolve(__dirname, '..', '..', 'src', 'domain', 'dataQuality.ts');
-    if (!fs.existsSync(p)) return; // B1.3 merges after B1.1; this pin activates then
+  // B1.3 merges after B1.1: until src/domain/dataQuality.ts exists this pin is reported SKIPPED, not passed
+  const dqPath = path.resolve(__dirname, '..', '..', 'src', 'domain', 'dataQuality.ts');
+  (fs.existsSync(dqPath) ? it : it.skip)('agrees with dataQuality.ts (B1.3) when present', () => {
+    const p = dqPath;
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const dq = require(p);
     const table = dq.DQ_BITS ?? dq.DQ_BIT ?? Object.fromEntries(Object.entries(dq.DQ_POLICY ?? {}).map(([k, v]: [string, any]) => [k, v.bit]));
@@ -396,6 +447,9 @@ describe('codec: decode(encode(rows)) equals rows', () => {
     const raw = codec.decodeFixture(text);
     const input = {
       format: 'bbfx-input/1', device: raw.header.device, source: raw.header.source, pulled_at: raw.header.pulled_at,
+      pulled_at_by_section: raw.header.pulled_at_by_section,
+      dropped: { waveforms_no_crank: raw.header.row_counts.waveforms_dropped_no_crank,
+        waveforms_empty_window: raw.header.row_counts.waveforms_dropped_empty_window },
       period: raw.header.period, battery: raw.header.battery, vehicle: raw.header.vehicle,
       samples: raw.samples.map((s) => [s.epoch_s, s.board_epoch_s, s.volts, s.amps, s.temp_raw, s.soc, s.dq]),
       cranks: raw.cranks,
@@ -429,6 +483,29 @@ describe('codec: decode(encode(rows)) equals rows', () => {
     const back = codec.decodeSamples(codec.encodeSamples(rows));
     expect(back.map((s) => [s.epoch_s, s.board_epoch_s, s.volts, s.amps, s.temp_raw, s.soc, s.dq])).toEqual(rows);
     expect(back.map((s) => s.temp_c)).toEqual([41.19, null, null, -5.06, null]);
+  });
+
+  it('temperature decodes as the firmware logs it: lroundf, half away from zero, sub-zero included', () => {
+    // firmware LogCodec.h encodeCentiC: (int16_t)lroundf(celsius * 100). q * 6.25 is exact in a float.
+    const lroundf = (x: number) => (x < 0 ? -Math.round(-x) : Math.round(x));
+    const logged = (q: number) => lroundf((q / 16) * 100) / 100;
+    const bad: number[] = [];
+    for (let q = -640; q <= 1280; q++) {
+      const x = logged(q);
+      const back = codec.quantiseTemp([x], 'temp_c')[0];
+      if (back !== q || codec.tempFrom16(q) !== x) bad.push(q);
+    }
+    expect(bad).toEqual([]);
+    // the half steps the old half-up decode refused
+    expect(codec.quantiseTemp([-5.13, -0.13, -0.38, -10.63, -40.88], 'temp_c')).toEqual([-82, -2, -6, -170, -654]);
+    expect([codec.tempFrom16(-82), codec.tempFrom16(-2), codec.tempFrom16(-1), codec.tempFrom16(0), codec.tempFrom16(2)])
+      .toEqual([-5.13, -0.13, -0.06, 0, 0.13]);
+    // a sub-zero row packs and decodes back exactly
+    const rows: codec.PackSampleRow[] = [[1792291000, 1792291000, 12.7, -0.1, -5.13, 0.8, 0], [1792291010, 1792291010, 12.7, -0.1, -0.13, 0.8, 0]];
+    const back = codec.decodeSamples(codec.encodeSamples(rows));
+    expect(back.map((s) => s.temp_raw)).toEqual([-5.13, -0.13]);
+    // and a value off the 1/16 grid is still refused
+    expect(() => codec.quantiseTemp([-5.12], 'temp_c')).toThrow(/1\/16 degC/);
   });
 
   it('a waveform whose axis is not the predicted one still comes back exactly', () => {
