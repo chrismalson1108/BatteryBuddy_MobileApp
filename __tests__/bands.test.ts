@@ -17,7 +17,8 @@ import {
   socFromVoltsBand, tempcoTerm, voltsTerms, type CounterArgs, type OffsetCal,
 } from '../src/domain/bands';
 import {
-  BEYOND_12H_V, EMA_LAG_V, OCV_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C, OFFSET_FITS, PROVENANCE, SETTLING_KNOTS,
+  BEYOND_12H_V, CAPACITY_FACTOR_KNOTS, EMA_LAG_V, OCV_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C, OFFSET_FITS, PROVENANCE,
+  REST_CAP_H, SETTLING_HORIZON_H, SETTLING_KNOTS, SETTLING_OWN_FACTOR,
 } from '../src/domain/provenance';
 import { combine, qualify, type Band } from '../src/domain/qualifier';
 import { cdrTempFactor } from '../src/domain/sohEstimation';
@@ -81,7 +82,7 @@ describe('beyond 12 h, volts, tempco, chemistry', () => {
     expect(b.caps).toEqual(['unresolved-term']);
     expect(BEYOND_12H_V).toBeGreaterThanOrEqual(1.25 * (0.148 - 0.019));
   });
-  test('volts: ±0.5 % uncalibrated with its cap, ±0.16 % calibrated, EMA lag one-sided low 3 mV', () => {
+  test('volts: ±0.5 % uncalibrated with its cap, ±0.16 % calibrated, EMA lag one-sided low 4.1 mV', () => {
     const u = voltsTerms({ voltsCalibrated: false, volts: 12.6, isEma: true });
     expect(u.terms[0]).toEqual(expect.objectContaining({ id: 'v-gain-uncal', lo: 0.063, hi: 0.063 }));
     expect(u.terms[1]).toEqual(expect.objectContaining({ id: 'ema-lag', lo: 0.0041, hi: 0 }));
@@ -204,8 +205,15 @@ describe('current offset (D23 with C10)', () => {
     const itc = cal({ zeroed: true, zeroTempC: 20, itcCountsPerC: 77, deviceId: 'aabbccddeeff' });
     expect(currentOffsetBandA(itc, 30).a).toBeCloseTo((5 + 0.24 * 10) / 100, 12);
     expect(currentOffsetBandA(itc, 30).caps).toEqual([]);
-    // Zeroed but T0 unknown: the unzeroed formula.
+    // Zeroed but T0 unknown: the unzeroed formula, AND the unzeroed cap (B1.5
+    // review: banded as no zero, so capped as none - it could otherwise reach
+    // Good once the shunt is verified).
     expect(currentOffsetBandA(cal({ zeroed: true, zeroTempC: null }), 30).a).toBeCloseTo(0.435, 12);
+    expect(currentOffsetBandA(cal({ zeroed: true, zeroTempC: null }), 30).caps).toEqual(['unzeroed-current']);
+    expect(currentOffsetBandA(cal({ zeroed: true, zeroTempC: 20 }), 30).caps).not.toContain('unzeroed-current');
+    const verifiedNoT0 = ampsTerms(cal({ zeroed: true, zeroTempC: null, shuntVerified: true }), 30, -10);
+    expect(qualify('amps', -10, verifiedNoT0.terms, verifiedNoT0.caps).tier).not.toBe('good');
+    expect(verifiedNoT0.caps).toContain('unzeroed-current');
   });
   test('temperature invalid: |ΔT| = 35 and the cap; temperature outside 19.8-60 °C: the cap', () => {
     const b = currentOffsetBandA(cal(), null);
@@ -412,5 +420,100 @@ describe('health, cranks, end of life', () => {
 describe('the 70 % SoC point and the band (no guard moves)', () => {
   test('ocvFromSoc / socFromOcv are untouched by this package', () => {
     expect(socFromOcv(ocvFromSoc(0.7, Chemistry.Flooded, 25), Chemistry.Flooded, 25)).toBeCloseTo(0.7, 12);
+  });
+});
+
+describe('B1.5 review round 2: constants behind the ratchet, and refusals', () => {
+  test('capacityFactor mirrors firmware Soc.h capacityFactor at every knot (0.60 / 0.80 / 1.00 / 1.02 at -20 / 0 / 25 / 40 °C)', () => {
+    // Literals copied from the firmware repo src/Soc.h capacityFactor (81e8721);
+    // the ratchet pins the provenance constant, this pins the function to it.
+    expect(CAPACITY_FACTOR_KNOTS.tempC).toEqual([-20, 0, 25, 40]);
+    expect(CAPACITY_FACTOR_KNOTS.f).toEqual([0.60, 0.80, 1.00, 1.02]);
+    [[-20, 0.60], [0, 0.80], [25, 1.00], [40, 1.02]].forEach(([t, f]) => expect(capacityFactor(t)).toBeCloseTo(f, 12));
+    // Linear between knots, flat outside them, as in Soc.h.
+    expect(capacityFactor(-10)).toBeCloseTo(0.70, 12);
+    expect(capacityFactor(12.5)).toBeCloseTo(0.90, 12);
+    expect(capacityFactor(32.5)).toBeCloseTo(1.01, 12);
+    expect(capacityFactor(-40)).toBe(0.60);
+    expect(capacityFactor(60)).toBe(1.02);
+    // A non-finite temperature reads the coldest knot (C7's floor), never 25 °C.
+    expect(capacityFactor(NaN)).toBe(0.60);
+  });
+  test('the cold-capacity term at 0 °C and 10 °C (reviewer\'s mutation: f(0) 0.80 -> 0.95 shrank it four-fold)', () => {
+    const at = (t: number) => counterTerms({
+      intervals: [{ dtS: 3600, tC: t }], chargeAh: 0, dischargeAh: 5, netDeltaPct: -10, ratedAh: 50, capacitySource: 'rated',
+      cal: { shuntMicroOhm: 100, zeroed: false, zeroTempC: null, deviceId: D733A },
+      selfCurrentSet: false, shuntVerified: false, tMinC: t, faultInWindow: false,
+    }).terms.find((x) => x.id === 'capacity-cold')!.lo;
+    expect(at(0)).toBeCloseTo(0.5 * 0.20 * 10, 12);
+    expect(at(10)).toBeCloseTo(0.5 * 0.12 * 10, 12);
+  });
+  test('the rest-clock thresholds: 12 h and 24 h, at the boundary', () => {
+    expect(REST_CAP_H).toEqual({ under12: 12, under24: 24 });
+    expect(settlingTerm(11.99).caps).toContain('rest-under-12h');
+    expect(settlingTerm(12).caps).not.toContain('rest-under-12h');
+    expect(settlingTerm(12).caps).toContain('rest-under-24h');
+    expect(settlingTerm(23.99).caps).toContain('rest-under-24h');
+    expect(settlingTerm(24).caps).toEqual([]);
+    // The code reads the constants (a literal elsewhere would split from them).
+    expect(settlingTerm(REST_CAP_H.under12 - 1e-6).caps).toContain('rest-under-12h');
+    expect(settlingTerm(REST_CAP_H.under24 - 1e-6).caps).toContain('rest-under-24h');
+  });
+  test('the 12 h settling horizon and the per-battery factor 1.25 (D25)', () => {
+    expect(SETTLING_HORIZON_H).toBe(12);
+    expect(SETTLING_KNOTS.hours[SETTLING_KNOTS.hours.length - 1]).toBe(SETTLING_HORIZON_H);
+    expect(settlingBoundV(11.99)).toBeGreaterThan(0);
+    expect(settlingBoundV(11.99)).toBeGreaterThanOrEqual(0.025 * 0.01 - 1e-12);
+    expect(settlingBoundV(SETTLING_HORIZON_H)).toBe(0);
+    expect(SETTLING_OWN_FACTOR).toBe(1.25);
+    // A battery that settles slower than the knots: 1.25 x its own 200 mV at 6 h = 250 mV (> the 150 mV knot).
+    expect(settlingBoundV(6, [{ h: 6, maxV: 0.2 }])).toBeCloseTo(0.25, 12);
+    // It only adapts upward.
+    expect(settlingBoundV(6, [{ h: 6, maxV: 0.01 }])).toBeCloseTo(0.150, 12);
+  });
+  test('socFromVoltsBand: a band wholly past an end of the OCV table caps at Rough, not a zero-width Good', () => {
+    const v = (volts: number) => merge(voltsTerms({ voltsCalibrated: true, volts, isEma: false }), settlingTerm(30));
+    // Calibrated, settled, 25 °C: U = 0.16 % of the reading (about 20 mV).
+    const top = socFromVoltsBand(12.90, v(12.90), Chemistry.Flooded, 25);
+    expect(top.value).toBe(100);
+    expect(top.caps).toContain('outside-validated-domain');
+    expect(qualify('charge_pct', top.value, top.terms, top.caps).tier).toBe('rough');
+    const bottom = socFromVoltsBand(11.50, v(11.50), Chemistry.Flooded, 25);
+    expect(bottom.value).toBe(0);
+    expect(bottom.caps).toContain('outside-validated-domain');
+    // A band that reaches back into the table maps a real width and is not capped for it.
+    const inside = socFromVoltsBand(12.66, v(12.66), Chemistry.Flooded, 25);
+    expect(inside.terms[0].lo).toBeGreaterThan(0);
+    expect(inside.caps).not.toContain('outside-validated-domain');
+    // Temperature-corrected: 12.70 V at 45 °C is 12.674 V at 25 °C, still past the top with ±20 mV.
+    expect(socFromVoltsBand(12.70, v(12.70), Chemistry.Flooded, 45).caps).toContain('outside-validated-domain');
+  });
+  test('counterTerms refuses an interval it cannot integrate (non-finite or negative dtS): withheld, never narrowed', () => {
+    const base: CounterArgs = {
+      intervals: [{ dtS: 86400, tC: 30 }], chargeAh: 0, dischargeAh: 0, netDeltaPct: 0, ratedAh: 50,
+      capacitySource: 'rated', cal: { shuntMicroOhm: 100, zeroed: false, zeroTempC: null, deviceId: D733A },
+      selfCurrentSet: false, shuntVerified: false, tMinC: 30, faultInWindow: false,
+    };
+    for (const dtS of [NaN, Infinity, -60]) {
+      const b = counterTerms({ ...base, intervals: [...base.intervals, { dtS, tC: 30 }] });
+      expect([dtS, sumGroup(b, 'offset')]).toEqual([dtS, Infinity]);
+      const q = qualify('charge_pct', 60, b.terms, b.caps);
+      expect([dtS, q.tier]).toEqual([dtS, 'withheld']);
+    }
+    // A zero-length interval is not a fault: skipped, the band unchanged.
+    expect(sumGroup(counterTerms({ ...base, intervals: [...base.intervals, { dtS: 0, tC: 30 }] }), 'offset'))
+      .toBeCloseTo(sumGroup(counterTerms(base), 'offset'), 12);
+  });
+  test('sohTerms on the rated basis with no finite rating is withheld (D16), whatever the source says', () => {
+    const base = { precisionLo: 0.62, precisionHi: 0.67, value: 0.648, basis: 'rated' as const, chem: Chemistry.Flooded, crankTemps: [30, 35, 40], ratedAh: 50, deviceId: D733A };
+    for (const src of ['label', 'user', null] as const) {
+      for (const ratedCca of [null, undefined, NaN, 0]) {
+        const b = sohTerms({ ...base, ratedCcaSource: src, ratedCca });
+        expect([src, ratedCca, b.caps.includes('no-rating')]).toEqual([src, ratedCca, true]);
+        expect(qualify('health_pct', 64.8, b.terms, b.caps).tier).toBe('withheld');
+      }
+    }
+    // The baseline basis does not divide by the rating.
+    expect(sohTerms({ ...base, basis: 'baseline', ratedCcaSource: 'label', ratedCca: null }).caps).not.toContain('no-rating');
   });
 });

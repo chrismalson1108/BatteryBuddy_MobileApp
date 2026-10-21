@@ -1,7 +1,8 @@
 /**
  * QualifiedFigure renders the number, the range, the tier pill and - on tap -
  * the term sheet with each term's size, source kind and citation, and the
- * "To improve" line (B1.5). ArcGauge draws the band under the value arc.
+ * "To improve" line (B1.5). ArcGauge draws the band under the value arc and
+ * its two edges as ticks over it.
  */
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
@@ -20,7 +21,7 @@ const texts = (tree: TestRenderer.ReactTestRenderer) =>
 describe('QualifiedFigure', () => {
   const v = merge(voltsTerms({ voltsCalibrated: false, volts: 12.62, isEma: false }), settlingTerm(12), beyond12hTerm(), tempcoTerm(45, 12));
   const r = socFromVoltsBand(12.62, v, Chemistry.Flooded, 45);
-  const q = qualify('charge_pct', r.value, r.terms, r.caps);
+  const q = qualify('charge_pct', r.value, r.terms, r.caps, { constituents: r.constituents });
 
   test('the number, the range and the pill; the sheet opens on tap', () => {
     let tree: TestRenderer.ReactTestRenderer;
@@ -38,6 +39,13 @@ describe('QualifiedFigure', () => {
     expect(after).toContain(`${PROVENANCE['ocv-band'].kind}: ${PROVENANCE['ocv-band'].citation}`);
     expect(after).toMatch(/To improve: /);
     expect(after).toMatch(/An indication only/);
+    // B1.5 review: the 'ocv-band' citation promises its constituents; the sheet lists them in volts.
+    expect(tree!.root.findAll((n) => n.props.testID === 'qualified-constituents').length).toBeGreaterThan(0);
+    expect(after).toMatch(/Battery temperature and its OCV tempco/);
+    expect(after).toMatch(/The voltage keeps falling after 12 h/);
+    expect(after).toMatch(/−162 mV \/ \+0 mV/);
+    expect(after).toContain(`${PROVENANCE['ocv-tempco'].kind}: ${PROVENANCE['ocv-tempco'].citation}`);
+    expect(after).toContain(PROVENANCE['ocv-tempco'].remedy!);
     act(() => tree!.unmount());
   });
 
@@ -60,6 +68,21 @@ describe('QualifiedFigure', () => {
 });
 
 describe('ArcGauge band', () => {
+  test('both band edges are drawn AFTER the opaque value arc, so the low edge is never covered (B1.5 review)', () => {
+    let tree: TestRenderer.ReactTestRenderer;
+    act(() => { tree = TestRenderer.create(<ArcGauge value={0.85} color="#0a0" label="85%" band={[0.6, 0.95]} />); });
+    const paths = tree!.root.findAll((n) => (n.type as unknown) === 'Path' || (typeof n.type === 'function' && n.type.name === 'Path'), { deep: true })
+      .filter((n, i, a) => a.findIndex((m) => m.props === n.props) === i);
+    const order = paths.map((n) => n.props.testID ?? (n.props.strokeOpacity == null && n.props.strokeWidth === 12 && n.props.stroke === '#0a0' ? 'value' : 'other'));
+    const value = order.indexOf('value');
+    const edges = order.map((x, i) => (x === 'arc-band-edge' ? i : -1)).filter((i) => i >= 0);
+    expect(value).toBeGreaterThanOrEqual(0);
+    expect(edges).toHaveLength(2);
+    for (const i of edges) expect(i).toBeGreaterThan(value);
+    act(() => { tree!.update(<ArcGauge value={0.85} color="#0a0" label="85%" />); });
+    expect(tree!.root.findAll((n) => n.props.testID === 'arc-band-edge')).toHaveLength(0);
+    act(() => tree!.unmount());
+  });
   test('draws the band arc only when a band is given', () => {
     let tree: TestRenderer.ReactTestRenderer;
     act(() => { tree = TestRenderer.create(<ArcGauge value={0.7} color="#0a0" label="70%" band={[0.6, 0.8]} />); });

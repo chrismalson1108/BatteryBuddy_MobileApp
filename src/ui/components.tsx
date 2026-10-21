@@ -148,7 +148,10 @@ export function ProgressBar({ fraction, color }: { fraction: number; color?: str
  *
  * `band` [lo, hi] (same 0..1 scale as value) draws the qualified range as a
  * 30 %-opacity arc under the value arc (B1.5), so the dial never shows a
- * point where the figure is a range.
+ * point where the figure is a range. ⚠️ THE OPAQUE VALUE ARC COVERS THE BAND
+ * FROM lo UP TO THE VALUE, which is exactly the low side the settling terms
+ * widen, so both band edges are ALSO drawn as radial ticks AFTER the value
+ * arc: each end of the range stays visible whatever the value (B1.5 review).
  */
 export function ArcGauge({
   value, size = 148, stroke = 12, color, track, label, sublabel, caption, band,
@@ -164,6 +167,13 @@ export function ArcGauge({
   const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
   const bandFr = band && Number.isFinite(band[0]) && Number.isFinite(band[1])
     ? [clamp01(Math.min(band[0], band[1])), clamp01(Math.max(band[0], band[1]))] as const : null;
+
+  /** A radial tick across the stroke at fraction f of the sweep. */
+  const tick = (f: number) => {
+    const rad = ((START + SWEEP * f) * Math.PI) / 180;
+    const r0 = r - stroke / 2 - 2, r1 = r + stroke / 2 + 2;
+    return `M ${cx + r0 * Math.cos(rad)} ${cy + r0 * Math.sin(rad)} L ${cx + r1 * Math.cos(rad)} ${cy + r1 * Math.sin(rad)}`;
+  };
 
   const arc = (from: number, to: number) => {
     const p = (deg: number) => {
@@ -184,6 +194,12 @@ export function ArcGauge({
         ) : null}
         {value != null && frac > 0.001 ? (
           <Path d={arc(START, START + SWEEP * frac)} stroke={color} strokeWidth={stroke} strokeLinecap="round" fill="none" />
+        ) : null}
+        {bandFr ? (
+          <>
+            <Path testID="arc-band-edge" d={tick(bandFr[0])} stroke={t.text} strokeWidth={2} strokeLinecap="round" fill="none" />
+            <Path testID="arc-band-edge" d={tick(bandFr[1])} stroke={t.text} strokeWidth={2} strokeLinecap="round" fill="none" />
+          </>
         ) : null}
       </Svg>
       <View style={{ alignItems: 'center' }}>

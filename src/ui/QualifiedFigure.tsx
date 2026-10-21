@@ -1,7 +1,8 @@
 /**
  * A qualified figure: the number, its range and a tier pill (B1.5, PRE-1).
  * Tapping it opens a sheet listing every term (label, ± value, source kind,
- * citation) and "To improve: ...".
+ * citation), the constituents of a mapped term (the volts terms behind
+ * 'ocv-band', in volts) and "To improve: ...".
  *
  * ⚠️ THE RANGE IS PART OF THE NUMBER. A figure shown without its range or tier
  * reads as a measurement whatever it really is; this component is the only
@@ -51,6 +52,27 @@ export function termText(q: Pick<Qualified, 'quantity'>, term: Term): string {
   return `−${f(term.lo)} / +${f(term.hi)}`;
 }
 
+/** A constituent's size: volts terms in mV, otherwise the figure's own units. */
+function constituentText(q: Pick<Qualified, 'quantity'>, term: Term): string {
+  return termText(q.quantity === 'charge_pct' ? { quantity: 'rest_volts' } : q, term);
+}
+
+function TermRow({ q, term, text }: { q: Qualified; term: Term; text: string }) {
+  const t = useTheme();
+  const p = PROVENANCE[term.id];
+  return (
+    <View style={{ marginTop: 6 }}>
+      <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <Caption style={{ flexShrink: 1, color: t.text }}>
+          {`${term.label}${term.resolved ? '' : ' (not yet resolved)'}`}
+        </Caption>
+        <Caption style={{ flexShrink: 0, color: t.text }}>{text}</Caption>
+      </Row>
+      <Caption style={{ color: t.textFaint }}>{`${p.kind}: ${p.citation}`}</Caption>
+    </View>
+  );
+}
+
 export function QualifiedFigure({
   q, label, big = false,
 }: { q: Qualified; label?: string; big?: boolean }) {
@@ -78,20 +100,15 @@ export function QualifiedFigure({
       {open ? (
         <View testID="qualified-sheet" style={{ marginTop: space.sm, padding: 10, borderRadius: radius.md, backgroundColor: t.surfaceAlt }}>
           <Caption>{tierText(q)}</Caption>
-          {q.terms.map((term, i) => {
-            const p = PROVENANCE[term.id];
-            return (
-              <View key={`${term.id}:${i}`} style={{ marginTop: 6 }}>
-                <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  <Caption style={{ flexShrink: 1, color: t.text }}>
-                    {`${term.label}${term.resolved ? '' : ' (not yet resolved)'}`}
-                  </Caption>
-                  <Caption style={{ flexShrink: 0, color: t.text }}>{termText(q, term)}</Caption>
-                </Row>
-                <Caption style={{ color: t.textFaint }}>{`${p.kind}: ${p.citation}`}</Caption>
-              </View>
-            );
-          })}
+          {q.terms.map((term, i) => <TermRow key={`${term.id}:${i}`} q={q} term={term} text={termText(q, term)} />)}
+          {q.constituents && q.constituents.length ? (
+            <View testID="qualified-constituents" style={{ marginTop: 8, paddingLeft: 8 }}>
+              <Caption style={{ color: t.textDim }}>Made of (resting-voltage terms, combined before mapping):</Caption>
+              {q.constituents.map((term, i) => (
+                <TermRow key={`c:${term.id}:${i}`} q={q} term={term} text={constituentText(q, term)} />
+              ))}
+            </View>
+          ) : null}
           {q.unlocks.length ? (
             <Caption style={{ marginTop: 8, color: t.accent }}>{`To improve: ${q.unlocks.join(' ')}`}</Caption>
           ) : null}

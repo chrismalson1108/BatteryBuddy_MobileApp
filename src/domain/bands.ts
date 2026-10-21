@@ -3,8 +3,10 @@
  * D23, D24, D25, amendments C7, C10, C11).
  *
  * Pure functions that turn a measurement's circumstances into qualifier
- * terms and caps. Every constant comes from provenance.ts, where it is cited
- * and pinned by the guard ratchet; nothing here holds a number of its own.
+ * terms and caps. Every measured, fitted or cited constant (knots, factors,
+ * thresholds, the capacityFactor mirror) comes from provenance.ts, where it is
+ * cited and pinned by the guard ratchet. The few rule constants defined below
+ * (INVALID_DELTA_T_C and its neighbours) are ratchet-pinned as well.
  *
  * ⚠️ WHERE DESIGNS DISAGREED, EACH TERM TAKES THE MOST CONSERVATIVE MAGNITUDE
  * (plan section 3, row 2). Universality comes from how the terms are built:
@@ -18,7 +20,8 @@
 import { Chemistry, itcApplied } from '../device/contract';
 import { OCV_TEMPCO_V_PER_C, isChemistry, socFromOcv } from './chemistry';
 import {
-  BEYOND_12H_RESOLVED, BEYOND_12H_V, CAPACITY_COLD_FRACTION, CAPACITY_RANGE, CHARGE_EFF_FRACTION, CHEM_TABLE_V,
+  BEYOND_12H_RESOLVED, BEYOND_12H_V, CAPACITY_COLD_FRACTION, CAPACITY_FACTOR_KNOTS, CAPACITY_RANGE, CHARGE_EFF_FRACTION,
+  CHEM_TABLE_V, REST_CAP_H, SETTLING_HORIZON_H, SETTLING_OWN_FACTOR,
   COLD_CURVE, COUNTER_SKILL_DEMONSTRATED, CRANK_R_SIGMA, CURRENT_GAIN, EMA_LAG_V, HEALTH_TEMP_CURVE_FRACTION,
   MEDIAN_INTERVAL, OCV_TEMPCO_BOX, OFFSET_ADC_TYPICAL_K_OUTSIDE_FIT, OFFSET_BOX, OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C,
   OFFSET_UV, SELF_CURRENT_A,
@@ -52,17 +55,15 @@ const finite = (x: number | null | undefined): x is number => x != null && Numbe
  * ------------------------------------------------------------------ */
 
 /**
- * Usable capacity as a fraction of the 25 °C rating. A MIRROR of
- * soc::capacityFactor in the firmware repo's src/Soc.h (seed values from
- * published discharge curves). Used here only for the cold-capacity TERM, not
- * for any point value.
+ * Usable capacity as a fraction of the 25 °C rating: CAPACITY_FACTOR_KNOTS
+ * (provenance.ts, ratchet-pinned), a MIRROR of soc::capacityFactor in the
+ * firmware repo's src/Soc.h, linear between knots and flat outside them. Used
+ * here only for the cold-capacity TERM, not for any point value. A
+ * non-finite temperature reads the coldest knot (C7's domain floor).
  */
 export function capacityFactor(tempC: number): number {
-  if (tempC <= -20) return 0.60;
-  if (tempC <= 0) return 0.60 + (tempC - -20) * (0.80 - 0.60) / 20;
-  if (tempC <= 25) return 0.80 + (tempC - 0) * (1.00 - 0.80) / 25;
-  if (tempC <= 40) return 1.00 + (tempC - 25) * (1.02 - 1.00) / 15;
-  return 1.02;
+  const { tempC: xs, f } = CAPACITY_FACTOR_KNOTS;
+  return interp(xs, f, Number.isFinite(tempC) ? tempC : xs[0]);
 }
 
 /* ------------------------------------------------------------------ *
@@ -91,19 +92,20 @@ export type OwnSettling = ReadonlyArray<{ h: number; maxV: number }>;
 
 /**
  * The settling bound in volts at h hours since the engine stopped: the larger
- * of the knot table and 25 mV/h x (12 - h), and per battery the larger of
- * that and 1.25 x the battery's own max(V_h - V12) (D25: it only adapts
- * upward). 0 at 12 h or later. h unknown (null/NaN): the largest knot. h below
- * 65 min: the 65-minute knot (the figure is withheld by settlingTerm's cap).
+ * of the knot table and 25 mV/h x (SETTLING_HORIZON_H - h), and per battery
+ * the larger of that and SETTLING_OWN_FACTOR (1.25) x the battery's own
+ * max(V_h - V12) (D25: it only adapts upward). 0 at the 12 h horizon or later.
+ * h unknown (null/NaN): the largest knot. h below 65 min: the 65-minute knot
+ * (the figure is withheld by settlingTerm's cap).
  */
 export function settlingBoundV(h: number | null | undefined, own?: OwnSettling): number {
   if (!finite(h)) return SETTLING_UNKNOWN_STOP_MV / 1000;
-  if (h >= 12) return 0;
+  if (h >= SETTLING_HORIZON_H) return 0;
   const hh = Math.max(h, SETTLING_MIN_H);
-  const generic = Math.max(interp(SETTLING_KNOTS.hours, SETTLING_KNOTS.mV, hh), SETTLING_RATE_MV_PER_H * (12 - hh)) / 1000;
-  const pts = (own ?? []).filter((p) => finite(p.h) && finite(p.maxV) && p.h < 12).sort((a, b) => a.h - b.h);
+  const generic = Math.max(interp(SETTLING_KNOTS.hours, SETTLING_KNOTS.mV, hh), SETTLING_RATE_MV_PER_H * (SETTLING_HORIZON_H - hh)) / 1000;
+  const pts = (own ?? []).filter((p) => finite(p.h) && finite(p.maxV) && p.h < SETTLING_HORIZON_H).sort((a, b) => a.h - b.h);
   if (pts.length === 0) return generic;
-  const mine = 1.25 * interp(pts.map((p) => p.h), pts.map((p) => Math.max(0, p.maxV)), hh);
+  const mine = SETTLING_OWN_FACTOR * interp(pts.map((p) => p.h), pts.map((p) => Math.max(0, p.maxV)), hh);
   return Math.max(generic, mine);
 }
 
@@ -116,8 +118,8 @@ export function settlingBoundV(h: number | null | undefined, own?: OwnSettling):
 export function settlingTerm(h: number | null | undefined, own?: OwnSettling): Band {
   const caps: Cap[] = [];
   if (finite(h) && h < SETTLING_MIN_H) caps.push('settling-under-65min');
-  if (!finite(h) || h < 12) caps.push('rest-under-12h');
-  if (!finite(h) || h < 24) caps.push('rest-under-24h');
+  if (!finite(h) || h < REST_CAP_H.under12) caps.push('rest-under-12h');
+  if (!finite(h) || h < REST_CAP_H.under24) caps.push('rest-under-24h');
   return {
     terms: [term('settling-to-12h', 'Still settling: the voltage at 12 h is lower', settlingBoundV(h, own), 0, { group: 'relaxation' })],
     caps,
@@ -179,6 +181,12 @@ const merge = (...bs: Band[]): Band => ({ terms: bs.flatMap((b) => b.terms), cap
  * the returned 'ocv-band' term also carries OCV_BOX, so qualify(..., {domain})
  * applies C11 to it as well.
  *
+ * ⚠️ A BAND THAT LIES WHOLLY PAST AN END OF THE TABLE CAPS AT ROUGH. socFromOcv
+ * clamps at 0 and 100 %, so a volts band entirely above the table's top (or
+ * below its bottom), after the temperature correction, maps to zero width: a
+ * reading the model does not describe (wrong chemistry, gain error, surface
+ * charge) would show as '100%, 100–100%'. It gets `outside-validated-domain`.
+ *
  * ⚠️ IT TAKES A Band, NEVER A BARE Term[]: the caps (settling-under-65min,
  * rest-under-12h, uncalibrated-volts, unresolved-term) travel with the terms,
  * and a Term[] overload let a caller drop them silently (B1.5 review).
@@ -199,14 +207,17 @@ export function socFromVoltsBand(
   const u = combine(v.terms);
   const pct = (x: number) => 100 * socFromOcv(x, chem, tempC);
   const value = pct(volts);
-  const lo = Math.max(0, value - pct(volts - u.lo));
-  const hi = Math.max(0, pct(volts + u.hi) - value);
+  const pLo = pct(volts - u.lo);
+  const pHi = pct(volts + u.hi);
+  const lo = Math.max(0, value - pLo);
+  const hi = Math.max(0, pHi - value);
+  const caps = pLo >= 100 || pHi <= 0 ? [...new Set<Cap>([...v.caps, 'outside-validated-domain'])] : v.caps;
   return {
     value,
     terms: [term('ocv-band', 'Resting voltage band through the OCV table', lo, hi,
       { resolved: v.terms.every((t) => t.resolved) })],
     constituents: v.terms,
-    caps: v.caps,
+    caps,
   };
 }
 
@@ -238,7 +249,9 @@ export interface OffsetBand {
 /**
  * The current-offset half-width at a temperature.
  *   Unzeroed (or zero temperature unknown): (37.5 µV + s x |T - 25|) / R
- *     (55 µV for a board outside the fit: the ADC typical taken at k = 2)
+ *     (55 µV for a board outside the fit: the ADC typical taken at k = 2),
+ *     with the cap `unzeroed-current` in both cases (a zero whose temperature
+ *     was not recorded is banded as no zero, so it is capped as none)
  *   Zeroed, no itc:                        (5.0 µV + s x |T - T0|) / R
  *   Zeroed, itc applied:                   (5.0 µV + 0.24 µV/°C x |T - T0|) / R
  * s = 1.2 µV/°C for a board with its own parked-offset regression (the two
@@ -260,7 +273,7 @@ export function currentOffsetBandA(cal: OffsetCal, tempC: number | null | undefi
   const tValid = finite(tempC);
   if (!tValid) caps.push('temperature-invalid');
   else if (outsideBox({ tempC: OFFSET_BOX.tempC }, { tempC })) caps.push('outside-validated-domain');
-  if (!zeroed) caps.push('unzeroed-current');
+  if (t0 == null) caps.push('unzeroed-current');
 
   const slope = own ? OFFSET_UV.driftFieldPerC : OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C;
   const driftId: ProvenanceId = own ? 'offset-drift-field' : 'offset-drift-envelope';
@@ -334,7 +347,10 @@ export interface CounterArgs {
  * The counter's terms and caps since its anchor, in points of the battery's
  * own capacity:
  *  - offset: sum of U(T_i) dt_i / 3600 / C x 100, group offset (one quantity
- *    integrated over time, so its parts and intervals add linearly);
+ *    integrated over time, so its parts and intervals add linearly). An
+ *    interval whose dtS is not finite or is negative cannot be integrated:
+ *    the offset terms become Infinity and the figure is withheld, never
+ *    narrowed by skipping it (B1.5 review);
  *  - self-current (one-sided low until measured), current gain, charge
  *    efficiency, capacity, cold capacity (C7: capacityFactor(-20 °C) and the
  *    cap `temperature-invalid` when any interval's temperature is invalid);
@@ -360,8 +376,10 @@ export function counterTerms(x: CounterArgs): Band {
   let totalS = 0;
   let outsideS = 0;
   let anyInvalid = false;
+  let badInterval = false;
   for (const iv of x.intervals) {
-    const dt = Math.max(0, finite(iv.dtS) ? iv.dtS : 0);
+    if (!finite(iv.dtS) || iv.dtS < 0) { badInterval = true; continue; }
+    const dt = iv.dtS;
     if (dt === 0) continue;
     totalS += dt;
     const off = currentOffsetBandA(x.cal, iv.tC);
@@ -374,6 +392,9 @@ export function counterTerms(x: CounterArgs): Band {
   if (x.intervals.length === 0 || totalS === 0) {
     const off = currentOffsetBandA(x.cal, null);
     for (const c of off.caps) if (c !== 'outside-validated-domain' && c !== 'temperature-invalid') caps.push(c);
+  }
+  if (badInterval) {
+    for (const p of currentOffsetBandA(x.cal, null).parts) byId.set(p.id, Infinity);
   }
   for (const [id, ah] of byId) {
     const pts = toPts(ah);
@@ -521,6 +542,8 @@ export function sohTerms(x: SohTermArgs): Band {
   }
   terms.push(term('temp-curve', 'CDR temperature curve', HEALTH_TEMP_CURVE_FRACTION * v * 100, HEALTH_TEMP_CURVE_FRACTION * v * 100));
   if (x.ratedCcaSource === 'none') caps.push('no-rating');
+  // D16: the rated basis divides by the rating; without a finite one there is no figure.
+  if (x.basis === 'rated' && !(finite(x.ratedCca) && x.ratedCca > 0)) caps.push('no-rating');
   if (x.ratedCcaSource === 'catalog-midpoint' || x.ratedCcaSource === 'barcode-title') {
     const r = x.groupRange;
     const frac = r && finite(r.ccaMin) && finite(r.ccaMax) && r.ccaMax + r.ccaMin > 0

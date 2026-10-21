@@ -124,7 +124,13 @@ describe('the registry', () => {
     expect(csa.citation).toMatch(/20 max/);
     expect(csa.citation).toMatch(/300 max/);
     expect(OFFSET_UV.unzeroedFloor).toBe(OFFSET_UV.csaMax25C + OFFSET_UV.adcInputTyp / OFFSET_UV.csaGain);
-    expect(PROVENANCE['offset-drift-envelope'].kind).toBe('datasheet');
+    // B1.5 review: a line drawn between two maxima is not a datasheet number
+    // (no TCVOS maximum is published); it is listed as unvalidated.
+    const env = PROVENANCE['offset-drift-envelope'];
+    expect(env.kind).toBe('assumption');
+    expect(UNVALIDATED_IDS).toContain('offset-drift-envelope');
+    expect(env.citation).toMatch(/NOT a datasheet number/);
+    expect(env.citation).toMatch(/not covered/);
   });
 
   test('C31: the 15-point Estimated bar is recorded as a design choice', () => {
@@ -196,4 +202,8 @@ const B15_RATCHET_IDS = [
   'bands.sohBoxCca', 'bands.sohBoxAh', 'bands.sohBoxChem', 'bands.sohBoxDevices',
   'bands.ocvBoxCca', 'bands.ocvBoxAh', 'bands.ocvBoxChem', 'bands.ocvBoxDevices',
   'prov.validatedBoxIds', 'prov.unvalidatedIds', 'bands.offsetAdcTypicalKOutsideFit',
+  // B1.5 review round 2: the capacityFactor mirror and the rest-clock / settling thresholds.
+  'bands.capacityFactorKnot.-20C', 'bands.capacityFactorKnot.0C', 'bands.capacityFactorKnot.25C', 'bands.capacityFactorKnot.40C',
+  'bands.capacityFactorKnotsTempC', 'bands.settlingOwnFactor', 'bands.settlingHorizonH',
+  'bands.restCapH.under12', 'bands.restCapH.under24',
 ];

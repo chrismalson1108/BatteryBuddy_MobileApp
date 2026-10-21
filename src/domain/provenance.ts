@@ -94,6 +94,24 @@ export const SETTLING_RATE_MV_PER_H = 25;
 export const SETTLING_MIN_H = 65 / 60;
 /** Stop time unknown: the largest knot applies. */
 export const SETTLING_UNKNOWN_STOP_MV = 313;
+/**
+ * The settling horizon, hours: the knot table and the rate bound 25 mV/h x
+ * (horizon - h) both reach 0 here, and the beyond-12 h term takes over. A
+ * shorter horizon zeroes the settling term earlier (looser).
+ */
+export const SETTLING_HORIZON_H = 12;
+/**
+ * D25: per battery the settling bound is max(generic(h), FACTOR x the
+ * battery's own max(V_h - V12)); it only ever adapts upward. The same 1.25
+ * margin the knots carry. Lower is looser.
+ */
+export const SETTLING_OWN_FACTOR = 1.25;
+/**
+ * D4 rest clock: a reading less than under12 hours after the stop carries
+ * `rest-under-12h` (Estimated at best), less than under24 hours
+ * `rest-under-24h` (Good at best). Lower thresholds lift the caps sooner.
+ */
+export const REST_CAP_H = { under12: 12, under24: 24 } as const;
 
 /**
  * Beyond 12 h: 1.25 x (148 - 19) = 161.25 mV, rounded UP to 162 mV. 148 mV is
@@ -188,9 +206,12 @@ export const OFFSET_UV = {
  *      20 µV 25 °C maximum to its 300 µV -40..125 °C maximum over 65 °C on
  *      the cold side, (300 - 20) / 65 = 4.31 µV/°C, plus the ADC's 0.3 µV/°C
  *      typical drift / 10 = 0.03 µV/°C.
- * (b) is larger: 4.34 µV/°C. The linear form is an envelope reading of two
- * datasheet maxima, not a guaranteed slope; it is applied on both sides of
- * the reference temperature, which over-covers the hot side (280 / 100).
+ * (b) is larger: 4.34 µV/°C. The linear form is a line drawn between two
+ * datasheet maxima, NOT a datasheet slope (the MAX40056 publishes no TCVOS
+ * maximum), so its registry kind is 'assumption' (listed as unvalidated). It
+ * is applied on both sides of the reference temperature, which over-covers
+ * the hot side (280 / 100); on the cold side it sits under the 300 µV
+ * over-temperature guarantee everywhere between 25 and -40 °C.
  */
 export const OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C = 1.18;
 
@@ -232,6 +253,18 @@ export const CAPACITY_RANGE = {
 } as const;
 /** Cold capacity: this fraction of (1 - capacityFactor(T_min)) of |ΔSoC|. */
 export const CAPACITY_COLD_FRACTION = 0.5;
+/**
+ * Usable capacity as a fraction of the 25 °C rating, linear between knots and
+ * flat outside them: a MIRROR of soc::capacityFactor in the firmware repo's
+ * src/Soc.h (lines 31-37 at 81e8721: 0.60 / 0.80 / 1.00 / 1.02 at -20 / 0 /
+ * 25 / 40 °C, "seed values from published discharge curves"). Not measured
+ * on this project. bands.capacityFactor reads it for the cold-capacity TERM
+ * only; a higher f shrinks that term (looser).
+ */
+export const CAPACITY_FACTOR_KNOTS = {
+  tempC: [-20, 0, 25, 40],
+  f: [0.60, 0.80, 1.00, 1.02],
+} as const;
 
 /** Crank resistance, 1-sigma fractions. */
 export const CRANK_R_SIGMA = { repeat: 0.0122, condition: 0.0236 } as const;
@@ -357,7 +390,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'ocv-band': {
     value: 'socFromOcv(V - U_lo) .. socFromOcv(V + U_hi)', unit: 'points', kind: 'design',
-    citation: 'The voltage band mapped exactly (non-linearly) through the OCV table (plan B1.5, socFromVoltsBand). Its constituents are listed with their own provenance; it carries the OCV box so qualify()\'s domain check sees it (C11).',
+    citation: 'The voltage band mapped exactly (non-linearly) through the OCV table (plan B1.5, socFromVoltsBand). Its volts constituents are listed below it with their own provenance (Qualified.constituents) and their remedies join "To improve"; it carries the OCV box so qualify()\'s domain check sees it (C11).',
     validated: OCV_BOX, date: DATE,
   },
   'offset-csa-max': {
@@ -377,8 +410,8 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     remedy: ZERO_REMEDY, date: DATE,
   },
   'offset-drift-envelope': {
-    value: OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C, unit: 'µV/°C at the shunt', kind: 'datasheet',
-    citation: 'C10, boards outside the two-board fit with no own regression: max(1.25 x 1.18 = 1.475, MAX40056 (300 - 20) µV / 65 °C + ADS131M02 0.3 µV/°C typ / 10) = 4.34 µV/°C. An envelope reading of two datasheet maxima, applied on both sides.',
+    value: OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C, unit: 'µV/°C at the shunt', kind: 'assumption',
+    citation: 'C10, boards outside the two-board fit with no own regression: max(1.25 x 1.18 = 1.475, MAX40056 (300 - 20) µV / 65 °C + ADS131M02 0.3 µV/°C typ / 10) = 4.34 µV/°C. NOT a datasheet number: the MAX40056 publishes no TCVOS maximum (0.5 µV/°C is a typical), only VOS <= 300 µV over -40..125 °C. This is a straight line drawn between two maxima (20 µV at 25 °C, 300 µV at -40 °C), applied on both sides; it sits UNDER the 300 µV guarantee everywhere between those points (about 214 µV at -20 °C), so that guarantee is not covered there. Listed as unvalidated.',
     remedy: ZERO_REMEDY, date: DATE,
   },
   'offset-zeroed-floor': {
@@ -413,7 +446,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'capacity-cold': {
     value: CAPACITY_COLD_FRACTION, unit: 'fraction of (1 - capacityFactor)', kind: 'assumption',
-    citation: '0.5 x (1 - capacityFactor(T_min)) x |ΔSoC|, capacityFactor from the firmware Soc.h seed curve (published discharge curves, not measured here). C7: an invalid temperature uses capacityFactor(-20 °C).',
+    citation: '0.5 x (1 - capacityFactor(T_min)) x |ΔSoC|, capacityFactor from the firmware Soc.h seed curve (CAPACITY_FACTOR_KNOTS: 0.60 / 0.80 / 1.00 / 1.02 at -20 / 0 / 25 / 40 °C; published discharge curves, not measured here). C7: an invalid temperature uses capacityFactor(-20 °C).',
     remedy: 'Winter data with a battery-case probe.', date: DATE,
   },
   'soh-precision': {

@@ -73,6 +73,13 @@ export interface Qualified {
   tier: Tier;
   caps: Cap[];
   terms: Term[];
+  /**
+   * Display only: the terms a single mapped term was built from (the volts
+   * terms behind 'ocv-band'), in THEIR own units. Already inside `terms`;
+   * never combined again. The sheet lists them and their remedies join
+   * `unlocks`.
+   */
+  constituents?: Term[];
   /** Why it is withheld, or the dominant cap's reason; '' when there is none. */
   reason: string;
   /** "To improve" texts: the dominant terms' remedies (largest first), then every cap's. */
@@ -85,11 +92,15 @@ export interface QualifyContext {
   /** rest_volts: the reading's temperature, to find the local slope at 25 °C. */
   tempC?: number | null;
   /**
-   * Where the figure was computed (C11). When given, every term whose
-   * provenance carries a validated box is checked, and the cap
-   * `outside-validated-domain` is added if any lies outside it.
+   * Where the figure was computed (C11). When given, every term (and
+   * constituent) whose provenance carries a validated box is checked, and the
+   * cap `outside-validated-domain` is added if any lies outside it. Every
+   * field is required (null = unknown = outside), so a caller cannot skip a
+   * dimension by leaving it out.
    */
   domain?: DomainContext;
+  /** Display only: see Qualified.constituents (e.g. socFromVoltsBand's). */
+  constituents?: readonly Term[];
 }
 
 /* ------------------------------------------------------------------ *
@@ -294,13 +305,19 @@ const NON_NEGATIVE: ReadonlySet<Quantity> = new Set(['rest_volts', 'eol_months',
 
 const uniq = <T>(xs: readonly T[]) => [...new Set(xs)];
 
-function unlocksFor(terms: readonly Term[], caps: readonly Cap[]): string[] {
-  const byTerm = [...terms]
-    .map((t) => ({ t, size: Math.max(contribution(t, 'lo'), contribution(t, 'hi')) }))
-    .filter((x) => x.size > 0 && PROVENANCE[x.t.id]?.remedy)
-    .sort((a, b) => b.size - a.size)
-    .map((x) => PROVENANCE[x.t.id].remedy as string);
-  return uniq([...byTerm, ...caps.map((c) => CAP_TEXT[c].remedy)]);
+/** Remedies of the terms that have one, largest term first. */
+const remediesBySize = (terms: readonly Term[]) => [...terms]
+  .map((t) => ({ t, size: Math.max(contribution(t, 'lo'), contribution(t, 'hi')) }))
+  .filter((x) => x.size > 0 && PROVENANCE[x.t.id]?.remedy)
+  .sort((a, b) => b.size - a.size)
+  .map((x) => PROVENANCE[x.t.id].remedy as string);
+
+/**
+ * The terms' remedies (largest first), then the constituents' (largest first,
+ * in their own units, so ranked among themselves), then every cap's.
+ */
+function unlocksFor(terms: readonly Term[], caps: readonly Cap[], constituents: readonly Term[] = []): string[] {
+  return uniq([...remediesBySize(terms), ...remediesBySize(constituents), ...caps.map((c) => CAP_TEXT[c].remedy)]);
 }
 
 /**
@@ -312,20 +329,25 @@ export function qualify(
   ctx?: QualifyContext,
 ): Qualified {
   const ts = [...terms];
-  const cs = uniq([...caps, ...(ctx?.domain ? domainCaps(ts, ctx.domain) : [])]);
-  const unlocks = unlocksFor(ts, cs);
+  const cons = ctx?.constituents ? [...ctx.constituents] : undefined;
+  const cs = uniq([...caps, ...(ctx?.domain ? domainCaps([...ts, ...(cons ?? [])], ctx.domain) : [])]);
+  const unlocks = unlocksFor(ts, cs, cons);
   const withheldCap = cs.find((c) => CAP_CEILING[c] === 'withheld');
+  const extra = cons ? { constituents: cons } : {};
   const withheld = (reason: string): Qualified => ({
-    quantity, value: null, lo: null, hi: null, tier: 'withheld', caps: cs, terms: ts, reason, unlocks,
+    quantity, value: null, lo: null, hi: null, tier: 'withheld', caps: cs, terms: ts, ...extra, reason, unlocks,
   });
 
   if (value == null || !Number.isFinite(value)) return withheld('no value');
   if (withheldCap) return withheld(CAP_TEXT[withheldCap].reason);
+  // A percentage outside 0-100 is a producer bug, not a figure: refuse it rather than clamp it into range.
+  if (PCT.has(quantity) && (value < 0 || value > 100)) return withheld('value out of range');
 
   const u = combine(ts, LINEAR_FALLBACK.includes(quantity));
   let lo = value - u.lo;
   let hi = value + u.hi;
-  if (PCT.has(quantity)) { lo = Math.max(0, lo); hi = Math.min(100, hi); }
+  // Both edges into [0, 100]: lo and hi each bounded on BOTH sides.
+  if (PCT.has(quantity)) { lo = Math.min(100, Math.max(0, lo)); hi = Math.min(100, Math.max(0, hi)); }
   if (NON_NEGATIVE.has(quantity)) lo = Math.max(0, lo);
 
   let tier: Tier;
@@ -343,7 +365,7 @@ export function qualify(
   // The dominant (lowest-ceiling) cap names the reason.
   const dominant = [...cs].sort((a, b) => rank(CAP_CEILING[b]) - rank(CAP_CEILING[a]))[0];
   return {
-    quantity, value, lo, hi, tier, caps: cs, terms: ts,
+    quantity, value, lo, hi, tier, caps: cs, terms: ts, ...extra,
     reason: dominant ? CAP_TEXT[dominant].reason : '', unlocks,
   };
 }
@@ -352,31 +374,42 @@ export function qualify(
  * Validated domain (C11)
  * ------------------------------------------------------------------ */
 
+/**
+ * Where a figure was computed. ⚠️ EVERY FIELD IS REQUIRED (B1.5 review): a
+ * context that left a dimension out used to skip it, so a figure for any
+ * vehicle passed C11 by omission. null means unknown, and unknown counts as
+ * outside every box that constrains that field.
+ */
 export interface DomainContext {
-  tempC?: number | null;
-  cca?: number | null;
-  ah?: number | null;
-  chem?: Chemistry | null;
-  device?: string | null;
+  tempC: number | null;
+  cca: number | null;
+  ah: number | null;
+  chem: Chemistry | null;
+  device: string | null;
 }
 
 const outsideRange = (x: number | null | undefined, r: { lo: number; hi: number } | undefined) =>
-  r != null && x !== undefined && (x == null || !Number.isFinite(x) || x < r.lo || x > r.hi);
+  r != null && (x == null || !Number.isFinite(x) || x < r.lo || x > r.hi);
 
-/** Is ctx outside a validated box? An asked-for field that is null or non-finite counts as outside. */
-export function outsideBox(box: ValidatedBox | undefined, ctx: DomainContext): boolean {
+/**
+ * Is ctx outside a validated box? Only the fields the BOX constrains are
+ * read. Such a field that is absent, null or non-finite in ctx counts as
+ * outside (fail closed): an internal caller may pass a partial context only
+ * against a box restricted to the fields it supplies.
+ */
+export function outsideBox(box: ValidatedBox | undefined, ctx: Partial<DomainContext>): boolean {
   if (!box) return false;
   if (outsideRange(ctx.tempC, box.tempC) || outsideRange(ctx.cca, box.cca) || outsideRange(ctx.ah, box.ah)) return true;
-  if (box.chem && ctx.chem !== undefined && (ctx.chem == null || !box.chem.includes(ctx.chem))) return true;
-  if (box.devices && ctx.device !== undefined && (ctx.device == null || !box.devices.includes(ctx.device))) return true;
+  if (box.chem && (ctx.chem == null || !box.chem.includes(ctx.chem))) return true;
+  if (box.devices && (ctx.device == null || !box.devices.includes(ctx.device))) return true;
   return false;
 }
 
 /**
  * The cap `outside-validated-domain` when ctx lies outside the validated box
- * of a data-fit entry (temperature; CCA, Ah and chemistry; device). Fields
- * left undefined in ctx are not checked; fields given as null are unknown and
- * count as outside (an unknown temperature cannot be claimed inside a box).
+ * of a data-fit entry (temperature; CCA, Ah and chemistry; device). A field
+ * that is null (or, from an untyped caller, missing) is unknown and counts as
+ * outside: an unknown rating or temperature cannot be claimed inside a box.
  */
 export function outsideValidated(id: ProvenanceId, ctx: DomainContext): Cap[] {
   return outsideBox(PROVENANCE[id].validated, ctx) ? ['outside-validated-domain'] : [];

@@ -144,6 +144,43 @@ describe('qualify: refusals and clamping', () => {
     expect([q.lo, q.hi]).toEqual([92, 100]);
     expect(qualify('charge_pct', 2, [b(5)]).lo).toBe(0);
   });
+  test('B1.5 review: a percentage outside 0-100 is withheld, and both edges stay inside 0-100 with lo <= hi', () => {
+    for (const v of [104, -3, 100.0001, -1e-9]) {
+      const q = qualify('health_pct', v, [b(3)]);
+      expect([v, q.tier, q.value, q.reason]).toEqual([v, 'withheld', null, 'value out of range']);
+    }
+    for (const v of [0, 0.5, 50, 99.5, 100]) {
+      for (const terms of [[b(3)], [b(0, 3)], [b(3, 0)], [b(150)]]) {
+        const q = qualify('charge_pct', v, terms);
+        if (q.lo == null || q.hi == null) continue;
+        expect(q.lo).toBeGreaterThanOrEqual(0);
+        expect(q.hi).toBeLessThanOrEqual(100);
+        expect(q.lo).toBeLessThanOrEqual(q.hi);
+      }
+    }
+    expect([qualify('charge_pct', 100, [b(3)]).lo, qualify('charge_pct', 100, [b(3)]).hi]).toEqual([97, 100]);
+    expect([qualify('charge_pct', 0, [b(3)]).lo, qualify('charge_pct', 0, [b(3)]).hi]).toEqual([0, 3]);
+  });
+  test('constituents: kept for display, their remedies join unlocks, the domain check reads them, the band is unchanged', () => {
+    const constituents = [b(0.077, 0, { id: 'ocv-tempco' }), b(0.063, 0.063, { id: 'v-gain-uncal' })];
+    const mapped = [b(8, 2, { id: 'ocv-band' })];
+    const plain = qualify('charge_pct', 70, mapped);
+    const q = qualify('charge_pct', 70, mapped, [], { constituents });
+    expect(q.constituents).toEqual(constituents);
+    expect([q.lo, q.hi, q.tier]).toEqual([plain.lo, plain.hi, plain.tier]);
+    expect(plain.constituents).toBeUndefined();
+    expect(q.unlocks).toEqual(expect.arrayContaining([
+      expect.stringMatching(/temperature probe/), expect.stringMatching(/4\.5-digit meter/),
+    ]));
+    expect(plain.unlocks.some((u) => /temperature probe/.test(u))).toBe(false);
+    // ocv-tempco carries OCV_BOX: a constituent outside it caps the figure even when the mapped term is box-free.
+    const box = b(1, 1, { id: 'offset-csa-max' });
+    const dom = { tempC: 70, cca: 640, ah: 50, chem: Chemistry.Flooded, device: '441d644f733a' };
+    expect(qualify('charge_pct', 70, [box], [], { domain: dom }).caps).toEqual([]);
+    expect(qualify('charge_pct', 70, [box], [], { domain: dom, constituents }).caps).toEqual(['outside-validated-domain']);
+    // A withheld figure keeps them too (the sheet still explains the refusal).
+    expect(qualify('charge_pct', null, mapped, [], { constituents }).constituents).toEqual(constituents);
+  });
   test('non-negative quantities clamp at 0; signed amps and amp-hours do not', () => {
     expect(qualify('cca', 10, [b(2)]).lo).toBe(8);
     expect(qualify('rest_volts', 0.001, [b(0.002)]).lo).toBe(0);
@@ -246,7 +283,7 @@ describe('validated boxes (C11: per quantity, exactly as observed)', () => {
     expect(SOH_BOX.ah).toEqual({ lo: 50, hi: 50 });
     expect(SOH_BOX.chem).toEqual([Chemistry.Flooded]);
   });
-  test('outside any field caps at Rough; inside does not; undefined is not asked, null is unknown', () => {
+  test('outside any field caps at Rough; inside does not; null (or a missing field) is unknown and outside', () => {
     const ok = { tempC: 30, cca: 640, ah: 50, chem: Chemistry.Flooded, device: '441d644f733a' };
     expect(outsideValidated('r-repeat', ok)).toEqual([]);
     expect(outsideValidated('r-repeat', { ...ok, tempC: 20.9 })).toEqual(['outside-validated-domain']);
@@ -256,17 +293,35 @@ describe('validated boxes (C11: per quantity, exactly as observed)', () => {
     expect(outsideValidated('r-repeat', { ...ok, chem: Chemistry.AGM })).toEqual(['outside-validated-domain']);
     expect(outsideValidated('r-repeat', { ...ok, device: 'aabbcc010203' })).toEqual(['outside-validated-domain']);
     expect(outsideValidated('r-repeat', { ...ok, tempC: null })).toEqual(['outside-validated-domain']);
-    expect(outsideValidated('r-repeat', { tempC: 30 })).toEqual([]);
+    for (const k of ['cca', 'ah', 'chem', 'device'] as const) {
+      expect([k, outsideValidated('r-repeat', { ...ok, [k]: null })]).toEqual([k, ['outside-validated-domain']]);
+    }
+    // B1.5 review: a context that LEAVES OUT a field the box constrains fails
+    // closed (it used to skip the field and return []). The type forbids it;
+    // an untyped caller still gets the cap.
+    const partial = { tempC: 30 } as unknown as Parameters<typeof outsideValidated>[1];
+    expect(outsideValidated('r-repeat', partial)).toEqual(['outside-validated-domain']);
+    for (const k of ['tempC', 'cca', 'ah', 'chem', 'device'] as const) {
+      const { [k]: _gone, ...rest } = ok;
+      expect([k, outsideValidated('r-repeat', rest as unknown as typeof ok)]).toEqual([k, ['outside-validated-domain']]);
+    }
+    expect(outsideBox(SOH_BOX, { tempC: 30 })).toBe(true);
+    // A box restricted to the fields supplied is checked on those alone (the bands.ts internal form).
+    expect(outsideBox({ tempC: SOH_BOX.tempC }, { tempC: 30 })).toBe(false);
     // Entries without a box (datasheet, design) never add the cap.
-    expect(outsideValidated('offset-csa-max', { tempC: -40 })).toEqual([]);
+    expect(outsideValidated('offset-csa-max', { ...ok, tempC: -40 })).toEqual([]);
     expect(outsideBox(undefined, { tempC: -40 })).toBe(false);
   });
   test('qualify with a domain checks every term\'s box (C11) and never raises a tier', () => {
     const t = b(0.5, 0.5, { id: 'r-repeat' });
-    expect(qualify('r_mohm', 100, [t], [], { domain: { tempC: 30 } }).tier).toBe('confirmed');
-    expect(qualify('r_mohm', 100, [t], [], { domain: { tempC: 10 } }).tier).toBe('rough');
-    expect(qualify('r_mohm', 100, [t], [], { domain: { tempC: 10 } }).caps).toEqual(['outside-validated-domain']);
+    const ok = { tempC: 30, cca: 640, ah: 50, chem: Chemistry.Flooded, device: '441d644f733a' };
+    expect(qualify('r_mohm', 100, [t], [], { domain: ok }).tier).toBe('confirmed');
+    expect(qualify('r_mohm', 100, [t], [], { domain: { ...ok, tempC: 10 } }).tier).toBe('rough');
+    expect(qualify('r_mohm', 100, [t], [], { domain: { ...ok, tempC: 10 } }).caps).toEqual(['outside-validated-domain']);
+    // A charge-type figure for an unknown vehicle no longer passes by omission.
+    const partial = { tempC: 30 } as unknown as typeof ok;
+    expect(qualify('r_mohm', 100, [t], [], { domain: partial }).tier).toBe('rough');
     // A term without a box (datasheet) is never capped by the domain.
-    expect(qualify('r_mohm', 100, [b(0.5, 0.5, { id: 'offset-csa-max' })], [], { domain: { tempC: -40 } }).tier).toBe('confirmed');
+    expect(qualify('r_mohm', 100, [b(0.5, 0.5, { id: 'offset-csa-max' })], [], { domain: { ...ok, tempC: -40 } }).tier).toBe('confirmed');
   });
 });
