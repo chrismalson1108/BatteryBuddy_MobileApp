@@ -1,0 +1,40 @@
+{
+ "format": "bb-shared/railSliceVectors/1",
+ "_note": ["IN-SAMPLE REGRESSION PINS, not accuracy evidence: the 733a rows of true 2026-10-18 02:56:30-02:58:30Z, around the WDT reboot of 02:56:44Z - the boot burst and the two rows the current front end logged at its +1200 A rail with the battery at rest.","mv millivolts, da deci-amps (+ = into the battery), dq the plan 4.2 bits B1.1 assigned (RAIL 4, BOOT_BURST 16, GROUND_TEST 256, CLOCK_SHIFTED 8, TEMP_INVALID 2).","Plan 4.2 RAIL rule: |I| >= 0.95 x full scale and not a crank (a crank is I < 0 and V < 10.5 V). Its purposes are current, charge and crank_r; BOOT_BURST's include current and charge. So no integrator that honours the policy may count any amp-second from this slice."],
+ "source": {
+  "fixture": "441d644f733a_20260929_20261020.bbfx.json.gz",
+  "fixtureSha256": "880ff9cab0381204eb4e082536a167eccae63b54cb9eafebc184e0a794e67f7b",
+  "device": "441d644f733a",
+  "clock": "true (tBoard beside it)"
+ },
+ "fullScaleA": 1200,
+ "policy": {
+  "_note": "Plan 4.2 (docs/PLAN_ACCURACY_2026-10-20.md section 4.2), until src/domain/dataQuality.ts (B1.3) is on this branch.",
+  "RAIL": {
+   "bit": 4,
+   "excludedFrom": ["current","charge","crank_r"]
+  },
+  "BOOT_BURST": {
+   "bit": 16,
+   "excludedFrom": ["temperature","current","charge","crank_r","ocv"]
+  },
+  "GROUND_TEST": {
+   "bit": 256,
+   "excludedFrom": ["current","charge","crank_r","trend_boundary"]
+  }
+ },
+ "rows": [
+  {"t":1792292204,"tBoard":1792291943,"mv":11478,"da":12000,"dq":286},
+  {"t":1792292213,"tBoard":1792291952,"mv":12655,"da":-2,"dq":282},
+  {"t":1792292223,"tBoard":1792291962,"mv":11912,"da":12000,"dq":286},
+  {"t":1792292235,"tBoard":1792291974,"mv":12655,"da":-3,"dq":282},
+  {"t":1792292245,"tBoard":1792291984,"mv":12656,"da":-2,"dq":282},
+  {"t":1792292255,"tBoard":1792291994,"mv":12657,"da":-1,"dq":282},
+  {"t":1792292265,"tBoard":1792292004,"mv":12657,"da":-3,"dq":282},
+  {"t":1792292275,"tBoard":1792292014,"mv":12657,"da":-3,"dq":282},
+  {"t":1792292285,"tBoard":1792292024,"mv":12655,"da":-2,"dq":282},
+  {"t":1792292295,"tBoard":1792292034,"mv":12657,"da":-2,"dq":282},
+  {"t":1792292305,"tBoard":1792292044,"mv":12657,"da":-2,"dq":282}
+ ],
+ "sha256": "63e24b591ff7d0b21f6a499e44f00507568fcc13ccb3decffcf814f234593286"
+}
