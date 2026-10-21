@@ -35,6 +35,7 @@ import {
 import { socFromOcv } from '../src/domain/chemistry';
 import { settlingBoundV } from '../src/domain/bands';
 import { DQ_KINDS, DQ_POLICY } from '../src/domain/dataQuality';
+import { evaluateAlerts, shouldClear, type AlertContext } from '../src/domain/alerts';
 
 const RATED = 600;
 const CHEM = Chemistry.Flooded;
@@ -1084,5 +1085,24 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
       const input = { cranks: base.map((c) => ({ ...c, ...v })), ratedCca: RATED, chemistry: CHEM };
       expect([JSON.stringify(v), provisionalSoh(input, computeSoh(input))]).toEqual([JSON.stringify(v), null]);
     }
+  });
+});
+
+describe('C2 (B3.3\'s part): an unknown health never clears an open soh alert, and threshold raises soh_replace (D12)', () => {
+  const ctx = (soh: ReturnType<typeof computeSoh>): AlertContext => ({
+    vehicleName: 'Car', telemetry: null, socState: null, soh, recentCranks: [], installedAt: null, lastSeenAt: null,
+  } as AlertContext);
+  it('60 days with no admitted crank (only frozen ones): computeSoh is unknown with NaN, and shouldClear holds the alert open', () => {
+    const frozen = cranksAt(1.0, 25, RATED, 10).map((c) => ({ ...c, tempFrozen: true }));
+    const s = computeSoh({ cranks: frozen, ratedCca: RATED, chemistry: CHEM });
+    expect(s.band).toBe('unknown');
+    expect(shouldClear('soh_replace', ctx(s))).toBe(false);
+    expect(shouldClear('soh_watch', ctx(s))).toBe(false);
+    expect(shouldClear('soh_replace', ctx(computeSoh({ cranks: [], ratedCca: RATED, chemistry: CHEM })))).toBe(false);
+  });
+  it('a threshold band raises soh_replace even when the point sits just above 65 % (D12)', () => {
+    const s = { ...computeSoh({ cranks: cranksAt(1 / 0.656, 25, RATED, 10), ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) }) };
+    const t = { ...s, band: 'threshold' as const, soh: 0.656, confidence: 0.9 };
+    expect(evaluateAlerts(ctx(t)).map((a) => [a.kind, a.severity])).toEqual([['soh_replace', 'critical']]);
   });
 });
