@@ -51,32 +51,70 @@ const MAIN_5FB267F: Record<string, readonly string[]> = {
 
 interface StaticImport { file: string; module: string; names: string[] }
 
-/** Every value (not type-only) import of an app module in the harness's .ts files. */
+/**
+ * Every value (not type-only) import of an app module in one harness file's text: `import ... from`, the
+ * re-export forms `export ... from` (a re-export loads the module just as an import does), and a bare
+ * side-effect `import '...'` (it loads the module too; it names nothing, so only the module is checked).
+ * Added by B3.2 (from the B2.5 review): the scan used to see only `import ... from`. The specifier part may
+ * not contain a quote or a semicolon, so a bare import can never be read as the start of the next
+ * statement's `from` clause.
+ */
+function importsIn(text: string, abs: string, file: string): StaticImport[] {
+  const out: StaticImport[] = [];
+  const re = /^(import|export)\s+(type\s+)?([^;'"]*?)\s+from\s+'([^']+)';/gm;
+  const bare = /^import\s+'([^']+)';/gm;
+  const targetOf = (spec: string) => path.relative(REPO_ROOT, path.resolve(path.dirname(abs), spec)).split(path.sep).join('/');
+  for (const m of text.matchAll(re)) {
+    if (m[2]) continue; // `import type` / `export type` is erased
+    const target = targetOf(m[4]);
+    if (!target.startsWith('src/')) continue;
+    const spec = m[3];
+    const names = spec.includes('{')
+      ? spec.slice(spec.indexOf('{') + 1, spec.lastIndexOf('}')).split(',').map((n) => n.trim())
+        .filter((n) => n && !n.startsWith('type ')).map((n) => n.split(/\s+as\s+/)[0].trim())
+      : [`<${spec.trim()}>`]; // a default, namespace or `export *`: never allowed (the list holds names only)
+    out.push({ file, module: target, names });
+  }
+  for (const m of text.matchAll(bare)) {
+    const target = targetOf(m[1]);
+    if (target.startsWith('src/')) out.push({ file, module: target, names: [] });
+  }
+  return out;
+}
+
+/** importsIn over every .ts file of the harness. */
 function harnessValueImports(): StaticImport[] {
   const dirs = ['test-support/backtest', '__tests__/backtest'];
   const out: StaticImport[] = [];
-  const re = /^import\s+(type\s+)?([\s\S]*?)\s+from\s+'([^']+)';/gm;
   for (const d of dirs) {
     for (const f of fs.readdirSync(path.join(REPO_ROOT, d)).filter((x) => /\.tsx?$/.test(x) && !x.endsWith('.d.ts'))) {
       const abs = path.join(REPO_ROOT, d, f);
-      const text = fs.readFileSync(abs, 'utf8');
-      for (const m of text.matchAll(re)) {
-        if (m[1]) continue; // `import type` is erased
-        const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), m[3])).split(path.sep).join('/');
-        if (!target.startsWith('src/')) continue;
-        const spec = m[2];
-        const names = spec.includes('{')
-          ? spec.slice(spec.indexOf('{') + 1, spec.lastIndexOf('}')).split(',').map((n) => n.trim())
-            .filter((n) => n && !n.startsWith('type ')).map((n) => n.split(/\s+as\s+/)[0].trim())
-          : [`<${spec.trim()}>`]; // a default or namespace import: never allowed (the list holds names only)
-        out.push({ file: `${d}/${f}`, module: target, names });
-      }
+      out.push(...importsIn(fs.readFileSync(abs, 'utf8'), abs, `${d}/${f}`));
     }
   }
   return out;
 }
 
 describe('the harness loads on main 5fb267f (C21)', () => {
+  it('the scan sees re-exports and bare imports too, and a bare import never swallows the next line (B3.2; synthetic)', () => {
+    const abs = path.join(REPO_ROOT, 'test-support/backtest/x.ts');
+    const text = [
+      "export { stepSoc } from '../../src/domain/estimation';",
+      "export * from '../../src/domain/socCharge';",
+      "import '../../src/domain/dataQuality';",
+      "export type { SocState } from '../../src/domain/estimation';",
+      "import { need } from './adapters';",
+    ].join('\n');
+    expect(importsIn(text, abs, 'x.ts')).toEqual([
+      { file: 'x.ts', module: 'src/domain/estimation', names: ['stepSoc'] },
+      { file: 'x.ts', module: 'src/domain/socCharge', names: ['<*>'] },
+      { file: 'x.ts', module: 'src/domain/dataQuality', names: [] },
+    ]);
+    // Each of these would fail the main-5fb267f check: socCharge and dataQuality are not on the list.
+    expect(MAIN_5FB267F['src/domain/socCharge']).toBeUndefined();
+    expect(MAIN_5FB267F['src/domain/dataQuality']).toBeUndefined();
+  });
+
   it('finds the static imports it is meant to check (the scan is not vacuous)', () => {
     const imps = harnessValueImports();
     expect(imps.some((i) => i.file === 'test-support/backtest/replay.ts' && i.module === 'src/domain/estimation')).toBe(true);

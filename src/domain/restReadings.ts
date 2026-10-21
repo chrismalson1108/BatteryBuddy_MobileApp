@@ -40,8 +40,14 @@ import { LOG_GAP_S, TRUE_REST_S } from './restClock';
 import { emaAt, ocvEma } from './ocvEma';
 import { frozenRuns, ocvTempValid } from './frozenTemp';
 import {
-  OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN,
+  OCV_LOAD_MERGE_S, OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SHUTDOWN_S, OCV_WINDOWS_MIN, boardSettledBranch,
 } from './ocvFit';
+import {
+  observedSettling, qualifiedReading, settlingSampleOf, type QualifiedReading, type ReadingSource,
+} from './ocvQuality';
+import type { OwnSettling } from './bands';
+import type { Chemistry } from '../device/contract';
+import type { DomainContext } from './qualifier';
 
 /* --------------------------------------------------------------- inputs */
 
@@ -61,8 +67,23 @@ export interface BoardOcv {
   extrapolated: number | null;
 }
 
-/** One ocv_readings row. */
-export interface StoredOcv { epoch_s: number; volts: number; temp_c: number | null; rested_s: number }
+/**
+ * One ocv_readings row. `soc_method` (OCV-10): which code wrote it. A phone
+ * method (isPhoneSocMethod) is never read as the board's, whatever its
+ * rested_s says.
+ */
+export interface StoredOcv { epoch_s: number; volts: number; temp_c: number | null; rested_s: number; soc_method?: string | null }
+
+/**
+ * The soc_method a phone-written live row carries from B3.2 (plan B3.2: "a
+ * phone row uses soc_method 'phone-live-v2'"). Any 'phone' prefix is a phone
+ * method, so a later version is classified the same way.
+ */
+export const PHONE_SOC_METHOD = 'phone-live-v2';
+/** Did a phone write this ocv_readings row (OCV-10)? 'bci-v1' / null are the board copy or a legacy row. */
+export function isPhoneSocMethod(m: string | null | undefined): boolean {
+  return typeof m === 'string' && m.toLowerCase().startsWith('phone');
+}
 
 /**
  * What the board was holding each time a phone read it: estimator_state grouped
@@ -85,10 +106,17 @@ export { LOG_GAP_S, TRUE_REST_S };
 export const MIN_LOGGED_PER_WINDOW = 30;
 /** The board's and the log's window averages agree to well under this on every current-firmware reading. */
 export const WINDOWS_AGREE_V = 0.003;
-/** Loads this close together are one event: a wake-up lasts a minute or two. */
-const LOAD_MERGE_S = 120;
-/** The car shutting down after a drive, and somebody getting in before one, are not wake-ups. */
-const SHUTDOWN_S = 10 * 60;
+/** Loads this close together are one event: a wake-up lasts a minute or two. ocvFit's OCV_LOAD_MERGE_S (one number). */
+const LOAD_MERGE_S = OCV_LOAD_MERGE_S;
+/**
+ * The car shutting down after a drive, and somebody getting in before one, are not wake-ups.
+ * SHUTDOWN_S is ocvFit's OCV_SHUTDOWN_S (one number). ⚠️ The wake NOTE leaves out every load
+ * that begins in the first 10 minutes; the OCV windows and fits exempt only the FIRST load event,
+ * only after a stop known to 30 s, only when it begins within 60 s of the stop, and only its rows
+ * under 5 min (ocvFit.OCV_SHUTDOWN_START_MAX_S, OCV_SHUTDOWN_MAX_STOP_GAP_S,
+ * OCV_SHUTDOWN_EXEMPT_END_S), the stricter reading, because they decide which readings a value uses.
+ */
+const SHUTDOWN_S = OCV_SHUTDOWN_S;
 const GETTING_IN_S = 3 * 60;
 /** Slack between the board's own rest start and the log's. */
 const START_SLACK_S = 5 * 60;
@@ -96,6 +124,25 @@ const START_SLACK_S = 5 * 60;
 const SAME_READING_S = 2;
 /** ocv_readings rows the board wrote carry these rest lengths (OcvWindows.h). */
 const BOARD_65_S = WINDOWS_END_S;
+/**
+ * OCV-10: a phone read of the board this soon after a stored row (or during
+ * the rest it closed) would have carried the board's reading if the board
+ * had one. A day: the board holds its last reading until the next.
+ *
+ * ⚠️ NEVER PAST THE ROW'S OWN PARKED PERIOD (B3.1 review, OCV-10 note). When
+ * the log shows the engine running again after the row, the look stops at
+ * the period's last row (+ the same 10 minutes buildRests' inPeriod allows):
+ * the next drive's 65-minute reading replaces the board's, so a read in a
+ * LATER rest proves nothing about this one, and counting it would turn a
+ * genuine board 65-minute row into a 'phone' direct reading (an
+ * extrapolation shown as a terminal reading, without board-65-prediction).
+ * With no log around the row, or in the last (ongoing) period, the day
+ * applies. Changing it either way moves rows between board and phone:
+ * any change is a re-derivation (ratchet 'any-change').
+ */
+export const BOARD_READ_LOOK_S = 24 * 3600;
+/** The slack after a parked period's last row that still belongs to it (buildRests' inPeriod). */
+const PERIOD_END_SLACK_S = 600;
 
 /* ---------------------------------------------------------- the board */
 
@@ -156,9 +203,9 @@ export function boardVerdict(v0: number, v1: number, v2: number): Verdict {
   const d1 = v1 - v0;
   const d2 = v2 - v1;
   if (Math.abs(d1) < OCV_MIN_FIRST_STEP_V && Math.abs(d2) < OCV_MIN_FIRST_STEP_V) {
+    // The settled branch: ocvFit.boardSettledBranch, the one predicate the CDR row's note also reads.
+    if (boardSettledBranch(v0, v1, v2)) return { kind: 'settled', volts: v2 };
     const sameSign = d1 === 0 || d2 === 0 || (d1 > 0) === (d2 > 0);
-    const notSpeedingUp = Math.abs(d2) <= Math.abs(d1) + OCV_SETTLED_GROWTH_V;
-    if (sameSign && notSpeedingUp) return { kind: 'settled', volts: v2 };
     return { kind: 'refused', why: sameSign ? 'speeding-up' : 'turned' };
   }
   const e = ocvExtrapolate(v0, v1, v2);
@@ -275,6 +322,19 @@ export interface Best {
   tempValid: boolean;
   /** Why no percentage may be shown for this reading (TEMP_NOT_MEASURED), or null. The volts are still shown. */
   pctWithheld: string | null;
+  /** Where it came from, for the rest clock and caps (ocvQuality.ReadingSource). */
+  readingSource?: ReadingSource;
+  /** Seconds since the engine stopped at the reading (a lower bound when the log began mid-rest); null with no log. */
+  parkedS?: number | null;
+  /** Quiet seconds before it: since the last load, or the board's or phone's own rest count. */
+  quietS?: number | null;
+  /**
+   * The reading qualified (plan B3.1): voltsQ (rest_volts), socQ (charge_pct,
+   * every rest-clock cap), and the rest clock. Present when buildRests was
+   * given `quality` (the chemistry); absent otherwise, which settledFully
+   * reads as not settled.
+   */
+  quality?: { voltsQ: QualifiedReading['voltsQ']; socQ: QualifiedReading['socQ']; clockS: number | null };
 }
 
 /** The reason a Best's percentage is withheld when its temperature is not a measurement (plan B1.6). */
@@ -299,6 +359,12 @@ export interface Rest {
   startS: number;
   /** The log shows the engine stopping at startS. False: the log begins mid-rest, so times are lower bounds. */
   engineOff: boolean;
+  /**
+   * Seconds from the last logged row at CHARGING_VOLTS or above to startS:
+   * the uncertainty on the engine stop. Null when engineOff is false or there
+   * is no log (plan B3.1; the 6-hour projection needs it within 30 s).
+   */
+  stopGapS?: number | null;
   /** The engine ran again after this; false = still parked as far as the log goes (or no log). */
   endedByEngine: boolean;
   /**
@@ -329,6 +395,8 @@ export interface Rest {
 interface Period {
   startS: number;
   engineOff: boolean;
+  /** Seconds from the last row at CHARGING_VOLTS or above to the first row; null unless engineOff. */
+  stopGapS: number | null;
   endedByEngine: boolean;
   rows: RestLogRow[];
 }
@@ -350,9 +418,10 @@ export function parkedPeriods(log: RestLogRow[]): Period[] {
   const out: Period[] = [];
   let cur: RestLogRow[] = [];
   let curEngineOff = false;
+  let curStopGap: number | null = null;
   let prev: RestLogRow | null = null;
   const close = (endedByEngine: boolean) => {
-    if (cur.length) out.push({ startS: cur[0].epoch_s, engineOff: curEngineOff, endedByEngine, rows: cur });
+    if (cur.length) out.push({ startS: cur[0].epoch_s, engineOff: curEngineOff, stopGapS: curStopGap, endedByEngine, rows: cur });
     cur = [];
   };
   for (const r of rows) {
@@ -361,7 +430,10 @@ export function parkedPeriods(log: RestLogRow[]): Period[] {
     if (r.volts >= CHARGING_VOLTS) {
       close(true);
     } else {
-      if (!cur.length) curEngineOff = !!prev && prev.volts >= CHARGING_VOLTS && gap <= LOG_GAP_S;
+      if (!cur.length) {
+        curEngineOff = !!prev && prev.volts >= CHARGING_VOLTS && gap <= LOG_GAP_S;
+        curStopGap = curEngineOff ? gap : null;
+      }
       cur.push(r);
     }
     prev = r;
@@ -426,13 +498,24 @@ function validity(tempC: number | null): Pick<Best, 'tempValid' | 'pctWithheld'>
   return { tempValid: ok, pctWithheld: ok ? null : TEMP_NOT_MEASURED };
 }
 
-function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boolean): Best | null {
+/** The rest-clock source of a direct reading (ocvQuality.ReadingSource). */
+const directSource = (d: DirectReading): ReadingSource =>
+  d.kind === 'board-12h' ? 'board-12h' : d.kind === 'phone' ? 'phone' : 'log';
+
+/**
+ * The reading that counts. ⚠️ THE SELECTION ORDER AND SETTLED_REST_S AS THE
+ * "direct" FLOOR ARE UNCHANGED BY B3.1, so no reading changes value: what
+ * changed is the qualifier attached to it (buildRests `quality`), whose rest
+ * clock and caps say how far the reading may be trusted.
+ */
+function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boolean, firstS: number | null): Best | null {
   const settled = newest(direct.filter((d) => restedOf(d) >= SETTLED_REST_S));
   if (settled) {
     return {
       volts: settled.volts, tempC: settled.tempC, atS: settled.atS, kind: 'direct',
       restedS: restedOf(settled), fromLog: settled.kind === 'latest' || settled.kind === 'at-12h',
       label: directLabel(settled, engineOff), ...validity(settled.tempC),
+      readingSource: directSource(settled), parkedS: settled.parkedS, quietS: settled.quietS,
     };
   }
   const pred = newest(readings65.filter((r) => r.volts != null));
@@ -444,6 +527,8 @@ function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boo
         ? (pred.verdict?.kind === 'settled' ? "The board's 65-minute reading (settled)" : "The board's 65-minute prediction")
         : 'Rebuilt from the log with the board\'s rules',
       ...validity(pred.tempC),
+      // A rebuilt 65-minute reading is the board's rules on the board's log: a prediction all the same.
+      readingSource: 'board-65', parkedS: firstS != null ? pred.atS - firstS : null, quietS: WINDOWS_END_S,
     };
   }
   const early = newest(direct.filter((d) => restedOf(d) >= WINDOWS_END_S));
@@ -453,6 +538,7 @@ function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boo
       restedS: restedOf(early), fromLog: early.kind === 'latest' || early.kind === 'at-12h',
       label: `${directLabel(early, engineOff)} - still settling`,
       ...validity(early.tempC),
+      readingSource: directSource(early), parkedS: early.parkedS, quietS: early.quietS,
     };
   }
   return null;
@@ -493,13 +579,22 @@ export function buildRests(a: {
    * is invalid whatever this says.
    */
   tempInvalidAt?: (epochS: number, tempC: number | null) => boolean;
+  /**
+   * Qualify each Best (plan B3.1): the battery's chemistry and whether the
+   * board's voltage is calibrated (DeviceConfig.voltsCalibrated; unknown =
+   * false, the safe side). The rest clock and caps come from the reading
+   * itself; the settling bound is raised by this log's own rests
+   * (ocvQuality.observedSettling) unless `own` is given. Without it no Best
+   * carries `quality`, and settledFully says no.
+   */
+  quality?: { chemistry: Chemistry | null | undefined; voltsCalibrated: boolean | null | undefined; own?: OwnSettling; domain?: DomainContext };
 }): Rest[] {
   const rests = buildRestsInner(a);
   const bad = a.tempInvalidAt;
   // ⚠️ THE LOG IN HAND JUDGES TOO (B1.6 review): a Best inside a frozen run
   // of `log` is refused even when no annotation exists yet.
   const runs = frozenRuns(a.log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
-  return rests.map((r) => {
+  const judged = rests.map((r) => {
     if (!r.best || !r.best.tempValid) return r;
     let invalid = !ocvTempValid({ tempC: r.best.tempC, atS: r.best.atS, runs }).valid;
     if (!invalid && bad) {
@@ -507,6 +602,34 @@ export function buildRests(a: {
     }
     return invalid ? { ...r, best: { ...r.best, tempValid: false, pctWithheld: TEMP_NOT_MEASURED } } : r;
   });
+  const q = a.quality;
+  if (!q) return judged;
+  // The battery's own settling, from every rest of this log that reaches 12 h: it only raises the bound.
+  const own = q.own ?? observedSettling(judged.flatMap((r) => {
+    const s = r.hasLog ? settlingSampleOf(r) : null;
+    return s ? [s] : [];
+  }));
+  return judged.map((r) => (r.best ? { ...r, best: withQuality(r.best, q, own) } : r));
+}
+
+/** A Best with its qualifier attached (ocvQuality.qualifiedReading), judged after its temperature verdict. */
+function withQuality(b: Best, q: NonNullable<Parameters<typeof buildRests>[0]['quality']>, own: OwnSettling): Best {
+  const src: ReadingSource = b.readingSource ?? (b.kind === 'prediction' ? 'board-65' : 'log');
+  const r = qualifiedReading(b.volts, {
+    source: src,
+    parkedS: b.parkedS ?? null,
+    quietS: b.quietS ?? null,
+    restedS: b.restedS,
+    tempValid: b.tempValid,
+    tempC: b.tempC,
+    voltsCalibrated: q.voltsCalibrated === true,
+    chemistry: q.chemistry,
+    // A reading the log gave is the 10-minute average (restReadings' smoothed()).
+    isEma: src === 'log',
+    own,
+    ...(q.domain ? { domain: q.domain } : {}),
+  });
+  return { ...b, quality: { voltsQ: r.voltsQ, socQ: r.socQ, clockS: r.clockS } };
 }
 
 function buildRestsInner(a: {
@@ -553,21 +676,40 @@ function buildRestsInner(a: {
     boardSeen.add(k);
     board.push(b);
   }
-  // ⚠️ AN ocv_readings ROW IS THE BOARD'S UNLESS PROVED OTHERWISE BY TIME. The
-  // board's readings are copied there too (store.ts records them on sync), so
-  // a row at the same second as a board reading is that reading. A row with
-  // no board twin and the board's own 65-minute or 12-hour rest length came
-  // from a phone that never recorded estimator_state; anything else is the
-  // phone's own live reading. Rows under 65 minutes are the old 30-minute
-  // live rows restedOcvForDisplay already ignores.
+  // ⚠️ AN ocv_readings ROW IS THE BOARD'S ONLY WHEN IT IS PROVED TO BE (plan
+  // B3.1, OCV-10). The board's readings are copied there too (store.ts
+  // records them on sync), so a row at the same second as a board reading is
+  // that reading. A row with no board twin used to be the board's whenever
+  // its rest length was 3900 or 43200 s - and a phone's live row that happened
+  // to land on one of those lengths was then read as the board's measurement.
+  // Now such a row is the board's only when (a) no phone method wrote it
+  // (soc_method) and (b) no phone read the board around it at all - a phone
+  // that never recorded estimator_state. If the board WAS read then and has
+  // no such reading, the row is the phone's own, and its time since the
+  // engine stopped comes from the log. Rows under 65 minutes are the old
+  // 30-minute live rows restedOcvForDisplay already ignores.
+  const readSpans = reads.filter((g) => Number.isFinite(g.first_read) && Number.isFinite(g.last_read));
+  // The end of the look: a day, cut at the end of the row's own parked period when the engine ended it.
+  const lookEnd = (s: StoredOcv) => {
+    const day = s.epoch_s + BOARD_READ_LOOK_S;
+    const own = periods.find((p) => s.epoch_s >= p.startS - 60 && s.epoch_s <= p.rows[p.rows.length - 1].epoch_s + PERIOD_END_SLACK_S);
+    if (!own || !own.endedByEngine) return day;
+    return Math.min(day, own.rows[own.rows.length - 1].epoch_s + PERIOD_END_SLACK_S);
+  };
+  const boardReadAround = (s: StoredOcv) => {
+    const end = lookEnd(s);
+    return readSpans.some((g) => g.last_read >= s.epoch_s - s.rested_s && g.first_read <= end);
+  };
   const phone: StoredOcv[] = [];
   for (const s of a.stored) {
     if (!Number.isFinite(s.volts) || !(s.epoch_s > 0)) continue;
-    if (board.some((b) => Math.abs(b.epoch_s - s.epoch_s) <= SAME_READING_S)) continue;
-    if (Math.abs(s.rested_s - BOARD_65_S) <= 60) {
+    const byPhone = isPhoneSocMethod(s.soc_method);
+    if (!byPhone && board.some((b) => Math.abs(b.epoch_s - s.epoch_s) <= SAME_READING_S)) continue;
+    const boardShaped = !byPhone && !boardReadAround(s);
+    if (boardShaped && Math.abs(s.rested_s - BOARD_65_S) <= 60) {
       board.push({ epoch_s: s.epoch_s, method: null, volts: s.volts, temp_c: s.temp_c, rested_s: s.rested_s,
         v0: null, v1: null, v2: null, extrapolated: null });
-    } else if (Math.abs(s.rested_s - TRUE_REST_S) <= 60) {
+    } else if (boardShaped && Math.abs(s.rested_s - TRUE_REST_S) <= 60) {
       board.push({ epoch_s: s.epoch_s, method: OcvMethod.TrueRested, volts: s.volts, temp_c: s.temp_c,
         rested_s: s.rested_s, v0: null, v1: null, v2: null, extrapolated: null });
     } else if (s.rested_s >= WINDOWS_END_S) {
@@ -752,7 +894,7 @@ function buildRestsInner(a: {
     }
 
     rests.push(finish({
-      id: String(firstS), startS: firstS, engineOff: p.engineOff, endedByEngine: p.endedByEngine, ongoing,
+      id: String(firstS), startS: firstS, engineOff: p.engineOff, stopGapS: p.stopGapS, endedByEngine: p.endedByEngine, ongoing,
       lastLogS: lastS, hasLog: true, rows: p.rows, loads: wakes, readings65, direct, notes,
     }));
   }
@@ -840,13 +982,27 @@ function sameWindows(a: BoardOcv, b: BoardOcv): boolean {
   return Math.abs(a.v0 - b.v0) < 1e-6 && Math.abs(a.v1 - b.v1) < 1e-6 && Math.abs(a.v2 - b.v2) < 1e-6;
 }
 
+/** The "at 12 h" reading the 65-minute one is graded against may be this late after the stop (plan B3.1). */
+export const AT_12H_MAX_LATE_S = 5 * 60;
+
 function finish(r: Omit<Rest, 'best' | 'check'>): Rest {
-  const best = bestOf(r.direct, r.readings65, r.engineOff);
-  // The first 65-minute reading, against what the battery read later: at 12
-  // hours if there is such a reading, else the latest settled one.
+  const best = bestOf(r.direct, r.readings65, r.engineOff, r.hasLog ? r.startS : null);
+  // The first 65-minute reading, against what the battery read later.
+  // ⚠️ AT 12 H AFTER THE STOP FIRST (plan B3.1). The board's own 12-hour
+  // reading arrives 17-22 h after the stop on this car (every wake restarts
+  // its clock) and reads 20-62 mV below the 12-hour voltage, so grading
+  // against it first made every 65-minute reading look tens of mV worse than
+  // it was against the 12-hour target. First choice: the log's reading 12 h
+  // after the stop, after 30 min or more of quiet, taken no later than
+  // 12 h 5 min. Only without one, the board's 12-hour reading (its label
+  // gives its true time since the stop), then any later log reading near
+  // 12 h, then the latest settled one.
   // A board reading that does not line up with its own log is not compared.
   const predicted = r.readings65.find((x) => x.volts != null && x.aligned !== false) ?? null;
-  const twelve = r.direct.find((d) => d.kind === 'board-12h' && (d.parkedS == null || d.parkedS >= TRUE_REST_S - START_SLACK_S))
+  const atTwelve = r.direct.find((d) => d.kind === 'at-12h' && d.parkedS != null && r.engineOff
+    && d.parkedS <= TRUE_REST_S + AT_12H_MAX_LATE_S && (d.quietS ?? 0) >= REST.minSeconds) ?? null;
+  const twelve = atTwelve
+    ?? r.direct.find((d) => d.kind === 'board-12h' && (d.parkedS == null || d.parkedS >= TRUE_REST_S - START_SLACK_S))
     ?? r.direct.find((d) => d.kind === 'at-12h') ?? null;
   const later = twelve ?? newest(r.direct.filter((d) => restedOf(d) >= SETTLED_REST_S && (!predicted || d.atS > predicted.atS)));
   const check = predicted && later && later.atS > predicted.atS
@@ -868,14 +1024,32 @@ export function mainReading65(rest: Rest): Reading65 | null {
 }
 
 /**
- * Whether a direct reading has truly settled: 12 h or more after the engine
- * stopped. Between SETTLED_REST_S (4 h) and 12 h it is what the app counts,
- * but it still reads high - on 26 real rests the voltage was 79-165 mV above
- * its 12-hour value at 4 h (data review 2026-10-20 3.3, 3.7) - and every
- * surface says so with this one test.
+ * Whether a reading's state of charge is qualified Good or Confirmed (plan
+ * B3.1): its socQ, with every rest-clock cap, the settling and beyond-12 h
+ * terms and the voltage gain, reached at least Good. ⚠️ TIME ALONE NO LONGER
+ * DOES IT. This used to be "direct and 12 h after the stop"; at 12 h the
+ * voltage is still falling 5-17 mV/h, and an uncalibrated voltage and the
+ * unresolved beyond-12 h term keep 733a's readings at Rough. A Best with no
+ * `quality` (buildRests called without the chemistry) is not settled.
+ * Below 4 h it is still a 'settling' reading; between 4 h and this, what the
+ * app counts, and every surface says it may read high.
  */
-export function settledFully(b: Pick<Best, 'kind' | 'restedS'>): boolean {
-  return b.kind === 'direct' && (b.restedS ?? 0) >= TRUE_REST_S;
+export function settledFully(b: Pick<Best, 'kind' | 'restedS' | 'quality'>): boolean {
+  const t = b.quality?.socQ.tier;
+  return b.kind === 'direct' && (t === 'good' || t === 'confirmed');
+}
+
+/**
+ * Why a counted ('direct') reading that is not settledFully may read high,
+ * in a few words for a hint: under 12 h it is the clock; past it, the
+ * qualifier's own reason (the voltage keeps falling, or the voltage was
+ * never checked against a meter). Never says "under 12 h" of a reading taken
+ * later than that.
+ */
+export function unsettledHint(b: Pick<Best, 'restedS' | 'quality'>): string {
+  if ((b.restedS ?? 0) < TRUE_REST_S) return 'may read high under 12 h';
+  const why = b.quality?.socQ.reason;
+  return why ? `may read high - ${why}` : 'may read high - not yet qualified';
 }
 
 /** The newest rest that has a reading worth showing, and that reading. */

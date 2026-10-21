@@ -5,9 +5,11 @@ import { useShallow } from 'zustand/react/shallow';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
+import { liveEngineWatch } from '../../state/liveEngine';
+import { phoneCountQualified, stopForReading, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
 import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
-import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
+import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { rinJumpFromFlags, tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
 import { isWeakCrank } from '../../domain/crankQuality';
@@ -21,7 +23,7 @@ import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settledFully, settlingLine } from '../../domain/restReadings';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settledFully, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
@@ -283,22 +285,56 @@ export default function VehicleScreen() {
   // stored fallback - WITH its temperature verdict (plan B1.6): chargeFigure
   // and the methods panel below both read this one object, so neither can
   // convert a stuck temperature the other refuses (B1.6 review round 2).
+  // B3.2: restedS (its settling term) and drivenSince (an engine row is newer) travel with the reading.
+  const drivenAfter = (atS: number) => restSamples.some((r) => r.epoch_s > atS && Number.isFinite(r.volts) && r.volts >= CHARGING_VOLTS);
   const restedForDisplay = settledRest
-    ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS, tempValid: settledRest.best.tempValid }
+    ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS, tempValid: settledRest.best.tempValid,
+        restedS: settledRest.best.restedS ?? null, drivenSince: drivenAfter(settledRest.best.atS) }
     : (() => {
       const r = restedOcvForDisplay(ocv, nowS);
-      return r ? { ...r, tempValid: !judgedInvalidAt(nowS - r.ageS, r.tempC) } : null;
+      if (!r) return null;
+      const atS = nowS - r.ageS;
+      return { ...r, tempValid: !judgedInvalidAt(atS, r.tempC), restedS: ocv.find((o) => o.epoch_s === atS)?.rested_s ?? null, drivenSince: drivenAfter(atS) };
     })();
+  const chargeReading = isLive && telemetry && telemetry.volts != null
+    ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC, tempValid: liveTempOk }
+    : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c, tempValid: liveTempOk } : null;
+  // B3.2: the inputs fleetCharge built (chargeInputsFor) - the engine stop, the board's count, the calibration.
+  // Live, the frames this phone watched cover the time since the log's end, and the board's live count
+  // replaces the logged one when read with its anchor report.
+  const ci = summary?.chargeInputs ?? null;
+  const chargeCal = ci?.cal ?? (device ? { deviceId: device.device_id } : null);
+  const boardIn = isLive ? withLiveBoardSoc(ci?.board, telemetry?.soc ?? null, nowS) : (ci?.board ?? null);
   const charge = chargeFigure({
     socState,
-    reading: isLive && telemetry && telemetry.volts != null
-      ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC, tempValid: liveTempOk }
-      : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c, tempValid: liveTempOk } : null,
+    reading: chargeReading,
     // Plan B1.6: a reading at a temperature that was not measured gives no percentage.
     lastRest: restedForDisplay,
     chemistry: chem,
     nowS,
+    // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
+    battery,
+    cal: chargeCal,
+    stopS: chargeReading ? stopForReading(ci?.stop, chargeReading.epochS, isLive ? liveEngineWatch(deviceId) : null) : null,
+    board: boardIn,
   });
+  // The methods panel's two counts (B3.2 review round 4). The monitor's: its live frame (gated on its
+  // anchor by the firmware since before 0.22), else - only when chargeFigure made it the headline - the
+  // logged count it read. The phone's SOC-7 count: never the legacy fields (D51 keeps those for the alert
+  // path), and no value before its gap has been checked (C5, review round 3), as the gauge.
+  // ⚠️ THE LIVE FRAME ONLY WHEN IT IS THIS VEHICLE'S BOARD (B3.2 review round 5). `telemetry` is the
+  // connected device's frame whichever vehicle this screen shows, and reconnectIfIdle does nothing while
+  // another board is connected: ungated, vehicle B's panel printed board A's count, under B's own band
+  // when B's logged count was the headline, with B's phone row captioned against it. Gated on isLive as
+  // boardIn, chargeReading and the stop are.
+  const boardPanelSoc: number | null = isLive && telemetry?.soc != null ? telemetry.soc
+    : charge.source === 'board' && boardIn?.soc != null ? boardIn.soc : null;
+  const phoneCountRow = chemOk && socState?.count?.anchored
+    ? {
+      pct: socState.count.gapUnverifiedFromS == null ? socState.count.soc * 100 : null,
+      qualified: charge.source === 'phone' ? charge.q : phoneCountQualified(socState, { battery, cal: chargeCal, chem }),
+    }
+    : null;
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const restCurve = currentRest(restSamples);
   const restedMin = restCurve.length ? restCurve[restCurve.length - 1].t : 0;
@@ -683,9 +719,22 @@ export default function VehicleScreen() {
             // g_soc.anchored(), since before 0.22). The app-side fallback was
             // not: an unanchored placeholder printed as the primary "State of
             // charge" directly under a gauge correctly reading '—'.
-            coulombPct: telemetry?.soc != null ? telemetry.soc * 100
-              : (summary.socState?.anchored ? summary.socState.soc * 100 : null),
-            coulombSource: telemetry?.soc != null ? 'device' : summary.socState?.anchored ? 'app' : null,
+            // ⚠️ THE PHONE'S ROW IS THE SOC-7 COUNT, NEVER THE LEGACY FIELDS (B3.2 review). Those keep the
+            // 30-minute pull, any settled seed and the 60 Ah fallback for the alert path only (D51); the
+            // count is what the gauge qualifies, and its row carries the same qualifier.
+            // ⚠️ AND NOT ITS VALUE BEFORE ITS GAP HAS BEEN CHECKED (review round 3): the gauge withholds a connect
+            // count until recheckCountGap has looked at the log of the gap (C5), so this row does too.
+            // ⚠️ BOTH COUNTS, NEVER ONE INSTEAD OF THE OTHER (B3.2 review round 4; B3.2 Risk line, section 1
+            // rule 2). The monitor's row is its live count (this vehicle's board only, review round 5), or -
+            // otherwise - the logged count chargeFigure made the headline; the phone's SOC-7 count goes under it
+            // as its own row with its own qualifier.
+            coulombPct: boardPanelSoc != null ? boardPanelSoc * 100 : phoneCountRow ? phoneCountRow.pct : null,
+            coulombSource: boardPanelSoc != null ? 'device' : phoneCountRow ? 'app' : null,
+            coulombQualified: boardPanelSoc != null
+              ? (charge.source === 'board' ? charge.q : withheldCharge(charge.boardRefused ?? 'the monitor\'s count has no band on this screen'))
+              : phoneCountRow ? phoneCountRow.qualified : null,
+            phoneCount: boardPanelSoc != null ? phoneCountRow : null,
+            restedOcvRestedS: restedForDisplay?.restedS ?? null,
             // ⚠️ THE NEWEST SETTLED READING, NOT ocv[ocv.length - 1] - which on a
             // DESC list is the OLDEST row in the window (W1-070).
             restedOcv: restedForDisplay?.volts ?? null,
@@ -695,8 +744,10 @@ export default function VehicleScreen() {
             // printed "88.4 %" from one while the gauge withheld it.
             restedOcvTempValid: restedForDisplay?.tempValid === true,
             restedOcvAgeS: restedForDisplay?.ageS ?? null,
-            liveVolts: telemetry?.volts ?? null,
-            liveTempC: telemetry?.tempC ?? null,
+            // ⚠️ THIS VEHICLE'S BOARD ONLY (B3.2 review round 5 note, a leak older than B3.2): ungated, the
+            // terminal row converted another connected board's voltage with this vehicle's temperature verdict.
+            liveVolts: isLive ? telemetry?.volts ?? null : null,
+            liveTempC: isLive ? telemetry?.tempC ?? null : null,
             liveTempValid: liveTempOk,
             chemistry: chem,
           })}
@@ -779,8 +830,8 @@ export default function VehicleScreen() {
         {restCurve.length >= 20 ? (
           <MethodComparison
             title="Open-circuit voltage"
-            methods={ocvMethods(restCurve)}
-            hint={`All six predict the same thing — the rested voltage at 12 hours, corrected to 25 °C — from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. They are directly comparable, and the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+            methods={ocvMethods(restCurve, { ongoing: true })}
+            hint={`Each predicts the voltage 12 hours after the engine stopped - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
           />
         ) : null}
 
@@ -841,7 +892,7 @@ export default function VehicleScreen() {
                       hint={settling ? 'not yet - it reads high until it settles'
                         : implied == null ? (chemOk ? shownRest.best.pctWithheld ?? 'temperature not measured' : 'chemistry unknown')
                         : shownRest.best.kind === 'direct' && !settledFully(shownRest.best)
-                          ? 'charge from voltage (BCI curve) - may read high under 12 h'
+                          ? `charge from voltage (BCI curve) - ${unsettledHint(shownRest.best)}`
                           : 'charge, from voltage alone (BCI curve)'}
                     />
                   );
@@ -851,7 +902,7 @@ export default function VehicleScreen() {
                   value={shownRest.best.restedS != null ? hoursText(shownRest.best.restedS).replace(' h', '') : '—'}
                   unit={shownRest.best.restedS != null ? 'h' : undefined}
                   hint={settledFully(shownRest.best) ? 'settled (12 h+)'
-                    : shownRest.best.kind === 'direct' ? 'under 12 h - may read high'
+                    : shownRest.best.kind === 'direct' ? unsettledHint(shownRest.best)
                     : shownRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
                 />
               </Row>

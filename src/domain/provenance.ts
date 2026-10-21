@@ -25,7 +25,8 @@
  * (no measurement behind it; listed as UNVALIDATED).
  */
 import { Chemistry } from '../device/contract';
-import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohEstimation';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohReference';
+import { PARASITIC_ELEVATED_A } from './parasiticThresholds';
 
 export type ProvenanceKind = 'datasheet' | 'datasheet-typical' | 'literature' | 'cdr' | 'design' | 'data-fit' | 'assumption';
 /** Kinds with no bound or measurement behind them: the batch report's "unvalidated" list. */
@@ -246,6 +247,12 @@ export const OFFSET_FITS = {
 
 /** Self-current, amps: one-sided (the count reads high) until measured; ± once measured. */
 export const SELF_CURRENT_A = { unmeasured: 0.030, measured: 0.003 } as const;
+/**
+ * C5 (B3.2): the worst-case parked draw over a disconnected gap the phone did
+ * not count, A, one-sided (the count may read high by this x the gap). It IS
+ * PARASITIC_ELEVATED_A, the elevated-draw line, by C5's own words.
+ */
+export const UNOBSERVED_GAP_DRAW_A = PARASITIC_ELEVATED_A;
 /** Current gain, fraction of throughput. 2 % only once SHUNT_VERIFIED. */
 export const CURRENT_GAIN = { unverified: 0.03, verified: 0.02 } as const;
 /** Charge efficiency, fraction of charge Ah. */
@@ -281,6 +288,23 @@ export const HEALTH_TEMP_CURVE_FRACTION = 0.024;
  * The 0.5 is an ASSUMPTION (C11).
  */
 export const COLD_CURVE = { checkedMinC: 21, factor: 0.5 } as const;
+/**
+ * D53 (B3.3): the state-of-charge effect on a crank resistance read below the
+ * 70 % gate, an ASSUMPTION: R(s) = R x (1 + g x max(0, knee - s)), g up to
+ * 0.45 (B2.3's synthetic model: 0.3 +/- 50 %), knee 0.8; about 1.17x at 25 %.
+ * The provisional health read below the gate is therefore biased LOW, and the
+ * term sits on its high side.
+ */
+export const SOC_R_EFFECT = { gainMax: 0.45, kneeSoc: 0.8 } as const;
+/**
+ * B3.3 (review round 2): a start within 8 h of a drive reads a LOWER
+ * resistance than one after a soak, so a health read from restarts reads
+ * HIGH. Soaked (6 h+) against warm (< 1 h) starts on 733a: +4.57 % mean raw R
+ * (16 vs 26 scorable cranks, crank.soakedVsWarm; IN-SAMPLE, one battery). A
+ * one-sided term on the LOW side of any health figure whose median holds a
+ * restart: v x (1 - 1/(1 + RESTART_R_BIAS)).
+ */
+export const RESTART_R_BIAS = 0.0457;
 /** Rank interval of the median: two-sided alpha per side, and the smallest n given a range. */
 export const MEDIAN_INTERVAL = { alphaPerSide: 0.025, minN: 3 } as const;
 
@@ -329,9 +353,12 @@ export const PROVENANCE_IDS = [
   'ocv-table-flooded', 'ocv-table-efb', 'ocv-table-agm', 'ocv-table-gel', 'ocv-band',
   'offset-csa-max', 'offset-adc-max', 'offset-drift-field', 'offset-drift-envelope',
   'offset-zeroed-floor', 'offset-itc-residual',
-  'self-current', 'current-gain', 'charge-eff', 'capacity', 'capacity-cold',
+  'self-current', 'current-gain', 'charge-eff', 'capacity', 'capacity-cold', 'unobserved-gap',
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
+  'soc-r-effect', 'restart-r-bias',
+  // B3.1: the comparison rows' method errors (ocvQuality.ts).
+  'cdr-method-error', 'fit-method-error',
 ] as const;
 export type ProvenanceId = typeof PROVENANCE_IDS[number];
 
@@ -453,6 +480,11 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     citation: '0.5 x (1 - capacityFactor(T_min)) x |ΔSoC|, capacityFactor from the firmware Soc.h seed curve (CAPACITY_FACTOR_KNOTS: 0.60 / 0.80 / 1.00 / 1.02 at -20 / 0 / 25 / 40 °C; published discharge curves, not measured here). C7: an invalid temperature uses capacityFactor(-20 °C).',
     remedy: 'Winter data with a battery-case probe.', date: DATE,
   },
+  'unobserved-gap': {
+    value: UNOBSERVED_GAP_DRAW_A, unit: 'A (one-sided, x hours unobserved)', kind: 'assumption',
+    citation: 'C5 (plan 14.1): the phone counter never counts while disconnected (db/index.ts loadSocState). A gap is admitted only when the log synced on reconnect shows no row at 13.2 V or above, no |I| >= 0.5 A and no crank inside it; even then the battery may have been drawn down at up to PARASITIC_ELEVATED_A (0.150 A, parasiticThresholds.ts, the elevated-draw line) for the whole gap, so the count may read HIGH by that much. One-sided low; the offset band over the gap is added beside it (temperature taken as invalid).',
+    remedy: 'Keep the phone connected while parked, or flash firmware 0.34.0+ so the board\'s own count (which never stops) is the headline.', date: DATE,
+  },
   'soh-precision': {
     value: MEDIAN_INTERVAL, unit: 'rank interval', kind: 'literature',
     citation: 'Distribution-free order-statistic interval for the median (binomial, p = 0.5): the largest k with P(Bin(n, 0.5) < k) <= 0.025; n = 10 gives x(2)..x(9), 97.9 % (SOH-8). Lower bound ranked on r25(1 - u), upper on r25(1 + u).',
@@ -465,8 +497,8 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'temp-curve': {
     value: HEALTH_TEMP_CURVE_FRACTION, unit: 'fraction of health', kind: 'data-fit',
-    citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks, 2.0-2.4 % on 15 starts after 8 h of rest; ±2.4 % of the value (plan 4.5).',
-    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.cvPlanAdmitted', validated: SOH_BOX,
+    citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks (plan B2.2 gate), 2.42 % on the plan\'s 15 starts after 8 h of rest and 2.48 % on the 14 compliant ones (B2.2); ±2.4 % of the value (plan 4.5). Net of the back-to-back repeat term the CV is the curve-plus-condition residual: sqrt(2.477^2 - 0.988^2) = 2.27 % on the 68, under 2.4 % (B3.3, __tests__/backtest/derivations.backtest.test.ts, soh.tempCurveResidual; in-sample for 733a).',
+    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'soh.tempCurveResidual', validated: SOH_BOX,
     remedy: 'Winter cranks to check the CDR temperature curve.', date: DATE,
   },
   'cold-curve': {
@@ -481,13 +513,24 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'r-repeat': {
     value: CRANK_R_SIGMA.repeat, unit: 'fraction (1 sigma)', kind: 'data-fit',
-    citation: 'Back-to-back repeatability on 17 pairs: median 1.16 %, worst 3.3 %; sigma 1.22 % (plan 4.5).',
+    citation: 'Back-to-back repeatability on 17 pairs: median 1.16 %, worst 3.3 %; sigma 1.22 % (plan 4.5; median / (0.6745 x sqrt 2) = 1.212 %). The 17 include 4 pairs B2.2 refuses (#15-18 in the 0.28/0.29 ambiguity window, #93-94 in the provisional GROUND_TEST window); the 13 compliant pairs give sigma 0.988 % (median 0.94 %), under 1.22 % (B3.3, crank.repeatMedian).',
     n: 17, fixture: `${DATASET} crank_events.json`, metric: 'crank.repeatPlanMedian', validated: SOH_BOX, date: DATE,
   },
   'r25-condition': {
     value: CRANK_R_SIGMA.condition, unit: 'fraction (1 sigma)', kind: 'data-fit',
     citation: 'Crank-condition scatter, sigma 2.36 % (plan 4.5, SoH domain design). The original derivation file was not located in the job artifacts (B1.5). Re-checked in-sample (__tests__/backtest/derivations.backtest.test.ts, crank.conditionSigma): sqrt(CDR CV^2 - sigma_repeat^2) on the 68 admitted 733a cranks, sigma_repeat from the 13 compliant back-to-back pairs (median / (0.6745 x sqrt 2)), is 2.27 %, under 2.36 %: the constant is not below the scatter it stands for.',
     n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.conditionSigma', validated: SOH_BOX, date: DATE,
+  },
+  'soc-r-effect': {
+    value: SOC_R_EFFECT, unit: 'R gain per unit of charge below the knee', kind: 'assumption',
+    citation: 'D53 / C18: a below-gate provisional health is biased low by the charge effect on R. No measurement on this project; B2.3\'s synthetic model R(s) = R(1 + g max(0, 0.8 - s)), g = 0.3 +/- 50 % (about 1.17x at 25 %), upper edge 0.45. One-sided, on the high side; unresolved.',
+    remedy: 'Charge the battery fully and re-test after 8 h of rest.', date: DATE,
+  },
+  'restart-r-bias': {
+    value: RESTART_R_BIAS, unit: 'fraction of R (soaked over warm, minus 1)', kind: 'data-fit',
+    citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v x (1 - 1/1.0457): one-sided, on the low side (B3.3 review round 2).',
+    n: 42, fixture: `${DATASET} crank_events.json`, metric: 'crank.soakedVsWarm', validated: SOH_BOX,
+    remedy: 'Let the car sit 8 h or more before the start that is read.', date: DATE,
   },
   'eol-trend': {
     value: EOL_RATIO, unit: 'hi/lo ratio', kind: 'design',
@@ -499,6 +542,18 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     citation: '6-hour EMA-slope projection: 8.7 mV RMS [5.6-11.4], bias -5.4 mV, n = 10 (DATA_REVIEW / study).',
     n: 10, fixture: `${DATASET} rests.json`, metric: 'ocv.projectionRms', validated: OCV_BOX,
     remedy: 'Wait for the measured 12-hour reading.', date: DATE,
+  },
+  'cdr-method-error': {
+    value: 0.131, unit: 'V (one-sided, reads high)', kind: 'data-fit',
+    citation: 'B3.1: the CDR three-window formula against the C20 12-hour truth on 733a\'s primary rests: +130.3 mV on #78 (raw, the only raw answer), +90.7 / +103.7 mV on #50 / #78 at 25 °C. The worst observed, rounded up to 131 mV (ocvQuality.CDR_METHOD_ERROR_V). Three answers: the cap single-observation keeps the row Rough.',
+    n: 3, fixture: 'backtest/441d644f733a_20260929_20261020', metric: 'ocv.cdrMethodErrorMax', validated: OCV_BOX,
+    remedy: 'Wait for the measured 12-hour reading.', date: '2026-10-21',
+  },
+  'fit-method-error': {
+    value: 'ocvQuality.FIT_METHOD_ERROR_MV', unit: 'mV by hours of data (one-sided, reads high)', kind: 'data-fit',
+    citation: 'B3.1: 1.25 x max(fit - V12 at 25 °C) for the power-law, stretched and single-exponential fits at 65 min, 2, 4, 6, 8, 10 and 11 h of data, on the 10 733a primary rests with a C20 25 °C truth (B2.1\'s fit cells), rounded up; the single exponential\'s small negative errors give a 1-3 mV upper side.',
+    n: 10, fixture: 'backtest/441d644f733a_20260929_20261020', metric: 'ocv.fitMethodErrorMax', validated: OCV_BOX,
+    remedy: 'Wait for the measured 12-hour reading.', date: '2026-10-21',
   },
 };
 

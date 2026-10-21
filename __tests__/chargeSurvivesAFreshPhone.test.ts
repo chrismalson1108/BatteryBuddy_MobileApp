@@ -111,15 +111,32 @@ describe('the fleet list is the surface that was missing this', () => {
     // crank-anchor read between the anchor and the guard.
     // RE-ANCHORED (data review 2026-10-20): the headline's crank read is now
     // wrapped in markFrozenTemps, so the anchor is the listCranks call inside it.
-    const fleet = src.slice(src.indexOf('await DB.listCranks(device.device_id, HEADLINE_CRANK_WINDOW'));
-    const block = fleet.slice(0, 6000);
-    expect(block).toMatch(/if \(!socState\)/);
+    // RE-ANCHORED (B3.3): fleetHealth no longer reads the newest 30 cranks
+    // (the headline is the battery's cranks of the last 45 days), so the
+    // anchor is the stored-row read it has always made, and the window grew
+    // with the crank marking B3.3 added between it and the seed (8000).
+    // MERGED (B3.2 onto B3.3): the guard itself is no longer within 8000 of
+    // this read, because B3.2's charge block (persisted SOC-7 count and its
+    // gap re-check) sits between them; it is pinned below inside that block,
+    // within 6000 of the block's own first read, which is tighter.
+    const fleet = src.slice(src.indexOf('const ocv = await DB.listOcv(device.device_id, 0, 50);'));
+    expect(fleet.length).toBeGreaterThan(0);
+    expect(src.indexOf('const ocv = await DB.listOcv(device.device_id, 0, 50);')).toBeGreaterThanOrEqual(0);
+    const block = fleet.slice(0, 8000);
     expect(block).toMatch(/DB\.listOcv/);
+    // RE-ANCHORED (B3.2): the charge block now reads the persisted state with
+    // its SOC-7 count and re-judges it on the gap's log before the seed
+    // (fleetCharge.ts). The guard and the shared seed helper are checked
+    // within the same 6000 characters of that read, which starts the block.
+    const charge = src.slice(src.indexOf('const persisted = await loadPersistedSocState(device.device_id)'));
+    expect(src.indexOf('const persisted = await loadPersistedSocState(device.device_id)')).toBeGreaterThanOrEqual(0);
+    const chargeBlock = charge.slice(0, 6000);
+    expect(chargeBlock).toMatch(/if \(!socState\)/);
     // ⚠️ RE-PINNED (lead amendment B15): the inline MAX_OCV_SEED_AGE_S guard
     // and socStateFromOcv call moved into seedSocFromOcv, the ONE guarded seed
     // both call sites share (appB:APP-SOC, W1-071). The guard did not weaken;
     // it is now where connectTo cannot miss it.
-    expect(block).toMatch(/seedSocFromOcv/);
+    expect(chargeBlock).toMatch(/seedSocFromOcv/);
   });
 
   test('[source-text] and connectTo seeds through the same guard, not an unbounded one', () => {
@@ -135,7 +152,13 @@ describe('the fleet list is the surface that was missing this', () => {
     // became `const seeded = pickSocSeed(...)`, downstream of a new live-BLE
     // seed attempt. `const persisted = await DB.loadSocState` still precedes
     // everything this test cares about and is unique in the file.
-    const connect = src.slice(src.indexOf('const persisted = await DB.loadSocState'));
+    // RE-ANCHORED (B3.2): the persisted state is now read with its SOC-7 count
+    // (socPersist.loadPersistedSocState) and freshened (C5) before the seed
+    // attempts; `const persisted = freshenLoadedSocState(` is the new unique
+    // anchor, and it still precedes everything this test cares about.
+    const at = src.indexOf('const persisted = freshenLoadedSocState(');
+    expect(at).toBeGreaterThan(0);
+    const connect = src.slice(at);
     expect(connect.slice(0, 4000)).toMatch(/seedSocFromOcv/);
   });
 });
@@ -573,6 +596,39 @@ describe('connecting wires the live seed in without regressing the existing seed
     expect(s.secondsSinceAnchor).toBeGreaterThanOrEqual(3600);
     expect(s.secondsSinceAnchor).toBeLessThan(3600 + 60);
     expect(Math.round(s.soc * 100)).toBeGreaterThanOrEqual(95);
+  });
+
+  test('B3.2: the first quiet frame after a 43200 s live seed is NOT Confirmed, and does not re-anchor the count (the untested gap the study found)', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    // The board's log of the hour since its reading, parked and quiet, a working sensor (one LSB a step): the
+    // gap the seed rests on is covered and shows no use (C5), so the count survives the first sync's recheck.
+    const samples = Array.from({ length: 61 }, (_, i) => ({
+      epochS: now - 3600 + 60 * i, volts: 12.72, amps: 0, tempC: 25 + (i % 2) * 0.0625, soc: 0.95, flags: 0,
+    }));
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', samples: samples as never }));
+    fake.rawState = fakeRawState({
+      reboots: 7, tripChgAs: 3, lastOcvEpoch: now - 3600, lastOcvVolts: 12.72, lastOcvTempC: 25, lastOcvRestedS: 43200,
+    });
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    const seeded = h.useApp.getState().liveSoc;
+    expect(seeded.count.anchored).toBe(true);
+    expect(seeded.count.anchorKind).toBe('seed12h');
+    expect(seeded.count.quietS).toBe(0);
+    // A quiet frame: the legacy fields carry the seed's 43200 s of rest (D51), the count does not.
+    await h.useApp.getState().refreshFleet();
+    jest.setSystemTime(Date.now() + 10_000);
+    fake.emitTelemetry({ amps: -0.05, volts: 12.72, tempC: 25, flags: 0 });
+    const s = h.useApp.getState().liveSoc;
+    expect(s.restedSeconds).toBeGreaterThan(43200);
+    expect(s.count.anchorKind).toBe('seed12h');
+    expect(s.count.quietS).toBeLessThan(60);
+    const { chargeFigure } = require('../src/domain/socEstimation');
+    const f = chargeFigure({ socState: s, reading: null, lastRest: null, chemistry: 0, nowS: Math.floor(Date.now() / 1000), battery: { rated_ah: 50, rated_cca: 640 } });
+    expect(f.q.tier).not.toBe('confirmed');
+    expect(f.label).not.toBe('Confirmed');
   });
 
   test('a stale persisted local anchor defers to a fresher live board read on reconnect', async () => {

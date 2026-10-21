@@ -76,9 +76,9 @@ describe('the divergence is real, and is the reason both are shown', () => {
 });
 
 describe('tempMethods', () => {
-  test('returns all three rows in milliohms', () => {
-    const rows = tempMethods({ r0Raw: 0.0062, tempC: 38 });
-    expect(rows.map((r) => r.id)).toEqual(['temp-arrhenius', 'temp-cdr', 'temp-none']);
+  test('returns the four rows in milliohms, CDR first (B3.3: plus the lagged-temperature estimate)', () => {
+    const rows = tempMethods({ r0Raw: 0.0062, tempC: 38, lagTempC: 33 });
+    expect(rows.map((r) => r.id)).toEqual(['temp-cdr', 'temp-arrhenius', 'temp-none', 'temp-lag3h']);
     expect(rows.every((r) => r.unit === 'mohm')).toBe(true);
     expect(rows.every((r) => r.value != null)).toBe(true);
   });
@@ -95,10 +95,20 @@ describe('tempMethods', () => {
     expect(rows.every((r) => r.value === null)).toBe(true);
   });
 
-  test('neither curve is labelled correct — Arrhenius leads only as the default', () => {
+  test('CDR is primary, citing the data; Arrhenius is labelled rejected and stays visible (SOH-6, D14)', () => {
+    // ⚠️ RE-PINNED DELIBERATELY (B3.3): this pin read "Arrhenius leads only as
+    // the default". On 733a's 68 admitted starts the CDR curve scatters 2.48 %
+    // against 13.65 % for Arrhenius, and 2.42 % against 11.51 % on the 15
+    // rested starts (B2.2, __tests__/backtest/cranks.backtest.test.ts): the
+    // data reject Arrhenius, so the CDR row leads and Arrhenius says why not.
     const rows = tempMethods({ r0Raw: 0.0062, tempC: 38 });
     expect(rows.filter((r) => r.primary)).toHaveLength(1);
-    expect(rows.find((r) => r.primary)!.id).toBe('temp-arrhenius');
+    expect(rows.find((r) => r.primary)!.id).toBe('temp-cdr');
+    const arr = rows.find((r) => r.id === 'temp-arrhenius')!;
+    expect(arr.label).toMatch(/rejected/);
+    expect(arr.caveat).toMatch(/13\.7 % against 2\.5 %/);
+    expect(arr.caveat).toMatch(/11\.5 % against 2\.4 %/);
+    expect(arr.value).not.toBeNull();
     // Both must state where they come from, or the screen is three numbers
     // that look like disagreement rather than three answers to one question.
     expect(rows.find((r) => r.id === 'temp-cdr')!.basis).toMatch(/Critical Design Review/);
@@ -111,9 +121,12 @@ describe('tempMethods', () => {
     // model. computeSoh's factor and the SOH panel say so; these rows did not,
     // so a reader comparing them had no way to know the INPUT was the weak
     // link rather than the curve. Before this change no row mentioned it.
-    const rows = tempMethods({ r0Raw: 0.0062, tempC: 38 });
+    const rows = tempMethods({ r0Raw: 0.0062, tempC: 38 }).filter((r) => r.id !== 'temp-lag3h');
     expect(rows).toHaveLength(3);
     for (const r of rows) expect(`${r.basis} ${r.caveat}`).toMatch(/engine-bay air/);
+    // B3.3: the stale "~40 min lag" is gone; the board follows the air within minutes, the battery lags by hours.
+    for (const r of rows) expect(`${r.basis} ${r.caveat}`).not.toMatch(/40 min/);
+    expect(rows.find((r) => r.id === 'temp-cdr')!.caveat).toMatch(/follows engine-bay air within minutes; the battery lags by hours/);
     expect(rows.find((r) => r.id === 'temp-arrhenius')!.caveat).toMatch(/not electrolyte/);
     expect(rows.find((r) => r.id === 'temp-cdr')!.caveat).toMatch(/not electrolyte/);
   });
@@ -146,5 +159,34 @@ describe('sohMethods carries both normalisations', () => {
     const rows = sohMethods({ r0At25: 0.006, ratedCca: 600, measuredCca: null });
     expect(rows.find((r) => r.id === 'r0-endpoint')!.value).toBeNull();
     expect(rows.find((r) => r.id === 'r0-endpoint-arrhenius')!.value).toBeCloseTo(63, 0);
+  });
+});
+
+describe('TEM-9: R25 on the lagged board temperature is a labelled, non-primary estimate (B3.3)', () => {
+  test('its label and caption, and it never leads', () => {
+    const rows = tempMethods({ r0Raw: 0.0062, tempC: 38, lagTempC: 32 });
+    const lag = rows.find((r) => r.id === 'temp-lag3h')!;
+    expect(lag.label).toBe('R25 on lagged board temperature (3 h), estimate');
+    expect(lag.caveat).toMatch(/unvalidated against a battery-case sensor/i);
+    expect(lag.primary).toBeUndefined();
+    expect(lag.value).toBeCloseTo(resistanceAt25C_Cdr(0.0062, 32) * 1000, 9);
+  });
+  test('no lagged temperature (refused by B3.5, or not passed): no value, never the board reading', () => {
+    expect(tempMethods({ r0Raw: 0.0062, tempC: 38 }).find((r) => r.id === 'temp-lag3h')!.value).toBeNull();
+    expect(tempMethods({ r0Raw: 0.0062, tempC: 38, lagTempC: null }).find((r) => r.id === 'temp-lag3h')!.value).toBeNull();
+  });
+  test('[source] the headline path does not import the lagged estimate (computeSoh never sees it)', () => {
+    const fs = require('fs');
+    for (const f of ['src/domain/sohEstimation.ts', 'src/state/fleetHealth.ts', 'src/domain/wearTrend.ts']) {
+      expect([f, /batteryTemp/.test(fs.readFileSync(require.resolve(`../${f}`), 'utf8'))]).toEqual([f, false]);
+    }
+  });
+});
+
+describe('the Arrhenius rows in sohMethods carry the same rejected label (SOH-6)', () => {
+  test('r0-endpoint-arrhenius', () => {
+    const r = sohMethods({ r0At25: 0.006, r0At25Cdr: 0.005, ratedCca: 600, measuredCca: null }).find((x) => x.id === 'r0-endpoint-arrhenius')!;
+    expect(r.label).toMatch(/Arrhenius \(beta 1500 K\) - rejected by this battery's data/);
+    expect(r.caveat).toMatch(/13\.7 %/);
   });
 });

@@ -7,8 +7,11 @@
 import { resistanceTrendPoints } from '../src/domain/estimation';
 
 // vRest - vMin = 4.2 V over 600 A = 7.000 mOhm unless overridden.
+// B3.3 (SOH-14): the chart plots measurement-grade cranks as CDR R25, so each
+// crank carries a temperature; at 25 °C the CDR factor is 1 and every value
+// below is unchanged. A crank without one is refused (no-temperature).
 const crank = (epochS: number | null, over: Record<string, unknown> = {}) => ({
-  epochS, vRest: 12.6, vMin: 8.4, iPeak: -600, iAtVmin: -600, rInt: 0.007, flags: 0, ...over,
+  epochS, vRest: 12.6, vMin: 8.4, iPeak: -600, iAtVmin: -600, rInt: 0.007, flags: 0, tempC: 25, ...over,
 }) as any;
 
 describe('resistanceTrendPoints', () => {
@@ -45,6 +48,15 @@ describe('resistanceTrendPoints', () => {
     expect(resistanceTrendPoints([crank(1, { flags: 1 })])).toEqual([]);                  // CURRENT_CLIPPED
     expect(resistanceTrendPoints([crank(1, { iAtVmin: undefined, iPeak: 600 })])).toEqual([]); // v1 record, wrong sign
     expect(resistanceTrendPoints([crank(1, { flags: 0x44 })])).toHaveLength(1);           // SAMPLES_LOST | TEMP_VALID still count
+  });
+
+  test('B3.3 (SOH-14): a crank the health gate refuses is not plotted - no temperature, too cold, below the gate', () => {
+    expect(resistanceTrendPoints([crank(1, { tempC: null })])).toEqual([]);
+    expect(resistanceTrendPoints([crank(1, { tempC: -2 })])).toEqual([]);
+    expect(resistanceTrendPoints([crank(1, { vRest: 12.05, vMin: 7.85 })])).toEqual([]);
+    expect(resistanceTrendPoints([crank(1, { flags: 8 })])).toEqual([]);                  // REST_UNCERTAIN
+    const [p] = resistanceTrendPoints([crank(1, { tempC: 10 })]);
+    expect(p.u).toBeGreaterThan(0);                                                        // cold-curve width below 21 °C
   });
 
   test('a history of nothing but invalid cranks draws nothing, not a line at 0', () => {

@@ -19,8 +19,8 @@ import * as path from 'path';
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import {
-  CDR_RAW_FIRST_STEP_NOTE, CDR_REFUSAL_TEXT, MEASURED_12H_BASIS, POWER_LAW_CAVEAT, STRETCHED_HIGH_TEXT,
-  cdrRefusalText, ocvEstimates, powerLaw, singleExponential, stretched, type CdrRefusal, type RestPoint,
+  CDR_RAW_FIRST_STEP_NOTE, CDR_REFUSAL_TEXT, MEASURED_12H_BASIS, MEASURED_12H_CAVEAT, POWER_LAW_CAVEAT, STRETCHED_HIGH_TEXT,
+  cdrRefusalText, ocvEstimates, powerLaw, restPointsFrom, singleExponential, stretched, type CdrRefusal, type RestPoint,
 } from '../src/domain/ocvFit';
 import { REST_65MIN_CAVEAT, ocvMethods, restVoltageMethods } from '../src/domain/methods';
 import { MethodComparison } from '../src/ui/MethodComparison';
@@ -86,7 +86,10 @@ describe('2. the replacement texts (plan B1.7 items 1-7)', () => {
   const by = (id: string) => ocvEstimates(relaxing(800)).find((e) => e.id === id)!;
 
   it('item 1: the 65-minute row carries the data review\'s ranges, with or without a reading', () => {
-    expect(REST_65MIN_CAVEAT).toBe('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h later, 42-116 mV above 8 h and 75-186 mV above 12 h (10 rests, data review 2026-10-20).');
+    // B1.7 review item b (B3.1): the comparison is 4 / 8 / 12 h after the quiet stretch began, not "4 h later"
+    // than the 65-minute reading; and the basis no longer repeats "Taken once, at 65 minutes."
+    expect(REST_65MIN_CAVEAT).toBe('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
+    expect(restVoltageMethods(null, null)[0].basis).not.toContain('Taken once');
     for (const m of [restVoltageMethods(null, null), restVoltageMethods({ volts: 12.6, source: 'log', verdict: { kind: 'settled' } } as any, null)]) {
       expect(m.find((x) => x.id === 'rest-65min')!.caveat).toBe(REST_65MIN_CAVEAT);
     }
@@ -98,7 +101,7 @@ describe('2. the replacement texts (plan B1.7 items 1-7)', () => {
   });
 
   it('item 3: the power-law caveat', () => {
-    expect(POWER_LAW_CAVEAT).toBe('Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (12 rests, one car). Its infinite-time value is not meaningful - a power law never settles.');
+    expect(POWER_LAW_CAVEAT).toBe('Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (10 rests, one car). Its infinite-time value is not meaningful - a power law never settles.');
     expect(by('power-25c').caveat).toBe(POWER_LAW_CAVEAT);
     // ocvMethods appends the fit residual and nothing else.
     expect(ocvMethods(relaxing(800)).find((m) => m.id === 'power-25c')!.caveat).toMatch(/^Fits the first hours closely, .* never settles\. Fit residual \d+\.\d\d mV\.$/);
@@ -109,17 +112,27 @@ describe('2. the replacement texts (plan B1.7 items 1-7)', () => {
     expect(by('stretched-25c').caveat).toBe(`Fits nearly as well as the power law and does settle, so its asymptote is meaningful where the power law’s is not. ${STRETCHED_HIGH_TEXT}`);
   });
 
-  it('item 5: the measured-12h basis says the voltage is still falling, and how the row is computed today', () => {
-    expect(MEASURED_12H_BASIS).toBe('The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then. Shown here as the mean of every reading from 12 h on, at 25 °C, so after a longer park it reads lower.');
+  it('item 5 (restated by B3.1 OCV-3): both truth rows say what they are - the quiet 12-hour reading, not the settled OCV', () => {
+    expect(MEASURED_12H_BASIS).toBe('The quiet terminal voltage 12 h after the engine stopped (median of the readings within 5 minutes). Not the settled OCV: on this car it was still falling 5-17 mV/h at 12 h and fell another 14-71 mV by 24 h (3 rests).');
     expect(by('measured-12h').basis).toBe(MEASURED_12H_BASIS);
+    expect(by('measured-12h-25c').basis).toBe(MEASURED_12H_BASIS);
+    // B1.7 review item c: no longer "the ground truth every method above is trying to predict".
+    for (const id of ['measured-12h', 'measured-12h-25c']) expect(by(id).caveat).not.toMatch(/ground truth/i);
+    expect(MEASURED_12H_CAVEAT).toContain('The yardstick the rows above are compared with');
+    // B1.7 review item e: never the average fall after 12 h passed off as the slope at 12 h.
+    expect(MEASURED_12H_BASIS).not.toContain('2-10 mV/h');
   });
 
-  it('item 6: only the raw CDR row\'s first-step refusal gains the settled-branch note', () => {
+  it('item 6: only the raw CDR row gains the settled-branch note, and only where the board\'s settled branch holds', () => {
     expect(CDR_RAW_FIRST_STEP_NOTE).toBe("(the board's own settled branch may still publish V2 here - see the 65-minute row)");
-    expect(cdrRefusalText('first-step', true)).toBe(`${CDR_REFUSAL_TEXT['first-step']} ${CDR_RAW_FIRST_STEP_NOTE}`);
-    expect(cdrRefusalText('first-step', false)).toBe(CDR_REFUSAL_TEXT['first-step']);
+    // B1.7 review item a (B3.1): keyed on the firmware's settled condition from the raw windows, not on the label.
+    const settledWindows = [12.300, 12.297, 12.296].map((v, i) => ({ fromMin: [5, 25, 45][i], toMin: [25, 45, 65][i], volts: v, n: 5 }));
+    expect(cdrRefusalText('first-step', true, settledWindows)).toBe(`${CDR_REFUSAL_TEXT['first-step']} ${CDR_RAW_FIRST_STEP_NOTE}`);
+    expect(cdrRefusalText('first-step', false, settledWindows)).toBe(CDR_REFUSAL_TEXT['first-step']);
+    expect(cdrRefusalText('first-step', true)).toBe(CDR_REFUSAL_TEXT['first-step']);
+    const turning = [12.300, 12.297, 12.299].map((v, i) => ({ ...settledWindows[i], volts: v }));
     for (const r of Object.keys(CDR_REFUSAL_TEXT) as CdrRefusal[]) {
-      if (r !== 'first-step') expect(cdrRefusalText(r, true)).toBe(CDR_REFUSAL_TEXT[r]);
+      expect(cdrRefusalText(r, true, turning)).toBe(CDR_REFUSAL_TEXT[r]);
     }
   });
 
@@ -127,7 +140,8 @@ describe('2. the replacement texts (plan B1.7 items 1-7)', () => {
     // Windows 12.300 / 12.297 / 12.296: a 3 mV first step, refused by the app's
     // first-step gate on both rows (ocvCdrWorkings.test.tsx's case).
     const lvl = (m: number) => (m < 25 ? 12.300 : m < 45 ? 12.297 : 12.296);
-    const rest: RestPoint[] = Array.from({ length: 71 }, (_, i) => ({ t: i, volts: lvl(i), tempC: null }));
+    // A measured 25 °C on every reading: since B3.1 a 25 °C row with no measured temperature has no windows at all.
+    const rest: RestPoint[] = Array.from({ length: 71 }, (_, i) => ({ t: i, volts: lvl(i), tempC: 25 }));
     const ms = ocvMethods(rest);
     expect(ms.filter((m) => m.cdr).map((m) => [m.id, m.cdr!.refusal])).toEqual([['cdr-aitken-raw', 'first-step'], ['cdr-aitken-25c', 'first-step']]);
     const textOf = (node: any): string => {
@@ -167,23 +181,36 @@ describe('3. the numbers in the texts, recomputed on 733a (IN-SAMPLE REGRESSION 
   const isLoad = (a: number) => Number.isFinite(a) && Math.abs(a) >= REST.currentThresholdA;
 
   /**
-   * What the vehicle and rest screens hand ocvEstimates (ocvFit currentRest):
-   * every logged row from the engine stop, loads included, t in minutes - cut
-   * at `upToMin`. The temperature is the MEASURED one only (B1.6: never
-   * assume one), so a frozen-sensor row is fitted uncorrected.
+   * The points the screens fit (B3.1 review round 1, finding 2): restPointsFrom on the rest's rows from the
+   * engine stop, cut at `upToMin`, WITH the current - loads and the 30 minutes after each are left out of every
+   * fit (quietPoints), the car's own shutdown draw after the observed stop exempt - and every temperature
+   * judged: frozen runs over the whole rest (restPointsFrom) and the fixture's own validity (tempValidC,
+   * annotations). rest/[id].tsx passes the same rows with stopObserved = rest.engineOff and its stopGapS. (Until the fix these
+   * captions were computed on rows with no current, so a wake and its recovery stayed in the fit; on these
+   * points #50's +30 min and #78's +6.6 min wakes are left out, and the ranges are unchanged.) Since B3.1 a fit
+   * with no measured temperature is refused (at25C no longer passes raw volts off as 25 °C), so the 2 frozen
+   * rests with a truth (#95, #102) give no fit.
    */
-  const points = (r: HarnessRest, upToMin: number): RestPoint[] => r.rows
-    .map((x) => ({ t: (x.epoch_s - r.engineStopS!) / 60, volts: x.volts, tempC: x.tempValidC }))
-    .filter((p) => p.t <= upToMin);
+  const points = (r: HarnessRest, upToMin: number): RestPoint[] => {
+    const all = r.rows.map((x) => ({ epoch_s: x.epoch_s, volts: x.volts, temp_c: x.temp_c, amps: Number.isFinite(x.amps) ? x.amps : null }));
+    const bad = new Set(r.rows.filter((x) => x.tempValidC == null).map((x) => x.epoch_s));
+    return restPointsFrom(all.filter((x) => x.epoch_s <= r.engineStopS! + upToMin * 60), r.engineStopS!, {
+      stopObserved: r.rest?.engineOff ?? false, stopGapS: r.rest?.stopGapS ?? null, judgeRows: all, tempInvalidAt: (e) => bad.has(e),
+    });
+  };
 
-  /** Prediction at 12 h minus the shared truth (25 °C where measured, else raw), mV, per rest with a truth. */
+  /** Prediction at 12 h minus the shared 25 °C truth, mV, per rest with a truth and a fit (a refused fit has no error). */
   function errors(fit: typeof powerLaw, basis: (t: number, s: number) => number, upToMin: number): number[] {
     return p12.flatMap((r) => {
       const tr = v12TruthDetail(r).truth;
       if (!tr) return [];
       const f = fit(points(r, upToMin));
-      if (!f) throw new Error(`no fit on ${r.id}`);
-      return [(f.vInf + f.a * basis(720, f.shape) - (tr.volts25 ?? tr.volts)) * 1000];
+      if (!f) {
+        // Only a rest whose readings have no measured temperature may go unfitted.
+        expect([r.id, tr.volts25]).toEqual([r.id, null]);
+        return [];
+      }
+      return [(f.vInf + f.a * basis(720, f.shape) - tr.volts25!) * 1000];
     });
   }
   const PL = (t: number, n: number) => Math.pow(t, -n);
@@ -200,7 +227,8 @@ describe('3. the numbers in the texts, recomputed on 733a (IN-SAMPLE REGRESSION 
   it('power law: +76..+205 mV fitted to 65 min, +60..+170 mV fitted to 4 h (POWER_LAW_CAVEAT)', () => {
     const e65 = errors(powerLaw, PL, 65);
     const e240 = errors(powerLaw, PL, 240);
-    expect(e65.length).toBe(12);
+    expect(e65.length).toBe(10);
+    expect(e240.length).toBe(10);
     expect(range(e65)).toEqual([76, 205]);
     expect(range(e240)).toEqual([60, 170]);
     expect(POWER_LAW_CAVEAT).toContain(`${range(e65).join('-')} mV above the 12-hour value`);
@@ -234,7 +262,22 @@ describe('3. the numbers in the texts, recomputed on 733a (IN-SAMPLE REGRESSION 
     expect(slopes.length).toBe(12);
     expect(Math.max(...slopes)).toBeCloseTo(-5.2, 1);
     expect(Math.min(...slopes)).toBeCloseTo(-16.8, 1);
-    expect(MEASURED_12H_BASIS).toContain(`still falling ${Math.round(-Math.max(...slopes))}-${Math.round(-Math.min(...slopes))} mV/h then`);
+    // B1.7 review item e: this is the slope AT 12 h (5-17 mV/h); 2-10 mV/h was the average fall after it.
+    expect(MEASURED_12H_BASIS).toContain(`still falling ${Math.round(-Math.max(...slopes))}-${Math.round(-Math.min(...slopes))} mV/h at 12 h`);
+  });
+
+  it('the fall from 12 h to 24 h: 14, 45 and 71 mV on the 3 rests that reach 24 h, so "fell another 14-71 mV by 24 h (3 rests)"', () => {
+    const med = (a: number[]) => { const s2 = [...a].sort((x, y) => x - y); const n = s2.length; return n % 2 ? s2[(n - 1) / 2] : (s2[n / 2 - 1] + s2[n / 2]) / 2; };
+    const falls = p12.flatMap((r) => {
+      const t24 = r.engineStopS! + 24 * 3600;
+      if (r.endS < t24 + 300) return [];
+      const tr = v12TruthDetail(r).truth;
+      const w = r.rows.filter((x) => Math.abs(x.epoch_s - t24) <= 300);
+      if (!tr || w.some((x) => isLoad(x.amps)) || w.length < 3) return [];
+      return [Math.round((tr.volts - med(w.map((x) => x.volts))) * 1000)];
+    });
+    expect(falls).toEqual([14, 45, 71]);
+    expect(MEASURED_12H_BASIS).toContain(`fell another ${Math.min(...falls)}-${Math.max(...falls)} mV by 24 h (${falls.length} rests)`);
   });
 
   /**

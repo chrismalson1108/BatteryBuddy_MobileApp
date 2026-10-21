@@ -22,6 +22,7 @@ import {
   annotationId, annotationProblem, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
 } from '../../domain/dataQuality';
 import { detectAbsent } from './detectAbsent';
+import { detectCapture } from './detectCapture';
 import { detectBootBurst } from './detectBootBurst';
 import { detectCalibrationChange } from './detectCalibrationChange';
 import { bootSyncsToJudge, spanContextFrom } from '../../domain/clockShift';
@@ -82,6 +83,7 @@ export const DQ_DETECTORS: ReadonlyArray<RegisteredDetector> = [
   { name: 'detectAbsent', run: detectAbsent },
   { name: 'detectCalibrationChange', run: detectCalibrationChange },
   { name: 'detectFrozen', run: detectFrozen, lookbackS: FROZEN_LOOKBACK_S },
+  { name: 'detectCapture', run: detectCapture },
 ];
 
 /** How far before the judged window samples are loaded: the longest any registered detector asks for. */
@@ -419,7 +421,7 @@ export async function runDetectors(deviceId: string, window: { fromS?: number | 
 
   const input: DetectorInput = {
     deviceId, fromS, toS, samples,
-    cranks: cranks.map((c) => ({ seq: c.seq, epochS: c.epochS ?? null, iAtVmin: c.iAtVmin ?? null })),
+    cranks: cranks.map((c) => ({ seq: c.seq, epochS: c.epochS ?? null, iAtVmin: c.iAtVmin ?? null, captureRev: c.captureRev ?? null, flags: c.flags ?? null })),
     linkEvents, estimator, calibration, annotations,
   };
   const cands: DqCandidate[] = [];

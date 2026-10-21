@@ -5,6 +5,7 @@
  */
 
 import type { CdrWorkings } from './ocvFit';
+import type { Qualified } from './qualifier';
 
 export interface MethodResult {
   id: string;
@@ -23,6 +24,18 @@ export interface MethodResult {
    * did. Inputs shown for diagnosis - never a value of their own.
    */
   cdr?: CdrWorkings;
+  /**
+   * The row's value qualified (plan B3.1, PRE-5; B1.5 qualifier): its range,
+   * tier and caps. Display only; nothing reads it as a value.
+   */
+  qualified?: Qualified;
+  /**
+   * A refused row's formula value, SHOWN AND NEVER USED (the CDR
+   * formulaVolts rule, extended by B3.1): MethodComparison prints it as
+   * "(formula X.XXX V - not accepted: <reason>)" while `value` stays null.
+   * The 6-hour projection sets it only for refusals 7-8 (C19).
+   */
+  shownNotUsed?: { volts: number; reason: string };
 }
 
 export function fmtAge(s: number): string {

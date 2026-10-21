@@ -1201,7 +1201,7 @@ Merge after B1.6.
 2. **The `ocvMethods` doc:** "Five rows are the 12-hour OCV at 25 °C; the CDR-as-specified row and its truth are raw."
 3. **The power-law caveat:** "Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (13 rests, one car). Its infinite-time value is not meaningful - a power law never settles."
 4. **The stretched-exponential caveat** gains: "Reads high at 12 h like the power law (76-205 mV from 65 minutes)."
-5. **The `measured-12h` basis** becomes: "The voltage 12 h after the engine stopped; it is still falling 2-10 mV/h then." B3.1 later replaces the truth definition itself.
+5. **The `measured-12h` basis** becomes: "The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then." B3.1 later replaces the truth definition itself. *(Corrected 2026-10-21 by B3.1: this item first said "2-10 mV/h". 1.9-9.7 mV/h is the average fall from 12 h to the next start; the slope AT 12 h, by least squares over 11.5-12.5 h, is -5.2 to -16.8 mV/h on 12 rests. `staleOcvText.test.ts` part 3 pins it.)*
 6. **The `cdr-aitken-raw` "first-step" refusal** gains: "(the board's own settled branch may still publish V2 here - see the 65-minute row)".
 7. **The `ocvEma.ts` header** gets the same wake-schedule text as B1.6's `restReadings.ts` header.
 
@@ -1740,7 +1740,7 @@ The same seed gives the same bytes.
 - **Two truth rows replace one:**
   - 'measured-12h', labelled "Measured 12 h after the engine stopped (raw)";
   - 'measured-12h-25c'.
-  - Basis for both: "The quiet terminal voltage 12 h after the engine stopped (median of the readings within 5 minutes). Not the settled OCV: on this car it was still falling 2-10 mV/h at 12 h and fell another 14-71 mV by 24 h."
+  - Basis for both: "The quiet terminal voltage 12 h after the engine stopped (median of the readings within 5 minutes). Not the settled OCV: on this car it was still falling 5-17 mV/h at 12 h and fell another 14-71 mV by 24 h." *(Corrected 2026-10-21 by B3.1: this first said "2-10 mV/h at 12 h", which is the average fall from 12 h to the next start (1.9-9.7 mV/h); the slope at 12 h by least squares over 11.5-12.5 h is -5.2 to -16.8 mV/h on 12 rests. The 14-71 mV is 3 rests.)*
 - `OcvEstimate` gains `basis: 'raw'|'25c'` and `role: 'method'|'truth'`.
 - **25 °C computations** (`window()`, `lsq()`, `cdrWorkings(corrected)`) exclude points whose `tempValid` is false or whose `tempC` is null. They refuse `temperature-invalid` when more than 10 % of any window's points, or of the fit set, are excluded, or when a minimum (20 points for fits) is no longer met.
 - `at25C` returns null for a null temperature.
@@ -3563,6 +3563,13 @@ An Opus extra-high critic reviewed sections 1-13 on 2026-10-20. Every fix below 
 - **D51 (alerts never get rarer).** Every alert keeps today's raise rule as an OR beside the new qualified rule, so a raise can only become more frequent and no severity is lowered. Applies to soc_low/soc_critical (C1), soh_replace/soh_watch (C2) and the parasitic alerts (C14). Pinned in the ratchet as gate semantics.
 - **D52 (parasitic severity, C14).** critical: today's point rule (zeroed, point > 0.150 A) OR (net, draw >= 0.150 A and draw - U >= 0.085 A); warn: today's point rule (zeroed, point > 0.085 A) OR draw - U >= 0.050 A. Sign bug fixed either way: no Math.abs, a negative draw is "inconclusive".
 - **D53 (provisional health at low charge, C18).** A below-gate provisional figure carries cap Rough and a one-sided low term for the state-of-charge effect; no rank interval is shown for it, and the narrow Falcon interval is never pinned as an acceptance value. Caption: "measured at about N % charge - not a health measurement; charge and re-test".
+- **D54 (load exclusion against D44 rule 2, B3.1; recorded by the integrator at merge 861cc01, 2026-10-21).** B3.1's rule leaves loads, and the 30 minutes after each, out of every OCV fit and window. That rule takes precedence over D44 rule 2 for the 12 fit cells it worsens: power, stretched and exp at 6, 8, 10 and 11 h, measured on the app's points against B2.1's points, n = 10. Example: power at 6 h goes from 74.4 to 81.6 mV RMS, a paired difference of +7.2 mV with CI half-width 5.1. Cells from 65 min to 4 h improve slightly. The CDR rows answer fewer rests (1 -> 0 raw, 2 -> 0 at 25 °C), and a refusal is not a D44 worsening. The reasons for the ruling:
+  - The old figures were better only because the recovery dips after the +5, +7 and +9.5 h wakes pulled a high-reading fit toward the truth. That was right for the wrong reason.
+  - FIT_METHOD_ERROR_MV keeps the larger of the two derivations in every cell, so no band gets narrower.
+  - Fit rows are capped as single observations (Rough at best).
+  - The regression is disclosed in the backtest table and in the final report.
+
+  This is a ruling on Chris's behalf, and he can reverse it. If he does, the fits keep the load rows and the method-error table is re-derived; it is not reversed by loosening the window rule.
 - **D20 stays provisional.** GROUND_TEST [2026-10-18T02:50Z, 2026-10-20T05:00Z) until Chris or Luke give the restore time (Chris: "probably sometime that night or the next day, relatively quickly"). Excluding too much is the safe direction.
 - **Repo privacy (C34)** is confirmed: both repositories are PRIVATE. Dropped from "Needs Chris".
 

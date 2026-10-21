@@ -32,7 +32,16 @@
 import * as DB from '../db';
 import type { CrankEvent } from '../device/contract';
 import { DQ_POLICY, isDqKind, type DqAnnotation } from '../domain/dataQuality';
-import type { RestedAnchor } from '../domain/estimation';
+import {
+  dqKindsAt, preCrankTemp, preCrankTempFromRollups, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type RestedAnchor,
+} from '../domain/estimation';
+import { annotationId } from '../domain/dataQuality';
+import { captureRevFor, type FirmwareSpan } from '../domain/firmwareTimeline';
+import {
+  REST_8H_S, REST_MAX_GAP_S, restedStart, timeFaultsOf, type RestClass, type RestHour, type RestLogRow,
+} from '../domain/restClass';
+
+export { dqKindsAt, preCrankTemp, timeFaultsOf };
 import {
   FROZEN_LOOK_S, TEMP_FAULT_KINDS, frozenHoursAround, frozenRunAround, frozenRuns, ocvTempValid,
   type TempHour, type TempInvalidReason, type TempRow,
@@ -278,4 +287,168 @@ export async function liveTempGate(deviceId: string, opts: { tempStuck?: boolean
     } catch { /* no log: nothing more to judge */ }
   }
   return { valid: true, reason: null, sinceS: null };
+}
+
+/* ------------------------------------------------------------------ *
+ * Crank context for the health gate and headline (plan B3.3)
+ * ------------------------------------------------------------------ */
+
+/** Rest-class verdicts that can no longer change (decided from the log), per crank. */
+const restVerdicts = new Map<string, RestClass>();
+/** Capture revisions already written to crank_events this session. */
+const revWritten = new Set<string>();
+/**
+ * SOH-5 pre-crank temperatures judged on raw rows (TEMP_IMPLAUSIBLE_MIN_ROWS
+ * or more), per crank: kept so a verdict taken while the raw log existed
+ * survives its pruning for the rest of the session (the rollup fallback is
+ * coarser). A pre-crank median of rows that are already logged cannot change.
+ */
+const preTempJudged = new Map<string, { medianC: number; n: number }>();
+/** TEMP_INVALID rows markCrankContext has written (or found stored) this session, per crank. */
+const tempInvalidWritten = new Set<string>();
+
+/** The detector name and version on the TEMP_INVALID rows markCrankContext writes. */
+export const TEMP_IMPLAUSIBLE_DETECTOR = 'markCrankContext';
+export const TEMP_IMPLAUSIBLE_DETECTOR_VERSION = 1;
+
+/**
+ * The TEMP_INVALID point row that makes a raw-row temp-implausible verdict
+ * DURABLE (B3.3 review round 3). Pure; exported for tests.
+ */
+export function tempImplausibleAnnotation(
+  deviceId: string, c: { seq: number; epochS: number; tempC: number }, medianC: number, rows: number, nowS: number,
+): DqAnnotation {
+  const from = Math.round(c.epochS);
+  return {
+    id: annotationId(deviceId, 'TEMP_INVALID', from), device_id: deviceId, kind: 'TEMP_INVALID', from_s: from, to_s: from,
+    source: 'detector', detector: TEMP_IMPLAUSIBLE_DETECTOR, detector_version: TEMP_IMPLAUSIBLE_DETECTOR_VERSION,
+    params: { seq: c.seq, temp_c: c.tempC, log_median_c: medianC, rows, rule: 'temp-implausible' },
+    note: null, retracted_at: null, created_at: nowS, updated_at: nowS,
+  };
+}
+
+/**
+ * Marks each crank for the health gate and headline (plan B3.3):
+ *  - dqKinds: the live annotations covering it that refuse a crank (TEM-1);
+ *  - preTempMedianC / preTempRows: the logged temperature before it (SOH-5);
+ *  - restClass: restedStart over the log, the hourly rollups (the fallback
+ *    once raw rows are pruned), every crank record of the device and the
+ *    time-excluding annotations (SOH-7, C16) - "markRestClass";
+ *  - captureRev: captureRevFor over `timeline` when one is passed (TEM-8).
+ * One annotation read, one log read and one rollup read per call. A failed
+ * read decides nothing: the crank keeps no mark from it (so it is never
+ * classed 'rested' on missing evidence).
+ */
+export async function markCrankContext(
+  deviceId: string, cranks: GradedCrank[],
+  opts: { timeline?: readonly FirmwareSpan[]; deviceCranks?: readonly { seq: number; epochS: number | null }[] } = {},
+): Promise<GradedCrank[]> {
+  const dated = cranks.filter((c) => c.epochS != null && Number.isFinite(c.epochS));
+  if (!cranks.length) return cranks;
+  const anns = await liveAnnotations(deviceId);
+  let rows: (RestLogRow & { temp_c: number | null })[] = [];
+  let hours: RestHour[] = [];
+  let tempHours: { hour_s: number; temp_avg: number | null; n: number }[] = [];
+  let logOk = false;
+  if (dated.length) {
+    const from = Math.min(...dated.map((c) => c.epochS!)) - REST_8H_S - REST_MAX_GAP_S - 3600;
+    const to = Math.max(...dated.map((c) => c.epochS!));
+    try {
+      rows = (await DB.listSamples(deviceId, from, to))
+        .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: r.temp_c }))
+        .sort((a, b) => a.epoch_s - b.epoch_s);
+      const rolled = (await DB.listRollups(deviceId, from)).filter((h) => h.hour_s <= to);
+      hours = rolled.map((h) => ({ hour_s: h.hour_s, v_max: h.v_max, a_min: h.a_min, a_max: h.a_max, n: h.n }));
+      tempHours = rolled.map((h) => ({ hour_s: h.hour_s, temp_avg: h.temp_avg, n: h.n }));
+      logOk = true;
+    } catch { logOk = false; }
+  }
+  const timeFaults = timeFaultsOf(anns, deviceId);
+  const others = opts.deviceCranks ?? cranks;
+  const toPersist: { key: string; row: DqAnnotation }[] = [];
+  const marked = cranks.map((c): GradedCrank => {
+    const out: GradedCrank = { ...c, dqKinds: dqKindsAt(anns, deviceId, c.epochS) };
+    if (opts.timeline) out.captureRev = captureRevFor(c, opts.timeline).rev;
+    if (c.epochS == null || !Number.isFinite(c.epochS)) return { ...out, restClass: 'unknown' };
+    const key = `${deviceId}:${c.seq}:${c.epochS}`;
+    if (logOk) {
+      // ⚠️ THE TEMP-IMPLAUSIBLE REFUSAL MUST NOT LAPSE WHEN THE RAW LOG IS
+      // PRUNED (B3.3 review): raw rows first (and remembered); with fewer than
+      // TEMP_IMPLAUSIBLE_MIN_ROWS, this session's raw verdict; else the hourly
+      // rollups (preCrankTempFromRollups).
+      const pt = preCrankTemp(rows, c.epochS);
+      const kept = preTempJudged.get(key);
+      if (pt.medianC != null && pt.n >= TEMP_IMPLAUSIBLE_MIN_ROWS) {
+        preTempJudged.set(key, { medianC: pt.medianC, n: pt.n });
+        out.preTempMedianC = pt.medianC;
+        out.preTempRows = pt.n;
+        // ⚠️ AND ACROSS APP RESTARTS (B3.3 review round 3). The session Map
+        // dies with the app; the rollup check that follows the prune is
+        // coarser and misses cranks 17-22 °C off their 10-minute median (733a
+        // #4 and #84), so a later session could admit a crank refused today
+        // and move the headline with no new data. A raw-row refusal is
+        // written as a TEMP_INVALID point at the crank (the same rule as
+        // refusalCore: TEMP_IMPLAUSIBLE_MIN_ROWS rows, more than
+        // TEMP_IMPLAUSIBLE_C away), which refuses it as dq-temperature for
+        // good and syncs. Never written over an existing TEMP_INVALID.
+        if (c.tempC != null && Number.isFinite(c.tempC) && Math.abs(c.tempC - pt.medianC) > TEMP_IMPLAUSIBLE_C
+            && !tempInvalidWritten.has(key) && !(out.dqKinds ?? []).includes('TEMP_INVALID')) {
+          toPersist.push({ key, row: tempImplausibleAnnotation(deviceId, { seq: c.seq, epochS: c.epochS, tempC: c.tempC }, pt.medianC, pt.n,
+            Math.round(Date.now() / 1000)) });
+        }
+      } else if (kept) {
+        out.preTempMedianC = kept.medianC;
+        out.preTempRows = kept.n;
+      } else {
+        const hr = preCrankTempFromRollups(tempHours, c.epochS, c.tempC ?? null);
+        if (hr.medianC != null) {
+          out.preTempMedianC = hr.medianC;
+          out.preTempRows = hr.n;
+          out.preTempSource = 'rollup';
+        } else {
+          out.preTempMedianC = pt.medianC;
+          out.preTempRows = pt.n;
+        }
+      }
+    }
+    const cached = restVerdicts.get(key);
+    if (cached) return { ...out, restClass: cached };
+    if (!logOk) return { ...out, restClass: 'unknown' };
+    const verdict = restedStart(c, rows, { cranks: others, hours, timeFaults });
+    if (verdict !== 'unknown') restVerdicts.set(key, verdict);
+    return { ...out, restClass: verdict };
+  });
+  // A failed write decides nothing: the session verdict still refuses, and the
+  // row is tried again on the next refresh.
+  for (const { key, row } of toPersist) {
+    try {
+      await DB.upsertAnnotation(row);
+      tempInvalidWritten.add(key);
+    } catch { /* retried next refresh */ }
+  }
+  return marked;
+}
+
+/** SOH-7's name for the rest-class pass (plan B3.3): markCrankContext marks the rest class with the rest. */
+export const markRestClass = markCrankContext;
+
+/**
+ * TEM-8: stamp crank_events.capture_rev / capture_rev_source with each crank's
+ * revision (DB.setCaptureRev), once per crank per session. Only a known
+ * revision is written - never null over a stored one - and no measured field
+ * is touched. A failed write is retried on the next refresh.
+ */
+export async function backfillCaptureRevs(deviceId: string, cranks: readonly CrankEvent[], timeline: readonly FirmwareSpan[]): Promise<number> {
+  let n = 0;
+  for (const c of cranks) {
+    const key = `${deviceId}:${c.seq}`;
+    if (revWritten.has(key)) continue;
+    const { rev, source } = captureRevFor(c, timeline);
+    if (rev == null || source == null) continue;
+    try {
+      if (await DB.setCaptureRev(deviceId, c.seq, rev, source)) n++;
+      revWritten.add(key);
+    } catch { /* retried next refresh */ }
+  }
+  return n;
 }
