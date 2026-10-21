@@ -322,7 +322,12 @@ export default function VehicleScreen() {
   // anchor by the firmware since before 0.22), else - only when chargeFigure made it the headline - the
   // logged count it read. The phone's SOC-7 count: never the legacy fields (D51 keeps those for the alert
   // path), and no value before its gap has been checked (C5, review round 3), as the gauge.
-  const boardPanelSoc: number | null = telemetry?.soc != null ? telemetry.soc
+  // ⚠️ THE LIVE FRAME ONLY WHEN IT IS THIS VEHICLE'S BOARD (B3.2 review round 5). `telemetry` is the
+  // connected device's frame whichever vehicle this screen shows, and reconnectIfIdle does nothing while
+  // another board is connected: ungated, vehicle B's panel printed board A's count, under B's own band
+  // when B's logged count was the headline, with B's phone row captioned against it. Gated on isLive as
+  // boardIn, chargeReading and the stop are.
+  const boardPanelSoc: number | null = isLive && telemetry?.soc != null ? telemetry.soc
     : charge.source === 'board' && boardIn?.soc != null ? boardIn.soc : null;
   const phoneCountRow = chemOk && socState?.count?.anchored
     ? {
@@ -720,8 +725,9 @@ export default function VehicleScreen() {
             // ⚠️ AND NOT ITS VALUE BEFORE ITS GAP HAS BEEN CHECKED (review round 3): the gauge withholds a connect
             // count until recheckCountGap has looked at the log of the gap (C5), so this row does too.
             // ⚠️ BOTH COUNTS, NEVER ONE INSTEAD OF THE OTHER (B3.2 review round 4; B3.2 Risk line, section 1
-            // rule 2). The monitor's row is its live count, or - offline - the logged count chargeFigure made
-            // the headline; the phone's SOC-7 count goes under it as its own row with its own qualifier.
+            // rule 2). The monitor's row is its live count (this vehicle's board only, review round 5), or -
+            // otherwise - the logged count chargeFigure made the headline; the phone's SOC-7 count goes under it
+            // as its own row with its own qualifier.
             coulombPct: boardPanelSoc != null ? boardPanelSoc * 100 : phoneCountRow ? phoneCountRow.pct : null,
             coulombSource: boardPanelSoc != null ? 'device' : phoneCountRow ? 'app' : null,
             coulombQualified: boardPanelSoc != null
@@ -738,8 +744,10 @@ export default function VehicleScreen() {
             // printed "88.4 %" from one while the gauge withheld it.
             restedOcvTempValid: restedForDisplay?.tempValid === true,
             restedOcvAgeS: restedForDisplay?.ageS ?? null,
-            liveVolts: telemetry?.volts ?? null,
-            liveTempC: telemetry?.tempC ?? null,
+            // ⚠️ THIS VEHICLE'S BOARD ONLY (B3.2 review round 5 note, a leak older than B3.2): ungated, the
+            // terminal row converted another connected board's voltage with this vehicle's temperature verdict.
+            liveVolts: isLive ? telemetry?.volts ?? null : null,
+            liveTempC: isLive ? telemetry?.tempC ?? null : null,
             liveTempValid: liveTempOk,
             chemistry: chem,
           })}

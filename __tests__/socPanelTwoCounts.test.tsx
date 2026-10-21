@@ -142,3 +142,63 @@ describe('the State of charge panel shows the monitor\'s count AND the phone\'s'
     expect(coulomb[0].label).toBe('Coulomb counting (monitor)');
   });
 });
+
+/**
+ * B3.2 review round 5: `telemetry` is the CONNECTED board's frame, whichever
+ * vehicle the screen shows, and reconnectIfIdle does nothing while another
+ * board is connected. Connected to board A and viewing vehicle B, B's panel
+ * printed A's count as "Coulomb counting (monitor)" (and the terminal row
+ * converted A's voltage). Synthetic state; not real-data evidence.
+ */
+async function rowsWhileConnectedTo(nowMs: number, activeDeviceId: string, phone: SocState): Promise<MethodResult[]> {
+  jest.setSystemTime(nowMs);
+  const s = fixtureStore.getState();
+  fixtureStore.setState({
+    activeDeviceId,
+    activeVehicleId: activeDeviceId === FIX.deviceId ? FIX.vehicleId : 'vehicle-of-the-other-board',
+    connection: { phase: 'ready' },
+    telemetry: fixtureTelemetry({ volts: 12.55, amps: -0.5, tempC: 25, soc: 0.42, receivedAt: nowMs }),
+    // Offline, the screen's phone count is the fleet summary's; live, the store's liveSoc.
+    liveSoc: phone,
+    fleet: s.fleet.map((f: any) => (f.vehicle.id === FIX.vehicleId ? { ...f, socState: phone } : f)),
+  });
+  const V = require('../src/app/vehicle/[id]').default;
+  await act(async () => { rendered = TestRenderer.create(<V />); });
+  for (let i = 0; i < 10; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { await new Promise((r) => setImmediate(r)); });
+  }
+  const panel = rendered!.root.findAll((n) => n.props?.title === 'State of charge' && Array.isArray(n.props?.methods))[0];
+  expect(panel).toBeDefined();
+  return panel.props.methods as MethodResult[];
+}
+
+describe('another vehicle\'s connected board never reaches this vehicle\'s panel', () => {
+  test('connected to another board: no monitor row with its count; the phone\'s count is the one coulomb row; no terminal value', async () => {
+    const nowMs = REAL_NOW + 8 * 86400 * 1000;
+    const phone = anchoredPhone(Math.floor(nowMs / 1000));
+    const rows = await rowsWhileConnectedTo(nowMs, 'ffffffffffff', phone);
+    const coulomb = rows.filter((r) => r.id.startsWith('coulomb'));
+    expect(coulomb.map((r) => r.id)).toEqual(['coulomb']);
+    expect(coulomb[0].label).toBe('Coulomb counting (phone)');
+    expect(coulomb[0].value).toBeCloseTo(phone.count!.soc * 100, 9);
+    expect(rows.some((r) => r.label === 'Coulomb counting (monitor)')).toBe(false);
+    expect(rows.some((r) => r.value != null && Math.abs(r.value - 42) < 1e-9)).toBe(false);
+    const terminal = rows.find((r) => r.id === 'terminal')!;
+    expect(terminal.value).toBeNull();
+    // The other board's voltage alone must not reach the row either: with a voltage and no temperature the
+    // caveat switches to "the temperature is not being measured", a claim about this vehicle's sensor.
+    expect(terminal.caveat).toMatch(/^Reads low under any load/);
+  });
+
+  test('control: the same frame from THIS vehicle\'s board is shown, beside the phone\'s count', async () => {
+    const nowMs = REAL_NOW + 10 * 86400 * 1000;
+    const phone = anchoredPhone(Math.floor(nowMs / 1000));
+    const rows = await rowsWhileConnectedTo(nowMs, FIX.deviceId, phone);
+    const coulomb = rows.filter((r) => r.id.startsWith('coulomb'));
+    expect(coulomb.map((r) => r.id)).toEqual(['coulomb', 'coulomb-phone']);
+    expect(coulomb[0].label).toBe('Coulomb counting (monitor)');
+    expect(coulomb[0].value).toBeCloseTo(42, 9);
+    expect(rows.find((r) => r.id === 'terminal')!.value).not.toBeNull();
+  });
+});

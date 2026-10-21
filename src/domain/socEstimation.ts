@@ -166,8 +166,11 @@ export interface PhoneCount {
 export const SOC_ANCHOR_REST_S = TRUE_REST_S;
 /** A stored reading seeds the count only when rested this long: 12 h less a minute of logging slack. */
 export const SEED_MIN_RESTED_S = SOC_ANCHOR_REST_S - 60;
-/** soc_method of a row the phone writes from its own live terminal voltage (B3.2, OCV-10). */
-export const PHONE_LIVE_SOC_METHOD = 'phone-live-v2';
+/**
+ * soc_method of a row the phone writes from its own live terminal voltage (B3.2, OCV-10). One definition:
+ * restReadings' PHONE_SOC_METHOD (B3.1), which isPhoneSocMethod reads back (B3.2 review round 5 note).
+ */
+export { PHONE_SOC_METHOD as PHONE_LIVE_SOC_METHOD } from './restReadings';
 
 /** A count with nothing in it: unanchored, no quiet, nothing counted. */
 export function emptyPhoneCount(): PhoneCount {

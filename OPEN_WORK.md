@@ -163,8 +163,13 @@ the gauge and the methods panel show.
   in the methods panel with their basis" (section 1 rule 2 asks for the
   board's count next to the phone's). The panel now gets two rows when both
   counts exist:
-  - `coulomb` is the monitor's count: its live frame, or offline the logged
-    count that chargeFigure made the headline.
+  - `coulomb` is the monitor's count: its live frame when the connected
+    board is THIS vehicle's (`isLive`), otherwise the logged count that
+    chargeFigure made the headline. `telemetry` is whichever board is
+    connected, so every live input to this panel is gated on `isLive`
+    (review round 5: the count, `liveVolts` and `liveTempC`). Keep that gate
+    when you rework the screen; `socPanelTwoCounts.test.tsx` pins it with
+    another board connected.
   - `coulomb-phone` is the phone's SOC-7 count, with its own basis and
     qualifier.
 
