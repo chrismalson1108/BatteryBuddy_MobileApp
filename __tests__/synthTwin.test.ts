@@ -52,9 +52,38 @@ const shortScenario = (seed: number, faults?: FaultSpec[]): Scenario => makeTwin
 /* ======================================================================== */
 
 describe('C13: the hidden truths never reach what an estimator sees', () => {
+  /**
+   * An import specifier, not any mention: a comment that NAMES test-support (src/domain/ocvFit.ts says which
+   * harness file imports its constants) is not an import. Static imports and re-exports (`from '...'`, also
+   * across line breaks), side-effect imports (`import '...'`), require(), dynamic import() and jest.mock().
+   */
+  const IMPORTS_TEST_SUPPORT = /(?:\bfrom\s*|\bimport\s*|\brequire\(\s*|\bimport\(\s*|\bjest\.(?:mock|requireActual|doMock)\(\s*)['"`][^'"`]*test-support/;
+
   it('nothing in src/ imports test-support', () => {
-    const offenders = walk(path.join(ROOT, 'src')).filter((f) => /test-support/.test(fs.readFileSync(f, 'utf8')));
+    const offenders = walk(path.join(ROOT, 'src')).filter((f) => IMPORTS_TEST_SUPPORT.test(fs.readFileSync(f, 'utf8')));
     expect(offenders).toEqual([]);
+  });
+
+  it('the import scan catches every import form, and only imports', () => {
+    for (const src of [
+      "import { x } from '../../test-support/synth/battery';",
+      'import type { T } from "../test-support/backtest/types";',
+      "export * from '../test-support/synth/noise';",
+      "import {\n  a,\n  b,\n} from\n  '../test-support/synth/scenario';",
+      "import '../test-support/synth/faults';",
+      "const m = require( '../test-support/synth/relax');",
+      "const m = await import('../test-support/synth/vehicle');",
+      "jest.mock('../test-support/synth/thermal');",
+    ]) expect({ src, hit: IMPORTS_TEST_SUPPORT.test(src) }).toEqual({ src, hit: true });
+    for (const src of [
+      '// test-support/backtest/truth.ts imports these',
+      ' * the harness in test-support/backtest reads this constant',
+      "const label = 'see test-support for the harness';",
+    ]) expect({ src, hit: IMPORTS_TEST_SUPPORT.test(src) }).toEqual({ src, hit: false });
+    // The one real mention in src/ today is a comment, and it is not an import.
+    const ocvFit = fs.readFileSync(path.join(ROOT, 'src', 'domain', 'ocvFit.ts'), 'utf8');
+    expect(/test-support/.test(ocvFit)).toBe(true);
+    expect(IMPORTS_TEST_SUPPORT.test(ocvFit)).toBe(false);
   });
 
   it('the generator never writes a file (so never into __tests__/fixtures)', () => {
