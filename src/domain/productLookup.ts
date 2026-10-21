@@ -91,6 +91,17 @@ export function parseBatteryFacts(text: string, brand?: string | null): ProductF
   return out;
 }
 
+/**
+ * Where a CCA taken from a listing came from, for batteries.rated_cca_source
+ * (plan B4.3, SOH-9): always 'barcode-title' - a seller's title, not the
+ * label - and null when the listing gave no CCA. The shared catalog's rows
+ * are cached listings, so they are the same evidence.
+ */
+export const LISTING_CCA_SOURCE = 'barcode-title' as const;
+export function listingCcaSource(f: Pick<ProductFacts, 'cca'>): typeof LISTING_CCA_SOURCE | null {
+  return f.cca != null && Number.isFinite(f.cca) && f.cca > 0 ? LISTING_CCA_SOURCE : null;
+}
+
 /** True when the listing yielded anything worth showing the user. */
 export function hasFacts(f: ProductFacts): boolean {
   return f.found.length > 0;
