@@ -265,11 +265,62 @@ the gauge and the methods panel show.
   given it, an inconclusive current no longer clears the drive, exactly as
   alternator_low judges it. Without it, today's point rule (trip/[id].tsx
   passes nothing yet).
-- **B4.6 (store.ts, C6 merge order): B4.4 merges first.** B4.4 edited only
+- **B4.6 (store.ts, C6 merge order): B4.4 merges first.** B4.4 edited
   the runAlertPass block (the `alertQualifiedInputs` call, `alertPassPlan`
-  replacing the raise / kindsToKeepOpen pair), a new `alertQualifiedInputs`
-  function after it, and two import lines. B4.6's SetTime block does not
-  overlap.
+  replacing the raise / kindsToKeepOpen pair, and in review round 1 the
+  guarded `listOpenAlertKinds` read and the `holdOpen` list), a new
+  `alertQualifiedInputs` function after it, two import lines, and (round 1)
+  three lines of `refreshFleet` plus one optional `VehicleSummary` field
+  (`legacySeed`, passed through from fleetCharge). B4.6's SetTime block
+  does not overlap.
+- **Chris (decision taken on the B3.2 hand-off, reversible): today's seed
+  for the SoC alert.** B3.2 writes the phone's own OCV row only after 12 h
+  of phone quiet (was 4 h). On a car whose rests are all 4-12 h, a fresh
+  phone's connect fallback (no persisted state, no RawState seed) then
+  finds no stored row and the live state starts unanchored, so today's
+  rule could not raise where batch-1 did: on 12 synthetic histories
+  (`__tests__/socSeedReplay.test.ts`, before column from a `git archive`
+  of 349b78c) 16 of batch-1's 21 raising connect-fallback hours were lost,
+  12 of them at a true SoC under 50 %. B4.4 restores them with an OR rule:
+  while the SocState holds no anchor, today's rule (confidence >= 0.5,
+  rested > 30 min, under 50 / 35 %) is applied to `seedSocFromOcv` over
+  the newest reading taken after 4 h or more of rest, no older than 12 h
+  (`alertInputs.legacySeedBest` / `legacySeedState` over fleetCharge's
+  rests, carried as `VehicleSummary.legacySeed`, never displayed). With it
+  no hour is lower on either path (A connect fallback, B fleetCharge);
+  raising hours go 21 -> 37 (A) and 17 -> 37 (B), 8 of them at a true SoC
+  of 50 % or more on each path (batch-1: 4 and 3). The body names no
+  figure: "The newest reading taken after 4 hours or more parked puts the
+  charge below N % (a single reading, not a measured figure)". Scope: only
+  a state with no anchor of its own (a phone's first connect, before its
+  live integrator has seen a quiet frame); fleetCharge's own seed (log
+  rests) never needed it. To reverse: drop the 'seed' branch of `socLevel`;
+  that makes alerts rarer than batch-1, so it needs D51 reopened.
+- **Done in review round 1 (for the record):**
+  - The SoC "ceiling" is computed only when the phone count is the source
+    the card would show (chargeFigure tier 2): not under a shown board
+    count, and not when a newer convertible rest outranks the count.
+  - Alert bodies print qualified figures exactly as the app shows them
+    (qualifier.ts `displayText` / `displayRange`: Rough to the nearest 5 %
+    with '≈', range edges rounded outward); health ranges and the
+    reference spread round their edges outward too. The legacy running
+    count's body no longer prints its number.
+  - temp_sensor_fault is dated from the start of the contiguous fault run
+    (733a: the closed analysis seed from 2026-10-18 11:08:16Z plus the open
+    continuation from 10-20 20:28:43Z read as one run). Before it said
+    "since 2026-10-20 20:28 UTC" on 733a, about 57 h late.
+  - `replaceBattery` resolves the vehicle's open soh_watch / soh_replace
+    (their battery is retired). Under C2 a new battery that is unrated or
+    never rests 8 h could leave the old "replace the battery" open for
+    good; batch-1 cleared it on the new battery's first result, so this is
+    no quieter than batch-1. Reversible (one statement in db/index.ts).
+  - runAlertPass: a failed `listOpenAlertKinds` read still raises the
+    candidates and resolves nothing that pass (batch-1 raised first); a
+    failed `listAnnotations` read holds an open temp_sensor_fault and
+    parasitic_drain and computes no parked band.
+  - C2 against batch-1 on a car that never rests 8 h, pinned as a grid
+    (`__tests__/sohRestartGrid.test.ts`, 495 restart-only scenarios, before
+    column from 349b78c): 0 lower, 8 watch -> replace.
 - **For the record (corrections):**
   - The B3.3 round-1 claim that batch-1 code raised a soh alert "from about
     crank #4" on 733a is false. Replayed through batch-1 head (349b78c) and
@@ -282,15 +333,23 @@ the gauge and the methods panel show.
   - The Falcon's soc alert opened 7 h (connected) / 4 h (disconnected) later
     on batch-1 head than on main, from 2026-10-02 01:00Z. That is B1.6's
     frozen-temperature refusal (batch 1), not B4.4: B4.4 equals batch-1 head
-    at every one of those hours.
+    at every one of those hours, except the 7th connected hour, which
+    today's seed now raises (6 h later than main, 1 h sooner than batch-1).
   - alternator_low on 733a: 3 alerts on batch-1 head, 1 on B4.4. The one
     stays open over all three of batch-1's (the clear now needs the whole
     offset band to show charging), so the alert is open longer, not rarer.
 - **Simulator (orchestrator / Chris): open the Alerts tab** with a
   temp_sensor_fault alert (733a while TEMP_FROZEN is open) and check the
   title "<vehicle>: the monitor's temperature sensor is not working" and the
-  full body; a soc alert body with "about N % (lo-hi %, Rough)"; the
-  temperature_extreme title "engine bay hot at the monitor".
+  body "The monitor's temperature sensor has not produced a usable reading
+  since 2026-10-18 11:08 UTC. Health and resting-charge figures that need
+  temperature are paused."; a soc alert body in the app's own format,
+  "Charge is ≈N% (lo–hi%, Rough)." (Rough on the 5 % grid, range edges
+  outward); the temperature_extreme title "engine bay hot at the monitor".
+- **Orchestrator: alternator_low acceptance.** The spec's literal "count
+  before <= count after" is not met on 733a (3 episodes on batch-1, 1 on
+  B4.4); it is met as open time: the one alert stays open over every one
+  of batch-1's three intervals (pinned). Confirm the open-time reading.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

@@ -17,7 +17,7 @@ import {
   LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type SocState, type SohResult,
 } from '../src/domain/estimation';
 import { ocvFromSoc } from '../src/domain/chemistry';
-import { phoneCountQualified } from '../src/domain/socCharge';
+import { countWindowFromLog, phoneCountQualified, type BoardCountInput } from '../src/domain/socCharge';
 import { qualify, TIER_CONFIDENCE, type Qualified } from '../src/domain/qualifier';
 import { parkedDraw, type ParkedDraw } from '../src/domain/parasitic';
 import { chargeAlertInputs, openParkOf, openTempSensorFault, parkedForAlert, PARK_READ_FRESH_S } from '../src/domain/alertInputs';
@@ -25,7 +25,7 @@ import { makeBattery } from '../test-support/synth/battery';
 import { asFixture, makeScenario } from '../test-support/synth/scenario';
 import { makeRng } from '../test-support/synth/noise';
 import { LOG_GAP_S } from '../src/domain/restClock';
-import type { DqAnnotation } from '../src/domain/dataQuality';
+import { KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, TEMP_FROZEN_733A_SEED, knownAnnotationRow, knownContinuationRow, type DqAnnotation } from '../src/domain/dataQuality';
 
 const NOW = 1_800_000_000;
 const ctx = (over: Partial<AlertContext> = {}): AlertContext => ({
@@ -209,13 +209,26 @@ describe('C1 / D51: four SoC rules, any one raises; the most severe wins', () =>
     expect(socLevel(ctx({ charge: chargeQ(45, 40, 52, 'estimated') }))).toEqual({ level: 'low', by: ['point'] });
     expect(socLevel(ctx({ charge: chargeQ(45, 30, 60, 'rough') })).level).toBeNull();
   });
-  test('the body names the figure that raised it and quotes the displayed figure with its range and tier', () => {
+  test('the body names the figure that raised it and quotes the displayed figure as the app shows it (displayText / displayRange)', () => {
     expect(one(ctx({ charge: chargeQ(30, 5, 40, 'rough') }), 'soc_low')!.body)
-      .toBe('Charge is about 30 % (5-40 %, Rough). A longer drive or a charger would bring it back up.');
+      .toBe('Charge is ≈30% (5–40%, Rough). A longer drive or a charger would bring it back up.');
+    // Today's rule raises (D51) but its figure is published nowhere (B3.2): which side of the line, not the number.
     expect(one(ctx({ socState: legacySoc({ soc: 0.3 }), charge: chargeQ(45, 30, 60, 'rough') }), 'soc_critical')!.body)
-      .toBe('Charge is 30% by the phone\'s running count; the charge figure reads about 45 % (30-60 %, Rough). At this level a lead-acid battery starts sulfating, which permanently costs it capacity. Charge it now.');
+      .toBe('The phone\'s running count puts the charge below 35 % (the count alone, not a measured figure); the charge figure reads ≈45% (30–60%, Rough). At this level a lead-acid battery starts sulfating, which permanently costs it capacity. Charge it now.');
+    expect(one(ctx({ socState: legacySoc({ soc: 0.3 }) }), 'soc_critical')!.body).not.toMatch(/\b30\s?%/);
     expect(one(ctx({ chargeCeiling: { hiPct: 42 } }), 'soc_low')!.body)
       .toBe('The charge count is too uncertain to show a figure, but the whole of its range is below 50 %. A longer drive or a charger would bring it back up.');
+  });
+  test('review round 1: the printed range is never narrower than the band computed (Falcon 2026-09-26 12:00Z, real values)', () => {
+    // q = 32.89 [3.643, 41.562] Rough. Rounded to nearest the body said "about 33 % (4-42 %, Rough)": its
+    // lower edge 4 % sat inside the band. displayText / displayRange: ≈35%, edges outward on the 5 % Rough grid.
+    const b = one(ctx({ charge: chargeQ(32.89, 3.643, 41.562, 'rough') }), 'soc_low')!.body;
+    expect(b.startsWith('Charge is ≈35% (0–45%, Rough).')).toBe(true);
+    // An Estimated figure: whole percent, edges floor / ceil.
+    expect(one(ctx({ charge: chargeQ(30.4, 26.6, 34.2, 'estimated') }), 'soc_critical')!.body.startsWith('Charge is ≈30% (26–35%, Estimated).')).toBe(true);
+    // Health: the precision interval's edges outward too (64.6-66.1 % prints 64-67 %, not 65-66 %).
+    const h = one(ctx({ soh: sohR({ soh: 0.653, band: 'replace', precisionLo: 0.646, precisionHi: 0.661, estimatedCca: null }) }), 'soh_replace')!.body;
+    expect(h).toBe('Health 65 % (range 64-67 %).');
   });
   test('clear: today\'s 62 % on the legacy integrator AND no shown figure or count range at or under 62 % (never sooner)', () => {
     expect(shouldClear('soc_low', ctx({ socState: legacySoc({ soc: 0.7 }) }))).toBe(true);
@@ -304,6 +317,33 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
     }
   }
 
+  test('review round 1: the ceiling only when the phone count is the source the card would show (not under a board count or a newer rest)', () => {
+    const hours = freezeHistory(0.2, 'frozen', false);
+    const hit = hours.find(({ ctx: c }) => c.chargeCeiling != null);
+    expect(hit).toBeTruthy();
+    const c = hit!.ctx;
+    const t = c.now!;
+    const battery = { rated_ah: 50, rated_cca: 500, chemistry: Chemistry.Flooded };
+    const cal = { deviceId: '441d644f733a', zeroed: false, zeroTempC: null, zeroedAtS: null };
+    const reading = { epoch_s: t, volts: ocvFromSoc(0.2, Chemistry.Flooded, 20), amps: -0.03, temp_c: 19.625 };
+    const base = { socState: c.socState, lastSample: reading, tempValid: false, chargeInputs: { stop: { stopS: NOW - 3600, asOfS: t } as never, board: null, cal }, battery };
+    expect(chargeAlertInputs(base, t).chargeCeiling).toEqual(c.chargeCeiling);
+    // A rest NEWER than the count's anchor that converts outranks the count on the card (chargeFigure tier 2): no ceiling.
+    const newerRest = { epochS: t - 1800, volts: 12.75, tempC: 20, restedS: 5 * 3600, drivenSince: false };
+    const withRest = chargeAlertInputs({ ...base, lastRest: newerRest }, t);
+    expect(withRest.chargeCeiling).toBeNull();
+    // The same rest OLDER than the anchor does not outrank it: the ceiling stands.
+    expect(chargeAlertInputs({ ...base, lastRest: { ...newerRest, epochS: t - 40 * 86400 } }, t).chargeCeiling).toEqual(c.chargeCeiling);
+    // A newer rest that cannot be converted (temperature not a measurement) does not outrank it either.
+    expect(chargeAlertInputs({ ...base, lastRest: { ...newerRest, tempC: null } }, t).chargeCeiling).toEqual(c.chargeCeiling);
+    // The board's own count shown (tier 1, firmware 0.34.0+): the card shows it, so no ceiling from the phone count.
+    const window = countWindowFromLog(Array.from({ length: 18 }, (_, i) => ({ epoch_s: t - 3 * 3600 + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25 })), t - 3 * 3600, t);
+    const board = { firmware: '0.34.0', soc: 0.85, atS: t - 60, anchored: true, anchorKind: 'rested12h', anchorAgeMaxS: 3 * 3600,
+      lastOcvVolts: 12.6, lastOcvTempC: 25, capacityAh: 50, window } as BoardCountInput;
+    const withBoard = chargeAlertInputs({ ...base, chargeInputs: { ...base.chargeInputs, board } }, t);
+    expect(withBoard.charge?.tier).not.toBe('withheld');
+    expect(withBoard.chargeCeiling).toBeNull();
+  });
   test('the ceiling rule says only what the band shows: true SoC 40 % (top edge over 50 %) raises nothing new once decayed', () => {
     const hours = freezeHistory(0.4, 'frozen', false);
     expect(socLevel(hours[12].ctx).level).toBeNull();
@@ -387,10 +427,28 @@ describe('C1 acceptance 2: B2.3 synthetic batteries at 20-45 % true SoC - the ra
     console.log(`B4.4 C1 synthetic low-SoC hours (true SoC 20-45 %): ${JSON.stringify(tot)} per history ${JSON.stringify(rows)}`);
   });
 
-  test('a history with no 12-hour reading and only 4-12 h rests: today\'s seed still raises (the legacy OR)', () => {
-    // seedSocFromOcv seeds the LEGACY fields from any settled row (B3.2 kept that); the count needs 12 h.
+  test('unit: a SocState seeded from a 6 h reading (legacy fields) raises on today\'s rule with the count unanchored', () => {
+    // The HISTORY the B3.2 hand-off asks for (only 4-12 h rests, scored against batch-1 head) is
+    // __tests__/socSeedReplay.test.ts; this only pins that the legacy OR reads the top-level fields.
     const s = legacySoc({ soc: 0.3, confidence: 0.6, restedSeconds: 6 * 3600, count: { anchored: false } as never });
     expect(kinds(ctx({ socState: s, charge: null }))).toEqual(['soc_critical']);
+  });
+  test('today\'s seed (ctx.legacySeed): read only while the SocState holds no anchor; no figure in the body; holds the clear', () => {
+    const seed = legacySoc({ soc: 0.3, confidence: 1, restedSeconds: 5 * 3600 });
+    const unanchored = legacySoc({ soc: 0.5, confidence: 0.2, restedSeconds: 0, anchored: false });
+    expect(socLevel(ctx({ socState: unanchored, legacySeed: seed }))).toEqual({ level: 'critical', by: ['seed'] });
+    expect(socLevel(ctx({ socState: null, legacySeed: seed }))).toEqual({ level: 'critical', by: ['seed'] });
+    // An anchored integrator is what batch-1 ran on too: the seed is not read.
+    expect(socLevel(ctx({ socState: legacySoc({ soc: 0.8 }), legacySeed: seed })).level).toBeNull();
+    // Today's gate on the seed: confidence >= 0.5, rested > 30 min.
+    expect(socLevel(ctx({ socState: unanchored, legacySeed: { ...seed, confidence: 0.4 } })).level).toBeNull();
+    expect(socLevel(ctx({ socState: unanchored, legacySeed: { ...seed, restedSeconds: 1800 } })).level).toBeNull();
+    const body = one(ctx({ socState: unanchored, legacySeed: seed }), 'soc_critical')!.body;
+    expect(body.startsWith('The newest reading taken after 4 hours or more parked puts the charge below 35 % (a single reading, not a measured figure).')).toBe(true);
+    expect(body).not.toMatch(/\b30\s?%/);
+    // Clear: the seed at or under 62 % holds it open even when the legacy fields read above.
+    expect(shouldClear('soc_low', ctx({ socState: legacySoc({ soc: 0.7, anchored: false }), legacySeed: { ...seed, soc: 0.6 } }))).toBe(false);
+    expect(shouldClear('soc_low', ctx({ socState: legacySoc({ soc: 0.7, anchored: false }), legacySeed: { ...seed, soc: 0.7 } }))).toBe(true);
   });
 });
 
@@ -487,6 +545,36 @@ describe('TEM-2: temp_sensor_fault while a temperature-sensor annotation is open
       expect(alertPassPlan(['temp_sensor_fault'], evaluateAlerts(closed), closed)).toEqual({ raise: [], keepOpen: [] });
     }
     expect(openTempSensorFault([ann('TEMP_INVALID', NOW - 3600, null)], 'dev')).toBeNull();
+  });
+  test('review round 1: dated from the start of the fault run - 733a\'s production seed rows say 2026-10-18 11:08 UTC, not 10-20 20:28', () => {
+    // What a phone holds after seedKnownAnnotations: the CLOSED analysis TEMP_FROZEN seed plus the OPEN detector
+    // continuation from the second after it (and the TEMP_INVALID lead-up, which is not chained).
+    const rows = [
+      ...KNOWN_ANNOTATIONS.map((a) => knownAnnotationRow(a, NOW)),
+      ...KNOWN_CONTINUATIONS.map((c) => knownContinuationRow(c, NOW)),
+    ];
+    const open = openTempSensorFault(rows, '441d644f733a');
+    expect(open).toEqual({ kind: 'TEMP_FROZEN', fromS: TEMP_FROZEN_733A_SEED.lo });
+    expect(TEMP_FROZEN_733A_SEED.lo).toBe(1792321696);
+    const body = one(ctx({ tempSensorFault: open, hardware: 'V1' }), 'temp_sensor_fault')!.body;
+    expect(body).toBe('The monitor\'s temperature sensor has not produced a usable reading since 2026-10-18 11:08 UTC. Health and resting-charge figures that need temperature are paused.');
+    // The other board's seed rows carry no sensor fault.
+    expect(openTempSensorFault(rows, '441d644f7402')).toBeNull();
+  });
+  test('the run: overlapping or abutting fault rows chain (to_s inclusive); a gap, a retraction, another board or TEMP_INVALID do not', () => {
+    const open = ann('TEMP_FROZEN', 1000, null);
+    expect(openTempSensorFault([open, ann('TEMP_FROZEN', 500, 999)], 'dev')?.fromS).toBe(500);
+    expect(openTempSensorFault([open, ann('TEMP_STUCK_REPORTED', 200, 499), ann('TEMP_FROZEN', 500, 999)], 'dev')?.fromS).toBe(200);
+    expect(openTempSensorFault([open, ann('TEMP_FROZEN', 100, 2000)], 'dev')?.fromS).toBe(100);
+    expect(openTempSensorFault([open, ann('TEMP_FROZEN', 500, 998)], 'dev')?.fromS).toBe(1000);
+    expect(openTempSensorFault([open, { ...ann('TEMP_FROZEN', 500, 999), retracted_at: 5 }], 'dev')?.fromS).toBe(1000);
+    expect(openTempSensorFault([open, ann('TEMP_FROZEN', 500, 999, 'other')], 'dev')?.fromS).toBe(1000);
+    expect(openTempSensorFault([open, ann('TEMP_INVALID', 500, 999)], 'dev')?.fromS).toBe(1000);
+    // Wording: TEMP_ABSENT only when the whole run is absent; a frozen stretch makes it "no usable reading".
+    expect(openTempSensorFault([ann('TEMP_ABSENT', 1000, null), ann('TEMP_ABSENT', 500, 999)], 'dev')).toEqual({ kind: 'TEMP_ABSENT', fromS: 500 });
+    expect(openTempSensorFault([ann('TEMP_ABSENT', 1000, null), ann('TEMP_FROZEN', 500, 999)], 'dev')).toEqual({ kind: 'TEMP_FROZEN', fromS: 500 });
+    // A closed run with nothing open raises nothing.
+    expect(openTempSensorFault([ann('TEMP_FROZEN', 500, 999)], 'dev')).toBeNull();
   });
   test('body: since when, what is paused; TEMP_ABSENT on a board not known to be V1 adds the V2.8 sentence', () => {
     const c = (kind: 'TEMP_ABSENT' | 'TEMP_FROZEN', hardware: string | null) => one(ctx({ tempSensorFault: { kind, fromS: 1792321957 }, hardware }), 'temp_sensor_fault')!.body;

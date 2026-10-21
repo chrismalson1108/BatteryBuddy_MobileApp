@@ -11,14 +11,19 @@
  *    (TEM-5), with the log rows from park.fromS - FROZEN_LOOK_S carrying
  *    their volts, so frozenRuns' engine rule applies (B3.4 hand-off).
  *  - openTempSensorFault: the open TEMP_FROZEN / TEMP_STUCK_REPORTED /
- *    TEMP_ABSENT annotation behind temp_sensor_fault (TEM-2).
+ *    TEMP_ABSENT annotation behind temp_sensor_fault (TEM-2), dated from the
+ *    start of the contiguous fault run it ends.
+ *  - legacySeedBest / legacySeedState: today's seed for the legacy rule while
+ *    the integrator holds no anchor (D51; the B3.2 hand-off on 4-12 h rests).
  *
  * Every piece fails closed to "no input": an absent input can only leave the
  * alert to today's rule (D51), never invent one.
  */
 
 import { Chemistry } from '../device/contract';
-import { chargeFigure, type SocState } from './estimation';
+import { chargeFigure, seedSocFromOcv, MIN_REST_V, type SocState } from './estimation';
+import { SETTLED_REST_S, socFromOcvChecked } from './chemistry';
+import type { Best } from './restReadings';
 import { phoneCountQualified, stopForReading, type ChargeInputs } from './socCharge';
 import { FROZEN_LOOK_S } from './frozenTemp';
 import { parkedDrawFromRead, type ParkRead, type ParkedDraw, type ParkTempRow } from './parasitic';
@@ -45,12 +50,17 @@ export interface ChargeSummaryInputs {
  * `charge` is chargeFigure(...).q with the home card's arguments, verbatim
  * ((tabs)/index.tsx VehicleCard). `chargeCeiling` is countCeilingPct over the
  * phone count's own qualifier, only when the count is anchored and withheld
- * for width alone.
+ * for width alone, AND only when the phone count is the source the card
+ * would have shown (chargeFigure's tier 2): not when the board's count is
+ * shown (tier 1), and not when a newer convertible rest outranks the count.
+ * A ceiling beside an outranking figure would raise or hold soc_low next to a
+ * card reading far above the line (review round 1).
  */
 export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charge: Qualified | null; chargeCeiling: { hiPct: number } | null } {
   const ci = s.chargeInputs ?? null;
   const chem = (s.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   let charge: Qualified | null = null;
+  let boardShown = false;
   try {
     const f = chargeFigure({
       socState: s.socState,
@@ -69,10 +79,11 @@ export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charg
       cal: ci?.cal ?? (s.deviceId ? { deviceId: s.deviceId } : null),
     });
     charge = f.q ?? null;
+    boardShown = f.kind === 'measured' && (f as { source?: string }).source === 'board';
   } catch { charge = null; }
   let chargeCeiling: { hiPct: number } | null = null;
   const c = s.socState?.count;
-  if (s.socState && c?.anchored && finite(c.soc)) {
+  if (s.socState && c?.anchored && finite(c.soc) && !boardShown && !restOutranksCount(s, c, chem, nowS)) {
     try {
       const q = phoneCountQualified(s.socState, { battery: s.battery, cal: ci?.cal ?? (s.deviceId ? { deviceId: s.deviceId } : null), chem });
       const hi = countCeilingPct(c.soc * 100, q);
@@ -80,6 +91,46 @@ export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charg
     } catch { chargeCeiling = null; }
   }
   return { charge, chargeCeiling };
+}
+
+/**
+ * chargeFigure's tier-2 precedence (socCharge.ts chargeFigureImpl): a newer shared rest outranks the
+ * phone count when that rest can be converted. Mirrored here, with the same arguments the card passes.
+ */
+function restOutranksCount(s: ChargeSummaryInputs, c: NonNullable<SocState['count']>, chem: Chemistry, nowS: number): boolean {
+  const o = s.lastRest;
+  if (!o || !finite(o.volts) || o.volts < MIN_REST_V) return false;
+  const anchorAge = finite(c.anchorEpochS) ? nowS - c.anchorEpochS : c.sinceAnchorS;
+  try {
+    return socFromOcvChecked(o.volts, chem, o.tempC, true) != null && nowS - o.epochS < anchorAge;
+  } catch { return false; }
+}
+
+/**
+ * Today's seed (D51, AlertContext.legacySeed): the reading batch-1's connect
+ * fallback would have seeded the legacy integrator from - the newest rest's
+ * reading taken after SETTLED_REST_S (4 h) or more of rest ('direct'),
+ * newest rest first. Rests are restReadings.buildRests's, as fleetCharge
+ * builds them (log, board readings and stored rows).
+ */
+export function legacySeedBest(rests: readonly { best: Best | null }[]): Best | null {
+  for (const r of rests) {
+    const b = r.best;
+    if (b && b.kind === 'direct' && finite(b.restedS) && b.restedS >= SETTLED_REST_S) return b;
+  }
+  return null;
+}
+
+/**
+ * seedSocFromOcv over that reading, exactly the seed batch-1's fallback made from a stored row: refused past
+ * MAX_OCV_SEED_AGE_S, and refused when its temperature is not a measurement (tempValid false travels as a
+ * null temperature, B1.6).
+ */
+export function legacySeedState(b: Best | null, chem: Chemistry, nowS: number): SocState | null {
+  if (!b) return null;
+  try {
+    return seedSocFromOcv({ epoch_s: b.atS, volts: b.volts, temp_c: b.tempValid === false ? null : b.tempC, rested_s: b.restedS ?? null }, chem, nowS);
+  } catch { return null; }
 }
 
 /**
@@ -134,14 +185,45 @@ const SENSOR_FAULT_KINDS = ['TEMP_FROZEN', 'TEMP_STUCK_REPORTED', 'TEMP_ABSENT']
 type SensorFaultKind = typeof SENSOR_FAULT_KINDS[number];
 
 /**
- * The earliest OPEN (to_s null), unretracted TEMP_FROZEN / TEMP_STUCK_REPORTED
- * / TEMP_ABSENT annotation on this device, or null. Open means the detector has
- * not yet seen the sensor recover; a closed one clears the alert.
+ * The OPEN (to_s null), unretracted TEMP_FROZEN / TEMP_STUCK_REPORTED /
+ * TEMP_ABSENT annotation on this device, or null, dated from the START OF THE
+ * FAULT RUN it ends. Open means the detector has not yet seen the sensor
+ * recover; a closed run clears the alert.
+ *
+ * ⚠️ THE RUN, NOT THE OPEN ROW. 733a's freeze is a CLOSED analysis seed
+ * (TEMP_FROZEN_733A_SEED, from 2026-10-18 11:08:16Z) plus an OPEN detector
+ * continuation from the second after it (KNOWN_CONTINUATIONS, 10-20
+ * 20:28:43Z), because a detector never rewrites an analyst's row. Dating the
+ * alert from the open row said "since 2026-10-20 20:28 UTC" on the board it
+ * was built for, about 57 h late (review round 1). So from the open row the
+ * walk goes back through every unretracted same-device sensor-fault
+ * annotation that overlaps or abuts the run (prev.to_s + 1 >= next.from_s;
+ * to_s is inclusive) and takes the earliest from_s. TEMP_INVALID (scattered
+ * null or spurious rows, not a dead sensor) is not chained: between its rows
+ * the sensor did report usable values, so "no usable reading since" would
+ * not be true of it.
+ *
+ * `kind` words the body: TEMP_ABSENT ("has not produced a reading") only when
+ * every annotation in the run is TEMP_ABSENT; otherwise the run's earliest
+ * non-absent kind ("has not produced a usable reading", which is true of the
+ * whole run).
  */
 export function openTempSensorFault(anns: readonly DqAnnotation[], deviceId: string): { kind: SensorFaultKind; fromS: number } | null {
-  const open = anns
-    .filter((a) => a.device_id === deviceId && a.retracted_at == null && a.to_s == null && finite(a.from_s)
-      && (SENSOR_FAULT_KINDS as readonly string[]).includes(a.kind))
-    .sort((x, y) => x.from_s - y.from_s);
-  return open.length ? { kind: open[0].kind as SensorFaultKind, fromS: open[0].from_s } : null;
+  const faults = anns.filter((a) => a.device_id === deviceId && a.retracted_at == null && finite(a.from_s)
+    && (SENSOR_FAULT_KINDS as readonly string[]).includes(a.kind));
+  const open = faults.filter((a) => a.to_s == null).sort((x, y) => x.from_s - y.from_s);
+  if (!open.length) return null;
+  const run: DqAnnotation[] = [open[0]];
+  let start = open[0].from_s;
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const a of faults) {
+      if (run.includes(a)) continue;
+      const end = a.to_s == null ? Infinity : a.to_s;
+      if (a.from_s < start && end + 1 >= start) { run.push(a); start = a.from_s; grew = true; }
+    }
+  }
+  const byStart = [...run].sort((x, y) => x.from_s - y.from_s);
+  const notAbsent = byStart.find((a) => a.kind !== 'TEMP_ABSENT');
+  return { kind: (notAbsent ?? byStart[0]).kind as SensorFaultKind, fromS: start };
 }

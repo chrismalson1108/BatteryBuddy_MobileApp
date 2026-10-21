@@ -103,6 +103,20 @@ describe('replaceBattery', () => {
     expect((await DB.currentBattery(vehicleId))!.id).toBe(b);
   });
 
+  test('B4.4 review round 1: the retired battery\'s open health alerts resolve with it; other kinds and other vehicles are untouched', async () => {
+    const DB = fresh();
+    const { vehicleId } = await fleetWithOrphans(DB);
+    const other = await DB.createVehicle({ name: 'Other' });
+    for (const kind of ['soh_replace', 'soh_watch', 'soc_low'] as const) {
+      await DB.raiseAlert({ vehicle_id: vehicleId, device_id: DEV, kind, severity: 'warn', title: 't', body: 'b' });
+    }
+    await DB.raiseAlert({ vehicle_id: other, device_id: OTHER_DEV, kind: 'soh_replace', severity: 'critical', title: 't', body: 'b' });
+    setNow(SWAP);
+    await DB.replaceBattery(vehicleId, {});
+    expect((await DB.listOpenAlertKinds(vehicleId)).sort()).toEqual(['soc_low']);
+    expect(await DB.listOpenAlertKinds(other)).toEqual(['soh_replace']);
+  });
+
   test('with no current battery it just creates one and stamps nothing', async () => {
     const DB = fresh();
     const vehicleId = await DB.createVehicle({ name: 'Ute' });

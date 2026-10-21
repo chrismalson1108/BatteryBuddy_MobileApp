@@ -66,6 +66,8 @@ export interface VehicleSummary {
    * fallback.
    */
   lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean } | null;
+  /** B4.4 (D51, alerts only): fleetCharge's legacySeed - today's seed, read while socState holds no anchor. */
+  legacySeed?: SocState | null;
   /**
    * Is the board temperature a measurement at the newest logged row? (plan
    * B1.6; lib/tempHealth.ts liveTempGate: an open temperature annotation, the
@@ -785,13 +787,16 @@ export const useApp = create<AppState>((set, get) => ({
       let crankAnchors: RestedAnchor[] = [];
       let tempValid: boolean | undefined;
       let chargeInputs: ChargeInputs | null = null;
+      let legacySeed: SocState | null = null;
 
       if (device) {
         // The health block, then the charge-and-seed block, in the order they
         // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
         const health = await vehicleHealth({ vehicle, battery, device });
         ({ soh, sohProvisional, crankAnchors } = health);
-        ({ socState, lastRest, lastSample, chargeInputs } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        let seed: SocState | null | undefined;
+        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        legacySeed = seed ?? null;
         let gate: { valid: boolean; sinceS: number | null } | undefined;
         try {
           gate = await liveTempGate(device.device_id, { tempStuck: boardTempStuck.get(device.device_id) === true });
@@ -827,7 +832,7 @@ export const useApp = create<AppState>((set, get) => ({
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, syncHealth, chargeInputs, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     // Worst health first — a fleet view exists so the problem finds you.
@@ -2267,7 +2272,7 @@ export async function runAlertPass(): Promise<number> {
     // B4.4 (C6: this block only): the qualified inputs, built by
     // domain/alertInputs exactly as the screens build them. Each fails closed
     // to "no input", which leaves the alert to today's rule (D51).
-    const q = await alertQualifiedInputs(f, now, cranks[0] ?? null);
+    const { inputs: q, holdOpen } = await alertQualifiedInputs(f, now, cranks[0] ?? null);
     const base: AlertContext = {
       vehicleName: f.vehicle.name,
       telemetry: live,
@@ -2298,8 +2303,14 @@ export async function runAlertPass(): Promise<number> {
     const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps) };
     const candidates = evaluateAlerts(ctx);
     // SOH-10: a held deeper kind supersedes the shallower one (alertPassPlan).
-    const open = await DB.listOpenAlertKinds(f.vehicle.id);
-    const plan = alertPassPlan(open, candidates, ctx);
+    // ⚠️ AN UNREADABLE OPEN LIST RAISES, IT DOES NOT ABORT (review round 1).
+    // Batch-1 raised its candidates before it read anything back; reading the
+    // open kinds first must not make a failed read cost the raise. Without the
+    // list nothing is superseded and nothing is resolved this pass (raiseAlert
+    // still refuses a second alert of a kind already open).
+    let open: string[] | null = null;
+    try { open = await DB.listOpenAlertKinds(f.vehicle.id); } catch { open = null; }
+    const plan = open ? alertPassPlan(open, candidates, ctx) : { raise: candidates, keepOpen: [] as AlertKind[] };
     for (const c of plan.raise) {
       const id = await DB.raiseAlert({
         vehicle_id: f.vehicle.id,
@@ -2325,9 +2336,12 @@ export async function runAlertPass(): Promise<number> {
     // ⚠️ AND KEEP OPEN WHAT HAS NOT CLEARED. An open hysteresis kind is not
     // resolved merely because it is not a candidate this pass; it stays until
     // its own clear point (shouldClear) or until it no longer applies.
+    if (!open) continue;
     await DB.resolveMissingAlerts(f.vehicle.id, [
       ...plan.raise.map((c) => c.kind),
       ...plan.keepOpen,
+      // An input that could not be read holds its alert open: a missing reading never clears one.
+      ...holdOpen.filter((k) => open!.includes(k)),
     ]);
   }
   return raised;
@@ -2344,7 +2358,10 @@ export async function runAlertPass(): Promise<number> {
  *  - offsetCal / tempValid: the alternator_low current band.
  * Every read fails closed to an absent input.
  */
-async function alertQualifiedInputs(f: VehicleSummary, now: number, newest: CrankEvent | null): Promise<Partial<AlertContext>> {
+async function alertQualifiedInputs(
+  f: VehicleSummary, now: number, newest: CrankEvent | null,
+): Promise<{ inputs: Partial<AlertContext>; holdOpen: AlertKind[] }> {
+  const holdOpen: AlertKind[] = [];
   const device = f.device!;
   const id = device.device_id;
   const out: Partial<AlertContext> = {
@@ -2353,10 +2370,17 @@ async function alertQualifiedInputs(f: VehicleSummary, now: number, newest: Cran
     offsetCal: f.chargeInputs?.cal ?? { deviceId: id, zeroed: device.zeroed === 1 },
   };
   try { Object.assign(out, chargeAlertInputs({ ...f, deviceId: id }, now)); } catch { /* no charge input */ }
+  out.legacySeed = f.legacySeed ?? null;
   let anns: DqAnnotation[] = [];
-  try { anns = await DB.listAnnotations(id); } catch { anns = []; }
+  // ⚠️ AN UNREADABLE ANNOTATION TABLE IS NOT A RECOVERED SENSOR (review round 1): temp_sensor_fault is not
+  // a hysteresis kind, so a null here would resolve the open alert and the next good pass would raise a new
+  // one. The caller holds it open instead.
+  // The parked band needs the annotations too (a park inside a temperature fault is judged at an invalid
+  // temperature): without them it is not computed, and an open parasitic_drain is held the same way.
+  let annsRead = true;
+  try { anns = await DB.listAnnotations(id); } catch { anns = []; annsRead = false; holdOpen.push('temp_sensor_fault', 'parasitic_drain'); }
   out.tempSensorFault = openTempSensorFault(anns, id);
-  try {
+  if (annsRead) try {
     const read = await DB.latestEstimatorState(id);
     const win = parkRowWindow(read, now);
     if (read && win) {
@@ -2374,5 +2398,5 @@ async function alertQualifiedInputs(f: VehicleSummary, now: number, newest: Cran
         .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts }));
     } catch { out.postCrankRows = null; }
   }
-  return out;
+  return { inputs: out, holdOpen };
 }

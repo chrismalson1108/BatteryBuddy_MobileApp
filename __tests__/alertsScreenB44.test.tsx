@@ -74,7 +74,7 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
     }
     expect(all).toContain('Truck: the monitor\'s temperature sensor is not working');
     expect(all.some((t) => t.includes('If this is a V2.8 board, its temperature sensor may not be fitted.'))).toBe(true);
-    expect(all).toContain('Charge is about 30 % (5-40 %, Rough). A longer drive or a charger would bring it back up.');
+    expect(all).toContain('Charge is ≈30% (5–40%, Rough). A longer drive or a charger would bring it back up.');
     expect(all.some((t) => t.startsWith('The charge count is too uncertain to show a figure, but the whole of its range is below 35 %.'))).toBe(true);
     expect(all.some((t) => t.startsWith('200 mA ± 62 mA averaged over the park.'))).toBe(true);
     expect(all).toContain('Truck: battery is at the replace threshold');

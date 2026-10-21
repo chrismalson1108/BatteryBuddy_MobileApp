@@ -128,7 +128,7 @@ export function socHourlyReplay(fx: Fixture, mode: 'connected' | 'disconnected')
       const hi = ceilingOf(st.count.soc * 100, cq);
       chargeCeiling = hi != null ? { hiPct: hi } : null;
     }
-    const ctx = baseCtx(h.t, { socState: st, charge: q, chargeCeiling });
+    const ctx = baseCtx(h.t, { socState: st, charge: q, chargeCeiling, legacySeed: h.legacySeed ?? null });
     const cands: Cand[] = a.evaluateAlerts(ctx).filter((c: Cand) => c.kind.startsWith('soc_'));
     const by: string[] = typeof a.socLevel === 'function' ? a.socLevel(ctx).by : (cands.length ? ['legacy'] : []);
     const r = pass(open, cands, ctx);

@@ -39,7 +39,7 @@ import {
 } from './parasitic';
 import { notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import { bandVerdict, currentOffsetBandA, type OffsetCal } from './bands';
-import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, type Qualified } from './qualifier';
+import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, displayRange, displayText, type Qualified } from './qualifier';
 import { CHARGING_VOLTS, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 import { isAdmissibleCrankRecord } from './crankAdmission';
@@ -148,6 +148,19 @@ export interface AlertContext {
    * body says only that the whole range is under the line.
    */
   chargeCeiling?: { hiPct: number } | null;
+  /**
+   * D51 (B4.4, the B3.2 hand-off "only 4-12 h phone rests"): what batch-1's
+   * connect fallback seeded the legacy integrator from - seedSocFromOcv over
+   * the newest reading taken after SETTLED_REST_S (4 h) or more of rest, no
+   * older than MAX_OCV_SEED_AGE_S (alertInputs.legacySeedState over
+   * fleetCharge's rests). B3.2 moved the phone's own OCV row from 4 h of quiet
+   * to 12 h, so a car whose rests are all 4-12 h leaves a fresh phone with no
+   * stored row to seed from, and the unanchored live state could not raise
+   * where batch-1 did. Read ONLY while `socState` holds no anchor (exactly
+   * when batch-1 would have been running on that seed); it is today's rule on
+   * today's seed, never displayed, and the body publishes no figure from it.
+   */
+  legacySeed?: SocState | null;
   /**
    * TEM-5 (B4.4): the board's park accumulator over the current park, judged
    * against the offset band (parasitic.ts parkedDraw on the latest RawState
@@ -426,12 +439,21 @@ function legacyFigure(s: SohResult | null): { soh: number; ratingAssumed: boolea
 }
 
 const pct0 = (x: number) => Math.round(x * 100);
+/**
+ * A range edge in whole percent, rounded OUTWARD (lo down, hi up) as qualifier.ts displayRange rounds every
+ * shown range: the printed range must never be narrower than the interval computed. The 1e-9 tolerance
+ * only absorbs floating-point noise (0.64 * 100 = 64.00000000000001).
+ */
+const edgePct = (x: number, dir: 'down' | 'up') => {
+  const n = x * 100;
+  return Math.abs(n - Math.round(n)) < 1e-9 ? Math.round(n) : dir === 'down' ? Math.floor(n) : Math.ceil(n);
+};
 
-/** "Health N % (range lo-hi %)" on the precision interval the band is judged on (SOH-8), when it exists. */
+/** "Health N % (range lo-hi %)" on the precision interval the band is judged on (SOH-8), when it exists; edges outward. */
 function healthWithRange(s: SohResult): string {
   const lo = s.precisionLo;
   const hi = s.precisionHi;
-  const range = lo != null && hi != null && Number.isFinite(lo) && Number.isFinite(hi) ? ` (range ${pct0(lo)}-${pct0(hi)} %)` : '';
+  const range = lo != null && hi != null && Number.isFinite(lo) && Number.isFinite(hi) ? ` (range ${edgePct(lo, 'down')}-${edgePct(hi, 'up')} %)` : '';
   return `Health ${pct0(s.soh)} %${range}`;
 }
 
@@ -448,8 +470,7 @@ function captionSuffix(s: SohResult): string {
 function referenceSpread(s: SohResult): string {
   const d = s.q?.terms.find((t) => t.id === 'derate');
   if (!d || !Number.isFinite(d.lo) || !Number.isFinite(d.hi)) return '';
-  const v = s.soh * 100;
-  return ` The rule-of-thumb reference alone moves it ${Math.round(v - d.lo)}-${Math.round(v + d.hi)} %.`;
+  return ` The rule-of-thumb reference alone moves it ${edgePct(s.soh - d.lo / 100, 'down')}-${edgePct(s.soh + d.hi / 100, 'up')} %.`;
 }
 
 function sohReplaceQualified(v: string, s: SohResult): Candidate {
@@ -514,7 +535,7 @@ export const SOC_POINT_CONFIDENCE = 0.5;
 /** Clear point, percent (today's 0.62). */
 const SOC_CLEAR_PCT = 62;
 
-type SocRule = 'legacy' | 'band' | 'point' | 'ceiling';
+type SocRule = 'legacy' | 'seed' | 'band' | 'point' | 'ceiling';
 interface SocLevel { level: 'critical' | 'low' | null; by: SocRule[] }
 
 /** The displayed figure when it is a number: not withheld, finite value and edges. */
@@ -537,6 +558,8 @@ export function socLevel(ctx: AlertContext): SocLevel {
   if (s && s.confidence >= 0.5 && s.restedSeconds > SUSTAIN.socLow && Number.isFinite(s.soc)) {
     add('legacy', s.soc, (line) => s.soc < line / 100);
   }
+  const sd = legacySeedInForce(ctx);
+  if (sd && sd.confidence >= 0.5 && sd.restedSeconds > SUSTAIN.socLow) add('seed', sd.soc, (line) => sd.soc < line / 100);
   const q = shownCharge(ctx);
   if (q) {
     // q.lo / q.hi are band EDGES, not half-widths (B3.2).
@@ -550,17 +573,43 @@ export function socLevel(ctx: AlertContext): SocLevel {
   return { level, by: [...new Set(levels.filter((l) => l.level === level).map((l) => l.by))] };
 }
 
+/** legacySeed when it may be read: a finite seed, and a SocState with no anchor of its own (the batch-1 fallback case). */
+function legacySeedInForce(ctx: AlertContext): SocState | null {
+  const sd = ctx.legacySeed;
+  if (!sd || !Number.isFinite(sd.soc) || ctx.socState?.anchored === true) return null;
+  return sd;
+}
+
 const TIER_NAME: Record<string, string> = { confirmed: 'Confirmed', good: 'Good', estimated: 'Estimated', rough: 'Rough' };
 
-/** The body's first sentence: the figure that raised it, and the displayed figure with its range and tier. */
+/**
+ * The displayed figure as the app shows it: qualifier.ts displayText (Rough to the nearest 5 % with '≈')
+ * and displayRange (edges rounded OUTWARD, so the range printed is never narrower than the band computed),
+ * with the tier's name.
+ */
+function shownText(q: Qualified): string {
+  const range = displayRange(q);
+  return `${displayText(q)}${range ? ` (${range}, ${TIER_NAME[q.tier] ?? q.tier})` : ''}`;
+}
+
+/**
+ * The body's first sentence: the figure that raised it, and the displayed figure with its range and tier.
+ * ⚠️ NO BARE NUMBER FROM AN UNQUALIFIED SOURCE. Today's rule (the legacy running count) and today's seed
+ * still raise (D51), but B3.2 took their figures off every screen: the body says which side of the line
+ * they put the charge, never the number.
+ */
 function socLead(ctx: AlertContext, l: SocLevel, line: number): string {
   const q = shownCharge(ctx);
-  const shown = q ? `about ${Math.round(q.value)} % (${Math.round(q.lo)}-${Math.round(q.hi)} %, ${TIER_NAME[q.tier] ?? q.tier})` : null;
+  const shown = q ? shownText(q) : null;
+  const tail = shown ? `; the charge figure reads ${shown}` : '';
   if (l.by.includes('band') || l.by.includes('point')) return `Charge is ${shown}.`;
-  if (l.by.includes('legacy') && ctx.socState) {
-    return `Charge is ${pct0(ctx.socState.soc)}% by the phone's running count${shown ? `; the charge figure reads ${shown}` : ''}.`;
+  if (l.by.includes('legacy')) {
+    return `The phone's running count puts the charge below ${line} % (the count alone, not a measured figure)${tail}.`;
   }
-  return `The charge count is too uncertain to show a figure, but the whole of its range is below ${line} %${shown ? `; the charge figure reads ${shown}` : ''}.`;
+  if (l.by.includes('seed')) {
+    return `The newest reading taken after 4 hours or more parked puts the charge below ${line} % (a single reading, not a measured figure)${tail}.`;
+  }
+  return `The charge count is too uncertain to show a figure, but the whole of its range is below ${line} %${tail}.`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -668,10 +717,13 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   }
 
   /* ------------------------- state of charge ----------------------- */
-  // Four rules, any one raises (D51, C1); the most severe level wins:
+  // Five rules, any one raises (D51, C1); the most severe level wins:
   //  1. TODAY'S RULE on the legacy integrator: confidence >= 0.5 and rested
   //     more than SUSTAIN.socLow, point under 50 / 35 %. Unchanged inputs (B3.2
   //     kept SocState's top-level fields for exactly this).
+  //  1b. The same rule on TODAY'S SEED (ctx.legacySeed) while the integrator
+  //     holds no anchor: batch-1's connect fallback seeded from a 4 h phone
+  //     row that B3.2 no longer writes (socSeedReplay, the B3.2 hand-off).
   //  2. C1's BAND RULE on the displayed figure: the whole band under the
   //     line, at any tier that is not withheld (Rough counts).
   //  3. The POINT RULE on the displayed figure, at Estimated or better
@@ -944,6 +996,8 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
       // see still puts the charge at or under it: the displayed figure, or a
       // withheld count's whole range (stricter, never sooner, D51).
       if (!ctx.socState || !(ctx.socState.soc > SOC_CLEAR_PCT / 100)) return false;
+      const sd = legacySeedInForce(ctx);
+      if (sd && !(sd.soc > SOC_CLEAR_PCT / 100)) return false;
       const q = shownCharge(ctx);
       if (q && !(q.value > SOC_CLEAR_PCT)) return false;
       const c = ctx.chargeCeiling;

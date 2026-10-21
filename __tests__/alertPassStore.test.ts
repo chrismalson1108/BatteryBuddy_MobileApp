@@ -62,4 +62,68 @@ describe('runAlertPass wiring (B4.4)', () => {
     expect(row?.body).toContain('the voltage shows the engine running 40 s later; this vehicle may delay charging after a start.');
     expect(await openKinds(vid)).toContain('no_start');
   });
+
+  test('review round 1: an unreadable open list still raises the candidates, and resolves nothing that pass', async () => {
+    const vid = await pairedVehicle();
+    const now = Math.floor(Date.now() / 1000);
+    // An alert that no longer fires: a normal pass resolves it.
+    await h.DB.raiseAlert({ vehicle_id: vid, device_id: DEV, kind: 'battery_age', severity: 'info', title: 't', body: 'b' });
+    await h.DB.upsertAnnotation({
+      id: `${DEV}:TEMP_ABSENT:${now - 7200}`, device_id: DEV, kind: 'TEMP_ABSENT', from_s: now - 7200, to_s: null,
+      source: 'detector', detector: 'detectAbsent', detector_version: 1, params: null, note: null, retracted_at: null, created_at: now, updated_at: now,
+    });
+    await h.useApp.getState().refreshFleet();
+    const spy = jest.spyOn(h.DB, 'listOpenAlertKinds').mockRejectedValueOnce(new Error('db busy'));
+    await h.store.runAlertPass();
+    spy.mockRestore();
+    // Raised although the open list could not be read (batch-1 raised before it read anything back) ...
+    expect(await openKinds(vid)).toEqual(['battery_age', 'temp_sensor_fault']);
+    // ... and the next good pass resolves what no longer fires.
+    await h.store.runAlertPass();
+    expect(await openKinds(vid)).toEqual(['temp_sensor_fault']);
+  });
+
+  test('review round 1: an unreadable annotation table holds an open temp_sensor_fault (no resolve, no second raise)', async () => {
+    const vid = await pairedVehicle();
+    const now = Math.floor(Date.now() / 1000);
+    await h.DB.upsertAnnotation({
+      id: `${DEV}:TEMP_FROZEN:${now - 7200}`, device_id: DEV, kind: 'TEMP_FROZEN', from_s: now - 7200, to_s: null,
+      source: 'detector', detector: 'detectFrozen', detector_version: 1, params: null, note: null, retracted_at: null, created_at: now, updated_at: now,
+    });
+    await h.useApp.getState().refreshFleet();
+    await h.store.runAlertPass();
+    const first = (await h.DB.listAlerts(false)).find((a) => a.kind === 'temp_sensor_fault')!;
+    expect(first).toBeTruthy();
+    const spy = jest.spyOn(h.DB, 'listAnnotations').mockRejectedValue(new Error('db busy'));
+    await h.store.runAlertPass();
+    spy.mockRestore();
+    const after = (await h.DB.listAlerts(false)).filter((a) => a.kind === 'temp_sensor_fault');
+    expect(after.map((a) => a.id)).toEqual([first.id]);
+    expect(after[0].resolved_at).toBeNull();
+  });
+
+  test('D51 (B3.2 hand-off): an unanchored saved state and a 5 h rest at a low voltage - the store passes today\'s seed and the soc alert raises', async () => {
+    const vid = await pairedVehicle();
+    const now = Math.floor(Date.now() / 1000);
+    // A drive that ended 5.5 h ago, then a quiet rest at 12.05 V (about 25 % flooded at 25 °C).
+    // A working sensor (1-LSB steps), so no frozen run refuses the reading's temperature.
+    const rows: { epochS: number; volts: number; amps: number; tempC: number; soc: null }[] = [];
+    let k = 0;
+    for (let t = now - 6 * 3600; t < now - 5.5 * 3600; t += 60) rows.push({ epochS: t, volts: 14.1, amps: 20, tempC: 25 + [0, 0.0625, 0, -0.0625][k++ % 4], soc: null });
+    for (let t = now - 5.5 * 3600 + 60; t <= now - 60; t += 60) rows.push({ epochS: Math.round(t), volts: 12.05, amps: -0.02, tempC: 25 + [0, 0.0625, 0, -0.0625][k++ % 4], soc: null });
+    await h.DB.insertSamples(DEV, rows);
+    // The phone's live state never anchored (a fresh connect that found no stored row to seed from).
+    const est = require('../src/domain/estimation');
+    await h.DB.saveSocState(DEV, est.initialSocState());
+    await h.useApp.getState().refreshFleet();
+    const f = h.useApp.getState().fleet.find((x: { vehicle: { id: string } }) => x.vehicle.id === vid)!;
+    expect(f.socState?.anchored).not.toBe(true);
+    expect(f.legacySeed?.anchored).toBe(true);
+    expect(f.legacySeed!.soc).toBeLessThan(0.35);
+    await h.store.runAlertPass();
+    expect(await openKinds(vid)).toContain('soc_critical');
+    const row = (await h.DB.listAlerts(false)).find((a) => a.kind === 'soc_critical')!;
+    // Today's seed raised it (no figure published from it); the card's own figure is quoted as the app shows it.
+    expect((row.body ?? '').startsWith('The newest reading taken after 4 hours or more parked puts the charge below 35 % (a single reading, not a measured figure)')).toBe(true);
+  });
 });
