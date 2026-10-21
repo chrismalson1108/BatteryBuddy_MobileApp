@@ -350,6 +350,9 @@ export async function markCrankContext(
   });
 }
 
+/** SOH-7's name for the rest-class pass (plan B3.3): markCrankContext marks the rest class with the rest. */
+export const markRestClass = markCrankContext;
+
 /**
  * TEM-8: stamp crank_events.capture_rev / capture_rev_source with each crank's
  * revision (DB.setCaptureRev), once per crank per session. Only a known

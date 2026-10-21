@@ -33,7 +33,7 @@ import {
   type GradedCrank, type RestedAnchor,
 } from '../src/domain/sohEstimation';
 import { socFromOcv } from '../src/domain/chemistry';
-import { settlingBoundV } from '../src/domain/bands';
+import { cdrCurveUncertainty, settlingBoundV } from '../src/domain/bands';
 import { DQ_KINDS, DQ_POLICY } from '../src/domain/dataQuality';
 import { evaluateAlerts, shouldClear, type AlertContext } from '../src/domain/alerts';
 
@@ -1104,5 +1104,16 @@ describe('C2 (B3.3\'s part): an unknown health never clears an open soh alert, a
     const s = { ...computeSoh({ cranks: cranksAt(1 / 0.656, 25, RATED, 10), ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) }) };
     const t = { ...s, band: 'threshold' as const, soh: 0.656, confidence: 0.9 };
     expect(evaluateAlerts(ctx(t)).map((a) => [a.kind, a.severity])).toEqual([['soh_replace', 'critical']]);
+  });
+});
+
+describe('SOH-6: the cold-curve width below the checked 21 °C (bands.cdrCurveUncertainty, an assumption)', () => {
+  it('0 at 21 °C and warmer; the formula\'s own values at 10 and 0.1 °C (the plan\'s 0.0428 / 0.0806 were rounded off the formula, B1.5)', () => {
+    expect(cdrCurveUncertainty(21)).toBe(0);
+    expect(cdrCurveUncertainty(45)).toBe(0);
+    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.5 * (cdrTempFactor(10) / cdrTempFactor(21) - 1), 12);
+    expect(cdrCurveUncertainty(10)).toBeCloseTo(0.0426, 4);
+    expect(cdrCurveUncertainty(0.1)).toBeCloseTo(0.0810, 4);
+    expect(cdrCurveUncertainty(NaN)).toBe(Infinity);
   });
 });
