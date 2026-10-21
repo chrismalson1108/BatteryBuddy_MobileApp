@@ -3791,6 +3791,33 @@
    "looserIs": "removed",
    "why": "B1.6 / SOH-5(e): the annotation kinds markFrozenTemps and markFrozenAnchors refuse a crank or resting reading on (tempFrozen). Dropping one lets a crank inside that fault be normalised with a temperature nobody measured (TEMP_STUCK_REPORTED is the board's own stuck flag).",
    "addedBy": "B1.6"
+  },
+  {
+   "id": "ocvTruth.quietBeforeMin",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_TRUTH_QUIET_BEFORE_MIN",
+   "value": 30,
+   "looserIs": "lower",
+   "why": "The 12-hour truth is refused when a load lies within 30 min before its window (amendment C20): a wake-up pulls the terminal 70-90 mV down for tens of minutes, so a shorter quiet-before admits a truth taken while the voltage is still recovering.",
+   "addedBy": "B1.2"
+  },
+  {
+   "id": "ocvTruth.halfWindowMin",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_TRUTH_HALF_WINDOW_MIN",
+   "value": 5,
+   "looserIs": "higher",
+   "why": "The 12-hour truth is the median of the quiet rows within 5 min of engine stop + 12 h (C20). A wider window admits rows further from 12 h into the truth every method is scored against.",
+   "addedBy": "B1.2"
+  },
+  {
+   "id": "ocvTruth.minRows",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_TRUTH_MIN_ROWS",
+   "value": 3,
+   "looserIs": "lower",
+   "why": "The 12-hour truth needs at least 3 quiet rows in its window (C20); fewer lets one logged reading, with its 1.8-3.3 mV noise or a transient, become the truth.",
+   "addedBy": "B1.2"
   }
  ]
 }

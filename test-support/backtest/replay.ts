@@ -1,0 +1,759 @@
+/**
+ * Replays: what the phone (or the board's counter) would have shown at a past moment, from a fixture
+ * (plan B1.2, with the SOC-1 counter replay).
+ *
+ * ⚠️ MIRRORS, NOT MODELS. replaySohAtEachCrank follows src/state/fleetHealth.ts vehicleHealth step for
+ * step (the 30-crank headline window, markFrozenTemps' verdict rules and cache, the 50 newest stored OCV
+ * rows, qualifiedRestedAnchors, preCrankLogAnchors' R3 log anchors with its cache and its 14-day log floor,
+ * computeSoh and provisionalSoh) and calls the app's own functions for every decision. The parts that
+ * live behind the database (markFrozenTemps' judge, preCrankLogAnchors' log read) are re-stated here over
+ * the replay's view because they cannot be called without SQLite; they call the same pure functions
+ * (frozenRunAround, frozenHoursAround, measurementRefusal, restedVoltsBefore, buildRests,
+ * preCrankRestReading) with the same arguments. Where a line here differs from the app it says so.
+ *
+ * ⚠️ THE VIEW IS AN UPPER BOUND ON WHAT A PHONE KNEW. replayAt(tS) holds everything logged by tS (within
+ * the phone's 14-day raw window), every crank by tS, every board reading some estimator read had carried
+ * by tS, and every ocv_readings row by tS - as if a phone had synced at tS. A real phone knew the same
+ * or less.
+ *
+ * ⚠️ TRUE CLOCK (see rests.ts). Crank times are ctx.epochTrueS; computeSoh's `now` is the replay time,
+ * where the app uses the wall clock.
+ *
+ * ⚠️ TEMPERATURE VALIDITY (plan B1.6) is re-stated over the view as lib/tempHealth.ts states it: the live
+ * gate (liveTempGate: an open temperature annotation at the newest row, else an open frozen run in the
+ * last FROZEN_LOOK_S of log), the per-reading verdict (tempValidAt: ocvTempValid over the log a day either
+ * side, which in a view is the log up to tS) and markFrozenTemps' annotation and parked-rule branches.
+ * The annotations are the ones every phone on this build holds (viewAnnotations: the app's seeded
+ * KNOWN_ANNOTATIONS and KNOWN_CONTINUATIONS), and the TEMP_FROZEN detector is the log rule itself
+ * (frozenRuns). The other cloud-pull detectors (spike, absence, boot burst, stuck-reported) are NOT run, so
+ * for annotations the view is not an upper bound: a phone that had pulled could hold more. The fixture's own
+ * annotations are the backtest's exclusions, not the phone's; they add, for one, a TEMP_INVALID over 733a's
+ * 10-18 boot burst that no seed carries. The board's RawFlag.TEMP_STUCK is not carried by any fixture
+ * (firmware 0.33.0+), so the stuck-flag branch is never taken here.
+ *
+ * ⚠️ THE VIEW HOLDS THE KEPT ROWS ONLY (harnessRows). The phone also stored rows the fixture marks not
+ * kept - on 733a the 227 INTERLEAVED rows of the old stream - and replayAt leaves them out. That is a small
+ * departure from "what the phone held"; the B2.2 replay pins reproduce exactly without them.
+ */
+import { CHARGING_VOLTS, type Chemistry, type CrankEvent } from '../../src/device/contract';
+import {
+  HEADLINE_CRANK_WINDOW, chargeFigure, computeSoh, initialSocState, measurementRefusal, provisionalSoh,
+  qualifiedRestedAnchors, restedOcvForDisplay, restedVoltsBefore, seedSocFromOcv, stepSoc,
+  type ChargeFigure, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult,
+} from '../../src/domain/estimation';
+import {
+  DQ_POLICY, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, isDqKind, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
+} from '../../src/domain/dataQuality';
+import {
+  FROZEN_LOOK_S, TEMP_FAULT_KINDS, frozenHoursAround, frozenRunAround, frozenRuns, ocvTempValid,
+  type TempHour, type TempRow,
+} from '../../src/domain/frozenTemp';
+import { buildRests, latestBest, latestSettledBest, preCrankRestReading, LOG_GAP_S, type Best, type BoardOcv, type BoardRead, type StoredOcv } from '../../src/domain/restReadings';
+import { MIN_PLAUSIBLE_VOLTS } from '../../src/domain/plausibility';
+import { purposeMask } from './exclusions';
+import { DQ_BITS } from './types';
+import { boardOcvOf, boardReadsOf, harnessRows, type HarnessRow } from './rests';
+import type { Fixture, FixtureCalibration, FixtureCrank, FixtureEstimatorRow, FixtureOcvReading } from './types';
+
+/*
+ * The firmware counter's constants, for replayCounter's default policy ONLY (firmware src/Soc.h at
+ * 81e8721: Gains, tempBand, capacityFactor). This is a model of the board for replay, not app logic:
+ * nothing in src/ reads these, and a change to the firmware must be mirrored here by hand.
+ */
+/** Soc.h Gains::chg, the seeded charge acceptance per band. */
+export const FIRMWARE_CHG_GAINS: readonly number[] = [0.70, 0.80, 0.90, 0.88];
+/** Soc.h Gains::dsg. */
+export const FIRMWARE_DSG_GAINS: readonly number[] = [1.0, 1.0, 1.0, 1.0];
+
+/** Soc.h tempBand: <= -10, <= 10, <= 32, > 32 °C. */
+export function firmwareTempBand(tempC: number): number {
+  if (tempC <= -10) return 0;
+  if (tempC <= 10) return 1;
+  if (tempC <= 32) return 2;
+  return 3;
+}
+
+/** Soc.h capacityFactor: 0.60 at -20 °C, 0.80 at 0, 1.00 at 25, 1.02 at 40 °C and above, linear between. */
+export function capacityFactorFirmware(tempC: number): number {
+  if (tempC <= -20) return 0.60;
+  if (tempC <= 0) return 0.60 + (tempC + 20) * (0.80 - 0.60) / 20;
+  if (tempC <= 25) return 0.80 + tempC * (1.00 - 0.80) / 25;
+  if (tempC <= 40) return 1.00 + (tempC - 25) * (1.02 - 1.00) / 15;
+  return 1.02;
+}
+
+/** The phone keeps raw samples this long (db rollupAndPrune retainDays = 14). */
+export const PHONE_LOG_RETAIN_S = 14 * 86400;
+/** fleetHealth reads the 50 newest stored OCV rows (DB.listOcv(device, 0, 50)). */
+export const FLEET_OCV_ROWS = 50;
+/** fleetHealth's R3 pass looks at the 40 newest cranks (DB.listCranks(device, 40, battery)). */
+export const R3_CRANKS = 40;
+/** vehicleCharge reads 26 h of log for its rest pick (DB.listSamples(device, nowS - 26 h)). */
+export const CHARGE_LOG_S = 26 * 3600;
+
+/** A crank's time on the replay (true) clock. */
+export function crankTime(c: FixtureCrank): number | null {
+  const t = c.ctx.epochTrueS ?? c.epochS;
+  return t != null && Number.isFinite(t) && t > 0 ? t : null;
+}
+
+/** The crank as the app's functions take it, re-stamped on the true clock. */
+function asAppCrank(c: FixtureCrank): CrankEvent {
+  const { ctx: _ctx, row: _row, batteryId: _b, ...ev } = c;
+  return { ...ev, epochS: crankTime(c) };
+}
+
+export interface PhoneView {
+  tS: number;
+  /** Kept rows in [tS - 14 d, tS], ascending. */
+  log: HarnessRow[];
+  /** Every kept row up to tS (rollups are kept for ever), ascending. */
+  history: HarnessRow[];
+  /** Cranks at or before tS, newest first (DB.listCranks order: epoch DESC, seq DESC). */
+  cranks: FixtureCrank[];
+  /** Board readings carried by some estimator read at or before tS (DB.listBoardOcv over those reads). */
+  board: BoardOcv[];
+  reads: BoardRead[];
+  /** ocv_readings rows at or before tS, newest first, as StoredOcv on the true clock. */
+  stored: (StoredOcv & { temp_frozen: boolean })[];
+  estimator: FixtureEstimatorRow[];
+  calibration: FixtureCalibration[];
+}
+
+function upperBound(rows: readonly { epoch_s: number }[], t: number): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s <= t) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+function lowerBound(rows: readonly { epoch_s: number }[], t: number): number {
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (rows[m].epoch_s < t) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+/** The rows of an ascending list with epoch in [from, to]. */
+export function sliceRows<T extends { epoch_s: number }>(rows: readonly T[], from: number, to: number): T[] {
+  return rows.slice(lowerBound(rows, from), upperBound(rows, to));
+}
+
+/** What a phone that synced at tS held (see the header: an upper bound). */
+export function replayAt(fx: Fixture, tS: number): PhoneView {
+  const rows = harnessRows(fx);
+  const history = rows.slice(0, upperBound(rows, tS));
+  const log = sliceRows(history, tS - PHONE_LOG_RETAIN_S, tS);
+  const cranks = fx.cranks
+    .filter((c) => { const t = crankTime(c); return t != null && t <= tS; })
+    .sort((a, b) => (crankTime(b)! - crankTime(a)!) || (b.seq - a.seq));
+  const estimator = fx.estimator.filter((r) => r.read_at <= tS);
+  const stored = fx.ocvReadings
+    .filter((r: FixtureOcvReading) => r.epoch_true_s <= tS)
+    .map((r) => ({ epoch_s: r.epoch_true_s, volts: r.volts, temp_c: r.temp_c ?? null, rested_s: r.rested_s, temp_frozen: r.temp_frozen }))
+    .sort((a, b) => b.epoch_s - a.epoch_s);
+  return {
+    tS, log, history, cranks,
+    board: boardOcvOf(estimator),
+    reads: boardReadsOf(estimator),
+    stored,
+    estimator,
+    calibration: fx.calibration.filter((r) => r.read_at <= tS),
+  };
+}
+
+/** Hourly rollups as db rollupAndPrune builds them (rows >= MIN_PLAUSIBLE_VOLTS; AVG ignores null temperatures). */
+export function rollupsOf(rows: readonly HarnessRow[]): TempHour[] {
+  const by = new Map<number, { tSum: number; tN: number; vMax: number; n: number }>();
+  for (const r of rows) {
+    if (!(r.volts >= MIN_PLAUSIBLE_VOLTS)) continue;
+    const h = Math.floor(r.epoch_s / 3600) * 3600;
+    let b = by.get(h);
+    if (!b) { b = { tSum: 0, tN: 0, vMax: -Infinity, n: 0 }; by.set(h, b); }
+    if (r.temp_c != null && Number.isFinite(r.temp_c)) { b.tSum += r.temp_c; b.tN++; }
+    b.vMax = Math.max(b.vMax, r.volts);
+    b.n++;
+  }
+  return [...by.entries()].sort((a, b) => a[0] - b[0])
+    .map(([hour_s, b]) => ({ hour_s, temp_avg: b.tN ? b.tSum / b.tN : null, v_max: b.vMax, n: b.n }));
+}
+
+/* ------------------------------------------------- temperature validity, over a view (plan B1.6) */
+
+const tempRowsOf = (rows: readonly HarnessRow[]): TempRow[] => rows.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
+
+/**
+ * The annotations a phone on this build holds for the fixture's device before any detector runs: the
+ * app's seeds (KNOWN_ANNOTATIONS as knownAnnotationRow writes them, KNOWN_CONTINUATIONS as
+ * knownContinuationRow does). The seeds are on the board clock, as the phone stores rows; the replay is on
+ * the true clock, so an endpoint inside a seeded CLOCK_SHIFTED window moves by its offset_s (733a: +261 s
+ * from the 10-18 02:56:44Z reboot to the next sync). Only those begun by tS: a phone could not hold an
+ * annotation of something that had not happened yet (a seed for a later fault is in the build, but covers
+ * nothing before its start).
+ */
+export function viewAnnotations(fx: Fixture, tS: number): DqAnnotation[] {
+  const device = fx.header.device;
+  const rows: DqAnnotation[] = [
+    ...KNOWN_ANNOTATIONS.filter((a) => a.device_id === device).map((a) => knownAnnotationRow(a, 0)),
+    ...KNOWN_CONTINUATIONS.filter((c) => c.device_id === device).map((c) => knownContinuationRow(c, 0)),
+  ];
+  const shifts = rows.filter((a) => a.kind === 'CLOCK_SHIFTED' && a.to_s != null && typeof a.params?.offset_s === 'number');
+  const toTrue = (e: number) => {
+    const w = shifts.find((a) => a.from_s <= e && e <= a.to_s!);
+    return w ? e + (w.params!.offset_s as number) : e;
+  };
+  return rows
+    .map((a) => ({ ...a, from_s: toTrue(a.from_s), to_s: a.to_s == null ? null : toTrue(a.to_s) }))
+    .filter((a) => a.from_s <= tS);
+}
+
+const tempPurpose = (a: DqAnnotation) => a.retracted_at == null && isDqKind(a.kind) && DQ_POLICY[a.kind].purposes.includes('temperature');
+
+/** The live temperature gate a phone would hold at the view's newest row. */
+export interface ReplayTempGate { valid: boolean; sinceS: number | null }
+
+/**
+ * lib/tempHealth.ts liveTempGate over a view: invalid under a live temperature annotation that covers the
+ * newest row (since: unavailableSince's walk back through contiguous closed ones), else under an open
+ * frozen run (either rule) in the last FROZEN_LOOK_S of log (since: where the run enters that window, as
+ * in the app - not necessarily the run's true start). The app tests an
+ * open annotation without from_s <= newest because it never holds one from the future; the view can, so
+ * that bound is added (viewAnnotations already applies it).
+ */
+export function replayTempGate(view: PhoneView, anns: readonly DqAnnotation[]): ReplayTempGate {
+  const newest = view.log.length ? view.log[view.log.length - 1].epoch_s : null;
+  if (newest == null) return { valid: true, sinceS: null };
+  const temp = anns.filter(tempPurpose);
+  const open = temp.filter((a) => a.from_s <= newest && (a.to_s == null || a.to_s >= newest)).sort((x, y) => x.from_s - y.from_s);
+  if (open.length) {
+    let since = open[0].from_s;
+    for (;;) {
+      const prev = temp.filter((a) => a.to_s != null && a.from_s < since && a.to_s >= since - 1);
+      if (!prev.length) break;
+      since = Math.min(...prev.map((a) => a.from_s));
+    }
+    return { valid: false, sinceS: since };
+  }
+  const run = frozenRuns(tempRowsOf(sliceRows(view.log, newest - FROZEN_LOOK_S, newest))).find((r) => r.open);
+  return run ? { valid: false, sinceS: run.fromS } : { valid: true, sinceS: null };
+}
+
+/** lib/tempHealth.ts tempValidAt over a view: ocvTempValid with the log FROZEN_LOOK_S either side (up to tS) and the annotations. */
+export function replayTempValidAt(view: PhoneView, anns: readonly DqAnnotation[], device: string, atS: number, tempC: number | null | undefined): boolean {
+  if (tempC == null || !Number.isFinite(tempC)) return false;
+  const rows = tempRowsOf(sliceRows(view.log, atS - FROZEN_LOOK_S, atS + FROZEN_LOOK_S));
+  return ocvTempValid({ tempC, atS, rows, annotations: anns, deviceId: device }).valid;
+}
+
+/** lib/tempHealth.ts inTempFault: inside a live annotation of one of TEMP_FAULT_KINDS. */
+function inTempFault(anns: readonly DqAnnotation[], device: string, epochS: number): boolean {
+  if (!Number.isFinite(epochS)) return false;
+  return anns.some((a) => a.device_id === device && a.retracted_at == null && TEMP_FAULT_KINDS.includes(a.kind)
+    && a.from_s <= epochS && (a.to_s == null || a.to_s >= epochS));
+}
+
+/* ------------------------------------------------- markFrozenTemps, over a view */
+
+/** lib/tempHealth.ts: a raw row this close to the reading means the raw log covers it. */
+const RAW_COVERS_S = 15 * 60;
+/** lib/tempHealth.ts: slack at the window's far edge. */
+const EDGE_S = 20 * 60;
+
+/**
+ * lib/tempHealth.ts judge(), over a view instead of the database: frozen as soon as found (cached), clear
+ * only once the raw log on the phone covers the reading's whole window (cached), otherwise undecided.
+ * `verdicts` is the session cache, carried across replay points as the app carries it across refreshes.
+ */
+function judgeFrozen(view: PhoneView, probes: { key: string; epochS: number; tempC: number }[], verdicts: Map<string, boolean>): Map<string, boolean | undefined> {
+  const out = new Map<string, boolean | undefined>();
+  const open = probes.filter((p) => {
+    const v = verdicts.get(p.key);
+    if (v !== undefined) out.set(p.key, v);
+    return v === undefined;
+  });
+  if (!open.length) return out;
+  const from = Math.min(...open.map((p) => p.epochS)) - FROZEN_LOOK_S;
+  const to = Math.max(...open.map((p) => p.epochS)) + FROZEN_LOOK_S;
+  const rows: TempRow[] = tempRowsOf(sliceRows(view.log, from, to));
+  // judge()'s parked rule too (B1.6 review round 2): frozenRuns once over the whole read, each raw-covered
+  // probe then tested as ocvTempValid tests it. The hourly fallback keeps the engine rule only, as the app does.
+  const runs = frozenRuns(rows);
+  // The app's listRollups covers hours the raw log no longer holds; built here from what the phone had seen.
+  const hours = rollupsOf(view.history).filter((h) => h.hour_s >= from && h.hour_s <= to);
+  const rawEnd = rows.length ? rows[rows.length - 1].epoch_s : -Infinity;
+  const rollEnd = hours.length ? hours[hours.length - 1].hour_s + 3600 : -Infinity;
+  for (const p of open) {
+    const slice = sliceRows(rows, p.epochS - FROZEN_LOOK_S, p.epochS + FROZEN_LOOK_S);
+    const i = lowerBound(slice, p.epochS);
+    const nearest = Math.min(
+      i < slice.length ? Math.abs(slice[i].epoch_s - p.epochS) : Infinity,
+      i > 0 ? Math.abs(slice[i - 1].epoch_s - p.epochS) : Infinity,
+    );
+    const raw = nearest <= RAW_COVERS_S;
+    const run = raw
+      ? frozenRunAround(slice, p.epochS, p.tempC) ?? (ocvTempValid({ tempC: p.tempC, atS: p.epochS, runs }).valid ? null : true)
+      : frozenHoursAround(hours, p.epochS, p.tempC);
+    if (run) { verdicts.set(p.key, true); out.set(p.key, true); continue; }
+    const hourOf = Math.floor(p.epochS / 3600) * 3600;
+    const covered = raw
+      ? slice[0].epoch_s <= p.epochS - FROZEN_LOOK_S + EDGE_S && rawEnd >= p.epochS + FROZEN_LOOK_S - EDGE_S
+      : hours.some((h) => h.hour_s === hourOf) && rollEnd >= p.epochS + FROZEN_LOOK_S;
+    if (covered) verdicts.set(p.key, false);
+    out.set(p.key, covered ? false : undefined);
+  }
+  return out;
+}
+
+/** lib/tempHealth.ts markFrozenTemps: a crank inside a TEMP_FAULT_KINDS annotation is frozen without a probe (B1.6). */
+function markFrozen(view: PhoneView, device: string, cranks: CrankEvent[], verdicts: Map<string, boolean>, anns: readonly DqAnnotation[]): CrankEvent[] {
+  const key = (c: CrankEvent) => `${device}:c:${c.seq}:${c.epochS}`;
+  const annotated = (c: CrankEvent) => c.epochS != null && inTempFault(anns, device, c.epochS);
+  const probes = cranks
+    .filter((c) => c.epochS != null && Number.isFinite(c.epochS) && c.tempC != null && Number.isFinite(c.tempC) && !annotated(c))
+    .map((c) => ({ key: key(c), epochS: c.epochS!, tempC: c.tempC! }));
+  const v = judgeFrozen(view, probes, verdicts);
+  return cranks.map((c) => (annotated(c) || v.get(key(c)) ? { ...c, tempFrozen: true } : c));
+}
+
+/* ------------------------------------------------- preCrankLogAnchors, over a view */
+
+/** lib/crankAnchors.ts preCrankLogAnchors, with its two session caches passed in. */
+function preCrankAnchors(
+  view: PhoneView, device: string, cranks: CrankEvent[], chem: Chemistry, have: RestedAnchor[],
+  cache: Map<string, RestedAnchor>, gone: Set<string>, max = R3_CRANKS,
+): RestedAnchor[] {
+  const out: RestedAnchor[] = [];
+  const logFloorS = view.tS - (14 * 86400 + 26 * 3600);
+  for (const c of cranks.slice(0, max)) {
+    if (c.epochS == null || !Number.isFinite(c.epochS)) continue;
+    const key = `${device}:${c.seq}:${c.epochS}`;
+    const hit = cache.get(key);
+    if (hit) { out.push(hit); continue; }
+    if (gone.has(key)) continue;
+    if (measurementRefusal(c, chem, restedVoltsBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
+    const log = sliceRows(view.log, c.epochS - 26 * 3600, c.epochS - 1);
+    const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
+    if (r) {
+      const a: RestedAnchor = { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS } : {}) };
+      cache.set(key, a);
+      out.push(a);
+    } else if (c.epochS < logFloorS) {
+      gone.add(key);
+    }
+  }
+  return out;
+}
+
+export interface SohReplayPoint {
+  /** The crank whose arrival triggered this refresh. */
+  seq: number;
+  tS: number;
+  soh: SohResult;
+  provisional: ProvisionalSoh | null;
+  /** Rested anchors the SoC gate could use (stored + R3 log). */
+  anchors: number;
+  /** Headline-window cranks the frozen check marked. */
+  frozenMarked: number;
+}
+
+export interface SohReplayOpts {
+  /** batteries.baseline_resistance (null on every battery in the 2026-10-20 pull). */
+  baselineResistance?: number | null;
+  /** DB.attributionStart: the newest removal of another battery from this vehicle (none in the pull). */
+  batteryStartS?: number | null;
+  /** Only replay up to this crank seq (inclusive). */
+  untilSeq?: number;
+}
+
+/**
+ * The health headline as fleetHealth.ts would have computed it right after each crank arrived, oldest
+ * crank first. Mirrors vehicleHealth line for line (see the header for what is re-stated).
+ */
+export function replaySohAtEachCrank(fx: Fixture, opts: SohReplayOpts = {}): SohReplayPoint[] {
+  const device = fx.header.device;
+  const battery = fx.header.battery;
+  const chem = battery.chemistry;
+  const verdicts = new Map<string, boolean>();
+  const anchorCache = new Map<string, RestedAnchor>();
+  const anchorGone = new Set<string>();
+  const mine = (c: FixtureCrank) => c.batteryId == null || c.batteryId === battery.id;
+  const order = fx.cranks
+    .filter((c) => crankTime(c) != null && mine(c))
+    .sort((a, b) => (crankTime(a)! - crankTime(b)!) || (a.seq - b.seq));
+  const out: SohReplayPoint[] = [];
+  for (const k of order) {
+    if (opts.untilSeq != null && k.seq > opts.untilSeq) break;
+    const tS = crankTime(k)!;
+    const view = replayAt(fx, tS);
+    const listed = view.cranks.filter(mine).map(asAppCrank);
+    const cranks = markFrozen(view, device, listed.slice(0, HEADLINE_CRANK_WINDOW), verdicts, viewAnnotations(fx, tS));
+    const ocv = view.stored.slice(0, FLEET_OCV_ROWS);
+    const restedOcv = qualifiedRestedAnchors(ocv, opts.batteryStartS ?? null);
+    const crankAnchors = [...restedOcv, ...preCrankAnchors(view, device, listed.slice(0, R3_CRANKS), chem, restedOcv, anchorCache, anchorGone)];
+    const sohInput = {
+      cranks,
+      ratedCca: battery.rated_cca ?? 600,
+      chemistry: chem,
+      baselineResistance: opts.baselineResistance ?? null,
+      installedAt: battery.installed_at,
+      restedOcv: crankAnchors,
+      now: tS,
+    };
+    const soh = computeSoh(sohInput);
+    out.push({
+      seq: k.seq, tS, soh, provisional: provisionalSoh(sohInput, soh),
+      anchors: crankAnchors.length, frozenMarked: cranks.filter((c) => c.tempFrozen).length,
+    });
+  }
+  return out;
+}
+
+/* ------------------------------------------------- the charge figure, hourly */
+
+export interface ChargeHour {
+  t: number;
+  figure: ChargeFigure;
+  /** The integrator or seed behind a 'measured' figure; null when there was none. */
+  state: Pick<SocState, 'soc' | 'confidence' | 'anchored' | 'secondsSinceAnchor'> | null;
+  /** The board's published count (samples.soc) on the newest row at or before t, 0-100, or null. */
+  boardSocPct: number | null;
+}
+
+export interface ChargeReplayOpts { fromS?: number; toS?: number; stepS?: number }
+
+/**
+ * fleetCharge.ts vehicleCharge's two picks over the view (plan B1.6): buildRests over 26 h of log with the
+ * annotations' tempInvalidAt, each pick re-judged by tempValidAt (confirmBest). An invalid pick travels on
+ * with tempValid false, so neither the seed nor the last rest converts it.
+ */
+function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: string): { picked: Best | null; settled: Best | null } {
+  const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
+  const runs = log.length ? frozenRuns(tempRowsOf(log)) : [];
+  const tempInvalidAt = (epochS: number, tempC: number | null) => !ocvTempValid({ tempC, atS: epochS, runs, annotations: anns, deviceId: device }).valid;
+  const confirm = (b: Best | null): Best | null =>
+    !b || !b.tempValid || replayTempValidAt(view, anns, device, b.atS, b.tempC) ? b : { ...b, tempValid: false };
+  try {
+    const rests = buildRests({ log, board: view.board, stored: view.stored, reads: view.reads, tempInvalidAt });
+    return { picked: confirm(latestBest(rests)?.best ?? null), settled: confirm(latestSettledBest(rests)?.best ?? null) };
+  } catch { return { picked: null, settled: null }; }
+}
+
+/**
+ * The home screen's "last rest" (fleetCharge.ts): the newest settled rest pick, else restedOcvForDisplay;
+ * a temperature that is not a measurement travels as null (B1.6), which chargeFigure refuses to convert.
+ */
+function lastRestAt(view: PhoneView, settled: Best | null, anns: readonly DqAnnotation[], device: string): { volts: number; tempC: number | null; ageS: number } | null {
+  if (settled) return { volts: settled.volts, tempC: settled.tempValid ? settled.tempC : null, ageS: view.tS - settled.atS };
+  const rested = restedOcvForDisplay(view.stored, view.tS);
+  if (!rested) return null;
+  const ok = replayTempValidAt(view, anns, device, view.tS - rested.ageS, rested.tempC);
+  return { ...rested, tempC: ok ? rested.tempC : null };
+}
+
+/**
+ * The charge figure a phone would have shown at each hour (plan B1.2, SOC-1).
+ * - 'connected': the phone ran stepSoc on every logged row, as if it had been connected throughout
+ *   (store.ts connectInner's call: engine and charging taken as V >= 13.2 V, the board's own threshold;
+ *   temperature as logged, a null read as non-finite exactly as telemetry would carry it; capacity
+ *   rated_ah, else CCA/10, else 60). Integration is not carried across a log hole (> LOG_GAP_S): the
+ *   board logged nothing, so no current is assumed.
+ * - 'disconnected': the phone never ran live. Each hour it does what fleetCharge.ts does with no
+ *   persisted state: seed from the newest rest's 'direct' pick (seedSocFromOcv), else show the lower tiers.
+ * Both: chargeFigure with the newest row as the reading and the home screen's last-rest pick.
+ * Temperature validity (plan B1.6), as the store and fleetCharge apply it: the live gate is judged at each
+ * hour from the view (replayTempGate, as refreshTempGate does after each sync) and governs the rows up to
+ * the next hour; rows before the first hour step with holdCorrection (gateUnjudged: no sync yet). A row's
+ * temperature is a measurement only when finite and the gate is open. The figure's reading carries the
+ * gate (index.tsx: summary.tempValid), the seed and the last rest carry their picks' verdicts, and the
+ * state gets withTempValidity's overlay (the gate, or the live state's own verdict).
+ */
+export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnected', opts: ChargeReplayOpts = {}): ChargeHour[] {
+  const rows = harnessRows(fx);
+  if (!rows.length) return [];
+  const chem = fx.header.battery.chemistry;
+  const b = fx.header.battery;
+  const capacityAh = b.rated_ah ?? (b.rated_cca ? b.rated_cca / 10 : 60);
+  const step = opts.stepS ?? 3600;
+  const from = Math.ceil((opts.fromS ?? rows[0].epoch_s) / step) * step;
+  const to = opts.toS ?? rows[rows.length - 1].epoch_s;
+  const out: ChargeHour[] = [];
+  let live: SocState = initialSocState();
+  let i = 0;
+  let prev: HarnessRow | null = null;
+  const device = fx.header.device;
+  // null until the first hour's "sync" has judged the log (store.ts gateUnjudged).
+  let gate: ReplayTempGate | null = null;
+  for (let H = from; H <= to; H += step) {
+    // Advance the live integrator through every row at or before H.
+    while (i < rows.length && rows[i].epoch_s <= H) {
+      const r = rows[i++];
+      if (mode === 'connected' && Number.isFinite(r.amps)) {
+        const dt = prev ? r.epoch_s - prev.epoch_s : 0;
+        const engine = r.volts >= CHARGING_VOLTS;
+        const tempOk = r.temp_c != null && Number.isFinite(r.temp_c) && (gate?.valid ?? true);
+        live = stepSoc(live, {
+          volts: r.volts, amps: r.amps, tempC: r.temp_c ?? NaN,
+          tempValid: tempOk,
+          invalidSinceS: gate && !gate.valid ? gate.sinceS : null,
+          holdCorrection: gate == null,
+          nowS: r.epoch_s,
+          dtSeconds: dt > 0 && dt <= LOG_GAP_S ? dt : 0,
+          chemistry: chem, capacityAh, engineRunning: engine, charging: engine,
+        });
+      }
+      prev = r;
+    }
+    const view = replayAt(fx, H);
+    const anns = viewAnnotations(fx, H);
+    gate = replayTempGate(view, anns);
+    const newest = view.log.length ? view.log[view.log.length - 1] : null;
+    const { picked, settled } = chargePicks(view, anns, device);
+    let state: SocState | null = null;
+    if (mode === 'connected') {
+      state = live;
+    } else {
+      try {
+        state = picked && picked.kind === 'direct' && picked.restedS != null
+          ? seedSocFromOcv({ epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS }, chem, H)
+          : null;
+      } catch { state = null; }
+    }
+    // store.ts withTempValidity: the gate, or the live state's own verdict, laid over the state.
+    const liveInvalid = mode === 'connected' && live.tempValid === false;
+    const capSince = [liveInvalid ? live.tempInvalidSinceS : null, gate.valid ? null : gate.sinceS, state?.tempValid === false ? state.tempInvalidSinceS : null]
+      .filter((x): x is number => x != null && Number.isFinite(x));
+    if (state && (liveInvalid || !gate.valid)) {
+      state = { ...state, tempValid: false, tempInvalidSinceS: capSince.length ? Math.min(...capSince) : null };
+    }
+    const figure = chargeFigure({
+      socState: state,
+      reading: newest && H - newest.epoch_s <= 30 * 86400
+        ? { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c, tempValid: gate.valid }
+        : null,
+      lastRest: lastRestAt(view, settled, anns, device),
+      chemistry: chem,
+      nowS: H,
+    });
+    out.push({
+      t: H, figure,
+      state: state ? { soc: state.soc, confidence: state.confidence, anchored: state.anchored, secondsSinceAnchor: state.secondsSinceAnchor } : null,
+      boardSocPct: newest && newest.soc != null ? newest.soc * 100 : null,
+    });
+  }
+  return out;
+}
+
+/* ------------------------------------------------- the counter (SOC-1) */
+
+/** One interval of constant current: [t0, t1), mean amps (+ into the battery), the temperature or null. */
+export interface CounterStep { t0: number; t1: number; amps: number; tempC: number | null }
+
+export interface CounterStepOpts {
+  /** Rows carrying any of these dq bits contribute no current (default: plan 4.2's 'charge' purpose). */
+  excludeMask?: number;
+  /** Intervals longer than this are a gap, not a step (default 120 s, the study's rule). */
+  maxGapS?: number;
+  /**
+   * Which temperature each step carries (default 'valid'):
+   * - 'valid': the measured-only one (temp_c, null where the row's temperature is not a measurement);
+   * - 'logged': the value as stored, stuck or not (temp_raw) - what the board's own counter used.
+   */
+  tempSource?: 'valid' | 'logged';
+}
+
+/**
+ * Integration steps from the logged 0.1 A rows: each kept row's current holds until the next row, if that
+ * is within maxGapS. Temperatures are the measured-only ones by default (null where invalid: the counter
+ * policy's capacityFactor then applies the firmware's NaN-as-25 °C rule); tempSource 'logged' gives what
+ * the board saw (see replayCounter).
+ */
+export function counterSteps(fx: Fixture, opts: CounterStepOpts = {}): CounterStep[] {
+  const mask = opts.excludeMask ?? purposeMask('charge');
+  const maxGap = opts.maxGapS ?? 120;
+  const logged = (opts.tempSource ?? 'valid') === 'logged';
+  const rows = harnessRows(fx);
+  const out: CounterStep[] = [];
+  for (let k = 0; k + 1 < rows.length; k++) {
+    const a = rows[k];
+    const dt = rows[k + 1].epoch_s - a.epoch_s;
+    if (!(dt > 0 && dt <= maxGap) || !Number.isFinite(a.amps) || (a.dq & mask) !== 0) continue;
+    const tempC = logged ? (a.temp_c != null && Number.isFinite(a.temp_c) ? a.temp_c : null) : a.tempValidC;
+    out.push({ t0: a.epoch_s, t1: rows[k + 1].epoch_s, amps: a.amps, tempC });
+  }
+  return out;
+}
+
+/** A span the counter integrated nothing over: excluded rows, a log hole, or rows with no current. */
+export interface CounterBlindSpan { t0: number; t1: number }
+
+/**
+ * The complement of counterSteps (same options) between the first and last kept row: every span with no
+ * step, adjacent spans merged. The count through one is held, not known (replayCounter's second ⚠️), so a
+ * scorer skips the counter from a blind span's start until the next accepted anchor.
+ */
+export function counterBlindSpans(fx: Fixture, opts: CounterStepOpts = {}): CounterBlindSpan[] {
+  const rows = harnessRows(fx);
+  if (rows.length < 2) return [];
+  const steps = counterSteps(fx, opts);
+  const out: CounterBlindSpan[] = [];
+  let cursor = rows[0].epoch_s;
+  const add = (t0: number, t1: number) => {
+    if (!(t1 > t0)) return;
+    const last = out[out.length - 1];
+    if (last && last.t1 >= t0) last.t1 = Math.max(last.t1, t1);
+    else out.push({ t0, t1 });
+  };
+  for (const st of steps) {
+    add(cursor, st.t0);
+    cursor = Math.max(cursor, st.t1);
+  }
+  add(cursor, rows[rows.length - 1].epoch_s);
+  return out;
+}
+
+/** A re-anchor: at t the counter is set to soc (0-100). */
+export interface CounterAnchor { t: number; soc: number; kind: string }
+
+export interface CounterPolicy {
+  /** The capacity the counter divides by (Ah at 25 °C). */
+  capacityAh: number;
+  /** Where the counter starts. Before the first anchor at or after start.t nothing else sets it. */
+  start: { t: number; soc: number };
+  /** Charge gain by temperature and time (default: the firmware seeds by band, NaN as 25 °C). */
+  chargeGain?: (tempC: number | null, t: number) => number;
+  /** Discharge gain (default: the firmware's 1.0 in every band). */
+  dischargeGain?: (tempC: number | null, t: number) => number;
+  /** Capacity factor (default: the firmware's capacityFactor, NaN as 25 °C). */
+  capacityFactor?: (tempC: number | null) => number;
+  /** Amps to subtract from every step before integrating (an offset model); default none. */
+  offsetA?: (tempC: number | null, step: CounterStep) => number;
+  /** Which anchors re-anchor the counter (default: all). */
+  accept?: (a: CounterAnchor, state: { soc: number; lastAnchor: CounterAnchor | null }) => boolean;
+  /** Step changes in the count that are not anchors (e.g. the board's +11.9-point rail event), in points. */
+  events?: { t: number; deltaPts: number }[];
+  /** Clamp to 0-100 after every step, as the firmware does (default true). */
+  clamp?: boolean;
+}
+
+export interface CounterPoint { t: number; soc: number; lastAnchor: CounterAnchor | null }
+
+export interface CounterReplay {
+  points: CounterPoint[];
+  /** The count at t (the last point at or before t), or null before the start. */
+  at(t: number): number | null;
+  /** The anchors the policy accepted. */
+  accepted: CounterAnchor[];
+}
+
+const T25 = (t: number | null) => (t != null && Number.isFinite(t) ? t : 25);
+
+/**
+ * The coulomb counter, replayed over integration steps with a re-anchoring policy (SOC-1). The default
+ * policy is the firmware's as built (Soc.h closeWindow: ΔSoC = (As_chg·g_chg[band] + As_dsg·g_dsg[band]) /
+ * (3600 · Ah · capacityFactor(T)) · 100, clamped, a NaN temperature as 25 °C); every part can be replaced
+ * to evaluate a variant. Anchors and events are applied at their own times: one that falls strictly inside
+ * a step splits it (integrate up to it, apply it, integrate the rest), so `points` is always in time order
+ * and at(anchor.t) is the anchored value.
+ *
+ * ⚠️ "AS BUILT" MEANS THE FORMULA AND CONSTANTS, NOT THE TEMPERATURE THE BOARD SAW. The temperature is
+ * whatever the steps carry: counterSteps gives the measured-only one by default (null as 25 °C), so the
+ * default is a "firmware with a correct thermometer" policy. During 733a's freeze the board itself used
+ * its stuck 19.63 °C (capacityFactor 0.957, not 1.000) and band 3 on the 41.25 °C spike; pass
+ * counterSteps(fx, { tempSource: 'logged' }) to replay the board as it actually ran.
+ *
+ * ⚠️ A WINDOW WITH NO STEPS HOLDS THE COUNT, IT DOES NOT KNOW IT. Excluded rows and log holes contribute no
+ * current (counterBlindSpans lists them), so a value after one is not a measurement until the next accepted
+ * anchor. Do not score the counter there.
+ */
+export function replayCounter(steps: readonly CounterStep[], anchors: readonly CounterAnchor[], policy: CounterPolicy): CounterReplay {
+  const chg = policy.chargeGain ?? ((T: number | null) => FIRMWARE_CHG_GAINS[firmwareTempBand(T25(T))]);
+  const dsg = policy.dischargeGain ?? ((T: number | null) => FIRMWARE_DSG_GAINS[firmwareTempBand(T25(T))]);
+  const cf = policy.capacityFactor ?? ((T: number | null) => capacityFactorFirmware(T25(T)));
+  const clamp = policy.clamp ?? true;
+  const cl = (x: number) => (clamp ? Math.min(100, Math.max(0, x)) : x);
+  type Ev = { t: number; anchor?: CounterAnchor; delta?: number };
+  const evs: Ev[] = [
+    ...anchors.filter((a) => a.t > policy.start.t).map((a) => ({ t: a.t, anchor: a })),
+    ...(policy.events ?? []).filter((e) => e.t > policy.start.t).map((e) => ({ t: e.t, delta: e.deltaPts })),
+  ].sort((a, b) => a.t - b.t);
+  let soc = policy.start.soc;
+  let lastAnchor: CounterAnchor | null = null;
+  const points: CounterPoint[] = [{ t: policy.start.t, soc, lastAnchor }];
+  const accepted: CounterAnchor[] = [];
+  let e = 0;
+  const applyUntil = (t: number) => {
+    while (e < evs.length && evs[e].t <= t) {
+      const ev = evs[e++];
+      if (ev.anchor) {
+        if (!policy.accept || policy.accept(ev.anchor, { soc, lastAnchor })) {
+          soc = cl(ev.anchor.soc);
+          lastAnchor = ev.anchor;
+          accepted.push(ev.anchor);
+          points.push({ t: ev.t, soc, lastAnchor });
+        }
+      } else if (ev.delta != null) {
+        soc = cl(soc + ev.delta);
+        points.push({ t: ev.t, soc, lastAnchor });
+      }
+    }
+  };
+  for (const s of steps) {
+    if (s.t1 <= policy.start.t) continue;
+    applyUntil(s.t0);
+    const I = s.amps - (policy.offsetA ? policy.offsetA(s.tempC, s) : 0);
+    const full = 3600 * policy.capacityAh * cf(s.tempC);
+    let a = Math.max(s.t0, policy.start.t);
+    // Integrate [a, to) at this step's current; the gain is asked at the segment's own start.
+    const integrate = (to: number) => {
+      const dt = to - a;
+      const g = I >= 0 ? chg(s.tempC, a) : dsg(s.tempC, a);
+      if (full > 0 && dt > 0) soc = cl(soc + ((g * I * dt) / full) * 100);
+      a = to;
+    };
+    // An anchor or event strictly inside the step splits it: integrate up to it, apply it (its point is
+    // pushed at its own time, so points stay in time order), then integrate the rest from the new value.
+    while (e < evs.length && evs[e].t < s.t1) {
+      const tEv = evs[e].t;
+      integrate(tEv);
+      applyUntil(tEv);
+    }
+    integrate(s.t1);
+    points.push({ t: s.t1, soc, lastAnchor });
+  }
+  applyUntil(Infinity);
+  const at = (t: number): number | null => {
+    if (t < points[0].t) return null;
+    let lo = 0;
+    let hi = points.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (points[m].t <= t) lo = m; else hi = m - 1; }
+    return points[lo].soc;
+  };
+  return { points, at, accepted };
+}
+
+/** A step in the board's published count that is an anchor (dataset README soc_jumps). */
+export interface BoardJump extends CounterAnchor { from: number; railOrBurst: boolean }
+
+/** Minimum step, in points, that counts as an anchor (the dataset's 0.4). */
+export const BOARD_JUMP_MIN_PTS = 0.4;
+
+/**
+ * The board's anchors as visible in samples.soc: steps of 0.4 points or more between kept rows no more
+ * than 120 s apart. A step on a RAIL or BOOT_BURST row is marked railOrBurst (the 10-18 +11.9 points is
+ * not an anchor; it is the rail fault in the counter).
+ */
+export function boardJumps(fx: Fixture): BoardJump[] {
+  const rows = harnessRows(fx);
+  const out: BoardJump[] = [];
+  const RB = DQ_BITS.RAIL | DQ_BITS.BOOT_BURST;
+  for (let k = 1; k < rows.length; k++) {
+    const a = rows[k - 1];
+    const b = rows[k];
+    if (a.soc == null || b.soc == null || b.epoch_s - a.epoch_s > 120) continue;
+    const d = (b.soc - a.soc) * 100;
+    if (Math.abs(d) >= BOARD_JUMP_MIN_PTS) {
+      out.push({ t: b.epoch_s, soc: b.soc * 100, from: a.soc * 100, kind: 'board-jump', railOrBurst: ((a.dq | b.dq) & RB) !== 0 });
+    }
+  }
+  return out;
+}

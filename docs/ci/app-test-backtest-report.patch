@@ -1,0 +1,30 @@
+diff --git a/.github/workflows/app-test.yml b/.github/workflows/app-test.yml
+index d51b524..5dd90b1 100644
+--- a/.github/workflows/app-test.yml
++++ b/.github/workflows/app-test.yml
+@@ -11,6 +11,10 @@
+ #   2. check-rnmaps-defines.mjs    one byte of drift changes the EAS fingerprint
+ #   3. npx tsc --noEmit
+ #   4. npx jest --ci
++#   5. scripts/backtest/run.mjs    re-runs __tests__/backtest with reporting on and
++#                                  renders report.json / report.html (uploaded as the
++#                                  backtest-report artifact). It never records a
++#                                  baseline: record-baseline.mjs is run by hand only.
+ #
+ # !! IT DELIBERATELY DOES NOT RUN scripts/check-ota-runtime.mjs. That script
+ # compares the tree's fingerprint with the build installed on Chris's phone and
+@@ -61,3 +65,14 @@ jobs:
+ 
+       - name: Tests
+         run: npx jest --ci
++
++      - name: Backtest report (real-data fixtures)
++        run: BACKTEST_REPORT_DIR=backtest-report node scripts/backtest/run.mjs
++
++      - name: Upload backtest report
++        if: always()
++        uses: actions/upload-artifact@v4
++        with:
++          name: backtest-report
++          path: backtest-report/
++          if-no-files-found: warn
