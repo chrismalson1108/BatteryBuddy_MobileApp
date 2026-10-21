@@ -275,3 +275,131 @@ describe('a save cut off between the anchor columns and the count\'s integers (r
     expect(torn.state!.count!.anchored).toBe(false);
   });
 });
+
+/* ------------------------------------------------------------------ *
+ * Review round 3: the count's own seed is judged again, whatever the legacy pick was
+ * ------------------------------------------------------------------ */
+
+describe('a count seeded from the board\'s 12-hour reading is judged on the synced log even when the legacy pick is the persisted state (review round 3)', () => {
+  const TN = 1_792_330_000;
+  /**
+   * Park overnight, connect in the morning (tempUnavailable.test.ts's B1.6 fixture, synthetic rows): a 13 h
+   * rest at one logged value, 18.00 °C, when `frozen`; one LSB every 10 minutes otherwise. The night arrives
+   * ONLY through this sync's getSamples.
+   */
+  function night(frozen: boolean): { samples: Sample[]; readingS: number } {
+    const readingS = TN - 600;
+    const restS = readingS - 13 * H;
+    const samples: Sample[] = [];
+    for (let t = restS - 1800; t < restS; t += 10) samples.push({ epochS: t, volts: 14.1, amps: 12, tempC: 30 + ((t / 10) % 5) * 0.0625, soc: null as never, flags: 0 });
+    for (let t = restS; t <= readingS + 60; t += 60) {
+      const i = (t - restS) / 60;
+      samples.push({ epochS: t, volts: 12.55, amps: -0.03, tempC: frozen ? 18 : 18 + (Math.floor(i / 10) % 2) * 0.0625, soc: null as never, flags: 0 });
+    }
+    return { samples, readingS };
+  }
+  const { fakeRawState } = require('../test-utils/fakeTransport') as typeof import('../test-utils/fakeTransport');
+  const nightRaw = (readingS: number) => fakeRawState({ lastOcvEpoch: readingS, lastOcvVolts: 12.55, lastOcvTempC: 18, lastOcvRestedS: 43200, reboots: 3 });
+
+  /** A store whose persisted legacy state is FRESHER than the seed by pickSocSeed's rule (300 s connected), with no count. */
+  async function setUpLegacy(): Promise<string> {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    jest.setSystemTime(TN * 1000);
+    h = loadStore();
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+    await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    await h.DB.saveSocState(FAKE_DEVICE_ID, { soc: 0.8, confidence: 0.95, restedSeconds: 0, secondsSinceAnchor: 300, driftAh: 0, anchored: true } as never);
+    return vid;
+  }
+  async function connectNight(vid: string, samples: Sample[], raw: ReturnType<typeof fakeRawState> | null, opts: { failSync?: boolean } = {}): Promise<FakeTransport> {
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', samples: samples as never }));
+    fake.rawState = raw;
+    if (opts.failSync) fake.on('getSamples', new Error('link lost'));
+    await h.useApp.getState().connectTo(BLE, vid);
+    return fake;
+  }
+  /** Sync on the real event loop with the clock held at `nowS` (DB.latestSample bounds rows at now). */
+  async function syncAt(nowS: number) {
+    jest.useRealTimers();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(nowS * 1000);
+    try { await h.useApp.getState().sync().catch(() => {}); } finally { clock.mockRestore(); }
+  }
+  const figureAt = (nowS: number) => {
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    return est.chargeFigure({
+      socState: h.useApp.getState().liveSoc, reading: null, lastRest: null, chemistry: Chemistry.Flooded,
+      nowS, battery: { rated_ah: 50, rated_cca: 640 }, cal: { deviceId: FAKE_DEVICE_ID },
+    });
+  };
+
+  test('the reviewer\'s case: the legacy pick is the persisted state, the count comes from the live seed, the night arrives frozen - the count is revoked, saved so, and never shown as measured', async () => {
+    const vid = await setUpLegacy();
+    const { samples, readingS } = night(true);
+    await connectNight(vid, samples, nightRaw(readingS));
+    const at = h.useApp.getState().liveSoc!;
+    // The precondition the defect needed: the legacy fields kept the persisted state, the count is the seed's.
+    expect(at.secondsSinceAnchor).toBeLessThan(600);
+    expect(at.count!).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS, anchorTempC: 18 });
+    await syncAt(TN + 30);
+    const { tempValidAt } = require('../src/lib/tempHealth');
+    expect(await tempValidAt(FAKE_DEVICE_ID, readingS, 18)).toEqual({ valid: false, reason: 'frozen-parked' });
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(false);
+    const f = figureAt(TN + 30);
+    expect(f.kind).not.toBe('measured');
+    expect(f.pct).toBeNull();
+    // Saved so: the home card reads the persisted count.
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    expect((await persist.loadPersistedSocState(FAKE_DEVICE_ID)).state?.count?.anchored ?? false).toBe(false);
+  });
+
+  test('control: the same connect with a working sensor keeps the count and shows it as measured from the phone', async () => {
+    const vid = await setUpLegacy();
+    const { samples, readingS } = night(false);
+    await connectNight(vid, samples, nightRaw(readingS));
+    await syncAt(TN + 30);
+    const c = h.useApp.getState().liveSoc!.count!;
+    expect(c).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
+    expect(c.gapUnverifiedFromS ?? null).toBeNull();
+    const f = figureAt(TN + 30);
+    expect(f.kind).toBe('measured');
+    expect(f.source).toBe('phone');
+  });
+
+  test('a seed count saved by a connect that dropped before its first sync is judged on the next connect, even with no live frame', async () => {
+    const vid = await setUpLegacy();
+    const { samples, readingS } = night(true);
+    await connectNight(vid, samples, nightRaw(readingS), { failSync: true });
+    await syncAt(TN + 20);
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(true);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    jest.setSystemTime((TN + 40) * 1000);
+    await h.useApp.getState().disconnect();
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    const saved = await persist.loadPersistedSocState(FAKE_DEVICE_ID);
+    expect(saved.state!.count!).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
+    expect(saved.unverifiedFromS).toBe(readingS);
+    // Connect #2: the board's live frame is unreadable, so only the persisted count carries the reading.
+    jest.setSystemTime((TN + 60) * 1000);
+    await connectNight(vid, samples, null);
+    expect(h.useApp.getState().liveSoc!.count!.anchorEpochS).toBe(readingS);
+    await syncAt(TN + 90);
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(false);
+    expect(figureAt(TN + 90).kind).not.toBe('measured');
+  });
+
+  test('control: the same dropped connect over a working sensor keeps the count on the next connect', async () => {
+    const vid = await setUpLegacy();
+    const { samples, readingS } = night(false);
+    await connectNight(vid, samples, nightRaw(readingS), { failSync: true });
+    await syncAt(TN + 20);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    jest.setSystemTime((TN + 40) * 1000);
+    await h.useApp.getState().disconnect();
+    jest.setSystemTime((TN + 60) * 1000);
+    await connectNight(vid, samples, null);
+    await syncAt(TN + 90);
+    expect(h.useApp.getState().liveSoc!.count!).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
+    expect(figureAt(TN + 90).kind).toBe('measured');
+  });
+});

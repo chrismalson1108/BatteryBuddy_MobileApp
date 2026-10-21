@@ -16,7 +16,7 @@ import {
 } from '../src/domain/socEstimation';
 import {
   BOARD_CAPACITY_TOLERANCE_AH, BOARD_SOC_READ_SLACK_S, LIVE_WATCH_LOG_SLACK_S, anchorBand, boardCountFromEstimator, boardCountQualified, calForWindow,
-  chargeCalFromSnapshots, countWindowFromLog, engineStopFromLog, gapShowsActivity, phoneCountIntervals, phoneCountQualified,
+  chargeCalFromSnapshots, countWindowFromLog, engineStopFromLog, gapShowsActivity, lowEdgeLinearLo, phoneCountIntervals, phoneCountQualified,
   stopForReading, withLiveBoardSoc, type BoardCountInput,
 } from '../src/domain/socCharge';
 import { combine, TIER_CONFIDENCE } from '../src/domain/qualifier';
@@ -204,15 +204,40 @@ describe('a persisted count across a disconnect (C5)', () => {
   });
 
   test('a quiet 2-hour gap widens the band by at least 0.150 A x 2 h / C (one-sided low), never offset drift alone', () => {
+    // C5, on the BAND (review round 3): the low half-width itself must grow by the worst-case parked draw over
+    // the gap. The term alone growing is not enough - an RSS with the ~22-point anchor band hid all but 0.30 of
+    // the 0.60 points at 2 h, 0.03 of 0.15 at 0.5 h.
     const t0 = NOW + 600;
     const before = phoneCountQualified(s, { battery: BAT, cal: CAL, chem: FL });
-    const after = phoneCountQualified(freshenLoadedSocState(s, t0 + 7200, t0)!, { battery: BAT, cal: CAL, chem: FL });
-    const gapTerm = after.terms.find((t) => t.id === 'unobserved-gap')!;
-    const minPts = (UNOBSERVED_GAP_DRAW_A * 2) / 50 * 100;
     expect(UNOBSERVED_GAP_DRAW_A).toBe(0.150);
-    expect(gapTerm.lo - (before.terms.find((t) => t.id === 'unobserved-gap')?.lo ?? 0)).toBeGreaterThanOrEqual(minPts - 1e-9);
-    expect(gapTerm.hi).toBe(0);
-    expect(after.value! - after.lo!).toBeGreaterThan(before.value! - before.lo!);
+    for (const gapH of [0.5, 2, 6]) {
+      const freshened = freshenLoadedSocState(s, t0 + gapH * 3600, t0)!;
+      const after = phoneCountQualified(freshened, { battery: BAT, cal: CAL, chem: FL });
+      const minPts = (UNOBSERVED_GAP_DRAW_A * gapH) / 50 * 100;
+      expect((after.value! - after.lo!) - (before.value! - before.lo!)).toBeGreaterThanOrEqual(minPts - 1e-9);
+      const gapTerm = after.terms.find((t) => t.id === 'unobserved-gap')!;
+      expect(gapTerm.hi).toBe(0);
+      // The low half-width is everything else plus the FULL draw over all unwatched time (the seed's age too).
+      const others = after.terms.filter((t) => t.id !== 'unobserved-gap');
+      const drawPts = (UNOBSERVED_GAP_DRAW_A * freshened.count!.gapS / 3600) / 50 * 100;
+      expect(after.value! - after.lo!).toBeCloseTo(combine(others).lo + drawPts, 9);
+    }
+  });
+
+  test('lowEdgeLinearLo: the full draw lands on the low edge, never less than the draw, never NaN', () => {
+    const others = [
+      { id: 'ocv-band' as const, label: 'a', kind: 'bound' as const, lo: 20, hi: 20, resolved: true },
+      { id: 'capacity' as const, label: 'b', kind: 'bound' as const, lo: 3, hi: 3, resolved: true },
+    ];
+    const r = combine(others).lo;
+    for (const pts of [0.01, 0.6, 5, 40]) {
+      const lo = lowEdgeLinearLo(others, pts);
+      expect(lo).toBeGreaterThanOrEqual(pts);
+      expect(combine([...others, { id: 'unobserved-gap' as const, label: 'g', kind: 'bound' as const, lo, hi: 0, resolved: true }]).lo).toBeCloseTo(r + pts, 9);
+    }
+    expect(lowEdgeLinearLo([], 2)).toBe(2);
+    expect(lowEdgeLinearLo(others, 0)).toBe(0);
+    expect(lowEdgeLinearLo([{ ...others[0], lo: Infinity }], 2)).toBe(2);
   });
 });
 
@@ -332,11 +357,11 @@ describe('the board\'s count (firmware 0.34.0+)', () => {
     expect(fresh.f.label).not.toMatch(/as of/);
     expect(at(14 * 60).f.label).not.toMatch(/as of/);
     expect(old.f.label).toMatch(/, as of 2 h ago$/);
-    // One-sided: the worst-case parked draw over the 2 h joins the low side (combined as the phone's gap term is,
-    // qualifier.combine), the high end does not move.
+    // One-sided: the worst-case parked draw over the 2 h lands on the low edge IN FULL (lowEdgeLinearLo, as the
+    // phone's gap term; review round 3), the high end does not move.
     const pts = (UNOBSERVED_GAP_DRAW_A * 2) / 50 * 100;
     const loFresh = 85 - (fresh.f.q.lo as number);
-    expect(85 - (old.f.q.lo as number)).toBeCloseTo(Math.sqrt(loFresh * loFresh + pts * pts), 6);
+    expect(85 - (old.f.q.lo as number)).toBeCloseTo(loFresh + pts, 6);
     expect(old.f.q.hi as number).toBeCloseTo(fresh.f.q.hi as number, 6);
   });
 
@@ -597,5 +622,27 @@ describe('the live OCV row (OCV-10)', () => {
     expect(s.restedSeconds).toBeGreaterThan(SOC_ANCHOR_REST_S);         // legacy: the seed's 43200 + 60
     expect(shouldRecordLiveOcv(s.count!.quietS, TFlag.AT_REST, true)).toBe(false);
     expect(shouldRecordLiveOcv(SOC_ANCHOR_REST_S, TFlag.AT_REST, true)).toBe(true);
+  });
+});
+
+describe('the methods panel row keeps a withheld count\'s reason (review round 3 note)', () => {
+  test('a connect count before its gap check: no value, and the row says why rather than "not anchored"', () => {
+    const { socMethods } = require('../src/domain/methodsSoc') as typeof import('../src/domain/methodsSoc');
+    const s = run(seedSocFromOcv(row12h(), FL, NOW)!, 5);
+    const pending = { ...s, count: { ...s.count!, gapUnverifiedFromS: NOW - 7200 } };
+    const q = phoneCountQualified(pending, { battery: BAT, cal: CAL, chem: FL });
+    expect(q.tier).toBe('withheld');
+    const base = {
+      coulombSource: 'app' as const, restedOcv: null, restedOcvTempC: null, restedOcvTempValid: true,
+      liveVolts: null, liveTempC: null, liveTempValid: true, chemistry: FL,
+    };
+    const row = socMethods({ ...base, coulombPct: null, coulombQualified: q }).find((r) => r.id === 'coulomb')!;
+    expect(row.value).toBeNull();
+    expect(row.qualified!.tier).toBe('withheld');
+    expect(row.qualified!.reason).toBe(q.reason);
+    expect(row.caveat).toMatch(/^Not shown: checking the log since the last connection\.$/);
+    // Control: with no qualifier the row still says "not anchored".
+    const bare = socMethods({ ...base, coulombPct: null, coulombQualified: null }).find((r) => r.id === 'coulomb')!;
+    expect(bare.qualified!.reason).toBe('not anchored');
   });
 });

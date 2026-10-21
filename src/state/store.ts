@@ -483,6 +483,36 @@ async function recheckSeed(deviceId: string, get: () => AppState, set: (p: Parti
 }
 
 /**
+ * ⚠️ THE COUNT'S OWN SEED IS JUDGED AGAIN, WHATEVER THE LEGACY PICK WAS (B3.2 review round 3). The count
+ * rides with the freshest anchored count among the candidates (freshestCount), the legacy fields with
+ * pickSocSeed - and pickSocSeed keeps the persisted legacy state whenever its connected-seconds age is no
+ * larger than the seed's, which is any connect a few hours after the board's 12-hour reading. seedRecheck
+ * was armed only when the LEGACY pick was the seed, so a count taken from that same seed was never judged
+ * on the synced log: a freeze that began during the rest left it anchored at the stuck temperature and the
+ * vehicle screen (then the home card, from the save) showed "measured 89 %, Rough". So the count's seed
+ * reading is remembered apart from the legacy one, and recheckCountSeed revokes the count - only the count -
+ * when the reading's temperature is now refused, or when the check itself fails (an unjudged anchor is not
+ * shown). Also armed for a PERSISTED seed12h count whose unchecked gap reaches back to its own reading: the
+ * connect that seeded it dropped before its first sync, so its temperature was never judged either.
+ */
+const countSeedRecheck = new Map<string, { epochS: number; tempC: number | null; tempStuck: boolean }>();
+
+async function recheckCountSeed(deviceId: string, get: () => AppState, set: (p: Partial<AppState>) => void): Promise<void> {
+  const r = countSeedRecheck.get(deviceId);
+  if (!r) return;
+  countSeedRecheck.delete(deviceId);
+  let valid = false;
+  try { valid = (await tempValidAt(deviceId, r.epochS, r.tempC, { tempStuck: r.tempStuck })).valid; } catch { valid = false; }
+  if (valid || get().activeDeviceId !== deviceId) return;
+  const cur = get().liveSoc;
+  const c = cur?.count;
+  if (!cur || !c?.anchored || c.anchorKind !== 'seed12h' || c.anchorEpochS !== r.epochS) return;
+  const revoked: SocState = { ...cur, count: { ...c, anchored: false, soc: 0, gapUnverifiedFromS: null } };
+  set({ liveSoc: revoked });
+  await persistSocState(deviceId, revoked);
+}
+
+/**
  * ⚠️ "TEMPERATURE UNAVAILABLE" OUTLIVES THE LIVE STATE (B1.6 review). soc_state
  * has no column for it (B3.2 adds anchor_temp_valid), so saveSocState dropped
  * it, and the home card, the vehicle screen when not live and the alert
@@ -1376,6 +1406,8 @@ export const useApp = create<AppState>((set, get) => ({
       } catch { /* never let the evidence-gathering lose the measurements */ }
       // The connect seed, judged again on the log that now ends in it.
       await recheckSeed(activeDeviceId, get, set);
+      // The count's own seed reading, whatever the legacy pick was (review round 3).
+      await recheckCountSeed(activeDeviceId, get, set);
       // And the connect count, on the log of the gap it rests on (C5).
       await recheckCountGap(activeDeviceId, get, set);
       // The gate has now judged a log that reaches the present: frames may correct again.
@@ -1757,13 +1789,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     let count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
     tempInvalidWritten.delete(info.deviceId);
     seedRecheck.delete(info.deviceId);
+    countSeedRecheck.delete(info.deviceId);
     countGapRecheck.delete(info.deviceId);
+    const fromPersisted = !!persistedCapped?.count?.anchored && persistedCapped.count.anchorEpochS === count.anchorEpochS
+      && persistedCapped.count.anchorKind === count.anchorKind;
     if (count.anchored) {
       // A persisted count's gap runs from its save - or from an older gap a dropped connect never got to
       // check (socPersist markGapUnverified); a seed's from its reading. The start is persisted until the
       // check after this connection's first sync clears it, so a drop before that sync cannot lose it.
-      const fromPersisted = persistedCapped?.count?.anchored && persistedCapped.count.anchorEpochS === count.anchorEpochS
-        && persistedCapped.count.anchorKind === count.anchorKind;
       const fromS = fromPersisted ? unverifiedGapFrom(persistedRow) : count.anchorEpochS;
       if (fromS != null && Number.isFinite(fromS)) {
         countGapRecheck.set(info.deviceId, { fromS, toS: connectS, anchorEpochS: count.anchorEpochS, anchorKind: count.anchorKind });
@@ -1775,6 +1808,29 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       } else {
         // A gap whose start is unknown cannot be checked (C5: refused).
         count = { ...count, anchored: false, soc: 0 };
+      }
+    }
+    // The count's seed reading likewise, apart from the legacy pick (countSeedRecheck, review round 3).
+    if (count.anchored && count.anchorKind === 'seed12h' && count.anchorEpochS != null) {
+      const e = count.anchorEpochS;
+      // The board's own reading of that epoch is judged afresh even when the count was persisted from it: the
+      // log now reaches further past the reading, so a frozen run an earlier check was too early to see is seen.
+      if (liveRaw && liveRaw.lastOcvEpoch === e) {
+        countSeedRecheck.set(info.deviceId, { epochS: e, tempC: liveRaw.lastOcvTempC, tempStuck: liveRaw.tempStuck === true });
+      } else if (fallbackRow && fallbackRow.epoch_s === e) {
+        countSeedRecheck.set(info.deviceId, { epochS: e, tempC: fallbackRow.temp_c, tempStuck: false });
+      } else if (fromPersisted) {
+        // The persisted unchecked gap reaching back to the reading itself means the connect that seeded this
+        // count never ran its first sync, so neither check ran (recheckCountGap clears the mark only after
+        // recheckCountSeed has run in the same sync). The board's flag at that reading is not stored: the
+        // log's annotations and frozen runs are what tempValidAt has left, so they are asked.
+        const unv = persistedRow.unverifiedFromS;
+        if (unv != null && Number.isFinite(unv) && unv > 0 && unv <= e) {
+          countSeedRecheck.set(info.deviceId, { epochS: e, tempC: count.anchorTempC, tempStuck: false });
+        }
+      } else {
+        // A seed12h count none of the above produced cannot be judged: not shown.
+        count = { ...count, anchored: false, soc: 0, gapUnverifiedFromS: null };
       }
     }
     const seeded = picked ? { ...picked, count } : (count.anchored ? { ...initialSocState(), count } : null);

@@ -83,12 +83,15 @@ export function socMethods(i: SocInputs): MethodResult[] {
         ? 'The monitor’s own integrator: charge in and out since its last rested-voltage anchor. Since firmware 0.28 it anchors on the same BCI curve as the rows below; before that on the superseded CDR line.'
         : 'The phone’s integrator: charge in and out, corrected against rested voltage on the BCI curve.',
       caveat: i.coulombPct == null
-        ? 'Not anchored yet - the battery has not rested long enough for a measurement, so there is no charge figure to drift from.'
+        ? (i.coulombQualified?.tier === 'withheld' && i.coulombQualified.reason
+          ? `Not shown: ${i.coulombQualified.reason}.`
+          : 'Not anchored yet - the battery has not rested long enough for a measurement, so there is no charge figure to drift from.')
         : 'Drifts between corrections; needs the monitor to have been powered throughout. The current channel’s zero offset integrates straight into it.',
       value: i.coulombPct,
       unit: '%',
       primary: true,
-      qualified: i.coulombPct == null ? withheldCharge('not anchored')
+      // A count withheld upstream keeps its own reason (review round 3: a connect count before its gap check).
+      qualified: i.coulombPct == null ? (i.coulombQualified?.tier === 'withheld' ? i.coulombQualified : withheldCharge('not anchored'))
         : (i.coulombQualified ?? withheldCharge('no band was computed for this count on this screen')),
     },
     {

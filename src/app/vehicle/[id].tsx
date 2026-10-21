@@ -704,8 +704,10 @@ export default function VehicleScreen() {
             // ⚠️ THE PHONE'S ROW IS THE SOC-7 COUNT, NEVER THE LEGACY FIELDS (B3.2 review). Those keep the
             // 30-minute pull, any settled seed and the 60 Ah fallback for the alert path only (D51); the
             // count is what the gauge qualifies, and its row carries the same qualifier.
+            // ⚠️ AND NOT ITS VALUE BEFORE ITS GAP HAS BEEN CHECKED (review round 3): the gauge withholds a connect
+            // count until recheckCountGap has looked at the log of the gap (C5), so this row does too.
             coulombPct: telemetry?.soc != null ? telemetry.soc * 100
-              : (chemOk && socState?.count?.anchored ? socState.count.soc * 100 : null),
+              : (chemOk && socState?.count?.anchored && socState.count.gapUnverifiedFromS == null ? socState.count.soc * 100 : null),
             coulombSource: telemetry?.soc != null ? 'device' : chemOk && socState?.count?.anchored ? 'app' : null,
             coulombQualified: telemetry?.soc != null
               ? (charge.source === 'board' ? charge.q : withheldCharge(charge.boardRefused ?? 'the monitor\'s count has no band on this screen'))

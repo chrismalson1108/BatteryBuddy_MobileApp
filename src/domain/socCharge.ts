@@ -40,7 +40,7 @@ import {
 } from './bands';
 import { OFFSET_BOX, SETTLING_MIN_H, UNOBSERVED_GAP_DRAW_A } from './provenance';
 import {
-  TIER_CONFIDENCE, outsideBox, qualify, type Band, type Cap, type DomainContext, type Qualified, type Term, type Tier,
+  TIER_CONFIDENCE, combine, outsideBox, qualify, type Band, type Cap, type DomainContext, type Qualified, type Term, type Tier,
 } from './qualifier';
 import { isImplausibleCurrentSample } from './plausibility';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
@@ -244,6 +244,30 @@ export function phoneCountIntervals(c: PhoneCount, cal: OffsetCal): { dtS: numbe
   return out;
 }
 
+/**
+ * ⚠️ THE UNWATCHED TIME'S PARKED DRAW LANDS ON THE LOW EDGE IN FULL (C5; review round 3). C5: a quiet gap
+ * widens the band by AT LEAST UNOBSERVED_GAP_DRAW_A x gap / C. Pushed as a plain ungrouped term it was
+ * root-sum-squared with the ~22-point anchor band, so a 2 h gap on 50 Ah widened the low edge 0.30 points
+ * where C5 requires 0.60 (0.03 of 0.15 at 0.5 h). A one-sided worst case of known direction is not a random
+ * error to be averaged against the others: it is added linearly (GUM F.2.4.5, an uncorrected bias bound).
+ *
+ * qualify() combines groups by RSS (B1.5's module, not this package's), so the term carries the magnitude
+ * whose RSS with everything else equals that else PLUS `pts`: with R = combine(others).lo,
+ *   lo = sqrt((R + pts)^2 - R^2) = sqrt(pts x (2R + pts)),
+ * and the low half-width becomes exactly R + pts. Under the linear fallback (LINEAR_FALLBACK) the band is
+ * R_linear + lo >= R_linear + pts, wider still. Never narrower than `pts`. The label says that the term's
+ * listed size is what it adds to the edge, not the draw alone. A non-finite R (the band is already open)
+ * keeps `pts`; the figure is withheld either way.
+ */
+export function lowEdgeLinearLo(others: readonly Term[], pts: number): number {
+  if (!(pts > 0)) return Math.max(0, pts);
+  const r = combine(others).lo;
+  if (!Number.isFinite(r)) return pts;
+  return Math.max(pts, Math.sqrt(pts * (2 * r + pts)));
+}
+const UNOBSERVED_GAP_LABEL_PHONE = 'Time the phone did not watch: the battery may have been drawn down (worst-case parked draw, added in full to the low edge)';
+const UNOBSERVED_GAP_LABEL_BOARD = 'Time since the monitor\'s count was read: the battery may have been drawn down (worst-case parked draw, added in full to the low edge)';
+
 /** Why a connect count is not shown before its gap has been checked (PhoneCount.gapUnverifiedFromS). */
 export const GAP_UNCHECKED_REASON = 'checking the log since the last connection';
 
@@ -279,7 +303,7 @@ export function phoneCountQualified(s: SocState | null | undefined, ctx: CountCo
   const terms = [...band.terms];
   if (cap && c.gapS > 0) {
     const pts = (UNOBSERVED_GAP_DRAW_A * c.gapS / 3600) / cap.ah * 100;
-    terms.push({ id: 'unobserved-gap', label: 'Time the phone did not watch: the battery may have been drawn down', kind: 'bound', lo: pts, hi: 0, resolved: true });
+    terms.push({ id: 'unobserved-gap', label: UNOBSERVED_GAP_LABEL_PHONE, kind: 'bound', lo: lowEdgeLinearLo(terms, pts), hi: 0, resolved: true });
   }
   const caps: Cap[] = [...band.caps];
   if (s?.tempValid === false) caps.push('temperature-invalid');
@@ -464,7 +488,7 @@ export function boardCountQualified(
   const staleS = Math.max(0, ctx.nowS - socAtS);
   if (staleS > 0) {
     const pts = (UNOBSERVED_GAP_DRAW_A * staleS / 3600) / cap.ah * 100;
-    terms.push({ id: 'unobserved-gap', label: 'Time since the monitor\'s count was read: the battery may have been drawn down', kind: 'bound', lo: pts, hi: 0, resolved: true });
+    terms.push({ id: 'unobserved-gap', label: UNOBSERVED_GAP_LABEL_BOARD, kind: 'bound', lo: lowEdgeLinearLo(terms, pts), hi: 0, resolved: true });
   }
   const q = qualify('charge_pct', (b.soc as number) * 100, terms, band.caps,
     ctx.domain ? { domain: ctx.domain, constituents: anchor.constituents } : { constituents: anchor.constituents });
