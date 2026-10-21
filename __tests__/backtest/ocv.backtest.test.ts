@@ -9,7 +9,9 @@
  *     into, but their constants and guards were chosen by people who had seen this car, so they are
  *     pinned, not claimed.
  *   - "evidence (loo | time-ordered | cross-board)" - a fitted baseline (constant, offset) scored on rests
- *     it did not see, a paired difference against the leave-one-out constant, or a check on the Falcon.
+ *     it did not see, that baseline's paired difference against the leave-one-out constant, or a check on
+ *     the Falcon. An unfitted method's paired difference against the constant is an in-sample pin like its
+ *     RMS: one side of the difference is in-sample, so the difference is too.
  *   A batch-3 change may move a pin only under the D44 acceptance rule (plan batch-2 preamble), with its
  *   before/after numbers in the PR.
  *
@@ -49,8 +51,8 @@ const dump: Record<string, unknown> = {};
 const HORIZONS = [
   { h: 65 / 60, k: '65m' }, { h: 2, k: '2h' }, { h: 4, k: '4h' }, { h: 6, k: '6h' }, { h: 8, k: '8h' }, { h: 10, k: '10h' }, { h: 11, k: '11h' },
 ] as const;
-/** The app's curve fits are scored where the study scored them (they fit the first hours of a rest). */
-const FIT_HORIZONS = HORIZONS.slice(0, 4);
+/** The app's curve fits are scored at every horizon, like every other method (plan B2.1). */
+const FIT_HORIZONS = HORIZONS;
 const LOAD_A = 0.5;
 const isLoad = (amps: number) => Number.isFinite(amps) && Math.abs(amps) >= LOAD_A;
 
@@ -137,6 +139,10 @@ interface Scored {
 
 function score(list: readonly Item[], rows: readonly MethodRow[]): Scored[] {
   const constErr = rows.find((r) => r.method === 'constantLoo')!.preds.map((p, i) => (p != null && list[i].v12 != null ? (p - list[i].v12!) * 1000 : null));
+  // A 25 °C-space method is paired against the leave-one-out constant built in the same space: the mean of the
+  // OTHER rests' 25 °C truths, scored against this rest's 25 °C truth (valid temperature only, D6).
+  const const25 = constantV12(list.map((it) => ({ t: it.stopS, truth: it.v25 })), 'loo');
+  const constErr25 = const25.map((p, i) => (p != null && list[i].v25 != null ? (p - list[i].v25!) * 1000 : null));
   return rows.map((r) => {
     const errsMv = r.preds.map((p, i) => {
       const t = r.space === 'raw' ? list[i].v12 : list[i].v25;
@@ -144,7 +150,7 @@ function score(list: readonly Item[], rows: readonly MethodRow[]): Scored[] {
     });
     const f = finite(errsMv);
     const boot = bootstrap(f, rms);
-    const vc = r.method === 'constantLoo' ? null : pairedDiff(errsMv, constErr);
+    const vc = r.method === 'constantLoo' ? null : pairedDiff(errsMv, r.space === 'raw' ? constErr : constErr25);
     return {
       method: r.method, k: r.k, space: r.space, fitted: r.fitted,
       answered: r.preds.filter((p) => p != null).length, refused: r.preds.filter((p) => p == null).length,
@@ -193,12 +199,15 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
       reg(`ocv.${s.method}.rms${sfx}`, s, `${s.method} at ${s.k}`);
       if (s.vsConstant) {
         const id = `ocv.${s.method}.vsConstant${sfx}`;
+        // Evidence only when BOTH sides are scored out of sample: a fitted baseline (LOO or time-ordered) against the LOO
+        // constant. A method with nothing fitted across rests has an in-sample error (header), so its difference
+        // against the constant is pinned as a regression too, not claimed.
+        const evidence = s.fitted === 'time-ordered' ? 'time-ordered' as const : s.fitted === 'loo' ? 'loo' as const : undefined;
         metric(id, {
           algorithm: 'ocv', unit: 'mV (RMS difference)', value: s.vsConstant.diffMv, ci: s.vsConstant.ci, n: s.vsConstant.n,
-          // A time-ordered method compared on its own test rests is time-ordered evidence; everything else is LOO.
-          direction: 'lower-is-better', inSample: false, evidence: s.fitted === 'time-ordered' ? 'time-ordered' : 'loo', baselineKey: id,
+          direction: 'lower-is-better', inSample: evidence == null, ...(evidence ? { evidence } : {}), baselineKey: id,
           role: 'accuracy', fixture: F733,
-          note: `RMS(${s.method}) - RMS(constantV12, leave-one-out), paired over the rests both answer; negative is better. Bootstrap over rests, 2,000 draws.`,
+          note: `RMS(${s.method}) - RMS(constant, leave-one-out${s.space === '25c' ? ', built from the other rests\' 25 °C truths' : ''}), paired over the rests both answer; negative is better. Bootstrap over rests, 2,000 draws.${evidence ? '' : ' In-sample: the method\'s own error is a regression pin.'}`,
         });
       }
     }
@@ -244,7 +253,7 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
     });
     const m25 = metric('ocv.cdr25Answered', {
       algorithm: 'ocv', unit: 'rests answered', value: c25.answered, n: items.length, direction: 'none', inSample: true,
-      baselineKey: 'ocv.cdr25Answered', role: 'count', fixture: F733, note: 'CDR at 25 °C; refused on the 3 rests whose temperature is not a measurement (D6).',
+      baselineKey: 'ocv.cdr25Answered', role: 'count', fixture: F733, note: 'CDR at 25 °C; refused on the 2 rests whose first hour has no measured temperature (#95, #102; D6).',
     });
     expect(assertMetric(rawM)).toBe(1);
     expect(assertMetric(m25)).toBe(2);
@@ -305,26 +314,42 @@ describe('post-drive CDR refusals: the first quiet stretch after every engine st
     const den = w ? w.v[0] - 2 * w.v[1] + w.v[2] : NaN;
     const formula = w && Math.abs(den) > 1e-12 ? (w.v[0] * w.v[2] - w.v[1] ** 2) / den : null;
     const t = v12Truth(r);
-    return { idx: r.idx, verdict, formula, v2: w ? w.v[2] : null, v12: t?.volts ?? null };
+    return { idx: r.idx, primary: r.flags.primary, verdict, formula, v2: w ? w.v[2] : null, v12: t?.volts ?? null };
   }).filter((x) => x.verdict != null);
 
-  it('39 stretches qualify; 37 are refused and 2 fitted (#31, #81); the refused values sit 122-397 mV above V12 on all 12 rests with a truth', () => {
+  it('39 stretches qualify; 37 are refused and 2 fitted (#31, #81); on the 9 primary rests with a truth the refused values sit 129.8-396.9 mV above V12', () => {
     const refused = first.filter((x) => x.verdict!.kind === 'refused');
     expect(first.length).toBe(39);
     expect(refused.length).toBe(37);
     expect(first.filter((x) => x.verdict!.kind !== 'refused').map((x) => x.idx)).toEqual([31, 81]);
-    const above12 = refused.filter((x) => x.v12 != null && x.formula != null).map((x) => (x.formula! - x.v12!) * 1000);
-    expect(above12.length).toBe(12);
+    const vsTruth = refused.filter((x) => x.v12 != null && x.formula != null);
+    // No scoring outside the primary set (plan B2.1 refusals): only primary rests are compared with the 12-hour truth.
+    const prim = vsTruth.filter((x) => x.primary);
+    const above12 = prim.map((x) => (x.formula! - x.v12!) * 1000);
+    expect(prim.map((x) => x.idx)).toEqual([33, 45, 55, 63, 68, 71, 73, 78, 82]);
     expect(above12.every((d) => d > 0)).toBe(true);
-    expect(Math.min(...above12)).toBeCloseTo(122.0, 0);
-    expect(Math.max(...above12)).toBeCloseTo(396.9, 0);
-    // Above V2 (the wrong side of a falling curve) on 33 of the 37; the other 4 are a band refusal and rising or turned windows.
+    expect(Math.min(...above12)).toBeCloseTo(129.8, 1);
+    expect(Math.max(...above12)).toBeCloseTo(396.9, 1);
+    // Three more refused stretches (#1, #9, #21) have a 12-hour value but sit outside the primary set (clock not
+    // reliable then): reported as a separate audit line, never in the pin.
+    const outside = vsTruth.filter((x) => !x.primary);
+    expect(outside.map((x) => x.idx)).toEqual([1, 9, 21]);
+    recordNote({
+      id: 'ocv.postDriveOutsidePrimary', algorithm: 'ocv',
+      text: `Audit only, not scored: refused post-drive stretches on rests outside the primary set (clock not reliable) that still have a 12-hour value: ${outside.map((x) => `#${x.idx} ${((x.formula! - x.v12!) * 1000).toFixed(1)} mV`).join(', ')} above it.`,
+    });
+    // The formula lands above V2 (the wrong side of a falling curve) on 33 of the 37. The other 4 are refused as
+    // 'not-slowing' (the second step is not enough smaller than the first), with the formula below V2.
     const aboveV2 = refused.filter((x) => x.formula != null && x.formula > x.v2!);
     expect(aboveV2.length).toBe(33);
+    const rest4 = refused.filter((x) => !(x.formula != null && x.formula > x.v2!));
+    expect(rest4.map((x) => x.idx)).toEqual([37, 69, 79, 80]);
+    expect(rest4.map((x) => (x.verdict as { why?: string }).why)).toEqual(['not-slowing', 'not-slowing', 'not-slowing', 'not-slowing']);
+    expect(rest4.every((x) => x.formula != null && x.formula < x.v2!)).toBe(true);
     const m = metric('ocv.postDriveRefused', {
       algorithm: 'ocv', unit: 'stretches refused', value: refused.length, n: first.length, direction: 'none', inSample: true,
       baselineKey: 'ocv.postDriveRefused', role: 'refusal', held: refused.length === 37, fixture: F733,
-      note: `First quiet stretch after each engine stop, 733a all eras: ${refused.length} of ${first.length} refused by today's board rules; refused formula values ${Math.min(...above12).toFixed(0)}-${Math.max(...above12).toFixed(0)} mV above V12 on ${above12.length} rests. The plan's "35 of 37, 130-397 mV on 10 rests" came from the verifier's own cut and the pre-C20 truth.`,
+      note: `First quiet stretch after each engine stop, 733a all eras: ${refused.length} of ${first.length} refused by today's board rules; on the ${above12.length} primary rests with a 12-hour truth the refused formula values sit ${Math.min(...above12).toFixed(1)}-${Math.max(...above12).toFixed(1)} mV above V12 (the plan's 130-397 mV). The plan's "35 of 37" counted stretches with the verifier's own cut; this port counts on the app's rest cut and today's boardVerdict, which qualifies 39.`,
     });
     expect(assertMetric(m)).toBe(37);
     dump.firstStretches = first;

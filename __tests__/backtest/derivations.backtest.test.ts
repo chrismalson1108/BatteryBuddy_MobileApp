@@ -297,6 +297,9 @@ describe('the parked current offset against board temperature (GROUND_TEST and R
     expect(assertMetric(m)).toBeCloseTo(10.83, 1);
     // The field drift the bands use (1.2 µV/°C = 12 mA/°C at 100 µΩ) is at or above this CI's upper end.
     if (A) expect(A.driftFieldPerC * 10).toBeGreaterThanOrEqual(ci.hi);
+    // And the CI upper end provenance records (OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C, 1.18 µV/°C = 11.8 mA/°C at
+    // 100 µΩ, the study's pooled fit) still bounds this re-derivation's cluster-bootstrap upper end.
+    if (A) expect(A.driftCiUpper * 10).toBeGreaterThanOrEqual(ci.hi);
     // OFFSET_FITS (entered by B1.5 from the study) agrees with the recomputed fit within the plan's tolerances.
     if (A) {
       expect(Math.abs(A.offsetFits[D733A].slopeAPerC * 1000 - FIT733.b)).toBeLessThanOrEqual(0.2);
@@ -322,10 +325,12 @@ describe('the parked current offset against board temperature (GROUND_TEST and R
     expect(H733.filter((h) => h.groundTest).length).toBe(29);
     const res = gt.map((h) => h.I * 1000 - (FIT733.a + FIT733.b * h.T!));
     expect(res.every((x) => x < -35 && x > -60)).toBe(true);
-    metric('counter.groundTestOffsetResidual', {
-      algorithm: 'counter', unit: 'mA (mean, hour - normal-setup fit)', value: res.reduce((s, x) => s + x, 0) / res.length, n: res.length,
-      direction: 'none', inSample: true, baselineKey: 'counter.groundTestOffsetResidual', role: 'count', fixture: F733,
-      note: `D20 window (provisional): the current return was moved, so these hours are a different measurement setup and are never pooled. 23 of its 29 quiet hours have no valid temperature (the freeze). Residuals ${res.map((x) => x.toFixed(0)).join(', ')} mA at ${gt.map((h) => h.T!.toFixed(1)).join(', ')} °C.`,
+    // Plan B2.1 refusal: "No current metric inside GROUND_TEST". So this is a NOTE, never a registered metric or a
+    // baseline value: it only shows why the window is kept out of the fit. D20's window is provisional, so some of
+    // these 6 hours may fall after the ground was restored.
+    recordNote({
+      id: 'counter.groundTestOffsetResidual', algorithm: 'counter',
+      text: `Not a metric (no current metric inside GROUND_TEST). D20 window (provisional, so some hours may postdate the restored ground): the current return was moved, so these hours are a different measurement setup and are never pooled. 23 of its 29 quiet hours have no valid temperature (the freeze). The 6 valid hours read ${(res.reduce((s, x) => s + x, 0) / res.length).toFixed(1)} mA (mean) from the normal-setup fit: residuals ${res.map((x) => x.toFixed(0)).join(', ')} mA at ${gt.map((h) => h.T!.toFixed(1)).join(', ')} °C.`,
     });
   });
 

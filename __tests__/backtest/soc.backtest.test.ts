@@ -24,7 +24,7 @@ import * as fs from 'fs';
 import { baselineMode, need, needValue } from '../../test-support/backtest/adapters';
 import { runningMeanOfEarlierTruths } from '../../test-support/backtest/baselines';
 import { loadFixture } from '../../test-support/backtest/load';
-import { bias, finite, mean, pairedDiff, pearson, rms, wilsonLower } from '../../test-support/backtest/metrics';
+import { bias, finite, INSUFFICIENT_N, mean, pairedDiff, pearson, rms, wilsonLower } from '../../test-support/backtest/metrics';
 import { assertMetric, metric, metricNA } from '../../test-support/backtest/registry';
 import { recordNeedsNewData, recordNote } from '../../test-support/backtest/report';
 import {
@@ -40,12 +40,14 @@ import { OCV_TABLE, socFromOcv } from '../../src/domain/chemistry';
 const F733 = '441d644f733a_20260929_20261020';
 const F7402 = '441d644f7402_20260925_20261002';
 const D733A = '441d644f733a';
-const GT_FROM = Date.UTC(2026, 9, 18, 2, 50) / 1000;
-const GT_TO = Date.UTC(2026, 9, 20, 5, 0) / 1000;
 const DUMP = process.env.B21_DUMP_SOC;
 const dump: Record<string, unknown> = {};
 
 const fx = loadFixture(F733);
+/** D20's ground-test window, read from the fixture's own GROUND_TEST annotation (provisional; to_s exclusive). */
+const GT = fx.annotations.filter((a) => a.kind === 'GROUND_TEST');
+const GT_FROM = GT[0].from_s;
+const GT_TO = GT[0].to_s ?? Infinity;
 const f2 = loadFixture(F7402);
 const chem = fx.header.battery.chemistry;
 const capAh = fx.header.battery.rated_ah;
@@ -162,6 +164,14 @@ describe('the published count against the truths (in-sample regression pins)', (
     });
     dump.railRemoved = e;
     expect(Math.abs(assertMetric(m) - rms(published)!)).toBeLessThan(0.5);
+    // The claim itself, checked directly: every rail/boot-burst jump the replay drops comes after the last truth,
+    // so dropping them cannot move any scored figure (the identical RMS above is the consequence, not the proof).
+    const dropped = boardJumps(fx).filter((j) => j.railOrBurst);
+    expect(dropped.length).toBeGreaterThan(0);
+    expect(dropped.every((j) => j.t > truths[truths.length - 1].t)).toBe(true);
+    // The window is the fixture's one GROUND_TEST annotation: 2026-10-18T02:50Z to 2026-10-20T05:00Z (D20, provisional).
+    expect(GT.length).toBe(1);
+    expect([GT_FROM, GT_TO]).toEqual([Date.UTC(2026, 9, 18, 2, 50) / 1000, Date.UTC(2026, 9, 20, 5, 0) / 1000]);
     const gt = metric('soc.groundTestScored', {
       algorithm: 'soc', unit: 'truths scored inside GROUND_TEST', value: truths.filter((x) => x.t >= GT_FROM && x.t < GT_TO).length, n: truths.length,
       direction: 'none', inSample: true, baselineKey: 'soc.groundTestScored', role: 'refusal',
@@ -193,49 +203,161 @@ describe('the plan\'s n = 13 figures, reproduced on the pre-D6 truth (audit only
   });
 });
 
+/* ------------------------------------------------------------ charge in each interval from the board's trip totals */
+
+/**
+ * An interval's trip coverage is complete when the charge the trip reads could not see or could not place is at
+ * most this fraction of the charge they did place. The logged rows are only a proxy for where charge happened:
+ * over the five unbroken 0.30.x read gaps longer than 3 h carrying more than 3,000 A.s they agree with the trip
+ * increments to 1.5 % in total (50,348 vs 49,623 A.s; individually 0.2-10 %). The 5 % was chosen by B2.1's fixer
+ * AFTER seeing the data, so its sensitivity is reported beside the verdict (soc.etaFitTripTotalsRefused).
+ */
+const TRIP_COVERAGE_TOL = 0.05;
+/** A gap whose unseen charge is estimated from the logged rows may hold at most this much time with no logged row. */
+const TRIP_MAX_BLIND_S = 120;
+
+interface TripCoverage {
+  from: number; to: number;
+  /** Charge (A.s) the trip reads place in this interval: per-read increments, the first read after a reset in full. */
+  chargeAs: number;
+  /** Charge (A.s, from the logged rows) the reads could not see (before a reset) or could not place (a gap across a truth). */
+  unplacedAs: number;
+  blindS: number;
+  /** Gaps that span more than one truth: the intervals inside them have no trip read at all. */
+  spanned: boolean;
+  complete: boolean;
+}
+
+/**
+ * The firmware's trip accumulator (Soc.h sample()) integrates every positive full-rate amp into trip_chg_as and is
+ * zeroed only by resetTrip() - at learn() on a settled rest, at startTrip() when no trip is open, and by a reboot -
+ * never at a 12-hour truth. So a trip total is NOT the charge of one interval: one trip ran from 2026-10-07T16:39Z
+ * to 2026-10-10T00:41Z across three intervals. Each read's INCREMENT over the previous read of the same trip
+ * (same reboot count, both totals non-decreasing in size) is given to the interval in which it was read; the first
+ * read after a reset contributes its whole value. What the reads cannot account for is estimated from the logged
+ * rows (positive current only, as the trip integrates it):
+ *   - across a reset: the charge between the last read and the reset is never read. Estimated as the gap's logged
+ *     charge less the new trip's first read (on the earlier side of a truth, all of the gap's logged charge there);
+ *   - a continuing gap across a truth: the increment goes to the side holding more logged charge, and the smaller
+ *     side's logged charge counts as unplaced on both intervals.
+ * An interval is complete when unplaced <= TRIP_COVERAGE_TOL x placed, the unseen gaps hold <= TRIP_MAX_BLIND_S of
+ * time with no logged row, and no read gap spans it entirely.
+ */
+function tripCoverage(): TripCoverage[] {
+  const tl = truths.map((x) => x.t);
+  const iv = (t: number) => tl.filter((x) => x < t).length; // interval k is (tl[k-1], tl[k]]
+  const pos = steps.filter((x) => x.amps > 0);
+  const logged = (a: number, b: number) => pos.reduce((s, x) => s + x.amps * Math.max(0, Math.min(b, x.t1) - Math.max(a, x.t0)), 0);
+  const blindIn = (a: number, b: number) => blind.reduce((s, x) => s + Math.max(0, Math.min(b, x.t1) - Math.max(a, x.t0)), 0);
+  const n = tl.length + 1;
+  const charge = new Array<number>(n).fill(0);
+  const unplaced = new Array<number>(n).fill(0);
+  const blindS = new Array<number>(n).fill(0);
+  const spanned = new Array<boolean>(n).fill(false);
+  const reads = [...fx.estimator].filter((e) => e.trip_chg_as != null && e.trip_dsg_as != null).sort((x, y) => x.read_at - y.read_at);
+  for (let i = 1; i < reads.length; i++) {
+    const p = reads[i - 1];
+    const q = reads[i];
+    const a = p.read_at;
+    const b = q.read_at;
+    const cont = q.reboots === p.reboots && q.trip_chg_as! >= p.trip_chg_as! - 1e-6 && q.trip_dsg_as! <= p.trip_dsg_as! + 1e-6;
+    const cross = tl.filter((t) => t > a && t <= b);
+    if (cross.length > 1) { for (let k = iv(a); k <= iv(b); k++) spanned[k] = true; continue; }
+    if (cont) {
+      const inc = q.trip_chg_as! - p.trip_chg_as!;
+      if (cross.length === 0) { charge[iv(b)] += inc; continue; }
+      const t = cross[0];
+      const lb = logged(a, t);
+      const la = logged(t, b);
+      charge[la >= lb ? iv(b) : iv(a)] += inc;
+      for (const k of [iv(a), iv(b)]) { unplaced[k] += Math.min(lb, la); blindS[k] += blindIn(a, b); }
+    } else {
+      charge[iv(b)] += q.trip_chg_as!;
+      if (cross.length === 0) {
+        unplaced[iv(b)] += Math.max(0, logged(a, b) - q.trip_chg_as!);
+        blindS[iv(b)] += blindIn(a, b);
+      } else {
+        const t = cross[0];
+        unplaced[iv(a)] += logged(a, t);
+        unplaced[iv(b)] += Math.max(0, logged(t, b) - q.trip_chg_as!);
+        for (const k of [iv(a), iv(b)]) blindS[k] += blindIn(a, b);
+      }
+    }
+  }
+  return truths.slice(1).map((x, j) => {
+    const k = j + 1;
+    const complete = !spanned[k] && charge[k] > 0 && unplaced[k] <= TRIP_COVERAGE_TOL * charge[k] && blindS[k] <= TRIP_MAX_BLIND_S;
+    return { from: truths[j].idx, to: x.idx, chargeAs: charge[k], unplacedAs: unplaced[k], blindS: blindS[k], spanned: spanned[k], complete };
+  });
+}
+
+/** r_j = c secs/1800 + d q/1800 (no intercept), d = eta0 - eta; eta0 0.88 (study 6.5). */
+function etaFit(co: readonly { secs: number; err: number }[], q: readonly number[]) {
+  const X = co.map((c, j) => [c.secs / 1800, q[j] / 1800]);
+  const y = co.map((c) => c.err);
+  const s11 = X.reduce((s, x) => s + x[0] * x[0], 0); const s22 = X.reduce((s, x) => s + x[1] * x[1], 0); const s12 = X.reduce((s, x) => s + x[0] * x[1], 0);
+  const b1 = X.reduce((s, x, j) => s + x[0] * y[j], 0); const b2 = X.reduce((s, x, j) => s + x[1] * y[j], 0);
+  const det = s11 * s22 - s12 * s12;
+  const c = (s22 * b1 - s12 * b2) / det;
+  const d = (s11 * b2 - s12 * b1) / det;
+  const res = y.map((v, j) => v - c * X[j][0] - d * X[j][1]);
+  const s2 = res.reduce((s, v) => s + v * v, 0) / (y.length - 2);
+  return { cMa: c * 1000, eta: 0.88 - d, seEta: Math.sqrt((s2 * s11) / det), corr: -s12 / Math.sqrt(s11 * s22) };
+}
+/** A two-parameter fit is recorded only with INSUFFICIENT_N (3) residual degrees of freedom: n - 2 >= 3. */
+const ETA_MIN_INTERVALS = INSUFFICIENT_N + 2;
+
 describe('charge efficiency (critic gap): re-fit on the board\'s full-rate trip totals - recorded, not gated', () => {
-  it('the joint (offset, efficiency) fit, logged rows against trip totals', () => {
-    const co = counterOnly(steps);
-    // The board's trip charge totals (trip_chg_as, full rate): one total per trip (a trip ends at a reset or a
-    // reboot), taken at its last read, attributed to the interval holding that read. Trips no phone read are missed.
-    const est = [...fx.estimator].sort((a, b) => a.read_at - b.read_at);
-    const trips: { t: number; as: number }[] = [];
-    for (let i = 0; i < est.length; i++) {
-      const e = est[i];
-      const nx = est[i + 1];
-      if (e.trip_chg_as == null) continue;
-      const ends = !nx || nx.trip_chg_as == null || nx.trip_chg_as < e.trip_chg_as - 1e-6 || nx.reboots !== e.reboots;
-      if (ends) trips.push({ t: e.read_at, as: e.trip_chg_as });
+  const co = counterOnly(steps);
+  const cov = tripCoverage();
+
+  it('trip charge is placed per read, not per trip: the 10-07..10-10 trip is split over its three intervals', () => {
+    expect(cov.map((c) => `${c.from}-${c.to}`)).toEqual(co.map((c) => `${c.from}-${c.to}`));
+    // Every interval has trip reads (no read gap spans a whole interval).
+    expect(cov.every((c) => !c.spanned && c.chargeAs > 0)).toBe(true);
+    // The trip that ran without a reset from 2026-10-07T16:39Z to 2026-10-10T00:41Z (74,160 A.s in all) now lands in
+    // #55->#63, #63->#68 and #68->#71 by its reads, each within 12 % of that interval's logged charge.
+    const byKey = (f: number) => cov.find((c) => c.from === f)!;
+    for (const [f, q] of [[55, co[3].qChgAs], [63, co[4].qChgAs], [68, co[5].qChgAs]] as const) {
+      expect([f, Math.abs(byKey(f).chargeAs / q - 1) < 0.12]).toEqual([f, true]);
     }
-    const qTrip = co.map((c) => {
-      const a = truths.find((x) => x.idx === c.from)!.t;
-      const b = truths.find((x) => x.idx === c.to)!.t;
-      return trips.filter((x) => x.t > a && x.t <= b).reduce((s, x) => s + x.as, 0);
+    // Pre-declared coverage rule (TRIP_COVERAGE_TOL, TRIP_MAX_BLIND_S): 4 of the 9 intervals are complete.
+    expect(cov.filter((c) => c.complete).map((c) => c.from)).toEqual([33, 45, 50, 55]);
+    recordNote({
+      id: 'soc.tripCoverage', algorithm: 'soc',
+      text: `Trip charge per interval (A.s), placed by per-read increments, with the charge the reads could not see or place (estimated from the logged rows): ${cov.map((c) => `#${c.from}->#${c.to} ${c.chargeAs.toFixed(0)} (unplaced ${c.unplacedAs.toFixed(0)}, ${c.complete ? 'complete' : 'INCOMPLETE'})`).join('; ')}. From 0.31.0 (#71 on; firmware c5f5789, audit #18) trip_chg_as integrates the full-rate current mean rather than one conversion per pass, and reads well below the logged rows: a different quantity from the 0.30.x totals.`,
     });
-    const fit = (q: number[]) => {
-      // r_j = c secs/1800 + d q/1800 (no intercept), d = eta0 - eta; eta0 0.88 (study 6.5).
-      const X = co.map((c, j) => [c.secs / 1800, q[j] / 1800]);
-      const y = co.map((c) => c.err);
-      const s11 = X.reduce((s, x) => s + x[0] * x[0], 0); const s22 = X.reduce((s, x) => s + x[1] * x[1], 0); const s12 = X.reduce((s, x) => s + x[0] * x[1], 0);
-      const b1 = X.reduce((s, x, j) => s + x[0] * y[j], 0); const b2 = X.reduce((s, x, j) => s + x[1] * y[j], 0);
-      const det = s11 * s22 - s12 * s12;
-      const c = (s22 * b1 - s12 * b2) / det;
-      const d = (s11 * b2 - s12 * b1) / det;
-      const res = y.map((v, j) => v - c * X[j][0] - d * X[j][1]);
-      const s2 = res.reduce((s, v) => s + v * v, 0) / (y.length - 2);
-      return { cMa: c * 1000, eta: 0.88 - d, seEta: Math.sqrt((s2 * s11) / det), corr: -s12 / Math.sqrt(s11 * s22) };
-    };
-    const logged = fit(co.map((c) => c.qChgAs));
-    const trip = fit(qTrip);
-    dump.eta = { logged, trip, qTrip, qLogged: co.map((c) => c.qChgAs) };
-    for (const [id, f, what] of [['soc.etaFitLoggedRows', logged, 'logged 0.1 A rows'], ['soc.etaFitTripTotals', trip, 'board full-rate trip totals']] as const) {
-      metric(id, {
-        algorithm: 'soc', unit: 'charge efficiency', value: f.eta, n: co.length, direction: 'none', inSample: true, baselineKey: id,
-        role: 'derivation', fixture: F733,
-        note: `Not gated. Joint fit of the 9 counter-only interval errors on (time, charge from ${what}): efficiency ${f.eta.toFixed(2)} ± ${f.seEta.toFixed(2)}, constant offset ${f.cMa.toFixed(0)} mA, parameter correlation ${f.corr.toFixed(2)}. The study's 1.53 ± 0.62 was on 12 intervals of the pre-D6 truth; unidentifiable either way.`,
-      });
-      expect(Number.isFinite(f.eta)).toBe(true);
-    }
+    dump.tripCoverage = cov;
+  });
+
+  it('the joint (offset, efficiency) fit: logged rows on all 9 intervals; trip totals refused (n/a) for too few complete intervals', () => {
+    const logged = etaFit(co, co.map((c) => c.qChgAs));
+    const m = metric('soc.etaFitLoggedRows', {
+      algorithm: 'soc', unit: 'charge efficiency', value: logged.eta, n: co.length, direction: 'none', inSample: true, baselineKey: 'soc.etaFitLoggedRows',
+      role: 'derivation', fixture: F733,
+      note: `Not gated. Joint fit of the 9 counter-only interval errors on (time, charge from the logged 0.1 A rows): efficiency ${logged.eta.toFixed(2)} ± ${logged.seEta.toFixed(2)}, constant offset ${logged.cMa.toFixed(0)} mA, parameter correlation ${logged.corr.toFixed(2)}. The study's 1.53 ± 0.62 was on 12 intervals of the pre-D6 truth; unidentifiable either way.`,
+    });
+    expect(Number.isFinite(assertMetric(m))).toBe(true);
+    const ok = cov.map((c, j) => (c.complete ? j : -1)).filter((j) => j >= 0);
+    const sub = ok.map((j) => co[j]);
+    const trip = etaFit(sub, ok.map((j) => cov[j].chargeAs));
+    const loggedSub = etaFit(sub, sub.map((c) => c.qChgAs));
+    // Sensitivity: at twice the tolerance, which intervals would count, and what would that fit say?
+    const ok2 = cov.map((c, j) => (!c.spanned && c.blindS <= TRIP_MAX_BLIND_S && c.unplacedAs <= 2 * TRIP_COVERAGE_TOL * c.chargeAs ? j : -1)).filter((j) => j >= 0);
+    const trip2 = etaFit(ok2.map((j) => co[j]), ok2.map((j) => cov[j].chargeAs));
+    expect(ok2.map((j) => co[j].from)).toEqual([33, 45, 50, 55, 63]);
+    dump.eta = { logged, trip, loggedSub, ok, cov, ok2, trip2 };
+    expect(ok.length).toBeLessThan(ETA_MIN_INTERVALS);
+    // Refused: only 4 complete intervals, under the 5 a two-parameter fit needs. Recorded n/a with the reason.
+    const reason = `only ${ok.length} of ${cov.length} intervals have complete trip coverage (TRIP_COVERAGE_TOL ${TRIP_COVERAGE_TOL}); a two-parameter fit needs ${ETA_MIN_INTERVALS}`;
+    const na = metricNA('soc.etaFitTripTotals', {
+      algorithm: 'soc', unit: 'charge efficiency', direction: 'none', inSample: true, baselineKey: 'soc.etaFitTripTotals', role: 'derivation', fixture: F733,
+    }, reason);
+    expect(na.status).toBe('n/a');
+    recordNote({
+      id: 'soc.etaFitTripTotalsRefused', algorithm: 'soc',
+      text: `soc.etaFitTripTotals is n/a: ${reason}. For audit only, not a figure: on those ${ok.length} intervals (#${sub.map((c) => `${c.from}->#${c.to}`).join(', #')}) the trip totals give ${trip.eta.toFixed(2)} ± ${trip.seEta.toFixed(2)} and the logged rows ${loggedSub.eta.toFixed(2)} ± ${loggedSub.seEta.toFixed(2)}. Sensitivity: at ${2 * TRIP_COVERAGE_TOL} #63->#68 (unplaced ${(100 * cov[4].unplacedAs / cov[4].chargeAs).toFixed(1)} %) would join, and the ${ok2.length}-interval trip fit would read ${trip2.eta.toFixed(2)} ± ${trip2.seEta.toFixed(2)} (parameter correlation ${trip2.corr.toFixed(2)}): unidentifiable either way. The earlier 0.77 ± 0.23 attributed each whole trip to the interval of its last read (74,160 A.s to #68->#71 and none to #55->#63 or #63->#68): an artefact, withdrawn.`,
+    });
     recordNeedsNewData({ id: 'soc.etaIdentifiable', algorithm: 'soc', text: 'Charge efficiency is not identifiable from these intervals (offset and efficiency correlate near -1). It needs matched rest-drive-rest pairs after the current zero (study 6.5).' });
   });
 });
@@ -301,25 +423,40 @@ describe('SOC-9: the [SoC, offset] fusion filter, prequential beside the count a
     const covered = res.predictions.filter((p) => Math.abs(p.soc - p.truth) <= 2 * p.sd).length;
     // Zeroed reads on 733a: none, so no truth is post-zero.
     const zeroedFrom = fx.calibration.filter((c) => c.zeroed).map((c) => c.read_at).sort((a, b) => a - b)[0] ?? null;
-    const postZero = zeroedFrom == null ? 0 : truths.slice(1).filter((x) => x.t > zeroedFrom).length;
-    const v = adoptionRule({ fusion: eF, published: pubTail.slice(1), runningMean: runMean.slice(1), covered, postZeroTruths: postZero });
+    // Every evaluated truth goes in, pre-zero ones included; the rule filters to the post-zero subset itself.
+    const pubT = pubTail.slice(1);
+    const rmT = runMean.slice(1);
+    const v = adoptionRule({
+      zeroedFrom,
+      truths: res.predictions.map((p, i) => ({
+        t: p.t, fusionErr: eF[i], publishedErr: pubT[i], runningMeanErr: rmT[i], covered: Math.abs(p.soc - p.truth) <= 2 * p.sd,
+      })),
+    });
+    const postZero = v.postZeroTruths;
+    const all = v.allTruths;
     dump.fusion = { eF, sd: res.predictions.map((p) => p.sd), offset: res.predictions.map((p) => p.offsetA), v, final: res.final, fTruths, r65: r65.length };
     const m = metric('soc.fusionRms', {
       algorithm: 'soc', unit: 'SoC points RMS', value: rms(eF), n: eF.length, direction: 'lower-is-better', inSample: false,
       evidence: 'time-ordered', baselineKey: 'soc.fusionRms', role: 'accuracy', fixture: F733,
-      note: `Prequential: each truth predicted before it is assimilated. Against the published count ${v.vsPublished.diff?.toFixed(2)} [${v.vsPublished.ci?.lo.toFixed(2)}, ${v.vsPublished.ci?.hi.toFixed(2)}], against the running mean ${v.vsRunningMean.diff?.toFixed(2)} [${v.vsRunningMean.ci?.lo.toFixed(2)}, ${v.vsRunningMean.ci?.hi.toFixed(2)}]; ±2 sd band covers ${covered}/${eF.length} (Wilson ${wilsonLower(covered, eF.length)!.toFixed(3)}). Evaluation only; never shown.`,
+      note: `Prequential: each truth predicted before it is assimilated. On all ${all.n} (pre-zero) truths, for information: against the published count ${all.vsPublished.diff?.toFixed(2)} [${all.vsPublished.ci?.lo.toFixed(2)}, ${all.vsPublished.ci?.hi.toFixed(2)}], against the running mean ${all.vsRunningMean.diff?.toFixed(2)} [${all.vsRunningMean.ci?.lo.toFixed(2)}, ${all.vsRunningMean.ci?.hi.toFixed(2)}]; ±2 sd band covers ${covered}/${eF.length} (Wilson ${wilsonLower(covered, eF.length)!.toFixed(3)}). Evaluation only; never shown.`,
     });
     metric('soc.fusionAdoptionMet', {
       algorithm: 'soc', unit: 'rule met (1) or not (0)', value: v.met ? 1 : 0, n: eF.length, direction: 'none', inSample: true,
       baselineKey: 'soc.fusionAdoptionMet', role: 'refusal', held: !v.met, fixture: F733, note: `Pre-registered (D27): ${v.reasons.join('; ')}.`,
     });
     expect(assertMetric(m)).toBeCloseTo(8.83, 1);
-    // Worse than the running mean with an interval excluding 0; no better than the count.
-    expect(v.vsRunningMean.ci!.lo).toBeGreaterThan(0);
-    expect(v.vsPublished.ci!.lo).toBeLessThan(0);
+    // On all 9 (pre-zero) truths, information only: worse than the running mean with an interval excluding 0, no
+    // better than the count.
+    expect(all.n).toBe(9);
+    expect(all.covered).toBe(covered);
+    expect(all.vsRunningMean.ci!.lo).toBeGreaterThan(0);
+    expect(all.vsPublished.ci!.lo).toBeLessThan(0);
+    // The rule itself sees no truth at all: none is post-zero, so every clause fails.
     expect(v.met).toBe(false);
     expect(postZero).toBe(0);
+    expect(v.n).toBe(0);
     expect(v.reasons[0]).toBe(`only 0 post-zero 12-hour truths (needs ${ADOPTION_MIN_TRUTHS})`);
+    expect(v.reasons.length).toBe(4);
   });
 
   (B ? it.skip : it)('baseline mode: the B1.5 bands are absent, fusion is n/a', () => {
@@ -331,13 +468,42 @@ describe('SOC-9: the [SoC, offset] fusion filter, prequential beside the count a
   });
 
   it('the adoption rule refuses on any single failed clause (synthetic, hand-built errors)', () => {
-    const good = Array.from({ length: 25 }, (_, i) => (i % 2 ? 0.5 : -0.5));
-    const bad = Array.from({ length: 25 }, (_, i) => (i % 2 ? 6 : -6));
-    expect(adoptionRule({ fusion: good, published: bad, runningMean: bad, covered: 25, postZeroTruths: 25 }).met).toBe(true);
-    expect(adoptionRule({ fusion: good, published: bad, runningMean: bad, covered: 25, postZeroTruths: 19 }).met).toBe(false);
-    expect(adoptionRule({ fusion: good, published: good, runningMean: bad, covered: 25, postZeroTruths: 25 }).met).toBe(false);
-    expect(adoptionRule({ fusion: good, published: bad, runningMean: good, covered: 25, postZeroTruths: 25 }).met).toBe(false);
-    expect(adoptionRule({ fusion: good, published: bad, runningMean: bad, covered: 22, postZeroTruths: 25 }).met).toBe(false);
+    const Z = 1_000_000;
+    /** n truths after the zero (t > Z) with the given errors; covered unless told otherwise. */
+    const mk = (n: number, f: number[], p: number[], r: number[], cov = n, t0 = Z + 1) => Array.from({ length: n }, (_, i) => ({
+      t: t0 + i, fusionErr: f[i % f.length], publishedErr: p[i % p.length], runningMeanErr: r[i % r.length], covered: i < cov,
+    }));
+    const good = [0.5, -0.5];
+    const bad = [6, -6];
+    expect(adoptionRule({ zeroedFrom: Z, truths: mk(25, good, bad, bad) }).met).toBe(true);
+    expect(adoptionRule({ zeroedFrom: Z, truths: mk(19, good, bad, bad) }).met).toBe(false);
+    expect(adoptionRule({ zeroedFrom: Z, truths: mk(25, good, good, bad) }).met).toBe(false);
+    expect(adoptionRule({ zeroedFrom: Z, truths: mk(25, good, bad, good) }).met).toBe(false);
+    expect(adoptionRule({ zeroedFrom: Z, truths: mk(25, good, bad, bad, 22) }).met).toBe(false);
+    // Never zeroed: no truth is post-zero, whatever the errors.
+    expect(adoptionRule({ zeroedFrom: null, truths: mk(25, good, bad, bad) }).met).toBe(false);
+  });
+
+  it('pre-zero truths cannot tip the rule (synthetic): they are filtered out inside adoptionRule, not by the caller', () => {
+    const Z = 1_000_000;
+    const at = (t: number, f: number, p: number, r: number, covered = true) => ({ t, fusionErr: f, publishedErr: p, runningMeanErr: r, covered });
+    // 20 post-zero truths on which fusion does NOT beat the count (equal errors), plus 30 pre-zero truths on which
+    // it beats both by a mile. Pooled, the rule would be met; on the post-zero truths alone it must not be.
+    const post = Array.from({ length: 20 }, (_, i) => at(Z + 1 + i, i % 2 ? 1 : -1, i % 2 ? 1 : -1, i % 2 ? 8 : -8));
+    const pre = Array.from({ length: 30 }, (_, i) => at(Z - 100 + i, i % 2 ? 0.2 : -0.2, i % 2 ? 9 : -9, i % 2 ? 9 : -9));
+    const pooledAsIfPostZero = adoptionRule({ zeroedFrom: Z - 1000, truths: [...pre, ...post] });
+    expect(pooledAsIfPostZero.met).toBe(true);
+    const v = adoptionRule({ zeroedFrom: Z, truths: [...pre, ...post] });
+    expect(v.postZeroTruths).toBe(20);
+    expect(v.n).toBe(20);
+    expect(v.met).toBe(false);
+    expect(v.reasons).toEqual(['does not beat the published count on the post-zero truths (paired CI upper bound not below 0)']);
+    // And the coverage clause, too: 20 post-zero truths all uncovered fail, even with 30 covered pre-zero truths.
+    const unc = Array.from({ length: 20 }, (_, i) => at(Z + 1 + i, i % 2 ? 0.2 : -0.2, i % 2 ? 9 : -9, i % 2 ? 9 : -9, false));
+    const w = adoptionRule({ zeroedFrom: Z, truths: [...pre, ...unc] });
+    expect(w.met).toBe(false);
+    expect(w.coverage).toBe(0);
+    expect(w.allTruths.coverage).toBeCloseTo(30 / 50, 9);
   });
 });
 

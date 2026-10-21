@@ -352,13 +352,13 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'ema-lag': {
     value: EMA_LAG_V, unit: 'V', kind: 'data-fit',
-    citation: 'The 10-minute EMA (ocvEma.ts) lags a falling rest voltage; one-sided low. 1.25 x max(EMA(12 h) - V(12 h)) = 1.25 x 3.24 mV over the 13 primary rests reaching 12 h, rounded up to 4.1 mV (B1.5 review; plan 4.5 had 3 mV).',
-    n: 13, fixture: `${DATASET} rests.json horizons (ema_v vs v)`, metric: 'ocv.emaLagV', validated: OCV_BOX, date: DATE,
+    citation: 'The 10-minute EMA (ocvEma.ts) lags a falling rest voltage; one-sided low. 1.25 x max(EMA(12 h) - V(12 h)) = 1.25 x 3.24 mV, rounded up to 4.1 mV (B1.5 review; plan 4.5 had 3 mV). B2.1 re-derived it on the 12 primary rests with a C20 12-hour truth (#91 refused): max 3.24 mV, LOO refit covers 11/12.',
+    n: 12, fixture: `${DATASET} rests.json horizons (ema_v vs v)`, metric: 'ocv.emaLagV', validated: OCV_BOX, date: DATE,
   },
   'settling-to-12h': {
     value: SETTLING_KNOTS, unit: 'mV at h hours since stop', kind: 'data-fit',
-    citation: 'Max of 1.25 x max(EMA(h) - V12) over 733a\'s 13 primary rests and 25 mV/h x (12 - h); knots recomputed by B1.5 from rests.json and rounded UP (see SETTLING_KNOTS). B2.1 (C12) on the 12 C20 truths: LOO with the knot refitted on the other 11 covers 12/12 at every horizon, time-ordered 9/9; the <= knot check itself is in-sample. 11 h raised 25 -> 27 mV on the EMA maximum.',
-    n: 13, fixture: `${DATASET} rests.json`, metric: 'ocv.settlingKnotCoverage', validated: OCV_BOX,
+    citation: 'Max of 1.25 x max(EMA(h) - V12) over 733a\'s primary rests with a 12-hour truth and 25 mV/h x (12 - h), rounded UP (see SETTLING_KNOTS). B1.5 computed the knots from rests.json on 13 rests; B2.1 re-derived them on the 12 C20 truths (#91 refused): the same maxima at 65 min-8 h, and 11 h raised 25 -> 27 mV on the EMA maximum. LOO with the knot refitted on the other 11 covers 12/12 at every horizon, time-ordered 9/9; the <= knot check itself is in-sample (C12).',
+    n: 12, fixture: `${DATASET} rests.json`, metric: 'ocv.settlingKnotCoverage', validated: OCV_BOX,
     remedy: 'Wait until 12 h after the engine stopped.', date: DATE,
   },
   'relax-beyond-12h': {

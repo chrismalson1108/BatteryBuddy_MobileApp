@@ -7,7 +7,9 @@
  * count only when, on at least ADOPTION_MIN_TRUTHS 12-hour truths recorded AFTER the current channel was
  * zeroed, its prequential RMS beats BOTH the published count and the running mean of earlier truths, each
  * with a paired-bootstrap interval whose upper bound is below 0, and its own band covers the truth at least
- * ADOPTION_MIN_COVERAGE of the time. adoptionRule() evaluates exactly that and nothing looser.
+ * ADOPTION_MIN_COVERAGE of the time - every one of those computed on the post-zero truths alone.
+ * adoptionRule() takes every truth with its time and the zero time, filters to the post-zero subset itself,
+ * and evaluates exactly that and nothing looser: pre-zero truths cannot satisfy or tip any clause.
  *
  * The model, per integration step [t0, t1) of measured current I (A, + into the battery) at board
  * temperature T:
@@ -17,11 +19,19 @@
  * capacity factor (1.0 when the temperature is not a measurement: never an assumed 25 °C).
  *
  * Process noise comes from B1.5's terms (a bound is read as 2 sigma, the convention combine() uses):
- *   - current gain: sigma_s += (gainFraction |I| dt / 3600 / C x 100) / 2 per step;
+ *   - current gain: sigma_s += (gainFraction |I| dt / 3600 / C x 100) / 2 per step, added IN QUADRATURE step by
+ *     step, i.e. treated as white noise: over N steps it grows as sqrt(N). B1.5's counterTerms instead bounds the
+ *     gain error LINEARLY in throughput (a random constant), so this filter under-states the gain term over a
+ *     long interval. A correlated (random-constant) gain state would fix that; it is not modelled because the
+ *     evaluation's verdict cannot turn on it (the rule fails on post-zero truths alone, below);
  *   - offset drift with temperature: sigma_b += driftAPerC |dT| / 2 per step (dT between valid readings);
  *     a step with no valid temperature adds a day-scaled share of the whole offset band instead;
  *   - a span with no current at all (counterBlindSpans: excluded rows or a log hole): the count is held and
  *     sigma_s grows as if an unknown current of offsetBandA / 2 had flowed for the whole span.
+ *   - NOT MODELLED: the charge-efficiency term (B1.5's +/-0.10 x charge Ah). Adding it as a further per-step
+ *     sigma on charge steps left the RMS unchanged to four places on the real data (8.8277 points both ways, as
+ *     reported by the B2.1 reviewer's scratch run; not re-run in this file), so it is left out and named here
+ *     rather than silently dropped.
  * Measurements: each 12-hour truth with sigma = its anchor band half-width / 2, and each 65-minute reading with
  * sigma = 12 points (plan B2.1). The prediction at a truth is taken BEFORE that truth is assimilated.
  */
@@ -154,41 +164,72 @@ export function runFusion(inp: FusionInputs): FusionResult {
   return { predictions, final: { soc: x[0], offsetA: x[1], sdSoc: Math.sqrt(P[0]), sdOffset: Math.sqrt(P[2]) } };
 }
 
-export interface AdoptionInputs {
-  /** Errors (prediction - truth, points) on the SAME truths, all three causal. */
-  fusion: readonly (number | null)[];
-  published: readonly (number | null)[];
-  runningMean: readonly (number | null)[];
-  /** Fusion band coverage: truths inside prediction ± 2 sd. */
-  covered: number;
-  /** How many of these truths were recorded after the current channel was zeroed. */
-  postZeroTruths: number;
+/** One 12-hour truth as the adoption rule sees it: the three causal errors there, and whether the fused band covered it. */
+export interface AdoptionTruth {
+  /** When the truth was taken (epoch s): compared with zeroedFrom to decide whether it is post-zero. */
+  t: number;
+  /** Prediction - truth, points; null where that predictor refused. */
+  fusionErr: number | null;
+  publishedErr: number | null;
+  runningMeanErr: number | null;
+  /** The truth lay inside the fused prediction +/- 2 sd. */
+  covered: boolean;
 }
 
-export interface AdoptionVerdict {
-  met: boolean;
-  reasons: string[];
+export interface AdoptionInputs {
+  /** Every truth the evaluation produced, pre-zero ones included: the rule itself filters to the post-zero subset. */
+  truths: readonly AdoptionTruth[];
+  /** When the current channel was first zeroed (epoch s), or null if it never was (then no truth is post-zero). */
+  zeroedFrom: number | null;
+}
+
+export interface PairedSummary {
+  n: number;
   rmsFusion: number | null;
   vsPublished: { diff: number | null; ci: Ci | null };
   vsRunningMean: { diff: number | null; ci: Ci | null };
+  covered: number;
   coverage: number | null;
   coverageWilsonLower: number | null;
 }
 
-/** The pre-registered rule (header): every clause must hold; each one that fails is named. */
-export function adoptionRule(a: AdoptionInputs): AdoptionVerdict {
-  const vp = pairedDiff(a.fusion, a.published);
-  const vr = pairedDiff(a.fusion, a.runningMean);
-  const n = a.fusion.filter((x) => x != null && Number.isFinite(x)).length;
-  const coverage = n ? a.covered / n : null;
-  const reasons: string[] = [];
-  if (a.postZeroTruths < ADOPTION_MIN_TRUTHS) reasons.push(`only ${a.postZeroTruths} post-zero 12-hour truths (needs ${ADOPTION_MIN_TRUTHS})`);
-  if (!(vp.ci && vp.ci.hi < 0)) reasons.push('does not beat the published count (paired CI upper bound not below 0)');
-  if (!(vr.ci && vr.ci.hi < 0)) reasons.push('does not beat the running mean of earlier truths (paired CI upper bound not below 0)');
-  if (!(coverage != null && coverage >= ADOPTION_MIN_COVERAGE)) reasons.push(`band coverage ${coverage == null ? 'n/a' : coverage.toFixed(2)} under ${ADOPTION_MIN_COVERAGE}`);
+export interface AdoptionVerdict extends PairedSummary {
+  met: boolean;
+  reasons: string[];
+  /** How many truths were post-zero: the rule's n. Every PairedSummary field above is computed on these only. */
+  postZeroTruths: number;
+  /**
+   * The same comparisons on EVERY truth passed in, pre-zero ones included. Information for the report only:
+   * the rule never reads it.
+   */
+  allTruths: PairedSummary;
+}
+
+function summarise(list: readonly AdoptionTruth[]): PairedSummary {
+  const scored = list.filter((x) => x.fusionErr != null && Number.isFinite(x.fusionErr));
+  const fusion = list.map((x) => x.fusionErr);
+  const vp = pairedDiff(fusion, list.map((x) => x.publishedErr));
+  const vr = pairedDiff(fusion, list.map((x) => x.runningMeanErr));
+  const n = scored.length;
+  const covered = scored.filter((x) => x.covered).length;
   return {
-    met: reasons.length === 0, reasons, rmsFusion: rms(a.fusion),
-    vsPublished: { diff: vp.diff, ci: vp.ci }, vsRunningMean: { diff: vr.diff, ci: vr.ci },
-    coverage, coverageWilsonLower: n ? wilsonLower(a.covered, n) : null,
+    n, rmsFusion: rms(fusion), vsPublished: { diff: vp.diff, ci: vp.ci }, vsRunningMean: { diff: vr.diff, ci: vr.ci },
+    covered, coverage: n ? covered / n : null, coverageWilsonLower: n ? wilsonLower(covered, n) : null,
   };
+}
+
+/**
+ * The pre-registered rule (header): every clause must hold, and each one that fails is named. The RMS
+ * comparisons and the coverage are computed ON THE POST-ZERO TRUTHS ONLY (t > zeroedFrom); pre-zero truths
+ * passed in cannot help a verdict, however many there are.
+ */
+export function adoptionRule(a: AdoptionInputs): AdoptionVerdict {
+  const post = a.zeroedFrom == null ? [] : a.truths.filter((x) => x.t > a.zeroedFrom!);
+  const sum = summarise(post);
+  const reasons: string[] = [];
+  if (sum.n < ADOPTION_MIN_TRUTHS) reasons.push(`only ${sum.n} post-zero 12-hour truths (needs ${ADOPTION_MIN_TRUTHS})`);
+  if (!(sum.vsPublished.ci && sum.vsPublished.ci.hi < 0)) reasons.push('does not beat the published count on the post-zero truths (paired CI upper bound not below 0)');
+  if (!(sum.vsRunningMean.ci && sum.vsRunningMean.ci.hi < 0)) reasons.push('does not beat the running mean of earlier truths on the post-zero truths (paired CI upper bound not below 0)');
+  if (!(sum.coverage != null && sum.coverage >= ADOPTION_MIN_COVERAGE)) reasons.push(`post-zero band coverage ${sum.coverage == null ? 'n/a' : sum.coverage.toFixed(2)} under ${ADOPTION_MIN_COVERAGE}`);
+  return { ...sum, met: reasons.length === 0, reasons, postZeroTruths: post.length, allTruths: summarise(a.truths) };
 }
