@@ -1809,6 +1809,703 @@
    "looserIs": "lower",
    "why": "The SAE J537 7.2 V cutoff of the rated-basis reference (D3): R_new scales with SOH_REFERENCE_V - SOH_CUTOFF_V, so lowering it makes every rated-basis battery read healthier.",
    "addedBy": "B0.1 review 4"
+  },
+  {
+   "id": "qual.tierBars.points.confirmed",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.points.0",
+   "value": 3,
+   "looserIs": "higher",
+   "why": "D2 tier bar for confirmed on the larger half-width, in points (charge/health; rest_volts via the local OCV slope). A higher bar lets a wider band claim the tier.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierBars.points.good",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.points.1",
+   "value": 6,
+   "looserIs": "higher",
+   "why": "D2 tier bar for good on the larger half-width, in points (charge/health; rest_volts via the local OCV slope). A higher bar lets a wider band claim the tier.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierBars.points.estimated",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.points.2",
+   "value": 15,
+   "looserIs": "higher",
+   "why": "D2 tier bar for estimated on the larger half-width, in points (charge/health; rest_volts via the local OCV slope). A higher bar lets a wider band claim the tier. C31: 15 is a recorded design choice with its own entry.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierBars.points.rough",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.points.3",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "D2 tier bar for rough on the larger half-width, in points (charge/health; rest_volts via the local OCV slope). A higher bar lets a wider band claim the tier.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierBars.relative.confirmed",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.relative.0",
+   "value": 0.01,
+   "looserIs": "higher",
+   "why": "Relative tier bar for confirmed (cca, r_mohm, amps, amp_hours) as a fraction of |value|. Higher is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierBars.relative.good",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.relative.1",
+   "value": 0.03,
+   "looserIs": "higher",
+   "why": "Relative tier bar for good (cca, r_mohm, amps, amp_hours) as a fraction of |value|. Higher is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierBars.relative.estimated",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.relative.2",
+   "value": 0.1,
+   "looserIs": "higher",
+   "why": "Relative tier bar for estimated (cca, r_mohm, amps, amp_hours) as a fraction of |value|. Higher is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierBars.relative.rough",
+   "module": "src/domain/qualifier",
+   "export": "TIER_BARS.relative.3",
+   "value": 0.25,
+   "looserIs": "higher",
+   "why": "Relative tier bar for rough (cca, r_mohm, amps, amp_hours) as a fraction of |value|. Higher is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.eolRatio.estimated",
+   "module": "src/domain/provenance",
+   "export": "EOL_RATIO.estimated",
+   "value": 3,
+   "looserIs": "higher",
+   "why": "End of life is Estimated only when hi/lo <= 3. A higher ratio publishes a wider range as Estimated.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.eolRatio.rough",
+   "module": "src/domain/provenance",
+   "export": "EOL_RATIO.rough",
+   "value": 10,
+   "looserIs": "higher",
+   "why": "End of life is shown (Rough) only when hi/lo <= 10, else withheld. Higher publishes wider ranges.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.capCeilingClaims",
+   "module": "src/domain/qualifier",
+   "export": "CAP_CEILING_CLAIMS",
+   "value": [
+    "uncalibrated-volts:not-confirmed",
+    "unresolved-term:not-confirmed",
+    "rest-under-24h:not-confirmed",
+    "unzeroed-current:not-confirmed",
+    "unzeroed-current:not-good",
+    "projection:not-confirmed",
+    "projection:not-good",
+    "no-skill-vs-baseline:not-confirmed",
+    "no-skill-vs-baseline:not-good",
+    "rated-basis:not-confirmed",
+    "rated-basis:not-good",
+    "unverified-shunt:not-confirmed",
+    "unverified-shunt:not-good",
+    "rest-under-12h:not-confirmed",
+    "rest-under-12h:not-good",
+    "outside-validated-domain:not-confirmed",
+    "outside-validated-domain:not-good",
+    "outside-validated-domain:not-estimated",
+    "temperature-invalid:not-confirmed",
+    "temperature-invalid:not-good",
+    "temperature-invalid:not-estimated",
+    "single-observation:not-confirmed",
+    "single-observation:not-good",
+    "single-observation:not-estimated",
+    "board-65-prediction:not-confirmed",
+    "board-65-prediction:not-good",
+    "board-65-prediction:not-estimated",
+    "capacity-from-cca:not-confirmed",
+    "capacity-from-cca:not-good",
+    "capacity-from-cca:not-estimated",
+    "fault-in-window:not-confirmed",
+    "fault-in-window:not-good",
+    "fault-in-window:not-estimated",
+    "fault-in-window:not-rough",
+    "settling-under-65min:not-confirmed",
+    "settling-under-65min:not-good",
+    "settling-under-65min:not-estimated",
+    "settling-under-65min:not-rough",
+    "no-rating:not-confirmed",
+    "no-rating:not-good",
+    "no-rating:not-estimated",
+    "no-rating:not-rough"
+   ],
+   "looserIs": "removed",
+   "why": "CAP_CEILING as '<cap>:not-<tier>' for every tier above each cap's ceiling. Raising a ceiling loses elements (looser); lowering one adds them; removing a cap loses all of its claims.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.tierConfidence",
+   "module": "src/domain/qualifier",
+   "export": "TIER_CONFIDENCE",
+   "value": {
+    "confirmed": 0.9,
+    "good": 0.75,
+    "estimated": 0.5,
+    "rough": 0.3,
+    "withheld": 0
+   },
+   "looserIs": "any-change",
+   "why": "The one tier -> confidence mapping alert gates and seeds read (D39, C1). Either direction changes which alerts fire (D51: none may get rarer), so any change needs a decision.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.linearFallback",
+   "module": "src/domain/qualifier",
+   "export": "LINEAR_FALLBACK",
+   "value": [],
+   "looserIs": "removed",
+   "why": "D1: quantities that failed a coverage bar and combine fully linearly. Taking a quantity off the list narrows its band.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "qual.counterSkillDemonstrated",
+   "module": "src/domain/provenance",
+   "export": "COUNTER_SKILL_DEMONSTRATED",
+   "value": false,
+   "looserIs": "any-change",
+   "why": "False until B2.1 evidence (SOC-9) shows the counter beats the no-counting baseline; true lifts the no-skill-vs-baseline cap. Flipping needs that evidence and a recorded decision.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsMv.65min",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.mV.0",
+   "value": 313,
+   "looserIs": "lower",
+   "why": "Settling-to-12 h bound at 65min after the stop (OCV-1, D25): max(1.25 x max(EMA(h) - V12) over 733a primary rests, 25 mV/h x (12 - h)), rounded up. B2.1 may only raise it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsMv.2h",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.mV.1",
+   "value": 282,
+   "looserIs": "lower",
+   "why": "Settling-to-12 h bound at 2h after the stop (OCV-1, D25): max(1.25 x max(EMA(h) - V12) over 733a primary rests, 25 mV/h x (12 - h)), rounded up. B2.1 may only raise it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsMv.4h",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.mV.2",
+   "value": 212,
+   "looserIs": "lower",
+   "why": "Settling-to-12 h bound at 4h after the stop (OCV-1, D25): max(1.25 x max(EMA(h) - V12) over 733a primary rests, 25 mV/h x (12 - h)), rounded up. B2.1 may only raise it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsMv.6h",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.mV.3",
+   "value": 150,
+   "looserIs": "lower",
+   "why": "Settling-to-12 h bound at 6h after the stop (OCV-1, D25): max(1.25 x max(EMA(h) - V12) over 733a primary rests, 25 mV/h x (12 - h)), rounded up. B2.1 may only raise it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsMv.8h",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.mV.4",
+   "value": 100,
+   "looserIs": "lower",
+   "why": "Settling-to-12 h bound at 8h after the stop (OCV-1, D25): max(1.25 x max(EMA(h) - V12) over 733a primary rests, 25 mV/h x (12 - h)), rounded up. B2.1 may only raise it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsMv.10h",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.mV.5",
+   "value": 52,
+   "looserIs": "lower",
+   "why": "Settling-to-12 h bound at 10h after the stop (OCV-1, D25): max(1.25 x max(EMA(h) - V12) over 733a primary rests, 25 mV/h x (12 - h)), rounded up. B2.1 may only raise it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsMv.11h",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.mV.6",
+   "value": 25,
+   "looserIs": "lower",
+   "why": "Settling-to-12 h bound at 11h after the stop (OCV-1, D25): max(1.25 x max(EMA(h) - V12) over 733a primary rests, 25 mV/h x (12 - h)), rounded up. B2.1 may only raise it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingKnotsHours",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_KNOTS.hours",
+   "value": [
+    1.0833333333333333,
+    2,
+    4,
+    6,
+    8,
+    10,
+    11,
+    12
+   ],
+   "looserIs": "any-change",
+   "why": "The horizons the settling knots sit at; moving a knot later shrinks the bound at every earlier time.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingRateMvPerH",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_RATE_MV_PER_H",
+   "value": 25,
+   "looserIs": "lower",
+   "why": "The rate bound 25 mV/h x (12 - h) under the settling table: worst observed slide 22.4 mV/h plus 12 %. Lower narrows it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingMinH",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_MIN_H",
+   "value": 1.0833333333333333,
+   "looserIs": "lower",
+   "why": "Below 65 min after the stop the reading is still settling and the percentage is withheld (cap settling-under-65min). Lower publishes earlier readings.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.settlingUnknownStopMv",
+   "module": "src/domain/provenance",
+   "export": "SETTLING_UNKNOWN_STOP_MV",
+   "value": 313,
+   "looserIs": "lower",
+   "why": "With the stop time unknown the largest knot applies. Lower narrows the band of a reading whose rest clock is unknown.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.beyond12hV",
+   "module": "src/domain/provenance",
+   "export": "BEYOND_12H_V",
+   "value": 0.162,
+   "looserIs": "lower",
+   "why": "D3: the beyond-12 h relaxation term, 1.25 x (148 - 19) mV rounded up. Lower narrows every OCV-anchored figure.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.beyond12hResolved",
+   "module": "src/domain/provenance",
+   "export": "BEYOND_12H_RESOLVED",
+   "value": false,
+   "looserIs": "any-change",
+   "why": "D3/C23: unresolved until re-derived after the zero and two 36 h parks, per battery. Resolving it lifts the unresolved-term cap.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.vGainUncalibrated",
+   "module": "src/domain/provenance",
+   "export": "V_GAIN.uncalibrated",
+   "value": 0.005,
+   "looserIs": "lower",
+   "why": "Uncalibrated voltage gain, fraction of V (v_gain_ppm 0 on all reads; ±31-63 mV). Lower narrows every voltage band.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.vGainCalibrated",
+   "module": "src/domain/provenance",
+   "export": "V_GAIN.calibrated",
+   "value": 0.0016,
+   "looserIs": "lower",
+   "why": "Calibrated voltage gain: 4.5-digit DMM plus 0.4 mV/°C chain drift over 30 °C. Replaced only by a cited P4 measurement.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.emaLagV",
+   "module": "src/domain/provenance",
+   "export": "EMA_LAG_V",
+   "value": 0.003,
+   "looserIs": "lower",
+   "why": "One-sided low EMA lag on a falling rest voltage. Lower narrows the EMA reading's band.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.tempcoKBox",
+   "module": "src/domain/provenance",
+   "export": "OCV_TEMPCO_BOX.kVPerC",
+   "value": {
+    "lo": 0,
+    "hi": 0.0043
+   },
+   "looserIs": "narrower",
+   "why": "D24: true OCV tempco K in [0, 4.3] mV/°C. Narrowing the box narrows the tempco term.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.tempcoGapEarlyC",
+   "module": "src/domain/provenance",
+   "export": "OCV_TEMPCO_BOX.gapEarlyC",
+   "value": {
+    "lo": -24,
+    "hi": 8
+   },
+   "looserIs": "narrower",
+   "why": "D24: battery minus board temperature before 6 h since the stop. Narrower is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.tempcoGapLateC",
+   "module": "src/domain/provenance",
+   "export": "OCV_TEMPCO_BOX.gapLateC",
+   "value": {
+    "lo": -10,
+    "hi": 4
+   },
+   "looserIs": "narrower",
+   "why": "D24: battery minus board temperature at 6 h or more since the stop. Narrower is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.tempcoSwitchH",
+   "module": "src/domain/provenance",
+   "export": "OCV_TEMPCO_BOX.switchH",
+   "value": 6,
+   "looserIs": "lower",
+   "why": "Hours since the stop at which the narrower late gap box takes over. Lower switches to it sooner.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.chemTableAgmV",
+   "module": "src/domain/provenance",
+   "export": "CHEM_TABLE_V.1",
+   "value": 0.05,
+   "looserIs": "lower",
+   "why": "AGM OCV-table uncertainty ±50 mV (rule-of-thumb table). Lower narrows AGM figures.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.chemTableEfbV",
+   "module": "src/domain/provenance",
+   "export": "CHEM_TABLE_V.2",
+   "value": 0.03,
+   "looserIs": "lower",
+   "why": "EFB OCV-table uncertainty ±30 mV (flooded + 0.03 V). Lower narrows EFB figures.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.chemTableGelV",
+   "module": "src/domain/provenance",
+   "export": "CHEM_TABLE_V.3",
+   "value": 0.05,
+   "looserIs": "lower",
+   "why": "Gel OCV-table uncertainty ±50 mV. Lower narrows Gel figures.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetCsaMax25CUv",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_UV.csaMax25C",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "MAX40056 VOS 20 µV max at 25 °C (datasheet 19-100394). Lower narrows the unzeroed band.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetAdcInputUv",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_UV.adcInputTyp",
+   "value": 175,
+   "looserIs": "lower",
+   "why": "ADS131M02-Q1 offset error ±175 µV, TYPICAL (SBASAE7 6.5; no maximum published). Lower narrows the unzeroed band.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetCsaGain",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_UV.csaGain",
+   "value": 10,
+   "looserIs": "higher",
+   "why": "MAX40056U gain 10 refers the ADC offset to the shunt (175 / 10). A higher gain shrinks that share.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetUnzeroedFloorUv",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_UV.unzeroedFloor",
+   "value": 37.5,
+   "looserIs": "lower",
+   "why": "D23 unzeroed offset floor at 25 °C: 20 + 175 / 10 µV at the shunt. Lower narrows every unzeroed current figure.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetDriftFieldUvPerC",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_UV.driftFieldPerC",
+   "value": 1.2,
+   "looserIs": "lower",
+   "why": "C10: two-board data-fit drift, 733a slope CI upper end (12 mA/°C at 100 µΩ). Boards in the fit only. Lower narrows.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetDriftOutsideFitUvPerC",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_DRIFT_OUTSIDE_FIT_UV_PER_C",
+   "value": 4.337692307692308,
+   "looserIs": "lower",
+   "why": "C10: boards without their own offset regression take max(1.25 x CI upper, the MAX40056 (300 - 20) µV / 65 °C envelope + ADC drift). Lower narrows.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetZeroedFloorUv",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_UV.zeroedFloor",
+   "value": 5.0,
+   "looserIs": "lower",
+   "why": "Zeroed offset floor 5.0 µV (50 mA at 100 µΩ) until the post-zero clamp check measures it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetItcResidualUvPerC",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_UV.itcResidualPerC",
+   "value": 0.24,
+   "looserIs": "lower",
+   "why": "Residual offset drift after a measured itc correction (20 % of 1.2 µV/°C).",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetBoxTempC",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_BOX.tempC",
+   "value": {
+    "lo": 19.8,
+    "hi": 60
+   },
+   "looserIs": "wider",
+   "why": "C11: the offset fit is validated on board 19.8-60 °C. Widening the box drops outside-validated-domain where there is no data.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.offsetFitDevices",
+   "module": "src/domain/provenance",
+   "export": "OFFSET_BOX.devices",
+   "value": [
+    "441d644f733a",
+    "441d644f7402"
+   ],
+   "looserIs": "any-change",
+   "why": "C10: the devices with their own parked-offset regression (they get 1.2 µV/°C and no domain cap). Adding one without its regression is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.invalidDeltaTC",
+   "module": "src/domain/bands",
+   "export": "INVALID_DELTA_T_C",
+   "value": 35,
+   "looserIs": "lower",
+   "why": "An invalid temperature takes |ΔT| = 35 °C in the offset drift. Lower narrows the band exactly when the temperature is unknown.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.defaultShuntOhm",
+   "module": "src/domain/bands",
+   "export": "DEFAULT_SHUNT_OHM",
+   "value": 0.0001,
+   "looserIs": "higher",
+   "why": "With no reported shunt 100 µΩ is assumed (with unverified-shunt). A larger assumed shunt shrinks the amps band.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.selfCurrentUnmeasuredA",
+   "module": "src/domain/provenance",
+   "export": "SELF_CURRENT_A.unmeasured",
+   "value": 0.03,
+   "looserIs": "lower",
+   "why": "C15: one-sided self-current 30 mA x hours until measured. Lower narrows the counter band.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.selfCurrentMeasuredA",
+   "module": "src/domain/provenance",
+   "export": "SELF_CURRENT_A.measured",
+   "value": 0.003,
+   "looserIs": "lower",
+   "why": "Self-current uncertainty once measured (`cal self`).",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.currentGainUnverified",
+   "module": "src/domain/provenance",
+   "export": "CURRENT_GAIN.unverified",
+   "value": 0.03,
+   "looserIs": "lower",
+   "why": "D41: current gain 3 % of throughput until SHUNT_VERIFIED.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.currentGainVerified",
+   "module": "src/domain/provenance",
+   "export": "CURRENT_GAIN.verified",
+   "value": 0.02,
+   "looserIs": "lower",
+   "why": "D41: current gain 2 % of throughput once SHUNT_VERIFIED.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.chargeEffFraction",
+   "module": "src/domain/provenance",
+   "export": "CHARGE_EFF_FRACTION",
+   "value": 0.1,
+   "looserIs": "lower",
+   "why": "Charge efficiency ±0.10 of charge Ah (not identifiable from this data).",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.capacityRangeRated",
+   "module": "src/domain/provenance",
+   "export": "CAPACITY_RANGE.rated",
+   "value": {
+    "lo": 0.6,
+    "hi": 1.05
+   },
+   "looserIs": "narrower",
+   "why": "True capacity in [0.60, 1.05] x rated. Narrower is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.capacityRangeFromCca",
+   "module": "src/domain/provenance",
+   "export": "CAPACITY_RANGE.fromCca",
+   "value": {
+    "lo": 0.5,
+    "hi": 1.5
+   },
+   "looserIs": "narrower",
+   "why": "Capacity taken as CCA/10: true in [0.5, 1.5] x that. Narrower is looser.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.capacityColdFraction",
+   "module": "src/domain/provenance",
+   "export": "CAPACITY_COLD_FRACTION",
+   "value": 0.5,
+   "looserIs": "lower",
+   "why": "Cold capacity term 0.5 x (1 - capacityFactor(T_min)) x |ΔSoC|.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.capacityFloorC",
+   "module": "src/domain/bands",
+   "export": "CAPACITY_FLOOR_C",
+   "value": -20,
+   "looserIs": "higher",
+   "why": "C7: an invalid temperature takes capacityFactor at -20 °C. A warmer floor shrinks the cold term.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.counterOutsideFraction",
+   "module": "src/domain/bands",
+   "export": "COUNTER_OUTSIDE_FRACTION",
+   "value": 0.25,
+   "looserIs": "higher",
+   "why": "The counter is outside its validated domain when more than 25 % of its time is outside 19.8-60 °C or invalid. Higher tolerates more.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.crankRSigmaRepeat",
+   "module": "src/domain/provenance",
+   "export": "CRANK_R_SIGMA.repeat",
+   "value": 0.0122,
+   "looserIs": "lower",
+   "why": "Crank R repeatability sigma 1.22 % (17-pair median 1.16 %).",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.crankRSigmaCondition",
+   "module": "src/domain/provenance",
+   "export": "CRANK_R_SIGMA.condition",
+   "value": 0.0236,
+   "looserIs": "lower",
+   "why": "Crank R condition sigma 2.36 %.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.healthTempCurveFraction",
+   "module": "src/domain/provenance",
+   "export": "HEALTH_TEMP_CURVE_FRACTION",
+   "value": 0.024,
+   "looserIs": "lower",
+   "why": "Health temperature-curve term ±2.4 % of the value.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.coldCurveCheckedMinC",
+   "module": "src/domain/provenance",
+   "export": "COLD_CURVE.checkedMinC",
+   "value": 21,
+   "looserIs": "lower",
+   "why": "Below 21 °C the CDR curve is unchecked and the cold-curve width applies (C11). Lower exempts colder cranks.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.coldCurveFactor",
+   "module": "src/domain/provenance",
+   "export": "COLD_CURVE.factor",
+   "value": 0.5,
+   "looserIs": "lower",
+   "why": "Cold-curve width factor 0.5 (an assumption, C11). Lower narrows cold-crank intervals.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.medianIntervalAlpha",
+   "module": "src/domain/provenance",
+   "export": "MEDIAN_INTERVAL.alphaPerSide",
+   "value": 0.025,
+   "looserIs": "higher",
+   "why": "Rank interval of the median at alpha 0.025 per side (n = 10: x(2)..x(9), 97.9 %). Higher narrows it.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.medianIntervalMinN",
+   "module": "src/domain/provenance",
+   "export": "MEDIAN_INTERVAL.minN",
+   "value": 3,
+   "looserIs": "lower",
+   "why": "No rank interval below 3 starts. Lower publishes an interval from fewer.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.sohBoxTempC",
+   "module": "src/domain/provenance",
+   "export": "SOH_BOX.tempC",
+   "value": {
+    "lo": 21,
+    "hi": 67
+   },
+   "looserIs": "wider",
+   "why": "C11: SoH validated on crank board 21-67 °C. Widening drops outside-validated-domain where there is no data.",
+   "addedBy": "B1.5"
+  },
+  {
+   "id": "bands.ocvBoxTempC",
+   "module": "src/domain/provenance",
+   "export": "OCV_BOX.tempC",
+   "value": {
+    "lo": 16,
+    "hi": 60
+   },
+   "looserIs": "wider",
+   "why": "C11: OCV validated on board 16-60 °C. Widening drops outside-validated-domain where there is no data.",
+   "addedBy": "B1.5"
   }
  ]
 }

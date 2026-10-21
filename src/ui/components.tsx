@@ -145,18 +145,25 @@ export function ProgressBar({ fraction, color }: { fraction: number; color?: str
  * shapes — a filled arc for charge (a level) and a graduated ring for health
  * (a grade) — because users conflate the two constantly and identical dials
  * would make that worse.
+ *
+ * `band` [lo, hi] (same 0..1 scale as value) draws the qualified range as a
+ * 30 %-opacity arc under the value arc (B1.5), so the dial never shows a
+ * point where the figure is a range.
  */
 export function ArcGauge({
-  value, size = 148, stroke = 12, color, track, label, sublabel, caption,
+  value, size = 148, stroke = 12, color, track, label, sublabel, caption, band,
 }: {
   value: number | null; size?: number; stroke?: number; color: string; track?: string;
-  label: string; sublabel?: string; caption?: string;
+  label: string; sublabel?: string; caption?: string; band?: [number, number];
 }) {
   const t = useTheme();
   const r = (size - stroke) / 2;
   const cx = size / 2, cy = size / 2;
   const START = 135, SWEEP = 270;
   const frac = value == null ? 0 : Math.max(0, Math.min(1, value));
+  const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+  const bandFr = band && Number.isFinite(band[0]) && Number.isFinite(band[1])
+    ? [clamp01(Math.min(band[0], band[1])), clamp01(Math.max(band[0], band[1]))] as const : null;
 
   const arc = (from: number, to: number) => {
     const p = (deg: number) => {
@@ -172,6 +179,9 @@ export function ArcGauge({
     <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
       <Svg width={size} height={size} style={{ position: 'absolute' }}>
         <Path d={arc(START, START + SWEEP)} stroke={track ?? t.surfaceAlt} strokeWidth={stroke} strokeLinecap="round" fill="none" />
+        {bandFr && bandFr[1] - bandFr[0] > 0.001 ? (
+          <Path testID="arc-band" d={arc(START + SWEEP * bandFr[0], START + SWEEP * bandFr[1])} stroke={color} strokeOpacity={0.3} strokeWidth={stroke} strokeLinecap="round" fill="none" />
+        ) : null}
         {value != null && frac > 0.001 ? (
           <Path d={arc(START, START + SWEEP * frac)} stroke={color} strokeWidth={stroke} strokeLinecap="round" fill="none" />
         ) : null}
