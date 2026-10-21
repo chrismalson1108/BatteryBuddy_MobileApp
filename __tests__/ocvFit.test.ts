@@ -148,7 +148,7 @@ describe('predicting out of sample', () => {
     // the quantity they all claim to estimate.
     const truth25 = (() => {
       const near = REST.filter((p) => Math.abs(p.t - 136.5) < 2);
-      return near.reduce((s, p) => s + at25C(p), 0) / near.length;
+      return near.reduce((s, p) => s + at25C(p)!, 0) / near.length;
     })();
     const p = powerLaw(upTo(65))!;
     const pred = p.vInf + p.a * Math.pow(136.5, -p.shape);
@@ -158,13 +158,26 @@ describe('predicting out of sample', () => {
 });
 
 describe('the comparison the screen renders', () => {
-  it('offers every method as the same quantity - the 12 hour OCV', () => {
+  it('offers every method as the same quantity - the 12 hour value - with a truth row in each space', () => {
     expect(OCV_TARGET_MINUTES).toBe(720);
     const all = ocvEstimates(upTo(65));
+    // B3.1 (OCV-3): two truth rows replace one, raw and 25 °C, so no method is scored across spaces.
     expect(all.map((e) => e.id)).toEqual([
       'cdr-aitken-raw', 'cdr-aitken-25c', 'power-25c',
-      'stretched-25c', 'exp-25c', 'measured-12h',
+      'stretched-25c', 'exp-25c', 'measured-12h', 'measured-12h-25c',
     ]);
+    expect(all.map((e) => [e.id, e.space, e.role])).toEqual([
+      ['cdr-aitken-raw', 'raw', 'method'], ['cdr-aitken-25c', '25c', 'method'], ['power-25c', '25c', 'method'],
+      ['stretched-25c', '25c', 'method'], ['exp-25c', '25c', 'method'],
+      ['measured-12h', 'raw', 'truth'], ['measured-12h-25c', '25c', 'truth'],
+    ]);
+  });
+
+  it('the Falcon golden values are unchanged (the fixture has no null temperature)', () => {
+    // B3.1 changed only rows whose temperature is null or invalid; every row here has one.
+    expect(REST.every((p) => p.tempC != null)).toBe(true);
+    expect(by('cdr-aitken-raw', upTo(65)).volts!).toBeCloseTo(12.276, 3);
+    expect(by('power-25c', upTo(65)).fitRmsMv!).toBeLessThan(1.5);
   });
 
   it('withholds a method until it has the rest it needs', () => {

@@ -25,11 +25,16 @@ export interface MethodResult {
    */
   cdr?: CdrWorkings;
   /**
-   * SEAM (B3.3, ahead of B3.1 which owns this file and adds the same two
-   * fields): the row's Qualified figure, when it has a range.
+   * The row's value qualified (plan B3.1, PRE-5; B1.5 qualifier): its range,
+   * tier and caps. Display only; nothing reads it as a value.
    */
   qualified?: Qualified;
-  /** SEAM (B3.1): a value shown for diagnosis but not used, and why. */
+  /**
+   * A refused row's formula value, SHOWN AND NEVER USED (the CDR
+   * formulaVolts rule, extended by B3.1): MethodComparison prints it as
+   * "(formula X.XXX V - not accepted: <reason>)" while `value` stays null.
+   * The 6-hour projection sets it only for refusals 7-8 (C19).
+   */
   shownNotUsed?: { volts: number; reason: string };
 }
 

@@ -1201,7 +1201,7 @@ Merge after B1.6.
 2. **The `ocvMethods` doc:** "Five rows are the 12-hour OCV at 25 °C; the CDR-as-specified row and its truth are raw."
 3. **The power-law caveat:** "Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (13 rests, one car). Its infinite-time value is not meaningful - a power law never settles."
 4. **The stretched-exponential caveat** gains: "Reads high at 12 h like the power law (76-205 mV from 65 minutes)."
-5. **The `measured-12h` basis** becomes: "The voltage 12 h after the engine stopped; it is still falling 2-10 mV/h then." B3.1 later replaces the truth definition itself.
+5. **The `measured-12h` basis** becomes: "The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then." B3.1 later replaces the truth definition itself. *(Corrected 2026-10-21 by B3.1: this item first said "2-10 mV/h". 1.9-9.7 mV/h is the average fall from 12 h to the next start; the slope AT 12 h, by least squares over 11.5-12.5 h, is -5.2 to -16.8 mV/h on 12 rests. `staleOcvText.test.ts` part 3 pins it.)*
 6. **The `cdr-aitken-raw` "first-step" refusal** gains: "(the board's own settled branch may still publish V2 here - see the 65-minute row)".
 7. **The `ocvEma.ts` header** gets the same wake-schedule text as B1.6's `restReadings.ts` header.
 
@@ -1740,7 +1740,7 @@ The same seed gives the same bytes.
 - **Two truth rows replace one:**
   - 'measured-12h', labelled "Measured 12 h after the engine stopped (raw)";
   - 'measured-12h-25c'.
-  - Basis for both: "The quiet terminal voltage 12 h after the engine stopped (median of the readings within 5 minutes). Not the settled OCV: on this car it was still falling 2-10 mV/h at 12 h and fell another 14-71 mV by 24 h."
+  - Basis for both: "The quiet terminal voltage 12 h after the engine stopped (median of the readings within 5 minutes). Not the settled OCV: on this car it was still falling 5-17 mV/h at 12 h and fell another 14-71 mV by 24 h." *(Corrected 2026-10-21 by B3.1: this first said "2-10 mV/h at 12 h", which is the average fall from 12 h to the next start (1.9-9.7 mV/h); the slope at 12 h by least squares over 11.5-12.5 h is -5.2 to -16.8 mV/h on 12 rests. The 14-71 mV is 3 rests.)*
 - `OcvEstimate` gains `basis: 'raw'|'25c'` and `role: 'method'|'truth'`.
 - **25 °C computations** (`window()`, `lsq()`, `cdrWorkings(corrected)`) exclude points whose `tempValid` is false or whose `tempC` is null. They refuse `temperature-invalid` when more than 10 % of any window's points, or of the fit set, are excluded, or when a minimum (20 points for fits) is no longer met.
 - `at25C` returns null for a null temperature.
