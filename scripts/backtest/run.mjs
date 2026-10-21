@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+/**
+ * Run the real-data backtests and render their report (plan B1.2). Used instead of an npm script so
+ * package.json - an EAS fingerprint input's neighbour - is untouched.
+ *
+ *   BACKTEST_REPORT_DIR=backtest-report node scripts/backtest/run.mjs [--baseline] [-- <extra jest args>]
+ *
+ * 1. Empties <dir>/results.jsonl (a generated file) and sets BACKTEST_REPORT_DIR for jest.
+ * 2. Runs jest on __tests__/backtest with --ci. --baseline also sets BACKTEST_BASELINE_MODE=1 (amendment
+ *    C21): an app entry point absent on this checkout is recorded as n/a instead of failing.
+ * 3. Writes <dir>/run.json: the commit, the uncommitted paths, jest's exit code, baseline mode.
+ * 4. Renders report.json and report.html (render-report.mjs, which also puts results.jsonl in canonical
+ *    order).
+ * Exits with jest's code if it failed, else the renderer's.
+ *
+ * ⚠️ It never writes __tests__/backtest/baseline.json; record-baseline.mjs does, by hand.
+ */
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const argv = process.argv.slice(2);
+const dashdash = argv.indexOf('--');
+const own = dashdash >= 0 ? argv.slice(0, dashdash) : argv;
+const extra = dashdash >= 0 ? argv.slice(dashdash + 1) : [];
+const baseline = own.includes('--baseline');
+const dir = path.resolve(process.env.BACKTEST_REPORT_DIR || 'backtest-report');
+
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, 'results.jsonl'), '');
+
+// node_modules/.bin/jest is a link to jest's own bin script (jest's package exports do not expose it).
+const jestBin = fs.realpathSync(path.join(ROOT, 'node_modules', '.bin', 'jest'));
+const env = { ...process.env, BACKTEST_REPORT_DIR: dir };
+if (baseline) env.BACKTEST_BASELINE_MODE = '1';
+else delete env.BACKTEST_BASELINE_MODE;
+const jest = spawnSync(process.execPath, [jestBin, '__tests__/backtest', '--ci', ...extra], { cwd: ROOT, env, stdio: 'inherit' });
+const jestExit = jest.status ?? 1;
+
+const git = (args) => {
+  const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : null;
+};
+const sha = (git(['rev-parse', 'HEAD']) ?? '').trim() || null;
+const porcelain = git(['status', '--porcelain', '--untracked-files=all']);
+// The report directory itself is not a change to the code under test.
+const relDir = path.relative(ROOT, dir);
+const insideReport = (p) => !relDir.startsWith('..') && !path.isAbsolute(relDir) && (p === relDir || p.startsWith(`${relDir}/`));
+const dirtyPaths = porcelain == null ? null
+  : porcelain.split('\n').filter(Boolean).map((l) => l.slice(3).split(' -> ').pop().replace(/\/$/, '')).filter((p) => !insideReport(p)).sort();
+const run = { format: 'bb-backtest-run/1', sha, dirtyPaths, jestExit, baselineMode: baseline, node: process.version };
+fs.writeFileSync(path.join(dir, 'run.json'), `${JSON.stringify(run, null, 1)}\n`);
+
+const render = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'backtest', 'render-report.mjs'), '--dir', dir], { cwd: ROOT, stdio: 'inherit' });
+process.exit(jestExit !== 0 ? jestExit : render.status ?? 1);

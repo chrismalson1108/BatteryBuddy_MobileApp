@@ -44,6 +44,24 @@ export interface OcvEstimate {
 export const OCV_TARGET_MINUTES = 12 * 60;
 
 /**
+ * The 12-hour TRUTH's window, ONE definition for the app and the backtest
+ * harness (plan 2026-10-20 amendment C20). The truth is the median of the
+ * quiet readings within OCV_TRUTH_HALF_WINDOW_MIN of OCV_TARGET_MINUTES after
+ * the engine stopped, and it is refused when any load lies in
+ * [T - OCV_TRUTH_QUIET_BEFORE_MIN - OCV_TRUTH_HALF_WINDOW_MIN, T + OCV_TRUTH_HALF_WINDOW_MIN]
+ * or fewer than OCV_TRUTH_MIN_ROWS quiet readings are in the window.
+ *
+ * ⚠️ WHY THE QUIET-BEFORE RULE. A wake-up pulls the terminal down 70-90 mV
+ * and it takes tens of minutes to come back (REST.minSeconds); a truth taken
+ * inside that recovery scores every method against the wake-up, not the
+ * battery. test-support/backtest/truth.ts imports these, so the harness can
+ * never score against a truth the app itself would refuse.
+ */
+export const OCV_TRUTH_HALF_WINDOW_MIN = 5;
+export const OCV_TRUTH_QUIET_BEFORE_MIN = 30;
+export const OCV_TRUTH_MIN_ROWS = 3;
+
+/**
  * ⚠️ CORRECT TO 25 C BEFORE FITTING, NOT AFTER. The board cools by 13 C
  * across the first two hours of a rest, so an uncorrected curve is a
  * relaxation with a thermal ramp laid over it, and no relaxation model fits
