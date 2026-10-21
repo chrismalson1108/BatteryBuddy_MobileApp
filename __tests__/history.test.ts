@@ -133,7 +133,7 @@ describe('socHistory', () => {
     expect(tiers.rested.map((r) => r.settled)).toEqual([false, true]);
     // A reading keeps its own temperature: a cold one is not read as 25 C.
     const cold = socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5, tempC: 2 }], chemistry: Chemistry.Flooded, sinceS: 0 });
-    expect(cold.rested[0].v).toBe(impliedSocPct(12.5, Chemistry.Flooded, 2));
+    expect(cold.rested[0].v).toBe(impliedSocPct(12.5, Chemistry.Flooded, 2, true));
     // An unknown chemistry has no curve: no dots, not Flooded ones.
     expect(socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5, tempC: 25 }], chemistry: 9, sinceS: 0 }).rested).toEqual([]);
   });

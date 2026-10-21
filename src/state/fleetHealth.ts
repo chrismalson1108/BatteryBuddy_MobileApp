@@ -1,17 +1,37 @@
 /**
- * The per-vehicle health block of the fleet refresh: the headline cranks, the
- * frozen-temperature marks, the rested anchors the SOC gate may use, and the
- * SoH figure with its provisional companion. Moved verbatim out of
- * store.ts refreshFleet (B0.2 SEAMS); refreshFleet calls it, then
- * vehicleCharge (fleetCharge.ts) with the chemistry, stored OCV rows and clock
- * it read, so every DB read still happens in the order it always did.
+ * The per-vehicle health block of the fleet refresh: the battery's cranks,
+ * their marks (frozen temperature, data quality, rest class, capture
+ * revision), the rested anchors the SOC gate may use, and the SoH figure with
+ * its provisional companion, the wear trend and the change since monitoring
+ * began. Moved out of store.ts refreshFleet (B0.2 SEAMS); refreshFleet calls
+ * it, then vehicleCharge (fleetCharge.ts) with the chemistry, stored OCV rows
+ * and clock it read.
+ *
+ * B3.3 (plan SOH-7, SOH-8, SOH-9, SOH-11, TEM-8):
+ *  - the cranks are the battery's own (DB.listCranksForBattery, strict
+ *    attribution), and the headline takes those of the last 45 days
+ *    (headlineWindow), not the newest 30 records;
+ *  - every crank is marked before grading: tempFrozen (markFrozenTemps), and
+ *    dqKinds, the pre-crank temperature, restClass and captureRev
+ *    (markCrankContext);
+ *  - the rested anchors carry their temperature verdict (markFrozenAnchors),
+ *    because the SOC gate now converts each at its own temperature (SOH-5);
+ *  - rated_cca is passed as it is: no rating, no grade (D16; it was ?? 600);
+ *  - capture revisions are written back to crank_events (backfill, TEM-8).
  */
 
 import { Chemistry } from '../device/contract';
 import * as DB from '../db';
-import { HEADLINE_CRANK_WINDOW, computeSoh, provisionalSoh, qualifiedRestedAnchors, type ProvisionalSoh, type RestedAnchor, type SohResult } from '../domain/estimation';
+import {
+  HEADLINE_CRANK_WINDOW, changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
+  type ChangeSinceStart, type GradedCrank, type ProvisionalSoh, type RestedAnchor, type SohResult,
+} from '../domain/estimation';
+import { boundaries, type DqAnnotation } from '../domain/dataQuality';
+import { firmwareTimeline, type FirmwareSpan } from '../domain/firmwareTimeline';
+import { findGroup } from '../domain/batteryCatalog';
+import { wearTrend, type WearTrend } from '../domain/wearTrend';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
-import { markFrozenTemps } from '../lib/tempHealth';
+import { backfillCaptureRevs, markCrankContext, markFrozenAnchors, markFrozenTemps } from '../lib/tempHealth';
 
 export interface VehicleHealthArgs {
   vehicle: DB.VehicleRow;
@@ -23,21 +43,45 @@ export interface VehicleHealth {
   soh: SohResult | null;
   sohProvisional: ProvisionalSoh | null;
   crankAnchors: RestedAnchor[];
+  /** SOH-11: the wear trend over every marked crank of the battery (null without a battery). */
+  wear: WearTrend | null;
+  /** SOH-9: the newest 10 overnight starts against the first 10 (relative, not health). */
+  changeSinceStart: ChangeSinceStart | null;
   /** Read here and handed to vehicleCharge, which used them in the same pass before the split. */
   chem: Chemistry;
   ocv: DB.OcvRow[];
   nowS: number;
 }
 
+/**
+ * The device's firmware timeline from what the phone holds (TEM-8): the
+ * estimator reads' firmware column, app events, and the firmware the board
+ * reported at the last connection (devices.firmware) as an observation now -
+ * so the newest cranks are placed when nothing changed since the last read,
+ * and fall in an ambiguity window when the version did change.
+ */
+async function deviceTimeline(deviceId: string, nowS: number): Promise<FirmwareSpan[]> {
+  let reads: { read_at: number; firmware?: string | null }[] = [];
+  let events: DB.AppEventRow[] = [];
+  try { reads = await DB.listEstimatorState(deviceId, 0, 100_000); } catch { reads = []; }
+  try { events = (await DB.listAppEvents(5000)).filter((e) => e.device_id === deviceId); } catch { events = []; }
+  try {
+    const fw = await DB.currentFirmware(deviceId);
+    if (fw) reads = [...reads, { read_at: nowS, firmware: fw }];
+  } catch { /* no current version: the reads and events decide */ }
+  return firmwareTimeline(deviceId, reads, events);
+}
+
+async function annotationsOf(deviceId: string): Promise<DqAnnotation[]> {
+  try { return await DB.listAnnotations(deviceId); } catch { return []; }
+}
+
 export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHealth> {
   const { vehicle, battery, device } = args;
   let soh: SohResult | null = null;
   let sohProvisional: ProvisionalSoh | null = null;
-  let crankAnchors: RestedAnchor[] = [];
-  // markFrozenTemps: a crank whose temperature the log shows stuck is
-  // refused, not normalised with it (data review 2026-10-20 5.1).
-  const cranks = await markFrozenTemps(device.device_id,
-    await DB.listCranks(device.device_id, HEADLINE_CRANK_WINDOW, battery?.id ?? null));
+  let wear: WearTrend | null = null;
+  let changeSinceStart: ChangeSinceStart | null = null;
   // A battery row's chemistry is NOT NULL DEFAULT 0, so this default only
   // covers the no-battery case; a row carrying a value outside 0-3 is
   // refused downstream (computeSoh, seedSocFromOcv, and the telemetry
@@ -53,24 +97,57 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   // The board's 65-minute prediction is not a true rested measurement.
   const batteryStartS = battery ? await DB.attributionStart(battery.id, vehicle.id) : null;
   const restedOcv = qualifiedRestedAnchors(ocv, batteryStartS);
+  // Every crank of THIS battery (strict attribution): the wear trend needs
+  // all of them; the headline takes the last 45 days.
+  const all = battery ? await DB.listCranksForBattery(device.device_id, battery.id, 100_000) : [];
   // R3, the log half: a car that wakes itself (733a wakes at about +0.5,
   // +5.0, +7.0 and +9.5 h after key-off) often gets no 4 h+ stored row
   // before the key goes on, so its morning cranks also need the rest
-  // each one ended, read from the log. Over the vehicle screen's 40.
-  crankAnchors = [...restedOcv, ...await preCrankLogAnchors(
-    device.device_id, await DB.listCranks(device.device_id, 40, battery?.id ?? null), chem, restedOcv,
-  )];
+  // each one ended, read from the log. B3.3: over every crank of the
+  // battery, not the newest 40 - the 45-day headline window reaches further
+  // back, and a crank there that lost its anchor would be re-graded on its
+  // key-on v_rest and refused (each log is read once per session, and a
+  // crank older than the log is remembered as a miss). Without a battery,
+  // the vehicle screen's 40 as before.
+  // SOH-5: the gate converts each anchor at its own temperature, so each
+  // carries the B1.6 verdict (markFrozenAnchors: the log and the annotations).
+  const crankAnchors = await markFrozenAnchors(device.device_id, [...restedOcv, ...(battery
+    ? await preCrankLogAnchors(device.device_id, all, chem, restedOcv, Infinity)
+    : await preCrankLogAnchors(device.device_id, await DB.listCranks(device.device_id, 40, null), chem, restedOcv))]);
   if (battery) {
+    const timeline = await deviceTimeline(device.device_id, nowS);
+    const deviceCranks = (await DB.listCranks(device.device_id, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+    // markFrozenTemps: a crank whose temperature the log shows stuck is
+    // refused, not normalised with it (data review 2026-10-20 5.1).
+    const marked: GradedCrank[] = await markCrankContext(device.device_id,
+      await markFrozenTemps(device.device_id, all), { timeline, deviceCranks });
+    const cranks = headlineWindow(marked, nowS);
+    const group = battery.group_size ? findGroup(battery.group_size) : null;
     const sohInput = {
       cranks,
-      ratedCca: battery.rated_cca ?? 600,
+      // D51: today's rule reads the newest 30 records of any age (B3.3 review round 3);
+      // `marked` keeps listCranksForBattery's order (epoch_s DESC, seq DESC).
+      legacyCranks: marked.slice(0, HEADLINE_CRANK_WINDOW),
+      ratedCca: battery.rated_cca,
       chemistry: chem,
       baselineResistance: battery.baseline_resistance,
       installedAt: battery.installed_at,
       restedOcv: crankAnchors,
+      now: nowS,
+      ratedCcaSource: battery.rated_cca_source ?? null,
+      groupRange: group ? { ccaMin: group.ccaMin, ccaMax: group.ccaMax } : null,
+      ratedAh: battery.rated_ah,
+      deviceId: device.device_id,
+      ratingStandard: battery.rating_standard ?? null,
     };
     soh = computeSoh(sohInput);
     sohProvisional = provisionalSoh(sohInput, soh);
+    wear = wearTrend(marked, {
+      rRef: battery.baseline_resistance, ratedCca: battery.rated_cca, chemistry: chem, anchors: crankAnchors, nowS,
+      boundaries: boundaries(await annotationsOf(device.device_id), device.device_id),
+    });
+    changeSinceStart = changeSinceMonitoringBegan(marked, chem, crankAnchors);
+    try { await backfillCaptureRevs(device.device_id, all, timeline); } catch { /* retried next refresh */ }
   }
-  return { soh, sohProvisional, crankAnchors, chem, ocv, nowS };
+  return { soh, sohProvisional, crankAnchors, wear, changeSinceStart, chem, ocv, nowS };
 }

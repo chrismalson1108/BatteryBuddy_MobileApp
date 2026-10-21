@@ -56,6 +56,13 @@ export function crankQuality(event: CrankEvent, wave: WaveformPoint[] | null | u
 /**
  * Is this crank genuinely weak?
  *
+ * SOH-13 (B3.3): the sustained voltage against chemistry.CRANK_FLOOR_V, the
+ * BCI load-test floor (half the rated CCA for 15 s, battery at 21 °C or
+ * warmer), held FLAT at 9.6 V at every temperature (D18: the load test's cold
+ * table would loosen the alert; it is rejected). A starter does not load the
+ * battery at exactly half its CCA, so this is a screen for a weak start, not
+ * a load test.
+ *
  * ⚠️ RETURNS null WHEN IT CANNOT TELL, AND CALLERS MUST NOT FALL BACK TO vMin.
  * Falling back is the defect: a crank with no stored waveform is a crank we
  * have no verdict on, and the honest output is silence. The waveform ring holds

@@ -17,6 +17,7 @@
  * test/soh_vectors.cpp. 0.42 remains a RULE OF THUMB and is labelled so on
  * screen (APP-SOHP); this test pins the arithmetic, not the physics.
  */
+import { condemnResistance, monthsToCondemn } from '../src/domain/wearTrend';
 import fixture from './fixtures/sohVectors.json';
 import {
   CCA_DERATE, expectedNewResistance, sohFromResistance, ccaFromResistance, resistanceAt25C_Cdr,
@@ -108,8 +109,13 @@ describe('the methods panel primary row IS the headline formula', () => {
     expect(r.find((m) => m.id === 'r0-endpoint')!.value).toBeCloseTo(126, 0);
   });
   test('end of life condemns at R_new / 0.65, the headline\'s own threshold', () => {
+    // ⚠️ RE-PINNED (B3.3, SOH-11 / C4): the end-of-life row is the wear trend;
+    // the screen's own slope input is deprecated and ignored. The condemn
+    // point is still R_new / 0.65 (wearTrend.condemnResistance at the 0.42
+    // derate), and the months are 12 ln(R_cond / R_now) / slope.
     const rDead = expectedNewResistance(600) / SOH_REPLACE_BELOW;
-    const r = eolMethods({ dR0PerDay: 1e-5, r0At25: 0.004, ratedCca: 600, sohHistory: [] });
-    expect(r[0].value).toBeCloseTo((rDead - 0.004) / 1e-5, 3);
+    expect(condemnResistance(null, 600, Chemistry.Flooded, 0.42)).toBeCloseTo(rDead, 12);
+    expect(monthsToCondemn(0.004, rDead, 0.10)).toBeCloseTo(12 * Math.log(rDead / 0.004) / 0.10, 9);
+    expect(eolMethods({ dR0PerDay: 1e-5, r0At25: 0.004, ratedCca: 600, sohHistory: [] })[0].value).toBeNull();
   });
 });

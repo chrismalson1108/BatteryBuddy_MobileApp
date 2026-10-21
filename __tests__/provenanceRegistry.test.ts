@@ -69,30 +69,16 @@ describe('the registry', () => {
       metrics.push(e.metric!);
     }
     expect(new Set(metrics).size).toBe(metrics.length);
-    // ⚠️ The cross-check against the metric ids the batch-2 suites register
-    // activates with the package that owns them (plan B1.5 "Registry test"):
-    // the resting-voltage and counter ids (ocv.*, counter.*) once B2.1's
-    // __tests__/backtest/derivations.backtest.test.ts exists; the health and
-    // crank ids (soh.*, crank.*) once B2.2's soh.backtest.test.ts or
-    // cranks.backtest.test.ts exists. B2.1 and B2.2 build in parallel, so one
-    // marker for both would fail whichever lands first. An id with any other
-    // prefix is checked from the first marker on. Once its marker exists,
+    // ⚠️ The cross-check against the metric ids the batch-2 suites register. It used to activate per owner
+    // (B2.1's derivations file for ocv.* / counter.*, B2.2's soh / crank files for soh.* / crank.*), because the
+    // two built in parallel. Both are merged (B3.3 collapsed the rule): both owners' files must exist, and
     // every data-fit metric id must be registered by a file in __tests__/backtest/.
     const bt = (f: string) => existsSync(join(ROOT, '__tests__', 'backtest', f));
-    const active = (m: string): boolean => {
-      const group = m.split('.')[0];
-      if (group === 'soh' || group === 'crank') return bt('soh.backtest.test.ts') || bt('cranks.backtest.test.ts');
-      return bt('derivations.backtest.test.ts') || bt('soh.backtest.test.ts') || bt('cranks.backtest.test.ts');
-    };
-    const checked = metrics.filter(active);
-    if (checked.length) {
-      const src = files(join(ROOT, '__tests__', 'backtest'), /\.(ts|tsx)$/).map((f) => readFileSync(f, 'utf8')).join('\n');
-      for (const m of checked) expect([m, src.includes(`'${m}'`) || src.includes(`"${m}"`)]).toEqual([m, true]);
-    }
-    // While B2.1's marker exists the check is not vacuous: it covers B2.1's own ids.
-    if (bt('derivations.backtest.test.ts')) {
-      expect(checked).toEqual(expect.arrayContaining(['ocv.settlingKnotCoverage', 'counter.offsetTempSlope', 'ocv.projectionRms']));
-    }
+    for (const f of ['derivations.backtest.test.ts', 'soh.backtest.test.ts', 'cranks.backtest.test.ts']) expect([f, bt(f)]).toEqual([f, true]);
+    const src = files(join(ROOT, '__tests__', 'backtest'), /\.(ts|tsx)$/).map((f) => readFileSync(f, 'utf8')).join('\n');
+    for (const m of metrics) expect([m, src.includes(`'${m}'`) || src.includes(`"${m}"`)]).toEqual([m, true]);
+    // Not vacuous: it covers both owners' ids.
+    expect(metrics).toEqual(expect.arrayContaining(['ocv.settlingKnotCoverage', 'counter.offsetTempSlope', 'ocv.projectionRms', 'crank.conditionSigma', 'soh.tempCurveResidual']));
   });
 
   test('assumption and datasheet-typical entries are the "unvalidated" list, and include the ones the amendments name', () => {

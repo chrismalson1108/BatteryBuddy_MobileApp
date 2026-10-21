@@ -3,11 +3,13 @@
  * stored readings - shared by the store's headline (refreshFleet) and the
  * vehicle screen's health and charge history (history.ts). Moved out of
  * store.ts unchanged except for the `max` parameter, the miss cache for
- * cranks older than the log, and historyAnchors.
+ * cranks older than the log, and historyAnchors. B3.3: the gate is asked with
+ * restedAnchorBefore (the whole anchor, SOH-5), and a log anchor carries its
+ * rest clock and temperature verdict.
  */
 import * as DB from '../db';
 import type { Chemistry, CrankEvent } from '../device/contract';
-import { measurementRefusal, qualifiedRestedAnchors, restedVoltsBefore, type RestedAnchor } from '../domain/estimation';
+import { measurementRefusal, qualifiedRestedAnchors, restedAnchorBefore, type RestedAnchor } from '../domain/estimation';
 import { buildRests, preCrankRestReading } from '../domain/restReadings';
 
 /** At most this many cranks are examined per call; only refused ones cost a log read. */
@@ -41,12 +43,18 @@ export async function preCrankLogAnchors(
     const hit = preCrankAnchorCache.get(key);
     if (hit) { out.push(hit); continue; }
     if (preCrankAnchorGone.has(key)) continue;
-    if (measurementRefusal(c, chem, restedVoltsBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
+    if (measurementRefusal(c, chem, restedAnchorBefore(have, c.epochS))?.reason !== 'below-soc-gate') continue;
     try {
       const log = await DB.listSamples(deviceId, c.epochS - 26 * 3600, c.epochS - 1);
       const r = preCrankRestReading(buildRests({ log, board: [], stored: [], reads: [] }), c.epochS);
       if (r) {
-        const a = { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS } : {}) };
+        // SOH-5: the gate converts the reading at its own temperature, less the
+        // settling bound at its rest clock. preCrankRestReading sends a
+        // temperature that is not a measurement as null (B1.6): tempValid false.
+        const a: RestedAnchor = {
+          epochS: r.atS, volts: r.volts, tempValid: r.tempC != null,
+          ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS, clockS: r.restedS } : {}),
+        };
         preCrankAnchorCache.set(key, a);
         out.push(a);
       } else if (c.epochS < logFloorS) {

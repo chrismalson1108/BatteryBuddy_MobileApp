@@ -62,7 +62,7 @@ describe('the six 12-hour readings of 733a (in-sample regression pins)', () => {
   test('no 25 °C figure for it either: neither the checked conversion nor impliedSocPct substitutes one', () => {
     const r = TWELVE[5];
     expect(impliedSocPct(r.volts, FLOODED, r.temp_c, valid(r))).toBeNull();
-    expect(impliedSocPct(r.volts, FLOODED, null)).toBeNull();
+    expect(impliedSocPct(r.volts, FLOODED, null, true)).toBeNull();
     expect(socFromOcvChecked(r.volts, FLOODED, null, true)).toBeNull();
   });
 

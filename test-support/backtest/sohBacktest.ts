@@ -29,12 +29,12 @@
 import { CFlag, type Chemistry, type CrankEvent } from '../../src/device/contract';
 import {
   internalResistance, measurementRefusal, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
-  restedVoltsBefore, type MeasurementRefusal, type RestedAnchor,
+  restedVoltsBefore, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
 } from '../../src/domain/estimation';
 import { buildRests, preCrankRestReading } from '../../src/domain/restReadings';
 import { mean, median } from './metrics';
 import { BIT_KINDS, FAULT_PURPOSES, type DqPurpose } from './exclusions';
-import { crankTime, sliceRows } from './replay';
+import { crankTime, headlineEntries, restHoursOf, sliceRows, viewAnnotations } from './replay';
 import { harnessRows, storedOcvOf } from './rests';
 import { DQ_BITS, type Fixture, type FixtureCrank } from './types';
 
@@ -68,10 +68,13 @@ export const B22_ACCEPTANCE = {
   flipsTotalMax: 3,
   /** The EOL refusal holds at this fraction of replay points. */
   eolWithheldFrac: 1,
-  /** No admitted crank may come from a window of these kinds. */
+  /**
+   * No admitted crank may come from a window of these kinds. TEMP_FROZEN added by B3.3 (a tightening: it was
+   * reported as TEMP_INVALID, and now names itself, so the bar holds whichever name a source uses).
+   */
   excludedWindows: [
     'GROUND_TEST', 'RAIL', 'CLOCK_UNRELIABLE', 'BOOT_BURST', 'TEMP_INVALID',
-    'TEMP_STUCK_REPORTED', 'TEMP_ABSENT', 'BENCH', 'INSTALL_CHANGE', 'INTERLEAVED',
+    'TEMP_STUCK_REPORTED', 'TEMP_ABSENT', 'BENCH', 'INSTALL_CHANGE', 'INTERLEAVED', 'TEMP_FROZEN',
   ] as readonly string[],
 } as const;
 
@@ -204,7 +207,11 @@ export function faultKindsAt(fx: Fixture, c: FixtureCrank): Set<string> {
   const t = crankTime(c);
   if (t == null) return out;
   for (const a of fx.annotations) {
-    if (a.from_s <= t && (a.to_s == null || t < a.to_s)) out.add(a.kind);
+    // ⚠️ CLOCK_SHIFTED is stamped on the BOARD clock (types.ts FixtureAnnotation); the crank time is the true
+    // clock. Compare on the board clock: t - offset_s (B3.3, B2.2 review).
+    const off = a.kind === 'CLOCK_SHIFTED' && typeof a.params?.offset_s === 'number' ? a.params.offset_s : 0;
+    const tt = t - off;
+    if (a.from_s <= tt && (a.to_s == null || tt < a.to_s)) out.add(a.kind);
   }
   let dq = 0;
   for (const r of samplesNear(fx, t)) dq |= r.dq;
@@ -252,9 +259,9 @@ export interface CrankVerdict {
   /** True clock. */
   t: number;
   crank: FixtureCrank;
-  /** The crank as the app's functions take it: true clock, tempFrozen from the fixture's verdict. */
-  app: CrankEvent;
-  /** measurementRefusal with the R3 anchor (null = admitted). */
+  /** The crank as the app's functions take it: true clock, tempFrozen from the fixture's verdict, B3.3's marks. */
+  app: GradedCrank;
+  /** measurementRefusal with the R3 anchor (null = admitted). B3.3: the whole anchor and the crank's marks. */
   refusal: MeasurementRefusal | null;
   /** The rested voltage the gate used instead of vRest (higher than vRest), or null. */
   anchorV: number | null;
@@ -279,33 +286,60 @@ export interface CrankVerdict {
 export function crankVerdicts(fx: Fixture, opts: { frozen?: 'fixture' | 'none' } = {}): CrankVerdict[] {
   const chem = fx.header.battery.chemistry as Chemistry;
   const rows = harnessRows(fx);
-  const stored = qualifiedRestedAnchors(storedOcvOf(fx.ocvReadings));
+  const he = headlineEntries();
+  // B3.3 (fleetHealth): a stored reading the log shows frozen carries tempFrozen (markFrozenAnchors); the
+  // fixture's verdict equals the app's on 733a (B1.6). Without B3.3 the anchor is a bare volts value.
+  const frozenAt = new Set(fx.ocvReadings.filter((r) => r.temp_frozen).map((r) => r.epoch_true_s));
+  const stored = qualifiedRestedAnchors(storedOcvOf(fx.ocvReadings))
+    .map((a) => (he && frozenAt.has(a.epochS) ? { ...a, tempFrozen: true } : a));
+  const anchorOf = (as: RestedAnchor[], t: number) => (he ? he.restedAnchorBefore(as, t) : restedVoltsBefore(as, t));
   const markFrozen = (opts.frozen ?? 'fixture') === 'fixture';
   const cranks = fx.cranks.filter((c) => crankTime(c) != null)
     .sort((a, b) => (crankTime(a)! - crankTime(b)!) || (a.seq - b.seq));
-  const asApp = (c: FixtureCrank): CrankEvent => {
+  // B3.3: the marks markCrankContext attaches, from what a phone on this build holds (the app's seeded
+  // annotations, the log, the firmware timeline). None without B3.3 (baseline mode on main).
+  const anns = he ? viewAnnotations(fx, Infinity) : [];
+  const timeline = he ? he.firmwareTimeline(fx.header.device) : [];
+  const hours = he ? restHoursOf(rows) : [];
+  const timeFaults = he ? he.timeFaultsOf(anns, fx.header.device) : [];
+  const deviceCranks = cranks.map((c) => ({ seq: c.seq, epochS: crankTime(c) }));
+  const asApp = (c: FixtureCrank): GradedCrank => {
     const { ctx: _ctx, row: _row, batteryId: _b, ...ev } = c;
-    return { ...ev, epochS: crankTime(c), ...(markFrozen && c.ctx.tempFrozen ? { tempFrozen: true } : {}) };
+    const base: GradedCrank = { ...ev, epochS: crankTime(c), ...(markFrozen && c.ctx.tempFrozen ? { tempFrozen: true } : {}) };
+    if (!he) return base;
+    const t = base.epochS!;
+    const pt = he.preCrankTemp(rows, t);
+    return {
+      ...base, dqKinds: he.dqKindsAt(anns, fx.header.device, t), captureRev: he.captureRevFor(base, timeline).rev,
+      preTempMedianC: pt.medianC, preTempRows: pt.n,
+      restClass: he.restedStart(base, rows, { cranks: deviceCranks, hours, timeFaults }),
+    };
   };
   const logAnchors: RestedAnchor[] = [];
   for (const c of cranks) {
     const ev = asApp(c);
     const t = ev.epochS!;
-    if (measurementRefusal(ev, chem, restedVoltsBefore(stored, t))?.reason !== 'below-soc-gate') continue;
+    if (measurementRefusal(ev, chem, anchorOf(stored, t))?.reason !== 'below-soc-gate') continue;
     const r = preCrankRestReading(buildRests({ log: sliceRows(rows, t - 26 * 3600, t - 1), board: [], stored: [], reads: [] }), t);
-    if (r) logAnchors.push({ epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS } : {}) });
+    if (r) {
+      logAnchors.push(he
+        ? { epochS: r.atS, volts: r.volts, tempValid: r.tempC != null, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS, clockS: r.restedS } : {}) }
+        : { epochS: r.atS, volts: r.volts, ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS } : {}) });
+    }
   }
   const anchors = [...stored, ...logAnchors];
+  anchorsCache.set(fx, anchors);
   return cranks.map((c) => {
     const app = asApp(c);
     const t = app.epochS!;
-    const before = restedVoltsBefore(anchors, t);
+    const anchor = anchorOf(anchors, t);
+    const before = anchor == null ? null : typeof anchor === 'number' ? anchor : anchor.volts;
     const r = internalResistance(app);
     const T = app.tempC;
     const ok = r != null && r > 0 && T != null && Number.isFinite(T) && !app.tempFrozen;
     return {
       seq: c.seq, t, crank: c, app,
-      refusal: measurementRefusal(app, chem, before),
+      refusal: measurementRefusal(app, chem, anchor),
       anchorV: before != null && before > app.vRest ? before : null,
       r,
       r25Cdr: ok ? resistanceAt25C_Cdr(r!, T!) : null,
@@ -316,6 +350,13 @@ export function crankVerdicts(fx: Fixture, opts: { frozen?: 'fixture' | 'none' }
       timeExclusions: timeExclusions(fx, c),
     };
   });
+}
+
+const anchorsCache = new WeakMap<Fixture, RestedAnchor[]>();
+/** The rested anchors crankVerdicts graded with (stored + R3 log), for callers that grade the same way (SOH-14). */
+export function crankAnchorsOf(fx: Fixture): RestedAnchor[] {
+  if (!anchorsCache.has(fx)) crankVerdicts(fx);
+  return anchorsCache.get(fx)!;
 }
 
 /** The cranks a resistance statistic may use: a measured app R and no exclusion. */

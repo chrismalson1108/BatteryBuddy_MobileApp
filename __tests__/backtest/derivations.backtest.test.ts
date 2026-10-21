@@ -26,7 +26,7 @@ import { loadFixture } from '../../test-support/backtest/load';
 import { clusterBootstrap, finite, pearson, wilsonLower } from '../../test-support/backtest/metrics';
 import { assertMetric, metric, metricNA } from '../../test-support/backtest/registry';
 import { recordNote } from '../../test-support/backtest/report';
-import { counterBlindSpans, counterSteps, replayCounter } from '../../test-support/backtest/replay';
+import { counterBlindSpans, counterSteps, headlineEntries, replayCounter } from '../../test-support/backtest/replay';
 import { harnessRows, primaryRestsReaching, restsOf, type HarnessRest } from '../../test-support/backtest/rests';
 import { horizonValue, socTruth, truthWindow, v12Truth, v12TruthDetail } from '../../test-support/backtest/truth';
 import { DQ_BITS, type Fixture } from '../../test-support/backtest/types';
@@ -58,6 +58,7 @@ interface Api {
   counterTerms: (x: Record<string, unknown>) => Band;
   combine: (terms: Band['terms']) => { lo: number; hi: number };
   crankRSigma: { repeat: number; condition: number };
+  healthTempCurve: number;
 }
 function api(): Api | null {
   const P = 'src/domain/provenance';
@@ -78,6 +79,7 @@ function api(): Api | null {
     counterTerms: need<Api['counterTerms']>('src/domain/bands', 'counterTerms')!,
     combine: need<Api['combine']>('src/domain/qualifier', 'combine')!,
     crankRSigma: needValue<Api['crankRSigma']>(P, 'CRANK_R_SIGMA')!,
+    healthTempCurve: needValue<number>(P, 'HEALTH_TEMP_CURVE_FRACTION')!,
   };
 }
 const A = api();
@@ -426,7 +428,11 @@ describe('crank-condition sigma (provenance r25-condition, CRANK_R_SIGMA.conditi
   // ⚠️ IN-SAMPLE (733a, the set the constant describes). It cannot validate 2.36 % out of sample; it only
   // fails if the constant sits BELOW the scatter it stands for, and the fix is then to raise it (stricter).
   const vs733 = crankVerdicts(fx);
-  const admitted = vs733.filter((v) => !v.refusal);
+  // ⚠️ THE SET THE CONSTANT WAS DERIVED ON: the batch-2 admitted 68. B3.3's gate (SOH-5) refuses #71 as well;
+  // its 67 are checked against the same constants below, so the derivation set and today's set both hold.
+  const B33 = headlineEntries() != null;
+  const admitted = vs733.filter((v) => !v.refusal || (B33 && v.seq === 71));
+  const admittedNow = vs733.filter((v) => !v.refusal);
   const cdrCv = cvPct(admitted.map((v) => v.r25Cdr))!;
   const pairs = backToBackPairs(vs733);
   const sigmaRepeat = median(pairs.map((x) => x.dPct))! / (0.6745 * Math.SQRT2);
@@ -434,18 +440,44 @@ describe('crank-condition sigma (provenance r25-condition, CRANK_R_SIGMA.conditi
   const planPairs = backToBackPairs(vs733, 'plan');
   const sigmaRepeatPlan = median(planPairs.map((x) => x.dPct))! / (0.6745 * Math.SQRT2);
 
-  it('[IN-SAMPLE REGRESSION PIN] 68 admitted, CDR CV 2.48 %, 13 compliant pairs (sigma_repeat 0.99 %): sigma_condition 2.27 %', () => {
+  it('[IN-SAMPLE REGRESSION PIN] 68 admitted, CDR CV 2.477 %, 13 compliant pairs (sigma_repeat 0.988 %): sigma_condition 2.272 %', () => {
+    // B3.3 (B2.1 review): the literals were computed from rounded inputs (0.985, 1.216, 2.273 at 2 places);
+    // the unrounded figures are 0.98767, 1.21218 and 2.27172, pinned to 3 places.
     expect([admitted.length, pairs.length, planPairs.length]).toEqual([68, 13, 17]);
-    expect(cdrCv).toBeCloseTo(2.477, 2);
-    expect(sigmaRepeat).toBeCloseTo(0.985, 2);
-    // The plan's 17-pair median 1.16 % gives the repeat sigma 1.22 % that provenance r-repeat records.
-    expect(sigmaRepeatPlan).toBeCloseTo(1.216, 2);
+    expect(cdrCv).toBeCloseTo(2.477, 3);
+    expect(sigmaRepeat).toBeCloseTo(0.988, 3);
+    // The plan's 17-pair median 1.16 % gives the repeat sigma 1.212 % that provenance r-repeat records as 1.22 %.
+    // ⚠️ AUDIT ONLY: those 17 include 4 pairs B2.2 refuses - #15-16, #16-17, #17-18 in the 0.28/0.29 ambiguity
+    // window and #93-94 in the provisional GROUND_TEST window.
+    expect(sigmaRepeatPlan).toBeCloseTo(1.212, 3);
+    expect(planPairs.filter((x) => x.a.rev == null || x.a.exclusions.length > 0).map((x) => [x.a.seq, x.b.seq]))
+      .toEqual([[15, 16], [16, 17], [17, 18], [93, 94]]);
     const m = metric('crank.conditionSigma', {
       algorithm: 'crank', unit: '% (1 sigma)', value: sigmaCondition, n: admitted.length, direction: 'none', inSample: true,
       baselineKey: 'crank.conditionSigma', role: 'derivation', fixture: F733,
       note: `sqrt(CV_CDR^2 - sigma_repeat^2) = sqrt(${cdrCv.toFixed(3)}^2 - ${sigmaRepeat.toFixed(3)}^2) on ${admitted.length} admitted cranks; sigma_repeat = median ${median(pairs.map((x) => x.dPct))!.toFixed(3)} % / (0.6745 x sqrt 2) over ${pairs.length} compliant pairs. With the plan's 17 pairs (sigma_repeat ${sigmaRepeatPlan.toFixed(2)} %) it is ${Math.sqrt(cdrCv * cdrCv - sigmaRepeatPlan * sigmaRepeatPlan).toFixed(2)} %. Provenance r25-condition records 2.36 %; in-sample for 733a.`,
     });
-    expect(assertMetric(m)).toBeCloseTo(2.273, 2);
+    expect(assertMetric(m)).toBeCloseTo(2.272, 3);
+  });
+
+  withApi('[IN-SAMPLE] temp-curve: the CDR CV net of the repeat term, sqrt(2.477^2 - 0.988^2) = 2.272 %, is under HEALTH_TEMP_CURVE_FRACTION 2.4 % (B3.3)', () => {
+    // HEALTH_TEMP_CURVE_FRACTION (0.024) had no curve-residual check (B2.1 integration). The admitted set's CDR
+    // scatter, less the back-to-back repeat noise, is what a curve error plus crank condition can be at most;
+    // the term may not sit below it. In-sample (733a, 21-67 °C: the cold end is untested), and on B3.3's 67 too.
+    const residual = Math.sqrt(cdrCv * cdrCv - sigmaRepeat * sigmaRepeat);
+    const cvNow = cvPct(admittedNow.map((v) => v.r25Cdr))!;
+    const residualNow = Math.sqrt(cvNow * cvNow - sigmaRepeat * sigmaRepeat);
+    const m = metric('soh.tempCurveResidual', {
+      algorithm: 'soh', unit: '% (1 sigma)', value: residual, n: admitted.length, direction: 'none', inSample: true,
+      threshold: { op: '<=', value: A!.healthTempCurve * 100 }, baselineKey: 'soh.tempCurveResidual', role: 'derivation', fixture: F733,
+      note: `sqrt(CV_CDR^2 - sigma_repeat^2) = sqrt(${cdrCv.toFixed(3)}^2 - ${sigmaRepeat.toFixed(3)}^2) on the 68 the constant was derived on; ${residualNow.toFixed(3)} % on B3.3's ${admittedNow.length}. Provenance temp-curve is 2.4 %.`,
+    });
+    expect(assertMetric(m)).toBeCloseTo(2.272, 3);
+    expect(residual).toBeLessThanOrEqual(A!.healthTempCurve * 100);
+    expect(residualNow).toBeLessThanOrEqual(A!.healthTempCurve * 100);
+    if (B33) expect([admittedNow.length, +residualNow.toFixed(3)]).toEqual([67, 2.285]);
+    // And r25-condition (2.36 %) still covers the condition scatter on B3.3's set.
+    expect(A!.crankRSigma.condition * 100).toBeGreaterThanOrEqual(residualNow);
   });
 
   withApi('[IN-SAMPLE] CRANK_R_SIGMA.condition is not below the recomputed condition scatter, and the two crank terms together cover the admitted CDR CV', () => {

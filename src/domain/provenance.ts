@@ -25,7 +25,7 @@
  * (no measurement behind it; listed as UNVALIDATED).
  */
 import { Chemistry } from '../device/contract';
-import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohEstimation';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from './sohReference';
 
 export type ProvenanceKind = 'datasheet' | 'datasheet-typical' | 'literature' | 'cdr' | 'design' | 'data-fit' | 'assumption';
 /** Kinds with no bound or measurement behind them: the batch report's "unvalidated" list. */
@@ -281,6 +281,23 @@ export const HEALTH_TEMP_CURVE_FRACTION = 0.024;
  * The 0.5 is an ASSUMPTION (C11).
  */
 export const COLD_CURVE = { checkedMinC: 21, factor: 0.5 } as const;
+/**
+ * D53 (B3.3): the state-of-charge effect on a crank resistance read below the
+ * 70 % gate, an ASSUMPTION: R(s) = R x (1 + g x max(0, knee - s)), g up to
+ * 0.45 (B2.3's synthetic model: 0.3 +/- 50 %), knee 0.8; about 1.17x at 25 %.
+ * The provisional health read below the gate is therefore biased LOW, and the
+ * term sits on its high side.
+ */
+export const SOC_R_EFFECT = { gainMax: 0.45, kneeSoc: 0.8 } as const;
+/**
+ * B3.3 (review round 2): a start within 8 h of a drive reads a LOWER
+ * resistance than one after a soak, so a health read from restarts reads
+ * HIGH. Soaked (6 h+) against warm (< 1 h) starts on 733a: +4.57 % mean raw R
+ * (16 vs 26 scorable cranks, crank.soakedVsWarm; IN-SAMPLE, one battery). A
+ * one-sided term on the LOW side of any health figure whose median holds a
+ * restart: v x (1 - 1/(1 + RESTART_R_BIAS)).
+ */
+export const RESTART_R_BIAS = 0.0457;
 /** Rank interval of the median: two-sided alpha per side, and the smallest n given a range. */
 export const MEDIAN_INTERVAL = { alphaPerSide: 0.025, minN: 3 } as const;
 
@@ -332,6 +349,7 @@ export const PROVENANCE_IDS = [
   'self-current', 'current-gain', 'charge-eff', 'capacity', 'capacity-cold',
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
+  'soc-r-effect', 'restart-r-bias',
   // B3.1: the comparison rows' method errors (ocvQuality.ts).
   'cdr-method-error', 'fit-method-error',
 ] as const;
@@ -467,8 +485,8 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'temp-curve': {
     value: HEALTH_TEMP_CURVE_FRACTION, unit: 'fraction of health', kind: 'data-fit',
-    citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks, 2.0-2.4 % on 15 starts after 8 h of rest; ±2.4 % of the value (plan 4.5).',
-    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.cvPlanAdmitted', validated: SOH_BOX,
+    citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks (plan B2.2 gate), 2.42 % on the plan\'s 15 starts after 8 h of rest and 2.48 % on the 14 compliant ones (B2.2); ±2.4 % of the value (plan 4.5). Net of the back-to-back repeat term the CV is the curve-plus-condition residual: sqrt(2.477^2 - 0.988^2) = 2.27 % on the 68, under 2.4 % (B3.3, __tests__/backtest/derivations.backtest.test.ts, soh.tempCurveResidual; in-sample for 733a).',
+    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'soh.tempCurveResidual', validated: SOH_BOX,
     remedy: 'Winter cranks to check the CDR temperature curve.', date: DATE,
   },
   'cold-curve': {
@@ -483,13 +501,24 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'r-repeat': {
     value: CRANK_R_SIGMA.repeat, unit: 'fraction (1 sigma)', kind: 'data-fit',
-    citation: 'Back-to-back repeatability on 17 pairs: median 1.16 %, worst 3.3 %; sigma 1.22 % (plan 4.5).',
+    citation: 'Back-to-back repeatability on 17 pairs: median 1.16 %, worst 3.3 %; sigma 1.22 % (plan 4.5; median / (0.6745 x sqrt 2) = 1.212 %). The 17 include 4 pairs B2.2 refuses (#15-18 in the 0.28/0.29 ambiguity window, #93-94 in the provisional GROUND_TEST window); the 13 compliant pairs give sigma 0.988 % (median 0.94 %), under 1.22 % (B3.3, crank.repeatMedian).',
     n: 17, fixture: `${DATASET} crank_events.json`, metric: 'crank.repeatPlanMedian', validated: SOH_BOX, date: DATE,
   },
   'r25-condition': {
     value: CRANK_R_SIGMA.condition, unit: 'fraction (1 sigma)', kind: 'data-fit',
     citation: 'Crank-condition scatter, sigma 2.36 % (plan 4.5, SoH domain design). The original derivation file was not located in the job artifacts (B1.5). Re-checked in-sample (__tests__/backtest/derivations.backtest.test.ts, crank.conditionSigma): sqrt(CDR CV^2 - sigma_repeat^2) on the 68 admitted 733a cranks, sigma_repeat from the 13 compliant back-to-back pairs (median / (0.6745 x sqrt 2)), is 2.27 %, under 2.36 %: the constant is not below the scatter it stands for.',
     n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.conditionSigma', validated: SOH_BOX, date: DATE,
+  },
+  'soc-r-effect': {
+    value: SOC_R_EFFECT, unit: 'R gain per unit of charge below the knee', kind: 'assumption',
+    citation: 'D53 / C18: a below-gate provisional health is biased low by the charge effect on R. No measurement on this project; B2.3\'s synthetic model R(s) = R(1 + g max(0, 0.8 - s)), g = 0.3 +/- 50 % (about 1.17x at 25 %), upper edge 0.45. One-sided, on the high side; unresolved.',
+    remedy: 'Charge the battery fully and re-test after 8 h of rest.', date: DATE,
+  },
+  'restart-r-bias': {
+    value: RESTART_R_BIAS, unit: 'fraction of R (soaked over warm, minus 1)', kind: 'data-fit',
+    citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v x (1 - 1/1.0457): one-sided, on the low side (B3.3 review round 2).',
+    n: 42, fixture: `${DATASET} crank_events.json`, metric: 'crank.soakedVsWarm', validated: SOH_BOX,
+    remedy: 'Let the car sit 8 h or more before the start that is read.', date: DATE,
   },
   'eol-trend': {
     value: EOL_RATIO, unit: 'hi/lo ratio', kind: 'design',
