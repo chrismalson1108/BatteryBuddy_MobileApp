@@ -40,15 +40,18 @@ import type {
 } from '../backtest/types';
 import { DQ_BITS } from '../backtest/types';
 import {
-  capacityAhAt, makeBattery, monthsToCondemn, ocvEqV, r25At, rTrueOhm, sohAt, curveFactor, type BatteryTruth,
+  capacityAhAt, makeBattery, monthsToCondemn, ocvEqV, r25At, rTrueOhm, sohAt, type BatteryTruth,
   type BatteryRatings, type SynthBattery, CDR_KNOTS,
 } from './battery';
-import { applyFaults, type FaultRecord, type FaultSpec, type WorkRow } from './faults';
+import { applyFaults, boardCcaEst, captureRevOf, type FaultRecord, type FaultSpec, type WorkRow } from './faults';
 import {
   CRANK_NOISE, LOG_CADENCE, OffsetProcess, drawOffset, logAmps, logTemp, logVolts, makeRng, type OffsetSpec, type OffsetTruth,
 } from './noise';
 import { drawRelax, relaxV, type RelaxParams } from './relax';
-import { OCTOBER_NORTH_TEXAS, ThermalModel, type Climate, type SoakParams, type ThermalTruth } from './thermal';
+import {
+  BOARD_TEMP_LIMITS_C, OCTOBER_NORTH_TEXAS, TEMP_LIMITS_C, ThermalModel, thermalPreflight, type Climate, type SoakParams,
+  type ThermalBounds, type ThermalTruth,
+} from './thermal';
 import {
   driveSchedule, loadAmps, profileOf, restLoads, starterPeakA, type Drive, type LoadEvent, type VehicleProfile,
   type VehicleProfileId,
@@ -133,18 +136,41 @@ export interface CrankTruth {
   hSinceEngine: number;
   /** The soaked step applied: the start event's (6 h or more since the engine ran, at its first crank). */
   soaked: boolean;
+  /**
+   * What a 0.34.0+ board puts in REST_8H for this crank (plan 14.1 C16's firmware rule): 8 h or more since
+   * max(last crank end, last ENGINE_RUNNING), ENGINE_RUNNING being a logged voltage above 13.2 V (BleWire.h
+   * telemetry: volts > chargingVolts). Before any such evidence the reference is the board's boot, taken as
+   * the generator's pre-roll start (ASSUMPTION). NOT the ideal flag: on 'smart-alt' (12.8-13.0 V running)
+   * only the crank end counts.
+   */
+  rest8hBoard: boolean;
   repeatability: number;
   condition: number;
 }
 
 /** HIDDEN. For scoring code only. Sample arrays are aligned by index with fixture.samples. */
+/** Plan 14.1 C13's strata, at scenario level (B4.8 reports out-of-box coverage separately). */
+export interface ScenarioStratum {
+  /** 'out-of-box' if ANY knob is outside the in-box population. */
+  label: 'in-box' | 'out-of-box';
+  battery: BatteryTruth['stratum'];
+  offsetSlopeScale: number;
+  relaxTauScale: number;
+}
+
 export interface ScenarioTruth {
   label: typeof SYNTH_LABEL;
   seed: number;
+  stratum: ScenarioStratum;
   ratings: BatteryRatings;
   battery: BatteryTruth;
+  /** The offset at the start. */
   offset: OffsetTruth;
+  /** A zero taken mid-scenario (CALIBRATION_CHANGE), simulated physically, or null. */
+  offsetZero: { atS: number; zeroTempC: number; itc: boolean; after: OffsetTruth } | null;
   thermal: ThermalTruth;
+  /** The pre-flight upper bounds the scenario was admitted under (thermal.ts thermalPreflight). */
+  thermalBounds: { ambientMaxC: number; ambientMinC: number; boardMaxC: number; batteryMaxC: number };
   vehicle: VehicleProfileId;
   climate: Climate;
   condemnSoh: number;
@@ -173,21 +199,6 @@ export function asFixture(f: SynthFixture): Fixture {
 }
 
 /* ---------------------------------------------------------------- helpers */
-
-function captureRevOf(fw: string): number | null {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(fw);
-  if (!m) return null;
-  const v = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
-  if (v < 2900) return 1;
-  if (v < 3100) return 2;
-  if (v < 3400) return 3;
-  return 4;
-}
-
-/** The board's own CCA estimate (est::), CDR-normalised: 2.268 × factor(T) / r. */
-function boardCca(rOhm: number, tC: number): number {
-  return Math.round((5.4 * 0.42 * curveFactor('cdr', tC)) / rOhm);
-}
 
 const med = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
@@ -226,9 +237,42 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     skipDayP: o.skipDayP, hopP: o.hopP,
   });
   const PRE_S = 6 * 3600;
-  const thermal = new ThermalModel(o.climate, rTherm, start - PRE_S, o.days + 1, o.thermal ?? {});
+  // The drives the loop below will run: a drive whose key-on falls before the previous drive's end is skipped.
+  const ranDrives: Drive[] = [];
+  {
+    let prevEnd = start - PRE_S;
+    for (const d of drives) {
+      if (d.startS - d.keyOnS < prevEnd) continue;
+      ranDrives.push(d);
+      prevEnd = d.endS;
+    }
+  }
+  /* ---- thermal pre-flight: refuse BEFORE generating, never mid-run (plan B2.3 refusal) ---- */
+  const bounds: ThermalBounds = thermalPreflight(o.climate, rng.fork('thermal'), o.days + 1, o.thermal ?? {}, {
+    t0: start - PRE_S, endS: end, firstDriveS: 30 * 60, drives: ranDrives,
+  });
+  const lim = TEMP_LIMITS_C;
+  if (bounds.ambientMaxC > lim.hi || bounds.ambientMinC < lim.lo) {
+    throw new RangeError(`ambient temperature reaches ${(bounds.ambientMaxC > lim.hi ? bounds.ambientMaxC : bounds.ambientMinC).toFixed(2)} °C (worst case) outside ${lim.lo}..${lim.hi} °C: refused before generating (plan B2.3)`);
+  }
+  if (bounds.boardMaxC > BOARD_TEMP_LIMITS_C.hi) {
+    throw new RangeError(`board temperature reaches ${bounds.boardMaxC.toFixed(2)} °C (worst case) outside ${BOARD_TEMP_LIMITS_C.lo}..${BOARD_TEMP_LIMITS_C.hi} °C: refused before generating (plan B2.3, thermal.ts)`);
+  }
+  if (!(bounds.hoodCouplingCap >= 0)) {
+    throw new RangeError(`battery temperature would pass ${lim.hi} °C on ambient alone (outside ${lim.lo}..${lim.hi} °C): refused before generating (plan B2.3)`);
+  }
+  const thermal = new ThermalModel(o.climate, rTherm, start - PRE_S, o.days + 1, { ...(o.thermal ?? {}), hoodCouplingCap: bounds.hoodCouplingCap });
   const offsetTruth = drawOffset(o.offset ?? { kind: 'unzeroed', fit: '733a' }, rOff);
   const offset = new OffsetProcess(offsetTruth, rOff.fork('process'));
+  /* ---- a zero taken mid-scenario (CALIBRATION_CHANGE) is simulated, not painted on ---- */
+  const zeros = (o.faults ?? []).filter((f): f is Extract<FaultSpec, { kind: 'CALIBRATION_CHANGE' }> => f.kind === 'CALIBRATION_CHANGE');
+  if (zeros.length > 1) throw new RangeError('at most one CALIBRATION_CHANGE per scenario (re-zeroing is not simulated)');
+  const zeroSpec = zeros[0] ?? null;
+  if (zeroSpec) {
+    if (offsetTruth.kind !== 'unzeroed') throw new RangeError('CALIBRATION_CHANGE needs an unzeroed scenario offset (re-zeroing is not simulated)');
+    if (!(zeroSpec.atS > start && zeroSpec.atS < end)) throw new RangeError(`CALIBRATION_CHANGE at ${zeroSpec.atS} is outside the scenario period`);
+  }
+  let offsetZero: ScenarioTruth['offsetZero'] = null;
 
   /* ---- state ---- */
   let t = start - PRE_S;
@@ -252,6 +296,8 @@ export function makeScenario(o: ScenarioOpts): Scenario {
   let rest = newRest(t, 30 * 60);
   let quietSince = t;
   let lastEngineEndS = t;
+  /** C16's firmware evidence that the engine ran: last crank end, last logged row above 13.2 V; boot before. */
+  let lastBoardEngineS = t;
 
   const months = (x: number) => Math.max(0, (x - start) / MONTH_S);
   const loadDraw = (x: number) => rest.loads.reduce((s, l) => s + loadAmps(l, x - l.absStartS), 0);
@@ -277,6 +323,11 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     }
     env = thermal.advance(next, dt, mode);
     slowOffset = offset.step(dt, env.boardC);
+    if (zeroSpec && offsetZero == null && t < zeroSpec.atS && next >= zeroSpec.atS) {
+      const after = offset.zero(env.boardC, !!zeroSpec.itc);
+      offsetZero = { atS: next, zeroTempC: env.boardC, itc: !!zeroSpec.itc, after };
+      slowOffset = offset.step(0, env.boardC);
+    }
     // The 12-hour truth of the current rest, when this step crosses it.
     const at12 = rest.stopS + 12 * 3600;
     if (mode === 'parked' && rest.v12TrueV == null && t < at12 && next >= at12) {
@@ -370,23 +421,26 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     const durMs = Math.round(rCrank.uniform(900, 1300));
     seq += 1;
     const rev = captureRevOf(firmware);
+    const rest8hBoard = d.startS - lastBoardEngineS >= 8 * 3600;
     let flags = CFlag.TEMP_VALID;
     if (rev != null && rev >= 4) {
       flags |= rev << CFLAG_CAPTURE_REV_SHIFT;
-      if (hSince >= 8) flags |= CFlag.REST_8H;
+      if (rest8hBoard) flags |= CFlag.REST_8H;
     }
     const tVmin = Math.round(rCrank.uniform(-6, 10));
     const tRecover = Math.round(rCrank.uniform(450, 650));
     const row: FixtureCrankRow = {
       seq, battery_id: `synth-battery-${o.seed}`, epoch_s: d.startS, uptime_ms: Math.round((d.startS - (start - PRE_S)) * 1000),
       v_rest: vRest, v_min: vMin, i_peak: -Math.round(iA * 10) / 10, duration_ms: durMs,
-      r_int: Math.round(rMeas * 1e6) / 1e6, cca_est: boardCca(rMeas, tBoard), temp_c: tBoard,
+      r_int: Math.round(rMeas * 1e6) / 1e6, cca_est: 0, temp_c: tBoard,
       sample_count: Math.round((durMs + 250) / 0.256), flags, bucket_ms: 0.256, pre_points: 976,
       v_max: Math.round((vRest + rCrank.uniform(0.2, 0.4)) * 1e6) / 1e6, i_max: Math.round(rCrank.uniform(40, 80) * 10) / 10,
       i_at_vmin: -Math.round(iA * 10) / 10, t_vmin_ms: tVmin, t_ipeak_ms: tVmin, t_recover_ms: tRecover, t_catch_ms: tRecover + 5,
     };
     // v_min was computed from the unrounded current; keep the record self-consistent with the stored current.
     row.v_min = Math.round((vRest - Math.abs(row.i_at_vmin as number) * rMeas) * 1e6) / 1e6;
+    // The board's own endpoint estimate (firmware Sampler.cpp): (v_rest − 7.2) / r_int.
+    row.cca_est = boardCcaEst(row.v_rest, row.r_int);
     const ev: CrankEvent = {
       seq: row.seq, uptimeMs: row.uptime_ms, epochS: row.epoch_s, vRest: row.v_rest, vMin: row.v_min,
       iPeak: row.i_peak, durationMs: row.duration_ms, rInt: measuredRInt(row.r_int), ccaEst: row.cca_est ?? 0,
@@ -402,9 +456,10 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     crankTruth.push({
       seq, epochTrueS: d.startS, iA: Math.abs(row.i_at_vmin as number), rTrueOhm: rTrue, rMeasOhm: rMeas,
       r25TrueOhm: r25At(b, months(t)), tBattC: env.tBattC, tBoardC: env.boardC, soc, hSinceEngine: hSince, soaked,
-      repeatability: repeat, condition,
+      rest8hBoard, repeatability: repeat, condition,
     });
     lastCrankS = d.startS;
+    lastBoardEngineS = Math.max(lastBoardEngineS, d.startS + durMs / 1000);
     // The crank's charge: about one second at I_peak.
     soc = Math.max(0, soc - (iA * durMs) / 1000 / (3600 * capacityAhAt(b, env.tBattC)));
     keyOnA = 0;
@@ -417,7 +472,9 @@ export function makeScenario(o: ScenarioOpts): Scenario {
       const i = chargeCurrent();
       advance(t + LOG_CADENCE.fastS, i);
       const v = altV + rDrive.normal(0, ALT_NOISE_V);
-      emit(altV, Math.round(v * 1000) / 1000, chargeCurrent());
+      const vLogged = Math.round(v * 1000) / 1000;
+      emit(altV, vLogged, chargeCurrent());
+      if (vLogged > CHARGING_VOLTS) lastBoardEngineS = t;
     }
     advance(d.endS, chargeCurrent());
     lastEngineEndS = d.endS;
@@ -433,19 +490,28 @@ export function makeScenario(o: ScenarioOpts): Scenario {
 
   /* ---- calibration: one read a day, 12 h into each day of the period (phone clock = true clock here) ---- */
   const calibration: FixtureCalibration[] = [];
+  const zeroDone = offsetZero as ScenarioTruth['offsetZero'];
   for (let k = 0; k < o.days; k++) {
     const at = Math.round(start + k * 86400 + 12 * 3600);
-    const zeroed = offsetTruth.kind === 'zeroed';
+    // A zero taken mid-scenario shows from the first read at or after it, with the board temperature it was
+    // taken at (as the board logs temperatures).
+    const midZero = zeroDone != null && at >= zeroSpec!.atS;
+    const zeroed = offsetTruth.kind === 'zeroed' || midZero;
+    const zt = midZero ? logTemp(zeroDone!.zeroTempC) : offsetTruth.kind === 'zeroed' ? offsetTruth.zeroTempC : null;
     calibration.push({
       read_at: at, calibrated_at: null, volts_calibrated: false, zeroed,
-      zero_temp_c: zeroed ? offsetTruth.zeroTempC : null, shunt_micro_ohm: 100, v_gain_ppm: 0, v_offset_uv: 0,
+      zero_temp_c: zeroed ? zt : null, shunt_micro_ohm: 100, v_gain_ppm: 0, v_offset_uv: 0,
       zero_counts: zeroed ? 0 : null, crc_proven: null, crc_enforced: null, crc_bad: null, reinits: null, firmware,
     });
   }
 
   /* ---- faults ---- */
   const annotations: FixtureAnnotation[] = [];
-  const work = { rows, cranks, calibration, annotations };
+  const firmwareTimeline: FixtureHeader['firmware_timeline'] = [{ from_s: start, to_s: null, version: firmware }];
+  const work = {
+    rows, cranks, calibration, annotations, firmwareTimeline,
+    rest8hBoard: new Map(crankTruth.map((c) => [c.seq, c.rest8hBoard] as const)),
+  };
   const faults = applyFaults(work, o.faults ?? [], rFault);
   const finalRows = work.rows;
 
@@ -523,7 +589,7 @@ export function makeScenario(o: ScenarioOpts): Scenario {
       cranks: cranks.length, waveforms: 0, estimator: 0, calibration: calibration.length, ocvReadings: 0, annotations: annotations.length,
     },
     dq_counts: dqCounts,
-    firmware_timeline: [{ from_s: start, to_s: null, version: firmware }],
+    firmware_timeline: firmwareTimeline,
     units: {
       synthetic: `${SYNTH_LABEL}: generated by ${SYNTH_GENERATOR} (plan B2.3). Not a measurement of any battery.`,
       samples: 'epoch_s TRUE clock (s); volts 1 mV; amps 0.1 A (true current plus the board offset); temp_c 1/16 °C board temperature; soc null (the board counter is not simulated); dq plan 4.2 bits',
@@ -539,8 +605,18 @@ export function makeScenario(o: ScenarioOpts): Scenario {
     synthetic: { label: SYNTH_LABEL, generator: SYNTH_GENERATOR, seed: o.seed, vehicle: vehicleId, climate: o.climate.label },
   };
 
+  const slopeScale = offsetTruth.slopeScale;
+  const stratum: ScenarioStratum = {
+    label: b.truth.stratum === 'out-of-box' || slopeScale !== 1 || relaxTauScale !== 1 ? 'out-of-box' : 'in-box',
+    battery: b.truth.stratum, offsetSlopeScale: slopeScale, relaxTauScale,
+  };
   const truth: ScenarioTruth = {
-    label: SYNTH_LABEL, seed: o.seed, ratings: { ...b.ratings }, battery: { ...b.truth }, offset: offsetTruth,
+    label: SYNTH_LABEL, seed: o.seed, stratum, ratings: { ...b.ratings }, battery: { ...b.truth }, offset: offsetTruth,
+    offsetZero: zeroDone,
+    thermalBounds: {
+      ambientMaxC: bounds.ambientMaxC, ambientMinC: bounds.ambientMinC, boardMaxC: bounds.boardMaxC,
+      batteryMaxC: bounds.batteryMaxC(thermal.truth.hoodCoupling),
+    },
     thermal: thermal.truth, vehicle: vehicleId, climate: o.climate, condemnSoh: SOH_REPLACE_BELOW,
     sohTrueStart: sohAt(b, 0), sohTrueEnd: sohAt(b, months(end)), r25TrueOhmStart: r25At(b, 0),
     monthsToCondemn: monthsToCondemn(b, SOH_REPLACE_BELOW, 0),

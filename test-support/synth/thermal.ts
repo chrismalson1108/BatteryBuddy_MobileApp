@@ -95,7 +95,23 @@ export const HOOD_COUPLING_BOX = Object.freeze({ lo: 0, hi: 0.8 });
 export interface SoakParams { b0C: number; riseC: number; peakS: number; decayS: number }
 
 /** HIDDEN thermal truth of a scenario. */
-export interface ThermalTruth { batteryTauS: number; hoodCoupling: number; dayLevelsC: number[]; driveRiseC: number }
+export interface ThermalTruth {
+  batteryTauS: number; hoodCoupling: number; dayLevelsC: number[]; driveRiseC: number;
+  /** The largest coupling the pre-flight bound allowed (thermalPreflight); the default draw is scaled under it. */
+  hoodCouplingCap: number;
+}
+
+export interface ThermalOpts {
+  batteryTauS?: number; soakScale?: number; hoodCoupling?: number;
+  /**
+   * Internal (thermalPreflight): the largest coupling the battery limit allows on this scenario. The DEFAULT
+   * draw u ~ U[0, 0.8] becomes u × min(1, cap / 0.8), i.e. U[0, min(0.8, cap)]: the same draw, so no other
+   * stream shifts. An explicit hoodCoupling above it is refused before generating.
+   */
+  hoodCouplingCap?: number;
+  /** Internal: a dry run that computes bounds; its advance() does not check limits. */
+  preflight?: boolean;
+}
 
 export class ThermalModel {
   readonly truth: ThermalTruth;
@@ -106,8 +122,10 @@ export class ThermalModel {
   private readonly soakScale: number;
   tBattC: number;
 
+  private readonly unchecked: boolean;
+
   constructor(readonly climate: Climate, private readonly rng: Rng, readonly startEpochS: number, days: number,
-    opts: { batteryTauS?: number; soakScale?: number; hoodCoupling?: number } = {}) {
+    opts: ThermalOpts = {}) {
     validateClimate(climate);
     const batteryTauS = opts.batteryTauS ?? rng.uniform(BATTERY_TAU_BOX_S.lo, BATTERY_TAU_BOX_S.hi);
     if (!(batteryTauS >= 600 && batteryTauS <= 48 * 3600)) throw new RangeError(`batteryTauS ${batteryTauS} outside 600..172800`);
@@ -116,10 +134,20 @@ export class ThermalModel {
     for (let d = 1; d <= days + 2; d++) dayLevelsC.push(DAY_LEVEL_PHI * dayLevelsC[d - 1] + rng.normal(0, climate.dailyJitterC));
     this.soakScale = opts.soakScale ?? 1;
     if (!(this.soakScale >= 0 && this.soakScale <= 2)) throw new RangeError(`soakScale ${this.soakScale} outside 0..2`);
-    const hoodCoupling = opts.hoodCoupling ?? rng.uniform(HOOD_COUPLING_BOX.lo, HOOD_COUPLING_BOX.hi);
+    const cap = opts.hoodCouplingCap ?? HOOD_COUPLING_BOX.hi;
+    if (!(cap >= 0)) throw new RangeError(`hoodCouplingCap ${cap} is negative`);
+    // The box starts at 0, so u × min(1, cap / hi) is U[0, min(hi, cap)] from the SAME single draw.
+    const hoodCoupling = opts.hoodCoupling ?? rng.uniform(HOOD_COUPLING_BOX.lo, HOOD_COUPLING_BOX.hi) * Math.min(1, cap / HOOD_COUPLING_BOX.hi);
     if (!(hoodCoupling >= 0 && hoodCoupling <= 1)) throw new RangeError(`hoodCoupling ${hoodCoupling} outside 0..1`);
-    this.truth = { batteryTauS, hoodCoupling, dayLevelsC, driveRiseC: Math.max(5, rng.normal(DRIVE_BOARD_RISE.medianC, DRIVE_BOARD_RISE.sdC)) };
-    this.tBattC = checkTemp('battery temperature', this.ambientC(startEpochS));
+    if (!opts.preflight && hoodCoupling > cap + 1e-12) {
+      throw new RangeError(`hoodCoupling ${hoodCoupling} would take the battery above ${TEMP_LIMITS_C.hi} °C on this scenario (largest allowed ${cap.toFixed(3)}): refused before generating (plan B2.3)`);
+    }
+    this.unchecked = !!opts.preflight;
+    this.truth = {
+      batteryTauS, hoodCoupling, dayLevelsC, driveRiseC: Math.max(5, rng.normal(DRIVE_BOARD_RISE.medianC, DRIVE_BOARD_RISE.sdC)),
+      hoodCouplingCap: cap,
+    };
+    this.tBattC = this.unchecked ? this.ambientC(startEpochS) : checkTemp('battery temperature', this.ambientC(startEpochS));
   }
 
   /** Ambient at an instant: the daily sinusoid, the AR(1) day level (interpolated) and any front. */
@@ -138,6 +166,11 @@ export class ThermalModel {
 
   boardC(epochS: number): number {
     return this.ambientC(epochS) + this.b;
+  }
+
+  /** Board over ambient now, °C (always >= 0: the soak and the drive rise only add heat). */
+  get excessC(): number {
+    return this.b;
   }
 
   /** The engine stopped: the soak this rest will follow. */
@@ -171,10 +204,133 @@ export class ThermalModel {
     const amb = this.ambientC(epochS);
     const target = amb + this.truth.hoodCoupling * this.b;
     if (dtS > 0) this.tBattC += (target - this.tBattC) * (1 - Math.exp(-dtS / this.truth.batteryTauS));
+    if (this.unchecked) return { ambientC: amb, boardC: amb + this.b, tBattC: this.tBattC };
+    // With thermalPreflight's bound passed these never fire; they stay as the last line of the refusal.
     return {
       ambientC: checkTemp('ambient temperature', amb),
       boardC: checkTemp('board temperature', amb + this.b, BOARD_TEMP_LIMITS_C),
       tBattC: checkTemp('battery temperature', this.tBattC),
     };
   }
+}
+
+/* ------------------------------------------------------------ pre-flight */
+
+/** What thermalPreflight needs to know about a scenario's driving: the drives it will actually run. */
+export interface ThermalPlan {
+  /** First instant simulated (the generator's pre-roll start). */
+  t0: number;
+  endS: number;
+  /** Drive length credited to the soak at t0 (the generator's first rest). */
+  firstDriveS: number;
+  drives: readonly { startS: number; endS: number }[];
+}
+
+export interface ThermalBounds {
+  ambientMaxC: number; ambientMinC: number; boardMaxC: number;
+  /** Largest hood coupling that keeps the battery bound at or under 70 °C (Infinity if no heat reaches it). */
+  hoodCouplingCap: number;
+  /** The battery's upper bound at a given coupling. */
+  batteryMaxC: (c: number) => number;
+}
+
+/** Cell width of the pre-flight bound: no generator step is longer (LOG_CADENCE.slowS). */
+export const PREFLIGHT_CELL_S = 60;
+
+/**
+ * An UPPER BOUND on every ambient, board and battery temperature a scenario will log, computed BEFORE any row
+ * is generated, so a scenario that would cross a limit is refused up front instead of throwing mid-run.
+ *
+ * It replays the thermal model alone, with a fresh model on the SAME seeded stream (the thermal stream is
+ * drawn only at construction and at each stop, so the soaks are identical), along the plan's drives:
+ * - board excess b(t) is exact and step-independent (an analytic soak when parked, an exact exponential when
+ *   driving), and monotone between the 60 s cell edges, the soak peaks and the drive edges, so its maximum
+ *   over a cell is the maximum at those points;
+ * - ambient over a 60 s cell is at most its edge maximum plus 60 s × its largest slope (daily sinusoid, day
+ *   level interpolation, front);
+ * - the battery is a first-order lag whose discrete update, for any step of 60 s or less, is a convex
+ *   combination towards the target at the step's end. Integrating the lag EXACTLY against the maximum
+ *   target over the cell and its two neighbours therefore bounds every value the generator can produce. The
+ *   target is ambient + c × b, so the bound is S_A(t) + c × S_B(t) and the largest admissible c follows.
+ */
+export function thermalPreflight(climate: Climate, rng: Rng, days: number, opts: ThermalOpts, plan: ThermalPlan): ThermalBounds {
+  // The same options (so the same draws in the same order); the dry run's coupling is irrelevant, because
+  // ambient and board excess do not depend on it and the battery is bounded below, not simulated.
+  const dry = new ThermalModel(climate, rng, plan.t0, days, { ...opts, hoodCouplingCap: undefined, preflight: true });
+  const tau = dry.truth.batteryTauS;
+  const lv = dry.truth.dayLevelsC;
+  let maxDLv = 0;
+  for (let i = 1; i < lv.length; i++) maxDLv = Math.max(maxDLv, Math.abs(lv[i] - lv[i - 1]));
+  const ambSlope = (climate.ampC * Math.PI) / (24 * 3600) + maxDLv / 86400 + (climate.front ? Math.abs(climate.front.dropC) / (4 * 5400) : 0);
+  const ambMargin = ambSlope * PREFLIGHT_CELL_S;
+
+  const nCells = Math.max(1, Math.ceil((plan.endS - plan.t0) / PREFLIGHT_CELL_S));
+  const cellA = new Array<number>(nCells).fill(-Infinity);
+  const cellAmin = new Array<number>(nCells).fill(Infinity);
+  const cellB = new Array<number>(nCells).fill(0);
+  const cellOf = (t: number) => Math.min(nCells - 1, Math.max(0, Math.floor((t - plan.t0) / PREFLIGHT_CELL_S)));
+  const note = (t: number, a: number, b: number, edgeOfPrev: boolean) => {
+    const k = cellOf(t);
+    for (const j of edgeOfPrev && k > 0 && (t - plan.t0) % PREFLIGHT_CELL_S === 0 ? [k - 1, k] : [k]) {
+      cellA[j] = Math.max(cellA[j], a); cellAmin[j] = Math.min(cellAmin[j], a); cellB[j] = Math.max(cellB[j], b);
+    }
+  };
+
+  // Event times: every cell edge, every drive edge, every soak peak; mode by the main loop's convention (a
+  // step ending at a drive's start is parked, one ending in (start, end] is driving).
+  let t = plan.t0;
+  dry.advance(t, 0, 'parked');
+  let soak = dry.stop(t, plan.firstDriveS);
+  note(t, dry.ambientC(t), dry.excessC, false);
+  const runTo = (until: number, mode: 'parked' | 'driving', peakAt: number | null) => {
+    const pts: number[] = [];
+    for (let e = plan.t0 + (Math.floor((t - plan.t0) / PREFLIGHT_CELL_S) + 1) * PREFLIGHT_CELL_S; e < until; e += PREFLIGHT_CELL_S) pts.push(e);
+    if (peakAt != null && peakAt > t && peakAt < until) pts.push(peakAt);
+    pts.push(until);
+    pts.sort((x, y) => x - y);
+    for (const p of pts) {
+      if (p <= t) continue;
+      const env = dry.advance(p, p - t, mode);
+      t = p;
+      note(t, env.ambientC, dry.excessC, true);
+    }
+  };
+  // One parked run per rest, starting at its stop, so each rest's soak peak (stop + peakS) is a point.
+  for (const d of plan.drives) {
+    runTo(d.startS, 'parked', t + soak.peakS);
+    runTo(d.endS, 'driving', null);
+    soak = dry.stop(t, d.endS - d.startS);
+  }
+  runTo(plan.endS, 'parked', t + soak.peakS);
+
+  const A = cellA.map((a) => a + ambMargin);
+  const Amin = cellAmin.map((a) => a - ambMargin);
+  const nb = (xs: number[], k: number) => Math.max(xs[k], k > 0 ? xs[k - 1] : -Infinity, k + 1 < xs.length ? xs[k + 1] : -Infinity);
+  // Exact integration of the lag over each whole cell against the neighbourhood maximum; within a cell the
+  // solution moves monotonically, so the larger of its two edge values bounds the cell.
+  const w = 1 - Math.exp(-PREFLIGHT_CELL_S / tau);
+  const pairs: [number, number][] = [];
+  let sa = dry.ambientC(plan.t0), sb = 0;
+  for (let k = 0; k < nCells; k++) {
+    const a0 = sa, b0 = sb;
+    sa += (nb(A, k) - sa) * w;
+    sb += (nb(cellB, k) - sb) * w;
+    pairs.push([Math.max(a0, sa), Math.max(b0, sb)]);
+  }
+  let cap = Infinity;
+  for (const [pa, pb] of pairs) {
+    if (pa > TEMP_LIMITS_C.hi) cap = -Infinity;
+    else if (pb > 0) cap = Math.min(cap, (TEMP_LIMITS_C.hi - pa) / pb);
+  }
+  // Loops, not Math.max(...xs): a 62-day scenario has ~90,000 cells, past the argument-spread limit.
+  let boardMax = -Infinity, ambMax = -Infinity, ambMin = Infinity;
+  for (let k = 0; k < nCells; k++) {
+    boardMax = Math.max(boardMax, A[k] + cellB[k]);
+    ambMax = Math.max(ambMax, A[k]);
+    ambMin = Math.min(ambMin, Amin[k]);
+  }
+  return {
+    ambientMaxC: ambMax, ambientMinC: ambMin, boardMaxC: boardMax, hoodCouplingCap: cap,
+    batteryMaxC: (c: number) => pairs.reduce((m, [pa, pb]) => Math.max(m, pa + c * pb), -Infinity),
+  };
 }

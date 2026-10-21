@@ -10,7 +10,7 @@
  * ⚠️ SYNTHETIC, MODEL-CONDITIONAL. The shapes follow the real faults on 733a and 7402; their magnitudes
  * (261 s, 19.625 °C, 41.25 °C, +1200 A, 36-69 °C, 0.002-0.003 V) are the real ones, cited per injector.
  */
-import { CFlag, CFLAG_CAPTURE_REV_MASK, CFLAG_CAPTURE_REV_SHIFT } from '../../src/device/contract';
+import { CFlag, CFLAG_CAPTURE_REV_MASK, CFLAG_CAPTURE_REV_SHIFT, measuredRInt } from '../../src/device/contract';
 import type { DqKind, FixtureAnnotation, FixtureCalibration, FixtureCrank } from '../backtest/types';
 import { DQ_BITS } from '../backtest/types';
 import type { Rng } from './noise';
@@ -33,12 +33,55 @@ export interface FaultWork {
   cranks: FixtureCrank[];
   calibration: FixtureCalibration[];
   annotations: FixtureAnnotation[];
+  /** The header's firmware timeline; CAPTURE_CHANGE with a `firmware` splits it at atS. */
+  firmwareTimeline: { from_s: number | null; to_s: number | null; version: string }[];
+  /**
+   * seq -> what a 0.34.0+ board would put in REST_8H for that crank (plan 14.1 C16's firmware rule:
+   * 8 h or more since max(last crank end, last ENGINE_RUNNING), scenario.ts). Used when CAPTURE_CHANGE moves
+   * a crank onto 0.34.0+ firmware, so the record carries the bit that firmware would have stamped.
+   */
+  rest8hBoard: ReadonlyMap<number, boolean>;
 }
+
+/**
+ * Plan 4.3 capture revision from a firmware label: 1 before 0.29, 2 to 0.30.x, 3 to 0.33.x, 4 from 0.34.0
+ * (the first firmware that stamps it into the crank flags). Null for a label that is not a version.
+ */
+export function captureRevOf(fw: string | null | undefined): number | null {
+  const m = fw ? /^(\d+)\.(\d+)\.(\d+)/.exec(fw) : null;
+  if (!m) return null;
+  const v = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]);
+  if (v < 2900) return 1;
+  if (v < 3100) return 2;
+  if (v < 3400) return 3;
+  return 4;
+}
+
+/**
+ * The board's own cca_est, as firmware Sampler.cpp computes it: (v_rest − 7.2 V) / r_int, truncated to an
+ * unsigned 16-bit count, and 0 when r_int <= 0.1 mΩ or v_rest <= 7.2 V. Not a rated CCA (the firmware's
+ * console says so); a rail record's tiny r_int gives the real fault's 7,596-8,586.
+ */
+export function boardCcaEst(vRest: number, rInt: number | null): number {
+  const endpoint = vRest - 7.2;
+  if (rInt == null || !(rInt > 0.0001) || !(endpoint > 0)) return 0;
+  return Math.trunc(Math.min(65535, endpoint / rInt));
+}
+
+const round6 = (x: number) => Math.round(x * 1e6) / 1e6;
 
 export type FaultSpec =
   | { kind: 'TEMP_FROZEN'; fromS: number; toS?: number | null; valueC?: number }
   | { kind: 'TEMP_INVALID'; atS: number; spikeC?: number }
-  | { kind: 'RAIL'; atS: number }
+  /**
+   * The current front end at its +1200 A rail. The sample half: the row nearest atS logs +1200 A. The crank
+   * half (optional window, true clock): every crank record in [cranksFromS, cranksToS) carries the rail
+   * signature of 733a's #79-84 - i_at_vmin = i_max = +1200 A, i_peak about −0.4 A (the most negative current
+   * the clipped channel saw), CURRENT_CLIPPED in flags, ctx.railFault - with r_int and cca_est recomputed
+   * from it the way the board does. v_min is the battery's (the voltage channel does not rail), so the app's
+   * dV / |I| reads a plausible-looking ~3-4 mΩ: exactly the garbage the crank_r exclusion must catch.
+   */
+  | { kind: 'RAIL'; atS: number; cranksFromS?: number; cranksToS?: number }
   | { kind: 'CLOCK_SHIFTED'; fromS: number; toS: number; offsetS?: number }
   | { kind: 'BOOT_BURST'; atS: number; durS?: number }
   | { kind: 'INTERLEAVED'; fromS: number; toS: number; clockOffsetS: number }
@@ -50,8 +93,21 @@ export type FaultSpec =
   | { kind: 'TEMP_ABSENT'; fromS: number; toS: number }
   | { kind: 'EARLY_FW_ERA'; toS: number }
   | { kind: 'CLOCK_UNRELIABLE'; fromS: number; toS: number }
-  | { kind: 'CALIBRATION_CHANGE'; atS: number; zeroTempC?: number }
-  | { kind: 'CAPTURE_CHANGE'; atS: number; rev: number };
+  /**
+   * A zero taken at atS. SIMULATED PHYSICALLY by makeScenario, not edited in afterwards: the scenario must be
+   * unzeroed, and at atS its offset process switches to the zeroed one (offset at the board temperature of
+   * that moment removed; with `itc`, 20 % of the slope left). Calibration reads from atS say zeroed with that
+   * temperature. The injector only annotates, and refuses reads that do not show the zero.
+   */
+  | { kind: 'CALIBRATION_CHANGE'; atS: number; itc?: boolean }
+  /**
+   * A capture-revision boundary at atS (plan 4.3). rev >= 4 is only stamped by firmware 0.34.0+: give the
+   * `firmware` the change moves to (the timeline and ctx.firmware split at atS), or the cranks must already be
+   * on 0.34.0+ firmware; otherwise refused. rev < 4 sets ctx.captureRev only (no flag bits exist before 0.34)
+   * and is refused on 0.34.0+ firmware. `rStep` scales every later record's logged voltage drop (and r_int)
+   * by (1 + rStep): the real capture changes moved R by +2.9 to +5 %.
+   */
+  | { kind: 'CAPTURE_CHANGE'; atS: number; rev: number; firmware?: string; rStep?: number };
 
 /** What an injector did: the spec, the rows and cranks it touched. Part of the scenario truth. */
 export interface FaultRecord { spec: FaultSpec; rows: number; cranks: number[] }
@@ -133,7 +189,25 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
         r.amps = RAIL_A;
         r.dq |= DQ_BITS.RAIL;
         rows = 1;
-        annotate(w, 'RAIL', r.epoch_s, r.epoch_s + 1);
+        annotate(w, 'RAIL', r.epoch_s, r.epoch_s + 1, { amps: RAIL_A });
+        if (spec.cranksFromS != null || spec.cranksToS != null) {
+          if (spec.cranksFromS == null || spec.cranksToS == null || !(spec.cranksToS > spec.cranksFromS)) {
+            throw new RangeError('RAIL crank window needs cranksFromS < cranksToS');
+          }
+          touched = cranksIn(w, spec.cranksFromS, spec.cranksToS);
+          for (const c of touched) {
+            // 733a #79-84: i_peak -0.397 to -0.461 A.
+            const iPeak = -Math.round(rng.uniform(0.397, 0.461) * 1e6) / 1e6;
+            const rInt = round6((c.row.v_rest - c.row.v_min) / RAIL_A);
+            c.row.i_at_vmin = RAIL_A; c.row.i_max = RAIL_A; c.row.i_peak = iPeak;
+            c.row.r_int = rInt; c.row.cca_est = boardCcaEst(c.row.v_rest, rInt);
+            c.row.flags |= CFlag.CURRENT_CLIPPED;
+            c.iAtVmin = RAIL_A; c.iMax = RAIL_A; c.iPeak = iPeak; c.rInt = measuredRInt(rInt); c.ccaEst = c.row.cca_est;
+            c.flags = c.row.flags;
+            c.ctx.railFault = true;
+            annotate(w, 'RAIL', c.ctx.epochTrueS, c.ctx.epochTrueS + 1, { amps: RAIL_A, crank_seq: c.seq });
+          }
+        }
         break;
       }
       case 'CLOCK_SHIFTED': {
@@ -164,7 +238,8 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
           dq: r.dq | DQ_BITS.INTERLEAVED | DQ_BITS.MULTISTREAM_WINDOW, ti: -1,
         }));
         markRows(w, spec.fromS, spec.toS, DQ_BITS.MULTISTREAM_WINDOW);
-        w.rows.push(...dupes);
+        // A loop, not push(...dupes): a long window would overflow the argument stack.
+        for (const d of dupes) w.rows.push(d);
         w.rows.sort((a, b) => a.epoch_s - b.epoch_s || a.ti - b.ti);
         rows = dupes.length;
         annotate(w, 'INTERLEAVED', spec.fromS, spec.toS);
@@ -215,24 +290,59 @@ export function applyFaults(w: FaultWork, specs: readonly FaultSpec[], rng: Rng)
         annotate(w, 'CLOCK_UNRELIABLE', spec.fromS, spec.toS);
         break;
       case 'CALIBRATION_CHANGE': {
-        // A point kind: the calibration reads change from here (a zero taken). The current physics is the
-        // scenario's offset spec; this marks the boundary a fit must split at.
-        const t0 = spec.zeroTempC ?? 25;
-        for (const c of w.calibration) {
-          if (c.read_at >= spec.atS) { c.zeroed = true; c.zero_temp_c = t0; c.zero_counts = c.zero_counts ?? 0; }
+        // A point kind: a zero taken at atS. makeScenario simulates it (the offset process switches there and
+        // the reads from atS say zeroed); a log that claims a zero while every amp still carries the unzeroed
+        // offset would be an internally inconsistent input, so a read that does not show the zero is refused.
+        const after = w.calibration.filter((c) => c.read_at >= spec.atS);
+        const before = w.calibration.filter((c) => c.read_at < spec.atS);
+        if (after.some((c) => !c.zeroed || c.zero_temp_c == null) || before.some((c) => c.zeroed)) {
+          throw new RangeError('CALIBRATION_CHANGE is simulated by makeScenario (offset switched at atS); these reads do not show that zero');
         }
-        annotate(w, 'CALIBRATION_CHANGE', spec.atS, spec.atS + 1);
+        const zt = after.length ? (after[0].zero_temp_c as number) : NaN;
+        annotate(w, 'CALIBRATION_CHANGE', spec.atS, spec.atS + 1, Number.isFinite(zt) ? { zero_temp_c: zt, itc: spec.itc ? 1 : 0 } : { itc: spec.itc ? 1 : 0 });
         break;
       }
       case 'CAPTURE_CHANGE': {
-        if (!(Number.isInteger(spec.rev) && spec.rev >= 0 && spec.rev <= 15)) throw new RangeError(`capture rev ${spec.rev} outside 0..15`);
+        if (!(Number.isInteger(spec.rev) && spec.rev >= 1 && spec.rev <= 15)) throw new RangeError(`capture rev ${spec.rev} outside 1..15`);
+        if (spec.rStep != null && !(spec.rStep > -0.5 && spec.rStep <= 0.5)) throw new RangeError(`rStep ${spec.rStep} outside (-0.5, 0.5]`);
         touched = w.cranks.filter((c) => c.ctx.epochTrueS >= spec.atS);
-        for (const c of touched) {
-          c.flags = (c.flags & ~CFLAG_CAPTURE_REV_MASK) | (spec.rev << CFLAG_CAPTURE_REV_SHIFT);
-          c.row.flags = c.flags;
-          c.ctx.captureRev = spec.rev;
+        if (spec.firmware != null) {
+          const fwRev = captureRevOf(spec.firmware);
+          if (fwRev == null) throw new RangeError(`firmware '${spec.firmware}' is not a version`);
+          if (spec.rev >= 4 ? fwRev < 4 : fwRev !== spec.rev) {
+            throw new RangeError(`capture rev ${spec.rev} cannot come from firmware ${spec.firmware} (plan 4.3: its revision is ${fwRev})`);
+          }
+          // Split the timeline at atS: the open entry ends there and the new firmware begins.
+          const open = w.firmwareTimeline.find((e) => e.to_s == null && (e.from_s == null || e.from_s < spec.atS));
+          if (!open) throw new RangeError('no open firmware timeline entry before atS to split');
+          open.to_s = spec.atS;
+          w.firmwareTimeline.push({ from_s: spec.atS, to_s: null, version: spec.firmware });
+          for (const c of touched) c.ctx.firmware = spec.firmware;
         }
-        annotate(w, 'CAPTURE_CHANGE', spec.atS, spec.atS + 1);
+        for (const c of touched) {
+          const fwRev = captureRevOf(c.ctx.firmware);
+          if (spec.rev >= 4 && !(fwRev != null && fwRev >= 4)) {
+            throw new RangeError(`capture rev ${spec.rev} is stamped only by firmware 0.34.0+; crank ${c.seq} is on ${c.ctx.firmware} - give the firmware the change moves to`);
+          }
+          if (spec.rev < 4 && fwRev != null && fwRev >= 4) {
+            throw new RangeError(`capture rev ${spec.rev} on firmware ${c.ctx.firmware}: 0.34.0+ stamps its own revision`);
+          }
+          c.ctx.captureRev = spec.rev;
+          if (spec.rev >= 4) {
+            // 0.34.0+ stamps the revision and REST_8H (C16's firmware rule, computed by the scenario).
+            c.flags = (c.flags & ~CFLAG_CAPTURE_REV_MASK & ~CFlag.REST_8H) | (spec.rev << CFLAG_CAPTURE_REV_SHIFT)
+              | (w.rest8hBoard.get(c.seq) ? CFlag.REST_8H : 0);
+            c.row.flags = c.flags;
+          }
+          if (spec.rStep != null && spec.rStep !== 0) {
+            const drop = (c.row.v_rest - c.row.v_min) * (1 + spec.rStep);
+            c.row.v_min = round6(c.row.v_rest - drop);
+            c.row.r_int = c.row.r_int == null ? null : round6(c.row.r_int * (1 + spec.rStep));
+            c.row.cca_est = boardCcaEst(c.row.v_rest, c.row.r_int);
+            c.vMin = c.row.v_min; c.rInt = measuredRInt(c.row.r_int); c.ccaEst = c.row.cca_est;
+          }
+        }
+        annotate(w, 'CAPTURE_CHANGE', spec.atS, spec.atS + 1, spec.rStep != null ? { rev: spec.rev, r_step: spec.rStep } : { rev: spec.rev });
         break;
       }
       default: {

@@ -235,7 +235,24 @@ export function drawOffset(spec: OffsetSpec, rng: Rng): OffsetTruth {
 export class OffsetProcess {
   private slow = 0;
   private started = false;
-  constructor(readonly truth: OffsetTruth, private readonly rng: Rng) {}
+  constructor(public truth: OffsetTruth, private readonly rng: Rng) {}
+
+  /**
+   * A zero taken now, at this board temperature (CALIBRATION_CHANGE, simulated physically). The firmware's
+   * zero averages many samples, so it removes the offset as it stands - the fit at T0 plus the slow residual
+   * of this moment - and none of the white noise. From here the offset is slope' × (T − T0) + (slow − slow0):
+   * slope' = slope without itc, 20 % of it with itc. Draws nothing, so no other stream shifts. Only an
+   * unzeroed process can be zeroed (re-zeroing is not simulated). Returns the new truth.
+   */
+  zero(tBoardC: number, itc: boolean): OffsetTruth {
+    if (this.truth.kind !== 'unzeroed') throw new RangeError('only an unzeroed offset can be zeroed (re-zeroing is not simulated)');
+    if (!this.started) throw new RangeError('zero before the offset process has started');
+    const slope = (itc ? ITC_RESIDUAL_FRACTION : 1) * this.truth.slopeAPerC;
+    this.truth = {
+      ...this.truth, kind: 'zeroed', interceptA: -slope * tBoardC - this.slow, slopeAPerC: slope, zeroTempC: tBoardC, itc,
+    };
+    return this.truth;
+  }
 
   /** The true offset (fit + slow residual, no white noise) after dtS seconds, at this board temperature. */
   step(dtS: number, tBoardC: number): number {

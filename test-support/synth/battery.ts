@@ -137,11 +137,17 @@ export function makeBattery(o: MakeBatteryOpts): SynthBattery {
   const rng: Rng = makeRng(subSeed(o.seed, 'battery'));
   const out = stratum === 'out-of-box';
 
+  if (stratum !== 'in-box' && stratum !== 'out-of-box') throw new RangeError(`unknown stratum ${String(stratum)}`);
+  // The label is enforced, not trusted: an 'out-of-box' battery must actually carry C13's out-of-box truths
+  // (derate exactly 0.30 or 0.55, K in 4.3-6 mV/°C), or B4.8 would count an in-box run in the wrong stratum.
   const derateTrue = o.derateTrue ?? (out ? rng.pick(DERATE_BOX.outOfBox) : rng.uniform(DERATE_BOX.lo, DERATE_BOX.hi));
-  if (out) inRange('derateTrue', derateTrue, 0.30, 0.55);
-  else inRange('derateTrue', derateTrue, DERATE_BOX.lo, DERATE_BOX.hi);
+  if (out) {
+    if (!DERATE_BOX.outOfBox.some((d) => d === derateTrue)) {
+      throw new RangeError(`derateTrue ${derateTrue} is not an out-of-box derate (${DERATE_BOX.outOfBox.join(' or ')}, plan 14.1 C13)`);
+    }
+  } else inRange('derateTrue', derateTrue, DERATE_BOX.lo, DERATE_BOX.hi);
   const kMv = o.kTrue ?? (out ? rng.uniform(K_BOX_MV.outLo, K_BOX_MV.outHi) : rng.uniform(K_BOX_MV.lo, K_BOX_MV.hi));
-  if (out) inRange('kTrue (mV/°C)', kMv, 0, K_BOX_MV.outHi);
+  if (out) inRange('kTrue (mV/°C, out-of-box)', kMv, K_BOX_MV.outLo, K_BOX_MV.outHi);
   else inRange('kTrue (mV/°C)', kMv, K_BOX_MV.lo, K_BOX_MV.hi);
   const sohTrue = o.sohTrue ?? rng.uniform(0.55, 1.0);
   inRange('sohTrue', sohTrue, 0.2, 1.2);

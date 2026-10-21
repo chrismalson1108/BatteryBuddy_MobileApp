@@ -12,7 +12,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CFlag, Chemistry } from '../src/device/contract';
+import { CFlag, CFLAG_CAPTURE_REV_MASK, CFLAG_CAPTURE_REV_SHIFT, Chemistry } from '../src/device/contract';
 import { ocvFromSoc } from '../src/domain/chemistry';
 import { parkedPeriods } from '../src/domain/restReadings';
 import { cdrTempFactor } from '../src/domain/sohEstimation';
@@ -102,7 +102,8 @@ describe('C13: the hidden truths never reach what an estimator sees', () => {
   it('the fixture carries none of the truth keys', () => {
     for (const key of ['r25TrueOhm', 'derateTrue', 'sohTrue', 'capFactorTrue', 'curveVariant', 'kTrueVPerC', 'rSocGain',
       'etaChargeTrue', 'rGrowthPerMonth', 'rNewTrueOhm', 'hoodCoupling', 'batteryTauS', 'interceptA', 'slopeAPerC',
-      'relax', 'soak', 'tBattC', 'ocvEqV', 'vTrueV', 'offsetA', 'rMeasOhm', 'rTrueOhm', 'condition', 'repeatability']) {
+      'relax', 'soak', 'tBattC', 'ocvEqV', 'vTrueV', 'offsetA', 'rMeasOhm', 'rTrueOhm', 'condition', 'repeatability',
+      'rest8hBoard', 'offsetZero', 'thermalBounds', 'hoodCouplingCap', 'stratum']) {
       expect({ key, inFixture: json.includes(`"${key}"`) }).toEqual({ key, inFixture: false });
     }
   });
@@ -181,11 +182,78 @@ describe('refusals (plan B2.3)', () => {
     expect(out.truth.stratum).toBe('out-of-box');
   });
 
+  it("the 'out-of-box' label is enforced: in-box truths under it are refused", () => {
+    const out = { ...base, stratum: 'out-of-box' as const };
+    expect(() => makeBattery({ ...out, derateTrue: 0.42 })).toThrow(/not an out-of-box derate/);
+    expect(() => makeBattery({ ...out, derateTrue: 0.35 })).toThrow(/not an out-of-box derate/);
+    expect(() => makeBattery({ ...out, kTrue: 1.3 })).toThrow(RangeError);
+    expect(() => makeBattery({ ...out, kTrue: 6.5 })).toThrow(RangeError);
+    expect(makeBattery({ ...out, derateTrue: 0.55, kTrue: 4.3 }).truth).toMatchObject({ derateTrue: 0.55, kTrueVPerC: 0.0043 });
+    expect(() => makeBattery({ ...base, stratum: 'sideways' as 'in-box' })).toThrow(/stratum/);
+  });
+
+  it('the scenario records its C13 stratum: out-of-box if ANY knob is', () => {
+    const run = (o: Partial<Scenario['truth']['stratum']> & { battery?: 'in-box' | 'out-of-box' }) => makeScenario({
+      battery: makeBattery({ ...base, stratum: o.battery ?? 'in-box' }), vehicle: 'quiet', climate: OCTOBER_NORTH_TEXAS,
+      days: 1, drivesPerDay: 1, seed: 1, relaxTauScale: o.relaxTauScale,
+      offset: { kind: 'unzeroed', fit: '733a', slopeScale: o.offsetSlopeScale },
+    }).truth.stratum;
+    expect(run({})).toEqual({ label: 'in-box', battery: 'in-box', offsetSlopeScale: 1, relaxTauScale: 1 });
+    expect(run({ battery: 'out-of-box' }).label).toBe('out-of-box');
+    expect(run({ offsetSlopeScale: 1.5 })).toEqual({ label: 'out-of-box', battery: 'in-box', offsetSlopeScale: 1.5, relaxTauScale: 1 });
+    expect(run({ relaxTauScale: 2 })).toEqual({ label: 'out-of-box', battery: 'in-box', offsetSlopeScale: 1, relaxTauScale: 2 });
+  });
+
   it('no temperature outside -30..70 °C (climate and battery)', () => {
     const b = makeBattery(base);
     const run = (climate: Climate) => makeScenario({ battery: b, vehicle: 'quiet', climate, days: 1, drivesPerDay: 1, seed: 1 });
     expect(() => run({ ...OCTOBER_NORTH_TEXAS, minC: -35, front: null })).toThrow(/outside -30\.\.70/);
     expect(() => run({ ...OCTOBER_NORTH_TEXAS, minC: 65, ampC: 10, front: null })).toThrow(/outside -30\.\.70/);
+    // Inside the climate box but past 70 °C once the day-to-day level is added: refused before generating.
+    expect(() => run({ ...OCTOBER_NORTH_TEXAS, minC: 58, ampC: 12, dailyJitterC: 0, front: { day: 0, dropC: -3 } }))
+      .toThrow(/outside -30\.\.70 °C: refused before generating/);
+  });
+
+  it('temperature refusals come BEFORE generating, never mid-run, and the pre-flight bound holds', () => {
+    // The plan's hottest grid point with the generator's own hottest defaults (the review's case: 12 of 20
+    // seeds used to throw mid-generation at battery 70.0 °C or board 95.0 °C).
+    const hot: Climate = { label: 'hot grid', minC: 30, ampC: 15, tzOffsetH: -5, dailyJitterC: 3, front: null };
+    let admitted = 0, refused = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const b = makeBattery({ ...base, seed });
+      let sc: Scenario | null = null;
+      try {
+        sc = makeScenario({ battery: b, vehicle: 'camry', climate: hot, days: 7, drivesPerDay: 8, seed, thermal: { batteryTauS: 2 * 3600 } });
+      } catch (e) {
+        // Any refusal must be the up-front one.
+        expect(String(e)).toMatch(/refused before generating/);
+        refused++;
+        continue;
+      }
+      admitted++;
+      const t = sc.truth;
+      const gen = t.samples.generated.map((g, k) => (g ? k : -1)).filter((k) => k >= 0);
+      const maxOf = (xs: number[]) => gen.reduce((m, k) => Math.max(m, xs[k]), -Infinity);
+      expect(maxOf(t.samples.tBoardC)).toBeLessThanOrEqual(t.thermalBounds.boardMaxC);
+      expect(maxOf(t.samples.tBattC)).toBeLessThanOrEqual(t.thermalBounds.batteryMaxC);
+      expect(maxOf(t.samples.ambientC)).toBeLessThanOrEqual(t.thermalBounds.ambientMaxC);
+      expect(t.thermalBounds.batteryMaxC).toBeLessThanOrEqual(70);
+      expect(t.thermal.hoodCoupling).toBeLessThanOrEqual(t.thermal.hoodCouplingCap);
+    }
+    expect(admitted + refused).toBe(12);
+    expect(admitted).toBeGreaterThan(0);
+    // An explicit coupling the bound cannot admit is refused up front too.
+    const b = makeBattery(base);
+    expect(() => makeScenario({ battery: b, vehicle: 'camry', climate: hot, days: 7, drivesPerDay: 8, seed: 3, thermal: { batteryTauS: 7200, hoodCoupling: 1 } }))
+      .toThrow(/refused before generating/);
+  });
+
+  it('the pre-flight bound is tight on an ordinary scenario (within 1 °C of the board maximum)', () => {
+    const sc = makeTwin733a(2);
+    const t = sc.truth;
+    const maxBoard = t.samples.tBoardC.reduce((m, x) => (Number.isFinite(x) ? Math.max(m, x) : m), -Infinity);
+    expect(maxBoard).toBeLessThanOrEqual(t.thermalBounds.boardMaxC);
+    expect(t.thermalBounds.boardMaxC - maxBoard).toBeLessThan(1);
   });
 
   it('refuses bad scenario sizes', () => {
@@ -359,6 +427,35 @@ describe('scenario output', () => {
       expect(ctx.soaked).toBe(true);
     }
   });
+
+  it("REST_8H on 0.34.0+ is C16's firmware rule (crank end or a row above 13.2 V), not the ideal flag", () => {
+    const b = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 4 });
+    const s = makeScenario({ battery: b, vehicle: 'smart-alt', climate: OCTOBER_NORTH_TEXAS, days: 4, drivesPerDay: 4, seed: 4, firmware: '0.34.0' });
+    const tr = s.truth.cranks;
+    // A smart-alternator restart never sees ENGINE_RUNNING, but the previous crank's end still counts: no
+    // warm restart is stamped rested.
+    const restarts = tr.filter((c) => c.hSinceEngine < 8);
+    expect(restarts.length).toBeGreaterThan(0);
+    for (const c of restarts) expect(s.fixture.cranks.find((x) => x.seq === c.seq)!.flags & CFlag.REST_8H).toBe(0);
+    // Each stamp is 8 h or more after the previous crank's end (or the board's boot for the first).
+    tr.forEach((c, k) => {
+      const f = s.fixture.cranks.find((x) => x.seq === c.seq)!;
+      expect((f.flags & CFlag.REST_8H) !== 0).toBe(c.rest8hBoard);
+      if (k > 0 && c.rest8hBoard) expect(c.epochTrueS - tr[k - 1].epochTrueS).toBeGreaterThanOrEqual(8 * 3600);
+    });
+    expect(tr.some((c) => c.rest8hBoard)).toBe(true);
+    // On 'camry' the alternator is above 13.2 V, so the board's reference is the drive's end: the stamp
+    // agrees with the true time since the engine ran wherever that is clear of the 8 h line by a minute.
+    const cam = makeTwin733a(5, { days: 6 });
+    const camFw = makeScenario({
+      battery: makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 5 }), vehicle: 'camry', climate: OCTOBER_NORTH_TEXAS,
+      days: 6, drivesPerDay: 4, seed: 5, firmware: '0.34.0',
+    });
+    expect(cam.fixture.cranks.every((c) => (c.flags & CFlag.REST_8H) === 0)).toBe(true);   // 0.31.2 stamps nothing
+    for (const c of camFw.truth.cranks.filter((x) => Math.abs(x.hSinceEngine - 8) > 1 / 60 && x.epochTrueS > DEFAULT_START_S + 8 * 3600)) {
+      expect({ seq: c.seq, rest8h: c.rest8hBoard }).toEqual({ seq: c.seq, rest8h: c.hSinceEngine >= 8 });
+    }
+  });
 });
 
 /* ======================================================================== */
@@ -369,7 +466,7 @@ describe('faults: every plan 4.2 kind has an injector, and none edits the truth'
   const specs: FaultSpec[] = [
     { kind: 'TEMP_FROZEN', fromS: h(50) },
     { kind: 'TEMP_INVALID', atS: h(10) },
-    { kind: 'RAIL', atS: h(11) },
+    { kind: 'RAIL', atS: h(11), cranksFromS: h(0), cranksToS: h(24) },
     { kind: 'CLOCK_SHIFTED', fromS: h(20), toS: h(30) },
     { kind: 'BOOT_BURST', atS: h(12) },
     { kind: 'INTERLEAVED', fromS: h(40), toS: h(41), clockOffsetS: 7200 },
@@ -382,7 +479,7 @@ describe('faults: every plan 4.2 kind has an injector, and none edits the truth'
     { kind: 'EARLY_FW_ERA', toS: h(5) },
     { kind: 'CLOCK_UNRELIABLE', fromS: h(5), toS: h(6) },
     { kind: 'CALIBRATION_CHANGE', atS: h(36) },
-    { kind: 'CAPTURE_CHANGE', atS: h(48), rev: 4 },
+    { kind: 'CAPTURE_CHANGE', atS: h(48), rev: 4, firmware: '0.34.0', rStep: 0.04 },
   ];
   const clean = shortScenario(11);
   const dirty = shortScenario(11, specs);
@@ -419,6 +516,101 @@ describe('faults: every plan 4.2 kind has an injector, and none edits the truth'
     expect(copies.length).toBeGreaterThan(0);
     expect(copies.every(({ k }) => dirty.truth.samples.generated[k] === false && Number.isNaN(dirty.truth.samples.soc[k]))).toBe(true);
     expect(keptSamples(asFixture(dirty.fixture)).some((s) => s.dq & DQ_BITS.INTERLEAVED)).toBe(false);
+  });
+
+  it('RAIL: cranks in the window carry the real rail signature and the crank metrics drop them', () => {
+    const inWin = (c: { ctx: { epochTrueS: number } }) => c.ctx.epochTrueS >= h(0) && c.ctx.epochTrueS < h(24);
+    const rail = dirty.fixture.cranks.filter(inWin);
+    expect(rail.length).toBeGreaterThanOrEqual(2);
+    for (const c of rail) {
+      expect(c.ctx.railFault).toBe(true);
+      expect([c.row.i_at_vmin, c.row.i_max, c.iAtVmin, c.iMax]).toEqual([1200, 1200, 1200, 1200]);
+      expect(c.row.i_peak).toBeGreaterThanOrEqual(-0.461);
+      expect(c.row.i_peak).toBeLessThanOrEqual(-0.397);
+      expect(c.flags & CFlag.CURRENT_CLIPPED).toBe(CFlag.CURRENT_CLIPPED);
+      expect(c.row.r_int).toBeCloseTo((c.row.v_rest - c.row.v_min) / 1200, 6);
+      // The board's own endpoint estimate from the railed r_int (firmware Sampler.cpp). The real records,
+      // with no starter behind them (0.85 V dips), logged 7,596-8,586; a real start's ~4.5 V dip gives ~1,400.
+      expect(c.row.cca_est).toBe(Math.trunc((c.row.v_rest - 7.2) / (c.row.r_int as number)));
+      // The voltage channel does not rail: the dip is the battery's, so dV / |I| looks like a plausible R.
+      expect(M.appR(c as unknown as M.MetricCrank)).toBeGreaterThan(0.002);
+      expect(dirty.fixture.annotations.some((a) => a.kind === 'RAIL' && a.params?.crank_seq === c.seq)).toBe(true);
+    }
+    expect(dirty.fixture.cranks.filter((c) => !inWin(c)).every((c) => !c.ctx.railFault)).toBe(true);
+    // The metrics drop exactly the rail cranks; without the railFault exclusion they would count.
+    const all = dirty.fixture.cranks as unknown as M.MetricCrank[];
+    const unflagged = all.map((c) => ({ ...c, ctx: { ...c.ctx, railFault: false } }));
+    expect(M.crankCv(all).n).toBe(M.crankCv(unflagged).n - rail.filter((c) => c.tempC != null && !c.ctx.tempFrozen && (c.flags & CFlag.TEMP_VALID) !== 0).length);
+    const railPairs = (cs: readonly M.MetricCrank[]) => M.backToBack(cs).n;
+    expect(railPairs(all)).toBeLessThanOrEqual(railPairs(unflagged));
+    const railSeqs = new Set(rail.map((c) => c.seq));
+    expect(dirty.truth.faults.find((f) => f.spec.kind === 'RAIL')!.cranks.every((q) => railSeqs.has(q))).toBe(true);
+  });
+
+  it('CAPTURE_CHANGE: rev 4 needs 0.34.0+ firmware; the timeline and ctx split, REST_8H is the board rule, rStep scales R', () => {
+    const tl = dirty.fixture.header.firmware_timeline;
+    expect(tl).toEqual([{ from_s: t0, to_s: h(48), version: '0.31.2' }, { from_s: h(48), to_s: null, version: '0.34.0' }]);
+    const after = dirty.fixture.cranks.filter((c) => c.ctx.epochTrueS >= h(48));
+    const before = dirty.fixture.cranks.filter((c) => c.ctx.epochTrueS < h(48));
+    expect(after.length).toBeGreaterThan(0);
+    for (const c of after) {
+      const t = dirty.truth.cranks.find((x) => x.seq === c.seq)!;
+      const base = clean.fixture.cranks.find((x) => x.seq === c.seq)!;
+      expect(c.ctx.firmware).toBe('0.34.0');
+      expect(c.ctx.captureRev).toBe(4);
+      expect((c.flags & CFLAG_CAPTURE_REV_MASK) >> CFLAG_CAPTURE_REV_SHIFT).toBe(4);
+      expect((c.flags & CFlag.REST_8H) !== 0).toBe(t.rest8hBoard);
+      expect(c.row.v_rest - c.row.v_min).toBeCloseTo((base.row.v_rest - base.row.v_min) * 1.04, 5);
+      expect(c.row.cca_est).toBe(Math.trunc((c.row.v_rest - 7.2) / (c.row.r_int as number)));
+    }
+    for (const c of before) {
+      expect(c.ctx.firmware).toBe('0.31.2');
+      expect(c.flags & (CFLAG_CAPTURE_REV_MASK | CFlag.REST_8H)).toBe(0);
+    }
+    // Refusals: a rev-4 stamp on pre-0.34 firmware, a rev that firmware cannot have, a pre-0.34 rev on 0.34.
+    expect(() => shortScenario(11, [{ kind: 'CAPTURE_CHANGE', atS: h(48), rev: 4 }])).toThrow(/0\.34\.0\+/);
+    expect(() => shortScenario(11, [{ kind: 'CAPTURE_CHANGE', atS: h(48), rev: 4, firmware: '0.31.2' }])).toThrow(/cannot come from firmware/);
+    expect(() => shortScenario(11, [{ kind: 'CAPTURE_CHANGE', atS: h(48), rev: 3, firmware: '0.34.0' }])).toThrow(/cannot come from firmware/);
+    expect(() => shortScenario(11, [{ kind: 'CAPTURE_CHANGE', atS: h(48), rev: 4, firmware: '0.34.0', rStep: 0.9 }])).toThrow(/rStep/);
+    // rev < 4 without a firmware split: ctx.captureRev only, no flag bits (they do not exist before 0.34).
+    const r2 = shortScenario(11, [{ kind: 'CAPTURE_CHANGE', atS: h(48), rev: 2 }]);
+    for (const c of r2.fixture.cranks.filter((x) => x.ctx.epochTrueS >= h(48))) {
+      expect(c.ctx.captureRev).toBe(2);
+      expect(c.flags).toBe(clean.fixture.cranks.find((x) => x.seq === c.seq)!.flags);
+    }
+  });
+
+  it('CALIBRATION_CHANGE is a zero simulated at atS: the reads and the logged current agree', () => {
+    const z = dirty.truth.offsetZero!;
+    expect(z).not.toBeNull();
+    expect(z.atS).toBeGreaterThanOrEqual(h(36));
+    expect(z.atS - h(36)).toBeLessThanOrEqual(60);
+    expect(z.after).toMatchObject({ kind: 'zeroed', itc: false, slopeAPerC: dirty.truth.offset.slopeAPerC });
+    for (const c of dirty.fixture.calibration) {
+      if (c.read_at >= h(36)) expect(c).toMatchObject({ zeroed: true, zero_temp_c: logTemp(z.zeroTempC), zero_counts: 0 });
+      else expect(c).toMatchObject({ zeroed: false, zero_temp_c: null });
+    }
+    // The true offset: about -0.19 A at 25 °C before (the 733a fit, unzeroed), slope × (T − T0) + residual after.
+    const ts = dirty.fixture.samples.map((x) => x.epoch_s);
+    const offs = dirty.truth.samples.offsetA;
+    const tb = dirty.truth.samples.tBoardC;
+    const k0 = ts.findIndex((x) => x >= z.atS);
+    expect(Math.abs(offs[k0])).toBeLessThan(1e-9 + 0.0001);
+    for (let k = k0; k < ts.length; k++) {
+      if (!dirty.truth.samples.generated[k]) continue;
+      expect(Math.abs(offs[k] - z.after.slopeAPerC * (tb[k] - z.zeroTempC))).toBeLessThan(5 * dirty.truth.offset.residSdA);
+    }
+    const a = dirty.fixture.annotations.find((x) => x.kind === 'CALIBRATION_CHANGE')!;
+    expect(a.params).toEqual({ zero_temp_c: logTemp(z.zeroTempC), itc: 0 });
+    expect(clean.truth.offsetZero).toBeNull();
+    // Refusals: a zeroed scenario cannot be zeroed again; two zeros; a zero outside the period.
+    expect(() => makeTwin733a(11, { days: 3, offset: { kind: 'zeroed', fit: '733a', zeroTempC: 25, itc: false }, faults: [{ kind: 'CALIBRATION_CHANGE', atS: h(36) }] }))
+      .toThrow(/unzeroed/);
+    expect(() => shortScenario(11, [{ kind: 'CALIBRATION_CHANGE', atS: h(30) }, { kind: 'CALIBRATION_CHANGE', atS: h(40) }])).toThrow(/at most one/);
+    expect(() => shortScenario(11, [{ kind: 'CALIBRATION_CHANGE', atS: h(100) }])).toThrow(/outside the scenario period/);
+    // With itc, 20 % of the slope is left.
+    const itc = shortScenario(11, [{ kind: 'CALIBRATION_CHANGE', atS: h(36), itc: true }]);
+    expect(itc.truth.offsetZero!.after.slopeAPerC).toBeCloseTo(0.2 * itc.truth.offset.slopeAPerC, 12);
   });
 
   it('the truth of every generated row is unchanged by the faults', () => {
