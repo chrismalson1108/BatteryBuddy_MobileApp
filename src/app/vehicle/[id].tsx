@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markFrozenAnchors, markFrozenTemps } from '../../lib/tempHealth';
+import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor } from '../../lib/tempHealth';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { rinJumpFromFlags, tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
@@ -73,6 +73,7 @@ export default function VehicleScreen() {
   const [restSamples, setRestSamples] = useState<DB.SampleRow[]>([]);
   const [boardOcv, setBoardOcv] = useState<Awaited<ReturnType<typeof DB.listBoardOcv>>>([]);
   const [boardReads, setBoardReads] = useState<Awaited<ReturnType<typeof DB.listBoardOcvReads>>>([]);
+  const [tempInvalidAt, setTempInvalidAt] = useState<((epochS: number, tempC: number | null) => boolean) | null>(null);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -123,6 +124,9 @@ export default function VehicleScreen() {
     setRestSamples(await DB.listSamples(deviceId, Math.floor(Date.now() / 1000) - 86400));
     setBoardOcv(await DB.listBoardOcv(deviceId));
     setBoardReads(await DB.listBoardOcvReads(deviceId));
+    // Plan B1.6: a resting reading under a temperature annotation keeps its volts, loses its percentage.
+    const invalidAt = await tempInvalidAtFor(deviceId).catch(() => null);
+    setTempInvalidAt(() => invalidAt);
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
@@ -153,8 +157,8 @@ export default function VehicleScreen() {
   // Build 47: the reading that counts - the latest one off the battery once
   // it has sat 4 hours, else the board's 65-minute reading (restReadings.ts).
   const rests = useMemo(
-    () => buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads }),
-    [restSamples, boardOcv, ocv, boardReads],
+    () => buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: tempInvalidAt ?? undefined }),
+    [restSamples, boardOcv, ocv, boardReads, tempInvalidAt],
   );
   const newestRest = useMemo(() => latestBest(rests), [rests]);
   // ⚠️ THE HEADLINE AND THE CHARGE FALLBACK QUOTE A SETTLED READING (R2). In
@@ -245,11 +249,15 @@ export default function VehicleScreen() {
   const charge = chargeFigure({
     socState,
     reading: isLive && telemetry && telemetry.volts != null
-      ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC }
-      : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c } : null,
+      ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC, tempValid: summary?.tempValid !== false }
+      : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c, tempValid: summary?.tempValid !== false } : null,
+    // Plan B1.6: a reading at a temperature that was not measured gives no percentage.
     lastRest: settledRest
-      ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS }
-      : restedOcvForDisplay(ocv, nowS),
+      ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS, tempValid: settledRest.best.tempValid }
+      : (() => {
+        const r = restedOcvForDisplay(ocv, nowS);
+        return r ? { ...r, tempValid: !(tempInvalidAt?.(nowS - r.ageS, r.tempC) ?? false) } : null;
+      })(),
     chemistry: chem,
     nowS,
   });
@@ -784,14 +792,14 @@ export default function VehicleScreen() {
                     100-200 mV high and the curve calls it 100 %. */}
                 {(() => {
                   const settling = shownRest.best.kind === 'settling';
-                  const implied = chemOk && !settling ? impliedSocPct(shownRest.best.volts, chem, shownRest.best.tempC) : null;
+                  const implied = chemOk && !settling ? impliedSocPct(shownRest.best.volts, chem, shownRest.best.tempC, shownRest.best.tempValid) : null;
                   return (
                     <Stat
                       label="Implies"
                       value={implied != null ? implied.toString() : '—'}
                       unit={implied != null ? '%' : undefined}
                       hint={settling ? 'not yet - it reads high until it settles'
-                        : implied == null ? 'chemistry unknown'
+                        : implied == null ? (chemOk ? shownRest.best.pctWithheld ?? 'temperature not measured' : 'chemistry unknown')
                         : shownRest.best.kind === 'direct' && !settledFully(shownRest.best)
                           ? 'charge from voltage (BCI curve) - may read high under 12 h'
                           : 'charge, from voltage alone (BCI curve)'}

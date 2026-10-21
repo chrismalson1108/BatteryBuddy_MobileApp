@@ -14,6 +14,7 @@
 
 import {
   CFlag,
+  CHARGING_VOLTS,
   Chemistry,
   TFlag,
   WAVEFORM_POINTS,
@@ -26,8 +27,18 @@ import {
   type Telemetry,
   type WaveformPoint,
 } from './contract';
-import { CHARGING_VOLTAGE, crankDemandFactor, ocvFromSoc, socFromOcv } from '../domain/chemistry';
+import { crankDemandFactor, ocvFromSoc, socFromOcv } from '../domain/chemistry';
 import { expectedNewResistance } from '../domain/estimation';
+
+/**
+ * The simulator's CHARGING flag for a terminal voltage: strictly above the
+ * board's own CHARGING_VOLTS (13.2 V), as the firmware's Unknown-state
+ * fallback is (contract.ts telemetryFlagsForCarState). It used chemistry.ts's
+ * separate 13.3 V CHARGING_VOLTAGE, which is gone (plan B1.6).
+ */
+export function simChargingFlag(volts: number): number {
+  return volts > CHARGING_VOLTS ? TFlag.CHARGING : 0;
+}
 
 export type SimScenario =
   | 'healthy'
@@ -247,7 +258,7 @@ export class SimEngine {
         amps = Math.min(this.capacityAh * 0.4, accept) * (1 - 0.85 * Math.max(0, this.soc - 0.8) / 0.2);
         amps = Math.max(-5, amps) + this.noise(0.05);
         volts = Math.min(this.profile.alternatorV, this.terminalVolts(amps)) + this.noise(0.02);
-        if (volts > CHARGING_VOLTAGE) flags |= TFlag.CHARGING;
+        flags |= simChargingFlag(volts);
         flags |= TFlag.ENGINE_RUNNING;
         this.restSeconds = 0;
         if (this.runT >= this.runDuration) { this.mode = 'parked'; this.restSeconds = 0; }

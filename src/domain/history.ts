@@ -20,7 +20,8 @@
  * ⚠️ THE COUNT IS AN ESTIMATE BETWEEN RE-ANCHORS, AND THOSE CAN BE DAYS APART.
  * The firmware re-anchors its count whenever it PUBLISHES a resting reading
  * (main.cpp: setSoc on every OCV-method change). On a car that wakes itself
- * it rarely does: on Lukesmobile the count ran 91.7 h without one, and 12-hour
+ * (733a wakes at about +0.5, +5.0, +7.0 and +9.5 h after key-off, and each
+ * wake of 0.5 A or more restarts the board's rest clock) it rarely does: on Lukesmobile the count ran 91.7 h without one, and 12-hour
  * readings then corrected it by -14.1 to +7.6 points (data review 2026-10-20
  * 2.1). So the line carries a band that widens with the time since the last
  * re-anchor the phone knows of, sized from the current-channel offset - and
@@ -31,8 +32,14 @@
  * h (2026-10-20 3.3), so dots are drawn two ways: filled at 12 h or more,
  * hollow at 4-12 h.
  *
+ * ⚠️ A READING WHOSE TEMPERATURE WAS NOT MEASURED IS NOT DRAWN AT ALL (plan
+ * B1.6, D6). It used to be a hollow dot converted at an assumed 25 C - the
+ * 10-19 12-hour reading on 733a, taken while its sensor was stuck at
+ * 19.625 C, among them. Now it gets no dot, and the caption counts it.
+ *
  * Pure; __tests__/history.test.ts.
  */
+import { isChemistry } from './chemistry';
 import { currentCaveat, isZeroed } from './currentCaveat';
 import { CURRENT_OFFSET_WORST_CASE_A } from './parasitic';
 import { TRUE_REST_S } from './restClock';
@@ -103,10 +110,13 @@ export interface SocHistory {
   counted: { t: number; v: number; lo?: number; hi?: number }[];
   /**
    * Resting readings (4 h+) on the chemistry curve, percent; `settled` at 12 h
-   * or more. `frozen`: taken at a stuck temperature - converted at 25 C, never
-   * with the stuck value, and never drawn as settled.
+   * or more. Only readings at a MEASURED temperature: one whose temperature
+   * is missing, stuck (tempFrozen) or annotated has no dot (notPlotted).
+   * `frozen` is never set any more; it stays optional for old callers.
    */
   rested: { t: number; v: number; volts: number; settled: boolean; frozen?: boolean }[];
+  /** Resting readings in the window left out because their temperature was not measured (B1.6). */
+  notPlotted?: number;
   /** The longest stretch, in hours, the count ran without a re-anchor the phone knows of; null without one. */
   longestUnanchoredH: number | null;
 }
@@ -165,18 +175,26 @@ export function socHistory(a: {
 
   const seen = new Set<number>();
   const rested: SocHistory['rested'] = [];
+  const unmeasured = new Set<number>();
+  const chemOk = isChemistry(a.chemistry);
   for (const x of a.anchors) {
     if (!(x.epochS >= a.sinceS) || !Number.isFinite(x.volts) || seen.has(x.epochS)) continue;
-    const pct = impliedSocPct(x.volts, a.chemistry, x.tempFrozen ? null : x.tempC ?? null);
-    if (pct == null) continue;
+    const pct = impliedSocPct(x.volts, a.chemistry, x.tempC ?? null, !x.tempFrozen);
+    if (pct == null) {
+      // An unknown chemistry has no curve for any reading; only a known one
+      // can say the TEMPERATURE was the reason.
+      if (chemOk) unmeasured.add(x.epochS);
+      continue;
+    }
     seen.add(x.epochS);
-    rested.push({
-      t: x.epochS, v: pct, volts: x.volts, settled: !x.tempFrozen && (x.restedS ?? 0) >= TRUE_REST_S,
-      ...(x.tempFrozen ? { frozen: true } : {}),
-    });
+    rested.push({ t: x.epochS, v: pct, volts: x.volts, settled: (x.restedS ?? 0) >= TRUE_REST_S });
   }
+  for (const t of seen) unmeasured.delete(t);
   rested.sort((x, y) => x.t - y.t);
-  return { counted, rested, longestUnanchoredH: longest == null ? null : Math.round(longest) };
+  return {
+    counted, rested, longestUnanchoredH: longest == null ? null : Math.round(longest),
+    ...(unmeasured.size ? { notPlotted: unmeasured.size } : {}),
+  };
 }
 
 /* ------------------------------------------------------------ captions */
@@ -209,19 +227,21 @@ export function socHistoryCaption(h: SocHistory, zeroed: number | boolean | null
     parts.push('The monitor logged no charge count in this window - it counts only once a resting reading has anchored it.');
   }
   const filled = h.rested.filter((r) => r.settled).length;
-  const frozen = h.rested.filter((r) => r.frozen).length;
-  const hollow = h.rested.length - filled - frozen;
+  const hollow = h.rested.length - filled;
+  const left = h.notPlotted ?? 0;
   if (h.rested.length) {
     parts.push([
       filled ? `Filled dots: ${filled} resting reading${filled === 1 ? '' : 's'} 12 h or more after the engine stopped - the best measure of charge here.` : '',
       hollow ? `Hollow dots: ${hollow} at 4-12 h, which still read high.` : '',
-      frozen ? `${frozen} ${frozen === 1 ? 'reading was' : 'readings were'} taken while the monitor's temperature was stuck: drawn hollow and converted at an assumed 25 °C, so treat ${frozen === 1 ? 'it' : 'them'} as approximate.` : '',
-      frozen
-        ? 'Every other dot is on the chemistry curve at its own temperature. Where the line and those dots disagree, trust the dots.'
-        : 'Each is on the chemistry curve at its own temperature. Where the line and the dots disagree, trust the dots.',
+      'Each is on the chemistry curve at its own temperature. Where the line and the dots disagree, trust the dots.',
     ].filter(Boolean).join(' '));
-  } else {
+  } else if (!left) {
     parts.push('No resting reading (4 h or more after the engine stopped) in this window to check the count against.');
+  }
+  // ⚠️ COUNTED, NOT DRAWN (plan B1.6): a reading at a temperature nobody
+  // measured would be a dot converted at an assumed 25 °C.
+  if (left) {
+    parts.push(`${left} resting reading${left === 1 ? '' : 's'} not plotted: ${left === 1 ? 'its' : 'their'} temperature was not measured.`);
   }
   // The band sentence already says what the unzeroed channel does; the
   // generic caveat's "up to 200 mA" would contradict "can be larger".

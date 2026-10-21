@@ -23,6 +23,7 @@
  * Pure; __tests__/frozenTemp.test.ts. The log is read by lib/tempHealth.ts.
  */
 import { CHARGING_VOLTS } from '../device/contract';
+import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
 
 /** A run must last at least this long to count as frozen. */
 export const FROZEN_RUN_MIN_S = 2 * 3600;
@@ -96,4 +97,184 @@ export function frozenHoursAround(hours: TempHour[], atS: number, tempC: number)
   const span = xs[hi].hour_s + 3600 - xs[lo].hour_s;
   const engine = xs.slice(lo, hi + 1).some((h) => h.v_max >= CHARGING_VOLTS);
   return span >= FROZEN_RUN_MIN_S && engine ? { fromS: xs[lo].hour_s, toS: xs[hi].hour_s + 3600, tempC, engineS: 3600 } : null;
+}
+
+/* ------------------------------------------------------------------ *
+ * B1.6 TEMPV: the parked rule, runs as intervals, and one validity test
+ * ------------------------------------------------------------------ */
+
+/**
+ * A run of one logged temperature this long, in ANY engine state, is a stuck
+ * sensor: the firmware's own rule, tempstuck::kAnyStuckMs = 3 h (firmware
+ * src/TempStuck.h, `d.runMs > kAnyStuckMs`, strictly longer). About 11 times
+ * the longest natural constant run on 733a before the freeze (16 min).
+ *
+ * ⚠️ WHY A SECOND RULE. The engine rule above needs 10 minutes of the engine
+ * running INSIDE the run, so a sensor that froze during the current rest is
+ * invisible until the next drive - and a 12-hour resting reading taken in
+ * that rest would be converted with the stuck value. A garage-parked car whose
+ * working sensor really holds one LSB for more than 3 h gets volts with no
+ * percentage: a false refusal, the safe direction.
+ */
+export const FROZEN_PARKED_RUN_S = 10800;
+
+/** Which rule a run qualified under. 'engine' wins when both do (it is the older, field-proven rule). */
+export type FrozenRule = 'engine' | 'parked';
+
+export interface FrozenInterval extends FrozenRun {
+  rule: FrozenRule;
+  /** The run reaches the newest row with a temperature: it may still be going on (to_s null in an annotation). */
+  open: boolean;
+}
+
+const finiteTemp = (r: TempRow) => r.temp_c != null && Number.isFinite(r.temp_c) && Number.isFinite(r.epoch_s);
+
+function engineSecondsIn(xs: TempRow[], lo: number, hi: number): number {
+  // The same arithmetic as frozenRunAround: the gaps that follow a
+  // charging-voltage row, each at most five minutes.
+  let engineS = 0;
+  for (let k = lo; k < hi; k++) {
+    if (xs[k].volts >= CHARGING_VOLTS) engineS += Math.min(xs[k + 1].epoch_s - xs[k].epoch_s, 5 * 60);
+  }
+  return engineS;
+}
+
+function ruleOf(spanS: number, engineS: number): FrozenRule | null {
+  if (spanS >= FROZEN_RUN_MIN_S && engineS >= FROZEN_ENGINE_MIN_S) return 'engine';
+  if (spanS > FROZEN_PARKED_RUN_S) return 'parked';
+  return null;
+}
+
+/**
+ * The run of one logged temperature (± SAME_TEMP_C of the row nearest `atS`)
+ * around `atS`, if it lasts longer than FROZEN_PARKED_RUN_S, in any engine
+ * state; null otherwise. Rows with no temperature are skipped, not
+ * run-breakers, as in frozenRunAround.
+ */
+export function parkedRunAround(rows: TempRow[], atS: number): FrozenRun | null {
+  if (!Number.isFinite(atS)) return null;
+  const xs = rows.filter(finiteTemp).sort((a, b) => a.epoch_s - b.epoch_s);
+  if (!xs.length) return null;
+  let i = 0;
+  for (let k = 1; k < xs.length; k++) if (Math.abs(xs[k].epoch_s - atS) < Math.abs(xs[i].epoch_s - atS)) i = k;
+  const tempC = xs[i].temp_c!;
+  const same = (r: TempRow) => Math.abs(r.temp_c! - tempC) <= SAME_TEMP_C;
+  let lo = i;
+  let hi = i;
+  while (lo > 0 && same(xs[lo - 1])) lo--;
+  while (hi < xs.length - 1 && same(xs[hi + 1])) hi++;
+  const fromS = xs[lo].epoch_s;
+  const toS = xs[hi].epoch_s;
+  return toS - fromS > FROZEN_PARKED_RUN_S ? { fromS, toS, tempC, engineS: engineSecondsIn(xs, lo, hi) } : null;
+}
+
+/**
+ * Every run of one logged temperature that qualifies under the engine rule
+ * (FROZEN_RUN_MIN_S with FROZEN_ENGINE_MIN_S of the engine inside, unchanged)
+ * or the parked rule (longer than FROZEN_PARKED_RUN_S), oldest first.
+ *
+ * A run is the longest stretch of rows within SAME_TEMP_C of its FIRST row;
+ * rows with no temperature neither break nor extend it. `open` when the run
+ * reaches the newest row with a temperature: only a later row that MOVED can
+ * close it - never a hole, never the clock (the detector's rule, lib/dq).
+ */
+export function frozenRuns(rows: readonly TempRow[]): FrozenInterval[] {
+  const xs = rows.filter(finiteTemp).sort((a, b) => a.epoch_s - b.epoch_s);
+  const out: FrozenInterval[] = [];
+  let lo = 0;
+  while (lo < xs.length) {
+    const tempC = xs[lo].temp_c!;
+    let hi = lo;
+    while (hi < xs.length - 1 && Math.abs(xs[hi + 1].temp_c! - tempC) <= SAME_TEMP_C) hi++;
+    const fromS = xs[lo].epoch_s;
+    const toS = xs[hi].epoch_s;
+    const engineS = engineSecondsIn(xs, lo, hi);
+    const rule = ruleOf(toS - fromS, engineS);
+    if (rule) out.push({ fromS, toS, tempC, engineS, rule, open: hi === xs.length - 1 });
+    lo = hi + 1;
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ *
+ * Is this temperature a measurement? (OCV-4, D6: never assume 25 °C)
+ * ------------------------------------------------------------------ */
+
+/**
+ * The temperature-purpose annotation kinds a crank or reading is refused on
+ * (plan B1.6: markFrozenTemps reads these four). ocvTempValid is stricter: it
+ * refuses on ANY annotation whose policy excludes 'temperature' (dataQuality
+ * DQ_POLICY - which also covers BOOT_BURST, INTERLEAVED and BENCH).
+ */
+export const TEMP_FAULT_KINDS: readonly DqKind[] = ['TEMP_FROZEN', 'TEMP_STUCK_REPORTED', 'TEMP_INVALID', 'TEMP_ABSENT'];
+
+/**
+ * Why a temperature is not a measurement.
+ * - 'none': there is no temperature (null, NaN, ±Infinity);
+ * - 'stuck-flag': the board itself says the sensor is stuck (RawFlag.TEMP_STUCK, 0.33.0+);
+ * - 'frozen-engine' / 'frozen-parked': the log shows one value for a run that
+ *   qualifies under frozenRuns' engine or parked rule;
+ * - 'annotation': a live data-quality annotation excluding 'temperature' covers the moment.
+ * null means valid.
+ */
+export type TempInvalidReason = 'none' | 'stuck-flag' | 'frozen-engine' | 'frozen-parked' | 'annotation';
+
+export interface TempValidity { valid: boolean; reason: TempInvalidReason | null }
+
+/** Annotations that exclude 'temperature' at `atS` (live, of this device when one is named). */
+function annotatedAt(anns: readonly DqAnnotation[] | undefined, atS: number, deviceId?: string): boolean {
+  if (!anns?.length || !Number.isFinite(atS)) return false;
+  return anns.some((a) => a.retracted_at == null && (deviceId == null || a.device_id === deviceId)
+    && isDqKind(a.kind) && DQ_POLICY[a.kind].purposes.includes('temperature')
+    && a.from_s <= atS && (a.to_s == null || a.to_s >= atS));
+}
+
+/**
+ * May the temperature `tempC`, logged at `atS`, correct an OCV (or anything
+ * else temperature-normalised)? Invalid when:
+ *  - it is null or not finite;
+ *  - `tempStuck` is true (the board's own RawFlag.TEMP_STUCK);
+ *  - `rows` (the log around atS) holds a qualifying frozen run, engine or
+ *    parked, that covers atS at this temperature;
+ *  - a live annotation excluding 'temperature' covers atS.
+ *
+ * ⚠️ NOTHING HERE SUBSTITUTES 25 °C. An invalid temperature yields a refusal
+ * and the caller withholds the percentage; the volts are still shown.
+ */
+export function ocvTempValid(a: {
+  tempC: number | null | undefined;
+  atS: number;
+  rows?: readonly TempRow[] | null;
+  tempStuck?: boolean | null;
+  annotations?: readonly DqAnnotation[] | null;
+  deviceId?: string;
+  /** frozenRuns(rows), when the caller has already computed it for many readings. */
+  runs?: readonly FrozenInterval[] | null;
+}): TempValidity {
+  if (a.tempC == null || !Number.isFinite(a.tempC)) return { valid: false, reason: 'none' };
+  if (a.tempStuck === true) return { valid: false, reason: 'stuck-flag' };
+  const runs = a.runs ?? (a.rows?.length ? frozenRuns(a.rows) : []);
+  for (const r of runs) {
+    if (Math.abs(r.tempC - a.tempC) > SAME_TEMP_C) continue;
+    if (a.atS >= r.fromS && (r.open || a.atS <= r.toS)) {
+      return { valid: false, reason: r.rule === 'engine' ? 'frozen-engine' : 'frozen-parked' };
+    }
+  }
+  if (annotatedAt(a.annotations ?? undefined, a.atS, a.deviceId)) return { valid: false, reason: 'annotation' };
+  return { valid: true, reason: null };
+}
+
+/**
+ * Each row with `tempValid`: false when its temperature is missing, inside a
+ * qualifying frozen run (either rule), or under a live annotation excluding
+ * 'temperature'. Rows are never dropped.
+ */
+export function markRowValidity<T extends TempRow>(
+  rows: readonly T[], anns: readonly DqAnnotation[] = [], deviceId?: string,
+): (T & { tempValid: boolean })[] {
+  const runs = frozenRuns(rows);
+  return rows.map((r) => ({
+    ...r,
+    tempValid: ocvTempValid({ tempC: r.temp_c, atS: r.epoch_s, runs, annotations: anns, deviceId }).valid,
+  }));
 }

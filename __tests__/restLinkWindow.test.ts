@@ -68,7 +68,7 @@ describe('settlingLine', () => {
     id: String(T0), startS: T0, engineOff: true, endedByEngine: false, ongoing: true, lastLogS: T0 + 2.1 * 3600,
     hasLog: true, rows: [], loads: [], readings65: [], direct: [], best: null, check: null, notes: [], ...over,
   });
-  const best: Best = { volts: 12.734, tempC: 25, atS: T0 + 2.1 * 3600, kind: 'settling', label: '', restedS: 2.1 * 3600, fromLog: true };
+  const best: Best = { volts: 12.734, tempC: 25, atS: T0 + 2.1 * 3600, kind: 'settling', label: '', restedS: 2.1 * 3600, fromLog: true, tempValid: true, pctWithheld: null };
 
   it('an ongoing rest: parked time counts from now, the reading keeps its own age', () => {
     const line = settlingLine(rest({}), best, T0 + 5 * 3600);

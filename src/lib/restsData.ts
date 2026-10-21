@@ -8,6 +8,7 @@
  */
 import * as DB from '../db';
 import { buildRests, type Rest } from '../domain/restReadings';
+import { tempInvalidAtFor } from './tempHealth';
 
 /**
  * @param sinceEpoch how far back to read the LOG (0 = every raw sample kept,
@@ -19,5 +20,8 @@ export async function loadRests(deviceId: string, sinceEpoch = 0): Promise<Rest[
   const board = await DB.listBoardOcv(deviceId);
   const stored = await DB.listOcv(deviceId, 0, 2000);
   const reads = await DB.listBoardOcvReads(deviceId);
-  return buildRests({ log, board, stored, reads });
+  // A reading at a temperature the annotations say was not measured keeps its
+  // volts and loses its percentage (plan B1.6; Best.tempValid / pctWithheld).
+  const tempInvalidAt = await tempInvalidAtFor(deviceId).catch(() => undefined);
+  return buildRests({ log, board, stored, reads, tempInvalidAt });
 }

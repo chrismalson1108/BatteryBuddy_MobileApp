@@ -8,6 +8,7 @@ import type { Chemistry } from '../device/contract';
 import * as DB from '../db';
 import { restedOcvForDisplay, seedSocFromOcv, type SocState } from '../domain/estimation';
 import { buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
+import { tempInvalidAtFor } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
 
 export interface VehicleChargeArgs {
@@ -53,12 +54,19 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // the hours after a drive the newest rest has not (latestSettledBest).
   let picked: Best | null = null;
   let settledPick: Best | null = null;
+  // ⚠️ A READING AT A TEMPERATURE NOBODY MEASURED SEEDS NOTHING AND QUOTES NO
+  // PERCENTAGE (plan B1.6, D6): Best.tempValid follows the phone's temperature
+  // annotations, and an invalid one travels on as a null temperature, which
+  // seedSocFromOcv and chargeFigure both refuse.
+  let tempInvalidAt: ((epochS: number, tempC: number | null) => boolean) | undefined;
+  try { tempInvalidAt = await tempInvalidAtFor(device.device_id); } catch { tempInvalidAt = undefined; }
   try {
     const rests = buildRests({
       log: await DB.listSamples(device.device_id, nowS - 26 * 3600),
       board: await DB.listBoardOcv(device.device_id),
       stored: ocv,
       reads: await DB.listBoardOcvReads(device.device_id),
+      tempInvalidAt,
     });
     picked = latestBest(rests)?.best ?? null;
     settledPick = latestSettledBest(rests)?.best ?? null;
@@ -82,7 +90,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // labelled tiers via lastRest below, rather than anchored outright.
     socState = picked && picked.kind === 'direct' && picked.restedS != null
       ? seedSocFromOcv(
-          { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempC, rested_s: picked.restedS },
+          { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
           chem, nowS,
         )
       : null;
@@ -94,8 +102,10 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // as "100%, last rest" from surface charge. The stored rows answer
     // when the log has no settled rest at all.
     const rested = settledPick ? null : restedOcvForDisplay(ocv, nowS);
-    lastRest = settledPick ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempC }
-      : rested ? { epochS: nowS - rested.ageS, volts: rested.volts, tempC: rested.tempC } : null;
+    const restedAt = rested ? nowS - rested.ageS : 0;
+    const restedTempOk = rested != null && !(tempInvalidAt?.(restedAt, rested.tempC) ?? false);
+    lastRest = settledPick ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null }
+      : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null } : null;
   }
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.

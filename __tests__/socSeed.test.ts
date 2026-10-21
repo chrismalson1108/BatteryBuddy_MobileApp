@@ -54,7 +54,7 @@ describe('seeding from a rested OCV the device actually measured', () => {
 
 describe('anchoring is earned, never assumed', () => {
   const step = (s: any, over: any = {}) => stepSoc(s, {
-    volts: 12.78, amps: 0, tempC: 25, dtSeconds: 10, chemistry: Chemistry.Flooded,
+    volts: 12.78, amps: 0, tempC: 25, tempValid: true, dtSeconds: 10, chemistry: Chemistry.Flooded,
     capacityAh: 50, engineRunning: false, charging: false, ...over,
   } as any);
 
