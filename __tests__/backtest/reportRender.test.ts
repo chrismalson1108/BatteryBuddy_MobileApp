@@ -30,7 +30,16 @@ jest.mock('fs', () => {
 const RENDER = path.join(REPO_ROOT, 'scripts', 'backtest', 'render-report.mjs');
 const RECORD = path.join(REPO_ROOT, 'scripts', 'backtest', 'record-baseline.mjs');
 const node = (args: string[], cwd = REPO_ROOT) => spawnSync(process.execPath, args, { cwd, encoding: 'utf8' });
-const tmp = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+/**
+ * B5.3 (B2.5's note): every temp directory this suite makes is removed after it, so repeated runs do not leave
+ * them in the OS temp directory. fs.rmSync is not one of the wrapped writers above, so removing them records
+ * nothing in mockFsWrites.
+ */
+const TMP_DIRS: string[] = [];
+const tmp = (p: string) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); TMP_DIRS.push(d); return d; };
+afterAll(() => {
+  for (const d of TMP_DIRS.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+});
 
 const M = (o: Record<string, unknown>) => JSON.stringify({
   type: 'metric', algorithm: 'ocv', unit: 'mV', direction: 'lower-is-better', baselineKey: o.id, n: 13, ci: null,

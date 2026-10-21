@@ -28,10 +28,10 @@ import { Chemistry } from '../src/device/contract';
 import {
   B16_SEAM_ACTIVE, BATTERY_TAU_S, LAG_MAX_HOLD_S, LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION,
   LAG_TEMP_LABEL, LAG_TIME_REFUSAL_KINDS, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS, PROBE_MIN_PAIRS, SETTLED_GAP_C, checkAgainstReferences,
-  lagFromSeries, lagTempAt, lagTempDetail, lagTempSeries, rowTempValidity, thermallySettled, type CaseReading, type LagRow,
+  lagFromSeries, lagTempAt, lagTempDetail, lagTempSeries, rowTempValidity, shiftWindowOf, thermallySettled, type CaseReading, type LagRow,
 } from '../src/domain/batteryTemp';
 import {
-  KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, knownAnnotationRow, knownContinuationRow, type DqAnnotation, type DqKind,
+  KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, knownAnnotationRow, knownContinuationRow, trueEpoch, type DqAnnotation, type DqKind,
 } from '../src/domain/dataQuality';
 import * as frozenTemp from '../src/domain/frozenTemp';
 import { fixtureNames, keptSamples, loadFixture } from '../test-support/backtest/load';
@@ -278,6 +278,33 @@ describe('refusals: a temperature the validity layer refuses is never fed in, ne
     expect(lagTempAt(rows, from + H, [ann('CLOCK_SHIFTED', from, to, { device_id: 'ffffffffffff' })], { deviceId: DEV })).toBe(lagTempAt(rows, from + H));
   });
 
+  it('B5.3: nested CLOCK_SHIFTED windows - the latest-starting window containing a row decides, as trueEpoch does', () => {
+    // The B3.5 review's gap: the first (outer) window was taken, so the inner window's edges, where the clock jumped
+    // by the inner offset, were stepped across. Now each inner edge restarts the segment as well (a tightening).
+    expect(shiftWindowOf([[0, 100], [40, 60]], 50)).toBe(1);
+    expect(shiftWindowOf([[0, 100], [40, 60]], 70)).toBe(0);
+    expect(shiftWindowOf([[0, 100], [40, 60]], 101)).toBe(-1);
+    const outerFrom = T0 + 2 * H;
+    const innerFrom = T0 + 8 * H;
+    const innerTo = T0 + 20 * H;
+    const nested = [
+      ann('CLOCK_SHIFTED', outerFrom, T0 + 29 * H, { params: { offset_s: 120 } }),
+      ann('CLOCK_SHIFTED', innerFrom, innerTo, { params: { offset_s: 261 } }),
+    ];
+    // trueEpoch agrees about which window a row inside the inner one belongs to.
+    expect(trueEpoch(nested, DEV, innerFrom + H)).toBe(innerFrom + H + 261);
+    expect(trueEpoch(nested, DEV, innerTo + H)).toBe(innerTo + H + 120);
+    // Inside the inner window: a fresh segment from its first row (was: the outer window's, from outerFrom).
+    const inside = lagTempDetail(rows, innerFrom + LAG_MIN_HISTORY_S, nested);
+    expect(inside.refusal).toBeNull();
+    if (inside.refusal == null) expect(inside.segmentStartS).toBe(innerFrom);
+    expect(lagTempDetail(rows, innerFrom + H, nested).refusal).toBe('history');
+    // Past the inner window, back in the outer one: restarted again at the first row after innerTo.
+    const after = lagTempDetail(rows, innerTo + 60 + LAG_MIN_HISTORY_S, nested);
+    expect(after.refusal).toBeNull();
+    if (after.refusal == null) expect(after.segmentStartS).toBe(innerTo + 60);
+  });
+
   it('one refused row (a TEMP_INVALID spike) is enough to restart', () => {
     const spikeAt = T0 + 9 * H;
     const spiky = rows.map((r) => (r.epoch_s === spikeAt ? { ...r, temp_c: 41.25 } : r));
@@ -291,6 +318,10 @@ describe('refusals: a temperature the validity layer refuses is never fed in, ne
   it('a run of missing reads under TEMP_ABSENT refuses (a gap is not bridged when the layer says so)', () => {
     const holed = rows.map((r) => (r.epoch_s >= frozenFrom && r.epoch_s <= frozenTo ? { ...r, temp_c: null } : r));
     expect(lagTempDetail(holed, frozenTo + H).refusal).toBeNull();          // lone nulls only: skipped
+    // B5.3 (the B3.5 review's test gap): with no TEMP_ABSENT, a moment 2 h into the missing reads is still refused,
+    // by the stale rule (the newest fed row is more than LAG_MAX_HOLD_S old), never answered from the held state.
+    expect(lagTempDetail(holed, frozenFrom + 2 * H)).toEqual({ tempC: null, refusal: 'stale' });
+    expect(lagTempDetail(holed, frozenFrom - 60 + LAG_MAX_HOLD_S).refusal).toBeNull();  // the hold's edge: still held
     const anns = [ann('TEMP_ABSENT', frozenFrom, frozenTo)];
     expect(lagTempDetail(holed, frozenTo + H, anns).refusal).toBe('history');
     expect(lagTempDetail(holed, frozenTo, anns).refusal).toBe('excluded');

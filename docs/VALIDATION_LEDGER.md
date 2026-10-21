@@ -236,8 +236,9 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 - **Metrics:** `ocv.projectionRms`, `ocv.cdrMethodErrorMax`, `ocv.fitMethodErrorMax`, `ocv.falconSettlingCoverage`
 - **Evidence:** one wake schedule (+0.5 / +5 / +7 / +9.5 h, 733a's 2015 Camry). Projection 8.70 mV RMS, CI 5.83-11.28,
   n 10 (in-sample). CDR worst +130.3 mV, n 3; fits worst 205.5 mV, n 10 (in-sample). The Falcon's settling check
-  covers 14 of 14 (labelled evidence, cross-board, in the harness; its clock is unreliable and B2.1 calls it
-  qualitative, a relabel left to B5.3).
+  covers 14 of 14: a qualitative check, not evidence (its clock is unreliable). B5.3 relabelled it in the harness
+  ("qualitative check (cross-board, not evidence)"); baseline.json keeps the old "evidence (cross-board)" label
+  until a re-record Chris accepts.
 - **Pinned by:** `__tests__/backtest/ocv.backtest.test.ts`
 - **Validated box:** 733a only.
 - **Needs:** 10 or more primary rests on another vehicle.

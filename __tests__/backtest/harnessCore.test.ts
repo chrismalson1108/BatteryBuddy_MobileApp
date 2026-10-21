@@ -185,6 +185,9 @@ describe('registry: every metric is labelled, unique and never asserted on noise
     expect(labelOf({ inSample: false, evidence: 'time-ordered' })).toBe('evidence (time-ordered)');
     expect(labelOf({ inSample: false, evidence: 'cross-board' })).toBe('evidence (cross-board)');
     expect(labelOf({ inSample: false, evidence: 'synthetic' })).toBe('synthetic, model-conditional');
+    // B5.3: a qualitative cross-board check says it is not evidence.
+    expect(labelOf({ inSample: false, evidence: 'qualitative' })).toBe('qualitative check (cross-board, not evidence)');
+    expect(labelOf({ inSample: false, evidence: 'qualitative' })).not.toMatch(/^evidence/);
   });
 
   it('refuses an unlabelled out-of-sample metric, a mixed label, a bad id and a duplicate', () => {

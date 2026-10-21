@@ -207,10 +207,18 @@ function clockShiftWindows(anns: readonly DqAnnotation[], deviceId?: string): [n
     .sort((x, y) => x[0] - y[0]);
 }
 
-/** Index of the first CLOCK_SHIFTED window containing t, or -1 (outside every window). */
-function shiftWindowOf(ws: readonly [number, number][], t: number): number {
-  for (let i = 0; i < ws.length; i++) if (t >= ws[i][0] && t <= ws[i][1]) return i;
-  return -1;
+/**
+ * Index of the LATEST-STARTING CLOCK_SHIFTED window containing t, or -1 (outside every window). The windows are
+ * sorted by start, so that is the last one containing t. ⚠️ NESTED WINDOWS (B5.3, from the B3.5 review): a window
+ * inside another carries its own offset, and dataQuality.trueEpoch reads a moment through the latest-starting
+ * window that contains it. Taking the first (outer) window here kept the filter running across the inner window's
+ * edges, where the clock jumped; now each inner edge restarts the segment too (a tightening: more restarts, never
+ * fewer).
+ */
+export function shiftWindowOf(ws: readonly [number, number][], t: number): number {
+  let k = -1;
+  for (let i = 0; i < ws.length; i++) if (t >= ws[i][0] && t <= ws[i][1]) k = i;
+  return k;
 }
 
 function inExclusions(ex: readonly [number, number][], t: number): boolean {

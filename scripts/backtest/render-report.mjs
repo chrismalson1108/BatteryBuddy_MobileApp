@@ -162,7 +162,8 @@ export function renderHtml(rep) {
     parts.push(`<h3>${esc(g.algorithm)}</h3>`);
     parts.push(table(['Id', 'Label', 'Value', '95 % interval', 'Unit', 'n', 'Status', 'Threshold', 'Note'],
       g.rows.map((m) => {
-        const cls = m.inSample ? 'pin' : m.evidence === 'synthetic' ? 'syn' : 'ev';
+        // A qualitative check is styled as a pin: it is not evidence and may not be quoted as accuracy (B5.3).
+        const cls = m.inSample || m.evidence === 'qualitative' ? 'pin' : m.evidence === 'synthetic' ? 'syn' : 'ev';
         const thr = m.threshold ? `${esc(m.threshold.op)} ${fmt(m.threshold.value)}${m.pass === false ? ' <span class="bad">failed</span>' : m.pass ? ' met' : ''}` : '';
         const status = m.status === 'n/a' ? `n/a: ${esc(m.reason ?? '')}` : m.role === 'refusal' ? `${esc(m.status)}; refusal ${m.held ? 'held' : '<span class="bad">broken</span>'}` : esc(m.status);
         return [td(`<code>${esc(m.id)}</code>`), td(esc(m.label), cls), td(fmt(m.value)), td(m.ci ? `${fmt(m.ci.lo)} to ${fmt(m.ci.hi)}` : '—'),
