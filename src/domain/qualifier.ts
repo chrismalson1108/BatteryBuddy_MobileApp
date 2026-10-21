@@ -171,10 +171,20 @@ export const CAP_CEILING_CLAIMS: readonly string[] = CAPS.flatMap((c) =>
 
 /**
  * Quantities that failed a coverage bar and are combined fully linearly (D1).
- * Empty until a batch-2/4 coverage test fails one; removing a quantity from
- * this list is a loosening (ratchet).
+ * Removing a quantity from this list is a loosening (ratchet).
+ *
+ * health_pct (B4.8, 2026-10-21): failed the synthetic coverage bar of
+ * __tests__/backtest/perturbation.test.ts. Over 512 Latin-hypercube batteries
+ * (CCA 300-1000, Ah 35-100, flooded/AGM/EFB, -20..30 °C, true derate
+ * 0.35-0.50) the RSS band held the truth in 85.9 % of answered in-box figures
+ * against the 93 % bar; every miss had a true derate above 0.45, where the
+ * derate bound alone reaches the band's edge and any R25 that reads slightly
+ * high (the rested-start step, a board warmer than the battery, a steeper cold
+ * curve) leaves the truth outside. Summed linearly it holds 97.8 %. SYNTHETIC,
+ * MODEL-CONDITIONAL; reversible only by a decision (D1 is Chris's call) or a
+ * re-derived band that passes the bar.
  */
-export const LINEAR_FALLBACK: readonly Quantity[] = [];
+export const LINEAR_FALLBACK: readonly Quantity[] = ['health_pct'];
 
 /** What each cap says, and what lifts it. */
 export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>> = {

@@ -2055,7 +2055,9 @@
    "id": "qual.linearFallback",
    "module": "src/domain/qualifier",
    "export": "LINEAR_FALLBACK",
-   "value": [],
+   "value": [
+    "health_pct"
+   ],
    "looserIs": "removed",
    "why": "D1: quantities that failed a coverage bar and combine fully linearly. Taking a quantity off the list narrows its band.",
    "addedBy": "B1.5"

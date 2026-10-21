@@ -339,8 +339,10 @@ describe('health, cranks, end of life', () => {
     expect(d.hi / 100).toBeCloseTo(0.1234, 3);
     expect(b.caps).toEqual(['rated-basis']);
     expect(b.terms.find((t) => t.id === 'temp-curve')!.lo).toBeCloseTo(0.024 * 64.8, 9);
-    // Derate alone (12.3 points) puts it in Estimated, capped there by rated-basis.
-    expect(qualify('health_pct', 64.8, b.terms, b.caps).tier).toBe('estimated');
+    // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar (in-box 85.9 % < 93 % over 512 LHS batteries, every miss at a true derate above 0.45 with the R25 reading even slightly high), so it combines fully linearly (qualifier LINEAR_FALLBACK).
+    // Was 'estimated' (derate alone, 12.3 points, under the 15-point bar). Linear, derate 12.3 + temperature curve
+    // 1.6 + precision (2 x 1.4) is over 15 points: Rough.
+    expect(qualify('health_pct', 64.8, b.terms, b.caps).tier).toBe('rough');
   });
   test('catalogue rating, no rating, chemistry, crank temperatures (C11), single observation', () => {
     const base = { precisionLo: 0.7, precisionHi: 0.8, value: 0.75, basis: 'baseline' as const, ratedCcaSource: 'label' as const, chem: Chemistry.Flooded, crankTemps: [30, 31], ratedCca: 640, ratedAh: 50, deviceId: D733A };
