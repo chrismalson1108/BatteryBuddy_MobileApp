@@ -1,0 +1,273 @@
+/**
+ * Interleaved log streams, told apart by cadence and continuity (plan B4.6,
+ * TEM-11). Pure: rows in, a verdict per row out. lib/dq/detectInterleave.ts
+ * turns the verdict into INTERLEAVED annotations.
+ *
+ * ⚠️ WHAT THE FAULT IS. A board that reboots and restores its clock from a
+ * persisted floor writes a SECOND stream of rows over time it has already
+ * logged. Sorted by the stored (board) epoch, the two streams interleave: a row
+ * every 10 s becomes two rows 2-6 s apart, at two temperatures and two
+ * voltages. A rest fit, a coulomb integral or a temperature feature read across
+ * them averages two clocks' worth of physics. On 733a it happened in 4 overlap
+ * windows before 2026-10-02 04:39Z; on the Millennium Falcon (7402) it ran for
+ * 451 minutes on 09-26 (dataset README fault 7).
+ *
+ * ⚠️ A PORT, NOT A NEW RULE. This is the dataset's tracker
+ * (analysis2/dataset/scripts/build.py `clean`, committed as
+ * scripts/backtest/build_dataset.py), constant for constant, so the drop set it
+ * produces is the one every analysis in this plan was computed on:
+ *   1. a row joins the live stream whose last row is one cadence back
+ *      (10 s or 60 s, ±3 s), whose temperature is within 1.5 °C, and - when
+ *      both rows are quiet - whose voltage is within 30 mV; the cheapest such
+ *      stream wins (cost = cadence error + ΔV/5 mV + ΔT/0.1 °C); no candidate
+ *      starts a new stream; a stream with no row for 130 s is no longer live;
+ *   2. two streams of 3 rows or more that overlap with 3 rows each inside the
+ *      overlap: keep the one that CONTINUES PAST THE OVERLAP (its last row
+ *      more than 30 s later; the board's later records use its clock), else
+ *      the longer; the other stream's rows within the overlap ± 5 s are dropped;
+ *   3. up to three passes drop isolated interlopers: a row whose temperature
+ *      sits more than 2.0 °C from both neighbours on the same side (the
+ *      neighbours agreeing to within half that), or - all three quiet - whose
+ *      voltage sits more than 12 mV from both on the same side (neighbours
+ *      within 6 mV); both neighbour gaps at most 120 s. A step is never
+ *      flagged.
+ *
+ * ⚠️ THE PLAN TEXT SAYS 1 °C AND 20 mV; THE DATASET'S TRACKER USES 1.5 °C AND
+ * 30 mV. The acceptance is the dataset's drop set (227 rows on 733a, 2,062 on
+ * 7402), and only the dataset's constants reproduce it: on board time, 1.5 °C /
+ * 30 mV gives 229 / 2,068 with every reference row found (2 / 6 extra);
+ * 1 °C / 20 mV gives 228 / 2,070 but misses 7 / 1 reference rows and adds
+ * 8 / 9 others (measured with this code, undecided rule included; B4.6 build
+ * notes). The constants are therefore the dataset's.
+ *
+ * ⚠️ NO DECISION ON FEWER THAN 20 ROWS (plan B4.6 refusals). Fewer than
+ * TRACKER_MIN_ROWS rows in the input: nothing is judged. An overlap whose two
+ * streams hold fewer than TRACKER_MIN_ROWS rows between them: the tracker does
+ * not choose which one continues - BOTH streams' rows in the overlap are
+ * marked ('undecided'), since by epoch alone neither can be trusted and
+ * marking both excludes more, the safe direction.
+ *
+ * ⚠️ TEMPERATURE IS ONLY A CONTINUITY CUE WHERE IT IS A MEASUREMENT. The caller
+ * passes temp_c = null for rows whose temperature is garbage or stuck (a boot
+ * burst's 36-69 °C, a frozen sensor). It must NOT null a lone spike: a row
+ * several degrees off both neighbours is precisely the evidence of a second
+ * stream. (Nulling detectSpike's rows drops 733a's set from 227 to 216 rows.)
+ *
+ * NOTHING HERE DELETES A ROW. "Dropped" means "belongs to a discarded stream";
+ * the caller annotates it, and the row stays in the table, the mirror and the
+ * export exactly as the board logged it.
+ */
+import { CHARGING_VOLTS } from '../device/contract';
+import { REST } from './chemistry';
+import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
+
+/** The board's two log cadences (driving / parked), seconds. */
+export const TRACKER_CADENCES_S: readonly number[] = Object.freeze([10, 60]);
+/** A row continues a stream when its step is within this of a cadence. */
+export const TRACKER_CADENCE_TOL_S = 3;
+/** Temperature continuity between consecutive rows of one stream, °C (dataset tracker). */
+export const TRACKER_TEMP_TOL_C = 1.5;
+/** Voltage continuity between two consecutive QUIET rows of one stream, V (dataset tracker). */
+export const TRACKER_QUIET_V_TOL = 0.030;
+/** A stream with no row for longer than this is no longer live. */
+export const TRACKER_ACTIVE_S = 130;
+/** Streams shorter than this take no part in overlap decisions (the spike pass sees them). */
+export const TRACKER_MIN_STREAM_ROWS = 3;
+/** Each stream needs this many rows inside an overlap for it to count. */
+export const TRACKER_MIN_OVERLAP_ROWS = 3;
+/** "Continues past the overlap": its last row is more than this much later than the other's. */
+export const TRACKER_CONTINUES_S = 30;
+/** The discarded stream's rows are dropped within the overlap widened by this, each side. */
+export const TRACKER_DROP_MARGIN_S = 5;
+/** No decision on fewer rows than this: the whole input, or the two streams of one overlap. */
+export const TRACKER_MIN_ROWS = 20;
+/** Spike pass: temperature step from both neighbours, °C. */
+export const SPIKE_PASS_TEMP_C = 2.0;
+/** Spike pass: quiet-voltage step from both neighbours, V. */
+export const SPIKE_PASS_V = 0.012;
+/** Spike pass: the two quiet neighbours agree to within this, V. */
+export const SPIKE_PASS_NEIGHBOUR_V = 0.006;
+/** Spike pass: both neighbours within this many seconds. */
+export const SPIKE_PASS_GAP_S = 120;
+/** Spike pass: at most this many rounds. */
+export const SPIKE_PASS_ROUNDS = 3;
+
+/**
+ * The tracker's structural constants (which streams and overlaps count, the
+ * cadences, the spike pass's neighbour rule and rounds), as one value for the
+ * guard ratchet ('any-change'). The drop set is not monotonic in them either:
+ * raising TRACKER_MIN_OVERLAP_ROWS, say, decides fewer overlaps and so writes
+ * fewer INTERLEAVED exclusions.
+ */
+export const TRACKER_STRUCTURE = Object.freeze({
+  TRACKER_CADENCES_S, TRACKER_MIN_STREAM_ROWS, TRACKER_MIN_OVERLAP_ROWS,
+  SPIKE_PASS_NEIGHBOUR_V, SPIKE_PASS_GAP_S, SPIKE_PASS_ROUNDS,
+});
+
+/** The tracker's continuity constants, as one value for the guard ratchet ('any-change'). */
+export const TRACKER_TOLERANCES = Object.freeze({
+  TRACKER_CADENCE_TOL_S, TRACKER_TEMP_TOL_C, TRACKER_QUIET_V_TOL, TRACKER_ACTIVE_S, TRACKER_CONTINUES_S,
+  TRACKER_DROP_MARGIN_S, SPIKE_PASS_TEMP_C, SPIKE_PASS_V,
+});
+
+/**
+ * One log row as the tracker reads it. epoch_s is the STORED (board) epoch.
+ * temp_c is null where the temperature is not a measurement (see header).
+ */
+export interface TrackRow { epoch_s: number; volts: number | null; amps: number | null; temp_c: number | null }
+
+export type DropReason = 'overlap' | 'undecided' | 'spike';
+
+export interface StreamOverlap {
+  /** The overlap, in the rows' epoch. */
+  lo: number;
+  hi: number;
+  /** The two stream ids (indices into TrackResult.streams), the earlier-starting first. */
+  pair: [number, number];
+  /** The stream that continues; null when undecided. */
+  keep: number | null;
+  /** The discarded stream; null when undecided (both streams' rows in the overlap are marked). */
+  drop: number | null;
+  /** Rows in the two streams together. */
+  rows: number;
+}
+
+export interface TrackResult {
+  /** Every stream, as indices into the input, ascending. Rows not tracked (implausible volts) are in none. */
+  streams: number[][];
+  /** Input index -> stream id, or -1 for a row not tracked. */
+  streamOf: number[];
+  overlaps: StreamOverlap[];
+  /** Input index -> why the row belongs to a discarded stream. Absent = kept. */
+  dropped: Map<number, DropReason>;
+  /** True when the input had fewer than TRACKER_MIN_ROWS tracked rows and nothing was judged. */
+  refused: boolean;
+}
+
+const tracked = (r: TrackRow) => r.volts != null && Number.isFinite(r.volts) && r.volts >= MIN_PLAUSIBLE_VOLTS
+  && Number.isFinite(r.epoch_s);
+const tempOf = (r: TrackRow) => (r.temp_c != null && Number.isFinite(r.temp_c) ? r.temp_c : null);
+/** Resting: below charging voltage and under the rest current (REST.currentThresholdA). */
+const quiet = (r: TrackRow) => r.volts! < CHARGING_VOLTS && (r.amps == null || Math.abs(r.amps) < REST.currentThresholdA);
+
+/**
+ * Assign every plausible row (volts >= MIN_PLAUSIBLE_VOLTS) to a stream, step 1
+ * of the header. `rows` must be ascending by epoch_s (ties keep input order).
+ */
+export function trackStreams(rows: readonly TrackRow[]): { streams: number[][]; streamOf: number[] } {
+  const streamOf = new Array<number>(rows.length).fill(-1);
+  const streams: number[][] = [];
+  let active: number[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!tracked(r)) continue;
+    active = active.filter((s) => r.epoch_s - rows[streams[s][streams[s].length - 1]].epoch_s <= TRACKER_ACTIVE_S);
+    let best = -1;
+    let bestCost = Infinity;
+    for (const s of active) {
+      const l = rows[streams[s][streams[s].length - 1]];
+      const dt = r.epoch_s - l.epoch_s;
+      if (dt <= 0) continue;
+      const c = Math.min(...TRACKER_CADENCES_S.map((k) => Math.abs(dt - k)));
+      if (c > TRACKER_CADENCE_TOL_S) continue;
+      const tl = tempOf(l);
+      const tr = tempOf(r);
+      if (tl != null && tr != null && Math.abs(tr - tl) > TRACKER_TEMP_TOL_C) continue;
+      const dv = Math.abs(r.volts! - l.volts!);
+      if (quiet(l) && quiet(r) && dv > TRACKER_QUIET_V_TOL) continue;
+      const cost = c + dv / 0.005 + (tl != null && tr != null ? Math.abs(tr - tl) / 0.1 : 0);
+      if (cost < bestCost) { best = s; bestCost = cost; }
+    }
+    if (best < 0) {
+      best = streams.length;
+      streams.push([]);
+      active.push(best);
+    }
+    streams[best].push(i);
+    streamOf[i] = best;
+  }
+  return { streams, streamOf };
+}
+
+/**
+ * The whole tracker (steps 1-3 of the header): which rows belong to a
+ * discarded stream, and why. `rows` ascending by epoch_s.
+ */
+export function trackInterleave(rows: readonly TrackRow[]): TrackResult {
+  const { streams, streamOf } = trackStreams(rows);
+  const dropped = new Map<number, DropReason>();
+  const overlaps: StreamOverlap[] = [];
+  const nTracked = streamOf.filter((s) => s >= 0).length;
+  if (nTracked < TRACKER_MIN_ROWS) return { streams, streamOf, overlaps, dropped, refused: true };
+
+  // Step 2: overlaps between streams of TRACKER_MIN_STREAM_ROWS or more.
+  const t = (i: number) => rows[i].epoch_s;
+  const big = streams.map((s, id) => ({ id, s })).filter((x) => x.s.length >= TRACKER_MIN_STREAM_ROWS)
+    .sort((a, b) => t(a.s[0]) - t(b.s[0]) || a.id - b.id);
+  for (let i = 0; i < big.length; i++) {
+    const A = big[i];
+    const a0 = t(A.s[0]);
+    const a1 = t(A.s[A.s.length - 1]);
+    for (let j = i + 1; j < big.length; j++) {
+      const B = big[j];
+      const b0 = t(B.s[0]);
+      const b1 = t(B.s[B.s.length - 1]);
+      if (b0 > a1) break;
+      const lo = Math.max(a0, b0);
+      const hi = Math.min(a1, b1);
+      const na = A.s.filter((k) => t(k) >= lo && t(k) <= hi).length;
+      const nb = B.s.filter((k) => t(k) >= lo && t(k) <= hi).length;
+      if (na < TRACKER_MIN_OVERLAP_ROWS || nb < TRACKER_MIN_OVERLAP_ROWS) continue;
+      const n = A.s.length + B.s.length;
+      let keep: number | null;
+      let drop: number | null;
+      if (n < TRACKER_MIN_ROWS) { keep = null; drop = null; }
+      else if (Math.abs(a1 - b1) > TRACKER_CONTINUES_S) [keep, drop] = a1 > b1 ? [A.id, B.id] : [B.id, A.id];
+      else [keep, drop] = A.s.length >= B.s.length ? [A.id, B.id] : [B.id, A.id];
+      overlaps.push({ lo, hi, pair: [A.id, B.id], keep, drop, rows: n });
+    }
+  }
+  for (const ov of overlaps) {
+    const lo = ov.lo - TRACKER_DROP_MARGIN_S;
+    const hi = ov.hi + TRACKER_DROP_MARGIN_S;
+    const ids = ov.drop == null ? ov.pair : [ov.drop];
+    for (const id of ids) {
+      for (const k of streams[id]) {
+        if (t(k) >= lo && t(k) <= hi && !dropped.has(k)) dropped.set(k, ov.drop == null ? 'undecided' : 'overlap');
+      }
+    }
+  }
+
+  // Step 3: isolated interlopers among the rows still kept.
+  for (let round = 0; round < SPIKE_PASS_ROUNDS; round++) {
+    const live: number[] = [];
+    for (let i = 0; i < rows.length; i++) if (streamOf[i] >= 0 && !dropped.has(i)) live.push(i);
+    const hit: number[] = [];
+    for (let k = 1; k < live.length - 1; k++) {
+      const p = rows[live[k - 1]];
+      const r = rows[live[k]];
+      const n = rows[live[k + 1]];
+      if (r.epoch_s - p.epoch_s > SPIKE_PASS_GAP_S || n.epoch_s - r.epoch_s > SPIKE_PASS_GAP_S) continue;
+      let spike = false;
+      const tp = tempOf(p);
+      const tr = tempOf(r);
+      const tn = tempOf(n);
+      if (tp != null && tr != null && tn != null) {
+        const d1 = tr - tp;
+        const d2 = tr - tn;
+        if (Math.abs(d1) > SPIKE_PASS_TEMP_C && Math.abs(d2) > SPIKE_PASS_TEMP_C && (d1 > 0) === (d2 > 0)
+          && Math.abs(tp - tn) < Math.max(Math.abs(d1), Math.abs(d2)) / 2) spike = true;
+      }
+      if (!spike && quiet(p) && quiet(r) && quiet(n)) {
+        const d1 = r.volts! - p.volts!;
+        const d2 = r.volts! - n.volts!;
+        if (Math.abs(d1) > SPIKE_PASS_V && Math.abs(d2) > SPIKE_PASS_V && (d1 > 0) === (d2 > 0)
+          && Math.abs(p.volts! - n.volts!) < SPIKE_PASS_NEIGHBOUR_V) spike = true;
+      }
+      if (spike) hit.push(live[k]);
+    }
+    if (!hit.length) break;
+    for (const i of hit) dropped.set(i, 'spike');
+  }
+  return { streams, streamOf, overlaps, dropped, refused: false };
+}

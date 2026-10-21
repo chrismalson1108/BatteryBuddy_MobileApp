@@ -6,6 +6,7 @@ export const FORMATS: Readonly<{
   crankR: 'bb-shared/crankRVectors/1';
   tempStuck: 'bb-shared/tempStuckVectors/1';
   railSlice: 'bb-shared/railSliceVectors/1';
+  crankGate: 'bb-shared/crankGateVectors/1';
 }>;
 export const FILES: Readonly<Record<string, string>>;
 

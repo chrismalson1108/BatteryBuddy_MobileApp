@@ -62,7 +62,7 @@ import {
 import type { DqAnnotation } from '../../src/domain/dataQuality';
 import type { Qualified } from '../../src/domain/qualifier';
 import { FROZEN_LOOK_S, frozenHoursAround, frozenRunAround, type TempHour, type TempRow } from '../../src/domain/frozenTemp';
-import { need, needValue } from './adapters';
+import { entry, need, needValue } from './adapters';
 import { buildRests, latestBest, latestSettledBest, preCrankRestReading, LOG_GAP_S, type Best, type BoardOcv, type BoardRead, type StoredOcv } from '../../src/domain/restReadings';
 import { MIN_PLAUSIBLE_VOLTS } from '../../src/domain/plausibility';
 import { purposeMask } from './exclusions';
@@ -734,19 +734,36 @@ export interface ChargeHour {
   /** chargeFigure's result; q (B3.2's qualifier) is absent on a checkout without it (main, baseline mode). */
   figure: ChargeFigure & { q?: Qualified };
   /** The integrator or seed behind a 'measured' figure; null when there was none. */
-  state: (Pick<SocState, 'soc' | 'confidence' | 'anchored' | 'secondsSinceAnchor'> & { count?: SocState['count'] }) | null;
+  state: (Pick<SocState, 'soc' | 'confidence' | 'anchored' | 'secondsSinceAnchor'> & {
+    count?: SocState['count'];
+    /** B4.4's alert replay: the legacy rule's rest gate and the count's current-frame temperature verdict. */
+    restedSeconds?: number; driftAh?: number; tempValid?: boolean; tempInvalidSinceS?: number | null;
+  }) | null;
+  /** B4.4's alert replay: the calibration in force at this hour (calAt), as chargeFigure was given it. */
+  cal?: ReturnType<typeof calAt>;
   /** The board's published count (samples.soc) on the newest row at or before t, 0-100, or null. */
   boardSocPct: number | null;
+  /** B4.4: fleetCharge's legacySeed at this hour (both modes: fleetCharge computes it either way); null before B4.4. */
+  legacySeed?: SocState | null;
 }
 
-export interface ChargeReplayOpts { fromS?: number; toS?: number; stepS?: number }
+export interface ChargeReplayOpts {
+  fromS?: number; toS?: number; stepS?: number;
+  /**
+   * 'disconnected' only: the state the phone holds at H, in place of fleetCharge's own seed from the
+   * newest direct pick (B4.4's connect-fallback replay, test-support/socSeedReplay.ts: store.ts connectInner
+   * seeding from stored rows when there is no persisted state and no RawState read). Additive: absent, the
+   * replay is exactly as before.
+   */
+  disconnectedState?: (H: number, view: PhoneView) => SocState | null;
+}
 
 /**
  * fleetCharge.ts vehicleCharge's two picks over the view (plan B1.6): buildRests over 26 h of log with the
  * annotations' tempInvalidAt, each pick re-judged by tempValidAt (confirmBest). An invalid pick travels on
  * with tempValid false, so neither the seed nor the last rest converts it.
  */
-function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: string): { picked: Best | null; settled: Best | null } {
+function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: string): { picked: Best | null; settled: Best | null; seed: Best | null } {
   const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
   const tv = tempValidityEntries();
   // Without B1.6 (baseline mode on main) the picks are unjudged, as main's vehicleCharge left them.
@@ -758,8 +775,13 @@ function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: str
     !tv || !b || !b.tempValid || replayTempValidAt(view, anns, device, b.atS, b.tempC) ? b : { ...b, tempValid: false };
   try {
     const rests = buildRests({ log, board: view.board, stored: view.stored, reads: view.reads, ...(tempInvalidAt ? { tempInvalidAt } : {}) });
-    return { picked: confirm(latestBest(rests)?.best ?? null), settled: confirm(latestSettledBest(rests)?.best ?? null) };
-  } catch { return { picked: null, settled: null }; }
+    // B4.4 (fleetCharge's legacySeed): the newest reading after 4 h or more of rest; absent before B4.4.
+    const seedBest = entry<(r: typeof rests) => Best | null>('src/domain/alertInputs', 'legacySeedBest');
+    return {
+      picked: confirm(latestBest(rests)?.best ?? null), settled: confirm(latestSettledBest(rests)?.best ?? null),
+      seed: seedBest ? confirm(seedBest(rests)) : null,
+    };
+  } catch { return { picked: null, settled: null, seed: null }; }
 }
 
 /**
@@ -824,6 +846,7 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
   let cal = calAt(fx, from);
   // B1.6's step fields and the reading's tempValid only where the app has them (baseline mode on main: none).
   const tv = tempValidityEntries();
+  const seedState = entry<(b: Best | null, c: Chemistry, n: number) => SocState | null>('src/domain/alertInputs', 'legacySeedState');
   for (let H = from; H <= to; H += step) {
     // Advance the live integrator through every row at or before H.
     while (i < rows.length && rows[i].epoch_s <= H) {
@@ -860,10 +883,12 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
     chargeExcluded = replayChargeGate(view, anns);
     cal = calAt(fx, H);
     const newest = view.log.length ? view.log[view.log.length - 1] : null;
-    const { picked, settled } = chargePicks(view, anns, device);
+    const { picked, settled, seed } = chargePicks(view, anns, device);
     let state: SocState | null = null;
     if (mode === 'connected') {
       state = live;
+    } else if (opts.disconnectedState) {
+      try { state = opts.disconnectedState(H, view); } catch { state = null; }
     } else {
       try {
         // fleetCharge (B3.2): the count seeds only when the log since the reading shows the battery unused (C5).
@@ -901,8 +926,15 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
     });
     out.push({
       t: H, figure,
-      state: state ? { soc: state.soc, confidence: state.confidence, anchored: state.anchored, secondsSinceAnchor: state.secondsSinceAnchor, ...(state.count ? { count: state.count } : {}) } : null,
+      state: state ? {
+        soc: state.soc, confidence: state.confidence, anchored: state.anchored, secondsSinceAnchor: state.secondsSinceAnchor,
+        restedSeconds: state.restedSeconds, driftAh: state.driftAh,
+        ...(state.tempValid !== undefined ? { tempValid: state.tempValid, tempInvalidSinceS: state.tempInvalidSinceS ?? null } : {}),
+        ...(state.count ? { count: state.count } : {}),
+      } : null,
+      cal,
       boardSocPct: newest && newest.soc != null ? newest.soc * 100 : null,
+      legacySeed: seed && seedState ? seedState(seed, chem, H) : null,
     });
   }
   return out;

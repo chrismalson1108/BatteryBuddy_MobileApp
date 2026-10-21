@@ -362,3 +362,42 @@ describe('alternator_low at the raise threshold does not flap', () => {
     expect(kinds).toEqual(['alternator_low', 'soc_low']);
   });
 });
+
+/**
+ * B4.4 / SOH-10 against the real queries: the alert pass now raises
+ * alertPassPlan's `raise` and resolves everything not in raise + keepOpen,
+ * as store.ts runAlertPass does. One condition at two depths is never open
+ * twice, and the deeper one is never lost.
+ */
+describe('B4.4: the pass plan over the real alert queries (synthetic health contexts)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { alertPassPlan } = require('../src/domain/alerts') as typeof import('../src/domain/alerts');
+  const sohCtx = (soh: number, band: string, lo: number, hi: number): AlertContext => ({
+    vehicleName: 'V', telemetry: null, socState: null, recentCranks: [], installedAt: null, lastSeenAt: null, now: NOW,
+    soh: {
+      soh, band, confidence: 0.9, precisionLo: lo, precisionHi: hi, estimatedCca: 400, caption: null, headlineSet: 'rested',
+      q: { quantity: 'health_pct', value: soh * 100, lo: lo * 100 - 10, hi: hi * 100 + 10, tier: 'estimated', caps: [], terms: [], reason: '', unlocks: [] },
+      legacy: { soh: null, band: 'unknown', confidence: 0, n: 0 },
+    } as any,
+  });
+  function runPass(db: DatabaseSync, c: AlertContext, at: number, n: number): string[] {
+    const open = (db.prepare(SQL_LIST_OPEN_KINDS).all(VEH) as { kind: string }[]).map((r) => r.kind);
+    const plan = alertPassPlan(open, evaluateAlerts(c), c);
+    plan.raise.forEach((x, i) => raise(db, `p${n}-${i}`, x.kind, VEH, at));
+    const keep = [...plan.raise.map((x) => x.kind), ...plan.keepOpen];
+    db.prepare(sqlResolveMissing(keep.length)).run(at, VEH, ...keep);
+    return (db.prepare(SQL_LIST_OPEN_KINDS).all(VEH) as { kind: string }[]).map((r) => r.kind).sort();
+  }
+  test('watch, then threshold (watch resolves as superseded), then watch again (replace held, no second watch row)', () => {
+    const db = freshDb();
+    expect(runPass(db, sohCtx(0.72, 'watch', 0.7, 0.74), NOW, 1)).toEqual(['soh_watch']);
+    expect(runPass(db, sohCtx(0.66, 'threshold', 0.64, 0.68), NOW + 60, 2)).toEqual(['soh_replace']);
+    expect(runPass(db, sohCtx(0.66, 'watch', 0.652, 0.67), NOW + 120, 3)).toEqual(['soh_replace']);
+    expect((db.prepare("SELECT count(*) c FROM alerts WHERE kind = 'soh_watch'").get() as any).c).toBe(1);
+    // An unknown result (computeSoh's NaN, no qualifier) clears nothing: soh_replace stays.
+    const unknown = { ...sohCtx(0.66, 'watch', 0.652, 0.67), soh: { ...sohCtx(0.66, 'watch', 0.652, 0.67).soh!, soh: Number.NaN, band: 'unknown', q: null, precisionLo: null } as any };
+    expect(runPass(db, unknown, NOW + 180, 4)).toEqual(['soh_replace']);
+    // Only a figure whose precision interval clears 85 % resolves it.
+    expect(runPass(db, sohCtx(0.92, 'good', 0.88, 0.95), NOW + 240, 5)).toEqual([]);
+  });
+});

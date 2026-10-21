@@ -5,7 +5,7 @@
  */
 
 import { Chemistry } from '../device/contract';
-import { tempcoTerm, voltsTerms } from './bands';
+import { beyond12hTerm, tempcoTerm, voltsTerms } from './bands';
 import { ocvEstimates, type OcvEstimate, type RestPoint, type TempSpan } from './ocvFit';
 import type { RestEma } from './ocvEma';
 import { CDR_METHOD_ERROR_V, fitMethodErrorV, type FitModel } from './ocvQuality';
@@ -56,7 +56,8 @@ function tempcoOver(span: TempSpan | null | undefined): { terms: Term[]; caps: C
  *    finding 3). A fit is one rest's curve carried on to 12 h, the same
  *    single observation the CDR row is; the existing cap is reused so
  *    qualifier.ts (B1.5's CAPS / CAP_CEILING, ratchet-pinned) is untouched.
- *  - Truth rows: the voltage gain - a reading, not a prediction.
+ *  - Truth rows: the voltage gain - a reading, not a prediction - and the
+ *    caps `rest-under-24h` and `unresolved-term` (Good at best, B4.2).
  * Every row carries the voltage gain (and `uncalibrated-volts` until the
  * board's voltage is checked against a meter), and every 25 °C row (the
  * 25 °C CDR, the three fits, the 25 °C truth) the OCV tempco term
@@ -77,6 +78,15 @@ export function qualifyOcvRow(e: OcvEstimate, dataMin: number, ctx: MethodQualit
     const m = fitMethodErrorV(FIT_MODEL[e.id], dataMin / 60);
     terms.push({ id: 'fit-method-error', label: 'This curve reads high at 12 h (1.25 x the worst observed)', kind: 'bound', lo: m.lo, hi: m.hi, resolved: true });
     caps.push('single-observation');
+  } else if (e.role === 'truth') {
+    // ⚠️ THE 12-HOUR ROW IS NOT THE SETTLED OCV (B4.2, orchestrator audit of B3.1). It is the terminal read
+    // 12 h after the stop, still falling 5-17 mV/h then (its own basis), so beside the resting-voltage
+    // methods "Confirmed" read as a confirmed OCV: 12 of 12 on 733a, calibrated. It carries the caps
+    // ocvQuality.readingCaps gives any reading at that clock - `rest-under-24h` (12 h < 24 h) and the
+    // unresolved beyond-12 h relaxation term's `unresolved-term` - so Good at best. Caps only: the row's
+    // range stays the voltage gain (it is a measurement of the terminal, and the yardstick the rows above
+    // are scored against), so no other row's tier moves.
+    caps.push('rest-under-24h', ...beyond12hTerm().caps);
   }
   if (e.space === '25c' && v != null) {
     const tc = tempcoOver(e.tempSpan);

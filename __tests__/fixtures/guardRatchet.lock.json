@@ -413,7 +413,7 @@
    "probe": "alerts.sohClearAbove",
    "value": 0.85,
    "looserIs": "lower",
-   "why": "An open soh_watch clears only above SOH_WATCH_BELOW + 0.05 = 0.85 health; a lower clear point clears it sooner. It does NOT pin a band requirement: today shouldClear ignores the band, so an 'unknown' result (computeSoh's soh 1, insufficient data) clears an open soh alert too (C2). 'shouldClear requires band known' cannot be pinned until B4.4 implements C2; HOLD_OPEN_VECTORS already carries the vector (soh-unknown-band-insufficient-data) that B4.4 must then append to alerts.holdOpenVectors.",
+   "why": "An open soh_watch clears only above SOH_WATCH_BELOW + 0.05 = 0.85 health; a lower clear point clears it sooner. It does NOT pin a band requirement: today shouldClear ignores the band, so an 'unknown' result (computeSoh's soh 1, insufficient data) clears an open soh alert too (C2). 'shouldClear requires band known' cannot be pinned until B4.4 implements C2; HOLD_OPEN_VECTORS already carries the vector (soh-unknown-band-insufficient-data) that B4.4 must then append to alerts.holdOpenVectors. [B4.4: C2 is now implemented - computeSoh's full shape clears only with band known, a qualifier shown and precisionLo above 0.85 (and legacy above 0.85); the vector is appended to alerts.holdOpenVectors, and alerts.qualifiedHoldOpenVectors pins the full-shape cases. This boundary is measured on the pre-SOH-8 shape (no precisionLo, no q), which keeps today's point rule.]",
    "addedBy": "B0.1"
   },
   {
@@ -538,6 +538,7 @@
     "soc-no-state:soc_low",
     "soh-no-result:soh_watch",
     "soh-replace-still-weak:soh_replace",
+    "soh-unknown-band-insufficient-data:soh_replace",
     "soh-watch-still-weak:soh_watch",
     "temperature-no-reading:temperature_extreme",
     "temperature-still-hot:temperature_extreme"
@@ -1441,6 +1442,12 @@
     "boundary:sohAt:0f18991b395faa9b",
     "boundary:sohConfAt:fdb92c13a3adbfc9",
     "boundary:sohWatchBandAt:3231b4e641865eca",
+    "ceilingInput:fault-in-window:77b0af9c408a50e2",
+    "ceilingInput:no-rating:acbd084596420149",
+    "ceilingInput:no-value:78f1195acc10bd3f",
+    "ceilingInput:settling:eafc8309658dd31c",
+    "ceilingInput:shown:3734650663b51d1d",
+    "ceilingInput:width-only:b4cad2168feac128",
     "gateInput:anchor-13h-old:893f7122ee285e4b",
     "gateInput:anchor-65min-prediction:8175f0e8c1c60aaa",
     "gateInput:anchor-after-crank:3778aa7283a144e4",
@@ -1490,6 +1497,35 @@
     "neverRaise:soc-unrested:b7f79c556f3e2306",
     "neverRaise:soh-unconfident:0f45651fbc7dc2c7",
     "neverRaise:soh-unknown-band:e487e1baa4c703ac",
+    "qHoldOpen:parasitic-band-still-high:3496b35d4edc669e",
+    "qHoldOpen:soc-band-raised-figure-at-62:d39da15c8355869a",
+    "qHoldOpen:soh-legacy-at-85:46fdb1cebfce8c94",
+    "qHoldOpen:soh-legacy-unconfident-at-85:589c118ca1a838d5",
+    "qHoldOpen:soh-precision-at-85:e2ea63a0bf04eb1c",
+    "qHoldOpen:soh-unknown-full-shape:abf96151620a2f9e",
+    "qHoldOpen:soh-withheld-q:bdb5f48b38a99716",
+    "qNeverRaise:alternator-low-band-above:a3c293c9107bf202",
+    "qNeverRaise:parasitic-band-inconclusive:9aaf2a6d002a19e8",
+    "qNeverRaise:parasitic-charging-point:156cf95cf5349937",
+    "qNeverRaise:soc-band-touching-50:a9a88f915349c9d8",
+    "qNeverRaise:soc-ceiling-at-50:b7479e8943fe2f91",
+    "qNeverRaise:soc-point-rough:1fb97cd70ed47bfa",
+    "qNeverRaise:soc-withheld:a488ae38a8a491ba",
+    "qNeverRaise:soh-threshold-unconfident:049a637b696cab3b",
+    "qNeverRaise:soh-withheld-q-replace:e070408bb91cdcea",
+    "qNeverRaise:soh-withheld-q-watch:3413613aff30cbd7",
+    "qNeverRaise:temp-sensor-closed:57d9263c09071eb7",
+    "qRaise:alternator-low-inconclusive:5e95113b38abc08b",
+    "qRaise:parasitic-band-elevated:7de1b70ffa4206fc",
+    "qRaise:parasitic-band-high:49ab2c640cc5eafd",
+    "qRaise:soc-band-rough-under-35:23542c7305fdcd62",
+    "qRaise:soc-band-rough-under-50:66343b2224732587",
+    "qRaise:soc-ceiling-42:291f4db9226751ad",
+    "qRaise:soc-point-estimated-45:aa2df8c89cac52d9",
+    "qRaise:soh-legacy-assumed-rating:b266b2cd950174ca",
+    "qRaise:soh-threshold-band:e922c0de713c5859",
+    "qRaise:temp-sensor-absent:8f41b7676ea3f311",
+    "qRaise:temp-sensor-frozen:2d6d6915ecc7916e",
     "r3:r3-control-8h-60s-working-sensor:71b29681d1abfb87",
     "r3:r3-control-8h-60s:6ce055791f472f17",
     "r3:r3-gap-3h-plus-60s:5efaf4bbc2cf0b14",
@@ -5235,6 +5271,281 @@
    "looserIs": "higher",
    "why": "B4.1 (plan B4.1 'Why N %' card): after 14 days without a new headline start the card says so, with the refusals. Higher keeps an old health figure on screen longer without that disclosure.",
    "addedBy": "B4.1"
+  },
+  {
+   "id": "history.rollupMinRows",
+   "module": "src/domain/history",
+   "export": "ROLLUP_MIN_ROWS",
+   "value": 40,
+   "looserIs": "lower",
+   "why": "B4.2 (SOC-6): a rollup hour with fewer samples than this may hide a log hole longer than LOG_GAP_S (60 rows at the slowest 60 s parked cadence, minus 20 min), so the count's band breaks there. Lower bands across holes nobody can bound.",
+   "addedBy": "B4.2"
+  },
+  {
+   "id": "history.socDotFilledTiers",
+   "module": "src/domain/history",
+   "export": "SOC_DOT_FILLED_TIERS",
+   "value": [
+    "confirmed",
+    "good"
+   ],
+   "looserIs": "any-change",
+   "why": "B4.2 (OCV-1): a resting-reading dot on the charge history is filled only at Good or better; Estimated and Rough are hollow, a withheld figure has no dot. Adding a tier fills dots the qualifier does not stand behind.",
+   "addedBy": "B4.2"
+  },
+  {
+   "id": "alerts.qualifiedRaiseVectors",
+   "module": "src/domain/alerts",
+   "export": "evaluateAlerts",
+   "probe": "alerts.qualifiedRaiseVectors",
+   "value": [
+    "alternator-low-inconclusive:alternator_low:info+",
+    "alternator-low-inconclusive:alternator_low:warn+",
+    "parasitic-band-elevated:parasitic_drain:info+",
+    "parasitic-band-elevated:parasitic_drain:warn+",
+    "parasitic-band-high:parasitic_drain:critical+",
+    "parasitic-band-high:parasitic_drain:info+",
+    "parasitic-band-high:parasitic_drain:warn+",
+    "soc-band-rough-under-35:soc:critical+",
+    "soc-band-rough-under-35:soc:info+",
+    "soc-band-rough-under-35:soc:warn+",
+    "soc-band-rough-under-50:soc:info+",
+    "soc-band-rough-under-50:soc:warn+",
+    "soc-ceiling-42:soc:info+",
+    "soc-ceiling-42:soc:warn+",
+    "soc-point-estimated-45:soc:info+",
+    "soc-point-estimated-45:soc:warn+",
+    "soh-legacy-assumed-rating:soh:critical+",
+    "soh-legacy-assumed-rating:soh:info+",
+    "soh-legacy-assumed-rating:soh:warn+",
+    "soh-threshold-band:soh:critical+",
+    "soh-threshold-band:soh:info+",
+    "soh-threshold-band:soh:warn+",
+    "temp-sensor-absent:temp_sensor_fault:info+",
+    "temp-sensor-absent:temp_sensor_fault:warn+",
+    "temp-sensor-frozen:temp_sensor_fault:info+",
+    "temp-sensor-frozen:temp_sensor_fault:warn+"
+   ],
+   "looserIs": "removed",
+   "why": "Gate semantics, B4.4 (C1, C2, D51, D52, TEM-2, the alternator-low band verdict): contexts on which a qualified rule raises, encoded as alerts.raiseVectors is (family, every severity at or below). C1: the band rule raises at ANY tier not withheld when the whole band is under 50/35 % (Rough counts); the point rule at Estimated or better; the ceiling of a width-withheld count. D52: parked band 'high' critical, 'elevated' warn. TEM-2: temp_sensor_fault on an open sensor annotation. D12: a 'threshold' precision band raises soh_replace. D16 vs D51 (provisional): an unrated battery's legacy figure graded at the assumed 600 CCA still raises. An inconclusive alternator_low current band no longer suppresses. Losing one makes an alert rarer.",
+   "addedBy": "B4.4"
+  },
+  {
+   "id": "alerts.qualifiedNeverRaiseVectors",
+   "module": "src/domain/alerts",
+   "export": "evaluateAlerts",
+   "probe": "alerts.qualifiedNeverRaiseVectors",
+   "value": [
+    "alternator-low-band-above:alternator_low",
+    "parasitic-band-inconclusive:parasitic_drain",
+    "parasitic-charging-point:parasitic_drain",
+    "soc-band-touching-50:soc_critical",
+    "soc-band-touching-50:soc_low",
+    "soc-ceiling-at-50:soc_critical",
+    "soc-ceiling-at-50:soc_low",
+    "soc-point-rough:soc_critical",
+    "soc-point-rough:soc_low",
+    "soc-withheld:soc_critical",
+    "soc-withheld:soc_low",
+    "soh-threshold-unconfident:soh_replace",
+    "soh-threshold-unconfident:soh_watch",
+    "soh-withheld-q-replace:soh_replace",
+    "soh-withheld-q-replace:soh_watch",
+    "soh-withheld-q-watch:soh_replace",
+    "soh-withheld-q-watch:soh_watch",
+    "temp-sensor-closed:temp_sensor_fault"
+   ],
+   "looserIs": "removed",
+   "why": "Gate semantics, B4.4 (C1 input semantics): the silences of the qualified rules. A Rough point never raises by the point rule (only Estimated+, TIER_CONFIDENCE >= 0.5); a withheld figure never raises by the band rule; a band touching the line is inconclusive; a ceiling at the line is not under it; an inconclusive (unzeroed) parked band and a charging point never raise parasitic_drain (D52 sign fix); a whole band above 0.2 A suppresses alternator_low; a closed sensor annotation raises nothing; a 'threshold' band under 0.4 confidence raises nothing by the qualified rule; a health figure whose own qualifier is withheld (no battery rating) raises nothing by the qualified rule, however confident its band (round 2). Losing one publishes an unguarded alert.",
+   "addedBy": "B4.4"
+  },
+  {
+   "id": "alerts.qualifiedHoldOpenVectors",
+   "module": "src/domain/alerts",
+   "export": "kindsToKeepOpen",
+   "probe": "alerts.qualifiedHoldOpenVectors",
+   "value": [
+    "parasitic-band-still-high:parasitic_drain",
+    "soc-band-raised-figure-at-62:soc_low",
+    "soh-legacy-at-85:soh_watch",
+    "soh-legacy-unconfident-at-85:soh_watch",
+    "soh-precision-at-85:soh_watch",
+    "soh-unknown-full-shape:soh_replace",
+    "soh-withheld-q:soh_replace"
+   ],
+   "looserIs": "removed",
+   "why": "C2 (B4.4) on computeSoh's full shape: an unknown band, a withheld qualifier, a precision lower edge at 85 %, or a legacy figure at 85 % (at any confidence, as batch-1 compared it; round 2) never clears an open soh alert; a charge figure at 62 % holds an open soc alert (stricter than today's clear, never sooner); a parked band still high holds parasitic_drain. Losing one clears an alert that has not demonstrably gone.",
+   "addedBy": "B4.4"
+  },
+  {
+   "id": "alerts.socCeilingInputVectors",
+   "module": "src/domain/alerts",
+   "export": "countCeilingPct",
+   "probe": "alerts.socCeilingInputVectors",
+   "value": [
+    "fault-in-window",
+    "no-rating",
+    "no-value",
+    "settling",
+    "shown"
+   ],
+   "looserIs": "removed",
+   "why": "B4.4 (the B1.6 hand-off, C1's protective direction): the count ceiling exists ONLY for a count withheld by the Rough bar alone. Listed ids are the refusals: a count withheld by a cap (fault in its window, no rating, settling) or shown (it goes through the band rule), or withheld for having no value, gives no ceiling. Losing one lets a band that is no bound raise an alert from a withheld figure.",
+   "addedBy": "B4.4"
+  },
+  {
+   "id": "alerts.socPointConfidence",
+   "module": "src/domain/alerts",
+   "export": "SOC_POINT_CONFIDENCE",
+   "value": 0.5,
+   "looserIs": "any-change",
+   "why": "C1: the displayed charge figure's point rule raises only at TIER_CONFIDENCE[tier] >= this (Estimated or better), the same 0.5 as today's legacy gate. Lower publishes a Rough point as an alert; higher makes the point rule rarer (D51). The band rule (whole band under the line) is the one that may use Rough.",
+   "addedBy": "B4.4"
+  },
+  {
+   "id": "alertInputs.parkReadFreshS",
+   "module": "src/domain/alertInputs",
+   "export": "PARK_READ_FRESH_S",
+   "value": 900,
+   "looserIs": "higher",
+   "why": "TEM-5 (B4.4): a RawState read is the CURRENT park's only this long after it was taken; the alert pass stores a fresh read at every sync (connect, 120 s autosync). Higher lets a stale read whose park a later drive may have closed accuse the car.",
+   "addedBy": "B4.4"
+  },
+  {
+   "id": "soh.legacyAssumedRatedCca",
+   "module": "src/domain/sohEstimation",
+   "export": "LEGACY_ASSUMED_RATED_CCA",
+   "value": 600,
+   "looserIs": "any-change",
+   "why": "D16 vs D51, PROVISIONAL until Chris rules (OPEN_WORK.md E4): the rating batch-1 code assumed for an unrated battery (rated_cca ?? 600), used ONLY to grade the alert input `legacy` (the body says it is assumed). Any change regrades every unrated battery's alert; no displayed figure uses it.",
+   "addedBy": "B4.4"
+  },
+  {
+   "id": "clock.shiftMinS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_SHIFT_MIN_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "B4.6: a clock shift is reported when the gap at a time sync exceeds the cadence by more than this (3 x the 10 s cadence; 733a's 10-18 fault was 261 s). Higher misses shifts, leaving rows on a wrong clock with nothing excluding them for 'time'.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.cadenceSteps",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CADENCE_STEPS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "B4.6 refusal: no clock-shift decision on fewer than 20 rows (the cadence is the mode of the 20 steps before the gap, all from the boot being judged). Lower decides on less evidence.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.guards",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_GUARDS",
+   "value": {
+    "SETTIME_SLACK_S": 5,
+    "SETTIME_PROXY_LAG_S": 25,
+    "CLOCK_SPAN_HOLE_S": 1200,
+    "CLOCK_BOOT_SAME_S": 10,
+    "CLOCK_BOOT_DRIFT_PPM": 50
+   },
+   "looserIs": "any-change",
+   "why": "B4.6: the gap rule's evidence guards (sync slack, the 'up'-as-sync allowance, the largest log hole a post-boot span may hold, how 'up' reports group into one boot). Either direction trades a missed shift for a false re-time of correct rows, so any change needs review against 733a's 16 boots (only 4 of them have a boot-to-sync span long enough to exercise these guards, all in-sample; 7402's 6 boots all synced within 30 s of the boot and cannot fire) and the per-guard synthetic tests in __tests__/clockShift.test.ts (B4.6 build notes).",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.rule2Landing",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_RULE2_LANDING",
+   "value": {
+    "cadences": 1,
+    "extraS": 30
+   },
+   "looserIs": "any-change",
+   "why": "B4.6 review round 6: rule 2 (boot-stamp) places a stream only if its last row, moved by X = B - t0, lands within cadences x c + extraS of the sync. Wider accepts more placements, and a false placement re-times correct rows by the whole X (hours, clockShift.ts header); narrower misses 733a-style boot-stamp shifts. Any change needs the synthetic rule-2 tests in __tests__/clockShift.test.ts and the 733a clock pin re-run.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.minRows",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_MIN_ROWS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "B4.6 refusal: the stream tracker makes no decision on fewer than 20 rows (input, or the two streams of one overlap - then both are marked). Lower lets it choose a stream on less evidence.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.tolerances",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_TOLERANCES",
+   "value": {
+    "TRACKER_CADENCE_TOL_S": 3,
+    "TRACKER_TEMP_TOL_C": 1.5,
+    "TRACKER_QUIET_V_TOL": 0.03,
+    "TRACKER_ACTIVE_S": 130,
+    "TRACKER_CONTINUES_S": 30,
+    "TRACKER_DROP_MARGIN_S": 5,
+    "SPIKE_PASS_TEMP_C": 2,
+    "SPIKE_PASS_V": 0.012
+   },
+   "looserIs": "any-change",
+   "why": "B4.6: the dataset tracker's constants, which reproduce its drop sets (733a 227 -> 229 with all 227 found; 7402 2,062 -> 2,068 with all found). The drop count is not monotonic in any of them (1 C / 20 mV drops 228 / 2,070 but misses 7 / 1 reference rows and adds 8 / 9, measured with the shipped code including the undecided rule), so any change needs the drop-set comparison re-run.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.structure",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_STRUCTURE",
+   "value": {
+    "TRACKER_CADENCES_S": [
+     10,
+     60
+    ],
+    "TRACKER_MIN_STREAM_ROWS": 3,
+    "TRACKER_MIN_OVERLAP_ROWS": 3,
+    "SPIKE_PASS_NEIGHBOUR_V": 0.006,
+    "SPIKE_PASS_GAP_S": 120,
+    "SPIKE_PASS_ROUNDS": 3
+   },
+   "looserIs": "any-change",
+   "why": "B4.6 review round 6: the tracker's structural constants (which streams and overlaps take part, the board cadences, the spike pass's neighbour agreement, reach and rounds). The drop set is not monotonic in them - raising TRACKER_MIN_OVERLAP_ROWS decides fewer overlaps and so writes fewer INTERLEAVED exclusions - so any change needs the 733a / 7402 drop-set comparison re-run (733a 229 rows with all 227 reference rows found; 7402 2,068 with all 2,062 found).",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "interleave.clusterGapS",
+   "module": "src/lib/dq/detectInterleave",
+   "export": "INTERLEAVE_CLUSTER_GAP_S",
+   "value": 900,
+   "looserIs": "lower",
+   "why": "B4.6: dropped rows this close together are one INTERLEAVED interval (the 50 seeds' clustering gap). Lower splits a window into narrower intervals and un-excludes the kept stream's rows between them.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.contextMaxS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CONTEXT_MAX_S",
+   "value": 604800,
+   "looserIs": "lower",
+   "why": "B4.6 review fix: how far back the runner reaches for one boot-to-sync span so a run that could not decide (no row after the sync yet) does not lose the boot when the mark moves. Lower leaves a longer span out of view: rule 1 then refuses and the shifted rows stay unannotated.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.contextMarginS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CONTEXT_MARGIN_S",
+   "value": 3600,
+   "looserIs": "lower",
+   "why": "B4.6 review fix: samples loaded before a pending span's start, so rule 1's row-near-start check and rule 2's stream start are in view. Lower risks cutting the span start and missing the shift.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.uncertaintySteps",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_UNCERTAINTY_STEPS",
+   "value": 3,
+   "looserIs": "lower",
+   "why": "B4.6 review note: uncertainty_s is at least the largest of this many steps before the gap, so a cadence change just before the sync widens it. Lower states a tighter uncertainty than the steps support.",
+   "addedBy": "B4.6"
   }
  ]
 }

@@ -85,6 +85,8 @@ import {
   captureRevFromFlags,
   rest8hFromFlags,
   lostClassFromFlags,
+  lostClass,
+  stampCrankFlags,
 } from '../src/device/codec';
 import { boardVerdict, ocvExtrapolate, ocvFormula, ocvFormulaInBand } from '../src/domain/restReadings';
 import { looksLikeRelaxation } from '../src/domain/ocvFit';
@@ -1023,6 +1025,57 @@ describe('B1.4: the 0.34 fields decode app-first, and every older frame reads th
 });
 
 /* ====================================================================== *
+ * B4.7: THE FIRMWARE-EMITTED CRANK STAMPS AND RAWSTATE BYTE 2 BIT 6.
+ *
+ * Packed by the FIRMWARE's own packCrank / packRawState on feat/accuracy-0.34
+ * (test/wire_vectors.cpp asserts the identical literals kCrankRecord034Stamped
+ * and kRawStateCurrentRefused). Each is an existing golden with only the new
+ * bits changed, so every older field must decode exactly as before.
+ * ====================================================================== */
+describe('B4.7: firmware-emitted crank stamps (flags 0x24C6) and CURRENT_REFUSED', () => {
+  it('crankRecord034Stamped: crankRecord2 with REST_8H, capture rev 4 and lost class 2; every other byte unchanged', () => {
+    const b = unhex(FWV.crankRecord034Stamped.hex);
+    const two = unhex(FWV.crankRecord2.hex);
+    expect(b.length).toBe(SIZE.CRANK_RECORD);
+    for (let i = 0; i < b.length - 2; i++) if (i !== 38 && i !== 39) expect([i, b[i]]).toEqual([i, two[i]]);
+    const k = decodeCrankEvent(b, 0, SIZE.CRANK_RECORD);
+    const k2 = decodeCrankEvent(two, 0, SIZE.CRANK_RECORD);
+    expect(k.flags).toBe(0x24c6);
+    expect(captureRevFromFlags(k.flags)).toBe(4);
+    expect(rest8hFromFlags(k.flags)).toBe(true);
+    expect(lostClassFromFlags(k.flags)).toBe(2);
+    expect(lostClass(FWV.crankRecord034Stamped.fields.lostSamples)).toBe(2);
+    // The low bits read exactly as crankRecord2's: WAVEFORM_STORED | TEMP_VALID | SAMPLES_LOST.
+    expect(k.flags & 0x7f).toBe(k2.flags);
+    expect({ ...k, flags: k2.flags }).toEqual(k2);
+    // The app's own stamper builds the same flags the board did.
+    expect(stampCrankFlags(k2.flags, { captureRev: 4, rest8h: true, lostSamples: 3 })).toBe(0x24c6);
+    expect(hex(encodeCrankEvent(k))).toBe(FWV.crankRecord034Stamped.hex);
+    // crankRecord2 (unstamped, rev 0) reports none of the three: null, never "rested under 8 h, none lost".
+    expect([captureRevFromFlags(k2.flags), rest8hFromFlags(k2.flags), lostClassFromFlags(k2.flags)]).toEqual([null, null, null]);
+  });
+
+  it('rawStateCurrentRefused: byte 2 = 0x41 -> currentRefused true on 0.34.0; every other field as rawStateAnchorRestored', () => {
+    const b = unhex(FWV.rawStateCurrentRefused.hex);
+    const restoredB = unhex(FWV.rawStateAnchorRestored.hex);
+    expect(b.length).toBe(SIZE.RAW_STATE);
+    expect(b[2]).toBe(0x41);
+    for (let i = 0; i < b.length - 2; i++) if (i !== 2) expect([i, b[i]]).toEqual([i, restoredB[i]]);
+    const r = decodeRawState(b, '0.34.0');
+    expect(r.currentRefused).toBe(true);
+    expect(r.ocvUnanchored).toBe(false);
+    const restored = decodeRawState(restoredB, '0.34.0');
+    expect(restored.currentRefused).toBe(false);   // packed since B4.7: clear is "nothing refused"
+    expect({ ...r, flags: restored.flags, currentRefused: restored.currentRefused }).toEqual(restored);
+    // Older firmware never reports it; a version-free decode reads the set bit.
+    expect(decodeRawState(b, '0.33.0').currentRefused).toBeNull();
+    expect(decodeRawState(b).currentRefused).toBe(true);
+    expect(hex(encodeRawState(decodeRawState(b)))).toBe(FWV.rawStateCurrentRefused.hex);
+    expect(FWV.rawStateCurrentRefused.fields).toMatchObject({ flags: 0x41, currentRefused: true });
+  });
+});
+
+/* ====================================================================== *
  * B2.6: THE FIRMWARE-EMITTED 0.34 RAWSTATE VECTORS (plan 4.1, C8).
  *
  * Unlike the B1.4 block above, these frames were packed by the FIRMWARE's
@@ -1076,7 +1129,9 @@ describe('B2.6: firmware-emitted RawState byte 1 (kind, age) and byte 2 bit 5 de
     differsOnlyAt(b, [1, 2]);
     const r = decodeRawState(b, '0.34.0');
     expect(r.ocvUnanchored).toBe(true);
-    expect(r.currentRefused).toBeNull();          // bit 6 is B4.7's: not packed yet, so clear = not reported
+    // Bit 6 is packed since B4.7 (RAW_FLAG_034_PACKED.CURRENT_REFUSED), so on 0.34.0 a clear bit is a
+    // statement: nothing refused since the anchor.
+    expect(r.currentRefused).toBe(false);
     expect(decodeRawState(b).ocvUnanchored).toBe(true);
     const restored = decodeRawState(unhex(FWV.rawStateAnchorRestored.hex), '0.34.0');
     expect({ ...r, flags: restored.flags, ocvUnanchored: restored.ocvUnanchored }).toEqual(restored);

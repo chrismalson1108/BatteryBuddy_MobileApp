@@ -3,15 +3,25 @@ import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert }
 import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
-import { markFrozenTemps } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
+import { deviceTimeline } from '../../state/fleetHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
 import { exportCrank } from '../../lib/export';
-import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
-import { CRANK_R_UNCERTAINTY, ccaFromResistance, internalResistance, notAStart, NOT_A_START_TEXT } from '../../domain/estimation';
+import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
+import {
+  CRANK_R_UNCERTAINTY, internalResistance, measurementRefusal, measurementRefusalHint, notAStart, NOT_A_START_TEXT,
+  resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type MeasurementRefusal,
+} from '../../domain/estimation';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { CRANK_FLOOR_V, ccaFactor } from '../../domain/chemistry';
+import { CRANK_FLOOR_V } from '../../domain/chemistry';
+import { crankRTerms, impliedCcaRange } from '../../domain/bands';
+import { CCA_DERATE } from '../../domain/sohReference';
+import { qualify, type Qualified } from '../../domain/qualifier';
+import { tierWord } from '../../domain/socCharge';
+import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords } from '../../domain/history';
+import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
@@ -26,14 +36,23 @@ export default function CrankDetailScreen() {
   // The exported files name the vehicle, so a CSV that has left the phone still
   // says which car it came from. Falls back to the device id.
   const fleet = useApp((s) => s.fleet);
-  const summaryName =
-    fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.name ?? deviceId;
+  const summary = fleet.find((f) => f.device?.device_id === deviceId);
+  const summaryName = summary?.vehicle.name ?? deviceId;
+  const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const crankAnchors = summary?.crankAnchors;
 
-  const [event, setEvent] = useState<CrankEvent | null>(null);
+  const [event, setEvent] = useState<GradedCrank | null>(null);
+  // Plan B4.2 (PRE-4, TEM-9): the gate's verdict on this crank, graded exactly as the health figure
+  // grades it (its marks and the store's rested anchors), and the lagged board temperature beside the
+  // board's own - side by side only, never used (D50).
+  const [refusal, setRefusal] = useState<MeasurementRefusal | null | undefined>(undefined);
+  const [lag, setLag] = useState<LagResult | null>(null);
   const [wave, setWave] = useState<WaveformPoint[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // The data-quality marks could not be read (markCrankContext threw): fail closed - no R, R tier or CCA.
+  const [marksFailed, setMarksFailed] = useState(false);
 
   // ⚠️ WHICH CRANK HAD A MONITOR DOWNLOAD START AND NOT RETURN A TRACE. A
   // link drop cancels the run that was downloading (its error goes with it)
@@ -63,8 +82,24 @@ export default function CrankDetailScreen() {
         const raw = await DB.getCrank(deviceId, seq);
         // The same frozen-sensor check every other surface applies (tempHealth.ts):
         // no CCA and no "board at N C" from a temperature that was stuck.
-        const e = raw ? (await markFrozenTemps(deviceId, [raw]))[0] : raw;
+        const frozen = raw ? (await markFrozenTemps(deviceId, [raw]))[0] : raw;
+        // And the marks the health gate reads (data quality, the pre-crank
+        // temperature, the rest class), so the refusal shown is the gate's own.
+        let e: GradedCrank | null = frozen ?? null;
+        let failed = false;
+        if (frozen) {
+          // With the device's timeline and EVERY crank of the device as the rest evidence, exactly as
+          // fleetHealth marks it (B4.2 review): the verdict is cached for the session and the headline reuses it.
+          try {
+            const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
+            const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+            e = (await markCrankContext(deviceId, [frozen], { timeline, deviceCranks }))[0];
+          } catch { e = frozen; failed = true; }
+        }
         if (cancelled) return;
+        // ⚠️ AN UNMARKED CRANK HAS NO dqKinds, SO IT WOULD PASS EVERY WINDOW CHECK (B4.2 review round 5):
+        // the crank_r exclusion and the gate's dq refusal both failed open on a marking failure.
+        setMarksFailed(failed);
         setEvent(e);
         const r = await resolveCrankTrace({
           seq,
@@ -91,6 +126,32 @@ export default function CrankDetailScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deviceId, seq, transport]);
 
+  // The gate's verdict, once the crank is read (and again when the battery's
+  // chemistry or the store's anchors change) - kept out of the effect above so
+  // a fleet refresh never re-runs a trace download.
+  useEffect(() => {
+    if (!event) return;
+    setRefusal(measurementRefusal(event, chem, restedAnchorBefore(crankAnchors ?? [], event.epochS)));
+  }, [event, chem, crankAnchors]);
+
+  // The lagged temperature, keyed on the crank's time only (B4.2 review round 4): `crankAnchors` is a
+  // new array on every fleet rebuild, and re-reading ~6.5 h of samples and every annotation on each
+  // sync bought nothing - the lag depends on the log before this start, not on the anchors.
+  const lagEpochS = event?.epochS ?? null;
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (lagEpochS == null) { setLag(null); return; }
+      try {
+        // Enough log for the filter's 2-tau history and a restart gap before it.
+        const rows = await DB.listSamples(deviceId, lagEpochS - LAG_MIN_HISTORY_S - LAG_RESTART_GAP_S, lagEpochS + 60);
+        const anns = await DB.listAnnotations(deviceId);
+        if (!cancelled) setLag(lagTempDetail(rows, lagEpochS, anns, { deviceId }));
+      } catch { if (!cancelled) setLag(null); }
+    })();
+    return () => { cancelled = true; };
+  }, [lagEpochS, seq, deviceId]);
+
   if (loading) {
     return <Screen><View style={{ padding: space.xxl, alignItems: 'center' }}><ActivityIndicator /></View></Screen>;
   }
@@ -102,7 +163,9 @@ export default function CrankDetailScreen() {
     if (!event || !wave?.length) return;
     setExporting(true);
     try {
-      await exportCrank(event, wave, summaryName);
+      // The device too (B4.5 hand-off), so the CSV blanks r_int inside a GROUND_TEST / RAIL / BOOT_BURST /
+      // BENCH / INSTALL_CHANGE window as this screen withholds R there.
+      await exportCrank(event, wave, summaryName, deviceId);
     } catch (e: any) {
       Alert.alert('Export failed', e?.message ?? String(e));
     } finally {
@@ -157,7 +220,37 @@ export default function CrankDetailScreen() {
   // grading already refuses such a crank (isMeasurementGrade); this screen now
   // withholds the CCA for the same reason instead of inventing the input
   // (W2-091). The resistance itself is a measurement and still shows.
-  const cca = r && sound && event.tempC != null && !event.tempFrozen ? ccaFromResistance(r, event.tempC) : null;
+  //
+  // ⚠️ AND THE CCA IS A RANGE, ONLY FROM A START THE HEALTH GATE ADMITS (plan
+  // B4.2 PRE-4, D49). It was one number - ccaFromResistance at the 0.42 rule
+  // of thumb - beside a "% easier than -18 °C" line from a different curve.
+  // Now: 5.4 V x d / R25 on the CDR curve for the rule-of-thumb derate d in
+  // 0.35-0.50 (bands.impliedCcaRange), and nothing from a refused start.
+  const admitted = refusal === null;
+  // ⚠️ D20 / D40 (B4.2 review round 4): a start inside a window that excludes crank resistance (the 10-18
+  // ground test on 733a #85-94, an installation change, a rail, a boot burst, the bench) gets no R, no R
+  // tier and no CCA - whatever the gate's FIRST refusal is (a frozen temperature comes before the setup) -
+  // and says which window, as the archive's crank file blanks its R (export.rIntExclusions).
+  const rExcluded = crankRExcludedBy(event.dqKinds);
+  const rExclusionText = crankRExclusionText(event.dqKinds);
+  // And a temperature inside a window that excludes temperature (a boot burst, interleaved streams, the
+  // bench, as well as the temperature faults markFrozenTemps already marks) is not printed as one.
+  const tempExcluded = crankDqExcludedBy(event.dqKinds, 'temperature');
+  const tempShown = event.tempFrozen || tempExcluded.length || marksFailed ? null : event.tempC;
+  // ⚠️ AND NONE FROM A CLIPPED START (review round 5 note), as the archive blanks it (export.rIntExclusions
+  // 'current-clipped'): the current is understated, so the R is not a measurement, only an upper bound. Nor
+  // from a start whose data-quality marks could not be read (marksFailed): its windows are unknown.
+  const rShown = r && sound && !rExcluded.length && !clipped && !marksFailed ? r : null;
+  const r25 = rShown && admitted && tempShown != null ? resistanceAt25C_Cdr(rShown, tempShown) : null;
+  const ccaRange = r25 != null ? impliedCcaRange(r25) : null;
+  // R in mΩ with its qualifier (crank repeatability and condition; the shunt is unverified: Estimated at best).
+  const rQ: Qualified | null = rShown ? (() => { const b = crankRTerms(rShown * 1000); return qualify('r_mohm', rShown * 1000, b.terms, b.caps); })() : null;
+  // ⚠️ THE CCA RANGE CARRIES R'S OWN RANGE TOO (B4.2 review round 2), AND THE COLD-CURVE WIDTH (round 3). The
+  // derate's spread alone left out the repeatability, condition and unverified-shunt terms that make R Estimated,
+  // and the per-crank cold-curve width u_i the history whisker draws for the same start. history.crankCcaShown
+  // takes all three; below 21 °C it is shown Rough. R withheld: no range.
+  const ccaShown = ccaRange != null ? crankCcaShown({ rOhm: rShown, r25Ohm: r25, tempC: tempShown, rQ }) : null;
+  const refusalText = refusal ? measurementRefusalHint(refusal).replace(/ Shown so you can see the measurement.*$/, '') : null;
   const chartW = width - space.lg * 4;
 
   return (
@@ -169,7 +262,7 @@ export default function CrankDetailScreen() {
               <Heading>
                 {event.epochS ? new Date(event.epochS * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : `Event #${event.seq}`}
               </Heading>
-              <Caption>Event #{event.seq}{event.tempFrozen ? ' · temperature stuck' : event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}</Caption>
+              <Caption>Event #{event.seq}{event.tempFrozen ? ' · temperature stuck' : tempExcluded.length ? ' · temperature not a measurement' : marksFailed ? '' : event.tempC != null ? ` · ${event.tempC.toFixed(1)} °C` : ''}{rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}</Caption>
               {notAStart(event) ? <Caption style={{ marginTop: 4, color: t.bad }}>{NOT_A_START_TEXT}</Caption> : null}
             </View>
             {notAStart(event) ? <Pill label="Not a start" color={t.bad} />
@@ -315,11 +408,26 @@ export default function CrankDetailScreen() {
                 R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(3)} V ÷{' '}
                 {Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A ={' '}
                 <Text style={{ fontWeight: '700' }}>
-                  {r && sound ? `${(r * 1000).toFixed(2)} ± ${(r * 1000 * CRANK_R_UNCERTAINTY).toFixed(2)} mΩ` : '—'}
+                  {rShown ? `${(rShown * 1000).toFixed(2)} ± ${(rShown * 1000 * CRANK_R_UNCERTAINTY).toFixed(2)} mΩ` : '—'}
                 </Text>
               </Text>
             </View>
           )}
+          {rExclusionText && !notAStart(event) ? (
+            <Caption style={{ marginBottom: space.sm, color: t.watch }}>{rExclusionText}</Caption>
+          ) : null}
+          {marksFailed && !notAStart(event) ? (
+            <Caption style={{ marginBottom: space.sm, color: t.watch }}>{MARKS_FAILED_TEXT}</Caption>
+          ) : null}
+          {clipped && sound && !rExcluded.length && !notAStart(event) ? (
+            <Caption style={{ marginBottom: space.sm, color: t.watch }}>{CLIPPED_R_TEXT}</Caption>
+          ) : null}
+          {/* D49: the "± 5 %" stays until the shunt is checked against a reference; the tier says why it is not narrower. */}
+          {rQ && rQ.tier !== 'withheld' && !notAStart(event) ? (
+            <Caption style={{ marginBottom: space.sm }}>
+              {`${tierWord(rQ.tier)}${rQ.reason ? `: ${rQ.reason}` : ''}. Back-to-back starts repeat to about 1.2 % and conditions move a start about 2.4 %; the ± 5 % stays until the shunt is checked.`}
+            </Caption>
+          ) : null}
           <Caption>
             Sampling the two channels one after the other instead would smear this measurement — the current slews by
             hundreds of amps per millisecond during a crank, so even a small delay between the voltage and current
@@ -339,27 +447,49 @@ export default function CrankDetailScreen() {
           {r && sound ? (
             <>
               <Divider />
-              <KeyValue k="Implied cranking ability" v={cca != null ? `≈ ${cca} CCA` : 'not without a temperature'} />
+              <KeyValue
+                k="Implied cranking ability"
+                v={ccaShown != null
+                  ? `${Math.floor(ccaShown.lo / 5) * 5}–${Math.ceil(ccaShown.hi / 5) * 5} CCA (≈ ${Math.round(ccaShown.point / 5) * 5} CCA at the ${CCA_DERATE} rule-of-thumb derate) - ${tierWord(ccaShown.tier)}${ccaShown.coldCapped ? ', as below 21 °C the cold curve was never checked against data' : ', as R is'}`
+                  : ccaRange != null ? 'not while the resistance\'s own range is withheld'
+                  : rExcluded.length ? 'not from a start whose resistance is excluded'
+                  : marksFailed ? 'not while this start\'s data-quality marks are unread'
+                  : clipped ? 'not from a start whose current was clipped'
+                  : tempShown == null ? 'not without a temperature'
+                    : refusal === undefined ? '…' : 'not from a start the health figure refuses'}
+              />
               {event.tempFrozen ? (
                 <KeyValue k="Board temperature" v="stuck - the monitor's sensor read one value for hours, so no correction" />
+              ) : tempExcluded.length ? (
+                <KeyValue k="Board temperature" v={`not a measurement here (${dqWindowWords(tempExcluded)}), so no correction`} />
+              ) : marksFailed ? (
+                <KeyValue k="Board temperature" v="not shown: the data-quality marks could not be read" />
               ) : event.tempC != null ? (
-                <KeyValue
-                  k={`Board at ${event.tempC.toFixed(0)} °C`}
-                  v={`${((ccaFactor(event.tempC) - 1) * 100).toFixed(0)}% easier than the -18 °C rating point`}
-                />
+                <KeyValue k="Board temperature" v={`${event.tempC.toFixed(1)} °C (engine-bay air at the monitor)`} />
               ) : (
                 <Caption style={{ marginTop: space.sm, color: t.watch }}>
-                  The board recorded no temperature for this start, so the resistance cannot be corrected to the
-                  -18 °C rating point and no CCA is implied. Assuming room temperature could be out by half again in
-                  the cold.
+                  The board recorded no temperature for this start, so the resistance cannot be normalised to 25 °C and
+                  no CCA is implied. Assuming room temperature could be out by half again in the cold.
                 </Caption>
               )}
+              {/* TEM-9 / D50: the lagged estimate beside the board's own reading, never used for any figure. */}
+              <KeyValue
+                k={LAG_TEMP_LABEL}
+                v={lag?.tempC != null ? `${lag.tempC.toFixed(1)} °C` : lagRefusalText(lag)}
+              />
+              <Caption style={{ marginTop: 2 }}>{LAG_TEMP_CAPTION}</Caption>
               <Caption style={{ marginTop: space.sm }}>
-                Cold cranking amps are rated at -18 °C, so a warm measurement flatters the battery and is corrected
-                back to the rating point. The absolute figure carries real uncertainty; the trend across many
-                cranks is what the health estimate actually leans on.
+                The resistance is normalised to 25 °C on the CDR temperature curve. A new battery with that resistance
+                would be rated in the range shown, from the rule-of-thumb derate of 0.35 to 0.50 across the resistance's
+                own range - an indication, not a load test. The trend across many starts is what the health estimate leans on.
+                {ccaShown?.coldCapped ? ' Below 21 °C that curve was never checked against data, so the range also carries its width (as each start\'s whisker on the health chart does) and is shown Rough.' : ''}
               </Caption>
             </>
+          ) : null}
+          {refusalText && !notAStart(event) && sound ? (
+            <Caption style={{ marginTop: space.sm, color: t.watch }}>
+              {`Not a health measurement: ${refusalText} The health figure leaves this start out.`}
+            </Caption>
           ) : null}
         </Card>
 
@@ -369,11 +499,28 @@ export default function CrankDetailScreen() {
             <View style={{ marginTop: space.sm, gap: space.sm }}>
               {restUncertain ? <Caption>• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.</Caption> : null}
               {noStart ? <Caption>• The starter turned but the engine did not catch, so this crank ran much longer than a normal start.</Caption> : null}
-              {clipped ? <Caption>• Peak current exceeded the recording range and was clipped, so the true peak was higher and the resistance figure is an overestimate.</Caption> : null}
+              {clipped ? <Caption>• Peak current exceeded the recording range and was clipped, so the true peak was higher and the resistance worked out from it would be an overestimate - so none is shown.</Caption> : null}
             </View>
           </Card>
         ) : null}
       </ScrollView>
     </Screen>
   );
+}
+
+/** The crank screen's sentence when the data-quality marks could not be read (fail closed, review round 5). */
+export const MARKS_FAILED_TEXT = 'Not graded: this start\'s data-quality marks could not be read, so whether it falls in a window excluded for crank resistance is unknown. No resistance or CCA is shown from it.';
+/** The crank screen's sentence for a CURRENT_CLIPPED start (as the archive blanks its r_int). */
+export const CLIPPED_R_TEXT = 'No resistance is taken from this start: its current ran past the recording range, so the current is understated and the resistance would read high.';
+
+/** Why there is no lagged estimate, in words (batteryTemp LagRefusal). */
+function lagRefusalText(lag: LagResult | null): string {
+  if (!lag || lag.refusal == null) return 'not computed';
+  switch (lag.refusal) {
+    case 'no-rows': return 'not computed: no logged temperature before this start';
+    case 'excluded': return 'not computed: the temperature here is annotated as not a measurement';
+    case 'invalid-row': return 'not computed: the latest logged temperature is not a measurement';
+    case 'stale': return 'not computed: no logged temperature in the half hour before this start';
+    case 'history': return 'not computed: less than 6 h of logged temperature before this start';
+  }
 }
