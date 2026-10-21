@@ -85,6 +85,8 @@ import {
   rest8hFromFlags,
   lostClassFromFlags,
 } from '../src/device/codec';
+import { boardVerdict, ocvExtrapolate, ocvFormula, ocvFormulaInBand } from '../src/domain/restReadings';
+import { looksLikeRelaxation } from '../src/domain/ocvFit';
 
 /**
  * Emitted by firmware/test/gen_vectors.c — do not hand-edit.
@@ -1091,5 +1093,71 @@ describe('B2.6: firmware-emitted RawState byte 1 (kind, age) and byte 2 bit 5 de
       expect(old.anchorAgeMaxS).toBeNull();
       expect(old.ocvUnanchored).toBeNull();
     }
+  });
+});
+
+/* ====================================================================== *
+ * B3.6 (carried from B2.4): A FIT OUTSIDE 10.5-13.5 V IS REFUSED, WHEREVER
+ * V2 SITS - firmware-emitted vectors.
+ *
+ * est::ocvExtrapolate falls back to V2 when the raw formula leaves the
+ * 10.5-13.5 V band, and V2 in 10-14 V then passed OcvWindows.h evaluate()'s
+ * own band and the wrong-side test (e == V2): the board published a measured
+ * terminal voltage labelled Extrapolated, and the app's boardVerdict called it
+ * 'fitted'. Both now apply the band to the raw formula (cdrWorkings always
+ * did). These frames were packed by the FIRMWARE from evaluate()'s Result
+ * (test/wire_vectors.cpp kRawStateOcvBandRefusedLow / High, the identical
+ * literals) over rawState124's fields. A Result on the wire layout: the board
+ * publishes only on a method change, so a refusal is not sent at that moment.
+ * ====================================================================== */
+describe('B3.6: firmware-emitted refused-band OCV results decode as no fit, and the app refuses the same windows', () => {
+  const base = unhex(FWV.rawState124.hex);
+  const cases = [
+    { name: 'rawStateOcvBandRefusedLow' as const, v: [11.0, 10.75, 10.6], raw: 10.375 },
+    { name: 'rawStateOcvBandRefusedHigh' as const, v: [13.0, 13.3, 13.45], raw: 13.6 },
+  ];
+  for (const c of cases) {
+    it(`${c.name}: method None, no extrapolation, V0-V2 the windows; only bytes 72 and 76-91 differ from rawState124`, () => {
+      const vec = FWV[c.name];
+      const b = unhex(vec.hex);
+      expect(b.length).toBe(SIZE.RAW_STATE);
+      for (let i = 0; i < base.length - 2; i++) {
+        if (i === 72 || (i >= 76 && i < 92)) continue;
+        expect([i, b[i]]).toEqual([i, base[i]]);
+      }
+      const r = decodeRawState(b, '0.34.0');
+      expect(r.ocvMethod).toBe(OcvMethod.None);
+      expect(r.ocvExtrapolated).toBeNull();
+      expect([r.ocvV0, r.ocvV1, r.ocvV2]).toEqual(c.v.map(Math.fround));
+      expect(vec.fields).toMatchObject({ ocvMethod: 0, ocvExtrapolated: null, rawFitVolts: c.raw });
+      // Every other field reads exactly as rawState124's.
+      const a = decodeRawState(base, '0.34.0');
+      expect({ ...r, ocvMethod: a.ocvMethod, ocvV0: a.ocvV0, ocvV1: a.ocvV1, ocvV2: a.ocvV2, ocvExtrapolated: a.ocvExtrapolated }).toEqual(a);
+    });
+
+    it(`${c.name}: the app's boardVerdict refuses the same windows as 'band' (it used to say 'fitted' at V2)`, () => {
+      const [v0, v1, v2] = c.v.map(Math.fround);
+      expect(boardVerdict(v0, v1, v2)).toEqual({ kind: 'refused', why: 'band' });
+      // The trap, stated: the fallback is V2, and V2 passes the shape test and the wrong-side test.
+      expect(ocvExtrapolate(v0, v1, v2)).toBe(v2);
+      expect(ocvFormula(v0, v1, v2)).toBeCloseTo(c.raw, 4);
+      expect(ocvFormulaInBand(ocvFormula(v0, v1, v2))).toBe(false);
+      expect(v2 > 10 && v2 < 14).toBe(true);
+      // ocvFit.looksLikeRelaxation on the RAW formula (what cdrWorkings hands it) refuses too.
+      expect(looksLikeRelaxation(v0, v1, v2, ocvFormula(v0, v1, v2))).toBe(false);
+    });
+  }
+
+  it("B2.4's band probes (V2 inside 10-14 V, raw fit outside 10.5-13.5 V) are refused; a fit just inside is still a fit", () => {
+    expect(boardVerdict(10.17, 10.19, 10.2)).toEqual({ kind: 'refused', why: 'band' });
+    expect(boardVerdict(13.83, 13.81, 13.8)).toEqual({ kind: 'refused', why: 'band' });
+    // Asymptotes 13.45 and 10.55 V (guardratchet_vectors.cpp's inside probes): fitted at the asymptote.
+    const geo = (vinf: number, a: number) => [vinf - a, vinf - a * 0.5, vinf - a * 0.25] as const;
+    const up = boardVerdict(...geo(13.45, 0.3));
+    expect(up.kind).toBe('fitted');
+    expect((up as { volts: number }).volts).toBeCloseTo(13.45, 9);
+    const down = boardVerdict(...geo(10.55, -0.3));
+    expect(down.kind).toBe('fitted');
+    expect((down as { volts: number }).volts).toBeCloseTo(10.55, 9);
   });
 });

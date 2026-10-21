@@ -377,6 +377,16 @@
       "fields": { "anchored": true, "anchorKind": "rested65orRestored", "anchorAgeCode": 63, "anchorAgeMaxS": null, "flags": 33, "ocvUnanchored": true },
       "hex": "01fd210100a4964500889dc43333333fcdcc4c3fc3f5683fae47613f7b146e3f3333733fec51783fa4707d3fcdcc48410000ac4150a8b56a201c000008b4b56a0f00000000401c4403320000583944416abc4441c3f5444168224541010000003c0f000040e20100000070c34c1d0000000034c3201c00000100ea4d",
       "note": "firmware 0.34.0 (B2.6) test/wire_vectors.cpp kRawStateOcvUnanchored: as rawStateAnchorRestored plus byte 2 bit 5 (kRawOcvUnanchored 0x20), so byte 2 = 0x21: the reading in lastOcv* did not re-anchor the counter."
+    },
+    "rawStateOcvBandRefusedLow": {
+      "fields": { "ocvMethod": 0, "ocvV0": 11.0, "ocvV1": 10.75, "ocvV2": 10.6, "ocvExtrapolated": null, "rawFitVolts": 10.375 },
+      "hex": "0101010100a4964500889dc43333333fcdcc4c3fc3f5683fae47613f7b146e3f3333733fec51783fa4707d3fcdcc48410000ac4150a8b56a201c000008b4b56a0f00000000401c44003200000000304100002c419a9929410000c07f010000003c0f000040e20100000070c34c1d0000000034c3201c000001006094",
+      "note": "firmware 0.34.0 (B3.6) test/wire_vectors.cpp kRawStateOcvBandRefusedLow: OcvWindows.h evaluate()'s Result for 11.00 / 10.75 / 10.60 V, a clean falling relaxation whose RAW fit (10.375 V) is outside 10.5-13.5 V, packed by packRawState over rawState124's fields (only bytes 72 and 76-91 and the CRC differ). Method 0 (None), ocvExtrapolated NaN. Before B3.6 the board published ocvExtrapolate's V2 fallback, 10.600 V, here as method 1 (Extrapolated). A Result on the wire layout, not a frame sent at that moment: main.cpp publishes only on a method change, so a refusal is not sent."
+    },
+    "rawStateOcvBandRefusedHigh": {
+      "fields": { "ocvMethod": 0, "ocvV0": 13.0, "ocvV1": 13.3, "ocvV2": 13.45, "ocvExtrapolated": null, "rawFitVolts": 13.6 },
+      "hex": "0101010100a4964500889dc43333333fcdcc4c3fc3f5683fae47613f7b146e3f3333733fec51783fa4707d3fcdcc48410000ac4150a8b56a201c000008b4b56a0f00000000401c440032000000005041cdcc5441333357410000c07f010000003c0f000040e20100000070c34c1d0000000034c3201c00000100e6a1",
+      "note": "firmware 0.34.0 (B3.6) test/wire_vectors.cpp kRawStateOcvBandRefusedHigh: evaluate()'s Result for 13.00 / 13.30 / 13.45 V, a clean rising relaxation whose RAW fit (13.600 V) is outside 10.5-13.5 V, packed as rawStateOcvBandRefusedLow. Method 0, ocvExtrapolated NaN; before B3.6 the board published 13.450 V (V2) as Extrapolated."
     }
   }
 }

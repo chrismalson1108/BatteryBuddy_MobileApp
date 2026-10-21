@@ -110,13 +110,25 @@ export const REFUSAL_TEXT: Record<RefusalReason, string> = {
   'thin': 'the log has too few readings in a window to rebuild it',
 };
 
-/** est::ocvExtrapolate (Estimate.h), including both of its fallbacks to V2. */
-export function ocvExtrapolate(v0: number, v1: number, v2: number): number {
+/** est::ocvFormula (Estimate.h): the raw CDR formula, NaN under the 1e-4 V denominator floor. */
+export function ocvFormula(v0: number, v1: number, v2: number): number {
   const den = v0 - 2 * v1 + v2;
-  if (!Number.isFinite(den) || Math.abs(den) < 1e-4) return v2;
-  const e = (v0 * v2 - v1 * v1) / den;
-  if (!Number.isFinite(e) || e < 10.5 || e > 13.5) return v2;
-  return e;
+  if (!Number.isFinite(den) || Math.abs(den) < 1e-4) return NaN;
+  return (v0 * v2 - v1 * v1) / den;
+}
+
+/** est::ocvFormulaInBand: is the raw formula a fit at all (finite, 10.5-13.5 V)? */
+export function ocvFormulaInBand(f: number): boolean {
+  return Number.isFinite(f) && f >= 10.5 && f <= 13.5;
+}
+
+/**
+ * est::ocvExtrapolate (Estimate.h), including both of its fallbacks to V2.
+ * ⚠️ The fallback is a terminal voltage, not a fit: boardVerdict refuses it.
+ */
+export function ocvExtrapolate(v0: number, v1: number, v2: number): number {
+  const e = ocvFormula(v0, v1, v2);
+  return ocvFormulaInBand(e) ? e : v2;
 }
 
 /**
@@ -146,6 +158,13 @@ export function boardVerdict(v0: number, v1: number, v2: number): Verdict {
   if ((d1 > 0) !== (d2 > 0)) return { kind: 'refused', why: 'turned' };
   if (!(Math.abs(d2) / Math.abs(d1) < OCV_MAX_DECAY_RATIO)) return { kind: 'refused', why: 'not-slowing' };
   if (!(d1 > 0 ? e >= v2 : e <= v2)) return { kind: 'refused', why: 'wrong-side' };
+  // ⚠️ THE BAND ON THE RAW FORMULA (firmware 0.34.0 B3.6, found by B2.4). e may
+  // be ocvExtrapolate's V2 fallback, which passes every test above when V2 sits
+  // in 10-14 V: 11.00 / 10.75 / 10.60 V would be 'fitted' at 10.600 V, a measured
+  // terminal voltage, while the true fit is 10.375 V. cdrWorkings already
+  // refuses it ('band'); so does OcvWindows.h evaluate() now. Checked last so no
+  // other refusal changes its reason.
+  if (!ocvFormulaInBand(ocvFormula(v0, v1, v2))) return { kind: 'refused', why: 'band' };
   return { kind: 'fitted', volts: e };
 }
 
