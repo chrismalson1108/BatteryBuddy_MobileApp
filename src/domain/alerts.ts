@@ -339,26 +339,43 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   const v = ctx.vehicleName;
 
   /* ---------------------------- health ---------------------------- */
-  if (ctx.soh && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4) {
-    const pct = Math.round(ctx.soh.soh * 100);
-    // D12 (B3.3, a tightening kept minimal for B4.4 to restate): a precision
-    // interval that reaches the replace line ('threshold') or sits under it
-    // raises soh_replace, beside today's point rule (D51: never rarer).
-    if (ctx.soh.soh < SOH_REPLACE_BELOW || ctx.soh.band === 'threshold' || ctx.soh.band === 'replace') {
-      out.push({
-        kind: 'soh_replace',
-        severity: 'critical',
-        title: `${v}: replace the battery`,
-        body: `Health is ${pct}%${ctx.soh.estimatedCca ? `, cranking like a ${ctx.soh.estimatedCca} CCA battery` : ''}. Below the point where a cold morning is likely to leave you stranded.`,
-      });
-    } else if (ctx.soh.soh < SOH_WATCH_BELOW) {
-      out.push({
-        kind: 'soh_watch',
-        severity: 'warn',
-        title: `${v}: battery is weakening`,
-        body: `Health is ${pct}%. Still starting reliably, but plan a replacement${ctx.soh.monthsRemaining != null ? ` within about ${ctx.soh.monthsRemaining} months` : ''}.`,
-      });
-    }
+  // D51 (alerts never get rarer): the qualified figure's rule, OR today's
+  // rule on `legacy` (newest 10 measurement-grade starts, any rest, any
+  // segment, point band, confidence >= 0.4). B3.3 makes the qualified band
+  // rarer (rested starts only, one capture segment, a 45-day window), so
+  // without the OR a car that never rests 8 h would lose the soh alert it gets
+  // today. B4.4 restates the bodies.
+  const sq = ctx.soh && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
+  const lg = ctx.soh?.legacy;
+  const legacySoh = lg && lg.band !== 'unknown' && lg.confidence >= 0.4 && lg.soh != null && Number.isFinite(lg.soh) ? lg.soh : null;
+  // D12 (B3.3, a tightening kept minimal for B4.4 to restate): a precision
+  // interval that reaches the replace line ('threshold') or sits under it
+  // raises soh_replace, beside today's point rule.
+  const qReplace = sq != null && (sq.soh < SOH_REPLACE_BELOW || sq.band === 'threshold' || sq.band === 'replace');
+  const lReplace = legacySoh != null && legacySoh < SOH_REPLACE_BELOW;
+  if (qReplace || lReplace) {
+    const pct = Math.round((qReplace ? sq!.soh : legacySoh!) * 100);
+    const cca = qReplace ? sq!.estimatedCca : null;
+    // A 'threshold' band with the point above the line is ON the line within
+    // its uncertainty, not shown to be under it.
+    const onLine = qReplace && !lReplace && sq!.band === 'threshold' && sq!.soh >= SOH_REPLACE_BELOW;
+    out.push({
+      kind: 'soh_replace',
+      severity: 'critical',
+      title: `${v}: replace the battery`,
+      body: `Health is ${pct}%${cca ? `, cranking like a ${cca} CCA battery` : ''}. `
+        + (onLine
+          ? 'Within measurement uncertainty of the point where a cold morning is likely to leave you stranded.'
+          : 'Below the point where a cold morning is likely to leave you stranded.'),
+    });
+  } else if ((sq != null && sq.soh < SOH_WATCH_BELOW) || (legacySoh != null && legacySoh < SOH_WATCH_BELOW)) {
+    const pct = Math.round((sq != null && sq.soh < SOH_WATCH_BELOW ? sq.soh : legacySoh!) * 100);
+    out.push({
+      kind: 'soh_watch',
+      severity: 'warn',
+      title: `${v}: battery is weakening`,
+      body: `Health is ${pct}%. Still starting reliably, but plan a replacement${ctx.soh?.monthsRemaining != null ? ` within about ${ctx.soh.monthsRemaining} months` : ''}.`,
+    });
   }
 
   // ⚠️ THE BOARD'S VERDICT, NOT THE APP'S. The firmware compares each gated

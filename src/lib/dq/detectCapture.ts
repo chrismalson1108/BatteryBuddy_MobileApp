@@ -17,7 +17,7 @@
  *
  * Written as the point at the FIRST crank of the new revision (board epoch),
  * params { rev, prev, seq }. Cranks after the newest firmware evidence are
- * not judged yet. Only boundaries inside the judged window are emitted;
+ * not judged yet, and cranks before the oldest are not judged at all. Only boundaries inside the judged window are emitted;
  * the deterministic id makes a re-run write nothing.
  */
 import { captureRevFor, firmwareTimeline } from '../../domain/firmwareTimeline';
@@ -35,9 +35,20 @@ export function detectCapture(input: DetectorInput): DqCandidate[] {
   // would split every later fit at a step that never happened (a detector row
   // is never retracted by its detector). Such cranks wait for the next run.
   const lastEvidence = Math.max(-Infinity, ...timeline.map((s) => (s.toS == null ? Infinity : s.toS)));
+  // ⚠️ NOR BEFORE THE OLDEST (B3.3 review). The runner hands over only the
+  // estimator reads from about a day before the judged window, so on a board
+  // without hand-written spans every older crank reads null: not an ambiguity
+  // window around an OTA, just no evidence loaded. Judging it would write a
+  // permanent null -> rev boundary at the first placed crank whenever the car
+  // sat for a day or the phone was away, and each one restarts the wear trend.
+  // A crank before the first span's start is skipped; the first judged crank
+  // only sets `prev`. The nulls that remain are real: a gap BETWEEN two spans,
+  // or a span whose version maps to no revision.
+  const firstEvidence = Math.min(Infinity, ...timeline.map((s) => (s.fromS == null ? -Infinity : s.fromS)));
   const out: DqCandidate[] = [];
   let prev: number | null | undefined;
   for (const c of dated) {
+    if (c.epochS! < firstEvidence) continue;
     if (c.epochS! > lastEvidence) break;
     const rev = captureRevFor({ flags: 0, epochS: c.epochS }, timeline).rev;
     if (prev !== undefined && rev !== prev && c.epochS! >= input.fromS && c.epochS! <= input.toS) {

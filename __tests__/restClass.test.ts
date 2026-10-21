@@ -68,10 +68,18 @@ describe('the rule (synthetic rows)', () => {
     expect(restedStart(crank(), parked(T - 7 * H, T))).toBe('unknown');
   });
 
-  it('the record\'s REST_8H bit (0.34+): set is rested whatever the log; clear never makes rested from the log', () => {
+  it('the record\'s REST_8H bit (0.34+): set is rested unless the log shows a restart; clear never makes rested from the log', () => {
     const set = stampCrankFlags(CFlag.TEMP_VALID, { captureRev: 4, rest8h: true });
     const clear = stampCrankFlags(CFlag.TEMP_VALID, { captureRev: 4, rest8h: false });
     expect(restedStart(crank({ flags: set }), [])).toBe('rested');
+    expect(restedStart(crank({ flags: set }), full)).toBe('rested');
+    // B3.3 review: a set bit with restart evidence in [t - 8 h, t - 120 s] (C16: an engine row at 13.2 V or 5 A, or a
+    // crank record) is a disagreement, never 'rested'.
+    expect(restedStart(crank({ flags: set }), [...full, { epoch_s: T - 2 * H, volts: 14, amps: 20 }])).toBe('unknown');
+    expect(restedStart(crank({ flags: set }), full.map((r) => (r.epoch_s === T - 3 * H ? { ...r, volts: 12.9, amps: 18 } : r)))).toBe('unknown');
+    expect(restedStart(crank({ flags: set }), [], { cranks: [{ seq: 2, epochS: T - 2 * H }] })).toBe('unknown');
+    // The crank's own key-on rows in the last 120 s are still not evidence.
+    expect(restedStart(crank({ flags: set }), [...full, { epoch_s: T - 60, volts: 13.4, amps: 0 }])).toBe('rested');
     expect(restedStart(crank({ flags: clear }), full)).toBe('unknown');
     expect(restedStart(crank({ flags: clear }), [...full, { epoch_s: T - 2 * H, volts: 14, amps: 20 }])).toBe('restart');
     // Unstamped (0.33 and older): the bit is not reported, the log decides.

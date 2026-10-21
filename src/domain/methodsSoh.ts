@@ -24,6 +24,7 @@ import {
 import { measuredRInt, type Chemistry, type CrankEvent } from '../device/contract';
 import type { MethodResult } from './methodsCore';
 import { qualify, type Term } from './qualifier';
+import { DQ_POLICY, isDqKind } from './dataQuality';
 import type { WearTrend } from './wearTrend';
 
 /* ------------------------------------------------------------------ *
@@ -37,7 +38,9 @@ export interface SohInputs {
    * normalised with the CDR curve at its temperature, and the board's r_int
    * is shown in its own row - the legacy r0* fields below are ignored.
    */
-  crank?: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak' | 'iAtVmin' | 'rInt' | 'tempC' | 'tempFrozen'> | null;
+  crank?: (Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak' | 'iAtVmin' | 'rInt' | 'tempC' | 'tempFrozen'>
+    /** The live data-quality kinds over the crank (fleetHealth's marks): one that excludes 'temperature' voids tempC. */
+    & { dqKinds?: readonly string[] }) | null;
   /** DEPRECATED (C4, B4.1 passes `crank`): the resistance normalised with Arrhenius, ohms. */
   r0At25: number | null;
   /** The battery's rating as commissioned. */
@@ -131,7 +134,14 @@ export function sohMethods(i: SohInputs): MethodResult[] {
   // SOH-14: one resistance. With the crank in hand, every row reads the app's
   // own dV/|I| (CDR R25); the legacy normalised inputs are for older callers.
   const c = i.crank ?? null;
-  const tC = c ? (c.tempFrozen ? null : c.tempC ?? null) : i.tempC ?? null;
+  // ⚠️ A TEMPERATURE THE GATE REFUSES IS NOT ONE TO NORMALISE AT (B3.3
+  // review): frozen, or under any live annotation that excludes
+  // 'temperature' (TEMP_INVALID, TEMP_STUCK_REPORTED, TEMP_ABSENT,
+  // INTERLEAVED, BENCH, TEMP_FROZEN). The rows then read null, as for a
+  // crank with no temperature.
+  const tempRefused = c != null && (c.tempFrozen === true
+    || (c.dqKinds ?? []).some((k) => isDqKind(k) && DQ_POLICY[k].purposes.includes('temperature')));
+  const tC = c ? (tempRefused ? null : c.tempC ?? null) : i.tempC ?? null;
   const rApp = c ? internalResistance(c) : null;
   const raw = c ? (rApp != null && rApp > 0 ? rApp : null) : (i.r0Raw != null && i.r0Raw > 0 ? i.r0Raw : null);
   const cdr = c ? (raw != null && tC != null ? cdrR25(raw, tC) : null) : (i.r0At25Cdr != null && i.r0At25Cdr > 0 ? i.r0At25Cdr : null);

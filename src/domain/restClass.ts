@@ -11,9 +11,11 @@
  *
  * THE RULE, in order (t = the crank, window W = [t - 8 h, t - 120 s]):
  *   1. The record's own REST_8H bit (firmware 0.34.0+, read through
- *      rest8hFromFlags) set -> 'rested'. Clear is NOT "rested less than 8 h"
- *      (it is also an unsynced clock), so a clear bit only forbids 'rested'
- *      from the log below; it never makes a restart by itself.
+ *      rest8hFromFlags) set -> 'rested', UNLESS rule 2 finds restart evidence
+ *      in W: then 'unknown' (the bit and the log disagree; C16's app rule
+ *      still holds). Clear is NOT "rested less than 8 h" (it is also an
+ *      unsynced clock), so a clear bit only forbids 'rested' from the log
+ *      below; it never makes a restart by itself.
  *   2. Any evidence the engine ran in W -> 'restart':
  *        - another crank record in W (a drive starts with a crank);
  *        - a logged row at CHARGING_VOLTS (13.2 V) or above;
@@ -173,9 +175,13 @@ export function restedStart(
   c: { seq: number; epochS: number | null; flags: number }, rows: readonly RestLogRow[], ctx: RestClassContext = {},
 ): RestClass {
   const bit = rest8hFromFlags(c.flags);
-  if (bit === true) return 'rested';
   const log = restFromLog(c, rows, ctx);
-  // A stamped clear bit and a log that says rested disagree: neither is claimed.
+  // ⚠️ A STAMPED BIT AND THE LOG THAT DISAGREE: NEITHER IS CLAIMED. A set bit
+  // with a crank record or an engine row (13.2 V, 5 A: C16) in the window is
+  // evidence the engine ran inside the 8 h the bit vouches for (a bit set
+  // across an unsynced clock, a missed wake); a clear bit with a log that
+  // says rested is the mirror case. Both are 'unknown', never 'rested'.
+  if (bit === true) return log === 'restart' ? 'unknown' : 'rested';
   if (bit === false && log === 'rested') return 'unknown';
   return log;
 }

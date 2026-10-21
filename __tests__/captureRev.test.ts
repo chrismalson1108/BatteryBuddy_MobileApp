@@ -154,6 +154,20 @@ describe('detectCapture: CAPTURE_CHANGE trend boundaries (TEM-8)', () => {
     const step = detectCapture({ ...dev, estimator: [{ read_at: 900, flags: 0, firmware: '0.30.2' }, { read_at: 1100, flags: 0, firmware: '0.30.2' }, { read_at: 4000, flags: 0, firmware: '0.31.2' }, { read_at: 6000, flags: 0, firmware: '0.31.2' }] });
     expect(step.map((c) => [c.params!.prev, c.params!.rev])).toEqual([[2, 3]]);
   });
+
+  it('never before the oldest firmware evidence: a crank older than the first loaded read writes no null -> rev boundary (B3.3 review)', () => {
+    // The runner loads only the reads from about a day before its window, so on a board with no hand-written spans
+    // an older crank reads null for want of evidence, not because it sits in an OTA's ambiguity window.
+    const dev = { ...input(4000, 10000), deviceId: 'phone-only', cranks: [{ seq: 1, epochS: 1000, iAtVmin: -500 }, { seq: 2, epochS: 5000, iAtVmin: -500 }] };
+    expect(detectCapture({ ...dev, estimator: [{ read_at: 3000, flags: 0, firmware: '0.31.2' }, { read_at: 6000, flags: 0, firmware: '0.31.2' }] })).toEqual([]);
+    // Many cranks before the reads, judged window over all of them: still nothing.
+    const many = { ...dev, fromS: 0, cranks: [100, 500, 900, 1500, 5000].map((t, i) => ({ seq: i + 1, epochS: t, iAtVmin: -500 })) };
+    expect(detectCapture({ ...many, estimator: [{ read_at: 3000, flags: 0, firmware: '0.31.2' }, { read_at: 6000, flags: 0, firmware: '0.31.2' }] })).toEqual([]);
+    // A real gap BETWEEN two spans is still a boundary into and out of null (never pooled with a known revision).
+    const gap = { ...dev, fromS: 0, cranks: [{ seq: 1, epochS: 2000, iAtVmin: -500 }, { seq: 2, epochS: 4000, iAtVmin: -500 }, { seq: 3, epochS: 6000, iAtVmin: -500 }] };
+    const out = detectCapture({ ...gap, estimator: [{ read_at: 1500, flags: 0, firmware: '0.30.2' }, { read_at: 2500, flags: 0, firmware: '0.30.2' }, { read_at: 5500, flags: 0, firmware: '0.31.2' }, { read_at: 7000, flags: 0, firmware: '0.31.2' }] });
+    expect(out.map((c) => [c.params!.seq, c.params!.prev, c.params!.rev])).toEqual([[2, 2, null], [3, null, 3]]);
+  });
 });
 
 describe('backfillCaptureRevs writes the derived column only, once per crank per session (TEM-8)', () => {

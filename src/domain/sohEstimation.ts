@@ -27,7 +27,7 @@ import {
 import { MAX_OCV_SEED_AGE_S, MIN_REST_V } from './socEstimation';
 import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
 import { cdrCurveUncertainty, medianInterval, settlingBoundV, sohTerms, type SohTermArgs } from './bands';
-import { qualify, type Qualified, type Term } from './qualifier';
+import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { appSegment } from './firmwareTimeline';
 import { SOC_R_EFFECT } from './provenance';
 import type { RestClass } from './restClass';
@@ -405,7 +405,10 @@ export interface RestedAnchor {
    * restarts at every 0.5 A load, so it is never longer than the true time).
    */
   clockS?: number | null;
-  /** The temperature is a measurement (B1.6 validity). Absent: tempC finite and not tempFrozen. */
+  /**
+   * The temperature is a measurement (B1.6 validity). Absent: tempC finite.
+   * tempFrozen overrides it either way (anchorTempValid).
+   */
   tempValid?: boolean;
 }
 
@@ -422,6 +425,22 @@ export function qualifiedRestedAnchors(
       ...(r.temp_c != null && Number.isFinite(r.temp_c) ? { tempC: r.temp_c } : {}),
       ...(r.rested_s != null && Number.isFinite(r.rested_s) ? { restedS: r.rested_s } : {}),
     }));
+}
+
+/**
+ * Is an anchor's temperature a measurement (SOH-5)? Its own verdict, else a
+ * finite tempC - and in EITHER case never when it is marked frozen or has no
+ * finite tempC to convert at.
+ *
+ * ⚠️ tempFrozen OVERRIDES AN EXPLICIT tempValid: true (B3.3 review). Log
+ * anchors (lib/crankAnchors) set tempValid from `tempC != null`, and
+ * markFrozenAnchors marks the frozen ones afterwards; `tempValid ?? (...)`
+ * let the explicit true win, so a frozen log anchor was converted at its
+ * frozen temperature and the SOH-5 guard did nothing on that path.
+ */
+export function anchorTempValid(a: Pick<RestedAnchor, 'tempC' | 'tempValid' | 'tempFrozen'>): boolean {
+  const own = a.tempValid ?? (a.tempC != null && Number.isFinite(a.tempC));
+  return own === true && a.tempFrozen !== true && a.tempC != null && Number.isFinite(a.tempC);
 }
 
 /** An anchor with its clock and temperature verdict resolved. */
@@ -457,7 +476,7 @@ export function restedAnchorBefore(anchors: readonly RestedAnchor[], epochS: num
   }
   if (!best) return null;
   const clockS = best.clockS ?? best.restedS ?? null;
-  const tempValid = best.tempValid ?? (best.tempC != null && Number.isFinite(best.tempC) && best.tempFrozen !== true);
+  const tempValid = anchorTempValid(best);
   return { ...best, clockS: clockS != null && Number.isFinite(clockS) ? clockS : null, tempValid };
 }
 
@@ -505,7 +524,7 @@ export function sohSocGate(c: Pick<CrankEvent, 'vRest' | 'tempC'>, chem: Chemist
     const clock = anchor.clockS ?? anchor.restedS ?? null;
     boundV = settlingBoundV(clock != null && Number.isFinite(clock) ? clock / 3600 : null);
     const va = anchor.volts - boundV;
-    const taValid = anchor.tempValid ?? (anchor.tempC != null && Number.isFinite(anchor.tempC) && anchor.tempFrozen !== true);
+    const taValid = anchorTempValid(anchor);
     const atOwn = socFromOcvChecked(va, chem, anchor.tempC, taValid);
     const atCrank = socFromOcvChecked(va, chem, c.tempC, true);
     socAnchor = atOwn == null || atCrank == null ? null : Math.min(atOwn, atCrank);
@@ -1088,6 +1107,25 @@ export function computeSoh(input: SohInput): SohResult {
     }], { subsets, legacy, segment, resistance: primary.r25, estimatedCca: primary.r25 != null ? ccaFromResistance(primary.r25, 25, chemistry) : null });
   }
 
+  // ⚠️ NO BAND FROM AN AMBIGUITY WINDOW (B3.3 review). Segment 'null' is the
+  // cranks whose capture revision is unknown because the firmware changed
+  // around them; they pool only with each other, but that pool can itself
+  // straddle a capture step (733a #14-18 sit across 0.28/0.29, rev 1 -> 2,
+  // +2.9 to +5 % in R). wearTrend ('segment-unknown') and baselineFromCranks
+  // refuse it; the headline does too. provisionalSoh shows a figure instead,
+  // and today's rule (`legacy`, D51) still raises the alerts.
+  if (segment === 'null') {
+    factors.push({
+      label: 'Firmware change',
+      value: 'the newest starts were recorded around a firmware update, so their capture revision is not known - no band until starts on one known revision',
+      impact: 0,
+    });
+    return unknown(usable.length, factors, {
+      subsets, legacy, segment, resistance: primary.r25,
+      estimatedCca: primary.r25 != null ? ccaFromResistance(primary.r25, 25, chemistry) : null,
+    });
+  }
+
   let headline: SohSubset | null = null;
   let headlineSet: SohResult['headlineSet'] = null;
   let caption: string | null = null;
@@ -1211,6 +1249,8 @@ export { SOC_R_EFFECT };
  *      "N of 3 starts after 8 h of rest needed";
  *   2. measurement-grade restarts: "from restarts after a drive", with the
  *      rank interval when there are 3 or more;
+ *   0. the newest usable starts sit in an ambiguity window (segment 'null'):
+ *      "recorded around a firmware update", no rank interval;
  *   3. starts refused only below the 70 % gate or with an uncertain rest. D53
  *      / C18: Rough, a one-sided term for the charge effect, and NO rank
  *      interval (the narrow range would hide the largest error): "measured
@@ -1226,8 +1266,13 @@ export interface ProvisionalSoh {
   /** The rank interval (health, capped at 1), when it may be shown; null below the gate (D53). */
   lo: number | null;
   hi: number | null;
-  source: 'rested-few' | 'restarts' | 'soft';
-  /** The Qualified figure (Rough below the gate, with the charge term). */
+  source: 'rested-few' | 'restarts' | 'soft' | 'segment-unknown';
+  /**
+   * The Qualified figure on the soft source: the reference terms of sohTerms
+   * (derate on the rated basis, temperature curve, catalogue rating) without
+   * a rank interval, plus the one-sided charge term when any below-gate crank
+   * is used; capped Rough or lower. null on the other sources.
+   */
   q: Qualified | null;
   n: number;
 }
@@ -1253,6 +1298,13 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   if (usable.length) {
     const seg = crankSegmentKey(usable[0]);
     const inSeg = usable.filter((c) => crankSegmentKey(c) === seg);
+    if (seg === 'null') {
+      // An ambiguity window: computeSoh gives no band (it may straddle a
+      // capture step), so a figure only, and no rank interval.
+      const restedOnly = inSeg.filter((c) => !classified || c.restClass === 'rested');
+      const s0 = sohSubset(restedOnly.length ? restedOnly : inSeg, ref, restedOnly.length ? (classified ? 'rested' : 'unclassified') : 'restarts');
+      return fig(s0, 'recorded around a firmware update - capture revision not known', 'segment-unknown', false);
+    }
     const rested = sohSubset(inSeg.filter((c) => !classified || c.restClass === 'rested'), ref, classified ? 'rested' : 'unclassified');
     if (rested.n >= 1 && rested.n < MIN_CRANKS_FOR_A_BAND) {
       return fig(rested, classified
@@ -1274,23 +1326,41 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   const sameSeg = soft.filter((g) => crankSegmentKey(g.c) === seg);
   const s = sohSubset(sameSeg.map((g) => g.c), ref, 'all');
   if (s.r25 == null || s.soh == null) return null;
+  // ⚠️ THE PROVISIONAL RANGE CARRIES EVERY REFERENCE TERM THE BANDED FIGURE
+  // CARRIES (B3.3 review). It is computed on the same reference - derate (on
+  // the rated basis), temperature curve, catalogue rating - so it takes the
+  // same sohTerms, minus the rank interval (D53: none below the gate), plus
+  // the one-sided charge term whenever ANY below-gate crank is in the median
+  // set, sized at the LOWEST charge among them (C18). A rest-uncertain set
+  // without a below-gate crank still carries the reference terms: never a
+  // zero-width range that would claim the battery is no worse than the reading.
   const lowCharge = sameSeg
     .map((g) => g.refusal!)
     .filter((x): x is { reason: 'below-soc-gate'; socPct: number } => x.reason === 'below-soc-gate');
+  const unrested = sameSeg.length - lowCharge.length;
   let reason: string;
   let hiTerm = 0;
-  if (lowCharge.length * 2 >= sameSeg.length) {
+  if (lowCharge.length) {
     const pcts = lowCharge.map((x) => x.socPct).sort((a, b) => a - b);
     const pct = pcts[Math.floor(pcts.length / 2)];
-    reason = `measured at about ${pct} % charge - not a health measurement; charge and re-test`;
-    hiTerm = s.soh * SOC_R_EFFECT.gainMax * Math.max(0, SOC_R_EFFECT.kneeSoc - Math.min(...pcts) / 100) * 100;
+    reason = `measured at about ${pct} % charge`
+      + (unrested > 0 ? ` (${unrested} of ${sameSeg.length} starts without a full rest)` : '')
+      + ' - not a health measurement; charge and re-test';
+    hiTerm = s.soh * SOC_R_EFFECT.gainMax * Math.max(0, SOC_R_EFFECT.kneeSoc - pcts[0] / 100) * 100;
   } else {
     reason = 'the battery had not rested before these starts - not a health measurement';
   }
-  const terms: Term[] = hiTerm > 0
-    ? [{ id: 'soc-r-effect', label: 'Charge below the 70 % gate (reads low)', kind: 'bound', lo: 0, hi: hiTerm, resolved: false }]
-    : [];
-  const q = qualify('health_pct', s.soh * 100, terms, ['outside-validated-domain']);
+  const ref0 = sohTerms({
+    precisionLo: s.soh, precisionHi: s.soh, value: s.soh, basis: refInfo.basis,
+    ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+    crankTemps: sameSeg.map((g) => g.c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+  });
+  const terms: Term[] = ref0.terms.filter((t) => t.id !== 'soh-precision');
+  if (hiTerm > 0) terms.push({ id: 'soc-r-effect', label: 'Charge below the 70 % gate (reads low)', kind: 'bound', lo: 0, hi: hiTerm, resolved: false });
+  const caps: Cap[] = [...new Set<Cap>([...ref0.caps, 'outside-validated-domain'])];
+  let q = qualify('health_pct', s.soh * 100, terms, caps);
+  // Belt and braces: a figure whose range has no width is withheld, never shown as exact.
+  if (q.value != null && !(q.hi! > q.lo!)) q = qualify('health_pct', null, terms, caps);
   return { soh: s.soh, estimatedCca: ccaFromResistance(s.r25, 25, chemistry), reason, source: 'soft', lo: null, hi: null, q, n: s.n };
 }
 
