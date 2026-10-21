@@ -151,6 +151,39 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   over an existing TEMP_INVALID; a failed write is retried next refresh. It
   is not a registered dq detector, so the runner does not re-judge it.
 
+### E4 hand-offs recorded by B4.3 (UI-DIAG), binding on the named package
+
+- **Chris (product call, from B3.6): the firmware zero hold has no time
+  limit.** With itc applied, 0.34 holds the last temperature-corrected zero
+  for as long as the temperature is unusable (733a's real freeze: 55.4 h).
+  B4.3 only DISPLAYS it: Diagnostics' "Zero hold" row says "holding ... for
+  about N (since T)", with the age worked out by the app from when the
+  temperature stopped being a measurement (the board's own held-seconds count
+  is console-only, `cal`). Options: bound the hold and fall back to the stamp,
+  or report "holding" on the wire (Config byte 28 bits 6-7, the last spare
+  bits). No firmware behaviour was changed. No board has itc applied yet.
+- **B3.2 (or the integrator): Diagnostics reads `SocState.count`
+  structurally** (`diagnosticsView.CountLike`: soc, anchored, quietS,
+  sinceAnchorS, anchorKind, gapUnverifiedFromS - B3.2 head ccca3cc's
+  PhoneCount names). "App SoC", "App count anchor" and the phone-count clocks
+  show "—" until a state carries an anchored count, so on this branch (no
+  B3.2) they are always "—". If B3.2 renames a field, update CountLike.
+- **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
+  0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
+  SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not
+  evaluated" without it, pinned in screensDiag.smoke.test.tsx).
+- **Firmware (B4.7 or later): the zero refusal is app-side only.** The app
+  refuses to start a zero while the temperature is not a measurement; the
+  console `zero` and a BLE ZeroCurrent from any other client are still
+  refused only by ZeroGuard's offset band. A zero taken then stores a T0 of
+  0x80 (unknown) or a stuck value; the bands treat an unknown T0 as unzeroed,
+  a stuck one they cannot see. Proposal: refuse (or flag ZERO_FORCED-like) a
+  zero while `tempstuck` is set or the reading is NaN.
+- **Plan (B5.3 report): an owner's "other" setup change is stored as
+  INSTALL_CHANGE** with params.setup 'other' (there is no OTHER kind in
+  DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
+  charge and crank resistance and split trends - the safe direction.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each

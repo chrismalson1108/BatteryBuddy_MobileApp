@@ -1,0 +1,353 @@
+/**
+ * B4.3 UI-DIAG: the Diagnostics screen's sentences, as pure functions
+ * (src/domain/diagnosticsView.ts). The rendered screen is covered in
+ * screensDiag.smoke.test.tsx.
+ *
+ * Labels (plan section 1): every real-data pin below is an IN-SAMPLE
+ * REGRESSION PIN - it guards today's behaviour on the data the rules were
+ * built knowing. Nothing here is evidence of accuracy; the synthetic sweeps
+ * (shunts, chemistries, kinds) are universality checks of the construction.
+ */
+import { Chemistry, OcvMethod, TFlag, type DeviceConfig } from '../src/device/contract';
+import {
+  DQ_POLICY, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, excludedAt, knownAnnotationRow, knownContinuationRow,
+  type DqAnnotation, type DqPurpose,
+} from '../src/domain/dataQuality';
+import {
+  ampsPerCount, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, itcMilliampsPerC, ocvTierText,
+  parseLocalDateTime, rinJumpLine, setupChangeAnnotation, tempReferenceFromInput, zeroHoldLine, zeroRefusal,
+  SETUP_KINDS, ZERO_REFUSAL_HEAD, type ZeroGateInput,
+} from '../src/domain/diagnosticsView';
+import { TIER_ORDER } from '../src/domain/qualifier';
+import { fakeConfig } from '../test-utils/fakeTransport';
+
+const A = '441d644f733a';
+const F = '441d644f7402';
+/** The seeded annotations every phone carries (B1.3), plus the open 733a TEMP_FROZEN continuation. */
+const SEEDS: DqAnnotation[] = [
+  ...KNOWN_ANNOTATIONS.map((a) => knownAnnotationRow(a, 1_792_600_000)),
+  ...KNOWN_CONTINUATIONS.map((c) => knownContinuationRow(c, 1_792_600_000)),
+];
+const rank = (t: string) => TIER_ORDER.indexOf(t as any);
+
+describe('TEM-7: the itc display converts counts at the reported shunt', () => {
+  test('143.05 uA per count at 100 uOhm; 77 counts/°C is 11.0 mA/°C (B3.6\'s measured 733a slope)', () => {
+    expect(ampsPerCount(100) * 1e6).toBeCloseTo(143.05, 2);
+    expect(itcMilliampsPerC(77, 100)).toBeCloseTo(11.0, 1);
+    // No shunt reported: the bands' 100 uOhm.
+    expect(ampsPerCount(0)).toBe(ampsPerCount(100));
+    expect(ampsPerCount(null)).toBe(ampsPerCount(100));
+  });
+
+  test('universality: the conversion scales with 1/shunt (50, 100, 200, 500 uOhm)', () => {
+    for (const r of [50, 100, 200, 500]) {
+      expect(itcMilliampsPerC(77, r)! * r).toBeCloseTo(itcMilliampsPerC(77, 100)! * 100, 9);
+    }
+    expect(itcMilliampsPerC(null, 100)).toBeNull();
+  });
+});
+
+describe('TEM-7: calibration rows, in all three states', () => {
+  const at = { tempValidNow: true, invalidSinceS: null, nowS: 1_792_600_000 };
+  const text = (cfg: DeviceConfig, x = at) => calibrationRows(cfg, x).map((r) => `${r.k}: ${r.v}`).join('\n');
+
+  test('before 0.34 nothing is claimed: every provenance field reads "not reported"', () => {
+    const t = text(fakeConfig({ shuntMicroOhm: 100 }));
+    expect(t).toContain('Current tempco (itc): not reported (firmware before 0.34)');
+    expect(t).toContain('firmware before 0.34 does not say whether it was checked');
+    expect(t).toContain('Self-current: not reported (firmware before 0.34)');
+    expect(t).toContain('Zero hold: not reported (firmware before 0.34)');
+    expect(t).not.toContain('Zero forced');
+    expect(t).not.toMatch(/verified against/);
+  });
+
+  test('0.34, nothing set: itc off, shunt assumed, self-current not measured', () => {
+    const t = text(fakeConfig({ itcCountsPerC: 0, shuntVerified: false, zeroForced: false, selfCurrentSet: false }));
+    expect(t).toContain('Current tempco (itc): off');
+    expect(t).toContain('Shunt: 100 µΩ, assumed - not checked against a reference meter');
+    expect(t).toContain('Self-current: not measured');
+    expect(t).not.toContain('Zero forced');
+    expect(t).toContain('Zero hold: not in use: no temperature coefficient is set');
+  });
+
+  test('0.34, everything set: itc applied with its mA/°C, verified, forced (shown), self measured, stamped', () => {
+    const cfg = fakeConfig({
+      itcCountsPerC: 77, zeroed: true, zeroTempC: 25, shuntVerified: true, zeroForced: true, selfCurrentSet: true,
+      calibratedAt: 1_792_500_000,
+    });
+    const rows = calibrationRows(cfg, at);
+    const t = rows.map((r) => `${r.k}: ${r.v}`).join('\n');
+    expect(t).toContain('77.0 counts/°C ≈ 77.0 × 0.143 mA/°C = 11.0 mA/°C at the reported 100 µΩ shunt');
+    expect(t).not.toContain('not applied');
+    expect(t).toContain('verified against a reference meter');
+    expect(rows.find((r) => r.k === 'Zero forced')?.tone).toBe('bad');
+    expect(t).toContain('measured and subtracted');
+    expect(t).toContain('2026-10-');
+    expect(t).toContain('Zero hold: not holding');
+  });
+
+  test('an itc with no zero stamp is reported but marked not applied', () => {
+    const t = text(fakeConfig({ itcCountsPerC: 77, zeroed: false, zeroTempC: null, shuntVerified: false, selfCurrentSet: false, zeroForced: false }));
+    expect(t).toContain('not applied: no zero stamp to correct');
+    expect(t).toContain('Zero hold: not in use: there is no zero stamp');
+  });
+
+  test('real data (in-sample, bb-read device_calibration 2026-10-21): 733a and 7402 are pre-0.34 and unstamped', () => {
+    // 733a newest read 1792528143: zeroed false, zero_temp_c null, shunt 100, calibrated_at 0, zero_counts 0.
+    const a = text(fakeConfig({ zeroed: false, zeroTempC: null, shuntMicroOhm: 100, calibratedAt: 0, zeroCounts: 0 }));
+    // 7402 newest read 1790915981: zeroed true at 33 °C, zero_counts 475, calibrated_at 0.
+    const f = text(fakeConfig({ zeroed: true, zeroTempC: 33, shuntMicroOhm: 100, calibratedAt: 0, zeroCounts: 475 }));
+    for (const t of [a, f]) {
+      expect(t).toContain('Current tempco (itc): not reported (firmware before 0.34)');
+      expect(t).toContain('Calibrated: no stamp');
+    }
+    // 7402's stored zero is 475 counts, about 68 mA through 100 uOhm: the size of the offset it removed.
+    expect(475 * ampsPerCount(100) * 1000).toBeCloseTo(67.9, 1);
+  });
+});
+
+describe('TEM-7: the zero hold shows its age honestly', () => {
+  const applied = fakeConfig({ itcCountsPerC: 77, zeroed: true, zeroTempC: 25 });
+  test('holding while the temperature is invalid, with the age the app worked out', () => {
+    // 733a's freeze: board TEMP_FROZEN from 1792321696; 55.4 h of it is about 2.3 d.
+    const r = zeroHoldLine(applied, { tempValidNow: false, invalidSinceS: 1_792_321_696, nowS: 1_792_321_696 + 55.4 * 3600 })!;
+    expect(r.v).toContain('holding the last temperature-corrected zero for about 2.3 d');
+    expect(r.v).toContain('sets no time limit');
+    expect(r.v).toContain('worked out by this app');
+    expect(r.tone).toBe('watch');
+  });
+  test('an unknown start says so, never a number', () => {
+    expect(zeroHoldLine(applied, { tempValidNow: false, invalidSinceS: null, nowS: 1 })!.v).toContain('since an unknown time');
+  });
+  test('no config, no row', () => {
+    expect(zeroHoldLine(null, { tempValidNow: true, invalidSinceS: null, nowS: 1 })).toBeNull();
+  });
+});
+
+describe('TEM-7: the zero refuses without a measured temperature', () => {
+  const ok: ZeroGateInput = { tempC: 21.5, tempStuck: false, annotationsLoaded: true, excludedNow: false, gateValid: true };
+  test('passes only when every input is positively valid', () => {
+    expect(zeroRefusal(ok)).toBeNull();
+  });
+  test.each([
+    ['no reading', { tempC: null }, 'no-reading'],
+    ['NaN reading', { tempC: NaN }, 'no-reading'],
+    ['board stuck flag', { tempStuck: true }, 'stuck-flag'],
+    ['annotations not read', { annotationsLoaded: false }, 'unjudged'],
+    ['open temperature annotation', { excludedNow: true }, 'annotation'],
+    ['frozen run in the log', { gateValid: false }, 'frozen-log'],
+    ['gate not judged', { gateValid: null }, 'unjudged'],
+  ] as const)('%s refuses', (_n, over, reason) => {
+    const r = zeroRefusal({ ...ok, ...over } as ZeroGateInput);
+    expect(r?.reason).toBe(reason);
+    expect(r?.message.startsWith(ZERO_REFUSAL_HEAD)).toBe(true);
+  });
+  test('the head is the plan\'s sentence', () => {
+    expect(ZERO_REFUSAL_HEAD).toBe('Fix the temperature sensor first: a zero without a temperature cannot be corrected for drift');
+  });
+
+  test('real data (in-sample): the zero is refused on 733a now and at its newest row; 7402\'s newest row is excluded too', () => {
+    // 733a newest sample 1792528122 (frozen at 19.625 °C): the seeded freeze and its open continuation.
+    expect(excludedAt(SEEDS, A, 1_792_528_122, 'temperature')).toBe(true);
+    expect(excludedAt(SEEDS, A, 1_792_600_000, 'temperature')).toBe(true);
+    expect(zeroRefusal({ ...ok, tempC: 19.625, excludedNow: excludedAt(SEEDS, A, 1_792_600_000, 'temperature') })?.reason).toBe('annotation');
+    // 7402 newest row 1790916576 is a bench row (BENCH excludes every purpose).
+    expect(excludedAt(SEEDS, F, 1_790_916_576, 'temperature')).toBe(true);
+  });
+});
+
+describe('SOC-8 / B3.2 hand-off: App SoC is the SOC-7 count, "—" unless anchored', () => {
+  test('no state, no count, an unanchored count and an unchecked gap all show "—"', () => {
+    expect(appCountView(null).soc).toBeNull();
+    // A legacy state with the old 30-minute anchor and no count: still "—".
+    expect(appCountView({ soc: 0.78, anchored: true } as any).soc).toBeNull();
+    expect(appCountView({ count: { soc: 0.7, anchored: false, quietS: 600 } }).soc).toBeNull();
+    expect(appCountView({ count: { soc: 0.7, anchored: true, gapUnverifiedFromS: 1 } }).soc).toBeNull();
+  });
+  test('an anchored count shows, with what it rests on', () => {
+    const v = appCountView({ count: { soc: 0.71, anchored: true, anchorKind: 'seed12h', quietS: 1200, sinceAnchorS: 7200 } });
+    expect(v.soc).toBe(0.71);
+    expect(v.anchor).toBe('12-h reading');
+    expect(v.quietS).toBe(1200);
+    expect(v.sinceAnchorS).toBe(7200);
+  });
+});
+
+/**
+ * Every distinct board resting-voltage reading in the dataset's
+ * estimator_state.json (analysis2/dataset, pull 2026-10-20 19:04Z): epoch,
+ * ocv_method, volts, rested_s, temp_c. IN-SAMPLE REGRESSION PIN.
+ */
+const READINGS: Record<string, [number, number, number, number, number][]> = {
+  [A]: [
+    [1790681588, 1, 12.6294775, 3900, 32.625], [1790922197, 3, 12.6225338, 3900, 42.375],
+    [1791044122, 2, 12.5317650, 43200, 26.375], [1791202152, 3, 12.5874777, 3900, 26.9375],
+    [1791268738, 3, 12.7005720, 3900, 33.3125], [1791338120, 1, 12.7351122, 3900, 53.125],
+    [1791662184, 2, 12.5378723, 43200, 47.125], [1791831761, 2, 12.6257410, 43200, 32.125],
+    [1791928966, 2, 12.5829334, 43200, 43.6875], [1792100027, 2, 12.5506830, 43200, 44.375],
+    [1792429999, 2, 12.5702095, 43200, 19.625], [1792508555, 3, 12.6066227, 3900, 19.625],
+  ],
+  [F]: [
+    [1790385286, 1, 12.2454433, 3900, 43.5], [1790394355, 1, 12.1871014, 3900, 30.375],
+    [1790406494, 2, 12.1318855, 43200, 37.5625], [1790520335, 1, 12.2117310, 3900, 38.625],
+    [1790541951, 1, 12.1190538, 3900, 40.0625], [1790556900, 1, 12.2760658, 3900, 42.625],
+  ],
+};
+
+describe('PRE-3: the board OCV line carries its tier', () => {
+  const q = (dev: string, r: [number, number, number, number, number], chem = Chemistry.Flooded, cal = false) => boardOcvQualified(
+    { lastOcvVolts: r[2], lastOcvTempC: r[4], lastOcvRestedS: r[3], ocvMethod: r[1] },
+    { voltsCalibrated: cal, chemistry: chem },
+    !excludedAt(SEEDS, dev, r[0], 'temperature'),
+  )!;
+
+  test('real data (in-sample): nothing above Rough on either board; every 65-minute result withheld or Rough with its cap', () => {
+    const tiers: Record<string, string[]> = {};
+    for (const [dev, rows] of Object.entries(READINGS)) {
+      tiers[dev] = rows.map((r) => {
+        const x = q(dev, r);
+        expect(rank(x.tier)).toBeGreaterThanOrEqual(rank('rough'));
+        if (r[1] !== OcvMethod.TrueRested) expect(x.caps).toContain('board-65-prediction');
+        return x.tier;
+      });
+    }
+    // 733a: the five TrueRested readings at a valid temperature are Rough; the
+    // 65-minute results and the two under the freeze are withheld.
+    expect(tiers[A]).toEqual(['withheld', 'withheld', 'rough', 'withheld', 'withheld', 'withheld',
+      'rough', 'rough', 'rough', 'rough', 'withheld', 'withheld']);
+    expect(tiers[F].every((t) => t === 'withheld')).toBe(true);
+    // The frozen-sensor reading says why.
+    expect(q(A, READINGS[A][10]).reason).toContain('temperature was not measured');
+  });
+
+  test('universality: a calibrated TrueRested reading is still capped (rest under 24 h, unresolved term) - never Confirmed', () => {
+    for (const chem of [Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB, Chemistry.Gel]) {
+      for (const v of [12.2, 12.5, 12.7]) {
+        const x = q(A, [1791831761, OcvMethod.TrueRested, v, 43200, 25], chem, true);
+        expect(rank(x.tier)).toBeGreaterThanOrEqual(rank('good'));
+        expect(x.caps).toContain('rest-under-24h');
+        if (chem !== Chemistry.Flooded) expect(x.caps).toContain('outside-validated-domain');
+      }
+    }
+  });
+
+  test('no reading, no line; the text names the tier', () => {
+    expect(boardOcvQualified({ lastOcvVolts: null, lastOcvTempC: null, lastOcvRestedS: 0, ocvMethod: OcvMethod.None }, null, true)).toBeNull();
+    expect(ocvTierText(q(A, READINGS[A][2]))).toMatch(/^as a charge reading: Rough - /);
+    expect(ocvTierText(q(A, READINGS[A][0]))).toMatch(/^as a charge reading: Withheld - /);
+  });
+});
+
+describe('SOH-3 Phase A: "No sharp rise reported" only with SOH_VALID', () => {
+  test.each([
+    [{ rinJump: true, firmware: '0.31.0', telemetryFlags: 0 }, 'Sharp rise at the last qualifying start'],
+    [{ rinJump: false, firmware: '0.30.0', telemetryFlags: TFlag.SOH_VALID }, 'jump check not reported (firmware before 0.31.0)'],
+    [{ rinJump: false, firmware: '0.31.0', telemetryFlags: TFlag.SOH_VALID }, 'No sharp rise reported'],
+    [{ rinJump: false, firmware: '0.31.0', telemetryFlags: TFlag.AT_REST }, 'not evaluated'],
+    [{ rinJump: null, firmware: null, telemetryFlags: TFlag.SOH_VALID }, 'jump check not reported'],
+  ])('%o', (x, want) => {
+    expect(rinJumpLine(x).value).toContain(want);
+  });
+});
+
+describe('TEM-1: setup changes', () => {
+  const NOW = 1_792_600_000;
+  const base = { deviceId: A, fromS: NOW - 3600, toS: NOW - 600, open: false, note: '', nowS: NOW, existing: [] as DqAnnotation[] };
+  const ok = (x: Parameters<typeof setupChangeAnnotation>[0]) => {
+    const r = setupChangeAnnotation(x);
+    if ('error' in r) throw new Error(r.error);
+    return r.ok;
+  };
+
+  test('each kind writes an owner row with the deterministic id', () => {
+    for (const k of SETUP_KINDS) {
+      const row = ok({ ...base, kind: k.kind, note: k.kind === 'OTHER' ? 'power-cycled the board (P2)' : '' });
+      expect(row.source).toBe('owner');
+      expect(row.kind).toBe(k.dq);
+      expect(row.id).toBe(`${A}:${k.dq}:${row.from_s}`);
+      expect(row.retracted_at).toBeNull();
+      if (k.point) expect(row.to_s).toBe(row.from_s);
+    }
+  });
+
+  test('never loosens: every interval kind excludes current and charge; OTHER excludes like an install change', () => {
+    for (const k of SETUP_KINDS) {
+      const row = ok({ ...base, kind: k.kind, note: 'x' });
+      for (const p of ['current', 'charge', 'crank_r'] as DqPurpose[]) {
+        expect(excludedAt([row], A, row.from_s + 1, p)).toBe(!k.point);
+      }
+      expect(DQ_POLICY[row.kind].purposes).toContain('trend_boundary');
+    }
+  });
+
+  test('never loosens: adding an owner row to the seeds never un-excludes anything (union)', () => {
+    const owner = ok({ ...base, kind: 'GROUND_TEST', fromS: 1_792_300_000, toS: 1_792_310_000 });
+    const purposes: DqPurpose[] = ['temperature', 'current', 'charge', 'voltage_abs', 'crank_r', 'ocv', 'time'];
+    for (let t = 1_792_200_000; t <= 1_792_600_000; t += 3_600) {
+      for (const p of purposes) {
+        if (excludedAt(SEEDS, A, t, p)) expect(excludedAt([...SEEDS, owner], A, t, p)).toBe(true);
+      }
+    }
+  });
+
+  test('still open; a future start or end is refused; the end cannot precede the start', () => {
+    expect(ok({ ...base, kind: 'INSTALL_CHANGE', open: true, toS: null }).to_s).toBeNull();
+    expect(setupChangeAnnotation({ ...base, kind: 'INSTALL_CHANGE', fromS: NOW + 3600 })).toHaveProperty('error');
+    expect(setupChangeAnnotation({ ...base, kind: 'INSTALL_CHANGE', toS: NOW + 3600 })).toHaveProperty('error');
+    expect(setupChangeAnnotation({ ...base, kind: 'INSTALL_CHANGE', toS: base.fromS - 1 })).toHaveProperty('error');
+    expect(setupChangeAnnotation({ ...base, kind: 'INSTALL_CHANGE', fromS: null })).toHaveProperty('error');
+    expect(setupChangeAnnotation({ ...base, kind: 'OTHER', note: '  ' })).toHaveProperty('error');
+    expect(setupChangeAnnotation({ ...base, deviceId: null, kind: 'GROUND_TEST' })).toHaveProperty('error');
+  });
+
+  test('an id that exists, from any source or retracted, is refused rather than silently not written', () => {
+    const row = ok({ ...base, kind: 'GROUND_TEST' });
+    expect(setupChangeAnnotation({ ...base, kind: 'GROUND_TEST', existing: [{ ...row, source: 'analysis' }] })).toHaveProperty('error');
+    expect(setupChangeAnnotation({ ...base, kind: 'GROUND_TEST', existing: [{ ...row, retracted_at: NOW }] })).toHaveProperty('error');
+  });
+
+  test('real data (in-sample): a wall-clock time inside 733a\'s seeded +261 s clock shift is stored on the board clock', () => {
+    // CLOCK_SHIFTED [1792291943, 1792340574] board, offset 261: true = board + 261.
+    const trueS = 1_792_300_000 + 261;
+    const row = ok({ ...base, existing: SEEDS, kind: 'GROUND_TEST', fromS: trueS, toS: trueS + 600 });
+    expect(row.from_s).toBe(1_792_300_000);
+    expect(row.to_s).toBe(1_792_300_600);
+    expect(row.params).toMatchObject({ entered_from_s: trueS });
+  });
+
+  test('ending an open owner row now; detector/analysis rows and point kinds are not the owner\'s to end', () => {
+    const open = ok({ ...base, kind: 'INSTALL_CHANGE', open: true, toS: null });
+    const ended = endSetupChangeNow(open, [], NOW + 100)!;
+    expect(ended.to_s).toBe(NOW + 100);
+    expect(ended.id).toBe(open.id);
+    expect(endSetupChangeNow({ ...open, source: 'detector' }, [], NOW)).toBeNull();
+    expect(endSetupChangeNow({ ...open, to_s: NOW }, [], NOW)).toBeNull();
+    expect(endSetupChangeNow(ok({ ...base, kind: 'CALIBRATION' }), [], NOW)).toBeNull();
+  });
+
+  test('local date-time parsing refuses impossible dates', () => {
+    const t = parseLocalDateTime('2026-10-18 02:50', 0)!;
+    const d = new Date(t * 1000);
+    expect([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes()]).toEqual([2026, 9, 18, 2, 50]);
+    expect(parseLocalDateTime('now', 123.7)).toBe(123);
+    expect(parseLocalDateTime('2026-02-30 10:00', 0)).toBeNull();
+    expect(parseLocalDateTime('18/10/2026 02:50', 0)).toBeNull();
+    expect(parseLocalDateTime('2026-10-18 24:00', 0)).toBeNull();
+  });
+});
+
+describe('TEM-9: reference readings', () => {
+  const NOW = 1_792_600_000;
+  const base = { deviceId: A, atS: NOW - 60, caseText: '23.5', method: 'thermocouple', note: '', nowS: NOW };
+  test('a reading is written on the phone clock', () => {
+    const r = tempReferenceFromInput(base);
+    expect(r).toEqual({ ok: { device_id: A, epoch_s: NOW - 60, case_c: 23.5, method: 'thermocouple', note: null } });
+    expect(tempReferenceFromInput({ ...base, caseText: '23,5' })).toHaveProperty('ok.case_c', 23.5);
+  });
+  test.each([
+    ['not a number', { caseText: 'warm' }], ['too hot', { caseText: '120' }], ['too cold', { caseText: '-50' }],
+    ['future', { atS: NOW + 3600 }], ['no time', { atS: null }], ['no device', { deviceId: null }],
+  ] as const)('%s is refused', (_n, over) => {
+    expect(tempReferenceFromInput({ ...base, ...over } as any)).toHaveProperty('error');
+  });
+});

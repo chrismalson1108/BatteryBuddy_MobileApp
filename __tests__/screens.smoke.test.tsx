@@ -1113,7 +1113,11 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
 
     const ok = fixtureTransport({ firmware: '0.31.0' });
     ok.rawState = { ...ok.rawState!, flags: 0x03, rinJump: false } as any;
-    fixtureStore.setState({ transport: ok } as any);
+    // B4.3 (SOH-3 Phase A): a clear bit is "no rise" only once the board's
+    // health gate has passed (TFlag.SOH_VALID); without it the line reads "not
+    // evaluated" (pinned in screensDiag.smoke.test.tsx).
+    const tel = fixtureStore.getState().telemetry;
+    fixtureStore.setState({ transport: ok, telemetry: { ...tel, flags: tel.flags | TFlag.SOH_VALID } } as any);
     expect((await render(<D />)).text).toContain('No sharp rise reported');
 
     const t = fixtureTransport({ firmware: '0.31.0' });
