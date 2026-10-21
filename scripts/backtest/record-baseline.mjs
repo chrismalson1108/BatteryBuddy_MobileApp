@@ -20,6 +20,8 @@
  *     harness paths copied in by B2.5 (test-support/, scripts/backtest/, __tests__/backtest/,
  *     __tests__/fixtures/backtest/);
  *   - n/a metrics (or a baseline-mode run) in a column whose name does not start with "main_" (C21);
+ *   - a run on a `git archive` checkout (run.mjs --archive-of, B2.5) recorded into a column that does not
+ *     start with "main_", or whose "main_<hex>" name is not a prefix of the archived commit's sha;
  *   - a metric id or baselineKey recorded twice;
  *   - any metric missing relative to the previous baseline: every key in any existing column must be in
  *     the new one (as a value, or as n/a in a main_ column).
@@ -79,6 +81,14 @@ const runDirty = Array.isArray(run.dirtyPaths) ? run.dirtyPaths : null;
 if (runDirty == null) refuse('run.json does not say whether the run checkout was clean');
 const badDirty = isMain ? runDirty.filter((p) => !HARNESS_PREFIXES.some((h) => p.startsWith(h))) : runDirty;
 if (badDirty.length) refuse(`the run checkout had uncommitted code: ${badDirty.join(', ')}`);
+const checkout = run.checkout ?? null;
+if (checkout?.kind === 'git-archive') {
+  if (!isMain) refuse('a run on a git archive can only be recorded into a main_ column (C21)');
+  const named = column.slice('main_'.length);
+  if (/^[0-9a-f]{7,40}$/.test(named) && !(typeof checkout.of === 'string' && checkout.of.startsWith(named) && run.sha === checkout.of)) {
+    refuse(`column ${column} names commit ${named}, but the archive is of ${checkout.of ?? 'an unknown commit'}`);
+  }
+}
 
 // 3. The metrics.
 const resultsPath = path.join(dir, 'results.jsonl');
@@ -108,6 +118,7 @@ const col = {
   recorded: date,
   baselineMode: !!run.baselineMode,
   runDirtyPaths: runDirty,
+  ...(checkout ? { checkout } : {}),
   metrics: Object.fromEntries(metrics.map((m) => [m.baselineKey, {
     id: m.id, value: m.value ?? null, ci: m.ci ?? null, n: m.n, unit: m.unit, status: m.status, label: m.label,
     ...(m.reason ? { reason: m.reason } : {}),
