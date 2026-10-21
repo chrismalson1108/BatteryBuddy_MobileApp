@@ -356,6 +356,20 @@ describe('R4: the 13.6 V floor is temperature-compensated above 25 C', () => {
     // compensated one (13.24 + 0.15 = 13.39) at 50 C.
     expect(shouldClear('alternator_low', hotClearing)).toBe(true);
   });
+
+  it('B4.4 (round-2 review, M6): an open alternator_low does not clear on a mean above 0.4 A whose offset band is inconclusive', () => {
+    const { shouldClear } = require('../src/domain/alerts');
+    // 13.4 V at 25 C, engine running, stays under the voltage clear point, so only the current path can clear it.
+    const low = telem(0.1, { volts: 13.4, flags: 0x01 | 0x04 });
+    const firstSeen = { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S + 1) };
+    const cal733a = { offsetCal: { deviceId: '441d644f733a', zeroed: false }, tempValid: true };
+    // 733a unzeroed at a measured 25 C: U = 375 mA, so +0.5 A is not wholly above the 0.4 A margin.
+    expect(shouldClear('alternator_low', ctx(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 0.5, ...cal733a }))).toBe(false);
+    // The same mean on a zeroed channel (U = 50 mA) is wholly above it, and clears; so does +1.5 A on 733a.
+    const zeroed = { offsetCal: { deviceId: '441d644f733a', zeroed: true, zeroTempC: 25 }, tempValid: true };
+    expect(shouldClear('alternator_low', ctx(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 0.5, ...zeroed }))).toBe(true);
+    expect(shouldClear('alternator_low', ctx(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 1.5, ...cal733a }))).toBe(true);
+  });
 });
 
 /**

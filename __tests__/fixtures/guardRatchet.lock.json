@@ -1500,6 +1500,7 @@
     "qHoldOpen:parasitic-band-still-high:3496b35d4edc669e",
     "qHoldOpen:soc-band-raised-figure-at-62:d39da15c8355869a",
     "qHoldOpen:soh-legacy-at-85:46fdb1cebfce8c94",
+    "qHoldOpen:soh-legacy-unconfident-at-85:589c118ca1a838d5",
     "qHoldOpen:soh-precision-at-85:e2ea63a0bf04eb1c",
     "qHoldOpen:soh-unknown-full-shape:abf96151620a2f9e",
     "qHoldOpen:soh-withheld-q:bdb5f48b38a99716",
@@ -1511,6 +1512,8 @@
     "qNeverRaise:soc-point-rough:1fb97cd70ed47bfa",
     "qNeverRaise:soc-withheld:a488ae38a8a491ba",
     "qNeverRaise:soh-threshold-unconfident:049a637b696cab3b",
+    "qNeverRaise:soh-withheld-q-replace:e070408bb91cdcea",
+    "qNeverRaise:soh-withheld-q-watch:3413613aff30cbd7",
     "qNeverRaise:temp-sensor-closed:57d9263c09071eb7",
     "qRaise:alternator-low-inconclusive:5e95113b38abc08b",
     "qRaise:parasitic-band-elevated:7de1b70ffa4206fc",
@@ -5307,10 +5310,14 @@
     "soc-withheld:soc_low",
     "soh-threshold-unconfident:soh_replace",
     "soh-threshold-unconfident:soh_watch",
+    "soh-withheld-q-replace:soh_replace",
+    "soh-withheld-q-replace:soh_watch",
+    "soh-withheld-q-watch:soh_replace",
+    "soh-withheld-q-watch:soh_watch",
     "temp-sensor-closed:temp_sensor_fault"
    ],
    "looserIs": "removed",
-   "why": "Gate semantics, B4.4 (C1 input semantics): the silences of the qualified rules. A Rough point never raises by the point rule (only Estimated+, TIER_CONFIDENCE >= 0.5); a withheld figure never raises by the band rule; a band touching the line is inconclusive; a ceiling at the line is not under it; an inconclusive (unzeroed) parked band and a charging point never raise parasitic_drain (D52 sign fix); a whole band above 0.2 A suppresses alternator_low; a closed sensor annotation raises nothing; a 'threshold' band under 0.4 confidence raises nothing by the qualified rule. Losing one publishes an unguarded alert.",
+   "why": "Gate semantics, B4.4 (C1 input semantics): the silences of the qualified rules. A Rough point never raises by the point rule (only Estimated+, TIER_CONFIDENCE >= 0.5); a withheld figure never raises by the band rule; a band touching the line is inconclusive; a ceiling at the line is not under it; an inconclusive (unzeroed) parked band and a charging point never raise parasitic_drain (D52 sign fix); a whole band above 0.2 A suppresses alternator_low; a closed sensor annotation raises nothing; a 'threshold' band under 0.4 confidence raises nothing by the qualified rule; a health figure whose own qualifier is withheld (no battery rating) raises nothing by the qualified rule, however confident its band (round 2). Losing one publishes an unguarded alert.",
    "addedBy": "B4.4"
   },
   {
@@ -5322,12 +5329,13 @@
     "parasitic-band-still-high:parasitic_drain",
     "soc-band-raised-figure-at-62:soc_low",
     "soh-legacy-at-85:soh_watch",
+    "soh-legacy-unconfident-at-85:soh_watch",
     "soh-precision-at-85:soh_watch",
     "soh-unknown-full-shape:soh_replace",
     "soh-withheld-q:soh_replace"
    ],
    "looserIs": "removed",
-   "why": "C2 (B4.4) on computeSoh's full shape: an unknown band, a withheld qualifier, a precision lower edge at 85 %, or a legacy figure at 85 % never clears an open soh alert; a charge figure at 62 % holds an open soc alert (stricter than today's clear, never sooner); a parked band still high holds parasitic_drain. Losing one clears an alert that has not demonstrably gone.",
+   "why": "C2 (B4.4) on computeSoh's full shape: an unknown band, a withheld qualifier, a precision lower edge at 85 %, or a legacy figure at 85 % (at any confidence, as batch-1 compared it; round 2) never clears an open soh alert; a charge figure at 62 % holds an open soc alert (stricter than today's clear, never sooner); a parked band still high holds parasitic_drain. Losing one clears an alert that has not demonstrably gone.",
    "addedBy": "B4.4"
   },
   {

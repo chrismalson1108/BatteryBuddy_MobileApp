@@ -1084,6 +1084,17 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
 }
 
 /**
+ * How many samples lie in [sinceEpoch, untilEpoch], both inclusive: a primary-key range count, no rows
+ * materialised. The alert pass's park-row cache (alertInputs.parkRowsIncremental) uses it to notice a
+ * backfilled row before reusing what it already read.
+ */
+export async function countSamples(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<number> {
+  const r = await (await db()).getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) n FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ?', [deviceId, sinceEpoch, untilEpoch]);
+  return r?.n ?? 0;
+}
+
+/**
  * The newest sample in a window, as one row.
  *
  * ⚠️ BOTH BOUNDS, AND until DEFAULTS TO NOW. The store read a 30-day window

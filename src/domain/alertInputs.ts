@@ -171,6 +171,31 @@ export function parkRowWindow(read: ParkRead | null, nowS: number): { fromS: num
   return park ? { fromS: park.fromS - FROZEN_LOOK_S, toS: park.toS } : null;
 }
 
+/** The log rows already read for one open park's window (parkRowsIncremental). */
+export interface ParkRowCache { deviceId: string; fromS: number; endS: number; rows: ParkTempRow[] }
+
+/**
+ * The park's log rows [fromS, endS] without re-reading the whole park on every pass (round-2 review: a
+ * multi-day park with the phone connected was thousands of rows per pass, at connect and every autosync).
+ *
+ * The cached rows are reused only when they are provably the same set: same device, same window start, the
+ * window only grown, and the row COUNT over the cached span unchanged. samples is keyed (device_id, epoch_s)
+ * and written with INSERT OR IGNORE, so rows are only ever added; a backfilled older row (a reboot
+ * lookback, a cut-off fetch landing later) changes the count and forces a full re-read. Then only the rows
+ * after the cached end are read. The result is always exactly what a full read would return.
+ */
+export async function parkRowsIncremental(
+  prev: ParkRowCache | null, deviceId: string, fromS: number, endS: number,
+  io: { list: (fromS: number, toS: number) => Promise<ParkTempRow[]>; count: (fromS: number, toS: number) => Promise<number> },
+): Promise<ParkRowCache> {
+  if (prev && prev.deviceId === deviceId && prev.fromS === fromS && endS >= prev.endS
+      && (await io.count(fromS, prev.endS)) === prev.rows.length) {
+    const more = endS > prev.endS ? (await io.list(prev.endS, endS)).filter((r) => r.epoch_s > prev.endS) : [];
+    return { deviceId, fromS, endS, rows: more.length ? [...prev.rows, ...more] : prev.rows };
+  }
+  return { deviceId, fromS, endS, rows: await io.list(fromS, endS) };
+}
+
 /** parkedDraw over the current park's accumulator, or null when there is no fresh open-park read. */
 export function parkedForAlert(a: ParkedAlertArgs): ParkedDraw | null {
   const park = openParkOf(a.read, a.nowS);

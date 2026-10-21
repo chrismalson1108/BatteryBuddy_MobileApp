@@ -291,11 +291,22 @@ the gauge and the methods panel show.
   raising hours go 21 -> 37 (A) and 17 -> 37 (B), 8 of them at a true SoC
   of 50 % or more on each path (batch-1: 4 and 3). The body names no
   figure: "The newest reading taken after 4 hours or more parked puts the
-  charge below N % (a single reading, not a measured figure)". Scope: only
-  a state with no anchor of its own (a phone's first connect, before its
-  live integrator has seen a quiet frame); fleetCharge's own seed (log
-  rests) never needed it. To reverse: drop the 'seed' branch of `socLevel`;
-  that makes alerts rarer than batch-1, so it needs D51 reopened.
+  charge below N % (a single reading, not a measured figure)". Scope
+  (corrected in review round 2): it is read whenever the vehicle's
+  SocState is unanchored, which is wider than the connect fallback it was
+  built for. (1) fleetCharge with no persisted state: path B raising hours
+  go 17 -> 37 and hours at a true SoC of 50 % or more 3 -> 8, all beyond
+  batch-1, although path B never needed the seed. (2) A connected phone
+  whose live state is unanchored during a drive: the seed's frozen
+  restedSeconds (4 h or more) raises, where batch-1's seeded live state had
+  restedSeconds 0 while driving and stayed silent. `legacySeedBest` also
+  skips a newer rest under 4 h and returns a reading from before the
+  drive, up to 12 h old. **For Chris** (it trades against path-A parity):
+  consider requiring the current SocState's restedSeconds > SUSTAIN.socLow
+  when a SocState exists, and/or no engine activity in the log since the
+  seed's reading (gapShowsActivity). Not changed in round 2. To reverse:
+  drop the 'seed' branch of `socLevel`; that makes alerts rarer than
+  batch-1, so it needs D51 reopened.
 - **Done in review round 1 (for the record):**
   - The SoC "ceiling" is computed only when the phone count is the source
     the card would show (chargeFigure tier 2): not under a shown board
@@ -335,9 +346,19 @@ the gauge and the methods panel show.
     frozen-temperature refusal (batch 1), not B4.4: B4.4 equals batch-1 head
     at every one of those hours, except the 7th connected hour, which
     today's seed now raises (6 h later than main, 1 h sooner than batch-1).
-  - alternator_low on 733a: 3 alerts on batch-1 head, 1 on B4.4. The one
-    stays open over all three of batch-1's (the clear now needs the whole
-    offset band to show charging), so the alert is open longer, not rarer.
+  - alternator_low on 733a: 3 alerts on batch-1 head, 1 on B4.4.
+    ⚠️ ALL OF THEM ARE GROUND_TEST DATA (D20, provisional
+    [2026-10-18T02:50Z, 2026-10-20T05:00Z), a separate measurement setup
+    for current): batch-1's three at 18:30-18:31, 18:32-18:34 and
+    18:36-18:37Z on 10-18, B4.4's one at 18:30-18:42Z; so are 4 of the 9
+    sensor_fault episodes. Both verdicts read current, so the pins say
+    nothing about either rule on a normal install (now asserted in
+    `alertReplay.backtest.test.ts`). The cause, corrected in round 2:
+    batch-1's three are one 7-minute flap of the raise. Either B4.4 change
+    alone keeps one alert open over all three: the raise (an inconclusive
+    band no longer suppresses) or the stricter clear (the whole offset band
+    must show charging). Reverting both gives 3 (reproduced). Open time is
+    a superset, so the alert is open longer, not rarer.
 - **Simulator (orchestrator / Chris): open the Alerts tab** with a
   temp_sensor_fault alert (733a while TEMP_FROZEN is open) and check the
   title "<vehicle>: the monitor's temperature sensor is not working" and the
@@ -346,10 +367,56 @@ the gauge and the methods panel show.
   temperature are paused."; a soc alert body in the app's own format,
   "Charge is ≈N% (lo–hi%, Rough)." (Rough on the 5 % grid, range edges
   outward); the temperature_extreme title "engine bay hot at the monitor".
+  Round 2: a soh alert raised only by today's rule (e.g. an unrated
+  battery) reads "The newest measurement-grade starts, rested or not, put
+  the battery's health below the replace line (65 %); no measured figure
+  with a range is published for them. ..." with no health number; a soc
+  alert raised by the count's ceiling beside a card showing a voltage
+  figure above the line says "... comes from a voltage reading, not the
+  count, and disagrees with it; this alert follows the count."
 - **Orchestrator: alternator_low acceptance.** The spec's literal "count
   before <= count after" is not met on 733a (3 episodes on batch-1, 1 on
   B4.4); it is met as open time: the one alert stays open over every one
-  of batch-1's three intervals (pinned). Confirm the open-time reading.
+  of batch-1's three intervals (pinned). All of these episodes are inside
+  GROUND_TEST, a separate measurement setup for current, so this is the
+  only real-data evidence for either rule and it comes from a test wiring.
+  Batch-1's three are one 7-minute flap, which either B4.4 change alone
+  merges. Confirm the open-time reading.
+- **B5.3 / orchestrator: rewrite D39 (C1 asks for it; not B4.4's file).**
+  D39 still describes only the Estimated+ point rule, with a legacy
+  fallback used only if the replay loses a truth-confirmed low. What
+  shipped is: soc_low / soc_critical = today's legacy rule OR the band rule
+  at any non-withheld tier OR the point rule at Estimated+, plus the seed
+  and ceiling OR rules taken provisionally (both above). Record that in
+  the plan.
+- **Done in review round 2 (for the record):**
+  - The qualified soh rule needs the health figure's own qualifier to
+    publish it (q not withheld; q undefined is only the pre-B3.3
+    hand-built shape). Before, a commissioning baseline on an unrated
+    battery (rated_cca_source 'none') raised "Health 75 % (range 75-76 %)"
+    from a figure methodsSoh withholds. Today's rule (legacy) is untouched
+    and raises the same kind there, so D51 parity holds.
+  - The legacy soh bodies print no number (D16 governs every displayed
+    figure): "The newest measurement-grade starts, rested or not, put the
+    battery's health below the replace line (65 %) / watch line (80 %); no
+    measured figure with a range is published for them." The E4 item-1
+    overnight figure stays, and is quoted only when its own qualifier
+    publishes it.
+  - The soh clear is held by a legacy point at or under 85 % at ANY
+    confidence (batch-1 compared it whatever the confidence); before, a
+    legacy figure under 0.4 confidence was ignored and could clear sooner.
+  - A ceiling raise beside a lower-tier figure shown wholly above the line
+    says the two disagree, instead of printing both as if they agreed.
+  - The open park's log rows are read incrementally between alert passes
+    (`alertInputs.parkRowsIncremental`, `DB.countSamples`): the cached rows
+    are reused only when the row count over the cached span is unchanged,
+    so each pass sees exactly what a full read returns.
+- **Merge note (B4.4 into the plan branch).** `OPEN_WORK.md` conflicts
+  with cc/20261020-accuracy-plan after B4.3 (union resolve); only
+  `guardRatchet.lock.json` conflicts with acc/B4.6 (append-only merge).
+  B4.4 also touches `src/db/index.ts` (replaceBattery, countSamples),
+  `sohEstimation.ts`, `fleetHealth.ts`, `fleetCharge.ts`. Re-run
+  tempUnavailable / commissioningBaseline after B4.6 rebases.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

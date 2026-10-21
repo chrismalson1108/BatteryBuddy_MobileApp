@@ -133,8 +133,16 @@ describe('D51 on the real fixtures: no alert rarer and no severity lower than ba
     };
     // 733a. The soh episode counts are equal (one watch, one replace) but WHEN differs: batch-1 held watch
     // open beside replace from #54 on; B4.4 raises replace from #24 and resolves the watch as superseded.
-    // alternator_low: 3 -> 1 episode, because B4.4's clear is stricter (the whole offset band must show
-    // charging) - the one open alert spans all three of batch-1's (pinned by the open-time test above).
+    // ⚠️ GROUND_TEST DATA (plan D20, provisional [2026-10-18T02:50Z, 2026-10-20T05:00Z): a separate
+    // measurement setup for current). EVERY alternator_low episode below lies inside it - batch-1's three at
+    // 18:30:35-18:31:46, 18:32:16-18:34:48 and 18:36:09-18:37:29Z on 10-18, B4.4's one at 18:30:25-18:42:01Z -
+    // and so do 4 of the 9 sensor_fault episodes (10-18 02:52:23Z and 02:52:42Z, 10-19 21:45:52Z, 10-20
+    // 00:39:15Z). Both verdicts read current, so these pins say nothing about either rule on a normal install.
+    // alternator_low 3 -> 1: batch-1's three are ONE 7-minute flap of the raise. Either B4.4 change alone keeps
+    // one alert open over all three (round-2 review, reproduced): the raise (an inconclusive band no longer
+    // suppresses, so the candidate stays up through the 30 s and 81 s gaps) or the stricter clear (the whole
+    // offset band must show charging). Reverting both gives batch-1's 3. Open time is a superset (pinned by
+    // the open-time test above).
     expect(table(F733)).toEqual({
       sohEpisodes: { main: { soh_watch: 1, soh_replace: 1 }, batch1: { soh_watch: 1, soh_replace: 1 }, after: { soh_watch: 1, soh_replace: 1 } },
       socEpisodesConnected: { main: {}, batch1: {}, after: {} },
@@ -157,6 +165,21 @@ describe('D51 on the real fixtures: no alert rarer and no severity lower than ba
         after: { alternator_low: 0, alternator_high: 0, alternator_fault: 0, temperature_extreme: 0, sensor_fault: 6, parasitic_drain: 0 },
       },
     });
+  });
+});
+
+describe('733a current-based live-frame alerts lie inside GROUND_TEST (a separate measurement setup for current)', () => {
+  test('every alternator_low episode (batch-1 head, main, B4.4) and 4 of the 9 sensor_fault episodes are inside the window', () => {
+    const gt = loadFixture(F733).annotations.find((a) => a.kind === 'GROUND_TEST')!;
+    // The fixture's own annotation is plan D20's provisional [2026-10-18T02:50Z, 2026-10-20T05:00Z).
+    expect([new Date(gt.from_s * 1000).toISOString().slice(0, 16), new Date(gt.to_s! * 1000).toISOString().slice(0, 16)])
+      .toEqual(['2026-10-18T02:50', '2026-10-20T05:00']);
+    const inside = ([s, e]: [number, number]) => s >= gt.from_s && e < gt.to_s!;
+    for (const iv of [...COLS.map((c) => BEFORE.fixtures[F733][c].telemetry.intervals), AFTER[F733].telemetry.intervals]) {
+      expect((iv.alternator_low ?? []).length).toBeGreaterThan(0);
+      expect((iv.alternator_low ?? []).every(inside)).toBe(true);
+      expect([(iv.sensor_fault ?? []).length, (iv.sensor_fault ?? []).filter(inside).length]).toEqual([9, 4]);
+    }
   });
 });
 

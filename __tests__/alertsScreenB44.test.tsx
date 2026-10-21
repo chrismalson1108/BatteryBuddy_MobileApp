@@ -83,4 +83,32 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
     expect(all).toContain('warn');
     act(() => r.unmount());
   });
+
+  test('round 2: a legacy-only health alert with no number, and a ceiling raise beside a disagreeing voltage figure, render whole', async () => {
+    const rows = rowsFrom([
+      ctx({ soh: {
+        soh: Number.NaN, band: 'unknown', confidence: 0, precisionLo: null, precisionHi: null, caption: null, estimatedCca: null, q: null,
+        legacy: { soh: 0.6, band: 'replace', confidence: 0.9, n: 10, ratingAssumed: true },
+      } as never }),
+      ctx({ vehicleName: 'Falcon', chargeCeiling: { hiPct: 40 }, charge: { quantity: 'charge_pct', value: 80, lo: 65, hi: 95, tier: 'rough', caps: [], terms: [], reason: '', unlocks: [] } }),
+    ]);
+    expect(rows.map((r) => r.kind)).toEqual(['soh_replace', 'soc_low']);
+    jest.spyOn(DB, 'listAlerts').mockResolvedValue(rows);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const Screen = require('../src/app/(tabs)/alerts').default;
+    let r!: ReactTestRenderer;
+    await act(async () => { r = TestRenderer.create(<Screen />); });
+    await settle();
+    const all = texts(r);
+    for (const row of rows) {
+      expect(all).toContain(row.title);
+      expect(all).toContain(row.body);
+    }
+    const soh = all.find((t) => t.startsWith('The newest measurement-grade starts, rested or not, put the battery\'s health below the replace line (65 %)'));
+    expect(soh).toBeDefined();
+    expect(soh).not.toMatch(/60 %|Health about/);
+    expect(soh).toContain('graded against an assumed 600 CCA');
+    expect(all.some((t) => t.includes('comes from a voltage reading, not the count, and disagrees with it; this alert follows the count.'))).toBe(true);
+    act(() => r.unmount());
+  });
 });

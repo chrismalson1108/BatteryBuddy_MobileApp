@@ -1013,6 +1013,9 @@ const QUALIFIED_NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]>
   'alternator-low-band-above': [ctx({ telemetry: telem({ volts: 13.2, amps: 1.5, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), altLowMeanAmps: 1.5, ...ALT_LOW_733A }), ['alternator_low']],
   'temp-sensor-closed': [ctx({ tempSensorFault: null }), ['temp_sensor_fault']],
   'soh-threshold-unconfident': [ctx({ soh: sohFull({ soh: 0.66, band: 'threshold', confidence: 0.39 }) }), ['soh_replace', 'soh_watch']],
+  // B4.4 round 2: no alert from a WITHHELD health figure (no battery rating), however confident its band.
+  'soh-withheld-q-watch': [ctx({ soh: sohFull({ soh: 0.74, band: 'watch', confidence: 0.98, precisionLo: 0.73, precisionHi: 0.76, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace', 'soh_watch']],
+  'soh-withheld-q-replace': [ctx({ soh: sohFull({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, q: qCharge(null, null, null, 'withheld') }) }), ['soh_replace', 'soh_watch']],
 };
 
 /** C2: open soh alerts a full-shape (computeSoh) result must hold open. */
@@ -1021,6 +1024,8 @@ const QUALIFIED_HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
   'soh-withheld-q': ['soh_replace', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, q: qCharge(null, null, null, 'withheld') }) })],
   'soh-precision-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.9, band: 'good', precisionLo: 0.85, precisionHi: 0.95 }) })],
   'soh-legacy-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, legacy: { soh: 0.85, band: 'good', confidence: 0.9, n: 10 } }) })],
+  // B4.4 round 2: batch-1 compared its point with 85 % at any confidence, so an unconfident legacy point holds too.
+  'soh-legacy-unconfident-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, legacy: { soh: 0.85, band: 'good', confidence: 0.2, n: 4 } }) })],
   'soc-band-raised-figure-at-62': ['soc_low', ctx({ socState: soc({ soc: 0.7 }), charge: qCharge(62, 50, 70, 'rough') })],
   'parasitic-band-still-high': ['parasitic_drain', ctx({ telemetry: telem({ amps: -0.01 }), parked: parked('high', 0.2, 0.062) })],
 };

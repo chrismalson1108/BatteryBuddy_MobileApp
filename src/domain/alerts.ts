@@ -488,11 +488,21 @@ function sohReplaceQualified(v: string, s: SohResult): Candidate {
   };
 }
 
-function sohReplaceLegacy(v: string, soh: number, ratingAssumed: boolean): Candidate {
+/**
+ * ⚠️ NO BARE NUMBER FROM TODAY'S RULE (round-2 review, D16). `SohResult.legacy` is read only here: no
+ * screen shows it, it carries no tier, and for an unrated battery it is a grade against an assumed
+ * 600 CCA. It still RAISES (D51), but the body says which side of the line it puts the health, never the
+ * number, as socLead does for the legacy running count and today's seed.
+ */
+function legacyLead(line: number): string {
+  return `The newest measurement-grade starts, rested or not, put the battery's health below the ${line === SOH_REPLACE_BELOW ? 'replace' : 'watch'} line (${pct0(line)} %); no measured figure with a range is published for them.`;
+}
+
+function sohReplaceLegacy(v: string, ratingAssumed: boolean): Candidate {
   return {
     kind: 'soh_replace', severity: 'critical',
     title: `${v}: replace the battery`,
-    body: `Health about ${pct0(soh)} % from the newest measurement-grade starts, rested or not; no measurement range is published for this figure. `
+    body: `${legacyLead(SOH_REPLACE_BELOW)} `
       + 'Below the point where a cold morning is likely to leave you stranded.'
       + (ratingAssumed ? ` ${LEGACY_ASSUMED_RATING_TEXT}` : ''),
   };
@@ -508,19 +518,28 @@ function sohWatchQualified(v: string, s: SohResult): Candidate {
   };
 }
 
-function sohWatchLegacy(v: string, soh: number, ratingAssumed: boolean, s: SohResult | null): Candidate {
+function sohWatchLegacy(v: string, ratingAssumed: boolean, s: SohResult | null): Candidate {
   // E4 reconcile (1): a 'good' rested headline can sit beside a watch raised
   // from restarts. Say which starts each figure is over, so the two do not
-  // read as a contradiction.
-  const good = s && s.band === 'good' && Number.isFinite(s.soh)
+  // read as a contradiction. The overnight figure is quoted only when its own
+  // qualifier publishes it (never a withheld figure).
+  const good = s && s.band === 'good' && Number.isFinite(s.soh) && healthShown(s)
     ? ` The overnight-start figure reads ${healthWithRange(s).replace(/^Health /, '')}, good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower.`
-    : ' No measurement range is published for this figure.';
+    : '';
   return {
     kind: 'soh_watch', severity: 'warn',
     title: `${v}: battery is weakening`,
-    body: `Health about ${pct0(soh)} % from the newest measurement-grade starts, rested or not.${good} Still starting reliably, but plan a replacement.`
+    body: `${legacyLead(SOH_WATCH_BELOW)}${good} Still starting reliably, but plan a replacement.`
       + (ratingAssumed ? ` ${LEGACY_ASSUMED_RATING_TEXT}` : ''),
   };
+}
+
+/**
+ * The health figure's own qualifier publishes it: q not withheld. `q === undefined` is only the
+ * pre-B3.3 hand-built shape (computeSoh always sets q, null when it has no figure).
+ */
+function healthShown(s: SohResult): boolean {
+  return s.q === undefined || (s.q != null && s.q.tier !== 'withheld');
 }
 
 /* ------------------------------------------------------------------ *
@@ -609,6 +628,14 @@ function socLead(ctx: AlertContext, l: SocLevel, line: number): string {
   if (l.by.includes('seed')) {
     return `The newest reading taken after 4 hours or more parked puts the charge below ${line} % (a single reading, not a measured figure)${tail}.`;
   }
+  // Ceiling only. The ceiling exists only while the phone count is the card's source and is withheld for
+  // width, so a figure still shown here is the card's lower tier (a voltage reading). When that figure sits
+  // wholly above the line the two contradict each other: say so instead of printing both as if they agreed
+  // (round-2 review). The alert still raises (the protective direction).
+  if (q && bandVerdict(q.value, { lo: Math.max(0, q.value - q.lo), hi: Math.max(0, q.hi - q.value) }, line) === 'above') {
+    return `The charge count is too uncertain to show a figure, but the whole of its range is below ${line} %. `
+      + `The charge figure shown, ${shown}, comes from a voltage reading, not the count, and disagrees with it; this alert follows the count.`;
+  }
   return `The charge count is too uncertain to show a figure, but the whole of its range is below ${line} %${tail}.`;
 }
 
@@ -685,7 +712,14 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   // segment, a 45-day window), so without the OR a car that never rests 8 h
   // would lose the soh alert it gets today. SOH-10: the 0.4 confidence gate
   // stays on both, on computeSoh's internal confidence (never displayed).
-  const sq = ctx.soh && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
+  // ⚠️ NO ALERT FROM A WITHHELD FIGURE (B4.4 refusal; round-2 review). The
+  // qualified rule also needs the health figure's own qualifier to publish it:
+  // a withheld q (no battery rating, a reference band wider than the Rough
+  // bar, ...) means methodsSoh shows no number, so the alert may not print
+  // one either. `q === undefined` is only the pre-B3.3 hand-built shape
+  // (computeSoh always sets q, null when it has no figure). Today's rule
+  // (legacy, below) is untouched, so D51 parity holds.
+  const sq = ctx.soh && healthShown(ctx.soh) && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
   const lgFig = legacyFigure(ctx.soh);
   const legacySoh = lgFig?.soh ?? null;
   // D12 (B3.3): a precision interval that reaches the replace line
@@ -695,9 +729,9 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   const qWatch = sq != null && (sq.soh < SOH_WATCH_BELOW || sq.band === 'watch');
   const lWatch = legacySoh != null && legacySoh < SOH_WATCH_BELOW;
   if (qReplace || lReplace) {
-    out.push(qReplace ? sohReplaceQualified(v, sq!) : sohReplaceLegacy(v, legacySoh!, lgFig!.ratingAssumed));
+    out.push(qReplace ? sohReplaceQualified(v, sq!) : sohReplaceLegacy(v, lgFig!.ratingAssumed));
   } else if (qWatch || lWatch) {
-    out.push(qWatch ? sohWatchQualified(v, sq!) : sohWatchLegacy(v, legacySoh!, lgFig!.ratingAssumed, ctx.soh));
+    out.push(qWatch ? sohWatchQualified(v, sq!) : sohWatchLegacy(v, lgFig!.ratingAssumed, ctx.soh));
   }
 
   // ⚠️ THE BOARD'S VERDICT, NOT THE APP'S. The firmware compares each gated
@@ -1134,8 +1168,8 @@ export function alertPassPlan(
  * C2: when an open soh_watch / soh_replace may clear. Only a figure that IS a
  * figure clears it: band known, a qualifier that is not withheld, and the
  * PRECISION interval's lower edge above SOH_WATCH_BELOW + 0.05 (85 %); and
- * today's rule (`legacy`), when it has a figure, above 85 % too, so nothing
- * clears sooner than today (D51). An unknown or withheld figure never clears:
+ * today's rule (`legacy`), whenever its band is known and whatever its
+ * confidence, above 85 % too, so nothing clears sooner than today (D51). An unknown or withheld figure never clears:
  * computeSoh's 'unknown' used to be soh 1, which cleared an open soh_replace
  * once the last good rested start left the 45-day window.
  *
@@ -1146,8 +1180,13 @@ export function alertPassPlan(
  */
 function sohCleared(s: SohResult | null): boolean {
   if (!s || s.band === 'unknown' || !Number.isFinite(s.soh)) return false;
-  const lg = legacyFigure(s);
-  if (lg && !(lg.soh > SOH_WATCH_BELOW + 0.05)) return false;
+  // Today's rule (`legacy`) at ANY confidence: batch-1's clear compared its
+  // point with 85 % whatever the confidence (round-2 review), so a legacy
+  // point at or under 85 % holds the alert even when its confidence is under
+  // the 0.4 raise gate. Band 'unknown' (n < 3) is batch-1's soh 1, which
+  // never held.
+  const lg = s.legacy;
+  if (lg && lg.band !== 'unknown' && lg.soh != null && Number.isFinite(lg.soh) && !(lg.soh > SOH_WATCH_BELOW + 0.05)) return false;
   const shaped = s as Partial<SohResult>;
   if (shaped.precisionLo === undefined && shaped.q === undefined) return s.soh > SOH_WATCH_BELOW + 0.05;
   if (!s.q || s.q.tier === 'withheld' || s.precisionLo == null || !Number.isFinite(s.precisionLo)) return false;

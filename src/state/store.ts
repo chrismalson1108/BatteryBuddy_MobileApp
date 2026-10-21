@@ -36,7 +36,7 @@ import { vehicleCharge } from './fleetCharge';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
-import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkedForAlert } from '../domain/alertInputs';
+import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
@@ -2348,6 +2348,13 @@ export async function runAlertPass(): Promise<number> {
 }
 
 /**
+ * The open park's log rows per device, kept between alert passes (round-2 review): a connected multi-day
+ * park re-read thousands of rows on every pass. parkRowsIncremental reuses them only when the row count
+ * over the cached span is unchanged, so a pass always sees exactly what a full read would return.
+ */
+const parkRowCache = new Map<string, ParkRowCache>();
+
+/**
  * The B4.4 alert inputs for one vehicle (amendment C6: part of the alert-context block):
  *  - charge / chargeCeiling: the home card's Charge figure qualifier, and a width-withheld count's top edge;
  *  - parked: parkedDraw over the newest RawState read's open park (TEM-5), with the log rows from
@@ -2384,7 +2391,13 @@ async function alertQualifiedInputs(
     const read = await DB.latestEstimatorState(id);
     const win = parkRowWindow(read, now);
     if (read && win) {
-      const rows = (await DB.listSamples(id, win.fromS, win.toS + 600)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
+      const prev = parkRowCache.get(id) ?? null;
+      const cached = await parkRowsIncremental(prev, id, win.fromS, win.toS + 600, {
+        list: async (a, b) => (await DB.listSamples(id, a, b)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })),
+        count: (a, b) => DB.countSamples(id, a, b),
+      });
+      parkRowCache.set(id, cached);
+      const rows = cached.rows;
       const calRow = await DB.latestDeviceCalibration(id).catch(() => null);
       out.parked = parkedForAlert({
         read, nowS: now, cal: f.chargeInputs?.cal ?? { deviceId: id, zeroed: device.zeroed === 1 },
