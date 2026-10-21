@@ -7,6 +7,16 @@
  * temperatures) is NEVER edited: a fault changes what the log says, not what happened. Rows a fault adds
  * (INTERLEAVED duplicates) carry no truth (`ti` = −1).
  *
+ * ONE EXCEPTION: CALIBRATION_CHANGE is an event, not a log fault. A zero changes what the current channel
+ * reads from then on, so makeScenario simulates it (the offset process switches at atS, truth.offsetZero);
+ * painting `zeroed` onto the reads while every amp kept the unzeroed offset would be an internally
+ * inconsistent input. True SoC, voltages, temperatures and cranks are still untouched by it.
+ *
+ * Coverage of the real faults: RAIL's crank window gives real cranks the current channel's rail signature
+ * (733a #79-84's i_at_vmin = i_max = +1200 A, i_peak ≈ −0.4 A, CURRENT_CLIPPED). It does not ADD records:
+ * #79-84 were spurious records with no starter behind them (v_min 11.8-11.9 V), and adding records would
+ * renumber every later seq away from the truth's. CAPTURE_CHANGE stamps flag bits only on 0.34.0+ firmware.
+ *
  * ⚠️ SYNTHETIC, MODEL-CONDITIONAL. The shapes follow the real faults on 733a and 7402; their magnitudes
  * (261 s, 19.625 °C, 41.25 °C, +1200 A, 36-69 °C, 0.002-0.003 V) are the real ones, cited per injector.
  */

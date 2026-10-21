@@ -634,13 +634,19 @@ describe('provenance pins on the real 733a fixture (IN-SAMPLE REGRESSION PINS, n
     expect(sl.byHorizon.map((x) => Math.round(x.medianMv * 10) / 10)).toEqual([173.5, 149.9, 109.0, 76.8, 49.4]);
     // Plan 4.5 takes 1.25 × these maxima for its settling knots (312, 281, 211, 142, 96 mV).
     expect(sl.byHorizon.map((x) => Math.round(x.maxMv * 10) / 10)).toEqual([250.2, 225.3, 169.5, 113.7, 76.6]);
+    // The same slide against B1.2's C20 truth (the scoring truth): one rest fewer - 1792281988 has a load
+    // 35 min before its 12 h point, which the dataset's ± 300 s horizon does not see.
+    const c20 = M.slideToV12(rests, undefined, 'c20');
+    expect(c20.n).toBe(12);
+    expect(sl.restStarts.filter((x) => !c20.restStarts.includes(x))).toEqual([1792281988]);
+    expect(c20.byHorizon.map((x) => Math.round(x.medianMv * 10) / 10)).toEqual([173.4, 150.4, 113.9, 80.4, 49.6]);
     const off = M.offsetSlope(fx.samples, rests);
     expect(off.n).toBe(272);
     expect(off.bMaPerC).toBeCloseTo(OFFSET_FITS['733a'].bMaPerC, 9);
     expect(off.aMa).toBeCloseTo(OFFSET_FITS['733a'].aMa, 9);
     expect(M.crankCv(cranks)).toEqual({ n: 78, cvPct: expect.closeTo(2.6085, 3) });  // pooled across revisions
     expect(M.backToBack(cranks)).toEqual({ n: 16, medianPct: expect.closeTo(1.0824, 3) });
-    const w = M.wakesPerNight(fx.samples, rests);
+    const w = M.wakesPerNight(rests);
     expect([w.n, w.median]).toEqual([13, 3]);
     expect(M.heatSoak(fx.samples, rests)).toEqual({ n: 24, medianRiseC: expect.closeTo(15.06, 6), medianPeakMin: expect.closeTo(19.04, 1) });
   });
@@ -663,7 +669,8 @@ describe('provenance pins on the real 733a fixture (IN-SAMPLE REGRESSION PINS, n
   });
 
   it('RELAX_733A is refitted from the fixture, rest by rest', () => {
-    const use = rests.filter((r) => r.primary && M.horizonV(r, 12 * 3600) != null);
+    // The fits were selected with the dataset horizon (it picks the fit window, it is not scored against).
+    const use = rests.filter((r) => r.primary && M.datasetHorizonV(r, 12 * 3600) != null);
     expect(use.map((r) => `441d644f733a-${r.startS}`)).toEqual(RELAX_733A.map((f) => f.restId));
     use.forEach((r, k) => {
       const f = fitRelaxation(M.relaxFitPoints(r));
@@ -719,6 +726,16 @@ describe(`the 733a twin (${SYNTH_LABEL})`, () => {
     });
   });
 
+  it('cross-check against the C20 truth: the twin\'s slide is within ± 20 % of the real one through identical code', () => {
+    const tw = M.slideToV12(rests, undefined, 'c20');
+    const re = M.slideToV12(realRests, undefined, 'c20');
+    expect(re.n).toBe(12);
+    expect(tw.n).toBeGreaterThanOrEqual(60);
+    tw.byHorizon.forEach((x, k) => {
+      expect({ h: x.hS, ok: Math.abs(x.medianMv / re.byHorizon[k].medianMv - 1) <= 0.20 }).toEqual({ h: x.hS, ok: true });
+    });
+  });
+
   it('the offset slope is 11.0 ± 1 mA/°C', () => {
     const off = M.offsetSlope(samples, rests);
     expect(off.n).toBeGreaterThan(500);
@@ -747,8 +764,8 @@ describe(`the 733a twin (${SYNTH_LABEL})`, () => {
   });
 
   it('the wake count per night matches 733a', () => {
-    const w = M.wakesPerNight(samples, rests);
-    const rw = M.wakesPerNight(real.samples, realRests);
+    const w = M.wakesPerNight(rests);
+    const rw = M.wakesPerNight(realRests);
     expect(w.n).toBeGreaterThanOrEqual(60);
     expect(w.median).toBe(rw.median);
     expect(Math.abs(w.mean / rw.mean - 1)).toBeLessThanOrEqual(0.2);

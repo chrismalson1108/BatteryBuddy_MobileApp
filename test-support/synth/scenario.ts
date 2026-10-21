@@ -31,6 +31,16 @@
  *   Ah) / (1 − SoC): about 10 A at 90 % and 2 A at 98 % on a 50 Ah battery at 14.4 V.
  * - The board's published SoC (samples.soc) is not simulated: it is null. No estimator rows, no OCV rows,
  *   no waveforms are generated; calibration is one read a day.
+ * - REST_8H (stamped only for firmware 0.34.0+) follows plan 14.1 C16's FIRMWARE rule, not the ideal flag:
+ *   8 h or more since max(last crank end, last logged row above 13.2 V = ENGINE_RUNNING), with the board's
+ *   boot (the pre-roll start) as the reference before any such evidence (ASSUMPTION). On 'smart-alt' only
+ *   the crank end counts. truth.cranks[].rest8hBoard holds it for every crank; the true time since the
+ *   engine ran is truth.cranks[].hSinceEngine.
+ * - cca_est is the board's own endpoint figure, (v_rest − 7.2 V) / r_int (firmware Sampler.cpp).
+ * - Temperature limits are checked BEFORE generating (thermal.ts thermalPreflight); truth.thermalBounds
+ *   holds the bounds the scenario was admitted under.
+ * - C13 strata: truth.stratum is 'out-of-box' if the battery is, or the offset slope scale or relaxation
+ *   tau scale is not 1.
  */
 import { CFlag, CFLAG_CAPTURE_REV_SHIFT, CHARGING_VOLTS, Chemistry, measuredRInt, type CrankEvent } from '../../src/device/contract';
 import { SOH_REPLACE_BELOW } from '../../src/domain/sohEstimation';

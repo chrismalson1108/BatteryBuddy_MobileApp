@@ -25,6 +25,15 @@
  *   733a's highest logged board temperature in 21 days, 69.75 °C; the soak's scaling with drive length.
  * - PLAN B2.3 REFUSAL: no temperature outside −30..70 °C. The climate's minimum and maximum, every ambient
  *   value and every battery temperature outside that range throws, rather than being clipped into it.
+ *   ⚠️ THE REFUSAL COMES BEFORE GENERATING, NEVER MID-RUN: makeScenario first runs thermalPreflight (below),
+ *   an upper bound on every ambient, board and battery value the run can log, and refuses the scenario up
+ *   front if the bound crosses a limit. The per-step checks in advance() stay as the last line and should
+ *   never fire. In a hot climate the DEFAULT hood coupling is drawn under the bound's cap - U[0, min(0.8,
+ *   cap)] from the same single draw - so the battery stays at or under 70 °C instead of the run being
+ *   refused; an EXPLICIT coupling above the cap is refused up front. This shifts the hot stratum's coupling
+ *   distribution downwards (truth.thermal.hoodCouplingCap records the cap), which B4.8 should report. A board
+ *   refusal (bound over 95 °C) still depends on the drawn weather and soaks: B4.8 should count such
+ *   refusals per grid point rather than resample silently.
  *   ⚠️ BUILD DEVIATION for the BOARD (engine-bay air) temperature: it is refused outside −30..95 °C, not
  *   70. The plan's own grid has a 30 °C daily minimum with an 8-15 °C amplitude; with 733a's measured
  *   heat soak (+16.4 °C over a stop temperature already ~20 °C above ambient) that is a board at ~80 °C,

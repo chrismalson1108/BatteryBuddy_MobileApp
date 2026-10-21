@@ -2,34 +2,37 @@
  * The metrics the synthetic twin is accepted on (plan B2.3 "Validation"), written ONCE and run on BOTH the
  * real 733a fixture and the twin, so the twin is compared with real data through identical code.
  *
- * ⚠️ INTERIM HOME. The plan says the twin is validated "through the B2.1/B2.2 metric code". Those packages
- * are built in the same batch and were not on the integration branch when this was written, so these are
- * self-contained definitions - each one the dataset's or the analysis' own (cited per function), built on
- * the app's functions (parkedPeriods, buildRests, ocvEma/emaAt, cdrTempFactor) rather than reimplementing
- * them. synthTwin.test.ts first runs each on the real fixture and pins the published real figure (an
- * IN-SAMPLE regression pin of the metric code), then runs it on the twin. Rewire to B2.1/B2.2 once merged.
+ * REST CUT AND TRUTH: B1.2's HARNESS. restsOf is test-support/backtest/rests.ts restsOf (the app's
+ * parkedPeriods and buildRests, with B1.2's engine-stop, clock and primary flags), the 12-hour truth is
+ * test-support/backtest/truth.ts v12Truth (amendment C20: no load or engine row in [T − 35 min, T + 5 min],
+ * no excluded rows, >= 3 quiet rows within ± 5 min), and the EMA at a horizon is truth.ts horizonValue
+ * (the app's ocvEma/emaAt). This module adds no truth of its own.
+ *
+ * ⚠️ INTERIM HOME for the metric definitions. The plan says the twin is validated "through the B2.1/B2.2
+ * metric code"; those packages are not merged yet, so the slide, offset slope, crank CV, back-to-back,
+ * wakes and heat-soak definitions live here - each the dataset's or the analysis' own (cited per function),
+ * built on B1.2 and the app's functions. synthTwin.test.ts first runs each on the real fixture and pins the
+ * published real figure (an IN-SAMPLE regression pin of the metric code), then runs it on the twin.
+ * Rewire to B2.1/B2.2 once merged, keeping the real-figure pins as the cross-check.
  */
 import { CFlag, CHARGING_VOLTS } from '../../src/device/contract';
 import { REST } from '../../src/domain/chemistry';
-import { emaAt, ocvEma } from '../../src/domain/ocvEma';
-import { buildRests, parkedPeriods, type RestLogRow } from '../../src/domain/restReadings';
+import type { RestLogRow } from '../../src/domain/restReadings';
 import { cdrTempFactor } from '../../src/domain/sohEstimation';
+import { NOT_KEPT } from '../backtest/bbfxCodec';
+import { restsOf as harnessRestsOf, type HarnessRest } from '../backtest/rests';
+import { horizonValue, v12Truth } from '../backtest/truth';
+import type { Fixture, FixtureSample } from '../backtest/types';
 import { RELAX_FIT_DRAIN } from './relax';
 
-/** The fields of a fixture sample these metrics read (real FixtureSample and synthetic rows both have them). */
-export interface MetricSample { epoch_s: number; volts: number | null; amps: number | null; temp_c: number | null; dq: number }
+/** The fields of a fixture sample these metrics read: a real or synthetic FixtureSample. */
+export type MetricSample = Pick<FixtureSample, 'epoch_s' | 'board_epoch_s' | 'volts' | 'amps' | 'temp_c' | 'temp_raw' | 'soc' | 'dq'>;
 
 /** The fields of a fixture crank these metrics read. */
 export interface MetricCrank {
   seq: number; vRest: number; vMin: number; iAtVmin: number | null; tempC: number | null; flags: number;
   ctx: { epochTrueS: number; tempFrozen: boolean; railFault: boolean; captureRev?: number | null; soaked?: boolean | null };
 }
-
-/** DQ bits (plan 4.2) that take a rest out of the dataset's primary set (`clock_ok` false). */
-export const NOT_CLOCK_OK = 4096 /* EARLY_FW_ERA */ | 128 /* MULTISTREAM_WINDOW */ | 32 /* INTERLEAVED */
-  | 8192 /* CLOCK_UNRELIABLE */;
-/** Rows a series built from the log leaves out (B1.1 keptSamples: INTERLEAVED | BENCH). */
-export const NOT_KEPT = 32 | 64;
 
 export interface MetricRest {
   startS: number;
@@ -39,45 +42,23 @@ export interface MetricRest {
   /** Last engine row to the first parked row (dataset `engine_stop_gap_s`). */
   stopGapS: number | null;
   rows: RestLogRow[];
-  dqAny: number;
-  /** Dataset `primary_set`: engine stop known within 30 s, and clock ok. */
+  /** B1.2's primary set: engine stop known within 30 s, and clock ok. */
   primary: boolean;
+  /** B1.2's rest, for its truth functions. */
+  harness: HarnessRest;
 }
 
-const toLog = (s: MetricSample): RestLogRow => ({
-  epoch_s: s.epoch_s, volts: s.volts ?? NaN, amps: s.amps ?? NaN, temp_c: s.temp_c,
-});
-
 /**
- * Every parked period of the kept rows: the app's parkedPeriods (dataset README "Rest (parked period)").
+ * Every parked period of the samples, cut by B1.2's restsOf (rests.ts). Several fixtures' samples may be
+ * pooled (the twin's six seeds): they are wrapped as one fixture with no board readings, which the cut does
+ * not use.
  */
-export function restsOf(samples: readonly MetricSample[]): MetricRest[] {
-  const kept = samples.filter((s) => (s.dq & NOT_KEPT) === 0).slice().sort((a, b) => a.epoch_s - b.epoch_s);
-  const dqAt = new Map<number, number>();
-  for (const s of kept) dqAt.set(s.epoch_s, (dqAt.get(s.epoch_s) ?? 0) | s.dq);
-  const log = kept.map(toLog);
-  const usable = log.filter((r) => Number.isFinite(r.volts) && r.volts >= 6);
-  const times = usable.map((r) => r.epoch_s);
-  const out: MetricRest[] = [];
-  for (const p of parkedPeriods(log)) {
-    const first = p.rows[0];
-    const last = p.rows[p.rows.length - 1];
-    let stopGapS: number | null = null;
-    if (p.engineOff) {
-      // The row before the period's first one in the usable series is the last engine row.
-      let lo = 0, hi = times.length - 1, idx = -1;
-      while (lo <= hi) { const m = (lo + hi) >> 1; if (times[m] < first.epoch_s) { idx = m; lo = m + 1; } else hi = m - 1; }
-      if (idx >= 0 && usable[idx].volts >= CHARGING_VOLTS) stopGapS = first.epoch_s - usable[idx].epoch_s;
-    }
-    let dqAny = 0;
-    for (const r of p.rows) dqAny |= dqAt.get(r.epoch_s) ?? 0;
-    const engineStopS = p.engineOff ? first.epoch_s : null;
-    out.push({
-      startS: first.epoch_s, endS: last.epoch_s, engineStopS, stopGapS, rows: p.rows, dqAny,
-      primary: engineStopS != null && stopGapS != null && stopGapS <= 30 && (dqAny & NOT_CLOCK_OK) === 0,
-    });
-  }
-  return out;
+export function restsOf(samples: readonly MetricSample[], device = 'metric-pool'): MetricRest[] {
+  const fx = { name: device, header: { device, dq_counts: {} }, samples, estimator: [], ocvReadings: [] } as unknown as Fixture;
+  return harnessRestsOf(fx).map((r) => ({
+    startS: r.startS, endS: r.endS, engineStopS: r.engineStopS, stopGapS: r.stopGapS, rows: r.rows,
+    primary: r.flags.primary, harness: r,
+  }));
 }
 
 const median = (xs: readonly number[]): number => {
@@ -91,11 +72,21 @@ export { median };
 const isLoad = (r: RestLogRow) => Number.isFinite(r.amps) && Math.abs(r.amps) >= REST.currentThresholdA;
 const isQuiet = (r: RestLogRow) => r.volts < CHARGING_VOLTS && !isLoad(r);
 
+/** The 12-hour truth, B1.2's v12Truth (C20), in volts; null where it refuses. THE truth for scoring. */
+export function v12V(rest: MetricRest): number | null {
+  return v12Truth(rest.harness)?.volts ?? null;
+}
+
 /**
- * Canonical V at a horizon (dataset README "horizons"): median of the rest's quiet rows within ± 300 s of
- * stop + h, null unless that window holds no load row and at least 3 quiet rows, or past the rest's end.
+ * ⚠️ NOT A TRUTH. The dataset README's canonical V at a horizon (median of the quiet rows within ± 300 s of
+ * stop + h; null if that window holds a load row, has fewer than 3 quiet rows, or lies past the rest's end).
+ * It refuses only a load within ± 300 s, not C20's [T − 35 min, T + 5 min], so it is NOT the 12-hour truth
+ * any method is scored against - that is v12V (B1.2's v12Truth). It is kept for ONE purpose: the plan's
+ * published EMA − V12 figures (174/150/109/77/49 mV over 13 rests, plan 4.5 and the B2.3 twin targets) were
+ * computed with it, so reproducing them, and comparing the twin with them like for like, needs the same
+ * definition. On 733a the two differ by one rest (1792281988: a load 35 min before 12 h; C20 refuses it).
  */
-export function horizonV(rest: MetricRest, hS: number): number | null {
+export function datasetHorizonV(rest: MetricRest, hS: number): number | null {
   if (rest.engineStopS == null) return null;
   const target = rest.engineStopS + hS;
   if (target > rest.endS) return null;
@@ -105,23 +96,21 @@ export function horizonV(rest: MetricRest, hS: number): number | null {
   return q.length >= 3 ? median(q) : null;
 }
 
-/** The app's 10-minute EMA at stop + h, run over the rest's rows (dataset `ema_v`, as restEma does). */
+/** The app's 10-minute EMA at stop + h (dataset `ema_v`), via B1.2's horizonValue. */
 export function emaAtHorizon(rest: MetricRest, hS: number): number | null {
-  if (rest.engineStopS == null) return null;
-  const target = rest.engineStopS + hS;
-  if (target > rest.endS) return null;
-  const segs = ocvEma(rest.rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps })));
-  return emaAt(segs, target)?.volts ?? null;
+  return horizonValue(rest.harness, hS / 3600, 'ema');
 }
 
 export const SLIDE_HORIZONS_S = Object.freeze([65 * 60, 2 * 3600, 4 * 3600, 6 * 3600, 8 * 3600]);
 
 /**
- * EMA(h) − V12 over the primary rests that have a canonical V at 12 h (study 3.1 target (a); plan 4.5's
- * "13 primary rests"). Medians and maxima in mV per horizon.
+ * EMA(h) − V12 over the primary rests that have a V12 (study 3.1 target (a)). Medians and maxima in mV per
+ * horizon. `v12`: 'dataset' (default) reproduces the plan's published figures and is what the twin targets
+ * were written against (datasetHorizonV, NOT A TRUTH); 'c20' uses B1.2's v12Truth, the scoring truth.
  */
-export function slideToV12(rests: readonly MetricRest[], horizonsS: readonly number[] = SLIDE_HORIZONS_S) {
-  const use = rests.filter((r) => r.primary && horizonV(r, 12 * 3600) != null);
+export function slideToV12(rests: readonly MetricRest[], horizonsS: readonly number[] = SLIDE_HORIZONS_S, v12: 'dataset' | 'c20' = 'dataset') {
+  const v12Of = (r: MetricRest) => (v12 === 'c20' ? v12V(r) : datasetHorizonV(r, 12 * 3600));
+  const use = rests.filter((r) => r.primary && v12Of(r) != null);
   return {
     n: use.length,
     restStarts: use.map((r) => r.startS),
@@ -129,7 +118,7 @@ export function slideToV12(rests: readonly MetricRest[], horizonsS: readonly num
       const d: number[] = [];
       for (const r of use) {
         const e = emaAtHorizon(r, h);
-        if (e != null) d.push(1000 * (e - (horizonV(r, 12 * 3600) as number)));
+        if (e != null) d.push(1000 * (e - (v12Of(r) as number)));
       }
       return { hS: h, n: d.length, medianMv: median(d), maxMv: d.length ? Math.max(...d) : NaN };
     }),
@@ -295,17 +284,15 @@ export function backToBack(cranks: readonly MetricCrank[]) {
 
 /**
  * Wake-ups per night: in each primary rest of 12 h or more, the app's own wake list (buildRests loads:
- * shutdown and getting-in excluded, loads merged within 120 s) that start in the first 12 h.
+ * shutdown and getting-in excluded, loads merged within 120 s) that start in the first 12 h. The loads are
+ * B1.2's buildRests entry for the rest (rests.ts), built from the same kept rows.
  */
-export function wakesPerNight(samples: readonly MetricSample[], rests: readonly MetricRest[]) {
-  const kept = samples.filter((s) => (s.dq & NOT_KEPT) === 0).map(toLog);
-  const appRests = buildRests({ log: kept, board: [], stored: [] });
-  const byStart = new Map(appRests.map((r) => [r.startS, r]));
+export function wakesPerNight(rests: readonly MetricRest[]) {
   const counts: number[] = [];
   const slotsH: number[] = [];
   for (const r of rests) {
     if (!r.primary || r.engineStopS == null || r.endS - r.startS < 12 * 3600) continue;
-    const a = byStart.get(r.startS);
+    const a = r.harness.rest;
     if (!a) continue;
     const w = a.loads.filter((l) => l.atS - r.engineStopS! < 12 * 3600);
     counts.push(w.length);
