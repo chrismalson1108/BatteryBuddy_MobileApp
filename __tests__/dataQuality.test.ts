@@ -15,7 +15,8 @@ import path from 'path';
 import {
   DQ_POLICY, DQ_KINDS, DQ_PURPOSES, KNOWN_ANNOTATIONS, KNOWN_ANNOTATIONS_VERSION,
   DQ_SPIKE_C, DQ_NEIGHBOUR_GAP_S, DQ_RAIL_FRACTION, DQ_CRANK_V, DQ_BOOT_BURST_S, DQ_ABSENT_S,
-  annotationId, boardEpoch, boundaries, coveringAnnotations, currentFullScaleA, dqFlagsFor,
+  GROUND_TEST_733A, TEMP_FROZEN_733A_SEED, KNOWN_ANNOTATION_IDS,
+  annotationId, annotationProblem, boardEpoch, boundaries, coveringAnnotations, currentFullScaleA, dqFlagsFor,
   excludedAt, excludedOverlap, knownAnnotationRow, trueEpoch,
   type DqAnnotation, type DqKind,
 } from '../src/domain/dataQuality';
@@ -189,9 +190,12 @@ describe('KNOWN_ANNOTATIONS (faults.json, README, D20)', () => {
     expect(g[0].note).toMatch(/PROVISIONAL/);
   });
 
-  test('733a: the freeze is open from board 11:08:16Z, the shift is +261 s, the rails and the burst are where faults.json puts them', () => {
+  test('733a: the freeze runs from board 11:08:16Z to the last row read, the shift is +261 s, the rails and the burst are where faults.json puts them', () => {
     const by = (k: DqKind) => rows.filter((r) => r.device_id === DEV && r.kind === k);
-    expect(by('TEMP_FROZEN').map((r) => [r.from_s, r.to_s])).toEqual([[1792321696, null]]);
+    // Closed at the last frozen row read (10-20 20:28:42Z, fresh read; faults.json's
+    // run ends at 18:23:51Z, inside it) so the detector can continue it (review finding 2).
+    expect(by('TEMP_FROZEN').map((r) => [r.from_s, r.to_s])).toEqual([[1792321696, 1792528122]]);
+    expect(1792528122).toBeGreaterThanOrEqual(Date.UTC(2026, 9, 20, 18, 23, 51) / 1000);
     expect(by('CLOCK_SHIFTED').map((r) => [r.from_s, r.to_s, r.params])).toEqual([[1792291943, 1792340574, { offset_s: 261 }]]);
     expect(by('RAIL').map((r) => r.from_s)).toEqual([1792291943, 1792291962]);
     expect(by('BOOT_BURST').map((r) => [r.from_s, r.to_s])).toEqual([[1792291943, 1792292280]]);
@@ -199,6 +203,29 @@ describe('KNOWN_ANNOTATIONS (faults.json, README, D20)', () => {
     expect(excludedAt(rows, DEV, 1792291976, 'time')).toBe(true);
     // README: 227 interleaved rows in the 733a clusters.
     expect(by('INTERLEAVED').reduce((n, r) => n + Number(r.params?.rows ?? 0), 0)).toBe(227);
+  });
+
+  test('the ratchet-pinned windows and ids are the rows actually seeded', () => {
+    const one = (k: DqKind) => rows.filter((r) => r.device_id === DEV && r.kind === k);
+    expect(one('GROUND_TEST').map((r) => ({ lo: r.from_s, hi: r.to_s }))).toEqual([GROUND_TEST_733A]);
+    expect(one('TEMP_FROZEN').map((r) => ({ lo: r.from_s, hi: r.to_s }))).toEqual([TEMP_FROZEN_733A_SEED]);
+    expect(KNOWN_ANNOTATION_IDS).toEqual(rows.map((r) => r.id).sort());
+    // The seed version rides in detector_version, so a later version corrects only older rows.
+    expect(rows.every((r) => r.detector === null && r.detector_version === KNOWN_ANNOTATIONS_VERSION)).toBe(true);
+  });
+
+  test('B1.3\'s guards are in the ratchet lock (plan 5.2), each in the direction that loosens it', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const lock = require('./fixtures/guardRatchet.lock.json') as { entries: { id: string; export: string; looserIs: string; addedBy: string }[] };
+    const mine = new Map(lock.entries.filter((e) => e.addedBy === 'B1.3').map((e) => [e.export, e.looserIs]));
+    expect(Object.fromEntries(['DQ_SPIKE_C', 'DQ_NEIGHBOUR_GAP_S', 'DQ_RAIL_FRACTION', 'DQ_CRANK_V', 'DQ_BOOT_BURST_S',
+      'DQ_ABSENT_S', 'RESET_FAULT_CODES', 'GROUND_TEST_733A', 'TEMP_FROZEN_733A_SEED', 'KNOWN_ANNOTATION_IDS']
+      .map((x) => [x, mine.get(x)]))).toEqual({
+      DQ_SPIKE_C: 'higher', DQ_NEIGHBOUR_GAP_S: 'lower', DQ_RAIL_FRACTION: 'higher', DQ_CRANK_V: 'higher',
+      DQ_BOOT_BURST_S: 'lower', DQ_ABSENT_S: 'higher', RESET_FAULT_CODES: 'removed', GROUND_TEST_733A: 'narrower',
+      TEMP_FROZEN_733A_SEED: 'narrower', KNOWN_ANNOTATION_IDS: 'removed',
+    });
+    for (const k of DQ_KINDS) expect([k, mine.get(`DQ_POLICY.${k}.purposes`)]).toEqual([k, 'removed']);
   });
 
   test('7402: every car-period row has an unreliable clock; the bench runs count 2,812 rows', () => {
@@ -286,6 +313,16 @@ describe('the repository (real migrations over node:sqlite)', () => {
     expect((await DB.listAnnotations(DEV)).find((x) => x.id === owner.id)).toMatchObject({ source: 'owner', to_s: T + 10 });
   });
 
+  test('annotationProblem is the one rule: null for a good row, the reason for a bad one', () => {
+    expect(annotationProblem(ann('RAIL', T, T))).toBeNull();
+    expect(annotationProblem(ann('RAIL', T, null))).toBeNull();
+    expect(annotationProblem({ ...ann('RAIL', T, T), from_s: T + 0.5, id: `${DEV}:RAIL:${T + 0.5}` })).toMatch(/from_s/);
+    expect(annotationProblem(ann('RAIL', T, T + 0.5))).toMatch(/to_s/);
+    expect(annotationProblem({ ...ann('RAIL', T, T), id: 'x' })).toMatch(/id must be/);
+    expect(annotationProblem({ ...ann('RAIL', T, T), kind: 'NOPE' as DqKind })).toMatch(/unknown annotation kind/);
+    expect(annotationProblem(ann('RAIL', T, T, { source: 'robot' as any }))).toMatch(/source/);
+  });
+
   test('a bad row is refused at the door, not stored', async () => {
     const { DB } = fresh();
     await expect(DB.upsertAnnotation({ ...ann('RAIL', T, T), id: 'x' })).rejects.toThrow(/id must be/);
@@ -317,7 +354,7 @@ describe('the repository (real migrations over node:sqlite)', () => {
     expect(await dq.seedKnownAnnotations(T)).toBe(0);
     const g = (await DB.listAnnotations(DEV)).find((a) => a.kind === 'GROUND_TEST')!;
     await DB.retractAnnotation(g.id, T + 1);
-    // A version bump re-runs the seed: still insert-if-absent.
+    // Re-running the SAME version inserts nothing and leaves the retraction (a row this version wrote is not rewritten).
     await DB.setSyncWatermark(dq.DQ_SEED_SCOPE, '', 0);
     expect(await dq.seedKnownAnnotations(T + 2)).toBe(0);
     const again = (await DB.listAnnotations(DEV, { includeRetracted: true })).find((a) => a.id === g.id)!;
@@ -325,6 +362,27 @@ describe('the repository (real migrations over node:sqlite)', () => {
     const n = (await DB.listAnnotations(DEV, { includeRetracted: true })).length
       + (await DB.listAnnotations(OTHER, { includeRetracted: true })).length;
     expect(n).toBe(KNOWN_ANNOTATIONS.length);
+  });
+
+  test('a version bump corrects the rows an older version seeded - never a retraction, never another source (review note)', async () => {
+    const { DB, dq } = fresh();
+    const g = knownAnnotationRow(KNOWN_ANNOTATIONS.find((k) => k.kind === 'GROUND_TEST')!, T);
+    const f = knownAnnotationRow(KNOWN_ANNOTATIONS.find((k) => k.kind === 'TEMP_FROZEN')!, T);
+    const c = knownAnnotationRow(KNOWN_ANNOTATIONS.find((k) => k.kind === 'CLOCK_SHIFTED')!, T);
+    // As an older version (detector_version 0) wrote them: a different end and note.
+    await DB.upsertAnnotation({ ...g, to_s: g.to_s! - 100, note: 'old', detector_version: 0, created_at: T - 50, updated_at: T - 50 });
+    await DB.upsertAnnotation({ ...f, to_s: null, note: 'old', detector_version: 0, created_at: T - 50, updated_at: T - 50 });
+    await DB.retractAnnotation(f.id, T - 40);
+    // The same id under the owner's hand: not the seed's to touch.
+    await DB.upsertAnnotation({ ...c, source: 'owner', detector_version: null, to_s: c.to_s! + 5, note: 'mine', updated_at: T - 50 });
+    expect(await dq.seedKnownAnnotations(T)).toBe(KNOWN_ANNOTATIONS.length - 3 + 2);
+    const by = new Map((await DB.listAnnotations(DEV, { includeRetracted: true })).map((a) => [a.id, a]));
+    expect(by.get(g.id)).toMatchObject({ to_s: g.to_s, note: g.note, detector_version: KNOWN_ANNOTATIONS_VERSION, created_at: T - 50, updated_at: T });
+    expect(by.get(f.id)).toMatchObject({ to_s: f.to_s, retracted_at: T - 40 });
+    expect(by.get(c.id)).toMatchObject({ source: 'owner', to_s: c.to_s! + 5, note: 'mine' });
+    // A row this version (or a newer one) wrote is left as it is on a re-run.
+    await DB.setSyncWatermark(dq.DQ_SEED_SCOPE, '', 0);
+    expect(await dq.seedKnownAnnotations(T + 10)).toBe(0);
   });
 
   test('a pulled row: last write wins within one source, and a retraction from anywhere sticks', async () => {
@@ -359,6 +417,20 @@ describe('the repository (real migrations over node:sqlite)', () => {
     expect((await DB.annotationsForSync(DEV, T + 1)).map((a) => a.from_s)).toEqual([1]);
   });
 
+  test('annotationsForSync pages through rows that share one updated_at second (review note)', async () => {
+    const { DB } = fresh();
+    for (let i = 1; i <= 7; i++) await DB.upsertAnnotation(ann('RAIL', i, i, { updated_at: T }));
+    const seen: number[] = [];
+    let after: { updated_at: number; id: string } | null = null;
+    for (;;) {
+      const page: DqAnnotation[] = await DB.annotationsForSync(DEV, T - 1, 3, after);
+      seen.push(...page.map((a) => a.from_s));
+      if (page.length < 3) break;
+      after = { updated_at: page[2].updated_at, id: page[2].id };
+    }
+    expect(seen.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
   test('temp references: corrected in place, listed oldest first, pulled without overwriting', async () => {
     const { DB } = fresh();
     await DB.insertTempReference({ device_id: DEV, epoch_s: T, case_c: 18.5, method: 'ir', note: null });
@@ -369,5 +441,31 @@ describe('the repository (real migrations over node:sqlite)', () => {
       { device_id: DEV, epoch_s: T + 5, case_c: 20, method: 'probe' }])).toBe(1);
     expect((await DB.listTempReferences(DEV)).map((r) => r.case_c)).toEqual([17, 19, 20]);
     await expect(DB.insertTempReference({ device_id: DEV, epoch_s: T, case_c: NaN, method: null, note: null })).rejects.toThrow();
+  });
+
+  test('temp references: a correction carries a newer stamp, and last write wins on a pull (review note)', async () => {
+    const { DB } = fresh();
+    await DB.insertTempReference({ device_id: DEV, epoch_s: T, case_c: 18.5, method: 'ir', note: null }, T + 10);
+    // Corrected in the same second: the stamp still moves forward.
+    await DB.insertTempReference({ device_id: DEV, epoch_s: T, case_c: 19.0, method: 'ir', note: 'retaken' }, T + 10);
+    expect((await DB.listTempReferences(DEV))[0]).toMatchObject({ case_c: 19.0, updated_at: T + 11 });
+    // Pending until pushed; marked pushed, it is not sent again.
+    const pending = await DB.tempReferencesForSync(DEV);
+    expect(pending.map((r) => r.case_c)).toEqual([19.0]);
+    await DB.markTempReferencesPushed(pending);
+    expect(await DB.tempReferencesForSync(DEV)).toEqual([]);
+    // A row corrected after it was read for a push stays pending.
+    await DB.insertTempReference({ device_id: DEV, epoch_s: T, case_c: 19.5, method: 'ir', note: null }, T + 12);
+    const read = await DB.tempReferencesForSync(DEV);
+    await DB.insertTempReference({ device_id: DEV, epoch_s: T, case_c: 19.6, method: 'ir', note: null }, T + 13);
+    await DB.markTempReferencesPushed(read);
+    expect((await DB.tempReferencesForSync(DEV)).map((r) => r.case_c)).toEqual([19.6]);
+    await DB.markTempReferencesPushed(await DB.tempReferencesForSync(DEV));
+    // Another phone's stale copy: ignored. Its newer correction: taken, and never sent back.
+    expect(await DB.insertPulledTempReferences([{ device_id: DEV, epoch_s: T, case_c: 18.5, updated_at: T + 10 }])).toBe(0);
+    expect((await DB.listTempReferences(DEV))[0].case_c).toBe(19.6);
+    expect(await DB.insertPulledTempReferences([{ device_id: DEV, epoch_s: T, case_c: 21.0, method: 'probe', note: 'b', updated_at: T + 20 }])).toBe(1);
+    expect((await DB.listTempReferences(DEV))[0]).toMatchObject({ case_c: 21.0, method: 'probe', updated_at: T + 20 });
+    expect(await DB.tempReferencesForSync(DEV)).toEqual([]);
   });
 });

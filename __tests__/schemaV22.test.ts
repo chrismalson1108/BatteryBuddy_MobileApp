@@ -59,7 +59,7 @@ describe('local v22 over a v21 database', () => {
     const cols = async (t: string) => (await d.getAllAsync(`PRAGMA table_info(${t})`)).map((c: any) => c.name);
     expect(await cols('data_annotations')).toEqual(['id', 'device_id', 'kind', 'from_s', 'to_s', 'source', 'detector',
       'detector_version', 'params', 'note', 'retracted_at', 'created_at', 'updated_at']);
-    expect(await cols('temp_references')).toEqual(['device_id', 'epoch_s', 'case_c', 'method', 'note']);
+    expect(await cols('temp_references')).toEqual(['device_id', 'epoch_s', 'case_c', 'method', 'note', 'updated_at', 'pushed_at']);
     expect(await cols('crank_events')).toEqual(expect.arrayContaining(['capture_rev', 'capture_rev_source']));
     expect(await cols('ocv_readings')).toContain('firmware');
     expect(await cols('estimator_state')).toEqual(expect.arrayContaining(['anchor_byte', 'firmware']));
@@ -226,6 +226,18 @@ describe(`cloud: ${FILE}`, () => {
     expect(fn![1]).toContain('if new.source is distinct from old.source or new.updated_at < old.updated_at then');
     expect(fn![1]).toContain('new.changed_at := now();');
     expect(s).toContain('create trigger trg_guard_annotation before update on public.data_annotations for each row execute function public.guard_annotation_update();');
+  });
+
+  test('temp_references: last write wins on updated_at, and changed_at carries a correction to every phone', () => {
+    const s = sql();
+    expect(s).toMatch(/create table if not exists public\.temp_references \(.*? updated_at bigint not null,.*? changed_at timestamptz not null default now\(\),/);
+    const fn = s.match(/create or replace function public\.guard_temp_reference_update\(\)(.*?)\$\$;/);
+    expect(fn).not.toBeNull();
+    expect(fn![1]).toContain('if new.updated_at < old.updated_at then new.case_c := old.case_c;');
+    expect(fn![1]).toContain('new.updated_at := old.updated_at;');
+    expect(fn![1]).toContain('new.changed_at := now();');
+    expect(s).toContain('create trigger trg_guard_temp_reference before update on public.temp_references for each row execute function public.guard_temp_reference_update();');
+    expect(s).toContain('on public.temp_references (owner_id, changed_at);');
   });
 
   test('every CHECK added to an existing table is NOT VALID and then VALIDATEd', () => {

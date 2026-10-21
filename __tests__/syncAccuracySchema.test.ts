@@ -143,6 +143,47 @@ describe('a project WITH 20261021000000', () => {
   });
 });
 
+describe('a project WITH 20261021000000: corrections and volume (B1.3 review notes)', () => {
+  test('a temp-reference correction on one phone reaches the other, and the other never re-sends its stale copy', async () => {
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000 });
+    const a = await phone(cloud);               // 18.5 C at T - 50, stamped T
+    await a.sync.syncToCloud();
+    const b = load(cloud);
+    await b.sync.syncToCloud();
+    await b.sync.syncToCloud();
+    expect((await b.DB.listTempReferences(DEV)).map((r) => r.case_c)).toEqual([18.5]);
+
+    clock.mockReturnValue((T + 60) * 1000);
+    await a.DB.insertTempReference({ device_id: DEV, epoch_s: T - 50, case_c: 19.5, method: 'probe', note: 'retaken' });
+    await a.sync.syncToCloud();
+    expect(cloud.rows('temp_references')).toEqual([expect.objectContaining({ case_c: 19.5, updated_at: T + 60 })]);
+
+    const before = cloud.log('temp_references', 'upsert').length;
+    await b.sync.syncToCloud();
+    // B sent nothing (its copy came from the cloud), and took the correction.
+    expect(cloud.log('temp_references', 'upsert').length).toBe(before);
+    expect(cloud.rows('temp_references')).toEqual([expect.objectContaining({ case_c: 19.5 })]);
+    expect((await b.DB.listTempReferences(DEV)).map((r) => [r.case_c, r.method])).toEqual([[19.5, 'probe']]);
+  });
+
+  test('more annotations than one page, all stamped in one second, all go up in one push', async () => {
+    const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000 });
+    const { sync, DB } = await phone(cloud);
+    const n = sync.ANNOTATION_PUSH_PAGE + 7;
+    await DB.inTransaction(async () => {
+      for (let i = 0; i < n; i++) {
+        await DB.upsertAnnotation({
+          id: annotationId(DEV, 'TEMP_INVALID', 1_700_000_000 + i), device_id: DEV, kind: 'TEMP_INVALID',
+          from_s: 1_700_000_000 + i, to_s: 1_700_000_000 + i, source: 'detector', detector: 'detectSpike', detector_version: 1,
+          params: null, note: null, retracted_at: null, created_at: T, updated_at: T,
+        });
+      }
+    });
+    await sync.syncToCloud();
+    expect(cloud.rows('data_annotations').filter((x) => x.kind === 'TEMP_INVALID' && x.source === 'detector')).toHaveLength(n);
+  });
+});
+
 describe('a project WITHOUT 20261021000000', () => {
   test('today\'s column lists exactly, no request to either new table, and no failure', async () => {
     const cloud = new FakeSupabase({ userId: OWNER, clock: () => T * 1000 });

@@ -285,9 +285,49 @@ describe('mergeCandidates', () => {
   });
 
   test('a stored owner or analysis row under the id wins; a retraction is carried, never cleared', () => {
-    expect(mergeCandidates(A, [absent(100, 200)], [stored(100, 150, { source: 'owner' })], NOW)).toEqual([]);
+    // Wholly inside the human row: nothing to add, and the human row is never rewritten.
+    expect(mergeCandidates(A, [absent(100, 150)], [stored(100, 150, { source: 'owner' })], NOW)).toEqual([]);
+    expect(mergeCandidates(A, [absent(120, 140)], [stored(100, 150, { source: 'analysis' })], NOW)).toEqual([]);
+    // An OPEN human row already excludes for ever; a RETRACTED one is a human judgement: nothing either way.
+    expect(mergeCandidates(A, [absent(100, null)], [stored(100, null, { source: 'analysis' })], NOW)).toEqual([]);
+    expect(mergeCandidates(A, [absent(100, null)], [stored(100, 150, { source: 'owner', retracted_at: 5 })], NOW)).toEqual([]);
     const r = mergeCandidates(A, [absent(100, null)], [stored(100, 300, { retracted_at: 9 })], NOW);
     expect(r[0]).toMatchObject({ retracted_at: 9, to_s: null });
+  });
+
+  test('a run that outlasts a CLOSED human row continues as a detector row from its end + 1 (review finding 2)', () => {
+    // The 733a shape: the analysis seed is closed at the last row it saw; the
+    // TEMP_FROZEN detector finds the same run from the same first row.
+    const S0 = 1792321696, S1 = 1792528122;
+    const seed = stored(S0, S1, { source: 'analysis', detector: null, detector_version: 1, note: 'seed' });
+    const open = mergeCandidates(A, [absent(S0, null)], [seed], NOW);
+    expect(open.map((x) => [x.id, x.from_s, x.to_s, x.source])).toEqual([
+      [annotationId(A, 'TEMP_ABSENT', S1 + 1), S1 + 1, null, 'detector']]);
+    // Starting inside the seed rather than at its first row: the same continuation.
+    expect(mergeCandidates(A, [absent(S0 + 600, null)], [seed], NOW).map((x) => [x.from_s, x.to_s])).toEqual([[S1 + 1, null]]);
+    // A later run, once rows show the sensor moving, closes the continuation; the seed is never in the output.
+    const closed = mergeCandidates(A, [absent(S0, S1 + 9000)], [seed, open[0]], NOW + 60);
+    expect(closed.map((x) => [x.from_s, x.to_s, x.source])).toEqual([[S1 + 1, S1 + 9000, 'detector']]);
+    expect(closed[0].created_at).toBe(NOW);
+    // And it never shrinks: a later candidate ending earlier keeps the longer end.
+    const again = mergeCandidates(A, [absent(S0, S1 + 100)], [seed, closed[0]], NOW + 120);
+    expect(again.map((x) => [x.from_s, x.to_s])).toEqual([[S1 + 1, S1 + 9000]]);
+  });
+
+  test('the continuation over the repository: the seed row is unchanged, and the detector row extends then closes', async () => {
+    const { DB } = fresh();
+    const S0 = 1792321696, S1 = 1792528122;
+    const seed = stored(S0, S1, { source: 'analysis', detector: null, detector_version: 1, note: 'seed', created_at: 5, updated_at: 5 });
+    await DB.upsertAnnotation(seed);
+    for (const r of mergeCandidates(A, [absent(S0, null)], await DB.listAnnotations(A, { includeRetracted: true }), NOW)) {
+      await DB.upsertAnnotation(r);
+    }
+    for (const r of mergeCandidates(A, [absent(S0, S1 + 9000)], await DB.listAnnotations(A, { includeRetracted: true }), NOW + 60)) {
+      await DB.upsertAnnotation(r);
+    }
+    const all = await DB.listAnnotations(A, { includeRetracted: true });
+    expect(all.map((x) => [x.from_s, x.to_s, x.source])).toEqual([[S0, S1, 'analysis'], [S1 + 1, S1 + 9000, 'detector']]);
+    expect(all[0]).toEqual(seed);
   });
 });
 
@@ -331,6 +371,26 @@ describe('runDetectors end to end over the repository (determinism)', () => {
       const r = await dq.runDetectors(A);
       expect(r.failed).toEqual(['detectRail']);
       expect((await DB.listAnnotations(A)).some((a) => a.kind === 'TEMP_INVALID' && a.source === 'detector')).toBe(true);
+      expect(await DB.syncWatermark(dq.DQ_MARK_SCOPE, A)).toBe(0);
+    } finally {
+      list[0].run = orig;
+    }
+  });
+
+  test('a malformed candidate is reported and skipped; every other row is still written (review note)', async () => {
+    // e.g. a future CLOCK_SHIFTED with a fractional offset_s makes boardEpoch fractional.
+    const { DB, dq } = fresh();
+    await DB.insertSamples(A, samples(A733.spikeWindow).map((s) => ({ epochS: s.epoch_s, volts: s.volts, amps: s.amps, tempC: s.temp_c, soc: null })));
+    const list = dq.DQ_DETECTORS as Array<{ name: string; run: (i: DetectorInput) => unknown }>;
+    const orig = list[0].run;
+    list[0].run = () => [{ kind: 'RAIL', from_s: 1792321600.5, to_s: 1792321600.5, params: null, detector: 'detectRail', detector_version: 1 }];
+    try {
+      const r = await dq.runDetectors(A);
+      expect(r.failed).toEqual([`detectRail: annotation from_s must be an integer epoch (${A}:RAIL:1792321600.5)`]);
+      // The spike still went in, the bad row did not, and the mark stays so the window is judged again.
+      const anns = await DB.listAnnotations(A, { includeRetracted: true });
+      expect(anns.some((a) => a.kind === 'TEMP_INVALID' && a.source === 'detector')).toBe(true);
+      expect(anns.some((a) => !Number.isInteger(a.from_s))).toBe(false);
       expect(await DB.syncWatermark(dq.DQ_MARK_SCOPE, A)).toBe(0);
     } finally {
       list[0].run = orig;

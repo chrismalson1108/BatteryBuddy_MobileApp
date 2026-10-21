@@ -1809,6 +1809,397 @@
    "looserIs": "lower",
    "why": "The SAE J537 7.2 V cutoff of the rated-basis reference (D3): R_new scales with SOH_REFERENCE_V - SOH_CUTOFF_V, so lowering it makes every rated-basis battery read healthier.",
    "addedBy": "B0.1 review 4"
+  },
+  {
+   "id": "dq.spikeC",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_SPIKE_C",
+   "value": 5.0,
+   "looserIs": "higher",
+   "why": "TEMP_INVALID: a reading more than 5.0 C from both neighbours is garbage. Over 74,652 clean 733a triples the largest natural single-row step is 3.5 C (99.99th percentile 1.69 C); the known garbage read is 21.5 C off. A higher threshold flags fewer bad readings.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.neighbourGapS",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_NEIGHBOUR_GAP_S",
+   "value": 130,
+   "looserIs": "lower",
+   "why": "A spike neighbour counts only through a log whose every step is at most 130 s. A shorter allowance finds fewer neighbours, so fewer readings are judged at all.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.railFraction",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_RAIL_FRACTION",
+   "value": 0.95,
+   "looserIs": "higher",
+   "why": "RAIL: |I| at or above 0.95 x full scale (the largest real crank is 902 A, 75 % of the 1,200 A rail). Higher lets rail rows through as current.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.crankV",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_CRANK_V",
+   "value": 10.5,
+   "looserIs": "higher",
+   "why": "A rail-sized sample with I < 0 is excused as a crank only below 10.5 V. A higher bar excuses more rail rows as cranks.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.bootBurstS",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_BOOT_BURST_S",
+   "value": 360,
+   "looserIs": "lower",
+   "why": "BOOT_BURST length after a WDT/PANIC/BROWNOUT reset; the one observed burst lasted 5.6 min. Shorter leaves burst rows unexcluded.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.absentS",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_ABSENT_S",
+   "value": 1800,
+   "looserIs": "higher",
+   "why": "TEMP_ABSENT: no finite temperature for 30 min while the volts are valid. Longer flags fewer absent runs.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.adcFullScaleV",
+   "module": "src/domain/dataQuality",
+   "export": "ADC_FULL_SCALE_V",
+   "value": 1.2,
+   "looserIs": "higher",
+   "why": "ADS131M02 input range behind the rail threshold (I_FS = 1.2 V / gain / shunt). Higher raises the rail threshold.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.currentAmpGain",
+   "module": "src/domain/dataQuality",
+   "export": "CURRENT_AMP_GAIN",
+   "value": 10,
+   "looserIs": "lower",
+   "why": "Current amplifier gain behind I_FS. Lower raises the rail threshold.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.defaultShuntMicroOhm",
+   "module": "src/domain/dataQuality",
+   "export": "DEFAULT_SHUNT_MICRO_OHM",
+   "value": 100,
+   "looserIs": "lower",
+   "why": "Shunt assumed when the board reports none (the as-built 100 uOhm). Lower raises the rail threshold.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.resetFaultCodes",
+   "module": "src/domain/resetReason",
+   "export": "RESET_FAULT_CODES",
+   "value": [
+    4,
+    5,
+    6,
+    7,
+    9
+   ],
+   "looserIs": "removed",
+   "why": "The reset reasons that open a BOOT_BURST (and are shown as faults). Dropping one stops its bursts being excluded.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.recheckS",
+   "module": "src/lib/dq",
+   "export": "DQ_RECHECK_S",
+   "value": 3600,
+   "looserIs": "lower",
+   "why": "How far before the last judged row each run re-judges (a spike whose next neighbour came later, an absent run still under 30 min). Shorter leaves edge rows never judged.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.TEMP_FROZEN",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.TEMP_FROZEN.purposes",
+   "value": [
+    "temperature"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a TEMP_FROZEN annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.TEMP_INVALID",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.TEMP_INVALID.purposes",
+   "value": [
+    "temperature"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a TEMP_INVALID annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.RAIL",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.RAIL.purposes",
+   "value": [
+    "current",
+    "charge",
+    "crank_r"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a RAIL annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.CLOCK_SHIFTED",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.CLOCK_SHIFTED.purposes",
+   "value": [
+    "time"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a CLOCK_SHIFTED annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.BOOT_BURST",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.BOOT_BURST.purposes",
+   "value": [
+    "temperature",
+    "current",
+    "charge",
+    "crank_r",
+    "ocv"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a BOOT_BURST annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.INTERLEAVED",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.INTERLEAVED.purposes",
+   "value": [
+    "time",
+    "temperature",
+    "current",
+    "charge",
+    "ocv"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a INTERLEAVED annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.BENCH",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.BENCH.purposes",
+   "value": [
+    "temperature",
+    "current",
+    "charge",
+    "voltage_abs",
+    "crank_r",
+    "ocv",
+    "time",
+    "trend_boundary"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a BENCH annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.MULTISTREAM_WINDOW",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.MULTISTREAM_WINDOW.purposes",
+   "value": [
+    "ocv",
+    "charge"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a MULTISTREAM_WINDOW annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.GROUND_TEST",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.GROUND_TEST.purposes",
+   "value": [
+    "current",
+    "charge",
+    "crank_r",
+    "trend_boundary"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a GROUND_TEST annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.INSTALL_CHANGE",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.INSTALL_CHANGE.purposes",
+   "value": [
+    "current",
+    "charge",
+    "crank_r",
+    "trend_boundary"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a INSTALL_CHANGE annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.TEMP_STUCK_REPORTED",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.TEMP_STUCK_REPORTED.purposes",
+   "value": [
+    "temperature"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a TEMP_STUCK_REPORTED annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.TEMP_ABSENT",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.TEMP_ABSENT.purposes",
+   "value": [
+    "temperature"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a TEMP_ABSENT annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.EARLY_FW_ERA",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.EARLY_FW_ERA.purposes",
+   "value": [
+    "trend_boundary"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a EARLY_FW_ERA annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.CLOCK_UNRELIABLE",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.CLOCK_UNRELIABLE.purposes",
+   "value": [
+    "time",
+    "ocv",
+    "charge"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a CLOCK_UNRELIABLE annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.CALIBRATION_CHANGE",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.CALIBRATION_CHANGE.purposes",
+   "value": [
+    "trend_boundary"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a CALIBRATION_CHANGE annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.policy.CAPTURE_CHANGE",
+   "module": "src/domain/dataQuality",
+   "export": "DQ_POLICY.CAPTURE_CHANGE.purposes",
+   "value": [
+    "trend_boundary"
+   ],
+   "looserIs": "removed",
+   "why": "Plan 4.2: what a CAPTURE_CHANGE annotation excludes rows from (trend_boundary marks a fit split). Losing a purpose lets those rows back into that use. A missing kind is reported as missing.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seed.groundTest733a",
+   "module": "src/domain/dataQuality",
+   "export": "GROUND_TEST_733A",
+   "value": {
+    "lo": 1792291800,
+    "hi": 1792472399
+   },
+   "looserIs": "narrower",
+   "why": "D20, provisional: the 10-18 ground test on 733a, [2026-10-18T02:50Z, 2026-10-20T05:00Z) as an inclusive window. Narrowing it lets ground-test cranks and current back in. When Chris or Luke give the restore time, supersede this entry (stricterProof citing the OPEN_WORK.md decision) in its own commit.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seed.tempFrozen733a",
+   "module": "src/domain/dataQuality",
+   "export": "TEMP_FROZEN_733A_SEED",
+   "value": {
+    "lo": 1792321696,
+    "hi": 1792528122
+   },
+   "looserIs": "narrower",
+   "why": "733a's frozen P3T1755 from its first stuck row (board 10-18 11:08:16Z) to the last row read (10-20 20:28:42Z, fresh read; faults.json ends at 18:23:51Z). The detector continues it from hi + 1. Narrowing it lets frozen temperatures back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seed.knownIds",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_IDS",
+   "value": [
+    "441d644f733a:BOOT_BURST:1792291943",
+    "441d644f733a:CLOCK_SHIFTED:1792291943",
+    "441d644f733a:EARLY_FW_ERA:0",
+    "441d644f733a:GROUND_TEST:1792291800",
+    "441d644f733a:INTERLEAVED:1790643852",
+    "441d644f733a:INTERLEAVED:1790703333",
+    "441d644f733a:INTERLEAVED:1790710553",
+    "441d644f733a:INTERLEAVED:1790716191",
+    "441d644f733a:INTERLEAVED:1790738898",
+    "441d644f733a:INTERLEAVED:1790786894",
+    "441d644f733a:INTERLEAVED:1790806595",
+    "441d644f733a:INTERLEAVED:1790819844",
+    "441d644f733a:INTERLEAVED:1790826449",
+    "441d644f733a:INTERLEAVED:1790915535",
+    "441d644f733a:INTERLEAVED:1792291943",
+    "441d644f733a:MULTISTREAM_WINDOW:1790643852",
+    "441d644f733a:MULTISTREAM_WINDOW:1790703372",
+    "441d644f733a:MULTISTREAM_WINDOW:1790786894",
+    "441d644f733a:MULTISTREAM_WINDOW:1790819843",
+    "441d644f733a:RAIL:1792291943",
+    "441d644f733a:RAIL:1792291962",
+    "441d644f733a:TEMP_FROZEN:1792321696",
+    "441d644f733a:TEMP_INVALID:1792320845",
+    "441d644f7402:BENCH:1790379792",
+    "441d644f7402:BENCH:1790381484",
+    "441d644f7402:BENCH:1790381771",
+    "441d644f7402:BENCH:1790381781",
+    "441d644f7402:BENCH:1790382039",
+    "441d644f7402:BENCH:1790382115",
+    "441d644f7402:BENCH:1790382178",
+    "441d644f7402:BENCH:1790552296",
+    "441d644f7402:BENCH:1790552306",
+    "441d644f7402:BENCH:1790552316",
+    "441d644f7402:BENCH:1790552326",
+    "441d644f7402:BENCH:1790552336",
+    "441d644f7402:BENCH:1790552346",
+    "441d644f7402:BENCH:1790886773",
+    "441d644f7402:CLOCK_UNRELIABLE:1790379792",
+    "441d644f7402:EARLY_FW_ERA:0",
+    "441d644f7402:INTERLEAVED:1790382833",
+    "441d644f7402:INTERLEAVED:1790520253",
+    "441d644f7402:INTERLEAVED:1790522548",
+    "441d644f7402:INTERLEAVED:1790552303",
+    "441d644f7402:MULTISTREAM_WINDOW:1790382838",
+    "441d644f7402:MULTISTREAM_WINDOW:1790383303",
+    "441d644f7402:MULTISTREAM_WINDOW:1790520253",
+    "441d644f7402:MULTISTREAM_WINDOW:1790521167",
+    "441d644f7402:MULTISTREAM_WINDOW:1790522547",
+    "441d644f7402:MULTISTREAM_WINDOW:1790552322",
+    "441d644f7402:RAIL:1790887516"
+   ],
+   "looserIs": "removed",
+   "why": "Every seeded known fault by id (device:kind:from_s), from faults.json, the dataset README and D20. Dropping a seed, or moving its start, un-excludes its rows.",
+   "addedBy": "B1.3"
   }
  ]
 }

@@ -130,6 +130,28 @@ export function annotationId(deviceId: string, kind: DqKind, fromS: number): str
   return `${deviceId}:${kind}:${fromS}`;
 }
 
+export const DQ_SOURCES: readonly DqSource[] = ['detector', 'owner', 'analysis'];
+
+/**
+ * Why `a` cannot be stored, or null when it can. The one rule every writer
+ * applies: src/db checks it at the door (and throws), and the detector runner
+ * checks every row BEFORE its write transaction, so one malformed candidate
+ * (a fractional epoch from a future offset) is reported and skipped instead of
+ * rolling back every other detector's rows on every sync.
+ */
+export function annotationProblem(a: DqAnnotation): string | null {
+  if (!isDqKind(a.kind)) return `unknown annotation kind ${String(a.kind)}`;
+  if (!DQ_SOURCES.includes(a.source)) return `annotation source must be one of ${DQ_SOURCES.join(', ')}`;
+  if (!Number.isInteger(a.from_s)) return 'annotation from_s must be an integer epoch';
+  if (a.to_s != null && (!Number.isInteger(a.to_s) || a.to_s < a.from_s)) {
+    return 'annotation to_s must be null (open) or an integer epoch >= from_s';
+  }
+  if (a.id !== annotationId(a.device_id, a.kind, a.from_s)) {
+    return `annotation id must be ${annotationId(a.device_id, a.kind, a.from_s)}`;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------------ *
  * Thresholds. Each one's derivation is in plan B1.3 "Derivation"; the numbers
  * are pinned in __tests__/dataQuality.test.ts.
@@ -292,8 +314,47 @@ export function boundaries(anns: readonly DqAnnotation[], deviceId: string): num
  * All times are board epochs; to_s inclusive; to_s null = still open.
  * ------------------------------------------------------------------------ */
 
-/** Bump when KNOWN_ANNOTATIONS gains an entry; seedKnownAnnotations re-runs (insert-if-absent). */
+/**
+ * Bump when KNOWN_ANNOTATIONS gains or corrects an entry. seedKnownAnnotations
+ * then re-runs: absent rows are inserted, and an existing 'analysis' row
+ * written by an OLDER version (its detector_version) takes the new to_s,
+ * params and note. retracted_at is never touched, so a retraction stands.
+ *
+ * ⚠️ A CORRECTION THAT NARROWS A WINDOW IS A LOOSENING. GROUND_TEST_733A and
+ * TEMP_FROZEN_733A_SEED are pinned in __tests__/fixtures/guardRatchet.lock.json
+ * ('narrower' is looser) and KNOWN_ANNOTATION_IDS ('removed'). D20's restore
+ * time, when Chris or Luke give it, goes in through a supersession entry in
+ * that lock (supersededBy + stricterProof citing the OPEN_WORK.md decision),
+ * in its own commit - never by editing the locked value.
+ */
 export const KNOWN_ANNOTATIONS_VERSION = 1;
+
+/** An inclusive window of board epochs, the shape the guard ratchet compares. */
+export interface EpochWindow { lo: number; hi: number }
+
+/**
+ * D20, provisional: [2026-10-18T02:50Z, 2026-10-20T05:00Z) on 733a, as an
+ * inclusive window (hi = 05:00:00Z - 1 s).
+ */
+export const GROUND_TEST_733A: Readonly<EpochWindow> = Object.freeze({ lo: 1792291800, hi: 1792472399 });
+
+/**
+ * 733a's frozen P3T1755, from its first stuck row (board 10-18 11:08:16Z) to
+ * the last row read before this seed was written: a fresh read on 2026-10-20
+ * (bb-read samples, newest 733a row, board = true time once the 10-18 clock
+ * shift ended at its next sync) found 19.63 C at 1792528122 (10-20 20:28:42Z)
+ * and no other value after the start. The dataset's faults.json ends the same
+ * run at its last row, 1792520631 (10-20 18:23:51Z); the later read covers more.
+ *
+ * ⚠️ CLOSED SO THAT ROWS CAN CARRY IT ON. An open analysis row could never be
+ * closed: the detector's run starts at the same row, so it shares this id,
+ * and a detector never rewrites an analyst's row. Closed, the TEMP_FROZEN
+ * detector (B1.6) continues it as its own row from hi + 1 (mergeCandidates),
+ * which later rows extend or close. Until B1.6 lands nothing reads
+ * annotations (consumers arrive in batch 3), and the per-crank frozen check
+ * in domain/frozenTemp.ts still runs.
+ */
+export const TEMP_FROZEN_733A_SEED: Readonly<EpochWindow> = Object.freeze({ lo: 1792321696, hi: 1792528122 });
 
 export type KnownAnnotation = Pick<DqAnnotation, 'device_id' | 'kind' | 'from_s' | 'to_s' | 'params' | 'note'>;
 
@@ -317,9 +378,9 @@ export const KNOWN_ANNOTATIONS: readonly KnownAnnotation[] = [
   k(A, 'RAIL', 1792291962, 1792291962, '+1200 A at 11.912 V (faults.json rail_rows).', { amps: 1200, volts: 11.912 }),
   k(A, 'TEMP_INVALID', 1792320845, 1792321695,
     'Sensor lead-up to the freeze: 44 nulls and one spurious 41.25 C between board 10:54:05 and 11:08:15 on 10-18 (dataset README flag 2).'),
-  k(A, 'TEMP_FROZEN', 1792321696, null,
-    'P3T1755 stuck at 19.625 C (logged 19.63) from board 10-18 11:08:16Z; still frozen at the last row read 2026-10-20 (faults.json temp_freeze). Open until rows show it moving.'),
-  k(A, 'GROUND_TEST', 1792291800, 1792472399,
+  k(A, 'TEMP_FROZEN', TEMP_FROZEN_733A_SEED.lo, TEMP_FROZEN_733A_SEED.hi,
+    'P3T1755 stuck at 19.625 C (logged 19.63) from board 10-18 11:08:16Z; still frozen at the last row read, 10-20 20:28:42Z (faults.json temp_freeze; fresh read 2026-10-20). Closed at that row so the TEMP_FROZEN detector continues it from the next second until rows show it moving.'),
+  k(A, 'GROUND_TEST', GROUND_TEST_733A.lo, GROUND_TEST_733A.hi,
     'PROVISIONAL (D20): S- moved to battery negative for a test, 2026-10-18T02:50Z to 2026-10-20T05:00Z exclusive, pending the restore time from Chris or Luke.'),
   k(A, 'EARLY_FW_ERA', 0, 1790915932,
     'Before 2026-10-02T04:38:53Z (firmware 0.23-0.30.0): frequent resets and a clock that regressed at reboots (faults.json early_firmware_era_end_iso).'),
@@ -361,12 +422,24 @@ export const KNOWN_ANNOTATIONS: readonly KnownAnnotation[] = [
     `${n} consecutive row(s) below 6 V: the board with no battery behind it (dataset raw CSV).`, { rows: n })),
 ];
 
-/** A KnownAnnotation as the full row seedKnownAnnotations() writes. */
+/**
+ * The id of every known fault, sorted. Pinned in the guard ratchet as
+ * 'removed': dropping a seed, or moving its start (which changes its id), is a
+ * loosening and needs the supersession route.
+ */
+export const KNOWN_ANNOTATION_IDS: readonly string[] = Object.freeze(
+  KNOWN_ANNOTATIONS.map((a) => annotationId(a.device_id, a.kind, a.from_s)).sort());
+
+/**
+ * A KnownAnnotation as the full row seedKnownAnnotations() writes. For an
+ * analysis row detector_version is the KNOWN_ANNOTATIONS_VERSION that wrote
+ * it (there is no detector), so a later version knows which rows to correct.
+ */
 export function knownAnnotationRow(a: KnownAnnotation, nowS: number): DqAnnotation {
   return {
     id: annotationId(a.device_id, a.kind, a.from_s),
     device_id: a.device_id, kind: a.kind, from_s: a.from_s, to_s: a.to_s,
-    source: 'analysis', detector: null, detector_version: null,
+    source: 'analysis', detector: null, detector_version: KNOWN_ANNOTATIONS_VERSION,
     params: a.params, note: a.note, retracted_at: null, created_at: nowS, updated_at: nowS,
   };
 }

@@ -56,6 +56,8 @@ comment on column public.data_annotations.to_s is
   'End, inclusive, board epoch seconds. NULL = still open: the fault is assumed to continue until rows show it over.';
 comment on column public.data_annotations.source is
   'detector (the app found it), owner (entered by the owner), analysis (seeded from a reviewed analysis). A row is only ever updated by its own source.';
+comment on column public.data_annotations.detector_version is
+  'detector rows: the version of the detector that wrote it. analysis rows: the KNOWN_ANNOTATIONS_VERSION that wrote it, so a later app version corrects only rows an older version seeded. owner rows: NULL.';
 comment on column public.data_annotations.params is
   'Evidence and parameters, e.g. CLOCK_SHIFTED {"offset_s": 261}: true time = board time + offset_s.';
 comment on column public.data_annotations.retracted_at is
@@ -149,7 +151,9 @@ create table if not exists public.temp_references (
   case_c    double precision not null,
   method    text,
   note      text,
+  updated_at bigint          not null,
   synced_at timestamptz      not null default now(),
+  changed_at timestamptz     not null default now(),
   primary key (owner_id, device_id, epoch_s)
 );
 
@@ -161,8 +165,49 @@ comment on column public.temp_references.case_c is
   'Battery case temperature, degrees C.';
 comment on column public.temp_references.method is
   'How it was measured (e.g. ir-thermometer, probe). NULL = not said.';
+comment on column public.temp_references.updated_at is
+  'When this value was last written, epoch seconds on the writing phone. Last write wins: guard_temp_reference_update keeps the row with the newer stamp, so a phone re-sending a stale copy cannot undo a correction made on another.';
 comment on column public.temp_references.synced_at is
   'When the row was first mirrored (insert only).';
+comment on column public.temp_references.changed_at is
+  'Server time of the last insert or effective update (set by guard_temp_reference_update). The app pulls past it, so a correction reaches every phone.';
+
+-- A stale write must not roll a correction back: an older updated_at leaves
+-- the row as it is. Nothing raises, so no phone's sync fails because another
+-- phone wrote first.
+create or replace function public.guard_temp_reference_update()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if new.updated_at < old.updated_at then
+    new.case_c     := old.case_c;
+    new.method     := old.method;
+    new.note       := old.note;
+    new.updated_at := old.updated_at;
+  end if;
+  new.device_id := old.device_id;
+  new.epoch_s   := old.epoch_s;
+  new.synced_at := old.synced_at;
+  if (new.case_c, new.method, new.note, new.updated_at)
+     is distinct from
+     (old.case_c, old.method, old.note, old.updated_at) then
+    new.changed_at := now();
+  else
+    new.changed_at := old.changed_at;
+  end if;
+  return new;
+end
+$$;
+
+comment on function public.guard_temp_reference_update() is
+  'BEFORE UPDATE on temp_references: an older updated_at is ignored (last write wins), identity columns are fixed, changed_at moves only on an effective change. 20261021000000.';
+
+drop trigger if exists trg_guard_temp_reference on public.temp_references;
+create trigger trg_guard_temp_reference
+  before update on public.temp_references
+  for each row execute function public.guard_temp_reference_update();
 
 alter table public.temp_references enable row level security;
 
@@ -184,8 +229,8 @@ create policy temp_references_update on public.temp_references
 
 revoke delete on public.temp_references from anon, authenticated;
 
-create index if not exists idx_temp_references_synced
-  on public.temp_references (owner_id, synced_at);
+create index if not exists idx_temp_references_changed
+  on public.temp_references (owner_id, changed_at);
 
 -- ---------------------------------------------------------------------------
 -- (3) Columns on existing tables. All nullable, no default.

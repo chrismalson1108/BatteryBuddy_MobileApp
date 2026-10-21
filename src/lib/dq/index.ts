@@ -19,7 +19,7 @@
 import * as DB from '../../db';
 import {
   DQ_ABSENT_S, KNOWN_ANNOTATIONS, KNOWN_ANNOTATIONS_VERSION, DQ_NEIGHBOUR_GAP_S,
-  annotationId, knownAnnotationRow, type DqAnnotation,
+  annotationId, annotationProblem, knownAnnotationRow, type DqAnnotation,
 } from '../../domain/dataQuality';
 import { detectAbsent } from './detectAbsent';
 import { detectBootBurst } from './detectBootBurst';
@@ -58,15 +58,37 @@ export const DQ_RECHECK_S = 2 * DQ_ABSENT_S;
 const nowS = () => Math.floor(Date.now() / 1000);
 
 /**
- * Write KNOWN_ANNOTATIONS once per version, insert-if-absent: a known fault
- * that was retracted or edited on this phone is left exactly as it is.
- * Returns how many rows were added.
+ * Write KNOWN_ANNOTATIONS once per version.
+ *
+ * - An absent known fault is inserted.
+ * - An existing 'analysis' row that an OLDER version seeded (its
+ *   detector_version, which for an analysis row is the seed version) takes
+ *   this version's to_s, params and note, so a correction in code reaches
+ *   phones that already hold the row. retracted_at is never touched:
+ *   a retraction stands, and nothing un-retracts.
+ * - A row this version (or a newer one, pulled from another phone) wrote, and
+ *   any row of another source under the same id, is left exactly as it is.
+ *
+ * Returns how many rows were inserted or corrected.
  */
 export async function seedKnownAnnotations(now = nowS()): Promise<number> {
   if ((await DB.syncWatermark(DQ_SEED_SCOPE, '')) >= KNOWN_ANNOTATIONS_VERSION) return 0;
   let n = 0;
   await DB.inTransaction(async () => {
-    for (const a of KNOWN_ANNOTATIONS) if (await DB.insertAnnotationIfAbsent(knownAnnotationRow(a, now))) n++;
+    const stored = new Map<string, DqAnnotation>();
+    for (const dev of new Set(KNOWN_ANNOTATIONS.map((a) => a.device_id))) {
+      for (const a of await DB.listAnnotations(dev, { includeRetracted: true })) stored.set(a.id, a);
+    }
+    for (const a of KNOWN_ANNOTATIONS) {
+      const row = knownAnnotationRow(a, now);
+      const prev = stored.get(row.id);
+      if (!prev) {
+        if (await DB.insertAnnotationIfAbsent(row)) n++;
+      } else if (prev.source === 'analysis' && (prev.detector_version ?? 0) < KNOWN_ANNOTATIONS_VERSION) {
+        const correction = { ...row, created_at: prev.created_at, updated_at: Math.max(now, prev.updated_at + 1) };
+        if (await DB.upsertAnnotation(correction)) n++;
+      }
+    }
   });
   await DB.setSyncWatermark(DQ_SEED_SCOPE, '', KNOWN_ANNOTATIONS_VERSION);
   return n;
@@ -88,6 +110,13 @@ const endOf = (a: { to_s: number | null }) => (a.to_s == null ? Infinity : a.to_
  *   starts EARLIER than an open stored row (more context arrived) is written
  *   as its own row and closes the stored one with it, so no stale open
  *   interval is left behind.
+ * - continuation: an extendable candidate that starts at or inside a CLOSED,
+ *   live analysis or owner row of its kind (the seeded 733a freeze, whose
+ *   run the TEMP_FROZEN detector finds from the same first row) continues as
+ *   a detector row from that row's to_s + 1, written under its own
+ *   deterministic id, which later runs extend and rows eventually close.
+ *   The human row itself is never modified. A candidate wholly inside it, or
+ *   inside an OPEN or retracted human row, adds nothing.
  * - Otherwise a new row; the same id twice keeps the wider interval.
  */
 export function mergeCandidates(
@@ -112,7 +141,19 @@ export function mergeCandidates(
   const sameKind = (c: DqCandidate) => [...new Map([...byId, ...out]).values()]
     .filter((e) => e.device_id === deviceId && e.kind === c.kind);
 
-  for (const c of cands) {
+  for (const cand of cands) {
+    let c = cand;
+    if (c.extendable) {
+      // The human row this candidate starts in (same id, or starting inside it).
+      const human = sameKind(c).filter((e) => e.source !== 'detector'
+        && e.from_s <= c.from_s && c.from_s <= endOf(e))
+        .sort((a, b) => endOf(b) - endOf(a))[0];
+      if (human) {
+        if (human.to_s == null || human.retracted_at != null) continue;
+        if (c.to_s != null && c.to_s <= human.to_s) continue;
+        c = { ...c, from_s: human.to_s + 1 };
+      }
+    }
     const exact = current(annotationId(deviceId, c.kind, c.from_s));
     if (exact && exact.source !== 'detector') continue;
 
@@ -200,7 +241,16 @@ export async function runDetectors(deviceId: string, window: { fromS?: number | 
     try { cands.push(...d.run(input)); } catch { failed.push(d.name); }
   }
 
-  const rows = mergeCandidates(deviceId, cands, annotations, nowS());
+  // ⚠️ VALIDATED BEFORE THE TRANSACTION. upsertAnnotation throws on a bad row,
+  // which would roll back every detector's rows and repeat on every sync. A
+  // bad row is reported in `failed` (so the mark stays and the window is
+  // judged again) and the rest are written.
+  const rows: DqAnnotation[] = [];
+  for (const r of mergeCandidates(deviceId, cands, annotations, nowS())) {
+    const problem = annotationProblem(r);
+    if (problem) failed.push(`${r.detector ?? r.source}: ${problem} (${r.id})`);
+    else rows.push(r);
+  }
   let written = 0;
   await DB.inTransaction(async () => {
     for (const r of rows) if (await DB.upsertAnnotation(r)) written++;

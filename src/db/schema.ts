@@ -794,6 +794,10 @@ export const MIGRATIONS: string[] = [
    *
    * ⚠️ temp_references: a battery-case temperature taken by hand (B4.3),
    * against which the board's own temperature can be lagged (B3.5).
+   * updated_at is its last-write-wins stamp between phones (a correction made
+   * on one phone must not be undone by another phone's stale copy); pushed_at
+   * (local only) is the updated_at the cloud is known to hold, so a row is
+   * sent only when this phone changed it - a pulled row is never sent back.
    *
    * Columns, every one NULL = "not reported / not known", never 0 or false:
    *  - crank_events.capture_rev / capture_rev_source ('record' when the crank
@@ -833,6 +837,8 @@ export const MIGRATIONS: string[] = [
     case_c    REAL    NOT NULL,
     method    TEXT,
     note      TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    pushed_at  INTEGER,
     PRIMARY KEY (device_id, epoch_s)
   );
 

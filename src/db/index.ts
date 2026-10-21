@@ -13,7 +13,7 @@ import { shouldRecordOcv } from '../domain/estimation';
 import type { BoardOcv, BoardRead } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
-import { annotationId, isDqKind, type DqAnnotation, type DqSource } from '../domain/dataQuality';
+import { DQ_SOURCES, annotationProblem, type DqAnnotation } from '../domain/dataQuality';
 
 export type Id = string;
 
@@ -2370,7 +2370,7 @@ export async function rebootReadings(sinceEpoch: number): Promise<Array<{ device
  */
 type AnnotationDbRow = Omit<DqAnnotation, 'params' | 'kind'> & { kind: string; params: string | null };
 
-const SOURCES: readonly DqSource[] = ['detector', 'owner', 'analysis'];
+const SOURCES = DQ_SOURCES;
 
 function parseParams(s: string | null): Record<string, unknown> | null {
   if (s == null) return null;
@@ -2386,15 +2386,8 @@ function fromAnnotationRow(r: AnnotationDbRow): DqAnnotation {
 
 /** The one gate every annotation write passes. Throws, so a bad row is a bug report, not a silent row. */
 function checkAnnotation(a: DqAnnotation): void {
-  if (!isDqKind(a.kind)) throw new Error(`unknown annotation kind ${String(a.kind)}`);
-  if (!SOURCES.includes(a.source)) throw new Error(`annotation source must be one of ${SOURCES.join(', ')}`);
-  if (!Number.isInteger(a.from_s)) throw new Error('annotation from_s must be an integer epoch');
-  if (a.to_s != null && (!Number.isInteger(a.to_s) || a.to_s < a.from_s)) {
-    throw new Error('annotation to_s must be null (open) or an integer epoch >= from_s');
-  }
-  if (a.id !== annotationId(a.device_id, a.kind, a.from_s)) {
-    throw new Error(`annotation id must be ${annotationId(a.device_id, a.kind, a.from_s)}`);
-  }
+  const problem = annotationProblem(a);
+  if (problem) throw new Error(problem);
 }
 
 /**
@@ -2479,11 +2472,26 @@ export async function retractAnnotation(id: string, at = nowS()): Promise<boolea
   return res.changes > 0;
 }
 
-/** Annotations changed after `sinceUpdatedAt` (exclusive), oldest change first, for the push. */
-export async function annotationsForSync(deviceId: string, sinceUpdatedAt = 0, limit = 5000): Promise<DqAnnotation[]> {
+/**
+ * Annotations changed after `sinceUpdatedAt` (exclusive), oldest change first,
+ * for the push. With `after`, the page continues strictly after that row in
+ * (updated_at, id) order, so a caller can page through more than `limit` rows
+ * that share one updated_at second (one detector run can write many) instead
+ * of re-reading the same first page for ever.
+ */
+export async function annotationsForSync(
+  deviceId: string, sinceUpdatedAt = 0, limit = 5000, after: { updated_at: number; id: string } | null = null,
+): Promise<DqAnnotation[]> {
   const rows = await (await db()).getAllAsync<AnnotationDbRow>(
-    `SELECT * FROM data_annotations WHERE device_id = ? AND updated_at > ?
-      ORDER BY updated_at ASC, id ASC LIMIT ?`, [deviceId, sinceUpdatedAt, limit]);
+    after == null
+      ? `SELECT * FROM data_annotations WHERE device_id = ? AND updated_at > ?
+          ORDER BY updated_at ASC, id ASC LIMIT ?`
+      : `SELECT * FROM data_annotations WHERE device_id = ? AND updated_at > ?
+           AND (updated_at > ? OR (updated_at = ? AND id > ?))
+          ORDER BY updated_at ASC, id ASC LIMIT ?`,
+    after == null
+      ? [deviceId, sinceUpdatedAt, limit]
+      : [deviceId, sinceUpdatedAt, after.updated_at, after.updated_at, after.id, limit]);
   return rows.map(fromAnnotationRow);
 }
 
@@ -2542,31 +2550,73 @@ export interface TempReference {
   /** How it was taken, e.g. 'ir-thermometer', 'probe'. */
   method: string | null;
   note: string | null;
+  /**
+   * When this value was last written (phone clock, epoch s): the
+   * last-write-wins stamp between phones and the push watermark. Set by
+   * insertTempReference; 0 on a row no phone has stamped.
+   */
+  updated_at?: number;
 }
 
 /**
  * Record (or correct) a reference reading. Keyed (device_id, epoch_s), so a
  * correction to the same moment replaces the value; there is no delete.
+ *
+ * ⚠️ A CORRECTION MUST BEAT EVERY OLDER COPY, ON EVERY PHONE. updated_at is
+ * stamped here (never earlier than the stored stamp), the push sends rows past
+ * a watermark on it, the cloud keeps the newer stamp (guard_temp_reference_update)
+ * and the pull takes a row only when its stamp is newer. Without it a phone
+ * that re-sent its stale copy would overwrite a correction made on another.
  */
-export async function insertTempReference(r: TempReference): Promise<void> {
+export async function insertTempReference(r: TempReference, at = nowS()): Promise<void> {
   if (!Number.isInteger(r.epoch_s)) throw new Error('temp reference epoch_s must be an integer epoch');
   if (!Number.isFinite(r.case_c) || r.case_c < -60 || r.case_c > 100) {
     throw new Error('temp reference case_c must be a finite temperature between -60 and 100 C');
   }
   await (await db()).runAsync(
-    `INSERT INTO temp_references (device_id,epoch_s,case_c,method,note) VALUES (?,?,?,?,?)
-     ON CONFLICT(device_id, epoch_s) DO UPDATE SET case_c = excluded.case_c, method = excluded.method, note = excluded.note`,
-    [r.device_id, r.epoch_s, r.case_c, r.method ?? null, r.note ?? null]);
+    `INSERT INTO temp_references (device_id,epoch_s,case_c,method,note,updated_at) VALUES (?,?,?,?,?,?)
+     ON CONFLICT(device_id, epoch_s) DO UPDATE SET case_c = excluded.case_c, method = excluded.method,
+       note = excluded.note, updated_at = MAX(excluded.updated_at, temp_references.updated_at + 1)`,
+    [r.device_id, r.epoch_s, r.case_c, r.method ?? null, r.note ?? null, at]);
 }
 
 /** A device's reference readings, oldest first. */
 export async function listTempReferences(deviceId: string): Promise<TempReference[]> {
   return (await db()).getAllAsync<TempReference>(
-    'SELECT device_id,epoch_s,case_c,method,note FROM temp_references WHERE device_id = ? ORDER BY epoch_s ASC',
+    'SELECT device_id,epoch_s,case_c,method,note,updated_at FROM temp_references WHERE device_id = ? ORDER BY epoch_s ASC',
     [deviceId]);
 }
 
-/** Reference readings restored from the mirror; INSERT OR IGNORE, so a local entry wins. */
+/**
+ * Reference readings the cloud does not hold yet: written on this phone since
+ * they were last pushed (pushed_at is the updated_at the cloud is known to
+ * have). A row restored from the cloud is never sent back, so a phone holding
+ * an older copy cannot re-send it over a newer correction.
+ */
+export async function tempReferencesForSync(deviceId: string): Promise<TempReference[]> {
+  return (await db()).getAllAsync<TempReference>(
+    `SELECT device_id,epoch_s,case_c,method,note,updated_at FROM temp_references
+      WHERE device_id = ? AND (pushed_at IS NULL OR updated_at > pushed_at) ORDER BY updated_at ASC, epoch_s ASC`,
+    [deviceId]);
+}
+
+/** Record that the cloud now holds these rows as pushed - unless one was changed again meanwhile. */
+export async function markTempReferencesPushed(rows: readonly TempReference[]): Promise<void> {
+  if (!rows.length) return;
+  const d = await db();
+  await inTransaction(async () => {
+    for (const r of rows) {
+      await d.runAsync('UPDATE temp_references SET pushed_at = updated_at WHERE device_id = ? AND epoch_s = ? AND updated_at = ?',
+        [r.device_id, r.epoch_s, r.updated_at ?? 0]);
+    }
+  });
+}
+
+/**
+ * Reference readings restored from the mirror. Last write wins on updated_at
+ * (the same rule as the cloud trigger): a newer correction made on another
+ * phone replaces the local value, an older copy changes nothing.
+ */
 export async function insertPulledTempReferences(rows: Array<Record<string, any>>): Promise<number> {
   if (!rows.length) return 0;
   const d = await db();
@@ -2575,9 +2625,14 @@ export async function insertPulledTempReferences(rows: Array<Record<string, any>
     for (const r of rows) {
       const t = Number(r.epoch_s), c = Number(r.case_c);
       if (typeof r.device_id !== 'string' || !Number.isInteger(t) || !Number.isFinite(c)) continue;
+      const u = Number(r.updated_at);
       const res = await d.runAsync(
-        'INSERT OR IGNORE INTO temp_references (device_id,epoch_s,case_c,method,note) VALUES (?,?,?,?,?)',
-        [r.device_id, t, c, r.method ?? null, r.note ?? null]);
+        `INSERT INTO temp_references (device_id,epoch_s,case_c,method,note,updated_at,pushed_at) VALUES (?,?,?,?,?,?,?)
+         ON CONFLICT(device_id, epoch_s) DO UPDATE SET case_c = excluded.case_c, method = excluded.method,
+           note = excluded.note, updated_at = excluded.updated_at, pushed_at = excluded.pushed_at
+         WHERE excluded.updated_at > temp_references.updated_at`,
+        [r.device_id, t, c, r.method ?? null, r.note ?? null, Number.isFinite(u) ? Math.trunc(u) : 0,
+         Number.isFinite(u) ? Math.trunc(u) : 0]);
       n += res.changes;
     }
   });

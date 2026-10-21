@@ -832,7 +832,8 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
  * - data_annotations past `changed_at` (server time, moved by the update
  *   trigger), so a retraction or an extended interval made on another phone
  *   arrives - a synced_at mark would only ever see new rows;
- * - temp_references past synced_at;
+ * - temp_references past `changed_at` (moved by guard_temp_reference_update),
+ *   so a correction made on another phone arrives; last write wins;
  * - device_calibration past read_at with the estimator's margin (it has no
  *   server stamp), INSERT OR IGNORE.
  */
@@ -852,11 +853,12 @@ async function pullAccuracyTables(sb: any, id: string): Promise<void> {
 
   const refMark = await DB.syncWatermark('pull:temp_references', id);
   const remoteT = await selectPaged((from, to) => sinceSyncedAt(sb
-    .from('temp_references').select('device_id,epoch_s,case_c,method,note,synced_at').eq('device_id', id), refMark)
-    .order('epoch_s', { ascending: true }).range(from, to));
+    .from('temp_references').select('device_id,epoch_s,case_c,method,note,updated_at,changed_at').eq('device_id', id),
+  refMark, 'changed_at')
+    .order('changed_at', { ascending: true }).range(from, to));
   if (remoteT.length) {
     await DB.insertPulledTempReferences(remoteT);
-    const seen = newestSyncedAt(remoteT);
+    const seen = newestChangedAt(remoteT);
     if (seen != null) await DB.setSyncWatermark('pull:temp_references', id, Math.max(refMark, seen));
   }
 
@@ -1298,11 +1300,27 @@ export const ocvRow = (o: DB.OcvRow, ownerId: string, acc = false): Row => ({
  */
 async function pushAnnotations(ownerId: string, deviceId: string): Promise<void> {
   const mark = await DB.syncWatermark('annotations', deviceId);
-  const rows = await DB.annotationsForSync(deviceId, pushSince(mark, ANNOTATION_PUSH_OVERLAP_S, 0));
-  if (!rows.length) return;
-  await upsertChunked('data_annotations', rows.map((a) => annotationRow(a, ownerId)), 'owner_id,id');
-  await DB.setSyncWatermark('annotations', deviceId, rows.reduce((m, a) => Math.max(m, a.updated_at), mark));
+  const since = pushSince(mark, ANNOTATION_PUSH_OVERLAP_S, 0);
+  // ⚠️ PAGED BY (updated_at, id), NOT BY updated_at ALONE. One detector run
+  // stamps every row it writes with the same second; if that is more than a
+  // page, re-reading "updated_at > mark" would return the same first page on
+  // every sync and the rest would never go up.
+  let newest = mark;
+  let after: { updated_at: number; id: string } | null = null;
+  for (;;) {
+    const rows: DqAnnotation[] = await DB.annotationsForSync(deviceId, since, ANNOTATION_PUSH_PAGE, after);
+    if (!rows.length) break;
+    await upsertChunked('data_annotations', rows.map((a) => annotationRow(a, ownerId)), 'owner_id,id');
+    newest = rows.reduce((m, a) => Math.max(m, a.updated_at), newest);
+    const last = rows[rows.length - 1];
+    after = { updated_at: last.updated_at, id: last.id };
+    if (rows.length < ANNOTATION_PUSH_PAGE) break;
+  }
+  if (newest > mark) await DB.setSyncWatermark('annotations', deviceId, newest);
 }
+
+/** Rows per annotationsForSync page in one push. */
+export const ANNOTATION_PUSH_PAGE = 5000;
 
 /** One annotation as the mirror stores it: every column, params as JSON (jsonb). */
 export const annotationRow = (a: DqAnnotation, ownerId: string): Row => ({
@@ -1312,16 +1330,23 @@ export const annotationRow = (a: DqAnnotation, ownerId: string): Row => ({
   note: a.note, retracted_at: a.retracted_at, created_at: a.created_at, updated_at: a.updated_at,
 });
 
-/** Hand-taken battery-case temperatures (B4.3). A handful per board, so sent whole each run. */
+/**
+ * Hand-taken battery-case temperatures (B4.3). Only rows this phone wrote
+ * since they last went up are sent (pushed_at), never a row restored from the
+ * cloud, and the cloud keeps the newer updated_at (guard_temp_reference_update)
+ * - so a phone holding a stale copy cannot overwrite a correction another
+ * phone made: it does not re-send it, and would lose if it did.
+ */
 async function pushTempReferences(ownerId: string, deviceId: string): Promise<void> {
-  const refs = await DB.listTempReferences(deviceId);
+  const refs = await DB.tempReferencesForSync(deviceId);
   if (!refs.length) return;
   await upsertChunked('temp_references', refs.map((r) => tempReferenceRow(r, ownerId)), 'owner_id,device_id,epoch_s');
+  await DB.markTempReferencesPushed(refs);
 }
 
 export const tempReferenceRow = (r: DB.TempReference, ownerId: string): Row => ({
   owner_id: ownerId, device_id: r.device_id, epoch_s: r.epoch_s,
-  case_c: r.case_c, method: r.method, note: r.note,
+  case_c: r.case_c, method: r.method, note: r.note, updated_at: r.updated_at ?? 0,
 });
 
 /**
