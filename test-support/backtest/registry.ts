@@ -41,7 +41,10 @@ export interface MetricSpec {
   /** The key this metric is stored under in __tests__/backtest/baseline.json. */
   baselineKey: string;
   role?: MetricRole;
-  /** For a refusal pin: did the refusal hold? record-baseline refuses to record over a failed one. */
+  /**
+   * For a refusal pin: did the refusal hold? Required unless the metric is n/a (metricNA), where it must
+   * not be true. record-baseline refuses to record over a failed one.
+   */
   held?: boolean;
   fixture?: string;
   note?: string;
@@ -69,7 +72,7 @@ export function labelOf(spec: Pick<MetricSpec, 'inSample' | 'evidence'>): string
   return `evidence (${spec.evidence})`;
 }
 
-function check(id: string, spec: MetricSpec): void {
+function check(id: string, spec: MetricSpec, reason?: string): void {
   if (!METRIC_ID.test(id)) throw new Error(`metric id '${id}' does not match ${METRIC_ID}`);
   if (registry.has(id)) throw new Error(`metric id '${id}' is registered twice`);
   if (!spec.algorithm || !spec.unit || !spec.baselineKey) throw new Error(`metric ${id}: algorithm, unit and baselineKey are required`);
@@ -77,7 +80,12 @@ function check(id: string, spec: MetricSpec): void {
   if (spec.inSample && spec.evidence) throw new Error(`metric ${id}: an in-sample pin cannot also claim evidence (${spec.evidence})`);
   if (!spec.inSample && !spec.evidence) throw new Error(`metric ${id}: an out-of-sample metric must say which evidence (loo, time-ordered, cross-board, synthetic)`);
   if (spec.value != null && !Number.isFinite(spec.value)) throw new Error(`metric ${id}: value must be finite or null`);
-  if (spec.role === 'refusal' && typeof spec.held !== 'boolean') throw new Error(`metric ${id}: a refusal pin must say whether it held`);
+  if (reason == null) {
+    if (spec.role === 'refusal' && typeof spec.held !== 'boolean') throw new Error(`metric ${id}: a refusal pin must say whether it held`);
+  } else if (spec.held === true) {
+    // An absent entry point has neither held nor failed (C21): n/a, never a claim that it held.
+    throw new Error(`metric ${id}: an n/a metric cannot claim a refusal held`);
+  }
 }
 
 function compare(op: ThresholdOp, a: number, b: number): boolean {
@@ -91,7 +99,7 @@ function compare(op: ThresholdOp, a: number, b: number): boolean {
 }
 
 function register(id: string, spec: MetricSpec, reason?: string): RegisteredMetric {
-  check(id, spec);
+  check(id, spec, reason);
   const status: MetricState = reason != null ? 'n/a' : spec.value == null || spec.n < INSUFFICIENT_N ? 'insufficient' : 'ok';
   const pass = status === 'ok' && spec.threshold && spec.value != null ? compare(spec.threshold.op, spec.value, spec.threshold.value) : null;
   const m: RegisteredMetric = { ...spec, id, label: labelOf(spec), status, pass, ...(reason != null ? { reason } : {}) };

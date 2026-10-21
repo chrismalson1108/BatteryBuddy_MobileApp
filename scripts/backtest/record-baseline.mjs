@@ -12,7 +12,10 @@
  * It REFUSES (exit 3, nothing written):
  *   - a dirty recording checkout (--repo, default this repository): any uncommitted path other than the
  *     baseline file itself and the report directory;
- *   - a run whose jest exited non-zero (a failing pin), or any refusal pin recorded as not held;
+ *   - a run whose jest exited non-zero (a failing pin), or any refusal pin recorded as not held (an n/a
+ *     refusal pin in a main_ column has neither held nor failed and is recorded as n/a; it may not claim
+ *     held: true);
+ *   - a run with extra jest arguments (run.mjs -- ...): a filtered run is a partial result set;
  *   - a run with uncommitted code: none allowed for a non-main column; for a "main_" column only the
  *     harness paths copied in by B2.5 (test-support/, scripts/backtest/, __tests__/backtest/,
  *     __tests__/fixtures/backtest/);
@@ -70,6 +73,8 @@ if (!fs.existsSync(runPath)) refuse(`${runPath} is missing (run scripts/backtest
 const run = JSON.parse(fs.readFileSync(runPath, 'utf8'));
 if (run.jestExit !== 0) refuse(`the backtest run failed (jest exit ${run.jestExit}): a failing pin is never recorded`);
 if (run.baselineMode && !isMain) refuse('a baseline-mode run can only be recorded into a main_ column (C21)');
+if (!Array.isArray(run.extraJestArgs)) refuse('run.json does not say whether jest ran with extra arguments');
+if (run.extraJestArgs.length) refuse(`the run passed extra jest arguments (${run.extraJestArgs.join(' ')}): a filtered run is never recorded`);
 const runDirty = Array.isArray(run.dirtyPaths) ? run.dirtyPaths : null;
 if (runDirty == null) refuse('run.json does not say whether the run checkout was clean');
 const badDirty = isMain ? runDirty.filter((p) => !HARNESS_PREFIXES.some((h) => p.startsWith(h))) : runDirty;
@@ -86,7 +91,8 @@ for (const m of metrics) {
   if (keys.has(m.baselineKey)) refuse(`baselineKey ${m.baselineKey} recorded twice`);
   ids.add(m.id);
   keys.add(m.baselineKey);
-  if (m.role === 'refusal' && m.held !== true) refuse(`refusal pin ${m.id} did not hold`);
+  if (m.role === 'refusal' && m.status !== 'n/a' && m.held !== true) refuse(`refusal pin ${m.id} did not hold`);
+  if (m.status === 'n/a' && m.held === true) refuse(`metric ${m.id} is n/a but claims its refusal held`);
   if (m.status === 'n/a' && !isMain) refuse(`metric ${m.id} is n/a; n/a is allowed only in a main_ column (C21)`);
 }
 

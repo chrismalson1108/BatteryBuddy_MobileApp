@@ -124,11 +124,14 @@ function cleanRepo(): string {
 function reportDirWith(lines: string[], run: Record<string, unknown>): string {
   const dir = tmp('bb-baseline-run-');
   fs.writeFileSync(path.join(dir, 'results.jsonl'), `${lines.join('\n')}\n`);
-  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ format: 'bb-backtest-run/1', sha: 'abc123', dirtyPaths: [], jestExit: 0, baselineMode: false, ...run }));
+  fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ format: 'bb-backtest-run/1', sha: 'abc123', dirtyPaths: [], jestExit: 0, baselineMode: false, extraJestArgs: [], ...run }));
   return dir;
 }
 
 const OK_LINES = [LINES[0], LINES[1], LINES[2], LINES[4]];
+
+/** A refusal pin whose entry point is absent at the main commit (C21): n/a, held not claimed. */
+const NA_REFUSAL = M({ id: 'soc.voltageWithheld', value: null, n: 0, status: 'n/a', reason: 'n/a (absent at this checkout)', algorithm: 'soc', role: 'refusal', held: false, inSample: true, label: 'regression pin (in-sample)', unit: 'fraction' });
 
 describe('record-baseline.mjs', () => {
   const record = (column: string, dir: string, out: string, repo: string) =>
@@ -154,7 +157,22 @@ describe('record-baseline.mjs', () => {
     expect(b.columns.batch1.recorded).toBe('2026-10-20');
   });
 
+  it('records an n/a refusal pin into a main_ column (C21: absent is not failed)', () => {
+    const repo = cleanRepo();
+    const out = path.join(tmp('bb-baseline-out-'), 'baseline.json');
+    const r = record('main_5fb267f', reportDirWith([...OK_LINES, NA_REFUSAL], { baselineMode: true }), out, repo);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    expect(r.stdout).toMatch(/n\/a: soc\.voltageWithheld/);
+    expect(JSON.parse(fs.readFileSync(out, 'utf8')).columns.main_5fb267f.metrics['soc.voltageWithheld'].status).toBe('n/a');
+  });
+
   const refusals: [string, () => { column: string; dir: string; repo: string; out?: string }, RegExp][] = [
+    ['an n/a refusal pin outside a main_ column (C21)', () => ({ column: 'batch1', dir: reportDirWith([...OK_LINES, NA_REFUSAL], {}), repo: cleanRepo() }), /soc\.voltageWithheld is n\/a; n\/a is allowed only in a main_ column/],
+    ['an n/a refusal pin that claims it held', () => ({
+      column: 'main_5fb267f', dir: reportDirWith([...OK_LINES, NA_REFUSAL.replace('"held":false', '"held":true')], { baselineMode: true }), repo: cleanRepo(),
+    }), /n\/a but claims its refusal held/],
+    ['a run with extra jest arguments (a filtered run)', () => ({ column: 'batch1', dir: reportDirWith(OK_LINES, { extraJestArgs: ['-t', 'truth'] }), repo: cleanRepo() }), /extra jest arguments \(-t truth\)/],
+    ['a run.json that does not record the jest arguments', () => ({ column: 'batch1', dir: reportDirWith(OK_LINES, { extraJestArgs: undefined }), repo: cleanRepo() }), /does not say whether jest ran with extra arguments/],
     ['a failing jest run', () => ({ column: 'batch1', dir: reportDirWith(OK_LINES, { jestExit: 1 }), repo: cleanRepo() }), /failing pin/],
     ['a refusal pin that did not hold', () => ({
       column: 'batch1', dir: reportDirWith([...OK_LINES.slice(0, 3), LINES[4].replace('"held":true', '"held":false')], {}), repo: cleanRepo(),
@@ -221,6 +239,15 @@ describe('jest never writes __tests__/backtest/baseline.json', () => {
     const code = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
     const hits = files.filter((f) => /baseline\.json/.test(code(fs.readFileSync(f, 'utf8'))));
     expect(hits).toEqual([]);
+  });
+
+  // run.mjs defaults its report directory to backtest-report/ inside the repo, which .gitignore cannot
+  // ignore (it is an EAS fingerprint input). A `git add -A` would sweep it in, as it once swept firmware/.
+  // Baseline mode may run on an exported tree with no git index; the branch checkout always asserts it.
+  (baselineMode() ? it.skip : it)('no report output is tracked in git', () => {
+    const r = spawnSync('git', ['ls-files', 'backtest-report', '--', ':(glob)**/results.jsonl', ':(glob)**/report.html', ':(glob)**/run.json'], { cwd: REPO_ROOT, encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('');
   });
 
   // A baseline-mode run happens on a foreign checkout (main 5fb267f, C21), whose CI file predates this step.

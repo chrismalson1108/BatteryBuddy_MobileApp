@@ -29,7 +29,7 @@ import {
 } from '../../test-support/backtest/registry';
 import { RESULTS_FILE, appendRecord, reportDir, stableStringify } from '../../test-support/backtest/report';
 import {
-  boardJumps, counterSteps, crankTime, replayAt, replayChargeHourly, replayCounter, replaySohAtEachCrank,
+  boardJumps, counterBlindSpans, counterSteps, crankTime, replayAt, replayChargeHourly, replayCounter, replaySohAtEachCrank,
   PHONE_LOG_RETAIN_S, capacityFactorFirmware, firmwareTempBand,
 } from '../../test-support/backtest/replay';
 import { clockReliable, harnessRows, primaryRestsReaching, restsOf, type HarnessRest } from '../../test-support/backtest/rests';
@@ -209,6 +209,17 @@ describe('registry: every metric is labelled, unique and never asserted on noise
     const na = metricNA('harness.na', { ...base, inSample: true });
     expect([na.status, na.value, na.reason, assertable(na)]).toEqual(['n/a', null, ABSENT_TEXT, false]);
     expect(registeredMetrics().map((m) => m.id)).toEqual(['harness.few', 'harness.ok', 'harness.na']);
+  });
+
+  it('a refusal pin whose entry point is absent is n/a, with no held claim (C21)', () => {
+    const na = metricNA('harness.refusalNa', { ...base, inSample: true, role: 'refusal' });
+    expect([na.status, na.held, na.role, assertable(na)]).toEqual(['n/a', undefined, 'refusal', false]);
+    const naFalse = metricNA('harness.refusalNaF', { ...base, inSample: true, role: 'refusal', held: false });
+    expect(naFalse.status).toBe('n/a');
+    // An absent pin has not held: it cannot say so.
+    expect(() => metricNA('harness.refusalNaT', { ...base, inSample: true, role: 'refusal', held: true })).toThrow(/cannot claim a refusal held/);
+    // A present refusal pin still has to say whether it held.
+    expect(() => metric('harness.refusalOk', { ...base, value: 1, n: 5, inSample: true, role: 'refusal' })).toThrow(/held/);
   });
 });
 
@@ -614,7 +625,11 @@ describe('replayCounter (SOC-1)', () => {
     const a = replayCounter(steps, [{ t: 3600, soc: 80, kind: 'x' }, { t: 5000, soc: 10, kind: 'y' }],
       { capacityAh: 50, start: { t: 0, soc: 50 }, accept: (x) => x.kind === 'x', events: [{ t: 7000, deltaPts: 30 }] });
     expect(a.accepted.map((x) => x.kind)).toEqual(['x']);
-    expect(a.at(7200)).toBeCloseTo(Math.min(100, 80 - 2 * 3600 / (3600 * 50) * 100 + 30), 9);
+    // The +30 event at 7000 falls inside the 3600-7200 step, so it splits it: 3400 s of -2 A, then +30
+    // (clamped to 100), then the last 200 s of -2 A from there. (Before the B1.2 review fix the event was
+    // applied after the whole step, which gave min(100, 76 + 30) = 100 - the ordering bug itself.)
+    expect(a.at(7000)).toBe(100);
+    expect(a.at(7200)).toBeCloseTo(Math.min(100, 80 - 2 * 3400 / (3600 * 50) * 100 + 30) - 2 * 200 / (3600 * 50) * 100, 9);
     const clamp = replayCounter([{ t0: 0, t1: 360000, amps: 10, tempC: 25 }], [], { capacityAh: 50, start: { t: 0, soc: 90 } });
     expect(clamp.at(360000)).toBe(100);
   });
@@ -642,6 +657,57 @@ describe('replayCounter (SOC-1)', () => {
     expect(assertMetric(m)).toBeLessThan(1.0);
     expect(d[Math.floor(d.length * 0.5)]).toBeLessThan(0.2);
     expect(d[d.length - 1]).toBeLessThan(3.5);
+  });
+
+  it('an anchor strictly inside a step splits it: points stay in time order and at(anchor.t) is the anchor', () => {
+    // 10 s steps from t = 900; 0 A until 1005 is irrelevant, so use a real current to see the remainder integrate.
+    const steps = Array.from({ length: 12 }, (_, k) => ({ t0: 900 + 10 * k, t1: 910 + 10 * k, amps: 0, tempC: 25 }));
+    const r = replayCounter(steps, [{ t: 1005, soc: 80, kind: 'mid' }], { capacityAh: 50, start: { t: 900, soc: 50 } });
+    for (let k = 1; k < r.points.length; k++) expect(r.points[k].t).toBeGreaterThanOrEqual(r.points[k - 1].t);
+    expect([r.at(1004), r.at(1005), r.at(1006), r.at(1009), r.at(1010)]).toEqual([50, 80, 80, 80, 80]);
+    // 5 A charge in 1000-1010 into 50 Ah at 25 °C (gain 0.90, factor 1.00): 1000-1005 before the anchor is
+    // overwritten; 1005-1010 (5 s) integrates after it: +0.9 * 5 * 5 / (3600 * 50) * 100 points.
+    const lit = steps.map((s) => (s.t0 === 1000 ? { ...s, amps: 5 } : s));
+    const q = replayCounter(lit, [{ t: 1005, soc: 80, kind: 'mid' }], { capacityAh: 50, start: { t: 900, soc: 50 } });
+    expect(q.at(1005)).toBe(80);
+    expect(q.at(1010)).toBeCloseTo(80 + (0.9 * 5 * 5) / (3600 * 50) * 100, 12);
+    for (let k = 1; k < q.points.length; k++) expect(q.points[k].t).toBeGreaterThanOrEqual(q.points[k - 1].t);
+    // A delta event inside a step splits it the same way, and a rejected anchor leaves the step whole.
+    const d = replayCounter(lit, [], { capacityAh: 50, start: { t: 900, soc: 50 }, events: [{ t: 1003, deltaPts: 10 }] });
+    expect(d.at(1003)).toBeCloseTo(50 + (0.9 * 5 * 3) / (3600 * 50) * 100 + 10, 12);
+    expect(d.at(1010)).toBeCloseTo(60 + (0.9 * 5 * 10) / (3600 * 50) * 100, 12);
+    const rej = replayCounter(lit, [{ t: 1005, soc: 80, kind: 'mid' }], { capacityAh: 50, start: { t: 900, soc: 50 }, accept: () => false });
+    expect(rej.at(1010)).toBeCloseTo(50 + (0.9 * 5 * 10) / (3600 * 50) * 100, 12);
+    expect(rej.at(1005)).toBe(50);
+  });
+
+  it('tempSource \'logged\' gives the board\'s stuck reading where \'valid\' gives null', () => {
+    const valid = counterSteps(fx);
+    const logged = counterSteps(fx, { tempSource: 'logged' });
+    expect(logged.map((s) => [s.t0, s.t1, s.amps])).toEqual(valid.map((s) => [s.t0, s.t1, s.amps]));
+    const differ = logged.filter((s, k) => s.tempC !== valid[k].tempC);
+    expect(differ.length).toBeGreaterThan(0);
+    // Where a measured temperature exists the two agree; they differ only where temp_c is null.
+    expect(valid.every((s, k) => s.tempC == null || logged[k].tempC === s.tempC)).toBe(true);
+    expect(differ.every((s) => s.tempC != null)).toBe(true);
+    // During the 733a freeze the board logged its stuck 19.63 °C (temp_raw) where temp_c is null.
+    expect(differ.some((s) => Math.abs(s.tempC! - 19.625) < 0.01)).toBe(true);
+  });
+
+  it('counterBlindSpans is exactly the complement of the steps', () => {
+    const rows = harnessRows(fx);
+    const steps = counterSteps(fx);
+    const blind = counterBlindSpans(fx);
+    // Covered + blind = the whole span, with no overlap.
+    const covered = steps.reduce((s, x) => s + (x.t1 - x.t0), 0);
+    const holes = blind.reduce((s, x) => s + (x.t1 - x.t0), 0);
+    expect(covered + holes).toBe(rows[rows.length - 1].epoch_s - rows[0].epoch_s);
+    for (let k = 1; k < blind.length; k++) expect(blind[k].t0).toBeGreaterThan(blind[k - 1].t1);
+    for (const b of blind) expect(steps.some((s) => s.t0 < b.t1 && s.t1 > b.t0)).toBe(false);
+    // The ground-test rows are excluded for 'charge', so some blind span covers each of them.
+    const gt = rows.filter((r) => r.dq & DQ_BITS.GROUND_TEST).map((r) => r.epoch_s);
+    expect(gt.length).toBeGreaterThan(0);
+    expect(gt.every((t) => blind.some((b) => b.t0 <= t && t <= b.t1))).toBe(true);
   });
 
   it('counterSteps excludes the charge-purpose rows by default and never bridges a gap', () => {

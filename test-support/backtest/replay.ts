@@ -18,6 +18,10 @@
  *
  * ⚠️ TRUE CLOCK (see rests.ts). Crank times are ctx.epochTrueS; computeSoh's `now` is the replay time,
  * where the app uses the wall clock.
+ *
+ * ⚠️ THE VIEW HOLDS THE KEPT ROWS ONLY (harnessRows). The phone also stored rows the fixture marks not
+ * kept - on 733a the 227 INTERLEAVED rows of the old stream - and replayAt leaves them out. That is a small
+ * departure from "what the phone held"; the B2.2 replay pins reproduce exactly without them.
  */
 import { CHARGING_VOLTS, type Chemistry, type CrankEvent } from '../../src/device/contract';
 import {
@@ -410,24 +414,61 @@ export interface CounterStepOpts {
   excludeMask?: number;
   /** Intervals longer than this are a gap, not a step (default 120 s, the study's rule). */
   maxGapS?: number;
+  /**
+   * Which temperature each step carries (default 'valid'):
+   * - 'valid': the measured-only one (temp_c, null where the row's temperature is not a measurement);
+   * - 'logged': the value as stored, stuck or not (temp_raw) - what the board's own counter used.
+   */
+  tempSource?: 'valid' | 'logged';
 }
 
 /**
  * Integration steps from the logged 0.1 A rows: each kept row's current holds until the next row, if that
- * is within maxGapS. Temperatures are the measured-only ones (null where invalid: the counter policy's
- * capacityFactor then applies the firmware's NaN-as-25 °C rule).
+ * is within maxGapS. Temperatures are the measured-only ones by default (null where invalid: the counter
+ * policy's capacityFactor then applies the firmware's NaN-as-25 °C rule); tempSource 'logged' gives what
+ * the board saw (see replayCounter).
  */
 export function counterSteps(fx: Fixture, opts: CounterStepOpts = {}): CounterStep[] {
   const mask = opts.excludeMask ?? purposeMask('charge');
   const maxGap = opts.maxGapS ?? 120;
+  const logged = (opts.tempSource ?? 'valid') === 'logged';
   const rows = harnessRows(fx);
   const out: CounterStep[] = [];
   for (let k = 0; k + 1 < rows.length; k++) {
     const a = rows[k];
     const dt = rows[k + 1].epoch_s - a.epoch_s;
     if (!(dt > 0 && dt <= maxGap) || !Number.isFinite(a.amps) || (a.dq & mask) !== 0) continue;
-    out.push({ t0: a.epoch_s, t1: rows[k + 1].epoch_s, amps: a.amps, tempC: a.tempValidC });
+    const tempC = logged ? (a.temp_c != null && Number.isFinite(a.temp_c) ? a.temp_c : null) : a.tempValidC;
+    out.push({ t0: a.epoch_s, t1: rows[k + 1].epoch_s, amps: a.amps, tempC });
   }
+  return out;
+}
+
+/** A span the counter integrated nothing over: excluded rows, a log hole, or rows with no current. */
+export interface CounterBlindSpan { t0: number; t1: number }
+
+/**
+ * The complement of counterSteps (same options) between the first and last kept row: every span with no
+ * step, adjacent spans merged. The count through one is held, not known (replayCounter's second ⚠️), so a
+ * scorer skips the counter from a blind span's start until the next accepted anchor.
+ */
+export function counterBlindSpans(fx: Fixture, opts: CounterStepOpts = {}): CounterBlindSpan[] {
+  const rows = harnessRows(fx);
+  if (rows.length < 2) return [];
+  const steps = counterSteps(fx, opts);
+  const out: CounterBlindSpan[] = [];
+  let cursor = rows[0].epoch_s;
+  const add = (t0: number, t1: number) => {
+    if (!(t1 > t0)) return;
+    const last = out[out.length - 1];
+    if (last && last.t1 >= t0) last.t1 = Math.max(last.t1, t1);
+    else out.push({ t0, t1 });
+  };
+  for (const st of steps) {
+    add(cursor, st.t0);
+    cursor = Math.max(cursor, st.t1);
+  }
+  add(cursor, rows[rows.length - 1].epoch_s);
   return out;
 }
 
@@ -471,7 +512,19 @@ const T25 = (t: number | null) => (t != null && Number.isFinite(t) ? t : 25);
  * The coulomb counter, replayed over integration steps with a re-anchoring policy (SOC-1). The default
  * policy is the firmware's as built (Soc.h closeWindow: ΔSoC = (As_chg·g_chg[band] + As_dsg·g_dsg[band]) /
  * (3600 · Ah · capacityFactor(T)) · 100, clamped, a NaN temperature as 25 °C); every part can be replaced
- * to evaluate a variant. Anchors and events are applied at their own times, between steps.
+ * to evaluate a variant. Anchors and events are applied at their own times: one that falls strictly inside
+ * a step splits it (integrate up to it, apply it, integrate the rest), so `points` is always in time order
+ * and at(anchor.t) is the anchored value.
+ *
+ * ⚠️ "AS BUILT" MEANS THE FORMULA AND CONSTANTS, NOT THE TEMPERATURE THE BOARD SAW. The temperature is
+ * whatever the steps carry: counterSteps gives the measured-only one by default (null as 25 °C), so the
+ * default is a "firmware with a correct thermometer" policy. During 733a's freeze the board itself used
+ * its stuck 19.63 °C (capacityFactor 0.957, not 1.000) and band 3 on the 41.25 °C spike; pass
+ * counterSteps(fx, { tempSource: 'logged' }) to replay the board as it actually ran.
+ *
+ * ⚠️ A WINDOW WITH NO STEPS HOLDS THE COUNT, IT DOES NOT KNOW IT. Excluded rows and log holes contribute no
+ * current (counterBlindSpans lists them), so a value after one is not a measurement until the next accepted
+ * anchor. Do not score the counter there.
  */
 export function replayCounter(steps: readonly CounterStep[], anchors: readonly CounterAnchor[], policy: CounterPolicy): CounterReplay {
   const chg = policy.chargeGain ?? ((T: number | null) => FIRMWARE_CHG_GAINS[firmwareTempBand(T25(T))]);
@@ -508,12 +561,24 @@ export function replayCounter(steps: readonly CounterStep[], anchors: readonly C
   for (const s of steps) {
     if (s.t1 <= policy.start.t) continue;
     applyUntil(s.t0);
-    const t0 = Math.max(s.t0, policy.start.t);
-    const dt = s.t1 - t0;
     const I = s.amps - (policy.offsetA ? policy.offsetA(s.tempC, s) : 0);
-    const g = I >= 0 ? chg(s.tempC, t0) : dsg(s.tempC, t0);
     const full = 3600 * policy.capacityAh * cf(s.tempC);
-    if (full > 0) soc = cl(soc + ((g * I * dt) / full) * 100);
+    let a = Math.max(s.t0, policy.start.t);
+    // Integrate [a, to) at this step's current; the gain is asked at the segment's own start.
+    const integrate = (to: number) => {
+      const dt = to - a;
+      const g = I >= 0 ? chg(s.tempC, a) : dsg(s.tempC, a);
+      if (full > 0 && dt > 0) soc = cl(soc + ((g * I * dt) / full) * 100);
+      a = to;
+    };
+    // An anchor or event strictly inside the step splits it: integrate up to it, apply it (its point is
+    // pushed at its own time, so points stay in time order), then integrate the rest from the new value.
+    while (e < evs.length && evs[e].t < s.t1) {
+      const tEv = evs[e].t;
+      integrate(tEv);
+      applyUntil(tEv);
+    }
+    integrate(s.t1);
     points.push({ t: s.t1, soc, lastAnchor });
   }
   applyUntil(Infinity);

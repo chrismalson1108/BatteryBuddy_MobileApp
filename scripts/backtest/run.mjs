@@ -8,7 +8,8 @@
  * 1. Empties <dir>/results.jsonl (a generated file) and sets BACKTEST_REPORT_DIR for jest.
  * 2. Runs jest on __tests__/backtest with --ci. --baseline also sets BACKTEST_BASELINE_MODE=1 (amendment
  *    C21): an app entry point absent on this checkout is recorded as n/a instead of failing.
- * 3. Writes <dir>/run.json: the commit, the uncommitted paths, jest's exit code, baseline mode.
+ * 3. Writes <dir>/run.json: the commit, the uncommitted paths, jest's exit code, baseline mode and any
+ *    extra jest arguments (record-baseline refuses a run that had them: a filtered run is partial).
  * 4. Renders report.json and report.html (render-report.mjs, which also puts results.jsonl in canonical
  *    order).
  * Exits with jest's code if it failed, else the renderer's.
@@ -50,7 +51,7 @@ const relDir = path.relative(ROOT, dir);
 const insideReport = (p) => !relDir.startsWith('..') && !path.isAbsolute(relDir) && (p === relDir || p.startsWith(`${relDir}/`));
 const dirtyPaths = porcelain == null ? null
   : porcelain.split('\n').filter(Boolean).map((l) => l.slice(3).split(' -> ').pop().replace(/\/$/, '')).filter((p) => !insideReport(p)).sort();
-const run = { format: 'bb-backtest-run/1', sha, dirtyPaths, jestExit, baselineMode: baseline, node: process.version };
+const run = { format: 'bb-backtest-run/1', sha, dirtyPaths, jestExit, baselineMode: baseline, extraJestArgs: extra, node: process.version };
 fs.writeFileSync(path.join(dir, 'run.json'), `${JSON.stringify(run, null, 1)}\n`);
 
 const render = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'backtest', 'render-report.mjs'), '--dir', dir], { cwd: ROOT, stdio: 'inherit' });
