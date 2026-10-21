@@ -77,7 +77,7 @@ jest.mock('react-native-safe-area-context', () => require('react-native-safe-are
 
 import { Alert } from 'react-native';
 import * as DB from '../src/db';
-import { TFlag } from '../src/device/contract';
+import { CFlag, TFlag } from '../src/device/contract';
 import {
   FIX, fixtureStore, fixtureTelemetry, fixtureTransport, patchFixtureDevice, resetFixture, seedDatabase,
 } from '../test-utils/storeFixture';
@@ -1645,6 +1645,81 @@ describe('B4.1 - the resting-voltage card by the time since the stop', () => {
     }
   });
 
+  /*
+   * B4.1 review round 4: a board 65-minute reading whose LOG clock is under 65 min (the board's clock behind the
+   * log, or a log hole opened the rest; 7402 has such readings 1.4 and 19 min after the logged rest start). It
+   * is named as the board's reading, never headlined as a terminal 10-minute average, and no percentage.
+   */
+  it('B4.1 review round 4: a board 65-minute reading 19 min into the logged rest is not "Terminal (10-min average)"', async () => {
+    const realNow = Date.now();
+    const later = realNow + 130 * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    const rows: any[] = [];
+    // 40 min of logged rest: the log cannot rebuild a 65-minute reading, so the board's is the one shown.
+    const rest0 = nowS - 40 * 60;
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: rest0 - 20 * 60 - 10 + s, volts: 14.1, amps: 15, tempC: 35, soc: null });
+    park(rows, rest0, 40, (s) => 12.66 + 0.06 * Math.exp(-s / 900));
+    await DB.insertSamples(FIX.deviceId, rows);
+    jest.setSystemTime(later);
+    const b1 = jest.spyOn(DB, 'listBoardOcv').mockResolvedValue([{
+      epoch_s: rest0 + 19 * 60, method: 3, volts: 12.68, temp_c: 28, rested_s: 65 * 60, v0: 12.70, v1: 12.69, v2: 12.685, extrapolated: null,
+    }] as any);
+    const b2 = jest.spyOn(DB, 'listOcv').mockResolvedValue([]);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Vs = V();
+      const flat = (await render(<Vs />)).text.replace(/\s+/g, ' ');
+      expect(flat).toMatch(/The board's 65-minute reading - the clock here shows under 65 min of rest: 12\.68 V, 0\.3 h after engine stop \(Rough\)/);
+      expect(flat).toContain('withheld - the rest behind it cannot be placed (under 65 min on the clock here)');
+      // Never headlined as a terminal average (the live terminal line below is the log's own, 12.67 V).
+      expect(flat).not.toMatch(/Terminal (now )?\(10-min average\) - settling: 12\.68 V/);
+      expect(flat).not.toMatch(/Implies \d/);
+    } finally {
+      b1.mockRestore();
+      b2.mockRestore();
+      jest.setSystemTime(realNow);
+    }
+  });
+
+  /*
+   * B4.5's hand-off (round 4): the export withholds implied_soc_pct for a reading whose REST lies under a
+   * window excluding 'ocv'; the vehicle card does the same. The window covers the rest behind the reading but
+   * not the reading's instant, so a check at the instant alone would let the percentage through.
+   */
+  it('B4.1 review round 4: a reading whose rest lies under an ocv-excluding window prints no percentage', async () => {
+    const realNow = Date.now();
+    const later = realNow + 150 * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    const rows: any[] = [];
+    const rest0 = nowS - 14 * 3600;
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: rest0 - 20 * 60 - 10 + s, volts: 14.1, amps: 15, tempC: 25, soc: null });
+    park(rows, rest0, 14 * 60, (s) => 12.62 + 0.04 * Math.exp(-s / 900) - 0.002 * (s / 3600));
+    await DB.insertSamples(FIX.deviceId, rows);
+    jest.setSystemTime(later);
+    const b1 = jest.spyOn(DB, 'listBoardOcv').mockResolvedValue([]);
+    const b2 = jest.spyOn(DB, 'listOcv').mockResolvedValue([]);
+    const id = `${FIX.deviceId}:MULTISTREAM_WINDOW:${rest0 + 3600}`;
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Vs = V();
+      const before = (await render(<Vs />)).text.replace(/\s+/g, ' ');
+      // Control: without the window the card prints its qualified percentage.
+      expect(before).toMatch(/Resting voltage See all Latest 12\.\d{3} V Implies ≈\d+%/);
+      await DB.upsertAnnotation({
+        id, device_id: FIX.deviceId, kind: 'MULTISTREAM_WINDOW', from_s: rest0 + 3600, to_s: rest0 + 2 * 3600, source: 'owner', detector: null,
+        detector_version: null, params: null, note: 'B4.1 round 4 smoke', retracted_at: null, created_at: nowS, updated_at: nowS,
+      });
+      const after = (await render(<Vs />)).text.replace(/\s+/g, ' ');
+      expect(after).toMatch(/Resting voltage See all Latest 12\.\d{3} V Implies — withheld - inside a data-quality window that excludes resting voltage \(MULTISTREAM_WINDOW\)/);
+      expect(after).not.toMatch(/Implies ≈\d+%/);
+    } finally {
+      await DB.retractAnnotation(id);
+      b1.mockRestore();
+      b2.mockRestore();
+      jest.setSystemTime(realNow);
+    }
+  });
+
   /* B4.1 review round 3: the 12 h+ state, a 14 h logged rest after a drive, with no board or stored reading. */
   it('B4.1 review round 3: 12 h or more - "Rested 12 h or more" with the volts, the time since the stop and the tier', async () => {
     const realNow = Date.now();
@@ -1890,5 +1965,30 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     fixtureStore.setState({ transport: t } as any);
     const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
     expect(flat).toContain('Sharp rise at the last qualifying start');
+  });
+
+  /*
+   * B4.1 review round 4: the SAMPLES_LOST run is walked over every crank on the battery, not the newest 40.
+   * On 733a the run is 82 starts long (from #14); the newest 40 named #56. Here 45 newer starts all carry
+   * SAMPLES_LOST over older ones that do not: the card names the first of the 45, never the 6th (the oldest
+   * of the newest 40). LAST in the file: it writes cranks newer than every other test's.
+   */
+  it('B4.1 review round 4: a SAMPLES_LOST run longer than 40 starts is dated from where it began', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const base = { uptimeMs: 1, vRest: 12.62, vMin: 9.9, iPeak: -560, iAtVmin: -560, durationMs: 900, rInt: 0.0049, ccaEst: 600,
+      tempC: 18, sampleCount: 3500, bucketMs: 0.256, prePoints: 40, vMax: 14.1, iMax: 0, tVminMs: 0, tIpeakMs: 0,
+      tRecoverMs: null, tCatchMs: 300 };
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, Array.from({ length: 45 }, (_, i) => ({
+      ...base, seq: 3001 + i, epochS: nowS + 50_000 + i * 60, flags: CFlag.SAMPLES_LOST,
+    })) as any);
+    await withFlags(0x03);
+    patchFixtureDevice({ firmware: '0.33.0' });
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ flags: TFlag.AT_REST }) });
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain("Not evaluated: the board's own health gate has not admitted a start since it restarted (every start since #3001 carries SAMPLES_LOST).");
+    expect(flat).not.toContain('since #3006');
+    expect(flat).not.toContain('No sharp rise reported');
   });
 });

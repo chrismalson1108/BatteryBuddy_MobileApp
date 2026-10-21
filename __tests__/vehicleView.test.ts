@@ -21,7 +21,7 @@ import type { ParkedDraw } from '../src/domain/parasitic';
 import {
   GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail, crankTempVoid,
   gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText, parkedCard,
-  ratedBasisCaption, reanchorEpochs, restCard, restInputsFromS, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  ratedBasisCaption, reanchorEpochs, restCard, restInputsFromS, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, topUnlocks, UNTIERED_PROVISIONAL_TEXT, untieredProvisionalLine, wearCard,
 } from '../src/domain/vehicleView';
 import { buildRests, latestBest, mainReading65 } from '../src/domain/restReadings';
@@ -284,6 +284,23 @@ describe('SOH-3 Phase A: "No sharp rise" only when the board\'s own gate ran', (
     expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(5, 99) })!.text)
       .toBe('Not evaluated: the board\'s own health gate has not admitted a start since it restarted.');
   });
+  it('B4.1 review round 4: a run reaching the end of a PARTIAL list never names the oldest crank held as its start', () => {
+    // 95 cranks, lost from #14: the newest 40 (#95..#56) are all lost. Partial: say so, name no start.
+    const newest40 = cranks(95, 14).slice(0, 40);
+    const c = rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: newest40, partial: true })!;
+    expect(c.state).toBe('not-evaluated');
+    expect(c.text).toBe('Not evaluated: the board\'s own health gate has not admitted a start since it restarted (every one of the newest 40 starts held here carries SAMPLES_LOST).');
+    expect(c.text).not.toContain('#56');
+    // A run that ends INSIDE a partial list is dated where it ended: the start is held.
+    expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 70).slice(0, 40), partial: true })!.text)
+      .toBe('Not evaluated: the board\'s own health gate has not admitted a start since it restarted (every start since #70 carries SAMPLES_LOST).');
+    // A single crank held, all lost.
+    expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(1, 1), partial: true })!.text)
+      .toContain('(every one of the newest 1 start held here carries SAMPLES_LOST)');
+    // The full list (not partial) names the start: #14.
+    expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14), partial: false })!.text)
+      .toContain('(every start since #14 carries SAMPLES_LOST)');
+  });
   it('not connected: not evaluated here; older firmware or no crank: no card', () => {
     expect(rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: null, cranks: cranks(3, 99) })!.text).toMatch(/^Not evaluated on this screen/);
     expect(rinJumpCard({ firmware: '0.30.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(3, 99) })).toBeNull();
@@ -350,6 +367,28 @@ describe('B4.1 review: a shown figure says why it has its tier (plan B4.1: TIER_
   });
 });
 
+describe('B4.5 hand-off: the resting card withholds under an ocv-excluding window over the rest', () => {
+  const ann = (kind: string, from_s: number, to_s: number | null, extra: Record<string, unknown> = {}) => ({
+    id: `d:${kind}:${from_s}`, device_id: 'd', kind, from_s, to_s, source: 'owner', detector: null, detector_version: null,
+    params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0, ...extra,
+  }) as any;
+  const at = 100_000;
+  it('a window over the rest but not the instant withholds (the longer of rested_s and the clock)', () => {
+    const a = [ann('MULTISTREAM_WINDOW', at - 5 * 3600, at - 4 * 3600)];
+    expect(restOcvExclusion(a, 'd', at, 6 * 3600, null)).toBe('inside a data-quality window that excludes resting voltage (MULTISTREAM_WINDOW)');
+    expect(restOcvExclusion(a, 'd', at, 3600, 6 * 3600)).not.toBeNull();
+    // The rest behind the reading does not reach the window: nothing withheld.
+    expect(restOcvExclusion(a, 'd', at, 3600, 2 * 3600)).toBeNull();
+  });
+  it('only kinds excluding ocv, only live, only this device', () => {
+    expect(restOcvExclusion([ann('RAIL', at - 3600, null)], 'd', at, 7200, null)).toBeNull();
+    expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null, { retracted_at: 5 })], 'd', at, 7200, null)).toBeNull();
+    expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null, { device_id: 'other' })], 'd', at, 7200, null)).toBeNull();
+    expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null)], 'd', at, 7200, null)).toContain('CLOCK_UNRELIABLE');
+    expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null)], null, at, 7200, null)).toBeNull();
+  });
+});
+
 describe('OCV-1: the resting-voltage card by the time since the engine stopped', () => {
   const socQ = (tier: 'rough' | 'estimated' | 'withheld'): Qualified => tier === 'withheld'
     ? { quantity: 'charge_pct', value: null, lo: null, hi: null, tier, caps: [], terms: [], reason: 'the range is wider than the Rough bar', unlocks: [] }
@@ -360,6 +399,25 @@ describe('OCV-1: the resting-voltage card by the time since the engine stopped',
     expect(c.phase).toBe('settling');
     expect(c.headline).toBe('Terminal now (10-min average) - settling');
     expect(c.pct.text).toBe('—');
+  });
+  it('B4.1 review round 4: a board reading whose clock here is under 65 min is named as what it is, never "Terminal (10-min average)"', () => {
+    // 7402: board 65-minute readings 1.4 and 19 min after the logged rest start (the board clock behind the log).
+    const p = restCard({ kind: 'prediction', volts: 12.70, clockS: 19 * 60, ongoing: false, stopObserved: true, voltsQ, socQ: socQ('estimated') });
+    expect(p.phase).toBe('settling');
+    expect(p.headline).toBe('The board\'s 65-minute reading - the clock here shows under 65 min of rest');
+    expect(p.headline).not.toContain('Terminal');
+    expect(p.pct.text).toBe('—');
+    expect(p.pct.tier).toBe('withheld');
+    expect(p.pct.reason).toMatch(/cannot be placed/);
+    // The volts suffix is Rough at best there (only ever lowered).
+    expect(p.voltsLine).toBe('12.70 V, 0.3 h after engine stop (Rough)');
+    const d = restCard({ kind: 'direct', volts: 12.66, clockS: 84, ongoing: false, stopObserved: true, voltsQ, socQ: socQ('estimated') });
+    expect(d.headline).toBe('The board\'s resting reading - the clock here shows under 65 min of rest');
+    expect(d.pct.text).toBe('—');
+    // Control: a terminal 10-minute average in the same window keeps its headline and its own volts tier.
+    const t = restCard({ kind: 'settling', volts: 12.81, clockS: 19 * 60, ongoing: false, stopObserved: true, voltsQ, socQ: socQ('rough') });
+    expect(t.headline).toBe('Terminal (10-min average) - settling');
+    expect(t.voltsLine).toBe('12.81 V, 0.3 h after engine stop (Estimated)');
   });
   it('65 min-4 h: Rough at best (an Estimated band is lowered, never raised)', () => {
     const c = restCard({ kind: 'prediction', volts: 12.74, clockS: 2 * 3600, ongoing: true, stopObserved: true, voltsQ, socQ: socQ('estimated') });

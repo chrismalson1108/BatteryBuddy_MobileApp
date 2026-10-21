@@ -16,6 +16,7 @@ import {
   HEALTH_STALE_AFTER_S, ccaRangeText, gaugeView, headlineSubset, healthTempCaption, healthTermLines, reanchorEpochs,
   rinJumpCard, staleHealthLine,
 } from '../src/domain/vehicleView';
+import { CFlag } from '../src/device/contract';
 import { healthLabel } from '../src/ui/theme';
 
 const F733 = '441d644f733a_20260929_20261020';
@@ -79,6 +80,20 @@ maybe('733a: the health surfaces after the newest crank (IN-SAMPLE REGRESSION PI
     const newestFirst = [...fx.cranks].sort((a, b) => b.seq - a.seq);
     expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: newestFirst })!.text)
       .toBe('Not evaluated: the board\'s own health gate has not admitted a start since it restarted (every start since #14 carries SAMPLES_LOST).');
+  });
+
+  it('B4.1 review round 4: the newest 40 alone (what the screen holds before the history list loads) name no start', () => {
+    // In-sample regression pin. The screen passes the full history list once loaded (the pin above). Before
+    // that it holds DB.listCranks(deviceId, 40): every one carries SAMPLES_LOST on 733a, so the walk reaches
+    // the end and the run's start (#14) is not among them. Old code named #56 there.
+    const newestFirst = [...fx.cranks].sort((a, b) => b.seq - a.seq);
+    const newest40 = newestFirst.slice(0, 40);
+    expect(newest40[newest40.length - 1].seq).toBe(56);
+    expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: newest40, partial: true })!.text)
+      .toBe('Not evaluated: the board\'s own health gate has not admitted a start since it restarted (every one of the newest 40 starts held here carries SAMPLES_LOST).');
+    // The run's length on the full list (in-sample): 82 starts, from #14.
+    const run = newestFirst.findIndex((c) => (c.flags & CFlag.SAMPLES_LOST) === 0);
+    expect([run, newestFirst[run - 1].seq]).toEqual([82, 14]);
   });
 
   it('re-anchor marks: every board reading is pre-0.34 here, so the marks equal today\'s (12 of 12)', () => {

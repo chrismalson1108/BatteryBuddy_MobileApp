@@ -14,7 +14,7 @@
  * the number; and the health label comes from the full interval (theme.ts).
  */
 import { CFlag, RawFlag, TFlag, type CrankEvent } from '../device/contract';
-import { DQ_POLICY, isDqKind } from './dataQuality';
+import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
 import { impliedCcaRange, SOH_VALIDATED_TEMP_C } from './bands';
 import { SETTLED_REST_S } from './chemistry';
 import { OCV_GOOD_FROM_S, OCV_ROUGH_FROM_S } from './ocvQuality';
@@ -377,8 +377,15 @@ export function rinJumpCard(a: {
   rawFlags: number | null | undefined;
   /** The live telemetry flags when this vehicle's board is connected, else null (not known here). */
   liveFlags: number | null;
-  /** Newest first. */
+  /** Newest first: every crank on this battery the screen holds (the history list, not the newest 40). */
   cranks: readonly Pick<CrankEvent, 'seq' | 'flags'>[];
+  /**
+   * The caller holds only the newest part of this battery's cranks (the history list has not loaded, so
+   * only the newest CRANK_LIST_N). A SAMPLES_LOST run that reaches the end of a partial list may go back
+   * further, so the oldest crank held is never named as where it began (B4.1 review round 4: on 733a the
+   * newest 40 named #56, the run begins at #14).
+   */
+  partial?: boolean;
 }): { state: RinJumpState; text: string } | null {
   if (!a.cranks.length) return null;
   if (a.rawFlags != null && a.rawFlags !== 0 && (a.rawFlags & RawFlag.RIN_JUMP) !== 0) {
@@ -393,7 +400,10 @@ export function rinJumpCard(a: {
   }
   let run = 0;
   while (run < a.cranks.length && (a.cranks[run].flags & CFlag.SAMPLES_LOST) !== 0) run++;
-  const lost = run > 0 ? ` (every start since #${a.cranks[run - 1].seq} carries SAMPLES_LOST)` : '';
+  const lost = run === 0 ? ''
+    : a.partial && run === a.cranks.length
+      ? ` (every one of the newest ${run} start${run === 1 ? '' : 's'} held here carries SAMPLES_LOST)`
+      : ` (every start since #${a.cranks[run - 1].seq} carries SAMPLES_LOST)`;
   return { state: 'not-evaluated', text: `Not evaluated: the board's own health gate has not admitted a start since it restarted${lost}.` };
 }
 
@@ -588,12 +598,28 @@ export function restCard(a: {
   // 65 min-4 h is "Rough at best" for the whole row (plan B4.1 table), the volts as well as the percentage:
   // voltsQ is the terminal-voltage-as-read qualifier (gain and EMA-lag terms, no settling term), so its own
   // tier would rate an unsettled reading better than the row allows. lowerTier only ever lowers.
+  // A board reading (65-minute prediction or 12-hour direct) whose clock here is under 65 min cannot be placed
+  // on its rest (the board's clock behind the log, or a hole in the log opened the rest): Rough at best too.
+  const misplaced = phase === 'settling' && a.kind !== 'settling';
   const voltsTier = a.voltsQ && a.voltsQ.tier !== 'withheld'
-    ? (phase === 'early' ? lowerTier(a.voltsQ.tier, 'rough') : a.voltsQ.tier) : null;
+    ? (phase === 'early' || misplaced ? lowerTier(a.voltsQ.tier, 'rough') : a.voltsQ.tier) : null;
   const vTier = voltsTier ? ` (${TIER_WORD[voltsTier]})` : '';
   const voltsLine = `${a.volts.toFixed(2)} V, ${since}${vTier}`;
   const none = (reason: string): RestCardView['pct'] => ({ text: '—', range: null, tier: 'withheld', reason });
   if (phase === 'settling') {
+    // B4.1 review round 4: headlined by what the reading IS. A board 65-minute (or 12-hour) reading whose clock
+    // here is under 65 min is not a terminal 10-minute average (7402 has board 65-minute readings 1.4 and 19 min
+    // after the logged rest start); it is named, and its percentage withheld because the rest behind it cannot
+    // be placed.
+    if (misplaced) {
+      const what = a.kind === 'prediction' ? 'The board\'s 65-minute reading' : 'The board\'s resting reading';
+      return {
+        phase,
+        headline: `${what} - the clock here shows under 65 min of rest`,
+        voltsLine,
+        pct: none('the rest behind it cannot be placed (under 65 min on the clock here)'),
+      };
+    }
     return {
       phase,
       headline: a.ongoing ? 'Terminal now (10-min average) - settling' : 'Terminal (10-min average) - settling',
@@ -614,6 +640,24 @@ export function restCard(a: {
     : phase === 'mid' ? 'The newest reading off the rested battery'
       : phase === 'settled' ? 'Rested 12 h or more' : 'A reading off the battery';
   return { phase, headline, voltsLine, pct: pct! };
+}
+
+/**
+ * Why the resting card's percentage is withheld by a data-quality window, or null (B4.5's hand-off: the export
+ * withholds implied_soc_pct under any live annotation excluding 'ocv' over the REST behind the reading, and
+ * the screens must do the same). The span is the longer of the board's rested_s and the rest clock here,
+ * ending at the reading, so a window that covered the rest but not the instant still withholds it. Only
+ * ever withholds; an unknown device or no annotations withhold nothing here (the qualifier still applies).
+ */
+export function restOcvExclusion(
+  anns: readonly DqAnnotation[], deviceId: string | null | undefined, atS: number,
+  restedS: number | null | undefined, clockS: number | null | undefined,
+): string | null {
+  if (!deviceId || !finite(atS)) return null;
+  const back = Math.max(finite(restedS) ? restedS : 0, finite(clockS) ? clockS : 0);
+  const hits = coveringAnnotations(anns, deviceId, atS - back, atS, 'ocv');
+  if (!hits.length) return null;
+  return `inside a data-quality window that excludes resting voltage (${[...new Set(hits.map((h) => h.kind))].join(', ')})`;
 }
 
 /* ------------------------------------------------------------------ *

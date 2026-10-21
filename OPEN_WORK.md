@@ -341,6 +341,27 @@ the gauge and the methods panel show.
   last_ocv_epoch 0). When B5.2 restores lastOcv* it must set the bit on that
   restore (C9), or a refused reading read after a reboot would be marked as a
   re-anchor and narrow the history band. Pinned in `vehicleView.test.ts`.
+- **Chris / B5.3 (deliberate trade-off, B4.1 review round 4): 'Replace' is
+  judged on the SHOWN range.** Since round 3 `healthLabel` reads the edges
+  the screen prints (displayEdges, rounded outward), so a Rough figure whose
+  computed band lies wholly under 65 % with hi in (60, 65) is shown "..–65%"
+  and labelled 'At replace line', not the plan's 'Replace' (hi < 0.65); an
+  Estimated one with hi in (64, 65) likewise. The colour stays t.bad and no
+  alert reads healthLabel. Kept for consistency between the label and the
+  range beside it. The alternative: keep 'Replace' on the computed hi and
+  print the upper edge as "<65%" instead of rounding it onto the line.
+- **B5 (from B4.3's hand-off, not B4.1's file): "Device SoC" on Diagnostics
+  still prints the board's bare telemetry.soc.** diagnostics.tsx is B4.3's
+  file and was not on B4.1's base; show it through `boardCountQualified`, or
+  label it as the board's raw count.
+- **B4.2 (trip screens, from B4.3's hand-off): the today's-zero pattern.**
+  The trip screens are B4.2's files (plan 5.2); B4.1 owns no trip screen.
+- **B4.2 / B3.1 owner (B4.5's 'ocv' exclusion hand-off): done on the
+  vehicle card only.** The vehicle screen's resting card now withholds its
+  percentage when a live annotation excluding 'ocv' covers any part of the
+  rest behind the reading (`vehicleView.restOcvExclusion`: the longer of the
+  board's rested_s and the rest clock, ending at the reading). The rest and
+  rests screens (B4.2's) still need the same.
 
 ### E4 hand-offs recorded by B4.3 (UI-DIAG), binding on the named package
 

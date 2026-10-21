@@ -34,7 +34,7 @@ import { ocvEma, restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import {
   ccaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -48,6 +48,8 @@ import { checkForUpdate, type UpdateCheck } from '../../lib/firmwareUpdate';
  * literal in load()'s DB.listCranks(deviceId, 40, ...), which eol.backtest's source pin reads as written.
  */
 const CRANK_LIST_N = 40;
+/** The history list's read cap ("every crank on this battery"); a list this long may not be every one. */
+const HISTORY_CRANK_LIMIT = 100_000;
 
 export default function VehicleScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -221,7 +223,7 @@ export default function VehicleScreen() {
     // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
     // cap cut the oldest points - the near-new end wear is judged against -
     // and the store's anchors only cover its newest 40 cranks (historyAnchors).
-    const all = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 100_000, summary?.battery?.id ?? null));
+    const all = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_CRANK_LIMIT, summary?.battery?.id ?? null));
     // Readings taken at a stuck temperature are marked too: the charge dots
     // must not be corrected with it (the 10-19 12-hour row on 733a).
     setHistoryAnchorRows(await markFrozenAnchors(deviceId, await historyAnchors(deviceId, all,
@@ -522,10 +524,15 @@ export default function VehicleScreen() {
     calibratedAt: calibratedAtS,
     ratedAh: battery?.rated_ah ?? null,
   });
-  // SOH-3 Phase A: what the board's own jump check can and cannot say.
+  // SOH-3 Phase A: what the board's own jump check can and cannot say. The SAMPLES_LOST run is walked over
+  // every crank on this battery (the history list, newest first), so the start it names is where the run
+  // began, not the oldest of the newest 40 (B4.1 review round 4: 733a's run is 82 starts long, from #14).
+  // Until the history list loads only the newest 40 are held, and the card says so instead of naming one.
   const rinJump = rinJumpCard({
     firmware: device?.firmware ?? null, rawFlags: rawState?.flags ?? null,
-    liveFlags: isLive && telemetry ? telemetry.flags : null, cranks,
+    liveFlags: isLive && telemetry ? telemetry.flags : null,
+    cranks: historyCranks.length ? historyCranks : cranks,
+    partial: historyCranks.length ? historyCranks.length >= HISTORY_CRANK_LIMIT : cranks.length >= CRANK_LIST_N,
   });
   // SOH-6 / SOH-8: the headline's own starts (their temperatures), its as-of date, and why it is stale.
   const hSub = headlineSubset(soh);
@@ -1114,10 +1121,17 @@ export default function VehicleScreen() {
                 // ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NEVER READ FROM A STORED soc (A08), and only
                 // through the guarded helpers: impliedSocPct is the isChemistry() boundary and the temperature
                 // verdict; the percentage itself is the qualified one (socQ, through socFromVoltsBand).
-                const guard = chemOk && rc.phase !== 'settling' ? impliedSocPct(b.volts, chem, b.tempC, b.tempValid) : null;
+                // B4.5 hand-off: no percentage for a reading whose rest lies under a window excluding 'ocv'
+                // (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED, BOOT_BURST, BENCH), as the export does.
+                const ocvExcluded = restOcvExclusion(annotations, deviceId, b.atS, b.restedS, qr.clockS);
+                const guard = chemOk && rc.phase !== 'settling' && !ocvExcluded ? impliedSocPct(b.volts, chem, b.tempC, b.tempValid) : null;
                 const pctText = guard != null ? rc.pct.text : '—';
-                const pctHint = rc.phase === 'settling' ? 'not yet - it reads high until it settles'
+                // A board reading on a clock under 65 min (restCard names it, B4.1 review round 4) is withheld for
+                // its own reason, not "it reads high until it settles".
+                const pctHint = rc.phase === 'settling'
+                  ? (b.kind === 'settling' ? 'not yet - it reads high until it settles' : `withheld - ${rc.pct.reason}`)
                   : !chemOk ? 'chemistry unknown'
+                    : ocvExcluded ? `withheld - ${ocvExcluded}`
                     : guard == null ? (b.pctWithheld ?? 'temperature not measured')
                       : rc.pct.tier === 'withheld' ? `withheld - ${rc.pct.reason}`
                         : `${rc.pct.range ? `${rc.pct.range} · ` : ''}${TIER_LABEL[rc.pct.tier]}${rc.pct.reason ? ` - ${rc.pct.reason}` : ''}`;
