@@ -438,7 +438,8 @@ describe('B4.5 hand-off: the resting card withholds under an ocv-excluding windo
   const at = 100_000;
   it('a window over the rest but not the instant withholds (the longer of rested_s and the clock)', () => {
     const a = [ann('MULTISTREAM_WINDOW', at - 5 * 3600, at - 4 * 3600)];
-    expect(restOcvExclusion(a, 'd', at, 6 * 3600, null)).toBe('inside a data-quality window that excludes resting voltage (MULTISTREAM_WINDOW)');
+    // RE-PINNED (B5.4, Simulator check): the kind in plain words, never the raw name a user saw on the card.
+    expect(restOcvExclusion(a, 'd', at, 6 * 3600, null)).toBe('inside a data-quality window that excludes resting voltage (two log streams from one board)');
     expect(restOcvExclusion(a, 'd', at, 3600, 6 * 3600)).not.toBeNull();
     // The rest behind the reading does not reach the window: nothing withheld.
     expect(restOcvExclusion(a, 'd', at, 3600, 2 * 3600)).toBeNull();
@@ -447,7 +448,9 @@ describe('B4.5 hand-off: the resting card withholds under an ocv-excluding windo
     expect(restOcvExclusion([ann('RAIL', at - 3600, null)], 'd', at, 7200, null)).toBeNull();
     expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null, { retracted_at: 5 })], 'd', at, 7200, null)).toBeNull();
     expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null, { device_id: 'other' })], 'd', at, 7200, null)).toBeNull();
-    expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null)], 'd', at, 7200, null)).toContain('CLOCK_UNRELIABLE');
+    // RE-PINNED (B5.4): plain words (history.dqWindowWords), not the raw kind name.
+    expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null)], 'd', at, 7200, null)).toContain('(clock unreliable)');
+    expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null)], 'd', at, 7200, null)).not.toContain('CLOCK_UNRELIABLE');
     expect(restOcvExclusion([ann('CLOCK_UNRELIABLE', at - 3600, null)], null, at, 7200, null)).toBeNull();
   });
 });

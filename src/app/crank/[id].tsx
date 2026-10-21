@@ -237,6 +237,12 @@ export default function CrankDetailScreen() {
   // bench, as well as the temperature faults markFrozenTemps already marks) is not printed as one.
   const tempExcluded = crankDqExcludedBy(event.dqKinds, 'temperature');
   const tempShown = event.tempFrozen || tempExcluded.length || marksFailed ? null : event.tempC;
+  // B5.4 (D6): a window that excludes CURRENT (the ground test, an installation change, a rail, a boot burst,
+  // interleaved streams, the bench) marks every current figure here as not a measurement, as GROUND_TEST excludes
+  // current as well as crank R (733a #85, #90). The figures stay, so the workings can be read; each says so.
+  const currentExcluded = crankDqExcludedBy(event.dqKinds, 'current');
+  const currentMark = currentExcluded.length ? `not a measurement (${dqWindowWords(currentExcluded)} window)`
+    : marksFailed ? 'not graded: data-quality marks unread' : null;
   // ⚠️ AND NONE FROM A CLIPPED START (review round 5 note), as the archive blanks it (export.rIntExclusions
   // 'current-clipped'): the current is understated, so the R is not a measurement, only an upper bound. Nor
   // from a start whose data-quality marks could not be read (marksFailed): its windows are unknown.
@@ -332,12 +338,15 @@ export default function CrankDetailScreen() {
         <Card>
           <Row gap={space.lg}>
             <Stat label="Peak draw" value={Math.abs(event.iPeak).toFixed(0)} unit="A"
-                  hint={clipped ? 'clipped — a lower bound' : undefined} />
+                  hint={currentMark ?? (clipped ? 'clipped — a lower bound' : undefined)}
+                  color={currentMark ? t.watch : undefined} />
             <Stat label="At the dip" value={event.iAtVmin != null ? Math.abs(event.iAtVmin).toFixed(0) : '—'} unit="A"
                   hint={event.iAtVmin == null ? undefined
-                    : event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'same instant as Vmin'} />
+                    : currentMark ?? (event.iAtVmin > 0 ? 'INTO the battery - a fault, not a draw' : 'same instant as Vmin')}
+                  color={currentMark && event.iAtVmin != null ? t.watch : undefined} />
             <Stat label="Peak charge" value={event.iMax != null ? event.iMax.toFixed(0) : '—'} unit="A"
-                  hint={event.iMax != null ? 'alternator' : undefined} />
+                  hint={event.iMax != null ? (currentMark ?? 'alternator') : undefined}
+                  color={currentMark && event.iMax != null ? t.watch : undefined} />
           </Row>
         </Card>
 
@@ -493,12 +502,14 @@ export default function CrankDetailScreen() {
           ) : null}
         </Card>
 
-        {(restUncertain || noStart || clipped) ? (
+        {/* B5.4 (D10): a "Not a start" fault event (current read INTO the battery) is not a no-start: the
+            starter did not turn and fail to catch, so the no-start caveat is not said of it. */}
+        {(restUncertain || (noStart && !notAStart(event)) || clipped) ? (
           <Card>
             <Heading>Caveats on this reading</Heading>
             <View style={{ marginTop: space.sm, gap: space.sm }}>
               {restUncertain ? <Caption>• The battery had not been at rest long before this start, so the rest voltage — and therefore the resistance — is softer than usual.</Caption> : null}
-              {noStart ? <Caption>• The starter turned but the engine did not catch, so this crank ran much longer than a normal start.</Caption> : null}
+              {noStart && !notAStart(event) ? <Caption>• The starter turned but the engine did not catch, so this crank ran much longer than a normal start.</Caption> : null}
               {clipped ? <Caption>• Peak current exceeded the recording range and was clipped, so the true peak was higher and the resistance worked out from it would be an overestimate - so none is shown.</Caption> : null}
             </View>
           </Card>

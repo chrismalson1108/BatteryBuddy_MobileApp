@@ -1072,6 +1072,18 @@ const DQ_WINDOW_WORDS: Partial<Record<DqKind, string>> = {
   BOOT_BURST: 'minutes after a board fault restart',
   BENCH: 'bench session',
   INTERLEAVED: 'interleaved log streams',
+  // B5.4 (Simulator check): every kind a screen can name has plain words, so no raw kind name reaches a user
+  // (the vehicle card printed "MULTISTREAM_WINDOW" and "CLOCK_UNRELIABLE"). CLOCK_UNRELIABLE keeps the
+  // lower-cased fallback "clock unreliable", which history.test pins and which already reads as words.
+  MULTISTREAM_WINDOW: 'two log streams from one board',
+  TEMP_FROZEN: 'temperature sensor frozen',
+  TEMP_INVALID: 'temperature marked invalid',
+  TEMP_STUCK_REPORTED: 'temperature sensor reported stuck',
+  TEMP_ABSENT: 'no temperature reading',
+  CLOCK_SHIFTED: 'board clock shifted',
+  EARLY_FW_ERA: 'early firmware',
+  CALIBRATION_CHANGE: 'calibration change',
+  CAPTURE_CHANGE: 'crank capture change',
 };
 
 /** The kinds in words, e.g. "ground test"; a kind with no words is its name in lower case. */

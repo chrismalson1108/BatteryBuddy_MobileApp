@@ -13,7 +13,9 @@ export default function AlertsScreen() {
   const router = useRouter();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
-  const { fleet, refreshFleet } = useApp(useShallow((s) => ({ fleet: s.fleet, refreshFleet: s.refreshFleet })));
+  const { fleet, refreshFleet, alertsCheckedAt } = useApp(useShallow((s) => ({
+    fleet: s.fleet, refreshFleet: s.refreshFleet, alertsCheckedAt: (s.alertsCheckedAt ?? null) as number | null,
+  })));
   const [alerts, setAlerts] = useState<DB.AlertRow[]>([]);
   const [showAll, setShowAll] = useState(false);
 
@@ -43,8 +45,8 @@ export default function AlertsScreen() {
     return (
       <Screen>
         <EmptyState
-          title={showAll ? 'No alerts recorded' : 'Nothing needs attention'}
-          body={showAll ? 'Nothing has been raised yet.' : 'Every monitored battery is within its normal range.'}
+          title={showAll ? 'No alerts recorded' : 'No alerts raised'}
+          body={showAll ? 'Nothing has been raised yet.' : alertsEmptyBody(alertsCheckedAt, Date.now())}
           action={<Button label={showAll ? 'Show open only' : 'Show acknowledged too'} variant="ghost" onPress={() => setShowAll((v) => !v)} />}
         />
       </Screen>
@@ -87,4 +89,20 @@ export default function AlertsScreen() {
       </ScrollView>
     </Screen>
   );
+}
+
+/**
+ * ⚠️ B5.4: WHAT AN EMPTY LIST CAN CLAIM. It said "Every monitored battery is within its normal range" beside a
+ * battery at the replace line, because no alert pass had run: the pass runs only after a board sync or on live
+ * telemetry (store.ts runAlertPass), so a phone that has not synced this launch has checked nothing. It now says
+ * no alert is raised, and when the check last ran - or that it has not run since the app opened.
+ */
+export function alertsEmptyBody(checkedAtMs: number | null | undefined, nowMs: number): string {
+  if (checkedAtMs == null || !Number.isFinite(checkedAtMs)) {
+    return 'Not checked yet since the app opened: alerts are checked after a sync with a monitor, and while one is connected. '
+      + 'An empty list here is not a clean bill of health; each vehicle\'s own screen shows its figures.';
+  }
+  const ageMin = Math.max(0, Math.round((nowMs - checkedAtMs) / 60_000));
+  const when = ageMin < 1 ? 'less than a minute ago' : ageMin < 90 ? `${ageMin} min ago` : `${Math.round(ageMin / 60)} h ago`;
+  return `Last checked ${when}, on the data this phone held then. Alerts are checked again after the next sync with a monitor.`;
 }

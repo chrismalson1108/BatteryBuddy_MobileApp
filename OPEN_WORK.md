@@ -1232,6 +1232,32 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   `sohEstimation.ts`, `fleetHealth.ts`, `fleetCharge.ts`. Re-run
   tempUnavailable / commissioningBaseline after B4.6 rebases.
 
+### E4: B5.4 UI-FIXES added by the orchestrator after the Simulator check
+
+The orchestrator opened the merged screens in the iOS Simulator with the real 733a and 7402 data and the cloud
+off (job artifacts `ui/REPORT.md`) and added this package for what it found (D1-D12, the alerts copy, the
+cosmetic items) plus B5.3's items C-E (Appendix C.2 items 3-5 of the B3.2/B4/B5 report draft). Done on
+`acc/B5.4`; tests in `__tests__/uiFixesB54.test.ts` and `__tests__/uiFixesB54.screens.test.tsx`.
+
+- **Done:** rest detail prints a temperature only when measured (D9); the trips caveat's "current temperature"
+  only from a current, valid newest row (D11); SoH methods and temperature-panel rows each carry a Qualified or
+  are withheld with the reason (D2); the vehicle crank card follows the crank screen's rules, and crank detail
+  marks a current excluded by its window (D6); the resting card's day ends at the newest stored sample and
+  reaches back to the drive before a long rest (D4); the coulomb row's true reason (D1/D3); "check" not "ok"
+  beside a failing factor (D5); a closed park placed by the reads or the log, its amp-hours "not a judged draw"
+  (D7); the terminal-voltage chart's last 14 days from the raw log (D8); no no-start caveat on a "Not a start"
+  event (D10); no Error row for a deliberate cloud skip (D12); the alerts empty state says what was checked and
+  when; refused zero names both firmware rules (C); the history anchors' 'ocv' check uses the longer span (D);
+  the headline CCA range carries R's range and the cold-curve width (E); "(tabs)" back label, chart unit,
+  plain data-quality words, withheld-row reasons, the temperature remedy for a window, the home card's reason
+  said once.
+- **Hand-off to B5.3 (owns socCharge.ts / bands.ts):** the "Fix or replace the temperature sensor" remedy is now
+  replaced on the vehicle gauge only when a live annotation shows the cause is a data-quality WINDOW
+  (`vehicleView.unlocksForTempCause`). When the `temperature-invalid` cap comes from time the phone did not
+  watch (Appendix C.2 item 1), the cause is neither and the sensor remedy still shows; that cap's reason and
+  remedy belong to B5.3's attribution fix in socCharge.ts / bands.ts.
+- **For the orchestrator (Simulator re-check):** the states to re-open are listed in the B5.4 build notes.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each

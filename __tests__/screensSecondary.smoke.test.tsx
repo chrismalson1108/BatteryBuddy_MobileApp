@@ -679,7 +679,12 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
   it('control: an unzeroed board gets the unzeroed caveat, from its own band at a valid temperature', async () => {
     const T = require('../src/app/(tabs)/trips').default;
     const text = await render(<T />);
-    expect(text).toMatch(/never been zeroed, so amps and amp-hours can be out by up to \d+ mA either way at the current temperature \(\d+ °C\)/);
+    // RE-PINNED (B5.4, D11): this fixture's log ends about 6.7 days before now, so its newest valid reading is not
+    // "the current temperature" - quoting it was the defect the Simulator check found (the Falcon's line cited 30 °C
+    // from a log that ended on 10-01). The band is the invalid-temperature one and the sentence says the board
+    // temperature is unknown. The valid-and-current control lives in uiFixesB54.screens.test.tsx (a fresh row quotes it).
+    expect(text).toMatch(/never been zeroed, so amps and amp-hours can be out by up to \d+(\.\d+)? (mA|A) either way at an unknown board temperature/);
+    expect(text).not.toMatch(/at the current temperature \(/);
     // The devices row says unzeroed: no drive is banded as zeroed, so the zeroed drift caveat is not printed either.
     expect(text).not.toContain('Zeroed at 25 °C');
   });

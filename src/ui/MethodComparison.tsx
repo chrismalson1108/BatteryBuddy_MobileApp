@@ -27,9 +27,24 @@ export function qualifiedWithheld(m: MethodResult): boolean {
   return !!q && (q.tier === 'withheld' || q.value == null) && refusedFormula(m) == null;
 }
 
-/** The reason a qualified row is withheld, for the line under it. */
+/**
+ * The reason a qualified row is withheld, for the line under it.
+ *
+ * ⚠️ B5.4: NEVER "Not shown: no value." qualify()'s generic reason for a missing number says nothing; the row's
+ * own caveat says which input is missing, so it is the reason given then.
+ */
 export function withheldText(m: MethodResult): string | null {
-  return qualifiedWithheld(m) ? `Not shown: ${m.qualified!.reason || 'no qualified figure'}.` : null;
+  return qualifiedWithheld(m) ? `Not shown: ${withheldReason(m)}.` : null;
+}
+
+/** The row's withheld reason in words: the qualifier's own, unless it is the generic 'no value' (or empty). */
+export function withheldReason(m: MethodResult): string {
+  const r = (m.qualified?.reason ?? '').trim();
+  if (r && r !== 'no value') return r;
+  const c = (m.caveat ?? '').trim().replace(/\.$/, '');
+  if (!c) return 'no qualified figure';
+  // Lower-case the first letter of a sentence, never of an acronym ("CDR ...", "BCI ...").
+  return /^[A-Z][a-z]/.test(c) ? `${c.charAt(0).toLowerCase()}${c.slice(1)}` : c;
 }
 
 /** The tier word of a row's qualified figure, or null (no qualifier, or withheld). */
@@ -98,7 +113,7 @@ function a11yValue(m: MethodResult): string {
 function qualifiedLine(m: MethodResult): string | null {
   const q = m.qualified;
   if (!q) return null;
-  if (q.tier === 'withheld' || q.value == null) return `No qualified figure: ${q.reason || 'no value'}.`;
+  if (q.tier === 'withheld' || q.value == null) return `No qualified figure: ${withheldReason(m)}.`;
   const r = displayRange(q);
   return `${displayText(q)}${r ? `, ${r}` : ''} · ${q.tier[0].toUpperCase()}${q.tier.slice(1)}. ${tierText(q)}`;
 }

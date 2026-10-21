@@ -16,6 +16,7 @@ import { loadRestsQualified, type QualifiedRests } from '../../lib/restsData';
 import { projectionsForRests } from '../../domain/ocvProjection';
 import { hoursAfterStopText, restChargeHint, restChargeText, restSocQ, restTierPill } from '../../ui/restTier';
 import { MethodComparison } from '../../ui/MethodComparison';
+import { measuredTempText, TEMP_NOT_MEASURED_TEXT } from '../../domain/measuredTemp';
 import { Body, Caption, Card, Divider, EmptyState, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { RestCurveChart } from '../../ui/charts';
 import { radius, space, type as T, useTheme } from '../../ui/theme';
@@ -131,11 +132,17 @@ export default function RestDetailScreen() {
   const since = (atS: number, parkedS?: number | null) => (parkedS != null || rest.hasLog
     ? hoursAfterStopText(parkedS ?? (atS - rest.startS), rest.engineOff) : null);
   const joinSub = (...xs: (string | null)[]) => xs.filter(Boolean).join(' · ') || null;
+  // " · 20 °C" for a measured temperature, " · temperature not measured" otherwise (loadRestsQualified's
+  // verdict, which refuses when it cannot be reached), nothing with no temperature.
+  const tempNote = (atS: number, tempC: number | null) => {
+    const tt = measuredTempText(tempC, tempC != null && tempValidAt(atS, tempC));
+    return tt ? ` · ${tt}` : '';
+  };
   for (const r of rest.readings65) {
     items.push({
       atS: r.atS,
       title: reading65Title(r),
-      sub: joinSub(since(r.atS), reading65Sub(r)),
+      sub: joinSub(since(r.atS), reading65Sub(r, tempValidAt)),
       value: r.volts != null ? `${r.volts.toFixed(3)} V` : '—',
       counts: !!best && best.kind !== 'direct' && best.atS === r.atS && best.volts === r.volts,
       tone: r.volts != null ? t.watch : t.textFaint,
@@ -146,7 +153,9 @@ export default function RestDetailScreen() {
       atS: d.atS,
       title: directTitle(d),
       // directLabel already reads "N h after the engine stopped" (or "after N h at rest" with no log).
-      sub: `${directLabel(d, rest.engineOff)}${d.tempC != null ? ` · ${d.tempC.toFixed(0)} °C` : ''}`,
+      // B5.4 (D9): the reading's temperature only when it is a measurement (its own B1.6 verdict), never a
+      // stuck sensor's "20 °C" beside "temperature not measured".
+      sub: `${directLabel(d, rest.engineOff)}${tempNote(d.atS, d.tempC)}`,
       value: `${d.volts.toFixed(3)} V`,
       counts: !!best && best.kind !== 'prediction' && best.atS === d.atS && best.volts === d.volts,
       tone: t.good,
@@ -206,7 +215,7 @@ export default function RestDetailScreen() {
                   label="Rested"
                   value={best.restedS != null ? hoursText(best.restedS).replace(' h', '') : '—'}
                   unit={best.restedS != null ? 'h' : undefined}
-                  hint={best.tempC != null ? `at ${best.tempC.toFixed(0)} °C` : undefined}
+                  hint={best.tempC != null ? (best.tempValid ? `at ${best.tempC.toFixed(0)} °C` : TEMP_NOT_MEASURED_TEXT) : undefined}
                 />
               </Row>
               <Row gap={6} style={{ marginTop: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -445,10 +454,12 @@ function reading65Title(r: Reading65): string {
   return 'Rebuilt from the log · 65-min';
 }
 
-function reading65Sub(r: Reading65): string | null {
+function reading65Sub(r: Reading65, tempValidAt: (epochS: number, tempC: number | null) => boolean): string | null {
   if (r.source === 'board') {
     const parts: string[] = [];
-    if (r.tempC != null) parts.push(`${r.tempC.toFixed(0)} °C`);
+    // B5.4 (D9): judged at the reading's own time; a temperature that is not a measurement is said as such.
+    const tt = measuredTempText(r.tempC, r.tempC != null && tempValidAt(r.atS, r.tempC));
+    if (tt) parts.push(tt);
     if (r.aligned === false) parts.push('does not line up with the log');
     return parts.length ? parts.join(' · ') : null;
   }

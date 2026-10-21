@@ -442,6 +442,27 @@ export function zeroRefusal(x: ZeroGateInput): { reason: ZeroRefusalReason; mess
   return null;
 }
 
+/**
+ * ⚠️ B5.4 (Appendix C.2 item 5, moved from B5.3): WHY THE BOARD KEPT ITS OLD ZERO, IN EVERY CAUSE IT HAS. The
+ * screen blamed every refusal on real current through the shunt and told the user to disconnect the cable.
+ * Since firmware 0.34.0 the board ALSO refuses a zero when its own temperature is not stampable - not finite,
+ * held stuck, or a cached reading more than 5 s old (fw AdcSense::zeroCurrent, tempstuck::stampable) - which
+ * the app's own gate (zeroRefusal) cannot see, and for which disconnecting the cable is the wrong remedy. The
+ * board does not say over the air which rule refused, so on 0.34.0+ (or an unknown firmware) both causes are
+ * given, each with its own remedy; older firmware has only the current rule.
+ * `kind`: 'refused' (no zero stored) or 'unchanged' (a zeroed board kept the same zero).
+ */
+export function zeroBoardRefusalText(firmware: string | null | undefined, kind: 'refused' | 'unchanged'): string {
+  const lead = kind === 'unchanged' ? 'The stored zero is unchanged, so the board refused the new measurement.' : 'The board kept its previous value.';
+  const current = 'it measured more current than an amplifier offset can account for - real current through the shunt - so it would not calibrate it away: disconnect the vehicle cable from the busbar and try again';
+  // Only firmware KNOWN to be older has one rule; an unknown version is given both (the refusing side).
+  if (firmwareAtLeast(firmware, '0.34.0') === false) return `${lead} On this firmware the only reason is that ${current}.`;
+  return `${lead} The board does not say which of its two rules refused it:\n`
+    + `• ${current[0].toUpperCase()}${current.slice(1)}.\n`
+    + '• Its own temperature reading was not usable at that moment (missing, held stuck, or more than 5 s old), so the zero could not be stamped with a temperature (firmware 0.34.0 and newer): wait until the board\'s live temperature is updating, then try again. Disconnecting the cable does not help with this one.\n'
+    + 'The serial console\'s log of the zero names the rule.';
+}
+
 /* ------------------------------------------------------------------ *
  * SOC-8 / B3.2 hand-off: App SoC is the SOC-7 count, or "—"
  * ------------------------------------------------------------------ */

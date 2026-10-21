@@ -23,8 +23,11 @@ import {
 } from './estimation';
 import { measuredRInt, type Chemistry, type CrankEvent } from '../device/contract';
 import type { MethodResult } from './methodsCore';
-import { qualify } from './qualifier';
+import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { DQ_POLICY, isDqKind } from './dataQuality';
+import { cdrCurveUncertainty, crankRTerms, sohTerms } from './bands';
+import { CRANK_R_SIGMA } from './provenance';
+import { crankRExcludedBy, dqWindowWords } from './history';
 import type { WearTrend } from './wearTrend';
 
 /* ------------------------------------------------------------------ *
@@ -64,6 +67,60 @@ export interface SohInputs {
   subsets?: SohResult['subsets'] | null;
   /** SOH-9: changeSinceMonitoringBegan (null when it cannot be computed; absent: no row). */
   changeSinceStart?: ChangeSinceStart | null;
+  /**
+   * B5.4 (D2): the rating's provenance and the battery's domain, for the single-crank rows' Qualified - the
+   * headline's own reference terms (bands.sohTerms). Unknown counts as outside the validated box (Rough at best).
+   */
+  ratedCcaSource?: 'label' | 'user' | 'catalog-midpoint' | 'barcode-title' | 'none' | null;
+  groupRange?: { ccaMin: number; ccaMax: number } | null;
+  ratedAh?: number | null;
+  deviceId?: string | null;
+}
+
+/**
+ * A withheld Qualified with its reason, for a row whose number cannot be qualified (B5.4, D2). The row keeps its
+ * `value` for the arithmetic; MethodComparison shows '—' and "Not shown: <reason>".
+ */
+function withheldRow(quantity: Qualified['quantity'], reason: string): Qualified {
+  return { quantity, value: null, lo: null, hi: null, tier: 'withheld', caps: [], terms: [], reason, unlocks: [] };
+}
+
+/**
+ * ⚠️ B5.4 (D2): ONE CRANK'S HEALTH RATIO, QUALIFIED AS THE HEADLINE IS - FROM ONE START. The rows "resistance
+ * ratio vs 2.268/CCA", "vs 2160/CCA" and "cranking amps implied, against the rating" printed bare percentages
+ * (the Simulator check: no `qualified`). Each is R_ref / R25 for this crank, so its Qualified is the headline's
+ * own reference terms (bands.sohTerms: the derate on the rated basis, the temperature curve, a catalogue rating;
+ * the SOH_BOX caps; single-observation) with the rank interval replaced by this crank's own resistance terms
+ * (back-to-back repeatability and crank-to-crank condition, as R's own band on the crank screen) and the
+ * cold-curve width below 21 °C (as history.crankCcaShown), plus the unverified-shunt cap R carries. Above 100 %
+ * a health figure has no band (qualify refuses it); that is said rather than clamped.
+ */
+function singleCrankHealthQ(pct: number | null, a: {
+  basis: 'rated' | 'baseline'; tempC: number | null; chem: Chemistry | null | undefined; ratedCca: number | null;
+  i: SohInputs;
+}): Qualified | undefined {
+  if (pct == null || !Number.isFinite(pct)) return undefined;
+  if (pct > 100) {
+    return withheldRow('health_pct', 'above 100 % of the reference: a qualified health figure stops at 100 %, and this single-start ratio is not clamped');
+  }
+  const v = pct / 100;
+  const ref = sohTerms({
+    precisionLo: v, precisionHi: v, value: v, basis: a.basis,
+    ratedCcaSource: a.i.ratedCcaSource ?? null, groupRange: a.i.groupRange ?? null, chem: a.chem ?? null,
+    crankTemps: [a.tempC], ratedCca: a.ratedCca, ratedAh: a.i.ratedAh ?? null, deviceId: a.i.deviceId ?? null,
+  });
+  const terms: Term[] = ref.terms.filter((t) => t.id !== 'soh-precision');
+  terms.push(
+    { id: 'r-repeat', label: 'Back-to-back repeatability', kind: 'sigma', lo: CRANK_R_SIGMA.repeat * pct, hi: CRANK_R_SIGMA.repeat * pct, resolved: true },
+    { id: 'r25-condition', label: 'Crank-to-crank condition', kind: 'sigma', lo: CRANK_R_SIGMA.condition * pct, hi: CRANK_R_SIGMA.condition * pct, resolved: true },
+  );
+  const u = a.tempC != null ? cdrCurveUncertainty(a.tempC) : 0;
+  if (u > 0) {
+    // R25 may be (1 ± u) of the figure, so health R_ref/R25 may be 1/(1 ± u) of it.
+    terms.push({ id: 'cold-curve', label: 'CDR curve below 21 °C', kind: 'bound', lo: pct - pct / (1 + u), hi: u < 1 ? pct / (1 - u) - pct : Infinity, resolved: false });
+  }
+  const caps: Cap[] = [...new Set([...ref.caps, 'unverified-shunt' as Cap])];
+  return qualify('health_pct', pct, terms, caps);
 }
 
 /**
@@ -163,15 +220,32 @@ export function sohMethods(i: SohInputs): MethodResult[] {
   const arr = c ? (raw != null && tC != null ? arrheniusR25(raw, tC) : null) : (i.r0At25 != null && i.r0At25 > 0 ? i.r0At25 : null);
   const appCca = raw != null && tC != null ? ccaFromResistance(raw, tC, i.chemistry) : null;
   const board = c ? measuredRInt(c.rInt) : null;
+  // ⚠️ B5.4 (D6/D2): A START INSIDE A WINDOW THAT EXCLUDES CRANK RESISTANCE HAS NO RESISTANCE ROW (D20, D40): the
+  // 10-18 ground test moved the voltage reference, so its dV/dI is not comparable with any other start. The crank
+  // screen withholds R there; every resistance-derived row here is withheld with the same reason.
+  const rExcluded = c ? crankRExcludedBy(c.dqKinds) : [];
+  const rExcludedWhy = rExcluded.length
+    ? `this start falls in a window excluded for crank resistance (${dqWindowWords(rExcluded)})` : null;
+  const basis: 'rated' | 'baseline' = i.baselineResistance != null && i.baselineResistance > 0 ? 'baseline' : 'rated';
+  const healthQ = (pct: number | null, b: 'rated' | 'baseline'): Qualified | undefined => (rExcludedWhy && pct != null
+    ? withheldRow('health_pct', rExcludedWhy)
+    : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i }));
+  const primaryPct = cdr != null && rRef != null ? sohRatioPct(cdr, rRef) : null;
+  const slidePct = cdr != null && rated != null ? sohRatioPct(cdr, R_NEW_CDR_SLIDE(rated)) : null;
+  const ccaPct = appCca != null && rated != null ? (appCca / rated) * 100 : null;
+  const boardQ: Qualified | undefined = board == null ? undefined
+    : rExcludedWhy ? withheldRow('r_mohm', rExcludedWhy)
+      : (() => { const b = crankRTerms(board * 1000); return qualify('r_mohm', board * 1000, b.terms, b.caps); })();
   const rows: MethodResult[] = [
     {
       id: 'r0-endpoint',
       label: 'Resistance ratio vs 2.268/CCA rule of thumb',
       basis: `model: resistance ratio; R₀ is the app’s own dV/|I| from the conversion at the voltage minimum, normalised with the CDR temperature curve from board temperature, divided into ${refName}. R_new is a rule of thumb (±30 %). This is the health figure’s own formula, from this crank alone.`,
       caveat: 'Needs a crank taken with a valid temperature, rested and above 70 % charge. Above 100 % means better than the rule of thumb predicts; the headline clamps there.',
-      value: cdr != null && rRef != null ? sohRatioPct(cdr, rRef) : null,
+      value: primaryPct,
       unit: '%',
       primary: true,
+      ...(healthQ(primaryPct, basis) ? { qualified: healthQ(primaryPct, basis) } : {}),
     },
     {
       id: 'r0-endpoint-arrhenius',
@@ -180,14 +254,18 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       caveat: ARRHENIUS_CAVEAT,
       value: arr != null && rRef != null ? sohRatioPct(arr, rRef) : null,
       unit: '%',
+      // B5.4 (D2): a rejected method's number is not qualified - as the SoC panel's superseded CDR line is
+      // withheld with its reason. The comparison stays visible in the temperature panel and the "Why" card.
+      ...(arr != null && rRef != null ? { qualified: withheldRow('health_pct', 'rejected by this battery\'s data (D14); the temperature panel sets the two curves side by side') } : {}),
     },
     {
       id: 'r0-cdr-slide',
       label: 'Resistance ratio vs 2160/CCA (CDR slide)',
       basis: 'The CDR slide’s published constant, read as milliohms, as the reference for the same ratio.',
       caveat: 'The CDR constant is 4.8 % below the derated reference above, so this row reads about 5 % lower - the two are the same correction arrived at independently, not independent confirmation.',
-      value: cdr != null && rated != null ? sohRatioPct(cdr, R_NEW_CDR_SLIDE(rated)) : null,
+      value: slidePct,
       unit: '%',
+      ...(healthQ(slidePct, 'rated') ? { qualified: healthQ(slidePct, 'rated') } : {}),
     },
     {
       id: 'r0-sae-endpoint',
@@ -196,14 +274,16 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       caveat: 'Comparison only, superseded by D3: a 30 s, −18 °C endpoint applied to a millisecond resistance saturates at 100 % until the battery has degraded about 1.7x.',
       value: cdr != null && rated != null ? sohCdrLinearPct(cdr, R_NEW_ENDPOINT(rated)) : null,
       unit: '%',
+      ...(cdr != null && rated != null ? { qualified: withheldRow('health_pct', 'superseded by decision D3 (a 30 s, -18 °C endpoint applied to a millisecond resistance)') } : {}),
     },
     {
       id: 'cca-ratio',
       label: 'Cranking amps implied, against the rating',
       basis: 'The app’s own CCA estimate from this crank’s resistance (2.268/R₂₅), as a fraction of the rated CCA. The same constant as the primary row, read the other way.',
       caveat: 'Not an independent measurement - it moves with the rule-of-thumb constant exactly as the primary row does.',
-      value: appCca != null && rated != null ? (appCca / rated) * 100 : null,
+      value: ccaPct,
       unit: '%',
+      ...(healthQ(ccaPct, 'rated') ? { qualified: healthQ(ccaPct, 'rated') } : {}),
     },
     {
       id: 'cca-device',
@@ -212,6 +292,9 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       caveat: 'Depends on how hard the starter pulled and on the undated 5.4 V endpoint, so it reads 160-180 % of the rating on healthy batteries and is clamped at 100 % here.',
       value: measuredCca != null && rated != null ? Math.max(0, Math.min(100, (measuredCca / rated) * 100)) : null,
       unit: '%',
+      // B5.4 (D2): not qualifiable against the rating - it is not a CCA, it reads 160-180 % of the rating on
+      // healthy batteries, and the shown figure is a clamp. '—' with that reason, never a bare "100.0 %".
+      ...(measuredCca != null && rated != null ? { qualified: withheldRow('cca', 'the monitor\'s inrush figure is not a CCA (no derate, the 5.4 V endpoint) and reads 160-180 % of the rating on healthy batteries, so it has no band against the rating') } : {}),
     },
   ];
   if (c) {
@@ -222,6 +305,8 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       caveat: 'Shown beside the app’s own resistance, never in its place: every figure on this screen uses the app’s dV/|I| (SOH-14).',
       value: board != null ? board * 1000 : null,
       unit: 'mohm',
+      // B5.4 (D2): R with its qualifier, as the crank screen's (repeatability, condition, unverified shunt).
+      ...(boardQ ? { qualified: boardQ } : {}),
     });
   }
   if (i.subsets) {
@@ -347,15 +432,31 @@ export function tempMethods(i: TempInputs): MethodResult[] {
   const boardAir = 'The temperature fed in is board temperature (follows engine-bay air within minutes; the battery lags by hours), not electrolyte.';
   const lag = i.lagTempC;
   const canLag = r0Raw != null && r0Raw > 0 && lag != null && Number.isFinite(lag);
+  // ⚠️ B5.4: EVERY mΩ HERE CARRIES R'S QUALIFIER (the crank screen's: repeatability, condition, unverified shunt),
+  // and a normalised one the CDR curve's width below 21 °C at its temperature (history.crankCcaShown's u). The
+  // rejected Arrhenius row is withheld with its reason, as in the SoH panel; the lagged estimate is capped
+  // Rough as unvalidated against a battery-case sensor (D50: beside the others, never used).
+  const rQ = (mOhm: number | null, atC: number | null, extra: Cap[] = []): Qualified | undefined => {
+    if (mOhm == null || !Number.isFinite(mOhm)) return undefined;
+    const b = crankRTerms(mOhm);
+    const u = atC != null ? cdrCurveUncertainty(atC) : 0;
+    const terms: Term[] = [...b.terms];
+    if (u > 0) terms.push({ id: 'cold-curve', label: 'CDR curve below 21 °C', kind: 'bound', lo: mOhm * u, hi: mOhm * u, resolved: false });
+    return qualify('r_mohm', mOhm, terms, [...b.caps, ...extra]);
+  };
+  const cdrV = can ? cdrR25(r0Raw, tempC) * 1000 : null;
+  const rawV = can ? r0Raw * 1000 : null;
+  const lagV = canLag ? cdrR25(r0Raw!, lag!) * 1000 : null;
   return [
     {
       id: 'temp-cdr',
       label: 'CDR piecewise gains',
       basis: "Our Critical Design Review's four stated points: -20 °C 1.55x, 0 °C 1.20x, 25 °C 1.00x, 60 °C 0.95x, linear between them. The curve the headline and the firmware use.",
       caveat: `Only four points, so the shape between and beyond them is assumed; below 21 °C it has never been checked against data and the health interval widens there. ${boardAir}`,
-      value: can ? cdrR25(r0Raw, tempC) * 1000 : null,
+      value: cdrV,
       unit: 'mohm',
       primary: true,
+      ...(rQ(cdrV, tempC) ? { qualified: rQ(cdrV, tempC) } : {}),
     },
     {
       id: 'temp-arrhenius',
@@ -364,22 +465,25 @@ export function tempMethods(i: TempInputs): MethodResult[] {
       caveat: `${ARRHENIUS_CAVEAT} ${boardAir}`,
       value: can ? arrheniusR25(r0Raw, tempC) * 1000 : null,
       unit: 'mohm',
+      ...(can ? { qualified: withheldRow('r_mohm', 'rejected by this battery\'s data (D14); the CDR row is the curve the figures use') } : {}),
     },
     {
       id: 'temp-none',
       label: 'As measured',
       basis: 'The raw resistance, with no temperature correction at all.',
       caveat: 'Included to show the size of the correction - a cold crank reads high and condemns a sound battery - and the correction above is only as good as its input, which is engine-bay air at the board, not the electrolyte.',
-      value: can ? r0Raw * 1000 : null,
+      value: rawV,
       unit: 'mohm',
+      ...(rQ(rawV, null) ? { qualified: rQ(rawV, null) } : {}),
     },
     {
       id: 'temp-lag3h',
       label: 'R25 on lagged board temperature (3 h), estimate',
       basis: 'The same CDR curve, fed the board temperature smoothed over about 3 hours instead of the reading at the crank (B3.5).',
       caveat: 'Unvalidated against a battery-case sensor: an estimate shown beside the others, never used for the headline, an alert or a grade.',
-      value: canLag ? cdrR25(r0Raw!, lag!) * 1000 : null,
+      value: lagV,
       unit: 'mohm',
+      ...(rQ(lagV, lag ?? null, ['outside-validated-domain']) ? { qualified: rQ(lagV, lag ?? null, ['outside-validated-domain']) } : {}),
     },
   ];
 }
