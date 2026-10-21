@@ -14,7 +14,7 @@
  */
 import * as DB from '../src/db';
 import {
-  BCI_GROUPS, CCA_SOURCES, RATING_STANDARD_CHOICES, ccaForSave, ccaSourceText, fillCca, groupDefaults, relabelTyped,
+  BCI_GROUPS, CCA_SOURCES, RATING_STANDARD_CHOICES, ccaForSave, ccaSourceText, fillCca, groupCca, groupDefaults, relabelTyped,
   typedCca, type CcaField,
 } from '../src/domain/batteryCatalog';
 import { listingCcaSource, parseBatteryFacts, LISTING_CCA_SOURCE } from '../src/domain/productLookup';
@@ -91,6 +91,62 @@ describe('the CCA field carries its source', () => {
     expect(ccaSourceText('barcode-title', null)).toContain('product listing');
     expect(ccaSourceText('label', null)).toBe('From the label.');
     expect(ccaSourceText(null, null)).toContain('not recorded');
+  });
+});
+
+describe('a second group pick replaces the first group\'s midpoint (B4.3 review)', () => {
+  const g = (n: string) => BCI_GROUPS.find((x) => x.group === n)!;
+  const empty: CcaField = { text: '', source: null };
+  test('24F then 94R: 94R\'s midpoint, catalog-midpoint, and a caption that matches the number', () => {
+    let f = groupCca(empty, g('24F'));
+    expect(f).toEqual({ text: String(groupDefaults(g('24F')).ratedCca), source: 'catalog-midpoint' });
+    f = groupCca(f, g('94R'));
+    expect(f).toEqual({ text: '800', source: 'catalog-midpoint' });
+    expect(ccaForSave(f, g('94R'))).toEqual({ rated_cca: 800, rated_cca_source: 'catalog-midpoint' });
+    expect(ccaSourceText(f.source, g('94R'))).toContain('750–850 CCA');
+    expect(Number(f.text)).toBeGreaterThanOrEqual(g('94R').ccaMin);
+    expect(Number(f.text)).toBeLessThanOrEqual(g('94R').ccaMax);
+  });
+  test.each([
+    ['typed', typedCca('640', false)], ['label', typedCca('640', true)],
+    ['listing', { text: '640', source: 'barcode-title' as const }], ['unrecorded (remembered)', { text: '640', source: null }],
+  ] as const)('a %s value is never replaced by a group pick', (_n, f) => {
+    expect(groupCca(f, g('94R'))).toBe(f);
+  });
+  test('universality: any group after any group lands on the second group\'s own midpoint', () => {
+    for (const a of BCI_GROUPS) {
+      for (const b of BCI_GROUPS) {
+        expect(groupCca(groupCca(empty, a), b).text).toBe(String(groupDefaults(b).ratedCca));
+      }
+    }
+  });
+});
+
+describe('an unrecorded source stays unrecorded (B4.3 review)', () => {
+  test('a remembered rating with a NULL source fills with NULL, and says so', () => {
+    const f = fillCca({ text: '', source: null }, 640, null);
+    expect(f).toEqual({ text: '640', source: null });
+    expect(ccaForSave(f, null)).toEqual({ rated_cca: 640, rated_cca_source: null });
+    expect(ccaSourceText(f.source, null)).toBe('Where this rating came from was not recorded.');
+  });
+});
+
+describe('captions say what health does (B4.3 review)', () => {
+  test('with no group a catalogue or listing rating withholds health (sohTerms is unbounded), it does not widen it', () => {
+    expect(ccaSourceText('barcode-title', null)).toContain('health is not shown');
+    expect(ccaSourceText('barcode-title', null)).not.toContain('wider range');
+    expect(ccaSourceText('catalog-midpoint', null)).toContain('health is not shown');
+    const g65 = BCI_GROUPS.find((x) => x.group === '65')!;
+    expect(ccaSourceText('barcode-title', g65)).toContain('wider range');
+    // The consumer agrees: no group range means an unbounded catalogue term.
+    const t = sohTerms({
+      precisionLo: 0.64, precisionHi: 0.67, value: 0.655, basis: 'rated', chem: Chemistry.Flooded, crankTemps: [25, 26, 27],
+      ratedCca: 750, ratedAh: 70, ratedCcaSource: 'barcode-title', groupRange: null as any,
+    }).terms.find((x) => x.id === 'catalog-rating')!;
+    expect(t.lo).toBe(Infinity);
+  });
+  test('the label chips sit above the caption', () => {
+    expect(ccaSourceText('user', null)).toContain('say so above');
   });
 });
 

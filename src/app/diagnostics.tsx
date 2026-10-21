@@ -20,9 +20,9 @@ import { currentCaveat, fmtChargeAh, offsetSentence, zeroDriftCaveat } from '../
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { liveTempGate, type LiveTempGate } from '../lib/tempHealth';
 import {
-  appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTime, ocvTierText,
-  parseLocalDateTime, rinJumpLine, setupChangeAnnotation, setupChangeText, setupKindSpec, tempReferenceFromInput,
-  zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
+  appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, ocvTierText,
+  parseLocalDateTime, replaceReferencePrompt, rinJumpLine, sameMomentReference, setupChangeAnnotation, setupChangeText,
+  setupKindSpec, tempReferenceFromInput, zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
 } from '../domain/diagnosticsView';
 // ⚠️ B3.5's import scan allows batteryTemp here and in four other files only:
 // the lagged estimate is display-only and must never reach a headline.
@@ -279,7 +279,8 @@ export default function DiagnosticsScreen() {
     excludedNow, gateValid: logTempValid,
   });
   // When the temperature stopped being a measurement, for the zero hold's age:
-  // the gate's own start, else the newest live temperature annotation's.
+  // the gate's own start, else the earliest live temperature annotation's
+  // (the start of the continuous invalid stretch that covers now).
   const invalidSinceS = tempValidNow ? null
     : gate && !gate.valid && gate.sinceS != null ? gate.sinceS
       : annotations && offsetDeviceId
@@ -288,7 +289,13 @@ export default function DiagnosticsScreen() {
             && excludedAt([a], offsetDeviceId, nowS, 'temperature'))
           .map((a) => a.from_s).sort((a, b) => a - b)[0] ?? null)
         : null;
-  const calRows: DiagRow[] = cfg ? calibrationRows(cfg, { tempValidNow, invalidSinceS, nowS }) : [];
+  // The zero hold is decided by the BOARD's rule (stuck flag, or a live reading
+  // that is NaN or outside -45..130 °C); the app's verdict only dates it.
+  const tempJudged = annotations != null && offsetDeviceId != null && logTempValid != null;
+  const calRows: DiagRow[] = cfg ? calibrationRows(cfg, {
+    board: { telemetrySeen: telemetry != null, tempC: telemetry?.tempC, tempStuck: raw?.tempStuck },
+    tempJudged, tempValidNow, invalidSinceS, nowS,
+  }) : [];
   // SOC-8 / B3.2 hand-off: the SOC-7 count, "—" unless anchored. `count` is
   // B3.2's PhoneCount; read structurally so this compiles either side of it.
   const appCount = appCountView(liveSoc as ({ count?: CountLike | null } | null));
@@ -1041,7 +1048,9 @@ function SetupChangesCard({ deviceId, annotations, onChanged }: {
 }) {
   const t = useTheme();
   const [kind, setKind] = useState<SetupKind>('INSTALL_CHANGE');
-  const [fromText, setFromText] = useState(() => fmtLocalDateTime(Math.floor(Date.now() / 1000)));
+  // "now", not the time the screen was opened: a default stamped at mount
+  // would date an entry made an hour later an hour early (B4.3 review).
+  const [fromText, setFromText] = useState('now');
   const [toText, setToText] = useState('');
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
@@ -1066,7 +1075,7 @@ function SetupChangesCard({ deviceId, annotations, onChanged }: {
       const wrote = await DB.upsertAnnotation(r.ok);
       if (!wrote) { setMsg({ text: 'Not written: a record with that id already exists.', bad: true }); return; }
       setMsg({ text: `Recorded: ${setupChangeText(r.ok)}`, bad: false });
-      setNote('');
+      setNote(''); setFromText('now'); setToText('');
       onChanged();
     } catch (e: any) {
       setMsg({ text: `Could not record it: ${e?.message ?? e}`, bad: true });
@@ -1099,13 +1108,13 @@ function SetupChangesCard({ deviceId, annotations, onChanged }: {
         <Body dim style={{ marginBottom: space.sm }}>
           Record a change to how the monitor is wired or calibrated - a ground test, the vehicle cable off the
           busbar, a calibration step - so the figures that depend on it leave that time out and trends split there.
-          Times are this phone&apos;s local time.
+          Times are this phone&apos;s local time, not UTC; the list shows both.
         </Body>
         <Caption>What changed</Caption>
         <Chips options={SETUP_KINDS.map((k) => ({ id: k.kind, label: k.label }))} value={kind} onPick={(k) => { setKind(k); setMsg(null); }} />
         <Caption style={{ marginBottom: space.sm }}>{spec.help}</Caption>
         <Field label={spec.point ? 'When (YYYY-MM-DD HH:MM, or now)' : 'Start (YYYY-MM-DD HH:MM, or now)'}
-          value={fromText} onChange={setFromText} placeholder="2026-10-18 02:50" keyboardType="numbers-and-punctuation" testID="setup-from" />
+          value={fromText} onChange={setFromText} placeholder="now, or YYYY-MM-DD HH:MM local" keyboardType="numbers-and-punctuation" testID="setup-from" />
         {!spec.point ? (
           <>
             <Chips
@@ -1113,7 +1122,7 @@ function SetupChangesCard({ deviceId, annotations, onChanged }: {
               value={open ? 'open' : 'ended'} onPick={(k) => setOpen(k === 'open')} />
             {!open ? (
               <Field label="End (YYYY-MM-DD HH:MM, or now)" value={toText} onChange={setToText}
-                placeholder="2026-10-18 23:30" keyboardType="numbers-and-punctuation" testID="setup-to" />
+                placeholder="now, or YYYY-MM-DD HH:MM local" keyboardType="numbers-and-punctuation" testID="setup-to" />
             ) : (
               <Caption style={{ marginBottom: space.sm }}>
                 Still open: everything from the start on is left out until you mark it ended.
@@ -1159,26 +1168,52 @@ function TempReferenceCard({ deviceId, refs, check, onChanged }: {
   deviceId: string | null; refs: DB.TempReference[] | null; check: ReferenceCheck | null; onChanged: () => void;
 }) {
   const t = useTheme();
-  const [whenText, setWhenText] = useState(() => fmtLocalDateTime(Math.floor(Date.now() / 1000)));
+  // ⚠️ "now" BY DEFAULT AND AFTER EVERY SAVE (B4.3 review, a block). The field
+  // used to hold the card's mount time and was never reset, so with the screen
+  // left open (procedure P8: a reading at each start and hour mark) the second
+  // reading took the first one's moment - and insertTempReference REPLACES a
+  // row at the same (device, epoch_s). One reading was lost and the other
+  // carried a time an hour early, which is exactly the pairing D50 scores.
+  const [whenText, setWhenText] = useState('now');
   const [caseText, setCaseText] = useState('');
   const [method, setMethod] = useState<string>(TEMP_REF_METHODS[0].id);
   const [note, setNote] = useState('');
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const save = async () => {
-    const nowS = Math.floor(Date.now() / 1000);
-    const r = tempReferenceFromInput({ deviceId, atS: parseLocalDateTime(whenText, nowS), caseText, method, note, nowS });
-    if ('error' in r) { setMsg({ text: r.error, bad: true }); return; }
+  const write = async (row: DB.TempReference) => {
     setSaving(true);
     try {
-      await DB.insertTempReference(r.ok);
-      setMsg({ text: `Saved ${r.ok.case_c} °C at ${fmtLocalDateTime(r.ok.epoch_s)}.`, bad: false });
-      setCaseText(''); setNote('');
+      await DB.insertTempReference(row);
+      setMsg({ text: `Saved ${row.case_c} °C at ${fmtLocalDateTimeExact(row.epoch_s)}.`, bad: false });
+      setCaseText(''); setNote(''); setWhenText('now');
       onChanged();
     } catch (e: any) {
       setMsg({ text: `Could not save it: ${e?.message ?? e}`, bad: true });
     } finally { setSaving(false); }
+  };
+
+  const save = async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const r = tempReferenceFromInput({ deviceId, atS: parseLocalDateTime(whenText, nowS), caseText, method, note, nowS });
+    if ('error' in r) { setMsg({ text: r.error, bad: true }); return; }
+    // ⚠️ ASK BEFORE REPLACING. The same (device, moment) replaces the stored
+    // reading; read what is on record now (not this card's possibly stale
+    // copy) and confirm a correction before overwriting a hand-taken reading.
+    let onRecord: DB.TempReference[];
+    try { onRecord = await DB.listTempReferences(r.ok.device_id); } catch (e: any) {
+      setMsg({ text: `Could not check the readings on record: ${e?.message ?? e}`, bad: true }); return;
+    }
+    const prior = sameMomentReference(onRecord, r.ok);
+    if (prior) {
+      const p = replaceReferencePrompt(prior, r.ok);
+      Alert.alert(p.title, p.message, [
+        { text: 'Cancel', style: 'cancel', onPress: () => setMsg({ text: 'Not saved: the reading on record is unchanged.', bad: true }) },
+        { text: 'Replace', style: 'destructive', onPress: () => { void write(r.ok); } },
+      ]);
+      return;
+    }
+    await write(r.ok);
   };
 
   const recent = (refs ?? []).slice(-5).reverse();
@@ -1207,7 +1242,7 @@ function TempReferenceCard({ deviceId, refs, check, onChanged }: {
         <KeyValue k="Readings on record" v={refs == null ? 'reading…' : String(refs.length)} />
         {recent.map((r) => (
           <Caption key={r.epoch_s}>
-            {fmtLocalDateTime(r.epoch_s)} · {r.case_c} °C{r.method ? ` · ${r.method}` : ''}{r.note ? ` · ${r.note}` : ''}
+            {fmtLocalDateTimeExact(r.epoch_s)} · {r.case_c} °C{r.method ? ` · ${r.method}` : ''}{r.note ? ` · ${r.note}` : ''}
           </Caption>
         ))}
         {check ? (

@@ -66,6 +66,26 @@ export function fmtLocalDateTime(epochS: number): string {
 }
 
 /**
+ * fmtLocalDateTime, with ":SS" when the moment is not on a whole minute (a
+ * reading entered as "now"), so two readings a few seconds apart do not print
+ * as the same time.
+ */
+export function fmtLocalDateTimeExact(epochS: number): string {
+  const s = Math.floor(epochS) % 60;
+  return s === 0 ? fmtLocalDateTime(epochS) : `${fmtLocalDateTime(epochS)}:${pad(new Date(epochS * 1000).getSeconds())}`;
+}
+
+/** The same moment in UTC, "YYYY-MM-DD HH:MMZ". */
+export function fmtUtcDateTime(epochS: number): string {
+  return new Date(epochS * 1000).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
+}
+
+/** Local time with its UTC equivalent beside it: "2026-10-17 21:50 local (2026-10-18 02:50Z)". */
+export function fmtLocalAndUtc(epochS: number): string {
+  return `${fmtLocalDateTime(epochS)} local (${fmtUtcDateTime(epochS)})`;
+}
+
+/**
  * "YYYY-MM-DD HH:MM" (or "YYYY-MM-DDTHH:MM", optional ":SS") in the phone's
  * local time zone, to epoch seconds; "now" is `nowS`. null for anything else,
  * including an impossible date (2026-02-30 is refused, not rolled into March).
@@ -114,13 +134,53 @@ function shuntText(cfg: Pick<DeviceConfig, 'shuntMicroOhm'>): { uOhm: number; re
 }
 
 /**
+ * The firmware's own "usable temperature" range for the zero correction
+ * (B3.6 ZeroTemp: finite and -45..130 degC). Outside it, or NaN (0.33+ sends a
+ * stuck reading as NaN, which telemetry decodes as null), the board HOLDS.
+ */
+export const BOARD_TEMP_USABLE_MIN_C = -45;
+export const BOARD_TEMP_USABLE_MAX_C = 130;
+
+/** What the zero-hold row needs: the board's own criterion, and the app's verdict to date it. */
+export interface ZeroHoldInput {
+  /** The board side: has a telemetry frame arrived, its temperature, and the board's TEMP_STUCK flag. */
+  board: { telemetrySeen: boolean; tempC: number | null | undefined; tempStuck: boolean | null | undefined };
+  /** Has the app judged the temperature yet (annotations read and the live gate run)? */
+  tempJudged: boolean;
+  /** The app's verdict: the temperature is a measurement now. */
+  tempValidNow: boolean;
+  /** When the app's verdict turned invalid (dates the hold), or null. */
+  invalidSinceS: number | null;
+  nowS: number;
+}
+
+/**
+ * Is the board holding its zero now, by the FIRMWARE's rule? true = holding
+ * (stuck flag, or a live temperature that is NaN or outside -45..130), false
+ * = correcting with a usable reading, null = not known (no telemetry yet).
+ */
+export function boardHoldsZero(b: ZeroHoldInput['board']): boolean | null {
+  if (b.tempStuck === true) return true;
+  if (!b.telemetrySeen) return null;
+  return !(finite(b.tempC) && b.tempC >= BOARD_TEMP_USABLE_MIN_C && b.tempC <= BOARD_TEMP_USABLE_MAX_C);
+}
+
+/**
  * What the board is doing with its zero while the temperature is unusable.
  *
  * Firmware 0.34 (B3.6) corrects its stored zero by itc x (T - T0) while the
- * temperature is usable and HOLDS the last corrected zero while it is not,
- * with no time limit (the only long run in the real data, 733a's freeze from
- * 10-18, lasted 55.4 h). Whether to bound the hold is a product call for
- * Chris; this only DISPLAYS its age.
+ * temperature is usable (finite, -45..130 degC) and HOLDS the last corrected
+ * zero while it is not, with no time limit (the only long run in the real
+ * data, 733a's freeze from 10-18, lasted 55.4 h). Whether to bound the hold
+ * is a product call for Chris; this only DISPLAYS it.
+ *
+ * ⚠️ "HOLDING" IS DECIDED BY THE BOARD'S RULE, NOT THE APP'S VERDICT (B4.3
+ * review). The app judges a temperature invalid in cases where the board
+ * still corrects with it - a frozen pre-0.33 sensor that keeps reporting a
+ * finite value, a BOOT_BURST window - and those read "correcting with a
+ * temperature this app judges not a measurement". While the app has not
+ * judged the temperature and the board is correcting, there is no row; with
+ * no telemetry yet, there is no row.
  *
  * ⚠️ THE AGE IS THE APP'S INFERENCE, NOT THE BOARD'S COUNTER. The board's own
  * held-seconds figure is console-only (`cal` over serial); the app knows when
@@ -129,7 +189,7 @@ function shuntText(cfg: Pick<DeviceConfig, 'shuntMicroOhm'>): { uOhm: number; re
  */
 export function zeroHoldLine(
   cfg: Pick<DeviceConfig, 'itcCountsPerC' | 'zeroed' | 'zeroTempC'> | null,
-  x: { tempValidNow: boolean; invalidSinceS: number | null; nowS: number },
+  x: ZeroHoldInput,
 ): DiagRow | null {
   if (!cfg) return null;
   const k = 'Zero hold';
@@ -143,16 +203,31 @@ export function zeroHoldLine(
       tone: null,
     };
   }
-  if (x.tempValidNow) return { k, v: 'not holding: the board temperature is a measurement, so the zero follows it', tone: null };
-  const since = finite(x.invalidSinceS) && x.invalidSinceS <= x.nowS
-    ? `for about ${fmtAge(x.nowS - x.invalidSinceS)} (since ${new Date(x.invalidSinceS * 1000).toISOString().slice(0, 16)}Z)`
+  const holds = boardHoldsZero(x.board);
+  if (holds == null) return null;
+  const dated = x.tempJudged && !x.tempValidNow && finite(x.invalidSinceS) && x.invalidSinceS <= x.nowS;
+  const since = dated
+    ? `for about ${fmtAge(x.nowS - (x.invalidSinceS as number))} (since ${new Date((x.invalidSinceS as number) * 1000).toISOString().slice(0, 16)}Z)`
     : 'since an unknown time';
+  if (holds) {
+    return {
+      k,
+      v: `holding the last temperature-corrected zero ${since}: the board's temperature is not usable `
+        + `(${x.board.tempStuck === true ? 'its sensor is flagged stuck' : 'no reading in its -45..130 °C range'}). `
+        + 'The firmware sets no time limit on the hold; the longer it runs, the less the held zero can be trusted. '
+        + (dated ? 'The age is worked out by this app from when the temperature stopped being valid; ' : 'This app cannot date it; ')
+        + 'the board prints its own count with the serial `cal` command.',
+      tone: 'watch',
+    };
+  }
+  if (!x.tempJudged) return null;
+  if (x.tempValidNow) return { k, v: 'not holding: the board temperature is a measurement, so the zero follows it', tone: null };
+  const reading = finite(x.board.tempC) ? `its reading of ${x.board.tempC.toFixed(1)} °C` : 'its reading';
   return {
     k,
-    v: `holding the last temperature-corrected zero ${since}, while the board temperature is not a measurement. `
-      + 'The firmware sets no time limit on the hold; the longer it runs, the less the held zero can be trusted. '
-      + 'The age is worked out by this app from when the temperature stopped being valid; the board prints its own '
-      + 'count with the serial `cal` command.',
+    v: `not holding: the board is correcting its zero with ${reading}, a temperature this app judges not a measurement`
+      + `${dated ? ` ${since}` : ''} (for example a frozen sensor that still reports a value, or a start-up burst). `
+      + 'The zero follows that reading, so it may be off by the coefficient times the error in it.',
     tone: 'watch',
   };
 }
@@ -172,10 +247,7 @@ export function zeroHoldLine(
  * null (decodeConfig), and "shunt not verified" would be a claim about a
  * board that said nothing; those rows read "not reported".
  */
-export function calibrationRows(
-  cfg: DeviceConfig,
-  x: { tempValidNow: boolean; invalidSinceS: number | null; nowS: number },
-): DiagRow[] {
+export function calibrationRows(cfg: DeviceConfig, x: ZeroHoldInput): DiagRow[] {
   const rows: DiagRow[] = [];
   const { uOhm, reported } = shuntText(cfg);
   const itc = cfg.itcCountsPerC;
@@ -555,7 +627,10 @@ export const SETUP_LIST_KINDS: readonly DqKind[] = ['GROUND_TEST', 'INSTALL_CHAN
 
 /** One line for a recorded setup change. */
 export function setupChangeText(a: DqAnnotation): string {
-  const when = (s: number) => new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
+  // ⚠️ THE SAME ZONE AS THE ENTRY FIELDS, WITH UTC BESIDE IT (B4.3 review).
+  // Times are typed in the phone's local time; a list printed only in Z
+  // invited typing a UTC time into a local field (5 h off in CDT).
+  const when = fmtLocalAndUtc;
   const setup = typeof a.params?.setup === 'string' ? a.params.setup : null;
   const label = setup === 'other' ? 'Other'
     : a.kind === 'GROUND_TEST' ? 'Ground test'
@@ -605,3 +680,28 @@ export function tempReferenceFromInput(x: {
   return { ok: { device_id: x.deviceId, epoch_s: Math.floor(x.atS), case_c: c, method: x.method || null, note: note || null } };
 }
 
+/** A reference reading as the card sees it (src/db TempReference, structurally). */
+export interface TempRefLike { device_id: string; epoch_s: number; case_c: number; method?: string | null; note?: string | null }
+
+/**
+ * The reading already on record at exactly this moment for this device, or
+ * null. temp_references is keyed (device_id, epoch_s) and a second write to
+ * the same moment REPLACES the first (src/db insertTempReference: that is how
+ * a correction works), so the card must ask before doing it: a hand-taken
+ * reading cannot be taken again.
+ */
+export function sameMomentReference<T extends TempRefLike>(
+  existing: readonly T[], candidate: { device_id: string; epoch_s: number },
+): T | null {
+  return existing.find((r) => r.device_id === candidate.device_id && r.epoch_s === candidate.epoch_s) ?? null;
+}
+
+/** The confirmation shown before a reference reading replaces one at the same moment. */
+export function replaceReferencePrompt(prior: TempRefLike, next: { case_c: number }): { title: string; message: string } {
+  return {
+    title: `Replace ${prior.case_c} °C at ${fmtLocalDateTimeExact(prior.epoch_s)}?`,
+    message: `A reading of ${prior.case_c} °C is already on record at ${fmtLocalDateTimeExact(prior.epoch_s)}. `
+      + `Saving ${next.case_c} °C at that moment replaces it, here and in the cloud on the next sync. `
+      + 'If this is a second reading, not a correction, cancel and enter its own time (or "now").',
+  };
+}

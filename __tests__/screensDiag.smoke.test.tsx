@@ -68,7 +68,7 @@ import * as DB from '../src/db';
 import { Command, OcvMethod, TFlag } from '../src/device/contract';
 import { FIX, fixtureStore, fixtureTransport, resetFixture, seedDatabase } from '../test-utils/storeFixture';
 import { fakeConfig } from '../test-utils/fakeTransport';
-import { ZERO_REFUSAL_HEAD } from '../src/domain/diagnosticsView';
+import { ZERO_REFUSAL_HEAD, fmtLocalDateTimeExact, parseLocalDateTime } from '../src/domain/diagnosticsView';
 
 const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
 
@@ -204,7 +204,7 @@ describe('Diagnostics (B4.3)', () => {
       expect(t).not.toContain('Zero forced');
     });
 
-    test('0.34, everything set: itc in mA/°C at the shunt, verified, forced, self measured, holding under a freeze', async () => {
+    test('0.34, everything set: itc in mA/°C at the shunt, verified, forced, self measured; correcting, not holding, under an app-judged freeze', async () => {
       const tr = fixtureTransport({ firmware: '0.34.0' });
       tr.config = fakeConfig({
         ratedCca: FIX.ratedCca, itcCountsPerC: 77, zeroed: true, zeroTempC: 25, shuntVerified: true, zeroForced: true,
@@ -219,11 +219,34 @@ describe('Diagnostics (B4.3)', () => {
         expect(t).toContain('verified against a reference meter');
         expect(t).toContain('Zero forced yes');
         expect(t).toContain('measured and subtracted');
-        expect(t).toContain('holding the last temperature-corrected zero');
-        expect(t).toContain('sets no time limit');
+        // B4.3 review: the board still reports a finite 19.5 °C, so by the FIRMWARE's rule it corrects with it;
+        // the app's frozen verdict is said, not passed off as a hold.
+        expect(t).toContain('Zero hold not holding: the board is correcting its zero with its reading of 19.5 °C, a temperature this app judges not a measurement');
+        expect(t).not.toContain('holding the last temperature-corrected zero');
       } finally {
         await DB.retractAnnotation(frozen.id);
       }
+    });
+
+    test('0.34, itc applied, the board flags its sensor stuck: holding, with no time limit (review)', async () => {
+      const tr = fixtureTransport({ firmware: '0.34.0' });
+      tr.config = fakeConfig({ ratedCca: FIX.ratedCca, itcCountsPerC: 77, zeroed: true, zeroTempC: 25 });
+      tr.rawState = { ...tr.rawState!, tempStuck: true } as any;
+      fixtureStore.setState({ transport: tr });
+      const Screen = D();
+      const t = (await render(<Screen />)).text();
+      expect(t).toContain('Zero hold holding the last temperature-corrected zero');
+      expect(t).toContain('its sensor is flagged stuck');
+      expect(t).toContain('sets no time limit');
+    });
+
+    test('0.34, itc applied, temperature valid: not holding (review control)', async () => {
+      const tr = fixtureTransport({ firmware: '0.34.0' });
+      tr.config = fakeConfig({ ratedCca: FIX.ratedCca, itcCountsPerC: 77, zeroed: true, zeroTempC: 25 });
+      fixtureStore.setState({ transport: tr });
+      const Screen = D();
+      const t = (await render(<Screen />)).text();
+      expect(t).toContain('Zero hold not holding: the board temperature is a measurement, so the zero follows it');
     });
   });
 
@@ -373,6 +396,112 @@ describe('Diagnostics (B4.3)', () => {
     expect(text()).toContain('Not yet enough to judge the estimate');
   });
 
+  test('TEM-9 (review block): two saves without editing When are two readings at their own times', async () => {
+    const t0 = Date.now();
+    try {
+      const before = (await DB.listTempReferences(FIX.deviceId)).length;
+      const Screen = D();
+      const { tree, text } = await render(<Screen />);
+      // The field defaults to "now", not the time the screen was opened.
+      const when = () => tree.root.findAll((n) => n.props?.testID === 'ref-when' && typeof n.props?.onChangeText === 'function')[0].props.value;
+      expect(when()).toBe('now');
+      const firstS = Math.floor(Date.now() / 1000);
+      await type(tree, 'ref-case', '18.5');
+      await press(tree, 'Save reference reading');
+      expect(when()).toBe('now');
+      // An hour and five minutes later, the screen still open (procedure P8).
+      jest.setSystemTime(t0 + 65 * 60 * 1000);
+      const secondS = Math.floor(Date.now() / 1000);
+      await type(tree, 'ref-case', '27');
+      await press(tree, 'Save reference reading');
+      expect(alertSpy).not.toHaveBeenCalled();
+      const refs = await DB.listTempReferences(FIX.deviceId);
+      expect(refs).toHaveLength(before + 2);
+      expect(refs.find((r) => r.epoch_s === firstS)?.case_c).toBe(18.5);
+      expect(refs.find((r) => r.epoch_s === secondS)?.case_c).toBe(27);
+      expect(secondS - firstS).toBe(65 * 60);
+      expect(text()).toContain(`Saved 27 °C at ${fmtLocalDateTimeExact(secondS)}`);
+    } finally { jest.setSystemTime(t0); }
+  });
+
+  test('TEM-9 (review block): a reading at a moment already on record asks before replacing it', async () => {
+    const Screen = D();
+    const { tree, text } = await render(<Screen />);
+    await type(tree, 'ref-when', '2026-10-20 09:15');
+    await type(tree, 'ref-case', '18.5');
+    await press(tree, 'Save reference reading');
+    expect(alertSpy).not.toHaveBeenCalled();
+    const atS = parseLocalDateTime('2026-10-20 09:15', 0)!;
+    const n = (await DB.listTempReferences(FIX.deviceId)).length;
+
+    // The same minute again: nothing is written until the person confirms.
+    await type(tree, 'ref-when', '2026-10-20 09:15');
+    await type(tree, 'ref-case', '21');
+    await press(tree, 'Save reference reading');
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    expect(alertSpy.mock.calls[0][0]).toBe(`Replace 18.5 °C at ${fmtLocalDateTimeExact(atS)}?`);
+    let rows = await DB.listTempReferences(FIX.deviceId);
+    expect(rows.find((r) => r.epoch_s === atS)?.case_c).toBe(18.5);
+    const buttons = alertSpy.mock.calls[0][2] as { text: string; onPress?: () => void }[];
+    await act(async () => { buttons.find((b) => b.text === 'Cancel')!.onPress!(); });
+    await settle();
+    expect(text()).toContain('Not saved: the reading on record is unchanged.');
+    rows = await DB.listTempReferences(FIX.deviceId);
+    expect(rows).toHaveLength(n);
+    expect(rows.find((r) => r.epoch_s === atS)?.case_c).toBe(18.5);
+
+    // Confirmed as a correction: replaced, still one row at that moment.
+    await type(tree, 'ref-when', '2026-10-20 09:15');
+    await type(tree, 'ref-case', '21');
+    await press(tree, 'Save reference reading');
+    const again = alertSpy.mock.calls[1][2] as { text: string; onPress?: () => void }[];
+    await act(async () => { again.find((b) => b.text === 'Replace')!.onPress!(); });
+    await settle();
+    rows = await DB.listTempReferences(FIX.deviceId);
+    expect(rows).toHaveLength(n);
+    expect(rows.find((r) => r.epoch_s === atS)?.case_c).toBe(21);
+  });
+
+  describe('TEM-9: the paired check, rendered (review)', () => {
+    const BT = require('../src/domain/batteryTemp') as typeof import('../src/domain/batteryTemp');
+    const pair = (i: number, settled: boolean) => ({
+      atS: 1_792_500_000 + i * 3600, caseC: 20 + i * 0.1, lagC: 20.5 + i * 0.1, boardC: 23, settled, method: 'ir-thermometer',
+    });
+    // The check runs only when a reading is on record: one at a fixed moment (a re-save is a no-op correction).
+    beforeEach(async () => {
+      await DB.insertTempReference({ device_id: FIX.deviceId, epoch_s: 1_792_400_000, case_c: 20, method: 'thermocouple', note: null });
+    });
+    test('pairs, refusals, RMS, bias, board RMS and the classes; not yet enough to judge', async () => {
+      const spy = jest.spyOn(BT, 'checkAgainstReferences').mockReturnValue({
+        pairs: [pair(0, false), pair(1, true), pair(2, true)], refused: { 'no-history': 2 } as any,
+        rmsC: 1.234, biasC: -0.46, boardRmsC: 3.04, hotRestarts: 1, settled: 2, meetsD50Bar: false,
+      });
+      try {
+        const Screen = D();
+        const { text } = await render(<Screen />);
+        expect(spy.mock.calls.at(-1)![3]).toEqual({ deviceId: FIX.deviceId });
+        // textOf joins a Text's children with a space; the screen renders them adjacent.
+        expect(text().replace(/ ,/g, ',')).toContain(
+          `${BT.LAG_TEMP_LABEL}, against these readings: 3 paired, 2 with no estimate at that moment · RMS error 1.2 °C (bias -0.5 °C) · the board itself 3.0 °C · 1 hot restarts, 2 settled.`);
+        expect(text()).toContain('Not yet enough to judge the estimate');
+        expect(text()).not.toContain('Meets the check');
+      } finally { spy.mockRestore(); }
+    });
+    test('meeting the D50 bar is said, and is display only', async () => {
+      const pairs = Array.from({ length: 22 }, (_, i) => pair(i, i % 2 === 0));
+      const spy = jest.spyOn(BT, 'checkAgainstReferences').mockReturnValue({
+        pairs, refused: {}, rmsC: 1.8, biasC: 0.3, boardRmsC: 4.1, hotRestarts: 11, settled: 11, meetsD50Bar: true,
+      });
+      try {
+        const Screen = D();
+        const { text } = await render(<Screen />);
+        expect(text().replace(/ ,/g, ',')).toContain('against these readings: 22 paired · RMS error 1.8 °C (bias 0.3 °C) · the board itself 4.1 °C · 11 hot restarts, 11 settled.');
+        expect(text()).toContain(`Meets the check (${BT.PROBE_MIN_PAIRS}+ readings, RMS under ${BT.PROBE_MAX_RMS_C} °C, ${BT.PROBE_MIN_EACH_CLASS}+ of each kind). Display only`);
+        expect(text()).not.toContain('Not yet enough to judge');
+      } finally { spy.mockRestore(); }
+    });
+  });
+
   test('B3.4 hand-off: the temperature verdict resets on a device change and is re-judged when a sync ends', async () => {
     const TH = require('../src/lib/tempHealth') as typeof import('../src/lib/tempHealth');
     const spy = jest.spyOn(TH, 'liveTempGate');
@@ -432,6 +561,31 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     expect(b?.rated_cca).toBe(800);
     expect(b?.rated_cca_source).toBe('catalog-midpoint');
     expect(b?.rating_standard).toBe('EN');
+  });
+
+  test('picking 24F then 94R stores 94R\'s own midpoint, not 24F\'s (review)', async () => {
+    setParams({ deviceId: FIX.deviceId, vehicleId: FIX.vehicleId, replace: '1' });
+    const C = require('../src/app/commission').default;
+    const { tree, text } = await render(<C />);
+    const pick = async (q: string) => {
+      const search = tree.root.findAll((n) => n.props?.placeholder === 'Search group size or car make' && typeof n.props?.onChangeText === 'function')[0];
+      await act(async () => { search.props.onChangeText(q); });
+      await settle();
+      const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function' && textOf(n.children).includes(q))[0];
+      await act(async () => { row.props.onPress(); });
+      await settle();
+    };
+    await pick('24F');
+    await pick('94R');
+    await press(tree, 'Next');
+    const field = tree.root.findAll((n) => n.props?.placeholder === '650' && typeof n.props?.onChangeText === 'function')[0];
+    expect(field.props.value).toBe('800');
+    expect(text()).toContain("The middle of group 94R's typical 750–850 CCA");
+    await press(tree, 'Finish setup');
+    const b = await DB.currentBattery(FIX.vehicleId);
+    expect(b?.rated_cca).toBe(800);
+    expect(b?.rated_cca_source).toBe('catalog-midpoint');
+    expect(b?.group_size).toBe('94R');
   });
 
   test('a typed rating marked as read off the label stores label', async () => {

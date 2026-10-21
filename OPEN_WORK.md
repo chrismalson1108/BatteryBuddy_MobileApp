@@ -157,9 +157,12 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   limit.** With itc applied, 0.34 holds the last temperature-corrected zero
   for as long as the temperature is unusable (733a's real freeze: 55.4 h).
   B4.3 only DISPLAYS it: Diagnostics' "Zero hold" row says "holding ... for
-  about N (since T)", with the age worked out by the app from when the
-  temperature stopped being a measurement (the board's own held-seconds count
-  is console-only, `cal`). Options: bound the hold and fall back to the stamp,
+  about N (since T)" when the board itself holds (its TEMP_STUCK flag, or a
+  live reading that is NaN or outside -45..130 °C - the firmware's rule),
+  with the age worked out by the app from when the temperature stopped being
+  a measurement (the board's own held-seconds count is console-only, `cal`).
+  When the app judges the reading invalid but the board still corrects with
+  it, the row says so instead of claiming a hold. Options: bound the hold and fall back to the stamp,
   or report "holding" on the wire (Config byte 28 bits 6-7, the last spare
   bits). No firmware behaviour was changed. No board has itc applied yet.
 - **B3.2 (or the integrator): Diagnostics reads `SocState.count`
@@ -168,6 +171,12 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   PhoneCount names). "App SoC", "App count anchor" and the phone-count clocks
   show "—" until a state carries an anchored count, so on this branch (no
   B3.2) they are always "—". If B3.2 renames a field, update CountLike.
+  **After the B3.2 merge, render "App SoC" through B3.2's
+  phoneCountQualified** (its tier, and "—" with the reason when it withholds:
+  an anchor with no measured temperature, a band beyond Rough), as the Device
+  SoH row is labelled. Until then an anchored, gap-checked count prints a
+  bare number the Charge figure may refuse (no looser than the legacy
+  liveSoc.soc it replaced).
 - **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
   0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
   SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not

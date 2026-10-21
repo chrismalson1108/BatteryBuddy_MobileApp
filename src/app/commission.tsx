@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View, Text, TextInput, Pressable, Alert, KeyboardAvoidingView, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
@@ -9,7 +9,7 @@ import { useApp } from '../state/store';
 import { commissionDeviceId } from '../domain/transport';
 import { CHEMISTRY_LABEL, Chemistry, type DeviceConfig } from '../device/contract';
 import {
-  ccaForSave, ccaSourceText, dateCodeToEpoch, fillCca, findGroup, groupDefaults, relabelTyped, searchGroups, typedCca,
+  ccaForSave, ccaSourceText, dateCodeToEpoch, fillCca, findGroup, groupCca, groupDefaults, relabelTyped, searchGroups, typedCca,
   RATING_STANDARD_CHOICES, type BarcodeReading, type CcaField, type CcaSource, type GroupSpec, type RatingStandard,
 } from '../domain/batteryCatalog';
 import { awaitScan, cancelScan } from '../lib/scanBus';
@@ -158,7 +158,11 @@ export default function CommissionScreen() {
           // something the barcode itself encoded - a remembered value is weaker
           // evidence than one printed on the label.
           if (known.rated_cca && !r.cca) {
-            const src: CcaSource = known.rated_cca_source ?? 'user';
+            // ⚠️ AN UNRECORDED SOURCE STAYS UNRECORDED (B4.3 review). A battery
+            // saved before the column existed may have had its CCA filled from
+            // a group midpoint; calling it 'user' would claim it was typed, and
+            // editing the same battery directly keeps NULL - the two must agree.
+            const src: CcaSource | null = known.rated_cca_source ?? null;
             setCcaField((f) => fillCca(f, known!.rated_cca, src));
           }
           if (known.rated_ah) setAh((a) => a || String(known!.rated_ah));
@@ -210,10 +214,16 @@ export default function CommissionScreen() {
     router.push('/scan');
   };
 
+  // The Ah text a group default last put in the field: a later group pick
+  // replaces it (another group's midpoint is not evidence), anything typed stays.
+  const groupAh = useRef<string | null>(null);
   const applyGroup = (g: GroupSpec) => {
     const d = groupDefaults(g);
-    setCcaField((f) => fillCca(f, d.ratedCca, d.ratedCcaSource));
-    setAh((a) => a || String(d.ratedAh));
+    setCcaField((f) => groupCca(f, g));
+    const prev = groupAh.current;
+    const next = String(d.ratedAh);
+    setAh((a) => (!a || a === prev ? next : a));
+    groupAh.current = next;
   };
 
   const results = useMemo(() => searchGroups(groupQuery).slice(0, 8), [groupQuery]);

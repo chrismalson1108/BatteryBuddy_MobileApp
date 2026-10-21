@@ -16,6 +16,7 @@ import {
 import {
   ampsPerCount, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, itcMilliampsPerC, ocvTierText,
   parseLocalDateTime, rinJumpLine, setupChangeAnnotation, tempReferenceFromInput, zeroHoldLine, zeroRefusal,
+  boardHoldsZero, fmtLocalAndUtc, fmtLocalDateTimeExact, replaceReferencePrompt, sameMomentReference, setupChangeText,
   SETUP_KINDS, ZERO_REFUSAL_HEAD, type ZeroGateInput,
 } from '../src/domain/diagnosticsView';
 import { TIER_ORDER } from '../src/domain/qualifier';
@@ -48,7 +49,10 @@ describe('TEM-7: the itc display converts counts at the reported shunt', () => {
 });
 
 describe('TEM-7: calibration rows, in all three states', () => {
-  const at = { tempValidNow: true, invalidSinceS: null, nowS: 1_792_600_000 };
+  const at = {
+    board: { telemetrySeen: true, tempC: 21.5, tempStuck: false }, tempJudged: true,
+    tempValidNow: true, invalidSinceS: null, nowS: 1_792_600_000,
+  };
   const text = (cfg: DeviceConfig, x = at) => calibrationRows(cfg, x).map((r) => `${r.k}: ${r.v}`).join('\n');
 
   test('before 0.34 nothing is claimed: every provenance field reads "not reported"', () => {
@@ -108,19 +112,56 @@ describe('TEM-7: calibration rows, in all three states', () => {
 
 describe('TEM-7: the zero hold shows its age honestly', () => {
   const applied = fakeConfig({ itcCountsPerC: 77, zeroed: true, zeroTempC: 25 });
+  // 0.33+ withholds a stuck reading as NaN (telemetry null) and sets TEMP_STUCK.
+  const stuck = { telemetrySeen: true, tempC: null, tempStuck: true };
+  const live = (tempC: number | null) => ({ telemetrySeen: true, tempC, tempStuck: false });
   test('holding while the temperature is invalid, with the age the app worked out', () => {
     // 733a's freeze: board TEMP_FROZEN from 1792321696; 55.4 h of it is about 2.3 d.
-    const r = zeroHoldLine(applied, { tempValidNow: false, invalidSinceS: 1_792_321_696, nowS: 1_792_321_696 + 55.4 * 3600 })!;
+    const r = zeroHoldLine(applied, {
+      board: stuck, tempJudged: true, tempValidNow: false, invalidSinceS: 1_792_321_696, nowS: 1_792_321_696 + 55.4 * 3600,
+    })!;
     expect(r.v).toContain('holding the last temperature-corrected zero for about 2.3 d');
     expect(r.v).toContain('sets no time limit');
     expect(r.v).toContain('worked out by this app');
     expect(r.tone).toBe('watch');
   });
   test('an unknown start says so, never a number', () => {
-    expect(zeroHoldLine(applied, { tempValidNow: false, invalidSinceS: null, nowS: 1 })!.v).toContain('since an unknown time');
+    expect(zeroHoldLine(applied, { board: stuck, tempJudged: true, tempValidNow: false, invalidSinceS: null, nowS: 1 })!.v)
+      .toContain('since an unknown time');
   });
-  test('no config, no row', () => {
-    expect(zeroHoldLine(null, { tempValidNow: true, invalidSinceS: null, nowS: 1 })).toBeNull();
+  test('no config, no row; no telemetry yet, no row', () => {
+    expect(zeroHoldLine(null, { board: live(21), tempJudged: true, tempValidNow: true, invalidSinceS: null, nowS: 1 })).toBeNull();
+    expect(zeroHoldLine(applied, {
+      board: { telemetrySeen: false, tempC: null, tempStuck: false }, tempJudged: true, tempValidNow: false, invalidSinceS: 1, nowS: 10,
+    })).toBeNull();
+  });
+
+  // B4.3 review: "holding" is the FIRMWARE's rule (B3.6: finite and -45..130 °C), not the app's verdict.
+  test('(a) while the app has not judged the temperature: no row if the board is correcting; holding (undated) if it is not', () => {
+    expect(zeroHoldLine(applied, { board: live(21), tempJudged: false, tempValidNow: false, invalidSinceS: null, nowS: 10 })).toBeNull();
+    const h = zeroHoldLine(applied, { board: stuck, tempJudged: false, tempValidNow: false, invalidSinceS: 5, nowS: 10 })!;
+    expect(h.v).toContain('holding the last temperature-corrected zero since an unknown time');
+    expect(h.v).toContain('cannot date it');
+  });
+  test('(b) the app judges the reading invalid (a pre-0.33 frozen sensor, a BOOT_BURST) but the board corrects with it', () => {
+    const r = zeroHoldLine(applied, { board: live(19.625), tempJudged: true, tempValidNow: false, invalidSinceS: 1_792_321_696, nowS: 1_792_321_696 + 3600 })!;
+    expect(r.v).toMatch(/^not holding: the board is correcting its zero with its reading of 19\.6 °C, a temperature this app judges not a measurement for about 1\.0 h \(since /);
+    expect(r.v).not.toContain('holding the last');
+    expect(r.tone).toBe('watch');
+  });
+  test('(d) a live frame with no temperature is a hold even while the log still looks valid', () => {
+    const r = zeroHoldLine(applied, { board: live(null), tempJudged: true, tempValidNow: true, invalidSinceS: null, nowS: 10 })!;
+    expect(r.v).toContain('holding the last temperature-corrected zero since an unknown time');
+    expect(r.v).toContain('no reading in its -45..130 °C range');
+  });
+  test('the firmware range: -45 and 130 correct, -45.5 and 130.5 hold', () => {
+    const v = (t: number) => zeroHoldLine(applied, { board: live(t), tempJudged: true, tempValidNow: true, invalidSinceS: null, nowS: 10 })!.v;
+    expect(v(-45)).toMatch(/^not holding/);
+    expect(v(130)).toMatch(/^not holding/);
+    expect(v(-45.5)).toMatch(/^holding/);
+    expect(v(130.5)).toMatch(/^holding/);
+    expect(boardHoldsZero({ telemetrySeen: false, tempC: 20, tempStuck: true })).toBe(true);
+    expect(boardHoldsZero({ telemetrySeen: false, tempC: 20, tempStuck: false })).toBeNull();
   });
 });
 
@@ -349,5 +390,41 @@ describe('TEM-9: reference readings', () => {
     ['future', { atS: NOW + 3600 }], ['no time', { atS: null }], ['no device', { deviceId: null }],
   ] as const)('%s is refused', (_n, over) => {
     expect(tempReferenceFromInput({ ...base, ...over } as any)).toHaveProperty('error');
+  });
+});
+
+describe('TEM-9: a second reading at the same moment is a correction, and is asked for (B4.3 review)', () => {
+  const NOW = 1_792_600_000;
+  const refs = [
+    { device_id: A, epoch_s: NOW - 3600, case_c: 18.5, method: 'ir-thermometer', note: null },
+    { device_id: 'other', epoch_s: NOW, case_c: 30, method: null, note: null },
+  ];
+  test('only the same device at the same second collides', () => {
+    expect(sameMomentReference(refs, { device_id: A, epoch_s: NOW - 3600 })).toBe(refs[0]);
+    expect(sameMomentReference(refs, { device_id: A, epoch_s: NOW - 3599 })).toBeNull();
+    expect(sameMomentReference(refs, { device_id: A, epoch_s: NOW })).toBeNull();
+    expect(sameMomentReference([], { device_id: A, epoch_s: NOW })).toBeNull();
+  });
+  test('the prompt names the value on record and the one replacing it', () => {
+    const p = replaceReferencePrompt(refs[0], { case_c: 27 });
+    expect(p.title).toBe(`Replace 18.5 °C at ${fmtLocalDateTimeExact(NOW - 3600)}?`);
+    expect(p.message).toContain('Saving 27 °C at that moment replaces it');
+    expect(p.message).toContain('enter its own time');
+  });
+  test('a moment off the whole minute prints its seconds; on the minute it does not', () => {
+    expect(fmtLocalDateTimeExact(NOW)).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+    expect(fmtLocalDateTimeExact(NOW - (NOW % 60))).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+  });
+});
+
+describe('TEM-1: a setup change is listed in the entry zone, with UTC beside it (B4.3 review)', () => {
+  test('the plan\'s ground-test start reads as local time with its Z equivalent', () => {
+    const fromS = Date.UTC(2026, 9, 18, 2, 50) / 1000;
+    expect(fmtLocalAndUtc(fromS)).toContain('local (2026-10-18 02:50Z)');
+    const line = setupChangeText({
+      id: `${A}:GROUND_TEST:${fromS}`, device_id: A, kind: 'GROUND_TEST', from_s: fromS, to_s: fromS + 3600,
+      source: 'owner', detector: null, detector_version: 1, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
+    });
+    expect(line).toContain(`${fmtLocalAndUtc(fromS)} to ${fmtLocalAndUtc(fromS + 3600)}`);
   });
 });

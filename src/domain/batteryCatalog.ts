@@ -121,9 +121,25 @@ export function typedCca(text: string, fromLabel: boolean): CcaField {
  * somebody typed beats a remembered one, which beats a listing or a
  * catalogue midpoint), recording where the value came from.
  */
-export function fillCca(f: CcaField, value: number | null | undefined, source: CcaSource): CcaField {
+export function fillCca(f: CcaField, value: number | null | undefined, source: CcaSource | null): CcaField {
   if (f.text.trim() || value == null || !Number.isFinite(value) || value <= 0) return f;
   return { text: String(value), source };
+}
+
+/**
+ * A group was picked (by hand or from a barcode): fill the CCA with its
+ * midpoint when the field is empty OR holds another group's midpoint.
+ *
+ * ⚠️ A PREVIOUS GROUP'S DEFAULT IS NOT EVIDENCE (B4.3 review). With fill-once,
+ * picking 24F then 94R kept 24F's 675 while the caption and the saved
+ * group_size named 94R, and health then widened by 94R's spread around a
+ * rating outside 94R's range. A typed, label, remembered (any other source,
+ * including unrecorded) or listing value still wins.
+ */
+export function groupCca(f: CcaField, g: GroupSpec): CcaField {
+  const d = groupDefaults(g);
+  if (f.source === 'catalog-midpoint') return { text: String(d.ratedCca), source: d.ratedCcaSource };
+  return fillCca(f, d.ratedCca, d.ratedCcaSource);
 }
 
 /** The "it is off the label" switch changed: a typed value follows it; a filled one keeps its source. */
@@ -151,13 +167,17 @@ export function ccaForSave(f: CcaField, group: GroupSpec | null): { rated_cca: n
 export function ccaSourceText(source: CcaSource | null, group: GroupSpec | null): string {
   switch (source) {
     case 'label': return 'From the label.';
-    case 'user': return 'Typed in. If it is the number printed on the battery, say so below.';
+    case 'user': return 'Typed in. If it is the number printed on the battery, say so above.';
+    // ⚠️ WITH NO GROUP THERE IS NO SPREAD TO WIDEN BY: bands.ts sohTerms makes
+    // the catalogue term unbounded, so health is withheld, not widened.
     case 'catalog-midpoint':
       return group
         ? `The middle of group ${group.group}'s typical ${group.ccaMin}–${group.ccaMax} CCA, not this battery's own rating: health gets a wider range until you type the label figure.`
-        : 'A group-size midpoint, not this battery\'s own rating: health gets a wider range until you type the label figure.';
+        : 'A group-size midpoint, not this battery\'s own rating, and no group is picked: health is not shown until you type the label figure.';
     case 'barcode-title':
-      return 'Read from the product listing\'s title, not the label: health gets a wider range until you type the label figure.';
+      return group
+        ? `Read from the product listing's title, not the label: health gets a wider range (group ${group.group}'s spread) until you type the label figure.`
+        : 'Read from the product listing\'s title, not the label, and no group is picked: health is not shown until you type the label figure or pick the group size.';
     default: return 'Where this rating came from was not recorded.';
   }
 }
