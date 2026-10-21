@@ -14,7 +14,7 @@ import * as path from 'path';
 import { CFlag, type CrankEvent } from '../src/device/contract';
 import { isAdmissibleCrankRecord } from '../src/domain/crankAdmission';
 import { canonicalSha, canonicalText, FILES, FORMATS } from '../test-support/backtest/sharedCanon';
-import { readManifest } from '../test-support/backtest/load';
+import { loadFixture, readManifest } from '../test-support/backtest/load';
 import { crankGate } from '../test-support/synth/vehicle';
 
 type Rec = { device: string; seq: number; iAtVminMa: number; vRestUv: number; vMinUv: number; verdict: string; flags: number };
@@ -54,6 +54,18 @@ describe('crankGateVectors.json', () => {
       expect([r.seq, r.verdict === 'charge-not-draw' ? r.iAtVminMa >= 50000 : Math.abs(r.iAtVminMa) < 50000 || r.vRestUv > 13e6])
         .toEqual([r.seq, true]);
     }
+  });
+
+  it('split at the provisional GROUND_TEST window (D20): 92 kept = 82 on the normal setup + 733a #85-94 inside it', () => {
+    // The gate judges a current (iAtVmin), so its counts are reported apart for the ground-test window
+    // [2026-10-18T02:50Z, 2026-10-20T05:00Z), a separate current setup. #79-84 (the rail) are inside it too.
+    const gtSeqs = new Set(loadFixture('441d644f733a_20260929_20261020').cranks.filter((c) => c.ctx.groundTest).map((c) => c.seq));
+    const inside = (r: Rec) => r.device === '733a' && gtSeqs.has(r.seq);
+    const kept = DOC.records.filter((r) => r.verdict === 'none');
+    expect(kept.filter(inside).map((r) => r.seq)).toEqual([85, 86, 87, 88, 89, 90, 91, 92, 93, 94]);
+    expect(kept.filter((r) => !inside(r)).length).toBe(82);
+    expect(DOC.records.filter((r) => r.verdict === 'charge-not-draw').every(inside)).toBe(true);
+    expect([...gtSeqs].sort((x, y) => x - y)).toEqual([79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94]);
   });
 
   it('the app keeps exactly the records the firmware keeps (isAdmissibleCrankRecord), on all 105', () => {

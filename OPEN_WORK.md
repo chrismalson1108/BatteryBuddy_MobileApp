@@ -240,7 +240,10 @@ the gauge and the methods panel show.
   120 s before the trigger (the key-on); takes the RC clock's residual off both
   ends (soc::clockAllowanceS / ReadS); moves a value restored from NVS later by
   720 s; and is CLEAR (never set) when the reference is unknown - no evidence
-  since a reboot with no `eng_ep`, or activity seen on an unsynced clock. The
+  since a reboot with no `eng_ep` or one older than the newest crank (a
+  crank's epoch is a run's start and never stands in), or activity seen while
+  the clock was not synced THIS boot (the floor clock restored at a reset is
+  not synced; B4.7 review round 1). The
   generator instead uses the board's boot as the reference and, on 'smart-alt',
   only the crank end. The generator therefore sets REST_8H more often than the
   board would (harder for the app's restClass, so no test is weakened), but a
@@ -255,6 +258,21 @@ the gauge and the methods panel show.
   under the snapshot magic). Both are in `clear()`'s key list. Keep them when
   you add the OCV snapshot, and keep `eng_ep` written only through
   `noteEngineEpoch` + `poll()` (it waits for the flash hold).
+- **A later package with wire capacity: the "current sign reversed?" Fault is
+  console-only.** FaultId::CurrentSign (three ChargeNotDraw records in a row
+  above 300 A) shows on USB only - console `faults`, the monitor and the boot
+  log - because the Fault mask is not on the BLE wire. The plan's risk line
+  "the Fault makes that visible" therefore holds only with someone on USB.
+  The app still sees the effect (no new crank records; the board's RawState
+  CURRENT_REFUSED if the rail also hit the count). Putting it on the wire needs
+  a spare bit and a firmware-emitted vector in both repos.
+- **Recharging an over-discharged battery (OCV < 11.6 V) is refused by the
+  guard's rule 3** for 5 A < I < (11.6 − OCV)/(R − 1 mΩ) (e.g. 5-216 A at
+  11.0 V, 600 CCA). Flagged through CURRENT_REFUSED, the count reads low, never
+  filled. Pinned as a known gap in firmware test/currentguard_vectors.cpp and
+  stated in plan section 9; a real deep-discharge recovery is the data that
+  would decide whether rule 3 needs an OCV-aware floor (a loosening, Chris's
+  call).
 - **Chris / B5.3 (before merge): confirm the ADS131M02 settling time in SBASAE7.**
   `iguard::kBlankConversions` = 8 is the plan's "3-4 conversion periods" doubled;
   nobody has checked it against the datasheet. A longer figure raises it.

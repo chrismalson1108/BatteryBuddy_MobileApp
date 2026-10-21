@@ -3379,6 +3379,7 @@ Acceptance: board Ah within 3 % of the clamp. Defer the cold repeat until the wa
   - the 6-hour projection on any other car;
   - smart-alternator and start-stop charge behaviour;
   - diesel or large-starter capture beyond the 1,200 A rail.
+- **An over-discharged battery being recharged (B4.7 review).** Neither board has rested below 11.8 V. The current guard's rule 3 refuses a charge above max(5 A, (V − 11.6)/1 mΩ), so a battery whose OCV is under 11.6 V (after a jump start, say) charging at V = OCV + I·R has its charge refused for 5 A < I < (11.6 − OCV)/(R − 1 mΩ): at OCV 11.0 V and 600 CCA, 5-216 A. That charge is a real one the counter does not take, so the count reads low and CURRENT_REFUSED is set: flagged, never filled. Pinned in firmware `test/currentguard_vectors.cpp` ("known gap"); whether it happens on a real car needs a recorded deep-discharge recovery.
 - **Absolute calibration.** These are unknown until P3-P7:
   - the voltage gain;
   - the shunt value and the current-path gain;

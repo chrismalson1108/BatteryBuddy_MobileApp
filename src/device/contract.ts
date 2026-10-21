@@ -1076,7 +1076,10 @@ export interface DeviceConfig {
    * datasheet ~5 mA/degC; measured 9.4-11.0 mA/degC across the two boards'
    * headline fits, the range firmware BleWire.h states: the Falcon 9.4
    * (qualitative) and 733a 11.0 (r 0.95, 269 parked hours; its other fits
-   * span 10.0-11.2, DATA_REVIEW 2.3 and OCV_PREDICTOR_AND_COULOMB_2026-10-20). Byte 29 as int8; -128 (0x80) is
+   * span 10.0-12.0 mA/degC with a slope CI of 10.2-11.8 - the within-rest
+   * fits reach 11.2-12.0, and the offset band (provenance.ts, bands.ts) uses
+   * 1.2 uV/degC = 12 mA/degC at 100 uOhm as its upper end - DATA_REVIEW
+   * 2.3 and OCV_PREDICTOR_AND_COULOMB_2026-10-20). Byte 29 as int8; -128 (0x80) is
    * "unknown" and decodes null.
    * ⚠️ 0.22-0.27 boards clamp a NaN zero temperature to 127, not 0x80, so a
    * reading of 127 C from one of them is the sentinel the firmware got wrong;
