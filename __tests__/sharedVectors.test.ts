@@ -40,7 +40,7 @@ const ALL = [STRETCHES, WINDOWS, CRANK, TEMP, RAIL];
 describe('every shared file verifies', () => {
   const manifestSha = readManifest().files.find((f) => f.file === FIXTURE)!.sha256;
 
-  it('the directory holds exactly the five files the plan names', () => {
+  it('the directory holds exactly the files sharedCanon names (five from B2.4, crankGateVectors from B4.7)', () => {
     expect(fs.readdirSync(DIR).sort()).toEqual(Object.values(FILES).sort());
   });
 

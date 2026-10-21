@@ -320,7 +320,9 @@ export function tempImplausibleAnnotation(
 ): DqAnnotation {
   const from = Math.round(c.epochS);
   return {
-    id: annotationId(deviceId, 'TEMP_INVALID', from), device_id: deviceId, kind: 'TEMP_INVALID', from_s: from, to_s: from,
+    // B4.6: in markCrankContext's own id namespace (DQ_SCOPED_WRITERS), so a
+    // spike detectSpike finds in the crank's second is a separate row.
+    id: annotationId(deviceId, 'TEMP_INVALID', from, TEMP_IMPLAUSIBLE_DETECTOR), device_id: deviceId, kind: 'TEMP_INVALID', from_s: from, to_s: from,
     source: 'detector', detector: TEMP_IMPLAUSIBLE_DETECTOR, detector_version: TEMP_IMPLAUSIBLE_DETECTOR_VERSION,
     params: { seq: c.seq, temp_c: c.tempC, log_median_c: medianC, rows, rule: 'temp-implausible' },
     note: null, retracted_at: null, created_at: nowS, updated_at: nowS,
@@ -390,7 +392,11 @@ export async function markCrankContext(
         // written as a TEMP_INVALID point at the crank (the same rule as
         // refusalCore: TEMP_IMPLAUSIBLE_MIN_ROWS rows, more than
         // TEMP_IMPLAUSIBLE_C away), which refuses it as dq-temperature for
-        // good and syncs. Never written over an existing TEMP_INVALID.
+        // good and syncs. Not written while a live TEMP_INVALID already covers
+        // the crank. Its id is markCrankContext's own (DQ_SCOPED_WRITERS, B4.6):
+        // if that covering row is a spike that is later retracted, this row is
+        // then written as a separate live row instead of landing on the
+        // retracted one.
         if (c.tempC != null && Number.isFinite(c.tempC) && Math.abs(c.tempC - pt.medianC) > TEMP_IMPLAUSIBLE_C
             && !tempInvalidWritten.has(key) && !(out.dqKinds ?? []).includes('TEMP_INVALID')) {
           toPersist.push({ key, row: tempImplausibleAnnotation(deviceId, { seq: c.seq, epochS: c.epochS, tempC: c.tempC }, pt.medianC, pt.n,

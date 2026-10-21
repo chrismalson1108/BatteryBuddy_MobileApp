@@ -3306,11 +3306,28 @@ Never from a clamp reading under 10 A, and never from a clamp worse than 1 %.
 4. Run `cal itc` once 0.34.0 is flashed.
 5. After 2 weeks, check that the regression of quiet parked hourly current against board temperature has |b| ≤ 2 mA/°C. If not, refit itc = itc + b/0.14305 and repeat.
 
-**P7. Measure the board's own supply current.**
+**P7. Measure the board's own supply current, and whether it bypasses the shunt (amendment C15).**
 1. Put a DC mA meter in series with the board's fused B+ feed.
 2. Average for 10 min or more in two states: connected and streaming, and advertising only.
 3. Two runs in the same state must agree within 2 mA.
-4. Run `cal self <advertising mA>` on 0.34.0.
+4. **Path test (C15).** In the same two states, with the car parked and quiet, also take the BOARD's own
+   mean current over the same 10 min: the change in RawState parkRestAs divided by the change in
+   parkRestSeconds between two reads that bracket the period (for the advertising-only period, connect, read,
+   disconnect for 10 min, reconnect and read again), or the console monitor's amps over USB. Compare
+   Δboard = board(streaming) − board(advertising) with Δmeter = meter(streaming) − meter(advertising).
+   - Δboard ≈ Δmeter (within 2 mA plus the board's noise): the board's draw already flows through the shunt.
+     Its draw is already in the count, so nothing may subtract it. Run `cal self <advertising mA>`
+     WITHOUT `--bypass` (the value is recorded, SELF_CURRENT_SET stays clear, firmware 0.34.0 subtracts nothing).
+     The app cannot tell this verdict from "not measured": the wire has no field for "measured, in the shunt
+     path", so with SELF_CURRENT_SET clear `bands.ts` keeps the one-sided 0.030 A × hours unmeasured term (the
+     wider, safe direction) until a wire field records the in-path verdict (hand-off in OPEN_WORK.md E4,
+     B4.7 section).
+   - Δboard ≈ 0 while Δmeter is several mA: the board's draw bypasses the shunt. Run
+     `cal self <advertising mA> --bypass` on 0.34.0. That sets Config byte 28 bit 5 (SELF_CURRENT_SET), and from
+     then on the counter subtracts the measured value from the count and the trip sums (never from the park
+     figure, which is the car's draw) - B4.7.
+   - Anything in between: record both deltas and do not use `--bypass`. The app keeps the one-sided
+     0.030 A × hours term, marked 'assumption' in provenance.
 
 **P8. Battery-case temperature reference, for about 2 weeks.**
 1. Tape a DS18B20 or thermocouple to the middle of the battery case.
@@ -3366,6 +3383,7 @@ Acceptance: board Ah within 3 % of the clamp. Defer the cold repeat until the wa
   - the 6-hour projection on any other car;
   - smart-alternator and start-stop charge behaviour;
   - diesel or large-starter capture beyond the 1,200 A rail.
+- **An over-discharged battery being recharged (B4.7 review).** Neither board has rested below 11.8 V. The current guard's rule 3 refuses a charge above max(5 A, (V − 11.6)/1 mΩ), so a battery whose OCV is under 11.6 V (after a jump start, say) charging at V = OCV + I·R has its charge refused for 5 A < I < (11.6 − OCV)/(R − 1 mΩ): at OCV 11.0 V and 600 CCA, 5-216 A. That charge is a real one the counter does not take, so the count reads low and CURRENT_REFUSED is set: flagged, never filled. Pinned in firmware `test/currentguard_vectors.cpp` ("known gap"); whether it happens on a real car needs a recorded deep-discharge recovery.
 - **Absolute calibration.** These are unknown until P3-P7:
   - the voltage gain;
   - the shunt value and the current-path gain;

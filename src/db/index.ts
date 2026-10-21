@@ -13,7 +13,7 @@ import { shouldRecordOcv } from '../domain/estimation';
 import type { BoardOcv, BoardRead } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
-import { DQ_SOURCES, annotationProblem, type DqAnnotation } from '../domain/dataQuality';
+import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
 
 export type Id = string;
 
@@ -661,6 +661,15 @@ export async function replaceBattery(vehicleId: Id, next: Partial<BatteryRow>): 
             AND device_id IN (SELECT device_id FROM devices WHERE vehicle_id = ?)`,
         [cur.id, vehicleId]);
       await d.runAsync('UPDATE batteries SET removed_at = ?, updated_at = ? WHERE id = ?', [t, t, cur.id]);
+      // ⚠️ THE RETIRED BATTERY'S HEALTH ALERTS GO WITH IT (B4.4 review round 1). soh_watch / soh_replace
+      // judge the battery they were raised on, and since C2 they clear only on a measured figure of 85 %
+      // or more. A new battery that is unrated (D16) or never rests 8 h may never produce one, so the old
+      // battery's "replace the battery" stayed open for good. Batch-1 cleared it on the new battery's
+      // first result ('unknown' was soh 1), so resolving it here is no quieter than batch-1; the new
+      // battery's own cranks raise afresh.
+      await d.runAsync(
+        `UPDATE alerts SET resolved_at = ? WHERE vehicle_id IS ? AND resolved_at IS NULL AND kind IN ('soh_watch','soh_replace')`,
+        [t, vehicleId]);
     }
     id = await createBattery({ ...next, vehicle_id: vehicleId });
   });
@@ -898,6 +907,17 @@ export async function getWaveform(deviceId: string, seq: number): Promise<Wavefo
 /* ------------------------------ link events ---------------------------- */
 
 export type LinkEvent = 'down' | 'up';
+/**
+ * B4.6: the phone set the board's clock (store.ts, right after a successful
+ * SetTime; epoch_s = the phone time sent). Stored in link_events but NOT a
+ * link event: listLinkEvents, listAllLinkEvents and the cloud push
+ * (linkEventsForSync - the mirror's CHECK allows only 'up'/'down') leave it
+ * out, so the trip gaps, the Problems timeline and the push read exactly what
+ * they read before. listSetTimes is the one reader (lib/dq detectClock).
+ */
+export type SetTimeEvent = 'settime';
+/** The rows every link-event reader sees: never 'settime'. */
+const LINK_ONLY = "event IN ('up','down')";
 export interface LinkEventRow {
   epoch_s: number; event: LinkEvent; reason: string | null;
   /**
@@ -969,7 +989,7 @@ export function crashColumns(r: LastReset | null | undefined): Record<
  * STATUS on an 'up', which the alerts pass counts (countRecentBoots).
  */
 export async function recordLinkEvent(
-  deviceId: string, event: LinkEvent, reason: string | null = null, epochS = nowS(),
+  deviceId: string, event: LinkEvent | SetTimeEvent, reason: string | null = null, epochS = nowS(),
   extra?: { resetReason?: number | null; uptimeMs?: number | null; lastReset?: LastReset | null },
 ): Promise<void> {
   const c = crashColumns(extra?.lastReset);
@@ -1030,9 +1050,22 @@ export async function listLinkEvents(
 ): Promise<LinkEventRow[]> {
   return (await db()).getAllAsync<LinkEventRow>(
     `SELECT ${LINK_COLS} FROM link_events
-      WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC`,
+      WHERE device_id = ? AND epoch_s BETWEEN ? AND ? AND ${LINK_ONLY} ORDER BY epoch_s ASC`,
     [deviceId, sinceEpoch, untilEpoch]
   );
+}
+
+/**
+ * The phone's recorded time syncs ('settime' rows, B4.6) since `sinceEpoch`
+ * (phone clock), oldest first, shaped as lib/dq link events.
+ */
+export async function listSetTimes(deviceId: string, sinceEpoch: number):
+    Promise<{ epoch_s: number; event: SetTimeEvent; reset_reason: null; uptime_ms: null }[]> {
+  const rows = await (await db()).getAllAsync<{ epoch_s: number }>(
+    `SELECT epoch_s FROM link_events
+      WHERE device_id = ? AND event = 'settime' AND epoch_s >= ? ORDER BY epoch_s ASC`,
+    [deviceId, sinceEpoch]);
+  return rows.map((r) => ({ epoch_s: r.epoch_s, event: 'settime', reset_reason: null, uptime_ms: null }));
 }
 
 /* -------------------------------- samples ------------------------------ */
@@ -1072,6 +1105,17 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
     'SELECT epoch_s,volts,amps,temp_c,soc FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC',
     [deviceId, sinceEpoch, untilEpoch]
   );
+}
+
+/**
+ * How many samples lie in [sinceEpoch, untilEpoch], both inclusive: a primary-key range count, no rows
+ * materialised. The alert pass's park-row cache (alertInputs.parkRowsIncremental) uses it to notice a
+ * backfilled row before reusing what it already read.
+ */
+export async function countSamples(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<number> {
+  const r = await (await db()).getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) n FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ?', [deviceId, sinceEpoch, untilEpoch]);
+  return r?.n ?? 0;
 }
 
 /**
@@ -1117,6 +1161,14 @@ export async function latestSample(deviceId: string, sinceEpoch: number, untilEp
  * dead converter (the 98 zero-volt frames of 2026-09-25). Neither is a
  * measurement of the battery, so neither may set an hour's v_min - but both
  * are still pruned with their hour, still pushed, and still exported as logged.
+ *
+ * ⚠️ SO ARE INTERLEAVED ROWS (plan B4.6). A row under a live INTERLEAVED
+ * annotation may belong to a second log stream written with another clock
+ * (lib/dq detectInterleave); averaged into an hour it blends two moments'
+ * voltage, current and temperature. It is left out of the aggregate and kept
+ * in the table, pruned with its hour like any other. An annotation that
+ * arrives after its hour was rolled up does not rewrite that rollup: the
+ * larger aggregate wins on conflict, and nothing here shrinks a stored n.
  */
 export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise<void> {
   const d = await db();
@@ -1126,6 +1178,10 @@ export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise
      SELECT device_id, (epoch_s/3600)*3600, MIN(volts), MAX(volts), AVG(volts),
             MIN(amps), MAX(amps), AVG(amps), AVG(temp_c), AVG(soc), COUNT(*)
      FROM samples WHERE device_id = ? AND epoch_s < ? AND epoch_s >= ? AND volts >= ?
+       AND NOT EXISTS (SELECT 1 FROM data_annotations a
+                        WHERE a.device_id = samples.device_id AND a.kind = 'INTERLEAVED'
+                          AND a.retracted_at IS NULL AND a.from_s <= samples.epoch_s
+                          AND (a.to_s IS NULL OR a.to_s >= samples.epoch_s))
      GROUP BY device_id, (epoch_s/3600)
      ON CONFLICT(device_id,hour_s) DO UPDATE SET
        v_min = MIN(COALESCE(sample_rollups.v_min, excluded.v_min), COALESCE(excluded.v_min, sample_rollups.v_min)),
@@ -2216,7 +2272,7 @@ export async function linkEventsForSync(deviceId: string, sinceEpoch = 0, limit 
     Promise<(Omit<LinkEventRow, 'event'> & { device_id: string; event: string })[]> {
   return (await db()).getAllAsync(
     `SELECT device_id, ${LINK_COLS} FROM link_events
-      WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
+      WHERE device_id = ? AND epoch_s > ? AND ${LINK_ONLY} ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
 }
 
 export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {
@@ -2293,7 +2349,7 @@ export async function listAllLinkEvents(sinceEpoch: number, limit = 2000):
   Promise<(LinkEventRow & { device_id: string })[]> {
   return (await db()).getAllAsync<LinkEventRow & { device_id: string }>(
     `SELECT device_id, ${LINK_COLS} FROM link_events
-      WHERE epoch_s >= ? ORDER BY epoch_s DESC LIMIT ?`, [sinceEpoch, limit]);
+      WHERE epoch_s >= ? AND ${LINK_ONLY} ORDER BY epoch_s DESC LIMIT ?`, [sinceEpoch, limit]);
 }
 
 /**
@@ -2519,7 +2575,8 @@ export async function insertPulledAnnotations(rows: Array<Record<string, any>>):
       const from = Number(r.from_s);
       if (typeof r.id !== 'string' || typeof r.device_id !== 'string' || typeof r.kind !== 'string'
           || !Number.isInteger(from) || !SOURCES.includes(r.source)
-          || r.id !== `${r.device_id}:${r.kind}:${from}`) continue;
+          || r.id !== expectedAnnotationId({ device_id: r.device_id, kind: r.kind, from_s: from, source: r.source,
+            detector: typeof r.detector === 'string' ? r.detector : null })) continue;   // B4.6: scoped writers' ids
       const to = r.to_s == null ? null : Number(r.to_s);
       if (to != null && (!Number.isInteger(to) || to < from)) continue;
       const retracted = r.retracted_at == null ? null : Number(r.retracted_at);

@@ -19,13 +19,16 @@
 import * as DB from '../../db';
 import {
   DQ_ABSENT_S, KNOWN_ANNOTATIONS, KNOWN_ANNOTATIONS_VERSION, KNOWN_CONTINUATIONS, DQ_NEIGHBOUR_GAP_S,
-  annotationId, annotationProblem, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
+  annotationId, annotationProblem, isScopedWriterRow, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
 } from '../../domain/dataQuality';
 import { detectAbsent } from './detectAbsent';
 import { detectCapture } from './detectCapture';
 import { detectBootBurst } from './detectBootBurst';
 import { detectCalibrationChange } from './detectCalibrationChange';
+import { bootSyncsToJudge, spanContextFrom } from '../../domain/clockShift';
+import { detectClock } from './detectClock';
 import { FROZEN_LOOKBACK_S, detectFrozen } from './detectFrozen';
+import { detectInterleave } from './detectInterleave';
 import { detectRail } from './detectRail';
 import { detectSpike } from './detectSpike';
 import { detectStuckReported } from './detectStuckReported';
@@ -45,11 +48,35 @@ export interface RegisteredDetector {
    * (e.g. FROZEN_LOOKBACK_S), so the package that owns the detector sets it.
    */
   lookbackS?: number;
+  /**
+   * B4.6: this detector's candidates are EVIDENCE for the detectors after it
+   * in DQ_DETECTORS, within the same run: they see them (merged against the
+   * stored rows) in `input.annotations`. A CLOCK_SHIFTED found now must re-time
+   * the boot BOOT_BURST converts with boardEpoch in the same run - otherwise
+   * the burst is written at the phone time first and again at the board time
+   * on the next run, two rows for one boot - and the TEMP_FROZEN detector
+   * skips INTERLEAVED rows found in the same run. Only ever adds annotations
+   * to what later detectors see; what is written is unchanged.
+   */
+  informs?: boolean;
+  /**
+   * B4.6: this detector is handed samples back to the start of every
+   * boot-to-sync span still being judged (clockContextFrom), not only
+   * detectorContextS() before the window. Without it a run that could not
+   * decide - the backlog on the phone, no row after the sync yet - moved the
+   * mark past the backlog, and every later run started hours after the boot
+   * (B4.6 review: 733a 10-18 then never placed). The other detectors keep the
+   * window they were written for.
+   */
+  wideSamples?: boolean;
 }
 
 /** Every detector the runner calls. A later package registers one by adding a line here. */
 export const DQ_DETECTORS: ReadonlyArray<RegisteredDetector> = [
   { name: 'detectRail', run: detectRail },
+  // B4.6: CLOCK_SHIFTED and INTERLEAVED (clockShift.ts, streamTracker.ts).
+  { name: 'detectClock', run: detectClock, informs: true, wideSamples: true },
+  { name: 'detectInterleave', run: detectInterleave, informs: true },
   { name: 'detectBootBurst', run: detectBootBurst },
   { name: 'detectSpike', run: detectSpike },
   { name: 'detectStuckReported', run: detectStuckReported },
@@ -185,7 +212,10 @@ export function mergeCandidates(
   deviceId: string, cands: readonly DqCandidate[], existing: readonly DqAnnotation[], now: number,
 ): DqAnnotation[] {
   const byId = new Map<string, DqAnnotation>();
-  for (const e of existing) byId.set(e.id, e);
+  // B4.6: a scoped writer's rows (markCrankContext's crank refusals) are its
+  // own judgement in its own id namespace. The runner neither hosts, snaps to,
+  // extends nor closes them; the detectors still see them as evidence.
+  for (const e of existing) if (!isScopedWriterRow(e)) byId.set(e.id, e);
   const out = new Map<string, DqAnnotation>();
   const current = (id: string) => out.get(id) ?? byId.get(id);
 
@@ -306,6 +336,40 @@ async function withFirstReports(
   return DB.listLinkEvents(deviceId, Math.max(0, Math.floor(earliestBoot) - 3600));
 }
 
+/**
+ * `stored` with `found` merged in as the rows they would become (B4.6
+ * `informs`): a row mergeCandidates would write replaces the stored row of the
+ * same id, the rest stay. For the detectors later in the same run only.
+ */
+function withEvidence(deviceId: string, stored: readonly DqAnnotation[], found: readonly DqCandidate[]): DqAnnotation[] {
+  const rows = mergeCandidates(deviceId, found, stored, nowS());
+  if (!rows.length) return [...stored];
+  const ids = new Set(rows.map((r) => r.id));
+  return [...stored.filter((a) => !ids.has(a.id)), ...rows];
+}
+
+/**
+ * The earliest board epoch detectClock must see (B4.6): for every observed
+ * boot whose first sync is at or after the judged window's start, the start of
+ * its boot-to-sync span (clockShift spanContextFrom), found from the newest
+ * stored row before the sync. Infinity when no span is pending. The rows that
+ * decide a shift (the first one after the sync) may arrive a run later than
+ * the backlog; loading back to the span keeps the boot in view until they do.
+ */
+export async function clockContextFrom(
+  deviceId: string, linkEvents: readonly { epoch_s: number; event: string; uptime_ms: number | null }[], fromS: number,
+): Promise<number> {
+  const ups = linkEvents.filter((l) => l.event === 'up').map((l) => ({ epoch_s: l.epoch_s, uptime_ms: l.uptime_ms }));
+  const syncs = linkEvents.filter((l) => l.event === 'settime' || l.event === 'up')
+    .map((l) => ({ epoch_s: l.epoch_s, source: l.event === 'settime' ? 'settime' as const : 'up' as const }));
+  let from = Infinity;
+  for (const p of bootSyncsToJudge(ups, syncs, fromS)) {
+    const last = await DB.latestSample(deviceId, 0, Math.ceil(p.probeS) - 1);
+    if (last) from = Math.min(from, spanContextFrom(p, last.epoch_s));
+  }
+  return from;
+}
+
 export interface DetectorRun {
   /** Rows inserted or changed. */
   written: number;
@@ -341,16 +405,37 @@ export async function runDetectors(deviceId: string, window: { fromS?: number | 
     DB.listAnnotations(deviceId, { includeRetracted: true }),
   ]);
   const links = await withFirstReports(deviceId, recentLinks, Math.max(0, contextFrom - 3600));
+  // B4.6: the phone's own time syncs ('settime', kept out of listLinkEvents),
+  // over the same span as the link events, for detectClock.
+  const setTimes = await DB.listSetTimes(deviceId,
+    Math.min(links.length ? links[0].epoch_s : Infinity, Math.max(0, contextFrom - 3600)));
+  const linkEvents = setTimes.length
+    ? [...links, ...setTimes].sort((a, b) => a.epoch_s - b.epoch_s)
+    : links;
+
+  // B4.6: detectClock's samples reach back to every boot-to-sync span still pending.
+  let wide: readonly DB.SampleRow[] = samples;
+  if (DQ_DETECTORS.some((d) => d.wideSamples)) {
+    const clockFrom = Math.max(0, Math.floor(await clockContextFrom(deviceId, linkEvents, fromS)));
+    if (Number.isFinite(clockFrom) && clockFrom < contextFrom) {
+      wide = [...await DB.listSamples(deviceId, clockFrom, contextFrom - 1), ...samples];
+    }
+  }
 
   const input: DetectorInput = {
     deviceId, fromS, toS, samples,
     cranks: cranks.map((c) => ({ seq: c.seq, epochS: c.epochS ?? null, iAtVmin: c.iAtVmin ?? null, captureRev: c.captureRev ?? null, flags: c.flags ?? null })),
-    linkEvents: links, estimator, calibration, annotations,
+    linkEvents, estimator, calibration, annotations,
   };
   const cands: DqCandidate[] = [];
   const failed: string[] = [];
+  let seen = input;
   for (const d of DQ_DETECTORS) {
-    try { cands.push(...d.run(input)); } catch { failed.push(d.name); }
+    try {
+      const found = d.run(d.wideSamples && wide !== samples ? { ...seen, samples: wide } : seen);
+      cands.push(...found);
+      if (d.informs && found.length) seen = { ...seen, annotations: withEvidence(deviceId, seen.annotations, found) };
+    } catch { failed.push(d.name); }
   }
 
   // ⚠️ VALIDATED BEFORE THE TRANSACTION. upsertAnnotation throws on a bad row,

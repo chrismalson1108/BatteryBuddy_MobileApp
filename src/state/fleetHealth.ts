@@ -23,7 +23,7 @@
 import { Chemistry } from '../device/contract';
 import * as DB from '../db';
 import {
-  HEADLINE_CRANK_WINDOW, changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
+  HEADLINE_CRANK_WINDOW, LEGACY_ASSUMED_RATED_CCA, changeSinceMonitoringBegan, computeSoh, headlineWindow, provisionalSoh, qualifiedRestedAnchors,
   type ChangeSinceStart, type GradedCrank, type ProvisionalSoh, type RestedAnchor, type SohResult,
 } from '../domain/estimation';
 import { boundaries, type DqAnnotation } from '../domain/dataQuality';
@@ -139,6 +139,8 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
       ratedAh: battery.rated_ah,
       deviceId: device.device_id,
       ratingStandard: battery.rating_standard ?? null,
+      // B4.4, provisional (D16 vs D51, OPEN_WORK E4): the alert input only.
+      legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
     };
     soh = computeSoh(sohInput);
     sohProvisional = provisionalSoh(sohInput, soh);

@@ -3,12 +3,40 @@
  * guard refuses adds no charge to the phone's count and no amp-hours to a log-derived trip.
  *
  * Real-data pins here are IN-SAMPLE REGRESSION PINS (the rules were written knowing the 10-18 rail rows),
- * not accuracy evidence. B4.7 adds the cross-repo equality test against firmware_vectors.json
- * `currentGuard` when the firmware header exists.
+ * not accuracy evidence. B4.7 added the cross-repo equality test against firmware_vectors.json
+ * `currentGuard` (the firmware's src/CurrentGuard.h constants as compiled) and the stored-waveform pins.
  */
 import { CURRENT_GUARD, currentFullScaleA, currentVerdict, isImplausibleCurrentSample } from '../src/domain/plausibility';
 import { deriveTrips, type LogPoint } from '../src/domain/trips';
+import { isAdmissibleCrankRecord } from '../src/domain/crankAdmission';
+import { GROUND_TEST_733A } from '../src/domain/dataQuality';
 import { loadFixture } from '../test-support/backtest/load';
+import FW from './fixtures/firmware_vectors.json';
+
+describe('B4.7: the firmware guard and this one are the same guard (firmware_vectors.json currentGuard)', () => {
+  const unhex = (h: string) => Uint8Array.from(h.match(/../g)!.map((b) => parseInt(b, 16)));
+  const v = FW.vectors.currentGuard as { hex: string; fields: Record<string, number> };
+  const b = unhex(v.hex);
+  const dv = new DataView(b.buffer);
+  const ORDER = ['railFrac', 'rFloorOhm', 'ocvFloorV', 'ocvCeilV', 'noiseA', 'adcFsrV', 'ampGain'] as const;
+
+  test('29 bytes: seven float32 constants then the blanking count, emitted by the firmware', () => {
+    expect(b.length).toBe(29);
+    expect(b[28]).toBe(8);                       // iguard::kBlankConversions
+    expect(v.fields.blankConversions).toBe(8);
+  });
+
+  test.each(ORDER.map((k, i) => [k, i]))('%s: the firmware\'s float32 is Math.fround of CURRENT_GUARD', (k, i) => {
+    const fw = dv.getFloat32((i as number) * 4, true);
+    expect(fw).toBe(Math.fround(CURRENT_GUARD[k as typeof ORDER[number]]));
+    expect(v.fields[k as string]).toBe(CURRENT_GUARD[k as typeof ORDER[number]]);
+  });
+
+  test('a moved app constant would fail: 0.96 is not the firmware\'s rail fraction', () => {
+    expect(dv.getFloat32(0, true)).not.toBe(Math.fround(0.96));
+    expect(Object.keys(CURRENT_GUARD).sort()).toEqual([...ORDER].sort());
+  });
+});
 
 describe('the rules, in order (B4.7)', () => {
   test('the constants are B4.7\'s, exactly', () => {
@@ -49,6 +77,13 @@ describe('the rules, in order (B4.7)', () => {
   });
 });
 
+// ⚠️ THE 2026-10-18 GROUND TEST IS A SEPARATE CURRENT SETUP (plan D20 GROUND_TEST, PROVISIONAL:
+// [2026-10-18T02:50Z, 2026-10-20T05:00Z), dataQuality.ts GROUND_TEST_733A). Every current figure below is
+// split at that window: the rows and records inside it were measured with S- on the battery negative, so
+// they are reported apart and are never the evidence for a pin on the normal setup. Every current here also
+// carries the unzeroed-offset band (bands.ts); the guard's thresholds sit far outside it.
+const inGroundTest = (epochTrueS: number) => epochTrueS >= GROUND_TEST_733A.lo && epochTrueS <= GROUND_TEST_733A.hi;
+
 describe('real data (in-sample regression pins)', () => {
   const fx = loadFixture('441d644f733a_20260929_20261020');
 
@@ -61,6 +96,28 @@ describe('real data (in-sample regression pins)', () => {
     expect(refused.map((r) => currentVerdict(r.volts, r.amps, shunt))).toEqual(['pos-rail', 'pos-rail']);
     expect(rows.length - refused.length).toBe(rows.length - 2);
     expect(rows.length).toBeGreaterThan(87000);
+    // Split at the provisional GROUND_TEST window: both refusals are inside it (the rail IS the ground
+    // test); outside it, on the normal setup, 0 of 77,403 rows are refused.
+    const inside = rows.filter((r) => inGroundTest(r.epoch_s));
+    const outside = rows.filter((r) => !inGroundTest(r.epoch_s));
+    expect([inside.length, outside.length]).toEqual([10030, 77403]);
+    expect(refused.every((r) => inGroundTest(r.epoch_s))).toBe(true);
+    expect(outside.filter((r) => isImplausibleCurrentSample(r.volts, r.amps, shunt))).toEqual([]);
+  });
+
+  test('7402 (the other board; in-sample regression pin, not evidence): exactly the one 0.003 V / +1084 A bench row is refused, every other row accepted', () => {
+    // The plan's B4.7 acceptance "logs: ... the 1 bench row on 7402". The other board, firmware <= 0.22, no
+    // ground test in its window. The row is flagged BENCH and RAIL in the dataset (dq 68 = 64 + 4), refused
+    // by rule 3: +1084 A > max(5 A, (0.003 - 11.6) / 1 mΩ).
+    const f2 = loadFixture('441d644f7402_20260925_20261002');
+    const rows = f2.samples.filter((r) => r.amps != null && Number.isFinite(r.amps));
+    const shunt = f2.calibration.find((c) => c.shunt_micro_ohm != null)?.shunt_micro_ohm ?? null;
+    const refused = rows.filter((r) => isImplausibleCurrentSample(r.volts, r.amps, shunt));
+    expect(rows.length).toBe(9651);
+    expect(rows.filter((r) => inGroundTest(r.epoch_s))).toEqual([]);
+    expect(refused.map((r) => [r.epoch_s, r.volts, r.amps, currentVerdict(r.volts, r.amps, shunt)]))
+      .toEqual([[1790887516, 0.003, 1084, 'charge-implausible']]);
+    expect(rows.length - refused.length).toBe(9650);
   });
 
   test('Lukesmobile\'s 04:40 drive: no row refused, and the trip\'s amp-hours are what they were', () => {
@@ -83,6 +140,60 @@ describe('real data (in-sample regression pins)', () => {
       expect(t.chargeAs).toBeCloseTo(chg, 9);
       expect(t.dischargeAs).toBeCloseTo(dsg, 9);
     }
+  });
+});
+
+describe('real stored waveforms, both boards (B4.7; IN-SAMPLE REGRESSION PINS)', () => {
+  // The B1.1 fixtures keep [-50, +500] ms of each stored waveform at full rate. The firmware guard judges
+  // every conversion; these are the same samples the record kept around the dip.
+  const boards = ['441d644f733a_20260929_20261020', '441d644f7402_20260925_20261002'];
+  const fs = 1200;
+
+  test('every point of every record the gate keeps is accepted; every rail point of #79-84 is refused', () => {
+    // Kept records are split at the provisional GROUND_TEST window: 733a #85-94 are genuine starts measured
+    // on the ground-test setup, so they are counted apart and the headroom is taken outside the window.
+    const out = { recs: 0, pts: 0, minHead: Infinity }, gt = { recs: 0, pts: 0, minHead: Infinity, seqs: [] as number[] };
+    let railPts = 0, railRefused = 0;
+    const railSeqs: number[] = [];
+    const refusedGenuine: [string, number, number, string][] = [];
+    for (const name of boards) {
+      const fx = loadFixture(name);
+      for (const w of fx.waveforms) {
+        const c = fx.cranks.find((k) => k.seq === w.seq);
+        if (!c) continue;
+        if (isAdmissibleCrankRecord(c)) {
+          const bin = c.ctx.groundTest ? gt : out;
+          expect(c.ctx.groundTest).toBe(inGroundTest(c.ctx.epochTrueS) && name.startsWith('441d644f733a'));
+          bin.recs++;
+          if (c.ctx.groundTest) gt.seqs.push(w.seq);
+          for (let k = 0; k < w.v.length; k++) {
+            bin.pts++;
+            const verdict = currentVerdict(w.v[k], w.i[k], 100);
+            if (verdict !== 'accept') refusedGenuine.push([name, w.seq, k, verdict]);
+            if (w.i[k] > CURRENT_GUARD.noiseA) bin.minHead = Math.min(bin.minHead, Math.max(CURRENT_GUARD.noiseA, (w.v[k] - CURRENT_GUARD.ocvFloorV) / CURRENT_GUARD.rFloorOhm) - w.i[k]);
+          }
+        } else if (c.ctx.railFault) {
+          railSeqs.push(w.seq);
+          for (let k = 0; k < w.v.length; k++) {
+            if (w.i[k] >= CURRENT_GUARD.railFrac * fs) {
+              railPts++;
+              if (currentVerdict(w.v[k], w.i[k], 100) === 'pos-rail') railRefused++;
+            }
+          }
+        }
+      }
+    }
+    expect(refusedGenuine).toEqual([]);
+    expect(railSeqs.sort((a, b) => a - b)).toEqual([79, 80, 81, 82, 83, 84]);
+    expect(railPts).toBeGreaterThan(0);
+    expect(railRefused).toBe(railPts);
+    // Outside the window (the normal setup): 76 kept records, 73 on 733a and 7402 #4, #9, #10.
+    expect(out.recs).toBe(76);
+    expect(out.pts).toBeGreaterThan(100000);
+    expect(out.minHead).toBeGreaterThan(100);    // charge-side headroom above the 5 A floor, amps
+    // Inside it, reported apart: the 10 genuine starts 733a #85-94, 0 points refused (asserted above).
+    expect(gt.seqs).toEqual([85, 86, 87, 88, 89, 90, 91, 92, 93, 94]);
+    expect(gt.pts).toBeGreaterThan(0);
   });
 });
 

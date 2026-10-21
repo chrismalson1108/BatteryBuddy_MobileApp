@@ -18,9 +18,11 @@
  * boundaries so a drift shows up as a failing test rather than a silent
  * disagreement.
  *
- * ⚠️ ONE DEPARTURE, STRICTER (SOH-1): the current must flow OUT of the
- * battery, and a PRE_SIGN_FIX record is refused. The firmware's CrankGate
- * still tests |i| until B4.7 fixes it there.
+ * ⚠️ THE SIGN (SOH-1): the current must flow OUT of the battery. The app
+ * did this first (B3.3); firmware 0.34.0 (B4.7) now refuses the same records
+ * as ChargeNotDraw, and the shared vector crankGateVectors.json pins that the
+ * two keep exactly the same 105 real records (__tests__/crankGateShared.test.ts).
+ * A PRE_SIGN_FIX record is still refused here only (a departure, stricter).
  *
  * ⚠️ IT DOES NOT LOOK AT CFlag.NO_START. That bit is the genuine "the engine
  * did not catch" signal, and a real failed start - a starter pulling 50+ A
@@ -50,7 +52,7 @@ export function isAdmissibleCrankRecord(c: CrankEvent): boolean {
   // refused here where the firmware would let it through: a record whose dip
   // current is unreadable is not evidence of a start.
   // ⚠️ AND A START DRAWS CURRENT OUT OF THE BATTERY (SOH-1, B3.3). This tested
-  // |i| as the firmware's CrankGate still does (`fabsf(i_at_vmin)`, data
+  // |i| as the firmware's CrankGate did before 0.34.0 (`fabsf(i_at_vmin)`, data
   // review 4.2), so 733a #79-84 - the 10-18 ground test, current pinned at the
   // +1200 A rail INTO the battery, voltage flat - passed as six admissible
   // cranks and could raise a "failed to start". The sign is the app's own
