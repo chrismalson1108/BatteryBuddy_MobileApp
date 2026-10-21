@@ -14,14 +14,13 @@ import { Pressable, Text, View } from 'react-native';
 
 import { PROVENANCE } from '../domain/provenance';
 import {
-  displayRange, displayText, tierText, type Qualified, type Term, type Tier,
+  displayRange, displayText, TIER_LABEL, tierText, type Qualified, type Term, type Tier,
 } from '../domain/qualifier';
 import { Caption, Pill, Row } from './components';
 import { radius, space, type as T, useTheme, type Theme } from './theme';
 
-export const TIER_LABEL: Readonly<Record<Tier, string>> = {
-  confirmed: 'Confirmed', good: 'Good', estimated: 'Estimated', rough: 'Rough', withheld: 'Withheld',
-};
+/** The tier's word: defined once in qualifier.ts (B4.1 review), re-exported for the screens that import it here. */
+export { TIER_LABEL };
 
 export function tierColor(t: Theme, tier: Tier): string {
   switch (tier) {

@@ -66,8 +66,13 @@ maybe('733a: the health surfaces after the newest crank (IN-SAMPLE REGRESSION PI
     const endS = Math.max(...fx.samples.map((s) => s.epoch_s));
     expect(staleHealthLine(asOf, newer, endS)).toBeNull();
     const line = staleHealthLine(asOf, newer, asOf + HEALTH_STALE_AFTER_S + 86400);
-    expect(line).toMatch(/^No start after 8 h of rest since .+: 2 newer measurement-grade starts were not used \(a restart after a drive, or a different firmware capture\); 18 refused, mostly temperature not a measurement\.$/);
+    // B4.1 review: wording - "known to follow", and the rest-not-determined case named.
+    expect(line).toMatch(/^No start known to follow 8 h of rest since .+: 2 newer measurement-grade starts were not used \(not after 8 h of rest, rest not determined, or a different firmware capture\); 18 refused, mostly temperature not a measurement\.$/);
     expect([newer.length, newer.filter((x) => x.refusal != null).length]).toEqual([20, 18]);
+    // What the two admitted starts are, by rest class (in-sample regression pin).
+    const admitted = last.marked!.filter((c) => c.epochS != null && c.epochS > asOf
+      && measurementRefusal(c, fx.header.battery.chemistry, restedAnchorBefore(last.crankAnchors ?? [], c.epochS)) == null);
+    expect(admitted.map((c) => [c.seq, c.restClass ?? null])).toEqual([[78, 'restart'], [77, 'restart']]);
   });
 
   it('SOH-3 Phase A: on 0.33 with SOH_VALID clear, "Not evaluated ... (every start since #14 carries SAMPLES_LOST)"', () => {

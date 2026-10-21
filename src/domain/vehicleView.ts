@@ -14,8 +14,11 @@
  * the number; and the health label comes from the full interval (theme.ts).
  */
 import { CFlag, RawFlag, TFlag, type CrankEvent } from '../device/contract';
+import { DQ_POLICY, isDqKind } from './dataQuality';
 import { impliedCcaRange, SOH_VALIDATED_TEMP_C } from './bands';
-import { displayRange, displayText, lowerTier, tierText, TIER_ORDER, type Qualified, type Tier } from './qualifier';
+import { SETTLED_REST_S } from './chemistry';
+import { OCV_GOOD_FROM_S, OCV_ROUGH_FROM_S } from './ocvQuality';
+import { displayRange, displayText, lowerTier, TIER_LABEL, tierText, TIER_ORDER, type Qualified, type Tier } from './qualifier';
 import { SOH_BOX } from './provenance';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
 import type { BoardCountInput } from './socCharge';
@@ -30,10 +33,8 @@ import { fmtMilliamps } from './parasitic';
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
 
-/** The tier's own word, as every pill prints it. */
-export const TIER_WORD: Readonly<Record<Tier, string>> = {
-  confirmed: 'Confirmed', good: 'Good', estimated: 'Estimated', rough: 'Rough', withheld: 'Withheld',
-};
+/** The tier's own word, as every pill prints it: qualifier.ts's TIER_LABEL (one table, B4.1 review). */
+const TIER_WORD = TIER_LABEL;
 
 /** "N min" under 90 minutes, else whole hours ROUNDED UP (an age bound is never shortened). */
 export function ageAtMostText(s: number): string {
@@ -119,6 +120,20 @@ export function chargeDetail(charge: Pick<QualifiedChargeFigure, 'source' | 'det
     return `${a[0].toUpperCase()}${a.slice(1)}. ${charge.detail}`;
   }
   return charge.detail;
+}
+
+/**
+ * Why a shown (not withheld) figure has the tier it has: "Rough: single
+ * observation." (plan B4.1: the gauge shows TIER_TEXT AND q.reason). null when
+ * there is no reason (nothing capped it), when the figure is withheld (its
+ * reason is already in the tier sentence), or when the detail beside it
+ * already says it (the board and phone counts put "Capped: <reason>" there).
+ */
+export function tierReasonLine(v: Pick<GaugeView, 'tier' | 'tierWord' | 'reason'>, alreadyShown: readonly (string | null | undefined)[] = []): string | null {
+  const r = (v.reason ?? '').trim();
+  if (v.tier === 'withheld' || !r) return null;
+  if (alreadyShown.some((x) => x != null && x.includes(r))) return null;
+  return `${v.tierWord}: ${r}.`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -230,25 +245,44 @@ export function healthAsOfText(asOfS: number | null | undefined): string | null 
  * "No measurement-grade start since <date>: <count> refused, mostly <top
  * reason>". `newer` is every crank after the headline's newest, with its
  * refusal (null = admitted). A newer ADMITTED start that is not in the
- * headline (a restart after a drive, another capture segment) is said as
- * such, so the sentence never claims there was none.
+ * headline (not after 8 h of rest, its rest not determined, or another
+ * capture segment) is said as such, so the sentence never claims there was
+ * none. `partial`: the caller holds only part of the newer cranks (the
+ * screen's newest 40 do not reach back to the headline), so every count is a
+ * lower bound and says "at least" (B4.1 review).
  */
 export function staleHealthLine(
   asOfS: number | null | undefined, newer: readonly { refusal: MeasurementRefusal | null }[], nowS: number,
+  opts: { partial?: boolean } = {},
 ): string | null {
   if (!finite(asOfS) || nowS - asOfS <= HEALTH_STALE_AFTER_S) return null;
+  const atLeast = opts.partial ? 'at least ' : '';
   const refused = newer.filter((c) => c.refusal != null).map((c) => c.refusal!.reason);
   const admitted = newer.length - refused.length;
   const counts = new Map<MeasurementRefusal['reason'], number>();
   for (const r of refused) counts.set(r, (counts.get(r) ?? 0) + 1);
   const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-  const refusedText = refused.length ? `${refused.length} refused, mostly ${REFUSAL_SHORT[top!]}` : '';
+  const refusedText = refused.length ? `${atLeast}${refused.length} refused, mostly ${REFUSAL_SHORT[top!]}` : '';
   if (admitted === 0) {
     return refused.length
-      ? `No measurement-grade start since ${dateText(asOfS)}: ${refusedText}.`
-      : `No measurement-grade start since ${dateText(asOfS)}.`;
+      ? `No measurement-grade start since ${dateText(asOfS)}${opts.partial ? ' among the newest starts held here' : ''}: ${refusedText}.`
+      : `No measurement-grade start since ${dateText(asOfS)}${opts.partial ? ' among the newest starts held here' : ''}.`;
   }
-  return `No start after 8 h of rest since ${dateText(asOfS)}: ${admitted} newer measurement-grade start${admitted === 1 ? ' was' : 's were'} not used (a restart after a drive, or a different firmware capture)${refusedText ? `; ${refusedText}` : ''}.`;
+  // ⚠️ NOT "NO START AFTER 8 H OF REST": an admitted start whose rest class is
+  // 'unknown' may have followed 8 h of rest; it is left out because that was
+  // not established (B3.3 r4 follow-up, wording).
+  return `No start known to follow 8 h of rest since ${dateText(asOfS)}: ${atLeast}${admitted} newer measurement-grade start${admitted === 1 ? ' was' : 's were'} not used (not after 8 h of rest, rest not determined, or a different firmware capture)${refusedText ? `; ${refusedText}` : ''}.`;
+}
+
+/**
+ * Is a crank's temperature not a measurement for the temperature panel: stuck
+ * (frozenTemp.ts) or covered by a temperature-purpose annotation (TEMP_INVALID,
+ * BOOT_BURST, ...), the same rule sohMethods voids its normalised rows by
+ * (methodsSoh.ts). B4.1 review.
+ */
+export function crankTempVoid(c: { tempFrozen?: boolean | null; dqKinds?: readonly string[] | null } | null | undefined): boolean {
+  if (!c) return false;
+  return !!c.tempFrozen || (c.dqKinds ?? []).some((k) => isDqKind(k) && DQ_POLICY[k].purposes.includes('temperature'));
 }
 
 /* ------------------------------------------------------------------ *
@@ -363,15 +397,26 @@ export interface ReanchorRead {
  *    no other published reading, so the anchor can only be this one. An
  *    anchor whose time cannot be placed is left out: the band then grows
  *    from the earlier re-anchor, which is wider, never narrower.
+ *  - A reading published after the board first reported 0.34.0+ firmware
+ *    and never read with the anchor byte is left out too (the same wider
+ *    direction): that firmware re-anchors only when the byte says so.
  */
 export function reanchorEpochs(readings: readonly { epoch_s: number }[], reads: readonly ReanchorRead[]): number[] {
   const epochs = [...new Set(readings.map((r) => r.epoch_s).filter((e) => finite(e) && e > 0))].sort((a, b) => a - b);
+  // When this board first reported firmware that sends the anchor byte (0.34.0+). A reading published after
+  // that was made by firmware that re-anchors only when the byte says so, so with no read confirming it, it
+  // is left out (the wider band; B4.1 review). Before it, today's rule: every reading re-anchored.
+  const byteEraFromS = reads.reduce<number | null>((m, r) => (finite(r.read_at) && rawStateMeaning(r.firmware).anchorByte
+    ? (m == null ? r.read_at : Math.min(m, r.read_at)) : m), null);
   const out: number[] = [];
   for (const e of epochs) {
     const rs = reads.filter((r) => r.last_ocv_epoch === e);
     if (rs.some((r) => finite(r.flags) && (r.flags & RawFlag.OCV_UNANCHORED) !== 0)) continue;
     const byteReads = rs.filter((r) => finite(r.anchor_byte) && rawStateMeaning(r.firmware).anchorByte);
-    if (!byteReads.length) { out.push(e); continue; }
+    if (!byteReads.length) {
+      if (byteEraFromS == null || e < byteEraFromS) out.push(e);
+      continue;
+    }
     const confirmed = byteReads.some((r) => {
       const f = accuracyRawFields(r.anchor_byte as number, finite(r.flags) ? r.flags : 0, r.firmware);
       if (!f.anchored) return false;
@@ -390,10 +435,16 @@ export function reanchorEpochs(readings: readonly { epoch_s: number }[], reads: 
  * OCV-1: the resting-voltage card
  * ------------------------------------------------------------------ */
 
-/** Below this since the engine stopped a reading is still settling (the end of the CDR's third window). */
-const SETTLING_S = 65 * 60;
-const FOUR_H_S = 4 * 3600;
-const TWELVE_H_S = 12 * 3600;
+/**
+ * The OCV-1 phases, on the qualifier's own bounds (one constant per quantity,
+ * B4.1 review): settling below OCV_ROUGH_FROM_S (65 min, the end of the CDR's
+ * third window - readingCaps' 'settling-under-65min'), BU-903's 4-hour minimum
+ * (chemistry SETTLED_REST_S), and 12 h (OCV_GOOD_FROM_S, readingCaps'
+ * 'rest-under-12h'). A change to any of them moves the card with the caps.
+ */
+const REST_SETTLING_S = OCV_ROUGH_FROM_S;
+const FOUR_H_S = SETTLED_REST_S;
+const TWELVE_H_S = OCV_GOOD_FROM_S;
 
 export type RestPhase = 'settling' | 'early' | 'mid' | 'settled' | 'unknown';
 
@@ -441,7 +492,7 @@ export function restCard(a: {
   const c = a.clockS;
   const phase: RestPhase = c == null
     ? (a.kind === 'settling' ? 'settling' : a.kind === 'prediction' ? 'early' : 'unknown')
-    : c < SETTLING_S ? 'settling' : c < FOUR_H_S ? 'early' : c < TWELVE_H_S ? 'mid' : 'settled';
+    : c < REST_SETTLING_S ? 'settling' : c < FOUR_H_S ? 'early' : c < TWELVE_H_S ? 'mid' : 'settled';
   const since = c == null ? 'time since the engine stopped not known'
     : `${hoursText(c)} after ${a.clockFrom === 'board' ? 'the board\'s own rest count began (at least)' : a.stopObserved ? 'engine stop' : 'the log on this phone began'}`;
   const vTier = a.voltsQ && a.voltsQ.tier !== 'withheld' ? ` (${TIER_WORD[a.voltsQ.tier]})` : '';

@@ -9,7 +9,7 @@ import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
-import { ccaRangeShort, gaugeView } from '../../domain/vehicleView';
+import { ccaRangeShort, gaugeView, tierReasonLine } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { staleSyncShort } from '../../domain/syncHealth';
 import { Mark, Wordmark } from '../../ui/Wordmark';
@@ -171,6 +171,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
 
   // B4.1 (PRE-3): the charge figure's own text, range and tier; '—' when withheld.
   const cv = gaugeView(charge.q);
+  const chargeReason = tierReasonLine(cv, [charge.label]);
 
   // ⚠️ THE LAST GOOD SYNC WHEN THERE IS ONE, NOT last_seen_at ALONE. That is
   // written at connect, so a connect whose download then failed read "Updated
@@ -216,7 +217,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                   whose starts were all rejected want opposite advice, and the
                   card said the same thing to both. See SohResult.cranksSeen. */}
               {prov
-                ? <Caption>{`provisional${pv && pv.range ? ` · ${pv.range} · ${pv.tierWord}` : ''} · ${prov.reason}`}</Caption>
+                ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}`}</Caption>
                 : hq && ccaRangeShort(soh?.resistance)
                 ? <Caption>{ccaRangeShort(soh?.resistance)}</Caption>
                 : hq
@@ -235,6 +236,8 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
               </Text>
               {cv.range ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
               {charge.label !== cv.tierWord ? <Caption>{charge.label}</Caption> : null}
+              {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
+              {chargeReason ? <Caption>{chargeReason}</Caption> : null}
             </View>
             {/* ⚠️ NO "~N mo" (B4.1, SOH-11). The per-crank projection it printed
                 is gone (C4); the wear trend's range belongs on the vehicle

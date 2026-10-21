@@ -258,8 +258,35 @@ the gauge and the methods panel show.
   `tempMethods`.** batteryTemp's import allow-list does not include
   `vehicle/[id].tsx`; the crank screen (B4.2) carries that row.
 - **B3.3 owner: a 'rested-few' provisional health has no Qualified.** The
-  screens show it as "≈N %, Provisional" with its reason, as before; every
-  other provisional source now shows its qualifier's text and tier.
+  screens show it as "≈N %, Provisional" with its reason, as before, and so
+  it is the one figure still shown without a tier. Every other provisional
+  source ('soft', 'restarts', 'segment-unknown') shows its qualifier's text,
+  tier pill, range and reason on both the vehicle screen and the fleet card
+  (fixed in B4.1 review round 1: the vehicle screen had dropped the pill
+  and range).
+- **B3.3 owner / B5.3 (wording): the 'restarts' provisional caption says
+  "from restarts after a drive"**, but that source (and the C2 all-grade
+  headline) also takes starts whose rest class is 'unknown'. It is a
+  conservative mislabel, but still a mislabel. The caption comes from
+  `provisionalSoh` (sohEstimation.ts, B3.3's file). B4.1's own stale-health
+  line now says "No start known to follow 8 h of rest ... (not after 8 h of
+  rest, rest not determined, or a different firmware capture)".
+- **Orchestrator / Chris (OCV-1 against R2): the resting-voltage card keeps
+  R2's rule.** It leads with the last settled reading and names a newer
+  rest as settling. When only the 10-minute average exists for a rest of
+  65 min to 4 h, that rest is named under the previous rest's settled
+  reading, not headlined as "The 10-minute average (Rough at best)" as the
+  OCV-1 table reads. Nothing is loosened: the older reading keeps its own
+  qualifier and its "Driven since" line. To follow the table literally, the
+  R2 smoke pins would have to be re-pinned, which needs a decision.
+- **B3.3 / B4.6 (performance): `markCrankContext` now runs on every
+  vehicle-screen load**, as well as on every fleet refresh (fleetHealth).
+  Handing the marked cranks to the screen through VehicleSummary would
+  remove the repeat. The repeat is idempotent.
+- **B3.2 owner (one table): `socCharge.tierWord` is a third copy of the tier
+  words, and it prints lowercase 'withheld'.** B4.1 moved the table to
+  `qualifier.ts` (`TIER_LABEL`), which QualifiedFigure re-exports and
+  vehicleView uses.
 - **B4.2 / B4.4 (TEM-5): a CLOSED park read cannot be placed from the read
   alone,** so the vehicle's parked-draw card treats it as unplaced (the
   refusing direction: any live current annotation excludes it, and the

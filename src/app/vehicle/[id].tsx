@@ -27,20 +27,26 @@ import { MethodComparison } from '../../ui/MethodComparison';
 import { TIER_LABEL, tierColor } from '../../ui/QualifiedFigure';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { currentRest, currentRestStop } from '../../domain/ocvFit';
-import { observedSettling, qualifiedReading, settlingSampleOf, type ReadingSource } from '../../domain/ocvQuality';
+import { OCV_ROUGH_FROM_S, observedSettling, qualifiedReading, settlingSampleOf, type ReadingSource } from '../../domain/ocvQuality';
 import { projectionsForRests } from '../../domain/ocvProjection';
 import { buildRests, clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { ocvEma, restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import {
-  ccaRangeText, chargeDetail, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  liveCurrentText, ocvHorizonText, parkedCard, reanchorEpochs, restCard, rinJumpCard, staleHealthLine, wearCard,
+  ccaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
+  liveCurrentText, ocvHorizonText, parkedCard, reanchorEpochs, restCard, rinJumpCard, staleHealthLine, tierReasonLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, type UpdateCheck } from '../../lib/firmwareUpdate';
+
+/**
+ * How many of the newest cranks the screen marks and judges (the history list holds every one): the
+ * literal in load()'s DB.listCranks(deviceId, 40, ...), which eol.backtest's source pin reads as written.
+ */
+const CRANK_LIST_N = 40;
 
 export default function VehicleScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -403,10 +409,17 @@ export default function VehicleScreen() {
     : null;
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const pv = prov?.q ? gaugeView(prov.q) : null;
+  // B4.1 review: the health figure that is SHOWN - the headline's, else a provisional one with its own
+  // Qualified - carries its tier pill and range on this screen as on the fleet card. A 'rested-few'
+  // provisional has no Qualified (B3.3 design) and keeps its rank wording (OPEN_WORK E4).
+  const shownHv = hq ? hv : pv;
+  const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
   // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' with the reason and
   // what would unlock it when withheld. The board's count names its anchor kind and age.
   const cgv = gaugeView(charge.q);
   const chargeDetailText = chargeDetail(charge, boardIn, nowS);
+  // Why a shown charge figure has its tier (plan B4.1: the gauge shows q.reason), unless the detail says it.
+  const chargeReason = tierReasonLine(cgv, [chargeDetailText, charge.label]);
   // B3.1 hand-off: the current rest's points judged by the same temperature verdict as the rests above,
   // and whether its engine stop was seen (the hint below counts from the log's first row when it was not).
   const restCurve = currentRest(restSamples, CHARGING_VOLTS, judgedInvalidAt);
@@ -419,7 +432,7 @@ export default function VehicleScreen() {
     if (!restStop) return null;
     const rows = restStop.asc.slice(restStop.startIdx);
     const lastRow = rows[rows.length - 1];
-    if (!lastRow || nowS - lastRow.epoch_s > LOG_GAP_S || nowS - restStop.startS >= 65 * 60) return null;
+    if (!lastRow || nowS - lastRow.epoch_s > LOG_GAP_S || nowS - restStop.startS >= OCV_ROUGH_FROM_S) return null;
     const segs = ocvEma(rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps ?? 0 })));
     const seg = segs[segs.length - 1];
     const pt = seg?.points[seg.points.length - 1];
@@ -478,10 +491,15 @@ export default function VehicleScreen() {
   const headlineTemps = hSub ? hSub.seqs.map((sq) => crankBySeq(sq)?.tempC ?? null) : [];
   const tempCaption = hSub && hSub.seqs.every((sq) => crankBySeq(sq) != null)
     ? healthTempCaption(headlineTemps, device?.device_id ?? null) : null;
+  // The refusals are judged on the screen's newest CRANK_LIST_N cranks (marked with their data quality and
+  // rest class, as the gate sees them). When those do not reach back to the headline's newest start, older
+  // newer-than-headline starts exist that were not judged here, so every count is "at least" (B4.1 review).
   const staleLine = soh?.asOfEpochS != null
     ? staleHealthLine(soh.asOfEpochS, cranks
       .filter((c) => c.epochS != null && c.epochS > (soh.asOfEpochS as number))
-      .map((c) => ({ refusal: measurementRefusal(c, chem, restedAnchorBefore(restedOcv, c.epochS)) })), nowS)
+      .map((c) => ({ refusal: measurementRefusal(c, chem, restedAnchorBefore(restedOcv, c.epochS)) })), nowS, {
+      partial: cranks.length >= CRANK_LIST_N && (cranks[cranks.length - 1]?.epochS ?? 0) > soh.asOfEpochS,
+    })
     : null;
   // SOH-11: the projected-life card from the wear trend.
   const wear = wearCard(summary.wear ?? null, soh?.band ?? null);
@@ -525,6 +543,9 @@ export default function VehicleScreen() {
   // figure when it reached that gate with the crank's own temperature.
   // (The SoH panel takes the crank itself: sohMethods voids its normalised rows for a stuck or annotated
   // temperature - frozenTemp.ts, TEM-1 - so the screen no longer derives a temperature for it.)
+  // B4.1 review: the temperature panel treats a crank whose temperature is stuck OR covered by a
+  // temperature-purpose annotation as having none, as sohMethods does (methodsSoh.ts).
+  const lastCrankTempVoid = crankTempVoid(lastMeasurableCrank);
   const comparisonRefusal = lastMeasurableCrank
     ? measurementRefusal(lastMeasurableCrank, chem, restedAnchorBefore(restedOcv, lastMeasurableCrank.epochS))
     : null;
@@ -728,6 +749,9 @@ export default function VehicleScreen() {
               <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: cgv.tier === 'withheld' ? t.watch : t.textFaint }}>
                 {cgv.tierSentence}
               </Caption>
+              {chargeReason ? (
+                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.textFaint }}>{chargeReason}</Caption>
+              ) : null}
               {cgv.tier === 'withheld' && cgv.unlocks.length ? (
                 <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.accent }}>
                   {`To improve: ${cgv.unlocks.join(' ')}`}
@@ -747,15 +771,17 @@ export default function VehicleScreen() {
                 caption={prov ? 'Provisional' : healthLabel(hq)}
                 size={140}
               />
-              {hq ? <View style={{ marginTop: 4 }}><Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} /></View> : null}
-              {hq && hv.range ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${hv.range}`}</Caption> : null}
+              {shownHv ? <View style={{ marginTop: 4 }}><Pill label={TIER_LABEL[shownHv.tier]} color={tierColor(t, shownHv.tier)} /></View> : null}
+              {shownHv?.range ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${shownHv.range}`}</Caption> : null}
               <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
                 {prov ? prov.reason
                   : hq ? [ccaRangeText(soh?.resistance), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
                     : soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
               </Caption>
-              {hq && hv.tier === 'withheld' ? (
-                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{hv.tierSentence}</Caption>
+              {shownHv && shownHv.tier === 'withheld' ? (
+                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{shownHv.tierSentence}</Caption>
+              ) : healthReason ? (
+                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.textFaint }}>{healthReason}</Caption>
               ) : null}
             </View>
           </Row>
@@ -958,11 +984,12 @@ export default function VehicleScreen() {
             title="Temperature normalisation"
             methods={tempMethods({
               r0Raw: lastMeasurableCrank.rInt,
-              // A stuck sensor is no temperature (frozenTemp.ts): no correction from it.
-              tempC: lastMeasurableCrank.tempFrozen ? null : lastMeasurableCrank.tempC ?? null,
+              // A stuck sensor is no temperature (frozenTemp.ts), and neither is one under a temperature-purpose
+              // annotation (TEMP_INVALID, ...; sohMethods voids its rows the same way): no correction from it.
+              tempC: lastCrankTempVoid ? null : lastMeasurableCrank.tempC ?? null,
             })}
-            hint={lastMeasurableCrank.tempFrozen
-              ? "The monitor's temperature reading was stuck for this crank, so neither curve can correct it to 25 °C."
+            hint={lastCrankTempVoid
+              ? "The monitor's temperature reading for this crank is not a measurement (stuck, or marked invalid), so neither curve can correct it to 25 °C."
               : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
           />
         ) : null}
@@ -1584,7 +1611,9 @@ function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh }: {
   const band = currentOffsetBandA(cal, tempC).a;
   const instant = liveCurrentText(amps, band);
   const caveat = atRest && amps != null
-    ? currentCaveat(cal.zeroed === true ? 1 : zeroed, { cal, tempC, ratedAh }) ?? zeroDriftCaveat(cal, tempC)
+    // B4.1 review: the newest calibration decides (the band's own source); the device row only when the
+    // calibration does not say. A Config 'unzeroed' is never overridden by a stale devices.zeroed = 1.
+    ? currentCaveat(cal.zeroed != null ? (cal.zeroed ? 1 : 0) : zeroed, { cal, tempC, ratedAh }) ?? zeroDriftCaveat(cal, tempC)
     : null;
   // R4 (field data 2026-10-06): the same temperature compensation the
   // alternator_low alert uses (domain/alerts.ts alternatorLowFloorV), on the

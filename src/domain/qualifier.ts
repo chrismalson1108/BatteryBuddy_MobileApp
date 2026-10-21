@@ -197,6 +197,11 @@ export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>>
   'no-rating': { reason: 'no battery rating', remedy: 'Set the battery\'s CCA and Ah rating.' },
 };
 
+/** The tier's own word, as every pill and caption prints it (one table: QualifiedFigure and vehicleView use this). */
+export const TIER_LABEL: Readonly<Record<Tier, string>> = {
+  confirmed: 'Confirmed', good: 'Good', estimated: 'Estimated', rough: 'Rough', withheld: 'Withheld',
+};
+
 /** One sentence per tier; '<reason>' is filled in by tierText(). */
 export const TIER_TEXT: Readonly<Record<Tier, string>> = {
   confirmed: 'Measured directly at its reference condition with every input calibrated.',

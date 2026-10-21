@@ -719,7 +719,10 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     setParams({ id: FIX.vehicleId });
     const Vs = V();
     const flat = flatOf((await render(<Vs />)).text);
-    expect(flat).toMatch(/No (measurement-grade start|start after 8 h of rest) since [^:]+: .*refused, mostly /);
+    // B4.1 review: an admitted start whose rest was not determined may have followed 8 h of rest, so the
+    // sentence says "known to follow", and names that case in its list.
+    expect(flat).toMatch(/No (measurement-grade start|start known to follow 8 h of rest) since [^:]+: .*refused, mostly /);
+    expect(flat).not.toContain('No start after 8 h of rest');
   });
 
   it('projected life: accepted range, at-the-line, refused with days left; the fleet card never shows "~N mo"', async () => {
@@ -840,6 +843,103 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     const flat = flatOf((await render(<Vs />)).text);
     expect(flat).not.toContain('Counted since');
     expect(flat).not.toContain("The monitor's own count");
+  });
+
+  /** Ten rested cranks of a battery at health h, each with the given overrides (SYNTHETIC wiring check). */
+  function cranksAt(h: number, newestS: number, over: Record<string, unknown> = {}) {
+    const se = SE();
+    const r25 = se.expectedNewResistance(FIX.ratedCca, 0) / h;
+    const temps = [21, 30, 45, 60, 25];
+    return Array.from({ length: 10 }, (_, i) => {
+      const T = temps[i % temps.length];
+      const r = r25 * se.cdrTempFactor(T);
+      return {
+        seq: 900 - i, uptimeMs: 0, epochS: newestS - i * 86400, vRest: 12.65, vMin: 12.65 - 600 * r, iPeak: -600, iAtVmin: -600,
+        durationMs: 900, rInt: r, ccaEst: 0, tempC: T, sampleCount: 4000, flags: 4, bucketMs: 0.256,
+        prePoints: 250, vMax: null, iMax: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+        restClass: 'rested', captureRev: 3, ...over,
+      } as any;
+    });
+  }
+
+  it('B4.1 review: a WITHHELD health headline is "—" with the Withheld pill, its reason and the "Why there is no health figure" card - no percentage', async () => {
+    // computeSoh's own path: a banded battery whose rating is not known (ratedCcaSource 'none') carries the
+    // 'no-rating' cap, which withholds the figure while the band is computed.
+    const nowS = Math.floor(Date.now() / 1000);
+    const soh = SE().computeSoh({ cranks: cranksAt(0.64, nowS - 3600), ratedCca: FIX.ratedCca, ratedCcaSource: 'none', chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any);
+    expect([soh.band !== 'unknown', soh.q?.tier, soh.q?.reason]).toEqual([true, 'withheld', 'no battery rating']);
+    withSummary({ soh });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { text, tree } = await render(<Vs />);
+    const flat = flatOf(text);
+    expect(flat).toMatch(/— Health Unknown Withheld/);
+    expect(flat).toContain('No number: no battery rating.');
+    expect(flat).toContain('Why there is no health figure');
+    // No health percentage anywhere near the gauge or in the card: not the point, not a range.
+    expect(flat).not.toMatch(/≈\d+% Health/);
+    expect(flat).not.toMatch(/Why ≈\d+%/);
+    expect(flat).not.toMatch(/Range \d+–\d+% cranks like/);
+    // The CCA implied by the measured resistance is its own range (no rating needed), so it stays.
+    expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
+    // The gauge's arc carries no band for a withheld figure (the charge gauge here may carry one).
+    const arcs = tree.root.findAll((n) => n.props?.sublabel === 'Health');
+    expect(arcs.length).toBeGreaterThanOrEqual(1);
+    expect(arcs[0].props.band).toBeUndefined();
+    expect(arcs[0].props.value).toBeNull();
+  });
+
+  it('B4.1 review: a PROVISIONAL health with its own Qualified shows its tier pill and range on the vehicle screen, as on the fleet card', async () => {
+    // D53 / C18 (the Falcon case): only below-gate starts (about 56 % charge) - provisionalSoh's 'soft'
+    // source, capped Rough, with the one-sided charge term. SYNTHETIC wiring check.
+    const nowS = Math.floor(Date.now() / 1000);
+    const input = { cranks: cranksAt(0.6, nowS - 3600, { vRest: 12.3 }), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
+    const soh = SE().computeSoh(input);
+    const sohProvisional = SE().provisionalSoh(input, soh)!;
+    expect([soh.band, sohProvisional.source, sohProvisional.q?.tier]).toEqual(['unknown', 'soft', 'rough']);
+    const { gaugeView } = require('../src/domain/vehicleView');
+    const pv = gaugeView(sohProvisional.q);
+    withSummary({ soh, sohProvisional });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { text, tree } = await render(<Vs />);
+    const flat = flatOf(text);
+    expect(flat).toContain(`${pv.label} Health Provisional Rough Range ${pv.range}`);
+    expect(flat).toContain(sohProvisional.reason);
+    expect(flat).toContain('Rough: outside the range this method was checked on.');
+    const arc = tree.root.findAll((n) => n.props?.sublabel === 'Health')[0];
+    expect(arc.props.band).toEqual(pv.band);
+    // The fleet card: the same figure with its range and tier word.
+    const Fs = F();
+    const home = flatOf((await render(<Fs />)).text);
+    expect(home).toContain(`provisional · ${pv.range} · Rough · ${sohProvisional.reason}`);
+  });
+
+  it('B4.1 review: a shown charge figure says WHY it has its tier (the parked reading 14 h after the stop)', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097, tempC: 21 } as any,
+    });
+    withSummary({ tempValid: true, chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null } as any });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    // The parked-voltage figure's dominant cap: its volts have not been checked against a meter (no
+    // calibration) - the reason the qualifier gives, printed under the tier sentence.
+    expect(flat).toMatch(/An indication only; the true value may lie outside the range on this battery\. Rough: [^.]+\./);
+    const reason = flat.match(/on this battery\. Rough: ([^.]+)\./)![1];
+    expect(reason.length).toBeGreaterThan(5);
+    // The fleet card: the same figure's reason under its range and tier.
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    withSummary({
+      socState: { ...base.socState!, anchored: false, soc: 0.5 },
+      lastSample: { epoch_s: nowS - 300, volts: 12.61, amps: -0.097, temp_c: 21, soc: null },
+    });
+    const Fs = F();
+    const home = flatOf((await render(<Fs />)).text);
+    expect(home).toMatch(/\d+–\d+% · Rough/);
+    expect(home).toContain(`Rough: ${reason}.`);
   });
 });
 
@@ -963,6 +1063,47 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     patchFixtureDevice({ firmware: '0.27.0', last_error_code: 1 });
     const { text: t2 } = await render(<V />);
     expect(t2).not.toContain('Last reported restart');
+  });
+
+  it('B4.1 review: a park overlapping a current annotation is "Not judged" - no colour, no verdict, no figure', async () => {
+    const id = `${FIX.deviceId}:RAIL:1000`;
+    const now = Math.floor(Date.now() / 1000);
+    await DB.upsertAnnotation({
+      id, device_id: FIX.deviceId, kind: 'RAIL', from_s: 1000, to_s: null, source: 'owner', detector: null,
+      detector_version: null, params: null, note: 'B4.1 smoke', retracted_at: null, created_at: now, updated_at: now,
+    });
+    try {
+      await parkedAt200mA(true);
+      patchFixtureDevice({ zeroed: 1 });
+      setParams({ id: FIX.vehicleId });
+      const V = Screen();
+      const { text, tree } = await render(<V />);
+      const flat = text.replace(/\s+/g, ' ');
+      expect(flat).toContain('Parked current');
+      expect(flat).toMatch(/Parked current — Not judged/);
+      expect(flat).toContain('no parked-draw figure is published for it');
+      expect(flat).not.toContain('Too high');
+      expect(flat).not.toContain('Elevated');
+      expect(flat).not.toMatch(/Parked current [\d.]+ m?A/);
+      // The pill is the neutral faint colour, never a verdict colour.
+      const { lightTheme, darkTheme } = require('../src/ui/theme');
+      const pill = tree.root.findAll((n) => n.props?.label === 'Not judged' && n.props?.color != null)[0];
+      expect([lightTheme.textFaint, darkTheme.textFaint]).toContain(pill.props.color);
+      for (const th of [lightTheme, darkTheme]) expect([th.bad, th.watch, th.good]).not.toContain(pill.props.color);
+    } finally {
+      await DB.retractAnnotation(id);
+    }
+  });
+
+  it('B4.1 review: the live caveat follows the newest calibration - Config "unzeroed" over a stale devices.zeroed = 1', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId, zeroed: false } } as any }] });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    // On the live card itself, right under the instant reading (the sentence also appears elsewhere).
+    expect(flat).toMatch(/\(not a verdict\) This monitor's current channel has never been zeroed/);
   });
 });
 
@@ -1129,7 +1270,9 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction/);
     // 5 h after the engine stopped: the EMA is labelled still settling until 12 h (data review 2026-10-20 3.7).
     // B3.1: the EMA row says it is a reading, not a forecast.
-    expect(flat).toMatch(/Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling 12\.\d{3} V/);
+    // RE-PINNED by B4.1 review (no figure without its tier): every compared row now carries its qualifier's
+    // tier word after its label, so the row reads "... · still settling · <Tier> 12.xxx V".
+    expect(flat).toMatch(/Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling · (Rough|Estimated|Good) 12\.\d{3} V/);
     expect(flat).toMatch(/The tracking average is as of .*, 5\.0 h after the engine stopped\. It reads \d+ mV below the 65-minute reading\./);
   });
 
@@ -1211,7 +1354,8 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // This seeded rest's temperature is one flat 28 °C for 5 h - a stuck sensor under B1.6's parked rule - so
     // the percentage is refused for the temperature before its width is even asked.
     expect(flat).toMatch(/Implies — (withheld - |temperature not measured)/);
-    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling 12\.\d{3} V/);
+    // RE-PINNED by B4.1 review: the compared row carries its tier word (no figure without its tier).
+    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling · (Rough|Estimated|Good) 12\.\d{3} V/);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });
@@ -1353,7 +1497,21 @@ describe('B4.1 - MethodComparison renders a withheld qualifier as "—" with its
     expect(flat).not.toContain('42.0%');
     expect(flat).toMatch(/State of charge — Coulomb counting \(monitor\)/);
     expect(flat).toContain("Not shown: the monitor's count is withheld: fault in window.");
-    expect(flat).toContain('64.0%');
+    // B4.1 review: a qualified compared row shows its tier and its qualifier's grid - "≈65%" for a Rough
+    // 64 (5-point steps), never "64.0%", which claims a precision the range does not carry.
+    expect(flat).toContain('Coulomb counting (phone) · Rough ≈65%');
+    expect(flat).not.toContain('64.0%');
+  });
+
+  it('control: a row without a qualifier keeps its one-decimal value and no tier word', async () => {
+    const { MethodComparison } = require('../src/ui/MethodComparison');
+    const methods = [
+      { id: 'a', label: 'Primary', basis: 'b', caveat: 'c', value: 96, unit: '%', primary: true },
+      { id: 'b', label: 'Board dV/dI', basis: 'b', caveat: 'c', value: 64, unit: '%' },
+    ];
+    const flat = (await render(<MethodComparison title="T" methods={methods} />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Board dV/dI 64.0%');
+    expect(flat).not.toMatch(/Board dV\/dI · /);
   });
 });
 

@@ -19,9 +19,9 @@ import type { WearTrend } from '../src/domain/wearTrend';
 import { encodeAnchorByte } from '../src/domain/rawState';
 import type { ParkedDraw } from '../src/domain/parasitic';
 import {
-  GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail,
+  GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail, crankTempVoid,
   gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText, parkedCard,
-  reanchorEpochs, restCard, rinJumpCard, staleHealthLine, topUnlocks, wearCard,
+  reanchorEpochs, restCard, rinJumpCard, staleHealthLine, tierReasonLine, topUnlocks, wearCard,
 } from '../src/domain/vehicleView';
 import { healthColor, healthLabel, lightTheme as t } from '../src/ui/theme';
 import { makeBattery } from '../test-support/synth/battery';
@@ -180,8 +180,14 @@ describe('health: the CCA range, the terms, the temperature caption, the stale l
     expect(line).toMatch(/^No measurement-grade start since .+: 3 refused, mostly temperature sensor stuck\.$/);
     expect(staleHealthLine(asOf, [], now)).toMatch(/^No measurement-grade start since .+\.$/);
     const mixed = staleHealthLine(asOf, [{ refusal: null }, { refusal: { reason: 'below-soc-gate', socPct: 61 } }], now);
-    expect(mixed).toMatch(/^No start after 8 h of rest since .+: 1 newer measurement-grade start was not used .*; 1 refused, mostly battery under 70 % charge\.$/);
+    // B4.1 review: "known to follow" - an admitted start whose rest was not determined may have followed 8 h.
+    expect(mixed).toMatch(/^No start known to follow 8 h of rest since .+: 1 newer measurement-grade start was not used \(not after 8 h of rest, rest not determined, or a different firmware capture\); 1 refused, mostly battery under 70 % charge\.$/);
     expect(staleHealthLine(null, [], now)).toBeNull();
+    // Partial: the screen's newest 40 cranks do not reach back to the headline, so every count is a lower bound.
+    expect(staleHealthLine(asOf, [{ refusal: { reason: 'temp-frozen' } }], now, { partial: true }))
+      .toMatch(/^No measurement-grade start since .+ among the newest starts held here: at least 1 refused, mostly temperature sensor stuck\.$/);
+    expect(staleHealthLine(asOf, [{ refusal: null }, { refusal: { reason: 'temp-frozen' } }], now, { partial: true }))
+      .toMatch(/: at least 1 newer measurement-grade start was not used .*; at least 1 refused, mostly /);
   });
 
   it('headlineSubset: the rested set, the all-grade set for a C2 figure, none otherwise', () => {
@@ -268,6 +274,34 @@ describe('re-anchor marks (OCV-6 / SOC-6): only re-anchors that happened', () =>
     // ... but not when another published reading also lies inside the window.
     expect(reanchorEpochs([{ epoch_s: T0 - 1800 }, { epoch_s: T0 }], [{ ...ok, flags: null, anchor_byte: encodeAnchorByte(true, 'rested12h', 2 * 3600) }]))
       .toEqual([T0 - 1800]);
+  });
+  it('B4.1 review: a reading published after the board first reported 0.34.0+, never read with the byte, is left out (the wider band)', () => {
+    const byte = encodeAnchorByte(true, 'rested12h', 3600);
+    const first034 = { read_at: T0 + 600, last_ocv_epoch: T0, firmware: '0.34.0', flags: 0x01, anchor_byte: byte };
+    // T0 - 86400: before the 0.34 era, read only by older firmware -> today's rule, a re-anchor.
+    // T0 + 86400: after the era began, read by no anchor-byte read -> not confirmed, left out.
+    const older = { read_at: T0 - 86000, last_ocv_epoch: T0 - 86400, firmware: '0.33.0', flags: 0x01, anchor_byte: null };
+    const unread = { read_at: T0 + 90000, last_ocv_epoch: T0 + 86400, firmware: null, flags: null, anchor_byte: null };
+    expect(reanchorEpochs([{ epoch_s: T0 - 86400 }, { epoch_s: T0 }, { epoch_s: T0 + 86400 }], [older, first034, unread]))
+      .toEqual([T0 - 86400, T0]);
+    // Control: with no 0.34 read at all, every unconfirmed reading counts, as before.
+    expect(reanchorEpochs([{ epoch_s: T0 - 86400 }, { epoch_s: T0 + 86400 }], [older, unread])).toEqual([T0 - 86400, T0 + 86400]);
+  });
+});
+
+describe('B4.1 review: a shown figure says why it has its tier (plan B4.1: TIER_TEXT and q.reason)', () => {
+  const g = (tier: 'rough' | 'estimated' | 'withheld', reason: string) => ({ tier, tierWord: tier[0].toUpperCase() + tier.slice(1), reason });
+  it('the reason, once', () => {
+    expect(tierReasonLine(g('rough', 'single observation'))).toBe('Rough: single observation.');
+    // Already in the detail beside it (the board and phone counts say "Capped: <reason>"): not repeated.
+    expect(tierReasonLine(g('rough', 'single observation'), ['Capped: single observation.'])).toBeNull();
+    expect(tierReasonLine(g('estimated', 'outside the range this method was checked on'), [null, undefined, 'other']))
+      .toBe('Estimated: outside the range this method was checked on.');
+  });
+  it('none for a withheld figure (its reason is the tier sentence) or with nothing capping it', () => {
+    expect(tierReasonLine(g('withheld', 'no battery rating'))).toBeNull();
+    expect(tierReasonLine(g('estimated', ''))).toBeNull();
+    expect(tierReasonLine(g('estimated', '   '))).toBeNull();
   });
 });
 
@@ -414,5 +448,17 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
     expect(s.q!.tier).toBe('estimated');
     expect(healthLabel(s.q)).toBe('At replace line');
     expect(healthLabel(sohOf(b, 'synthX').q)).toBe('At replace line');
+  });
+});
+
+describe('B4.1 review: the temperature panel voids an annotated temperature, as sohMethods does', () => {
+  it('stuck or under a temperature-purpose annotation: no temperature; a current-only annotation does not void it', () => {
+    expect(crankTempVoid({ tempFrozen: true })).toBe(true);
+    expect(crankTempVoid({ dqKinds: ['TEMP_FROZEN'] })).toBe(true);
+    expect(crankTempVoid({ dqKinds: ['BOOT_BURST'] })).toBe(true);
+    expect(crankTempVoid({ dqKinds: ['RAIL'] })).toBe(false);        // current, charge, crank_r only
+    expect(crankTempVoid({ dqKinds: ['NOT_A_KIND'] })).toBe(false);
+    expect(crankTempVoid({})).toBe(false);
+    expect(crankTempVoid(null)).toBe(false);
   });
 });
