@@ -102,8 +102,8 @@ export interface TripBands {
 
 /**
  * The bands of a derived drive's amp-hours, from the log rows inside it.
- * `tempValidAt` is the B1.6 verdict on a row's temperature (absent: a finite
- * temperature counts; pass the phone's verdict wherever it has one).
+ * `tempValidAt` is the B1.6 verdict on a row's temperature. Absent, no row's
+ * temperature counts as measured (the invalid band): pass the phone's verdict.
  */
 export function tripBands(
   trip: Pick<Trip, 'startedAt' | 'endedAt' | 'chargeAs' | 'dischargeAs' | 'netAh' | 'peakChargeA'>,
@@ -126,7 +126,8 @@ export function tripBands(
   let peakRow: (typeof rows)[number] | null = null;
   const tOf = (p: (typeof rows)[number]): number | null => {
     if (!finite(p.temp_c)) return null;
-    if (!opts.tempValidAt) return p.temp_c;
+    // No verdict passed: not a measurement (the invalid band), never the raw reading (B4.2 review round 2).
+    if (!opts.tempValidAt) return null;
     try { return opts.tempValidAt(p.epoch_s, p.temp_c) ? p.temp_c : null; } catch { return null; }
   };
   const refused = rows.map((p) => isImplausibleCurrentSample(p.volts, p.amps, cal.shuntMicroOhm ?? null));

@@ -270,6 +270,23 @@ the gauge and the methods panel show.
   - `history.ts` keeps `HEADLINE_CRANK_WINDOW` for the D51 legacy set, exactly
     as fleetHealth passes `legacyCranks`; a deprecated-name scan must exempt it
     while fleetHealth uses it.
+  - **The temperature verdicts are now required in effect (B4.2 review round
+    2: the defaults failed open).** A `socHistoryHours` row counts as measured
+    only with `tempValid: true`; a count anchor bands only with `tempValid:
+    true` (so `socAnchorsFrom` must get `tempInvalidAt`); `tripBands` with no
+    `tempValidAt` bands every row at the invalid temperature. Passing none
+    compiles and refuses (wider bands, "temperature was not a measurement"
+    hours), so pass the phone's verdicts or the chart shows almost no band.
+  - `socHistory`'s `cal` now takes `tripParkData.offsetCalFrom(...).cal` (the
+    itc and shunt-check effect times) as well as `chargeCalFromSnapshots`, and
+    a `selfCurrentAtS` when one is ever known; each window is banded under the
+    calibration it was counted under (tripCalAt's rule). Pass `zeroed`
+    (devices.zeroed) too: a board it does not call zeroed is banded unzeroed.
+- **Integrator (B4.2 x B4.5): the crank screen's export.** B4.5's hand-off
+  asks `src/app/crank/[id].tsx` to pass `deviceId` as `exportCrank`'s 4th
+  argument; B4.2's base has the 3-parameter `exportCrank`. Whichever of the
+  two merges second adds `deviceId` to that call, or a crank-screen CSV of a
+  GROUND_TEST, RAIL or BOOT_BURST crank carries `r_int_mohm` unflagged.
 - **B5.3 / Chris (plan text): the "Rough - still settling" pill is rare.** On
   733a a 4-10 h reading's charge figure is withheld (settling bound plus the
   unresolved beyond-12 h term exceed the Rough bar, B3.1), so the pills read

@@ -26,16 +26,17 @@ export function ResistanceChart({
   const padL = 36, padR = 8, padT = 10, padB = 20;
   const w = Math.max(60, width - padL - padR);
   const h = height - padT - padB;
-  const pts = points.filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v));
+  // ⚠️ A POINT WHOSE WHISKER IS NOT A FINITE NUMBER IS DROPPED, never drawn with none (B4.2 review round 2): no
+  // whisker reads as the MOST precise point. (isMeasurementGrade refuses such a crank today; this keeps it so.)
+  const pts = points.filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && Number.isFinite(p.whisker) && p.whisker >= 0);
   if (pts.length < 2) {
     return <View style={{ height, alignItems: 'center', justifyContent: 'center' }}><Text style={[T.caption, { color: t.textFaint }]}>Not enough starts yet</Text></View>;
   }
   const t0 = Math.min(...pts.map((p) => p.t));
   const t1 = Math.max(...pts.map((p) => p.t));
   const span = t1 - t0 || 1;
-  const wk = (p: ResistanceChartPoint) => (Number.isFinite(p.whisker) ? p.whisker : 0);
-  const lo = Math.min(...pts.map((p) => p.v - wk(p)));
-  const hi = Math.max(...pts.map((p) => p.v + wk(p)));
+  const lo = Math.min(...pts.map((p) => p.v - p.whisker));
+  const hi = Math.max(...pts.map((p) => p.v + p.whisker));
   const range = hi - lo || 1;
   const x = (tt: number) => padL + ((tt - t0) / span) * w;
   const y = (v: number) => padT + h - ((v - lo) / range) * h;
@@ -54,7 +55,7 @@ export function ResistanceChart({
       {breaks.map((p, i) => (
         <Line key={`b${i}`} x1={x(p.t) - 2} y1={padT} x2={x(p.t) - 2} y2={padT + h} stroke={t.textFaint} strokeWidth={1} strokeDasharray="3 3" />
       ))}
-      {pts.map((p, i) => (Number.isFinite(p.whisker) && p.whisker > 0 ? (
+      {pts.map((p, i) => (p.whisker > 0 ? (
         <Line key={`w${i}`} x1={x(p.t)} y1={y(p.v - p.whisker)} x2={x(p.t)} y2={y(p.v + p.whisker)} stroke={stroke} strokeWidth={1} opacity={0.45} />
       ) : null))}
       <Path d={line} stroke={stroke} strokeWidth={1.5} fill="none" strokeLinejoin="round" opacity={0.8} />

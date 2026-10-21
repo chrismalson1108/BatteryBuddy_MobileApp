@@ -17,7 +17,7 @@ import {
 import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
   ROLLUP_MIN_ROWS, SOC_DOT_FILLED_TIERS, dotFilled, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, socHistory, socHistoryCaption, socHistoryHours,
-  sohHistory, sohHistoryCaption, sohTempGaps, type SocAnchor, type SocHour,
+  sohHistory, sohHistoryCaption, sohTempGaps, type SocAnchor, type SocHistory, type SocHour,
 } from '../src/domain/history';
 import { chargeCalFromSnapshots } from '../src/domain/socCharge';
 import { encodeAnchorByte } from '../src/domain/rawState';
@@ -55,8 +55,13 @@ const PIN = {
    * were counted as "range too wide"; they are now `anchorUnknown` (PIN.anchorUnknown). No hour gained a band.
    */
   counted: [463, 85, { noAnchor: 0, fault: 22, reboot: 101, withheld: 252 }] as unknown[],
-  /** Hours after an anchor whose reading cannot be banded (split out of withheld above). */
-  anchorUnknown: 3,
+  /**
+   * Hours after an anchor whose reading cannot be banded (split out of withheld above), by reason.
+   * RE-PINNED (B4.2 review round 2): `anchorUnknown: 3` is split. All 3 follow readings this phone DOES hold
+   * (2026-10-19T17:13:19Z 12.570 V, 2026-10-20T15:02:35Z 12.607 V) whose temperature was frozen (19.625 °C):
+   * the temperature reason, not "not one this phone holds". Same 3 hours, no band either way.
+   */
+  anchorReasons: { noReading: 0, tempInvalid: 3, unbandable: 0 },
 };
 
 describe('sohHistory on Lukesmobile\'s real cranks (2026-09-29..10-02)', () => {
@@ -334,7 +339,12 @@ describe('socHistory', () => {
     expect(w(29) - w(11)).toBeGreaterThan(10);
     expect(h.longestUnanchoredH).toBe(20);
     expect(h.bandQ?.terms.some((t) => t.id === 'offset-csa-max')).toBe(true);
-    expect(h.offsetPtsPerDay!).toBeCloseTo((0.375 * 24 / 50) * 100, 1);
+    // RE-PINNED (B4.2 review round 2): the figure is now at the WIDER edge of the newest 1 °C bin, as the caveat is
+    // (26 °C for the 25 °C bin), not at its floor (25 °C: 375 mA, 18.0 points a day). A tightening: it grew.
+    const { currentOffsetBandA: band } = require('../src/domain/bands');
+    const at26 = band({ deviceId: '441d644f733a', zeroed: false }, 26).a;
+    expect(at26).toBeGreaterThan(band({ deviceId: '441d644f733a', zeroed: false }, 25).a);
+    expect(h.offsetPtsPerDay!).toBeCloseTo((at26 * 24 / 50) * 100, 9);
     // No rated capacity: no band is invented.
     const none = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours,
       countAnchors: [a12(base + 10 * H + 900)], ratedAh: null, zeroed: 0 });
@@ -407,14 +417,15 @@ describe('socHistory', () => {
   });
 
   test('socHistoryHours: bins at measured temperatures, holes and refused rows are faults, rollups are bounded', () => {
+    // Each measured row carries its verdict (B4.2 review round 2: only tempValid true is a measurement).
     const rows = [
-      { epoch_s: base, volts: 12.6, amps: -0.05, temp_c: 25.4 },
+      { epoch_s: base, volts: 12.6, amps: -0.05, temp_c: 25.4, tempValid: true },
       { epoch_s: base + 600, volts: 12.6, amps: -0.05, temp_c: 26.1, tempValid: false },
-      { epoch_s: base + 1200, volts: 12.6, amps: 2, temp_c: 26.1 },
+      { epoch_s: base + 1200, volts: 12.6, amps: 2, temp_c: 26.1, tempValid: true },
       // the next row is 50 min later: a hole
-      { epoch_s: base + 4200, volts: 12.6, amps: -0.05, temp_c: 26 },
-      { epoch_s: base + 2 * H + 100, volts: 12.6, amps: -0.05, temp_c: 26, excluded: true },
-      { epoch_s: base + 2 * H + 160, volts: 12.6, amps: -0.05, temp_c: 26 },
+      { epoch_s: base + 4200, volts: 12.6, amps: -0.05, temp_c: 26, tempValid: true },
+      { epoch_s: base + 2 * H + 100, volts: 12.6, amps: -0.05, temp_c: 26, excluded: true, tempValid: true },
+      { epoch_s: base + 2 * H + 160, volts: 12.6, amps: -0.05, temp_c: 26, tempValid: true },
     ];
     const hs = socHistoryHours(rows, [
       // A parked hour (v_max under CHARGING_VOLTS): the 60 s cadence the ROLLUP_MIN_ROWS count assumes.
@@ -434,6 +445,12 @@ describe('socHistory', () => {
     // Its net is only bounded: max(|a_max|, |a_min|) x 1 h, either sign.
     expect(r5.netBoundAh).toBe(3);
     expect(hs.find((x) => x.hour_s === base + 6 * H)!.fault).toBe(true);
+    // A row with no verdict is time at an unmeasured temperature, never a measured one (it used to fail open).
+    const unjudged = socHistoryHours([
+      { epoch_s: base, volts: 12.6, amps: -0.05, temp_c: 25.4 },
+      { epoch_s: base + 600, volts: 12.6, amps: -0.05, temp_c: 25.4 },
+    ])[0];
+    expect([unjudged.bins, unjudged.invalidS]).toEqual([{}, 600]);
   });
 
   test('a rollup hour at the driving cadence, or with no v_max, is a fault whatever its n (B4.2 review)', () => {
@@ -615,10 +632,118 @@ describe('socHistory', () => {
     const hours = raw.map((r) => quietHour(r.hour_s));
     const h = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50, zeroed: 0,
       deviceId: '441d644f733a', countAnchors: [a12(base), ...a] });
-    expect(h.anchorUnknown).toBeGreaterThan(0);
+    expect(h.anchorNoReading).toBeGreaterThan(0);
     expect(h.breaks!.withheld).toBe(0);
     expect(h.longestUnanchoredH).toBe(30);
     expect(socHistoryCaption(h, 0)).toContain('the reading the count was last anchored on is not one this phone holds');
+  });
+
+  describe('an hour that holds a re-anchor is banded only when every anchor in it gives a band (B4.2 review round 2)', () => {
+    const raw = Array.from({ length: 12 }, (_, i) => ({ hour_s: base + i * H, soc: 0.85 }));
+    const hours = raw.map((r) => quietHour(r.hour_s));
+    const run = (countAnchors: SocAnchor[], over: Record<string, unknown> = {}) => socHistory({
+      raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, countAnchors, ratedAh: 50, zeroed: 0,
+      cal: { deviceId: '441d644f733a', shuntMicroOhm: 100, zeroed: false }, deviceId: '441d644f733a', ...over,
+    });
+    const inner = base + 6 * H + 900;
+
+    test("the reviewer's repro: a 65-minute re-anchor 6 h 15 min after a 12 h anchor - hour 6 gets no band", () => {
+      const h = run([a12(base), a12(inner, { kind: 'rested65orRestored', parkedS: 3900 })]);
+      // Before the fix hour 6 was drawn Rough [63.8, 91.6] from the 12 h anchor alone, though 45 of its 60 minutes
+      // average a count re-anchored on a reading whose band is wider than the Rough bar.
+      expect(h.counted[5].lo).toBeDefined();
+      expect(h.counted[6].lo).toBeUndefined();
+      expect(h.counted.slice(6).every((p) => p.lo == null)).toBe(true);
+      expect(h.breaks!.withheld).toBe(6);
+    });
+
+    test('two bandable anchors: the hour is banded with the union, never narrower than the earlier anchor alone', () => {
+      const both = run([a12(base), a12(inner, { volts: 12.45 })]);
+      const only = run([a12(base)]);
+      const w = (x: SocHistory, i: number) => x.counted[i].hi! - x.counted[i].lo!;
+      expect(both.counted[6].lo).toBeDefined();
+      expect(w(both, 6)).toBeGreaterThanOrEqual(w(only, 6) - 1e-9);
+      // The union holds the inner anchor's own band too: the hour after (that anchor's count alone) is not wider
+      // on its anchor term than the straddling hour.
+      expect(both.counted[7].lo).toBeDefined();
+    });
+
+    test('a re-anchor inside the hour on a reading this phone does not hold: that reason, from that hour on', () => {
+      const h = run([a12(base), a12(inner, { volts: null, source: 'byte' })]);
+      expect(h.counted[6].lo).toBeUndefined();
+      expect(h.anchorNoReading).toBe(6);
+      expect(h.breaks!.withheld).toBe(0);
+      expect(socHistoryCaption(h, 0)).toContain('6 hours carry no band because the reading the count was last anchored on is not one this phone holds');
+    });
+
+    test('a frozen (or unjudged) anchor temperature is its own reason, with a singular verb for one hour', () => {
+      const one = socHistory({
+        raw: raw.slice(0, 7), rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, ratedAh: 50, zeroed: 0,
+        deviceId: '441d644f733a', countAnchors: [a12(base), a12(inner, { tempValid: false, tempC: 19.625 })],
+      });
+      expect(one.counted[6].lo).toBeUndefined();
+      expect(one.anchorTempInvalid).toBe(1);
+      expect(one.anchorNoReading).toBeUndefined();
+      const cap = socHistoryCaption(one, 0);
+      expect(cap).toContain('1 hour carries no band because the temperature of the reading the count was last anchored on was not a measurement');
+      expect(cap).not.toContain('is not one this phone holds');
+      // Not judged (null) is not measured either: anchorBand alone would have banded it.
+      const unjudged = run([a12(base, { tempValid: null })]);
+      expect(unjudged.counted.every((p) => p.lo == null)).toBe(true);
+      expect(unjudged.anchorTempInvalid).toBe(12);
+    });
+
+    test('no battery rating or no known chemistry: its own reason, not "range too wide"', () => {
+      const h = run([a12(base)], { ratedAh: null, ratedCca: null });
+      expect(h.counted.every((p) => p.lo == null)).toBe(true);
+      expect([h.noRating, h.breaks!.withheld]).toEqual([12, 0]);
+      expect(socHistoryCaption(h, 0)).toContain("12 hours carry no band because the battery has no rating or no known chemistry, so the count's range cannot be put in points.");
+      expect(socHistoryCaption(h, 0)).not.toContain('too wide to draw');
+      expect(run([a12(base)], { chemistry: 'nonsense' }).noRating).toBe(12);
+    });
+  });
+
+  describe("each window is banded under the calibration it was counted under (tripCalAt's rule; B4.2 review round 2)", () => {
+    const raw = Array.from({ length: 6 }, (_, i) => ({ hour_s: base + i * H, soc: 0.85 }));
+    const hot = raw.map((r) => quietHour(r.hour_s, { bins: { 40: 3600 } }));
+    const dev = '441d644f733a';
+    const zeroedCal = { deviceId: dev, shuntMicroOhm: 100, zeroed: true, zeroTempC: 25, zeroedAtS: base - 86400 };
+    const width = (cal: Record<string, unknown> | undefined, over: Record<string, unknown> = {}) => {
+      const h = socHistory({ raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours: hot, ratedAh: 50,
+        zeroed: 1, ...(cal ? { cal } : {}), deviceId: dev, countAnchors: [a12(base)], ...over });
+      return { w: h.counted[5].hi! - h.counted[5].lo!, q: h.bandQ!, h };
+    };
+
+    test('a zero of unknown age (the zeroed-only form) never narrows a past window; the caveat still says zeroed now', () => {
+      const zeroedOnly = width(undefined);
+      const unzeroed = width(undefined, { zeroed: 0 });
+      expect(zeroedOnly.w).toBeCloseTo(unzeroed.w, 9);
+      expect(zeroedOnly.q.terms.some((t) => t.id === 'offset-csa-max')).toBe(true);
+      expect(zeroedOnly.h.caveats!.zeroedNow).toBe(true);
+      // Control: a zero known to predate the window narrows it.
+      expect(width(zeroedCal).w).toBeLessThan(unzeroed.w);
+      // The devices row disagrees: unzeroed.
+      expect(width(zeroedCal, { zeroed: 0 }).w).toBeCloseTo(unzeroed.w, 9);
+    });
+
+    test('the itc and the shunt check apply only from when each took effect (unknown = not applied)', () => {
+      const noItc = width(zeroedCal).w;
+      const itcBefore = width({ ...zeroedCal, itcCountsPerC: 3, itcAtS: base - 3600 }).w;
+      const itcAfter = width({ ...zeroedCal, itcCountsPerC: 3, itcAtS: base + 86400 }).w;
+      const itcUnknown = width({ ...zeroedCal, itcCountsPerC: 3, itcAtS: null }).w;
+      expect(itcBefore).toBeLessThan(noItc);
+      expect([itcAfter, itcUnknown].map((x) => x.toFixed(9))).toEqual([noItc.toFixed(9), noItc.toFixed(9)]);
+      const verifiedAfter = width({ ...zeroedCal, shuntVerified: true, shuntVerifiedAtS: base + 86400 });
+      expect(verifiedAfter.q.caps).toContain('unverified-shunt');
+      expect(width({ ...zeroedCal, shuntVerified: true, shuntVerifiedAtS: base - 3600 }).q.caps).not.toContain('unverified-shunt');
+    });
+
+    test('the self-current flag likewise: set after the window, or at an unknown time, is not applied', () => {
+      const label = (x: ReturnType<typeof width>) => x.q.terms.find((t) => t.id === 'self-current')!.label;
+      expect(label(width({ ...zeroedCal, selfCurrentSet: true, selfCurrentAtS: base - 3600 }))).toContain('(measured)');
+      expect(label(width({ ...zeroedCal, selfCurrentSet: true, selfCurrentAtS: base + 86400 }))).toContain('not measured');
+      expect(label(width({ ...zeroedCal, selfCurrentSet: true, selfCurrentAtS: null }))).toContain('not measured');
+    });
   });
 });
 
@@ -674,7 +799,15 @@ describe('733a: the charge history (SOC-6, OCV-1; in-sample regression pins)', (
     expect(h.counted.length).toBe(raw.length);
     const bandedN = h.counted.filter((p) => p.lo != null).length;
     expect([h.counted.length, bandedN, h.breaks]).toEqual(PIN.counted);
-    expect(h.anchorUnknown ?? 0).toBe(PIN.anchorUnknown);
+    expect({ noReading: h.anchorNoReading ?? 0, tempInvalid: h.anchorTempInvalid ?? 0, unbandable: h.anchorUnbandable ?? 0 }).toEqual(PIN.anchorReasons);
+    // The anchors behind them: held readings (volts known) with a frozen temperature.
+    const tempHours = h.counted.filter((p) => p.lo == null).map((p) => p.t);
+    const behind = new Set(tempHours.map((t) => countAnchors.filter((x) => x.epochS <= t).pop()).filter((x) => x && x.tempValid === false && x.volts != null));
+    expect([...behind].map((x) => [new Date(x!.epochS * 1000).toISOString().slice(0, 19), Math.round(x!.volts! * 1000) / 1000]))
+      .toEqual(expect.arrayContaining([['2026-10-19T17:13:19', 12.57], ['2026-10-20T15:02:35', 12.607]]));
+    const cap = socHistoryCaption(h, 0);
+    expect(cap).toContain('3 hours carry no band because the temperature of the reading the count was last anchored on was not a measurement');
+    expect(cap).not.toContain('is not one this phone holds');
   });
 });
 

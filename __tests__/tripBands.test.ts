@@ -29,7 +29,8 @@ describe('tripBands (synthetic)', () => {
   test('the offset is integrated over the drive at each row\'s temperature: unzeroed 733a at 25 °C is 375 mA x the hours', () => {
     const log = drive(30, 18);
     const t = tripOf(log);
-    const b = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 100 });
+    // The rows' 25 °C is a measurement (a verdict passed: with none, no temperature counts as measured).
+    const b = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 100 }, { tempValidAt: () => true });
     const integratedS = 30 * 60;   // the 10 s rows; the parked tail is not part of the drive
     expect(b.offsetAh).toBeCloseTo(currentOffsetBandA({ deviceId: '441d644f733a', shuntMicroOhm: 100 }, 25).a * integratedS / 3600, 6);
     // The gain term is 3 % of the throughput the figure counts.
@@ -43,10 +44,10 @@ describe('tripBands (synthetic)', () => {
   test('universality: the offset in amps scales with 1/shunt (a 50 µΩ shunt doubles it) and a zeroed channel narrows it', () => {
     const log = drive(30, 18);
     const t = tripOf(log);
-    const at100 = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 100 }).offsetAh;
-    const at50 = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 50 }).offsetAh;
+    const at100 = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 100 }, { tempValidAt: () => true }).offsetAh;
+    const at50 = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 50 }, { tempValidAt: () => true }).offsetAh;
     expect(at50 / at100).toBeCloseTo(2, 9);
-    const zeroed = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 100, zeroed: true, zeroTempC: 25 }).offsetAh;
+    const zeroed = tripBands(t, log, { deviceId: '441d644f733a', shuntMicroOhm: 100, zeroed: true, zeroTempC: 25 }, { tempValidAt: () => true }).offsetAh;
     expect(zeroed).toBeLessThan(at100);
   });
 
@@ -58,6 +59,10 @@ describe('tripBands (synthetic)', () => {
     const invalid = tripBands(t, log, cal, { tempValidAt: () => false });
     expect(invalid.offsetAh).toBeGreaterThan(valid);
     expect(invalid.net.caps).toContain('temperature-invalid');
+    // No verdict passed at all: the invalid band too, never the raw reading's (B4.2 review round 2: it failed open).
+    const none = tripBands(t, log, cal);
+    expect(none.offsetAh).toBeCloseTo(invalid.offsetAh, 12);
+    expect(none.net.caps).toContain('temperature-invalid');
   });
 
   test('a net inside its band reads no direction; a refused row is counted and carries no current', () => {
@@ -152,12 +157,12 @@ describe('the calibration a drive was measured under, not today\'s (B4.2 review)
     // A 30 min drive with one 12.9 V dip row in the middle (a refused, railed one): deriveTrips integrates across it.
     const log = drive(30, 18).map((p, i) => (i === 90 ? { ...p, volts: 12.9, amps: 1250 } : p));
     const t = tripOf(log);
-    const b = tripBands(t, log, { deviceId: dev, shuntMicroOhm: 100 });
+    const b = tripBands(t, log, { deviceId: dev, shuntMicroOhm: 100 }, { tempValidAt: () => true });
     expect(b.refusedRows).toBe(t.flaggedSamples);
     expect(b.offsetAh).toBeCloseTo(currentOffsetBandA({ deviceId: dev, shuntMicroOhm: 100 }, 25).a * (30 * 60) / 3600, 6);
     // A hot dip row (45 °C) widens the interval it sits in, though its current is not integrated.
     const hot = log.map((p, i) => (i === 90 ? { ...p, temp_c: 45 } : p));
-    const bh = tripBands(tripOf(hot), hot, { deviceId: dev, shuntMicroOhm: 100 });
+    const bh = tripBands(tripOf(hot), hot, { deviceId: dev, shuntMicroOhm: 100 }, { tempValidAt: () => true });
     expect(bh.offsetAh).toBeGreaterThan(b.offsetAh);
   });
 });

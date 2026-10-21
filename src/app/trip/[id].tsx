@@ -271,7 +271,7 @@ export default function TripScreen() {
           <Divider />
           <Row style={{ justifyContent: 'space-between' }}>
             <Stat label="Net charge" value={`${trip.netAh >= 0 ? '+' : ''}${fmtChargeAh(trip.netAh, zeroed)}`} unit="Ah"
-              color={bands?.netVerdict === 'unknown' ? t.textDim : trip.netAh >= 0 ? t.good : t.bad}
+              color={bands?.netVerdict === 'unknown' || (bands?.currentExcludedBy.length ?? 0) > 0 ? t.textDim : trip.netAh >= 0 ? t.good : t.bad}
               hint={bands ? bandText(bands.net, 'Ah') : undefined} />
             <Stat label="Put in" value={fmtChargeAh(trip.chargeAs / 3600, zeroed)} unit="Ah"
               hint={bands ? bandText(bands.charge, 'Ah') : undefined} />
@@ -294,7 +294,11 @@ export default function TripScreen() {
             {/* ⚠️ A NET WHOSE BAND SPANS ZERO HAS NO DIRECTION (tripBands.netVerdict): no verdict is read off it. */}
             {bands?.netVerdict === 'unknown'
               ? `The net is within its band (${bandText(bands.net, 'Ah')}) of zero, so this drive cannot say whether the alternator put back more than it used.`
-              : (bands?.netVerdict ?? (trip.netAh >= 0 ? 'in' : 'out')) === 'in'
+              // ⚠️ NO DIRECTION FROM ANOTHER MEASUREMENT SETUP (B4.2 review round 2): a drive inside a window excluded
+              // for current (the 10-18 ground test) gets no in/out verdict, only the "not comparable" caption above.
+              : bands && bands.currentExcludedBy.length
+                ? 'No direction is read off this drive: its current was measured under a different setup.'
+                : (bands?.netVerdict ?? (trip.netAh >= 0 ? 'in' : 'out')) === 'in'
                 ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
                 : 'The drive took out more than the alternator put back. Short trips do this; a long one that does is worth watching.'}
           </Caption>

@@ -151,6 +151,9 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     // RE-PINNED (B4.2 review): the point is CCA_DERATE = 0.42, not the middle of 0.35-0.50 (0.425), so it says so.
     expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the 0\.42 rule-of-thumb derate\)/);
     expect(text).not.toContain('middle of the range');
+    // B4.2 review round 2: the range spans R's own range as well as the derate's, and carries R's tier.
+    expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the 0\.42 rule-of-thumb derate\) - Estimated, as R is/);
+    expect(text).toContain("from the rule-of-thumb derate of 0.35 to 0.50 across the resistance's own range");
     expect(text).toContain('Board temperature 18.0 °C (engine-bay air at the monitor)');
     expect(text).not.toMatch(/easier than the -18 °C|% easier/);
     expect(text).toContain(LAG_TEMP_LABEL);
@@ -421,5 +424,39 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
     // The early drive's net is at one decimal (measured unzeroed); the zeroed drives' at two.
     expect(list).toMatch(/Net charge \+ ?\d+\.\d Ah/);
     expect(list).toMatch(/Net charge \+ ?\d+\.\d\d Ah/);
+  });
+
+  // Last in this block: the annotation it adds stays in the database.
+  it('a drive that clears its band but lies in a ground-test window reads no direction (B4.2 review round 2)', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: `${FIX.deviceId}:${next}` });
+    const D = require('../src/app/trip/[id]').default;
+    // Control first: outside any window this drive (15 A for 10 min) clears its band and reads a direction.
+    const before = await render(<D />);
+    expect(before).toContain('The alternator replaced more than the drive used');
+    const { annotationId } = require('../src/domain/dataQuality');
+    await DB.upsertAnnotation({
+      id: annotationId(FIX.deviceId, 'GROUND_TEST', next - 60), device_id: FIX.deviceId, kind: 'GROUND_TEST', from_s: next - 60, to_s: next + 900,
+      source: 'owner', detector: null, detector_version: null, params: null, note: 'test', retracted_at: null, created_at: NOW, updated_at: NOW,
+    } as any);
+    const text = await render(<D />);
+    expect(text).toContain('This drive falls in a window excluded for current (ground test)');
+    expect(text).toContain('No direction is read off this drive: its current was measured under a different setup.');
+    expect(text).not.toContain('The alternator replaced more than the drive used');
+    expect(text).not.toContain('The drive took out more than the alternator put back');
+  });
+});
+
+describe('ResistanceChart (SOH-14; B4.2 review round 2)', () => {
+  it('drops a point whose whisker is not a finite number instead of drawing it with none (the most precise-looking point)', () => {
+    const { ResistanceChart } = require('../src/ui/ResistanceChart');
+    const { Circle } = require('react-native-svg');
+    const pt = (t: number, whisker: number) => ({ t, v: 5, u: 0.1, segment: 'B', restClass: 'rested', whisker, breakBefore: false, rested: true });
+    let tree: ReactTestRenderer;
+    act(() => { tree = TestRenderer.create(<ResistanceChart points={[pt(1, 0.3), pt(2, Infinity), pt(3, 0.3), pt(4, NaN)]} width={300} />); });
+    expect(tree!.root.findAll((n) => n.type === Circle).length).toBe(2);
+    // Control: finite whiskers are all drawn.
+    act(() => { tree!.update(<ResistanceChart points={[pt(1, 0.3), pt(2, 0.2), pt(3, 0.3)]} width={300} />); });
+    expect(tree!.root.findAll((n) => n.type === Circle).length).toBe(3);
   });
 });
