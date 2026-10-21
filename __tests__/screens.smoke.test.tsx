@@ -424,6 +424,11 @@ describe('history/[id] and the drive list', () => {
     // park the screen says the draw was not measured.
     expect(text).not.toContain('Drawing while parked');
     expect(text).toContain("Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current");
+    // B3.4 review: this screen reads no park accumulator yet, so it may not
+    // claim that no accumulator read covers the park (on 733a one does for 37
+    // of 72 rests).
+    expect(text).toContain("this view does not read the board's park accumulator yet");
+    expect(text).not.toContain("no reading of the board's own park accumulator covers this park");
     expect(text).toContain('the board kept recording on its own, so');
     expect(text).not.toContain('The rest of this drive is not here yet');
   });

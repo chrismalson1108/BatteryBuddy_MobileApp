@@ -4,7 +4,7 @@
  * of 2026-10-02; the rest are built so each rule is shown discriminating.
  */
 import { CHARGING_VOLTS, deriveTrips, MAX_GAP_S, type LogPoint, type Trip } from '../src/domain/trips';
-import { tripStory, START_FIX_WINDOW_S, PARKED_MAX_AGE_S, PARKED_NOT_MEASURED_TEXT, type Fix } from '../src/domain/tripStory';
+import { tripStory, START_FIX_WINDOW_S, PARKED_MAX_AGE_S, PARKED_NOT_MEASURED_TEXT, PARKED_NOT_READ_TEXT, type Fix } from '../src/domain/tripStory';
 import { parkReadFor, type ParkRead } from '../src/domain/parasitic';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -132,8 +132,13 @@ test('the rest: voltage at the stop and later, never the next drive; no parked d
   expect(story.rest!.voltsAtStop).toBe(12.9);
   // B3.4 (D31): the 0.1 A log cannot resolve parked current; without the
   // board's accumulator the draw is "not measured", whatever the log reads.
-  expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
-  expect(PARKED_NOT_MEASURED_TEXT).toMatch(/not measured: the log's 0\.1 A resolution cannot resolve parked current/);
+  // B3.4 review: with no reads given, the text may not claim that no
+  // accumulator read covers the park - nobody looked (PARKED_NOT_READ_TEXT).
+  expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_READ_TEXT });
+  expect(PARKED_NOT_READ_TEXT).toMatch(/^Parked draw not measured: the log's 0\.1 A resolution cannot resolve parked current/);
+  expect(PARKED_NOT_READ_TEXT).toMatch(/this view does not read the board's park accumulator yet/);
+  expect(PARKED_NOT_READ_TEXT).not.toMatch(/covers this park/);
+  expect(PARKED_NOT_MEASURED_TEXT).toMatch(/^Parked draw not measured: the log's 0\.1 A resolution cannot resolve parked current/);
   expect(story.rest!.toS).toBeLessThan(next);                 // stops at the next drive
   expect(story.rest!.laterAfterMin).toBeLessThanOrEqual(40);
 });
@@ -172,6 +177,34 @@ describe('the parked draw after a drive comes from the board accumulator through
   test('a read of another park is not this one: not measured', () => {
     const story = tripStory(trip, log, null, [], null, next, next + 3600,
       { reads: [read(0.2, { park_seconds: 2 * 3600 })], cal, ratedAh: 50 });
+    expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
+  });
+
+  test('B3.4 review: reads given but none covers the park -> the "no reading covers this park" text; no reads given -> the "not read here" text', () => {
+    const given = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [], cal, ratedAh: 50 });
+    expect(given.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
+    expect(given.rest!.parked.text).toMatch(/no reading of the board's own park accumulator covers this park/);
+    const none = tripStory(trip, log, null, [], null, next, next + 3600, null);
+    expect(none.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_READ_TEXT });
+    expect(none.rest!.parked.text).not.toMatch(/covers this park/);
+  });
+
+  test('B3.4 review: a zero during this park (calibratedAt inside it) -> excluded, no figure; a zero before it -> judged', () => {
+    const mid = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, calibratedAt: stop + 3600, ratedAh: 50 });
+    expect(mid.rest!.parked.draw!.kind).toBe('excluded');
+    expect(mid.rest!.parked.draw!.excludedBy).toEqual(['CALIBRATION_CHANGE']);
+    expect(mid.rest!.parked.draw!.drawA).toBeNull();
+    const before = tripStory(trip, log, null, [], null, next, next + 3600, { reads: [read(0.2)], cal, calibratedAt: stop - 3600, ratedAh: 50 });
+    expect(before.rest!.parked.draw!.kind).toBe('assessed');
+  });
+
+  test('B3.4 review: nextParkFromS = Infinity is not honoured; the bound comes from the log', () => {
+    const nextStop = next + 10 * 60 + 60;
+    const third = nextStop + parkH * 3600;
+    const log3 = [...log, ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map((p) => ({ ...p, temp_c: 31 })), ...drive(third, 10)];
+    const trip1 = deriveTrips('D', log3, []).find((t) => t.startedAt === T0)!;
+    const laterRead = read(0.2, { read_at: third + 120 });
+    const story = tripStory(trip1, log3, null, [], null, next, third + 3600, { reads: [laterRead], cal, ratedAh: 50, nextParkFromS: Infinity });
     expect(story.rest!.parked).toEqual({ draw: null, text: PARKED_NOT_MEASURED_TEXT });
   });
 

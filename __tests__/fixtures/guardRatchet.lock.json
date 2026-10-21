@@ -3813,6 +3813,51 @@
    "looserIs": "higher",
    "why": "parkedDraw (B3.4): a logged temperature stands for at most 600 s either side of itself (half LOG_GAP_S); time in a log hole beyond that has no temperature and is banded at the invalid formula. Higher credits a hole's time to a temperature nobody measured.",
    "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.finalMatchAbsS",
+   "module": "src/domain/parasitic",
+   "export": "FINAL_MATCH.absS",
+   "value": 120,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. A CLOSED read is taken as this park's only when its park_seconds matches the park's length to max(120 s, 2 %) (coulomb/scripts/parks.py). Higher admits another park of similar length: unbounded matching gave a 10.8 h park on 733a a read 361 h later.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.finalMatchFrac",
+   "module": "src/domain/parasitic",
+   "export": "FINAL_MATCH.frac",
+   "value": 0.02,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. The fractional half of the closed-read length match, max(120 s, 2 %). Higher admits a read of another park whose length is merely similar.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.partialMatchAbsS",
+   "module": "src/domain/parasitic",
+   "export": "PARTIAL_MATCH.absS",
+   "value": 180,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. An OPEN read is taken as this park's only when read_at - park_seconds lies within max(180 s, 2 %) of the park's first engine-off row. Higher credits a different park's running totals to this one.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.partialMatchFrac",
+   "module": "src/domain/parasitic",
+   "export": "PARTIAL_MATCH.frac",
+   "value": 0.02,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. The fractional half of the open-read start match, max(180 s, 2 %). Higher credits a different park's running totals to this one.",
+   "addedBy": "B3.4"
+  },
+  {
+   "id": "parasitic.readSlackS",
+   "module": "src/domain/parasitic",
+   "export": "READ_SLACK_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. Reads are on the phone's clock and the log on the board's, so each read-window edge is widened by 30 s. Higher lets a read taken after the next park began (or before this one ended) count as this park's.",
+   "addedBy": "B3.4"
   }
  ]
 }

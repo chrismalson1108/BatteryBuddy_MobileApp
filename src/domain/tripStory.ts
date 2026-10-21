@@ -66,15 +66,32 @@ export interface TripStory {
   } | null;
 }
 
-/** What the trip screen says when no accumulator read covers the park. */
+/**
+ * What the trip screen says when it WAS given the board's park reads and none
+ * of them covers this park (parkReadFor found nothing).
+ */
 export const PARKED_NOT_MEASURED_TEXT =
   "Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current, and no reading of the board's own park accumulator covers this park.";
+
+/**
+ * What it says when it was given no park reads at all (no TripParkContext).
+ * ⚠️ NOT PARKED_NOT_MEASURED_TEXT (B3.4 review): that claims the board's
+ * accumulator has no read for this park, which nobody looked for here - on
+ * 733a a covering read exists for 37 of 72 rests. Say only what is true.
+ */
+export const PARKED_NOT_READ_TEXT =
+  "Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current, and this view does not read the board's park accumulator yet.";
 
 /** What parkedDraw needs besides the log: the board's reads, calibration and annotations. */
 export interface TripParkContext {
   /** The device's estimator reads (DB EstimatorStateRow fits), any order. */
   reads: readonly ParkRead[];
   cal: OffsetCal | null;
+  /**
+   * Config.calibratedAt, board epoch seconds; 0 / null / absent = not known.
+   * A park that began before it is not judged (parasitic.ts calibratedAt).
+   */
+  calibratedAt?: number | null;
   annotations?: readonly DqAnnotation[] | null;
   ratedAh: number | null;
   /**
@@ -84,6 +101,10 @@ export interface TripParkContext {
    * (parasitic.ts parkReadFor). Absent: derived from the log (the drive that
    * starts at nextTripStart, and its first engine-off row). When neither can
    * place it, no closing read is taken and the draw is "not measured".
+   *
+   * Only a FINITE value is honoured. Infinity ("no later park has begun") is
+   * treated as absent and the bound is derived from the log instead: a trip
+   * screen always has the log, and the log errs toward refusing.
    */
   nextParkFromS?: number | null;
 }
@@ -121,7 +142,8 @@ function nearest(fixes: Fix[], t: number, lo: number, hi: number): Fix | null {
  *                 a fix before THAT is not where this drive started (the car moved)
  * @param nextTripStart    when the next drive started, or null - the rest stops there
  * @param park     the board's estimator reads, calibration and annotations for
- *                 the parked draw; null = not measured (never the log's amps)
+ *                 the parked draw; null = not read here (PARKED_NOT_READ_TEXT,
+ *                 never the log's amps)
  */
 export function tripStory(
   trip: Trip,
@@ -230,7 +252,7 @@ function nextParkStart(log: LogPoint[], nextStartS: number): number | null {
 function parkedFor(
   fromS: number, nextStartS: number | null, log: LogPoint[], ctx: TripParkContext | null,
 ): { draw: ParkedDraw | null; text: string } {
-  if (!ctx) return { draw: null, text: PARKED_NOT_MEASURED_TEXT };
+  if (!ctx) return { draw: null, text: PARKED_NOT_READ_TEXT };
   const nextParkFromS = nextStartS == null ? null
     : ctx.nextParkFromS != null && Number.isFinite(ctx.nextParkFromS) ? ctx.nextParkFromS
       : nextParkStart(log, nextStartS);
@@ -239,7 +261,7 @@ function parkedFor(
   const lo = hit.park.fromS - PARK_TEMP_ROW_REACH_S;
   const hi = hit.park.toS + PARK_TEMP_ROW_REACH_S;
   const draw = parkedDrawFromRead(hit.read, {
-    cal: ctx.cal, park: hit.park, ratedAh: ctx.ratedAh, annotations: ctx.annotations ?? null,
+    cal: ctx.cal, calibratedAt: ctx.calibratedAt ?? null, park: hit.park, ratedAh: ctx.ratedAh, annotations: ctx.annotations ?? null,
     parkTempRows: log.filter((p) => p.epoch_s >= lo && p.epoch_s <= hi),
   });
   return { draw, text: draw.detail };

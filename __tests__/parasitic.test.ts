@@ -161,6 +161,113 @@ describe('parkedDraw: order of evaluation [synthetic]', () => {
   });
 });
 
+/*
+ * B3.4 review round 2: the board's park accumulator is not reset by `zero`
+ * (firmware Soc.h startPark() runs only on a new park), and the P3 procedure
+ * zeroes a car that has been parked for at least an hour. Judging that park
+ * with the post-zero band accused a 40 mA car of 173 mA ('high', critical).
+ */
+describe('3b. a park that began before the current calibration is not judged [synthetic]', () => {
+  const ZERO_AT = T0 + 10 * H;
+  /** The reviewer's reproduction: 10 h at the unzeroed +0.20 A offset, zeroed at 20 °C, then 2 h at a true 0.04 A. */
+  const repro = (over: Partial<ParkedDrawInput> = {}): ParkedDrawInput => ({
+    ...input(0, 12, 20),
+    parkRestAs: -(0.20 * 10 * H + 0.04 * 2 * H), parkRestSeconds: 12 * H, parkRestIsNet: true,
+    cal: zeroedCal(20), ...over,
+  });
+  const calAnn = (at: number, over: Partial<DqAnnotation> = {}) =>
+    ann('CALIBRATION_CHANGE', at, at, { source: 'detector', detector: 'detectCalibrationChange', params: { changed: ['zero_counts', 'zeroed'] }, ...over });
+
+  it('the failure it fixes: with no calibration time, the mixed park reads 173 mA and is judged high', () => {
+    const v = parkedDraw(repro());
+    expect(v.kind).toBe('assessed');
+    expect(v.band).toBe('high');
+    expect(Math.round(v.drawA! * 1000)).toBe(173);
+  });
+
+  it('calibratedAt inside the park -> excluded, no figure, no alert', () => {
+    const v = parkedDraw(repro({ calibratedAt: ZERO_AT }));
+    expect(v.kind).toBe('excluded');
+    expect(v.excludedBy).toEqual(['CALIBRATION_CHANGE']);
+    expect(v.drawA).toBeNull();
+    expect(v.bandA).toBeNull();
+    expect(v.detail).toMatch(/began before the current channel's latest calibration/);
+    expect(parasiticAlertSeverity({ parked: v })).toBeNull();
+  });
+
+  it('a live current-channel CALIBRATION_CHANGE inside the park (calibratedAt unknown, 0 or null) -> excluded', () => {
+    for (const calibratedAt of [undefined, null, 0]) {
+      const v = parkedDraw(repro({ calibratedAt, annotations: [calAnn(ZERO_AT)] }));
+      expect(v.kind).toBe('excluded');
+      expect(v.drawA).toBeNull();
+      expect(parasiticAlertSeverity({ parked: v })).toBeNull();
+    }
+    // Unknown params count as a current change: the refusing direction.
+    expect(parkedDraw(repro({ annotations: [calAnn(ZERO_AT, { params: null })] })).kind).toBe('excluded');
+  });
+
+  it('a park measured wholly under an older calibration is not judged with the current one', () => {
+    // The zero came after the park ended; `cal` is the calibration now.
+    expect(parkedDraw(input(0.2, 10, 31, { calibratedAt: T0 + 11 * H })).kind).toBe('excluded');
+    expect(parkedDraw(input(0.2, 10, 31, { annotations: [calAnn(T0 + 11 * H)] })).kind).toBe('excluded');
+  });
+
+  it('a park that cannot be placed is not shown to postdate a known calibration', () => {
+    const v = parkedDraw(input(0.2, 10, 31, { park: null, parkTempRows: null, calibratedAt: T0 }));
+    expect(v.kind).toBe('excluded');
+    expect(v.detail).toMatch(/when this park began is not known/);
+    expect(parkedDraw(input(0.2, 10, 31, { park: null, parkTempRows: null, annotations: [calAnn(T0)] })).kind).toBe('excluded');
+  });
+
+  it('controls: a park that began after the calibration is still judged', () => {
+    expect(parkedDraw(input(0.2, 10, 31, { calibratedAt: T0 - H })).band).toBe('high');
+    expect(parkedDraw(input(0.2, 10, 31, { calibratedAt: T0 })).band).toBe('high');      // zeroed at the park's first row
+    expect(parkedDraw(input(0.2, 10, 31, { annotations: [calAnn(T0 - H)] })).band).toBe('high');
+    // A voltage-trim-only change does not touch the current channel; a retracted
+    // one or another board's is not this board's calibration.
+    expect(parkedDraw(input(0.2, 10, 31, { annotations: [calAnn(T0 + 5 * H, { params: { changed: ['v_gain_ppm', 'v_offset_uv'] } })] })).band).toBe('high');
+    expect(parkedDraw(input(0.2, 10, 31, { annotations: [calAnn(T0 + 5 * H, { retracted_at: T0 })] })).band).toBe('high');
+    expect(parkedDraw(input(0.2, 10, 31, { annotations: [calAnn(T0 + 5 * H, { device_id: 'aabbccddeeff', id: 'y' })] })).band).toBe('high');
+    // Unplaceable park, but nothing known to be clear of: judged as before.
+    expect(parkedDraw(input(0.2, 10, 31, { park: null, parkTempRows: null, calibratedAt: 0 })).kind).not.toBe('excluded');
+  });
+
+  it('it comes after the settle gate and the fault annotations', () => {
+    expect(parkedDraw(input(0.2, 0.25, 31, { calibratedAt: T0 + 600 })).kind).toBe('settling');
+    expect(parkedDraw(input(0.2, 10, 31, { calibratedAt: ZERO_AT, annotations: [ann('GROUND_TEST', T0, null)] })).excludedBy).toEqual(['GROUND_TEST']);
+  });
+});
+
+/*
+ * B3.4 review round 2: bands.ts's invalid formula takes |ΔT| = 35 °C, narrower
+ * than the validated -20..60 °C range. With not one valid temperature in the
+ * park, U is not a bound, so nothing is judged on it.
+ */
+describe('a park with no valid temperature anywhere is not judged [synthetic]', () => {
+  it('zeroed at 30 °C, a winter park with a frozen or absent sensor: a figure, no verdict', () => {
+    // Really -20 °C: the band there is 650 mA, the invalid formula 470 mA.
+    for (const draw of [0.55, 0.60, 0.9, 0.01]) {
+      const v = parkedDraw(input(draw, 10, null));
+      expect(v.tempInvalidFraction).toBe(1);
+      expect(v.kind).toBe('inconclusive');
+      expect(v.band).toBeUndefined();
+      expect(v.drawA).toBeCloseTo(draw, 12);
+      expect(v.bandA).toBeCloseTo(currentOffsetBandA(zeroedCal(30), null).a, 12);
+      expect(v.detail).toMatch(/board temperature is not known at any point in this park/);
+      expect(parasiticAlertSeverity({ parked: v })).toBeNull();
+    }
+    // The same through a TEMP_FROZEN annotation over every row.
+    expect(parkedDraw(input(0.6, 10, 31, { annotations: [ann('TEMP_FROZEN', T0 - H, null)] })).kind).toBe('inconclusive');
+  });
+
+  it('control: one valid row in the park lets it be judged, with the invalid share at the wider of the two bands', () => {
+    const rows = Array.from({ length: 601 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: k === 300 ? 31 : null }));
+    const v = parkedDraw(input(0.9, 10, null, { parkTempRows: rows }));
+    expect(v.tempInvalidFraction!).toBeLessThan(1);
+    expect(v.kind).toBe('assessed');
+  });
+});
+
 describe('the band: time-weighted offset over the park [synthetic]', () => {
   const cal = zeroedCal(30);
 
@@ -692,6 +799,7 @@ function replay(name: string): ParkRow[] {
     const valid = samples.filter((s) => s.epoch_s >= hit.park.fromS && s.epoch_s <= hit.park.toS && s.temp_c != null).map((s) => s.temp_c as number);
     const v = parkedDrawFromRead(hit.read, {
       cal: { zeroed: cal?.zeroed ?? null, zeroTempC: cal?.zero_temp_c ?? null, shuntMicroOhm: cal?.shunt_micro_ohm ?? null, deviceId: dev },
+      calibratedAt: cal?.calibrated_at ?? null,
       park: hit.park, parkTempRows: rows, annotations: anns, ratedAh: fx.header.battery.rated_ah,
     });
     out.push({ device: dev, idx: r.idx, startS: r.startS, endS: r.endS, final: hit.final, meanT: valid.length ? valid.reduce((a, b) => a + b, 0) / valid.length : null, v });

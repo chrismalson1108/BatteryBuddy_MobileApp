@@ -108,6 +108,23 @@ export interface ParkedDrawInput {
   parkTempRows?: readonly ParkTempRow[] | null;
   /** The device's data-quality annotations (plan 4.2). */
   annotations?: readonly DqAnnotation[] | null;
+  /**
+   * Config.calibratedAt (bytes 24-27): when the board's CURRENT calibration
+   * was taken, board epoch seconds (the samples' clock). Firmware 0.34+ (B3.6)
+   * stamps it on every zero, `cal shunt`, `cal itc` and `cal volts`. 0, null
+   * or absent = not known (older firmware, or a calibration taken before the
+   * clock was synced): then only the CALIBRATION_CHANGE annotations can place
+   * it.
+   *
+   * ⚠️ A PARK THAT BEGAN BEFORE THE CURRENT CALIBRATION IS NEVER JUDGED
+   * (B3.4 review). The board's park accumulator is not reset by `zero`
+   * (Soc.h startPark() runs only on a new park), and the P3 procedure zeroes
+   * a car that has been parked for an hour: that park's mean then mixes the
+   * old offset with the new zero, and the post-zero band says nothing about
+   * it. `cal` is taken to be the board's calibration NOW, so a park measured
+   * wholly under an older calibration is refused too.
+   */
+  calibratedAt?: number | null;
   /** For "flat in N days" only; the verdict never depends on it. */
   ratedAh: number | null;
 }
@@ -158,6 +175,22 @@ const EXCLUDED_LABEL: Partial<Record<DqKind, string>> = {
 };
 
 const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+
+/** The calibration fields that do not touch the current channel (detectCalibrationChange). */
+const VOLTAGE_ONLY_FIELDS: ReadonlySet<string> = new Set(['v_gain_ppm', 'v_offset_uv']);
+
+/**
+ * The device's live CALIBRATION_CHANGE points that may have moved the current
+ * channel: every one except those whose params.changed lists only voltage
+ * trims. Unknown params count as a current change (the refusing direction).
+ */
+function currentCalibrationChanges(anns: readonly DqAnnotation[], deviceId: string): DqAnnotation[] {
+  return anns.filter((a) => {
+    if (a.kind !== 'CALIBRATION_CHANGE' || a.device_id !== deviceId || a.retracted_at != null || !finite(a.from_s)) return false;
+    const changed = a.params?.changed;
+    return !(Array.isArray(changed) && changed.length > 0 && changed.every((f) => typeof f === 'string' && VOLTAGE_ONLY_FIELDS.has(f)));
+  });
+}
 
 /** Device ids to check: the board's own, or every annotated device when it is unknown. */
 function deviceIds(anns: readonly DqAnnotation[], deviceId: string | null | undefined): string[] {
@@ -233,6 +266,9 @@ export function parkOffsetBandA(
  *   2. under MIN_QUIESCENT_S of quiescent passes -> 'settling';
  *   3. a current-purpose annotation (or a time-purpose one other than
  *      CLOCK_SHIFTED) overlaps the park -> 'excluded';
+ *   3b. the park began before the current calibration (calibratedAt, or a
+ *      live current-channel CALIBRATION_CHANGE after the park's start; with
+ *      no span, any known one) -> 'excluded' (B3.4 review);
  *   4. U = the time-weighted offset band over the park (parkOffsetBandA);
  *   5. draw = -parkRestAs / parkRestSeconds, signed, never abs;
  *   6. the verdict:
@@ -248,8 +284,9 @@ export function parkOffsetBandA(
  *      - 'elevated' only if draw - U >= PARASITIC_NORMAL_A;
  *      - 'normal' only if draw + U < PARASITIC_NORMAL_A;
  *      - otherwise 'inconclusive': the band straddles a line;
- *      - and an unzeroed (or unknown-zero-temperature) channel is always
- *        'inconclusive' (see `judged` below).
+ *      - and an unzeroed (or unknown-zero-temperature) channel, or a park
+ *        with no valid temperature anywhere, is always 'inconclusive' (see
+ *        `judged` below).
  */
 export function parkedDraw(i: ParkedDrawInput): ParkedDraw {
   const net = i.parkRestIsNet === true;
@@ -298,6 +335,19 @@ export function parkedDraw(i: ParkedDrawInput): ParkedDraw {
     };
   }
 
+  // 3b. A park that began before the current calibration (see calibratedAt).
+  const calAt = finite(i.calibratedAt) && i.calibratedAt > 0 ? i.calibratedAt : null;
+  const calChanges = ids.flatMap((id) => currentCalibrationChanges(anns, id))
+    .filter((a) => park == null || a.from_s > park.fromS);
+  if ((calAt != null && (park == null || park.fromS < calAt)) || calChanges.length) {
+    return {
+      ...base, kind: 'excluded', excludedBy: ['CALIBRATION_CHANGE'],
+      detail: park
+        ? 'Not judged: this park began before the current channel\'s latest calibration (a zero or another calibration step), so its mean mixes the old offset with the new one, and no parked-draw figure is published for it. The next park is judged in full.'
+        : 'Not judged: when this park began is not known, so it cannot be shown to have started after the current channel\'s latest calibration, and no parked-draw figure is published for it.',
+    };
+  }
+
   const u = parkOffsetBandA(i.cal, park, i.parkTempRows, anns);
   const U = u.a;
   const draw = -(i.parkRestAs as number) / quiescentS;
@@ -320,7 +370,17 @@ export function parkedDraw(i: ParkedDrawInput): ParkedDraw {
   // unzeroed or unknown-zero channel raising nothing is a pinned silence of
   // the alert (guard ratchet alerts.neverRaiseVectors). Stricter than the
   // plan's bare band rule, never looser than today's refusal.
-  const judged = !u.caps.includes('unzeroed-current');
+  //
+  // ⚠️ NOR A PARK WITH NO VALID TEMPERATURE AT ALL (B3.4 review). bands.ts's
+  // invalid formula takes |ΔT| = 35 °C (INVALID_DELTA_T_C), narrower than the
+  // validated -20..60 °C range: on a board zeroed at 30 °C, a winter park at
+  // -20 °C has a band of about 650 mA where the formula gives 470 mA. With not
+  // one valid reading in the park, nothing shows the real temperature is
+  // within 35 °C of the zero, so U is not a bound and no verdict rests on it.
+  // (A park with some valid rows bands its invalid share at the widest of
+  // them, parkOffsetBandA.)
+  const noValidTemp = !(u.invalidFraction < 1);
+  const judged = !u.caps.includes('unzeroed-current') && !noValidTemp;
 
   // ⚠️ A NEGATIVE DRAW IS NEVER 'normal' (D52 / C14: "a negative draw is
   // 'inconclusive'"). Net current INTO the battery while parked is positive
@@ -346,7 +406,9 @@ export function parkedDraw(i: ParkedDrawInput): ParkedDraw {
       ...common, kind: 'inconclusive',
       detail: judged
         ? `Measured ${fmtMilliamps(draw)} ${pm}; the current channel's uncertainty at this temperature is too large to judge.${chargingNote}${why}${rect}`
-        : `Measured ${fmtMilliamps(draw)} ${pm}; no verdict is given until the current channel's zero can be credited, because the offset is too large to judge against.${chargingNote}${why}${rect}`,
+        : !u.caps.includes('unzeroed-current')
+          ? `Measured ${fmtMilliamps(draw)} ${pm}; no verdict is given because the board temperature is not known at any point in this park, and the offset allowance is only a bound within 35 °C of the zero temperature.${chargingNote}${why}${rect}`
+          : `Measured ${fmtMilliamps(draw)} ${pm}; no verdict is given until the current channel's zero can be credited, because the offset is too large to judge against.${chargingNote}${why}${rect}`,
     };
   }
 
@@ -375,7 +437,9 @@ function whyWide(cal: OffsetCal | null, u: { caps: Cap[]; invalidFraction: numbe
         : 'The zero temperature of this monitor\'s current channel is not known, so its zero cannot be credited.');
   }
   if (u.invalidFraction > PARK_TEMP_INVALID_FRACTION) {
-    parts.push('The board temperature is unknown for most of this park, so the widest temperature allowance is used.');
+    parts.push(u.invalidFraction < 1
+      ? 'The board temperature is unknown for most of this park, so the unknown-temperature allowance (or the widest valid reading\'s, when wider) is used.'
+      : 'The board temperature is unknown for the whole of this park.');
   }
   return parts.length ? ` ${parts.join(' ')}` : '';
 }
@@ -394,12 +458,19 @@ export interface ParkRead {
   park_rest_net: number | boolean | null;
 }
 
+/*
+ * ⚠️ THE READ-MATCHING TOLERANCES DECIDE WHICH PARK A READ BELONGS TO.
+ * Loosening any of them reopens the wrong-park bug (B3.4 review round 1: a
+ * 10.8 h park on 733a took a read 361 h later), so all three are exported
+ * and ratchet-pinned (guardRatchet.lock.json, parasitic.finalMatch*, partialMatch*, readSlackS; higher is
+ * looser).
+ */
 /** A closed park's read must match the park's length to this (coulomb/scripts/parks.py). */
-const FINAL_MATCH = { absS: 120, frac: 0.02 } as const;
+export const FINAL_MATCH = { absS: 120, frac: 0.02 } as const;
 /** An open park's read must have started at the park's start to this. */
-const PARTIAL_MATCH = { absS: 180, frac: 0.02 } as const;
+export const PARTIAL_MATCH = { absS: 180, frac: 0.02 } as const;
 /** Reads are phone-clock; the log is board-clock. */
-const READ_SLACK_S = 30;
+export const READ_SLACK_S = 30;
 
 const truthy = (x: number | boolean | null | undefined) => x === true || x === 1;
 
