@@ -2638,6 +2638,7 @@
     "charge-eff",
     "capacity",
     "capacity-cold",
+    "unobserved-gap",
     "derate",
     "cold-curve"
    ],
@@ -4036,6 +4037,114 @@
    "looserIs": "any-change",
    "why": "C35: a headline rule is chosen on the cranks before 2026-10-08T00:00Z and scored on those after. Moving the split after looking at the scores is choosing on the data that scores the rule.",
    "addedBy": "B2.2"
+  },
+  {
+   "id": "soc.anchorRestS",
+   "module": "src/domain/estimation",
+   "export": "SOC_ANCHOR_REST_S",
+   "value": 43200,
+   "looserIs": "lower",
+   "why": "B3.2 SOC-7: the phone's count pulls toward the OCV only as a hard re-anchor after this much PHONE-OBSERVED quiet (the CDR's 12 h). Lower brings back the early pull that read +6.5 points high at 4 h.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.seedMinRestedS",
+   "module": "src/domain/estimation",
+   "export": "SEED_MIN_RESTED_S",
+   "value": 43140,
+   "looserIs": "lower",
+   "why": "B3.2 SOC-7: a stored or live reading seeds the count only when rested 12 h less a minute of logging slack. Lower seeds from readings that are still settling (the 65-minute one read 130-397 mV high on 733a).",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.guard.railFrac",
+   "module": "src/domain/plausibility",
+   "export": "CURRENT_GUARD.railFrac",
+   "value": 0.95,
+   "looserIs": "higher",
+   "why": "B3.2 / B4.7 current guard rule 1: amps at or above this fraction of full scale are a rail, never integrated. Higher lets rail rows (the 10-18 +1200 A) into the count.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.guard.rFloorOhm",
+   "module": "src/domain/plausibility",
+   "export": "CURRENT_GUARD.rFloorOhm",
+   "value": 0.001,
+   "looserIs": "lower",
+   "why": "B3.2 / B4.7 rule 3: a charge current above (V - 11.6 V) / rFloor is refused. Lower raises that line and accepts charge the battery could not take.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.guard.ocvFloorV",
+   "module": "src/domain/plausibility",
+   "export": "CURRENT_GUARD.ocvFloorV",
+   "value": 11.6,
+   "looserIs": "lower",
+   "why": "B3.2 / B4.7 rule 3's voltage floor. Lower raises the accepted-charge line at every voltage.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.guard.ocvCeilV",
+   "module": "src/domain/plausibility",
+   "export": "CURRENT_GUARD.ocvCeilV",
+   "value": 13.1,
+   "looserIs": "higher",
+   "why": "B3.2 / B4.7 rule 2: a negative rail is refused when the voltage stays at or above ocvCeil - railFrac x fs x rFloor (11.96 V at 1200 A). Higher refuses fewer.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.guard.noiseA",
+   "module": "src/domain/plausibility",
+   "export": "CURRENT_GUARD.noiseA",
+   "value": 5.0,
+   "looserIs": "higher",
+   "why": "B3.2 / B4.7 rule 3's floor: below this a positive reading is never refused. Higher accepts more implausible charge.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.boardCapacityToleranceAh",
+   "module": "src/domain/socCharge",
+   "export": "BOARD_CAPACITY_TOLERANCE_AH",
+   "value": 1,
+   "looserIs": "higher",
+   "why": "B3.2: the board's count is refused when its capacity and the battery's differ by more than this. Higher shows a count scaled to the wrong battery.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.gapEngineV",
+   "module": "src/domain/socCharge",
+   "export": "GAP_ENGINE_V",
+   "value": 13.2,
+   "looserIs": "higher",
+   "why": "C5: a disconnected gap whose log holds a row at or above this (the engine's rail) refuses the phone count. Higher misses drives.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.gapActiveA",
+   "module": "src/domain/socCharge",
+   "export": "GAP_ACTIVE_A",
+   "value": 0.5,
+   "looserIs": "higher",
+   "why": "C5: ... or a current of at least this magnitude. Higher misses real loads in the gap.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.unobservedGapDrawA",
+   "module": "src/domain/provenance",
+   "export": "UNOBSERVED_GAP_DRAW_A",
+   "value": 0.15,
+   "looserIs": "lower",
+   "why": "C5: an admitted gap adds a one-sided worst-case parked draw of this many amps for its whole length. Lower narrows the band over time nobody watched.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.boardCountFreshS",
+   "module": "src/domain/socCharge",
+   "export": "BOARD_COUNT_FRESH_S",
+   "value": 21600,
+   "looserIs": "higher",
+   "why": "B3.2: a board count older than this is captioned 'last count, N h ago'. Higher shows an old count as if current.",
+   "addedBy": "B3.2"
   }
  ]
 }

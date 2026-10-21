@@ -62,9 +62,10 @@ async function connect(opts: {
   await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
   await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
   if (opts.persisted !== null) {
-    await h.DB.saveSocState(FAKE_DEVICE_ID, {
-      soc: 0.8, confidence: 0.95, restedSeconds: 0, secondsSinceAnchor: 600, driftAh: 0, anchored: true, ...opts.persisted,
-    });
+    const state = { soc: 0.8, confidence: 0.95, restedSeconds: 0, secondsSinceAnchor: 600, driftAh: 0, anchored: true, ...opts.persisted };
+    // A state with a SOC-7 count is saved the way the store saves it (B3.2: socPersist), so the count survives.
+    if (state.count) await require('../src/state/socPersist').persistSocState(FAKE_DEVICE_ID, state, opts.startS ?? T0);
+    else await h.DB.saveSocState(FAKE_DEVICE_ID, state);
   }
   if (opts.annotate) {
     const a: DqAnnotation = {
@@ -446,15 +447,25 @@ describe('round 2, fix 2: between connect and the first sync the gate has judged
 });
 
 describe('fix 3: the cap travels with the persisted state to the home card', () => {
-  const { chargeFigure } = jest.requireActual('../src/domain/socEstimation');
+  const { chargeFigure, emptyPhoneCount } = jest.requireActual('../src/domain/socEstimation');
+  // RE-PINNED (plan B3.2): the home card's measured tier is the phone's SOC-7 count, so the persisted state
+  // carries one (a 12-hour rest 10 min before T0, at a measured 21.5 °C), and the card gets the battery's
+  // rating (no rating, no count). Its tier is the qualifier's: Rough from the start (the unresolved
+  // beyond-12 h term), so what these tests discriminate is the CAPTION (and, for N2, the caps).
+  const COUNT = {
+    ...emptyPhoneCount(), soc: 0.8, anchored: true, anchorKind: 'rested12h', anchorEpochS: T0 - 600, anchorParkedS: 43200,
+    anchorTempC: 21.5, anchorTempValid: true, anchorVoltsCalibrated: false, anchorVolts: 12.55, anchorSoc: 0.8,
+    sinceAnchorS: 600, countedS: 600, validS: 600, tempBins: { 21: 600 }, tMinC: 21.5, tMaxC: 21.5,
+  };
   const card = () => {
     const f = h.useApp.getState().fleet[0];
-    return chargeFigure({ socState: f.socState, reading: null, lastRest: null, chemistry: 0, nowS: T0 + 700 });
+    return chargeFigure({ socState: f.socState, reading: null, lastRest: null, chemistry: 0, nowS: T0 + 700, battery: { rated_ah: 50, rated_cca: 640 } });
   };
 
   test('60 frames with tempC null at -1 A: the home card says Rough, temperature unavailable - live and after the live state is gone', async () => {
-    await connect({ annotate: false });
-    expect(card().label).toBe('Confirmed');
+    await connect({ annotate: false, persisted: { count: COUNT } });
+    expect(card().kind).toBe('measured');
+    expect(card().detail).not.toMatch(/temperature unavailable/);
     for (let t = 10; t <= 600; t += 10) frame(T0 + t, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
     expect(live().tempValid).toBe(false);
     await new Promise((r) => setImmediate(r));
@@ -470,16 +481,30 @@ describe('fix 3: the cap travels with the persisted state to the home card', () 
     expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(T0 + 10);
   });
 
-  test('a measured temperature again clears it: the next valid frame writes 0 and the card is uncapped', async () => {
-    await connect({ annotate: false });
+  // RE-PINNED (plan B3.2, B1.6 hand-off N2): the interim flag (SOC_TEMP_INVALID_SCOPE) still clears on the
+  // first measured frame, but the COUNT keeps the cap: the counting done while the temperature was not
+  // measured is still in it, and bands.counterTerms keeps temperature-invalid and the -20 °C capacity term
+  // for that window until a 12-hour re-anchor. Before B3.2 this asserted the card was uncapped here.
+  test('a measured temperature again clears the interim flag, but the count keeps its cap until a re-anchor (N2)', async () => {
+    await connect({ annotate: false, persisted: { count: COUNT } });
     for (let t = 10; t <= 100; t += 10) frame(T0 + t, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
     await new Promise((r) => setImmediate(r));
     expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(T0 + 10);
     frame(T0 + 110, { volts: 12.3, amps: -1.0, tempC: 21.5, flags: TFlag.AT_REST });
     await new Promise((r) => setImmediate(r));
     expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(0);
+    expect(live().tempValid).toBe(true);
+    expect(live().count!.invalidS).toBeGreaterThan(0);
+    // The live count: the interim caption is gone, the cap is not.
+    const c = chargeFigure({ socState: live(), reading: null, lastRest: null, chemistry: 0, nowS: T0 + 110, battery: { rated_ah: 50, rated_cca: 640 } });
+    expect(c.kind).toBe('measured');
+    expect(c.detail).not.toMatch(/temperature unavailable since/);
+    expect(c.detail).toMatch(/Counted through \d+ min without a measured temperature/);
+    expect(c.q.caps).toContain('temperature-invalid');
+    expect(c.q.tier).toBe('rough');
+    // The home card (the persisted state, through refreshFleet) no longer says "since" either.
     await h.useApp.getState().refreshFleet();
-    expect(card().label).not.toBe('Rough');
+    expect(card().detail).not.toMatch(/temperature unavailable since/);
   });
 
   test('a reconnect keeps the original time: the persisted state comes back capped, since the first invalid frame', async () => {

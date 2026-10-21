@@ -216,6 +216,23 @@ describe('current offset (D23 with C10)', () => {
     expect(qualify('amps', -10, verifiedNoT0.terms, verifiedNoT0.caps).tier).not.toBe('good');
     expect(verifiedNoT0.caps).toContain('unzeroed-current');
   });
+  test('itc applied but the temperature invalid: the FULL drift slope x 35, not the 0.24 residual (B3.2, from the B3.6 review)', () => {
+    // The board applies itc x (T - T0) from the temperature it reads; with none usable it holds the zero
+    // from the last good temperature, so the error is the full drift: 1.2 µV/°C x 35 = 42 µV (420 mA at
+    // 100 µΩ), not 0.24 x 35 = 8.4 µV. Only widens.
+    const itc = cal({ zeroed: true, zeroTempC: 20, itcCountsPerC: 77, deviceId: 'aabbccddeeff' });
+    const b = currentOffsetBandA(itc, null);
+    const drift = b.parts.find((p) => p.id === 'offset-drift-field')!;
+    expect(drift.uV).toBeGreaterThanOrEqual(42 - 1e-9);
+    expect(drift.uV).toBeCloseTo(1.2 * 35, 12);
+    expect(b.parts.map((p) => p.id)).not.toContain('offset-itc-residual');
+    expect(b.a).toBeCloseTo((5 + 42) / 100, 12);
+    expect(b.caps).toContain('temperature-invalid');
+    // With a measured temperature the residual applies, as before (control).
+    expect(currentOffsetBandA(itc, 30).parts.map((p) => p.id)).toContain('offset-itc-residual');
+    // Widening only: the invalid-temperature band is at least the valid one at any measured temperature in -20..60 °C.
+    for (let t = -20; t <= 60; t += 5) expect(b.a).toBeGreaterThanOrEqual(currentOffsetBandA(itc, t).a);
+  });
   test('temperature invalid: |ΔT| = 35 and the cap; temperature outside 19.8-60 °C: the cap', () => {
     const b = currentOffsetBandA(cal(), null);
     expect(b.a).toBeCloseTo((37.5 + 1.2 * 35) / 100, 12);

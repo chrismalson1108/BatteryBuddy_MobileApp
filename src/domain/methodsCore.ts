@@ -5,6 +5,7 @@
  */
 
 import type { CdrWorkings } from './ocvFit';
+import type { Qualified } from './qualifier';
 
 export interface MethodResult {
   id: string;
@@ -23,6 +24,10 @@ export interface MethodResult {
    * did. Inputs shown for diagnosis - never a value of their own.
    */
   cdr?: CdrWorkings;
+  /** The row's figure as the qualifier sees it (B3.1 adds this field; B3.2's SoC rows fill it). */
+  qualified?: Qualified;
+  /** A value computed but not used, and why (B3.1). */
+  shownNotUsed?: { volts: number; reason: string };
 }
 
 export function fmtAge(s: number): string {

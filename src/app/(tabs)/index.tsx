@@ -146,10 +146,14 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
       ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c, tempValid: summary.tempValid !== false }
       : null,
     lastRest: summary.lastRest
-      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS }
+      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS,
+          restedS: summary.lastRest.restedS ?? null, drivenSince: summary.lastRest.drivenSince === true }
       : null,
     chemistry: battery?.chemistry ?? Chemistry.Flooded,
     nowS,
+    // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
+    battery,
+    cal: device ? { deviceId: device.device_id, zeroed: device.zeroed === 1 } : null,
   });
 
   // ⚠️ THE LAST GOOD SYNC WHEN THERE IS ONE, NOT last_seen_at ALONE. That is

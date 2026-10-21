@@ -67,13 +67,21 @@ test('control: with no log on this phone, the board\'s 65-minute reading still a
  * (leaving the gauge to chargeFigure's honest lower tiers) when the only
  * candidate is the board's 65-minute prediction.
  */
-test('with the log: socState anchors from the direct 5 h reading, not the high 65-minute one', async () => {
+test('with the log: the legacy alert state seeds from the direct 5 h reading, not the high 65-minute one - and the COUNT is not seeded from a 5 h reading at all (B3.2: under 12 h reads high)', async () => {
   await seed(true);
   const s = h.useApp.getState().fleet[0].socState;
+  // The legacy fields (what alerts.ts reads; D51) seed exactly as before.
   expect(s?.anchored).toBe(true);
   expect(Math.round((s!.soc) * 1000) / 1000).not.toBeCloseTo(socFromOcvAt(12.66), 3);
   // The seeded SOC should reflect ~12.60 V, not the board's ~12.66 V.
   expect(s!.soc).toBeCloseTo(socFromOcvAt(12.60), 2);
+  // RE-PINNED (plan B3.2, SOC-7): the count the screens show seeds only from a reading rested 12 h; this one
+  // was read 5 h after the stop, so there is no count and the home card falls to its honest lower tiers.
+  expect(s!.count?.anchored ?? false).toBe(false);
+  const { chargeFigure } = require('../src/domain/socEstimation');
+  const f = h.useApp.getState().fleet[0];
+  const c = chargeFigure({ socState: s, reading: null, lastRest: null, chemistry: 0, nowS: Math.floor(Date.now() / 1000), battery: f.battery });
+  expect(c.kind).not.toBe('measured');
 });
 
 /**

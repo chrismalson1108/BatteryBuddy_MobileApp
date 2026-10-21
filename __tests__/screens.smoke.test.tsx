@@ -184,8 +184,13 @@ describe('vehicle/[id]', () => {
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
-    expect(text).toMatch(/≈\d+%/);
+    // RE-PINNED (plan B3.2, SOC-8): the voltage tier carries its settling bound. This screen passes no
+    // engine-off time yet (B4.1 wires RawState.parkSeconds / the log), so the reading is taken as 65 min after
+    // the stop - a 313 mV bound - and the percentage is withheld, with the tier's label and the reason. Before
+    // B3.2 this asserted a bare "≈N%" from a voltage that reads high for hours after a drive.
+    expect(text).toContain('estimate, reads high');
     expect(text).toContain('Estimated from 12.61 V while parked');
+    expect(text).toContain('Not shown: the range is wider than the Rough bar');
   });
 
   it('control: the same 97 mA after two hours of rest IS flagged once the channel is zeroed', async () => {

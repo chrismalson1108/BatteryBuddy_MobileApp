@@ -26,7 +26,10 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { baselineFromCranks, displaySoh, initialSocState, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { PHONE_LIVE_SOC_METHOD, baselineFromCranks, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { gapShowsActivity } from '../domain/socCharge';
+import { excludedAt } from '../domain/dataQuality';
+import { loadPersistedSocState, persistSocState } from './socPersist';
 import { vehicleHealth } from './fleetHealth';
 import { vehicleCharge } from './fleetCharge';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
@@ -60,7 +63,7 @@ export interface VehicleSummary {
    * after a drive), else the newest settled stored row - for the charge
    * fallback.
    */
-  lastRest?: { epochS: number; volts: number; tempC: number | null } | null;
+  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean } | null;
   /**
    * Is the board temperature a measurement at the newest logged row? (plan
    * B1.6; lib/tempHealth.ts liveTempGate: an open temperature annotation, the
@@ -315,12 +318,80 @@ let tempGate: { deviceId: string | null; valid: boolean; sinceS: number | null }
 /** RawFlag.TEMP_STUCK (firmware 0.33.0+) from the last RawState read, per device. */
 const boardTempStuck = new Map<string, boolean>();
 
-/** Recompute the live gate for `deviceId`. Never throws; a failure leaves the previous verdict standing. */
+/**
+ * Recompute the live gate for `deviceId`. Never throws.
+ *
+ * ⚠️ A FAILED JUDGEMENT IS NOT A VALID ONE (B3.2, from the B1.6 review). This
+ * used to keep the previous verdict on a failure - which could belong to
+ * another device, or be "valid" from before a freeze began - so a persistent
+ * database error left the gate open for ever. Not judged = not valid: the
+ * frame then counts with no OCV pull and no re-anchor until a refresh succeeds.
+ */
 async function refreshTempGate(deviceId: string): Promise<void> {
   try {
     const g = await liveTempGate(deviceId, { tempStuck: boardTempStuck.get(deviceId) === true });
     tempGate = { deviceId, valid: g.valid, sinceS: g.sinceS };
-  } catch { /* the previous verdict stands */ }
+  } catch {
+    tempGate = { deviceId, valid: false, sinceS: null };
+  }
+  await refreshChargeGate(deviceId);
+}
+
+/**
+ * ⚠️ THE CHARGE GATE (B3.2): is the newest logged row inside a live annotation
+ * whose plan 4.2 purposes include 'charge' (RAIL, BOOT_BURST, GROUND_TEST,
+ * INSTALL_CHANGE, ...)? While it is, live frames step with chargeExcluded: the
+ * phone's count adds no charge for them and is withheld as faulted until its
+ * next 12-hour re-anchor. Judged with the temperature gate, after each sync. A
+ * failed judgement excludes (not judged = not trusted). The legacy fields are
+ * not affected (D51).
+ */
+const chargeExcludedNow = new Map<string, boolean>();
+async function refreshChargeGate(deviceId: string): Promise<void> {
+  try {
+    const newest = (await DB.latestSample(deviceId, 0))?.epoch_s ?? null;
+    const anns = await DB.listAnnotations(deviceId);
+    chargeExcludedNow.set(deviceId, newest != null && excludedAt(anns, deviceId, newest, 'charge'));
+  } catch {
+    chargeExcludedNow.set(deviceId, true);
+  }
+}
+
+/**
+ * The board's calibration as the live counter needs it (shunt for the current
+ * guard, volts calibrated for an anchor), from the Config read at connect.
+ */
+const liveCal = new Map<string, { shuntMicroOhm: number | null; voltsCalibrated: boolean }>();
+
+/**
+ * ⚠️ A CONNECT COUNT IS RE-JUDGED ON THE LOG OF ITS GAP (B3.2, C5). The count
+ * a phone installs at connect - a persisted one, or a 12-hour seed - rests on
+ * time the phone did not watch: from the save (or the reading) to now. The
+ * log that covers that time arrives with this connection's first sync, so
+ * the count is judged again then: a row at 13.2 V or above, |I| >= 0.5 A or a
+ * crank in the gap (or a gap the log does not cover) drops the count, if the
+ * live count still rests on that same anchor. The legacy fields are untouched.
+ */
+const countGapRecheck = new Map<string, { fromS: number; toS: number; anchorEpochS: number | null; anchorKind: string | null }>();
+
+async function recheckCountGap(deviceId: string, get: () => AppState, set: (p: Partial<AppState>) => void): Promise<void> {
+  const r = countGapRecheck.get(deviceId);
+  if (!r) return;
+  countGapRecheck.delete(deviceId);
+  let used = true;
+  try {
+    const rows = await DB.listSamples(deviceId, r.fromS - 60, r.toS);
+    const cranks = (await DB.listCranks(deviceId, 20)).map((c) => c.epochS);
+    const g = gapShowsActivity(rows, cranks, r.fromS, r.toS);
+    used = g.active || !g.covered;
+  } catch { used = true; }
+  if (!used || get().activeDeviceId !== deviceId) return;
+  const cur = get().liveSoc;
+  const c = cur?.count;
+  if (!cur || !c?.anchored || c.anchorEpochS !== r.anchorEpochS || c.anchorKind !== r.anchorKind) return;
+  const dropped: SocState = { ...cur, count: { ...c, anchored: false, soc: 0 } };
+  set({ liveSoc: dropped });
+  await persistSocState(deviceId, dropped);
 }
 
 /**
@@ -385,9 +456,15 @@ async function recheckSeed(deviceId: string, get: () => AppState, set: (p: Parti
   // Re-anchored since: frames are held until after this runs (gateUnjudged),
   // so within this connection that cannot happen; kept as a guard.
   if (Math.abs(anchorS - r.epochS) > SEED_RECHECK_SLACK_S) return;
-  const revoked: SocState = { ...cur, anchored: false, confidence: Math.min(cur.confidence, 0.2) };
+  // The count seeded from the same reading goes with it (B3.2).
+  const c = cur.count;
+  const fromThisSeed = c?.anchored && c.anchorKind === 'seed12h' && c.anchorEpochS === r.epochS;
+  const revoked: SocState = {
+    ...cur, anchored: false, confidence: Math.min(cur.confidence, 0.2),
+    ...(fromThisSeed && c ? { count: { ...c, anchored: false, soc: 0 } } : {}),
+  };
   set({ liveSoc: revoked });
-  try { await DB.saveSocState(deviceId, revoked); } catch { /* the live state is already corrected */ }
+  await persistSocState(deviceId, revoked);
 }
 
 /**
@@ -900,7 +977,7 @@ export const useApp = create<AppState>((set, get) => ({
     telemetryUnsub?.(); telemetryUnsub = null;
     connUnsub?.(); connUnsub = null;
     const { transport, activeDeviceId, liveSoc } = get();
-    if (activeDeviceId && liveSoc) await DB.saveSocState(activeDeviceId, liveSoc);
+    if (activeDeviceId && liveSoc) await persistSocState(activeDeviceId, liveSoc);
     await transport?.disconnect();
     set({ transport: null, telemetry: null, connection: { phase: 'disconnected' }, activeDeviceId: null, activeVehicleId: null });
   },
@@ -1283,6 +1360,8 @@ export const useApp = create<AppState>((set, get) => ({
       } catch { /* never let the evidence-gathering lose the measurements */ }
       // The connect seed, judged again on the log that now ends in it.
       await recheckSeed(activeDeviceId, get, set);
+      // And the connect count, on the log of the gap it rests on (C5).
+      await recheckCountGap(activeDeviceId, get, set);
       // The gate has now judged a log that reaches the present: frames may correct again.
       if (gateUnjudged.get(activeDeviceId) === transport) gateUnjudged.delete(activeDeviceId);
       // ⚠️ ONLY NOW is the reboot handled: its refetch has landed. A throw
@@ -1584,7 +1663,10 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     });
     dropCheck();
 
-    const persisted = await DB.loadSocState(info.deviceId);
+    // The persisted count is freshened (B3.2, C5; countGapRecheck re-judges it).
+    const persistedRow = await loadPersistedSocState(info.deviceId);
+    const connectS = Math.floor(Date.now() / 1000);
+    const persisted = freshenLoadedSocState(persistedRow.state, connectS, persistedRow.savedAtS);
     // "Temperature unavailable since" survives a reconnect (SOC_TEMP_INVALID_SCOPE).
     const persistedCapped = await withTempValidity(info.deviceId, persisted);
     dropCheck();
@@ -1654,14 +1736,25 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
     }
     dropCheck();
-    const seeded = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
+    const picked = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
+    // The count rides with the freshest anchored count among the candidates (B3.2).
+    const count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
+    const seeded = picked ? { ...picked, count } : (count.anchored ? { ...initialSocState(), count } : null);
     tempInvalidWritten.delete(info.deviceId);
     seedRecheck.delete(info.deviceId);
+    countGapRecheck.delete(info.deviceId);
+    if (count.anchored) {
+      // A persisted count's gap runs from its save; a seed's from its reading.
+      const fromPersisted = persistedCapped?.count?.anchored && persistedCapped.count.anchorEpochS === count.anchorEpochS
+        && persistedCapped.count.anchorKind === count.anchorKind;
+      const fromS = fromPersisted ? persistedRow.savedAtS : count.anchorEpochS;
+      if (fromS != null) countGapRecheck.set(info.deviceId, { fromS, toS: connectS, anchorEpochS: count.anchorEpochS, anchorKind: count.anchorKind });
+    }
     // The seed's reading is judged again once this connect's sync has the log
     // that ends in it (seedRecheck).
-    if (seeded && seeded === liveSeed && liveRaw) {
+    if (picked && picked === liveSeed && liveRaw) {
       seedRecheck.set(info.deviceId, { epochS: liveRaw.lastOcvEpoch, tempC: liveRaw.lastOcvTempC, tempStuck: liveRaw.tempStuck === true });
-    } else if (seeded && seeded === fallbackSeed && fallbackRow) {
+    } else if (picked && picked === fallbackSeed && fallbackRow) {
       seedRecheck.set(info.deviceId, { epochS: fallbackRow.epoch_s, tempC: fallbackRow.temp_c, tempStuck: false });
     }
     // No correction until this connection's first sync has judged the
@@ -1730,6 +1823,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // `battery?.rated_cca` meant an uncommissioned board never reported its
     // calibration state at all.
     const cfg = await transport.readConfig();
+    liveCal.set(info.deviceId, { shuntMicroOhm: cfg.shuntMicroOhm > 0 ? cfg.shuntMicroOhm : null, voltsCalibrated: cfg.voltsCalibrated === true });
     await DB.setDeviceZeroed(info.deviceId, cfg.zeroed);
     // ⚠️ EVERY CONFIG READ IS A CALIBRATION SNAPSHOT (fw:FW-08). devices.zeroed
     // caches the one bit the parked-draw verdict needs; device_calibration
@@ -1856,6 +1950,12 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       // from the board's by the ratio of 60 to the real CCA/10. 60 remains
       // only when there is no rating at all.
       capacityAh: battery?.rated_ah ?? (battery?.rated_cca ? battery.rated_cca / 10 : 60),
+      // ⚠️ THE COUNT THE SCREENS SHOW HAS NO 60 Ah (plan B3.2): with no rating
+      // it does not run. The 60 above feeds only the legacy fields (D51).
+      counterCapacityAh: capacityFor(battery)?.ah ?? null,
+      chargeExcluded: chargeExcludedNow.get(info.deviceId) === true,
+      shuntMicroOhm: liveCal.get(info.deviceId)?.shuntMicroOhm ?? null,
+      voltsCalibrated: liveCal.get(info.deviceId)?.voltsCalibrated === true,
       // The device's own engine state. Dropping these made every alternator
       // sample look like a rested battery — see SocStepInput.
       engineRunning: !!(t.flags & TFlag.ENGINE_RUNNING),
@@ -1867,7 +1967,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
     // Persist every ~30 samples rather than every sample — the estimate must
     // survive an app restart, but not at the cost of a write per 200 ms.
-    if (++socPersistCounter % 30 === 0) void DB.saveSocState(info.deviceId, next);
+    if (++socPersistCounter % 30 === 0) void persistSocState(info.deviceId, next);
 
     // ⚠️ CAPTURE THE OCV WHILE THE BATTERY IS ACTUALLY RESTED, BECAUSE THAT
     // WINDOW IS NOT REPRODUCIBLE. socFromOcv() was already being computed
@@ -1891,16 +1991,20 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // a row with no curve to compute from was already refused with the step.
     // ⚠️ AND NO ROW AT A TEMPERATURE THAT IS NOT A MEASUREMENT (plan B1.6):
     // shouldRecordLiveOcv refuses it, so the `tempC ?? 25` this used is gone.
-    if (shouldRecordLiveOcv(next.restedSeconds, t.flags, tempValid && gateJudged)) {
+    // ⚠️ TWELVE HOURS OF QUIET THIS PHONE WATCHED (plan B3.2, OCV-10): the
+    // count's quietS, never the legacy restedSeconds (which carries a seed's
+    // rest). The row says how it was made: 'phone-live-v2'.
+    const quietS = next.count?.quietS ?? 0;
+    if (shouldRecordLiveOcv(quietS, t.flags, tempValid && gateJudged)) {
       void DB.recordOcv(info.deviceId, {
         epochS: Math.floor(now / 1000),
         volts: t.volts,
         tempC: t.tempC,
         soc: socFromOcvChecked(t.volts, chem, t.tempC, tempValid && gateJudged),
-        restedS: Math.round(next.restedSeconds),
-        // Which curve produced `soc` - the BCI table of cross:X-01. A stored
-        // soc is never recomputed, so the row says how it was made.
-        socMethod: 'bci-v1',
+        restedS: Math.round(quietS),
+        // Which curve and rule produced `soc`. A stored soc is never
+        // recomputed, so the row says how it was made.
+        socMethod: PHONE_LIVE_SOC_METHOD,
       });
     }
   });

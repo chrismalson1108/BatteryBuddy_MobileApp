@@ -298,6 +298,9 @@ export default function VehicleScreen() {
     lastRest: restedForDisplay,
     chemistry: chem,
     nowS,
+    // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
+    battery,
+    cal: device ? { deviceId: device.device_id, zeroed: device.zeroed === 1 } : null,
   });
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const restCurve = currentRest(restSamples);

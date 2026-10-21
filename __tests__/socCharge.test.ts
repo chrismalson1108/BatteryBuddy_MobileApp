@@ -1,0 +1,357 @@
+/**
+ * The SOC-7 phone count and the charge figure's qualifier (plan B3.2, amendments C1, C5, C13; the B1.6
+ * hand-offs N2 and the freeze decision). Synthetic unless a test says otherwise: these pin the rules, not
+ * accuracy.
+ *
+ * Why two counts live in one SocState (socEstimation PhoneCount): the top-level fields keep today's
+ * semantics for the alert path (D51, pinned by the guard ratchet's alerts.socProducerVectors); the count
+ * is what a screen shows. Tests below that touch the top-level fields say so.
+ */
+import { Chemistry, TFlag } from '../src/device/contract';
+import { ocvFromSoc, socFromOcv } from '../src/domain/chemistry';
+import {
+  MAX_OCV_SEED_AGE_S, SEED_MIN_RESTED_S, SOC_ANCHOR_REST_S, capacityFor, chargeFigure, emptyPhoneCount, freshenLoadedSocState,
+  freshestCount, initialSocState, seedSocFromLiveEstimator, seedSocFromOcv, seedTier, shouldRecordLiveOcv, stepSoc,
+  type PhoneCount, type SocState, type SocStepInput,
+} from '../src/domain/socEstimation';
+import {
+  BOARD_CAPACITY_TOLERANCE_AH, anchorBand, boardCountQualified, countWindowFromLog, gapShowsActivity, phoneCountIntervals,
+  phoneCountQualified, type BoardCountInput,
+} from '../src/domain/socCharge';
+import { combine, TIER_CONFIDENCE } from '../src/domain/qualifier';
+import { UNOBSERVED_GAP_DRAW_A } from '../src/domain/provenance';
+import { decodeCount, encodeCount } from '../src/state/socPersist';
+import { fakeRawState } from '../test-utils/fakeTransport';
+
+const FL = Chemistry.Flooded;
+const NOW = 1_800_000_000;
+const BAT = { rated_ah: 50, rated_cca: 640 };
+const CAL = { deviceId: '441d644f733a' };
+
+/** One stepSoc input, quiet at 12.60 V and 25 °C unless overridden. */
+const step = (over: Partial<SocStepInput> = {}): SocStepInput => ({
+  volts: 12.6, amps: 0, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: FL, capacityAh: 50, counterCapacityAh: 50,
+  ...over,
+});
+/** Run n steps from s. */
+const run = (s: SocState, n: number, over: Partial<SocStepInput> = {}, t0 = NOW): SocState => {
+  let x = s;
+  for (let i = 0; i < n; i++) x = stepSoc(x, step({ nowS: t0 + 60 * (i + 1), ...over }));
+  return x;
+};
+const row12h = (over: Partial<{ epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null }> = {}) =>
+  ({ epoch_s: NOW - 600, volts: 12.6, temp_c: 25, rested_s: 43200, ...over });
+
+describe('SOC-7: the count pulls toward the OCV only after 12 h of quiet the phone watched, at a measured temperature', () => {
+  test('before 12 h it only integrates; at exactly 12 h it re-anchors to socFromOcv(V) (the existing hard re-anchor)', () => {
+    let s = run(initialSocState(), 719);                       // 11 h 59 min quiet
+    expect(s.count!.quietS).toBe(719 * 60);
+    expect(s.count!.anchored).toBe(false);
+    s = run(s, 1, {}, NOW + 719 * 60);                          // 12 h 00 min
+    expect(s.count!.quietS).toBe(SOC_ANCHOR_REST_S);
+    expect(s.count!).toMatchObject({ anchored: true, anchorKind: 'rested12h', anchorParkedS: SOC_ANCHOR_REST_S, anchorTempValid: true });
+    expect(s.count!.soc).toBe(socFromOcv(12.6, FL, 25));
+    expect(s.count!.anchorEpochS).toBe(NOW + 720 * 60);
+  });
+
+  test('the legacy fields still pull from 30 minutes, as today (D51: the alert path reads them)', () => {
+    const s = run({ ...initialSocState(0.95, 0.5) }, 120);    // 2 h quiet at 12.60 V (~89 %)
+    expect(s.count!.anchored).toBe(false);
+    expect(s.soc).toBeLessThan(0.95);                           // pulled toward the OCV
+    expect(s.anchored).toBe(true);
+  });
+
+  test('a null temperature still integrates, with no pull: 36 A out for 60 s is -0.6 Ah', () => {
+    const seeded = seedSocFromOcv(row12h(), FL, NOW)!;
+    expect(seeded.count!.anchored).toBe(true);
+    const s = stepSoc(seeded, step({ amps: -36, tempC: NaN, tempValid: false, nowS: NOW + 60 }));
+    expect(s.count!.dischargeAh).toBeCloseTo(0.6, 12);
+    expect((seeded.count!.soc - s.count!.soc) * 50).toBeCloseTo(0.6, 12);
+    expect(s.count!.invalidS).toBe(60);
+    // ...and however long it is quiet afterwards, no re-anchor without a measured temperature.
+    const q = run(s, 800, { tempC: NaN, tempValid: false }, NOW + 60);
+    expect(q.count!.anchorKind).toBe('seed12h');
+    expect(q.count!.quietS).toBe(800 * 60);
+  });
+
+  test('held (not yet judged) frames never re-anchor, even past 12 h', () => {
+    const s = run(initialSocState(), 900, { holdCorrection: true });
+    expect(s.count!.anchored).toBe(false);
+    expect(s.count!.quietS).toBe(900 * 60);
+    expect(run(s, 1).count!.anchored).toBe(true);              // the first judged quiet frame
+  });
+
+  test('no rating: no count at all (never an assumed 60 Ah); the legacy fields keep their fallback', () => {
+    const seeded = seedSocFromOcv(row12h(), FL, NOW)!;
+    const s = stepSoc(seeded, step({ amps: -10, counterCapacityAh: null, nowS: NOW + 60 }));
+    expect(s.count!.anchored).toBe(false);
+    expect(s.soc).toBeLessThan(seeded.soc);                    // legacy integrates at capacityAh (60 or CCA/10 in the store)
+    expect(capacityFor({ rated_ah: 50 })).toEqual({ ah: 50, source: 'rated' });
+    expect(capacityFor({ rated_ah: null, rated_cca: 640 })).toEqual({ ah: 64, source: 'cca' });
+    expect(capacityFor({ rated_ah: null, rated_cca: null })).toBeNull();
+    expect(capacityFor(null)).toBeNull();
+  });
+
+  test('a sample the current guard refuses adds nothing and withholds the count until the next re-anchor', () => {
+    const seeded = seedSocFromOcv(row12h(), FL, NOW)!;
+    const s = stepSoc(seeded, step({ volts: 11.478, amps: 1200, dtSeconds: 9, nowS: NOW + 9 }));
+    expect(s.count!.soc).toBe(seeded.count!.soc);
+    expect(s.count!.refusedS).toBe(9);
+    const q = phoneCountQualified(s, { battery: BAT, cal: CAL, chem: FL });
+    expect(q.tier).toBe('withheld');
+    expect(q.caps).toContain('fault-in-window');
+    // A 12-hour rest re-anchors and clears it.
+    const later = run(s, 721, {}, NOW + 9);
+    expect(later.count!.refusedS).toBe(0);
+    expect(phoneCountQualified(later, { battery: BAT, cal: CAL, chem: FL }).tier).not.toBe('withheld');
+  });
+});
+
+describe('seeding: only a 12-hour reading, and no rest clock carried', () => {
+  test('a seed\'s count starts with quietS 0 (the legacy restedSeconds still carries the row\'s rest, for D51)', () => {
+    const s = seedSocFromOcv(row12h(), FL, NOW)!;
+    expect(s.count!).toMatchObject({ anchored: true, anchorKind: 'seed12h', quietS: 0, anchorParkedS: 43200, anchorEpochS: NOW - 600 });
+    expect(s.count!.gapS).toBe(600);                           // the seed's age: time the phone did not watch
+    expect(s.restedSeconds).toBe(43200);
+  });
+
+  test('the first quiet frame after a 43200 s seed is NOT Confirmed and does not re-anchor', () => {
+    const s = stepSoc(seedSocFromOcv(row12h(), FL, NOW)!, step({ nowS: NOW + 60 }));
+    expect(s.count!.anchorKind).toBe('seed12h');
+    expect(s.count!.quietS).toBe(60);
+    const f = chargeFigure({ socState: s, reading: null, lastRest: null, chemistry: FL, nowS: NOW + 60, battery: BAT, cal: CAL });
+    expect(f.kind).toBe('measured');
+    expect(f.q.tier).not.toBe('confirmed');
+    expect(f.label).not.toBe('Confirmed');
+  });
+
+  test('a reading under 12 h seeds no count: 3900 s (the board\'s 65-minute result) and 4 h', () => {
+    for (const rested of [3900, 14400, SEED_MIN_RESTED_S - 1]) {
+      const s = seedSocFromOcv(row12h({ rested_s: rested }), FL, NOW)!;
+      expect(s.count!.anchored).toBe(false);
+    }
+    expect(seedSocFromOcv(row12h({ rested_s: SEED_MIN_RESTED_S }), FL, NOW)!.count!.anchored).toBe(true);
+  });
+
+  test('a 3900 s LIVE reading seeds no count (the existing 3900 s live-seed pin keeps its legacy fields, D51)', () => {
+    const raw = fakeRawState({ reboots: 7, tripChgAs: 3, lastOcvEpoch: NOW - 600, lastOcvVolts: 12.6, lastOcvTempC: 25, lastOcvRestedS: 3900 });
+    const s = seedSocFromLiveEstimator(raw, FL, NOW)!;
+    expect(s).not.toBeNull();
+    expect(s.count!.anchored).toBe(false);
+    const raw12 = fakeRawState({ reboots: 7, tripChgAs: 3, lastOcvEpoch: NOW - 600, lastOcvVolts: 12.6, lastOcvTempC: 25, lastOcvRestedS: 43200 });
+    expect(seedSocFromLiveEstimator(raw12, FL, NOW)!.count!.anchored).toBe(true);
+  });
+
+  test('the seed\'s own tier and TIER_CONFIDENCE of it (what B4.4 reads): a 12-hour reading is Rough, 0.30', () => {
+    expect(seedTier(row12h(), FL)).toEqual({ tier: 'rough', confidence: TIER_CONFIDENCE.rough });
+    expect(seedTier(row12h({ rested_s: 3900 }), FL)).toEqual({ tier: 'withheld', confidence: 0 });
+    expect(seedTier(row12h({ temp_c: null }), FL)).toEqual({ tier: 'withheld', confidence: 0 });
+  });
+
+  test('a seed whose log since the reading shows the battery used seeds no count (C5)', () => {
+    expect(seedSocFromOcv(row12h(), FL, NOW, { gapActive: true })!.count!.anchored).toBe(false);
+  });
+
+  test('freshestCount: the newest anchored count among the candidates, whichever legacy state wins', () => {
+    const old = seedSocFromOcv(row12h({ epoch_s: NOW - 6 * 3600 }), FL, NOW)!;
+    const fresh = seedSocFromOcv(row12h({ epoch_s: NOW - 600 }), FL, NOW)!;
+    expect(freshestCount(old, fresh, null).anchorEpochS).toBe(NOW - 600);
+    expect(freshestCount(null, initialSocState()).anchored).toBe(false);
+  });
+});
+
+describe('a persisted count across a disconnect (C5)', () => {
+  const s = run(seedSocFromOcv(row12h({ epoch_s: NOW - 600 }), FL, NOW)!, 10);   // 10 min counted, then saved
+
+  test('a 13-hour-old persisted state is refused (its count); the legacy fields load as they were', () => {
+    const f = freshenLoadedSocState(s, NOW + 600 + 13 * 3600, NOW + 600)!;
+    expect(f.count!.anchored).toBe(false);
+    expect(f.soc).toBe(s.soc);
+    expect(f.restedSeconds).toBe(s.restedSeconds);
+    expect(freshenLoadedSocState(s, NOW + 600 + MAX_OCV_SEED_AGE_S, NOW + 600)!.count!.anchored).toBe(true);
+    expect(freshenLoadedSocState(s, NOW + 600 + MAX_OCV_SEED_AGE_S + 1, NOW + 600)!.count!.anchored).toBe(false);
+  });
+
+  test('no save time, a negative gap, or a gap the log shows used: refused', () => {
+    expect(freshenLoadedSocState(s, NOW + 7200, null)!.count!.anchored).toBe(false);
+    expect(freshenLoadedSocState(s, NOW, NOW + 600)!.count!.anchored).toBe(false);
+    expect(freshenLoadedSocState(s, NOW + 7800, NOW + 600, { active: true })!.count!.anchored).toBe(false);
+  });
+
+  test('the quiet clock restarts at 0 and the gap is carried as unobserved time', () => {
+    const f = freshenLoadedSocState(s, NOW + 600 + 7200, NOW + 600)!;
+    expect(f.count!.quietS).toBe(0);
+    expect(f.count!.gapS).toBe(s.count!.gapS + 7200);
+  });
+
+  test('a 30-minute drive inside a 2-hour gap refuses the phone tier', () => {
+    const t0 = NOW + 600;
+    const rows = [];
+    for (let t = t0 + 60; t <= t0 + 7200; t += 60) {
+      const driving = t >= t0 + 3600 && t < t0 + 3600 + 1800;
+      rows.push({ epoch_s: t, volts: driving ? 14.2 : 12.6, amps: driving ? 25 : -0.05 });
+    }
+    const g = gapShowsActivity(rows, [], t0, t0 + 7200);
+    expect(g).toEqual({ active: true, covered: true });
+    const f = freshenLoadedSocState(s, t0 + 7200, t0, g)!;
+    expect(f.count!.anchored).toBe(false);
+    expect(chargeFigure({ socState: f, reading: null, lastRest: null, chemistry: FL, nowS: t0 + 7200, battery: BAT, cal: CAL }).kind).not.toBe('measured');
+    // A crank in the gap refuses too, and a gap the log does not cover cannot be cleared.
+    const quiet = rows.map((r) => ({ ...r, volts: 12.6, amps: -0.05 }));
+    expect(gapShowsActivity(quiet, [t0 + 1000], t0, t0 + 7200).active).toBe(true);
+    expect(gapShowsActivity(quiet.filter((r) => r.epoch_s < t0 + 3600), [], t0, t0 + 7200).covered).toBe(false);
+  });
+
+  test('a quiet 2-hour gap widens the band by at least 0.150 A x 2 h / C (one-sided low), never offset drift alone', () => {
+    const t0 = NOW + 600;
+    const before = phoneCountQualified(s, { battery: BAT, cal: CAL, chem: FL });
+    const after = phoneCountQualified(freshenLoadedSocState(s, t0 + 7200, t0)!, { battery: BAT, cal: CAL, chem: FL });
+    const gapTerm = after.terms.find((t) => t.id === 'unobserved-gap')!;
+    const minPts = (UNOBSERVED_GAP_DRAW_A * 2) / 50 * 100;
+    expect(UNOBSERVED_GAP_DRAW_A).toBe(0.150);
+    expect(gapTerm.lo - (before.terms.find((t) => t.id === 'unobserved-gap')?.lo ?? 0)).toBeGreaterThanOrEqual(minPts - 1e-9);
+    expect(gapTerm.hi).toBe(0);
+    expect(after.value! - after.lo!).toBeGreaterThan(before.value! - before.lo!);
+  });
+});
+
+describe('counting at an unmeasured temperature keeps its cap until a re-anchor (B1.6 hand-off N2)', () => {
+  test('the cap and the -20 °C capacity term outlive the frame: one valid frame does not lift them, a 12-hour rest does', () => {
+    const seeded = seedSocFromOcv(row12h(), FL, NOW)!;
+    let s = run(seeded, 30, { amps: -2, tempC: NaN, tempValid: false });            // 30 min counted, no temperature
+    s = run(s, 1, { amps: -2 }, NOW + 1800);                                          // a measured frame
+    expect(s.tempValid).toBe(true);
+    const q = phoneCountQualified(s, { battery: BAT, cal: CAL, chem: FL });
+    expect(q.caps).toContain('temperature-invalid');
+    expect(['rough', 'withheld']).toContain(q.tier);
+    const cold = q.terms.find((t) => t.id === 'capacity-cold')!;
+    expect(cold.lo).toBeGreaterThan(0);                                               // capacityFactor(-20 °C) = 0.60
+    const rested = run(s, 721, {}, NOW + 1860);
+    expect(rested.count!.anchorKind).toBe('rested12h');
+    expect(phoneCountQualified(rested, { battery: BAT, cal: CAL, chem: FL }).caps).not.toContain('temperature-invalid');
+  });
+
+  test('a newer rest that cannot be converted does not hide the capped count (the freeze decision)', () => {
+    const s = { ...run(seedSocFromOcv(row12h(), FL, NOW)!, 5), tempValid: false, tempInvalidSinceS: NOW };
+    const f = chargeFigure({
+      socState: s, reading: null, lastRest: { volts: 12.6, tempC: null, ageS: 60, restedS: 43200 }, chemistry: FL, nowS: NOW + 300,
+      battery: BAT, cal: CAL,
+    });
+    expect(f).toMatchObject({ kind: 'measured', source: 'phone', label: 'Rough' });
+    expect(f.q.caps).toContain('temperature-invalid');
+    // A newer rest that CAN be converted still outranks it (the 2026-10-07 rule).
+    const g = chargeFigure({
+      socState: s, reading: null, lastRest: { volts: 12.6, tempC: 25, ageS: 60, restedS: 43200 }, chemistry: FL, nowS: NOW + 300,
+      battery: BAT, cal: CAL,
+    });
+    expect(g.kind).toBe('last-rest');
+  });
+});
+
+describe('the qualifier never issues Confirmed without a 12-hour anchor, calibrated volts, a valid temperature and resolved terms', () => {
+  test('a sweep of counts and readings: not one Confirmed (the beyond-12 h term is unresolved), not one Good on an uncalibrated board', () => {
+    const tiers = new Set<string>();
+    for (const vCal of [false, true]) {
+      for (const since of [60, 3600, 6 * 3600]) {
+        for (const soc of [0.3, 0.6, 0.9]) {
+          const s = run(seedSocFromOcv(row12h({ volts: ocvFromSoc(soc, FL) }), FL, NOW, { voltsCalibrated: vCal })!, Math.round(since / 60));
+          const q = phoneCountQualified(s, { battery: BAT, cal: { ...CAL, voltsCalibrated: vCal }, chem: FL });
+          tiers.add(q.tier);
+          expect(q.tier).not.toBe('confirmed');
+          if (!vCal) expect(q.tier).not.toBe('good');
+        }
+      }
+    }
+    expect(tiers.has('rough')).toBe(true);
+  });
+});
+
+describe('the board\'s count (firmware 0.34.0+)', () => {
+  const window = (fromS: number) => countWindowFromLog(
+    Array.from({ length: Math.floor((NOW - fromS) / 600) }, (_, i) => ({ epoch_s: fromS + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25 })),
+    fromS, NOW);
+  const board = (over: Partial<BoardCountInput> = {}): BoardCountInput => ({
+    firmware: '0.34.0', soc: 0.85, atS: NOW - 60, anchored: true, anchorKind: 'rested12h', anchorAgeMaxS: 3 * 3600,
+    lastOcvVolts: 12.6, lastOcvTempC: 25, capacityAh: 50, window: window(NOW - 3 * 3600), ...over,
+  });
+  const ctx = { battery: BAT, cal: CAL, chem: FL, nowS: NOW };
+
+  test('a 12-hour anchor, capacity agreeing: shown as the board\'s count, with its band', () => {
+    const r = boardCountQualified(board(), ctx);
+    expect(r.refused).toBeNull();
+    expect(r.q.value).toBeCloseTo(85, 9);
+    expect(['rough', 'estimated']).toContain(r.q.tier);
+    const f = chargeFigure({ socState: null, reading: null, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, board: board() });
+    expect(f).toMatchObject({ kind: 'measured', source: 'board', pct: 85 });
+  });
+
+  test('a board count with mismatched capacity is refused, and says how to fix it', () => {
+    const r = boardCountQualified(board({ capacityAh: 60 }), ctx);
+    expect(r.q.tier).toBe('withheld');
+    expect(r.refused).toBe('board counting with 60 Ah, battery says 50 Ah - re-send the battery to the board');
+    expect(boardCountQualified(board({ capacityAh: 50 + BOARD_CAPACITY_TOLERANCE_AH }), ctx).refused).toBeNull();
+    // The figure falls through to the phone's tiers and carries the refusal.
+    const f = chargeFigure({ socState: null, reading: null, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, board: board({ capacityAh: 60 }) });
+    expect(f.kind).not.toBe('measured');
+    expect(f.boardRefused).toMatch(/re-send the battery/);
+  });
+
+  test('firmware before 0.34.0 (no anchor byte): the board tier does not apply', () => {
+    expect(boardCountQualified(board({ firmware: '0.33.0' }), ctx).refused).toMatch(/0\.34\.0 or later/);
+    expect(boardCountQualified(board({ firmware: null }), ctx).q.tier).toBe('withheld');
+  });
+
+  test('a 65-minute or restored anchor: the cap board-65-prediction and the 313 mV settling term - effectively withheld', () => {
+    const r = boardCountQualified(board({ anchorKind: 'rested65orRestored' }), ctx);
+    expect(['rough', 'withheld']).toContain(r.q.tier);
+    expect(r.q.caps).toContain('board-65-prediction');
+    const b = anchorBand({ volts: 12.6, tempC: 25, tempValid: true, parkedS: null, voltsCalibrated: false, chem: FL, kind: 'rested65orRestored' })!;
+    expect(b.constituents.find((t) => t.id === 'settling-to-12h')!.lo).toBeCloseTo(0.313, 9);
+  });
+
+  test('a value older than 6 h is labelled "last count, N h ago"', () => {
+    const f = chargeFigure({ socState: null, reading: null, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, board: board({ atS: NOW - 8 * 3600 }) });
+    if (f.kind === 'measured') expect(f.label).toBe('last count, 8 h ago');
+  });
+
+  test('no log window, a hole in it, or a refused row: withheld or faulted', () => {
+    expect(boardCountQualified(board({ window: null }), ctx).q.tier).toBe('withheld');
+    const holed = countWindowFromLog([{ epoch_s: NOW - 3 * 3600, volts: 12.6, amps: 0, temp_c: 25 }, { epoch_s: NOW - 600, volts: 12.6, amps: 0, temp_c: 25 }], NOW - 3 * 3600, NOW);
+    expect(holed.faultInWindow).toBe(true);
+    expect(boardCountQualified(board({ window: holed }), ctx).q.tier).toBe('withheld');
+    const railed = countWindowFromLog([{ epoch_s: NOW - 600, volts: 11.4, amps: 1200, temp_c: 25 }], NOW - 610, NOW);
+    expect(railed.faultInWindow).toBe(true);
+  });
+});
+
+describe('the count\'s intervals never narrow the band', () => {
+  test('bins placed at the wider edge; unaccounted time since the anchor is time at an invalid temperature', () => {
+    const c: PhoneCount = { ...emptyPhoneCount(), anchored: true, sinceAnchorS: 7200, countedS: 3600, validS: 3600, tempBins: { 30: 3600 }, tMinC: 30.2, tMaxC: 30.8 };
+    const iv = phoneCountIntervals(c, CAL);
+    expect(iv).toEqual([{ dtS: 3600, tC: 31 }, { dtS: 3600, tC: null }]);
+  });
+
+  test('a stored count reads back no narrower: bins gone, measured time at the wider end, rounding toward unknown', () => {
+    const s = run(seedSocFromOcv(row12h(), FL, NOW)!, 90, { amps: -1.37, tempC: 31.4 });
+    const back = decodeCount(encodeCount(s.count!), {
+      kind: s.count!.anchorKind, epochS: s.count!.anchorEpochS, parkedS: s.count!.anchorParkedS, tempC: s.count!.anchorTempC,
+      tempValid: s.count!.anchorTempValid, voltsCalibrated: s.count!.anchorVoltsCalibrated,
+    });
+    expect(back.anchored).toBe(true);
+    expect(back.soc).toBeCloseTo(s.count!.soc, 6);
+    expect(back.dischargeAh).toBeGreaterThanOrEqual(s.count!.dischargeAh);
+    const w = (x: PhoneCount) => combine(phoneCountQualified({ ...s, count: x }, { battery: BAT, cal: CAL, chem: FL }).terms);
+    expect(w(back).lo).toBeGreaterThanOrEqual(w(s.count!).lo - 1e-9);
+    // An unanchored count stores nothing and reads back unanchored.
+    expect(decodeCount(encodeCount(emptyPhoneCount()), null).anchored).toBe(false);
+  });
+});
+
+describe('the live OCV row (OCV-10)', () => {
+  test('written at 12 h of phone-observed quiet, never from a seed\'s carried rest', () => {
+    const s = stepSoc(seedSocFromOcv(row12h(), FL, NOW)!, step({ nowS: NOW + 60 }));
+    expect(s.restedSeconds).toBeGreaterThan(SOC_ANCHOR_REST_S);         // legacy: the seed's 43200 + 60
+    expect(shouldRecordLiveOcv(s.count!.quietS, TFlag.AT_REST, true)).toBe(false);
+    expect(shouldRecordLiveOcv(SOC_ANCHOR_REST_S, TFlag.AT_REST, true)).toBe(true);
+  });
+});

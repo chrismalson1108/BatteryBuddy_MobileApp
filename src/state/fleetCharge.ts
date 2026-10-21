@@ -6,7 +6,10 @@
 
 import type { Chemistry } from '../device/contract';
 import * as DB from '../db';
-import { restedOcvForDisplay, seedSocFromOcv, type SocState } from '../domain/estimation';
+import { freshenLoadedSocState, restedOcvForDisplay, seedSocFromOcv, type SocState } from '../domain/estimation';
+import { gapShowsActivity } from '../domain/socCharge';
+import { CHARGING_VOLTS } from '../device/contract';
+import { loadPersistedSocState } from './socPersist';
 import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
 import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
@@ -29,7 +32,12 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   let socState: SocState | null = null;
   let lastSample: DB.SampleRow | null = null;
   let lastRest: VehicleSummary['lastRest'] = null;
-  socState = await DB.loadSocState(device.device_id);
+  // ⚠️ THE PERSISTED COUNT IS RE-JUDGED ON THE LOG OF ITS GAP (plan B3.2, C5).
+  // The phone never counts while disconnected: a count saved more than 12 h
+  // ago, or before a drive, a charge or a crank the log now shows, is refused
+  // (freshenLoadedSocState); otherwise the gap is carried as unobserved time.
+  // The legacy fields are kept exactly as loaded (D51: the alert path).
+  const persisted = await loadPersistedSocState(device.device_id);
   // ⚠️ THE FLEET LIST READ ONLY THIS PHONE'S OWN FILTER STATE, AND THAT IS
   // THE ONE THING THAT NEVER SYNCS. soc_state is deliberately local -
   // it is the live integrator, and sharing it would let whichever phone
@@ -61,6 +69,17 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   let tempInvalidAt: ((epochS: number, tempC: number | null) => boolean) | undefined;
   let log: DB.SampleRow[] = [];
   try { log = await DB.listSamples(device.device_id, nowS - 26 * 3600); } catch { log = []; }
+  let crankEpochs: (number | null)[] = [];
+  try { crankEpochs = (await DB.listCranks(device.device_id, 20)).map((c) => c.epochS); } catch { crankEpochs = []; }
+  /** C5 over (fromS, nowS]: used, or not shown quiet by a log that covers it. */
+  const gapUsed = (fromS: number) => {
+    const g = gapShowsActivity(log, crankEpochs, fromS, nowS);
+    return g.active || !g.covered;
+  };
+  if (persisted.state) {
+    socState = freshenLoadedSocState(persisted.state, nowS, persisted.savedAtS,
+      { active: persisted.savedAtS != null ? gapUsed(persisted.savedAtS) : true });
+  }
   try { tempInvalidAt = await tempInvalidAtFor(device.device_id, log); } catch { tempInvalidAt = undefined; }
   const confirm = (b: Best | null) => confirmBest(device.device_id, b);
   try {
@@ -91,10 +110,14 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // anchor is not refused, only the too-early one. 'prediction' and
     // 'settling' picks are left for chargeFigure's lower, honestly
     // labelled tiers via lastRest below, rather than anchored outright.
+    // ⚠️ THE COUNT SEEDS ONLY FROM A 12-HOUR READING, AND ONLY WHEN THE LOG
+    // SINCE IT SHOWS THE BATTERY UNUSED (plan B3.2, C5): seedSocFromOcv's count
+    // checks the 12 h; gapActive is this log's verdict on the time since. The
+    // legacy fields seed as before (D51).
     socState = picked && picked.kind === 'direct' && picked.restedS != null
       ? seedSocFromOcv(
           { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
-          chem, nowS,
+          chem, nowS, { gapActive: gapUsed(picked.atS) },
         )
       : null;
   }
@@ -110,13 +133,22 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     if (restedTempOk && rested) {
       try { restedTempOk = (await tempValidAt(device.device_id, restedAt, rested.tempC)).valid; } catch { restedTempOk = false; }
     }
-    lastRest = settledPick ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null }
-      : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null } : null;
+    // restedS: the rest it was read after (its settling term); drivenSince: an engine row is newer (B3.2).
+    const drivenAfter = (atS: number) => log.some((r) => r.epoch_s > atS && Number.isFinite(r.volts) && r.volts >= CHARGING_VOLTS);
+    lastRest = settledPick
+      ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null, restedS: settledPick.restedS ?? null, drivenSince: drivenAfter(settledPick.atS) }
+      : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null, restedS: restedOcvRestedS(ocv, restedAt), drivenSince: drivenAfter(restedAt) } : null;
   }
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
   return { socState, lastRest, lastSample };
+}
+
+/** rested_s of the stored row restedOcvForDisplay picked (the row at that epoch), or null. */
+function restedOcvRestedS(ocv: DB.OcvRow[], epochS: number): number | null {
+  const row = ocv.find((r) => r.epoch_s === epochS);
+  return row?.rested_s ?? null;
 }
 
 /**

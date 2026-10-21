@@ -115,15 +115,31 @@ suite('replay temperature validity (B1.6 x B1.2)', () => {
         if (h.figure.kind === 'measured') expect(h.figure.label).toBe('Rough');
       }
       expect(closed).toBeGreaterThan(50);
-      // The boot-burst hour: a live count from before it, shown, but capped (store.ts withTempValidity).
+      // The boot-burst hour. RE-PINNED (plan B3.2): before B3.2 the connected replay showed the live count from
+      // before the burst, capped at Rough. The phone's SOC-7 count now holds that window's fault: the 10-18
+      // 02:52Z +1,200 A rail rows and the GROUND_TEST annotation from 02:50Z (plan 4.2 'charge' purpose) are
+      // refused, so the count is withheld as faulted until its next 12-hour re-anchor ("the faulted interval
+      // is withheld 100 %"), and the voltage tier is refused at the closed gate: no number, saying why.
       const burst = hours.find((h) => h.t === 1792292400)!;
-      if (mode === 'connected') expect([burst.figure.kind, burst.figure.label]).toEqual(['measured', 'Rough']);
+      expect(burst.figure.pct).toBeNull();
+      expect(burst.figure.kind).toBe('none');
+      expect(burst.figure.label).toBe('not computed (temperature not measured)');
+      if (mode === 'connected') {
+        expect(burst.state!.count!.anchored).toBe(true);
+        expect(burst.state!.count!.refusedS).toBeGreaterThan(0);
+      }
     });
 
     it('a working sensor still anchors and quotes (control; in-sample pin)', () => {
       const pre = hours.filter((h) => h.t < FREEZE_HOUR - 24 * 3600);
-      // Observed: connected 307 measured hours, disconnected 328 over the whole fixture, all before the freeze.
-      expect(pre.filter((h) => h.figure.kind === 'measured' && h.state?.anchored).length).toBeGreaterThan(200);
+      // RE-PINNED (plan B3.2). Before B3.2: connected 307 / disconnected 328 'measured' hours, from the legacy
+      // integrator's 30-minute pull and seeds from any settled reading. The figure is now the SOC-7 count
+      // (anchored only at 12 h of quiet or a 12-hour seed) and qualified tiers that are withheld when their
+      // band passes the Rough bar. Observed on 442 pre-freeze hours: a number quoted in 284 (both modes);
+      // the count anchored in 330 connected / 139 disconnected; a 'measured' count shown in 80 / 139.
+      expect(pre.filter((h) => h.figure.pct != null).length).toBeGreaterThan(250);
+      expect(pre.filter((h) => h.state?.count?.anchored).length).toBeGreaterThan(100);
+      expect(pre.filter((h) => h.figure.kind === 'measured' && h.state?.count?.anchored).length).toBeGreaterThan(50);
     });
   });
 
@@ -146,6 +162,35 @@ suite('replay temperature validity (B1.6 x B1.2)', () => {
     expect(same.state!.anchored).toBe(true);
     // And once judged, the mid-fixture replay anchors on its own at a later rest.
     expect(mid.some((h) => h.state?.anchored)).toBe(true);
+  });
+
+  it('started inside a long quiet rest at a working sensor, nothing re-anchors before the first hour\'s gate (B3.2; in-sample pin)', () => {
+    // The B1.6 review's note: holdCorrection was not mutation-caught on a rest the phone could already
+    // re-anchor on. Here the first replay hour H0 falls deep inside a quiet run the whole-fixture replay had
+    // already re-anchored on (the phone's own quiet clock past 13 h, and still quiet an hour later): every row
+    // before H0 is quiet for more than 12 h, so ONLY the hold (store.ts gateUnjudged) stops a re-anchor of
+    // the legacy fields and of the SOC-7 count. Once H0's gate is judged, the next quiet row re-anchors the
+    // count. Mutation-checked: with replay.ts's holdCorrection forced false, the assertions at H0 fail.
+    const whole = replayChargeHourly(fx, 'connected', { toS: FREEZE_HOUR - 2 * 86400 });
+    const i = whole.findIndex((h, k) => {
+      const c = h.state?.count;
+      const n = whole[k + 1]?.state?.count;
+      return c?.anchorKind === 'rested12h' && (c.anchorParkedS ?? 0) >= 13 * 3600
+        && n?.anchorKind === 'rested12h' && (n.anchorParkedS ?? 0) >= (c.anchorParkedS ?? 0) + 3000;
+    });
+    expect(i).toBeGreaterThan(0);
+    const H0 = whole[i].t;
+    const hrs = replayChargeHourly(fx, 'connected', { fromS: H0, toS: H0 + 3600 });
+    expect(hrs[0].t).toBe(H0);
+    expect(hrs[0].state!.anchored).toBe(false);
+    expect(hrs[0].state!.count?.anchored ?? false).toBe(false);
+    // The quiet clock kept running through the hold: the count re-anchors on the first judged quiet row.
+    expect(hrs[0].state!.count!.quietS).toBeGreaterThanOrEqual(12 * 3600);
+    const c1 = hrs[1].state!.count!;
+    expect(c1.anchored).toBe(true);
+    expect(c1.anchorKind).toBe('rested12h');
+    expect(c1.anchorEpochS!).toBeGreaterThan(H0);
+    expect(c1.anchorParkedS!).toBeGreaterThanOrEqual(12 * 3600);
   });
 
   it('the health replay marks the cranks markFrozenTemps marks: #85-95, inside the seeded TEMP_FROZEN (in-sample pin)', () => {

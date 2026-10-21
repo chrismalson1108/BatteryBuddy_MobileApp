@@ -7,6 +7,8 @@
 import { isChemistry, socFromOcvChecked, socFromOcvCdrLine } from './chemistry';
 import { CHEMISTRY_LABEL, type Chemistry } from '../device/contract';
 import { fmtAge, type MethodResult } from './methodsCore';
+import { restingVoltsQualified, withheldCharge } from './socCharge';
+import type { Qualified } from './qualifier';
 
 /* ------------------------------------------------------------------ *
  * State of charge
@@ -43,6 +45,16 @@ export interface SocInputs {
   liveTempValid: boolean;
   /** The battery's chemistry; every voltage row maps through its own curve. */
   chemistry: Chemistry;
+  /**
+   * The coulomb row's qualifier: chargeFigure's q when the count shown is the
+   * one it qualified (B3.2). Absent: the row's value has no band here, so its
+   * qualified is withheld with that reason.
+   */
+  coulombQualified?: Qualified | null;
+  /** How long restedOcv had rested when read, s (its settling term); unknown takes the unknown-stop bound. */
+  restedOcvRestedS?: number | null;
+  /** Was the board's voltage gain calibrated (`cal volts`)? Unknown counts as not. */
+  voltsCalibrated?: boolean;
 }
 
 /**
@@ -76,6 +88,8 @@ export function socMethods(i: SocInputs): MethodResult[] {
       value: i.coulombPct,
       unit: '%',
       primary: true,
+      qualified: i.coulombPct == null ? withheldCharge('not anchored')
+        : (i.coulombQualified ?? withheldCharge('no band was computed for this count on this screen')),
     },
     {
       id: 'ocv',
@@ -87,6 +101,13 @@ export function socMethods(i: SocInputs): MethodResult[] {
         : `Only valid at rest${i.restedOcvAgeS != null ? ` - measured ${fmtAge(i.restedOcvAgeS)}` : ''}; the car has been driven since, so this is what the charge WAS.`,
       value: pct(i.restedOcv, i.restedOcvTempC, i.restedOcvTempValid),
       unit: '%',
+      // A single observation, as chargeFigure's last-rest tier.
+      qualified: chemOk
+        ? restingVoltsQualified({
+          volts: i.restedOcv, tempC: i.restedOcvTempC, tempValid: i.restedOcvTempValid === true, restedS: i.restedOcvRestedS,
+          chem: i.chemistry, voltsCalibrated: i.voltsCalibrated, extraCaps: ['single-observation'],
+        })
+        : withheldCharge('the battery chemistry is not one the app knows'),
     },
     {
       id: 'terminal',
@@ -97,6 +118,8 @@ export function socMethods(i: SocInputs): MethodResult[] {
         : 'Reads low under any load and high while charging. Shown to make that error visible, not to be trusted.',
       value: pct(i.liveVolts, i.liveTempC, i.liveTempValid),
       unit: '%',
+      // Not a resting voltage: shown to make the error visible, never qualified as a charge.
+      qualified: withheldCharge('a terminal voltage under load or charge is not a resting voltage'),
     },
     {
       id: 'ocv-cdr-line',
@@ -105,6 +128,7 @@ export function socMethods(i: SocInputs): MethodResult[] {
       caveat: 'Superseded by decision D1 (2026-10-01). Kept so the change of method is visible: the gap to the row above is the size of the correction, about 13 points at 12.63 V.',
       value: i.restedOcv != null ? socFromOcvCdrLine(i.restedOcv) * 100 : null,
       unit: '%',
+      qualified: withheldCharge('superseded by decision D1 (the BCI table)'),
     },
   ];
   return out;
