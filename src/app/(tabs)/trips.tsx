@@ -6,7 +6,12 @@ import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { deriveTrips, cranksWithoutTrip, type Trip } from '../../domain/trips';
 import type { CrankEvent } from '../../device/contract';
-import { currentCaveat, fmtChargeAh, isZeroed } from '../../domain/currentCaveat';
+import { currentCaveat, fmtChargeAh, isZeroed, zeroDriftCaveat } from '../../domain/currentCaveat';
+import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
+import { offsetCalFrom } from '../../lib/tripParkData';
+import type { OffsetCal } from '../../domain/bands';
+import type { DqAnnotation } from '../../domain/dataQuality';
+import { tempInvalidAtFor } from '../../lib/tempHealth';
 import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 
@@ -68,6 +73,10 @@ export default function TripsScreen() {
   const [names, setNames] = useState<Record<string, string>>({});
   // devices.zeroed per board, for the precision and the caveat (APP-CURRENT).
   const [zeroedBy, setZeroedBy] = useState<Record<string, number | null>>({});
+  // Plan B4.2 (TEM-5, SOC-8): each drive's net with its band, and each board's caveat generated from its own
+  // calibration and a VALID board temperature (B3.4 acceptance: no unknown-board figure where the board is known).
+  const [bandsBy, setBandsBy] = useState<Record<string, TripBands>>({});
+  const [caveatBy, setCaveatBy] = useState<Record<string, string | null>>({});
 
   const load = useCallback(async (byUser: boolean) => {
     const mine = ++generation.current;
@@ -77,15 +86,30 @@ export default function TripsScreen() {
       const orphans: { crank: CrankEvent; deviceId: string }[] = [];
       const nameBy: Record<string, string> = {};
       const zeroBy: Record<string, number | null> = {};
+      const bandBy: Record<string, TripBands> = {};
+      const cavBy: Record<string, string | null> = {};
       for (const f of fleetRef.current) {
         if (!f.device) continue;
-        nameBy[f.device.device_id] = f.vehicle.name;
-        zeroBy[f.device.device_id] = f.device.zeroed ?? null;
+        const dev = f.device.device_id;
+        nameBy[dev] = f.vehicle.name;
+        zeroBy[dev] = f.device.zeroed ?? null;
         // From 0 on purpose: rollupAndPrune keeps raw samples for 14 days (longer
         // only while the cloud mirror has not seen them), so this is bounded.
-        const log = await DB.listSamples(f.device.device_id, 0);
-        const cranks = await DB.listCranks(f.device.device_id, 500, null);
-        const ts = deriveTrips(f.device.device_id, log, cranks);
+        const log = await DB.listSamples(dev, 0);
+        const cranks = await DB.listCranks(dev, 500, null);
+        let cal: OffsetCal = { deviceId: dev };
+        try { cal = offsetCalFrom(await DB.listDeviceCalibration(dev), dev).cal; } catch { /* the unknown board's band */ }
+        let invalid: ((e: number, t: number | null) => boolean) | null = null;
+        try { invalid = await tempInvalidAtFor(dev, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))); } catch { invalid = null; }
+        const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
+        const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null });
+        let anns: DqAnnotation[] = [];
+        try { anns = await DB.listAnnotations(dev); } catch { anns = []; }
+        for (const tr of ts) bandBy[tr.id] = tripBands(tr, log, cal, { tempValidAt, annotations: anns });
+        const lastValid = [...log].reverse().find((r) => tempValidAt(r.epoch_s, r.temp_c));
+        const zeroed = f.device.zeroed ?? null;
+        cavBy[dev] = currentCaveat(zeroed, { cal, tempC: lastValid?.temp_c ?? null, ratedAh: f.battery?.rated_ah ?? null })
+          ?? zeroDriftCaveat({ ...cal, zeroed: cal.zeroed ?? isZeroed(zeroed) }, lastValid?.temp_c ?? null);
         all.push(...ts);
         orphans.push(...cranksWithoutTrip(cranks, ts)
           .map((c) => ({ crank: c, deviceId: f.device!.device_id })));
@@ -95,6 +119,8 @@ export default function TripsScreen() {
       setLoose(orphans.sort((a, b) => (b.crank.epochS ?? 0) - (a.crank.epochS ?? 0)).slice(0, 40));
       setNames(nameBy);
       setZeroedBy(zeroBy);
+      setBandsBy(bandBy);
+      setCaveatBy(cavBy);
     } finally {
       // A superseded pull still stops its spinner; the newer load's result follows.
       if (byUser) setPulling(false);
@@ -127,9 +153,20 @@ export default function TripsScreen() {
             can be out by 200 mA either way - 0.2 Ah over an hour's drive - so
             the figures drop to one decimal and the list says why once
             (appB:APP-CURRENT, W1-079). */}
-        {trips.some((tr) => !isZeroed(zeroedBy[tr.deviceId])) ? (
-          <Card><Caption style={{ color: t.watch }}>{currentCaveat(null)}</Caption></Card>
-        ) : null}
+        {(() => {
+          // One caveat per board with drives listed, each from that board's own band.
+          const devs = [...new Set(trips.map((tr) => tr.deviceId))].filter((d) => caveatBy[d]);
+          if (!devs.length) return null;
+          return (
+            <Card>
+              {devs.map((d, i) => (
+                <Caption key={d} style={{ color: t.watch, marginTop: i ? 4 : 0 }}>
+                  {devs.length > 1 ? `${names[d] ?? d}: ` : ''}{caveatBy[d]}
+                </Caption>
+              ))}
+            </Card>
+          );
+        })()}
         {trips.map((trip) => (
           <Pressable key={trip.id} onPress={() => router.push(`/trip/${encodeURIComponent(trip.id)}`)}
             accessibilityRole="button"
@@ -144,9 +181,10 @@ export default function TripsScreen() {
               <Row style={{ justifyContent: 'space-between' }}>
                 <View>
                   <Caption>Net charge</Caption>
-                  <Body style={{ color: trip.netAh >= 0 ? t.good : t.bad }}>
+                  <Body style={{ color: bandsBy[trip.id]?.netVerdict === 'unknown' ? t.textDim : trip.netAh >= 0 ? t.good : t.bad }}>
                     {trip.netAh >= 0 ? '+' : ''}{fmtChargeAh(trip.netAh, zeroedBy[trip.deviceId])} Ah
                   </Body>
+                  {bandsBy[trip.id] ? <Caption>{bandText(bandsBy[trip.id].net, 'Ah')}</Caption> : null}
                 </View>
                 <View>
                   <Caption>Alternator</Caption>
@@ -157,6 +195,12 @@ export default function TripsScreen() {
                   <Body>{trip.crankSeqs.length || '—'}</Body>
                 </View>
               </Row>
+              {bandsBy[trip.id]?.currentExcludedBy.length ? (
+                <Caption style={{ marginTop: 4, color: t.watch }}>{`In a window excluded for current (${bandsBy[trip.id].currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}) - not comparable`}</Caption>
+              ) : null}
+              {trip.flaggedSamples > 0 ? (
+                <Caption style={{ marginTop: 4 }}>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded`}</Caption>
+              ) : null}
             </Card>
           </Pressable>
         ))}

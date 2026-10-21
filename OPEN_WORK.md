@@ -230,6 +230,46 @@ the gauge and the methods panel show.
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
 
+### E4 hand-offs recorded by B4.2 (UI-SECONDARY), binding on the named package
+
+- **B4.1 (vehicle screen): wire history.ts's new inputs.** The two history
+  charts on `src/app/vehicle/[id].tsx` still call `sohHistory` / `socHistory`
+  with the old arguments, which compile but under-use them:
+  - `sohHistory`: pass the cranks MARKED as fleetHealth marks them
+    (`markCrankContext(dev, markFrozenTemps(dev, cranks), { timeline })`;
+    `deviceTimeline` is now exported from `state/fleetHealth.ts`), the store's
+    `crankAnchors`, `ratedCca` as stored (no `?? 600`, D16), and
+    `ratedCcaSource`, `groupRange`, `ratedAh`, `deviceId`, `ratingStandard`.
+    Draw each point's precision ribbon (`precisionLo/Hi`) and full ribbon
+    (`lo/hi`), break the line at `breakBefore`, and mark `sohTempGaps(...)`
+    (pass them to `sohHistoryCaption(series, { gaps })`).
+  - `socHistory`: pass `hours: socHistoryHours(rows, rollups, { shuntMicroOhm })`
+    (each row with `tempValid` from `tempInvalidAtFor` and `excluded` from
+    `excludedAt(anns, dev, t, 'charge')`), `countAnchors: socAnchorsFrom({ reads:
+    listEstimatorState, readings: listBoardOcv, firmware, tempInvalidAt,
+    voltsCalibratedAt })` in place of `reanchorsS`, `rebootSpans:
+    rebootSpansFrom(reads)`, `cal: chargeCalFromSnapshots(...)`, `deviceId`,
+    `ratedCca`, `voltsCalibratedAt`, `annotations`. A dot is filled only when
+    `settled` (tier Good or better); a counted point with no `lo` has no band.
+  - Until then the vehicle chart draws NO band (no hours, and the epoch-only
+    re-anchors carry no reading to band from) and its dots are qualified with
+    an uncalibrated voltage - the refusing direction.
+  - `history.ts` keeps `HEADLINE_CRANK_WINDOW` for the D51 legacy set, exactly
+    as fleetHealth passes `legacyCranks`; a deprecated-name scan must exempt it
+    while fleetHealth uses it.
+- **B5.3 / Chris (plan text): the "Rough - still settling" pill is rare.** On
+  733a a 4-10 h reading's charge figure is withheld (settling bound plus the
+  unresolved beyond-12 h term exceed the Rough bar, B3.1), so the pills read
+  "No charge figure - still settling" (8 of 54 rests) far more often than
+  "Rough - still settling" (2). No percentage is printed where the qualifier
+  withholds one; before B4.2 the list and the rest page printed impliedSocPct
+  beside "may read high".
+- **Known, not built (B3.4's "consider"):** the trip screen still bounds a
+  park's closing read by the next derived drive's first engine-off row, not
+  by the board's own park close; on 733a 4 of 72 rests lose or shorten their
+  read at that boundary (B3.4 notes). Taking the board's park close is the
+  refusing-neutral fix and needs the read stream in tripStory.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each

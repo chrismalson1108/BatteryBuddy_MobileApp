@@ -1,0 +1,157 @@
+/**
+ * A drive's amps and amp-hours with their band (plan B4.2: "Amps and Ah are
+ * shown with the band"; TEM-5, SOC-8 on the trip screens).
+ *
+ * The drive's charge is integrated from the board's log (trips.deriveTrips:
+ * trapezoids between neighbouring rows at most MAX_GAP_S apart, any pair with
+ * a refused row left out). The band covers exactly those intervals. Its band is the same algebra every other current figure uses
+ * (bands.ts):
+ *  - the current offset, integrated interval by interval over the time the
+ *    integral covers, at the wider of the two rows' bands - each at its board
+ *    temperature when that is a measurement, at the invalid-temperature band
+ *    otherwise (currentOffsetBandA: unzeroed
+ *    (37.5 µV + 1.2 µV/°C x |T - 25|) / R, ...) - one correlated quantity, so
+ *    its parts and rows add linearly (group 'offset');
+ *  - the current gain on the throughput the figure counts (3 % until the
+ *    shunt is verified, then 2 %; CURRENT_GAIN);
+ *  - the caps the offset and the shunt carry (unzeroed-current,
+ *    unverified-shunt, temperature-invalid, outside-validated-domain).
+ *
+ * ⚠️ A NET CHARGE WHOSE BAND SPANS ZERO HAS NO DIRECTION. On an unzeroed
+ * channel the offset alone is 0.4 A or more on 733a (B3.4), so a short drive's
+ * net can be either sign; `netVerdict` says so and the screen does not claim
+ * the alternator "replaced more than the drive used".
+ *
+ * Pure; __tests__/screensSecondary.smoke.test.tsx and __tests__/history.test.ts
+ * (the trip block) cover it.
+ */
+import { currentOffsetBandA, type OffsetCal } from './bands';
+import { coveringAnnotations, type DqAnnotation, type DqKind } from './dataQuality';
+import { isImplausibleCurrentSample } from './plausibility';
+import { CURRENT_GAIN, type ProvenanceId } from './provenance';
+import { combine, LINEAR_FALLBACK, qualify, type Cap, type Qualified, type Term } from './qualifier';
+import { MAX_GAP_S, type LogPoint, type Trip } from './trips';
+
+const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+
+const OFFSET_LABEL: Partial<Record<ProvenanceId, string>> = {
+  'offset-csa-max': 'Current amplifier offset (unzeroed)',
+  'offset-adc-max': 'ADC offset (unzeroed)',
+  'offset-drift-field': 'Offset drift with temperature (measured on these boards)',
+  'offset-drift-envelope': 'Offset drift with temperature (datasheet envelope)',
+  'offset-zeroed-floor': 'Offset left after the zero',
+  'offset-itc-residual': 'Offset drift left after the tempco correction',
+};
+
+export interface TripBands {
+  /** Net amp-hours (charge in minus out), its put-in and taken-out parts, each qualified as amp_hours. */
+  net: Qualified;
+  charge: Qualified;
+  discharge: Qualified;
+  /** The offset part alone, Ah (what an unzeroed channel adds over this drive). */
+  offsetAh: number;
+  /** The peak charge current, qualified as amps (offset at that row's temperature, plus the gain). */
+  peakCharge: Qualified | null;
+  /** 'in' / 'out' when the net band clears zero; 'unknown' when it spans it. */
+  netVerdict: 'in' | 'out' | 'unknown';
+  /** Rows of the drive the plausibility guard refused (their current is left out of every figure). */
+  refusedRows: number;
+  /**
+   * Live annotations excluding 'current' that overlap the drive (the 2026-10-18 ground test, an install
+   * change, a rail, interleaved streams...): its amps are from another measurement setup, or unknown.
+   */
+  currentExcludedBy: DqKind[];
+}
+
+/**
+ * The bands of a derived drive's amp-hours, from the log rows inside it.
+ * `tempValidAt` is the B1.6 verdict on a row's temperature (absent: a finite
+ * temperature counts; pass the phone's verdict wherever it has one).
+ */
+export function tripBands(
+  trip: Pick<Trip, 'startedAt' | 'endedAt' | 'chargeAs' | 'dischargeAs' | 'netAh' | 'peakChargeA'>,
+  log: readonly Pick<LogPoint, 'epoch_s' | 'volts' | 'amps' | 'temp_c'>[],
+  cal: OffsetCal,
+  opts: {
+    tempValidAt?: (epochS: number, tempC: number | null) => boolean;
+    /** The device's annotations; with them, currentExcludedBy names the windows that exclude this drive's current. */
+    annotations?: readonly DqAnnotation[] | null;
+  } = {},
+): TripBands {
+  const rows = log.filter((p) => p.epoch_s >= trip.startedAt && p.epoch_s <= trip.endedAt).slice().sort((a, b) => a.epoch_s - b.epoch_s);
+  const byId = new Map<ProvenanceId, number>();
+  const caps = new Set<Cap>();
+  let refusedRows = 0;
+  let peakRow: (typeof rows)[number] | null = null;
+  const tOf = (p: (typeof rows)[number]): number | null => {
+    if (!finite(p.temp_c)) return null;
+    if (!opts.tempValidAt) return p.temp_c;
+    try { return opts.tempValidAt(p.epoch_s, p.temp_c) ? p.temp_c : null; } catch { return null; }
+  };
+  const refused = rows.map((p) => isImplausibleCurrentSample(p.volts, p.amps, cal.shuntMicroOhm ?? null));
+  for (let i = 0; i < rows.length; i++) {
+    const p = rows[i];
+    if (refused[i]) { refusedRows += 1; continue; }
+    if (finite(p.amps) && p.amps > 0 && (peakRow == null || p.amps > (peakRow.amps as number))) peakRow = p;
+    // The same intervals deriveTrips integrates: each pair of neighbouring rows, neither refused, at most MAX_GAP_S
+    // apart - banded at the wider of the two rows' offsets (the band is convex in temperature).
+    if (i === 0 || refused[i - 1]) continue;
+    const dt = p.epoch_s - rows[i - 1].epoch_s;
+    if (!(dt > 0 && dt <= MAX_GAP_S)) continue;
+    const a = currentOffsetBandA(cal, tOf(rows[i - 1]));
+    const b = currentOffsetBandA(cal, tOf(p));
+    const off = a.a >= b.a ? a : b;
+    for (const part of off.parts) byId.set(part.id, (byId.get(part.id) ?? 0) + (part.uV * 1e-6 / off.shuntOhm) * dt / 3600);
+    for (const c of [...a.caps, ...b.caps]) caps.add(c);
+  }
+  if (!rows.length) for (const c of currentOffsetBandA(cal, null).caps) caps.add(c);
+  const verified = cal.shuntVerified === true;
+  if (!verified) caps.add('unverified-shunt');
+  const gainFrac = verified ? CURRENT_GAIN.verified : CURRENT_GAIN.unverified;
+  const offsetTerms: Term[] = [...byId.entries()].map(([id, ah]) => ({
+    id, label: OFFSET_LABEL[id] ?? id, kind: 'bound', lo: ah, hi: ah, group: 'offset', resolved: true,
+  }));
+  const offsetAh = [...byId.values()].reduce((s, x) => s + x, 0);
+  const chargeAh = Math.max(0, trip.chargeAs) / 3600;
+  const dischargeAh = Math.abs(trip.dischargeAs) / 3600;
+  const gain = (ah: number): Term => ({ id: 'current-gain', label: 'Shunt value and amplifier gain', kind: 'bound', lo: gainFrac * ah, hi: gainFrac * ah, resolved: true });
+  const capList = [...caps];
+  const net = qualify('amp_hours', trip.netAh, [...offsetTerms, gain(chargeAh + dischargeAh)], capList);
+  const charge = qualify('amp_hours', chargeAh, [...offsetTerms, gain(chargeAh)], capList);
+  const discharge = qualify('amp_hours', dischargeAh, [...offsetTerms, gain(dischargeAh)], capList);
+  let peakCharge: Qualified | null = null;
+  if (peakRow && finite(peakRow.amps)) {
+    const off = currentOffsetBandA(cal, tOf(peakRow));
+    const terms: Term[] = off.parts.map((part) => {
+      const a = part.uV * 1e-6 / off.shuntOhm;
+      return { id: part.id, label: OFFSET_LABEL[part.id] ?? part.id, kind: 'bound', lo: a, hi: a, group: 'offset', resolved: true };
+    });
+    terms.push({ id: 'current-gain', label: 'Shunt value and amplifier gain', kind: 'bound', lo: gainFrac * peakRow.amps, hi: gainFrac * peakRow.amps, resolved: true });
+    peakCharge = qualify('amps', peakRow.amps, terms, [...new Set<Cap>([...off.caps, ...(verified ? [] : ['unverified-shunt' as Cap])])]);
+  }
+  const half = halfWidth(net);
+  const netVerdict: TripBands['netVerdict'] = !finite(half) ? 'unknown'
+    : trip.netAh - half > 0 ? 'in' : trip.netAh + half < 0 ? 'out' : 'unknown';
+  const dev = cal.deviceId ?? null;
+  const currentExcludedBy = dev && opts.annotations?.length
+    ? [...new Set(coveringAnnotations(opts.annotations, dev, trip.startedAt, trip.endedAt, 'current').map((a) => a.kind as DqKind))]
+    : [];
+  return { net, charge, discharge, offsetAh, peakCharge, netVerdict, refusedRows, currentExcludedBy };
+}
+
+/**
+ * The larger half-width of a qualified figure, in its own units - from its
+ * terms, so it exists even when the figure is too wide for a tier (a drive's
+ * net is still shown with its band; the band is what says it has no sign).
+ */
+export function halfWidth(q: Qualified): number {
+  const u = combine(q.terms, LINEAR_FALLBACK.includes(q.quantity));
+  return Math.max(u.lo, u.hi);
+}
+
+/** "± 0.42" (two decimals under 1, else one), for a figure's hint. */
+export function bandText(q: Qualified, unit: 'Ah' | 'A'): string {
+  const h = halfWidth(q);
+  if (!finite(h)) return 'band open';
+  return `± ${h < 1 ? h.toFixed(2) : h.toFixed(1)} ${unit}`;
+}

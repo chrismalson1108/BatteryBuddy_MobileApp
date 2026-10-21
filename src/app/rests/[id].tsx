@@ -4,11 +4,11 @@ import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
-import { impliedSocPct } from '../../domain/estimation';
 import {
-  clock, latestBest, latestSettledBest, noReadingReason, restSummaryLine, settledFully, settlingLine, TRUE_REST_S, unsettledHint, type Rest,
+  clock, latestBest, latestSettledBest, noReadingReason, restSummaryLine, settlingLine, TRUE_REST_S, type Rest,
 } from '../../domain/restReadings';
-import { loadRests } from '../../lib/restsData';
+import { loadRestsQualified } from '../../lib/restsData';
+import { hoursAfterStopText, restChargeHint, restChargeText, restTierPill } from '../../ui/restTier';
 import { Body, Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
@@ -41,8 +41,9 @@ export default function RestsScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) { setRests([]); return; }
-    setRests(await loadRests(deviceId));
-  }, [deviceId]);
+    // Plan B4.2: each rest's reading qualified (chemistry, voltage calibration), for its tier pill and charge.
+    setRests((await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null })).rests);
+  }, [deviceId, chem, summary?.battery]);
   // Re-read whenever a sync rebuilds the fleet, as history/[id] does.
   useEffect(() => { void load(); }, [load, fleet]);
 
@@ -67,8 +68,10 @@ export default function RestsScreen() {
   const now = latestSettledBest(rests) ?? newest;
   const settlingNow = newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
   const nowSettling = now?.best.kind === 'settling';
-  // A Best whose temperature was not measured has no percentage (plan B1.6).
-  const pct = (v: number, tempC: number | null, tempValid = true) => impliedSocPct(v, chem, tempC, tempValid);
+  // A Best's charge is its qualified figure (plan B4.2, OCV-1): none where the qualifier withholds one, and
+  // none for a temperature that was not measured (B1.6 - the qualifier refuses those too).
+  const nowCharge = now ? restChargeText(now.best) : null;
+  const nowHint = now ? restChargeHint(now.best) : null;
   const trend: TrendPoint[] = rests
     .filter((r) => r.best)
     .map((r) => ({ t: r.best!.atS, v: r.best!.volts }))
@@ -92,9 +95,9 @@ export default function RestsScreen() {
                 <Caption>The reading that counts now</Caption>
                 <Row style={{ alignItems: 'baseline', marginTop: 4 }} gap={space.sm}>
                   <Text style={[T.title, { color: t.text, fontVariant: ['tabular-nums'] }]}>{now.best.volts.toFixed(3)} V</Text>
-                  {!nowSettling && pct(now.best.volts, now.best.tempC, now.best.tempValid) != null
-                    ? <Body dim>{pct(now.best.volts, now.best.tempC, now.best.tempValid)}% charge{settledFully(now.best) || now.best.kind !== 'direct' ? '' : ` · ${unsettledHint(now.best)}`}</Body> : null}
+                  {!nowSettling && nowCharge != null ? <Body dim>{nowCharge} charge</Body> : null}
                 </Row>
+                {!nowSettling && nowHint ? <Caption style={{ marginTop: 2 }}>{nowHint}</Caption> : null}
                 <Caption style={{ marginTop: 2 }}>{now.best.label} · {clock(now.best.atS)}</Caption>
                 {settlingNow ? (
                   <Caption style={{ marginTop: 2 }}>
@@ -137,7 +140,10 @@ export default function RestsScreen() {
           // two after a drive the terminal sits 100-200 mV high and the curve
           // calls it 100 %, so the figure is muted and the percentage withheld.
           const settling = b?.kind === 'settling';
-          const charge = b && !settling ? pct(b.volts, b.tempC, b.tempValid) : null;
+          const charge = b ? restChargeText(b) : null;
+          const pill = restTierPill(b);
+          // "N h after engine stop" (B4.2) where the label does not already say it (a 65-minute reading's does not).
+          const when = b?.parkedS != null && !/after the engine stopped/.test(b.label) ? hoursAfterStopText(b.parkedS, item.engineOff) : null;
           const fromBoard = item.readings65.some((x) => x.source === 'board') || item.direct.some((d) => d.kind === 'board-12h');
           const rebuilt = item.readings65.some((x) => x.source === 'log' && x.volts != null);
           const fromPhone = item.direct.some((d) => d.kind === 'phone');
@@ -152,10 +158,10 @@ export default function RestsScreen() {
                   <Text style={[T.label, { color: b && !settling ? t.text : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {b ? `${b.volts.toFixed(3)} V` : '—'}
                   </Text>
-                  {charge != null ? <Caption>{charge}%</Caption> : null}
+                  {charge != null ? <Caption>{charge}</Caption> : null}
                 </View>
               </Row>
-              <Caption style={{ marginTop: 4 }}>{b ? b.label : noReadingReason(item)}</Caption>
+              <Caption style={{ marginTop: 4 }}>{b ? `${b.label}${when ? ` · ${when}` : ''}` : noReadingReason(item)}</Caption>
               {item.check ? (
                 <Caption style={{ marginTop: 2 }}>
                   {`65-min ${item.check.predicted.volts!.toFixed(3)} V → ${item.check.against.volts.toFixed(3)} V later `
@@ -163,10 +169,9 @@ export default function RestsScreen() {
                 </Caption>
               ) : null}
               <Row gap={6} style={{ marginTop: space.sm, flexWrap: 'wrap' }}>
-                {b && settledFully(b) ? <Pill label="Settled" color={t.good} /> : null}
-                {b?.kind === 'direct' && !settledFully(b) ? <Pill label="Rested 4 h+ · may read high" color={t.good} filled={false} /> : null}
+                {/* Plan B4.2 (OCV-1): the reading's own tier replaces "Settled" and "Rested 4 h+ - may read high". */}
+                {pill ? <Pill label={pill.label} color={pill.tone === 'good' ? t.good : pill.tone === 'watch' ? t.watch : t.unknown} filled={pill.filled} /> : null}
                 {b?.kind === 'prediction' ? <Pill label="65-min reading" color={t.watch} /> : null}
-                {b?.kind === 'settling' ? <Pill label="Still settling" color={t.unknown} /> : null}
                 {fromBoard ? <Pill label="Board" color={t.textDim} filled={false} /> : null}
                 {rebuilt ? <Pill label="Rebuilt" color={t.textDim} filled={false} /> : null}
                 {fromPhone ? <Pill label="Phone" color={t.textDim} filled={false} /> : null}

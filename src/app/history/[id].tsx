@@ -3,15 +3,15 @@ import { FlatList, View, Text, Pressable, useWindowDimensions, Alert } from 'rea
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import * as DB from '../../db';
-import { markFrozenTemps } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
-import type { CrankEvent } from '../../device/contract';
-import { internalResistance, notAStart, resistanceTrendPoints } from '../../domain/estimation';
+import { deviceTimeline } from '../../state/fleetHealth';
+import { Chemistry, type CrankEvent } from '../../device/contract';
+import { internalResistance, notAStart, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
+import { resistanceChartSeries } from '../../domain/history';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
-import { WEAR_TREND_MIN_DAYS } from '../../domain/estimation';
-import { CRANK_FLOOR_V } from '../../domain/chemistry';
-import { Body, Caption, Card, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../../ui/components';
-import { TrendChart, type TrendPoint } from '../../ui/charts';
+import { Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
+import { ResistanceChart } from '../../ui/ResistanceChart';
 import { space, type as T, useTheme } from '../../ui/theme';
 
 /**
@@ -49,7 +49,7 @@ export default function HistoryScreen() {
   const summary = fleet.find((f) => f.vehicle.id === id);
   const deviceId = summary?.device?.device_id ?? null;
   const live = activeDeviceId === deviceId && connection.phase === 'ready';
-  const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  const [cranks, setCranks] = useState<GradedCrank[]>([]);
   const [haveWave, setHaveWave] = useState<Set<number>>(new Set());
   const [verdicts, setVerdicts] = useState<Map<number, boolean | null>>(new Map());
   const [fetching, setFetching] = useState<number | null>(null);
@@ -81,7 +81,14 @@ export default function HistoryScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const rows = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
+    const frozen = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
+    // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
+    // needs the same marks - data quality, the pre-crank temperature, the rest class, the capture revision.
+    let rows: GradedCrank[] = frozen;
+    try {
+      const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
+      rows = await markCrankContext(deviceId, frozen, { timeline });
+    } catch { rows = frozen; }
     setCranks(rows);
     const seqs = await DB.waveformSeqs(deviceId);
     setHaveWave(seqs);
@@ -108,9 +115,18 @@ export default function HistoryScreen() {
 
   // Resistance over time is the health story — rendered oldest-first so the
   // upward drift of a degrading battery reads left to right.
-  // resistanceTrendPoints drops any crank without a valid resistance - never
-  // a 0 on the line (estimation.ts).
-  const trend: TrendPoint[] = resistanceTrendPoints(cranks);
+  //
+  // ⚠️ ONLY WHAT THE HEALTH GATE ADMITS, AS CDR R25 (plan B4.2 SOH-14). This
+  // plotted any discharge's raw resistance at its board temperature (89 points
+  // on 733a, frozen and ground-test cranks among them). resistanceTrendPoints
+  // now drops every crank isMeasurementGrade refuses - with the battery's
+  // chemistry and the store's rested anchors, as computeSoh grades - and gives
+  // R normalised to 25 °C on the CDR curve with its cold-curve width.
+  const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const chart = resistanceChartSeries(resistanceTrendPoints(cranks, { chemistry: chem, anchors: summary?.crankAnchors ?? [] }));
+  const trend = chart.points;
+  const leftOut = cranks.filter((c) => c.epochS != null && !notAStart(c)).length - trend.length;
+  const restedN = trend.filter((p) => p.rested).length;
 
   // ⚠️ A TREND NEEDS A TIMEBASE, AND FOUR CRANKS IN ONE EVENING IS NOT ONE.
   // Luke's four starts span 30 minutes and rise 4.85 -> 5.14 mOhm, which this
@@ -138,25 +154,26 @@ export default function HistoryScreen() {
         ListHeaderComponent={
           trend.length > 3 ? (
             <View style={{ marginBottom: space.md }}>
-              <SectionHeader title="Internal resistance over time" />
+              <SectionHeader title="Internal resistance over time (at 25 °C)" />
               <Card>
-                <TrendChart data={trend} width={chartW} color={t.watch} unit="mΩ" />
+                <ResistanceChart points={trend} width={chartW} color={t.watch} />
                 <Caption style={{ marginTop: space.sm }}>
+                  {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
+                    + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
+                    + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
+                    + (chart.segments.length > 1
+                      ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
+                      : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')
+                    + (leftOut > 0 ? `${leftOut} start${leftOut === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${leftOut === 1 ? 'it' : 'them'} (open one for why). ` : '')}
                   {/* ⚠️ NO "WEARING OUT" ON A DAY COUNT (data review 2026-10-20 4.3-4.5).
-                      This is RAW resistance: a start after a long cold soak reads
-                      about 5 % above a warm restart, the season moves it, and a
-                      firmware capture change stepped it 4-5 %. The three-week rise
-                      on Lukesmobile was all of those and no measurable wear, so 30
-                      days of starts earns a description of what the line is, not
-                      a verdict. The end-of-life card is where a trend is judged. */}
+                      Season and soak still move R25, and the Lukesmobile three-week rise was
+                      that and no measurable wear. The end-of-life card is where a trend is judged. */}
                   {trendIsWear
-                    ? `These ${trend.length} starts span ${Math.round(trendSpanDays)} days. This is resistance as measured, not corrected `
-                      + 'for temperature: a start after a long cold soak reads about 5 % higher than a warm restart, and the season '
-                      + 'moves it too, so a rise over weeks is not wear on its own. Wear shows as a rise that persists at the same '
-                      + 'temperature over months; the end-of-life card says when there is one.'
+                    ? `These ${trend.length} starts span ${Math.round(trendSpanDays)} days. A start after a long cold soak still reads `
+                      + 'higher than a warm restart, and the season moves it, so a rise over weeks is not wear on its own. Wear shows as a '
+                      + 'rise that persists at matching temperatures over months; the end-of-life card says when there is one.'
                     : `These ${trend.length} starts span ${trendSpanDays < 1 ? 'less than a day' : `${Math.round(trendSpanDays)} days`}, `
-                      + 'which is far too short to show wear. What you are looking at is how much the measurement itself '
-                      + 'moves with temperature and how hard each start happened to be — normally a few percent. '
+                      + 'which is far too short to show wear: what the line shows is the scatter between starts. '
                       + 'Wear shows only as a rise that persists over months at matching temperatures.'}
                 </Caption>
               </Card>

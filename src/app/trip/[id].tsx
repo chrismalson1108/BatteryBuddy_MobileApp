@@ -12,7 +12,10 @@ import { joinRoute, routeDistanceM, type RoutePoint } from '../../domain/route';
 import { pairLinkGaps, gapOverlaps, type LinkGap } from '../../domain/link';
 import { signSegments, currentTicks } from '../../domain/trace';
 import { RouteMap } from '../../ui/RouteMap';
-import { currentCaveat, fmtChargeAh } from '../../domain/currentCaveat';
+import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
+import { bandText, tripBands, type TripBands } from '../../domain/tripBands';
+import { tripBoardContext } from '../../lib/tripParkData';
+import type { OffsetCal } from '../../domain/bands';
 import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '../../domain/tripStory';
 import { routePermission, type RoutePermission } from '../../lib/locationPermission';
 import { tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
@@ -126,6 +129,10 @@ export default function TripScreen() {
   const [route, setRoute] = useState<RoutePoint[]>([]);
   const [story, setStory] = useState<TripStory | null>(null);
   const [perm, setPerm] = useState<RoutePermission | null>(null);
+  // Plan B4.2 (TEM-5, SOC-8): the board's calibration and each figure's band.
+  const [bands, setBands] = useState<TripBands | null>(null);
+  const [cal, setCal] = useState<OffsetCal | null>(null);
+  const [tempNow, setTempNow] = useState<number | null>(null);
 
   useEffect(() => { nav.setOptions({ title: 'Drive' }); }, [nav]);
 
@@ -140,7 +147,12 @@ export default function TripScreen() {
 
     const log = await DB.listSamples(deviceId, 0);
     const all = await DB.listCranks(deviceId, 500, null);
-    const trips = deriveTrips(deviceId, log, all);          // newest first
+    // The board's park reads, calibration, annotations and temperature verdicts (B3.4 hand-off): the
+    // parked draw comes from its park accumulator through parkedDraw, and every amp figure carries its band.
+    const ratedAh = fleet.find((f) => f.device?.device_id === deviceId)?.battery?.rated_ah ?? null;
+    const board = await tripBoardContext(deviceId, ratedAh, log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
+    setCal(board.cal);
+    const trips = deriveTrips(deviceId, log, all, { shuntMicroOhm: board.cal.shuntMicroOhm ?? null });   // newest first
     const idx = trips.findIndex((x) => x.startedAt === startedAt);
     const found = idx >= 0 ? trips[idx] : null;
     setTrip(found);
@@ -162,8 +174,13 @@ export default function TripScreen() {
       // run at different rates (see domain/route.ts).
       setRoute(joinRoute(fixes.filter((f) => f.epoch_s >= found.startedAt - 120 && f.epoch_s <= found.endedAt + 120), inTrip));
       const first = tripCranks.find((c) => c.seq === found.startCrankSeq) ?? null;
+      // LogPoint rows carry volts, so frozenTemp's engine rule applies at the park's edges (B3.4 hand-off).
       setStory(tripStory(found, log, first ? { seq: first.seq, vMin: first.vMin, epochS: first.epochS ?? null } : null,
-        fixes, prevEnd, nextStart));
+        fixes, prevEnd, nextStart, undefined, board.park));
+      setBands(tripBands(found, inTrip, board.cal, { tempValidAt: board.tempValidAt, annotations: board.annotations }));
+      // The caption's temperature: the drive's newest logged one that is a measurement (else unknown: the wider band).
+      const lastValid = [...inTrip].reverse().find((p) => board.tempValidAt(p.epoch_s, p.temp_c));
+      setTempNow(lastValid?.temp_c ?? null);
       routePermission().then(setPerm).catch(() => setPerm(null));
 
       // ⚠️ LOOK PAST THE END OF THE DRIVE, because the end of the drive is the
@@ -208,7 +225,12 @@ export default function TripScreen() {
   // This trip's board, for the current channel's zero (appB:APP-CURRENT). A
   // board not in the fleet is unknown, which reads as unzeroed.
   const zeroed = fleet.find((f) => f.device?.device_id === trip.deviceId)?.device?.zeroed ?? null;
-  const caveat = currentCaveat(zeroed, { cal: { deviceId: trip.deviceId } });
+  const ratedAh = fleet.find((f) => f.device?.device_id === trip.deviceId)?.battery?.rated_ah ?? null;
+  // B3.4 acceptance: the caption gets the device, its shunt and a VALID board temperature; a zeroed board
+  // gets the drift caveat instead.
+  const caveatCal: OffsetCal = cal ?? { deviceId: trip.deviceId };
+  const caveat = currentCaveat(zeroed, { cal: caveatCal, tempC: tempNow, ratedAh })
+    ?? zeroDriftCaveat({ ...caveatCal, zeroed: caveatCal.zeroed ?? (zeroed === 1) }, tempNow);
   const distanceLabel = metres >= 1609
     ? `${(metres / 1609.34).toFixed(1)} mi`
     : `${Math.round(metres * 3.28084)} ft`;
@@ -244,18 +266,32 @@ export default function TripScreen() {
           <Divider />
           <Row style={{ justifyContent: 'space-between' }}>
             <Stat label="Net charge" value={`${trip.netAh >= 0 ? '+' : ''}${fmtChargeAh(trip.netAh, zeroed)}`} unit="Ah"
-              color={trip.netAh >= 0 ? t.good : t.bad} />
-            <Stat label="Put in" value={fmtChargeAh(trip.chargeAs / 3600, zeroed)} unit="Ah" />
-            <Stat label="Taken out" value={fmtChargeAh(Math.abs(trip.dischargeAs) / 3600, zeroed)} unit="Ah" />
+              color={bands?.netVerdict === 'unknown' ? t.textDim : trip.netAh >= 0 ? t.good : t.bad}
+              hint={bands ? bandText(bands.net, 'Ah') : undefined} />
+            <Stat label="Put in" value={fmtChargeAh(trip.chargeAs / 3600, zeroed)} unit="Ah"
+              hint={bands ? bandText(bands.charge, 'Ah') : undefined} />
+            <Stat label="Taken out" value={fmtChargeAh(Math.abs(trip.dischargeAs) / 3600, zeroed)} unit="Ah"
+              hint={bands ? bandText(bands.discharge, 'Ah') : undefined} />
           </Row>
+          {/* D20: a drive inside a window excluded for current (the 10-18 ground test) is from another setup. */}
+          {bands && bands.currentExcludedBy.length ? (
+            <Caption style={{ color: t.watch }}>{`This drive falls in a window excluded for current (${bands.currentExcludedBy.map((k) => k.toLowerCase().replace(/_/g, ' ')).join(', ')}): its amps and amp-hours come from a different measurement setup and are not comparable with other drives.`}</Caption>
+          ) : null}
+          {/* SOC-8: a refused row's current is left out of every amp-hour, and the drive says how many. */}
+          {trip.flaggedSamples > 0 ? (
+            <Caption>{`${trip.flaggedSamples} implausible reading${trip.flaggedSamples === 1 ? '' : 's'} excluded: the current guard refused ${trip.flaggedSamples === 1 ? 'it' : 'them'}, so ${trip.flaggedSamples === 1 ? 'its' : 'their'} current is not in these figures.`}</Caption>
+          ) : null}
           {/* ⚠️ THE CAVEAT COMES FIRST, BEFORE THE VERDICT IT QUALIFIES. An
               unzeroed channel can be out by 200 mA either way, which over an
               hour is 0.2 Ah - enough to flip a small net charge's sign. */}
           {caveat ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
           <Caption>
-            {trip.netAh >= 0
-              ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
-              : 'The drive took out more than the alternator put back. Short trips do this; a long one that does is worth watching.'}
+            {/* ⚠️ A NET WHOSE BAND SPANS ZERO HAS NO DIRECTION (tripBands.netVerdict): no verdict is read off it. */}
+            {bands?.netVerdict === 'unknown'
+              ? `The net is within its band (${bandText(bands.net, 'Ah')}) of zero, so this drive cannot say whether the alternator put back more than it used.`
+              : (bands?.netVerdict ?? (trip.netAh >= 0 ? 'in' : 'out')) === 'in'
+                ? 'The alternator replaced more than the drive used, which is what a healthy charging system does.'
+                : 'The drive took out more than the alternator put back. Short trips do this; a long one that does is worth watching.'}
           </Caption>
           {story?.end.confirmed && gaps.length ? (
             <Caption style={{ marginTop: 4 }}>
@@ -330,12 +366,14 @@ export default function TripScreen() {
             {story.rest ? (
               <>
                 <Divider />
-                <KeyValue k="At the stop" v={`${story.rest.voltsAtStop.toFixed(2)} V`} />
-                <KeyValue k={`${story.rest.laterAfterMin} min later`} v={`${story.rest.voltsLater.toFixed(2)} V`} />
+                {/* Plan B4.2 (SOC-8): terminal voltages, not resting ones - neither is a charge figure. */}
+                <KeyValue k="At the stop: terminal voltage (not rested)" v={`${story.rest.voltsAtStop.toFixed(2)} V`} />
+                <KeyValue k={`${story.rest.laterAfterMin} min later: terminal voltage (not rested)`} v={`${story.rest.voltsLater.toFixed(2)} V`} />
                 <Caption>
-                  How the battery rested after the drive, from the board's own readings. The voltage
-                  settles for about an hour after the engine stops; a reading taken after that is a
-                  measurement of charge.
+                  The terminal voltage after the drive, from the board's own readings. Neither is a resting
+                  voltage: the battery keeps settling for many hours after the engine stops (on this kind of
+                  battery it still reads high at 12 h), so neither is a measurement of charge. The resting
+                  voltage page shows the readings that are.
                 </Caption>
                 {/* B3.4 (D31): the parked draw comes from the board's park accumulator
                     through parkedDraw, or is "not measured" - never the log's
@@ -353,7 +391,7 @@ export default function TripScreen() {
           <KeyValue k="Alternator, average" v={trip.meanChargingVolts != null ? `${trip.meanChargingVolts.toFixed(2)} V` : '—'} />
           <KeyValue k="Highest" v={`${trip.maxVolts.toFixed(2)} V`} />
           <KeyValue k="Lowest" v={`${trip.minVolts.toFixed(2)} V`} />
-          <KeyValue k="Peak charge current" v={`${trip.peakChargeA.toFixed(0)} A`} />
+          <KeyValue k="Peak charge current" v={`${trip.peakChargeA.toFixed(0)} A${bands?.peakCharge ? ` ${bandText(bands.peakCharge, 'A')}` : ''}`} />
           {tripAlternatorLow(trip) ? (
             <Caption style={{ color: t.watch }}>
               The alternator averaged below {tripAlternatorWatchV(trip.meanChargingTempC).toFixed(2)} V

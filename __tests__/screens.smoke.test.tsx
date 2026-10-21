@@ -496,11 +496,14 @@ describe('history/[id] and the drive list', () => {
     // park the screen says the draw was not measured.
     expect(text).not.toContain('Drawing while parked');
     expect(text).toContain("Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current");
-    // B3.4 review: this screen reads no park accumulator yet, so it may not
-    // claim that no accumulator read covers the park (on 733a one does for 37
-    // of 72 rests).
-    expect(text).toContain("this view does not read the board's park accumulator yet");
-    expect(text).not.toContain("no reading of the board's own park accumulator covers this park");
+    // RE-PINNED by B4.2 (the B3.4 hand-off): the screen now reads the board's park accumulator (its
+    // estimator reads, calibration and annotations). This seeded drive has no read covering its park, so it
+    // says exactly that - and no longer "this view does not read the board's park accumulator yet".
+    expect(text).toContain("no reading of the board's own park accumulator covers this park");
+    expect(text).not.toContain("this view does not read the board's park accumulator yet");
+    // B4.2: the voltages after the drive are terminal readings, not rested ones; every amp-hour has its band.
+    expect(text).toContain('At the stop: terminal voltage (not rested)');
+    expect(text).toMatch(/Net charge \+\d+\.\d Ah ± \d\.\d\d Ah/);
     expect(text).toContain('the board kept recording on its own, so');
     expect(text).not.toContain('The rest of this drive is not here yet');
   });
@@ -861,8 +864,13 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const flat = text.replace(/\s+/g, ' ');
     expect(flat).toContain('The reading that counts now');
     // A 5-hour reading is counted but not called settled (12 h, data review 2026-10-20 3.3).
-    expect(flat).toContain('Rested 4 h+ · may read high');
+    // RE-PINNED by B4.2 (plan OCV-1): the reading's own tier pill replaces "Settled" and "Rested 4 h+ - may read
+    // high". This seeded rest holds one temperature for 5 h - a stuck sensor under B1.6's parked rule - so its
+    // charge figure is withheld for the temperature, and no percentage is printed.
+    expect(flat).toContain('No charge figure - temperature not measured');
+    expect(flat).not.toContain('Rested 4 h+');
     expect(flat).not.toMatch(/\bSettled\b/);
+    expect(flat).not.toMatch(/\d+ ?% charge/);
     expect(flat).toMatch(/65-min 12\.\d{3} V → 12\.\d{3} V later \(-\d+ mV\)/);
     // A row opens its rest.
     const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
@@ -1017,7 +1025,10 @@ describe('build 47 - resting voltage (OCV) readings', () => {
       await unmountAll();
       const L = require('../src/app/rests/[id]').default;
       const l = (await render(<L />)).text.replace(/\s+/g, ' ');
-      expect(l).toMatch(/The reading that counts now 12\.60\d V \d+ ?% charge · may read high under 12 h Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
+      // RE-PINNED by B4.2 (plan OCV-1): a 5-hour reading's charge is its qualified figure, and at 5 h the
+      // settling bound with the beyond-12 h term is wider than the Rough bar - so no percentage, and the reason.
+      expect(l).toMatch(/The reading that counts now 12\.60\d V no charge figure yet - still settling \(the range is wider than the Rough bar\) Read from the log \(10-min average\) 5\.0 h after the engine stopped/);
+      expect(l).not.toMatch(/\d+ ?% charge/);
       expect(l).toMatch(/Driven since\. Parked 3\.0 h now; it last read 12\.73\d V at .+, 3\.0 h in, still settling/);
       await unmountAll();
       // Audit #11: an hour on with no new reading, "now" moves and the reading's age does not.

@@ -3,15 +3,22 @@ import { ScrollView, View, Text, useWindowDimensions, ActivityIndicator, Alert }
 import { useLocalSearchParams } from 'expo-router';
 
 import * as DB from '../../db';
-import { markFrozenTemps } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { fetchCloudWaveform } from '../../lib/sync';
 import { resolveCrankTrace } from '../../lib/crankTrace';
 import { useApp } from '../../state/store';
 import { exportCrank } from '../../lib/export';
-import { CFlag, type CrankEvent, type WaveformPoint } from '../../device/contract';
-import { CRANK_R_UNCERTAINTY, ccaFromResistance, internalResistance, notAStart, NOT_A_START_TEXT } from '../../domain/estimation';
+import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../../device/contract';
+import {
+  CRANK_R_UNCERTAINTY, internalResistance, measurementRefusal, measurementRefusalHint, notAStart, NOT_A_START_TEXT,
+  resistanceAt25C_Cdr, restedAnchorBefore, type GradedCrank, type MeasurementRefusal,
+} from '../../domain/estimation';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { CRANK_FLOOR_V, ccaFactor } from '../../domain/chemistry';
+import { CRANK_FLOOR_V } from '../../domain/chemistry';
+import { crankRTerms, impliedCcaRange } from '../../domain/bands';
+import { qualify, type Qualified } from '../../domain/qualifier';
+import { tierWord } from '../../domain/socCharge';
+import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { CrankWaveformChart } from '../../ui/charts';
 import { space, type as T, useTheme } from '../../ui/theme';
@@ -26,10 +33,17 @@ export default function CrankDetailScreen() {
   // The exported files name the vehicle, so a CSV that has left the phone still
   // says which car it came from. Falls back to the device id.
   const fleet = useApp((s) => s.fleet);
-  const summaryName =
-    fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.name ?? deviceId;
+  const summary = fleet.find((f) => f.device?.device_id === deviceId);
+  const summaryName = summary?.vehicle.name ?? deviceId;
+  const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const crankAnchors = summary?.crankAnchors;
 
-  const [event, setEvent] = useState<CrankEvent | null>(null);
+  const [event, setEvent] = useState<GradedCrank | null>(null);
+  // Plan B4.2 (PRE-4, TEM-9): the gate's verdict on this crank, graded exactly as the health figure
+  // grades it (its marks and the store's rested anchors), and the lagged board temperature beside the
+  // board's own - side by side only, never used (D50).
+  const [refusal, setRefusal] = useState<MeasurementRefusal | null | undefined>(undefined);
+  const [lag, setLag] = useState<LagResult | null>(null);
   const [wave, setWave] = useState<WaveformPoint[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -63,7 +77,13 @@ export default function CrankDetailScreen() {
         const raw = await DB.getCrank(deviceId, seq);
         // The same frozen-sensor check every other surface applies (tempHealth.ts):
         // no CCA and no "board at N C" from a temperature that was stuck.
-        const e = raw ? (await markFrozenTemps(deviceId, [raw]))[0] : raw;
+        const frozen = raw ? (await markFrozenTemps(deviceId, [raw]))[0] : raw;
+        // And the marks the health gate reads (data quality, the pre-crank
+        // temperature, the rest class), so the refusal shown is the gate's own.
+        let e: GradedCrank | null = frozen ?? null;
+        if (frozen) {
+          try { e = (await markCrankContext(deviceId, [frozen]))[0]; } catch { e = frozen; }
+        }
         if (cancelled) return;
         setEvent(e);
         const r = await resolveCrankTrace({
@@ -90,6 +110,25 @@ export default function CrankDetailScreen() {
     // when it is set would loop.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deviceId, seq, transport]);
+
+  // The gate's verdict and the lagged temperature, once the crank is read (and
+  // again when the battery's chemistry or the store's anchors change) - kept
+  // out of the effect above so a fleet refresh never re-runs a trace download.
+  useEffect(() => {
+    let cancelled = false;
+    if (!event) return () => { cancelled = true; };
+    setRefusal(measurementRefusal(event, chem, restedAnchorBefore(crankAnchors ?? [], event.epochS)));
+    (async () => {
+      if (event.epochS == null) { setLag(null); return; }
+      try {
+        // Enough log for the filter's 2-tau history and a restart gap before it.
+        const rows = await DB.listSamples(deviceId, event.epochS - LAG_MIN_HISTORY_S - LAG_RESTART_GAP_S, event.epochS + 60);
+        const anns = await DB.listAnnotations(deviceId);
+        if (!cancelled) setLag(lagTempDetail(rows, event.epochS, anns, { deviceId }));
+      } catch { if (!cancelled) setLag(null); }
+    })();
+    return () => { cancelled = true; };
+  }, [event, chem, crankAnchors, deviceId]);
 
   if (loading) {
     return <Screen><View style={{ padding: space.xxl, alignItems: 'center' }}><ActivityIndicator /></View></Screen>;
@@ -157,7 +196,18 @@ export default function CrankDetailScreen() {
   // grading already refuses such a crank (isMeasurementGrade); this screen now
   // withholds the CCA for the same reason instead of inventing the input
   // (W2-091). The resistance itself is a measurement and still shows.
-  const cca = r && sound && event.tempC != null && !event.tempFrozen ? ccaFromResistance(r, event.tempC) : null;
+  //
+  // ⚠️ AND THE CCA IS A RANGE, ONLY FROM A START THE HEALTH GATE ADMITS (plan
+  // B4.2 PRE-4, D49). It was one number - ccaFromResistance at the 0.42 rule
+  // of thumb - beside a "% easier than -18 °C" line from a different curve.
+  // Now: 5.4 V x d / R25 on the CDR curve for the rule-of-thumb derate d in
+  // 0.35-0.50 (bands.impliedCcaRange), and nothing from a refused start.
+  const admitted = refusal === null;
+  const r25 = r && admitted && event.tempC != null ? resistanceAt25C_Cdr(r, event.tempC) : null;
+  const ccaRange = r25 != null ? impliedCcaRange(r25) : null;
+  // R in mΩ with its qualifier (crank repeatability and condition; the shunt is unverified: Estimated at best).
+  const rQ: Qualified | null = r && sound ? (() => { const b = crankRTerms(r * 1000); return qualify('r_mohm', r * 1000, b.terms, b.caps); })() : null;
+  const refusalText = refusal ? measurementRefusalHint(refusal).replace(/ Shown so you can see the measurement.*$/, '') : null;
   const chartW = width - space.lg * 4;
 
   return (
@@ -320,6 +370,12 @@ export default function CrankDetailScreen() {
               </Text>
             </View>
           )}
+          {/* D49: the "± 5 %" stays until the shunt is checked against a reference; the tier says why it is not narrower. */}
+          {rQ && rQ.tier !== 'withheld' && !notAStart(event) ? (
+            <Caption style={{ marginBottom: space.sm }}>
+              {`${tierWord(rQ.tier)}${rQ.reason ? `: ${rQ.reason}` : ''}. Back-to-back starts repeat to about 1.2 % and conditions move a start about 2.4 %; the ± 5 % stays until the shunt is checked.`}
+            </Caption>
+          ) : null}
           <Caption>
             Sampling the two channels one after the other instead would smear this measurement — the current slews by
             hundreds of amps per millisecond during a crank, so even a small delay between the voltage and current
@@ -339,27 +395,40 @@ export default function CrankDetailScreen() {
           {r && sound ? (
             <>
               <Divider />
-              <KeyValue k="Implied cranking ability" v={cca != null ? `≈ ${cca} CCA` : 'not without a temperature'} />
+              <KeyValue
+                k="Implied cranking ability"
+                v={ccaRange != null
+                  ? `${Math.floor(ccaRange.lo / 5) * 5}–${Math.ceil(ccaRange.hi / 5) * 5} CCA (≈ ${Math.round(ccaRange.point / 5) * 5} CCA at the middle of the range)`
+                  : event.tempC == null || event.tempFrozen ? 'not without a temperature'
+                    : refusal === undefined ? '…' : 'not from a start the health figure refuses'}
+              />
               {event.tempFrozen ? (
                 <KeyValue k="Board temperature" v="stuck - the monitor's sensor read one value for hours, so no correction" />
               ) : event.tempC != null ? (
-                <KeyValue
-                  k={`Board at ${event.tempC.toFixed(0)} °C`}
-                  v={`${((ccaFactor(event.tempC) - 1) * 100).toFixed(0)}% easier than the -18 °C rating point`}
-                />
+                <KeyValue k="Board temperature" v={`${event.tempC.toFixed(1)} °C (engine-bay air at the monitor)`} />
               ) : (
                 <Caption style={{ marginTop: space.sm, color: t.watch }}>
-                  The board recorded no temperature for this start, so the resistance cannot be corrected to the
-                  -18 °C rating point and no CCA is implied. Assuming room temperature could be out by half again in
-                  the cold.
+                  The board recorded no temperature for this start, so the resistance cannot be normalised to 25 °C and
+                  no CCA is implied. Assuming room temperature could be out by half again in the cold.
                 </Caption>
               )}
+              {/* TEM-9 / D50: the lagged estimate beside the board's own reading, never used for any figure. */}
+              <KeyValue
+                k={LAG_TEMP_LABEL}
+                v={lag?.tempC != null ? `${lag.tempC.toFixed(1)} °C` : lagRefusalText(lag)}
+              />
+              <Caption style={{ marginTop: 2 }}>{LAG_TEMP_CAPTION}</Caption>
               <Caption style={{ marginTop: space.sm }}>
-                Cold cranking amps are rated at -18 °C, so a warm measurement flatters the battery and is corrected
-                back to the rating point. The absolute figure carries real uncertainty; the trend across many
-                cranks is what the health estimate actually leans on.
+                The resistance is normalised to 25 °C on the CDR temperature curve. A new battery with that resistance
+                would be rated in the range shown, from the rule-of-thumb derate of 0.35 to 0.50 - an indication, not
+                a load test. The trend across many starts is what the health estimate leans on.
               </Caption>
             </>
+          ) : null}
+          {refusalText && !notAStart(event) && sound ? (
+            <Caption style={{ marginTop: space.sm, color: t.watch }}>
+              {`Not a health measurement: ${refusalText} The health figure leaves this start out.`}
+            </Caption>
           ) : null}
         </Card>
 
@@ -376,4 +445,16 @@ export default function CrankDetailScreen() {
       </ScrollView>
     </Screen>
   );
+}
+
+/** Why there is no lagged estimate, in words (batteryTemp LagRefusal). */
+function lagRefusalText(lag: LagResult | null): string {
+  if (!lag || lag.refusal == null) return 'not computed';
+  switch (lag.refusal) {
+    case 'no-rows': return 'not computed: no logged temperature before this start';
+    case 'excluded': return 'not computed: the temperature here is annotated as not a measurement';
+    case 'invalid-row': return 'not computed: the latest logged temperature is not a measurement';
+    case 'stale': return 'not computed: no logged temperature in the half hour before this start';
+    case 'history': return 'not computed: less than 6 h of logged temperature before this start';
+  }
 }

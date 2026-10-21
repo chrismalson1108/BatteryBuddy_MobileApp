@@ -1,0 +1,369 @@
+/**
+ * The secondary screens plan B4.2 changed, actually rendered: crank, history,
+ * rest, rests, trip and the trips tab. One render per new UI state, asserting
+ * the sentences whose presence or absence IS the change:
+ *
+ *   - crank: R with its tier and the kept "± 5 %" (D49); the CCA as a range
+ *     (PRE-4), only from a start the health gate admits; no ccaFactor line;
+ *     the lagged board temperature side by side, labelled an unvalidated
+ *     estimate (TEM-9, D50); the gate's refusal reason;
+ *   - history: the resistance chart is R25 at 25 °C from admitted starts only,
+ *     with whiskers, rested starts marked and the 0.29 capture change named;
+ *   - rests and rest: the reading's own tier pill in place of "Settled" and
+ *     "Rested 4 h+ - may read high", "N h after engine stop", no percentage
+ *     where the qualifier withholds one, the 6-hour projection row wired;
+ *   - trip: the parked draw from the board's park accumulator, terminal
+ *     voltages labelled "not rested", every amp-hour and the peak current with
+ *     its band, no direction read off a net whose band spans zero, the
+ *     implausible readings counted, the zeroed board's drift caveat;
+ *   - trips: each drive's net with its band, the implausible readings, the
+ *     board's own caveat.
+ *
+ * Like screens.smoke.test.tsx this is a smoke test, not a substitute for
+ * opening the screens: the router, the radio and the cloud are mocked.
+ */
+import React from 'react';
+import TestRenderer, { act, type ReactTestRenderer } from 'react-test-renderer';
+
+jest.setTimeout(60_000);
+
+jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
+jest.mock('../src/state/store', () => require('../test-utils/storeFixture').storeModule);
+jest.mock('../src/lib/supabase', () => ({
+  supabase: () => null,
+  isCloudConfigured: () => false,
+  signOutCloud: async () => {},
+}));
+jest.mock('../src/lib/sync', () => ({
+  fetchCloudWaveform: jest.fn(async () => null),
+  syncToCloud: jest.fn(async () => ({ skipped: 'not configured' })),
+  isTransportFailure: () => false,
+}));
+jest.mock('expo-router', () => {
+  const R = require('react');
+  const params: { current: Record<string, string> } = { current: {} };
+  const router = { push: jest.fn(), replace: jest.fn(), back: jest.fn() };
+  return {
+    __params: params,
+    __router: router,
+    useLocalSearchParams: () => params.current,
+    useRouter: () => router,
+    useNavigation: () => ({ setOptions: () => {} }),
+    useFocusEffect: (cb: () => void | (() => void)) => R.useEffect(cb, [cb]),
+    Stack: Object.assign(({ children }: any) => children ?? null, { Screen: () => null }),
+    Link: ({ children }: any) => children ?? null,
+  };
+});
+jest.mock('expo-device', () => ({ isDevice: false }));
+jest.mock('react-native-ble-plx', () => ({ BleManager: jest.fn() }));
+jest.mock('expo-location', () => ({}));
+jest.mock('react-native-maps', () => ({}));
+jest.mock('expo-camera', () => ({}));
+jest.mock('expo-file-system', () => ({}));
+jest.mock('expo-sharing', () => ({}));
+jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
+
+import * as DB from '../src/db';
+import { LAG_TEMP_CAPTION, LAG_TEMP_LABEL } from '../src/domain/batteryTemp';
+import { qualify } from '../src/domain/qualifier';
+import { PARKED_NOT_MEASURED_TEXT, PARKED_NOT_READ_TEXT } from '../src/domain/tripStory';
+import { FIX, fixtureStore, patchFixtureDevice, resetFixture, seedDatabase, FIXTURE_CRANKS } from '../test-utils/storeFixture';
+import { fakeConfig, fakeRawState } from '../test-utils/fakeTransport';
+import { restTierPill } from '../src/ui/restTier';
+
+const setParams = (p: Record<string, string>) => { require('expo-router').__params.current = p; };
+
+function textOf(node: any): string {
+  if (node == null) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join(' ');
+  return textOf(node.children ?? null);
+}
+
+async function settle() {
+  for (let i = 0; i < 10; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { await new Promise((r) => setImmediate(r)); });
+  }
+}
+
+const mounted = new Set<ReactTestRenderer>();
+async function unmountAll() {
+  for (const r of [...mounted]) {
+    mounted.delete(r);
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { r.unmount(); });
+  }
+}
+async function render(el: React.ReactElement): Promise<string> {
+  await unmountAll();
+  let tree: ReactTestRenderer | null = null;
+  await act(async () => { tree = TestRenderer.create(el); });
+  const r = tree as ReactTestRenderer | null;
+  if (r) mounted.add(r);
+  await settle();
+  const json = r ? r.toJSON() : null;
+  expect(json).not.toBeNull();
+  return textOf(json).replace(/\s+/g, ' ');
+}
+
+const ROUTES = [
+  '../src/app/crank/[id]', '../src/app/history/[id]', '../src/app/rests/[id]', '../src/app/rest/[id]',
+  '../src/app/trip/[id]', '../src/app/(tabs)/trips',
+];
+
+const NOW = Math.floor(Date.now() / 1000);
+const H = 3600;
+type Row = { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null };
+/** A working sensor: one LSB of movement every 10 minutes (a flat value for 3 h is a stuck one under B1.6). */
+const working = (base: number, s: number) => base + (Math.floor(s / 600) % 2) * 0.0625;
+const crank = (seq: number, epochS: number, over: Record<string, unknown> = {}) => ({ ...FIXTURE_CRANKS[1], seq, epochS, ...over });
+
+beforeAll(async () => {
+  for (const m of ROUTES) require(m);
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+  resetFixture();
+  await seedDatabase(DB);
+}, 180_000);
+
+beforeEach(() => { resetFixture(); setParams({}); });
+
+afterEach(async () => {
+  await unmountAll();
+  jest.clearAllTimers();
+});
+
+afterAll(() => { jest.useRealTimers(); });
+
+/* ------------------------------------------------------------------ crank */
+
+describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
+  const Crank = () => require('../src/app/crank/[id]').default;
+
+  it('an admitted start: R with its tier and the kept ± 5 %, the CCA as a range, no ccaFactor line, the lagged temperature side by side', async () => {
+    setParams({ id: `${FIX.deviceId}:2` });
+    fixtureStore.setState({ transport: null });
+    const C = Crank();
+    const text = await render(<C />);
+    expect(text).toMatch(/R = ΔV ÷? ?\/? ?.*= \d\.\d\d ± \d\.\d\d mΩ/);
+    expect(text).toContain('Estimated: the shunt value has not been checked against a reference');
+    expect(text).toContain('the ± 5 % stays until the shunt is checked');
+    expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the middle of the range\)/);
+    expect(text).toContain('Board temperature 18.0 °C (engine-bay air at the monitor)');
+    expect(text).not.toMatch(/easier than the -18 °C|% easier/);
+    expect(text).toContain(LAG_TEMP_LABEL);
+    expect(text).toContain('not computed: no logged temperature before this start');
+    expect(text).toContain(LAG_TEMP_CAPTION);
+    expect(text).not.toContain('Not a health measurement');
+  });
+
+  it('a start with no temperature: the refusal reason, and no CCA', async () => {
+    setParams({ id: `${FIX.deviceId}:3` });
+    fixtureStore.setState({ transport: null });
+    const C = Crank();
+    const text = await render(<C />);
+    expect(text).toContain('Not a health measurement: No temperature was recorded with this crank');
+    expect(text).toContain('The health figure leaves this start out.');
+    expect(text).toContain('not without a temperature');
+    expect(text).not.toMatch(/\d+–\d+ CCA/);
+  });
+
+  it('a start below the charge gate: its refusal reason, and the CCA withheld from a refused start', async () => {
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [crank(70, NOW - 5 * 86400, { vRest: 12.15, tempC: 25 })] as any);
+    setParams({ id: `${FIX.deviceId}:70` });
+    fixtureStore.setState({ transport: null });
+    const C = Crank();
+    const text = await render(<C />);
+    expect(text).toMatch(/Not a health measurement: This crank was taken at about \d+% charge, below the 70%/);
+    expect(text).toContain('not from a start the health figure refuses');
+    expect(text).not.toMatch(/\d+–\d+ CCA/);
+  });
+
+  it('with 8 h of log before it, the lagged estimate is a temperature, beside the board\'s own', async () => {
+    const t = NOW - 4.5 * 86400;
+    const rows: Row[] = [];
+    for (let s = -8 * H; s < 0; s += 60) rows.push({ epochS: t + s, volts: 12.6, amps: -0.03, tempC: 30 + 3 * Math.sin(s / 7000) + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [crank(71, t, { tempC: 30 })] as any);
+    setParams({ id: `${FIX.deviceId}:71` });
+    fixtureStore.setState({ transport: null });
+    const C = Crank();
+    const text = await render(<C />);
+    expect(text).toMatch(new RegExp(`${LAG_TEMP_LABEL.replace(/[()]/g, '\\$&')} \\d+\\.\\d °C`));
+    expect(text).toContain('Board temperature 30.0 °C');
+  });
+});
+
+/* ------------------------------------------------------------------ history */
+
+describe('history/[id] (SOH-14)', () => {
+  it('the resistance chart: R25 at 25 °C from admitted starts only, whiskers, rested marks, the capture change, the refused counted', async () => {
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null },
+      [80, 81, 82, 83].map((seq, i) => crank(seq, NOW - (10 - i) * 86400, { tempC: 26 + i })) as any);
+    setParams({ id: FIX.vehicleId });
+    const Hs = require('../src/app/history/[id]').default;
+    const text = await render(<Hs />);
+    expect(text).toContain('Internal resistance over time (at 25 °C)');
+    expect(text).toContain('normalised to 25 °C on the CDR temperature curve');
+    expect(text).toContain('twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C');
+    // One capture segment here (the fixture board's firmware timeline knows no change): the update is named, no break.
+    expect(text).toMatch(/[Ff]irmware 0\.29 (changed how starts are captured and )?moved readings about 5 %/);
+    expect(text).toContain('Filled points (');
+    expect(text).toMatch(/\d+ starts? (is|are) not plotted: the health figure refuses/);
+    expect(text).not.toContain('normally a few percent');
+  });
+});
+
+/* ------------------------------------------------------------------ rests and rest */
+
+describe('rests/[id] and rest/[id] (OCV-1, OCV-2 caller)', () => {
+  /** A drive, then `hours` parked with a working sensor; the board's 10 s capture for 70 minutes, then a reading a minute. */
+  async function seedRest(t0: number, hours: number, board: boolean): Promise<number> {
+    const rows: Row[] = [];
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: t0 + s, volts: 14.1, amps: 18, tempC: 30, soc: null });
+    const rest0 = t0 + 20 * 60 + 10;
+    const v = (s: number) => 12.62 + 0.04 * Math.exp(-s / 900) - 0.002 * (s / 3600);
+    for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) {
+      rows.push({ epochS: rest0 + s, volts: +v(s).toFixed(3), amps: -0.05, tempC: working(28, s), soc: null });
+    }
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    if (board) {
+      const mean = (a: number, b: number) => { let n = 0, sum = 0; for (let s = a * 60; s < b * 60; s += 10) { sum += v(s); n++; } return sum / n; };
+      const v0 = mean(5, 25), v1 = mean(25, 45), v2 = mean(45, 65);
+      const ext = (v0 * v2 - v1 * v1) / (v0 - 2 * v1 + v2);
+      await DB.recordEstimatorState(FIX.deviceId, fakeRawState({
+        lastOcvEpoch: rest0 + 3900, lastOcvVolts: ext, lastOcvTempC: 28, lastOcvRestedS: 3900,
+        ocvMethod: 1 as any, ocvV0: v0, ocvV1: v1, ocvV2: v2, ocvExtrapolated: ext, reboots: 7,
+      }), rest0 + 3900 + 120);
+    }
+    return rest0;
+  }
+  let rest13 = 0;
+  let rest5 = 0;
+  beforeAll(async () => {
+    rest13 = await seedRest(NOW - 20 * 86400, 13, true);
+    rest5 = await seedRest(NOW - 18 * 86400, 5, false);
+    await seedRest(NOW - 16 * 86400, 3, false);
+    await seedRest(NOW - 14 * 86400, 11.5, false);
+  });
+
+  it('the list: each rest\'s own tier pill - never "Settled" or "Rested 4 h+" - and a percentage only where the qualifier gives one', async () => {
+    setParams({ id: FIX.vehicleId });
+    const L = require('../src/app/rests/[id]').default;
+    const text = await render(<L />);
+    expect(text).not.toMatch(/\bSettled\b/);
+    expect(text).not.toContain('Rested 4 h+');
+    // 13 h, uncalibrated, the unresolved beyond-12 h term: Rough (no settling cap at 12 h or more).
+    expect(text).toMatch(/Rough(?! - still settling)/);
+    // 5 h: the settling bound with the beyond-12 h term is wider than the Rough bar - and no figure in its place.
+    expect(text).toContain('No charge figure - still settling');
+    expect(text).not.toMatch(/— \(/);
+    // 11.5 h: Rough, and still under 12 h after the stop.
+    expect(text).toContain('Rough - still settling');
+    // A 65-minute reading's row says how long after the stop it was ("N h after engine stop").
+    expect(text).toMatch(/\d\.\d h after engine stop/);
+  });
+
+  it('the detail of a 13 h rest: the tier pill, the qualified charge with its range, "N h after engine stop", the projection row', async () => {
+    setParams({ id: `${FIX.deviceId}:${rest13}` });
+    const D = require('../src/app/rest/[id]').default;
+    const text = await render(<D />);
+    expect(text).toMatch(/Implies \d+ % Rough, \d+–\d+% - /);
+    expect(text).toMatch(/Rough 13\.0 h after engine stop/);
+    expect(text).toMatch(/1\.1 h after engine stop · /);
+    expect(text).toContain('Projected 12-hour voltage (EMA slope at 6 h)');
+  });
+
+  it('the detail of a 5 h rest: no percentage, and why', async () => {
+    setParams({ id: `${FIX.deviceId}:${rest5}` });
+    const D = require('../src/app/rest/[id]').default;
+    const text = await render(<D />);
+    expect(text).toContain('No charge figure - still settling');
+    expect(text).toContain('Implies — no charge figure yet - still settling (the range is wider than the Rough bar)');
+    // No withheld figure printed in its place ("— (reason)") anywhere on the page.
+    expect(text).not.toMatch(/— \(/);
+  });
+
+  it('the pill labels for the states today\'s data cannot reach (synthetic qualifiers)', () => {
+    const q = (tier: 'good' | 'estimated') => ({ quality: { socQ: { ...qualify('charge_pct', 80, [], []), tier, caps: [] }, voltsQ: qualify('rest_volts', 12.6, [], []), clockS: 90000 } });
+    expect(restTierPill({ kind: 'direct', ...q('estimated') } as any)).toEqual({ label: 'Estimated', tone: 'good', filled: false });
+    expect(restTierPill({ kind: 'direct', ...q('good') } as any)).toEqual({ label: 'Good', tone: 'good', filled: true });
+  });
+});
+
+/* ------------------------------------------------------------------ trip and trips */
+
+describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
+  const t0 = NOW - 7 * 86400 + 300;
+  const stop = t0 + 20 * 60 + 60;
+  const next = stop + 3 * H;
+  const t2 = next + 2 * H;
+  beforeAll(async () => {
+    // A zeroed board (zero at 25 °C, a day before), so the drift caveat and a judged parked draw apply.
+    await DB.recordDeviceCalibration(FIX.deviceId, fakeConfig({ zeroed: true, zeroTempC: 25, calibratedAt: t0 - 86400, shuntMicroOhm: 100 }) as any, t0 - 86400 + 60);
+    const rows: Row[] = [];
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: t0 + s, volts: 14.1, amps: s === 600 ? 1250 : 18, tempC: working(25, s), soc: null });
+    for (let s = 60; s < 3 * H; s += 60) rows.push({ epochS: t0 + 20 * 60 + s, volts: s < 600 ? 12.9 : 12.62, amps: -0.2, tempC: working(25, s), soc: null });
+    for (let s = 0; s <= 10 * 60; s += 10) rows.push({ epochS: next + s, volts: 14.1, amps: 15, tempC: working(25, s), soc: null });
+    // A second drive whose net is a few milliamp-hours: inside its band.
+    for (let s = 60; next + 10 * 60 + s < t2 - 30; s += 60) rows.push({ epochS: next + 10 * 60 + s, volts: 12.62, amps: -0.05, tempC: working(25, s), soc: null });
+    for (let s = 0; s <= 3 * 60; s += 10) rows.push({ epochS: t2 + s, volts: 14.0, amps: 0.05, tempC: working(25, s), soc: null });
+    for (let s = 60; s <= 30 * 60; s += 60) rows.push({ epochS: t2 + 3 * 60 + s, volts: 12.62, amps: -0.05, tempC: working(25, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    // The board's closed-park read for the park after the first drive (net integral, 0.28+).
+    await DB.recordEstimatorState(FIX.deviceId, fakeRawState({
+      parkSeconds: 3 * H - 60, parkRestAs: -0.2 * (3 * H - 360), parkRestSeconds: 3 * H - 360, parkOpen: false, parkRestIsNet: true,
+    }), next + 120);
+  });
+
+  it('a drive: the parked draw from the park accumulator, terminal voltages not rested, bands, the implausible row, the drift caveat', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    setParams({ id: `${FIX.deviceId}:${t0}` });
+    const D = require('../src/app/trip/[id]').default;
+    const text = await render(<D />);
+    expect(text).not.toContain(PARKED_NOT_READ_TEXT);
+    expect(text).not.toContain(PARKED_NOT_MEASURED_TEXT);
+    expect(text).toMatch(/\d+ mA/);
+    expect(text).toContain('At the stop: terminal voltage (not rested)');
+    expect(text).toMatch(/min later: terminal voltage \(not rested\)/);
+    expect(text).toContain('neither is a measurement of charge');
+    expect(text).toMatch(/Net charge \+\d+\.\d\d Ah ± \d\.\d\d Ah/);
+    expect(text).toMatch(/Put in \d+\.\d\d Ah ± \d\.\d\d Ah/);
+    expect(text).toMatch(/Peak charge current \d+ A ± \d\.\d\d A/);
+    expect(text).toContain('1 implausible reading excluded');
+    expect(text).toContain('Zeroed at 25 °C; the current channel drifts about');
+    expect(text).toContain('The alternator replaced more than the drive used');
+  });
+
+  it('a drive whose net sits inside its band reads no direction; one inside a ground-test window says it is not comparable', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    const { annotationId } = require('../src/domain/dataQuality');
+    await DB.upsertAnnotation({
+      id: annotationId(FIX.deviceId, 'GROUND_TEST', t2 - 60), device_id: FIX.deviceId, kind: 'GROUND_TEST', from_s: t2 - 60, to_s: t2 + 600,
+      source: 'owner', detector: null, detector_version: null, params: null, note: 'test', retracted_at: null, created_at: NOW, updated_at: NOW,
+    } as any);
+    setParams({ id: `${FIX.deviceId}:${t2}` });
+    const D = require('../src/app/trip/[id]').default;
+    const text = await render(<D />);
+    expect(text).toContain('This drive falls in a window excluded for current (ground test)');
+    expect(text).toContain('so this drive cannot say whether the alternator put back more than it used');
+    expect(text).not.toContain('The alternator replaced more than the drive used');
+    expect(text).not.toContain('The drive took out more than the alternator put back');
+  });
+
+  it('the trips tab: each net with its band, the implausible readings, the board\'s own caveat', async () => {
+    patchFixtureDevice({ zeroed: 1 });
+    const T = require('../src/app/(tabs)/trips').default;
+    const text = await render(<T />);
+    expect(text).toMatch(/Net charge \+ ?\d+\.\d\d Ah ± \d\.\d\d Ah/);
+    expect(text).toContain('1 implausible reading excluded');
+    expect(text).toContain('Zeroed at 25 °C; the current channel drifts about');
+    expect(text).toContain('In a window excluded for current (ground test) - not comparable');
+  });
+
+  it('control: an unzeroed board gets the unzeroed caveat, from its own band at a valid temperature', async () => {
+    const T = require('../src/app/(tabs)/trips').default;
+    const text = await render(<T />);
+    expect(text).toMatch(/never been zeroed, so amps and amp-hours can be out by up to \d+ mA either way at the current temperature \(\d+ °C\)/);
+  });
+});
