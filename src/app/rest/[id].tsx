@@ -85,11 +85,13 @@ export default function RestDetailScreen() {
   const wholeSpanH = plotRows.length ? (plotRows[plotRows.length - 1].epoch_s - rest.startS) / 3600 : 0;
   // The method comparison's points (plan B3.1): the WHOLE rest, t from the
   // engine stop, loads and the 30 minutes after each left out (ocvFit
-  // quietPoints; the car's own shutdown draw after an observed stop starts no
-  // recovery exclusion) and every temperature judged (restPointsFrom) - the same
-  // conversion the vehicle screen's currentRest uses, so one rest gives the
+  // quietPoints; the car's own shutdown draw after a stop known to 30 s starts
+  // no recovery exclusion) and every temperature judged (restPointsFrom) - the
+  // same conversion the vehicle screen's currentRest uses, so one rest gives the
   // same estimates on both screens.
-  const stretch: RestPoint[] = rest.hasLog ? restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff }) : [];
+  const stretch: RestPoint[] = rest.hasLog
+    ? restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff, stopGapS: rest.stopGapS ?? null })
+    : [];
 
   /* ---- every reading, in order ----------------------------------------- */
   type Item = { atS: number; title: string; sub: string | null; value: string | null; counts: boolean; tone: string };

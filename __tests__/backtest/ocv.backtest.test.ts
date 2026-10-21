@@ -94,11 +94,12 @@ const allTempValid = (p: RestPoint[]) => p.length > 0 && p.every((x) => x.tempC 
  * after the stop, with the current (loads and the 30 minutes after each left out, the car's own shutdown draw
  * exempt after the observed stop), each temperature judged on the whole rest's rows (frozen runs) and on the
  * fixture's own validity (tempValidC: annotations). rest/[id].tsx passes the same rows with
- * stopObserved = rest.engineOff; every primary rest's stop is observed.
+ * stopObserved = rest.engineOff and stopGapS = rest.stopGapS; every primary rest's stop is observed, its gap 10 s.
  */
 type AppRow = { epoch_s: number; volts: number; temp_c: number | null; amps: number | null };
 type PointsFrom = (rows: readonly AppRow[], t0S: number, opts?: {
   judgeRows?: readonly AppRow[]; tempInvalidAt?: (epochS: number, tempC: number | null) => boolean; stopObserved?: boolean;
+  stopGapS?: number | null;
 }) => RestPoint[];
 /** ocvFit.restPointsFrom (B3.1). Absent on main 5fb267f: there, in baseline mode only, the cells keep B2.1's points. */
 const restPointsFromFn = need<PointsFrom>('src/domain/ocvFit', 'restPointsFrom', 'the app\'s points');
@@ -108,7 +109,7 @@ function appPoints(r: HarnessRest, hours: number): RestPoint[] {
   const all = r.rows.map((x) => ({ epoch_s: x.epoch_s, volts: x.volts, temp_c: x.temp_c, amps: Number.isFinite(x.amps) ? x.amps : null }));
   const bad = new Set(r.rows.filter((x) => x.tempValidC == null).map((x) => x.epoch_s));
   return restPointsFromFn(all.filter((x) => x.epoch_s <= stop + hours * 3600), stop, {
-    stopObserved: r.rest?.engineOff ?? false, judgeRows: all, tempInvalidAt: (e) => bad.has(e),
+    stopObserved: r.rest?.engineOff ?? false, stopGapS: r.rest?.stopGapS ?? null, judgeRows: all, tempInvalidAt: (e) => bad.has(e),
   });
 }
 /**
@@ -367,6 +368,27 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
     });
     expect(assertMetric(rawM)).toBe(appSide ? 0 : 1);
     expect(assertMetric(m25)).toBe(appSide ? 0 : 2);
+  });
+
+  (restPointsFromFn != null ? it : it.skip)('B3.1 review round 2, fix 1: #78 with its shutdown draw\'s current set under 0.5 A still refuses both CDR rows \'load-excluded\' - the 6.62-min wake is never taken for the shutdown (IN-SAMPLE MUTATION PIN)', () => {
+    // A car that logs no shutdown draw (the Falcon: none on either long observed-stop rest) must not have its first
+    // wake exempted. Mutation: only #78's draw rows (|I| >= 0.5 A in the first 2 min) are set to 0.1 A. Before the
+    // 60-s start bound (OCV_SHUTDOWN_START_MAX_S) the 6.62-min wake became the 'shutdown' and both rows ANSWERED,
+    // raw +130.3 mV and 25 °C +105.2 mV above the 12-hour truth.
+    const it78 = items.find((x) => x.idx === 78)!;
+    const stop = it78.stopS;
+    const isDraw = (x: { epoch_s: number; amps: number }) => isLoad(x.amps) && x.epoch_s - stop < 120;
+    expect(it78.rest.rows.filter(isDraw).length).toBeGreaterThan(0);
+    const mutated: HarnessRest = { ...it78.rest, rows: it78.rest.rows.map((x) => (isDraw(x) ? { ...x, amps: 0.1 } : x)) };
+    const pts = appPoints(mutated, 65 / 60);
+    expect(pts.some((p) => p.shutdown)).toBe(false);
+    expect(pts.filter((p) => p.amps != null && Math.abs(p.amps) >= LOAD_A).map((p) => Number(p.t.toFixed(2)))).toEqual([6.62]);
+    expect(cdrWorkings(pts, false).refusal).toBe('load-excluded');
+    expect(cdrWorkings(pts, true).refusal).toBe('load-excluded');
+    // And on the unmutated rest the draw is still the shutdown (it begins at 0 s) and the rows refuse for the wake.
+    const orig = appPoints(it78.rest, 65 / 60);
+    expect(orig.filter((p) => p.shutdown).every((p) => p.t < 1)).toBe(true);
+    expect(orig.some((p) => p.shutdown)).toBe(true);
   });
 
   (HAS_B31_TRUTH ? it.skip : it)('baseline mode: the old panel truth ("Measured after 12 hours", ocvEstimates) reads 9.5-91.0 mV below V12 at 25 °C (n = 10)', () => {

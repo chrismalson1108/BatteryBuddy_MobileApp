@@ -21,8 +21,10 @@ import TestRenderer, { act } from 'react-test-renderer';
 
 import {
   aitken, boardSettledBranch, cdrRefusalText, cdrWorkings, CDR_RAW_FIRST_STEP_NOTE, CDR_REFUSAL_TEXT, ocvEstimates,
+  OCV_SHUTDOWN_EXEMPT_END_S, OCV_SHUTDOWN_MAX_STOP_GAP_S, OCV_SHUTDOWN_START_MAX_S, OCV_WINDOWS_MIN,
   OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION, restPointsFrom, type RestPoint,
 } from '../src/domain/ocvFit';
+import { PROJECTION_MAX_STOP_GAP_S } from '../src/domain/ocvProjection';
 import { boardVerdict } from '../src/domain/restReadings';
 import { ocvMethods } from '../src/domain/methods';
 import { MethodComparison } from '../src/ui/MethodComparison';
@@ -123,9 +125,16 @@ describe('cdrWorkings names the rule that refused, and agrees with aitken', () =
     // The same draw marked as the car's own shutdown starts no recovery exclusion: the windows are whole again.
     const shut = [{ t: 3, volts: 12.2, tempC: null, amps: -1.0, shutdown: true }, ...rest];
     expect(cdrWorkings(shut, false)).toEqual(cdrWorkings(rest, false));
-    // A shutdown mark is honoured only under OCV_SHUTDOWN_S (10 min), whoever set it.
+    // A shutdown mark is honoured only under OCV_SHUTDOWN_EXEMPT_END_S (5 min, the discarded settle), whoever set it
+    // (B3.1 review round 2, fix 1: was 10 min).
     const late = [{ t: 12, volts: 12.2, tempC: null, amps: -1.0, shutdown: true }, ...rest];
     expect(cdrWorkings(late, false).refusal).toBe('load-excluded');
+    const pastSettle = [{ t: 5.5, volts: 12.2, tempC: null, amps: -1.0, shutdown: true }, ...rest];
+    expect(cdrWorkings(pastSettle, false).refusal).toBe('load-excluded');
+    // ... because from 5 min on the mark starts the recovery exclusion: nothing of window 0 is left.
+    expect(cdrWorkings(pastSettle, false).windows[0].n).toBe(0);
+    const inSettle = [{ t: 4.5, volts: 12.2, tempC: null, amps: -1.0, shutdown: true }, ...rest];
+    expect(cdrWorkings(inSettle, false)).toEqual(cdrWorkings(rest, false));
     // No current reading counts as quiet, as restReadings' isLoad does.
     const noAmps = [{ t: 3, volts: 12.2, tempC: null, amps: null }, ...rest];
     expect(cdrWorkings(noAmps, false).refusal).toBeNull();
@@ -153,7 +162,7 @@ describe('cdrWorkings names the rule that refused, and agrees with aitken', () =
     expect(w62.windows.map((w) => w.n)).toEqual([20, 20, 17]);
   });
 
-  it('B3.1 fix: restPointsFrom marks only the FIRST load event after an observed stop as the shutdown, and only under 10 min', () => {
+  it('B3.1 fix: restPointsFrom marks only the FIRST load event after a known stop as the shutdown, and only under 5 min', () => {
     const t0 = 1_000_000;
     const row = (min: number, amps: number) => ({ epoch_s: t0 + Math.round(min * 60), volts: 12.4 - 0.001 * min, temp_c: 30, amps });
     const rows = [
@@ -161,21 +170,53 @@ describe('cdrWorkings names the rule that refused, and agrees with aitken', () =
       ...Array.from({ length: 70 }, (_, i) => row(1 + i, -0.05)).filter((r) => r.epoch_s !== t0 + 6.5 * 60),
       row(6.5, -2.8),                                         // a separate event at 6.5 min (#78's step): a wake
     ].sort((a, b) => a.epoch_s - b.epoch_s);
-    const seen = restPointsFrom(rows, t0, { stopObserved: true });
+    const seen = restPointsFrom(rows, t0, { stopObserved: true, stopGapS: 10 });
     expect(seen.filter((p) => p.shutdown).map((p) => p.t)).toEqual([0, 0.2, 0.4, 0.6]);
     // Not observed: nothing is the shutdown, the literal rule applies to every load.
     expect(restPointsFrom(rows, t0).some((p) => p.shutdown)).toBe(false);
     // The wake at 6.5 min removes 6.5-36.5 min from windows 0 and 1: load-excluded, not 'missing'.
     expect(cdrWorkings(seen, false).refusal).toBe('load-excluded');
     // Without it the windows are whole and only the board's own guard judges them.
-    const noWake = restPointsFrom(rows.filter((r) => r.epoch_s !== t0 + 6.5 * 60), t0, { stopObserved: true });
+    const noWake = restPointsFrom(rows.filter((r) => r.epoch_s !== t0 + 6.5 * 60), t0, { stopObserved: true, stopGapS: 10 });
     expect(cdrWorkings(noWake, false).refusal).not.toBe('load-excluded');
     expect(cdrWorkings(noWake, false).windows.map((w) => w.n)).toEqual([20, 20, 20]);
-    // A draw that runs on past 10 min: its rows from 10 min on start the recovery exclusion.
+    // A draw that runs on past the 5-minute settle: its rows from 5 min on start the recovery exclusion (B3.1 review
+    // round 2, fix 1: the cut was 10 min; the exemption's rationale is that the draw lies in the discarded settle).
     const long = [...Array.from({ length: 12 }, (_, i) => row(i, -3)), ...Array.from({ length: 60 }, (_, i) => row(12 + i, -0.05))];
-    const lp = restPointsFrom(long, t0, { stopObserved: true });
-    expect(lp.filter((p) => p.shutdown).map((p) => p.t)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const lp = restPointsFrom(long, t0, { stopObserved: true, stopGapS: 10 });
+    expect(lp.filter((p) => p.shutdown).map((p) => p.t)).toEqual([0, 1, 2, 3, 4]);
     expect(cdrWorkings(lp, false).refusal).toBe('load-excluded');
+  });
+
+  it('B3.1 review round 2, fix 1: the shutdown exemption needs a stop known to 30 s and a first event that begins within 60 s of it', () => {
+    // The bounds: 30 s is the projection's known-stop rule (written out in ocvFit, which ocvProjection imports);
+    // 5 min is the CDR's discarded settle; 60 s covers 733a's observed draws (all begin at 0 s, #3 at 20 s).
+    expect(OCV_SHUTDOWN_MAX_STOP_GAP_S).toBe(PROJECTION_MAX_STOP_GAP_S);
+    expect(OCV_SHUTDOWN_EXEMPT_END_S).toBe(OCV_WINDOWS_MIN[0][0] * 60);
+    expect(OCV_SHUTDOWN_START_MAX_S).toBe(60);
+    const t0 = 2_000_000;
+    const row = (min: number, amps: number) => ({ epoch_s: t0 + Math.round(min * 60), volts: 12.4 - 0.001 * min, temp_c: 30, amps });
+    const quiet = (skip: number[]) => Array.from({ length: 70 }, (_, i) => row(1 + i, -0.05)).filter((r) => !skip.includes(r.epoch_s));
+    const draw = [0, 0.2, 0.4].map((m) => row(m, -8));
+    const atDraw = (gap: number | null | undefined) => restPointsFrom([...draw, ...quiet([])], t0, { stopObserved: true, stopGapS: gap })
+      .filter((p) => p.shutdown).map((p) => p.t);
+    expect(atDraw(10)).toEqual([0, 0.2, 0.4]);
+    expect(atDraw(OCV_SHUTDOWN_MAX_STOP_GAP_S)).toEqual([0, 0.2, 0.4]);
+    // A stop known only to 31 s, or a gap not given: no exemption, the literal rule applies to every load.
+    expect(atDraw(OCV_SHUTDOWN_MAX_STOP_GAP_S + 1)).toEqual([]);
+    expect(atDraw(null)).toEqual([]);
+    expect(atDraw(undefined)).toEqual([]);
+    // A car that logs NO shutdown draw (the Falcon: no load of 0.5 A or more for 94-104 min after either long
+    // observed stop) and wakes at 3 min: that wake is not the shutdown, so its recovery empties the 5-25 min window.
+    const falconLike = [...quiet([t0 + 180]), row(3, -2.8)].sort((a, b) => a.epoch_s - b.epoch_s);
+    const fl = restPointsFrom(falconLike, t0, { stopObserved: true, stopGapS: 10 });
+    expect(fl.some((p) => p.shutdown)).toBe(false);
+    expect(cdrWorkings(fl, false).refusal).toBe('load-excluded');
+    // A first event at exactly 60 s is the shutdown; at 61 s it is a wake.
+    const startAt = (s: number) => restPointsFrom([row(s / 60, -5), ...quiet([t0 + 60])].sort((a, b) => a.epoch_s - b.epoch_s), t0,
+      { stopObserved: true, stopGapS: 10 }).filter((p) => p.shutdown).length;
+    expect(startAt(OCV_SHUTDOWN_START_MAX_S)).toBe(1);
+    expect(startAt(OCV_SHUTDOWN_START_MAX_S + 1)).toBe(0);
   });
 
   it('B1.7 review item a: the raw row\'s settled-branch note follows the board\'s settled condition, not the refusal label', () => {

@@ -111,8 +111,10 @@ const LOAD_MERGE_S = OCV_LOAD_MERGE_S;
 /**
  * The car shutting down after a drive, and somebody getting in before one, are not wake-ups.
  * SHUTDOWN_S is ocvFit's OCV_SHUTDOWN_S (one number). ⚠️ The wake NOTE leaves out every load
- * that begins in the first 10 minutes; the OCV windows and fits exempt only the FIRST load event
- * (ocvFit.OCV_SHUTDOWN_S), the stricter reading, because they decide which readings a value uses.
+ * that begins in the first 10 minutes; the OCV windows and fits exempt only the FIRST load event,
+ * only after a stop known to 30 s, only when it begins within 60 s of the stop, and only its rows
+ * under 5 min (ocvFit.OCV_SHUTDOWN_START_MAX_S, OCV_SHUTDOWN_MAX_STOP_GAP_S,
+ * OCV_SHUTDOWN_EXEMPT_END_S), the stricter reading, because they decide which readings a value uses.
  */
 const SHUTDOWN_S = OCV_SHUTDOWN_S;
 const GETTING_IN_S = 3 * 60;

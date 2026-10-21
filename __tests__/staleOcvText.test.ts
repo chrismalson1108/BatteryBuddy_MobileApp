@@ -185,7 +185,7 @@ describe('3. the numbers in the texts, recomputed on 733a (IN-SAMPLE REGRESSION 
    * engine stop, cut at `upToMin`, WITH the current - loads and the 30 minutes after each are left out of every
    * fit (quietPoints), the car's own shutdown draw after the observed stop exempt - and every temperature
    * judged: frozen runs over the whole rest (restPointsFrom) and the fixture's own validity (tempValidC,
-   * annotations). rest/[id].tsx passes the same rows with stopObserved = rest.engineOff. (Until the fix these
+   * annotations). rest/[id].tsx passes the same rows with stopObserved = rest.engineOff and its stopGapS. (Until the fix these
    * captions were computed on rows with no current, so a wake and its recovery stayed in the fit; on these
    * points #50's +30 min and #78's +6.6 min wakes are left out, and the ranges are unchanged.) Since B3.1 a fit
    * with no measured temperature is refused (at25C no longer passes raw volts off as 25 °C), so the 2 frozen
@@ -195,7 +195,7 @@ describe('3. the numbers in the texts, recomputed on 733a (IN-SAMPLE REGRESSION 
     const all = r.rows.map((x) => ({ epoch_s: x.epoch_s, volts: x.volts, temp_c: x.temp_c, amps: Number.isFinite(x.amps) ? x.amps : null }));
     const bad = new Set(r.rows.filter((x) => x.tempValidC == null).map((x) => x.epoch_s));
     return restPointsFrom(all.filter((x) => x.epoch_s <= r.engineStopS! + upToMin * 60), r.engineStopS!, {
-      stopObserved: r.rest?.engineOff ?? false, judgeRows: all, tempInvalidAt: (e) => bad.has(e),
+      stopObserved: r.rest?.engineOff ?? false, stopGapS: r.rest?.stopGapS ?? null, judgeRows: all, tempInvalidAt: (e) => bad.has(e),
     });
   };
 

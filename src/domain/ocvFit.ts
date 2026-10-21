@@ -43,9 +43,11 @@ export interface RestPoint {
   amps?: number | null;
   tempValid?: boolean;
   /**
-   * A load row that is the car SHUTTING DOWN after an observed engine stop:
-   * a row of the first load event, under OCV_SHUTDOWN_S. Set only by
-   * restPointsFrom with `stopObserved`. The row itself is still left out of
+   * A load row that is the car SHUTTING DOWN after an observed engine stop
+   * known to 30 s: a row of the first load event, if it begins within 60 s
+   * of the stop, under 5 min (OCV_SHUTDOWN_START_MAX_S,
+   * OCV_SHUTDOWN_EXEMPT_END_S). Set only by restPointsFrom with
+   * `stopObserved` and `stopGapS`. The row itself is still left out of
    * every window and fit, but it does not start the 30-minute recovery
    * exclusion (quietPoints), because the CDR windows run from the engine stop
    * with the shutdown in them (plan D5, D46: no restart after the shutdown
@@ -167,28 +169,70 @@ const isLoadPoint = (p: RestPoint) => p.amps != null && Number.isFinite(p.amps) 
  * 5-25 min window on all 13 primary rests, and both CDR rows refused on every
  * one of them.
  *
- * ⚠️ ONLY THE FIRST LOAD EVENT, AND ONLY ITS ROWS UNDER THIS TIME. The
- * shutdown is the first load event after the stop (load rows merged while
- * each is within OCV_LOAD_MERGE_S of the last, as restReadings merges them),
- * provided it begins under OCV_SHUTDOWN_S. Its rows at or after
- * OCV_SHUTDOWN_S, and EVERY later event however early, start the recovery
- * exclusion like any wake. #78's 2.8 A step at 6.62 min, 5.8 min after its
- * shutdown draw ended, is a wake inside the 5-25 min window: its CDR rows are
- * refused 'load-excluded'. restReadings' wake NOTE ("something drew current
- * N times") still leaves out every load that begins in the first 10 minutes;
- * that note counts wakes for a sentence, while this rule decides which
- * readings a 12-hour value may use, so it takes the stricter reading.
+ * ⚠️ ONLY THE FIRST LOAD EVENT, ONLY WHEN IT BEGINS AT THE STOP, ONLY AFTER
+ * A STOP KNOWN TO 30 s, AND ONLY ITS ROWS IN THE DISCARDED SETTLE (B3.1
+ * review round 2, fix 1). The shutdown is the first load event after the
+ * stop (load rows merged while each is within OCV_LOAD_MERGE_S of the last,
+ * as restReadings merges them), provided
+ *   - the stop is known to OCV_SHUTDOWN_MAX_STOP_GAP_S (30 s, the
+ *     projection's known-stop rule): with a wider gap t = 0 is only the first
+ *     row, and a load "at 0 s" may be minutes after the real stop;
+ *   - the event begins within OCV_SHUTDOWN_START_MAX_S (60 s) of the stop:
+ *     on 733a every observed-stop draw begins at 0 s but one (#3, 20 s), so
+ *     a first event that begins later is not this draw. The Falcon logs no
+ *     draw at all after its stops (its first loads come 94-104 min later):
+ *     on a car like that a wake in the first minutes would otherwise be
+ *     taken for the shutdown, and its recovery let into the 5-25 min window
+ *     (probe: 733a #78 with its draw's current under 0.5 A answered both CDR
+ *     rows, +130 mV raw and +105 mV at 25 °C above the 12-hour truth);
+ *   - and only its rows before the end of the CDR's discarded settle
+ *     (OCV_SHUTDOWN_EXEMPT_END_S = OCV_WINDOWS_MIN[0][0], 5 min) are exempt.
+ * Its rows from 5 min on, and EVERY later event however early, start the
+ * recovery exclusion like any wake. #78's 2.8 A step at 6.62 min, 5.8 min
+ * after its shutdown draw ended, is a wake inside the 5-25 min window: its
+ * CDR rows are refused 'load-excluded'.
  *
- * restReadings' SHUTDOWN_S reads this constant. Higher is looser (more of a
- * draw escapes the recovery rule).
+ * OCV_SHUTDOWN_S (10 min) is kept for restReadings' wake NOTE ("something
+ * drew current N times"), which leaves out every load that begins in the
+ * first 10 minutes: that note counts wakes for a sentence, while the bounds
+ * above decide which readings a 12-hour value may use, so they are the
+ * stricter reading. restReadings' SHUTDOWN_S reads this constant. Higher is
+ * looser (more loads escape the wake note).
  */
 export const OCV_SHUTDOWN_S = 10 * 60;
+
+/**
+ * The first load event is the car's shutdown draw only if it begins this
+ * soon after the stop (B3.1 review round 2, fix 1). 733a's observed-stop
+ * draws all begin at 0 s, #3 at 20 s; the Falcon logs none. Higher is looser
+ * (a wake in the first minutes is taken for the shutdown).
+ */
+export const OCV_SHUTDOWN_START_MAX_S = 60;
+
+/**
+ * The stop must be known to this many seconds (last charging row to the
+ * rest's first row) before any draw is exempt: ocvProjection's
+ * PROJECTION_MAX_STOP_GAP_S and the harness's engineStopKnown (30 s), written
+ * out here because ocvProjection imports this module; ocvCdrWorkings.test
+ * pins the equality. Every primary 733a rest's gap is 10 s. Higher is looser.
+ */
+export const OCV_SHUTDOWN_MAX_STOP_GAP_S = 30;
+
+/**
+ * The shutdown draw's rows are exempt only before the end of the CDR's
+ * discarded settle, OCV_WINDOWS_MIN[0][0] (5 min): that is the rationale for
+ * the exemption (the draw lies in the first five minutes, which no window
+ * uses). A draw that runs on into the 5-25 min window is a load inside it,
+ * and from 5 min on its rows start the 30-minute recovery exclusion (733a
+ * #88 to 7.4 min, #92 to 9.2 min). Higher is looser.
+ */
+export const OCV_SHUTDOWN_EXEMPT_END_S = 5 * 60;
 
 /**
  * Load rows this close together are one load event: restReadings'
  * LOAD_MERGE_S, which reads this constant (a wake lasts a minute or two and
  * the log can miss a row of it). Used here only to find where the shutdown
- * draw ends (OCV_SHUTDOWN_S). Higher is looser (a later load can join the
+ * draw ends (OCV_SHUTDOWN_EXEMPT_END_S). Higher is looser (a later load can join the
  * shutdown event).
  */
 export const OCV_LOAD_MERGE_S = 120;
@@ -204,16 +248,17 @@ export const OCV_STOP_OBSERVED_MAX_GAP_S = 20 * 60;
 
 /**
  * A CDR window that lost more than this fraction of its logged readings to
- * wakes (the load rows themselves and the 30 minutes after each; the
- * shutdown draw does not count) is refused 'load-excluded': on a relaxing
- * curve a part-window mean is biased, and the formula needs three 20-minute
- * means of a resting battery. The same 10 % the 25 °C rule allows. Higher is
- * looser.
+ * loads is refused 'load-excluded': every load row inside the window counts
+ * as lost (a shutdown-draw row included - the exemption only spares the rows
+ * AFTER the draw from the recovery rule), and so does every row within 30
+ * minutes after a wake. On a relaxing curve a part-window mean is biased, and
+ * the formula needs three 20-minute means of a resting battery. The same 10 %
+ * the 25 °C rule allows. Higher is looser.
  */
 export const OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION = 0.10;
 
-/** A shutdown row honoured only while its own t is under OCV_SHUTDOWN_S, whoever marked it. */
-const isShutdownPoint = (p: RestPoint) => p.shutdown === true && p.t >= 0 && p.t * 60 < OCV_SHUTDOWN_S;
+/** A shutdown row honoured only while its own t is under OCV_SHUTDOWN_EXEMPT_END_S (5 min), whoever marked it. */
+const isShutdownPoint = (p: RestPoint) => p.shutdown === true && p.t >= 0 && p.t * 60 < OCV_SHUTDOWN_EXEMPT_END_S;
 
 /**
  * The points a window or a fit may use: not a load (|I| >= 0.5 A), and not
@@ -224,8 +269,9 @@ const isShutdownPoint = (p: RestPoint) => p.shutdown === true && p.t >= 0 && p.t
  * within REST.minSeconds after one, from fits and windows").
  *
  * ⚠️ EXCEPT THE CAR'S OWN SHUTDOWN DRAW. A row marked `shutdown` (only
- * restPointsFrom with `stopObserved` marks one: the first load event's rows
- * under OCV_SHUTDOWN_S) is left out itself but starts no recovery exclusion
+ * restPointsFrom with `stopObserved` and a stop gap of at most 30 s marks
+ * one: the first load event, if it begins within 60 s of the stop, its rows
+ * under 5 min) is left out itself but starts no recovery exclusion
  * (plan D5, D46). With the stop unknown nothing is marked and the literal
  * rule applies to every load.
  */
@@ -376,7 +422,7 @@ export type CdrRefusal =
  */
 export const CDR_REFUSAL_TEXT: Record<CdrRefusal, string> = {
   'missing': 'a window had no logged readings',
-  'load-excluded': `something drew current (a wake-up) inside a window or in the 30 minutes before it, so more than ${Math.round(OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION * 100)} % of that window's readings were still recovering and are left out`,
+  'load-excluded': `something drew current inside a window, or woke the car in the 30 minutes before it, so more than ${Math.round(OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION * 100)} % of that window's readings are left out`,
   'temperature-invalid': 'more than 10 % of a window\'s readings have no measured temperature, so there is no 25 °C value',
   'flat-curvature': 'the two steps were almost exactly equal, so the formula divides by nearly zero',
   'band': 'the formula gave a voltage no 12 V battery rests at',
@@ -471,8 +517,8 @@ export interface CdrWorkings {
  */
 export function cdrWorkings(rest: RestPoint[], corrected: boolean): CdrWorkings {
   // Each window is the mean of its QUIET readings (quietPoints: not a load,
-  // not within 30 minutes after a wake; the car's own shutdown draw after an
-  // observed stop is not a wake, OCV_SHUTDOWN_S). A window that lost more than
+  // not within 30 minutes after a wake; the car's own shutdown draw after a
+  // known stop is not a wake, OCV_SHUTDOWN_START_MAX_S). A window that lost more than
   // OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION of its logged readings that way is
   // refused 'load-excluded' - never 'missing', which is only for a window with
   // no logged readings at all - and the formula on the part-windows that are
@@ -925,16 +971,23 @@ export function restPointsFrom(
     /**
      * t0S is an OBSERVED engine stop (a charging row within
      * OCV_STOP_OBSERVED_MAX_GAP_S before it; restReadings' engineOff). Only
-     * then is the car's shutdown draw marked `shutdown` (shutdownEpochs).
-     * Default false: an unknown stop never exempts a draw from the recovery
-     * rule.
+     * then, and only with `stopGapS` at most OCV_SHUTDOWN_MAX_STOP_GAP_S, is
+     * the car's shutdown draw marked `shutdown` (shutdownEpochs). Default
+     * false: an unknown stop never exempts a draw from the recovery rule.
      */
     stopObserved?: boolean;
+    /**
+     * Seconds from the last charging row to the rest's first row (restReadings'
+     * Rest.stopGapS). Absent or null is an unknown gap: no draw is exempt.
+     */
+    stopGapS?: number | null;
   } = {},
 ): RestPoint[] {
   const runs = opts.runs ?? frozenRuns((opts.judgeRows ?? rows).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
   const kept = rows.filter(plausible);
-  const shutdown = opts.stopObserved === true ? shutdownEpochs(kept, t0S) : new Set<number>();
+  const stopKnown = opts.stopObserved === true && opts.stopGapS != null && Number.isFinite(opts.stopGapS)
+    && opts.stopGapS >= 0 && opts.stopGapS <= OCV_SHUTDOWN_MAX_STOP_GAP_S;
+  const shutdown = stopKnown ? shutdownEpochs(kept, t0S) : new Set<number>();
   return kept.map((s) => {
     let valid = ocvTempValid({ tempC: s.temp_c, atS: s.epoch_s, runs }).valid;
     if (valid && opts.tempInvalidAt) {
@@ -952,19 +1005,19 @@ export function restPointsFrom(
 }
 
 /**
- * The epochs of the car's shutdown draw after an observed stop at t0S
- * (OCV_SHUTDOWN_S): the rows of the FIRST load event (load rows each within
- * OCV_LOAD_MERGE_S of the last), if it begins under OCV_SHUTDOWN_S, cut at
- * OCV_SHUTDOWN_S. Every later load row is a wake.
+ * The epochs of the car's shutdown draw after a known stop at t0S: the rows
+ * of the FIRST load event (load rows each within OCV_LOAD_MERGE_S of the
+ * last), if it begins within OCV_SHUTDOWN_START_MAX_S of the stop, cut at
+ * OCV_SHUTDOWN_EXEMPT_END_S. Every later load row is a wake.
  */
 function shutdownEpochs(rows: readonly RestSample[], t0S: number): Set<number> {
   const out = new Set<number>();
   const isLoadRow = (s: RestSample) => s.amps != null && Number.isFinite(s.amps) && Math.abs(s.amps) >= REST.currentThresholdA;
   const loads = rows.filter((s) => isLoadRow(s) && s.epoch_s >= t0S).map((s) => s.epoch_s).sort((a, b) => a - b);
-  if (!loads.length || loads[0] - t0S >= OCV_SHUTDOWN_S) return out;
+  if (!loads.length || loads[0] - t0S > OCV_SHUTDOWN_START_MAX_S) return out;
   let last = loads[0];
   for (const e of loads) {
-    if (e - last > OCV_LOAD_MERGE_S || e - t0S >= OCV_SHUTDOWN_S) break;
+    if (e - last > OCV_LOAD_MERGE_S || e - t0S >= OCV_SHUTDOWN_EXEMPT_END_S) break;
     out.add(e);
     last = e;
   }
@@ -986,9 +1039,10 @@ export function currentRest(
   const window = asc.slice(startIdx);
   if (!window.length) return [];
   // The stop was observed when a charging row sits just before the rest (restReadings' engineOff rule).
-  const stopObserved = startIdx > 0 && window[0].epoch_s - asc[startIdx - 1].epoch_s <= OCV_STOP_OBSERVED_MAX_GAP_S;
+  const stopGapS = startIdx > 0 ? window[0].epoch_s - asc[startIdx - 1].epoch_s : null;
+  const stopObserved = stopGapS != null && stopGapS <= OCV_STOP_OBSERVED_MAX_GAP_S;
   // Frozen runs are judged on the whole series handed in: a freeze that began before the stop still counts.
-  return restPointsFrom(window, window[0].epoch_s, { judgeRows: asc, tempInvalidAt, stopObserved });
+  return restPointsFrom(window, window[0].epoch_s, { judgeRows: asc, tempInvalidAt, stopObserved, stopGapS });
 }
 
 /**
@@ -1017,9 +1071,10 @@ export function allRests(
   const flush = () => {
     if (cur.length) {
       const t0 = cur[0].epoch_s;
-      const stopObserved = lastChargingS != null && t0 - lastChargingS <= OCV_STOP_OBSERVED_MAX_GAP_S;
+      const stopGapS = lastChargingS != null ? t0 - lastChargingS : null;
+      const stopObserved = stopGapS != null && stopGapS <= OCV_STOP_OBSERVED_MAX_GAP_S;
       // Dead-converter frames are gaps (see plausible); t0 still counts them.
-      const pts = restPointsFrom(cur, t0, { runs, stopObserved });
+      const pts = restPointsFrom(cur, t0, { runs, stopObserved, stopGapS });
       if (pts.length && pts[pts.length - 1].t >= minMinutes) out.push({ startedAt: t0, points: pts });
     }
     cur = [];

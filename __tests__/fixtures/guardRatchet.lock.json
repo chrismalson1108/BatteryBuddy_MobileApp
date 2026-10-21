@@ -4687,7 +4687,7 @@
    "export": "OCV_SHUTDOWN_S",
    "value": 600,
    "looserIs": "higher",
-   "why": "B3.1 fix round 1: after an observed stop, the first load event's rows under this many seconds are the car's shutdown draw and start no 30-minute recovery exclusion. Higher lets more of a draw escape the recovery rule.",
+   "why": "B3.1 fix round 1: after an observed stop, the first load event's rows under this many seconds were the car's shutdown draw and started no 30-minute recovery exclusion. Since review round 2 that exemption is bounded by OCV_SHUTDOWN_START_MAX_S, OCV_SHUTDOWN_MAX_STOP_GAP_S and OCV_SHUTDOWN_EXEMPT_END_S (all stricter); this constant is restReadings' wake-note window (loads beginning under it are not counted as wakes). Higher lets more loads escape the wake note.",
    "addedBy": "B3.1"
   },
   {
@@ -4724,6 +4724,33 @@
    "value": 86400,
    "looserIs": "any-change",
    "why": "OCV-10: how long after a stored board-shaped row a phone read of the board still proves the board had no such reading (cut at the end of the row's own parked period when the engine ended it). Longer turns genuine board rows into phone direct readings; shorter turns phone rows into board readings: either way rows move, so any change is a re-derivation.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.shutdownStartMaxS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_SHUTDOWN_START_MAX_S",
+   "value": 60,
+   "looserIs": "higher",
+   "why": "B3.1 review round 2, fix 1: the first load event after a known stop is the car's shutdown draw only if it begins within this many seconds of the stop (733a's draws begin at 0 s, #3 at 20 s; the Falcon logs none). Higher takes a wake in the first minutes for the shutdown and lets its recovery into the 5-25 min CDR window.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.shutdownMaxStopGapS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_SHUTDOWN_MAX_STOP_GAP_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "B3.1 review round 2, fix 1: no draw is exempt from the recovery rule unless the stop is known to this many seconds (ocvProjection.PROJECTION_MAX_STOP_GAP_S, pinned equal). Higher exempts a load timed from a first row that may be minutes after the real stop.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.shutdownExemptEndS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_SHUTDOWN_EXEMPT_END_S",
+   "value": 300,
+   "looserIs": "higher",
+   "why": "B3.1 review round 2, fix 1: only the shutdown draw's rows before the end of the CDR's discarded settle (OCV_WINDOWS_MIN[0][0], pinned equal) start no recovery exclusion. Higher lets a draw that runs on into the 5-25 min window escape the recovery rule.",
    "addedBy": "B3.1"
   }
  ]

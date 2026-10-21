@@ -224,7 +224,7 @@ describe('the vehicle and rest screens produce identical estimates for one rest 
       const upTo = log.filter((x) => x.epoch_s <= rest.rows[rest.rows.length - 1].epoch_s);
       const vehicle = ocvEstimates(currentRest(upTo));
       // rest/[id].tsx: the rest's rows from its start, the stop observed when the rest says so (engineOff).
-      const restScreen = ocvEstimates(restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff }));
+      const restScreen = ocvEstimates(restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff, stopGapS: rest.stopGapS ?? null }));
       expect(vehicle.map((e) => [e.id, e.volts, e.cdr?.refusal ?? null]))
         .toEqual(restScreen.map((e) => [e.id, e.volts, e.cdr?.refusal ?? null]));
     }
@@ -236,7 +236,7 @@ describe('the vehicle and rest screens produce identical estimates for one rest 
     const rests = buildRests({ log, board: b.board, stored: b.stored, reads: b.reads })
       .filter((r) => r.hasLog && r.engineOff && r.rows.length >= 100);
     const rest = rests.find((r) => new Date(r.startS * 1000).toISOString().startsWith('2026-10-02'))!;
-    const pts = restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff });
+    const pts = restPointsFrom(rest.rows, rest.startS, { stopObserved: rest.engineOff, stopGapS: rest.stopGapS ?? null });
     const est = ocvEstimates(pts);
     const raw = est.find((e) => e.id === 'cdr-aitken-raw')!;
     const c25 = est.find((e) => e.id === 'cdr-aitken-25c')!;
