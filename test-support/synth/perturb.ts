@@ -8,6 +8,11 @@
  * construction (C13): it is a plumbing and refusal check. The out-of-box stratum (C13: derate 0.30 / 0.55,
  * K 4.3-6 mV/°C, offset slope x 1.5, relaxation tau x 2) is reported separately and must be capped, withheld
  * or visibly lower, never silently in-band. The power mutation (every band x 0.5) shows the bars can fail.
+ * ⚠️ C13 IS NOT MET AT THE VALIDATED RATING (B4.8 review round 3). Off the rating, outside-validated-domain caps
+ * every out-of-box figure at Rough by its rating alone, so the capped-on-a-miss rule passes there by construction.
+ * At 640 / 50 / flooded on 733a (RATED_OUT_AT and the test's chain case 1009) the app gives Estimated and Good
+ * figures that miss: rated-basis health at derate 0.55, and resting-voltage and count figures clipped at 100 %
+ * with K 5 mV/°C. perturbation.test.ts pins that gap exactly (RATED_OUT_OF_BOX_GAP); OPEN_WORK E4 hands it on.
  *
  * WHAT RUNS. Only the app's own functions decide (src/): buildRests (with B3.1's qualifier), stepSoc and
  * chargeFigure (B3.2's count, voltage and last-rest tiers), computeSoh (B3.3: restedStart marks, captureRevFor,
@@ -62,6 +67,7 @@ import { wearTrend, type WearTrend } from '../../src/domain/wearTrend';
 import type { DqAnnotation, DqKind } from '../../src/domain/dataQuality';
 import * as codec from '../backtest/bbfxCodec';
 import { purposeMask } from '../backtest/exclusions';
+import { OFFSET_BOX } from '../../src/domain/provenance';
 import type { Fixture } from '../backtest/types';
 import {
   K_BOX_MV, R_NEW_VOLTS, capacityFactor as trueCapacityFactor, curveFactor, makeBattery, ocvEqV, rTrueOhm,
@@ -95,10 +101,23 @@ export const OUT_OF_BOX_EVERY = 6;
  * B4.8 review round 1: the case ids (i + 1) with (i + 1) % OUT_OF_BOX_EVERY === RATED_BOX_AT are the in-box-rating
  * stratum: exactly 640 CCA / 50 Ah / flooded on 733a's board (C11's validated rating; every other dimension
  * still varies), so figures that can reach Estimated or better are scored too. 1 case in 6, never out-of-box.
+ * (Round 3 adds an out-of-box sub-stratum at the same rating: RATED_OUT_AT below. Both carry ratedBox.)
  */
 export const RATED_BOX_AT = 3;
 export const RATED_BOX = Object.freeze({ cca: 640, ah: 50, chem: Chemistry.Flooded, fit: '733a' as const });
 const ratedBoxCase = (i: number) => (i + 1) % OUT_OF_BOX_EVERY === RATED_BOX_AT;
+/**
+ * B4.8 review round 3: the OUT-OF-BOX sub-stratum AT THE VALIDATED RATING. In the unit layers the out-of-box ids
+ * (i + 1) with (i + 1) % RATED_OUT_EVERY === RATED_OUT_AT (half of the out-of-box cases: 6, 18, 30, ...) are put at
+ * RATED_BOX, keeping their out-of-box physics (derate 0.30 / 0.55, K 4.3-6 mV/°C, tau x 2, board gap 0-8 °C). Every
+ * other out-of-box case is outside C11's rating, so outside-validated-domain caps it at Rough whatever its physics:
+ * C13's capped-on-a-miss rule cannot fail there. Only here can it fail on what the app does. The chain's
+ * counterpart is a fixed case (perturbation.test.ts ratedWarmCase, id 1009). Never coincides with an unrated case
+ * ((i + 1) % 12 === 1) or the in-box-rating stratum ((i + 1) % 6 === 3).
+ */
+export const RATED_OUT_EVERY = 12;
+export const RATED_OUT_AT = 6;
+const ratedOutCase = (i: number) => (i + 1) % RATED_OUT_EVERY === RATED_OUT_AT;
 
 /**
  * Plan B4.8 item 2's space. Capacity 35-110 Ah (the orchestrator brief); ambient minimum -20..30 °C, so with
@@ -235,7 +254,7 @@ export interface ScenarioCase {
   days: number;
   drivesPerDay: number;
   seed: number;
-  /** The in-box-rating stratum (RATED_BOX_AT). */
+  /** At the validated rating (RATED_BOX): the in-box-rating stratum (RATED_BOX_AT), or an out-of-box case put there. */
   ratedBox?: boolean;
 }
 
@@ -318,6 +337,14 @@ export interface ChargePoint {
   sinceAnchorS: number | null;
   /** For a phone count: seconds of refused or excluded current in its window (bands' fault-in-window). */
   refusedS: number | null;
+  /**
+   * For a phone count (B4.8 review round 3, OFFSET_BOX): the share of the time since its anchor that the phone
+   * counted at a temperature outside OFFSET_BOX.tempC (19.8-60 °C) or at a temperature it could not trust
+   * (liveTempOk false), judged row by row as the integrator steps them (row j's temperature for the dt ending at
+   * it, dt <= LOG_GAP_S). The denominator is the whole time since the anchor, so time with no row lowers it:
+   * never above the share counterTerms computes (it counts that time as outside too).
+   */
+  offOutFrac: number | null;
   /**
    * For a phone count: what the board's current offset alone (the truth's offset, integrated over the counted rows
    * since the anchor) moved the count, points. A fixed amp offset moves the count by points that scale as 1 / Ah;
@@ -521,6 +548,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     // tC: the temperature the rest's qualifier was given (C11's OCV temperature box is checked on it).
     const f = figureOf('ocv', b.quality.socQ, truth, stratum, {
       ...tags, clockH: b.quality.clockS == null ? -1 : Math.round(b.quality.clockS / 3600), ...(finite(b.tempC) ? { tC: b.tempC } : {}),
+      atH: Math.round((b.atS - fx.header.period.from_s) / 3600),
     });
     figures.push(f);
     restOut.push({ atS: b.atS, clockH: b.quality.clockS == null ? null : b.quality.clockS / 3600, tier: f.tier, covered: answered(f) ? covered(f) : null });
@@ -552,6 +580,19 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     }
   }
   const offAt = (t: number) => { const j = upper(rows, t) - 1; return j >= 0 ? offAh[j] : 0; };
+  // Cumulative seconds counted outside OFFSET_BOX.tempC or at an untrusted temperature (ChargePoint.offOutFrac).
+  const offBox = OFFSET_BOX.tempC!;
+  const outS: number[] = [];
+  {
+    let acc = 0;
+    for (let j = 0; j < rows.length; j++) {
+      const dt = j ? rows[j].epoch_s - rows[j - 1].epoch_s : 0;
+      const r = rows[j];
+      if (dt > 0 && dt <= LOG_GAP_S && (!liveTempOk(r) || r.temp_c! < offBox.lo || r.temp_c! > offBox.hi)) acc += dt;
+      outS.push(acc);
+    }
+  }
+  const outAt = (t: number) => { const j = upper(rows, t) - 1; return j >= 0 ? outS[j] : 0; };
   for (let H = from; H <= to; H += step) {
     while (i < rows.length && rows[i].epoch_s <= H) {
       const r = rows[i++];
@@ -601,14 +642,18 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     // tC: the temperature the voltage or last-rest tier was given (the reading's, or the settled rest's), on which
     // chargeFigure checks C11's OCV temperature box (socCharge domainFor).
     const tC = fig.kind === 'voltage' ? newest.temp_c : fig.kind === 'last-rest' ? lastRest?.tempC ?? null : null;
+    const anchorS = fig.kind === 'measured' && c?.anchored && finite(c.anchorEpochS) ? c.anchorEpochS : null;
+    // A count anchored at the newest row (re-anchored this moment) has an empty window: nothing in it is outside.
+    const offOutFrac = anchorS == null ? null : newest.epoch_s > anchorS ? (outAt(newest.epoch_s) - outAt(anchorS)) / (newest.epoch_s - anchorS) : 0;
     const f = figureOf(fig.q.tier === 'withheld' ? 'charge:withheld' : `charge:${kind}`, fig.q, truth, stratum, {
-      ...tags, kind, hStop: Math.round(hStop), ...(finite(tC) ? { tC } : {}),
+      ...tags, kind, hStop: Math.round(hStop), atH: Math.round((H - fx.header.period.from_s) / 3600), ...(finite(tC) ? { tC } : {}),
+      ...(offOutFrac != null ? { offOutFrac } : {}),
     });
     figures.push(f);
     charge.push({
       t: H, kind, tier: f.tier, value: f.value, truth, truthNow, hSinceStop: hStop,
       sinceAnchorS: fig.kind === 'measured' && c?.anchored && finite(c.anchorEpochS) ? H - c.anchorEpochS : null,
-      refusedS: c?.anchored ? c.refusedS : null,
+      refusedS: c?.anchored ? c.refusedS : null, offOutFrac,
       offsetPts: fig.kind === 'measured' && c?.anchored && finite(c.anchorEpochS) && counterCapacityAh
         ? ((offAt(newest.epoch_s) - offAt(c.anchorEpochS)) / counterCapacityAh) * 100 : null,
       caps: f.caps,
@@ -693,7 +738,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     figures.push({
       quantity: 'parasitic', stratum, tier: ok ? parasiticTier(pd.kind) : 'withheld', value: ok ? pd.drawA : null,
       lo: ok ? pd.drawA! - pd.bandA! : null, hi: ok ? pd.drawA! + pd.bandA! : null, truth: truthDraw, caps: pd.caps,
-      tags: { ...tags, kind: pd.kind },
+      tags: { ...tags, kind: pd.kind, atH: Math.round((pr[pr.length - 1].epoch_s - fx.header.period.from_s) / 3600) },
     });
   }
 
@@ -728,7 +773,8 @@ export function ocvUnitCases(n: number, seed: number): OcvUnitCase[] {
   const rng = makeRng(seed + 7);
   return U.map((u, i): OcvUnitCase => {
     const out = (i + 1) % OUT_OF_BOX_EVERY === 0;
-    const rb = ratedBoxCase(i);
+    // The in-box-rating stratum, and (round 3) the out-of-box sub-stratum at the validated rating.
+    const rb = ratedBoxCase(i) || ratedOutCase(i);
     const chem = rb ? RATED_BOX.chem : pickU(u[0], SPACE.chems);
     return {
       id: i + 1, stratum: out ? 'out-of-box' : 'in-box', chem, cca: rb ? RATED_BOX.cca : Math.round(lerp(u[1], SPACE.cca)),
@@ -769,7 +815,7 @@ export function runOcvUnit(c: OcvUnitCase, deps: { restingVoltsQualified?: typeo
     domain: { tempC: tBoard, cca: b.ratings.cca, ah: c.ah, chem: c.chem, device: BOARD_OF_FIT[c.fit] },
   });
   return figureOf('ocv-unit', q, c.soc * 100, c.stratum, {
-    chem: c.chem, hours: Math.round(c.hours), tBoard, cca: b.ratings.cca, ah: c.ah, board: BOARD_OF_FIT[c.fit], ratedBox: c.ratedBox === true,
+    id: c.id, chem: c.chem, hours: Math.round(c.hours), tBoard, cca: b.ratings.cca, ah: c.ah, board: BOARD_OF_FIT[c.fit], ratedBox: c.ratedBox === true,
   });
 }
 
@@ -803,7 +849,8 @@ export function sohUnitCases(n: number, seed: number, o: { step?: SoakedStepRang
   const stepRange = SOAKED_STEP_RANGES[o.step ?? 'mixed'];
   return U.map((u, i): SohUnitCase => {
     const out = (i + 1) % OUT_OF_BOX_EVERY === 0;
-    const rb = ratedBoxCase(i);
+    // The in-box-rating stratum, and (round 3) the out-of-box sub-stratum at the validated rating.
+    const rb = ratedBoxCase(i) || ratedOutCase(i);
     return {
       id: i + 1, stratum: out ? 'out-of-box' : 'in-box', cca: rb ? RATED_BOX.cca : Math.round(lerp(u[0], SPACE.cca)),
       ah: rb ? RATED_BOX.ah : Math.round(lerp(u[1], SPACE.ah)),

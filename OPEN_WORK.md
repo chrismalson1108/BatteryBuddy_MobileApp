@@ -234,9 +234,49 @@ the gauge and the methods panel show.
 
 All figures below are SYNTHETIC, MODEL-CONDITIONAL (B2.3's generator), never
 accuracy. Unless a line says otherwise they come from ONE gate-mode run of
-`__tests__/backtest/perturbation.test.ts` (6 hypercube scenarios plus one fixed
-out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
+`__tests__/backtest/perturbation.test.ts` (6 hypercube scenarios plus three
+fixed ones - an out-of-box scenario whose count anchors, and since review
+round 3 a warm quiet car at the validated rating with in-box (1003) and
+out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
 `PERTURB_REPORT=<file>` writes it).
+
+- **B5.1 (ledger) / Chris: C13 is NOT met at the validated rating (review
+  round 3).** Off 640 CCA / 50 Ah / flooded on 733a, every out-of-box figure
+  carries outside-validated-domain for its rating and so is Rough whatever
+  its physics: the capped-on-a-miss rule passed by construction there, and
+  the suite used to report it as passing. Out-of-box batteries put AT the
+  validated rating (half the unit layers' out-of-box cases, plus chain case
+  1009) get 128 figures above Rough, 12 of which miss the truth (pinned
+  exactly in `RATED_OUT_OF_BOX_GAP`): (a) rated-basis health at a true derate
+  of 0.55, outside the 0.35-0.50 the reference assumes - 8 of 8 Estimated
+  health figures miss, reading 16-25 points low (e.g. 42.0 [33.1-52.2]
+  against 59.5); 18 of the 43 unit cases there are at 0.55, and 7 of them
+  answer Estimated; (b) K = 5 mV/°C, above
+  the 0-4.3 box, at 22-32 °C: the resting-voltage reading clips at 100 % and
+  its band collapses onto it - 2 Good rest-charge figures (100 [99.3-100]
+  against 98.6) and 2 Estimated counts miss; of 3 Good figures only 1 holds
+  the truth. The same scenario with in-box physics (1003) has 41 figures
+  above Rough in the chain (with case 3), all covered. Possible remedies,
+  for Chris: cap rated-basis health at Rough until a battery's own baseline
+  exists (its derate is not known), and make a band clipped at 100 % not
+  narrow the tier (judge the tier on the unclipped half-width). Nothing was
+  loosened; the pin fails on a new miss, a changed tier or a removed one.
+- **B3.2 owner / Chris: plan B4.8 item 4 now FAILS on the phone count (review
+  round 3).** The warm quiet car at the validated rating (zeroed, four drives
+  a day) shows the count Estimated within 4 h of a stop: 18 figures with
+  in-box physics (1003), 50 with out-of-box (1009), all at 98.7-100 %, 67 of
+  68 holding the truth. Pinned exactly in `WITHIN_4H_GAP`. A scratch sweep
+  (not in the gate) also found the VOLTAGE tier Estimated within 4 h on a
+  camry at 22-28 °C with K 3-4.2 mV/°C, inside the box (1 figure in each of 3
+  of 4 runs; 0 at K 1.3). Decide: a 4 h cap on the
+  count and the voltage tier, or restate the plan's rule; then empty the pin.
+- **B5.3 / Chris: the plan's Good-or-better bar (>= 97 %) is not exercised.**
+  The gate's in-box figures include no Good or Confirmed one (unit layers
+  and chain; `REPORT.goodBar` prints the counts beside each bar). In box,
+  Good needs the reading clipped at 100 %: a scratch sweep at the validated
+  rating (camry / quiet, 22-28 °C, K 1.3-4.2 mV/°C) found 1 Good figure in 8
+  runs. The 97 % bar has never been judged; the only Good figures seen are
+  out-of-box (above: 1 of 3 covered).
 
 - **Chris (D1 applied, reversible by decision): health now sums its terms
   linearly.** At RSS health_pct held the truth in 85.9 % of 248 answered
@@ -260,9 +300,12 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
   quiet car.** Hypercube scenario 4 (918 CCA / 94 Ah flooded, -13.4 °C
   minimum, quiet car, zeroed with ITC, true SoH 74.5 %, in box): health 52.8 %
   [36.2-72.0] Rough misses the truth, the band reads "replace" and soh_replace
-  is raised. Its crank R25 reads +16.6 % (median) high. Across the 7 gate
-  scenarios crank R25 reads +2.1 % (median) on rested starts and +5.8 % on
-  restarts (p90 +17.7 %), +8.1 % below 0 °C, +7.9 % on the quiet car. Report
+  is raised. Its crank R25 reads +16.6 % (median) high. Across the 9 gate
+  scenarios (round 3) crank R25 reads +2.0 % (median) on rested starts and
+  +4.6 % on restarts (p90 +15.2 %), +8.1 % below 0 °C, +4.0 % on the quiet
+  car (round 2's 7 scenarios: +2.1 %, +5.8 %, p90 +17.7 %, +8.1 %, +7.9 %).
+  Case 1009 (out-of-box physics, derate 0.55, true SoH 80 %) also raises
+  soh_replace from an Estimated 60.4 % (the C13 gap above). Report
   only (no published band on one crank; B4.4 owns the alert replay).
 - **Integrator follow-up + Chris (charge path; B3.2 is merged and no batch-4
   package owns socEstimation.ts / socCharge.ts): the DQ 'ocv' purpose is not
@@ -279,13 +322,14 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
   test strict.
 - **B3.2 / Chris: plan B4.8 item 4 (no Charge of ANY tier above Rough within
   4 h of the engine stop) is now enforced on every kind, the phone count
-  included.** It passes (0 of 591 charge points within 4 h; 341 of them
-  counts). The count can reach Estimated near full charge (the anchor band's
+  included.** Round 2: it passed (0 of 591 charge points within 4 h; 341 of
+  them counts). Round 3: it fails on the warm validated-rating cases, pinned
+  (the bullet above; 755 points within 4 h, 505 of them counts). The count can reach Estimated near full charge (the anchor band's
   upper half clipped at 100 %): the 18 Estimated figures in the fault
   scenarios (640 / 50 flooded on 733a: 11 counts, 5 voltage, 2 rest charge)
   are all at 100 % and all hold the truth, but none is within 4 h of a stop.
-  If BACKTEST_FULL ever fails the strict check on a count, decide whether the
-  count needs the cap or the plan's rule is restated.
+  The gate now shows the count does reach Estimated within 4 h (above):
+  decide whether the count needs the cap or the plan's rule is restated.
 - **B3.2 / Chris (zero procedure): an unzeroed board never anchors the count
   in the cold.** At a 0 °C daily minimum 733a's offset fit reads -0.47 to
   -0.38 A; with the 40 mA row noise the parked current crosses the 0.5 A quiet
@@ -303,12 +347,21 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
   box carries outside-validated-domain (pinned), and since review round 2 so
   does every resting-voltage figure (rest charge, voltage tier, last rest,
   unit layer) whose own temperature is outside OCV_BOX's 16-60 °C, at the
-  validated rating too: 336 such figures in the gate, 89 at 640 / 50 /
-  flooded on 733a, all capped; widening OCV_BOX.tempC fails the check (part
-  8). **And where the generator has
+  validated rating too: 335 such figures in the gate (round 2: 336), 96 at
+  640 / 50 / flooded on 733a (round 2: 89), all capped; widening OCV_BOX.tempC fails the check (part
+  8). Since round 3 OFFSET_BOX is checked the same way in every scenario:
+  each count is tagged with the share of its window counted outside
+  19.8-60 °C or at an untrusted temperature (a lower bound on what
+  counterTerms computes), and every answered count above 25 % carries the
+  cap (261 of 1175 in the gate, in 11 scenarios). Clamping the window's
+  temperatures into the box before the 25 % rule fails the check on the
+  warm validated-rating cases (4 + 4 counts). On the cold fault scenario it
+  does not: those counts also inherit the cap from their cold anchor and
+  reading. **And where the generator has
   no power:** with every band halved, coverage stays 100 % for the voltage and
-  last-rest tiers and 89.8-91.1 % for the rest charge, resting-voltage unit and
-  parasitic figures (count 61.7 %, health 63.3 %). The 161 mV unresolved
+  last-rest tiers and 84.0-92.6 % for the parasitic, rest charge and
+  resting-voltage unit figures (count 71.3 %, health 63.3 %; pooled 99.5 % ->
+  80.5 %; round 3 numbers, which include the fixed cases 1003 and 1009). The 161 mV unresolved
   beyond-12 h term dominates the OCV bands, and the generator's beyond-12 h
   tail is milder than the worst real park (relax.ts caveat), so the suite
   cannot discriminate those bands.
@@ -325,8 +378,10 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
   0.11 points a day) sits far from the rest (0.73-0.96). (Counter batteries
   now run at 9 CCA per Ah, 315-990 CCA, inside the plan's space; round 1 ran
   them at 12 per Ah, up to 1320 CCA.) Run both at full size.
-- **B5.3 / integrator: gate runtime over the plan's 25 s.** The perturbation
-  file alone takes about 30-50 s (27 s on an idle machine in review round 1,
+- **B5.3 / integrator: gate runtime over the plan's 25 s.** Round 3 adds two
+  fixed 21-day chains (1003, 1009) and the offset-box mutation (about 6-8 s):
+  52 s alone on a loaded machine. The perturbation
+  file alone took about 30-50 s before that (27 s on an idle machine in review round 1,
   51 s with other jobs running; about 80 s inside the loaded full gate). The
   cost is the 7 21-day chain scenarios round 1 asked for (about 15-25 s:
   generation about 1.4 s and the chain about 2 s each), the 8-seed smart-alt,
@@ -358,7 +413,12 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
   row or recorded crank in the 8 h before the next start.
 - **B5.3: full-mode shards.** `PERTURB_SHARD=i/n` now shards the 512-case
   hypercube as well as the factorial (round 1 recomputed the whole hypercube
-  in every shard).
+  in every shard). Since round 3 the hypercube is sharded in whole blocks of
+  6 cases (`floor(k / 6) % n`), so every shard holds an out-of-box and an
+  in-box-rating case for any n up to 85; the three fixed scenarios run in
+  every shard. (Round 2's `k % n` left even shard counts with no out-of-box
+  chain case.) In full mode `WITHIN_4H_GAP` is expected to grow and fail
+  loudly; `RATED_OUT_OF_BOX_GAP` is the same in every mode.
 - **B4.7 (firmware) / B2.3 forward work, still open:** `vehicle.ts ADC_CLIP_A`
   is the 0.31-0.33 clip for every firmware label; once B4.7's pre-trigger clip
   (~1,175 A on 0.34.0+) exists, make it depend on the firmware and record it
