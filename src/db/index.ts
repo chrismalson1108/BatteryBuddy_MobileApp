@@ -898,6 +898,17 @@ export async function getWaveform(deviceId: string, seq: number): Promise<Wavefo
 /* ------------------------------ link events ---------------------------- */
 
 export type LinkEvent = 'down' | 'up';
+/**
+ * B4.6: the phone set the board's clock (store.ts, right after a successful
+ * SetTime; epoch_s = the phone time sent). Stored in link_events but NOT a
+ * link event: listLinkEvents, listAllLinkEvents and the cloud push
+ * (linkEventsForSync - the mirror's CHECK allows only 'up'/'down') leave it
+ * out, so the trip gaps, the Problems timeline and the push read exactly what
+ * they read before. listSetTimes is the one reader (lib/dq detectClock).
+ */
+export type SetTimeEvent = 'settime';
+/** The rows every link-event reader sees: never 'settime'. */
+const LINK_ONLY = "event IN ('up','down')";
 export interface LinkEventRow {
   epoch_s: number; event: LinkEvent; reason: string | null;
   /**
@@ -969,7 +980,7 @@ export function crashColumns(r: LastReset | null | undefined): Record<
  * STATUS on an 'up', which the alerts pass counts (countRecentBoots).
  */
 export async function recordLinkEvent(
-  deviceId: string, event: LinkEvent, reason: string | null = null, epochS = nowS(),
+  deviceId: string, event: LinkEvent | SetTimeEvent, reason: string | null = null, epochS = nowS(),
   extra?: { resetReason?: number | null; uptimeMs?: number | null; lastReset?: LastReset | null },
 ): Promise<void> {
   const c = crashColumns(extra?.lastReset);
@@ -1030,9 +1041,22 @@ export async function listLinkEvents(
 ): Promise<LinkEventRow[]> {
   return (await db()).getAllAsync<LinkEventRow>(
     `SELECT ${LINK_COLS} FROM link_events
-      WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC`,
+      WHERE device_id = ? AND epoch_s BETWEEN ? AND ? AND ${LINK_ONLY} ORDER BY epoch_s ASC`,
     [deviceId, sinceEpoch, untilEpoch]
   );
+}
+
+/**
+ * The phone's recorded time syncs ('settime' rows, B4.6) since `sinceEpoch`
+ * (phone clock), oldest first, shaped as lib/dq link events.
+ */
+export async function listSetTimes(deviceId: string, sinceEpoch: number):
+    Promise<{ epoch_s: number; event: SetTimeEvent; reset_reason: null; uptime_ms: null }[]> {
+  const rows = await (await db()).getAllAsync<{ epoch_s: number }>(
+    `SELECT epoch_s FROM link_events
+      WHERE device_id = ? AND event = 'settime' AND epoch_s >= ? ORDER BY epoch_s ASC`,
+    [deviceId, sinceEpoch]);
+  return rows.map((r) => ({ epoch_s: r.epoch_s, event: 'settime', reset_reason: null, uptime_ms: null }));
 }
 
 /* -------------------------------- samples ------------------------------ */
@@ -1117,6 +1141,14 @@ export async function latestSample(deviceId: string, sinceEpoch: number, untilEp
  * dead converter (the 98 zero-volt frames of 2026-09-25). Neither is a
  * measurement of the battery, so neither may set an hour's v_min - but both
  * are still pruned with their hour, still pushed, and still exported as logged.
+ *
+ * ⚠️ SO ARE INTERLEAVED ROWS (plan B4.6). A row under a live INTERLEAVED
+ * annotation may belong to a second log stream written with another clock
+ * (lib/dq detectInterleave); averaged into an hour it blends two moments'
+ * voltage, current and temperature. It is left out of the aggregate and kept
+ * in the table, pruned with its hour like any other. An annotation that
+ * arrives after its hour was rolled up does not rewrite that rollup: the
+ * larger aggregate wins on conflict, and nothing here shrinks a stored n.
  */
 export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise<void> {
   const d = await db();
@@ -1126,6 +1158,10 @@ export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise
      SELECT device_id, (epoch_s/3600)*3600, MIN(volts), MAX(volts), AVG(volts),
             MIN(amps), MAX(amps), AVG(amps), AVG(temp_c), AVG(soc), COUNT(*)
      FROM samples WHERE device_id = ? AND epoch_s < ? AND epoch_s >= ? AND volts >= ?
+       AND NOT EXISTS (SELECT 1 FROM data_annotations a
+                        WHERE a.device_id = samples.device_id AND a.kind = 'INTERLEAVED'
+                          AND a.retracted_at IS NULL AND a.from_s <= samples.epoch_s
+                          AND (a.to_s IS NULL OR a.to_s >= samples.epoch_s))
      GROUP BY device_id, (epoch_s/3600)
      ON CONFLICT(device_id,hour_s) DO UPDATE SET
        v_min = MIN(COALESCE(sample_rollups.v_min, excluded.v_min), COALESCE(excluded.v_min, sample_rollups.v_min)),
@@ -2216,7 +2252,7 @@ export async function linkEventsForSync(deviceId: string, sinceEpoch = 0, limit 
     Promise<(Omit<LinkEventRow, 'event'> & { device_id: string; event: string })[]> {
   return (await db()).getAllAsync(
     `SELECT device_id, ${LINK_COLS} FROM link_events
-      WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
+      WHERE device_id = ? AND epoch_s > ? AND ${LINK_ONLY} ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
 }
 
 export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {
@@ -2293,7 +2329,7 @@ export async function listAllLinkEvents(sinceEpoch: number, limit = 2000):
   Promise<(LinkEventRow & { device_id: string })[]> {
   return (await db()).getAllAsync<LinkEventRow & { device_id: string }>(
     `SELECT device_id, ${LINK_COLS} FROM link_events
-      WHERE epoch_s >= ? ORDER BY epoch_s DESC LIMIT ?`, [sinceEpoch, limit]);
+      WHERE epoch_s >= ? AND ${LINK_ONLY} ORDER BY epoch_s DESC LIMIT ?`, [sinceEpoch, limit]);
 }
 
 /**

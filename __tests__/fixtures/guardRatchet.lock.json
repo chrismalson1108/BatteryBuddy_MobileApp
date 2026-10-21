@@ -4036,6 +4036,75 @@
    "looserIs": "any-change",
    "why": "C35: a headline rule is chosen on the cranks before 2026-10-08T00:00Z and scored on those after. Moving the split after looking at the scores is choosing on the data that scores the rule.",
    "addedBy": "B2.2"
+  },
+  {
+   "id": "clock.shiftMinS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_SHIFT_MIN_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "B4.6: a clock shift is reported when the gap at a time sync exceeds the cadence by more than this (3 x the 10 s cadence; 733a's 10-18 fault was 261 s). Higher misses shifts, leaving rows on a wrong clock with nothing excluding them for 'time'.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.cadenceSteps",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CADENCE_STEPS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "B4.6 refusal: no clock-shift decision on fewer than 20 rows (the cadence is the mode of the 20 steps before the gap, all from the boot being judged). Lower decides on less evidence.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.guards",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_GUARDS",
+   "value": {
+    "SETTIME_SLACK_S": 5,
+    "SETTIME_PROXY_LAG_S": 25,
+    "CLOCK_SPAN_HOLE_S": 1200,
+    "CLOCK_BOOT_SAME_S": 10,
+    "CLOCK_BOOT_DRIFT_PPM": 50
+   },
+   "looserIs": "any-change",
+   "why": "B4.6: the gap rule's evidence guards (sync slack, the 'up'-as-sync allowance, the largest log hole a post-boot span may hold, how 'up' reports group into one boot). Either direction trades a missed shift for a false re-time of correct rows, so any change needs review against 733a's 16 boots and 7402's 6 (B4.6 build notes).",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.minRows",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_MIN_ROWS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "B4.6 refusal: the stream tracker makes no decision on fewer than 20 rows (input, or the two streams of one overlap - then both are marked). Lower lets it choose a stream on less evidence.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.tolerances",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_TOLERANCES",
+   "value": {
+    "TRACKER_CADENCE_TOL_S": 3,
+    "TRACKER_TEMP_TOL_C": 1.5,
+    "TRACKER_QUIET_V_TOL": 0.03,
+    "TRACKER_ACTIVE_S": 130,
+    "TRACKER_CONTINUES_S": 30,
+    "TRACKER_DROP_MARGIN_S": 5,
+    "SPIKE_PASS_TEMP_C": 2,
+    "SPIKE_PASS_V": 0.012
+   },
+   "looserIs": "any-change",
+   "why": "B4.6: the dataset tracker's constants, which reproduce its drop sets (733a 227 -> 229 with all 227 found; 7402 2,062 -> 2,068 with all found). The drop count is not monotonic in any of them (1 C / 20 mV drops 228 / 2,066 but misses 7 / 1 reference rows), so any change needs the drop-set comparison re-run.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "interleave.clusterGapS",
+   "module": "src/lib/dq/detectInterleave",
+   "export": "INTERLEAVE_CLUSTER_GAP_S",
+   "value": 900,
+   "looserIs": "lower",
+   "why": "B4.6: dropped rows this close together are one INTERLEAVED interval (the 50 seeds' clustering gap). Lower splits a window into narrower intervals and un-excludes the kept stream's rows between them.",
+   "addedBy": "B4.6"
   }
  ]
 }

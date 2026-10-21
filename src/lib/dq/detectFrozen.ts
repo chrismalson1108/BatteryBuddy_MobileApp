@@ -31,7 +31,9 @@
  *
  * Pure (lib/dq/types.ts): rows in, candidates out.
  */
-import { FROZEN_PARKED_RUN_S, SAME_TEMP_C, frozenRuns, judgedRows, type TempRow } from '../../domain/frozenTemp';
+import {
+  FROZEN_PARKED_RUN_S, SAME_TEMP_C, frozenRunsSkippingInterleaved, judgedRows, withoutInterleaved, type TempRow,
+} from '../../domain/frozenTemp';
 import type { DetectorInput, DqCandidate } from './types';
 
 /**
@@ -57,7 +59,9 @@ export const DETECT_FROZEN_VERSION = 1;
 export function detectFrozen(input: DetectorInput): DqCandidate[] {
   const rows: TempRow[] = input.samples.map((s) => ({ epoch_s: s.epoch_s, temp_c: s.temp_c, volts: s.volts }));
   const out: DqCandidate[] = [];
-  for (const r of frozenRuns(rows)) {
+  // B4.6: INTERLEAVED rows skipped, as a union with the runs over every row,
+  // so a second stream can neither break a freeze nor be needed to make one.
+  for (const r of frozenRunsSkippingInterleaved(rows, input.annotations, input.deviceId)) {
     // A run wholly before the judged window was judged by an earlier run.
     if (!r.open && r.toS < input.fromS) continue;
     out.push({
@@ -86,6 +90,11 @@ function closingCandidates(input: DetectorInput, rows: readonly TempRow[]): DqCa
     && a.device_id === input.deviceId);
   const xs = judgedRows(rows)
     .filter((r) => !invalid.some((a) => a.from_s <= r.epoch_s && (a.to_s == null || a.to_s >= r.epoch_s)));
+  // B4.6: a second stream's rows (INTERLEAVED) say nothing about recovery
+  // either. Skipping rows can make two moved rows adjacent, so the close must
+  // hold on BOTH views and is taken at the later of the two: strictly fewer,
+  // later closes than before, never an earlier one.
+  const xsSkip = withoutInterleaved(xs, input.annotations, input.deviceId);
   const out: DqCandidate[] = [];
   for (const a of input.annotations) {
     if (a.kind !== 'TEMP_FROZEN' || a.source !== 'detector' || a.retracted_at != null || a.to_s != null) continue;
@@ -94,12 +103,10 @@ function closingCandidates(input: DetectorInput, rows: readonly TempRow[]): DqCa
     if (!after.length) continue;
     const p = a.params?.temp_c;
     const value = typeof p === 'number' && Number.isFinite(p) ? p : after[0].temp_c!;
-    const off = (k: number) => Math.abs(after[k].temp_c! - value) > SAME_TEMP_C;
-    let moved = -1;
-    for (let k = 0; k < after.length - 1; k++) if (off(k) && off(k + 1)) { moved = k; break; }
-    if (moved < 0) continue;
-    const lastSame = moved > 0 ? after[moved - 1].epoch_s : null;
-    const closeAt = Math.max(a.from_s, lastSame ?? after[moved].epoch_s - 1);
+    const closeAll = closeAtOf(after, a.from_s, value);
+    const closeSkip = xsSkip === xs ? closeAll : closeAtOf(xsSkip.filter((r) => r.epoch_s >= a.from_s), a.from_s, value);
+    if (closeAll == null || closeSkip == null) continue;
+    const closeAt = Math.max(closeAll, closeSkip);
     out.push({
       kind: 'TEMP_FROZEN', from_s: a.from_s, to_s: closeAt,
       params: { temp_c: value },
@@ -107,4 +114,19 @@ function closingCandidates(input: DetectorInput, rows: readonly TempRow[]): DqCa
     });
   }
   return out;
+}
+
+/**
+ * Where a stored open TEMP_FROZEN row starting at `fromS` closes on the judged
+ * rows `after` (ascending, at or after fromS): the last row still at `value`
+ * before the first PAIR of moved rows (or the first moved row - 1), never
+ * before fromS; null while no two rows in a row have moved.
+ */
+function closeAtOf(after: readonly TempRow[], fromS: number, value: number): number | null {
+  const off = (k: number) => Math.abs(after[k].temp_c! - value) > SAME_TEMP_C;
+  let moved = -1;
+  for (let k = 0; k < after.length - 1; k++) if (off(k) && off(k + 1)) { moved = k; break; }
+  if (moved < 0) return null;
+  const lastSame = moved > 0 ? after[moved - 1].epoch_s : null;
+  return Math.max(fromS, lastSame ?? after[moved].epoch_s - 1);
 }

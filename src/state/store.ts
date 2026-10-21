@@ -1708,6 +1708,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     throw e;
   }
   if (gone()) return;
+  // ⚠️ B4.6: RECORD THE SYNC. Whatever clock the board ran on before this line
+  // ends here, so the moment is the evidence lib/dq detectClock needs to place
+  // a clock that ran wrong since a reboot (733a, 10-18: 261 s behind for 13.5 h,
+  // found only by the gap the sync left in the log). Phone time; a 'settime'
+  // row is kept out of every link-event reader and the cloud push (db
+  // listSetTimes). Best-effort: a lost breadcrumb must not fail the connect.
+  void DB.recordLinkEvent(info.deviceId, 'settime', null, Math.floor(Date.now() / 1000))
+    .catch(() => { /* detectClock falls back to the 'up' row of this connect */ });
 
   /* ---- make sure the board knows what battery it is on ------------------ *
    * ⚠️ THE RATING WAS ONLY EVER PUSHED AT COMMISSIONING, AND ONLY IF THE

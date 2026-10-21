@@ -341,3 +341,68 @@ export function markRowValidity<T extends TempRow>(
     tempValid: ocvTempValid({ tempC: r.temp_c, atS: r.epoch_s, runs, annotations: anns, deviceId }).valid,
   }));
 }
+
+/* ------------------------------------------------------------------ *
+ * B4.6 INGEST-CLOCK: the freeze detector skips INTERLEAVED rows
+ * ------------------------------------------------------------------ */
+
+/**
+ * The live INTERLEAVED annotations (any source) of `deviceId` - every device
+ * when none is named - as [from, to] board-epoch spans.
+ */
+function interleavedSpans(anns: readonly DqAnnotation[] | null | undefined, deviceId?: string): [number, number][] {
+  return (anns ?? []).filter((a) => a.kind === 'INTERLEAVED' && a.retracted_at == null
+    && (deviceId == null || a.device_id === deviceId))
+    .map((a) => [a.from_s, a.to_s == null ? Infinity : a.to_s]);
+}
+
+/**
+ * `rows` without the rows a live INTERLEAVED annotation covers: rows that may
+ * belong to a second log stream, written over time already logged with
+ * another clock (lib/dq detectInterleave). Rows are never edited; this is a
+ * filtered copy (the same array when nothing is covered).
+ */
+export function withoutInterleaved<T extends TempRow>(
+  rows: readonly T[], anns: readonly DqAnnotation[] | null | undefined, deviceId?: string,
+): readonly T[] {
+  const spans = interleavedSpans(anns, deviceId);
+  if (!spans.length) return rows;
+  return rows.filter((r) => !spans.some(([lo, hi]) => lo <= r.epoch_s && r.epoch_s <= hi));
+}
+
+/**
+ * frozenRuns, with INTERLEAVED rows skipped (plan B4.6: "the freeze detector
+ * skips INTERLEAVED rows").
+ *
+ * ⚠️ STRICTLY ADDITIVE: IT CAN ONLY REFUSE MORE, NEVER LESS. A second stream's
+ * rows at another temperature break a frozen run, and two of them in a row
+ * close it (extendRun), so skipping them can only join or extend runs; but a
+ * second stream's rows could also be what carries a run past its threshold,
+ * and skipping those would shorten it. So this returns the UNION of
+ * frozenRuns(rows) and frozenRuns(rows without the interleaved rows):
+ * overlapping runs merge into one interval [earliest from, latest to], open if
+ * either is, rule 'engine' if either qualified under it, the earliest run's
+ * temperature. Every run frozenRuns(rows) returns is covered by a returned
+ * interval. With no INTERLEAVED annotation the result is frozenRuns(rows).
+ */
+export function frozenRunsSkippingInterleaved(
+  rows: readonly TempRow[], anns: readonly DqAnnotation[] | null | undefined, deviceId?: string,
+): FrozenInterval[] {
+  const all = frozenRuns(rows);
+  const kept = withoutInterleaved(rows, anns, deviceId);
+  if (kept === rows || kept.length === rows.length) return all;
+  const runs = [...all, ...frozenRuns(kept)].sort((a, b) => a.fromS - b.fromS || (a.open ? 1 : 0) - (b.open ? 1 : 0));
+  const out: FrozenInterval[] = [];
+  for (const r of runs) {
+    const last = out[out.length - 1];
+    if (last && (last.open || r.fromS <= last.toS)) {
+      last.open = last.open || r.open;
+      last.toS = Math.max(last.toS, r.toS);
+      last.engineS = Math.max(last.engineS, r.engineS);
+      if (r.rule === 'engine') last.rule = 'engine';
+      continue;
+    }
+    out.push({ ...r });
+  }
+  return out;
+}
