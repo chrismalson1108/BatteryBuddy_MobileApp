@@ -21,10 +21,11 @@ import type { ParkedDraw } from '../src/domain/parasitic';
 import {
   GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail, crankTempVoid,
   gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText, parkedCard,
-  ratedBasisCaption, reanchorEpochs, restCard, restInputsFromS, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  historyCountAnchors, ratedBasisCaption, reanchorEpochs, restCard, restInputsFromS, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, topUnlocks, UNTIERED_PROVISIONAL_TEXT, untieredProvisionalLine, wearCard,
 } from '../src/domain/vehicleView';
 import { buildRests, latestBest, mainReading65 } from '../src/domain/restReadings';
+import { socHistory, socHistoryHours, type SocAnchor } from '../src/domain/history';
 import { restVoltageMethods } from '../src/domain/methodsRest';
 import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from '../src/domain/sohEstimation';
 import { healthColor, healthLabel, lightTheme as t } from '../src/ui/theme';
@@ -348,6 +349,68 @@ describe('re-anchor marks (OCV-6 / SOC-6): only re-anchors that happened', () =>
       .toEqual([T0 - 86400, T0]);
     // Control: with no 0.34 read at all, every unconfirmed reading counts, as before.
     expect(reanchorEpochs([{ epoch_s: T0 - 86400 }, { epoch_s: T0 + 86400 }], [older, unread])).toEqual([T0 - 86400, T0 + 86400]);
+  });
+});
+
+describe('B4.1 x B4.2 integration: historyCountAnchors holds socAnchorsFrom to the re-anchor rules, as breaks', () => {
+  // SYNTHETIC. socHistory bands each hour from the count's last re-anchor; an anchor kept with its reading starts
+  // a band from that reading, a break (no reading) carries none until the next re-anchor.
+  const H = 3600;
+  const anc = (epochS: number, extra: Partial<SocAnchor> = {}): SocAnchor => ({
+    epochS, kind: 'rested12h', volts: 12.62, tempC: 20, tempValid: true, parkedS: 13 * H, voltsCalibrated: false, source: 'reading', ...extra,
+  });
+  const ann = (kind: string, from_s: number, to_s: number | null, extra: Record<string, unknown> = {}) => ({
+    id: `d:${kind}:${from_s}`, device_id: 'd', kind, from_s, to_s, source: 'owner', detector: null, detector_version: null,
+    params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0, ...extra,
+  }) as any;
+  it('both agree: the anchor is kept as it is', () => {
+    const a = [anc(T0), anc(T0 + 86400)];
+    expect(historyCountAnchors(a, [T0, T0 + 86400])).toEqual(a);
+  });
+  it('a reading reanchorEpochs does not count is kept as a break (no reading), never dropped', () => {
+    const out = historyCountAnchors([anc(T0), anc(T0 + 86400)], [T0]);
+    expect(out.map((x) => x.epochS)).toEqual([T0, T0 + 86400]);
+    expect(out[0]).toEqual(anc(T0));
+    expect(out[1]).toMatchObject({ epochS: T0 + 86400, volts: null, tempC: null, tempValid: null, source: 'byte' });
+  });
+  it('an ocv-excluding window over the rest behind the anchor breaks it; retracted, another device or another purpose does not', () => {
+    const a = [anc(T0 + 86400)];
+    const ok = [T0 + 86400];
+    // Over the rest (13 h behind the reading), not over the reading's instant.
+    expect(historyCountAnchors(a, ok, { annotations: [ann('MULTISTREAM_WINDOW', T0 + 80000, T0 + 81000)], deviceId: 'd' })[0].volts).toBeNull();
+    expect(historyCountAnchors(a, ok, { annotations: [ann('CLOCK_UNRELIABLE', T0 + 86000, null)], deviceId: 'd' })[0].volts).toBeNull();
+    // Controls.
+    expect(historyCountAnchors(a, ok, { annotations: [ann('MULTISTREAM_WINDOW', T0 + 80000, T0 + 81000, { retracted_at: 1 })], deviceId: 'd' })[0].volts).toBe(12.62);
+    expect(historyCountAnchors(a, ok, { annotations: [{ ...ann('MULTISTREAM_WINDOW', T0 + 80000, T0 + 81000), device_id: 'e' }], deviceId: 'd' })[0].volts).toBe(12.62);
+    expect(historyCountAnchors(a, ok, { annotations: [ann('GROUND_TEST', T0 + 80000, T0 + 81000)], deviceId: 'd' })[0].volts).toBe(12.62);
+    // Before the rest began: not over it.
+    expect(historyCountAnchors(a, ok, { annotations: [ann('MULTISTREAM_WINDOW', T0, T0 + 1000)], deviceId: 'd' })[0].volts).toBe(12.62);
+    // No device id: nothing can be matched, nothing is broken by a window (the era rule still applies).
+    expect(historyCountAnchors(a, ok, { annotations: [ann('MULTISTREAM_WINDOW', T0 + 80000, T0 + 81000)] })[0].volts).toBe(12.62);
+  });
+  it('an anchor that already has no reading passes through untouched', () => {
+    const p = anc(T0, { volts: null, tempC: null, tempValid: null, source: 'byte' });
+    expect(historyCountAnchors([p], [])).toEqual([p]);
+  });
+  it('through socHistory a break only ever removes a band: the hours after it carry none, under "anchor-no-reading"', () => {
+    const base = T0 - (T0 % H);
+    const rows = [];
+    for (let t = base; t <= base + 6 * H; t += 60) rows.push({ epoch_s: t, volts: 12.6, amps: -0.05, temp_c: 20, tempValid: true });
+    const hours = socHistoryHours(rows);
+    const raw = [1, 2, 3, 4, 5].map((k) => ({ hour_s: base + k * H, soc: 0.9 }));
+    const run = (countAnchors: SocAnchor[]) => socHistory({
+      raw, rollups: [], anchors: [], chemistry: Chemistry.Flooded, sinceS: 0, hours, countAnchors, ratedAh: 60, zeroed: 0, deviceId: 'd',
+    });
+    const kept = run(historyCountAnchors([anc(base + 60)], [base + 60]));
+    const broken = run(historyCountAnchors([anc(base + 60)], []));
+    expect(kept.counted.filter((p) => p.lo != null).length).toBeGreaterThan(0);
+    expect(broken.counted.filter((p) => p.lo != null).length).toBe(0);
+    expect(broken.anchorNoReading).toBe(raw.length);
+    // Never narrower anywhere: every hour broken has no band where kept had one or none.
+    for (const [i, p] of broken.counted.entries()) expect(p.lo == null || (kept.counted[i].lo != null && p.lo <= kept.counted[i].lo!)).toBe(true);
+    // And the break does not count as a re-anchor this phone knows of: the caption's longest stretch is not shortened.
+    expect(run(historyCountAnchors([anc(base + 60), anc(base + 3 * H)], [base + 60])).longestUnanchoredH)
+      .toBe(run([anc(base + 60)]).longestUnanchoredH);
   });
 });
 

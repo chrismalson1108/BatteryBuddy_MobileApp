@@ -13,11 +13,37 @@ import { loadFixture } from '../test-support/backtest/load';
 import { headlineEntries, replaySohAtEachCrank } from '../test-support/backtest/replay';
 import { measurementRefusal, restedAnchorBefore } from '../src/domain/estimation';
 import {
-  HEALTH_STALE_AFTER_S, ccaRangeText, gaugeView, headlineSubset, healthTempCaption, healthTermLines, reanchorEpochs,
+  HEALTH_STALE_AFTER_S, ccaRangeText, gaugeView, headlineSubset, healthTempCaption, healthTermLines, historyCountAnchors, reanchorEpochs,
   rinJumpCard, staleHealthLine,
 } from '../src/domain/vehicleView';
 import { CFlag } from '../src/device/contract';
 import { healthLabel } from '../src/ui/theme';
+import { socAnchorsFrom } from '../src/domain/history';
+import type { DqAnnotation } from '../src/domain/dataQuality';
+import type { Fixture } from '../test-support/backtest/types';
+
+/**
+ * B4.1 x B4.2 integration: the history chart's re-anchors as the vehicle screen builds them - socAnchorsFrom over
+ * the board's reads and published readings (grouped as DB.listBoardOcv groups them), held by historyCountAnchors
+ * to reanchorEpochs and to the fixture's 'ocv'-excluding annotations. Counts only (in-sample regression pins).
+ */
+function historyAnchorCounts(fx: Fixture): { readings: number; fromSocAnchors: number; banding: number; breaks: number } {
+  const seen = new Map<string, { epoch_s: number; method: number | null; volts: number; temp_c: number | null; rested_s: number }>();
+  for (const r of fx.estimator) {
+    if (r.last_ocv_epoch == null || r.last_ocv_epoch <= 0 || r.last_ocv_volts == null) continue;
+    const k = `${r.last_ocv_epoch}:${r.ocv_method}`;
+    if (!seen.has(k)) seen.set(k, { epoch_s: r.last_ocv_epoch, method: r.ocv_method, volts: r.last_ocv_volts, temp_c: r.last_ocv_temp_c, rested_s: r.last_ocv_rested_s ?? 0 });
+  }
+  const readings = [...seen.values()];
+  const anns: DqAnnotation[] = fx.annotations.map((a, i) => ({
+    id: `fx:${i}`, device_id: fx.header.device, kind: a.kind, from_s: a.from_s, to_s: a.to_s, source: 'detector', detector: null,
+    detector_version: null, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
+  }) as DqAnnotation);
+  const from = socAnchorsFrom({ reads: fx.estimator, readings, tempInvalidAt: () => false });
+  const held = historyCountAnchors(from, reanchorEpochs(readings, fx.estimator), { annotations: anns, deviceId: fx.header.device });
+  const banding = held.filter((x) => x.volts != null).length;
+  return { readings: new Set(readings.map((r) => r.epoch_s)).size, fromSocAnchors: from.filter((x) => x.volts != null).length, banding, breaks: held.length - banding };
+}
 
 const F733 = '441d644f733a_20260929_20261020';
 const F7402 = '441d644f7402_20260925_20261002';
@@ -100,6 +126,12 @@ maybe('733a: the health surfaces after the newest crank (IN-SAMPLE REGRESSION PI
     const readings = [...new Set(fx.estimator.map((r) => r.last_ocv_epoch).filter((e): e is number => e != null && e > 0))].map((e) => ({ epoch_s: e }));
     expect([readings.length, reanchorEpochs(readings, fx.estimator).length]).toEqual([12, 12]);
   });
+
+  it('B4.1 x B4.2 integration: the history chart\'s count anchors (socAnchorsFrom held by historyCountAnchors)', () => {
+    // In-sample: every one of the 12 readings is pre-0.34 and outside every 'ocv'-excluding window, so the
+    // stricter hold changes nothing on 733a - all 12 stay banding anchors.
+    expect(historyAnchorCounts(fx)).toEqual({ readings: 12, fromSocAnchors: 12, banding: 12, breaks: 0 });
+  });
 });
 
 maybe('7402 (Falcon): cross-board refusal (IN-SAMPLE REGRESSION PINS, never accuracy)', () => {
@@ -115,5 +147,11 @@ maybe('7402 (Falcon): cross-board refusal (IN-SAMPLE REGRESSION PINS, never accu
   it('re-anchor marks unchanged (6 of 6, pre-0.34)', () => {
     const readings = [...new Set(fx.estimator.map((r) => r.last_ocv_epoch).filter((e): e is number => e != null && e > 0))].map((e) => ({ epoch_s: e }));
     expect([readings.length, reanchorEpochs(readings, fx.estimator).length]).toEqual([6, 6]);
+  });
+
+  it('B4.1 x B4.2 integration: the history chart\'s count anchors (socAnchorsFrom held by historyCountAnchors)', () => {
+    // In-sample, cross-board refusal: every Falcon reading lies under CLOCK_UNRELIABLE (plan B1.2), which
+    // excludes 'ocv', so every one of its 6 readings is held as a break and the history bands nothing from them.
+    expect(historyAnchorCounts(fx)).toEqual({ readings: 6, fromSocAnchors: 6, banding: 0, breaks: 6 });
   });
 });

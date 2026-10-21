@@ -12,9 +12,9 @@ import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor,
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
-import type { DqAnnotation } from '../../domain/dataQuality';
+import { excludedAt, type DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, displaySoh, internalResistance, notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { chargeFigure, displaySoh, internalResistance, notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
 import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
 import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
@@ -31,10 +31,17 @@ import { OCV_ROUGH_FROM_S, observedSettling, qualifiedReading, settlingSampleOf,
 import { projectionsForRests } from '../../domain/ocvProjection';
 import { buildRests, clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { ocvEma, restEma } from '../../domain/ocvEma';
-import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
+import {
+  rebootSpansFrom, socAnchorsFrom, sohHistory, socHistory, socHistoryCaption, socHistoryHours, sohHistoryCaption, sohTempGaps,
+  type SocAnchorRead, type SocHour,
+} from '../../domain/history';
+import { deviceTimeline } from '../../state/fleetHealth';
+import { offsetCalFrom } from '../../lib/tripParkData';
+import type { TripCal } from '../../domain/tripBands';
+import { findGroup } from '../../domain/batteryCatalog';
 import {
   ccaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  historyCountAnchors, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -85,9 +92,17 @@ export default function VehicleScreen() {
   const [trend, setTrend] = useState<TrendPoint[]>([]);
   // The two history charts (history.ts): every crank on this battery, and the
   // board's logged charge per hour over the same 30 days as the voltage trend.
-  const [historyCranks, setHistoryCranks] = useState<CrankEvent[]>([]);
+  // B4.2 hand-off (integration round): every crank MARKED as fleetHealth marks the headline's (data quality,
+  // pre-crank temperature, rest class, capture revision), so the health line ends on the headline.
+  const [historyCranks, setHistoryCranks] = useState<GradedCrank[]>([]);
   const [hourlySoc, setHourlySoc] = useState<{ hour_s: number; soc: number }[]>([]);
-  const [socRollups, setSocRollups] = useState<{ hour_s: number; soc_avg: number | null }[]>([]);
+  const [socRollups, setSocRollups] = useState<DB.RollupRow[]>([]);
+  // The count's band inputs (history.ts, B4.2 hand-off): the log summarised per hour with each row's temperature
+  // verdict and 'charge' exclusion (null until read, or when the read failed: no band, the refusing side), the
+  // board's calibration with when each part took effect, and the re-anchors with their readings.
+  const [socHours, setSocHours] = useState<SocHour[] | null>(null);
+  const [historyCal, setHistoryCal] = useState<TripCal | null>(null);
+  const [historyTempInvalidAt, setHistoryTempInvalidAt] = useState<((epochS: number, tempC: number | null) => boolean) | null>(null);
   const [historyAnchorRows, setHistoryAnchorRows] = useState<RestedAnchor[]>([]);
   const [ocv, setOcv] = useState<DB.OcvRow[]>([]);
   const [batteryStartS, setBatteryStartS] = useState<number | null>(null);
@@ -103,7 +118,7 @@ export default function VehicleScreen() {
   const [annotations, setAnnotations] = useState<DqAnnotation[]>([]);
   const [latestCal, setLatestCal] = useState<DB.DeviceCalibrationRow | null>(null);
   const [parkRows, setParkRows] = useState<ParkTempRow[] | null>(null);
-  const [estReads, setEstReads] = useState<ReanchorRead[]>([]);
+  const [estReads, setEstReads] = useState<(ReanchorRead & SocAnchorRead & { reboots: number | null })[]>([]);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -153,10 +168,11 @@ export default function VehicleScreen() {
     const est = await DB.latestEstimatorState(deviceId);
     const annRows = await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]);
     const calRow = await DB.latestDeviceCalibration(deviceId).catch(() => null);
-    let readRowsEst: ReanchorRead[] = [];
+    let readRowsEst: (ReanchorRead & SocAnchorRead & { reboots: number | null })[] = [];
     try {
       readRowsEst = (await DB.listEstimatorState(deviceId, 0, 100_000)).map((r) => ({
         read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
+        last_ocv_volts: r.last_ocv_volts, last_ocv_temp_c: r.last_ocv_temp_c, last_ocv_rested_s: r.last_ocv_rested_s, reboots: r.reboots,
       }));
     } catch { readRowsEst = []; }
     // The park the newest read describes, on the log's clock, when it is still open (a closed read's park
@@ -220,15 +236,49 @@ export default function VehicleScreen() {
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
     setSocRollups(rollups);
     setHourlySoc(await DB.listHourlySoc(deviceId, since));
+    // ⚠️ THE COUNT'S BAND NEEDS THE LOG ITSELF (history.socHistoryHours; B4.2 hand-off). Each row carries the
+    // B1.6 verdict on its temperature (only a positive verdict is a measurement: an unreachable verdict refuses
+    // every row) and whether a live annotation excludes it for 'charge'. Any failure leaves no summary, so no
+    // hour is banded - never a band built on rows nobody judged.
+    let histCal: TripCal | null = null;
+    try { histCal = offsetCalFrom(await DB.listDeviceCalibration(deviceId), deviceId).cal; } catch { histCal = null; }
+    let hoursSummary: SocHour[] | null = null;
+    let histInvalid: (epochS: number, tempC: number | null) => boolean = () => true;
+    try {
+      const histLog = await DB.listSamples(deviceId, since);
+      const judge = await tempInvalidAtFor(deviceId, histLog);
+      histInvalid = (e, tc) => {
+        if (tc == null || !Number.isFinite(tc)) return true;
+        try { return judge(e, tc); } catch { return true; }
+      };
+      hoursSummary = socHistoryHours(histLog.map((r) => ({
+        epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: r.temp_c,
+        tempValid: !histInvalid(r.epoch_s, r.temp_c), excluded: excludedAt(annRows, deviceId, r.epoch_s, 'charge'),
+      })), rollups, { shuntMicroOhm: histCal?.shuntMicroOhm ?? null });
+    } catch { hoursSummary = null; histInvalid = () => true; }
     // ⚠️ EVERY CRANK ON THIS BATTERY, AND ANCHORS FOR ALL OF THEM. A count
     // cap cut the oldest points - the near-new end wear is judged against -
     // and the store's anchors only cover its newest 40 cranks (historyAnchors).
     const all = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_CRANK_LIMIT, summary?.battery?.id ?? null));
+    // B4.2 hand-off: marked exactly as fleetHealth marks the headline's cranks - the firmware timeline (capture
+    // revision, so the line breaks where the capture changed) and EVERY crank record of the device (the rest
+    // verdict). A failed read marks nothing beyond the frozen-temperature mark (strict either way).
+    let allMarked: GradedCrank[] = all;
+    try {
+      const timeline = await deviceTimeline(deviceId, loadNowS);
+      const deviceCranks = (await DB.listCranks(deviceId, HISTORY_CRANK_LIMIT)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+      allMarked = await markCrankContext(deviceId, all, { timeline, deviceCranks });
+    } catch { allMarked = all; }
     // Readings taken at a stuck temperature are marked too: the charge dots
     // must not be corrected with it (the 10-19 12-hour row on 733a).
-    setHistoryAnchorRows(await markFrozenAnchors(deviceId, await historyAnchors(deviceId, all,
-      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS)));
-    setHistoryCranks(all);
+    const anchorRows = await markFrozenAnchors(deviceId, await historyAnchors(deviceId, all,
+      (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry, startS));
+    // One synchronous block (the B1.6 round 2 rule): the band's inputs land together.
+    setSocHours(hoursSummary);
+    setHistoryCal(histCal);
+    setHistoryTempInvalidAt(() => histInvalid);
+    setHistoryAnchorRows(anchorRows);
+    setHistoryCranks(allMarked);
   }, [deviceId, summary?.battery?.id]);
 
   // ⚠️ RELOAD WHEN THE STORE CHANGES, NOT ONLY ON MOUNT. `load` only changes
@@ -334,11 +384,25 @@ export default function VehicleScreen() {
   const hbChem = (hb?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const hbBaseline = hb?.baseline_resistance ?? null;
   const hbInstalled = hb?.installed_at ?? null;
-  const sohSeries = useMemo(() => (hbId ? sohHistory({
-    cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
-    baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: historyAnchorRows,
-  }) : []), [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows]);
   const hbAh = hb?.rated_ah ?? null;
+  const hbCcaSource = hb?.rated_cca_source ?? null;
+  const hbGroup = hb?.group_size ?? null;
+  const hbStandard = hb?.rating_standard ?? null;
+  // ⚠️ THE SAME SohInput FIELDS AS fleetHealth's computeSoh (B4.2 hand-off): the rating's source, its group's
+  // CCA range, the capacity, the device and the rating standard - and B4.4's legacyAssumedRatedCca (the alert
+  // input only; it moves no point or band). Without them a history point would not be the headline's figure.
+  const sohSeries = useMemo(() => {
+    if (!hbId) return [];
+    const group = hbGroup ? findGroup(hbGroup) : null;
+    return sohHistory({
+      cranks: historyCranks, ratedCca: hbCca, chemistry: hbChem,
+      baselineResistance: hbBaseline, installedAt: hbInstalled, restedOcv: historyAnchorRows,
+      ratedCcaSource: hbCcaSource, groupRange: group ? { ccaMin: group.ccaMin, ccaMax: group.ccaMax } : null,
+      ratedAh: hbAh, deviceId, ratingStandard: hbStandard, legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
+    });
+  }, [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows, hbCcaSource, hbGroup, hbAh, deviceId, hbStandard]);
+  // The stretches where starts were refused because the temperature was not a measurement (caption marks them).
+  const sohGaps = useMemo(() => sohTempGaps(historyCranks, hbChem, historyAnchorRows), [historyCranks, hbChem, historyAnchorRows]);
   // ⚠️ ONE ZERO FLAG FOR EVERY CURRENT FIGURE ON THIS SCREEN (B4.1 review round 3): the charge inputs, then
   // the newest Config snapshot, then the devices row (which can lag it) - the order the live card and the
   // parked card use (offsetCal below). The history band took devices.zeroed alone, so a stale
@@ -349,11 +413,26 @@ export default function VehicleScreen() {
   // published reading re-anchors (main.cpp setSoc on an OCV-method change); from 0.34.0 the decoded anchor
   // byte decides, and a reading whose read carried OCV_UNANCHORED never counts (vehicleView.reanchorEpochs).
   const reanchorsS = useMemo(() => reanchorEpochs(boardOcv, estReads), [boardOcv, estReads]);
+  // B4.2 hand-off: the re-anchors WITH the reading each was anchored on (socAnchorsFrom), so a band can start
+  // from that reading's own band, held to reanchorEpochs' era rules and the 'ocv' exclusions as breaks
+  // (vehicleView.historyCountAnchors). The temperature verdict is the history log's, fail-closed.
+  const historyCalV = summary?.chargeInputs?.cal ?? null;
+  const hbFirmware = summary?.device?.firmware ?? null;
+  const countAnchors = useMemo(() => {
+    const invalid = historyTempInvalidAt ?? (() => true);
+    return historyCountAnchors(socAnchorsFrom({
+      reads: estReads, readings: boardOcv, firmware: hbFirmware, tempInvalidAt: invalid,
+      voltsCalibratedAt: (e) => voltsCalibratedAt(historyCalV, e),
+    }), reanchorsS, { annotations, deviceId });
+  }, [estReads, boardOcv, hbFirmware, historyTempInvalidAt, historyCalV, reanchorsS, annotations, deviceId]);
+  const rebootSpans = useMemo(() => rebootSpansFrom(estReads), [estReads]);
   const socSeries = useMemo(() => socHistory({
     raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
     sinceS: Math.floor(Date.now() / 1000) - 30 * 86400,
-    reanchorsS, ratedAh: hbAh, zeroed: zeroedFlag,
-  }), [hourlySoc, socRollups, historyAnchorRows, hbChem, reanchorsS, hbAh, zeroedFlag]);
+    countAnchors, ...(socHours ? { hours: socHours } : {}), rebootSpans,
+    ratedAh: hbAh, ratedCca: hbCca, zeroed: zeroedFlag, cal: historyCal, deviceId,
+    voltsCalibratedAt: (e) => voltsCalibratedAt(historyCalV, e), annotations,
+  }), [hourlySoc, socRollups, historyAnchorRows, hbChem, countAnchors, socHours, rebootSpans, hbAh, hbCca, zeroedFlag, historyCal, deviceId, historyCalV, annotations]);
   const frozenLeftOut = useMemo(() => historyCranks.filter((c) => c.tempFrozen).length, [historyCranks]);
 
   if (!summary) {
@@ -1332,11 +1411,11 @@ export default function VehicleScreen() {
                 </Row>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: t.text }} />
-                  <Caption>resting 12 h+</Caption>
+                  <Caption>resting reading, Good or better</Caption>
                 </Row>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                  <Caption>resting 4-12 h (reads high)</Caption>
+                  <Caption>resting reading, Estimated or Rough</Caption>
                 </Row>
               </Row>
               <Caption style={{ marginTop: space.sm }}>
@@ -1350,19 +1429,27 @@ export default function VehicleScreen() {
             <SectionHeader title="State of health over time" />
             <Card>
               <TrendChart
-                data={sohSeries.map((p) => ({ t: p.t, v: p.soh * 100 }))}
+                data={sohSeries.map((p) => ({
+                  t: p.t, v: p.soh * 100,
+                  // B4.2 hand-off: the full interval (rated basis, temperature curve) as the lighter ribbon, the
+                  // median's own precision - what the band is judged on - as the darker one, and the line broken
+                  // where the capture segment changes. The caption describes exactly these.
+                  ...(p.lo != null && p.hi != null ? { lo: p.lo * 100, hi: p.hi * 100 } : {}),
+                  ...(p.precisionLo != null && p.precisionHi != null ? { ilo: p.precisionLo * 100, ihi: p.precisionHi * 100 } : {}),
+                  ...(p.breakBefore ? { breakBefore: true } : {}),
+                }))}
                 width={width - space.lg * 2 - space.lg * 2}
                 color={hc}
                 unit="%"
                 yMin={0}
-                yMax={Math.max(100, ...sohSeries.map((p) => p.soh * 100))}
+                yMax={Math.max(100, ...sohSeries.map((p) => Math.max(p.soh, p.hi ?? 0, p.precisionHi ?? 0) * 100))}
                 bands={[
                   { from: 0, to: SOH_REPLACE_BELOW * 100, color: t.bad },
                   { from: SOH_REPLACE_BELOW * 100, to: SOH_WATCH_BELOW * 100, color: t.watch },
                 ]}
               />
               <Caption style={{ marginTop: space.sm }}>
-                {sohHistoryCaption(sohSeries, { frozenLeftOut })}
+                {sohHistoryCaption(sohSeries, { frozenLeftOut, gaps: sohGaps })}
               </Caption>
             </Card>
           </>

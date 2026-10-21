@@ -1850,14 +1850,42 @@ describe('charge and health over time on the vehicle screen', () => {
     const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
     for (let s = 0; s <= 6 * 3600; s += 600) rows.push({ epochS: nowS - 8 * 3600 + s, volts: 12.6, amps: -0.05, tempC: 20, soc: 0.9 - s / 3600 * 0.002 });
     await DB.insertSamples(FIX.deviceId, rows as any);
+    // B4.1 x B4.2 integration: the screen now marks the history's cranks exactly as fleetHealth marks the
+    // headline's (markCrankContext with the firmware timeline and every crank record). On this fixture the real
+    // marks refuse every point, as the headline would: no firmware observation before the cranks (an ambiguity
+    // window, no band - B3.3) and no log before them (rest class 'unknown', so 0 of the 3 rested starts the
+    // headline needs). The test below pins that refusal. Here the marks stand in for a board whose history is
+    // known - capture rev 1 (the fixture's 0.25.0) and a logged 8 h rest before each start - so the chart and its
+    // captions can be checked.
+    const th = require('../src/lib/tempHealth');
+    const mk = jest.spyOn(th, 'markCrankContext').mockImplementation(async (_d: any, cs: any) =>
+      cs.map((c: any) => ({ ...c, dqKinds: [], restClass: 'rested', captureRev: 1 })));
+    try {
+      setParams({ id: FIX.vehicleId });
+      const V = require('../src/app/vehicle/[id]').default;
+      const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+      expect(flat).toContain('State of charge over time');
+      expect(flat).toContain("The line is the monitor's own coulomb count");
+      expect(flat).toContain('never been zeroed');
+      expect(flat).toContain('State of health over time');
+      expect(flat).toMatch(/Health as the headline stood after each usable crank: \d+ points/);
+      // B4.2 hand-off: the legend names the dots by tier (OCV-1), not by rest length.
+      expect(flat).toContain('resting reading, Good or better');
+      expect(flat).not.toContain('resting 12 h+');
+    } finally {
+      mk.mockRestore();
+    }
+  });
+
+  it('B4.1 x B4.2 integration: under the real marks (capture unplaced, rest not determined) the headline refuses, so no health point is drawn', async () => {
+    // The rows the test above seeded are still in the database. The real timeline: devices.firmware observed
+    // only now, so every older crank sits in an ambiguity window and the headline would refuse it (B3.3).
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
     const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
     expect(flat).toContain('State of charge over time');
-    expect(flat).toContain("The line is the monitor's own coulomb count");
-    expect(flat).toContain('never been zeroed');
-    expect(flat).toContain('State of health over time');
-    expect(flat).toMatch(/Health as the headline stood after each usable crank: \d+ points/);
+    expect(flat).not.toContain('State of health over time');
+    expect(flat).not.toMatch(/Health as the headline stood after each usable crank/);
   });
 
   it('B4.1 review round 3: the history caption takes the same zero flag as the live and parked cards - Config "unzeroed" over a stale devices.zeroed = 1', async () => {
@@ -1867,13 +1895,40 @@ describe('charge and health over time on the vehicle screen', () => {
     fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId, zeroed: false } } as any }] });
     setParams({ id: FIX.vehicleId });
     const V = require('../src/app/vehicle/[id]').default;
-    const { tree } = await render(<V />);
-    const caption = tree.root.findAll((n) => typeof n.props?.children === 'string'
-      && n.props.children.startsWith("The line is the monitor's own coulomb count"))[0];
+    const captionOf = async () => {
+      const { tree } = await render(<V />);
+      return tree.root.findAll((n) => typeof n.props?.children === 'string'
+        && n.props.children.startsWith("The line is the monitor's own coulomb count"))[0];
+    };
+    const caption = await captionOf();
     expect(caption).toBeDefined();
-    // devices.zeroed alone said "zeroed", and socHistory draws no band on a zeroed board, so the band and its
-    // sentence were dropped. The newest calibration says it never was zeroed: the band stays.
-    expect(caption.props.children).toContain('The shaded band is how far a 200 mA current offset');
+    // devices.zeroed alone said "zeroed", so the history took the board as zeroed. The newest calibration says it
+    // never was zeroed: the caption says so.
+    // RE-PINNED (B4.1 x B4.2 integration): this asserted 'The shaded band is how far a 200 mA current offset', a
+    // sentence B4.2 deleted with the fixed 200 mA band (SOC-6: the band is bands.counterTerms from the count's last
+    // re-anchor now, and a zeroed board is banded too, so "no band when zeroed" no longer exists to catch). The
+    // zero flag still decides which current caveat the caption carries; the control below shows the assertion
+    // discriminates.
+    expect(caption.props.children).toContain('current channel has never been zeroed');
+    expect(caption.props.children).not.toMatch(/Zeroed at \d+ °C/);
+    // Control: a calibration that says zeroed (the snapshots and the charge inputs agree) gives the zeroed drift
+    // caveat and no unzeroed one.
+    const nowS = Math.floor(Date.now() / 1000);
+    const snap = {
+      device_id: FIX.deviceId, read_at: nowS - 40 * 86400, calibrated_at: null, volts_calibrated: 0, zeroed: 1, zero_temp_c: 22,
+      shunt_micro_ohm: 100, v_gain_ppm: null, v_offset_uv: null, zero_counts: null, crc_proven: null, crc_enforced: null, crc_bad: null, reinits: null,
+    };
+    const cs = jest.spyOn(DB, 'listDeviceCalibration').mockResolvedValue([snap] as any);
+    try {
+      fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId, zeroed: true, zeroTempC: 22, zeroedAtS: snap.read_at } } as any }] });
+      const zeroed = await captionOf();
+      expect(zeroed).toBeDefined();
+      expect(zeroed.props.children).toMatch(/Zeroed at 22 °C/);
+      expect(zeroed.props.children).not.toContain('current channel has never been zeroed');
+    } finally {
+      cs.mockRestore();
+      fixtureStore.setState({ fleet: [{ ...base, chargeInputs: { ...(base.chargeInputs ?? {}), cal: { deviceId: FIX.deviceId, zeroed: false } } as any }] });
+    }
   });
 });
 

@@ -126,7 +126,16 @@ function Legend({ color, label }: { color: string; label: string }) {
  * Trend chart
  * ------------------------------------------------------------------ */
 
-export interface TrendPoint { t: number; v: number; lo?: number; hi?: number }
+export interface TrendPoint {
+  t: number; v: number; lo?: number; hi?: number;
+  /**
+   * An inner, darker ribbon inside lo/hi (the health history's precision interval, inside its full one;
+   * B4.2 hand-off). Drawn only where both edges are given; absent everywhere, nothing changes.
+   */
+  ilo?: number; ihi?: number;
+  /** The line (and its ribbons) break before this point, whatever the gap (a capture-segment change). */
+  breakBefore?: boolean;
+}
 
 /**
  * Time-series line with an optional min/max band. The band matters because the
@@ -168,7 +177,7 @@ export function TrendChart({
   const t0 = Math.min(...allT);
   const t1 = Math.max(...allT);
   const span = t1 - t0 || 1;
-  const values = [...data.flatMap((d) => [d.v, d.lo ?? d.v, d.hi ?? d.v]), ...inMarks.map((m) => m.v)];
+  const values = [...data.flatMap((d) => [d.v, d.lo ?? d.v, d.hi ?? d.v, d.ilo ?? d.v, d.ihi ?? d.v]), ...inMarks.map((m) => m.v)];
   const lo = yMin ?? Math.min(...values);
   const hi = yMax ?? Math.max(...values);
   const range = hi - lo || 1;
@@ -176,7 +185,7 @@ export function TrendChart({
   const x = (tt: number) => padL + ((tt - t0) / span) * w;
   const y = (v: number) => padT + h - ((v - lo) / range) * h;
 
-  const broken = (i: number) => i === 0 || (gapS != null && data[i].t - data[i - 1].t > gapS);
+  const broken = (i: number) => i === 0 || data[i].breakBefore === true || (gapS != null && data[i].t - data[i - 1].t > gapS);
   const line = data.map((d, i) => `${broken(i) ? 'M' : 'L'} ${x(d.t).toFixed(1)} ${y(d.v).toFixed(1)}`).join(' ');
   // ⚠️ A SEGMENT OF ONE POINT IS A BARE moveto, AND THAT STROKES NOTHING. An
   // hour logged on its own between two gaps would vanish; it is drawn as a dot.
@@ -186,11 +195,11 @@ export function TrendChart({
   // a band across a hole in the data shades hours nothing was logged in.
   const segments: TrendPoint[][] = [];
   data.forEach((d, i) => { if (broken(i)) segments.push([]); segments[segments.length - 1].push(d); });
-  const band = hasBand
-    ? segments.filter((seg) => seg.length > 1).map((seg) =>
-      seg.map((d, i) => `${i ? 'L' : 'M'} ${x(d.t).toFixed(1)} ${y(d.hi ?? d.v).toFixed(1)}`).join(' ') +
-      ' ' + [...seg].reverse().map((d) => `L ${x(d.t).toFixed(1)} ${y(d.lo ?? d.v).toFixed(1)}`).join(' ') + ' Z').join(' ')
-    : null;
+  const ribbon = (top: (d: TrendPoint) => number, bottom: (d: TrendPoint) => number) => segments.filter((seg) => seg.length > 1).map((seg) =>
+    seg.map((d, i) => `${i ? 'L' : 'M'} ${x(d.t).toFixed(1)} ${y(top(d)).toFixed(1)}`).join(' ') +
+    ' ' + [...seg].reverse().map((d) => `L ${x(d.t).toFixed(1)} ${y(bottom(d)).toFixed(1)}`).join(' ') + ' Z').join(' ');
+  const band = hasBand ? ribbon((d) => d.hi ?? d.v, (d) => d.lo ?? d.v) : null;
+  const inner = data.some((d) => d.ilo != null && d.ihi != null) ? ribbon((d) => d.ihi ?? d.v, (d) => d.ilo ?? d.v) : null;
 
   return (
     <Svg width={width} height={height}>
@@ -206,6 +215,7 @@ export function TrendChart({
         </React.Fragment>
       ))}
       {band ? <Path d={band} fill={stroke} opacity={0.14} /> : null}
+      {inner ? <Path d={inner} fill={stroke} opacity={0.22} /> : null}
       {data.length ? <Path d={line} stroke={stroke} strokeWidth={2} fill="none" strokeLinejoin="round" strokeLinecap="round" /> : null}
       {lone.map((d, i) => <Circle key={`l${i}`} cx={x(d.t)} cy={y(d.v)} r={1.8} fill={stroke} />)}
       {inMarks.map((m, i) => (

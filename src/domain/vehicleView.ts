@@ -23,6 +23,7 @@ import { SOH_BOX } from './provenance';
 import { accuracyRawFields, rawStateMeaning } from './rawState';
 import { voltsCalibratedAt, type BoardCountInput, type ChargeCal } from './socCharge';
 import type { Rest } from './restReadings';
+import type { SocAnchor } from './history';
 import type { QualifiedChargeFigure } from './socEstimation';
 import {
   CCA_DERATE, CCA_DERATE_PLAUSIBLE, type MeasurementRefusal, type SohBand, type SohResult, type SohSubset,
@@ -487,6 +488,48 @@ export function reanchorEpochs(readings: readonly { epoch_s: number }[], reads: 
     if (confirmed) out.push(e);
   }
   return out;
+}
+
+/**
+ * The count's re-anchors as the vehicle screen hands them to history.socHistory
+ * (`countAnchors`; the B4.2 hand-off, integration round): history.socAnchorsFrom's
+ * anchors, which carry the reading each one was anchored on (so the band can
+ * start from that reading), held to B4.1's stricter rules as well.
+ *
+ * An anchor is kept as a BANDING anchor only when both agree. Otherwise it is
+ * kept as a BREAK (volts, temperature and verdict cleared, so socHistory
+ * bands nothing from it until the next re-anchor):
+ *  - its reading is one reanchorEpochs does not count (an ambiguous reading
+ *    across the 0.34.0 era boundary, or one published after the board first
+ *    reported 0.34.0+ and never confirmed by an anchor byte);
+ *  - any part of the rest behind it (the anchor back to anchor - parkedS) lies
+ *    under a live annotation that excludes resting voltage ('ocv': boot burst,
+ *    interleaved streams, unreliable clock, bench) - the B4.8 hand-off, taken
+ *    in the band-breaking direction.
+ *
+ * A break is never dropped: dropping it would band the hours after it from the
+ * EARLIER anchor across a re-anchor that may have happened, which is not wider
+ * in general (a 65-minute anchor's band can be wider than a 12-hour one's).
+ * It is labelled `source: 'byte'` with no reading because that is exactly the
+ * form socHistory reads as "not a re-anchor this phone knows of" (so it does
+ * not shorten the caption's longest unanchored stretch either).
+ *
+ * Only ever removes a band, never adds or narrows one.
+ */
+export function historyCountAnchors(
+  anchors: readonly SocAnchor[], confirmedEpochs: readonly number[],
+  o: { annotations?: readonly DqAnnotation[]; deviceId?: string | null } = {},
+): SocAnchor[] {
+  const confirmed = new Set(confirmedEpochs);
+  const anns = o.annotations ?? [];
+  return anchors.map((a) => {
+    if (!finite(a.volts)) return a;
+    const back = finite(a.parkedS) && a.parkedS > 0 ? a.parkedS : 0;
+    const ocvExcluded = !!o.deviceId && anns.length > 0
+      && coveringAnnotations(anns, o.deviceId, a.epochS - back, a.epochS, 'ocv').length > 0;
+    if (confirmed.has(a.epochS) && !ocvExcluded) return a;
+    return { ...a, volts: null, tempC: null, tempValid: null, source: 'byte' as const };
+  });
 }
 
 /* ------------------------------------------------------------------ *

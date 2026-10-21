@@ -383,6 +383,14 @@ the gauge and the methods panel show.
   `reanchorEpochs` ignores DQ annotations today, so decide whether it (or
   history.socHistory) drops that re-anchor or breaks the band there (the
   wider direction either way).
+  **Status (B4.1 integration round, after B4.2 merged; B4.8 not yet):**
+  (1) done - see the B4.2 subsection below. (3) done in the band-breaking
+  direction: `vehicleView.historyCountAnchors` keeps an anchor whose rest lies
+  under an 'ocv'-excluding live annotation as a break (no reading, so no band
+  until the next re-anchor), never as a dropped anchor. On the fixtures, 733a
+  keeps all 12 banding anchors; every 7402 reading lies under
+  CLOCK_UNRELIABLE, so all 6 are breaks (in-sample pins,
+  `vehicleViewReal.test.ts`). (2) is still open: B4.8 has not merged.
 - **B3.1 owner (optional): `buildRests` takes one `voltsCalibrated` for
   every rest.** Since B4.1 review round 2 the vehicle screen builds the rests
   twice when (and only when) the board reports a voltage calibration, and
@@ -432,7 +440,27 @@ the gauge and the methods panel show.
 
 ### E4 hand-offs recorded by B4.2 (UI-SECONDARY), binding on the named package
 
-- **B4.1 (vehicle screen): wire history.ts's new inputs.** The two history
+- **B4.1 (vehicle screen): wire history.ts's new inputs.** **Done in the
+  B4.1 integration round** (merge of B4.2 into acc/B4.1). What is wired: the
+  marked cranks (timeline + every device crank), `ratedCcaSource`,
+  `groupRange`, `ratedAh`, `deviceId`, `ratingStandard` and
+  `legacyAssumedRatedCca`; both ribbons and the breaks (TrendChart `ilo/ihi`,
+  `breakBefore`); `sohTempGaps` into the caption; `socHistoryHours` over the
+  30-day log, with each row's fail-closed temperature verdict and its 'charge'
+  exclusion; `socAnchorsFrom`, held by `vehicleView.historyCountAnchors` to
+  `reanchorEpochs`' era rules and the 'ocv' exclusions as breaks;
+  `rebootSpansFrom`, `cal` (`offsetCalFrom`, with the effect times), `ratedCca`,
+  `voltsCalibratedAt`, `annotations`; and the legend by tier. Two deliberate
+  differences:
+  - The anchors stay `historyAnchors` (every stored reading plus the log
+    anchors), not `summary.crankAnchors` (the newest 50 stored rows). For
+    older cranks it is a superset; the newest point gets the same anchors.
+  - The crank list stays `DB.listCranks(dev, n, batteryId)`, which includes
+    rows with no battery yet (`commissionBattery` adopts them). fleetHealth
+    reads `listCranksForBattery` (strict). `CrankEvent` carries no battery
+    id, so the history cannot filter them out without a DB change.
+  Original text:
+  The two history
   charts on `src/app/vehicle/[id].tsx` still call `sohHistory` / `socHistory`
   with the old arguments, which compile but under-use them:
   - `sohHistory`: pass the cranks MARKED as fleetHealth marks them
