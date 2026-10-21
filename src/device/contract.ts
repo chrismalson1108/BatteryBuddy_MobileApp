@@ -606,11 +606,10 @@ export const CHEMISTRY_LABEL: Record<Chemistry, string> = {
  * Telemetry flag bits. Mirrors TF_* in the firmware's Ble.cpp.
  *
  * On CHARGING: the firmware sets it from its car-state classifier; the 0.22-0.27
- * voltage fallback used 13.2 V, while the app's own CHARGING_VOLTAGE in
- * src/domain/chemistry.ts is 13.3 V. The two are different thresholds for
- * different questions (the board's "is the alternator up" versus the app's
- * "is this terminal voltage surface charge"), noted here so nobody "fixes" one
- * to match the other - cross:APP-01.
+ * voltage fallback used 13.2 V. The app uses CHARGING_VOLTS (13.2 V, below)
+ * only: chemistry.ts's separate 13.3 V CHARGING_VOLTAGE, which the simulator
+ * used, was deleted in plan B1.6, and oneConstantPerQuantity.test.ts fails if
+ * a second charging threshold comes back - cross:APP-01.
  */
 export const TFlag = {
   ENGINE_RUNNING: 1 << 0,

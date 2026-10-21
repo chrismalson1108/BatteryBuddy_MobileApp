@@ -28,7 +28,10 @@ export interface RestPoint { t: number; volts: number; tempC: number | null }
 export interface OcvEstimate {
   id: string;
   label: string;
-  /** The 12-hour rested OCV this method predicts, normalised to 25 C. */
+  /**
+   * The 12-hour OCV this method predicts: normalised to 25 C for every row
+   * except 'cdr-aitken-raw', which is the board's method on the raw terminal.
+   */
   volts: number | null;
   basis: string;
   caveat: string;
@@ -167,7 +170,10 @@ export function looksLikeRelaxation(v0: number, v1: number, v2: number, fit: num
 export type CdrRefusal =
   | 'missing' | 'flat-curvature' | 'band' | 'first-step' | 'turned' | 'not-slowing' | 'too-far' | 'wrong-side';
 
-/** Why the CDR row is blank, in the same register as restReadings' REFUSAL_TEXT. */
+/**
+ * Why the CDR row is blank, in the same register as restReadings' REFUSAL_TEXT.
+ * Screens read it through cdrRefusalText, which adds the raw row's first-step note.
+ */
 export const CDR_REFUSAL_TEXT: Record<CdrRefusal, string> = {
   'missing': 'a window had no logged readings',
   'flat-curvature': 'the two steps were almost exactly equal, so the formula divides by nearly zero',
@@ -178,6 +184,22 @@ export const CDR_REFUSAL_TEXT: Record<CdrRefusal, string> = {
   'too-far': `the formula put the answer more than ${OCV_MAX_TRAVEL_PAST_V2} V past the last window`,
   'wrong-side': 'the formula landed on the wrong side of the last window',
 };
+
+/**
+ * The raw CDR row's 'first-step' refusal also says this (plan B1.7 item 6).
+ * The app refuses a first step under 4 mV, but the board's own settled branch
+ * (OcvWindows.h: both steps under the floor, the second no more than
+ * OCV_SETTLED_GROWTH_V bigger) publishes V2 for the same windows - so the
+ * board can show a 65-minute reading where this row shows a refusal. The
+ * 25 °C row's windows are not the board's, so it does not carry the note.
+ */
+export const CDR_RAW_FIRST_STEP_NOTE = "(the board's own settled branch may still publish V2 here - see the 65-minute row)";
+
+/** The refusal text a CDR row shows: CDR_REFUSAL_TEXT, plus the raw row's first-step note. */
+export function cdrRefusalText(refusal: CdrRefusal, raw: boolean): string {
+  const base = CDR_REFUSAL_TEXT[refusal];
+  return raw && refusal === 'first-step' ? `${base} ${CDR_RAW_FIRST_STEP_NOTE}` : base;
+}
 
 /** One CDR window: where it sits, what it averaged, and how many samples. */
 export interface CdrWindow { fromMin: number; toMin: number; volts: number | null; n: number }
@@ -300,7 +322,10 @@ const range = (lo: number, hi: number, step: number) => {
   return out;
 };
 
-/** V = vInf + a * t^-n. Best fit of the three on real data so far. */
+/**
+ * V = vInf + a * t^-n. The closest fit to the first hours, and still high at
+ * 12 h on every real rest (the 'power-25c' caveat below).
+ */
 export function powerLaw(rest: RestPoint[]): Fit | null {
   return lsq(rest, (t, n) => Math.pow(t, -n), range(0.05, 1.6, 0.01));
 }
@@ -313,15 +338,42 @@ export function singleExponential(rest: RestPoint[]): Fit | null {
   return lsq(rest, (t, tau) => Math.exp(-t / tau), range(1, 400, 1));
 }
 
+/*
+ * The stale-text fixes of plan B1.7 (OCV-8 items 3-5). Every number is from
+ * 733a's 13 primary rests that reached 12 h (2026-10-02 to 10-20), and
+ * __tests__/staleOcvText.test.ts recomputes each one with these very fitters
+ * on the backtest fixture. They are in-sample regression pins on one car, not
+ * accuracy evidence.
+ *
+ * - The fit errors: points from the engine stop up to 65 min (or 4 h), the
+ *   prediction at 720 min minus the shared 12-hour truth (test-support
+ *   backtest truth.ts: quiet median within 5 min of stop + 12 h, at 25 °C
+ *   where every row's temperature was measured, raw where it was not). The
+ *   truth refuses one of the 13 (a load in the 35 minutes before 12 h), so
+ *   n = 12.
+ *   Power law: +76..+205 mV from 65 min, +60..+170 mV from 4 h. Stretched
+ *   exponential: +77..+206 mV from 65 min.
+ * - The slope at 12 h: least squares over the quiet rows from 11.5 to 12.5 h,
+ *   raw, on the 12 rests with no load in that hour: -5.2 to -16.8 mV/h.
+ *   (The study's 1.9-9.7 mV/h is the average fall from 12 h to the next
+ *   start, not the slope at 12 h.) The mean-after-12-h value reads 10-91 mV
+ *   below the 12-hour voltage, more on longer parks (study 2026-10-20 2).
+ */
+export const POWER_LAW_CAVEAT = 'Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (12 rests, one car). Its infinite-time value is not meaningful - a power law never settles.';
+export const STRETCHED_HIGH_TEXT = 'Reads high at 12 h like the power law (77-206 mV from 65 minutes).';
+export const MEASURED_12H_BASIS = 'The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then. Shown here as the mean of every reading from 12 h on, at 25 °C, so after a longer park it reads lower.';
+
 const predict = (f: Fit | null, basis: (t: number, s: number) => number, t: number) =>
   f ? f.vInf + f.a * basis(t, f.shape) : null;
 
 /**
  * Every OCV estimate this app can make from one rest, side by side.
  *
- * ⚠️ THEY ARE ALL THE SAME QUANTITY - the 12-hour rested OCV at 25 C - so they
- * are directly comparable. A method that reported an asymptote at t=infinity
- * instead would not be: a power law never settles, so its infinite-time value
+ * ⚠️ THEY ARE ALL THE 12-HOUR OCV. Five rows are at 25 °C; the CDR-as-specified
+ * row and its truth are raw. So the five are directly comparable, and the raw
+ * row is to be scored against the raw 12-hour voltage (test-support backtest
+ * truth.ts `volts`, not `volts25`). A method that reported an asymptote at
+ * t=infinity instead would not be: a power law never settles, so its infinite-time value
  * is an extrapolation far beyond any data and drifts as more arrives (12.204 V
  * at 45 min of rest, 12.188 V at 136 min on the same curve). 12 hours is the
  * question the CDR actually poses and the one the data can answer.
@@ -364,7 +416,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       label: 'Power law, every sample',
       volts: predict(pw, (t, n) => Math.pow(t, -n), T),
       basis: 'V = V∞ + A·t⁻ⁿ fitted by least squares to all logged rest samples at 25 °C, evaluated at 12 hours.',
-      caveat: 'Best fit measured so far, and it has no vanishing denominator. Its infinite-time value is NOT meaningful — a power law never settles.',
+      caveat: POWER_LAW_CAVEAT,
       needsMinutes: 20,
       fitRmsMv: pw?.rmsMv ?? null,
     },
@@ -373,7 +425,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       label: 'Stretched exponential, every sample',
       volts: predict(st, (t, b) => Math.exp(-Math.pow(t, b)), T),
       basis: 'V = V∞ + A·exp(−t^β) at 25 °C. The usual model for a process with a spread of time constants.',
-      caveat: 'Fits nearly as well as the power law and does settle, so its asymptote is meaningful where the power law’s is not.',
+      caveat: `Fits nearly as well as the power law and does settle, so its asymptote is meaningful where the power law’s is not. ${STRETCHED_HIGH_TEXT}`,
       needsMinutes: 20,
       fitRmsMv: st?.rmsMv ?? null,
     },
@@ -390,7 +442,7 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       id: 'measured-12h',
       label: 'Measured after 12 hours',
       volts: settled,
-      basis: 'No extrapolation at all — the terminal voltage once the battery has genuinely rested, at 25 °C.',
+      basis: MEASURED_12H_BASIS,
       caveat: 'The ground truth every method above is trying to predict. Only available after a long park, which is exactly why they exist.',
       needsMinutes: T,
     },

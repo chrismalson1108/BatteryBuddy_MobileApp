@@ -213,7 +213,7 @@ export const MIGRATIONS: string[] = [
    * resistance and catches a different failure (sulfation and self-discharge,
    * rather than plate degradation).
    *
-   * A row is only written when the battery has genuinely rested, so these are
+   * A row is only written after the battery has rested a while, so these are
    * sparse - a handful a week, not a stream. rested_s is stored because the
    * reading's trustworthiness depends on it: 30 minutes of quiet gives a usable
    * number, 4 hours gives a settled one, and a consumer of this table must be
