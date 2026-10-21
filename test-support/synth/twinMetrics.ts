@@ -22,7 +22,7 @@ export interface MetricSample { epoch_s: number; volts: number | null; amps: num
 /** The fields of a fixture crank these metrics read. */
 export interface MetricCrank {
   seq: number; vRest: number; vMin: number; iAtVmin: number | null; tempC: number | null; flags: number;
-  ctx: { epochTrueS: number; tempFrozen: boolean; railFault: boolean };
+  ctx: { epochTrueS: number; tempFrozen: boolean; railFault: boolean; captureRev?: number | null; soaked?: boolean | null };
 }
 
 /** DQ bits (plan 4.2) that take a rest out of the dataset's primary set (`clock_ok` false). */
@@ -234,6 +234,46 @@ export function crankCv(cranks: readonly MetricCrank[]) {
   const m = r.reduce((s, x) => s + x, 0) / n;
   const sd = Math.sqrt(r.reduce((s, x) => s + (x - m) ** 2, 0) / n);
   return { n, cvPct: (100 * sd) / m };
+}
+
+const cvOk = (c: MetricCrank) => crankOk(c) && (c.flags & CFlag.TEMP_VALID) !== 0 && c.tempC != null && !c.ctx.tempFrozen;
+const cdrR = (c: MetricCrank) => (appR(c) as number) / cdrTempFactor(c.tempC as number);
+const revOrder = (a: number | null, b: number | null) => (a == null ? 1 : b == null ? -1 : a - b);
+
+/**
+ * crankCv split by capture revision (plan 4.3; ctx.captureRev, null in an OTA ambiguity window - its own
+ * group). The pooled 2.61 % of 733a contains the 0.29 capture step; this is the scatter WITHIN a segment.
+ * pooledWithinPct is the root mean square of each crank's deviation from its own revision's mean, as a
+ * fraction of that mean (population form, as crankCv).
+ */
+export function crankCvByRevision(cranks: readonly MetricCrank[]) {
+  const ok = cranks.filter(cvOk);
+  const revs = [...new Set(ok.map((c) => c.ctx.captureRev ?? null))].sort(revOrder);
+  let ss = 0;
+  const groups = revs.map((rev) => {
+    const r = ok.filter((c) => (c.ctx.captureRev ?? null) === rev).map(cdrR);
+    const m = r.reduce((a, x) => a + x, 0) / r.length;
+    const sd = Math.sqrt(r.reduce((a, x) => a + (x - m) ** 2, 0) / r.length);
+    ss += r.reduce((a, x) => a + ((x - m) / m) ** 2, 0);
+    return { rev, n: r.length, cvPct: (100 * sd) / m, medianMOhm: 1000 * median(r) };
+  });
+  return { n: ok.length, groups, pooledWithinPct: ok.length ? 100 * Math.sqrt(ss / ok.length) : NaN };
+}
+
+/**
+ * Soaked (ctx.soaked true) against warm (ctx.soaked false) starts, CDR-normalised app R, within each capture
+ * revision: the median contrast in %. On 733a: +1.53 % (rev 2) and +0.78 % (rev 3), against the plan's raw-R,
+ * all-revision +4.8 %.
+ */
+export function soakedContrastByRevision(cranks: readonly MetricCrank[]) {
+  const ok = cranks.filter(cvOk);
+  const revs = [...new Set(ok.map((c) => c.ctx.captureRev ?? null))].sort(revOrder);
+  return revs.map((rev) => {
+    const g = ok.filter((c) => (c.ctx.captureRev ?? null) === rev);
+    const s = g.filter((c) => c.ctx.soaked === true).map(cdrR);
+    const w = g.filter((c) => c.ctx.soaked === false).map(cdrR);
+    return { rev, nSoaked: s.length, nWarm: w.length, medianContrastPct: s.length && w.length ? 100 * (median(s) / median(w) - 1) : NaN };
+  }).filter((g) => g.nSoaked > 0 && g.nWarm > 0);
 }
 
 /**

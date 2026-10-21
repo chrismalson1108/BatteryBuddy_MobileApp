@@ -254,11 +254,14 @@ describe('battery physics: the sources the generator cites', () => {
 /* ======================================================================== */
 
 describe('noise and vehicle sources', () => {
-  it('the crank condition term is 2.36 % with the soaked step\'s share removed', () => {
+  it('the crank condition term is an ASSUMPTION tuned to the plan\'s pooled 2.6 % target (not a derivation)', () => {
     const p = 19 / 84;
     expect(CRANK_NOISE.conditionSd).toBeCloseTo(Math.sqrt(0.0236 ** 2 - p * (1 - p) * 0.048 ** 2), 12);
     expect(CRANK_NOISE.conditionSd).toBeCloseTo(0.0124, 4);
-    // Repeatability, condition and the soaked mix together restore the measured 2.61 % CV of 733a's 78 cranks.
+    expect(CRANK_NOISE.conditionSdProvenance).toMatch(/^ASSUMPTION: tuned/);
+    // Repeatability, condition and the soaked mix together give the plan's sqrt(1.22² + 2.36²) = 2.66 %. On
+    // 733a the 2.61 % this matches is POOLED ACROSS CAPTURE REVISIONS (the 0.29 step is in it); the soaked
+    // mix stands in for that step here. The real within-revision CVs are pinned below (1.45/1.80/2.10 %).
     const total = Math.sqrt(CRANK_NOISE.repeatabilitySd ** 2 + CRANK_NOISE.conditionSd ** 2 + p * (1 - p) * CRANK_NOISE.soakedStep ** 2);
     expect(total).toBeCloseTo(Math.sqrt(0.0122 ** 2 + 0.0236 ** 2), 12);
   });
@@ -443,11 +446,28 @@ describe('provenance pins on the real 733a fixture (IN-SAMPLE REGRESSION PINS, n
     expect(off.n).toBe(272);
     expect(off.bMaPerC).toBeCloseTo(OFFSET_FITS['733a'].bMaPerC, 9);
     expect(off.aMa).toBeCloseTo(OFFSET_FITS['733a'].aMa, 9);
-    expect(M.crankCv(cranks)).toEqual({ n: 78, cvPct: expect.closeTo(2.6085, 3) });
+    expect(M.crankCv(cranks)).toEqual({ n: 78, cvPct: expect.closeTo(2.6085, 3) });  // pooled across revisions
     expect(M.backToBack(cranks)).toEqual({ n: 16, medianPct: expect.closeTo(1.0824, 3) });
     const w = M.wakesPerNight(fx.samples, rests);
     expect([w.n, w.median]).toEqual([13, 3]);
     expect(M.heatSoak(fx.samples, rests)).toEqual({ n: 24, medianRiseC: expect.closeTo(15.06, 6), medianPeakMin: expect.closeTo(19.04, 1) });
+  });
+
+  it('crank scatter WITHIN one capture revision is smaller than the pooled 2.61 % (the 0.29 step is in the pool)', () => {
+    const byRev = M.crankCvByRevision(cranks);
+    expect(byRev.groups.map((g) => [g.rev, g.n, Math.round(g.cvPct * 1000) / 1000, Math.round(g.medianMOhm * 1000) / 1000])).toEqual([
+      [1, 13, 1.448, 5.163], [2, 42, 1.804, 5.401], [3, 18, 2.097, 5.439], [null, 5, 1.208, 5.397],
+    ]);
+    expect(byRev.n).toBe(78);
+    expect(byRev.pooledWithinPct).toBeCloseTo(1.7916, 3);
+    // The capture step the pooled CV contains: rev-1 to rev-2 median, +4.6 %.
+    expect(100 * (byRev.groups[1].medianMOhm / byRev.groups[0].medianMOhm - 1)).toBeCloseTo(4.61, 1);
+    // Soaked against warm restarts, CDR-normalised, within one revision: +1.53 % (rev 2) and +0.78 % (rev 3),
+    // nowhere near the plan's raw-R, all-revision +4.8 % (noise.ts CRANK_NOISE header).
+    const soak = M.soakedContrastByRevision(cranks);
+    expect(soak.map((g) => [g.rev, g.nSoaked, g.nWarm, Math.round(g.medianContrastPct * 100) / 100])).toEqual([
+      [1, 1, 10, 0.15], [2, 10, 32, 1.53], [3, 5, 13, 0.78],
+    ]);
   });
 
   it('RELAX_733A is refitted from the fixture, rest by rest', () => {
@@ -517,6 +537,15 @@ describe(`the 733a twin (${SYNTH_LABEL})`, () => {
     const cv = M.crankCv(cranks);
     expect(cv.n).toBeGreaterThan(300);
     expect(Math.abs(cv.cvPct - 2.6)).toBeLessThanOrEqual(0.5);
+  });
+
+  it('the twin\'s crank scatter sits ABOVE real within-revision scatter (a known gap for B3.3/B4.8)', () => {
+    // A twin has one capture revision, but its noise is tuned to 733a's pooled-across-revisions 2.61 %. This
+    // pins the direction of the gap, so a consumer cannot read the twin CV as a within-segment figure.
+    const twin = M.crankCvByRevision(cranks);
+    expect(twin.groups.map((g) => g.rev)).toEqual([3]);
+    const realWithin = M.crankCvByRevision(real.cranks as unknown as M.MetricCrank[]).pooledWithinPct;
+    expect(twin.pooledWithinPct).toBeGreaterThan(realWithin * 1.15);
   });
 
   it('the back-to-back median is 1.1 ± 0.3 %', () => {

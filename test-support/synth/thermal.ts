@@ -11,9 +11,10 @@
  *   coupling to engine-bay air, a hidden truth. c = 0 is the plan's literal model. Pure ambient contradicts
  *   the only quantitative statement about 733a's battery temperature - the data review's board-minus-battery
  *   gap at cranks, median +2.6 °C (range −8.1 to +24.4, [temperature-4]) - because a battery that never sees
- *   the bay's heat sits 15-25 °C under the board at every warm restart; and it hides the soaked-start step,
- *   which was measured in board-temperature-normalised R (noise.ts). c = 1 would be the lagged-board model
- *   the B3.5 estimator uses, which would make any synthetic test of it circular (plan 14.1 C13), so c is
+ *   the bay's heat sits 15-25 °C under the board at every warm restart, so board-normalised R would carry a
+ *   large artificial warm/soaked split (noise.ts: the soaked step itself is the plan's raw-R number, and within
+ *   one capture revision 733a's CDR-normalised soaked/warm contrast is only +0.8 to +1.5 %). c = 1 would be
+ *   the lagged-board model the B3.5 estimator uses, which would make any synthetic test of it circular (plan 14.1 C13), so c is
  *   drawn from [0, 0.8] unless a scenario sets it. The 733a twin uses c = 0, the plan's literal model; on
  *   the pooled twin c only moves the crank CV between 2.4 and 2.8 % and raises the overnight slide by up to
  *   ~10 % (a warmer battery at the stop cools further), so the twin keeps the plan's choice.

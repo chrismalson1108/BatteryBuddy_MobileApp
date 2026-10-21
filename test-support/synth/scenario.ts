@@ -14,7 +14,11 @@
  *   I = −(base draw + shutdown load + wakes + key-on); the board logs I + offset(T_board) (noise.ts);
  * - driving: the alternator holds V; the battery takes a charge-acceptance current (below);
  * - each crank: R = R(T_batt, SoC, age) × (1 + repeatability) × (1 + condition) × (1.048 if soaked), with
- *   the condition term shared by back-to-back restarts; v_min = v_rest − I_peak × R;
+ *   the condition term shared by back-to-back restarts; v_min = v_rest − I_peak × R. Repeatability (1.22 %)
+ *   is empirical; the +4.8 % soaked step is the plan's spec number (a raw-R, all-revision mean contrast, not
+ *   a within-capture one); the condition σ (1.24 %) is an ASSUMPTION tuned so the twin lands on the plan's
+ *   POOLED 2.6 % CV, which on 733a includes the 0.29 capture step a twin does not simulate - so a twin's
+ *   crank scatter sits above real within-revision scatter (1.45-2.10 %). noise.ts CRANK_NOISE has the detail;
  * - SoC: ΔSoC = η × I × dt / (3600 × capacity(T_batt)), η = the battery's charge efficiency when charging, 1
  *   when discharging.
  *

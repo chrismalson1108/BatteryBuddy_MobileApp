@@ -261,22 +261,39 @@ export class OffsetProcess {
  * Crank-resistance noise, as a fraction of R.
  *
  * - repeatabilitySd 1.22 %: plan 4.5, from the median |ΔR| of 733a's back-to-back pairs (1.16 % over 17
- *   pairs; 1.08 % over the 16 with a valid temperature, data review 4.2). Independent per crank.
- * - soakedStep +4.8 %: starts after 6 h or more of rest read 4.8 % above warm restarts (data review 4.3,
- *   [cranks-4]: 5.431 against 5.186-5.244 mΩ). EMPIRICAL, in board-temperature-normalised R.
- * - conditionSd: plan 4.5 gives 2.36 % for the condition term, which is sqrt(2.61² − 1.22²) - the WHOLE
- *   between-crank scatter left after repeatability, soaked/warm mix included (2.61 % is the CDR-normalised
- *   CV of 733a's 78 valid-temperature cranks). Because the soaked step is modelled explicitly here, its share
- *   is taken out: with 733a's soaked fraction p = 19/84 (data review 4.3), sqrt(2.36² − p(1−p)·4.8²) = 1.24 %.
- *   Adding the full 2.36 % on top of the step would count the soaked/warm split twice. Shared by the cranks
- *   of one start event (a back-to-back pair), because the pairs' 1.1 % median is only possible if the
- *   condition term does not change within 20 minutes.
+ *   pairs; 1.08 % over the 16 with a valid temperature, data review 4.2). Independent per crank. EMPIRICAL.
+ * - soakedStep +4.8 %: PLAN SPEC, kept as the plan's number - NOT an empirical within-capture contrast. It is
+ *   the data review's 5.431 against 5.186-5.244 mΩ (4.3, [cranks-4]), which analysis/cranks/stats2.py takes
+ *   as means of RAW R (not temperature-normalised) in time-since-engine buckets, pooled across the 0.29
+ *   capture change. Within one capture revision, on CDR-normalised app R (synthTwin.test.ts pins these,
+ *   in-sample), soaked starts read only +1.53 % above warm restarts at rev 2 (medians 5.473 vs 5.390 mΩ,
+ *   n 10/32) and +0.78 % at rev 3 (5.460 vs 5.418 mΩ, n 5/13); rev 1 has one soaked start.
+ * - conditionSd 1.24 %: an ASSUMPTION, TUNED so that repeatability, condition and the soaked mix together
+ *   give the plan's pooled 2.6 % target: sqrt(1.22² + 1.24² + p(1−p)·4.8²) = sqrt(1.22² + 2.36²) = 2.66 %,
+ *   with p = 19/84 (733a's soaked fraction, data review 4.3) and 2.36 % the plan 4.5 condition term
+ *   (sqrt(2.61² − 1.22²)). It is NOT a derivation: the 2.61 % it reproduces is the CV of 733a's 78
+ *   valid-temperature cranks POOLED ACROSS CAPTURE REVISIONS, and so contains the 0.29 capture step (rev-1
+ *   median 5.163 against rev-2 5.401 mΩ, +4.6 %). Within one revision the CVs are only 1.45 % (rev 1, n 13),
+ *   1.80 % (rev 2, n 42) and 2.10 % (rev 3, n 18), 1.79 % pooled within revision (n 78, the 5 cranks with no
+ *   revision as their own group). The tuned total matches 2.61 % only because the soaked-mix variance
+ *   (p(1−p)·4.8²) stands in for the capture-step variance the twin does not simulate.
+ *   ⚠️ CONSEQUENCE FOR B3.3/B4.8: a twin has ONE capture revision, so its crank CV (about 2.35 % pooled over
+ *   six seeds) sits about 30 % ABOVE real within-segment scatter. Treat the condition term as an assumption
+ *   that makes the twin noisier than one real segment, not as a measured number; synthTwin.test.ts pins the
+ *   real per-revision CVs beside the twin's so the gap stays visible.
+ * - The condition term and the soaked step are shared by the cranks of one start event (a back-to-back pair,
+ *   20 min or less apart): 733a's pair median of 1.08 % leaves no room for a condition term that changes
+ *   within 20 minutes, and its one pair with a soaked first crank (#45, 16.3 h) differed by 1.25 %.
  */
 export const CRANK_NOISE = Object.freeze({
   repeatabilitySd: 0.0122,
+  /** Plan 4.5's condition term, sqrt(2.61² − 1.22²): a pooled-across-revisions figure (header). */
   conditionSdPlan: 0.0236,
+  /** PLAN SPEC: raw-R, all-revision mean contrast (header). */
   soakedStep: 0.048,
   soakedFraction733a: 19 / 84,
+  /** ASSUMPTION, tuned to the plan's pooled 2.6 % (header): not an empirical value. */
   conditionSd: Math.sqrt(0.0236 ** 2 - (19 / 84) * (1 - 19 / 84) * 0.048 ** 2),
+  conditionSdProvenance: 'ASSUMPTION: tuned so repeatability + condition + soaked mix = the plan\'s pooled 2.6 % CV target',
   soakedAfterS: 6 * 3600,
 });
