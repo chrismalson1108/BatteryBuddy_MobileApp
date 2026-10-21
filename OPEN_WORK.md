@@ -427,7 +427,8 @@ the gauge and the methods panel show.
   restore (C9), or a refused reading read after a reboot would be marked as a
   re-anchor and narrow the history band. Pinned in `vehicleView.test.ts`.
 - **Chris / B5.3 (deliberate trade-off, B4.1 review round 4): 'Replace' is
-  judged on the SHOWN range.** Since round 3 `healthLabel` reads the edges
+  judged on the SHOWN range.** *(B5.3: carried to plan section 11 "Needs
+  Chris" and B5.3's "For Chris" list below; not changed, a decision.)* Since round 3 `healthLabel` reads the edges
   the screen prints (displayEdges, rounded outward), so a Rough figure whose
   computed band lies wholly under 65 % with hi in (60, 65) is shown "..–65%"
   and labelled 'At replace line', not the plan's 'Replace' (hi < 0.65); an
@@ -989,7 +990,9 @@ out-of-box (1009) physics - 512 unit cases per layer, fixed seeds 4801-4806;
   window. `src/app/crank/[id].tsx` still calls it with three arguments, so
   from that screen only the record's own evidence (not a start, a clipped
   current) flags it. The archive path (`gatherExportInput`) is complete.
-- **B5.3 / Chris: the scoreboard is slow.** The estimator selection's
+- **B5.3 / Chris: the scoreboard is slow.** *(B5.3: carried to plan section
+  11 "Needs Chris" and B5.3's "For Chris" list below; not changed, because it
+  changes what is scored.)* The estimator selection's
   `ocv_methods/*.csv` runs `ocvEstimates` (B3.1's three fits) on every rest of
   20 min or more: about 35-60 s in node on 733a's 87,433 rows, several times
   that on a phone. It was already there before B4.5 (B4.5 adds the qualifier,
@@ -1364,6 +1367,20 @@ session's.
   Calibration-step help says so. Recording a P2 power-cycle as "Other"
   restarts the 90-day clock. By design (an unclassified change splits trends,
   the safe direction), or should some kinds not split? Not changed.
+- **'Replace' is judged on the SHOWN range** (B4.1 review round 4, the item
+  addressed "Chris / B5.3" above). A Rough health figure whose computed band
+  lies wholly under 65 % but whose upper edge rounds outward onto 65 % reads
+  'At replace line', not 'Replace'. Decision: keep it (the label agrees with
+  the range printed beside it; the colour is already t.bad and no alert
+  reads the label), or judge 'Replace' on the computed hi < 0.65 and print
+  the upper edge as "<65%" instead of rounding it onto the line. Not changed.
+- **The estimator scoreboard is slow** (B4.5, the item addressed "B5.3 /
+  Chris" above): the export's `ocv_methods/*.csv` runs B3.1's three fits on
+  every rest of 20 min or more, about 35-60 s in node on 733a and several
+  times that on a phone. Decision: keep scoring every rest of 20 min or more
+  (slow, complete), or score only rests of 65 min or more, where a fit is not
+  withheld anyway (fast, but the export no longer scores the 20-65 min rests).
+  Not changed.
 - **The data review's "5 of 9 65-minute anchors ended at 100 %" is right,
   and the "4 of 9" is not** (the orchestrator's brief said the reverse). The
   steps in the 733a samples (kept rows, true clock, 120 s or less) are
@@ -1437,7 +1454,10 @@ On this branch as it stands the check passes (5 declared files, 6 app files;
   cranks: 10,572 engine-running, 181 below the firmware's Vmin gate. Every
   shard's 50 tests pass except shard 0's `WITHIN_4H_GAP` (below); the other
   30 shards (75 %) were not run in this session - about 23 min per shard, 3
-  in parallel on this machine. Pooled table:
+  in parallel on this machine. **Owner of shards 10-39: the orchestrator
+  (session), or the proposed nightly CI job above once Chris applies it**;
+  until then every quote of the 99.990 % says "factorial on 10 of 40
+  shards". Pooled table:
   `artifacts/report/backtest/factorial_pooled_10of40.json`; per-shard reports
   and logs in `artifacts/report/backtest/shards/`.
 - **Weak statistics at gate size: full mode does not strengthen them.**
@@ -1467,7 +1487,10 @@ baseline.json was not re-recorded.
 
 **Still open, not B5.3's:** the store.ts slot for the dq runner after a BLE
 sync (integrator); the commissioning baseline's strict side (recorded, a
-decision); C.2 items 3-5 moved to B5.4 (screens).
+decision); C.2 items 3-5 moved to B5.4 (screens). **Integrator: B5.3 and B5.4 both edit
+`src/app/diagnostics.tsx`** (different lines); after merging both, re-run
+`screensDiag.smoke.test.tsx` and `diagnosticsView.test.ts` so both packages'
+pins survive the merge.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

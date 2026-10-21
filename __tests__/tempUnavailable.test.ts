@@ -518,6 +518,17 @@ describe('fix 3: the cap travels with the persisted state to the home card', () 
     expect(card().q.caps).toContain('unwatched-time');
     expect(card().q.tier).toBe('rough');
     expect(card().detail).not.toMatch(/temperature unavailable since/);
+    // N2 for the home card itself (B5.3 review round 1): once the live count is persisted (a disconnect saves
+    // liveSoc), the home card carries the 100 s counted without a temperature and keeps temperature-invalid
+    // until a re-anchor, even though the interim flag has cleared.
+    await h.useApp.getState().disconnect().catch(() => {});
+    await h.useApp.getState().refreshFleet();
+    const persisted = h.useApp.getState().fleet[0].socState!.count!;
+    expect(persisted.invalidS).toBe(100);
+    expect(card().kind).toBe('measured');
+    expect(card().q.caps).toContain('temperature-invalid');
+    expect(card().q.tier).toBe('rough');
+    expect(card().detail).not.toMatch(/temperature unavailable since/);
   });
 
   test('a reconnect keeps the original time: the persisted state comes back capped, since the first invalid frame', async () => {
