@@ -28,7 +28,7 @@ import {
   SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
-import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor } from './sohEstimation';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor } from './sohReference';
 import { combine, domainCaps, outsideBox, type Band, type Cap, type DomainContext, type Term } from './qualifier';
 
 /* ------------------------------------------------------------------ *

@@ -889,7 +889,8 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // The board's frozen reading beside the tracking average, neither replacing the other.
     expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction/);
     // 5 h after the engine stopped: the EMA is labelled still settling until 12 h (data review 2026-10-20 3.7).
-    expect(flat).toMatch(/Tracking average, 10-min EMA · still settling 12\.\d{3} V/);
+    // B3.1: the EMA row says it is a reading, not a forecast.
+    expect(flat).toMatch(/Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling 12\.\d{3} V/);
     expect(flat).toMatch(/The tracking average is as of .*, 5\.0 h after the engine stopped\. It reads \d+ mV below the 65-minute reading\./);
   });
 
@@ -911,12 +912,15 @@ describe('build 47 - resting voltage (OCV) readings', () => {
       return textOf(tree.toJSON()).replace(/\s+/g, ' ');
     };
     const power = await open('Power law, every sample');
-    expect(power).toContain('Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (12 rests, one car). Its infinite-time value is not meaningful - a power law never settles.');
+    // B3.1: 10 rests - a fit is refused on the 2 whose readings have no measured temperature.
+    expect(power).toContain('Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (10 rests, one car). Its infinite-time value is not meaningful - a power law never settles.');
     expect(power).not.toContain('Best fit measured so far');
     const str = await open('Stretched exponential, every sample');
     expect(str).toContain('Reads high at 12 h like the power law (77-206 mV from 65 minutes).');
-    const m12 = await open('Measured after 12 hours');
-    expect(m12).toContain('The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then.');
+    // B3.1 (OCV-3): the truth row is the quiet median 12 h after the stop, raw and at 25 °C.
+    const m12 = await open('Measured 12 h after the engine stopped (raw)');
+    expect(m12).toContain('The quiet terminal voltage 12 h after the engine stopped (median of the readings within 5 minutes). Not the settled OCV: on this car it was still falling 5-17 mV/h at 12 h');
+    expect(m12).not.toMatch(/ground truth/i);
     expect(m12).not.toContain('genuinely rested');
     expect(m12).not.toContain('20-115');
   });
@@ -935,7 +939,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     setParams({ id: `${FIX.deviceId}:${rest0}` });
     const D = require('../src/app/rest/[id]').default;
     const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
-    expect(flat).toContain('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h later, 42-116 mV above 8 h and 75-186 mV above 12 h (10 rests, data review 2026-10-20).');
+    expect(flat).toContain('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).');
     expect(flat).not.toContain('20-115');
   });
 
@@ -962,7 +966,7 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // 4-5 h: a drive seeded earlier in this file, an hour ago, ends the rest.
     expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log \(10-min average\) [45]\.\d h after the engine stopped/);
     expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V; the battery read \d+ mV lower later\./);
-    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA · still settling 12\.\d{3} V/);
+    expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling 12\.\d{3} V/);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
     await act(async () => { card.props.onPress(); });

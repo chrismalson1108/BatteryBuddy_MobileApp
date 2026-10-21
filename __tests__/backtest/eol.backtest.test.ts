@@ -14,7 +14,8 @@ import * as path from 'path';
 import { REPO_ROOT } from '../../test-support/backtest/adapters';
 import { loadFixture } from '../../test-support/backtest/load';
 import { assertMetric, metric } from '../../test-support/backtest/registry';
-import { replaySohAtEachCrank } from '../../test-support/backtest/replay';
+import { headlineEntries, replaySohAtEachCrank } from '../../test-support/backtest/replay';
+import { need } from '../../test-support/backtest/adapters';
 import {
   B22_ACCEPTANCE, appSegment, crankVerdicts, dayMeanWearSlope, mean, ols, type CrankVerdict,
 } from '../../test-support/backtest/sohBacktest';
@@ -25,6 +26,12 @@ import { eolMethods } from '../../src/domain/methods';
 import { Chemistry, type CrankEvent } from '../../src/device/contract';
 
 const F733 = '441d644f733a_20260929_20261020';
+/** B3.3 on this checkout (see soh.backtest.test.ts): SOH-5 refuses #71, and the wear trend replaces monthsRemaining. */
+const B33 = headlineEntries() != null;
+/** Segment B after the EARLY_FW_ERA boundary (drops #19): cranks, local days, %/yr, SE, t. [IN-SAMPLE REGRESSION PIN] */
+const EOL_SEG_B_AFTER = [53, 14, 53.4, 34.7, 1.54];
+/** The batch-2 admitted set (68): B3.3's admitted set plus #71 (cranks.backtest.test.ts admittedB22). */
+const batch2Admitted = (vs: readonly CrankVerdict[]) => vs.filter((v) => !v.refusal || (B33 && v.seq === 71));
 const F7402 = '441d644f7402_20260925_20261002';
 const DAY = 86400;
 /** The vehicle screen lists this many cranks (DB.listCranks(deviceId, 40, ...)). */
@@ -78,10 +85,12 @@ describe('EOL is withheld at 100 % of replay points (refusal pins)', () => {
       note: 'Plan B2.2: EOL withheld (null) at 100 % of replay points. 19 days of admitted cranks against a 90-day / 10-crank gate.',
     });
     expect([pts.length, assertMetric(m), m.pass]).toEqual([95, 1, true]);
-    // Not even every admitted crank in the fixture together reaches the span: 68 over 19 days.
-    const adm = vs.filter((v) => !v.refusal);
+    // Not even every admitted crank in the fixture together reaches the span: 68 over 19 days (batch-2 set; B3.3
+    // admits 67, the same 19 days).
+    const adm = batch2Admitted(vs);
     const span = (adm[adm.length - 1].t - adm[0].t) / DAY;
     expect([adm.length, +span.toFixed(1)]).toEqual([68, 19.0]);
+    expect(vs.filter((v) => !v.refusal).length).toBe(B33 ? 67 : 68);
     expect(screenR0PerDay(adm.map((v) => v.app))).toBeNull();
   });
 
@@ -134,17 +143,29 @@ describe('the gate is not vacuous (synthetic, model-conditional)', () => {
     });
   });
 
-  it('10 starts over 90 days opens both paths (the positive control)', () => {
+  it(B33 ? 'B3.3: the screen\'s gate still opens at 10 starts over 90 days; computeSoh\'s projection is gone and the wear trend opens instead' : '10 starts over 90 days opens both paths (the positive control)', () => {
     const cranks = synth(10, 10);
     const soh = computeSoh({ cranks, ratedCca: 600, chemistry: Chemistry.Flooded, now: cranks[0].epochS! + 60 });
-    expect(soh.monthsRemaining).not.toBeNull();
     expect(screenR0PerDay(cranks)).not.toBeNull();
+    if (!B33) {
+      expect(soh.monthsRemaining).not.toBeNull();
+      return;
+    }
+    // ⚠️ SUPERSEDES B2.2's "computeSoh.monthsRemaining opens" (C4: always null; SOH-11 replaces it). The positive
+    // control moves to the wear trend: 25 rested day means over 120 days rising 0.2 %/day publish.
+    expect(soh.monthsRemaining).toBeNull();
+    type WT = typeof import('../../src/domain/wearTrend');
+    const wearTrend = need<WT['wearTrend']>('src/domain/wearTrend', 'wearTrend', 'eol positive control')!;
+    const daily = synth(25, 5).map((c) => ({ ...c, restClass: 'rested' as const, captureRev: 3 }));
+    const w = wearTrend(daily, { ratedCca: 600, chemistry: Chemistry.Flooded, nowS: daily[0].epochS! + 60, tzOffsetS: 0 });
+    expect([w.status, w.nDays, w.spanDays]).toEqual(['published', 25, 120]);
   });
 });
 
 describe('the day-mean wear slope the refusal protects people from (recorded, not quoted as wear)', () => {
   const fx = loadFixture(F733);
-  const adm = crankVerdicts(fx).filter((v) => !v.refusal);
+  // The batch-2 admitted set: these slopes are recorded descriptions of the data B2.2 measured.
+  const adm = batch2Admitted(crankVerdicts(fx));
 
   it('plan set (admitted, after 0.29 incl. the ambiguity window): +51.8 ± 34.6 %/yr, t = 1.49, 14 local days, 58 cranks', () => {
     const w = dayMeanWearSlope(adm.filter((v) => v.rev !== 1))!;
@@ -156,13 +177,30 @@ describe('the day-mean wear slope the refusal protects people from (recorded, no
     expect([w.n, w.days, +assertMetric(m).toFixed(1), +w.sePctPerYr.toFixed(1), +w.t.toFixed(2)]).toEqual([58, 14, 51.8, 34.6, 1.49]);
   });
 
-  it('C17-compliant (segment B only, the 4 ambiguity-window cranks out): +60.1 ± 35.0 %/yr, t = 1.72 - still under 2', () => {
-    const w = dayMeanWearSlope(adm.filter((v) => appSegment(v.rev) === 'B'))!;
-    const m = metric('eol.dayMeanSlopeSegmentB', {
-      algorithm: 'eol', unit: '%/yr (ln CDR R25, day means)', value: w.slopePctPerYr, n: w.days, direction: 'none', inSample: true,
-      baselineKey: 'eol.dayMeanSlopeSegmentB', fixture: F733, note: `± ${w.sePctPerYr.toFixed(1)} %/yr, t = ${w.t.toFixed(2)}.`,
+  it('segment B only (C17), and after the EARLY_FW_ERA trend boundary (10-02 04:38:53Z, plan 4.2): still under t = 2', () => {
+    // ⚠️ RELABELLED AND NARROWED (B3.3, B2.2 review): this was "C17-compliant: +60.1 ± 35.0 %/yr, t = 1.72 on 54
+    // cranks / 14 days", but segment B begins at #19 (0.30.0, 10-02 03:46Z), inside the EARLY_FW_ERA annotation,
+    // which is a trend boundary: fits split there. Segment B alone (spanning the boundary) is kept as a labelled
+    // figure; the compliant fit drops the cranks before the boundary.
+    const segB = adm.filter((v) => appSegment(v.rev) === 'B');
+    const spanning = dayMeanWearSlope(segB)!;
+    // ⚠️ ONE KEY, ONE QUANTITY (B3.3 review round 3). Round 1 kept the baselineKey 'eol.dayMeanSlopeSegmentB'
+    // and changed what it measured (60.1 -> 53.4 %/yr), so the before/after table compared two quantities.
+    // The original key keeps the original (spanning) definition; the compliant fit has its own key.
+    const ms = metric('eol.dayMeanSlopeSegmentB', {
+      algorithm: 'eol', unit: '%/yr (ln CDR R25, day means)', value: spanning.slopePctPerYr, n: spanning.days, direction: 'none', inSample: true,
+      baselineKey: 'eol.dayMeanSlopeSegmentB', fixture: F733,
+      note: `Segment B, spanning the EARLY_FW_ERA boundary (the B2.2 definition): ± ${spanning.sePctPerYr.toFixed(1)} %/yr, t = ${spanning.t.toFixed(2)}.`,
     });
-    expect([w.n, w.days, +assertMetric(m).toFixed(1), +w.sePctPerYr.toFixed(1), +w.t.toFixed(2)]).toEqual([54, 14, 60.1, 35.0, 1.72]);
+    expect([spanning.n, spanning.days, +assertMetric(ms).toFixed(1), +spanning.sePctPerYr.toFixed(1), +spanning.t.toFixed(2)]).toEqual([54, 14, 60.1, 35.0, 1.72]);
+    const EARLY_FW_ERA_END_S = Date.UTC(2026, 9, 2, 4, 38, 53) / 1000; // true clock = board clock there (no shift)
+    const w = dayMeanWearSlope(segB.filter((v) => v.t >= EARLY_FW_ERA_END_S))!;
+    const m = metric('eol.dayMeanSlopeSegmentBAfterBoundary', {
+      algorithm: 'eol', unit: '%/yr (ln CDR R25, day means)', value: w.slopePctPerYr, n: w.days, direction: 'none', inSample: true,
+      baselineKey: 'eol.dayMeanSlopeSegmentBAfterBoundary', fixture: F733,
+      note: `Segment B after the EARLY_FW_ERA boundary: ± ${w.sePctPerYr.toFixed(1)} %/yr, t = ${w.t.toFixed(2)} (spanning it: +60.1 ± 35.0, t 1.72, eol.dayMeanSlopeSegmentB).`,
+    });
+    expect([w.n, w.days, +assertMetric(m).toFixed(1), +w.sePctPerYr.toFixed(1), +w.t.toFixed(2)]).toEqual(EOL_SEG_B_AFTER);
     expect(w.t).toBeLessThan(2);
   });
 

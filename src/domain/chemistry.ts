@@ -253,9 +253,17 @@ export const ALTERNATOR_OK = { min: 13.6, max: 14.9 } as const;
 export const OVERCHARGE_VOLTAGE = 15.0;
 
 /**
- * A crank is "healthy" if the terminals stay above this. [WELL-ESTABLISHED as a
- * rule of thumb] The classic figure is 9.6 V during a load/crank test at 0 °F.
- * Warm cranks should stay well above 10 V.
+ * The BCI load-test floor (SOH-13, B3.3): a battery loaded at HALF its rated
+ * CCA for 15 s, at 21 °C (70 °F) or warmer, should hold 9.6 V or more at the
+ * end of the 15 s. It is a SUSTAINED criterion on a fixed load: crankQuality
+ * compares it with the mean voltage once the starter is turning, never with
+ * the inrush minimum (vMin), which every healthy vehicle takes below it.
+ *
+ * ⚠️ FLAT, NOT TEMPERATURE-ADJUSTED (D18). The load test's own table lowers
+ * the floor in the cold (about 9.4 V at 10 °C down to 8.5 V at -18 °C); applying it would
+ * LOOSEN the weak-crank alert on exactly the mornings a weak battery fails, on
+ * a curve this hardware has never been checked against. Revisit with winter
+ * data.
  */
 export const CRANK_FLOOR_V = 9.6;
 

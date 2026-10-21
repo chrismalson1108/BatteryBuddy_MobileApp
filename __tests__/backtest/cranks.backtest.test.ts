@@ -22,11 +22,12 @@ import { loadFixture } from '../../test-support/backtest/load';
 import { assertMetric, metric } from '../../test-support/backtest/registry';
 import { recordNeedsNewData, recordNote } from '../../test-support/backtest/report';
 import {
-  B22_ACCEPTANCE, R_FAULT_KINDS, TEMP_BANDS, TIME_FAULT_KINDS, appSegment, backToBackPairs, crankVerdicts, cvPct, gateTally,
+  B22_ACCEPTANCE, R_FAULT_KINDS, TEMP_BANDS, TIME_FAULT_KINDS, appSegment, backToBackPairs, crankAnchorsOf, crankVerdicts, cvPct, gateTally,
   mean, median, scorable, tempBand, type CrankVerdict,
 } from '../../test-support/backtest/sohBacktest';
+import { headlineEntries } from '../../test-support/backtest/replay';
 import { BIT_KINDS, FAULT_PURPOSES } from '../../test-support/backtest/exclusions';
-import { REPO_ROOT } from '../../test-support/backtest/adapters';
+import { REPO_ROOT, exported } from '../../test-support/backtest/adapters';
 import {
   computeSoh, internalResistance, notAStart, provisionalSoh, resistanceTrendPoints,
 } from '../../src/domain/estimation';
@@ -43,6 +44,19 @@ const FROZEN_SEQS = [85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95];
 const fx = loadFixture(F733);
 const vs = crankVerdicts(fx);
 const admitted = vs.filter((v) => !v.refusal);
+/**
+ * B3.3 (ALG-SOH) on this checkout? Its gate (SOH-5: the anchor less its settling bound, at the lower of its own
+ * and the crank's temperature) refuses #71, and its data-quality refusals (TEM-1) come first. In baseline mode on
+ * main the batch-2 gate runs and these pins read as B2.2 recorded them.
+ */
+const B33 = headlineEntries() != null;
+/**
+ * ⚠️ THE BATCH-2 ADMITTED SET (68), on which the plan's and B2.2's figures below were computed. B3.3's gate
+ * refuses one more, #71: its pre-crank log anchor (12.454 V at 22.1 °C, 7.0 h into its rest) less
+ * settlingBoundV(7.0 h) = 124 mV is 61 % (SOH-5). B2.2's descriptive pins keep this set, so they still describe
+ * the same data; the B3.3 acceptance lines are judged on `admitted` (67).
+ */
+const admittedB22 = vs.filter((v) => !v.refusal || (B33 && v.seq === 71));
 const seqsOf = (s: readonly CrankVerdict[]) => s.map((v) => v.seq);
 const refusedFor = (s: readonly CrankVerdict[], reason: string) => seqsOf(s.filter((v) => v.refusal?.reason === reason));
 const pct = (a: number, b: number) => (a / b - 1) * 100;
@@ -50,31 +64,55 @@ const pct = (a: number, b: number) => (a / b - 1) * 100;
 /* ================================================================ the gate */
 
 describe('admission gate tally (today\'s measurementRefusal, R3 anchors as fleetHealth builds them)', () => {
-  it('733a: admitted 68, temp-frozen 11, rest-uncertain 9, no-start 6, below the SoC gate 1', () => {
+  it('733a: B3.3 admits 67 (#71 below the SoC gate, SOH-5); dq-temperature 18 first (TEM-1); rest-uncertain 9', () => {
+    // ⚠️ SUPERSEDES B2.2's pin "admitted 68, temp-frozen 11, rest-uncertain 9, no-start 6, below the SoC gate 1
+    // (#4)" with plan B3.3 SOH-5 "expected 67 admitted (from 68), with #71 (anchor at 7.1 h) moving to below the
+    // SoC gate" and TEM-1 "measurementRefusal gains dq-temperature first": #85-95 inside the seeded TEMP_FROZEN,
+    // #79-84 and #4 inside the app's seeded INTERLEAVED windows (the 10-18 two-stream overlap; 09-29). No crank
+    // was admitted that batch 2 refused (C3; the full 105-record inclusion is the ratchet's verdict.cranks).
     const t = gateTally(vs);
     const m = metric('crank.gateAdmitted733a', {
       algorithm: 'crank', unit: 'cranks', value: t.admitted, n: vs.length, direction: 'none', inSample: true,
       role: 'count', baselineKey: 'crank.gateAdmitted733a', fixture: F733,
-      note: 'Plan B2.2 tally: admitted 68, temp-frozen 11, rest-uncertain 9, no-start 6, below the SoC gate 1.',
+      note: B33 ? 'B3.3: admitted 67 (#71 refused by SOH-5), dq-temperature 18 (#4, #79-95), rest-uncertain 9, below the SoC gate 1 (#71).'
+        : 'Plan B2.2 tally: admitted 68, temp-frozen 11, rest-uncertain 9, no-start 6, below the SoC gate 1.',
     });
-    expect(assertMetric(m)).toBe(68);
-    expect(t).toEqual({ admitted: 68, 'temp-frozen': 11, 'rest-uncertain': 9, 'no-start': 6, 'below-soc-gate': 1 });
-    expect(refusedFor(vs, 'temp-frozen')).toEqual(FROZEN_SEQS);
-    expect(refusedFor(vs, 'no-start')).toEqual(GROUND_TEST_SEQS);
-    expect(refusedFor(vs, 'below-soc-gate')).toEqual([4]);
     expect(refusedFor(vs, 'rest-uncertain')).toEqual([2, 6, 16, 39, 41, 43, 52, 67, 76]);
+    if (!B33) {
+      expect(assertMetric(m)).toBe(68);
+      expect(t).toEqual({ admitted: 68, 'temp-frozen': 11, 'rest-uncertain': 9, 'no-start': 6, 'below-soc-gate': 1 });
+      return;
+    }
+    expect(assertMetric(m)).toBe(67);
+    expect(t).toEqual({ admitted: 67, 'dq-temperature': 18, 'rest-uncertain': 9, 'below-soc-gate': 1 });
+    expect(refusedFor(vs, 'below-soc-gate')).toEqual([71]);
+    expect(refusedFor(vs, 'dq-temperature')).toEqual([4, ...GROUND_TEST_SEQS, ...FROZEN_SEQS]);
+    // TEM-1 equivalence: the cranks refused through a TEMP_FROZEN annotation are exactly the ones the fixture's
+    // (and B1.6's) frozen verdict marks.
+    expect(seqsOf(vs.filter((v) => (v.app.dqKinds ?? []).includes('TEMP_FROZEN')))).toEqual(FROZEN_SEQS);
+    expect(seqsOf(vs.filter((v) => v.crank.ctx.tempFrozen))).toEqual(FROZEN_SEQS);
+    // Nothing admitted that the batch-2 gate refused: the batch-2 admitted set is this one plus #71.
+    expect(seqsOf(admittedB22).filter((q) => !seqsOf(admitted).includes(q))).toEqual([71]);
+    // SOH-5: 0 too-cold and 0 temp-implausible on the real data.
+    expect([refusedFor(vs, 'too-cold'), refusedFor(vs, 'temp-implausible')]).toEqual([[], []]);
   });
 
-  it('7402 (the Falcon): no-start 7, below the SoC gate 3 - its 3 real starts are 3 of 3 below the gate', () => {
+  it('7402 (the Falcon): every record refused - its 3 real starts are 3 of 3 refused, never scored as wear', () => {
     const v2 = crankVerdicts(loadFixture(F7402));
-    expect(gateTally(v2)).toEqual({ 'no-start': 7, 'below-soc-gate': 3 });
+    // ⚠️ SUPERSEDES B2.2's "no-start 7, below the SoC gate 3": under TEM-1 the app's seeded INTERLEAVED windows
+    // (two alternating streams on the Falcon's car days, plan 4.2: temperature is not a measurement there)
+    // refuse 9 of the 10 first, the real starts #4, #9, #10 among them. The refusal holds either way; the plan's
+    // "Falcon: 3 of 3 still below the gate" is read as "3 of 3 refused" (no provisional figure: a hard refusal).
+    expect(gateTally(v2)).toEqual(B33 ? { 'no-start': 1, 'dq-temperature': 9 } : { 'no-start': 7, 'below-soc-gate': 3 });
     // The three real starts (570-606 A, 8.7-9.5 mΩ at 19-28 % charge): refused, never scored as wear.
     const real = v2.filter((v) => v.r != null && Math.abs(v.app.iAtVmin ?? v.app.iPeak) >= 500);
-    const held = real.length === 3 && real.every((v) => v.refusal?.reason === 'below-soc-gate');
+    const held = real.length === 3 && real.every((v) => v.refusal != null);
+    if (B33) expect(real.map((v) => v.refusal?.reason)).toEqual(['dq-temperature', 'dq-temperature', 'dq-temperature']);
     const m = metric('crank.falconBelowGate', {
-      algorithm: 'crank', unit: 'cranks refused', value: real.filter((v) => v.refusal?.reason === 'below-soc-gate').length,
+      algorithm: 'crank', unit: 'cranks refused', value: real.filter((v) => v.refusal != null).length,
       n: real.length, direction: 'none', inSample: true, role: 'refusal', held, baselineKey: 'crank.falconBelowGate',
-      fixture: F7402, note: 'Plan B2.2: Falcon 3 of 3 below the SoC gate (#4, #9, #10).',
+      fixture: F7402, note: B33 ? 'B3.3: Falcon 3 of 3 refused (dq-temperature: the seeded INTERLEAVED windows); B2.2 had them below the SoC gate.'
+        : 'Plan B2.2: Falcon 3 of 3 below the SoC gate (#4, #9, #10).',
     });
     expect(seqsOf(real).sort((a, b) => a - b)).toEqual([4, 9, 10]);
     expect([assertMetric(m), held]).toEqual([3, true]);
@@ -132,12 +170,22 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
     expect(six.every((v) => notAStart(v.app))).toBe(true);
   });
 
-  it('resistanceTrendPoints plots none of them, and plots every other real discharge', () => {
-    const pts = resistanceTrendPoints(vs.map((v) => v.app));
+  it('resistanceTrendPoints plots none of them; B3.3 (SOH-14) plots exactly the admitted set', () => {
+    // ⚠️ SUPERSEDES B2.2's pin "89 plotted (95 records - 6 not-starts)" with plan B3.3 SOH-14
+    // "resistanceTrendPoints returns exactly the admitted set, with no frozen, rail or rest-uncertain points":
+    // the chart plots measurement-grade cranks only, as CDR R25, graded with the same anchors.
+    const pts = (resistanceTrendPoints as (cs: unknown[], o?: unknown) => { t: number; v: number }[])(
+      vs.map((v) => v.app), { chemistry: chem, anchors: crankAnchorsOf(fx) });
     expect(pts.some((p) => six.some((v) => v.t === p.t))).toBe(false);
-    // 95 records - 6 not-starts = 89 plotted; none below 4 mΩ (the six plotted at 0.64-0.72 mΩ before the fix).
-    expect(pts.length).toBe(89);
-    expect(Math.min(...pts.map((p) => p.v))).toBeGreaterThan(4.8);
+    if (B33) {
+      expect(pts.length).toBe(67);
+      expect(pts.map((p) => p.t)).toEqual(admitted.map((v) => v.t));
+      expect(Math.min(...pts.map((p) => p.v))).toBeGreaterThan(4.8);
+    } else {
+      // 95 records - 6 not-starts = 89 plotted; none below 4 mΩ (the six plotted at 0.64-0.72 mΩ before the fix).
+      expect(pts.length).toBe(89);
+      expect(Math.min(...pts.map((p) => p.v))).toBeGreaterThan(4.8);
+    }
   });
 
   it('computeSoh and provisionalSoh take nothing from them', () => {
@@ -206,8 +254,8 @@ describe('scatter of the three temperature treatments (population CV, the plan\'
     // The plan's 58 "after 0.29" pools the four admitted 0.28/0.29-ambiguity cranks (#14, 15, 17, 18) with
     // revs 2-3; its 15 rested starts count #14, which B1.1's hole rule (round 1) made 'unknown' (19.8 h across
     // a 2 h log hole). Both are reproduced as plan pins; the compliant sets are pinned below.
-    const after029 = admitted.filter((v) => v.rev !== 1);
-    const rested15 = admitted.filter((v) => v.crank.ctx.rested8h === true || v.seq === 14);
+    const after029 = admittedB22.filter((v) => v.rev !== 1);
+    const rested15 = admittedB22.filter((v) => v.crank.ctx.rested8h === true || v.seq === 14);
     const spec = (set: CrankVerdict[], baselineKey: string) => {
       const got = cv3(set);
       return {
@@ -216,12 +264,12 @@ describe('scatter of the three temperature treatments (population CV, the plan\'
       };
     };
     const mA = metric('crank.cvPlanAdmitted', {
-      ...spec(admitted, 'crank.cvPlanAdmitted'), threshold: { op: '<=', value: B22_ACCEPTANCE.cdrCvAdmittedPctMax },
+      ...spec(admittedB22, 'crank.cvPlanAdmitted'), threshold: { op: '<=', value: B22_ACCEPTANCE.cdrCvAdmittedPctMax },
     });
     const mB = metric('crank.cvPlanAfter029', spec(after029, 'crank.cvPlanAfter029'));
     const mC = metric('crank.cvPlanRested15', spec(rested15, 'crank.cvPlanRested15'));
     const cases: [typeof mA, CrankVerdict[], number, number[]][] = [
-      [mA, admitted, 68, [3.18, 2.48, 13.65]],
+      [mA, admittedB22, 68, [3.18, 2.48, 13.65]],
       [mB, after029, 58, [2.53, 1.79, 14.53]],
       [mC, rested15, 15, [2.45, 2.42, 11.51]],
     ];
@@ -233,17 +281,27 @@ describe('scatter of the three temperature treatments (population CV, the plan\'
     expect(mA.pass).toBe(true);
   });
 
-  it('acceptance bar: CDR CV on the admitted set <= 2.8 % (holds today: 2.477)', () => {
-    const cdr = cvPct(admitted.map((v) => v.r25Cdr))!;
+  it('acceptance bar: CDR CV on the admitted set <= 2.8 % (batch-2 set 2.477; B3.3\'s 67 below)', () => {
+    const cdr = cvPct(admittedB22.map((v) => v.r25Cdr))!;
     expect(cdr).toBeCloseTo(2.4772, 3);
     expect(cdr).toBeLessThanOrEqual(B22_ACCEPTANCE.cdrCvAdmittedPctMax);
     // The admitted set is all scorable (nothing admitted from an excluded window), so it is also compliant.
-    expect(scorable(admitted).length).toBe(68);
+    expect(scorable(admittedB22).length).toBe(68);
+    // B3.3 acceptance ("B2.2's acceptance bars hold"), on the set B3.3 admits. [IN-SAMPLE REGRESSION PIN]
+    const now = cvPct(admitted.map((v) => v.r25Cdr))!;
+    const m = metric('crank.cvAdmittedB33', {
+      algorithm: 'crank', unit: '% CV (CDR)', value: now, n: admitted.length, direction: 'lower-is-better', inSample: true,
+      threshold: { op: '<=', value: B22_ACCEPTANCE.cdrCvAdmittedPctMax }, baselineKey: 'crank.cvAdmittedB33', fixture: F733,
+      note: 'B3.3 admitted set (SOH-5 refuses #71): CDR CV against B2.2\'s 2.8 % bar.',
+    });
+    expect(assertMetric(m)).toBeLessThanOrEqual(B22_ACCEPTANCE.cdrCvAdmittedPctMax);
+    expect(now).toBeCloseTo(B33 ? 2.490 : 2.477, 3);
+    expect(scorable(admitted).length).toBe(admitted.length);
   });
 
   it('compliant: per capture revision (null never pooled), per segment, and the 14 rested starts by today\'s ctx', () => {
     const rows = ([1, null, 2, 3] as (number | null)[]).map((rv) => {
-      const s = admitted.filter((v) => v.rev === rv);
+      const s = admittedB22.filter((v) => v.rev === rv);
       return [rv, s.length, ...cv3(s).map((x) => +x!.toFixed(2)), +(median(s.map((v) => v.r25Cdr))! * 1000).toFixed(3)];
     });
     expect(rows).toEqual([
@@ -252,7 +310,7 @@ describe('scatter of the three temperature treatments (population CV, the plan\'
       [2, 38, 2.06, 1.77, 14.67, 5.403],
       [3, 16, 3.49, 2.01, 14.46, 5.406],
     ]);
-    const segB = admitted.filter((v) => appSegment(v.rev) === 'B');
+    const segB = admittedB22.filter((v) => appSegment(v.rev) === 'B');
     const m = metric('crank.cvSegmentB', {
       algorithm: 'crank', unit: '% CV (CDR)', value: cvPct(segB.map((v) => v.r25Cdr)), n: segB.length, direction: 'lower-is-better',
       inSample: true, baselineKey: 'crank.cvSegmentB', fixture: F733,
@@ -260,13 +318,15 @@ describe('scatter of the three temperature treatments (population CV, the plan\'
     });
     expect([segB.length, +assertMetric(m).toFixed(2), +cvPct(segB.map((v) => v.r))!.toFixed(2), +cvPct(segB.map((v) => v.r25Arr))!.toFixed(2)])
       .toEqual([54, 1.84, 2.61, 14.77]);
-    const rested = admitted.filter((v) => v.crank.ctx.rested8h === true);
+    const rested = admittedB22.filter((v) => v.crank.ctx.rested8h === true);
     expect([rested.length, ...cv3(rested).map((x) => +x!.toFixed(2))]).toEqual([14, 2.52, 2.48, 11.72]);
+    // B3.3 SOH-7: the app's own rest class agrees with the fixture's rested8h on all 95 records.
+    if (B33) expect(vs.filter((v) => (v.app.restClass === 'rested') !== (v.crank.ctx.rested8h === true)).map((v) => v.seq)).toEqual([]);
   });
 
   it('per temperature band: no admitted crank below 21 °C, and Arrhenius is what spreads the pooled set', () => {
     const rows = TEMP_BANDS.map((b) => {
-      const s = admitted.filter((v) => tempBand(v.app.tempC) === b.id);
+      const s = admittedB22.filter((v) => tempBand(v.app.tempC) === b.id);
       return [b.id, s.length, ...(s.length > 1 ? cv3(s).map((x) => +x!.toFixed(2)) : [null, null, null])];
     });
     expect(rows).toEqual([
@@ -382,6 +442,11 @@ describe('soaked starts, the capture-era step and the clip headroom', () => {
     // 26 warm, not 27: #4 (09-29 01:12Z, inside an INTERLEAVED window, so its time base and temperature are
     // not measurements under plan 4.2) is out. It was +4.60 % with #4 in.
     expect([c.soaked, c.warm, +assertMetric(m).toFixed(2)]).toEqual([16, 26, 4.57]);
+    // B3.3 review round 2: provenance 'restart-r-bias' (the one-sided low term on health read from restarts) is
+    // this metric, to the reported precision. [IN-SAMPLE: one battery.]
+    // (Read through tryModule: provenance.ts is not on main 5fb267f, so a static import would break baseline mode.)
+    const bias = exported<number>('src/domain/provenance', 'RESTART_R_BIAS');
+    if (bias !== undefined) expect(bias).toBeCloseTo(c.pct / 100, 4);
     // With the frozen-window restarts in (ctx groundTest/rail only removed) and with every crank that has an R:
     const loose1 = soakVsWarm(vs.filter((v) => v.r != null && !v.crank.ctx.groundTest && !v.crank.ctx.railFault));
     const loose2 = soakVsWarm(vs.filter((v) => v.r != null));
@@ -392,10 +457,10 @@ describe('soaked starts, the capture-era step and the clip headroom', () => {
   });
 
   it('capture-era step, recorded: rev 2 over rev 1 median +5.65 % raw, +4.48 % CDR; rev 3 over rev 2 +1.27 % raw, +0.07 % CDR', () => {
-    const med = (rv: number, k: 'r' | 'r25Cdr') => median(admitted.filter((v) => v.rev === rv).map((v) => v[k]))!;
+    const med = (rv: number, k: 'r' | 'r25Cdr') => median(admittedB22.filter((v) => v.rev === rv).map((v) => v[k]))!;
     const step = [pct(med(2, 'r'), med(1, 'r')), pct(med(2, 'r25Cdr'), med(1, 'r25Cdr')), pct(med(3, 'r'), med(2, 'r')), pct(med(3, 'r25Cdr'), med(2, 'r25Cdr'))];
     const m = metric('crank.captureStepRev2', {
-      algorithm: 'crank', unit: '% median CDR R25', value: step[1], n: admitted.filter((v) => v.rev === 1 || v.rev === 2).length,
+      algorithm: 'crank', unit: '% median CDR R25', value: step[1], n: admittedB22.filter((v) => v.rev === 1 || v.rev === 2).length,
       direction: 'none', inSample: true, baselineKey: 'crank.captureStepRev2', fixture: F733,
       note: 'Recorded, not modelled: a ratio of medians, confounded with season and rest state (data review 4.5: +4.6 % with them controlled). B3.3 fits it.',
     });
@@ -420,7 +485,7 @@ describe('source rules', () => {
   it('this file and the helpers it uses read the app only through its own functions', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'test-support', 'backtest', 'sohBacktest.ts'), 'utf8');
     // The verdict is measurementRefusal; the resistance is internalResistance - never a re-statement.
-    expect(src).toMatch(/refusal: measurementRefusal\(app, chem, before\)/);
+    expect(src).toMatch(/refusal: measurementRefusal\(app, chem, anchor\)/);
     expect(src).toMatch(/const r = internalResistance\(app\)/);
   });
 });

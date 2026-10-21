@@ -8,6 +8,7 @@
 import { crankQuality, isWeakCrank, INRUSH_MS } from '../src/domain/crankQuality';
 import { evaluateAlerts } from '../src/domain/alerts';
 import { CRANK_FLOOR_V } from '../src/domain/chemistry';
+import type { CrankEvent } from '../src/device/contract';
 import {
   isAdmissibleCrankRecord, MIN_CRANK_AMPS, MAX_CRANK_REST_V, MIN_CRANK_VMIN_V,
 } from '../src/domain/crankAdmission';
@@ -199,5 +200,38 @@ describe('isAdmissibleCrankRecord mirrors Sampler.cpp finishCrank() at its edges
 
   it("Luke's real crank is admitted", () => {
     expect(isAdmissibleCrankRecord(LUKE)).toBe(true);
+  });
+
+  it('SOH-1 (B3.3): the current must flow OUT of the battery - +50 A or the +1200 A rail is not a crank; PRE_SIGN_FIX is refused', () => {
+    // The app's one departure from the firmware's |i|, in the strict direction (CrankGate still tests |i|
+    // until B4.7). #79-84 on 733a: +1200 A into the battery, voltage flat.
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: 50 })).toBe(false);
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: 1200 })).toBe(false);
+    expect(isAdmissibleCrankRecord({ ...ok, iAtVmin: null, iPeak: 600 })).toBe(false);
+    expect(isAdmissibleCrankRecord({ ...ok, flags: ok.flags | 0x20 })).toBe(false);
+  });
+});
+
+describe('SOH-13 (B3.3): the 9.6 V floor is the BCI load-test floor, held flat (D18)', () => {
+  it('is 9.6 V and the same at every crank temperature (the load test\'s cold table would loosen the alert)', () => {
+    expect(CRANK_FLOOR_V).toBe(9.6);
+    for (const tempC of [-15, 0, 10, 25, 45]) {
+      expect([tempC, isWeakCrank({ ...LUKE, tempC }, realisticWave(9.5))]).toEqual([tempC, true]);
+      expect([tempC, isWeakCrank({ ...LUKE, tempC }, realisticWave(9.7))]).toEqual([tempC, false]);
+    }
+  });
+});
+
+describe('SOH-1 on the real records (IN-SAMPLE REGRESSION PIN, B3.3)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { loadFixture } = require('../test-support/backtest/load');
+  const admissible = (name: string) => (loadFixture(name).cranks as CrankEvent[])
+    .filter((c) => isAdmissibleCrankRecord(c)).map((c) => c.seq);
+  it('733a: every record but #79-84 is admissible - real starts lost: 0', () => {
+    const all = Array.from({ length: 95 }, (_, i) => i + 1);
+    expect(admissible('441d644f733a_20260929_20261020')).toEqual(all.filter((q) => q < 79 || q > 84));
+  });
+  it('7402: the Falcon\'s real starts #4, #9, #10 kept; #1-3 (ADC zeros) and #5-8 (load transients) still refused', () => {
+    expect(admissible('441d644f7402_20260925_20261002')).toEqual([4, 9, 10]);
   });
 });

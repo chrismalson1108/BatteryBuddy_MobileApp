@@ -29,7 +29,7 @@ import {
 } from '../../test-support/backtest/registry';
 import { RESULTS_FILE, appendRecord, reportDir, stableStringify } from '../../test-support/backtest/report';
 import {
-  boardJumps, counterBlindSpans, counterSteps, crankTime, replayAt, replayChargeHourly, replayCounter, replaySohAtEachCrank,
+  boardJumps, counterBlindSpans, counterSteps, crankTime, headlineEntries, replayAt, replayChargeHourly, replayCounter, replaySohAtEachCrank,
   PHONE_LOG_RETAIN_S, capacityFactorFirmware, firmwareTempBand,
 } from '../../test-support/backtest/replay';
 import { clockReliable, harnessRows, primaryRestsReaching, restsOf, type HarnessRest } from '../../test-support/backtest/rests';
@@ -524,7 +524,20 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
     const p = path.join(REPO_ROOT, 'src', 'state', 'fleetHealth.ts');
     // Before B0.2 (main 5fb267f) the same block lived inline in store.ts refreshFleet.
     const src = fs.readFileSync(fs.existsSync(p) ? p : path.join(REPO_ROOT, 'src', 'state', 'store.ts'), 'utf8');
-    const order = [
+    // B3.3 (ALG-SOH) rewired fleetHealth; the mirror follows it when B3.3's entry points exist (replay.ts header).
+    const b33 = headlineEntries() != null;
+    const orderB33 = [
+      /DB\.listOcv\(device\.device_id, 0, 50\)/,
+      /qualifiedRestedAnchors\(ocv, batteryStartS\)/,
+      /DB\.listCranksForBattery\(device\.device_id, battery\.id, 100_000\)/,
+      /markFrozenAnchors\(device\.device_id, \[\.\.\.restedOcv, \.\.\.\(battery\s*\? await preCrankLogAnchors\(device\.device_id, all, chem, restedOcv, Infinity\)/,
+      /markCrankContext\(device\.device_id,\s*await markFrozenTemps\(device\.device_id, all\), \{ timeline, deviceCranks \}\)/,
+      /headlineWindow\(marked, nowS\)/,
+      /ratedCca: battery\.rated_cca,/,
+      /computeSoh\(sohInput\)/,
+      /provisionalSoh\(sohInput, soh\)/,
+    ];
+    const orderB22 = [
       /markFrozenTemps\(device\.device_id,\s*await DB\.listCranks\(device\.device_id, HEADLINE_CRANK_WINDOW, battery\?\.id \?\? null\)\)/,
       /DB\.listOcv\(device\.device_id, 0, 50\)/,
       /qualifiedRestedAnchors\(ocv, batteryStartS\)/,
@@ -534,7 +547,7 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
       /provisionalSoh\(sohInput, soh\)/,
     ];
     let at = 0;
-    for (const re of order) {
+    for (const re of b33 ? orderB33 : orderB22) {
       const m = re.exec(src.slice(at));
       expect([String(re), m != null]).toEqual([String(re), true]);
       at += m!.index + m![0].length;
@@ -545,11 +558,17 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
     const ca = fs.readFileSync(path.join(REPO_ROOT, 'src', 'lib', 'crankAnchors.ts'), 'utf8');
     expect(ca).toMatch(/- \(14 \* 86400 \+ 26 \* 3600\)/);
     expect(ca).toMatch(/DB\.listSamples\(deviceId, c\.epochS - 26 \* 3600, c\.epochS - 1\)/);
-    expect(ca).toMatch(/measurementRefusal\(c, chem, restedVoltsBefore\(have, c\.epochS\)\)\?\.reason !== 'below-soc-gate'/);
+    expect(ca).toMatch(b33
+      ? /measurementRefusal\(c, chem, restedAnchorBefore\(have, c\.epochS\)\)\?\.reason !== 'below-soc-gate'/
+      : /measurementRefusal\(c, chem, restedVoltsBefore\(have, c\.epochS\)\)\?\.reason !== 'below-soc-gate'/);
   });
 
-  it('reproduces plan B2.2\'s headline replay: 91 updates, 5 flips, 26 replace, 65 watch, final 64.8 %', () => {
-    // In-sample regression pin of the mirror at batch-1 head (B2.2 owns the SoH pins from batch 2 on).
+  it('reproduces the headline replay the mirrored fleetHealth gives (B2.2 on batch-2 code; B3.3 on this branch)', () => {
+    // In-sample regression pin of the mirror. ⚠️ SUPERSEDED ON THE BRANCH (B3.3): B2.2's "91 updates, 5 flips,
+    // 26 replace, 65 watch, final 64.8 %" is batch-2 code (baseline mode); B3.3's headline gives 70 updates,
+    // 0 flips, all 'threshold', final 64.06 % (soh.backtest.test.ts, which owns the SoH pins). ⚠️ SUPERSEDES
+    // the builder's 71: B3.3 review round 2 gives no band from the ambiguity window, so #18 is no longer an update.
+    const b33 = headlineEntries() != null;
     const pts = replaySohAtEachCrank(fx);
     expect(pts.length).toBe(95);
     const known = pts.filter((p) => p.soh.band !== 'unknown');
@@ -557,12 +576,19 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
     for (let i = 1; i < known.length; i++) if (known[i].soh.band !== known[i - 1].soh.band) flips++;
     const m = metric('harness.sohReplayFlips', {
       algorithm: 'harness', unit: 'band changes', value: flips, n: known.length, direction: 'none', inSample: true,
-      baselineKey: 'harness.sohReplayFlips', fixture: F733, note: 'The fleetHealth mirror against plan B2.2 (91 updates, 5 flips).',
+      baselineKey: 'harness.sohReplayFlips', fixture: F733,
+      note: b33 ? 'The fleetHealth mirror on B3.3 (70 updates, 0 flips).' : 'The fleetHealth mirror against plan B2.2 (91 updates, 5 flips).',
     });
-    expect([known.length, assertMetric(m)]).toEqual([91, 5]);
-    expect(known.filter((p) => p.soh.band === 'replace').length).toBe(26);
-    expect(known.filter((p) => p.soh.band === 'watch').length).toBe(65);
-    expect(displaySoh(pts[pts.length - 1].soh)).toBeCloseTo(0.648, 3);
+    if (b33) {
+      expect([known.length, assertMetric(m)]).toEqual([70, 0]);
+      expect(known.every((p) => p.soh.band === 'threshold')).toBe(true);
+      expect(displaySoh(pts[pts.length - 1].soh)).toBeCloseTo(0.6406, 4);
+    } else {
+      expect([known.length, assertMetric(m)]).toEqual([91, 5]);
+      expect(known.filter((p) => p.soh.band === 'replace').length).toBe(26);
+      expect(known.filter((p) => p.soh.band === 'watch').length).toBe(65);
+      expect(displaySoh(pts[pts.length - 1].soh)).toBeCloseTo(0.648, 3);
+    }
     // The frozen check marks nothing before the freeze (10-18 11:12Z), and the 11 frozen cranks by the end.
     const freeze = 1792321696;
     expect(pts.filter((p) => p.tS < freeze).every((p) => p.frozenMarked === 0)).toBe(true);

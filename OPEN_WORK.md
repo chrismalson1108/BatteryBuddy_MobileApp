@@ -98,6 +98,59 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   alert replay must score alerts from the SocState, as `alerts.ts` reads it,
   never from the figure's kind: a "not computed" card is not a missing count.
 
+### E4 hand-offs recorded by B3.3 (ALG-SOH), binding on the named package
+
+- **B4.4 (alerts.ts, D51): B3.3 edited your file.** `evaluateAlerts` now ORs
+  the qualified band with `SohResult.legacy` (today's rule: newest 10
+  measurement-grade starts, any rest, any segment, point band, confidence >=
+  0.4). Without it a car that never rests 8 h, or whose newest starts sit in
+  a firmware-change window, loses today's soh alert. B4.4 restates the bodies
+  and reconciles: (1) a 'good' rested headline can coexist with a soh_watch
+  raised from restarts; (2) on the 733a replay #29-39 band 'threshold' on 3-7
+  rested starts with confidence under 0.4, so only legacy's soh_watch fires,
+  not D12's soh_replace; (3) #18 (firmware-change window) now raises today's
+  soh_watch, not the builder's soh_replace. (4) Round 3: `legacy` now reads
+  the newest 30 records of ANY age (`SohInput.legacyCranks`, fleetHealth
+  passes `marked.slice(0, 30)`), as batch-1 code did; the 45-day window would
+  have silenced a battery whose cranks reach the phone late. B4.4's C2 replay
+  should compare against batch-1 head including cranks older than 45 days.
+- **Chris (D16 against D51): an unrated battery loses its soh alerts.**
+  Today's code grades an unrated battery at 600 CCA; D16 says no rating, no
+  grade, so `legacy` carries no figure and no soh alert is raised. D51 says
+  alerts never get rarer. One has to give; nothing was forced.
+- **Chris / lead (SOH-8): the forward-coverage bar is not met on disjoint
+  starts.** The builder's 66/66 used windows sharing up to 9 of 10 starts. On
+  disjoint starts (the next rested starts not in the window, up to 10), 2 of
+  8 distinct rested windows hold the next median, in-sample
+  (`soh.forwardCoverageDisjoint`). The next starts read higher, which is the
+  drift wear and season both predict. The rank interval is the precision of
+  the current median, not a prediction. Widening the band interval would
+  change bands, so it is left for a decision. Separately, the EOL pin
+  `eol.dayMeanSlopeSegmentB` keeps its B2.2 definition (segment B spanning
+  the EARLY_FW_ERA boundary, +60.1 %/yr); the boundary-compliant fit is a new
+  key, `eol.dayMeanSlopeSegmentBAfterBoundary` (+53.4 %/yr), with no before
+  value.
+- **B4.1 / B4.2 (vehicle screen): the health history still invents a
+  rating.** `src/app/vehicle/[id].tsx` (about line 223) grades the history
+  chart with `hb?.rated_cca ?? 600`, the D16 defect B3.3 removed from
+  fleetHealth. Pass `rated_cca` as stored; null means no grade.
+- **B4.6 (src/lib/dq): B3.3 changed one more line.** The runner now passes
+  each crank's stored `capture_rev` and `flags` (`DqCrank.captureRev`,
+  `DqCrank.flags`, both optional) so detectCapture can seed the revision at
+  the first judged crank and place a 0.34+ record by its own CAPTURE_REV bits
+  on both sides (round 3: placing it with flags 0 wrote a false 4 -> null
+  boundary on every run on every 0.34 board). The alternative, loading
+  estimator reads back to the newest pre-window crank, would change
+  detectStuckReported's context and is yours to choose.
+- **B4.6 / store: markCrankContext now writes TEMP_INVALID point rows.** A
+  crank refused temp-implausible on raw rows (5+ rows, more than 15 C off
+  the 10-minute median) gets a TEMP_INVALID annotation at its epoch (source
+  'detector', detector 'markCrankContext', version 1, params seq / temp_c /
+  log_median_c / rows), so the refusal survives the 14-day prune and app
+  restarts (the rollup check alone misses 733a #4 and #84). Never written
+  over an existing TEMP_INVALID; a failed write is retried next refresh. It
+  is not a registered dq detector, so the runner does not re-judge it.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each

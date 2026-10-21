@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { boardVerdict, ocvExtrapolate, type Verdict } from '../src/domain/restReadings';
 import { internalResistance } from '../src/domain/sohEstimation';
-import { frozenRunAround, ocvTempValid, FROZEN_PARKED_RUN_S, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
+import { frozenRunAround, frozenRuns, ocvTempValid, FROZEN_PARKED_RUN_S, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
 import { deriveTrips } from '../src/domain/trips';
 import { emptyPhoneCount, initialSocState, stepSoc, type SocState } from '../src/domain/socEstimation';
 import { Chemistry } from '../src/device/contract';
@@ -505,6 +505,28 @@ describe('tempStuckVectors: the real 10-18 freeze and the natural runs', () => {
     expect(t!).toBeLessThan(TEMP.freeze.appFlagT);
     // Never before: no row earlier than t is refused by it.
     expect(firstOcvFlag(rows.filter((r) => r.epoch_s < t!))).toBeNull();
+  });
+
+  it('B3.1 carried item: the OCV path refuses the freeze no later than the firmware trips, and frozenRuns finds no run in the natural sequences (in-sample pin)', () => {
+    // IN-SAMPLE REGRESSION PIN on the one real freeze and the two longest natural runs before it, not
+    // evidence about other sensors. After B1.6 the OCV-path validity (ocvTempValid over frozenRuns, the
+    // parked rule) is the stricter of the app's two checks: its first refused row is at or before the
+    // firmware's own TEMP_STUCK trip, while the crank check's engine rule (FROZEN_RUN_MIN_S plus 10 min of
+    // engine) waits for a drive.
+    const rows = asApp(TEMP.freeze.rows);
+    const t = firstOcvFlag(rows);
+    expect(t).not.toBeNull();
+    expect(t!).toBeLessThanOrEqual(TEMP.freeze.firmwareTripT);
+    expect(t).toBe(1792332757);
+    // The whole freeze sequence holds exactly one run, from the freeze's first row (the sequence runs on
+    // past the crank check's flag, so by its end the run qualifies by the engine rule too).
+    const fr = frozenRuns(rows);
+    expect(fr.map((r) => r.fromS)).toEqual([TEMP.freeze.freezeStartT]);
+    // Cut at the firmware trip, the run is already there - by the parked rule alone.
+    const early = frozenRuns(rows.filter((r) => r.epoch_s <= TEMP.freeze.firmwareTripT));
+    expect(early.map((r) => [r.fromS, r.rule])).toEqual([[TEMP.freeze.freezeStartT, 'parked']]);
+    // No run, by either rule, anywhere in the natural sequences.
+    for (const n of TEMP.natural) expect([n.id, frozenRuns(asApp(n.rows))]).toEqual([n.id, []]);
   });
 
   it('neither natural run is flagged by the app, at any row, by either rule', () => {

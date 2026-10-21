@@ -172,7 +172,12 @@ test.each([3900, 14400, 43200])('R3 fleet only admits a loaded crank from a qual
     vRest: 12.407, vMin: 8, iPeak: -600, durationMs: 1600, rInt: 0.007,
     ccaEst: 500, tempC: 25, sampleCount: 6000, flags: 0, bucketMs: 0.256 } as any]);
   await h.useApp.getState().refreshFleet();
-  expect(h.useApp.getState().fleet[0].soh?.cranksUsable).toBe(restedS >= 14400 ? 1 : 0);
+  // ⚠️ RE-PINNED (B3.3, SOH-5): a qualified anchor is lowered by its settling
+  // bound before it is converted. 12.6 V after 4 h reads up to 212 mV high
+  // (bands.settlingBoundV(4)): 12.388 V is under the 70 % gate (12.408 V), so
+  // the 14400 s row no longer lifts this 12.407 V crank; after 12 h the bound
+  // is 0 and it does. The 3900 s row is still not an anchor at all.
+  expect(h.useApp.getState().fleet[0].soh?.cranksUsable).toBe(restedS >= 43200 ? 1 : 0);
 });
 
 
