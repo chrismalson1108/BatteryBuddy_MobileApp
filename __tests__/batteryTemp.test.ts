@@ -26,8 +26,8 @@ import * as path from 'path';
 import { Chemistry } from '../src/device/contract';
 import {
   B16_SEAM_ACTIVE, BATTERY_TAU_S, LAG_MAX_HOLD_S, LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION,
-  LAG_TEMP_LABEL, SETTLED_GAP_C, lagFromSeries, lagTempAt, lagTempDetail, lagTempSeries, rowTempValidity,
-  thermallySettled, type LagRow,
+  LAG_TEMP_LABEL, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS, PROBE_MIN_PAIRS, SETTLED_GAP_C, checkAgainstReferences,
+  lagFromSeries, lagTempAt, lagTempDetail, lagTempSeries, rowTempValidity, thermallySettled, type CaseReading, type LagRow,
 } from '../src/domain/batteryTemp';
 import {
   KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, knownAnnotationRow, knownContinuationRow, type DqAnnotation, type DqKind,
@@ -72,8 +72,27 @@ describe('constants (plan B3.5)', () => {
 });
 
 describe('the filter', () => {
+  /**
+   * ⚠️ NO TEST INPUT HOLDS ONE VALUE FOR HOURS. Once B1.6 is merged its parked rule refuses a run of one
+   * logged value lasting 3 h or more, so every level here carries a 1-LSB (0.0625 °C) dither, as a working
+   * sensor does; the flat-run refusal is tested on purpose in the seam block.
+   */
+  const dither = (t: number) => ((Math.floor(t / 60) % 2) * 0.0625);
+
+  /** The definition, written out: y = T at the first row, then y += (1 − e^(−dt/τ))(T − y). */
+  const reference = (rs: LagRow[], at: number) => {
+    let y = NaN;
+    let tp = NaN;
+    for (const r of rs) {
+      if (r.epoch_s > at) break;
+      y = Number.isNaN(y) ? (r.temp_c as number) : y + (1 - Math.exp(-(r.epoch_s - tp) / BATTERY_TAU_S)) * ((r.temp_c as number) - y);
+      tp = r.epoch_s;
+    }
+    return y;
+  };
+
   it('is the exact first-order step for any sampling: a 10 °C step reads 30 − 10·e^(−Δ/τ)', () => {
-    const step = (t: number) => (t < T0 + 8 * H ? 20 : 30);
+    const step = (t: number) => (t < T0 + 8 * H ? 20 : 30) + dither(t);
     const regular = series(T0, T0 + 14 * H, 60, step);
     // Irregular: 10 s, then 600 s, then 37 s ... (the board logs 10 s driving, 60 s parked).
     const irregular: LagRow[] = [];
@@ -81,13 +100,15 @@ describe('the filter', () => {
     for (let t = T0, k = 0; t <= T0 + 14 * H; t += gaps[k++ % gaps.length]) irregular.push({ epoch_s: t, temp_c: step(t), volts: 12.6 });
     for (const rows of [regular, irregular]) {
       const at = T0 + 11 * H;
-      // The newest row at or before `at` and the step's first row after 8 h.
+      // Exactly the recursion, whatever the sampling.
+      expect(lagTempAt(rows, at)).toBeCloseTo(reference(rows, at), 9);
+      // And the closed form of a step, to within the dither: the step's first row carries 30 over the
+      // interval before it (a zero-order hold ending at the row).
       const last = rows.filter((r) => r.epoch_s <= at).pop()!;
       const first30 = rows.find((r) => r.epoch_s >= T0 + 8 * H)!;
-      // The step's first row already carries 30 over the whole interval before it (exact for a zero-order hold ending at the row).
       const prev = rows[rows.indexOf(first30) - 1];
       const expected = 30 - 10 * Math.exp(-(last.epoch_s - prev.epoch_s) / BATTERY_TAU_S);
-      expect(lagTempAt(rows, at)).toBeCloseTo(expected, 9);
+      expect(Math.abs((lagTempAt(rows, at) as number) - expected)).toBeLessThan(0.0625);
     }
   });
 
@@ -100,14 +121,17 @@ describe('the filter', () => {
   it('restarts after a gap of more than 6 h, and carries across exactly 6 h', () => {
     const before = series(T0, T0 + 7 * H, 60, moving);
     const tA = T0 + 7 * H + LAG_RESTART_GAP_S;        // exactly 6 h later
-    const bridged = [...before, ...series(tA, tA + H, 60, () => 25)];
+    const bridged = [...before, ...series(tA, tA + H, 60, (t) => 25 + dither(t))];
     const d1 = lagTempDetail(bridged, tA + H);
     expect(d1.refusal).toBeNull();
     if (d1.refusal == null) expect(d1.segmentStartS).toBe(T0);
     const tB = tA + 1;                                 // 6 h and 1 s
-    const restarted = [...before, ...series(tB, tB + 7 * H, 60, () => 25)];
+    const restarted = [...before, ...series(tB, tB + 7 * H, 60, (t) => 25 + dither(t))];
     expect(lagTempDetail(restarted, tB + H)).toEqual({ tempC: null, refusal: 'history' });
-    expect(lagTempAt(restarted, tB + LAG_MIN_HISTORY_S)).toBeCloseTo(25, 9);
+    const v = lagTempAt(restarted, tB + LAG_MIN_HISTORY_S) as number;
+    // Started fresh at 25: nothing of the 30 ± 6 °C before the gap is left in it.
+    expect(v).toBeGreaterThanOrEqual(25);
+    expect(v).toBeLessThanOrEqual(25.0625);
   });
 
   it('is causal: rows after the moment change nothing', () => {
@@ -292,6 +316,58 @@ describe('thermallySettled', () => {
     expect(thermallySettled(30, null)).toBeNull();
     expect(thermallySettled(NaN, 25)).toBeNull();
     expect(thermallySettled(30, undefined)).toBeNull();
+  });
+});
+
+describe('the probe check (D50): the estimate against hand-taken case readings', () => {
+  // 12 h of a working sensor near 25 °C, then the board at 45 °C (a drive and its heat soak) for 12 h.
+  const dither = (t: number) => ((Math.floor(t / 60) % 2) * 0.0625);
+  const rows = series(T0, T0 + 24 * H, 60, (t) => (t < T0 + 12 * H ? 25 : 45) + dither(t));
+  const settledAt = [7, 8, 9, 10, 11, 11.5, 20, 21, 22, 23, 23.5, 24].map((h) => T0 + h * H);
+  const hotAt = [12.2, 12.4, 12.6, 12.8, 13, 13.2].map((h) => T0 + h * H);
+  const extraAt = [7.5, 8.5, 9.5, 20.5].map((h) => T0 + h * H);
+  const readings = (ts: number[], offsetC: number): CaseReading[] =>
+    ts.map((t) => ({ device_id: DEV, epoch_s: t, case_c: (lagTempAt(rows, t) as number) + offsetC, method: 'probe' }));
+  const all = [...settledAt, ...hotAt, ...extraAt];
+
+  it('the bar: 20 or more pairs, RMS under 3 °C, at least 5 hot restarts and 5 settled readings', () => {
+    expect([PROBE_MIN_PAIRS, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS]).toEqual([20, 3, 5]);
+    const r = checkAgainstReferences(rows, readings(all, 1), [], { deviceId: DEV });
+    expect(r.pairs.length).toBe(22);
+    expect(r.rmsC).toBeCloseTo(1, 9);
+    expect(r.biasC).toBeCloseTo(-1, 9);
+    expect(r.hotRestarts).toBe(6);
+    expect(r.settled).toBe(16);
+    expect(r.meetsD50Bar).toBe(true);
+    // The board itself is far off the case right after the step: what the estimate has to beat.
+    expect(r.boardRmsC!).toBeGreaterThan(r.rmsC!);
+  });
+
+  it('fails the bar on an RMS of 3 °C or more, on 19 pairs, or without the hot restarts', () => {
+    expect(checkAgainstReferences(rows, readings(all, 3), [], { deviceId: DEV }).meetsD50Bar).toBe(false);
+    expect(checkAgainstReferences(rows, readings(all, 1).slice(0, 19), [], { deviceId: DEV }).meetsD50Bar).toBe(false);
+    const noHot = checkAgainstReferences(rows, readings([...settledAt, ...extraAt, ...settledAt.map((t) => t + 600)], 1), [], { deviceId: DEV });
+    expect(noHot.pairs.length).toBeGreaterThanOrEqual(20);
+    expect(noHot.hotRestarts).toBe(0);
+    expect(noHot.meetsD50Bar).toBe(false);
+  });
+
+  it('a reading with no estimate is refused and counted, never paired with a substitute', () => {
+    const anns = [ann('TEMP_FROZEN', T0 + 19 * H, T0 + 25 * H)];
+    const r = checkAgainstReferences(rows, readings(all, 1), anns, { deviceId: DEV });
+    expect(r.refused.excluded).toBe(7);         // 20, 20.5, 21, 22, 23, 23.5 and 24 h
+    expect(r.pairs.every((p) => p.atS < T0 + 19 * H)).toBe(true);
+    const early = checkAgainstReferences(rows, [{ device_id: DEV, epoch_s: T0 + H, case_c: 25 }], [], { deviceId: DEV });
+    expect(early.refused).toEqual({ history: 1 });
+    expect(early.rmsC).toBeNull();
+    expect(early.meetsD50Bar).toBe(false);
+  });
+
+  it('a reading on the phone\'s clock is moved onto the board\'s through CLOCK_SHIFTED', () => {
+    const shift = ann('CLOCK_SHIFTED', T0 + 10 * H, T0 + 14 * H, { params: { offset_s: 261 } });
+    const r = checkAgainstReferences(rows, [{ device_id: DEV, epoch_s: T0 + 12.5 * H, case_c: 30 }], [shift], { deviceId: DEV });
+    expect(r.pairs.map((p) => p.atS)).toEqual([T0 + 12.5 * H - 261]);
+    expect(r.pairs[0].lagC).toBe(lagTempAt(rows, T0 + 12.5 * H - 261));
   });
 });
 

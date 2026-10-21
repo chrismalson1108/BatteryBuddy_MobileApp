@@ -39,7 +39,7 @@
  *
  * Pure: no database, no clock.
  */
-import { DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
+import { boardEpoch, DQ_POLICY, isDqKind, type DqAnnotation } from './dataQuality';
 import * as frozenTemp from './frozenTemp';
 
 /** The filter's time constant, s (3 h). A data fit on one car (header). */
@@ -330,4 +330,103 @@ export function lagTempDetail(rows: readonly LagRow[], atS: number, anns: readon
 export function thermallySettled(boardC: number | null | undefined, lagC: number | null | undefined): boolean | null {
   if (!finite(boardC) || !finite(lagC)) return null;
   return Math.abs(boardC - lagC) <= SETTLED_GAP_C;
+}
+
+/* ------------------------------------------------------------------------ *
+ * The probe check (D50): the lagged estimate against hand-taken case readings
+ * ------------------------------------------------------------------------ */
+
+/** D50: the estimate is judged on at least this many case readings... */
+export const PROBE_MIN_PAIRS = 20;
+/** ...and must come within this RMS error of them, °C. */
+export const PROBE_MAX_RMS_C = 3;
+/**
+ * ...with at least this many hot restarts (board more than SETTLED_GAP_C above
+ * the estimate) and this many settled readings among them, so a set taken all
+ * on soaked mornings - where board, estimate and case agree anyway - cannot
+ * pass (data review section 8: "≥ 5 hot restarts and ≥ 5 cold starts").
+ */
+export const PROBE_MIN_EACH_CLASS = 5;
+
+/** A hand-taken battery-case reading (src/db TempReference; epoch on the phone's clock). */
+export interface CaseReading { device_id: string; epoch_s: number; case_c: number; method?: string | null }
+
+export interface ReferencePair {
+  /** The reading's moment on the samples' (board) clock. */
+  atS: number;
+  caseC: number;
+  lagC: number;
+  /** The newest valid board reading within LAG_MAX_HOLD_S before the moment, or null. */
+  boardC: number | null;
+  settled: boolean | null;
+  method: string | null;
+}
+
+export interface ReferenceCheck {
+  pairs: ReferencePair[];
+  /** Readings with no estimate at their moment (refused, no history, stale), by reason. */
+  refused: Partial<Record<LagRefusal, number>>;
+  /** RMS and mean of (estimate − case), °C; null with no pairs. */
+  rmsC: number | null;
+  biasC: number | null;
+  /** RMS of (board − case) on the pairs that have a board reading: what the estimate must beat to be worth showing. */
+  boardRmsC: number | null;
+  hotRestarts: number;
+  settled: number;
+  /**
+   * PROBE_MIN_PAIRS or more pairs, RMS under PROBE_MAX_RMS_C, and
+   * PROBE_MIN_EACH_CLASS of each class. ⚠️ Informational only: meeting it
+   * changes nothing in the app. D50 lifts "side by side only" by a decision
+   * recorded in OPEN_WORK.md and a code change that cites this result, never
+   * automatically.
+   */
+  meetsD50Bar: boolean;
+}
+
+/**
+ * Score the lagged estimate against hand-taken battery-case readings (the
+ * temp_references table, entered on Diagnostics, B4.3). Each reading is moved
+ * onto the samples' clock through any CLOCK_SHIFTED annotation (boardEpoch),
+ * and paired with the estimate at that moment from the same validity layer as
+ * everything else; a reading with no estimate is counted as refused, never
+ * paired with a substitute.
+ */
+export function checkAgainstReferences(
+  rows: readonly LagRow[], refs: readonly CaseReading[], anns: readonly DqAnnotation[] = [], opts: LagOpts = {},
+): ReferenceCheck {
+  const series = lagTempSeries(rows, anns, opts);
+  const boardSeries = rows.filter((r) => finite(r.epoch_s)).slice().sort((a, b) => a.epoch_s - b.epoch_s);
+  const boardValid = rowTempValidity(boardSeries, anns, opts.deviceId, opts.extraValidity);
+  const boardAt = (t: number): number | null => {
+    for (let i = boardSeries.length - 1; i >= 0; i--) {
+      const r = boardSeries[i];
+      if (r.epoch_s > t) continue;
+      if (t - r.epoch_s > LAG_MAX_HOLD_S) return null;
+      if (boardValid[i]) return r.temp_c as number;
+    }
+    return null;
+  };
+  const pairs: ReferencePair[] = [];
+  const refused: Partial<Record<LagRefusal, number>> = {};
+  for (const ref of refs) {
+    if (opts.deviceId != null && ref.device_id !== opts.deviceId) continue;
+    if (!finite(ref.case_c) || !finite(ref.epoch_s)) continue;
+    const atS = opts.deviceId != null ? boardEpoch(anns, opts.deviceId, ref.epoch_s) : ref.epoch_s;
+    const lag = lagFromSeries(series, atS, anns, opts);
+    if (lag.refusal != null) { refused[lag.refusal] = (refused[lag.refusal] ?? 0) + 1; continue; }
+    const boardC = boardAt(atS);
+    pairs.push({ atS, caseC: ref.case_c, lagC: lag.tempC, boardC, settled: thermallySettled(boardC, lag.tempC), method: ref.method ?? null });
+  }
+  const rms = (v: number[]) => (v.length ? Math.sqrt(v.reduce((a, x) => a + x * x, 0) / v.length) : null);
+  const errs = pairs.map((p) => p.lagC - p.caseC);
+  const boardErrs = pairs.filter((p) => p.boardC != null).map((p) => (p.boardC as number) - p.caseC);
+  const rmsC = rms(errs);
+  const hotRestarts = pairs.filter((p) => p.boardC != null && p.boardC - p.lagC > SETTLED_GAP_C).length;
+  const settled = pairs.filter((p) => p.settled === true).length;
+  return {
+    pairs, refused, rmsC, biasC: errs.length ? errs.reduce((a, x) => a + x, 0) / errs.length : null,
+    boardRmsC: rms(boardErrs), hotRestarts, settled,
+    meetsD50Bar: pairs.length >= PROBE_MIN_PAIRS && rmsC != null && rmsC < PROBE_MAX_RMS_C
+      && hotRestarts >= PROBE_MIN_EACH_CLASS && settled >= PROBE_MIN_EACH_CLASS,
+  };
 }
