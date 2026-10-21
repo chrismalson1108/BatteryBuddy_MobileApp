@@ -305,7 +305,12 @@
    "value": 10,
    "looserIs": "lower",
    "why": "The months-of-service figure waits for 10 grade cranks.",
-   "addedBy": "B0.1"
+   "addedBy": "B0.1",
+   "supersededBy": "wear.minDays",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E4: the accuracy plan (docs/PLAN_ACCURACY_2026-10-20.md section 14, amendment C4, binding) retires projectMonthsRemaining and maps MONTHS_REMAINING_* to the wear trend's WEAR_MIN_DAYS = 20 and WEAR_MIN_SPAN_DAYS = 90 (SOH-11).",
+    "argument": "The months-remaining figure is gone (SohResult.monthsRemaining is always null, C4); end of life is published only by wearTrend, which needs 20 local-day MEANS (each day one point, so at least 20 distinct days and at least as many cranks) where this needed 10 cranks, plus a 90-day span, a rising slope and t >= 2. Same looserIs (lower): 20 >= 10. B4.1 removes the deprecated constant."
+   }
   },
   {
    "id": "soh.monthsRemainingMinSpanDays",
@@ -314,7 +319,12 @@
    "value": 90,
    "looserIs": "lower",
    "why": "The months-of-service figure waits for a 90-day span on the fitted points.",
-   "addedBy": "B0.1"
+   "addedBy": "B0.1",
+   "supersededBy": "wear.minSpanDays",
+   "stricterProof": {
+    "decision": "OPEN_WORK.md E4: the accuracy plan (docs/PLAN_ACCURACY_2026-10-20.md section 14, amendment C4, binding) retires projectMonthsRemaining and maps MONTHS_REMAINING_* to the wear trend's WEAR_MIN_DAYS = 20 and WEAR_MIN_SPAN_DAYS = 90 (SOH-11).",
+    "argument": "The 90-day span carries over unchanged to the wear trend (first to last day mean of the fit, after the newest trend boundary, on the newest capture segment only). Same looserIs (lower): 90 >= 90."
+   }
   },
   {
    "id": "soh.replaceBelow",
