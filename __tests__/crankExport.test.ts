@@ -212,7 +212,8 @@ describe('gatherExportInput: what the crank grading and charge_now.csv need (B4.
     const s = sel(['vehicles', 'cranks']);
     const d = await gatherExportInput(s, 'test');
     expect(DBM.listOcv).toHaveBeenCalledWith(DEV.device_id, 0, 5000);
-    expect(DBM.listEstimatorState).toHaveBeenCalledWith(DEV.device_id, 0);
+    // B4.5 review round 2: the read is PAGED (since, page size), so it no longer keeps only the oldest 5000.
+    expect(DBM.listEstimatorState).toHaveBeenCalledWith(DEV.device_id, 0, 5000);
     const names = buildExport(s, d).map((e: any) => e.name);
     expect(names.some((n: string) => n.startsWith('ocv/') || n.startsWith('estimator/'))).toBe(false);
   });
@@ -331,6 +332,57 @@ describe('the legacy one-file CSV (Settings) (W2-074, W2-075, W2-078, W2-069)', 
     seedRepo({ listAllVehicles: async () => [{ ...VEH, name: 'CR\rcar' }] });
     await exportCsv();
     expect(mockWritten[0]).toContain('"CR\rcar"');
+  });
+});
+
+describe('the legacy one-file CSV carries the archive\'s refusals (B4.5 review round 2, SYNTHETIC)', () => {
+  // A GROUND_TEST annotation over EVENT, as the app seeds the 10-18 window (crank_r and current excluded).
+  const GT = { id: 'gt', device_id: DEV.device_id, kind: 'GROUND_TEST', from_s: EVENT.epochS! - 60, to_s: EVENT.epochS! + 60,
+    source: 'analysis', detector: null, detector_version: 1, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0 };
+  const TF = { ...GT, id: 'tf', kind: 'TEMP_FROZEN' };
+  const crankRow = () => mockWritten[0].split('\n').find((l) => l.startsWith('crank,'))!.split(',');
+
+  test('control: a good record keeps its resistance and temperature, and has no note row', async () => {
+    seedRepo({ listCranks: async () => [EVENT] });
+    await exportCsv();
+    expect(crankRow().slice(8, 10)).toEqual(['9.043', '37.8']);
+    expect(mockWritten[0]).not.toMatch(/^note,.*crank 1:/m);
+  });
+
+  test('inside a GROUND_TEST window: rIntMilliOhm blank, and a note row names the window', async () => {
+    seedRepo({ listCranks: async () => [EVENT], listAnnotations: async () => [GT] });
+    await exportCsv();
+    expect(crankRow()[8]).toBe('');
+    expect(mockWritten[0]).toMatch(/^note,.*crank 1: resistance not a measurement \(GROUND_TEST\) - data-quality windows: GROUND_TEST/m);
+  });
+
+  test('inside a TEMP_FROZEN window: tempC blank on the crank and its waveform rows; the resistance kept', async () => {
+    seedRepo({ listCranks: async () => [EVENT], listAnnotations: async () => [TF],
+               getWaveform: async () => [{ tMs: 0.256, volts: 12.3, amps: -10 }] });
+    await exportCsv();
+    expect(crankRow().slice(8, 10)).toEqual(['9.043', '']);
+    expect(mockWritten[0]).toMatch(/^waveform,.*,1,0\.256,12\.300,-10\.0,,,0$/m);
+    expect(mockWritten[0]).toMatch(/^note,.*crank 1: temperature not a measurement - data-quality windows: TEMP_FROZEN/m);
+  });
+});
+
+describe('the estimator read is paged, never only the oldest 5000 (B4.5 review round 2, SYNTHETIC)', () => {
+  const rowsAt = (ts: number[]) => ts.map((t) => ({ device_id: DEV.device_id, read_at: t, firmware: '0.31.2' }));
+  test('two pages that share a boundary second: every read once, in order, no truncation', async () => {
+    const all = rowsAt([...Array.from({ length: 4999 }, (_, i) => 1000 + i), 9000, 9000, 9001]);
+    seedRepo({ listEstimatorState: async (_d: string, since: number, limit: number) => all.filter((r) => r.read_at >= since).slice(0, limit) });
+    const d = await gatherExportInput(sel(['estimator']), 'test');
+    expect(d.estimator[DEV.device_id].map((r: any) => r.read_at)).toEqual(all.map((r) => r.read_at));
+    expect(d.truncated ?? []).toEqual([]);
+  });
+
+  test('a page wholly at one second cannot be paged past: reported as truncated (the newest missing)', async () => {
+    const all = rowsAt(Array.from({ length: 5001 }, () => 7000));
+    seedRepo({ listEstimatorState: async (_d: string, since: number, limit: number) => all.filter((r) => r.read_at >= since).slice(0, limit) });
+    const d = await gatherExportInput(sel(['estimator']), 'test');
+    expect(d.truncated).toEqual([{ kind: 'estimator', device_id: DEV.device_id, limit: 200000, missing: 'newest' }]);
+    const readme = new TextDecoder().decode(buildExport(sel(['estimator']), d).find((e: any) => e.name === 'README.txt').data);
+    expect(readme).toContain('the newest rows may be missing');
   });
 });
 

@@ -68,6 +68,13 @@ function table(es: { name: string; data: Uint8Array }[], name: string): Table {
 const text = (es: { name: string; data: Uint8Array }[], n: string) => new TextDecoder().decode(es.find((e) => e.name === n)!.data);
 const sel = (kinds: string[]): ExportSelection => ({ ...DEFAULT_SELECTION, kinds: kinds as ExportSelection['kinds'] });
 
+/** The text nodes of an SVG, in order (the value block is label, value, label, value...). */
+const svgTexts = (svg: string) => [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+/** The value printed beside a label in the SVG's value block. */
+const svgValue = (svg: string, label: string) => { const t = svgTexts(svg); const i = t.indexOf(label); return i < 0 ? undefined : t[i + 1]; };
+/** A placeholder trace: the value block comes from the crank record, not from the points. */
+const PTS = [{ tMs: 0, volts: 12.6, amps: 0 }, { tMs: 40, volts: 9.1, amps: -420 }, { tMs: 600, volts: 12.4, amps: -5 }];
+
 /** Every figure column a file carries (its value column has the six companions). */
 function figureColumns(t: Table): string[] {
   return t.head.filter((c) => t.head.includes(`${c}_tier`));
@@ -257,6 +264,135 @@ describe('B4.5 synthetic: refused cranks export blank derived columns with the r
     const t = one(crank({ batteryId: null }));
     expect(t.col(0, 'refusal_reason')).toBe('no-battery');
     for (const c of derived) expect(t.col(0, c)).toBe('');
+  });
+});
+
+describe('B4.5 review round 2: the crank chart (graphs/*.svg) carries the crank file\'s flags (SYNTHETIC)', () => {
+  const svgOf = (c: any, over: Partial<ExportInput> = {}) => text(buildExport(sel(['graphs']), input({
+    cranks: { dev1: [c] }, waveforms: { dev1: [{ seq: c.seq, points: PTS }] }, ...over,
+  })), `graphs/car-crank-${c.seq}.svg`);
+  const R = 'Internal resistance (as measured)';
+  const CCA = 'Cranking amps (device estimate)';
+
+  it('control: an admitted crank prints the board\'s r_int, its CCA and the temperature, with no warning', () => {
+    const svg = svgOf(crank());
+    expect([svgValue(svg, R), svgValue(svg, CCA), svgValue(svg, 'Temperature')]).toEqual(['6.200 mΩ', '540 A', '38.0 °C']);
+    expect(svg).not.toMatch(/Not a health measurement|Data-quality windows|not printed/);
+  });
+
+  it('not a start (#79-84\'s shape): no resistance and no CCA printed, the reasons and the refusal written', () => {
+    const svg = svgOf(crank({ iAtVmin: 1200, iPeak: -0.45, rInt: 0.000711, ccaEst: 7665, tempC: 38, flags: 95 }));
+    expect([svgValue(svg, R), svgValue(svg, CCA)]).toEqual(['excluded, see below', 'excluded, see below']);
+    expect(svg).not.toMatch(/0\.711 mΩ|7665 A/);
+    expect(svg).toContain('not printed - not a measurement: not-a-start, current-clipped');
+    expect(svg).toContain('Not a health measurement: not-a-start.');
+  });
+
+  it('a GROUND_TEST window: the resistance and CCA withheld, the currents flagged, the window named', () => {
+    const svg = svgOf(crank(), { annotations: { dev1: [ann({ kind: 'GROUND_TEST', from_s: T0 - 100, to_s: T0 + 100 })] } });
+    expect([svgValue(svg, R), svgValue(svg, CCA)]).toEqual(['excluded, see below', 'excluded, see below']);
+    expect(svg).not.toContain('6.200 mΩ');
+    expect(svgValue(svg, 'Starter current (peak)')).toBe('-420 A (flagged)');
+    expect(svg).toContain('Data-quality windows covering this crank: GROUND_TEST (current, charge, crank_r, trend_boundary)');
+    expect(svg).toContain('excluded for current');
+  });
+
+  it('a TEMP_FROZEN window or the log\'s frozen mark: the temperature is not printed, in the header or the block', () => {
+    for (const [c, over] of [
+      [crank(), { annotations: { dev1: [ann({ kind: 'TEMP_FROZEN', from_s: T0 - 10, to_s: T0 + 10 })] } }],
+      [crank({ tempFrozen: true }), {}],
+    ] as [any, Partial<ExportInput>][]) {
+      const svg = svgOf(c, over);
+      expect(svgValue(svg, 'Temperature')).toBe('excluded, see below');
+      expect(svg).not.toContain('38.0 °C');
+      expect(svg).toContain('temperature not a measurement');
+      expect(svgValue(svg, R)).toBe('6.200 mΩ'); // the resistance itself is not excluded by a temperature window
+    }
+  });
+
+  it('the board\'s 0 "not computed" CCA is not printed as 0 A, on the chart or in cca_est_device', () => {
+    const c = crank({ rInt: 0, ccaEst: 0 });
+    const svg = svgOf(c);
+    expect([svgValue(svg, R), svgValue(svg, CCA)]).toEqual(['not recorded', 'not computed']);
+    const t = table(buildExport(sel(['cranks']), input({ cranks: { dev1: [c] } })), 'cranks/car.csv');
+    expect([t.col(0, 'r_int_ohm_RAW'), t.col(0, 'cca_est_device')]).toEqual(['', '']);
+    // control: a computed one is kept as recorded
+    expect(table(buildExport(sel(['cranks']), input()), 'cranks/car.csv').col(0, 'cca_est_device')).toBe('540');
+  });
+});
+
+describe('B4.5 review round 2: the unadmitted columns never normalise with a temperature that is not a measurement (SYNTHETIC)', () => {
+  const one = (c: any, over: Partial<ExportInput> = {}) => table(buildExport(sel(['cranks']), input({ cranks: { dev1: [c] }, ...over })), 'cranks/car.csv');
+  // Six log rows in the ten minutes before the crank at 25 °C: the pre-crank median (TEMP_IMPLAUSIBLE_MIN_ROWS = 5).
+  const log25 = { dev1: Array.from({ length: 6 }, (_, i) => ({ epoch_s: T0 - 540 + i * 100, volts: 12.6, amps: -0.05, temp_c: 25, soc: 0.8 })) };
+
+  it('REST_UNCERTAIN at 60 °C beside a 25 °C log: refused rest-uncertain first, and still no unadmitted value', () => {
+    const t = one(crank({ flags: CFlag.REST_UNCERTAIN, tempC: 60 }), { samples: log25 });
+    expect(t.col(0, 'refusal_reason')).toBe('rest-uncertain');
+    expect([t.col(0, 'r25_cdr_unadmitted'), t.col(0, 'cca_from_r_cdr_unadmitted')]).toEqual(['', '']);
+  });
+
+  it('control: the same crank at 30 °C (within 15 °C of the log) keeps its unadmitted value', () => {
+    const t = one(crank({ flags: CFlag.REST_UNCERTAIN, tempC: 30 }), { samples: log25 });
+    expect(t.col(0, 'refusal_reason')).toBe('rest-uncertain');
+    expect(t.col(0, 'r25_cdr_unadmitted')).not.toBe('');
+  });
+
+  it('a crank with no battery inside a TEMP_FROZEN annotation: no unadmitted value (no refusal ever ran)', () => {
+    const t = one(crank({ batteryId: null }), { annotations: { dev1: [ann({ kind: 'TEMP_FROZEN', from_s: T0 - 10, to_s: T0 + 10 })] } });
+    expect(t.col(0, 'refusal_reason')).toBe('no-battery');
+    expect(t.col(0, 'r25_cdr_unadmitted')).toBe('');
+  });
+
+  it('control: a crank with no battery and a measured temperature keeps its unadmitted value', () => {
+    expect(one(crank({ batteryId: null })).col(0, 'r25_cdr_unadmitted')).not.toBe('');
+  });
+});
+
+describe('B4.5 review round 2: the implied percentage\'s rest clock is never longer than the log\'s (SYNTHETIC)', () => {
+  // The engine runs (14.2 V) for an hour, stops at T0, and the battery rests 6 h; the board then stores a
+  // "12-hour" reading - its quiet clock overcounted, as 7402's 2026-09-26T07:08:14 row did (log: 6.2 h).
+  const stopS = T0;
+  const at = stopS + 6 * 3600;
+  const log = [
+    ...Array.from({ length: 60 }, (_, i) => ({ epoch_s: stopS - 3600 + i * 60, volts: 14.2, amps: 20, temp_c: 25, soc: 0.8 })),
+    ...Array.from({ length: 361 }, (_, i) => ({ epoch_s: stopS + i * 60, volts: 12.6, amps: -0.03, temp_c: 25, soc: 0.8 })),
+  ];
+  const ocv = { dev1: [{ epoch_s: at, volts: 12.6, temp_c: 25, soc: 0.8, rested_s: 43200 }] };
+
+  it('with the log: the clock is the 6 h since the stop, so the reading is capped under 12 h', () => {
+    const t = table(buildExport(sel(['ocv']), input({ ocv, samples: { dev1: log } })), 'ocv/car.csv');
+    expect(t.col(0, 'rested_s')).toBe('43200'); // the record, as stored
+    expect(Number(t.col(0, 'rest_clock_s'))).toBe(6 * 3600);
+    expect(t.col(0, 'implied_soc_pct_caps').split(';')).toContain('rest-under-12h');
+  });
+
+  it('control: without the log, the board\'s rested_s is the clock (no stop to bound it by)', () => {
+    const t = table(buildExport(sel(['ocv']), input({ ocv, samples: {} })), 'ocv/car.csv');
+    expect(t.col(0, 'rest_clock_s')).toBe('43200');
+    expect(t.col(0, 'implied_soc_pct_caps').split(';')).not.toContain('rest-under-12h');
+  });
+});
+
+describe('B4.5 review round 2: ocv_methods ocv_12h_v_at_25c is blank on a raw row (B1.7 hand-off, SYNTHETIC)', () => {
+  it('a clean single-exponential rest: the raw CDR row is published in value_v (space raw), and at_25c stays blank', () => {
+    // Ten minutes of engine (14.2 V), then 80 minutes of V = 12.6 - 0.2 exp(-t / 20 min) at 25 °C with no load:
+    // the CDR's own assumption, so the raw row answers and qualifyOcvRow publishes it (Rough).
+    const t0 = T0 + 10_000;
+    const samples = [
+      ...Array.from({ length: 10 }, (_, i) => ({ epoch_s: t0 - 600 + i * 60, volts: 14.2, amps: 20, temp_c: 25, soc: 0.8 })),
+      ...Array.from({ length: 80 }, (_, i) => ({ epoch_s: t0 + i * 60, volts: 12.6 - 0.2 * Math.exp(-i / 20), amps: -0.03, temp_c: 25, soc: 0.8 })),
+    ];
+    const m = table(buildExport(sel(['estimator']), input({ samples: { dev1: samples } })), 'ocv_methods/car.csv');
+    const raw = m.rows.findIndex((r) => r[m.head.indexOf('method')] === 'cdr-aitken-raw');
+    expect(raw).toBeGreaterThanOrEqual(0);
+    expect(m.col(raw, 'space')).toBe('raw');
+    expect(m.col(raw, 'value_v')).not.toBe('');
+    expect(m.col(raw, 'ocv_12h_v_at_25c')).toBe('');
+    // control: the 25 °C CDR row keeps the historical column equal to value_v
+    const c25 = m.rows.findIndex((r) => r[m.head.indexOf('method')] === 'cdr-aitken-25c');
+    expect(m.col(c25, 'ocv_12h_v_at_25c')).toBe(m.col(c25, 'value_v'));
+    expect(m.col(c25, 'value_v')).not.toBe('');
   });
 });
 
@@ -802,6 +938,46 @@ describe('B4.5 real data, 733a (IN-SAMPLE REGRESSION PINS on the committed fixtu
     checkCompanions(o, 'ocv');
   });
 
+  it('the stored OCV readings, pinned (B4.5 review round 2): 5 Rough board-12h readings, the first 85.0 % (63.7-94.2); every 65-minute result withheld', () => {
+    const o = table(es, 'ocv/car.csv');
+    const idx = (src: string) => o.rows.map((_, i) => i).filter((i) => o.col(i, 'source') === src);
+    const rough12 = idx('board-12h').filter((i) => o.col(i, 'implied_soc_pct_tier') === 'rough');
+    expect(rough12.length).toBe(5);
+    const f = rough12[0];
+    expect([o.col(f, 'epoch_iso'), o.col(f, 'implied_soc_pct'), o.col(f, 'implied_soc_pct_lo'), o.col(f, 'implied_soc_pct_hi')])
+      .toEqual(['2026-10-03T16:15:22.000Z', '85.0', '63.7', '94.2']);
+    // The sixth board-12h row is the frozen 10-19 one (withheld above); the log bounds none of the clocks.
+    expect(idx('board-12h').length).toBe(6);
+    for (const i of idx('board-12h')) expect(o.col(i, 'rest_clock_s')).toBe('43200');
+    const b65 = idx('board-65');
+    expect(b65.length).toBe(6);
+    for (const i of b65) expect([o.col(i, 'implied_soc_pct'), o.col(i, 'implied_soc_pct_tier')]).toEqual(['', 'withheld']);
+  });
+
+  it('the crank charts (B4.5 review round 2): #79 and #85 print no resistance, CCA or temperature, and name why', () => {
+    // The points are a PLACEHOLDER trace (the fixture holds no waveforms; bb-read shows #79-84 have them in
+    // the cloud): the value block is read from the real crank records, which is what is pinned here.
+    const g = buildExport({ ...sel(['graphs']), crankSeqs: [79, 85] }, { ...fixtureInput(fx),
+      waveforms: { [dev]: [79, 85].map((seq) => ({ seq, points: PTS })) } });
+    for (const seq of [79, 85]) {
+      const svg = text(g, `graphs/car-crank-${seq}.svg`);
+      for (const label of ['Internal resistance (as measured)', 'Cranking amps (device estimate)', 'Temperature']) {
+        expect([seq, label, svgValue(svg, label)]).toEqual([seq, label, 'excluded, see below']);
+      }
+      expect(svg).not.toMatch(/mΩ|°C<\/text>/);
+      expect(svg).toContain('GROUND_TEST');
+      expect(svg).toContain('excluded for current');
+    }
+    expect(text(g, 'graphs/car-crank-79.svg')).toContain('not a measurement: not-a-start, current-clipped, GROUND_TEST');
+    expect(text(g, 'graphs/car-crank-85.svg')).toContain('Temperature not printed - not a measurement: dq-temperature (TEMP_FROZEN).');
+  });
+
+  it('the resting-voltage chart does not print the frozen 19.625 °C beside the latest reading', () => {
+    const svg = text(buildExport(sel(['ocv', 'graphs']), fixtureInput(fx)), 'graphs/car-resting-voltage.svg');
+    expect(svg).toContain('latest 12.61 V (temperature not a measurement)');
+    expect(svg).not.toContain('@ 20°C');
+  });
+
   it('annotations.csv parses back to the seeded table', () => {
     const t = table(es, 'annotations.csv');
     const seeded = [
@@ -850,7 +1026,9 @@ describe('B4.5 real data, 733a: the OCV scoreboard and the projection on two day
   it('error_mv pairs the published value with the truth in its own space; the raw CDR row is also scored against the 25 °C truth', () => {
     m.rows.forEach((_, i) => {
       expect(m.col(i, 'truth_space')).toBe(m.col(i, 'space'));
-      expect(m.col(i, 'ocv_12h_v_at_25c')).toBe(m.col(i, 'value_v'));
+      // B4.5 review round 2 (B1.7 hand-off): a column named at_25c is blank on a raw row; the raw figure
+      // stays in value_v with space = raw. Every other row: the same value as value_v.
+      expect(m.col(i, 'ocv_12h_v_at_25c')).toBe(m.col(i, 'space') === 'raw' ? '' : m.col(i, 'value_v'));
       if (m.col(i, 'value_v') === '') expect(m.col(i, 'error_mv')).toBe('');
       const ans = m.col(i, 'method_answer_v');
       const c25 = m.col(i, 'measured_12h_25c_v');
@@ -903,5 +1081,21 @@ describe('B4.5 real data, 7402 Falcon (cross-board; IN-SAMPLE REGRESSION PINS)',
       for (const c of ['r_int_at25_cdr_ohm', 'cca_from_r_cdr']) expect(t.col(i, c)).toBe('');
     });
     checkCompanions(t, 'cranks/car.csv');
+  });
+
+  it('every stored OCV reading is withheld under the \'ocv\' exclusion, 09-27T20:45:51 (CLOCK_UNRELIABLE only) included (B4.5 review round 2)', () => {
+    const o = table(es, 'ocv/car.csv');
+    expect(o.rows.length).toBe(6);
+    o.rows.forEach((_, i) => {
+      expect([o.col(i, 'implied_soc_pct'), o.col(i, 'implied_soc_pct_tier')]).toEqual(['', 'withheld']);
+      expect(o.col(i, 'implied_soc_pct_reason')).toMatch(/^the reading lies in a window excluded for OCV \(.*CLOCK_UNRELIABLE/);
+    });
+    const r = o.rows.findIndex((x) => x[0] === '2026-09-27T20:45:51.000Z');
+    expect(o.col(r, 'implied_soc_pct_reason')).toBe('the reading lies in a window excluded for OCV (CLOCK_UNRELIABLE)');
+    // The board-12h row of 09-26T07:08:14: rested_s says 12 h, the log 6.2 h since the stop - the clock is the log's.
+    const b = o.rows.findIndex((x) => x[0] === '2026-09-26T07:08:14.000Z');
+    expect([o.col(b, 'source'), o.col(b, 'rested_s')]).toEqual(['board-12h', '43200']);
+    expect(Number(o.col(b, 'rest_clock_s'))).toBeLessThan(6.5 * 3600);
+    expect(Number(o.col(b, 'rest_clock_s'))).toBeGreaterThan(6 * 3600);
   });
 });

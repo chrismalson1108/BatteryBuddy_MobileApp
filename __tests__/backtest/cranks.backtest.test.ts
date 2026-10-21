@@ -249,11 +249,27 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
         .split('\n').find((l) => l.startsWith('# r_int_mohm,'))!;
       return line !== '# r_int_mohm,';
     }).map((v) => v.seq);
-    const either = GROUND_TEST_SEQS.filter((s) => unflaggedRaw.includes(s) || perCrank.includes(s));
+    // 3. src/domain/exportBuilder.ts graphs/<stem>-crank-<seq>.svg (B4.5 review round 2: the chart printed
+    //    the board's r_int and its CCA estimate bare). Unflagged = a value cell for either that starts with a
+    //    digit. The trace is a PLACEHOLDER (the fixture holds no waveforms): the value block is the record's.
+    //    Main 5fb267f is n/a (C21), so the chart is only built on a B4.5 checkout.
+    const svgUnflagged = !b45 ? [] : (() => {
+      const pts = [{ tMs: 0, volts: 12.6, amps: 0 }, { tMs: 40, volts: 9, amps: -400 }];
+      const g = buildExport({ ...DEFAULT_SELECTION, kinds: ['graphs'], crankSeqs: [...GROUND_TEST_SEQS] },
+        { ...input, waveforms: { [device]: GROUND_TEST_SEQS.map((seq) => ({ seq, points: pts })) } });
+      return GROUND_TEST_SEQS.filter((s) => {
+        const e = g.find((x) => x.name.endsWith(`-crank-${s}.svg`));
+        if (!e) return true; // a chart that was not written cannot be shown to hold the refusal
+        const t = [...new TextDecoder().decode(e.data).matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+        const val = (label: string) => t[t.indexOf(label) + 1] ?? '';
+        return /^\d/.test(val('Internal resistance (as measured)')) || /^\d/.test(val('Cranking amps (device estimate)'));
+      });
+    })();
+    const either = GROUND_TEST_SEQS.filter((s) => unflaggedRaw.includes(s) || perCrank.includes(s) || svgUnflagged.includes(s));
     const spec = {
       algorithm: 'crank', unit: 'cranks with an unflagged R cell', direction: 'lower-is-better' as const,
       inSample: true, role: 'refusal' as const, threshold: { op: '==' as const, value: 0 }, baselineKey: 'crank.groundTestExportRCells', fixture: F733,
-      note: 'Plan B2.2 refusal "#79-84 have no R in the export": B4.5 flags exportBuilder r_int_ohm_RAW (r_int_raw_excluded + dq_flags GROUND_TEST) and blanks lib/export buildCrankCsv "# r_int_mohm" (value moved to "# r_int_mohm_excluded").',
+      note: 'Plan B2.2 refusal "#79-84 have no R in the export": B4.5 flags exportBuilder r_int_ohm_RAW (r_int_raw_excluded + dq_flags GROUND_TEST), blanks lib/export buildCrankCsv "# r_int_mohm" (value moved to "# r_int_mohm_excluded") and prints no r_int or device CCA on graphs/*-crank-<seq>.svg (the reasons instead).',
     };
     // main 5fb267f (C21 baseline mode) has no flag: recorded n/a there, never a claim either way. One
     // registration site, so the id stays a single literal (harnessCore: metric ids are unique).
@@ -262,13 +278,14 @@ describe('#79-84 (the 10-18 ground test: +1200 A, NO_START / CURRENT_CLIPPED) ca
     if (!b45) return;
     recordNote({
       id: 'crank.groundTestRawExportCells', algorithm: 'crank',
-      text: `Plan B2.2 refusal "#79-84 have no R in the export": ${raw.length} of #79-84 keep the board's r_int in exportBuilder r_int_ohm_RAW (#${raw.join(', #')}), each flagged (r_int_raw_excluded, dq_flags GROUND_TEST); ${unflaggedRaw.length} unflagged; ${perCrank.length} in lib/export buildCrankCsv '# r_int_mohm'. The derived columns are blank.`,
+      text: `Plan B2.2 refusal "#79-84 have no R in the export": ${raw.length} of #79-84 keep the board's r_int in exportBuilder r_int_ohm_RAW (#${raw.join(', #')}), each flagged (r_int_raw_excluded, dq_flags GROUND_TEST); ${unflaggedRaw.length} unflagged; ${perCrank.length} in lib/export buildCrankCsv '# r_int_mohm'; ${svgUnflagged.length} with an r_int or device CCA printed on graphs/*-crank-<seq>.svg. The derived columns are blank.`,
     });
     // Every one of the five recorded values is still in the archive, flagged (raw kept as recorded).
     expect(raw).toEqual([79, 81, 82, 83, 84]);
     for (const s of raw) expect(bySeq(s)[col('r_int_raw_excluded')].split(';')).toEqual(expect.arrayContaining(['not-a-start', 'GROUND_TEST']));
     expect(unflaggedRaw).toEqual([]);
     expect(perCrank).toEqual([]);
+    expect(svgUnflagged).toEqual([]);
     expect(assertMetric(m)).toBe(0);
   });
 });

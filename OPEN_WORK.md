@@ -264,7 +264,18 @@ the gauge and the methods panel show.
   `dq_flags` to soc_band, eol and charge_now (plus `window_dq_flags` on health
   and `gap_unverified_from_iso` on charge_now), and an OCV reading under an
   'ocv' exclusion (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED,
-  BOOT_BURST, BENCH) now exports no implied_soc_pct.
+  BOOT_BURST, BENCH) now exports no implied_soc_pct. Review round 2:
+  `graphs/*-crank-<seq>.svg` no longer prints the board's r_int or its CCA
+  where the crank file flags the resistance, nor a temperature that is not a
+  measurement (the reasons and the data-quality windows are written under the
+  chart); `cca_est_device` is blank where the board wrote its 0 "not
+  computed"; `ocv_12h_v_at_25c` is blank on the raw CDR row (its value stays
+  in `value_v`, space raw); `ocv/*.csv` gains `rest_clock_s` (the shorter of
+  the board's rested_s and the log's time since the stop); the legacy
+  Settings CSV leaves `rIntMilliOhm` blank inside a crank_r exclusion and
+  `tempC` blank at a frozen temperature, with a `note` row naming why; the
+  estimator read is paged (it kept only the oldest 5000 reads) and a cap hit
+  is reported in the README.
 - **Orchestrator / B3.1 (not B4.5's files): the OCV screens ignore the 'ocv'
   exclusion too.** The export now withholds `implied_soc_pct` under any live
   annotation excluding 'ocv' (plan 4.2). No app path calls

@@ -37,6 +37,35 @@ const NO_UPPER_BOUND = 2 ** 40;
 const CRANK_PAGE = 5000;
 /** Resting-voltage rows per device. A hit is reported in the README. */
 const OCV_LIMIT = 5000;
+/** Estimator reads per page, and the most pages read (200,000 reads, years at ~30 a day); a hit is reported. */
+const ESTIMATOR_PAGE = 5000;
+const ESTIMATOR_MAX_PAGES = 40;
+
+/**
+ * Every estimator read of a device, oldest first, PAGED (B4.5 review round 2). listEstimatorState is
+ * ORDER BY read_at ASC LIMIT n, so one call kept the OLDEST 5000 reads and said nothing: past ~5 months
+ * on 733a the crank grading's firmware timeline (TEM-8 capture_rev) would have missed the later OTAs and
+ * estimator/*.csv its newest reads. Pages on read_at (>=, so rows sharing the boundary second are read
+ * again and dropped by identity of position); stops at ESTIMATOR_MAX_PAGES and reports it.
+ */
+async function listAllEstimatorState(deviceId: string): Promise<{ rows: any[]; truncated: boolean }> {
+  const rows: any[] = [];
+  let since = 0;
+  let skipAtSince = 0;
+  for (let p = 0; p < ESTIMATOR_MAX_PAGES; p++) {
+    const page: any[] = await DB.listEstimatorState(deviceId, since, ESTIMATOR_PAGE);
+    // The first skipAtSince rows at read_at === since were already taken by the previous page.
+    const fresh = page.slice(Math.min(skipAtSince, page.filter((r) => r.read_at === since).length));
+    rows.push(...fresh);
+    if (page.length < ESTIMATOR_PAGE) return { rows, truncated: false };
+    const last = page[page.length - 1].read_at;
+    // A whole page at one second cannot be paged past by read_at: stop and say so.
+    if (last === since) return { rows, truncated: true };
+    skipAtSince = page.filter((r) => r.read_at === last).length;
+    since = last;
+  }
+  return { rows, truncated: true };
+}
 
 export async function exportCsv(): Promise<string | null> {
   // ⚠️ DEVICE-FIRST, NOT VEHICLE-FIRST. This walked vehicles and did
@@ -79,6 +108,13 @@ export async function exportCsv(): Promise<string | null> {
   lines.push('section,vehicle,device,timestamp,field1,field2,field3,field4,field5,field6,simulated');
   lines.push('# battery  field1..6 = brand,ratedCca,ratedAh,groupSize,chemistry,baselineOhms');
   lines.push('# crank    field1..6 = vRest,vMin,iPeak,durationMs,rIntMilliOhm,tempC');
+  // B4.5 review round 2: the legacy file carries the archive's refusals in the only way its fixed six
+  // fields allow - a blank cell, and a note row naming why.
+  lines.push('#          rIntMilliOhm is blank where the resistance is not a measurement (not a start, a clipped');
+  lines.push('#          current, or a data-quality window excluding crank resistance such as the 2026-10-18 ground');
+  lines.push('#          test); tempC is blank where the temperature is not a measurement (a frozen sensor, a');
+  lines.push('#          temperature annotation). A note row after the crank names the data-quality windows covering');
+  lines.push('#          it. The archive (Settings > Export) carries the reasons and the qualifiers in columns.');
   lines.push('# waveform field1..6 = seq,tMs,volts,amps,tempC,-');
   lines.push('# ocv      field1..6 = volts,tempC,socPct,restedSeconds,-,-');
   lines.push('# rollup   field1..6 = vMin,vMax,vAvg,aAvg,tempAvg,socAvgPct');
@@ -106,20 +142,42 @@ export async function exportCsv(): Promise<string | null> {
     // baseline any SOH trend is measured against - vanished from a file
     // labelled "everything" (W2-078). The full archive on the Export screen
     // pages through every crank.
-    const cranks = await DB.listCranks(device.device_id, CRANK_PAGE);
+    const listed = await DB.listCranks(device.device_id, CRANK_PAGE);
+    // ⚠️ NOT CAUGHT, as in the archive: a file whose flags were silently left off would look clean.
+    const anns = await DB.listAnnotations(device.device_id);
+    // A stuck temperature is not printed as a temperature here either (tempHealth.ts).
+    const cranks = await markFrozenTemps(device.device_id, listed);
     if (cranks.length >= CRANK_PAGE) {
       lines.push(['note', esc(vname), esc(device.device_id), '',
                   `cranks truncated at ${CRANK_PAGE}`].join(','));
     }
     for (const c of cranks) {
-      const r = internalResistance(c);
+      // ⚠️ B4.5 review round 2: #85-94 on 733a are real starts inside the 10-18 ground test at the frozen
+      // 19.6 °C; this row printed their ~5.5 mΩ and 19.6 °C bare. internalResistance already refuses a
+      // record that is not a start (#79-84); rIntExclusions adds the windows that exclude crank_r.
+      const excl = rIntExclusions(c, anns, device.device_id);
+      const r = excl.length ? null : internalResistance(c);
+      const tempC = c.tempFrozen ? '' : c.tempC?.toFixed(1) ?? '';
       lines.push([
         'crank', esc(vname), esc(device.device_id),
         c.epochS ? new Date(c.epochS * 1000).toISOString() : '',
         c.vRest.toFixed(3), c.vMin.toFixed(3), c.iPeak.toFixed(1),
-        String(c.durationMs), r ? (r * 1000).toFixed(3) : '', c.tempC?.toFixed(1) ?? '',
+        String(c.durationMs), r ? (r * 1000).toFixed(3) : '', tempC,
         sim,
       ].join(','));
+      const kinds = c.epochS != null && Number.isFinite(c.epochS)
+        ? [...new Set(anns.filter((a) => a.retracted_at == null && a.from_s <= c.epochS! && (a.to_s == null || a.to_s >= c.epochS!)).map((a) => a.kind))].sort()
+        : [];
+      if (excl.length || c.tempFrozen || kinds.length) {
+        const why = [
+          ...(excl.length ? [`resistance not a measurement (${excl.join('; ')})`] : []),
+          ...(c.tempFrozen ? ['temperature not a measurement'] : []),
+          ...(kinds.length ? [`data-quality windows: ${kinds.join('; ')}`] : []),
+        ];
+        lines.push(['note', esc(vname), esc(device.device_id),
+                    c.epochS ? new Date(c.epochS * 1000).toISOString() : '',
+                    esc(`crank ${c.seq}: ${why.join(' - ')}`)].join(','));
+      }
 
       // ⚠️ THE WAVEFORM IS THE ONLY THING HERE THAT CANNOT BE RE-DERIVED. The
       // summary row above is six numbers about a 2-second event sampled at
@@ -139,7 +197,7 @@ export async function exportCsv(): Promise<string | null> {
             // Three decimals: points are 0.256 ms apart at full rate, and
             // whole ms put four of them on one timestamp (W2-069).
             String(c.seq), pt.tMs.toFixed(3), pt.volts.toFixed(3),
-            pt.amps.toFixed(1), c.tempC?.toFixed(1) ?? '', '', sim,
+            pt.amps.toFixed(1), tempC, '', sim,
           ].join(','));
         }
       }
@@ -493,7 +551,13 @@ export async function gatherExportInput(
     if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
     // B4.5 review: for the cranks too - the capture revision of a crank that does not carry its own is
     // read off the firmware timeline these reads give (TEM-8). Written only when 'estimator' is selected.
-    if (has(sel, 'estimator') || has(sel, 'cranks')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
+    if (has(sel, 'estimator') || has(sel, 'cranks')) {
+      const est = await listAllEstimatorState(d.device_id);
+      estimator[d.device_id] = est.rows;
+      if (est.truncated) {
+        truncated.push({ kind: 'estimator', device_id: d.device_id, limit: ESTIMATOR_PAGE * ESTIMATOR_MAX_PAGES, missing: 'newest' });
+      }
+    }
     // The range filter is applied in the builder, so the read is unbounded and
     // one code path decides what "in range" means for every kind.
     if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);

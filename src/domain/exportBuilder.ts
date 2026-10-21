@@ -20,9 +20,9 @@ import { CFlag, Chemistry, type CrankEvent, type WaveformPoint } from '../device
 import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
 import {
-  ccaFromResistance, computeSoh, dqKindsAt, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance, measurementRefusal,
+  ccaFromResistance, computeSoh, dqKindsAt, dqRefusalFor, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance, measurementRefusal,
   notAStart, preCrankTemp, preCrankTempFromRollups, qualifiedRestedAnchors, resistanceAt25C, resistanceAt25C_Cdr,
-  restedAnchorBefore, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
+  restedAnchorBefore, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type MeasurementRefusal, type RestedAnchor,
   type SocState,
 } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
@@ -180,7 +180,8 @@ export interface ExportInput {
    * Reads that came back exactly at their row limit, so older rows may be
    * missing. The manifest cannot show an absence, so the README names them.
    */
-  truncated?: { kind: string; device_id: string; limit: number }[];
+  /** A read that hit its limit. `missing` says which end is lost (default: the oldest rows). */
+  truncated?: { kind: string; device_id: string; limit: number; missing?: 'oldest' | 'newest' }[];
   /**
    * Every data-quality annotation of each device (B1.3), retracted ones
    * included, keyed by device_id. The dq_flags / fault columns and every
@@ -532,6 +533,8 @@ interface CrankGrade {
   qArr: Qualified | null;
   qCca: Qualified | null;
   rawExcluded: string;
+  /** Why the crank's recorded temperature is not a measurement (tempNotMeasured), or null. */
+  tempWhy: string | null;
   captureRev: number | null;
   captureRevSource: string | null;
   lag: LagResult | null;
@@ -540,6 +543,30 @@ interface CrankGrade {
 
 /** Refusals that mean the crank's temperature itself cannot normalise anything. */
 const TEMP_REFUSALS: readonly string[] = ['dq-temperature', 'temp-frozen', 'no-temperature', 'temp-implausible'];
+
+/**
+ * Why a crank's recorded temperature is not a measurement, or null when it is - judged on the
+ * temperature ALONE, whatever refusal comes first (B4.5 review round 2). measurementRefusal returns only
+ * its first reason, and temp-implausible sits after rest-uncertain, no-start, current-clipped, the dq
+ * setup/rail/boot refusals and rest-too-low, so a REST_UNCERTAIN crank at 60 °C beside a 25 °C log
+ * was "refused rest-uncertain" and its temperature then normalised the C30 unadmitted columns. A
+ * no-battery crank never runs measurementRefusal at all. The same conditions as refusalCore's
+ * temperature gates, in one place: a missing or non-finite tempC, a data-quality kind that refuses the
+ * temperature (TEMP_FROZEN, TEMP_STUCK_REPORTED, the bench...), the log's frozen-sensor mark, and a
+ * reading more than TEMP_IMPLAUSIBLE_C from the pre-crank median of at least TEMP_IMPLAUSIBLE_MIN_ROWS
+ * rows. too-cold is NOT here: a sub-zero reading is a measurement the CDR does not grade.
+ */
+export function tempNotMeasured(m: Pick<GradedCrank, 'tempC' | 'tempFrozen' | 'dqKinds' | 'preTempMedianC' | 'preTempRows'>): string | null {
+  if (m.tempC == null || !fin(m.tempC)) return 'no-temperature';
+  const dqTemp = (m.dqKinds ?? []).filter(isDqKind).filter((k) => dqRefusalFor(k) === 'dq-temperature');
+  if (dqTemp.length) return `dq-temperature (${dqTemp.join(';')})`;
+  if (m.tempFrozen) return 'temp-frozen';
+  const med = m.preTempMedianC;
+  if (fin(med) && (m.preTempRows ?? 0) >= TEMP_IMPLAUSIBLE_MIN_ROWS && Math.abs(m.tempC - med) > TEMP_IMPLAUSIBLE_C) {
+    return 'temp-implausible';
+  }
+  return null;
+}
 
 /**
  * Grade every crank of one device exactly as fleetHealth does (B3.3): the
@@ -637,7 +664,11 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
     }
     if (notAStart(c) && b) refusal = measurementRefusal(m, chemOf(b), restedAnchorBefore(anchorsFor(b), e));
     const admitted = reason == null;
-    const tempUsable = t != null && !(refusal && TEMP_REFUSALS.includes(refusal.reason));
+    // ⚠️ ORDER-INDEPENDENT (B4.5 review round 2): the refusal's first reason AND the temperature's own
+    // verdict, so neither a refusal that comes before temp-implausible nor a crank with no battery (no
+    // refusal at all) lets a temperature that is not a measurement normalise the unadmitted columns.
+    const tempWhy = tempNotMeasured(m);
+    const tempUsable = t != null && tempWhy == null && !(refusal && TEMP_REFUSALS.includes(refusal.reason));
     const derive = rApp != null && tempUsable;
     const r25Cdr = derive ? resistanceAt25C_Cdr(rApp!, t!) : null;
     const r25Arr = derive ? resistanceAt25C(rApp!, t!) : null;
@@ -655,7 +686,7 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
     return {
       c, marked: m, battery: b, t, dqFlags: fin(e) ? dqFlagsFor(live, dev, e) : 0, kinds, refusal, reason,
       refusalKinds: refusal && 'kinds' in refusal ? refusal.kinds.join(';') : '',
-      rApp, admitted, r25Cdr, r25Arr, cca, qCdr, qArr, qCca, rawExcluded: rx.join(';'),
+      rApp, admitted, r25Cdr, r25Arr, cca, qCdr, qArr, qCca, rawExcluded: rx.join(';'), tempWhy,
       captureRev: stored ? c.captureRev! : tl!.rev,
       captureRevSource: stored ? (c.captureRevSource ?? 'record') : tl!.source,
       lag: fin(e) && lagSeries.length ? lagFromSeries(lagSeries, e, live, { deviceId: dev }) : null,
@@ -984,7 +1015,8 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           r, c.sampleCount, c.bucketMs, c.prePoints,
           c.flags, c.tVminMs, c.tIpeakMs, c.tRecoverMs, c.tCatchMs,
           arr.value, cdr.value,
-          c.ccaEst,
+          // The board writes 0 for "not computed" (no r_int): blank, never 0 (B4.5 review round 2).
+          r != null && fin(c.ccaEst) && c.ccaEst > 0 ? c.ccaEst : '',
           // DEPRECATED (one release): the historical name of cca_from_r_cdr; the same value and qualifier.
           cca.value,
           c.batteryId ?? '', ratedFor(c.batteryId),
@@ -1074,6 +1106,8 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const ws = (d.waveforms[dv.device_id] ?? [])
         .filter((w) => !sel.crankSeqs || sel.crankSeqs.includes(w.seq));
       const meta = d.cranks[dv.device_id] ?? [];
+      // The graded crank, matched BY OBJECT as the crank file's gradeOf is (seq can repeat across a reset).
+      const gradeByCrank = has(sel, 'graphs') && meta.length ? new Map(gradesOf(dv).grades.map((g) => [g.c, g])) : null;
       for (const w of ws) {
         const c = meta.find((x) => x.seq === w.seq);
         if (c && !inRange(sel, c.epochS)) continue;
@@ -1092,12 +1126,30 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         if (has(sel, 'graphs')) {
           // Everything the crank screen shows, ON the chart — this is the
           // difference between a picture of a squiggle and a measurement.
+          // ⚠️ THE CHART CARRIES THE SAME FLAGS AS THE CRANK FILE (B4.5 review round 2). It printed the
+          // board's r_int, its CCA estimate and the temperature bare, so graphs/<stem>-crank-79.svg said
+          // 0.712 mΩ and 7665 A for a record that is not a start, and #85-94 (real starts inside the 10-18
+          // ground test, at the frozen 19.6 °C) a plausible ~5.5 mΩ and 19.6 °C: a wrong number that looks
+          // right. Now: a resistance the crank file flags (r_int_raw_excluded) and the CCA the board
+          // derived from it are NOT printed, the reasons are; a temperature that is not a measurement
+          // (tempNotMeasured) is not printed either; the data-quality windows covering the crank and the
+          // refusal, if any, are written on the chart.
           const rated = ratedFor(c?.batteryId);
+          const g = c ? gradeByCrank?.get(c) ?? null : null;
+          const live = ctxOf(dv).live;
+          const windows = g ? g.kinds.map((k) => `${k} (${DQ_POLICY[k].purposes.join(', ')})`) : [];
           out.push(textEntry(`graphs/${stem}.svg`, waveformSvg(w.points, stem, {
             epochIso: iso(c?.epochS), tempC: c?.tempC ?? null,
             vRest: c?.vRest, vMin: c?.vMin, iPeak: c?.iPeak,
             iAtVmin: c?.iAtVmin ?? null, durationMs: c?.durationMs,
             rIntOhm: c?.rInt ?? undefined, ccaEst: c?.ccaEst, ratedCca: rated,
+            ...(g ? {
+              rIntExcluded: g.rawExcluded || null,
+              tempNotMeasured: g.tempWhy === 'no-temperature' ? null : g.tempWhy,
+              dqWindows: windows.length ? windows.join('; ') : null,
+              refusal: g.reason,
+              currentExcluded: fin(c?.epochS) && excludedAt(live, dv.device_id, c!.epochS, 'current'),
+            } : {}),
           })));
         }
       }
@@ -1123,13 +1175,28 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
                          // --- B4.5, appended ---------------------------------------------------------
                          'dq_flags', 'source', 'temp_valid', 'implied_soc_pct', 'v_abs_unc_mv',
                          'ocv_temp_band_mv_lo', 'ocv_temp_band_mv_hi', 'soc_band_pts_lo', 'soc_band_pts_hi',
+                         'rest_clock_s',
                          ...companionHead('implied_soc_pct'))];
+      // The log's rests, oldest first, for the rest clock below (only when this export holds the log).
+      const logRests = ctx.log.length ? ctx.rests() : [];
       for (const r of rows) {
         // ⚠️ THE IMPLIED PERCENTAGE IS THE QUALIFIED ONE (B3.1 qualifiedReading), never a bare table
-        // lookup: the rest clock is the board's (or phone's) rested_s - a lower bound, since the export
-        // does not re-find the engine stop for a stored row - so the settling term is the wider one; a
-        // temperature that is not a measurement withholds it; a 65-minute board result is capped
+        // lookup: a temperature that is not a measurement withholds it; a 65-minute board result is capped
         // `board-65-prediction`. soc_device_pct beside it is what the device stored, unqualified.
+        // ⚠️ THE REST CLOCK IS THE SHORTER OF THE BOARD'S COUNT AND THE LOG'S (B4.5 review round 2). The
+        // board's quiet clock can OVERCOUNT: 7402's board-12h row at 2026-09-26T07:08:14 says rested_s
+        // 43200, and the log shows 22,350 s (6.2 h) since the engine stop. Where the log holds the stop
+        // (an engineOff rest starting at or before the reading, not ended by the engine before it), the
+        // clock is min(rested_s, epoch_s - stop) - never longer than either, so the settling term is
+        // never narrower than the evidence allows; otherwise rested_s as stored.
+        const restOf = (() => {
+          let best: (typeof logRests)[number] | null = null;
+          for (const x of logRests) { if (x.startS <= r.epoch_s) best = x; else break; }
+          if (!best || !best.engineOff) return null;
+          if (best.endedByEngine && best.lastLogS != null && r.epoch_s > best.lastLogS + 120) return null;
+          return best;
+        })();
+        const parkedS = restOf && fin(r.rested_s) ? Math.min(r.rested_s, r.epoch_s - restOf.startS) : null;
         const source: ReadingSource = isPhoneSocMethod(r.soc_method) ? 'phone'
           : Math.abs(r.rested_s - 3900) <= 60 ? 'board-65'
           : Math.abs(r.rested_s - 43200) <= 60 ? 'board-12h' : 'phone';
@@ -1137,7 +1204,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         const b = ctx.batteryAt(r.epoch_s);
         const chem = b && CHEMS.includes(b.chemistry) ? b.chemistry as Chemistry : null;
         const qr = qualifiedReading(r.volts, {
-          source, parkedS: null, quietS: r.rested_s, restedS: r.rested_s, tempValid: tValid, tempC: r.temp_c,
+          source, parkedS, quietS: r.rested_s, restedS: r.rested_s, tempValid: tValid, tempC: r.temp_c,
           voltsCalibrated: voltsCalibratedAt(ctx.chargeCalAt(r.epoch_s), r.epoch_s), chemistry: chem, isEma: false,
           domain: domainOf({ tempC: tValid ? r.temp_c : null, cca: b?.rated_cca, ah: b?.rated_ah, chem, device: dv.device_id }),
         });
@@ -1160,13 +1227,17 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
                        vUnc != null ? vUnc.toFixed(1) : '',
                        tc ? (tc.lo * 1000).toFixed(1) : '', tc ? (tc.hi * 1000).toFixed(1) : '',
                        shown ? (socQ.value! - socQ.lo!).toFixed(1) : '', shown ? (socQ.hi! - socQ.value!).toFixed(1) : '',
+                       qr.clockS ?? '',
                        ...s.companions));
       }
       add(`ocv/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
       // The same readings as a labelled chart, when graphs were asked for.
       if (has(sel, 'graphs')) {
         out.push(textEntry(`graphs/${nameFor(dv.device_id)}-resting-voltage.svg`,
-                           ocvSvg(rows, `${nameFor(dv.device_id)} — resting voltage`)));
+                           // B4.5 review round 2: a temperature that is not a measurement (the frozen 19.625 °C
+                           // rows on 733a) is not printed beside a reading on the chart.
+                           ocvSvg(rows.map((r) => ({ ...r, tempValid: ctx.tempValidAt(r.epoch_s, r.temp_c) })),
+                                  `${nameFor(dv.device_id)} — resting voltage`)));
       }
     }
   }
@@ -1420,8 +1491,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
             collect(idsUsed, q);
             const published = v.value === '' ? null : e.volts;
             const w = e.cdr;
+            // ⚠️ ocv_12h_v_at_25c IS BLANK ON A RAW ROW (B1.7 hand-off, B4.5 review round 2): a column named
+            // at_25c never carries a terminal value that was not corrected to 25 °C. The raw CDR row's
+            // figure stays in value_v (and method_answer_v), with space = raw.
             ll.push(row(iso(r.startedAt), mins.toFixed(1), e.id,
-              v.value, e.fitRmsMv?.toFixed(2) ?? '',
+              e.space === 'raw' ? '' : v.value, e.fitRmsMv?.toFixed(2) ?? '',
               truth?.toFixed(4) ?? '',
               mv(published, truth),
               ...cdrCells(e.cdr, e.space === 'raw'),
@@ -1725,7 +1799,7 @@ function readme(
   }
   const truncated = (d.truncated ?? []).map((t) =>
     `TRUNCATED: the ${t.kind} read for device ${t.device_id} hit its ${t.limit}-row limit;`
-    + ' the oldest rows may be missing from this archive.');
+    + ` the ${t.missing ?? 'oldest'} rows may be missing from this archive.`);
   return [
     'BatteryBuddy export',
     `generated       ${d.generatedAt.toISOString()}`,
@@ -1767,6 +1841,7 @@ function readme(
     '  electrolyte, and both normalisations below use it as if it were.',
     '  cca_est_device is the board\'s (v_rest - 7.2 V) / r_int, i.e. a',
     '  5.4 V endpoint, no derate (Sampler.cpp:366-371), on the raw r_int.',
+    '  It is blank where the board wrote 0 (its "not computed") or had no r_int.',
     '  cca_from_r_cdr is the app\'s rule of thumb, 2.268 / R25',
     '  = (12.6 - 7.2) V x 0.42 derate / R25, with R25 the CDR-normalised',
     '  internalResistance. cca_from_r_arrhenius is the SAME value under its',
@@ -1802,7 +1877,9 @@ function readme(
     '  refusal_kinds the data-quality kinds behind a dq-* reason.',
     '  r25_cdr_unadmitted and cca_from_r_cdr_unadmitted hold what the derived',
     '  columns WOULD have said for a refused crank whose temperature is a',
-    '  measurement: for analysis only, NOT published figures, never in an',
+    '  measurement - judged on the temperature alone, whatever the refusal: not',
+    '  missing, frozen, under a temperature annotation, or more than 15 C from the',
+    '  log before the crank: for analysis only, NOT published figures, never in an',
     '  admitted column.',
     '  r_int_raw_excluded names every reason the board\'s own r_int (and',
     '  cca_est_device, which is computed from it) is not a measurement: not-a-start,',
@@ -1817,7 +1894,9 @@ function readme(
     '                    NOT normalised. Normalise it yourself, or use the two',
     '                    columns beside it.',
     '  ..._arrhenius     normalised to 25 C with a continuous exponential law,',
-    '                    beta 1500 K. This is what the app displays.',
+    '                    beta 1500 K. A labelled comparison only (rejected by',
+    '                    this battery\'s data, D14); the app\'s figures use the',
+    '                    CDR curve.',
     '  ..._cdr           normalised to 25 C with the CDR\'s four stated gains:',
     '                    -20 C 1.55x, 0 C 1.20x, 25 C 1.00x, 60 C 0.95x.',
     '                    These two agree at 25 C and diverge sharply away from',
@@ -1943,8 +2022,10 @@ function readme(
     '                    way (plan 4.5), from the calibration in force and the',
     '                    row\'s temperature (an invalid one takes |dT| = 35 C)',
     '  implied_soc_pct   ocv: the state of charge the reading implies, qualified',
-    '                    (settling to 12 h at rested_s - a lower bound on the time',
-    '                    since the stop - beyond-12 h, tempco, the table, the gain)',
+    '                    (settling to 12 h at the shorter of the board\'s rested_s',
+    '                    and the log\'s time since the engine stop, when the log',
+    '                    holds that stop - beyond-12 h, tempco, the table, the gain);',
+    '                    rest_clock_s is the clock it used',
     '  source            ocv: board-65 (the board\'s 65-minute result, capped as a',
     '                    prediction), board-12h, or phone',
     '  v_abs_unc_mv      ocv: the voltage gain band, mV either way',
@@ -1981,7 +2062,7 @@ function readme(
     '                    shown only after refusals 7-8 and NEVER a value',
     '  ocv_methods value_v  the row\'s published 12-hour value (blank when withheld);',
     '                    ocv_12h_v_at_25c holds the same (historical name, kept one',
-    '                    release - the raw CDR row\'s value is raw, see space);',
+    '                    release), blank on a raw row (space = raw: not at 25 C);',
     '                    method_answer_v is the method\'s own answer, published or',
     '                    not, for scoring only. error_mv / method_error_mv pair each',
     '                    with the truth in its own space (truth_space);',
@@ -2025,9 +2106,38 @@ export function waveformSvg(
     epochIso?: string; tempC?: number | null; vRest?: number; vMin?: number;
     iPeak?: number; iAtVmin?: number | null; durationMs?: number;
     rIntOhm?: number; ccaEst?: number; ratedCca?: number | null;
+    /** The crank file's r_int_raw_excluded: when set, neither r_int nor the board's CCA is printed. */
+    rIntExcluded?: string | null;
+    /** Why the temperature is not a measurement (tempNotMeasured): when set, it is not printed. */
+    tempNotMeasured?: string | null;
+    /** The data-quality windows covering the crank, with what each excludes. */
+    dqWindows?: string | null;
+    /** Why the crank is not a health measurement (the crank file's refusal_reason), or null. */
+    refusal?: string | null;
+    /** The crank lies in a window that excludes current (the 10-18 ground test, a rail...). */
+    currentExcluded?: boolean;
   },
 ): string {
-  const W = 1000, H = 460, L = 70, R = 70, TOP = 70, BOT = 150;
+  // ⚠️ THE FLAGS GO ON THE CHART, under the value block (B4.5 review round 2): a reader who has only the
+  // SVG must see that a figure is not a measurement. The plot itself keeps its size; each warning line
+  // adds a row below it.
+  const warn: string[] = [];
+  if (meta?.refusal) warn.push(`Not a health measurement: ${meta.refusal}.`);
+  if (meta?.rIntExcluded) warn.push(`Internal resistance and the device's cranking amps not printed - not a measurement: ${meta.rIntExcluded.split(';').join(', ')}.`);
+  if (meta?.tempNotMeasured) warn.push(`Temperature not printed - not a measurement: ${meta.tempNotMeasured}.`);
+  if (meta?.dqWindows) warn.push(`Data-quality windows covering this crank: ${meta.dqWindows} - see annotations.csv.`);
+  if (meta?.currentExcluded) warn.push('The current figures lie in a window excluded for current: a different measurement setup, not comparable with readings outside it.');
+  const wrapped = warn.flatMap((wl) => {
+    const lines: string[] = [];
+    let cur = '';
+    for (const word of wl.split(' ')) {
+      if (cur && (cur + ' ' + word).length > 150) { lines.push(cur); cur = word; } else cur = cur ? `${cur} ${word}` : word;
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  });
+  const EXTRA = wrapped.length ? 10 + wrapped.length * 17 : 0;
+  const W = 1000, H = 460 + EXTRA, L = 70, R = 70, TOP = 70, BOT = 150 + EXTRA;
   if (!points.length) {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="120">`
          + `<rect width="${W}" height="120" fill="#fff"/>`
@@ -2063,7 +2173,10 @@ export function waveformSvg(
   o.push(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`);
   o.push(`<rect width="${W}" height="${H}" fill="#ffffff"/>`);
   text(L, 30, title, 17, '#111', 'start', 'bold');
-  if (meta?.epochIso) text(L, 50, meta.epochIso + (meta.tempC != null ? `   ·   ${meta.tempC.toFixed(1)} °C` : ''), 12, '#666');
+  if (meta?.epochIso) {
+    text(L, 50, meta.epochIso + (meta.tempNotMeasured ? '   ·   temperature not a measurement'
+      : meta.tempC != null && Number.isFinite(meta.tempC) ? `   ·   ${meta.tempC.toFixed(1)} °C` : ''), 12, '#666');
+  }
 
   // Plot frame and gridlines, labelled on both axes.
   o.push(`<rect x="${L}" y="${TOP}" width="${W - L - R}" height="${H - TOP - BOT}" fill="none" stroke="#ddd"/>`);
@@ -2098,18 +2211,27 @@ export function waveformSvg(
   // The value block: what the crank screen shows, under the chart.
   const rows: [string, string][] = [];
   const num = (v: number | null | undefined, unit: string, dp = 2) =>
-    v == null || !Number.isFinite(v) ? 'not recorded' : `${v.toFixed(dp)} ${unit}`;
+    v == null || !Number.isFinite(v) ? 'not recorded' : `${v.toFixed(dp).replace(/^-(0(\.0+)?)$/, '$1')} ${unit}`;
   if (meta) {
+    const amps = (v: number | null | undefined) => {
+      const s = num(v, 'A', 0);
+      return meta.currentExcluded && s !== 'not recorded' ? `${s} (flagged)` : s;
+    };
+    // The board's r_int and its CCA estimate: 0 or null is the board's "not computed", never a value.
+    const rOk = meta.rIntOhm != null && Number.isFinite(meta.rIntOhm) && meta.rIntOhm > 0;
     rows.push(['Terminal voltage at rest', num(meta.vRest, 'V')]);
     rows.push(['Lowest point', num(meta.vMin, 'V')]);
-    rows.push(['Starter current (peak)', num(meta.iPeak, 'A', 0)]);
-    rows.push(['Current at the lowest point', num(meta.iAtVmin, 'A', 0)]);
+    rows.push(['Starter current (peak)', amps(meta.iPeak)]);
+    rows.push(['Current at the lowest point', amps(meta.iAtVmin)]);
     rows.push(['Duration', num(meta.durationMs, 'ms', 0)]);
-    rows.push(['Temperature', num(meta.tempC, '°C', 1)]);
+    // Short cells (the value is right-aligned in a fixed column); the reasons are in the lines below.
+    rows.push(['Temperature', meta.tempNotMeasured ? 'excluded, see below' : num(meta.tempC, '°C', 1)]);
     rows.push(['Internal resistance (as measured)',
-               meta.rIntOhm != null && Number.isFinite(meta.rIntOhm)
-                 ? `${(meta.rIntOhm * 1000).toFixed(3)} mΩ` : 'not recorded']);
-    rows.push(['Cranking amps (device estimate)', num(meta.ccaEst, 'A', 0)]);
+               meta.rIntExcluded ? 'excluded, see below'
+                 : rOk ? `${(meta.rIntOhm! * 1000).toFixed(3)} mΩ` : 'not recorded']);
+    rows.push(['Cranking amps (device estimate)',
+               meta.rIntExcluded ? 'excluded, see below'
+                 : rOk && meta.ccaEst != null && Number.isFinite(meta.ccaEst) && meta.ccaEst > 0 ? num(meta.ccaEst, 'A', 0) : 'not computed']);
     if (meta.ratedCca) rows.push(['Battery rating', `${meta.ratedCca} CCA`]);
   }
   // ⚠️ VALUES ARE RIGHT-ALIGNED TO THE COLUMN EDGE, not placed at a fixed
@@ -2125,6 +2247,7 @@ export function waveformSvg(
     text(cx, ry, k, 11.5, '#666');
     text(cx + colW - 24, ry, v, 12, '#111', 'end', 'bold');
   });
+  wrapped.forEach((wl, i) => text(L, 460 + 4 + i * 17, wl, 11.5, '#b91c1c'));
 
   o.push('</svg>');
   return o.join('');
@@ -2138,7 +2261,7 @@ export function waveformSvg(
  * fortnight's gap look like a steady decline.
  */
 export function ocvSvg(
-  rows: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number }[],
+  rows: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number; tempValid?: boolean }[],
   title: string,
 ): string {
   const W = 1000, H = 380, L = 70, R = 30, TOP = 70, BOT = 70;
@@ -2186,7 +2309,7 @@ export function ocvSvg(
   const lowest = rows.reduce((a, b) => (b.volts < a.volts ? b : a), rows[0]);
   for (const [r, tag] of [[rows[0], 'first'], [rows[rows.length - 1], 'latest'], [lowest, 'lowest']] as [typeof rows[0], string][]) {
     text(x(r.epoch_s), y(r.volts) - 10,
-         `${tag} ${r.volts.toFixed(2)} V${r.temp_c != null ? ` @ ${r.temp_c.toFixed(0)}°C` : ''}`,
+         `${tag} ${r.volts.toFixed(2)} V${r.temp_c == null ? '' : r.tempValid === false ? ' (temperature not a measurement)' : ` @ ${r.temp_c.toFixed(0)}°C`}`,
          11, '#111', 'middle');
   }
   text(L, H - 20, new Date(t0 * 1000).toISOString().slice(0, 16).replace('T', ' '), 11, '#666');
