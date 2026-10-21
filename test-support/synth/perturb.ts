@@ -447,6 +447,17 @@ export function crankTempFrozen(
 }
 
 /**
+ * The tier of a parked-draw figure, MAPPED FROM WHAT parkedDraw SAID (it returns a kind, no tier; B4.8 review
+ * round 2): 'inconclusive' publishes a number and its band with no verdict, so it is scored Rough; 'assessed'
+ * publishes a verdict (normal / elevated / high, and days to flat), a claim above Rough whatever its caps, so it is
+ * scored Estimated; every other kind publishes no number (withheld). So C13's out-of-box rule (a miss must be
+ * Rough or withheld) can fail on a confident verdict that misses the truth.
+ */
+export function parasiticTier(kind: string): Tier {
+  return kind === 'assessed' ? 'estimated' : kind === 'inconclusive' ? 'rough' : 'withheld';
+}
+
+/**
  * Runs the app chain over one synthetic scenario and scores it (module header). `boardId` is the board for
  * the validated-box checks.
  */
@@ -507,7 +518,10 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     if (!row) continue;
     const truth = truthSoc[row.k] * 100;
     if (!Number.isFinite(truth)) continue;
-    const f = figureOf('ocv', b.quality.socQ, truth, stratum, { ...tags, clockH: b.quality.clockS == null ? -1 : Math.round(b.quality.clockS / 3600) });
+    // tC: the temperature the rest's qualifier was given (C11's OCV temperature box is checked on it).
+    const f = figureOf('ocv', b.quality.socQ, truth, stratum, {
+      ...tags, clockH: b.quality.clockS == null ? -1 : Math.round(b.quality.clockS / 3600), ...(finite(b.tempC) ? { tC: b.tempC } : {}),
+    });
     figures.push(f);
     restOut.push({ atS: b.atS, clockH: b.quality.clockS == null ? null : b.quality.clockS / 3600, tier: f.tier, covered: answered(f) ? covered(f) : null });
   }
@@ -584,7 +598,12 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     const restRow = fig.kind === 'last-rest' && settled ? rowAt(settled.atS) : null;
     const truthNow = truth;
     if (restRow && Number.isFinite(truthSoc[restRow.k])) truth = truthSoc[restRow.k] * 100;
-    const f = figureOf(fig.q.tier === 'withheld' ? 'charge:withheld' : `charge:${kind}`, fig.q, truth, stratum, { ...tags, kind, hStop: Math.round(hStop) });
+    // tC: the temperature the voltage or last-rest tier was given (the reading's, or the settled rest's), on which
+    // chargeFigure checks C11's OCV temperature box (socCharge domainFor).
+    const tC = fig.kind === 'voltage' ? newest.temp_c : fig.kind === 'last-rest' ? lastRest?.tempC ?? null : null;
+    const f = figureOf(fig.q.tier === 'withheld' ? 'charge:withheld' : `charge:${kind}`, fig.q, truth, stratum, {
+      ...tags, kind, hStop: Math.round(hStop), ...(finite(tC) ? { tC } : {}),
+    });
     figures.push(f);
     charge.push({
       t: H, kind, tier: f.tier, value: f.value, truth, truthNow, hSinceStop: hStop,
@@ -672,7 +691,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     const truthDraw = -trueAs / s;
     const ok = pd.drawA != null && pd.bandA != null;
     figures.push({
-      quantity: 'parasitic', stratum, tier: ok ? 'rough' : 'withheld', value: ok ? pd.drawA : null,
+      quantity: 'parasitic', stratum, tier: ok ? parasiticTier(pd.kind) : 'withheld', value: ok ? pd.drawA : null,
       lo: ok ? pd.drawA! - pd.bandA! : null, hi: ok ? pd.drawA! + pd.bandA! : null, truth: truthDraw, caps: pd.caps,
       tags: { ...tags, kind: pd.kind },
     });
@@ -771,7 +790,14 @@ export interface SohUnitCase {
 export const SOAKED_STEP_RANGES = Object.freeze({ 'within-rev': [0.008, 0.015] as const, mixed: [0.008, 0.048] as const });
 export type SoakedStepRange = keyof typeof SOAKED_STEP_RANGES;
 
-/** Plan B4.8 item 2 for the health layer: n LHS cases; every 12th unrated (the D16 refusal; the 600 CCA mutation's prey). */
+/**
+ * Plan B4.8 item 2 for the health layer: n LHS cases; one in 12 unrated (the D16 refusal; the 600 CCA mutation's
+ * prey): the ids (i + 1) with (i + 1) % UNRATED_EVERY === UNRATED_AT, which never coincide with an out-of-box
+ * ((i + 1) % 6 === 0) or in-box-rating ((i + 1) % 6 === 3) case (B4.8 review round 2: they used to be all
+ * out-of-box, so the refusal and the mutation exercised only that stratum and took 42 of its cases).
+ */
+export const UNRATED_EVERY = 12;
+export const UNRATED_AT = 1;
 export function sohUnitCases(n: number, seed: number, o: { step?: SoakedStepRange } = {}): SohUnitCase[] {
   const U = lhs(n, 11, seed);
   const stepRange = SOAKED_STEP_RANGES[o.step ?? 'mixed'];
@@ -785,7 +811,7 @@ export function sohUnitCases(n: number, seed: number, o: { step?: SoakedStepRang
       derateTrue: out ? (u[5] < 0.5 ? 0.30 : 0.55) : lerp(u[5], SPACE.derate), curve: pickU(u[6], SPACE.curves),
       soakedStep: lerp(u[7], stepRange), displacementL: lerp(u[8], [1.6, 3.5]),
       // Board minus battery at a rested start: 0-3 °C in box (data review: +2.6 °C median model gap), 0-8 out.
-      boardGapC: lerp(u[9], out ? [0, 8] : [0, 3]), rated: (i + 1) % 12 !== 0, fit: rb ? RATED_BOX.fit : u[10] < 0.5 ? '733a' : 'falcon',
+      boardGapC: lerp(u[9], out ? [0, 8] : [0, 3]), rated: (i + 1) % UNRATED_EVERY !== UNRATED_AT, fit: rb ? RATED_BOX.fit : u[10] < 0.5 ? '733a' : 'falcon',
       seed: seed * 1000 + i + 1, ratedBox: rb,
     };
   });
@@ -926,7 +952,7 @@ export { trueCapacityFactor, ocvFromSoc };
 export { APP } from './perturbApp';
 /** The generator pieces the test drives directly (the same lazy-load reason as APP). */
 export { makeBattery, makeScenario, asFixture, makeRng };
-export { makeTwin733a, DEFAULT_START_S } from './scenario';
+export { makeTwin733a, DEFAULT_START_S, refusalIsEngineEvidence } from './scenario';
 export { OCTOBER_NORTH_TEXAS } from './thermal';
 export { VEHICLE_PROFILES, CRANK_MAX_REST_V } from './vehicle';
 export { RELAX_FULL_OVERVOLT_V, chargeAmpScale } from './relax';

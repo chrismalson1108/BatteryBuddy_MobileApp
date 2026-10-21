@@ -249,6 +249,17 @@ const med = (xs: number[]) => {
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
 };
 
+/**
+ * B4.8 (B2.3 hand-off 2): which board refusals are engine evidence for REST_8H. EngineRunning only: its v_rest is
+ * above CrankGate.h kMaxCrankRestV 13.0 V, CarState's runningVolts, so the board read the engine as running (plan
+ * 14.1 C16: REST_8H from max(last crank end, last ENGINE_RUNNING)). A no-starter or impossible-Vmin refusal is not
+ * (the board browns out near 4.0 V; its reboot is not simulated). Exported so the rule has a test that can fail
+ * (B4.8 review round 2): no generated schedule makes such a refusal the SOLE engine evidence before a start.
+ */
+export function refusalIsEngineEvidence(reason: CrankGateReject | null): boolean {
+  return reason === 'engine-running';
+}
+
 /* ------------------------------------------------------------------ make */
 
 export function makeScenario(o: ScenarioOpts): Scenario {
@@ -501,7 +512,7 @@ export function makeScenario(o: ScenarioOpts): Scenario {
       // is above CrankGate.h kMaxCrankRestV 13.0 V, which is CarState's runningVolts: the board read the engine
       // as running there (plan 14.1 C16: REST_8H from max(last crank end, last ENGINE_RUNNING)). An
       // ImpossibleVmin refusal is not: the board browns out near 4.0 V (its reboot is not simulated).
-      if (reject === 'engine-running') lastBoardEngineS = Math.max(lastBoardEngineS, d.startS + durMs / 1000);
+      if (refusalIsEngineEvidence(reject)) lastBoardEngineS = Math.max(lastBoardEngineS, d.startS + durMs / 1000);
       takeCharge();
       keyOnA = 0;
     } else {

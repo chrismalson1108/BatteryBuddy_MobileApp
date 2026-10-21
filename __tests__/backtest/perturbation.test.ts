@@ -42,6 +42,8 @@ const d = RUN ? describe : describe.skip;
 const GATE = Object.freeze({ unit: 512, scenarios: Number(process.env.PERTURB_SCENARIOS ?? (FULL ? 512 : 6)), eolSeeds: 200, days: 21 });
 const SEED = Object.freeze({ scenarios: 4801, ocv: 4802, soh: 4803, eol: 4804, faults: 4805 });
 const KS = [0.5, 0.8, 1.25, 2] as const;
+/** PERTURB_SHARD=i/n (full mode): the hypercube and the factorial each run the cases with index % n === i. */
+const SHARD = (process.env.PERTURB_SHARD ?? '0/1').split('/').map(Number) as [number, number];
 /** The interleaved gap's pinned ceiling (part 3): the 3 figures seen when it was found (B4.8 build). */
 const INTERLEAVED_GAP_MAX = 3;
 const DAY = 86400;
@@ -59,7 +61,8 @@ interface Runs {
   /** The D1 split: the same 512 health cases with the rested-start step drawn within one capture revision (0.8-1.5 %). */
   sohUnitWithinRev: ReturnType<P['runSohUnit']>[];
   sohCases: PerturbModule.SohUnitCase[];
-  scen: { c: PerturbModule.ScenarioCase; out: ReturnType<P['runChain']> }[];
+  /** `sc` is kept for the out-of-box cases only (part 8's parasitic mutation re-runs them; memory). */
+  scen: { c: PerturbModule.ScenarioCase; out: ReturnType<P['runChain']>; sc?: PerturbModule.Scenario }[];
   skipped: Record<string, number>;
   faults: Record<string, { sc: PerturbModule.Scenario; out: ReturnType<P['runChain']>; from: number; to: number }>;
   ms: Record<string, number>;
@@ -80,10 +83,16 @@ function getRuns(): Runs {
   const skipped: Record<string, number> = {};
   const scen: Runs['scen'] = [];
   const timing: Record<string, number> = {};
-  for (const c of [...P.scenarioCases(GATE.scenarios, SEED.scenarios, { days: GATE.days }), ...(FULL ? [] : [outOfBoxCountCase(P)])]) {
+  // FULL mode shards the hypercube as the factorial is sharded (PERTURB_SHARD=i/n), so each shard runs 1/n of it.
+  const [shard, of] = SHARD;
+  const cases = P.scenarioCases(GATE.scenarios, SEED.scenarios, { days: GATE.days }).filter((_, k) => !FULL || k % of === shard);
+  for (const c of [...cases, ...(FULL ? [] : [outOfBoxCountCase(P)])]) {
     const b = P.buildScenario(c);
     if (!b.ok) { skipped[b.reason] = (skipped[b.reason] ?? 0) + 1; continue; }
-    scen.push({ c, out: P.runChain(b.scenario, b.boardId, { timing, tags: { vehicle: c.vehicle, zero: c.zero } }) });
+    scen.push({
+      c, out: P.runChain(b.scenario, b.boardId, { timing, tags: { vehicle: c.vehicle, zero: c.zero } }),
+      ...(c.stratum === 'out-of-box' && !FULL ? { sc: b.scenario } : {}),
+    });
   }
   lap('scenarios');
   const faults = faultRuns(P);
@@ -154,6 +163,37 @@ const allFigures = (r: Runs): Figure[] => [
 ];
 const pct = (x: number | null) => (x == null ? 'n/a' : `${(x * 100).toFixed(1)} %`);
 
+/** C11's validated rating: 640 CCA / 50 Ah / flooded on 733a's board (the in-box-rating stratum and the fault scenarios). */
+const isRatedBox = (f: Figure) => f.tags?.ratedBox === true
+  || (f.tags?.cca === 640 && f.tags?.ah === 50 && f.tags?.chem === 0 && f.tags?.board === '441d644f733a');
+
+/** C13: out-of-box figures that miss the truth and are not capped (Rough or withheld). Must be empty. */
+const silentOutOfBoxMisses = (P: P, figs: readonly Figure[]) =>
+  figs.filter((f) => f.stratum === 'out-of-box' && P.answered(f) && !P.covered(f) && f.tier !== 'rough');
+
+/** The figures checked against C11's OCV temperature box, and the temperature each was computed at. */
+const OCV_TEMP_QUANTITIES = ['ocv', 'charge:voltage', 'charge:last-rest', 'ocv-unit'];
+const ocvTempOf = (f: Figure): number | null => {
+  const t = f.quantity === 'ocv-unit' ? f.tags?.tBoard : f.tags?.tC;
+  return typeof t === 'number' && Number.isFinite(t) ? t : null;
+};
+
+/**
+ * C11 per quantity (B4.8 review round 2): every answered resting-voltage figure whose own temperature lies outside
+ * `box` (OCV_BOX.tempC, passed in so a mutated load is still judged against the real box) must carry
+ * outside-validated-domain. The rating side of the box is the C11 rating test's.
+ */
+function ocvTempCheck(P: P, figs: readonly Figure[], box: { lo: number; hi: number }) {
+  const ans = figs.filter((f) => OCV_TEMP_QUANTITIES.includes(f.quantity) && P.answered(f));
+  const outside = ans.filter((f) => { const t = ocvTempOf(f); return t != null && (t < box.lo || t > box.hi); });
+  return {
+    checked: ans.length, outside, untagged: ans.filter((f) => ocvTempOf(f) == null).map((f) => f.quantity),
+    ratedBoxOutside: outside.filter(isRatedBox).length,
+    uncapped: outside.filter((f) => !f.caps.includes('outside-validated-domain')),
+    byQuantity: Object.fromEntries(OCV_TEMP_QUANTITIES.map((q) => [q, outside.filter((f) => f.quantity === q).length])),
+  };
+}
+
 afterAll(() => {
   if (!RUN) return;
   const P = P0!;
@@ -174,7 +214,7 @@ function report(P: P, runs: Runs): void {
   REPORT.coverage = fmt(P.coverageTable(allFigures(runs)));
   // The in-box-rating stratum (640 / 50 / flooded on 733a): per quantity and tier, the only figures that can
   // reach Estimated or better (B4.8 review round 1).
-  const rb = allFigures(runs).filter((f) => f.tags?.ratedBox === true || (f.tags?.cca === 640 && f.tags?.ah === 50 && f.tags?.chem === 0 && f.tags?.board === '441d644f733a'));
+  const rb = allFigures(runs).filter(isRatedBox);
   REPORT.ratedBoxByTier = ['confirmed', 'good', 'estimated', 'rough'].flatMap((tier) => P.coverageTable(rb.filter((f) => f.tier === tier))
     .map((r) => ({ tier, quantity: r.quantity, stratum: r.stratum, answered: r.answered, coverage: pct(r.coverage) })));
   // The fault scenarios (640 / 50 / flooded on 733a: the validated rating) are not in the scored set; their tiers,
@@ -271,6 +311,14 @@ d('0. the generator hand-offs from B2.3 (SYNTHETIC)', () => {
     expect(after.length).toBeGreaterThan(0);
     for (const c of after) expect({ seq: c.seq, rest8h: c.rest8hBoard }).toEqual({ seq: c.seq, rest8h: false });
     for (const c of after) expect(sc.fixture.cranks.find((x) => x.seq === c.seq)!.flags & P.APP.CFlag.REST_8H).toBe(0);
+  });
+
+  it('the generator\'s rule for which refusal is REST_8H engine evidence: EngineRunning only (the test above cannot fail on it alone)', () => {
+    // ⚠️ The scenario test above passes with the rule removed too: the drive just before an EngineRunning refusal
+    // already updates the board's engine time, and no generated schedule makes the refusal the sole evidence (B4.8
+    // review round 2). This pins the rule the generator calls; a focused schedule waits for B4.7's (OPEN_WORK E4).
+    const P = P0!;
+    expect((['engine-running', 'no-starter', 'vmin-below-firmware-gate', null] as const).map((r) => P.refusalIsEngineEvidence(r))).toEqual([true, false, false, false]);
   });
 });
 
@@ -416,7 +464,7 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     REPORT.sohUnitClippedCranks = r.sohUnit.reduce((s, x) => s + x.clipped, 0);
     const inb = rows.find((x) => x.stratum === 'in-box')!;
     expect(inb.answered).toBeGreaterThan(150);
-    // D1 is what made this pass: health_pct fails the bar at RSS (86.3 % here; the split below), so it sums linearly.
+    // D1 is what made this pass: health_pct fails the bar at RSS (85.9 % here; the split below), so it sums linearly.
     expect(P.APP.LINEAR_FALLBACK).toContain('health_pct');
     expect(inb.coverage!).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
     if (inb.goodOrBetter > 0) expect(inb.goodCoverage!).toBeGreaterThanOrEqual(P.PERTURB_BARS.goodOrBetter);
@@ -441,7 +489,10 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     };
     REPORT.d1Attribution = attribution;
     // SYNTHETIC REGRESSION PINS of the attribution quoted in qualifier.ts (RSS covered of answered).
-    expect(Object.values(attribution).map((a) => [a.rssCovered, a.answered])).toEqual([[253, 269], [259, 277], [239, 269], [248, 277], [260, 277]]);
+    // ⚠️ RE-PINNED (B4.8 review round 2): the unrated one-in-12 moved off the out-of-box cases (perturb.ts
+    // UNRATED_AT), so 248 in-box figures answer, not 277. Was [[253, 269], [259, 277], [239, 269], [248, 277], [260, 277]];
+    // the conclusion is unchanged (within one revision RSS passes with either thermal bias removed, and with no step).
+    expect(Object.values(attribution).map((a) => [a.rssCovered, a.answered])).toEqual([[228, 242], [232, 248], [214, 242], [221, 248], [234, 248]]);
     // What ships (linear, D1) passes the bar under both step ranges.
     expect(split['within-rev'].linear.coverage).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
     expect(split.mixed.linear.coverage).toBeGreaterThanOrEqual(P.PERTURB_BARS.answered);
@@ -478,12 +529,19 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     expect(chainOut.length).toBeGreaterThanOrEqual(1);
     const chainFigs = chainOut.flatMap((s) => s.out.figures);
     REPORT.outOfBoxChain = P.coverageTable(chainFigs).map((x) => ({ quantity: x.quantity, answered: x.answered, coverage: pct(x.coverage), tiers: x.tiers }));
-    // Its count and parasitic figures exist, so the capped-on-a-miss rule below reaches them.
+    // Its count and parasitic figures exist, so the capped-on-a-miss rule below reaches them. A parasitic figure's
+    // tier is mapped from parkedDraw's own kind (perturb.ts parasiticTier: a verdict is above Rough), never set
+    // by this harness, so the rule can fail on it (part 8 shows it does).
     for (const qn of ['charge:count-phone', 'parasitic']) expect([qn, chainFigs.some((f) => f.quantity === qn && P.answered(f))]).toEqual([qn, true]);
+    const allFigs = [...allFigures(r), ...Object.values(r.faults).flatMap((f) => f.out.figures)];
+    for (const f of allFigs.filter((x) => x.quantity === 'parasitic')) {
+      expect([f.tags?.kind, f.tier]).toEqual([f.tags?.kind, P.answered(f) ? P.parasiticTier(String(f.tags?.kind)) : 'withheld']);
+    }
+    REPORT.parasiticKinds = Object.fromEntries([...new Set(allFigs.filter((x) => x.quantity === 'parasitic').map((x) => String(x.tags?.kind)))]
+      .map((k) => [k, allFigs.filter((x) => x.quantity === 'parasitic' && x.tags?.kind === k).length]));
     const out = allFigures(r).filter((f) => f.stratum === 'out-of-box' && P.answered(f));
     expect(out.length).toBeGreaterThan(50);
-    const silent = out.filter((f) => !P.covered(f) && !(f.tier === 'rough'));
-    expect(silent).toEqual([]);
+    expect(silentOutOfBoxMisses(P, out)).toEqual([]);
     REPORT.outOfBoxMisses = out.filter((f) => !P.covered(f)).length;
   });
 
@@ -500,6 +558,24 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
       expect([f.quantity, f.caps.includes('outside-validated-domain')]).toEqual([f.quantity, true]);
     }
     expect(n).toBeGreaterThan(200);
+  });
+
+  it('C11 temperature: every answered resting-voltage figure (rest charge, voltage tier, last rest, unit layer) whose own temperature is outside OCV_BOX (16-60 °C) carries outside-validated-domain, at the validated rating too', () => {
+    const P = P0!;
+    const r = getRuns();
+    // The validated-rating figures are where the temperature is the only thing that can cap them: the in-box-rating
+    // stratum of the hypercube (unit cases and chain case 3) and the fault scenarios (640 / 50 / flooded on 733a, the
+    // cold one included). The other figures carry the cap for their rating already; they are checked too.
+    const figs = [...allFigures(r), ...Object.values(r.faults).flatMap((f) => f.out.figures)];
+    const chk = ocvTempCheck(P, figs, P.APP.OCV_BOX.tempC!);
+    REPORT.ocvTempBox = { box: P.APP.OCV_BOX.tempC, checked: chk.checked, outside: chk.outside.length, ratedBoxOutside: chk.ratedBoxOutside, byQuantity: chk.byQuantity };
+    // Every answered figure of these quantities carries the temperature it was computed at (else the check is vacuous).
+    expect(chk.untagged).toEqual([]);
+    // Not vacuous: figures at the validated rating outside the temperature box exist, in the unit layer and the chain.
+    expect(chk.ratedBoxOutside).toBeGreaterThanOrEqual(20);
+    expect(chk.outside.some((f) => f.quantity !== 'ocv-unit' && isRatedBox(f))).toBe(true);
+    expect(chk.uncapped.map((f) => [f.quantity, f.tags?.tC ?? f.tags?.tBoard])).toEqual([]);
+    expect(P.APP.OCV_BOX.tempC).toEqual({ lo: 16, hi: 60 });
   });
 
   it('C16: across every scenario no restart (true time since the engine ran under 8 h) is classed rested, smart-alt included', () => {
@@ -627,6 +703,11 @@ d('3. out-of-domain refusals, 100 %: each injected fault is withheld, or Rough w
     const f = getRuns().faults.smartAlt;
     const v = f.out.charge.map((c, i) => ({ c, fig: f.out.figures.filter((x) => x.quantity.startsWith('charge:'))[i] })).filter(({ c }) => c.kind === 'voltage');
     for (const { c, fig } of v) expect([c.t, ok(c, fig.lo, fig.hi)]).toEqual([c.t, true]);
+    // ⚠️ Plan B4.8 item 3's sub-bullet expects this tier WITHHELD because the stop is unknown; the app never
+    // withholds it (all Rough, truth inside). engineStopFromLog takes the crank as the stop when no row reaches
+    // 13.2 V, but a crank is the EARLIEST stop of its drive: the rest clock is overstated by the drive's length
+    // (18-33 min here). Harmless here (the tier answers only 8.8 h or more after the stop); handed to the B3.2 owner
+    // and the integrator in OPEN_WORK E4 (B4.8 review round 2). Pinned at the parent rule, not loosened to it.
     REPORT.smartAltVoltageTier = { n: v.length, withheld: v.filter(({ c }) => c.tier === 'withheld').length };
   });
 
@@ -772,11 +853,13 @@ function d1Split(P: P, r: Runs) {
 
 /** SYNTHETIC REGRESSION PINS of the D1 evidence quoted in qualifier.ts and OPEN_WORK E4 (seed 4803, 512 cases). */
 function D1_SPLIT_PINS(split: ReturnType<typeof d1Split>): void {
-  // SYNTHETIC, MODEL-CONDITIONAL REGRESSION PINS (B2.3's generator, fixed seed; never accuracy). Of 277 answered
-  // in-box figures: RSS 239 (86.3 %) mixed, 250 (90.3 %) within one revision; linear 272 (98.2 %) and 275 (99.3 %).
-  expect([split.mixed.answered, split['within-rev'].answered]).toEqual([277, 277]);
-  expect([split.mixed.rss.covered, split.mixed.linear.covered]).toEqual([239, 272]);
-  expect([split['within-rev'].rss.covered, split['within-rev'].linear.covered]).toEqual([250, 275]);
+  // SYNTHETIC, MODEL-CONDITIONAL REGRESSION PINS (B2.3's generator, fixed seed; never accuracy). Of 248 answered
+  // in-box figures: RSS 213 (85.9 %) mixed, 224 (90.3 %) within one revision; linear 243 (98.0 %) and 246 (99.2 %).
+  // ⚠️ RE-PINNED (B4.8 review round 2: the unrated selector moved off the out-of-box cases). Was, of 277: RSS 239 /
+  // 250, linear 272 / 275.
+  expect([split.mixed.answered, split['within-rev'].answered]).toEqual([248, 248]);
+  expect([split.mixed.rss.covered, split.mixed.linear.covered]).toEqual([213, 243]);
+  expect([split['within-rev'].rss.covered, split['within-rev'].linear.covered]).toEqual([224, 246]);
   // ⚠️ RSS fails the bar under BOTH step ranges, so the D1 fallback does not rest on the 4.8 % step alone (the
   // step is worth about 4 of the 7 missing points; misses start at a true derate of 0.36 within one revision).
   expect(split['within-rev'].rss.coverage).toBeLessThan(0.93);
@@ -815,8 +898,14 @@ function ccaSlope(P: P, pts: { cca: number; e: number }[]): { slope: number; bin
 }
 
 /**
+ * The counter-bias batteries' CCA per Ah: 9, so 35-110 Ah run at 315-990 CCA, inside the plan's CCA 300-1000 (B4.8
+ * review round 2: it was 12, which put the 89-110 Ah batteries at 1068-1320 CCA).
+ */
+const COUNTER_BIAS_CCA_PER_AH = 9;
+
+/**
  * The counter's error per day since its anchor, for eight quiet-car batteries of 35-110 Ah (5 days each) at the same CCA/Ah
- * ratio, seeds and climate. ⚠️ The statistic is noisy at this size: a trial at six batteries of 4 days gave a
+ * ratio (COUNTER_BIAS_CCA_PER_AH), seeds and climate. ⚠️ The statistic is noisy at this size: a trial at six batteries of 4 days gave a
  * spread over 0.3, so this size is not cut for runtime. The plan's statistic is points a day; but a fixed amp offset (the board's, not the
  * algorithm's) moves a count by points that scale as 1 / Ah by physics, so the raw figure falls with Ah whatever
  * the algorithm does (reported as `rawPtsPerDay`). The check is on the error less the truth offset's own
@@ -832,7 +921,7 @@ function counterBias(P: P): {
   for (let i = 0; i < 8; i++) {
     const ah = Math.round(35 + (75 * i) / 7);
     const sc = P.makeScenario({
-      battery: P.makeBattery({ cca: ah * 12, ah, chem: P.APP.Chemistry.Flooded, seed: 50, sohTrue: 0.85, derateTrue: 0.42, kTrue: 1.3, curveVariant: 'cdr' }),
+      battery: P.makeBattery({ cca: ah * COUNTER_BIAS_CCA_PER_AH, ah, chem: P.APP.Chemistry.Flooded, seed: 50, sohTrue: 0.85, derateTrue: 0.42, kTrue: 1.3, curveVariant: 'cdr' }),
       vehicle: 'quiet', climate: P.OCTOBER_NORTH_TEXAS, days: 5, drivesPerDay: 2, seed: 50, startEpochS: P.PERTURB_START_S,
     });
     const out = P.runChain(sc, '441d644f733a', { evalEveryS: 2 * 3600 });
@@ -975,6 +1064,47 @@ d('8. known-bad mutations, injected by module injection (jest.isolateModules + d
     expect(Math.abs(slope)).toBeGreaterThanOrEqual(P0!.BIAS_BARS.sohSlopePtsPer100Cca);
   });
 
+  it('widening OCV_BOX.tempC to -40..80 °C (every entry carrying it): resting-voltage figures outside 16-60 °C at the validated rating lose outside-validated-domain, so the C11 temperature check fails', () => {
+    const box = P0!.APP.OCV_BOX.tempC!;
+    const PROV = '../../src/domain/provenance';
+    const res = withMocks({
+      [PROV]: (a) => {
+        const real = a.OCV_BOX as { tempC: { lo: number; hi: number } };
+        const wide = { ...real, tempC: { lo: -40, hi: 80 } };
+        const prov = Object.fromEntries(Object.entries(a.PROVENANCE as Record<string, { validated?: unknown }>)
+          .map(([k, v]) => [k, v.validated === real ? { ...v, validated: wide } : v]));
+        return { ...a, OCV_BOX: wide, PROVENANCE: prov };
+      },
+    }, (P) => {
+      const unit = P.ocvUnitCases(GATE.unit, SEED.ocv).map((c) => P.runOcvUnit(c));
+      const cold = P.runChain(getRuns().faults.cold.sc, '441d644f733a', { evalEveryS: 2 * 3600 }).figures;
+      return { unit: ocvTempCheck(P0!, unit, box).uncapped.length, chain: ocvTempCheck(P0!, cold, box).uncapped.length };
+    });
+    REPORT.mutationOcvBoxWide = res;
+    expect(res.unit).toBeGreaterThan(0);
+    expect(res.chain).toBeGreaterThan(0);
+  });
+
+  it('parkedDraw judging what it should leave inconclusive (a verdict on every figure): an out-of-box parasitic miss is above Rough, so the C13 capped-on-a-miss rule fails', () => {
+    const PARA = '../../src/domain/parasitic';
+    const silent = withMocks({
+      [PARA]: (a) => ({
+        ...a, parkedDraw: (i: unknown) => {
+          const d = (a.parkedDraw as (x: unknown) => { kind: string; band?: string })(i);
+          return d.kind === 'inconclusive' ? { ...d, kind: 'assessed', band: 'normal' } : d;
+        },
+      }),
+    }, (P) => {
+      const out = getRuns().scen.filter((s) => s.c.stratum === 'out-of-box').map((s) => {
+        const b = s.sc ? { ok: true as const, scenario: s.sc, boardId: P.BOARD_OF_FIT[s.c.fit] } : P.buildScenario(s.c);
+        return b.ok ? P.runChain(b.scenario, b.boardId).figures : [];
+      });
+      return silentOutOfBoxMisses(P0!, out.flat().filter((f) => f.quantity === 'parasitic')).length;
+    });
+    REPORT.mutationParasiticVerdict = silent;
+    expect(silent).toBeGreaterThan(0);
+  });
+
   it('C13 power mutation, every band x 0.5: the pooled in-box coverage fails the 93 % bar', () => {
     const P = P0!;
     const figs = allFigures(getRuns()).filter((f) => f.stratum === 'in-box');
@@ -992,7 +1122,7 @@ d('8. known-bad mutations, injected by module injection (jest.isolateModules + d
 (RUN && FULL ? describe : describe.skip)('7. full mode (BACKTEST_FULL=1): the factorial, 20,160 cases (B5.3 runs it)', () => {
   it('runs every cell; outside-the-physical-range cells are skipped and counted, never scored; the per-quantity table is reported', () => {
     const P = P0!;
-    const [shard, of] = (process.env.PERTURB_SHARD ?? '0/1').split('/').map(Number);
+    const [shard, of] = SHARD;
     const ccas = [300, 475, 650, 825, 1000];
     const ahs = [35, 60, 85, 110];
     const chems = [P.APP.Chemistry.Flooded, P.APP.Chemistry.AGM, P.APP.Chemistry.EFB];

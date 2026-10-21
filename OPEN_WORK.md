@@ -239,19 +239,21 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
 `PERTURB_REPORT=<file>` writes it).
 
 - **Chris (D1 applied, reversible by decision): health now sums its terms
-  linearly.** At RSS health_pct held the truth in 86.3 % of 277 answered
+  linearly.** At RSS health_pct held the truth in 85.9 % of 248 answered
   in-box figures over 512 Latin-hypercube batteries (bar 93 %); linearly
-  98.2 %. **The D1 split B2.3 asked for:** the generator's rested-start step
+  98.0 %. (Round 2 of the B4.8 review moved the unrated one-in-12 cases off
+  the out-of-box ones, so 248 answer, not 277; round 1 quoted 86.3 % / 98.2 %
+  of 277. No conclusion changed.) **The D1 split B2.3 asked for:** the generator's rested-start step
   is drawn 0.8-4.8 %, but +4.8 % is the raw step pooled across the 0.29
   capture change - within one revision 733a shows +0.8 % (rev 3) and +1.5 %
   (rev 2). Drawn 0.8-1.5 %, RSS holds 90.3 % (still under the bar) and linear
-  99.3 %. Taking the biases away one at a time: within one revision RSS fails
+  99.2 %. Taking the biases away one at a time: within one revision RSS fails
   only with BOTH the board-above-battery gap (data review, +2.6 °C) and the
-  cold-curve variants (an assumption) present - without the gap 94.1 %,
-  without the variants 93.5 %; with no step at all 93.9 %. So the failure is
+  cold-curve variants (an assumption) present - without the gap 94.2 %,
+  without the variants 93.5 %; with no step at all 94.4 %. So the failure is
   conditional on the unmeasured step together with those thermal biases. (The
   review's figure of 97.8 % at RSS within one revision was not reproduced:
-  89.9 % on its own case set.) All pinned in `D1_SPLIT_PINS` and the
+  89.9 % on its own case set, round 1.) All pinned in `D1_SPLIT_PINS` and the
   attribution test. **Consequence: 733a's headline health tier goes from
   Estimated to Rough.** Bands only widen. B4.1 / B4.2: expect "Rough" on 733a.
 - **B3.3 owner / integrator follow-up / Chris: a false "replace" on a cold
@@ -298,10 +300,15 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
   EFB. Temperatures sampled: ambient daily minimum -20..30 °C with an 8-15 °C
   amplitude (ambient -20..45 °C); the OCV unit layer's ambient -20..45 °C; the
   board, with heat soak, up to about 60 °C. Every synthetic answer outside a
-  box carries outside-validated-domain (pinned). **And where the generator has
+  box carries outside-validated-domain (pinned), and since review round 2 so
+  does every resting-voltage figure (rest charge, voltage tier, last rest,
+  unit layer) whose own temperature is outside OCV_BOX's 16-60 °C, at the
+  validated rating too: 336 such figures in the gate, 89 at 640 / 50 /
+  flooded on 733a, all capped; widening OCV_BOX.tempC fails the check (part
+  8). **And where the generator has
   no power:** with every band halved, coverage stays 100 % for the voltage and
   last-rest tiers and 89.8-91.1 % for the rest charge, resting-voltage unit and
-  parasitic figures (count 61.7 %, health 63.9 %). The 161 mV unresolved
+  parasitic figures (count 61.7 %, health 63.3 %). The 161 mV unresolved
   beyond-12 h term dominates the OCV bands, and the generator's beyond-12 h
   tail is milder than the worst real park (relax.ts caveat), so the suite
   cannot discriminate those bands.
@@ -312,10 +319,46 @@ out-of-box scenario, 512 unit cases per layer, fixed seeds 4801-4806;
   it: `PERTURB_SHARD=i/n`, `PERTURB_REPORT=<file>`. Proposed CI (not made:
   `.github` is off limits): a nightly sharded job writing the report.
 - **B5.3 / integrator: the statistics are weak at gate size.** Health bias
-  slope -0.45 points per 100 CCA against the 0.5 bar, bootstrap 90 % interval
-  -1.16 to +0.99 (sd 0.67): it cannot resolve the bar. The counter's per-day
-  residual passes on the half-median spread (-0.08) but one battery (35 Ah,
-  0.08 points a day) sits far from the rest (0.77-1.00). Run both at full size.
+  slope -0.41 points per 100 CCA against the 0.5 bar, bootstrap 90 % interval
+  -1.08 to +1.05 (sd 0.69): it cannot resolve the bar. The counter's per-day
+  residual passes on the half-median spread (-0.02) but one battery (35 Ah,
+  0.11 points a day) sits far from the rest (0.73-0.96). (Counter batteries
+  now run at 9 CCA per Ah, 315-990 CCA, inside the plan's space; round 1 ran
+  them at 12 per Ah, up to 1320 CCA.) Run both at full size.
+- **B5.3 / integrator: gate runtime over the plan's 25 s.** The perturbation
+  file alone takes about 30-50 s (27 s on an idle machine in review round 1,
+  51 s with other jobs running; about 80 s inside the loaded full gate). The
+  cost is the 7 21-day chain scenarios round 1 asked for (about 15-25 s:
+  generation about 1.4 s and the chain about 2 s each), the 8-seed smart-alt,
+  invariance and counter-bias runs (about 8 s), and round 2's parasitic
+  mutation (two out-of-box chains, about 4-8 s). Not trimmed: each was
+  asked for as evidence, and fewer seeds would weaken a check. Options for
+  B5.3: move the parasitic mutation and the counter-bias run to the nightly
+  job, or share the counter-bias scenarios with the chain set.
+- **B3.2 owner / integrator follow-up: on a smart alternator the voltage
+  tier's stop is the crank, which is the EARLIEST stop of the drive.** Plan
+  B4.8 item 3 expects the voltage tier withheld when no row reaches 13.2 V
+  (the stop is unknown to the log). The app never withholds it: 11 of 11
+  Rough, truth inside, 0 withheld. `engineStopFromLog` takes the crank epoch
+  as the stop, but the true stop is 18-33 min later on these drives, so the
+  rest clock is overstated by the drive's length. Harmless in the gate (the
+  tier answers only 8.8 h or more after the stop, inside its 65-min floor and
+  Rough), but a short park after a long smart-alt drive would read as more
+  settled than it is. Fix: with no 13.2 V row after the crank, treat the stop
+  as unknown (settling term at its unknown-stop bound) or bound it by the
+  last row above the parked level. The test pins the parent rule (withheld or
+  Rough with the truth inside), not the sub-bullet.
+- **Integrator (after B4.7 merges): the hand-off 2 REST_8H test.** The
+  scenario test passes with the generator's refusal-evidence update removed
+  (the drive before an EngineRunning refusal already moves the board's engine
+  time; no generated schedule makes the refusal the sole evidence). Round 2
+  factored the rule into `scenario.ts refusalIsEngineEvidence` with its own
+  test, which fails if the rule changes but not if its call is removed. With
+  B4.7's schedule forking, add a case with a refused restart and no 13.2 V
+  row or recorded crank in the 8 h before the next start.
+- **B5.3: full-mode shards.** `PERTURB_SHARD=i/n` now shards the 512-case
+  hypercube as well as the factorial (round 1 recomputed the whole hypercube
+  in every shard).
 - **B4.7 (firmware) / B2.3 forward work, still open:** `vehicle.ts ADC_CLIP_A`
   is the 0.31-0.33 clip for every firmware label; once B4.7's pre-trigger clip
   (~1,175 A on 0.34.0+) exists, make it depend on the firmware and record it
