@@ -4,6 +4,13 @@
  * qualifier (buildRests `quality`); on 733a's uncalibrated voltage with the
  * unresolved beyond-12 h term nothing reaches Good, so no pill is filled.
  * IN-SAMPLE REGRESSION PIN (fixture 441d644f733a_20260929_20261020).
+ *
+ * ⚠️ THE TALLY IS BEFORE THE FROZEN-RUN JUDGE (B4.2 review round 4). These rests
+ * are built without a `tempInvalidAt`; the screens (loadRestsQualified) pass a
+ * fail-closed judge that also refuses readings in a frozen run, so what the
+ * screens show can only have MORE refusals than PIN. The acceptance - no
+ * Settled, Good or Confirmed pill - holds a fortiori, because judging only
+ * refuses; PIN is not the screens' own tally.
  */
 import { buildRests } from '../src/domain/restReadings';
 import { restChargeText, restTierPill } from '../src/ui/restTier';

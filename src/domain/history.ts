@@ -61,7 +61,7 @@ import { CHARGING_VOLTS, type Chemistry } from '../device/contract';
 import { cdrCurveUncertainty, currentOffsetBandA, counterTerms, impliedCcaRange, type OffsetCal } from './bands';
 import { isChemistry } from './chemistry';
 import { currentCaveat, isZeroed, zeroDriftCaveat } from './currentCaveat';
-import { coveringAnnotations, type DqAnnotation } from './dataQuality';
+import { coveringAnnotations, DQ_POLICY, isDqKind, type DqAnnotation, type DqKind, type DqPurpose } from './dataQuality';
 import {
   anchorTempValid, computeSoh, CRANK_R_UNCERTAINTY, headlineWindow, HEADLINE_CRANK_WINDOW, internalResistance,
   isMeasurementGrade, measurementRefusal, restedAnchorBefore, WEAR_TREND_MIN_DAYS,
@@ -1045,4 +1045,46 @@ export function crankCcaShown(a: {
   if (!atHi || !atLo || !mid) return null;
   const coldCapped = u > 0 && lowerTier(rQ.tier, 'rough') !== rQ.tier;
   return { lo: atHi.lo, hi: atLo.hi, point: mid.point, tier: u > 0 ? lowerTier(rQ.tier, 'rough') : rQ.tier, coldCapped };
+}
+
+/* ------------------------------------------------------------------ *
+ * A crank inside a data-quality window (D20, D40; B4.2 review round 4)
+ * ------------------------------------------------------------------ */
+
+/** The kinds among a crank's dqKinds whose policy excludes `purpose`, in stored order. Unknown kinds are ignored. */
+export function crankDqExcludedBy(dqKinds: readonly string[] | null | undefined, purpose: DqPurpose): DqKind[] {
+  return (dqKinds ?? []).filter((k): k is DqKind => isDqKind(k) && DQ_POLICY[k].purposes.includes(purpose));
+}
+
+/**
+ * ⚠️ A CRANK INSIDE A WINDOW THAT EXCLUDES 'crank_r' HAS NO RESISTANCE (D20, D40). The 10-18 ground test
+ * (733a #85-94), an installation change, a rail, a boot burst, the bench: moving the ground shifts the
+ * voltage reference by up to 85 mV during a crank, so the dV/dI is not comparable with any other start.
+ * The archive's crank file blanks R there (export.rIntExclusions); the crank screen and the history list
+ * withhold it the same way and say why, in these words.
+ */
+export const crankRExcludedBy = (dqKinds: readonly string[] | null | undefined): DqKind[] => crankDqExcludedBy(dqKinds, 'crank_r');
+
+const DQ_WINDOW_WORDS: Partial<Record<DqKind, string>> = {
+  GROUND_TEST: 'ground test',
+  INSTALL_CHANGE: 'installation change',
+  RAIL: 'current channel at its rail',
+  BOOT_BURST: 'minutes after a board fault restart',
+  BENCH: 'bench session',
+  INTERLEAVED: 'interleaved log streams',
+};
+
+/** The kinds in words, e.g. "ground test"; a kind with no words is its name in lower case. */
+export function dqWindowWords(kinds: readonly DqKind[]): string {
+  return kinds.map((k) => DQ_WINDOW_WORDS[k] ?? k.toLowerCase().replace(/_/g, ' ')).join(', ');
+}
+
+/** The crank screen's sentence for a start whose resistance a data-quality window excludes; null when none does. */
+export function crankRExclusionText(dqKinds: readonly string[] | null | undefined): string | null {
+  const ks = crankRExcludedBy(dqKinds);
+  if (!ks.length) return null;
+  const setup = ks.some((k) => k === 'GROUND_TEST' || k === 'INSTALL_CHANGE' || k === 'BENCH');
+  return `Not comparable: this start falls in a window excluded for crank resistance (${dqWindowWords(ks)}) - ${
+    setup ? 'its current and voltage reference come from a different measurement setup'
+      : 'its current reading there is not a measurement'}. No resistance is taken from it, and the health figure leaves it out.`;
 }

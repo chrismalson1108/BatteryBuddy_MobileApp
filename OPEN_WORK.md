@@ -278,6 +278,13 @@ the gauge and the methods panel show.
     `tempValidAt` bands every row at the invalid temperature. Passing none
     compiles and refuses (wider bands, "temperature was not a measurement"
     hours), so pass the phone's verdicts or the chart shows almost no band.
+  - **Once B4.4 merges (B4.2 review round 4):** B4.4 adds
+    `legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA` to fleetHealth's
+    `computeSoh` input. `sohHistory` takes its SohInput from the caller, so
+    pass `legacyAssumedRatedCca` to `sohHistory` exactly as fleetHealth passes
+    it, or the vehicle history's legacy (alert-only) path differs from the
+    headline's. B4.4 says the field is the alert input only, so it should not
+    move points or bands.
   - `socHistory`'s `cal` now takes `tripParkData.offsetCalFrom(...).cal` (the
     itc and shunt-check effect times) as well as `chargeCalFromSnapshots`, and
     a `selfCurrentAtS` when one is ever known; each window is banded under the
@@ -288,6 +295,8 @@ the gauge and the methods panel show.
   argument; B4.2's base has the 3-parameter `exportCrank`. Whichever of the
   two merges second adds `deviceId` to that call, or a crank-screen CSV of a
   GROUND_TEST, RAIL or BOOT_BURST crank carries `r_int_mohm` unflagged.
+  **Done in B4.2 review round 4** (after merging B4.5): the crank screen passes
+  `deviceId`; screensSecondary.smoke.test.tsx pins the 4th argument.
 - **B5.3 / Chris (plan text): the "Rough - still settling" pill is rare.** On
   733a a 4-10 h reading's charge figure is withheld (settling bound plus the
   unresolved beyond-12 h term exceed the Rough bar, B3.1), so the pills read
@@ -402,7 +411,7 @@ the gauge and the methods panel show.
 
 ### E4 hand-offs recorded by B4.5 (EXPORT), binding on the named package
 
-- **B4.2 (crank screen): pass the crank's device to `exportCrank`.** `src/lib/export.ts`
+- **DONE in B4.2 review round 4. B4.2 (crank screen): pass the crank's device to `exportCrank`.** `src/lib/export.ts`
   `exportCrank(e, pts, vehicleName, deviceId)` now takes the device id as an
   optional 4th argument and reads that device's annotations, so the per-crank
   CSV blanks `# r_int_mohm` (value moved to `# r_int_mohm_excluded` with the

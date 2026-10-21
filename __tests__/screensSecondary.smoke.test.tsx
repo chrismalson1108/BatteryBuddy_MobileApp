@@ -7,8 +7,13 @@
  *     (PRE-4), only from a start the health gate admits; no ccaFactor line;
  *     the lagged board temperature side by side, labelled an unvalidated
  *     estimate (TEM-9, D50); the gate's refusal reason;
+ *     a start inside a window that excludes crank resistance (the ground test,
+ *     a boot burst) names the window and shows no R, R tier or CCA, whatever
+ *     the gate's first refusal is (D20, D40; review round 4); the export button
+ *     passes the crank's device to exportCrank;
  *   - history: the resistance chart is R25 at 25 °C from admitted starts only,
  *     with whiskers, rested starts marked and the 0.29 capture change named;
+ *     a list row inside a ground-test window prints no R and names the window;
  *   - rests and rest: the reading's own tier pill in place of "Settled" and
  *     "Rested 4 h+ - may read high", "N h after engine stop", no percentage
  *     where the qualifier withholds one, the 6-hour projection row wired;
@@ -202,6 +207,125 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     expect(text).not.toMatch(/\d+–\d+ CCA/);
   });
 
+  // B4.2 review round 4 (D20, D40): a start inside a window that excludes crank resistance. 733a #85-94 are real
+  // starts inside the provisional 10-18 GROUND_TEST window AND a TEMP_FROZEN run; the gate's first refusal there is
+  // the temperature, so before this fix the screen showed "R = ... = 5.04 ± 0.25 mΩ", "Estimated: the shunt value..."
+  // and only the frozen-temperature refusal, with no word of the ground test.
+  const dqAnn = (kind: string, fromS: number, toS: number) => {
+    const { annotationId } = require('../src/domain/dataQuality');
+    return {
+      id: annotationId(FIX.deviceId, kind, fromS), device_id: FIX.deviceId, kind, from_s: fromS, to_s: toS,
+      source: 'owner', detector: null, detector_version: null, params: null, note: 'B4.2 round 4 test', retracted_at: null,
+      created_at: NOW, updated_at: NOW,
+    } as any;
+  };
+  const NOT_COMPARABLE = 'Not comparable: this start falls in a window excluded for crank resistance (ground test) - its current and voltage reference come from a different measurement setup.';
+
+  it('a start in a ground-test window that is also a frozen-temperature run: the ground test named, no R, no R tier, no CCA (review round 4)', async () => {
+    const e = NOW - 50 * 86400;
+    const anns = [dqAnn('TEMP_FROZEN', e - 600, e + 600), dqAnn('GROUND_TEST', e - 600, e + 600)];
+    for (const a of anns) await DB.upsertAnnotation(a);
+    try {
+      await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [crank(74, e, { tempC: 19.6 })] as any);
+      setParams({ id: `${FIX.deviceId}:74` });
+      fixtureStore.setState({ transport: null });
+      const C = Crank();
+      const text = await render(<C />);
+      expect(text).toContain(NOT_COMPARABLE);
+      expect(text).toContain('No resistance is taken from it, and the health figure leaves it out.');
+      expect(text).toContain('· ground test window');
+      expect(text).not.toContain('Estimated: the shunt value');
+      expect(text).not.toContain('the ± 5 % stays until the shunt is checked');
+      expect(text).not.toMatch(/= \d+\.\d\d ± \d+\.\d\d mΩ/);
+      expect(text).not.toMatch(/\d+–\d+ CCA/);
+      expect(text).toContain('not from a start whose resistance is excluded');
+      // The temperature refusal still shows; it is no longer the only word on this start.
+      expect(text).toContain('temperature stuck');
+    } finally {
+      for (const a of anns) await DB.retractAnnotation(a.id);
+    }
+  });
+
+  it('a start in a ground-test window alone: the same sentence, and no "Estimated" tier beside it (review round 4)', async () => {
+    const e = NOW - 52 * 86400;
+    const anns = [dqAnn('GROUND_TEST', e - 600, e + 600)];
+    for (const a of anns) await DB.upsertAnnotation(a);
+    try {
+      await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [crank(75, e, { tempC: 25 })] as any);
+      setParams({ id: `${FIX.deviceId}:75` });
+      fixtureStore.setState({ transport: null });
+      const C = Crank();
+      const text = await render(<C />);
+      expect(text).toContain(NOT_COMPARABLE);
+      expect(text).not.toContain('Estimated: the shunt value');
+      expect(text).not.toMatch(/= \d+\.\d\d ± \d+\.\d\d mΩ/);
+      expect(text).not.toMatch(/\d+–\d+ CCA/);
+      expect(text).toContain('Board temperature 25.0 °C');
+    } finally {
+      for (const a of anns) await DB.retractAnnotation(a.id);
+    }
+  });
+
+  it('a start in a boot burst: no R (a rail-type reason, not "measurement setup") and its temperature not printed (review round 4)', async () => {
+    const e = NOW - 54 * 86400;
+    const anns = [dqAnn('BOOT_BURST', e - 600, e + 600)];
+    for (const a of anns) await DB.upsertAnnotation(a);
+    try {
+      await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [crank(76, e, { tempC: 25 })] as any);
+      setParams({ id: `${FIX.deviceId}:76` });
+      fixtureStore.setState({ transport: null });
+      const C = Crank();
+      const text = await render(<C />);
+      expect(text).toContain('Not comparable: this start falls in a window excluded for crank resistance (minutes after a board fault restart) - its current reading there is not a measurement.');
+      expect(text).not.toContain('Estimated: the shunt value');
+      expect(text).not.toMatch(/= \d+\.\d\d ± \d+\.\d\d mΩ/);
+      expect(text).toContain('temperature not a measurement');
+      expect(text).toContain('not a measurement here (minutes after a board fault restart), so no correction');
+      expect(text).not.toContain('Board temperature 25.0 °C');
+    } finally {
+      for (const a of anns) await DB.retractAnnotation(a.id);
+    }
+  });
+
+  it('the export button hands exportCrank the crank\'s device, so its CSV blanks r_int in the same windows (B4.5 hand-off)', async () => {
+    const e = NOW - 58 * 86400;
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null }, [crank(78, e, { tempC: 25 })] as any);
+    await DB.saveWaveform(FIX.deviceId, 78, [
+      { tMs: -10, volts: 12.6, amps: -1 }, { tMs: 20, volts: 9.9, amps: -540 }, { tMs: 200, volts: 10.4, amps: -300 },
+    ]);
+    const ex = require('../src/lib/export');
+    const spy = jest.spyOn(ex, 'exportCrank').mockResolvedValue(null);
+    try {
+      setParams({ id: `${FIX.deviceId}:78` });
+      fixtureStore.setState({ transport: null });
+      const C = Crank();
+      await unmountAll();
+      let tree: ReactTestRenderer | null = null;
+      await act(async () => { tree = TestRenderer.create(<C />); });
+      mounted.add(tree!);
+      await settle();
+      const btn = (tree as unknown as ReactTestRenderer).root.findAll((n: any) => n.props?.label === 'Export CSV + graph' && typeof n.props?.onPress === 'function')[0];
+      expect(btn).toBeDefined();
+      await act(async () => { await btn.props.onPress(); });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0]).toMatchObject({ seq: 78 });
+      expect(spy.mock.calls[0][3]).toBe(FIX.deviceId);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('control after the retractions: the admitted fixture start still shows its R and the Estimated tier', async () => {
+    setParams({ id: `${FIX.deviceId}:2` });
+    fixtureStore.setState({ transport: null });
+    const C = Crank();
+    const text = await render(<C />);
+    expect(text).toContain('Estimated: the shunt value has not been checked against a reference');
+    expect(text).toMatch(/= \d\.\d\d ± \d\.\d\d mΩ/);
+    expect(text).not.toContain('Not comparable');
+    expect(text).not.toContain('window excluded for crank resistance');
+  });
+
   it('with 8 h of log before it, the lagged estimate is a temperature, beside the board\'s own', async () => {
     const t = NOW - 4.5 * 86400;
     const rows: Row[] = [];
@@ -251,6 +375,33 @@ describe('history/[id] (SOH-14)', () => {
     expect(text).toContain('Filled points (');
     expect(text).toMatch(/\d+ starts? (is|are) not plotted: the health figure refuses/);
     expect(text).not.toContain('normally a few percent');
+  });
+
+  it('a start in a ground-test window prints no R in the list and names the window (review round 4, D20)', async () => {
+    // Crank #70 (5 days ago, the newest row; inserted by the charge-gate test above) is put inside a GROUND_TEST
+    // window for this test only. The chart already leaves #70 out (the gate refuses it below the charge gate), so
+    // the only R that can disappear is its list row's.
+    const { annotationId } = require('../src/domain/dataQuality');
+    const e = NOW - 5 * 86400;
+    setParams({ id: FIX.vehicleId });
+    const Hs = require('../src/app/history/[id]').default;
+    const mOhm = (x: string) => (x.match(/\d+\.\d mΩ/g) ?? []).length;
+    const before = await render(<Hs />);
+    expect(before).not.toContain('ground test window');
+    const a = {
+      id: annotationId(FIX.deviceId, 'GROUND_TEST', e - 600), device_id: FIX.deviceId, kind: 'GROUND_TEST', from_s: e - 600, to_s: e + 600,
+      source: 'owner', detector: null, detector_version: null, params: null, note: 'B4.2 round 4 test', retracted_at: null, created_at: NOW, updated_at: NOW,
+    } as any;
+    await DB.upsertAnnotation(a);
+    try {
+      const text = await render(<Hs />);
+      expect(text.split('· ground test window').length - 1).toBe(1);
+      expect(mOhm(text)).toBe(mOhm(before) - 1);
+      // Control: the other rows still print theirs.
+      expect(mOhm(text)).toBeGreaterThan(0);
+    } finally {
+      await DB.retractAnnotation(a.id);
+    }
   });
 
   it('a capture-revision change breaks the line and the caption says so (B4.2 review)', async () => {

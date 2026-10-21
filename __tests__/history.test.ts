@@ -16,7 +16,7 @@ import {
 } from '../src/domain/estimation';
 import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
-  ROLLUP_MIN_ROWS, SOC_DOT_FILLED_TIERS, crankCcaShown, dotFilled, unionTerms, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, socHistory, socHistoryCaption, socHistoryHours,
+  ROLLUP_MIN_ROWS, SOC_DOT_FILLED_TIERS, crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords, dotFilled, unionTerms, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, socHistory, socHistoryCaption, socHistoryHours,
   sohHistory, sohHistoryCaption, sohTempGaps, type SocAnchor, type SocHistory, type SocHour,
 } from '../src/domain/history';
 import { chargeCalFromSnapshots } from '../src/domain/socCharge';
@@ -974,5 +974,37 @@ describe('unionTerms: a straddling hour\'s two sides (B4.2 review round 3; synth
     // Either order: an unresolved side keeps the union unresolved.
     expect(unionTerms([term('a', 2, 1, false)], [term('a', 1, 2, true)])).toEqual([term('a', 2, 2, false)]);
     expect(unionTerms([term('a', 2, 1, true)], [term('a', 1, 2, true)])).toEqual([term('a', 2, 2, true)]);
+  });
+});
+
+/* ------------------------------------------------------------------ *
+ * A crank inside a window that excludes its resistance (D20, D40; B4.2 review round 4)
+ * ------------------------------------------------------------------ */
+
+describe('crankRExcludedBy / crankRExclusionText (the crank screen and the history list, D20)', () => {
+  it('synthetic: every kind whose policy excludes crank_r, and none other', () => {
+    expect(crankRExcludedBy(['GROUND_TEST'])).toEqual(['GROUND_TEST']);
+    expect(crankRExcludedBy(['TEMP_FROZEN', 'GROUND_TEST'])).toEqual(['GROUND_TEST']);
+    expect(crankRExcludedBy(['RAIL', 'BOOT_BURST', 'INSTALL_CHANGE', 'BENCH']).sort()).toEqual(['BENCH', 'BOOT_BURST', 'INSTALL_CHANGE', 'RAIL']);
+    // Temperature-only and time-only kinds leave the resistance alone; an unknown kind is ignored, not trusted.
+    expect(crankRExcludedBy(['TEMP_FROZEN', 'TEMP_INVALID', 'CLOCK_SHIFTED', 'INTERLEAVED', 'NOT_A_KIND'])).toEqual([]);
+    expect(crankRExcludedBy(undefined)).toEqual([]);
+    expect(crankRExclusionText(['TEMP_FROZEN'])).toBeNull();
+    expect(crankRExclusionText(['TEMP_FROZEN', 'GROUND_TEST'])).toBe(
+      'Not comparable: this start falls in a window excluded for crank resistance (ground test) - its current and voltage reference come from a different measurement setup. No resistance is taken from it, and the health figure leaves it out.');
+    expect(crankRExclusionText(['RAIL'])).toContain('(current channel at its rail) - its current reading there is not a measurement.');
+    expect(crankDqExcludedBy(['BOOT_BURST', 'GROUND_TEST'], 'temperature')).toEqual(['BOOT_BURST']);
+    expect(dqWindowWords(['GROUND_TEST', 'CLOCK_UNRELIABLE'])).toBe('ground test, clock unreliable');
+  });
+
+  it('733a real data (IN-SAMPLE REGRESSION PIN): exactly #79-94 lose their R, every one to the provisional ground test', () => {
+    // #85-94 are real starts inside GROUND_TEST [10-18 02:50Z, 10-20 05:00Z) and, from #85, the TEMP_FROZEN run;
+    // #79-84 are the not-a-start records in the 10-18 boot burst (and rails), also inside the ground test.
+    const out = marked.filter((c) => crankRExcludedBy(c.dqKinds).length > 0);
+    expect(out.map((c) => c.seq)).toEqual([79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94]);
+    for (const c of out) expect(crankRExcludedBy(c.dqKinds)).toContain('GROUND_TEST');
+    const s85 = marked.find((c) => c.seq === 85)!;
+    expect(s85.dqKinds).toContain('TEMP_FROZEN');
+    expect(crankRExclusionText(s85.dqKinds)).toContain('(ground test)');
   });
 });

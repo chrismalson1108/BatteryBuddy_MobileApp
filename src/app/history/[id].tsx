@@ -8,7 +8,7 @@ import { useApp } from '../../state/store';
 import { deviceTimeline } from '../../state/fleetHealth';
 import { Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
-import { resistanceChartSeries } from '../../domain/history';
+import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
@@ -192,7 +192,12 @@ export default function HistoryScreen() {
           ) : <SectionHeader title={historyCountLabel(cranks.length)} />
         }
         renderItem={({ item }) => {
-          const r = internalResistance(item);
+          // ⚠️ D20 / D40 (B4.2 review round 4): a start inside a window that excludes crank resistance (the
+          // 10-18 ground test on 733a #85-94) prints no R here either, and names the window - as the crank
+          // screen and the archive's crank file do; the chart already leaves it out.
+          const rExcluded = crankRExcludedBy(item.dqKinds);
+          const tempExcluded = crankDqExcludedBy(item.dqKinds, 'temperature').length > 0;
+          const r = rExcluded.length ? null : internalResistance(item);
           const fault = notAStart(item);
           // ⚠️ NOT `vMin < CRANK_FLOOR_V`. That test was removed from the alert
           // and from the crank detail screen because it was wrong 10 times out
@@ -212,7 +217,7 @@ export default function HistoryScreen() {
                   </Text>
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'
-                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}`}
+                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
