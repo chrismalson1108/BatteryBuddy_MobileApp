@@ -123,9 +123,10 @@ export const lowerTier = (a: Tier, b: Tier): Tier => (rank(a) >= rank(b) ? a : b
  *    ⚠️ 15 IS A DESIGN CHOICE (C31), not fitted to any battery: the
  *    sequence doubles from 3 to 6, then steps to 15 (a range 30 points wide
  *    contains at most two of the BCI table's 25-point segment boundaries) and
- *    to the widest band still worth a number (30). It happens to sit just above 733a's rated-basis
- *    health half-width (-11.1/+12.6); at a 10-point bar 733a's health would be
- *    Rough (B5.3 reports it).
+ *    to the widest band still worth a number (30). Under root-sum-square
+ *    733a's rated-basis health half-width was -11.1/+12.6, just under this
+ *    bar (Estimated). Since health_pct joined LINEAR_FALLBACK (B4.8, D1) it is
+ *    -13.3/+15.8 (64.1 %, 50.8-79.9), so 733a's health is Rough at this bar.
  *  - relative: cca, r_mohm, amps, amp_hours, as a fraction of |value|; 1 % is
  *    the measured crank repeatability.
  *  - eol_months uses ratios instead (EOL_RATIO in provenance.ts).

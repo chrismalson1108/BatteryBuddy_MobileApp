@@ -586,9 +586,10 @@ export default function VehicleScreen() {
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
   const pv = prov?.q ? gaugeView(prov.q) : null;
   // B4.1 review: the health figure that is SHOWN - the headline's, else a provisional one with its own
-  // Qualified - carries its tier pill and range on this screen as on the fleet card. A 'rested-few'
-  // provisional has no Qualified (B3.3 design): it keeps its rank wording and SAYS it has no tier
-  // (untieredProvisionalLine); a Qualified for it is owed by B5.3 or the orchestrator (OPEN_WORK E4).
+  // Qualified - carries its tier pill and range on this screen as on the fleet card. Since B5.3 a
+  // 'rested-few' provisional has one too (one start's resistance scatter, capped Rough by 'few-starts').
+  // A provisional with no Qualified (a zero-width band is withheld) still SAYS it has no tier
+  // (untieredProvisionalLine).
   const shownHv = hq ? hv : pv;
   const healthReason = shownHv ? tierReasonLine(shownHv, [prov?.reason, soh?.caption]) : null;
   // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' with the reason and

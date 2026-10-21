@@ -1573,7 +1573,9 @@ decision); C.2 items 3-5 moved to B5.4 (screens). **Integrator: B5.3 and B5.4 bo
 pins survive the merge. **Integrator / B5.4:** `src/app/vehicle/[id].tsx`
 (~line 535) still says a 'rested-few' provisional has no Qualified and that one
 is owed by B5.3; since B5.3 it carries one (cap few-starts). Reword after both
-merge (B5.4's file, so B5.3 did not edit it). **Orchestrator:** wherever the
+merge (B5.4's file, so B5.3 did not edit it). **Done by the integrator after
+both merged** (and qualifier.ts's TIER_BARS comment now gives 733a's linear
+half-width, -13.3/+15.8, Rough). **Orchestrator:** wherever the
 factorial's 99.990 % is quoted, say "on 10 of 40 shards" until shards 10-39 run.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
