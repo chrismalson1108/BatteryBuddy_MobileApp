@@ -105,7 +105,7 @@ describe('real data (in-sample regression pins)', () => {
     expect(outside.filter((r) => isImplausibleCurrentSample(r.volts, r.amps, shunt))).toEqual([]);
   });
 
-  test('7402 (cross-board): exactly the one 0.003 V / +1084 A bench row is refused, every other row accepted', () => {
+  test('7402 (the other board; in-sample regression pin, not evidence): exactly the one 0.003 V / +1084 A bench row is refused, every other row accepted', () => {
     // The plan's B4.7 acceptance "logs: ... the 1 bench row on 7402". The other board, firmware <= 0.22, no
     // ground test in its window. The row is flagged BENCH and RAIL in the dataset (dq 68 = 64 + 4), refused
     // by rule 3: +1084 A > max(5 A, (0.003 - 11.6) / 1 mΩ).

@@ -3316,8 +3316,12 @@ Never from a clamp reading under 10 A, and never from a clamp worse than 1 %.
    disconnect for 10 min, reconnect and read again), or the console monitor's amps over USB. Compare
    Δboard = board(streaming) − board(advertising) with Δmeter = meter(streaming) − meter(advertising).
    - Δboard ≈ Δmeter (within 2 mA plus the board's noise): the board's draw already flows through the shunt.
-     Its draw is measured; the self-current term is 0 and nothing may subtract it. Run `cal self <advertising mA>`
+     Its draw is already in the count, so nothing may subtract it. Run `cal self <advertising mA>`
      WITHOUT `--bypass` (the value is recorded, SELF_CURRENT_SET stays clear, firmware 0.34.0 subtracts nothing).
+     The app cannot tell this verdict from "not measured": the wire has no field for "measured, in the shunt
+     path", so with SELF_CURRENT_SET clear `bands.ts` keeps the one-sided 0.030 A × hours unmeasured term (the
+     wider, safe direction) until a wire field records the in-path verdict (hand-off in OPEN_WORK.md E4,
+     B4.7 section).
    - Δboard ≈ 0 while Δmeter is several mA: the board's draw bypasses the shunt. Run
      `cal self <advertising mA> --bypass` on 0.34.0. That sets Config byte 28 bit 5 (SELF_CURRENT_SET), and from
      then on the counter subtracts the measured value from the count and the trip sums (never from the park

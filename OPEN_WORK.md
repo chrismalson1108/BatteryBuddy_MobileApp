@@ -316,8 +316,11 @@ the gauge and the methods panel show.
   a stuck one they cannot see. Proposal: refuse (or flag ZERO_FORCED-like) a
   zero while `tempstuck` is set or the reading is NaN.
   **Not taken by B4.7** (B4.7 was built and reviewed before B4.3 merged;
-  firmware feat/accuracy-0.34 at ad3d532 has no temperature check in the
-  zero path). Still open for a later firmware package.
+  firmware feat/accuracy-0.34 has no temperature check in the zero path).
+  **Handed to B5.2**, the only firmware package left in this batch: refuse,
+  or flag ZERO_FORCED-like, a zero while `tempstuck` is set or the
+  temperature is NaN. If B5.2 does not take it, B5.3 puts it on the release's
+  "Needs Chris" list.
 - **Plan (B5.3 report): an owner's "other" setup change is stored as
   INSTALL_CHANGE** with params.setup 'other' (there is no OTHER kind in
   DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
@@ -373,6 +376,19 @@ the gauge and the methods panel show.
   P7.** `cal self <mA> --bypass` is the only thing that makes 0.34.0 subtract
   the board's own draw; without `--bypass` the value is recorded and nothing is
   subtracted.
+- **A later package with wire capacity (B3.6 follow-up): the P7 "in the shunt
+  path" verdict cannot be recorded.** Without `--bypass` SELF_CURRENT_SET stays
+  clear whether the draw was measured in path or never measured, so `bands.ts`
+  keeps the one-sided 0.030 A × h unmeasured term in both cases (the wider,
+  safe direction). Narrowing it for a board proven in path needs a spare
+  Config bit ("self-current measured, in path"), a firmware-emitted vector in
+  both repos, and bands.ts reading it; until then plan P7 says so.
+- **B5.2: `refs` now reaches NVS through poll() (B4.7 review round 2).**
+  SocStore saves at once (outside the flash hold, retried at most once a
+  minute) on the pass where `currentRefused()` first turns true, and treats
+  more refused time as a change worth the periodic save. Keep both rules when
+  you add the OCV snapshot; the four rin_harness boots under "a refusal at
+  rest reaches NVS through poll() alone" pin them.
 
 ### E4 hand-offs recorded by B4.5 (EXPORT), binding on the named package
 
