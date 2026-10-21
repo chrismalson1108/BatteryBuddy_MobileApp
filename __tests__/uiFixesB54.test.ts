@@ -421,6 +421,9 @@ describe('cosmetic: plain words, one statement of a reason, the remedy for the a
       expect([k, /[A-Z_]{4,}/.test(w)]).toEqual([k, false]);
     }
     expect(restOcvExclusion([ann('INTERLEAVED', 0, null)], 'd', 100, 50, null)).toBe('inside a data-quality window that excludes resting voltage (interleaved log streams)');
+    // The two kinds the Simulator check saw printed raw on the vehicle card.
+    expect(dqWindowWords(['MULTISTREAM_WINDOW'])).toBe('two log streams from one board');
+    expect(dqWindowWords(['CLOCK_UNRELIABLE'])).toBe('clock unreliable');
   });
   it('the fleet card does not restate a withheld charge\'s reason as its label', () => {
     const w = { tier: 'withheld' as const, tierWord: 'Withheld' };

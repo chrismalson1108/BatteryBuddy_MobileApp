@@ -104,7 +104,7 @@ async function render(el: React.ReactElement): Promise<string> {
 
 const ROUTES = [
   '../src/app/vehicle/[id]', '../src/app/rest/[id]', '../src/app/crank/[id]', '../src/app/(tabs)/trips',
-  '../src/app/(tabs)/alerts', '../src/app/(tabs)/index',
+  '../src/app/(tabs)/alerts', '../src/app/(tabs)/index', '../src/app/history/[id]',
 ];
 
 const NOW = Math.floor(Date.now() / 1000);
@@ -271,6 +271,18 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     const detail = await render(<Cs />);
     expect(detail).toMatch(/Peak draw 820 A not a measurement \(ground test window\)/);
     expect(detail).toMatch(/At the dip 800 A not a measurement \(ground test window\)/);
+    // The history list says the same of the current (and prints no R for it).
+    setParams({ id: vid });
+    const Hs = require('../src/app/history/[id]').default;
+    const list = await render(<Hs />);
+    expect(list).toMatch(/dipped to 8\.40 V · 820 A \(current not a measurement here\) · 22 °C · ground test window —/);
+  });
+
+  it('the history list gives an ordinary start\'s R its tier', async () => {
+    setParams({ id: FIX.vehicleId });
+    const Hs = require('../src/app/history/[id]').default;
+    const list = await render(<Hs />);
+    expect(list).toMatch(/dipped to 9\.90 V · 560 A 5\.0 mΩ Estimated/);
   });
 
   it('D10: a "Not a start" fault with NO_START set: no "the starter turned but the engine did not catch"', async () => {
@@ -284,6 +296,14 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     const text = await render(<Cs />);
     expect(text).toContain('Not a start');
     expect(text).not.toContain('The starter turned but the engine did not catch');
+    // With another caveat present the card is drawn, and still says no "starter turned" of a fault event.
+    await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [crankAt(2, NOW - 3 * H, { iPeak: 310, iAtVmin: 300, flags: CFlag.TEMP_VALID | CFlag.NO_START | CFlag.REST_UNCERTAIN, tCatchMs: null })] as any);
+    setParams({ id: `${dev}:2` });
+    const Cs2 = C();
+    const text2 = await render(<Cs2 />);
+    expect(text2).toContain('Caveats on this reading');
+    expect(text2).toContain('The battery had not been at rest long before this start');
+    expect(text2).not.toContain('The starter turned but the engine did not catch');
   });
 });
 
