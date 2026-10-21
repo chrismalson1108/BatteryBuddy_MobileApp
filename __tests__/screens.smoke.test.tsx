@@ -263,6 +263,82 @@ describe('diagnostics', () => {
     expect(text).not.toContain('Shown for comparison only');
   });
 
+  /*
+   * B3.4 review: the offset caption took telemetry.tempC with no validity
+   * check, so a board under an open TEMP_FROZEN annotation (733a since 10-18)
+   * read "at the current temperature (20 °C)" with a band narrower than the
+   * honest unknown-temperature one.
+   */
+  describe('the offset caption uses the board temperature only while it is valid', () => {
+    const frozen = {
+      id: `${FIX.deviceId}:TEMP_FROZEN:1700000000`, device_id: FIX.deviceId, kind: 'TEMP_FROZEN' as const,
+      from_s: 1_700_000_000, to_s: null, source: 'analysis' as const, detector: null, detector_version: 1,
+      params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
+    };
+
+    it('control: a valid reading is quoted as the current temperature', async () => {
+      const D = Screen();
+      const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+      expect(flat).toMatch(/either way at the current temperature \(20 °C\)/);
+      expect(flat).not.toContain('unknown board temperature');
+    });
+
+    it('a TEMP_FROZEN-covered board gets the unknown-temperature figure', async () => {
+      await DB.upsertAnnotation(frozen);
+      try {
+        const D = Screen();
+        const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+        expect(flat).toContain('either way at an unknown board temperature');
+        expect(flat).not.toMatch(/at the current temperature \(/);
+      } finally {
+        await DB.retractAnnotation(frozen.id);
+      }
+    });
+
+    it("the board's own TEMP_STUCK flag does the same", async () => {
+      const t = fixtureTransport({ firmware: '0.33.0' });
+      t.rawState = { ...t.rawState!, tempStuck: true } as any;
+      fixtureStore.setState({ transport: t } as any);
+      const D = Screen();
+      const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+      expect(flat).toContain('either way at an unknown board temperature');
+      expect(flat).not.toMatch(/at the current temperature \(/);
+    });
+
+    /*
+     * B1.6 x B3.4 integration: the B1.6 live gate (lib/tempHealth liveTempGate)
+     * also closes on an open frozen run in the stored log before any
+     * TEMP_FROZEN annotation exists. The caption follows it, and a gate that
+     * cannot be judged is not a valid temperature either. liveTempGate's own
+     * log rule is B1.6's and is tested there; this pins the screen's wiring.
+     */
+    it('a frozen run in the log with no annotation (the B1.6 live gate) does the same', async () => {
+      const TH = require('../src/lib/tempHealth') as typeof import('../src/lib/tempHealth');
+      const spy = jest.spyOn(TH, 'liveTempGate').mockResolvedValue({ valid: false, reason: 'frozen-parked', sinceS: 1_700_000_000 });
+      try {
+        const D = Screen();
+        const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+        expect(spy).toHaveBeenCalled();
+        expect(flat).toContain('either way at an unknown board temperature');
+        expect(flat).not.toMatch(/at the current temperature \(/);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('a live gate that fails to judge gives the unknown-temperature figure', async () => {
+      const TH = require('../src/lib/tempHealth') as typeof import('../src/lib/tempHealth');
+      const spy = jest.spyOn(TH, 'liveTempGate').mockRejectedValue(new Error('no db'));
+      try {
+        const D = Screen();
+        const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+        expect(flat).toContain('either way at an unknown board temperature');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
   it('says "not connected" rather than throwing with no transport', async () => {
     fixtureStore.setState({ transport: null });
     const D = Screen();
@@ -375,7 +451,17 @@ describe('history/[id] and the drive list', () => {
     expect(text).toContain('Ended');
     expect(text).toContain('Engine off');
     expect(text).toContain('At the stop');
-    expect(text).toContain('Drawing while parked');
+    // RE-PINNED by B3.4 (D31): the "Drawing while parked" figure was the
+    // median of the log's 0.1 A amps (here -0.05 A, an unzeroed offset), shown
+    // as Math.abs. It is gone; without the board's park accumulator for this
+    // park the screen says the draw was not measured.
+    expect(text).not.toContain('Drawing while parked');
+    expect(text).toContain("Parked draw not measured: the log's 0.1 A resolution cannot resolve parked current");
+    // B3.4 review: this screen reads no park accumulator yet, so it may not
+    // claim that no accumulator read covers the park (on 733a one does for 37
+    // of 72 rests).
+    expect(text).toContain("this view does not read the board's park accumulator yet");
+    expect(text).not.toContain("no reading of the board's own park accumulator covers this park");
     expect(text).toContain('the board kept recording on its own, so');
     expect(text).not.toContain('The rest of this drive is not here yet');
   });
@@ -532,14 +618,23 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     } finally { alert.mockRestore(); }
   });
 
-  it('a NET (0.28) park integral on a zeroed board is banded Too high (W2-085)', async () => {
+  it('a NET (0.28) park integral on a zeroed board is not banded without its zero temperature (B3.4)', async () => {
+    // RE-PINNED by B3.4 (plan TEM-5, D31, amendment C4). This used to be
+    // banded 'Too high' from the zeroed flag alone, with no temperature term.
+    // The verdict is now the interval one against the offset band, and the
+    // card (until B4.1 passes the calibration) carries only `zeroed`: an
+    // unknown zero temperature is banded as no zero (plan 4.5), so 200 mA is
+    // shown with its band and no verdict. 'Too high' on the zeroed, net,
+    // banded path is pinned in parasitic.test.ts.
     await parkedAt200mA(true);
     patchFixtureDevice({ zeroed: 1 });
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
     expect(text).toContain('Parked current');
-    expect(text).toContain('Too high');
+    expect(text).toContain('Measured 200 mA ±');
+    expect(text).toContain('zero cannot be credited');
+    expect(text).not.toContain('Too high');
     expect(text).not.toContain('upper bound');
   });
 
