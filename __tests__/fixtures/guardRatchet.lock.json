@@ -3795,6 +3795,42 @@
    "looserIs": "lower",
    "why": "The 12-hour truth needs at least 3 quiet rows in its window (C20); fewer lets one logged reading, with its 1.8-3.3 mV noise or a transient, become the truth.",
    "addedBy": "B1.2"
+  },
+  {
+   "id": "batteryTemp.minHistoryS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_MIN_HISTORY_S",
+   "value": 21600,
+   "looserIs": "lower",
+   "why": "The lagged board temperature is null until 2 tau (6 h) of contiguous valid history (plan B3.5). Less history shows a value still dominated by the segment's first reading - after a refusal or a restart that is the board temperature itself, not a lag of it.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.restartGapS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_RESTART_GAP_S",
+   "value": 21600,
+   "looserIs": "higher",
+   "why": "A gap of more than 6 h between valid rows restarts the filter (plan B3.5). A longer bridge carries the state across hours nobody logged, as if the temperature had held.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.maxHoldS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_MAX_HOLD_S",
+   "value": 1800,
+   "looserIs": "higher",
+   "why": "The newest valid row may be at most 30 min older than the moment asked about (the derivation's own look-up rule, battemp.py at()); past it the estimate is null rather than held. A longer hold shows a stale value for a moment the log never reached.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.settledGapC",
+   "module": "src/domain/batteryTemp",
+   "export": "SETTLED_GAP_C",
+   "value": 5,
+   "looserIs": "higher",
+   "why": "'Thermally settled' means board and lagged estimate within 5 C (plan B3.5; restarts median +6.7 C, soaked starts -0.3 C on 733a). A wider gap labels restarts as settled. On 733a 12 of 16 soaked starts pass at 5 C, under the plan's 80 % bar; widening it to pass would be this loosening (B3.5 notes).",
+   "addedBy": "B3.5"
   }
  ]
 }
