@@ -1,0 +1,471 @@
+/**
+ * The cross-repo shared vectors (plan B2.4): __tests__/fixtures/shared/*.json, the same rows the firmware's host
+ * suites run (its test/shared_vectors.h is generated from these files by scripts/backtest/emit-firmware-vectors.mjs,
+ * and its scripts/check_shared_vectors.py --app <this checkout> compares the hashes).
+ *
+ * ⚠️ LABELS. Every real-data pin here is an IN-SAMPLE REGRESSION PIN on 441d644f733a: it pins that the app and
+ * the firmware do the same thing with the same real inputs, and that neither drifts. None of it is accuracy
+ * evidence. The drain grid is SYNTHETIC: it pins a property (more drain can only refuse more), not a number.
+ *
+ * ⚠️ AN EDITED ROW FAILS BOTH SIDES. Each file carries the sha256 of its canonical rows; this suite recomputes
+ * it, the firmware suites hash their copy against their own `kSharedSha`, and check_shared_vectors.py ties the
+ * two together.
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+import { boardVerdict, ocvExtrapolate, type Verdict } from '../src/domain/restReadings';
+import { internalResistance } from '../src/domain/sohEstimation';
+import { frozenRunAround, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
+import { deriveTrips } from '../src/domain/trips';
+import { canonicalSha, FILES, FORMATS, fromF32hex } from '../test-support/backtest/sharedCanon';
+import { loadFixture, readManifest } from '../test-support/backtest/load';
+import { tempFrom16 } from '../test-support/backtest/bbfxCodec';
+
+jest.setTimeout(60_000);
+
+const DIR = path.join(__dirname, 'fixtures', 'shared');
+const read = (name: string) => JSON.parse(fs.readFileSync(path.join(DIR, name), 'utf8'));
+const FIXTURE = '441d644f733a_20260929_20261020.bbfx.json.gz';
+const word = (v: Verdict) => (v.kind === 'refused' ? `refused:${v.why}` : v.kind);
+
+const STRETCHES = read('ocvStretchVerdicts_733a.json');
+const WINDOWS = read('ocvWindowVectors.json');
+const CRANK = read('crankRVectors.json');
+const TEMP = read('tempStuckVectors.json');
+const RAIL = read('railSliceVectors.json');
+const ALL = [STRETCHES, WINDOWS, CRANK, TEMP, RAIL];
+
+describe('every shared file verifies', () => {
+  const manifestSha = readManifest().files.find((f) => f.file === FIXTURE)!.sha256;
+
+  it('the directory holds exactly the five files the plan names', () => {
+    expect(fs.readdirSync(DIR).sort()).toEqual(Object.values(FILES).sort());
+  });
+
+  it.each(ALL.map((d) => [FILES[d.format], d]))('%s: sha256 of its canonical rows, and B1.1\'s fixture by its manifest sha', (_n, d) => {
+    expect(canonicalSha(d)).toBe(d.sha256);
+    expect(d.source.fixture).toBe(FIXTURE);
+    expect(d.source.fixtureSha256).toBe(manifestSha);
+  });
+
+  it('a one-millivolt edit to one row changes the hash (so it fails here, and the firmware\'s copy no longer matches)', () => {
+    const edited = JSON.parse(JSON.stringify(STRETCHES));
+    edited.rows[40].sumMv[2] += 1;
+    expect(canonicalSha(edited)).not.toBe(STRETCHES.sha256);
+    const editedWindow = JSON.parse(JSON.stringify(WINDOWS));
+    editedWindow.refused[0].verdict = 'settled';
+    expect(canonicalSha(editedWindow)).not.toBe(WINDOWS.sha256);
+  });
+
+  it('the windows file names the stretch file it was cut from', () => {
+    expect(WINDOWS.source.stretchesSha256).toBe(STRETCHES.sha256);
+  });
+});
+
+describe('ocvWindowVectors: the board\'s own 12 readings, 20 refused triples, and the drain grid', () => {
+  const fx = loadFixture(FIXTURE);
+
+  it('the 12 readings are the distinct readings in the fixture\'s estimator reads, with the board\'s float32 windows', () => {
+    const seen = new Map<string, (typeof fx.estimator)[number]>();
+    for (const r of fx.estimator) {
+      if (!r.last_ocv_epoch || !r.ocv_method) continue;
+      const k = `${r.last_ocv_epoch}:${r.ocv_method}`;
+      if (!seen.has(k)) seen.set(k, r);
+    }
+    const want = [...seen.values()].sort((a, b) => a.last_ocv_epoch! - b.last_ocv_epoch!);
+    expect(WINDOWS.boardReadings).toHaveLength(12);
+    WINDOWS.boardReadings.forEach((b: Record<string, any>, k: number) => {
+      expect(b.epoch).toBe(want[k].last_ocv_epoch);
+      expect(b.method).toBe(want[k].ocv_method);
+      expect(Math.fround(want[k].ocv_v0!)).toBe(fromF32hex(b.v0F32));
+      expect(Math.fround(want[k].ocv_v1!)).toBe(fromF32hex(b.v1F32));
+      expect(Math.fround(want[k].ocv_v2!)).toBe(fromF32hex(b.v2F32));
+      expect(Math.fround(want[k].last_ocv_volts!)).toBe(fromF32hex(b.voltsF32));
+    });
+  });
+
+  it('today\'s boardVerdict on the board\'s own windows: 4 settled, 1 fitted, 7 refused', () => {
+    const got = WINDOWS.boardReadings.map((b: Record<string, string>) =>
+      word(boardVerdict(fromF32hex(b.v0F32), fromF32hex(b.v1F32), fromF32hex(b.v2F32))));
+    expect(got).toEqual(WINDOWS.boardReadings.map((b: Record<string, string>) => b.verdict));
+    expect(got).toEqual([
+      'refused:speeding-up', 'settled', 'refused:not-slowing', 'settled', 'settled', 'fitted',
+      'refused:not-slowing', 'refused:speeding-up', 'refused:not-slowing', 'refused:not-slowing',
+      'refused:not-slowing', 'settled',
+    ]);
+  });
+
+  it('every 65-minute reading the board published that today\'s rule still accepts carries the same value', () => {
+    const fittedDiff: number[] = [];
+    for (const b of WINDOWS.boardReadings) {
+      if (b.method === 2) continue;           // a 12-hour reading: its windows were the 65-minute stage
+      const v = boardVerdict(fromF32hex(b.v0F32), fromF32hex(b.v1F32), fromF32hex(b.v2F32));
+      if (v.kind === 'refused') continue;     // published under an older rule (the 09-29 reading)
+      const d = Math.abs(v.volts - fromF32hex(b.voltsF32));
+      if (v.kind === 'settled') expect(d).toBe(0);   // V2 itself, bit for bit
+      else fittedDiff.push(d);
+    }
+    // ⚠️ FOUND HERE, NOT FIXED HERE: the board's fitted value (10-07, 12.7351 V) is 0.90 mV from the same
+    // formula in double on its own float32 windows. Estimate.h ocvExtrapolate works in float32, and
+    // v0*v2 - v1^2 (about 162 V^2, float ulp 1.5e-5) over a 3.7 mV denominator carries millivolts of rounding.
+    // The verdict is the same on both sides; the published value is not bit-identical. Pinned as found.
+    expect(fittedDiff).toHaveLength(1);
+    expect(fittedDiff[0] * 1000).toBeCloseTo(0.899, 2);
+  });
+
+  it('the 20 refused triples are rows of the stretch file, chosen by the stated rule', () => {
+    expect(WINDOWS.refused).toHaveLength(20);
+    const byQ0 = new Map(STRETCHES.rows.map((r: { q0: number }) => [r.q0, r]));
+    for (const r of WINDOWS.refused) {
+      const s = byQ0.get(r.q0) as Record<string, any>;
+      expect(s).toBeDefined();
+      expect([r.n, r.sumMv, r.verdict]).toEqual([s.n, s.sumMv, s.verdict]);
+      expect(word(boardVerdict(...(r.v as [number, number, number])))).toBe(r.verdict);
+    }
+    const why: Record<string, number> = {};
+    for (const r of WINDOWS.refused) why[r.why] = (why[r.why] ?? 0) + 1;
+    expect(why).toEqual({ 'all-turned': 3, 'all-speeding-up': 8, 'first-step-largest-d1': 4, 'not-slowing-smallest-k': 5 });
+    // The nearest not-slowing triple to the 0.70 cap is still well over it: no real triple sits on the edge.
+    const k = (v: number[]) => Math.abs(v[2] - v[1]) / Math.abs(v[1] - v[0]);
+    const ns = WINDOWS.refused.filter((r: { why: string }) => r.why === 'not-slowing-smallest-k');
+    expect(Math.min(...ns.map((r: { v: number[] }) => k(r.v)))).toBeGreaterThan(0.70);
+  });
+
+  describe('drain perturbation (OCV-9, synthetic)', () => {
+    const g = WINDOWS.drain;
+    const windowsOf = (p: Record<string, number>) => {
+      const v: number[] = [];
+      for (const [a, b] of [[300, 1500], [1500, 2700], [2700, 3900]]) {
+        let s = 0;
+        for (let t = a; t < b; t++) {
+          s += g.vinfUv / 1e6 - p.sign * (p.ampMv / 1000) * Math.exp(-t / g.tauS)
+            - (p.slopeDeciMvPerPct / 10 / 1000) * 100 * ((p.drainMa / 1000) * t / 3600) / p.capacityAh;
+        }
+        v.push(s / (b - a));
+      }
+      return v as [number, number, number];
+    };
+
+    it('covers the plan\'s grid: A 0.30 V (plus 0.03 and 0.01 V), I {0, .05, .1, .3} A, Ah {35, 50, 100}, {7.6, 10.5} mV/%', () => {
+      const uniq = (k: string) => [...new Set(g.points.map((p: Record<string, number>) => p[k]))].sort((a: any, b: any) => a - b);
+      expect(uniq('ampMv')).toEqual([10, 30, 300]);
+      expect(uniq('sign')).toEqual([-1, 1]);
+      expect(uniq('slopeDeciMvPerPct')).toEqual([76, 105]);
+      expect(uniq('drainMa')).toEqual([0, 50, 100, 300]);
+      expect(uniq('capacityAh')).toEqual([35, 50, 100]);
+      expect(g.points).toHaveLength(3 * 2 * 2 * 4 * 3);
+      expect([g.vinfUv, g.tauS]).toEqual([12351400, 1080]);
+    });
+
+    it('boardVerdict on the app\'s own window means gives the pinned decision at every point', () => {
+      for (const p of g.points) {
+        const v = windowsOf(p);
+        v.forEach((x, i) => expect(Math.abs(x - p.v[i])).toBeLessThan(1e-12));
+        expect(word(boardVerdict(...v))).toBe(p.verdict);
+      }
+    });
+
+    it('PROPERTY: ordered by I/Ah, a decision only ever moves from published to refused', () => {
+      const groups = new Map<string, Record<string, any>[]>();
+      for (const p of g.points) {
+        const k = `${p.ampMv}/${p.sign}/${p.slopeDeciMvPerPct}`;
+        groups.set(k, [...(groups.get(k) ?? []), p]);
+      }
+      const violations: string[] = [];
+      for (const [k, ps] of groups) {
+        const ordered = [...ps].sort((a, b) => a.drainMa / a.capacityAh - b.drainMa / b.capacityAh);
+        let refusedYet = false;
+        for (const p of ordered) {
+          const refused = p.verdict.startsWith('refused');
+          if (refusedYet && !refused) violations.push(`${k} at ${p.drainMa} mA / ${p.capacityAh} Ah`);
+          refusedYet = refusedYet || refused;
+        }
+      }
+      expect(violations).toEqual([]);
+    });
+
+    it('at the plan\'s A = 0.30 V nothing on the grid moves a decision; at 0.01 V rising, drain refuses (turned)', () => {
+      const at = (a: number, s: number) => g.points.filter((p: Record<string, number>) => p.ampMv === a && p.sign === s);
+      expect(at(300, 1).every((p: { verdict: string }) => p.verdict === 'fitted')).toBe(true);
+      expect(at(300, -1).every((p: { verdict: string }) => p.verdict === 'fitted')).toBe(true);
+      const r = at(10, 1);
+      expect(r.filter((p: { verdict: string }) => p.verdict === 'refused:turned').length).toBe(5);
+      // Falling at 0.01 V the drain moves 'settled' to 'fitted' - both published, so the property holds - and
+      // the fit then reads below VINF by the drain's slope: a bias, which B2.1/B3.1 bound, not a refusal.
+      const f = at(10, -1).filter((p: { verdict: string }) => p.verdict === 'fitted');
+      expect(f.length).toBe(6);
+      for (const p of f) expect(p.fitV).toBeLessThan(g.vinfUv / 1e6);
+    });
+  });
+});
+
+describe('the firmware decides in float32: the app/firmware parity report', () => {
+  // ⚠️ FOUND BY B2.4, REPORTED, NOT HIDDEN. Estimate.h ocvExtrapolate is float32: v0*v2 - v1^2 (about 160 V^2,
+  // float ulp 1.5e-5) over a few-mV denominator carries ~1 mV of rounding, and whether the compiler fuses a
+  // multiply changes it. Where a fit lies within that of V2 the firmware's wrong-side test is decided by
+  // rounding. Each triple is judged under the three float32 orders a compiler may emit (plain; fused
+  // v0*v2 - (v1*v1); fused (v0*v2) - v1*v1), computed in double (a product of two floats is exact there, and one
+  // rounding to float reproduces the float operation). The same classification runs in C++ in the firmware's
+  // test/ocvwindows_vectors.cpp and pins the same sets. The app's verdicts (double) are not changed by this.
+  const f = Math.fround;
+  const extF = (v0: number, v1: number, v2: number, mode: number) => {
+    const den = f(f(v0 - 2 * v1) + v2);
+    if (!(Math.abs(den) >= f(1e-4))) return v2;
+    const num = mode === 0 ? f(f(v0 * v2) - f(v1 * v1)) : mode === 1 ? f(v0 * v2 - f(v1 * v1)) : f(f(v0 * v2) - v1 * v1);
+    const e = f(num / den);
+    return !Number.isFinite(e) || e < f(10.5) || e > f(13.5) ? v2 : e;
+  };
+  const wordF = (v0: number, v1: number, v2: number, e: number) => {
+    const d1 = f(v1 - v0);
+    const d2 = f(v2 - v1);
+    if (Math.abs(d1) < f(0.004) && Math.abs(d2) < f(0.004)) {
+      const same = d1 === 0 || d2 === 0 || (d1 > 0) === (d2 > 0);
+      if (same && Math.abs(d2) <= f(Math.abs(d1) + f(0.0005))) return 'settled';
+      return same ? 'refused:speeding-up' : 'refused:turned';
+    }
+    if (!(e > 10 && e < 14)) return 'refused:band';
+    if (Math.abs(d1) < f(0.004)) return 'refused:first-step';
+    if ((d1 > 0) !== (d2 > 0)) return 'refused:turned';
+    if (!(f(Math.abs(d2) / Math.abs(d1)) < f(0.70))) return 'refused:not-slowing';
+    if (!(d1 > 0 ? e >= v2 : e <= v2)) return 'refused:wrong-side';
+    return 'fitted';
+  };
+  const judge = (v: number[], app: string) => {
+    const ws = [0, 1, 2].map((m) => wordF(v[0], v[1], v[2], extF(v[0], v[1], v[2], m)));
+    if (new Set(ws).size > 1) return { kind: 'undecidable', word: null };
+    return { kind: ws[0] === app ? 'agree' : 'disagree', word: ws[0] };
+  };
+  const meanF = (sumMv: number, n: number) => f(sumMv / (n * 1000));
+
+  it('the 96 real triples: 95 decided identically by every float32 order and the app; 1 undecidable in float32', () => {
+    const j = STRETCHES.rows.map((r: { q0: number; n: number[]; sumMv: number[]; verdict: string }) =>
+      ({ q0: r.q0, ...judge(r.sumMv.map((s, i) => meanF(s, r.n[i])), r.verdict) }));
+    expect(j.filter((x: { kind: string }) => x.kind === 'agree')).toHaveLength(95);
+    expect(j.filter((x: { kind: string }) => x.kind === 'disagree')).toEqual([]);
+    // 10-02 04:50Z: d1 +17.76 mV, d2 +0.56 mV, so the exact fit is V2 + 0.018 mV. The app fits it; a float32
+    // build may refuse it as wrong-side (the host builds do). The one real row the two sides may decide apart.
+    expect(j.filter((x: { kind: string }) => x.kind === 'undecidable').map((x: { q0: number }) => x.q0)).toEqual([1790916617]);
+    const r = STRETCHES.rows.find((x: { q0: number }) => x.q0 === 1790916617);
+    expect((ocvExtrapolate(...(r.v as [number, number, number])) - r.v[2]) * 1000).toBeCloseTo(0.018, 3);
+  });
+
+  it('the board\'s 12 readings and the 20 refused triples: every one decided identically', () => {
+    for (const b of WINDOWS.boardReadings) {
+      expect(judge([b.v0F32, b.v1F32, b.v2F32].map(fromF32hex), b.verdict).kind).toBe('agree');
+    }
+    for (const r of WINDOWS.refused) expect(judge(r.sumMv.map((s: number, i: number) => meanF(s, r.n[i])), r.verdict).kind).toBe('agree');
+  });
+
+  it('the drain grid in float32: 8 undecidable, 2 refused by every order, and the property fails once (group 30/1/76)', () => {
+    const g = WINDOWS.drain;
+    const und: string[] = [];
+    const dis: string[] = [];
+    const groups = new Map<string, { x: number; refused: boolean }[]>();
+    for (const p of g.points) {
+      const v: number[] = [];
+      for (const [a, b] of [[300, 1500], [1500, 2700], [2700, 3900]]) {
+        let s = 0;
+        for (let t = a; t < b; t++) {
+          s += f(g.vinfUv / 1e6 - p.sign * (p.ampMv / 1000) * Math.exp(-t / g.tauS)
+            - (p.slopeDeciMvPerPct / 10 / 1000) * 100 * ((p.drainMa / 1000) * t / 3600) / p.capacityAh);
+        }
+        v.push(f(s / (b - a)));
+      }
+      const key = `${p.ampMv}/${p.sign}/${p.slopeDeciMvPerPct}`;
+      const id = `${key}/${p.drainMa}/${p.capacityAh}`;
+      const jj = judge(v, p.verdict);
+      if (jj.kind === 'undecidable') { und.push(id); continue; }
+      if (jj.kind === 'disagree') dis.push(id);
+      groups.set(key, [...(groups.get(key) ?? []), { x: p.drainMa / p.capacityAh, refused: jj.word!.startsWith('refused') }]);
+    }
+    expect(und).toEqual(['30/1/76/100/50', '30/1/76/300/35', '30/1/105/50/35', '30/1/105/50/100', '30/1/105/300/35',
+      '30/1/105/300/100', '10/-1/76/300/50', '10/-1/105/100/35']);
+    expect(dis).toEqual(['30/1/76/300/100', '30/1/105/300/50']);
+    const violations: string[] = [];
+    for (const [k, ps] of groups) {
+      let refusedYet = false;
+      for (const q of [...ps].sort((a, b) => a.x - b.x)) {
+        if (refusedYet && !q.refused) violations.push(k);
+        refusedYet = refusedYet || q.refused;
+      }
+    }
+    expect(violations).toEqual(['30/1/76']);
+  });
+});
+
+describe('crankRVectors: the app\'s and the board\'s crank resistance on real records', () => {
+  const fx = loadFixture(FIXTURE);
+  const bySeq = new Map(fx.cranks.map((c) => [c.seq, c]));
+  const app = (c: { vRestUv: number; vMinUv: number; iAtVminMa: number }) =>
+    internalResistance({ vRest: c.vRestUv / 1e6, vMin: c.vMinUv / 1e6, iPeak: c.iAtVminMa / 1000, iAtVmin: c.iAtVminMa / 1000 });
+
+  it('the canonical integers are the fixture\'s crank rows', () => {
+    for (const c of [...CRANK.dip, ...CRANK.preCurrent]) {
+      const f = bySeq.get(c.seq)!;
+      expect(c.vRestUv).toBe(Math.round(f.vRest * 1e6));
+      expect(c.vMinUv).toBe(Math.round(f.vMin * 1e6));
+      expect(c.iAtVminMa).toBe(Math.round(f.iAtVmin! * 1000));
+      expect(c.rIntUohm).toBe(f.rInt == null ? null : Math.round(f.rInt * 1e6));
+    }
+    expect(CRANK.dip.map((c: { seq: number }) => c.seq)).toEqual(Array.from({ length: 60 }, (_, k) => k + 1));
+  });
+
+  it('#1-60 (before 0.31, dI from zero on both sides): the app\'s R is the board\'s arithmetic, and the stored r_int within one wire quantum', () => {
+    let worst = 0;
+    for (const c of CRANK.dip) {
+      const r = app(c)!;
+      expect(r).not.toBeNull();
+      expect(Math.abs(r / c.rAppOhm - 1)).toBeLessThan(1e-12);
+      const d = Math.abs(c.rIntUohm - r * 1e6);
+      worst = Math.max(worst, d);
+      expect(d).toBeLessThanOrEqual(1);      // r_int travels as whole micro-ohms
+      expect(Math.abs(c.rIntUohm / 1e6 / r - 1)).toBeLessThan(2e-4);
+    }
+    expect(worst).toBeCloseTo(0.4957, 3);    // in-sample: the board rounds to the nearest micro-ohm
+  });
+
+  it('0.31.x (29 records): the board\'s r_int over the app\'s R minus one IS the pre-crank current term, within 0.05 %', () => {
+    expect(CRANK.preCurrent).toHaveLength(29);
+    let worst = 0;
+    for (const c of CRANK.preCurrent) {
+      const r = app(c)!;
+      const preA = c.sumIda / c.take / 10;
+      expect(c.take).toBe(Math.floor(c.prePoints / 4));
+      const term = Math.abs(c.iAtVminMa / 1000) / Math.abs(c.iAtVminMa / 1000 - preA) - 1;
+      const stored = c.rIntUohm / 1e6 / r - 1;
+      worst = Math.max(worst, Math.abs(stored - term));
+      expect(Math.abs(stored - term)).toBeLessThanOrEqual(5e-4);
+      expect(term).toBeGreaterThan(0.001);   // every one drew current before the crank: the term is real
+    }
+    expect(worst).toBeLessThan(1e-4);        // in-sample: 0.0087 percentage points at worst
+  });
+
+  it('named: #40, the back-to-back pair #43/#44, and #61 with its 976 pre-trigger points', () => {
+    expect(CRANK.named.single).toBe(40);
+    expect(CRANK.named.pair).toEqual([43, 44]);
+    expect(bySeq.get(43)!.ctx.pairId).toBe(43);
+    expect(bySeq.get(44)!.ctx.pairId).toBe(43);
+    const w = CRANK.named.post031;
+    const p = CRANK.preCurrent.find((c: { seq: number }) => c.seq === w.seq);
+    expect([w.prePoints, w.vMv.length, w.iDa.length]).toEqual([976, 976, 976]);
+    expect(w.vMv.slice(0, p.take).reduce((s: number, x: number) => s + x, 0)).toBe(p.sumVmv);
+    expect(w.iDa.slice(0, p.take).reduce((s: number, x: number) => s + x, 0)).toBe(p.sumIda);
+    // The board's v_rest is the mean voltage of that same quarter (float sums on the board: within 0.05 mV).
+    expect(Math.abs(p.sumVmv / p.take / 1000 - p.vRestUv / 1e6)).toBeLessThan(5e-5);
+    // The pair: the same battery minutes apart - the app's two figures, for the record.
+    const [a, b] = CRANK.named.pair.map((s: number) => app(CRANK.dip.find((c: { seq: number }) => c.seq === s))!);
+    expect(Math.abs(a / b - 1)).toBeCloseTo(0.00321, 4);
+  });
+});
+
+describe('tempStuckVectors: the real 10-18 freeze and the natural runs', () => {
+  const fx = loadFixture(FIXTURE);
+  const asApp = (rows: { t: number; count: number | null; mv: number }[]): TempRow[] =>
+    rows.map((r) => ({ epoch_s: r.t, temp_c: r.count == null ? null : tempFrom16(r.count), volts: r.mv / 1000 }));
+  /** frozenRunAround on the rows up to and including each row, at that row: what the app knew then. */
+  const firstFlag = (rows: TempRow[]) => {
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].temp_c == null) continue;
+      if (frozenRunAround(rows.slice(0, i + 1), rows[i].epoch_s, rows[i].temp_c!)) return rows[i].epoch_s;
+    }
+    return null;
+  };
+
+  it('the rows are the fixture\'s kept rows (true clock, temperature as logged)', () => {
+    const kept = new Map(fx.samples.filter((s) => (s.dq & (32 | 64)) === 0).map((s) => [s.epoch_s, s]));
+    for (const r of [...TEMP.freeze.rows, ...TEMP.natural.flatMap((n: { rows: unknown[] }) => n.rows)]) {
+      const s = kept.get(r.t)!;
+      expect([s.board_epoch_s, s.temp_raw == null ? null : Math.round(s.temp_raw * 16), Math.round(s.volts! * 1000)])
+        .toEqual([r.tBoard, r.count, r.mv]);
+    }
+  });
+
+  it('the sequence holds what the review saw: 44 nulls, the 41.25 C read, then 0x13A0 (count 314)', () => {
+    const rows = TEMP.freeze.rows as { t: number; count: number | null }[];
+    const lead = rows.filter((r) => r.t < TEMP.freeze.freezeStartT);
+    expect(lead.filter((r) => r.count == null)).toHaveLength(44);
+    expect(lead.filter((r) => r.count === 660)).toHaveLength(1);       // 41.25 C x 16
+    expect(rows.filter((r) => r.t >= TEMP.freeze.freezeStartT).every((r) => r.count === 314 || r.count == null)).toBe(true);
+    expect(0x13a0 >> 4).toBe(314);
+  });
+
+  it('the app flags only after FROZEN_RUN_MIN_S of the run, at the pinned row, never before', () => {
+    const t = firstFlag(asApp(TEMP.freeze.rows));
+    expect(t).toBe(TEMP.freeze.appFlagT);
+    expect(t! - TEMP.freeze.freezeStartT).toBeGreaterThanOrEqual(FROZEN_RUN_MIN_S);
+    expect((t! - TEMP.freeze.freezeStartT) / 60).toBeCloseTo(317.17, 1);   // it needs a drive: 10 min of engine
+  });
+
+  it('...and the firmware\'s own rule (pinned here, asserted in tempstuck_vectors.cpp) withholds earlier: 3 h parked', () => {
+    expect((TEMP.freeze.firmwareTripT - TEMP.freeze.freezeStartT) / 60).toBeCloseTo(180.17, 1);
+    expect(TEMP.freeze.firmwareTripT).toBeLessThan(TEMP.freeze.appFlagT);
+  });
+
+  it('neither natural run is flagged by the app, at any row', () => {
+    expect(TEMP.natural.map((n: { id: string; watchedS: number; engineS: number }) => [n.id, n.watchedS, n.engineS]))
+      .toEqual([['longest-watched', 960, 0], ['longest-engine', 70, 70]]);
+    for (const n of TEMP.natural) expect(firstFlag(asApp(n.rows))).toBeNull();
+  });
+});
+
+describe('railSliceVectors: true 10-18 02:56:30-02:58:30Z', () => {
+  const fx = loadFixture(FIXTURE);
+  const RAIL_BIT = 4;
+  const rows = RAIL.rows as { t: number; tBoard: number; mv: number; da: number; dq: number }[];
+
+  it('the rows are every fixture row in the slice', () => {
+    const want = fx.samples.filter((s) => s.epoch_s >= 1792292190 && s.epoch_s <= 1792292310)
+      .sort((a, b) => a.epoch_s - b.epoch_s)
+      .map((s) => ({ t: s.epoch_s, tBoard: s.board_epoch_s, mv: Math.round(s.volts! * 1000), da: Math.round(s.amps! * 10), dq: s.dq }));
+    expect(rows).toEqual(want);
+    expect(rows).toHaveLength(11);
+  });
+
+  it('the plan 4.2 RAIL rule (|I| >= 0.95 full scale, not a crank) flags exactly the RAIL-bit rows: the two +1200 A rows', () => {
+    const rule = rows.filter((r) => Math.abs(r.da / 10) >= 0.95 * RAIL.fullScaleA && !(r.da < 0 && r.mv < 10500));
+    expect(rule.map((r) => r.t)).toEqual(rows.filter((r) => r.dq & RAIL_BIT).map((r) => r.t));
+    expect(rule.map((r) => r.da)).toEqual([12000, 12000]);
+  });
+
+  it('every row carries a bit whose 4.2 purposes include charge, so a policy-honouring integrator counts 0 A.s', () => {
+    const chargeBits = Object.values(RAIL.policy as Record<string, { bit: number; excludedFrom: string[] }>)
+      .filter((p) => p.bit != null && p.excludedFrom.includes('charge')).reduce((m, p) => m | p.bit, 0);
+    const counted = rows.filter((r) => (r.dq & chargeBits) === 0);
+    expect(counted).toEqual([]);
+    const as = counted.reduce((s, r, k) => (k ? s + ((r.da + counted[k - 1].da) / 20) * (r.t - counted[k - 1].t) : s), 0);
+    expect(as).toBe(0);
+  });
+
+  it('trips.deriveTrips over the slice integrates 0 A.s (no charging run: the rail rows are at rest voltage)', () => {
+    const trips = deriveTrips('441d644f733a', rows.map((r) => ({ epoch_s: r.t, volts: r.mv / 1000, amps: r.da / 10, temp_c: null, soc: null })), []);
+    expect(trips.reduce((s, t) => s + t.chargeAs + t.dischargeAs, 0)).toBe(0);
+  });
+
+  const dq = path.join(__dirname, '..', 'src', 'domain', 'dataQuality.ts');
+  (fs.existsSync(dq) ? it : it.skip)('the policy copied from plan 4.2 matches src/domain/dataQuality.ts (B1.3) once it exists', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('../src/domain/dataQuality');
+    const policy = mod.DQ_POLICY as Record<string, { bit: number; excludedFrom?: string[]; purposes?: string[] }>;
+    for (const [k, p] of Object.entries(RAIL.policy as Record<string, { bit?: number; excludedFrom?: string[] }>)) {
+      if (p.bit == null) continue;
+      expect(policy[k].bit).toBe(p.bit);
+      expect([...(policy[k].excludedFrom ?? policy[k].purposes ?? [])].sort()).toEqual([...p.excludedFrom!].sort());
+    }
+  });
+
+  // socEstimation.stepSoc has no data-quality input today: fed these rows raw it would count the two +1200 A
+  // rows. The exclusion belongs to the algorithm packages (B1.3's DQ_POLICY, B3.2's counter), not to a test.
+  it.todo('socEstimation.stepSoc counts 0 A.s over the rail slice (when B3.2 gives it the DQ policy)');
+});
+
+describe('the shared verdict words are the app\'s own', () => {
+  it('every verdict in the files is one boardVerdict can return', () => {
+    const words = new Set(['fitted', 'settled', ...['turned', 'speeding-up', 'first-step', 'not-slowing', 'wrong-side', 'band']
+      .map((w) => `refused:${w}`)]);
+    for (const v of [...STRETCHES.rows, ...WINDOWS.refused, ...WINDOWS.boardReadings, ...WINDOWS.drain.points]) {
+      expect(words.has(v.verdict)).toBe(true);
+    }
+    expect(FORMATS.windows).toBe(WINDOWS.format);
+    expect(ocvExtrapolate(12.3151, 12.2712, 12.255)).toBeLessThan(12.255);
+  });
+});
