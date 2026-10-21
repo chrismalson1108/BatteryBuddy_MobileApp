@@ -1,0 +1,345 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`render-report.mjs renders every section, labelled (snapshot): report.html 1`] = `
+"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Backtest report</title><style>
+:root{--bg:#fff;--fg:#1b1d21;--muted:#5d6470;--line:#d9dde3;--pin:#eef1f5;--ev:#e6f4ea;--syn:#fdf3e1;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e6e8eb;--muted:#9aa1ab;--line:#2c3036;--pin:#1f2328;--ev:#173222;--syn:#3a2d14;--bad:#f2b8b5}}
+body{background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;padding:16px;max-width:1200px}
+h1{font-size:20px}h2{font-size:17px;margin-top:28px;border-bottom:1px solid var(--line);padding-bottom:4px}h3{font-size:15px}
+table{border-collapse:collapse;width:100%;margin:8px 0 16px;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
+th{background:var(--pin)}.muted{color:var(--muted)}.bad{color:var(--bad);font-weight:600}
+td.pin{background:var(--pin)}td.ev{background:var(--ev)}td.syn{background:var(--syn)}
+.wrap{overflow-x:auto}code{font-size:12px}
+</style></head><body>
+<h1>BatteryBuddy backtest report</h1>
+<p class="muted">No run.json: rendered from results.jsonl alone. Only rows labelled evidence may be quoted as accuracy; a regression pin guards against drift and claims nothing.</p>
+<h2>Summary per algorithm</h2>
+<div class="wrap"><table><thead><tr><th>Algorithm</th><th>Metrics</th><th>Regression pins (in-sample)</th><th>Evidence</th><th>Synthetic</th><th>Insufficient (n &lt; 3)</th><th>n/a</th><th>Thresholds failed</th><th>Refusal pins broken</th></tr></thead><tbody><tr><td>ocv</td><td>3</td><td>2</td><td>1</td><td>0</td><td>1</td><td>0</td><td>0</td><td>0</td></tr><tr><td>soc</td><td>2</td><td>2</td><td>0</td><td>0</td><td>0</td><td>1</td><td>0</td><td>0</td></tr><tr><td>soh</td><td>1</td><td>0</td><td>0</td><td>1</td><td>0</td><td>0</td><td><span class="bad">soh.synthCoverage</span></td><td>0</td></tr></tbody></table></div>
+<h2>Metrics</h2>
+<h3>ocv</h3>
+<div class="wrap"><table><thead><tr><th>Id</th><th>Label</th><th>Value</th><th>95 % interval</th><th>Unit</th><th>n</th><th>Status</th><th>Threshold</th><th>Note</th></tr></thead><tbody><tr><td><code>ocv.cdrAnswers</code></td><td class="pin">regression pin (in-sample)</td><td>1</td><td>—</td><td>rests</td><td>2</td><td>insufficient</td><td></td><td></td></tr><tr><td><code>ocv.emaRms65m</code></td><td class="pin">regression pin (in-sample)</td><td>174.2</td><td>154 to 193</td><td>mV</td><td>13</td><td>ok</td><td></td><td></td></tr><tr><td><code>ocv.offsetLoo65m</code></td><td class="ev">evidence (loo)</td><td>38.100</td><td>—</td><td>mV</td><td>13</td><td>ok</td><td>&lt;= 39 met</td><td></td></tr></tbody></table></div>
+<h3>soc</h3>
+<div class="wrap"><table><thead><tr><th>Id</th><th>Label</th><th>Value</th><th>95 % interval</th><th>Unit</th><th>n</th><th>Status</th><th>Threshold</th><th>Note</th></tr></thead><tbody><tr><td><code>soc.counterSkill</code></td><td class="pin">regression pin (in-sample)</td><td>—</td><td>—</td><td>points</td><td>0</td><td>n/a: n/a (absent at this checkout)</td><td></td><td></td></tr><tr><td><code>soc.frozenWithheld</code></td><td class="pin">regression pin (in-sample)</td><td>1</td><td>—</td><td>fraction</td><td>13</td><td>ok; refusal held</td><td></td><td></td></tr></tbody></table></div>
+<h3>soh</h3>
+<div class="wrap"><table><thead><tr><th>Id</th><th>Label</th><th>Value</th><th>95 % interval</th><th>Unit</th><th>n</th><th>Status</th><th>Threshold</th><th>Note</th></tr></thead><tbody><tr><td><code>soh.synthCoverage</code></td><td class="syn">synthetic, model-conditional</td><td>0.930</td><td>—</td><td>fraction</td><td>13</td><td>ok</td><td>&gt;= 0.950 <span class="bad">failed</span></td><td></td></tr></tbody></table></div>
+<h2>Qualifier outcomes on the real data</h2>
+<div class="wrap"><table><thead><tr><th>Id</th><th>Algorithm</th><th>Figure</th><th>Fixture</th><th>estimated</th><th>rough</th><th>withheld</th><th>Note</th></tr></thead><tbody><tr><td><code>ocv.tiers733a</code></td><td>ocv</td><td>resting voltage %</td><td>f.gz</td><td>2</td><td>7</td><td>4</td><td></td></tr></tbody></table></div>
+<h2>Exclusions</h2>
+<p class="muted">the rule &lt;b&gt;</p>
+<div class="wrap"><table><thead><tr><th>Fault</th><th>Bit</th><th>Excluded from (purposes)</th><th>ocv</th><th>soh</th><th>Source</th></tr></thead><tbody><tr><td><code>TEMP_FROZEN</code></td><td>1</td><td>temperature</td><td>withheld-expected</td><td>withheld-expected</td><td>Detector</td></tr><tr><td><code>CAPTURE_STEP_029</code></td><td>—</td><td>trend_boundary</td><td>irrelevant</td><td>flagged</td><td>Plan 4.3</td></tr></tbody></table></div>
+<h2>Synthetic results (synthetic, model-conditional)</h2>
+<div class="wrap"><table><thead><tr><th>Id</th><th>Algorithm</th><th>Scenario / label</th><th>Value</th><th>Unit</th><th>Note</th></tr></thead><tbody><tr><td><code>soh.twinCv</code></td><td>soh</td><td class="syn">733a twin</td><td>2.610</td><td>%</td><td></td></tr><tr><td><code>soh.synthCoverage</code></td><td>soh</td><td class="syn">synthetic, model-conditional</td><td>0.930</td><td>fraction</td><td></td></tr></tbody></table></div>
+<h2>What only new data can confirm</h2><ul>
+<li>The cold: the board has never been below about 15 °C. The OCV tempco on battery-case temperature, the settling bound and the 12 h / 24 h ladder below 15 °C, the CDR temperature curve below 21 °C, the current-offset slope below 19.8 °C, capacity and charge efficiency in the cold, and whether the 3-hour stuck rule false-trips in a cold garage are unvalidated, and capped at Rough there.</li>
+<li>Other batteries: both batteries are flooded 640 CCA / 50 Ah. AGM, EFB and Gel tables and relaxation, 35 Ah and 100 Ah batteries, other CCA classes and rating standards (EN, DIN), the 0.42 derate for any chemistry, and R x CCA across sizes are untested on real data. The synthetic suite shows scaling and honest refusal; it cannot show the physics is right for them.</li>
+<li>Other vehicles: one wake schedule (+0.5 / +5 / +7 / +9.5 h). The 6-hour projection on another car, smart-alternator and start-stop charging, and large-starter capture beyond the 1,200 A rail are untested.</li>
+<li>Absolute calibration (P3-P7): the voltage gain, the shunt value and current-path gain, the current zero and its tempco, and the board&#39;s own supply current are unknown.</li>
+<li>After the zero: how far below V(12 h) a settled value sits and how much of the 12-36 h fall is drain (P11); whether any counter beats the running-mean baseline (20 or more post-zero truths); the post-zero residual terms.</li>
+<li>The battery&#39;s real temperature: the lag estimate has no ground truth until the case probe (P8).</li>
+<li>Wear: no wear slope can be resolved before about 66-83 clean days with a working temperature sensor (mid to late December at the earliest).</li>
+<li><strong>ocv</strong>: Rests below 15 °C.</li>
+</ul>
+<h2>Notes</h2><ul>
+<li><strong>soc</strong> <code>soc.note</code>: The rail fault flatters the count.</li>
+</ul>
+<h2>Fixture manifest</h2>
+<div class="wrap"><table><thead><tr><th>File</th><th>Device</th><th>Period (UTC)</th><th>Source</th><th>Pulled</th><th>Rows</th><th>gz bytes</th><th>sha256</th><th>Clock</th></tr></thead><tbody><tr><td><code>dev_20260929_20261020.bbfx.json.gz</code></td><td>dev</td><td>2026-09-29T00:36 to 2026-10-20T18:23</td><td>bb-read</td><td>2026-10-20T19:04:29Z</td><td>87433</td><td>2</td><td><code>aaaaaaaaaaaa…</code></td><td>reliable</td></tr></tbody></table></div>
+</body></html>
+"
+`;
+
+exports[`render-report.mjs renders every section, labelled (snapshot): report.json 1`] = `
+"{
+ "duplicates": [],
+ "exclusions": {
+  "algorithms": [
+   "ocv",
+   "soh"
+  ],
+  "id": "harness.exclusions",
+  "rows": [
+   {
+    "bit": 1,
+    "kind": "TEMP_FROZEN",
+    "purposes": [
+     "temperature"
+    ],
+    "source": "Detector",
+    "treatment": {
+     "ocv": "withheld-expected",
+     "soh": "withheld-expected"
+    }
+   },
+   {
+    "bit": null,
+    "kind": "CAPTURE_STEP_029",
+    "purposes": [
+     "trend_boundary"
+    ],
+    "source": "Plan 4.3",
+    "treatment": {
+     "ocv": "irrelevant",
+     "soh": "flagged"
+    }
+   }
+  ],
+  "rule": "the rule <b>",
+  "type": "exclusions"
+ },
+ "format": "bb-backtest-report/1",
+ "manifest": [
+  {
+   "clock_unreliable": false,
+   "device": "dev",
+   "file": "dev_20260929_20261020.bbfx.json.gz",
+   "gz_bytes": 2,
+   "period": {
+    "from_s": 1790642189,
+    "to_s": 1792520631
+   },
+   "pulled_at": "2026-10-20T19:04:29Z",
+   "row_counts": {
+    "samples": 87433
+   },
+   "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "source": "bb-read"
+  }
+ ],
+ "metrics": [
+  {
+   "algorithm": "ocv",
+   "rows": [
+    {
+     "algorithm": "ocv",
+     "baselineKey": "ocv.cdrAnswers",
+     "ci": null,
+     "direction": "lower-is-better",
+     "id": "ocv.cdrAnswers",
+     "inSample": true,
+     "label": "regression pin (in-sample)",
+     "n": 2,
+     "pass": null,
+     "status": "insufficient",
+     "type": "metric",
+     "unit": "rests",
+     "value": 1
+    },
+    {
+     "algorithm": "ocv",
+     "baselineKey": "ocv.emaRms65m",
+     "ci": {
+      "hi": 193,
+      "lo": 154
+     },
+     "direction": "lower-is-better",
+     "id": "ocv.emaRms65m",
+     "inSample": true,
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "pass": null,
+     "status": "ok",
+     "type": "metric",
+     "unit": "mV",
+     "value": 174.2
+    },
+    {
+     "algorithm": "ocv",
+     "baselineKey": "ocv.offsetLoo65m",
+     "ci": null,
+     "direction": "lower-is-better",
+     "evidence": "loo",
+     "id": "ocv.offsetLoo65m",
+     "inSample": false,
+     "label": "evidence (loo)",
+     "n": 13,
+     "pass": true,
+     "status": "ok",
+     "threshold": {
+      "op": "<=",
+      "value": 39
+     },
+     "type": "metric",
+     "unit": "mV",
+     "value": 38.1
+    }
+   ]
+  },
+  {
+   "algorithm": "soc",
+   "rows": [
+    {
+     "algorithm": "soc",
+     "baselineKey": "soc.counterSkill",
+     "ci": null,
+     "direction": "lower-is-better",
+     "id": "soc.counterSkill",
+     "inSample": true,
+     "label": "regression pin (in-sample)",
+     "n": 0,
+     "pass": null,
+     "reason": "n/a (absent at this checkout)",
+     "status": "n/a",
+     "type": "metric",
+     "unit": "points",
+     "value": null
+    },
+    {
+     "algorithm": "soc",
+     "baselineKey": "soc.frozenWithheld",
+     "ci": null,
+     "direction": "lower-is-better",
+     "held": true,
+     "id": "soc.frozenWithheld",
+     "inSample": true,
+     "label": "regression pin (in-sample)",
+     "n": 13,
+     "pass": null,
+     "role": "refusal",
+     "status": "ok",
+     "type": "metric",
+     "unit": "fraction",
+     "value": 1
+    }
+   ]
+  },
+  {
+   "algorithm": "soh",
+   "rows": [
+    {
+     "algorithm": "soh",
+     "baselineKey": "soh.synthCoverage",
+     "ci": null,
+     "direction": "lower-is-better",
+     "evidence": "synthetic",
+     "id": "soh.synthCoverage",
+     "inSample": false,
+     "label": "synthetic, model-conditional",
+     "n": 13,
+     "pass": false,
+     "status": "ok",
+     "threshold": {
+      "op": ">=",
+      "value": 0.95
+     },
+     "type": "metric",
+     "unit": "fraction",
+     "value": 0.93
+    }
+   ]
+  }
+ ],
+ "needsNewData": {
+  "plan": [
+   "The cold: the board has never been below about 15 °C. The OCV tempco on battery-case temperature, the settling bound and the 12 h / 24 h ladder below 15 °C, the CDR temperature curve below 21 °C, the current-offset slope below 19.8 °C, capacity and charge efficiency in the cold, and whether the 3-hour stuck rule false-trips in a cold garage are unvalidated, and capped at Rough there.",
+   "Other batteries: both batteries are flooded 640 CCA / 50 Ah. AGM, EFB and Gel tables and relaxation, 35 Ah and 100 Ah batteries, other CCA classes and rating standards (EN, DIN), the 0.42 derate for any chemistry, and R x CCA across sizes are untested on real data. The synthetic suite shows scaling and honest refusal; it cannot show the physics is right for them.",
+   "Other vehicles: one wake schedule (+0.5 / +5 / +7 / +9.5 h). The 6-hour projection on another car, smart-alternator and start-stop charging, and large-starter capture beyond the 1,200 A rail are untested.",
+   "Absolute calibration (P3-P7): the voltage gain, the shunt value and current-path gain, the current zero and its tempco, and the board's own supply current are unknown.",
+   "After the zero: how far below V(12 h) a settled value sits and how much of the 12-36 h fall is drain (P11); whether any counter beats the running-mean baseline (20 or more post-zero truths); the post-zero residual terms.",
+   "The battery's real temperature: the lag estimate has no ground truth until the case probe (P8).",
+   "Wear: no wear slope can be resolved before about 66-83 clean days with a working temperature sensor (mid to late December at the earliest)."
+  ],
+  "recorded": [
+   {
+    "algorithm": "ocv",
+    "id": "ocv.winter",
+    "text": "Rests below 15 °C.",
+    "type": "needs-new-data"
+   }
+  ]
+ },
+ "notes": [
+  {
+   "algorithm": "soc",
+   "id": "soc.note",
+   "text": "The rail fault flatters the count.",
+   "type": "note"
+  }
+ ],
+ "qualifiers": [
+  {
+   "algorithm": "ocv",
+   "counts": {
+    "estimated": 2,
+    "rough": 7,
+    "withheld": 4
+   },
+   "figure": "resting voltage %",
+   "fixture": "f.gz",
+   "id": "ocv.tiers733a",
+   "type": "qualifier"
+  }
+ ],
+ "run": null,
+ "summary": [
+  {
+   "algorithm": "ocv",
+   "evidence": 1,
+   "insufficient": 1,
+   "metrics": 3,
+   "notApplicable": 0,
+   "refusalsBroken": [],
+   "regressionPins": 2,
+   "synthetic": 0,
+   "thresholdsFailed": []
+  },
+  {
+   "algorithm": "soc",
+   "evidence": 0,
+   "insufficient": 0,
+   "metrics": 2,
+   "notApplicable": 1,
+   "refusalsBroken": [],
+   "regressionPins": 2,
+   "synthetic": 0,
+   "thresholdsFailed": []
+  },
+  {
+   "algorithm": "soh",
+   "evidence": 0,
+   "insufficient": 0,
+   "metrics": 1,
+   "notApplicable": 0,
+   "refusalsBroken": [],
+   "regressionPins": 0,
+   "synthetic": 1,
+   "thresholdsFailed": [
+    "soh.synthCoverage"
+   ]
+  }
+ ],
+ "synthetic": [
+  {
+   "algorithm": "soh",
+   "id": "soh.twinCv",
+   "label": "synthetic, model-conditional",
+   "scenario": "733a twin",
+   "type": "synthetic",
+   "unit": "%",
+   "value": 2.61
+  },
+  {
+   "algorithm": "soh",
+   "baselineKey": "soh.synthCoverage",
+   "ci": null,
+   "direction": "lower-is-better",
+   "evidence": "synthetic",
+   "id": "soh.synthCoverage",
+   "inSample": false,
+   "label": "synthetic, model-conditional",
+   "n": 13,
+   "pass": false,
+   "status": "ok",
+   "threshold": {
+    "op": ">=",
+    "value": 0.95
+   },
+   "type": "metric",
+   "unit": "fraction",
+   "value": 0.93
+  }
+ ]
+}
+"
+`;
