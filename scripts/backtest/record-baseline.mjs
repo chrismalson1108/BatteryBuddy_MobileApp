@@ -20,10 +20,17 @@
  *     harness paths copied in by B2.5 (test-support/, scripts/backtest/, __tests__/backtest/,
  *     __tests__/fixtures/backtest/);
  *   - n/a metrics (or a baseline-mode run) in a column whose name does not start with "main_" (C21);
+ *   - a "main_" column whose name is not "main_<7-40 hex>" (B2.5 review): the name says which commit it is;
+ *   - a run into a "main_<hex>" column whose sha does not start with <hex>, on either checkout kind;
+ *   - a run on a `git archive` checkout (run.mjs --archive-of, B2.5) recorded into a column that does not
+ *     start with "main_", or whose sha disagrees with the archived commit, or whose checkout.harnessOf
+ *     (run.mjs --harness-of) is present but not a full sha;
  *   - a metric id or baselineKey recorded twice;
  *   - any metric missing relative to the previous baseline: every key in any existing column must be in
  *     the new one (as a value, or as n/a in a main_ column).
  * It prints which metrics have a value in the column (C21: "list which metrics have a main value").
+ * A cell with no value keeps the metric's `reason` (n/a) and its `note` (e.g. a withheld derivation's
+ * reason), so the file says why it is empty.
  */
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -52,6 +59,8 @@ function stable(v) {
 const column = arg('--column');
 if (!column || !/^[a-z0-9_]+$/.test(column)) refuse('--column <name> is required (lower-case letters, digits, underscore)');
 const isMain = column.startsWith('main_');
+const mainNamed = isMain ? column.slice('main_'.length) : null;
+if (isMain && !/^[0-9a-f]{7,40}$/.test(mainNamed)) refuse(`column ${column}: a main_ column must be named main_<7-40 hex of the commit it was run on>`);
 const dir = path.resolve(arg('--dir', process.env.BACKTEST_REPORT_DIR || 'backtest-report'));
 const out = path.resolve(arg('--out', path.join(ROOT, '__tests__', 'backtest', 'baseline.json')));
 const repo = path.resolve(arg('--repo', ROOT));
@@ -79,6 +88,19 @@ const runDirty = Array.isArray(run.dirtyPaths) ? run.dirtyPaths : null;
 if (runDirty == null) refuse('run.json does not say whether the run checkout was clean');
 const badDirty = isMain ? runDirty.filter((p) => !HARNESS_PREFIXES.some((h) => p.startsWith(h))) : runDirty;
 if (badDirty.length) refuse(`the run checkout had uncommitted code: ${badDirty.join(', ')}`);
+const checkout = run.checkout ?? null;
+if (checkout?.kind === 'git-archive') {
+  if (!isMain) refuse('a run on a git archive can only be recorded into a main_ column (C21)');
+  if (!(typeof checkout.of === 'string' && checkout.of.startsWith(mainNamed) && run.sha === checkout.of)) {
+    refuse(`column ${column} names commit ${mainNamed}, but the archive is of ${checkout.of ?? 'an unknown commit'}`);
+  }
+  if ('harnessOf' in checkout && !(typeof checkout.harnessOf === 'string' && /^[0-9a-f]{40}$/.test(checkout.harnessOf))) {
+    refuse('the archive run names a harness commit it could not prove (checkout.harnessOf is not a full sha)');
+  }
+}
+if (isMain && !(typeof run.sha === 'string' && run.sha.startsWith(mainNamed))) {
+  refuse(`column ${column} names commit ${mainNamed}, but the run was on ${run.sha ?? 'an unknown commit'}`);
+}
 
 // 3. The metrics.
 const resultsPath = path.join(dir, 'results.jsonl');
@@ -108,9 +130,11 @@ const col = {
   recorded: date,
   baselineMode: !!run.baselineMode,
   runDirtyPaths: runDirty,
+  ...(checkout ? { checkout } : {}),
   metrics: Object.fromEntries(metrics.map((m) => [m.baselineKey, {
     id: m.id, value: m.value ?? null, ci: m.ci ?? null, n: m.n, unit: m.unit, status: m.status, label: m.label,
     ...(m.reason ? { reason: m.reason } : {}),
+    ...(m.value == null && m.note ? { note: m.note } : {}),
   }])),
 };
 const next = {
@@ -120,8 +144,12 @@ const next = {
 };
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, `${JSON.stringify(stable(next), null, 1)}\n`);
-const withValue = metrics.filter((m) => m.status !== 'n/a').map((m) => m.baselineKey).sort();
+// Three disjoint lists (C21 asks which metrics have a main value): a withheld cell (status insufficient,
+// value null, e.g. soc.etaFitTripTotals) is neither a value nor n/a, so it is listed on its own.
+const withValue = metrics.filter((m) => m.status !== 'n/a' && m.value != null).map((m) => m.baselineKey).sort();
+const withheld = metrics.filter((m) => m.status !== 'n/a' && m.value == null).map((m) => m.baselineKey).sort();
 const na = metrics.filter((m) => m.status === 'n/a').map((m) => m.baselineKey).sort();
-console.log(`recorded column ${column} (${run.sha ?? 'no sha'}): ${withValue.length} with a value, ${na.length} n/a -> ${out}`);
+console.log(`recorded column ${column} (${run.sha ?? 'no sha'}): ${withValue.length} with a value, ${withheld.length} withheld (no value), ${na.length} n/a -> ${out}`);
 console.log(`with a value: ${withValue.join(', ') || 'none'}`);
+if (withheld.length) console.log(`withheld (no value): ${withheld.join(', ')}`);
 if (na.length) console.log(`n/a: ${na.join(', ')}`);
