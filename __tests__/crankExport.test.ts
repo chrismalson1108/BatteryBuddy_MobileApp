@@ -106,6 +106,8 @@ jest.mock('../src/db', () => ({
   waveformSeqs: jest.fn(), getWaveform: jest.fn(), listOcv: jest.fn(), listSamples: jest.fn(),
   listLinkEvents: jest.fn(), listRollups: jest.fn(), listEstimatorState: jest.fn(),
   listLocations: jest.fn(), listAlerts: jest.fn(), listDeviceCalibration: jest.fn(),
+  // B4.5: the data-quality annotations (read for every device in scope).
+  listAnnotations: jest.fn(),
 }));
 /** What writeAndShare handed the File API ('mock' prefix: jest.mock may close over it). */
 const mockWritten: string[] = [];
@@ -146,6 +148,7 @@ function seedRepo(over: Partial<Record<string, any>> = {}) {
   DBM.listLocations.mockResolvedValue([]);
   DBM.listAlerts.mockResolvedValue([]);
   DBM.listDeviceCalibration.mockResolvedValue([]);
+  DBM.listAnnotations.mockResolvedValue([]);
   for (const [k, v] of Object.entries(over)) DBM[k].mockImplementation(v);
   mockWritten.length = 0;
 }
@@ -179,8 +182,43 @@ describe('gatherExportInput reads what the selection depends on (W2-073, W2-074)
 
   test('neither: no slow log read at all', async () => {
     seedRepo();
-    await gatherExportInput(sel(['vehicles', 'cranks']), 'test');
+    // RE-PINNED by B4.5: 'cranks' now needs the slow log too (below), so "neither" is a selection with
+    // no kind that reads it.
+    await gatherExportInput(sel(['vehicles', 'batteries', 'alerts']), 'test');
     expect(DBM.listSamples).not.toHaveBeenCalled();
+  });
+
+  test('cranks without samples: the slow log is read for the crank grading, and not written (B4.5)', async () => {
+    // ⚠️ The derived crank columns are blank for every measurementRefusal, graded exactly as fleetHealth
+    // grades them: the pre-crank temperature (temp-implausible), the rest class and the SOC gate's
+    // pre-crank log anchors all come from the slow log. Without it a crank the app refuses as
+    // temp-implausible could be ADMITTED in the export - the loosening direction.
+    seedRepo();
+    const s = sel(['vehicles', 'cranks']);
+    const d = await gatherExportInput(s, 'test');
+    expect(DBM.listSamples).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
+    const names = buildExport(s, d).map((e: any) => e.name);
+    expect(names.some((n: string) => n.startsWith('samples/'))).toBe(false);
+  });
+});
+
+describe('gatherExportInput loads every data-quality annotation (B4.5)', () => {
+  const ANN = { id: '441d644f733a:GROUND_TEST:1790000000', device_id: '441d644f733a', kind: 'GROUND_TEST', from_s: 1_790_000_000,
+    to_s: 1_790_000_500, source: 'analysis', detector: null, detector_version: 1, params: null, note: null,
+    retracted_at: null, created_at: 0, updated_at: 0 };
+
+  test('retracted ones included (annotations.csv is the record), and the archive carries them', async () => {
+    seedRepo({ listAnnotations: async () => [ANN] });
+    const s = sel(['vehicles']);
+    const d = await gatherExportInput(s, 'test');
+    expect(DBM.listAnnotations).toHaveBeenCalledWith(DEV.device_id, { includeRetracted: true });
+    expect(d.annotations[DEV.device_id]).toEqual([ANN]);
+    expect(buildExport(s, d).map((e: any) => e.name)).toContain('annotations.csv');
+  });
+
+  test('a failed annotation read fails the export: an archive with silently empty dq columns would look clean', async () => {
+    seedRepo({ listAnnotations: async () => { throw new Error('db gone'); } });
+    await expect(gatherExportInput(sel(['vehicles']), 'test')).rejects.toThrow('db gone');
   });
 });
 

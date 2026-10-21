@@ -10,8 +10,11 @@ import * as Sharing from 'expo-sharing';
 import * as DB from '../db';
 import { markFrozenTemps } from './tempHealth';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
-import { internalResistance } from '../domain/estimation';
+import { internalResistance, notAStart } from '../domain/estimation';
 import { buildExport, type ExportInput } from '../domain/exportBuilder';
+import { coveringAnnotations, dqFlagsFor, type DqAnnotation } from '../domain/dataQuality';
+import { CFlag } from '../device/contract';
+import { loadPersistedSocState } from '../state/socPersist';
 import { has, type ExportSelection } from '../domain/exportSelection';
 import { buildZip, toBase64 } from './zip';
 
@@ -284,10 +287,39 @@ export function buildCrankSvg(e: CrankEvent, pts: WaveformPoint[], title: string
 </svg>`;
 }
 
-/** The CSV text for one crank. Split out so it can be tested without a filesystem. */
-export function buildCrankCsv(e: CrankEvent, pts: WaveformPoint[], vehicleName: string): string {
+/**
+ * Why the board's own r_int on this record is not a measurement (B4.5, the B2.2 hand-off): the record is
+ * not a start (current INTO the battery at the dip), the current clipped, or a live data-quality
+ * annotation that excludes crank resistance covers it (the 2026-10-18 ground test, a rail, a boot burst,
+ * the bench, an install change). Empty when none applies. The same reasons the archive's
+ * r_int_raw_excluded column gives.
+ */
+export function rIntExclusions(e: CrankEvent, annotations: readonly DqAnnotation[] = [], deviceId?: string | null): string[] {
+  const out: string[] = [];
+  if (notAStart(e)) out.push('not-a-start');
+  if (e.flags & CFlag.CURRENT_CLIPPED) out.push('current-clipped');
+  if (deviceId && e.epochS != null && Number.isFinite(e.epochS)) {
+    for (const a of coveringAnnotations(annotations, deviceId, e.epochS, e.epochS, 'crank_r')) if (!out.includes(a.kind)) out.push(a.kind);
+  }
+  return out;
+}
+
+/**
+ * The CSV text for one crank. Split out so it can be tested without a filesystem.
+ *
+ * ⚠️ AN EXCLUDED r_int IS NEVER PRINTED AS THE RESISTANCE (B4.5, B2.2 hand-off). When rIntExclusions
+ * names a reason, '# r_int_mohm' is blank and the board's value moves to '# r_int_mohm_excluded' with the
+ * reasons beside it: kept as recorded, never read as a measurement. `ctx` carries the device's
+ * annotations; without them only the record's own evidence (not a start, clipped) can flag it.
+ */
+export function buildCrankCsv(
+  e: CrankEvent, pts: WaveformPoint[], vehicleName: string,
+  ctx: { annotations?: readonly DqAnnotation[]; deviceId?: string | null } = {},
+): string {
   const when = e.epochS ? new Date(e.epochS * 1000).toISOString() : `uptime ${e.uptimeMs} ms`;
   const n = (v: number | null | undefined, d = 3) => (v == null ? '' : v.toFixed(d));
+  const excluded = rIntExclusions(e, ctx.annotations ?? [], ctx.deviceId);
+  const rMohm = e.rInt ? (e.rInt * 1000).toFixed(3) : '';
 
   const L: string[] = [];
   L.push(`# BatteryBuddy crank event`);
@@ -307,7 +339,11 @@ export function buildCrankCsv(e: CrankEvent, pts: WaveformPoint[], vehicleName: 
   L.push(`# t_catch_ms,${e.tCatchMs ?? ''}`);
   L.push(`# duration_ms,${e.durationMs}`);
   L.push(`# raw_samples,${e.sampleCount}`);
-  L.push(`# r_int_mohm,${e.rInt ? (e.rInt * 1000).toFixed(3) : ''}`);
+  L.push(`# r_int_mohm,${excluded.length ? '' : rMohm}`);
+  if (excluded.length) L.push(`# r_int_mohm_excluded,${rMohm},${excluded.join(';')}   board value, NOT a measurement`);
+  if (ctx.deviceId && e.epochS != null && Number.isFinite(e.epochS)) {
+    L.push(`# dq_flags,${dqFlagsFor(ctx.annotations ?? [], ctx.deviceId, e.epochS)}`);
+  }
   // ⚠️ SAY WHOSE TEMPERATURE THIS IS. A column called "temp" in a spreadsheet
   // is read as the battery's, and the health maths is temperature-normalised -
   // so a board reading used as a battery reading biases the result silently.
@@ -330,10 +366,15 @@ export async function exportCrank(
   e: CrankEvent,
   pts: WaveformPoint[],
   vehicleName: string,
+  /** The crank's device, so its data-quality annotations can flag the r_int (B4.5; B4.2 passes it). */
+  deviceId?: string | null,
 ): Promise<string | null> {
   const when = e.epochS ? new Date(e.epochS * 1000).toISOString() : `uptime ${e.uptimeMs} ms`;
   const stem = `crank-${e.seq}`;
-  const csv = await writeAndShare(`${stem}.csv`, buildCrankCsv(e, pts, vehicleName), 'text/csv');
+  // Not caught, as in gatherExportInput: an empty list on a failed read would print an excluded r_int as
+  // the resistance.
+  const annotations: DqAnnotation[] = deviceId ? await DB.listAnnotations(deviceId) : [];
+  const csv = await writeAndShare(`${stem}.csv`, buildCrankCsv(e, pts, vehicleName, { annotations, deviceId }), 'text/csv');
   if (pts.length > 1) {
     await writeAndShare(
       `${stem}.svg`,
@@ -378,6 +419,10 @@ export async function gatherExportInput(
   // measured under (W1-051); the builder writes it only when these rows exist,
   // and nothing used to read them. One row per Config read, so it is small.
   const calibration: NonNullable<ExportInput['calibration']> = {};
+  // B4.5: every annotation (retracted ones too: annotations.csv is the record) and, for the charge
+  // file, the phone's persisted count.
+  const annotations: NonNullable<ExportInput['annotations']> = {};
+  const socState: NonNullable<ExportInput['socState']> = {};
 
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
@@ -431,7 +476,9 @@ export async function gatherExportInput(
     // join their volts and amps against it, so unticking "Slow log" silently
     // emptied both (W2-073). The builder still writes samples/*.csv only when
     // 'samples' is selected; this only makes the data the others need exist.
-    if (has(sel, 'samples') || has(sel, 'estimator') || has(sel, 'locations')) {
+    // B4.5: and for the cranks, whose rest class, pre-crank temperature, SOC-gate anchors and lagged
+    // temperature are read from it (exactly as fleetHealth grades them).
+    if (has(sel, 'samples') || has(sel, 'estimator') || has(sel, 'locations') || has(sel, 'cranks')) {
       samples[d.device_id] = await DB.listSamples(d.device_id, 0, NO_UPPER_BOUND);
     }
     if (has(sel, 'samples')) {
@@ -446,6 +493,17 @@ export async function gatherExportInput(
     // one code path decides what "in range" means for every kind.
     if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);
     calibration[d.device_id] = await DB.listDeviceCalibration(d.device_id);
+    // ⚠️ NOT CAUGHT: an archive whose dq columns were silently left empty would look clean. A failed read
+    // fails the export, which the screen reports.
+    annotations[d.device_id] = await DB.listAnnotations(d.device_id, { includeRetracted: true });
+    if (has(sel, 'estimator')) {
+      try {
+        const p = await loadPersistedSocState(d.device_id);
+        if (p.state) socState[d.device_id] = { state: p.state, savedAtS: p.savedAtS };
+      } catch { /* no persisted count: charge_now.csv leaves the device out */ }
+    }
+    // The rollups too when cranks are exported: the rest class falls back to them once the raw log is pruned.
+    if (has(sel, 'cranks') && !has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
   }
 
   return {
@@ -453,6 +511,8 @@ export async function gatherExportInput(
     appVersion,
     vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, linkEvents,
     calibration,
+    annotations,
+    socState,
     truncated,
     // true = include acknowledged. An export that dropped dismissed alerts
     // would hide exactly the ones that were dealt with.
