@@ -84,8 +84,8 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // 65-minute "settled" reading (method 3) reads 20-100 mV high every
     // time - it has not finished relaxing - so the estimate anchored
     // "Confirmed/Estimated" at a wrong, falling-for-hours voltage.
-    // picked.kind === 'direct' is bestOf()'s "genuinely rested >=
-    // SETTLED_REST_S" category (restReadings.ts), which already prefers
+    // picked.kind === 'direct' is bestOf()'s "read after >=
+    // SETTLED_REST_S of rest" category (restReadings.ts), which already prefers
     // a later direct reading over an earlier board one and already
     // counts the board's own 12 h reading as direct - so a legitimate
     // anchor is not refused, only the too-early one. 'prediction' and

@@ -759,6 +759,52 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     expect(flat).toMatch(/The tracking average is as of .*, 5\.0 h after the engine stopped\. It reads \d+ mV below the 65-minute reading\./);
   });
 
+  /**
+   * Plan B1.7: the comparison rows' caveats, as a person opening them reads
+   * them. The old ones ("Best fit measured so far", "genuinely rested",
+   * "20-115 mV") said the opposite of the 2026-10-20 data.
+   */
+  it('B1.7: opening a comparison row shows the 12-hour bias, not the old reassurance', async () => {
+    const rest0 = await seedRest(Math.floor(Date.now() / 1000) - 3 * 86400, 5, true);
+    setParams({ id: `${FIX.deviceId}:${rest0}` });
+    const D = require('../src/app/rest/[id]').default;
+    const { tree } = await render(<D />);
+    const open = async (label: string) => {
+      const row = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
+        && typeof n.props?.accessibilityLabel === 'string' && n.props.accessibilityLabel.startsWith(`${label},`))[0];
+      expect(row).toBeDefined();
+      await act(async () => { row.props.onPress(); });
+      return textOf(tree.toJSON()).replace(/\s+/g, ' ');
+    };
+    const power = await open('Power law, every sample');
+    expect(power).toContain('Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (12 rests, one car). Its infinite-time value is not meaningful - a power law never settles.');
+    expect(power).not.toContain('Best fit measured so far');
+    const str = await open('Stretched exponential, every sample');
+    expect(str).toContain('Reads high at 12 h like the power law (77-206 mV from 65 minutes).');
+    const m12 = await open('Measured after 12 hours');
+    expect(m12).toContain('The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then.');
+    expect(m12).not.toContain('genuinely rested');
+    expect(m12).not.toContain('20-115');
+  });
+
+  it('B1.7: a rest with no 65-minute reading explains the blank with the data review\'s ranges', async () => {
+    // A straight-line fall for 3 h: the board's rules refuse it (no 65-minute
+    // reading), so the row's caveat is what the panel prints under the dash.
+    const t0 = Math.floor(Date.now() / 1000) - 5 * 86400;
+    const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: t0 + s, volts: 14.1, amps: 18, tempC: 30, soc: null });
+    const rest0 = t0 + 20 * 60 + 10;
+    for (let s = 0; s <= 3 * 3600; s += s < 70 * 60 ? 10 : 60) {
+      rows.push({ epochS: rest0 + s, volts: +(12.78 - 0.015 * (s / 3600)).toFixed(4), amps: -0.03, tempC: 28 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+    }
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    setParams({ id: `${FIX.deviceId}:${rest0}` });
+    const D = require('../src/app/rest/[id]').default;
+    const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h later, 42-116 mV above 8 h and 75-186 mV above 12 h (10 rests, data review 2026-10-20).');
+    expect(flat).not.toContain('20-115');
+  });
+
   it('control: a rest the board never reported is rebuilt from its log, and says so', async () => {
     const rest0 = await seedRest(Math.floor(Date.now() / 1000) - 2 * 86400, 3, false);
     setParams({ id: `${FIX.deviceId}:${rest0}` });
