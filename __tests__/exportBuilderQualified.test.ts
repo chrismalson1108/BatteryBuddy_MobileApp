@@ -12,17 +12,19 @@ import { CFlag, Chemistry } from '../src/device/contract';
 import {
   ANNOTATION_COLUMNS, EXPORT_FORMAT_VERSION, buildExport, type ExportInput,
 } from '../src/domain/exportBuilder';
-import { FIGURE_SUFFIXES, companionHead } from '../src/domain/exportFigures';
+import { FIGURE_SUFFIXES, companionHead, figureCells } from '../src/domain/exportFigures';
+import { emptyPhoneCount, initialSocState, type PhoneCount, type SocState } from '../src/domain/socEstimation';
+import { GAP_UNCHECKED_REASON } from '../src/domain/socCharge';
 import { DEFAULT_SELECTION, type ExportSelection } from '../src/domain/exportSelection';
 import {
   DQ_POLICY, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, annotationId, knownAnnotationRow, knownContinuationRow,
   type DqAnnotation, type DqKind,
 } from '../src/domain/dataQuality';
-import { CAPS, TIER_ORDER } from '../src/domain/qualifier';
+import { CAPS, TIER_ORDER, qualify } from '../src/domain/qualifier';
 import { PROVENANCE_IDS } from '../src/domain/provenance';
 import { currentOffsetBandA } from '../src/domain/bands';
 import { encodeAnchorByte } from '../src/domain/rawState';
-import { PROJECTION_SHOW_FORMULA_ON } from '../src/domain/ocvProjection';
+import { PROJECTION_REFUSAL_TEXT, PROJECTION_SHOW_FORMULA_ON } from '../src/domain/ocvProjection';
 import { buildCrankCsv, rIntExclusions } from '../src/lib/export';
 import { loadFixture } from '../test-support/backtest/load';
 import type { Fixture } from '../test-support/backtest/types';
@@ -365,6 +367,176 @@ describe('B4.5 synthetic: samples, rollups and estimator rows carry the faults a
   });
 });
 
+/* ------------------------------------------------------------------ B4.5 review fixes (synthetic) */
+
+describe('B4.5 review: charge_now.csv applies the guards the home card applies (SYNTHETIC unit cases)', () => {
+  /** A phone count anchored on a reading at T0 + 100 (the default input's stored 12-hour reading). */
+  const count = (over: Partial<PhoneCount> = {}): PhoneCount => ({
+    ...emptyPhoneCount(), soc: 0.82, anchored: true, anchorKind: 'rested12h', anchorEpochS: T0 + 100, anchorParkedS: 43200,
+    anchorTempC: 25, anchorTempValid: true, anchorVoltsCalibrated: false, anchorVolts: 12.55, anchorSoc: 0.82,
+    sinceAnchorS: 600, countedS: 600, validS: 600, tMinC: 25, tMaxC: 25, ...over,
+  });
+  const state = (c: PhoneCount): SocState => ({ ...initialSocState(0.82, 0.5, true), tempValid: true, count: c });
+  const charge = (c: PhoneCount, over: Partial<ExportInput> = {}, unverifiedFromS: number | null = null) => table(buildExport(sel(['estimator']), input({
+    socState: { dev1: { state: state(c), savedAtS: T0 + 700, unverifiedFromS } }, ...over,
+  })), 'charge_now.csv');
+
+  it('a valid rested12h count is published with its qualifier, and the row carries dq_flags (0 here)', () => {
+    const t = charge(count());
+    expect(t.col(0, 'count_soc_pct')).not.toBe('');
+    expect(t.col(0, 'count_soc_pct_tier')).not.toBe('withheld');
+    expect([t.col(0, 'dq_flags'), t.col(0, 'gap_unverified_from_iso')]).toEqual(['0', '']);
+    checkCompanions(t, 'charge_now.csv');
+  });
+
+  it('C5: a count whose gap has not been checked is WITHHELD (GAP_UNCHECKED_REASON), not published', () => {
+    const t = charge(count(), {}, T0 + 400);
+    expect([t.col(0, 'count_soc_pct'), t.col(0, 'count_soc_pct_tier')]).toEqual(['', 'withheld']);
+    expect(t.col(0, 'count_soc_pct_reason')).toBe(GAP_UNCHECKED_REASON);
+    expect(t.col(0, 'gap_unverified_from_iso')).toBe(new Date((T0 + 400) * 1000).toISOString());
+    checkCompanions(t, 'charge_now.csv');
+  });
+
+  it('a seed12h count anchored inside a TEMP_FROZEN window is WITHHELD (fleetCharge re-judges it on every read)', () => {
+    const fz = ann({ kind: 'TEMP_FROZEN', from_s: T0, to_s: T0 + 1000 });
+    const t = charge(count({ anchorKind: 'seed12h', anchorTempC: 19.625, tMinC: 19.625, tMaxC: 19.625 }), { annotations: { dev1: [fz] } });
+    expect([t.col(0, 'count_soc_pct'), t.col(0, 'count_soc_pct_tier')]).toEqual(['', 'withheld']);
+    expect(t.col(0, 'count_soc_pct_reason')).toMatch(/no measured temperature/);
+    expect(t.col(0, 'count_soc_pct_caps').split(';')).toContain('temperature-invalid');
+    // The window the count integrated over carries the freeze's bit.
+    expect(Number(t.col(0, 'dq_flags')) & DQ_POLICY.TEMP_FROZEN.bit!).toBe(DQ_POLICY.TEMP_FROZEN.bit);
+    checkCompanions(t, 'charge_now.csv');
+  });
+
+  it('...and the same seed count outside any freeze is published (the re-judgement is what withheld it)', () => {
+    const t = charge(count({ anchorKind: 'seed12h' }));
+    expect(t.col(0, 'count_soc_pct')).not.toBe('');
+  });
+
+  it('a seed12h count whose temperature was marked invalid when it was saved stays withheld', () => {
+    const t = charge(count({ anchorKind: 'seed12h', anchorTempValid: false }));
+    expect(t.col(0, 'count_soc_pct')).toBe('');
+  });
+});
+
+describe('B4.5 review: the SOC gate\'s log anchors are judged on the whole log (SYNTHETIC unit case)', () => {
+  // A 13.5 h park ending in a crank whose own v_rest is below the 70 % gate (12.25 V at 25-30 °C). The park's
+  // settled reading (12.70 V) would lift the gate - IF its temperature is a measurement. From 1.5 h before the
+  // crank the logged temperature sits at exactly 30.00 °C. In the 26 h before the crank that run is 1.5 h with
+  // no engine (not frozen); with the drive AFTER the crank it is 2.5 h with an hour of engine: frozen
+  // (frozenTemp FROZEN_RUN_MIN_S, FROZEN_ENGINE_MIN_S). No annotation says so (a phone whose detectors have
+  // not run). The app (markFrozenAnchors) judges the anchor on both sides and refuses the crank.
+  const C = T0 + 20 * 3600;
+  function logRows(frozenAfter: boolean): any[] {
+    const rows: any[] = [];
+    for (let t = C - 14.5 * 3600; t <= C + 3600; t += 60) {
+      const driving = t < C - 14 * 3600 || t > C;
+      const inRun = t >= C - 1.5 * 3600;
+      // Before the run the temperature wanders by a step each minute; after the crank it keeps the run's
+      // value (frozen) or wanders again (a working sensor).
+      const temp = inRun && (t <= C || frozenAfter) ? 30 : 28 + ((t / 60) % 2) * 0.1;
+      rows.push({ epoch_s: t, volts: driving ? 14.2 : 12.7, amps: driving ? 20 : -0.03, temp_c: temp, soc: null });
+    }
+    return rows;
+  }
+  const build = (frozenAfter: boolean) => table(buildExport(sel(['cranks']), input({
+    cranks: { dev1: [crank({ epochS: C, vRest: 12.25, tempC: 30.5 })] }, ocv: { dev1: [] },
+    samples: { dev1: logRows(frozenAfter) }, rollups: { dev1: [] },
+  })), 'cranks/car.csv');
+
+  it('control: with a working sensor after the crank, the park\'s reading lifts the gate and the crank is admitted', () => {
+    const t = build(false);
+    expect(t.col(0, 'refusal_reason')).toBe('');
+    expect(t.col(0, 'cca_from_r_cdr')).not.toBe('');
+  });
+
+  it('a freeze visible only with the rows after the crank: the anchor is not a measurement, the crank stays below-soc-gate', () => {
+    const t = build(true);
+    expect(t.col(0, 'refusal_reason')).toBe('below-soc-gate');
+    expect([t.col(0, 'r_int_at25_cdr_ohm'), t.col(0, 'cca_from_r_cdr')]).toEqual(['', '']);
+  });
+});
+
+describe('B4.5 review: the SOC gate\'s stored anchors start at attributionStart, as fleetHealth\'s do (SYNTHETIC)', () => {
+  it('a rested reading taken before the previous battery came out does not lift the new battery\'s gate', () => {
+    const old = { id: 'b0', vehicle_id: 'v1', chemistry: 0, rated_cca: 640, rated_ah: 50, group_size: null, brand: null,
+      installed_at: T0 - 86400 * 60, removed_at: T0 - 3 * 3600, baseline_resistance: null };
+    const cur = { id: 'b1', vehicle_id: 'v1', chemistry: 0, rated_cca: 640, rated_ah: 50, group_size: null, brand: null,
+      installed_at: null, removed_at: null, baseline_resistance: null };
+    const reading = { epoch_s: T0 - 5 * 3600, volts: 12.7, temp_c: 25, soc: 0.95, rested_s: 43200 };
+    const one = (batteries: any[]) => table(buildExport(sel(['cranks']), input({
+      batteries, cranks: { dev1: [crank({ vRest: 12.25, tempC: 25 })] }, ocv: { dev1: [reading] },
+    })), 'cranks/car.csv');
+    // Control: the same reading on a vehicle's only battery is its anchor, and the crank is admitted.
+    expect(one([{ ...cur, installed_at: null }]).col(0, 'refusal_reason')).toBe('');
+    expect(one([old, cur]).col(0, 'refusal_reason')).toBe('below-soc-gate');
+  });
+});
+
+describe('B4.5 review: the new figure files carry dq_flags (SYNTHETIC)', () => {
+  it('soc_band: dq_flags at the read', () => {
+    const es = buildExport(ALL, input({ annotations: { dev1: [ann({ kind: 'GROUND_TEST', from_s: T0 + 250, to_s: T0 + 350 })] } }));
+    const t = table(es, 'soc_band/car.csv');
+    expect(t.head).toContain('dq_flags');
+    expect(Number(t.col(0, 'dq_flags')) & 256).toBe(256);
+  });
+
+  it('eol: dq_flags covers the span of the battery\'s cranks', () => {
+    const cs = [crank({ seq: 1, epochS: T0 }), crank({ seq: 2, epochS: T0 + 86400 })];
+    const ic = ann({ kind: 'INSTALL_CHANGE', from_s: T0 - 10, to_s: T0 + 10 });
+    const es = buildExport(sel(['cranks']), input({ cranks: { dev1: cs }, annotations: { dev1: [ic] } }));
+    const bit = DQ_POLICY.INSTALL_CHANGE.bit!;
+    const eol = table(es, 'eol/car.csv');
+    expect(Number(eol.col(0, 'dq_flags')) & bit).toBe(bit);
+    checkCompanions(eol, 'eol');
+  });
+
+  it('health rows exist for admitted cranks and the window union carries a flag from an earlier crank', () => {
+    const cs = [crank({ seq: 1, epochS: T0 }), crank({ seq: 2, epochS: T0 + 86400 })];
+    // A boundary-only kind on the first crank: flagged, not refused (EARLY_FW_ERA excludes nothing).
+    const era = ann({ kind: 'EARLY_FW_ERA', from_s: T0 - 10, to_s: T0 + 10 });
+    const es = buildExport(sel(['cranks']), input({ cranks: { dev1: cs }, annotations: { dev1: [era] } }));
+    const h = table(es, 'health/car.csv');
+    const bit = DQ_POLICY.EARLY_FW_ERA.bit!;
+    const second = h.rows.findIndex((r) => r[h.head.indexOf('crank_seq')] === '2');
+    expect(second).toBeGreaterThanOrEqual(0);
+    expect(Number(h.col(second, 'dq_flags')) & bit).toBe(0);
+    expect(Number(h.col(second, 'window_dq_flags')) & bit).toBe(bit);
+    checkCompanions(h, 'health');
+  });
+});
+
+describe('B4.5 review: an OCV reading under an \'ocv\' exclusion quotes no percentage (plan 4.2, SYNTHETIC)', () => {
+  it('CLOCK_UNRELIABLE over a 12-hour board reading: implied_soc_pct withheld with the kind, the stored soc kept raw', () => {
+    const t = table(buildExport(sel(['ocv']), input({
+      annotations: { dev1: [ann({ kind: 'CLOCK_UNRELIABLE', from_s: T0, to_s: T0 + 1000 })] },
+    })), 'ocv/car.csv');
+    expect([t.col(0, 'implied_soc_pct'), t.col(0, 'implied_soc_pct_tier')]).toEqual(['', 'withheld']);
+    expect(t.col(0, 'implied_soc_pct_reason')).toMatch(/excluded for OCV \(CLOCK_UNRELIABLE\)/);
+    expect([t.col(0, 'soc_band_pts_lo'), t.col(0, 'soc_band_pts_hi')]).toEqual(['', '']);
+    expect(t.col(0, 'soc_device_pct')).toBe('80.0');
+    checkCompanions(t, 'ocv');
+  });
+
+  it('a GROUND_TEST window (current only) does not withhold it', () => {
+    const t = table(buildExport(sel(['ocv']), input({
+      annotations: { dev1: [ann({ kind: 'GROUND_TEST', from_s: T0, to_s: T0 + 1000 })] },
+    })), 'ocv/car.csv');
+    expect(t.col(0, 'implied_soc_pct')).not.toBe('');
+  });
+});
+
+describe('B4.5 review: a withheld figure with no number says the method\'s own refusal, not "no value"', () => {
+  it('figureCells: qualify\'s generic reason yields to the caller\'s; a real qualifier reason is kept', () => {
+    const none = { ...qualify('charge_pct', null, [], []) };
+    expect(none.reason).toBe('no value');
+    expect(figureCells(none, String, 'not-slowing').companions[5]).toBe('not-slowing');
+    expect(figureCells(none, String).companions[5]).toBe('no value');
+    const wide = { ...none, reason: 'wider than the Rough bar' };
+    expect(figureCells(wide, String, 'not-slowing').companions[5]).toBe('wider than the Rough bar');
+  });
+});
+
 describe('B4.5 synthetic: annotations.csv and qualifiers/README.txt', () => {
   const anns = [
     ann({ kind: 'CLOCK_SHIFTED', from_s: T0, to_s: T0 + 50, params: { offset_s: 261 }, note: 'a "quoted", comma note' }),
@@ -664,7 +836,9 @@ describe('B4.5 real data, 733a (IN-SAMPLE REGRESSION PINS on the committed fixtu
 
 describe('B4.5 real data, 733a: the OCV scoreboard and the projection on two days of log (IN-SAMPLE REGRESSION PINS)', () => {
   const fx = loadFixture('441d644f733a_20260929_20261020');
-  // Board 10-12 00:00Z to 10-14 00:00Z: the #61-65 rest of 10-12 / 10-13 and its 12-hour truth, before any fault window.
+  // Board clock 2026-10-15T00:00Z to 10-17T00:00Z ([1792022400, 1792195200]): the rests it scores start
+  // 10-15 00:00, 10-16 15:57 and 10-16 23:18, before the 10-18 fault windows. (B4.5 review: the comment used to name
+  // 10-12..10-14, which is not this window; the assertions are structural and unchanged.)
   const es = buildExport(sel(['estimator']), fixtureInput(fx, { sampleWindow: [1792022400, 1792195200] }));
   const m = table(es, 'ocv_methods/car.csv');
 
@@ -694,8 +868,12 @@ describe('B4.5 real data, 733a: the OCV scoreboard and the projection on two day
         expect(m.col(i, 'cdr_formula_status')).toBe(`not used: ${ref}`);
         expect(m.col(i, 'cdr_refusal_text').length).toBeGreaterThan(10);
         expect(m.col(i, 'value_v')).toBe('');
+        // B4.5 review: the reason is the refusal, not qualify's generic 'no value'.
+        expect(m.col(i, 'value_v_reason')).toBe(m.col(i, 'cdr_refusal_text'));
       }
     });
+    expect(m.rows.some((_, i) => m.col(i, 'cdr_refusal') !== '')).toBe(true);
+    expect(m.all('value_v_reason')).not.toContain('no value');
   });
 
   it('ocv_projection: every rest scored; a refused rest has no projected value, and a formula value appears only after refusals 7-8 (C19)', () => {
@@ -704,6 +882,8 @@ describe('B4.5 real data, 733a: the OCV scoreboard and the projection on two day
     p.rows.forEach((_, i) => {
       const ref = p.col(i, 'refusal');
       if (ref) expect(p.col(i, 'projected_12h_v')).toBe('');
+      // B4.5 review: a refused rest's reason is its refusal text, never 'no value'.
+      if (ref) expect(p.col(i, 'projected_12h_v_reason')).toBe(PROJECTION_REFUSAL_TEXT[ref as keyof typeof PROJECTION_REFUSAL_TEXT]);
       if (p.col(i, 'formula_not_used_v') !== '') expect(PROJECTION_SHOW_FORMULA_ON).toContain(ref);
       if (ref === 'slope-not-falling') expect(p.col(i, 'formula_not_used_v')).toBe('');
     });

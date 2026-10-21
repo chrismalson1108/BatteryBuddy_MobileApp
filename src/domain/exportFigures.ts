@@ -23,6 +23,9 @@ import { qualify, type Cap, type DomainContext, type Qualified, type Term } from
 /** The companion suffixes, in column order. */
 export const FIGURE_SUFFIXES = ['_tier', '_lo', '_hi', '_terms', '_caps', '_reason'] as const;
 
+/** qualify()'s reason for a figure it was handed no number for (qualifier.ts). */
+const NO_VALUE_REASON = 'no value';
+
 /** The companion column names of a figure column (the figure column itself is not included). */
 export function companionHead(col: string): string[] {
   return FIGURE_SUFFIXES.map((s) => `${col}${s}`);
@@ -37,6 +40,11 @@ export function termIds(q: Pick<Qualified, 'terms' | 'constituents'>): string[] 
  * The figure cell and its six companions. `q` null means the figure was not
  * computed at all (a refused crank, a reading with no value): tier
  * 'withheld', blank value and band, and `why` as the reason.
+ *
+ * A withheld `q` whose only reason is qualify()'s generic 'no value' (it was
+ * handed no number) takes `why` instead when the caller has one: the method's
+ * own refusal says why there was no number (B4.5 review: a refused CDR row
+ * read 'no value' where it should say 'not-slowing').
  */
 export function figureCells(
   q: Qualified | null, fmt: (x: number) => string, why = '',
@@ -47,7 +55,7 @@ export function figureCells(
   return {
     value: shown ? fmt(q.value as number) : '',
     companions: [q.tier, edge(q.lo), edge(q.hi), termIds(q).join(';'), q.caps.join(';'),
-      q.reason || (shown ? '' : why)],
+      !shown && why && (!q.reason || q.reason === NO_VALUE_REASON) ? why : (q.reason || (shown ? '' : why))],
   };
 }
 

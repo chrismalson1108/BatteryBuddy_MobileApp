@@ -463,11 +463,14 @@ export async function gatherExportInput(
       }
       waveforms[d.device_id] = list;
     }
-    if (has(sel, 'ocv')) {
+    // B4.5 review: read for the cranks too. The SOC gate's stored anchors come from these readings, so
+    // grading a crank without them could only differ from fleetHealth (which reads them) - the builder
+    // writes ocv/*.csv only when 'ocv' is selected.
+    if (has(sel, 'ocv') || has(sel, 'cranks')) {
       // listOcv is NEWEST first and the builder sorts; a full read means the
       // oldest rows may be missing, which only the README can say.
       ocv[d.device_id] = await DB.listOcv(d.device_id, 0, OCV_LIMIT);
-      if (ocv[d.device_id].length >= OCV_LIMIT) {
+      if (has(sel, 'ocv') && ocv[d.device_id].length >= OCV_LIMIT) {
         truncated.push({ kind: 'ocv', device_id: d.device_id, limit: OCV_LIMIT });
       }
     }
@@ -488,7 +491,9 @@ export async function gatherExportInput(
       linkEvents[d.device_id] = await DB.listLinkEvents(d.device_id, 0, NO_UPPER_BOUND);
     }
     if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
-    if (has(sel, 'estimator')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
+    // B4.5 review: for the cranks too - the capture revision of a crank that does not carry its own is
+    // read off the firmware timeline these reads give (TEM-8). Written only when 'estimator' is selected.
+    if (has(sel, 'estimator') || has(sel, 'cranks')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
     // The range filter is applied in the builder, so the read is unbounded and
     // one code path decides what "in range" means for every kind.
     if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);
@@ -499,7 +504,9 @@ export async function gatherExportInput(
     if (has(sel, 'estimator')) {
       try {
         const p = await loadPersistedSocState(d.device_id);
-        if (p.state) socState[d.device_id] = { state: p.state, savedAtS: p.savedAtS };
+        // unverifiedFromS travels too (C5): decodeCount never restores the unchecked gap, and without it
+        // the builder could not withhold a count the home card withholds (B4.5 review).
+        if (p.state) socState[d.device_id] = { state: p.state, savedAtS: p.savedAtS, unverifiedFromS: p.unverifiedFromS };
       } catch { /* no persisted count: charge_now.csv leaves the device out */ }
     }
     // The rollups too when cranks are exported: the rest class falls back to them once the raw log is pruned.

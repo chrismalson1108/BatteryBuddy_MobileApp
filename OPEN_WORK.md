@@ -257,7 +257,21 @@ the gauge and the methods panel show.
   `ocv_methods/*.csv`, `ocv_12h_v_at_25c` and `error_mv` now hold the
   PUBLISHED value (blank when the qualifier withholds it); a sheet that scored
   every method from `ocv_12h_v_at_25c` should read `method_answer_v` /
-  `method_error_mv`. Every new column is appended; no column moved.
+  `method_error_mv`. ⚠️ Those two are NOT published figures: they hold the
+  method's answer whether or not the qualifier would publish it, for scoring
+  only (the name was kept so a scoring sheet has one column to read; the README
+  says so). Every new column is appended; no column moved. Review round 1 added
+  `dq_flags` to soc_band, eol and charge_now (plus `window_dq_flags` on health
+  and `gap_unverified_from_iso` on charge_now), and an OCV reading under an
+  'ocv' exclusion (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED,
+  BOOT_BURST, BENCH) now exports no implied_soc_pct.
+- **Orchestrator / B3.1 (not B4.5's files): the OCV screens ignore the 'ocv'
+  exclusion too.** The export now withholds `implied_soc_pct` under any live
+  annotation excluding 'ocv' (plan 4.2). No app path calls
+  `excludedAt(..., 'ocv')`, so restReadings and the OCV screens can still quote
+  a percentage for a reading inside MULTISTREAM_WINDOW / CLOCK_UNRELIABLE (on
+  7402, the 2026-09-27T20:45:51 board-65 row is withheld there only by its
+  width). Latent on today's data.
 - **Not done, optional (B4.6's note):** the link-events CSV still has no
   `settime` rows (`listLinkEvents` filters them, and the link file's header is
   pinned by `crashReportRecord.test.ts`).

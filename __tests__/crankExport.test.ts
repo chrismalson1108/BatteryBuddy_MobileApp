@@ -117,6 +117,10 @@ jest.mock('expo-file-system', () => ({
                 write(b: any) { mockWritten.push(typeof b === 'string' ? b : `<${b.length} bytes>`); } },
 }));
 jest.mock('expo-sharing', () => ({ isAvailableAsync: async () => false, shareAsync: async () => {} }));
+// B4.5 review: the persisted count is read through socPersist; mocked so a test can hand back an unchecked gap.
+jest.mock('../src/state/socPersist', () => ({
+  loadPersistedSocState: jest.fn(async () => ({ state: null, savedAtS: null, unverifiedFromS: null })),
+}));
 
 /* eslint-disable @typescript-eslint/no-var-requires */
 const DBM = require('../src/db') as Record<string, jest.Mock>;
@@ -199,6 +203,34 @@ describe('gatherExportInput reads what the selection depends on (W2-073, W2-074)
     expect(DBM.listSamples).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
     const names = buildExport(s, d).map((e: any) => e.name);
     expect(names.some((n: string) => n.startsWith('samples/'))).toBe(false);
+  });
+});
+
+describe('gatherExportInput: what the crank grading and charge_now.csv need (B4.5 review)', () => {
+  test('cranks read the stored OCV readings (the SOC gate\'s anchors) and the estimator reads (the firmware timeline), written only when selected', async () => {
+    seedRepo();
+    const s = sel(['vehicles', 'cranks']);
+    const d = await gatherExportInput(s, 'test');
+    expect(DBM.listOcv).toHaveBeenCalledWith(DEV.device_id, 0, 5000);
+    expect(DBM.listEstimatorState).toHaveBeenCalledWith(DEV.device_id, 0);
+    const names = buildExport(s, d).map((e: any) => e.name);
+    expect(names.some((n: string) => n.startsWith('ocv/') || n.startsWith('estimator/'))).toBe(false);
+  });
+
+  test('a full OCV read for the cranks alone is not reported as an ocv truncation (no ocv file is written)', async () => {
+    seedRepo({ listOcv: async () => Array.from({ length: 5000 }, (_, i) => (
+      { device_id: DEV.device_id, epoch_s: 1_790_000_000 - i, volts: 12.5, temp_c: 20, soc: 0.7, rested_s: 7200, soc_method: null })) });
+    const d = await gatherExportInput(sel(['cranks']), 'test');
+    expect(d.truncated ?? []).toEqual([]);
+  });
+
+  test('the persisted count arrives with its unchecked gap (C5), so the builder can withhold it', async () => {
+    seedRepo();
+    const { loadPersistedSocState } = require('../src/state/socPersist');
+    const state = { soc: 0.8, confidence: 0.5, restedSeconds: 0, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
+    loadPersistedSocState.mockResolvedValueOnce({ state, savedAtS: 1_790_000_700, unverifiedFromS: 1_790_000_400 });
+    const d = await gatherExportInput(sel(['estimator']), 'test');
+    expect(d.socState[DEV.device_id]).toEqual({ state, savedAtS: 1_790_000_700, unverifiedFromS: 1_790_000_400 });
   });
 });
 

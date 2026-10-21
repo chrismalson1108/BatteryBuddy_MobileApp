@@ -195,8 +195,12 @@ export interface ExportInput {
    * stored readings and the log, as fleetHealth builds them.
    */
   crankAnchors?: Record<string, RestedAnchor[]>;
-  /** The phone's persisted count per device (socPersist.loadPersistedSocState), for charge_now.csv. */
-  socState?: Record<string, { state: SocState | null; savedAtS: number | null }>;
+  /**
+   * The phone's persisted count per device (socPersist.loadPersistedSocState), for charge_now.csv.
+   * `unverifiedFromS` is the start of a gap nobody has checked yet for this anchor (C5): a count that
+   * rests on one is withheld, exactly as phoneCountQualified withholds it on the home card.
+   */
+  socState?: Record<string, { state: SocState | null; savedAtS: number | null; unverifiedFromS?: number | null }>;
 }
 
 // ⚠️ CR AS WELL AS LF. A label pasted from a notes app can carry a bare CR,
@@ -490,6 +494,22 @@ function deviceCtx(d: ExportInput, dv: ExportInput['devices'][number]): DeviceCt
   };
 }
 
+/**
+ * The instant from which a crank (and a stored reading) can belong to battery `b`: DB.attributionStart's
+ * rule on the batteries in the export - the latest removed_at of the vehicle's OTHER batteries, null for
+ * a vehicle's first battery. fleetHealth starts the SOC gate's stored anchors here (B4.5 review: the
+ * export used installed_at, a user-picked day that can be null on a second battery).
+ */
+function attributionStartOf(d: ExportInput, b: Battery | null): number | null {
+  if (!b) return null;
+  let t: number | null = null;
+  for (const o of d.batteries) {
+    if (o.id === b.id || o.vehicle_id !== b.vehicle_id || !fin(o.removed_at)) continue;
+    if (t == null || o.removed_at > t) t = o.removed_at;
+  }
+  return t;
+}
+
 /** What the export knows about one crank after grading it as fleetHealth does. */
 interface CrankGrade {
   c: Crank;
@@ -562,7 +582,7 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
     const k = keyOf(b);
     if (!anchors.has(k)) {
       const given = d.crankAnchors?.[dev];
-      anchors.set(k, given ? [...given] : qualifiedRestedAnchors(ocvRows, b?.installed_at ?? null)
+      anchors.set(k, given ? [...given] : qualifiedRestedAnchors(ocvRows, attributionStartOf(d, b))
         .map((a) => ({ ...a, tempValid: a.tempC != null && ctx.tempValidAt(a.epochS, a.tempC) })));
     }
     return anchors.get(k)!;
@@ -583,8 +603,13 @@ function gradeCranks(d: ExportInput, ctx: DeviceCtx, cranks: readonly Crank[]): 
         log: slice, board: [], stored: [], reads: [], tempInvalidAt: (e) => excludedAt(live, dev, e, 'temperature'),
       }), c.epochS);
       if (r) {
+        // ⚠️ JUDGED ON THE WHOLE LOG, NOT ONLY THE 26 h SLICE (B4.5 review). The app's anchors go through
+        // markFrozenAnchors, which judges the temperature on the log either side of the reading - rows
+        // AFTER the crank included - and the annotations. The slice alone could call a reading inside an
+        // unannotated freeze a measurement, convert it, lift the 70 % gate and admit a crank the app
+        // refuses as below-soc-gate. ctx.tempValidAt applies the whole log's frozen runs and the annotations.
         found.push({ b, a: {
-          epochS: r.atS, volts: r.volts, tempValid: r.tempC != null,
+          epochS: r.atS, volts: r.volts, tempValid: r.tempC != null && ctx.tempValidAt(r.atS, r.tempC),
           ...(r.tempC != null ? { tempC: r.tempC } : {}), ...(r.restedS != null ? { restedS: r.restedS, clockS: r.restedS } : {}),
         } });
       }
@@ -984,11 +1009,21 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       const byBattery = new Map<string, CrankGrade[]>();
       for (const g of grades) if (g.battery) byBattery.set(g.battery.id, [...(byBattery.get(g.battery.id) ?? []), g]);
       const hl = [row('battery_id', 'crank_seq', 'epoch_iso', 'health_pct', 'band', 'headline_set', 'basis',
-        'cranks_usable', 'segment', 'r25_median_ohm', 'as_of_iso', 'caption', ...companionHead('health_pct'))];
+        'cranks_usable', 'segment', 'r25_median_ohm', 'as_of_iso', 'caption', ...companionHead('health_pct'),
+        // B4.5 review: the dq bits of the entering crank, and the union over every crank of the headline
+        // window the figure was computed from (a window that holds a ground-test crank says so).
+        'dq_flags', 'window_dq_flags')];
       const el = [row('battery_id', 'status', 'reason', 'eol_months', 'slope_pct_per_yr', 'se_pct_per_yr', 't',
-        'n_days', 'span_days', 'segment', 'at_threshold_now', ...companionHead('eol_months'))];
+        'n_days', 'span_days', 'segment', 'at_threshold_now', ...companionHead('eol_months'),
+        // B4.5 review: every live annotation overlapping the span of the battery's cranks the trend reads.
+        'dq_flags')];
+      const gradeOfMarked = new Map(grades.map((g) => [g.marked, g]));
       let nh = 0;
       let ne = 0;
+      const spanFlags = (cs: readonly GradedCrank[]): number | '' => {
+        const es = cs.map((c) => c.epochS).filter(fin);
+        return es.length ? flagsOverlap(ctxOf(dv).live, Math.min(...es), Math.max(...es)) : '';
+      };
       for (const [bid, gs] of byBattery) {
         const b = gs[0].battery!;
         const desc = gs.map((g) => g.marked).sort((a, z) => ((z.epochS ?? 0) - (a.epochS ?? 0)) || (z.seq - a.seq));
@@ -1006,11 +1041,14 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         for (const g of entering) {
           const t = g.c.epochS!;
           const upTo = desc.filter((c) => fin(c.epochS) && c.epochS <= t);
-          const s = computeSoh({ ...base, cranks: headlineWindow(upTo, t), legacyCranks: upTo.slice(0, HEADLINE_CRANK_WINDOW), now: t });
+          const win = headlineWindow(upTo, t);
+          const s = computeSoh({ ...base, cranks: win, legacyCranks: upTo.slice(0, HEADLINE_CRANK_WINDOW), now: t });
           const h = fig(s.q, pctFig, healthWhy(s));
           collect(idsUsed, s.q);
+          const winFlags = win.reduce((f, c) => f | (gradeOfMarked.get(c)?.dqFlags ?? dqFlagsFor(ctxOf(dv).live, dv.device_id, c.epochS ?? NaN)), 0);
           hl.push(row(bid, g.c.seq, iso(t), h.value, s.band, s.headlineSet ?? '', s.basis, s.cranksUsable, s.segment ?? '',
-            s.resistance != null ? ohm7(s.resistance) : '', iso(s.asOfEpochS), s.caption ?? '', ...h.companions));
+            s.resistance != null ? ohm7(s.resistance) : '', iso(s.asOfEpochS), s.caption ?? '', ...h.companions,
+            g.dqFlags, winFlags));
           nh++;
         }
         const nowS = Math.floor(d.generatedAt.getTime() / 1000);
@@ -1023,7 +1061,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         collect(idsUsed, eq);
         el.push(row(bid, w.status, w.reason, e.value, w.slopePctPerYr?.toFixed(2) ?? '', w.sePctPerYr?.toFixed(2) ?? '',
           w.t?.toFixed(2) ?? '', w.nDays, w.spanDays.toFixed(1), w.segment ?? '', w.status === 'published' ? bit01(w.atThresholdNow) : '',
-          ...e.companions));
+          ...e.companions, spanFlags(desc)));
         ne++;
       }
       if (nh) add(`health/${nameFor(dv.device_id)}.csv`, hl.join('\n'), nh);
@@ -1103,18 +1141,25 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           voltsCalibrated: voltsCalibratedAt(ctx.chargeCalAt(r.epoch_s), r.epoch_s), chemistry: chem, isEma: false,
           domain: domainOf({ tempC: tValid ? r.temp_c : null, cca: b?.rated_cca, ah: b?.rated_ah, chem, device: dv.device_id }),
         });
-        const s = fig(qr.socQ, pctFig, qr.socQ.reason);
-        collect(idsUsed, qr.socQ);
+        // ⚠️ A READING THE DATA-QUALITY LAYER EXCLUDES FOR 'ocv' QUOTES NO PERCENTAGE (plan 4.2, B4.5
+        // review): MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED, BOOT_BURST and BENCH exclude the
+        // OCV purpose, and none of the first two touches the temperature test above.
+        const ocvKinds = coveringAnnotations(ctx.live, dv.device_id, r.epoch_s, r.epoch_s, 'ocv').map((a) => a.kind);
+        const socQ = ocvKinds.length
+          ? withheldCharge(`the reading lies in a window excluded for OCV (${[...new Set(ocvKinds)].join(';')})`, qr.socQ.caps)
+          : qr.socQ;
+        const s = fig(socQ, pctFig, socQ.reason);
+        collect(idsUsed, socQ);
         const vq = qr.voltsQ;
         const vUnc = vq.value != null && vq.lo != null && vq.hi != null ? Math.max(vq.value - vq.lo, vq.hi - vq.value) * 1000 : null;
         const tc = tempcoTerm(tValid ? r.temp_c : null, qr.clockS == null ? null : qr.clockS / 3600).terms[0];
-        const shown = s.value !== '' && qr.socQ.value != null && qr.socQ.lo != null && qr.socQ.hi != null;
+        const shown = s.value !== '' && socQ.value != null && socQ.lo != null && socQ.hi != null;
         lines.push(row(iso(r.epoch_s), r.volts, r.temp_c, r.rested_s, pct(r.soc),
                        r.soc_method ?? 'legacy-table',
                        dqFlagsFor(ctx.live, dv.device_id, r.epoch_s), source, tValid ? 1 : 0, s.value,
                        vUnc != null ? vUnc.toFixed(1) : '',
                        tc ? (tc.lo * 1000).toFixed(1) : '', tc ? (tc.hi * 1000).toFixed(1) : '',
-                       shown ? (qr.socQ.value! - qr.socQ.lo!).toFixed(1) : '', shown ? (qr.socQ.hi! - qr.socQ.value!).toFixed(1) : '',
+                       shown ? (socQ.value! - socQ.lo!).toFixed(1) : '', shown ? (socQ.hi! - socQ.value!).toFixed(1) : '',
                        ...s.companions));
       }
       add(`ocv/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
@@ -1287,7 +1332,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       for (const k of byHour.values()) for (const t of counts[k].terms) termCols.set(t.id, true);
       const ids = [...termCols.keys()];
       const bl = [row('hour_iso', 'hour_s', 'read_at_iso', 'source', 'soc_pct', 'w_lo_pts', 'w_hi_pts', 'w_pts',
-        ...companionHead('soc_pct'), ...ids.flatMap((id) => [`term_${id}_lo_pts`, `term_${id}_hi_pts`]))];
+        ...companionHead('soc_pct'), 'dq_flags', ...ids.flatMap((id) => [`term_${id}_lo_pts`, `term_${id}_hi_pts`]))];
       for (const [h, k] of [...byHour.entries()].sort((a, b) => a[0] - b[0])) {
         const q = counts[k];
         const f = fig(q, pctFig, q.reason);
@@ -1302,7 +1347,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         };
         bl.push(row(iso(h), h, iso(rows[k].read_at), 'board-count', f.value,
           wl != null ? wl.toFixed(1) : '', wh != null ? wh.toFixed(1) : '', wl != null ? Math.max(wl, wh!).toFixed(1) : '',
-          ...f.companions, ...ids.flatMap((id) => [contrib(id, 'lo'), contrib(id, 'hi')])));
+          ...f.companions, dqFlagsFor(ctx.live, dv.device_id, rows[k].read_at), ...ids.flatMap((id) => [contrib(id, 'lo'), contrib(id, 'hi')])));
       }
       add(`soc_band/${nameFor(dv.device_id)}.csv`, bl.join('\n'), byHour.size);
 
@@ -1368,7 +1413,10 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
             if (e.role === 'truth') continue;
             const truth = truthFor(est, e)?.volts ?? null;
             const q = qualifyOcvRow(e, mins, qctx);
-            const v = fig(q, voltFig, q.reason || (e.refusal ?? ''));
+            // The method's own refusal is the reason when it gave no number (figureCells prefers it over
+            // qualify's generic 'no value'); a CDR row says it as the scoreboard's refusal text.
+            const why = e.cdr?.refusal ? cdrRefusalText(e.cdr.refusal, e.space === 'raw', e.cdr.windows) : (e.refusal ?? '');
+            const v = fig(q, voltFig, why);
             collect(idsUsed, q);
             const published = v.value === '' ? null : e.volts;
             const w = e.cdr;
@@ -1436,24 +1484,46 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
     const withState = devices.filter((dv) => d.socState?.[dv.device_id]);
     if (withState.length) {
       const cl = [row('device_id', 'file_stem', 'saved_at_iso', 'count_anchored', 'count_anchor_kind', 'count_anchor_iso',
-        'count_quiet_s', 'count_since_anchor_s', 'count_gap_s', 'count_refused_s', 'count_soc_pct', ...companionHead('count_soc_pct'))];
+        'count_quiet_s', 'count_since_anchor_s', 'count_gap_s', 'count_refused_s', 'count_soc_pct', ...companionHead('count_soc_pct'),
+        // Appended after the companions (B4.5 review): the dq bits of every live annotation overlapping
+        // [anchor, saved_at] - the window the count integrated over - and the unchecked gap's start.
+        'dq_flags', 'gap_unverified_from_iso')];
       for (const dv of withState) {
-        const { state, savedAtS } = d.socState![dv.device_id];
+        const { state: loaded, savedAtS, unverifiedFromS } = d.socState![dv.device_id];
         const ctx = ctxOf(dv);
+        // ⚠️ THE UNCHECKED GAP TRAVELS WITH THE COUNT (C5, B4.5 review). decodeCount never restores
+        // gapUnverifiedFromS; loadPersistedSocState returns it beside the state. Dropped, a count whose gap
+        // may hold a drive nobody has looked for (a connect that dropped before its first sync - the ~13 s
+        // board resets) was published here while the home card withholds it.
+        const unverified = unverifiedFromS != null && Number.isFinite(unverifiedFromS) && unverifiedFromS > 0 ? unverifiedFromS : null;
+        const state: SocState | null = loaded?.count && unverified != null
+          ? { ...loaded, count: { ...loaded.count, gapUnverifiedFromS: unverified } }
+          : loaded;
         const atS = savedAtS ?? Math.floor(d.generatedAt.getTime() / 1000);
         const b = ctx.batteryAt(atS);
         const chem = b && CHEMS.includes(b.chemistry) ? b.chemistry as Chemistry : null;
+        const c = state?.count;
+        // ⚠️ A SEED COUNT'S READING IS RE-JUDGED HERE, AS fleetCharge RE-JUDGES IT ON EVERY READ (B3.2 review
+        // round 4, B4.5 review): a seed12h count's anchor temperature is judged on the whole log and the
+        // annotations (ctx.tempValidAt). Refused or unjudgeable withholds the figure; the row stays.
+        const seedTempOk = !(c?.anchored && c.anchorKind === 'seed12h') || (
+          c.anchorTempValid !== false && fin(c.anchorEpochS) && fin(c.anchorTempC)
+          && ctx.tempValidAt(c.anchorEpochS, c.anchorTempC));
         const q = chem == null
           ? withheldCharge('no OCV curve for this battery\'s chemistry')
-          : phoneCountQualified(state, {
-            battery: b, cal: ctx.chargeCalAt(atS), chem,
-            domain: domainOf({ tempC: state?.count?.anchorTempC, cca: b?.rated_cca, ah: b?.rated_ah, chem, device: dv.device_id }),
-          });
+          : !seedTempOk
+            ? withheldCharge('the reading the count was anchored on has no measured temperature', ['temperature-invalid'])
+            : phoneCountQualified(state, {
+              battery: b, cal: ctx.chargeCalAt(atS), chem,
+              domain: domainOf({ tempC: state?.count?.anchorTempC, cca: b?.rated_cca, ah: b?.rated_ah, chem, device: dv.device_id }),
+            });
         const f = fig(q, pctFig, q.reason);
         collect(idsUsed, q);
-        const c = state?.count;
+        const dqFrom = c?.anchored && fin(c.anchorEpochS) ? c.anchorEpochS : savedAtS;
+        const dq = fin(dqFrom) && fin(savedAtS) ? flagsOverlap(ctx.live, Math.min(dqFrom, savedAtS), savedAtS) : '';
         cl.push(row(dv.device_id, nameFor(dv.device_id), iso(savedAtS), c ? (c.anchored ? 1 : 0) : '', c?.anchorKind ?? '',
-          iso(c?.anchorEpochS), c?.quietS ?? '', c?.sinceAnchorS ?? '', c?.gapS ?? '', c?.refusedS ?? '', f.value, ...f.companions));
+          iso(c?.anchorEpochS), c?.quietS ?? '', c?.sinceAnchorS ?? '', c?.gapS ?? '', c?.refusedS ?? '', f.value, ...f.companions,
+          dq, iso(unverified)));
       }
       add('charge_now.csv', cl.join('\n'), withState.length);
     }
@@ -1712,7 +1782,15 @@ function readme(
     '  <col>_caps (the conditions that cap the tier) and <col>_reason. A',
     '  WITHHELD figure is BLANK, with its reason - never 0, and never the number',
     '  the qualifier refused. Raw measurements (volts, amps, temp_C, r_int_ohm_RAW,',
-    '  cca_est_device, soc_device_pct) carry no tier: they are the record.',
+    '  cca_est_device, soc_device_pct) carry no tier: they are the record. So does',
+    '  r_app_ohm, the record\'s own dV/dI: (v_rest - v_min) / |i_at_vmin| (i_peak',
+    '  where not reported) at the crank\'s temperature - no normalisation, no rating,',
+    '  blank for a record that is not a discharge or where the',
+    '  resistance itself is excluded (r_int_raw_excluded); refused or not, it is',
+    '  the arithmetic of the row, never a health figure.',
+    '  The *_unadmitted columns (cranks) and method_answer_v / method_error_mv',
+    '  (ocv_methods) carry numbers that are NOT published figures - kept for',
+    '  analysis and scoring only, whatever the qualifier said.',
     '',
     'Refused cranks',
     '  refusal_reason says why a crank\'s derived columns are blank: not-a-start',
@@ -1889,11 +1967,15 @@ function readme(
     '                    reported by that firmware, never 0 or false',
     '  board_count_soc_pct  estimator: the board\'s coulomb count, qualified as the',
     '                    home screen\'s tier 1 would be at that read',
-    '  health/*.csv      the health headline as it stood after each admitted crank',
-    '  eol/*.csv         the wear trend and the months to the condemn line',
+    '  health/*.csv      the health headline as it stood after each admitted crank;',
+    '                    dq_flags is the entering crank\'s, window_dq_flags the',
+    '                    union over every crank of the window it was computed from',
+    '  eol/*.csv         the wear trend and the months to the condemn line;',
+    '                    dq_flags covers the span of the battery\'s cranks',
     '  soc_band/*.csv    the board count\'s band per hour: w_pts is the larger',
     '                    half-width; term_<id>_lo/hi_pts each term\'s contribution',
-    '                    to that side (a sigma term at 2 sigma, as combined)',
+    '                    to that side (a sigma term at 2 sigma, as combined);',
+    '                    dq_flags at the read',
     '  ocv_projection/*.csv  the 6-hour projection of the 12-hour voltage on every',
     '                    rest; formula_not_used_v is a refused row\'s formula value,',
     '                    shown only after refusals 7-8 and NEVER a value',
@@ -1907,7 +1989,10 @@ function readme(
     '                    truth; old_truth_error_mv against the pre-B3.1 truth (the',
     '                    mean of every reading from 12 h on), kept one release.',
     '                    cdr_formula_status: used, or not used and why.',
-    '  charge_now.csv    the phone\'s own coulomb count as last saved, qualified',
+    '  charge_now.csv    the phone\'s own coulomb count as last saved, qualified;',
+    '                    withheld while its gap is unchecked (gap_unverified_from_iso)',
+    '                    or when a 12-hour seed\'s temperature was not a measurement;',
+    '                    dq_flags covers [count_anchor_iso, saved_at_iso]',
     '  empty cell        not recorded, which is not the same as zero.',
   ].filter((l) => l !== '').join('\n') + '\n';
 }
