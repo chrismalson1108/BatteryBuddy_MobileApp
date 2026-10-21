@@ -298,6 +298,85 @@ the gauge and the methods panel show.
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
 
+### E4 hand-offs recorded by B4.2 (UI-SECONDARY), binding on the named package
+
+- **B4.1 (vehicle screen): wire history.ts's new inputs.** The two history
+  charts on `src/app/vehicle/[id].tsx` still call `sohHistory` / `socHistory`
+  with the old arguments, which compile but under-use them:
+  - `sohHistory`: pass the cranks MARKED as fleetHealth marks them
+    (`markCrankContext(dev, markFrozenTemps(dev, cranks), { timeline, deviceCranks })`,
+    with `deviceCranks` = EVERY crank of the device, `DB.listCranks(dev, 100_000)`
+    mapped to `{ seq, epochS }`, exactly as fleetHealth passes it - without it the
+    rest verdict is used but not cached (B4.2 review); `deviceTimeline` is now
+    exported from `state/fleetHealth.ts`), the store's
+    `crankAnchors`, `ratedCca` as stored (no `?? 600`, D16), and
+    `ratedCcaSource`, `groupRange`, `ratedAh`, `deviceId`, `ratingStandard`.
+    Draw each point's precision ribbon (`precisionLo/Hi`) and full ribbon
+    (`lo/hi`), break the line at `breakBefore`, and mark `sohTempGaps(...)`
+    (pass them to `sohHistoryCaption(series, { gaps })`).
+  - `socHistory`: pass `hours: socHistoryHours(rows, rollups, { shuntMicroOhm })`
+    (each row with `tempValid` from `tempInvalidAtFor` and `excluded` from
+    `excludedAt(anns, dev, t, 'charge')`), `countAnchors: socAnchorsFrom({ reads:
+    listEstimatorState, readings: listBoardOcv, firmware, tempInvalidAt,
+    voltsCalibratedAt })` in place of `reanchorsS`, `rebootSpans:
+    rebootSpansFrom(reads)`, `cal: chargeCalFromSnapshots(...)`, `deviceId`,
+    `ratedCca`, `voltsCalibratedAt`, `annotations`. A dot is filled only when
+    `settled` (tier Good or better); a counted point with no `lo` has no band.
+  - The vehicle legend still says a filled dot is "resting 12 h+": it now
+    means tier Good or better (Estimated and Rough are hollow). Change the
+    legend text.
+  - The charge caption's current caveat now comes from `socSeries.caveats`
+    (this board's band at the newest MEASURED temperature in `hours`; the
+    zeroed board's drift caveat whether or not a band is drawn, B3.4
+    acceptance). It is board-specific only once `cal`, `deviceId` and `hours`
+    are passed; until then it is the unknown board's figure at an unknown
+    temperature (the wide side). Without `hours` the hours are counted as
+    "the log summary ... was not read here", not as faults.
+  - Until then the vehicle chart draws NO band (no hours, and the epoch-only
+    re-anchors carry no reading to band from) and its dots are qualified with
+    an uncalibrated voltage - the refusing direction.
+  - `history.ts` keeps `HEADLINE_CRANK_WINDOW` for the D51 legacy set, exactly
+    as fleetHealth passes `legacyCranks`; a deprecated-name scan must exempt it
+    while fleetHealth uses it.
+  - **The temperature verdicts are now required in effect (B4.2 review round
+    2: the defaults failed open).** A `socHistoryHours` row counts as measured
+    only with `tempValid: true`; a count anchor bands only with `tempValid:
+    true` (so `socAnchorsFrom` must get `tempInvalidAt`); `tripBands` with no
+    `tempValidAt` bands every row at the invalid temperature. Passing none
+    compiles and refuses (wider bands, "temperature was not a measurement"
+    hours), so pass the phone's verdicts or the chart shows almost no band.
+  - **B4.4 has merged (b220f53; was "once B4.4 merges", B4.2 review round 4) - B4.1, do this now:** B4.4 adds
+    `legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA` to fleetHealth's
+    `computeSoh` input. `sohHistory` takes its SohInput from the caller, so
+    pass `legacyAssumedRatedCca` to `sohHistory` exactly as fleetHealth passes
+    it, or the vehicle history's legacy (alert-only) path differs from the
+    headline's. B4.4 says the field is the alert input only, so it should not
+    move points or bands.
+  - `socHistory`'s `cal` now takes `tripParkData.offsetCalFrom(...).cal` (the
+    itc and shunt-check effect times) as well as `chargeCalFromSnapshots`, and
+    a `selfCurrentAtS` when one is ever known; each window is banded under the
+    calibration it was counted under (tripCalAt's rule). Pass `zeroed`
+    (devices.zeroed) too: a board it does not call zeroed is banded unzeroed.
+- **Integrator (B4.2 x B4.5): the crank screen's export.** B4.5's hand-off
+  asks `src/app/crank/[id].tsx` to pass `deviceId` as `exportCrank`'s 4th
+  argument; B4.2's base has the 3-parameter `exportCrank`. Whichever of the
+  two merges second adds `deviceId` to that call, or a crank-screen CSV of a
+  GROUND_TEST, RAIL or BOOT_BURST crank carries `r_int_mohm` unflagged.
+  **Done in B4.2 review round 4** (after merging B4.5): the crank screen passes
+  `deviceId`; screensSecondary.smoke.test.tsx pins the 4th argument.
+- **B5.3 / Chris (plan text): the "Rough - still settling" pill is rare.** On
+  733a a 4-10 h reading's charge figure is withheld (settling bound plus the
+  unresolved beyond-12 h term exceed the Rough bar, B3.1), so the pills read
+  "No charge figure - still settling" (8 of 54 rests) far more often than
+  "Rough - still settling" (2). No percentage is printed where the qualifier
+  withholds one; before B4.2 the list and the rest page printed impliedSocPct
+  beside "may read high".
+- **Known, not built (B3.4's "consider"):** the trip screen still bounds a
+  park's closing read by the next derived drive's first engine-off row, not
+  by the board's own park close; on 733a 4 of 72 rests lose or shorten their
+  read at that boundary (B3.4 notes). Taking the board's park close is the
+  refusing-neutral fix and needs the read stream in tripStory.
+
 ### E4 hand-offs recorded by B4.3 (UI-DIAG), binding on the named package
 
 - **Chris (product call, from B3.6): the firmware zero hold has no time
@@ -357,6 +436,16 @@ the gauge and the methods panel show.
   `zeroed` (fmtChargeAh) whatever the trip's window. Use B3.2's
   `calForWindow` / B4.3's `zeroCoversWindow` over the trip's own start, as
   Diagnostics now does.
+  **Already done in B4.2 (recorded at the B4.2 x B4.3 merge):** both trip
+  screens format charge with the drive's own calibration, not today's.
+  `tripBands.tripCalAt(cal, trip.startedAt, devices.zeroed)` wraps
+  `calForWindow`, and the result is `TripBands.calApplied`. `trips.tsx`
+  passes `calApplied.zeroed` to `fmtChargeAh`. `trip/[id].tsx` passes the
+  same flag to Net/Put in/Taken out and the caveat. When no band has been
+  computed yet, both read as unzeroed. A zero counts only if it took effect
+  at or before the drive's start AND the devices row calls the board zeroed.
+  Pinned in tripBands.test.ts ("the calibration a drive was measured under,
+  not today's").
 - **B3.2 owner: two notes from B4.3 review round 3, no B4.3 change.**
   - A synthetic seeded count measured at 25 °C (12-h reading, then 30 min at
     -0.5 A) comes out Rough with cap 'temperature-invalid' and reason "the
@@ -459,7 +548,7 @@ the gauge and the methods panel show.
 
 ### E4 hand-offs recorded by B4.5 (EXPORT), binding on the named package
 
-- **B4.2 (crank screen): pass the crank's device to `exportCrank`.** `src/lib/export.ts`
+- **DONE in B4.2 review round 4. B4.2 (crank screen): pass the crank's device to `exportCrank`.** `src/lib/export.ts`
   `exportCrank(e, pts, vehicleName, deviceId)` now takes the device id as an
   optional 4th argument and reads that device's annotations, so the per-crank
   CSV blanks `# r_int_mohm` (value moved to `# r_int_mohm_excluded` with the
@@ -558,12 +647,21 @@ the gauge and the methods panel show.
   legacy count above 62 % and no shown figure or count range at or under
   62 %). To reverse: delete the ceiling branch in `socLevel`; that makes
   alerts rarer, so it needs D51 reopened.
-- **B4.2 (trip screen): pass the offset band to `tripAlternatorLow`.** It now
+- **DONE in B4.2 review round 5. B4.2 (trip screen): pass the offset band to `tripAlternatorLow`.** It now
   takes `meanChargingOffsetA` (bands.currentOffsetBandA at the drive's
   charging temperature, through the B1.6 gate, with the board's calibration);
   given it, an inconclusive current no longer clears the drive, exactly as
-  alternator_low judges it. Without it, today's point rule (trip/[id].tsx
-  passes nothing yet).
+  alternator_low judges it. Without it, today's point rule.
+  **Done:** `tripBands` returns `chargingOffsetA`, the largest
+  `currentOffsetBandA(tripCalAt(cal, drive start), T).a` over the rows the
+  drive's mean charging current averages (charging run rows the guard did not
+  refuse, finite current), each T through the phone's `tempValidAt` verdict
+  (invalid temperature: the invalid band); trip/[id].tsx passes it. The
+  caution's sentence now prints the mean current with that band ("not clearly
+  above 0.2 A, so no charge into the battery can be shown") in place of "the
+  battery taking no charge on average". With no band (tripBands failed) the
+  point rule, as before. Real data, in-sample: 0 drives on 733a (75) or 7402
+  (3) are below the watch voltage at all, so no real drive changes.
 - **B4.6 (store.ts, C6 merge order): B4.4 merges first.** B4.4 edited
   the runAlertPass block (the `alertQualifiedInputs` call, `alertPassPlan`
   replacing the raise / kindsToKeepOpen pair, and in review round 1 the

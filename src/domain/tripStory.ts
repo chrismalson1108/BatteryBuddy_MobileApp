@@ -19,6 +19,7 @@
 import { CHARGING_VOLTS } from '../device/contract';
 import type { OffsetCal } from './bands';
 import type { DqAnnotation } from './dataQuality';
+import { FROZEN_LOOK_S } from './frozenTemp';
 import { PARK_TEMP_ROW_REACH_S, parkReadFor, parkedDrawFromRead, type ParkRead, type ParkedDraw } from './parasitic';
 import { deriveTrips, MAX_GAP_S, type LogPoint, type Trip } from './trips';
 
@@ -258,7 +259,10 @@ function parkedFor(
       : nextParkStart(log, nextStartS);
   const hit = parkReadFor(ctx.reads, fromS, nextStartS, nextParkFromS);
   if (!hit) return { draw: null, text: PARKED_NOT_MEASURED_TEXT };
-  const lo = hit.park.fromS - PARK_TEMP_ROW_REACH_S;
+  // From FROZEN_LOOK_S before the park (B3.4 hand-off, applied by B4.2): a sensor that froze before a park
+  // shorter than the 3 h parked rule is only seen as frozen with the rows before the park in hand. Rows
+  // outside the park weigh nothing in the band (parkOffsetBandA clips each row's time to the park).
+  const lo = hit.park.fromS - Math.max(PARK_TEMP_ROW_REACH_S, FROZEN_LOOK_S);
   const hi = hit.park.toS + PARK_TEMP_ROW_REACH_S;
   const draw = parkedDrawFromRead(hit.read, {
     cal: ctx.cal, calibratedAt: ctx.calibratedAt ?? null, park: hit.park, ratedAh: ctx.ratedAh, annotations: ctx.annotations ?? null,

@@ -167,10 +167,9 @@ describe('[source-text] no caption restates a fixed offset figure (B3.4)', () =>
    * The one use left, with its reason. Each entry must still match, so the
    * list can only shrink.
    */
-  const ALLOWED: { file: string; text: string; why: string }[] = [
-    { file: 'app/history/[id].tsx', text: 'how hard each start happened to be — normally a few percent',
-      why: 'crank-resistance scatter between starts, not the current offset' },
-  ];
+  // B4.2 emptied it: the history screen's resistance caption no longer says "a few percent" (it names the
+  // 1.2 % repeatability the whiskers are drawn from instead).
+  const ALLOWED: { file: string; text: string; why: string }[] = [];
 
   test('the scanner sees captions and ignores comments', () => {
     const probe = [
@@ -205,12 +204,13 @@ describe('[source-text] no caption restates a fixed offset figure (B3.4)', () =>
     }
   });
 
-  test('the fixed 200 mA constant feeds no caption but the history band B4.2 replaces (shrink-only)', () => {
+  test('the fixed 200 mA constant feeds no caption: only its deprecated definition is left (shrink-only)', () => {
     const users = files(SRC)
       .filter((f) => stripComments(readFileSync(f, 'utf8')).includes('CURRENT_OFFSET_WORST_CASE_A'))
       .map((f) => relative(SRC, f).split('\\').join('/'))
       .sort();
-    expect(users).toEqual(['domain/history.ts', 'domain/parasitic.ts']);
+    // B4.2: history.ts's band is bands.counterTerms (SOC-6), so its last user is gone.
+    expect(users).toEqual(['domain/parasitic.ts']);
   });
 });
 

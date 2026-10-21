@@ -421,7 +421,10 @@ export async function markCrankContext(
     if (cached) return { ...out, restClass: cached };
     if (!logOk) return { ...out, restClass: 'unknown' };
     const verdict = restedStart(c, rows, { cranks: others, hours, timeFaults });
-    if (verdict !== 'unknown') restVerdicts.set(key, verdict);
+    // ⚠️ CACHED ONLY FROM THE WHOLE EVIDENCE (B4.2 review): restedStart reads the other crank records as signs
+    // of a restart, so a verdict taken without every crank of the device (deviceCranks) is used for this call
+    // but never kept for the headline to reuse.
+    if (verdict !== 'unknown' && opts.deviceCranks) restVerdicts.set(key, verdict);
     return { ...out, restClass: verdict };
   });
   // A failed write decides nothing: the session verdict still refuses, and the

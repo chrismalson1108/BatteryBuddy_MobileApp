@@ -5255,6 +5255,27 @@
    "addedBy": "B3.1"
   },
   {
+   "id": "history.rollupMinRows",
+   "module": "src/domain/history",
+   "export": "ROLLUP_MIN_ROWS",
+   "value": 40,
+   "looserIs": "lower",
+   "why": "B4.2 (SOC-6): a rollup hour with fewer samples than this may hide a log hole longer than LOG_GAP_S (60 rows at the slowest 60 s parked cadence, minus 20 min), so the count's band breaks there. Lower bands across holes nobody can bound.",
+   "addedBy": "B4.2"
+  },
+  {
+   "id": "history.socDotFilledTiers",
+   "module": "src/domain/history",
+   "export": "SOC_DOT_FILLED_TIERS",
+   "value": [
+    "confirmed",
+    "good"
+   ],
+   "looserIs": "any-change",
+   "why": "B4.2 (OCV-1): a resting-reading dot on the charge history is filled only at Good or better; Estimated and Rough are hollow, a withheld figure has no dot. Adding a tier fills dots the qualifier does not stand behind.",
+   "addedBy": "B4.2"
+  },
+  {
    "id": "alerts.qualifiedRaiseVectors",
    "module": "src/domain/alerts",
    "export": "evaluateAlerts",
