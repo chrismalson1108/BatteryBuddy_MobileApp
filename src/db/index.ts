@@ -661,6 +661,15 @@ export async function replaceBattery(vehicleId: Id, next: Partial<BatteryRow>): 
             AND device_id IN (SELECT device_id FROM devices WHERE vehicle_id = ?)`,
         [cur.id, vehicleId]);
       await d.runAsync('UPDATE batteries SET removed_at = ?, updated_at = ? WHERE id = ?', [t, t, cur.id]);
+      // ⚠️ THE RETIRED BATTERY'S HEALTH ALERTS GO WITH IT (B4.4 review round 1). soh_watch / soh_replace
+      // judge the battery they were raised on, and since C2 they clear only on a measured figure of 85 %
+      // or more. A new battery that is unrated (D16) or never rests 8 h may never produce one, so the old
+      // battery's "replace the battery" stayed open for good. Batch-1 cleared it on the new battery's
+      // first result ('unknown' was soh 1), so resolving it here is no quieter than batch-1; the new
+      // battery's own cranks raise afresh.
+      await d.runAsync(
+        `UPDATE alerts SET resolved_at = ? WHERE vehicle_id IS ? AND resolved_at IS NULL AND kind IN ('soh_watch','soh_replace')`,
+        [t, vehicleId]);
     }
     id = await createBattery({ ...next, vehicle_id: vehicleId });
   });
@@ -1072,6 +1081,17 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
     'SELECT epoch_s,volts,amps,temp_c,soc FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC',
     [deviceId, sinceEpoch, untilEpoch]
   );
+}
+
+/**
+ * How many samples lie in [sinceEpoch, untilEpoch], both inclusive: a primary-key range count, no rows
+ * materialised. The alert pass's park-row cache (alertInputs.parkRowsIncremental) uses it to notice a
+ * backfilled row before reusing what it already read.
+ */
+export async function countSamples(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<number> {
+  const r = await (await db()).getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) n FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ?', [deviceId, sinceEpoch, untilEpoch]);
+  return r?.n ?? 0;
 }
 
 /**
