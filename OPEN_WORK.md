@@ -359,7 +359,11 @@ the gauge and the methods panel show.
   line now says "No start known to follow 8 h of rest ... (not after 8 h of
   rest, rest not determined, or a different firmware capture)".
   **Closed by B5.3:** `RESTARTS_CAPTION` = "from starts not known to follow
-  8 h of rest".
+  8 h of rest" on the 'restarts' provisional source (which filters rested
+  starts out). The C2 all-grade headline is every measurement-grade start of
+  the segment and can hold 1-2 rested starts (733a #24-26 hold rested #21,
+  #23), so it carries `ALL_GRADE_CAPTION` = "from measurement-grade starts,
+  including starts not known to follow 8 h of rest" (B5.3 review round 2).
 - **Orchestrator / Chris (OCV-1 against R2): the resting-voltage card keeps
   R2's rule.** It leads with the last settled reading and names a newer
   rest as settling. When only the 10-minute average exists for a rest of
@@ -1331,7 +1335,24 @@ session's.
   `untieredProvisionalLine` remains only as a guard for a hand-built figure.
   Build 45's '≈38%' smoke pin is unchanged (hand-built, no Qualified).
 - **The 'restarts' caption is true** (`sohEstimation.RESTARTS_CAPTION`: "from
-  starts not known to follow 8 h of rest"); no figure or band moves.
+  starts not known to follow 8 h of rest", the provisional 'restarts' source),
+  and so is the C2 all-grade one (`ALL_GRADE_CAPTION`: "from measurement-grade
+  starts, including starts not known to follow 8 h of rest", in the 733a #24
+  soh_replace body and the 'Starts used' factor; review round 2: that set can
+  hold rested starts). No figure or band moves.
+- **A soh body never prints its point outside its own range** (review round
+  2): a Rough point on the 5-point grid widens the printed 1-point edges to
+  itself, never narrows them; no 733a body moves.
+- **Self-current, review round 2:** history.ts `calFor` treats an ABSENT
+  `selfCurrentAtS` as unknown (not applied), as socCharge `selfSubtractedFrom`
+  does; the board count's term reads "not known to be subtracted over this
+  whole window" when the flag is set at an unknown time or inside the window.
+  Both latent (no caller sets `selfCurrentSet` today); both only widen.
+- **Deprecated unclassified rested-few** (review round 2) now carries the
+  restart term. Recorded, not changed: the cap `few-starts` reason still says
+  "fewer than 3 starts after 8 h of rest" on that path, where the starts are
+  not classified (fleetHealth always classifies; the shared cap table is not
+  reworded for a deprecated caller).
 - **soh alert bodies print health as the screen does** (B4.8 r4):
   `displayText` on the result's tier ("Health ≈65% (range 64-68 %)" on 733a),
   the precision range unchanged.
@@ -1490,7 +1511,11 @@ sync (integrator); the commissioning baseline's strict side (recorded, a
 decision); C.2 items 3-5 moved to B5.4 (screens). **Integrator: B5.3 and B5.4 both edit
 `src/app/diagnostics.tsx`** (different lines); after merging both, re-run
 `screensDiag.smoke.test.tsx` and `diagnosticsView.test.ts` so both packages'
-pins survive the merge.
+pins survive the merge. **Integrator / B5.4:** `src/app/vehicle/[id].tsx`
+(~line 535) still says a 'rested-few' provisional has no Qualified and that one
+is owed by B5.3; since B5.3 it carries one (cap few-starts). Reword after both
+merge (B5.4's file, so B5.3 did not edit it). **Orchestrator:** wherever the
+factorial's 99.990 % is quoted, say "on 10 of 40 shards" until shards 10-39 run.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

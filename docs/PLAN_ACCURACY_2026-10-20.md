@@ -1337,7 +1337,7 @@ So a single garbage transfer, like the 41.25 °C read, lands in whichever consum
 - **EMA against V12, RMS:** 174 / 155 / 120 / 84 / 54 mV (± 1) at 65 min / 2 / 4 / 6 / 8 h.
 - **Constant guess:** 39 ± 1 mV.
 - **CDR answers:** 1 of 13 raw, 2 of 13 at 25 °C.
-- **Post-drive refusals:** 35 of 37 refused. Most refused formula values sit above V2 (28 of 35 on B2.4's stretch set; 33 of 37 refused on B2.1's harness port, 37 of 39 refused there), and 130-397 mV above V12 on the 10 rests where that can be checked. *(B5.3: this said "every refused formula value sits above V2"; the others are slow decelerating falls that only the 0.70 cap refuses, D46.)*
+- **Post-drive refusals:** 35 of 37 refused. Most refused formula values sit above V2 (28 of 35 on B2.4's stretch set; 33 of 37 refused on B2.1's harness port, 37 of 39 refused there), and 130-397 mV above V12 on the 10 rests where that can be checked (the study's 10 rests; B2.4's 10 in-band stretches, a different set, give 130-413 mV, line 1535). *(B5.3: this said "every refused formula value sits above V2"; the others are slow decelerating falls that only the 0.70 cap refuses, D46.)*
 - **Board TrueRested:** 20-62 mV below V12 (n = 6).
 - **Old panel truth:** reads 10.3-102.7 mV low.
 - **Projection prototype** (harness port): per-rest errors -8.8, -8.0, +1.7, +1.4, +1.6, +4.7, -11.0, -12.1, -16.3, -7.5 mV, each ± 0.2.

@@ -325,7 +325,7 @@ export const PROJECTION_RMS_V = 0.0087;
  * count RMS 5.70 points (n 10, 'soc.publishedRms', in-sample regression pin)
  * against the running mean's 4.93 (n 9, 'soc.runningMeanRms', evidence:
  * time-ordered); paired difference +0.99 points, 95 % interval [-3.04, +5.04]
- * (n 9, 'soc.publishedVsRunningMean'). The batch-1 run first quoted here
+ * (n 9, 'soc.publishedVsRunningMean', in-sample regression pin). The batch-1 run first quoted here
  * (5.90 vs 4.52, n 13; +1.55 [-1.6, +4.7]) reached the same conclusion on the
  * old truth (B5.3 corrected the figures). Flipped only by EVIDENCE (B2.1's SOC-9 rule),
  * never by hand; while false every counter figure carries the cap

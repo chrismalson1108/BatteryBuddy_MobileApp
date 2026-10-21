@@ -58,10 +58,11 @@ test('healthy restarts only (2 h after a drive): no band from them, a provisiona
   expect(f.sohProvisional?.reason).toBe('from starts not known to follow 8 h of rest');
 });
 
-test('worn restarts only: the replace warning is not lost (C2) - banded "from restarts after a drive"', async () => {
+// RE-PINNED by B5.3 review round 2 (wording only): the all-grade headline's caption is ALL_GRADE_CAPTION.
+test('worn restarts only: the replace warning is not lost (C2) - banded with the all-grade caption', async () => {
   await seed({ n: 4, parkedH: 2, ratedCca: 640, rOhm: 0.0062, driveBefore: true });
   const s = h.useApp.getState().fleet[0].soh!;
-  expect([s.headlineSet, s.band, s.caption]).toEqual(['all-grade', 'replace', 'from starts not known to follow 8 h of rest']);
+  expect([s.headlineSet, s.band, s.caption]).toEqual(['all-grade', 'replace', 'from measurement-grade starts, including starts not known to follow 8 h of rest']);
 });
 
 test('a short park with no engine row in view is unknown, not rested and not a restart', async () => {

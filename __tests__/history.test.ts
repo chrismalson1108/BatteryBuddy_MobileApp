@@ -759,6 +759,8 @@ describe('socHistory', () => {
       expect(label(width({ ...zeroedCal, selfCurrentSet: true, selfCurrentAtS: base - 3600 }))).toContain('(measured)');
       expect(label(width({ ...zeroedCal, selfCurrentSet: true, selfCurrentAtS: base + 86400 }))).toContain('not measured');
       expect(label(width({ ...zeroedCal, selfCurrentSet: true, selfCurrentAtS: null }))).toContain('not measured');
+      // B5.3 review round 2: an ABSENT effect time is unknown too (socCharge.selfSubtractedFrom's rule); it was applied.
+      expect(label(width({ ...zeroedCal, selfCurrentSet: true }))).toContain('not measured');
     });
   });
 });

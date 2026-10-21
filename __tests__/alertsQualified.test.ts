@@ -12,6 +12,7 @@ import {
   LEGACY_ASSUMED_RATING_TEXT, NO_START_ENGINE_LOOK_S, SOC_POINT_CONFIDENCE, WIDTH_REASON,
   type AlertContext, type Candidate,
 } from '../src/domain/alerts';
+import { ALL_GRADE_CAPTION } from '../src/domain/sohEstimation';
 import {
   chargeFigure, computeSoh, initialSocState, stepSoc, cdrTempFactor, expectedNewResistance,
   LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type SocState, type SohResult,
@@ -74,9 +75,22 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
     expect(a.body).toBe('Health ≈72% (range 68-72 %). Still starting reliably, but plan a replacement.');
     expect(a.body).not.toMatch(/month/i);
   });
-  test('C2 restarts caption carried into the body', () => {
-    const a = one(ctx({ soh: sohR({ soh: 0.6, band: 'replace', headlineSet: 'all-grade', caption: 'from starts not known to follow 8 h of rest', estimatedCca: null, precisionLo: 0.58, precisionHi: 0.63 }) }), 'soh_replace')!;
-    expect(a.body).toBe('Health ≈60% (range 58-63 %), from starts not known to follow 8 h of rest.');
+  // RE-PINNED by B5.3 review round 2 (wording only): the all-grade caption is ALL_GRADE_CAPTION.
+  test('C2 all-grade caption carried into the body', () => {
+    const a = one(ctx({ soh: sohR({ soh: 0.6, band: 'replace', headlineSet: 'all-grade', caption: ALL_GRADE_CAPTION, estimatedCca: null, precisionLo: 0.58, precisionHi: 0.63 }) }), 'soh_replace')!;
+    expect(a.body).toBe('Health ≈60% (range 58-63 %), from measurement-grade starts, including starts not known to follow 8 h of rest.');
+  });
+  test('B5.3 review round 2: a Rough point is never printed outside its own range - the range widens to it, never narrows', () => {
+    const roughQ = (v: number) => ({ quantity: 'health_pct', value: v, lo: v - 10, hi: v + 10, tier: 'rough', caps: ['few-starts'], terms: [], reason: '', unlocks: [] } as unknown as Qualified);
+    // soh 0.674 on [0.662, 0.688]: the point rounds to 65 on the 5-point grid, below the outward edge 66.
+    const a = one(ctx({ soh: sohR({ soh: 0.674, band: 'threshold', precisionLo: 0.662, precisionHi: 0.688, q: roughQ(67.4) }) }), 'soh_replace')!;
+    expect(a.body).toMatch(/^Health ≈65% \(range 65-69 %\)/);
+    // And above: soh 0.676 on [0.664, 0.674] rounds to 70, over the outward edge 68 (hi edge widens to 70).
+    const b = one(ctx({ soh: sohR({ soh: 0.676, band: 'threshold', precisionLo: 0.664, precisionHi: 0.674, q: roughQ(67.6) }) }), 'soh_replace')!;
+    expect(b.body).toMatch(/^Health ≈70% \(range 66-70 %\)/);
+    // A point already inside its range leaves the outward edges exactly as before.
+    const c = one(ctx({ soh: sohR({ soh: 0.66, band: 'threshold', precisionLo: 0.64, precisionHi: 0.68, q: roughQ(66) }) }), 'soh_replace')!;
+    expect(c.body).toMatch(/^Health ≈65% \(range 64-68 %\)/);
   });
   test('E4 (1): a good rested headline beside a soh_watch from restarts says which starts each figure is over', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, legacy: { soh: 0.75, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;

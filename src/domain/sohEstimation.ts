@@ -1045,17 +1045,20 @@ export interface SohResult {
    *  'rested'       the newest 10 rested starts of the newest segment (SOH-7, D13);
    *  'all-grade'    no rested figure, and the segment's measurement-grade
    *                 starts put the battery at or under the replace line
-   *                 (threshold / replace): shown "from starts not known to
-   *                 follow 8 h of rest" (restarts after a drive, and starts
-   *                 whose rest was not determined) so the soh_replace today's
-   *                 code raises is not lost (C2). 'watch' and 'good' are never
-   *                 taken from restarts;
+   *                 (threshold / replace): shown ALL_GRADE_CAPTION, "from
+   *                 measurement-grade starts, including starts not known to
+   *                 follow 8 h of rest", so the soh_replace today's code
+   *                 raises is not lost (C2). The set is every measurement-grade
+   *                 start of the segment, so it can hold 1-2 rested starts
+   *                 beside the restarts and the starts whose rest was not
+   *                 determined (733a #24-26: #21 and #23 are rested). 'watch'
+   *                 and 'good' are never taken from it;
    *  'unclassified' DEPRECATED: a caller that classified no crank's rest gets
    *                 every measurement-grade start, as before B3.3 (C4);
    *  null           no figure.
    */
   headlineSet: 'rested' | 'all-grade' | 'unclassified' | null;
-  /** The headline's caption, when it needs one (RESTARTS_CAPTION). */
+  /** The headline's caption, when it needs one (ALL_GRADE_CAPTION on 'all-grade'). */
   caption: string | null;
   /** SOH-8: the precision (rank) interval on health, capped at 1; null without a band. */
   precisionLo: number | null;
@@ -1255,7 +1258,7 @@ export function computeSoh(input: SohInput): SohResult {
     // subsets.all and `legacy` for the comparison row and B4.4's OR (D51).
     headline = subsets.all;
     headlineSet = 'all-grade';
-    caption = RESTARTS_CAPTION;
+    caption = ALL_GRADE_CAPTION;
   }
 
   const setNote = (s: SohSubset) => `${s.n} of ${HEADLINE_MEDIAN_N}`;
@@ -1288,7 +1291,7 @@ export function computeSoh(input: SohInput): SohResult {
   factors.push({
     label: 'Starts used',
     value: headlineSet === 'rested' ? `Overnight starts (8 h or more): ${setNote(headline)}`
-      : headlineSet === 'all-grade' ? `No 3 starts after 8 h of rest; ${setNote(headline)} measurement-grade starts, ${RESTARTS_CAPTION}`
+      : headlineSet === 'all-grade' ? `No 3 starts after 8 h of rest; ${setNote(headline)} measurement-grade starts, ${NOT_RESTED_INCLUDED}`
         : `${setNote(headline)} measurement-grade starts (rest not classified)`,
     impact: 0,
   });
@@ -1356,12 +1359,25 @@ export function computeSoh(input: SohInput): SohResult {
 export { SOC_R_EFFECT, RESTART_R_BIAS };
 
 /**
- * The caption of a health figure taken from starts not known to follow 8 h of rest: the 'restarts' provisional
- * source and the C2 all-grade headline. Both take every start whose rest class is not 'rested' - restarts after a
- * drive AND starts whose rest was not determined ('unknown'). B5.3: it read "from restarts after a drive", which
+ * The caption of the 'restarts' provisional source: every start whose rest class is not 'rested' - restarts after
+ * a drive AND starts whose rest was not determined ('unknown'). That source filters rested starts out, so "not
+ * known to follow 8 h of rest" is true of every start in it. B5.3: it read "from restarts after a drive", which
  * was true of only the first kind (a conservative mislabel; no figure or band changes with the words).
  */
 export const RESTARTS_CAPTION = 'from starts not known to follow 8 h of rest';
+
+/** What the C2 all-grade set holds besides its rested starts (the 'Starts used' factor and ALL_GRADE_CAPTION). */
+const NOT_RESTED_INCLUDED = 'including starts not known to follow 8 h of rest';
+
+/**
+ * The caption of the C2 all-grade headline (B5.3 review round 2). That set is EVERY measurement-grade start of
+ * the segment (subsets.all), taken only when fewer than 3 rested starts exist - so it can hold 1-2 rested starts
+ * as well as restarts and starts whose rest was not determined. RESTARTS_CAPTION ("from starts not known to
+ * follow 8 h of rest") claimed none of them was rested, false on 733a #24-26 (rested #21 and #23 are in the set).
+ * Under 3 rested starts out of 3 or more, at least one start in it is not known to be rested, so "including" is
+ * true whatever the mix. Words only: no figure, band or term changes.
+ */
+export const ALL_GRADE_CAPTION = `from measurement-grade starts, ${NOT_RESTED_INCLUDED}`;
 
 /**
  * A health figure to SHOW when computeSoh gives no band (SOH-12).
@@ -1482,7 +1498,9 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
         crankTemps: usedR, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
       });
       const spread: Term[] = crankRTerms(1).terms.map((x) => ({ ...x, lo: x.lo * fr.soh * 100, hi: x.hi * fr.soh * 100 }));
-      const termsR: Term[] = [...tr.terms.filter((x) => x.id !== 'soh-precision'), ...spread];
+      // B5.3 review round 2: the DEPRECATED unclassified path takes every usable start, restarts included, so its
+      // figure carries the one-sided restart term too (only ever widens; fleetHealth always classifies).
+      const termsR: Term[] = [...tr.terms.filter((x) => x.id !== 'soh-precision'), ...spread, ...(classified ? [] : [restartBiasTerm(fr.soh)])];
       const capsR: Cap[] = [...new Set<Cap>([...tr.caps, 'few-starts'])];
       let qr = qualify('health_pct', fr.soh * 100, termsR, capsR);
       if (qr.value != null && !(qr.hi! > qr.lo!)) qr = qualify('health_pct', null, termsR, capsR);

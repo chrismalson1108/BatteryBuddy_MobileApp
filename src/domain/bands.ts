@@ -356,8 +356,12 @@ export interface CounterArgs {
    * one-sided term stays, because that count reads high by the board's draw whatever the flag says.
    */
   selfCurrentSet: boolean;
-  /** Label for the one-sided term when selfCurrentSet is false: 'not-measured' (default) or 'not-subtracted'. */
-  selfCurrentNote?: 'not-measured' | 'not-subtracted';
+  /**
+   * Label for the one-sided term when selfCurrentSet is false: 'not-measured' (default); 'not-subtracted' (the
+   * phone's count, which never subtracts it); 'not-whole-window' (the board's count with the flag set at an unknown
+   * time or inside the window: the firmware subtracted it from some point, not known to be over all of it).
+   */
+  selfCurrentNote?: 'not-measured' | 'not-subtracted' | 'not-whole-window';
   shuntVerified: boolean;
   /** Coldest valid temperature in the window; null when none was valid. */
   tMinC: number | null;
@@ -431,7 +435,8 @@ export function counterTerms(x: CounterArgs): Band {
     const s = toPts(SELF_CURRENT_A.measured * hours);
     terms.push(term('self-current', 'The board\'s own supply current (measured)', s, s));
   } else {
-    const why = x.selfCurrentNote === 'not-subtracted' ? 'not subtracted from this count' : 'not measured';
+    const why = x.selfCurrentNote === 'not-subtracted' ? 'not subtracted from this count'
+      : x.selfCurrentNote === 'not-whole-window' ? 'not known to be subtracted over this whole window' : 'not measured';
     terms.push(term('self-current', `The board's own supply current (${why}; the count may read high)`, toPts(SELF_CURRENT_A.unmeasured * hours), 0));
   }
   // Current gain on throughput.

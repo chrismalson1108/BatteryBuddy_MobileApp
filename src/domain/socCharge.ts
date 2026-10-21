@@ -503,9 +503,10 @@ export function boardCountQualified(
     netDeltaPct: ((w.chargeAh - w.dischargeAh) / cap.ah) * 100,
     ratedAh: cap.ah, capacitySource: cap.source, cal: calForWindow(ctx.cal, fromS),
     // The firmware subtracts the draw inside this count (Soc.h), but only from when it was set: a flag of unknown
-    // age, or one set inside the window, leaves part of the window unsubtracted (B5.3; history.ts has the same rule).
+    // age, or one set inside the window, leaves part of the window unsubtracted (B5.3; history.ts calFor has the
+    // same rule since B5.3 review round 2, an absent effect time included). The label says so: not 'not subtracted'.
     selfCurrentSet: selfSubtractedFrom(ctx.cal, fromS),
-    selfCurrentNote: ctx.cal?.selfCurrentSet === true ? 'not-subtracted' : 'not-measured',
+    selfCurrentNote: ctx.cal?.selfCurrentSet === true ? 'not-whole-window' : 'not-measured',
     shuntVerified: ctx.cal?.shuntVerified === true,
     tMinC: intervals.reduce<number | null>((m, iv) => (finite(iv.tC) ? (m == null ? iv.tC : Math.min(m, iv.tC)) : m), null),
     faultInWindow: w.faultInWindow || b.currentRefused === true || headGap > LOG_GAP_S || tailGap > LOG_GAP_S,

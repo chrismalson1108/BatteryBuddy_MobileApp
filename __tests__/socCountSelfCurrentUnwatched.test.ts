@@ -92,6 +92,9 @@ describe('1b. the board\'s count subtracts only from when the flag took effect',
       const t = selfTerm({ deviceId: DEV, selfCurrentSet: true, selfCurrentAtS: at });
       expect(t.hi).toBe(0);
       expect(t.lo).toBeGreaterThanOrEqual((SELF_CURRENT_A.unmeasured * 3) / 50 * 100);
+      // B5.3 review round 2: the firmware did subtract it from some point, so the label never says 'not subtracted'.
+      expect(t.label).toMatch(/not known to be subtracted over this whole window/);
+      expect(t.label).not.toMatch(/not subtracted from this count/);
     }
     expect(selfSubtractedFrom({ selfCurrentSet: false, selfCurrentAtS: fromS - 1 }, fromS)).toBe(false);
     expect(selfSubtractedFrom(null, fromS)).toBe(false);
