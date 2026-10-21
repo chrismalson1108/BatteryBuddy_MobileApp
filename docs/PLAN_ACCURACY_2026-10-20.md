@@ -3563,6 +3563,13 @@ An Opus extra-high critic reviewed sections 1-13 on 2026-10-20. Every fix below 
 - **D51 (alerts never get rarer).** Every alert keeps today's raise rule as an OR beside the new qualified rule, so a raise can only become more frequent and no severity is lowered. Applies to soc_low/soc_critical (C1), soh_replace/soh_watch (C2) and the parasitic alerts (C14). Pinned in the ratchet as gate semantics.
 - **D52 (parasitic severity, C14).** critical: today's point rule (zeroed, point > 0.150 A) OR (net, draw >= 0.150 A and draw - U >= 0.085 A); warn: today's point rule (zeroed, point > 0.085 A) OR draw - U >= 0.050 A. Sign bug fixed either way: no Math.abs, a negative draw is "inconclusive".
 - **D53 (provisional health at low charge, C18).** A below-gate provisional figure carries cap Rough and a one-sided low term for the state-of-charge effect; no rank interval is shown for it, and the narrow Falcon interval is never pinned as an acceptance value. Caption: "measured at about N % charge - not a health measurement; charge and re-test".
+- **D54 (load exclusion against D44 rule 2, B3.1; recorded by the integrator at merge 861cc01, 2026-10-21).** B3.1's rule leaves loads, and the 30 minutes after each, out of every OCV fit and window. That rule takes precedence over D44 rule 2 for the 12 fit cells it worsens: power, stretched and exp at 6, 8, 10 and 11 h, measured on the app's points against B2.1's points, n = 10. Example: power at 6 h goes from 74.4 to 81.6 mV RMS, a paired difference of +7.2 mV with CI half-width 5.1. Cells from 65 min to 4 h improve slightly. The CDR rows answer fewer rests (1 -> 0 raw, 2 -> 0 at 25 °C), and a refusal is not a D44 worsening. The reasons for the ruling:
+  - The old figures were better only because the recovery dips after the +5, +7 and +9.5 h wakes pulled a high-reading fit toward the truth. That was right for the wrong reason.
+  - FIT_METHOD_ERROR_MV keeps the larger of the two derivations in every cell, so no band gets narrower.
+  - Fit rows are capped as single observations (Rough at best).
+  - The regression is disclosed in the backtest table and in the final report.
+
+  This is a ruling on Chris's behalf, and he can reverse it. If he does, the fits keep the load rows and the method-error table is re-derived; it is not reversed by loosening the window rule.
 - **D20 stays provisional.** GROUND_TEST [2026-10-18T02:50Z, 2026-10-20T05:00Z) until Chris or Luke give the restore time (Chris: "probably sometime that night or the next day, relatively quickly"). Excluding too much is the safe direction.
 - **Repo privacy (C34)** is confirmed: both repositories are PRIVATE. Dropped from "Needs Chris".
 
