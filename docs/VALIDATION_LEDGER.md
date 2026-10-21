@@ -22,7 +22,9 @@ Rules, enforced by `__tests__/validationLedger.test.ts`:
 - **C23: no global constant changes from a single-device fixture.** Ledger rows (c), (g) and (j) resolve per device
   or per battery. A global constant listed in the generated table below may move in its looser direction only
   through a "Global resolutions" entry citing qualifying fixtures from two or more devices. A box that names devices
-  widens only on fixtures from every device it names.
+  widens only on fixtures from every device the WIDENED box names: the devices already in it as well as any being
+  added. So no second vehicle or battery joins `OCV_BOX` or `SOH_BOX` until 733a itself has a qualifying fixture
+  (that is, until 733a is zeroed and has three post-zero 36 h parks).
 - **Labels.** "In-sample" is a regression pin: it guards against drift and claims nothing. Only rows labelled
   evidence (LOO, time-ordered or cross-board) may be quoted as accuracy. Synthetic figures are labelled synthetic.
 - Every assumption and datasheet-typical entry, every entry that carries a validated box, every box dimension
@@ -71,7 +73,7 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 
 ### (a) Cold OCV tempco and settling below 16 °C
 - **Claim:** a resting-voltage charge figure keeps its settling bound, EMA lag and tempco box at any board temperature.
-- **Provenance:** `ocv-tempco`, `settling-to-12h`, `ema-lag`, `ocv-band`
+- **Provenance:** `ocv-tempco`, `settling-to-12h`, `ema-lag`, `ocv-band`, `SETTLING_KNOTS`, `EMA_LAG_V`
 - **Boxes:** `OCV_BOX.tempC`
 - **Metrics:** `ocv.settlingKnotCoverage`, `ocv.settlingKnotCoverageTimeOrdered`, `ocv.settlingKnotHeadroomMin`, `ocv.emaLagV`, `ocv.tempcoLatePark`
 - **Evidence:** 733a fixture. Settling knots cover 12 of 12 primary rests with a 12-hour truth under leave-one-out
@@ -84,17 +86,20 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 - **Needs:** 10 or more primary rests with the board below 10 °C at 12 h, plus a battery-case probe (P8, D35).
 - **Widen when:** the settling LOO coverage on those rests is at least 9 of 10 and the tempco CI excludes both 0 and
   4.3 mV/°C. `OCV_BOX.tempC` then widens down to the coldest board temperature those rests recorded, and no further.
+  `SETTLING_KNOTS` and `EMA_LAG_V` are global: a refit that lowers either needs a "Global resolutions" entry from two
+  or more devices (C23).
 - **Scope:** per device: `OCV_BOX` names only 733a, so a colder box on 733a's rests leaves every other board outside it.
 - **Owner:** Chris (winter rests), Luke (733a is his car), app (re-derivation)
 - **Status:** open: no rest below 16 °C yet.
 
 ### (b) The CDR temperature curve below 21 °C
 - **Claim:** health read through the CDR temperature curve keeps its curve, repeatability and condition terms at any crank temperature.
-- **Provenance:** `temp-curve`, `cold-curve`, `r-repeat`, `r25-condition`, `soh-precision`, `restart-r-bias`
+- **Provenance:** `temp-curve`, `cold-curve`, `r-repeat`, `r25-condition`, `soh-precision`, `restart-r-bias`, `CRANK_R_SIGMA.repeat`, `CRANK_R_SIGMA.condition`, `HEALTH_TEMP_CURVE_FRACTION`, `RESTART_R_BIAS`
 - **Boxes:** `SOH_BOX.tempC`
 - **Metrics:** `soh.tempCurveResidual`, `crank.cvPlanAdmitted`, `crank.cvPlanRested15`, `crank.repeatPlanMedian`, `crank.repeatMedian`, `crank.conditionSigma`, `crank.soakedVsWarm`
-- **Evidence:** 733a fixture, all in-sample. CDR residual CV 2.48 % on 68 admitted cranks (2.42 % on the plan's 15
-  rested starts); net of the back-to-back repeat term 2.27 %, under the 2.4 % constant. Repeat median 1.16 % on 17
+- **Evidence:** 733a fixture, all in-sample. CDR residual CV 2.48 % on 68 plan-admitted cranks (the plan's admission,
+  `crank.cvPlanAdmitted`; B3.3's stricter gate, which the generated table counts, admits 67), 2.42 % on the plan's 15
+  rested starts; net of the back-to-back repeat term 2.27 %, under the 2.4 % constant. Repeat median 1.16 % on 17
   pairs (0.94 % on the 13 compliant pairs). Condition sigma 2.27 % on 68, under 2.36 %. Soaked against warm starts
   +4.57 %, n 42. The coldest valid crank is 21.25 °C; no admitted crank below 21 °C (generated table).
 - **Pinned by:** `__tests__/backtest/derivations.backtest.test.ts`, `__tests__/backtest/cranks.backtest.test.ts`, `__tests__/validationLedger.test.ts`
@@ -102,14 +107,15 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
   term (an assumption, factor 0.5) applies and the figure is Rough.
 - **Needs:** 20 or more cold starts below 10 °C, and 30 or more soaked starts spanning 0-20 °C.
 - **Widen when:** the residual CV on those starts is 2.8 % or less. `SOH_BOX.tempC` then widens to the coldest
-  admitted crank in them.
+  admitted crank in them. The crank-resistance sigmas, the curve fraction and the restart bias are global: a refit
+  that lowers any of them needs a "Global resolutions" entry from two or more devices (C23).
 - **Scope:** per device: `SOH_BOX` names only 733a.
 - **Owner:** Chris (winter starts), Luke, app
 - **Status:** open: no admitted crank below 21 °C.
 
 ### (c) The current offset below 19.8 °C, and after the zero
 - **Claim:** the current-offset band (unzeroed 37.5 µV plus 1.2 µV/°C, zeroed floor 5.0 µV, itc residual) covers the real offset.
-- **Provenance:** `offset-drift-field`, `offset-zeroed-floor`, `offset-itc-residual`, `offset-adc-max`, `offset-csa-max`, `OFFSET_UV.zeroedFloor`, `OFFSET_UV.itcResidualPerC`, `OFFSET_UV.unzeroedFloor`, `OFFSET_UV.driftFieldPerC`
+- **Provenance:** `offset-drift-field`, `offset-zeroed-floor`, `offset-itc-residual`, `offset-adc-max`, `offset-csa-max`, `OFFSET_UV.zeroedFloor`, `OFFSET_UV.itcResidualPerC`, `OFFSET_UV.unzeroedFloor`, `OFFSET_UV.driftFieldPerC`, `OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C`
 - **Boxes:** `OFFSET_BOX.tempC`
 - **Metrics:** `counter.offsetTempSlope`, `counter.offsetTempSlopeFalcon`, `counter.offsetBandCoversDrift`
 - **Evidence:** 733a's parked offset slope 10.83 mA/°C, CI 10.16-11.52, n 266 parked hours (in-sample); the Falcon
@@ -217,14 +223,15 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
   another CCA class or chemistry").
 - **Widen when:** the new battery's figures meet the same bars as 733a's (settling LOO coverage, CDR CV 2.8 % or
   less, band coverage 90 % or more). A box widens only to the ratings and chemistries actually covered by the cited
-  fixtures; the test enforces that.
+  fixtures; the test enforces that. Because `OCV_BOX` and `SOH_BOX` name 733a, the entry must also cite a qualifying
+  733a fixture (C23, test-enforced), so this row waits on row (c)'s zero and 733a's post-zero parks as well.
 - **Scope:** per battery.
 - **Owner:** Chris, Luke (if any team car allows), app
 - **Status:** open.
 
 ### (i) Another vehicle's wake profile
 - **Claim:** the 6-hour projection, the comparison rows' method errors and the settling bound hold on any vehicle.
-- **Provenance:** `projection-method-error`, `cdr-method-error`, `fit-method-error`
+- **Provenance:** `projection-method-error`, `cdr-method-error`, `fit-method-error`, `PROJECTION_RMS_V`
 - **Boxes:** `OCV_BOX.devices`
 - **Metrics:** `ocv.projectionRms`, `ocv.cdrMethodErrorMax`, `ocv.fitMethodErrorMax`, `ocv.falconSettlingCoverage`
 - **Evidence:** one wake schedule (+0.5 / +5 / +7 / +9.5 h, 733a's 2015 Camry). Projection 8.70 mV RMS, CI 5.83-11.28,
@@ -236,7 +243,9 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 - **Needs:** 10 or more primary rests on another vehicle.
 - **Widen when:** the settling knots cover those rests under LOO at every horizon (12 of 12 on 733a), the projection
   and comparison-row method errors hold on them, and the fixture meets the minimum content; `OCV_BOX.devices` then
-  adds that device only.
+  adds that device only. The widened box names 733a too, so the entry must also cite a qualifying 733a fixture (C23,
+  test-enforced): no second vehicle joins until 733a is zeroed and has three post-zero 36 h parks. A refit that lowers
+  the global `PROJECTION_RMS_V` needs a "Global resolutions" entry from two or more devices.
 - **Scope:** per vehicle.
 - **Owner:** Chris, Luke, app
 - **Status:** open.
@@ -568,7 +577,10 @@ pull, so P2's power-cycle has not happened); every battery row in the cloud carr
 
 Every widening of a validated box, with the real fixtures that justify it. The test refuses a box wider than on
 2026-10-20 without a line here, a cited fixture that is not in the manifest or misses the minimum content, a range
-the fixtures do not cover, or (C23) fixtures that do not cover every device the box names.
+the fixtures do not cover, or (C23) fixtures that do not cover every device the widened box names (733a included).
+The matching `__tests__/fixtures/guardRatchet.lock.json` entry (`bands.ocvBox*`, `bands.sohBox*`,
+`bands.offsetBoxTempC`) changes in its own commit, citing an `OPEN_WORK.md` decision as the ratchet header requires,
+next to the line here.
 
 | Box dimension | From | To | Fixtures | Ledger row | Date |
 |---|---|---|---|---|---|
@@ -577,7 +589,9 @@ the fixtures do not cover, or (C23) fixtures that do not cover every device the 
 ## Global resolutions
 
 Every move of a global constant (generated table below) in its looser direction. The test refuses one without a line
-here citing qualifying fixtures from two or more devices (C23).
+here citing qualifying fixtures from two or more devices (C23). The matching `__tests__/fixtures/guardRatchet.lock.json`
+entry changes in its own commit, citing an `OPEN_WORK.md` decision as the ratchet header requires, next to the line
+here.
 
 | Constant | From | To | Fixtures | Ledger row | Date |
 |---|---|---|---|---|---|
@@ -598,17 +612,20 @@ named here):
 5. **Review the report:** `node scripts/backtest/render-report.mjs --dir backtest-report --ledger docs/VALIDATION_LEDGER.md`
    adds the ledger section, each row beside its cited metrics' values in this run.
 6. **Run** `node scripts/backtest/record-baseline.mjs --column <name> --dir backtest-report` **only after acceptance, in
-   its own commit.** The baseline is never recorded by automation: no workflow, script or test runs it (the ledger
-   test checks the scripts, the workflows and the CI patch).
+   its own commit.** Nothing automated records the baseline: no workflow or script runs it (the ledger test checks
+   the scripts, the workflows and the CI patch), and the tests that exercise it (`__tests__/backtest/reportRender.test.ts`,
+   `__tests__/backtest/baselineArchive.test.ts`) write only to a temporary `--out`, never to `__tests__/backtest/baseline.json`.
 7. **Update the ledger rows whose evidence changed,** then `LEDGER_REGENERATE=1 npx jest __tests__/validationLedger.test.ts`
-   to rebuild the generated block (a new fixture changes its table), and run the gate.
+   to rebuild the generated block (a new fixture changes its table), and run the gate. A widening or resolution also
+   adds its "Box widenings" or "Global resolutions" line and, in its own commit citing an `OPEN_WORK.md` decision, the
+   matching `__tests__/fixtures/guardRatchet.lock.json` change.
 
 ## Generated: boxes, entries, fixtures and global constants
 
 <!-- BEGIN GENERATED: node scripts/backtest/render-report.mjs --ledger-generate (do not edit by hand) -->
 Generated from `src/domain/provenance.ts` (PROVENANCE, its boxes and its unvalidated entries), the B4.8 perturbation range (`test-support/synth/perturb.ts SPACE, BOARD_OF_FIT`) and the fixtures in `__tests__/fixtures/backtest/MANIFEST.json`. `__tests__/validationLedger.test.ts` fails when this block differs from what the code generates.
 
-B4.8 perturbation range: board temperature -20 to 45 °C, CCA 300 to 1000, Ah 35 to 110, chemistry Flooded, AGM, EFB, boards 441d644f733a, 441d644f7402.
+B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches about 60 °C with heat soak; the boxes are board temperatures), CCA 300 to 1000, Ah 35 to 110, chemistry Flooded, AGM, EFB, boards 441d644f733a, 441d644f7402.
 
 #### Validated boxes against the perturbation range
 
@@ -661,7 +678,7 @@ B4.8 perturbation range: board temperature -20 to 45 °C, CCA 300 to 1000, Ah 35
 
 #### Fixtures against the minimum content (10 or more primary rests reaching 12 h, 20 or more admitted cranks, 3 or more parks of 36 h or more after the zero, the board temperature span recorded, a reliable clock)
 
-| Fixture | Device | Battery | Clock | Primary rests reaching 12 h | Of those, board < 10 °C at 12 h | Admitted cranks | Of those, < 10 °C / < 21 °C | Soaked starts 0-20 °C | Parks of 36 h or more after a zero | Board °C span (valid rows) | Calibration rows: zeroed / v_gain_ppm not 0 | Counts toward "validated" |
+| Fixture | Device | Battery | Clock | Primary rests reaching 12 h | Of those, board < 10 °C at 12 h | Admitted cranks (B3.3 gate) | Of those, < 10 °C / < 21 °C | Soaked starts 0-20 °C | Parks of 36 h or more after a zero | Board °C span (valid rows) | Calibration rows: zeroed / v_gain_ppm not 0 | Counts toward "validated" |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `441d644f733a_20260929_20261020.bbfx.json.gz` | 441d644f733a | Flooded 640 CCA / 50 Ah | reliable | 13 | 0 | 67 | 0 / 0 | 0 | 0 | 16.13 to 70.44 | 86: 0 / 0 | no: 0 of 3 post-zero 36 h parks |
 | `441d644f7402_20260925_20261002.bbfx.json.gz` | 441d644f7402 | Flooded 640 CCA / 50 Ah | UNRELIABLE | 0 | 0 | 0 | 0 / 0 | 0 | 0 | 27.38 to 48.06 | 18: 17 / 0 | no: clock unreliable; 0 of 10 rests reaching 12 h; 0 of 20 admitted cranks; 0 of 3 post-zero 36 h parks |
@@ -670,6 +687,14 @@ B4.8 perturbation range: board temperature -20 to 45 °C, CCA 300 to 1000, Ah 35
 
 | Constant | Value now | Value on 2026-10-20 | Loosened by | Ledger rows |
 |---|---|---|---|---|
+| `SETTLING_KNOTS` | {"hours":[1.0833333333333333,2,4,6,8,10,11,12],"mV":[313,282,212,150,100,52,27,0]} | {"hours":[1.0833333333333333,2,4,6,8,10,11,12],"mV":[313,282,212,150,100,52,27,0]} | lowered or re-knotted | (a) |
+| `EMA_LAG_V` | 0.0041 | 0.0041 | lowered | (a) |
+| `CRANK_R_SIGMA.repeat` | 0.0122 | 0.0122 | lowered | (b) |
+| `CRANK_R_SIGMA.condition` | 0.0236 | 0.0236 | lowered | (b) |
+| `HEALTH_TEMP_CURVE_FRACTION` | 0.024 | 0.024 | lowered | (b) |
+| `RESTART_R_BIAS` | 0.0457 | 0.0457 | lowered | (b) |
+| `OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C` | 1.18 | 1.18 | lowered | (c) |
+| `PROJECTION_RMS_V` | 0.0087 | 0.0087 | lowered | (i) |
 | `BEYOND_12H_RESOLVED` | false | false | set true | (g) |
 | `BEYOND_12H_V` | 0.162 | 0.162 | lowered | (g) |
 | `OFFSET_UV.zeroedFloor` | 5 | 5 | lowered | (c) |

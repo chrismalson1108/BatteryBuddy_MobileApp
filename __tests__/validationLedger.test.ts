@@ -25,9 +25,10 @@ import * as path from 'path';
 
 import { Chemistry } from '../src/device/contract';
 import {
-  BEYOND_12H_RESOLVED, BEYOND_12H_V, COUNTER_SKILL_DEMONSTRATED, CURRENT_GAIN, OCV_BOX, OFFSET_BOX, OFFSET_UV, PROVENANCE,
-  PROVENANCE_IDS, SELF_CURRENT_A, SOH_BOX, UNVALIDATED_IDS, VALIDATED_BOX_IDS, V_GAIN, type ProvenanceId, type Range,
-  type ValidatedBox,
+  BEYOND_12H_RESOLVED, BEYOND_12H_V, COUNTER_SKILL_DEMONSTRATED, CRANK_R_SIGMA, CURRENT_GAIN, EMA_LAG_V,
+  HEALTH_TEMP_CURVE_FRACTION, OCV_BOX, OFFSET_BOX, OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C, OFFSET_UV, PROJECTION_RMS_V,
+  PROVENANCE, PROVENANCE_IDS, RESTART_R_BIAS, SELF_CURRENT_A, SETTLING_KNOTS, SOH_BOX, UNVALIDATED_IDS,
+  VALIDATED_BOX_IDS, V_GAIN, type ProvenanceId, type Range, type ValidatedBox,
 } from '../src/domain/provenance';
 import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from '../src/domain/sohReference';
 import { keptSamples, loadFixture, readManifest } from '../test-support/backtest/load';
@@ -39,7 +40,9 @@ const ROOT = path.join(__dirname, '..');
 const LEDGER = path.join(ROOT, 'docs', 'VALIDATION_LEDGER.md');
 const RENDER = path.join(ROOT, 'scripts', 'backtest', 'render-report.mjs');
 const node = (args: string[]) => spawnSync(process.execPath, args, { cwd: ROOT, encoding: 'utf8' });
-const tmpDir = (p: string) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+const TMP_DIRS: string[] = [];
+const tmpDir = (p: string) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); TMP_DIRS.push(d); return d; };
+afterAll(() => { for (const d of TMP_DIRS) fs.rmSync(d, { recursive: true, force: true }); });
 
 /* ------------------------------------------------------------------ the ledger, through the one parser */
 
@@ -95,7 +98,10 @@ const PERTURB_RANGE = {
 
 /**
  * ⚠️ THE BOXES AS VALIDATED ON 2026-10-20 (provenance.ts, C11: exactly as observed). Changing this literal is
- * changing an acceptance: a wider box goes through a "Box widenings" entry in the ledger, never through here.
+ * changing an acceptance: a wider box goes through a "Box widenings" entry in the ledger, never through here. A
+ * NARROWER live box (a tightening) is the one reason to edit it, in the same commit as the tightening, so that a
+ * later re-widening goes back through the ledger. The checker tests below are built on this literal, not on the
+ * live boxes, so a legitimate widening (live box wider, a qualifying ledger entry) changes no checker expectation.
  */
 const D733A = '441d644f733a';
 const D7402 = '441d644f7402';
@@ -217,13 +223,27 @@ function fixtureContent(file: string): FixtureContent {
 interface GlobalConst { key: string; now: unknown; base: unknown; looserText: string; looser: (now: unknown, base: unknown) => boolean }
 const lowered = (n: unknown, b: unknown) => (n as number) < (b as number);
 const setTrue = (n: unknown) => n === true;
+const knotsLooser = (n: unknown, b: unknown) => {
+  const nk = n as typeof SETTLING_KNOTS;
+  const bk = b as typeof SETTLING_KNOTS;
+  return JSON.stringify(nk.hours) !== JSON.stringify(bk.hours) || nk.mV.some((v, i) => v < bk.mV[i]);
+};
 /**
- * The global constants ledger rows (c), (d), (e), (f), (g), (j) and (l) govern, with their 2026-10-20 values. Moving
+ * The global constants ledger rows (a), (b), (c), (d), (e), (f), (g), (i), (j) and (l) govern, with their 2026-10-20
+ * values: the held flags and bands, and the single-board data-fit constants a refit on one board could lower. Moving
  * one in its looser direction needs a "Global resolutions" entry from two or more devices (C23). The safe direction
- * (a wider band) needs nothing here; the guard ratchet governs both.
+ * (a wider band) needs nothing here; the guard ratchet (__tests__/fixtures/guardRatchet.lock.json) governs both.
  */
 function globalsNow(): GlobalConst[] {
   return [
+    { key: 'SETTLING_KNOTS', now: SETTLING_KNOTS, base: { hours: [65 / 60, 2, 4, 6, 8, 10, 11, 12], mV: [313, 282, 212, 150, 100, 52, 27, 0] }, looserText: 'lowered or re-knotted', looser: knotsLooser },
+    { key: 'EMA_LAG_V', now: EMA_LAG_V, base: 0.0041, looserText: 'lowered', looser: lowered },
+    { key: 'CRANK_R_SIGMA.repeat', now: CRANK_R_SIGMA.repeat, base: 0.0122, looserText: 'lowered', looser: lowered },
+    { key: 'CRANK_R_SIGMA.condition', now: CRANK_R_SIGMA.condition, base: 0.0236, looserText: 'lowered', looser: lowered },
+    { key: 'HEALTH_TEMP_CURVE_FRACTION', now: HEALTH_TEMP_CURVE_FRACTION, base: 0.024, looserText: 'lowered', looser: lowered },
+    { key: 'RESTART_R_BIAS', now: RESTART_R_BIAS, base: 0.0457, looserText: 'lowered', looser: lowered },
+    { key: 'OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C', now: OFFSET_DRIFT_FIT_CI_UPPER_UV_PER_C, base: 1.18, looserText: 'lowered', looser: lowered },
+    { key: 'PROJECTION_RMS_V', now: PROJECTION_RMS_V, base: 0.0087, looserText: 'lowered', looser: lowered },
     { key: 'BEYOND_12H_RESOLVED', now: BEYOND_12H_RESOLVED, base: false, looserText: 'set true', looser: setTrue },
     { key: 'BEYOND_12H_V', now: BEYOND_12H_V, base: 0.162, looserText: 'lowered', looser: lowered },
     { key: 'OFFSET_UV.zeroedFloor', now: OFFSET_UV.zeroedFloor, base: 5.0, looserText: 'lowered', looser: lowered },
@@ -241,6 +261,8 @@ function globalsNow(): GlobalConst[] {
     },
   ];
 }
+/** The same constants at their 2026-10-20 values: what the checker tests are built on, whatever the live state. */
+const globalsAtBaseline = (): GlobalConst[] => globalsNow().map((g) => ({ ...g, now: g.base }));
 
 /* ------------------------------------------------------------------ the checkers (pure) */
 
@@ -464,6 +486,9 @@ describe('the rows', () => {
   });
 });
 
+/** The 2026-10-20 boxes, in BOXES order: the checker tests' input, independent of the live boxes. */
+const BASE_BOXES: readonly (readonly [string, ValidatedBox])[] = BOXES.map(([n]) => [n, BOX_BASELINE[n]] as const);
+
 describe('coverage: every assumption entry and every narrower box has a row', () => {
   test('the real ledger leaves nothing out', () => {
     expect(coverageFailures(ledger.rows, globalsNow(), BOXES)).toEqual([]);
@@ -473,11 +498,11 @@ describe('coverage: every assumption entry and every narrower box has a row', ()
     for (const id of VALIDATED_BOX_IDS) expect([id, boxName(PROVENANCE[id].validated!)]).not.toEqual([id, null]);
   });
 
-  test('the perturbation range is the one B4.8 samples (source check), and every box is narrower than it somewhere', () => {
+  test('the perturbation range is the one B4.8 samples (source check), and every 2026-10-20 box is narrower than it somewhere', () => {
     const src = fs.readFileSync(path.join(ROOT, 'test-support', 'synth', 'perturb.ts'), 'utf8');
     expect(src).toContain('ampC: Math.round(lerp(u[4], [8, 15])');
     expect(src).toContain(`ambC: lerp(u[4], [${PERTURB_RANGE.tempC.lo}, ${PERTURB_RANGE.tempC.hi}])`);
-    expect(BOXES.map(([n, b]) => [n, narrowerDims(b, PERTURB_RANGE)])).toEqual([
+    expect(BASE_BOXES.map(([n, b]) => [n, narrowerDims(b, PERTURB_RANGE)])).toEqual([
       ['OCV_BOX', ['tempC', 'cca', 'ah', 'chem', 'devices']],
       ['OFFSET_BOX', ['tempC']],
       ['SOH_BOX', ['tempC', 'cca', 'ah', 'chem', 'devices']],
@@ -486,23 +511,31 @@ describe('coverage: every assumption entry and every narrower box has a row', ()
 
   test('checker: an assumption entry, a narrower box dimension or a global constant with no row fails', () => {
     const drop = (field: string, item: string) => ledger.rows.map((r) => ({ ...r, lists: { ...r.lists, [field]: (r.lists[field] ?? []).filter((x) => x !== item) } }));
-    expect(coverageFailures(drop('Provenance', 'charge-eff'), globalsNow(), BOXES)).toEqual(['assumption entry charge-eff has no ledger row']);
-    expect(coverageFailures(drop('Provenance', 'temp-curve'), globalsNow(), BOXES)).toEqual(['entry temp-curve carries a validated box and has no ledger row']);
-    expect(coverageFailures(drop('Boxes', 'OFFSET_BOX.tempC'), globalsNow(), BOXES)).toEqual(['OFFSET_BOX.tempC is narrower than the B4.8 range and has no ledger row']);
-    expect(coverageFailures(drop('Provenance', 'BEYOND_12H_RESOLVED'), globalsNow(), BOXES)).toEqual(['global constant BEYOND_12H_RESOLVED has no ledger row']);
+    const G = globalsAtBaseline();
+    expect(coverageFailures(drop('Provenance', 'charge-eff'), G, BASE_BOXES)).toEqual(['assumption entry charge-eff has no ledger row']);
+    expect(coverageFailures(drop('Provenance', 'temp-curve'), G, BASE_BOXES)).toEqual(['entry temp-curve carries a validated box and has no ledger row']);
+    expect(coverageFailures(drop('Boxes', 'OFFSET_BOX.tempC'), G, BASE_BOXES)).toEqual(['OFFSET_BOX.tempC is narrower than the B4.8 range and has no ledger row']);
+    expect(coverageFailures(drop('Provenance', 'BEYOND_12H_RESOLVED'), G, BASE_BOXES)).toEqual(['global constant BEYOND_12H_RESOLVED has no ledger row']);
+    expect(coverageFailures(drop('Provenance', 'PROJECTION_RMS_V'), G, BASE_BOXES)).toEqual(['global constant PROJECTION_RMS_V has no ledger row']);
     // A box narrowed further (here OFFSET_BOX losing a board) is narrower in one more dimension, which then needs a row.
-    const tighter: (readonly [string, ValidatedBox])[] = BOXES.map(([n, b]) => [n, n === 'OFFSET_BOX' ? { ...b, devices: [D733A] } : b]);
-    expect(coverageFailures(ledger.rows, globalsNow(), tighter)).toEqual(['OFFSET_BOX.devices is narrower than the B4.8 range and has no ledger row']);
+    const tighter: (readonly [string, ValidatedBox])[] = BASE_BOXES.map(([n, b]) => [n, n === 'OFFSET_BOX' ? { ...b, devices: [D733A] } : b]);
+    expect(coverageFailures(ledger.rows, G, tighter)).toEqual(['OFFSET_BOX.devices is narrower than the B4.8 range and has no ledger row']);
   });
 });
 
 describe('widening: no box widens without a ledger row citing a real fixture (C23 per device)', () => {
   const NOW = Object.fromEntries(BOXES.map(([n, b]) => [n, b]));
 
-  test('the boxes today are exactly the 2026-10-20 boxes, and the ledger tables exist', () => {
+  test('the ledger tables exist, and no live box is narrower than its 2026-10-20 baseline (a tightening updates the baseline)', () => {
     expect(ledger.widenings).not.toBeNull();
     expect(ledger.resolutions).not.toBeNull();
-    for (const [n, b] of BOXES) expect([n, widerDims(b, BOX_BASELINE[n]), widerDims(BOX_BASELINE[n], b)]).toEqual([n, [], []]);
+    // A WIDER live box is judged by boxWideningFailures below (it needs a qualifying "Box widenings" entry). A
+    // NARROWER one is safe, but BOX_BASELINE must follow it in the same commit, or a later re-widening would pass
+    // without a ledger entry.
+    for (const [n, b] of BOXES) {
+      const narrowed = widerDims(BOX_BASELINE[n], b).map((x) => `${n}.${x.dim} is narrower than BOX_BASELINE: update BOX_BASELINE in the same commit as the tightening`);
+      expect([n, narrowed]).toEqual([n, []]);
+    }
   });
 
   test('the real boxes and the real ledger pass', () => {
@@ -531,7 +564,8 @@ describe('widening: no box widens without a ledger row citing a real fixture (C2
   ];
   const fakeOf: ContentOf = (f) => FAKES.find((x) => x.file === f) ?? null;
   const W = (key: string, fixtures: string[], row = 'a'): LedgerEntry => ({ key, from: '', to: '', fixtures, row, date: '2027-01-15' });
-  const with_ = (name: string, b: Partial<ValidatedBox>) => ({ ...NOW, [name]: { ...NOW[name], ...b } });
+  /** A box set: the 2026-10-20 boxes with one changed (never the live boxes, so a real widening moves no expectation here). */
+  const with_ = (name: string, b: Partial<ValidatedBox>) => ({ ...BOX_BASELINE, [name]: { ...BOX_BASELINE[name], ...b } });
 
   test('checker: a box widened with no ledger entry fails', () => {
     expect(boxWideningFailures(with_('OCV_BOX', { tempC: { lo: 2, hi: 60 } }), BOX_BASELINE, [], fakeOf, rowIds))
@@ -566,19 +600,23 @@ describe('widening: no box widens without a ledger row citing a real fixture (C2
   test('checker: adding a device needs that device\'s fixture; dropping a dimension is refused outright', () => {
     expect(boxWideningFailures(with_('OCV_BOX', { devices: [D733A, 'aabbccddeeff'] }), BOX_BASELINE, [W('OCV_BOX.devices', ['cold733a'], 'i')], fakeOf, rowIds))
       .toEqual(['OCV_BOX.devices: adds aabbccddeeff, which no cited fixture covers', 'OCV_BOX.devices: C23 - the box names aabbccddeeff, which no cited fixture comes from']);
-    const { tempC: _drop, ...rest } = NOW.OCV_BOX;
-    expect(boxWideningFailures({ ...NOW, OCV_BOX: rest }, BOX_BASELINE, [], fakeOf, rowIds)).toEqual(['OCV_BOX.tempC was dropped (unconstrained): no fixture can justify that']);
+    const { tempC: _drop, ...rest } = BOX_BASELINE.OCV_BOX;
+    expect(boxWideningFailures({ ...BOX_BASELINE, OCV_BOX: rest }, BOX_BASELINE, [], fakeOf, rowIds)).toEqual(['OCV_BOX.tempC was dropped (unconstrained): no fixture can justify that']);
   });
 
   test('checker: a widening entry must name a box dimension and an existing row', () => {
-    expect(boxWideningFailures(NOW, BOX_BASELINE, [W('OCV_BOX.colour', ['cold733a'], 'zz')], fakeOf, rowIds))
+    expect(boxWideningFailures(BOX_BASELINE, BOX_BASELINE, [W('OCV_BOX.colour', ['cold733a'], 'zz')], fakeOf, rowIds))
       .toEqual(['widening entry "OCV_BOX.colour" does not name a box dimension', 'widening entry "OCV_BOX.colour" cites no existing ledger row ("zz")']);
   });
 
-  test('C23: no global constant changes from a single-device fixture (checker), and today none has changed', () => {
-    const g = globalsNow();
-    expect(g.filter((x) => x.looser(x.now, x.base)).map((x) => x.key)).toEqual([]);
-    expect(globalFailures(g, ledger.resolutions!, realContentOf, rowIds)).toEqual([]);
+  test('the real global constants and the real "Global resolutions" table pass', () => {
+    expect(globalFailures(globalsNow(), ledger.resolutions!, realContentOf, rowIds)).toEqual([]);
+  });
+
+  test('C23: no global constant changes from a single-device fixture (checker)', () => {
+    // Built on the 2026-10-20 values, so a legitimate resolution of a live constant moves no expectation here.
+    const g = globalsAtBaseline();
+    expect(globalFailures(g, [], fakeOf, rowIds)).toEqual([]);
     const moved = (key: string, now: unknown) => g.map((x) => (x.key === key ? { ...x, now } : x));
     const R = (key: string, fixtures: string[], row = 'g'): LedgerEntry => ({ key, from: '', to: '', fixtures, row, date: '2027-01-15' });
     expect(globalFailures(moved('BEYOND_12H_RESOLVED', true), [], fakeOf, rowIds))
@@ -596,23 +634,49 @@ describe('widening: no box widens without a ledger row citing a real fixture (C2
     expect(globalFailures(moved('CCA_DERATE_PLAUSIBLE', { lo: 0.30, hi: 0.55 }), [], fakeOf, rowIds)).toEqual([]);
     expect(globalFailures(moved('CCA_DERATE_PLAUSIBLE', { lo: 0.38, hi: 0.50 }), [], fakeOf, rowIds))
       .toEqual(['CCA_DERATE_PLAUSIBLE was narrowed ({"lo":0.35,"hi":0.5} -> {"lo":0.38,"hi":0.5}) with no "Global resolutions" entry']);
+    // The single-board data-fit constants: a looser refit on one board is refused; a stricter one needs nothing.
+    expect(globalFailures(moved('CRANK_R_SIGMA.condition', 0.02), [R('CRANK_R_SIGMA.condition', ['cold733a'], 'b')], fakeOf, rowIds))
+      .toEqual(['CRANK_R_SIGMA.condition: C23 - no global constant changes from a single-device fixture (1 qualifying device(s) cited)']);
+    expect(globalFailures(moved('SETTLING_KNOTS', { hours: [65 / 60, 2, 4, 6, 8, 10, 11, 12], mV: [313, 282, 212, 150, 100, 52, 25, 0] }), [], fakeOf, rowIds))
+      .toEqual(['SETTLING_KNOTS was lowered or re-knotted ({"hours":[1.0833333333333333,2,4,6,8,10,11,12],"mV":[313,282,212,150,100,52,27,0]} -> {"hours":[1.0833333333333333,2,4,6,8,10,11,12],"mV":[313,282,212,150,100,52,25,0]}) with no "Global resolutions" entry']);
+    expect(globalFailures(moved('SETTLING_KNOTS', { hours: [65 / 60, 2, 4, 6, 8, 10, 11, 12], mV: [313, 282, 212, 150, 100, 52, 30, 0] }), [], fakeOf, rowIds)).toEqual([]);
+    expect(globalFailures(moved('PROJECTION_RMS_V', 0.012), [], fakeOf, rowIds)).toEqual([]);
+  });
+
+  test('checker: a legitimate widening and resolution (live box wider, live constant moved, qualifying entries) fails nothing', () => {
+    // The state after a future P11 refresh, simulated: OCV_BOX.tempC widened to 2 °C on two qualifying fixtures from
+    // the box's one device, OFFSET_BOX widened to 5 °C on both boards, and the zeroed floor lowered on two devices.
+    const live: Record<string, ValidatedBox> = { ...with_('OCV_BOX', { tempC: { lo: 2, hi: 60 } }), OFFSET_BOX: { ...BOX_BASELINE.OFFSET_BOX, tempC: { lo: 5, hi: 60 } } };
+    const widenings = [W('OCV_BOX.tempC', ['cold733a']), W('OFFSET_BOX.tempC', ['cold733a', 'cold7402'], 'c')];
+    expect(boxWideningFailures(live, BOX_BASELINE, widenings, fakeOf, rowIds)).toEqual([]);
+    for (const n of Object.keys(live)) expect([n, widerDims(BOX_BASELINE[n], live[n])]).toEqual([n, []]);
+    const liveBoxes = BOXES.map(([n]) => [n, live[n]] as const);
+    expect(coverageFailures(ledger.rows, globalsAtBaseline(), liveBoxes)).toEqual([]);
+    const g = globalsAtBaseline().map((x) => (x.key === 'OFFSET_UV.zeroedFloor' ? { ...x, now: 2.0 } : x));
+    const R = (key: string, fixtures: string[], row: string): LedgerEntry => ({ key, from: '', to: '', fixtures, row, date: '2027-01-15' });
+    expect(globalFailures(g, [R('OFFSET_UV.zeroedFloor', ['cold733a', 'cold7402'], 'c')], fakeOf, rowIds)).toEqual([]);
   });
 });
 
 describe('the fixtures against the minimum content (real data: IN-SAMPLE REGRESSION PINS of counts)', () => {
   test('733a and the Falcon: neither meets the minimum, so no box can widen on them', () => {
-    const by = Object.fromEntries(contents.map((c) => [c.device, c]));
+    // Keyed by fixture FILE, not device: a refresh adds new files (pack_fixture never rewrites one), and these pins
+    // are about these two files only.
+    const by = Object.fromEntries(contents.map((c) => [c.file, c]));
+    const F733A = '441d644f733a_20260929_20261020.bbfx.json.gz';
+    const F7402 = '441d644f7402_20260925_20261002.bbfx.json.gz';
     // 733a (2026-09-29..10-20): 13 primary rests reach 12 h, none with the board below 10 °C; 67 cranks admitted
     // (B3.3's gate), none below 21 °C; never zeroed, so no post-zero park; v_gain_ppm 0 on all 86 calibration reads.
-    expect(by[D733A]).toMatchObject({
+    expect(by[F733A]).toMatchObject({ device: D733A });
+    expect(by[F733A]).toMatchObject({
       clockReliable: true, rests12h: 13, rests12hBelow10C: 0, admittedCranks: 67, cranksBelow10C: 0, cranksBelow21C: 0,
       soakedStarts0to20C: 0, postZeroParks36h: 0, calibrationRows: 86, zeroedRows: 0, vGainNonZeroRows: 0, meetsMinimum: false,
       missing: ['0 of 3 post-zero 36 h parks'],
     });
-    expect(by[D733A].tempSpan!.lo).toBeGreaterThanOrEqual(15);
+    expect(by[F733A].tempSpan!.lo).toBeGreaterThanOrEqual(15);
     // The Falcon (2026-09-25..10-02): CLOCK_UNRELIABLE, so refusal and cross-board checks only.
-    expect(by[D7402]).toMatchObject({ clockReliable: false, rests12h: 0, postZeroParks36h: 0, vGainNonZeroRows: 0, meetsMinimum: false });
-    expect(contents.filter((c) => c.meetsMinimum)).toEqual([]);
+    expect(by[F7402]).toMatchObject({ device: D7402, clockReliable: false, rests12h: 0, postZeroParks36h: 0, vGainNonZeroRows: 0, meetsMinimum: false });
+    expect([F733A, F7402].filter((f) => by[f].meetsMinimum)).toEqual([]);
   });
 });
 

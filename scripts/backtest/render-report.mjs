@@ -324,7 +324,7 @@ export function ledgerGenerate(snapshot, ledger) {
   const r = snapshot.range;
   out.push(`Generated from \`src/domain/provenance.ts\` (PROVENANCE, its boxes and its unvalidated entries), the B4.8 perturbation range (\`${r.source}\`) and the fixtures in \`__tests__/fixtures/backtest/MANIFEST.json\`. \`__tests__/validationLedger.test.ts\` fails when this block differs from what the code generates.`);
   out.push('');
-  out.push(`B4.8 perturbation range: board temperature ${rangeText(r.tempC)} °C, CCA ${rangeText(r.cca)}, Ah ${rangeText(r.ah)}, chemistry ${listText(r.chem)}, boards ${listText(r.devices)}.`);
+  out.push(`B4.8 perturbation range: ambient temperature ${rangeText(r.tempC)} °C (the board reaches about 60 °C with heat soak; the boxes are board temperatures), CCA ${rangeText(r.cca)}, Ah ${rangeText(r.ah)}, chemistry ${listText(r.chem)}, boards ${listText(r.devices)}.`);
   out.push('');
   out.push('#### Validated boxes against the perturbation range');
   out.push('');
@@ -353,7 +353,7 @@ export function ledgerGenerate(snapshot, ledger) {
   out.push('');
   out.push(`#### Fixtures against the minimum content (${snapshot.minimum.text})`);
   out.push('');
-  out.push(mdTable(['Fixture', 'Device', 'Battery', 'Clock', 'Primary rests reaching 12 h', 'Of those, board < 10 °C at 12 h', 'Admitted cranks', 'Of those, < 10 °C / < 21 °C', 'Soaked starts 0-20 °C', 'Parks of 36 h or more after a zero', 'Board °C span (valid rows)', 'Calibration rows: zeroed / v_gain_ppm not 0', 'Counts toward "validated"'],
+  out.push(mdTable(['Fixture', 'Device', 'Battery', 'Clock', 'Primary rests reaching 12 h', 'Of those, board < 10 °C at 12 h', 'Admitted cranks (B3.3 gate)', 'Of those, < 10 °C / < 21 °C', 'Soaked starts 0-20 °C', 'Parks of 36 h or more after a zero', 'Board °C span (valid rows)', 'Calibration rows: zeroed / v_gain_ppm not 0', 'Counts toward "validated"'],
     snapshot.fixtures.map((f) => [
       `\`${f.file}\``, f.device, `${f.battery.chem} ${f.battery.cca} CCA / ${f.battery.ah} Ah`, f.clockReliable ? 'reliable' : 'UNRELIABLE',
       f.rests12h, f.rests12hBelow10C, f.admittedCranks, `${f.cranksBelow10C} / ${f.cranksBelow21C}`, f.soakedStarts0to20C,
