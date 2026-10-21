@@ -15,7 +15,8 @@
  * lets only the named side-by-side consumers import this file (an allow-list),
  * checks that no headline, alert, qualifier or normalisation module reaches it
  * through the import graph, and scans every string and JSX text in this file
- * and its importers for a claim that the value is a battery temperature.
+ * and in every file that reaches it through imports (direct or not) for a claim
+ * that the value is a battery temperature.
  *
  * WHERE τ = 3 h COMES FROM (an in-sample data fit, labelled as such; C35).
  * Over the 65 post-0.29 733a cranks with a measured temperature (#14-#78),
@@ -87,9 +88,16 @@ export const LAG_TEMP_CAPTION =
  * CLOCK_UNRELIABLE (purposes 'time', 'ocv', 'charge'; 7402's car period, whose
  * sample times are not reliable) has no correction, so a dt taken across those
  * rows is not the elapsed time. A tightening (B3.5 review). CLOCK_SHIFTED also
- * excludes 'time' but is NOT here: it is a constant, known offset, so the board
- * clock the rows are on keeps every dt exact, and a moment on the phone's clock
- * is moved onto it through boardEpoch. INTERLEAVED already excludes 'temperature'.
+ * excludes 'time' but is NOT here: it is a constant, known offset, so INSIDE its
+ * window every dt on the board clock the rows are on is exact, and a moment on
+ * the phone's clock is moved onto it through boardEpoch. ACROSS either edge of
+ * the window the board clock jumped by offset_s, so the dt there is wrong (261 s
+ * on 733a: the row past the edge would get about 1 − e^(−261/τ) ≈ 2.4 % of
+ * (T − y) too much or too little weight at τ = 3 h). The filter restarts
+ * its segment at each CLOCK_SHIFTED edge instead of stepping across it (a
+ * tightening, B3.5 review round 2; no 733a number moves, because both of its
+ * edges already fall under refusals - BOOT_BURST/INTERLEAVED at 1792291943 and
+ * the open TEMP_FROZEN at 1792340574). INTERLEAVED already excludes 'temperature'.
  */
 export const LAG_TIME_REFUSAL_KINDS: readonly DqKind[] = ['CLOCK_UNRELIABLE'];
 
@@ -187,6 +195,24 @@ function temperatureExclusions(anns: readonly DqAnnotation[], deviceId?: string)
   return out;
 }
 
+/**
+ * Sorted [from, to] (inclusive; to may be Infinity) of the live CLOCK_SHIFTED
+ * windows. Rows on opposite sides of an edge are on clocks offset_s apart, so
+ * the filter restarts there (see LAG_TIME_REFUSAL_KINDS).
+ */
+function clockShiftWindows(anns: readonly DqAnnotation[], deviceId?: string): [number, number][] {
+  return anns
+    .filter((a) => a.retracted_at == null && a.kind === 'CLOCK_SHIFTED' && (deviceId == null || a.device_id === deviceId) && finite(a.from_s))
+    .map((a): [number, number] => [a.from_s, a.to_s == null ? Infinity : a.to_s])
+    .sort((x, y) => x[0] - y[0]);
+}
+
+/** Index of the first CLOCK_SHIFTED window containing t, or -1 (outside every window). */
+function shiftWindowOf(ws: readonly [number, number][], t: number): number {
+  for (let i = 0; i < ws.length; i++) if (t >= ws[i][0] && t <= ws[i][1]) return i;
+  return -1;
+}
+
 function inExclusions(ex: readonly [number, number][], t: number): boolean {
   // Binary search for the last interval starting at or before t.
   let lo = 0;
@@ -258,7 +284,8 @@ const tauOf = (o: LagOpts) => {
  *   y ← y + (1 − e^(−dt/τ)) · (T − y)
  * with y = T at the first row of a segment. A segment ends at a refused row
  * (its temperature is not fed in and the filter is NOT carried across it) and
- * at a gap of more than LAG_RESTART_GAP_S between valid rows. A row with no
+ * at a gap of more than LAG_RESTART_GAP_S between valid rows, and at an edge of
+ * a CLOCK_SHIFTED window (the clock jumped there). A row with no
  * temperature and no refusal (a lone missing read) is skipped: it carries no
  * reading, and a run of them 30 min or longer is TEMP_ABSENT, which refuses.
  */
@@ -268,10 +295,12 @@ export function lagTempSeries(rows: readonly LagRow[], anns: readonly DqAnnotati
   const xs = rows.filter((r) => finite(r.epoch_s)).slice().sort((a, b) => a.epoch_s - b.epoch_s);
   const valid = rowTempValidity(xs, anns, opts.deviceId, opts.extraValidity);
   const ex = temperatureExclusions(anns, opts.deviceId);
+  const shifts = clockShiftWindows(anns, opts.deviceId);
   const out: LagPoint[] = [];
   let y: number | null = null;
   let seg: number | null = null;
   let lastFed: number | null = null;
+  let lastFedShift = -1;
   const shown = () => (y != null && seg != null && lastFed != null && lastFed - seg >= minHist ? y : null);
   for (let i = 0; i < xs.length; i++) {
     const r = xs[i];
@@ -290,7 +319,8 @@ export function lagTempSeries(rows: readonly LagRow[], anns: readonly DqAnnotati
       continue;
     }
     const T = r.temp_c as number;
-    if (y == null || lastFed == null || r.epoch_s - lastFed > LAG_RESTART_GAP_S) {
+    const shift = shifts.length ? shiftWindowOf(shifts, r.epoch_s) : -1;
+    if (y == null || lastFed == null || r.epoch_s - lastFed > LAG_RESTART_GAP_S || shift !== lastFedShift) {
       y = T;
       seg = r.epoch_s;
     } else {
@@ -298,6 +328,7 @@ export function lagTempSeries(rows: readonly LagRow[], anns: readonly DqAnnotati
       y = a * y + (1 - a) * T;
     }
     lastFed = r.epoch_s;
+    lastFedShift = shift;
     out.push({ epoch_s: r.epoch_s, lagC: shown(), kind: 'fed', segmentStartS: seg, lastFedS: lastFed });
   }
   return out;
@@ -334,12 +365,26 @@ export function lagFromSeries(series: readonly LagPoint[], atS: number, anns: re
  * The lagged board temperature at `atS` (°C), or null: no valid history, less
  * than LAG_MIN_HISTORY_S of it, the newest valid row more than LAG_MAX_HOLD_S
  * old, or the moment or the row before it refused by the validity layer. Never
- * a substituted value. Causal: only rows at or before `atS` are used.
+ * a substituted value.
  *
- * ⚠️ ONE CALL SORTS AND VALIDATES THE WHOLE LOG (about 80 ms on 733a's 87k rows
- * in node, B3.5 review). For many moments - every crank of a battery (B3.3's
- * method row, B4.2's crank column, B4.5's export) - build one lagTempSeries and
- * read each moment with lagFromSeries; the answers are identical (tested).
+ * WHAT IS CAUSAL AND WHAT IS NOT. The filter state at a row depends only on the
+ * rows at or before it. The validity layer, though, judges EVERY row the caller
+ * passes, later ones included: a frozen run is recognised over its whole length
+ * (B1.6's markRowValidity, like the app's own tempValidAt reading the log 24 h
+ * either side), so the first hours of a freeze are refused here exactly as they
+ * are in a lagTempSeries of the same rows. Rows after `atS` can therefore only
+ * refuse the moment, never move a value. (Cutting the rows at `atS` first, as
+ * the first build did, fed the first 2-3 h of a freeze into the value; B3.5
+ * review round 2.)
+ *
+ * ⚠️ ONE CALL SORTS AND VALIDATES THE WHOLE LOG (measured in node under jest on
+ * 733a's 87,433 rows: about 50 ms with the annotation layer alone, and about
+ * 216 ms with B1.6's frozen-run layer active, B3.5 review round 2 - several
+ * times that on a phone). For many moments - every crank
+ * of a battery (B3.3's method row, B4.2's crank column, B4.5's export) - build
+ * one lagTempSeries and read each moment with lagFromSeries. lagTempAt is that,
+ * for one moment, so the answers are identical by construction (and tested,
+ * including a verdict that depends on later rows).
  */
 export function lagTempAt(rows: readonly LagRow[], atS: number, anns: readonly DqAnnotation[] = [], opts: LagOpts = {}): number | null {
   return lagTempDetail(rows, atS, anns, opts).tempC;
@@ -348,7 +393,8 @@ export function lagTempAt(rows: readonly LagRow[], atS: number, anns: readonly D
 /** lagTempAt with the reason for a refusal (same cost note as lagTempAt). */
 export function lagTempDetail(rows: readonly LagRow[], atS: number, anns: readonly DqAnnotation[] = [], opts: LagOpts = {}): LagResult {
   if (!finite(atS)) return { tempC: null, refusal: 'no-rows' };
-  return lagFromSeries(lagTempSeries(rows.filter((r) => r.epoch_s <= atS), anns, opts), atS, anns, opts);
+  // Validate on every row given, then read the moment (see lagTempAt: never cut the rows at atS first).
+  return lagFromSeries(lagTempSeries(rows, anns, opts), atS, anns, opts);
 }
 
 /**

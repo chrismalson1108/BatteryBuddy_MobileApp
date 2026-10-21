@@ -137,11 +137,43 @@ describe('the filter', () => {
     expect(v).toBeLessThanOrEqual(25.0625);
   });
 
-  it('is causal: rows after the moment change nothing', () => {
+  it('the filter value is causal: rows after the moment that the validity layer accepts change nothing', () => {
     const rows = series(T0, T0 + 10 * H, 60, moving);
     const at = T0 + 8 * H + 30;
-    const more = [...rows, ...series(T0 + 10 * H + 60, T0 + 20 * H, 60, () => 90)];
+    const more = [...rows, ...series(T0 + 10 * H + 60, T0 + 20 * H, 60, (t) => 90 + dither(t))];
     expect(lagTempAt(more, at)).toBe(lagTempAt(rows, at));
+  });
+
+  /**
+   * B3.5 review round 2. A refusal may be judged on later rows (B1.6's frozen run, like the app's tempValidAt,
+   * looks at the whole run), so lagTempAt validates every row it is given and only then reads the moment. It
+   * used to cut the rows at the moment first, and fed the first hours of a freeze into the value.
+   */
+  it('a refusal that depends on LATER rows refuses lagTempAt exactly as it refuses the series', () => {
+    // 8 h of a working sensor, then 10 h at exactly 19.63 °C parked; no annotation.
+    const rows = [...series(T0, T0 + 8 * H, 60, moving), ...series(T0 + 8 * H + 60, T0 + 18 * H, 60, () => 19.63, 12.4)];
+    // A stand-in frozen-run verdict: a run of one value lasting 3 h or more is refused over its WHOLE length.
+    const flatRuns = (rs: readonly LagRow[]) => {
+      const ok = rs.map(() => true);
+      for (let i = 0; i < rs.length;) {
+        let j = i;
+        while (j + 1 < rs.length && rs[j + 1].temp_c === rs[i].temp_c) j++;
+        if (rs[i].temp_c != null && rs[j].epoch_s - rs[i].epoch_s >= 3 * H) for (let k = i; k <= j; k++) ok[k] = false;
+        i = j + 1;
+      }
+      return ok;
+    };
+    const opts = { extraValidity: flatRuns };
+    const ser = lagTempSeries(rows, [], opts);
+    for (const hIn of [0.5, 1, 2, 2.5, 2.9, 5]) {
+      const at = T0 + 8 * H + hIn * H;
+      expect([hIn, lagTempDetail(rows, at, [], opts)]).toEqual([hIn, lagFromSeries(ser, at, [], opts)]);
+      expect([hIn, lagTempAt(rows, at, [], opts)]).toEqual([hIn, null]);
+      expect(lagTempDetail(rows, at, [], opts).refusal).toBe('invalid-row');
+    }
+    // Before the run the value is the one without the verdict.
+    expect(lagTempAt(rows, T0 + 8 * H, [], opts)).toBe(lagTempAt(rows, T0 + 8 * H));
+    expect(lagTempAt(rows, T0 + 8 * H)).not.toBeNull();
   });
 
   it('does not modify or depend on the order of its input', () => {
@@ -172,6 +204,10 @@ describe('the filter', () => {
     const rows = series(T0, T0 + 12 * H, 60, moving);
     const ser = lagTempSeries(rows);
     for (const at of [T0 + 6 * H, T0 + 9 * H + 17, T0 + 12 * H]) expect(lagFromSeries(ser, at).tempC).toBe(lagTempAt(rows, at));
+    // And with refusals in the log, at every moment (detail, not only the value).
+    const anns = [ann('TEMP_FROZEN', T0 + 7 * H, T0 + 8 * H), ann('TEMP_INVALID', T0 + 10 * H, T0 + 10 * H)];
+    const serA = lagTempSeries(rows, anns);
+    for (let at = T0; at <= T0 + 13 * H; at += 1234) expect([at, lagTempDetail(rows, at, anns)]).toEqual([at, lagFromSeries(serA, at, anns)]);
   });
 
   it('refuses a non-positive τ', () => {
@@ -208,9 +244,38 @@ describe('refusals: a temperature the validity layer refuses is never fed in, ne
     // those rows' dt is not the elapsed time (B3.5 review; a tightening). Inside it the moment is 'excluded'.
     expect(lagTempAt(rows, frozenTo + H, [ann('CLOCK_UNRELIABLE', frozenFrom, frozenTo)])).toBeNull();
     expect(lagTempDetail(rows, frozenFrom + H, [ann('CLOCK_UNRELIABLE', frozenFrom, frozenTo)]).refusal).toBe('excluded');
-    // CLOCK_SHIFTED (a constant, known offset: every dt on the board clock is exact) does not.
-    const otherKinds: DqKind[] = ['RAIL', 'CLOCK_SHIFTED', 'MULTISTREAM_WINDOW', 'GROUND_TEST', 'INSTALL_CHANGE', 'EARLY_FW_ERA'];
+    // CLOCK_SHIFTED refuses no row (the next test: it restarts the filter at its edges); these refuse nothing at all.
+    const otherKinds: DqKind[] = ['RAIL', 'MULTISTREAM_WINDOW', 'GROUND_TEST', 'INSTALL_CHANGE', 'EARLY_FW_ERA'];
     for (const k of otherKinds) expect([k, lagTempAt(rows, frozenTo + H, [ann(k, frozenFrom, frozenTo)])]).toEqual([k, lagTempAt(rows, frozenTo + H)]);
+    expect(rowTempValidity(rows, [ann('CLOCK_SHIFTED', frozenFrom, frozenTo)])).toEqual(rows.map(() => true));
+  });
+
+  it('CLOCK_SHIFTED refuses no row, but the filter restarts at each edge of its window (the clock jumped there)', () => {
+    // B3.5 review round 2, a tightening: inside the window every dt is exact; across an edge it is off by offset_s.
+    const from = T0 + 8 * H;
+    const to = T0 + 20 * H;
+    const shifted = [ann('CLOCK_SHIFTED', from, to, { params: { offset_s: 261 } })];
+    // Inside: a fresh segment from the first row of the window, and a value once 2τ has built inside it.
+    expect(lagTempDetail(rows, from + H, shifted)).toEqual({ tempC: null, refusal: 'history' });
+    const inside = lagTempDetail(rows, from + LAG_MIN_HISTORY_S, shifted);
+    expect(inside.refusal).toBeNull();
+    if (inside.refusal == null) expect(inside.segmentStartS).toBe(from);
+    // ...equal to the filter run on the window's rows alone.
+    expect(inside.tempC).toBe(lagTempAt(rows.filter((r) => r.epoch_s >= from), from + LAG_MIN_HISTORY_S));
+    // After the window: a fresh segment again, from the first row past `to`.
+    expect(lagTempDetail(rows, to + H, shifted).refusal).toBe('history');
+    const after = lagTempDetail(rows, to + 60 + LAG_MIN_HISTORY_S, shifted);
+    expect(after.refusal).toBeNull();
+    if (after.refusal == null) expect(after.segmentStartS).toBe(to + 60);
+    // Before the window nothing changes.
+    expect(lagTempAt(rows, from - 60, shifted)).toBe(lagTempAt(rows, from - 60));
+    // An open window restarts only at its start.
+    const open = lagTempDetail(rows, T0 + 29 * H, [ann('CLOCK_SHIFTED', from, null)]);
+    expect(open.refusal).toBeNull();
+    if (open.refusal == null) expect(open.segmentStartS).toBe(from);
+    // Retracted, or another board's when the board is named: ignored.
+    expect(lagTempAt(rows, from + H, [ann('CLOCK_SHIFTED', from, to, { retracted_at: 1 })])).toBe(lagTempAt(rows, from + H));
+    expect(lagTempAt(rows, from + H, [ann('CLOCK_SHIFTED', from, to, { device_id: 'ffffffffffff' })], { deviceId: DEV })).toBe(lagTempAt(rows, from + H));
   });
 
   it('one refused row (a TEMP_INVALID spike) is enough to restart', () => {
@@ -326,6 +391,10 @@ describe('the B1.6 seam', () => {
 
   (b16 ? it : it.skip)('with B1.6 merged, a 4 h flat parked run is refused with no annotation and no extra verdict', () => {
     expect(lagTempAt(rows, T0 + 12 * H)).toBeNull();
+    // 2 h into the run, before the 3 h parked rule would qualify on the rows up to the moment: refused, because
+    // the run is judged over its whole length (B3.5 review round 2).
+    expect(lagTempAt(rows, T0 + 10 * H)).toBeNull();
+    expect(lagTempDetail(rows, T0 + 10 * H)).toEqual(lagFromSeries(lagTempSeries(rows), T0 + 10 * H));
     expect(lagTempAt(rows, T0 + 8 * H - 60)).not.toBeNull();
   });
 });
@@ -405,10 +474,17 @@ describe('the probe check (D50): the estimate against hand-taken case readings',
   });
 
   it('a reading on the phone\'s clock is moved onto the board\'s through CLOCK_SHIFTED', () => {
-    const shift = ann('CLOCK_SHIFTED', T0 + 10 * H, T0 + 14 * H, { params: { offset_s: 261 } });
+    // The window starts 8.5 h before the reading: the filter restarts at a CLOCK_SHIFTED edge (B3.5 review
+    // round 2), so 2τ has to build inside the window before a reading in it can be paired.
+    const shift = ann('CLOCK_SHIFTED', T0 + 4 * H, T0 + 14 * H, { params: { offset_s: 261 } });
     const r = checkAgainstReferences(rows, [{ device_id: DEV, epoch_s: T0 + 12.5 * H, case_c: 30 }], [shift], { deviceId: DEV });
     expect(r.pairs.map((p) => p.atS)).toEqual([T0 + 12.5 * H - 261]);
-    expect(r.pairs[0].lagC).toBe(lagTempAt(rows, T0 + 12.5 * H - 261));
+    expect(r.pairs[0].lagC).toBe(lagTempAt(rows, T0 + 12.5 * H - 261, [shift], { deviceId: DEV }));
+    // A window that began only 2.5 h before the reading: less than 2τ since the edge, so the reading is refused.
+    const late = ann('CLOCK_SHIFTED', T0 + 10 * H, T0 + 14 * H, { params: { offset_s: 261 } });
+    const q = checkAgainstReferences(rows, [{ device_id: DEV, epoch_s: T0 + 12.5 * H, case_c: 30 }], [late], { deviceId: DEV });
+    expect(q.pairs).toEqual([]);
+    expect(q.refused).toEqual({ history: 1 });
   });
 });
 
@@ -464,10 +540,17 @@ describe('labels and use (D50: side by side only)', () => {
   }
 
   const CALLS_IT_BATTERY_TEMP = /battery[\s_-]*temp/i;
-  /** Only an explicit negation of the claim excuses a string - not any string that happens to contain "not". */
-  const NEGATIONS = [/\bnot (a |the )?(measured )?battery[\s_-]*temp/i, /\bnot measured at the battery\b/i];
+  /**
+   * Only an explicit negation of the claim excuses a string - not any string that happens to contain "not".
+   * "not measured at the battery" excuses a string only when the string does not itself START by calling the
+   * value a battery temperature: 'Battery temperature (estimate, not measured at the battery)' is still a
+   * battery-temperature label (B3.5 review round 2).
+   */
+  const STARTS_AS_BATTERY_TEMP = /^\W*battery[\s_-]*temp/i;
+  const isNegated = (s: string) => /\bnot (a |the )?(measured )?battery[\s_-]*temp/i.test(s)
+    || (/\bnot measured at the battery\b/i.test(s) && !STARTS_AS_BATTERY_TEMP.test(s));
   const labelOffenders = (src: string, fileName: string): string[] => parseSource(src, fileName).texts
-    .filter((s) => CALLS_IT_BATTERY_TEMP.test(s) && !NEGATIONS.some((re) => re.test(s)));
+    .filter((s) => CALLS_IT_BATTERY_TEMP.test(s) && !isNegated(s));
 
   /** Resolve a specifier from `from` to a file under src, or null (a package, or not found). */
   function resolve(from: string, spec: string): string | null {
@@ -530,11 +613,39 @@ describe('labels and use (D50: side by side only)', () => {
     // Explicit negations are allowed.
     expect(labelOffenders("const s = 'An estimate, not a measured battery temperature';", 'x.ts')).toEqual([]);
     expect(labelOffenders("const s = 'Smoothed board air, not measured at the battery';", 'x.ts')).toEqual([]);
+    // ...but not a battery-temperature label that tacks the phrase on.
+    expect(labelOffenders("const s = 'Battery temperature (estimate, not measured at the battery)';", 'x.ts'))
+      .toEqual(['Battery temperature (estimate, not measured at the battery)']);
+    expect(labelOffenders('const el = <Text>Battery temp: {v} (not measured at the battery)</Text>;', 'x.tsx'))
+      .toEqual(['Battery temp: (not measured at the battery)']);
   });
 
-  it('no string or JSX text in this module, or in any module that imports it, calls the value a battery temperature', () => {
-    const importers = files.filter((f) => graph.get(f)!.has(LAG));
-    const offenders = [LAG, ...importers].flatMap((f) => labelOffenders(fs.readFileSync(f, 'utf8'), f).map((s) => `${rel(f)}: ${s}`));
+  /**
+   * Every file under src that reaches this module through any chain of imports - a screen that shows the value
+   * carried through methodsSoh or history is scanned too, not only the direct importers (B3.5 review round 2).
+   */
+  function reachers(target: string): string[] {
+    const rev = new Map<string, string[]>();
+    for (const [f, outs] of graph) for (const o of outs) rev.set(o, [...(rev.get(o) ?? []), f]);
+    const seen = new Set<string>([target]);
+    const queue = [target];
+    while (queue.length) for (const f of rev.get(queue.shift()!) ?? []) if (!seen.has(f)) { seen.add(f); queue.push(f); }
+    seen.delete(target);
+    return [...seen];
+  }
+
+  it('reachers finds indirect importers (the scan reaches screens that get the value through another module)', () => {
+    // methods.ts imports methodsSoh.ts, so it reaches it; methodsSoh.ts does not reach methods.ts back through it.
+    const r = reachers(path.join(SRC, 'domain', 'methodsSoh.ts')).map(rel);
+    expect(r).toContain('src/domain/methods.ts');
+    expect(r).not.toContain('src/domain/methodsSoh.ts');
+    // Every reacher really has an import path to the target.
+    for (const f of reachers(path.join(SRC, 'domain', 'methodsSoh.ts'))) expect(importPath(f, path.join(SRC, 'domain', 'methodsSoh.ts'))).not.toBeNull();
+  });
+
+  it('no string or JSX text in this module, or in any module that reaches it through imports, calls the value a battery temperature', () => {
+    const scanned = [LAG, ...reachers(LAG)];
+    const offenders = scanned.flatMap((f) => labelOffenders(fs.readFileSync(f, 'utf8'), f).map((s) => `${rel(f)}: ${s}`));
     expect(offenders).toEqual([]);
     expect(LAG_TEMP_LABEL).toMatch(/estimate/i);
     expect(LAG_TEMP_LABEL).toMatch(/board/i);
@@ -625,9 +736,15 @@ describe('real data, 733a (B1.1 fixture)', () => {
   it('refusal on the boot burst: the WDT burst (board 10-18 02:52:23) restarts the filter, and 2τ passes before a value', () => {
     const burst = anns.find((a) => a.kind === 'BOOT_BURST' && a.from_s >= 1792291800)!;
     expect(burst).toBeDefined();
+    // In-sample regression pin (733a): the value DOES come back before the 10-18 freeze, on a segment that
+    // starts after the burst and only once 2τ of it has built (the segment restarts at board 1792292284 and the
+    // first value is 21,633 s after the burst; B3.5 review round 2 made this unconditional).
     const firstAfter = ser3.find((p) => p.epoch_s > (burst.to_s as number) && p.lagC != null);
-    // Either the freeze arrives first (no value at all) or the value waits 2τ.
-    if (firstAfter) expect(firstAfter.epoch_s - (burst.to_s as number)).toBeGreaterThanOrEqual(LAG_MIN_HISTORY_S);
+    expect(firstAfter).toBeDefined();
+    expect(firstAfter!.segmentStartS!).toBeGreaterThan(burst.to_s as number);
+    expect(firstAfter!.epoch_s - firstAfter!.segmentStartS!).toBeGreaterThanOrEqual(LAG_MIN_HISTORY_S);
+    expect(firstAfter!.epoch_s - (burst.to_s as number)).toBeGreaterThanOrEqual(LAG_MIN_HISTORY_S);
+    expect(firstAfter!.epoch_s).toBeLessThan(FREEZE_FROM);
   });
 
   it('the whole log a phone holds (every row, not only the kept ones): the 227 dropped rows are all refused, and refusals only add', () => {
