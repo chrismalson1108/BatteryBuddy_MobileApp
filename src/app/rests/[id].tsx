@@ -67,7 +67,8 @@ export default function RestsScreen() {
   const now = latestSettledBest(rests) ?? newest;
   const settlingNow = newest && now && newest.rest.id !== now.rest.id && newest.best.kind === 'settling' ? newest : null;
   const nowSettling = now?.best.kind === 'settling';
-  const pct = (v: number, tempC: number | null) => impliedSocPct(v, chem, tempC);
+  // A Best whose temperature was not measured has no percentage (plan B1.6).
+  const pct = (v: number, tempC: number | null, tempValid = true) => impliedSocPct(v, chem, tempC, tempValid);
   const trend: TrendPoint[] = rests
     .filter((r) => r.best)
     .map((r) => ({ t: r.best!.atS, v: r.best!.volts }))
@@ -91,8 +92,8 @@ export default function RestsScreen() {
                 <Caption>The reading that counts now</Caption>
                 <Row style={{ alignItems: 'baseline', marginTop: 4 }} gap={space.sm}>
                   <Text style={[T.title, { color: t.text, fontVariant: ['tabular-nums'] }]}>{now.best.volts.toFixed(3)} V</Text>
-                  {!nowSettling && pct(now.best.volts, now.best.tempC) != null
-                    ? <Body dim>{pct(now.best.volts, now.best.tempC)}% charge{settledFully(now.best) || now.best.kind !== 'direct' ? '' : ' · may read high under 12 h'}</Body> : null}
+                  {!nowSettling && pct(now.best.volts, now.best.tempC, now.best.tempValid) != null
+                    ? <Body dim>{pct(now.best.volts, now.best.tempC, now.best.tempValid)}% charge{settledFully(now.best) || now.best.kind !== 'direct' ? '' : ' · may read high under 12 h'}</Body> : null}
                 </Row>
                 <Caption style={{ marginTop: 2 }}>{now.best.label} · {clock(now.best.atS)}</Caption>
                 {settlingNow ? (
@@ -136,7 +137,7 @@ export default function RestsScreen() {
           // two after a drive the terminal sits 100-200 mV high and the curve
           // calls it 100 %, so the figure is muted and the percentage withheld.
           const settling = b?.kind === 'settling';
-          const charge = b && !settling ? pct(b.volts, b.tempC) : null;
+          const charge = b && !settling ? pct(b.volts, b.tempC, b.tempValid) : null;
           const fromBoard = item.readings65.some((x) => x.source === 'board') || item.direct.some((d) => d.kind === 'board-12h');
           const rebuilt = item.readings65.some((x) => x.source === 'log' && x.volts != null);
           const fromPhone = item.direct.some((d) => d.kind === 'phone');

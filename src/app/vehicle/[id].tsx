@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markFrozenAnchors, markFrozenTemps } from '../../lib/tempHealth';
+import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { rinJumpFromFlags, tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
@@ -73,6 +73,7 @@ export default function VehicleScreen() {
   const [restSamples, setRestSamples] = useState<DB.SampleRow[]>([]);
   const [boardOcv, setBoardOcv] = useState<Awaited<ReturnType<typeof DB.listBoardOcv>>>([]);
   const [boardReads, setBoardReads] = useState<Awaited<ReturnType<typeof DB.listBoardOcvReads>>>([]);
+  const [tempInvalidAt, setTempInvalidAt] = useState<((epochS: number, tempC: number | null) => boolean) | null>(null);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -114,15 +115,44 @@ export default function VehicleScreen() {
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
     setBatteryStartS(startS);
-    setOcv(await DB.listOcv(deviceId, 0, 200));
+    const ocvRows = await DB.listOcv(deviceId, 0, 200);
     setRawState(await DB.latestEstimatorState(deviceId));
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
     // most recent sample that was still charging, so it needs the drive before
     // the rest to find where the rest begins. Handing it only the quiet
     // samples would put t=0 wherever the query happened to start.
-    setRestSamples(await DB.listSamples(deviceId, Math.floor(Date.now() / 1000) - 86400));
-    setBoardOcv(await DB.listBoardOcv(deviceId));
-    setBoardReads(await DB.listBoardOcvReads(deviceId));
+    const loadNowS = Math.floor(Date.now() / 1000);
+    const restRows = await DB.listSamples(deviceId, loadNowS - 86400);
+    const boardRows = await DB.listBoardOcv(deviceId);
+    const readRows = await DB.listBoardOcvReads(deviceId);
+    // Plan B1.6: a resting reading at a temperature that was not measured keeps
+    // its volts and loses its percentage - judged by the annotations AND the
+    // log (a frozen run), so a phone whose detectors have not run still
+    // refuses it (B1.6 review). The readings this screen can quote (the
+    // settled and newest rests, the stored fallback) are each re-judged on the
+    // log a day either side of them (tempValidAt), which reaches a board
+    // reading older than the 24 h held here.
+    const baseInvalid = await tempInvalidAtFor(deviceId, restRows).catch(() => null);
+    const invalidAtS = new Set<number>();
+    try {
+      const built = buildRests({ log: restRows, board: boardRows, stored: ocvRows, reads: readRows, tempInvalidAt: baseInvalid ?? undefined });
+      for (const b of [latestSettledBest(built)?.best, latestBest(built)?.best]) {
+        if (b && b.tempValid && !(await tempValidAt(deviceId, b.atS, b.tempC)).valid) invalidAtS.add(b.atS);
+      }
+      const fb = restedOcvForDisplay(ocvRows, loadNowS);
+      if (fb && !(await tempValidAt(deviceId, loadNowS - fb.ageS, fb.tempC)).valid) invalidAtS.add(loadNowS - fb.ageS);
+    } catch { /* the annotation and log verdicts above still stand */ }
+    const invalidAt = (epochS: number, tempC: number | null) => invalidAtS.has(epochS) || (baseInvalid?.(epochS, tempC) ?? false);
+    // ⚠️ THE READINGS AND THEIR VERDICT LAND IN ONE RENDER (B1.6 review round
+    // 2). setOcv used to run before the verdict was computed, so for the
+    // renders in between a stored reading from a frozen sensor was judged by
+    // the previous verdict - or by none - and could flash a percentage. One
+    // synchronous block: React batches these into a single render.
+    setOcv(ocvRows);
+    setRestSamples(restRows);
+    setBoardOcv(boardRows);
+    setBoardReads(readRows);
+    setTempInvalidAt(() => invalidAt);
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
     setTrend(rollups.map((r) => ({ t: r.hour_s, v: r.v_avg, lo: r.v_min, hi: r.v_max })));
@@ -152,9 +182,12 @@ export default function VehicleScreen() {
   // rebuilt from a day of samples; they only change when a load lands.
   // Build 47: the reading that counts - the latest one off the battery once
   // it has sat 4 hours, else the board's 65-minute reading (restReadings.ts).
+  // Not yet judged is not valid (B1.6 review round 2): until load has set the
+  // verdict, every reading's temperature counts as unmeasured.
+  const judgedInvalidAt = useMemo(() => tempInvalidAt ?? (() => true), [tempInvalidAt]);
   const rests = useMemo(
-    () => buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads }),
-    [restSamples, boardOcv, ocv, boardReads],
+    () => buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt }),
+    [restSamples, boardOcv, ocv, boardReads, judgedInvalidAt],
   );
   const newestRest = useMemo(() => latestBest(rests), [rests]);
   // ⚠️ THE HEADLINE AND THE CHARGE FALLBACK QUOTE A SETTLED READING (R2). In
@@ -242,14 +275,27 @@ export default function VehicleScreen() {
   // newest log row; the last SETTLED rest from the full OCV list.
   const nowS = Math.floor(Date.now() / 1000);
   const newestRow = restSamples.length ? restSamples[restSamples.length - 1] : summary.lastSample;
+  // Is the board's temperature a measurement right now? The live gate (fleet
+  // summary: TEMP_STUCK, an open temperature annotation or frozen run) and the
+  // counter's own state (a frame with no temperature, the persisted "since").
+  const liveTempOk = summary?.tempValid !== false && socState?.tempValid !== false;
+  // The rested reading this screen quotes - the last settled rest, else the
+  // stored fallback - WITH its temperature verdict (plan B1.6): chargeFigure
+  // and the methods panel below both read this one object, so neither can
+  // convert a stuck temperature the other refuses (B1.6 review round 2).
+  const restedForDisplay = settledRest
+    ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS, tempValid: settledRest.best.tempValid }
+    : (() => {
+      const r = restedOcvForDisplay(ocv, nowS);
+      return r ? { ...r, tempValid: !judgedInvalidAt(nowS - r.ageS, r.tempC) } : null;
+    })();
   const charge = chargeFigure({
     socState,
     reading: isLive && telemetry && telemetry.volts != null
-      ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC }
-      : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c } : null,
-    lastRest: settledRest
-      ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS }
-      : restedOcvForDisplay(ocv, nowS),
+      ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC, tempValid: liveTempOk }
+      : newestRow ? { epochS: newestRow.epoch_s, volts: newestRow.volts, amps: newestRow.amps, tempC: newestRow.temp_c, tempValid: liveTempOk } : null,
+    // Plan B1.6: a reading at a temperature that was not measured gives no percentage.
+    lastRest: restedForDisplay,
     chemistry: chem,
     nowS,
   });
@@ -345,9 +391,6 @@ export default function VehicleScreen() {
     ? lastReportedRestart(device, Math.floor(Date.now() / 1000))?.text ?? null
     : null;
 
-  const restedForDisplay = settledRest
-    ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS }
-    : restedOcvForDisplay(ocv, nowS);
   // The card's headline: the last settled rest, else (nothing has settled in
   // the window) the newest one, labelled 'still settling' by its own hint.
   // A newer rest still settling is named under it, not hidden.
@@ -647,9 +690,14 @@ export default function VehicleScreen() {
             // DESC list is the OLDEST row in the window (W1-070).
             restedOcv: restedForDisplay?.volts ?? null,
             restedOcvTempC: restedForDisplay?.tempC ?? null,
+            // ⚠️ THE VERDICT TRAVELS WITH THE TEMPERATURE (B1.6 review round
+            // 2): a stuck value is still a finite number, and this panel
+            // printed "88.4 %" from one while the gauge withheld it.
+            restedOcvTempValid: restedForDisplay?.tempValid === true,
             restedOcvAgeS: restedForDisplay?.ageS ?? null,
             liveVolts: telemetry?.volts ?? null,
             liveTempC: telemetry?.tempC ?? null,
+            liveTempValid: liveTempOk,
             chemistry: chem,
           })}
         />
@@ -784,14 +832,14 @@ export default function VehicleScreen() {
                     100-200 mV high and the curve calls it 100 %. */}
                 {(() => {
                   const settling = shownRest.best.kind === 'settling';
-                  const implied = chemOk && !settling ? impliedSocPct(shownRest.best.volts, chem, shownRest.best.tempC) : null;
+                  const implied = chemOk && !settling ? impliedSocPct(shownRest.best.volts, chem, shownRest.best.tempC, shownRest.best.tempValid) : null;
                   return (
                     <Stat
                       label="Implies"
                       value={implied != null ? implied.toString() : '—'}
                       unit={implied != null ? '%' : undefined}
                       hint={settling ? 'not yet - it reads high until it settles'
-                        : implied == null ? 'chemistry unknown'
+                        : implied == null ? (chemOk ? shownRest.best.pctWithheld ?? 'temperature not measured' : 'chemistry unknown')
                         : shownRest.best.kind === 'direct' && !settledFully(shownRest.best)
                           ? 'charge from voltage (BCI curve) - may read high under 12 h'
                           : 'charge, from voltage alone (BCI curve)'}
@@ -997,7 +1045,7 @@ export default function VehicleScreen() {
                 </Row>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                  <Caption>{socSeries.rested.some((r) => r.frozen) ? 'resting 4-12 h, or temperature stuck' : 'resting 4-12 h (reads high)'}</Caption>
+                  <Caption>resting 4-12 h (reads high)</Caption>
                 </Row>
               </Row>
               <Caption style={{ marginTop: space.sm }}>

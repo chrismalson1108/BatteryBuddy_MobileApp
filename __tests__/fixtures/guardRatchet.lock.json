@@ -3770,6 +3770,29 @@
    "addedBy": "B1.3"
   },
   {
+   "id": "frozen.parkedRunS",
+   "module": "src/domain/frozenTemp",
+   "export": "FROZEN_PARKED_RUN_S",
+   "value": 10800,
+   "looserIs": "higher",
+   "why": "B1.6 parked rule: one logged temperature for this long or longer, in any engine state, is a stuck sensor (the firmware's tempstuck::kAnyStuckMs; the app uses >= where the firmware uses `runMs > kAnyStuckMs`, the stricter edge; about 11x the longest natural constant run on 733a, 16 min). Longer and a freeze that began during the current rest converts that rest's readings with the stuck value.",
+   "addedBy": "B1.6"
+  },
+  {
+   "id": "frozen.tempFaultKinds",
+   "module": "src/domain/frozenTemp",
+   "export": "TEMP_FAULT_KINDS",
+   "value": [
+    "TEMP_FROZEN",
+    "TEMP_STUCK_REPORTED",
+    "TEMP_INVALID",
+    "TEMP_ABSENT"
+   ],
+   "looserIs": "removed",
+   "why": "B1.6 / SOH-5(e): the annotation kinds markFrozenTemps and markFrozenAnchors refuse a crank or resting reading on (tempFrozen). Dropping one lets a crank inside that fault be normalised with a temperature nobody measured (TEMP_STUCK_REPORTED is the board's own stuck flag).",
+   "addedBy": "B1.6"
+  },
+  {
    "id": "ocvTruth.quietBeforeMin",
    "module": "src/domain/ocvFit",
    "export": "OCV_TRUTH_QUIET_BEFORE_MIN",
@@ -3858,6 +3881,69 @@
    "looserIs": "higher",
    "why": "parkReadFor (B3.4 review): decides which board park-accumulator read belongs to a park. Reads are on the phone's clock and the log on the board's, so each read-window edge is widened by 30 s. Higher lets a read taken after the next park began (or before this one ended) count as this park's.",
    "addedBy": "B3.4"
+  },
+  {
+   "id": "batteryTemp.minHistoryS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_MIN_HISTORY_S",
+   "value": 21600,
+   "looserIs": "lower",
+   "why": "The lagged board temperature is null until 2 tau (6 h) of contiguous valid history (plan B3.5). Less history shows a value still dominated by the segment's first reading - after a refusal or a restart that is the board temperature itself, not a lag of it.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.restartGapS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_RESTART_GAP_S",
+   "value": 21600,
+   "looserIs": "higher",
+   "why": "A gap of more than 6 h between valid rows restarts the filter (plan B3.5). A longer bridge carries the state across hours nobody logged, as if the temperature had held.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.maxHoldS",
+   "module": "src/domain/batteryTemp",
+   "export": "LAG_MAX_HOLD_S",
+   "value": 1800,
+   "looserIs": "higher",
+   "why": "The newest valid row may be at most 30 min older than the moment asked about (the derivation's own look-up rule, battemp.py at()); past it the estimate is null rather than held. A longer hold shows a stale value for a moment the log never reached.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.settledGapC",
+   "module": "src/domain/batteryTemp",
+   "export": "SETTLED_GAP_C",
+   "value": 5,
+   "looserIs": "higher",
+   "why": "'Thermally settled' means board and lagged estimate within 5 C (plan B3.5; restarts median +6.7 C, soaked starts -0.3 C on 733a). A wider gap labels restarts as settled. On 733a 12 of 16 soaked starts pass at 5 C, under the plan's 80 % bar; widening it to pass would be this loosening (B3.5 notes).",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.probeMinPairs",
+   "module": "src/domain/batteryTemp",
+   "export": "PROBE_MIN_PAIRS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "D50: the lagged estimate is judged against at least 20 hand-taken battery-case readings before anyone may consider it for more than side-by-side display. Fewer pairs lets a handful of lucky readings pass.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.probeMaxRmsC",
+   "module": "src/domain/batteryTemp",
+   "export": "PROBE_MAX_RMS_C",
+   "value": 3,
+   "looserIs": "higher",
+   "why": "D50: the estimate must come within 3 C RMS of the case readings. A higher bar accepts an estimate that is no closer to the battery than the error it is meant to remove.",
+   "addedBy": "B3.5"
+  },
+  {
+   "id": "batteryTemp.probeMinEachClass",
+   "module": "src/domain/batteryTemp",
+   "export": "PROBE_MIN_EACH_CLASS",
+   "value": 5,
+   "looserIs": "lower",
+   "why": "At least 5 hot restarts and 5 settled readings among the pairs (data review section 8). Without the hot restarts a set taken on soaked mornings, where board, estimate and case agree anyway, would pass.",
+   "addedBy": "B3.5"
   }
  ]
 }

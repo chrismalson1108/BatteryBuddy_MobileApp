@@ -42,10 +42,23 @@ const H = 3600;
 const zeroedCal = (t0 = 30, over: Partial<OffsetCal> = {}): OffsetCal =>
   ({ zeroed: true, zeroTempC: t0, shuntMicroOhm: 100, itcCountsPerC: null, deviceId: A733, ...over });
 
-/** A park of `hours` at `draw` amps out of the battery (positive = drain), at a constant board temperature. */
+/**
+ * A WORKING sensor at `tempC`: row k reads tempC, +1 LSB, tempC, -1 LSB, ...
+ * (B1.6 x B3.4 integration). A temperature held to SAME_TEMP_C for 3 h or more
+ * is a frozen sensor under B1.6's parked rule, and parkOffsetBandA now refuses
+ * it, so a constant synthetic park would be banded at the invalid formula.
+ * The toggle breaks every run, and over 4-row cycles its mean is tempC exactly
+ * (the band is linear in T away from the zero temperature), so every expected
+ * figure below is unchanged. An LSB is 1/16 °C (733a's frozen 19.625 °C).
+ */
+const LSB_C = 0.0625;
+const working = (tempC: number | null, k: number): number | null =>
+  tempC == null ? null : tempC + [0, LSB_C, 0, -LSB_C][k % 4];
+
+/** A park of `hours` at `draw` amps out of the battery (positive = drain), at a steady board temperature (a working sensor). */
 function input(draw: number, hours: number, tempC: number | null, over: Partial<ParkedDrawInput> = {}): ParkedDrawInput {
   const rows = [];
-  for (let s = 0; s <= hours * H; s += 60) rows.push({ epoch_s: T0 + s, temp_c: tempC });
+  for (let s = 0; s <= hours * H; s += 60) rows.push({ epoch_s: T0 + s, temp_c: working(tempC, s / 60) });
   return {
     parkRestAs: -draw * hours * H, parkRestSeconds: hours * H, parkRestIsNet: true,
     cal: zeroedCal(), park: { fromS: T0, toS: T0 + hours * H }, parkTempRows: rows, annotations: [], ratedAh: 50,
@@ -288,7 +301,7 @@ describe('the band: time-weighted offset over the park [synthetic]', () => {
   });
 
   it('over half the park with no valid temperature takes the invalid formula for all of it', () => {
-    const half = (frac: number) => Array.from({ length: 601 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: k / 600 < frac ? null : 31 }));
+    const half = (frac: number) => Array.from({ length: 601 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: k / 600 < frac ? null : working(31, k) }));
     const wide = currentOffsetBandA(cal, null).a;
     const over = parkOffsetBandA(cal, { fromS: T0, toS: T0 + 10 * H }, half(0.6), []);
     expect(over.invalidFraction).toBeGreaterThan(PARK_TEMP_INVALID_FRACTION);
@@ -310,7 +323,7 @@ describe('the band: time-weighted offset over the park [synthetic]', () => {
    * into 'elevated'. Missing data may never narrow the band.
    */
   it('missing temperatures never narrow U below what the valid rows give', () => {
-    const cold = (fracInvalid: number) => Array.from({ length: 601 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: k / 600 < fracInvalid ? null : -20 }));
+    const cold = (fracInvalid: number) => Array.from({ length: 601 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: k / 600 < fracInvalid ? null : working(-20, k) }));
     const allValid = parkOffsetBandA(cal, { fromS: T0, toS: T0 + 10 * H }, cold(0), []);
     expect(allValid.a).toBeCloseTo(0.650, 6);                        // (5.0 + 1.2 x 50) µV / 100 µΩ
     expect(currentOffsetBandA(cal, null).a).toBeCloseTo(0.470, 6);   // the invalid formula is narrower
@@ -326,10 +339,46 @@ describe('the band: time-weighted offset over the park [synthetic]', () => {
 
   it('a hole in the log is time with no temperature; a row reaches 10 minutes either side', () => {
     expect(PARK_TEMP_ROW_REACH_S).toBe(600);
-    const rows = [{ epoch_s: T0, temp_c: 31 }, { epoch_s: T0 + 10 * H, temp_c: 31 }];
+    // Two rows one LSB apart: a working sensor (two equal rows 10 h apart are
+    // a frozen run under B1.6 - a hole never breaks one; see the test below).
+    const rows = [{ epoch_s: T0, temp_c: 31 }, { epoch_s: T0 + 10 * H, temp_c: 31 + LSB_C }];
     const u = parkOffsetBandA(cal, { fromS: T0, toS: T0 + 10 * H }, rows, []);
     expect(u.invalidFraction).toBeCloseTo(1 - 1200 / (10 * H), 6);
     expect(u.a).toBeCloseTo(currentOffsetBandA(cal, null).a, 12);
+  });
+
+  /*
+   * B1.6 x B3.4 integration: TEMPV says a frozen sensor's value is not a
+   * measurement, whether or not the TEMP_FROZEN detector has run. Before the
+   * integration, parkOffsetBandA saw a freeze only through annotations, so a
+   * phone without them banded a 10 h park at the stuck value.
+   */
+  it('a frozen sensor in the log (B1.6 parked rule, no annotation) is no temperature', () => {
+    const flat = (hours: number) => Array.from({ length: hours * 60 + 1 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: 31 }));
+    const u = parkOffsetBandA(cal, { fromS: T0, toS: T0 + 10 * H }, flat(10), []);
+    expect(u.invalidFraction).toBeCloseTo(1, 12);
+    expect(u.a).toBeCloseTo(currentOffsetBandA(cal, null).a, 12);
+    expect(u.caps).toContain('temperature-invalid');
+    // What it used to be: the stuck value's band, 62 mA against 470 mA here.
+    expect(currentOffsetBandA(cal, 31).a).toBeLessThan(u.a / 4);
+    // The verdict: 0.200 A is 'high' on a working sensor at 31 °C, and not judged on a frozen one.
+    expect(parkedDraw(input(0.2, 10, 31)).kind).toBe('assessed');
+    const frozen = parkedDraw(input(0.2, 10, 31, { parkTempRows: flat(10) }));
+    expect(frozen.kind).toBe('inconclusive');
+    expect(frozen.tempInvalidFraction).toBeCloseTo(1, 12);
+    expect(parasiticAlertSeverity({ parked: frozen })).toBeNull();
+    // Two equal readings 10 h apart: a hole does not break a run (frozenTemp.ts).
+    const two = parkOffsetBandA(cal, { fromS: T0, toS: T0 + 10 * H }, [{ epoch_s: T0, temp_c: 31 }, { epoch_s: T0 + 10 * H, temp_c: 31 }], []);
+    expect(two.invalidFraction).toBeCloseTo(1, 12);
+    // Control: the same value held for under 3 h is still a measurement.
+    const short = parkOffsetBandA(cal, { fromS: T0, toS: T0 + 2.5 * H }, flat(2.5), []);
+    expect(short.invalidFraction).toBeCloseTo(0, 12);
+    expect(short.a).toBeCloseTo(currentOffsetBandA(cal, 31).a, 12);
+    // Rows that carry volts: the engine rule applies too (2 h, 10 min of engine).
+    const eng = Array.from({ length: 151 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: 31, volts: k < 15 ? 14.2 : 12.6 }));
+    expect(parkOffsetBandA(cal, { fromS: T0, toS: T0 + 2.5 * H }, eng, []).invalidFraction).toBeCloseTo(1, 12);
+    expect(parkOffsetBandA(cal, { fromS: T0, toS: T0 + 2.5 * H }, eng.map(({ volts: _v, ...r }) => r), []).invalidFraction)
+      .toBeCloseTo(0, 12);
   });
 
   it('no rows, or no span: the invalid formula', () => {
@@ -372,7 +421,14 @@ describe('the package acceptance cases [synthetic: zeroed at T0 = 30 °C, no itc
 
 describe('the interval verdict [synthetic]', () => {
   // At the zero temperature on 100 µΩ, U is the 50 mA zeroed floor.
-  const atT0 = (draw: number, net = true) => parkedDraw(input(draw, 10, 30, { parkRestIsNet: net }));
+  // At exactly the zero temperature the band has its kink, so a dithering
+  // sensor's mean band sits above band(T0). These pins need T = T0 exactly, so
+  // they hold one value over a 2.5 h park: under B1.6's 3 h parked rule, a
+  // working sensor (B1.6 x B3.4 integration).
+  const flatAt = (tempC: number, hours: number) =>
+    Array.from({ length: hours * 60 + 1 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: tempC }));
+  const atT0 = (draw: number, net = true) =>
+    parkedDraw(input(draw, 2.5, 30, { parkRestIsNet: net, parkTempRows: flatAt(30, 2.5) }));
 
   it("'elevated' needs the band's lower edge at the normal line: draw - U >= 0.050", () => {
     expect(atT0(0.100).band).toBe('elevated');
@@ -515,7 +571,10 @@ describe('AN UNZEROED BOARD MAY NOT ACCUSE THE CAR [synthetic]', () => {
   });
 
   it('says why, and the band is the plan-4.5 unzeroed one: 375 mA at 25 °C on 733a', () => {
-    const v = parkedDraw(input(0.3, 10, 25, { cal: unzeroed() }));
+    // 25 °C is the unzeroed band's kink: one value over 2.5 h, a working sensor
+    // under B1.6's 3 h parked rule (see atT0).
+    const rows25 = Array.from({ length: 151 }, (_, k) => ({ epoch_s: T0 + k * 60, temp_c: 25 }));
+    const v = parkedDraw(input(0.3, 2.5, 25, { cal: unzeroed(), parkTempRows: rows25 }));
     expect(v.bandA).toBeCloseTo(0.375, 9);                            // 37.5 µV / 100 µΩ
     expect(v.detail).toMatch(/never been zeroed/);
     expect(v.detail).toMatch(/cable off the busbar/);

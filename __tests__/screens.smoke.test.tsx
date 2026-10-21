@@ -304,6 +304,39 @@ describe('diagnostics', () => {
       expect(flat).toContain('either way at an unknown board temperature');
       expect(flat).not.toMatch(/at the current temperature \(/);
     });
+
+    /*
+     * B1.6 x B3.4 integration: the B1.6 live gate (lib/tempHealth liveTempGate)
+     * also closes on an open frozen run in the stored log before any
+     * TEMP_FROZEN annotation exists. The caption follows it, and a gate that
+     * cannot be judged is not a valid temperature either. liveTempGate's own
+     * log rule is B1.6's and is tested there; this pins the screen's wiring.
+     */
+    it('a frozen run in the log with no annotation (the B1.6 live gate) does the same', async () => {
+      const TH = require('../src/lib/tempHealth') as typeof import('../src/lib/tempHealth');
+      const spy = jest.spyOn(TH, 'liveTempGate').mockResolvedValue({ valid: false, reason: 'frozen-parked', sinceS: 1_700_000_000 });
+      try {
+        const D = Screen();
+        const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+        expect(spy).toHaveBeenCalled();
+        expect(flat).toContain('either way at an unknown board temperature');
+        expect(flat).not.toMatch(/at the current temperature \(/);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('a live gate that fails to judge gives the unknown-temperature figure', async () => {
+      const TH = require('../src/lib/tempHealth') as typeof import('../src/lib/tempHealth');
+      const spy = jest.spyOn(TH, 'liveTempGate').mockRejectedValue(new Error('no db'));
+      try {
+        const D = Screen();
+        const flat = (await render(<D />)).text.replace(/\s+/g, ' ');
+        expect(flat).toContain('either way at an unknown board temperature');
+      } finally {
+        spy.mockRestore();
+      }
+    });
   });
 
   it('says "not connected" rather than throwing with no transport', async () => {
@@ -867,8 +900,13 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const later = realNow + 3 * 86400 * 1000;
     const nowS = Math.floor(later / 1000);
     const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
+    // The temperature steps one sensor LSB (0.0625 C) every 10 minutes: a working
+    // sensor. A flat 28.00 C for 5 h is a stuck one under B1.6's parked rule,
+    // and its percentage would rightly be withheld.
     const park = (t0: number, hours: number, v: (s: number) => number) => {
-      for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) rows.push({ epochS: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, tempC: 28, soc: null });
+      for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) {
+        rows.push({ epochS: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, tempC: 28 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+      }
     };
     const restB0 = nowS - 3 * 3600;
     const driveT0 = restB0 - 20 * 60 - 10;

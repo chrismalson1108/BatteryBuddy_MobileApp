@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { boardVerdict, ocvExtrapolate, type Verdict } from '../src/domain/restReadings';
 import { internalResistance } from '../src/domain/sohEstimation';
-import { frozenRunAround, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
+import { frozenRunAround, ocvTempValid, FROZEN_PARKED_RUN_S, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
 import { deriveTrips } from '../src/domain/trips';
 import { canonicalSha, FILES, FORMATS, fromF32hex } from '../test-support/backtest/sharedCanon';
 import { loadFixture, readManifest } from '../test-support/backtest/load';
@@ -216,14 +216,21 @@ describe('the firmware decides in float32: the app/firmware parity report', () =
   // (Apple clang), so only they can refuse a triple the board fits. BOARD_ORDER models the board itself.
   const BOARD_ORDER = 2;
   const f = Math.fround;
-  const extF = (v0: number, v1: number, v2: number, mode: number) => {
+  // The raw formula under one order (est::ocvFormula: NaN under the floor), and est::ocvFormulaInBand.
+  const rawF = (v0: number, v1: number, v2: number, mode: number) => {
     const den = f(f(v0 - 2 * v1) + v2);
-    if (!(Math.abs(den) >= f(1e-4))) return v2;
+    if (!(Math.abs(den) >= f(1e-4))) return NaN;
     const num = mode === 0 ? f(f(v0 * v2) - f(v1 * v1)) : mode === 1 ? f(v0 * v2 - f(v1 * v1)) : f(f(v0 * v2) - v1 * v1);
-    const e = f(num / den);
-    return !Number.isFinite(e) || e < f(10.5) || e > f(13.5) ? v2 : e;
+    return f(num / den);
   };
-  const wordF = (v0: number, v1: number, v2: number, e: number) => {
+  const inBandF = (e: number) => Number.isFinite(e) && e >= f(10.5) && e <= f(13.5);
+  const extF = (v0: number, v1: number, v2: number, mode: number) => {
+    const e = rawF(v0, v1, v2, mode);
+    return inBandF(e) ? e : v2;
+  };
+  // B3.6: `fit` is false when e is ocvExtrapolate's V2 fallback; the board (OcvWindows.h evaluate) and the
+  // app (boardVerdict) refuse that as 'band', checked last so no other word moves.
+  const wordF = (v0: number, v1: number, v2: number, e: number, fit = true) => {
     const d1 = f(v1 - v0);
     const d2 = f(v2 - v1);
     if (Math.abs(d1) < f(0.004) && Math.abs(d2) < f(0.004)) {
@@ -236,16 +243,18 @@ describe('the firmware decides in float32: the app/firmware parity report', () =
     if ((d1 > 0) !== (d2 > 0)) return 'refused:turned';
     if (!(f(Math.abs(d2) / Math.abs(d1)) < f(0.70))) return 'refused:not-slowing';
     if (!(d1 > 0 ? e >= v2 : e <= v2)) return 'refused:wrong-side';
+    if (!fit) return 'refused:band';
     return 'fitted';
   };
+  const wordAt = (v: number[], m: number) => wordF(v[0], v[1], v[2], extF(v[0], v[1], v[2], m), inBandF(rawF(v[0], v[1], v[2], m)));
   const judge = (v: number[], app: string) => {
-    const ws = [0, 1, 2].map((m) => wordF(v[0], v[1], v[2], extF(v[0], v[1], v[2], m)));
+    const ws = [0, 1, 2].map((m) => wordAt(v, m));
     if (new Set(ws).size > 1) return { kind: 'undecidable', word: null };
     return { kind: ws[0] === app ? 'agree' : 'disagree', word: ws[0] };
   };
   const meanF = (sumMv: number, n: number) => f(sumMv / (n * 1000));
 
-  const boardWordOf = (v: number[]) => wordF(v[0], v[1], v[2], extF(v[0], v[1], v[2], BOARD_ORDER));
+  const boardWordOf = (v: number[]) => wordAt(v, BOARD_ORDER);
 
   it('the board\'s order is pinned by its own output: the published 10-07 fit is order 2 bit for bit', () => {
     const b = WINDOWS.boardReadings.find((x: { epoch: number }) => x.epoch === 1791338120);
@@ -284,7 +293,7 @@ describe('the firmware decides in float32: the app/firmware parity report', () =
     const v = r.sumMv.map((s: number, i: number) => meanF(s, r.n[i]));
     expect((extF(v[0], v[1], v[2], BOARD_ORDER) - v[2]) * 1000).toBeCloseTo(0.391, 2);
     expect(boardWordOf(v)).toBe('fitted');
-    expect([0, 1].map((m) => wordF(v[0], v[1], v[2], extF(v[0], v[1], v[2], m)))).toEqual(['refused:wrong-side', 'refused:wrong-side']);
+    expect([0, 1].map((m) => wordAt(v, m))).toEqual(['refused:wrong-side', 'refused:wrong-side']);
   });
 
   it('the board\'s 12 readings and the 20 refused triples: every one decided identically, and so on the board\'s order', () => {
@@ -434,11 +443,19 @@ describe('tempStuckVectors: the real 10-18 freeze and the natural runs', () => {
   const fx = loadFixture(FIXTURE);
   const asApp = (rows: { t: number; count: number | null; mv: number }[]): TempRow[] =>
     rows.map((r) => ({ epoch_s: r.t, temp_c: r.count == null ? null : tempFrom16(r.count), volts: r.mv / 1000 }));
-  /** frozenRunAround on the rows up to and including each row, at that row: what the app knew then. */
+  /** frozenRunAround (the crank check's engine rule) on the rows up to and including each row, at that row: what the app knew then. */
   const firstFlag = (rows: TempRow[]) => {
     for (let i = 0; i < rows.length; i++) {
       if (rows[i].temp_c == null) continue;
       if (frozenRunAround(rows.slice(0, i + 1), rows[i].epoch_s, rows[i].temp_c!)) return rows[i].epoch_s;
+    }
+    return null;
+  };
+  /** As firstFlag, with ocvTempValid (B1.6: either rule, engine or >= FROZEN_PARKED_RUN_S parked) - the OCV / SoC path's verdict. */
+  const firstOcvFlag = (rows: TempRow[]) => {
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].temp_c == null) continue;
+      if (!ocvTempValid({ tempC: rows[i].temp_c, atS: rows[i].epoch_s, rows: rows.slice(0, i + 1) }).valid) return rows[i].epoch_s;
     }
     return null;
   };
@@ -461,22 +478,38 @@ describe('tempStuckVectors: the real 10-18 freeze and the natural runs', () => {
     expect(0x13a0 >> 4).toBe(314);
   });
 
-  it('the app flags only after FROZEN_RUN_MIN_S of the run, at the pinned row, never before', () => {
+  it('the app\'s crank check (engine rule) flags only after FROZEN_RUN_MIN_S of the run, at the pinned row, never before', () => {
     const t = firstFlag(asApp(TEMP.freeze.rows));
     expect(t).toBe(TEMP.freeze.appFlagT);
     expect(t! - TEMP.freeze.freezeStartT).toBeGreaterThanOrEqual(FROZEN_RUN_MIN_S);
     expect((t! - TEMP.freeze.freezeStartT) / 60).toBeCloseTo(317.17, 1);   // it needs a drive: 10 min of engine
   });
 
-  it('...and the firmware\'s own rule (pinned here, asserted in tempstuck_vectors.cpp) withholds earlier: 3 h parked', () => {
+  it('...and the firmware\'s own rule (pinned here, asserted in tempstuck_vectors.cpp) withholds earlier than the crank check: 3 h parked', () => {
     expect((TEMP.freeze.firmwareTripT - TEMP.freeze.freezeStartT) / 60).toBeCloseTo(180.17, 1);
     expect(TEMP.freeze.firmwareTripT).toBeLessThan(TEMP.freeze.appFlagT);
   });
 
-  it('neither natural run is flagged by the app, at any row', () => {
+  it('the app\'s OCV / SoC path (ocvTempValid, parked rule included; B1.6) flags 10 s before the firmware trips (in-sample pin)', () => {
+    // IN-SAMPLE REGRESSION PIN on the one real freeze, not evidence of timing in general. The parked rule
+    // needs FROZEN_PARKED_RUN_S of one value; the firmware's TEMP_STUCK needs 3 h of identical reads. On
+    // this sequence the app's rule is satisfied one 10 s row before the firmware's, so the phone stops
+    // converting at the stuck value no later than the board would flag it.
+    const rows = asApp(TEMP.freeze.rows);
+    const t = firstOcvFlag(rows);
+    expect(FROZEN_PARKED_RUN_S).toBe(3 * 3600);
+    expect(t).toBe(TEMP.freeze.firmwareTripT - 10);
+    expect(t! - TEMP.freeze.freezeStartT).toBeGreaterThanOrEqual(FROZEN_PARKED_RUN_S);
+    expect(t!).toBeLessThan(TEMP.freeze.appFlagT);
+    // Never before: no row earlier than t is refused by it.
+    expect(firstOcvFlag(rows.filter((r) => r.epoch_s < t!))).toBeNull();
+  });
+
+  it('neither natural run is flagged by the app, at any row, by either rule', () => {
     expect(TEMP.natural.map((n: { id: string; watchedS: number; engineS: number }) => [n.id, n.watchedS, n.engineS]))
       .toEqual([['longest-watched', 960, 0], ['longest-engine', 70, 70]]);
     for (const n of TEMP.natural) expect(firstFlag(asApp(n.rows))).toBeNull();
+    for (const n of TEMP.natural) expect(firstOcvFlag(asApp(n.rows))).toBeNull();
   });
 });
 

@@ -45,9 +45,58 @@ Also Chris, 2026-10-20: **no OTA - app or firmware - until all of this work is
 done and tested**; then the app and firmware are tested together. Firmware
 work stacks on PR #31 in `feat/accuracy-0.34` and stays unmerged.
 
+**Recorded by B3.5 (ALG-TLAG, lagged board temperature), for the orchestrator
+or Chris to decide - two plan claims the data contradicts.** Neither was
+forced; both are pinned in `__tests__/batteryTemp.test.ts`. (1) The plan's
+"5 C separates restarts from soaked starts" holds for restarts (5 of 23
+cranks under 1 h after a stop are settled, bar <= 40 %) but NOT for soaked
+starts: 12 of 16 cranks 6 h or more after a stop are settled, 75 %, under the
+plan's >= 80 % acceptance bar. The four (#40, #45, #53, #60) are afternoon
+starts with the board at 39-45 C and the lag at 32-38 C. `SETTLED_GAP_C`
+stays 5 (widening it to pass is a loosening); `thermallySettled` stays a
+display/export label, never a gate. Proposed amendment: restate the bar as
+observed (12/16) or drop it, and do not cite 5 C as a clean separator.
+(2) The C35 time split (choose tau and fit on cranks before 10-08, score
+after): without a days term the lag beats the board (2.496 % vs 2.754 %);
+WITH a days term it LOSES (2.958 % vs 2.276 %). Nested leave-one-day-out
+still favours the lag (1.579 % vs 1.909 %). One more reason the estimate
+stays side by side only (D50).
+
 Plan: `docs/PLAN_ACCURACY_2026-10-20.md` (28 packages in 6 batches, 48
 decisions, 13 procedures for Chris and Luke; section 14 holds the critic's
 binding amendments and the decisions taken on Chris's behalf, D51-D53).
+
+### E4 hand-offs recorded by B1.6 (TEMPV), binding on the named package
+
+- **B4.4 (C1/D51 alert replay): SoC alerts during a missing or frozen
+  temperature.** B1.6 removed the OCV pull and the re-anchor while the board
+  temperature is not a measurement (plan B1.6). So over a long freeze the
+  counter's confidence decays as any unanchored count does. It falls under the
+  0.5 SoC-alert gate (`alerts.ts`) about half a day in, and soc_low and
+  soc_critical stop firing. Before B1.6, each rest re-anchored at the stuck value.
+  B4.4's replay **must include a null-temperature history and a frozen-sensor
+  history, each a confidence-decayed counting state with a truly low SoC, and
+  both must still raise.**
+- **B3.2 (qualifier): counting done at an unmeasured temperature outlives the
+  interim cap.** B1.6's interim "Rough - temperature unavailable since ..."
+  cap lifts on the first frame with a measured temperature. But the count
+  since the last anchor still includes the counting done while it was not
+  measured, and bands.ts `counterTerms` keeps the cap `temperature-invalid`
+  and the -20 C capacity term for that whole window, until a re-anchor. B3.2's
+  qualifier, built on `counterTerms`, must carry that cap until the next
+  re-anchor. It must not follow `SocState.tempValid`, which describes the
+  current frame.
+- **B3.2 / B4.4: during a freeze a newer unconvertible rest hides the capped
+  count.** `chargeFigure` (socEstimation.ts) lets the home screen's last rest
+  outrank an anchored count whenever the rest is newer than the anchor. B1.6
+  sends that rest with `tempC` null when its temperature is not a
+  measurement. So during 733a's freeze a connected phone shows "not computed"
+  (temperature not measured), not the "Rough - temperature unavailable" count
+  it holds. That is the safe direction, and the card says why. **B3.2**
+  decides whether a rest that cannot be converted should still outrank a
+  count. If it should not, the count must keep its Rough cap. **B4.4**'s
+  alert replay must score alerts from the SocState, as `alerts.ts` reads it,
+  never from the figure's kind: a "not computed" card is not a missing count.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

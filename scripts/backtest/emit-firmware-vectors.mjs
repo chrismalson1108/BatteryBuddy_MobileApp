@@ -116,12 +116,17 @@ function loadFixture() {
   return { entry, fx: codec.decodeFixture(text) };
 }
 
+/** Estimate.h ocvFormula: the raw formula, NaN under the 1e-4 V denominator floor. */
+function formula(v0, v1, v2) {
+  const den = v0 - 2 * v1 + v2;
+  if (Math.abs(den) < 1e-4) return NaN;
+  return (v0 * v2 - v1 * v1) / den;
+}
+const inBand = (e) => Number.isFinite(e) && e >= 10.5 && e <= 13.5;
 /** analysis/ocv/scripts/verdict.py ext(): Estimate.h ocvExtrapolate with both of its fallbacks to V2. */
 function ext(v0, v1, v2) {
-  const den = v0 - 2 * v1 + v2;
-  if (Math.abs(den) < 1e-4) return v2;
-  const e = (v0 * v2 - v1 * v1) / den;
-  return e >= 10.5 && e <= 13.5 ? e : v2;
+  const e = formula(v0, v1, v2);
+  return inBand(e) ? e : v2;
 }
 /** analysis/ocv/scripts/verdict.py verdict(): the board's 65-minute rule, reasons in its own order. */
 function verdict(v0, v1, v2) {
@@ -138,6 +143,9 @@ function verdict(v0, v1, v2) {
   if ((d1 > 0) !== (d2 > 0)) return 'refused:turned';
   if (!(Math.abs(d2) / Math.abs(d1) < MAX_DECAY)) return 'refused:not-slowing';
   if (!(d1 > 0 ? e >= v2 : e <= v2)) return 'refused:wrong-side';
+  // B3.6 (firmware OcvWindows.h evaluate, app boardVerdict): e may be the V2 fallback, which is not a fit.
+  // Checked last, so no other word moves; on every shared row this changes nothing (the fitted are true fits).
+  if (!inBand(formula(v0, v1, v2))) return 'refused:band';
   return 'fitted';
 }
 const meanOf = (sumMv, n) => sumMv / (n * 1000);   // one correctly rounded division, identical in every language

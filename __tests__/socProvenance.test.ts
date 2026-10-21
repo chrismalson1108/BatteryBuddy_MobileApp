@@ -53,8 +53,14 @@ describe('seedSocFromOcv - the one guarded seed for both call sites', () => {
     expect(seedSocFromOcv(row(-60), FLOODED, NOW)).toBeNull();
     expect(seedSocFromOcv(row(600), 5 as Chemistry, NOW)).toBeNull();
   });
-  it('reads a null temperature as 25 C and a null rested_s as 0', () => {
-    const s = seedSocFromOcv(row(600, { temp_c: null, rested_s: null }), FLOODED, NOW)!;
+  // RE-PINNED (plan B1.6, D6): this asserted "reads a null temperature as
+  // 25 C". A null temperature now seeds nothing; the null rested_s half of the
+  // old assertion is kept on a row with a measured temperature.
+  it('refuses a null temperature (never 25 C) and reads a null rested_s as 0', () => {
+    expect(seedSocFromOcv(row(600, { temp_c: null, rested_s: null }), FLOODED, NOW)).toBeNull();
+    expect(seedSocFromOcv(row(600, { temp_c: NaN, rested_s: 3900 }), FLOODED, NOW)).toBeNull();
+    expect(seedSocFromOcv(row(600, { temp_c: 25, rested_s: 3900 }), FLOODED, NOW, { tempValid: false })).toBeNull();
+    const s = seedSocFromOcv(row(600, { temp_c: 25, rested_s: null }), FLOODED, NOW)!;
     expect(s.soc).toBeCloseTo(socStateFromOcv(12.63, FLOODED, 25, 0).soc, 9);
     expect(s.restedSeconds).toBe(0);
   });
@@ -98,16 +104,16 @@ describe('restedOcvForDisplay - the NEWEST settled reading, never the oldest', (
 
 describe('shouldRecordLiveOcv - the phone writes an OCV only after FOUR hours of real rest', () => {
   it('30 min of quiet is not an OCV (1800, 0) -> false; four hours (14400, 0) -> true', () => {
-    expect(shouldRecordLiveOcv(1800, 0)).toBe(false);
-    expect(shouldRecordLiveOcv(14400, 0)).toBe(true);
+    expect(shouldRecordLiveOcv(1800, 0, true)).toBe(false);
+    expect(shouldRecordLiveOcv(14400, 0, true)).toBe(true);
     expect(REST.goodSeconds).toBe(SETTLED_REST_S);
-    expect(shouldRecordLiveOcv(SETTLED_REST_S - 1, 0)).toBe(false);
-    expect(shouldRecordLiveOcv(SETTLED_REST_S, 0)).toBe(true);
+    expect(shouldRecordLiveOcv(SETTLED_REST_S - 1, 0, true)).toBe(false);
+    expect(shouldRecordLiveOcv(SETTLED_REST_S, 0, true)).toBe(true);
   });
   it('never with the engine running or the alternator charging', () => {
-    expect(shouldRecordLiveOcv(20000, TFlag.ENGINE_RUNNING)).toBe(false);
-    expect(shouldRecordLiveOcv(20000, TFlag.CHARGING)).toBe(false);
-    expect(shouldRecordLiveOcv(20000, TFlag.AT_REST | TFlag.SOC_VALID)).toBe(true);
+    expect(shouldRecordLiveOcv(20000, TFlag.ENGINE_RUNNING, true)).toBe(false);
+    expect(shouldRecordLiveOcv(20000, TFlag.CHARGING, true)).toBe(false);
+    expect(shouldRecordLiveOcv(20000, TFlag.AT_REST | TFlag.SOC_VALID, true)).toBe(true);
   });
   it('REST.minSeconds itself is unchanged - stepSoc and restConfidence still use it', () => {
     expect(REST.minSeconds).toBe(30 * 60);
@@ -140,7 +146,7 @@ describe('the qualifier thresholds, pinned by value (W2-034)', () => {
     // 'Confirmed - Measured at rest'.
     let s = socStateFromOcv(12.6, FLOODED, 25, 43200);
     for (let i = 0; i < 2000 && s.confidence > 0.55; i++) {
-      s = stepSoc(s, { volts: 12.4, amps: -3, tempC: 25, dtSeconds: 600, chemistry: FLOODED, capacityAh: 60, engineRunning: true });
+      s = stepSoc(s, { volts: 12.4, amps: -3, tempC: 25, tempValid: true, dtSeconds: 600, chemistry: FLOODED, capacityAh: 60, engineRunning: true });
     }
     expect(s.anchored).toBe(true);
     expect(s.confidence).toBeLessThanOrEqual(0.55);

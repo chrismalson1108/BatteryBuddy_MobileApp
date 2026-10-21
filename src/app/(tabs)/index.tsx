@@ -143,7 +143,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
   const charge = chargeFigure({
     socState,
     reading: lastSample
-      ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c }
+      ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c, tempValid: summary.tempValid !== false }
       : null,
     lastRest: summary.lastRest
       ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS }

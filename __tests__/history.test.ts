@@ -119,7 +119,9 @@ describe('socHistory', () => {
   test('rested readings become separate dots on the chemistry curve, once each', () => {
     const h = socHistory({
       raw: [], rollups: [],
-      anchors: [{ epochS: base + 100, volts: 12.55 }, { epochS: base + 100, volts: 12.55 }, { epochS: base + 9000, volts: 12.4 }],
+      // tempC given (plan B1.6): a reading with no temperature is no longer
+      // drawn at an assumed 25 C - see the next test.
+      anchors: [{ epochS: base + 100, volts: 12.55, tempC: 25 }, { epochS: base + 100, volts: 12.55, tempC: 25 }, { epochS: base + 9000, volts: 12.4, tempC: 25 }],
       chemistry: Chemistry.Flooded, sinceS: base - 86400,
     });
     expect(h.rested.map((r) => r.t)).toEqual([base + 100, base + 9000]);
@@ -127,13 +129,37 @@ describe('socHistory', () => {
     // No rested length known: not claimed as a 12-hour reading.
     expect(h.rested.every((r) => !r.settled)).toBe(true);
     const tiers = socHistory({ raw: [], rollups: [], chemistry: Chemistry.Flooded, sinceS: 0,
-      anchors: [{ epochS: base, volts: 12.5, restedS: 5 * 3600 }, { epochS: base + 86400, volts: 12.5, restedS: 12 * 3600 }] });
+      anchors: [{ epochS: base, volts: 12.5, tempC: 25, restedS: 5 * 3600 }, { epochS: base + 86400, volts: 12.5, tempC: 25, restedS: 12 * 3600 }] });
     expect(tiers.rested.map((r) => r.settled)).toEqual([false, true]);
     // A reading keeps its own temperature: a cold one is not read as 25 C.
     const cold = socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5, tempC: 2 }], chemistry: Chemistry.Flooded, sinceS: 0 });
     expect(cold.rested[0].v).toBe(impliedSocPct(12.5, Chemistry.Flooded, 2));
     // An unknown chemistry has no curve: no dots, not Flooded ones.
-    expect(socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5 }], chemistry: 9, sinceS: 0 }).rested).toEqual([]);
+    expect(socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5, tempC: 25 }], chemistry: 9, sinceS: 0 }).rested).toEqual([]);
+  });
+
+  test('plan B1.6: a reading whose temperature was not measured gets no dot, and the caption counts it', () => {
+    const h = socHistory({
+      raw: [], rollups: [], chemistry: Chemistry.Flooded, sinceS: 0,
+      anchors: [
+        { epochS: base, volts: 12.5, tempC: 25, restedS: 12 * 3600 },
+        { epochS: base + 86400, volts: 12.57, tempC: 19.625, restedS: 12 * 3600, tempFrozen: true },
+        { epochS: base + 2 * 86400, volts: 12.5, restedS: 12 * 3600 },
+        { epochS: base + 3 * 86400, volts: 12.5, tempC: NaN, restedS: 12 * 3600 },
+      ],
+    });
+    expect(h.rested.map((r) => r.t)).toEqual([base]);
+    expect(h.rested.some((r) => r.frozen)).toBe(false);
+    expect(h.notPlotted).toBe(3);
+    expect(socHistoryCaption(h, 1)).toContain('3 resting readings not plotted: their temperature was not measured.');
+    const one = socHistory({ raw: [], rollups: [], chemistry: Chemistry.Flooded, sinceS: 0,
+      anchors: [{ epochS: base, volts: 12.57, tempC: 19.625, tempFrozen: true }] });
+    expect(one.rested).toEqual([]);
+    expect(socHistoryCaption(one, 1)).toContain('1 resting reading not plotted: its temperature was not measured');
+    // No 25 C figure anywhere: the caption no longer says it converts at 25 C.
+    expect(socHistoryCaption(one, 1)).not.toMatch(/25 °C/);
+    // An unknown chemistry is not a temperature problem.
+    expect(socHistory({ raw: [], rollups: [], anchors: [{ epochS: base, volts: 12.5 }], chemistry: 9, sinceS: 0 }).notPlotted).toBeUndefined();
   });
 
   test('the count carries a band that widens with the time since the board last re-anchored it', () => {

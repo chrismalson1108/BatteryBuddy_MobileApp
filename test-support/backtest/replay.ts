@@ -19,6 +19,26 @@
  * ⚠️ TRUE CLOCK (see rests.ts). Crank times are ctx.epochTrueS; computeSoh's `now` is the replay time,
  * where the app uses the wall clock.
  *
+ * ⚠️ TEMPERATURE VALIDITY (plan B1.6) is re-stated over the view as lib/tempHealth.ts states it: the live
+ * gate (liveTempGate: an open temperature annotation at the newest row, else an open frozen run in the
+ * last FROZEN_LOOK_S of log), the per-reading verdict (tempValidAt: ocvTempValid over the log a day either
+ * side, which in a view is the log up to tS) and markFrozenTemps' annotation and parked-rule branches.
+ * The annotations are the ones every phone on this build holds (viewAnnotations: the app's seeded
+ * KNOWN_ANNOTATIONS and KNOWN_CONTINUATIONS), and the TEMP_FROZEN detector is the log rule itself
+ * (frozenRuns). The other cloud-pull detectors (spike, absence, boot burst, stuck-reported) are NOT run, so
+ * for annotations the view is not an upper bound: a phone that had pulled could hold more. The fixture's own
+ * annotations are the backtest's exclusions, not the phone's; they add, for one, a TEMP_INVALID over 733a's
+ * 10-18 boot burst that no seed carries. The board's RawFlag.TEMP_STUCK is not carried by any fixture
+ * (firmware 0.33.0+), so the stuck-flag branch is never taken here.
+ *
+ * ⚠️ THE SAME FILE RUNS ON MAIN 5fb267f (amendment C21, adapters.ts). B1.6's entry points
+ * (dataQuality's seeds and policy, frozenTemp's frozenRuns, ocvTempValid and TEMP_FAULT_KINDS) are reached
+ * through tempValidityEntries(), never a static import: main has no dataQuality.ts, and one static import
+ * of it fails the whole file there. On the branch a missing entry still throws (need/needValue). In
+ * baseline mode on a checkout without them the replay mirrors that checkout's app, which has no
+ * temperature validity: no annotations, no live gate, no tempValid on any step, pick or reading, and the
+ * frozen-crank check is the engine rule alone - exactly the replay as it stood before B1.6 (6b9c56b).
+ *
  * ⚠️ THE VIEW HOLDS THE KEPT ROWS ONLY (harnessRows). The phone also stored rows the fixture marks not
  * kept - on 733a the 227 INTERLEAVED rows of the old stream - and replayAt leaves them out. That is a small
  * departure from "what the phone held"; the B2.2 replay pins reproduce exactly without them.
@@ -27,10 +47,14 @@ import { CHARGING_VOLTS, type Chemistry, type CrankEvent } from '../../src/devic
 import {
   HEADLINE_CRANK_WINDOW, chargeFigure, computeSoh, initialSocState, measurementRefusal, provisionalSoh,
   qualifiedRestedAnchors, restedOcvForDisplay, restedVoltsBefore, seedSocFromOcv, stepSoc,
-  type ChargeFigure, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult,
+  type ChargeFigure, type ProvisionalSoh, type RestedAnchor, type SocState, type SocStepInput, type SohResult,
 } from '../../src/domain/estimation';
+// Type-only: erased by babel, so main 5fb267f (no dataQuality.ts) still loads this file. The values come
+// through tempValidityEntries() below.
+import type { DqAnnotation } from '../../src/domain/dataQuality';
 import { FROZEN_LOOK_S, frozenHoursAround, frozenRunAround, type TempHour, type TempRow } from '../../src/domain/frozenTemp';
-import { buildRests, latestBest, latestSettledBest, preCrankRestReading, LOG_GAP_S, type BoardOcv, type BoardRead, type StoredOcv } from '../../src/domain/restReadings';
+import { need, needValue } from './adapters';
+import { buildRests, latestBest, latestSettledBest, preCrankRestReading, LOG_GAP_S, type Best, type BoardOcv, type BoardRead, type StoredOcv } from '../../src/domain/restReadings';
 import { MIN_PLAUSIBLE_VOLTS } from '../../src/domain/plausibility';
 import { purposeMask } from './exclusions';
 import { DQ_BITS } from './types';
@@ -160,6 +184,138 @@ export function rollupsOf(rows: readonly HarnessRow[]): TempHour[] {
     .map(([hour_s, b]) => ({ hour_s, temp_avg: b.tN ? b.tSum / b.tN : null, v_max: b.vMax, n: b.n }));
 }
 
+/* ------------------------------------------------- temperature validity, over a view (plan B1.6) */
+
+type DqMod = typeof import('../../src/domain/dataQuality');
+type FtMod = typeof import('../../src/domain/frozenTemp');
+
+/** B1.6's entry points, reached at run time (see the header: main 5fb267f has none of them). */
+export interface TempValidityEntries {
+  KNOWN_ANNOTATIONS: DqMod['KNOWN_ANNOTATIONS'];
+  KNOWN_CONTINUATIONS: DqMod['KNOWN_CONTINUATIONS'];
+  knownAnnotationRow: DqMod['knownAnnotationRow'];
+  knownContinuationRow: DqMod['knownContinuationRow'];
+  isDqKind: DqMod['isDqKind'];
+  DQ_POLICY: DqMod['DQ_POLICY'];
+  TEMP_FAULT_KINDS: FtMod['TEMP_FAULT_KINDS'];
+  frozenRuns: FtMod['frozenRuns'];
+  ocvTempValid: FtMod['ocvTempValid'];
+}
+
+let tvCache: TempValidityEntries | null | undefined;
+
+/**
+ * B1.6's entry points, or null in baseline mode on a checkout without them (main 5fb267f). Outside
+ * baseline mode a missing one throws (adapters.need): on the branch a renamed export must fail the gate,
+ * not quietly turn temperature validity off. All or nothing: a checkout with only some of them is treated
+ * as having none, because the app wires them together in B1.6.
+ */
+export function tempValidityEntries(): TempValidityEntries | null {
+  if (tvCache !== undefined) return tvCache;
+  const DQ = 'src/domain/dataQuality';
+  const FT = 'src/domain/frozenTemp';
+  const W = 'replay (B1.6 temperature validity)';
+  const got = {
+    KNOWN_ANNOTATIONS: needValue<DqMod['KNOWN_ANNOTATIONS']>(DQ, 'KNOWN_ANNOTATIONS', W),
+    KNOWN_CONTINUATIONS: needValue<DqMod['KNOWN_CONTINUATIONS']>(DQ, 'KNOWN_CONTINUATIONS', W),
+    knownAnnotationRow: need<DqMod['knownAnnotationRow']>(DQ, 'knownAnnotationRow', W),
+    knownContinuationRow: need<DqMod['knownContinuationRow']>(DQ, 'knownContinuationRow', W),
+    isDqKind: need<DqMod['isDqKind']>(DQ, 'isDqKind', W),
+    DQ_POLICY: needValue<DqMod['DQ_POLICY']>(DQ, 'DQ_POLICY', W),
+    TEMP_FAULT_KINDS: needValue<FtMod['TEMP_FAULT_KINDS']>(FT, 'TEMP_FAULT_KINDS', W),
+    frozenRuns: need<FtMod['frozenRuns']>(FT, 'frozenRuns', W),
+    ocvTempValid: need<FtMod['ocvTempValid']>(FT, 'ocvTempValid', W),
+  };
+  const all = Object.values(got).every((v) => v != null);
+  tvCache = all ? (got as TempValidityEntries) : null;
+  return tvCache;
+}
+
+const tempRowsOf = (rows: readonly HarnessRow[]): TempRow[] => rows.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
+
+/**
+ * The annotations a phone on this build holds for the fixture's device before any detector runs: the
+ * app's seeds (KNOWN_ANNOTATIONS as knownAnnotationRow writes them, KNOWN_CONTINUATIONS as
+ * knownContinuationRow does). The seeds are on the board clock, as the phone stores rows; the replay is on
+ * the true clock, so an endpoint inside a seeded CLOCK_SHIFTED window moves by its offset_s (733a: +261 s
+ * from the 10-18 02:56:44Z reboot to the next sync). Only those begun by tS: a phone could not hold an
+ * annotation of something that had not happened yet (a seed for a later fault is in the build, but covers
+ * nothing before its start). None in baseline mode on a checkout without B1.6 (no annotations there).
+ */
+export function viewAnnotations(fx: Fixture, tS: number): DqAnnotation[] {
+  const tv = tempValidityEntries();
+  if (!tv) return [];
+  const device = fx.header.device;
+  const rows: DqAnnotation[] = [
+    ...tv.KNOWN_ANNOTATIONS.filter((a) => a.device_id === device).map((a) => tv.knownAnnotationRow(a, 0)),
+    ...tv.KNOWN_CONTINUATIONS.filter((c) => c.device_id === device).map((c) => tv.knownContinuationRow(c, 0)),
+  ];
+  const shifts = rows.filter((a) => a.kind === 'CLOCK_SHIFTED' && a.to_s != null && typeof a.params?.offset_s === 'number');
+  const toTrue = (e: number) => {
+    const w = shifts.find((a) => a.from_s <= e && e <= a.to_s!);
+    return w ? e + (w.params!.offset_s as number) : e;
+  };
+  return rows
+    .map((a) => ({ ...a, from_s: toTrue(a.from_s), to_s: a.to_s == null ? null : toTrue(a.to_s) }))
+    .filter((a) => a.from_s <= tS);
+}
+
+const tempPurpose = (tv: TempValidityEntries, a: DqAnnotation) =>
+  a.retracted_at == null && tv.isDqKind(a.kind) && tv.DQ_POLICY[a.kind].purposes.includes('temperature');
+
+/** The live temperature gate a phone would hold at the view's newest row. */
+export interface ReplayTempGate { valid: boolean; sinceS: number | null }
+
+/**
+ * lib/tempHealth.ts liveTempGate over a view: invalid under a live temperature annotation that covers the
+ * newest row - an open one covers everything after its start, with or without a log, as in the app - with
+ * since from unavailableSince's walk back through contiguous closed ones; else under an open frozen run
+ * (either rule) in the last FROZEN_LOOK_S of log (since: where the run enters that window, as in the app -
+ * not necessarily the run's true start). viewAnnotations already holds back annotations begun after tS.
+ * Always open in baseline mode without B1.6 (that app has no gate).
+ */
+export function replayTempGate(view: PhoneView, anns: readonly DqAnnotation[]): ReplayTempGate {
+  const tv = tempValidityEntries();
+  if (!tv) return { valid: true, sinceS: null };
+  const newest = view.log.length ? view.log[view.log.length - 1].epoch_s : null;
+  const temp = anns.filter((a) => tempPurpose(tv, a));
+  const open = temp
+    .filter((a) => a.to_s == null || (newest != null && a.from_s <= newest && a.to_s >= newest))
+    .sort((x, y) => x.from_s - y.from_s);
+  if (open.length) {
+    let since = open[0].from_s;
+    for (;;) {
+      const prev = temp.filter((a) => a.to_s != null && a.from_s < since && a.to_s >= since - 1);
+      if (!prev.length) break;
+      since = Math.min(...prev.map((a) => a.from_s));
+    }
+    return { valid: false, sinceS: since };
+  }
+  if (newest == null) return { valid: true, sinceS: null };
+  const run = tv.frozenRuns(tempRowsOf(sliceRows(view.log, newest - FROZEN_LOOK_S, newest))).find((r) => r.open);
+  return run ? { valid: false, sinceS: run.fromS } : { valid: true, sinceS: null };
+}
+
+/**
+ * lib/tempHealth.ts tempValidAt over a view: ocvTempValid with the log FROZEN_LOOK_S either side (up to tS)
+ * and the annotations. Without B1.6 (baseline mode) every finite temperature passes, as it did there.
+ */
+export function replayTempValidAt(view: PhoneView, anns: readonly DqAnnotation[], device: string, atS: number, tempC: number | null | undefined): boolean {
+  if (tempC == null || !Number.isFinite(tempC)) return false;
+  const tv = tempValidityEntries();
+  if (!tv) return true;
+  const rows = tempRowsOf(sliceRows(view.log, atS - FROZEN_LOOK_S, atS + FROZEN_LOOK_S));
+  return tv.ocvTempValid({ tempC, atS, rows, annotations: anns, deviceId: device }).valid;
+}
+
+/** lib/tempHealth.ts inTempFault: inside a live annotation of one of TEMP_FAULT_KINDS. */
+function inTempFault(anns: readonly DqAnnotation[], device: string, epochS: number): boolean {
+  const tv = tempValidityEntries();
+  if (!tv || !Number.isFinite(epochS)) return false;
+  return anns.some((a) => a.device_id === device && a.retracted_at == null && tv.TEMP_FAULT_KINDS.includes(a.kind)
+    && a.from_s <= epochS && (a.to_s == null || a.to_s >= epochS));
+}
+
 /* ------------------------------------------------- markFrozenTemps, over a view */
 
 /** lib/tempHealth.ts: a raw row this close to the reading means the raw log covers it. */
@@ -182,7 +338,12 @@ function judgeFrozen(view: PhoneView, probes: { key: string; epochS: number; tem
   if (!open.length) return out;
   const from = Math.min(...open.map((p) => p.epochS)) - FROZEN_LOOK_S;
   const to = Math.max(...open.map((p) => p.epochS)) + FROZEN_LOOK_S;
-  const rows: TempRow[] = sliceRows(view.log, from, to).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
+  const rows: TempRow[] = tempRowsOf(sliceRows(view.log, from, to));
+  // judge()'s parked rule too (B1.6 review round 2): frozenRuns once over the whole read, each raw-covered
+  // probe then tested as ocvTempValid tests it. The hourly fallback keeps the engine rule only, as the app does.
+  // Without B1.6 (baseline mode on main) the engine rule alone, as main's judge().
+  const tv = tempValidityEntries();
+  const runs = tv ? tv.frozenRuns(rows) : null;
   // The app's listRollups covers hours the raw log no longer holds; built here from what the phone had seen.
   const hours = rollupsOf(view.history).filter((h) => h.hour_s >= from && h.hour_s <= to);
   const rawEnd = rows.length ? rows[rows.length - 1].epoch_s : -Infinity;
@@ -195,7 +356,9 @@ function judgeFrozen(view: PhoneView, probes: { key: string; epochS: number; tem
       i > 0 ? Math.abs(slice[i - 1].epoch_s - p.epochS) : Infinity,
     );
     const raw = nearest <= RAW_COVERS_S;
-    const run = raw ? frozenRunAround(slice, p.epochS, p.tempC) : frozenHoursAround(hours, p.epochS, p.tempC);
+    const run = raw
+      ? frozenRunAround(slice, p.epochS, p.tempC) ?? (!tv || tv.ocvTempValid({ tempC: p.tempC, atS: p.epochS, runs }).valid ? null : true)
+      : frozenHoursAround(hours, p.epochS, p.tempC);
     if (run) { verdicts.set(p.key, true); out.set(p.key, true); continue; }
     const hourOf = Math.floor(p.epochS / 3600) * 3600;
     const covered = raw
@@ -207,13 +370,15 @@ function judgeFrozen(view: PhoneView, probes: { key: string; epochS: number; tem
   return out;
 }
 
-function markFrozen(view: PhoneView, device: string, cranks: CrankEvent[], verdicts: Map<string, boolean>): CrankEvent[] {
+/** lib/tempHealth.ts markFrozenTemps: a crank inside a TEMP_FAULT_KINDS annotation is frozen without a probe (B1.6). */
+function markFrozen(view: PhoneView, device: string, cranks: CrankEvent[], verdicts: Map<string, boolean>, anns: readonly DqAnnotation[]): CrankEvent[] {
   const key = (c: CrankEvent) => `${device}:c:${c.seq}:${c.epochS}`;
+  const annotated = (c: CrankEvent) => c.epochS != null && inTempFault(anns, device, c.epochS);
   const probes = cranks
-    .filter((c) => c.epochS != null && Number.isFinite(c.epochS) && c.tempC != null && Number.isFinite(c.tempC))
+    .filter((c) => c.epochS != null && Number.isFinite(c.epochS) && c.tempC != null && Number.isFinite(c.tempC) && !annotated(c))
     .map((c) => ({ key: key(c), epochS: c.epochS!, tempC: c.tempC! }));
   const v = judgeFrozen(view, probes, verdicts);
-  return cranks.map((c) => (v.get(key(c)) ? { ...c, tempFrozen: true } : c));
+  return cranks.map((c) => (annotated(c) || v.get(key(c)) ? { ...c, tempFrozen: true } : c));
 }
 
 /* ------------------------------------------------- preCrankLogAnchors, over a view */
@@ -287,7 +452,7 @@ export function replaySohAtEachCrank(fx: Fixture, opts: SohReplayOpts = {}): Soh
     const tS = crankTime(k)!;
     const view = replayAt(fx, tS);
     const listed = view.cranks.filter(mine).map(asAppCrank);
-    const cranks = markFrozen(view, device, listed.slice(0, HEADLINE_CRANK_WINDOW), verdicts);
+    const cranks = markFrozen(view, device, listed.slice(0, HEADLINE_CRANK_WINDOW), verdicts, viewAnnotations(fx, tS));
     const ocv = view.stored.slice(0, FLEET_OCV_ROWS);
     const restedOcv = qualifiedRestedAnchors(ocv, opts.batteryStartS ?? null);
     const crankAnchors = [...restedOcv, ...preCrankAnchors(view, device, listed.slice(0, R3_CRANKS), chem, restedOcv, anchorCache, anchorGone)];
@@ -322,15 +487,38 @@ export interface ChargeHour {
 
 export interface ChargeReplayOpts { fromS?: number; toS?: number; stepS?: number }
 
-/** The home screen's "last rest" (fleetCharge.ts): the newest settled rest pick, else restedOcvForDisplay. */
-function lastRestAt(view: PhoneView): { volts: number; tempC: number | null; ageS: number } | null {
-  let settled: { atS: number; volts: number; tempC: number | null } | null = null;
+/**
+ * fleetCharge.ts vehicleCharge's two picks over the view (plan B1.6): buildRests over 26 h of log with the
+ * annotations' tempInvalidAt, each pick re-judged by tempValidAt (confirmBest). An invalid pick travels on
+ * with tempValid false, so neither the seed nor the last rest converts it.
+ */
+function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: string): { picked: Best | null; settled: Best | null } {
+  const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
+  const tv = tempValidityEntries();
+  // Without B1.6 (baseline mode on main) the picks are unjudged, as main's vehicleCharge left them.
+  const runs = tv && log.length ? tv.frozenRuns(tempRowsOf(log)) : [];
+  const tempInvalidAt = tv
+    ? (epochS: number, tempC: number | null) => !tv.ocvTempValid({ tempC, atS: epochS, runs, annotations: anns, deviceId: device }).valid
+    : undefined;
+  const confirm = (b: Best | null): Best | null =>
+    !tv || !b || !b.tempValid || replayTempValidAt(view, anns, device, b.atS, b.tempC) ? b : { ...b, tempValid: false };
   try {
-    const rests = buildRests({ log: sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS), board: view.board, stored: view.stored, reads: view.reads });
-    settled = latestSettledBest(rests)?.best ?? null;
-  } catch { /* the stored pick answers, as in fleetCharge */ }
-  if (settled) return { volts: settled.volts, tempC: settled.tempC, ageS: view.tS - settled.atS };
-  return restedOcvForDisplay(view.stored, view.tS);
+    const rests = buildRests({ log, board: view.board, stored: view.stored, reads: view.reads, ...(tempInvalidAt ? { tempInvalidAt } : {}) });
+    return { picked: confirm(latestBest(rests)?.best ?? null), settled: confirm(latestSettledBest(rests)?.best ?? null) };
+  } catch { return { picked: null, settled: null }; }
+}
+
+/**
+ * The home screen's "last rest" (fleetCharge.ts): the newest settled rest pick, else restedOcvForDisplay;
+ * a temperature that is not a measurement travels as null (B1.6), which chargeFigure refuses to convert.
+ */
+function lastRestAt(view: PhoneView, settled: Best | null, anns: readonly DqAnnotation[], device: string): { volts: number; tempC: number | null; ageS: number } | null {
+  // `=== false`, not falsy: main's Best has no tempValid, and there its temperature converts (baseline mode).
+  if (settled) return { volts: settled.volts, tempC: settled.tempValid === false ? null : settled.tempC, ageS: view.tS - settled.atS };
+  const rested = restedOcvForDisplay(view.stored, view.tS);
+  if (!rested || !tempValidityEntries()) return rested;
+  const ok = replayTempValidAt(view, anns, device, view.tS - rested.ageS, rested.tempC);
+  return { ...rested, tempC: ok ? rested.tempC : null };
 }
 
 /**
@@ -343,6 +531,12 @@ function lastRestAt(view: PhoneView): { volts: number; tempC: number | null; age
  * - 'disconnected': the phone never ran live. Each hour it does what fleetCharge.ts does with no
  *   persisted state: seed from the newest rest's 'direct' pick (seedSocFromOcv), else show the lower tiers.
  * Both: chargeFigure with the newest row as the reading and the home screen's last-rest pick.
+ * Temperature validity (plan B1.6), as the store and fleetCharge apply it: the live gate is judged at each
+ * hour from the view (replayTempGate, as refreshTempGate does after each sync) and governs the rows up to
+ * the next hour; rows before the first hour step with holdCorrection (gateUnjudged: no sync yet). A row's
+ * temperature is a measurement only when finite and the gate is open. The figure's reading carries the
+ * gate (index.tsx: summary.tempValid), the seed and the last rest carry their picks' verdicts, and the
+ * state gets withTempValidity's overlay (the gate, or the live state's own verdict).
  */
 export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnected', opts: ChargeReplayOpts = {}): ChargeHour[] {
   const rows = harnessRows(fx);
@@ -357,6 +551,11 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
   let live: SocState = initialSocState();
   let i = 0;
   let prev: HarnessRow | null = null;
+  const device = fx.header.device;
+  // null until the first hour's "sync" has judged the log (store.ts gateUnjudged).
+  let gate: ReplayTempGate | null = null;
+  // B1.6's step fields and the reading's tempValid only where the app has them (baseline mode on main: none).
+  const tv = tempValidityEntries();
   for (let H = from; H <= to; H += step) {
     // Advance the live integrator through every row at or before H.
     while (i < rows.length && rows[i].epoch_s <= H) {
@@ -364,34 +563,47 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
       if (mode === 'connected' && Number.isFinite(r.amps)) {
         const dt = prev ? r.epoch_s - prev.epoch_s : 0;
         const engine = r.volts >= CHARGING_VOLTS;
-        live = stepSoc(live, {
+        const tempOk = r.temp_c != null && Number.isFinite(r.temp_c) && (gate?.valid ?? true);
+        const base = {
           volts: r.volts, amps: r.amps, tempC: r.temp_c ?? NaN,
           dtSeconds: dt > 0 && dt <= LOG_GAP_S ? dt : 0,
           chemistry: chem, capacityAh, engineRunning: engine, charging: engine,
-        });
+        };
+        live = stepSoc(live, tv
+          ? { ...base, tempValid: tempOk, invalidSinceS: gate && !gate.valid ? gate.sinceS : null, holdCorrection: gate == null, nowS: r.epoch_s }
+          // Main 5fb267f's SocStepInput has no tempValid; the cast is for this branch's types only.
+          : base as SocStepInput);
       }
       prev = r;
     }
     const view = replayAt(fx, H);
+    const anns = viewAnnotations(fx, H);
+    gate = replayTempGate(view, anns);
     const newest = view.log.length ? view.log[view.log.length - 1] : null;
+    const { picked, settled } = chargePicks(view, anns, device);
     let state: SocState | null = null;
     if (mode === 'connected') {
       state = live;
     } else {
       try {
-        const rests = buildRests({ log: sliceRows(view.log, H - CHARGE_LOG_S, H), board: view.board, stored: view.stored, reads: view.reads });
-        const picked = latestBest(rests)?.best ?? null;
         state = picked && picked.kind === 'direct' && picked.restedS != null
-          ? seedSocFromOcv({ epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempC, rested_s: picked.restedS }, chem, H)
+          ? seedSocFromOcv({ epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid === false ? null : picked.tempC, rested_s: picked.restedS }, chem, H)
           : null;
       } catch { state = null; }
+    }
+    // store.ts withTempValidity: the gate, or the live state's own verdict, laid over the state.
+    const liveInvalid = mode === 'connected' && live.tempValid === false;
+    const capSince = [liveInvalid ? live.tempInvalidSinceS : null, gate.valid ? null : gate.sinceS, state?.tempValid === false ? state.tempInvalidSinceS : null]
+      .filter((x): x is number => x != null && Number.isFinite(x));
+    if (state && (liveInvalid || !gate.valid)) {
+      state = { ...state, tempValid: false, tempInvalidSinceS: capSince.length ? Math.min(...capSince) : null };
     }
     const figure = chargeFigure({
       socState: state,
       reading: newest && H - newest.epoch_s <= 30 * 86400
-        ? { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c }
+        ? { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c, ...(tv ? { tempValid: gate.valid } : {}) }
         : null,
-      lastRest: lastRestAt(view),
+      lastRest: lastRestAt(view, settled, anns, device),
       chemistry: chem,
       nowS: H,
     });

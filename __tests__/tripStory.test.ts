@@ -146,10 +146,17 @@ test('the rest: voltage at the stop and later, never the next drive; no parked d
 /* ---- the parked draw from the board's accumulator (B3.4) [synthetic] ------ */
 
 describe('the parked draw after a drive comes from the board accumulator through parkedDraw', () => {
+  /*
+   * A WORKING sensor at 31 °C: 31, +1 LSB, 31, -1 LSB, ... (B1.6 x B3.4
+   * integration). One value held for 3 h or more is a frozen sensor under
+   * B1.6's parked rule, and parkedDraw no longer bands a park at it. The
+   * toggle's mean is 31 °C, so U is still 62 mA.
+   */
+  const at31 = (p: LogPoint, k: number): LogPoint => ({ ...p, temp_c: 31 + [0, 0.0625, 0, -0.0625][k % 4] });
   const stop = T0 + 20 * 60 + 60;                            // first engine-off row
   const parkH = 6;
   const next = stop + parkH * 3600;                          // the next drive
-  const log = [...drive(T0, 20), ...parked(stop, parkH * 60 - 1, 12.6, 0, 60).map((p) => ({ ...p, temp_c: 31 })), ...drive(next, 10)];
+  const log = [...drive(T0, 20), ...parked(stop, parkH * 60 - 1, 12.6, 0, 60).map(at31), ...drive(next, 10)];
   const trip = deriveTrips('D', log, []).find((t) => t.startedAt === T0)!;
   /** The closed-park read the board reports once the next drive starts. */
   const read = (drawA: number, over: object = {}) => ({
@@ -201,7 +208,7 @@ describe('the parked draw after a drive comes from the board accumulator through
   test('B3.4 review: nextParkFromS = Infinity is not honoured; the bound comes from the log', () => {
     const nextStop = next + 10 * 60 + 60;
     const third = nextStop + parkH * 3600;
-    const log3 = [...log, ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map((p) => ({ ...p, temp_c: 31 })), ...drive(third, 10)];
+    const log3 = [...log, ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map(at31), ...drive(third, 10)];
     const trip1 = deriveTrips('D', log3, []).find((t) => t.startedAt === T0)!;
     const laterRead = read(0.2, { read_at: third + 120 });
     const story = tripStory(trip1, log3, null, [], null, next, third + 3600, { reads: [laterRead], cal, ratedAh: 50, nextParkFromS: Infinity });
@@ -227,7 +234,7 @@ describe('the parked draw after a drive comes from the board accumulator through
     const third = nextStop + parkH * 3600;                   // ...also parkH long, then a third drive
     const log3 = [
       ...log,
-      ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map((p) => ({ ...p, temp_c: 31 })),
+      ...parked(nextStop, parkH * 60 - 1, 12.6, 0, 60).map(at31),
       ...drive(third, 10),
     ];
     const trip1 = deriveTrips('D', log3, []).find((t) => t.startedAt === T0)!;

@@ -53,8 +53,9 @@ export async function vehicleHealth(args: VehicleHealthArgs): Promise<VehicleHea
   // The board's 65-minute prediction is not a true rested measurement.
   const batteryStartS = battery ? await DB.attributionStart(battery.id, vehicle.id) : null;
   const restedOcv = qualifiedRestedAnchors(ocv, batteryStartS);
-  // R3, the log half: a car that wakes itself every two hours never
-  // gets a 4 h+ stored row, so its morning cranks also need the rest
+  // R3, the log half: a car that wakes itself (733a wakes at about +0.5,
+  // +5.0, +7.0 and +9.5 h after key-off) often gets no 4 h+ stored row
+  // before the key goes on, so its morning cranks also need the rest
   // each one ended, read from the log. Over the vehicle screen's 40.
   crankAnchors = [...restedOcv, ...await preCrankLogAnchors(
     device.device_id, await DB.listCranks(device.device_id, 40, battery?.id ?? null), chem, restedOcv,

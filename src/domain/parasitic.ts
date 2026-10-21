@@ -32,6 +32,7 @@ import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from '.
 import { currentOffsetBandA, type OffsetCal } from './bands';
 import type { Cap } from './qualifier';
 import { coveringAnnotations, type DqAnnotation, type DqKind } from './dataQuality';
+import { frozenRuns } from './frozenTemp';
 
 /**
  * @deprecated B3.4. A single fixed figure for the unzeroed offset. Every
@@ -66,8 +67,12 @@ export type ParasiticBand = 'normal' | 'elevated' | 'high';
  * parkedDraw: the one definition
  * ------------------------------------------------------------------ */
 
-/** One logged row's temperature, on the samples' (board) clock. LogPoint fits. */
-export interface ParkTempRow { epoch_s: number; temp_c: number | null }
+/**
+ * One logged row's temperature, on the samples' (board) clock. LogPoint fits.
+ * `volts` is optional and only lets frozenRuns apply its engine rule; without
+ * it a park's rows are judged by the parked rule alone (the engine is off).
+ */
+export interface ParkTempRow { epoch_s: number; temp_c: number | null; volts?: number | null }
 
 export interface ParkedDrawInput {
   /**
@@ -208,6 +213,11 @@ function deviceIds(anns: readonly DqAnnotation[], deviceId: string | null | unde
  * widest valid row's band when that is wider. Over PARK_TEMP_INVALID_FRACTION
  * of the park invalid, the whole park takes the invalid formula, or the
  * time-weighted band when that is wider: missing data never narrows U.
+ *
+ * A row inside a frozen run of the log itself (frozenTemp.ts frozenRuns, plan
+ * B1.6: the parked rule, one value for 3 h or longer, or the engine rule) is
+ * not a measurement either, annotated or not, so a phone whose detectors have
+ * not run yet does not band a park at a stuck sensor's value.
  */
 export function parkOffsetBandA(
   cal: OffsetCal | null,
@@ -225,7 +235,16 @@ export function parkOffsetBandA(
 
   const anns = annotations ?? [];
   const ids = deviceIds(anns, c.deviceId);
-  const tempExcluded = (t: number) => ids.some((id) => coveringAnnotations(anns, id, t, t, 'temperature').length > 0);
+  // ⚠️ NEVER A STUCK SENSOR'S VALUE (B1.6 x B3.4 integration). The annotation
+  // check sees a freeze only once the TEMP_FROZEN detector has run; the log's
+  // own frozen runs see it from the rows. An open run covers every row after
+  // its start (a single moved last row does not close it, frozenTemp.ts).
+  const frozen = frozenRuns(all.map((r) => ({
+    epoch_s: r.epoch_s, temp_c: r.temp_c, volts: finite(r.volts) ? r.volts : 0,
+  })));
+  const inFrozenRun = (t: number) => frozen.some((f) => t >= f.fromS && (f.open || t <= f.toS));
+  const tempExcluded = (t: number) => inFrozenRun(t)
+    || ids.some((id) => coveringAnnotations(anns, id, t, t, 'temperature').length > 0);
 
   let validS = 0;
   let weightedA = 0;

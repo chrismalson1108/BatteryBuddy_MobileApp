@@ -11,6 +11,7 @@ import {
   isChemistry,
   OCV_CHEMISTRIES,
   socFromOcv,
+  socFromOcvChecked,
   SETTLED_REST_S,
 } from './chemistry';
 import { MAX_OCV_SEED_AGE_S, MIN_REST_V } from './socEstimation';
@@ -537,14 +538,21 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
  * chemistry outside the wire enum, deliberately, and a screen must never let
  * that reach render: the chemistry byte here comes from a DB row, so it is
  * checked with isChemistry() and an unknown one yields null - 'chemistry
- * unknown' on screen, not a Flooded number and not a crash. A null or
- * non-finite temperature reads as 25 C, which is the shared fixture's rule
- * for an OCV row with no temperature (it is a reading of volts, not a grade).
+ * unknown' on screen, not a Flooded number and not a crash.
+ *
+ * ⚠️ AND A TEMPERATURE THAT IS NOT A MEASUREMENT YIELDS NULL TOO (plan B1.6,
+ * D6). This read a null or non-finite temperature as 25 C; it now goes
+ * through socFromOcvChecked, so a null/NaN tempC, or `tempValid` false (a
+ * stuck or frozen sensor, a temperature annotation), gives null and the
+ * screen says "temperature not measured" beside the volts. Callers that need
+ * to tell the two nulls apart check isChemistry() themselves.
  */
-export function impliedSocPct(volts: number, chemistry: unknown, tempC: number | null | undefined): number | null {
+export function impliedSocPct(
+  volts: number, chemistry: unknown, tempC: number | null | undefined, tempValid = true,
+): number | null {
   if (!isChemistry(chemistry)) return null;
-  const t = tempC != null && Number.isFinite(tempC) ? tempC : 25;
-  return Math.round(socFromOcv(volts, chemistry, t) * 100);
+  const soc = socFromOcvChecked(volts, chemistry, tempC, tempValid);
+  return soc == null ? null : Math.round(soc * 100);
 }
 
 /**

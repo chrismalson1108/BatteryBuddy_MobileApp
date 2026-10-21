@@ -52,6 +52,7 @@ import {
   SIZE,
   RawFlag, SaveResult, R_INT_NOT_MEASURED, measuredRInt,
   AdcFlag,
+  itcApplied,
 } from '../src/device/contract';
 import FW from './fixtures/firmware_vectors.json';
 import {
@@ -85,6 +86,8 @@ import {
   rest8hFromFlags,
   lostClassFromFlags,
 } from '../src/device/codec';
+import { boardVerdict, ocvExtrapolate, ocvFormula, ocvFormulaInBand } from '../src/domain/restReadings';
+import { looksLikeRelaxation } from '../src/domain/ocvFit';
 
 /**
  * Emitted by firmware/test/gen_vectors.c — do not hand-edit.
@@ -1091,5 +1094,129 @@ describe('B2.6: firmware-emitted RawState byte 1 (kind, age) and byte 2 bit 5 de
       expect(old.anchorAgeMaxS).toBeNull();
       expect(old.ocvUnanchored).toBeNull();
     }
+  });
+});
+
+/* ====================================================================== *
+ * B3.6 (carried from B2.4): A FIT OUTSIDE 10.5-13.5 V IS REFUSED, WHEREVER
+ * V2 SITS - firmware-emitted vectors.
+ *
+ * est::ocvExtrapolate falls back to V2 when the raw formula leaves the
+ * 10.5-13.5 V band, and V2 in 10-14 V then passed OcvWindows.h evaluate()'s
+ * own band and the wrong-side test (e == V2): the board published a measured
+ * terminal voltage labelled Extrapolated, and the app's boardVerdict called it
+ * 'fitted'. Both now apply the band to the raw formula (cdrWorkings always
+ * did). These frames were packed by the FIRMWARE from evaluate()'s Result
+ * (test/wire_vectors.cpp kRawStateOcvBandRefusedLow / High, the identical
+ * literals) over rawState124's fields. A Result on the wire layout: the board
+ * publishes only on a method change, so a refusal is not sent at that moment.
+ * ====================================================================== */
+describe('B3.6: firmware-emitted refused-band OCV results decode as no fit, and the app refuses the same windows', () => {
+  const base = unhex(FWV.rawState124.hex);
+  const cases = [
+    { name: 'rawStateOcvBandRefusedLow' as const, v: [11.0, 10.75, 10.6], raw: 10.375 },
+    { name: 'rawStateOcvBandRefusedHigh' as const, v: [13.0, 13.3, 13.45], raw: 13.6 },
+  ];
+  for (const c of cases) {
+    it(`${c.name}: method None, no extrapolation, V0-V2 the windows; only bytes 72 and 76-91 differ from rawState124`, () => {
+      const vec = FWV[c.name];
+      const b = unhex(vec.hex);
+      expect(b.length).toBe(SIZE.RAW_STATE);
+      for (let i = 0; i < base.length - 2; i++) {
+        if (i === 72 || (i >= 76 && i < 92)) continue;
+        expect([i, b[i]]).toEqual([i, base[i]]);
+      }
+      const r = decodeRawState(b, '0.34.0');
+      expect(r.ocvMethod).toBe(OcvMethod.None);
+      expect(r.ocvExtrapolated).toBeNull();
+      expect([r.ocvV0, r.ocvV1, r.ocvV2]).toEqual(c.v.map(Math.fround));
+      expect(vec.fields).toMatchObject({ ocvMethod: 0, ocvExtrapolated: null, rawFitVolts: c.raw });
+      // Every other field reads exactly as rawState124's.
+      const a = decodeRawState(base, '0.34.0');
+      expect({ ...r, ocvMethod: a.ocvMethod, ocvV0: a.ocvV0, ocvV1: a.ocvV1, ocvV2: a.ocvV2, ocvExtrapolated: a.ocvExtrapolated }).toEqual(a);
+    });
+
+    it(`${c.name}: the app's boardVerdict refuses the same windows as 'band' (it used to say 'fitted' at V2)`, () => {
+      const [v0, v1, v2] = c.v.map(Math.fround);
+      expect(boardVerdict(v0, v1, v2)).toEqual({ kind: 'refused', why: 'band' });
+      // The trap, stated: the fallback is V2, and V2 passes the shape test and the wrong-side test.
+      expect(ocvExtrapolate(v0, v1, v2)).toBe(v2);
+      expect(ocvFormula(v0, v1, v2)).toBeCloseTo(c.raw, 4);
+      expect(ocvFormulaInBand(ocvFormula(v0, v1, v2))).toBe(false);
+      expect(v2 > 10 && v2 < 14).toBe(true);
+      // ocvFit.looksLikeRelaxation on the RAW formula (what cdrWorkings hands it) refuses too.
+      expect(looksLikeRelaxation(v0, v1, v2, ocvFormula(v0, v1, v2))).toBe(false);
+    });
+  }
+
+  it("B2.4's band probes (V2 inside 10-14 V, raw fit outside 10.5-13.5 V) are refused; a fit just inside is still a fit", () => {
+    expect(boardVerdict(10.17, 10.19, 10.2)).toEqual({ kind: 'refused', why: 'band' });
+    expect(boardVerdict(13.83, 13.81, 13.8)).toEqual({ kind: 'refused', why: 'band' });
+    // Asymptotes 13.45 and 10.55 V (guardratchet_vectors.cpp's inside probes): fitted at the asymptote.
+    const geo = (vinf: number, a: number) => [vinf - a, vinf - a * 0.5, vinf - a * 0.25] as const;
+    const up = boardVerdict(...geo(13.45, 0.3));
+    expect(up.kind).toBe('fitted');
+    expect((up as { volts: number }).volts).toBeCloseTo(13.45, 9);
+    const down = boardVerdict(...geo(10.55, -0.3));
+    expect(down.kind).toBe('fitted');
+    expect((down as { volts: number }).volts).toBeCloseTo(10.55, 9);
+  });
+});
+
+/* ====================================================================== *
+ * B3.6: THE FIRMWARE-EMITTED 0.34 CONFIG VECTORS (allocation 4.1).
+ *
+ * Packed by the firmware's own packConfig over config028's inputs
+ * (feat/accuracy-0.34 test/wire_vectors.cpp kConfig034Itc77 /
+ * kConfig034ItcNegForced, the identical literals). config028 itself is
+ * unchanged: packConfig with itcReported false packs the 0.28-0.33 shape.
+ * ====================================================================== */
+describe('B3.6: firmware-emitted Config itc and calibration provenance decode', () => {
+  const base = unhex(FWV.config028.hex);
+  const resealed = (x: Uint8Array) => {
+    new DataView(x.buffer, x.byteOffset, x.byteLength)
+      .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+    return x;
+  };
+  const differsOnlyAt = (b: Uint8Array, idx: number[]) => {
+    for (let i = 0; i < base.length - 2; i++) if (!idx.includes(i)) expect([i, b[i]]).toEqual([i, base[i]]);
+  };
+
+  it('config034Itc77: itc 77.0 / shunt verified / not forced / self-current set; every 0.28 field as before', () => {
+    const b = unhex(FWV.config034Itc77.hex);
+    expect(b.length).toBe(SIZE.CONFIG);
+    expect([b[28], b[30], b[36], b[37]]).toEqual([0x2f, 0x87, 0x02, 0x03]);
+    differsOnlyAt(b, [28, 30, 36, 37]);
+    const c = decodeConfig(b);
+    expect([c.itcCountsPerC, c.shuntVerified, c.zeroForced, c.selfCurrentSet]).toEqual([77.0, true, false, true]);
+    const a = decodeConfig(base);
+    expect({ ...c, itcCountsPerC: null, shuntVerified: null, zeroForced: null, selfCurrentSet: null }).toEqual(a);
+    // The B1.4 app-first frame (config028 with the same bytes patched) is this frame, byte for byte.
+    const synth = unhex(FWV.config028.hex);
+    synth[30] |= AdcFlag.ITC_REPORTED; synth[36] = 0x02; synth[37] = 0x03;
+    synth[28] |= CalFlag.SHUNT_VERIFIED | CalFlag.SELF_CURRENT_SET;
+    expect(hex(resealed(synth))).toBe(FWV.config034Itc77.hex);
+    // (No encode round-trip: encodeConfig writes only the commissioning bytes 1-11 the board accepts;
+    // the calibration fields are reported, never accepted.)
+  });
+
+  it('config034ItcNegForced: a negative itc decodes signed (-65.7), ZERO_FORCED true, the rest false', () => {
+    const b = unhex(FWV.config034ItcNegForced.hex);
+    expect([b[28], b[30]]).toEqual([0x17, 0x87]);
+    differsOnlyAt(b, [28, 30, 36, 37]);
+    const c = decodeConfig(b);
+    expect(c.itcCountsPerC).toBeCloseTo(-65.7, 9);
+    expect([c.shuntVerified, c.zeroForced, c.selfCurrentSet]).toEqual([false, true, false]);
+  });
+
+  it('itc is applied only when reported, non-zero AND a zero stamp exists; the 0.28 golden reports nothing', () => {
+    // config028's zero has no temperature (byte 29 = 0x80), so even itc 77 is not applied there.
+    expect(itcApplied(decodeConfig(unhex(FWV.config034Itc77.hex)))).toBe(false);
+    const stamped = unhex(FWV.config034Itc77.hex);
+    stamped[29] = 25;
+    expect(itcApplied(decodeConfig(resealed(stamped)))).toBe(true);
+    const old = decodeConfig(base);
+    expect([old.itcCountsPerC, old.shuntVerified, old.zeroForced, old.selfCurrentSet]).toEqual([null, null, null, null]);
+    expect(itcApplied(old)).toBe(false);
   });
 });
