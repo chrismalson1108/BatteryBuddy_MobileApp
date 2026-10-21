@@ -21,7 +21,7 @@ import type { ExportSelection } from './exportSelection';
 import { has, inRange } from './exportSelection';
 import { notAStart, resistanceAt25C, resistanceAt25C_Cdr, ccaFromResistance } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
-import { allRests, CDR_REFUSAL_TEXT, ocvEstimates, type CdrWorkings } from './ocvFit';
+import { allRests, CDR_REFUSAL_TEXT, ocvEstimates, truthFor, type CdrWorkings } from './ocvFit';
 import { currentCaveat } from './currentCaveat';
 import { resetReasonLabel } from './resetReason';
 import {
@@ -575,9 +575,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         for (const r of rests) {
           const mins = r.points[r.points.length - 1].t;
           const est = ocvEstimates(r.points);
-          const truth = est.find((e) => e.id === 'measured-12h')?.volts ?? null;
+          // B3.1: two truth rows (raw, 25 °C); each method's error is against the truth IN ITS OWN SPACE
+          // (truthFor), so the raw CDR row is never scored against a 25 °C truth, or the reverse.
           for (const e of est) {
-            if (e.id === 'measured-12h') continue;
+            if (e.role === 'truth') continue;
+            const truth = truthFor(est, e)?.volts ?? null;
             ll.push(row(iso(r.startedAt), mins.toFixed(1), e.id,
               e.volts?.toFixed(4) ?? '', e.fitRmsMv?.toFixed(2) ?? '',
               truth?.toFixed(4) ?? '',

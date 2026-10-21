@@ -332,6 +332,8 @@ export const PROVENANCE_IDS = [
   'self-current', 'current-gain', 'charge-eff', 'capacity', 'capacity-cold',
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
+  // B3.1: the comparison rows' method errors (ocvQuality.ts).
+  'cdr-method-error', 'fit-method-error',
 ] as const;
 export type ProvenanceId = typeof PROVENANCE_IDS[number];
 
@@ -499,6 +501,18 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     citation: '6-hour EMA-slope projection: 8.7 mV RMS [5.6-11.4], bias -5.4 mV, n = 10 (DATA_REVIEW / study).',
     n: 10, fixture: `${DATASET} rests.json`, metric: 'ocv.projectionRms', validated: OCV_BOX,
     remedy: 'Wait for the measured 12-hour reading.', date: DATE,
+  },
+  'cdr-method-error': {
+    value: 0.131, unit: 'V (one-sided, reads high)', kind: 'data-fit',
+    citation: 'B3.1: the CDR three-window formula against the C20 12-hour truth on 733a\'s primary rests: +130.3 mV on #78 (raw, the only raw answer), +90.7 / +103.7 mV on #50 / #78 at 25 °C. The worst observed, rounded up to 131 mV (ocvQuality.CDR_METHOD_ERROR_V). Three answers: the cap single-observation keeps the row Rough.',
+    n: 3, fixture: 'backtest/441d644f733a_20260929_20261020', metric: 'ocv.cdrMethodErrorMax', validated: OCV_BOX,
+    remedy: 'Wait for the measured 12-hour reading.', date: '2026-10-21',
+  },
+  'fit-method-error': {
+    value: 'ocvQuality.FIT_METHOD_ERROR_MV', unit: 'mV by hours of data (one-sided, reads high)', kind: 'data-fit',
+    citation: 'B3.1: 1.25 x max(fit - V12 at 25 °C) for the power-law, stretched and single-exponential fits at 65 min, 2, 4, 6, 8, 10 and 11 h of data, on the 10 733a primary rests with a C20 25 °C truth (B2.1\'s fit cells), rounded up; the single exponential\'s small negative errors give a 1-3 mV upper side.',
+    n: 10, fixture: 'backtest/441d644f733a_20260929_20261020', metric: 'ocv.fitMethodErrorMax', validated: OCV_BOX,
+    remedy: 'Wait for the measured 12-hour reading.', date: '2026-10-21',
   },
 };
 

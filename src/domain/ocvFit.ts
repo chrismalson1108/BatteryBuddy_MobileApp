@@ -18,21 +18,52 @@
  * implemented on the day.
  */
 
-import { OCV_TEMPCO_V_PER_C } from './chemistry';
+import { OCV_TEMPCO_V_PER_C, REST } from './chemistry';
+import { frozenRuns, ocvTempValid } from './frozenTemp';
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
 import { CHARGING_VOLTS } from '../device/contract';
 
-/** One logged sample during a rest. `t` is MINUTES since the engine stopped. */
-export interface RestPoint { t: number; volts: number; tempC: number | null }
+/**
+ * One logged sample during a rest. `t` is MINUTES since the engine stopped.
+ *
+ * `amps` (plan B3.1, OCV-3): the logged current, or null/absent when the row
+ * has none (counted as quiet, as restReadings' isLoad does). A row with
+ * |amps| >= REST.currentThresholdA, and every row within REST.minSeconds
+ * after one, is left out of every window and fit (quietPoints).
+ *
+ * `tempValid` (plan B1.6/B3.1): false when tempC is not a measurement (a
+ * frozen run, a stuck flag, a temperature annotation). Absent means "valid
+ * if finite". A row whose temperature is not valid has no 25 °C value
+ * (at25C returns null) and is left out of every 25 °C computation.
+ */
+export interface RestPoint {
+  t: number;
+  volts: number;
+  tempC: number | null;
+  amps?: number | null;
+  tempValid?: boolean;
+}
 
 export interface OcvEstimate {
   id: string;
   label: string;
   /**
-   * The 12-hour OCV this method predicts: normalised to 25 C for every row
-   * except 'cdr-aitken-raw', which is the board's method on the raw terminal.
+   * The 12-hour value this row gives, in the space `space` names: 25 °C for
+   * the fits and 'cdr-aitken-25c' and 'measured-12h-25c'; raw terminal volts
+   * for 'cdr-aitken-raw' (the board's method) and 'measured-12h'.
    */
   volts: number | null;
+  /**
+   * 'raw' (terminal volts) or '25c' (normalised with the point tempco). A raw
+   * row is only ever compared with the raw truth, a 25 °C row with the 25 °C
+   * truth (plan B3.1). Named `space`, not `basis` as the plan sketch has it:
+   * `basis` is already this row's one-line description.
+   */
+  space: 'raw' | '25c';
+  /** 'method' predicts the 12-hour value; 'truth' is the measured 12-hour value the methods are compared with. */
+  role: 'method' | 'truth';
+  /** Why the row has no value when the reason is not simply "too early": 'temperature-invalid', or a truth refusal. */
+  refusal?: string | null;
   basis: string;
   caveat: string;
   /** Rest needed before this method will answer at all, in minutes. */
@@ -65,6 +96,43 @@ export const OCV_TRUTH_QUIET_BEFORE_MIN = 30;
 export const OCV_TRUTH_MIN_ROWS = 3;
 
 /**
+ * 25 °C computations (window averages, the curve fits, the 25 °C truth) leave
+ * out every point whose temperature is not a measurement, and REFUSE
+ * ('temperature-invalid') when more than this fraction of a window's points,
+ * or of a fit's, had to be left out (plan B3.1). Higher is looser.
+ */
+export const OCV_25C_MAX_EXCLUDED_FRACTION = 0.10;
+/** A curve fit needs this many points (at t >= 5 min) after every exclusion. Lower is looser. */
+export const OCV_FIT_MIN_POINTS = 20;
+
+/** Is this point's temperature a measurement (finite, and not marked invalid)? */
+export function tempOk(p: Pick<RestPoint, 'tempC' | 'tempValid'>): boolean {
+  return p.tempValid !== false && p.tempC != null && Number.isFinite(p.tempC);
+}
+
+const isLoadPoint = (p: RestPoint) => p.amps != null && Number.isFinite(p.amps) && Math.abs(p.amps) >= REST.currentThresholdA;
+
+/**
+ * The points a window or a fit may use: not a load (|I| >= 0.5 A), and not
+ * within REST.minSeconds (30 min) after one - a wake-up pulls the terminal
+ * down 70-90 mV and it takes tens of minutes to come back. t is still
+ * measured from the engine stop. Points with no current reading count as
+ * quiet (plan B3.1: "both screens exclude rows with |I| >= 0.5 A, and rows
+ * within REST.minSeconds after one, from fits and windows").
+ */
+export function quietPoints(rest: readonly RestPoint[]): RestPoint[] {
+  const asc = [...rest].sort((a, b) => a.t - b.t);
+  const out: RestPoint[] = [];
+  let lastLoadT: number | null = null;
+  for (const p of asc) {
+    if (isLoadPoint(p)) { lastLoadT = p.t; continue; }
+    if (lastLoadT != null && (p.t - lastLoadT) * 60 < REST.minSeconds) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
  * ⚠️ CORRECT TO 25 C BEFORE FITTING, NOT AFTER. The board cools by 13 C
  * across the first two hours of a rest, so an uncorrected curve is a
  * relaxation with a thermal ramp laid over it, and no relaxation model fits
@@ -79,14 +147,32 @@ export const OCV_TRUTH_MIN_ROWS = 3;
  * pending a two-temperature measurement on one battery. Every method here
  * inherits it, so the corrected-curve rows move together and stay comparable.
  */
-export function at25C(p: RestPoint): number {
-  return p.tempC == null ? p.volts : p.volts - OCV_TEMPCO_V_PER_C * (p.tempC - 25);
+export function at25C(p: Pick<RestPoint, 'volts' | 'tempC' | 'tempValid'>): number | null {
+  // ⚠️ NO 25 °C VALUE WITHOUT A MEASURED TEMPERATURE (plan B1.6 D6, B3.1).
+  // This used to return the raw volts for a null temperature, so a row with
+  // no temperature was averaged into a "25 °C" figure as if it were at 25 °C.
+  if (!tempOk(p)) return null;
+  return p.volts - OCV_TEMPCO_V_PER_C * ((p.tempC as number) - 25);
 }
 
-/** Mean of the corrected samples in [a, b) minutes, or null if none. */
-function window(rest: RestPoint[], a: number, b: number, corrected: boolean): number | null {
-  const vs = rest.filter((p) => p.t >= a && p.t < b).map((p) => (corrected ? at25C(p) : p.volts));
-  return vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : null;
+/** One window over the quiet points in [a, b) minutes. */
+interface WindowResult { volts: number | null; n: number; tempRefused: boolean }
+
+/**
+ * Mean of the quiet points in [a, b) minutes (raw), or of their 25 °C values
+ * (corrected). Corrected: points without a measured temperature are left out,
+ * and the window is refused (tempRefused) when more than
+ * OCV_25C_MAX_EXCLUDED_FRACTION of its points had to be.
+ */
+function window(rest: readonly RestPoint[], a: number, b: number, corrected: boolean): WindowResult {
+  const pts = rest.filter((p) => p.t >= a && p.t < b);
+  if (!corrected) {
+    return { volts: pts.length ? pts.reduce((s, p) => s + p.volts, 0) / pts.length : null, n: pts.length, tempRefused: false };
+  }
+  const vs = pts.map(at25C).filter((v): v is number => v != null);
+  const excluded = pts.length - vs.length;
+  const tempRefused = pts.length > 0 && excluded > OCV_25C_MAX_EXCLUDED_FRACTION * pts.length;
+  return { volts: !tempRefused && vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : null, n: vs.length, tempRefused };
 }
 
 /**
@@ -166,9 +252,14 @@ export function looksLikeRelaxation(v0: number, v1: number, v2: number, fit: num
   return d1 > 0 ? fit >= v2 : fit <= v2;
 }
 
-/** Which of aitken()'s gates turned a window set down, first hit first. */
+/**
+ * Which of aitken()'s gates turned a window set down, first hit first.
+ * 'temperature-invalid' is the 25 °C row's only: more than 10 % of a window's
+ * points had no measured temperature (plan B3.1), so there is no 25 °C window.
+ */
 export type CdrRefusal =
-  | 'missing' | 'flat-curvature' | 'band' | 'first-step' | 'turned' | 'not-slowing' | 'too-far' | 'wrong-side';
+  | 'missing' | 'temperature-invalid' | 'flat-curvature' | 'band' | 'first-step' | 'turned' | 'not-slowing' | 'too-far'
+  | 'wrong-side';
 
 /**
  * Why the CDR row is blank, in the same register as restReadings' REFUSAL_TEXT.
@@ -176,6 +267,7 @@ export type CdrRefusal =
  */
 export const CDR_REFUSAL_TEXT: Record<CdrRefusal, string> = {
   'missing': 'a window had no logged readings',
+  'temperature-invalid': 'more than 10 % of a window\'s readings have no measured temperature, so there is no 25 °C value',
   'flat-curvature': 'the two steps were almost exactly equal, so the formula divides by nearly zero',
   'band': 'the formula gave a voltage no 12 V battery rests at',
   'first-step': 'the first 20 minutes moved less than 4 mV, so there was nothing to fit',
@@ -186,19 +278,43 @@ export const CDR_REFUSAL_TEXT: Record<CdrRefusal, string> = {
 };
 
 /**
- * The raw CDR row's 'first-step' refusal also says this (plan B1.7 item 6).
- * The app refuses a first step under 4 mV, but the board's own settled branch
- * (OcvWindows.h: both steps under the floor, the second no more than
- * OCV_SETTLED_GROWTH_V bigger) publishes V2 for the same windows - so the
- * board can show a 65-minute reading where this row shows a refusal. The
- * 25 °C row's windows are not the board's, so it does not carry the note.
+ * The board's settled branch (OcvWindows.h evaluate(), cross:X-10): both
+ * steps under OCV_MIN_FIRST_STEP_V, the same sign (or one of them zero), and
+ * the second no more than OCV_SETTLED_GROWTH_V bigger than the first (not
+ * accelerating). On such windows the board publishes V2 as a settled reading
+ * instead of refusing. restReadings.boardVerdict uses this same predicate.
+ */
+export function boardSettledBranch(v0: number, v1: number, v2: number): boolean {
+  if (![v0, v1, v2].every(Number.isFinite)) return false;
+  const d1 = v1 - v0;
+  const d2 = v2 - v1;
+  if (!(Math.abs(d1) < OCV_MIN_FIRST_STEP_V && Math.abs(d2) < OCV_MIN_FIRST_STEP_V)) return false;
+  const sameSign = d1 === 0 || d2 === 0 || (d1 > 0) === (d2 > 0);
+  return sameSign && Math.abs(d2) <= Math.abs(d1) + OCV_SETTLED_GROWTH_V;
+}
+
+/**
+ * The raw CDR row's refusal also says this when the board's own settled
+ * branch would have published V2 on the same windows (plan B1.7 item 6, keyed
+ * on the firmware's condition by B3.1): the board can then show a 65-minute
+ * reading where this row shows a refusal. Near-equal sub-floor steps reach
+ * the app as 'flat-curvature' before 'first-step', so the note follows the
+ * windows, not the refusal label. The 25 °C row's windows are not the
+ * board's, so it never carries the note.
  */
 export const CDR_RAW_FIRST_STEP_NOTE = "(the board's own settled branch may still publish V2 here - see the 65-minute row)";
 
-/** The refusal text a CDR row shows: CDR_REFUSAL_TEXT, plus the raw row's first-step note. */
-export function cdrRefusalText(refusal: CdrRefusal, raw: boolean): string {
+/**
+ * The refusal text a CDR row shows: CDR_REFUSAL_TEXT, plus, on the raw row
+ * only, CDR_RAW_FIRST_STEP_NOTE when `windows` meet the board's settled
+ * branch. With no windows there is nothing to judge, and no note.
+ */
+export function cdrRefusalText(refusal: CdrRefusal, raw: boolean, windows?: readonly CdrWindow[] | null): string {
   const base = CDR_REFUSAL_TEXT[refusal];
-  return raw && refusal === 'first-step' ? `${base} ${CDR_RAW_FIRST_STEP_NOTE}` : base;
+  const v = windows?.map((w) => w.volts);
+  const settled = raw && v != null && v.length === 3 && v.every((x) => x != null)
+    && boardSettledBranch(v[0] as number, v[1] as number, v[2] as number);
+  return settled ? `${base} ${CDR_RAW_FIRST_STEP_NOTE}` : base;
 }
 
 /** One CDR window: where it sits, what it averaged, and how many samples. */
@@ -242,13 +358,14 @@ export interface CdrWorkings {
  * actually fired, in the order aitken and looksLikeRelaxation check them.
  */
 export function cdrWorkings(rest: RestPoint[], corrected: boolean): CdrWorkings {
-  const windows: CdrWindow[] = OCV_WINDOWS_MIN.map(([a, b]) => ({
-    fromMin: a, toMin: b,
-    volts: window(rest, a, b, corrected),
-    n: rest.filter((p) => p.t >= a && p.t < b).length,
-  }));
+  const quiet = quietPoints(rest);
+  const ws = OCV_WINDOWS_MIN.map(([a, b]) => ({ a, b, w: window(quiet, a, b, corrected) }));
+  const windows: CdrWindow[] = ws.map(({ a, b, w }) => ({ fromMin: a, toMin: b, volts: w.volts, n: w.n }));
   const refuse = (refusal: CdrRefusal, formulaVolts: number | null = null): CdrWorkings =>
     ({ windows, volts: null, formulaVolts, refusal });
+  // A 25 °C window more than 10 % of whose points have no measured
+  // temperature is no 25 °C window: refused before any formula (plan B3.1).
+  if (corrected && ws.some(({ w }) => w.tempRefused)) return refuse('temperature-invalid');
   const [V0, V1, V2] = windows.map((w) => w.volts);
   if (V0 == null || V1 == null || V2 == null) return refuse('missing');
   const den = V0 - 2 * V1 + V2;
@@ -279,6 +396,9 @@ export function aitken(rest: RestPoint[], corrected: boolean): number | null {
 
 interface Fit { vInf: number; a: number; shape: number; rmsMv: number }
 
+/** Why a fit gave nothing: too few points, or too many without a measured temperature (plan B3.1). */
+export type FitRefusal = 'too-few-points' | 'temperature-invalid';
+
 /**
  * Least squares over EVERY logged sample, for a model of the form
  * `V(t) = vInf + a * basis(t, shape)`.
@@ -294,8 +414,26 @@ interface Fit { vInf: number; a: number; shape: number; rmsMv: number }
  */
 function lsq(rest: RestPoint[], basis: (t: number, s: number) => number,
              grid: number[]): Fit | null {
-  const pts = rest.filter((p) => p.t >= 5).map((p) => ({ t: p.t, v: at25C(p) }));
-  if (pts.length < 20) return null;
+  return lsqDetail(rest, basis, grid).fit;
+}
+
+/** The quiet points at t >= 5 min a fit uses, at 25 °C, or the refusal (plan B3.1). */
+function fitPoints(rest: readonly RestPoint[]): { pts: { t: number; v: number }[]; refusal: FitRefusal | null } {
+  const cand = quietPoints(rest).filter((p) => p.t >= 5);
+  const pts = cand.flatMap((p) => { const v = at25C(p); return v == null ? [] : [{ t: p.t, v }]; });
+  const excluded = cand.length - pts.length;
+  if (cand.length >= OCV_FIT_MIN_POINTS && excluded > OCV_25C_MAX_EXCLUDED_FRACTION * cand.length) return { pts: [], refusal: 'temperature-invalid' };
+  if (pts.length < OCV_FIT_MIN_POINTS) {
+    return { pts: [], refusal: cand.length >= OCV_FIT_MIN_POINTS ? 'temperature-invalid' : 'too-few-points' };
+  }
+  return { pts, refusal: null };
+}
+
+function lsqDetail(rest: RestPoint[], basis: (t: number, s: number) => number,
+                   grid: number[]): { fit: Fit | null; refusal: FitRefusal | null } {
+  const fp = fitPoints(rest);
+  if (fp.refusal) return { fit: null, refusal: fp.refusal };
+  const pts = fp.pts;
   let best: Fit | null = null;
   for (const s of grid) {
     let sx = 0, sy = 0, sxx = 0, sxy = 0;
@@ -313,7 +451,7 @@ function lsq(rest: RestPoint[], basis: (t: number, s: number) => number,
     const rmsMv = Math.sqrt(e / n) * 1000;
     if (!best || rmsMv < best.rmsMv) best = { vInf, a, shape: s, rmsMv };
   }
-  return best;
+  return { fit: best, refusal: best ? null : 'too-few-points' };
 }
 
 const range = (lo: number, hi: number, step: number) => {
@@ -322,46 +460,130 @@ const range = (lo: number, hi: number, step: number) => {
   return out;
 };
 
+/** The three curve models: name, basis function, shape grid. */
+const PL_BASIS = (t: number, n: number) => Math.pow(t, -n);
+const SE_BASIS = (t: number, b: number) => Math.exp(-Math.pow(t, b));
+const EX_BASIS = (t: number, tau: number) => Math.exp(-t / tau);
+const PL_GRID = range(0.05, 1.6, 0.01);
+const SE_GRID = range(0.1, 1.0, 0.01);
+const EX_GRID = range(1, 400, 1);
+
 /**
  * V = vInf + a * t^-n. The closest fit to the first hours, and still high at
  * 12 h on every real rest (the 'power-25c' caveat below).
  */
 export function powerLaw(rest: RestPoint[]): Fit | null {
-  return lsq(rest, (t, n) => Math.pow(t, -n), range(0.05, 1.6, 0.01));
+  return lsq(rest, PL_BASIS, PL_GRID);
 }
 /** V = vInf + a * exp(-(t/tau)^beta), tau pinned at 1 min so beta carries it. */
 export function stretched(rest: RestPoint[]): Fit | null {
-  return lsq(rest, (t, b) => Math.exp(-Math.pow(t, b)), range(0.1, 1.0, 0.01));
+  return lsq(rest, SE_BASIS, SE_GRID);
 }
 /** V = vInf + a * exp(-t/tau). The model the CDR method assumes. */
 export function singleExponential(rest: RestPoint[]): Fit | null {
-  return lsq(rest, (t, tau) => Math.exp(-t / tau), range(1, 400, 1));
+  return lsq(rest, EX_BASIS, EX_GRID);
 }
 
 /*
- * The stale-text fixes of plan B1.7 (OCV-8 items 3-5). Every number is from
- * 733a's 13 primary rests that reached 12 h (2026-10-02 to 10-20), and
- * __tests__/staleOcvText.test.ts recomputes each one with these very fitters
- * on the backtest fixture. They are in-sample regression pins on one car, not
- * accuracy evidence.
+ * The stale-text fixes of plan B1.7 (OCV-8 items 3-5), restated by B3.1.
+ * Every number is from 733a's 13 primary rests that reached 12 h (2026-10-02
+ * to 10-20); __tests__/staleOcvText.test.ts recomputes each one with these
+ * very fitters on the backtest fixture. They are in-sample regression pins on
+ * one car, not accuracy evidence.
  *
  * - The fit errors: points from the engine stop up to 65 min (or 4 h), the
- *   prediction at 720 min minus the shared 12-hour truth (test-support
- *   backtest truth.ts: quiet median within 5 min of stop + 12 h, at 25 °C
- *   where every row's temperature was measured, raw where it was not). The
- *   truth refuses one of the 13 (a load in the 35 minutes before 12 h), so
- *   n = 12.
+ *   prediction at 720 min minus the shared 12-hour truth at 25 °C
+ *   (test-support backtest truth.ts volts25). The truth refuses one of the 13
+ *   (a load in the 35 minutes before 12 h), and since B3.1 a fit is refused
+ *   on the 2 rests whose readings have no measured temperature (at25C no
+ *   longer passes raw volts off as 25 °C), so n = 10.
  *   Power law: +76..+205 mV from 65 min, +60..+170 mV from 4 h. Stretched
- *   exponential: +77..+206 mV from 65 min.
- * - The slope at 12 h: least squares over the quiet rows from 11.5 to 12.5 h,
- *   raw, on the 12 rests with no load in that hour: -5.2 to -16.8 mV/h.
- *   (The study's 1.9-9.7 mV/h is the average fall from 12 h to the next
- *   start, not the slope at 12 h.) The mean-after-12-h value reads 10-91 mV
- *   below the 12-hour voltage, more on longer parks (study 2026-10-20 2).
+ *   exponential: +77..+206 mV from 65 min. (Unchanged from the 12-rest
+ *   figures: the two refused rests were never the extremes.)
+ * - The slope AT 12 h: least squares over the quiet rows from 11.5 to 12.5 h,
+ *   raw, on the 12 rests with no load in that hour: -5.2 to -16.8 mV/h. (The
+ *   study's 1.9-9.7 mV/h is the average fall from 12 h to the next start,
+ *   not the slope at 12 h.)
+ * - The fall from 12 h to 24 h: 14, 45 and 71 mV on the 3 primary rests that
+ *   reach 24 h (dataset rests.json horizons 12h.v - 24h.v, raw).
+ * - The old truth row (the mean of every reading from 12 h on, at 25 °C) read
+ *   9.5-91 mV below the 12-hour voltage, more on longer parks (B2.1).
  */
-export const POWER_LAW_CAVEAT = 'Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (12 rests, one car). Its infinite-time value is not meaningful - a power law never settles.';
+export const POWER_LAW_CAVEAT = 'Fits the first hours closely, but fitted to the first 65 minutes it read 76-205 mV above the 12-hour value and fitted to 4 h 60-170 mV (10 rests, one car). Its infinite-time value is not meaningful - a power law never settles.';
 export const STRETCHED_HIGH_TEXT = 'Reads high at 12 h like the power law (77-206 mV from 65 minutes).';
-export const MEASURED_12H_BASIS = 'The voltage 12 h after the engine stopped; it is still falling 5-17 mV/h then. Shown here as the mean of every reading from 12 h on, at 25 °C, so after a longer park it reads lower.';
+/**
+ * The basis of both truth rows ('measured-12h' raw and 'measured-12h-25c'),
+ * plan B3.1 OCV-3 with the corrected slope (B1.7 review item e: 5-17 mV/h is
+ * the slope AT 12 h; 2-10 was the average fall after it).
+ */
+export const MEASURED_12H_BASIS = 'The quiet terminal voltage 12 h after the engine stopped (median of the readings within 5 minutes). Not the settled OCV: on this car it was still falling 5-17 mV/h at 12 h and fell another 14-71 mV by 24 h (3 rests).';
+/**
+ * What the truth rows are (B1.7 review item c). Not "the ground truth every
+ * method is trying to predict": it is the CDR's 12-hour target, a reading
+ * that keeps falling, so it is the yardstick for this panel, not the settled
+ * OCV.
+ */
+export const MEASURED_12H_CAVEAT = 'The yardstick the rows above are compared with: what the battery read 12 h after the engine stopped, the CDR\'s own target. Refused when anything drew current in the 35 minutes before it, or fewer than 3 quiet readings fall within 5 minutes of it. Only available after 12 h 5 min of parking.';
+export const MEASURED_12H_25C_CAVEAT = `${MEASURED_12H_CAVEAT} At 25 °C only when every reading used has a measured temperature; otherwise only the raw row is shown.`;
+
+/** Why a fit row has no value, in a sentence. */
+const FIT_REFUSED_TEXT = 'Not computed: more than 10 % of its readings have no measured temperature, so there is no 25 °C curve to fit. ';
+
+/** Why the 12-hour truth was refused (the shared C20 rules, plus the 25 °C row's temperature rule). */
+export type Measured12hRefusal = 'too-early' | 'rest-ends-in-window' | 'load-near-12h' | 'too-few-rows' | 'temperature-invalid';
+
+export interface Measured12h {
+  /** The median of the quiet readings within OCV_TRUTH_HALF_WINDOW_MIN of 12 h (raw or 25 °C); null on refusal. */
+  volts: number | null;
+  /** Readings the median used. */
+  n: number;
+  refusal: Measured12hRefusal | null;
+}
+
+/**
+ * The measured 12-hour value: THE one 12-hour truth, shared with the backtest
+ * harness (test-support/backtest/truth.ts v12Truth, amendment C20).
+ *
+ * T = OCV_TARGET_MINUTES after the engine stop (t = 0). The value is the
+ * median of the quiet readings (|I| < 0.5 A or no current reading, and below
+ * CHARGING_VOLTS) with t in [T - 5, T + 5] min. Refused when:
+ *  - the rest does not reach T + 5 min ('rest-ends-in-window' - still being
+ *    collected, or the engine or a hole ended it inside the window; before
+ *    T - 5 it is 'too-early');
+ *  - any load (|I| >= 0.5 A) or engine row lies in
+ *    [T - OCV_TRUTH_QUIET_BEFORE_MIN - 5, T + 5] min ('load-near-12h': the
+ *    terminal is still recovering from it);
+ *  - fewer than OCV_TRUTH_MIN_ROWS quiet readings are in the window.
+ * `corrected` gives the median of at25C over the same readings, and refuses
+ * ('temperature-invalid') unless EVERY reading used has a measured
+ * temperature.
+ *
+ * ⚠️ NOT THE SETTLED OCV. The voltage is still falling 5-17 mV/h at 12 h on
+ * this car (MEASURED_12H_BASIS). It is the CDR's 12-hour target and the
+ * yardstick every method on the panel is compared with.
+ */
+export function measured12h(rest: readonly RestPoint[], corrected: boolean): Measured12h {
+  const no = (refusal: Measured12hRefusal): Measured12h => ({ volts: null, n: 0, refusal });
+  const T = OCV_TARGET_MINUTES;
+  const half = OCV_TRUTH_HALF_WINDOW_MIN;
+  const lastT = rest.length ? Math.max(...rest.map((p) => p.t)) : -Infinity;
+  if (lastT < T - half) return no('too-early');
+  if (lastT < T + half) return no('rest-ends-in-window');
+  const span = rest.filter((p) => p.t >= T - OCV_TRUTH_QUIET_BEFORE_MIN - half && p.t <= T + half);
+  if (span.some((p) => isLoadPoint(p) || p.volts >= CHARGING_VOLTS)) return no('load-near-12h');
+  const used = span.filter((p) => p.t >= T - half);
+  if (used.length < OCV_TRUTH_MIN_ROWS) return no('too-few-rows');
+  if (!corrected) return { volts: median(used.map((p) => p.volts)), n: used.length, refusal: null };
+  const v25 = used.map(at25C);
+  if (v25.some((v) => v == null)) return no('temperature-invalid');
+  return { volts: median(v25 as number[]), n: used.length, refusal: null };
+}
+
+function median(xs: readonly number[]): number {
+  const s = [...xs].sort((a, b) => a - b);
+  const n = s.length;
+  return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
+}
 
 const predict = (f: Fit | null, basis: (t: number, s: number) => number, t: number) =>
   f ? f.vInf + f.a * basis(t, f.shape) : null;
@@ -369,34 +591,44 @@ const predict = (f: Fit | null, basis: (t: number, s: number) => number, t: numb
 /**
  * Every OCV estimate this app can make from one rest, side by side.
  *
- * ⚠️ THEY ARE ALL THE 12-HOUR OCV. Five rows are at 25 °C; the CDR-as-specified
- * row and its truth are raw. So the five are directly comparable, and the raw
- * row is to be scored against the raw 12-hour voltage (test-support backtest
- * truth.ts `volts`, not `volts25`). A method that reported an asymptote at
- * t=infinity instead would not be: a power law never settles, so its infinite-time value
- * is an extrapolation far beyond any data and drifts as more arrives (12.204 V
- * at 45 min of rest, 12.188 V at 136 min on the same curve). 12 hours is the
- * question the CDR actually poses and the one the data can answer.
+ * ⚠️ THEY ARE ALL THE 12-HOUR VALUE, IN TWO SPACES. The fits and the 25 °C CDR
+ * row predict the 12-hour value at 25 °C; the CDR-as-specified row predicts
+ * it on the raw terminal voltage. Each has a truth row in its own space
+ * ('measured-12h' raw, 'measured-12h-25c'), and a method is only ever
+ * compared with the truth in its own space (`space`). A method that reported
+ * an asymptote at t=infinity instead would not be comparable: a power law
+ * never settles, so its infinite-time value is an extrapolation far beyond
+ * any data and drifts as more arrives (12.204 V at 45 min of rest, 12.188 V
+ * at 136 min on the same curve). 12 hours is the question the CDR actually
+ * poses and the one the data can answer.
+ *
+ * Points that are loads, or within 30 minutes after one, are left out of
+ * every window and fit (quietPoints); points whose temperature is not a
+ * measurement are left out of every 25 °C computation, which refuses when
+ * more than 10 % of its points had to be.
  */
 export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
   const T = OCV_TARGET_MINUTES;
-  const restedFor = rest.length ? Math.max(...rest.map((p) => p.t)) : 0;
-  const pw = powerLaw(rest);
-  const st = stretched(rest);
-  const ex = singleExponential(rest);
+  const pw = lsqDetail(rest, PL_BASIS, PL_GRID);
+  const st = lsqDetail(rest, SE_BASIS, SE_GRID);
+  const ex = lsqDetail(rest, EX_BASIS, EX_GRID);
   const cdrRaw = cdrWorkings(rest, false);
   const cdr25 = cdrWorkings(rest, true);
-
-  const settled = restedFor >= T
-    ? (() => { const late = rest.filter((p) => p.t >= T); return late.length
-        ? late.reduce((s, p) => s + at25C(p), 0) / late.length : null; })()
-    : null;
+  const m12 = measured12h(rest, false);
+  const m12c = measured12h(rest, true);
+  const fitRow = (f: { fit: Fit | null; refusal: FitRefusal | null }) => ({
+    refusal: f.refusal === 'temperature-invalid' ? 'temperature-invalid' : null,
+    pre: f.refusal === 'temperature-invalid' ? FIT_REFUSED_TEXT : '',
+  });
+  const truthRefusal = (m: Measured12h) => (m.refusal === 'too-early' ? null : m.refusal);
 
   return [
     {
       id: 'cdr-aitken-raw',
       label: 'CDR three windows, as specified',
       volts: cdrRaw.volts,
+      space: 'raw',
+      role: 'method',
       cdr: cdrRaw,
       basis: 'V0·V2 − V1² over V0 − 2V1 + V2, on the raw terminal voltage. The method in the CDR, and what the board reports.',
       caveat: 'Assumes the relaxation is a single exponential, which it is not — it reads high, and the curve can fall through it within the hour.',
@@ -406,6 +638,8 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
       id: 'cdr-aitken-25c',
       label: 'CDR three windows, at 25 °C',
       volts: cdr25.volts,
+      space: '25c',
+      role: 'method',
       cdr: cdr25,
       basis: 'The same formula, with every sample normalised to 25 °C before the windows are averaged.',
       caveat: 'Removes the thermal ramp but keeps the single-exponential assumption, so it still reads high.',
@@ -414,39 +648,73 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
     {
       id: 'power-25c',
       label: 'Power law, every sample',
-      volts: predict(pw, (t, n) => Math.pow(t, -n), T),
+      volts: predict(pw.fit, PL_BASIS, T),
+      space: '25c',
+      role: 'method',
+      refusal: fitRow(pw).refusal,
       basis: 'V = V∞ + A·t⁻ⁿ fitted by least squares to all logged rest samples at 25 °C, evaluated at 12 hours.',
-      caveat: POWER_LAW_CAVEAT,
+      caveat: `${fitRow(pw).pre}${POWER_LAW_CAVEAT}`,
       needsMinutes: 20,
-      fitRmsMv: pw?.rmsMv ?? null,
+      fitRmsMv: pw.fit?.rmsMv ?? null,
     },
     {
       id: 'stretched-25c',
       label: 'Stretched exponential, every sample',
-      volts: predict(st, (t, b) => Math.exp(-Math.pow(t, b)), T),
+      volts: predict(st.fit, SE_BASIS, T),
+      space: '25c',
+      role: 'method',
+      refusal: fitRow(st).refusal,
       basis: 'V = V∞ + A·exp(−t^β) at 25 °C. The usual model for a process with a spread of time constants.',
-      caveat: `Fits nearly as well as the power law and does settle, so its asymptote is meaningful where the power law’s is not. ${STRETCHED_HIGH_TEXT}`,
+      caveat: `${fitRow(st).pre}Fits nearly as well as the power law and does settle, so its asymptote is meaningful where the power law’s is not. ${STRETCHED_HIGH_TEXT}`,
       needsMinutes: 20,
-      fitRmsMv: st?.rmsMv ?? null,
+      fitRmsMv: st.fit?.rmsMv ?? null,
     },
     {
       id: 'exp-25c',
       label: 'Single exponential, every sample',
-      volts: predict(ex, (t, tau) => Math.exp(-t / tau), T),
+      volts: predict(ex.fit, EX_BASIS, T),
+      space: '25c',
+      role: 'method',
+      refusal: fitRow(ex).refusal,
       basis: 'V = V∞ + A·exp(−t/τ) at 25 °C — the model the CDR formula assumes, fitted properly instead of from three points.',
-      caveat: 'Shown to make the model error visible: its residual is several times the others on the same data. If this one fits best, the assumption was fine after all.',
+      caveat: `${fitRow(ex).pre}Shown to make the model error visible: its residual is several times the others on the same data. If this one fits best, the assumption was fine after all.`,
       needsMinutes: 20,
-      fitRmsMv: ex?.rmsMv ?? null,
+      fitRmsMv: ex.fit?.rmsMv ?? null,
     },
     {
       id: 'measured-12h',
-      label: 'Measured after 12 hours',
-      volts: settled,
+      label: 'Measured 12 h after the engine stopped (raw)',
+      volts: m12.volts,
+      space: 'raw',
+      role: 'truth',
+      refusal: truthRefusal(m12),
       basis: MEASURED_12H_BASIS,
-      caveat: 'The ground truth every method above is trying to predict. Only available after a long park, which is exactly why they exist.',
-      needsMinutes: T,
+      caveat: MEASURED_12H_CAVEAT,
+      needsMinutes: T + OCV_TRUTH_HALF_WINDOW_MIN,
+    },
+    {
+      id: 'measured-12h-25c',
+      label: 'Measured 12 h after the engine stopped, at 25 °C',
+      volts: m12c.volts,
+      space: '25c',
+      role: 'truth',
+      refusal: truthRefusal(m12c),
+      basis: MEASURED_12H_BASIS,
+      caveat: MEASURED_12H_25C_CAVEAT,
+      needsMinutes: T + OCV_TRUTH_HALF_WINDOW_MIN,
     },
   ];
+}
+
+/**
+ * The truth row a method is compared with: the 'truth' row in the method's
+ * own space ('measured-12h' for a raw method, 'measured-12h-25c' for a 25 °C
+ * one), or null. ⚠️ THE ONLY WAY A SCORE MAY PAIR A METHOD WITH A TRUTH (plan
+ * B3.1): no raw method is ever scored against a 25 °C truth, or the reverse.
+ */
+export function truthFor(estimates: readonly OcvEstimate[], e: Pick<OcvEstimate, 'space' | 'role'>): OcvEstimate | null {
+  if (e.role === 'truth') return null;
+  return estimates.find((x) => x.role === 'truth' && x.space === e.space) ?? null;
 }
 
 /**
@@ -477,9 +745,53 @@ function plausible(s: { volts: number }): boolean {
  * Returns [] when the engine has run since, or when nothing is logged.
  * Frames below MIN_PLAUSIBLE_VOLTS are left out (see plausible).
  */
+/** A logged sample as the rest finders take it (DB.SampleRow satisfies it). */
+export interface RestSample { epoch_s: number; volts: number; temp_c: number | null; amps?: number | null }
+
+/**
+ * Logged rows to RestPoints, t in minutes since `t0S` (the engine stop),
+ * dead-converter frames left out, the current carried so loads and their
+ * recovery can be excluded (quietPoints). ⚠️ THE ONE CONVERSION BOTH SCREENS
+ * USE (plan B3.1): the vehicle screen through currentRest, the rest screen
+ * directly on its rest's rows from rest.startS, so one rest gives identical
+ * estimates on both.
+ *
+ * ⚠️ AND EACH POINT'S TEMPERATURE IS JUDGED (B1.7 review item d). The
+ * screens hand over samples.temp_c as stored, a frozen sensor's 19.625 °C
+ * included. `tempValid` is ocvTempValid over the frozen runs of `judgeRows`
+ * (default: the rows given): a point inside a frozen run, engine or parked
+ * rule, has no 25 °C value. `tempInvalidAt` adds the caller's own verdict
+ * (annotations, the board's stuck flag).
+ */
+export function restPointsFrom(
+  rows: readonly RestSample[], t0S: number,
+  opts: {
+    judgeRows?: readonly RestSample[];
+    /** frozenRuns(judgeRows), when the caller converts many rests from one series. */
+    runs?: ReturnType<typeof frozenRuns>;
+    tempInvalidAt?: (epochS: number, tempC: number | null) => boolean;
+  } = {},
+): RestPoint[] {
+  const runs = opts.runs ?? frozenRuns((opts.judgeRows ?? rows).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
+  return rows.filter(plausible).map((s) => {
+    let valid = ocvTempValid({ tempC: s.temp_c, atS: s.epoch_s, runs }).valid;
+    if (valid && opts.tempInvalidAt) {
+      try { valid = !opts.tempInvalidAt(s.epoch_s, s.temp_c); } catch { valid = false; }
+    }
+    return {
+      t: (s.epoch_s - t0S) / 60,
+      volts: s.volts,
+      tempC: s.temp_c,
+      tempValid: valid,
+      ...(s.amps !== undefined ? { amps: s.amps } : {}),
+    };
+  });
+}
+
 export function currentRest(
-  samples: { epoch_s: number; volts: number; temp_c: number | null }[],
+  samples: RestSample[],
   chargingVolts = CHARGING_VOLTS,
+  tempInvalidAt?: (epochS: number, tempC: number | null) => boolean,
 ): RestPoint[] {
   if (!samples.length) return [];
   const asc = [...samples].sort((a, b) => a.epoch_s - b.epoch_s);
@@ -490,12 +802,8 @@ export function currentRest(
   }
   const window = asc.slice(startIdx);
   if (!window.length) return [];
-  const t0 = window[0].epoch_s;
-  return window.filter(plausible).map((s) => ({
-    t: (s.epoch_s - t0) / 60,
-    volts: s.volts,
-    tempC: s.temp_c,
-  }));
+  // Frozen runs are judged on the whole series handed in: a freeze that began before the stop still counts.
+  return restPointsFrom(window, window[0].epoch_s, { judgeRows: asc, tempInvalidAt });
 }
 
 /**
@@ -512,18 +820,19 @@ export function currentRest(
  * answer and the row is noise.
  */
 export function allRests(
-  samples: { epoch_s: number; volts: number; temp_c: number | null }[],
+  samples: RestSample[],
   minMinutes = 20,
   chargingVolts = CHARGING_VOLTS,
 ): { startedAt: number; points: RestPoint[] }[] {
   const asc = [...samples].sort((a, b) => a.epoch_s - b.epoch_s);
+  const runs = frozenRuns(asc.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
   const out: { startedAt: number; points: RestPoint[] }[] = [];
   let cur: typeof asc = [];
   const flush = () => {
     if (cur.length) {
       const t0 = cur[0].epoch_s;
       // Dead-converter frames are gaps (see plausible); t0 still counts them.
-      const pts = cur.filter(plausible).map((s) => ({ t: (s.epoch_s - t0) / 60, volts: s.volts, tempC: s.temp_c }));
+      const pts = restPointsFrom(cur, t0, { runs });
       if (pts.length && pts[pts.length - 1].t >= minMinutes) out.push({ startedAt: t0, points: pts });
     }
     cur = [];

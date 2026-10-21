@@ -19,7 +19,11 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 
-import { aitken, cdrWorkings, CDR_REFUSAL_TEXT, ocvEstimates, type RestPoint } from '../src/domain/ocvFit';
+import {
+  aitken, boardSettledBranch, cdrRefusalText, cdrWorkings, CDR_RAW_FIRST_STEP_NOTE, CDR_REFUSAL_TEXT, ocvEstimates,
+  type RestPoint,
+} from '../src/domain/ocvFit';
+import { boardVerdict } from '../src/domain/restReadings';
 import { ocvMethods } from '../src/domain/methods';
 import { MethodComparison } from '../src/ui/MethodComparison';
 
@@ -72,10 +76,75 @@ describe('cdrWorkings names the rule that refused, and agrees with aitken', () =
 
   it('the refused number reaches no MethodResult.value', () => {
     const ms = ocvMethods(windows(12.30, 12.25, 12.27));
-    for (const id of ['cdr-aitken-raw', 'cdr-aitken-25c']) {
-      const m = ms.find((x) => x.id === id)!;
-      expect(m.value).toBeNull();
-      expect(m.cdr!.formulaVolts).not.toBeNull();
+    const raw = ms.find((x) => x.id === 'cdr-aitken-raw')!;
+    expect(raw.value).toBeNull();
+    expect(raw.cdr!.formulaVolts).not.toBeNull();
+    // B3.1 (D6, B1.7 review item d): these windows have no measured temperature, so there is no 25 °C
+    // window at all - refused 'temperature-invalid' with no number, never the raw volts called 25 °C.
+    const c25 = ms.find((x) => x.id === 'cdr-aitken-25c')!;
+    expect(c25.value).toBeNull();
+    expect(c25.cdr!.refusal).toBe('temperature-invalid');
+    expect(c25.cdr!.formulaVolts).toBeNull();
+    // With measured temperatures the 25 °C row keeps its formula number on refusal.
+    const warm = ocvMethods(windows(12.30, 12.25, 12.27).map((p) => ({ ...p, tempC: 20 }))).find((x) => x.id === 'cdr-aitken-25c')!;
+    expect(warm.value).toBeNull();
+    expect(warm.cdr!.formulaVolts).not.toBeNull();
+  });
+
+  it('B3.1: a 25 °C window more than 10 % of whose readings have no measured temperature is refused', () => {
+    // 15 readings at 35 °C; one null in a window of 5 is 20 % > 10 %: refused, no number.
+    const base = windows(12.3151, 12.2712, 12.2550).map((p) => ({ ...p, tempC: 35 as number | null }));
+    expect(cdrWorkings(base, true).refusal).toBeNull();
+    const oneNull = base.map((p, i) => (i === 7 ? { ...p, tempC: null } : p));
+    expect(cdrWorkings(oneNull, true)).toMatchObject({ refusal: 'temperature-invalid', volts: null, formulaVolts: null });
+    // A reading marked not valid (a frozen run) counts the same as a missing one.
+    const frozen = base.map((p, i) => (i === 7 ? { ...p, tempValid: false } : p));
+    expect(cdrWorkings(frozen, true).refusal).toBe('temperature-invalid');
+    // The raw row never looks at the temperature.
+    expect(cdrWorkings(oneNull, false).refusal).toBeNull();
+    // 1 of 11 (9.1 %) is under the bar: answered, from the 10 valid readings only.
+    const wide = [...base, ...[7, 8, 9, 11, 12, 13].map((t) => ({ t, volts: 12.3151, tempC: 35 as number | null }))];
+    const w1 = wide.map((p) => (p.t === 6 ? { ...p, tempC: null } : p));
+    const r = cdrWorkings(w1, true);
+    expect(r.windows[0].n).toBe(10);
+    expect(r.refusal).toBeNull();
+  });
+
+  it('B3.1: loads and the 30 minutes after one are left out of every window (t still from the engine stop)', () => {
+    const rest = windows(12.3151, 12.2712, 12.2550).map((p) => ({ ...p, amps: -0.05 }));
+    expect(cdrWorkings(rest, false).refusal).toBeNull();
+    // A 1 A load at 3 min empties the first window (5-25 min is all within 30 min of it): missing.
+    const shut = [{ t: 3, volts: 12.2, tempC: null, amps: -1.0 }, ...rest];
+    expect(cdrWorkings(shut, false)).toMatchObject({ refusal: 'missing' });
+    expect(cdrWorkings(shut, false).windows[0].n).toBe(0);
+    // No current reading counts as quiet, as restReadings' isLoad does.
+    const noAmps = [{ t: 3, volts: 12.2, tempC: null, amps: null }, ...rest];
+    expect(cdrWorkings(noAmps, false).refusal).toBeNull();
+  });
+
+  it('B1.7 review item a: the raw row\'s settled-branch note follows the board\'s settled condition, not the refusal label', () => {
+    // Near-equal sub-floor steps (-1.0 / -1.0 mV): the app's second difference vanishes ('flat-curvature'),
+    // and the board's settled branch publishes V2 - so the note belongs here although the label is not 'first-step'.
+    const flat = cdrWorkings(windows(12.300, 12.299, 12.298), false);
+    expect(flat.refusal).toBe('flat-curvature');
+    expect(boardVerdict(12.300, 12.299, 12.298).kind).toBe('settled');
+    expect(boardSettledBranch(12.300, 12.299, 12.298)).toBe(true);
+    expect(cdrRefusalText(flat.refusal!, true, flat.windows)).toBe(`${CDR_REFUSAL_TEXT['flat-curvature']} ${CDR_RAW_FIRST_STEP_NOTE}`);
+    // A first-step refusal whose steps accelerate (2026-09-26: -1.6 then -2.6 mV) is one the board refuses too: no note.
+    const acc = cdrWorkings(windows(12.1797, 12.1781, 12.1755), false);
+    expect(acc.refusal).toBe('first-step');
+    expect(boardVerdict(12.1797, 12.1781, 12.1755)).toEqual({ kind: 'refused', why: 'speeding-up' });
+    expect(cdrRefusalText(acc.refusal!, true, acc.windows)).toBe(CDR_REFUSAL_TEXT['first-step']);
+    // The 25 °C row never carries it, and neither does a call with no windows to judge.
+    expect(cdrRefusalText(flat.refusal!, false, flat.windows)).toBe(CDR_REFUSAL_TEXT['flat-curvature']);
+    expect(cdrRefusalText('first-step', true)).toBe(CDR_REFUSAL_TEXT['first-step']);
+    // The predicate is boardVerdict's settled branch on a sweep of sub-floor steps.
+    for (const d1 of [-3.9, -2, -1, -0.4, 0, 0.4, 1, 2, 3.9]) {
+      for (const d2 of [-3.9, -2.6, -1, -0.6, 0, 0.6, 1, 2.6, 3.9]) {
+        const v1 = 12.3 + d1 / 1000;
+        const v2 = v1 + d2 / 1000;
+        expect([d1, d2, boardSettledBranch(12.3, v1, v2)]).toEqual([d1, d2, boardVerdict(12.3, v1, v2).kind === 'settled']);
+      }
     }
   });
 
@@ -136,8 +205,9 @@ describe('the comparison card', () => {
     expect(text).toContain('12.2700 V');
     expect(text).toContain(`= ${f} V, not accepted`);
     expect(text).toContain(`Refused because ${CDR_REFUSAL_TEXT.turned}`);
-    // The 25 C row (no temperatures, so the same windows) shows it too, with its reason.
-    expect(text).toMatch(new RegExp(`CDR three windows, at 25 °C\\s+${f.replace('.', '\\.')} V\\s+not accepted\\s+Not accepted: ${CDR_REFUSAL_TEXT.turned}`));
+    // B3.1: the 25 °C row has no measured temperature here, so it has no number (never the raw volts called
+    // 25 °C): a dash. Its reason is in its workings when tapped.
+    expect(text).toMatch(/CDR three windows, at 25 °C\s+—/);
   });
 
   it('a 25 C row refused while its number exists is never a dash', () => {

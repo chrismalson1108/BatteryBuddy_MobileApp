@@ -16,10 +16,13 @@
  * Every rule here has a control that fails when the rule is removed.
  */
 import {
-  boardVerdict, buildRests, latestBest, latestSettledBest, logWindows, noReadingReason, ocvExtrapolate, parkedPeriods,
-  preCrankRestReading, PRE_CRANK_MAX_GAP_S,
-  restSummaryLine, TRUE_REST_S, WINDOWS_END_S, type BoardOcv, type BoardRead, type Rest, type RestLogRow, type StoredOcv,
+  AT_12H_MAX_LATE_S, PHONE_SOC_METHOD, boardVerdict, buildRests, directLabel, isPhoneSocMethod, latestBest, latestSettledBest,
+  logWindows, noReadingReason, ocvExtrapolate, parkedPeriods, preCrankRestReading, PRE_CRANK_MAX_GAP_S,
+  restSummaryLine, settledFully, TRUE_REST_S, unsettledHint, WINDOWS_END_S, type BoardOcv, type BoardRead, type Rest,
+  type RestLogRow, type StoredOcv,
 } from '../src/domain/restReadings';
+import { loadFixture } from '../test-support/backtest/load';
+import { boardOcvOf, boardReadsOf, harnessRows, storedOcvOf } from '../test-support/backtest/rests';
 import { OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN } from '../src/domain/ocvFit';
 import { SETTLED_REST_S } from '../src/domain/chemistry';
 import F from './fixtures/rests_2026-10-02.json';
@@ -401,5 +404,102 @@ describe('preCrankRestReading: the settled reading of the rest a crank ended', (
     const t = log[log.length - 1].epoch_s + 60;
     expect(all.find((x) => x.startS < t)!.endedByEngine).toBe(true);
     expect(preCrankRestReading(all, t)).toBeNull();
+  });
+});
+
+/* ------------------------------------------------------------ plan B3.1 */
+
+describe('B3.1: the stop gap, the 12-hour grading order, OCV-10 and the qualifier', () => {
+  const t0 = 1_800_000_000;
+  const row = (s: number, v: number, a = 0): RestLogRow => ({ epoch_s: t0 + s, volts: v, amps: a, temp_c: 25 + (Math.floor(s / 600) % 2) * 0.0625 });
+
+  test('parkedPeriods gives the stop gap: the seconds from the last row at 13.2 V or more to the first rest row', () => {
+    const log = [row(0, 14.1), row(10, 14.1), row(20, 12.9), row(80, 12.8), row(140, 14.0),
+      row(200, 12.7), row(260, 12.7), row(260 + 25 * 60, 12.7), row(260 + 26 * 60, 12.7)];
+    expect(parkedPeriods(log).map((p) => p.stopGapS)).toEqual([10, 60, null]);
+    // And the Rest carries it.
+    const rests = buildRests({ log: [row(0, 14.1), ...Array.from({ length: 80 }, (_, i) => row(25 + i * 60, 12.6))], board: [], stored: [] });
+    expect(rests[0].stopGapS).toBe(25);
+  });
+
+  test('the first 65-minute reading is graded against the log at 12 h after the stop first, not the board\'s late 12-hour reading', () => {
+    // Engine off, quiet for 20 h; a board 65-minute reading, and the board's own "12-hour" reading at 19.4 h.
+    const log: RestLogRow[] = [row(0, 14.1)];
+    for (let s = 10; s <= 20 * 3600; s += 60) log.push(row(s, 12.60 - 0.002 * (s / 3600)));
+    const board: BoardOcv[] = [
+      { epoch_s: t0 + 10 + 3900, method: 1, volts: 12.70, temp_c: 25, rested_s: 3900, v0: 12.80, v1: 12.74, v2: 12.72, extrapolated: 12.70 },
+      { epoch_s: t0 + 10 + 19.4 * 3600, method: 2, volts: 12.561, temp_c: 25, rested_s: 43200, v0: null, v1: null, v2: null, extrapolated: null },
+    ];
+    const [r] = buildRests({ log, board, stored: [] });
+    expect(r.direct.map((d) => d.kind)).toEqual(['at-12h', 'board-12h', 'latest']);
+    expect(r.check!.against.kind).toBe('at-12h');
+    expect(r.check!.against.parkedS! - 43200).toBeLessThanOrEqual(AT_12H_MAX_LATE_S);
+    // Without the log's 12-hour reading (a wake 20 min before 12 h keeps the quiet under 30 min until past
+    // 12 h 5 min), the board's 12-hour reading is used, labelled with its true time since the stop.
+    const woke = log.map((x) => (x.epoch_s === t0 + 10 + 11 * 3600 + 40 * 60 ? { ...x, amps: -0.8 } : x));
+    const [r2] = buildRests({ log: woke, board, stored: [] });
+    expect(r2.check!.against.kind).toBe('board-12h');
+    expect(directLabel(r2.check!.against)).toBe('Measured by the board 19 h after the engine stopped');
+  });
+
+  test('OCV-10: a row a phone method wrote is the phone\'s, even at the board\'s rest lengths and second', () => {
+    expect(PHONE_SOC_METHOD).toBe('phone-live-v2');
+    expect(isPhoneSocMethod('phone-live-v2')).toBe(true);
+    expect(isPhoneSocMethod('bci-v1')).toBe(false);
+    expect(isPhoneSocMethod(null)).toBe(false);
+    const stored: StoredOcv[] = [{ epoch_s: t0 + 3900, volts: 12.70, temp_c: 25, rested_s: 3900, soc_method: 'phone-live-v2' }];
+    const [r] = buildRests({ log: [], board: [], stored });
+    expect(r.readings65).toHaveLength(0);
+    expect(r.direct.map((d) => d.kind)).toEqual(['phone']);
+  });
+
+  test('OCV-10: a board-shaped row with no board twin is the board\'s only when no phone read the board around it', () => {
+    const stored: StoredOcv[] = [{ epoch_s: t0 + 43200, volts: 12.60, temp_c: 25, rested_s: 43200, soc_method: 'bci-v1' }];
+    // No reads at all: a phone that never recorded estimator_state - the board's 12-hour reading.
+    const [a] = buildRests({ log: [], board: [], stored });
+    expect(a.direct.map((d) => d.kind)).toEqual(['board-12h']);
+    // A phone read the board an hour later and it held no such reading: the row is the phone's own.
+    const reads: BoardRead[] = [{ reboots: 3, ocv_epoch: t0 + 100, first_read: t0 + 43200 + 3600, last_read: t0 + 43200 + 3700 }];
+    const [b] = buildRests({ log: [], board: [], stored, reads });
+    expect(b.direct.map((d) => d.kind)).toEqual(['phone']);
+  });
+
+  test('OCV-10 on real data: every stored row of rests_2026-10-02.json, and all 12 of 733a\'s in the backtest fixture, stay board rows', () => {
+    for (const b of [LUKE, FALCON]) {
+      const rests = build(b);
+      expect(rests.flatMap((x) => x.direct.filter((d) => d.kind === 'phone'))).toEqual([]);
+    }
+    const fx = loadFixture('441d644f733a_20260929_20261020');
+    const stored = storedOcvOf(fx.ocvReadings);
+    expect(stored).toHaveLength(12);
+    const rests = buildRests({ log: harnessRows(fx), board: boardOcvOf(fx.estimator), stored, reads: boardReadsOf(fx.estimator) });
+    const phoneAt = new Set(rests.flatMap((x) => x.direct.filter((d) => d.kind === 'phone').map((d) => d.atS)));
+    expect(stored.filter((s) => phoneAt.has(s.epoch_s))).toEqual([]);
+  });
+
+  test('the qualifier is attached only with the chemistry, never changes which reading counts, and settledFully needs Good', () => {
+    const plain = build(LUKE);
+    const q = buildRests({ log: rowsOf(LUKE.log), board: LUKE.board, stored: LUKE.stored, reads: LUKE.reads, quality: { chemistry: 0, voltsCalibrated: false } });
+    expect(q.map((r) => [r.id, r.best?.volts ?? null, r.best?.kind ?? null, r.best?.atS ?? null]))
+      .toEqual(plain.map((r) => [r.id, r.best?.volts ?? null, r.best?.kind ?? null, r.best?.atS ?? null]));
+    expect(plain.every((r) => !r.best || r.best.quality === undefined)).toBe(true);
+    const direct = q.filter((r) => r.best?.kind === 'direct');
+    expect(direct.length).toBeGreaterThan(0);
+    for (const r of direct) {
+      expect(r.best!.quality!.socQ.tier === 'good' || r.best!.quality!.socQ.tier === 'confirmed').toBe(false);
+      expect(settledFully(r.best!)).toBe(false);
+    }
+    // A Best qualified Good would be settled; one with no quality never is.
+    const fake = { kind: 'direct' as const, restedS: 30 * 3600, quality: { ...direct[0].best!.quality!, socQ: { ...direct[0].best!.quality!.socQ, tier: 'good' as const } } };
+    expect(settledFully(fake)).toBe(true);
+    expect(settledFully({ kind: 'direct', restedS: 30 * 3600 })).toBe(false);
+  });
+
+  test('unsettledHint never says "under 12 h" of a reading taken later', () => {
+    expect(unsettledHint({ restedS: 5 * 3600 })).toBe('may read high under 12 h');
+    expect(unsettledHint({ restedS: 19 * 3600 })).toBe('may read high - not yet qualified');
+    const q = buildRests({ log: rowsOf(LUKE.log), board: LUKE.board, stored: LUKE.stored, reads: LUKE.reads, quality: { chemistry: 0, voltsCalibrated: false } });
+    const late = q.map((r) => r.best).find((b) => b && b.kind === 'direct' && (b.restedS ?? 0) >= TRUE_REST_S && b.quality);
+    if (late) expect(unsettledHint(late)).toMatch(/^may read high - /);
   });
 });

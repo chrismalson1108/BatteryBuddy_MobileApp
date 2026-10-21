@@ -26,7 +26,7 @@
  * bound.
  */
 import * as fs from 'fs';
-import { need } from '../../test-support/backtest/adapters';
+import { entry, need, needValue } from '../../test-support/backtest/adapters';
 import { constantV12, offsetBaseline, type HorizonItem, type TruthItem } from '../../test-support/backtest/baselines';
 import { loadFixture } from '../../test-support/backtest/load';
 import {
@@ -84,6 +84,30 @@ function restPoints(r: HarnessRest, hours: number): RestPoint[] {
   return r.rows.filter((x) => x.epoch_s <= stop + hours * 3600).map((x) => ({ t: (x.epoch_s - stop) / 60, volts: x.volts, tempC: x.tempValidC }));
 }
 const allTempValid = (p: RestPoint[]) => p.length > 0 && p.every((x) => x.tempC != null && Number.isFinite(x.tempC));
+/**
+ * As restPoints, with the current and each row's temperature validity: what the app's 12-hour truth
+ * (ocvFit.measured12h, B3.1) needs to apply the C20 load rule and the D6 temperature rule.
+ */
+function truthPoints(r: HarnessRest, hours: number): RestPoint[] {
+  const stop = r.engineStopS!;
+  return r.rows.filter((x) => x.epoch_s <= stop + hours * 3600).map((x) => ({
+    t: (x.epoch_s - stop) / 60, volts: x.volts, tempC: x.tempValidC,
+    amps: Number.isFinite(x.amps) ? x.amps : null, tempValid: x.tempValidC != null,
+  }));
+}
+/**
+ * B3.1's two truth rows ('measured-12h' raw, 'measured-12h-25c'). Absent on a checkout without
+ * ocvFit.measured12h (main 5fb267f in baseline mode): the old single row (the mean of everything from
+ * 12 h on, at 25 °C) is scored there instead, under the same metric id.
+ */
+const HAS_B31_TRUTH = entry('src/domain/ocvFit', 'measured12h') != null;
+/** The pre-B3.1 panel truth, recomputed here for the before/after table: mean of every row from 720 min on, 25 °C where measured, raw otherwise (the old at25C). */
+function legacyPanelTruth(r: HarnessRest): number | null {
+  const stop = r.engineStopS!;
+  const late = r.rows.filter((x) => x.epoch_s - stop >= 720 * 60);
+  if (!late.length) return null;
+  return late.reduce((s2, x) => s2 + (x.tempValidC == null ? x.volts : x.volts - 0.0013 * (x.tempValidC - 25)), 0) / late.length;
+}
 
 /* ------------------------------------------------------------ the methods */
 
@@ -116,13 +140,25 @@ function methodTable(list: readonly Item[], opts: { fits?: boolean } = {}): Meth
       out.push({ method, k, space: '25c', preds: est.map((e) => e?.find((x) => x.id === id)?.volts ?? null), fitted: false });
     }
   }
-  out.push({
-    method: 'measured12h', k: 'full', space: '25c', fitted: false,
-    preds: list.map((it) => {
-      const p = restPoints(it.rest, 1e6);
-      return allTempValid(p) ? ocvEstimates(p).find((x) => x.id === 'measured-12h')!.volts : null;
-    }),
-  });
+  if (HAS_B31_TRUTH) {
+    // B3.1 (OCV-3, C20): the panel's truth rows ARE the harness truth, each in its own space.
+    out.push({
+      method: 'measured12h', k: 'full', space: 'raw', fitted: false,
+      preds: list.map((it) => ocvEstimates(truthPoints(it.rest, 13)).find((x) => x.id === 'measured-12h')!.volts),
+    });
+    out.push({
+      method: 'measured12h25', k: 'full', space: '25c', fitted: false,
+      preds: list.map((it) => ocvEstimates(truthPoints(it.rest, 13)).find((x) => x.id === 'measured-12h-25c')!.volts),
+    });
+  } else {
+    out.push({
+      method: 'measured12h', k: 'full', space: '25c', fitted: false,
+      preds: list.map((it) => {
+        const p = restPoints(it.rest, 1e6);
+        return allTempValid(p) ? ocvEstimates(p).find((x) => x.id === 'measured-12h')!.volts : null;
+      }),
+    });
+  }
   const ti: TruthItem[] = list.map((it) => ({ t: it.stopS, truth: it.v12 }));
   out.push({ method: 'constantLoo', k: 'any', space: 'raw', preds: constantV12(ti, 'loo'), fitted: 'loo' });
   out.push({ method: 'constantTime', k: 'any', space: 'raw', preds: timeOrdered(ti, { fit: (tr) => { const f = finite(tr.map((x) => x.truth)); return f.length ? f.reduce((s, x) => s + x, 0) / f.length : null; }, predict: (m) => m }, 3, (x) => x.t), fitted: 'time-ordered' });
@@ -259,7 +295,7 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
     expect(assertMetric(m25)).toBe(2);
   });
 
-  it('the old panel truth ("Measured after 12 hours", ocvEstimates) reads 9.5-91.0 mV below V12 at 25 °C (n = 10)', () => {
+  (HAS_B31_TRUTH ? it.skip : it)('baseline mode: the old panel truth ("Measured after 12 hours", ocvEstimates) reads 9.5-91.0 mV below V12 at 25 °C (n = 10)', () => {
     const s = row('measured12h', 'full');
     const e = finite(s.errsMv);
     expect(s.n).toBe(10);
@@ -267,6 +303,107 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
     expect(Math.min(...e.map(Math.abs))).toBeCloseTo(9.5, 1);
     expect(Math.max(...e.map(Math.abs))).toBeCloseTo(91.0, 1);
     dump.measured12h = e;
+  });
+
+  (HAS_B31_TRUTH ? it : it.skip)('B3.1 (OCV-3, C20): the panel\'s truth rows equal the harness truth on every rest, raw (n = 12) and at 25 °C (n = 10)', () => {
+    const raw = row('measured12h', 'full');
+    const c25 = row('measured12h25', 'full');
+    expect(raw.n).toBe(12);
+    expect(c25.n).toBe(10);
+    for (const e of [...finite(raw.errsMv), ...finite(c25.errsMv)]) expect(Math.abs(e)).toBeLessThan(1e-6);
+    // Refused exactly where the harness truth is: #91 (load at 11.55 h) both; #95 and #102 at 25 °C only.
+    const ans = (m: string) => TABLE.find((t) => t.method === m && t.k === 'full')!.preds.map((p, i) => (p == null ? items[i].idx : null)).filter((x) => x != null);
+    expect(ans('measured12h')).toEqual([91]);
+    expect(ans('measured12h25')).toEqual([91, 95, 102]);
+    dump.measured12h = { raw: raw.errsMv, c25: c25.errsMv };
+  });
+
+  (HAS_B31_TRUTH ? it : it.skip)('B3.1 before/after: the old panel truth against the new, per rest, and every method\'s RMS against each (in-sample, for the PR table)', () => {
+    // The old truth (mean of everything from 12 h, at 25 °C where measured) read LOW: like for like at 25 °C the
+    // new truth is 9.5-91.0 mV higher on the 10 rests with a measured temperature; against the raw new truth the
+    // change is 11.5-102.7 mV on the 12 rests with a truth. Every method therefore looks better against the new truth.
+    const rows = items.map((it) => {
+      const old = legacyPanelTruth(it.rest);
+      return { idx: it.idx, old, newRaw: it.v12, new25: it.v25 };
+    });
+    const d25 = finite(rows.map((x) => (x.old != null && x.new25 != null ? (x.new25 - x.old) * 1000 : null)));
+    const dRaw = finite(rows.map((x) => (x.old != null && x.newRaw != null ? (x.newRaw - x.old) * 1000 : null)));
+    expect(d25.length).toBe(10);
+    expect(Math.min(...d25)).toBeCloseTo(9.5, 1);
+    expect(Math.max(...d25)).toBeCloseTo(91.0, 1);
+    expect(dRaw.length).toBe(12);
+    expect(Math.min(...dRaw)).toBeCloseTo(11.5, 1);
+    expect(Math.max(...dRaw)).toBeCloseTo(102.7, 1);
+    // Every 25 °C method, scored against the old truth and the new 25 °C truth (same rests).
+    const methods = SCORED.filter((x) => x.space === '25c' && !x.method.startsWith('measured'));
+    const table = methods.map((m) => {
+      const preds = TABLE.find((t) => t.method === m.method && t.k === m.k)!.preds;
+      const eOld = finite(preds.map((p, i) => (p != null && items[i].v25 != null && rows[i].old != null ? (p - rows[i].old!) * 1000 : null)));
+      return { cell: `${m.method}@${m.k}`, n: m.n, rmsOld: rms(eOld), rmsNew: m.rmsMv };
+    });
+    for (const t of table) {
+      expect(t.rmsNew!).toBeLessThan(t.rmsOld!);
+    }
+    recordNote({
+      id: 'ocv.truthBeforeAfter', algorithm: 'ocv',
+      text: `B3.1 replaced the panel truth (mean of every reading from 12 h, at 25 °C) with the C20 quiet median at 12 h, raw and 25 °C. Per rest (old 25 °C mean -> new raw / new 25 °C, V): ${rows.map((x) => `#${x.idx} ${x.old?.toFixed(4) ?? '-'} -> ${x.newRaw?.toFixed(3) ?? 'refused'} / ${x.new25?.toFixed(4) ?? 'refused'}`).join('; ')}. `
+        + `Change like for like at 25 °C: +${Math.min(...d25).toFixed(1)}..+${Math.max(...d25).toFixed(1)} mV (n = ${d25.length}). Method RMS against old -> new 25 °C truth (mV): ${table.map((t) => `${t.cell} ${t.rmsOld!.toFixed(1)} -> ${t.rmsNew!.toFixed(1)}`).join(', ')}.`,
+    });
+    dump.truthBeforeAfter = { rows, table };
+  });
+});
+
+describe('B3.1: the comparison rows\' method errors hold the worst observed (in-sample regression pins: the bounds were set from these cells)', () => {
+  const cdrErr = needValue<number>('src/domain/ocvQuality', 'CDR_METHOD_ERROR_V', 'cdr method error');
+  const fitTable = needValue<Record<'power' | 'stretched' | 'exp', { lo: readonly number[]; hi: readonly number[] }>>('src/domain/ocvQuality', 'FIT_METHOD_ERROR_MV', 'fit method error');
+  const fitHours = needValue<readonly number[]>('src/domain/ocvQuality', 'FIT_METHOD_ERROR_HOURS', 'fit method error');
+
+  (cdrErr != null ? it : it.skip)('CDR rows: CDR_METHOD_ERROR_V >= the worst amount either CDR row read above its truth (+130.3 mV, #78 raw)', () => {
+    const errs = [...finite(row('cdrRaw', '65m').errsMv), ...finite(row('cdr25', '65m').errsMv)];
+    const worstMv = Math.max(...errs);
+    expect(errs.length).toBe(3);
+    expect(worstMv).toBeCloseTo(130.3, 1);
+    const m = metric('ocv.cdrMethodErrorMax', {
+      algorithm: 'ocv', unit: 'mV (max, prediction - V12)', value: worstMv, n: errs.length, direction: 'none', inSample: true,
+      baselineKey: 'ocv.cdrMethodErrorMax', role: 'derivation', fixture: F733,
+      note: `The CDR rows answered 3 times on the primary 12-hour rests (raw #78; 25 °C #50, #78), all high. ocvQuality.CDR_METHOD_ERROR_V = ${(cdrErr! * 1000).toFixed(0)} mV is the worst, rounded up; the cap single-observation keeps the row Rough whatever the bound.`,
+    });
+    expect(cdrErr! * 1000).toBeGreaterThanOrEqual(assertMetric(m)!);
+    // One-sided: no CDR answer read below its truth.
+    expect(Math.min(...errs)).toBeGreaterThan(0);
+  });
+
+  (fitTable != null ? it : it.skip)('fits: FIT_METHOD_ERROR_MV >= 1.25 x the worst amount above (lo) and below (hi) the 25 °C truth at every horizon', () => {
+    const models = [['power', 'power25'], ['stretched', 'stretched25'], ['exp', 'exp25']] as const;
+    let tightest = Infinity;
+    let worstAll = 0;
+    for (const [model, method] of models) {
+      HORIZONS.forEach(({ k, h }, i) => {
+        expect(Math.abs(fitHours![i] - h) < 1e-9).toBe(true);
+        const e = finite(row(method, k).errsMv);
+        expect([model, k, e.length]).toEqual([model, k, 10]);
+        const above = Math.max(0, ...e);
+        const below = Math.max(0, ...e.map((x) => -x));
+        worstAll = Math.max(worstAll, above);
+        expect([model, k, fitTable![model].lo[i] >= 1.25 * above]).toEqual([model, k, true]);
+        expect([model, k, fitTable![model].hi[i] >= 1.25 * below]).toEqual([model, k, true]);
+        tightest = Math.min(tightest, fitTable![model].lo[i] - 1.25 * above);
+      });
+    }
+    const m = metric('ocv.fitMethodErrorMax', {
+      algorithm: 'ocv', unit: 'mV (max, fit - V12 at 25 °C)', value: worstAll, n: 10, direction: 'none', inSample: true,
+      baselineKey: 'ocv.fitMethodErrorMax', role: 'derivation', fixture: F733,
+      note: `The largest amount any app fit read above the 25 °C 12-hour truth, over 3 models x 7 horizons on 10 rests. ocvQuality.FIT_METHOD_ERROR_MV holds 1.25 x each cell's worst, rounded up (smallest headroom ${tightest.toFixed(2)} mV). Rough or withheld on every row.`,
+    });
+    expect(assertMetric(m)).toBeCloseTo(205.5, 1);
+  });
+
+  (cdrErr != null && fitTable != null ? it.skip : it)('baseline mode: the B3.1 method-error constants are absent on this checkout (n/a)', () => {
+    // The same ids as the branch metrics above; joined so each literal id appears once (harnessCore's uniqueness scan).
+    for (const name of ['cdrMethodErrorMax', 'fitMethodErrorMax']) {
+      const id = ['ocv', name].join('.');
+      metricNA(id, { algorithm: 'ocv', unit: 'mV', direction: 'none', inSample: true, baselineKey: id, role: 'derivation', fixture: F733 });
+    }
   });
 });
 

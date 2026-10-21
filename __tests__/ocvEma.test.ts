@@ -207,7 +207,8 @@ describe('restVoltageMethods: the two side by side, no winner picked', () => {
     const r65 = { source: 'board', volts: 12.701, verdict: { kind: 'fitted', volts: 12.701 } } as any;
     const [board, avg] = restVoltageMethods(r65, ema);
     expect(board).toMatchObject({ id: 'rest-65min', primary: true, value: 12.701, label: "Board's 65-minute prediction" });
-    expect(avg).toMatchObject({ id: 'rest-ema', value: ema.volts, label: 'Tracking average, 10-min EMA' });
+    // B3.1: the label says what it is - a reading, not a forecast.
+    expect(avg).toMatchObject({ id: 'rest-ema', value: ema.volts, label: 'Tracking average, 10-min EMA (a reading, not a forecast)' });
     expect(avg.primary).toBeUndefined();
     // Still settling says so, on the label itself.
     const early = restVoltageMethods(null, { ...ema, settled: false });

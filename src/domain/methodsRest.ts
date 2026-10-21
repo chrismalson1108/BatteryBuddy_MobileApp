@@ -4,10 +4,49 @@
  * barrel path.
  */
 
-import { ocvEstimates, type RestPoint } from './ocvFit';
+import { Chemistry } from '../device/contract';
+import { voltsTerms } from './bands';
+import { ocvEstimates, type OcvEstimate, type RestPoint } from './ocvFit';
 import type { RestEma } from './ocvEma';
+import { CDR_METHOD_ERROR_V, fitMethodErrorV, type FitModel } from './ocvQuality';
+import {
+  PROJECTION_REFUSAL_TEXT, PROJECTION_SHOW_FORMULA_ON, projectionCaveat, qualifiedProjection, type Projection12h,
+} from './ocvProjection';
+import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import type { Reading65 } from './restReadings';
 import type { MethodResult } from './methodsCore';
+
+/** What the panels need to qualify a row: is the board's voltage calibrated (unknown = no), and the chemistry for the bars. */
+export interface MethodQualityContext { voltsCalibrated?: boolean | null; chem?: Chemistry | null }
+
+const FIT_MODEL: Record<string, FitModel> = { 'power-25c': 'power', 'stretched-25c': 'stretched', 'exp-25c': 'exp' };
+
+/**
+ * One OCV row qualified as rest_volts (plan B3.1 "Row tiers from B1.5"):
+ *  - CDR rows: the cap `single-observation` and a one-sided method-error
+ *    bound of CDR_METHOD_ERROR_V (the worst observed on answered rests,
+ *    rounded up): Rough.
+ *  - Fits: a one-sided method-error bound of 1.25 x max(fit - V12) at the
+ *    horizon the fit's data reached (fitMethodErrorV): Rough or withheld.
+ *  - Truth rows: the voltage gain only - a reading, not a prediction.
+ * Every row carries the voltage gain (and `uncalibrated-volts` until the
+ * board's voltage is checked against a meter).
+ */
+function qualifyOcvRow(e: OcvEstimate, dataMin: number, ctx: MethodQualityContext): Qualified {
+  const calibrated = ctx.voltsCalibrated === true;
+  const v = e.volts;
+  const gain = voltsTerms({ voltsCalibrated: calibrated, volts: v ?? 12.6, isEma: false });
+  const terms: Term[] = [...gain.terms];
+  const caps: Cap[] = [...gain.caps];
+  if (e.id.startsWith('cdr-')) {
+    terms.push({ id: 'cdr-method-error', label: 'The CDR formula reads high at 12 h (worst observed)', kind: 'bound', lo: CDR_METHOD_ERROR_V, hi: 0, resolved: true });
+    caps.push('single-observation');
+  } else if (FIT_MODEL[e.id]) {
+    const m = fitMethodErrorV(FIT_MODEL[e.id], dataMin / 60);
+    terms.push({ id: 'fit-method-error', label: 'This curve reads high at 12 h (1.25 x the worst observed)', kind: 'bound', lo: m.lo, hi: m.hi, resolved: true });
+  }
+  return qualify('rest_volts', v, terms, caps, { chem: ctx.chem ?? Chemistry.Flooded });
+}
 
 /* ------------------------------------------------------------------ *
  * Open-circuit voltage - every way we know how to estimate it
@@ -27,7 +66,8 @@ import type { MethodResult } from './methodsCore';
  * the other five are directly comparable with each other. See src/domain/ocvFit.ts
  * for why a 12-hour horizon rather than an asymptote at infinity.
  */
-export function ocvMethods(rest: RestPoint[]): MethodResult[] {
+export function ocvMethods(rest: RestPoint[], ctx: MethodQualityContext = {}): MethodResult[] {
+  const dataMin = rest.length ? Math.max(...rest.map((p) => p.t)) : 0;
   return ocvEstimates(rest).map((e) => ({
     id: e.id,
     label: e.label,
@@ -37,6 +77,7 @@ export function ocvMethods(rest: RestPoint[]): MethodResult[] {
     value: e.volts,
     unit: 'volts' as const,
     primary: e.id === 'cdr-aitken-raw',
+    qualified: qualifyOcvRow(e, dataMin, ctx),
     ...(e.cdr ? { cdr: e.cdr } : {}),
   }));
 }
@@ -54,7 +95,10 @@ export function ocvMethods(rest: RestPoint[]): MethodResult[] {
  * 10 rests. __tests__/staleOcvText.test.ts reproduces them through buildRests
  * on the backtest fixture (an in-sample regression pin, not accuracy evidence).
  */
-export const REST_65MIN_CAVEAT = 'Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h later, 42-116 mV above 8 h and 75-186 mV above 12 h (10 rests, data review 2026-10-20).';
+export const REST_65MIN_CAVEAT = 'Taken once, at 65 minutes. On this car it read 17-42 mV above the voltage 4 h after the rest began, 42-116 mV above it at 8 h and 75-186 mV above it at 12 h (10 rests, data review 2026-10-20).';
+
+/** The 6-hour projection row's basis (plan B3.1 PRE-5). */
+export const PROJECTION_BASIS = 'EMA(6 h) + 6 h × [EMA(6 h) − EMA(5 h)]: the 10-minute average 6 h after the engine stopped, carried on to 12 h at the rate it fell over the last hour. Raw terminal volts; nothing is fitted.';
 
 /**
  * The two resting-voltage numbers a rest has, side by side.
@@ -67,25 +111,39 @@ export const REST_65MIN_CAVEAT = 'Taken once, at 65 minutes. On this car it read
  * where it has been for the last ten minutes. Neither replaces the reading
  * that counts (restReadings.ts bestOf), which this panel does not touch.
  */
-export function restVoltageMethods(r65: Reading65 | null, ema: RestEma | null): MethodResult[] {
+export function restVoltageMethods(
+  r65: Reading65 | null, ema: RestEma | null, proj?: Projection12h | null, ctx: MethodQualityContext = {},
+): MethodResult[] {
   const boardLabel = !r65 ? "65-minute reading"
     : r65.source === 'log' ? '65-minute reading, rebuilt from the log'
     : r65.verdict?.kind === 'settled' ? "Board's 65-minute reading (settled)"
     : "Board's 65-minute prediction";
-  return [
+  const calibrated = ctx.voltsCalibrated === true;
+  const chem = ctx.chem ?? Chemistry.Flooded;
+  // The 65-minute row is the CDR's method on the board: single observation, +CDR_METHOD_ERROR_V high, a prediction.
+  const g65 = voltsTerms({ voltsCalibrated: calibrated, volts: r65?.volts ?? 12.6, isEma: false });
+  const q65 = qualify('rest_volts', r65?.volts ?? null, [
+    ...g65.terms,
+    { id: 'cdr-method-error', label: 'The CDR formula reads high at 12 h (worst observed)', kind: 'bound', lo: CDR_METHOD_ERROR_V, hi: 0, resolved: true },
+  ], [...g65.caps, 'single-observation', 'board-65-prediction'], { chem });
+  // The EMA is a reading of the terminal, not a forecast: gain and lag only.
+  const gE = voltsTerms({ voltsCalibrated: calibrated, volts: ema?.volts ?? 12.6, isEma: true });
+  const qE = qualify('rest_volts', ema?.volts ?? null, gE.terms, gE.caps, { chem });
+  const rows: MethodResult[] = [
     {
       id: 'rest-65min',
       label: boardLabel,
-      basis: "The board's three 20-minute averages (5-25, 25-45, 45-65 min) extrapolated with (V0·V2 − V1²) / (V0 − 2·V1 + V2), or V2 when it has settled. Taken once, at 65 minutes.",
+      basis: "The board's three 20-minute averages (5-25, 25-45, 45-65 min) extrapolated with (V0·V2 − V1²) / (V0 − 2·V1 + V2), or V2 when it has settled.",
       caveat: REST_65MIN_CAVEAT,
       value: r65?.volts ?? null,
       unit: 'volts',
       primary: true,
+      qualified: q65,
     },
     {
       id: 'rest-ema',
-      label: ema?.recovering ? 'Tracking average, 10-min EMA · recovering from a wake-up'
-        : ema && !ema.settled ? 'Tracking average, 10-min EMA · still settling' : 'Tracking average, 10-min EMA',
+      label: ema?.recovering ? `${EMA_LABEL} · recovering from a wake-up`
+        : ema && !ema.settled ? `${EMA_LABEL} · still settling` : EMA_LABEL,
       basis: 'Every quiet logged reading, smoothed with a 10-minute exponential moving average, right up to the latest. A wake-up under 3 minutes and 2 A pauses it; anything bigger starts it again.',
       caveat: (ema?.recovering
         ? 'Started again under 30 minutes ago after a wake-up, so it still reads low. '
@@ -95,6 +153,37 @@ export function restVoltageMethods(r65: Reading65 | null, ema: RestEma | null): 
         + 'A smoothed reading of the terminal, not a prediction - it follows the car\'s own parked draw and the engine bay cooling as well as the battery settling.',
       value: ema?.volts ?? null,
       unit: 'volts',
+      qualified: qE,
     },
   ];
+  if (proj !== undefined) rows.push(projectionRow(proj ?? null, calibrated));
+  return rows;
+}
+
+/** The EMA row's label (plan B3.1: "tracking average (a reading, not a forecast)"). */
+export const EMA_LABEL = 'Tracking average, 10-min EMA (a reading, not a forecast)';
+
+/**
+ * The 6-hour projection as a comparison row (plan B3.1 PRE-5, C19). NEVER
+ * primary and never a percentage (unit volts, no charge row anywhere). Its
+ * value is the accepted projection only; `shownNotUsed` carries the formula
+ * value for refusals 7-8 (temp-invalid, too-few-comparable,
+ * comparable-outside-band) and NEVER for 6 ('slope-not-falling', the
+ * out-of-domain extrapolation) or anything earlier.
+ */
+function projectionRow(p: Projection12h | null, voltsCalibrated: boolean): MethodResult {
+  const show = p && p.refusal != null && PROJECTION_SHOW_FORMULA_ON.includes(p.refusal) && p.formulaVolts != null
+    ? { volts: p.formulaVolts, reason: PROJECTION_REFUSAL_TEXT[p.refusal] } : null;
+  return {
+    id: 'rest-proj12h',
+    label: 'Projected 12-hour voltage (EMA slope at 6 h)',
+    basis: PROJECTION_BASIS,
+    caveat: (p?.refusal ? `Not shown: ${PROJECTION_REFUSAL_TEXT[p.refusal]}. ` : !p ? 'Not computed for this rest. ' : '')
+      + projectionCaveat(p),
+    value: p?.volts ?? null,
+    unit: 'volts',
+    primary: false,
+    ...(p ? { qualified: qualifiedProjection(p, { voltsCalibrated }) } : {}),
+    ...(show ? { shownNotUsed: show } : {}),
+  };
 }

@@ -5,11 +5,11 @@ import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
-import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, type RestPoint } from '../../domain/ocvFit';
+import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, restPointsFrom, type RestPoint } from '../../domain/ocvFit';
 import { ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { restEma } from '../../domain/ocvEma';
 import {
-  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine, settledFully,
+  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine, settledFully, unsettledHint,
   type DirectReading, type Reading65, type Rest, type Verdict,
 } from '../../domain/restReadings';
 import { loadRests } from '../../lib/restsData';
@@ -83,14 +83,12 @@ export default function RestDetailScreen() {
   const plotRows = lastQuiet != null ? rest.rows.filter((r) => r.epoch_s <= lastQuiet) : rest.rows;
   const whole = stride(plotRows, 600).map((r) => ({ x: (r.epoch_s - rest.startS) / 3600, v: r.volts }));
   const wholeSpanH = plotRows.length ? (plotRows[plotRows.length - 1].epoch_s - rest.startS) / 3600 : 0;
-  // The quiet stretch the main reading came from, for the method comparison:
-  // from its start to the first load after it.
-  const stretchEnd = main ? (rest.loads.find((l) => l.atS > main.startS)?.atS ?? Infinity) : Infinity;
-  const stretch: RestPoint[] = main && rest.hasLog
-    ? rest.rows
-      .filter((r) => r.epoch_s >= main.startS && r.epoch_s < stretchEnd)
-      .map((r) => ({ t: (r.epoch_s - main.startS) / 60, volts: r.volts, tempC: r.temp_c }))
-    : [];
+  // The method comparison's points (plan B3.1): the WHOLE rest, t from the
+  // engine stop, loads and the 30 minutes after each left out (ocvFit
+  // quietPoints) and every temperature judged (restPointsFrom) - the same
+  // conversion the vehicle screen's currentRest uses, so one rest gives the
+  // same estimates on both screens.
+  const stretch: RestPoint[] = rest.hasLog ? restPointsFrom(rest.rows, rest.startS) : [];
 
   /* ---- every reading, in order ----------------------------------------- */
   type Item = { atS: number; title: string; sub: string | null; value: string | null; counts: boolean; tone: string };
@@ -155,7 +153,7 @@ export default function RestDetailScreen() {
                   unit={best.kind !== 'settling' && pct(best.volts, best.tempC, best.tempValid) != null ? '%' : undefined}
                   hint={best.kind === 'settling' ? 'still settling - reads high'
                     : pct(best.volts, best.tempC, best.tempValid) == null ? (best.pctWithheld ?? 'chemistry unknown')
-                    : best.kind === 'direct' && !settledFully(best) ? 'charge - may read high under 12 h' : 'charge'}
+                    : best.kind === 'direct' && !settledFully(best) ? `charge - ${unsettledHint(best)}` : 'charge'}
                 />
                 <Stat
                   label="Rested"
@@ -296,7 +294,7 @@ export default function RestDetailScreen() {
           <MethodComparison
             title="Other ways to predict it"
             methods={ocvMethods(stretch)}
-            hint={`Each predicts the voltage 12 hours into this quiet stretch at 25 °C, from the ${stretch.length} logged readings since ${clock(main!.startS)}. Tap a row for what it assumes.`}
+            hint={`Each predicts the voltage 12 hours after the engine stopped - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from the ${stretch.length} logged readings since ${clock(rest.startS)}. Loads and the 30 minutes after each are left out. Tap a row for what it assumes.`}
           />
         ) : null}
 
