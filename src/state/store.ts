@@ -8,7 +8,7 @@
  */
 
 import { logError, logEvent, setEventContext } from '../lib/eventLog';
-import { isDeliberateSkip } from '../lib/cloudSkip';
+import { isDeliberateSkip, SKIP_NO_SESSION } from '../lib/cloudSkip';
 import { storageVerdict } from '../domain/storageHealth';
 /** A refused cloud push retries every 60 s; one problem-log row per 15 minutes says it. */
 const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
@@ -1540,9 +1540,13 @@ export const useApp = create<AppState>((set, get) => ({
       if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv) {
         await get().refreshFleet();
       }
-      // ⚠️ B5.4 (D12): a deliberate skip (no cloud in this build, nobody signed in) is not a refusal and
-      // logs nothing; only a real refusal is an Error row (cloudSkip.ts).
-      if (r.skipped && !isDeliberateSkip(r.skipped)) {
+      // ⚠️ B5.4 (D12): the deliberate skip (no cloud in this build) is not a refusal and logs nothing. A lost
+      // session in a configured build stops cloud sync, so it stays an Error row under its own code (review
+      // round 2, cloudSkip.ts); a real refusal is cloud.push_partial as before.
+      if (r.skipped === SKIP_NO_SESSION) {
+        logEvent({ category: 'cloud', severity: 'error', code: 'cloud.no_session', windowMs: CLOUD_LOG_WINDOW_MS,
+          message: 'Cloud sync stopped: no signed-in session', detail: r.skipped });
+      } else if (r.skipped && !isDeliberateSkip(r.skipped)) {
         logEvent({ category: 'cloud', severity: 'error', code: 'cloud.push_partial', windowMs: CLOUD_LOG_WINDOW_MS,
           message: 'Part of the cloud sync was refused', detail: r.skipped });
       }

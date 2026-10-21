@@ -24,7 +24,25 @@ import { radius, space, type as T, useTheme } from './theme';
  */
 export function qualifiedWithheld(m: MethodResult): boolean {
   const q = m.qualified;
-  return !!q && (q.tier === 'withheld' || q.value == null) && refusedFormula(m) == null;
+  return !!q && (q.tier === 'withheld' || q.value == null) && refusedFormula(m) == null && shownForComparison(m) == null;
+}
+
+/**
+ * B5.4 review round 2 (D14): the reason a rejected method's number is shown untiered, "not used", or null. Only
+ * for a row that sets `comparisonOnly`, has a value, and whose own qualifier is withheld: a tiered row never takes
+ * this path, and a row withheld for a refused input never sets it.
+ */
+export function shownForComparison(m: MethodResult): string | null {
+  const q = m.qualified;
+  return m.comparisonOnly && m.value != null && Number.isFinite(m.value) && (!q || q.tier === 'withheld' || q.value == null)
+    ? m.comparisonOnly : null;
+}
+
+/** The line under a shown-for-comparison row: "Shown for comparison, not used: <reason>." */
+export function comparisonOnlyText(m: MethodResult): string | null {
+  const r = shownForComparison(m);
+  if (r == null) return null;
+  return `Shown for comparison, not used: ${r.replace(/^rejected by this battery's data \(D14\), shown for comparison and not used: /, 'rejected by this battery\'s data (D14); ')}.`;
 }
 
 /**
@@ -50,7 +68,8 @@ export function withheldReason(m: MethodResult): string {
 /** The tier word of a row's qualified figure, or null (no qualifier, or withheld). */
 export function tierWordOf(m: MethodResult): string | null {
   const q = m.qualified;
-  if (!q || qualifiedWithheld(m) || m.value == null) return null;
+  // A shown-for-comparison row has no tier at all, not "Withheld" beside a number (B5.4 review round 2).
+  if (!q || qualifiedWithheld(m) || m.value == null || q.tier === 'withheld' || q.value == null) return null;
   return TIER_LABEL[q.tier];
 }
 
@@ -62,6 +81,8 @@ export function labelWithTier(m: MethodResult): string {
 
 export function fmt(m: MethodResult): string {
   if (m.value == null || qualifiedWithheld(m)) return '—';
+  // A shown-for-comparison figure has no qualifier grid: whole percent, two-decimal milliohms, never more.
+  if (shownForComparison(m) != null && m.unit === '%') return `${Math.round(m.value)}%`;
   // ⚠️ A QUALIFIED PERCENTAGE IS SHOWN ON ITS QUALIFIER'S GRID (B4.1 review): "≈65%" for a Rough figure,
   // never "64.6%", which claims a precision the range does not carry.
   const q = m.qualified;
@@ -106,7 +127,8 @@ export function refusedFormulaText(m: MethodResult): string | null {
 
 function a11yValue(m: MethodResult): string {
   const f = refusedFormula(m);
-  return f != null ? `formula gives ${f.toFixed(3)} volts, not accepted` : fmt(m);
+  if (f != null) return `formula gives ${f.toFixed(3)} volts, not accepted`;
+  return shownForComparison(m) != null ? `${fmt(m)}, shown for comparison, not used` : fmt(m);
 }
 
 /** The qualified figure's line in a row's sheet: the tier and range, or why there is none. */
@@ -188,6 +210,11 @@ export function MethodComparison({
                       <Body style={{ color: t.watch, fontWeight: '600' }}>{`${formula.toFixed(3)} V`}</Body>
                       <NotAccepted />
                     </View>
+                  ) : shownForComparison(m) != null ? (
+                    <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+                      <Body style={{ color: t.watch, fontWeight: '600' }}>{fmt(m)}</Body>
+                      <Caption style={{ color: t.watch, fontWeight: '600' }}>not used</Caption>
+                    </View>
                   ) : (
                     <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600', flexShrink: 0 }}>
                       {fmt(m)}
@@ -204,6 +231,10 @@ export function MethodComparison({
                 ) : null}
                 {withheldText(m) ? (
                   <Caption style={{ marginTop: 2, color: t.watch }}>{withheldText(m)}</Caption>
+                ) : null}
+                {/* B5.4 review round 2 (D14): a rejected method's untiered number says on the row that it is not used. */}
+                {comparisonOnlyText(m) ? (
+                  <Caption style={{ marginTop: 2, color: t.watch }}>{comparisonOnlyText(m)}</Caption>
                 ) : null}
                 {open ? (
                   <View style={{

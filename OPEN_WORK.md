@@ -1246,7 +1246,7 @@ cosmetic items) plus B5.3's items C-E (Appendix C.2 items 3-5 of the B3.2/B4/B5 
   reaches back to the drive before a long rest (D4); the coulomb row's true reason (D1/D3); "check" not "ok"
   beside a failing factor (D5); a closed park placed by the reads or the log, its amp-hours "not a judged draw"
   (D7); the terminal-voltage chart's last 14 days from the raw log (D8); no no-start caveat on a "Not a start"
-  event (D10); no Error row for a deliberate cloud skip (D12); the alerts empty state says what was checked and
+  event (D10); no Error row for the deliberate cloud skip, "not configured" (D12); the alerts empty state says what was checked and
   when; refused zero names both firmware rules (C); the history anchors' 'ocv' check uses the longer span (D);
   the headline CCA range carries R's range and the cold-curve width (E); "(tabs)" back label, chart unit,
   plain data-quality words, withheld-row reasons, the temperature remedy for a window, the home card's reason
@@ -1260,7 +1260,7 @@ cosmetic items) plus B5.3's items C-E (Appendix C.2 items 3-5 of the B3.2/B4/B5 
   vehicle crank card, the history list and both methods panels, so the SoH and temperature panels no longer
   tier a resistance the card withholds (no start, rest uncertain, clipped, a crank_r window, marks unread); R
   is also withheld wherever the crank's own current is excluded (INTERLEAVED), because R divides by it.
-  Arrhenius is visible again in both panels (D14), capped Rough as outside the validated domain. The trip
+  Arrhenius is visible again in both panels (D14) (round 2 replaced the round-1 Rough tier: see below). The trip
   detail's alternator floor and its "(the floor for N °C)" use only measured charging rows. Smaller notes: a
   read-placed closed park needs the log to reach its whole span; the board-count reason blames the firmware
   only when it is known to be older than 0.34.0; R's hint gives its reason; the alerts empty state reads "No
@@ -1279,6 +1279,16 @@ cosmetic items) plus B5.3's items C-E (Appendix C.2 items 3-5 of the B3.2/B4/B5 
   decision D3": it clamps at 100 % and saturates until the battery has degraded about 1.7x, so it has no band.
   The trip detail's offset caveat quotes the drive's newest valid temperature as "the current temperature"
   (the number is the drive's own; the wording is loose, and `currentCaveat.ts` wording is shared).
+- **Review round 2 (done):** both Arrhenius rows now carry the method's OWN measured scatter (13.7 %, the new
+  provenance entry `arrhenius-scatter`), not the CDR curve's 2.4 % / 2.36 % / cold-curve terms. On that band the
+  mΩ row is past the Rough bar at every temperature, and the SoH ratio is past it except at low health, so they
+  are shown untiered, "not used", with the reason (D14 keeps them visible; `MethodResult.comparisonOnly`). "No
+  cloud session" logs again, as its own Error code `cloud.no_session` (only "not configured" is a deliberate,
+  silent skip). A closed park placed from the log now needs the newest logged run to be the run the read was
+  taken in. The history list marks the current "not graded" when the marks are unread.
+- **For the integrator (merge with B5.1):** the new provenance entry `arrhenius-scatter` (data-fit, SOH_BOX,
+  metric `crank.cvPlanAdmitted`) changes the generated block of `docs/VALIDATION_LEDGER.md`. After merging,
+  regenerate it with `LEDGER_REGENERATE=1 npx jest __tests__/validationLedger.test.ts` and commit the block.
 - **For the orchestrator (Simulator re-check):** the states to re-open are listed in the B5.4 build notes.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)

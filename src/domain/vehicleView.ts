@@ -937,7 +937,9 @@ export function restOcvExclusion(
   if (!hits.length) return null;
   // B5.4: in plain words (history.dqWindowWords), never the raw kind names.
   const kinds = [...new Set(hits.map((h) => h.kind))].filter(isDqKind);
-  return `inside a data-quality window that excludes resting voltage (${dqWindowWords(kinds)})`;
+  // Review round 2 (note): never an empty "()". coveringAnnotations drops kinds this build does not know today
+  // (dataQuality.live), so this is defensive: if one ever arrives, it is named as unrecognised, not left blank.
+  return `inside a data-quality window that excludes resting voltage (${kinds.length ? dqWindowWords(kinds) : 'an unrecognised window'})`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -1022,7 +1024,9 @@ export const CLOSED_PARK_LOG_TOLERANCE_S = 600;
  * the newest engine run in the log before the read. The span is [that start - park_seconds, that start], and it
  * holds only when the log shows the quiet stretch: no engine row inside it, the log reaching back to its start,
  * and - when the drive before it is in the log - that drive ending within CLOSED_PARK_LOG_TOLERANCE_S (or 2 %)
- * of where the board's length puts the park's start. Otherwise null.
+ * of where the board's length puts the park's start; and the run reaching the read (review round 2: no quiet
+ * row logged between the run's end and the read, the run ending within CLOSED_PARK_LOG_TOLERANCE_S of it).
+ * Otherwise null.
  */
 function closedParkFromLog(
   est: ParkRead, log: readonly { epoch_s: number; volts?: number | null }[] | null | undefined, chargingV: number | undefined,
@@ -1032,6 +1036,21 @@ function closedParkFromLog(
   const rows = log.filter((r) => finite(r.epoch_s)).slice().sort((a, b) => a.epoch_s - b.epoch_s);
   const engine = rows.filter((r) => finite(r.volts) && (r.volts as number) >= chargingV && r.epoch_s <= est.read_at + CLOSED_PARK_SLACK_S);
   if (!engine.length) return null;
+  // ⚠️ THE NEWEST RUN IN THE LOG MUST BE THE RUN THE READ WAS TAKEN IN (B5.4 review round 2). The firmware closes
+  // the park when the engine starts and opens a new one as soon as it stops (main.cpp: endPark on Cranking /
+  // Charging, startPark on Resting / ParkedActive), so a closed read is taken during a run. A read synced before
+  // the current drive's first charging row was logged would otherwise take the PREVIOUS drive as the run and
+  // place the park on the quiet stretch before it whenever the two lengths match - and parkedDraw would check
+  // the wrong span against GROUND_TEST and the frozen-temperature rows. Refused (null) when
+  //  - the log holds a row after the run's last engine row, more than CLOSED_PARK_SLACK_S after it and not after
+  //    the read: a logged quiet stretch after the run, so a park was open again before the read; or
+  //  - the run ended more than CLOSED_PARK_LOG_TOLERANCE_S before the read: the log does not reach the run the
+  //    read was taken in.
+  // On 733a's 314 closed reads the run's end is at most 240 s before the read and no row lies between, so no
+  // placement changes (in-sample regression pin, uiFixesB54.test.ts).
+  const lastEngine = engine[engine.length - 1].epoch_s;
+  if (est.read_at - lastEngine > CLOSED_PARK_LOG_TOLERANCE_S) return null;
+  if (rows.some((r) => r.epoch_s > lastEngine + CLOSED_PARK_SLACK_S && r.epoch_s <= est.read_at)) return null;
   // The start of the newest engine run before the read: walk back while engine rows are contiguous.
   let k = engine.length - 1;
   while (k > 0 && engine[k].epoch_s - engine[k - 1].epoch_s <= CLOSED_PARK_SLACK_S) k--;

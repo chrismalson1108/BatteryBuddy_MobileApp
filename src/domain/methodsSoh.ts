@@ -26,7 +26,7 @@ import type { MethodResult } from './methodsCore';
 import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { DQ_POLICY, isDqKind } from './dataQuality';
 import { cdrCurveUncertainty, crankRTerms, sohTerms } from './bands';
-import { CRANK_R_SIGMA } from './provenance';
+import { ARRHENIUS_R_SCATTER, CRANK_R_SIGMA } from './provenance';
 import { crankRRefusal } from './crankRRefusal';
 import type { WearTrend } from './wearTrend';
 
@@ -105,6 +105,12 @@ function withheldRow(quantity: Qualified['quantity'], reason: string): Qualified
 function singleCrankHealthQ(pct: number | null, a: {
   basis: 'rated' | 'baseline'; tempC: number | null; chem: Chemistry | null | undefined; ratedCca: number | null;
   i: SohInputs; extraCaps?: Cap[];
+  /**
+   * B5.4 review round 2: which temperature curve normalised R25. 'arrhenius' (the rejected comparison row) drops
+   * the CDR curve's own error terms - temp-curve (2.4 %), r25-condition (2.36 %) and the CDR cold-curve width - and
+   * carries the Arrhenius curve's measured crank-to-crank scatter instead (arrhenius-scatter, 13.7 %).
+   */
+  curve?: 'cdr' | 'arrhenius';
 }): Qualified | undefined {
   if (pct == null || !Number.isFinite(pct)) return undefined;
   if (pct > 100) {
@@ -116,12 +122,13 @@ function singleCrankHealthQ(pct: number | null, a: {
     ratedCcaSource: a.i.ratedCcaSource ?? null, groupRange: a.i.groupRange ?? null, chem: a.chem ?? null,
     crankTemps: [a.tempC], ratedCca: a.ratedCca, ratedAh: a.i.ratedAh ?? null, deviceId: a.i.deviceId ?? null,
   });
-  const terms: Term[] = ref.terms.filter((t) => t.id !== 'soh-precision');
-  terms.push(
-    { id: 'r-repeat', label: 'Back-to-back repeatability', kind: 'sigma', lo: CRANK_R_SIGMA.repeat * pct, hi: CRANK_R_SIGMA.repeat * pct, resolved: true },
-    { id: 'r25-condition', label: 'Crank-to-crank condition', kind: 'sigma', lo: CRANK_R_SIGMA.condition * pct, hi: CRANK_R_SIGMA.condition * pct, resolved: true },
-  );
-  const u = a.tempC != null ? cdrCurveUncertainty(a.tempC) : 0;
+  const arr = a.curve === 'arrhenius';
+  const terms: Term[] = ref.terms.filter((t) => t.id !== 'soh-precision' && !(arr && t.id === 'temp-curve'));
+  terms.push({ id: 'r-repeat', label: 'Back-to-back repeatability', kind: 'sigma', lo: CRANK_R_SIGMA.repeat * pct, hi: CRANK_R_SIGMA.repeat * pct, resolved: true });
+  terms.push(arr
+    ? { id: 'arrhenius-scatter', label: 'Arrhenius crank-to-crank scatter (13.7 %)', kind: 'sigma', lo: ARRHENIUS_R_SCATTER * pct, hi: ARRHENIUS_R_SCATTER * pct, resolved: true }
+    : { id: 'r25-condition', label: 'Crank-to-crank condition', kind: 'sigma', lo: CRANK_R_SIGMA.condition * pct, hi: CRANK_R_SIGMA.condition * pct, resolved: true });
+  const u = !arr && a.tempC != null ? cdrCurveUncertainty(a.tempC) : 0;
   if (u > 0) {
     // R25 may be (1 ± u) of the figure, so health R_ref/R25 may be 1/(1 ± u) of it.
     terms.push({ id: 'cold-curve', label: 'CDR curve below 21 °C', kind: 'bound', lo: pct - pct / (1 + u), hi: u < 1 ? pct / (1 - u) - pct : Infinity, resolved: false });
@@ -169,12 +176,23 @@ function sohRatioPct(r25: number, rRef: number): number {
 const ARRHENIUS_REJECTED = 'Arrhenius (beta 1500 K) - rejected by this battery\'s data';
 /** The reason an Arrhenius figure leads with (D14): shown for comparison, never used. */
 export const ARRHENIUS_SHOWN_REASON = 'rejected by this battery\'s data (D14), shown for comparison';
+/** Why an Arrhenius figure has no tier when its own scatter puts the range past the Rough bar (B5.4 review round 2). */
+export const ARRHENIUS_NOT_USED_REASON =
+  'rejected by this battery\'s data (D14), shown for comparison and not used: with its own crank-to-crank scatter (13.7 %) the range is wider than the Rough bar, so it has no tier';
 /**
- * B5.4 review round 1: an Arrhenius figure's Qualified, its reason led by D14's label. A withheld one keeps the
- * qualifier's own reason (why its range has no tier); a shown one says first that the method is rejected.
+ * An Arrhenius figure's Qualified and display (D14: it stays visible, labelled rejected), on the method's OWN band.
+ *  - Within the Rough bar: the Qualified as built (Rough at best, outside-validated-domain), its reason led by D14.
+ *  - Past it: the Qualified stays withheld, with the reason above, and `comparisonOnly` asks MethodComparison to
+ *    print the number untiered with "not used" (B5.4 review round 2: round 1 showed it Rough on the CDR curve's
+ *    2.4 % / 2.36 % terms, a range that did not overlap the CDR row's for the same R25).
  */
-function rejectedForComparison(q: Qualified): Qualified {
-  return q.tier === 'withheld' ? q : { ...q, reason: q.reason ? `${ARRHENIUS_SHOWN_REASON}; ${q.reason}` : ARRHENIUS_SHOWN_REASON };
+function rejectedForComparison(q: Qualified): { qualified: Qualified; comparisonOnly?: string } {
+  if (q.tier !== 'withheld') {
+    return { qualified: { ...q, reason: q.reason ? `${ARRHENIUS_SHOWN_REASON}; ${q.reason}` : ARRHENIUS_SHOWN_REASON } };
+  }
+  // Only a range past the bar is shown for comparison; any other withholding (no rating, a value out of range) is not.
+  if (q.reason !== 'the range is wider than the Rough bar') return { qualified: q };
+  return { qualified: { ...q, reason: ARRHENIUS_NOT_USED_REASON }, comparisonOnly: ARRHENIUS_NOT_USED_REASON };
 }
 /** SOH-6 / D14: the measured case against Arrhenius, stated on every row that shows it. */
 export const ARRHENIUS_CAVEAT =
@@ -253,13 +271,17 @@ export function sohMethods(i: SohInputs): MethodResult[] {
     : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i }));
   // ⚠️ ARRHENIUS STAYS VISIBLE (D14: "Arrhenius stays visible, labelled 'rejected by this battery's data' ... keeps
   // Chris's 'show both'"; section 1: CDR next to Arrhenius). B5.4 review round 1: the builder had withheld it.
-  // Its number carries the same single-crank terms as the primary row plus the cap 'outside-validated-domain'
-  // (Rough at best: the data reject it), and its reason says so first.
+  // ⚠️ ON ITS OWN BAND (review round 2). Round 1 gave it the primary row's terms - the CDR curve's 2.4 % and
+  // 2.36 % - so a curve that scatters 13.7 % read Rough on a range that missed the CDR row's for the same crank.
+  // Now: the reference terms (derate, catalogue rating), the repeat, the Arrhenius scatter, the cap
+  // 'outside-validated-domain'. Past the Rough bar it is shown untiered, "not used" (rejectedForComparison).
   const arrPct = arr != null && rRef != null ? sohRatioPct(arr, rRef) : null;
-  const arrQ = (() => {
+  const arrShown = (() => {
     if (arrPct == null) return undefined;
-    if (rExcludedWhy) return withheldRow('health_pct', rExcludedWhy);
-    const q = singleCrankHealthQ(arrPct, { basis, tempC: tC, chem: i.chemistry, ratedCca: rated, i, extraCaps: ['outside-validated-domain'] });
+    if (rExcludedWhy) return { qualified: withheldRow('health_pct', rExcludedWhy) };
+    const q = singleCrankHealthQ(arrPct, {
+      basis, tempC: tC, chem: i.chemistry, ratedCca: rated, i, extraCaps: ['outside-validated-domain'], curve: 'arrhenius',
+    });
     return q ? rejectedForComparison(q) : undefined;
   })();
   const primaryPct = cdr != null && rRef != null ? sohRatioPct(cdr, rRef) : null;
@@ -286,8 +308,8 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       caveat: ARRHENIUS_CAVEAT,
       value: arrPct,
       unit: '%',
-      // B5.4 (D2, review round 1): shown for comparison with its qualifier, Rough at best (D14).
-      ...(arrQ ? { qualified: arrQ } : {}),
+      // B5.4 (D2, review rounds 1-2): shown for comparison on its own band, Rough at best, else untiered (D14).
+      ...(arrShown ?? {}),
     },
     {
       id: 'r0-cdr-slide',
@@ -471,8 +493,9 @@ export function tempMethods(i: TempInputs): MethodResult[] {
   const canLag = r0Raw != null && r0Raw > 0 && lag != null && Number.isFinite(lag);
   // ⚠️ B5.4: EVERY mΩ HERE CARRIES R'S QUALIFIER (the crank screen's: repeatability, condition, unverified shunt),
   // and a normalised one the CDR curve's width below 21 °C at its temperature (history.crankCcaShown's u). The
-  // rejected Arrhenius row stays visible (D14) capped Rough as outside the validated domain, its reason led by
-  // "rejected by this battery's data"; the lagged estimate is capped Rough as unvalidated against a battery-case
+  // rejected Arrhenius row stays visible (D14) on its OWN 13.7 % scatter, not R's terms (review round 2): that is
+  // past the Rough bar, so it is shown untiered and "not used", its reason led by "rejected by this battery's
+  // data"; the lagged estimate is capped Rough as unvalidated against a battery-case
   // sensor (D50: beside the others, never used). Review round 1: a crank whose resistance is refused
   // (rRefused) has every mΩ row withheld with that reason.
   const refusedWhy = i.rRefused ? `this start's resistance is not a measurement (${i.rRefused})` : null;
@@ -489,9 +512,18 @@ export function tempMethods(i: TempInputs): MethodResult[] {
   const rawV = can ? r0Raw * 1000 : null;
   const lagV = canLag ? cdrR25(r0Raw!, lag!) * 1000 : null;
   const arrV = can ? arrheniusR25(r0Raw, tempC) * 1000 : null;
-  const arrQ = (() => {
-    const q = rQ(arrV, tempC, ['outside-validated-domain']);
-    return q && !refusedWhy ? rejectedForComparison(q) : q;
+  // ⚠️ B5.4 review round 2: THE ARRHENIUS mΩ ON ITS OWN SCATTER, never the CDR curve's. Round 1 used rQ (R's
+  // condition 2.36 % and the CDR cold-curve width), so at 40 °C a 5.5 mΩ crank read "Arrhenius 6.63-7.37 Rough"
+  // beside "CDR 5.62 ± 0.3": two qualified ranges for one R25 that do not overlap. With the measured 13.7 % (2 sigma
+  // 27.4 %, past the 25 % Rough bar) it has no tier anywhere, so it is shown untiered, "not used" (D14).
+  const arrShown = (() => {
+    if (arrV == null || !Number.isFinite(arrV)) return undefined;
+    if (refusedWhy) return { qualified: withheldRow('r_mohm', refusedWhy) };
+    const terms: Term[] = [
+      { id: 'r-repeat', label: 'Back-to-back repeatability', kind: 'sigma', lo: CRANK_R_SIGMA.repeat * arrV, hi: CRANK_R_SIGMA.repeat * arrV, resolved: true },
+      { id: 'arrhenius-scatter', label: 'Arrhenius crank-to-crank scatter (13.7 %)', kind: 'sigma', lo: ARRHENIUS_R_SCATTER * arrV, hi: ARRHENIUS_R_SCATTER * arrV, resolved: true },
+    ];
+    return rejectedForComparison(qualify('r_mohm', arrV, terms, ['unverified-shunt', 'outside-validated-domain']));
   })();
   return [
     {
@@ -511,8 +543,8 @@ export function tempMethods(i: TempInputs): MethodResult[] {
       caveat: `${ARRHENIUS_CAVEAT} ${boardAir}`,
       value: arrV,
       unit: 'mohm',
-      // B5.4 review round 1 (D14): shown for comparison with its qualifier, Rough at best.
-      ...(arrQ ? { qualified: arrQ } : {}),
+      // B5.4 review rounds 1-2 (D14): shown for comparison on its own scatter, untiered and "not used".
+      ...(arrShown ?? {}),
     },
     {
       id: 'temp-none',

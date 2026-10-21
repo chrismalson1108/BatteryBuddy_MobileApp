@@ -121,6 +121,31 @@ describe('D6: what a crank summary may show (crankShown, the crank screen\'s rul
       if (ex.currentExcluded) expect([k, ex.rOhm]).toEqual([k, null]);
     }
   });
+  it('[real data, in-sample regression pin] the one R rule over the seeded marks: 69 of 733a\'s 95 cranks show R, none of 7402\'s 10', () => {
+    // Review round 2: the builder's report said 70 on 733a, the count before the current-window rule withheld #4.
+    // KNOWN_ANNOTATIONS as seeded on a fresh install, each crank's covering kinds by dqKindsAt (the replay's rule).
+    const { KNOWN_ANNOTATIONS, knownAnnotationRow } = require('../src/domain/dataQuality');
+    const { dqKindsAt } = require('../src/domain/sohEstimation');
+    const anns = KNOWN_ANNOTATIONS.map((a: any) => knownAnnotationRow(a, 1_800_000_000));
+    const run = (name: string) => {
+      const fx = loadFixture(name);
+      return fx.cranks.map((c) => {
+        const cc = { ...c, dqKinds: dqKindsAt(anns, fx.header.device, c.epochS) };
+        return { seq: c.seq, why: crankRRefusal(cc), shown: crankShown(cc).rOhm != null };
+      });
+    };
+    const a = run('441d644f733a_20260929_20261020');
+    expect([a.length, a.filter((r) => r.shown).length]).toEqual([95, 69]);
+    const seqs = (re: RegExp) => a.filter((r) => r.why != null && re.test(r.why)).map((r) => r.seq);
+    expect(seqs(/^rest uncertain$/)).toEqual([2, 6, 16, 39, 41, 43, 52, 67, 76]);
+    expect(seqs(/^current not a measurement/)).toEqual([4]);
+    expect(seqs(/^not a start$/)).toEqual([79, 80, 81, 82, 83, 84]);
+    expect(seqs(/^ground test window$/)).toEqual([85, 86, 87, 88, 89, 90, 91, 92, 93, 94]);
+    // Every crank the rule passes shows R, and none it refuses does.
+    expect(a.every((r) => r.shown === (r.why == null))).toBe(true);
+    const f = run('441d644f7402_20260925_20261002');
+    expect([f.length, f.filter((r) => r.shown).length]).toEqual([10, 0]);
+  });
   it('no R from a condemned, clipped, not-a-start or unmarked start', () => {
     expect(crankShown({ ...base, flags: base.flags | CFlag.NO_START }).rWhy).toBe('no start');
     expect(crankShown({ ...base, flags: base.flags | CFlag.REST_UNCERTAIN }).rWhy).toBe('rest uncertain');
@@ -170,23 +195,47 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
     expect(own.terms.map((t) => t.id)).not.toContain('derate');
     expect(own.caps).not.toContain('rated-basis');
   });
-  it('review round 1 (D14): the rejected Arrhenius row stays visible, Rough at best, its reason led by the rejection; the superseded SAE row is withheld', () => {
-    // RE-PINNED (B5.4 review round 1): the builder withheld this row, which overrode D14 ("Arrhenius stays
-    // visible, labelled 'rejected by this battery's data'") and section 1 ("CDR next to Arrhenius").
+  it('review rounds 1-2 (D14): the rejected Arrhenius row stays visible on its OWN band; the superseded SAE row is withheld', () => {
+    // RE-PINNED (B5.4 review round 2). Round 1 pinned it "Rough" on the primary row's terms - the CDR curve's
+    // temp-curve (2.4 %), r25-condition (2.36 %) and cold-curve width - a band that is not Arrhenius's (13.7 %
+    // scatter), so the qualifier was wider than the data support. It still stays visible (D14): either Rough on
+    // its own terms, or untiered and "not used" when those terms put it past the Rough bar.
     const rs = sohMethods({ crank, ...base });
     const a = by(rs, 'r0-endpoint-arrhenius');
     expect(a.value).not.toBeNull();
-    expect(a.qualified!.value).toBeCloseTo(a.value!, 9);
-    expect(a.qualified!.tier).toBe('rough');
-    expect(a.qualified!.caps).toEqual(expect.arrayContaining(['outside-validated-domain', 'single-observation', 'unverified-shunt']));
-    expect(a.qualified!.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison/);
+    const ids = a.qualified!.terms.map((t) => t.id);
+    expect(ids).toEqual(expect.arrayContaining(['arrhenius-scatter', 'r-repeat', 'derate']));
+    for (const cdrOnly of ['temp-curve', 'r25-condition', 'cold-curve']) expect([cdrOnly, ids.includes(cdrOnly as never)]).toEqual([cdrOnly, false]);
+    const sc = a.qualified!.terms.find((t) => t.id === 'arrhenius-scatter')!;
+    expect([sc.kind, sc.lo, sc.hi]).toEqual(['sigma', 0.137 * a.value!, 0.137 * a.value!]);
+    // On this 5.25 mΩ, 30 °C crank (about 83 % health) its own band is past the Rough bar: untiered, not used.
+    expect([a.qualified!.tier, a.qualified!.value]).toEqual(['withheld', null]);
+    expect(a.qualified!.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison and not used: with its own crank-to-crank scatter \(13\.7 %\)/);
+    expect(a.comparisonOnly).toBe(a.qualified!.reason);
     expect(a.qualified!.reason).not.toMatch(/temperature panel sets the two curves side by side/);
     expect(by(rs, 'r0-sae-endpoint').qualified!.reason).toMatch(/superseded by decision D3/);
-    // Never better than Rough, cold or warm; withheld (not clamped) above 100 %.
-    for (const tC of [-20, 0, 21, 40, 60]) {
-      const q = by(sohMethods({ crank: { ...crank, tempC: tC }, ...base }), 'r0-endpoint-arrhenius').qualified;
-      if (q) expect(['rough', 'withheld']).toContain(q.tier);
+    // Never better than Rough, cold or warm; a Rough one always overlaps the CDR row's range; withheld (not
+    // clamped) above 100 %, and then never shown for comparison.
+    for (const health of [0.4, 0.5, 0.64, 0.8, 0.95]) for (const tC of [-20, 0, 21, 40, 60]) {
+      const r = (expectedNewResistance(640) / health) * cdrTempFactor(tC);
+      const c = { vRest: 12.6, vMin: 12.6 - 600 * r, iPeak: -650, iAtVmin: -600, rInt: r, tempC: tC };
+      const rows = sohMethods({ crank: c, ...base });
+      const q = by(rows, 'r0-endpoint-arrhenius').qualified;
+      const p = by(rows, 'r0-endpoint').qualified;
+      if (!q) continue;
+      expect(['rough', 'withheld']).toContain(q.tier);
+      if (q.tier === 'rough' && p && p.tier !== 'withheld') expect([health, tC, q.lo! <= p.hi! && p.lo! <= q.hi!]).toEqual([health, tC, true]);
+      if (by(rows, 'r0-endpoint-arrhenius').comparisonOnly) expect(q.reason).toBe(by(rows, 'r0-endpoint-arrhenius').comparisonOnly);
+      if (/above 100 %/.test(q.reason)) expect(by(rows, 'r0-endpoint-arrhenius').comparisonOnly).toBeUndefined();
     }
+  });
+  it('review round 2: a low-health Arrhenius ratio inside the Rough bar on its own terms is Rough, its reason led by D14', () => {
+    const r = (expectedNewResistance(640) / 0.4) * cdrTempFactor(25);
+    const a = by(sohMethods({ crank: { vRest: 12.6, vMin: 12.6 - 600 * r, iPeak: -650, iAtVmin: -600, rInt: r, tempC: 25 }, ...base }), 'r0-endpoint-arrhenius');
+    expect(a.qualified!.tier).toBe('rough');
+    expect(a.comparisonOnly).toBeUndefined();
+    expect(a.qualified!.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison; /);
+    expect(a.qualified!.terms.map((t) => t.id)).toContain('arrhenius-scatter');
   });
   it('review round 1: a start whose R the crank screen withholds has every resistance row withheld here too, with the card\'s reason', () => {
     const cases: [string, Record<string, unknown>, { marksFailed?: boolean }, string][] = [
@@ -241,21 +290,41 @@ describe('D2: every number in the SoH methods panel carries its Qualified, or is
   });
 });
 
-describe('D2 (the same rule on the temperature panel): every mΩ carries R\'s qualifier, Arrhenius Rough at best', () => {
+describe('D2 (the same rule on the temperature panel): every mΩ carries R\'s qualifier; Arrhenius on its own scatter', () => {
   const { tempMethods } = require('../src/domain/methodsSoh');
   const by = (rs: any[], id: string) => rs.find((r) => r.id === id)!;
   it('warm: CDR and as-measured Estimated; cold: the CDR row carries the cold-curve width; the lag Rough', () => {
     const warm = tempMethods({ r0Raw: 0.0062, tempC: 38, lagTempC: 32 });
     expect([by(warm, 'temp-cdr').qualified.tier, by(warm, 'temp-none').qualified.tier, by(warm, 'temp-lag3h').qualified.tier]).toEqual(['estimated', 'estimated', 'rough']);
-    // RE-PINNED (B5.4 review round 1, D14): visible for comparison, capped Rough, the rejection named first.
+    // RE-PINNED (B5.4 review round 2, D14): visible for comparison, but on its own 13.7 % scatter, which is past
+    // the Rough bar: no tier, "not used". Round 1 pinned "Rough" on R's 2.36 % condition term.
     expect(by(warm, 'temp-arrhenius').value).not.toBeNull();
-    expect(by(warm, 'temp-arrhenius').qualified.tier).toBe('rough');
-    expect(by(warm, 'temp-arrhenius').qualified.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison/);
+    expect(by(warm, 'temp-arrhenius').qualified.tier).toBe('withheld');
+    expect(by(warm, 'temp-arrhenius').qualified.reason).toMatch(/^rejected by this battery's data \(D14\), shown for comparison and not used/);
+    expect(by(warm, 'temp-arrhenius').comparisonOnly).toBe(by(warm, 'temp-arrhenius').qualified.reason);
     expect(by(warm, 'temp-arrhenius').qualified.caps).toContain('outside-validated-domain');
     const cold = tempMethods({ r0Raw: 0.0062, tempC: 5 });
     expect(by(cold, 'temp-cdr').qualified.terms.map((t: any) => t.id)).toContain('cold-curve');
     expect(by(cold, 'temp-cdr').qualified.value).toBeCloseTo(by(cold, 'temp-cdr').value, 9);
     expect(tempMethods({ r0Raw: 0.0062, tempC: null }).every((r: any) => r.value != null || r.qualified == null)).toBe(true);
+  });
+  it('review round 2: the Arrhenius mΩ carries the 13.7 % term, never R\'s condition or the CDR cold curve, and is never a Rough range disjoint from the CDR row', () => {
+    // The reviewer's probe: 5.5 mΩ at 40 °C read "Arrhenius 6.63-7.37 Rough" beside "CDR 5.32-5.92 Estimated".
+    for (const tC of [10, 25, 40]) {
+      const rs = tempMethods({ r0Raw: 0.0055, tempC: tC });
+      const a = by(rs, 'temp-arrhenius');
+      const c = by(rs, 'temp-cdr');
+      const ids = a.qualified.terms.map((t: any) => t.id);
+      expect([tC, ids]).toEqual([tC, ['r-repeat', 'arrhenius-scatter']]);
+      expect(a.qualified.terms[1].lo).toBeCloseTo(0.137 * a.value, 12);
+      expect([tC, a.qualified.tier, a.qualified.lo, a.qualified.hi]).toEqual([tC, 'withheld', null, null]);
+      expect(a.comparisonOnly).toMatch(/13\.7 %/);
+      if (a.qualified.tier !== 'withheld') expect(a.qualified.lo <= c.qualified.hi && c.qualified.lo <= a.qualified.hi).toBe(true);
+    }
+    expect(by(tempMethods({ r0Raw: 0.0055, tempC: 40 }), 'temp-arrhenius').value).toBeCloseTo(7.0, 2);
+    // A refused resistance is withheld outright, never shown for comparison.
+    const ref = by(tempMethods({ r0Raw: 0.0055, tempC: 40, rRefused: 'no start' }), 'temp-arrhenius');
+    expect([ref.qualified.tier, ref.comparisonOnly]).toEqual(['withheld', undefined]);
   });
   it('review round 1: a refused resistance (ground test, no start, ...) withholds every mΩ row with the reason', () => {
     const rs = tempMethods({ r0Raw: 0.0062, tempC: 38, lagTempC: 32, rRefused: 'ground test window' });
@@ -375,6 +444,31 @@ describe('D7: a closed park is placed when the reads or the log prove where it l
     expect(closedParkSpan(est, [open, est], quiet(end - L, end - 3 * H), CHARGING_VOLTS)).toBeNull();
     // Within the tolerance (the first row 5 min in): placed.
     expect(closedParkSpan(est, [open, est], quiet(end - L, end + 600), CHARGING_VOLTS)).toEqual({ fromS: end - L, toS: end });
+  });
+  it('review round 2: the log route refuses when the newest logged run is not the run the read was taken in', () => {
+    // Two commute parks of the same length. The read is taken during drive C, before any of C's rows reached the
+    // log, so the newest logged run is drive B and the quiet stretch before B matches the board's length too.
+    const b0 = end;
+    const commute = [...drive(b0 - L - 1800, b0 - L), ...quiet(b0 - L, b0), ...drive(b0, b0 + 1200)];
+    const afterB = quiet(b0 + 1200, b0 + 1200 + L);
+    const read = { read_at: b0 + 1200 + L + 60, park_open: 0, park_seconds: L, park_as: -12000 };
+    // A logged quiet stretch after B, up to the read: a park was open again, so B did not close this one.
+    expect(closedParkSpan(read, [read], [...commute, ...afterB], CHARGING_VOLTS)).toBeNull();
+    // No log after B at all, and the read hours later: the log does not reach the run the read was taken in.
+    expect(closedParkSpan(read, [read], commute, CHARGING_VOLTS)).toBeNull();
+    // Within the tolerance of B's end, but a quiet row logged between: a 100 s park opened after B and closed
+    // when C (unlogged) started. B did not close it; without the rule it lands on [B start - 100 s, B start].
+    const e = b0 + 1200;
+    const short = { read_at: e + 500, park_open: 0, park_seconds: 100, park_as: -5 };
+    const noPrev = [...quiet(b0 - 2 * H, b0), ...drive(b0, e)];
+    expect(closedParkSpan(short, [short], [...noPrev, { epoch_s: e + 300, volts: 12.6 }], CHARGING_VOLTS)).toBeNull();
+    // Control for that case: no quiet row logged after B, so B is the run the read was taken in.
+    expect(closedParkSpan(short, [short], noPrev, CHARGING_VOLTS)).toEqual({ fromS: b0 - 100, toS: b0 });
+    // Control: the same log with drive C logged up to the read places the park between B and C.
+    const withC = [...commute, ...afterB, ...drive(b0 + 1200 + L, b0 + 1200 + L + 600)];
+    expect(closedParkSpan(read, [read], withC, CHARGING_VOLTS)).toEqual({ fromS: b0 + 1200, toS: b0 + 1200 + L });
+    // A read up to CLOSED_PARK_LOG_TOLERANCE_S after the run's last logged row (733a's worst is 240 s) still places.
+    expect(closedParkSpan({ ...est, read_at: end + 1200 + 590 }, [], log, CHARGING_VOLTS)).toEqual({ fromS: end - L, toS: end });
   });
   it('[real data, in-sample regression pin] 733a\'s newest read (17.48 h, closed) is placed by the log; the open-read route cannot place it', () => {
     const fx = loadFixture('441d644f733a_20260929_20261020');
@@ -526,6 +620,17 @@ describe('cosmetic: plain words, one statement of a reason, the remedy for the a
     expect(dqWindowWords(['MULTISTREAM_WINDOW'])).toBe('two log streams from one board');
     expect(dqWindowWords(['CLOCK_UNRELIABLE'])).toBe('clock unreliable');
   });
+  it('review round 2 (note): a covering window of a kind this build does not know is named, never an empty "()"', () => {
+    // coveringAnnotations drops unknown kinds today, so the path is forced: a newer build's kind reaching it.
+    const dq = require('../src/domain/dataQuality');
+    const spy = jest.spyOn(dq, 'coveringAnnotations').mockImplementation(() => [ann('FUTURE_KIND', 0, null)]);
+    try {
+      const t = restOcvExclusion([ann('FUTURE_KIND', 0, null)], 'd', 100, 50, null);
+      expect(spy).toHaveBeenCalled();
+      expect(t).toBe('inside a data-quality window that excludes resting voltage (an unrecognised window)');
+      expect(t).not.toContain('()');
+    } finally { spy.mockRestore(); }
+  });
   it('the fleet card does not restate a withheld charge\'s reason as its label', () => {
     const w = { tier: 'withheld' as const, tierWord: 'Withheld' };
     expect(chargeLabelLine('not computed (temperature not measured)', w, true)).toBeNull();
@@ -585,9 +690,31 @@ describe('C.2 item 5 (moved from B5.3, C): a refused zero names every cause the 
 /* ------------------------------------------------------------------ D12: the cloud-off build's false errors */
 
 describe('D12: a deliberate cloud skip logs nothing; a real refusal is still an Error', () => {
-  it('isDeliberateSkip', () => {
+  it('isDeliberateSkip: only "not configured" is deliberate', () => {
+    // RE-PINNED (B5.4 review round 2): this pinned "No cloud session" as deliberate (true). That case only happens in
+    // a configured, sign-in-gated build, where it is a lost session or a failed refresh that stops cloud sync (field
+    // data R6): a real failure, which the brief says stays an error.
     expect([isDeliberateSkip(SKIP_NOT_CONFIGURED), isDeliberateSkip(SKIP_NO_SESSION), isDeliberateSkip('1 item(s) did not sync: 400'), isDeliberateSkip(undefined)])
-      .toEqual([true, true, false, false]);
+      .toEqual([true, false, false, false]);
+  });
+  it('review round 2, through the real store: "No cloud session" writes an Error row (cloud.no_session); "not configured" writes none', async () => {
+    const pushed = { vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0, waveforms: 0, samples: 0, ocv: 0 };
+    const pulled = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
+    const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+    const h = loadStore({ online: true });
+    try {
+      const cloudRows = async () => (await h.DB.listAppEvents()).filter((e) => e.category === 'cloud');
+      h.fakes.syncToCloud.mockResolvedValue({ pushed, pulled, skipped: SKIP_NOT_CONFIGURED });
+      await h.useApp.getState().pushToCloud();
+      await settle();
+      expect(await cloudRows()).toHaveLength(0);
+      h.fakes.syncToCloud.mockResolvedValue({ pushed, pulled, skipped: SKIP_NO_SESSION });
+      await h.useApp.getState().pushToCloud();
+      await settle();
+      const rows = await cloudRows();
+      expect(rows.map((r) => [r.code, r.severity])).toEqual([['cloud.no_session', 'error']]);
+      expect(rows[0].message).toBe('Cloud sync stopped: no signed-in session');
+    } finally { await h.dispose(); }
   });
   it('through the real store: "not configured" writes no cloud.push_partial row; a refusal writes one', async () => {
     const pushed = { vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0, waveforms: 0, samples: 0, ocv: 0 };

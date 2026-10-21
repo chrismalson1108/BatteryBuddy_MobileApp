@@ -293,6 +293,22 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     expect(list).toMatch(/dipped to 8\.40 V · 820 A \(current not a measurement here\) · 22 °C · ground test window —/);
   });
 
+  it('review round 2: with the data-quality marks unread, the history list marks the current "not graded" as the card does', async () => {
+    setParams({ id: FIX.vehicleId });
+    const Hs = require('../src/app/history/[id]').default;
+    const before = await render(<Hs />);
+    expect(before).not.toContain('not graded');
+    const th = require('../src/lib/tempHealth');
+    const fail = jest.spyOn(th, 'markCrankContext').mockImplementation(async () => { throw new Error('B54fix2 test: no marks'); });
+    try {
+      const text = await render(<Hs />);
+      // Every start's amps carry the mark; none prints bare.
+      const amps = text.match(/· \d+ A( \([^)]*\))?/g) ?? [];
+      expect(amps.length).toBeGreaterThan(0);
+      for (const a of amps) expect(a).toMatch(/A \(not graded: data-quality marks unread\)$/);
+    } finally { fail.mockRestore(); }
+  });
+
   it('the history list gives an ordinary start\'s R its tier', async () => {
     setParams({ id: FIX.vehicleId });
     const Hs = require('../src/app/history/[id]').default;
@@ -533,7 +549,7 @@ describe('review round 1: the methods panels refuse the resistance the crank car
     expect(p).not.toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated/);
   });
 
-  it('control and D14: a sound newest crank keeps its tiers, and Arrhenius is shown Rough in both panels', async () => {
+  it('control and D14: a sound newest crank keeps its tiers, and Arrhenius is shown untiered and "not used" in both panels', async () => {
     const dev = 'b54meth00003';
     const { vid, summary } = await addVehicle(dev);
     await DB.insertCranks(dev, { id: `bat-${dev}`, startEpoch: null }, [crankAt(1, NOW - 3 * H, { tempC: 30 })] as any);
@@ -542,10 +558,33 @@ describe('review round 1: the methods panels refuse the resistance the crank car
     const Vs = V();
     const text = await render(<Vs />);
     expect(text).toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated 5\.25 mΩ/);
-    expect(text).toMatch(/Same ratio, Arrhenius \(beta 1500 K\) - rejected by this battery's data · Rough ≈\d+%/);
-    expect(text).toMatch(/Arrhenius \(beta 1500 K\) - rejected by this battery's data · Rough \d+\.\d{2} mΩ/);
+    // RE-PINNED (B5.4 review round 2): round 1 pinned "· Rough" on both rows, a tier on the CDR curve's error terms.
+    // On Arrhenius's own 13.7 % scatter neither row has a tier: the number, "not used" and why (D14 keeps it visible).
+    expect(text).toMatch(/Same ratio, Arrhenius \(beta 1500 K\) - rejected by this battery's data \d+% not used Shown for comparison, not used: rejected by this battery's data \(D14\); with its own crank-to-crank scatter \(13\.7 %\) the range is wider than the Rough bar, so it has no tier\./);
+    expect(text).toMatch(/Arrhenius \(beta 1500 K\) - rejected by this battery's data \d+\.\d{2} mΩ not used Shown for comparison, not used: /);
+    expect(text).not.toMatch(/rejected by this battery's data · (Confirmed|Good|Estimated|Rough)/);
+    expect(text).not.toMatch(/Not shown: rejected by this battery's data/);
     expect(text).not.toContain('the temperature panel sets the two curves side by side');
     expect(text).toContain('The further from 25 °C, the more the two curves disagree.');
+  });
+});
+
+describe('review round 2 (D14): MethodComparison shows a rejected method\'s untiered number only when its own qualifier is withheld', () => {
+  it('shownForComparison / fmt / labelWithTier / withheldText', () => {
+    const M = require('../src/ui/MethodComparison');
+    const { tempMethods } = require('../src/domain/methodsSoh');
+    const a = tempMethods({ r0Raw: 0.0055, tempC: 40 }).find((r: any) => r.id === 'temp-arrhenius');
+    expect(M.shownForComparison(a)).toMatch(/13\.7 %/);
+    expect(M.fmt(a)).toBe('7.00 mΩ');
+    expect(M.labelWithTier(a)).toBe(a.label);
+    expect(M.withheldText(a)).toBeNull();
+    expect(M.comparisonOnlyText(a)).toBe('Shown for comparison, not used: rejected by this battery\'s data (D14); with its own crank-to-crank scatter (13.7 %) the range is wider than the Rough bar, so it has no tier.');
+    // A tiered row never takes the path, even if the marker were set; a refused one never sets it ('—').
+    const cdr = tempMethods({ r0Raw: 0.0055, tempC: 40 }).find((r: any) => r.id === 'temp-cdr');
+    expect(M.shownForComparison({ ...cdr, comparisonOnly: 'x' })).toBeNull();
+    const ref = tempMethods({ r0Raw: 0.0055, tempC: 40, rRefused: 'no start' }).find((r: any) => r.id === 'temp-arrhenius');
+    expect([M.shownForComparison(ref), M.fmt(ref)]).toEqual([null, '—']);
+    expect(M.withheldText(ref)).toBe('Not shown: this start\'s resistance is not a measurement (no start).');
   });
 });
 
