@@ -78,9 +78,11 @@ describe('archive-provenance.mjs (C21: the main column runs on a git archive)', 
     fs.rmSync(path.join(dir, 'src', 'keep.ts'));
     fs.mkdirSync(path.join(dir, 'test-support'));
     fs.writeFileSync(path.join(dir, 'test-support', 'h.ts'), 'x\n');
+    // ignored.log matches the commit's own .gitignore. It is listed anyway: an ignored added file is
+    // still an added file (B2.5 review round 2; before, --exclude-standard hid it).
     fs.writeFileSync(path.join(dir, 'ignored.log'), 'x\n');
     const r = provenance(dir, repo, first);
-    expect(r.out?.dirtyPaths).toEqual(['src/app.ts', 'src/keep.ts', 'test-support/h.ts']);
+    expect(r.out?.dirtyPaths).toEqual(['ignored.log', 'src/app.ts', 'src/keep.ts', 'test-support/h.ts']);
     // The source repository's own index and HEAD are untouched by the comparison.
     expect(git(repo, ['status', '--porcelain']).stdout).toBe('');
     expect(git(repo, ['rev-parse', 'HEAD']).stdout.trim()).not.toBe(first);
@@ -163,6 +165,28 @@ describe('archive-provenance.mjs --harness-of (which commit the copied harness c
     expect(r.stderr).toMatch(msg);
   });
 
+  it('refuses an extra harness file that a .gitignore or the source repository\'s info/exclude would hide', () => {
+    const { repo, first, second } = harnessRepo();
+    const dir = extract(repo, first);
+    fs.mkdirSync(path.join(dir, 'test-support', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'test-support', 'h.ts'), 'harness v2\n');
+    // Hidden three ways at once: the archive's own .gitignore, a nested one, and the source repo's info/exclude.
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'dist/\n*.log\n');
+    fs.writeFileSync(path.join(dir, 'test-support', '.gitignore'), 'zz.test.ts\n');
+    fs.mkdirSync(path.join(repo, '.git', 'info'), { recursive: true });
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'override.log\n');
+    fs.writeFileSync(path.join(dir, 'test-support', 'dist', 'zz.test.ts'), 'x\n');
+    fs.writeFileSync(path.join(dir, 'test-support', 'override.log'), 'x\n');
+    const r = provenance(dir, repo, first, ['--harness-of', second]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/harness is not/);
+    expect(r.stderr).toMatch(/test-support\/dist\/zz\.test\.ts/);
+    expect(r.stderr).toMatch(/test-support\/override\.log/);
+    // And the plain provenance lists them too (record-baseline then refuses a non-harness extra).
+    const plain = provenance(dir, repo, first);
+    expect(plain.out?.dirtyPaths).toEqual(expect.arrayContaining(['.gitignore', 'test-support/dist/zz.test.ts', 'test-support/override.log']));
+  });
+
   it('refuses a harness commit the source repository does not have', () => {
     const { repo, first } = harnessRepo();
     const r = provenance(extract(repo, first), repo, first, ['--harness-of', 'deadbeefdeadbeef']);
@@ -239,6 +263,10 @@ describe('record-baseline.mjs and a git-archive run', () => {
     const m = JSON.parse(fs.readFileSync(out, 'utf8')).columns.main_5fb267f.metrics;
     expect([m['soc.w'].value, m['soc.w'].status, m['soc.w'].note]).toEqual([null, 'insufficient', 'withheld: only 4 of 5']);
     expect(m['ocv.x'].note).toBeUndefined();
+    // The summary does not count a withheld cell as "with a value" (C21: which metrics have a main value).
+    expect(r.stdout).toMatch(/1 with a value, 1 withheld \(no value\), 0 n\/a/);
+    expect(r.stdout).toMatch(/^with a value: ocv\.x$/m);
+    expect(r.stdout).toMatch(/^withheld \(no value\): soc\.w$/m);
   });
 
   it.each([

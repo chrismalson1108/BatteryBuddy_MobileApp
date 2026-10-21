@@ -11,7 +11,10 @@
  *   1. resolve `of` to a full commit sha in the source repository;
  *   2. read that commit's tree into a throwaway index file (GIT_INDEX_FILE in a temp directory);
  *   3. compare the archive directory against it: `diff-files` lists every tracked path that was changed
- *      or deleted, `ls-files --others --exclude-standard` every path that was added.
+ *      or deleted, `ls-files --others` every path that was added - INCLUDING paths a .gitignore, the
+ *      source repository's info/exclude or a global excludes file would hide. An ignored extra file is
+ *      still code jest can load (a test under a dist/ directory runs and can register metrics), so no
+ *      ignore rule is honoured; the only exclusions are the two named below.
  * The result is the archive's true difference from the commit, which record-baseline then judges (for a
  * main_ column only the harness paths may differ).
  *
@@ -20,8 +23,9 @@
  * of that commit's tree, restricted to those prefixes. Any changed, missing or extra harness file is a
  * refusal, so the recorded `harnessOf` is measured, not asserted.
  *
- * `node_modules` is excluded explicitly: the archive borrows the integration checkout's dependency tree
- * through a symlink (the same one every worktree uses), and that tree is not code under test.
+ * Exactly two things are excluded, both explicitly: `node_modules` (the archive borrows the integration
+ * checkout's dependency tree through a symlink, the same one every worktree uses, and that tree is not code
+ * under test) and the report directory (`--exclude-dir`, where run.mjs writes this run's results).
  *
  *   node scripts/backtest/archive-provenance.mjs --root <archive dir> --source-repo <repo> --of <sha>
  *        [--exclude-dir <repo-relative dir>] [--harness-of <sha>]
@@ -80,7 +84,8 @@ export function archiveProvenance({ root, sourceRepo, of, excludeDir = null, har
       // diff-files then lists.
       g(['update-index', '-q', '--refresh']);
       const changed = g(['diff-files', '--name-only', '-z', '--', ...pathspec]);
-      const added = g(['ls-files', '--others', '--exclude-standard', '--exclude=/node_modules', '-z', '--', ...pathspec]);
+      // No --exclude-standard: a gitignored added file is still an added file (see the header).
+      const added = g(['ls-files', '--others', '--exclude=/node_modules', '-z', '--', ...pathspec]);
       if (changed.status !== 0 || added.status !== 0) return { ok: false, reason: `git could not compare the archive with ${commit}` };
       const paths = [...new Set([...changed.stdout.split('\0'), ...added.stdout.split('\0')])]
         .filter(Boolean).filter((p) => !within(p)).sort();

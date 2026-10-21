@@ -144,8 +144,12 @@ const next = {
 };
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, `${JSON.stringify(stable(next), null, 1)}\n`);
-const withValue = metrics.filter((m) => m.status !== 'n/a').map((m) => m.baselineKey).sort();
+// Three disjoint lists (C21 asks which metrics have a main value): a withheld cell (status insufficient,
+// value null, e.g. soc.etaFitTripTotals) is neither a value nor n/a, so it is listed on its own.
+const withValue = metrics.filter((m) => m.status !== 'n/a' && m.value != null).map((m) => m.baselineKey).sort();
+const withheld = metrics.filter((m) => m.status !== 'n/a' && m.value == null).map((m) => m.baselineKey).sort();
 const na = metrics.filter((m) => m.status === 'n/a').map((m) => m.baselineKey).sort();
-console.log(`recorded column ${column} (${run.sha ?? 'no sha'}): ${withValue.length} with a value, ${na.length} n/a -> ${out}`);
+console.log(`recorded column ${column} (${run.sha ?? 'no sha'}): ${withValue.length} with a value, ${withheld.length} withheld (no value), ${na.length} n/a -> ${out}`);
 console.log(`with a value: ${withValue.join(', ') || 'none'}`);
+if (withheld.length) console.log(`withheld (no value): ${withheld.join(', ')}`);
 if (na.length) console.log(`n/a: ${na.join(', ')}`);
