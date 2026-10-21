@@ -594,10 +594,12 @@ describe('time the phone did not see', () => {
 });
 
 describe('the count\'s intervals never narrow the band', () => {
-  test('bins placed at the wider edge; unaccounted time since the anchor is time at an invalid temperature', () => {
+  test('bins placed at the wider edge; unaccounted time since the anchor is banded at an invalid temperature', () => {
     const c: PhoneCount = { ...emptyPhoneCount(), anchored: true, sinceAnchorS: 7200, countedS: 3600, validS: 3600, tempBins: { 30: 3600 }, tMinC: 30.2, tMaxC: 30.8 };
     const iv = phoneCountIntervals(c, CAL);
-    expect(iv).toEqual([{ dtS: 3600, tC: 31 }, { dtS: 3600, tC: null }]);
+    // B5.3: the same interval (tC null, the invalid-temperature band) marked as time nobody watched, so its cap
+    // says so (unwatched-time) instead of claiming the temperature was not measured.
+    expect(iv).toEqual([{ dtS: 3600, tC: 31 }, { dtS: 3600, tC: null, unobserved: true }]);
   });
 
   test('a stored count reads back no narrower: bins gone, measured time at the wider end, rounding toward unknown', () => {

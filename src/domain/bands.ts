@@ -332,8 +332,13 @@ export interface CounterArgs {
   /** The anchor's own band, in points (included as given). */
   anchorTerms?: readonly Term[];
   anchorCaps?: readonly Cap[];
-  /** The counted intervals, with their board temperature (null = invalid). */
-  intervals: readonly { dtS: number; tC: number | null }[];
+  /**
+   * The counted intervals, with their board temperature (null = invalid). `unobserved: true` marks time nobody
+   * watched (a disconnected gap, a seed's age, time with no record): it is banded exactly as an invalid
+   * temperature (same offset term, same cold-capacity floor, same 'outside' share), but it is attributed to the
+   * cap `unwatched-time`, not `temperature-invalid`, because no sensor failed (B5.3, report Appendix C.2 item 1).
+   */
+  intervals: readonly { dtS: number; tC: number | null; unobserved?: boolean }[];
   /** Charge and discharge throughput, Ah, both non-negative. */
   chargeAh: number;
   dischargeAh: number;
@@ -343,7 +348,16 @@ export interface CounterArgs {
   ratedAh: number | null;
   capacitySource: 'rated' | 'cca' | 'none';
   cal: OffsetCal;
+  /**
+   * ⚠️ TRUE ONLY WHEN THE BOARD'S OWN DRAW WAS SUBTRACTED FROM THIS COUNT (B5.3, report Appendix C.2 item 2).
+   * Firmware 0.34.0 subtracts a `cal self --bypass` current inside its own integrator only (Soc.h, `amps -
+   * selfA_`); the current it reports (live frames, log rows) is the shunt's. So the board's count passes the
+   * board's SELF_CURRENT_SET, and any count the phone integrates from reported current passes false: its
+   * one-sided term stays, because that count reads high by the board's draw whatever the flag says.
+   */
   selfCurrentSet: boolean;
+  /** Label for the one-sided term when selfCurrentSet is false: 'not-measured' (default) or 'not-subtracted'. */
+  selfCurrentNote?: 'not-measured' | 'not-subtracted';
   shuntVerified: boolean;
   /** Coldest valid temperature in the window; null when none was valid. */
   tMinC: number | null;
@@ -358,9 +372,11 @@ export interface CounterArgs {
  *    interval whose dtS is not finite or is negative cannot be integrated:
  *    the offset terms become Infinity and the figure is withheld, never
  *    narrowed by skipping it (B1.5 review);
- *  - self-current (one-sided low until measured), current gain, charge
- *    efficiency, capacity, cold capacity (C7: capacityFactor(-20 °C) and the
- *    cap `temperature-invalid` when any interval's temperature is invalid);
+ *  - self-current (one-sided low until measured AND subtracted from this
+ *    count), current gain, charge efficiency, capacity, cold capacity (C7:
+ *    capacityFactor(-20 °C) and the cap `temperature-invalid` when any
+ *    interval's temperature is invalid, or `unwatched-time` when the interval
+ *    is time nobody watched - same floor, same ceiling);
  *  - caps: `unzeroed-current`; `outside-validated-domain` when more than 25 %
  *    of the time is below 19.8 °C, above 60 °C or invalid, or the board has
  *    no own offset regression (C10); `fault-in-window`;
@@ -383,6 +399,7 @@ export function counterTerms(x: CounterArgs): Band {
   let totalS = 0;
   let outsideS = 0;
   let anyInvalid = false;
+  let anyUnobserved = false;
   let badInterval = false;
   for (const iv of x.intervals) {
     if (!finite(iv.dtS) || iv.dtS < 0) { badInterval = true; continue; }
@@ -393,7 +410,7 @@ export function counterTerms(x: CounterArgs): Band {
     for (const p of off.parts) byId.set(p.id, (byId.get(p.id) ?? 0) + (p.uV * 1e-6 / off.shuntOhm) * dt / 3600);
     for (const c of off.caps) if (c !== 'outside-validated-domain' && c !== 'temperature-invalid') caps.push(c);
     const valid = finite(iv.tC);
-    if (!valid) anyInvalid = true;
+    if (!valid) { if (iv.unobserved === true) anyUnobserved = true; else anyInvalid = true; }
     if (!valid || outsideBox({ tempC: OFFSET_BOX.tempC }, { tempC: iv.tC })) outsideS += dt;
   }
   if (x.intervals.length === 0 || totalS === 0) {
@@ -414,7 +431,8 @@ export function counterTerms(x: CounterArgs): Band {
     const s = toPts(SELF_CURRENT_A.measured * hours);
     terms.push(term('self-current', 'The board\'s own supply current (measured)', s, s));
   } else {
-    terms.push(term('self-current', 'The board\'s own supply current (not measured; the count may read high)', toPts(SELF_CURRENT_A.unmeasured * hours), 0));
+    const why = x.selfCurrentNote === 'not-subtracted' ? 'not subtracted from this count' : 'not measured';
+    terms.push(term('self-current', `The board's own supply current (${why}; the count may read high)`, toPts(SELF_CURRENT_A.unmeasured * hours), 0));
   }
   // Current gain on throughput.
   const throughput = Math.abs(x.chargeAh) + Math.abs(x.dischargeAh);
@@ -430,9 +448,10 @@ export function counterTerms(x: CounterArgs): Band {
   const more = Math.abs(net) * (1 / range.lo - 1);
   const less = Math.abs(net) * Math.max(0, 1 - 1 / range.hi);
   terms.push(net < 0 ? term('capacity', 'True capacity', more, less) : term('capacity', 'True capacity', less, more));
-  // Cold capacity (C7).
-  const tMinValid = finite(x.tMinC) && !anyInvalid;
-  if (!tMinValid) caps.push('temperature-invalid');
+  // Cold capacity (C7). Unwatched time has no temperature either: the same floor, its own cap.
+  const tMinValid = finite(x.tMinC) && !anyInvalid && !anyUnobserved;
+  if (!finite(x.tMinC) || anyInvalid) caps.push('temperature-invalid');
+  if (anyUnobserved) caps.push('unwatched-time');
   const f = capacityFactor(tMinValid ? (x.tMinC as number) : CAPACITY_FLOOR_C);
   const cold = CAPACITY_COLD_FRACTION * Math.max(0, 1 - f) * Math.abs(net);
   terms.push(term('capacity-cold', 'Capacity lost to cold', cold, cold));
