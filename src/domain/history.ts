@@ -1088,3 +1088,22 @@ export function crankRExclusionText(dqKinds: readonly string[] | null | undefine
     setup ? 'its current and voltage reference come from a different measurement setup'
       : 'its current reading there is not a measurement'}. No resistance is taken from it, and the health figure leaves it out.`;
 }
+
+/**
+ * A start row's temperature on the trip screen (B4.2 review round 5 note): the reading only when it is a
+ * measurement. `marked` is the crank after tempHealth.markFrozenTemps, or null when the marks are not (yet)
+ * known - then no temperature is printed, never the raw value. A stuck sensor reads "stuck" (733a #85 on, at
+ * 19.625 °C), a start inside a window excluding 'temperature' (a boot burst, interleaved streams, the bench)
+ * reads "—", as on the history list.
+ */
+export function crankTempText(
+  marked: { epochS: number | null; tempC: number | null; tempFrozen?: boolean } | null,
+  anns: readonly DqAnnotation[], deviceId: string,
+): string {
+  if (!marked) return '—';
+  if (marked.tempFrozen) return 'stuck';
+  if (marked.tempC == null || !Number.isFinite(marked.tempC)) return '—';
+  if (marked.epochS == null || !Number.isFinite(marked.epochS)
+    || coveringAnnotations(anns, deviceId, marked.epochS, marked.epochS, 'temperature').length) return '—';
+  return `${marked.tempC.toFixed(0)} °C`;
+}

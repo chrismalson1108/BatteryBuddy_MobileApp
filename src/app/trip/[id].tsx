@@ -15,10 +15,13 @@ import { RouteMap } from '../../ui/RouteMap';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { bandText, tripBands, tripCalAt, type TripBands } from '../../domain/tripBands';
 import { tripBoardContext } from '../../lib/tripParkData';
+import { markFrozenTemps } from '../../lib/tempHealth';
+import { crankTempText } from '../../domain/history';
+import type { DqAnnotation } from '../../domain/dataQuality';
 import type { OffsetCal } from '../../domain/bands';
 import { tripStory, END_FIX_AFTER_S, PARKED_MAX_AGE_S, type TripStory } from '../../domain/tripStory';
 import { routePermission, type RoutePermission } from '../../lib/locationPermission';
-import { tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
+import { ALTERNATOR_LOW_NOT_CHARGING_A, tripAlternatorLow, tripAlternatorWatchV } from '../../domain/alerts';
 import { Linking } from 'react-native';
 import { Body, Caption, Card, Divider, Heading, KeyValue, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
@@ -47,6 +50,19 @@ const clockLabel = (epochS: number) =>
  * so it is the half that is always there, and it reads the crossings more
  * precisely than a line over a road ever will.
  */
+/**
+ * The current half of the alternator caution, with its band (plan B4.2: "Amps and Ah are shown with the
+ * band"). tripAlternatorLow only raises it with a finite mean current; the claim is that no charge INTO the
+ * battery can be shown - the mean is not a whole band above ALTERNATOR_LOW_NOT_CHARGING_A - never that the
+ * battery took none, which an unzeroed channel cannot say.
+ */
+function altCurrentClause(meanA: number | null, offsetA: number | null): string {
+  const line = `${ALTERNATOR_LOW_NOT_CHARGING_A.toFixed(1)} A`;
+  if (meanA == null || !Number.isFinite(meanA)) return 'with no charge into the battery that the current reading shows.';
+  const band = offsetA != null && Number.isFinite(offsetA) ? ` ± ${offsetA.toFixed(2)} A (the current channel's offset band)` : '';
+  return `with the battery's mean current ${meanA.toFixed(2)} A${band} not clearly above ${line}, so no charge into the battery can be shown.`;
+}
+
 function CurrentTrace({ points, t0, t1 }: { points: LogPoint[]; t0: number; t1: number }) {
   const t = useTheme();
   // ⚠️ A LEFT GUTTER, BECAUSE THE PLOT HAD NO AXIS AT ALL. It drew a bare zero
@@ -125,6 +141,8 @@ export default function TripScreen() {
   const [gaps, setGaps] = useState<LinkGap[]>([]);
   const [points, setPoints] = useState<LogPoint[]>([]);
   const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  // Each start's temperature words (crankTempText), keyed device:seq; absent until the marks are read - '—'.
+  const [crankTemps, setCrankTemps] = useState<Map<string, string>>(new Map());
   const [vehicleName, setVehicleName] = useState<string>('');
   const [route, setRoute] = useState<RoutePoint[]>([]);
   const [story, setStory] = useState<TripStory | null>(null);
@@ -135,6 +153,14 @@ export default function TripScreen() {
   const [tempNow, setTempNow] = useState<number | null>(null);
 
   useEffect(() => { nav.setOptions({ title: 'Drive' }); }, [nav]);
+
+  const markTemps = useCallback(async (deviceId: string, list: CrankEvent[], anns: readonly DqAnnotation[]) => {
+    let marked: CrankEvent[];
+    try { marked = await markFrozenTemps(deviceId, list); } catch { return; }   // fail closed: every row stays '—'
+    const m = new Map<string, string>();
+    for (const c of marked) m.set(`${deviceId}:${c.seq}`, crankTempText(c, anns, deviceId));
+    setCrankTemps(m);
+  }, []);
 
   const load = useCallback(async () => {
     // The id is deviceId:startedAt — stable across recomputation, because the
@@ -169,6 +195,10 @@ export default function TripScreen() {
       setCal(b?.calApplied ?? null);
       const tripCranks = all.filter((c) => found.crankSeqs.includes(c.seq));
       setCranks(tripCranks);
+      // ⚠️ NO RAW TEMPERATURE ON A START ROW (B4.2 review round 5): a stuck sensor (733a #85 on) printed
+      // "20 °C" as a measurement. Until the marks are read, and if they cannot be, the row prints '—'.
+      setCrankTemps(new Map());
+      void markTemps(deviceId, tripCranks, board.annotations);
       // The board's neighbouring drives bound where this one's start and rest
       // can be read from (domain/tripStory.ts).
       const prevEnd = idx + 1 < trips.length ? trips[idx + 1].endedAt : null;
@@ -202,7 +232,7 @@ export default function TripScreen() {
       setGaps(pairLinkGaps(events).filter((g) => gapOverlaps(g, found.startedAt, found.endedAt + 60)));
     }
     setVehicleName(fleet.find((f) => f.device?.device_id === deviceId)?.vehicle.name ?? deviceId);
-  }, [id, fleet]);
+  }, [id, fleet, markTemps]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -409,11 +439,13 @@ export default function TripScreen() {
           <KeyValue k="Highest" v={`${trip.maxVolts.toFixed(2)} V`} />
           <KeyValue k="Lowest" v={`${trip.minVolts.toFixed(2)} V`} />
           <KeyValue k="Peak charge current" v={`${trip.peakChargeA.toFixed(0)} A${bands?.peakCharge ? ` ${bandText(bands.peakCharge, 'A')}` : ''}`} />
-          {tripAlternatorLow(trip) ? (
+          {/* B4.4 hand-off: the mean current is judged with its offset band, as alternator_low judges it - an
+              inconclusive current no longer clears the drive. No bands (none computed): today's point rule. */}
+          {tripAlternatorLow({ ...trip, meanChargingOffsetA: bands?.chargingOffsetA ?? null }) ? (
             <Caption style={{ color: t.watch }}>
               The alternator averaged below {tripAlternatorWatchV(trip.meanChargingTempC).toFixed(2)} V
               {trip.meanChargingTempC != null && trip.meanChargingTempC > 25 ? ` (the floor for ${trip.meanChargingTempC.toFixed(0)} °C)` : ''}
-              {' '}with the battery taking no charge on average. That is low for a running engine
+              {' '}{altCurrentClause(trip.meanChargingAmps, bands?.chargingOffsetA ?? null)} That is low for a running engine
               and is worth a look if it repeats across drives.
             </Caption>
           ) : null}
@@ -440,7 +472,7 @@ export default function TripScreen() {
                 <Caption>dip {c.vMin.toFixed(2)} V</Caption>
                 <Caption>{c.iPeak.toFixed(0)} A</Caption>
                 <Caption>{c.durationMs} ms</Caption>
-                <Caption>{c.tempC != null ? `${c.tempC.toFixed(0)} °C` : '—'}</Caption>
+                <Caption>{crankTemps.get(`${trip.deviceId}:${c.seq}`) ?? '—'}</Caption>
               </Row>
             </Card>
           </Pressable>

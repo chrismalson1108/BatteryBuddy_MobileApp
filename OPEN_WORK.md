@@ -345,7 +345,7 @@ the gauge and the methods panel show.
     `tempValidAt` bands every row at the invalid temperature. Passing none
     compiles and refuses (wider bands, "temperature was not a measurement"
     hours), so pass the phone's verdicts or the chart shows almost no band.
-  - **Once B4.4 merges (B4.2 review round 4):** B4.4 adds
+  - **B4.4 has merged (b220f53; was "once B4.4 merges", B4.2 review round 4) - B4.1, do this now:** B4.4 adds
     `legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA` to fleetHealth's
     `computeSoh` input. `sohHistory` takes its SohInput from the caller, so
     pass `legacyAssumedRatedCca` to `sohHistory` exactly as fleetHealth passes
@@ -647,12 +647,21 @@ the gauge and the methods panel show.
   legacy count above 62 % and no shown figure or count range at or under
   62 %). To reverse: delete the ceiling branch in `socLevel`; that makes
   alerts rarer, so it needs D51 reopened.
-- **B4.2 (trip screen): pass the offset band to `tripAlternatorLow`.** It now
+- **DONE in B4.2 review round 5. B4.2 (trip screen): pass the offset band to `tripAlternatorLow`.** It now
   takes `meanChargingOffsetA` (bands.currentOffsetBandA at the drive's
   charging temperature, through the B1.6 gate, with the board's calibration);
   given it, an inconclusive current no longer clears the drive, exactly as
-  alternator_low judges it. Without it, today's point rule (trip/[id].tsx
-  passes nothing yet).
+  alternator_low judges it. Without it, today's point rule.
+  **Done:** `tripBands` returns `chargingOffsetA`, the largest
+  `currentOffsetBandA(tripCalAt(cal, drive start), T).a` over the rows the
+  drive's mean charging current averages (charging run rows the guard did not
+  refuse, finite current), each T through the phone's `tempValidAt` verdict
+  (invalid temperature: the invalid band); trip/[id].tsx passes it. The
+  caution's sentence now prints the mean current with that band ("not clearly
+  above 0.2 A, so no charge into the battery can be shown") in place of "the
+  battery taking no charge on average". With no band (tripBands failed) the
+  point rule, as before. Real data, in-sample: 0 drives on 733a (75) or 7402
+  (3) are below the watch voltage at all, so no real drive changes.
 - **B4.6 (store.ts, C6 merge order): B4.4 merges first.** B4.4 edited
   the runAlertPass block (the `alertQualifiedInputs` call, `alertPassPlan`
   replacing the raise / kindsToKeepOpen pair, and in review round 1 the

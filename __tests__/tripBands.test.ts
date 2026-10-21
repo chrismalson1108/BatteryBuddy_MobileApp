@@ -4,6 +4,7 @@
  * IN-SAMPLE REGRESSION PIN (fixture 441d644f733a_20260929_20261020), not
  * accuracy evidence.
  */
+import { tripAlternatorLow, tripAlternatorWatchV } from '../src/domain/alerts';
 import { currentOffsetBandA } from '../src/domain/bands';
 import { CURRENT_GAIN } from '../src/domain/provenance';
 import { deriveTrips, type LogPoint } from '../src/domain/trips';
@@ -167,6 +168,56 @@ describe('the calibration a drive was measured under, not today\'s (B4.2 review)
   });
 });
 
+describe('the offset band the mean charging current is judged with (B4.4 hand-off: tripAlternatorLow)', () => {
+  const dev = '441d644f733a';
+  /** `mins` of charging at `volts` and `amps`, 10 s rows, temperature from `tempAt(s)`. */
+  const lowDrive = (mins: number, volts: number, amps: number, tempAt: (s: number) => number | null = () => 20): LogPoint[] => {
+    const out: LogPoint[] = [];
+    for (let s = 0; s <= mins * 60; s += 10) out.push(row(T0 + s, volts, amps, tempAt(s)));
+    for (let s = 60; s <= 120; s += 60) out.push(row(T0 + mins * 60 + s, 12.6, -0.05, 20));
+    return out;
+  };
+
+  test('it is the widest row band among the rows the mean averages, at each row\'s judged temperature', () => {
+    const cal = { deviceId: dev, shuntMicroOhm: 100 };
+    const log = lowDrive(20, 13.3, 0.3);
+    const b = tripBands(tripOf(log), log, cal, { tempValidAt: () => true });
+    expect(b.chargingOffsetA).toBeCloseTo(currentOffsetBandA(cal, 20).a, 12);   // 733a unzeroed at 20 °C: 0.435 A
+    // One hot row widens it; an invalid temperature takes the invalid band; no verdict passed is the invalid band too.
+    const hot = lowDrive(20, 13.3, 0.3, (s) => (s === 600 ? 45 : 20));
+    expect(tripBands(tripOf(hot), hot, cal, { tempValidAt: () => true }).chargingOffsetA).toBeCloseTo(currentOffsetBandA(cal, 45).a, 12);
+    expect(tripBands(tripOf(log), log, cal, { tempValidAt: () => false }).chargingOffsetA).toBeCloseTo(currentOffsetBandA(cal, null).a, 12);
+    expect(tripBands(tripOf(log), log, cal).chargingOffsetA).toBeCloseTo(currentOffsetBandA(cal, null).a, 12);
+    // Universality: a 50 µΩ shunt doubles it; a zeroed channel narrows it.
+    expect(tripBands(tripOf(log), log, { ...cal, shuntMicroOhm: 50 }, { tempValidAt: () => true }).chargingOffsetA! / b.chargingOffsetA!).toBeCloseTo(2, 9);
+    expect(tripBands(tripOf(log), log, { ...cal, zeroed: true, zeroTempC: 25 }, { tempValidAt: () => true }).chargingOffsetA!).toBeLessThan(b.chargingOffsetA!);
+    // A refused (railed) row is not in the mean, so its temperature is not in the band.
+    const railedHot = lowDrive(20, 13.3, 0.3, (s) => (s === 600 ? 45 : 20)).map((p) => (p.epoch_s === T0 + 600 ? { ...p, amps: 1250 } : p));
+    expect(tripBands(tripOf(railedHot), railedHot, cal, { tempValidAt: () => true }).chargingOffsetA).toBeCloseTo(currentOffsetBandA(cal, 20).a, 12);
+  });
+
+  test('a drive below the watch voltage at a mean +0.3 A: cautioned when banded (733a unzeroed), not by the point rule', () => {
+    const cal = { deviceId: dev, shuntMicroOhm: 100 };
+    const log = lowDrive(20, 13.3, 0.3);
+    const t = tripOf(log);
+    const b = tripBands(t, log, cal, { tempValidAt: () => true });
+    expect(t.meanChargingAmps).toBeCloseTo(0.3, 9);
+    expect(tripAlternatorLow(t)).toBe(false);                                                  // point rule: 0.3 > 0.2 clears it
+    expect(tripAlternatorLow({ ...t, meanChargingOffsetA: b.chargingOffsetA })).toBe(true);    // 0.3 - 0.435 < 0.2: inconclusive
+    // A drive taking a clear charge (3 A) stays cleared; one at 0.1 A stays cautioned either way.
+    const charging = lowDrive(20, 13.3, 3);
+    const tc = tripOf(charging);
+    expect(tripAlternatorLow({ ...tc, meanChargingOffsetA: tripBands(tc, charging, cal, { tempValidAt: () => true }).chargingOffsetA })).toBe(false);
+    const flat = lowDrive(20, 13.3, 0.1);
+    const tf = tripOf(flat);
+    expect(tripAlternatorLow(tf)).toBe(true);
+    expect(tripAlternatorLow({ ...tf, meanChargingOffsetA: tripBands(tf, flat, cal, { tempValidAt: () => true }).chargingOffsetA })).toBe(true);
+    // No charging rows at all: no band.
+    const parked = [row(T0, 12.6, -0.05, 20), row(T0 + 60, 12.6, -0.05, 20)];
+    expect(tripBands({ startedAt: T0, endedAt: T0 + 60, chargeAs: 0, dischargeAs: 0, netAh: 0, peakChargeA: 0 }, parked, cal).chargingOffsetA).toBeNull();
+  });
+});
+
 describe('733a drives (IN-SAMPLE REGRESSION PIN)', () => {
   test('how many of its drives\' nets clear their band on the unzeroed channel', () => {
     const fx = loadFixture('441d644f733a_20260929_20261020');
@@ -184,10 +235,39 @@ describe('733a drives (IN-SAMPLE REGRESSION PIN)', () => {
     const gt = trips.filter((t, i) => bands[i].currentExcludedBy.includes('GROUND_TEST'));
     expect(gt.every((t) => t.endedAt >= 1792291800 && t.startedAt < 1792472400)).toBe(true);
     expect(gt.length).toBe(PIN733_GROUND_TEST);
+    // The alternator caution on the trip screen, before (point rule) and after (judged with chargingOffsetA).
+    const point = trips.filter((t) => tripAlternatorLow(t)).length;
+    const banded = trips.filter((t, i) => tripAlternatorLow({ ...t, meanChargingOffsetA: bands[i].chargingOffsetA })).length;
+    const belowWatch = trips.filter((t) => t.meanChargingVolts != null && t.meanChargingVolts < tripAlternatorWatchV(t.meanChargingTempC)).length;
+    expect({ point, banded, belowWatch }).toEqual(PIN733_ALT_LOW);
   });
 });
+
+describe('7402 drives (IN-SAMPLE REGRESSION PIN, second board)', () => {
+  test('the trip-screen alternator caution, point rule vs judged with the offset band', () => {
+    const fx = loadFixture('441d644f7402_20260925_20261002');
+    const log: LogPoint[] = fx.samples.filter((s) => s.volts != null && s.amps != null)
+      .map((s) => ({ epoch_s: s.epoch_s, volts: s.volts!, amps: s.amps!, temp_c: s.temp_c, soc: s.soc }));
+    const valid = new Map(fx.samples.map((s) => [s.epoch_s, !excludedFor(s.dq, 'temperature')]));
+    const trips = deriveTrips(fx.header.device, log, [], { shuntMicroOhm: 100 });
+    const cal = { deviceId: fx.header.device, shuntMicroOhm: 100, zeroed: false };
+    const bands = trips.map((t) => tripBands(t, log, cal, { tempValidAt: (e) => valid.get(e) === true }));
+    const point = trips.filter((t) => tripAlternatorLow(t)).length;
+    const banded = trips.filter((t, i) => tripAlternatorLow({ ...t, meanChargingOffsetA: bands[i].chargingOffsetA })).length;
+    const belowWatch = trips.filter((t) => t.meanChargingVolts != null && t.meanChargingVolts < tripAlternatorWatchV(t.meanChargingTempC)).length;
+    expect(trips.length).toBeGreaterThan(0);
+    // Banding never clears a drive the point rule flags.
+    expect(banded).toBeGreaterThanOrEqual(point);
+    expect({ drives: trips.length, point, banded, belowWatch }).toEqual(PIN7402_ALT_LOW);
+  });
+});
+
+/** 7402: drives with the alternator caution, point vs banded, and how many sit below the watch voltage at all (regression pin). */
+const PIN7402_ALT_LOW = { drives: 3, point: 0, banded: 0, belowWatch: 0 };
 
 /** 733a's drives by net verdict (computed on this branch; regression pin). */
 const PIN733: Record<string, number> = { in: 71, unknown: 4 };
 /** 733a's drives overlapping the ground-test window (regression pin). */
 const PIN733_GROUND_TEST = 9;
+/** 733a's drives with the trip-screen alternator caution: point rule vs judged with the offset band (regression pin). */
+const PIN733_ALT_LOW = { point: 0, banded: 0, belowWatch: 0 };

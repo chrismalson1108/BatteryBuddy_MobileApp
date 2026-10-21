@@ -14,13 +14,18 @@
  *   - history: the resistance chart is R25 at 25 °C from admitted starts only,
  *     with whiskers, rested starts marked and the 0.29 capture change named;
  *     a list row inside a ground-test window prints no R and names the window;
+ *     a CURRENT_CLIPPED start has no R on either screen (as the archive); when
+ *     the data-quality marks cannot be read, both screens withhold R, its tier,
+ *     the CCA and the chart and say so (fail closed, review round 5);
  *   - rests and rest: the reading's own tier pill in place of "Settled" and
  *     "Rested 4 h+ - may read high", "N h after engine stop", no percentage
  *     where the qualifier withholds one, the 6-hour projection row wired;
  *   - trip: the parked draw from the board's park accumulator, terminal
  *     voltages labelled "not rested", every amp-hour and the peak current with
  *     its band, no direction read off a net whose band spans zero, the
- *     implausible readings counted, the zeroed board's drift caveat;
+ *     implausible readings counted, the zeroed board's drift caveat; the
+ *     alternator caution judges the mean current with its offset band (B4.4)
+ *     and prints that band; the start rows print no stuck temperature;
  *   - trips: each drive's net with its band, the implausible readings, the
  *     board's own caveat.
  *
@@ -315,6 +320,42 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     }
   });
 
+  it('the data-quality marks cannot be read: no R, no R tier, no CCA, no board temperature, and it says so (review round 5, fail closed)', async () => {
+    const th = require('../src/lib/tempHealth');
+    const fail = jest.spyOn(th, 'markCrankContext').mockImplementation(async () => { throw new Error('B42fix5 test: no marks'); });
+    try {
+      setParams({ id: `${FIX.deviceId}:2` });   // the admitted fixture start: with marks it shows R, its tier and a CCA
+      fixtureStore.setState({ transport: null });
+      const C = Crank();
+      const text = await render(<C />);
+      const { MARKS_FAILED_TEXT } = require('../src/app/crank/[id]');
+      expect(text).toContain(MARKS_FAILED_TEXT);
+      expect(text).not.toMatch(/= \d+\.\d\d ± \d+\.\d\d mΩ/);
+      expect(text).not.toContain('Estimated: the shunt value');
+      expect(text).not.toMatch(/\d+–\d+ CCA/);
+      expect(text).toContain("not while this start's data-quality marks are unread");
+      expect(text).toContain('Board temperature not shown: the data-quality marks could not be read');
+      expect(text).not.toContain('18.0 °C');
+    } finally { fail.mockRestore(); }
+  });
+
+  it('a CURRENT_CLIPPED start: no R, no R tier, no CCA, as the archive blanks it (review round 5 note)', async () => {
+    const { CFlag } = require('../src/device/contract');
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null },
+      [crank(79, NOW - 40 * 86400, { tempC: 25, flags: FIXTURE_CRANKS[1].flags | CFlag.CURRENT_CLIPPED })] as any);
+    setParams({ id: `${FIX.deviceId}:79` });
+    fixtureStore.setState({ transport: null });
+    const C = Crank();
+    const text = await render(<C />);
+    const { CLIPPED_R_TEXT } = require('../src/app/crank/[id]');
+    expect(text).toContain(CLIPPED_R_TEXT);
+    expect(text).not.toMatch(/= \d+\.\d\d ± \d+\.\d\d mΩ/);
+    expect(text).not.toContain('Estimated: the shunt value');
+    expect(text).not.toMatch(/\d+–\d+ CCA/);
+    expect(text).toContain('not from a start whose current was clipped');
+    expect(text).toContain('the resistance worked out from it would be an overestimate - so none is shown');
+  });
+
   it('control after the retractions: the admitted fixture start still shows its R and the Estimated tier', async () => {
     setParams({ id: `${FIX.deviceId}:2` });
     fixtureStore.setState({ transport: null });
@@ -402,6 +443,41 @@ describe('history/[id] (SOH-14)', () => {
     } finally {
       await DB.retractAnnotation(a.id);
     }
+  });
+
+  it('the data-quality marks cannot be read: no chart and no R on any row, and it says so (review round 5, fail closed)', async () => {
+    setParams({ id: FIX.vehicleId });
+    const Hs = require('../src/app/history/[id]').default;
+    const mOhm = (x: string) => (x.match(/\d+\.\d mΩ/g) ?? []).length;
+    const before = await render(<Hs />);
+    expect(mOhm(before)).toBeGreaterThan(0);
+    expect(before).toContain('Internal resistance over time (at 25 °C)');
+    const th = require('../src/lib/tempHealth');
+    const fail = jest.spyOn(th, 'markCrankContext').mockImplementation(async () => { throw new Error('B42fix5 test: no marks'); });
+    try {
+      const text = await render(<Hs />);
+      const { HISTORY_MARKS_FAILED_TEXT } = require('../src/app/history/[id]');
+      expect(text).toContain(HISTORY_MARKS_FAILED_TEXT);
+      expect(text).not.toContain('Internal resistance over time (at 25 °C)');
+      expect(mOhm(text)).toBe(0);
+    } finally { fail.mockRestore(); }
+  });
+
+  it('a CURRENT_CLIPPED start prints no R in the list; an unclipped one beside it does (review round 5 note)', async () => {
+    const { CFlag } = require('../src/device/contract');
+    const base = { ...FIXTURE_CRANKS[1] };
+    const listed = [
+      { ...base, seq: 201, epochS: NOW - 2 * 86400, flags: base.flags | CFlag.CURRENT_CLIPPED },
+      { ...base, seq: 202, epochS: NOW - 3 * 86400 },
+    ];
+    const spy = jest.spyOn(DB, 'listCranks').mockImplementation(async () => listed as any);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Hs = require('../src/app/history/[id]').default;
+      const text = await render(<Hs />);
+      expect((text.match(/\d+\.\d mΩ/g) ?? []).length).toBe(1);
+      expect((text.match(/dipped to /g) ?? []).length).toBe(2);
+    } finally { spy.mockRestore(); }
   });
 
   it('a capture-revision change breaks the line and the caption says so (B4.2 review)', async () => {
@@ -651,6 +727,69 @@ describe('trip/[id] and (tabs)/trips (TEM-5, SOC-8)', () => {
       expect(text).not.toContain('The drive took out more than the alternator put back');
       expect(text).not.toMatch(/Net charge [^A]*Ah ±/);
     } finally { fail.mockRestore(); }
+  });
+
+  it('a drive below the watch voltage at a mean +0.3 A: the caution shows when the current is judged with its band, not on the point rule (B4.4 hand-off)', async () => {
+    // Unzeroed devices row: this fixture board's band is 0.77 A (its own caveat says so), so +0.3 A does not show charging.
+    const low = t0 - 5 * 86400;
+    const rows: Row[] = [];
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: low + s, volts: 13.3, amps: 0.3, tempC: working(20, s), soc: null });
+    for (let s = 60; s < 2 * H; s += 60) rows.push({ epochS: low + 20 * 60 + s, volts: 12.62, amps: -0.05, tempC: working(20, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    setParams({ id: `${FIX.deviceId}:${low}` });
+    const D = require('../src/app/trip/[id]').default;
+    const text = await render(<D />);
+    expect(text).toMatch(/The alternator averaged below 13\.\d\d V/);
+    expect(text).toMatch(/with the battery's mean current 0\.30 A ± 0\.\d\d A \(the current channel's offset band\) not clearly above 0\.2 A, so no charge into the battery can be shown\./);
+    expect(text).not.toContain('taking no charge on average');
+    // Control: with no band (tripBands fails) the point rule applies, and +0.3 A clears the drive, as before B4.4.
+    const tb = require('../src/domain/tripBands');
+    const fail = jest.spyOn(tb, 'tripBands').mockImplementation(() => { throw new Error('B42fix5 test: no band'); });
+    try {
+      const unbanded = await render(<D />);
+      expect(unbanded).not.toContain('The alternator averaged below');
+    } finally { fail.mockRestore(); }
+  });
+
+  it('the start rows print a temperature only when it is a measurement: "stuck" in a frozen run, "—" in a boot burst (review round 5 note)', async () => {
+    const wd = t0 - 6 * 86400;
+    const rows: Row[] = [];
+    for (let s = 0; s <= 10 * 60; s += 10) rows.push({ epochS: wd + s, volts: 14.1, amps: 18, tempC: working(23, s), soc: null });
+    for (let s = 60; s < 2 * H; s += 60) rows.push({ epochS: wd + 10 * 60 + s, volts: 12.62, amps: -0.05, tempC: working(23, s), soc: null });
+    await DB.insertSamples(FIX.deviceId, rows as any);
+    await DB.insertCranks(FIX.deviceId, { id: FIX.batteryId, startEpoch: null },
+      [crank(96, wd - 30, { tempC: 19.625 }), crank(97, wd + 300, { tempC: 41 }), crank(98, wd + 500, { tempC: 23 })] as any);
+    const { annotationId } = require('../src/domain/dataQuality');
+    const ann = (kind: string, fromS: number, toS: number) => ({
+      id: annotationId(FIX.deviceId, kind, fromS), device_id: FIX.deviceId, kind, from_s: fromS, to_s: toS,
+      source: 'owner', detector: null, detector_version: null, params: null, note: 'B4.2 round 5 test', retracted_at: null, created_at: NOW, updated_at: NOW,
+    } as any);
+    const anns = [ann('TEMP_FROZEN', wd - 90, wd - 10), ann('BOOT_BURST', wd + 290, wd + 310)];
+    for (const a of anns) await DB.upsertAnnotation(a);
+    try {
+      setParams({ id: `${FIX.deviceId}:${wd}` });
+      const D = require('../src/app/trip/[id]').default;
+      const full = await render(<D />);
+      expect(full).toContain('3 starts');
+      // The start rows only (the board's caveat names the current temperature too).
+      const text = full.slice(full.indexOf('3 starts'));
+      expect(text).toContain('stuck');
+      expect(text).not.toContain('20 °C');   // the stuck 19.625 °C, never printed as a reading
+      expect(text).not.toContain('41 °C');   // inside the boot burst: not a measurement
+      expect(text).toContain('23 °C');       // the control start: a working sensor's reading
+      // The marks cannot be read: no start prints a temperature at all.
+      const th = require('../src/lib/tempHealth');
+      const fail = jest.spyOn(th, 'markFrozenTemps').mockImplementation(async () => { throw new Error('B42fix5 test: no marks'); });
+      try {
+        const failedFull = await render(<D />);
+        expect(failedFull).toContain('3 starts');
+        const failed = failedFull.slice(failedFull.indexOf('3 starts'));
+        expect(failed).not.toMatch(/\d+ °C/);
+        expect(failed).not.toContain('stuck');
+      } finally { fail.mockRestore(); }
+    } finally {
+      for (const a of anns) await DB.retractAnnotation(a.id);
+    }
   });
 
   // Last in this block: the annotation it adds stays in the database.

@@ -98,6 +98,15 @@ export interface TripBands {
    * change, a rail, interleaved streams...): its amps are from another measurement setup, or unknown.
    */
   currentExcludedBy: DqKind[];
+  /**
+   * B4.4 hand-off (OPEN_WORK E4): the current-offset band U, amps, that the drive's MEAN charging current
+   * (trip.meanChargingAmps) is judged against by tripAlternatorLow - the largest currentOffsetBandA(cal, T).a
+   * over the rows that mean averages (the charging run rows the guard did not refuse, with a finite current),
+   * each at its temperature through the same B1.6 verdict as every other band here. The mean of correlated
+   * offsets each within its row's band is within the largest of them, so this bounds the mean's offset.
+   * Offset only, as alternator_low judges it (alerts.altLowOffsetA). Null when no row enters the mean.
+   */
+  chargingOffsetA: number | null;
 }
 
 /**
@@ -124,6 +133,7 @@ export function tripBands(
   const caps = new Set<Cap>();
   let refusedRows = 0;
   let peakRow: (typeof rows)[number] | null = null;
+  let chargingOffsetA: number | null = null;
   const tOf = (p: (typeof rows)[number]): number | null => {
     if (!finite(p.temp_c)) return null;
     // No verdict passed: not a measurement (the invalid band), never the raw reading (B4.2 review round 2).
@@ -138,6 +148,10 @@ export function tripBands(
     const i = run[k];
     const p = rows[i];
     if (refused[i]) { refusedRows += 1; continue; }
+    if (finite(p.amps)) {
+      const u = currentOffsetBandA(cal, tOf(p)).a;
+      if (chargingOffsetA == null || !(u <= chargingOffsetA)) chargingOffsetA = u;
+    }
     if (finite(p.amps) && p.amps > 0 && (peakRow == null || p.amps > (peakRow.amps as number))) peakRow = p;
     // The same intervals deriveTrips integrates: each pair of neighbouring run rows, neither refused, at most
     // MAX_GAP_S apart - banded at the widest offset of every logged row from one to the other (the band is
@@ -186,7 +200,7 @@ export function tripBands(
   const currentExcludedBy = dev && opts.annotations?.length
     ? [...new Set(coveringAnnotations(opts.annotations, dev, trip.startedAt, trip.endedAt, 'current').map((a) => a.kind as DqKind))]
     : [];
-  return { net, charge, discharge, offsetAh, peakCharge, netVerdict, refusedRows, calApplied: cal, currentExcludedBy };
+  return { net, charge, discharge, offsetAh, peakCharge, netVerdict, refusedRows, calApplied: cal, currentExcludedBy, chargingOffsetA };
 }
 
 /**

@@ -16,7 +16,7 @@ import {
 } from '../src/domain/estimation';
 import { Chemistry, type CrankEvent } from '../src/device/contract';
 import {
-  ROLLUP_MIN_ROWS, SOC_DOT_FILLED_TIERS, crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords, dotFilled, unionTerms, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, socHistory, socHistoryCaption, socHistoryHours,
+  ROLLUP_MIN_ROWS, SOC_DOT_FILLED_TIERS, crankCcaShown, crankDqExcludedBy, crankTempText, crankRExcludedBy, crankRExclusionText, dqWindowWords, dotFilled, unionTerms, rebootSpansFrom, resistanceChartSeries, socAnchorsFrom, socHistory, socHistoryCaption, socHistoryHours,
   sohHistory, sohHistoryCaption, sohTempGaps, type SocAnchor, type SocHistory, type SocHour,
 } from '../src/domain/history';
 import { chargeCalFromSnapshots } from '../src/domain/socCharge';
@@ -1006,5 +1006,21 @@ describe('crankRExcludedBy / crankRExclusionText (the crank screen and the histo
     const s85 = marked.find((c) => c.seq === 85)!;
     expect(s85.dqKinds).toContain('TEMP_FROZEN');
     expect(crankRExclusionText(s85.dqKinds)).toContain('(ground test)');
+  });
+});
+
+describe('crankTempText (the trip screen\'s start rows; review round 5 note)', () => {
+  const ann = (kind: string, from_s: number, to_s: number, device_id = 'D1') => ({ id: `${device_id}:${kind}:${from_s}`, device_id, kind, from_s, to_s,
+    source: 'owner', detector: null, detector_version: null, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0 }) as any;
+  test('a reading only when it is a measurement; never the raw value while the marks are unknown', () => {
+    const c = { epochS: 1000, tempC: 19.625 };
+    expect(crankTempText(null, [], 'D1')).toBe('—');                                       // marks not read: no temperature
+    expect(crankTempText({ ...c, tempFrozen: true }, [], 'D1')).toBe('stuck');             // 733a #85 on
+    expect(crankTempText(c, [ann('BOOT_BURST', 900, 1100)], 'D1')).toBe('—');              // a window excluding temperature
+    expect(crankTempText(c, [ann('INTERLEAVED', 900, 1100)], 'D1')).toBe('—');
+    expect(crankTempText(c, [ann('GROUND_TEST', 900, 1100)], 'D1')).toBe('20 °C');         // the ground test excludes current, not temperature
+    expect(crankTempText(c, [ann('BOOT_BURST', 900, 1100, 'D2')], 'D1')).toBe('20 °C');    // another board's window
+    expect(crankTempText({ epochS: 1000, tempC: null }, [], 'D1')).toBe('—');
+    expect(crankTempText({ epochS: null, tempC: 25 }, [], 'D1')).toBe('—');               // undated: its windows are unknown
   });
 });

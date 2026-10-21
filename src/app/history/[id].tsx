@@ -6,7 +6,7 @@ import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
 import { deviceTimeline } from '../../state/fleetHealth';
-import { Chemistry, type CrankEvent } from '../../device/contract';
+import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
@@ -34,6 +34,9 @@ export function historyCountLabel(n: number, limit: number = HISTORY_LIMIT): str
   return `${n} recorded start${n === 1 ? '' : 's'}`;
 }
 
+/** The history list's sentence when the data-quality marks could not be read (fail closed, review round 5). */
+export const HISTORY_MARKS_FAILED_TEXT = 'Not graded: the data-quality marks for these starts could not be read, so which of them fall in a window excluded for crank resistance is unknown. No resistance chart and no resistance on any row until they can be.';
+
 export default function HistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
@@ -50,6 +53,8 @@ export default function HistoryScreen() {
   const deviceId = summary?.device?.device_id ?? null;
   const live = activeDeviceId === deviceId && connection.phase === 'ready';
   const [cranks, setCranks] = useState<GradedCrank[]>([]);
+  // The data-quality marks could not be read: fail closed - no chart and no R on any row (review round 5).
+  const [marksFailed, setMarksFailed] = useState(false);
   const [haveWave, setHaveWave] = useState<Set<number>>(new Set());
   const [verdicts, setVerdicts] = useState<Map<number, boolean | null>>(new Map());
   const [fetching, setFetching] = useState<number | null>(null);
@@ -85,6 +90,7 @@ export default function HistoryScreen() {
     // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
     // needs the same marks - data quality, the pre-crank temperature, the rest class, the capture revision.
     let rows: GradedCrank[] = frozen;
+    let failed = false;
     // ⚠️ WITH EVERY CRANK OF THE DEVICE AS restedStart'S EVIDENCE, as fleetHealth passes it (B4.2 review): the
     // rest verdict is cached for the session, so one taken from this screen's 300 rows of one battery would be
     // the verdict the headline reuses.
@@ -92,7 +98,10 @@ export default function HistoryScreen() {
       const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
       const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
       rows = await markCrankContext(deviceId, frozen, { timeline, deviceCranks });
-    } catch { rows = frozen; }
+    } catch { rows = frozen; failed = true; }
+    // ⚠️ UNMARKED CRANKS HAVE NO dqKinds, SO EVERY WINDOW CHECK WOULD PASS THEM (B4.2 review round 5): the chart
+    // would plot ground-test starts and the rows would print their R. Withhold both instead.
+    setMarksFailed(failed);
     setCranks(rows);
     const seqs = await DB.waveformSeqs(deviceId);
     setHaveWave(seqs);
@@ -127,7 +136,7 @@ export default function HistoryScreen() {
   // chemistry and the store's rested anchors, as computeSoh grades - and gives
   // R normalised to 25 °C on the CDR curve with its cold-curve width.
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
-  const chart = resistanceChartSeries(resistanceTrendPoints(cranks, { chemistry: chem, anchors: summary?.crankAnchors ?? [] }));
+  const chart = resistanceChartSeries(marksFailed ? [] : resistanceTrendPoints(cranks, { chemistry: chem, anchors: summary?.crankAnchors ?? [] }));
   const trend = chart.points;
   // Starts left off the chart, by why: the health gate's own refusal, or no resistance to plot (no measured R).
   const starts = cranks.filter((c) => c.epochS != null && !notAStart(c));
@@ -189,7 +198,16 @@ export default function HistoryScreen() {
               </Card>
               <SectionHeader title={historyCountLabel(cranks.length)} />
             </View>
-          ) : <SectionHeader title={historyCountLabel(cranks.length)} />
+          ) : (
+            <View>
+              {marksFailed ? (
+                <Card style={{ marginBottom: space.md }}>
+                  <Caption style={{ color: t.watch }}>{HISTORY_MARKS_FAILED_TEXT}</Caption>
+                </Card>
+              ) : null}
+              <SectionHeader title={historyCountLabel(cranks.length)} />
+            </View>
+          )
         }
         renderItem={({ item }) => {
           // ⚠️ D20 / D40 (B4.2 review round 4): a start inside a window that excludes crank resistance (the
@@ -197,7 +215,9 @@ export default function HistoryScreen() {
           // screen and the archive's crank file do; the chart already leaves it out.
           const rExcluded = crankRExcludedBy(item.dqKinds);
           const tempExcluded = crankDqExcludedBy(item.dqKinds, 'temperature').length > 0;
-          const r = rExcluded.length ? null : internalResistance(item);
+          // A clipped start's R is an overestimate (the archive blanks it), and with the marks unread no row's
+          // windows are known: no R either way (review round 5).
+          const r = rExcluded.length || marksFailed || (item.flags & CFlag.CURRENT_CLIPPED) !== 0 ? null : internalResistance(item);
           const fault = notAStart(item);
           // ⚠️ NOT `vMin < CRANK_FLOOR_V`. That test was removed from the alert
           // and from the crank detail screen because it was wrong 10 times out
@@ -217,7 +237,7 @@ export default function HistoryScreen() {
                   </Text>
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'
-                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
+                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
