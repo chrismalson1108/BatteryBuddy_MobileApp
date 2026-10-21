@@ -1286,10 +1286,50 @@ cosmetic items) plus B5.3's items C-E (Appendix C.2 items 3-5 of the B3.2/B4/B5 
   cloud session" logs again, as its own Error code `cloud.no_session` (only "not configured" is a deliberate,
   silent skip). A closed park placed from the log now needs the newest logged run to be the run the read was
   taken in. The history list marks the current "not graded" when the marks are unread.
-- **For the integrator (merge with B5.1):** the new provenance entry `arrhenius-scatter` (data-fit, SOH_BOX,
-  metric `crank.cvPlanAdmitted`) changes the generated block of `docs/VALIDATION_LEDGER.md`. After merging,
-  regenerate it with `LEDGER_REGENERATE=1 npx jest __tests__/validationLedger.test.ts` and commit the block.
+- **B5.1's ledger:** the new provenance entry `arrhenius-scatter` (data-fit, SOH_BOX, metric
+  `crank.cvPlanAdmitted`) is listed in `docs/VALIDATION_LEDGER.md` row (b), and the generated block is
+  regenerated (B5.4 merged the plan branch for this, with B5.1's E4 subsection kept below).
 - **For the orchestrator (Simulator re-check):** the states to re-open are listed in the B5.4 build notes.
+
+### E4 hand-offs recorded by B5.1 (LEDGER), binding on the named package
+
+`docs/VALIDATION_LEDGER.md` now holds rows (a)-(k), five assumption rows
+(l)-(p) and twelve open-item rows (q)-(ab), checked by
+`__tests__/validationLedger.test.ts`. The B5.1 items above are done there:
+B4.8's C13 gap is row (x), the 4 h count gap (y), the bands the suite has no
+power over and the unexercised 97 % bar (z), the REST_8H things the
+generator does not model (aa), the alert chain's silent side (ab); every box
+narrower than the B4.8 range is in the generated table with its row.
+B3.3's SOH-8 2-of-8 is (q), B3.5's 12/16 bar (r), D54 (s), D16 vs D51 (t),
+B3.6's unbounded zero hold (u), B4.3's uptime wrap (v), B4.2's 12-hour truth
+cap (w). No fixture meets the ledger's minimum content today (733a: 0 parks
+of 36 h after a zero, because it was never zeroed; the Falcon: clock
+unreliable), so no box can widen yet.
+
+- **Whoever acts on ledger rows (c), (g) or (j) first (app; no batch-5
+  package owns it): build the per-device store before resolving anything.**
+  C23 makes those rows per device / per battery, but the zeroed floor, the
+  itc residual, `BEYOND_12H_RESOLVED` and `COUNTER_SKILL_DEMONSTRATED` are
+  global constants with no per-device override. The ledger test refuses a
+  looser move of any of them unless a "Global resolutions" entry cites
+  qualifying fixtures from two or more devices, so one board's zero, parks
+  or counter skill cannot be applied until a per-device mechanism exists.
+- **B5.3 (wording, provenance.ts is not B5.1's file):** the
+  `COUNTER_SKILL_DEMONSTRATED` doc comment still quotes the batch-1 run
+  (published 5.90 vs running mean 4.52, n 13; paired +1.55 [-1.6, +4.7]).
+  The merged harness gives `soc.publishedRms` 5.70 (n 10),
+  `soc.runningMeanRms` 4.93 (n 9), `soc.publishedVsRunningMean` +0.99
+  [-3.04, +5.04] (n 9). Same conclusion (no skill); the numbers differ.
+- **B5.3 (re-addressed from "B5", not B5.1's file):** "Device SoC" on
+  Diagnostics still prints the board's bare telemetry.soc (diagnostics.tsx;
+  items above under B4.1 and B4.3).
+- **Integrator (re-addressed: no batch-5 package owns store.ts):** the
+  B4.6 item "batch 5 / a store.ts slot: the dq runner runs only at the end
+  of the cloud pull" has no owner in batch 5.
+- **CI (Chris applies; `.github` is off limits to agents):** the backtest
+  report step proposed in `docs/ci/app-test-backtest-report.patch` could
+  render with `--ledger docs/VALIDATION_LEDGER.md`, so the CI artifact
+  shows every ledger row beside its metrics. Proposed only.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
