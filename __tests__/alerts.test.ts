@@ -217,8 +217,15 @@ describe('hysteresis: an open alert clears at its clear point, not its raise poi
       ...ctx(hot, soc),
       soh: { soh: 0.82, band: 'watch', confidence: 0.9 } as any,   // < 0.80 + 0.05
     };
+    // Each kind on its own (or beside kinds of other families) is held.
+    const shallow = ['soc_low', 'soh_watch', 'temperature_extreme'];
+    expect(kindsToKeepOpen(shallow, [], c).sort()).toEqual([...shallow].sort());
+    const deep = ['soc_critical', 'soh_replace', 'temperature_extreme'];
+    expect(kindsToKeepOpen(deep, [], c).sort()).toEqual([...deep].sort());
+    // B4.4 / SOH-10: with both depths of one condition open, the deeper one is
+    // held and SUPERSEDES the shallower, which resolves (never both open).
     const all = ['soc_low', 'soc_critical', 'soh_watch', 'soh_replace', 'temperature_extreme'];
-    expect(kindsToKeepOpen(all, [], c).sort()).toEqual([...all].sort());
+    expect(kindsToKeepOpen(all, [], c).sort()).toEqual([...deep].sort());
   });
 });
 
@@ -253,13 +260,37 @@ describe('alternator alerts need the condition sustained', () => {
   it('does NOT raise, however long sustained, once the mean current shows the battery gaining charge', () => {
     // Exactly the field case (R4): 13.3-13.5 V on a hot afternoon while still
     // taking +1.2 to +2.0 A - a temperature-compensated/smart charger, not a
-    // weak alternator.
+    // weak alternator. B4.4: "shows" now means the WHOLE offset band is above
+    // the 0.2 A line. On 733a's own calibration (unzeroed, in the offset fit)
+    // at a measured 25 C the band is (37.5 uV) / 100 uOhm = 375 mA, so +1.5 A
+    // shows charging.
     const firstSeen = { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S + 1) };
-    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 1.5 })).not.toContain('alternator_low');
-    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: ALTERNATOR_LOW_NOT_CHARGING_A + 0.01 }))
-      .not.toContain('alternator_low');
+    const cal733a = { offsetCal: { deviceId: '441d644f733a', zeroed: false }, tempValid: true };
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 1.5, ...cal733a })).not.toContain('alternator_low');
     expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: ALTERNATOR_LOW_NOT_CHARGING_A }))
       .toContain('alternator_low');
+  });
+
+  it('B4.4: a mean current whose offset band straddles the 0.2 A line no longer suppresses it', () => {
+    // Before B4.4 +0.21 A suppressed the alert on an unzeroed channel whose
+    // offset alone is hundreds of mA. Now only 'above' suppresses; the alert
+    // fires as often as before or more, never less.
+    const firstSeen = { alternator_low: NOW - (SUSTAIN_ALTERNATOR_LOW_S + 1) };
+    const cal733a = { offsetCal: { deviceId: '441d644f733a', zeroed: false }, tempValid: true };
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: ALTERNATOR_LOW_NOT_CHARGING_A + 0.01, ...cal733a }))
+      .toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 0.5, ...cal733a })).toContain('alternator_low');
+    // A zeroed channel at its zero temperature: U = 5 uV / 100 uOhm = 50 mA.
+    const zeroed = { offsetCal: { deviceId: '441d644f733a', zeroed: true, zeroTempC: 25 }, tempValid: true };
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 0.24, ...zeroed })).toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 0.26, ...zeroed })).not.toContain('alternator_low');
+    // No calibration passed, or a temperature that is not a measurement: the
+    // widest band, which suppresses least (+1.5 A is not enough).
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 1.5 })).toContain('alternator_low');
+    // 733a at an unmeasured temperature: |dT| = 35 C, U = 79.5 uV / 100 uOhm =
+    // 795 mA, so +0.9 A no longer shows charging; at a measured 25 C it does.
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 0.9, ...cal733a, tempValid: false })).toContain('alternator_low');
+    expect(kinds(low, undefined, { now: NOW, firstSeen, altLowMeanAmps: 0.9, ...cal733a })).not.toContain('alternator_low');
   });
 
   it('an unknown mean current (nothing observed long enough yet) does not raise either', () => {

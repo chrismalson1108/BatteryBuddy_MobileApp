@@ -734,7 +734,13 @@ export interface ChargeHour {
   /** chargeFigure's result; q (B3.2's qualifier) is absent on a checkout without it (main, baseline mode). */
   figure: ChargeFigure & { q?: Qualified };
   /** The integrator or seed behind a 'measured' figure; null when there was none. */
-  state: (Pick<SocState, 'soc' | 'confidence' | 'anchored' | 'secondsSinceAnchor'> & { count?: SocState['count'] }) | null;
+  state: (Pick<SocState, 'soc' | 'confidence' | 'anchored' | 'secondsSinceAnchor'> & {
+    count?: SocState['count'];
+    /** B4.4's alert replay: the legacy rule's rest gate and the count's current-frame temperature verdict. */
+    restedSeconds?: number; driftAh?: number; tempValid?: boolean; tempInvalidSinceS?: number | null;
+  }) | null;
+  /** B4.4's alert replay: the calibration in force at this hour (calAt), as chargeFigure was given it. */
+  cal?: ReturnType<typeof calAt>;
   /** The board's published count (samples.soc) on the newest row at or before t, 0-100, or null. */
   boardSocPct: number | null;
 }
@@ -901,7 +907,13 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
     });
     out.push({
       t: H, figure,
-      state: state ? { soc: state.soc, confidence: state.confidence, anchored: state.anchored, secondsSinceAnchor: state.secondsSinceAnchor, ...(state.count ? { count: state.count } : {}) } : null,
+      state: state ? {
+        soc: state.soc, confidence: state.confidence, anchored: state.anchored, secondsSinceAnchor: state.secondsSinceAnchor,
+        restedSeconds: state.restedSeconds, driftAh: state.driftAh,
+        ...(state.tempValid !== undefined ? { tempValid: state.tempValid, tempInvalidSinceS: state.tempInvalidSinceS ?? null } : {}),
+        ...(state.count ? { count: state.count } : {}),
+      } : null,
+      cal,
       boardSocPct: newest && newest.soc != null ? newest.soc * 100 : null,
     });
   }

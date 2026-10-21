@@ -230,6 +230,68 @@ the gauge and the methods panel show.
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
 
+### E4 hand-offs recorded by B4.4 (ALERTS), binding on the named package
+
+- **Chris (decision, PROVISIONAL, reversible): D16 against D51 for an unrated
+  battery.** Until you rule, D51 governs ALERTS and D16 governs every
+  displayed figure. An unrated battery (no rating, no baseline) keeps
+  today's soh alert path: `computeSoh`'s `legacy` - the alert input only - is
+  graded at the 600 CCA batch-1 code assumed (`LEGACY_ASSUMED_RATED_CCA`,
+  fleetHealth passes it), and the alert body says "No CCA rating is set for
+  this battery, so this is graded against an assumed 600 CCA, as the app
+  always has. Set the battery's rating to grade it properly." The headline,
+  bands and every screen still show no grade. To reverse: drop
+  `legacyAssumedRatedCca` from fleetHealth (one line); the ratchet entry
+  `soh.legacyAssumedRatedCca` is any-change.
+- **Chris (decision taken on the B1.6 hand-off, reversible): the SoC
+  "ceiling" rule.** C1 says the band rule applies "at any tier that is not
+  withheld". During a temperature fault the legacy confidence falls under
+  0.5 about 7-9 h in and the count is withheld for WIDTH (its low side, the
+  relaxation terms, is the wide one), so no rule could raise on a truly low
+  battery - the hand-off said it must. B4.4 raises soc_low / soc_critical
+  when a phone count withheld ONLY by the Rough bar has its UPPER edge under
+  the line (`countCeilingPct`; never for a cap-withheld count - fault in its
+  window, no rating, settling - or one with no value). The body publishes no
+  figure: "the whole of its range is below N %". Horizon on synthetic
+  histories at a true 20 %: a 733a-calibrated board 18 h (unzeroed) / 31 h
+  (zeroed) after the sensor stops; a board outside the offset fit about 4-8 h
+  (the C10 envelope). An alert already open stays open (its clear needs the
+  legacy count above 62 % and no shown figure or count range at or under
+  62 %). To reverse: delete the ceiling branch in `socLevel`; that makes
+  alerts rarer, so it needs D51 reopened.
+- **B4.2 (trip screen): pass the offset band to `tripAlternatorLow`.** It now
+  takes `meanChargingOffsetA` (bands.currentOffsetBandA at the drive's
+  charging temperature, through the B1.6 gate, with the board's calibration);
+  given it, an inconclusive current no longer clears the drive, exactly as
+  alternator_low judges it. Without it, today's point rule (trip/[id].tsx
+  passes nothing yet).
+- **B4.6 (store.ts, C6 merge order): B4.4 merges first.** B4.4 edited only
+  the runAlertPass block (the `alertQualifiedInputs` call, `alertPassPlan`
+  replacing the raise / kindsToKeepOpen pair), a new `alertQualifiedInputs`
+  function after it, and two import lines. B4.6's SetTime block does not
+  overlap.
+- **For the record (corrections):**
+  - The B3.3 round-1 claim that batch-1 code raised a soh alert "from about
+    crank #4" on 733a is false. Replayed through batch-1 head (349b78c) and
+    main (5fb267f) in `git archive`s: nothing at #1-7 (#5-7 have a 'watch'
+    point band at confidence 0.25-0.34, under the 0.4 gate); soh_watch from
+    #8. Pinned in `__tests__/alertReplay.backtest.test.ts`.
+  - Batch-1 head held soh_watch AND soh_replace open together from #54 to
+    #95. B4.4: watch #8-23, soh_replace from #24 (the first threshold update)
+    to #95, never both.
+  - The Falcon's soc alert opened 7 h (connected) / 4 h (disconnected) later
+    on batch-1 head than on main, from 2026-10-02 01:00Z. That is B1.6's
+    frozen-temperature refusal (batch 1), not B4.4: B4.4 equals batch-1 head
+    at every one of those hours.
+  - alternator_low on 733a: 3 alerts on batch-1 head, 1 on B4.4. The one
+    stays open over all three of batch-1's (the clear now needs the whole
+    offset band to show charging), so the alert is open longer, not rarer.
+- **Simulator (orchestrator / Chris): open the Alerts tab** with a
+  temp_sensor_fault alert (733a while TEMP_FROZEN is open) and check the
+  title "<vehicle>: the monitor's temperature sensor is not working" and the
+  full body; a soc alert body with "about N % (lo-hi %, Rough)"; the
+  temperature_extreme title "engine bay hot at the monitor".
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each

@@ -76,12 +76,11 @@
  * through seedSocFromLiveEstimator (alerts.socLiveSeedRefusals). The SoH
  * alert's INPUT: real and synthetic crank histories through computeSoh, then
  * evaluateAlerts (alerts.sohProducerVectors). The call sites' ROW SELECTION
- * (store.ts) is not exercised. NOT pinned, because today's code
- * does not do it: "shouldClear requires band known" (C2). Today an 'unknown'
- * health (computeSoh's soh 1 on insufficient data) clears an open soh alert.
- * B4.4 implements C2 and must then append the already-present hold-open
- * vector 'soh-unknown-band-insufficient-data' to alerts.holdOpenVectors (the
- * ratchet will list it as "tighten the lock").
+ * (store.ts) is not exercised. C2 ("shouldClear requires band known"): B4.4
+ * implemented it and appended the hold-open vector
+ * 'soh-unknown-band-insufficient-data' to alerts.holdOpenVectors; B4.4's
+ * qualified vectors (alerts.qualified*, alerts.socCeilingInputVectors) pin the
+ * C1 input semantics of the new SoC, parasitic, sensor and health rules.
  *
  * WHAT THIS RATCHET DOES NOT SEE. It reads APP code only. The firmware's
  * guards (est::sohGate, kMinSocForSoh, kSohRejectCflags, the OcvWindows.h and
@@ -128,8 +127,10 @@ import {
 import { crc16, decodeRawState } from '../src/device/codec';
 import { isAdmissibleCrankRecord } from '../src/domain/crankAdmission';
 import {
-  evaluateAlerts, kindsToKeepOpen, shouldClear, type AlertContext, type AlertKind,
+  countCeilingPct, evaluateAlerts, kindsToKeepOpen, shouldClear, type AlertContext, type AlertKind,
 } from '../src/domain/alerts';
+import { qualify, type Qualified, type Term } from '../src/domain/qualifier';
+import type { ParkedDraw } from '../src/domain/parasitic';
 import { cdrWorkings, looksLikeRelaxation } from '../src/domain/ocvFit';
 import {
   boardVerdict, buildRests, preCrankRestReading, type BoardOcv, type BoardRead, type RestLogRow, type StoredOcv,
@@ -501,11 +502,9 @@ const HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
   'soh-watch-still-weak': ['soh_watch', ctx({ soh: soh({ soh: 0.84, band: 'watch' }) })],
   'soh-replace-still-weak': ['soh_replace', ctx({ soh: soh({ soh: 0.70, band: 'watch' }) })],
   'soh-no-result': ['soh_watch', ctx({ soh: null })],
-  // ⚠️ KNOWN HOLE, NOT PINNED (C2): computeSoh's "insufficient data" result is
-  // soh 1 with band 'unknown', and shouldClear clears an open soh_* alert on
-  // soh > 0.85 whatever the band - so today this vector is NOT held open and
-  // is absent from alerts.holdOpenVectors. B4.4 implements C2; the ratchet
-  // then reports it as "tighten the lock" and B4.4 must append it.
+  // C2 (B4.4): computeSoh's old "insufficient data" result (soh 1, band
+  // 'unknown') no longer clears an open soh alert; pinned in
+  // alerts.holdOpenVectors since B4.4.
   'soh-unknown-band-insufficient-data': ['soh_replace', ctx({ soh: soh({ soh: 1, band: 'unknown', confidence: 0, basis: 'insufficient-data' }) })],
   'soc-low-recovering': ['soc_low', ctx({ socState: soc({ soc: 0.60 }) })],
   'soc-critical-recovering': ['soc_critical', ctx({ socState: soc({ soc: 0.55 }) })],
@@ -968,6 +967,74 @@ function inputsDigest(): string[] {
   return out.sort();
 }
 
+/*
+ * B4.4 (C1, C2, C14, D51, D52): the qualified alert rules' GATE SEMANTICS, pinned by what they do on
+ * fixed contexts (plan 14.1 C1: "a ratchet entry that pins the gate's input semantics, not just the 0.5
+ * number"). Literal inputs (a Qualified, a ParkedDraw), so no producer change can move them silently.
+ */
+const qCharge = (value: number | null, lo: number | null, hi: number | null, tier: Qualified['tier']): Qualified => ({
+  quantity: 'charge_pct', value, lo, hi, tier, caps: [], terms: [], reason: tier === 'withheld' ? 'the range is wider than the Rough bar' : '', unlocks: [],
+});
+const parked = (band: 'high' | 'elevated' | null, drawA: number, bandA: number): ParkedDraw => ({
+  kind: band ? 'assessed' : 'inconclusive', drawA, bandA, ...(band ? { band } : {}), detail: '', net: true, charging: drawA < 0,
+  quiescentS: 36000, caps: band ? [] : ['unzeroed-current'], tempInvalidFraction: 0, excludedBy: [],
+});
+const sohFull = (over: Partial<SohResult>): SohResult => soh({
+  headlineSet: 'rested', caption: null, precisionLo: 0.64, precisionHi: 0.68, coverage: 0.9, asOfEpochS: NOW, segment: 'B',
+  q: { quantity: 'health_pct', value: 66, lo: 55, hi: 77, tier: 'estimated', caps: [], terms: [], reason: '', unlocks: [] },
+  legacy: { soh: null, band: 'unknown', confidence: 0, n: 0 }, ...over,
+} as Partial<SohResult>);
+const ALT_LOW_733A = { offsetCal: { deviceId: '441d644f733a', zeroed: false }, tempValid: true, firstSeen: { alternator_low: NOW - 1200 } };
+
+/** Contexts on which a B4.4 rule raises (D51: each is a raise today's rule alone would not make). */
+const QUALIFIED_RAISE_VECTORS: Record<string, AlertContext> = {
+  'soc-band-rough-under-50': ctx({ charge: qCharge(30, 5, 40, 'rough') }),
+  'soc-band-rough-under-35': ctx({ charge: qCharge(20, 5, 34, 'rough') }),
+  'soc-point-estimated-45': ctx({ charge: qCharge(45, 40, 52, 'estimated') }),
+  'soc-ceiling-42': ctx({ chargeCeiling: { hiPct: 42 } }),
+  'parasitic-band-high': ctx({ parked: parked('high', 0.2, 0.062) }),
+  'parasitic-band-elevated': ctx({ parked: parked('elevated', 0.12, 0.062) }),
+  'temp-sensor-absent': ctx({ tempSensorFault: { kind: 'TEMP_ABSENT', fromS: NOW - 3600 } }),
+  'temp-sensor-frozen': ctx({ tempSensorFault: { kind: 'TEMP_FROZEN', fromS: NOW - 3600 } }),
+  // 0.3 A against 733a's unzeroed band at a measured 25 C (375 mA): inconclusive no longer suppresses.
+  'alternator-low-inconclusive': ctx({ telemetry: telem({ volts: 13.2, amps: 0.3, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), altLowMeanAmps: 0.3, ...ALT_LOW_733A }),
+  'soh-threshold-band': ctx({ soh: sohFull({ soh: 0.66, band: 'threshold' }) }),
+  'soh-legacy-assumed-rating': ctx({ soh: sohFull({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.55, band: 'replace', confidence: 0.9, n: 10, ratingAssumed: true } }) }),
+};
+
+/** Contexts on which a B4.4 rule must NOT raise: the "never publish an unguarded number" side. */
+const QUALIFIED_NEVER_RAISE_VECTORS: Record<string, [AlertContext, AlertKind[]]> = {
+  'soc-point-rough': [ctx({ charge: qCharge(45, 30, 60, 'rough') }), ['soc_low', 'soc_critical']],
+  'soc-withheld': [ctx({ charge: qCharge(null, null, null, 'withheld') }), ['soc_low', 'soc_critical']],
+  'soc-band-touching-50': [ctx({ charge: qCharge(30, 5, 50, 'rough') }), ['soc_low', 'soc_critical']],
+  'soc-ceiling-at-50': [ctx({ chargeCeiling: { hiPct: 50 } }), ['soc_low', 'soc_critical']],
+  'parasitic-band-inconclusive': [ctx({ parked: parked(null, 0.3, 0.795) }), ['parasitic_drain']],
+  'parasitic-charging-point': [ctx({ zeroed: true, telemetry: telem({ amps: 0.3 }), socState: soc({ soc: 0.8, restedSeconds: 3600 }) }), ['parasitic_drain']],
+  'alternator-low-band-above': [ctx({ telemetry: telem({ volts: 13.2, amps: 1.5, tempC: 25, flags: TFlag.ENGINE_RUNNING | TFlag.CHARGING }), altLowMeanAmps: 1.5, ...ALT_LOW_733A }), ['alternator_low']],
+  'temp-sensor-closed': [ctx({ tempSensorFault: null }), ['temp_sensor_fault']],
+  'soh-threshold-unconfident': [ctx({ soh: sohFull({ soh: 0.66, band: 'threshold', confidence: 0.39 }) }), ['soh_replace', 'soh_watch']],
+};
+
+/** C2: open soh alerts a full-shape (computeSoh) result must hold open. */
+const QUALIFIED_HOLD_OPEN_VECTORS: Record<string, [AlertKind, AlertContext]> = {
+  'soh-unknown-full-shape': ['soh_replace', ctx({ soh: sohFull({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null }) })],
+  'soh-withheld-q': ['soh_replace', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, q: qCharge(null, null, null, 'withheld') }) })],
+  'soh-precision-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.9, band: 'good', precisionLo: 0.85, precisionHi: 0.95 }) })],
+  'soh-legacy-at-85': ['soh_watch', ctx({ soh: sohFull({ soh: 0.95, band: 'good', precisionLo: 0.9, precisionHi: 0.99, legacy: { soh: 0.85, band: 'good', confidence: 0.9, n: 10 } }) })],
+  'soc-band-raised-figure-at-62': ['soc_low', ctx({ socState: soc({ soc: 0.7 }), charge: qCharge(62, 50, 70, 'rough') })],
+  'parasitic-band-still-high': ['parasitic_drain', ctx({ telemetry: telem({ amps: -0.01 }), parked: parked('high', 0.2, 0.062) })],
+};
+
+/** The ceiling's inputs: a count withheld ONLY for width gives a bound; a cap-withheld or shown one does not. */
+const CEILING_INPUT_VECTORS: Record<string, [number, Qualified]> = {
+  'width-only': [20, qualify('charge_pct', 20, [{ id: 'ocv-band', label: 'x', lo: 40, hi: 12, resolved: true } as Term])],
+  'fault-in-window': [20, qualify('charge_pct', 20, [{ id: 'ocv-band', label: 'x', lo: 40, hi: 12, resolved: true } as Term], ['fault-in-window'])],
+  'no-rating': [20, qualify('charge_pct', 20, [{ id: 'ocv-band', label: 'x', lo: 40, hi: 12, resolved: true } as Term], ['no-rating'])],
+  'settling': [20, qualify('charge_pct', 20, [{ id: 'ocv-band', label: 'x', lo: 40, hi: 12, resolved: true } as Term], ['settling-under-65min'])],
+  'shown': [20, qualify('charge_pct', 20, [{ id: 'ocv-band', label: 'x', lo: 5, hi: 5, resolved: true } as Term])],
+  'no-value': [20, qualify('charge_pct', null, [{ id: 'ocv-band', label: 'x', lo: 40, hi: 12, resolved: true } as Term])],
+};
+
 /**
  * One `<group>:<id>:<sha256/16>` element per SYNTHETIC input the probes read:
  * every alert raise / never-raise / hold-open context, every refusal probe,
@@ -995,6 +1062,10 @@ function probeInputsDigest(): string[] {
   out.push(`sohProducer:__real__:${digest(SOH_REAL_ARGS)}`);
   out.push(`healthUsable:__args__:${digest(SOH_USABLE_ARGS)}`);
   for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);
+  for (const [id, c] of Object.entries(QUALIFIED_RAISE_VECTORS)) out.push(`qRaise:${id}:${digest(c)}`);
+  for (const [id, v] of Object.entries(QUALIFIED_NEVER_RAISE_VECTORS)) out.push(`qNeverRaise:${id}:${digest(v)}`);
+  for (const [id, v] of Object.entries(QUALIFIED_HOLD_OPEN_VECTORS)) out.push(`qHoldOpen:${id}:${digest(v)}`);
+  for (const [id, v] of Object.entries(CEILING_INPUT_VECTORS)) out.push(`ceilingInput:${id}:${digest(v)}`);
   return out.sort();
 }
 
@@ -1061,6 +1132,16 @@ const PROBES: Record<string, () => unknown> = {
   'soh.preCrankLogVectors': () => (Array.isArray(ASYNC.r3) ? refusedIds(ASYNC.r3 as { id: string; accepted: boolean }[]) : undefined),
   'verdict.inputsDigest': () => inputsDigest(),
   'probe.inputsDigest': () => probeInputsDigest(),
+  // B4.4 (C1 gate input semantics, C2, D52, TEM-2, the alternator-low band verdict).
+  'alerts.qualifiedRaiseVectors': () => Object.entries(QUALIFIED_RAISE_VECTORS).flatMap(([id, c]) => raisedAtLeast(id, evaluateAlerts(c))).sort(),
+  'alerts.qualifiedNeverRaiseVectors': () => Object.entries(QUALIFIED_NEVER_RAISE_VECTORS).flatMap(([id, [c, kinds]]) => {
+    const fired = new Set(evaluateAlerts(c).map((a) => a.kind));
+    return kinds.filter((k) => !fired.has(k)).map((k) => `${id}:${k}`);
+  }).sort(),
+  'alerts.qualifiedHoldOpenVectors': () => Object.entries(QUALIFIED_HOLD_OPEN_VECTORS)
+    .filter(([, [kind, c]]) => kindsToKeepOpen([kind], [], c).includes(kind)).map(([id, [kind]]) => `${id}:${kind}`).sort(),
+  'alerts.socCeilingInputVectors': () => refusedIds(Object.entries(CEILING_INPUT_VECTORS)
+    .map(([id, [v, q]]) => ({ id, accepted: countCeilingPct(v, q) != null }))),
   'verdict.frozen.markFrozenTemps': () => (Array.isArray(ASYNC.frozenLive) ? ASYNC.frozenLive : undefined),
   'verdict.frozen.fixture': () => {
     const f = FROZEN_FIX as unknown as { cranks: { seq: number; epoch_s: number; temp_c: number }[]; log: LogTuple[] };

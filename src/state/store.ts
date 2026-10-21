@@ -13,7 +13,7 @@ import { storageVerdict } from '../domain/storageHealth';
 const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
 
-import { Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type RawEstimatorState, type Telemetry } from '../device/contract';
+import { CFlag, Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type RawEstimatorState, type Telemetry } from '../device/contract';
 import { isChemistry, socFromOcvChecked, SETTLED_REST_S } from '../domain/chemistry';
 import { argU32, ContractError, rinJumpFromFlags } from '../device/codec';
 import { SYNC_FAILED_SCOPE, SYNC_OK_SCOPE, type SyncHealth } from '../domain/syncHealth';
@@ -29,13 +29,14 @@ import * as DB from '../db';
 import { PHONE_LIVE_SOC_METHOD, baselineFromCranks, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
-import { excludedAt } from '../domain/dataQuality';
+import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSocState, unverifiedGapFrom } from './socPersist';
 import { vehicleHealth } from './fleetHealth';
 import { vehicleCharge } from './fleetCharge';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
-import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
+import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
+import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkedForAlert } from '../domain/alertInputs';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
 import { isRecentBoot, resetReasonFromWire, resetReasonName } from '../domain/resetReason';
@@ -2263,6 +2264,10 @@ export async function runAlertPass(): Promise<number> {
     // is still the OLD battery's verdict (0.31.1 clears it once the new install
     // date reaches the board); cranks is already filtered to this battery.
     const est = cranks.length ? await DB.latestEstimatorState(f.device.device_id).catch(() => null) : null;
+    // B4.4 (C6: this block only): the qualified inputs, built by
+    // domain/alertInputs exactly as the screens build them. Each fails closed
+    // to "no input", which leaves the alert to today's rule (D51).
+    const q = await alertQualifiedInputs(f, now, cranks[0] ?? null);
     const base: AlertContext = {
       vehicleName: f.vehicle.name,
       telemetry: live,
@@ -2278,6 +2283,7 @@ export async function runAlertPass(): Promise<number> {
       firmware: f.device.firmware,
       recentBoots: boots ? { n6h: boots.n, lastResetReason: boots.lastResetReason } : null,
       rinJump: rinJumpFromFlags(est?.flags),
+      ...q,
     };
     const observed = sustainObservations(base);
     const firstSeen = updateFirstSeen(alertFirstSeen.get(f.vehicle.id) ?? {}, observed, now);
@@ -2291,7 +2297,10 @@ export async function runAlertPass(): Promise<number> {
     alertAltLowAmps.set(f.vehicle.id, altLowAmps);
     const ctx: AlertContext = { ...base, firstSeen, altLowMeanAmps: trackerMeanA(altLowAmps) };
     const candidates = evaluateAlerts(ctx);
-    for (const c of candidates) {
+    // SOH-10: a held deeper kind supersedes the shallower one (alertPassPlan).
+    const open = await DB.listOpenAlertKinds(f.vehicle.id);
+    const plan = alertPassPlan(open, candidates, ctx);
+    for (const c of plan.raise) {
       const id = await DB.raiseAlert({
         vehicle_id: f.vehicle.id,
         device_id: f.device.device_id,
@@ -2316,11 +2325,54 @@ export async function runAlertPass(): Promise<number> {
     // ⚠️ AND KEEP OPEN WHAT HAS NOT CLEARED. An open hysteresis kind is not
     // resolved merely because it is not a candidate this pass; it stays until
     // its own clear point (shouldClear) or until it no longer applies.
-    const open = await DB.listOpenAlertKinds(f.vehicle.id);
     await DB.resolveMissingAlerts(f.vehicle.id, [
-      ...candidates.map((c) => c.kind),
-      ...kindsToKeepOpen(open, candidates, ctx),
+      ...plan.raise.map((c) => c.kind),
+      ...plan.keepOpen,
     ]);
   }
   return raised;
+}
+
+/**
+ * The B4.4 alert inputs for one vehicle (amendment C6: part of the alert-context block):
+ *  - charge / chargeCeiling: the home card's Charge figure qualifier, and a width-withheld count's top edge;
+ *  - parked: parkedDraw over the newest RawState read's open park (TEM-5), with the log rows from
+ *    park.fromS - FROZEN_LOOK_S carrying volts (frozenRuns' engine rule), the annotations and
+ *    Config.calibratedAt;
+ *  - tempSensorFault / hardware: the open temperature-sensor annotation (TEM-2);
+ *  - postCrankRows: the log from the newest crank to NO_START_ENGINE_LOOK_S after it (D19);
+ *  - offsetCal / tempValid: the alternator_low current band.
+ * Every read fails closed to an absent input.
+ */
+async function alertQualifiedInputs(f: VehicleSummary, now: number, newest: CrankEvent | null): Promise<Partial<AlertContext>> {
+  const device = f.device!;
+  const id = device.device_id;
+  const out: Partial<AlertContext> = {
+    hardware: device.hardware ?? null,
+    tempValid: f.tempValid === true,
+    offsetCal: f.chargeInputs?.cal ?? { deviceId: id, zeroed: device.zeroed === 1 },
+  };
+  try { Object.assign(out, chargeAlertInputs({ ...f, deviceId: id }, now)); } catch { /* no charge input */ }
+  let anns: DqAnnotation[] = [];
+  try { anns = await DB.listAnnotations(id); } catch { anns = []; }
+  out.tempSensorFault = openTempSensorFault(anns, id);
+  try {
+    const read = await DB.latestEstimatorState(id);
+    const win = parkRowWindow(read, now);
+    if (read && win) {
+      const rows = (await DB.listSamples(id, win.fromS, win.toS + 600)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
+      const calRow = await DB.latestDeviceCalibration(id).catch(() => null);
+      out.parked = parkedForAlert({
+        read, nowS: now, cal: f.chargeInputs?.cal ?? { deviceId: id, zeroed: device.zeroed === 1 },
+        calibratedAt: calRow?.calibrated_at ?? null, rows, annotations: anns, ratedAh: f.battery?.rated_ah ?? null,
+      });
+    }
+  } catch { out.parked = null; }
+  if (newest && newest.epochS != null && (newest.flags & CFlag.NO_START) !== 0) {
+    try {
+      out.postCrankRows = (await DB.listSamples(id, newest.epochS, newest.epochS + NO_START_ENGINE_LOOK_S))
+        .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts }));
+    } catch { out.postCrankRows = null; }
+  }
+  return out;
 }
