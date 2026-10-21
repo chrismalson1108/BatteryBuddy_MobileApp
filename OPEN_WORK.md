@@ -374,6 +374,79 @@ the gauge and the methods panel show.
   the board's own draw; without `--bypass` the value is recorded and nothing is
   subtracted.
 
+### E4 hand-offs recorded by B4.5 (EXPORT), binding on the named package
+
+- **B4.2 (crank screen): pass the crank's device to `exportCrank`.** `src/lib/export.ts`
+  `exportCrank(e, pts, vehicleName, deviceId)` now takes the device id as an
+  optional 4th argument and reads that device's annotations, so the per-crank
+  CSV blanks `# r_int_mohm` (value moved to `# r_int_mohm_excluded` with the
+  reasons) inside a GROUND_TEST / RAIL / BOOT_BURST / BENCH / INSTALL_CHANGE
+  window. `src/app/crank/[id].tsx` still calls it with three arguments, so
+  from that screen only the record's own evidence (not a start, a clipped
+  current) flags it. The archive path (`gatherExportInput`) is complete.
+- **B5.3 / Chris: the scoreboard is slow.** The estimator selection's
+  `ocv_methods/*.csv` runs `ocvEstimates` (B3.1's three fits) on every rest of
+  20 min or more: about 35-60 s in node on 733a's 87,433 rows, several times
+  that on a phone. It was already there before B4.5 (B4.5 adds the qualifier,
+  about 1-2 s). Restricting the fits to rests of 65 min or more (where a fit is
+  not withheld anyway) would change what is scored, so it is left for a
+  decision. The cranks selection takes about 6-8 s on 733a (the lagged
+  temperature, the grading and the health history).
+- **Chris: what changed in the archive's columns (old names kept one release).**
+  `cca_from_r_arrhenius` is now a deprecated alias of `cca_from_r_cdr` (it was
+  always CDR-based). The derived crank columns now use the app's own
+  resistance (internalResistance), not the board's r_int, and are BLANK for
+  every refused crank (`refusal_reason`); the refused values are in
+  `r25_cdr_unadmitted` / `cca_from_r_cdr_unadmitted` (C30). In
+  `ocv_methods/*.csv`, `ocv_12h_v_at_25c` and `error_mv` now hold the
+  PUBLISHED value (blank when the qualifier withholds it); a sheet that scored
+  every method from `ocv_12h_v_at_25c` should read `method_answer_v` /
+  `method_error_mv`. ⚠️ Those two are NOT published figures: they hold the
+  method's answer whether or not the qualifier would publish it, for scoring
+  only (the name was kept so a scoring sheet has one column to read; the README
+  says so). Every new column is appended; no column moved. Review round 1 added
+  `dq_flags` to soc_band, eol and charge_now (plus `window_dq_flags` on health
+  and `gap_unverified_from_iso` on charge_now), and an OCV reading under an
+  'ocv' exclusion (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED,
+  BOOT_BURST, BENCH) now exports no implied_soc_pct. Review round 2:
+  `graphs/*-crank-<seq>.svg` no longer prints the board's r_int or its CCA
+  where the crank file flags the resistance, nor a temperature that is not a
+  measurement (the reasons and the data-quality windows are written under the
+  chart); `cca_est_device` is blank where the board wrote its 0 "not
+  computed"; `ocv_12h_v_at_25c` is blank on the raw CDR row (its value stays
+  in `value_v`, space raw); `ocv/*.csv` gains `rest_clock_s` (the shorter of
+  the board's rested_s and the log's time since the stop); the legacy
+  Settings CSV leaves `rIntMilliOhm` blank inside a crank_r exclusion and
+  `tempC` blank at a frozen temperature, with a `note` row naming why; the
+  estimator read is paged (it kept only the oldest 5000 reads) and a cap hit
+  is reported in the README. Review round 3: `estimator/*.csv` gains
+  `park_dq_flags`, `trip_dq_flags`, `count_dq_flags` and a `*_span_from_iso`
+  beside each (the dq bits over the span each integral covers, ending at the
+  read), and its `dq_flags` is now the read instant's bits OR all three - so
+  733a's six reads after the 10-20 park (182.6 mA) carry GROUND_TEST bit 256;
+  `locations/*.csv` gains `dq_flags` and `current_implausible` for the joined
+  sample; health / eol `segment` says `ota-ambiguity` (was the string `null`)
+  and `undetermined` (was `*`); an OCV reading whose REST overlaps an 'ocv'
+  exclusion now exports no implied_soc_pct either; ocv_methods fit rows give
+  their refusal in words; the legacy Settings CSV also blanks `tempC` under
+  any annotation excluding temperature (INTERLEAVED, BOOT_BURST, BENCH).
+- **Orchestrator / B3.1 (not B4.5's files): the OCV screens ignore the 'ocv'
+  exclusion too.** The export now withholds `implied_soc_pct` under any live
+  annotation excluding 'ocv' (plan 4.2). No app path calls
+  `excludedAt(..., 'ocv')`, so restReadings and the OCV screens can still quote
+  a percentage for a reading inside MULTISTREAM_WINDOW / CLOCK_UNRELIABLE (on
+  7402, the 2026-09-27T20:45:51 board-65 row is withheld there only by its
+  width). Latent on today's data. Since B4.5 review round 3 the export judges
+  it over the rest behind the reading (the longer of rested_s and the rest
+  clock), not only at the reading; the screens should do the same.
+- **Not done, optional (B4.6's note):** the link-events CSV still has no
+  `settime` rows (`listLinkEvents` filters them, and the link file's header is
+  pinned by `crashReportRecord.test.ts`).
+- **Not done (pinned elsewhere):** `calibration.csv` does not carry the v22
+  columns (itc, shunt_verified, zero_forced, self_current_set); its header is
+  pinned exactly by `calibrationProvenance.test.ts`. The plan puts
+  `itc_counts_per_c` on the estimator rows, where it now is.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each
