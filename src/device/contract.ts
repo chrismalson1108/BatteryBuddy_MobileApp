@@ -716,9 +716,16 @@ export const CalFlag = {
    * that they decode as null, never false (allocation 4.1).
    */
   SHUNT_VERIFIED: 1 << 3,
-  /** Firmware 0.34.0+: the stored zero was forced past the worst-case refusal. */
+  /** Firmware 0.34.0+: the stored zero was forced past the worst-case refusal (`zero force`); the next unforced zero clears it. */
   ZERO_FORCED: 1 << 4,
-  /** Firmware 0.34.0+: a measured self-current is stored (`cal self`). */
+  /**
+   * Firmware 0.34.0+: a measured self-current is stored (`cal self <mA>`) AND
+   * P7's path test recorded that it bypasses the shunt (`--bypass`, amendment
+   * C15). A value stored without that record leaves this bit clear: until the
+   * path is confirmed the self-current is an assumption, and nothing may
+   * subtract it (it would double count if the board's ground return runs
+   * through the shunt).
+   */
   SELF_CURRENT_SET: 1 << 5,
   // Bits 6-7 reserved.
 } as const;

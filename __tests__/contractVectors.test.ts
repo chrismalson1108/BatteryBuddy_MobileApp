@@ -52,6 +52,7 @@ import {
   SIZE,
   RawFlag, SaveResult, R_INT_NOT_MEASURED, measuredRInt,
   AdcFlag,
+  itcApplied,
 } from '../src/device/contract';
 import FW from './fixtures/firmware_vectors.json';
 import {
@@ -1159,5 +1160,63 @@ describe('B3.6: firmware-emitted refused-band OCV results decode as no fit, and 
     const down = boardVerdict(...geo(10.55, -0.3));
     expect(down.kind).toBe('fitted');
     expect((down as { volts: number }).volts).toBeCloseTo(10.55, 9);
+  });
+});
+
+/* ====================================================================== *
+ * B3.6: THE FIRMWARE-EMITTED 0.34 CONFIG VECTORS (allocation 4.1).
+ *
+ * Packed by the firmware's own packConfig over config028's inputs
+ * (feat/accuracy-0.34 test/wire_vectors.cpp kConfig034Itc77 /
+ * kConfig034ItcNegForced, the identical literals). config028 itself is
+ * unchanged: packConfig with itcReported false packs the 0.28-0.33 shape.
+ * ====================================================================== */
+describe('B3.6: firmware-emitted Config itc and calibration provenance decode', () => {
+  const base = unhex(FWV.config028.hex);
+  const resealed = (x: Uint8Array) => {
+    new DataView(x.buffer, x.byteOffset, x.byteLength)
+      .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+    return x;
+  };
+  const differsOnlyAt = (b: Uint8Array, idx: number[]) => {
+    for (let i = 0; i < base.length - 2; i++) if (!idx.includes(i)) expect([i, b[i]]).toEqual([i, base[i]]);
+  };
+
+  it('config034Itc77: itc 77.0 / shunt verified / not forced / self-current set; every 0.28 field as before', () => {
+    const b = unhex(FWV.config034Itc77.hex);
+    expect(b.length).toBe(SIZE.CONFIG);
+    expect([b[28], b[30], b[36], b[37]]).toEqual([0x2f, 0x87, 0x02, 0x03]);
+    differsOnlyAt(b, [28, 30, 36, 37]);
+    const c = decodeConfig(b);
+    expect([c.itcCountsPerC, c.shuntVerified, c.zeroForced, c.selfCurrentSet]).toEqual([77.0, true, false, true]);
+    const a = decodeConfig(base);
+    expect({ ...c, itcCountsPerC: null, shuntVerified: null, zeroForced: null, selfCurrentSet: null }).toEqual(a);
+    // The B1.4 app-first frame (config028 with the same bytes patched) is this frame, byte for byte.
+    const synth = unhex(FWV.config028.hex);
+    synth[30] |= AdcFlag.ITC_REPORTED; synth[36] = 0x02; synth[37] = 0x03;
+    synth[28] |= CalFlag.SHUNT_VERIFIED | CalFlag.SELF_CURRENT_SET;
+    expect(hex(resealed(synth))).toBe(FWV.config034Itc77.hex);
+    // (No encode round-trip: encodeConfig writes only the commissioning bytes 1-11 the board accepts;
+    // the calibration fields are reported, never accepted.)
+  });
+
+  it('config034ItcNegForced: a negative itc decodes signed (-65.7), ZERO_FORCED true, the rest false', () => {
+    const b = unhex(FWV.config034ItcNegForced.hex);
+    expect([b[28], b[30]]).toEqual([0x17, 0x87]);
+    differsOnlyAt(b, [28, 30, 36, 37]);
+    const c = decodeConfig(b);
+    expect(c.itcCountsPerC).toBeCloseTo(-65.7, 9);
+    expect([c.shuntVerified, c.zeroForced, c.selfCurrentSet]).toEqual([false, true, false]);
+  });
+
+  it('itc is applied only when reported, non-zero AND a zero stamp exists; the 0.28 golden reports nothing', () => {
+    // config028's zero has no temperature (byte 29 = 0x80), so even itc 77 is not applied there.
+    expect(itcApplied(decodeConfig(unhex(FWV.config034Itc77.hex)))).toBe(false);
+    const stamped = unhex(FWV.config034Itc77.hex);
+    stamped[29] = 25;
+    expect(itcApplied(decodeConfig(resealed(stamped)))).toBe(true);
+    const old = decodeConfig(base);
+    expect([old.itcCountsPerC, old.shuntVerified, old.zeroForced, old.selfCurrentSet]).toEqual([null, null, null, null]);
+    expect(itcApplied(old)).toBe(false);
   });
 });
