@@ -275,14 +275,26 @@ the gauge and the methods panel show.
   Settings CSV leaves `rIntMilliOhm` blank inside a crank_r exclusion and
   `tempC` blank at a frozen temperature, with a `note` row naming why; the
   estimator read is paged (it kept only the oldest 5000 reads) and a cap hit
-  is reported in the README.
+  is reported in the README. Review round 3: `estimator/*.csv` gains
+  `park_dq_flags`, `trip_dq_flags`, `count_dq_flags` and a `*_span_from_iso`
+  beside each (the dq bits over the span each integral covers, ending at the
+  read), and its `dq_flags` is now the read instant's bits OR all three - so
+  733a's six reads after the 10-20 park (182.6 mA) carry GROUND_TEST bit 256;
+  `locations/*.csv` gains `dq_flags` and `current_implausible` for the joined
+  sample; health / eol `segment` says `ota-ambiguity` (was the string `null`)
+  and `undetermined` (was `*`); an OCV reading whose REST overlaps an 'ocv'
+  exclusion now exports no implied_soc_pct either; ocv_methods fit rows give
+  their refusal in words; the legacy Settings CSV also blanks `tempC` under
+  any annotation excluding temperature (INTERLEAVED, BOOT_BURST, BENCH).
 - **Orchestrator / B3.1 (not B4.5's files): the OCV screens ignore the 'ocv'
   exclusion too.** The export now withholds `implied_soc_pct` under any live
   annotation excluding 'ocv' (plan 4.2). No app path calls
   `excludedAt(..., 'ocv')`, so restReadings and the OCV screens can still quote
   a percentage for a reading inside MULTISTREAM_WINDOW / CLOCK_UNRELIABLE (on
   7402, the 2026-09-27T20:45:51 board-65 row is withheld there only by its
-  width). Latent on today's data.
+  width). Latent on today's data. Since B4.5 review round 3 the export judges
+  it over the rest behind the reading (the longer of rested_s and the rest
+  clock), not only at the reading; the screens should do the same.
 - **Not done, optional (B4.6's note):** the link-events CSV still has no
   `settime` rows (`listLinkEvents` filters them, and the link file's header is
   pinned by `crashReportRecord.test.ts`).

@@ -27,7 +27,8 @@ import {
 } from './estimation';
 import { textEntry, type ZipEntry } from '../lib/zip';
 import {
-  allRests, at25C, cdrRefusalText, ocvEstimates, OCV_TARGET_MINUTES, truthFor, type CdrWorkings, type RestPoint,
+  allRests, at25C, cdrRefusalText, ocvEstimates, OCV_25C_MAX_EXCLUDED_FRACTION, OCV_FIT_MIN_POINTS, OCV_TARGET_MINUTES, truthFor,
+  type CdrWorkings, type RestPoint,
 } from './ocvFit';
 import { currentCaveat, offsetFigure, zeroDriftCaveat } from './currentCaveat';
 import { resetReasonLabel } from './resetReason';
@@ -374,6 +375,80 @@ function flagsOverlap(live: readonly DqAnnotation[], fromS: number, toS: number)
     if (b != null && a.from_s <= toS && (a.to_s == null || a.to_s >= fromS)) f |= b;
   }
   return f;
+}
+
+/** flagsOverlap over [lo, hi], or '' where the span is not known to exist (lo null: nothing integrated / not reported). */
+const flagsOverSpan = (live: readonly DqAnnotation[], lo: number | null, hi: number): number | '' =>
+  (lo == null ? '' : flagsOverlap(live, Math.min(lo, hi), hi));
+
+/**
+ * The span each estimator read's INTEGRALS cover (B4.5 review round 3), as a LOWER BOUND on its start
+ * (the end is the read itself): a start never later than the truth, so a window that touched the
+ * integral is never missed; it may reach further back, which only flags more. -Infinity = no earlier
+ * read bounds it (the span reaches back past the first read); null = nothing integrated is reported.
+ *
+ * ⚠️ dq_flags AT THE READ INSTANT MISSES A PARK READ AFTER THE WINDOW IT RAN THROUGH. 733a's reads at
+ * 2026-10-20T18:14:26..18:23:53 carry park_seconds 62915 and a 182.6 mA quiescent mean from a park that
+ * ran ~10-20T00:41..18:10 - 4.3 h of it inside GROUND_TEST - and were flagged TEMP_FROZEN only.
+ *
+ * PARK (park_as, park_rest_as, park_seconds; firmware Soc.h startPark/endPark - not persisted, zeroed
+ * on each start). An OPEN park started exactly park_seconds before the read. A CLOSED one froze at an
+ * unknown engine start before the read, so its start comes from the reads before it: walking back over
+ * reads of the same frozen park (closed, equal seconds), the first read that differs bounds it -
+ *   - more seconds than this park: a different park was reset after it, so this one began after that read;
+ *   - an open park with no more seconds: began park_seconds before that read (this park or an earlier one);
+ *   - a closed park with fewer seconds: an earlier park (a closed park never grows), so after that read;
+ *   - a read with no park report (pre-0.21): no bound, -Infinity.
+ * An open state not reported (null) is treated as possibly closed.
+ *
+ * TRIP (trip_chg_As, trip_dsg_As; Soc.h startTrip/learn - both zeroed at an engine start and at a
+ * learned anchor; between those the charge sum never falls and the discharge sum never rises). The trip
+ * began after the latest earlier read at which both sums are zero, or after the latest earlier read
+ * followed by a fall in either sum (a reset) - unless the board rebooted across that fall, or the
+ * reboot count is not reported: SocStore restores the trip sums from NVS at boot, so a fall across a
+ * reboot may be a restore of an older value and the walk goes on past it.
+ */
+function estimatorSpans(rowsAsc: readonly EstRow[]): Map<EstRow, { parkLo: number | null; tripLo: number | null }> {
+  const out = new Map<EstRow, { parkLo: number | null; tripLo: number | null }>();
+  let prevPark: number | null = null;
+  let prevTrip: number | null = null;
+  for (let k = 0; k < rowsAsc.length; k++) {
+    const r = rowsAsc[k];
+    const p = k > 0 ? rowsAsc[k - 1] : null;
+    /* park */
+    let parkLo: number | null;
+    const ps = r.park_seconds;
+    if (!fin(ps)) parkLo = null;
+    else if (ps <= 0) parkLo = r.read_at;
+    else if (r.park_open === 1) parkLo = r.read_at - ps;
+    else if (p && fin(p.park_seconds) && p.park_seconds === ps && p.park_open !== 1 && prevPark != null) parkLo = prevPark;
+    else {
+      parkLo = -Infinity;
+      for (let j = k - 1; j >= 0; j--) {
+        const q = rowsAsc[j];
+        const qs = q.park_seconds;
+        if (!fin(qs)) break;
+        if (qs > ps) { parkLo = q.read_at; break; }
+        if (q.park_open === 1 || qs < ps) { parkLo = q.read_at - (q.park_open === 0 ? 0 : qs); break; }
+      }
+    }
+    /* trip */
+    let tripLo: number | null;
+    const zero = (x: EstRow) => x.trip_chg_as === 0 && x.trip_dsg_as === 0;
+    if (!fin(r.trip_chg_as) || !fin(r.trip_dsg_as)) tripLo = null;
+    else if (zero(r)) tripLo = r.read_at;
+    else if (!p || !fin(p.trip_chg_as) || !fin(p.trip_dsg_as)) tripLo = -Infinity;
+    else if (zero(p)) tripLo = p.read_at;
+    else {
+      const fell = p.trip_chg_as > r.trip_chg_as || p.trip_dsg_as < r.trip_dsg_as;
+      const noReboot = fin(p.reboots) && fin(r.reboots) && p.reboots === r.reboots;
+      tripLo = fell && noReboot ? p.read_at : (prevTrip ?? -Infinity);
+    }
+    out.set(r, { parkLo, tripLo });
+    prevPark = parkLo;
+    prevTrip = tripLo;
+  }
+  return out;
 }
 
 /** Per log row: the dq bits, the covering kinds and the purposes excluded there (one sweep, not a scan per row). */
@@ -778,6 +853,39 @@ function oldTruth(points: readonly RestPoint[]): number | null {
   return late.reduce((s, p) => s + (at25C(p) ?? p.volts), 0) / late.length;
 }
 
+/**
+ * The health / eol `segment` cell (B4.5 review round 3). computeSoh's crankSegmentKey says 'null' for an
+ * OTA ambiguity window (plan 4.3, C17: never pooled with a known segment) and '*' when no capture
+ * revision was determined at all; the literal string 'null' in a CSV reads as a missing value.
+ */
+function segmentLabel(seg: string | null | undefined): string {
+  if (seg == null) return '';
+  if (seg === 'null') return 'ota-ambiguity';
+  if (seg === '*') return 'undetermined';
+  return seg;
+}
+
+/**
+ * ocv_methods: why a fit row (power law, stretched, exponential) gave no number, in words (B4.5 review
+ * round 3); the CDR rows already say it through cdrRefusalText. ocvEstimates sets 'temperature-invalid' on
+ * a fit row (ocvFit fitPoints: more than OCV_25C_MAX_EXCLUDED_FRACTION of the quiet readings have no
+ * measured temperature); the others are measured12h's, for any row that carries one.
+ */
+const FIT_REFUSAL_TEXT: Readonly<Record<string, string>> = {
+  'temperature-invalid': `not computed: more than ${Math.round(OCV_25C_MAX_EXCLUDED_FRACTION * 100)} % of the rest's quiet readings have no `
+    + `measured temperature (or fewer than ${OCV_FIT_MIN_POINTS} have one), so there is no 25 °C curve to fit`,
+  'too-few-points': `not computed: fewer than ${OCV_FIT_MIN_POINTS} quiet readings from 5 minutes on to fit`,
+  'rest-ends-in-window': 'the rest ended (or is still running) inside the window around 12 hours',
+  'load-near-12h': 'a load came on near 12 hours, so the reading there is not a rest',
+  'too-few-rows': 'too few quiet readings near 12 hours to take a median',
+  'too-early': 'the rest has not reached 12 hours',
+};
+
+/** The ocv_methods rows that are least-squares fits (ocvFit ocvEstimates), and why one has no curve without a refusal. */
+const FIT_METHOD_IDS: readonly string[] = ['power-25c', 'stretched-25c', 'exp-25c'];
+const FIT_NO_CURVE_TEXT = `not computed: the fit found no curve (fewer than ${OCV_FIT_MIN_POINTS} quiet readings from 5 minutes on, `
+  + 'or none of the trial curves fitted)';
+
 /** "1 TEMP_FROZEN, 2 TEMP_INVALID, ..." from DQ_POLICY, for the README. */
 function dqBitDoc(): string {
   return Object.entries(DQ_POLICY).filter(([, p]) => p.bit != null).map(([k, p]) => `${p.bit} ${k}`).join(', ');
@@ -1078,7 +1186,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           const h = fig(s.q, pctFig, healthWhy(s));
           collect(idsUsed, s.q);
           const winFlags = win.reduce((f, c) => f | (gradeOfMarked.get(c)?.dqFlags ?? dqFlagsFor(ctxOf(dv).live, dv.device_id, c.epochS ?? NaN)), 0);
-          hl.push(row(bid, g.c.seq, iso(t), h.value, s.band, s.headlineSet ?? '', s.basis, s.cranksUsable, s.segment ?? '',
+          hl.push(row(bid, g.c.seq, iso(t), h.value, s.band, s.headlineSet ?? '', s.basis, s.cranksUsable, segmentLabel(s.segment),
             s.resistance != null ? ohm7(s.resistance) : '', iso(s.asOfEpochS), s.caption ?? '', ...h.companions,
             g.dqFlags, winFlags));
           nh++;
@@ -1092,7 +1200,7 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         const e = fig(eq, (x) => x.toFixed(1), w.reason);
         collect(idsUsed, eq);
         el.push(row(bid, w.status, w.reason, e.value, w.slopePctPerYr?.toFixed(2) ?? '', w.sePctPerYr?.toFixed(2) ?? '',
-          w.t?.toFixed(2) ?? '', w.nDays, w.spanDays.toFixed(1), w.segment ?? '', w.status === 'published' ? bit01(w.atThresholdNow) : '',
+          w.t?.toFixed(2) ?? '', w.nDays, w.spanDays.toFixed(1), segmentLabel(w.segment), w.status === 'published' ? bit01(w.atThresholdNow) : '',
           ...e.companions, spanFlags(desc)));
         ne++;
       }
@@ -1211,10 +1319,18 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // ⚠️ A READING THE DATA-QUALITY LAYER EXCLUDES FOR 'ocv' QUOTES NO PERCENTAGE (plan 4.2, B4.5
         // review): MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED, BOOT_BURST and BENCH exclude the
         // OCV purpose, and none of the first two touches the temperature test above.
-        const ocvKinds = coveringAnnotations(ctx.live, dv.device_id, r.epoch_s, r.epoch_s, 'ocv').map((a) => a.kind);
-        const socQ = ocvKinds.length
-          ? withheldCharge(`the reading lies in a window excluded for OCV (${[...new Set(ocvKinds)].join(';')})`, qr.socQ.caps)
-          : qr.socQ;
+        // B4.5 review round 3: judged over the REST the reading summarises, not only its instant - the
+        // longer of the board's rested_s and the clock used (never shorter than either), so a window that
+        // covered part of the rest but not its end still withholds the percentage.
+        const restSpanS = Math.max(fin(r.rested_s) ? r.rested_s : 0, fin(qr.clockS) ? qr.clockS : 0);
+        const atKinds = [...new Set(coveringAnnotations(ctx.live, dv.device_id, r.epoch_s, r.epoch_s, 'ocv').map((a) => a.kind))];
+        const restOnly = [...new Set(coveringAnnotations(ctx.live, dv.device_id, r.epoch_s - restSpanS, r.epoch_s, 'ocv').map((a) => a.kind))]
+          .filter((k) => !atKinds.includes(k));
+        const ocvWhy = atKinds.length
+          ? `the reading lies in a window excluded for OCV (${atKinds.join(';')})`
+            + (restOnly.length ? `; the rest behind it also overlaps ${restOnly.join(';')}` : '')
+          : restOnly.length ? `the rest behind the reading overlaps a window excluded for OCV (${restOnly.join(';')})` : null;
+        const socQ = ocvWhy != null ? withheldCharge(ocvWhy, qr.socQ.caps) : qr.socQ;
         const s = fig(socQ, pctFig, socQ.reason);
         collect(idsUsed, socQ);
         const vq = qr.voltsQ;
@@ -1349,13 +1465,19 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // --- B4.5, appended. The 0.34 anchor report, blank (never 0 or false) where the
         // firmware does not report it (rawStateMeaning), and the board's count qualified.
         'dq_flags', 'firmware', 'anchor_kind', 'anchor_age_max_s', 'current_refused', 'ocv_unanchored',
-        'itc_counts_per_c', 'capacity_ah', 'board_count_soc_pct', ...companionHead('board_count_soc_pct'))];
+        'itc_counts_per_c', 'capacity_ah', 'board_count_soc_pct', ...companionHead('board_count_soc_pct'),
+        // --- B4.5 review round 3, appended: the dq bits over the span each INTEGRAL on the row covers
+        // (estimatorSpans), each ending at the read. dq_flags is the read instant's bits OR all three.
+        'park_dq_flags', 'park_span_from_iso', 'trip_dq_flags', 'trip_span_from_iso', 'count_dq_flags', 'count_span_from_iso')];
       const four = (j: string | null) => {
         try { const a = JSON.parse(j ?? '[]'); return [0, 1, 2, 3].map((i) => a?.[i] ?? ''); }
         catch { return ['', '', '', '']; }
       };
       const ctx = ctxOf(dv);
       const counts = boardCounts(ctx, dv, rows);
+      // Over EVERY read of the device, oldest first - a date range must not cut the walk back short.
+      const spans = estimatorSpans([...(d.estimator[dv.device_id] ?? [])].filter((r) => fin(r.read_at)).sort((a, b) => a.read_at - b.read_at));
+      const fromIso = (lo: number | null) => (lo == null ? '' : lo === -Infinity ? 'unbounded' : iso(lo));
       for (const [k, r] of rows.entries()) {
         const fw = r.firmware ?? dv.firmware ?? null;
         const reported = rawStateMeaning(fw).anchorByte && r.anchor_byte != null && Number.isInteger(r.anchor_byte);
@@ -1368,6 +1490,20 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         // same rest; blank otherwise rather than a misleading zero.
         const err = (r.ocv_method === 2 && r.ocv_extrapolated != null && r.last_ocv_volts != null)
           ? ((r.last_ocv_volts - r.ocv_extrapolated) * 1000).toFixed(1) : '';
+        // ⚠️ THE INTEGRALS ARE FLAGGED OVER THE TIME THEY INTEGRATE, NOT AT THE READ (B4.5 review round 3).
+        // Park and trip: estimatorSpans. The board's count (board_count_soc_pct) runs from its anchor: the
+        // earlier of last_ocv_epoch and read - anchor_age_max_s where reported; never anchored, or neither
+        // reported, reaches back past the first read.
+        const sp = spans.get(r) ?? { parkLo: null, tripLo: null };
+        const countLos = [
+          ...(r.anchored && fin(r.last_ocv_epoch) && r.last_ocv_epoch > 0 ? [r.last_ocv_epoch] : []),
+          ...(r.anchored && fin(acc?.anchorAgeMaxS) ? [r.read_at - (acc!.anchorAgeMaxS as number)] : []),
+        ];
+        const countLo = countLos.length ? Math.min(...countLos) : -Infinity;
+        const parkF = flagsOverSpan(ctx.live, sp.parkLo, r.read_at);
+        const tripF = flagsOverSpan(ctx.live, sp.tripLo, r.read_at);
+        const countF = flagsOverSpan(ctx.live, countLo, r.read_at);
+        const dqRow = dqFlagsFor(ctx.live, dv.device_id, r.read_at) | (parkF || 0) | (tripF || 0) | (countF || 0);
         lines.push(row(iso(r.read_at), r.anchored ? 1 : 0, r.trip_chg_as, r.trip_dsg_as,
           ...four(r.gains_chg), ...four(r.gains_dsg),
           r.last_ocv_volts, r.last_ocv_temp_c, iso(r.last_ocv_epoch), r.last_ocv_rested_s,
@@ -1386,10 +1522,11 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
           // as rectified, the direction that refuses to accuse the car.
           r.park_rest_net === 1 ? 'net' : 'rectified',
           r.park_open == null ? '' : (r.park_open ? 1 : 0),
-          dqFlagsFor(ctx.live, dv.device_id, r.read_at), fw ?? '',
+          dqRow, fw ?? '',
           acc?.anchorKind ?? '', acc?.anchorAgeMaxS ?? '',
           statusKnown ? bit01(acc!.currentRefused) : '', statusKnown ? bit01(acc!.ocvUnanchored) : '',
-          fin(itc) ? itc : '', r.capacity_ah ?? '', bc.value, ...bc.companions));
+          fin(itc) ? itc : '', r.capacity_ah ?? '', bc.value, ...bc.companions,
+          parkF, fromIso(sp.parkLo), tripF, fromIso(sp.tripLo), countF, fromIso(countLo)));
       }
       add(`estimator/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
 
@@ -1486,7 +1623,14 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
             const q = qualifyOcvRow(e, mins, qctx);
             // The method's own refusal is the reason when it gave no number (figureCells prefers it over
             // qualify's generic 'no value'); a CDR row says it as the scoreboard's refusal text.
-            const why = e.cdr?.refusal ? cdrRefusalText(e.cdr.refusal, e.space === 'raw', e.cdr.windows) : (e.refusal ?? '');
+            // B4.5 review round 3: a fit row's refusal code in words, and a row with no number and no
+            // refusal says why too (ocvEstimates maps a fit's 'too-few-points' to no refusal), never
+            // qualify's bare 'no value'.
+            const why = e.cdr?.refusal ? cdrRefusalText(e.cdr.refusal, e.space === 'raw', e.cdr.windows)
+              : e.refusal ? (FIT_REFUSAL_TEXT[e.refusal] ?? e.refusal)
+              : e.volts != null ? ''
+              : fin(e.needsMinutes) && mins < e.needsMinutes ? `the rest is shorter than the ${e.needsMinutes} minutes this method needs`
+              : FIT_METHOD_IDS.includes(e.id) ? FIT_NO_CURVE_TEXT : '';
             const v = fig(q, voltFig, why);
             collect(idsUsed, q);
             const published = v.value === '' ? null : e.volts;
@@ -1617,8 +1761,16 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
       // The two streams run at different rates, so a row-for-row pairing drifts
       // apart within a minute; a blank says "not measured here", where a zero
       // would read as "no current was flowing".
+      // B4.5 review round 3: the joined sample's dq bits and current verdict, as samples/*.csv gives
+      // them (appended; blank where nothing was joined) - amps inside the ground test, a rail or a boot
+      // burst are flagged here too.
       const lines = [row('utc_iso', 'epoch_s', 'lat', 'lng', 'accuracy_m',
-                         'speed_mps', 'altitude_m', 'volts', 'amps', 'matched_within_s')];
+                         'speed_mps', 'altitude_m', 'volts', 'amps', 'matched_within_s',
+                         'dq_flags', 'current_implausible')];
+      const lctx = ctxOf(dv);
+      const ldq = log.length ? lctx.rowDq() : null;
+      const lIdx = new Map<Sample, number>(lctx.log.map((s, k) => [s, k]));
+      const lCurBit = PURPOSE_BIT.current;
       let i = 0;
       for (const r of rows) {
         while (i + 1 < log.length
@@ -1626,9 +1778,13 @@ export function buildExport(sel: ExportSelection, d: ExportInput): ZipEntry[] {
         const near = log[i];
         const gap = near ? Math.abs(near.epoch_s - r.epoch_s) : null;
         const close = gap != null && gap <= 90;
+        const ni = close ? lIdx.get(near) : undefined;
+        const nFlags = !close ? '' : ni != null && ldq ? ldq.flags[ni] : dqFlagsFor(lctx.live, dv.device_id, near.epoch_s);
+        const nImpl = !close ? '' : ((ni != null && ldq ? (ldq.purposes[ni] & lCurBit) !== 0 : excludedAt(lctx.live, dv.device_id, near.epoch_s, 'current'))
+          || isImplausibleCurrentSample(near.volts, near.amps, lctx.offsetCalAt(near.epoch_s).shuntMicroOhm ?? null)) ? 1 : 0;
         lines.push(row(iso(r.epoch_s), r.epoch_s, r.lat, r.lng, r.accuracy_m,
           r.speed_mps, r.altitude_m,
-          close ? near.volts : '', close ? near.amps : '', close ? gap : ''));
+          close ? near.volts : '', close ? near.amps : '', close ? gap : '', nFlags, nImpl));
       }
       add(`locations/${nameFor(dv.device_id)}.csv`, lines.join('\n'), rows.length);
 
@@ -1863,9 +2019,10 @@ function readme(
     '  blank for a record that is not a discharge or where the',
     '  resistance itself is excluded (r_int_raw_excluded); refused or not, it is',
     '  the arithmetic of the row, never a health figure.',
-    '  The *_unadmitted columns (cranks) and method_answer_v / method_error_mv',
-    '  (ocv_methods) carry numbers that are NOT published figures - kept for',
-    '  analysis and scoring only, whatever the qualifier said.',
+    '  The *_unadmitted columns (cranks) and method_answer_v, method_error_mv,',
+    '  error_vs_25c_truth_mv and old_truth_error_mv (ocv_methods, all four scored',
+    '  from the method\'s own answer) carry numbers that are NOT published figures',
+    '  - kept for analysis and scoring only, whatever the qualifier said.',
     '',
     'Refused cranks',
     '  refusal_reason says why a crank\'s derived columns are blank: not-a-start',
@@ -2011,11 +2168,15 @@ function readme(
     '  last_error_code   devices.csv: the reset reason code at the last status',
     '                    read; 0 or blank = not reported',
     '  dq_flags          plan 4.2 data-quality bits, decimal, OR of every live',
-    `                    annotation covering the row (rollups: overlapping the hour): ${dqBitDoc()}.`,
+    '                    annotation covering the row (rollups: overlapping the hour;',
+    '                    estimator: also every one overlapping the spans its',
+    `                    integrals cover, see park_dq_flags): ${dqBitDoc()}.`,
     '                    annotations.csv holds the annotations themselves.',
     '  fault dq_kinds    the annotation kinds covering the row, by name',
     '  current_implausible  samples: 1 = the current is excluded there (a dq kind',
-    '                    excluding current) or the current guard refuses it',
+    '                    excluding current) or the current guard refuses it;',
+    '                    locations: the same for the joined sample, with its',
+    '                    dq_flags (blank where no sample was joined)',
     '  temp_valid        1 = the temperature is a measurement (not frozen, not',
     '                    under a temperature annotation); 0 = it is not',
     '  i_offset_unc_ma   samples: the current-offset band at that row, mA either',
@@ -2048,9 +2209,25 @@ function readme(
     '                    reported by that firmware, never 0 or false',
     '  board_count_soc_pct  estimator: the board\'s coulomb count, qualified as the',
     '                    home screen\'s tier 1 would be at that read',
+    '  park_dq_flags trip_dq_flags count_dq_flags  estimator: the dq bits over the',
+    '                    span each integral on the row covers, ending at the read:',
+    '                    park_as / park_rest_as / park_quiescent_mean_mA (since the',
+    '                    engine stopped), trip_chg_As / trip_dsg_As (since the trip',
+    '                    began) and board_count_soc_pct (since its anchor). The',
+    '                    *_span_from_iso beside each is where that span starts,',
+    '                    never later than the truth (from park_seconds or the',
+    '                    reads before it; a closed park is taken to end at the',
+    '                    read): \'unbounded\' when nothing bounds it, blank when that',
+    '                    integral is not reported. estimator dq_flags is the read',
+    '                    instant\'s bits OR all three, so a park read after the',
+    '                    ground test it ran through carries bit 256.',
     '  health/*.csv      the health headline as it stood after each admitted crank;',
     '                    dq_flags is the entering crank\'s, window_dq_flags the',
-    '                    union over every crank of the window it was computed from',
+    '                    union over every crank of the window it was computed from.',
+    '                    segment (health, eol): the capture segment pooled - A, B,',
+    '                    C; ota-ambiguity = the newest starts lie in an OTA',
+    '                    ambiguity window (never pooled with a known segment);',
+    '                    undetermined = no capture revision was determined',
     '  eol/*.csv         the wear trend and the months to the condemn line;',
     '                    dq_flags covers the span of the battery\'s cranks',
     '  soc_band/*.csv    the board count\'s band per hour: w_pts is the larger',

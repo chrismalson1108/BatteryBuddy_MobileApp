@@ -364,6 +364,18 @@ describe('the legacy one-file CSV carries the archive\'s refusals (B4.5 review r
     expect(mockWritten[0]).toMatch(/^waveform,.*,1,0\.256,12\.300,-10\.0,,,0$/m);
     expect(mockWritten[0]).toMatch(/^note,.*crank 1: temperature not a measurement - data-quality windows: TEMP_FROZEN/m);
   });
+
+  test('B4.5 review round 3: inside an INTERLEAVED window (excludes temperature, not crank_r): tempC blank, the resistance kept', async () => {
+    // markFrozenTemps marks only the temperature-fault kinds; INTERLEAVED / BOOT_BURST / BENCH also exclude the
+    // temperature purpose (733a #4 and #79-84), and the archive already blanks them.
+    const IL = { ...GT, id: 'il', kind: 'INTERLEAVED' };
+    seedRepo({ listCranks: async () => [EVENT], listAnnotations: async () => [IL],
+               getWaveform: async () => [{ tMs: 0.256, volts: 12.3, amps: -10 }] });
+    await exportCsv();
+    expect(crankRow().slice(8, 10)).toEqual(['9.043', '']);
+    expect(mockWritten[0]).toMatch(/^waveform,.*,1,0\.256,12\.300,-10\.0,,,0$/m);
+    expect(mockWritten[0]).toMatch(/^note,.*crank 1: temperature not a measurement - data-quality windows: INTERLEAVED/m);
+  });
 });
 
 describe('the estimator read is paged, never only the oldest 5000 (B4.5 review round 2, SYNTHETIC)', () => {

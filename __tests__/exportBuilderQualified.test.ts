@@ -17,8 +17,8 @@ import { emptyPhoneCount, initialSocState, type PhoneCount, type SocState } from
 import { GAP_UNCHECKED_REASON } from '../src/domain/socCharge';
 import { DEFAULT_SELECTION, type ExportSelection } from '../src/domain/exportSelection';
 import {
-  DQ_POLICY, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, annotationId, knownAnnotationRow, knownContinuationRow,
-  type DqAnnotation, type DqKind,
+  DQ_POLICY, GROUND_TEST_733A, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, annotationId, dqFlagsFor, knownAnnotationRow,
+  knownContinuationRow, type DqAnnotation, type DqKind,
 } from '../src/domain/dataQuality';
 import { CAPS, TIER_ORDER, qualify } from '../src/domain/qualifier';
 import { PROVENANCE_IDS } from '../src/domain/provenance';
@@ -750,6 +750,125 @@ describe('B4.5 synthetic: the README', () => {
   });
 });
 
+/* ------------------------------------------------------------------ B4.5 review round 3 (synthetic) */
+
+describe('B4.5 review round 3: estimator integrals are flagged over the span they integrate (SYNTHETIC unit cases)', () => {
+  const base = input().estimator.dev1[0];
+  const est = (over: Partial<typeof base>) => ({ ...base, ...over });
+  const GT = (from: number, to: number) => ann({ kind: 'GROUND_TEST', from_s: from, to_s: to });
+  const build = (rows: any[], anns: DqAnnotation[] = [], s: ExportSelection = sel(['estimator'])) =>
+    table(buildExport(s, input({ estimator: { dev1: rows }, annotations: { dev1: anns } })), 'estimator/car.csv');
+  const isoOf = (t: number) => new Date(t * 1000).toISOString();
+
+  it('a CLOSED park read after a ground test it ran through carries bit 256 (the read instant alone does not)', () => {
+    const rows = [
+      est({ read_at: T0 + 100, park_seconds: 0, park_as: 0, park_open: 0 }),
+      est({ read_at: T0 + 100_000, park_seconds: 50_000, park_as: -9000, park_rest_as: -8000, park_rest_seconds: 45_000, park_open: 0 }),
+    ];
+    const t = build(rows, [GT(T0 + 20_000, T0 + 30_000)]);
+    // The span starts at the read showing no park (T0 + 100): never later than the true start.
+    expect(t.col(1, 'park_span_from_iso')).toBe(isoOf(T0 + 100));
+    expect(Number(t.col(1, 'park_dq_flags')) & 256).toBe(256);
+    expect(Number(t.col(1, 'dq_flags')) & 256).toBe(256);
+    // Before round 3 dq_flags was the read instant's: 0 here.
+    expect(dqFlagsFor([GT(T0 + 20_000, T0 + 30_000)], 'dev1', T0 + 100_000)).toBe(0);
+  });
+
+  it('an OPEN park spans exactly park_seconds before the read', () => {
+    const r = est({ read_at: T0 + 100_000, park_seconds: 50_000, park_as: -9000, park_open: 1 });
+    const before = build([r], [GT(T0 + 20_000, T0 + 30_000)]);
+    expect(before.col(0, 'park_span_from_iso')).toBe(isoOf(T0 + 50_000));
+    expect(before.col(0, 'park_dq_flags')).toBe('0');
+    const inside = build([r], [GT(T0 + 60_000, T0 + 61_000)]);
+    expect(Number(inside.col(0, 'park_dq_flags')) & 256).toBe(256);
+  });
+
+  it('a closed park walks back over reads of the same frozen park to the open read that dates it', () => {
+    const rows = [
+      est({ read_at: T0 + 10_000, park_seconds: 4000, park_open: 1 }),
+      est({ read_at: T0 + 20_000, park_seconds: 9000, park_open: 0 }),
+      est({ read_at: T0 + 30_000, park_seconds: 9000, park_open: 0 }),
+    ];
+    const t = build(rows);
+    expect(t.all('park_span_from_iso')).toEqual([isoOf(T0 + 6000), isoOf(T0 + 6000), isoOf(T0 + 6000)]);
+  });
+
+  it('a closed park with no earlier read is unbounded (every earlier window flags it); no park report is blank', () => {
+    const t = build([est({ read_at: T0 + 100_000, park_seconds: 500, park_open: 0 })], [GT(T0 - 50_000, T0 - 40_000)]);
+    expect(t.col(0, 'park_span_from_iso')).toBe('unbounded');
+    expect(Number(t.col(0, 'park_dq_flags')) & 256).toBe(256);
+    const pre = build([est({ read_at: T0 + 100_000 })]);
+    expect([pre.col(0, 'park_dq_flags'), pre.col(0, 'park_span_from_iso')]).toEqual(['', '']);
+  });
+
+  it('trip: a fall in either sum is a reset after the read before it - unless the board rebooted across it (NVS restore)', () => {
+    const a = est({ read_at: T0 + 1000, trip_chg_as: 500, trip_dsg_as: -100, reboots: 3 });
+    const reset = build([a, est({ read_at: T0 + 9000, trip_chg_as: 10, trip_dsg_as: -2, reboots: 3 })]);
+    expect(reset.col(1, 'trip_span_from_iso')).toBe(isoOf(T0 + 1000));
+    // Across a reboot the fall may be SocStore restoring an older value: the walk goes on (here, to unbounded).
+    const reboot = build([a, est({ read_at: T0 + 9000, trip_chg_as: 10, trip_dsg_as: -2, reboots: 4 })]);
+    expect(reboot.col(1, 'trip_span_from_iso')).toBe('unbounded');
+    // A read with both sums at zero bounds the next trip.
+    const zero = build([est({ read_at: T0 + 1000, trip_chg_as: 0, trip_dsg_as: 0 }), est({ read_at: T0 + 9000, trip_chg_as: 50, trip_dsg_as: -1 })]);
+    expect(zero.col(1, 'trip_span_from_iso')).toBe(isoOf(T0 + 1000));
+  });
+
+  it('the board count spans from its anchor (last_ocv_epoch); a window between the anchor and the read flags it', () => {
+    const t = build([est({ read_at: T0 + 100_000, last_ocv_epoch: T0 + 100 })], [GT(T0 + 5000, T0 + 6000)]);
+    expect(t.col(0, 'count_span_from_iso')).toBe(isoOf(T0 + 100));
+    expect(Number(t.col(0, 'count_dq_flags')) & 256).toBe(256);
+    expect(Number(t.col(0, 'dq_flags')) & 256).toBe(256);
+  });
+
+  it('a date range does not cut the walk back short', () => {
+    const rows = [
+      est({ read_at: T0 + 100, park_seconds: 0, park_open: 0 }),
+      est({ read_at: T0 + 100_000, park_seconds: 50_000, park_open: 0 }),
+    ];
+    const t = build(rows, [GT(T0 + 20_000, T0 + 30_000)], { ...sel(['estimator']), from: T0 + 50_000 });
+    expect(t.rows.length).toBe(1);
+    expect([t.col(0, 'park_span_from_iso'), Number(t.col(0, 'dq_flags')) & 256]).toEqual([isoOf(T0 + 100), 256]);
+  });
+});
+
+describe('B4.5 review round 3: the remaining notes (SYNTHETIC unit cases)', () => {
+  it('locations: the joined sample\'s dq_flags and current verdict; blank where nothing was joined', () => {
+    const t = table(buildExport(sel(['locations']), input({
+      samples: { dev1: [
+        { epoch_s: T0 + 200, volts: 12.5, amps: -0.05, temp_c: 25, soc: 0.73 },
+        { epoch_s: T0 + 260, volts: 11.48, amps: 1200, temp_c: 41, soc: 0.73 },
+      ] },
+      locations: { dev1: [
+        { epoch_s: T0 + 201, lat: 33, lng: -97, accuracy_m: 5, speed_mps: 0, altitude_m: 200 },
+        { epoch_s: T0 + 262, lat: 33, lng: -97, accuracy_m: 5, speed_mps: 0, altitude_m: 200 },
+        { epoch_s: T0 + 5000, lat: 33, lng: -97, accuracy_m: 5, speed_mps: 0, altitude_m: 200 },
+      ] },
+      annotations: { dev1: [ann({ kind: 'RAIL', from_s: T0 + 260, to_s: T0 + 260 })] },
+    } as Partial<ExportInput>)), 'locations/car.csv');
+    expect([t.col(0, 'dq_flags'), t.col(0, 'current_implausible')]).toEqual(['0', '0']);
+    expect([t.col(1, 'amps'), t.col(1, 'dq_flags'), t.col(1, 'current_implausible')]).toEqual(['1200', '4', '1']);
+    expect([t.col(2, 'amps'), t.col(2, 'dq_flags'), t.col(2, 'current_implausible')]).toEqual(['', '', '']);
+  });
+
+  it('ocv: a window excluded for OCV over part of the rest (not its end) withholds the percentage; one before the rest does not', () => {
+    const r = { epoch_s: T0 + 50_000, volts: 12.55, temp_c: 25, soc: 0.8, rested_s: 43200 };
+    const inRest = table(buildExport(sel(['ocv']), input({ ocv: { dev1: [r] },
+      annotations: { dev1: [ann({ kind: 'MULTISTREAM_WINDOW', from_s: T0 + 20_000, to_s: T0 + 21_000 })] } })), 'ocv/car.csv');
+    expect([inRest.col(0, 'implied_soc_pct'), inRest.col(0, 'implied_soc_pct_tier')]).toEqual(['', 'withheld']);
+    expect(inRest.col(0, 'implied_soc_pct_reason')).toBe('the rest behind the reading overlaps a window excluded for OCV (MULTISTREAM_WINDOW)');
+    const beforeRest = table(buildExport(sel(['ocv']), input({ ocv: { dev1: [r] },
+      annotations: { dev1: [ann({ kind: 'MULTISTREAM_WINDOW', from_s: T0, to_s: T0 + 1000 })] } })), 'ocv/car.csv');
+    expect(beforeRest.col(0, 'implied_soc_pct')).not.toBe('');
+  });
+
+  it('README: the scoring columns are named as not published; the segment values and the span columns are explained', () => {
+    const rd = text(buildExport(ALL, input()), 'README.txt');
+    expect(rd).toMatch(/method_answer_v, method_error_mv,\s+error_vs_25c_truth_mv and old_truth_error_mv/);
+    expect(rd).toContain('ota-ambiguity');
+    expect(rd).toContain('park_dq_flags trip_dq_flags count_dq_flags');
+  });
+});
+
 /* ------------------------------------------------------------------ fixtures -> ExportInput */
 
 /** A fixture as a phone holds it: board clock, the logged temperature (stuck or not), the app's seeded annotations. */
@@ -1007,6 +1126,55 @@ describe('B4.5 real data, 733a (IN-SAMPLE REGRESSION PINS on the committed fixtu
 
   it('the README names the ground-test window', () => {
     expect(text(es, 'README.txt')).toMatch(/GROUND TEST - device 441d644f733a: 2026-10-18T02:50:00\.000Z \.\. 2026-10-20T04:59:59\.000Z/);
+  });
+});
+
+describe('B4.5 review round 3, real data 733a (IN-SAMPLE REGRESSION PINS on the committed fixture)', () => {
+  const fx = loadFixture('441d644f733a_20260929_20261020');
+  const dev = fx.header.device;
+  const d = fixtureInput(fx);
+  const es = buildExport(sel(['cranks', 'estimator']), d);
+  const e = table(es, 'estimator/car.csv');
+  const PARK_READS = ['2026-10-20T18:14:26.000Z', '2026-10-20T18:15:52.000Z', '2026-10-20T18:17:52.000Z',
+    '2026-10-20T18:19:54.000Z', '2026-10-20T18:21:54.000Z', '2026-10-20T18:23:53.000Z'];
+
+  it('the six reads after the 10-20 park (62915 s, 182.6 mA) carry GROUND_TEST bit 256; the read instant alone did not', () => {
+    const live = d.annotations![dev];
+    for (const t of PARK_READS) {
+      const i = e.all('read_at_iso').indexOf(t);
+      expect([t, e.col(i, 'park_seconds'), e.col(i, 'park_quiescent_mean_mA')]).toEqual([t, '62915', '182.6']);
+      expect([t, Number(e.col(i, 'dq_flags')) & 256, Number(e.col(i, 'park_dq_flags')) & 256]).toEqual([t, 256, 256]);
+      // The park began after the last read showing none (10-19T21:11:48, park_seconds 0) - no later than the
+      // engine stop after crank #94 (~10-20T00:41), so the span is never shorter than the truth.
+      expect(e.col(i, 'park_span_from_iso')).toBe('2026-10-19T21:11:48.000Z');
+      expect(dqFlagsFor(live, dev, Date.parse(t) / 1000) & 256).toBe(0);
+    }
+  });
+
+  it('no estimator read whose park, trip or count span overlaps the ground test lacks bit 256 in dq_flags', () => {
+    const lo = (c: string, i: number) => { const v = e.col(i, c); return v === '' ? null : v === 'unbounded' ? -Infinity : Date.parse(v) / 1000; };
+    let overlapping = 0;
+    e.rows.forEach((_, i) => {
+      const at = Date.parse(e.col(i, 'read_at_iso')) / 1000;
+      const hit = ['park_span_from_iso', 'trip_span_from_iso', 'count_span_from_iso']
+        .some((c) => { const l = lo(c, i); return l != null && l <= GROUND_TEST_733A.hi && at >= GROUND_TEST_733A.lo; });
+      if (hit) { overlapping++; expect([e.col(i, 'read_at_iso'), Number(e.col(i, 'dq_flags')) & 256]).toEqual([e.col(i, 'read_at_iso'), 256]); }
+    });
+    expect(overlapping).toBeGreaterThanOrEqual(PARK_READS.length);
+  });
+
+  it('health: the OTA-ambiguity segment is named, never the string null (#14, #15, #17, #18)', () => {
+    const h = table(es, 'health/car.csv');
+    expect(h.all('segment')).not.toContain('null');
+    const amb = h.rows.map((_, i) => i).filter((i) => h.col(i, 'segment') === 'ota-ambiguity').map((i) => h.col(i, 'crank_seq'));
+    expect(amb).toEqual(['14', '15', '17', '18']);
+  });
+
+  it('ocv_methods over the whole fixture: no row says the bare refusal code or qualify\'s "no value"', () => {
+    const m = table(es, 'ocv_methods/car.csv');
+    expect(m.all('value_v_reason')).not.toContain('no value');
+    expect(m.all('value_v_reason')).not.toContain('temperature-invalid');
+    expect(m.all('value_v_reason').some((r) => r.startsWith('not computed: more than 10 %'))).toBe(true);
   });
 });
 

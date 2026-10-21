@@ -12,7 +12,7 @@ import { markFrozenTemps } from './tempHealth';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
 import { internalResistance, notAStart } from '../domain/estimation';
 import { buildExport, type ExportInput } from '../domain/exportBuilder';
-import { coveringAnnotations, dqFlagsFor, type DqAnnotation } from '../domain/dataQuality';
+import { coveringAnnotations, dqFlagsFor, excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { CFlag } from '../device/contract';
 import { loadPersistedSocState } from '../state/socPersist';
 import { has, type ExportSelection } from '../domain/exportSelection';
@@ -47,6 +47,9 @@ const ESTIMATOR_MAX_PAGES = 40;
  * on 733a the crank grading's firmware timeline (TEM-8 capture_rev) would have missed the later OTAs and
  * estimator/*.csv its newest reads. Pages on read_at (>=, so rows sharing the boundary second are read
  * again and dropped by identity of position); stops at ESTIMATOR_MAX_PAGES and reports it.
+ * No tie order can duplicate or drop a read across pages: estimator_state's primary key is
+ * (device_id, read_at) (src/db/schema.ts), so at most one read of a device shares a second and the
+ * skip count at the boundary is 0 or 1 (B4.5 review round 3).
  */
 async function listAllEstimatorState(deviceId: string): Promise<{ rows: any[]; truncated: boolean }> {
   const rows: any[] = [];
@@ -157,7 +160,12 @@ export async function exportCsv(): Promise<string | null> {
       // record that is not a start (#79-84); rIntExclusions adds the windows that exclude crank_r.
       const excl = rIntExclusions(c, anns, device.device_id);
       const r = excl.length ? null : internalResistance(c);
-      const tempC = c.tempFrozen ? '' : c.tempC?.toFixed(1) ?? '';
+      // B4.5 review round 3: a crank under any live annotation excluding the temperature purpose
+      // (INTERLEAVED, BOOT_BURST, BENCH, TEMP_INVALID... - 733a #4 and #79-84) is not printed as a
+      // temperature either, as the archive's crank file and chart already do.
+      const tempExcluded = c.epochS != null && Number.isFinite(c.epochS)
+        && excludedAt(anns, device.device_id, c.epochS, 'temperature');
+      const tempC = c.tempFrozen || tempExcluded ? '' : c.tempC?.toFixed(1) ?? '';
       lines.push([
         'crank', esc(vname), esc(device.device_id),
         c.epochS ? new Date(c.epochS * 1000).toISOString() : '',
@@ -168,10 +176,10 @@ export async function exportCsv(): Promise<string | null> {
       const kinds = c.epochS != null && Number.isFinite(c.epochS)
         ? [...new Set(anns.filter((a) => a.retracted_at == null && a.from_s <= c.epochS! && (a.to_s == null || a.to_s >= c.epochS!)).map((a) => a.kind))].sort()
         : [];
-      if (excl.length || c.tempFrozen || kinds.length) {
+      if (excl.length || c.tempFrozen || tempExcluded || kinds.length) {
         const why = [
           ...(excl.length ? [`resistance not a measurement (${excl.join('; ')})`] : []),
-          ...(c.tempFrozen ? ['temperature not a measurement'] : []),
+          ...(c.tempFrozen || tempExcluded ? ['temperature not a measurement'] : []),
           ...(kinds.length ? [`data-quality windows: ${kinds.join('; ')}`] : []),
         ];
         lines.push(['note', esc(vname), esc(device.device_id),
