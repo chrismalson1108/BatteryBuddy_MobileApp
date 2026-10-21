@@ -96,6 +96,9 @@ describe('TEM-7: calibration rows, in all three states', () => {
     expect(t).not.toContain('not applied');
     expect(t).toContain('verified against a reference meter');
     expect(rows.find((r) => r.k === 'Zero forced')?.tone).toBe('bad');
+    // B5.3 (B5.2: ZERO_FORCED has two meanings on 0.34.0): both are named, never only the offset band.
+    expect(rows.find((r) => r.k === 'Zero forced')?.v).toMatch(/past the amplifier-offset band/);
+    expect(rows.find((r) => r.k === 'Zero forced')?.v).toMatch(/no usable board temperature/);
     expect(t).toContain('measured and subtracted');
     expect(t).toContain('2026-10-');
     expect(t).toContain('Zero hold: not holding');

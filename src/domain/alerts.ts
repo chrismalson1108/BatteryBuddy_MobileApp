@@ -454,7 +454,12 @@ function healthWithRange(s: SohResult): string {
   const lo = s.precisionLo;
   const hi = s.precisionHi;
   const range = lo != null && hi != null && Number.isFinite(lo) && Number.isFinite(hi) ? ` (range ${edgePct(lo, 'down')}-${edgePct(hi, 'up')} %)` : '';
-  return `Health ${pct0(s.soh)} %${range}`;
+  // B5.3 (B4.8 review round 4): the figure exactly as the screen shows it when it has a published qualifier -
+  // displayText, so a Rough health reads '≈65%' on the 5 % grid, never a 1 % figure the screen does not print.
+  // The precision range keeps its outward-rounded edges. A hand-built result with no qualifier keeps pct0.
+  const shown = s.q && s.q.tier !== 'withheld' && s.q.value != null && Number.isFinite(s.soh)
+    ? displayText({ ...s.q, value: s.soh * 100 }) : `${pct0(s.soh)} %`;
+  return `Health ${shown}${range}`;
 }
 
 /** The headline's caption, when it is not over rested starts (sohEstimation RESTARTS_CAPTION). */

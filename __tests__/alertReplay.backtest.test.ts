@@ -241,7 +241,9 @@ describe('733a health alerts, crank by crank (in-sample regression pins)', () =>
     }
     expect(checked).toBeGreaterThan(0);
     const s24 = AFTER[F733].soh.find((s) => s.seq === 24)!;
-    expect(s24.bodies[0]).toMatch(/^Health 66 % \(range 64-68 %\), from starts not known to follow 8 h of rest: on the replacement line within measurement uncertainty\. The rule-of-thumb reference alone moves it 54-79 %\.$/);
+    // RE-PINNED by B5.3 (B4.8 review round 4): 733a's health is Rough under D1, so the body prints it as the screen
+    // does, '≈65%' on the 5 % grid (was 'Health 66 %'); the precision range 64-68 % is unchanged.
+    expect(s24.bodies[0]).toMatch(/^Health ≈65% \(range 64-68 %\), from starts not known to follow 8 h of rest: on the replacement line within measurement uncertainty\. The rule-of-thumb reference alone moves it 54-79 %\.$/);
   });
 
   test('C2: sixty days after the last crank with no admitted crank, soh_replace stays open (and batch-1 still raised)', () => {

@@ -234,8 +234,11 @@ export interface RawEstimatorState {
    * ⚠️ false MEANS SOMETHING ONLY WHEN lastOcvVolts IS FINITE: it describes the
    * reading in lastOcv*, and with no reading there is nothing it could have
    * anchored. Consumers (B3.2) gate on a finite lastOcvVolts. Firmware 0.34.0
-   * holds the bit in RAM only, so it is clear after a reboot; B5.2 persists it
-   * together with lastOcv* (its OCV snapshot's "unanchored").
+   * (B5.2, amendment C9) restores lastOcv* across a reboot from its OCV
+   * snapshot, and a restored reading ALWAYS carries this bit set (it is
+   * published, never anchored), with lastOcvEpoch the reading's own, older
+   * epoch. Before B5.2 the bit was RAM-only and clear after a reboot (B5.3
+   * corrected this comment).
    */
   ocvUnanchored?: boolean | null;
   /**
@@ -717,7 +720,12 @@ export const CalFlag = {
    * that they decode as null, never false (allocation 4.1).
    */
   SHUNT_VERIFIED: 1 << 3,
-  /** Firmware 0.34.0+: the stored zero was forced past the worst-case refusal (`zero force`); the next unforced zero clears it. */
+  /**
+   * Firmware 0.34.0+: the stored zero was forced (`zero force`) - EITHER past the amplifier-offset band (the
+   * worst-case refusal), OR stored with no usable board temperature (unstamped, so its drift cannot be corrected;
+   * B5.2). The two can be told apart only partly: T0 unknown (Config byte 29 = 0x80) beside this bit means the
+   * temperature case is possible. The next unforced zero clears it. B5.3 added the second meaning here.
+   */
   ZERO_FORCED: 1 << 4,
   /**
    * Firmware 0.34.0+: a measured self-current is stored (`cal self <mA>`) AND

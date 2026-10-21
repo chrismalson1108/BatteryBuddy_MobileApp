@@ -54,30 +54,34 @@ const sohR = (over: Partial<SohResult>): SohResult => ({
 
 /* ===================================================================== SoH */
 
+// RE-PINNED by B5.3 (B4.8 review round 4, handed to B5.3): a body now prints the health exactly as the screen does,
+// through qualifier.displayText on the result's own tier ('≈N%', on the 5 % grid when Rough), never a bare 1 %
+// figure the screen does not show; the precision range keeps its outward-rounded edges. These hand-built results
+// carry an Estimated qualifier, so they read '≈N%' to the whole percent.
 describe('SOH-10: soh alert bodies follow the qualified figure; months never single', () => {
   test('replace band: "<v>: replace the battery", health with its precision range and the implied CCA', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.55, band: 'replace', precisionLo: 0.53, precisionHi: 0.58, estimatedCca: 330 }) }), 'soh_replace')!;
-    expect([a.severity, a.title, a.body]).toEqual(['critical', 'Car: replace the battery', 'Health 55 % (range 53-58 %), cranking like a 330 CCA battery.']);
+    expect([a.severity, a.title, a.body]).toEqual(['critical', 'Car: replace the battery', 'Health ≈55% (range 53-58 %), cranking like a 330 CCA battery.']);
   });
   test('threshold band: "at the replace threshold", on the line within uncertainty, and the reference spread from the derate term', () => {
     const q = qualify('health_pct', 66, [{ id: 'derate', label: 'd', lo: 66 * (1 - 0.35 / 0.42), hi: 66 * (0.5 / 0.42 - 1), resolved: true } as never]);
     const a = one(ctx({ soh: sohR({ soh: 0.66, band: 'threshold', precisionLo: 0.64, precisionHi: 0.68, q }) }), 'soh_replace')!;
     expect(a.title).toBe('Car: battery is at the replace threshold');
-    expect(a.body).toBe('Health 66 % (range 64-68 %): on the replacement line within measurement uncertainty. The rule-of-thumb reference alone moves it 55-79 %.');
+    expect(a.body).toBe('Health ≈66% (range 64-68 %): on the replacement line within measurement uncertainty. The rule-of-thumb reference alone moves it 55-79 %.');
   });
   test('watch band: the range, and no months figure (monthsRemaining is always null now)', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.72, band: 'watch', monthsRemaining: 14 }) }), 'soh_watch')!;
-    expect(a.body).toBe('Health 72 % (range 68-72 %). Still starting reliably, but plan a replacement.');
+    expect(a.body).toBe('Health ≈72% (range 68-72 %). Still starting reliably, but plan a replacement.');
     expect(a.body).not.toMatch(/month/i);
   });
   test('C2 restarts caption carried into the body', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.6, band: 'replace', headlineSet: 'all-grade', caption: 'from starts not known to follow 8 h of rest', estimatedCca: null, precisionLo: 0.58, precisionHi: 0.63 }) }), 'soh_replace')!;
-    expect(a.body).toBe('Health 60 % (range 58-63 %), from starts not known to follow 8 h of rest.');
+    expect(a.body).toBe('Health ≈60% (range 58-63 %), from starts not known to follow 8 h of rest.');
   });
   test('E4 (1): a good rested headline beside a soh_watch from restarts says which starts each figure is over', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, legacy: { soh: 0.75, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
     // Round-2 review (D16): today's rule raises, but its body prints no number; the qualified overnight figure stays.
-    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. The overnight-start figure reads 90 % (range 88-92 %), good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower. Still starting reliably, but plan a replacement.');
+    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. The overnight-start figure reads ≈90% (range 88-92 %), good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower. Still starting reliably, but plan a replacement.');
     expect(a.body).not.toMatch(/75/);
   });
   test('round-2 review (D16): the legacy-only bodies say which side of the line, never the number', () => {
@@ -283,7 +287,7 @@ describe('C1 / D51: four SoC rules, any one raises; the most severe wins', () =>
     expect(one(ctx({ charge: chargeQ(30.4, 26.6, 34.2, 'estimated') }), 'soc_critical')!.body.startsWith('Charge is ≈30% (26–35%, Estimated).')).toBe(true);
     // Health: the precision interval's edges outward too (64.6-66.1 % prints 64-67 %, not 65-66 %).
     const h = one(ctx({ soh: sohR({ soh: 0.653, band: 'replace', precisionLo: 0.646, precisionHi: 0.661, estimatedCca: null }) }), 'soh_replace')!.body;
-    expect(h).toBe('Health 65 % (range 64-67 %).');
+    expect(h).toBe('Health ≈65% (range 64-67 %).');
   });
   test('clear: today\'s 62 % on the legacy integrator AND no shown figure or count range at or under 62 % (never sooner)', () => {
     expect(shouldClear('soc_low', ctx({ socState: legacySoc({ soc: 0.7 }) }))).toBe(true);
