@@ -150,6 +150,23 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   restarts (the rollup check alone misses 733a #4 and #84). Never written
   over an existing TEMP_INVALID; a failed write is retried next refresh. It
   is not a registered dq detector, so the runner does not re-judge it.
+- **Done in B4.6 (for the record): the three hand-offs above and below.**
+  - The runner's capture_rev / flags line is kept as B3.3 wrote it, and
+    detectCapture's seeding at the first judged crank is kept. B4.6 had no
+    measured reason to switch to loading estimator reads back to the newest
+    pre-window crank.
+  - markCrankContext's TEMP_INVALID rows now have their own id namespace,
+    `${device}:TEMP_INVALID:${from_s}:markCrankContext`
+    (`dataQuality.DQ_SCOPED_WRITERS`). Before, a spike in the same second
+    shared the row: the second writer rewrote the first one's detector and
+    params, and retracting the spike withdrew the crank's refusal too. The
+    runner never merges into a scoped row. The pull path accepts these ids.
+    The cloud CHECK in `20261021000000_accuracy_batch.sql` (not yet pushed)
+    accepts them. **That migration must be pushed from a tree that includes
+    B4.6;** if it is pushed first, the CHECK needs a follow-up migration.
+  - The commissioning baseline: `src/state/commissioningBaseline.ts`. It marks
+    cranks as fleetHealth does and takes only the cranks before the earliest
+    undecided one (see the item below).
 
 ### E4 hand-offs recorded by B3.2 (ALG-SOC), binding on the named package
 

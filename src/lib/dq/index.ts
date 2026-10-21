@@ -19,7 +19,7 @@
 import * as DB from '../../db';
 import {
   DQ_ABSENT_S, KNOWN_ANNOTATIONS, KNOWN_ANNOTATIONS_VERSION, KNOWN_CONTINUATIONS, DQ_NEIGHBOUR_GAP_S,
-  annotationId, annotationProblem, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
+  annotationId, annotationProblem, isScopedWriterRow, knownAnnotationRow, knownContinuationRow, type DqAnnotation,
 } from '../../domain/dataQuality';
 import { detectAbsent } from './detectAbsent';
 import { detectCapture } from './detectCapture';
@@ -212,7 +212,10 @@ export function mergeCandidates(
   deviceId: string, cands: readonly DqCandidate[], existing: readonly DqAnnotation[], now: number,
 ): DqAnnotation[] {
   const byId = new Map<string, DqAnnotation>();
-  for (const e of existing) byId.set(e.id, e);
+  // B4.6: a scoped writer's rows (markCrankContext's crank refusals) are its
+  // own judgement in its own id namespace. The runner neither hosts, snaps to,
+  // extends nor closes them; the detectors still see them as evidence.
+  for (const e of existing) if (!isScopedWriterRow(e)) byId.set(e.id, e);
   const out = new Map<string, DqAnnotation>();
   const current = (id: string) => out.get(id) ?? byId.get(id);
 

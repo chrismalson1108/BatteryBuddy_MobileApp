@@ -13,7 +13,7 @@ import { shouldRecordOcv } from '../domain/estimation';
 import type { BoardOcv, BoardRead } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
-import { DQ_SOURCES, annotationProblem, type DqAnnotation } from '../domain/dataQuality';
+import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
 
 export type Id = string;
 
@@ -2555,7 +2555,8 @@ export async function insertPulledAnnotations(rows: Array<Record<string, any>>):
       const from = Number(r.from_s);
       if (typeof r.id !== 'string' || typeof r.device_id !== 'string' || typeof r.kind !== 'string'
           || !Number.isInteger(from) || !SOURCES.includes(r.source)
-          || r.id !== `${r.device_id}:${r.kind}:${from}`) continue;
+          || r.id !== expectedAnnotationId({ device_id: r.device_id, kind: r.kind, from_s: from, source: r.source,
+            detector: typeof r.detector === 'string' ? r.detector : null })) continue;   // B4.6: scoped writers' ids
       const to = r.to_s == null ? null : Number(r.to_s);
       if (to != null && (!Number.isInteger(to) || to < from)) continue;
       const retracted = r.retracted_at == null ? null : Number(r.retracted_at);

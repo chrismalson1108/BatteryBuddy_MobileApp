@@ -41,13 +41,19 @@ create table if not exists public.data_annotations (
   changed_at       timestamptz not null default now(),
   primary key (owner_id, id),
   check (to_s is null or to_s >= from_s),
-  check (id = device_id || ':' || kind || ':' || from_s::text)
+  -- B4.6: a writer outside the app's dq runner (src/domain/dataQuality.ts
+  -- DQ_SCOPED_WRITERS) keeps its own id namespace, suffixed with its detector
+  -- name, so two judgements of one second (a crank refusal and a temperature
+  -- spike) are two rows and retracting one never retracts the other.
+  check (id = device_id || ':' || kind || ':' || from_s::text
+         or (source = 'detector' and detector in ('markCrankContext')
+             and id = device_id || ':' || kind || ':' || from_s::text || ':' || detector))
 );
 
 comment on table public.data_annotations is
   'Data-quality annotations: an interval (or point) of one board''s rows and the purposes it excludes them from (src/domain/dataQuality.ts DQ_POLICY). Rows are never deleted - an annotation is retracted (retracted_at). Owner-scoped. 20261021000000.';
 comment on column public.data_annotations.id is
-  'Deterministic: device_id || '':'' || kind || '':'' || from_s, so a detector that runs twice writes one row.';
+  'Deterministic: device_id || '':'' || kind || '':'' || from_s, so a detector that runs twice writes one row. A scoped writer (detector markCrankContext) appends '':'' || detector, so its row never shares an id with the dq detectors'' row of the same kind and second.';
 comment on column public.data_annotations.kind is
   'TEMP_FROZEN, TEMP_INVALID, RAIL, CLOCK_SHIFTED, BOOT_BURST, INTERLEAVED, BENCH, MULTISTREAM_WINDOW, GROUND_TEST, INSTALL_CHANGE, TEMP_STUCK_REPORTED, TEMP_ABSENT, EARLY_FW_ERA, CLOCK_UNRELIABLE, CALIBRATION_CHANGE, CAPTURE_CHANGE. Not CHECKed, so a kind added by a later app build is stored rather than refused; the app ignores kinds it does not know.';
 comment on column public.data_annotations.from_s is

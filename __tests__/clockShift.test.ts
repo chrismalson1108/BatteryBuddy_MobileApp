@@ -30,7 +30,7 @@
 jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 
 import {
-  CLOCK_SHIFT_MIN_S, SETTIME_PROXY_LAG_S, detectClockShift, observedBoots, type SetTimeEvent, type UpReport,
+  CLOCK_SHIFT_MIN_S, CLOCK_UNCERTAINTY_STEPS, SETTIME_PROXY_LAG_S, detectClockShift, observedBoots, type SetTimeEvent, type UpReport,
 } from '../src/domain/clockShift';
 import type { TrackRow } from '../src/domain/streamTracker';
 import { KNOWN_ANNOTATIONS, annotationId, knownAnnotationRow, trueEpoch, type DqAnnotation } from '../src/domain/dataQuality';
@@ -359,6 +359,64 @@ describe('the gap rule: each evidence guard refuses a false shift on its own (sy
     for (let t = S + 3; t <= S + 3600; t += 10) rows.push(row(t));
     const [ups, syncs] = settime(S, B);
     expect(detectClockShift(rows, ups, syncs)).toEqual([]);
+  });
+});
+
+describe('B4.6 round 3: the two guards and the uncertainty widening the round-2 review found unpinned (synthetic; each mutation-checked)', () => {
+  const settime = (S: number, B: number): [UpReport[], SetTimeEvent[]] =>
+    [[{ epoch_s: S + 2, uptime_ms: (S + 2 - B) * 1000 }], [{ epoch_s: S, source: 'settime' }, { epoch_s: S + 2, source: 'up' }]];
+
+  test("gap rule, the cadence window lies inside the span (window[0] >= B - X): pre-boot rows on the right clock, silent until the sync", () => {
+    // The pre-boot stream logs to B - 100; the board boots at B on the RIGHT clock and logs nothing until the
+    // phone syncs 205 s later; the first row is S + 3. gap - c reads X = 298, so the span would start at
+    // B - 298 - but the 21 cadence rows start at B - 300, before it: they are not this boot's. The boot-life
+    // guard passes here (200 s of rows inside a 205 s boot), so only the window guard refuses it.
+    const B = T0 + 7200;
+    const S = B + 205;
+    const rows: TrackRow[] = [];
+    for (let t = T0; t <= B - 100; t += 10) rows.push(row(t));
+    for (let t = S + 3; t <= S + 3600; t += 10) rows.push(row(t));
+    const [ups, syncs] = settime(S, B);
+    expect(detectClockShift(rows, ups, syncs)).toEqual([]);
+  });
+
+  test('boot-stamp rule, the stream fits in the boot (last - t0 <= S - B + c): a right-clock pre-boot stream 80 s too long is not re-timed', () => {
+    // An earlier, separate log (so the stream's start is in view), then a 60 s stream T0..T0 + 3000 on the
+    // right clock, a boot at T0 + 4000 and a sync 2,920 s later with no row after it (rule 1 cannot decide).
+    // Re-timed by B - t0 the stream would land 80 s past the sync - inside the landing allowance (c + 30 = 90)
+    // - but it is 3,000 s long and the boot had been up 2,920 s: longer than S - B + c, so it began before the boot.
+    const rows: TrackRow[] = Array.from({ length: 60 }, (_, k) => row(T0 - 10_000 + k * 60, 25));
+    for (let t = T0; t <= T0 + 3000; t += 60) rows.push(row(t, 18));
+    const B = T0 + 4000;
+    const S = B + 2920;
+    expect(detectClockShift(rows, [{ epoch_s: S, uptime_ms: (S - B) * 1000 }], [{ epoch_s: S, source: 'up' }])).toEqual([]);
+    // The same stream 120 s shorter fits, and is placed: the guard is what refused it, not the landing check.
+    // (That placement is rule 2's known limit, not a success: without a row after the sync, a right-clock stream
+    // that ends silent about one boot-life before the sync looks exactly like a post-boot stream stamped behind.
+    // Recorded in the B4.6 notes; only rule 1's post-sync row can tell them apart.)
+    const fits = rows.filter((r) => r.epoch_s < T0 || r.epoch_s >= T0 + 120);
+    const placed = detectClockShift(fits, [{ epoch_s: S, uptime_ms: (S - B) * 1000 }], [{ epoch_s: S, source: 'up' }]);
+    expect(placed.map((x) => [x.rule, x.fromS])).toEqual([['boot-stamp', T0 + 120]]);
+  });
+
+  test('uncertainty_s widens to the largest of the last 3 steps before the gap (CLOCK_UNCERTAINTY_STEPS)', () => {
+    // 261 s behind at the 10 s cadence, five rows missing two steps before the gap: the modal cadence stays
+    // 10 s, the step there is 60 s, and the sync could have fallen anywhere in it.
+    expect(CLOCK_UNCERTAINTY_STEPS).toBe(3);
+    const sc = scene({ boot: T0 + 7200, downS: 30, behindS: 261, sync: T0 + 7200 + 3600, syncSource: 'settime' });
+    const S = sc.sync;
+    const before = sc.rows.filter((r) => r.epoch_s < S - 261);
+    const lastK = sc.rows.indexOf(before[before.length - 1]);
+    const thinned = sc.rows.filter((_, k) => k < lastK - 6 || k > lastK - 2);
+    const steps = (rs: TrackRow[], k: number) => rs[k].epoch_s - rs[k - 1].epoch_s;
+    const lk = thinned.indexOf(before[before.length - 1]);
+    expect([steps(thinned, lk), steps(thinned, lk - 1), steps(thinned, lk - 2)]).toEqual([10, 60, 10]);
+    const s = detectClockShift(thinned, sc.ups, sc.syncs);
+    expect(s).toHaveLength(1);
+    expect(s[0]).toMatchObject({ rule: 'gap', cadenceS: 10, uncertaintyS: 60 });
+    expect(Math.abs(s[0].offsetS - 261)).toBeLessThanOrEqual(s[0].uncertaintyS);
+    // The unthinned log: one cadence.
+    expect(detectClockShift(sc.rows, sc.ups, sc.syncs)[0].uncertaintyS).toBe(10);
   });
 });
 

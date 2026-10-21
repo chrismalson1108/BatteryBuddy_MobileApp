@@ -1,0 +1,84 @@
+/**
+ * The commissioning baseline: "what this battery measured when it was new"
+ * (SOH-9, baselineFromCranks), written ONCE by store.ts sync() and never
+ * recomputed. B4.6 takes over the B3.3 / B3.2 hand-off (OPEN_WORK.md E4,
+ * "the commissioning baseline receives unmarked cranks").
+ *
+ * ⚠️ IT WAS HANDED UNMARKED CRANKS. baselineFromCranks needs each crank's
+ * restClass (only 'rested' starts count) and captureRev (all from one known
+ * capture segment). sync() passed cranks only markFrozenTemps had marked, so
+ * restClass was undefined and every crank's segment '*': no first-cranks
+ * baseline was ever written (strict - the rated-CCA basis stayed). This marks
+ * them the way fleetHealth does (markCrankContext with the firmware timeline
+ * and every crank of the device).
+ *
+ * ⚠️ AND BECAUSE IT IS WRITTEN ONCE, ONLY DECIDED CRANKS MAY ENTER IT. A crank
+ * whose log has not reached the phone is 'unknown' today and may be 'rested'
+ * tomorrow; a crank whose temperature markFrozenTemps cannot judge yet is left
+ * out by decidedOnly. Either one, if it is EARLIER than the cranks the
+ * baseline would take, could later displace one of "the earliest five" - and
+ * the baseline taken from later cranks would be kept for good. So the
+ * baseline is computed only from the cranks before the earliest undecided
+ * one (decidedEarliest); with too few of those it is not written now, and
+ * the next sync tries again. Refusing is the safe side: the rated-CCA basis
+ * stays until the earliest cranks are decided.
+ */
+import * as DB from '../db';
+import type { CrankEvent } from '../device/contract';
+import { Chemistry } from '../device/contract';
+import { baselineFromCranks, qualifiedRestedAnchors, type GradedCrank } from '../domain/estimation';
+import { preCrankLogAnchors } from '../lib/crankAnchors';
+import { markCrankContext, markFrozenTemps } from '../lib/tempHealth';
+import { deviceTimeline } from './fleetHealth';
+
+/** Order of "earliest": epoch, then seq (baselineFromCranks' own tie-break); an undated crank sorts first. */
+const earlier = (a: { epochS: number | null; seq: number }, b: { epochS: number | null; seq: number }) =>
+  ((a.epochS ?? -Infinity) - (b.epochS ?? -Infinity)) || (a.seq - b.seq);
+
+/**
+ * The cranks strictly before the earliest undecided one, oldest first. A crank
+ * is undecided when its rest class is 'unknown' (or missing), or when its seq
+ * is in `undecidedSeqs` (markFrozenTemps' decidedOnly left it out). An undated
+ * crank cannot be placed, so it is undecided and sorts first: nothing is
+ * decided while one is in the set. Pure.
+ */
+export function decidedEarliest<T extends { seq: number; epochS: number | null; restClass?: string }>(
+  cranks: readonly T[], undecidedSeqs: ReadonlySet<number> = new Set(),
+): T[] {
+  const sorted = [...cranks].sort(earlier);
+  const cut = sorted.findIndex((c) => c.epochS == null || !Number.isFinite(c.epochS)
+    || c.restClass == null || c.restClass === 'unknown' || undecidedSeqs.has(c.seq));
+  return cut < 0 ? sorted : sorted.slice(0, cut);
+}
+
+/**
+ * The first-cranks baseline for a battery, or null when it cannot be decided
+ * yet. `startEpoch` is the battery's attribution boundary (cranks before it
+ * are not this battery's). Reads the database; writes nothing but what
+ * markCrankContext persists (its TEMP_INVALID refusals).
+ */
+export async function commissioningBaseline(
+  deviceId: string, battery: { id: string; chemistry: Chemistry }, startEpoch: number | null,
+  nowS = Math.floor(Date.now() / 1000),
+): Promise<number | null> {
+  const inBattery = (c: { epochS: number | null }) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch);
+  // ⚠️ listCranksForBattery, NOT listCranks (see the call site in store.ts).
+  const raw: CrankEvent[] = (await DB.listCranksForBattery(deviceId, battery.id, 200)).filter(inBattery);
+  if (!raw.length) return null;
+  const frozen = await markFrozenTemps(deviceId, raw, { decidedOnly: true });
+  const kept = new Set(frozen.map((c) => c.seq));
+  const undecided = new Set(raw.filter((c) => !kept.has(c.seq)).map((c) => c.seq));
+  const timeline = await deviceTimeline(deviceId, nowS);
+  const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+  const marked: GradedCrank[] = await markCrankContext(deviceId, frozen, { timeline, deviceCranks });
+  // The undecided ones go back in as 'unknown', so they cut the list where they sit.
+  const decided = decidedEarliest([...marked, ...raw.filter((c) => undecided.has(c.seq))], undecided);
+  if (!decided.length) return null;
+  // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh - a new
+  // battery's own first cranks should not be excluded from its baseline by a
+  // morning key-on reading that undersells the charge.
+  const storedOcv = qualifiedRestedAnchors(await DB.listOcv(deviceId, 0, 50), startEpoch);
+  const baselineOcv = [...storedOcv,
+    ...await preCrankLogAnchors(deviceId, [...frozen].reverse(), battery.chemistry, storedOcv)];
+  return baselineFromCranks(decided, battery.chemistry, 3, 5, baselineOcv);
+}

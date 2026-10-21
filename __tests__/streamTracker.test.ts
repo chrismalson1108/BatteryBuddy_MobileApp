@@ -7,11 +7,13 @@
  * LABELS (plan section 1).
  * - 733a: IN-SAMPLE REGRESSION PINS. The reference drop set (227 rows,
  *   B1.1 fixture bit 32) is the dataset tracker's own output on this board.
- * - 7402: CROSS-BOARD EVIDENCE that the port reproduces the reference on a
- *   second board (2,062 rows, 451 min of two alternating 60 s streams). The
- *   reference is again the dataset tracker's output, so this is agreement
- *   with the reference, not accuracy against a known truth: nobody knows
- *   which stream was "right" beyond the 4 mV match in the README.
+ * - 7402: PORT-FIDELITY CHECK, NOT ACCURACY EVIDENCE (B4.6 round-2 review).
+ *   It shows the TypeScript port reproduces the dataset tracker's drop set on
+ *   a second board (2,062 rows, 451 min of two alternating 60 s streams). The
+ *   reference is that same tracker's output and its constants were chosen to
+ *   reproduce these drop sets, so agreement says the port is faithful, not
+ *   that either is right: nobody knows which stream was "right" beyond the
+ *   4 mV match in the README.
  * - Synthetic cases (B2.3's generator) are labelled synthetic: model-
  *   conditional, they test the rule as written.
  *
@@ -64,7 +66,7 @@ const NAMES = { [A]: '441d644f733a_20260929_20261020', [F]: '441d644f7402_202609
 
 describe.each([
   [A, 227, 229, 'in-sample regression pin'],
-  [F, 2062, 2068, 'cross-board evidence'],
+  [F, 2062, 2068, 'port-fidelity check, not accuracy evidence'],
 ] as const)('%s: the port reproduces the dataset tracker (%s reference rows)', (dev, refN, gotN, label) => {
   const { samples, ref } = stored(NAMES[dev]);
   // Temperatures blanked under the seeded boot burst / freeze, exactly as the detector does on the phone.
@@ -101,7 +103,7 @@ describe('the constants are the dataset tracker\'s', () => {
 });
 
 describe('detectInterleave: no duplicates of the seeds or of its own rows', () => {
-  test.each([[A], [F]] as const)('%s, seeds stored: no candidate overlaps a stored INTERLEAVED row (in-sample / cross-board)', (dev) => {
+  test.each([[A], [F]] as const)('%s, seeds stored: no candidate overlaps a stored INTERLEAVED row (in-sample / port-fidelity check, not accuracy evidence)', (dev) => {
     const { samples } = stored(NAMES[dev]);
     const seeds = seedsOf(dev);
     const c = detectInterleave(input({ deviceId: dev, samples, annotations: seeds }));
