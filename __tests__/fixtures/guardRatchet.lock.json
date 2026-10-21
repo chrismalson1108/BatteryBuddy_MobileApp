@@ -5380,6 +5380,133 @@
    "looserIs": "any-change",
    "why": "D16 vs D51, PROVISIONAL until Chris rules (OPEN_WORK.md E4): the rating batch-1 code assumed for an unrated battery (rated_cca ?? 600), used ONLY to grade the alert input `legacy` (the body says it is assumed). Any change regrades every unrated battery's alert; no displayed figure uses it.",
    "addedBy": "B4.4"
+  },
+  {
+   "id": "clock.shiftMinS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_SHIFT_MIN_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "B4.6: a clock shift is reported when the gap at a time sync exceeds the cadence by more than this (3 x the 10 s cadence; 733a's 10-18 fault was 261 s). Higher misses shifts, leaving rows on a wrong clock with nothing excluding them for 'time'.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.cadenceSteps",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CADENCE_STEPS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "B4.6 refusal: no clock-shift decision on fewer than 20 rows (the cadence is the mode of the 20 steps before the gap, all from the boot being judged). Lower decides on less evidence.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.guards",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_GUARDS",
+   "value": {
+    "SETTIME_SLACK_S": 5,
+    "SETTIME_PROXY_LAG_S": 25,
+    "CLOCK_SPAN_HOLE_S": 1200,
+    "CLOCK_BOOT_SAME_S": 10,
+    "CLOCK_BOOT_DRIFT_PPM": 50
+   },
+   "looserIs": "any-change",
+   "why": "B4.6: the gap rule's evidence guards (sync slack, the 'up'-as-sync allowance, the largest log hole a post-boot span may hold, how 'up' reports group into one boot). Either direction trades a missed shift for a false re-time of correct rows, so any change needs review against 733a's 16 boots (only 4 of them have a boot-to-sync span long enough to exercise these guards, all in-sample; 7402's 6 boots all synced within 30 s of the boot and cannot fire) and the per-guard synthetic tests in __tests__/clockShift.test.ts (B4.6 build notes).",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.rule2Landing",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_RULE2_LANDING",
+   "value": {
+    "cadences": 1,
+    "extraS": 30
+   },
+   "looserIs": "any-change",
+   "why": "B4.6 review round 6: rule 2 (boot-stamp) places a stream only if its last row, moved by X = B - t0, lands within cadences x c + extraS of the sync. Wider accepts more placements, and a false placement re-times correct rows by the whole X (hours, clockShift.ts header); narrower misses 733a-style boot-stamp shifts. Any change needs the synthetic rule-2 tests in __tests__/clockShift.test.ts and the 733a clock pin re-run.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.minRows",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_MIN_ROWS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "B4.6 refusal: the stream tracker makes no decision on fewer than 20 rows (input, or the two streams of one overlap - then both are marked). Lower lets it choose a stream on less evidence.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.tolerances",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_TOLERANCES",
+   "value": {
+    "TRACKER_CADENCE_TOL_S": 3,
+    "TRACKER_TEMP_TOL_C": 1.5,
+    "TRACKER_QUIET_V_TOL": 0.03,
+    "TRACKER_ACTIVE_S": 130,
+    "TRACKER_CONTINUES_S": 30,
+    "TRACKER_DROP_MARGIN_S": 5,
+    "SPIKE_PASS_TEMP_C": 2,
+    "SPIKE_PASS_V": 0.012
+   },
+   "looserIs": "any-change",
+   "why": "B4.6: the dataset tracker's constants, which reproduce its drop sets (733a 227 -> 229 with all 227 found; 7402 2,062 -> 2,068 with all found). The drop count is not monotonic in any of them (1 C / 20 mV drops 228 / 2,070 but misses 7 / 1 reference rows and adds 8 / 9, measured with the shipped code including the undecided rule), so any change needs the drop-set comparison re-run.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.structure",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_STRUCTURE",
+   "value": {
+    "TRACKER_CADENCES_S": [
+     10,
+     60
+    ],
+    "TRACKER_MIN_STREAM_ROWS": 3,
+    "TRACKER_MIN_OVERLAP_ROWS": 3,
+    "SPIKE_PASS_NEIGHBOUR_V": 0.006,
+    "SPIKE_PASS_GAP_S": 120,
+    "SPIKE_PASS_ROUNDS": 3
+   },
+   "looserIs": "any-change",
+   "why": "B4.6 review round 6: the tracker's structural constants (which streams and overlaps take part, the board cadences, the spike pass's neighbour agreement, reach and rounds). The drop set is not monotonic in them - raising TRACKER_MIN_OVERLAP_ROWS decides fewer overlaps and so writes fewer INTERLEAVED exclusions - so any change needs the 733a / 7402 drop-set comparison re-run (733a 229 rows with all 227 reference rows found; 7402 2,068 with all 2,062 found).",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "interleave.clusterGapS",
+   "module": "src/lib/dq/detectInterleave",
+   "export": "INTERLEAVE_CLUSTER_GAP_S",
+   "value": 900,
+   "looserIs": "lower",
+   "why": "B4.6: dropped rows this close together are one INTERLEAVED interval (the 50 seeds' clustering gap). Lower splits a window into narrower intervals and un-excludes the kept stream's rows between them.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.contextMaxS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CONTEXT_MAX_S",
+   "value": 604800,
+   "looserIs": "lower",
+   "why": "B4.6 review fix: how far back the runner reaches for one boot-to-sync span so a run that could not decide (no row after the sync yet) does not lose the boot when the mark moves. Lower leaves a longer span out of view: rule 1 then refuses and the shifted rows stay unannotated.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.contextMarginS",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_CONTEXT_MARGIN_S",
+   "value": 3600,
+   "looserIs": "lower",
+   "why": "B4.6 review fix: samples loaded before a pending span's start, so rule 1's row-near-start check and rule 2's stream start are in view. Lower risks cutting the span start and missing the shift.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "clock.uncertaintySteps",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_UNCERTAINTY_STEPS",
+   "value": 3,
+   "looserIs": "lower",
+   "why": "B4.6 review note: uncertainty_s is at least the largest of this many steps before the gap, so a cadence change just before the sync widens it. Lower states a tighter uncertainty than the steps support.",
+   "addedBy": "B4.6"
   }
  ]
 }

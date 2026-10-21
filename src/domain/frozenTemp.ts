@@ -341,3 +341,95 @@ export function markRowValidity<T extends TempRow>(
     tempValid: ocvTempValid({ tempC: r.temp_c, atS: r.epoch_s, runs, annotations: anns, deviceId }).valid,
   }));
 }
+
+/* ------------------------------------------------------------------ *
+ * B4.6 INGEST-CLOCK: the freeze detector skips INTERLEAVED rows
+ * ------------------------------------------------------------------ */
+
+/**
+ * The live INTERLEAVED annotations (any source) of `deviceId` - every device
+ * when none is named - as [from, to] board-epoch spans.
+ */
+function interleavedSpans(anns: readonly DqAnnotation[] | null | undefined, deviceId?: string): [number, number][] {
+  return (anns ?? []).filter((a) => a.kind === 'INTERLEAVED' && a.retracted_at == null
+    && (deviceId == null || a.device_id === deviceId))
+    .map((a) => [a.from_s, a.to_s == null ? Infinity : a.to_s]);
+}
+
+/**
+ * `rows` without the rows a live INTERLEAVED annotation covers: rows that may
+ * belong to a second log stream, written over time already logged with
+ * another clock (lib/dq detectInterleave). Rows are never edited; this is a
+ * filtered copy (the same array when nothing is covered).
+ */
+export function withoutInterleaved<T extends TempRow>(
+  rows: readonly T[], anns: readonly DqAnnotation[] | null | undefined, deviceId?: string,
+): readonly T[] {
+  const spans = interleavedSpans(anns, deviceId);
+  if (!spans.length) return rows;
+  return rows.filter((r) => !spans.some(([lo, hi]) => lo <= r.epoch_s && r.epoch_s <= hi));
+}
+
+/**
+ * frozenRuns, with INTERLEAVED rows skipped (plan B4.6: "the freeze detector
+ * skips INTERLEAVED rows").
+ *
+ * ⚠️ STRICTLY ADDITIVE: IT CAN ONLY REFUSE MORE, NEVER LESS. A second stream's
+ * rows at another temperature break a frozen run, and two of them in a row
+ * close it (extendRun), so skipping them can only join or extend runs; but a
+ * second stream's rows could also be what carries a run past its threshold,
+ * and skipping those would shorten it. So this returns the UNION of
+ * frozenRuns(rows) and frozenRuns(rows without the interleaved rows):
+ * overlapping runs OF ONE VALUE (within SAME_TEMP_C) merge into one interval
+ * [earliest from, latest to], open if either is, rule 'engine' if either
+ * qualified under it. Every run frozenRuns(rows) returns is covered by a
+ * returned interval. With no INTERLEAVED annotation the result is
+ * frozenRuns(rows).
+ *
+ * ⚠️ ONE VALUE PER INTERVAL (B4.6 review). An interval becomes one
+ * TEMP_FROZEN row with one params.temp_c, and the detector closes a stored row
+ * on two rows off THAT value. Merging a skip-view run at A with an
+ * overlapping all-view run at B labelled the union A while B was still frozen:
+ * the row closed, the next run reopened it, and so on at every run. So a
+ * skip-view run is cut where an all-view run at ANOTHER value overlaps it (the
+ * all-view run is the pre-B4.6 verdict there, and it is kept whole); the
+ * pieces either side stay. Still a superset of frozenRuns(rows).
+ */
+export function frozenRunsSkippingInterleaved(
+  rows: readonly TempRow[], anns: readonly DqAnnotation[] | null | undefined, deviceId?: string,
+): FrozenInterval[] {
+  const all = frozenRuns(rows);
+  const kept = withoutInterleaved(rows, anns, deviceId);
+  if (kept === rows || kept.length === rows.length) return all;
+  const end = (r: FrozenInterval) => (r.open ? Infinity : r.toS);
+  const sameValue = (a: FrozenInterval, b: FrozenInterval) => Math.abs(a.tempC - b.tempC) <= SAME_TEMP_C;
+  const pieces: FrozenInterval[] = [];
+  for (const r of frozenRuns(kept)) {
+    let segs: FrozenInterval[] = [{ ...r }];
+    for (const a of all) {
+      if (sameValue(a, r)) continue;
+      segs = segs.flatMap((sg) => {
+        if (end(a) < sg.fromS || a.fromS > end(sg)) return [sg];
+        const keep: FrozenInterval[] = [];
+        if (sg.fromS < a.fromS) keep.push({ ...sg, toS: a.fromS - 1, open: false });
+        if (end(a) !== Infinity && end(sg) > end(a)) keep.push({ ...sg, fromS: end(a) + 1 });
+        return keep;
+      });
+    }
+    pieces.push(...segs);
+  }
+  const runs = [...all, ...pieces].sort((a, b) => a.fromS - b.fromS || (a.open ? 1 : 0) - (b.open ? 1 : 0));
+  const out: FrozenInterval[] = [];
+  for (const r of runs) {
+    const last = out[out.length - 1];
+    if (last && sameValue(last, r) && (last.open || r.fromS <= last.toS)) {
+      last.open = last.open || r.open;
+      last.toS = Math.max(last.toS, r.toS);
+      last.engineS = Math.max(last.engineS, r.engineS);
+      if (r.rule === 'engine') last.rule = 'engine';
+      continue;
+    }
+    out.push({ ...r });
+  }
+  return out;
+}

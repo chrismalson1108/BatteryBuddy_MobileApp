@@ -16,6 +16,7 @@ import fs from 'fs';
 import path from 'path';
 import { MIGRATIONS, CONNECTION_PRAGMAS } from '../src/db/schema';
 import { fakeRawState } from '../test-utils/fakeTransport';
+import { DQ_SCOPED_WRITERS } from '../src/domain/dataQuality';
 
 type Repo = typeof import('../src/db');
 function fresh(): Repo {
@@ -218,7 +219,14 @@ describe(`cloud: ${FILE}`, () => {
     const s = sql();
     expect(s).toContain("source text not null check (source in ('detector', 'owner', 'analysis'))");
     expect(s).toContain('primary key (owner_id, id)');
-    expect(s).toContain("check (id = device_id || ':' || kind || ':' || from_s::text)");
+    // B4.6: the plain id, or a scoped writer's id (DQ_SCOPED_WRITERS, its detector name appended).
+    expect(s).toContain("check (id = device_id || ':' || kind || ':' || from_s::text"
+      + " or (source = 'detector' and detector is not null and detector in ('markcrankcontext')"
+      + " and id = device_id || ':' || kind || ':' || from_s::text || ':' || detector))");
+    const scoped = s.match(/and detector in \(([^)]*)\)/);
+    expect(scoped).not.toBeNull();
+    expect(scoped![1].split(',').map((x) => x.trim().replace(/'/g, '')).sort())
+      .toEqual(DQ_SCOPED_WRITERS.map((w) => w.toLowerCase()).sort());
     expect(s).toContain('check (to_s is null or to_s >= from_s)');
     const fn = s.match(/create or replace function public\.guard_annotation_update\(\)(.*?)\$\$;/);
     expect(fn).not.toBeNull();

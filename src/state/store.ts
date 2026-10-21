@@ -26,14 +26,14 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { PHONE_LIVE_SOC_METHOD, baselineFromCranks, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { PHONE_LIVE_SOC_METHOD, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
 import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSocState, unverifiedGapFrom } from './socPersist';
 import { vehicleHealth } from './fleetHealth';
+import { commissioningBaseline } from './commissioningBaseline';
 import { vehicleCharge } from './fleetCharge';
-import { preCrankLogAnchors } from '../lib/crankAnchors';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
@@ -1123,17 +1123,13 @@ export const useApp = create<AppState>((set, get) => ({
       // has no curve for gets no baseline rather than a Flooded one.
       if (battery && battery.baseline_resistance == null && cranks.length && installedRecently
           && isChemistry(battery.chemistry)) {
-        // decidedOnly: the baseline is written once and never recomputed, so a
-        // crank whose log has not reached the phone yet does not enter it.
-        const all = (await markFrozenTemps(activeDeviceId, await DB.listCranksForBattery(activeDeviceId, battery.id, 200), { decidedOnly: true }))
-          .filter((c) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch));
-        // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh -
-        // a new battery's own first cranks should not be excluded from its
-        // baseline by a morning key-on reading that undersells the charge.
-        const storedOcv = qualifiedRestedAnchors(await DB.listOcv(activeDeviceId, 0, 50), startEpoch);
-        const baselineOcv = [...storedOcv,
-          ...await preCrankLogAnchors(activeDeviceId, [...all].reverse(), battery.chemistry, storedOcv)];
-        const med = baselineFromCranks(all, battery.chemistry, 3, 5, baselineOcv);
+        // B4.6 (the B3.3 / B3.2 hand-off): the cranks are marked the way
+        // fleetHealth marks them (rest class, capture revision) - unmarked, no
+        // baseline was ever written - and, because the baseline is written once
+        // and never recomputed, only the cranks before the earliest undecided
+        // one (log not yet on the phone, temperature not yet judged) enter it.
+        // See src/state/commissioningBaseline.ts.
+        const med = await commissioningBaseline(activeDeviceId, { id: battery.id, chemistry: battery.chemistry }, startEpoch);
         if (med != null) {
           await DB.updateBattery(battery.id, { baseline_resistance: med, baseline_source: 'first-cranks' });
         }
@@ -1839,7 +1835,24 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
         count = { ...count, anchored: false, soc: 0, gapUnverifiedFromS: null };
       }
     }
-    const seeded = picked ? { ...picked, count } : (count.anchored ? { ...initialSocState(), count } : null);
+    const seeded0 = picked ? { ...picked, count } : (count.anchored ? { ...initialSocState(), count } : null);
+    // ⚠️ B4.6 (B1.6 review round 2, N3): "TEMPERATURE UNAVAILABLE SINCE" NEVER
+    // MOVES LATER ON A RECONNECT. Only the persisted state carried it
+    // (withTempValidity). When the board's fresher live seed - or no seed -
+    // won instead, the first invalid frame restarted the clock at the frame
+    // and persistTempInvalid wrote that later time over the stored one. The
+    // stored start is laid over whatever seeds the live state; a measured
+    // temperature still clears it exactly as before (stepSoc), so this only
+    // ever keeps the earlier start of a fault that has not been seen to end.
+    // With no soc_state row, persistedCapped is null (withTempValidity returns
+    // null for a null state): the stored start is read over an empty state.
+    const sinceState = persistedCapped ?? await withTempValidity(info.deviceId, initialSocState());
+    dropCheck();
+    const carriedSince = sinceState?.tempValid === false ? (sinceState.tempInvalidSinceS ?? null) : null;
+    const seeded = carriedSince == null ? seeded0 : (() => {
+      const base = seeded0 ?? initialSocState();
+      return { ...base, tempValid: false, tempInvalidSinceS: earliest(carriedSince, base.tempValid === false ? base.tempInvalidSinceS : null) };
+    })();
     // The seed's reading is judged again once this connect's sync has the log
     // that ends in it (seedRecheck).
     if (picked && picked === liveSeed && liveRaw) {
@@ -1884,13 +1897,25 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
   // Pair the phone's wall clock to the device uptime so undated crank events
   // captured while we were away can be placed on a timeline.
+  // B4.6: the value sent is the value recorded below (not a later Date.now()).
+  const sentS = Math.floor(Date.now() / 1000);
   try {
-    await transport.sendCommand(Command.SetTime, u32(Math.floor(Date.now() / 1000)));
+    await transport.sendCommand(Command.SetTime, u32(sentS));
   } catch (e) {
     if (gone()) return;   // the drop handler owns this failure
     throw e;
   }
   if (gone()) return;
+  // ⚠️ B4.6: RECORD THE SYNC. Whatever clock the board ran on before this line
+  // ends here, so the moment is the evidence lib/dq detectClock needs to place
+  // a clock that ran wrong since a reboot (733a, 10-18: 261 s behind for 13.5 h,
+  // found only by the gap the sync left in the log). Phone time; a 'settime'
+  // row is kept out of every link-event reader and the cloud push (db
+  // listSetTimes). Stamped with the value SENT (sentS), so a slow write cannot
+  // move the breadcrumb past rows the board logged after the sync. Best-effort:
+  // a lost breadcrumb must not fail the connect.
+  void DB.recordLinkEvent(info.deviceId, 'settime', null, sentS)
+    .catch(() => { /* detectClock falls back to the 'up' row of this connect */ });
 
   /* ---- make sure the board knows what battery it is on ------------------ *
    * ⚠️ THE RATING WAS ONLY EVER PUSHED AT COMMISSIONING, AND ONLY IF THE

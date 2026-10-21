@@ -60,7 +60,7 @@ export interface VehicleHealth {
  * so the newest cranks are placed when nothing changed since the last read,
  * and fall in an ambiguity window when the version did change.
  */
-async function deviceTimeline(deviceId: string, nowS: number): Promise<FirmwareSpan[]> {
+export async function deviceTimeline(deviceId: string, nowS: number): Promise<FirmwareSpan[]> {
   let reads: { read_at: number; firmware?: string | null }[] = [];
   let events: DB.AppEventRow[] = [];
   try { reads = await DB.listEstimatorState(deviceId, 0, 100_000); } catch { reads = []; }

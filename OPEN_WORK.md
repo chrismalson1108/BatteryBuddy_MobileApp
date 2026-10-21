@@ -150,6 +150,73 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
   restarts (the rollup check alone misses 733a #4 and #84). Never written
   over an existing TEMP_INVALID; a failed write is retried next refresh. It
   is not a registered dq detector, so the runner does not re-judge it.
+- **Done in B4.6 (for the record): the three hand-offs above and below.**
+  - The runner's capture_rev / flags line is kept as B3.3 wrote it, and
+    detectCapture's seeding at the first judged crank is kept. B4.6 had no
+    measured reason to switch to loading estimator reads back to the newest
+    pre-window crank.
+  - markCrankContext's TEMP_INVALID rows now have their own id namespace,
+    `${device}:TEMP_INVALID:${from_s}:markCrankContext`
+    (`dataQuality.DQ_SCOPED_WRITERS`). Before, a spike in the same second
+    shared the row: the second writer rewrote the first one's detector and
+    params, and retracting the spike withdrew the crank's refusal too. The
+    runner never merges into a scoped row. The pull path accepts these ids.
+    The cloud CHECK in `20261021000000_accuracy_batch.sql` (not yet pushed)
+    accepts them. **That migration must be pushed from a tree that includes
+    B4.6;** if it is pushed first, the CHECK needs a follow-up migration.
+  - The commissioning baseline: `src/state/commissioningBaseline.ts`. It marks
+    cranks as fleetHealth does and takes only the cranks before the earliest
+    undecided one (see the item below). Its rested anchors go through
+    `markFrozenAnchors`, as fleetHealth's do (review round 5).
+
+### E4 hand-offs recorded by B4.6 (INGEST-CLOCK), binding on the named package
+
+- **Batch 5 / a store.ts slot: the dq runner runs only at the end of the
+  cloud pull.** A phone that never signs in never runs `detectClock` or
+  `detectInterleave` (or any detector). B1.3 expected B4.6 to add a store
+  call; the plan defines B4.6's store insert as the 'settime' row only, and
+  C6 holds store.ts to that. A `runDetectors` call after the BLE sync needs
+  its own store.ts slot.
+- **Chris (migration): 'settime' rows are phone-only.** Mirroring them to the
+  cloud needs a migration that widens `link_events.event`'s CHECK
+  (`in ('up','down')`). Until then the cloud push filters them out
+  (`linkEventsForSync`), so nothing is refused.
+- **B4.5 (export): the link-events CSV leaves out 'settime' rows**
+  (`listLinkEvents` filters them). Add `DB.listSetTimes` to the export if
+  they are wanted there.
+- **Anyone reading a CLOCK_SHIFTED row: rule 2's known false placement.**
+  With no row after the sync yet, a right-clock pre-boot stream that goes
+  silent about one boot-life before the sync looks exactly like a post-boot
+  stream stamped behind. Rule 2 then re-times those correct rows by the whole
+  X = B - t0, which can be hours, not one cadence. detectClock never proposes
+  over a stored CLOCK_SHIFTED row, so later rule-1 evidence cannot correct
+  it; only an owner retraction can (`src/domain/clockShift.ts` header).
+- **Lead / batch 5 (commissioning baseline, strict side, recorded only):**
+  - 'Decided' covers the rest class and markFrozenTemps' judgement. A time
+    fault written later (INTERLEAVED, a time fault in
+    `restClass.timeFaultsOf`, written by detectInterleave at the end of a
+    cloud pull) can turn a crank already classed 'rested' into
+    'unknown' after the once-only baseline has taken it. A stricter rule
+    would refuse until the runner's dq window mark has passed the candidate
+    cranks; that would also block the baseline for good on a phone that
+    never signs in (item 1), so it is left for a decision.
+  - A permanently undated crank (its epoch never placed) blocks the baseline
+    for good. That is the strict direction: the rated-CCA basis stays. The
+    baseline reads EVERY crank of the battery (as fleetHealth does; review
+    round 6 - it read the newest 200, which dropped the earliest and undated
+    cranks first, so past 200 cranks the baseline was taken from later ones),
+    and refuses if that read ever reaches its 100 000 limit.
+  - The rested anchors can also LEAVE view before a crank is decided: the
+    gate reads the newest 50 OCV rows and the log, which is pruned after 14
+    days. An early crank can then fall under the charge gate and be left
+    out, and the once-written baseline moves to later cranks. Same limit as
+    fleetHealth, the strict side for admission; recorded, not built.
+- **Not B4.6's: should CALIBRATION_CHANGE split the SOH headline?** B3.3's
+  build notes suggested it (a shunt calibration rescales R; today only the
+  wear trend splits at trend boundaries). The headline is B3.3's code
+  (`fleetHealth.ts` / `sohEstimation.ts`), which no batch-4 or batch-5
+  package owns. The lead should assign it as an ALG-SOH follow-up, with the
+  real-data check that a calibration change moved R.
 
 ### E4 hand-offs recorded by B3.2 (ALG-SOC), binding on the named package
 

@@ -179,4 +179,21 @@ describe('the raw-row verdict is DURABLE: a TEMP_INVALID point survives the app 
     await s.markCrankContext('dev-e', [crank(10, 55)]);
     expect(db.anns.map((x) => x.params)).toEqual([{ seq: 10, temp_c: 55, log_median_c: 25, rows: 10, rule: 'temp-implausible' }]);
   });
+
+  it('B4.6: a spike in the crank second that the owner retracted does not take the refusal with it', async () => {
+    // Before B4.6 both rows were `dev-f:TEMP_INVALID:${T}`: the refusal was written onto the retracted spike (in the
+    // real store it stayed retracted - nothing un-retracts - so a later session admitted the crank).
+    db.rows = parkedRows(T - 9 * 3600, T - 5, 25);
+    const spike = { id: `dev-f:TEMP_INVALID:${T}`, device_id: 'dev-f', kind: 'TEMP_INVALID' as const, from_s: T, to_s: T, source: 'detector' as const,
+      detector: 'detectSpike', detector_version: 1, params: null, note: null, retracted_at: T + 99, created_at: 1, updated_at: 1 };
+    db.anns = [spike];
+    await freshSession().markCrankContext('dev-f', [crank(11, 55)]);
+    expect(db.anns).toHaveLength(2);
+    expect(db.anns.find((x) => x.id === spike.id)).toEqual(spike);
+    const own = db.anns.find((x) => x.detector === 'markCrankContext')!;
+    expect([own.id, own.retracted_at, annotationProblem(own)]).toEqual([`dev-f:TEMP_INVALID:${T}:markCrankContext`, null, null]);
+    db.rows = [];
+    const [b] = await freshSession().markCrankContext('dev-f', [crank(11, 55)]);
+    expect(measurementRefusal(b, Chemistry.Flooded, anchor)?.reason).toBe('dq-temperature');
+  });
 });
