@@ -231,6 +231,11 @@ export interface RawEstimatorState {
    * true on 0.34.0+ or unknown firmware; on firmware known not to report it,
    * it is null (not evidence). While RAW_FLAG_034_PACKED says the bit is not
    * packed yet, a clear bit is null on 0.34.0+ too. Optional.
+   * ⚠️ false MEANS SOMETHING ONLY WHEN lastOcvVolts IS FINITE: it describes the
+   * reading in lastOcv*, and with no reading there is nothing it could have
+   * anchored. Consumers (B3.2) gate on a finite lastOcvVolts. Firmware 0.34.0
+   * holds the bit in RAM only, so it is clear after a reboot; B5.2 persists it
+   * together with lastOcv* (its OCV snapshot's "unanchored").
    */
   ocvUnanchored?: boolean | null;
   /**
