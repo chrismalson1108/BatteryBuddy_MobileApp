@@ -80,13 +80,17 @@ export interface ProvenanceEntry {
  * at 12 h): max 250.2 / 225.3 / 169.5 / 113.7 / 76.6 mV at 65 min / 2 / 4 /
  * 6 / 8 h, so 1.25 x max = 312.8 / 281.6 / 211.9 / 142.2 / 95.7. The plan's
  * 312 / 281 / 211 sat 0.6-0.9 mV UNDER its own rule; a bound rounded down is
- * not a bound. 10 h and 11 h use 1.25 x the quiet maxima 41 and 18 mV
+ * not a bound. 10 h and 11 h used 1.25 x the quiet maxima 41 and 18 mV
  * (DATA_REVIEW section 2): 51.25 -> 52, and 22.5 -> the rate bound 25.
- * B2.1 recomputes them on the EMA and may only RAISE them.
+ * B2.1 recomputed them on the EMA (__tests__/backtest/derivations.backtest
+ * .test.ts, the 12 C20 truths): max EMA(h) - V12 = 36.9 mV at 10 h (x 1.25 =
+ * 46.1, under 52: unchanged) and 21.33 mV at 11 h (x 1.25 = 26.7 > 25), so the
+ * 11 h knot was RAISED 25 -> 27 mV (stricter). LOO with the knot refitted
+ * (C12) covers 12/12 at every horizon; time-ordered 9/9.
  */
 export const SETTLING_KNOTS = {
   hours: [65 / 60, 2, 4, 6, 8, 10, 11, 12],
-  mV: [313, 282, 212, 150, 100, 52, 25, 0],
+  mV: [313, 282, 212, 150, 100, 52, 27, 0],
 } as const;
 /** 25 mV/h x (12 - h): the worst observed slide 22.4 mV/h plus a 12 % margin. */
 export const SETTLING_RATE_MV_PER_H = 25;
@@ -348,13 +352,13 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   },
   'ema-lag': {
     value: EMA_LAG_V, unit: 'V', kind: 'data-fit',
-    citation: 'The 10-minute EMA (ocvEma.ts) lags a falling rest voltage; one-sided low. 1.25 x max(EMA(12 h) - V(12 h)) = 1.25 x 3.24 mV over the 13 primary rests reaching 12 h, rounded up to 4.1 mV (B1.5 review; plan 4.5 had 3 mV).',
-    n: 13, fixture: `${DATASET} rests.json horizons (ema_v vs v)`, metric: 'ocv.emaLagV', validated: OCV_BOX, date: DATE,
+    citation: 'The 10-minute EMA (ocvEma.ts) lags a falling rest voltage; one-sided low. 1.25 x max(EMA(12 h) - V(12 h)) = 1.25 x 3.24 mV, rounded up to 4.1 mV (B1.5 review; plan 4.5 had 3 mV). B2.1 re-derived it on the 12 primary rests with a C20 12-hour truth (#91 refused): max 3.24 mV, LOO refit covers 11/12.',
+    n: 12, fixture: `${DATASET} rests.json horizons (ema_v vs v)`, metric: 'ocv.emaLagV', validated: OCV_BOX, date: DATE,
   },
   'settling-to-12h': {
     value: SETTLING_KNOTS, unit: 'mV at h hours since stop', kind: 'data-fit',
-    citation: 'Max of 1.25 x max(EMA(h) - V12) over 733a\'s 13 primary rests and 25 mV/h x (12 - h); knots recomputed by B1.5 from rests.json and rounded UP (see SETTLING_KNOTS). LOO 13/13 per horizon; time-ordered 10, 10, 10, 9, 9 of 10 (plan 4.5; C12: the <= knot check is in-sample).',
-    n: 13, fixture: `${DATASET} rests.json`, metric: 'ocv.settlingKnotCoverage', validated: OCV_BOX,
+    citation: 'Max of 1.25 x max(EMA(h) - V12) over 733a\'s primary rests with a 12-hour truth and 25 mV/h x (12 - h), rounded UP (see SETTLING_KNOTS). B1.5 computed the knots from rests.json on 13 rests; B2.1 re-derived them on the 12 C20 truths (#91 refused): the same maxima at 65 min-8 h, and 11 h raised 25 -> 27 mV on the EMA maximum. LOO with the knot refitted on the other 11 covers 12/12 at every horizon, time-ordered 9/9; the <= knot check itself is in-sample (C12).',
+    n: 12, fixture: `${DATASET} rests.json`, metric: 'ocv.settlingKnotCoverage', validated: OCV_BOX,
     remedy: 'Wait until 12 h after the engine stopped.', date: DATE,
   },
   'relax-beyond-12h': {
@@ -462,7 +466,7 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'temp-curve': {
     value: HEALTH_TEMP_CURVE_FRACTION, unit: 'fraction of health', kind: 'data-fit',
     citation: 'CDR curve residual: CV 2.48 % on 68 admitted cranks, 2.0-2.4 % on 15 starts after 8 h of rest; ±2.4 % of the value (plan 4.5).',
-    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'soh.cdrCurveCv', validated: SOH_BOX,
+    n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.cvPlanAdmitted', validated: SOH_BOX,
     remedy: 'Winter cranks to check the CDR temperature curve.', date: DATE,
   },
   'cold-curve': {
@@ -478,11 +482,11 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
   'r-repeat': {
     value: CRANK_R_SIGMA.repeat, unit: 'fraction (1 sigma)', kind: 'data-fit',
     citation: 'Back-to-back repeatability on 17 pairs: median 1.16 %, worst 3.3 %; sigma 1.22 % (plan 4.5).',
-    n: 17, fixture: `${DATASET} crank_events.json`, metric: 'crank.repeatPairs', validated: SOH_BOX, date: DATE,
+    n: 17, fixture: `${DATASET} crank_events.json`, metric: 'crank.repeatPlanMedian', validated: SOH_BOX, date: DATE,
   },
   'r25-condition': {
     value: CRANK_R_SIGMA.condition, unit: 'fraction (1 sigma)', kind: 'data-fit',
-    citation: 'Crank-condition scatter, sigma 2.36 % (plan 4.5, SoH domain design). Derivation file not located in the job artifacts by B1.5; B2.2 recomputes it.',
+    citation: 'Crank-condition scatter, sigma 2.36 % (plan 4.5, SoH domain design). The original derivation file was not located in the job artifacts (B1.5). Re-checked in-sample (__tests__/backtest/derivations.backtest.test.ts, crank.conditionSigma): sqrt(CDR CV^2 - sigma_repeat^2) on the 68 admitted 733a cranks, sigma_repeat from the 13 compliant back-to-back pairs (median / (0.6745 x sqrt 2)), is 2.27 %, under 2.36 %: the constant is not below the scatter it stands for.',
     n: 68, fixture: `${DATASET} crank_events.json`, metric: 'crank.conditionSigma', validated: SOH_BOX, date: DATE,
   },
   'eol-trend': {

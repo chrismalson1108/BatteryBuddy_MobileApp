@@ -31,7 +31,8 @@ const merge = (...bs: Band[]): Band => ({ terms: bs.flatMap((x) => x.terms), cap
 describe('settling to 12 h (OCV-1, D25)', () => {
   test('the knots, exactly, at each knot', () => {
     SETTLING_KNOTS.hours.forEach((h, i) => expect(settlingBoundV(h)).toBeCloseTo(SETTLING_KNOTS.mV[i] / 1000, 12));
-    expect(SETTLING_KNOTS.mV).toEqual([313, 282, 212, 150, 100, 52, 25, 0]);
+    // 11 h raised 25 -> 27 mV by B2.1 (1.25 x the 21.33 mV EMA maximum at 11 h; derivations.backtest.test.ts).
+    expect(SETTLING_KNOTS.mV).toEqual([313, 282, 212, 150, 100, 52, 27, 0]);
   });
   test('linear between knots, never below the 25 mV/h rate bound, 0 from 12 h', () => {
     expect(settlingBoundV(3)).toBeCloseTo((282 + 212) / 2 / 1000, 12);
