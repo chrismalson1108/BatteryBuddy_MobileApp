@@ -11,7 +11,8 @@ import {
   boardCountFromEstimator, chargeCalFromSnapshots, engineStopFromLog, gapShowsActivity, type ChargeInputs,
 } from '../domain/socCharge';
 import { rawStateMeaning } from '../domain/rawState';
-import { excludedAt } from '../domain/dataQuality';
+import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { restChargeExclusion } from '../domain/vehicleView';
 import { CHARGING_VOLTS } from '../device/contract';
 import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
 import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
@@ -180,6 +181,16 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     lastRest = settledPick
       ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null, restedS: settledPick.restedS ?? null, drivenSince: drivenAfter(settledPick.atS) }
       : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null, restedS: restedOcvRestedS(ocv, restedAt), drivenSince: drivenAfter(restedAt) } : null;
+    // ⚠️ B5.5 (NEW-1): THE VEHICLE SCREEN'S EXCLUSION, ON THE SAME READING (vehicleView.restChargeExclusion over the
+    // rest behind it, 'ocv' then 'charge'), so the home card, the alert inputs built from this summary and the
+    // vehicle screen withhold the same rest for the same reason. Unreadable annotations: none, as the screen reads.
+    if (lastRest) {
+      let anns: DqAnnotation[] = [];
+      try { anns = await DB.listAnnotations(device.device_id); } catch { anns = []; }
+      const clockS = settledPick ? settledPick.parkedS ?? null : null;
+      const excluded = restChargeExclusion(anns, device.device_id, lastRest.epochS, lastRest.restedS, clockS);
+      if (excluded) lastRest = { ...lastRest, excluded };
+    }
   }
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.

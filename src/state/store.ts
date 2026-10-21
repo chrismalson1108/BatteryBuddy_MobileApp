@@ -67,7 +67,8 @@ export interface VehicleSummary {
    * after a drive), else the newest settled stored row - for the charge
    * fallback.
    */
-  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean } | null;
+  /** excluded (B5.5): why a data-quality window excludes this rest for 'ocv'/'charge' (vehicleView.restChargeExclusion). */
+  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null;
   /** B4.4 (D51, alerts only): fleetCharge's legacySeed - today's seed, read while socState holds no anchor. */
   legacySeed?: SocState | null;
   /**

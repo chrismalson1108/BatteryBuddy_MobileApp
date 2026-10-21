@@ -160,7 +160,9 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
     board: ci?.board ?? null,
     lastRest: summary.lastRest
       ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS,
-          restedS: summary.lastRest.restedS ?? null, drivenSince: summary.lastRest.drivenSince === true }
+          restedS: summary.lastRest.restedS ?? null, drivenSince: summary.lastRest.drivenSince === true,
+          // B5.5 (NEW-1): the vehicle screen's exclusion of the same rest (fleetCharge), so both withhold it.
+          excluded: summary.lastRest.excluded ?? null }
       : null,
     chemistry: battery?.chemistry ?? Chemistry.Flooded,
     nowS,

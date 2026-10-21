@@ -17,6 +17,7 @@ import { projectionsForRests } from '../../domain/ocvProjection';
 import { hoursAfterStopText, restChargeHint, restChargeText, restSocQ, restTierPill } from '../../ui/restTier';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { measuredTempText, TEMP_NOT_MEASURED_TEXT } from '../../domain/measuredTemp';
+import { restOcvExclusion } from '../../domain/vehicleView';
 import { Body, Caption, Card, Divider, EmptyState, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { RestCurveChart } from '../../ui/charts';
 import { radius, space, type as T, useTheme } from '../../ui/theme';
@@ -125,6 +126,13 @@ export default function RestDetailScreen() {
     })
     : [];
 
+  // ⚠️ B5.5 (NEW-1): THE VEHICLE SCREEN'S OCV-PANEL RULE ON THE SAME REST. A live window excluding 'ocv' over the
+  // points the estimates use (t is minutes from rest.startS) withholds every estimate, as the vehicle screen does.
+  // A reduce, not Math.max(...points): a spread of a long rest runs into the engine's argument cap.
+  const stretchLastS = stretch.length ? rest.startS + stretch.reduce((m, p) => (p.t > m ? p.t : m), -Infinity) * 60 : null;
+  const stretchExcluded = stretchLastS != null && loaded
+    ? restOcvExclusion(loaded.annotations, deviceId, stretchLastS, stretchLastS - rest.startS, null) : null;
+
   /* ---- every reading, in order ----------------------------------------- */
   type Item = { atS: number; title: string; sub: string | null; value: string | null; counts: boolean; tone: string };
   const items: Item[] = [];
@@ -177,7 +185,8 @@ export default function RestDetailScreen() {
   // at one stuck value is still two conversions nobody can stand behind.
   // B4.2: each reading's own verdict as well (loadRestsQualified tempValidAt: the log's frozen runs and
   // the annotations), never a literal true.
-  const restTempOk = best != null && best.tempValid;
+  // B5.5: and none from a rest a data-quality window excludes (restsData.withRestExclusions, the vehicle screen's rule).
+  const restTempOk = best != null && best.tempValid && !best.restExcluded;
   const checkPts = rest.check
     ? (() => {
       const pr = rest.check.predicted;
@@ -206,6 +215,7 @@ export default function RestDetailScreen() {
                   value={bestText != null ? bestText.replace(/%$/, '') : '—'}
                   unit={bestText != null ? '%' : undefined}
                   hint={best.kind === 'settling' ? 'still settling - reads high'
+                    : best.restExcluded ? `withheld - ${best.restExcluded}`
                     : !best.tempValid ? (best.pctWithheld ?? 'temperature not measured')
                     : bestQ ? (restChargeHint(best) ?? 'charge')
                     : pct(best.volts, best.tempC, best.tempValid) == null ? 'chemistry unknown'
@@ -350,7 +360,14 @@ export default function RestDetailScreen() {
         ) : null}
 
         {/* ---- other methods, on THIS rest ------------------------------ */}
-        {stretch.length >= 20 ? (
+        {stretch.length >= 20 && stretchExcluded ? (
+          <Card>
+            <Caption>Other ways to predict it</Caption>
+            <Caption style={{ marginTop: space.xs, color: t.watch }}>
+              {`Withheld: this rest is ${stretchExcluded}, so no open-circuit voltage is estimated from it.`}
+            </Caption>
+          </Card>
+        ) : stretch.length >= 20 ? (
           <MethodComparison
             title="Other ways to predict it"
             methods={ocvMethods(stretch, { ongoing: rest.ongoing, ...qctx })}

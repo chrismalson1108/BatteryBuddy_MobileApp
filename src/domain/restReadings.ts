@@ -335,6 +335,12 @@ export interface Best {
    * reads as not settled.
    */
   quality?: { voltsQ: QualifiedReading['voltsQ']; socQ: QualifiedReading['socQ']; clockS: number | null };
+  /**
+   * B5.5: why a live data-quality window excludes this reading's rest for 'ocv' or 'charge'
+   * (vehicleView.restChargeExclusion), set by restsData.withRestExclusions; absent when none does or when not
+   * judged. Its charge figure is then withheld (quality.socQ); the volts are still shown.
+   */
+  restExcluded?: string | null;
 }
 
 /** The reason a Best's percentage is withheld when its temperature is not a measurement (plan B1.6). */

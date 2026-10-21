@@ -943,6 +943,30 @@ export function restOcvExclusion(
   return `inside a data-quality window that excludes resting voltage (${kinds.length ? dqWindowWords(kinds) : 'an unrecognised window'})`;
 }
 
+/**
+ * ⚠️ B5.5 (NEW-1, the Simulator check, attempt 3): ONE EXCLUSION RULE FOR EVERY CONSUMER OF A REST'S CHARGE. The
+ * Falcon's vehicle screen withheld its 23-day-old rest on the resting card ("inside a data-quality window that
+ * excludes resting voltage (clock unreliable, ...)") while the charge gauge and the SoC methods panel printed
+ * "≈35 % Rough" from that same reading: only the card applied restOcvExclusion. This is the card's rule (the
+ * 'ocv' purpose over the rest behind the reading) plus the 'charge' purpose over the same span, for any figure
+ * that turns the rest into a state of charge (chargeFigure's last-rest tier, the SoC panel's rested row, the home
+ * card, the rest screens). A window excluding 'ocv' is named first, in the card's own words, so the surfaces say
+ * the same thing. Only ever withholds; an unknown device or no annotations withhold nothing here.
+ */
+export function restChargeExclusion(
+  anns: readonly DqAnnotation[], deviceId: string | null | undefined, atS: number,
+  restedS: number | null | undefined, clockS: number | null | undefined,
+): string | null {
+  const ocv = restOcvExclusion(anns, deviceId, atS, restedS, clockS);
+  if (ocv) return ocv;
+  if (!deviceId || !finite(atS)) return null;
+  const back = Math.max(finite(restedS) ? restedS : 0, finite(clockS) ? clockS : 0);
+  const hits = coveringAnnotations(anns, deviceId, atS - back, atS, 'charge');
+  if (!hits.length) return null;
+  const kinds = [...new Set(hits.map((h) => h.kind))].filter(isDqKind);
+  return `inside a data-quality window that excludes state of charge (${kinds.length ? dqWindowWords(kinds) : 'an unrecognised window'})`;
+}
+
 /* ------------------------------------------------------------------ *
  * TEM-5: the parked-draw and live cards
  * ------------------------------------------------------------------ */

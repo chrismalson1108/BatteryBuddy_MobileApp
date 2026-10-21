@@ -95,7 +95,10 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
   test('E4 (1): a good rested headline beside a soh_watch from restarts says which starts each figure is over', () => {
     const a = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, legacy: { soh: 0.75, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
     // Round-2 review (D16): today's rule raises, but its body prints no number; the qualified overnight figure stays.
-    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. The overnight-start figure reads ≈90% (range 88-92 %), good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower. Still starting reliably, but plan a replacement.');
+    // RE-PINNED by B5.5 (wording only, OPEN_WORK E4 build-59 item 3): "including restarts after a drive, which read
+    // lower" claimed what the newest-10 set does not guarantee (its starts may simply be of unknown rest); now
+    // "including starts not known to follow 8 h of rest, which can read lower". No raise rule or figure changed.
+    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. The overnight-start figure reads ≈90% (range 88-92 %), good; this warning is from the newest starts of any kind, including starts not known to follow 8 h of rest, which can read lower. Still starting reliably, but plan a replacement.');
     expect(a.body).not.toMatch(/75/);
   });
   test('round-2 review (D16): the legacy-only bodies say which side of the line, never the number', () => {

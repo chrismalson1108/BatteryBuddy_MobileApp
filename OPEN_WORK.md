@@ -52,7 +52,7 @@ JS build 58 (this branch, PR #55) ships first via `bb-ota --merge-pr 55` after
 
 **Follow-up for build 59 (found after the code was frozen for build 58; none
 changes a pinned real-data figure).** Recorded here so none is dropped:
-1. `sohEstimation.ts` (~1512, B3.3 path): a 'restarts' provisional with 1-2
+1. **Done by B5.5 (in build 58).** `sohEstimation.ts` (~1512, B3.3 path): a 'restarts' provisional with 1-2
    starts has no rank interval and, unlike rested-few since B5.3, no scatter
    term, so its high side is narrower than the rested-few rule. Still capped
    Rough. Fix: add `crankRTerms(1)` scaled by soh x 100 when restarts.n < 3
@@ -60,7 +60,7 @@ changes a pinned real-data figure).** Recorded here so none is dropped:
 2. `history.ts` bandFor: pass `selfCurrentNote` like the board card (the label
    says "not measured" once the flag is reported). Latent: no caller sets
    `selfCurrentSet`. B5.3 review round 3.
-3. `alerts.ts` legacy soh_watch body: "including restarts after a drive" is not
+3. **Done by B5.5 (in build 58; alertsQualified pin re-pinned as wording only).** `alerts.ts` legacy soh_watch body: "including restarts after a drive" is not
    guaranteed by the newest-10 set; say "starts not known to follow 8 h of
    rest". B5.3 review round 3.
 4. `alerts.ts` `alternatorLowFloorV(t.tempC)`: gate on a valid temperature
@@ -95,6 +95,48 @@ changes a pinned real-data figure).** Recorded here so none is dropped:
 12. Done by the integrator after B5.3: `counter.offsetTempSlopeFalcon` relabelled
    'qualitative' (its own note said so; it was counted as the counter's one
    evidence row), as B5.3 did for `ocv.falconSettlingCoverage`.
+
+**B5.5 SCREEN-HONESTY (orchestrator-added, blocks the build 58 OTA; found by
+Simulator attempt 3, artifacts/ui/attempt3). Done:**
+- NEW-1: the Falcon's vehicle screen printed "≈35 % Rough, last rest, 23 d ago"
+  on the charge gauge and the SoC panel, and CDR 12.272 V / measured 12.161 V
+  "from 15.0 h of rest so far" on the OCV panel, from a rest inside
+  CLOCK_UNRELIABLE / INTERLEAVED / MULTISTREAM that its own resting card
+  withheld. One rule now (`vehicleView.restChargeExclusion`: 'ocv', then
+  'charge', over the rest behind the reading) for the gauge (chargeFigure's
+  `lastRest.excluded`), the SoC panel, the resting card, the home card and the
+  alert inputs built from the same summary (`fleetCharge` sets
+  `lastRest.excluded`), the rests list and the rest detail
+  (`restsData.withRestExclusions`); the OCV panels (vehicle and rest detail)
+  are withheld under an 'ocv' window, and the vehicle panel is `ongoing` only
+  while its last point is as fresh as a current log.
+- NEW-2: the Trips list's "starts with no drive" lists "Not a start" faults and
+  captures under 3 V apart, each with its reason (`domain/looseStarts.ts`, the
+  crank screen's rule), and says "full crank measurements" only when every
+  listed start is one.
+- m1: the crank detail gives its currents the vehicle card's tier
+  ("Estimated: the shunt value has not been checked against a reference"), and
+  "Lowest" is neutral (not green) when there is no weak/normal verdict.
+- m2: an excluded current is printed as "—" in the R formula and as "not a
+  measurement" in the "Not a start" explanation.
+**Hand-offs from B5.5 (not done; build 59):**
+- Export (owner of `exportBuilder.ts`): `implied_soc_pct` is withheld under an
+  'ocv' window only; the screens now also withhold a rest's charge under a
+  'charge' window (GROUND_TEST, RAIL, INSTALL_CHANGE). Decide whether the
+  export follows (it would only withhold more).
+- The vehicle screen's "Resting voltage, two ways" panel still shows the
+  Falcon's excluded rest as volts (the board's 65-minute 12.276 V "Rough", the
+  EMA 12.151 V "Estimated"), as the resting card shows its 12.151 V: volts, not
+  a charge. Whether an 'ocv' window should also withhold those voltage tiers is
+  a product call (the brief asked for the charge and the OCV estimates only).
+- Visible on 733a (no pin moved): its newest settled rest (10-20 17:52Z, 17 h
+  rested) began inside the provisional GROUND_TEST window, which excludes
+  'charge', so its vehicle-screen gauge and resting card now give that window
+  as the reason ("excludes state of charge (ground test)") where they gave the
+  frozen temperature before; both withhold. The home card still gives the
+  temperature, because it quotes a different reading (the stored 65-minute row:
+  fleetCharge reads 26 h of log, the vehicle screen B5.4's D4 window). Aligning
+  which rest the two pick is the D4 owner's.
 
 **Recorded by B3.5 (ALG-TLAG, lagged board temperature), for the orchestrator
 or Chris to decide - two plan claims the data contradicts.** Neither was

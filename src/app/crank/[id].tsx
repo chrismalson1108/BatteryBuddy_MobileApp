@@ -21,6 +21,7 @@ import { CCA_DERATE } from '../../domain/sohReference';
 import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
 import { crankRRefusal } from '../../domain/crankRRefusal';
+import { crankShown } from '../../domain/crankShown';
 import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords } from '../../domain/history';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
@@ -262,6 +263,10 @@ export default function CrankDetailScreen() {
   // and the per-crank cold-curve width u_i the history whisker draws for the same start. history.crankCcaShown
   // takes all three; below 21 °C it is shown Rough. R withheld: no range.
   const ccaShown = ccaRange != null ? crankCcaShown({ rOhm: rShown, r25Ohm: r25, tempC: tempShown, rQ }) : null;
+  // B5.5 (m1): the current's tier, as the vehicle card and the history list word it (crankShown.currentNote), when
+  // the currents are measurements; a marked current already says why it is not, and a "Not a start" current is a fault.
+  const currentTierLine = !currentMark && !notAStart(event) && !clipped
+    ? `${crankShown(event, { marksFailed }).currentNote} - all three currents above.` : null;
   const refusalText = refusal ? measurementRefusalHint(refusal).replace(/ Shown so you can see the measurement.*$/, '') : null;
   const chartW = width - space.lg * 4;
 
@@ -323,7 +328,8 @@ export default function CrankDetailScreen() {
         <Card>
           <Row gap={space.lg}>
             <Stat label="Rest, before" value={event.vRest.toFixed(3)} unit="V" />
-            <Stat label="Lowest" value={event.vMin.toFixed(3)} unit="V" color={weak ? t.watch : t.good} />
+            {/* B5.5 (m1, D5's rule): green only for a verdict that passed; no waveform, no verdict, the neutral colour. */}
+            <Stat label="Lowest" value={event.vMin.toFixed(3)} unit="V" color={weak == null ? undefined : weak ? t.watch : t.good} />
             <Stat label="Sag" value={(event.vRest - event.vMin).toFixed(3)} unit="V"
                   hint={`${((event.vRest - event.vMin) / event.vRest * 100).toFixed(0)}%`} />
           </Row>
@@ -354,6 +360,8 @@ export default function CrankDetailScreen() {
                   hint={event.iMax != null ? (currentMark ?? 'alternator') : undefined}
                   color={currentMark && event.iMax != null ? t.watch : undefined} />
           </Row>
+          {/* B5.5 (m1): the tier the vehicle card and the history list give the same current (crankShown), here too. */}
+          {currentTierLine ? <Caption style={{ marginTop: space.sm }}>{currentTierLine}</Caption> : null}
         </Card>
 
         <SectionHeader title="What happened, and when" />
@@ -413,15 +421,15 @@ export default function CrankDetailScreen() {
           </Body>
           {notAStart(event) ? (
             <Caption style={{ marginVertical: space.md, color: t.bad }}>
-              Not applicable here: at the lowest voltage the current was flowing INTO the battery
-              ({(event.iAtVmin ?? event.iPeak).toFixed(0)} A), which no starter does. Dividing by it would give a
-              resistance a fraction of any real battery's, so none is taken.
+              {currentMark
+                ? `Not applicable here: at the lowest voltage the current sensor read current flowing INTO the battery (the value is ${currentMark}), which no starter does. Dividing by it would give a resistance a fraction of any real battery's, so none is taken.`
+                : `Not applicable here: at the lowest voltage the current was flowing INTO the battery (${(event.iAtVmin ?? event.iPeak).toFixed(0)} A), which no starter does. Dividing by it would give a resistance a fraction of any real battery's, so none is taken.`}
             </Caption>
           ) : (
             <View style={{ backgroundColor: t.surfaceAlt, borderRadius: 10, padding: space.md, marginVertical: space.md }}>
               <Text style={[T.mono, { color: t.text, textAlign: 'center' }]}>
                 R = ΔV / ΔI = {(event.vRest - event.vMin).toFixed(3)} V ÷{' '}
-                {Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A ={' '}
+                {currentMark ? '—' : `${Math.abs(event.iAtVmin ?? event.iPeak).toFixed(0)} A`} ={' '}
                 <Text style={{ fontWeight: '700' }}>
                   {rShown ? `${(rShown * 1000).toFixed(2)} ± ${(rShown * 1000 * CRANK_R_UNCERTAINTY).toFixed(2)} mΩ` : '—'}
                 </Text>
