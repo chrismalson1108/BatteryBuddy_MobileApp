@@ -201,7 +201,16 @@ binding amendments and the decisions taken on Chris's behalf, D51-D53).
     cranks; that would also block the baseline for good on a phone that
     never signs in (item 1), so it is left for a decision.
   - A permanently undated crank (its epoch never placed) blocks the baseline
-    for good. That is the strict direction: the rated-CCA basis stays.
+    for good. That is the strict direction: the rated-CCA basis stays. The
+    baseline reads EVERY crank of the battery (as fleetHealth does; review
+    round 6 - it read the newest 200, which dropped the earliest and undated
+    cranks first, so past 200 cranks the baseline was taken from later ones),
+    and refuses if that read ever reaches its 100 000 limit.
+  - The rested anchors can also LEAVE view before a crank is decided: the
+    gate reads the newest 50 OCV rows and the log, which is pruned after 14
+    days. An early crank can then fall under the charge gate and be left
+    out, and the once-written baseline moves to later cranks. Same limit as
+    fleetHealth, the strict side for admission; recorded, not built.
 - **Not B4.6's: should CALIBRATION_CHANGE split the SOH headline?** B3.3's
   build notes suggested it (a shunt calibration rescales R; today only the
   wear trend splits at trend boundaries). The headline is B3.3's code

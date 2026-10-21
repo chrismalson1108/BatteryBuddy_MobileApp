@@ -141,6 +141,14 @@ export const CLOCK_GUARDS = Object.freeze({
   SETTIME_SLACK_S, SETTIME_PROXY_LAG_S, CLOCK_SPAN_HOLE_S, CLOCK_BOOT_SAME_S, CLOCK_BOOT_DRIFT_PPM,
 });
 
+/**
+ * Rule 2's landing tolerance: the shifted stream's last row, moved by X, must
+ * land within `cadences` x c + `extraS` of the sync S (c = the stream's own
+ * cadence). One value for the guard ratchet ('any-change'): wider accepts more
+ * placements, and a false placement moves correct rows by the whole X (header).
+ */
+export const CLOCK_RULE2_LANDING = Object.freeze({ cadences: 1, extraS: CLOCK_SHIFT_MIN_S });
+
 /** One 'up' report: phone epoch and the board's uptime at that moment. */
 export interface UpReport { epoch_s: number; uptime_ms: number | null }
 /** A time sync: a 'settime' row (exact) or an 'up' row (proxy). Phone epoch. */
@@ -316,7 +324,7 @@ export function detectClockShift(
     if (!(t0 < B - CLOCK_SHIFT_MIN_S)) continue;
     if (last - t0 > S - B + c) continue;
     const X = Math.round(B - t0);
-    if (Math.abs(last + X - S) > c + CLOCK_SHIFT_MIN_S) continue;
+    if (Math.abs(last + X - S) > CLOCK_RULE2_LANDING.cadences * c + CLOCK_RULE2_LANDING.extraS) continue;
     const tail = st.slice(-CLOCK_UNCERTAINTY_STEPS - 1).map((k) => rows[k].epoch_s);
     out.push({
       fromS: t0, toS: last, offsetS: X, uncertaintyS: Math.max(c, CLOCK_SHIFT_MIN_S, maxStep(tail)),

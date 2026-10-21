@@ -34,9 +34,10 @@ const R = 0.0055;
  * `n` daily starts, the newest an hour ago, each after a park logged at 60 s (one LSB every 10 min) since the
  * previous start's 40-minute drive; the log begins 25 h before the first start, so markFrozenTemps can judge
  * every start but the newest (it needs 24 h of log on both sides, FROZEN_LOOK_S). `noLog` seqs lose the 9 h of
- * log before them (their rest cannot be judged yet); those rows are returned as `later`.
+ * log before them (their rest cannot be judged yet); those rows are returned as `later`. Only starts 1..`logged`
+ * carry any log (park or drive); the later ones are bare crank rows, left 'unknown', after the cut.
  */
-async function seed(n: number, noLog: number[] = [], vRest = 12.62) {
+async function seed(n: number, noLog: number[] = [], vRest = 12.62, logged = n) {
   const vid = await h.DB.createVehicle({ name: 'Car' });
   const bid = await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_cca: 640, rated_ah: 50 });
   await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', firmware: '0.31.2' });
@@ -47,11 +48,11 @@ async function seed(n: number, noLog: number[] = [], vRest = 12.62) {
   let from = at(1) - 25 * 3600;
   for (let seq = 1; seq <= n; seq++) {
     const t = at(seq);
-    for (let s = from; s < t - 60; s += 60) {
+    if (seq <= logged) for (let s = from; s < t - 60; s += 60) {
       const row = { epochS: s, volts: 12.62, amps: -0.03, tempC: 28 + (Math.floor(s / 600) % 2) * 0.0625, soc: null };
       (noLog.includes(seq) && s >= t - 9 * 3600 ? later : rows).push(row);
     }
-    for (let s = t + 60; s < t + 2400; s += 10) rows.push({ epochS: s, volts: 14.2, amps: 12, tempC: 32, soc: null });
+    if (seq <= logged) for (let s = t + 60; s < t + 2400; s += 10) rows.push({ epochS: s, volts: 14.2, amps: 12, tempC: 32, soc: null });
     from = t + 2400;
     cranks.push({ seq, uptimeMs: 0, epochS: t, vRest, vMin: vRest - 600 * R, iPeak: -600, iAtVmin: -600,
       durationMs: 900, rInt: R, ccaEst: 0, tempC: 28, sampleCount: 4000, flags: 4, bucketMs: 0.256 });
@@ -120,6 +121,51 @@ describe('commissioningBaseline over the real store', () => {
       });
     }
     expect(await cb.commissioningBaseline(FAKE_DEVICE_ID, { id: bid, chemistry: 0 }, null)).toBeNull();
+  });
+
+  describe('more than 200 cranks (review round 6: the read was the newest 200)', () => {
+    // 205 daily starts; only the earliest 12 carry a log, so the decided run is at most 1-11 (12 has no
+    // log after it). The read used to be listCranksForBattery(..., 200): newest first, undated last, so
+    // the undated crank and starts 1-5 fell out of view and a baseline was written from 6-10 for good.
+    const N = 205;
+    const LOGGED = 12;
+    const blocked = async (bid: string) => cb.commissioningBaseline(FAKE_DEVICE_ID, { id: bid, chemistry: 0 }, null);
+
+    test('control: with every earliest start decided, the baseline is written from 1-5', async () => {
+      const { bid } = await seed(N, [], 12.62, LOGGED);
+      expect((await h.DB.listCranksForBattery(FAKE_DEVICE_ID, bid, 100_000)).length).toBe(N);
+      expect(await blocked(bid)).toBeCloseTo(est.resistanceAt25C_Cdr(R, 28), 9);
+    });
+
+    test('an undated crank anywhere in the history blocks it', async () => {
+      const { bid } = await seed(N, [], 12.62, LOGGED);
+      await h.DB.insertCranks(FAKE_DEVICE_ID, bid, [{ seq: N + 1, uptimeMs: 0, epochS: null, vRest: 12.62,
+        vMin: 12.62 - 600 * R, iPeak: -600, iAtVmin: -600, durationMs: 900, rInt: R, ccaEst: 0, tempC: 28,
+        sampleCount: 4000, flags: 4, bucketMs: 0.256 }] as never);
+      // The undated row is not among the newest 200 (NULL epochs sort last), so the old read never saw it.
+      expect((await h.DB.listCranksForBattery(FAKE_DEVICE_ID, bid, 200)).some((c) => c.epochS == null)).toBe(false);
+      expect(await blocked(bid)).toBeNull();
+    });
+
+    test('the earliest start still undecided (its log not on the phone) blocks it', async () => {
+      const { bid } = await seed(N, [1], 12.62, LOGGED);
+      expect(await blocked(bid)).toBeNull();
+    });
+
+    test('a read that reaches its limit is a cut history: nothing is decided from it', async () => {
+      const { bid } = await seed(6);
+      const one = (await h.DB.listCranksForBattery(FAKE_DEVICE_ID, bid, 1))[0];
+      const read = jest.spyOn(h.DB, 'listCranksForBattery')
+        .mockResolvedValue(Array(cb.BASELINE_CRANK_READ_LIMIT).fill(one));
+      const judge = jest.spyOn(health, 'markFrozenTemps');
+      expect(await blocked(bid)).toBeNull();
+      expect(read).toHaveBeenCalledWith(FAKE_DEVICE_ID, bid, cb.BASELINE_CRANK_READ_LIMIT);
+      expect(judge).not.toHaveBeenCalled();
+      read.mockRestore();
+      judge.mockRestore();
+      // Unmocked, the same scene (6 cranks, far under the limit) decides: the refusal is the limit, not the scene.
+      expect(await blocked(bid)).not.toBeNull();
+    });
   });
 
   test('cranks before the battery\'s start are not its own and do not cut it', async () => {

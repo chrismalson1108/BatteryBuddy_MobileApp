@@ -92,6 +92,18 @@ export const SPIKE_PASS_GAP_S = 120;
 /** Spike pass: at most this many rounds. */
 export const SPIKE_PASS_ROUNDS = 3;
 
+/**
+ * The tracker's structural constants (which streams and overlaps count, the
+ * cadences, the spike pass's neighbour rule and rounds), as one value for the
+ * guard ratchet ('any-change'). The drop set is not monotonic in them either:
+ * raising TRACKER_MIN_OVERLAP_ROWS, say, decides fewer overlaps and so writes
+ * fewer INTERLEAVED exclusions.
+ */
+export const TRACKER_STRUCTURE = Object.freeze({
+  TRACKER_CADENCES_S, TRACKER_MIN_STREAM_ROWS, TRACKER_MIN_OVERLAP_ROWS,
+  SPIKE_PASS_NEIGHBOUR_V, SPIKE_PASS_GAP_S, SPIKE_PASS_ROUNDS,
+});
+
 /** The tracker's continuity constants, as one value for the guard ratchet ('any-change'). */
 export const TRACKER_TOLERANCES = Object.freeze({
   TRACKER_CADENCE_TOL_S, TRACKER_TEMP_TOL_C, TRACKER_QUIET_V_TOL, TRACKER_ACTIVE_S, TRACKER_CONTINUES_S,

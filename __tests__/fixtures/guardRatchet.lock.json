@@ -5252,6 +5252,18 @@
    "addedBy": "B4.6"
   },
   {
+   "id": "clock.rule2Landing",
+   "module": "src/domain/clockShift",
+   "export": "CLOCK_RULE2_LANDING",
+   "value": {
+    "cadences": 1,
+    "extraS": 30
+   },
+   "looserIs": "any-change",
+   "why": "B4.6 review round 6: rule 2 (boot-stamp) places a stream only if its last row, moved by X = B - t0, lands within cadences x c + extraS of the sync. Wider accepts more placements, and a false placement re-times correct rows by the whole X (hours, clockShift.ts header); narrower misses 733a-style boot-stamp shifts. Any change needs the synthetic rule-2 tests in __tests__/clockShift.test.ts and the 733a clock pin re-run.",
+   "addedBy": "B4.6"
+  },
+  {
    "id": "tracker.minRows",
    "module": "src/domain/streamTracker",
    "export": "TRACKER_MIN_ROWS",
@@ -5276,6 +5288,25 @@
    },
    "looserIs": "any-change",
    "why": "B4.6: the dataset tracker's constants, which reproduce its drop sets (733a 227 -> 229 with all 227 found; 7402 2,062 -> 2,068 with all found). The drop count is not monotonic in any of them (1 C / 20 mV drops 228 / 2,070 but misses 7 / 1 reference rows and adds 8 / 9, measured with the shipped code including the undecided rule), so any change needs the drop-set comparison re-run.",
+   "addedBy": "B4.6"
+  },
+  {
+   "id": "tracker.structure",
+   "module": "src/domain/streamTracker",
+   "export": "TRACKER_STRUCTURE",
+   "value": {
+    "TRACKER_CADENCES_S": [
+     10,
+     60
+    ],
+    "TRACKER_MIN_STREAM_ROWS": 3,
+    "TRACKER_MIN_OVERLAP_ROWS": 3,
+    "SPIKE_PASS_NEIGHBOUR_V": 0.006,
+    "SPIKE_PASS_GAP_S": 120,
+    "SPIKE_PASS_ROUNDS": 3
+   },
+   "looserIs": "any-change",
+   "why": "B4.6 review round 6: the tracker's structural constants (which streams and overlaps take part, the board cadences, the spike pass's neighbour agreement, reach and rounds). The drop set is not monotonic in them - raising TRACKER_MIN_OVERLAP_ROWS decides fewer overlaps and so writes fewer INTERLEAVED exclusions - so any change needs the 733a / 7402 drop-set comparison re-run (733a 229 rows with all 227 reference rows found; 7402 2,068 with all 2,062 found).",
    "addedBy": "B4.6"
   },
   {

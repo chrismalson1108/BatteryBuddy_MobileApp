@@ -27,7 +27,11 @@
  * Known limit (OPEN_WORK E4, B4.6 hand-offs): "decided" covers the rest class
  * and markFrozenTemps only. An INTERLEAVED annotation the dq runner writes
  * later (end of a cloud pull) can turn a crank already taken here into
- * 'unknown'; the baseline is not revisited.
+ * 'unknown'; the baseline is not revisited. The rested anchors can also LEAVE
+ * view before a crank is decided (the newest 50 OCV rows; the log is pruned
+ * after 14 days), so an early crank can fall under the charge gate and the
+ * once-written baseline move to later cranks. That is fleetHealth's limit too
+ * and the strict side for admission; it is recorded, not fixed here.
  */
 import * as DB from '../db';
 import type { CrankEvent } from '../device/contract';
@@ -36,6 +40,13 @@ import { baselineFromCranks, qualifiedRestedAnchors, type GradedCrank } from '..
 import { preCrankLogAnchors } from '../lib/crankAnchors';
 import { markCrankContext, markFrozenAnchors, markFrozenTemps } from '../lib/tempHealth';
 import { deviceTimeline } from './fleetHealth';
+
+/**
+ * How many of the battery's cranks the baseline reads: all of them (fleetHealth
+ * reads the same 100 000). Reaching it means the history is cut, and the
+ * baseline refuses rather than decide "the earliest five" from a partial view.
+ */
+export const BASELINE_CRANK_READ_LIMIT = 100_000;
 
 /** Order of "earliest": epoch, then seq (baselineFromCranks' own tie-break); an undated crank sorts first. */
 const earlier = (a: { epochS: number | null; seq: number }, b: { epochS: number | null; seq: number }) =>
@@ -69,7 +80,15 @@ export async function commissioningBaseline(
 ): Promise<number | null> {
   const inBattery = (c: { epochS: number | null }) => startEpoch == null || (c.epochS != null && c.epochS >= startEpoch);
   // ⚠️ listCranksForBattery, NOT listCranks (see the call site in store.ts).
-  const raw: CrankEvent[] = (await DB.listCranksForBattery(deviceId, battery.id, 200)).filter(inBattery);
+  // ⚠️ EVERY crank of the battery, as fleetHealth reads them. The read is
+  // newest first with undated rows last, so a bounded read (it was 200) drops
+  // the EARLIEST and the undated cranks first - exactly the ones that decide
+  // "the earliest five" or block them - and past the limit the baseline was
+  // taken from later cranks and kept for good. A read that reaches the limit
+  // is a truncated history, so nothing is decided from it.
+  const all = await DB.listCranksForBattery(deviceId, battery.id, BASELINE_CRANK_READ_LIMIT);
+  if (all.length >= BASELINE_CRANK_READ_LIMIT) return null;
+  const raw: CrankEvent[] = all.filter(inBattery);
   if (!raw.length) return null;
   const frozen = await markFrozenTemps(deviceId, raw, { decidedOnly: true });
   const kept = new Set(frozen.map((c) => c.seq));
