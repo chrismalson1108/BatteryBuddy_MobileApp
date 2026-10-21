@@ -181,7 +181,7 @@ export const CAP_TEXT: Readonly<Record<Cap, { reason: string; remedy: string }>>
   'uncalibrated-volts': { reason: 'the voltage has not been checked against a meter', remedy: 'Check the voltage against a meter (`cal volts`, procedure P4).' },
   'unresolved-term': { reason: 'the voltage keeps falling after 12 h by an amount not yet measured after a zero', remedy: 'Zero the current channel, then record two parks of 36 h or more.' },
   'rest-under-24h': { reason: 'read less than 24 h after the engine stopped', remedy: 'Leave the vehicle parked for 24 h.' },
-  'unzeroed-current': { reason: 'the current channel has never been zeroed', remedy: 'Zero the current channel with the vehicle cable off the busbar (`zero`).' },
+  'unzeroed-current': { reason: 'the current channel has not been zeroed, or its zero temperature was not recorded', remedy: 'Zero the current channel with the vehicle cable off the busbar (`zero`).' },
   'projection': { reason: 'a projection, not a measurement', remedy: 'Wait for the measured 12-hour reading.' },
   'no-skill-vs-baseline': { reason: 'the charge counter has not beaten a no-counting baseline on real data', remedy: 'Post-zero validation against 20 or more 12-hour readings.' },
   'rated-basis': { reason: 'measured against a rule-of-thumb new-battery resistance', remedy: 'Record a baseline resistance on a new battery.' },
