@@ -3,12 +3,39 @@
  * guard refuses adds no charge to the phone's count and no amp-hours to a log-derived trip.
  *
  * Real-data pins here are IN-SAMPLE REGRESSION PINS (the rules were written knowing the 10-18 rail rows),
- * not accuracy evidence. B4.7 adds the cross-repo equality test against firmware_vectors.json
- * `currentGuard` when the firmware header exists.
+ * not accuracy evidence. B4.7 added the cross-repo equality test against firmware_vectors.json
+ * `currentGuard` (the firmware's src/CurrentGuard.h constants as compiled) and the stored-waveform pins.
  */
 import { CURRENT_GUARD, currentFullScaleA, currentVerdict, isImplausibleCurrentSample } from '../src/domain/plausibility';
 import { deriveTrips, type LogPoint } from '../src/domain/trips';
+import { isAdmissibleCrankRecord } from '../src/domain/crankAdmission';
 import { loadFixture } from '../test-support/backtest/load';
+import FW from './fixtures/firmware_vectors.json';
+
+describe('B4.7: the firmware guard and this one are the same guard (firmware_vectors.json currentGuard)', () => {
+  const unhex = (h: string) => Uint8Array.from(h.match(/../g)!.map((b) => parseInt(b, 16)));
+  const v = FW.vectors.currentGuard as { hex: string; fields: Record<string, number> };
+  const b = unhex(v.hex);
+  const dv = new DataView(b.buffer);
+  const ORDER = ['railFrac', 'rFloorOhm', 'ocvFloorV', 'ocvCeilV', 'noiseA', 'adcFsrV', 'ampGain'] as const;
+
+  test('29 bytes: seven float32 constants then the blanking count, emitted by the firmware', () => {
+    expect(b.length).toBe(29);
+    expect(b[28]).toBe(8);                       // iguard::kBlankConversions
+    expect(v.fields.blankConversions).toBe(8);
+  });
+
+  test.each(ORDER.map((k, i) => [k, i]))('%s: the firmware\'s float32 is Math.fround of CURRENT_GUARD', (k, i) => {
+    const fw = dv.getFloat32((i as number) * 4, true);
+    expect(fw).toBe(Math.fround(CURRENT_GUARD[k as typeof ORDER[number]]));
+    expect(v.fields[k as string]).toBe(CURRENT_GUARD[k as typeof ORDER[number]]);
+  });
+
+  test('a moved app constant would fail: 0.96 is not the firmware\'s rail fraction', () => {
+    expect(dv.getFloat32(0, true)).not.toBe(Math.fround(0.96));
+    expect(Object.keys(CURRENT_GUARD).sort()).toEqual([...ORDER].sort());
+  });
+});
 
 describe('the rules, in order (B4.7)', () => {
   test('the constants are B4.7\'s, exactly', () => {
@@ -83,6 +110,50 @@ describe('real data (in-sample regression pins)', () => {
       expect(t.chargeAs).toBeCloseTo(chg, 9);
       expect(t.dischargeAs).toBeCloseTo(dsg, 9);
     }
+  });
+});
+
+describe('real stored waveforms, both boards (B4.7; IN-SAMPLE REGRESSION PINS)', () => {
+  // The B1.1 fixtures keep [-50, +500] ms of each stored waveform at full rate. The firmware guard judges
+  // every conversion; these are the same samples the record kept around the dip.
+  const boards = ['441d644f733a_20260929_20261020', '441d644f7402_20260925_20261002'];
+  const fs = 1200;
+
+  test('every point of every record the gate keeps is accepted; every rail point of #79-84 is refused', () => {
+    let genuinePts = 0, genuineRecs = 0, railPts = 0, railRefused = 0, minHead = Infinity;
+    const railSeqs: number[] = [];
+    const refusedGenuine: [string, number, number, string][] = [];
+    for (const name of boards) {
+      const fx = loadFixture(name);
+      for (const w of fx.waveforms) {
+        const c = fx.cranks.find((k) => k.seq === w.seq);
+        if (!c) continue;
+        if (isAdmissibleCrankRecord(c)) {
+          genuineRecs++;
+          for (let k = 0; k < w.v.length; k++) {
+            genuinePts++;
+            const verdict = currentVerdict(w.v[k], w.i[k], 100);
+            if (verdict !== 'accept') refusedGenuine.push([name, w.seq, k, verdict]);
+            if (w.i[k] > CURRENT_GUARD.noiseA) minHead = Math.min(minHead, Math.max(CURRENT_GUARD.noiseA, (w.v[k] - CURRENT_GUARD.ocvFloorV) / CURRENT_GUARD.rFloorOhm) - w.i[k]);
+          }
+        } else if (c.ctx.railFault) {
+          railSeqs.push(w.seq);
+          for (let k = 0; k < w.v.length; k++) {
+            if (w.i[k] >= CURRENT_GUARD.railFrac * fs) {
+              railPts++;
+              if (currentVerdict(w.v[k], w.i[k], 100) === 'pos-rail') railRefused++;
+            }
+          }
+        }
+      }
+    }
+    expect(refusedGenuine).toEqual([]);
+    expect(railSeqs.sort((a, b) => a - b)).toEqual([79, 80, 81, 82, 83, 84]);
+    expect(railPts).toBeGreaterThan(0);
+    expect(railRefused).toBe(railPts);
+    expect(genuineRecs).toBeGreaterThanOrEqual(80);
+    expect(genuinePts).toBeGreaterThan(100000);
+    expect(minHead).toBeGreaterThan(100);    // charge-side headroom above the 5 A floor, amps
   });
 });
 

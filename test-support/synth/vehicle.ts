@@ -92,16 +92,19 @@ export const CRANK_MAX_REST_V = 13.0;
 export const CRANK_MIN_AMPS = 50.0;
 
 /** Why the firmware refuses a finished crank record; null when it records it. */
-export type CrankGateReject = 'no-starter' | 'engine-running' | 'vmin-below-firmware-gate';
+export type CrankGateReject = 'charge-not-draw' | 'no-starter' | 'engine-running' | 'vmin-below-firmware-gate';
 
 /**
  * Firmware CrankGate.h crank::gate() on the numbers the board would hold: the LOGGED current at v_min, the
  * logged v_rest and v_min. The tests run in the firmware's order and the FIRST failing one is the reason
- * (NoStarter, then EngineRunning, then ImpossibleVmin). The NaN handling is the firmware's: a non-finite
- * v_rest is not refused, a non-finite v_min or current is. The generator's values are always finite.
+ * (0.34.0: ChargeNotDraw, then NoStarter, EngineRunning, ImpossibleVmin). The NaN handling is the
+ * firmware's: a non-finite v_rest is not refused, a non-finite v_min or current is. The generator's values
+ * are always finite, and a generated crank always draws (iAtVminA < 0), so 'charge-not-draw' only comes
+ * from a RAIL fault's records (faults.ts) - exactly what 0.34.0 refuses (plan B4.7 SOH-1).
  */
 export function crankGate(iAtVminA: number, vRestV: number, vMinV: number): CrankGateReject | null {
-  if (!(Math.abs(iAtVminA) >= CRANK_MIN_AMPS)) return 'no-starter';
+  if (Number.isFinite(iAtVminA) && iAtVminA >= CRANK_MIN_AMPS) return 'charge-not-draw';
+  if (!(Number.isFinite(iAtVminA) && iAtVminA <= -CRANK_MIN_AMPS)) return 'no-starter';
   if (Number.isFinite(vRestV) && vRestV > CRANK_MAX_REST_V) return 'engine-running';
   if (!Number.isFinite(vMinV) || vMinV < CRANK_VMIN_GATE_V) return 'vmin-below-firmware-gate';
   return null;

@@ -230,6 +230,39 @@ the gauge and the methods panel show.
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
 
+### E4 hand-offs recorded by B4.7 (FW-SAMPLER), binding on the named package
+
+- **B4.8 (synthetic REST_8H truth): the firmware's rule is stricter than
+  scenario.ts `rest8hBoard`.** Firmware 0.34.0 (src/CrankRecord.h
+  `crank::EngineClock`, `crank::rest8h`) counts as engine evidence the
+  ENGINE_RUNNING states (Cranking, Charging, RunningNotCharging), any pass with
+  |I| >= 5 A, and every kept crank's end; ignores evidence that began less than
+  120 s before the trigger (the key-on); takes the RC clock's residual off both
+  ends (soc::clockAllowanceS / ReadS); moves a value restored from NVS later by
+  720 s; and is CLEAR (never set) when the reference is unknown - no evidence
+  since a reboot with no `eng_ep`, or activity seen on an unsynced clock. The
+  generator instead uses the board's boot as the reference and, on 'smart-alt',
+  only the crank end. The generator therefore sets REST_8H more often than the
+  board would (harder for the app's restClass, so no test is weakened), but a
+  scenario that scores the firmware's bit against truth should use the rule
+  above. Also from B2.3's notes: on 0.34.0 the pre-trigger clip is judged at
+  0.98 of the clip in amps (1,174.8 A at 100 uOhm, crank::kPreClipFrac), not
+  only at the 1,198.77 A raw-count clip.
+- **B5.2 (SocStore in batch 5): B4.7 added two NVS keys.** `refs` (blob of two
+  doubles: the guard's refused As and non-blanked seconds since the anchor; part
+  of the snapshot, before the magic, restored only with a restored anchor) and
+  `eng_ep` (u32, when the engine last ran, 0xFFFFFFFF = recorded unknown; NOT
+  under the snapshot magic). Both are in `clear()`'s key list. Keep them when
+  you add the OCV snapshot, and keep `eng_ep` written only through
+  `noteEngineEpoch` + `poll()` (it waits for the flash hold).
+- **Chris / B5.3 (before merge): confirm the ADS131M02 settling time in SBASAE7.**
+  `iguard::kBlankConversions` = 8 is the plan's "3-4 conversion periods" doubled;
+  nobody has checked it against the datasheet. A longer figure raises it.
+- **Chris (P7, amendment C15): the path test is now written into plan section 8
+  P7.** `cal self <mA> --bypass` is the only thing that makes 0.34.0 subtract
+  the board's own draw; without `--bypass` the value is recorded and nothing is
+  subtracted.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each
