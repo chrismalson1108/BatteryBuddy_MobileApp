@@ -48,11 +48,13 @@
  */
 import { CFlag, CHARGING_VOLTS, Chemistry, type CrankEvent } from '../../src/device/contract';
 import { ocvFromSoc } from '../../src/domain/chemistry';
-import { evaluateAlerts, type AlertKind } from '../../src/domain/alerts';
+import { evaluateAlerts, socLevel, type AlertKind } from '../../src/domain/alerts';
+import { chargeAlertInputs, legacySeedBest, legacySeedState } from '../../src/domain/alertInputs';
 import { captureRevFor, firmwareTimeline } from '../../src/domain/firmwareTimeline';
 import { FROZEN_LOOK_S, TEMP_FAULT_KINDS, frozenRunAround, frozenRuns, ocvTempValid, type FrozenInterval } from '../../src/domain/frozenTemp';
 import { eolMethods } from '../../src/domain/methodsSoh';
-import { parkedDraw } from '../../src/domain/parasitic';
+import { parasiticAlertSeverity, parkedDraw } from '../../src/domain/parasitic';
+import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A } from '../../src/domain/parasiticThresholds';
 import { combine, type Cap, type Qualified, type Tier } from '../../src/domain/qualifier';
 import { restedStart, timeFaultsOf } from '../../src/domain/restClass';
 import { LOG_GAP_S, buildRests, latestSettledBest, type Rest, type RestLogRow } from '../../src/domain/restReadings';
@@ -61,7 +63,7 @@ import {
 } from '../../src/domain/socCharge';
 import { capacityFor, chargeFigure, initialSocState, noteUnobservedTime, stepSoc, type SocState } from '../../src/domain/socEstimation';
 import {
-  computeSoh, dqKindsAt, headlineWindow, HEADLINE_CRANK_WINDOW, sohBand, type GradedCrank, type SohResult,
+  computeSoh, dqKindsAt, headlineWindow, HEADLINE_CRANK_WINDOW, LEGACY_ASSUMED_RATED_CCA, sohBand, type GradedCrank, type SohResult,
 } from '../../src/domain/sohEstimation';
 import { wearTrend, type WearTrend } from '../../src/domain/wearTrend';
 import type { DqAnnotation, DqKind } from '../../src/domain/dataQuality';
@@ -352,6 +354,26 @@ export interface ChargePoint {
    */
   offsetPts: number | null;
   caps: readonly Cap[];
+  /**
+   * B4.8 review round 4 ("alerts as merged"): the charge alert level B4.4's rules give at this evaluation
+   * (alerts.ts socLevel over the inputs store.ts's alert pass builds: chargeAlertInputs' figure and withheld-count
+   * ceiling, today's rule on the live SocState, and today's seed while the count holds no anchor), and which
+   * rules raised it. Report only: scored against truthNow in perturbation.test.ts.
+   */
+  socAlert: 'critical' | 'low' | null;
+  socAlertBy: readonly string[];
+}
+
+/** A park's parked-draw alert as B4.4 merged it (parasiticAlertSeverity on the park's parkedDraw), against the truth. */
+export interface ParkAlert {
+  atH: number;
+  /** parkedDraw's kind ('assessed' is the only one that can raise). */
+  kind: string;
+  severity: 'critical' | 'warn' | null;
+  /** The true quiescent draw over the same seconds, amps (positive = out of the battery). */
+  truthDrawA: number;
+  /** What today's point rule would raise on the TRUE draw (critical over PARASITIC_ELEVATED_A, warn over PARASITIC_CONCERN_A). */
+  truthSeverity: 'critical' | 'warn' | null;
 }
 
 export interface ChainOut {
@@ -366,6 +388,8 @@ export interface ChainOut {
   /** Crank-resistance accuracy (no published band: report only). R25 app (CDR at board temperature) vs truth. */
   crankR: { seq: number; relErrPct: number; tBoardC: number; rested: boolean }[];
   alerts: AlertKind[];
+  /** Every assessed park's parked-draw alert against the truth (B4.8 review round 4). */
+  parkAlerts: ParkAlert[];
   /** Restarts (true time since the engine ran < 8 h) the app classed 'rested' (C16: must be 0). */
   restartsClassedRested: number;
   /** Cranks the board refused (truth.unrecordedCranks), by reason. */
@@ -568,6 +592,8 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
   let i = 0;
   let prev: KeptRow | null = null;
   const charge: ChargePoint[] = [];
+  // The newest evaluation's alert inputs, for the end-of-period evaluateAlerts.
+  let lastAlertIn: { state: SocState; charge: Qualified | null; chargeCeiling: { hiPct: number } | null; legacySeed: SocState | null } | null = null;
   // Cumulative truth offset, amp-hours, over the rows the integrator counts (the same dt rule), by epoch.
   const offAh: number[] = [];
   {
@@ -631,6 +657,20 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
       lastRest, chemistry: chem, nowS: H, battery, cal, stopS: stopForReading(stop, newest.epoch_s), board: null,
     });
     const kind = fig.kind === 'measured' ? `count-${fig.source ?? 'phone'}` : fig.kind;
+    // B4.8 review round 4: the charge alert as B4.4 merged it, from the inputs store.ts's alert pass builds
+    // (chargeAlertInputs with the home card's arguments; today's seed from the newest completed 4 h direct rest).
+    const ai = chargeAlertInputs({
+      socState: state, lastSample: { epoch_s: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, temp_c: newest.temp_c },
+      tempValid: liveTempOk(newest),
+      lastRest: settled ? { epochS: settled.atS, volts: settled.volts, tempC: lastRest!.tempC, restedS: lastRest!.restedS, drivenSince: lastRest!.drivenSince } : null,
+      chargeInputs: { stop, board: null, cal }, battery, deviceId: boardId,
+    }, H);
+    const legacySeed = legacySeedState(legacySeedBest([...past].reverse()), chem, H);
+    const lvl = socLevel({
+      vehicleName: 'synth', telemetry: null, socState: state, soh: null, recentCranks: [], installedAt: null, lastSeenAt: H, now: H,
+      charge: ai.charge, chargeCeiling: ai.chargeCeiling, legacySeed,
+    });
+    lastAlertIn = { state, ...ai, legacySeed };
     const hStop = hoursSinceStop(sc, newest.trueS);
     const c = live.count;
     // ⚠️ 'last-rest' says what the battery read at its last settled rest ("last rest, N ago"), not what it holds
@@ -656,7 +696,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
       refusedS: c?.anchored ? c.refusedS : null, offOutFrac,
       offsetPts: fig.kind === 'measured' && c?.anchored && finite(c.anchorEpochS) && counterCapacityAh
         ? ((offAt(newest.epoch_s) - offAt(c.anchorEpochS)) / counterCapacityAh) * 100 : null,
-      caps: f.caps,
+      caps: f.caps, socAlert: lvl.level, socAlertBy: lvl.by,
     });
     lap('charge-eval');
   }
@@ -681,6 +721,8 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
   const soh = computeSoh({
     cranks: headlineWindow(marked, end), legacyCranks: marked.slice(0, HEADLINE_CRANK_WINDOW), ratedCca: battery.rated_cca,
     chemistry: chem, ratedAh: battery.rated_ah, deviceId: boardId, now: end,
+    // As fleetHealth.ts passes it (B4.4): the alert-only rating for an unrated battery; no displayed figure uses it.
+    legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
   });
   const truthSoh = Math.min(1, sc.truth.sohTrueEnd) * 100;
   figures.push(figureOf('health', soh.q, truthSoh, stratum, { ...tags, band: soh.band }));
@@ -711,6 +753,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
 
   lap('wear');
   /* ---- parasitic: each park's quiescent mean as the board's accumulator would hold it ---- */
+  const parkAlerts: ParkAlert[] = [];
   for (const r of rests) {
     if (!r.engineOff || !r.endedByEngine || r.rows.length < 10) continue;
     const pr = r.rows;
@@ -735,6 +778,11 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     });
     const truthDraw = -trueAs / s;
     const ok = pd.drawA != null && pd.bandA != null;
+    parkAlerts.push({
+      atH: Math.round((pr[pr.length - 1].epoch_s - fx.header.period.from_s) / 3600), kind: pd.kind,
+      severity: parasiticAlertSeverity({ point: null, parked: pd }), truthDrawA: truthDraw,
+      truthSeverity: truthDraw > PARASITIC_ELEVATED_A ? 'critical' : truthDraw > PARASITIC_CONCERN_A ? 'warn' : null,
+    });
     figures.push({
       quantity: 'parasitic', stratum, tier: ok ? parasiticTier(pd.kind) : 'withheld', value: ok ? pd.drawA : null,
       lo: ok ? pd.drawA! - pd.bandA! : null, hi: ok ? pd.drawA! + pd.bandA! : null, truth: truthDraw, caps: pd.caps,
@@ -743,16 +791,19 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
   }
 
   lap('parasitic');
-  /* ---- alerts as merged (health only: report) ---- */
+  /* ---- alerts as merged at the end of the period (report): health, plus B4.4's charge rules on the newest
+     evaluation's inputs. The parked-draw rule is scored per park (parkAlerts): at the period's end no park is
+     open in the app's sense (a fresh open-park read), so none is passed here. ---- */
   const alerts = evaluateAlerts({
-    vehicleName: 'synth', telemetry: null, socState: null, soh, recentCranks: [], installedAt: null, lastSeenAt: end, now: end,
+    vehicleName: 'synth', telemetry: null, socState: lastAlertIn?.state ?? null, soh, recentCranks: [], installedAt: null, lastSeenAt: end, now: end,
+    charge: lastAlertIn?.charge ?? null, chargeCeiling: lastAlertIn?.chargeCeiling ?? null, legacySeed: lastAlertIn?.legacySeed ?? null,
   }).map((a) => a.kind);
 
   lap('alerts');
   const unrecorded: Record<string, number> = {};
   for (const u of sc.truth.unrecordedCranks) unrecorded[u.reason] = (unrecorded[u.reason] ?? 0) + 1;
   return {
-    figures, charge, soh, marked, wear, eolTier, rests: restOut, crankR, alerts, restartsClassedRested, unrecorded,
+    figures, charge, soh, marked, wear, eolTier, rests: restOut, crankR, alerts, parkAlerts, restartsClassedRested, unrecorded,
     hoodCouplingCap: sc.truth.thermal.hoodCouplingCap, hoodCoupling: sc.truth.thermal.hoodCoupling,
     frozen: detected.map((d) => ({ fromS: d.run.fromS, toS: d.run.toS, detectedS: d.atS })),
     sohTrueBand: sohBand(Math.min(1, sc.truth.sohTrueEnd)), boardClockRows: rows.filter((r) => r.epoch_s !== r.trueS).length, rows: rows.length,
@@ -999,7 +1050,7 @@ export { trueCapacityFactor, ocvFromSoc };
 export { APP } from './perturbApp';
 /** The generator pieces the test drives directly (the same lazy-load reason as APP). */
 export { makeBattery, makeScenario, asFixture, makeRng };
-export { makeTwin733a, DEFAULT_START_S, refusalIsEngineEvidence } from './scenario';
+export { makeTwin733a, DEFAULT_START_S, refusalIsEngineEvidence, FirmwareEngineClock, rest8hFirmware, ENGINE_EVIDENCE_A, ENGINE_KEY_ON_S } from './scenario';
 export { OCTOBER_NORTH_TEXAS } from './thermal';
 export { VEHICLE_PROFILES, CRANK_MAX_REST_V } from './vehicle';
 export { RELAX_FULL_OVERVOLT_V, chargeAmpScale } from './relax';

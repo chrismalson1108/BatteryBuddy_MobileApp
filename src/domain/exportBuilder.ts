@@ -40,7 +40,7 @@ import {
   type DqKind,
 } from './dataQuality';
 import { currentOffsetBandA, tempcoTerm, type OffsetCal } from './bands';
-import { CAP_CEILING, CAP_TEXT, CAPS, TIER_BARS, TIER_ORDER, TIER_TEXT, type Qualified } from './qualifier';
+import { CAP_CEILING, CAP_TEXT, CAPS, LINEAR_FALLBACK, TIER_BARS, TIER_ORDER, TIER_TEXT, type Qualified } from './qualifier';
 import { PROVENANCE, PROVENANCE_IDS } from './provenance';
 import { qualifyOcvRow } from './methodsRest';
 import { qualifiedReading, type ReadingSource } from './ocvQuality';
@@ -942,6 +942,12 @@ function qualifiersReadme(used: readonly string[]): string {
     '',
     'Combination: terms in one correlated group add linearly per side (a sigma counted at 2 sigma), groups by',
     'root-sum-square (JCGM 100:2008, section 5.1).',
+    // B4.8 review round 4: generated from qualifier.ts LINEAR_FALLBACK, so the README never says
+    // root-sum-square for a quantity whose band qualify() builds as a linear sum.
+    ...(LINEAR_FALLBACK.length
+      ? [`Linear fallback (plan D1: these failed their synthetic coverage bar at root-sum-square): ${LINEAR_FALLBACK.join(', ')} -`,
+        '  for these quantities every term and group adds linearly per side; no root-sum-square across groups.']
+      : []),
     '',
     `Provenance ids used in this archive: ${used.length ? used.join(', ') : 'none'}`,
     '',

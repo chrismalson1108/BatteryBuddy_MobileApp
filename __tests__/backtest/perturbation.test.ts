@@ -32,6 +32,8 @@ import type * as PerturbModule from '../../test-support/synth/perturb';
 
 type P = typeof PerturbModule;
 type Figure = PerturbModule.Figure;
+type ChainPoint = PerturbModule.ChargePoint;
+type ParkAlertRow = PerturbModule.ParkAlert;
 
 const RUN = !baselineMode();
 const FULL = process.env.BACKTEST_FULL === '1';
@@ -331,10 +333,54 @@ function report(P: P, runs: Runs): void {
     id: s.c.id, sohTrue: +Math.min(1, s.c.sohTrue).toFixed(3), sohTrueEnd: s.out.sohTrueBand, appBand: s.out.soh.band,
     appTier: s.out.soh.q?.tier ?? 'withheld', alerts: s.out.alerts,
   }));
+  // B4.8 review round 4 ("alerts as merged"): B4.4's charge rules at every chain evaluation, and its parked-draw
+  // rule on every park, against the truth. SYNTHETIC, MODEL-CONDITIONAL, report only (no bar: the plan sets none).
+  REPORT.alertsCharge = alertChargeSummary(runs.scen.map((s) => s.out));
+  REPORT.alertsParked = alertParkedSummary(runs.scen.map((s) => s.out));
   REPORT.perScenario = runs.scen.map((s) => ({
     id: s.c.id, stratum: s.c.stratum, ratedBox: s.c.ratedBox === true, unrecordedByReason: s.out.unrecorded,
     hoodCouplingCap: s.out.hoodCouplingCap, hoodCoupling: +s.out.hoodCoupling.toFixed(3),
   }));
+}
+
+/**
+ * B4.4's charge alert at every chain evaluation against the true SoC then (truthNow): how often it raised, raised
+ * with the truth at or above the line it claimed (a false alarm), or stayed silent with the truth below a line (a
+ * miss), by the rule that raised it. Lines are alerts.ts SOC_LOW_PCT (50) and SOC_CRITICAL_PCT (35).
+ */
+function alertChargeSummary(outs: { charge: ChainPoint[] }[]) {
+  const pts = outs.flatMap((o) => o.charge);
+  const LOW = 50;
+  const CRIT = 35;
+  const byRule: Record<string, number> = {};
+  for (const p of pts) for (const r of p.socAlertBy) byRule[r] = (byRule[r] ?? 0) + 1;
+  return {
+    evaluations: pts.length,
+    raisedLow: pts.filter((p) => p.socAlert === 'low').length,
+    raisedCritical: pts.filter((p) => p.socAlert === 'critical').length,
+    falseLow: pts.filter((p) => p.socAlert === 'low' && p.truthNow >= LOW).length,
+    falseCritical: pts.filter((p) => p.socAlert === 'critical' && p.truthNow >= CRIT).length,
+    truthBelowLow: pts.filter((p) => p.truthNow < LOW).length,
+    missedBelowLow: pts.filter((p) => p.truthNow < LOW && p.socAlert == null).length,
+    truthBelowCritical: pts.filter((p) => p.truthNow < CRIT).length,
+    missedBelowCritical: pts.filter((p) => p.truthNow < CRIT && p.socAlert !== 'critical').length,
+    byRule,
+  };
+}
+
+/** B4.4's parked-draw alert on every park the chain judged, against today's point rule applied to the TRUE draw. */
+function alertParkedSummary(outs: { parkAlerts: ParkAlertRow[] }[]) {
+  const ps = outs.flatMap((o) => o.parkAlerts);
+  const key = (x: string | null) => x ?? 'none';
+  const cells: Record<string, number> = {};
+  for (const p of ps) { const k = `app ${key(p.severity)} / truth ${key(p.truthSeverity)}`; cells[k] = (cells[k] ?? 0) + 1; }
+  const kinds: Record<string, number> = {};
+  for (const p of ps) kinds[p.kind] = (kinds[p.kind] ?? 0) + 1;
+  return {
+    parks: ps.length, kinds, cells,
+    raisedWithTruthQuiet: ps.filter((p) => p.severity != null && p.truthSeverity == null).length,
+    truthDrainSilent: ps.filter((p) => p.truthSeverity != null && p.severity == null).length,
+  };
 }
 
 /** Crank-resistance error (R25 by the CDR at board temperature vs the truth's R25), by board-temperature band and vehicle. */
@@ -415,6 +461,54 @@ d('0. the generator hand-offs from B2.3 (SYNTHETIC)', () => {
     // review round 2). This pins the rule the generator calls; a focused schedule waits for B4.7's (OPEN_WORK E4).
     const P = P0!;
     expect((['engine-running', 'no-starter', 'vmin-below-firmware-gate', null] as const).map((r) => P.refusalIsEngineEvidence(r))).toEqual([true, false, false, false]);
+  });
+
+  // B4.7 hand-off (taken in B4.8 review round 4): the generator's REST_8H follows firmware 0.34.0's
+  // crank::EngineClock. These are the firmware's own vectors (test/crankgate_vectors.cpp, "the engine clock
+  // (C16)", the allowance-0 cases), so a change on either side shows here.
+  it('FirmwareEngineClock reproduces firmware 0.34.0\'s EngineClock vectors (key-on, a 3-min key-on, a 20-min restart)', () => {
+    const P = P0!;
+    const T = 1792300000;
+    const c = new P.FirmwareEngineClock(0);
+    expect(c.refForCrankNow(T)).toBe(0);                                   // a fresh clock with no eng_ep knows nothing
+    for (let t = T; t <= T + 1800; t++) c.note(t);
+    expect(c.lastActive).toBe(T + 1800);
+    const K = T + 1800 + 9 * 3600;
+    for (let t = K; t <= K + 30; t++) c.note(t);
+    expect(c.refForCrankNow(K + 30)).toBe(T + 1800);                       // key-on 30 s before the trigger is the start itself
+    expect(P.rest8hFirmware(K + 32, c.refForCrankNow(K + 30))).toBe(true);
+    const d = new P.FirmwareEngineClock(0);
+    for (let t = T; t <= T + 600; t++) d.note(t);
+    const L = T + 600 + 9 * 3600;
+    for (let t = L; t <= L + 180; t++) d.note(t);
+    expect(d.refForCrankNow(L + 180)).toBe(L + 180);                       // began 180 s before: a run of its own
+    const e = new P.FirmwareEngineClock(0);
+    for (let t = T; t <= T + 1800; t++) e.note(t);
+    const R = T + 1800 + 1200;
+    e.note(R);
+    expect(P.rest8hFirmware(R + 2, e.refForCrankNow(R + 1))).toBe(false); // a restart 20 min after a drive
+    expect(P.rest8hFirmware(T + 8 * 3600, 0)).toBe(false);                 // an unknown reference is never rested
+    expect([P.ENGINE_EVIDENCE_A, P.ENGINE_KEY_ON_S]).toEqual([5, 120]);
+  });
+
+  it('a parked load of 5 A or more is engine evidence to the board (|I| >= 5 A): REST_8H stays clear after it, as on 0.34.0, though the engine was off', () => {
+    const P = P0!;
+    // A quiet car with a 3-minute wake every 3 h after each stop: at 8 A the board counts each as engine evidence
+    // (crank::kEngineEvidenceAmps), at 1 A it does not. Same seed, so the same drives and the same true rests.
+    const run = (amps: number) => P.makeScenario({
+      battery: P.makeBattery({ cca: 700, ah: 60, chem: P.APP.Chemistry.Flooded, seed: 3 }),
+      vehicle: { ...P.VEHICLE_PROFILES.quiet, wakes: () => Array.from({ length: 12 }, (_, k) => ({ kind: 'wake' as const, startS: (k + 1) * 3 * 3600, durS: 180, peakA: amps, tailA: amps, tauS: 1 })) },
+      climate: P.OCTOBER_NORTH_TEXAS, days: 8, drivesPerDay: 1, seed: 3, firmware: '0.34.0',
+    });
+    const hi = run(8);
+    const lo = run(1);
+    const restedTruth = lo.truth.cranks.filter((c) => c.hSinceEngine >= 8.1);
+    expect(restedTruth.length).toBeGreaterThanOrEqual(5);
+    for (const c of restedTruth) expect({ seq: c.seq, lo: c.rest8hBoard }).toEqual({ seq: c.seq, lo: true });
+    for (const c of hi.truth.cranks) {
+      expect({ seq: c.seq, hi: c.rest8hBoard }).toEqual({ seq: c.seq, hi: false });
+      expect(hi.fixture.cranks.find((x) => x.seq === c.seq)!.flags & P.APP.CFlag.REST_8H).toBe(0);
+    }
   });
 });
 
@@ -737,6 +831,21 @@ d('2. Latin-hypercube coverage (SYNTHETIC, MODEL-CONDITIONAL; in-box coverage is
     const all = [...r.scen.map((s) => s.out), ...Object.values(r.faults).map((f) => f.out)];
     expect(all.reduce((s, o) => s + o.restartsClassedRested, 0)).toBe(0);
     expect(r.faults.smartAlt.out.marked.some((m) => m.restClass === 'restart')).toBe(true);
+  });
+
+  // B4.8 review round 4: "alerts as merged" includes B4.4's charge and parked-draw rules. REPORT ONLY (the plan
+  // sets no alert bar); this checks the chain really ran them, so the report cannot silently go back to health only.
+  it('the alert report runs B4.4\'s charge rules at every evaluation and its parked-draw rule on every judged park (report only)', () => {
+    const r = getRuns();
+    const pts = r.scen.flatMap((s) => s.out.charge);
+    expect(pts.length).toBeGreaterThan(100);
+    for (const p of pts) {
+      expect([null, 'low', 'critical']).toContain(p.socAlert);
+      expect(p.socAlert == null).toBe(p.socAlertBy.length === 0);
+    }
+    const parks = r.scen.reduce((n, s) => n + s.out.figures.filter((f) => f.quantity === 'parasitic').length, 0);
+    expect(r.scen.reduce((n, s) => n + s.out.parkAlerts.length, 0)).toBe(parks);
+    for (const s of r.scen) for (const a of s.out.parkAlerts) if (a.kind !== 'assessed') expect(a.severity).toBeNull();
   });
 });
 

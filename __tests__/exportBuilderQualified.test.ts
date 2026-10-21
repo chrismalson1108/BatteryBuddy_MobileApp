@@ -20,7 +20,7 @@ import {
   DQ_POLICY, GROUND_TEST_733A, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, annotationId, dqFlagsFor, knownAnnotationRow,
   knownContinuationRow, type DqAnnotation, type DqKind,
 } from '../src/domain/dataQuality';
-import { CAPS, TIER_ORDER, qualify } from '../src/domain/qualifier';
+import { CAPS, LINEAR_FALLBACK, TIER_ORDER, combine, qualify, type Term } from '../src/domain/qualifier';
 import { PROVENANCE_IDS } from '../src/domain/provenance';
 import { currentOffsetBandA } from '../src/domain/bands';
 import { encodeAnchorByte } from '../src/domain/rawState';
@@ -707,6 +707,30 @@ describe('B4.5 synthetic: annotations.csv and qualifiers/README.txt', () => {
     for (const t of TIER_ORDER) expect(r).toContain(`  ${t}`);
     for (const c of CAPS) expect(r).toContain(`  ${c}`);
     for (const id of PROVENANCE_IDS) expect(r).toMatch(new RegExp(`^  ${id.replace(/[-]/g, '\\-')}$`, 'm'));
+  });
+
+  // B4.8 review round 4: the combination sentence follows qualifier.ts. A quantity on LINEAR_FALLBACK
+  // is built as a linear sum, so the README must name it on the linear-fallback line (and the line
+  // must not exist when the list is empty), or the archive misdescribes how its band was built.
+  it('the README names every LINEAR_FALLBACK quantity on its linear-fallback line (generated, never stale)', () => {
+    const r = text(es, 'qualifiers/README.txt');
+    const line = r.split('\n').find((l) => l.startsWith('Linear fallback'));
+    if (!LINEAR_FALLBACK.length) { expect(line).toBeUndefined(); return; }
+    expect(line).toBeDefined();
+    for (const qn of LINEAR_FALLBACK) expect(line).toContain(qn);
+    expect(r).toMatch(/every term and group adds linearly per side; no root-sum-square across groups/);
+  });
+
+  it('a LINEAR_FALLBACK quantity really is combined linearly (the README line describes qualify(), not a wish)', () => {
+    expect(LINEAR_FALLBACK).toContain('health_pct');
+    const terms: Term[] = [
+      { id: PROVENANCE_IDS[0], label: 'a', kind: 'bound', lo: 3, hi: 3, resolved: true },
+      { id: PROVENANCE_IDS[1], label: 'b', kind: 'bound', lo: 4, hi: 4, resolved: true },
+    ];
+    const lin = qualify('health_pct', 60, terms);
+    expect(lin.hi! - 60).toBeCloseTo(7, 9);
+    expect(lin.hi! - 60).toBeCloseTo(combine(terms, true).hi, 9);
+    expect(combine(terms, false).hi).toBeCloseTo(5, 9);
   });
 
   it('the README names every provenance id used in any _terms cell of the archive', () => {
