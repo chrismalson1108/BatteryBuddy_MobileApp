@@ -1667,6 +1667,7 @@
      "id": "soc.etaFitTripTotals",
      "label": "regression pin (in-sample)",
      "n": 4,
+     "note": "withheld: only 4 of 9 intervals have complete trip coverage (TRIP_COVERAGE_TOL 0.05); a two-parameter fit needs 5",
      "status": "insufficient",
      "unit": "charge efficiency",
      "value": null
@@ -1692,6 +1693,42 @@
     "soc.freezeConvertedHoursDisconnected": {
      "ci": null,
      "id": "soc.freezeConvertedHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeNoFigureHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeNoFigureHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 56
+    },
+    "soc.freezeNoFigureHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeNoFigureHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 56
+    },
+    "soc.freezeRoughCountHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeRoughCountHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeRoughCountHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeRoughCountHoursDisconnected",
      "label": "regression pin (in-sample)",
      "n": 56,
      "status": "ok",
@@ -1848,11 +1885,12 @@
    },
    "recorded": "2026-10-21",
    "runDirtyPaths": [],
-   "sha": "0cae87516948e88ccb0489219329a209269584ff"
+   "sha": "6b198addd168bf255be9717944d2dbdb543ed2b1"
   },
   "main_5fb267f": {
    "baselineMode": true,
    "checkout": {
+    "harnessOf": "6b198addd168bf255be9717944d2dbdb543ed2b1",
     "kind": "git-archive",
     "of": "5fb267f7939e633f1e8a5930a1f812be067ce983"
    },
@@ -3524,6 +3562,7 @@
      "id": "soc.etaFitTripTotals",
      "label": "regression pin (in-sample)",
      "n": 4,
+     "note": "withheld: only 4 of 9 intervals have complete trip coverage (TRIP_COVERAGE_TOL 0.05); a two-parameter fit needs 5",
      "status": "insufficient",
      "unit": "charge efficiency",
      "value": null
@@ -3554,6 +3593,42 @@
      "status": "ok",
      "unit": "hours",
      "value": 16
+    },
+    "soc.freezeNoFigureHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeNoFigureHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeNoFigureHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeNoFigureHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeRoughCountHoursConnected": {
+     "ci": null,
+     "id": "soc.freezeRoughCountHoursConnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
+    },
+    "soc.freezeRoughCountHoursDisconnected": {
+     "ci": null,
+     "id": "soc.freezeRoughCountHoursDisconnected",
+     "label": "regression pin (in-sample)",
+     "n": 56,
+     "status": "ok",
+     "unit": "hours",
+     "value": 0
     },
     "soc.freezeUncappedCountHoursConnected": {
      "ci": null,
@@ -3708,7 +3783,9 @@
    "recorded": "2026-10-21",
    "runDirtyPaths": [
     "__tests__/backtest/__snapshots__/reportRender.test.ts.snap",
+    "__tests__/backtest/baseline.json",
     "__tests__/backtest/baselineArchive.test.ts",
+    "__tests__/backtest/baselineColumns.test.ts",
     "__tests__/backtest/baselineImports.test.ts",
     "__tests__/backtest/baselineTempValidity.backtest.test.ts",
     "__tests__/backtest/buildDatasetSourceChecks.test.ts",
