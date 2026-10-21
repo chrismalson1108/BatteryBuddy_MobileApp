@@ -114,10 +114,10 @@ export async function persistSocState(deviceId: string, s: SocState, nowS = Math
  * The persisted state with its count, and when it was saved (null when not recorded: the reload then
  * refuses the count, freshenLoadedSocState). Never throws: an unreadable piece reads as absent.
  */
-export async function loadPersistedSocState(deviceId: string): Promise<{ state: SocState | null; savedAtS: number | null }> {
+export async function loadPersistedSocState(deviceId: string): Promise<{ state: SocState | null; savedAtS: number | null; unverifiedFromS: number | null }> {
   let state: SocState | null = null;
-  try { state = await DB.loadSocState(deviceId); } catch { return { state: null, savedAtS: null }; }
-  if (!state) return { state: null, savedAtS: null };
+  try { state = await DB.loadSocState(deviceId); } catch { return { state: null, savedAtS: null, unverifiedFromS: null }; }
+  if (!state) return { state: null, savedAtS: null, unverifiedFromS: null };
   let savedAtS: number | null = null;
   try { const v = await DB.syncWatermark(SOC_SAVED_AT_SCOPE, deviceId); savedAtS = v > 0 ? v : null; } catch { savedAtS = null; }
   let count = emptyPhoneCount();
@@ -127,10 +127,65 @@ export async function loadPersistedSocState(deviceId: string): Promise<{ state: 
     for (const k of Object.keys(SOC_COUNT_SCOPES) as (keyof typeof SOC_COUNT_SCOPES)[]) v[k] = await DB.syncWatermark(SOC_COUNT_SCOPES[k], deviceId);
     count = decodeCount(v, anchor);
   } catch { count = emptyPhoneCount(); }
-  return { state: { ...state, count }, savedAtS };
+  const unverifiedFromS = count.anchored ? await loadGapUnverified(deviceId, count.anchorEpochS) : null;
+  return { state: { ...state, count }, savedAtS, unverifiedFromS };
 }
 
 /** Forget what was written (tests, and a reset that cleared sync_state). */
 export function forgetPersistedWrites(deviceId?: string): void {
   if (deviceId) written.delete(deviceId); else written.clear();
+}
+
+/* ------------------------------------------------------------------ *
+ * C5: a gap nobody checked survives the saves that follow it
+ * ------------------------------------------------------------------ */
+
+/**
+ * ⚠️ A CONNECT THAT DROPS BEFORE ITS FIRST SYNC MUST NOT LOSE ITS GAP CHECK (B3.2 review). A count installed
+ * at connect rests on the gap since its save; that gap is checked against the log only after the
+ * connection's first sync (store.ts recheckCountGap). Meanwhile frames step and saves move soc:saved_at
+ * forward, so a link that dropped before the sync (the ~13 s board resets) left the next connect checking
+ * only from the NEW save, and a drive in the first gap was never seen. So the start of an unchecked gap is
+ * kept here, with the anchor it belongs to, until a check clears it; every later check starts from it.
+ */
+export const SOC_GAP_UNVERIFIED_FROM_SCOPE = 'soc:gap_unverified_from';
+export const SOC_GAP_UNVERIFIED_ANCHOR_SCOPE = 'soc:gap_unverified_anchor';
+
+/** Record that the count anchored at `anchorEpochS` rests on a gap from `fromS` nobody has checked. Keeps an older start. Never throws. */
+export async function markGapUnverified(deviceId: string, fromS: number, anchorEpochS: number | null): Promise<void> {
+  try {
+    const prevFrom = await DB.syncWatermark(SOC_GAP_UNVERIFIED_FROM_SCOPE, deviceId);
+    const prevAnchor = await DB.syncWatermark(SOC_GAP_UNVERIFIED_ANCHOR_SCOPE, deviceId);
+    const anchor = anchorEpochS != null && Number.isFinite(anchorEpochS) ? Math.round(anchorEpochS) : 0;
+    const keep = prevFrom > 0 && prevAnchor === anchor && prevFrom < fromS;
+    await DB.setSyncWatermark(SOC_GAP_UNVERIFIED_ANCHOR_SCOPE, deviceId, anchor);
+    await DB.setSyncWatermark(SOC_GAP_UNVERIFIED_FROM_SCOPE, deviceId, keep ? prevFrom : Math.max(1, Math.floor(fromS)));
+  } catch { /* the in-memory recheck still runs this connection */ }
+}
+
+/** The gap has been checked (clear or refused): forget it. Never throws. */
+export async function clearGapUnverified(deviceId: string): Promise<void> {
+  try {
+    await DB.setSyncWatermark(SOC_GAP_UNVERIFIED_FROM_SCOPE, deviceId, 0);
+    await DB.setSyncWatermark(SOC_GAP_UNVERIFIED_ANCHOR_SCOPE, deviceId, 0);
+  } catch { /* the next connect checks from the older start: wider, never narrower */ }
+}
+
+/** The start of the persisted count's unchecked gap for this anchor, epoch s, or null. Never throws (an unreadable record reads as absent). */
+export async function loadGapUnverified(deviceId: string, anchorEpochS: number | null): Promise<number | null> {
+  try {
+    const from = await DB.syncWatermark(SOC_GAP_UNVERIFIED_FROM_SCOPE, deviceId);
+    const anchor = await DB.syncWatermark(SOC_GAP_UNVERIFIED_ANCHOR_SCOPE, deviceId);
+    const want = anchorEpochS != null && Number.isFinite(anchorEpochS) ? Math.round(anchorEpochS) : 0;
+    return from > 0 && anchor === want ? from : null;
+  } catch { return null; }
+}
+
+/**
+ * Where a persisted count's gap check must start: the earlier of its save and any unchecked gap recorded
+ * for the same anchor (null when neither is known: the count is then refused).
+ */
+export function unverifiedGapFrom(p: { savedAtS: number | null; unverifiedFromS?: number | null }): number | null {
+  const xs = [p.savedAtS, p.unverifiedFromS].filter((x): x is number => x != null && Number.isFinite(x) && x > 0);
+  return xs.length ? Math.min(...xs) : null;
 }

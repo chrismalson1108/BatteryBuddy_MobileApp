@@ -137,9 +137,25 @@ suite('replay temperature validity (B1.6 x B1.2)', () => {
       // (anchored only at 12 h of quiet or a 12-hour seed) and qualified tiers that are withheld when their
       // band passes the Rough bar. Observed on 442 pre-freeze hours: a number quoted in 284 (both modes);
       // the count anchored in 330 connected / 139 disconnected; a 'measured' count shown in 80 / 139.
+      // RE-DERIVED after the B3.2 review: the app now passes chargeFigure the engine stop (fleetCharge
+      // chargeInputsFor -> socCharge.stopForReading) and the board count, and the replay passes the same
+      // through the same functions (replay.ts chargeInputsAt), so these hours describe what the app runs.
+      // Unchanged: 284 / 330 / 80 connected, 284 / 139 / 139 disconnected.
       expect(pre.filter((h) => h.figure.pct != null).length).toBeGreaterThan(250);
       expect(pre.filter((h) => h.state?.count?.anchored).length).toBeGreaterThan(100);
       expect(pre.filter((h) => h.figure.kind === 'measured' && h.state?.count?.anchored).length).toBeGreaterThan(50);
+    });
+
+    it('every voltage-tier figure quotes a known engine stop, never the unknown-stop bound (in-sample pin)', () => {
+      // 733a's log always shows the stop (a 13.2 V row, a crank, a hole's end, or the 26 h log's start), so the
+      // voltage tier is never "engine-off time unknown". Observed: 123 connected / 43 disconnected voltage-tier
+      // hours, every one Rough, 82-100 % (the review's scratch replay, with the old stop rule: 124 / 44).
+      const volt = hours.filter((h) => h.figure.kind === 'voltage');
+      expect(volt.length).toBeGreaterThan(mode === 'connected' ? 100 : 30);
+      for (const h of volt) {
+        expect(h.figure.label).toMatch(/^estimate, reads high · \d+(\.\d)?h after engine off/);
+        expect(h.figure.q!.tier).toBe('rough');
+      }
     });
   });
 

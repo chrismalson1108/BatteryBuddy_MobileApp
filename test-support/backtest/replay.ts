@@ -97,6 +97,8 @@ export const FLEET_OCV_ROWS = 50;
 export const R3_CRANKS = 40;
 /** vehicleCharge reads 26 h of log for its rest pick (DB.listSamples(device, nowS - 26 h)). */
 export const CHARGE_LOG_S = 26 * 3600;
+/** A logged row gap longer than this is a frame outage in the connected replay (twice the slowest logging cadence, 61 s). */
+export const REPLAY_OUTAGE_S = 122;
 
 /** A crank's time on the replay (true) clock. */
 export function crankTime(c: FixtureCrank): number | null {
@@ -318,6 +320,11 @@ type SeMod = typeof import('../../src/domain/socEstimation');
 export interface SocCountEntries {
   capacityFor: SeMod['capacityFor'];
   gapShowsActivity: ScMod['gapShowsActivity'];
+  noteUnobservedTime: SeMod['noteUnobservedTime'];
+  engineStopFromLog: ScMod['engineStopFromLog'];
+  stopForReading: ScMod['stopForReading'];
+  boardCountFromEstimator: ScMod['boardCountFromEstimator'];
+  chargeCalFromSnapshots: ScMod['chargeCalFromSnapshots'];
 }
 
 let scCache: SocCountEntries | null | undefined;
@@ -329,6 +336,11 @@ export function socCountEntries(): SocCountEntries | null {
   const got = {
     capacityFor: need<SeMod['capacityFor']>('src/domain/socEstimation', 'capacityFor', W),
     gapShowsActivity: need<ScMod['gapShowsActivity']>('src/domain/socCharge', 'gapShowsActivity', W),
+    noteUnobservedTime: need<SeMod['noteUnobservedTime']>('src/domain/socEstimation', 'noteUnobservedTime', W),
+    engineStopFromLog: need<ScMod['engineStopFromLog']>('src/domain/socCharge', 'engineStopFromLog', W),
+    stopForReading: need<ScMod['stopForReading']>('src/domain/socCharge', 'stopForReading', W),
+    boardCountFromEstimator: need<ScMod['boardCountFromEstimator']>('src/domain/socCharge', 'boardCountFromEstimator', W),
+    chargeCalFromSnapshots: need<ScMod['chargeCalFromSnapshots']>('src/domain/socCharge', 'chargeCalFromSnapshots', W),
   };
   scCache = Object.values(got).every((v) => v != null) ? (got as SocCountEntries) : null;
   return scCache;
@@ -348,18 +360,41 @@ export function replayChargeGate(view: PhoneView, anns: readonly DqAnnotation[])
     && a.from_s <= newest && (a.to_s == null || a.to_s >= newest));
 }
 
-/** The calibration read in force at tS (the newest read at or before it), as chargeFigure's cal. */
-function calAt(fx: Fixture, tS: number): { deviceId: string; shuntMicroOhm: number | null; zeroed: boolean; zeroTempC: number | null; voltsCalibrated: boolean } {
+/**
+ * The calibration read in force at tS (the newest read at or before it), as chargeFigure's cal: through
+ * fleetCharge's own builder (socCharge.chargeCalFromSnapshots, with zeroedAtS) where the checkout has it.
+ */
+function calAt(fx: Fixture, tS: number): { deviceId: string; shuntMicroOhm?: number | null; zeroed?: boolean | null; zeroTempC?: number | null; voltsCalibrated?: boolean | null; zeroedAtS?: number | null } {
   const reads = fx.calibration.filter((c) => c.read_at <= tS).sort((a, b) => a.read_at - b.read_at);
+  const sc = socCountEntries();
+  if (sc) return { ...sc.chargeCalFromSnapshots(reads, fx.header.device), deviceId: fx.header.device };
   const c = reads[reads.length - 1];
   const shunt = [...reads].reverse().find((r) => r.shunt_micro_ohm != null)?.shunt_micro_ohm ?? null;
   return { deviceId: fx.header.device, shuntMicroOhm: shunt, zeroed: c?.zeroed === true, zeroTempC: c?.zero_temp_c ?? null, voltsCalibrated: c?.volts_calibrated === true };
 }
 
-/** The newest row at or above the engine's rail (13.2 V) at or before tS: when the engine last ran (true clock). */
-function lastEngineRowAt(view: PhoneView): number | null {
-  for (let k = view.log.length - 1; k >= 0; k--) if (view.log[k].volts >= CHARGING_VOLTS) return view.log[k].epoch_s;
-  return null;
+/**
+ * fleetCharge.ts chargeInputsFor over a view (B3.2), for a reading at `readingS`: the engine stop from the
+ * 26 h log (socCharge.engineStopFromLog: the newest 13.2 V row, a crank, the far end of a hole, the log's
+ * first row; the newest estimator read's open park), turned into stopS by stopForReading exactly as
+ * index.tsx does; and the board count from the newest estimator read (boardCountFromEstimator), with the
+ * log's rows marked excluded by the 'charge' purposes and at an invalid temperature where temp_c is null.
+ */
+function chargeInputsAt(view: PhoneView, sc: SocCountEntries, readingS: number | null, shuntMicroOhm: number | null):
+  { stopS: number | null; board: ReturnType<SocCountEntries['boardCountFromEstimator']> } {
+  const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
+  const est = [...view.estimator].sort((a, b) => a.read_at - b.read_at).pop() ?? null;
+  const parkStartS = est && est.park_open === 1 && est.park_seconds != null && Number.isFinite(est.park_seconds) ? est.read_at - est.park_seconds : null;
+  const atS = log.length ? log[log.length - 1].epoch_s : view.tS;
+  const stop = sc.engineStopFromLog(log, atS, { crankEpochs: view.cranks.map((c) => crankTime(c)), parkStartS });
+  const mask = purposeMask('charge');
+  const board = sc.boardCountFromEstimator({
+    row: est, firmware: est?.firmware ?? null,
+    rows: view.log.map((r) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: Number.isFinite(r.amps) ? r.amps : null, temp_c: r.temp_c, soc: r.soc,
+      tempValid: r.temp_c != null, excluded: (r.dq & mask) !== 0 })),
+    shuntMicroOhm,
+  });
+  return { stopS: readingS != null ? sc.stopForReading(stop, readingS) : null, board };
 }
 
 /** lib/tempHealth.ts inTempFault: inside a live annotation of one of TEMP_FAULT_KINDS. */
@@ -576,7 +611,8 @@ function chargePicks(view: PhoneView, anns: readonly DqAnnotation[], device: str
 function lastRestAt(view: PhoneView, settled: Best | null, anns: readonly DqAnnotation[], device: string):
   { volts: number; tempC: number | null; ageS: number; restedS?: number | null; drivenSince?: boolean } | null {
   // fleetCharge (B3.2): the rest it was read after, and whether an engine row is newer.
-  const driven = (atS: number) => view.log.some((r) => r.epoch_s > atS && r.volts >= CHARGING_VOLTS);
+  const log = sliceRows(view.log, view.tS - CHARGE_LOG_S, view.tS);
+  const driven = (atS: number) => log.some((r) => r.epoch_s > atS && r.volts >= CHARGING_VOLTS);
   // `=== false`, not falsy: main's Best has no tempValid, and there its temperature converts (baseline mode).
   if (settled) {
     return { volts: settled.volts, tempC: settled.tempValid === false ? null : settled.tempC, ageS: view.tS - settled.atS, restedS: settled.restedS ?? null, drivenSince: driven(settled.atS) };
@@ -644,12 +680,19 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
           chemistry: chem, capacityAh, engineRunning: engine, charging: engine,
         };
         const b32 = sc
-          ? { counterCapacityAh, chargeExcluded, shuntMicroOhm: cal.shuntMicroOhm, voltsCalibrated: cal.voltsCalibrated }
+          ? { counterCapacityAh, chargeExcluded, shuntMicroOhm: cal.shuntMicroOhm ?? null, voltsCalibrated: cal.voltsCalibrated === true }
           : {};
         live = stepSoc(live, tv
           ? { ...base, ...b32, tempValid: tempOk, invalidSinceS: gate && !gate.valid ? gate.sinceS : null, holdCorrection: gate == null, nowS: r.epoch_s }
           // Main 5fb267f's SocStepInput has no tempValid; the cast is for this branch's types only.
           : base as SocStepInput);
+        // store.ts (B3.2 review): time between frames past the 60 s step cap is unobserved - it resets the
+        // phone-observed quiet clock and is carried as a gap in the count's band. A logged row stands in
+        // for the ~1 Hz frames around it, and the log's own cadence reaches 61 s (733a: 310 row gaps of
+        // 60-70 s, all ordinary rows), so only a row gap over REPLAY_OUTAGE_S (more than one missing row at
+        // that cadence) is taken as a frame outage: its excess over the 60 s cap is unobserved; over
+        // LOG_GAP_S (stepped with 0) the whole gap is. The legacy fields are untouched (baseline mode: none of this).
+        if (sc && dt > REPLAY_OUTAGE_S) live = sc.noteUnobservedTime(live, dt > LOG_GAP_S ? dt : dt - 60);
       }
       prev = r;
     }
@@ -684,17 +727,19 @@ export function replayChargeHourly(fx: Fixture, mode: 'connected' | 'disconnecte
     if (state && (liveInvalid || !gate.valid)) {
       state = { ...state, tempValid: false, tempInvalidSinceS: capSince.length ? Math.min(...capSince) : null };
     }
+    const reading = newest && H - newest.epoch_s <= 30 * 86400
+      ? { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c, ...(tv ? { tempValid: gate.valid } : {}) }
+      : null;
+    // B3.2's inputs (main's chargeFigure ignores them), exactly as index.tsx passes summary.chargeInputs:
+    // the battery, the calibration in force, the engine stop for this reading, and the board's count.
+    const ci = sc ? chargeInputsAt(view, sc, reading ? reading.epochS : null, cal.shuntMicroOhm ?? null) : null;
     const figure = chargeFigure({
       socState: state,
-      reading: newest && H - newest.epoch_s <= 30 * 86400
-        ? { epochS: newest.epoch_s, volts: newest.volts, amps: Number.isFinite(newest.amps) ? newest.amps : null, tempC: newest.temp_c, ...(tv ? { tempValid: gate.valid } : {}) }
-        : null,
+      reading,
       lastRest: lastRestAt(view, settled, anns, device),
       chemistry: chem,
       nowS: H,
-      // B3.2's inputs (main's chargeFigure ignores them): the battery, the calibration in force, and when the
-      // engine last stopped (the log's newest row at 13.2 V or above, as index.tsx / fleetCharge would read it).
-      ...(sc ? { battery: b, cal, stopS: lastEngineRowAt(view) } : {}),
+      ...(sc && ci ? { battery: b, cal, stopS: ci.stopS, board: ci.board } : {}),
     });
     out.push({
       t: H, figure,

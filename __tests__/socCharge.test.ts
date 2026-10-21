@@ -7,16 +7,17 @@
  * semantics for the alert path (D51, pinned by the guard ratchet's alerts.socProducerVectors); the count
  * is what a screen shows. Tests below that touch the top-level fields say so.
  */
-import { Chemistry, TFlag } from '../src/device/contract';
+import { Chemistry, RawFlag, TFlag } from '../src/device/contract';
 import { ocvFromSoc, socFromOcv } from '../src/domain/chemistry';
 import {
   MAX_OCV_SEED_AGE_S, SEED_MIN_RESTED_S, SOC_ANCHOR_REST_S, capacityFor, chargeFigure, emptyPhoneCount, freshenLoadedSocState,
-  freshestCount, initialSocState, seedSocFromLiveEstimator, seedSocFromOcv, seedTier, shouldRecordLiveOcv, stepSoc,
+  freshestCount, initialSocState, noteUnobservedTime, seedSocFromLiveEstimator, seedSocFromOcv, seedTier, shouldRecordLiveOcv, stepSoc,
   type PhoneCount, type SocState, type SocStepInput,
 } from '../src/domain/socEstimation';
 import {
-  BOARD_CAPACITY_TOLERANCE_AH, anchorBand, boardCountQualified, countWindowFromLog, gapShowsActivity, phoneCountIntervals,
-  phoneCountQualified, type BoardCountInput,
+  BOARD_CAPACITY_TOLERANCE_AH, BOARD_SOC_READ_SLACK_S, anchorBand, boardCountFromEstimator, boardCountQualified, calForWindow,
+  chargeCalFromSnapshots, countWindowFromLog, engineStopFromLog, gapShowsActivity, phoneCountIntervals, phoneCountQualified,
+  stopForReading, withLiveBoardSoc, type BoardCountInput,
 } from '../src/domain/socCharge';
 import { combine, TIER_CONFIDENCE } from '../src/domain/qualifier';
 import { UNOBSERVED_GAP_DRAW_A } from '../src/domain/provenance';
@@ -309,9 +310,14 @@ describe('the board\'s count (firmware 0.34.0+)', () => {
     expect(b.constituents.find((t) => t.id === 'settling-to-12h')!.lo).toBeCloseTo(0.313, 9);
   });
 
-  test('a value older than 6 h is labelled "last count, N h ago"', () => {
-    const f = chargeFigure({ socState: null, reading: null, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, board: board({ atS: NOW - 8 * 3600 }) });
-    if (f.kind === 'measured') expect(f.label).toBe('last count, 8 h ago');
+  test('a value older than 6 h is labelled "last count, N h ago" (its window covering [atS - ageMax, atS])', () => {
+    const atS = NOW - 8 * 3600;
+    const w = countWindowFromLog(
+      Array.from({ length: 18 }, (_, i) => ({ epoch_s: atS - 3 * 3600 + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25 })), atS - 3 * 3600, atS);
+    const f = chargeFigure({ socState: null, reading: null, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, board: board({ atS, window: w }) });
+    expect(f.kind).toBe('measured');
+    expect(f.source).toBe('board');
+    expect(f.label).toBe('last count, 8 h ago');
   });
 
   test('no log window, a hole in it, or a refused row: withheld or faulted', () => {
@@ -322,6 +328,170 @@ describe('the board\'s count (firmware 0.34.0+)', () => {
     const railed = countWindowFromLog([{ epoch_s: NOW - 600, volts: 11.4, amps: 1200, temp_c: 25 }], NOW - 610, NOW);
     expect(railed.faultInWindow).toBe(true);
   });
+
+  test('a stale read: the window starts at atS - ageMax (never now - ageMax), so a log starting later is uncovered and faulted', () => {
+    // RawState read 8 h ago with its anchor at most 3 h old then: the anchor can be 11 h old. A log from
+    // 9 h ago leaves 2 h before it uncovered. Measured from "now" (the bug), that 2 h was not even seen.
+    const atS = NOW - 8 * 3600;
+    const w = countWindowFromLog(
+      Array.from({ length: 6 }, (_, i) => ({ epoch_s: NOW - 9 * 3600 + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25 })), NOW - 9 * 3600, atS);
+    const r = boardCountQualified(board({ atS, window: w }), ctx);
+    expect(r.q.tier).toBe('withheld');
+    expect(r.q.caps).toContain('fault-in-window');
+  });
+
+  test('a window that ends before the read: the uncovered tail is faulted too', () => {
+    const w = countWindowFromLog(
+      Array.from({ length: 12 }, (_, i) => ({ epoch_s: NOW - 3 * 3600 + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25 })), NOW - 3 * 3600, NOW - 3600);
+    const r = boardCountQualified(board({ atS: NOW, window: w }), ctx);
+    expect(r.q.tier).toBe('withheld');
+    expect(r.q.caps).toContain('fault-in-window');
+  });
+
+  test('OCV_UNANCHORED: the reading in lastOcv* did not anchor the count, so it cannot be banded - refused', () => {
+    const r = boardCountQualified(board({ ocvUnanchored: true }), ctx);
+    expect(r.q.tier).toBe('withheld');
+    expect(r.refused).toMatch(/did not anchor/);
+    expect(boardCountQualified(board({ ocvUnanchored: null }), ctx).refused).toBeNull();
+  });
+
+  test('a count read apart from its anchor report (more than BOARD_SOC_READ_SLACK_S) is refused: a re-anchor may lie between them', () => {
+    expect(boardCountQualified(board({ socAtS: NOW - 60 - BOARD_SOC_READ_SLACK_S - 1 }), ctx).refused).toMatch(/not read together/);
+    expect(boardCountQualified(board({ socAtS: NOW - 60 - BOARD_SOC_READ_SLACK_S }), ctx).refused).toBeNull();
+  });
+
+  test('the anchor\'s voltage calibration is the one in force at the anchor, not today\'s Config (unknown: not calibrated)', () => {
+    const width = (q: { lo: number | null; hi: number | null }) => (q.hi as number) - (q.lo as number);
+    const calNow = { ...CAL, voltsCalibrated: true };
+    const unknown = boardCountQualified(board(), { ...ctx, cal: calNow }).q;
+    const uncal = boardCountQualified(board({ anchorVoltsCalibrated: false }), { ...ctx, cal: calNow }).q;
+    const atAnchor = boardCountQualified(board({ anchorVoltsCalibrated: true }), { ...ctx, cal: calNow }).q;
+    expect(width(unknown)).toBeCloseTo(width(uncal), 9);
+    expect(width(atAnchor)).toBeLessThan(width(unknown));
+  });
+
+  test('withLiveBoardSoc: the live count replaces the logged one only when read within the slack of the RawState', () => {
+    const b = board({ atS: NOW - 60 });
+    expect(withLiveBoardSoc(b, 0.7, NOW)).toMatchObject({ soc: 0.7, socAtS: NOW });
+    expect(withLiveBoardSoc(b, 0.7, NOW - 60 + BOARD_SOC_READ_SLACK_S + 1)).toBe(b);
+    expect(withLiveBoardSoc(null, 0.7, NOW)).toBeNull();
+  });
+});
+
+describe('the inputs the app builds for chargeFigure (fleetCharge chargeInputsFor, the screens, the replay)', () => {
+  const rows = (from: number, to: number, step = 600, volts = 12.6) =>
+    Array.from({ length: Math.floor((to - from) / step) + 1 }, (_, i) => ({ epoch_s: from + step * i, volts }));
+
+  test('engineStopFromLog: the newest 13.2 V row', () => {
+    const log = [...rows(NOW - 20 * 3600, NOW - 6 * 3600), { epoch_s: NOW - 5 * 3600, volts: 13.9 }, ...rows(NOW - 5 * 3600 + 600, NOW)]
+      .sort((x, y) => x.epoch_s - y.epoch_s);
+    expect(engineStopFromLog(log, NOW)).toEqual({ stopS: NOW - 5 * 3600, asOfS: NOW });
+  });
+
+  test('engineStopFromLog: with no engine row, the latest the log allows - its first row, the far end of a hole, a crank, an open park', () => {
+    const log = rows(NOW - 20 * 3600, NOW);
+    expect(engineStopFromLog(log, NOW).stopS).toBe(NOW - 20 * 3600);
+    const holed = [...rows(NOW - 20 * 3600, NOW - 10 * 3600), ...rows(NOW - 8 * 3600, NOW)];
+    expect(engineStopFromLog(holed, NOW).stopS).toBe(NOW - 8 * 3600);
+    expect(engineStopFromLog(log, NOW, { crankEpochs: [NOW - 3 * 3600, null] }).stopS).toBe(NOW - 3 * 3600);
+    expect(engineStopFromLog(log, NOW, { parkStartS: NOW - 2 * 3600 }).stopS).toBe(NOW - 2 * 3600);
+    expect(engineStopFromLog([], NOW)).toEqual({ stopS: null, asOfS: null });
+  });
+
+  test('stopForReading: a reading past the log\'s end by more than LOG_GAP_S has no known stop (65-minute bound), unless live frames cover it', () => {
+    const stop = { stopS: NOW - 20 * 3600, asOfS: NOW - 3600 };
+    expect(stopForReading(stop, NOW - 3600)).toBe(NOW - 20 * 3600);
+    expect(stopForReading(stop, NOW)).toBeNull();
+    // Frames since before the log's end: covered, and a drive the frames saw is the stop.
+    expect(stopForReading(stop, NOW, { sinceS: NOW - 2 * 3600, lastEngineS: NOW - 1800 })).toBe(NOW - 1800);
+    expect(stopForReading(stop, NOW, { sinceS: NOW - 2 * 3600, lastEngineS: null })).toBe(NOW - 20 * 3600);
+    // Frames that began after a stretch nobody covered: unknown.
+    expect(stopForReading(stop, NOW, { sinceS: NOW - 600, lastEngineS: null })).toBeNull();
+    expect(stopForReading(null, NOW)).toBeNull();
+  });
+
+  test('a voltage-tier figure quotes the stop it is given; with none it says so and takes the 65-minute bound', () => {
+    const reading = { epochS: NOW, volts: 12.62, amps: -0.05, tempC: 25, tempValid: true };
+    const known = chargeFigure({ socState: null, reading, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, stopS: NOW - 14 * 3600 });
+    expect(known.label).toMatch(/reads high · 14h after engine off/);
+    const unknown = chargeFigure({ socState: null, reading, lastRest: null, chemistry: FL, nowS: NOW, battery: BAT, cal: CAL, stopS: null });
+    expect(unknown.label).toMatch(/engine-off time unknown \(taken as 65 min\)/);
+    expect(unknown.pct).toBeNull();
+  });
+
+  test('boardCountFromEstimator: byte 1 and byte 2 decoded with the firmware, the count read with the RawState, the window from the log', () => {
+    const log = Array.from({ length: 30 }, (_, i) => ({ epoch_s: NOW - 4 * 3600 + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25, soc: 0.8 }));
+    // 0x0F: anchored, rested12h, at most 3 h.
+    const b = boardCountFromEstimator({ row: { read_at: NOW - 30, anchor_byte: 0x0f, flags: 0x01, firmware: '0.34.0', capacity_ah: 50, last_ocv_volts: 12.6, last_ocv_temp_c: 25, last_ocv_epoch: NOW - 3 * 3600 }, rows: log })!;
+    expect(b).toMatchObject({ anchored: true, anchorKind: 'rested12h', anchorAgeMaxS: 3 * 3600, soc: 0.8, atS: NOW - 30, capacityAh: 50, lastOcvTempStuck: false, anchorVoltsCalibrated: false });
+    expect(b.window!.fromS).toBe(NOW - 30 - 3 * 3600);
+    expect(b.window!.toS).toBe(NOW - 30);
+    // TEMP_STUCK on the read, or the caller's verdict on the anchor's temperature: stuck.
+    expect(boardCountFromEstimator({ row: { read_at: NOW, anchor_byte: 0x0f, flags: 0x01 | RawFlag.TEMP_STUCK, firmware: '0.34.0' }, rows: log })!.lastOcvTempStuck).toBe(true);
+    expect(boardCountFromEstimator({ row: { read_at: NOW, anchor_byte: 0x0f, flags: 0x01, firmware: '0.34.0', last_ocv_epoch: NOW - 3600 }, rows: log, anchorTempInvalid: () => true })!.lastOcvTempStuck).toBe(true);
+    // OCV_UNANCHORED decoded as reported by 0.34.0.
+    expect(boardCountFromEstimator({ row: { read_at: NOW, anchor_byte: 0x0f, flags: 0x01 | RawFlag.OCV_UNANCHORED, firmware: '0.34.0' }, rows: log })!.ocvUnanchored).toBe(true);
+    // No log row within the slack: no count.
+    expect(boardCountFromEstimator({ row: { read_at: NOW + 3600, anchor_byte: 0x0f, flags: 0x01, firmware: '0.34.0' }, rows: log })!.soc).toBeNull();
+    // No anchor byte stored: nothing to build.
+    expect(boardCountFromEstimator({ row: { read_at: NOW, anchor_byte: null }, rows: log })).toBeNull();
+  });
+
+  test('chargeCalFromSnapshots: the newest zero, and the latest it can have taken effect', () => {
+    const snaps = [
+      { read_at: NOW - 30 * 86400, zeroed: 0, shunt_micro_ohm: 100 },
+      { read_at: NOW - 20 * 86400, zeroed: 1, zero_temp_c: 18 },
+      { read_at: NOW - 10 * 86400, zeroed: 1, zero_temp_c: 22 },     // a re-zero at another temperature
+      { read_at: NOW - 86400, zeroed: 1, zero_temp_c: 22, volts_calibrated: 1 },
+    ];
+    expect(chargeCalFromSnapshots(snaps, 'd')).toEqual({
+      deviceId: 'd', shuntMicroOhm: 100, zeroed: true, zeroTempC: 22, voltsCalibrated: true, zeroedAtS: NOW - 10 * 86400,
+    });
+    expect(chargeCalFromSnapshots([{ read_at: NOW, zeroed: false }], 'd')).toMatchObject({ zeroed: false, zeroedAtS: null });
+  });
+
+  test('calForWindow: a zero made after the window began does not zero the window (it is banded unzeroed)', () => {
+    const cal = { deviceId: 'd', zeroed: true, zeroTempC: 25, zeroedAtS: NOW - 3600 };
+    expect(calForWindow(cal, NOW - 7200).zeroed).toBe(false);
+    expect(calForWindow(cal, NOW - 1800).zeroed).toBe(true);
+    expect(calForWindow(cal, null).zeroed).toBe(false);
+    expect(calForWindow({ ...cal, zeroedAtS: null }, NOW).zeroed).toBe(false);
+    // A caller that does not say when (the synthetic generator) keeps its zero.
+    expect(calForWindow({ deviceId: 'd', zeroed: true, zeroTempC: 25 }, NOW - 7200).zeroed).toBe(true);
+    // The phone count anchored before the zero: its band is the unzeroed one.
+    const s = run(seedSocFromOcv(row12h(), FL, NOW)!, 60, { amps: -0.5 });
+    const w = (c: typeof cal | typeof CAL) => {
+      const q = phoneCountQualified(s, { battery: BAT, cal: c, chem: FL });
+      return (q.hi as number) - (q.lo as number);
+    };
+    expect(w({ ...cal, deviceId: CAL.deviceId, zeroedAtS: NOW + 1800 })).toBeCloseTo(w(CAL), 9);
+    // Control: zeroed before the anchor, the zero applies (a narrower band than unzeroed).
+    expect(w({ ...cal, deviceId: CAL.deviceId, zeroedAtS: NOW - 86400 })).toBeLessThan(w(CAL));
+  });
+});
+
+describe('time the phone did not see', () => {
+  test('noteUnobservedTime: the quiet clock restarts and the time is carried as an unobserved gap; legacy fields untouched', () => {
+    const s = run(seedSocFromOcv(row12h(), FL, NOW)!, 30);
+    const u = noteUnobservedTime(s, 600);
+    expect(u.count!.quietS).toBe(0);
+    expect(u.count!.gapS).toBe(s.count!.gapS + 600);
+    expect(u.count!.sinceAnchorS).toBe(s.count!.sinceAnchorS + 600);
+    expect(u.restedSeconds).toBe(s.restedSeconds);
+    expect(noteUnobservedTime(s, 0)).toBe(s);
+  });
+
+  test('countSkip: the count neither counts nor clears (a fleet lookup that failed mid-refresh)', () => {
+    const s = run(seedSocFromOcv(row12h(), FL, NOW)!, 5);
+    const x = stepSoc(s, step({ counterCapacityAh: null, countSkip: true, amps: -10, nowS: NOW + 400 }));
+    expect(x.count!.anchored).toBe(true);
+    expect(x.count!.soc).toBe(s.count!.soc);
+    expect(x.count!.gapS).toBe(s.count!.gapS + 60);
+    expect(x.count!.quietS).toBe(0);
+    // Without countSkip, no rating still means no count.
+    expect(stepSoc(s, step({ counterCapacityAh: null, nowS: NOW + 400 })).count!.anchored).toBe(false);
+  });
+
 });
 
 describe('the count\'s intervals never narrow the band', () => {

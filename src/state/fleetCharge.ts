@@ -7,9 +7,13 @@
 import type { Chemistry } from '../device/contract';
 import * as DB from '../db';
 import { freshenLoadedSocState, restedOcvForDisplay, seedSocFromOcv, type SocState } from '../domain/estimation';
-import { gapShowsActivity } from '../domain/socCharge';
+import {
+  boardCountFromEstimator, chargeCalFromSnapshots, engineStopFromLog, gapShowsActivity, type ChargeInputs,
+} from '../domain/socCharge';
+import { rawStateMeaning } from '../domain/rawState';
+import { excludedAt } from '../domain/dataQuality';
 import { CHARGING_VOLTS } from '../device/contract';
-import { loadPersistedSocState } from './socPersist';
+import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
 import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
 import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
@@ -25,6 +29,8 @@ export interface VehicleCharge {
   socState: SocState | null;
   lastRest: VehicleSummary['lastRest'];
   lastSample: DB.SampleRow | null;
+  /** What chargeFigure needs beyond the state and the readings: the engine stop, the board's count, the calibration (B3.2). */
+  chargeInputs: ChargeInputs;
 }
 
 export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCharge> {
@@ -77,8 +83,11 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     return g.active || !g.covered;
   };
   if (persisted.state) {
+    // ⚠️ FROM THE OLDEST UNVERIFIED MOMENT, NOT ONLY THE LAST SAVE (C5). A connect that dropped before its
+    // first sync left its gap unchecked while later saves moved soc:saved_at forward (socPersist).
+    const from = unverifiedGapFrom(persisted);
     socState = freshenLoadedSocState(persisted.state, nowS, persisted.savedAtS,
-      { active: persisted.savedAtS != null ? gapUsed(persisted.savedAtS) : true });
+      { active: from != null ? gapUsed(from) : true });
   }
   try { tempInvalidAt = await tempInvalidAtFor(device.device_id, log); } catch { tempInvalidAt = undefined; }
   const confirm = (b: Best | null) => confirmBest(device.device_id, b);
@@ -93,6 +102,18 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     picked = await confirm(latestBest(rests)?.best ?? null);
     settledPick = await confirm(latestSettledBest(rests)?.best ?? null);
   } catch { /* the stored pick below still answers */ }
+  // ⚠️ A REFUSED PERSISTED COUNT DOES NOT HIDE A VALID 12-HOUR SEED (the connect path's freshestCount):
+  // the legacy fields stay as loaded (D51); only the count is taken from the seed.
+  const seedFromPick = () => (picked && picked.kind === 'direct' && picked.restedS != null
+    ? seedSocFromOcv(
+        { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
+        chem, nowS, { gapActive: gapUsed(picked.atS) },
+      )
+    : null);
+  if (socState && !socState.count?.anchored) {
+    const seeded = seedFromPick();
+    if (seeded?.count?.anchored) socState = { ...socState, count: seeded.count };
+  }
   if (!socState) {
     // ⚠️ THE ONE GUARDED SEED, SHARED WITH connectTo (W1-071). Stale
     // anchors are refused rather than aged into a confident guess, and
@@ -114,12 +135,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // SINCE IT SHOWS THE BATTERY UNUSED (plan B3.2, C5): seedSocFromOcv's count
     // checks the 12 h; gapActive is this log's verdict on the time since. The
     // legacy fields seed as before (D51).
-    socState = picked && picked.kind === 'direct' && picked.restedS != null
-      ? seedSocFromOcv(
-          { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
-          chem, nowS, { gapActive: gapUsed(picked.atS) },
-        )
-      : null;
+    socState = seedFromPick();
   }
   {
     // ⚠️ NEVER A READING STILL SETTLING (R2). chargeFigure shows this
@@ -142,7 +158,69 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
-  return { socState, lastRest, lastSample };
+  const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt);
+  return { socState, lastRest, lastSample, chargeInputs };
+}
+
+/**
+ * ⚠️ THE CHARGE FIGURE'S OTHER INPUTS, FROM THE SAME LOG (B3.2 review). chargeFigure's voltage tier needs
+ * when the engine stopped, its board tier needs the board's count and the log since its anchor, and both
+ * counts need the board's calibration. None of them was passed, so every voltage figure took the
+ * 65-minute bound and the board's count never reached a screen. Each piece fails closed: an unreadable
+ * table leaves that input absent (the 65-minute bound, no board tier, an unzeroed calibration).
+ */
+async function chargeInputsFor(
+  device: DB.DeviceRow, log: DB.SampleRow[], crankEpochs: (number | null)[], lastSample: DB.SampleRow | null, nowS: number,
+  tempInvalidAt: ((epochS: number, tempC: number | null) => boolean) | undefined,
+): Promise<ChargeInputs> {
+  const id = device.device_id;
+  let est: DB.EstimatorStateRow | null = null;
+  try { est = await DB.latestEstimatorState(id); } catch { est = null; }
+  let cal: ChargeInputs['cal'] = null;
+  try {
+    const latest = await DB.latestDeviceCalibration(id);
+    if (latest) {
+      const run = await DB.deviceCalibrationForSync(id, 0, 5000);
+      // Truncated (the newest snapshot not among them): only the newest is known, so the zero is taken
+      // as made at that read - the latest it can have been.
+      const snaps = run.length && run[run.length - 1].read_at === latest.read_at ? run : [latest];
+      cal = chargeCalFromSnapshots(snaps, id);
+    } else {
+      cal = { deviceId: id, zeroed: device.zeroed === 1, zeroedAtS: device.zeroed === 1 ? nowS : null };
+    }
+  } catch {
+    cal = { deviceId: id };
+  }
+  // RawState park_seconds of an OPEN park: the board's own stop, one more candidate (the latest wins).
+  const parkStartS = est && est.park_open === 1 && Number.isFinite(est.park_seconds) && est.park_seconds != null
+    ? est.read_at - est.park_seconds : null;
+  const atS = lastSample?.epoch_s ?? nowS;
+  const stop = engineStopFromLog(log, atS, { crankEpochs, parkStartS });
+  let board: ChargeInputs['board'] = null;
+  const fw = est?.firmware ?? device.firmware ?? null;
+  if (est && est.anchor_byte != null && rawStateMeaning(fw).anchorByte) {
+    try {
+      const probe = boardCountFromEstimator({ row: est, firmware: fw, rows: [] });
+      const ageMax = probe?.anchorAgeMaxS;
+      const rows = ageMax != null && Number.isFinite(ageMax)
+        ? await DB.listSamples(id, est.read_at - ageMax - 60, est.read_at + 600)
+        : log;
+      const anns = await DB.listAnnotations(id);
+      let invalidAt = tempInvalidAt;
+      try { invalidAt = await tempInvalidAtFor(id, rows); } catch { /* the 26 h verdict stands */ }
+      board = boardCountFromEstimator({
+        row: est, firmware: fw,
+        rows: rows.map((r) => ({
+          ...r,
+          tempValid: !(invalidAt?.(r.epoch_s, r.temp_c) ?? false),
+          excluded: excludedAt(anns, id, r.epoch_s, 'charge'),
+        })),
+        shuntMicroOhm: cal?.shuntMicroOhm ?? null,
+        anchorTempInvalid: invalidAt,
+      });
+    } catch { board = null; }
+  }
+  return { stop, board, cal };
 }
 
 /** rested_s of the stored row restedOcvForDisplay picked (the row at that epoch), or null. */

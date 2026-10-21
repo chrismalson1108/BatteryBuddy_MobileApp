@@ -292,3 +292,30 @@ describe('R3: a morning crank counts through the settled reading the log holds j
     expect(c.tempFrozen).toBe(true);
   });
 });
+
+test('B3.2 review: a persisted count the gap refuses does not hide a valid 12-hour seed (as the connect path\'s freshestCount)', async () => {
+  const nowS = Math.floor(Date.now() / 1000);
+  const vid = await h.DB.createVehicle({ name: 'Car' });
+  await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+  await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', firmware: '0.30.1' });
+  // A drive ending 14 h ago, then 14 h parked with a working sensor.
+  const t0 = nowS - 14 * 3600 - 600;
+  const rows: any[] = [];
+  for (let s = 0; s < 600; s += 30) rows.push({ epochS: t0 + s, volts: 14.1, amps: 15, tempC: 30, soc: null });
+  for (let s = 600; s <= 14 * 3600 + 600; s += 60) {
+    rows.push({ epochS: t0 + s, volts: +(12.60 + 0.06 * Math.exp(-(s - 600) / 1200)).toFixed(3), amps: -0.05,
+      tempC: 25 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+  }
+  await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
+  // A count persisted 13 h ago: past MAX_OCV_SEED_AGE_S, so freshenLoadedSocState refuses it.
+  const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+  const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+  const old = est.seedSocFromOcv({ epoch_s: nowS - 13 * 3600 - 60, volts: 12.7, temp_c: 25, rested_s: 12 * 3600 }, 0 as never, nowS - 13 * 3600)!;
+  expect(old.count!.anchored).toBe(true);
+  await persist.persistSocState(FAKE_DEVICE_ID, old, nowS - 13 * 3600);
+  await h.useApp.getState().refreshFleet();
+  const s = h.useApp.getState().fleet[0].socState!;
+  expect(s.count!.anchored).toBe(true);
+  expect(s.count!.anchorKind).toBe('seed12h');
+  expect(s.count!.anchorEpochS).toBeGreaterThan(nowS - 3600);
+});

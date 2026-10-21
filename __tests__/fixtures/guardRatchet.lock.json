@@ -4145,6 +4145,24 @@
    "looserIs": "higher",
    "why": "B3.2: a board count older than this is captioned 'last count, N h ago'. Higher shows an old count as if current.",
    "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.boardSocReadSlackS",
+   "module": "src/domain/socCharge",
+   "export": "BOARD_SOC_READ_SLACK_S",
+   "value": 300,
+   "looserIs": "higher",
+   "why": "B3.2 review: the board's count and its RawState anchor report must be read within this many seconds of each other, or the count may rest on a different anchor than the one its band is built from. Higher lets a count past a re-anchor be banded on the old anchor.",
+   "addedBy": "B3.2"
+  },
+  {
+   "id": "soc.liveFrameGapS",
+   "module": "src/state/liveEngine",
+   "export": "LIVE_FRAME_GAP_S",
+   "value": 60,
+   "looserIs": "higher",
+   "why": "B3.2 review: frames further apart than this break the live engine watch, so a drive in the gap cannot be missed when the voltage tier quotes the hours since the engine stopped. Higher lets an unwatched stretch count as watched.",
+   "addedBy": "B3.2"
   }
  ]
 }

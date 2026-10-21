@@ -184,13 +184,47 @@ describe('vehicle/[id]', () => {
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
-    // RE-PINNED (plan B3.2, SOC-8): the voltage tier carries its settling bound. This screen passes no
-    // engine-off time yet (B4.1 wires RawState.parkSeconds / the log), so the reading is taken as 65 min after
-    // the stop - a 313 mV bound - and the percentage is withheld, with the tier's label and the reason. Before
-    // B3.2 this asserted a bare "≈N%" from a voltage that reads high for hours after a drive.
+    // RE-PINNED (plan B3.2, SOC-8): the voltage tier carries its settling bound. This fixture's summary has
+    // no chargeInputs (fleetCharge chargeInputsFor builds them from the log), which is the unknown-stop case:
+    // the reading is taken as 65 min after the stop - a 313 mV bound - and the percentage is withheld, with
+    // the tier's label and the reason. Before B3.2 this asserted a bare "≈N%" from a voltage that reads high
+    // for hours after a drive. The known-stop case is the next test.
     expect(text).toContain('estimate, reads high');
+    expect(text).toContain('engine-off time unknown');
     expect(text).toContain('Estimated from 12.61 V while parked');
     expect(text).toContain('Not shown: the range is wider than the Rough bar');
+  });
+
+  it('B3.2 review: the methods panel\'s phone row is the SOC-7 count, never the legacy fields (alerts only, D51)', async () => {
+    // The fixture's live state is legacy-anchored at 78 % with no count: the row has no phone value.
+    setParams({ id: FIX.vehicleId });
+    let V = Screen();
+    let { text } = await render(<V />);
+    expect(text).toContain('Coulomb counting');
+    expect(text).not.toContain('Coulomb counting (phone)');
+    // With an anchored count the row is the count.
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), count: { ...est.emptyPhoneCount(), anchored: true, soc: 0.66, anchorKind: 'seed12h' } } as any,
+    });
+    V = Screen();
+    ({ text } = await render(<V />));
+    expect(text).toContain('Coulomb counting (phone)');
+  });
+
+  it('B3.2 review: the summary\'s engine stop reaches the gauge - a parked reading 14 h after the stop is quoted with its hours', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097, tempC: 21 } as any,
+      fleet: [{ ...base, chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null } }],
+    });
+    setParams({ id: FIX.vehicleId });
+    const V = Screen();
+    const { text } = await render(<V />);
+    expect(text).toContain('reads high · 14h after engine off');
+    expect(text).not.toContain('engine-off time unknown');
   });
 
   it('control: the same 97 mA after two hours of rest IS flagged once the channel is zeroed', async () => {

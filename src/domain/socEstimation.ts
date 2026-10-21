@@ -92,7 +92,11 @@ export interface SocState {
  * (pinned by the guard ratchet's alerts.socProducerVectors) says no alert may
  * become rarer - so they are not changed until B4.4 moves the alert gate.
  *
- * PhoneCount is the plan's SOC-7 count, and it is the only one a screen shows:
+ * PhoneCount is the plan's SOC-7 count. The charge gauge (chargeFigure) and the
+ * vehicle screen's methods panel show it and never the top-level fields.
+ * ⚠️ NOT YET THE DIAGNOSTICS SCREEN: its "App SoC", "SoC confidence" and rest
+ * timer still print the legacy fields; that screen is B4.3's (its spec: "App
+ * SoC shows '—' unless anchored"), handed over in the B3.2 notes.
  *  - it pulls toward the OCV ONLY as a hard re-anchor, after SOC_ANCHOR_REST_S
  *    (12 h) of PHONE-OBSERVED quiet at a measured temperature; before that it
  *    only integrates (the 30-minute pull read +6.5 points high at 4 h);
@@ -348,6 +352,21 @@ export function freshenLoadedSocState(
 }
 
 /**
+ * ⚠️ TIME THE PHONE DID NOT SEE, WHILE STILL CONNECTED, IS UNOBSERVED TIME (B3.2 review). A frame gap
+ * longer than the store's 60 s step cap, a frame skipped for a missing voltage or current, or a frame whose
+ * battery could not be looked up neither steps the count nor watches the battery. That time resets the
+ * phone-observed quiet clock (SOC-7: 12 h of quiet THIS PHONE WATCHED) and is carried as an unobserved gap
+ * in the count's band (C5: the offset at an unmeasured temperature plus the worst-case parked draw), as a
+ * disconnect is. The legacy fields are untouched (D51).
+ */
+export function noteUnobservedTime(s: SocState, gapS: number): SocState {
+  const c = s.count;
+  if (!c || !(gapS > 0) || !Number.isFinite(gapS)) return s;
+  if (!c.anchored) return { ...s, count: { ...c, quietS: 0 } };
+  return { ...s, count: { ...c, quietS: 0, gapS: c.gapS + gapS, sinceAnchorS: c.sinceAnchorS + gapS } };
+}
+
+/**
  * Of several candidate counts, the freshest anchored one (newest anchor), or
  * an empty count. pickSocSeed chooses the legacy state; the count rides with
  * the freshest anchored count among the candidates, so a refused persisted
@@ -565,6 +584,12 @@ export interface SocStepInput {
   shuntMicroOhm?: number | null;
   /** Was the board's voltage gain calibrated? Stamped on a re-anchor (anchorVoltsCalibrated). */
   voltsCalibrated?: boolean;
+  /**
+   * The caller could not tell the battery's rating for this frame (the fleet list was being rebuilt).
+   * true: the count neither counts nor clears; the frame's time is unobserved (noteUnobservedTime), so a
+   * transient lookup failure never throws away a 12-hour anchor. The legacy fields step as before.
+   */
+  countSkip?: boolean;
 }
 
 /**
@@ -667,6 +692,9 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
 function stepPhoneCount(c0: PhoneCount | undefined, x: SocStepInput, quiet: boolean, tempValid: boolean, hold: boolean): PhoneCount {
   const dt = Number.isFinite(x.dtSeconds) && x.dtSeconds > 0 ? x.dtSeconds : 0;
   const prev = c0 ?? emptyPhoneCount();
+  if (x.countSkip === true) {
+    return prev.anchored ? { ...prev, quietS: 0, gapS: prev.gapS + dt, sinceAnchorS: prev.sinceAnchorS + dt } : { ...prev, quietS: 0 };
+  }
   const quietS = quiet ? prev.quietS + dt : 0;
   const cap = x.counterCapacityAh === undefined ? x.capacityAh : x.counterCapacityAh;
   if (cap == null || !Number.isFinite(cap) || !(cap > 0)) return { ...emptyPhoneCount(), quietS };
@@ -812,7 +840,7 @@ export interface ChargeFigureArgs {
   /** The battery's ratings: the count's capacity (capacityFor) and the validated-box check. Absent: no rating. */
   battery?: { rated_ah?: number | null; rated_cca?: number | null } | null;
   /** The board's calibration state (DeviceConfig fields and the device id). Absent: unzeroed, unverified, uncalibrated. */
-  cal?: (import('./bands').OffsetCal & { voltsCalibrated?: boolean | null; selfCurrentSet?: boolean | null }) | null;
+  cal?: import('./socCharge').ChargeCal | null;
   /** The board's own count (RawState and the log since its anchor), firmware 0.34.0+ only. */
   board?: import('./socCharge').BoardCountInput | null;
   /** When the engine last stopped, epoch s (RawState.parkSeconds when live, else the log's last row at 13.2 V or above). */

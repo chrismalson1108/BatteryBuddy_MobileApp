@@ -26,10 +26,11 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { PHONE_LIVE_SOC_METHOD, baselineFromCranks, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
-import { gapShowsActivity } from '../domain/socCharge';
+import { PHONE_LIVE_SOC_METHOD, baselineFromCranks, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
+import { noteLiveEngine, resetLiveEngine } from './liveEngine';
 import { excludedAt } from '../domain/dataQuality';
-import { loadPersistedSocState, persistSocState } from './socPersist';
+import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSocState, unverifiedGapFrom } from './socPersist';
 import { vehicleHealth } from './fleetHealth';
 import { vehicleCharge } from './fleetCharge';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
@@ -80,6 +81,12 @@ export interface VehicleSummary {
   crankAnchors?: RestedAnchor[];
   /** When this board's last sync succeeded and last failed (domain/syncHealth.ts). */
   syncHealth?: SyncHealth | null;
+  /**
+   * chargeFigure's other inputs (B3.2, fleetCharge.ts chargeInputsFor): when the engine stopped (as the
+   * log shows it; socCharge.stopForReading turns it into stopS for a reading), the board's count, the
+   * board's calibration. Absent: the 65-minute bound, no board tier, an unzeroed calibration.
+   */
+  chargeInputs?: ChargeInputs | null;
   openAlerts: number;
   worstSeverity: 'info' | 'warn' | 'critical' | null;
 }
@@ -363,6 +370,7 @@ async function refreshChargeGate(deviceId: string): Promise<void> {
  */
 const liveCal = new Map<string, { shuntMicroOhm: number | null; voltsCalibrated: boolean }>();
 
+
 /**
  * ⚠️ A CONNECT COUNT IS RE-JUDGED ON THE LOG OF ITS GAP (B3.2, C5). The count
  * a phone installs at connect - a persisted one, or a 12-hour seed - rests on
@@ -385,13 +393,17 @@ async function recheckCountGap(deviceId: string, get: () => AppState, set: (p: P
     const g = gapShowsActivity(rows, cranks, r.fromS, r.toS);
     used = g.active || !g.covered;
   } catch { used = true; }
-  if (!used || get().activeDeviceId !== deviceId) return;
+  if (get().activeDeviceId !== deviceId) return;
   const cur = get().liveSoc;
   const c = cur?.count;
-  if (!cur || !c?.anchored || c.anchorEpochS !== r.anchorEpochS || c.anchorKind !== r.anchorKind) return;
-  const dropped: SocState = { ...cur, count: { ...c, anchored: false, soc: 0 } };
-  set({ liveSoc: dropped });
-  await persistSocState(deviceId, dropped);
+  const same = !!cur && !!c?.anchored && c.anchorEpochS === r.anchorEpochS && c.anchorKind === r.anchorKind;
+  if (used && same && cur && c) {
+    const dropped: SocState = { ...cur, count: { ...c, anchored: false, soc: 0 } };
+    set({ liveSoc: dropped });
+    await persistSocState(deviceId, dropped);
+  }
+  // Checked (clear, refused, or the count it belonged to is gone): the persisted mark has done its job.
+  await clearGapUnverified(deviceId);
 }
 
 /**
@@ -738,13 +750,14 @@ export const useApp = create<AppState>((set, get) => ({
       let lastRest: VehicleSummary['lastRest'] = null;
       let crankAnchors: RestedAnchor[] = [];
       let tempValid: boolean | undefined;
+      let chargeInputs: ChargeInputs | null = null;
 
       if (device) {
         // The health block, then the charge-and-seed block, in the order they
         // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
         const health = await vehicleHealth({ vehicle, battery, device });
         ({ soh, sohProvisional, crankAnchors } = health);
-        ({ socState, lastRest, lastSample } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        ({ socState, lastRest, lastSample, chargeInputs } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
         let gate: { valid: boolean; sinceS: number | null } | undefined;
         try {
           gate = await liveTempGate(device.device_id, { tempStuck: boardTempStuck.get(device.device_id) === true });
@@ -780,7 +793,7 @@ export const useApp = create<AppState>((set, get) => ({
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, syncHealth, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, syncHealth, chargeInputs, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     // Worst health first — a fleet view exists so the problem finds you.
@@ -1744,11 +1757,16 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     seedRecheck.delete(info.deviceId);
     countGapRecheck.delete(info.deviceId);
     if (count.anchored) {
-      // A persisted count's gap runs from its save; a seed's from its reading.
+      // A persisted count's gap runs from its save - or from an older gap a dropped connect never got to
+      // check (socPersist markGapUnverified); a seed's from its reading. The start is persisted until the
+      // check after this connection's first sync clears it, so a drop before that sync cannot lose it.
       const fromPersisted = persistedCapped?.count?.anchored && persistedCapped.count.anchorEpochS === count.anchorEpochS
         && persistedCapped.count.anchorKind === count.anchorKind;
-      const fromS = fromPersisted ? persistedRow.savedAtS : count.anchorEpochS;
-      if (fromS != null) countGapRecheck.set(info.deviceId, { fromS, toS: connectS, anchorEpochS: count.anchorEpochS, anchorKind: count.anchorKind });
+      const fromS = fromPersisted ? unverifiedGapFrom(persistedRow) : count.anchorEpochS;
+      if (fromS != null) {
+        countGapRecheck.set(info.deviceId, { fromS, toS: connectS, anchorEpochS: count.anchorEpochS, anchorKind: count.anchorKind });
+        await markGapUnverified(info.deviceId, fromS, count.anchorEpochS);
+      }
     }
     // The seed's reading is judged again once this connect's sync has the log
     // that ends in it (seedRecheck).
@@ -1847,16 +1865,30 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
   } catch { /* the board still works; its own estimates just stay quiet */ }
 
   let lastAt = Date.now();
+  // Time the count did not step while connected (a frame gap over the 60 s cap, a skipped frame): carried
+  // as unobserved time into the next step (noteUnobservedTime, B3.2 review).
+  let unobservedS = 0;
+  // The battery as last looked up this connection: a frame whose fleet lookup fails mid-refresh uses it,
+  // and with none yet the count skips the frame (countSkip) rather than wiping a 12-hour anchor.
+  let connBattery: DB.BatteryRow | null | undefined;
+  resetLiveEngine(info.deviceId);
   let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
   await refreshTempGate(info.deviceId);
   if (gone()) return;
   telemetryUnsub = transport.subscribeTelemetry((t) => {
     const now = Date.now();
+    const elapsedS = Math.max(0, (now - lastAt) / 1000);
     const dt = Math.min(60, (now - lastAt) / 1000);
     lastAt = now;
+    if (elapsedS > 60) unobservedS += elapsedS - 60;
+    noteLiveEngine(info.deviceId, Math.floor(now / 1000), elapsedS, t.flags, t.volts);
 
-    const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
-    const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
+    const entry = get().fleet.find((f) => f.device?.device_id === info.deviceId);
+    if (entry) connBattery = entry.battery;
+    const battery = entry ? entry.battery : connBattery;
+    // The legacy fields read the lookup exactly as before (D51): undefined on a miss, so their 60 Ah fallback.
+    const legacyBattery = entry?.battery;
+    const prev0 = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
 
     // The device's lifetime crank counter. When it moves past what we have
     // stored there is a new event to pull, and this is the only signal the
@@ -1895,6 +1927,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // only stops the OCV correction (tempValid below); volts or amps missing
     // still skip the step.
     if (t.volts == null || t.amps == null) {
+      unobservedS += dt;
       set({ telemetry: t });
       pullIfCrankCountMoved();
       followTheEngine();
@@ -1924,11 +1957,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
      * nobody chose (app-estimation hand-off, W1-078). */
     const chem = battery?.chemistry ?? Chemistry.Flooded;
     if (!isChemistry(chem)) {
+      unobservedS += dt;
       set({ telemetry: t });
       pullIfCrankCountMoved();
       followTheEngine();
       return;
     }
+    const prev = unobservedS > 0 ? noteUnobservedTime(prev0, unobservedS) : prev0;
+    unobservedS = 0;
     const next = stepSoc(prev, {
       volts: t.volts,
       amps: t.amps,
@@ -1949,10 +1985,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       // whenever Ah was blank, so the app's percent-per-amp-second differed
       // from the board's by the ratio of 60 to the real CCA/10. 60 remains
       // only when there is no rating at all.
-      capacityAh: battery?.rated_ah ?? (battery?.rated_cca ? battery.rated_cca / 10 : 60),
+      capacityAh: legacyBattery?.rated_ah ?? (legacyBattery?.rated_cca ? legacyBattery.rated_cca / 10 : 60),
       // ⚠️ THE COUNT THE SCREENS SHOW HAS NO 60 Ah (plan B3.2): with no rating
       // it does not run. The 60 above feeds only the legacy fields (D51).
       counterCapacityAh: capacityFor(battery)?.ah ?? null,
+      countSkip: battery === undefined,
       chargeExcluded: chargeExcludedNow.get(info.deviceId) === true,
       shuntMicroOhm: liveCal.get(info.deviceId)?.shuntMicroOhm ?? null,
       voltsCalibrated: liveCal.get(info.deviceId)?.voltsCalibrated === true,
