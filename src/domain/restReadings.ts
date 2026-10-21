@@ -3,13 +3,21 @@
  * car was parked, with the reading that counts picked out (build 47,
  * docs/PLAN_OCV_READINGS_2026-10-02.md).
  *
- * ⚠️ THE BOARD MEASURES ONCE AT 65 MINUTES, AND THE VOLTAGE KEEPS MOVING.
- * On every real rest recorded so far the terminal voltage sat 20-115 mV under
- * the 65-minute reading four to twelve hours later - 3 to 14 points of charge.
- * The board says nothing more until 12 hours, and Lukesmobile draws half an
- * amp every two hours on its own, which restarts the board's rest clock: on
- * that car the 12-hour reading never comes. The board's log has the rest of
- * the curve, so the later readings come from there.
+ * ⚠️ THE BOARD MEASURES AT 65 MINUTES, AND THE VOLTAGE KEEPS MOVING.
+ * The voltage sat 79-165 mV above its 12-hour value at 4 hours on every long
+ * rest of 733a. That car wakes at about +0.5, +5.0, +7.0 and +9.5 h after
+ * key-off; each wake of 0.5 A or more restarts the board's rest clock, so its
+ * 12-hour readings arrived 17-22 h after the engine stopped (6 in 21 days).
+ * The board's log has the rest of the curve, so the later readings come from
+ * there.
+ *
+ * ⚠️ AND A READING AT A TEMPERATURE NOBODY MEASURED HAS NO PERCENTAGE (plan
+ * B1.6, D6). Best.tempValid is false when its temperature is missing, when
+ * the log handed to buildRests shows it inside a frozen run (frozenTemp
+ * frozenRuns: engine or parked rule - no annotation needed, so a phone whose
+ * detectors have not run still refuses it), or when the caller's
+ * tempInvalidAt (annotations, the board's stuck flag) says so; the volts are
+ * still shown and Best.pctWithheld says why.
  *
  * ⚠️ AND THE BOARD'S READING IS RAM-ONLY. A restart, or the next rest before a
  * phone syncs, erases it. The log keeps the curve, and averaging it over the
@@ -26,10 +34,11 @@
  * Pure, so __tests__/restReadings.test.ts runs it on real rests.
  */
 import { CHARGING_VOLTS, OcvMethod } from '../device/contract';
-import { REST, SETTLED_REST_S } from './chemistry';
+import { REST, SETTLED_REST_S, isChemistry, socFromOcvChecked } from './chemistry';
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
 import { LOG_GAP_S, TRUE_REST_S } from './restClock';
 import { emaAt, ocvEma } from './ocvEma';
+import { frozenRuns, ocvTempValid } from './frozenTemp';
 import {
   OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN,
 } from './ocvFit';
@@ -258,6 +267,30 @@ export interface Best {
   restedS: number | null;
   /** True when it came from the app's rebuild or the log rather than the board or phone. */
   fromLog: boolean;
+  /**
+   * Is tempC a measurement? False when it is null / not finite, or the
+   * caller's tempInvalidAt said so (a stuck or frozen sensor, a temperature
+   * annotation). Plan B1.6.
+   */
+  tempValid: boolean;
+  /** Why no percentage may be shown for this reading (TEMP_NOT_MEASURED), or null. The volts are still shown. */
+  pctWithheld: string | null;
+}
+
+/** The reason a Best's percentage is withheld when its temperature is not a measurement (plan B1.6). */
+export const TEMP_NOT_MEASURED = 'temperature not measured';
+/** What a screen shows in place of that percentage. */
+export const PCT_NOT_COMPUTED_TEXT = `not computed (${TEMP_NOT_MEASURED})`;
+
+/**
+ * The charge a Best implies, whole percent, or null: no curve for the
+ * chemistry, or (pctWithheld) a temperature that is not a measurement. Never
+ * converted at an assumed 25 °C.
+ */
+export function bestImpliedPct(b: Pick<Best, 'volts' | 'tempC' | 'tempValid'>, chemistry: unknown): number | null {
+  if (!isChemistry(chemistry)) return null;
+  const soc = socFromOcvChecked(b.volts, chemistry, b.tempC, b.tempValid !== false);
+  return soc == null ? null : Math.round(soc * 100);
 }
 
 export interface Rest {
@@ -387,13 +420,19 @@ function restedOf(d: DirectReading): number {
 
 const hrs = (s: number) => (s >= 10 * 3600 ? `${Math.round(s / 3600)} h` : `${(s / 3600).toFixed(1)} h`);
 
+/** The validity a Best starts with: only a finite temperature can be valid. buildRests applies tempInvalidAt. */
+function validity(tempC: number | null): Pick<Best, 'tempValid' | 'pctWithheld'> {
+  const ok = tempC != null && Number.isFinite(tempC);
+  return { tempValid: ok, pctWithheld: ok ? null : TEMP_NOT_MEASURED };
+}
+
 function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boolean): Best | null {
   const settled = newest(direct.filter((d) => restedOf(d) >= SETTLED_REST_S));
   if (settled) {
     return {
       volts: settled.volts, tempC: settled.tempC, atS: settled.atS, kind: 'direct',
       restedS: restedOf(settled), fromLog: settled.kind === 'latest' || settled.kind === 'at-12h',
-      label: directLabel(settled, engineOff),
+      label: directLabel(settled, engineOff), ...validity(settled.tempC),
     };
   }
   const pred = newest(readings65.filter((r) => r.volts != null));
@@ -404,6 +443,7 @@ function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boo
       label: pred.source === 'board'
         ? (pred.verdict?.kind === 'settled' ? "The board's 65-minute reading (settled)" : "The board's 65-minute prediction")
         : 'Rebuilt from the log with the board\'s rules',
+      ...validity(pred.tempC),
     };
   }
   const early = newest(direct.filter((d) => restedOf(d) >= WINDOWS_END_S));
@@ -412,6 +452,7 @@ function bestOf(direct: DirectReading[], readings65: Reading65[], engineOff: boo
       volts: early.volts, tempC: early.tempC, atS: early.atS, kind: 'settling',
       restedS: restedOf(early), fromLog: early.kind === 'latest' || early.kind === 'at-12h',
       label: `${directLabel(early, engineOff)} - still settling`,
+      ...validity(early.tempC),
     };
   }
   return null;
@@ -439,6 +480,36 @@ export function directLabel(d: DirectReading, engineOff = true): string {
  * @param stored ocv_readings rows (DB.listOcv)
  */
 export function buildRests(a: {
+  log: RestLogRow[];
+  board: BoardOcv[];
+  stored: StoredOcv[];
+  reads?: BoardRead[];
+  /**
+   * True when the temperature logged at `epochS` is not a measurement - a
+   * live temperature annotation covers it, or the board flags its sensor
+   * stuck (plan B1.6; lib/tempHealth.ts tempInvalidAtFor builds one from the
+   * phone's annotations). Each Best's tempValid / pctWithheld follow it. A
+   * missing or non-finite temperature, or one inside a frozen run of `log`,
+   * is invalid whatever this says.
+   */
+  tempInvalidAt?: (epochS: number, tempC: number | null) => boolean;
+}): Rest[] {
+  const rests = buildRestsInner(a);
+  const bad = a.tempInvalidAt;
+  // ⚠️ THE LOG IN HAND JUDGES TOO (B1.6 review): a Best inside a frozen run
+  // of `log` is refused even when no annotation exists yet.
+  const runs = frozenRuns(a.log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
+  return rests.map((r) => {
+    if (!r.best || !r.best.tempValid) return r;
+    let invalid = !ocvTempValid({ tempC: r.best.tempC, atS: r.best.atS, runs }).valid;
+    if (!invalid && bad) {
+      try { invalid = bad(r.best.atS, r.best.tempC); } catch { invalid = true; }
+    }
+    return invalid ? { ...r, best: { ...r.best, tempValid: false, pctWithheld: TEMP_NOT_MEASURED } } : r;
+  });
+}
+
+function buildRestsInner(a: {
   log: RestLogRow[];
   board: BoardOcv[];
   stored: StoredOcv[];
@@ -898,9 +969,13 @@ export const PRE_CRANK_MAX_GAP_S = 3 * 3600;
  * PRE_CRANK_MAX_GAP_S of the crank.
  *
  * ⚠️ R3, THE HALF THE STORED ROWS CANNOT COVER (field data 2026-10-06). The
- * SOC gate's other anchors are ocv_readings rows rested 4 h+, and on a car
- * that wakes itself every two hours (Lukesmobile) neither the board's 12 h
- * reading nor the phone's own 4 h row ever happens - so its morning cranks
+ * SOC gate's other anchors are ocv_readings rows rested 4 h+. The voltage
+ * sat 79-165 mV above its 12-hour value at 4 hours on every long rest of
+ * 733a. That car wakes at about +0.5, +5.0, +7.0 and +9.5 h after key-off;
+ * each wake of 0.5 A or more restarts the board's rest clock, so its 12-hour
+ * readings arrived 17-22 h after the engine stopped (6 in 21 days) - and on
+ * many mornings neither the board's 12 h reading nor the phone's own 4 h row
+ * had happened before the key went on, so its morning cranks
  * (#21, #23, #29, #35) stayed refused on a v_rest read with the key on, 140-200
  * mV low. Each had sat 9-17 h, and its log says so: #35's rest read 12.546 V
  * at 11:27:09, 32 s before the 11:27:41 crank, against v_rest 12.407 V.
@@ -910,7 +985,8 @@ export function preCrankRestReading(rests: Rest[], crankEpochS: number): { atS: 
   if (!r || !r.ongoing || !r.best || r.best.kind !== 'direct') return null;
   const gap = crankEpochS - r.best.atS;
   if (gap < 0 || gap > PRE_CRANK_MAX_GAP_S) return null;
-  return { atS: r.best.atS, volts: r.best.volts, tempC: r.best.tempC, restedS: r.best.restedS };
+  // A temperature that is not a measurement travels as null, never as the stuck value (plan B1.6).
+  return { atS: r.best.atS, volts: r.best.volts, tempC: r.best.tempValid ? r.best.tempC : null, restedS: r.best.restedS };
 }
 
 /** "Oct 2, 6:23 AM" in the phone's own time zone. */

@@ -61,7 +61,8 @@ export default function RestDetailScreen() {
   }
 
   const chartW = width - space.lg * 4;
-  const pct = (v: number, tempC: number | null) => impliedSocPct(v, chem, tempC);
+  // A Best whose temperature was not measured has no percentage (plan B1.6).
+  const pct = (v: number, tempC: number | null, tempValid = true) => impliedSocPct(v, chem, tempC, tempValid);
   const best = rest.best;
   // The 65-minute reading the page is about: the one the check compares,
   // else the first one that lines up with the log.
@@ -124,10 +125,15 @@ export default function RestDetailScreen() {
   }
   items.sort((a, b) => a.atS - b.atS);
 
+  // Plan B1.6 (review note): both readings sit in this rest, so a rest whose
+  // reading that counts is at a temperature that was not measured (stuck,
+  // frozen, annotated) gives no points either - the delta of two conversions
+  // at one stuck value is still two conversions nobody can stand behind.
+  const restTempOk = best?.tempValid !== false;
   const checkPts = rest.check
     ? (() => {
-      const a = pct(rest.check.predicted.volts!, rest.check.predicted.tempC);
-      const b = pct(rest.check.against.volts, rest.check.against.tempC);
+      const a = pct(rest.check.predicted.volts!, rest.check.predicted.tempC, restTempOk);
+      const b = pct(rest.check.against.volts, rest.check.against.tempC, restTempOk);
       return a != null && b != null ? b - a : null;
     })()
     : null;
@@ -145,10 +151,10 @@ export default function RestDetailScreen() {
                 {/* A reading still settling is surface charge: no percentage. */}
                 <Stat
                   label="Implies"
-                  value={best.kind !== 'settling' ? pct(best.volts, best.tempC)?.toString() ?? '—' : '—'}
-                  unit={best.kind !== 'settling' && pct(best.volts, best.tempC) != null ? '%' : undefined}
+                  value={best.kind !== 'settling' ? pct(best.volts, best.tempC, best.tempValid)?.toString() ?? '—' : '—'}
+                  unit={best.kind !== 'settling' && pct(best.volts, best.tempC, best.tempValid) != null ? '%' : undefined}
                   hint={best.kind === 'settling' ? 'still settling - reads high'
-                    : pct(best.volts, best.tempC) == null ? 'chemistry unknown'
+                    : pct(best.volts, best.tempC, best.tempValid) == null ? (best.pctWithheld ?? 'chemistry unknown')
                     : best.kind === 'direct' && !settledFully(best) ? 'charge - may read high under 12 h' : 'charge'}
                 />
                 <Stat

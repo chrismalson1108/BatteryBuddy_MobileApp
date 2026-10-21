@@ -7,7 +7,8 @@
 import type { Chemistry } from '../device/contract';
 import * as DB from '../db';
 import { restedOcvForDisplay, seedSocFromOcv, type SocState } from '../domain/estimation';
-import { buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
+import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
+import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
 
 export interface VehicleChargeArgs {
@@ -53,15 +54,25 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // the hours after a drive the newest rest has not (latestSettledBest).
   let picked: Best | null = null;
   let settledPick: Best | null = null;
+  // ⚠️ A READING AT A TEMPERATURE NOBODY MEASURED SEEDS NOTHING AND QUOTES NO
+  // PERCENTAGE (plan B1.6, D6): Best.tempValid follows the annotations AND the
+  // log (confirmBest, below), and an invalid one travels on as a null
+  // temperature, which seedSocFromOcv and chargeFigure both refuse.
+  let tempInvalidAt: ((epochS: number, tempC: number | null) => boolean) | undefined;
+  let log: DB.SampleRow[] = [];
+  try { log = await DB.listSamples(device.device_id, nowS - 26 * 3600); } catch { log = []; }
+  try { tempInvalidAt = await tempInvalidAtFor(device.device_id, log); } catch { tempInvalidAt = undefined; }
+  const confirm = (b: Best | null) => confirmBest(device.device_id, b);
   try {
     const rests = buildRests({
-      log: await DB.listSamples(device.device_id, nowS - 26 * 3600),
+      log,
       board: await DB.listBoardOcv(device.device_id),
       stored: ocv,
       reads: await DB.listBoardOcvReads(device.device_id),
+      tempInvalidAt,
     });
-    picked = latestBest(rests)?.best ?? null;
-    settledPick = latestSettledBest(rests)?.best ?? null;
+    picked = await confirm(latestBest(rests)?.best ?? null);
+    settledPick = await confirm(latestSettledBest(rests)?.best ?? null);
   } catch { /* the stored pick below still answers */ }
   if (!socState) {
     // ⚠️ THE ONE GUARDED SEED, SHARED WITH connectTo (W1-071). Stale
@@ -82,7 +93,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // labelled tiers via lastRest below, rather than anchored outright.
     socState = picked && picked.kind === 'direct' && picked.restedS != null
       ? seedSocFromOcv(
-          { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempC, rested_s: picked.restedS },
+          { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
           chem, nowS,
         )
       : null;
@@ -94,11 +105,32 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     // as "100%, last rest" from surface charge. The stored rows answer
     // when the log has no settled rest at all.
     const rested = settledPick ? null : restedOcvForDisplay(ocv, nowS);
-    lastRest = settledPick ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempC }
-      : rested ? { epochS: nowS - rested.ageS, volts: rested.volts, tempC: rested.tempC } : null;
+    const restedAt = rested ? nowS - rested.ageS : 0;
+    let restedTempOk = rested != null && !(tempInvalidAt?.(restedAt, rested.tempC) ?? false);
+    if (restedTempOk && rested) {
+      try { restedTempOk = (await tempValidAt(device.device_id, restedAt, rested.tempC)).valid; } catch { restedTempOk = false; }
+    }
+    lastRest = settledPick ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null }
+      : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null } : null;
   }
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
   return { socState, lastRest, lastSample };
+}
+
+/**
+ * ⚠️ THE LOG, NOT ONLY THE ANNOTATIONS (B1.6 review). Annotations exist only
+ * after the detectors run (the end of a cloud pull), so a phone with no cloud
+ * seeded the fleet counter from a reading at a frozen temperature and the home
+ * card said "89 %, Confirmed". buildRests judges its own 26 h log; each pick
+ * that survives is re-judged here by tempValidAt, which reads the log a day
+ * either side of the reading, so a board reading older than that log is still
+ * judged on its own rest. A failed read refuses.
+ */
+async function confirmBest(deviceId: string, b: Best | null): Promise<Best | null> {
+  if (!b || !b.tempValid) return b;
+  let ok = false;
+  try { ok = (await tempValidAt(deviceId, b.atS, b.tempC)).valid; } catch { ok = false; }
+  return ok ? b : { ...b, tempValid: false, pctWithheld: TEMP_NOT_MEASURED };
 }

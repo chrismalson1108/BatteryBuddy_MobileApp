@@ -3770,6 +3770,29 @@
    "addedBy": "B1.3"
   },
   {
+   "id": "frozen.parkedRunS",
+   "module": "src/domain/frozenTemp",
+   "export": "FROZEN_PARKED_RUN_S",
+   "value": 10800,
+   "looserIs": "higher",
+   "why": "B1.6 parked rule: one logged temperature for this long or longer, in any engine state, is a stuck sensor (the firmware's tempstuck::kAnyStuckMs; the app uses >= where the firmware uses `runMs > kAnyStuckMs`, the stricter edge; about 11x the longest natural constant run on 733a, 16 min). Longer and a freeze that began during the current rest converts that rest's readings with the stuck value.",
+   "addedBy": "B1.6"
+  },
+  {
+   "id": "frozen.tempFaultKinds",
+   "module": "src/domain/frozenTemp",
+   "export": "TEMP_FAULT_KINDS",
+   "value": [
+    "TEMP_FROZEN",
+    "TEMP_STUCK_REPORTED",
+    "TEMP_INVALID",
+    "TEMP_ABSENT"
+   ],
+   "looserIs": "removed",
+   "why": "B1.6 / SOH-5(e): the annotation kinds markFrozenTemps and markFrozenAnchors refuse a crank or resting reading on (tempFrozen). Dropping one lets a crank inside that fault be normalised with a temperature nobody measured (TEMP_STUCK_REPORTED is the board's own stuck flag).",
+   "addedBy": "B1.6"
+  },
+  {
    "id": "ocvTruth.quietBeforeMin",
    "module": "src/domain/ocvFit",
    "export": "OCV_TRUTH_QUIET_BEFORE_MIN",

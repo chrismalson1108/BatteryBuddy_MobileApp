@@ -424,15 +424,21 @@ describe('the vehicle screen explains WHY a crank was refused, and never throws 
   // the screen imported socFromOcv directly.
   const good = cranksAt(1.0, 20, RATED, 1)[0];
 
-  it('impliedSocPct is null on an unknown chemistry, the BCI number otherwise, and null tempC reads as 25 C', () => {
+  it('impliedSocPct is null on an unknown chemistry, the BCI number otherwise, and null on a temperature nobody measured', () => {
     expect(impliedSocPct(12.60, 5, 25)).toBeNull();
     expect(impliedSocPct(12.60, 4, null)).toBeNull();
     expect(impliedSocPct(12.60, undefined, 25)).toBeNull();
     expect(impliedSocPct(12.65, Chemistry.Flooded, 25)).toBe(100);
     expect(impliedSocPct(12.24, Chemistry.Flooded, 25)).toBe(50);
-    // The fixture rule: a null/NaN temperature row equals the 25 C row.
-    expect(impliedSocPct(12.45, Chemistry.Flooded, null)).toBe(impliedSocPct(12.45, Chemistry.Flooded, 25));
-    expect(impliedSocPct(12.45, Chemistry.Flooded, NaN)).toBe(75);
+    // RE-PINNED (plan B1.6, D6: refuse, never assume 25 C). This asserted the
+    // golden-vector rule "null/NaN reads as 25 C" for a display figure. That
+    // rule now holds only for the pure socFromOcv (ocvSocVectors.test.ts still
+    // pins it); a reading's implied charge goes through socFromOcvChecked and
+    // a missing, NaN or invalid temperature gives null.
+    expect(impliedSocPct(12.45, Chemistry.Flooded, null)).toBeNull();
+    expect(impliedSocPct(12.45, Chemistry.Flooded, NaN)).toBeNull();
+    expect(impliedSocPct(12.45, Chemistry.Flooded, 25, false)).toBeNull();
+    expect(impliedSocPct(12.45, Chemistry.Flooded, 25)).toBe(75);
   });
 
   it('measurementRefusal agrees with isMeasurementGrade on every branch and names the reason', () => {

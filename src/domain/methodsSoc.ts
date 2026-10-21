@@ -4,7 +4,7 @@
  * barrel path.
  */
 
-import { isChemistry, socFromOcv, socFromOcvCdrLine } from './chemistry';
+import { isChemistry, socFromOcvChecked, socFromOcvCdrLine } from './chemistry';
 import { CHEMISTRY_LABEL, type Chemistry } from '../device/contract';
 import { fmtAge, type MethodResult } from './methodsCore';
 
@@ -24,13 +24,23 @@ export interface SocInputs {
   coulombSource: 'device' | 'app' | null;
   /** Most recent SETTLED open-circuit voltage, volts. */
   restedOcv: number | null;
-  /** Board temperature when restedOcv was taken; null reads as 25 C. */
+  /** Board temperature when restedOcv was taken; null (not measured) gives no charge figure, never a 25 C one (plan B1.6). */
   restedOcvTempC: number | null;
+  /**
+   * Is restedOcvTempC a measurement? (plan B1.6: the rest's Best.tempValid, or
+   * tempInvalidAt / tempValidAt for a stored row.) REQUIRED, so no caller can
+   * hand over a stuck value - which is still a finite number - and get a
+   * percentage from it (B1.6 review round 2: 733a's 10-19 reading at a frozen
+   * 19.625 C printed "88.4 %" here while every other surface withheld it).
+   */
+  restedOcvTempValid: boolean;
   /** How old restedOcv is, seconds, so the row can say "measured 3 days ago". */
   restedOcvAgeS?: number | null;
   /** Terminal voltage right now - not rested, and that is the point. */
   liveVolts: number | null;
   liveTempC: number | null;
+  /** Is liveTempC a measurement right now? (the live gate: TEMP_STUCK, an open temperature annotation or frozen run). REQUIRED, as above. */
+  liveTempValid: boolean;
   /** The battery's chemistry; every voltage row maps through its own curve. */
   chemistry: Chemistry;
 }
@@ -44,8 +54,14 @@ export interface SocInputs {
  */
 export function socMethods(i: SocInputs): MethodResult[] {
   const chemOk = isChemistry(i.chemistry);
-  const pct = (v: number | null, tempC: number | null) =>
-    v != null && chemOk ? socFromOcv(v, i.chemistry, tempC ?? 25) * 100 : null;
+  // ⚠️ NO TEMPERATURE, NO PERCENTAGE (plan B1.6, D6). This read `tempC ?? 25`.
+  // ⚠️ AND NO STUCK TEMPERATURE EITHER (B1.6 review round 2): the caller's
+  // validity verdict is passed through, never a hard-coded true.
+  const pct = (v: number | null, tempC: number | null, tempValid: boolean) => {
+    if (v == null || !chemOk) return null;
+    const soc = socFromOcvChecked(v, i.chemistry, tempC, tempValid === true);
+    return soc == null ? null : soc * 100;
+  };
   const out: MethodResult[] = [
     {
       id: 'coulomb',
@@ -67,16 +83,19 @@ export function socMethods(i: SocInputs): MethodResult[] {
       basis: `BCI resting-voltage table for this chemistry${chemOk ? ` (${CHEMISTRY_LABEL[i.chemistry]})` : ''}, corrected to 25 °C at +1.3 mV/°C, applied to the newest reading taken after at least 65 minutes of rest.`,
       caveat: !chemOk ? 'Battery chemistry is not one the app knows, so no curve applies.'
         : i.restedOcv == null ? 'No settled resting reading recorded yet.'
+        : i.restedOcvTempC == null || !Number.isFinite(i.restedOcvTempC) || i.restedOcvTempValid !== true ? 'The temperature was not measured with this reading (the sensor was missing or stuck), so no charge is computed from it - assuming 25 °C could be off by 3-10 points.'
         : `Only valid at rest${i.restedOcvAgeS != null ? ` - measured ${fmtAge(i.restedOcvAgeS)}` : ''}; the car has been driven since, so this is what the charge WAS.`,
-      value: pct(i.restedOcv, i.restedOcvTempC),
+      value: pct(i.restedOcv, i.restedOcvTempC, i.restedOcvTempValid),
       unit: '%',
     },
     {
       id: 'terminal',
       label: 'Terminal voltage',
       basis: 'The same BCI curve applied to the voltage right now, with no rest.',
-      caveat: 'Reads low under any load and high while charging. Shown to make that error visible, not to be trusted.',
-      value: pct(i.liveVolts, i.liveTempC),
+      caveat: i.liveVolts != null && chemOk && (i.liveTempC == null || !Number.isFinite(i.liveTempC) || i.liveTempValid !== true)
+        ? 'The temperature is not being measured right now (the sensor is missing or stuck), so no charge is computed from the voltage.'
+        : 'Reads low under any load and high while charging. Shown to make that error visible, not to be trusted.',
+      value: pct(i.liveVolts, i.liveTempC, i.liveTempValid),
       unit: '%',
     },
     {

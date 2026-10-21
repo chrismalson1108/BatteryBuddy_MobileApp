@@ -13,8 +13,8 @@ import { storageVerdict } from '../domain/storageHealth';
 const CLOUD_LOG_WINDOW_MS = 15 * 60_000;
 import { create } from 'zustand';
 
-import { Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type Telemetry } from '../device/contract';
-import { isChemistry, socFromOcv, SETTLED_REST_S } from '../domain/chemistry';
+import { Chemistry, Command, TFlag, type CrankEvent, type DeviceInfo, type RawEstimatorState, type Telemetry } from '../device/contract';
+import { isChemistry, socFromOcvChecked, SETTLED_REST_S } from '../domain/chemistry';
 import { argU32, ContractError, rinJumpFromFlags } from '../device/codec';
 import { SYNC_FAILED_SCOPE, SYNC_OK_SCOPE, type SyncHealth } from '../domain/syncHealth';
 import type { ConnectionState, DiscoveredDevice, Transport, TransportProgress } from '../device/transport';
@@ -30,7 +30,7 @@ import { baselineFromCranks, displaySoh, initialSocState, pickSocSeed, qualified
 import { vehicleHealth } from './fleetHealth';
 import { vehicleCharge } from './fleetCharge';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
-import { markFrozenTemps } from '../lib/tempHealth';
+import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { UNSTABLE_WINDOW_S, evaluateAlerts, kindsToKeepOpen, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { endDrive, forgetDevice, setReconnectHook, startTracking, stopTracking, tracking, noteLinkLost, noteLinkUp } from '../lib/tripTracker';
 import { REBOOT_LOOKBACK_S, connectOrder, reconnectDelayMs, sampleFetchSince, shouldGiveUp } from '../domain/link';
@@ -61,6 +61,13 @@ export interface VehicleSummary {
    * fallback.
    */
   lastRest?: { epochS: number; volts: number; tempC: number | null } | null;
+  /**
+   * Is the board temperature a measurement at the newest logged row? (plan
+   * B1.6; lib/tempHealth.ts liveTempGate: an open temperature annotation, the
+   * board's stuck flag, an open frozen run.) False withholds the charge
+   * figure's voltage tier. Absent means not judged.
+   */
+  tempValid?: boolean;
   /**
    * R3: every rested-voltage anchor the SOC gate may use for this vehicle's
    * recent cranks - qualified ocv_readings rows plus each refused crank's own
@@ -295,6 +302,141 @@ function scheduleReconnect(immediate = false) {
   }, delay);
 }
 let socPersistCounter = 0;
+
+/**
+ * ⚠️ THE LIVE TEMPERATURE GATE (plan B1.6, D6). The telemetry handler runs
+ * twice a second and cannot read the database per frame, so whether the board
+ * temperature is a measurement right now is decided after each sync and on
+ * connect (lib/tempHealth.ts liveTempGate: an open temperature annotation, the
+ * board's TEMP_STUCK flag, an open frozen run in the log) and read here. A
+ * null tempC on the frame is invalid whatever this says.
+ */
+let tempGate: { deviceId: string | null; valid: boolean; sinceS: number | null } = { deviceId: null, valid: true, sinceS: null };
+/** RawFlag.TEMP_STUCK (firmware 0.33.0+) from the last RawState read, per device. */
+const boardTempStuck = new Map<string, boolean>();
+
+/** Recompute the live gate for `deviceId`. Never throws; a failure leaves the previous verdict standing. */
+async function refreshTempGate(deviceId: string): Promise<void> {
+  try {
+    const g = await liveTempGate(deviceId, { tempStuck: boardTempStuck.get(deviceId) === true });
+    tempGate = { deviceId, valid: g.valid, sinceS: g.sinceS };
+  } catch { /* the previous verdict stands */ }
+}
+
+/**
+ * ⚠️ A SEED ONLY FROM A MEASURED TEMPERATURE (plan B1.6): the board's stuck
+ * flag, a temperature annotation or a frozen run at the reading refuse it.
+ * The live frame also records the board's flag for the live gate.
+ */
+async function liveSeedTemp(deviceId: string, raw: RawEstimatorState): Promise<{ tempValid: boolean }> {
+  if (!isUnpopulatedRawState(raw)) boardTempStuck.set(deviceId, raw.tempStuck === true);
+  const tv = await tempValidAt(deviceId, raw.lastOcvEpoch, raw.lastOcvTempC, { tempStuck: raw.tempStuck });
+  return { tempValid: tv.valid };
+}
+async function rowSeedTemp(deviceId: string, row: { epoch_s: number; temp_c: number | null } | null): Promise<{ tempValid: boolean }> {
+  return { tempValid: row ? (await tempValidAt(deviceId, row.epoch_s, row.temp_c)).valid : true };
+}
+
+/**
+ * ⚠️ A CONNECT SEED IS JUDGED TWICE (B1.6 review). connectTo judges the
+ * reading it seeds from on the phone's log AS IT IS AT CONNECT - and in the
+ * normal flow (park overnight, connect in the morning) that log stops at last
+ * night's drive, so a freeze that began during the rest is invisible to the
+ * parked rule. So the seed's reading is remembered here and judged again by
+ * sync() once that sync's samples have landed; if it is now refused and the
+ * live state still rests on that seed (no re-anchor since), the state loses
+ * its anchor - the gauge says "not measured" rather than a percentage at a
+ * temperature nobody measured - and is saved at once, so the fleet refresh
+ * that follows reads the corrected state. In memory: the next connect reads
+ * the board again.
+ */
+const seedRecheck = new Map<string, { epochS: number; tempC: number | null; tempStuck: boolean }>();
+
+/**
+ * ⚠️ AND UNTIL THAT SYNC, THE LIVE GATE HAS NOT JUDGED ANYTHING (B1.6 review
+ * round 2). The gate computed at connect reads the same pre-sync log, so it
+ * says "valid" through a freeze it cannot see - and a seed carries the
+ * board's rested_s (43,200 s for its 12-hour reading), so the FIRST quiet
+ * frame after connect hard re-anchored at that frame's stuck temperature,
+ * twice a second, while the sync was still fetching the night; recheckSeed
+ * then read the fresh anchor as "re-anchored since, at a measured
+ * temperature" and kept it. So from connect until the first sync of THIS
+ * connection has landed its samples, re-judged the gate and re-judged the
+ * seed, frames step with holdCorrection: counted, no OCV pull, no re-anchor,
+ * no live OCV row. Keyed by the transport, so a sync left over from an
+ * earlier connection cannot clear it. A sync that never completes leaves it
+ * held - no anchor, the safe direction.
+ */
+const gateUnjudged = new Map<string, unknown>();
+
+/** How far the live anchor may have drifted from the seed's epoch and still be that seed (stepSoc counts dt, not the wall clock). */
+const SEED_RECHECK_SLACK_S = 300;
+
+async function recheckSeed(deviceId: string, get: () => AppState, set: (p: Partial<AppState>) => void): Promise<void> {
+  const r = seedRecheck.get(deviceId);
+  if (!r) return;
+  seedRecheck.delete(deviceId);
+  let valid = true;
+  try { valid = (await tempValidAt(deviceId, r.epochS, r.tempC, { tempStuck: r.tempStuck })).valid; } catch { return; }
+  if (valid || get().activeDeviceId !== deviceId) return;
+  const cur = get().liveSoc;
+  if (!cur || !cur.anchored) return;
+  const anchorS = Math.floor(Date.now() / 1000) - cur.secondsSinceAnchor;
+  // Re-anchored since: frames are held until after this runs (gateUnjudged),
+  // so within this connection that cannot happen; kept as a guard.
+  if (Math.abs(anchorS - r.epochS) > SEED_RECHECK_SLACK_S) return;
+  const revoked: SocState = { ...cur, anchored: false, confidence: Math.min(cur.confidence, 0.2) };
+  set({ liveSoc: revoked });
+  try { await DB.saveSocState(deviceId, revoked); } catch { /* the live state is already corrected */ }
+}
+
+/**
+ * ⚠️ "TEMPERATURE UNAVAILABLE" OUTLIVES THE LIVE STATE (B1.6 review). soc_state
+ * has no column for it (B3.2 adds anchor_temp_valid), so saveSocState dropped
+ * it, and the home card, the vehicle screen when not live and the alert
+ * context - which all read the persisted state - showed the uncapped label.
+ * It is kept per device in sync_state (a per-install key, like
+ * 'problems:seen'): the epoch the counter's temperature stopped being a
+ * measurement, 0 while it is one. Written when it changes, never per frame.
+ */
+export const SOC_TEMP_INVALID_SCOPE = 'soc:temp_invalid_since';
+const tempInvalidWritten = new Map<string, number>();
+
+function persistTempInvalid(deviceId: string, s: SocState): void {
+  const v = s.tempValid === false ? (s.tempInvalidSinceS ?? Math.floor(Date.now() / 1000)) : 0;
+  if (tempInvalidWritten.get(deviceId) === v) return;
+  tempInvalidWritten.set(deviceId, v);
+  void DB.setSyncWatermark(SOC_TEMP_INVALID_SCOPE, deviceId, v).catch(() => { tempInvalidWritten.delete(deviceId); });
+}
+
+/** The earliest finite epoch of the arguments, or null. */
+function earliest(...xs: (number | null | undefined)[]): number | null {
+  const f = xs.filter((x): x is number => x != null && Number.isFinite(x) && x > 0);
+  return f.length ? Math.min(...f) : null;
+}
+
+/**
+ * `s` with the persisted "temperature unavailable since", and the live gate's
+ * verdict, laid over it: tempValid false and the earliest known start when
+ * either says the temperature is not a measurement. Never throws.
+ */
+async function withTempValidity(deviceId: string, s: SocState | null, gate?: { valid: boolean; sinceS: number | null }): Promise<SocState | null> {
+  if (!s) return s;
+  let since = 0;
+  try { since = await DB.syncWatermark(SOC_TEMP_INVALID_SCOPE, deviceId); } catch { since = 0; }
+  const gateInvalid = gate != null && !gate.valid;
+  if (!(since > 0) && !gateInvalid) return s;
+  return {
+    ...s, tempValid: false,
+    tempInvalidSinceS: earliest(since > 0 ? since : null, gateInvalid ? gate!.sinceS : null,
+      s.tempValid === false ? s.tempInvalidSinceS : null),
+  };
+}
+
+/** Exported for tests: the gate the telemetry handler reads. */
+export function liveTempGateState(): { deviceId: string | null; valid: boolean; sinceS: number | null } {
+  return { ...tempGate };
+}
 /**
  * Per device, the crank seqs the board has answered "no crank with that seq"
  * (FRAME_ERROR code 1) this session: the ring has rotated them out, so they
@@ -518,6 +660,7 @@ export const useApp = create<AppState>((set, get) => ({
       let lastSample: DB.SampleRow | null = null;
       let lastRest: VehicleSummary['lastRest'] = null;
       let crankAnchors: RestedAnchor[] = [];
+      let tempValid: boolean | undefined;
 
       if (device) {
         // The health block, then the charge-and-seed block, in the order they
@@ -525,6 +668,23 @@ export const useApp = create<AppState>((set, get) => ({
         const health = await vehicleHealth({ vehicle, battery, device });
         ({ soh, sohProvisional, crankAnchors } = health);
         ({ socState, lastRest, lastSample } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        let gate: { valid: boolean; sinceS: number | null } | undefined;
+        try {
+          gate = await liveTempGate(device.device_id, { tempStuck: boardTempStuck.get(device.device_id) === true });
+          tempValid = gate.valid;
+        } catch { tempValid = undefined; }
+        // ⚠️ THE CAP TRAVELS WITH THE PERSISTED STATE (B1.6 review). The home
+        // card, the vehicle screen when not live and the alert context read
+        // this socState, and soc_state cannot carry tempValid: without this the
+        // card said "80 %, Confirmed - Measured at rest" while the live label
+        // said "Rough - temperature unavailable". Laid over from the live gate,
+        // the persisted SOC_TEMP_INVALID_SCOPE, and this device's live state.
+        const liveNow = get().activeDeviceId === device.device_id ? get().liveSoc : null;
+        const liveInvalid = liveNow?.tempValid === false;
+        const gateForCap = liveInvalid
+          ? { valid: false, sinceS: earliest(liveNow!.tempInvalidSinceS, gate && !gate.valid ? gate.sinceS : null) }
+          : gate;
+        socState = await withTempValidity(device.device_id, socState, gateForCap);
       }
 
       const mine = alerts.filter((a) => a.vehicle_id === vehicle.id);
@@ -543,7 +703,7 @@ export const useApp = create<AppState>((set, get) => ({
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, syncHealth, openAlerts: mine.length, worstSeverity: worst });
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, syncHealth, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     // Worst health first — a fleet view exists so the problem finds you.
@@ -967,6 +1127,9 @@ export const useApp = create<AppState>((set, get) => ({
        * (lead amendment B02). */
       const populated = raw != null && !isUnpopulatedRawState(raw);
       const recordable = populated && raw!.estimatorsRan !== false;
+      // RawFlag.TEMP_STUCK, for the live temperature gate (plan B1.6). Only a
+      // populated frame says anything; true only when the board says so.
+      if (populated) boardTempStuck.set(activeDeviceId, raw!.tempStuck === true);
       if (raw && !populated) {
         console.log('[sync] RawState is the board\'s initialiser (reboots 0, no accumulators) - not a reading, skipped');
       } else if (raw && !recordable) {
@@ -1045,13 +1208,15 @@ export const useApp = create<AppState>((set, get) => ({
           //
           // ⚠️ A SettledTerminal ANCHOR (ocvMethod 3, firmware 0.28) IS NOT
           // "CONFIRMED", AND AS OF R2 (field data 2026-10-06) IT IS NOT EVEN
-          // TRUSTED AS AN ANCHOR AT ALL. The board publishes that method only
-          // at the 65-minute horizon (rested_s 3900), and on Lukesmobile it
-          // reads 20-100 mV high EVERY TIME - it had not finished relaxing,
-          // not merely a figure worth a lower confidence label. Capping the
+          // TRUSTED AS AN ANCHOR AT ALL. The board takes a reading at 65
+          // minutes and again after 12 h of uninterrupted quiet; it publishes
+          // that method only for the first (rested_s 3900), and on
+          // Lukesmobile it reads 20-100 mV high EVERY TIME - it had not
+          // finished relaxing, not merely a figure worth a lower confidence
+          // label. Capping the
           // confidence (cross:X-10, this row's restConfidence(3900) is 0.17
           // -> floored to 0.35, 'Estimated') kept the label honest but the
-          // NUMBER was still wrong. The row is still written here, for
+          // NUMBER was still wrong. The row is still written (after the fetch, below), for
           // history and for restReadings.ts's log-based rebuild; both
           // seedSocFromOcv call sites in this file now additionally require
           // rested_s >= SETTLED_REST_S before trusting a row as an anchor, so
@@ -1059,17 +1224,9 @@ export const useApp = create<AppState>((set, get) => ({
           // charge estimate on its own. If the firmware ever publishes this
           // method at a longer rest, ocv_readings needs a method column
           // before that changes - say so rather than widen it.
-          const anchorChem = battery?.chemistry ?? Chemistry.Flooded;
-          if (raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null && isChemistry(anchorChem)) {
-            await DB.recordOcv(activeDeviceId, {
-              epochS: raw.lastOcvEpoch,
-              volts: raw.lastOcvVolts,
-              tempC: raw.lastOcvTempC,
-              soc: socFromOcv(raw.lastOcvVolts, anchorChem, raw.lastOcvTempC ?? 25),
-              restedS: raw.lastOcvRestedS,
-              socMethod: 'bci-v1',
-            });
-          }
+          //
+          // The board's resting reading is written to ocv_readings further
+          // down, once this sync's samples have landed (B1.6 review).
         }
       } catch { /* never let the evidence-gathering lose the measurements */ }
 
@@ -1089,6 +1246,45 @@ export const useApp = create<AppState>((set, get) => ({
       }
       const samples = await transport.getSamples(sinceEpoch, undefined, (p) => set({ syncProgress: p }));
       const nSamples = await DB.insertSamples(activeDeviceId, samples);
+      // The new rows can open or close a frozen run: re-judge the live gate.
+      await refreshTempGate(activeDeviceId);
+
+      // ⚠️ THE BOARD'S RESTING READING, JUDGED ON THE LOG THAT ENDS IN IT
+      // (B1.6 review). This was written BEFORE the fetch, so its temperature
+      // was judged on the phone's pre-sync log - and in the normal flow (park
+      // overnight, connect in the morning) that log stops at last night's
+      // drive: a freeze that began during the rest was invisible to the parked
+      // rule, the row was stored with a percentage at the stuck value, and a
+      // stored soc is never recomputed (and is pushed to the cloud). Now it is
+      // written here, after insertSamples, so the rest that ends in the
+      // reading is in the log it is judged on. A sync cut off before this
+      // point writes no row; its volts are already kept in estimator_state
+      // above, and the next sync writes it (recordOcv's rate bound: once).
+      //
+      // ⚠️ NO TEMPERATURE, NO soc (plan B1.6, D6). This stored
+      // socFromOcv(volts, chem, tempC ?? 25): a reading with no
+      // temperature, or one taken at a stuck one (733a's 10-19 12-hour
+      // reading at 19.625 C: "90.9 %"), was stored as a percentage
+      // converted at a temperature nobody measured. The row is still
+      // written - the volts are a measurement - with soc null.
+      try {
+        const anchorChem = battery?.chemistry ?? Chemistry.Flooded;
+        if (raw && recordable && raw.lastOcvEpoch > 0 && raw.lastOcvVolts != null && isChemistry(anchorChem)) {
+          const tv = await tempValidAt(activeDeviceId, raw.lastOcvEpoch, raw.lastOcvTempC, { tempStuck: raw.tempStuck });
+          await DB.recordOcv(activeDeviceId, {
+            epochS: raw.lastOcvEpoch,
+            volts: raw.lastOcvVolts,
+            tempC: raw.lastOcvTempC,
+            soc: socFromOcvChecked(raw.lastOcvVolts, anchorChem, raw.lastOcvTempC, tv.valid),
+            restedS: raw.lastOcvRestedS,
+            socMethod: 'bci-v1',
+          });
+        }
+      } catch { /* never let the evidence-gathering lose the measurements */ }
+      // The connect seed, judged again on the log that now ends in it.
+      await recheckSeed(activeDeviceId, get, set);
+      // The gate has now judged a log that reaches the present: frames may correct again.
+      if (gateUnjudged.get(activeDeviceId) === transport) gateUnjudged.delete(activeDeviceId);
       // ⚠️ ONLY NOW is the reboot handled: its refetch has landed. A throw
       // above leaves the mark where it was and the next attempt reaches back
       // again, which is the whole point of keeping it apart from the row.
@@ -1389,6 +1585,8 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     dropCheck();
 
     const persisted = await DB.loadSocState(info.deviceId);
+    // "Temperature unavailable since" survives a reconnect (SOC_TEMP_INVALID_SCOPE).
+    const persistedCapped = await withTempValidity(info.deviceId, persisted);
     dropCheck();
     const seedBattery = vehicleId ? await DB.currentBattery(vehicleId) : null;
     const seedChem = (seedBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
@@ -1409,9 +1607,13 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
      * all three the same way (not fatal), and this optimisation gets no more
      * license to break a connection than the periodic sync does. */
     let liveSeed: SocState | null = null;
+    let liveRaw: RawEstimatorState | null = null;
     try {
       const raw = await transport.readRawState();
-      if (raw) liveSeed = seedSocFromLiveEstimator(raw, seedChem, Math.floor(Date.now() / 1000));
+      if (raw) {
+        liveSeed = seedSocFromLiveEstimator(raw, seedChem, Math.floor(Date.now() / 1000), await liveSeedTemp(info.deviceId, raw));
+        liveRaw = raw;
+      }
     } catch { /* an unreadable live frame just leaves the local/DB seed as the answer */ }
     dropCheck();
 
@@ -1428,6 +1630,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
      * the last resort for a phone with no persisted state AND an unreadable
      * or empty live frame (older firmware, a drop mid-read). */
     let fallbackSeed: SocState | null = null;
+    let fallbackRow: DB.OcvRow | null = null;
     if (!persisted && !liveSeed) {
       try {
         // ⚠️ R2 (field data 2026-10-06): ocv[0] is the newest STORED row,
@@ -1446,11 +1649,24 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
         // phone could show a weeks-old voltage as "Confirmed - Measured at
         // rest" with the decay clock restarted. seedSocFromOcv refuses a row
         // past MAX_OCV_SEED_AGE_S and carries the real age.
-        fallbackSeed = seedSocFromOcv(settled, seedChem, Math.floor(Date.now() / 1000));
+        fallbackSeed = seedSocFromOcv(settled, seedChem, Math.floor(Date.now() / 1000), await rowSeedTemp(info.deviceId, settled));
+        if (fallbackSeed && settled) fallbackRow = settled;
       } catch { /* an unreadable anchor just leaves the gauge honest at '—' */ }
     }
     dropCheck();
-    const seeded = pickSocSeed(persisted, liveSeed, fallbackSeed);
+    const seeded = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
+    tempInvalidWritten.delete(info.deviceId);
+    seedRecheck.delete(info.deviceId);
+    // The seed's reading is judged again once this connect's sync has the log
+    // that ends in it (seedRecheck).
+    if (seeded && seeded === liveSeed && liveRaw) {
+      seedRecheck.set(info.deviceId, { epochS: liveRaw.lastOcvEpoch, tempC: liveRaw.lastOcvTempC, tempStuck: liveRaw.tempStuck === true });
+    } else if (seeded && seeded === fallbackSeed && fallbackRow) {
+      seedRecheck.set(info.deviceId, { epochS: fallbackRow.epoch_s, tempC: fallbackRow.temp_c, tempStuck: false });
+    }
+    // No correction until this connection's first sync has judged the
+    // temperature on the log that reaches the present (gateUnjudged).
+    gateUnjudged.set(info.deviceId, transport);
     // Same synchronous block as the install: from here a drop belongs to the
     // handler, not to this attempt's catch.
     installed = true;
@@ -1538,6 +1754,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
   let lastAt = Date.now();
   let lastKnownCrankCount = await DB.maxCrankSeq(info.deviceId);
+  await refreshTempGate(info.deviceId);
   if (gone()) return;
   telemetryUnsub = transport.subscribeTelemetry((t) => {
     const now = Date.now();
@@ -1546,11 +1763,6 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
 
     const prev = get().liveSoc ?? initialSocState(t.soc ?? 0.5);
     const battery = get().fleet.find((f) => f.device?.device_id === info.deviceId)?.battery;
-    // No reading, no step. Feeding 0 V into the OCV correction would drag
-    // the estimate to empty every frame the ADC is absent.
-    // tempC too: stepSoc normalises the OCV curve by temperature, so feeding
-    // it a fabricated 0 would bias every correction.
-    if (t.volts == null || t.amps == null || t.tempC == null) { set({ telemetry: t }); return; }
 
     // The device's lifetime crank counter. When it moves past what we have
     // stored there is a new event to pull, and this is the only signal the
@@ -1578,6 +1790,32 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       }
     };
 
+    // No reading, no step. Feeding 0 V into the OCV correction would drag
+    // the estimate to empty every frame the ADC is absent.
+    //
+    // ⚠️ BUT CRANK SYNC AND THE ENGINE FOLLOWER ALWAYS RUN (plan B1.6). This
+    // returned early on a null tempC too, before both: a stuck or missing
+    // temperature sensor (firmware 0.33.0 sends NaN for a stuck one, so this
+    // becomes the normal fault path) stopped crank sync and trip tracking and
+    // froze the phone counter on its last value. A missing temperature now
+    // only stops the OCV correction (tempValid below); volts or amps missing
+    // still skip the step.
+    if (t.volts == null || t.amps == null) {
+      set({ telemetry: t });
+      pullIfCrankCountMoved();
+      followTheEngine();
+      return;
+    }
+    // Is the temperature a measurement right now? Null on the frame, the
+    // board's TEMP_STUCK flag, or an open temperature annotation / frozen
+    // run (the gate, refreshed after each sync).
+    const gateHere = tempGate.deviceId === info.deviceId ? tempGate.valid : true;
+    const tempValid = t.tempC != null && Number.isFinite(t.tempC)
+      && boardTempStuck.get(info.deviceId) !== true && gateHere;
+    // ...and has the gate judged a log that reaches the present yet? Not
+    // between connect and this connection's first sync (gateUnjudged).
+    const gateJudged = !gateUnjudged.has(info.deviceId);
+
     /* ---- one chemistry, resolved once, refused if unknown ----------------- *
      * ⚠️ THIS WAS THE ONE CHEMISTRY CAST LEFT UNGUARDED. The live-OCV row below
      * and the sync anchor refuse a chemistry outside 0-3; stepSoc did not, and
@@ -1600,7 +1838,15 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     const next = stepSoc(prev, {
       volts: t.volts,
       amps: t.amps,
-      tempC: t.tempC,
+      // A NaN, never a fabricated temperature: stepSoc refuses a non-finite
+      // tempC whatever tempValid says, and uses it only for the OCV pull.
+      tempC: t.tempC ?? NaN,
+      tempValid,
+      // When the gate closed, if it knows: the label then names when the
+      // sensor stopped, not this connection's first frame (B1.6 review).
+      invalidSinceS: tempGate.deviceId === info.deviceId && !tempGate.valid ? tempGate.sinceS : null,
+      holdCorrection: !gateJudged,
+      nowS: Math.floor(now / 1000),
       dtSeconds: dt,
       chemistry: chem,
       // ⚠️ THE FIRMWARE'S OWN FALLBACK, SO THE TWO COUNTERS AGREE. The board
@@ -1616,6 +1862,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       charging: !!(t.flags & TFlag.CHARGING),
     });
     set({ telemetry: t, liveSoc: next });
+    persistTempInvalid(info.deviceId, next);
     pullIfCrankCountMoved();
 
     // Persist every ~30 samples rather than every sample — the estimate must
@@ -1640,14 +1887,16 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // days and this runs twice a second.
     followTheEngine();
 
-    // `chem` passed isChemistry above, so socFromOcv cannot throw here; a row
-    // with no curve to compute from was already refused with the step.
-    if (shouldRecordLiveOcv(next.restedSeconds, t.flags)) {
+    // `chem` passed isChemistry above, so socFromOcvChecked cannot throw here;
+    // a row with no curve to compute from was already refused with the step.
+    // ⚠️ AND NO ROW AT A TEMPERATURE THAT IS NOT A MEASUREMENT (plan B1.6):
+    // shouldRecordLiveOcv refuses it, so the `tempC ?? 25` this used is gone.
+    if (shouldRecordLiveOcv(next.restedSeconds, t.flags, tempValid && gateJudged)) {
       void DB.recordOcv(info.deviceId, {
         epochS: Math.floor(now / 1000),
         volts: t.volts,
         tempC: t.tempC,
-        soc: socFromOcv(t.volts, chem, t.tempC ?? 25),
+        soc: socFromOcvChecked(t.volts, chem, t.tempC, tempValid && gateJudged),
         restedS: Math.round(next.restedSeconds),
         // Which curve produced `soc` - the BCI table of cross:X-01. A stored
         // soc is never recomputed, so the row says how it was made.

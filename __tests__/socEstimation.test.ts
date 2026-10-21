@@ -40,7 +40,7 @@ describe('state of charge', () => {
   it('discharges the integrator when current flows out', () => {
     let s = initialSocState(0.8, 0.9);
     for (let i = 0; i < 60; i++) {
-      s = stepSoc(s, { volts: 12.4, amps: -10, tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 });
+      s = stepSoc(s, { volts: 12.4, amps: -10, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 });
     }
     expect(s.soc).toBeLessThan(0.8);
     expect(s.soc).toBeGreaterThan(0.5);
@@ -50,7 +50,7 @@ describe('state of charge', () => {
     // Lead-acid charge acceptance is well under 100%; ignoring it makes the
     // estimate drift optimistic, which is the dangerous direction.
     const chargeIn = stepSoc(initialSocState(0.5, 0.9), {
-      volts: 14.2, amps: 10, tempC: 25, dtSeconds: 3600, chemistry: CHEM, capacityAh: 60,
+      volts: 14.2, amps: 10, tempC: 25, tempValid: true, dtSeconds: 3600, chemistry: CHEM, capacityAh: 60,
     });
     const idealGain = 10 / 60;
     expect(chargeIn.soc - 0.5).toBeLessThan(idealGain);
@@ -60,7 +60,7 @@ describe('state of charge', () => {
     // Immediately after a heavy draw the terminals read low; correcting to that
     // would import the surface-charge error straight into the estimate.
     const s = stepSoc(initialSocState(0.9, 0.9), {
-      volts: 11.9, amps: 0, tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60,
+      volts: 11.9, amps: 0, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: CHEM, capacityAh: 60,
     });
     expect(s.restedSeconds).toBeLessThan(REST.minSeconds);
     expect(s.soc).toBeGreaterThan(0.85);
@@ -70,7 +70,7 @@ describe('state of charge', () => {
     let s = initialSocState(0.9, 0.5);
     // Sit quiet for well past the settling window at an OCV meaning ~50%.
     for (let i = 0; i < 400; i++) {
-      s = stepSoc(s, { volts: 12.1, amps: 0.0, tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 });
+      s = stepSoc(s, { volts: 12.1, amps: 0.0, tempC: 25, tempValid: true, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 });
     }
     expect(s.restedSeconds).toBeGreaterThan(REST.goodSeconds);
     expect(s.soc).toBeLessThan(0.7);
@@ -79,14 +79,14 @@ describe('state of charge', () => {
   it('loses confidence as the integrator runs unanchored', () => {
     let s = initialSocState(0.8, 0.9);
     for (let i = 0; i < 200; i++) {
-      s = stepSoc(s, { volts: 12.5, amps: -2, tempC: 25, dtSeconds: 300, chemistry: CHEM, capacityAh: 60 });
+      s = stepSoc(s, { volts: 12.5, amps: -2, tempC: 25, tempValid: true, dtSeconds: 300, chemistry: CHEM, capacityAh: 60 });
     }
     expect(s.confidence).toBeLessThan(0.9);
   });
 });
 
 describe('stepSoc will not read the alternator rail as an open-circuit voltage', () => {
-  const base = { tempC: 25, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 };
+  const base = { tempC: 25, tempValid: true, dtSeconds: 60, chemistry: CHEM, capacityAh: 60 };
   // 14.4 V at 0.3 A: a full battery on a running engine. |amps| < 0.5 passes
   // the current test on its own, which is all `quiet` used to be.
   const running = { volts: 14.4, amps: 0.3, ...base };

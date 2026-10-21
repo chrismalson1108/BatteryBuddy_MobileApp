@@ -111,3 +111,51 @@ describe('constants the firmware emits, read from its own vectors', () => {
     expect(telemetryFlagsForCarState(CarState.Unknown, 13.25)).toBe(TFlag.CHARGING | TFlag.ENGINE_RUNNING);
   });
 });
+
+/**
+ * Plan B1.6: ONE charging threshold. chemistry.ts carried CHARGING_VOLTAGE =
+ * 13.3 V beside the board's CHARGING_VOLTS = 13.2 V; the simulator used the
+ * first and every other path the second. It is deleted, and no second copy may
+ * come back as a literal.
+ */
+describe('one charging threshold (plan B1.6)', () => {
+  const { readdirSync, statSync } = require('node:fs') as typeof import('node:fs');
+  const strip = (src: string) => {
+    let out = '';
+    let q: string | null = null;
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      const n = src[i + 1];
+      if (q) { out += c; if (c === '\\') { out += n ?? ''; i++; } else if (c === q) q = null; continue; }
+      if (c === '/' && n === '/') { while (i < src.length && src[i] !== '\n') i++; out += '\n'; continue; }
+      if (c === '/' && n === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? src.length : e + 1; out += ' '; continue; }
+      if (c === '"' || c === "'" || c === '`') q = c;
+      out += c;
+    }
+    return out;
+  };
+  const walk = (dir: string): string[] => readdirSync(dir).flatMap((f) => {
+    const p = join(dir, f);
+    return statSync(p).isDirectory() ? walk(p) : /\.(ts|tsx)$/.test(f) ? [p] : [];
+  });
+
+  test('chemistry.ts exports no CHARGING_VOLTAGE', () => {
+    const chem = require('../src/domain/chemistry');
+    expect(chem.CHARGING_VOLTAGE).toBeUndefined();
+    const src = readFileSync(join(__dirname, '..', 'src', 'domain', 'chemistry.ts'), 'utf8');
+    expect(strip(src)).not.toMatch(/CHARGING_VOLTAGE/);
+  });
+
+  test('[source-text] there is no 13.3 literal under src/ outside comments', () => {
+    const root = join(__dirname, '..', 'src');
+    const hits = walk(root).filter((p) => /(^|[^\d.])13\.3(?!\d)/.test(strip(readFileSync(p, 'utf8'))))
+      .map((p) => p.slice(root.length + 1));
+    expect(hits).toEqual([]);
+  });
+
+  test('[source-text] the simulator decides CHARGING from CHARGING_VOLTS', () => {
+    const sim = strip(readFileSync(join(__dirname, '..', 'src', 'device', 'simEngine.ts'), 'utf8'));
+    expect(sim).toMatch(/volts > CHARGING_VOLTS \? TFlag\.CHARGING : 0/);
+    expect(sim).not.toMatch(/CHARGING_VOLTAGE/);
+  });
+});

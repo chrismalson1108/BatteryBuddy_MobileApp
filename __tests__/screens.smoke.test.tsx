@@ -805,8 +805,13 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     const later = realNow + 3 * 86400 * 1000;
     const nowS = Math.floor(later / 1000);
     const rows: { epochS: number; volts: number; amps: number; tempC: number | null; soc: number | null }[] = [];
+    // The temperature steps one sensor LSB (0.0625 C) every 10 minutes: a working
+    // sensor. A flat 28.00 C for 5 h is a stuck one under B1.6's parked rule,
+    // and its percentage would rightly be withheld.
     const park = (t0: number, hours: number, v: (s: number) => number) => {
-      for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) rows.push({ epochS: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, tempC: 28, soc: null });
+      for (let s = 0; s <= hours * 3600; s += s < 70 * 60 ? 10 : 60) {
+        rows.push({ epochS: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, tempC: 28 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+      }
     };
     const restB0 = nowS - 3 * 3600;
     const driveT0 = restB0 - 20 * 60 - 10;

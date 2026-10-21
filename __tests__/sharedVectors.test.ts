@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { boardVerdict, ocvExtrapolate, type Verdict } from '../src/domain/restReadings';
 import { internalResistance } from '../src/domain/sohEstimation';
-import { frozenRunAround, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
+import { frozenRunAround, ocvTempValid, FROZEN_PARKED_RUN_S, FROZEN_RUN_MIN_S, type TempRow } from '../src/domain/frozenTemp';
 import { deriveTrips } from '../src/domain/trips';
 import { canonicalSha, FILES, FORMATS, fromF32hex } from '../test-support/backtest/sharedCanon';
 import { loadFixture, readManifest } from '../test-support/backtest/load';
@@ -443,11 +443,19 @@ describe('tempStuckVectors: the real 10-18 freeze and the natural runs', () => {
   const fx = loadFixture(FIXTURE);
   const asApp = (rows: { t: number; count: number | null; mv: number }[]): TempRow[] =>
     rows.map((r) => ({ epoch_s: r.t, temp_c: r.count == null ? null : tempFrom16(r.count), volts: r.mv / 1000 }));
-  /** frozenRunAround on the rows up to and including each row, at that row: what the app knew then. */
+  /** frozenRunAround (the crank check's engine rule) on the rows up to and including each row, at that row: what the app knew then. */
   const firstFlag = (rows: TempRow[]) => {
     for (let i = 0; i < rows.length; i++) {
       if (rows[i].temp_c == null) continue;
       if (frozenRunAround(rows.slice(0, i + 1), rows[i].epoch_s, rows[i].temp_c!)) return rows[i].epoch_s;
+    }
+    return null;
+  };
+  /** As firstFlag, with ocvTempValid (B1.6: either rule, engine or >= FROZEN_PARKED_RUN_S parked) - the OCV / SoC path's verdict. */
+  const firstOcvFlag = (rows: TempRow[]) => {
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].temp_c == null) continue;
+      if (!ocvTempValid({ tempC: rows[i].temp_c, atS: rows[i].epoch_s, rows: rows.slice(0, i + 1) }).valid) return rows[i].epoch_s;
     }
     return null;
   };
@@ -470,22 +478,38 @@ describe('tempStuckVectors: the real 10-18 freeze and the natural runs', () => {
     expect(0x13a0 >> 4).toBe(314);
   });
 
-  it('the app flags only after FROZEN_RUN_MIN_S of the run, at the pinned row, never before', () => {
+  it('the app\'s crank check (engine rule) flags only after FROZEN_RUN_MIN_S of the run, at the pinned row, never before', () => {
     const t = firstFlag(asApp(TEMP.freeze.rows));
     expect(t).toBe(TEMP.freeze.appFlagT);
     expect(t! - TEMP.freeze.freezeStartT).toBeGreaterThanOrEqual(FROZEN_RUN_MIN_S);
     expect((t! - TEMP.freeze.freezeStartT) / 60).toBeCloseTo(317.17, 1);   // it needs a drive: 10 min of engine
   });
 
-  it('...and the firmware\'s own rule (pinned here, asserted in tempstuck_vectors.cpp) withholds earlier: 3 h parked', () => {
+  it('...and the firmware\'s own rule (pinned here, asserted in tempstuck_vectors.cpp) withholds earlier than the crank check: 3 h parked', () => {
     expect((TEMP.freeze.firmwareTripT - TEMP.freeze.freezeStartT) / 60).toBeCloseTo(180.17, 1);
     expect(TEMP.freeze.firmwareTripT).toBeLessThan(TEMP.freeze.appFlagT);
   });
 
-  it('neither natural run is flagged by the app, at any row', () => {
+  it('the app\'s OCV / SoC path (ocvTempValid, parked rule included; B1.6) flags 10 s before the firmware trips (in-sample pin)', () => {
+    // IN-SAMPLE REGRESSION PIN on the one real freeze, not evidence of timing in general. The parked rule
+    // needs FROZEN_PARKED_RUN_S of one value; the firmware's TEMP_STUCK needs 3 h of identical reads. On
+    // this sequence the app's rule is satisfied one 10 s row before the firmware's, so the phone stops
+    // converting at the stuck value no later than the board would flag it.
+    const rows = asApp(TEMP.freeze.rows);
+    const t = firstOcvFlag(rows);
+    expect(FROZEN_PARKED_RUN_S).toBe(3 * 3600);
+    expect(t).toBe(TEMP.freeze.firmwareTripT - 10);
+    expect(t! - TEMP.freeze.freezeStartT).toBeGreaterThanOrEqual(FROZEN_PARKED_RUN_S);
+    expect(t!).toBeLessThan(TEMP.freeze.appFlagT);
+    // Never before: no row earlier than t is refused by it.
+    expect(firstOcvFlag(rows.filter((r) => r.epoch_s < t!))).toBeNull();
+  });
+
+  it('neither natural run is flagged by the app, at any row, by either rule', () => {
     expect(TEMP.natural.map((n: { id: string; watchedS: number; engineS: number }) => [n.id, n.watchedS, n.engineS]))
       .toEqual([['longest-watched', 960, 0], ['longest-engine', 70, 70]]);
     for (const n of TEMP.natural) expect(firstFlag(asApp(n.rows))).toBeNull();
+    for (const n of TEMP.natural) expect(firstOcvFlag(asApp(n.rows))).toBeNull();
   });
 });
 

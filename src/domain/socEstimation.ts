@@ -12,6 +12,7 @@ import {
   isChemistry,
   restConfidence,
   socFromOcv,
+  socFromOcvChecked,
   REST,
 } from './chemistry';
 import { isUnpopulatedRawState } from './rawState';
@@ -44,6 +45,19 @@ export interface SocState {
    * produce, and "Rough" is not enough of a warning to make one acceptable.
    */
   anchored: boolean;
+  /**
+   * False while the board temperature is not a measurement (null, NaN, the
+   * board's TEMP_STUCK flag, a frozen run, a temperature annotation): the count
+   * runs on with capacity factor 1.0 and NO OCV pull or re-anchor (plan B1.6,
+   * D6). Absent on states saved before B1.6, and read as true.
+   */
+  tempValid?: boolean;
+  /**
+   * When the temperature stopped being a measurement, epoch s: the earliest of
+   * what the caller knew (SocStepInput.invalidSinceS) and what this state
+   * carried, else the first invalid step's nowS; null when unknown or valid.
+   */
+  tempInvalidSinceS?: number | null;
 }
 
 /**
@@ -73,11 +87,20 @@ export function initialSocState(soc = 0.5, confidence = 0.2, anchored = false): 
  * counter's own drift. Past it the error stops being negligible, and an honest
  * "not measured" beats a confident wrong number on the screen someone checks
  * before deciding whether their car will start.
+ *
+ * ⚠️ THAT REASONING HOLDS ONLY FOR A ZEROED CURRENT CHANNEL; unzeroed boards
+ * have read 0.18-0.27 A parked, which is 2.2-3.2 Ah, about 4-6.5 % of a 50 Ah
+ * battery, in the same twelve hours.
  */
 export const MAX_OCV_SEED_AGE_S = 12 * 3600;
 
+/**
+ * An anchored state from a rested OCV at a MEASURED temperature. There is no
+ * 25 C default any more (D6): the one production caller, seedSocFromOcv,
+ * refuses an absent temperature before it gets here.
+ */
 export function socStateFromOcv(
-  volts: number, chemistry: Chemistry, tempC = 25, restedSeconds = 0,
+  volts: number, chemistry: Chemistry, tempC: number, restedSeconds = 0,
 ): SocState {
   return {
     soc: socFromOcv(volts, chemistry, tempC),
@@ -100,16 +123,25 @@ export function socStateFromOcv(
  * old voltage as "Confirmed - Measured at rest" with the decay clock restarted.
  * Both now call this. Returns null for no row, a row from the future, a row
  * past the seed age, or a chemistry the app has no curve for.
+ *
+ * ⚠️ AND NULL FOR A ROW WHOSE TEMPERATURE IS NOT A MEASUREMENT (plan B1.6,
+ * D6). This read `row.temp_c ?? 25`, so a reading from a board whose sensor
+ * never answered seeded the gauge as if it were 25 C - 26 mV, 3-4 points, at
+ * 5 C. A null or non-finite temp_c, or `opts.tempValid === false` (the
+ * caller's ocvTempValid verdict: the board's TEMP_STUCK flag, a frozen run, a
+ * temperature annotation), seeds nothing.
  */
 export function seedSocFromOcv(
   row: { epoch_s: number; volts: number; temp_c: number | null; rested_s: number | null } | null,
   chemistry: Chemistry,
   nowS: number,
+  opts: { tempValid?: boolean } = {},
 ): SocState | null {
   if (!row || !isChemistry(chemistry)) return null;
   const ageS = nowS - row.epoch_s;
   if (!(ageS >= 0 && ageS <= MAX_OCV_SEED_AGE_S)) return null;
-  return { ...socStateFromOcv(row.volts, chemistry, row.temp_c ?? 25, row.rested_s ?? 0), secondsSinceAnchor: ageS };
+  if (opts.tempValid === false || row.temp_c == null || !Number.isFinite(row.temp_c)) return null;
+  return { ...socStateFromOcv(row.volts, chemistry, row.temp_c, row.rested_s ?? 0), secondsSinceAnchor: ageS };
 }
 
 /**
@@ -140,20 +172,26 @@ export const MIN_REST_V = 11.0;
  *     reason sync() itself refuses to record this frame as a reading);
  *   - a voltage outside what a real rested 12 V lead-acid terminal reads. A
  *     torn or misdecoded BLE frame is not a 0.001 V or 20 V battery, and
- *     socFromOcv would otherwise just clamp it to a confident 0 % or 100 %.
+ *     socFromOcv would otherwise just clamp it to a confident 0 % or 100 %;
+ *   - a reading with no temperature (lastOcvTempC null), or one the board
+ *     itself flags stuck (RawFlag.TEMP_STUCK, firmware 0.33.0+): plan B1.6, D6.
+ *     `opts.tempValid === false` (the caller's annotation / frozen-run verdict
+ *     for lastOcvEpoch) refuses it too.
  */
 export function seedSocFromLiveEstimator(
   raw: RawEstimatorState | null | undefined,
   chemistry: Chemistry,
   nowS: number,
+  opts: { tempValid?: boolean } = {},
 ): SocState | null {
   if (!raw || isUnpopulatedRawState(raw) || raw.estimatorsRan === false) return null;
+  if (raw.lastOcvTempC == null || !Number.isFinite(raw.lastOcvTempC) || raw.tempStuck === true) return null;
   const v = raw.lastOcvVolts;
   if (v == null || !Number.isFinite(v) || v < MIN_REST_V || v >= CHARGE_NOT_CHARGING_BELOW_V) return null;
   if (!(raw.lastOcvEpoch > 0)) return null;
   return seedSocFromOcv(
     { epoch_s: raw.lastOcvEpoch, volts: v, temp_c: raw.lastOcvTempC, rested_s: raw.lastOcvRestedS },
-    chemistry, nowS,
+    chemistry, nowS, opts,
   );
 }
 
@@ -220,8 +258,14 @@ export function restedOcvForDisplay(
  * case is the device's three-window anchor, recorded separately; the phone
  * writes only once the battery is settled by the BU-903 minimum. REST.minSeconds
  * itself is unchanged: stepSoc and restConfidence still use it.
+ *
+ * ⚠️ AND NEVER AT A TEMPERATURE THAT IS NOT A MEASUREMENT (plan B1.6): the row
+ * would carry a percentage converted at a stuck or absent temperature, and a
+ * stored soc is never recomputed. `tempValid` is required, so no caller can
+ * forget it.
  */
-export function shouldRecordLiveOcv(restedSeconds: number, flags: number): boolean {
+export function shouldRecordLiveOcv(restedSeconds: number, flags: number, tempValid: boolean): boolean {
+  if (!tempValid) return false;
   if (!(restedSeconds >= REST.goodSeconds)) return false;
   if (flags & (TFlag.ENGINE_RUNNING | TFlag.CHARGING)) return false;
   return true;
@@ -247,6 +291,36 @@ export interface SocStepInput {
    */
   engineRunning?: boolean;
   charging?: boolean;
+  /**
+   * Is `tempC` a measurement? (plan B1.6; domain/frozenTemp.ts ocvTempValid
+   * and the store's live gate decide.) REQUIRED, so no call site can forget
+   * it. When false the step integrates current with capacity factor 1.0 -
+   * what the firmware's Soc.h does on a NaN temperature - and applies NO OCV
+   * pull and NO re-anchor, however long the battery has been quiet.
+   */
+  tempValid: boolean;
+  /** Epoch seconds of this sample, for SocState.tempInvalidSinceS; optional. */
+  nowS?: number;
+  /**
+   * When the temperature stopped being a measurement, if the caller knows
+   * (the store's live gate: the start of the open annotation stretch or the
+   * frozen run). With tempValid false the state keeps the EARLIEST of this
+   * and what it already carried, so "temperature unavailable since" names when
+   * the sensor stopped - not this connection's first frame (B1.6 review).
+   */
+  invalidSinceS?: number | null;
+  /**
+   * The caller has NOT YET JUDGED whether tempC is a measurement (B1.6 review
+   * round 2: the store between a connect and its first sync's samples, when
+   * the live gate has only seen the phone's pre-sync log - which in the
+   * morning flow stops at last night's drive and cannot show a freeze that
+   * began during the rest). true: no OCV pull and no re-anchor, as for
+   * tempValid false, but the state's temperature fields carry over unchanged
+   * rather than claiming either verdict. A frame already known invalid
+   * (tempValid false) is invalid whatever this says. Integration is identical
+   * either way (capacity factor 1.0).
+   */
+  holdCorrection?: boolean;
 }
 
 /**
@@ -259,6 +333,19 @@ export interface SocStepInput {
  */
 export function stepSoc(s: SocState, x: SocStepInput): SocState {
   const { volts, amps, tempC, dtSeconds, chemistry, capacityAh } = x;
+  // ⚠️ A TEMPERATURE THAT IS NOT A MEASUREMENT CORRECTS NOTHING (plan B1.6, D6).
+  // A non-finite tempC is refused here too, whatever the caller said.
+  const tempValid = x.tempValid && tempC != null && Number.isFinite(tempC);
+  const fin = (v: number | null | undefined): v is number => v != null && Number.isFinite(v);
+  const carried = s.tempValid === false && fin(s.tempInvalidSinceS) ? s.tempInvalidSinceS : null;
+  const given = fin(x.invalidSinceS) ? x.invalidSinceS : null;
+  const tempInvalidSinceS = tempValid ? null
+    : (carried != null || given != null ? Math.min(carried ?? Infinity, given ?? Infinity)
+      : (fin(x.nowS) ? x.nowS : null));
+  const hold = x.holdCorrection === true;
+  const tempFields = hold && tempValid
+    ? { tempValid: s.tempValid, tempInvalidSinceS: s.tempInvalidSinceS }
+    : { tempValid, tempInvalidSinceS };
 
   // --- rest tracking -------------------------------------------------
   // Resting means the engine is off AND nothing is moving in or out. Either
@@ -270,6 +357,10 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   // --- coulomb counting ----------------------------------------------
   // Charging is lossy; discharging is not. Applying efficiency only on the
   // charge side is what keeps the integrator from drifting optimistic.
+  // Capacity factor 1.0 (the rated capacity) whatever the temperature, valid
+  // or not: what Soc.h does on NaN. The cold-capacity uncertainty for an
+  // invalid interval is bands.ts counterTerms' term at capacityFactor(-20 C)
+  // with the cap temperature-invalid (C7), not a point correction here.
   const efficiency = amps > 0 ? chargeAcceptance(s.soc, chemistry) : 1;
   const deltaAh = (amps * efficiency * dtSeconds) / 3600;
   let soc = s.soc + deltaAh / Math.max(1, capacityAh);
@@ -285,7 +376,10 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   let confidence = Math.max(0.1, s.confidence * (1 - 0.5 * Math.max(timeDecay, chargeDecay) * (dtSeconds / 3600)));
 
   // --- OCV correction -------------------------------------------------
-  const rc = restConfidence(restedSeconds);
+  // Only at a measured temperature: with tempValid false there is no pull and
+  // no re-anchor, however long the battery has been quiet.
+  // Nor while the caller has not yet judged it (holdCorrection).
+  const rc = tempValid && !hold ? restConfidence(restedSeconds) : 0;
   if (rc > 0 && quiet) {
     const ocvSoc = socFromOcv(volts, chemistry, tempC);
     // Blend gain: how fast we pull toward OCV. Scaled by rest confidence and by
@@ -298,7 +392,7 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
       // ⚠️ THIS IS THE MOMENT THE NUMBER BECOMES REAL. A fully settled OCV is
       // a measurement, so the estimate stops being a placeholder here and the
       // gauge is allowed to show it.
-      return { soc, confidence: Math.max(confidence, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
+      return { soc, confidence: Math.max(confidence, 0.9), restedSeconds, secondsSinceAnchor: 0, driftAh: 0, anchored: true, ...tempFields };
     }
   }
 
@@ -306,14 +400,39 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   // means the estimate has touched a real rested reading, so it carries
   // forward; integrating current alone never sets it.
   return { soc, confidence, restedSeconds, secondsSinceAnchor, driftAh,
-           anchored: s.anchored || (rc > 0 && quiet) };
+           anchored: s.anchored || (rc > 0 && quiet), ...tempFields };
 }
 
-/** Human-readable qualifier so the UI never shows a precise-looking lie. */
+const sinceText = (epochS: number) =>
+  new Date(epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/**
+ * Human-readable qualifier so the UI never shows a precise-looking lie.
+ *
+ * ⚠️ TEMPERATURE UNAVAILABLE CAPS THE LABEL AT "Rough" (plan B1.6 with C7).
+ * The count runs on at capacity factor 1.0 and cannot be re-anchored, and
+ * its cold-capacity term is taken at -20 C with the cap temperature-invalid,
+ * whose ceiling is Rough (qualifier.ts CAP_CEILING). Interim: B3.2 replaces
+ * this with the qualifier core. The cap itself does NOT lower confidence
+ * (the alert gate reads it).
+ *
+ * ⚠️ BUT SOC ALERTS STILL GET RARER ON A FROZEN-SENSOR CAR (B1.6 review
+ * note). With no re-anchor, confidence decays as any unanchored count does
+ * and falls under the 0.5 SoC-alert gate about half a day into a freeze;
+ * before B1.6 each rest re-anchored at the stuck value (confidence 0.9). The
+ * no-pull rule is the plan's, and nothing ships before B4.4: its C1/D51 band
+ * rule must replay a null-temperature and a frozen-sensor history (a
+ * confidence-decayed counting state with a truly low SoC) and still raise.
+ */
 export function socQuality(s: SocState): { label: string; detail: string } {
   // ⚠️ NOT "Rough" - "not measured". Rough is a hedge on a number; this state
   // has no number to hedge.
   if (!s.anchored) return { label: 'not measured', detail: 'Needs the battery parked and quiet to measure' };
+  if (s.tempValid === false) {
+    const since = s.tempInvalidSinceS != null && Number.isFinite(s.tempInvalidSinceS)
+      ? `temperature unavailable since ${sinceText(s.tempInvalidSinceS)}` : 'temperature unavailable';
+    return { label: 'Rough', detail: `Counted, not re-measured: ${since}` };
+  }
   if (s.confidence >= 0.85) return { label: 'Confirmed', detail: 'Measured at rest' };
   if (s.confidence >= 0.6) return { label: 'Good', detail: 'Tracked since last rest' };
   if (s.confidence >= 0.35) return { label: 'Estimated', detail: 'Battery has not rested recently' };
@@ -372,10 +491,14 @@ const pctOf = (frac: number) => Math.max(0, Math.min(100, Math.round(frac * 100)
 
 export function chargeFigure(a: {
   socState: SocState | null | undefined;
-  /** The newest reading: live telemetry when connected, else the newest log row. */
-  reading: { epochS: number; volts: number | null; amps: number | null; tempC: number | null } | null | undefined;
-  /** restedOcvForDisplay's pick, or null. */
-  lastRest: { volts: number; tempC: number | null; ageS: number } | null | undefined;
+  /**
+   * The newest reading: live telemetry when connected, else the newest log
+   * row. `tempValid` false (the caller's gate: TEMP_STUCK, a frozen run, a
+   * temperature annotation) withholds its percentage, as a null tempC does.
+   */
+  reading: { epochS: number; volts: number | null; amps: number | null; tempC: number | null; tempValid?: boolean } | null | undefined;
+  /** restedOcvForDisplay's pick, or null. `tempValid` as for `reading`. */
+  lastRest: { volts: number; tempC: number | null; ageS: number; tempValid?: boolean } | null | undefined;
   chemistry: unknown;
   nowS: number;
 }): ChargeFigure {
@@ -408,13 +531,20 @@ export function chargeFigure(a: {
       detail: `The board reads ${r.volts.toFixed(2)} V at its battery terminals.`,
     };
   }
+  // ⚠️ NO TEMPERATURE, NO PERCENTAGE (plan B1.6, D6). Both voltage tiers read
+  // `tempC ?? 25`; a tier whose temperature is not a measurement is skipped,
+  // and if that leaves nothing the card says why instead of "not measured".
+  let tempRefused = false;
   if (chem != null && r && r.volts != null && r.amps != null
       && Number.isFinite(r.volts) && Number.isFinite(r.amps)) {
     const age = a.nowS - r.epochS;
+    const p = socFromOcvChecked(r.volts, chem, r.tempC, r.tempValid !== false);
     if (age >= 0 && age <= CHARGE_VOLTAGE_MAX_AGE_S && Math.abs(r.amps) <= CHARGE_PARKED_MAX_A
+        && r.volts >= MIN_REST_V && r.volts < CHARGE_NOT_CHARGING_BELOW_V && p == null) tempRefused = true;
+    if (p != null && age >= 0 && age <= CHARGE_VOLTAGE_MAX_AGE_S && Math.abs(r.amps) <= CHARGE_PARKED_MAX_A
         && r.volts >= MIN_REST_V && r.volts < CHARGE_NOT_CHARGING_BELOW_V) {
       return {
-        pct: pctOf(socFromOcv(r.volts, chem, r.tempC ?? 25)),
+        pct: pctOf(p),
         kind: 'voltage',
         label: age < 15 * 60 ? 'estimate' : `estimate, ${agoText(age)}`,
         detail: `Estimated from ${r.volts.toFixed(2)} V while parked. It reads high for a while after a drive; a measured value replaces it after about an hour parked.`,
@@ -422,12 +552,21 @@ export function chargeFigure(a: {
     }
   }
   const o = a.lastRest;
-  if (chem != null && o && Number.isFinite(o.volts) && o.volts >= MIN_REST_V) {
+  const po = chem != null && o && Number.isFinite(o.volts) && o.volts >= MIN_REST_V
+    ? socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false) : null;
+  if (chem != null && o && Number.isFinite(o.volts) && o.volts >= MIN_REST_V && po == null) tempRefused = true;
+  if (chem != null && o && po != null) {
     return {
-      pct: pctOf(socFromOcv(o.volts, chem, o.tempC ?? 25)),
+      pct: pctOf(po),
       kind: 'last-rest',
       label: `last rest, ${agoText(Math.max(0, o.ageS))}`,
       detail: 'The last time the battery was measured at rest. It has been used since, so treat it as a starting point.',
+    };
+  }
+  if (tempRefused) {
+    return {
+      pct: null, kind: 'none', label: 'not computed (temperature not measured)',
+      detail: "The monitor's temperature is not a measurement right now (missing or stuck), so no charge is computed from the voltage; assuming 25 °C could be off by 3-10 points.",
     };
   }
   return { pct: null, kind: 'none', label: 'not measured', detail: 'Needs the battery parked and quiet to measure' };
