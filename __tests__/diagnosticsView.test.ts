@@ -19,6 +19,7 @@ import {
   boardHoldsZero, fmtLocalAndUtc, fmtLocalDateTimeExact, replaceReferencePrompt, sameMomentReference, setupChangeText,
   SETUP_KINDS, ZERO_REFUSAL_HEAD, type ZeroGateInput,
   calibratedText, invalidStretchSince, netChargeCaveatText,
+  BOARD_CLOCK_MARGIN_S, ocvVoltsCalibratedAtReading, zeroCoversWindow, zeroInsideWindowSentence,
 } from '../src/domain/diagnosticsView';
 import { currentCaveat, zeroDriftCaveat } from '../src/domain/currentCaveat';
 import { unavailableSince } from '../src/lib/tempHealth';
@@ -197,6 +198,44 @@ describe('SOC-8: the net-charge figure always carries an offset caveat (review r
   });
   test('zeroed unknown (no config, no row): no sentence of its own', () => {
     expect(netChargeCaveatText(null, null, null, ctx({}))).toBeNull();
+  });
+
+  // Review round 3: the integral is not reset by a zero (firmware g_net_as: boot and ZeroCoulomb only).
+  test('zeroed now, but not before this boot: the unzeroed band for the time before the zero', () => {
+    const c = ctx({ zeroed: true, zeroTempC: 25, itcCountsPerC: 77 });
+    const v = netChargeCaveatText(null, null, true, c, false)!;
+    expect(v).toBe(zeroInsideWindowSentence('net charge since boot', 'this boot', c));
+    expect(v).toMatch(/^Net charge since boot may include time before the zero/);
+    const mA = (t: string) => Number(t.match(/up to (\d+) mA/)![1]);
+    // The band named is the unzeroed one: wider than the credited floor.
+    expect(mA(v)).toBeGreaterThan(mA(netChargeCaveatText(null, null, true, c, true)!));
+    expect(mA(v)).toBe(mA(currentCaveat(false, c)!));
+    // The drift sentence of a zeroed board without itc follows it, not instead of it.
+    const c2 = ctx({ zeroed: true, zeroTempC: 33, itcCountsPerC: null });
+    const d = zeroDriftCaveat(c2.cal, c2.tempC)!;
+    expect(netChargeCaveatText(null, d, true, c2, false)).toBe(`${zeroInsideWindowSentence('net charge since boot', 'this boot', c2)} ${d}`);
+  });
+});
+
+describe('zeroCoversWindow: a zero made inside a window does not zero the whole window (review round 3)', () => {
+  const B = 1_792_000_000;
+  const cfg34 = (calibratedAt: number) => ({ zeroed: true, calibratedAt, itcCountsPerC: 77 });
+  test('the board\'s 0.34 stamp before the window (less the clock margin): covered; inside it: not', () => {
+    expect(zeroCoversWindow({ zeroedNow: true, summaryCal: null, cfg: cfg34(B - BOARD_CLOCK_MARGIN_S), fromS: B })).toBe(true);
+    expect(zeroCoversWindow({ zeroedNow: true, summaryCal: null, cfg: cfg34(B - BOARD_CLOCK_MARGIN_S + 1), fromS: B })).toBe(false);
+    expect(zeroCoversWindow({ zeroedNow: true, summaryCal: null, cfg: cfg34(B + 600), fromS: B })).toBe(false);
+  });
+  test('no proof is false: unknown window, pre-0.34 stamp, no stamp, not zeroed now', () => {
+    expect(zeroCoversWindow({ zeroedNow: true, summaryCal: null, cfg: cfg34(B - 86400), fromS: null })).toBe(false);
+    expect(zeroCoversWindow({ zeroedNow: true, summaryCal: null, cfg: { zeroed: true, calibratedAt: B - 86400, itcCountsPerC: null }, fromS: B })).toBe(false);
+    expect(zeroCoversWindow({ zeroedNow: true, summaryCal: null, cfg: cfg34(0), fromS: B })).toBe(false);
+    expect(zeroCoversWindow({ zeroedNow: false, summaryCal: { zeroed: true, zeroedAtS: B - 86400 }, cfg: cfg34(B - 86400), fromS: B })).toBe(false);
+    expect(zeroCoversWindow({ zeroedNow: true, summaryCal: { zeroed: true, zeroedAtS: B - 86400 }, cfg: null, fromS: null })).toBe(false);
+  });
+  test('the fleet history (zeroedAtS) proves it when it predates the window', () => {
+    expect(zeroCoversWindow({ zeroedNow: 1, summaryCal: { zeroed: true, zeroedAtS: B - 86400 }, cfg: null, fromS: B })).toBe(true);
+    expect(zeroCoversWindow({ zeroedNow: 1, summaryCal: { zeroed: true, zeroedAtS: B - 60 }, cfg: null, fromS: B })).toBe(false);
+    expect(zeroCoversWindow({ zeroedNow: 1, summaryCal: { zeroed: true, zeroedAtS: null }, cfg: null, fromS: B })).toBe(false);
   });
 });
 
@@ -388,8 +427,9 @@ const READINGS: Record<string, [number, number, number, number, number][]> = {
 describe('PRE-3: the board OCV line carries its tier', () => {
   const q = (dev: string, r: [number, number, number, number, number], chem = Chemistry.Flooded, cal = false) => boardOcvQualified(
     { lastOcvVolts: r[2], lastOcvTempC: r[4], lastOcvRestedS: r[3], ocvMethod: r[1] },
-    { voltsCalibrated: cal, chemistry: chem },
+    { chemistry: chem },
     !excludedAt(SEEDS, dev, r[0], 'temperature'),
+    cal,
   )!;
 
   test('real data (in-sample): nothing above Rough on either board; every 65-minute result withheld or Rough with its cap', () => {
@@ -423,9 +463,53 @@ describe('PRE-3: the board OCV line carries its tier', () => {
   });
 
   test('no reading, no line; the text names the tier', () => {
-    expect(boardOcvQualified({ lastOcvVolts: null, lastOcvTempC: null, lastOcvRestedS: 0, ocvMethod: OcvMethod.None }, null, true)).toBeNull();
+    expect(boardOcvQualified({ lastOcvVolts: null, lastOcvTempC: null, lastOcvRestedS: 0, ocvMethod: OcvMethod.None }, null, true, false)).toBeNull();
     expect(ocvTierText(q(A, READINGS[A][2]))).toMatch(/^as a charge reading: Rough - /);
     expect(ocvTierText(q(A, READINGS[A][0]))).toMatch(/^as a charge reading: Withheld - /);
+  });
+
+  // Review round 3: B3.2's rule - TODAY'S CALIBRATION DOES NOT CALIBRATE AN OLDER READING. The firmware keeps
+  // lastOcv across `cal volts`, so a Config that says calibrated now proves nothing about the stored reading.
+  describe('the voltage counts as calibrated only when the calibration predates the reading', () => {
+    const R = 1_791_831_761;
+    const raw = { lastOcvVolts: 12.70, lastOcvTempC: 25, lastOcvRestedS: 43200, ocvMethod: OcvMethod.TrueRested, lastOcvEpoch: R };
+    const cfg34 = (calibratedAt: number) => ({ voltsCalibrated: true, calibratedAt, itcCountsPerC: 0, chemistry: Chemistry.Flooded });
+    const tierOf = (calibratedAt: number) => {
+      const c = cfg34(calibratedAt);
+      return boardOcvQualified(raw, c, true, ocvVoltsCalibratedAtReading(null, c, raw.lastOcvEpoch))!;
+    };
+    const uncal = boardOcvQualified(raw, { chemistry: Chemistry.Flooded }, true, false)!;
+
+    test('Config calibrated, the calibration AFTER the reading: the uncalibrated caps, tier and range', () => {
+      const x = tierOf(R + 3600);
+      expect(x.caps).toContain('uncalibrated-volts');
+      expect(x.tier).toBe(uncal.tier);
+      expect(displayRange(x)).toBe(displayRange(uncal));
+      expect(x.reason).toBe(uncal.reason);
+    });
+
+    test('control: a 0.34 stamp at or before the reading credits the gain (and moves this cell up a tier, so the rule bites)', () => {
+      const before = tierOf(R - 3600);
+      expect(before.caps).not.toContain('uncalibrated-volts');
+      expect(rank(before.tier)).toBeLessThan(rank(uncal.tier));
+      expect(tierOf(R).caps).not.toContain('uncalibrated-volts');
+    });
+
+    test('no proof is false: pre-0.34 stamp, no stamp, no reading time, not calibrated now', () => {
+      expect(ocvVoltsCalibratedAtReading(null, { voltsCalibrated: true, calibratedAt: R - 3600, itcCountsPerC: null }, R)).toBe(false);
+      expect(ocvVoltsCalibratedAtReading(null, { voltsCalibrated: true, calibratedAt: 0, itcCountsPerC: 0 }, R)).toBe(false);
+      expect(ocvVoltsCalibratedAtReading(null, cfg34(R - 3600), 0)).toBe(false);
+      expect(ocvVoltsCalibratedAtReading(null, cfg34(R - 3600), null)).toBe(false);
+      expect(ocvVoltsCalibratedAtReading(null, { voltsCalibrated: false, calibratedAt: R - 3600, itcCountsPerC: 0 }, R)).toBe(false);
+      expect(ocvVoltsCalibratedAtReading(null, null, R)).toBe(false);
+    });
+
+    test('the fleet history (B3.2 voltsCalibratedAt) decides when it proves it', () => {
+      const pre = { voltsCalibrated: false, calibratedAt: 0, itcCountsPerC: null };
+      expect(ocvVoltsCalibratedAtReading({ voltsCalibrated: true, voltsCalibratedAtS: R - 1 }, pre, R)).toBe(true);
+      expect(ocvVoltsCalibratedAtReading({ voltsCalibrated: true, voltsCalibratedAtS: R + 1 }, pre, R)).toBe(false);
+      expect(ocvVoltsCalibratedAtReading({ voltsCalibrated: true, voltsCalibratedAtS: null }, pre, R)).toBe(false);
+    });
   });
 });
 

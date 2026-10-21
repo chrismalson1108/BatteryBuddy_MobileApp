@@ -204,6 +204,7 @@ the gauge and the methods panel show.
   'App SoC', 'SoC confidence' and the rest timer print the top-level
   SocState fields. Per B4.3's spec they show `count.soc`, and '—' unless
   `count.anchored` (and not while `count.gapUnverifiedFromS` is set).
+  Done in B4.3 (a455845, integration a13a08c): see B4.3's subsection below.
 - **B4.6 (store.ts in batch 4): the commissioning baseline receives unmarked
   cranks.** This is the B3.3 hand-off "B3.2 / store.ts", not done in B3.2.
   `baselineFromCranks` (SOH-9) now needs each crank's `restClass` and
@@ -267,6 +268,42 @@ the gauge and the methods panel show.
   from the fleet summary whose device is the connected board (never matched
   by vehicle alone); no such summary means no rating, so withheld. Pinned in
   diagnosticsView.test.ts and screensDiag.smoke.test.tsx.
+- **Done in B4.3 review round 3: the windows a zero or calibration covers.**
+  The PRE-3 tier on the board's stored resting-voltage reading credits the
+  voltage gain only when the calibration is known to predate the reading
+  (`ocvVoltsCalibratedAtReading`: B3.2's `voltsCalibratedAt` over the fleet
+  history, or a 0.34 stamp at or before the reading), never from today's
+  Config: the firmware keeps lastOcv across `cal volts`. "Net charge since
+  boot" counts as zeroed only when the zero predates this boot
+  (`zeroCoversWindow`; firmware g_net_as resets only at boot and on
+  ZeroCoulomb, never on a zero); the trip rows never do, because the board
+  does not report when the trip began. Otherwise one decimal and a sentence
+  naming the unzeroed band for the time before the zero.
+  - **Known limit:** the boot time is phone now minus the board's uptimeMs,
+    a 32-bit millis() that wraps after 49.7 days of continuous running. A
+    wrapped uptime puts the boot later than it was, so a zero made in the
+    lost stretch would be credited. Nothing on the wire says whether it
+    wrapped. Candidate (firmware, later): send a 64-bit uptime or the boot
+    epoch in a spare Status byte range.
+- **Trips owner (B4.1/B4.2, whoever owns the trip screens): the same
+  today's-zero pattern.** The trip screens format charge with today's
+  `zeroed` (fmtChargeAh) whatever the trip's window. Use B3.2's
+  `calForWindow` / B4.3's `zeroCoversWindow` over the trip's own start, as
+  Diagnostics now does.
+- **B3.2 owner: two notes from B4.3 review round 3, no B4.3 change.**
+  - A synthetic seeded count measured at 25 °C (12-h reading, then 30 min at
+    -0.5 A) comes out Rough with cap 'temperature-invalid' and reason "the
+    temperature was not measured". The likely source is
+    `phoneCountIntervals`' unaccounted time (sinceAnchorS - countedS - gapS,
+    here the 10 min between the reading and the seed), which is placed at an
+    invalid temperature. Conservative, but the reason is wrong for "time
+    with no record": give that time its own reason, or confirm and reword.
+  - Diagnostics and the vehicle methods panel call `phoneCountQualified`
+    without `domain`; `chargeFigure` passes `domainFor(...)`. They agree
+    today; if the cap above goes, pass the same domain in all three.
+- **B4.1/B5: "Device SoC" on Diagnostics still prints the board's bare
+  telemetry.soc.** Show it through `boardCountQualified`, or label it as the
+  board's raw count.
 - **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
   0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
   SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not

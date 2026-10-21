@@ -214,13 +214,94 @@ describe('Diagnostics (B4.3)', () => {
     expect(t).toContain(`App SoC: ${q.tier[0].toUpperCase()}${q.tier.slice(1)}, ${displayRange(q)}.`);
     expect(t).toContain('App count anchor 12-h reading');
 
-    // The fleet has no summary for the connected board: no battery rating, so
-    // no qualifier - "—" with the reason, never the bare count, and never a
-    // different board's battery.
-    fixtureStore.setState({ fleet: fixtureStore.getState().fleet.map((f: any) => ({ ...f, device: { ...f.device, device_id: 'aaaaaaaaaaaa' } })) });
+    // The fleet has no summary for the connected board (not loaded yet, or no
+    // vehicle has it): no qualifier - "—" with that reason, never the bare
+    // count, and never a different board's battery. Review round 3: the reason
+    // says the battery has not loaded rather than "no battery rating".
+    const fleet0 = fixtureStore.getState().fleet;
+    fixtureStore.setState({ fleet: fleet0.map((f: any) => ({ ...f, device: { ...f.device, device_id: 'aaaaaaaaaaaa' } })) });
     const t2 = (await render(<Screen />)).text();
     expect(t2).toMatch(/App SoC — %/);
-    expect(t2).toContain('App SoC withheld: no battery rating.');
+    expect(t2).toContain('App SoC withheld: no vehicle\'s battery is loaded for this board yet.');
+
+    // This board's summary with no battery: no battery rating.
+    fixtureStore.setState({ fleet: fleet0.map((f: any) => ({ ...f, battery: null })) });
+    const t3 = (await render(<Screen />)).text();
+    expect(t3).toMatch(/App SoC — %/);
+    expect(t3).toContain('App SoC withheld: no battery rating.');
+
+    // Review round 3: a chemistry code out of range withholds it, with that reason.
+    fixtureStore.setState({ fleet: fleet0.map((f: any) => ({ ...f, battery: { ...f.battery, chemistry: 99 } })) });
+    const t4 = (await render(<Screen />)).text();
+    expect(t4).toMatch(/App SoC — %/);
+    expect(t4).toContain('App SoC withheld: the battery chemistry is unknown.');
+  });
+
+  describe('review round 3: a zero or calibration made inside a window does not cover the whole window', () => {
+    const nowS = () => Math.floor(Date.now() / 1000);
+    const board34 = (calibratedAt: number) => {
+      const tr = fixtureTransport({ firmware: '0.34.0' });
+      tr.config = fakeConfig({ ratedCca: FIX.ratedCca, itcCountsPerC: 77, zeroed: true, zeroTempC: 25, voltsCalibrated: true, calibratedAt });
+      return tr;
+    };
+
+    test('net charge since boot: a zero made during this boot gives one decimal and the before-the-zero sentence', async () => {
+      // Fixture uptime 7200 s, so this boot began about 2 h ago; the zero 10 min ago.
+      fixtureStore.setState({ transport: board34(nowS() - 600) });
+      const Screen = D();
+      const t = (await render(<Screen />)).text();
+      expect(t).toContain('Net charge since boot -0.2 Ah');
+      expect(t).toContain('Net charge since boot may include time before the zero: the channel is zeroed now, but the zero is not known to predate this boot');
+      expect(t).not.toContain('Net charge integrates the offset left after the zero');
+    });
+
+    test('control: a zero a day before this boot is credited (two decimals, the floor sentence)', async () => {
+      fixtureStore.setState({ transport: board34(nowS() - 86400) });
+      const Screen = D();
+      const t = (await render(<Screen />)).text();
+      expect(t).toContain('Net charge since boot -0.19 Ah');
+      expect(t).toContain('Net charge integrates the offset left after the zero');
+      expect(t).not.toContain('Net charge since boot may include time before the zero');
+    });
+
+    test('the trip rows: the board does not report when the trip began, so a zeroed board shows one decimal and says why', async () => {
+      fixtureStore.setState({ transport: board34(nowS() - 86400) });
+      const Screen = D();
+      const t = (await render(<Screen />)).text();
+      const tr = fixtureStore.getState().transport as any;
+      const chg = 4820.5 / 3600;
+      tr.rawState = { ...tr.rawState, tripChgAs: 4820.5 };
+      fixtureStore.setState({ transport: tr });
+      const t1 = (await render(<Screen />)).text();
+      expect(t1).toContain(`Charge in, this trip ${chg.toFixed(1)} Ah`);
+      expect(t1).not.toContain(`Charge in, this trip ${chg.toFixed(2)} Ah`);
+      expect(t1).toContain('The trip\'s charge in and out may include time before the zero');
+      expect(t).toContain('Charge in, this trip 0.0 Ah');
+    });
+
+    test('PRE-3: a board calibrated now, but after its stored reading, shows the uncalibrated tier', async () => {
+      const R = nowS() - 3 * 86400;
+      const ocv = { lastOcvVolts: 12.70, lastOcvTempC: 25, lastOcvEpoch: R, lastOcvRestedS: 43200, ocvMethod: OcvMethod.TrueRested };
+      const { boardOcvQualified, ocvTierText } = require('../src/domain/diagnosticsView') as typeof import('../src/domain/diagnosticsView');
+      const uncal = ocvTierText(boardOcvQualified(ocv, { chemistry: Chemistry.Flooded }, true, false))!;
+      const cal = ocvTierText(boardOcvQualified(ocv, { chemistry: Chemistry.Flooded }, true, true))!;
+      expect(cal).not.toBe(uncal);
+      const Screen = D();
+
+      const after = board34(R + 3600);
+      after.rawState = { ...after.rawState!, ...ocv } as any;
+      fixtureStore.setState({ transport: after });
+      const t = (await render(<Screen />)).text();
+      expect(t).toContain(uncal);
+      expect(t).not.toContain(cal);
+
+      // Control: calibrated before the reading, the gain is credited.
+      const before = board34(R - 3600);
+      before.rawState = { ...before.rawState!, ...ocv } as any;
+      fixtureStore.setState({ transport: before });
+      const t2 = (await render(<Screen />)).text();
+      expect(t2).toContain(cal);
+    });
   });
 
   describe('calibration provenance, three states', () => {

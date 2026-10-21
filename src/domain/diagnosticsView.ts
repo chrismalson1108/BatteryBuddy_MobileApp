@@ -40,6 +40,7 @@ import {
 } from './dataQuality';
 import { isZeroed, offsetSentence, type CaveatContext } from './currentCaveat';
 import { qualifiedReading } from './ocvQuality';
+import { voltsCalibratedAt, type ChargeCal } from './socCharge';
 import { displayRange, displayText, type Qualified } from './qualifier';
 import { firmwareAtLeast } from './resetReason';
 
@@ -246,11 +247,28 @@ export function zeroHoldLine(
 export function netChargeCaveatText(
   unzeroedCaveat: string | null, driftCaveat: string | null,
   zeroed: number | boolean | null | undefined, ctx: CaveatContext,
+  zeroCoversBoot = true,
 ): string | null {
   if (unzeroedCaveat) return unzeroedCaveat;
+  if (isZeroed(zeroed) && !zeroCoversBoot) {
+    // Review round 3: zeroed now, but not known to have been before this boot.
+    return `${zeroInsideWindowSentence('net charge since boot', 'this boot', ctx)}${driftCaveat ? ` ${driftCaveat}` : ''}`;
+  }
   if (driftCaveat) return driftCaveat;
   if (!isZeroed(zeroed)) return null;
   return `Net charge integrates the offset left after the zero: amps and amp-hours ${offsetSentence(true, ctx)}.`;
+}
+
+/**
+ * The sentence for a figure integrated over a window the zero is not known to
+ * cover (zeroCoversWindow false on a zeroed board): the time before the zero
+ * ran at the UNZEROED band (offsetSentence(false)), so the figure is shown to
+ * one decimal and says so.
+ */
+export function zeroInsideWindowSentence(figure: string, window: string, ctx: CaveatContext): string {
+  const head = figure.charAt(0).toUpperCase() + figure.slice(1);
+  return `${head} may include time before the zero: the channel is zeroed now, but the zero is not known to predate ${window}, `
+    + `and the board's count is not reset by a zero. Amp-hours counted before it ${offsetSentence(false, ctx)}.`;
 }
 
 /**
@@ -529,13 +547,17 @@ export function appCountFigure(view: Pick<AppCountView, 'soc'>, q: Qualified | n
  * figure (B3.1 qualifiedReading, socQ): a 65-minute result (Extrapolated or
  * SettledTerminal) is a 'board-65' prediction, capped Rough; a TrueRested
  * reading is 'board-12h'. The rest clock is the board's own rested_s (no log
- * here, so no stop time). The voltage counts as calibrated only when Config
- * says so; the chemistry is the board's. null with no reading.
+ * here, so no stop time). The voltage counts as calibrated only when the
+ * calibration is known to have taken effect at or before the reading
+ * (`voltsCalibratedAtReading`, from ocvVoltsCalibratedAtReading) - never
+ * because Config says so today. The chemistry is the board's. null with no
+ * reading.
  */
 export function boardOcvQualified(
   raw: Pick<RawEstimatorState, 'lastOcvVolts' | 'lastOcvTempC' | 'lastOcvRestedS' | 'ocvMethod'>,
-  cfg: Pick<DeviceConfig, 'voltsCalibrated' | 'chemistry'> | null,
+  cfg: Pick<DeviceConfig, 'chemistry'> | null,
   tempValidAtReading: boolean,
+  voltsCalibratedAtReading: boolean,
 ): Qualified | null {
   if (!finite(raw.lastOcvVolts) || raw.ocvMethod === OcvMethod.None) return null;
   const source = raw.ocvMethod === OcvMethod.TrueRested ? 'board-12h' as const : 'board-65' as const;
@@ -544,10 +566,80 @@ export function boardOcvQualified(
   return qualifiedReading(raw.lastOcvVolts, {
     source, parkedS: null, quietS: restedS, restedS,
     tempValid: tempValidAtReading && tempC != null, tempC,
-    voltsCalibrated: cfg?.voltsCalibrated === true,
+    voltsCalibrated: voltsCalibratedAtReading === true,
     chemistry: cfg ? cfg.chemistry : null,
     isEma: false,
   }).socQ;
+}
+
+/**
+ * The board's own proof that a calibration step preceded a moment, epoch s:
+ * a 0.34 stamp (calibratedAt) at or before it. ⚠️ ONLY 0.34 STAMPS EVERY STEP
+ * (calibratedText): its stamp is the LATEST of the last zero, `cal volts`,
+ * `cal shunt` and `cal itc`, so a stamp at or before the moment proves each of
+ * those that is set now was made at or before it too. Firmware before 0.34
+ * never stamps (a leftover stamp there says nothing about a later `cal volts`
+ * or zero), and a 0 stamp, a 0 moment (no clock) or an unknown moment proves
+ * nothing. `marginS` is subtracted from the moment when it is phone time
+ * compared with the board's clock.
+ */
+function boardStampPrecedes(
+  cfg: Pick<DeviceConfig, 'calibratedAt' | 'itcCountsPerC'> | null | undefined, atS: number | null | undefined, marginS = 0,
+): boolean {
+  return cfg != null && cfg.itcCountsPerC != null && finite(cfg.calibratedAt) && cfg.calibratedAt > 0
+    && finite(atS) && atS > 0 && cfg.calibratedAt <= atS - marginS;
+}
+
+/**
+ * ⚠️ TODAY'S CALIBRATION DOES NOT CALIBRATE AN OLDER READING (B3.2's rule,
+ * voltsCalibratedAt; B4.3 review round 3). Was the voltage gain calibrated
+ * when the board took its last resting-voltage reading? The firmware keeps
+ * lastOcv across `cal volts` (it never recomputes the stored reading), so a
+ * reading from before procedure P4 was taken with the uncalibrated gain. True
+ * only on a proof: the fleet's calibration history (voltsCalibratedAt over the
+ * snapshots' voltsCalibratedAtS), or the board calibrated now with a 0.34
+ * stamp at or before the reading (both on the board's clock). An unknown
+ * reading time (0: the board had no clock) or no proof is false: the wider
+ * gain term and the 'uncalibrated-volts' cap.
+ */
+export function ocvVoltsCalibratedAtReading(
+  summaryCal: ChargeCal | null | undefined,
+  cfg: Pick<DeviceConfig, 'voltsCalibrated' | 'calibratedAt' | 'itcCountsPerC'> | null | undefined,
+  readingEpochS: number | null | undefined,
+): boolean {
+  if (!finite(readingEpochS) || readingEpochS <= 0) return false;
+  if (voltsCalibratedAt(summaryCal, readingEpochS)) return true;
+  return cfg?.voltsCalibrated === true && boardStampPrecedes(cfg, readingEpochS);
+}
+
+/**
+ * How far phone time and the board's clock may disagree when a board stamp is
+ * compared with a window start the phone computed (now - uptime). The phone
+ * sets the board's clock; two minutes covers the link delay and a stale set.
+ */
+export const BOARD_CLOCK_MARGIN_S = 120;
+
+/**
+ * ⚠️ A ZERO MADE INSIDE A WINDOW DOES NOT ZERO THE WHOLE WINDOW (B3.2's rule,
+ * calForWindow; B4.3 review round 3). The board's net-charge integral resets
+ * only at boot and on ZeroCoulomb - neither the console `zero` nor BLE
+ * ZeroCurrent touches it - and the trip counters persist across reboots. So a
+ * zero made part-way through holds the unzeroed time before it. True only
+ * when the channel is zeroed now AND the zero is known to predate the window's
+ * start: the fleet's history (zeroedAtS at or before it), or a 0.34 board
+ * stamp at or before it less BOARD_CLOCK_MARGIN_S. An unknown start (null:
+ * the trip, whose start the board does not report) is false.
+ */
+export function zeroCoversWindow(x: {
+  zeroedNow: number | boolean | null | undefined;
+  summaryCal: ChargeCal | null | undefined;
+  cfg: Pick<DeviceConfig, 'zeroed' | 'calibratedAt' | 'itcCountsPerC'> | null | undefined;
+  fromS: number | null | undefined;
+}): boolean {
+  if (!isZeroed(x.zeroedNow) || !finite(x.fromS)) return false;
+  const c = x.summaryCal;
+  if (c?.zeroed === true && finite(c.zeroedAtS) && c.zeroedAtS <= x.fromS - BOARD_CLOCK_MARGIN_S) return true;
+  return x.cfg?.zeroed === true && boardStampPrecedes(x.cfg, x.fromS, BOARD_CLOCK_MARGIN_S);
 }
 
 const TIER_WORD: Readonly<Record<Qualified['tier'], string>> = {

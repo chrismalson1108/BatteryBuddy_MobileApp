@@ -21,7 +21,7 @@ import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
 import { liveTempGate, type LiveTempGate } from '../lib/tempHealth';
 import {
   appCountFigure, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, invalidStretchSince,
-  netChargeCaveatText, ocvTierText,
+  netChargeCaveatText, ocvTierText, ocvVoltsCalibratedAtReading, zeroCoversWindow, zeroInsideWindowSentence,
   parseLocalDateTime, replaceReferencePrompt, rinJumpLine, sameMomentReference, setupChangeAnnotation, setupChangeText,
   setupKindSpec, tempReferenceFromInput, zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
 } from '../domain/diagnosticsView';
@@ -313,9 +313,12 @@ export default function DiagnosticsScreen() {
   const countBattery = countSummary?.battery ?? null;
   const countChem = (countBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const countCal = countSummary?.chargeInputs?.cal ?? (offsetDeviceId ? { deviceId: offsetDeviceId } : null);
+  // No fleet summary for this board (not loaded yet, or no vehicle has it):
+  // withheld, and said as that rather than "no battery rating".
   const appCountQ = appCount.soc == null ? null
-    : !isChemistry(countChem) ? withheldCharge('the battery chemistry is unknown')
-      : phoneCountQualified(liveSoc, { battery: countBattery, cal: countCal, chem: countChem });
+    : countSummary == null ? withheldCharge('no vehicle\'s battery is loaded for this board yet')
+      : !isChemistry(countChem) ? withheldCharge('the battery chemistry is unknown')
+        : phoneCountQualified(liveSoc, { battery: countBattery, cal: countCal, chem: countChem });
   const appFig = appCountFigure(appCount, appCountQ);
   // PRE-3: the board's last resting-voltage reading, with its tier. Its
   // temperature counts only if nothing marks it invalid at the reading's own
@@ -324,8 +327,23 @@ export default function DiagnosticsScreen() {
     && annotations != null && offsetDeviceId != null
     && !excludedAt(annotations, offsetDeviceId, raw.lastOcvEpoch, 'temperature')
     && !(gate && !gate.valid && (gate.sinceS == null || gate.sinceS <= raw.lastOcvEpoch));
-  const ocvTier = raw ? ocvTierText(boardOcvQualified(raw, cfg, ocvTempValid)) : null;
+  // Review round 3: the gain counts as calibrated only if the calibration is
+  // known to predate the reading (B3.2's rule) - today's Config does not
+  // calibrate a reading the firmware kept from before `cal volts`.
+  const summaryCal = countSummary?.chargeInputs?.cal ?? null;
+  const ocvVoltsCal = raw != null && ocvVoltsCalibratedAtReading(summaryCal, cfg, raw.lastOcvEpoch);
+  const ocvTier = raw ? ocvTierText(boardOcvQualified(raw, cfg, ocvTempValid, ocvVoltsCal)) : null;
   const zeroedNow = cfg ? cfg.zeroed : deviceRow?.zeroed ?? null;
+  // Review round 3: netAh resets only at boot (or ZeroCoulomb), never on a
+  // zero, so it is credited as zeroed only when the zero predates this boot.
+  // The trip counters persist across reboots and the board does not report
+  // when the trip began: an unknown window, so never credited.
+  // ⚠️ uptimeMs is the board's 32-bit millis(), which wraps after 49.7 days of
+  // continuous running; a wrapped uptime puts this boot later than it was.
+  // Nothing on the wire says whether it wrapped (noted in OPEN_WORK E4).
+  const bootS = telemetry != null && Number.isFinite(telemetry.uptimeMs) ? nowS - telemetry.uptimeMs / 1000 : null;
+  const netZeroed = zeroCoversWindow({ zeroedNow, summaryCal, cfg, fromS: bootS });
+  const tripZeroed = zeroCoversWindow({ zeroedNow, summaryCal, cfg, fromS: null });
   const offsetCtx = {
     cal: { ...(cfg ?? {}), deviceId: offsetDeviceId },
     tempC: tempValidNow ? telemetry?.tempC ?? null : null,
@@ -333,7 +351,10 @@ export default function DiagnosticsScreen() {
   };
   const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);
   const zeroDrift = cfg?.zeroed ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
-  const netChargeCaveat = netChargeCaveatText(caveat, zeroDrift, zeroedNow, offsetCtx);
+  const netChargeCaveat = netChargeCaveatText(caveat, zeroDrift, zeroedNow, offsetCtx, netZeroed);
+  const tripCaveat = caveat ?? (zeroedNow && !tripZeroed
+    ? zeroInsideWindowSentence('the trip\'s charge in and out', 'the trip (the board does not report when it began)', offsetCtx)
+    : null);
   // The board's reset cause: the live STATUS when it has answered, else what
   // the last sync stored. resetReasonLabel refuses 0 and pre-0.26 codes.
   const resetCode = status?.lastErrorCode ?? deviceRow?.last_error_code ?? null;
@@ -456,8 +477,11 @@ export default function DiagnosticsScreen() {
                     ZeroCoulomb (whose button is gone, D11), never by an anchor;
                     fmtChargeAh gives two decimals once zeroed and one before,
                     because an unzeroed offset of a few hundred mA makes the
-                    second a noise digit. The offset caveat follows below. */}
-                <Stat label="Net charge since boot" value={fmtChargeAh(telemetry.netAh, zeroedNow)} unit="Ah" />
+                    second a noise digit. "Zeroed" here means the zero predates
+                    this boot (zeroCoversWindow): a zero made mid-boot leaves
+                    the unzeroed time before it in the figure (review round 3).
+                    The offset caveat follows below. */}
+                <Stat label="Net charge since boot" value={fmtChargeAh(telemetry.netAh, netZeroed)} unit="Ah" />
                 <Stat label="Device SoC" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
                 {/* SOC-8 / B3.2: the SOC-7 phone count, "—" unless anchored, and through phoneCountQualified (its tier, or "—" with the reason). */}
                 <Stat label="App SoC" value={appFig.value} unit="%" />
@@ -587,9 +611,9 @@ export default function DiagnosticsScreen() {
                       rested open-circuit reading.
                     </Caption>
                   ) : null}
-                  <KeyValue k="Charge in, this trip"  v={`${fmtChargeAh(raw.tripChgAs / 3600, zeroedNow)} Ah`} />
-                  <KeyValue k="Charge out, this trip" v={`${fmtChargeAh(Math.abs(raw.tripDsgAs) / 3600, zeroedNow)} Ah`} />
-                  {caveat ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
+                  <KeyValue k="Charge in, this trip"  v={`${fmtChargeAh(raw.tripChgAs / 3600, tripZeroed)} Ah`} />
+                  <KeyValue k="Charge out, this trip" v={`${fmtChargeAh(Math.abs(raw.tripDsgAs) / 3600, tripZeroed)} Ah`} />
+                  {tripCaveat ? <Caption style={{ color: t.watch }}>{tripCaveat}</Caption> : null}
 
                   <Divider />
                   {/* The rest timer is the thing you actually want to watch after
