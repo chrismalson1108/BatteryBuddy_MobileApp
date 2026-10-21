@@ -168,6 +168,22 @@ describe('detectCapture: CAPTURE_CHANGE trend boundaries (TEM-8)', () => {
     const out = detectCapture({ ...gap, estimator: [{ read_at: 1500, flags: 0, firmware: '0.30.2' }, { read_at: 2500, flags: 0, firmware: '0.30.2' }, { read_at: 5500, flags: 0, firmware: '0.31.2' }, { read_at: 7000, flags: 0, firmware: '0.31.2' }] });
     expect(out.map((c) => [c.params!.seq, c.params!.prev, c.params!.rev])).toEqual([[2, 2, null], [3, null, 3]]);
   });
+
+  it('the OTA reads lie before the loaded window: the newest earlier crank\'s STORED capture_rev seeds the step (B3.3 review round 2)', () => {
+    // The 0.30.2 reads that placed seq 1 were not loaded this run; only the 0.31.2 reads after it were. seq 1 was
+    // stamped rev 2 by backfillCaptureRevs on an earlier refresh, so the true 2 -> 3 step at seq 2 is written.
+    const reads = [{ read_at: 3000, flags: 0, firmware: '0.31.2' }, { read_at: 6000, flags: 0, firmware: '0.31.2' }];
+    const dev = (cranks: { seq: number; epochS: number; iAtVmin: number; captureRev?: number | null }[]) => ({ ...input(4000, 10000), deviceId: 'phone-only', cranks, estimator: reads });
+    const step = detectCapture(dev([{ seq: 1, epochS: 1000, iAtVmin: -500, captureRev: 2 }, { seq: 2, epochS: 5000, iAtVmin: -500 }]));
+    expect(step.map((c) => [c.params!.seq, c.params!.prev, c.params!.rev])).toEqual([[2, 2, 3]]);
+    // Same revision stored: no step. Unstamped: no seed, so no boundary (never a false one).
+    expect(detectCapture(dev([{ seq: 1, epochS: 1000, iAtVmin: -500, captureRev: 3 }, { seq: 2, epochS: 5000, iAtVmin: -500 }]))).toEqual([]);
+    expect(detectCapture(dev([{ seq: 1, epochS: 1000, iAtVmin: -500, captureRev: null }, { seq: 2, epochS: 5000, iAtVmin: -500 }]))).toEqual([]);
+    // Only the NEWEST earlier crank seeds: an older stamped one behind an unstamped one is not used.
+    expect(detectCapture(dev([
+      { seq: 1, epochS: 500, iAtVmin: -500, captureRev: 2 }, { seq: 2, epochS: 1000, iAtVmin: -500, captureRev: null }, { seq: 3, epochS: 5000, iAtVmin: -500 },
+    ]))).toEqual([]);
+  });
 });
 
 describe('backfillCaptureRevs writes the derived column only, once per crank per session (TEM-8)', () => {

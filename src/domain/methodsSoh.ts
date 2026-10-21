@@ -23,7 +23,7 @@ import {
 } from './estimation';
 import { measuredRInt, type Chemistry, type CrankEvent } from '../device/contract';
 import type { MethodResult } from './methodsCore';
-import { qualify, type Term } from './qualifier';
+import { qualify } from './qualifier';
 import { DQ_POLICY, isDqKind } from './dataQuality';
 import type { WearTrend } from './wearTrend';
 
@@ -107,20 +107,29 @@ const ARRHENIUS_REJECTED = 'Arrhenius (beta 1500 K) - rejected by this battery\'
 export const ARRHENIUS_CAVEAT =
   'Crank-to-crank scatter 13.7 % against 2.5 % for the CDR curve on 68 starts, and 11.5 % against 2.4 % on starts after 8 h or more of rest; it assumes about 1.5 %/°C where the data show under 0.2 %/°C at 21-67 °C.';
 
-/** One subset as a row: health on its median, with its rank interval as the row's Qualified range. */
+/**
+ * One subset as a row: health on its median, with the subset's FULL Qualified
+ * figure (computeSoh's `q`: rank interval + derate + temperature curve +
+ * catalogue rating + SOH_BOX caps).
+ *
+ * ⚠️ NEVER THE RANK INTERVAL ALONE (B3.3 review). A Qualified built from the
+ * precision term only made the overnight row 'confirmed' beside an
+ * 'estimated' headline of the same number - a widened qualifier on a
+ * rated-basis figure that rides on the unvalidated 0.42 derate. A subset
+ * without computeSoh's `q` (a caller that built it bare) gets no Qualified;
+ * its rank interval stays in the caveat as text.
+ */
 function subsetRow(id: string, label: string, basis: string, s: SohSubset | undefined): MethodResult {
   const ok = s != null && s.soh != null && s.n >= 3 && s.precisionLo != null && s.precisionHi != null;
   const v = ok ? s!.soh! * 100 : null;
-  const terms: Term[] = ok
-    ? [{ id: 'soh-precision', label: 'Rank interval of the median start', kind: 'bound', lo: Math.max(0, v! - s!.precisionLo! * 100), hi: Math.max(0, s!.precisionHi! * 100 - v!), resolved: true }]
-    : [];
+  const q = ok && s!.q != null && s!.q.value != null ? s!.q : null;
   return {
     id, label, basis,
     caveat: s == null || s.n === 0 ? 'No such starts in the window.'
       : ok ? `${s.n} starts; rank interval ${Math.round(s.precisionLo! * 100)}-${Math.round(s.precisionHi! * 100)} % (${Math.round((s.coverage ?? 0) * 1000) / 10} % coverage), band ${s.band}.`
         : `${s.n} start${s.n === 1 ? '' : 's'}: 3 are needed for a figure.`,
     value: v, unit: '%',
-    ...(ok ? { qualified: qualify('health_pct', v!, terms) } : {}),
+    ...(q ? { qualified: q } : {}),
   };
 }
 
@@ -229,7 +238,9 @@ export function sohMethods(i: SohInputs): MethodResult[] {
       label: 'Change since monitoring began (relative, not health)',
       basis: 'The median R25 of the newest 10 overnight starts over that of the first 10 in the same capture segment, as a percent change. It cancels the rating and the derate; it does not cancel the season.',
       caveat: x ? `${x.nFirst} first and ${x.nNewest} newest starts; interval ${((x.lo - 1) * 100).toFixed(1)} to ${((x.hi - 1) * 100).toFixed(1)} %.`
-        : 'Needs 3 overnight starts at the start and 3 more since, in one capture segment.',
+        // changeSinceMonitoringBegan needs the first 10 and the newest 10 to
+        // share no start, so 20 in one segment (B3.3 review: the old text said 3 and 3).
+        : 'Needs 20 overnight starts in one capture segment: the first 10 and the newest 10, none shared.',
       value: x ? (x.ratio - 1) * 100 : null,
       unit: '%',
     });

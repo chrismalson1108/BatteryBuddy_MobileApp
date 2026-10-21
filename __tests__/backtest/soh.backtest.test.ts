@@ -20,6 +20,8 @@ import {
   type BandPoint,
 } from '../../test-support/backtest/sohBacktest';
 import { HEADLINE_CRANK_WINDOW, displaySoh } from '../../src/domain/estimation';
+import type { AlertContext, evaluateAlerts as EvaluateAlerts } from '../../src/domain/alerts';
+import { entry } from '../../test-support/backtest/adapters';
 
 const F733 = '441d644f733a_20260929_20261020';
 const F7402 = '441d644f7402_20260925_20261002';
@@ -98,20 +100,24 @@ describe('headline replay (frozen cranks refused)', () => {
   const pts = today();
   const k = known(pts);
 
-  it(B33 ? 'B3.3: 71 updates, 0 band changes, every one "threshold"; final 64.06 % [63.01-66.14] on 10 rested starts' : '91 updates, 5 band flips (#54, 56, 60, 61, 73), 26 replace, 65 watch, final 64.8 %', () => {
+  it(B33 ? 'B3.3: 70 updates, 0 band changes, every one "threshold"; final 64.06 % [63.01-66.14] on 10 rested starts' : '91 updates, 5 band flips (#54, 56, 60, 61, 73), 26 replace, 65 watch, final 64.8 %', () => {
     // ⚠️ SUPERSEDES B2.2's pin "91 updates, 5 flips (#54, 56, 60, 61, 73), 26 replace, 65 watch, final 64.8 %"
     // (today's code: newest 10 of the 30 newest records, any rest, point band) with plan B3.3 SOH-7/SOH-8
     // "Rested only: 75 updates, 1 band change (mean step 0.03 points), 64.1 % [63.0-66.1], threshold". On this
-    // fixture: 67 rested updates plus 4 C2 updates "from restarts after a drive" (#18, #24-26, where fewer than 3
+    // fixture: 67 rested updates plus 3 C2 updates "from restarts after a drive" (#24-26, where fewer than 3
     // rested starts existed and the measurement-grade starts straddle the replace line); 0 band changes; final
     // 64.06 % [63.01-66.14], 'threshold' (the interval spans 65 %). The plan's 75 counted updates this mirror
-    // leaves unknown: before #29 the segment holds fewer than 3 rested starts, and #14-#20 sit in the 0.28/0.29
-    // ambiguity window, which is never pooled (C17). [IN-SAMPLE REGRESSION PIN; D13 was chosen on this replay.]
+    // leaves unknown: before #29 the segment holds fewer than 3 rested starts, and #14-#18 sit in the 0.28/0.29
+    // ambiguity window, which is never pooled (C17) and never banded. [IN-SAMPLE REGRESSION PIN; D13 was
+    // chosen on this replay.]
+    // ⚠️ SUPERSEDES the builder's "71 updates; C2 updates #18, #24-26" (B3.3 review round 2): the 'null'
+    // segment gives no band, because #14-18 straddle the rev-1 -> rev-2 capture step; #18 shows a provisional
+    // figure ('segment-unknown') and today's rule (legacy, D51) still raises its soh alert (pinned below).
     const s = flipSplit(bands(pts));
     const m = metric('soh.replayFlips', {
       algorithm: 'soh', unit: 'band changes', value: s.flips.length, n: k.length, direction: 'lower-is-better', inSample: true,
       baselineKey: 'soh.replayFlips', fixture: F733,
-      note: B33 ? 'B3.3 headline (rested, 45 d, newest 10, one segment, interval band): 71 updates, 0 flips, all threshold, final 64.06 % [63.01-66.14].'
+      note: B33 ? 'B3.3 headline (rested, 45 d, newest 10, one segment, interval band): 70 updates, 0 flips, all threshold, final 64.06 % [63.01-66.14].'
         : 'Plan B2.2 headline replay: 91 updates, 5 flips, 26 replace, 65 watch, final 64.8 %.',
     });
     const fin = metric('soh.replayFinal', {
@@ -129,10 +135,13 @@ describe('headline replay (frozen cranks refused)', () => {
       expect(Math.max(...k.map((p) => p.soh.soh)) * 100).toBeCloseTo(68.75, 2);
       return;
     }
-    expect([pts.length, k.length, assertMetric(m)]).toEqual([95, 71, 0]);
+    expect([pts.length, k.length, assertMetric(m)]).toEqual([95, 70, 0]);
     expect(k.every((p) => p.soh.band === 'threshold')).toBe(true);
     expect(pts.filter((p) => p.soh.headlineSet === 'rested').length).toBe(67);
-    expect(pts.filter((p) => p.soh.headlineSet === 'all-grade').map((p) => p.seq)).toEqual([18, 24, 25, 26]);
+    expect(pts.filter((p) => p.soh.headlineSet === 'all-grade').map((p) => p.seq)).toEqual([24, 25, 26]);
+    // The ambiguity window (#14-18): no band, a provisional figure only, and no update ever headlined from it.
+    expect(pts.filter((p) => p.soh.segment === 'null').map((p) => [p.seq, p.soh.band, p.provisional?.source]))
+      .toEqual([14, 15, 16, 17, 18].map((q) => [q, 'unknown', 'segment-unknown']));
     expect(pts.filter((p) => p.soh.headlineSet === 'all-grade').every((p) => p.soh.caption === 'from restarts after a drive')).toBe(true);
     const last = pts[pts.length - 1].soh;
     expect([last.headlineSet, last.band, last.subsets.rested.n]).toEqual(['rested', 'threshold', 10]);
@@ -164,11 +173,78 @@ describe('headline replay (frozen cranks refused)', () => {
     }
     const m = metric('soh.forwardCoverage', {
       algorithm: 'soh', unit: 'fraction of updates', value: inside / (r.length - 1), n: r.length - 1, direction: 'higher-is-better',
-      inSample: true, threshold: { op: '>=', value: 44 / 48 }, baselineKey: 'soh.forwardCoverage', fixture: F733,
-      note: 'Next rested update\'s median inside the current rank interval; overlapping windows (not independent).',
+      // No threshold here (B3.3 review round 2): SOH-8's 44/48 bar is carried by soh.forwardCoverageDisjoint,
+      // which this check cannot stand in for. The regression pin below is unchanged.
+      inSample: true, baselineKey: 'soh.forwardCoverage', fixture: F733,
+      note: 'Next rested update\'s median inside the current rank interval; overlapping windows sharing up to 9 of 10 starts - a STABILITY check that cannot fail in practice, not the forward coverage SOH-8 means (see soh.forwardCoverageDisjoint).',
     });
     expect(assertMetric(m)).toBeGreaterThanOrEqual(44 / 48);
     expect([inside, r.length - 1]).toEqual([66, 66]);
+  });
+
+  it(B33 ? 'B3.3 forward check on DISJOINT starts: 2 of 8 rested windows hold the next rested starts\' median (in-sample; SOH-8\'s 44/48 bar NOT met)' : 'disjoint forward check (B3.3 only)', () => {
+    if (!B33) return;
+    // B3.3 review round 2: the overlapping check above shares up to 9 of 10 cranks between windows, so it cannot
+    // fail in practice. Here each DISTINCT rested window (a new one arrives only with a new rested start) is
+    // scored against the NEXT rested starts not in its own median - up to 10, at least 3, taken from the later
+    // updates' headline sets (so admitted, rested, same segment) - by their median CDR R25 (sohSubset's upper
+    // median). 733a holds 17 rested starts in the segment, so disjoint full windows of 10 do not exist here.
+    // [IN-SAMPLE EVIDENCE, one battery, one stretch of weather: the next starts read higher (5.532 and 5.586 mOhm
+    // against upper bounds of 5.530 and 5.536), the drift the wear trend and the season both predict. The rank
+    // interval is the PRECISION of the current median, not a prediction of the next one; this is reported, not
+    // tuned - widening the band interval is a decision for the lead (notes, open issues).]
+    const r25Of = new Map(crankVerdicts(fx).map((v) => [v.seq, v.r25Cdr]));
+    const r = k.filter((p) => p.soh.headlineSet === 'rested');
+    const seen = new Set<string>();
+    const rows: [number, number, boolean][] = [];
+    for (const cur of r) {
+      const key = cur.soh.subsets.rested.seqs.join(',');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const own = new Set(cur.soh.subsets.rested.seqs);
+      const later = new Set<number>();
+      for (const p of r) if (p.tS > cur.tS) for (const q of p.soh.subsets.rested.seqs) if (!own.has(q)) later.add(q);
+      const next = [...later].sort((a, b) => a - b).slice(0, 10).map((q) => r25Of.get(q)!).sort((a, b) => a - b);
+      if (next.length < 3) continue;
+      const med = next[Math.floor(next.length / 2)];
+      rows.push([cur.soh.subsets.rested.n, next.length, med >= cur.soh.subsets.rested.r25Lo! && med <= cur.soh.subsets.rested.r25Hi!]);
+    }
+    const inside = rows.filter((x) => x[2]).length;
+    const m = metric('soh.forwardCoverageDisjoint', {
+      algorithm: 'soh', unit: 'fraction of rested windows', value: inside / rows.length, n: rows.length, direction: 'higher-is-better',
+      inSample: true, threshold: { op: '>=', value: 44 / 48 }, baselineKey: 'soh.forwardCoverageDisjoint', fixture: F733,
+      note: 'Distinct rested windows whose rank interval holds the median of the next rested starts not in the window (up to 10, at least 3). In-sample; the next starts read higher (wear and season). SOH-8\'s forward-coverage bar is not met on this check.',
+    });
+    expect(rows).toEqual([[3, 10, false], [4, 9, false], [5, 8, true], [6, 7, true], [7, 6, false], [8, 5, false], [9, 4, false], [10, 3, false]]);
+    expect([inside, rows.length, m.status, m.pass]).toEqual([2, 8, 'ok', false]);
+    recordNote({
+      id: 'soh.forwardCoverageDisjoint', algorithm: 'soh',
+      text: 'SOH-8 forward check on disjoint starts (B3.3 review round 2): 2 of 8 distinct rested windows hold the median of the next rested starts; the overlapping check\'s 66/66 is a stability check only. The plan\'s 44/48 bar is not met here. In-sample, one battery.',
+    });
+  });
+
+  it(B33 ? 'B3.3 + D51: the soh alert the replay raises at each update - #18 keeps today\'s soh_watch through legacy' : 'alerts along the replay (B3.3 only)', () => {
+    if (!B33) return;
+    // [IN-SAMPLE REGRESSION PIN] evaluateAlerts on each replay point's SohResult alone (the health block reads only
+    // ctx.soh). B3.3 review round 2: #18 sits in the ambiguity window and gives no band, so its soh_replace from the
+    // builder's all-grade band is gone; today's rule (legacy: newest 10 measurement-grade, any rest, point band,
+    // confidence >= 0.4) raises soh_watch there - what batch-2 code raised (its first replace was #54).
+    // (Through tryModule: a static value import of alerts.ts is not in the C21 main-import list.)
+    const evaluateAlerts = entry<typeof EvaluateAlerts>('src/domain/alerts', 'evaluateAlerts')!;
+    const kinds = pts.map((p) => [p.seq, evaluateAlerts({
+      vehicleName: 'Car', telemetry: null, socState: null, soh: p.soh, recentCranks: [], installedAt: null, lastSeenAt: null,
+    } as AlertContext).filter((a) => a.kind.startsWith('soh_')).map((a) => a.kind).join(',')] as const);
+    const at = (q: number) => kinds.find((x) => x[0] === q)![1];
+    expect(at(18)).toBe('soh_watch');
+    expect(pts.find((p) => p.seq === 18)!.soh.legacy.band).toBe('watch');
+    expect(kinds.filter((x) => x[1] === '').map((x) => x[0])).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    const replace = kinds.filter((x) => x[1] === 'soh_replace').map((x) => x[0]);
+    expect(replace).toEqual([24, 25, 26, ...Array.from({ length: 56 }, (_, i) => 40 + i)]);
+    // #29-39: a 'threshold' band on 3-7 rested starts whose confidence is under the alert gate (0.4), so only
+    // legacy's soh_watch is raised - recorded for B4.4, which restates the alert rules (D51).
+    const lowConf = pts.filter((p) => p.seq >= 29 && p.seq <= 39);
+    expect(lowConf.every((p) => p.soh.band === 'threshold' && p.soh.confidence < 0.4)).toBe(true);
+    expect(lowConf.every((p) => at(p.seq) === 'soh_watch')).toBe(true);
   });
 
   it('the frozen check marks nothing before the freeze and exactly the 11 cranks the fixture found frozen', () => {
@@ -261,7 +337,7 @@ describe('C35: choose before 10-08, score after; the harmonised flip bar', () =>
       // ⚠️ SUPERSEDES B2.2's "0 flips on 47 before, 5 on 44 after; bar 1, not met" with B3.3's acceptance:
       // flipSplit().passes (whole replay plus after the split, sliding 30-day window, at most 3 in all).
       expect([s.before.length, s.after.length, assertMetric(m), s.maxIn30Days, s.passes]).toEqual([0, 0, 0, 0, true]);
-      expect([s.nBefore, s.nAfter]).toEqual([27, 44]);
+      expect([s.nBefore, s.nAfter]).toEqual([26, 44]); // SUPERSEDES 27: #18 is no longer an update (review round 2)
       return;
     }
     expect([s.before.length, s.nBefore, assertMetric(m), s.nAfter]).toEqual([0, 47, 5, 44]);
@@ -332,11 +408,11 @@ describe('C17: how often today\'s headline median pools capture segments', () =>
       const segOf = new Map(vs.map((v) => [v.seq, v.app.captureRev === null ? 'null' : appSegment(v.app.captureRev ?? null) ?? 'null']));
       const setOf = (p: SohReplayPoint) => (p.soh.headlineSet === 'rested' ? p.soh.subsets.rested : p.soh.subsets.all);
       mixed = pts.filter((p) => new Set(setOf(p).seqs.map((q) => segOf.get(q))).size > 1);
-      // An ambiguity-window crank pools only with others of its kind: the one update taken from that window
-      // (#18, from restarts) holds no known revision.
+      // ⚠️ SUPERSEDES the builder's "one update from the window, #18, all-null" (B3.3 review round 2): the
+      // 'null' segment is never banded (it straddles the 0.28/0.29 capture step), so no update holds an
+      // ambiguity-window crank at all.
       const fromNull = pts.filter((p) => setOf(p).seqs.some((q) => segOf.get(q) === 'null'));
-      expect(fromNull.map((p) => p.seq)).toEqual([18]);
-      expect(fromNull.every((p) => setOf(p).seqs.every((q) => segOf.get(q) === 'null'))).toBe(true);
+      expect(fromNull.map((p) => p.seq)).toEqual([]);
     } else {
       // Admission by crankVerdicts (pooled R3 anchors, see sohBacktest.ts) over the replay's 30-crank window.
       mixed = pts.filter((p) => {

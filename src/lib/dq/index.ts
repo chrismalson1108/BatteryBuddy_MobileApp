@@ -344,7 +344,7 @@ export async function runDetectors(deviceId: string, window: { fromS?: number | 
 
   const input: DetectorInput = {
     deviceId, fromS, toS, samples,
-    cranks: cranks.map((c) => ({ seq: c.seq, epochS: c.epochS ?? null, iAtVmin: c.iAtVmin ?? null })),
+    cranks: cranks.map((c) => ({ seq: c.seq, epochS: c.epochS ?? null, iAtVmin: c.iAtVmin ?? null, captureRev: c.captureRev ?? null })),
     linkEvents: links, estimator, calibration, annotations,
   };
   const cands: DqCandidate[] = [];

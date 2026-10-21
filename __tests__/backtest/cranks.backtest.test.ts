@@ -27,7 +27,7 @@ import {
 } from '../../test-support/backtest/sohBacktest';
 import { headlineEntries } from '../../test-support/backtest/replay';
 import { BIT_KINDS, FAULT_PURPOSES } from '../../test-support/backtest/exclusions';
-import { REPO_ROOT } from '../../test-support/backtest/adapters';
+import { REPO_ROOT, exported } from '../../test-support/backtest/adapters';
 import {
   computeSoh, internalResistance, notAStart, provisionalSoh, resistanceTrendPoints,
 } from '../../src/domain/estimation';
@@ -442,6 +442,11 @@ describe('soaked starts, the capture-era step and the clip headroom', () => {
     // 26 warm, not 27: #4 (09-29 01:12Z, inside an INTERLEAVED window, so its time base and temperature are
     // not measurements under plan 4.2) is out. It was +4.60 % with #4 in.
     expect([c.soaked, c.warm, +assertMetric(m).toFixed(2)]).toEqual([16, 26, 4.57]);
+    // B3.3 review round 2: provenance 'restart-r-bias' (the one-sided low term on health read from restarts) is
+    // this metric, to the reported precision. [IN-SAMPLE: one battery.]
+    // (Read through tryModule: provenance.ts is not on main 5fb267f, so a static import would break baseline mode.)
+    const bias = exported<number>('src/domain/provenance', 'RESTART_R_BIAS');
+    if (bias !== undefined) expect(bias).toBeCloseTo(c.pct / 100, 4);
     // With the frozen-window restarts in (ctx groundTest/rail only removed) and with every crank that has an R:
     const loose1 = soakVsWarm(vs.filter((v) => v.r != null && !v.crank.ctx.groundTest && !v.crank.ctx.railFault));
     const loose2 = soakVsWarm(vs.filter((v) => v.r != null));

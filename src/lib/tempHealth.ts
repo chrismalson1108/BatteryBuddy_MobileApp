@@ -32,7 +32,9 @@
 import * as DB from '../db';
 import type { CrankEvent } from '../device/contract';
 import { DQ_POLICY, isDqKind, type DqAnnotation } from '../domain/dataQuality';
-import { dqKindsAt, preCrankTemp, type GradedCrank, type RestedAnchor } from '../domain/estimation';
+import {
+  dqKindsAt, preCrankTemp, preCrankTempFromRollups, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type RestedAnchor,
+} from '../domain/estimation';
 import { captureRevFor, type FirmwareSpan } from '../domain/firmwareTimeline';
 import {
   REST_8H_S, REST_MAX_GAP_S, restedStart, timeFaultsOf, type RestClass, type RestHour, type RestLogRow,
@@ -294,6 +296,13 @@ export async function liveTempGate(deviceId: string, opts: { tempStuck?: boolean
 const restVerdicts = new Map<string, RestClass>();
 /** Capture revisions already written to crank_events this session. */
 const revWritten = new Set<string>();
+/**
+ * SOH-5 pre-crank temperatures judged on raw rows (TEMP_IMPLAUSIBLE_MIN_ROWS
+ * or more), per crank: kept so a verdict taken while the raw log existed
+ * survives its pruning for the rest of the session (the rollup fallback is
+ * coarser). A pre-crank median of rows that are already logged cannot change.
+ */
+const preTempJudged = new Map<string, { medianC: number; n: number }>();
 
 /**
  * Marks each crank for the health gate and headline (plan B3.3):
@@ -316,6 +325,7 @@ export async function markCrankContext(
   const anns = await liveAnnotations(deviceId);
   let rows: (RestLogRow & { temp_c: number | null })[] = [];
   let hours: RestHour[] = [];
+  let tempHours: { hour_s: number; temp_avg: number | null; n: number }[] = [];
   let logOk = false;
   if (dated.length) {
     const from = Math.min(...dated.map((c) => c.epochS!)) - REST_8H_S - REST_MAX_GAP_S - 3600;
@@ -324,8 +334,9 @@ export async function markCrankContext(
       rows = (await DB.listSamples(deviceId, from, to))
         .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: r.temp_c }))
         .sort((a, b) => a.epoch_s - b.epoch_s);
-      hours = (await DB.listRollups(deviceId, from)).filter((h) => h.hour_s <= to)
-        .map((h) => ({ hour_s: h.hour_s, v_max: h.v_max, a_min: h.a_min, a_max: h.a_max, n: h.n }));
+      const rolled = (await DB.listRollups(deviceId, from)).filter((h) => h.hour_s <= to);
+      hours = rolled.map((h) => ({ hour_s: h.hour_s, v_max: h.v_max, a_min: h.a_min, a_max: h.a_max, n: h.n }));
+      tempHours = rolled.map((h) => ({ hour_s: h.hour_s, temp_avg: h.temp_avg, n: h.n }));
       logOk = true;
     } catch { logOk = false; }
   }
@@ -335,12 +346,33 @@ export async function markCrankContext(
     const out: GradedCrank = { ...c, dqKinds: dqKindsAt(anns, deviceId, c.epochS) };
     if (opts.timeline) out.captureRev = captureRevFor(c, opts.timeline).rev;
     if (c.epochS == null || !Number.isFinite(c.epochS)) return { ...out, restClass: 'unknown' };
-    if (logOk) {
-      const pt = preCrankTemp(rows, c.epochS);
-      out.preTempMedianC = pt.medianC;
-      out.preTempRows = pt.n;
-    }
     const key = `${deviceId}:${c.seq}:${c.epochS}`;
+    if (logOk) {
+      // ⚠️ THE TEMP-IMPLAUSIBLE REFUSAL MUST NOT LAPSE WHEN THE RAW LOG IS
+      // PRUNED (B3.3 review): raw rows first (and remembered); with fewer than
+      // TEMP_IMPLAUSIBLE_MIN_ROWS, this session's raw verdict; else the hourly
+      // rollups (preCrankTempFromRollups).
+      const pt = preCrankTemp(rows, c.epochS);
+      const kept = preTempJudged.get(key);
+      if (pt.medianC != null && pt.n >= TEMP_IMPLAUSIBLE_MIN_ROWS) {
+        preTempJudged.set(key, { medianC: pt.medianC, n: pt.n });
+        out.preTempMedianC = pt.medianC;
+        out.preTempRows = pt.n;
+      } else if (kept) {
+        out.preTempMedianC = kept.medianC;
+        out.preTempRows = kept.n;
+      } else {
+        const hr = preCrankTempFromRollups(tempHours, c.epochS, c.tempC ?? null);
+        if (hr.medianC != null) {
+          out.preTempMedianC = hr.medianC;
+          out.preTempRows = hr.n;
+          out.preTempSource = 'rollup';
+        } else {
+          out.preTempMedianC = pt.medianC;
+          out.preTempRows = pt.n;
+        }
+      }
+    }
     const cached = restVerdicts.get(key);
     if (cached) return { ...out, restClass: cached };
     if (!logOk) return { ...out, restClass: 'unknown' };

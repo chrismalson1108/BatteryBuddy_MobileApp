@@ -2698,7 +2698,8 @@
     "temp-curve",
     "r-repeat",
     "r25-condition",
-    "projection-method-error"
+    "projection-method-error",
+    "restart-r-bias"
    ],
    "looserIs": "removed",
    "why": "C11: provenance entries that carry a validated box. Dropping validated: from one removes outside-validated-domain from every figure that uses it.",
@@ -4345,6 +4346,15 @@
    "value": 0.45,
    "looserIs": "lower",
    "why": "D53: the one-sided charge term on a below-gate provisional health uses g up to 0.45 (B2.3 box edge). Lower narrows the term.",
+   "addedBy": "B3.3"
+  },
+  {
+   "id": "soh.restartRBias",
+   "module": "src/domain/provenance",
+   "export": "RESTART_R_BIAS",
+   "value": 0.0457,
+   "looserIs": "lower",
+   "why": "B3.3 review round 2: the one-sided low term on a health figure read from restarts (soaked starts +4.57 % R on 733a, in-sample). Lower narrows the term on the optimistic side.",
    "addedBy": "B3.3"
   }
  ]

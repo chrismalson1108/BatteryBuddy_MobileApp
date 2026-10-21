@@ -289,6 +289,15 @@ export const COLD_CURVE = { checkedMinC: 21, factor: 0.5 } as const;
  * term sits on its high side.
  */
 export const SOC_R_EFFECT = { gainMax: 0.45, kneeSoc: 0.8 } as const;
+/**
+ * B3.3 (review round 2): a start within 8 h of a drive reads a LOWER
+ * resistance than one after a soak, so a health read from restarts reads
+ * HIGH. Soaked (6 h+) against warm (< 1 h) starts on 733a: +4.57 % mean raw R
+ * (16 vs 26 scorable cranks, crank.soakedVsWarm; IN-SAMPLE, one battery). A
+ * one-sided term on the LOW side of any health figure whose median holds a
+ * restart: v x (1 - 1/(1 + RESTART_R_BIAS)).
+ */
+export const RESTART_R_BIAS = 0.0457;
 /** Rank interval of the median: two-sided alpha per side, and the smallest n given a range. */
 export const MEDIAN_INTERVAL = { alphaPerSide: 0.025, minN: 3 } as const;
 
@@ -340,7 +349,7 @@ export const PROVENANCE_IDS = [
   'self-current', 'current-gain', 'charge-eff', 'capacity', 'capacity-cold',
   'soh-precision', 'derate', 'temp-curve', 'cold-curve', 'catalog-rating',
   'r-repeat', 'r25-condition', 'eol-trend', 'projection-method-error',
-  'soc-r-effect',
+  'soc-r-effect', 'restart-r-bias',
 ] as const;
 export type ProvenanceId = typeof PROVENANCE_IDS[number];
 
@@ -502,6 +511,12 @@ export const PROVENANCE: Readonly<Record<ProvenanceId, ProvenanceEntry>> = {
     value: SOC_R_EFFECT, unit: 'R gain per unit of charge below the knee', kind: 'assumption',
     citation: 'D53 / C18: a below-gate provisional health is biased low by the charge effect on R. No measurement on this project; B2.3\'s synthetic model R(s) = R(1 + g max(0, 0.8 - s)), g = 0.3 +/- 50 % (about 1.17x at 25 %), upper edge 0.45. One-sided, on the high side; unresolved.',
     remedy: 'Charge the battery fully and re-test after 8 h of rest.', date: DATE,
+  },
+  'restart-r-bias': {
+    value: RESTART_R_BIAS, unit: 'fraction of R (soaked over warm, minus 1)', kind: 'data-fit',
+    citation: 'Soaked (6 h+ since the engine ran) against warm (< 1 h) starts on 733a: +4.57 % mean raw R, 16 vs 26 scorable cranks with no plan 4.2 time fault (B2.2; the plan\'s +4.8 % sits between the looser +4.72 and +4.86). In-sample, one battery. A health figure read from restarts reads high by up to v x (1 - 1/1.0457): one-sided, on the low side (B3.3 review round 2).',
+    n: 42, fixture: `${DATASET} crank_events.json`, metric: 'crank.soakedVsWarm', validated: SOH_BOX,
+    remedy: 'Let the car sit 8 h or more before the start that is read.', date: DATE,
   },
   'eol-trend': {
     value: EOL_RATIO, unit: 'hi/lo ratio', kind: 'design',

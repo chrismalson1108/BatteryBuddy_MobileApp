@@ -12,7 +12,11 @@ import type { DqAnnotation, DqKind } from '../../domain/dataQuality';
 /** A log row, as src/db stores it. epoch_s is the BOARD clock. */
 export interface DqSample { epoch_s: number; volts: number; amps: number; temp_c: number | null }
 /** A crank record: just what the detectors read. epochS is the board clock; null = never dated. */
-export interface DqCrank { seq: number; epochS: number | null; iAtVmin: number | null }
+export interface DqCrank {
+  seq: number; epochS: number | null; iAtVmin: number | null;
+  /** crank_events.capture_rev as stored (a known revision only; null = not stamped). detectCapture seeds from it. */
+  captureRev?: number | null;
+}
 /** A link_events row. epoch_s is the PHONE clock. */
 export interface DqLinkEvent { epoch_s: number; event: string; reset_reason: number | null; uptime_ms: number | null }
 /** An estimator_state read. read_at is the PHONE clock. */

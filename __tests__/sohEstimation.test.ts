@@ -29,7 +29,7 @@ import {
   sohFromResistance,
   sohSensitivity,
   bandFromInterval, crankSegmentKey, dqRefusalFor, headlineWindow, provisionalSoh, restedAnchorBefore, restedVoltsBefore,
-  sohBand, sohSocGate, sohSubset, HEADLINE_WINDOW_DAYS, MIN_SOC_FOR_SOH, TEMP_IMPLAUSIBLE_C, TOO_COLD_C,
+  sohBand, sohSocGate, sohSubset, anchorTempValid, restartBiasTerm, RESTART_R_BIAS, HEADLINE_WINDOW_DAYS, MIN_SOC_FOR_SOH, TEMP_IMPLAUSIBLE_C, TOO_COLD_C,
   type GradedCrank, type RestedAnchor,
 } from '../src/domain/sohEstimation';
 import { socFromOcv } from '../src/domain/chemistry';
@@ -899,6 +899,20 @@ describe('SOH-5 / OCV-7 / C3: the SoC gate compares charges, each at its own tem
     expect(restedVoltsBefore([anchor(12.7, 25, 12 * 3600)], at)).toBe(12.7);
   });
 
+  it('an EXPLICIT tempValid: true never overrides tempFrozen (log anchors set tempValid, markFrozenAnchors marks frozen; B3.3 review)', () => {
+    const c = crankAt(12.30, 25);
+    const frozenLog = anchor(12.7, 25, 12 * 3600, { tempValid: true, tempFrozen: true });
+    expect(anchorTempValid(frozenLog)).toBe(false);
+    expect(anchorTempValid(anchor(12.7, 25, 12 * 3600, { tempValid: true }))).toBe(true);
+    expect(anchorTempValid(anchor(12.7, Number.NaN, 12 * 3600, { tempValid: true }))).toBe(false);
+    // Through both paths: the stored anchor (sohSocGate) and the resolved one (restedAnchorBefore).
+    expect(measurementRefusal(c, CHEM, frozenLog)?.reason).toBe('below-soc-gate');
+    const resolved = restedAnchorBefore([frozenLog], at)!;
+    expect(resolved.tempValid).toBe(false);
+    expect(measurementRefusal(c, CHEM, resolved)?.reason).toBe('below-soc-gate');
+    expect(sohSocGate(c, CHEM, frozenLog).socAnchor).toBeNull();
+  });
+
   it('anchors under 4 h are still not anchors, and one older than 12 h or after the crank is ignored', () => {
     expect(restedAnchorBefore([anchor(12.7, 25, 3 * 3600)], at)).toBeNull();
     expect(restedAnchorBefore([{ ...anchor(12.7, 25, 12 * 3600), epochS: at - 12 * 3600 - 1 }], at)).toBeNull();
@@ -1064,16 +1078,63 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     expect([p.source, p.reason]).toEqual(['restarts', 'from restarts after a drive']);
     expect(p.lo).not.toBeNull();
   });
-  it('below the gate: Rough, a one-sided charge term on the HIGH side, no rank interval, "charge and re-test"', () => {
-    const low = cranksAt(1.0, 25, RATED, 3).map((c) => ({ ...c, vRest: 12.05, vMin: 12.05 - (c.vRest - c.vMin) }));
-    const input = { cranks: low, ratedCca: RATED, chemistry: CHEM };
+  // ⚠️ SUPERSEDES the builder's 'below the gate: Rough' on a healthy-reading set (B3.3 review round 2). The
+  // provisional range now carries every reference term the banded figure carries (derate on the rated basis,
+  // temperature curve), so at health 100 % the derate (-16.7/+19.0), temperature-curve and charge (+25 at
+  // 24 %) terms exceed the 30-point Rough bar and the figure is WITHHELD. Both outcomes are no looser than
+  // D53's 'Rough'; a worn battery (narrower terms in points) is Rough as D53 states.
+  const low = (mult: number, n = 3, vRest = 12.05) => cranksAt(mult, 25, RATED, n).map((c) => ({ ...c, vRest, vMin: vRest - (c.vRest - c.vMin) }));
+  it('below the gate, worn battery: Rough, a one-sided charge term on the HIGH side, the reference terms, no rank interval', () => {
+    const input = { cranks: low(2.5), ratedCca: RATED, chemistry: CHEM };
     const p = provisionalSoh(input, computeSoh(input))!;
     expect(p.source).toBe('soft');
     expect([p.lo, p.hi]).toEqual([null, null]);
     expect(p.reason).toMatch(/^measured at about \d+ % charge - not a health measurement; charge and re-test$/);
     expect(p.q!.tier).toBe('rough');
+    expect(p.q!.caps).toEqual(expect.arrayContaining(['rated-basis', 'outside-validated-domain']));
+    const ids = p.q!.terms.map((x) => x.id);
+    expect(ids).toEqual(expect.arrayContaining(['derate', 'temp-curve', 'soc-r-effect']));
+    expect(ids).not.toContain('soh-precision');
     const t = p.q!.terms.find((x) => x.id === 'soc-r-effect')!;
     expect([t.lo > 0, t.hi > 0]).toEqual([false, true]);
+    expect(p.q!.hi! - p.q!.value!).toBeGreaterThan(p.q!.value! - p.q!.lo!);
+  });
+  it('below the gate, healthy reading: withheld (the range is wider than the Rough bar), never Rough or better', () => {
+    const input = { cranks: low(1.0), ratedCca: RATED, chemistry: CHEM };
+    const p = provisionalSoh(input, computeSoh(input))!;
+    expect(p.source).toBe('soft');
+    expect(p.q!.tier).toBe('withheld');
+    expect(p.q!.value).toBeNull();
+    expect(p.reason).toMatch(/charge and re-test$/);
+  });
+  it('a rest-uncertain set without a below-gate crank never gives a zero-width range: the reference terms remain', () => {
+    const ru = cranksAt(1.6, 25, RATED, 3).map((c) => ({ ...c, flags: c.flags | CFlag.REST_UNCERTAIN }));
+    const input = { cranks: ru, ratedCca: RATED, chemistry: CHEM };
+    const p = provisionalSoh(input, computeSoh(input))!;
+    expect([p.source, p.reason]).toEqual(['soft', 'the battery had not rested before these starts - not a health measurement']);
+    expect(p.q!.terms.find((x) => x.id === 'soc-r-effect')).toBeUndefined();
+    expect(p.q!.hi! - p.q!.lo!).toBeGreaterThan(0);
+    expect(p.q!.terms.map((x) => x.id)).toEqual(expect.arrayContaining(['derate', 'temp-curve']));
+    // On a baseline (no derate term) the temperature curve still gives the range a width.
+    const b = provisionalSoh({ ...input, baselineResistance: expectedNewResistance(RATED, CHEM) }, computeSoh({ ...input, baselineResistance: expectedNewResistance(RATED, CHEM) }))!;
+    expect(b.q!.hi! - b.q!.lo!).toBeGreaterThan(0);
+  });
+  it('ONE below-gate crank among rest-uncertain ones still gets the charge term, sized at the LOWEST charge, and the caption says so', () => {
+    const base = cranksAt(1.6, 25, RATED, 3).map((c) => ({ ...c, flags: c.flags | CFlag.REST_UNCERTAIN }));
+    const mixed = [{ ...base[0], flags: base[0].flags & ~CFlag.REST_UNCERTAIN, vRest: 12.0, vMin: 12.0 - (base[0].vRest - base[0].vMin) }, ...base.slice(1)];
+    const input = { cranks: mixed, ratedCca: RATED, chemistry: CHEM };
+    const g = measurementRefusal(mixed[0], CHEM);
+    expect(g?.reason).toBe('below-soc-gate');
+    const pct = (g as { socPct: number }).socPct;
+    const p = provisionalSoh(input, computeSoh(input))!;
+    expect(p.reason).toBe(`measured at about ${pct} % charge (2 of 3 starts without a full rest) - not a health measurement; charge and re-test`);
+    const t = p.q!.terms.find((x) => x.id === 'soc-r-effect')!;
+    expect(t.hi).toBeCloseTo(p.soh * 0.45 * Math.max(0, 0.8 - pct / 100) * 100, 9);
+    // Two below-gate cranks at different charges: the term uses the lower one.
+    const two = [mixed[0], { ...base[1], flags: base[1].flags & ~CFlag.REST_UNCERTAIN, vRest: 12.2, vMin: 12.2 - (base[1].vRest - base[1].vMin) }, base[2]];
+    const pcts = two.slice(0, 2).map((c) => (measurementRefusal(c, CHEM) as { socPct: number }).socPct);
+    const p2 = provisionalSoh({ ...input, cranks: two }, computeSoh({ ...input, cranks: two }))!;
+    expect(p2.q!.terms.find((x) => x.id === 'soc-r-effect')!.hi).toBeCloseTo(p2.soh * 0.45 * Math.max(0, 0.8 - Math.min(...pcts) / 100) * 100, 9);
   });
   it('never from a no-start, no temperature, frozen, too-cold, implausible, rest-too-low, clipped or data-quality-refused crank', () => {
     const base = cranksAt(1.0, 25, RATED, 3).map((c) => ({ ...c, vRest: 12.05, vMin: 12.05 - (c.vRest - c.vMin) }));
@@ -1085,6 +1146,110 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
       const input = { cranks: base.map((c) => ({ ...c, ...v })), ratedCca: RATED, chemistry: CHEM };
       expect([JSON.stringify(v), provisionalSoh(input, computeSoh(input))]).toEqual([JSON.stringify(v), null]);
     }
+  });
+});
+
+describe('restart bias (B3.3 review round 2): a figure read from restarts carries a one-sided LOW term', () => {
+  const ser = (mult: number, n: number, restClass: GradedCrank['restClass'], seq0 = 0): GradedCrank[] =>
+    cranksAt(mult, 25, RATED, n).map((c, i) => ({ ...c, restClass, captureRev: 3, seq: seq0 + i + 1, epochS: 1_790_000_000 + (seq0 + i) * 3600 })).reverse();
+  const bias = (q: { terms: { id: string; lo: number; hi: number }[] } | null | undefined) => q?.terms.find((t) => t.id === 'restart-r-bias');
+
+  it('the term is v x (1 - 1/(1 + RESTART_R_BIAS)) points on the low side, nothing on the high side', () => {
+    expect(RESTART_R_BIAS).toBe(0.0457);
+    const t = restartBiasTerm(0.64);
+    expect([t.lo, t.hi, t.kind, t.resolved]).toEqual([0.64 * (1 - 1 / 1.0457) * 100, 0, 'bound', false]);
+  });
+  it('the rested headline has none; an all-grade headline (from restarts) and the restarts row do', () => {
+    const mixed = [...ser(1.0, 4, 'rested'), ...ser(1.3, 6, 'restart', 10)].sort((a, b) => b.epochS! - a.epochS!);
+    const s = computeSoh({ cranks: mixed, ratedCca: RATED, chemistry: CHEM });
+    expect(s.headlineSet).toBe('rested');
+    expect(bias(s.q)).toBeUndefined();
+    expect(bias(s.subsets.rested.q)).toBeUndefined();
+    expect(bias(s.subsets.restarts.q)!.lo).toBeCloseTo(s.subsets.restarts.soh! * (1 - 1 / 1.0457) * 100, 9);
+    expect(bias(s.subsets.all.q)).toBeDefined();
+    const worn = computeSoh({ cranks: ser(2.0, 6, 'restart'), ratedCca: RATED, chemistry: CHEM });
+    expect(worn.headlineSet).toBe('all-grade');
+    expect(bias(worn.q)!.lo).toBeGreaterThan(0);
+    expect(worn.q!.lo!).toBeLessThan(computeSoh({ cranks: ser(2.0, 6, 'rested'), ratedCca: RATED, chemistry: CHEM }).q!.lo!);
+  });
+  it('provisional: restarts carry it (with the reference terms); rest-uncertain soft starts carry it; below-gate rested ones do not', () => {
+    const input = { cranks: ser(1.3, 4, 'restart'), ratedCca: RATED, chemistry: CHEM };
+    const p = provisionalSoh(input, computeSoh(input))!;
+    expect(p.source).toBe('restarts');
+    expect(bias(p.q)!.lo).toBeGreaterThan(0);
+    expect(p.q!.terms.map((t) => t.id)).toEqual(expect.arrayContaining(['soh-precision', 'derate', 'temp-curve', 'restart-r-bias']));
+    const ru = cranksAt(1.6, 25, RATED, 3).map((c) => ({ ...c, flags: c.flags | CFlag.REST_UNCERTAIN }));
+    const pr = provisionalSoh({ cranks: ru, ratedCca: RATED, chemistry: CHEM }, computeSoh({ cranks: ru, ratedCca: RATED, chemistry: CHEM }))!;
+    expect(bias(pr.q)).toBeDefined();
+    const low = cranksAt(2.5, 25, RATED, 3).map((c) => ({ ...c, vRest: 12.05, vMin: 12.05 - (c.vRest - c.vMin) }));
+    const pl = provisionalSoh({ cranks: low, ratedCca: RATED, chemistry: CHEM }, computeSoh({ cranks: low, ratedCca: RATED, chemistry: CHEM }))!;
+    expect(bias(pl.q)).toBeUndefined();
+  });
+});
+
+describe('no band from an ambiguity window (segment \'null\'; B3.3 review)', () => {
+  const ser = (mult: number, n: number, restClass: GradedCrank['restClass'], rev: number | null, seq0 = 0): GradedCrank[] =>
+    cranksAt(mult, 25, RATED, n).map((c, i) => ({ ...c, restClass, captureRev: rev, seq: seq0 + i + 1, epochS: 1_790_000_000 + (seq0 + i) * 3600 })).reverse();
+
+  it('newest usable starts with an unknown capture revision: band unknown, "Firmware change" factor, today\'s rule still in legacy', () => {
+    // Worn enough that the old code banded it 'replace' from restarts (733a #18's shape).
+    const cs = ser(2.0, 6, 'restart', null);
+    const s = computeSoh({ cranks: cs, ratedCca: RATED, chemistry: CHEM });
+    expect([s.segment, s.band, s.headlineSet, s.q, Number.isNaN(s.soh)]).toEqual(['null', 'unknown', null, null, true]);
+    expect(s.factors.map((f) => f.label)).toContain('Firmware change');
+    expect([s.legacy.band, s.legacy.n]).toEqual(['replace', 6]);
+    // Rested starts in the window are refused a band the same way.
+    const rested = computeSoh({ cranks: ser(1.0, 6, 'rested', null), ratedCca: RATED, chemistry: CHEM });
+    expect([rested.segment, rested.band]).toEqual(['null', 'unknown']);
+    // The same starts on one known revision band as before.
+    expect(computeSoh({ cranks: ser(2.0, 6, 'restart', 2), ratedCca: RATED, chemistry: CHEM }).band).toBe('replace');
+  });
+
+  it('provisionalSoh: a figure only, source \'segment-unknown\', no rank interval, rested starts preferred', () => {
+    const cs = ser(2.0, 6, 'restart', null);
+    const input = { cranks: cs, ratedCca: RATED, chemistry: CHEM };
+    const p = provisionalSoh(input, computeSoh(input))!;
+    expect([p.source, p.reason, p.lo, p.hi, p.q, p.n]).toEqual(['segment-unknown', 'recorded around a firmware update - capture revision not known', null, null, null, 6]);
+    const mixed = [...ser(1.0, 2, 'rested', null, 10), ...cs].sort((a, b) => b.epochS! - a.epochS!);
+    const pm = provisionalSoh({ ...input, cranks: mixed }, computeSoh({ ...input, cranks: mixed }))!;
+    expect([pm.source, pm.n]).toEqual(['segment-unknown', 2]);
+    expect(pm.soh).toBeCloseTo(1, 9);
+    // A newest crank on a known revision takes the ordinary path, never pooled with the null ones (C17).
+    const known = [...ser(2.0, 1, 'rested', 3, 20), ...cs].sort((a, b) => b.epochS! - a.epochS!);
+    const pk = provisionalSoh({ ...input, cranks: known }, computeSoh({ ...input, cranks: known }))!;
+    expect([pk.source, pk.n]).toEqual(['rested-few', 1]);
+  });
+});
+
+describe('D51: the alert pass ORs today\'s rule (legacy), so a restarts-only or ambiguity-window car keeps its soh alert', () => {
+  const ctx = (soh: ReturnType<typeof computeSoh>): AlertContext => ({
+    vehicleName: 'Car', telemetry: null, socState: null, soh, recentCranks: [], installedAt: null, lastSeenAt: null,
+  } as AlertContext);
+  const ser = (mult: number, n: number, restClass: GradedCrank['restClass'], rev: number | null): GradedCrank[] =>
+    cranksAt(mult, 25, RATED, n).map((c, i) => ({ ...c, restClass, captureRev: rev, seq: i + 1, epochS: 1_790_000_000 + i * 3600 })).reverse();
+  const kinds = (s: ReturnType<typeof computeSoh>) => evaluateAlerts(ctx(s)).filter((a) => a.kind.startsWith('soh_')).map((a) => a.kind);
+
+  it('restarts only, watch-level: the qualified band is unknown, legacy raises soh_watch (today\'s alert kept)', () => {
+    const s = computeSoh({ cranks: ser(1.4, 10, 'restart', 3), ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) });
+    expect([s.band, s.legacy.band]).toEqual(['unknown', 'watch']);
+    expect(kinds(s)).toEqual(['soh_watch']);
+  });
+  it('an ambiguity-window set at the replace line: no band, legacy raises soh_replace', () => {
+    const s = computeSoh({ cranks: ser(2.0, 10, 'restart', null), ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) });
+    expect([s.band, s.legacy.band]).toEqual(['unknown', 'replace']);
+    expect(kinds(s)).toEqual(['soh_replace']);
+  });
+  it('legacy under its own gates: under 3 starts, low confidence or a non-finite figure raise nothing', () => {
+    const s = computeSoh({ cranks: ser(2.0, 10, 'restart', null), ratedCca: RATED, chemistry: CHEM, baselineResistance: expectedNewResistance(RATED, CHEM) });
+    expect(kinds({ ...s, legacy: { ...s.legacy, band: 'unknown' } })).toEqual([]);
+    expect(kinds({ ...s, legacy: { ...s.legacy, confidence: 0.39 } })).toEqual([]);
+    expect(kinds({ ...s, legacy: { ...s.legacy, soh: Number.NaN } })).toEqual([]);
+    expect(kinds({ ...s, legacy: { soh: null, band: 'unknown', confidence: 0, n: 0 } })).toEqual([]);
+  });
+  it('unrated with no baseline: no grade and no legacy figure (D16), so no soh alert - the D16/D51 question is Chris\'s', () => {
+    const s = computeSoh({ cranks: ser(2.0, 10, 'restart', 3), ratedCca: null, chemistry: CHEM });
+    expect([s.band, s.legacy.soh]).toEqual(['unknown', null]);
+    expect(kinds(s)).toEqual([]);
   });
 });
 

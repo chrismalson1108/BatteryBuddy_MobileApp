@@ -183,5 +183,61 @@ describe('SOH-14: one resistance - with the crank in hand every row reads intern
     expect(by(r, 'soh-restarts').value).toBeNull();
     expect(by(r, 'soh-change').label).toMatch(/relative, not health/);
     expect(by(r, 'soh-change').value).toBeNull();
+    // The caveat states the real requirement (B3.3 review): the first 10 and the newest 10 share no start.
+    expect(by(r, 'soh-change').caveat).toBe('Needs 20 overnight starts in one capture segment: the first 10 and the newest 10, none shared.');
+  });
+
+  // B3.3 review: the subset rows carried a Qualified from the rank interval alone, so at 640 CCA (rated basis) the
+  // overnight row read 'confirmed' [63.4-64.6] beside computeSoh's 'estimated' [53.2-76.3] for the same number.
+  const restedAt = (soh: number, n: number) => Array.from({ length: n }, (_, i) => {
+    const r25 = (expectedNewResistance(640) / soh) * (1 + ((i % 5) - 2) * 0.002);
+    const r = r25 * cdrTempFactor(30);
+    return {
+      seq: n - i, uptimeMs: 0, epochS: 1_790_000_000 + (n - i) * 86400, vRest: 12.6, vMin: 12.6 - 800 * r, iPeak: -800,
+      iAtVmin: -800, durationMs: 600, rInt: r, ccaEst: 0, tempC: 30, sampleCount: 0, flags: 0x04, bucketMs: null,
+      prePoints: 0, vMax: null, iMax: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+      restClass: 'rested' as const, captureRev: 3,
+    };
+  });
+  test.each([0.64, 0.75, 0.9])('the overnight row never carries a better tier or a narrower range than the headline (health %p, rated basis)', (h) => {
+    const s = computeSoh({ cranks: restedAt(h, 10), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
+    expect(s.headlineSet).toBe('rested');
+    const row = by(sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: s.subsets }), 'soh-rested');
+    const rank = ['confirmed', 'good', 'estimated', 'rough', 'withheld'];
+    expect(rank.indexOf(row.qualified!.tier)).toBeGreaterThanOrEqual(rank.indexOf(s.q!.tier));
+    expect(row.qualified!.tier).toBe(s.q!.tier);
+    expect([row.qualified!.lo, row.qualified!.hi]).toEqual([s.q!.lo, s.q!.hi]);
+    expect(row.qualified!.caps).toContain('rated-basis');
+    expect(row.qualified!.terms.map((t) => t.id)).toEqual(expect.arrayContaining(['soh-precision', 'derate', 'temp-curve']));
+  });
+  test('the all and restarts rows carry the same reference terms; a bare subset (no computeSoh q) carries no Qualified', () => {
+    const cs = restedAt(0.64, 10).map((c, i) => ({ ...c, restClass: (i % 2 ? 'rested' : 'restart') as 'rested' | 'restart' }));
+    const s = computeSoh({ cranks: cs, ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
+    const r = sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: s.subsets });
+    for (const id of ['soh-rested', 'soh-all', 'soh-restarts']) {
+      expect(by(r, id).qualified!.caps).toContain('rated-basis');
+      expect(by(r, id).qualified!.tier).not.toBe('confirmed');
+    }
+    const bare = { ...s.subsets, rested: { ...s.subsets.rested, q: undefined } };
+    const rb = sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: bare });
+    expect(by(rb, 'soh-rested').qualified).toBeUndefined();
+    expect(by(rb, 'soh-rested').value).toBeCloseTo(s.subsets.rested.soh! * 100, 9);
+    expect(by(rb, 'soh-rested').caveat).toMatch(/rank interval/);
+  });
+
+  test('a temperature the gate refuses is not normalised at: any live kind that excludes temperature voids the rows (B3.3 review)', () => {
+    const base = sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null });
+    expect(by(base, 'r0-endpoint').value).not.toBeNull();
+    for (const k of ['TEMP_INVALID', 'TEMP_STUCK_REPORTED', 'TEMP_ABSENT', 'INTERLEAVED', 'BENCH', 'TEMP_FROZEN', 'BOOT_BURST']) {
+      const r = sohMethods({ crank: { ...crank, dqKinds: [k] }, r0At25: null, ratedCca: 640, measuredCca: null });
+      expect([k, by(r, 'r0-endpoint').value, by(r, 'r0-endpoint-arrhenius').value, by(r, 'cca-ratio').value]).toEqual([k, null, null, null]);
+      // The board's raw r_int is not temperature-normalised, so it stays.
+      expect(by(r, 'board-rint').value).toBeCloseTo(5.30, 9);
+    }
+    // A kind that does not exclude temperature (time, charge, a trend boundary) leaves the rows alone; unknown strings too.
+    for (const k of ['CLOCK_SHIFTED', 'MULTISTREAM_WINDOW', 'CAPTURE_CHANGE', 'GROUND_TEST', 'NOT_A_KIND']) {
+      const r = sohMethods({ crank: { ...crank, dqKinds: [k] }, r0At25: null, ratedCca: 640, measuredCca: null });
+      expect(by(r, 'r0-endpoint').value).toBeCloseTo(by(base, 'r0-endpoint').value!, 9);
+    }
   });
 });

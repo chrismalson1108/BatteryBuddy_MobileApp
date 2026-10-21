@@ -565,8 +565,9 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
 
   it('reproduces the headline replay the mirrored fleetHealth gives (B2.2 on batch-2 code; B3.3 on this branch)', () => {
     // In-sample regression pin of the mirror. ⚠️ SUPERSEDED ON THE BRANCH (B3.3): B2.2's "91 updates, 5 flips,
-    // 26 replace, 65 watch, final 64.8 %" is batch-2 code (baseline mode); B3.3's headline gives 71 updates,
-    // 0 flips, all 'threshold', final 64.06 % (soh.backtest.test.ts, which owns the SoH pins).
+    // 26 replace, 65 watch, final 64.8 %" is batch-2 code (baseline mode); B3.3's headline gives 70 updates,
+    // 0 flips, all 'threshold', final 64.06 % (soh.backtest.test.ts, which owns the SoH pins). ⚠️ SUPERSEDES
+    // the builder's 71: B3.3 review round 2 gives no band from the ambiguity window, so #18 is no longer an update.
     const b33 = headlineEntries() != null;
     const pts = replaySohAtEachCrank(fx);
     expect(pts.length).toBe(95);
@@ -576,10 +577,10 @@ describe('replaySohAtEachCrank mirrors fleetHealth.ts', () => {
     const m = metric('harness.sohReplayFlips', {
       algorithm: 'harness', unit: 'band changes', value: flips, n: known.length, direction: 'none', inSample: true,
       baselineKey: 'harness.sohReplayFlips', fixture: F733,
-      note: b33 ? 'The fleetHealth mirror on B3.3 (71 updates, 0 flips).' : 'The fleetHealth mirror against plan B2.2 (91 updates, 5 flips).',
+      note: b33 ? 'The fleetHealth mirror on B3.3 (70 updates, 0 flips).' : 'The fleetHealth mirror against plan B2.2 (91 updates, 5 flips).',
     });
     if (b33) {
-      expect([known.length, assertMetric(m)]).toEqual([71, 0]);
+      expect([known.length, assertMetric(m)]).toEqual([70, 0]);
       expect(known.every((p) => p.soh.band === 'threshold')).toBe(true);
       expect(displaySoh(pts[pts.length - 1].soh)).toBeCloseTo(0.6406, 4);
     } else {

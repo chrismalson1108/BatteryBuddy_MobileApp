@@ -29,8 +29,8 @@ import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuali
 import { cdrCurveUncertainty, medianInterval, settlingBoundV, sohTerms, type SohTermArgs } from './bands';
 import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { appSegment } from './firmwareTimeline';
-import { SOC_R_EFFECT } from './provenance';
-import type { RestClass } from './restClass';
+import { RESTART_R_BIAS, SOC_R_EFFECT } from './provenance';
+import { ROLLUP_PARKED_N, type RestClass } from './restClass';
 import {
   CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor,
 } from './sohReference';
@@ -306,6 +306,11 @@ export interface CrankMarks {
   /** SOH-5: median logged temperature over [t - 600, t - 5] s, and how many rows it came from. */
   preTempMedianC?: number | null;
   preTempRows?: number;
+  /**
+   * Where preTempMedianC came from: 'log' (the raw rows, above) or 'rollup'
+   * (preCrankTempFromRollups, once the raw rows are pruned). Absent = 'log'.
+   */
+  preTempSource?: 'log' | 'rollup';
 }
 
 /** A crank with its app-only marks. */
@@ -361,6 +366,38 @@ export function preCrankTemp(rows: readonly { epoch_s: number; temp_c: number | 
 }
 
 /**
+ * SOH-5's fallback once the raw rows around a crank are pruned (the phone
+ * keeps 14 days of raw rows, rollupAndPrune; the headline window is 45): the
+ * hourly rollup temp_avg of the full hour before the crank's hour and of the
+ * crank's own hour, each only at the parked cadence's row count or more
+ * (ROLLUP_PARKED_N.min), whichever is NEARER the crank's own temperature.
+ *
+ * ⚠️ WITHOUT IT THE REFUSAL LAPSED (B3.3 review): a crank refused today as
+ * temp-implausible was admitted 14 days later, with its spurious temperature
+ * normalised into the headline median, and the headline moved with no new
+ * data. An hour mean is coarser than the 10-minute median, so the NEARER of
+ * the two hours is the one judged (the side that can only refuse less): over
+ * 733a's 94 cranks with a temperature the nearer-hour gap is at most
+ * 12.42 °C (#48) except #81 (16.42 °C, inside an INTERLEAVED window, so
+ * refused as dq-temperature first) - IN-SAMPLE EVIDENCE against the same
+ * 15 °C bar - while the previous hour alone reaches 27.5 °C on a real heat
+ * soak (#54) and would refuse good cranks. It is weaker than the raw check (733a #4 and
+ * #84, 22 and 17 °C off their 10-minute medians, sit within 15 °C of an
+ * hour mean), so markCrankContext also keeps each verdict taken on raw rows.
+ */
+export function preCrankTempFromRollups(
+  hours: readonly { hour_s: number; temp_avg: number | null; n: number }[], t: number, tempC: number | null,
+): { medianC: number | null; n: number } {
+  if (tempC == null || !Number.isFinite(tempC) || !Number.isFinite(t)) return { medianC: null, n: 0 };
+  const h = Math.floor(t / 3600) * 3600;
+  const ok = hours.filter((x) => (x.hour_s === h - 3600 || x.hour_s === h)
+    && x.temp_avg != null && Number.isFinite(x.temp_avg) && x.n >= ROLLUP_PARKED_N.min);
+  if (!ok.length) return { medianC: null, n: 0 };
+  const near = ok.reduce((a, b) => (Math.abs(b.temp_avg! - tempC) < Math.abs(a.temp_avg! - tempC) ? b : a));
+  return { medianC: near.temp_avg, n: near.n };
+}
+
+/**
  * Why a crank is not a health measurement. One variant per gate in
  * measurementRefusal, in the order the gates are checked, so the screen can
  * say which one the crank failed instead of printing one sentence for all of
@@ -379,7 +416,7 @@ export type MeasurementRefusal =
   | { reason: 'rest-too-low'; vRest: number }
   | { reason: 'no-temperature' }
   | { reason: 'too-cold'; tempC: number }
-  | { reason: 'temp-implausible'; tempC: number; logMedianC: number }
+  | { reason: 'temp-implausible'; tempC: number; logMedianC: number; source?: 'rollup' }
   | { reason: 'below-soc-gate'; socPct: number };
 
 /** The two refusals provisionalSoh may still read a figure from (SOH-12). */
@@ -589,7 +626,9 @@ function refusalCore(
   const med = c.preTempMedianC;
   if (med != null && Number.isFinite(med) && (c.preTempRows ?? 0) >= TEMP_IMPLAUSIBLE_MIN_ROWS
       && Math.abs(c.tempC - med) > TEMP_IMPLAUSIBLE_C) {
-    return { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med };
+    return c.preTempSource === 'rollup'
+      ? { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med, source: 'rollup' }
+      : { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med };
   }
   if (skipSoft) return null;
   const g = sohSocGate(c, chem, anchor);
@@ -657,7 +696,7 @@ export function measurementRefusalHint(r: MeasurementRefusal): string {
     case 'too-cold':
       return `This crank was taken at ${r.tempC.toFixed(1)} °C. The CDR grades resistance only above 0 °C, and the temperature curve has never been checked this cold. ${tail}`;
     case 'temp-implausible':
-      return `The temperature recorded with this crank (${r.tempC.toFixed(1)} °C) is more than ${TEMP_IMPLAUSIBLE_C} °C from the monitor's own readings in the ten minutes before it (${r.logMedianC.toFixed(1)} °C), so it is treated as a spurious read and not used to normalise the crank. ${tail}`;
+      return `The temperature recorded with this crank (${r.tempC.toFixed(1)} °C) is more than ${TEMP_IMPLAUSIBLE_C} °C from the monitor's own readings ${r.source === 'rollup' ? 'averaged over the hour before it and the hour it was in' : 'in the ten minutes before it'} (${r.logMedianC.toFixed(1)} °C), so it is treated as a spurious read and not used to normalise the crank. ${tail}`;
     case 'below-soc-gate':
       return `This crank was taken at about ${r.socPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. ${tail}`;
   }
@@ -792,11 +831,32 @@ export interface SohSubset {
   band: SohBand;
   /** Epoch of the newest crank in the median. */
   asOfEpochS: number | null;
+  /**
+   * The subset's FULL Qualified figure (computeSoh fills it): its rank
+   * interval PLUS every reference term the headline carries (bands.sohTerms:
+   * derate on the rated basis, temperature curve, catalogue rating, the
+   * SOH_BOX caps), from its own crank temperatures. Absent from a bare
+   * sohSubset, which knows neither the basis nor the rating.
+   *
+   * ⚠️ A COMPARISON ROW NEVER CARRIES A BETTER TIER THAN THE HEADLINE IT
+   * RESTATES (B3.3 review): a rank interval alone made the overnight row
+   * 'confirmed' beside an 'estimated' headline of the same number.
+   */
+  q?: Qualified | null;
 }
 
 function r25Of(c: CrankEvent): number | null {
   const r = internalResistance(c);
   return r != null && r > 0 && c.tempC != null && Number.isFinite(c.tempC) ? resistanceAt25C_Cdr(r, c.tempC) : null;
+}
+
+/**
+ * B3.3 review round 2: a health figure whose median holds a start within 8 h
+ * of a drive reads HIGH (restarts read RESTART_R_BIAS lower R than soaked
+ * starts on 733a, in-sample), so it carries this one-sided LOW term, in points.
+ */
+export function restartBiasTerm(v: number): Term {
+  return { id: 'restart-r-bias', label: 'Starts within 8 h of a drive read high (soaked starts +4.6 % R)', kind: 'bound', lo: v * (1 - 1 / (1 + RESTART_R_BIAS)) * 100, hi: 0, resolved: false };
 }
 
 /** The median figure over the newest HEADLINE_MEDIAN_N of `cs` (newest first), against `ref`. */
@@ -1087,6 +1147,23 @@ export function computeSoh(input: SohInput): SohResult {
     all: sohSubset(inSeg, ref, 'all'),
     restarts: sohSubset(inSeg.filter((c) => c.restClass === 'restart'), ref, 'restarts'),
   };
+  // Each labelled set carries the headline's own terms (B3.3 review): the
+  // methods rows show these, so a row cannot claim a better tier than q.
+  const withQ = (sub: SohSubset): SohSubset => {
+    if (!refInfo || sub.soh == null || sub.precisionLo == null || sub.precisionHi == null || sub.n < MIN_CRANKS_FOR_A_BAND) return { ...sub, q: null };
+    const members = sub.seqs.map((sq) => inSeg.find((c) => c.seq === sq));
+    const t = sohTerms({
+      precisionLo: sub.precisionLo, precisionHi: sub.precisionHi, value: sub.soh, basis: refInfo.basis,
+      ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+      crankTemps: members.map((c) => c?.tempC ?? null), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+    });
+    const terms = members.some((c) => c != null && c.restClass !== undefined && c.restClass !== 'rested')
+      ? [...t.terms, restartBiasTerm(sub.soh)] : t.terms;
+    return { ...sub, q: qualify('health_pct', sub.soh * 100, terms, t.caps) };
+  };
+  subsets.rested = withQ(subsets.rested);
+  subsets.all = withQ(subsets.all);
+  subsets.restarts = withQ(subsets.restarts);
   const primary = classified ? subsets.rested : sohSubset(inSeg, ref, 'unclassified');
 
   if (!usable.length) {
@@ -1222,7 +1299,9 @@ export function computeSoh(input: SohInput): SohResult {
     ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
     crankTemps: recent.map((c) => c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
   });
-  const q = qualify('health_pct', soh * 100, terms.terms, terms.caps);
+  // A headline taken from restarts ('all-grade') reads high: the one-sided restart term (B3.3 review round 2).
+  const hTerms = classified && recent.some((c) => c.restClass !== 'rested') ? [...terms.terms, restartBiasTerm(soh)] : terms.terms;
+  const q = qualify('health_pct', soh * 100, hTerms, terms.caps);
 
   return {
     soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, band: headline.band,
@@ -1237,7 +1316,7 @@ export function computeSoh(input: SohInput): SohResult {
  * ------------------------------------------------------------------ */
 
 /** D53: the state-of-charge effect on a below-gate figure (provenance 'soc-r-effect', an ASSUMPTION). */
-export { SOC_R_EFFECT };
+export { SOC_R_EFFECT, RESTART_R_BIAS };
 
 /**
  * A health figure to SHOW when computeSoh gives no band (SOH-12).
@@ -1268,10 +1347,12 @@ export interface ProvisionalSoh {
   hi: number | null;
   source: 'rested-few' | 'restarts' | 'soft' | 'segment-unknown';
   /**
-   * The Qualified figure on the soft source: the reference terms of sohTerms
+   * The Qualified figure. Soft source: the reference terms of sohTerms
    * (derate on the rated basis, temperature curve, catalogue rating) without
    * a rank interval, plus the one-sided charge term when any below-gate crank
-   * is used; capped Rough or lower. null on the other sources.
+   * is used and the one-sided restart term when any rest-uncertain one is;
+   * capped Rough or lower. Restarts source: the reference terms, the rank
+   * interval and the restart term (they read high). null on the others.
    */
   q: Qualified | null;
   n: number;
@@ -1312,8 +1393,21 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
         : `${rested.n} of ${MIN_CRANKS_FOR_A_BAND} starts needed`, 'rested-few', true);
     }
     if (classified) {
-      const restarts = sohSubset(inSeg.filter((c) => c.restClass !== 'rested'), ref, 'restarts');
-      if (restarts.n >= 1) return fig(restarts, 'from restarts after a drive', 'restarts', true);
+      const restartCranks = inSeg.filter((c) => c.restClass !== 'rested');
+      const restarts = sohSubset(restartCranks, ref, 'restarts');
+      const f = restarts.n >= 1 ? fig(restarts, 'from restarts after a drive', 'restarts', true) : null;
+      if (f) {
+        // ⚠️ A FIGURE FROM RESTARTS READS HIGH (B3.3 review round 2): its
+        // Qualified carries the reference terms, the rank interval when there
+        // is one, and the one-sided restart term on the low side.
+        const used = restarts.seqs.map((q) => restartCranks.find((c) => c.seq === q)?.tempC ?? null);
+        const t = sohTerms({
+          precisionLo: restarts.precisionLo ?? f.soh, precisionHi: restarts.precisionHi ?? f.soh, value: f.soh, basis: refInfo.basis,
+          ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+          crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+        });
+        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, restartBiasTerm(f.soh)], t.caps) };
+      }
     }
   }
   // 3. Soft refusals only: refusalCore with the soft gates skipped must admit the crank.
@@ -1357,6 +1451,8 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
   });
   const terms: Term[] = ref0.terms.filter((t) => t.id !== 'soh-precision');
   if (hiTerm > 0) terms.push({ id: 'soc-r-effect', label: 'Charge below the 70 % gate (reads low)', kind: 'bound', lo: 0, hi: hiTerm, resolved: false });
+  // Rest-uncertain starts are restarts in effect (the firmware says R_int is soft): they read high (review round 2).
+  if (unrested > 0) terms.push(restartBiasTerm(s.soh));
   const caps: Cap[] = [...new Set<Cap>([...ref0.caps, 'outside-validated-domain'])];
   let q = qualify('health_pct', s.soh * 100, terms, caps);
   // Belt and braces: a figure whose range has no width is withheld, never shown as exact.

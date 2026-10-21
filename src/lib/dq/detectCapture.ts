@@ -17,7 +17,9 @@
  *
  * Written as the point at the FIRST crank of the new revision (board epoch),
  * params { rev, prev, seq }. Cranks after the newest firmware evidence are
- * not judged yet, and cranks before the oldest are not judged at all. Only boundaries inside the judged window are emitted;
+ * not judged yet, and cranks before the oldest are not judged at all (the
+ * newest of them seeds the revision from its stored capture_rev). Only
+ * boundaries inside the judged window are emitted;
  * the deterministic id makes a re-run write nothing.
  */
 import { captureRevFor, firmwareTimeline } from '../../domain/firmwareTimeline';
@@ -47,6 +49,17 @@ export function detectCapture(input: DetectorInput): DqCandidate[] {
   const firstEvidence = Math.min(Infinity, ...timeline.map((s) => (s.fromS == null ? -Infinity : s.fromS)));
   const out: DqCandidate[] = [];
   let prev: number | null | undefined;
+  // ⚠️ BUT A REAL STEP AT THE FIRST JUDGED CRANK IS NOT MISSED (B3.3 review
+  // round 2). When the loaded reads start after the last crank before them,
+  // the first judged crank would only set `prev`, and a true A -> B step there
+  // would never be written. The newest crank before the evidence seeds `prev`
+  // from its STORED capture_rev (backfillCaptureRevs writes a known revision
+  // only, from the full timeline). Only the newest one: an older stamped crank
+  // could sit before a change. Unstamped: no seed, so no boundary (never a
+  // false one).
+  const before = dated.filter((c) => c.epochS! < firstEvidence);
+  const seed = before.length ? before[before.length - 1].captureRev : undefined;
+  if (seed != null && Number.isInteger(seed)) prev = seed;
   for (const c of dated) {
     if (c.epochS! < firstEvidence) continue;
     if (c.epochS! > lastEvidence) break;
