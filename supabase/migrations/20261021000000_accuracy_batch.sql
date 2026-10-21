@@ -45,8 +45,10 @@ create table if not exists public.data_annotations (
   -- DQ_SCOPED_WRITERS) keeps its own id namespace, suffixed with its detector
   -- name, so two judgements of one second (a crank refusal and a temperature
   -- spike) are two rows and retracting one never retracts the other.
+  -- 'detector is not null' keeps the second disjunct false (not NULL, which a
+  -- CHECK would accept) for a detector row with no detector name.
   check (id = device_id || ':' || kind || ':' || from_s::text
-         or (source = 'detector' and detector in ('markCrankContext')
+         or (source = 'detector' and detector is not null and detector in ('markCrankContext')
              and id = device_id || ':' || kind || ':' || from_s::text || ':' || detector))
 );
 

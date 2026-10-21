@@ -36,7 +36,7 @@ const R = 0.0055;
  * every start but the newest (it needs 24 h of log on both sides, FROZEN_LOOK_S). `noLog` seqs lose the 9 h of
  * log before them (their rest cannot be judged yet); those rows are returned as `later`.
  */
-async function seed(n: number, noLog: number[] = []) {
+async function seed(n: number, noLog: number[] = [], vRest = 12.62) {
   const vid = await h.DB.createVehicle({ name: 'Car' });
   const bid = await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_cca: 640, rated_ah: 50 });
   await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', firmware: '0.31.2' });
@@ -53,14 +53,14 @@ async function seed(n: number, noLog: number[] = []) {
     }
     for (let s = t + 60; s < t + 2400; s += 10) rows.push({ epochS: s, volts: 14.2, amps: 12, tempC: 32, soc: null });
     from = t + 2400;
-    cranks.push({ seq, uptimeMs: 0, epochS: t, vRest: 12.62, vMin: 12.62 - 600 * R, iPeak: -600, iAtVmin: -600,
+    cranks.push({ seq, uptimeMs: 0, epochS: t, vRest, vMin: vRest - 600 * R, iPeak: -600, iAtVmin: -600,
       durationMs: 900, rInt: R, ccaEst: 0, tempC: 28, sampleCount: 4000, flags: 4, bucketMs: 0.256 });
   }
   await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
   await h.DB.insertCranks(FAKE_DEVICE_ID, bid, cranks as never);
   await h.DB.recordEstimatorState(FAKE_DEVICE_ID, fakeRawState({ reboots: 3 }), at(1) - 2 * DAY);
   await h.DB.recordEstimatorState(FAKE_DEVICE_ID, fakeRawState({ reboots: 3 }), NOW - 60);
-  return { bid, later };
+  return { bid, later, at };
 }
 
 describe('decidedEarliest (pure)', () => {
@@ -100,6 +100,26 @@ describe('commissioningBaseline over the real store', () => {
     // The log arrives: the baseline is now decided, from the earliest five (1-5).
     await h.DB.insertSamples(FAKE_DEVICE_ID, later);
     expect(await cb.commissioningBaseline(FAKE_DEVICE_ID, { id: bid, chemistry: 0 }, null)).not.toBeNull();
+  });
+
+  test('the rested anchors carry the temperature verdict (markFrozenAnchors, as fleetHealth): a frozen one does not lift the gate', async () => {
+    // Key-on vRest 12.30 V is under the 70 % SOC gate, so every start needs the log's rest before it
+    // (12.62 V, preCrankLogAnchors) to count. With that rest at a measured temperature: a baseline.
+    const { bid, at } = await seed(6, [], 12.30);
+    expect(await cb.commissioningBaseline(FAKE_DEVICE_ID, { id: bid, chemistry: 0 }, null)).not.toBeNull();
+    // The same rests under an owner TEMP_FROZEN entry (each park, up to 30 s before its start - the
+    // starts themselves are not covered): each anchor is converted at no valid temperature, so the
+    // gate falls back to the key-on vRest and refuses every start. Before this fix the anchors went in
+    // unmarked and the baseline was written from them.
+    for (let seq = 1; seq <= 6; seq++) {
+      const fromS = at(seq) - 12 * 3600;
+      await h.DB.upsertAnnotation({
+        id: `${FAKE_DEVICE_ID}:TEMP_FROZEN:${fromS}`, device_id: FAKE_DEVICE_ID, kind: 'TEMP_FROZEN', from_s: fromS,
+        to_s: at(seq) - 30, source: 'owner', detector: null, detector_version: null, params: null, note: 'test',
+        retracted_at: null, created_at: NOW, updated_at: NOW,
+      });
+    }
+    expect(await cb.commissioningBaseline(FAKE_DEVICE_ID, { id: bid, chemistry: 0 }, null)).toBeNull();
   });
 
   test('cranks before the battery\'s start are not its own and do not cut it', async () => {

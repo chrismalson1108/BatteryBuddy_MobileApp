@@ -81,6 +81,17 @@
  * landing check is what keeps a pre-boot stream (correct clock, board then silent until the sync)
  * from reading as a shift: 733a's 10-01 23:38 power-on would otherwise be one.
  *
+ * ⚠️ A FALSE RULE-2 PLACEMENT IS NOT BOUNDED BY ONE CADENCE. The gap rule's
+ * error is at most about a cadence (X is measured from the gap itself). Rule
+ * 2's is not: its known limit (pinned in clockShift.test.ts) is a right-clock
+ * pre-boot stream that goes silent about one boot-life before the sync, with
+ * no row after the sync yet - it fits, lands, and is indistinguishable from a
+ * post-boot stream stamped behind. Those CORRECT rows are then re-timed by the
+ * whole X = B - t0, which can be hours. detectClock never proposes over a
+ * stored CLOCK_SHIFTED row (live or retracted), so a later rule-1 decision
+ * from the post-sync rows cannot correct it; only an owner retraction can.
+ * It arises only when rule 1 does not decide (rule 1 is tried first).
+ *
  * ⚠️ AN 'up' ROW IS A TIME SYNC. Before B4.6 nothing recorded SetTime, but
  * store.ts sends it on every connect BEFORE it reads STATUS and writes 'up', and
  * a failed SetTime aborts the connect, so every 'up' was preceded by a sync in

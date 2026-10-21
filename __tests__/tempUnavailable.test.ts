@@ -556,6 +556,26 @@ describe('B4.6 (B1.6 review round 2, N3): "since" never moves later on a reconne
     expect(live().tempInvalidSinceS).toBe(T0 + 10);
     expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(T0 + 10);
   });
+
+  test('no soc_state row at all (only the stored start): the label and the stored time still keep the original time', async () => {
+    // Review round 5: the carry read the persisted state through withTempValidity, which returns null for a
+    // null state, so a stored soc:temp_invalid_since with no soc_state row was not carried.
+    await connect({ annotate: false });
+    for (let t = 10; t <= 300; t += 10) frame(T0 + t, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
+    await new Promise((r) => setImmediate(r));
+    await h.useApp.getState().disconnect().catch(() => {});
+    await (await h.DB.db()).runAsync('DELETE FROM soc_state WHERE device_id = ?', [FAKE_DEVICE_ID]);
+    expect(await h.DB.loadSocState(FAKE_DEVICE_ID)).toBeNull();
+    expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(T0 + 10);
+    fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    jest.setSystemTime((T0 + 4000) * 1000);
+    await h.useApp.getState().connectTo(BLE, h.useApp.getState().fleet[0].vehicle.id);
+    frame(T0 + 4010, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
+    await new Promise((r) => setImmediate(r));
+    expect(live().tempValid).toBe(false);
+    expect(live().tempInvalidSinceS).toBe(T0 + 10);
+    expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(T0 + 10);
+  });
 });
 
 describe('fix 4: "since" walks back through contiguous temperature annotations', () => {

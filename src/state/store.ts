@@ -1838,7 +1838,11 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     // stored start is laid over whatever seeds the live state; a measured
     // temperature still clears it exactly as before (stepSoc), so this only
     // ever keeps the earlier start of a fault that has not been seen to end.
-    const carriedSince = persistedCapped?.tempValid === false ? (persistedCapped.tempInvalidSinceS ?? null) : null;
+    // With no soc_state row, persistedCapped is null (withTempValidity returns
+    // null for a null state): the stored start is read over an empty state.
+    const sinceState = persistedCapped ?? await withTempValidity(info.deviceId, initialSocState());
+    dropCheck();
+    const carriedSince = sinceState?.tempValid === false ? (sinceState.tempInvalidSinceS ?? null) : null;
     const seeded = carriedSince == null ? seeded0 : (() => {
       const base = seeded0 ?? initialSocState();
       return { ...base, tempValid: false, tempInvalidSinceS: earliest(carriedSince, base.tempValid === false ? base.tempInvalidSinceS : null) };

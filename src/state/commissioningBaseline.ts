@@ -10,7 +10,8 @@
  * restClass was undefined and every crank's segment '*': no first-cranks
  * baseline was ever written (strict - the rated-CCA basis stayed). This marks
  * them the way fleetHealth does (markCrankContext with the firmware timeline
- * and every crank of the device).
+ * and every crank of the device), and marks the rested anchors the gate reads
+ * the way fleetHealth does too (markFrozenAnchors).
  *
  * ⚠️ AND BECAUSE IT IS WRITTEN ONCE, ONLY DECIDED CRANKS MAY ENTER IT. A crank
  * whose log has not reached the phone is 'unknown' today and may be 'rested'
@@ -22,13 +23,18 @@
  * one (decidedEarliest); with too few of those it is not written now, and
  * the next sync tries again. Refusing is the safe side: the rated-CCA basis
  * stays until the earliest cranks are decided.
+ *
+ * Known limit (OPEN_WORK E4, B4.6 hand-offs): "decided" covers the rest class
+ * and markFrozenTemps only. An INTERLEAVED annotation the dq runner writes
+ * later (end of a cloud pull) can turn a crank already taken here into
+ * 'unknown'; the baseline is not revisited.
  */
 import * as DB from '../db';
 import type { CrankEvent } from '../device/contract';
 import { Chemistry } from '../device/contract';
 import { baselineFromCranks, qualifiedRestedAnchors, type GradedCrank } from '../domain/estimation';
 import { preCrankLogAnchors } from '../lib/crankAnchors';
-import { markCrankContext, markFrozenTemps } from '../lib/tempHealth';
+import { markCrankContext, markFrozenAnchors, markFrozenTemps } from '../lib/tempHealth';
 import { deviceTimeline } from './fleetHealth';
 
 /** Order of "earliest": epoch, then seq (baselineFromCranks' own tie-break); an undated crank sorts first. */
@@ -77,8 +83,13 @@ export async function commissioningBaseline(
   // R3: the same loaded-vRest gate fix as refreshFleet/provisionalSoh - a new
   // battery's own first cranks should not be excluded from its baseline by a
   // morning key-on reading that undersells the charge.
+  // SOH-5, as fleetHealth marks its crank anchors: each anchor carries the
+  // B1.6 temperature verdict (markFrozenAnchors: the log and the annotations),
+  // so one read at a stuck temperature is not converted at it. (C3's
+  // min(atOwn, atCrank) already kept this from being looser than the gate on
+  // the crank's own temperature; this refuses the frozen conversion outright.)
   const storedOcv = qualifiedRestedAnchors(await DB.listOcv(deviceId, 0, 50), startEpoch);
-  const baselineOcv = [...storedOcv,
-    ...await preCrankLogAnchors(deviceId, [...frozen].reverse(), battery.chemistry, storedOcv)];
+  const baselineOcv = await markFrozenAnchors(deviceId, [...storedOcv,
+    ...await preCrankLogAnchors(deviceId, [...frozen].reverse(), battery.chemistry, storedOcv)]);
   return baselineFromCranks(decided, battery.chemistry, 3, 5, baselineOcv);
 }

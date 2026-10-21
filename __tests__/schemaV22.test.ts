@@ -221,7 +221,7 @@ describe(`cloud: ${FILE}`, () => {
     expect(s).toContain('primary key (owner_id, id)');
     // B4.6: the plain id, or a scoped writer's id (DQ_SCOPED_WRITERS, its detector name appended).
     expect(s).toContain("check (id = device_id || ':' || kind || ':' || from_s::text"
-      + " or (source = 'detector' and detector in ('markcrankcontext')"
+      + " or (source = 'detector' and detector is not null and detector in ('markcrankcontext')"
       + " and id = device_id || ':' || kind || ':' || from_s::text || ':' || detector))");
     const scoped = s.match(/and detector in \(([^)]*)\)/);
     expect(scoped).not.toBeNull();
