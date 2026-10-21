@@ -298,9 +298,169 @@ the gauge and the methods panel show.
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
 
+### E4 hand-offs recorded by B4.1 (UI-VEHICLE), binding on the named package
+
+- **B4.2 / B4.4 (C4): the deprecated wrappers B4.1 could not remove.** The
+  vehicle screen and the fleet home no longer use any of them (a shrink-only
+  source scan in `oneConstantPerQuantity.test.ts` pins the remaining users).
+  Still called: `MONTHS_REMAINING_MIN_SPAN_DAYS` and `restedVoltsBefore` by
+  `history.ts` (B4.2), `SohResult.monthsRemaining` by `alerts.ts` (B4.4).
+  `assessParasitic`, `liveDrainConcern` and `quiescentDrawAmps` have no src
+  caller left, only `parasitic.test.ts` and `liveDrainConcern.test.ts`;
+  removing them means moving those assertions onto `pointRuleSeverity` /
+  `parkedDraw`, not deleting them. The backtests that import the
+  months-remaining constants must keep loading on main (C21).
+- **B3.3 owner / Chris (SOH-8, C13): outside the derate box the health range
+  misses the truth.** Synthetic, model-conditional: B2.3 batteries with a
+  true derate of 0.30 or 0.55 (the C13 out-of-box stratum) gave a range that
+  holds the true health in 0 of 138 cases; in-box, 414 of 414 (construction,
+  not evidence). Off 733a the figure is capped Rough by the device box, so it
+  is visibly lower. On 733a itself a battery whose real derate were outside
+  0.35-0.50 would read Estimated and wrong. Only a battery of known CCA (P10)
+  or a commissioning baseline settles it.
+- **B4.2 (rest screens): the 6-hour projection on the vehicle screen sees
+  only the screen's 24 h of log**, so it is almost always refused
+  ('too-few-comparable'). The rest screen, which holds the whole log, is
+  where an accepted projection can appear.
+- **B4.2 / B3.5 owner: the vehicle screen passes no lagged temperature to
+  `tempMethods`.** batteryTemp's import allow-list does not include
+  `vehicle/[id].tsx`; the crank screen (B4.2) carries that row.
+- **B5.3 or the orchestrator (B3.3 is merged, so its owner no longer
+  exists): a 'rested-few' provisional health has no Qualified.** The
+  screens show it as "≈N %, Provisional" with its reason, and since B4.1
+  review round 2 they SAY it has no tier ("no tier: its uncertainty is not
+  sized yet", vehicleView.untieredProvisionalLine), so the missing tier is
+  stated rather than silent. It is still the one figure shown without a
+  tier. The fix belongs in `provisionalSoh` (a Qualified built from its rank
+  interval lo/hi and the reference terms, as the 'restarts' source does);
+  the UI never computes one. Withholding it instead ('—') would re-pin the
+  build-45 smoke test's '≈38%', a product call. Every other provisional
+  source ('soft', 'restarts', 'segment-unknown') shows its qualifier's text,
+  tier pill, range and reason on both the vehicle screen and the fleet card
+  (fixed in B4.1 review round 1: the vehicle screen had dropped the pill
+  and range). **Track to closure, not optional (B4.1 review round 3):** as
+  long as it stands it conflicts with B4.1's refusal "No figure is shown
+  without its tier". B5.3 closes it one of two ways: give `provisionalSoh` a
+  Qualified for 'rested-few', or make the product call to withhold it and
+  re-pin build 45's '≈38%' citing that call.
+- **B3.3 owner / B5.3 (wording): the 'restarts' provisional caption says
+  "from restarts after a drive"**, but that source (and the C2 all-grade
+  headline) also takes starts whose rest class is 'unknown'. It is a
+  conservative mislabel, but still a mislabel. The caption comes from
+  `provisionalSoh` (sohEstimation.ts, B3.3's file). B4.1's own stale-health
+  line now says "No start known to follow 8 h of rest ... (not after 8 h of
+  rest, rest not determined, or a different firmware capture)".
+- **Orchestrator / Chris (OCV-1 against R2): the resting-voltage card keeps
+  R2's rule.** It leads with the last settled reading and names a newer
+  rest as settling. When only the 10-minute average exists for a rest of
+  65 min to 4 h, that rest is named under the previous rest's settled
+  reading, not headlined as "The 10-minute average (Rough at best)" as the
+  OCV-1 table reads. Nothing is loosened: the older reading keeps its own
+  qualifier and its "Driven since" line. To follow the table literally, the
+  R2 smoke pins would have to be re-pinned, which needs a decision.
+- **B3.3 / B4.6 (performance): `markCrankContext` now runs on every
+  vehicle-screen load**, as well as on every fleet refresh (fleetHealth).
+  Handing the marked cranks to the screen through VehicleSummary would
+  remove the repeat. The repeat is idempotent.
+- **B3.2 owner (one table): `socCharge.tierWord` is a third copy of the tier
+  words, and it prints lowercase 'withheld'.** B4.1 moved the table to
+  `qualifier.ts` (`TIER_LABEL`), which QualifiedFigure re-exports and
+  vehicleView uses.
+- **B4.2 / B4.4 (TEM-5): a CLOSED park read cannot be placed from the read
+  alone,** so the vehicle's parked-draw card treats it as unplaced (the
+  refusing direction: any live current annotation excludes it, and the
+  temperature is unknown). An open park is placed and banded over its own
+  log rows from `park.fromS - FROZEN_LOOK_S`.
+- **Merge (orchestrator): B4.3 edited `screens.smoke.test.tsx`** (one test
+  sets SOH_VALID). B4.1 did not take that edit; keep both sides at merge.
+- **Orchestrator (integration round after B4.2 and B4.8 merge; B4.1's base
+  8091825 has neither).** (1) B4.2.md asks the vehicle screen to pass
+  sohHistory / socHistory their new inputs (marked cranks, store anchors,
+  ribbons and breaks, socHistoryHours, rebootSpansFrom, cal, annotations).
+  (2) B4.8's D1 moves 733a's health tier to Rough: B4.1's 'Estimated' pins in
+  `vehicleViewReal.test.ts` must be re-pinned citing D1, never loosened.
+  (3) B4.8 asks that a board re-anchor inside a DQ 'ocv' window be honoured:
+  `reanchorEpochs` ignores DQ annotations today, so decide whether it (or
+  history.socHistory) drops that re-anchor or breaks the band there (the
+  wider direction either way).
+  **Status (B4.1 integration round, after B4.2 merged; B4.8 not yet):**
+  (1) done - see the B4.2 subsection below. (3) done in the band-breaking
+  direction: `vehicleView.historyCountAnchors` keeps an anchor whose rest lies
+  under an 'ocv'-excluding live annotation as a break (no reading, so no band
+  until the next re-anchor), never as a dropped anchor. On the fixtures, 733a
+  keeps all 12 banding anchors; every 7402 reading lies under
+  CLOCK_UNRELIABLE, so all 6 are breaks (in-sample pins,
+  `vehicleViewReal.test.ts`). (2) is still open: B4.8 has not merged.
+- **B3.1 owner (optional): `buildRests` takes one `voltsCalibrated` for
+  every rest.** Since B4.1 review round 2 the vehicle screen builds the rests
+  twice when (and only when) the board reports a voltage calibration, and
+  keeps each rest's calibrated build only when the calibration predates every
+  input of that rest (`vehicleView.restsCalibratedPerRest`,
+  `restInputsFromS`). A per-reading predicate in `buildRests` (for example
+  `voltsCalibratedAt: (fromS) => boolean`) would remove the second build, and
+  the rest screens (B4.2) need the same rule.
+- **Every screen that prints a health label (B4.2 / B4.4 / B5.3): the label
+  is judged on the range AS SHOWN** (B4.1 review round 3).
+  `theme.healthLabel` / `healthColor` now take `qualifier.displayEdges`, the
+  outward-rounded edges `displayRange` prints (5 points for Rough, 1
+  otherwise). A Rough [54, 77] is shown "50–80%" and is now 'Watch or
+  replace - undetermined', not 'At replace line' beside a range touching 80.
+  This only ever makes a label less definite. 733a's Estimated "53–77%" keeps
+  'At replace line'. Under B4.8's D1 (733a to Rough) its shown range moves to
+  the 5-point grid ("50–80%"), so the integration round's re-pin of 733a must
+  take the label from the shown range too: never re-pin it to a definite
+  label the shown range contradicts.
+- **B5.2 (C9) is load-bearing for the re-anchor marks.** `reanchorEpochs`
+  trusts a clear OCV_UNANCHORED on 0.34.0+ because 0.34.0 restores neither
+  the bit nor lastOcv* after a reboot (a post-reboot read carries
+  last_ocv_epoch 0). When B5.2 restores lastOcv* it must set the bit on that
+  restore (C9), or a refused reading read after a reboot would be marked as a
+  re-anchor and narrow the history band. Pinned in `vehicleView.test.ts`.
+- **Chris / B5.3 (deliberate trade-off, B4.1 review round 4): 'Replace' is
+  judged on the SHOWN range.** Since round 3 `healthLabel` reads the edges
+  the screen prints (displayEdges, rounded outward), so a Rough figure whose
+  computed band lies wholly under 65 % with hi in (60, 65) is shown "..–65%"
+  and labelled 'At replace line', not the plan's 'Replace' (hi < 0.65); an
+  Estimated one with hi in (64, 65) likewise. The colour stays t.bad and no
+  alert reads healthLabel. Kept for consistency between the label and the
+  range beside it. The alternative: keep 'Replace' on the computed hi and
+  print the upper edge as "<65%" instead of rounding it onto the line.
+- **B5 (from B4.3's hand-off, not B4.1's file): "Device SoC" on Diagnostics
+  still prints the board's bare telemetry.soc.** diagnostics.tsx is B4.3's
+  file and was not on B4.1's base; show it through `boardCountQualified`, or
+  label it as the board's raw count.
+- **B4.2 (trip screens, from B4.3's hand-off): the today's-zero pattern.**
+  The trip screens are B4.2's files (plan 5.2); B4.1 owns no trip screen.
+- **B4.2 / B3.1 owner (B4.5's 'ocv' exclusion hand-off): done on the
+  vehicle card only.** The vehicle screen's resting card now withholds its
+  percentage when a live annotation excluding 'ocv' covers any part of the
+  rest behind the reading (`vehicleView.restOcvExclusion`: the longer of the
+  board's rested_s and the rest clock, ending at the reading). The rest and
+  rests screens (B4.2's) still need the same.
+
 ### E4 hand-offs recorded by B4.2 (UI-SECONDARY), binding on the named package
 
-- **B4.1 (vehicle screen): wire history.ts's new inputs.** The two history
+- **B4.1 (vehicle screen): wire history.ts's new inputs.** **Done in the
+  B4.1 integration round** (merge of B4.2 into acc/B4.1). What is wired: the
+  marked cranks (timeline + every device crank), `ratedCcaSource`,
+  `groupRange`, `ratedAh`, `deviceId`, `ratingStandard` and
+  `legacyAssumedRatedCca`; both ribbons and the breaks (TrendChart `ilo/ihi`,
+  `breakBefore`); `sohTempGaps` into the caption; `socHistoryHours` over the
+  30-day log, with each row's fail-closed temperature verdict and its 'charge'
+  exclusion; `socAnchorsFrom`, held by `vehicleView.historyCountAnchors` to
+  `reanchorEpochs`' era rules and the 'ocv' exclusions as breaks;
+  `rebootSpansFrom`, `cal` (`offsetCalFrom`, with the effect times), `ratedCca`,
+  `voltsCalibratedAt`, `annotations`; and the legend by tier. Two deliberate
+  differences:
+  - The anchors stay `historyAnchors` (every stored reading plus the log
+    anchors), not `summary.crankAnchors` (the newest 50 stored rows). For
+    older cranks it is a superset; the newest point gets the same anchors.
+  - The crank list stays `DB.listCranks(dev, n, batteryId)`, which includes
+    rows with no battery yet (`commissionBattery` adopts them). fleetHealth
+    reads `listCranksForBattery` (strict). `CrankEvent` carries no battery
+    id, so the history cannot filter them out without a DB change.
+  Original text:
+  The two history
   charts on `src/app/vehicle/[id].tsx` still call `sohHistory` / `socHistory`
   with the old arguments, which compile but under-use them:
   - `sohHistory`: pass the cranks MARKED as fleetHealth marks them

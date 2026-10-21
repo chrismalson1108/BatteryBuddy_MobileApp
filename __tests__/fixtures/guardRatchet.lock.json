@@ -5255,6 +5255,24 @@
    "addedBy": "B3.1"
   },
   {
+   "id": "vehicleView.reanchorClockSlackS",
+   "module": "src/domain/vehicleView",
+   "export": "REANCHOR_CLOCK_SLACK_S",
+   "value": 600,
+   "looserIs": "higher",
+   "why": "B4.1 OCV-6/SOC-6: phone-clock read against board-clock reading when a 0.34+ anchor byte with unknown status bits is matched to a published reading. Higher accepts more readings as re-anchors, and every accepted re-anchor restarts the history chart's drift band, so the band narrows.",
+   "addedBy": "B4.1"
+  },
+  {
+   "id": "vehicleView.healthStaleAfterS",
+   "module": "src/domain/vehicleView",
+   "export": "HEALTH_STALE_AFTER_S",
+   "value": 1209600,
+   "looserIs": "higher",
+   "why": "B4.1 (plan B4.1 'Why N %' card): after 14 days without a new headline start the card says so, with the refusals. Higher keeps an old health figure on screen longer without that disclosure.",
+   "addedBy": "B4.1"
+  },
+  {
    "id": "history.rollupMinRows",
    "module": "src/domain/history",
    "export": "ROLLUP_MIN_ROWS",

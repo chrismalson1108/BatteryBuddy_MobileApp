@@ -11,12 +11,48 @@ import { View, Text, Pressable } from 'react-native';
 
 import type { MethodResult } from '../domain/methods';
 import { cdrRefusalText, type CdrWorkings } from '../domain/ocvFit';
-import { displayRange, displayText, tierText } from '../domain/qualifier';
+import { displayRange, displayText, TIER_LABEL, tierText } from '../domain/qualifier';
 import { Body, Caption, Card, Divider, Row } from './components';
 import { radius, space, type as T, useTheme } from './theme';
 
-function fmt(m: MethodResult): string {
-  if (m.value == null) return '—';
+/**
+ * Is this row's figure withheld by its own qualifier (B4.1, the B3.2 hand-off)?
+ * Then the row shows '—' and the qualifier's reason, whatever `value` holds:
+ * a number its own qualifier refuses is never printed (the board's coulomb
+ * row used to print its count while its band was withheld). A refused CDR or
+ * projection formula keeps its "not accepted" display (value is null there).
+ */
+export function qualifiedWithheld(m: MethodResult): boolean {
+  const q = m.qualified;
+  return !!q && (q.tier === 'withheld' || q.value == null) && refusedFormula(m) == null;
+}
+
+/** The reason a qualified row is withheld, for the line under it. */
+export function withheldText(m: MethodResult): string | null {
+  return qualifiedWithheld(m) ? `Not shown: ${m.qualified!.reason || 'no qualified figure'}.` : null;
+}
+
+/** The tier word of a row's qualified figure, or null (no qualifier, or withheld). */
+export function tierWordOf(m: MethodResult): string | null {
+  const q = m.qualified;
+  if (!q || qualifiedWithheld(m) || m.value == null) return null;
+  return TIER_LABEL[q.tier];
+}
+
+/** A row's label with its tier word when it has a qualified figure: every row, not only the primary (B4.1 review). */
+export function labelWithTier(m: MethodResult): string {
+  const w = tierWordOf(m);
+  return w ? `${m.label} · ${w}` : m.label;
+}
+
+export function fmt(m: MethodResult): string {
+  if (m.value == null || qualifiedWithheld(m)) return '—';
+  // ⚠️ A QUALIFIED PERCENTAGE IS SHOWN ON ITS QUALIFIER'S GRID (B4.1 review): "≈65%" for a Rough figure,
+  // never "64.6%", which claims a precision the range does not carry.
+  const q = m.qualified;
+  // Only when the qualifier is OF this value (within half a point); otherwise the row's own value stands.
+  if (q && m.unit === '%' && (q.quantity === 'health_pct' || q.quantity === 'charge_pct') && q.value != null
+    && Math.abs(q.value - m.value) <= 0.5) return displayText(q);
   if (m.unit === 'days') {
     return m.value >= 365 ? `${(m.value / 365).toFixed(1)} yr` : `${Math.round(m.value)} d`;
   }
@@ -91,12 +127,15 @@ export function MethodComparison({
           </Text>
         )}
       </Row>
-      <Caption style={{ marginTop: 2 }}>{primary.label}</Caption>
+      <Caption style={{ marginTop: 2 }}>{labelWithTier(primary)}</Caption>
       {/* ⚠️ WHY IT IS BLANK, NOT JUST THAT IT IS. A dash with no explanation on
           a health screen reads as a broken app; the caveat says which input is
           missing, which is usually something the user can supply. */}
       {primary.value == null && !primary.cdr ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>{primary.caveat}</Caption>
+      ) : null}
+      {primary.value != null && withheldText(primary) ? (
+        <Caption style={{ marginTop: space.xs, color: t.watch }}>{withheldText(primary)}</Caption>
       ) : null}
       {primary.cdr ? <CdrWindows w={primary.cdr} at25={primary.id.endsWith('25c')} /> : null}
 
@@ -128,7 +167,7 @@ export function MethodComparison({
                     alignItems flex-start so a wrapped label top-aligns with its
                     number instead of centring against it. */}
                 <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  <Body dim style={{ flexShrink: 1 }}>{m.label}</Body>
+                  <Body dim style={{ flexShrink: 1 }}>{labelWithTier(m)}</Body>
                   {formula != null ? (
                     <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
                       <Body style={{ color: t.watch, fontWeight: '600' }}>{`${formula.toFixed(3)} V`}</Body>
@@ -147,6 +186,9 @@ export function MethodComparison({
                   <Caption style={{ marginTop: 2, color: t.watch }}>
                     {refusedFormulaText(m)}
                   </Caption>
+                ) : null}
+                {withheldText(m) ? (
+                  <Caption style={{ marginTop: 2, color: t.watch }}>{withheldText(m)}</Caption>
                 ) : null}
                 {open ? (
                   <View style={{

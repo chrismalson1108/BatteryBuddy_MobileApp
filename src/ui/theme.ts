@@ -11,6 +11,9 @@
 import { useColorScheme } from 'react-native';
 import type { TextStyle } from 'react-native';
 
+import { SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from '../domain/sohEstimation';
+import { displayEdges, type Qualified } from '../domain/qualifier';
+
 /**
  * Impulse Engineering brand.
  *
@@ -98,19 +101,64 @@ export const type: Record<'display' | 'title' | 'heading' | 'body' | 'label' | '
   mono: { fontSize: 13, fontVariant: ['tabular-nums'] },
 };
 
-/** Map a 0..1 health figure to its colour and plain-English band. */
-export function healthColor(t: Theme, soh: number | null | undefined): string {
-  if (soh == null) return t.unknown;
-  if (soh < 0.65) return t.bad;
-  if (soh < 0.8) return t.watch;
-  return t.good;
+/**
+ * Health colour and label from the FULL interval of a qualified health figure
+ * (plan B4.1, SOH-8, TEM-6(2); D12).
+ *
+ * ⚠️ THE LABEL NEVER CLAIMS A SIDE OF A LINE ITS INTERVAL SPANS. It used to
+ * compare the point value with the two lines, so 64 % read "Replace" while its
+ * own range ran 54-77 % - most of it above the replace line. The label now
+ * comes from [q.lo, q.hi], the full range (precision, derate, temperature
+ * curve, catalogue rating) as the screen shows it (rounded outward on the
+ * display grid, see healthInterval), and the lines are SOH_REPLACE_BELOW and
+ * SOH_WATCH_BELOW, never literals (oneConstantPerQuantity scans src/ui):
+ *   'Good'                            lo >= watch
+ *   'At watch line'                   replace <= lo < watch <= hi
+ *   'Watch'                           replace <= lo and hi < watch
+ *   'At replace line'                 lo < replace <= hi < watch
+ *   'Watch or replace - undetermined' lo < replace and hi >= watch
+ *   'Replace'                         hi < replace
+ *   'Unknown'                         withheld, or no interval
+ * The colour is t.bad whenever the interval reaches below the replace line,
+ * t.watch when it reaches below the watch line, t.good otherwise.
+ */
+export type HealthFigure = Pick<Qualified, 'tier' | 'value' | 'lo' | 'hi'>;
+
+/**
+ * The interval as health fractions, or null when there is no figure to judge.
+ * B4.1 review round 3: the edges are the ones the screen SHOWS beside the label
+ * (displayEdges: displayRange's outward rounding - 5 points for Rough, 1
+ * otherwise), not the raw band. A Rough [54, 77] is shown "50–80%", which
+ * touches the watch line, so it is 'Watch or replace - undetermined', not 'At
+ * replace line'. The shown edges contain the band, so this can only make a
+ * label less definite (and a colour more severe), never the reverse.
+ */
+function healthInterval(q: HealthFigure | null | undefined): { lo: number; hi: number } | null {
+  if (!q) return null;
+  const e = displayEdges({ quantity: 'health_pct', tier: q.tier, value: q.value, lo: q.lo, hi: q.hi });
+  return e ? { lo: e.lo / 100, hi: e.hi / 100 } : null;
 }
 
-export function healthLabel(soh: number | null | undefined): string {
-  if (soh == null) return 'Unknown';
-  if (soh < 0.65) return 'Replace';
-  if (soh < 0.8) return 'Watch';
-  return 'Good';
+export type HealthLabel =
+  | 'Good' | 'At watch line' | 'Watch' | 'At replace line' | 'Watch or replace - undetermined' | 'Replace' | 'Unknown';
+
+export function healthLabel(q: HealthFigure | null | undefined): HealthLabel {
+  const iv = healthInterval(q);
+  if (!iv) return 'Unknown';
+  const { lo, hi } = iv;
+  if (lo >= SOH_WATCH_BELOW) return 'Good';
+  if (hi < SOH_REPLACE_BELOW) return 'Replace';
+  if (lo >= SOH_REPLACE_BELOW) return hi >= SOH_WATCH_BELOW ? 'At watch line' : 'Watch';
+  // lo is under the replace line from here on.
+  return hi >= SOH_WATCH_BELOW ? 'Watch or replace - undetermined' : 'At replace line';
+}
+
+export function healthColor(t: Theme, q: HealthFigure | null | undefined): string {
+  const iv = healthInterval(q);
+  if (!iv) return t.unknown;
+  if (iv.lo < SOH_REPLACE_BELOW) return t.bad;
+  if (iv.lo < SOH_WATCH_BELOW) return t.watch;
+  return t.good;
 }
 
 export function severityColor(t: Theme, s: 'info' | 'warn' | 'critical' | null): string {
