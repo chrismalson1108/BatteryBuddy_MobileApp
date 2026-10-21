@@ -204,6 +204,7 @@ the gauge and the methods panel show.
   'App SoC', 'SoC confidence' and the rest timer print the top-level
   SocState fields. Per B4.3's spec they show `count.soc`, and '—' unless
   `count.anchored` (and not while `count.gapUnverifiedFromS` is set).
+  Done in B4.3 (a455845, integration a13a08c): see B4.3's subsection below.
 - **B4.6 (store.ts in batch 4): the commissioning baseline receives unmarked
   cranks.** This is the B3.3 hand-off "B3.2 / store.ts", not done in B3.2.
   `baselineFromCranks` (SOH-9) now needs each crank's `restClass` and
@@ -229,6 +230,95 @@ the gauge and the methods panel show.
   the count when the temperature is refused or the check throws. This closes
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
+
+### E4 hand-offs recorded by B4.3 (UI-DIAG), binding on the named package
+
+- **Chris (product call, from B3.6): the firmware zero hold has no time
+  limit.** With itc applied, 0.34 holds the last temperature-corrected zero
+  for as long as the temperature is unusable (733a's real freeze: 55.4 h).
+  B4.3 only DISPLAYS it: Diagnostics' "Zero hold" row says "holding ... for
+  about N (since T)" when the board itself holds (its TEMP_STUCK flag, or a
+  live reading that is NaN or outside -45..130 °C - the firmware's rule),
+  with the age worked out by the app from when the temperature stopped being
+  a measurement (the board's own held-seconds count is console-only, `cal`).
+  When the app judges the reading invalid but the board still corrects with
+  it, the row says so instead of claiming a hold. Options: bound the hold and fall back to the stamp,
+  or report "holding" on the wire (Config byte 28 bits 6-7, the last spare
+  bits). No firmware behaviour was changed. No board has itc applied yet.
+- **The integrator at the B4.3 merge (else B4.1): Diagnostics reads `SocState.count`
+  structurally** (`diagnosticsView.CountLike`: soc, anchored, quietS,
+  sinceAnchorS, anchorKind, gapUnverifiedFromS - B3.2 head ccca3cc's
+  PhoneCount names). "App SoC", "App count anchor" and the phone-count clocks
+  show "—" until a state carries an anchored count, so on this branch (no
+  B3.2) they are always "—". If B3.2 renames a field, update CountLike.
+  **After the B3.2 merge, render "App SoC" through B3.2's
+  phoneCountQualified** (its tier, and "—" with the reason when it withholds:
+  an anchor with no measured temperature, a band beyond Rough), as the Device
+  SoH row is labelled. Until then an anchored, gap-checked count prints a
+  bare number the Charge figure may refuse (no looser than the legacy
+  liveSoc.soc it replaced). B3.2 has already merged (8091825), so this
+  falls to the integrator at the B4.3 merge, or to B4.1 if B4.1 lands first;
+  B4.3 does not carry it because B3.2 is not on its base. Merge note: B3.2
+  also adds an E4 subsection here; keep both, B3.2's then B4.3's.
+  **Done at the B4.3 merge (integration fixer):** CountLike matches
+  PhoneCount's names unchanged; "App SoC" now prints
+  `diagnosticsView.appCountFigure(appCountView(s), phoneCountQualified(s,
+  ...))` - displayText's value and "App SoC: <tier>, <range>.", or "—" and
+  "App SoC withheld: <reason>." The battery, calibration and chemistry come
+  from the fleet summary whose device is the connected board (never matched
+  by vehicle alone); no such summary means no rating, so withheld. Pinned in
+  diagnosticsView.test.ts and screensDiag.smoke.test.tsx.
+- **Done in B4.3 review round 3: the windows a zero or calibration covers.**
+  The PRE-3 tier on the board's stored resting-voltage reading credits the
+  voltage gain only when the calibration is known to predate the reading
+  (`ocvVoltsCalibratedAtReading`: B3.2's `voltsCalibratedAt` over the fleet
+  history, or a 0.34 stamp at or before the reading), never from today's
+  Config: the firmware keeps lastOcv across `cal volts`. "Net charge since
+  boot" counts as zeroed only when the zero predates this boot
+  (`zeroCoversWindow`; firmware g_net_as resets only at boot and on
+  ZeroCoulomb, never on a zero); the trip rows never do, because the board
+  does not report when the trip began. Otherwise one decimal and a sentence
+  naming the unzeroed band for the time before the zero.
+  - **Known limit:** the boot time is phone now minus the board's uptimeMs,
+    a 32-bit millis() that wraps after 49.7 days of continuous running. A
+    wrapped uptime puts the boot later than it was, so a zero made in the
+    lost stretch would be credited. Nothing on the wire says whether it
+    wrapped. Candidate (firmware, later): send a 64-bit uptime or the boot
+    epoch in a spare Status byte range.
+- **Trips owner (B4.1/B4.2, whoever owns the trip screens): the same
+  today's-zero pattern.** The trip screens format charge with today's
+  `zeroed` (fmtChargeAh) whatever the trip's window. Use B3.2's
+  `calForWindow` / B4.3's `zeroCoversWindow` over the trip's own start, as
+  Diagnostics now does.
+- **B3.2 owner: two notes from B4.3 review round 3, no B4.3 change.**
+  - A synthetic seeded count measured at 25 °C (12-h reading, then 30 min at
+    -0.5 A) comes out Rough with cap 'temperature-invalid' and reason "the
+    temperature was not measured". The likely source is
+    `phoneCountIntervals`' unaccounted time (sinceAnchorS - countedS - gapS,
+    here the 10 min between the reading and the seed), which is placed at an
+    invalid temperature. Conservative, but the reason is wrong for "time
+    with no record": give that time its own reason, or confirm and reword.
+  - Diagnostics and the vehicle methods panel call `phoneCountQualified`
+    without `domain`; `chargeFigure` passes `domainFor(...)`. They agree
+    today; if the cap above goes, pass the same domain in all three.
+- **B4.1/B5: "Device SoC" on Diagnostics still prints the board's bare
+  telemetry.soc.** Show it through `boardCountQualified`, or label it as the
+  board's raw count.
+- **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
+  0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
+  SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not
+  evaluated" without it, pinned in screensDiag.smoke.test.tsx).
+- **Firmware (B4.7 or later): the zero refusal is app-side only.** The app
+  refuses to start a zero while the temperature is not a measurement; the
+  console `zero` and a BLE ZeroCurrent from any other client are still
+  refused only by ZeroGuard's offset band. A zero taken then stores a T0 of
+  0x80 (unknown) or a stuck value; the bands treat an unknown T0 as unzeroed,
+  a stuck one they cannot see. Proposal: refuse (or flag ZERO_FORCED-like) a
+  zero while `tempstuck` is set or the reading is NaN.
+- **Plan (B5.3 report): an owner's "other" setup change is stored as
+  INSTALL_CHANGE** with params.setup 'other' (there is no OTHER kind in
+  DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
+  charge and crank resistance and split trends - the safe direction.
 
 ### E4 hand-offs recorded by B4.8 (PERTURB), binding on the named package
 
