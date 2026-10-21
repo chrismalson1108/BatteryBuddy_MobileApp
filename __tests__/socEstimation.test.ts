@@ -185,16 +185,26 @@ describe('the unzeroed-channel caveat on every amp and amp-hour surface (W1-079)
     expect(fmtChargeAh(0.0667, null)).toBe('0.1');
     expect(fmtChargeAh(-1.234, true)).toBe('-1.23');
   });
-  it('[source-text] LiveCard\'s drainConcern is gated on zeroed and the quiescent settle, and the caveat replaces the accusation', () => {
-    // A render harness for LiveCard is APP-TEST-2's; until then the gate is
-    // pinned in the source so it cannot be quietly dropped.
+  it('[source-text] LiveCard never accuses: an instant reading with its band, the caveat, no drain verdict (RE-PINNED by B4.1)', () => {
+    // RE-PINNED by B4.1 (plan TEM-5): this pinned the zeroed + quiescent gate
+    // on LiveCard's "drawing with everything off" accusation. The plan removes
+    // the accusation on every board ("LiveCard shows 'instant reading, N mA
+    // (not a verdict)' with the band. It has no colour and no 'drawing with
+    // everything off' claim"), so the pin is now that it stays removed, that
+    // the caveat is still generated, and that the temperature it is banded at
+    // comes through the B1.6 gate (B3.4 hand-off), never telemetry.tempC.
+    // The rendered behaviour is pinned in screens.smoke.test.tsx.
     const fs = require('fs');
     const src = fs.readFileSync(require.resolve('../src/app/vehicle/[id].tsx'), 'utf8');
-    const live = src.slice(src.indexOf('function LiveCard('));
-    expect(live).toMatch(/drainConcern\s*=\s*zeroed === 1/);
-    expect(live).toMatch(/MIN_QUIESCENT_S/);
+    const live = src.slice(src.indexOf('function LiveCard('), src.indexOf('export function CrankCard('));
+    expect(live).not.toMatch(/drainConcern/);
+    expect(live).not.toMatch(/drawing with everything off/);
+    expect(live).toMatch(/liveCurrentText\(/);
     expect(live).toMatch(/currentCaveat\(/);
+    expect(live).toMatch(/zeroDriftCaveat\(/);
+    expect(live).not.toMatch(/telemetry\.tempC\s*[,)]/);
     expect(src).toMatch(/<LiveCard[^>]*zeroed=/);
+    expect(src).toMatch(/<LiveCard[^>]*tempC=\{liveTempC\}/);
   });
   it('[source-text] LiveCard\'s altBad uses the temperature-compensated floor, not the flat 13.6 V (R4)', () => {
     // Same reasoning as the alert this mirrors (domain/alerts.ts
@@ -204,7 +214,9 @@ describe('the unzeroed-channel caveat on every amp and amp-hour surface (W1-079)
     const fs = require('fs');
     const src = fs.readFileSync(require.resolve('../src/app/vehicle/[id].tsx'), 'utf8');
     const live = src.slice(src.indexOf('function LiveCard('));
-    expect(live).toMatch(/alternatorLowFloorV\(telemetry\.tempC\)/);
+    // RE-PINNED by B4.1 (B3.4 hand-off): the floor takes the GATED temperature (the card's tempC prop,
+    // null unless the B1.6 live gate says it is a measurement), so a stuck high reading cannot lower it.
+    expect(live).toMatch(/alternatorLowFloorV\(tempC\)/);
     expect(live).not.toMatch(/volts < ALTERNATOR_OK\.min/);
   });
 });

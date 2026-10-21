@@ -174,6 +174,8 @@ describe('vehicle/[id]', () => {
     expect(text).toContain('Right now');
     expect(text).not.toContain('drawing with everything off');
     expect(text).toContain('never been zeroed');
+    // B4.1 (TEM-5): the instant reading with the unzeroed band, not a verdict.
+    expect(text.replace(/\s+/g, ' ')).toMatch(/instant reading, 97 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
   });
 
   it('build 45: the Charge gauge reads the live voltage when nothing is measured, and says it is an estimate', async () => {
@@ -227,14 +229,23 @@ describe('vehicle/[id]', () => {
     expect(text).not.toContain('engine-off time unknown');
   });
 
-  it('control: the same 97 mA after two hours of rest IS flagged once the channel is zeroed', async () => {
-    // Without this the assertion above could pass because the card never
-    // renders the sentence at all.
+  it('RE-PINNED by B4.1 (plan TEM-5): a zeroed board is not accused either - the live card gives the instant reading with its band, not a verdict', async () => {
+    // This used to assert that a zeroed board DID print "drawing with
+    // everything off" (the control for the test above). Plan B4.1: "LiveCard
+    // shows 'instant reading, N mA (not a verdict)' with the band. It has no
+    // colour and no 'drawing with everything off' claim" - the one parked-draw
+    // verdict is parkedDraw's. The control now is that the caveat CHANGES with
+    // the zero (so the first test's 'never been zeroed' can fail) and the
+    // instant line is rendered (so 'not.toContain' cannot pass on an empty card).
     patchFixtureDevice({ zeroed: 1 });
     setParams({ id: FIX.vehicleId });
     const V = Screen();
     const { text } = await render(<V />);
-    expect(text).toContain('drawing with everything off');
+    const flat = text.replace(/\s+/g, ' ');
+    expect(flat).not.toContain('drawing with everything off');
+    expect(flat).toMatch(/instant reading, 97 mA ± [\d.]+ m?A out of the battery \(not a verdict\)/);
+    expect(flat).not.toContain('never been zeroed');
+    expect(flat).toContain('the zero temperature was not recorded');
   });
 });
 
@@ -608,6 +619,231 @@ describe('(tabs)/index - the fleet tab', () => {
 });
 
 /*
+ * Plan B4.1 (UI-VEHICLE): every new state of the vehicle screen and the fleet card, rendered. The health
+ * figures are SYNTHETIC (computeSoh over constructed cranks on the fixture's 625 CCA battery); a device
+ * other than 733a is outside the validated box, so its figures are capped Rough (C11).
+ */
+describe('B4.1 - the vehicle screen and the fleet card', () => {
+  const V = () => require('../src/app/vehicle/[id]').default;
+  const F = () => require('../src/app/(tabs)/index').default;
+  const SE = () => require('../src/domain/sohEstimation') as typeof import('../src/domain/sohEstimation');
+  const flatOf = (t: string) => t.replace(/\s+/g, ' ');
+
+  /** computeSoh over ten rested cranks (21-60 °C) of a battery at health h on the fixture's rating. */
+  function sohAt(h: number, newestS: number): import('../src/domain/sohEstimation').SohResult {
+    const se = SE();
+    const r25 = se.expectedNewResistance(FIX.ratedCca, 0) / h;
+    const temps = [21, 30, 45, 60, 25];
+    const cranks = Array.from({ length: 10 }, (_, i) => {
+      const T = temps[i % temps.length];
+      const r = r25 * se.cdrTempFactor(T);
+      return {
+        seq: 900 - i, uptimeMs: 0, epochS: newestS - i * 86400, vRest: 12.65, vMin: 12.65 - 600 * r, iPeak: -600, iAtVmin: -600,
+        durationMs: 900, rInt: r, ccaEst: 0, tempC: T, sampleCount: 4000, flags: 4, bucketMs: 0.256,
+        prePoints: 250, vMax: null, iMax: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+        restClass: 'rested', captureRev: 3,
+      } as any;
+    });
+    return se.computeSoh({ cranks, ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: newestS + 60 });
+  }
+  const withSummary = (over: Partial<VehicleSummary>) => {
+    const base = (fixtureStore.getState().fleet as VehicleSummary[])[0];
+    fixtureStore.setState({ startupError: null, fleet: [{ ...base, ...over }] });
+  };
+
+  it('health: the figure with its full band and tier, the label from the interval, the CCA range; the Why card lists the terms', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const soh = sohAt(0.64, nowS - 3600);
+    expect(soh.q && soh.q.tier).toBe('rough');
+    withSummary({ soh });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { text, tree } = await render(<Vs />);
+    const flat = flatOf(text);
+    expect(flat).toContain('At replace line');
+    expect(flat).toMatch(/Range \d+–\d+%/);
+    expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
+    expect(flat).toMatch(/Why ≈\d+%/);
+    expect(flat).toContain('CCA rule-of-thumb constant 0.35-0.50:');
+    expect(flat).toContain('temperature curve: ±');
+    expect(flat).toContain('spread of the newest 10 overnight starts');
+    expect(flat).toMatch(/As of the start on /);
+    // The plan's refusals: no "N% confident", no Arrhenius range under the headline, no Confirmed with caps.
+    expect(flat).not.toMatch(/\d+% confident/);
+    expect(flat).not.toContain('depending on the temperature curve');
+    expect(flat).not.toContain('Confirmed');
+    // The arc carries the band.
+    expect(tree.root.findAll((n) => n.props?.testID === 'arc-band').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('health: the temperature caption is read off the headline\'s own starts - two at 18 °C are said, never hidden', async () => {
+    // The headline's three starts are the fixture's own cranks #3, #2, #1 (the screen looks them up by seq in
+    // what it holds): #1 and #2 were logged at 18 °C, #3 with no temperature. SYNTHETIC wiring check.
+    const se = SE();
+    const nowS = Math.floor(Date.now() / 1000);
+    const r25 = se.expectedNewResistance(FIX.ratedCca, 0) / 0.75;
+    const cranks = [3, 2, 1].map((seq, i) => {
+      const r = r25 * se.cdrTempFactor(30);
+      return { seq, uptimeMs: 0, epochS: nowS - 3600 - i * 86400, vRest: 12.65, vMin: 12.65 - 600 * r, iPeak: -600, iAtVmin: -600,
+        durationMs: 900, rInt: r, ccaEst: 0, tempC: 30, sampleCount: 4000, flags: 4, bucketMs: 0.256, prePoints: 250,
+        vMax: null, iMax: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null, restClass: 'rested', captureRev: 3 } as any;
+    });
+    const soh = se.computeSoh({ cranks, ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS });
+    expect(soh.headlineSet).toBe('rested');
+    withSummary({ soh });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toContain('2 of these starts were colder than 21 °C, outside the range the correction has been checked in; the range shown is widened for that');
+    const { healthLabel } = require('../src/ui/theme');
+    expect(flat).toContain(healthLabel(soh.q));
+  });
+
+  it('health: a wide interval is labelled as spanning the lines, never one side', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const soh = sohAt(0.75, nowS - 3600);
+    withSummary({ soh });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    // 75 % with the derate term: [60-90 %] spans both lines.
+    expect(flat).toContain('Watch or replace - undetermined');
+    expect(flat).not.toMatch(/Health Watch(?! or replace)/);
+  });
+
+  it('health: stale headline - "No ... start since <date>" with the refusals, past 14 days', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    // The headline's newest start 30 days ago; the fixture's own cranks (1-3 weeks old) are newer and refused.
+    const soh = sohAt(0.85, nowS - 30 * 86400);
+    withSummary({ soh });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toMatch(/No (measurement-grade start|start after 8 h of rest) since [^:]+: .*refused, mostly /);
+  });
+
+  it('projected life: accepted range, at-the-line, refused with days left; the fleet card never shows "~N mo"', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const wear = {
+      status: 'published', reason: 'published', slopePctPerYr: 20, sePctPerYr: 5, t: 4, nDays: 30, spanDays: 120, usedCovariate: false,
+      monthsLo: 14.2, monthsMid: 22.6, monthsHi: 41.3, atThresholdNow: false, rNowOhm: 0.006, segment: 'B', fromS: nowS - 120 * 86400,
+    } as any;
+    withSummary({ soh: sohAt(0.85, nowS - 3600), wear });
+    setParams({ id: FIX.vehicleId });
+    let Vs = V();
+    let flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toContain('Between 14 and 42 months (central 23)');
+    expect(flat).toContain('A projection of the measured trend, not a failure date');
+    expect(flat).not.toMatch(/About \d+ months? of service left/);
+    const Fs = F();
+    const home = flatOf((await render(<Fs />)).text);
+    expect(home).not.toMatch(/~\d+ mo/);
+    expect(home).not.toContain('Est. life left');
+
+    withSummary({ soh: sohAt(0.62, nowS - 3600), wear: { ...wear, monthsLo: -2 } });
+    Vs = V();
+    flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toContain('May already be at the replacement threshold - no date can be given yet');
+
+    withSummary({ wear: { ...wear, status: 'span', reason: 'Only 16 days of overnight starts.', spanDays: 16, monthsLo: null, monthsMid: null, monthsHi: null } });
+    Vs = V();
+    flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toContain('No service-life projection yet');
+    expect(flat).toContain('Only 16 days of overnight starts. 74 more days before 90 days of data.');
+  });
+
+  it('fleet card: the same health rendering, and the CCA as a range, never "≈N CCA"', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    withSummary({ soh: sohAt(0.64, nowS - 3600) });
+    const Fs = F();
+    const home = flatOf((await render(<Fs />)).text);
+    expect(home).toContain('At replace line');
+    expect(home).toMatch(/≈\d+%/);
+    expect(home).toMatch(/\d+–\d+% · Rough/);
+    expect(home).toMatch(/\d+–\d+ CCA/);
+    expect(home).not.toMatch(/≈\d+ CCA/);
+  });
+
+  it('live card: the board temperature only through the B1.6 gate - a closed gate is an unknown temperature, never telemetry.tempC', async () => {
+    setParams({ id: FIX.vehicleId });
+    withSummary({ tempValid: true });
+    let Vs = V();
+    let flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toMatch(/Temperature 19\.5 °C/);
+    expect(flat).toContain('either way at the current temperature (20 °C)');
+    // The fleet's gate closed (TEMP_STUCK, an open temperature annotation or an open frozen run): the same
+    // frame's 19.5 °C is not a measurement, so the band takes its unknown-temperature form.
+    withSummary({ tempValid: false });
+    Vs = V();
+    flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toContain('Temperature — °C not a measurement right now');
+    expect(flat).toContain('either way at an unknown board temperature');
+    expect(flat).not.toContain('at the current temperature (');
+  });
+
+  it('charge: withheld is "—" with the reason and what would unlock it', async () => {
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097 } as any,
+    });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toMatch(/— Charge/);
+    expect(flat).toContain('Withheld');
+    expect(flat).toContain('No number: the range is wider than the Rough bar.');
+    expect(flat).toMatch(/To improve: \S/);
+  });
+
+  it('charge: a figure shows its band, range and tier (a parked reading 14 h after the stop)', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({
+      liveSoc: { ...(fixtureStore.getState().liveSoc as object), anchored: false, soc: 0.5 } as any,
+      telemetry: { ...(fixtureStore.getState().telemetry as object), volts: 12.61, amps: -0.097, tempC: 21 } as any,
+    });
+    withSummary({ tempValid: true, chargeInputs: { stop: { stopS: nowS - 14 * 3600, asOfS: nowS - 60 }, board: null, cal: null } as any });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const { text, tree } = await render(<Vs />);
+    const flat = flatOf(text);
+    expect(flat).toMatch(/≈\d+% Charge/);
+    expect(flat).toMatch(/Range \d+–\d+%/);
+    expect(flat).toContain('Rough');
+    expect(flat).toContain('An indication only; the true value may lie outside the range on this battery.');
+    expect(tree.root.findAll((n) => n.props?.testID === 'arc-band').length).toBeGreaterThanOrEqual(1);
+  });
+
+  /** A 0.34-style board count read a minute ago, anchored on a 12-hour reading at most 2 h old. */
+  const boardCount = (firmware: string, nowS: number) => ({
+    firmware, soc: 0.8, atS: nowS - 60, socAtS: nowS - 60, anchored: true, anchorKind: 'rested12h', anchorAgeMaxS: 2 * 3600,
+    lastOcvVolts: 12.62, lastOcvTempC: 25, lastOcvTempStuck: false, capacityAh: 60, statusBitsKnown: true,
+    ocvUnanchored: false, currentRefused: false, anchorVoltsCalibrated: true,
+    window: { fromS: nowS - 2 * 3600 - 60, toS: nowS - 60, intervals: [{ dtS: 2 * 3600, tC: 25 }], chargeAh: 0, dischargeAh: 0.1, faultInWindow: false },
+  });
+
+  it('charge: the board count names its anchor kind and age (firmware 0.34.0)', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
+    withSummary({ chargeInputs: { stop: { stopS: nowS - 3 * 3600, asOfS: nowS - 60 }, board: boardCount('0.34.0', nowS), cal: { deviceId: FIX.deviceId, zeroed: false } } as any });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).toContain('Counted since a 12-hour rested reading at most 3 h ago.');
+  });
+
+  it('charge: a firmware without the anchor byte falls back to the phone and voltage tiers', async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
+    withSummary({ chargeInputs: { stop: { stopS: nowS - 3 * 3600, asOfS: nowS - 60 }, board: boardCount('0.33.0', nowS), cal: { deviceId: FIX.deviceId, zeroed: false } } as any });
+    setParams({ id: FIX.vehicleId });
+    const Vs = V();
+    const flat = flatOf((await render(<Vs />)).text);
+    expect(flat).not.toContain('Counted since');
+    expect(flat).not.toContain("The monitor's own count");
+  });
+});
+
+/*
  * These write estimator rows into the shared database, so they run last: the
  * newest row wins latestEstimatorState, and each test writes a newer one.
  */
@@ -675,6 +911,9 @@ describe('vehicle/[id] - sync result, parked draw, live caption, last restart', 
     expect(text).toContain('zero cannot be credited');
     expect(text).not.toContain('Too high');
     expect(text).not.toContain('upper bound');
+    // B4.1 (TEM-5): the card is parkedDraw's - the figure with its band, and "Inconclusive" with no colour.
+    expect(text.replace(/\s+/g, ' ')).toMatch(/200 mA ± [\d.]+ m?A Inconclusive/);
+    expect(text).not.toContain('Not calibrated');
   });
 
   it('a RECTIFIED (pre-0.28) park integral is an upper bound, never Too high', async () => {
@@ -966,6 +1205,12 @@ describe('build 47 - resting voltage (OCV) readings', () => {
     // 4-5 h: a drive seeded earlier in this file, an hour ago, ends the rest.
     expect(flat).toMatch(/Latest 12\.\d{3} V .* Read from the log \(10-min average\) [45]\.\d h after the engine stopped/);
     expect(flat).toMatch(/The 65-minute reading was 12\.\d{3} V; the battery read \d+ mV lower later\./);
+    // B4.1 (OCV-1), 4-12 h: the newest direct reading with its volts tier and the hours since the stop; the
+    // percentage withheld while its range is wider than the Rough bar (section 10: "Charge withheld").
+    expect(flat).toMatch(/The newest reading off the rested battery: 12\.\d\d V, [45]\.\d h after engine stop \((Rough|Estimated|Good)\)/);
+    // This seeded rest's temperature is one flat 28 °C for 5 h - a stuck sensor under B1.6's parked rule - so
+    // the percentage is refused for the temperature before its width is even asked.
+    expect(flat).toMatch(/Implies — (withheld - |temperature not measured)/);
     expect(flat).toMatch(/Resting voltage, two ways 12\.\d{3} V Board's 65-minute prediction .*Tracking average, 10-min EMA \(a reading, not a forecast\) · still settling 12\.\d{3} V/);
     const card = tree.root.findAll((n) => typeof n.props?.onPress === 'function'
       && textOf((n as any).children ?? null).includes('Every reading in this rest'))[0];
@@ -1030,6 +1275,87 @@ describe('build 47 - resting voltage (OCV) readings', () => {
   });
 });
 
+
+/*
+ * B4.1 (OCV-1 and the B3.1 hand-off): the resting card under 65 minutes, and the OCV methods' hint when the
+ * log did not see the engine stop. Each moves "now" well past everything seeded above, so the screen's 24 h
+ * log holds only its own rows.
+ */
+describe('B4.1 - the resting-voltage card by the time since the stop', () => {
+  const V = () => require('../src/app/vehicle/[id]').default;
+  const park = (rows: any[], t0: number, mins: number, v: (s: number) => number) => {
+    for (let s = 0; s <= mins * 60; s += 10) {
+      rows.push({ epochS: t0 + s, volts: +v(s).toFixed(4), amps: -0.03, tempC: 28 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+    }
+  };
+
+  it('0-65 min: "Terminal now (10-min average) - settling", no percentage', async () => {
+    const realNow = Date.now();
+    const later = realNow + 20 * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    const rows: any[] = [];
+    const rest0 = nowS - 40 * 60;
+    for (let s = 0; s <= 20 * 60; s += 10) rows.push({ epochS: rest0 - 20 * 60 - 10 + s, volts: 14.1, amps: 15, tempC: 35, soc: null });
+    park(rows, rest0, 40, (s) => 12.70 + 0.08 * Math.exp(-s / 900));
+    await DB.insertSamples(FIX.deviceId, rows);
+    jest.setSystemTime(later);
+    // No earlier settled reading anywhere (a first rest): the board's and the stored readings seeded by the
+    // tests above would otherwise lead the card (R2), with this rest named under them as still settling.
+    const b1 = jest.spyOn(DB, 'listBoardOcv').mockResolvedValue([]);
+    const b2 = jest.spyOn(DB, 'listOcv').mockResolvedValue([]);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Vs = V();
+      const flat = (await render(<Vs />)).text.replace(/\s+/g, ' ');
+      // A rest under 65 minutes has no reading yet (none before the CDR windows end): the card says what the
+      // terminal reads now, that it is settling, and gives no percentage.
+      expect(flat).toMatch(/Terminal now \(10-min average\) - settling: 12\.\d\d V, 0\.\d h after engine stop\. No percentage until it has rested/);
+      expect(flat).not.toContain('No resting readings yet');
+      expect(flat).not.toMatch(/Implies \d/);
+    } finally {
+      b1.mockRestore();
+      b2.mockRestore();
+      jest.setSystemTime(realNow);
+    }
+  });
+
+  it('the OCV methods count from the log\'s first row when the stop was not seen (and from the stop when it was)', async () => {
+    const realNow = Date.now();
+    const later = realNow + 40 * 86400 * 1000;
+    const nowS = Math.floor(later / 1000);
+    const rows: any[] = [];
+    // Parked rows only: the log never shows the engine running before them.
+    park(rows, nowS - 2 * 3600, 115, (s) => 12.66 + 0.03 * Math.exp(-s / 1800));
+    await DB.insertSamples(FIX.deviceId, rows);
+    jest.setSystemTime(later);
+    try {
+      setParams({ id: FIX.vehicleId });
+      const Vs = V();
+      const flat = (await render(<Vs />)).text.replace(/\s+/g, ' ');
+      expect(flat).toContain('Each predicts the voltage 12 hours after the log on this phone began (the engine stop was not seen');
+      expect(flat).not.toContain('Each predicts the voltage 12 hours after the engine stopped');
+    } finally {
+      jest.setSystemTime(realNow);
+    }
+  });
+});
+
+describe('B4.1 - MethodComparison renders a withheld qualifier as "—" with its reason', () => {
+  it('a row whose own qualifier is withheld never prints its value', async () => {
+    const { MethodComparison } = require('../src/ui/MethodComparison');
+    const w = { quantity: 'charge_pct', value: null, lo: null, hi: null, tier: 'withheld', caps: [], terms: [], reason: 'the monitor\'s count is withheld: fault in window', unlocks: [] };
+    const ok = { quantity: 'charge_pct', value: 64, lo: 50, hi: 80, tier: 'rough', caps: [], terms: [], reason: '', unlocks: [] };
+    const methods = [
+      { id: 'coulomb', label: 'Coulomb counting (monitor)', basis: 'b', caveat: 'c', value: 42, unit: '%', primary: true, qualified: w },
+      { id: 'coulomb-phone', label: 'Coulomb counting (phone)', basis: 'b', caveat: 'c', value: 64, unit: '%', qualified: ok },
+    ];
+    const flat = (await render(<MethodComparison title="State of charge" methods={methods} />)).text.replace(/\s+/g, ' ');
+    expect(flat).not.toContain('42.0%');
+    expect(flat).toMatch(/State of charge — Coulomb counting \(monitor\)/);
+    expect(flat).toContain("Not shown: the monitor's count is withheld: fault in window.");
+    expect(flat).toContain('64.0%');
+  });
+});
 
 test('vehicle survives missing -> loaded -> missing fleet without changing hook order', async () => {
   setParams({ id: FIX.vehicleId });
@@ -1140,6 +1466,44 @@ describe('firmware 0.31.0 - sharp internal-resistance rise', () => {
     const plain = (await render(<V />)).text;
     expect(plain).not.toContain('Sharp internal-resistance rise');
     expect(plain).not.toContain('Temperature sensor stuck');
+  });
+
+  /*
+   * B4.1 (SOH-3 Phase A): "No sharp rise reported" only when the board's own health gate ran (TFlag.SOH_VALID
+   * on the live frame); otherwise "Not evaluated", and with no live frame, not evaluated on this screen.
+   */
+  it('B4.1: 0.31+ with the bit clear and SOH_VALID on the live frame says "No sharp rise reported"', async () => {
+    await withFlags(0x03);
+    patchFixtureDevice({ firmware: '0.31.0' });
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ flags: TFlag.AT_REST | TFlag.SOH_VALID }) });
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Resistance-jump check');
+    expect(flat).toContain('No sharp rise reported');
+    expect(flat).not.toContain('Sharp internal-resistance rise');
+  });
+
+  it('B4.1: SOH_VALID clear on the live frame: "Not evaluated", never "No sharp rise"', async () => {
+    await withFlags(0x03);
+    patchFixtureDevice({ firmware: '0.33.0' });
+    fixtureStore.setState({ telemetry: fixtureTelemetry({ flags: TFlag.AT_REST }) });
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain("Not evaluated: the board's own health gate has not admitted a start since it restarted");
+    expect(flat).not.toContain('No sharp rise reported');
+  });
+
+  it('B4.1: not connected: not evaluated on this screen', async () => {
+    await withFlags(0x03);
+    patchFixtureDevice({ firmware: '0.31.0' });
+    fixtureStore.setState({ activeDeviceId: null, connection: { phase: 'idle' } as any });
+    setParams({ id: FIX.vehicleId });
+    const V = require('../src/app/vehicle/[id]').default;
+    const flat = (await render(<V />)).text.replace(/\s+/g, ' ');
+    expect(flat).toContain('Not evaluated on this screen');
+    expect(flat).not.toContain('No sharp rise reported');
   });
 
   it('Diagnostics reports it, and does not call a clear bit "no rise" on older firmware', async () => {

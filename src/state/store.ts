@@ -26,7 +26,8 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { PHONE_LIVE_SOC_METHOD, baselineFromCranks, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { PHONE_LIVE_SOC_METHOD, baselineFromCranks, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, qualifiedRestedAnchors, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import type { WearTrend } from '../domain/wearTrend';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
 import { excludedAt } from '../domain/dataQuality';
@@ -79,6 +80,9 @@ export interface VehicleSummary {
    * screen grades its crank list against these, so it agrees with `soh`.
    */
   crankAnchors?: RestedAnchor[];
+  /** SOH-11 / SOH-9 (fleetHealth, B4.1): the wear trend and the change since monitoring began, for the vehicle screen. */
+  wear?: WearTrend | null;
+  changeSinceStart?: ChangeSinceStart | null;
   /** When this board's last sync succeeded and last failed (domain/syncHealth.ts). */
   syncHealth?: SyncHealth | null;
   /**
@@ -784,12 +788,14 @@ export const useApp = create<AppState>((set, get) => ({
       let crankAnchors: RestedAnchor[] = [];
       let tempValid: boolean | undefined;
       let chargeInputs: ChargeInputs | null = null;
+      let wear: WearTrend | null = null;
+      let changeSinceStart: ChangeSinceStart | null = null;
 
       if (device) {
         // The health block, then the charge-and-seed block, in the order they
         // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
         const health = await vehicleHealth({ vehicle, battery, device });
-        ({ soh, sohProvisional, crankAnchors } = health);
+        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = health);
         ({ socState, lastRest, lastSample, chargeInputs } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
         let gate: { valid: boolean; sinceS: number | null } | undefined;
         try {
@@ -826,7 +832,7 @@ export const useApp = create<AppState>((set, get) => ({
         } catch { /* a caption, never worth failing the fleet over */ }
       }
 
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, socState, lastSample, lastRest, crankAnchors, syncHealth, chargeInputs, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, crankAnchors, syncHealth, chargeInputs, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
     }
 
     // Worst health first — a fleet view exists so the problem finds you.

@@ -6,27 +6,38 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { liveEngineWatch } from '../../state/liveEngine';
-import { phoneCountQualified, stopForReading, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
+import { phoneCountQualified, stopForReading, voltsCalibratedAt, withheldCharge, withLiveBoardSoc } from '../../domain/socCharge';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
 import { CHARGING_VOLTS, CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
-import { rinJumpFromFlags, tempStuckFromFlags } from '../../device/codec';
+import { tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
+import type { DqAnnotation } from '../../domain/dataQuality';
 import { isWeakCrank } from '../../domain/crankQuality';
-import { chargeFigure, computeSoh, displaySoh, internalResistance, notAStart, MONTHS_REMAINING_MIN_CRANKS, MONTHS_REMAINING_MIN_SPAN_DAYS, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, type SohResult, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, resistanceAt25C, resistanceAt25C_Cdr, sohSensitivity, restedOcvForDisplay, restedVoltsBefore, qualifiedRestedAnchors, type RestedAnchor } from '../../domain/estimation';
-import { ALTERNATOR_OK, CRANK_FLOOR_V, SETTLED_REST_S, isChemistry } from '../../domain/chemistry';
+import { chargeFigure, displaySoh, internalResistance, notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, MIN_CRANKS_FOR_A_BAND, isMeasurementGrade, measurementRefusal, measurementRefusalHint, impliedSocPct, restedOcvForDisplay, restedAnchorBefore, qualifiedRestedAnchors, type GradedCrank, type RestedAnchor } from '../../domain/estimation';
+import { ALTERNATOR_OK, isChemistry } from '../../domain/chemistry';
 import { alternatorLowFloorV } from '../../domain/alerts';
-import { assessParasitic, fmtMilliamps, liveDrainConcern, PARASITIC_NORMAL_A } from '../../domain/parasitic';
+import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/parasitic';
+import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
 import { lastReportedRestart } from '../../domain/lastRestart';
 import { staleSyncLine } from '../../domain/syncHealth';
-import { currentCaveat } from '../../domain/currentCaveat';
+import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
+import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
 import { MethodComparison } from '../../ui/MethodComparison';
+import { TIER_LABEL, tierColor } from '../../ui/QualifiedFigure';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
-import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settledFully, settlingLine, unsettledHint } from '../../domain/restReadings';
-import { restEma } from '../../domain/ocvEma';
+import { currentRest, currentRestStop } from '../../domain/ocvFit';
+import { observedSettling, qualifiedReading, settlingSampleOf, type ReadingSource } from '../../domain/ocvQuality';
+import { projectionsForRests } from '../../domain/ocvProjection';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest, LOG_GAP_S, mainReading65, settlingLine, unsettledHint } from '../../domain/restReadings';
+import { ocvEma, restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
-import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
+import {
+  ccaRangeText, chargeDetail, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
+  liveCurrentText, ocvHorizonText, parkedCard, reanchorEpochs, restCard, rinJumpCard, staleHealthLine, wearCard,
+  type ReanchorRead,
+} from '../../domain/vehicleView';
+import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
 import { checkForUpdate, type UpdateCheck } from '../../lib/firmwareUpdate';
@@ -58,7 +69,7 @@ export default function VehicleScreen() {
   })));
   const summary = fleet.find((f) => f.vehicle.id === id);
 
-  const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  const [cranks, setCranks] = useState<GradedCrank[]>([]);
   // The latest crank's waveform, so the card can give a real weak verdict
   // rather than the vMin test that was wrong 10 times out of 10.
   const [lastWave, setLastWave] = useState<WaveformPoint[] | null>(null);
@@ -76,6 +87,14 @@ export default function VehicleScreen() {
   const [boardOcv, setBoardOcv] = useState<Awaited<ReturnType<typeof DB.listBoardOcv>>>([]);
   const [boardReads, setBoardReads] = useState<Awaited<ReturnType<typeof DB.listBoardOcvReads>>>([]);
   const [tempInvalidAt, setTempInvalidAt] = useState<((epochS: number, tempC: number | null) => boolean) | null>(null);
+  // B4.1: the device's data-quality annotations (the parked-draw exclusions and the projection's boundaries),
+  // its newest calibration snapshot (zero temperature, itc, calibratedAt), the log over the open park (from
+  // its start less FROZEN_LOOK_S, with volts, so a freeze before a short park is still seen) and every
+  // estimator read (the re-anchor marks).
+  const [annotations, setAnnotations] = useState<DqAnnotation[]>([]);
+  const [latestCal, setLatestCal] = useState<DB.DeviceCalibrationRow | null>(null);
+  const [parkRows, setParkRows] = useState<ParkTempRow[] | null>(null);
+  const [estReads, setEstReads] = useState<ReanchorRead[]>([]);
   const [busy, setBusy] = useState(false);
   const [fwUpdate, setFwUpdate] = useState<UpdateCheck | null>(null);
 
@@ -112,13 +131,34 @@ export default function VehicleScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const rows = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
+    const frozenMarked = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, 40, summary?.battery?.id ?? null));
+    // B4.1: marked as fleetHealth marks them (data quality, pre-crank temperature, rest class), so the
+    // refusals this screen names are the gate's own. A failed read marks nothing (strict either way).
+    let rows: GradedCrank[] = frozenMarked;
+    try { rows = await markCrankContext(deviceId, frozenMarked); } catch { rows = frozenMarked; }
     setCranks(rows);
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
     setBatteryStartS(startS);
     const ocvRows = await DB.listOcv(deviceId, 0, 200);
-    setRawState(await DB.latestEstimatorState(deviceId));
+    const est = await DB.latestEstimatorState(deviceId);
+    setRawState(est);
+    setAnnotations(await DB.listAnnotations(deviceId).catch(() => [] as DqAnnotation[]));
+    setLatestCal(await DB.latestDeviceCalibration(deviceId).catch(() => null));
+    try {
+      setEstReads((await DB.listEstimatorState(deviceId, 0, 100_000)).map((r) => ({
+        read_at: r.read_at, last_ocv_epoch: r.last_ocv_epoch, anchor_byte: r.anchor_byte ?? null, flags: r.flags ?? null, firmware: r.firmware ?? null,
+      })));
+    } catch { setEstReads([]); }
+    // The park the newest read describes, on the log's clock, when it is still open (a closed read's park
+    // cannot be placed from the read alone: parkedDraw then treats it as unplaced - the refusing side).
+    const openPark = est && est.park_open === 1 && est.park_seconds != null && Number.isFinite(est.park_seconds) && est.park_seconds > 0
+      ? { fromS: est.read_at - est.park_seconds, toS: est.read_at } : null;
+    try {
+      setParkRows(openPark
+        ? (await DB.listSamples(deviceId, openPark.fromS - FROZEN_LOOK_S, openPark.toS)).map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))
+        : null);
+    } catch { setParkRows(null); }
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
     // most recent sample that was still charging, so it needs the drive before
     // the rest to find where the rest begins. Handing it only the quiet
@@ -187,10 +227,30 @@ export default function VehicleScreen() {
   // Not yet judged is not valid (B1.6 review round 2): until load has set the
   // verdict, every reading's temperature counts as unmeasured.
   const judgedInvalidAt = useMemo(() => tempInvalidAt ?? (() => true), [tempInvalidAt]);
+  // B4.1 (B3.1 hand-off): every Best carries its qualifier. The voltage counts as calibrated only when the
+  // calibration took effect before the oldest row in hand (voltsCalibratedAt; unknown = not), so no reading
+  // here is credited with a calibration made after it.
+  const restChem = summary?.battery?.chemistry ?? Chemistry.Flooded;
+  const restCal = summary?.chargeInputs?.cal ?? null;
+  const oldestRowS = restSamples.length ? restSamples[0].epoch_s : null;
+  const restVoltsCal = voltsCalibratedAt(restCal, oldestRowS);
   const rests = useMemo(
-    () => buildRests({ log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt }),
-    [restSamples, boardOcv, ocv, boardReads, judgedInvalidAt],
+    () => buildRests({
+      log: restSamples, board: boardOcv, stored: ocv, reads: boardReads, tempInvalidAt: judgedInvalidAt,
+      quality: { chemistry: isChemistry(restChem) ? restChem : null, voltsCalibrated: restVoltsCal },
+    }),
+    [restSamples, boardOcv, ocv, boardReads, judgedInvalidAt, restChem, restVoltsCal],
   );
+  // This battery's own settling (it only raises the bound), for re-qualifying the shown reading with its domain.
+  const ownSettling = useMemo(() => observedSettling(rests.flatMap((r) => {
+    const x = r.hasLog ? settlingSampleOf(r) : null;
+    return x ? [x] : [];
+  })), [rests]);
+  // OCV-2: the 6-hour projection for each rest in hand, prequential, never crossing a trend boundary. It
+  // never headlines: it is a row of the two-ways panel only.
+  const projections = useMemo(() => {
+    try { return projectionsForRests(rests, { annotations, deviceId: summary?.device?.device_id ?? undefined }); } catch { return null; }
+  }, [rests, annotations, summary?.device?.device_id]);
   const newestRest = useMemo(() => latestBest(rests), [rests]);
   // ⚠️ THE HEADLINE AND THE CHARGE FALLBACK QUOTE A SETTLED READING (R2). In
   // the hours after a drive the newest rest is still settling - surface
@@ -203,8 +263,10 @@ export default function VehicleScreen() {
   // reason as the rests: it walks a day of samples.
   const restTwoWays = useMemo(() => {
     const r = (settledRest ?? newestRest)?.rest;
-    return r ? { r65: mainReading65(r), ema: restEma(r) } : null;
-  }, [settledRest, newestRest]);
+    if (!r) return null;
+    const i = rests.indexOf(r);
+    return { r65: mainReading65(r), ema: restEma(r), proj: projections && i >= 0 ? projections[i] ?? null : null };
+  }, [settledRest, newestRest, rests, projections]);
 
   // All hooks must run even while the fleet is loading or being archived.
   // R3: the store's anchors when it has them - they add each refused crank's
@@ -222,7 +284,9 @@ export default function VehicleScreen() {
   // row object on every pass, and this is the screen's most expensive memo.
   const hb = summary?.battery ?? null;
   const hbId = hb?.id ?? null;
-  const hbCca = hb?.rated_cca ?? 600;
+  // ⚠️ THE RATING AS STORED (D16, B3.3 hand-off). This was `?? 600`: an unrated battery's history was
+  // graded against an invented 600 CCA while the headline above (fleetHealth) correctly gave no grade.
+  const hbCca = hb?.rated_cca ?? null;
   const hbChem = (hb?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const hbBaseline = hb?.baseline_resistance ?? null;
   const hbInstalled = hb?.installed_at ?? null;
@@ -232,9 +296,10 @@ export default function VehicleScreen() {
   }) : []), [hbId, hbCca, hbChem, hbBaseline, hbInstalled, historyCranks, historyAnchorRows]);
   const hbAh = hb?.rated_ah ?? null;
   const zeroedFlag = summary?.device?.zeroed ?? null;
-  // Every resting reading the board published re-anchors its count
-  // (firmware main.cpp setSoc on an OCV-method change): the band's clock.
-  const reanchorsS = useMemo(() => boardOcv.map((b) => b.epoch_s).filter((e) => e > 0), [boardOcv]);
+  // The band's clock: when the board's count was re-anchored (OCV-6 / SOC-6). Before 0.34.0 every
+  // published reading re-anchors (main.cpp setSoc on an OCV-method change); from 0.34.0 the decoded anchor
+  // byte decides, and a reading whose read carried OCV_UNANCHORED never counts (vehicleView.reanchorEpochs).
+  const reanchorsS = useMemo(() => reanchorEpochs(boardOcv, estReads), [boardOcv, estReads]);
   const socSeries = useMemo(() => socHistory({
     raw: hourlySoc, rollups: socRollups, anchors: historyAnchorRows, chemistry: hbChem,
     sinceS: Math.floor(Date.now() / 1000) - 30 * 86400,
@@ -248,12 +313,13 @@ export default function VehicleScreen() {
 
   const { vehicle, battery, soh, device } = summary;
   const socState = isLive ? liveSoc : summary.socState;
-  // ⚠️ displaySoh, NOT soh.soh. computeSoh returns `soh: 1` alongside
-  // `band: 'unknown'` for insufficient data - arithmetically a ratio identity,
-  // and the reason displaySoh exists - so passing the raw value painted a
-  // confident green gauge on a battery nothing is known about. index.tsx was
-  // corrected for exactly this; this screen was not.
-  const hc = healthColor(t, displaySoh(soh ?? undefined) ?? undefined);
+  // ⚠️ displaySoh, NOT soh.soh. computeSoh returns `soh: NaN` alongside
+  // `band: 'unknown'` for insufficient data, so the raw value is never shown.
+  // B4.1 (SOH-8, TEM-6(2)): the headline is its Qualified figure, and the
+  // colour and label come from its FULL interval (theme.ts), never its point.
+  const hq = displaySoh(soh) != null ? soh?.q ?? null : null;
+  const hv = gaugeView(hq);
+  const hc = healthColor(t, hq);
   // The stuck-sensor card (frozenTemp.ts): the board's own flag (0.33.0+), or
   // the newest crank marked frozen AND the newest logged temperature still at
   // that value - so the card clears once a power-cycle brings the sensor back
@@ -336,8 +402,89 @@ export default function VehicleScreen() {
     }
     : null;
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
-  const restCurve = currentRest(restSamples);
+  const pv = prov?.q ? gaugeView(prov.q) : null;
+  // B4.1 (PRE-3): the charge gauge shows the qualifier's own text, band and tier; '—' with the reason and
+  // what would unlock it when withheld. The board's count names its anchor kind and age.
+  const cgv = gaugeView(charge.q);
+  const chargeDetailText = chargeDetail(charge, boardIn, nowS);
+  // B3.1 hand-off: the current rest's points judged by the same temperature verdict as the rests above,
+  // and whether its engine stop was seen (the hint below counts from the log's first row when it was not).
+  const restCurve = currentRest(restSamples, CHARGING_VOLTS, judgedInvalidAt);
+  const restStop = currentRestStop(restSamples);
   const restedMin = restCurve.length ? restCurve[restCurve.length - 1].t : 0;
+  // OCV-1, 0-65 min: a rest that has not reached 65 minutes has no reading yet (buildRests gives none before
+  // the CDR's windows end), so the card says what the terminal reads NOW - its 10-minute average - and that
+  // it is settling, with no percentage. Only while the log is current (the newest row within LOG_GAP_S).
+  const terminalNow = (() => {
+    if (!restStop) return null;
+    const rows = restStop.asc.slice(restStop.startIdx);
+    const lastRow = rows[rows.length - 1];
+    if (!lastRow || nowS - lastRow.epoch_s > LOG_GAP_S || nowS - restStop.startS >= 65 * 60) return null;
+    const segs = ocvEma(rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps ?? 0 })));
+    const seg = segs[segs.length - 1];
+    const pt = seg?.points[seg.points.length - 1];
+    if (!pt) return null;
+    return restCard({
+      kind: 'settling', volts: pt.volts, clockS: nowS - restStop.startS, ongoing: true,
+      stopObserved: restStop.stopObserved, voltsQ: null, socQ: null,
+    });
+  })();
+  // The board's calibration for every current figure (TEM-5): the snapshot fleetCharge built, with the zero
+  // temperature, itc and shunt check from the newest Config snapshot. A zeroed board whose zero temperature
+  // is not known is banded as unzeroed (bands.ts), and an unknown calibration as none at all.
+  const offsetCal: OffsetCal = {
+    ...(ci?.cal ?? {}),
+    deviceId: device?.device_id ?? null,
+    zeroed: ci?.cal?.zeroed ?? (device?.zeroed === 1),
+    zeroTempC: latestCal?.zero_temp_c ?? ci?.cal?.zeroTempC ?? null,
+    itcCountsPerC: latestCal?.itc_counts_per_c ?? null,
+    shuntVerified: latestCal?.shunt_verified === 1,
+    shuntMicroOhm: ci?.cal?.shuntMicroOhm ?? latestCal?.shunt_micro_ohm ?? null,
+  };
+  // When the current calibration was taken (Config calibratedAt), or the latest a zero can have taken
+  // effect: a park that began before it is never judged (parkedDraw step 3b). The later of the two.
+  const calibratedAtS = Math.max(
+    latestCal?.calibrated_at != null && latestCal.calibrated_at > 0 ? latestCal.calibrated_at : 0,
+    ci?.cal?.zeroedAtS != null && Number.isFinite(ci.cal.zeroedAtS) ? ci.cal.zeroedAtS : 0,
+  ) || null;
+  // The live temperature through the B1.6 gate (summary.tempValid: TEMP_STUCK, an open temperature
+  // annotation, an open frozen run), never telemetry.tempC alone; not judged is not valid.
+  const liveTempC = isLive && telemetry && summary.tempValid === true && socState?.tempValid !== false
+    && telemetry.tempC != null && Number.isFinite(telemetry.tempC) ? telemetry.tempC : null;
+  // TEM-5: the one parked-draw definition, on the board's park accumulator.
+  const openPark = rawState && rawState.park_open === 1 && rawState.park_seconds != null && rawState.park_seconds > 0
+    ? { fromS: rawState.read_at - rawState.park_seconds, toS: rawState.read_at } : null;
+  const parked = parkedDraw({
+    parkRestAs: rawState?.park_rest_as ?? null,
+    parkRestSeconds: rawState?.park_rest_seconds ?? null,
+    parkRestIsNet: rawState?.park_rest_net == null ? null : rawState.park_rest_net === 1,
+    cal: offsetCal,
+    park: openPark,
+    parkTempRows: openPark ? parkRows : null,
+    annotations,
+    calibratedAt: calibratedAtS,
+    ratedAh: battery?.rated_ah ?? null,
+  });
+  // SOH-3 Phase A: what the board's own jump check can and cannot say.
+  const rinJump = rinJumpCard({
+    firmware: device?.firmware ?? null, rawFlags: rawState?.flags ?? null,
+    liveFlags: isLive && telemetry ? telemetry.flags : null, cranks,
+  });
+  // SOH-6 / SOH-8: the headline's own starts (their temperatures), its as-of date, and why it is stale.
+  const hSub = headlineSubset(soh);
+  // Looked up among every crank of this battery the screen holds (the history list), then the newest 40;
+  // with any of the headline's starts missing there is no caption rather than one over part of the set.
+  const crankBySeq = (sq: number) => historyCranks.find((c) => c.seq === sq) ?? cranks.find((c) => c.seq === sq) ?? null;
+  const headlineTemps = hSub ? hSub.seqs.map((sq) => crankBySeq(sq)?.tempC ?? null) : [];
+  const tempCaption = hSub && hSub.seqs.every((sq) => crankBySeq(sq) != null)
+    ? healthTempCaption(headlineTemps, device?.device_id ?? null) : null;
+  const staleLine = soh?.asOfEpochS != null
+    ? staleHealthLine(soh.asOfEpochS, cranks
+      .filter((c) => c.epochS != null && c.epochS > (soh.asOfEpochS as number))
+      .map((c) => ({ refusal: measurementRefusal(c, chem, restedAnchorBefore(restedOcv, c.epochS)) })), nowS)
+    : null;
+  // SOH-11: the projected-life card from the wear trend.
+  const wear = wearCard(summary.wear ?? null, soh?.band ?? null);
   // Oldest-first so a decline reads left to right, and only settled readings -
   // a half-hour reading sits high and would look like a recovery.
   // ⚠️ MEASUREMENT-GRADE CRANKS ONLY. isMeasurementGrade exists because a crank
@@ -347,8 +494,8 @@ export default function VehicleScreen() {
   // R3: qualified anchors exclude early predictions and previous batteries, so
   // the gate can use the last TRUE rest before each crank rather than that
   // crank's own vRest (read with the key on, 140-200 mV low on a morning start).
-  const gradeCranks = cranks.filter((c) => isMeasurementGrade(c, chem, restedVoltsBefore(restedOcv, c.epochS)));
-  const lastGradeCrank = gradeCranks.length ? gradeCranks[0] : null;
+  // C4 / SOH-5: the whole anchor (its clock and temperature verdict), as the gate itself takes it.
+  const gradeCranks = cranks.filter((c) => isMeasurementGrade(c, chem, restedAnchorBefore(restedOcv, c.epochS)));
 
   /**
    * ⚠️ THE COMPARISON PANEL IS FED UNGATED, AND THAT IS DELIBERATE. It used to
@@ -376,47 +523,15 @@ export default function VehicleScreen() {
   // threw inside render.
   // measurementRefusal names the gate that failed and only computes a charge
   // figure when it reached that gate with the crank's own temperature.
-  // The comparison panels' temperature: none when the sensor was stuck for
-  // this crank (frozenTemp.ts) - the same rule as a crank with no temperature.
-  const lmTempC = lastMeasurableCrank && !lastMeasurableCrank.tempFrozen ? lastMeasurableCrank.tempC : null;
+  // (The SoH panel takes the crank itself: sohMethods voids its normalised rows for a stuck or annotated
+  // temperature - frozenTemp.ts, TEM-1 - so the screen no longer derives a temperature for it.)
   const comparisonRefusal = lastMeasurableCrank
-    ? measurementRefusal(lastMeasurableCrank, chem, restedVoltsBefore(restedOcv, lastMeasurableCrank.epochS))
+    ? measurementRefusal(lastMeasurableCrank, chem, restedAnchorBefore(restedOcv, lastMeasurableCrank.epochS))
     : null;
 
-  // Ohms per day, a least-squares slope over the qualifying cranks. Needs a
-  // real span; a slope over two days is noise with a tiny denominator.
-  const r0PerDay: number | null = (() => {
-    // ⚠️ THE HEADLINE PROJECTION'S GATE, NOT 14 DAYS (data review 2026-10-20
-    // 6.4, review of build 58 F11). Two cranks a fortnight apart published a
-    // days-to-replace from a slope the measured scatter cannot resolve, while
-    // projectMonthsRemaining waits for MONTHS_REMAINING_MIN_CRANKS over
-    // MONTHS_REMAINING_MIN_SPAN_DAYS - checked on the SAME points the slope is
-    // fitted on (gate review: a dropped null-epoch crank once passed the span).
-    // Narrowing a gate never widens a claim.
-    if (gradeCranks.length < MONTHS_REMAINING_MIN_CRANKS) return null;
-    // ⚠️ THE CDR CURVE, NOT ARRHENIUS (B18). The headline and
-    // projectMonthsRemaining normalise with resistanceAt25C_Cdr; a slope
-    // taken on the other curve put an end-of-life date next to a health figure
-    // computed on a different scale. gradeCranks all carry a temperature
-    // (isMeasurementGrade refuses null), so no 25 C substitution is needed.
-    // ⚠️ A LEAST-SQUARES SLOPE OVER EVERY GRADED CRANK, NOT NEWEST MINUS
-    // OLDEST (round-2 review): two points let one crank's 5 % scatter set the
-    // days-to-replace. The app's own dV/dI (internalResistance), as computeSoh
-    // uses, on the CDR curve.
-    const pts = gradeCranks
-      .map((c) => {
-        const r = internalResistance(c);
-        return r != null && c.tempC != null && c.epochS != null ? { d: c.epochS / 86400, r: resistanceAt25C_Cdr(r, c.tempC) } : null;
-      })
-      .filter((p): p is { d: number; r: number } => p != null);
-    if (pts.length < MONTHS_REMAINING_MIN_CRANKS) return null;
-    const spanDays = Math.max(...pts.map((p) => p.d)) - Math.min(...pts.map((p) => p.d));
-    if (!(spanDays >= MONTHS_REMAINING_MIN_SPAN_DAYS)) return null;
-    const md = pts.reduce((s, p) => s + p.d, 0) / pts.length;
-    const mr = pts.reduce((s, p) => s + p.r, 0) / pts.length;
-    const den = pts.reduce((s, p) => s + (p.d - md) ** 2, 0);
-    return den > 0 ? pts.reduce((s, p) => s + (p.d - md) * (p.r - mr), 0) / den : null;
-  })();
+  // C4 / SOH-11: the screen's own per-crank slope and its months-remaining gate are gone. The end-of-life
+  // row and the projected-life card read the wear trend fleetHealth fitted (summary.wear), whose qualifier
+  // decides whether any months are shown.
 
   // ⚠️ WHAT THE BOARD LAST REPORTED, WHILE IT IS RECONNECTING (appB:APP-RESET
   // item 3). From the stored device row, so it needs no live link. It is the
@@ -593,33 +708,55 @@ export default function VehicleScreen() {
         {/* ---------------- the two gauges ---------------- */}
         <Card>
           <Row style={{ justifyContent: 'space-around', alignItems: 'flex-start' }}>
-            <View style={{ alignItems: 'center' }}>
+            <View style={{ alignItems: 'center', flex: 1 }}>
+              {/* B4.1 (PRE-3): the qualifier's text and band, its tier, and what
+                  it is; withheld is '—' with the reason and what would unlock it. */}
               <ArcGauge
-                value={charge.pct != null ? charge.pct / 100 : null}
+                value={cgv.value01}
+                band={cgv.band ?? undefined}
                 color={charge.kind === 'measured' ? t.accent : t.unknown}
-                label={charge.pct == null ? '—' : charge.kind === 'measured' ? `${charge.pct}%` : `≈${charge.pct}%`}
+                label={cgv.label}
                 sublabel="Charge"
                 caption={charge.label}
                 size={140}
               />
-              <Caption style={{ textAlign: 'center', maxWidth: 150, marginTop: 2 }}>
-                {charge.detail}
+              <View style={{ marginTop: 4 }}><Pill label={TIER_LABEL[cgv.tier]} color={tierColor(t, cgv.tier)} /></View>
+              {cgv.range ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${cgv.range}`}</Caption> : null}
+              <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
+                {chargeDetailText}
               </Caption>
+              <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: cgv.tier === 'withheld' ? t.watch : t.textFaint }}>
+                {cgv.tierSentence}
+              </Caption>
+              {cgv.tier === 'withheld' && cgv.unlocks.length ? (
+                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.accent }}>
+                  {`To improve: ${cgv.unlocks.join(' ')}`}
+                </Caption>
+              ) : null}
             </View>
 
-            <View style={{ alignItems: 'center' }}>
+            <View style={{ alignItems: 'center', flex: 1 }}>
+              {/* B4.1 (PRE-4, SOH-8): the health figure with its full band; the
+                  label from the whole interval, never a side of a line it spans. */}
               <ArcGauge
-                value={soh?.band === 'unknown' ? (prov ? prov.soh : null) : soh?.soh ?? null}
+                value={hq ? hv.value01 : prov ? (pv ? pv.value01 : prov.soh) : null}
+                band={(hq ? hv.band : pv?.band) ?? undefined}
                 color={prov ? t.unknown : hc}
-                label={displaySoh(soh) != null ? `${Math.round((displaySoh(soh) as number) * 100)}%`
-                  : prov ? `≈${Math.round(prov.soh * 100)}%` : '—'}
+                label={hq ? hv.label : prov ? (pv ? pv.label : `≈${Math.round(prov.soh * 100)}%`) : '—'}
                 sublabel="Health"
-                caption={prov ? 'Provisional' : healthLabel(displaySoh(soh))}
+                caption={prov ? 'Provisional' : healthLabel(hq)}
                 size={140}
               />
-              <Caption style={{ textAlign: 'center', maxWidth: 150, marginTop: 2 }}>
-                {prov ? prov.reason : soh?.estimatedCca ? `cranks like ${soh.estimatedCca} CCA` : 'needs crank data'}
+              {hq ? <View style={{ marginTop: 4 }}><Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} /></View> : null}
+              {hq && hv.range ? <Caption style={{ textAlign: 'center', marginTop: 2 }}>{`Range ${hv.range}`}</Caption> : null}
+              <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2 }}>
+                {prov ? prov.reason
+                  : hq ? [ccaRangeText(soh?.resistance), soh?.caption].filter(Boolean).join(' · ') || hv.tierSentence
+                    : soh?.cranksSeen ? 'no health figure yet' : 'needs crank data'}
               </Caption>
+              {hq && hv.tier === 'withheld' ? (
+                <Caption style={{ textAlign: 'center', maxWidth: 160, marginTop: 2, color: t.watch }}>{hv.tierSentence}</Caption>
+              ) : null}
             </View>
           </Row>
 
@@ -639,7 +776,7 @@ export default function VehicleScreen() {
             WITH A CRANK ON THIS BATTERY: 0.31.0 latches the bit until its next
             gated crank, so after a swap it is still the old battery's. 0.31.1
             clears it when the new battery's install date reaches the board. */}
-        {cranks.length > 0 && rinJumpFromFlags(rawState?.flags) === true ? (
+        {rinJump?.state === 'rise' ? (
           <Card>
             <Row style={{ justifyContent: 'space-between' }}>
               <Heading>Sharp internal-resistance rise</Heading>
@@ -651,6 +788,19 @@ export default function VehicleScreen() {
               connection, often before the health figure moves. Check the terminals and clamps, and watch the next
               few starts; this clears by itself if the next qualifying start reads normally.
             </Caption>
+          </Card>
+        ) : rinJump ? (
+          /* ⚠️ SOH-3 PHASE A: "NO SHARP RISE" ONLY WHEN THE CHECK RAN. A clear
+             bit is not a clean result while the board's own health gate has
+             admitted no start since it restarted (TFlag.SOH_VALID clear): on
+             733a every start since #14 carries SAMPLES_LOST, which the board's
+             gate refuses, so its jump check has not run at all. */
+          <Card>
+            <Row style={{ justifyContent: 'space-between' }}>
+              <Heading>Resistance-jump check</Heading>
+              <Pill label={rinJump.state === 'none-reported' ? 'Checked' : 'Not evaluated'} color={rinJump.state === 'none-reported' ? t.good : t.unknown} />
+            </Row>
+            <Caption style={{ marginTop: space.sm }}>{rinJump.text}</Caption>
           </Card>
         ) : null}
 
@@ -696,7 +846,7 @@ export default function VehicleScreen() {
           </Card>
         ) : null}
         {isLive && telemetry ? (
-          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} restedSeconds={liveSoc?.restedSeconds ?? 0} />
+          <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} />
         ) : null}
 
         {/* ---------------- resting voltage ---------------- */}
@@ -755,23 +905,20 @@ export default function VehicleScreen() {
         <MethodComparison
           title="State of health"
           methods={sohMethods({
-            // ⚠️ NO TEMPERATURE, NO NORMALISED ROW. These read `tempC ?? 25`,
-            // which is the substitution isMeasurementGrade now refuses; a
-            // crank with no temperature gets null rows and the hint says so.
-            r0At25: lastMeasurableCrank?.rInt != null && lmTempC != null
-              ? resistanceAt25C(lastMeasurableCrank.rInt, lmTempC)
-              : null,
+            // SOH-14 / C4: the crank itself (marked: frozen, data quality), so every row reads the app's own
+            // dV/|I| on the CDR curve and a refused temperature voids the normalised rows; the board's r_int
+            // gets its own row. The deprecated normalised inputs are not passed.
+            crank: lastMeasurableCrank,
+            r0At25: null,
             ratedCca: battery?.rated_cca ?? null,
             // The board's cca_est is (v_rest - 7.2) / r_int: with no r_int it
             // packs 0, which is "not computed", not a 0-CCA battery.
             measuredCca: lastMeasurableCrank?.rInt != null && lastMeasurableCrank.ccaEst > 0 ? lastMeasurableCrank.ccaEst : null,
-            r0At25Cdr: lastMeasurableCrank?.rInt != null && lmTempC != null
-              ? resistanceAt25C_Cdr(lastMeasurableCrank.rInt, lmTempC)
-              : null,
             baselineResistance: battery?.baseline_resistance ?? null,
-            r0Raw: lastMeasurableCrank?.rInt ?? null,
-            tempC: lmTempC ?? null,
             chemistry: chem,
+            // SOH-7 / SOH-9: the headline's three labelled sets and the change since monitoring began.
+            subsets: soh?.subsets ?? null,
+            changeSinceStart: summary.changeSinceStart ?? null,
           })}
           hint={
             /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
@@ -830,22 +977,18 @@ export default function VehicleScreen() {
         {restCurve.length >= 20 ? (
           <MethodComparison
             title="Open-circuit voltage"
-            methods={ocvMethods(restCurve, { ongoing: true })}
-            hint={`Each predicts the voltage 12 hours after the engine stopped - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+            methods={ocvMethods(restCurve, { ongoing: true, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
+            hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
           />
         ) : null}
 
         <MethodComparison
           title="End of life"
           methods={eolMethods({
-            dR0PerDay: r0PerDay,
-            // B18: the same CDR curve as the headline and the slope above.
-            r0At25: lastGradeCrank?.rInt != null && lastGradeCrank.tempC != null
-              ? resistanceAt25C_Cdr(lastGradeCrank.rInt, lastGradeCrank.tempC)
-              : null,
+            // SOH-11 / C4: the wear trend fleetHealth fitted; its qualifier decides whether months are shown.
+            wear: summary.wear ?? null,
             ratedCca: battery?.rated_cca ?? null,
             baselineResistance: battery?.baseline_resistance ?? null,
-            sohHistory: [],
           })}
         />
 
@@ -855,7 +998,7 @@ export default function VehicleScreen() {
          * a card that only works with the monitor in range answers the
          * question at the one moment you do not need to ask it. */}
         <SectionHeader title="Parked current" />
-        <ParkedDrawCard raw={rawState} zeroed={device?.zeroed} ratedAh={battery?.rated_ah ?? null} />
+        <ParkedDrawCard parked={parked} raw={rawState} zeroed={device?.zeroed} cal={offsetCal} />
 
         {/* ⚠️ THE READING THAT COUNTS, NOT THE NEWEST ROW (build 47). The board
             measures once at 65 minutes and the voltage keeps sliding for hours -
@@ -873,39 +1016,55 @@ export default function VehicleScreen() {
         <Card onPress={shownRest && deviceId ? () => router.push({ pathname: '/rest/[id]', params: { id: `${deviceId}:${shownRest.rest.id}`, at: String(shownRest.best.atS) } }) : undefined}>
           {shownRest ? (
             <>
-              <Row gap={space.lg}>
-                <Stat label="Latest" value={shownRest.best.volts.toFixed(3)} unit="V" />
-                {/* ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NEVER READ FROM A
-                    STORED soc (A08). impliedSocPct is the isChemistry() boundary:
-                    an unknown chemistry byte renders '—', not a throw mid-render. */}
-                {/* ⚠️ NO PERCENTAGE FOR A READING STILL SETTLING, as on the rests
-                    list: an hour or two after a drive the terminal sits
-                    100-200 mV high and the curve calls it 100 %. */}
-                {(() => {
-                  const settling = shownRest.best.kind === 'settling';
-                  const implied = chemOk && !settling ? impliedSocPct(shownRest.best.volts, chem, shownRest.best.tempC, shownRest.best.tempValid) : null;
-                  return (
-                    <Stat
-                      label="Implies"
-                      value={implied != null ? implied.toString() : '—'}
-                      unit={implied != null ? '%' : undefined}
-                      hint={settling ? 'not yet - it reads high until it settles'
-                        : implied == null ? (chemOk ? shownRest.best.pctWithheld ?? 'temperature not measured' : 'chemistry unknown')
-                        : shownRest.best.kind === 'direct' && !settledFully(shownRest.best)
-                          ? `charge from voltage (BCI curve) - ${unsettledHint(shownRest.best)}`
-                          : 'charge, from voltage alone (BCI curve)'}
-                    />
-                  );
-                })()}
-                <Stat
-                  label="Rested"
-                  value={shownRest.best.restedS != null ? hoursText(shownRest.best.restedS).replace(' h', '') : '—'}
-                  unit={shownRest.best.restedS != null ? 'h' : undefined}
-                  hint={settledFully(shownRest.best) ? 'settled (12 h+)'
-                    : shownRest.best.kind === 'direct' ? unsettledHint(shownRest.best)
-                    : shownRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
-                />
-              </Row>
+              {(() => {
+                // OCV-1 (B4.1): what the headline is at this reading's time since the engine stopped, then its
+                // qualifier. The reading is re-qualified with its own domain (rating, chemistry, device, its
+                // temperature), so a battery outside what the bounds were derived on is capped as such.
+                const b = shownRest.best;
+                const src: ReadingSource = b.readingSource ?? (b.kind === 'prediction' ? 'board-65' : 'log');
+                const qr = qualifiedReading(b.volts, {
+                  source: src, parkedS: b.parkedS ?? null, quietS: b.quietS ?? null, restedS: b.restedS,
+                  tempValid: b.tempValid, tempC: b.tempC, voltsCalibrated: voltsCalibratedAt(ci?.cal ?? null, b.atS),
+                  chemistry: chemOk ? chem : null, isEma: src === 'log', own: ownSettling,
+                  domain: {
+                    tempC: b.tempValid ? b.tempC : null, cca: battery?.rated_cca ?? null, ah: battery?.rated_ah ?? null,
+                    chem: chemOk ? chem : null, device: device?.device_id ?? null,
+                  },
+                });
+                const rc = restCard({
+                  kind: b.kind, volts: b.volts, clockS: qr.clockS, ongoing: shownRest.rest.ongoing,
+                  stopObserved: shownRest.rest.engineOff, voltsQ: qr.voltsQ, socQ: qr.socQ,
+                  // readingCaps' clock: the log's parkedS when there is one, else the board's own rested_s.
+                  clockFrom: b.parkedS != null && Number.isFinite(b.parkedS) ? 'log' : 'board',
+                });
+                // ⚠️ DERIVED AT DISPLAY TIME FROM volts/temp_c, NEVER READ FROM A STORED soc (A08), and only
+                // through the guarded helpers: impliedSocPct is the isChemistry() boundary and the temperature
+                // verdict; the percentage itself is the qualified one (socQ, through socFromVoltsBand).
+                const guard = chemOk && rc.phase !== 'settling' ? impliedSocPct(b.volts, chem, b.tempC, b.tempValid) : null;
+                const pctText = guard != null ? rc.pct.text : '—';
+                const pctHint = rc.phase === 'settling' ? 'not yet - it reads high until it settles'
+                  : !chemOk ? 'chemistry unknown'
+                    : guard == null ? (b.pctWithheld ?? 'temperature not measured')
+                      : rc.pct.tier === 'withheld' ? `withheld - ${rc.pct.reason}`
+                        : `${rc.pct.range ? `${rc.pct.range} · ` : ''}${TIER_LABEL[rc.pct.tier]}${rc.pct.reason ? ` - ${rc.pct.reason}` : ''}`;
+                return (
+                  <>
+                    <Row gap={space.lg}>
+                      <Stat label="Latest" value={b.volts.toFixed(3)} unit="V" />
+                      <Stat label="Implies" value={pctText} hint={pctHint} />
+                      <Stat
+                        label="Rested"
+                        value={b.restedS != null ? hoursText(b.restedS).replace(' h', '') : '—'}
+                        unit={b.restedS != null ? 'h' : undefined}
+                        hint={rc.phase === 'settled' ? 'rested 12 h+'
+                          : b.kind === 'direct' ? unsettledHint(b)
+                          : b.kind === 'prediction' ? '65-min reading' : 'still settling'}
+                      />
+                    </Row>
+                    <Caption style={{ marginTop: space.sm }}>{`${rc.headline}: ${rc.voltsLine}`}</Caption>
+                  </>
+                );
+              })()}
               <Caption style={{ marginTop: space.sm }}>{shownRest.best.label} · {clock(shownRest.best.atS)}</Caption>
               {settlingNow ? (
                 <Caption style={{ marginTop: 2 }}>
@@ -923,12 +1082,17 @@ export default function VehicleScreen() {
               ) : null}
               <Caption style={{ marginTop: space.sm, color: t.accent }}>Every reading in this rest, and how it was worked out ›</Caption>
             </>
-          ) : (
+          ) : terminalNow ? null : (
             <Body dim>
               No resting readings yet. The monitor measures one on its own once the car has been parked for an hour,
               and keeps reading the battery for as long as it sits; they arrive with the next sync.
             </Body>
           )}
+          {terminalNow ? (
+            <Caption style={{ marginTop: shownRest ? space.sm : 0 }}>
+              {`${terminalNow.headline}: ${terminalNow.voltsLine}. No percentage until it has rested: a battery reads high for hours after a drive.`}
+            </Caption>
+          ) : null}
         </Card>
 
         {/* ⚠️ BESIDE THE CARD, NOT IN IT. The card's headline is the reading
@@ -938,50 +1102,50 @@ export default function VehicleScreen() {
         {restTwoWays && (restTwoWays.r65?.volts != null || restTwoWays.ema) ? (
           <MethodComparison
             title="Resting voltage, two ways"
-            methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema)}
+            methods={restVoltageMethods(restTwoWays.r65, restTwoWays.ema, restTwoWays.proj, { voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
             hint={restTwoWays.ema
               ? `Same rest as above. The tracking average is as of ${clock(restTwoWays.ema.atS)}; the 65-minute reading never changes after it is taken. Tap a row for how each is worked out.`
               : 'Same rest as above. No tracking average: this phone holds no quiet logged readings for this rest.'}
           />
         ) : null}
 
-        {/* ---------------- projected life ---------------- */}
-        {soh?.monthsRemaining != null ? (
+        {/* ---------------- projected life (SOH-11) ---------------- */}
+        {/* ⚠️ A RANGE OF A MEASURED TREND, OR WHY THERE IS NONE - NEVER A DATE.
+            The old card printed "About N months of service left" from a
+            per-crank line fitted across capture breaks (C4). The wear trend's
+            months go through the same qualifier as the methods row. */}
+        {wear ? (
           <Card>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <Heading>
-                {soh.monthsRemaining <= 0
-                  ? 'At the replacement threshold now'
-                  : `About ${soh.monthsRemaining} month${soh.monthsRemaining === 1 ? '' : 's'} of service left`}
-              </Heading>
+            <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <Heading style={{ flex: 1 }}>{wear.heading}</Heading>
+              {wear.tier ? <Pill label={TIER_LABEL[wear.tier]} color={tierColor(t, wear.tier)} /> : null}
             </Row>
-            <Caption style={{ marginTop: space.sm }}>
-              Fitted from how this battery's internal resistance has actually moved over time, extrapolated to the point
-              a starter battery is normally condemned ({Math.round(SOH_REPLACE_BELOW * 100)}% of its original cranking
-              ability). It needs at least ten qualifying cranks spread over three months, and it is a projection of a
-              trend — not a failure date.
-            </Caption>
+            <Caption style={{ marginTop: space.sm }}>{wear.caption}</Caption>
           </Card>
         ) : null}
 
-        {/* ---------------- why this health number ---------------- */}
-        {soh && soh.band !== 'unknown' ? (
+        {/* ---------------- why this health number (PRE-4, SOH-6, SOH-8) ---------------- */}
+        {soh && hq ? (
           <Card>
             <Row style={{ justifyContent: 'space-between' }}>
-              <Heading>Why {Math.round(soh.soh * 100)}%</Heading>
-              <Pill label={`${Math.round(soh.confidence * 100)}% confident`} color={soh.confidence > 0.6 ? t.good : t.watch} />
+              <Heading>{hv.tier === 'withheld' ? 'Why there is no health figure' : `Why ${hv.label}`}</Heading>
+              {/* ⚠️ THE TIER, NOT "N% confident" (B4.1). The confidence heuristic
+                  is the alert path's (D51); what the figure can claim is its tier. */}
+              <Pill label={TIER_LABEL[hv.tier]} color={tierColor(t, hv.tier)} />
             </Row>
-            {/* ⚠️ A RANGE, NOT A SECOND POINT ESTIMATE (W2-137). The board reads
-                engine-bay AIR, and the two sanctioned temperature curves fed
-                that same air disagree by up to 19 points on the live board's
-                own cranks. Printing the Arrhenius figure as a second number
-                would read as disagreement; printing the spread says how much
-                the curve choice is worth at these temperatures. */}
-            {soh.sohByArrhenius != null && Math.abs(soh.sohByArrhenius - soh.soh) >= 0.005 ? (
-              <Caption style={{ marginTop: 2 }}>
-                {Math.round(Math.min(soh.soh, soh.sohByArrhenius) * 100)}–{Math.round(Math.max(soh.soh, soh.sohByArrhenius) * 100)}% depending on the temperature curve; the headline uses the CDR curve.
-              </Caption>
-            ) : null}
+            <Caption style={{ marginTop: 2 }}>
+              {`${hv.range ? `Range ${hv.range} · ` : ''}${healthLabel(hq)}${soh.caption ? ` · ${soh.caption}` : ''}`}
+            </Caption>
+            {/* ⚠️ THE TERMS, NOT A SECOND POINT ESTIMATE. The range is the sum of
+                these, and each says what it is and how big. The Arrhenius curve
+                is a rejected comparison row (methods), not a range under the
+                headline (SOH-6, D14). */}
+            <View style={{ marginTop: space.sm }}>
+              {healthTermLines(hq, hSub).map((line, i) => <Caption key={i}>{line}</Caption>)}
+            </View>
+            {tempCaption ? <Caption style={{ marginTop: space.xs }}>{tempCaption}</Caption> : null}
+            {healthAsOfText(soh.asOfEpochS) ? <Caption style={{ marginTop: space.xs }}>{healthAsOfText(soh.asOfEpochS)}</Caption> : null}
+            {staleLine ? <Caption style={{ marginTop: 2, color: t.watch }}>{staleLine}</Caption> : null}
             <View style={{ marginTop: space.sm }}>
               {soh.factors.map((f, i) => (
                 <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 }}>
@@ -1001,19 +1165,12 @@ export default function VehicleScreen() {
               <>
                 <Divider />
                 {/* ⚠️ THE REFERENCE IS A TEXTBOOK CONSTANT, AND THE CAPTION SAYS SO
-                    (W2-139). "Indicative" was already here; what was missing is
-                    that the figure is linear in a 0.42 derate never calibrated
-                    on this hardware, and where it would land at plausible values
-                    of that constant. The headline, band and qualifier do not
-                    change; the uncertainty is stated. */}
+                    (W2-139). Its plausible spread is a term of the range above. */}
                 <Caption>
                   Measured against what a NEW battery of the rated {battery?.rated_cca ?? '—'} CCA should read, using a
                   rule-of-thumb derate (0.42) never calibrated on this hardware — not against this battery's own baseline.
-                  {soh.resistance != null && battery?.rated_cca ? (() => {
-                    const b = sohSensitivity(soh.resistance, battery.rated_cca, chem);
-                    return ` At plausible values of that constant it would read ${Math.round(b.lo * 100)}–${Math.round(b.hi * 100)}%.`;
-                  })() : ''}
-                  {' '}Treat it as indicative. Once a few more cranks are logged after a known-good start, the estimate tightens.
+                  The range above includes that constant's plausible 0.35-0.50. Treat it as indicative; a baseline from
+                  a known-new battery removes that term.
                 </Caption>
               </>
             ) : null}
@@ -1152,7 +1309,7 @@ export default function VehicleScreen() {
                 // volt of sensor noise fill the frame and pushed the
                 // discharged-battery thresholds off the chart entirely.
                 yMin={11.6}
-                yMax={13.2}
+                yMax={CHARGING_VOLTS}
                 bands={[
                   { from: 11.6, to: 12.0, color: t.bad },
                   { from: 12.0, to: 12.4, color: t.watch },
@@ -1292,54 +1449,29 @@ export default function VehicleScreen() {
  * quietly deciding the user no longer wants their monitor.
  */
 /**
- * The quiescent draw, and whether it is allowed to be called a fault.
+ * The parked draw (TEM-5): parkedDraw, the one definition, on the board's park
+ * accumulator, signed, against the offset band time-weighted over the park.
  *
- * ⚠️ AN UNZEROED BOARD NEVER SHOWS A BAND. assessParasitic returns
- * 'uncalibrated' in that case and this renders the measurement without a
- * colour or a verdict, because the channel's worst-case offset is 200 mA -
- * the same figure that would otherwise be reported as "high". Colouring it
- * would be blaming the owner's car for our own calibration.
+ * ⚠️ A PILL ONLY FOR A REAL VERDICT. 'assessed' carries its band's colour;
+ * 'inconclusive' and 'excluded' say so with no colour, because the band (on an
+ * unzeroed channel, 0.4-0.8 A on 733a) is wider than the gap between a
+ * healthy car and a faulty one. A negative draw reads as charging, never as a
+ * drain. The figure always carries its band (± U).
  */
 function ParkedDrawCard({
-  raw, zeroed, ratedAh,
-}: { raw: DB.EstimatorStateRow | null; zeroed: number | null | undefined; ratedAh: number | null }) {
+  parked, raw, zeroed, cal,
+}: { parked: ParkedDraw; raw: DB.EstimatorStateRow | null; zeroed: number | null | undefined; cal: OffsetCal }) {
   const t = useTheme();
-  const v = assessParasitic({
-    parkRestAs: raw?.park_rest_as ?? null,
-    parkRestSeconds: raw?.park_rest_seconds ?? null,
-    parkAs: raw?.park_as ?? null,
-    parkSeconds: raw?.park_seconds ?? null,
-    // ⚠️ UNKNOWN IS TREATED AS UNZEROED. A board we have never read Config
-    // from must not be presented as calibrated; the safe direction is refusing
-    // to judge.
-    zeroed: zeroed === 1,
-    ratedAh,
-    // ⚠️ FROM THE ROW, OR THE CARD CAN NEVER BAND 'high' AND NEVER SAYS WHY.
-    // Not passed, this was undefined = rectified for every board: a 0.28 net
-    // integral read 'Elevated, upper bound', and the distinction the firmware
-    // announces in RawState byte 2 was thrown away. null (pre-0.28, or a row
-    // from before the column) stays null: rectified, never 'high' (W2-085).
-    parkRestIsNet: raw?.park_rest_net == null ? null : raw.park_rest_net === 1,
-  });
-
-  const colour = v.kind === 'assessed'
-    ? (v.band === 'high' ? t.bad : v.band === 'elevated' ? t.watch : t.good)
-    : t.textFaint;
-
+  const v = parkedCard(parked);
+  const colour = v.pill?.band === 'high' ? t.bad : v.pill?.band === 'elevated' ? t.watch : v.pill?.band === 'normal' ? t.good : t.textFaint;
+  // The amp-hours taken out carry the same offset band over the park's length (unknown temperature: the
+  // band's invalid-temperature figure), and the precision the channel supports (fmtChargeAh).
+  const bandA = parked.bandA ?? currentOffsetBandA(cal, null).a;
   return (
     <Card>
       <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-        <Heading>
-          {v.kind === 'assessed' || v.kind === 'uncalibrated' ? fmtMilliamps(v.drawAmps) : '—'}
-        </Heading>
-        {v.kind === 'assessed' ? (
-          <Pill
-            label={v.band === 'high' ? 'Too high' : v.band === 'elevated' ? 'Elevated' : 'Normal'}
-            color={colour}
-          />
-        ) : v.kind === 'uncalibrated' ? (
-          <Pill label="Not calibrated" color={t.watch} />
-        ) : null}
+        <Heading>{v.heading}</Heading>
+        {v.pill ? <Pill label={v.pill.label} color={colour} /> : null}
       </Row>
       <Caption style={{ marginTop: space.sm }}>{v.detail}</Caption>
       {raw?.park_seconds != null && raw.park_seconds > 0 && raw.park_as != null ? (
@@ -1347,7 +1479,11 @@ function ParkedDrawCard({
           <Divider />
           <Row style={{ justifyContent: 'space-between' }}>
             <Stat label="Parked" value={fmtParked(raw.park_seconds)} />
-            <Stat label="Taken out" value={(Math.abs(raw.park_as) / 3600).toFixed(2)} unit="Ah" />
+            <Stat
+              label="Taken out"
+              value={`${fmtChargeAh(Math.abs(raw.park_as) / 3600, zeroed)} ± ${fmtChargeAh(bandA * raw.park_seconds / 3600, zeroed)}`}
+              unit="Ah"
+            />
           </Row>
         </>
       ) : null}
@@ -1416,20 +1552,24 @@ function ConnectionBanner({
 }
 
 /**
- * ⚠️ THIS CARD STOPPED ACCUSING THE CAR (W1-079). It coloured a parked
- * current amber and said "N mA is drawing with everything off" on a board
- * whose current channel has never been zeroed - the same channel that
- * ParkedDrawCard, two cards down, correctly refused to judge because its
- * worst-case offset is 200 mA, more than the difference between a healthy
- * car and a faulty one. A drain concern now needs THREE things: a zeroed
- * channel, MIN_QUIESCENT_S of rest (modules stay awake for minutes after
- * key-off), and a reading above the concern line. Otherwise the reading is
- * shown with the one shared caveat and no warning colour.
+ * ⚠️ THIS CARD NEVER ACCUSES THE CAR (W1-079, TEM-5). It coloured a parked
+ * current amber and said "N mA is drawing with everything off"; then (W1-079)
+ * only on a zeroed board. An instant reading is not a parked-draw verdict on
+ * any board: the one verdict is the parked-draw card's (parkedDraw, over the
+ * board's park accumulator). So the current is "instant reading, N mA ± U (not
+ * a verdict)", with no colour, and the offset caveat for this board.
+ *
+ * ⚠️ THE TEMPERATURE COMES THROUGH THE B1.6 GATE (B3.4 hand-off). `tempC` is
+ * null unless the live gate says the board temperature is a measurement; the
+ * band and the alternator floor then take their unknown-temperature forms,
+ * never a stuck sensor's value.
  */
-function LiveCard({ telemetry, zeroed, restedSeconds }: {
+function LiveCard({ telemetry, zeroed, cal, tempC, ratedAh }: {
   telemetry: NonNullable<ReturnType<typeof useApp.getState>['telemetry']>;
   zeroed: number | null | undefined;
-  restedSeconds: number;
+  cal: OffsetCal;
+  tempC: number | null;
+  ratedAh: number | null;
 }) {
   const t = useTheme();
   const running = (telemetry.flags & TFlag.ENGINE_RUNNING) !== 0;
@@ -1438,26 +1578,18 @@ function LiveCard({ telemetry, zeroed, restedSeconds }: {
   const atRest = (telemetry.flags & TFlag.AT_REST) !== 0;
 
   // ⚠️ null IS NOT ZERO. The device sends no reading when nothing is answering
-  // the ADC, and every comparison below is a threshold - a 0 would raise a
-  // parasitic-drain warning and an alternator fault on a board that is simply
-  // not measuring.
+  // the ADC, and every comparison below is a threshold.
   const volts = telemetry.volts;
   const amps = telemetry.amps;
-  const mA = amps != null ? Math.abs(amps) * 1000 : null;
-  // ONE gate and ONE threshold table, parasitic.ts's (W2-085(b)):
-  // liveDrainConcern needs a zeroed channel, MIN_QUIESCENT_S of rest, AT_REST
-  // and a DISCHARGE above PARASITIC_CONCERN_A. The zeroed test is repeated
-  // here so the refusal is visible where the sentence is printed.
-  const drainConcern = zeroed === 1 && liveDrainConcern({ amps, atRest, restedSeconds, zeroed: true });
-  const caveat = atRest && amps != null ? currentCaveat(zeroed) : null;
+  const band = currentOffsetBandA(cal, tempC).a;
+  const instant = liveCurrentText(amps, band);
+  const caveat = atRest && amps != null
+    ? currentCaveat(cal.zeroed === true ? 1 : zeroed, { cal, tempC, ratedAh }) ?? zeroDriftCaveat(cal, tempC)
+    : null;
   // R4 (field data 2026-10-06): the same temperature compensation the
-  // alternator_low alert uses (domain/alerts.ts alternatorLowFloorV) - this
-  // card has no sustain window or current check (it is a live, instant
-  // readout, not a stored/notified alert), but showing the same amber
-  // "outside healthy band" caveat the moment a hot-afternoon charge voltage
-  // dips below an UNcompensated 13.6 V would be the same false alarm in a
-  // second place.
-  const lowFloor = alternatorLowFloorV(telemetry.tempC);
+  // alternator_low alert uses (domain/alerts.ts alternatorLowFloorV), on the
+  // gated temperature: a stuck high reading must not lower the floor.
+  const lowFloor = alternatorLowFloorV(tempC);
   const altBad = running && volts != null
     && (volts < lowFloor || volts > ALTERNATOR_OK.max);
 
@@ -1476,23 +1608,22 @@ function LiveCard({ telemetry, zeroed, restedSeconds }: {
           label="Current"
           value={amps == null ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
           unit={amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
-          color={drainConcern ? t.watch : amps != null && amps > 0 ? t.good : undefined}
           hint={amps == null ? 'no reading' : amps > 0 ? 'charging' : 'discharging'}
         />
-        <Stat label="Temperature" value={telemetry.tempC?.toFixed(1) ?? '—'} unit="°C" />
+        <Stat
+          label="Temperature"
+          value={tempC != null ? tempC.toFixed(1) : '—'}
+          unit="°C"
+          hint={tempC == null && telemetry.tempC != null ? 'not a measurement right now' : undefined}
+        />
       </Row>
+      {instant ? <Caption style={{ marginTop: space.sm }}>{instant}</Caption> : null}
       {altBad ? (
         <Caption style={{ marginTop: space.sm, color: t.watch }}>
           Charging voltage is outside the healthy {lowFloor.toFixed(2)}–{ALTERNATOR_OK.max} V band.
         </Caption>
       ) : null}
-      {drainConcern ? (
-        <Caption style={{ marginTop: space.sm, color: t.watch }}>
-          {mA!.toFixed(0)} mA is drawing with everything off — normal is under {Math.round(PARASITIC_NORMAL_A * 1000)} mA.
-        </Caption>
-      ) : caveat ? (
-        <Caption style={{ marginTop: space.sm }}>{caveat}</Caption>
-      ) : null}
+      {caveat ? <Caption style={{ marginTop: space.sm }}>{caveat}</Caption> : null}
     </Card>
   );
 }

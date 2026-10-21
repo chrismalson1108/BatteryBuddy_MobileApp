@@ -15,8 +15,32 @@ import { displayRange, displayText, tierText } from '../domain/qualifier';
 import { Body, Caption, Card, Divider, Row } from './components';
 import { radius, space, type as T, useTheme } from './theme';
 
+/**
+ * Is this row's figure withheld by its own qualifier (B4.1, the B3.2 hand-off)?
+ * Then the row shows '—' and the qualifier's reason, whatever `value` holds:
+ * a number its own qualifier refuses is never printed (the board's coulomb
+ * row used to print its count while its band was withheld). A refused CDR or
+ * projection formula keeps its "not accepted" display (value is null there).
+ */
+export function qualifiedWithheld(m: MethodResult): boolean {
+  const q = m.qualified;
+  return !!q && (q.tier === 'withheld' || q.value == null) && refusedFormula(m) == null;
+}
+
+/** The reason a qualified row is withheld, for the line under it. */
+export function withheldText(m: MethodResult): string | null {
+  return qualifiedWithheld(m) ? `Not shown: ${m.qualified!.reason || 'no qualified figure'}.` : null;
+}
+
+/** The tier word of a row's qualified figure, or null (no qualifier, or withheld). */
+function tierWordOf(m: MethodResult): string | null {
+  const q = m.qualified;
+  if (!q || qualifiedWithheld(m) || m.value == null) return null;
+  return `${q.tier[0].toUpperCase()}${q.tier.slice(1)}`;
+}
+
 function fmt(m: MethodResult): string {
-  if (m.value == null) return '—';
+  if (m.value == null || qualifiedWithheld(m)) return '—';
   if (m.unit === 'days') {
     return m.value >= 365 ? `${(m.value / 365).toFixed(1)} yr` : `${Math.round(m.value)} d`;
   }
@@ -91,12 +115,15 @@ export function MethodComparison({
           </Text>
         )}
       </Row>
-      <Caption style={{ marginTop: 2 }}>{primary.label}</Caption>
+      <Caption style={{ marginTop: 2 }}>{tierWordOf(primary) ? `${primary.label} · ${tierWordOf(primary)}` : primary.label}</Caption>
       {/* ⚠️ WHY IT IS BLANK, NOT JUST THAT IT IS. A dash with no explanation on
           a health screen reads as a broken app; the caveat says which input is
           missing, which is usually something the user can supply. */}
       {primary.value == null && !primary.cdr ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>{primary.caveat}</Caption>
+      ) : null}
+      {primary.value != null && withheldText(primary) ? (
+        <Caption style={{ marginTop: space.xs, color: t.watch }}>{withheldText(primary)}</Caption>
       ) : null}
       {primary.cdr ? <CdrWindows w={primary.cdr} at25={primary.id.endsWith('25c')} /> : null}
 
@@ -147,6 +174,9 @@ export function MethodComparison({
                   <Caption style={{ marginTop: 2, color: t.watch }}>
                     {refusedFormulaText(m)}
                   </Caption>
+                ) : null}
+                {withheldText(m) ? (
+                  <Caption style={{ marginTop: 2, color: t.watch }}>{withheldText(m)}</Caption>
                 ) : null}
                 {open ? (
                   <View style={{

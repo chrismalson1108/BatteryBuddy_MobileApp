@@ -1,0 +1,516 @@
+/**
+ * What the vehicle screen and the fleet card SAY about each qualified figure
+ * (plan B4.1: PRE-3/PRE-4 surfaces, OCV-1 card, OCV-6/SOC-6 re-anchor marks,
+ * SOH-3 Phase A, SOH-6 caption, SOH-8 card, SOH-11 card, TEM-5 cards).
+ *
+ * Pure sentences and selections, so every claim the two screens make can be
+ * tested without a renderer (the B4.3 diagnosticsView pattern). Nothing here
+ * computes a new number: each figure comes from the module that qualifies it
+ * (socCharge, sohEstimation, wearTrend, parasitic, ocvQuality), and each
+ * function only decides what may be shown of it and in which words.
+ *
+ * ⚠️ NO FIGURE WITHOUT ITS TIER, AND NO LABEL ON A SIDE OF A LINE ITS
+ * INTERVAL SPANS. A withheld figure is '—' with its reason; a range is part of
+ * the number; and the health label comes from the full interval (theme.ts).
+ */
+import { CFlag, RawFlag, TFlag, type CrankEvent } from '../device/contract';
+import { impliedCcaRange, SOH_VALIDATED_TEMP_C } from './bands';
+import { displayRange, displayText, lowerTier, tierText, TIER_ORDER, type Qualified, type Tier } from './qualifier';
+import { SOH_BOX } from './provenance';
+import { accuracyRawFields, rawStateMeaning } from './rawState';
+import type { BoardCountInput } from './socCharge';
+import type { QualifiedChargeFigure } from './socEstimation';
+import {
+  CCA_DERATE_PLAUSIBLE, type MeasurementRefusal, type SohBand, type SohResult, type SohSubset,
+} from './sohEstimation';
+import { WEAR_MIN_SPAN_DAYS, type WearTrend } from './wearTrend';
+import { eolMethods } from './methodsSoh';
+import type { ParkedDraw } from './parasitic';
+import { fmtMilliamps } from './parasitic';
+
+const finite = (x: number | null | undefined): x is number => x != null && Number.isFinite(x);
+
+/** The tier's own word, as every pill prints it. */
+export const TIER_WORD: Readonly<Record<Tier, string>> = {
+  confirmed: 'Confirmed', good: 'Good', estimated: 'Estimated', rough: 'Rough', withheld: 'Withheld',
+};
+
+/** "N min" under 90 minutes, else whole hours ROUNDED UP (an age bound is never shortened). */
+export function ageAtMostText(s: number): string {
+  return s < 90 * 60 ? `${Math.max(1, Math.ceil(s / 60))} min` : `${Math.ceil(s / 3600)} h`;
+}
+
+/* ------------------------------------------------------------------ *
+ * Charge (PRE-3 surface)
+ * ------------------------------------------------------------------ */
+
+/**
+ * The board count's anchor, named: "counted since a 12-hour rested reading at
+ * most 31 h ago". The age is RawState's upper bound at the read (atS) plus the
+ * time since that read, so it is an upper bound now too, and says "at most".
+ */
+export function boardAnchorText(b: Pick<BoardCountInput, 'anchorKind' | 'anchorAgeMaxS' | 'atS'>, nowS: number): string {
+  const kind = b.anchorKind === 'rested12h' ? 'a 12-hour rested reading'
+    : b.anchorKind === 'rested65orRestored' ? 'the monitor\'s 65-minute reading or an anchor restored after a restart'
+      : 'an anchor the monitor did not name';
+  if (!finite(b.anchorAgeMaxS) || !finite(b.atS)) return `counted since ${kind}; its age was not reported`;
+  const age = b.anchorAgeMaxS + Math.max(0, nowS - b.atS);
+  return `counted since ${kind} at most ${ageAtMostText(age)} ago`;
+}
+
+export interface GaugeView {
+  /** The text in the gauge: displayText (approximate sign by tier), or '—' when withheld. */
+  label: string;
+  /** 0..1 for the arc, null when withheld. */
+  value01: number | null;
+  /** The band [lo, hi] as 0..1 fractions, null when withheld. */
+  band: [number, number] | null;
+  /** "62–79%", null when withheld. */
+  range: string | null;
+  tier: Tier;
+  tierWord: string;
+  /** TIER_TEXT for the tier, with the reason filled in for a withheld one. */
+  tierSentence: string;
+  reason: string;
+  /** "To improve" texts, listed only when the figure is withheld (plan B4.1). */
+  unlocks: string[];
+}
+
+/** How many "to improve" texts a gauge lists: the qualifier orders them largest term first, then the caps. */
+export const GAUGE_UNLOCKS_MAX = 3;
+
+/** The first GAUGE_UNLOCKS_MAX distinct unlock texts (a term's remedy and a cap's can say the same thing). */
+export function topUnlocks(unlocks: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const u of unlocks) {
+    const k = u.trim().toLowerCase().replace(/[`.]/g, '');
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(u);
+    if (out.length >= GAUGE_UNLOCKS_MAX) break;
+  }
+  return out;
+}
+
+/** The gauge view of any percentage Qualified (charge_pct or health_pct). */
+export function gaugeView(q: Qualified | null | undefined): GaugeView {
+  if (!q || q.tier === 'withheld' || q.value == null) {
+    const reason = q?.reason || 'nothing measured yet';
+    return {
+      label: '—', value01: null, band: null, range: null, tier: 'withheld', tierWord: TIER_WORD.withheld,
+      tierSentence: tierText({ tier: 'withheld', reason }), reason, unlocks: topUnlocks(q?.unlocks ?? []),
+    };
+  }
+  const band: [number, number] | null = finite(q.lo) && finite(q.hi) ? [q.lo / 100, q.hi / 100] : null;
+  return {
+    label: displayText(q), value01: q.value / 100, band, range: displayRange(q), tier: q.tier,
+    tierWord: TIER_WORD[q.tier], tierSentence: tierText(q), reason: q.reason, unlocks: [],
+  };
+}
+
+/**
+ * The charge gauge's caption and detail. The board's count names its anchor
+ * kind and age; every other source keeps chargeFigure's own detail.
+ */
+export function chargeDetail(charge: Pick<QualifiedChargeFigure, 'source' | 'detail'>, board: BoardCountInput | null | undefined, nowS: number): string {
+  if (charge.source === 'board' && board) {
+    const a = boardAnchorText(board, nowS);
+    return `${a[0].toUpperCase()}${a.slice(1)}. ${charge.detail}`;
+  }
+  return charge.detail;
+}
+
+/* ------------------------------------------------------------------ *
+ * Health (PRE-4 surface, SOH-6, SOH-8)
+ * ------------------------------------------------------------------ */
+
+/** "cranks like 355–505 CCA": impliedCcaRange over the derate 0.35-0.50, rounded OUTWARD to 5 CCA. */
+export function ccaRangeText(r25Ohm: number | null | undefined): string | null {
+  if (!finite(r25Ohm)) return null;
+  const r = impliedCcaRange(r25Ohm);
+  if (!r) return null;
+  const lo = Math.floor(r.lo / 5) * 5;
+  const hi = Math.ceil(r.hi / 5) * 5;
+  return `cranks like ${lo}–${hi} CCA`;
+}
+
+/** The fleet card's short form: "355–505 CCA". */
+export function ccaRangeShort(r25Ohm: number | null | undefined): string | null {
+  const t = ccaRangeText(r25Ohm);
+  return t ? t.replace(/^cranks like /, '') : null;
+}
+
+/** The labelled set the headline median is over (null when there is no headline). */
+export function headlineSubset(soh: SohResult | null | undefined): SohSubset | null {
+  if (!soh) return null;
+  if (soh.headlineSet === 'rested') return soh.subsets.rested;
+  if (soh.headlineSet === 'all-grade') return soh.subsets.all;
+  return null;
+}
+
+const pts = (x: number) => (Math.abs(x) >= 10 ? `${Math.round(x)}` : `${Math.round(x * 10) / 10}`);
+
+/**
+ * One line per term of the health figure, in plain words and points, for the
+ * "Why N %" card: "CCA rule-of-thumb constant 0.35-0.50: −11/+13 points".
+ * Every term the qualifier combined is listed; none is dropped.
+ */
+export function healthTermLines(q: Qualified | null | undefined, headline: SohSubset | null): string[] {
+  if (!q) return [];
+  const noun = headline?.set === 'rested' ? 'overnight starts' : 'starts';
+  return q.terms.map((term) => {
+    const k = term.kind === 'sigma' ? 2 : 1;
+    const lo = Math.abs(term.lo) * k;
+    const hi = Math.abs(term.hi) * k;
+    const size = !Number.isFinite(lo) || !Number.isFinite(hi) ? 'unbounded'
+      : Math.abs(lo - hi) < 1e-9 ? `±${pts(lo)} points` : `−${pts(lo)}/+${pts(hi)} points`;
+    const label = term.id === 'soh-precision'
+      ? `spread of the newest ${headline?.n ?? ''} ${noun}`.replace(/\s+/g, ' ')
+      : term.id === 'derate' ? `CCA rule-of-thumb constant ${CCA_DERATE_PLAUSIBLE.lo.toFixed(2)}-${CCA_DERATE_PLAUSIBLE.hi.toFixed(2)}`
+        : term.id === 'temp-curve' ? 'temperature curve'
+          : term.id === 'catalog-rating' ? 'rating taken from the size group, not the label'
+            : term.label;
+    return `${label}: ${size}`;
+  });
+}
+
+/**
+ * SOH-6 / C11: what the temperature correction has been checked on, for the
+ * headline cranks' temperatures. The box is SOH_BOX (21-67 °C, one battery);
+ * a start outside it is said, never hidden.
+ */
+export function healthTempCaption(temps: readonly (number | null | undefined)[], deviceId: string | null | undefined): string | null {
+  const ts = temps.filter(finite);
+  if (!ts.length) return null;
+  const box = SOH_VALIDATED_TEMP_C;
+  const whose = deviceId != null && (SOH_BOX.devices ?? []).includes(deviceId)
+    ? 'this battery\'s starts' : 'the starts of the one battery it has been tested on (not this one)';
+  const cold = ts.filter((t) => t < box.lo).length;
+  const hot = ts.filter((t) => t > box.hi).length;
+  if (!cold && !hot) return `Temperature correction checked against ${whose} at ${box.lo}-${box.hi} °C`;
+  const parts: string[] = [];
+  if (cold) parts.push(`${cold} of these starts ${cold === 1 ? 'was' : 'were'} colder than ${box.lo} °C, outside the range the correction has been checked in; the range shown is widened for that`);
+  if (hot) parts.push(`${hot} of these starts ${hot === 1 ? 'was' : 'were'} hotter than ${box.hi} °C, outside the range the correction has been checked in, so the figure is capped at Rough`);
+  return parts.join('. ');
+}
+
+/** After this long without a new headline start, the card says why (plan B4.1). */
+export const HEALTH_STALE_AFTER_S = 14 * 86400;
+
+/** A refusal reason in a few words, for "mostly <reason>". */
+export const REFUSAL_SHORT: Readonly<Record<MeasurementRefusal['reason'], string>> = {
+  'chemistry-unknown': 'battery chemistry unknown',
+  'dq-temperature': 'temperature not a measurement',
+  'temp-frozen': 'temperature sensor stuck',
+  'no-start': 'the engine did not start',
+  'rest-uncertain': 'rest before the start uncertain',
+  'current-clipped': 'current past the sensor\'s range',
+  'dq-rail': 'current sensor at its rail',
+  'dq-setup': 'measurement setup changed',
+  'dq-boot': 'just after a fault restart',
+  'rest-too-low': 'battery too flat to read',
+  'no-temperature': 'no temperature recorded',
+  'too-cold': 'too cold to grade',
+  'temp-implausible': 'implausible temperature',
+  'below-soc-gate': 'battery under 70 % charge',
+};
+
+function dateText(epochS: number): string {
+  return new Date(epochS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+/** "As of <date>" for the headline's newest start, or null without one. */
+export function healthAsOfText(asOfS: number | null | undefined): string | null {
+  return finite(asOfS) ? `As of the start on ${dateText(asOfS)}` : null;
+}
+
+/**
+ * When the headline's newest start is more than HEALTH_STALE_AFTER_S old:
+ * "No measurement-grade start since <date>: <count> refused, mostly <top
+ * reason>". `newer` is every crank after the headline's newest, with its
+ * refusal (null = admitted). A newer ADMITTED start that is not in the
+ * headline (a restart after a drive, another capture segment) is said as
+ * such, so the sentence never claims there was none.
+ */
+export function staleHealthLine(
+  asOfS: number | null | undefined, newer: readonly { refusal: MeasurementRefusal | null }[], nowS: number,
+): string | null {
+  if (!finite(asOfS) || nowS - asOfS <= HEALTH_STALE_AFTER_S) return null;
+  const refused = newer.filter((c) => c.refusal != null).map((c) => c.refusal!.reason);
+  const admitted = newer.length - refused.length;
+  const counts = new Map<MeasurementRefusal['reason'], number>();
+  for (const r of refused) counts.set(r, (counts.get(r) ?? 0) + 1);
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const refusedText = refused.length ? `${refused.length} refused, mostly ${REFUSAL_SHORT[top!]}` : '';
+  if (admitted === 0) {
+    return refused.length
+      ? `No measurement-grade start since ${dateText(asOfS)}: ${refusedText}.`
+      : `No measurement-grade start since ${dateText(asOfS)}.`;
+  }
+  return `No start after 8 h of rest since ${dateText(asOfS)}: ${admitted} newer measurement-grade start${admitted === 1 ? ' was' : 's were'} not used (a restart after a drive, or a different firmware capture)${refusedText ? `; ${refusedText}` : ''}.`;
+}
+
+/* ------------------------------------------------------------------ *
+ * Projected life (SOH-11)
+ * ------------------------------------------------------------------ */
+
+export interface WearCard { heading: string; caption: string; tier: Tier | null }
+
+/**
+ * The projected-life card from the wear trend (wearTrend.ts). The months go
+ * through eolMethods' own qualifier (eol_months: always a range, withheld when
+ * open or wider than its ratio bar), so the card and the methods row cannot
+ * disagree. A lower edge at or under 0, or the trend's own "at the condemn
+ * resistance now" on a threshold/replace band, says so instead of a date.
+ */
+export function wearCard(w: WearTrend | null | undefined, band: SohBand | null | undefined): WearCard | null {
+  if (!w) return null;
+  const atLine = (w.monthsLo != null && w.monthsLo <= 0)
+    || (w.atThresholdNow && (band === 'threshold' || band === 'replace'));
+  if (w.status === 'published' && atLine) {
+    return {
+      heading: 'May already be at the replacement threshold - no date can be given yet',
+      caption: 'The measured wear trend puts this battery at or near the resistance at which a starter battery is normally condemned.',
+      tier: null,
+    };
+  }
+  if (w.status === 'published') {
+    const q = eolMethods({ wear: w })[0].qualified;
+    if (q && q.tier !== 'withheld' && w.monthsLo != null && w.monthsHi != null && w.monthsMid != null) {
+      const a = Math.floor(w.monthsLo);
+      const b = Math.max(Math.ceil(w.monthsHi), a + 1);
+      return {
+        heading: `Between ${a} and ${b} months (central ${Math.round(w.monthsMid)})`,
+        caption: 'A projection of the measured trend, not a failure date: the slope of this battery\'s overnight-start resistance, extrapolated to where health reads at the replace line.',
+        tier: q.tier,
+      };
+    }
+    return { heading: 'No service-life projection yet', caption: `The trend's range is too wide to give months: ${q?.reason || 'withheld'}.`, tier: 'withheld' };
+  }
+  const left = Math.max(0, Math.ceil(WEAR_MIN_SPAN_DAYS - (finite(w.spanDays) ? w.spanDays : 0)));
+  return {
+    heading: 'No service-life projection yet',
+    caption: `${w.reason}${left > 0 ? ` ${left} more day${left === 1 ? '' : 's'} before ${WEAR_MIN_SPAN_DAYS} days of data.` : ''}`,
+    tier: null,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * SOH-3 Phase A: the board's internal-resistance jump check
+ * ------------------------------------------------------------------ */
+
+export type RinJumpState = 'rise' | 'none-reported' | 'not-evaluated';
+
+/**
+ * What the rin_jump card says. 'rise': the board latched RIN_JUMP. "No sharp
+ * rise reported" ONLY when the live frame carries TFlag.SOH_VALID (the board's
+ * own health gate has admitted a start since it restarted); otherwise "Not
+ * evaluated", naming the SAMPLES_LOST run when every start since one carries
+ * it. Older firmware (before 0.31.0) and a vehicle with no crank: no card.
+ */
+export function rinJumpCard(a: {
+  firmware: string | null | undefined;
+  rawFlags: number | null | undefined;
+  /** The live telemetry flags when this vehicle's board is connected, else null (not known here). */
+  liveFlags: number | null;
+  /** Newest first. */
+  cranks: readonly Pick<CrankEvent, 'seq' | 'flags'>[];
+}): { state: RinJumpState; text: string } | null {
+  if (!a.cranks.length) return null;
+  if (a.rawFlags != null && a.rawFlags !== 0 && (a.rawFlags & RawFlag.RIN_JUMP) !== 0) {
+    return { state: 'rise', text: '' };
+  }
+  if (!rawStateMeaning(a.firmware).rinJump) return null;
+  if (a.liveFlags != null && (a.liveFlags & TFlag.SOH_VALID) !== 0) {
+    return { state: 'none-reported', text: 'No sharp rise reported: the board\'s own health gate admitted a start since it restarted, and the start did not read more than 20% above this battery\'s baseline.' };
+  }
+  if (a.liveFlags == null) {
+    return { state: 'not-evaluated', text: 'Not evaluated on this screen: whether the board\'s own health gate has admitted a start since it restarted is read only while it is connected.' };
+  }
+  let run = 0;
+  while (run < a.cranks.length && (a.cranks[run].flags & CFlag.SAMPLES_LOST) !== 0) run++;
+  const lost = run > 0 ? ` (every start since #${a.cranks[run - 1].seq} carries SAMPLES_LOST)` : '';
+  return { state: 'not-evaluated', text: `Not evaluated: the board's own health gate has not admitted a start since it restarted${lost}.` };
+}
+
+/* ------------------------------------------------------------------ *
+ * OCV-6 / SOC-6: when the board's count was re-anchored
+ * ------------------------------------------------------------------ */
+
+/** Phone clock against board clock when the anchor byte's window is checked (CLOCK_SHIFTED was +261 s on 733a). */
+export const REANCHOR_CLOCK_SLACK_S = 600;
+
+export interface ReanchorRead {
+  read_at: number;
+  last_ocv_epoch: number | null;
+  anchor_byte?: number | null;
+  flags?: number | null;
+  firmware?: string | null;
+}
+
+/**
+ * The epochs at which the board's count was re-anchored, for the history
+ * chart's drift band (history.socHistory reanchorsS): the band grows from the
+ * last re-anchor, so a re-anchor claimed that did not happen NARROWS it.
+ *  - A published reading whose read carried OCV_UNANCHORED is never one.
+ *  - A reading read only by firmware without the anchor byte (before 0.34.0)
+ *    is one, as today: that firmware re-anchors on every published reading
+ *    (main.cpp setSoc on an OCV-method change).
+ *  - A reading read by 0.34.0+ firmware is one only when the decoded anchor
+ *    byte says the count is anchored on it: OCV_UNANCHORED reported clear, or
+ *    (the bit unknown) the anchor's age bound reaches back to this reading and
+ *    no other published reading, so the anchor can only be this one. An
+ *    anchor whose time cannot be placed is left out: the band then grows
+ *    from the earlier re-anchor, which is wider, never narrower.
+ */
+export function reanchorEpochs(readings: readonly { epoch_s: number }[], reads: readonly ReanchorRead[]): number[] {
+  const epochs = [...new Set(readings.map((r) => r.epoch_s).filter((e) => finite(e) && e > 0))].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const e of epochs) {
+    const rs = reads.filter((r) => r.last_ocv_epoch === e);
+    if (rs.some((r) => finite(r.flags) && (r.flags & RawFlag.OCV_UNANCHORED) !== 0)) continue;
+    const byteReads = rs.filter((r) => finite(r.anchor_byte) && rawStateMeaning(r.firmware).anchorByte);
+    if (!byteReads.length) { out.push(e); continue; }
+    const confirmed = byteReads.some((r) => {
+      const f = accuracyRawFields(r.anchor_byte as number, finite(r.flags) ? r.flags : 0, r.firmware);
+      if (!f.anchored) return false;
+      if (finite(r.flags) && f.ocvUnanchored === false) return true;
+      if (!finite(f.anchorAgeMaxS)) return false;
+      const from = r.read_at - f.anchorAgeMaxS - REANCHOR_CLOCK_SLACK_S;
+      if (!(e >= from && e <= r.read_at + REANCHOR_CLOCK_SLACK_S)) return false;
+      return !epochs.some((x) => x !== e && x >= from && x < e);
+    });
+    if (confirmed) out.push(e);
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------ *
+ * OCV-1: the resting-voltage card
+ * ------------------------------------------------------------------ */
+
+/** Below this since the engine stopped a reading is still settling (the end of the CDR's third window). */
+const SETTLING_S = 65 * 60;
+const FOUR_H_S = 4 * 3600;
+const TWELVE_H_S = 12 * 3600;
+
+export type RestPhase = 'settling' | 'early' | 'mid' | 'settled' | 'unknown';
+
+export interface RestCardView {
+  phase: RestPhase;
+  /** What the headline is, for the line under the numbers. */
+  headline: string;
+  /** "12.70 V, 4.2 h after engine stop (Estimated)". */
+  voltsLine: string;
+  /** The percentage view: '—' with the reason when withheld or not allowed in this phase. */
+  pct: { text: string; range: string | null; tier: Tier; reason: string };
+}
+
+const hoursText = (s: number) => `${(s / 3600).toFixed(1)} h`;
+
+/**
+ * What the resting-voltage card shows for one reading, by the time since the
+ * engine stopped at that reading (plan B4.1 table, OCV-1):
+ *  - 0-65 min: "Terminal now (10-min average) - settling", no percentage;
+ *  - 65 min-4 h: the board's 65-minute reading if accepted, else the 10-minute
+ *    average; Rough at best; a percentage only if not withheld;
+ *  - 4-12 h: the newest direct reading, its volts tier and "N h after engine
+ *    stop"; the percentage withheld while over the Rough bar;
+ *  - 12 h or more: the volts, and the percentage only through
+ *    socFromVoltsBand (socQ).
+ * The 6-hour projection never headlines (it is not an input here).
+ */
+export function restCard(a: {
+  kind: 'direct' | 'prediction' | 'settling';
+  volts: number;
+  /** Seconds since the engine stopped at the reading (the rest clock), or null. */
+  clockS: number | null;
+  /** The rest is still being recorded (the reading is "now"). */
+  ongoing: boolean;
+  /** The engine stop was seen in the log (false: times count from the first logged row). */
+  stopObserved: boolean;
+  /**
+   * Where the clock was counted from: the log's rows ('log', the stop or - when not seen - the first logged
+   * row) or the board's own rest count ('board', a lower bound). Default 'log'.
+   */
+  clockFrom?: 'log' | 'board';
+  voltsQ: Qualified | null | undefined;
+  socQ: Qualified | null | undefined;
+}): RestCardView {
+  const c = a.clockS;
+  const phase: RestPhase = c == null
+    ? (a.kind === 'settling' ? 'settling' : a.kind === 'prediction' ? 'early' : 'unknown')
+    : c < SETTLING_S ? 'settling' : c < FOUR_H_S ? 'early' : c < TWELVE_H_S ? 'mid' : 'settled';
+  const since = c == null ? 'time since the engine stopped not known'
+    : `${hoursText(c)} after ${a.clockFrom === 'board' ? 'the board\'s own rest count began (at least)' : a.stopObserved ? 'engine stop' : 'the log on this phone began'}`;
+  const vTier = a.voltsQ && a.voltsQ.tier !== 'withheld' ? ` (${TIER_WORD[a.voltsQ.tier]})` : '';
+  const voltsLine = `${a.volts.toFixed(2)} V, ${since}${vTier}`;
+  const none = (reason: string): RestCardView['pct'] => ({ text: '—', range: null, tier: 'withheld', reason });
+  if (phase === 'settling') {
+    return {
+      phase,
+      headline: a.ongoing ? 'Terminal now (10-min average) - settling' : 'Terminal (10-min average) - settling',
+      voltsLine,
+      pct: none('still settling: a battery reads high for hours after a drive'),
+    };
+  }
+  const s = a.socQ;
+  let pct: RestCardView['pct'] | null = !s || s.tier === 'withheld' || s.value == null ? none(s?.reason || 'not computed') : null;
+  if (!pct && s) {
+    // 65 min-4 h: Rough at best, whatever the band says (only ever lowered).
+    const q: Qualified = phase === 'early' && TIER_ORDER.indexOf(s.tier) < TIER_ORDER.indexOf('rough')
+      ? { ...s, tier: lowerTier(s.tier, 'rough'), reason: s.reason || 'under 4 h after the engine stopped' } : s;
+    pct = { text: displayText(q), range: displayRange(q), tier: q.tier, reason: q.reason };
+  }
+  const headline = phase === 'early'
+    ? (a.kind === 'prediction' ? 'The board\'s 65-minute reading (Rough at best)' : 'The 10-minute average (Rough at best)')
+    : phase === 'mid' ? 'The newest reading off the rested battery'
+      : phase === 'settled' ? 'Rested 12 h or more' : 'A reading off the battery';
+  return { phase, headline, voltsLine, pct: pct! };
+}
+
+/* ------------------------------------------------------------------ *
+ * TEM-5: the parked-draw and live cards
+ * ------------------------------------------------------------------ */
+
+export interface ParkedCardView {
+  heading: string;
+  /** null: no pill (no colour) - every verdict short of 'assessed'. */
+  pill: { label: string; band: 'high' | 'elevated' | 'normal' | 'inconclusive' | 'excluded' } | null;
+  detail: string;
+}
+
+/** The parked-draw card from parkedDraw: the figure with its band, and a pill only for a real verdict. */
+export function parkedCard(d: ParkedDraw): ParkedCardView {
+  const heading = d.drawA != null && d.bandA != null ? `${fmtMilliamps(d.drawA)} ± ${fmtMilliamps(d.bandA)}` : '—';
+  const pill: ParkedCardView['pill'] = d.kind === 'assessed' && d.band
+    ? { label: d.band === 'high' ? 'Too high' : d.band === 'elevated' ? 'Elevated' : 'Normal', band: d.band }
+    : d.kind === 'inconclusive' ? { label: 'Inconclusive', band: 'inconclusive' }
+      : d.kind === 'excluded' ? { label: 'Not judged', band: 'excluded' } : null;
+  return { heading, pill, detail: d.detail };
+}
+
+/**
+ * The live card's current line: "instant reading, 97 mA (not a verdict)",
+ * with the offset band at the gated board temperature. Never a colour, never
+ * "drawing with everything off": an instant reading is not a parked-draw
+ * verdict (parkedDraw is the one definition, TEM-5).
+ */
+export function liveCurrentText(amps: number | null, bandA: number | null): string | null {
+  if (amps == null || !Number.isFinite(amps)) return null;
+  const band = bandA != null && Number.isFinite(bandA) ? ` ± ${fmtMilliamps(bandA)}` : '';
+  const dir = amps > 0 ? 'into the battery' : 'out of the battery';
+  return `instant reading, ${fmtMilliamps(Math.abs(amps))}${band} ${dir} (not a verdict)`;
+}
+
+/* ------------------------------------------------------------------ *
+ * The OCV methods hint (B3.1 hand-off)
+ * ------------------------------------------------------------------ */
+
+/** Where the OCV methods' 12 hours are counted from: the engine stop when seen, else the log's first row (the rest screen's wording). */
+export function ocvHorizonText(stopObserved: boolean): string {
+  return stopObserved
+    ? 'the engine stopped'
+    : 'the log on this phone began (the engine stop was not seen, so every time here is counted from the first logged reading)';
+}

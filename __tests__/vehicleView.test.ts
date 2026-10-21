@@ -1,0 +1,418 @@
+/**
+ * B4.1 UI-VEHICLE: what the vehicle screen and the fleet card say about each qualified figure
+ * (src/domain/vehicleView.ts) and the health colour and label from the full interval (src/ui/theme.ts).
+ *
+ * Labels:
+ *  - unit cases: SYNTHETIC inputs, exact expectations;
+ *  - universality: SYNTHETIC, MODEL-CONDITIONAL - B2.3's makeBattery truths through computeSoh. The in-box
+ *    stratum draws the derate from the same 0.35-0.50 box the derate term is built from, so its coverage
+ *    holds by construction and is NOT evidence (C13); it only shows the construction holds across CCA,
+ *    Ah and chemistry. The out-of-box stratum shows what happens outside it.
+ */
+import { CFlag, Chemistry, RawFlag, TFlag, type CrankEvent } from '../src/device/contract';
+import { qualify, type Cap, type Qualified, type Term } from '../src/domain/qualifier';
+import {
+  cdrTempFactor, computeSoh, type GradedCrank, type SohResult,
+} from '../src/domain/sohEstimation';
+import { ocvFromSoc } from '../src/domain/chemistry';
+import type { WearTrend } from '../src/domain/wearTrend';
+import { encodeAnchorByte } from '../src/domain/rawState';
+import type { ParkedDraw } from '../src/domain/parasitic';
+import {
+  GAUGE_UNLOCKS_MAX, HEALTH_STALE_AFTER_S, ageAtMostText, boardAnchorText, ccaRangeShort, ccaRangeText, chargeDetail,
+  gaugeView, headlineSubset, healthTempCaption, healthTermLines, liveCurrentText, ocvHorizonText, parkedCard,
+  reanchorEpochs, restCard, rinJumpCard, staleHealthLine, topUnlocks, wearCard,
+} from '../src/domain/vehicleView';
+import { healthColor, healthLabel, lightTheme as t } from '../src/ui/theme';
+import { makeBattery } from '../test-support/synth/battery';
+
+const T0 = 1_790_000_000;
+const D733 = '441d644f733a';
+
+/** A health_pct Qualified with exactly [lo, hi] (fractions), value at the middle. */
+function hq(lo: number, hi: number, tier: 'estimated' | 'rough' | 'withheld' = 'estimated'): Qualified {
+  const v = (lo + hi) / 2;
+  return { quantity: 'health_pct', value: tier === 'withheld' ? null : v * 100, lo: lo * 100, hi: hi * 100, tier, caps: [], terms: [], reason: '', unlocks: [] };
+}
+
+describe('theme: the health label and colour come from the full interval (SOH-8, TEM-6(2), D12)', () => {
+  it('the plan\'s boundary cases', () => {
+    expect(healthLabel(hq(0.54, 0.77))).toBe('At replace line');
+    expect(healthLabel(hq(0.61, 0.86))).toBe('Watch or replace - undetermined');
+    expect(healthLabel(hq(0.81, 0.95))).toBe('Good');
+  });
+
+  it('every case of the rule, exactly at the lines', () => {
+    expect(healthLabel(hq(0.80, 0.90))).toBe('Good');                       // lo >= watch
+    expect(healthLabel(hq(0.70, 0.80))).toBe('At watch line');              // hi touches the watch line
+    expect(healthLabel(hq(0.65, 0.79))).toBe('Watch');                      // lo exactly at replace
+    expect(healthLabel(hq(0.60, 0.65))).toBe('At replace line');            // hi exactly at replace
+    expect(healthLabel(hq(0.50, 0.649))).toBe('Replace');
+    expect(healthLabel(hq(0.60, 0.80))).toBe('Watch or replace - undetermined');
+    expect(healthLabel(hq(0.6, 0.9, 'withheld'))).toBe('Unknown');
+    expect(healthLabel(null)).toBe('Unknown');
+    expect(healthLabel({ tier: 'rough', value: 70, lo: null, hi: null })).toBe('Unknown');
+  });
+
+  it('colour: bad whenever the interval reaches under the replace line, watch under the watch line', () => {
+    expect(healthColor(t, hq(0.64, 0.95))).toBe(t.bad);
+    expect(healthColor(t, hq(0.65, 0.95))).toBe(t.watch);
+    expect(healthColor(t, hq(0.79, 0.95))).toBe(t.watch);
+    expect(healthColor(t, hq(0.80, 0.95))).toBe(t.good);
+    expect(healthColor(t, null)).toBe(t.unknown);
+    expect(healthColor(t, hq(0.5, 0.6, 'withheld'))).toBe(t.unknown);
+  });
+
+  it('property: no label claims a side of a line its interval spans (10,000 random intervals)', () => {
+    let seed = 7;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    for (let i = 0; i < 10_000; i++) {
+      const a = rnd() * 1.1, b = rnd() * 1.1;
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      const label = healthLabel(hq(lo, hi));
+      if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(0.8);
+      if (label === 'Replace') expect(hi).toBeLessThan(0.65);
+      if (label === 'Watch') { expect(lo).toBeGreaterThanOrEqual(0.65); expect(hi).toBeLessThan(0.8); }
+      if (lo < 0.65 && hi >= 0.65) expect(['At replace line', 'Watch or replace - undetermined']).toContain(label);
+      if (lo < 0.8 && hi >= 0.8 && lo >= 0.65) expect(label).toBe('At watch line');
+    }
+  });
+});
+
+describe('gaugeView: the number is its text, band, range and tier; withheld is "—" with the reason', () => {
+  it('a figure', () => {
+    const q = qualify('charge_pct', 72, [{ id: 'derate', label: 'x', kind: 'bound', lo: 10, hi: 6, resolved: true }]);
+    const v = gaugeView(q);
+    expect(v.label).toBe(q.tier === 'rough' ? '≈70%' : '≈72%');
+    expect(v.band).toEqual([0.62, 0.78]);
+    expect(v.range).toBe(q.tier === 'rough' ? '60–80%' : '62–78%');
+    expect(v.unlocks).toEqual([]);
+  });
+
+  it('withheld: "—", the reason in the tier sentence, and at most three distinct unlocks', () => {
+    const q: Qualified = {
+      quantity: 'charge_pct', value: null, lo: null, hi: null, tier: 'withheld', caps: ['uncalibrated-volts'], terms: [],
+      reason: 'the range is wider than the Rough bar',
+      unlocks: ['Zero the current channel.', 'Check the voltage against a meter (`cal volts`, procedure P4).', 'Check the voltage against a meter (cal volts, procedure P4)', 'Wait.', 'Another.'],
+    };
+    const v = gaugeView(q);
+    expect(v.label).toBe('—');
+    expect(v.value01).toBeNull();
+    expect(v.band).toBeNull();
+    expect(v.tierSentence).toBe('No number: the range is wider than the Rough bar.');
+    expect(v.unlocks).toEqual(['Zero the current channel.', 'Check the voltage against a meter (`cal volts`, procedure P4).', 'Wait.']);
+    expect(topUnlocks(['a', 'b', 'c', 'd']).length).toBe(GAUGE_UNLOCKS_MAX);
+  });
+
+  it('property: "Confirmed" is never shown with a cap or an unresolved term (2,000 random figures)', () => {
+    let seed = 3;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const caps: Cap[] = ['uncalibrated-volts', 'rated-basis', 'rest-under-24h', 'single-observation'];
+    for (let i = 0; i < 2000; i++) {
+      const terms: Term[] = [{ id: 'derate', label: 'x', kind: 'bound', lo: rnd() * 4, hi: rnd() * 4, resolved: rnd() > 0.2 }];
+      const cs = caps.filter(() => rnd() > 0.7);
+      const v = gaugeView(qualify('health_pct', 50 + rnd() * 40, terms, cs));
+      if (v.tierWord === 'Confirmed') { expect(cs).toEqual([]); expect(terms.every((x) => x.resolved)).toBe(true); }
+    }
+  });
+});
+
+describe('charge: the board count names its anchor kind and age (PRE-3)', () => {
+  it('"counted since a 12-hour rested reading at most 31 h ago" - the age bound plus the time since the read, rounded up', () => {
+    const nowS = T0 + 600;
+    expect(boardAnchorText({ anchorKind: 'rested12h', anchorAgeMaxS: 30 * 3600, atS: T0 }, nowS)).toBe('counted since a 12-hour rested reading at most 31 h ago');
+    expect(boardAnchorText({ anchorKind: 'rested65orRestored', anchorAgeMaxS: 3600, atS: T0 }, T0)).toBe('counted since the monitor\'s 65-minute reading or an anchor restored after a restart at most 60 min ago');
+    expect(boardAnchorText({ anchorKind: 'rested12h', anchorAgeMaxS: null, atS: T0 }, nowS)).toBe('counted since a 12-hour rested reading; its age was not reported');
+    expect(ageAtMostText(5401)).toBe('2 h');
+  });
+
+  it('only the board\'s count is prefixed; every other source keeps chargeFigure\'s detail', () => {
+    const board = { anchorKind: 'rested12h' as const, anchorAgeMaxS: 3 * 3600, atS: T0 } as any;
+    expect(chargeDetail({ source: 'board', detail: 'X.' }, board, T0)).toBe('Counted since a 12-hour rested reading at most 3 h ago. X.');
+    expect(chargeDetail({ source: 'phone', detail: 'X.' }, board, T0)).toBe('X.');
+    expect(chargeDetail({ detail: 'X.' }, null, T0)).toBe('X.');
+  });
+});
+
+describe('health: the CCA range, the terms, the temperature caption, the stale line (PRE-4, SOH-6)', () => {
+  it('CCA range: 5.4 x d / R25 over d in 0.35-0.50, rounded outward to 5', () => {
+    // 5.4 x 0.35 / 0.00535 = 353.3 -> 350; 5.4 x 0.50 / 0.00535 = 504.7 -> 505.
+    expect(ccaRangeText(0.00535)).toBe('cranks like 350–505 CCA');
+    expect(ccaRangeShort(0.00535)).toBe('350–505 CCA');
+    expect(ccaRangeText(null)).toBeNull();
+    expect(ccaRangeText(0)).toBeNull();
+  });
+
+  it('the term lines name every term of the figure, in points', () => {
+    const q: Qualified = {
+      quantity: 'health_pct', value: 64, lo: 53, hi: 77, tier: 'estimated', caps: ['rated-basis'], reason: '', unlocks: [],
+      terms: [
+        { id: 'soh-precision', label: 'Rank interval', kind: 'bound', lo: 1.06, hi: 2.08, resolved: true },
+        { id: 'derate', label: 'derate', kind: 'bound', lo: 10.7, hi: 12.2, resolved: true },
+        { id: 'temp-curve', label: 'curve', kind: 'bound', lo: 1.54, hi: 1.54, resolved: true },
+        { id: 'restart-r-bias', label: 'Starts within 8 h of a drive read high', kind: 'bound', lo: 2.8, hi: 0, resolved: false },
+      ],
+    };
+    expect(healthTermLines(q, { set: 'rested', n: 10 } as any)).toEqual([
+      'spread of the newest 10 overnight starts: −1.1/+2.1 points',
+      'CCA rule-of-thumb constant 0.35-0.50: −11/+12 points',
+      'temperature curve: ±1.5 points',
+      'Starts within 8 h of a drive read high: −2.8/+0 points',
+    ]);
+    expect(healthTermLines(null, null)).toEqual([]);
+  });
+
+  it('temperature caption: the checked range (SOH_BOX 21-67 °C), and every start outside it said', () => {
+    expect(healthTempCaption([21, 30, 67], D733)).toBe('Temperature correction checked against this battery\'s starts at 21-67 °C');
+    expect(healthTempCaption([18, 30, 12], D733)).toBe('2 of these starts were colder than 21 °C, outside the range the correction has been checked in; the range shown is widened for that');
+    expect(healthTempCaption([70, 30], D733)).toMatch(/^1 of these starts was hotter than 67 °C, .* capped at Rough$/);
+    expect(healthTempCaption([30], 'deadbeef0000')).toMatch(/the one battery it has been tested on \(not this one\)/);
+    expect(healthTempCaption([], D733)).toBeNull();
+  });
+
+  it('stale line: only past 14 days; the count refused and the top reason; a newer admitted start is not hidden', () => {
+    const asOf = T0;
+    const now = T0 + HEALTH_STALE_AFTER_S + 1;
+    expect(staleHealthLine(asOf, [], T0 + HEALTH_STALE_AFTER_S)).toBeNull();
+    const line = staleHealthLine(asOf, [
+      { refusal: { reason: 'temp-frozen' } }, { refusal: { reason: 'temp-frozen' } }, { refusal: { reason: 'no-start' } },
+    ], now);
+    expect(line).toMatch(/^No measurement-grade start since .+: 3 refused, mostly temperature sensor stuck\.$/);
+    expect(staleHealthLine(asOf, [], now)).toMatch(/^No measurement-grade start since .+\.$/);
+    const mixed = staleHealthLine(asOf, [{ refusal: null }, { refusal: { reason: 'below-soc-gate', socPct: 61 } }], now);
+    expect(mixed).toMatch(/^No start after 8 h of rest since .+: 1 newer measurement-grade start was not used .*; 1 refused, mostly battery under 70 % charge\.$/);
+    expect(staleHealthLine(null, [], now)).toBeNull();
+  });
+
+  it('headlineSubset: the rested set, the all-grade set for a C2 figure, none otherwise', () => {
+    const subsets = { rested: { set: 'rested' }, all: { set: 'all' }, restarts: { set: 'restarts' } } as any;
+    expect(headlineSubset({ headlineSet: 'rested', subsets } as any)?.set).toBe('rested');
+    expect(headlineSubset({ headlineSet: 'all-grade', subsets } as any)?.set).toBe('all');
+    expect(headlineSubset({ headlineSet: null, subsets } as any)).toBeNull();
+  });
+});
+
+describe('projected life: a range of a measured trend, or why there is none (SOH-11)', () => {
+  const base: WearTrend = {
+    status: 'published', reason: 'published', slopePctPerYr: 20, sePctPerYr: 5, t: 4, nDays: 30, spanDays: 120,
+    usedCovariate: false, monthsLo: 14.2, monthsMid: 22.6, monthsHi: 41.3, atThresholdNow: false, rNowOhm: 0.006, segment: 'B', fromS: T0,
+  };
+  it('accepted: "Between A and B months (central C)", a projection, not a failure date', () => {
+    const c = wearCard(base, 'watch')!;
+    expect(c.heading).toBe('Between 14 and 42 months (central 23)');
+    expect(c.caption).toMatch(/^A projection of the measured trend, not a failure date/);
+    expect(c.tier).not.toBe('withheld');
+  });
+  it('lo at or under 0: no date', () => {
+    expect(wearCard({ ...base, monthsLo: -1 }, 'threshold')!.heading).toBe('May already be at the replacement threshold - no date can be given yet');
+    expect(wearCard({ ...base, atThresholdNow: true }, 'replace')!.heading).toBe('May already be at the replacement threshold - no date can be given yet');
+    // atThresholdNow is shown only on a threshold/replace band (B3.3).
+    expect(wearCard({ ...base, atThresholdNow: true }, 'good')!.heading).toBe('Between 14 and 42 months (central 23)');
+  });
+  it('an open range is withheld by the eol qualifier, never printed', () => {
+    const c = wearCard({ ...base, monthsHi: Infinity }, 'watch')!;
+    expect(c.heading).toBe('No service-life projection yet');
+    expect(c.tier).toBe('withheld');
+  });
+  it('refused: the reason and the days left to 90 days of data', () => {
+    const c = wearCard({ ...base, status: 'span', reason: 'Only 16 days of overnight starts; a trend needs 90.', spanDays: 16.2, monthsLo: null, monthsMid: null, monthsHi: null }, 'threshold')!;
+    expect(c.caption).toBe('Only 16 days of overnight starts; a trend needs 90. 74 more days before 90 days of data.');
+    expect(wearCard(null, null)).toBeNull();
+  });
+});
+
+describe('SOH-3 Phase A: "No sharp rise" only when the board\'s own gate ran', () => {
+  const cranks = (n: number, lostFrom: number): Pick<CrankEvent, 'seq' | 'flags'>[] =>
+    Array.from({ length: n }, (_, i) => ({ seq: n - i, flags: n - i >= lostFrom ? CFlag.SAMPLES_LOST : 0 }));
+  it('the latched bit is a rise on any firmware', () => {
+    expect(rinJumpCard({ firmware: '0.31.0', rawFlags: RawFlag.ESTIMATORS_RAN | RawFlag.RIN_JUMP, liveFlags: null, cranks: cranks(3, 99) })!.state).toBe('rise');
+  });
+  it('SOH_VALID on the live frame: "No sharp rise reported"', () => {
+    const c = rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: TFlag.SOH_VALID, cranks: cranks(3, 99) })!;
+    expect(c.state).toBe('none-reported');
+    expect(c.text).toMatch(/^No sharp rise reported/);
+  });
+  it('live, SOH_VALID clear: not evaluated, naming the SAMPLES_LOST run (733a: since #14)', () => {
+    const c = rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(95, 14) })!;
+    expect(c.text).toBe('Not evaluated: the board\'s own health gate has not admitted a start since it restarted (every start since #14 carries SAMPLES_LOST).');
+    expect(rinJumpCard({ firmware: '0.33.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(5, 99) })!.text)
+      .toBe('Not evaluated: the board\'s own health gate has not admitted a start since it restarted.');
+  });
+  it('not connected: not evaluated here; older firmware or no crank: no card', () => {
+    expect(rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: null, cranks: cranks(3, 99) })!.text).toMatch(/^Not evaluated on this screen/);
+    expect(rinJumpCard({ firmware: '0.30.0', rawFlags: 0x03, liveFlags: 0, cranks: cranks(3, 99) })).toBeNull();
+    expect(rinJumpCard({ firmware: '0.31.0', rawFlags: 0x03, liveFlags: 0, cranks: [] })).toBeNull();
+  });
+});
+
+describe('re-anchor marks (OCV-6 / SOC-6): only re-anchors that happened', () => {
+  const readings = [{ epoch_s: T0 }, { epoch_s: T0 + 50_000 }];
+  it('before 0.34.0 every published reading counts (today\'s rule), unless a read carried OCV_UNANCHORED', () => {
+    const reads = [{ read_at: T0 + 100, last_ocv_epoch: T0, firmware: '0.33.0', flags: 0x03, anchor_byte: 1 },
+      { read_at: T0 + 50_100, last_ocv_epoch: T0 + 50_000, firmware: null, flags: null, anchor_byte: null }];
+    expect(reanchorEpochs(readings, reads)).toEqual([T0, T0 + 50_000]);
+    expect(reanchorEpochs(readings, [{ ...reads[0], flags: 0x03 | RawFlag.OCV_UNANCHORED }, reads[1]])).toEqual([T0 + 50_000]);
+  });
+  it('0.34.0: the decoded anchor byte decides', () => {
+    const byte = encodeAnchorByte(true, 'rested12h', 3600);
+    const ok = { read_at: T0 + 600, last_ocv_epoch: T0, firmware: '0.34.0', flags: 0x01, anchor_byte: byte };
+    expect(reanchorEpochs([{ epoch_s: T0 }], [ok])).toEqual([T0]);
+    // OCV_UNANCHORED set: a 65-minute result while anchored did not re-anchor.
+    expect(reanchorEpochs([{ epoch_s: T0 }], [{ ...ok, flags: 0x01 | RawFlag.OCV_UNANCHORED }])).toEqual([]);
+    // Unanchored byte: none.
+    expect(reanchorEpochs([{ epoch_s: T0 }], [{ ...ok, anchor_byte: 0 }])).toEqual([]);
+    // Status bits unknown and the age not reported: cannot be placed, left out (the wider band).
+    expect(reanchorEpochs([{ epoch_s: T0 }], [{ ...ok, flags: null, anchor_byte: encodeAnchorByte(true, 'rested12h', null) }])).toEqual([]);
+    // Status bits unknown, the age bound reaches back only to this reading: it is the anchor.
+    expect(reanchorEpochs([{ epoch_s: T0 }], [{ ...ok, flags: null }])).toEqual([T0]);
+    // ... but not when another published reading also lies inside the window.
+    expect(reanchorEpochs([{ epoch_s: T0 - 1800 }, { epoch_s: T0 }], [{ ...ok, flags: null, anchor_byte: encodeAnchorByte(true, 'rested12h', 2 * 3600) }]))
+      .toEqual([T0 - 1800]);
+  });
+});
+
+describe('OCV-1: the resting-voltage card by the time since the engine stopped', () => {
+  const socQ = (tier: 'rough' | 'estimated' | 'withheld'): Qualified => tier === 'withheld'
+    ? { quantity: 'charge_pct', value: null, lo: null, hi: null, tier, caps: [], terms: [], reason: 'the range is wider than the Rough bar', unlocks: [] }
+    : { quantity: 'charge_pct', value: 85, lo: 63, hi: 93, tier, caps: [], terms: [], reason: tier === 'rough' ? 'single observation' : '', unlocks: [] };
+  const voltsQ: Qualified = { quantity: 'rest_volts', value: 12.7, lo: 12.6, hi: 12.76, tier: 'estimated', caps: [], terms: [], reason: '', unlocks: [] };
+  it('0-65 min: "Terminal now (10-min average) - settling", no percentage', () => {
+    const c = restCard({ kind: 'settling', volts: 12.81, clockS: 1800, ongoing: true, stopObserved: true, voltsQ, socQ: socQ('rough') });
+    expect(c.phase).toBe('settling');
+    expect(c.headline).toBe('Terminal now (10-min average) - settling');
+    expect(c.pct.text).toBe('—');
+  });
+  it('65 min-4 h: Rough at best (an Estimated band is lowered, never raised)', () => {
+    const c = restCard({ kind: 'prediction', volts: 12.74, clockS: 2 * 3600, ongoing: true, stopObserved: true, voltsQ, socQ: socQ('estimated') });
+    expect(c.phase).toBe('early');
+    expect(c.pct.tier).toBe('rough');
+    expect(c.pct.text).toBe('≈85%');
+    expect(c.headline).toMatch(/65-minute reading \(Rough at best\)/);
+  });
+  it('4-12 h: volts with their tier and "N h after engine stop"; the percentage withheld while over the Rough bar', () => {
+    const c = restCard({ kind: 'direct', volts: 12.7, clockS: 4.2 * 3600, ongoing: true, stopObserved: true, voltsQ, socQ: socQ('withheld') });
+    expect(c.voltsLine).toBe('12.70 V, 4.2 h after engine stop (Estimated)');
+    expect(c.pct.text).toBe('—');
+    expect(c.pct.reason).toBe('the range is wider than the Rough bar');
+    expect(restCard({ kind: 'direct', volts: 12.7, clockS: 4.2 * 3600, ongoing: true, stopObserved: false, voltsQ, socQ: socQ('withheld') }).voltsLine)
+      .toBe('12.70 V, 4.2 h after the log on this phone began (Estimated)');
+  });
+  it('12 h or more: the percentage through socFromVoltsBand (socQ), with its range', () => {
+    const c = restCard({ kind: 'direct', volts: 12.62, clockS: 13 * 3600, ongoing: false, stopObserved: true, voltsQ, socQ: socQ('rough') });
+    expect(c.phase).toBe('settled');
+    expect(c.pct).toEqual({ text: '≈85%', range: '60–95%', tier: 'rough', reason: 'single observation' });
+  });
+});
+
+describe('TEM-5: the parked and live cards never accuse without a verdict', () => {
+  const d = (over: Partial<ParkedDraw>): ParkedDraw => ({
+    kind: 'inconclusive', drawA: 0.2, bandA: 0.435, detail: 'Measured 200 mA ± 435 mA', net: true, charging: false,
+    quiescentS: 7200, caps: ['unzeroed-current'], tempInvalidFraction: 0, excludedBy: [], ...over,
+  });
+  it('a pill only for a verdict; inconclusive and excluded have no band colour', () => {
+    expect(parkedCard(d({}))).toEqual({ heading: '200 mA ± 435 mA', pill: { label: 'Inconclusive', band: 'inconclusive' }, detail: 'Measured 200 mA ± 435 mA' });
+    expect(parkedCard(d({ kind: 'assessed', band: 'high' })).pill).toEqual({ label: 'Too high', band: 'high' });
+    expect(parkedCard(d({ kind: 'excluded', drawA: null, bandA: null })).heading).toBe('—');
+    expect(parkedCard(d({ kind: 'settling', drawA: null, bandA: null })).pill).toBeNull();
+  });
+  it('the live line: an instant reading with its band, signed in words, never a verdict', () => {
+    expect(liveCurrentText(-0.097, 0.375)).toBe('instant reading, 97 mA ± 375 mA out of the battery (not a verdict)');
+    expect(liveCurrentText(0.2, 0.05)).toBe('instant reading, 200 mA ± 50 mA into the battery (not a verdict)');
+    expect(liveCurrentText(null, 0.1)).toBeNull();
+  });
+  it('the OCV hint counts from the log\'s first row when the stop was not seen (B3.1 hand-off)', () => {
+    expect(ocvHorizonText(true)).toBe('the engine stopped');
+    expect(ocvHorizonText(false)).toMatch(/^the log on this phone began \(the engine stop was not seen/);
+  });
+});
+
+/*
+ * Universality (SYNTHETIC, MODEL-CONDITIONAL): B2.3's batteries over CCA 300-1000, Ah 35-100 and three
+ * chemistries, through computeSoh with ten rested cranks at 21-60 °C. What is checked: the label never
+ * contradicts the interval (exact, all strata); in-box, the interval holds the true health (construction:
+ * the derate term is the box the truth is drawn from, so this is NOT evidence, C13) and so the label never
+ * contradicts the truth; the CCA range holds the battery's true "cranks like" figure in-box and the
+ * out-of-box batteries (derate 0.30 / 0.55) are reported, with every figure capped (a non-733a battery is
+ * outside the validated box: Rough at best).
+ */
+describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not evidence)', () => {
+  const specs: { cca: number; ah: number; chem: Chemistry }[] = [];
+  for (const cca of [300, 450, 640, 750, 900, 1000]) {
+    for (const ah of [35, 50, 75, 100]) {
+      const r = cca / ah;
+      if (r < 3 || r > 28) continue;
+      for (const chem of [Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB]) specs.push({ cca, ah, chem });
+    }
+  }
+  function sohOf(b: ReturnType<typeof makeBattery>, deviceId: string): SohResult {
+    const temps = [21, 30, 45, 60, 25];
+    const vRest = ocvFromSoc(0.95, b.ratings.chem, 25);
+    const cs: GradedCrank[] = Array.from({ length: 10 }, (_, i) => {
+      const T = temps[i % temps.length];
+      const r = b.truth.r25TrueOhm * cdrTempFactor(T);
+      return {
+        seq: 10 - i, uptimeMs: 0, epochS: T0 - i * 86400, vRest, vMin: vRest - 600 * r, iPeak: -600, iAtVmin: -600,
+        durationMs: 900, rInt: r, ccaEst: 0, tempC: T, sampleCount: 4000, flags: CFlag.TEMP_VALID, bucketMs: 0.256,
+        prePoints: 250, vMax: null, iMax: null, tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null,
+        restClass: 'rested', captureRev: 3,
+      } as GradedCrank;
+    });
+    return computeSoh({ cranks: cs, ratedCca: b.ratings.cca, chemistry: b.ratings.chem, ratedAh: b.ratings.ah, deviceId, now: T0 + 60 });
+  }
+
+  it('in-box: the label never claims a side its interval spans, nor one the true health is not on', () => {
+    let n = 0, covered = 0, contradicted = 0;
+    specs.forEach((sp, i) => {
+      for (const sohTrue of [0.5, 0.62, 0.66, 0.75, 0.82, 0.95]) {
+        const b = makeBattery({ ...sp, seed: 4100 + i, sohTrue, curveVariant: 'cdr' });
+        const s = sohOf(b, `synth${i}`);
+        const q = s.q!;
+        expect(q).not.toBeNull();
+        n++;
+        const lo = q.lo! / 100, hi = q.hi! / 100;
+        // The true health is sohTrue = R_new_true / R25 (R_new under the battery's TRUE derate).
+        if (b.truth.sohTrue >= lo - 1e-9 && b.truth.sohTrue <= hi + 1e-9) covered++;
+        const label = healthLabel(q);
+        if ((label === 'Good' && b.truth.sohTrue < 0.8) || (label === 'Replace' && b.truth.sohTrue >= 0.65)
+          || (label === 'Watch' && (b.truth.sohTrue < 0.65 || b.truth.sohTrue >= 0.8))) contradicted++;
+        // A battery outside the validated box (any non-733a device) is never better than Rough.
+        expect(['rough', 'withheld']).toContain(q.tier);
+        // The CCA range holds the true "cranks like" figure (5.4 x d_true / R25) in-box.
+        const r = ccaRangeText(s.resistance)!.match(/(\d+)–(\d+)/)!;
+        const trueLike = (5.4 * b.truth.derateTrue) / s.resistance!;
+        expect(trueLike).toBeGreaterThanOrEqual(+r[1] - 1e-9);
+        expect(trueLike).toBeLessThanOrEqual(+r[2] + 1e-9);
+      }
+    });
+    // Construction, not evidence: the derate term spans the box the truth is drawn from.
+    expect(covered).toBe(n);
+    expect(contradicted).toBe(0);
+    expect(n).toBeGreaterThan(100);
+    if (process.env.B41_REPORT) console.log(`B41 in-box: ${covered}/${n} covered, ${contradicted} contradicted`);
+  });
+
+  it('out-of-box (derate 0.30 / 0.55): coverage is reported, not assumed; every figure stays Rough or withheld', () => {
+    let n = 0, covered = 0;
+    specs.forEach((sp, i) => {
+      for (const derateTrue of [0.30, 0.55]) {
+        const b = makeBattery({ ...sp, seed: 5100 + i, stratum: 'out-of-box', derateTrue, sohTrue: 0.7, curveVariant: 'cdr' });
+        const s = sohOf(b, `synth${i}`);
+        const q = s.q!;
+        n++;
+        if (b.truth.sohTrue >= q.lo! / 100 - 1e-9 && b.truth.sohTrue <= q.hi! / 100 + 1e-9) covered++;
+        expect(['rough', 'withheld']).toContain(q.tier);
+      }
+    });
+    // Recorded, not a bar: outside the box the interval cannot be expected to hold the truth.
+    expect(covered).toBeLessThan(n);
+    if (process.env.B41_REPORT) console.log(`B41 out-of-box: ${covered}/${n} covered`);
+  });
+
+  it('the same battery on the validated device (733a) reaches Estimated with the same label: the box decides the tier, not the label', () => {
+    const b = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 1, derateTrue: 0.42, sohTrue: 0.64, curveVariant: 'cdr' });
+    const s = sohOf(b, D733);
+    expect(s.q!.tier).toBe('estimated');
+    expect(healthLabel(s.q)).toBe('At replace line');
+    expect(healthLabel(sohOf(b, 'synthX').q)).toBe('At replace line');
+  });
+});

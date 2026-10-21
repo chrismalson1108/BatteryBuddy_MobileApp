@@ -230,6 +230,44 @@ the gauge and the methods panel show.
   the windows before `recheckCountSeed` runs, and the case where the
   best-effort "unchecked since" mark failed to write.
 
+### E4 hand-offs recorded by B4.1 (UI-VEHICLE), binding on the named package
+
+- **B4.2 / B4.4 (C4): the deprecated wrappers B4.1 could not remove.** The
+  vehicle screen and the fleet home no longer use any of them (a shrink-only
+  source scan in `oneConstantPerQuantity.test.ts` pins the remaining users).
+  Still called: `MONTHS_REMAINING_MIN_SPAN_DAYS` and `restedVoltsBefore` by
+  `history.ts` (B4.2), `SohResult.monthsRemaining` by `alerts.ts` (B4.4).
+  `assessParasitic`, `liveDrainConcern` and `quiescentDrawAmps` have no src
+  caller left, only `parasitic.test.ts` and `liveDrainConcern.test.ts`;
+  removing them means moving those assertions onto `pointRuleSeverity` /
+  `parkedDraw`, not deleting them. The backtests that import the
+  months-remaining constants must keep loading on main (C21).
+- **B3.3 owner / Chris (SOH-8, C13): outside the derate box the health range
+  misses the truth.** Synthetic, model-conditional: B2.3 batteries with a
+  true derate of 0.30 or 0.55 (the C13 out-of-box stratum) gave a range that
+  holds the true health in 0 of 138 cases; in-box, 414 of 414 (construction,
+  not evidence). Off 733a the figure is capped Rough by the device box, so it
+  is visibly lower. On 733a itself a battery whose real derate were outside
+  0.35-0.50 would read Estimated and wrong. Only a battery of known CCA (P10)
+  or a commissioning baseline settles it.
+- **B4.2 (rest screens): the 6-hour projection on the vehicle screen sees
+  only the screen's 24 h of log**, so it is almost always refused
+  ('too-few-comparable'). The rest screen, which holds the whole log, is
+  where an accepted projection can appear.
+- **B4.2 / B3.5 owner: the vehicle screen passes no lagged temperature to
+  `tempMethods`.** batteryTemp's import allow-list does not include
+  `vehicle/[id].tsx`; the crank screen (B4.2) carries that row.
+- **B3.3 owner: a 'rested-few' provisional health has no Qualified.** The
+  screens show it as "≈N %, Provisional" with its reason, as before; every
+  other provisional source now shows its qualifier's text and tier.
+- **B4.2 / B4.4 (TEM-5): a CLOSED park read cannot be placed from the read
+  alone,** so the vehicle's parked-draw card treats it as unplaced (the
+  refusing direction: any live current annotation excludes it, and the
+  temperature is unknown). An open park is placed and banded over its own
+  log rows from `park.fromS - FROZEN_LOOK_S`.
+- **Merge (orchestrator): B4.3 edited `screens.smoke.test.tsx`** (one test
+  sets SOH_VALID). B4.1 did not take that edit; keep both sides at merge.
+
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 
 Full report: `docs/DATA_REVIEW_2026-10-20.md` (five domain analyses, each
