@@ -13,7 +13,8 @@ jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 
 import FX from './fixtures/dq_2026-10-20.json';
 import {
-  KNOWN_ANNOTATIONS, annotationId, excludedAt, knownAnnotationRow, type DqAnnotation,
+  KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, TEMP_FROZEN_733A_SEED, annotationId, excludedAt, knownAnnotationRow,
+  knownContinuationRow, type DqAnnotation,
 } from '../src/domain/dataQuality';
 import { detectRail, shuntInForce } from '../src/lib/dq/detectRail';
 import { detectBootBurst, faultBoots } from '../src/lib/dq/detectBootBurst';
@@ -21,9 +22,9 @@ import { detectSpike, spikeIndices } from '../src/lib/dq/detectSpike';
 import { detectStuckReported } from '../src/lib/dq/detectStuckReported';
 import { detectAbsent } from '../src/lib/dq/detectAbsent';
 import { detectCalibrationChange } from '../src/lib/dq/detectCalibrationChange';
-import { detectFrozen } from '../src/lib/dq/detectFrozen';
+import { FROZEN_LOOKBACK_S, FROZEN_RULE_MAX_S, detectFrozen } from '../src/lib/dq/detectFrozen';
 import { mergeCandidates } from '../src/lib/dq';
-import type { DetectorInput, DqCalibrationRead, DqSample } from '../src/lib/dq/types';
+import type { DetectorInput, DqCalibrationRead, DqCandidate, DqSample } from '../src/lib/dq/types';
 import { RawFlag } from '../src/device/contract';
 
 type Repo = typeof import('../src/db');
@@ -136,6 +137,25 @@ describe('BOOT_BURST (in-sample regression pin)', () => {
       { epoch_s: 8000, event: 'up', reset_reason: 9, uptime_ms: 2000 },
     ] }));
     expect(out.map((c) => [c.from_s, c.params?.reset_reason])).toEqual([[7998, 9]]);
+  });
+
+  test('a boot re-reported for days is one boot although phone minus uptime drifts past BOOT_SAME_S (review note)', () => {
+    // 733a drifted 6.1 s over 147.5 h of uptime; here 1.2 s a day for 12 days (14.4 s).
+    const T0 = 1_800_000_000;
+    const ups = [{ epoch_s: T0 + 30, event: 'up', reset_reason: 7, uptime_ms: 30_000 }];
+    for (let d = 1; d <= 12; d++) {
+      const p = T0 + d * 86_400 + 100;
+      ups.push({ epoch_s: p, event: 'up', reset_reason: 7, uptime_ms: Math.round((p - T0 - 1.2 * d) * 1000) });
+    }
+    expect(faultBoots(ups)).toEqual([{ bootTrueS: T0, resetReason: 7, uptimeMs: 30_000 }]);
+    // A real second fault boot after the last report is still its own boot, and so is
+    // one 30 s after the first boot once the board had been seen up past it.
+    const last = ups[ups.length - 1].epoch_s;
+    const next = [...ups, { epoch_s: last + 500, event: 'up', reset_reason: 7, uptime_ms: 400_000 }];
+    expect(faultBoots(next).map((b) => b.bootTrueS)).toEqual([T0, last + 100]);
+    const quick = [{ epoch_s: T0 + 20, event: 'up', reset_reason: 4, uptime_ms: 20_000 },
+      { epoch_s: T0 + 60, event: 'up', reset_reason: 4, uptime_ms: 30_000 }];
+    expect(faultBoots(quick).map((b) => b.bootTrueS)).toEqual([T0, T0 + 30]);
   });
 
   test('merged with the seeds, the analyst\'s burst stands and the detector adds no second row', () => {
@@ -329,6 +349,73 @@ describe('mergeCandidates', () => {
     expect(all.map((x) => [x.from_s, x.to_s, x.source])).toEqual([[S0, S1, 'analysis'], [S1 + 1, S1 + 9000, 'detector']]);
     expect(all[0]).toEqual(seed);
   });
+
+  test('a retracted row judges only up to its end or its retraction; a later fault is written under its own id (review note)', () => {
+    // A retracted OPEN detector row no longer swallows every later candidate of its kind.
+    const gone = stored(100, null, { retracted_at: 200 });
+    const later = mergeCandidates(A, [absent(1_000_000, null)], [gone], NOW);
+    expect(later.map((r) => [r.id, r.from_s, r.to_s, r.retracted_at])).toEqual([
+      [annotationId(A, 'TEMP_ABSENT', 1_000_000), 1_000_000, null, null]]);
+    expect(excludedAt([gone, ...later], A, 1_000_500, 'temperature')).toBe(true);
+    // A candidate inside what it judged keeps the retraction (a re-detection never overturns it).
+    const inside = mergeCandidates(A, [absent(150, 180)], [gone], NOW);
+    expect(inside.map((r) => [r.id, r.retracted_at])).toEqual([[gone.id, 200]]);
+    // Nor a gap-neighbour: a retracted row hosts nothing past what it judged.
+    const closedGone = stored(100, 300, { retracted_at: 9_999 });
+    expect(mergeCandidates(A, [absent(350, 400)], [closedGone], NOW).map((r) => [r.from_s, r.retracted_at]))
+      .toEqual([[350, null]]);
+    // A retracted HUMAN row: inside it nothing is added; past its end or its retraction, the fault continues.
+    const ownerOpen = stored(100, null, { source: 'owner', detector: null, retracted_at: 500 });
+    expect(mergeCandidates(A, [absent(200, 400)], [ownerOpen], NOW)).toEqual([]);
+    expect(mergeCandidates(A, [absent(200, null)], [ownerOpen], NOW).map((r) => [r.from_s, r.to_s, r.source, r.retracted_at]))
+      .toEqual([[501, null, 'detector', null]]);
+    const ownerClosed = stored(100, 150, { source: 'owner', detector: null, retracted_at: 9_999 });
+    expect(mergeCandidates(A, [absent(120, 400)], [ownerClosed], NOW).map((r) => [r.from_s, r.to_s])).toEqual([[151, 400]]);
+  });
+
+  test('snapS: a re-timed event inside its stored row changes nothing (review note: BOOT_BURST churn)', () => {
+    const burst = (from: number, uptime: number) => ({
+      kind: 'BOOT_BURST' as const, from_s: from, to_s: from + 360, params: { uptime_ms: uptime },
+      detector: 'detectBootBurst', detector_version: 1, snapS: 10,
+    });
+    const row: DqAnnotation = { id: annotationId(A, 'BOOT_BURST', 1000), device_id: A, kind: 'BOOT_BURST', from_s: 1000, to_s: 1360,
+      source: 'detector', detector: 'detectBootBurst', detector_version: 1, params: { uptime_ms: 5000 }, note: null,
+      retracted_at: null, created_at: 1, updated_at: 1 };
+    expect(mergeCandidates(A, [burst(1000, 9000)], [row], NOW)).toEqual([]);
+    // Reaching past it, it still never shrinks and keeps its id.
+    expect(mergeCandidates(A, [burst(1004, 9000)], [row], NOW).map((r) => [r.id, r.from_s, r.to_s]))
+      .toEqual([[row.id, 1000, 1364]]);
+  });
+});
+
+describe('finding 2: the 733a freeze stays covered whenever the TEMP_FROZEN detector first runs', () => {
+  const S1 = TEMP_FROZEN_733A_SEED.hi;
+  const frozen = (from: number, to: number | null): DqCandidate => ({
+    kind: 'TEMP_FROZEN', from_s: from, to_s: to, params: null, detector: 'detectFrozen', detector_version: 1, extendable: true,
+  });
+  const cont = knownContinuationRow(KNOWN_CONTINUATIONS[0], NOW);
+
+  test('first run 20 days after the seed, with only 14 days of raw rows: no gap, and rows later close it', () => {
+    // Phones keep and pull 14 days of raw samples, so the detector's run starts at the oldest raw row.
+    const firstRaw = S1 + 6 * 86_400;
+    const anns = [...seeds(A), cont];
+    const open = mergeCandidates(A, [frozen(firstRaw, null)], anns, NOW);
+    expect(open.map((r) => [r.id, r.from_s, r.to_s, r.source])).toEqual([[cont.id, S1 + 1, null, 'detector']]);
+    const after = [...seeds(A), ...open];
+    for (const t of [S1, S1 + 1, S1 + 3 * 86_400, firstRaw, firstRaw + 86_400]) {
+      expect([t, excludedAt(after, A, t, 'temperature')]).toEqual([t, true]);
+    }
+    // Rows showing the sensor moving close the continuation; the analysis seed never changes.
+    const closed = mergeCandidates(A, [frozen(firstRaw + 3600, S1 + 21 * 86_400)], after, NOW + 60);
+    expect(closed.map((r) => [r.id, r.from_s, r.to_s])).toEqual([[cont.id, S1 + 1, S1 + 21 * 86_400]]);
+    expect(closed.some((r) => r.source !== 'detector')).toBe(false);
+  });
+
+  test('the counterfactual: without the continuation that run leaves [hi + 1, firstRaw) unannotated', () => {
+    const firstRaw = S1 + 6 * 86_400;
+    const rows = mergeCandidates(A, [frozen(firstRaw, null)], seeds(A), NOW);
+    expect(excludedAt([...seeds(A), ...rows], A, S1 + 3 * 86_400, 'temperature')).toBe(false);
+  });
 });
 
 describe('runDetectors end to end over the repository (determinism)', () => {
@@ -359,6 +446,87 @@ describe('runDetectors end to end over the repository (determinism)', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  /** A minimal 3 h constant-temperature rule, the length of B1.6's parked rule, as the TEMP_FROZEN detector. */
+  const frozen3h = (inp: DetectorInput): DqCandidate[] => {
+    const xs = inp.samples.filter((x) => x.temp_c != null);
+    const out: DqCandidate[] = [];
+    for (let i = 0; i < xs.length;) {
+      let j = i;
+      while (j + 1 < xs.length && Math.abs(xs[j + 1].temp_c! - xs[i].temp_c!) <= 0.02 && xs[j + 1].epoch_s - xs[j].epoch_s <= 130) j++;
+      if (xs[j].epoch_s - xs[i].epoch_s >= FROZEN_RULE_MAX_S) {
+        out.push({ kind: 'TEMP_FROZEN', from_s: xs[i].epoch_s, to_s: j === xs.length - 1 ? null : xs[j].epoch_s,
+          params: null, detector: 'detectFrozen', detector_version: 1, extendable: true });
+      }
+      i = j + 1;
+    }
+    return out;
+  };
+  // 10 h at one row a minute: 2 h moving, 5 h stuck at 19.63 C, 3 h moving.
+  const B = '0123456789ab';
+  const T0 = 1_800_000_000;
+  const rows10h = Array.from({ length: 600 }, (_, k) => ({
+    epochS: T0 + 60 * k, volts: 12.6, amps: -0.03, soc: null,
+    tempC: k >= 120 && k < 420 ? 19.63 : 15 + 0.1 * (k % 7),
+  }));
+  async function runFrozen(chunk: number, lookback: number | undefined): Promise<Array<[number, number | null]>> {
+    const { DB, dq } = fresh();
+    const list = dq.DQ_DETECTORS as Array<{ name: string; run: (i: DetectorInput) => DqCandidate[]; lookbackS?: number }>;
+    const entry = list.find((d) => d.name === 'detectFrozen')!;
+    entry.run = frozen3h;
+    entry.lookbackS = lookback;
+    const clock = jest.spyOn(Date, 'now');
+    try {
+      for (let i = 0; i < rows10h.length; i += chunk) {
+        const part = rows10h.slice(i, i + chunk);
+        await DB.insertSamples(B, part);
+        clock.mockReturnValue((part[part.length - 1].epochS + 5) * 1000);
+        const r = await dq.runDetectors(B);
+        expect(r.failed).toEqual([]);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    return (await DB.listAnnotations(B, { includeRetracted: true }))
+      .filter((a) => a.kind === 'TEMP_FROZEN').map((a) => [a.from_s, a.to_s]);
+  }
+
+  test('a run longer than the re-judged hour: syncing every 10 min annotates what one run over the same rows does (review finding 1)', async () => {
+    expect(FROZEN_LOOKBACK_S).toBeGreaterThanOrEqual(FROZEN_RULE_MAX_S);
+    const once = await runFrozen(rows10h.length, FROZEN_LOOKBACK_S);
+    expect(once).toEqual([[T0 + 7200, T0 + 419 * 60]]);
+    expect(await runFrozen(10, FROZEN_LOOKBACK_S)).toEqual(once);
+    // The runner as it was (samples from fromS - DQ_ABSENT_S only) never saw the freeze whole.
+    expect(await runFrozen(10, undefined)).toEqual([]);
+  }, 30_000);
+
+  test('a boot reported daily for 12 days is one BOOT_BURST row, written once (review note: churn)', async () => {
+    const { DB, dq } = fresh();
+    const clock = jest.spyOn(Date, 'now');
+    const writes: number[] = [];
+    try {
+      for (let d = 0; d <= 12; d++) {
+        const p = d === 0 ? T0 + 30 : T0 + d * 86_400 + 100;
+        const up = d === 0 ? 30_000 : Math.round((p - T0 - 1.2 * d) * 1000);
+        await (await DB.db()).runAsync(
+          'INSERT OR IGNORE INTO link_events (device_id,epoch_s,event,reason,reset_reason,uptime_ms) VALUES (?,?,?,?,?,?)',
+          [B, p, 'up', null, 7, up]);
+        // An hourly log up to the sync (a row in the future is not the newest row).
+        await DB.insertSamples(B, Array.from({ length: Math.floor((p - T0 - 20) / 3600) + 1 }, (_, h) => ({
+          epochS: T0 + 20 + h * 3600, volts: 12.6, amps: -0.03, tempC: 15 + (h % 3), soc: null })));
+        clock.mockReturnValue((p + 10) * 1000);
+        const r = await dq.runDetectors(B);
+        expect(r.failed).toEqual([]);
+        writes.push(r.written);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    const bursts = (await DB.listAnnotations(B, { includeRetracted: true })).filter((a) => a.kind === 'BOOT_BURST');
+    expect(bursts.map((a) => [a.from_s, a.to_s, a.params?.uptime_ms])).toEqual([[T0, T0 + 360, 30_000]]);
+    expect(bursts[0].updated_at).toBe(T0 + 40);
+    expect(writes.slice(1).every((n) => n === 0)).toBe(true);
   });
 
   test('a detector that throws decides nothing: the others still write, and the window mark stays', async () => {

@@ -2200,6 +2200,635 @@
    "looserIs": "removed",
    "why": "Every seeded known fault by id (device:kind:from_s), from faults.json, the dataset README and D20. Dropping a seed, or moving its start, un-excludes its rows.",
    "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.frozenLookbackS",
+   "module": "src/lib/dq/detectFrozen",
+   "export": "FROZEN_LOOKBACK_S",
+   "value": 14400,
+   "looserIs": "lower",
+   "why": "Log the runner hands the TEMP_FROZEN detector before the judged window: B1.6's 3 h parked rule (firmware tempstuck::kAnyStuckMs) plus 1 h. Shorter and a phone that syncs every few minutes never sees a freeze whole, so it is never annotated.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.contextS",
+   "module": "src/lib/dq",
+   "export": "DQ_CONTEXT_S",
+   "value": 14400,
+   "looserIs": "lower",
+   "why": "How far before the judged window the runner loads samples: the longest lookbackS any registered detector asks for (at least DQ_ABSENT_S). Shorter hides the start of a long run from every detector.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seed.continuationIds",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_CONTINUATION_IDS",
+   "value": [
+    "441d644f733a:TEMP_FROZEN:1792528123"
+   ],
+   "looserIs": "removed",
+   "why": "Open detector rows seeded beside an analysis seed whose fault was still present at its last row (733a's frozen sensor, from TEMP_FROZEN_733A_SEED.hi + 1). Dropping one, or moving its start, leaves the gap between the seed and the detector's first visible row unannotated.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:BOOT_BURST:1792291943",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:BOOT_BURST:1792291943",
+   "value": {
+    "lo": 1792291943,
+    "hi": 1792292280
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:BOOT_BURST:1792291943 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:CLOCK_SHIFTED:1792291943",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:CLOCK_SHIFTED:1792291943",
+   "value": {
+    "lo": 1792291943,
+    "hi": 1792340574
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:CLOCK_SHIFTED:1792291943 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:EARLY_FW_ERA:0",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:EARLY_FW_ERA:0",
+   "value": {
+    "lo": 0,
+    "hi": 1790915932
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:EARLY_FW_ERA:0 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:GROUND_TEST:1792291800",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:GROUND_TEST:1792291800",
+   "value": {
+    "lo": 1792291800,
+    "hi": 1792472399
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:GROUND_TEST:1792291800 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790643852",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790643852",
+   "value": {
+    "lo": 1790643852,
+    "hi": 1790644503
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790643852 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790703333",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790703333",
+   "value": {
+    "lo": 1790703333,
+    "hi": 1790703836
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790703333 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790710553",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790710553",
+   "value": {
+    "lo": 1790710553,
+    "hi": 1790710573
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790710553 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790716191",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790716191",
+   "value": {
+    "lo": 1790716191,
+    "hi": 1790716241
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790716191 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790738898",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790738898",
+   "value": {
+    "lo": 1790738898,
+    "hi": 1790738908
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790738898 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790786894",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790786894",
+   "value": {
+    "lo": 1790786894,
+    "hi": 1790787002
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790786894 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790806595",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790806595",
+   "value": {
+    "lo": 1790806595,
+    "hi": 1790806595
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790806595 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790819844",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790819844",
+   "value": {
+    "lo": 1790819844,
+    "hi": 1790819955
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790819844 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790826449",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790826449",
+   "value": {
+    "lo": 1790826449,
+    "hi": 1790826459
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790826449 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1790915535",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1790915535",
+   "value": {
+    "lo": 1790915535,
+    "hi": 1790915570
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1790915535 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:INTERLEAVED:1792291943",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:INTERLEAVED:1792291943",
+   "value": {
+    "lo": 1792291943,
+    "hi": 1792292034
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:INTERLEAVED:1792291943 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:MULTISTREAM_WINDOW:1790643852",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:MULTISTREAM_WINDOW:1790643852",
+   "value": {
+    "lo": 1790643852,
+    "hi": 1790644503
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:MULTISTREAM_WINDOW:1790643852 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:MULTISTREAM_WINDOW:1790703372",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:MULTISTREAM_WINDOW:1790703372",
+   "value": {
+    "lo": 1790703372,
+    "hi": 1790703672
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:MULTISTREAM_WINDOW:1790703372 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:MULTISTREAM_WINDOW:1790786894",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:MULTISTREAM_WINDOW:1790786894",
+   "value": {
+    "lo": 1790786894,
+    "hi": 1790787002
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:MULTISTREAM_WINDOW:1790786894 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:MULTISTREAM_WINDOW:1790819843",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:MULTISTREAM_WINDOW:1790819843",
+   "value": {
+    "lo": 1790819843,
+    "hi": 1790819914
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:MULTISTREAM_WINDOW:1790819843 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:RAIL:1792291943",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:RAIL:1792291943",
+   "value": {
+    "lo": 1792291943,
+    "hi": 1792291943
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:RAIL:1792291943 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:RAIL:1792291962",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:RAIL:1792291962",
+   "value": {
+    "lo": 1792291962,
+    "hi": 1792291962
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:RAIL:1792291962 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:TEMP_FROZEN:1792321696",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:TEMP_FROZEN:1792321696",
+   "value": {
+    "lo": 1792321696,
+    "hi": 1792528122
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:TEMP_FROZEN:1792321696 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f733a:TEMP_INVALID:1792320845",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f733a:TEMP_INVALID:1792320845",
+   "value": {
+    "lo": 1792320845,
+    "hi": 1792321695
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f733a:TEMP_INVALID:1792320845 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790379792",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790379792",
+   "value": {
+    "lo": 1790379792,
+    "hi": 1790381474
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790379792 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790381484",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790381484",
+   "value": {
+    "lo": 1790381484,
+    "hi": 1790381761
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790381484 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790381771",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790381771",
+   "value": {
+    "lo": 1790381771,
+    "hi": 1790381771
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790381771 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790381781",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790381781",
+   "value": {
+    "lo": 1790381781,
+    "hi": 1790381781
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790381781 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790382039",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790382039",
+   "value": {
+    "lo": 1790382039,
+    "hi": 1790382089
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790382039 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790382115",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790382115",
+   "value": {
+    "lo": 1790382115,
+    "hi": 1790382145
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790382115 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790382178",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790382178",
+   "value": {
+    "lo": 1790382178,
+    "hi": 1790382728
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790382178 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790552296",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790552296",
+   "value": {
+    "lo": 1790552296,
+    "hi": 1790552296
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790552296 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790552306",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790552306",
+   "value": {
+    "lo": 1790552306,
+    "hi": 1790552306
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790552306 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790552316",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790552316",
+   "value": {
+    "lo": 1790552316,
+    "hi": 1790552316
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790552316 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790552326",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790552326",
+   "value": {
+    "lo": 1790552326,
+    "hi": 1790552326
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790552326 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790552336",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790552336",
+   "value": {
+    "lo": 1790552336,
+    "hi": 1790552336
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790552336 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790552346",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790552346",
+   "value": {
+    "lo": 1790552346,
+    "hi": 1790552346
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790552346 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:BENCH:1790886773",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:BENCH:1790886773",
+   "value": {
+    "lo": 1790886773,
+    "hi": 1790916576
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:BENCH:1790886773 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:CLOCK_UNRELIABLE:1790379792",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:CLOCK_UNRELIABLE:1790379792",
+   "value": {
+    "lo": 1790379792,
+    "hi": 1790606962
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:CLOCK_UNRELIABLE:1790379792 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:EARLY_FW_ERA:0",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:EARLY_FW_ERA:0",
+   "value": {
+    "lo": 0,
+    "hi": 1790886768
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:EARLY_FW_ERA:0 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:INTERLEAVED:1790382833",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:INTERLEAVED:1790382833",
+   "value": {
+    "lo": 1790382833,
+    "hi": 1790410372
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:INTERLEAVED:1790382833 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:INTERLEAVED:1790520253",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:INTERLEAVED:1790520253",
+   "value": {
+    "lo": 1790520253,
+    "hi": 1790521537
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:INTERLEAVED:1790520253 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:INTERLEAVED:1790522548",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:INTERLEAVED:1790522548",
+   "value": {
+    "lo": 1790522548,
+    "hi": 1790524129
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:INTERLEAVED:1790522548 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:INTERLEAVED:1790552303",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:INTERLEAVED:1790552303",
+   "value": {
+    "lo": 1790552303,
+    "hi": 1790561157
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:INTERLEAVED:1790552303 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:MULTISTREAM_WINDOW:1790382838",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:MULTISTREAM_WINDOW:1790382838",
+   "value": {
+    "lo": 1790382838,
+    "hi": 1790382863
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:MULTISTREAM_WINDOW:1790382838 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:MULTISTREAM_WINDOW:1790383303",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:MULTISTREAM_WINDOW:1790383303",
+   "value": {
+    "lo": 1790383303,
+    "hi": 1790410372
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:MULTISTREAM_WINDOW:1790383303 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:MULTISTREAM_WINDOW:1790520253",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:MULTISTREAM_WINDOW:1790520253",
+   "value": {
+    "lo": 1790520253,
+    "hi": 1790520653
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:MULTISTREAM_WINDOW:1790520253 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:MULTISTREAM_WINDOW:1790521167",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:MULTISTREAM_WINDOW:1790521167",
+   "value": {
+    "lo": 1790521167,
+    "hi": 1790521537
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:MULTISTREAM_WINDOW:1790521167 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:MULTISTREAM_WINDOW:1790522547",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:MULTISTREAM_WINDOW:1790522547",
+   "value": {
+    "lo": 1790522547,
+    "hi": 1790524129
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:MULTISTREAM_WINDOW:1790522547 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:MULTISTREAM_WINDOW:1790552322",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:MULTISTREAM_WINDOW:1790552322",
+   "value": {
+    "lo": 1790552322,
+    "hi": 1790561157
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:MULTISTREAM_WINDOW:1790552322 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
+  },
+  {
+   "id": "dq.seedWindow.441d644f7402:RAIL:1790887516",
+   "module": "src/domain/dataQuality",
+   "export": "KNOWN_ANNOTATION_WINDOWS.441d644f7402:RAIL:1790887516",
+   "value": {
+    "lo": 1790887516,
+    "hi": 1790887516
+   },
+   "looserIs": "narrower",
+   "why": "The seeded window of known fault 441d644f7402:RAIL:1790887516 (source in its KNOWN_ANNOTATIONS note). Narrowing it lets that fault's rows back in.",
+   "addedBy": "B1.3"
   }
  ]
 }

@@ -18,7 +18,7 @@ jest.mock('expo-sqlite', () => require('../test-utils/expoSqliteShim'));
 
 import { FakeSupabase, supabaseModule } from '../test-utils/fakeSupabase';
 import { fakeRawState } from '../test-utils/fakeTransport';
-import { annotationId, KNOWN_ANNOTATIONS, type DqAnnotation } from '../src/domain/dataQuality';
+import { annotationId, KNOWN_ANNOTATIONS, KNOWN_CONTINUATIONS, type DqAnnotation } from '../src/domain/dataQuality';
 
 type Sync = typeof import('../src/lib/sync');
 type Repo = typeof import('../src/db');
@@ -85,10 +85,15 @@ describe('a project WITH 20261021000000', () => {
     expect(cloud.rows('batteries')[0]).toMatchObject({ rated_cca_source: 'label', rating_standard: 'SAE' });
     expect(cloud.rows('temp_references')).toEqual([expect.objectContaining({ owner_id: OWNER, device_id: DEV, epoch_s: T - 50, case_c: 18.5 })]);
 
-    // The known faults for this board went up as analysis rows, with their params as JSON.
+    // The known faults for this board went up as analysis rows, with their params as JSON,
+    // and the open frozen-sensor continuation as the detector row it is (review finding 2).
     const anns = cloud.rows('data_annotations');
-    expect(anns.length).toBe(KNOWN_ANNOTATIONS.filter((k) => k.device_id === DEV).length);
-    expect(anns.every((a) => a.owner_id === OWNER && a.device_id === DEV && a.source === 'analysis')).toBe(true);
+    const seeded = anns.filter((a) => a.source === 'analysis');
+    expect(seeded.length).toBe(KNOWN_ANNOTATIONS.filter((k) => k.device_id === DEV).length);
+    expect(anns.filter((a) => a.source !== 'analysis').map((a) => [a.id, a.source, a.to_s]))
+      .toEqual(KNOWN_CONTINUATIONS.filter((c) => c.device_id === DEV)
+        .map((c) => [annotationId(c.device_id, c.kind, c.from_s), 'detector', null]));
+    expect(anns.every((a) => a.owner_id === OWNER && a.device_id === DEV)).toBe(true);
     expect(anns.find((a) => a.kind === 'CLOCK_SHIFTED')!.params).toEqual({ offset_s: 261 });
 
     // Second run: confirmed, so no second probe; nothing unchanged is re-sent past its overlap.

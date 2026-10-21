@@ -72,6 +72,11 @@ comment on column public.data_annotations.changed_at is
 --  * a row is only updated by its own source - a detector never rewrites an
 --    owner's or an analyst's entry;
 --  * an older updated_at leaves the row as it is;
+--  * except that an 'analysis' row is ordered by its seed version
+--    (detector_version) first: a lower version never replaces a higher one,
+--    and a higher one replaces a lower one whatever the timestamps. Seeds are
+--    stamped when written, so a phone still on an older seed version would
+--    otherwise roll a correction back for every phone;
 --  * retracted_at keeps the earliest stamp and is never cleared;
 --  * the identity columns never change.
 -- Nothing here raises: a stale write is merged or ignored, never refused, so no
@@ -82,7 +87,11 @@ language plpgsql
 set search_path = public
 as $$
 begin
-  if new.source is distinct from old.source or new.updated_at < old.updated_at then
+  if new.source is distinct from old.source
+     or case when old.source = 'analysis'
+                  and coalesce(new.detector_version, 0) <> coalesce(old.detector_version, 0)
+             then coalesce(new.detector_version, 0) < coalesce(old.detector_version, 0)
+             else new.updated_at < old.updated_at end then
     new.to_s             := old.to_s;
     new.source           := old.source;
     new.detector         := old.detector;
@@ -109,7 +118,7 @@ end
 $$;
 
 comment on function public.guard_annotation_update() is
-  'BEFORE UPDATE on data_annotations: only the same source updates a row, an older updated_at is ignored, retracted_at keeps the earliest stamp and is never cleared, identity columns are fixed, changed_at moves only on an effective change. 20261021000000.';
+  'BEFORE UPDATE on data_annotations: only the same source updates a row, an older updated_at is ignored (for analysis rows a different detector_version decides first: lower never replaces higher), retracted_at keeps the earliest stamp and is never cleared, identity columns are fixed, changed_at moves only on an effective change. 20261021000000.';
 
 drop trigger if exists trg_guard_annotation on public.data_annotations;
 create trigger trg_guard_annotation

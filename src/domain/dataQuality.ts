@@ -320,9 +320,11 @@ export function boundaries(anns: readonly DqAnnotation[], deviceId: string): num
  * written by an OLDER version (its detector_version) takes the new to_s,
  * params and note. retracted_at is never touched, so a retraction stands.
  *
- * ⚠️ A CORRECTION THAT NARROWS A WINDOW IS A LOOSENING. GROUND_TEST_733A and
- * TEMP_FROZEN_733A_SEED are pinned in __tests__/fixtures/guardRatchet.lock.json
- * ('narrower' is looser) and KNOWN_ANNOTATION_IDS ('removed'). D20's restore
+ * ⚠️ A CORRECTION THAT NARROWS A WINDOW IS A LOOSENING. Every seed's window
+ * (KNOWN_ANNOTATION_WINDOWS, one entry per id; GROUND_TEST_733A and
+ * TEMP_FROZEN_733A_SEED also by name) is pinned in
+ * __tests__/fixtures/guardRatchet.lock.json ('narrower' is looser), and
+ * KNOWN_ANNOTATION_IDS and KNOWN_CONTINUATION_IDS ('removed'). D20's restore
  * time, when Chris or Luke give it, goes in through a supersession entry in
  * that lock (supersededBy + stricterProof citing the OPEN_WORK.md decision),
  * in its own commit - never by editing the locked value.
@@ -348,11 +350,17 @@ export const GROUND_TEST_733A: Readonly<EpochWindow> = Object.freeze({ lo: 17922
  *
  * ⚠️ CLOSED SO THAT ROWS CAN CARRY IT ON. An open analysis row could never be
  * closed: the detector's run starts at the same row, so it shares this id,
- * and a detector never rewrites an analyst's row. Closed, the TEMP_FROZEN
- * detector (B1.6) continues it as its own row from hi + 1 (mergeCandidates),
- * which later rows extend or close. Until B1.6 lands nothing reads
- * annotations (consumers arrive in batch 3), and the per-crank frozen check
- * in domain/frozenTemp.ts still runs.
+ * and a detector never rewrites an analyst's row.
+ *
+ * ⚠️ AND CARRIED ON FROM THE FIRST SECOND AFTER IT, BEFORE ANY DETECTOR RUNS.
+ * The sensor was still frozen at hi, so the seed's close is a decision, not
+ * rows showing the fault over. KNOWN_CONTINUATIONS seeds an OPEN detector row
+ * from hi + 1 beside it. That row is the TEMP_FROZEN detector's own kind and
+ * source, so the detector (B1.6) extends it and closes it only when rows show
+ * the sensor moving. Without it, a phone that first runs B1.6 more than 14
+ * days after hi (raw samples are kept and pulled 14 days back) would see the
+ * run start at its oldest raw row, outside the seed, and leave the gap from
+ * hi + 1 to there unannotated - frozen temperatures read as real ones.
  */
 export const TEMP_FROZEN_733A_SEED: Readonly<EpochWindow> = Object.freeze({ lo: 1792321696, hi: 1792528122 });
 
@@ -379,7 +387,7 @@ export const KNOWN_ANNOTATIONS: readonly KnownAnnotation[] = [
   k(A, 'TEMP_INVALID', 1792320845, 1792321695,
     'Sensor lead-up to the freeze: 44 nulls and one spurious 41.25 C between board 10:54:05 and 11:08:15 on 10-18 (dataset README flag 2).'),
   k(A, 'TEMP_FROZEN', TEMP_FROZEN_733A_SEED.lo, TEMP_FROZEN_733A_SEED.hi,
-    'P3T1755 stuck at 19.625 C (logged 19.63) from board 10-18 11:08:16Z; still frozen at the last row read, 10-20 20:28:42Z (faults.json temp_freeze; fresh read 2026-10-20). Closed at that row so the TEMP_FROZEN detector continues it from the next second until rows show it moving.'),
+    'P3T1755 stuck at 19.625 C (logged 19.63) from board 10-18 11:08:16Z; still frozen at the last row read, 10-20 20:28:42Z (faults.json temp_freeze; fresh read 2026-10-20). Closed at that row; KNOWN_CONTINUATIONS carries it on, open, from the next second until rows show it moving.'),
   k(A, 'GROUND_TEST', GROUND_TEST_733A.lo, GROUND_TEST_733A.hi,
     'PROVISIONAL (D20): S- moved to battery negative for a test, 2026-10-18T02:50Z to 2026-10-20T05:00Z exclusive, pending the restore time from Chris or Luke.'),
   k(A, 'EARLY_FW_ERA', 0, 1790915932,
@@ -421,6 +429,55 @@ export const KNOWN_ANNOTATIONS: readonly KnownAnnotation[] = [
   ] as const).map(([a, b, n]) => k(F, 'BENCH', a, b,
     `${n} consecutive row(s) below 6 V: the board with no battery behind it (dataset raw CSV).`, { rows: n })),
 ];
+
+/**
+ * Every seeded known fault's window, by id. Pinned one entry per id in the
+ * guard ratchet as 'narrower', so moving a to_s in is a loosening there, not
+ * only in the tests (every seed is closed, so hi is always a number).
+ */
+export const KNOWN_ANNOTATION_WINDOWS: Readonly<Record<string, Readonly<EpochWindow>>> = Object.freeze(
+  Object.fromEntries(KNOWN_ANNOTATIONS.map((a) =>
+    [annotationId(a.device_id, a.kind, a.from_s), Object.freeze({ lo: a.from_s, hi: a.to_s ?? Number.MAX_SAFE_INTEGER })])));
+
+/**
+ * A fault that was still present at the last row its analysis seed saw: an
+ * OPEN detector-source row from the seed's to_s + 1, seeded beside it if
+ * absent and never rewritten by the seeder. The named detector extends it
+ * and closes it once rows show the fault over (lib/dq mergeCandidates); until
+ * that detector exists it stays open, which excludes more, not less (D20).
+ */
+export interface KnownContinuation {
+  device_id: string;
+  kind: DqKind;
+  from_s: number;
+  detector: string;
+  note: string;
+}
+
+/**
+ * detector_version of a seeded continuation: no detector has run over it yet.
+ * The first detector run that extends or closes it stamps its own version.
+ */
+export const CONTINUATION_DETECTOR_VERSION = 0;
+
+export const KNOWN_CONTINUATIONS: readonly KnownContinuation[] = [
+  { device_id: A, kind: 'TEMP_FROZEN', from_s: TEMP_FROZEN_733A_SEED.hi + 1, detector: 'detectFrozen',
+    note: 'Continues the 733a frozen-sensor seed: still 19.63 C at its last row (fresh read 2026-10-20), so open until rows show the sensor moving.' },
+];
+
+/** The id of every seeded continuation, sorted. Pinned in the guard ratchet as 'removed'. */
+export const KNOWN_CONTINUATION_IDS: readonly string[] = Object.freeze(
+  KNOWN_CONTINUATIONS.map((c) => annotationId(c.device_id, c.kind, c.from_s)).sort());
+
+/** A KnownContinuation as the open detector row seedKnownAnnotations() inserts if absent. */
+export function knownContinuationRow(c: KnownContinuation, nowS: number): DqAnnotation {
+  return {
+    id: annotationId(c.device_id, c.kind, c.from_s),
+    device_id: c.device_id, kind: c.kind, from_s: c.from_s, to_s: null,
+    source: 'detector', detector: c.detector, detector_version: CONTINUATION_DETECTOR_VERSION,
+    params: null, note: c.note, retracted_at: null, created_at: nowS, updated_at: nowS,
+  };
+}
 
 /**
  * The id of every known fault, sorted. Pinned in the guard ratchet as

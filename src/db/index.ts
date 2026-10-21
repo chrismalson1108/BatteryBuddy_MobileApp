@@ -2501,6 +2501,14 @@ export async function annotationsForSync(
  * anywhere is kept whatever the timestamps say: nothing un-retracts. A row
  * whose kind this build does not know is stored as it came - a newer app wrote
  * it - and every domain query ignores it.
+ *
+ * ⚠️ AN ANALYSIS ROW IS ORDERED BY ITS SEED VERSION FIRST. Seeds are stamped
+ * with the time they were written, so a phone still on an older
+ * KNOWN_ANNOTATIONS_VERSION (a fresh install running its embedded bundle
+ * before the OTA applies) seeds AFTER the correction and would win on
+ * updated_at, rolling every phone back. For source 'analysis' a different
+ * detector_version decides - the higher one wins - and updated_at only breaks
+ * a tie. The cloud trigger guard_annotation_update applies the same rule.
  */
 export async function insertPulledAnnotations(rows: Array<Record<string, any>>): Promise<number> {
   if (!rows.length) return 0;
@@ -2524,7 +2532,11 @@ export async function insertPulledAnnotations(rows: Array<Record<string, any>>):
            to_s = excluded.to_s, detector = excluded.detector, detector_version = excluded.detector_version,
            params = excluded.params, note = excluded.note, updated_at = excluded.updated_at,
            retracted_at = COALESCE(data_annotations.retracted_at, excluded.retracted_at)
-         WHERE excluded.updated_at > data_annotations.updated_at AND data_annotations.source = excluded.source`,
+         WHERE data_annotations.source = excluded.source
+           AND CASE WHEN data_annotations.source = 'analysis'
+                     AND COALESCE(excluded.detector_version, 0) <> COALESCE(data_annotations.detector_version, 0)
+                    THEN COALESCE(excluded.detector_version, 0) > COALESCE(data_annotations.detector_version, 0)
+                    ELSE excluded.updated_at > data_annotations.updated_at END`,
         [r.id, r.device_id, r.kind, from, to, r.source, r.detector ?? null,
          r.detector_version == null ? null : Number(r.detector_version), params, r.note ?? null,
          retracted, Number(r.created_at) || 0, Number(r.updated_at) || 0]);

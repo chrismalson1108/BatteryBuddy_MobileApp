@@ -15,7 +15,8 @@ import path from 'path';
 import {
   DQ_POLICY, DQ_KINDS, DQ_PURPOSES, KNOWN_ANNOTATIONS, KNOWN_ANNOTATIONS_VERSION,
   DQ_SPIKE_C, DQ_NEIGHBOUR_GAP_S, DQ_RAIL_FRACTION, DQ_CRANK_V, DQ_BOOT_BURST_S, DQ_ABSENT_S,
-  GROUND_TEST_733A, TEMP_FROZEN_733A_SEED, KNOWN_ANNOTATION_IDS,
+  GROUND_TEST_733A, TEMP_FROZEN_733A_SEED, KNOWN_ANNOTATION_IDS, KNOWN_ANNOTATION_WINDOWS,
+  KNOWN_CONTINUATIONS, KNOWN_CONTINUATION_IDS, CONTINUATION_DETECTOR_VERSION,
   annotationId, annotationProblem, boardEpoch, boundaries, coveringAnnotations, currentFullScaleA, dqFlagsFor,
   excludedAt, excludedOverlap, knownAnnotationRow, trueEpoch,
   type DqAnnotation, type DqKind,
@@ -210,6 +211,13 @@ describe('KNOWN_ANNOTATIONS (faults.json, README, D20)', () => {
     expect(one('GROUND_TEST').map((r) => ({ lo: r.from_s, hi: r.to_s }))).toEqual([GROUND_TEST_733A]);
     expect(one('TEMP_FROZEN').map((r) => ({ lo: r.from_s, hi: r.to_s }))).toEqual([TEMP_FROZEN_733A_SEED]);
     expect(KNOWN_ANNOTATION_IDS).toEqual(rows.map((r) => r.id).sort());
+    // Every seed's window, by id, as the ratchet pins it one entry per id (review note).
+    expect(Object.keys(KNOWN_ANNOTATION_WINDOWS).sort()).toEqual(KNOWN_ANNOTATION_IDS);
+    for (const r of rows) expect([r.id, KNOWN_ANNOTATION_WINDOWS[r.id]]).toEqual([r.id, { lo: r.from_s, hi: r.to_s }]);
+    // The frozen seed's open continuation starts the second after it (review finding 2).
+    expect(KNOWN_CONTINUATIONS.map((c) => [c.device_id, c.kind, c.from_s, c.detector]))
+      .toEqual([[DEV, 'TEMP_FROZEN', TEMP_FROZEN_733A_SEED.hi + 1, 'detectFrozen']]);
+    expect(KNOWN_CONTINUATION_IDS).toEqual([annotationId(DEV, 'TEMP_FROZEN', TEMP_FROZEN_733A_SEED.hi + 1)]);
     // The seed version rides in detector_version, so a later version corrects only older rows.
     expect(rows.every((r) => r.detector === null && r.detector_version === KNOWN_ANNOTATIONS_VERSION)).toBe(true);
   });
@@ -219,13 +227,17 @@ describe('KNOWN_ANNOTATIONS (faults.json, README, D20)', () => {
     const lock = require('./fixtures/guardRatchet.lock.json') as { entries: { id: string; export: string; looserIs: string; addedBy: string }[] };
     const mine = new Map(lock.entries.filter((e) => e.addedBy === 'B1.3').map((e) => [e.export, e.looserIs]));
     expect(Object.fromEntries(['DQ_SPIKE_C', 'DQ_NEIGHBOUR_GAP_S', 'DQ_RAIL_FRACTION', 'DQ_CRANK_V', 'DQ_BOOT_BURST_S',
-      'DQ_ABSENT_S', 'RESET_FAULT_CODES', 'GROUND_TEST_733A', 'TEMP_FROZEN_733A_SEED', 'KNOWN_ANNOTATION_IDS']
+      'DQ_ABSENT_S', 'RESET_FAULT_CODES', 'GROUND_TEST_733A', 'TEMP_FROZEN_733A_SEED', 'KNOWN_ANNOTATION_IDS',
+      'KNOWN_CONTINUATION_IDS', 'FROZEN_LOOKBACK_S', 'DQ_CONTEXT_S']
       .map((x) => [x, mine.get(x)]))).toEqual({
       DQ_SPIKE_C: 'higher', DQ_NEIGHBOUR_GAP_S: 'lower', DQ_RAIL_FRACTION: 'higher', DQ_CRANK_V: 'higher',
       DQ_BOOT_BURST_S: 'lower', DQ_ABSENT_S: 'higher', RESET_FAULT_CODES: 'removed', GROUND_TEST_733A: 'narrower',
       TEMP_FROZEN_733A_SEED: 'narrower', KNOWN_ANNOTATION_IDS: 'removed',
+      KNOWN_CONTINUATION_IDS: 'removed', FROZEN_LOOKBACK_S: 'lower', DQ_CONTEXT_S: 'lower',
     });
     for (const k of DQ_KINDS) expect([k, mine.get(`DQ_POLICY.${k}.purposes`)]).toEqual([k, 'removed']);
+    // Every seed's window, one entry per id.
+    for (const id of KNOWN_ANNOTATION_IDS) expect([id, mine.get(`KNOWN_ANNOTATION_WINDOWS.${id}`)]).toEqual([id, 'narrower']);
   });
 
   test('7402: every car-period row has an unreliable clock; the bench runs count 2,812 rows', () => {
@@ -350,7 +362,7 @@ describe('the repository (real migrations over node:sqlite)', () => {
 
   test('seedKnownAnnotations writes every known fault once, and leaves a retracted one retracted', async () => {
     const { DB, dq } = fresh();
-    expect(await dq.seedKnownAnnotations(T)).toBe(KNOWN_ANNOTATIONS.length);
+    expect(await dq.seedKnownAnnotations(T)).toBe(KNOWN_ANNOTATIONS.length + KNOWN_CONTINUATIONS.length);
     expect(await dq.seedKnownAnnotations(T)).toBe(0);
     const g = (await DB.listAnnotations(DEV)).find((a) => a.kind === 'GROUND_TEST')!;
     await DB.retractAnnotation(g.id, T + 1);
@@ -361,7 +373,29 @@ describe('the repository (real migrations over node:sqlite)', () => {
     expect(again.retracted_at).toBe(T + 1);
     const n = (await DB.listAnnotations(DEV, { includeRetracted: true })).length
       + (await DB.listAnnotations(OTHER, { includeRetracted: true })).length;
-    expect(n).toBe(KNOWN_ANNOTATIONS.length);
+    expect(n).toBe(KNOWN_ANNOTATIONS.length + KNOWN_CONTINUATIONS.length);
+  });
+
+  test('the frozen seed\'s continuation: open, detector-owned, inserted once and never rewritten by the seeder (review finding 2)', async () => {
+    const { DB, dq } = fresh();
+    await dq.seedKnownAnnotations(T);
+    const id = KNOWN_CONTINUATION_IDS[0];
+    const row = (await DB.listAnnotations(DEV, { includeRetracted: true })).find((a) => a.id === id)!;
+    expect(row).toMatchObject({ from_s: TEMP_FROZEN_733A_SEED.hi + 1, to_s: null, source: 'detector',
+      detector: 'detectFrozen', detector_version: CONTINUATION_DETECTOR_VERSION, retracted_at: null });
+    // Every second from the seed's start to long after its close is excluded from temperature.
+    const anns = await DB.listAnnotations(DEV);
+    for (const t of [TEMP_FROZEN_733A_SEED.lo, TEMP_FROZEN_733A_SEED.hi, TEMP_FROZEN_733A_SEED.hi + 1,
+      TEMP_FROZEN_733A_SEED.hi + 30 * 86_400]) {
+      expect([t, excludedAt(anns, DEV, t, 'temperature')]).toEqual([t, true]);
+    }
+    // Once the detector has closed it, a re-seed (watermark reset) neither re-opens it nor inserts another.
+    await DB.upsertAnnotation({ ...row, to_s: row.from_s + 500, detector_version: 1, updated_at: T + 5 });
+    await DB.setSyncWatermark(dq.DQ_SEED_SCOPE, '', 0);
+    expect(await dq.seedKnownAnnotations(T + 10)).toBe(0);
+    const after = (await DB.listAnnotations(DEV, { includeRetracted: true })).filter((a) => a.kind === 'TEMP_FROZEN');
+    expect(after.map((a) => [a.from_s, a.to_s, a.source])).toEqual([
+      [TEMP_FROZEN_733A_SEED.lo, TEMP_FROZEN_733A_SEED.hi, 'analysis'], [row.from_s, row.from_s + 500, 'detector']]);
   });
 
   test('a version bump corrects the rows an older version seeded - never a retraction, never another source (review note)', async () => {
@@ -375,7 +409,7 @@ describe('the repository (real migrations over node:sqlite)', () => {
     await DB.retractAnnotation(f.id, T - 40);
     // The same id under the owner's hand: not the seed's to touch.
     await DB.upsertAnnotation({ ...c, source: 'owner', detector_version: null, to_s: c.to_s! + 5, note: 'mine', updated_at: T - 50 });
-    expect(await dq.seedKnownAnnotations(T)).toBe(KNOWN_ANNOTATIONS.length - 3 + 2);
+    expect(await dq.seedKnownAnnotations(T)).toBe(KNOWN_ANNOTATIONS.length - 3 + 2 + KNOWN_CONTINUATIONS.length);
     const by = new Map((await DB.listAnnotations(DEV, { includeRetracted: true })).map((a) => [a.id, a]));
     expect(by.get(g.id)).toMatchObject({ to_s: g.to_s, note: g.note, detector_version: KNOWN_ANNOTATIONS_VERSION, created_at: T - 50, updated_at: T });
     expect(by.get(f.id)).toMatchObject({ to_s: f.to_s, retracted_at: T - 40 });
@@ -407,6 +441,28 @@ describe('the repository (real migrations over node:sqlite)', () => {
       { ...a, id: 'not-the-id' }, { ...a, kind: 'RAIL' }]);
     expect((await DB.listAnnotations(DEV, { includeRetracted: true }))).toHaveLength(1);
     expect((await DB.listAnnotations(DEV, { includeRetracted: true }))[0].source).toBe('detector');
+  });
+
+  test('a pulled analysis row: a lower seed version never replaces a higher one, a higher one always does (review note)', async () => {
+    // A fresh install still on the embedded bundle seeds the OLD version after the
+    // correction; its later updated_at must not roll every phone back.
+    const { DB } = fresh();
+    const v2 = ann('GROUND_TEST', T, T + 86_400 * 2, { source: 'analysis', detector: null, detector_version: 2, note: 'v2', updated_at: 2000 });
+    await DB.upsertAnnotation(v2);
+    await DB.insertPulledAnnotations([{ ...v2, to_s: T + 86_400, detector_version: 1, note: 'v1', updated_at: 3000 }]);
+    expect((await DB.listAnnotations(DEV))[0]).toMatchObject({ to_s: T + 86_400 * 2, detector_version: 2, note: 'v2' });
+    // A newer version wins even with an older stamp; the same version falls back to last write wins.
+    await DB.insertPulledAnnotations([{ ...v2, to_s: T + 86_400 * 3, detector_version: 3, note: 'v3', updated_at: 1000 }]);
+    expect((await DB.listAnnotations(DEV))[0]).toMatchObject({ to_s: T + 86_400 * 3, detector_version: 3 });
+    await DB.insertPulledAnnotations([{ ...v2, detector_version: 3, note: 'v3 older', updated_at: 999 }]);
+    expect((await DB.listAnnotations(DEV))[0].note).toBe('v3');
+    await DB.insertPulledAnnotations([{ ...v2, detector_version: 3, note: 'v3 newer', updated_at: 1001 }]);
+    expect((await DB.listAnnotations(DEV))[0].note).toBe('v3 newer');
+    // Detector rows are not ordered by version: last write wins, as before.
+    const d = ann('TEMP_ABSENT', T, null, { detector_version: 5, updated_at: 10 });
+    await DB.upsertAnnotation(d);
+    await DB.insertPulledAnnotations([{ ...d, to_s: T + 9, detector_version: 4, updated_at: 11 }]);
+    expect((await DB.listAnnotations(DEV)).find((a) => a.kind === 'TEMP_ABSENT')!.to_s).toBe(T + 9);
   });
 
   test('annotationsForSync pages by updated_at, oldest change first', async () => {
