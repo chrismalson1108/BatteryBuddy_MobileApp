@@ -378,9 +378,9 @@ export function lagFromSeries(series: readonly LagPoint[], atS: number, anns: re
  * review round 2.)
  *
  * ⚠️ ONE CALL SORTS AND VALIDATES THE WHOLE LOG (measured in node under jest on
- * 733a's 87,433 rows: about 50 ms with the annotation layer alone, and about
- * 216 ms with B1.6's frozen-run layer active, B3.5 review round 2 - several
- * times that on a phone). For many moments - every crank
+ * 733a's 87,433 rows: about 50 ms with the annotation layer alone, and
+ * 216-270 ms with B1.6's frozen-run layer active, two measurements in B3.5
+ * review round 2 - several times that on a phone). For many moments - every crank
  * of a battery (B3.3's method row, B4.2's crank column, B4.5's export) - build
  * one lagTempSeries and read each moment with lagFromSeries. lagTempAt is that,
  * for one moment, so the answers are identical by construction (and tested,
