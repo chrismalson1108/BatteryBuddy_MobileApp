@@ -4036,6 +4036,722 @@
    "looserIs": "any-change",
    "why": "C35: a headline rule is chosen on the cranks before 2026-10-08T00:00Z and scored on those after. Moving the split after looking at the scores is choosing on the data that scores the rule.",
    "addedBy": "B2.2"
+  },
+  {
+   "id": "ocvQ.roughFromS",
+   "module": "src/domain/ocvQuality",
+   "export": "OCV_ROUGH_FROM_S",
+   "value": 3900,
+   "looserIs": "lower",
+   "why": "No resting-voltage percentage before 65 min after the engine stopped (the end of the CDR windows). Lower publishes a percentage on surface charge.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.goodFromS",
+   "module": "src/domain/ocvQuality",
+   "export": "OCV_GOOD_FROM_S",
+   "value": 43200,
+   "looserIs": "lower",
+   "why": "Nothing above Estimated before 12 h after the stop (the CDR TrueRested). Lower lifts the cap while the voltage still sits 79-165 mV high at 4 h.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.confirmedFromS",
+   "module": "src/domain/ocvQuality",
+   "export": "OCV_CONFIRMED_FROM_S",
+   "value": 86400,
+   "looserIs": "lower",
+   "why": "Nothing above Good before 24 h after the stop (BU-903). Lower lifts the cap sooner.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.quietMinS",
+   "module": "src/domain/ocvQuality",
+   "export": "OCV_QUIET_MIN_S",
+   "value": 1800,
+   "looserIs": "lower",
+   "why": "A direct reading needs 30 min of quiet since the last load (the measured wake recovery). Lower publishes a reading taken inside a wake recovery.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.cdrMethodErrorV",
+   "module": "src/domain/ocvQuality",
+   "export": "CDR_METHOD_ERROR_V",
+   "value": 0.131,
+   "looserIs": "lower",
+   "why": "The CDR rows read +130.3 mV above V12 at worst (733a #78, C20 truth). A smaller bound narrows the row band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.lo.65min",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.lo.0",
+   "value": 257,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read above the 25 °C 12-hour truth with 65min of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.hi.65min",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.hi.0",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read below the 25 °C 12-hour truth with 65min of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.lo.2h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.lo.1",
+   "value": 242,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read above the 25 °C 12-hour truth with 2h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.hi.2h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.hi.1",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read below the 25 °C 12-hour truth with 2h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.lo.4h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.lo.2",
+   "value": 213,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read above the 25 °C 12-hour truth with 4h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.hi.4h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.hi.2",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read below the 25 °C 12-hour truth with 4h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.lo.6h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.lo.3",
+   "value": 136,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read above the 25 °C 12-hour truth with 6h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.hi.6h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.hi.3",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read below the 25 °C 12-hour truth with 6h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.lo.8h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.lo.4",
+   "value": 114,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read above the 25 °C 12-hour truth with 8h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.hi.8h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.hi.4",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read below the 25 °C 12-hour truth with 8h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.lo.10h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.lo.5",
+   "value": 91,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read above the 25 °C 12-hour truth with 10h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.hi.10h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.hi.5",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read below the 25 °C 12-hour truth with 10h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.lo.11h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.lo.6",
+   "value": 84,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read above the 25 °C 12-hour truth with 11h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.power.hi.11h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.power.hi.6",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the power fit read below the 25 °C 12-hour truth with 11h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.lo.65min",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.lo.0",
+   "value": 257,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read above the 25 °C 12-hour truth with 65min of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.hi.65min",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.hi.0",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read below the 25 °C 12-hour truth with 65min of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.lo.2h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.lo.1",
+   "value": 242,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read above the 25 °C 12-hour truth with 2h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.hi.2h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.hi.1",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read below the 25 °C 12-hour truth with 2h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.lo.4h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.lo.2",
+   "value": 213,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read above the 25 °C 12-hour truth with 4h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.hi.4h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.hi.2",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read below the 25 °C 12-hour truth with 4h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.lo.6h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.lo.3",
+   "value": 137,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read above the 25 °C 12-hour truth with 6h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.hi.6h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.hi.3",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read below the 25 °C 12-hour truth with 6h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.lo.8h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.lo.4",
+   "value": 115,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read above the 25 °C 12-hour truth with 8h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.hi.8h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.hi.4",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read below the 25 °C 12-hour truth with 8h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.lo.10h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.lo.5",
+   "value": 92,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read above the 25 °C 12-hour truth with 10h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.hi.10h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.hi.5",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read below the 25 °C 12-hour truth with 10h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.lo.11h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.lo.6",
+   "value": 85,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read above the 25 °C 12-hour truth with 11h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.stretched.hi.11h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.stretched.hi.6",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the stretched fit read below the 25 °C 12-hour truth with 11h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.lo.65min",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.lo.0",
+   "value": 207,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read above the 25 °C 12-hour truth with 65min of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.hi.65min",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.hi.0",
+   "value": 3,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read below the 25 °C 12-hour truth with 65min of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.lo.2h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.lo.1",
+   "value": 181,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read above the 25 °C 12-hour truth with 2h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.hi.2h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.hi.1",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read below the 25 °C 12-hour truth with 2h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.lo.4h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.lo.2",
+   "value": 158,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read above the 25 °C 12-hour truth with 4h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.hi.4h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.hi.2",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read below the 25 °C 12-hour truth with 4h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.lo.6h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.lo.3",
+   "value": 95,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read above the 25 °C 12-hour truth with 6h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.hi.6h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.hi.3",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read below the 25 °C 12-hour truth with 6h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.lo.8h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.lo.4",
+   "value": 79,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read above the 25 °C 12-hour truth with 8h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.hi.8h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.hi.4",
+   "value": 0,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read below the 25 °C 12-hour truth with 8h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.lo.10h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.lo.5",
+   "value": 67,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read above the 25 °C 12-hour truth with 10h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed. Raised by B3.1 fix round 1: the larger of the derivation on B2.1's points and on the app's points (restPointsFrom, with the current).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.hi.10h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.hi.5",
+   "value": 1,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read below the 25 °C 12-hour truth with 10h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.lo.11h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.lo.6",
+   "value": 56,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read above the 25 °C 12-hour truth with 11h of data (733a, 10 rests), rounded up. Lower narrows the band below what was observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorMv.exp.hi.11h",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_MV.exp.hi.6",
+   "value": 2,
+   "looserIs": "lower",
+   "why": "1.25 x the worst amount the exp fit read below the 25 °C 12-hour truth with 11h of data, rounded up. Lower narrows the band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvQ.fitMethodErrorHours",
+   "module": "src/domain/ocvQuality",
+   "export": "FIT_METHOD_ERROR_HOURS",
+   "value": [
+    1.0833333333333333,
+    2,
+    4,
+    6,
+    8,
+    10,
+    11
+   ],
+   "looserIs": "any-change",
+   "why": "The data horizons the fit method error is given at; fitMethodErrorV uses the knot at or below the data a fit saw. Moving them re-maps every bound.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.max25cExcludedFraction",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_25C_MAX_EXCLUDED_FRACTION",
+   "value": 0.1,
+   "looserIs": "higher",
+   "why": "A 25 °C window or fit is refused when more than 10 % of its points have no measured temperature (plan B3.1). Higher computes a 25 °C value from fewer measured points.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.fitMinPoints",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_FIT_MIN_POINTS",
+   "value": 20,
+   "looserIs": "lower",
+   "why": "A curve fit needs 20 points (t >= 5 min) after every exclusion. Lower fits fewer points.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.atS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_AT_S",
+   "value": 21600,
+   "looserIs": "any-change",
+   "why": "The projection is evaluated at 6 h after the stop (chosen on the 10 validation rests, disclosed). A different horizon is a different method.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.windowS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_WINDOW_S",
+   "value": 3600,
+   "looserIs": "any-change",
+   "why": "The slope window EMA(6 h) - EMA(5 h). A different window is a different method.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.kS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_K_S",
+   "value": 21600,
+   "looserIs": "any-change",
+   "why": "The straight line runs to 12 h after the stop: nothing fitted. A fitted k is a battery-specific constant.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.minRunS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_MIN_RUN_S",
+   "value": 5400,
+   "looserIs": "lower",
+   "why": "A restarted EMA run must be 90 min old at 6 h (window + REST.minSeconds). Lower accepts a slope still recovering from a wake.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.maxStopGapS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_MAX_STOP_GAP_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "The engine stop must be known to 30 s. Higher accepts an uncertain t = 0.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.maxLogGapS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_MAX_LOG_GAP_S",
+   "value": 300,
+   "looserIs": "higher",
+   "why": "No hole over 5 min in the log up to 6 h. Higher accepts a log that missed a disturbance.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.railA",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_RAIL_A",
+   "value": 1000,
+   "looserIs": "higher",
+   "why": "A row at or above 1000 A is the current rail, refused. Higher lets a rail fault through.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.pauseGuardS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_PAUSE_GUARD_S",
+   "value": 1800,
+   "looserIs": "lower",
+   "why": "Disturbances starting from 30 min before t5 to t6 are checked for position. Lower ignores a recovery still in the window.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.pauseStartMaxS",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_PAUSE_START_MAX_S",
+   "value": 300,
+   "looserIs": "higher",
+   "why": "The one allowed disturbance starts within 5 min after t5 (validated pauses 5.001-5.018 h). Higher accepts pauses where none was validated.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.slopeSane.lo",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_SLOPE_SANE_V_PER_H.0",
+   "value": -0.03,
+   "looserIs": "lower",
+   "why": "S60 must be at least -30 mV/h. Lower accepts a collapsing slope.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.slopeSane.hi",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_SLOPE_SANE_V_PER_H.1",
+   "value": -0.005,
+   "looserIs": "higher",
+   "why": "S60 must be at most -5 mV/h (falling). Higher accepts a flat or rising, out-of-domain slope (C19).",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.nbMin",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_NB_MIN",
+   "value": 5,
+   "looserIs": "lower",
+   "why": "At least 5 comparable earlier rests before a value is shown. Lower shows a value on less self-validation.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.nbDtC",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_NB_DT_C",
+   "value": 5,
+   "looserIs": "higher",
+   "why": "Neighbours within 5 °C of board temperature at 6 h. Higher counts less comparable rests.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.nbDsVPerH",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_NB_DS_V_PER_H",
+   "value": 0.004,
+   "looserIs": "higher",
+   "why": "Neighbours within 4 mV/h of slope. Higher counts less comparable rests.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.nbDv",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_NB_DV",
+   "value": 0.04,
+   "looserIs": "higher",
+   "why": "Neighbours within 40 mV of EMA(6 h). Higher counts less comparable rests.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.bandFloorV",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_BAND_FLOOR_V",
+   "value": 0.023,
+   "looserIs": "any-change",
+   "why": "23 mV is both the neighbour acceptance bar and the band floor (2 x the 11.4 mV bootstrap upper bound). Higher accepts neighbours that missed by more; lower narrows every shown band. Either way is a loosening, so any change needs a decision.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.chi2",
+   "module": "src/domain/ocvProjection",
+   "export": "CHI2_025",
+   "value": {
+    "5": 0.831,
+    "6": 1.237,
+    "7": 1.69,
+    "8": 2.18,
+    "9": 2.7,
+    "10": 3.247,
+    "12": 4.404,
+    "15": 6.262,
+    "20": 9.591,
+    "30": 16.791
+   },
+   "looserIs": "any-change",
+   "why": "Lower 2.5 % chi-square quantiles (standard table) for the band factor sqrt(n/q). Larger q narrows every band.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "proj.showFormulaOn",
+   "module": "src/domain/ocvProjection",
+   "export": "PROJECTION_SHOW_FORMULA_ON",
+   "value": [
+    "temp-invalid",
+    "too-few-comparable",
+    "comparable-outside-band"
+   ],
+   "looserIs": "any-change",
+   "why": "C19: the formula value may be shown only for refusals 7 and 8. Adding slope-not-falling (6) or earlier displays an out-of-domain extrapolation.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "rest.at12hMaxLateS",
+   "module": "src/domain/restReadings",
+   "export": "AT_12H_MAX_LATE_S",
+   "value": 300,
+   "looserIs": "higher",
+   "why": "The 65-minute reading is graded first against the log reading at most 12 h 5 min after the stop. Higher grades against a later, lower voltage and makes the 65-minute reading look worse than it was against the 12-hour target.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.shutdownS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_SHUTDOWN_S",
+   "value": 600,
+   "looserIs": "higher",
+   "why": "B3.1 fix round 1: after an observed stop, the first load event's rows under this many seconds were the car's shutdown draw and started no 30-minute recovery exclusion. Since review round 2 that exemption is bounded by OCV_SHUTDOWN_START_MAX_S, OCV_SHUTDOWN_MAX_STOP_GAP_S and OCV_SHUTDOWN_EXEMPT_END_S (all stricter); this constant is restReadings' wake-note window (loads beginning under it are not counted as wakes). Higher lets more loads escape the wake note.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.loadMergeS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_LOAD_MERGE_S",
+   "value": 120,
+   "looserIs": "higher",
+   "why": "B3.1 fix round 1: load rows this close together are one event (restReadings' LOAD_MERGE_S reads it); it decides where the exempt shutdown draw ends. Higher lets a later load join the shutdown event.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.stopObservedMaxGapS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_STOP_OBSERVED_MAX_GAP_S",
+   "value": 1200,
+   "looserIs": "higher",
+   "why": "B3.1 fix round 1: a charging row at most this long before the rest's first row makes the stop observed (restClock.LOG_GAP_S), the only case in which a shutdown draw is exempt. Higher calls more stops observed.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.windowMaxLoadExcludedFraction",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_WINDOW_MAX_LOAD_EXCLUDED_FRACTION",
+   "value": 0.1,
+   "looserIs": "higher",
+   "why": "B3.1 fix round 1: a CDR window that lost more than this fraction of its logged readings to wakes (loads and the 30 minutes after each) is refused 'load-excluded'. Higher keeps part-window means of a recovering battery.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "rest.boardReadLookS",
+   "module": "src/domain/restReadings",
+   "export": "BOARD_READ_LOOK_S",
+   "value": 86400,
+   "looserIs": "any-change",
+   "why": "OCV-10: how long after a stored board-shaped row a phone read of the board still proves the board had no such reading (cut at the end of the row's own parked period when the engine ended it). Longer turns genuine board rows into phone direct readings; shorter turns phone rows into board readings: either way rows move, so any change is a re-derivation.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.shutdownStartMaxS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_SHUTDOWN_START_MAX_S",
+   "value": 60,
+   "looserIs": "higher",
+   "why": "B3.1 review round 2, fix 1: the first load event after a known stop is the car's shutdown draw only if it begins within this many seconds of the stop (733a's draws begin at 0 s, #3 at 20 s; the Falcon logs none). Higher takes a wake in the first minutes for the shutdown and lets its recovery into the 5-25 min CDR window.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.shutdownMaxStopGapS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_SHUTDOWN_MAX_STOP_GAP_S",
+   "value": 30,
+   "looserIs": "higher",
+   "why": "B3.1 review round 2, fix 1: no draw is exempt from the recovery rule unless the stop is known to this many seconds (ocvProjection.PROJECTION_MAX_STOP_GAP_S, pinned equal). Higher exempts a load timed from a first row that may be minutes after the real stop.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "ocvFit.shutdownExemptEndS",
+   "module": "src/domain/ocvFit",
+   "export": "OCV_SHUTDOWN_EXEMPT_END_S",
+   "value": 300,
+   "looserIs": "higher",
+   "why": "B3.1 review round 2, fix 1: only the shutdown draw's rows before the end of the CDR's discarded settle (OCV_WINDOWS_MIN[0][0], pinned equal) start no recovery exclusion. Higher lets a draw that runs on into the 5-25 min window escape the recovery rule.",
+   "addedBy": "B3.1"
   }
  ]
 }

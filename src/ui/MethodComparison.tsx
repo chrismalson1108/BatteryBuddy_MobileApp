@@ -11,6 +11,7 @@ import { View, Text, Pressable } from 'react-native';
 
 import type { MethodResult } from '../domain/methods';
 import { cdrRefusalText, type CdrWorkings } from '../domain/ocvFit';
+import { displayRange, displayText, tierText } from '../domain/qualifier';
 import { Body, Caption, Card, Divider, Row } from './components';
 import { radius, space, type as T, useTheme } from './theme';
 
@@ -31,7 +32,8 @@ function fmt(m: MethodResult): string {
 }
 
 /**
- * The CDR formula's own result on a rest it refused, or null.
+ * A refused row's formula result, or null: the CDR's own formulaVolts, or a
+ * row's shownNotUsed (the 6-hour projection, refusals 7-8 only, C19).
  *
  * ⚠️ DISPLAY ONLY. Chris, 2026-10-07: a refused CDR row must still show the
  * voltage the formula calculated, "not blank". It is printed in the watch
@@ -39,13 +41,30 @@ function fmt(m: MethodResult): string {
  * stays null, so nothing that reads a method's value - SoC, scoring, the
  * export's prediction column - ever sees it.
  */
-function refusedFormula(m: MethodResult): number | null {
-  return m.value == null && m.cdr?.refusal != null ? m.cdr.formulaVolts : null;
+export function refusedFormula(m: MethodResult): number | null {
+  return m.value == null ? (m.cdr?.refusal != null ? m.cdr.formulaVolts : m.shownNotUsed?.volts ?? null) : null;
+}
+
+/** The line under a refused row with a formula value: the CDR's reason, or "(formula X.XXX V - not accepted: <reason>)". */
+export function refusedFormulaText(m: MethodResult): string | null {
+  const f = refusedFormula(m);
+  if (f == null) return null;
+  if (m.cdr?.refusal != null) return `Not accepted: ${cdrRefusalText(m.cdr.refusal, m.id === 'cdr-aitken-raw', m.cdr.windows)}.`;
+  return `(formula ${f.toFixed(3)} V - not accepted: ${m.shownNotUsed!.reason})`;
 }
 
 function a11yValue(m: MethodResult): string {
   const f = refusedFormula(m);
   return f != null ? `formula gives ${f.toFixed(3)} volts, not accepted` : fmt(m);
+}
+
+/** The qualified figure's line in a row's sheet: the tier and range, or why there is none. */
+function qualifiedLine(m: MethodResult): string | null {
+  const q = m.qualified;
+  if (!q) return null;
+  if (q.tier === 'withheld' || q.value == null) return `No qualified figure: ${q.reason || 'no value'}.`;
+  const r = displayRange(q);
+  return `${displayText(q)}${r ? `, ${r}` : ''} · ${q.tier[0].toUpperCase()}${q.tier.slice(1)}. ${tierText(q)}`;
 }
 
 export function MethodComparison({
@@ -126,7 +145,7 @@ export function MethodComparison({
                     half an answer. */}
                 {formula != null && !open ? (
                   <Caption style={{ marginTop: 2, color: t.watch }}>
-                    {`Not accepted: ${cdrRefusalText(m.cdr!.refusal!, m.id === 'cdr-aitken-raw')}.`}
+                    {refusedFormulaText(m)}
                   </Caption>
                 ) : null}
                 {open ? (
@@ -135,6 +154,10 @@ export function MethodComparison({
                   }}>
                     <Caption>{m.basis}</Caption>
                     <Caption style={{ marginTop: 4, color: t.watch }}>{m.caveat}</Caption>
+                    {formula != null && !m.cdr ? (
+                      <Caption style={{ marginTop: 4, color: t.watch }}>{refusedFormulaText(m)}</Caption>
+                    ) : null}
+                    {qualifiedLine(m) ? <Caption style={{ marginTop: 4 }}>{qualifiedLine(m)}</Caption> : null}
                     {m.cdr ? <CdrWindows w={m.cdr} at25={m.id.endsWith('25c')} inset /> : null}
                   </View>
                 ) : null}
@@ -208,12 +231,12 @@ export function CdrWindows({ w, at25, inset }: { w: CdrWorkings; at25: boolean; 
             {`(V0·V2 − V1²) / (V0 − 2·V1 + V2) = ${w.formulaVolts.toFixed(3)} V, not accepted`}
           </Caption>
           <Caption style={{ marginTop: 2, color: t.watch }}>
-            {`Refused because ${cdrRefusalText(w.refusal!, !at25)}. The number is what the formula gives on these windows, not a prediction the app stands behind.`}
+            {`Refused because ${cdrRefusalText(w.refusal!, !at25, w.windows)}. The number is what the formula gives on these windows, not a prediction the app stands behind.`}
           </Caption>
         </>
       ) : refused ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>
-          {`No number: ${cdrRefusalText(w.refusal!, !at25)}. These averages are what it had to work with, not a fourth estimate.`}
+          {`No number: ${cdrRefusalText(w.refusal!, !at25, w.windows)}. These averages are what it had to work with, not a fourth estimate.`}
         </Caption>
       ) : (
         <Caption style={{ marginTop: space.xs }}>

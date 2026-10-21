@@ -21,7 +21,7 @@ import { currentCaveat } from '../../domain/currentCaveat';
 import { MethodComparison } from '../../ui/MethodComparison';
 import { socMethods, sohMethods, eolMethods, tempMethods, ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { currentRest, OCV_TARGET_MINUTES } from '../../domain/ocvFit';
-import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settledFully, settlingLine } from '../../domain/restReadings';
+import { buildRests, clock, hoursText, latestBest, latestSettledBest, mainReading65, settledFully, settlingLine, unsettledHint } from '../../domain/restReadings';
 import { restEma } from '../../domain/ocvEma';
 import { sohHistory, socHistory, socHistoryCaption, sohHistoryCaption } from '../../domain/history';
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat, Title } from '../../ui/components';
@@ -779,8 +779,8 @@ export default function VehicleScreen() {
         {restCurve.length >= 20 ? (
           <MethodComparison
             title="Open-circuit voltage"
-            methods={ocvMethods(restCurve)}
-            hint={`All six predict the same thing — the rested voltage at 12 hours, corrected to 25 °C — from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. They are directly comparable, and the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+            methods={ocvMethods(restCurve, { ongoing: true })}
+            hint={`Each predicts the voltage 12 hours after the engine stopped - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
           />
         ) : null}
 
@@ -841,7 +841,7 @@ export default function VehicleScreen() {
                       hint={settling ? 'not yet - it reads high until it settles'
                         : implied == null ? (chemOk ? shownRest.best.pctWithheld ?? 'temperature not measured' : 'chemistry unknown')
                         : shownRest.best.kind === 'direct' && !settledFully(shownRest.best)
-                          ? 'charge from voltage (BCI curve) - may read high under 12 h'
+                          ? `charge from voltage (BCI curve) - ${unsettledHint(shownRest.best)}`
                           : 'charge, from voltage alone (BCI curve)'}
                     />
                   );
@@ -851,7 +851,7 @@ export default function VehicleScreen() {
                   value={shownRest.best.restedS != null ? hoursText(shownRest.best.restedS).replace(' h', '') : '—'}
                   unit={shownRest.best.restedS != null ? 'h' : undefined}
                   hint={settledFully(shownRest.best) ? 'settled (12 h+)'
-                    : shownRest.best.kind === 'direct' ? 'under 12 h - may read high'
+                    : shownRest.best.kind === 'direct' ? unsettledHint(shownRest.best)
                     : shownRest.best.kind === 'prediction' ? '65-min reading' : 'still settling'}
                 />
               </Row>
