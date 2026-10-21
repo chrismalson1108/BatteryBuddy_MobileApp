@@ -267,7 +267,7 @@ export function qualifiedReading(volts: number, ctx: QualifiedReadingContext): Q
  * the CDR rows answer none of the 13 primary rests: raw 8 refused by the
  * board's own guard (#33 #45 #55 #73 #82 not-slowing, #63 #68 #71
  * first-step) and 5 'load-excluded' (#50 #78 #91 #95 #102); at 25 °C the
- * same, except #95 and #102 'temperature-invalid'. So this value is the
+ * same, except #63 'not-slowing' and #95 #102 'temperature-invalid'. So this value is the
  * B2.1 figure, kept because the ratchet allows only a rise, and it is a
  * bound from contaminated windows, not a measured error of an accepted
  * answer; the cap `single-observation` keeps the row Rough whatever the

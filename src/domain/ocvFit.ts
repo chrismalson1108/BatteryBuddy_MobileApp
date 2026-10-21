@@ -155,8 +155,9 @@ const isLoadPoint = (p: RestPoint) => p.amps != null && Number.isFinite(p.amps) 
 
 /**
  * THE CAR'S OWN SHUTDOWN DRAW (B3.1 review round 1, finding 1). After an
- * OBSERVED engine stop the car draws 1.9-16.8 A for 0.2-1.9 min from the
- * stop (every one of 733a's 13 primary rests). That draw is the load the
+ * OBSERVED engine stop the car draws current for a minute or two: on every
+ * one of 733a's 13 primary rests a peak of 1.9-16.8 A, its last row at or
+ * above 0.5 A 0.17-1.85 min after the stop. That draw is the load the
  * CDR's windows are timed from ("minutes since the load came off", the first
  * five discarded as the settle), and plan D5 / D46 keep the CDR's t = 0 at
  * the engine stop with no restart after it (restarting was measured as a
@@ -740,7 +741,13 @@ const predict = (f: Fit | null, basis: (t: number, s: number) => number, t: numb
  * measurement are left out of every 25 °C computation, which refuses when
  * more than 10 % of its points had to be.
  */
-export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
+/**
+ * `ongoing`: the rest is still being recorded (no engine row after it yet).
+ * Then a truth row whose rest has not yet reached 12 h 5 min is simply not
+ * available yet - 'rest-ends-in-window' is a refusal only for a rest that
+ * ENDED inside the truth window (B3.1 review note).
+ */
+export function ocvEstimates(rest: RestPoint[], opts: { ongoing?: boolean } = {}): OcvEstimate[] {
   const T = OCV_TARGET_MINUTES;
   const pw = lsqDetail(rest, PL_BASIS, PL_GRID);
   const st = lsqDetail(rest, SE_BASIS, SE_GRID);
@@ -753,7 +760,8 @@ export function ocvEstimates(rest: RestPoint[]): OcvEstimate[] {
     refusal: f.refusal === 'temperature-invalid' ? 'temperature-invalid' : null,
     pre: f.refusal === 'temperature-invalid' ? FIT_REFUSED_TEXT : '',
   });
-  const truthRefusal = (m: Measured12h) => (m.refusal === 'too-early' ? null : m.refusal);
+  const truthRefusal = (m: Measured12h) => (m.refusal === 'too-early' || (opts.ongoing === true && m.refusal === 'rest-ends-in-window')
+    ? null : m.refusal);
   // The points each 25 °C value was corrected from, for its tempco term.
   const quiet = quietPoints(rest);
   const fitSpan = tempSpanOf(quiet.filter((p) => p.t >= 5));

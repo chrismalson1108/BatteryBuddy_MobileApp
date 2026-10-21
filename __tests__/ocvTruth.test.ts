@@ -88,6 +88,11 @@ describe('synthetic refusals (plan B3.1)', () => {
     expect(measured12h(synth({ endMin: 600 }), false).refusal).toBe('too-early');
     expect(measured12h(synth({ endMin: 724 }), false).refusal).toBe('rest-ends-in-window');
     expect(ocvEstimates(synth({ endMin: 600 })).find((e) => e.id === 'measured-12h')!.refusal).toBeNull();
+    // Between 12:00 and 12:05 a rest still being recorded is not refused, only not yet available; a rest that
+    // ENDED there is refused (B3.1 review note).
+    const truthRow = (o: { ongoing?: boolean }) => ocvEstimates(synth({ endMin: 724 }), o).find((e) => e.id === 'measured-12h')!;
+    expect(truthRow({ ongoing: true })).toMatchObject({ volts: null, refusal: null });
+    expect(truthRow({})).toMatchObject({ volts: null, refusal: 'rest-ends-in-window' });
   });
 
   it('11 % of the readings without a temperature refuses the 25 °C rows; the raw rows still answer', () => {

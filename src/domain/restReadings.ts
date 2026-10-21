@@ -126,8 +126,21 @@ const BOARD_65_S = WINDOWS_END_S;
  * OCV-10: a phone read of the board this soon after a stored row (or during
  * the rest it closed) would have carried the board's reading if the board
  * had one. A day: the board holds its last reading until the next.
+ *
+ * ⚠️ NEVER PAST THE ROW'S OWN PARKED PERIOD (B3.1 review, OCV-10 note). When
+ * the log shows the engine running again after the row, the look stops at
+ * the period's last row (+ the same 10 minutes buildRests' inPeriod allows):
+ * the next drive's 65-minute reading replaces the board's, so a read in a
+ * LATER rest proves nothing about this one, and counting it would turn a
+ * genuine board 65-minute row into a 'phone' direct reading (an
+ * extrapolation shown as a terminal reading, without board-65-prediction).
+ * With no log around the row, or in the last (ongoing) period, the day
+ * applies. Changing it either way moves rows between board and phone:
+ * any change is a re-derivation (ratchet 'any-change').
  */
-const BOARD_READ_LOOK_S = 24 * 3600;
+export const BOARD_READ_LOOK_S = 24 * 3600;
+/** The slack after a parked period's last row that still belongs to it (buildRests' inPeriod). */
+const PERIOD_END_SLACK_S = 600;
 
 /* ---------------------------------------------------------- the board */
 
@@ -674,8 +687,17 @@ function buildRestsInner(a: {
   // engine stopped comes from the log. Rows under 65 minutes are the old
   // 30-minute live rows restedOcvForDisplay already ignores.
   const readSpans = reads.filter((g) => Number.isFinite(g.first_read) && Number.isFinite(g.last_read));
-  const boardReadAround = (s: StoredOcv) => readSpans.some((g) =>
-    g.last_read >= s.epoch_s - s.rested_s && g.first_read <= s.epoch_s + BOARD_READ_LOOK_S);
+  // The end of the look: a day, cut at the end of the row's own parked period when the engine ended it.
+  const lookEnd = (s: StoredOcv) => {
+    const day = s.epoch_s + BOARD_READ_LOOK_S;
+    const own = periods.find((p) => s.epoch_s >= p.startS - 60 && s.epoch_s <= p.rows[p.rows.length - 1].epoch_s + PERIOD_END_SLACK_S);
+    if (!own || !own.endedByEngine) return day;
+    return Math.min(day, own.rows[own.rows.length - 1].epoch_s + PERIOD_END_SLACK_S);
+  };
+  const boardReadAround = (s: StoredOcv) => {
+    const end = lookEnd(s);
+    return readSpans.some((g) => g.last_read >= s.epoch_s - s.rested_s && g.first_read <= end);
+  };
   const phone: StoredOcv[] = [];
   for (const s of a.stored) {
     if (!Number.isFinite(s.volts) || !(s.epoch_s > 0)) continue;

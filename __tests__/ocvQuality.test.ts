@@ -334,13 +334,31 @@ describe('the Falcon\'s 09-28 rest (graded -114.2 mV) at its true clocks', () =>
   const rests = buildRests({ log, board: b.board, stored: b.stored, reads: b.reads, quality: { chemistry: Chemistry.Flooded, voltsCalibrated: false } });
   const r = rests.find((x) => Math.abs(x.startS - Date.parse('2026-09-27T23:48:00Z') / 1000) <= 120)!;
 
-  it('its reading takes the clock from the log (time since the stop), is Rough or worse, and outside the box (another board)', () => {
+  it('its reading takes the clock from the log (time since the stop) and is Rough or worse', () => {
     expect(r.check!.deltaMv).toBeCloseTo(-114.2, 0);
     const q = r.best!.quality!;
     expect(q.clockS).toBe(r.best!.parkedS);
     expect(q.clockS! / 3600).toBeGreaterThan(12);
     expect(atMost(q.socQ.tier, 'rough')).toBe(true);
     expect(r.best!.quality!.socQ.caps).toContain('rest-under-24h');
+  });
+
+  it('with its device in the domain (C11) it is outside the OCV box (validated on 733a only): outside-validated-domain, at most Rough', () => {
+    // Without a domain nothing checks the device (readingCaps judges temperature and chemistry only).
+    expect(r.best!.quality!.socQ.caps).not.toContain('outside-validated-domain');
+    const domain = { tempC: 30, cca: 640, ah: 50, chem: Chemistry.Flooded, device: '441d644f7402' };
+    const withDomain = buildRests({
+      log, board: b.board, stored: b.stored, reads: b.reads, quality: { chemistry: Chemistry.Flooded, voltsCalibrated: false, domain },
+    }).find((x) => x.startS === r.startS)!;
+    const q = withDomain.best!.quality!.socQ;
+    expect(q.caps).toContain('outside-validated-domain');
+    expect(atMost(q.tier, 'rough')).toBe(true);
+    // The same reading with 733a as the device is not capped for its box (every other field is inside it).
+    const as733a = buildRests({
+      log, board: b.board, stored: b.stored, reads: b.reads,
+      quality: { chemistry: Chemistry.Flooded, voltsCalibrated: false, domain: { ...domain, device: '441d644f733a' } },
+    }).find((x) => x.startS === r.startS)!;
+    expect(as733a.best!.quality!.socQ.caps).not.toContain('outside-validated-domain');
   });
 
   it('its slides EMA(h) - V(12 h) lie inside the settling bound at every horizon it reached (cross-board, qualitative)', () => {

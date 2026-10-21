@@ -17,7 +17,12 @@ import type { Reading65 } from './restReadings';
 import type { MethodResult } from './methodsCore';
 
 /** What the panels need to qualify a row: is the board's voltage calibrated (unknown = no), and the chemistry for the bars. */
-export interface MethodQualityContext { voltsCalibrated?: boolean | null; chem?: Chemistry | null }
+export interface MethodQualityContext {
+  voltsCalibrated?: boolean | null;
+  chem?: Chemistry | null;
+  /** ocvMethods only: the rest is still being recorded (ocvEstimates' `ongoing`). */
+  ongoing?: boolean;
+}
 
 const FIT_MODEL: Record<string, FitModel> = { 'power-25c': 'power', 'stretched-25c': 'stretched', 'exp-25c': 'exp' };
 
@@ -46,8 +51,11 @@ function tempcoOver(span: TempSpan | null | undefined): { terms: Term[]; caps: C
  *    rounded up): Rough.
  *  - Fits: a one-sided method-error bound of 1.25 x max(fit - V12) at the
  *    horizon the fit's data reached (fitMethodErrorV), and the cap
- *    `curve-fit`: Rough or withheld (the plan's ruling; the bound alone let
- *    them reach Estimated at 8-12 h of data - B3.1 review round 1, finding 3).
+ *    `single-observation`: Rough or withheld (the plan's ruling; the bound
+ *    alone let them reach Estimated at 8-12 h of data - B3.1 review round 1,
+ *    finding 3). A fit is one rest's curve carried on to 12 h, the same
+ *    single observation the CDR row is; the existing cap is reused so
+ *    qualifier.ts (B1.5's CAPS / CAP_CEILING, ratchet-pinned) is untouched.
  *  - Truth rows: the voltage gain - a reading, not a prediction.
  * Every row carries the voltage gain (and `uncalibrated-volts` until the
  * board's voltage is checked against a meter), and every 25 °C row (the
@@ -68,7 +76,7 @@ export function qualifyOcvRow(e: OcvEstimate, dataMin: number, ctx: MethodQualit
   } else if (FIT_MODEL[e.id]) {
     const m = fitMethodErrorV(FIT_MODEL[e.id], dataMin / 60);
     terms.push({ id: 'fit-method-error', label: 'This curve reads high at 12 h (1.25 x the worst observed)', kind: 'bound', lo: m.lo, hi: m.hi, resolved: true });
-    caps.push('curve-fit');
+    caps.push('single-observation');
   }
   if (e.space === '25c' && v != null) {
     const tc = tempcoOver(e.tempSpan);
@@ -98,7 +106,7 @@ export function qualifyOcvRow(e: OcvEstimate, dataMin: number, ctx: MethodQualit
  */
 export function ocvMethods(rest: RestPoint[], ctx: MethodQualityContext = {}): MethodResult[] {
   const dataMin = rest.length ? Math.max(...rest.map((p) => p.t)) : 0;
-  return ocvEstimates(rest).map((e) => ({
+  return ocvEstimates(rest, { ongoing: ctx.ongoing === true }).map((e) => ({
     id: e.id,
     label: e.label,
     basis: e.basis,

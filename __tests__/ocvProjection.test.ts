@@ -23,7 +23,7 @@ import {
   PROJECTION_MIN_RUN_S, PROJECTION_NB_DS_V_PER_H, PROJECTION_NB_DT_C, PROJECTION_NB_DV, PROJECTION_NB_MIN,
   PROJECTION_PAUSE_GUARD_S, PROJECTION_PAUSE_START_MAX_S, PROJECTION_RAIL_A, PROJECTION_SHOW_FORMULA_ON,
   PROJECTION_SLOPE_SANE_V_PER_H, PROJECTION_WINDOW_S, chi2UpperFactor, projection12h, projectionInputs,
-  projectionsForRests, qualifiedProjection, restV12, type EarlierRest, type Projection12h, type ProjectionInputs,
+  outsideNeighbourSpan, projectionsForRests, qualifiedProjection, restV12, type EarlierRest, type Projection12h, type ProjectionInputs,
   type ProjectionRest,
 } from '../src/domain/ocvProjection';
 import { buildRests, type RestLogRow } from '../src/domain/restReadings';
@@ -62,6 +62,11 @@ const PROJ_RESTS = ALL.map((r) => asProjRest(r, rawTemp));
 const PROJS = projectionsForRests(PROJ_RESTS, { annotations: ANNS, deviceId: D733 });
 const P13 = [33, 45, 50, 55, 63, 68, 71, 73, 78, 82, 91, 95, 102];
 const byIdx = (idx: number) => ({ rest: ALL[idx], proj: PROJS[idx] });
+/**
+ * #82's own T6 / S60 / EMA6 (40.69 °C, -15.4 mV/h, 12.6863 V) against the range its 5 neighbours span
+ * (37.69-43.38 °C, -18.4..-13.0 mV/h, 12.6689-12.6916 V): inside. IN-SAMPLE REGRESSION PIN.
+ */
+const OUTSIDE_82 = false;
 
 /* ------------------------------------------------------------ constants */
 
@@ -348,6 +353,25 @@ describe('step 8 on synthetic inputs (rules)', () => {
     expect(projection12h(cur, [...four, ...extra]).refusal).toBe('too-few-comparable');
     expect(projection12h(cur, [...four, ...extra]).neighbours!.n).toBe(4);
   });
+  it('outside the neighbour box (plan B3.1 PRE-5): a rest beyond the range its neighbours span is capped outside-validated-domain (Rough)', () => {
+    // Inside: neighbours at 36-40 °C around a 38 °C rest.
+    const inside = projection12h(cur, [36, 37, 38, 39, 40].map((t, i) => nb(i, 0.01, { tempAtH: t })));
+    expect(inside.refusal).toBeNull();
+    expect(inside.neighbours!.span!.tempC).toEqual([36, 40]);
+    expect(outsideNeighbourSpan(inside)).toBe(false);
+    expect(qualifiedProjection(inside, { voltsCalibrated: false }).caps).not.toContain('outside-validated-domain');
+    // Every neighbour within 5 °C of the rest, but all of them warmer: accepted, an extrapolation of its validation.
+    for (const o of [{ tempAtH: 41 }, { slopeVPerH: -0.017 }, { emaAtH: 12.70 }] as Partial<ProjectionInputs>[]) {
+      const p = projection12h(cur, [0, 1, 2, 3, 4].map((i) => nb(i, 0.01, o)));
+      expect(p.refusal).toBeNull();
+      expect(outsideNeighbourSpan(p)).toBe(true);
+      const q = qualifiedProjection(p, { voltsCalibrated: true });
+      expect(q.caps).toEqual(expect.arrayContaining(['projection', 'outside-validated-domain']));
+      expect(q.tier).toBe('rough');
+    }
+    // A refused rest has no value and is never capped for its box (it is withheld).
+    expect(outsideNeighbourSpan(projection12h(cur, [0, 1, 2, 3].map((i) => nb(i, 0.01, { tempAtH: 41 }))))).toBe(false);
+  });
   it('a refusal before step 8 is passed through untouched, with no value', () => {
     const p = projection12h({ ...cur, refusal: 'slope-not-falling' }, [0, 1, 2, 3, 4].map((i) => nb(i, 0.001)));
     expect(p).toMatchObject({ refusal: 'slope-not-falling', volts: null, neighbours: null, bandV: null });
@@ -428,6 +452,10 @@ describe('OCV-2 isolation', () => {
     expect(row.qualified!.caps).toEqual(expect.arrayContaining(['projection', 'uncalibrated-volts']));
     expect(['estimated', 'rough']).toContain(row.qualified!.tier);
     expect(row.caveat).toContain('band ±29 mV');
+    // #82 lies inside the range its 5 neighbours span (IN-SAMPLE REGRESSION PIN), so no outside-validated-domain.
+    expect(p.neighbours!.span!.tempC).toEqual([37.69, 43.38]);
+    expect(outsideNeighbourSpan(p)).toBe(OUTSIDE_82);
+    expect(row.qualified!.caps.includes('outside-validated-domain')).toBe(OUTSIDE_82);
     // Without a projection passed, the panel keeps its two rows (screens wire it in batch 4).
     expect(restVoltageMethods(null, null).map((m) => m.id)).toEqual(['rest-65min', 'rest-ema']);
     // A qualified projection with no value is withheld and says why.

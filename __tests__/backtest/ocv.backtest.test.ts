@@ -343,7 +343,8 @@ describe('every method at every horizon (in-sample regression pins; LOO / time-o
       };
       expect(Object.fromEntries(items.filter((it) => wakeMin(it).length).map((it) => [it.idx, wakeMin(it)])))
         .toEqual({ 50: [30.37, 30.53], 78: [6.62], 91: [30.48], 95: [30.48], 102: [30.25] });
-      // The car's own shutdown draw (0-1.9 min after the stop) is exempt on every rest; it is the first load event.
+      // The car's own shutdown draw is exempt on every rest; it is the first load event (peak 1.9-16.8 A, its last row
+      // 0.17-1.85 min after the stop).
       for (const [i, it] of items.entries()) {
         const shut = c65[i].filter((p) => p.shutdown);
         expect([it.idx, shut.length > 0, shut.every((p) => p.t < 2)]).toEqual([it.idx, true, true]);
@@ -478,7 +479,7 @@ describe('B3.1: the comparison rows\' method errors hold the worst observed (in-
     const m = metric('ocv.fitMethodErrorMax', {
       algorithm: 'ocv', unit: 'mV (max, fit - V12 at 25 °C)', value: worstAll, n: 10, direction: 'none', inSample: true,
       baselineKey: 'ocv.fitMethodErrorMax', role: 'derivation', fixture: F733,
-      note: `The largest amount any fit read above the 25 °C 12-hour truth, over 3 models x 7 horizons on 10 rests, on the app's points and on B2.1's (worst app/B2.1 per cell, mV: ${cells.join(', ')}). ocvQuality.FIT_METHOD_ERROR_MV holds the larger of 1.25 x each cell's worst on either, rounded up (smallest headroom on the app's points ${tightest.toFixed(2)} mV). Every fit row is Rough or withheld (cap curve-fit), asserted on these rests at every horizon below.`,
+      note: `The largest amount any fit read above the 25 °C 12-hour truth, over 3 models x 7 horizons on 10 rests, on the app's points and on B2.1's (worst app/B2.1 per cell, mV: ${cells.join(', ')}). ocvQuality.FIT_METHOD_ERROR_MV holds the larger of 1.25 x each cell's worst on either, rounded up (smallest headroom on the app's points ${tightest.toFixed(2)} mV). Every fit row is Rough or withheld (cap single-observation), asserted on these rests at every horizon below.`,
     });
     expect(assertMetric(m)).toBeCloseTo(205.5, 1);
   });
@@ -487,7 +488,7 @@ describe('B3.1: the comparison rows\' method errors hold the worst observed (in-
   const qualifyRow = needValue<(e: ReturnType<typeof ocvEstimates>[number], dataMin: number, ctx: { voltsCalibrated?: boolean | null }) => QRow>(
     'src/domain/methods', 'qualifyOcvRow', 'row tiers');
 
-  (fitTable != null && qualifyRow != null ? it : it.skip)('row tiers on the 13 rests at 65 min / 2 / 4 / 6 / 8 / 10 / 11 / 12 h, calibrated and not: every fit row Rough or withheld (cap curve-fit); every 25 °C row with a value carries the OCV tempco term; the 25 °C truth is never Confirmed', () => {
+  (fitTable != null && qualifyRow != null ? it : it.skip)('row tiers on the 13 rests at 65 min / 2 / 4 / 6 / 8 / 10 / 11 / 12 h, calibrated and not: every fit row Rough or withheld (cap single-observation); every 25 °C row with a value carries the OCV tempco term; the 25 °C truth is never Confirmed', () => {
     const H = [65 / 60, 2, 4, 6, 8, 10, 11, 12, 13];
     const FITS = ['power-25c', 'stretched-25c', 'exp-25c'];
     const tally: Record<string, Record<string, number>> = {};
@@ -506,7 +507,7 @@ describe('B3.1: the comparison rows\' method errors hold the worst observed (in-
             if (FITS.includes(e.id)) {
               fitRows += 1;
               expect([it.idx, h, cal, e.id, ['rough', 'withheld'].includes(q.tier)]).toEqual([it.idx, h, cal, e.id, true]);
-              expect([it.idx, h, e.id, q.caps.includes('curve-fit')]).toEqual([it.idx, h, e.id, true]);
+              expect([it.idx, h, e.id, q.caps.includes('single-observation')]).toEqual([it.idx, h, e.id, true]);
             }
             if (e.space === '25c' && e.volts != null) {
               expect([it.idx, h, e.id, q.terms.some((t) => t.id === 'ocv-tempco')]).toEqual([it.idx, h, e.id, true]);
@@ -524,10 +525,37 @@ describe('B3.1: the comparison rows\' method errors hold the worst observed (in-
     expect(truth25).toBe(20);
     recordNote({
       id: 'ocv.rowTiers', algorithm: 'ocv',
-      text: `B3.1 fix round 1: OCV comparison-row tiers on 733a's 13 primary rests through the app's points at 65 min / 2 / 4 / 6 / 8 / 10 / 11 / 12 / 13 h of data, uncalibrated and calibrated (count per tier): ${Object.entries(tally).map(([k, v]) => `${k} ${Object.entries(v).map(([t, n]) => `${t} ${n}`).join(', ')}`).join('; ')}. Every fit row is Rough or withheld (cap curve-fit), every 25 °C row with a value carries the OCV tempco term, and the 25 °C truth is never Confirmed.`,
+      text: `B3.1 fix round 1: OCV comparison-row tiers on 733a's 13 primary rests through the app's points at 65 min / 2 / 4 / 6 / 8 / 10 / 11 / 12 / 13 h of data, uncalibrated and calibrated (count per tier): ${Object.entries(tally).map(([k, v]) => `${k} ${Object.entries(v).map(([t, n]) => `${t} ${n}`).join(', ')}`).join('; ')}. Every fit row is Rough or withheld (cap single-observation), every 25 °C row with a value carries the OCV tempco term, and the 25 °C truth is never Confirmed.`,
     });
     dump.rowTiers = tally;
   }, 600000);
+
+  (fitTable != null ? it : it.skip)('B3.1 fix, D44 disclosure: each fit cell on the app\'s points (loads and the 30 min after each left out) against B2.1\'s points (no current), paired RMS (in-sample)', () => {
+    const models = [['power', 'power25'], ['stretched', 'stretched25'], ['exp', 'exp25']] as const;
+    const cells: { cell: string; app: number; b21: number; diff: number; half: number; worse: boolean }[] = [];
+    for (const [model, method] of models) {
+      for (const { k } of HORIZONS) {
+        const a = row(method, k).errsMv;
+        const b = legacyRow(method, k).errsMv;
+        const d = pairedDiff(a, b);
+        expect([model, k, d.n]).toEqual([model, k, 10]);
+        const half = d.ci ? (d.ci.hi - d.ci.lo) / 2 : Infinity;
+        // D44 rule 2: worse by more than max(paired-CI half-width, 1 mV).
+        const worse = d.diff! > Math.max(half, 1);
+        cells.push({ cell: `${model}@${k}`, app: d.a!, b21: d.b!, diff: d.diff!, half, worse });
+      }
+    }
+    // IN-SAMPLE REGRESSION PIN (a disclosure, not a claim): 65 min-4 h are no worse (power and stretched -0.7..-1.5 mV,
+    // exp -0.3..-6.8 mV); from 6 h on every model reads worse, power +7.2/+6.4/+5.3/+2.4 mV at 6/8/10/11 h.
+    expect(cells.filter((c) => c.worse).map((c) => c.cell)).toEqual(['power', 'stretched', 'exp'].flatMap((m) => ['6h', '8h', '10h', '11h'].map((k) => `${m}@${k}`)));
+    expect(cells.find((c) => c.cell === 'power@6h')!.diff).toBeCloseTo(7.2, 1);
+    expect(Math.max(...cells.map((c) => c.diff))).toBeCloseTo(7.2, 1);
+    recordNote({
+      id: 'ocv.fitLoadExclusionD44', algorithm: 'ocv',
+      text: `B3.1 fix round 1 (D44 disclosure): every fit cell's RMS against the 25 °C truth on the app's points (restPointsFrom with the current: loads and the 30 minutes after each left out, the car's shutdown draw exempt) and on B2.1's points (no current), paired over the same 10 rests (mV, app / B2.1 / diff [CI half-width]): ${cells.map((c) => `${c.cell} ${c.app.toFixed(1)} / ${c.b21.toFixed(1)} / ${c.diff >= 0 ? '+' : ''}${c.diff.toFixed(1)} [${c.half.toFixed(1)}]`).join('; ')}. Worse than D44 rule 2 allows: ${cells.filter((c) => c.worse).map((c) => c.cell).join(', ') || 'none'}. The cause is the plan's own load-exclusion rule (B3.1: both screens leave out loads and the 30 minutes after each): the +5, +7 and +9.5 h wakes' recovery dips no longer pull the fits down, so they read higher. No guard was loosened; the method-error table holds the larger of the two derivations.`,
+    });
+    dump.fitLoadExclusion = cells;
+  });
 
   (cdrErr != null && fitTable != null ? it.skip : it)('baseline mode: the B3.1 method-error constants are absent on this checkout (n/a)', () => {
     // The same ids as the branch metrics above; joined so each literal id appears once (harnessCore's uniqueness scan).
@@ -704,6 +732,27 @@ describe('the 6-hour EMA-slope projection, prototype (harness port of study 4.2-
     expect(assertMetric(m)).toBeCloseTo(8.7, 1);
     expect(bias(e)!).toBeCloseTo(-5.4, 1);
     dump.projection = { e, ci: boot.ci };
+  });
+
+  // B2.1's request (B3.1 review note): the app's projection reproduces this prototype's per-rest values. The app's
+  // steps 1-5 are the prototype's conditions 1-4 (the EMA causal on rows <= 6 h), so its formula equals the
+  // prototype's on every rest the prototype answers. Absent on main 5fb267f (baseline mode): skipped there.
+  type ProjRow = { epoch_s: number; volts: number; amps: number; temp_c: number | null };
+  const projInputsFn = need<(r: { startS: number; engineOff: boolean; stopGapS?: number | null; rows: ProjRow[] }) => { formulaVolts: number | null; refusal: string | null }>(
+    'src/domain/ocvProjection', 'projectionInputs', 'the app projection');
+  (projInputsFn != null ? it : it.skip)('the app\'s projectionInputs gives the prototype\'s formula value on every rest the prototype answers (to 1e-9 V; in-sample)', () => {
+    const both = pr.filter((x) => x.p.refusal == null).map((x) => {
+      const r = x.it.rest;
+      const a = projInputsFn!({
+        startS: r.startS, engineOff: r.engineStopS != null, stopGapS: r.stopGapS,
+        rows: r.rows.map((y) => ({ epoch_s: y.epoch_s, volts: y.volts, amps: y.amps, temp_c: y.tempValidC })),
+      });
+      return { idx: x.it.idx, proto: x.p.formula!, app: a.formulaVolts, refusal: a.refusal };
+    });
+    expect(both.map((b) => b.idx)).toEqual([45, 50, 55, 63, 68, 71, 73, 78, 82, 102]);
+    for (const b of both) expect([b.idx, b.app != null && Math.abs(b.app - b.proto) < 1e-9]).toEqual([b.idx, true]);
+    // The app refuses #102 at step 7 (its frozen temperature), still with the same formula value (shown, never used).
+    expect(both.filter((b) => b.refusal != null).map((b) => [b.idx, b.refusal])).toEqual([[102, 'temp-invalid']]);
   });
 
   it('the full guard (condition 5, the validated domain) also refuses #102 for its frozen temperature: n = 9, RMS 8.8 mV', () => {

@@ -1946,10 +1946,7 @@
     "no-rating:not-confirmed",
     "no-rating:not-good",
     "no-rating:not-estimated",
-    "no-rating:not-rough",
-    "curve-fit:not-confirmed",
-    "curve-fit:not-good",
-    "curve-fit:not-estimated"
+    "no-rating:not-rough"
    ],
    "looserIs": "removed",
    "why": "CAP_CEILING as '<cap>:not-<tier>' for every tier above each cap's ceiling. Raising a ceiling loses elements (looser); lowering one adds them; removing a cap loses all of its claims.",
@@ -4718,6 +4715,15 @@
    "value": 0.1,
    "looserIs": "higher",
    "why": "B3.1 fix round 1: a CDR window that lost more than this fraction of its logged readings to wakes (loads and the 30 minutes after each) is refused 'load-excluded'. Higher keeps part-window means of a recovering battery.",
+   "addedBy": "B3.1"
+  },
+  {
+   "id": "rest.boardReadLookS",
+   "module": "src/domain/restReadings",
+   "export": "BOARD_READ_LOOK_S",
+   "value": 86400,
+   "looserIs": "any-change",
+   "why": "OCV-10: how long after a stored board-shaped row a phone read of the board still proves the board had no such reading (cut at the end of the row's own parked period when the engine ended it). Longer turns genuine board rows into phone direct readings; shorter turns phone rows into board readings: either way rows move, so any change is a re-derivation.",
    "addedBy": "B3.1"
   }
  ]

@@ -138,7 +138,20 @@ export interface ProjectionInputs {
   refusal: ProjectionRefusal | null;
 }
 
-export interface ProjectionNeighbours { n: number; rmsV: number; maxAbsV: number }
+/** [lowest, highest] of one neighbour coordinate. */
+export type Span = readonly [number, number];
+
+/**
+ * The comparable earlier rests and their errors. `span`: the range the
+ * neighbours' own T6 / S60 / EMA6 cover (null with none). An accepted rest
+ * lies within 5 °C / 4 mV/h / 40 mV of EACH neighbour, but may still lie
+ * beyond the range they span together; qualifiedProjection then adds
+ * `outside-validated-domain` (plan B3.1: "outside the neighbour box").
+ */
+export interface ProjectionNeighbours {
+  n: number; rmsV: number; maxAbsV: number;
+  span?: { tempC: Span; slopeVPerH: Span; emaV: Span } | null;
+}
 
 export interface Projection12h extends Omit<ProjectionInputs, 'refusal'> {
   /**
@@ -308,7 +321,13 @@ export function projection12h(cur: ProjectionInputs, earlier: readonly EarlierRe
   const n = errs.length;
   const rmsV = n ? Math.sqrt(errs.reduce((s, x) => s + x * x, 0) / n) : 0;
   const maxAbsV = n ? Math.max(...errs.map(Math.abs)) : 0;
-  const neighbours = { n, rmsV, maxAbsV };
+  const range = (xs: number[]): Span => [Math.min(...xs), Math.max(...xs)];
+  const span = n ? {
+    tempC: range(nb.map((e) => e.inputs.tempAtH!)),
+    slopeVPerH: range(nb.map((e) => e.inputs.slopeVPerH!)),
+    emaV: range(nb.map((e) => e.inputs.emaAtH!)),
+  } : null;
+  const neighbours = { n, rmsV, maxAbsV, span };
   if (n < PROJECTION_NB_MIN) return { ...base, neighbours, refusal: 'too-few-comparable' };
   if (maxAbsV > PROJECTION_BAND_FLOOR_V) return { ...base, neighbours, refusal: 'comparable-outside-band' };
   const bandV = Math.max(PROJECTION_BAND_FLOOR_V, 2 * rmsV * chi2UpperFactor(n));
@@ -383,7 +402,7 @@ export const PROJECTION_REFUSAL_TEXT: Readonly<Record<ProjectionRefusal, string>
   'log-gap': 'the log has a hole of more than 5 minutes before 6 h',
   'rail': 'the current channel hit its rail before 6 h',
   'wake-at-6h': 'something was drawing current at 6 h',
-  'no-ema': 'the 10-minute average does not reach back to 5 h',
+  'no-ema': 'there is no 10-minute average at 6 h (a wake-up or a hole in the log ended it)',
   'window-broken': 'a wake-up restarted the 10-minute average inside the last hour before 6 h',
   'run-too-young': 'the 10-minute average restarted less than 90 minutes before 6 h',
   'pause-in-window': 'something drew current in the 90 minutes before 6 h, outside the first 5 minutes of the hour',
@@ -407,16 +426,31 @@ export function projectionCaveat(p: Pick<Projection12h, 'bandV'> | null): string
 }
 
 /**
+ * Does an accepted projection lie beyond the range its neighbours span, in
+ * board temperature, slope or EMA at 6 h? Then the band was validated on
+ * rests all on one side of it: an extrapolation of the validation, not an
+ * interpolation. False with no value or no span.
+ */
+export function outsideNeighbourSpan(p: Pick<Projection12h, 'volts' | 'neighbours' | 'tempAtH' | 'slopeVPerH' | 'emaAtH'>): boolean {
+  const sp = p.neighbours?.span;
+  if (p.volts == null || !sp) return false;
+  const out = (x: number | null, [lo, hi]: Span) => x == null || !Number.isFinite(x) || x < lo || x > hi;
+  return out(p.tempAtH, sp.tempC) || out(p.slopeVPerH, sp.slopeVPerH) || out(p.emaAtH, sp.emaV);
+}
+
+/**
  * The accepted projection, qualified as rest_volts (plan B3.1 PRE-5): the
  * method error ± bandV (provenance 'projection-method-error') and the
  * voltage gain, cap `projection` (Estimated at best), and
- * `outside-validated-domain` where the domain (when given) is outside the
- * box the projection was developed on. Withheld when there is no value.
- * NEVER A PERCENTAGE.
+ * `outside-validated-domain` (Rough) when the rest lies beyond the range its
+ * neighbours span (outsideNeighbourSpan: the plan's "outside the neighbour
+ * box") or, when the caller gives a domain, outside the box the projection
+ * was developed on. Withheld when there is no value. NEVER A PERCENTAGE.
  */
 export function qualifiedProjection(p: Projection12h, ctx: { voltsCalibrated: boolean; domain?: DomainContext }): Qualified {
   const caps: Cap[] = ['projection'];
   const terms: Term[] = [];
+  if (outsideNeighbourSpan(p)) caps.push('outside-validated-domain');
   if (p.volts != null && p.bandV != null) {
     terms.push({ id: 'projection-method-error', label: 'Projection error on this battery\'s comparable rests', kind: 'bound', lo: p.bandV, hi: p.bandV, resolved: true });
     const vt = voltsTerms({ voltsCalibrated: ctx.voltsCalibrated, volts: p.volts, isEma: false });

@@ -779,7 +779,7 @@ export default function VehicleScreen() {
         {restCurve.length >= 20 ? (
           <MethodComparison
             title="Open-circuit voltage"
-            methods={ocvMethods(restCurve)}
+            methods={ocvMethods(restCurve, { ongoing: true })}
             hint={`Each predicts the voltage 12 hours after the engine stopped - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
           />
         ) : null}

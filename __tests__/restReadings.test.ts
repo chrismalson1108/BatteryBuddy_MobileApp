@@ -16,7 +16,7 @@
  * Every rule here has a control that fails when the rule is removed.
  */
 import {
-  AT_12H_MAX_LATE_S, PHONE_SOC_METHOD, boardVerdict, buildRests, directLabel, isPhoneSocMethod, latestBest, latestSettledBest,
+  AT_12H_MAX_LATE_S, BOARD_READ_LOOK_S, PHONE_SOC_METHOD, boardVerdict, buildRests, directLabel, isPhoneSocMethod, latestBest, latestSettledBest,
   logWindows, noReadingReason, ocvExtrapolate, parkedPeriods, preCrankRestReading, PRE_CRANK_MAX_GAP_S,
   restSummaryLine, settledFully, TRUE_REST_S, unsettledHint, WINDOWS_END_S, type BoardOcv, type BoardRead, type Rest,
   type RestLogRow, type StoredOcv,
@@ -462,6 +462,27 @@ describe('B3.1: the stop gap, the 12-hour grading order, OCV-10 and the qualifie
     const reads: BoardRead[] = [{ reboots: 3, ocv_epoch: t0 + 100, first_read: t0 + 43200 + 3600, last_read: t0 + 43200 + 3700 }];
     const [b] = buildRests({ log: [], board: [], stored, reads });
     expect(b.direct.map((d) => d.kind)).toEqual(['phone']);
+  });
+
+  test('OCV-10: the look for a board read stops at the end of the row\'s own parked period (a later rest\'s read proves nothing)', () => {
+    expect(BOARD_READ_LOOK_S).toBe(24 * 3600);
+    // Quiet 0-5 h, the engine runs 5-5.5 h, quiet again to 10 h. A board-shaped 65-minute row with no twin.
+    const log: RestLogRow[] = [row(0, 14.1)];
+    for (let s = 10; s < 5 * 3600; s += 60) log.push(row(s, 12.60));
+    for (let s = 5 * 3600; s < 5.5 * 3600; s += 60) log.push(row(s, 14.1));
+    for (let s = 5.5 * 3600; s <= 10 * 3600; s += 60) log.push(row(s, 12.62));
+    const stored: StoredOcv[] = [{ epoch_s: t0 + 10 + 3900, volts: 12.70, temp_c: 25, rested_s: 3900, soc_method: 'bci-v1' }];
+    const kinds = (reads: BoardRead[]) => {
+      const rs = buildRests({ log, board: [], stored, reads });
+      const first = rs.find((r) => r.startS === t0 + 10)!;   // rests come newest first
+      return { n65: first.readings65.filter((x) => x.source === 'board').length, phone: rs.flatMap((r) => r.direct.filter((d) => d.kind === 'phone')).length };
+    };
+    // A read in the NEXT rest (8 h, the board's reading replaced by then): the row stays the board's 65-minute one.
+    expect(kinds([{ reboots: 3, ocv_epoch: t0 + 7 * 3600, first_read: t0 + 8 * 3600, last_read: t0 + 8 * 3600 + 100 }])).toEqual({ n65: 1, phone: 0 });
+    // A read inside its own rest that held no such reading: the phone's own row.
+    expect(kinds([{ reboots: 3, ocv_epoch: t0 + 100, first_read: t0 + 2 * 3600, last_read: t0 + 2 * 3600 + 100 }])).toEqual({ n65: 0, phone: 1 });
+    // No reads at all: the board's.
+    expect(kinds([])).toEqual({ n65: 1, phone: 0 });
   });
 
   test('OCV-10 on real data: every stored row of rests_2026-10-02.json, and all 12 of 733a\'s in the backtest fixture, stay board rows', () => {

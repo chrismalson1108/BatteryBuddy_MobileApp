@@ -294,8 +294,8 @@ export default function RestDetailScreen() {
         {stretch.length >= 20 ? (
           <MethodComparison
             title="Other ways to predict it"
-            methods={ocvMethods(stretch)}
-            hint={`Each predicts the voltage 12 hours after the engine stopped - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from the ${stretch.length} logged readings since ${clock(rest.startS)}. Loads and the 30 minutes after each are left out. Tap a row for what it assumes.`}
+            methods={ocvMethods(stretch, { ongoing: rest.ongoing })}
+            hint={`Each predicts the voltage 12 hours after ${rest.engineOff ? 'the engine stopped' : 'the log on this phone began (the engine stop was not seen, so every time here is counted from the first logged reading)'} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from the ${stretch.length} logged readings since ${clock(rest.startS)}. Loads and the 30 minutes after each are left out. Tap a row for what it assumes.`}
           />
         ) : null}
 
