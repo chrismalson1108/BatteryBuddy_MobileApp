@@ -16,7 +16,13 @@ import { REPO_ROOT, baselineMode } from '../../test-support/backtest/adapters';
 
 const FILE = path.join(REPO_ROOT, '__tests__', 'backtest', 'baseline.json');
 const MAIN_SHA = '5fb267f7939e633f1e8a5930a1f812be067ce983';
-/** The integration head B2.5 was built on (cc/20261020-accuracy-plan after B2.1 and B2.2). */
+/**
+ * The integration head B2.5 was built on: cc/20261020-accuracy-plan after B2.1 and B2.2. The "batch1"
+ * column is this head's src/, so besides batch 1 it carries B2.3, B2.4 and B2.6 and the batch-3 packages
+ * B3.4, B3.5 and B3.6 (B3.6 tightened restReadings.boardVerdict; B3.4 touched parasitic.ts and
+ * chemistry.ts). None of them moved a recorded metric: the columns differ only in the attributed rows
+ * below, and a bisect at fc70470 (before B1.6) and b576b79 (the B1.6 merge) reproduces the freeze rows.
+ */
 const INTEGRATION_HEAD = '24b7b351e10cc2d218c192f0e55c8dce1cd52f58';
 const HARNESS_PREFIXES = ['test-support/', 'scripts/backtest/', '__tests__/backtest/', '__tests__/fixtures/backtest/'];
 
@@ -39,8 +45,8 @@ const ATTRIBUTION: Record<string, { pkg: string; kind: 'absent' | 'behaviour'; w
   'soc.fusionAdoptionMet': { pkg: 'B1.5', kind: 'absent', why: 'the SOC-9 fusion evaluation needs the B1.5 bands' },
   'soc.freezeConvertedHoursConnected': { pkg: 'B1.6', kind: 'behaviour', why: 'frozen-temperature refusal: no voltage/last-rest conversion at the stuck temperature' },
   'soc.freezeConvertedHoursDisconnected': { pkg: 'B1.6', kind: 'behaviour', why: 'frozen-temperature refusal (pick verdicts, seed)' },
-  'soc.freezeUncappedCountHoursConnected': { pkg: 'B1.6', kind: 'behaviour', why: 'live temperature gate caps the count at Rough' },
-  'soc.freezeUncappedCountHoursDisconnected': { pkg: 'B1.6', kind: 'behaviour', why: 'live temperature gate caps the count at Rough' },
+  'soc.freezeUncappedCountHoursConnected': { pkg: 'B1.6', kind: 'behaviour', why: 'batch1 shows no charge figure in any freeze hour: the count is not re-anchored at the stuck temperature, a newer last rest it cannot convert outranks it, and the card reads "not computed (temperature not measured)". The batch1 zero is vacuous (no count to cap).' },
+  'soc.freezeUncappedCountHoursDisconnected': { pkg: 'B1.6', kind: 'behaviour', why: 'batch1 shows no charge figure in any freeze hour: the seed is refused, there is no count, and the card reads "not computed (temperature not measured)". The batch1 zero is vacuous (no count to cap).' },
 };
 
 const read = (): { format: string; columns: Record<string, Column> } => JSON.parse(fs.readFileSync(FILE, 'utf8'));

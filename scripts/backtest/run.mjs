@@ -4,7 +4,7 @@
  * package.json - an EAS fingerprint input's neighbour - is untouched.
  *
  *   BACKTEST_REPORT_DIR=backtest-report node scripts/backtest/run.mjs [--baseline] [-- <extra jest args>]
- *   BACKTEST_REPORT_DIR=<dir> node scripts/backtest/run.mjs --baseline --archive-of <sha> --source-repo <repo>
+ *   BACKTEST_REPORT_DIR=<dir> node scripts/backtest/run.mjs --baseline --archive-of <sha> --source-repo <repo> [--harness-of <sha>]
  *
  * 1. Empties <dir>/results.jsonl (a generated file) and sets BACKTEST_REPORT_DIR for jest.
  * 2. Runs jest on __tests__/backtest with --ci. --baseline also sets BACKTEST_BASELINE_MODE=1 (amendment
@@ -16,7 +16,9 @@
  *    and the uncommitted paths come from archive-provenance.mjs: the full sha of <sha> in <repo>, and the
  *    archive's difference from that commit's tree. run.json then carries checkout.kind 'git-archive'.
  *    --archive-of requires --baseline and --source-repo, and is refused (before jest runs) inside a git
- *    work tree or for a sha <repo> does not have.
+ *    work tree or for a sha <repo> does not have. --harness-of <sha> (requires --archive-of) also proves
+ *    the copied harness paths are exactly that commit's, before and after jest, and writes it as
+ *    checkout.harnessOf, so the column says which harness measured it.
  * 4. Renders report.json and report.html (render-report.mjs, which also puts results.jsonl in canonical
  *    order).
  * Exits with jest's code if it failed, else the renderer's.
@@ -41,12 +43,17 @@ const ownVal = (name) => {
 };
 const archiveOf = ownVal('--archive-of');
 const sourceRepo = ownVal('--source-repo');
+const harnessOf = ownVal('--harness-of');
 const dir = path.resolve(process.env.BACKTEST_REPORT_DIR || 'backtest-report');
 // The report directory itself is not a change to the code under test.
 const relDir = path.relative(ROOT, dir);
 const insideReport = (p) => !relDir.startsWith('..') && !path.isAbsolute(relDir) && (p === relDir || p.startsWith(`${relDir}/`));
 
 let archive = null;
+if (own.includes('--harness-of') && (!harnessOf || !archiveOf)) {
+  console.error('run.mjs refused: --harness-of <sha> names the harness copied into a git archive and requires --archive-of');
+  process.exit(2);
+}
 if (own.includes('--archive-of') || own.includes('--source-repo')) {
   if (!archiveOf || !sourceRepo) {
     console.error('run.mjs refused: --archive-of <sha> and --source-repo <repo> go together');
@@ -57,7 +64,7 @@ if (own.includes('--archive-of') || own.includes('--source-repo')) {
     process.exit(2);
   }
   // Checked before jest runs, so a wrong sha or a non-archive checkout costs nothing.
-  archive = archiveProvenance({ root: ROOT, sourceRepo, of: archiveOf, excludeDir: relDir });
+  archive = archiveProvenance({ root: ROOT, sourceRepo, of: archiveOf, excludeDir: relDir, harnessOf });
   if (!archive.ok) {
     console.error(`run.mjs refused: ${archive.reason}`);
     process.exit(2);
@@ -84,10 +91,11 @@ let dirtyPaths;
 let checkout;
 if (archive) {
   // Re-measured after jest, so a file the run itself left behind is caught too.
-  const after = archiveProvenance({ root: ROOT, sourceRepo, of: archiveOf, excludeDir: relDir });
+  const after = archiveProvenance({ root: ROOT, sourceRepo, of: archiveOf, excludeDir: relDir, harnessOf });
+  if (!after.ok) console.error(`run.mjs: provenance after jest failed: ${after.reason}`);
   sha = after.ok ? after.sha : null;
   dirtyPaths = after.ok ? after.dirtyPaths : null;
-  checkout = { kind: 'git-archive', of: sha };
+  checkout = { kind: 'git-archive', of: sha, ...(harnessOf ? { harnessOf: after.ok ? after.harnessOf : null } : {}) };
 } else {
   sha = (git(['rev-parse', 'HEAD']) ?? '').trim() || null;
   const porcelain = git(['status', '--porcelain', '--untracked-files=all']);

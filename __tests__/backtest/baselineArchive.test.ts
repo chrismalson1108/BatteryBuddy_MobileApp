@@ -4,7 +4,8 @@
  * against the source repository's objects (scripts/backtest/archive-provenance.mjs), and record-baseline
  * refuses an archive run in a non-main column or under another commit's name.
  *
- * Everything here runs on throwaway repositories in the OS temp directory; nothing touches this checkout.
+ * Everything here runs on throwaway repositories in the OS temp directory, removed after the suite;
+ * nothing touches this checkout.
  */
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
@@ -16,7 +17,15 @@ const PROVENANCE = path.join(REPO_ROOT, 'scripts', 'backtest', 'archive-provenan
 const RECORD = path.join(REPO_ROOT, 'scripts', 'backtest', 'record-baseline.mjs');
 const RUN = path.join(REPO_ROOT, 'scripts', 'backtest', 'run.mjs');
 const node = (args: string[], cwd = REPO_ROOT) => spawnSync(process.execPath, args, { cwd, encoding: 'utf8' });
-const tmp = (p: string) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), p)));
+const made: string[] = [];
+const tmp = (p: string) => {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), p)));
+  made.push(d);
+  return d;
+};
+afterAll(() => {
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
 const git = (cwd: string, args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8' });
 const commit = (repo: string, msg: string) =>
   git(repo, ['-c', 'user.email=t@example.invalid', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', msg]);
@@ -107,10 +116,66 @@ describe('archive-provenance.mjs (C21: the main column runs on a git archive)', 
   });
 });
 
+/** first: src only. second: adds the harness file test-support/h.ts (and changes src). */
+function harnessRepo(): { repo: string; first: string; second: string } {
+  const repo = tmp('bb-archive-hsrc-');
+  git(repo, ['init', '-q']);
+  fs.mkdirSync(path.join(repo, 'src'));
+  fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const a = 1;\n');
+  git(repo, ['add', '-A']);
+  commit(repo, 'first');
+  const first = git(repo, ['rev-parse', 'HEAD']).stdout.trim();
+  fs.writeFileSync(path.join(repo, 'src', 'app.ts'), 'export const a = 2;\n');
+  fs.mkdirSync(path.join(repo, 'test-support'));
+  fs.writeFileSync(path.join(repo, 'test-support', 'h.ts'), 'harness v2\n');
+  git(repo, ['add', '-A']);
+  commit(repo, 'second');
+  const second = git(repo, ['rev-parse', 'HEAD']).stdout.trim();
+  return { repo, first, second };
+}
+
+describe('archive-provenance.mjs --harness-of (which commit the copied harness came from)', () => {
+  it('names the harness commit when the archive\'s harness paths are exactly that commit\'s', () => {
+    const { repo, first, second } = harnessRepo();
+    const dir = extract(repo, first);
+    fs.mkdirSync(path.join(dir, 'test-support'));
+    fs.writeFileSync(path.join(dir, 'test-support', 'h.ts'), 'harness v2\n');
+    const r = provenance(dir, repo, first, ['--harness-of', second.slice(0, 8)]);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    expect(r.out).toEqual({ sha: first, dirtyPaths: ['test-support/h.ts'], harnessOf: second });
+    // Without --harness-of nothing is claimed about the harness.
+    expect(provenance(dir, repo, first).out).toEqual({ sha: first, dirtyPaths: ['test-support/h.ts'] });
+  });
+
+  it.each([
+    ['a harness file that differs from that commit', (d: string) => fs.writeFileSync(path.join(d, 'test-support', 'h.ts'), 'harness edited\n'), /test-support\/h\.ts differ/],
+    ['a harness file that commit does not have', (d: string) => fs.writeFileSync(path.join(d, 'test-support', 'extra.ts'), 'x\n'), /test-support\/extra\.ts differ/],
+    ['a harness file of that commit missing from the archive', (d: string) => fs.rmSync(path.join(d, 'test-support', 'h.ts')), /test-support\/h\.ts differ/],
+  ])('refuses %s', (_n, mutate, msg) => {
+    const { repo, first, second } = harnessRepo();
+    const dir = extract(repo, first);
+    fs.mkdirSync(path.join(dir, 'test-support'));
+    fs.writeFileSync(path.join(dir, 'test-support', 'h.ts'), 'harness v2\n');
+    mutate(dir);
+    const r = provenance(dir, repo, first, ['--harness-of', second]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/harness is not/);
+    expect(r.stderr).toMatch(msg);
+  });
+
+  it('refuses a harness commit the source repository does not have', () => {
+    const { repo, first } = harnessRepo();
+    const r = provenance(extract(repo, first), repo, first, ['--harness-of', 'deadbeefdeadbeef']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/--harness-of deadbeefdeadbeef is not a commit/);
+  });
+});
+
 describe('run.mjs --archive-of refuses before jest runs', () => {
   it.each([
     ['without --baseline', ['--archive-of', 'abc1234', '--source-repo', REPO_ROOT], /requires --baseline/],
     ['without --source-repo', ['--baseline', '--archive-of', 'abc1234'], /go together/],
+    ['--harness-of without --archive-of', ['--baseline', '--harness-of', 'abc1234'], /requires --archive-of/],
   ])('%s', (_n, args, msg) => {
     const report = tmp('bb-archive-run-');
     const r = spawnSync(process.execPath, [RUN, ...args], { cwd: REPO_ROOT, encoding: 'utf8', env: { ...process.env, BACKTEST_REPORT_DIR: report } });
@@ -155,11 +220,35 @@ describe('record-baseline.mjs and a git-archive run', () => {
     expect(col.checkout).toEqual({ kind: 'git-archive', of: SHA });
   });
 
+  it('records the harness commit the archive run proved', () => {
+    const out = path.join(tmp('bb-archive-o-'), 'b.json');
+    const H = '0cae87516948e88ccb0489219329a209269584ff';
+    const r = record('main_5fb267f', runDir({ checkout: { kind: 'git-archive', of: SHA, harnessOf: H } }), out);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    expect(JSON.parse(fs.readFileSync(out, 'utf8')).columns.main_5fb267f.checkout).toEqual({ kind: 'git-archive', of: SHA, harnessOf: H });
+  });
+
+  it('keeps the note of a metric recorded with no value (why the cell is empty), and only then', () => {
+    const out = path.join(tmp('bb-archive-o-'), 'b.json');
+    const withheld = JSON.stringify({ ...JSON.parse(LINE), id: 'soc.w', baselineKey: 'soc.w', value: null, n: 4, status: 'insufficient', note: 'withheld: only 4 of 5' });
+    const valued = JSON.stringify({ ...JSON.parse(LINE), note: 'a valued note' });
+    const dir = runDir({});
+    fs.writeFileSync(path.join(dir, 'results.jsonl'), `${valued}\n${withheld}\n`);
+    const r = record('main_5fb267f', dir, out);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    const m = JSON.parse(fs.readFileSync(out, 'utf8')).columns.main_5fb267f.metrics;
+    expect([m['soc.w'].value, m['soc.w'].status, m['soc.w'].note]).toEqual([null, 'insufficient', 'withheld: only 4 of 5']);
+    expect(m['ocv.x'].note).toBeUndefined();
+  });
+
   it.each([
     ['into a non-main column', 'batch1', { dirtyPaths: [] }, /git archive can only be recorded into a main_ column/],
     ['under another commit\'s name', 'main_70ad7d5', {}, /names commit 70ad7d5, but the archive is of 5fb267f/],
     ['whose sha disagrees with its checkout', 'main_5fb267f', { sha: 'abc' }, /names commit 5fb267f/],
     ['with an unknown archived commit', 'main_5fb267f', { checkout: { kind: 'git-archive', of: null } }, /an unknown commit/],
+    ['into a main_ column not named by a commit', 'main_before', {}, /must be named main_<7-40 hex/],
+    ['whose harness commit was not proved', 'main_5fb267f', { checkout: { kind: 'git-archive', of: SHA, harnessOf: null } }, /harness commit it could not prove/],
+    ['(a plain git run) into a main_ column named for another commit', 'main_5fb267f', { sha: '70ad7d5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', checkout: { kind: 'git' } }, /names commit 5fb267f, but the run was on 70ad7d5/],
   ])('refuses an archive run %s and writes nothing', (_n, column, run, msg) => {
     const out = path.join(tmp('bb-archive-o-'), 'b.json');
     const r = record(column, runDir({ ...run, baselineMode: column.startsWith('main_') }), out);

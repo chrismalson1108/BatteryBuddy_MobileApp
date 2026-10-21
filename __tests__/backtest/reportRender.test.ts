@@ -129,6 +129,8 @@ function reportDirWith(lines: string[], run: Record<string, unknown>): string {
 }
 
 const OK_LINES = [LINES[0], LINES[1], LINES[2], LINES[4]];
+/** A main_<hex> column must be run on the commit it names (B2.5 review: record-baseline checks run.sha). */
+const MAIN_SHA = '5fb267f7939e633f1e8a5930a1f812be067ce983';
 
 /** A refusal pin whose entry point is absent at the main commit (C21): n/a, held not claimed. */
 const NA_REFUSAL = M({ id: 'soc.voltageWithheld', value: null, n: 0, status: 'n/a', reason: 'n/a (absent at this checkout)', algorithm: 'soc', role: 'refusal', held: false, inSample: true, label: 'regression pin (in-sample)', unit: 'fraction' });
@@ -143,7 +145,7 @@ describe('record-baseline.mjs', () => {
     const r1 = record('batch1', reportDirWith(OK_LINES, {}), out, repo);
     expect([r1.status, r1.stderr]).toEqual([0, '']);
     const r2 = record('main_5fb267f', reportDirWith([...OK_LINES, LINES[3]], {
-      baselineMode: true, dirtyPaths: ['test-support/backtest/metrics.ts', '__tests__/backtest/harnessCore.test.ts'],
+      sha: MAIN_SHA, baselineMode: true, dirtyPaths: ['test-support/backtest/metrics.ts', '__tests__/backtest/harnessCore.test.ts'],
     }), out, repo);
     expect([r2.status, r2.stderr]).toEqual([0, '']);
     expect(r2.stdout).toMatch(/n\/a: soc\.counterSkill/);
@@ -160,7 +162,7 @@ describe('record-baseline.mjs', () => {
   it('records an n/a refusal pin into a main_ column (C21: absent is not failed)', () => {
     const repo = cleanRepo();
     const out = path.join(tmp('bb-baseline-out-'), 'baseline.json');
-    const r = record('main_5fb267f', reportDirWith([...OK_LINES, NA_REFUSAL], { baselineMode: true }), out, repo);
+    const r = record('main_5fb267f', reportDirWith([...OK_LINES, NA_REFUSAL], { sha: MAIN_SHA, baselineMode: true }), out, repo);
     expect([r.status, r.stderr]).toEqual([0, '']);
     expect(r.stdout).toMatch(/n\/a: soc\.voltageWithheld/);
     expect(JSON.parse(fs.readFileSync(out, 'utf8')).columns.main_5fb267f.metrics['soc.voltageWithheld'].status).toBe('n/a');
@@ -169,7 +171,7 @@ describe('record-baseline.mjs', () => {
   const refusals: [string, () => { column: string; dir: string; repo: string; out?: string }, RegExp][] = [
     ['an n/a refusal pin outside a main_ column (C21)', () => ({ column: 'batch1', dir: reportDirWith([...OK_LINES, NA_REFUSAL], {}), repo: cleanRepo() }), /soc\.voltageWithheld is n\/a; n\/a is allowed only in a main_ column/],
     ['an n/a refusal pin that claims it held', () => ({
-      column: 'main_5fb267f', dir: reportDirWith([...OK_LINES, NA_REFUSAL.replace('"held":false', '"held":true')], { baselineMode: true }), repo: cleanRepo(),
+      column: 'main_5fb267f', dir: reportDirWith([...OK_LINES, NA_REFUSAL.replace('"held":false', '"held":true')], { sha: MAIN_SHA, baselineMode: true }), repo: cleanRepo(),
     }), /n\/a but claims its refusal held/],
     ['a run with extra jest arguments (a filtered run)', () => ({ column: 'batch1', dir: reportDirWith(OK_LINES, { extraJestArgs: ['-t', 'truth'] }), repo: cleanRepo() }), /extra jest arguments \(-t truth\)/],
     ['a run.json that does not record the jest arguments', () => ({ column: 'batch1', dir: reportDirWith(OK_LINES, { extraJestArgs: undefined }), repo: cleanRepo() }), /does not say whether jest ran with extra arguments/],
@@ -180,7 +182,7 @@ describe('record-baseline.mjs', () => {
     ['n/a outside a main_ column (C21)', () => ({ column: 'batch1', dir: reportDirWith([...OK_LINES, LINES[3]], {}), repo: cleanRepo() }), /allowed only in a main_ column/],
     ['a baseline-mode run outside a main_ column', () => ({ column: 'batch1', dir: reportDirWith(OK_LINES, { baselineMode: true }), repo: cleanRepo() }), /baseline-mode/],
     ['uncommitted code in the run (non-main)', () => ({ column: 'batch1', dir: reportDirWith(OK_LINES, { dirtyPaths: ['test-support/backtest/x.ts'] }), repo: cleanRepo() }), /uncommitted code/],
-    ['uncommitted app code in a main_ run', () => ({ column: 'main_5fb267f', dir: reportDirWith(OK_LINES, { dirtyPaths: ['src/domain/ocvFit.ts'] }), repo: cleanRepo() }), /uncommitted code: src\/domain\/ocvFit\.ts/],
+    ['uncommitted app code in a main_ run', () => ({ column: 'main_5fb267f', dir: reportDirWith(OK_LINES, { sha: MAIN_SHA, dirtyPaths: ['src/domain/ocvFit.ts'] }), repo: cleanRepo() }), /uncommitted code: src\/domain\/ocvFit\.ts/],
     ['a dirty recording checkout', () => {
       const repo = cleanRepo();
       fs.writeFileSync(path.join(repo, 'stray.txt'), 'x');

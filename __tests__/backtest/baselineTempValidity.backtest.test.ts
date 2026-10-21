@@ -11,9 +11,12 @@
  * The difference between the columns is B1.6's.
  *
  * Every number is an IN-SAMPLE REGRESSION PIN on 733a (fixture 441d644f733a_20260929_20261020, true
- * clock, the 10-18 sensor freeze), not accuracy evidence. Only the branch's zeros are asserted: they are
- * the refusal (replayTempValidity.test.ts asserts the same rules per hour). Main's values are recorded,
- * never asserted, beyond being measured over the same hours.
+ * clock, the 10-18 sensor freeze), not accuracy evidence. On the branch only the refusals are asserted
+ * (no conversion at the stuck temperature, no count above Rough, and an hour with no figure says why);
+ * replayTempValidity.test.ts asserts the same rules per hour. The Rough-count and no-figure counts are
+ * recorded, not asserted, so a later package that shows the Rough-capped count (B3.2) moves them in the
+ * report without editing this file. Main's values are recorded, never asserted, beyond being measured
+ * over the same hours.
  */
 import { loadFixture } from '../../test-support/backtest/load';
 import { metric } from '../../test-support/backtest/registry';
@@ -33,28 +36,44 @@ describe('B1.6 frozen-temperature refusals, measured on both baseline columns (B
     let frozen: ChargeHour[] = [];
     beforeAll(() => { frozen = replayChargeHourly(fx, mode).filter((h) => h.t >= FREEZE_HOUR); });
 
-    it('hours converting the stuck temperature to a percentage, and counts not capped at Rough', () => {
-      // A voltage-tier or last-rest figure converts a resting voltage at the stuck 19.63 C. A count may be
-      // shown after the freeze only capped at Rough (store.ts withTempValidity).
+    it('hours converting the stuck temperature, counts above Rough, Rough counts, and hours with no figure', () => {
+      // A voltage-tier or last-rest figure converts a resting voltage at the stuck 19.63 C (refused by
+      // B1.6). A count shown after the freeze must be capped at Rough (store.ts withTempValidity).
+      //
+      // What batch 1 actually shows (B2.5 review, checked per hour): no charge figure at all, in every
+      // freeze hour of both modes. Connected: the live count is anchored but marked tempValid false, and
+      // chargeFigure's stale-anchor rule lets the newer last rest outrank it; that rest has tempC null,
+      // so it is not converted and the card reads "not computed (temperature not measured)". The count
+      // is therefore never re-anchored at the stuck temperature and never shown, capped or not.
+      // Disconnected: the seed is refused, there is no state, and the card reads the same. So the
+      // batch-1 zero in the "above Rough" count is vacuous (there is no count to cap); the change B1.6
+      // made is recorded by the no-figure count, which main (no B1.6) has at 0.
       const converted = frozen.filter((h) => h.figure.kind === 'voltage' || h.figure.kind === 'last-rest').length;
       const uncapped = frozen.filter((h) => h.figure.kind === 'measured' && h.figure.label !== 'Rough').length;
+      const rough = frozen.filter((h) => h.figure.kind === 'measured' && h.figure.label === 'Rough').length;
+      const none = frozen.filter((h) => h.figure.kind === 'none');
       const spec = (value: number, note: string) => ({
-        algorithm: 'soc', unit: 'hours', value, n: frozen.length, direction: 'lower-is-better' as const, inSample: true,
+        algorithm: 'soc', unit: 'hours', value, n: frozen.length, direction: 'none' as const, inSample: true,
         role: 'count' as const, fixture: F733, note,
       });
-      const convNote = `${mode} replay, hours from 10-18 11:00Z whose figure is 'voltage' or 'last-rest' (a conversion at the stuck temperature)`;
-      const capNote = `${mode} replay, hours from 10-18 11:00Z whose 'measured' count is labelled above Rough`;
-      if (mode === 'connected') {
-        metric('soc.freezeConvertedHoursConnected', { ...spec(converted, convNote), baselineKey: 'soc.freezeConvertedHoursConnected' });
-        metric('soc.freezeUncappedCountHoursConnected', { ...spec(uncapped, capNote), baselineKey: 'soc.freezeUncappedCountHoursConnected' });
-      } else {
-        metric('soc.freezeConvertedHoursDisconnected', { ...spec(converted, convNote), baselineKey: 'soc.freezeConvertedHoursDisconnected' });
-        metric('soc.freezeUncappedCountHoursDisconnected', { ...spec(uncapped, capNote), baselineKey: 'soc.freezeUncappedCountHoursDisconnected' });
-      }
+      const from = `${mode} replay, hours from 10-18 11:00Z`;
+      const M = mode === 'connected' ? 'Connected' : 'Disconnected';
+      const rows: [string, number, 'lower-is-better' | 'none', string][] = [
+        [`soc.freezeConvertedHours${M}`, converted, 'lower-is-better', `${from} whose figure is 'voltage' or 'last-rest' (a conversion at the stuck temperature)`],
+        [`soc.freezeUncappedCountHours${M}`, uncapped, 'lower-is-better', `${from} whose 'measured' count is labelled above Rough (vacuous where no count is shown: see freezeNoFigureHours)`],
+        [`soc.freezeRoughCountHours${M}`, rough, 'none', `${from} whose 'measured' count is shown capped at Rough`],
+        [`soc.freezeNoFigureHours${M}`, none.length, 'none', `${from} whose figure kind is 'none' (no charge shown)`],
+      ];
+      for (const [id, value, direction, note] of rows) metric(id, { ...spec(value, note), direction, baselineKey: id });
       expect(frozen.length).toBeGreaterThan(50);
+      // The four counts partition the hours (a figure is one of measured, voltage, last-rest, none).
+      expect(converted + uncapped + rough + none.length).toBe(frozen.length);
       if (b16) {
+        // The refusals: nothing converted at the stuck temperature, no count above Rough.
         expect(converted).toBe(0);
         expect(uncapped).toBe(0);
+        // An hour with no figure must say why (D6), never the generic "not measured".
+        expect([...new Set(none.map((h) => h.figure.label))]).toEqual(none.length ? ['not computed (temperature not measured)'] : []);
       }
     });
   });
