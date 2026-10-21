@@ -106,6 +106,8 @@ jest.mock('../src/db', () => ({
   waveformSeqs: jest.fn(), getWaveform: jest.fn(), listOcv: jest.fn(), listSamples: jest.fn(),
   listLinkEvents: jest.fn(), listRollups: jest.fn(), listEstimatorState: jest.fn(),
   listLocations: jest.fn(), listAlerts: jest.fn(), listDeviceCalibration: jest.fn(),
+  // B4.5: the data-quality annotations (read for every device in scope).
+  listAnnotations: jest.fn(),
 }));
 /** What writeAndShare handed the File API ('mock' prefix: jest.mock may close over it). */
 const mockWritten: string[] = [];
@@ -115,6 +117,10 @@ jest.mock('expo-file-system', () => ({
                 write(b: any) { mockWritten.push(typeof b === 'string' ? b : `<${b.length} bytes>`); } },
 }));
 jest.mock('expo-sharing', () => ({ isAvailableAsync: async () => false, shareAsync: async () => {} }));
+// B4.5 review: the persisted count is read through socPersist; mocked so a test can hand back an unchecked gap.
+jest.mock('../src/state/socPersist', () => ({
+  loadPersistedSocState: jest.fn(async () => ({ state: null, savedAtS: null, unverifiedFromS: null })),
+}));
 
 /* eslint-disable @typescript-eslint/no-var-requires */
 const DBM = require('../src/db') as Record<string, jest.Mock>;
@@ -146,6 +152,7 @@ function seedRepo(over: Partial<Record<string, any>> = {}) {
   DBM.listLocations.mockResolvedValue([]);
   DBM.listAlerts.mockResolvedValue([]);
   DBM.listDeviceCalibration.mockResolvedValue([]);
+  DBM.listAnnotations.mockResolvedValue([]);
   for (const [k, v] of Object.entries(over)) DBM[k].mockImplementation(v);
   mockWritten.length = 0;
 }
@@ -179,8 +186,72 @@ describe('gatherExportInput reads what the selection depends on (W2-073, W2-074)
 
   test('neither: no slow log read at all', async () => {
     seedRepo();
-    await gatherExportInput(sel(['vehicles', 'cranks']), 'test');
+    // RE-PINNED by B4.5: 'cranks' now needs the slow log too (below), so "neither" is a selection with
+    // no kind that reads it.
+    await gatherExportInput(sel(['vehicles', 'batteries', 'alerts']), 'test');
     expect(DBM.listSamples).not.toHaveBeenCalled();
+  });
+
+  test('cranks without samples: the slow log is read for the crank grading, and not written (B4.5)', async () => {
+    // ⚠️ The derived crank columns are blank for every measurementRefusal, graded exactly as fleetHealth
+    // grades them: the pre-crank temperature (temp-implausible), the rest class and the SOC gate's
+    // pre-crank log anchors all come from the slow log. Without it a crank the app refuses as
+    // temp-implausible could be ADMITTED in the export - the loosening direction.
+    seedRepo();
+    const s = sel(['vehicles', 'cranks']);
+    const d = await gatherExportInput(s, 'test');
+    expect(DBM.listSamples).toHaveBeenCalledWith(DEV.device_id, 0, 2 ** 40);
+    const names = buildExport(s, d).map((e: any) => e.name);
+    expect(names.some((n: string) => n.startsWith('samples/'))).toBe(false);
+  });
+});
+
+describe('gatherExportInput: what the crank grading and charge_now.csv need (B4.5 review)', () => {
+  test('cranks read the stored OCV readings (the SOC gate\'s anchors) and the estimator reads (the firmware timeline), written only when selected', async () => {
+    seedRepo();
+    const s = sel(['vehicles', 'cranks']);
+    const d = await gatherExportInput(s, 'test');
+    expect(DBM.listOcv).toHaveBeenCalledWith(DEV.device_id, 0, 5000);
+    // B4.5 review round 2: the read is PAGED (since, page size), so it no longer keeps only the oldest 5000.
+    expect(DBM.listEstimatorState).toHaveBeenCalledWith(DEV.device_id, 0, 5000);
+    const names = buildExport(s, d).map((e: any) => e.name);
+    expect(names.some((n: string) => n.startsWith('ocv/') || n.startsWith('estimator/'))).toBe(false);
+  });
+
+  test('a full OCV read for the cranks alone is not reported as an ocv truncation (no ocv file is written)', async () => {
+    seedRepo({ listOcv: async () => Array.from({ length: 5000 }, (_, i) => (
+      { device_id: DEV.device_id, epoch_s: 1_790_000_000 - i, volts: 12.5, temp_c: 20, soc: 0.7, rested_s: 7200, soc_method: null })) });
+    const d = await gatherExportInput(sel(['cranks']), 'test');
+    expect(d.truncated ?? []).toEqual([]);
+  });
+
+  test('the persisted count arrives with its unchecked gap (C5), so the builder can withhold it', async () => {
+    seedRepo();
+    const { loadPersistedSocState } = require('../src/state/socPersist');
+    const state = { soc: 0.8, confidence: 0.5, restedSeconds: 0, secondsSinceAnchor: 0, driftAh: 0, anchored: true };
+    loadPersistedSocState.mockResolvedValueOnce({ state, savedAtS: 1_790_000_700, unverifiedFromS: 1_790_000_400 });
+    const d = await gatherExportInput(sel(['estimator']), 'test');
+    expect(d.socState[DEV.device_id]).toEqual({ state, savedAtS: 1_790_000_700, unverifiedFromS: 1_790_000_400 });
+  });
+});
+
+describe('gatherExportInput loads every data-quality annotation (B4.5)', () => {
+  const ANN = { id: '441d644f733a:GROUND_TEST:1790000000', device_id: '441d644f733a', kind: 'GROUND_TEST', from_s: 1_790_000_000,
+    to_s: 1_790_000_500, source: 'analysis', detector: null, detector_version: 1, params: null, note: null,
+    retracted_at: null, created_at: 0, updated_at: 0 };
+
+  test('retracted ones included (annotations.csv is the record), and the archive carries them', async () => {
+    seedRepo({ listAnnotations: async () => [ANN] });
+    const s = sel(['vehicles']);
+    const d = await gatherExportInput(s, 'test');
+    expect(DBM.listAnnotations).toHaveBeenCalledWith(DEV.device_id, { includeRetracted: true });
+    expect(d.annotations[DEV.device_id]).toEqual([ANN]);
+    expect(buildExport(s, d).map((e: any) => e.name)).toContain('annotations.csv');
+  });
+
+  test('a failed annotation read fails the export: an archive with silently empty dq columns would look clean', async () => {
+    seedRepo({ listAnnotations: async () => { throw new Error('db gone'); } });
+    await expect(gatherExportInput(sel(['vehicles']), 'test')).rejects.toThrow('db gone');
   });
 });
 
@@ -261,6 +332,69 @@ describe('the legacy one-file CSV (Settings) (W2-074, W2-075, W2-078, W2-069)', 
     seedRepo({ listAllVehicles: async () => [{ ...VEH, name: 'CR\rcar' }] });
     await exportCsv();
     expect(mockWritten[0]).toContain('"CR\rcar"');
+  });
+});
+
+describe('the legacy one-file CSV carries the archive\'s refusals (B4.5 review round 2, SYNTHETIC)', () => {
+  // A GROUND_TEST annotation over EVENT, as the app seeds the 10-18 window (crank_r and current excluded).
+  const GT = { id: 'gt', device_id: DEV.device_id, kind: 'GROUND_TEST', from_s: EVENT.epochS! - 60, to_s: EVENT.epochS! + 60,
+    source: 'analysis', detector: null, detector_version: 1, params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0 };
+  const TF = { ...GT, id: 'tf', kind: 'TEMP_FROZEN' };
+  const crankRow = () => mockWritten[0].split('\n').find((l) => l.startsWith('crank,'))!.split(',');
+
+  test('control: a good record keeps its resistance and temperature, and has no note row', async () => {
+    seedRepo({ listCranks: async () => [EVENT] });
+    await exportCsv();
+    expect(crankRow().slice(8, 10)).toEqual(['9.043', '37.8']);
+    expect(mockWritten[0]).not.toMatch(/^note,.*crank 1:/m);
+  });
+
+  test('inside a GROUND_TEST window: rIntMilliOhm blank, and a note row names the window', async () => {
+    seedRepo({ listCranks: async () => [EVENT], listAnnotations: async () => [GT] });
+    await exportCsv();
+    expect(crankRow()[8]).toBe('');
+    expect(mockWritten[0]).toMatch(/^note,.*crank 1: resistance not a measurement \(GROUND_TEST\) - data-quality windows: GROUND_TEST/m);
+  });
+
+  test('inside a TEMP_FROZEN window: tempC blank on the crank and its waveform rows; the resistance kept', async () => {
+    seedRepo({ listCranks: async () => [EVENT], listAnnotations: async () => [TF],
+               getWaveform: async () => [{ tMs: 0.256, volts: 12.3, amps: -10 }] });
+    await exportCsv();
+    expect(crankRow().slice(8, 10)).toEqual(['9.043', '']);
+    expect(mockWritten[0]).toMatch(/^waveform,.*,1,0\.256,12\.300,-10\.0,,,0$/m);
+    expect(mockWritten[0]).toMatch(/^note,.*crank 1: temperature not a measurement - data-quality windows: TEMP_FROZEN/m);
+  });
+
+  test('B4.5 review round 3: inside an INTERLEAVED window (excludes temperature, not crank_r): tempC blank, the resistance kept', async () => {
+    // markFrozenTemps marks only the temperature-fault kinds; INTERLEAVED / BOOT_BURST / BENCH also exclude the
+    // temperature purpose (733a #4 and #79-84), and the archive already blanks them.
+    const IL = { ...GT, id: 'il', kind: 'INTERLEAVED' };
+    seedRepo({ listCranks: async () => [EVENT], listAnnotations: async () => [IL],
+               getWaveform: async () => [{ tMs: 0.256, volts: 12.3, amps: -10 }] });
+    await exportCsv();
+    expect(crankRow().slice(8, 10)).toEqual(['9.043', '']);
+    expect(mockWritten[0]).toMatch(/^waveform,.*,1,0\.256,12\.300,-10\.0,,,0$/m);
+    expect(mockWritten[0]).toMatch(/^note,.*crank 1: temperature not a measurement - data-quality windows: INTERLEAVED/m);
+  });
+});
+
+describe('the estimator read is paged, never only the oldest 5000 (B4.5 review round 2, SYNTHETIC)', () => {
+  const rowsAt = (ts: number[]) => ts.map((t) => ({ device_id: DEV.device_id, read_at: t, firmware: '0.31.2' }));
+  test('two pages that share a boundary second: every read once, in order, no truncation', async () => {
+    const all = rowsAt([...Array.from({ length: 4999 }, (_, i) => 1000 + i), 9000, 9000, 9001]);
+    seedRepo({ listEstimatorState: async (_d: string, since: number, limit: number) => all.filter((r) => r.read_at >= since).slice(0, limit) });
+    const d = await gatherExportInput(sel(['estimator']), 'test');
+    expect(d.estimator[DEV.device_id].map((r: any) => r.read_at)).toEqual(all.map((r) => r.read_at));
+    expect(d.truncated ?? []).toEqual([]);
+  });
+
+  test('a page wholly at one second cannot be paged past: reported as truncated (the newest missing)', async () => {
+    const all = rowsAt(Array.from({ length: 5001 }, () => 7000));
+    seedRepo({ listEstimatorState: async (_d: string, since: number, limit: number) => all.filter((r) => r.read_at >= since).slice(0, limit) });
+    const d = await gatherExportInput(sel(['estimator']), 'test');
+    expect(d.truncated).toEqual([{ kind: 'estimator', device_id: DEV.device_id, limit: 200000, missing: 'newest' }]);
+    const readme = new TextDecoder().decode(buildExport(sel(['estimator']), d).find((e: any) => e.name === 'README.txt').data);
+    expect(readme).toContain('the newest rows may be missing');
   });
 });
 

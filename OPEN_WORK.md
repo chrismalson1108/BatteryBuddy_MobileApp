@@ -204,6 +204,7 @@ the gauge and the methods panel show.
   'App SoC', 'SoC confidence' and the rest timer print the top-level
   SocState fields. Per B4.3's spec they show `count.soc`, and '—' unless
   `count.anchored` (and not while `count.gapUnverifiedFromS` is set).
+  Done in B4.3 (a455845, integration a13a08c): see B4.3's subsection below.
 - **B4.6 (store.ts in batch 4): the commissioning baseline receives unmarked
   cranks.** This is the B3.3 hand-off "B3.2 / store.ts", not done in B3.2.
   `baselineFromCranks` (SOH-9) now needs each crank's `restClass` and
@@ -340,6 +341,168 @@ the gauge and the methods panel show.
   last_ocv_epoch 0). When B5.2 restores lastOcv* it must set the bit on that
   restore (C9), or a refused reading read after a reboot would be marked as a
   re-anchor and narrow the history band. Pinned in `vehicleView.test.ts`.
+
+### E4 hand-offs recorded by B4.3 (UI-DIAG), binding on the named package
+
+- **Chris (product call, from B3.6): the firmware zero hold has no time
+  limit.** With itc applied, 0.34 holds the last temperature-corrected zero
+  for as long as the temperature is unusable (733a's real freeze: 55.4 h).
+  B4.3 only DISPLAYS it: Diagnostics' "Zero hold" row says "holding ... for
+  about N (since T)" when the board itself holds (its TEMP_STUCK flag, or a
+  live reading that is NaN or outside -45..130 °C - the firmware's rule),
+  with the age worked out by the app from when the temperature stopped being
+  a measurement (the board's own held-seconds count is console-only, `cal`).
+  When the app judges the reading invalid but the board still corrects with
+  it, the row says so instead of claiming a hold. Options: bound the hold and fall back to the stamp,
+  or report "holding" on the wire (Config byte 28 bits 6-7, the last spare
+  bits). No firmware behaviour was changed. No board has itc applied yet.
+- **The integrator at the B4.3 merge (else B4.1): Diagnostics reads `SocState.count`
+  structurally** (`diagnosticsView.CountLike`: soc, anchored, quietS,
+  sinceAnchorS, anchorKind, gapUnverifiedFromS - B3.2 head ccca3cc's
+  PhoneCount names). "App SoC", "App count anchor" and the phone-count clocks
+  show "—" until a state carries an anchored count, so on this branch (no
+  B3.2) they are always "—". If B3.2 renames a field, update CountLike.
+  **After the B3.2 merge, render "App SoC" through B3.2's
+  phoneCountQualified** (its tier, and "—" with the reason when it withholds:
+  an anchor with no measured temperature, a band beyond Rough), as the Device
+  SoH row is labelled. Until then an anchored, gap-checked count prints a
+  bare number the Charge figure may refuse (no looser than the legacy
+  liveSoc.soc it replaced). B3.2 has already merged (8091825), so this
+  falls to the integrator at the B4.3 merge, or to B4.1 if B4.1 lands first;
+  B4.3 does not carry it because B3.2 is not on its base. Merge note: B3.2
+  also adds an E4 subsection here; keep both, B3.2's then B4.3's.
+  **Done at the B4.3 merge (integration fixer):** CountLike matches
+  PhoneCount's names unchanged; "App SoC" now prints
+  `diagnosticsView.appCountFigure(appCountView(s), phoneCountQualified(s,
+  ...))` - displayText's value and "App SoC: <tier>, <range>.", or "—" and
+  "App SoC withheld: <reason>." The battery, calibration and chemistry come
+  from the fleet summary whose device is the connected board (never matched
+  by vehicle alone); no such summary means no rating, so withheld. Pinned in
+  diagnosticsView.test.ts and screensDiag.smoke.test.tsx.
+- **Done in B4.3 review round 3: the windows a zero or calibration covers.**
+  The PRE-3 tier on the board's stored resting-voltage reading credits the
+  voltage gain only when the calibration is known to predate the reading
+  (`ocvVoltsCalibratedAtReading`: B3.2's `voltsCalibratedAt` over the fleet
+  history, or a 0.34 stamp at or before the reading), never from today's
+  Config: the firmware keeps lastOcv across `cal volts`. "Net charge since
+  boot" counts as zeroed only when the zero predates this boot
+  (`zeroCoversWindow`; firmware g_net_as resets only at boot and on
+  ZeroCoulomb, never on a zero); the trip rows never do, because the board
+  does not report when the trip began. Otherwise one decimal and a sentence
+  naming the unzeroed band for the time before the zero.
+  - **Known limit:** the boot time is phone now minus the board's uptimeMs,
+    a 32-bit millis() that wraps after 49.7 days of continuous running. A
+    wrapped uptime puts the boot later than it was, so a zero made in the
+    lost stretch would be credited. Nothing on the wire says whether it
+    wrapped. Candidate (firmware, later): send a 64-bit uptime or the boot
+    epoch in a spare Status byte range.
+- **Trips owner (B4.1/B4.2, whoever owns the trip screens): the same
+  today's-zero pattern.** The trip screens format charge with today's
+  `zeroed` (fmtChargeAh) whatever the trip's window. Use B3.2's
+  `calForWindow` / B4.3's `zeroCoversWindow` over the trip's own start, as
+  Diagnostics now does.
+- **B3.2 owner: two notes from B4.3 review round 3, no B4.3 change.**
+  - A synthetic seeded count measured at 25 °C (12-h reading, then 30 min at
+    -0.5 A) comes out Rough with cap 'temperature-invalid' and reason "the
+    temperature was not measured". The likely source is
+    `phoneCountIntervals`' unaccounted time (sinceAnchorS - countedS - gapS,
+    here the 10 min between the reading and the seed), which is placed at an
+    invalid temperature. Conservative, but the reason is wrong for "time
+    with no record": give that time its own reason, or confirm and reword.
+  - Diagnostics and the vehicle methods panel call `phoneCountQualified`
+    without `domain`; `chargeFigure` passes `domainFor(...)`. They agree
+    today; if the cap above goes, pass the same domain in all three.
+- **B4.1/B5: "Device SoC" on Diagnostics still prints the board's bare
+  telemetry.soc.** Show it through `boardCountQualified`, or label it as the
+  board's raw count.
+- **B4.1 (screens.smoke.test.tsx): B4.3 edited your file, one test.** The
+  0.31.0 "No sharp rise reported" render now sets TFlag.SOH_VALID, because
+  SOH-3 Phase A makes a clear Rin bit "no rise" only with SOH_VALID ("not
+  evaluated" without it, pinned in screensDiag.smoke.test.tsx).
+- **Firmware (B4.7 or later): the zero refusal is app-side only.** The app
+  refuses to start a zero while the temperature is not a measurement; the
+  console `zero` and a BLE ZeroCurrent from any other client are still
+  refused only by ZeroGuard's offset band. A zero taken then stores a T0 of
+  0x80 (unknown) or a stuck value; the bands treat an unknown T0 as unzeroed,
+  a stuck one they cannot see. Proposal: refuse (or flag ZERO_FORCED-like) a
+  zero while `tempstuck` is set or the reading is NaN.
+- **Plan (B5.3 report): an owner's "other" setup change is stored as
+  INSTALL_CHANGE** with params.setup 'other' (there is no OTHER kind in
+  DQ_POLICY or the cloud's kind set). Unclassified changes exclude current,
+  charge and crank resistance and split trends - the safe direction.
+
+### E4 hand-offs recorded by B4.5 (EXPORT), binding on the named package
+
+- **B4.2 (crank screen): pass the crank's device to `exportCrank`.** `src/lib/export.ts`
+  `exportCrank(e, pts, vehicleName, deviceId)` now takes the device id as an
+  optional 4th argument and reads that device's annotations, so the per-crank
+  CSV blanks `# r_int_mohm` (value moved to `# r_int_mohm_excluded` with the
+  reasons) inside a GROUND_TEST / RAIL / BOOT_BURST / BENCH / INSTALL_CHANGE
+  window. `src/app/crank/[id].tsx` still calls it with three arguments, so
+  from that screen only the record's own evidence (not a start, a clipped
+  current) flags it. The archive path (`gatherExportInput`) is complete.
+- **B5.3 / Chris: the scoreboard is slow.** The estimator selection's
+  `ocv_methods/*.csv` runs `ocvEstimates` (B3.1's three fits) on every rest of
+  20 min or more: about 35-60 s in node on 733a's 87,433 rows, several times
+  that on a phone. It was already there before B4.5 (B4.5 adds the qualifier,
+  about 1-2 s). Restricting the fits to rests of 65 min or more (where a fit is
+  not withheld anyway) would change what is scored, so it is left for a
+  decision. The cranks selection takes about 6-8 s on 733a (the lagged
+  temperature, the grading and the health history).
+- **Chris: what changed in the archive's columns (old names kept one release).**
+  `cca_from_r_arrhenius` is now a deprecated alias of `cca_from_r_cdr` (it was
+  always CDR-based). The derived crank columns now use the app's own
+  resistance (internalResistance), not the board's r_int, and are BLANK for
+  every refused crank (`refusal_reason`); the refused values are in
+  `r25_cdr_unadmitted` / `cca_from_r_cdr_unadmitted` (C30). In
+  `ocv_methods/*.csv`, `ocv_12h_v_at_25c` and `error_mv` now hold the
+  PUBLISHED value (blank when the qualifier withholds it); a sheet that scored
+  every method from `ocv_12h_v_at_25c` should read `method_answer_v` /
+  `method_error_mv`. ⚠️ Those two are NOT published figures: they hold the
+  method's answer whether or not the qualifier would publish it, for scoring
+  only (the name was kept so a scoring sheet has one column to read; the README
+  says so). Every new column is appended; no column moved. Review round 1 added
+  `dq_flags` to soc_band, eol and charge_now (plus `window_dq_flags` on health
+  and `gap_unverified_from_iso` on charge_now), and an OCV reading under an
+  'ocv' exclusion (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED,
+  BOOT_BURST, BENCH) now exports no implied_soc_pct. Review round 2:
+  `graphs/*-crank-<seq>.svg` no longer prints the board's r_int or its CCA
+  where the crank file flags the resistance, nor a temperature that is not a
+  measurement (the reasons and the data-quality windows are written under the
+  chart); `cca_est_device` is blank where the board wrote its 0 "not
+  computed"; `ocv_12h_v_at_25c` is blank on the raw CDR row (its value stays
+  in `value_v`, space raw); `ocv/*.csv` gains `rest_clock_s` (the shorter of
+  the board's rested_s and the log's time since the stop); the legacy
+  Settings CSV leaves `rIntMilliOhm` blank inside a crank_r exclusion and
+  `tempC` blank at a frozen temperature, with a `note` row naming why; the
+  estimator read is paged (it kept only the oldest 5000 reads) and a cap hit
+  is reported in the README. Review round 3: `estimator/*.csv` gains
+  `park_dq_flags`, `trip_dq_flags`, `count_dq_flags` and a `*_span_from_iso`
+  beside each (the dq bits over the span each integral covers, ending at the
+  read), and its `dq_flags` is now the read instant's bits OR all three - so
+  733a's six reads after the 10-20 park (182.6 mA) carry GROUND_TEST bit 256;
+  `locations/*.csv` gains `dq_flags` and `current_implausible` for the joined
+  sample; health / eol `segment` says `ota-ambiguity` (was the string `null`)
+  and `undetermined` (was `*`); an OCV reading whose REST overlaps an 'ocv'
+  exclusion now exports no implied_soc_pct either; ocv_methods fit rows give
+  their refusal in words; the legacy Settings CSV also blanks `tempC` under
+  any annotation excluding temperature (INTERLEAVED, BOOT_BURST, BENCH).
+- **Orchestrator / B3.1 (not B4.5's files): the OCV screens ignore the 'ocv'
+  exclusion too.** The export now withholds `implied_soc_pct` under any live
+  annotation excluding 'ocv' (plan 4.2). No app path calls
+  `excludedAt(..., 'ocv')`, so restReadings and the OCV screens can still quote
+  a percentage for a reading inside MULTISTREAM_WINDOW / CLOCK_UNRELIABLE (on
+  7402, the 2026-09-27T20:45:51 board-65 row is withheld there only by its
+  width). Latent on today's data. Since B4.5 review round 3 the export judges
+  it over the rest behind the reading (the longer of rested_s and the rest
+  clock), not only at the reading; the screens should do the same.
+- **Not done, optional (B4.6's note):** the link-events CSV still has no
+  `settime` rows (`listLinkEvents` filters them, and the link file's header is
+  pinned by `crashReportRecord.test.ts`).
+- **Not done (pinned elsewhere):** `calibration.csv` does not carry the v22
+  columns (itc, shunt_verified, zero_forced, self_current_set); its header is
+  pinned exactly by `calibrationProvenance.test.ts`. The plan puts
+  `itc_counts_per_c` on the estimator rows, where it now is.
 
 ## E3. Data review of everything recorded, 2026-10-20 (E2.1 done)
 

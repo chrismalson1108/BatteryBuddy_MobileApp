@@ -76,13 +76,110 @@ export function searchGroups(q: string): GroupSpec[] {
   );
 }
 
-/** Midpoint defaults for prefilling a form from a group size. */
+/* ------------------------------------------------------------------ *
+ * Where a rating came from (plan B4.3, SOH-9)
+ * ------------------------------------------------------------------ */
+
+/**
+ * Where batteries.rated_cca came from (B1.3's column, plan 4.4):
+ *  - 'label': typed (or read from a code printed on the label) by someone
+ *    holding the battery;
+ *  - 'user': typed, without saying it came off the label;
+ *  - 'catalog-midpoint': this file's group-size midpoint (groupDefaults);
+ *  - 'barcode-title': parsed out of a retail listing's title (productLookup).
+ * Health widens its band for the last two (bands.ts sohTerms, the
+ * 'catalog-rating' term over the group's CCA range). The same four values as
+ * src/db RatedCcaSource; a test pins that they agree.
+ */
+export type CcaSource = 'label' | 'user' | 'catalog-midpoint' | 'barcode-title';
+export const CCA_SOURCES: readonly CcaSource[] = ['label', 'user', 'catalog-midpoint', 'barcode-title'];
+
+/** The rating standards a label may state (batteries.rating_standard). */
+export type RatingStandard = 'SAE' | 'EN' | 'DIN' | 'JIS';
+export const RATING_STANDARD_CHOICES: readonly RatingStandard[] = ['SAE', 'EN', 'DIN', 'JIS'];
+
+/** Midpoint defaults for prefilling a form from a group size; the CCA is a catalogue midpoint, and says so. */
 export function groupDefaults(g: GroupSpec) {
   return {
     ratedCca: Math.round((g.ccaMin + g.ccaMax) / 2 / 25) * 25,
     ratedAh: Math.round((g.ahMin + g.ahMax) / 2),
     reserveCapacityMin: Math.round((g.rcMin + g.rcMax) / 2 / 5) * 5,
+    ratedCcaSource: 'catalog-midpoint' as const satisfies CcaSource,
   };
+}
+
+/** The CCA field on the commissioning form: the text and where it came from (null = not recorded). */
+export interface CcaField { text: string; source: CcaSource | null }
+
+/** A value the person typed: 'label' when they say it is off the label, else 'user'; empty has no source. */
+export function typedCca(text: string, fromLabel: boolean): CcaField {
+  return { text, source: text.trim() ? (fromLabel ? 'label' : 'user') : null };
+}
+
+/**
+ * Fill the field ONLY when it is empty (the evidence hierarchy: a number
+ * somebody typed beats a remembered one, which beats a listing or a
+ * catalogue midpoint), recording where the value came from.
+ */
+export function fillCca(f: CcaField, value: number | null | undefined, source: CcaSource | null): CcaField {
+  if (f.text.trim() || value == null || !Number.isFinite(value) || value <= 0) return f;
+  return { text: String(value), source };
+}
+
+/**
+ * A group was picked (by hand or from a barcode): fill the CCA with its
+ * midpoint when the field is empty OR holds another group's midpoint.
+ *
+ * ⚠️ A PREVIOUS GROUP'S DEFAULT IS NOT EVIDENCE (B4.3 review). With fill-once,
+ * picking 24F then 94R kept 24F's 675 while the caption and the saved
+ * group_size named 94R, and health then widened by 94R's spread around a
+ * rating outside 94R's range. A typed, label, remembered (any other source,
+ * including unrecorded) or listing value still wins.
+ */
+export function groupCca(f: CcaField, g: GroupSpec): CcaField {
+  const d = groupDefaults(g);
+  if (f.source === 'catalog-midpoint') return { text: String(d.ratedCca), source: d.ratedCcaSource };
+  return fillCca(f, d.ratedCca, d.ratedCcaSource);
+}
+
+/** The "it is off the label" switch changed: a typed value follows it; a filled one keeps its source. */
+export function relabelTyped(f: CcaField, fromLabel: boolean): CcaField {
+  return f.source === 'label' || f.source === 'user' ? typedCca(f.text, fromLabel) : f;
+}
+
+/**
+ * What commissioning saves: the field's number and its source; with nothing
+ * in the field, the picked group's midpoint as 'catalog-midpoint'; else no
+ * rating at all (D16: no rating, no grade). A number that does not parse to a
+ * positive value is not a rating.
+ */
+export function ccaForSave(f: CcaField, group: GroupSpec | null): { rated_cca: number | null; rated_cca_source: CcaSource | null } {
+  const n = f.text.trim() ? Number(f.text.trim()) : NaN;
+  if (Number.isFinite(n) && n > 0) return { rated_cca: n, rated_cca_source: f.source };
+  if (group) {
+    const d = groupDefaults(group);
+    return { rated_cca: d.ratedCca, rated_cca_source: d.ratedCcaSource };
+  }
+  return { rated_cca: null, rated_cca_source: null };
+}
+
+/** One sentence on the form saying where the rating came from. */
+export function ccaSourceText(source: CcaSource | null, group: GroupSpec | null): string {
+  switch (source) {
+    case 'label': return 'From the label.';
+    case 'user': return 'Typed in. If it is the number printed on the battery, say so above.';
+    // ⚠️ WITH NO GROUP THERE IS NO SPREAD TO WIDEN BY: bands.ts sohTerms makes
+    // the catalogue term unbounded, so health is withheld, not widened.
+    case 'catalog-midpoint':
+      return group
+        ? `The middle of group ${group.group}'s typical ${group.ccaMin}–${group.ccaMax} CCA, not this battery's own rating: health gets a wider range until you type the label figure.`
+        : 'A group-size midpoint, not this battery\'s own rating, and no group is picked: health is not shown until you type the label figure.';
+    case 'barcode-title':
+      return group
+        ? `Read from the product listing's title, not the label: health gets a wider range (group ${group.group}'s spread) until you type the label figure.`
+        : 'Read from the product listing\'s title, not the label, and no group is picked: health is not shown until you type the label figure or pick the group size.';
+    default: return 'Where this rating came from was not recorded.';
+  }
 }
 
 /* ------------------------------------------------------------------ *
