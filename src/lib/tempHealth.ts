@@ -160,14 +160,26 @@ export async function markFrozenAnchors(deviceId: string, anchors: RestedAnchor[
  * ------------------------------------------------------------------ */
 
 /**
- * A buildRests `tempInvalidAt` for this device: true where a live annotation
- * excluding 'temperature' covers the moment, or (boardStuck) the board flags
- * its sensor stuck right now and the moment is the newest reading. Reads the
- * annotations once.
+ * A buildRests `tempInvalidAt` for this device: true where the temperature is
+ * missing, where a live annotation excluding 'temperature' covers the moment,
+ * or - when the caller hands over the log rows it already holds - where those
+ * rows show a qualifying frozen run (engine or parked rule) at that
+ * temperature. Reads the annotations once; frozenRuns is computed once.
+ *
+ * ⚠️ THE LOG DECIDES TOO (B1.6 review). Annotations exist only once the
+ * detectors have run, which today is the end of a cloud pull; a phone with no
+ * cloud, or the window before the pull, would otherwise convert a reading
+ * taken at a frozen temperature. buildRests applies the same log test itself
+ * over its own `log`; a reading outside the rows given here is judged by its
+ * annotations only, so callers with a single reading older than their rows
+ * use tempValidAt, which reads the log around it.
  */
-export async function tempInvalidAtFor(deviceId: string): Promise<(epochS: number, tempC: number | null) => boolean> {
+export async function tempInvalidAtFor(
+  deviceId: string, rows?: readonly TempRow[] | null,
+): Promise<(epochS: number, tempC: number | null) => boolean> {
   const anns = await liveAnnotations(deviceId);
-  return (epochS, tempC) => !ocvTempValid({ tempC, atS: epochS, annotations: anns, deviceId }).valid;
+  const runs = rows?.length ? frozenRuns(rows) : [];
+  return (epochS, tempC) => !ocvTempValid({ tempC, atS: epochS, runs, annotations: anns, deviceId }).valid;
 }
 
 export interface TempValidityAt { valid: boolean; reason: TempInvalidReason | null }
@@ -192,6 +204,26 @@ export async function tempValidAt(
       .map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }));
   } catch { /* no log: the annotations still decide */ }
   return ocvTempValid({ tempC, atS: epochS, rows, annotations: anns, deviceId });
+}
+
+/**
+ * Where an unbroken stretch of temperature annotations that reaches `fromS`
+ * began: walk back through every live annotation excluding 'temperature' that
+ * ends at or within one second of the current start. 733a reads its open
+ * continuation (from the seed's to_s + 1) back through the seeded freeze
+ * (10-18 11:08:16Z) and the TEMP_INVALID lead-up before it (10:54:05Z), so
+ * "temperature unavailable since" names when the sensor actually stopped,
+ * not when a detector row was last split. Pure; exported for tests.
+ */
+export function unavailableSince(anns: readonly DqAnnotation[], deviceId: string, fromS: number): number {
+  const temp = anns.filter((a) => a.device_id === deviceId && a.retracted_at == null && a.to_s != null
+    && isDqKind(a.kind) && DQ_POLICY[a.kind].purposes.includes('temperature'));
+  let since = fromS;
+  for (;;) {
+    const prev = temp.filter((a) => a.from_s < since && a.to_s! >= since - 1);
+    if (!prev.length) return since;
+    since = Math.min(...prev.map((a) => a.from_s));
+  }
 }
 
 export interface LiveTempGate {
@@ -219,7 +251,7 @@ export async function liveTempGate(deviceId: string, opts: { tempStuck?: boolean
     && isDqKind(a.kind) && DQ_POLICY[a.kind].purposes.includes('temperature')
     && (a.to_s == null || (newest != null && a.to_s >= newest && a.from_s <= newest)))
     .sort((x, y) => x.from_s - y.from_s);
-  if (open.length) return { valid: false, reason: 'annotation', sinceS: open[0].from_s };
+  if (open.length) return { valid: false, reason: 'annotation', sinceS: unavailableSince(anns, deviceId, open[0].from_s) };
   if (newest != null) {
     try {
       const rows = (await DB.listSamples(deviceId, newest - FROZEN_LOOK_S, newest))

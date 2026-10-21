@@ -14,8 +14,13 @@ let h: StoreHarness;
 beforeEach(() => { h = loadStore(); });
 afterEach(async () => { await h.dispose(); });
 
-/** A drive that ended 6 h ago, 5 h parked, and the board's 65-minute reading at 12.660 V. */
-async function seed(withLog: boolean) {
+/**
+ * A drive that ended 6 h ago, 5 h parked, and the board's 65-minute reading at 12.660 V.
+ * The parked temperature steps one sensor LSB (0.0625 C) every 10 minutes, as a
+ * working sensor does; `frozen` holds it at exactly 25.00 C for the whole 5 h,
+ * which B1.6's parked rule calls a stuck sensor.
+ */
+async function seed(withLog: boolean, opts: { frozen?: boolean } = {}) {
   const vid = await h.DB.createVehicle({ name: 'Car' });
   await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1',
     last_seen_at: 1_790_000_000, firmware: '0.30.1' });
@@ -25,7 +30,8 @@ async function seed(withLog: boolean) {
     const rows: any[] = [];
     for (let s = 0; s < 600; s += 10) rows.push({ epochS: t0 + s, volts: 14.1, amps: 15, tempC: 30, soc: null });
     for (let s = 0; s <= 5 * 3600; s += s < 70 * 60 ? 10 : 60) {
-      rows.push({ epochS: rest0 + s, volts: +(12.60 + 0.06 * Math.exp(-s / 1200)).toFixed(3), amps: -0.05, tempC: 25, soc: null });
+      rows.push({ epochS: rest0 + s, volts: +(12.60 + 0.06 * Math.exp(-s / 1200)).toFixed(3), amps: -0.05,
+        tempC: opts.frozen ? 25 : 25 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
     }
     await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
   }
@@ -68,6 +74,71 @@ test('with the log: socState anchors from the direct 5 h reading, not the high 6
   expect(Math.round((s!.soc) * 1000) / 1000).not.toBeCloseTo(socFromOcvAt(12.66), 3);
   // The seeded SOC should reflect ~12.60 V, not the board's ~12.66 V.
   expect(s!.soc).toBeCloseTo(socFromOcvAt(12.60), 2);
+});
+
+/**
+ * B1.6 review, fix 2: a phone whose detectors have not run (no cloud, or
+ * before the pull) holds NO annotation - and the fleet seeded its counter
+ * from a reading taken at a frozen temperature ("89 %, Confirmed - Measured
+ * at rest"). The log alone must refuse it. Synthetic rows.
+ */
+test('with a frozen log and no annotation: no seed, and the last rest keeps its volts but loses its temperature', async () => {
+  const { rest0 } = await seed(true, { frozen: true });
+  expect(await h.DB.listAnnotations(FAKE_DEVICE_ID)).toEqual([]);
+  const f = h.useApp.getState().fleet[0];
+  expect(f.socState?.anchored ?? false).toBe(false);
+  expect(f.lastRest!.volts).toBeCloseTo(12.60, 2);
+  expect(f.lastRest!.epochS).toBe(rest0 + 5 * 3600);
+  expect(f.lastRest!.tempC).toBeNull();
+  // And the home card quotes no percentage from it.
+  const { chargeFigure } = require('../src/domain/socEstimation');
+  const c = chargeFigure({
+    socState: f.socState, reading: null,
+    lastRest: { volts: f.lastRest!.volts, tempC: f.lastRest!.tempC, ageS: Math.floor(Date.now() / 1000) - f.lastRest!.epochS },
+    chemistry: 0, nowS: Math.floor(Date.now() / 1000),
+  });
+  expect(c.pct).toBeNull();
+});
+
+test('the reviewer\'s case: a drive, then 13 h parked at one logged value (18.00 C), board 12 h reading, fresh phone with no annotations - no seed', async () => {
+  const vid = await h.DB.createVehicle({ name: 'Car' });
+  await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+  await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', firmware: '0.30.1' });
+  const nowS = Math.floor(Date.now() / 1000);
+  const restS = nowS - 13 * 3600 - 600;
+  const rows: any[] = [];
+  for (let t = restS - 1800; t < restS; t += 10) rows.push({ epochS: t, volts: 14.1, amps: 12, tempC: 30 + ((t / 10) % 5) * 0.0625, soc: null });
+  for (let t = restS; t <= nowS - 60; t += 60) rows.push({ epochS: t, volts: 12.55, amps: -0.03, tempC: 18, soc: null });
+  await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
+  const readingS = restS + 12 * 3600 + 60;
+  await h.DB.recordEstimatorState(FAKE_DEVICE_ID, fakeRawState({
+    lastOcvEpoch: readingS, lastOcvVolts: 12.55, lastOcvTempC: 18, lastOcvRestedS: 43200, reboots: 3,
+  }), readingS + 60);
+  await h.useApp.getState().refreshFleet();
+  const f = h.useApp.getState().fleet[0];
+  expect(f.tempValid).toBe(false);
+  expect(f.socState?.anchored ?? false).toBe(false);
+  expect(f.lastRest?.tempC ?? null).toBeNull();
+});
+
+test('a stored 12 h reading older than the fleet\'s 26 h log, inside a frozen run the phone still holds: judged on its own rest (tempValidAt), no temperature quoted', async () => {
+  const vid = await h.DB.createVehicle({ name: 'Car' });
+  await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', firmware: '0.30.1' });
+  const nowS = Math.floor(Date.now() / 1000);
+  const readingS = nowS - 30 * 3600;
+  const rows: any[] = [];
+  // 15 h parked at one logged value up to the reading, then a drive and 2 h
+  // parked with a working sensor (too short to settle), then the log stops.
+  for (let t = readingS - 15 * 3600; t <= readingS + 60; t += 60) rows.push({ epochS: t, volts: 12.55, amps: -0.03, tempC: 18, soc: null });
+  for (let t = readingS + 120; t < readingS + 1800; t += 10) rows.push({ epochS: t, volts: 14.1, amps: 12, tempC: 25 + ((t / 10) % 5) * 0.0625, soc: null });
+  for (let t = readingS + 1800; t <= readingS + 1800 + 2 * 3600; t += 60) rows.push({ epochS: t, volts: 12.6, amps: -0.03, tempC: 20 + (Math.floor(t / 600) % 2) * 0.0625, soc: null });
+  await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
+  await h.DB.recordOcv(FAKE_DEVICE_ID, { epochS: readingS, volts: 12.55, tempC: 18, soc: null, restedS: 43200 });
+  await h.useApp.getState().refreshFleet();
+  const f = h.useApp.getState().fleet[0];
+  expect(f.tempValid).toBe(true);                       // the sensor works now
+  expect(f.lastRest?.volts).toBeCloseTo(12.55, 2);
+  expect(f.lastRest?.tempC ?? null).toBeNull();          // but not at that reading
 });
 
 test('control: with no log, the only candidate is the 65-minute prediction - it must not anchor', async () => {

@@ -23,7 +23,7 @@
  * Pure; __tests__/frozenTemp.test.ts. The log is read by lib/tempHealth.ts.
  */
 import { CHARGING_VOLTS } from '../device/contract';
-import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
+import { DQ_POLICY, DQ_SPIKE_C, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
 
 /** A run must last at least this long to count as frozen. */
 export const FROZEN_RUN_MIN_S = 2 * 3600;
@@ -104,10 +104,15 @@ export function frozenHoursAround(hours: TempHour[], atS: number, tempC: number)
  * ------------------------------------------------------------------ */
 
 /**
- * A run of one logged temperature this long, in ANY engine state, is a stuck
- * sensor: the firmware's own rule, tempstuck::kAnyStuckMs = 3 h (firmware
- * src/TempStuck.h, `d.runMs > kAnyStuckMs`, strictly longer). About 11 times
- * the longest natural constant run on 733a before the freeze (16 min).
+ * A run of one logged temperature this long OR LONGER, in ANY engine state, is
+ * a stuck sensor: the firmware's own threshold, tempstuck::kAnyStuckMs = 3 h
+ * (firmware src/TempStuck.h). About 11 times the longest natural constant run
+ * on 733a before the freeze (16 min).
+ *
+ * ⚠️ ">=", NOT THE FIRMWARE'S ">" (B1.6 review note). The firmware fires on
+ * `d.runMs > kAnyStuckMs`; the plan says "3 h or longer". A run of exactly
+ * 10,800 s is therefore refused here one sample before the board would flag
+ * it - the stricter reading, and the app never accepts what the board refuses.
  *
  * ⚠️ WHY A SECOND RULE. The engine rule above needs 10 minutes of the engine
  * running INSIDE the run, so a sensor that froze during the current rest is
@@ -141,19 +146,39 @@ function engineSecondsIn(xs: TempRow[], lo: number, hi: number): number {
 
 function ruleOf(spanS: number, engineS: number): FrozenRule | null {
   if (spanS >= FROZEN_RUN_MIN_S && engineS >= FROZEN_ENGINE_MIN_S) return 'engine';
-  if (spanS > FROZEN_PARKED_RUN_S) return 'parked';
+  if (spanS >= FROZEN_PARKED_RUN_S) return 'parked';
   return null;
 }
 
 /**
+ * The rows a run is judged on: finite temperatures, ascending, with every LONE
+ * SPIKE dropped - a single row more than DQ_SPIKE_C (5 C) from BOTH of its
+ * neighbouring temperatures (lib/dq detectSpike's TEMP_INVALID test, on
+ * adjacent rows). A spike neither breaks nor extends a run, like a null.
+ *
+ * ⚠️ WHY (B1.6 review note). 733a's freeze began 80 s after a 41.25 C garbage
+ * read; a stuck sensor that throws one more such read would otherwise split
+ * its own run, and the log-only gate would reopen for up to 3 h until the
+ * second half re-qualified. Dropping a spike can only join runs whose two
+ * sides already carry the same value, so it refuses more, never less; a
+ * working sensor toggling one LSB is never 5 C off.
+ */
+export function judgedRows(rows: readonly TempRow[]): TempRow[] {
+  const xs = rows.filter(finiteTemp).sort((a, b) => a.epoch_s - b.epoch_s);
+  return xs.filter((r, i) => !(i > 0 && i < xs.length - 1
+    && Math.abs(r.temp_c! - xs[i - 1].temp_c!) > DQ_SPIKE_C
+    && Math.abs(r.temp_c! - xs[i + 1].temp_c!) > DQ_SPIKE_C));
+}
+
+/**
  * The run of one logged temperature (± SAME_TEMP_C of the row nearest `atS`)
- * around `atS`, if it lasts longer than FROZEN_PARKED_RUN_S, in any engine
- * state; null otherwise. Rows with no temperature are skipped, not
- * run-breakers, as in frozenRunAround.
+ * around `atS`, if it lasts FROZEN_PARKED_RUN_S or longer, in any engine
+ * state; null otherwise. Rows with no temperature, and lone spikes
+ * (judgedRows), are skipped, not run-breakers.
  */
 export function parkedRunAround(rows: TempRow[], atS: number): FrozenRun | null {
   if (!Number.isFinite(atS)) return null;
-  const xs = rows.filter(finiteTemp).sort((a, b) => a.epoch_s - b.epoch_s);
+  const xs = judgedRows(rows);
   if (!xs.length) return null;
   let i = 0;
   for (let k = 1; k < xs.length; k++) if (Math.abs(xs[k].epoch_s - atS) < Math.abs(xs[i].epoch_s - atS)) i = k;
@@ -165,21 +190,22 @@ export function parkedRunAround(rows: TempRow[], atS: number): FrozenRun | null 
   while (hi < xs.length - 1 && same(xs[hi + 1])) hi++;
   const fromS = xs[lo].epoch_s;
   const toS = xs[hi].epoch_s;
-  return toS - fromS > FROZEN_PARKED_RUN_S ? { fromS, toS, tempC, engineS: engineSecondsIn(xs, lo, hi) } : null;
+  return toS - fromS >= FROZEN_PARKED_RUN_S ? { fromS, toS, tempC, engineS: engineSecondsIn(xs, lo, hi) } : null;
 }
 
 /**
  * Every run of one logged temperature that qualifies under the engine rule
  * (FROZEN_RUN_MIN_S with FROZEN_ENGINE_MIN_S of the engine inside, unchanged)
- * or the parked rule (longer than FROZEN_PARKED_RUN_S), oldest first.
+ * or the parked rule (FROZEN_PARKED_RUN_S or longer), oldest first.
  *
  * A run is the longest stretch of rows within SAME_TEMP_C of its FIRST row;
- * rows with no temperature neither break nor extend it. `open` when the run
+ * rows with no temperature, and lone spikes (judgedRows), neither break nor
+ * extend it. `open` when the run
  * reaches the newest row with a temperature: only a later row that MOVED can
  * close it - never a hole, never the clock (the detector's rule, lib/dq).
  */
 export function frozenRuns(rows: readonly TempRow[]): FrozenInterval[] {
-  const xs = rows.filter(finiteTemp).sort((a, b) => a.epoch_s - b.epoch_s);
+  const xs = judgedRows(rows);
   const out: FrozenInterval[] = [];
   let lo = 0;
   while (lo < xs.length) {

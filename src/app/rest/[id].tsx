@@ -125,10 +125,15 @@ export default function RestDetailScreen() {
   }
   items.sort((a, b) => a.atS - b.atS);
 
+  // Plan B1.6 (review note): both readings sit in this rest, so a rest whose
+  // reading that counts is at a temperature that was not measured (stuck,
+  // frozen, annotated) gives no points either - the delta of two conversions
+  // at one stuck value is still two conversions nobody can stand behind.
+  const restTempOk = best?.tempValid !== false;
   const checkPts = rest.check
     ? (() => {
-      const a = pct(rest.check.predicted.volts!, rest.check.predicted.tempC);
-      const b = pct(rest.check.against.volts, rest.check.against.tempC);
+      const a = pct(rest.check.predicted.volts!, rest.check.predicted.tempC, restTempOk);
+      const b = pct(rest.check.against.volts, rest.check.against.tempC, restTempOk);
       return a != null && b != null ? b - a : null;
     })()
     : null;

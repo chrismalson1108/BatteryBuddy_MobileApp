@@ -18,18 +18,27 @@
 import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
 import { FakeTransport, FAKE_DEVICE_ID, fakeRawState } from '../test-utils/fakeTransport';
 import { loadFixture, keptSamples } from '../test-support/backtest/load';
-import { TFlag, type Telemetry } from '../src/device/contract';
+import { TFlag, type LogSample, type Telemetry } from '../src/device/contract';
 import { REST, socFromOcv } from '../src/domain/chemistry';
 import { capacityFactor, CAPACITY_FLOOR_C, counterTerms } from '../src/domain/bands';
 import { qualify } from '../src/domain/qualifier';
 import type { SocState, SocStepInput } from '../src/domain/socEstimation';
 import type { DqAnnotation } from '../src/domain/dataQuality';
 
-/** Every stepSoc call the store makes, captured through the real function. */
+/** Every stepSoc call the store makes, captured through the real function (inputs, and the state before and after). */
 const fed: SocStepInput[] = [];
+const steps: { before: SocState; after: SocState }[] = [];
 jest.doMock('../src/domain/estimation', () => {
   const actual = jest.requireActual('../src/domain/estimation');
-  return { ...actual, stepSoc: (s: SocState, x: SocStepInput) => { fed.push(x); return actual.stepSoc(s, x); } };
+  return {
+    ...actual,
+    stepSoc: (s: SocState, x: SocStepInput) => {
+      fed.push(x);
+      const out = actual.stepSoc(s, x);
+      steps.push({ before: s, after: out });
+      return out;
+    },
+  };
 });
 
 const BLE = { id: 'p1', deviceId: null, name: 'BBUD-733A', rssi: null, kind: 'ble' as const };
@@ -39,11 +48,15 @@ let h: StoreHarness;
 let fake: FakeTransport;
 let syncSpy: jest.Mock;
 
-async function connect(opts: { annotate?: boolean; persisted?: Partial<SocState> | null; startS?: number } = {}) {
+async function connect(opts: {
+  annotate?: boolean; persisted?: Partial<SocState> | null; startS?: number;
+  rawState?: ReturnType<typeof fakeRawState> | null; samples?: LogSample[];
+} = {}) {
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
   // The store times each frame from the previous one (Date.now), starting at connect.
   jest.setSystemTime((opts.startS ?? T0) * 1000);
   fed.length = 0;
+  steps.length = 0;
   h = loadStore();
   const vid = await h.DB.createVehicle({ name: 'Car' });
   await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
@@ -61,7 +74,8 @@ async function connect(opts: { annotate?: boolean; persisted?: Partial<SocState>
     };
     await h.DB.upsertAnnotation(a);
   }
-  fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+  fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', samples: opts.samples ?? [] }));
+  if (opts.rawState) fake.rawState = opts.rawState;
   await h.useApp.getState().connectTo(BLE, vid);
   await h.useApp.getState().refreshFleet();
   syncSpy = jest.fn(async () => {});
@@ -80,6 +94,10 @@ function frame(t: number, over: Partial<Telemetry>) {
 }
 
 const live = () => h.useApp.getState().liveSoc!;
+
+/** socQuality's own time format (socEstimation.ts sinceText). */
+const sinceText = (epochS: number) =>
+  new Date(epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 describe.each([
   ['tempC null', { tempC: null as number | null, annotate: false }],
@@ -129,6 +147,13 @@ describe.each([
     expect(['Estimated', 'Rough', 'not measured']).toContain(q.label);
     expect(q.label).toBe('Rough');
     expect(q.detail).toMatch(/temperature unavailable since /);
+    // B1.6 review: the TIME is when the temperature stopped being a
+    // measurement - the open annotation's start (2 h before this connect),
+    // not this connection's first frame. With no annotation the first null
+    // frame is all the phone knows.
+    const since = c.annotate ? T0 - 7200 : T0 + 10;
+    expect(live().tempInvalidSinceS).toBe(since);
+    expect(q.detail).toBe(`Counted, not re-measured: temperature unavailable since ${sinceText(since)}`);
   });
 
   test('no re-anchor and no OCV pull even after REST.minSeconds (and REST.goodSeconds) of quiet; no ocv_readings row', async () => {
@@ -252,9 +277,193 @@ describe('real replay, 733a 10-18 11:12Z to 10-20 18:23Z, tempC null on every fr
     }
     expect(Math.abs(trap)).toBeGreaterThan(1);
     expect(Math.abs(counted - trap) / Math.abs(trap)).toBeLessThan(0.01);
+    // And the COUNTER'S OWN change agrees with what it was fed (review note):
+    // on every discharge step (efficiency 1, no OCV pull with tempValid
+    // false) the SoC moved by exactly amps x dt / capacity. Charge steps carry
+    // chargeAcceptance < 1 and are left out.
+    const dsg = steps.map((st, i) => ({ st, x: fed[i] })).filter(({ st, x }) => x.amps <= 0 && st.after.soc > 0 && st.after.soc < 1);
+    expect(dsg.length).toBeGreaterThan(5_000);
+    const socAh = dsg.reduce((a, { st }) => a + (st.after.soc - st.before.soc) * 50, 0);
+    const fedAh = dsg.reduce((a, { x }) => a + (x.amps * x.dtSeconds) / 3600, 0);
+    expect(fedAh).toBeLessThan(-1);
+    expect(Math.abs(socAh - fedAh)).toBeLessThan(1e-6);
     // And the count moved: it did not freeze on its last value.
     expect(live().soc).toBeLessThan(0.85);
     expect(live().anchored).toBe(true);
     expect(live().tempValid).toBe(false);
   }, 120_000);
+});
+
+/* ------------------------------------------------------------------ *
+ * B1.6 review fixes
+ * ------------------------------------------------------------------ */
+
+/**
+ * The normal flow: park overnight, connect in the morning. The phone's log
+ * stops at last night's drive; the night - here 13 h at one logged value,
+ * 18.00 C - arrives ONLY through this sync's getSamples. Synthetic rows.
+ */
+function overnight(frozen: boolean): { samples: LogSample[]; readingS: number } {
+  const readingS = T0 - 600;
+  const restS = readingS - 13 * 3600;
+  const samples: LogSample[] = [];
+  for (let t = restS - 1800; t < restS; t += 10) samples.push({ epochS: t, volts: 14.1, amps: 12, tempC: 30 + ((t / 10) % 5) * 0.0625, soc: null });
+  for (let t = restS; t <= readingS + 60; t += 60) {
+    const i = (t - restS) / 60;
+    samples.push({ epochS: t, volts: 12.55, amps: -0.03, tempC: frozen ? 18 : 18 + (Math.floor(i / 10) % 2) * 0.0625, soc: null });
+  }
+  return { samples, readingS };
+}
+const nightRaw = (readingS: number) => fakeRawState({
+  lastOcvEpoch: readingS, lastOcvVolts: 12.55, lastOcvTempC: 18, lastOcvRestedS: 43200, reboots: 3,
+});
+/** Sync on the real event loop with the clock held just after the reading (DB.latestSample bounds rows at now). */
+async function syncAt(nowS: number) {
+  jest.useRealTimers();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(nowS * 1000);
+  try { await h.useApp.getState().sync().catch(() => {}); } finally { clock.mockRestore(); }
+}
+
+describe('fix 1: the board\'s resting reading is judged on the log that ends in it', () => {
+  test('a freeze that began during the rest, seen only through this sync\'s samples: the row is stored with soc null', async () => {
+    const { samples, readingS } = overnight(true);
+    await connect({ persisted: null });
+    // Nothing on the phone at connect: the pre-sync log cannot see the run.
+    expect(await h.DB.latestSample(FAKE_DEVICE_ID, 0)).toBeNull();
+    fake.samples = samples;
+    fake.rawState = nightRaw(readingS);
+    await syncAt(T0);
+    const rows = await h.DB.listOcv(FAKE_DEVICE_ID, 0, 100);
+    expect(rows.map((r) => [r.epoch_s, r.volts, r.soc])).toEqual([[readingS, 12.55, null]]);
+    // The verdict the row was stored under is the one the log now gives.
+    const { tempValidAt } = require('../src/lib/tempHealth');
+    expect(await tempValidAt(FAKE_DEVICE_ID, readingS, 18)).toEqual({ valid: false, reason: 'frozen-parked' });
+  });
+
+  test('control: the same night with a working sensor (one LSB every 10 min) is stored with its percentage', async () => {
+    const { samples, readingS } = overnight(false);
+    await connect({ persisted: null });
+    fake.samples = samples;
+    fake.rawState = nightRaw(readingS);
+    await syncAt(T0);
+    const rows = await h.DB.listOcv(FAKE_DEVICE_ID, 0, 100);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].soc).toBeCloseTo(socFromOcv(12.55, 0, 18), 6);
+  });
+});
+
+describe('fix 1: a connect seed is judged again once the first sync\'s samples land', () => {
+  test('seeded from the board\'s live frame at connect; the night arrives frozen; after the sync the state has lost its anchor (and is saved so)', async () => {
+    const { samples, readingS } = overnight(true);
+    await connect({ persisted: null, rawState: nightRaw(readingS), samples });
+    // At connect the phone's log is empty: the seed was taken, and judged valid on nothing.
+    expect(live().anchored).toBe(true);
+    expect(live().soc).toBeCloseTo(socFromOcv(12.55, 0, 18), 6);
+    await syncAt(T0 + 30);
+    expect(live().anchored).toBe(false);
+    expect((await h.DB.loadSocState(FAKE_DEVICE_ID))?.anchored).toBe(false);
+    const { socQuality } = require('../src/domain/estimation');
+    expect(socQuality(live()).label).toBe('not measured');
+    // And the fleet refresh that follows the sync shows no charge measurement.
+    expect(h.useApp.getState().fleet[0].socState?.anchored ?? false).toBe(false);
+  });
+
+  test('control: a working sensor through the night keeps the seed', async () => {
+    const { samples, readingS } = overnight(false);
+    await connect({ persisted: null, rawState: nightRaw(readingS), samples });
+    expect(live().anchored).toBe(true);
+    await syncAt(T0 + 30);
+    expect(live().anchored).toBe(true);
+    expect(live().soc).toBeCloseTo(socFromOcv(12.55, 0, 18), 6);
+  });
+});
+
+describe('fix 3: the cap travels with the persisted state to the home card', () => {
+  const { chargeFigure } = jest.requireActual('../src/domain/socEstimation');
+  const card = () => {
+    const f = h.useApp.getState().fleet[0];
+    return chargeFigure({ socState: f.socState, reading: null, lastRest: null, chemistry: 0, nowS: T0 + 700 });
+  };
+
+  test('60 frames with tempC null at -1 A: the home card says Rough, temperature unavailable - live and after the live state is gone', async () => {
+    await connect({ annotate: false });
+    expect(card().label).toBe('Confirmed');
+    for (let t = 10; t <= 600; t += 10) frame(T0 + t, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
+    expect(live().tempValid).toBe(false);
+    await new Promise((r) => setImmediate(r));
+    await h.useApp.getState().refreshFleet();
+    expect(h.useApp.getState().fleet[0].socState?.tempValid).toBe(false);
+    expect(card()).toEqual(expect.objectContaining({ kind: 'measured', label: 'Rough' }));
+    expect(card().detail).toBe(`Counted, not re-measured: temperature unavailable since ${sinceText(T0 + 10)}`);
+    // The live state gone (a disconnect, an app restart): the persisted flag still caps it.
+    h.useApp.setState({ liveSoc: null, activeDeviceId: null } as any);
+    await h.useApp.getState().refreshFleet();
+    expect(card().label).toBe('Rough');
+    expect(card().detail).toContain(sinceText(T0 + 10));
+    expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(T0 + 10);
+  });
+
+  test('a measured temperature again clears it: the next valid frame writes 0 and the card is uncapped', async () => {
+    await connect({ annotate: false });
+    for (let t = 10; t <= 100; t += 10) frame(T0 + t, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
+    await new Promise((r) => setImmediate(r));
+    expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(T0 + 10);
+    frame(T0 + 110, { volts: 12.3, amps: -1.0, tempC: 21.5, flags: TFlag.AT_REST });
+    await new Promise((r) => setImmediate(r));
+    expect(await h.DB.syncWatermark(h.store.SOC_TEMP_INVALID_SCOPE, FAKE_DEVICE_ID)).toBe(0);
+    await h.useApp.getState().refreshFleet();
+    expect(card().label).not.toBe('Rough');
+  });
+
+  test('a reconnect keeps the original time: the persisted state comes back capped, since the first invalid frame', async () => {
+    await connect({ annotate: false });
+    for (let t = 10; t <= 300; t += 10) frame(T0 + t, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
+    await new Promise((r) => setImmediate(r));
+    const s = live();
+    await h.DB.saveSocState(FAKE_DEVICE_ID, s);
+    await h.useApp.getState().disconnect().catch(() => {});
+    fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    const vid = h.useApp.getState().fleet[0].vehicle.id;
+    jest.setSystemTime((T0 + 4000) * 1000);
+    await h.useApp.getState().connectTo(BLE, vid);
+    frame(T0 + 4010, { volts: 12.3, amps: -1.0, tempC: null, flags: TFlag.AT_REST });
+    expect(live().tempValid).toBe(false);
+    expect(live().tempInvalidSinceS).toBe(T0 + 10);
+  });
+});
+
+describe('fix 4: "since" walks back through contiguous temperature annotations', () => {
+  test('733a\'s TEMP_INVALID lead-up, seeded freeze and open continuation: the live gate says since board 10-18 10:54:05Z', async () => {
+    const DQ = require('../src/domain/dataQuality');
+    const A = '441d644f733a';
+    const now = 1_800_000_000;
+    const seeds = DQ.KNOWN_ANNOTATIONS.filter((a: DqAnnotation) => a.device_id === A && (a.kind === 'TEMP_INVALID' || a.kind === 'TEMP_FROZEN'))
+      .map((a: DqAnnotation) => DQ.knownAnnotationRow(a, now));
+    const cont = DQ.knownContinuationRow(DQ.KNOWN_CONTINUATIONS[0], now);
+    const { unavailableSince } = require('../src/lib/tempHealth');
+    expect(unavailableSince([...seeds, cont], A, cont.from_s)).toBe(1792320845);
+    // Not through a gap: without the seeded freeze the continuation stands alone.
+    expect(unavailableSince([cont], A, cont.from_s)).toBe(cont.from_s);
+    // Not through a retracted row, or another device's.
+    const retracted = seeds.map((x: DqAnnotation) => ({ ...x, retracted_at: now }));
+    expect(unavailableSince([...retracted, cont], A, cont.from_s)).toBe(cont.from_s);
+    expect(unavailableSince([...seeds.map((x: DqAnnotation) => ({ ...x, device_id: 'other' })), cont], A, cont.from_s)).toBe(cont.from_s);
+  });
+
+  test('the store feeds the gate\'s start to stepSoc: an open TEMP_FROZEN from 2 days back is the label\'s time, across frames', async () => {
+    await connect({ annotate: false });
+    const a: DqAnnotation = {
+      id: `${FAKE_DEVICE_ID}:TEMP_FROZEN:${T0 - 2 * 86400}`, device_id: FAKE_DEVICE_ID, kind: 'TEMP_FROZEN', from_s: T0 - 2 * 86400,
+      to_s: null, source: 'detector', detector: 'detectFrozen', detector_version: 1, params: { temp_c: 19.63 },
+      note: null, retracted_at: null, created_at: T0, updated_at: T0,
+    };
+    await h.DB.upsertAnnotation(a);
+    // The gate is recomputed on connect and after each sync; reconnect to pick it up.
+    await h.useApp.getState().disconnect().catch(() => {});
+    fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, h.useApp.getState().fleet[0].vehicle.id);
+    expect(h.store.liveTempGateState()).toEqual({ deviceId: FAKE_DEVICE_ID, valid: false, sinceS: T0 - 2 * 86400 });
+    for (let t = 10; t <= 60; t += 10) frame(T0 + t, { volts: 12.3, amps: -1.0, tempC: 19.625, flags: TFlag.AT_REST });
+    expect(live().tempInvalidSinceS).toBe(T0 - 2 * 86400);
+  });
 });

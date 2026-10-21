@@ -111,11 +111,21 @@ describe('the six 12-hour readings of 733a (in-sample regression pins)', () => {
     expect(rest.best!.pctWithheld).toBe(TEMP_NOT_MEASURED);
     expect(bestImpliedPct(rest.best!, FLOODED)).toBeNull();
     expect(PCT_NOT_COMPUTED_TEXT).toBe('not computed (temperature not measured)');
-    // Control: the same rests without the annotations would have quoted a percentage at 19.6 C.
-    const plain = buildRests({ log, board: [], stored: [{ epoch_s: r.epoch_s, volts: r.volts, temp_c: r.temp_c, rested_s: r.rested_s }] });
+    // B1.6 review: with NO annotation at all (a phone whose detectors have not
+    // run) the log handed to buildRests refuses it by itself - the rest sits in
+    // the frozen run. Before the review fix this quoted a percentage at 19.6 C.
+    const stored = [{ epoch_s: r.epoch_s, volts: r.volts, temp_c: r.temp_c, rested_s: r.rested_s }];
+    const plain = buildRests({ log, board: [], stored });
     const p = plain.find((x) => x.id === rest.id)!;
-    expect(p.best!.tempValid).toBe(true);
-    expect(bestImpliedPct(p.best!, FLOODED)).not.toBeNull();
+    expect(p.best!.tempValid).toBe(false);
+    expect(p.best!.pctWithheld).toBe(TEMP_NOT_MEASURED);
+    expect(bestImpliedPct(p.best!, FLOODED)).toBeNull();
+    // Control (synthetic perturbation, not field evidence): the same log with
+    // the temperature stepping one LSB row to row - a working sensor - quotes one.
+    const moving = log.map((x, i) => ({ ...x, temp_c: x.temp_c == null ? null : x.temp_c + (i % 2) * 0.0625 }));
+    const m = buildRests({ log: moving, board: [], stored }).find((x) => x.id === rest.id)!;
+    expect(m.best!.tempValid).toBe(true);
+    expect(bestImpliedPct(m.best!, FLOODED)).not.toBeNull();
   });
 });
 

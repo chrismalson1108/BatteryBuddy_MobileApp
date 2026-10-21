@@ -52,7 +52,11 @@ export interface SocState {
    * D6). Absent on states saved before B1.6, and read as true.
    */
   tempValid?: boolean;
-  /** When the temperature stopped being a measurement, epoch s (stepSoc's nowS); null when unknown or valid. */
+  /**
+   * When the temperature stopped being a measurement, epoch s: the earliest of
+   * what the caller knew (SocStepInput.invalidSinceS) and what this state
+   * carried, else the first invalid step's nowS; null when unknown or valid.
+   */
   tempInvalidSinceS?: number | null;
 }
 
@@ -297,6 +301,14 @@ export interface SocStepInput {
   tempValid: boolean;
   /** Epoch seconds of this sample, for SocState.tempInvalidSinceS; optional. */
   nowS?: number;
+  /**
+   * When the temperature stopped being a measurement, if the caller knows
+   * (the store's live gate: the start of the open annotation stretch or the
+   * frozen run). With tempValid false the state keeps the EARLIEST of this
+   * and what it already carried, so "temperature unavailable since" names when
+   * the sensor stopped - not this connection's first frame (B1.6 review).
+   */
+  invalidSinceS?: number | null;
 }
 
 /**
@@ -312,9 +324,12 @@ export function stepSoc(s: SocState, x: SocStepInput): SocState {
   // ⚠️ A TEMPERATURE THAT IS NOT A MEASUREMENT CORRECTS NOTHING (plan B1.6, D6).
   // A non-finite tempC is refused here too, whatever the caller said.
   const tempValid = x.tempValid && tempC != null && Number.isFinite(tempC);
+  const fin = (v: number | null | undefined): v is number => v != null && Number.isFinite(v);
+  const carried = s.tempValid === false && fin(s.tempInvalidSinceS) ? s.tempInvalidSinceS : null;
+  const given = fin(x.invalidSinceS) ? x.invalidSinceS : null;
   const tempInvalidSinceS = tempValid ? null
-    : (s.tempValid === false && s.tempInvalidSinceS != null ? s.tempInvalidSinceS
-      : (x.nowS != null && Number.isFinite(x.nowS) ? x.nowS : null));
+    : (carried != null || given != null ? Math.min(carried ?? Infinity, given ?? Infinity)
+      : (fin(x.nowS) ? x.nowS : null));
   const tempFields = { tempValid, tempInvalidSinceS };
 
   // --- rest tracking -------------------------------------------------
@@ -382,8 +397,16 @@ const sinceText = (epochS: number) =>
  * The count runs on at capacity factor 1.0 and cannot be re-anchored, and
  * its cold-capacity term is taken at -20 C with the cap temperature-invalid,
  * whose ceiling is Rough (qualifier.ts CAP_CEILING). Interim: B3.2 replaces
- * this with the qualifier core. Confidence is NOT lowered - the alert gate
- * reads it, and alerts never get rarer (D51).
+ * this with the qualifier core. The cap itself does NOT lower confidence
+ * (the alert gate reads it).
+ *
+ * ⚠️ BUT SOC ALERTS STILL GET RARER ON A FROZEN-SENSOR CAR (B1.6 review
+ * note). With no re-anchor, confidence decays as any unanchored count does
+ * and falls under the 0.5 SoC-alert gate about half a day into a freeze;
+ * before B1.6 each rest re-anchored at the stuck value (confidence 0.9). The
+ * no-pull rule is the plan's, and nothing ships before B4.4: its C1/D51 band
+ * rule must replay a null-temperature and a frozen-sensor history (a
+ * confidence-decayed counting state with a truly low SoC) and still raise.
  */
 export function socQuality(s: SocState): { label: string; detail: string } {
   // ⚠️ NOT "Rough" - "not measured". Rough is a hedge on a number; this state

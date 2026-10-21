@@ -2,7 +2,7 @@
  * TEMP_FROZEN from the log (plan B1.6): every run of one logged temperature
  * that domain/frozenTemp.ts frozenRuns qualifies - the engine rule (2 h with
  * 10 min of the engine running inside, unchanged) or the parked rule (one
- * value for longer than 3 h in any engine state, the firmware's own
+ * value for 3 h or longer in any engine state, the firmware's own
  * tempstuck::kAnyStuckMs) - as an interval, OPEN while the run reaches the
  * newest row with a temperature.
  *
@@ -21,9 +21,17 @@
  * [row.from_s, last row still at that value, or first moved row - 1],
  * extendable; the host path turns it into a close (B1.3 review round 3).
  *
+ * ⚠️ "MOVED" MEANS TWO ROWS IN A ROW, NEITHER OF THEM GARBAGE (B1.6 review
+ * note). One row off the value is not a recovery: 733a's freeze began right
+ * after a 41.25 C spike, and a stuck sensor that throws one more would have
+ * closed the row and split the run. So a row inside a live TEMP_INVALID
+ * annotation, or a lone spike (frozenTemp judgedRows), is not judged at all,
+ * and the close needs the first moved row AND the next judged row both off the
+ * value. A single moved row at the end of the log waits for the next sync.
+ *
  * Pure (lib/dq/types.ts): rows in, candidates out.
  */
-import { FROZEN_PARKED_RUN_S, SAME_TEMP_C, frozenRuns, type TempRow } from '../../domain/frozenTemp';
+import { FROZEN_PARKED_RUN_S, SAME_TEMP_C, frozenRuns, judgedRows, type TempRow } from '../../domain/frozenTemp';
 import type { DetectorInput, DqCandidate } from './types';
 
 /**
@@ -73,8 +81,11 @@ export function detectFrozen(input: DetectorInput): DqCandidate[] {
  * at or after its start. Nothing is emitted while no row has moved.
  */
 function closingCandidates(input: DetectorInput, rows: readonly TempRow[]): DqCandidate[] {
-  const xs = rows.filter((r) => r.temp_c != null && Number.isFinite(r.temp_c) && Number.isFinite(r.epoch_s))
-    .slice().sort((a, b) => a.epoch_s - b.epoch_s);
+  // Rows a live TEMP_INVALID annotation covers (a spike, the sensor's lead-up) say nothing about recovery.
+  const invalid = input.annotations.filter((a) => a.kind === 'TEMP_INVALID' && a.retracted_at == null
+    && a.device_id === input.deviceId);
+  const xs = judgedRows(rows)
+    .filter((r) => !invalid.some((a) => a.from_s <= r.epoch_s && (a.to_s == null || a.to_s >= r.epoch_s)));
   const out: DqCandidate[] = [];
   for (const a of input.annotations) {
     if (a.kind !== 'TEMP_FROZEN' || a.source !== 'detector' || a.retracted_at != null || a.to_s != null) continue;
@@ -83,7 +94,9 @@ function closingCandidates(input: DetectorInput, rows: readonly TempRow[]): DqCa
     if (!after.length) continue;
     const p = a.params?.temp_c;
     const value = typeof p === 'number' && Number.isFinite(p) ? p : after[0].temp_c!;
-    const moved = after.findIndex((r) => Math.abs(r.temp_c! - value) > SAME_TEMP_C);
+    const off = (k: number) => Math.abs(after[k].temp_c! - value) > SAME_TEMP_C;
+    let moved = -1;
+    for (let k = 0; k < after.length - 1; k++) if (off(k) && off(k + 1)) { moved = k; break; }
     if (moved < 0) continue;
     const lastSame = moved > 0 ? after[moved - 1].epoch_s : null;
     const closeAt = Math.max(a.from_s, lastSame ?? after[moved].epoch_s - 1);

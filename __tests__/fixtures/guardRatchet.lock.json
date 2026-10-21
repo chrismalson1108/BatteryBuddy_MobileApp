@@ -3775,7 +3775,7 @@
    "export": "FROZEN_PARKED_RUN_S",
    "value": 10800,
    "looserIs": "higher",
-   "why": "B1.6 parked rule: one logged temperature for longer than this, in any engine state, is a stuck sensor (the firmware's tempstuck::kAnyStuckMs, `runMs > kAnyStuckMs`; about 11x the longest natural constant run on 733a, 16 min). Longer and a freeze that began during the current rest converts that rest's readings with the stuck value.",
+   "why": "B1.6 parked rule: one logged temperature for this long or longer, in any engine state, is a stuck sensor (the firmware's tempstuck::kAnyStuckMs; the app uses >= where the firmware uses `runMs > kAnyStuckMs`, the stricter edge; about 11x the longest natural constant run on 733a, 16 min). Longer and a freeze that began during the current rest converts that rest's readings with the stuck value.",
    "addedBy": "B1.6"
   },
   {

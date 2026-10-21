@@ -143,7 +143,7 @@ describe('the rules, on synthetic runs', () => {
     { epoch_s: xs[xs.length - 1].epoch_s + 60, temp_c: 21.5, volts: 12.6 },
   ];
 
-  test('a parked run of exactly one value for 2 h 59 min is valid; for 3 h 01 min it is invalid', () => {
+  test('a parked run of exactly one value for 2 h 59 min is valid; for 3 h 01 min, and for exactly 3 h, it is invalid', () => {
     const short = bracket(run(2 + 59 / 60));
     const long = bracket(run(3 + 1 / 60));
     expect(frozenRuns(short)).toEqual([]);
@@ -151,8 +151,12 @@ describe('the rules, on synthetic runs', () => {
     expect(frozenRuns(long)[0].rule).toBe('parked');
     expect(ocvTempValid({ tempC: 20, atS: T0 + 3600, rows: short }).valid).toBe(true);
     expect(ocvTempValid({ tempC: 20, atS: T0 + 3600, rows: long })).toEqual({ valid: false, reason: 'frozen-parked' });
-    // Exactly 3 h is not "longer than" (the firmware's runMs > kAnyStuckMs).
-    expect(frozenRuns(bracket(run(3)))).toEqual([]);
+    // Exactly 3 h is "3 h or longer" (the plan's wording; the firmware's
+    // runMs > kAnyStuckMs would accept it - the app takes the stricter edge).
+    expect(frozenRuns(bracket(run(3)))).toHaveLength(1);
+    expect(frozenRuns(bracket(run(3)))[0].rule).toBe('parked');
+    expect(parkedRunAround(bracket(run(3)), T0 + 3600)).not.toBeNull();
+    expect(parkedRunAround(short, T0 + 3600)).toBeNull();
     expect(FROZEN_PARKED_RUN_S).toBe(10800);
     expect(FROZEN_RULE_MAX_S).toBe(FROZEN_PARKED_RUN_S);
     expect(FROZEN_LOOKBACK_S).toBeGreaterThan(FROZEN_PARKED_RUN_S);
@@ -173,6 +177,20 @@ describe('the rules, on synthetic runs', () => {
     const xs = bracket(run(3.5).map((r, i) => (i % 7 === 3 ? { ...r, temp_c: null } : r)));
     expect(frozenRuns(xs)).toHaveLength(1);
     expect(frozenRuns(xs)[0].fromS).toBe(T0);
+  });
+
+  test('a lone spike (> 5 C off both neighbours) inside a run neither breaks nor extends it; a 2-row excursion or a 1-LSB toggle does break it', () => {
+    // 733a's own pattern: the sensor throws one garbage read (41.25 C) mid-freeze.
+    const spiked = bracket(run(4).map((r, i) => (i === 100 ? { ...r, temp_c: 41.25 } : r)));
+    expect(frozenRuns(spiked)).toHaveLength(1);
+    expect(frozenRuns(spiked)[0]).toEqual(expect.objectContaining({ fromS: T0, toS: T0 + 4 * 3600, rule: 'parked' }));
+    expect(ocvTempValid({ tempC: 20, atS: T0 + 3 * 3600, rows: spiked }).valid).toBe(false);
+    // Two consecutive rows off the value are not a lone spike: the run splits (2 h 39 + 1 h 19, neither qualifies).
+    const twoRow = bracket(run(4).map((r, i) => (i === 160 || i === 161 ? { ...r, temp_c: 41.25 } : r)));
+    expect(frozenRuns(twoRow)).toEqual([]);
+    // One LSB off for one row is a working sensor's step, not a spike: it still breaks the run.
+    const lsb = bracket(run(4).map((r, i) => (i === 120 ? { ...r, temp_c: 20.0625 } : r)));
+    expect(frozenRuns(lsb)).toEqual([]);
   });
 
   test('an open run stays open; a closed one closes at its last frozen row', () => {
@@ -315,6 +333,27 @@ describe('detectFrozen as a detector (lib/dq)', () => {
     expect(detectFrozen(base(rows(T0, 60, () => null), [openRow(T0 - 86400, { temp_c: 19.63 })]))).toEqual([]);
   });
 
+  test('one moved row does not close a stored open row: a lone spike, a row under TEMP_INVALID, or a single last row wait', () => {
+    const open = [openRow(T0 - 86400, { temp_c: 19.63 })];
+    // A lone 41.25 C spike mid-freeze (733a's lead-up read): no close.
+    expect(detectFrozen(base(rows(T0, 60, (i) => (i === 30 ? 41.25 : 19.63)), open))).toEqual([]);
+    // A single small move that comes back: no close (two rows in a row are needed).
+    expect(detectFrozen(base(rows(T0, 60, (i) => (i === 30 ? 19.69 : 19.63)), open))).toEqual([]);
+    // A single moved row at the newest end: waits for the next sync.
+    expect(detectFrozen(base(rows(T0, 60, (i) => (i === 59 ? 20.5 : 19.63)), open))).toEqual([]);
+    // Two moved rows, both under a live TEMP_INVALID annotation: no close; retracted, it closes.
+    const inv = (retracted: number | null): DqAnnotation => ({
+      id: `d:TEMP_INVALID:${T0 + 30 * 60}`, device_id: 'd', kind: 'TEMP_INVALID', from_s: T0 + 30 * 60, to_s: T0 + 31 * 60,
+      source: 'detector', detector: 'detectSpike', detector_version: 1, params: null, note: null, retracted_at: retracted,
+      created_at: 1, updated_at: 1,
+    });
+    const twoMoved = rows(T0, 60, (i) => (i === 30 || i === 31 ? 22.5 : 19.63));
+    expect(detectFrozen(base(twoMoved, [...open, inv(null)]))).toEqual([]);
+    expect(detectFrozen(base(twoMoved, [...open, inv(T0)]))).toEqual([
+      expect.objectContaining({ kind: 'TEMP_FROZEN', from_s: T0 - 86400, to_s: T0 + 29 * 60 }),
+    ]);
+  });
+
   test('733a\'s seeded continuation is extended by the real run and keeps the analysis seed untouched', () => {
     const now = 1_800_000_000;
     const cont = knownContinuationRow(KNOWN_CONTINUATIONS[0], now);
@@ -401,5 +440,24 @@ describe('markFrozenTemps / markFrozenAnchors read the temperature annotations (
     expect((await T.liveTempGate('d4')).valid).toBe(true);
     // ...but it still refuses a reading inside it.
     expect(await T.tempValidAt('d4', t0 + 900, 20.25)).toEqual({ valid: false, reason: 'annotation' });
+  });
+
+  test('tempInvalidAtFor reads the log rows it is handed (B1.6 review): a frozen reading is refused with no annotation; without the rows only annotations decide', async () => {
+    let DB!: typeof import('../src/db');
+    let T!: typeof import('../src/lib/tempHealth');
+    jest.isolateModules(() => {
+      DB = require('../src/db');
+      T = require('../src/lib/tempHealth');
+    });
+    const t0 = 1_791_000_000;
+    const rows = Array.from({ length: 241 }, (_, i) => ({ epoch_s: t0 + i * 60, volts: 12.6, amps: -0.05, temp_c: i === 0 ? 22 : 20 }));
+    await DB.insertSamples('d5', rows.map((r) => ({ epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: null })) as any);
+    expect(await DB.listAnnotations('d5')).toEqual([]);
+    const withLog = await T.tempInvalidAtFor('d5', rows);
+    expect(withLog(t0 + 3 * 3600, 20)).toBe(true);
+    expect(withLog(t0 + 3 * 3600, 21)).toBe(false);          // another value is not in the run
+    expect(withLog(t0 + 3 * 3600, null)).toBe(true);          // no temperature is never a measurement
+    const annotationsOnly = await T.tempInvalidAtFor('d5');
+    expect(annotationsOnly(t0 + 3 * 3600, 20)).toBe(false);
   });
 });

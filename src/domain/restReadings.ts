@@ -12,9 +12,12 @@
  * there.
  *
  * ⚠️ AND A READING AT A TEMPERATURE NOBODY MEASURED HAS NO PERCENTAGE (plan
- * B1.6, D6). Best.tempValid is false when its temperature is missing or the
- * caller's tempInvalidAt (annotations, the board's stuck flag) says so; the
- * volts are still shown and Best.pctWithheld says why.
+ * B1.6, D6). Best.tempValid is false when its temperature is missing, when
+ * the log handed to buildRests shows it inside a frozen run (frozenTemp
+ * frozenRuns: engine or parked rule - no annotation needed, so a phone whose
+ * detectors have not run still refuses it), or when the caller's
+ * tempInvalidAt (annotations, the board's stuck flag) says so; the volts are
+ * still shown and Best.pctWithheld says why.
  *
  * ⚠️ AND THE BOARD'S READING IS RAM-ONLY. A restart, or the next rest before a
  * phone syncs, erases it. The log keeps the curve, and averaging it over the
@@ -35,6 +38,7 @@ import { REST, SETTLED_REST_S, isChemistry, socFromOcvChecked } from './chemistr
 import { MIN_PLAUSIBLE_VOLTS } from './plausibility';
 import { LOG_GAP_S, TRUE_REST_S } from './restClock';
 import { emaAt, ocvEma } from './ocvEma';
+import { frozenRuns, ocvTempValid } from './frozenTemp';
 import {
   OCV_MAX_DECAY_RATIO, OCV_MIN_FIRST_STEP_V, OCV_SETTLED_GROWTH_V, OCV_WINDOWS_MIN,
 } from './ocvFit';
@@ -466,17 +470,22 @@ export function buildRests(a: {
    * live temperature annotation covers it, or the board flags its sensor
    * stuck (plan B1.6; lib/tempHealth.ts tempInvalidAtFor builds one from the
    * phone's annotations). Each Best's tempValid / pctWithheld follow it. A
-   * missing or non-finite temperature is invalid whatever this says.
+   * missing or non-finite temperature, or one inside a frozen run of `log`,
+   * is invalid whatever this says.
    */
   tempInvalidAt?: (epochS: number, tempC: number | null) => boolean;
 }): Rest[] {
   const rests = buildRestsInner(a);
   const bad = a.tempInvalidAt;
-  if (!bad) return rests;
+  // ⚠️ THE LOG IN HAND JUDGES TOO (B1.6 review): a Best inside a frozen run
+  // of `log` is refused even when no annotation exists yet.
+  const runs = frozenRuns(a.log.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })));
   return rests.map((r) => {
     if (!r.best || !r.best.tempValid) return r;
-    let invalid = false;
-    try { invalid = bad(r.best.atS, r.best.tempC); } catch { invalid = true; }
+    let invalid = !ocvTempValid({ tempC: r.best.tempC, atS: r.best.atS, runs }).valid;
+    if (!invalid && bad) {
+      try { invalid = bad(r.best.atS, r.best.tempC); } catch { invalid = true; }
+    }
     return invalid ? { ...r, best: { ...r.best, tempValid: false, pctWithheld: TEMP_NOT_MEASURED } } : r;
   });
 }

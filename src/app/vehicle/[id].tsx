@@ -6,7 +6,7 @@ import { useShallow } from 'zustand/react/shallow';
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
 import { historyAnchors } from '../../lib/crankAnchors';
-import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor } from '../../lib/tempHealth';
+import { markFrozenAnchors, markFrozenTemps, tempInvalidAtFor, tempValidAt } from '../../lib/tempHealth';
 import { CHEMISTRY_LABEL, Chemistry, TFlag } from '../../device/contract';
 import { rinJumpFromFlags, tempStuckFromFlags } from '../../device/codec';
 import type { CrankEvent, WaveformPoint } from '../../device/contract';
@@ -115,17 +115,38 @@ export default function VehicleScreen() {
     setLastWave(rows.length ? await DB.getWaveform(deviceId, rows[0].seq) : null);
     const startS = summary?.battery ? await DB.attributionStart(summary.battery.id, summary.battery.vehicle_id) : null;
     setBatteryStartS(startS);
-    setOcv(await DB.listOcv(deviceId, 0, 200));
+    const ocvRows = await DB.listOcv(deviceId, 0, 200);
+    setOcv(ocvRows);
     setRawState(await DB.latestEstimatorState(deviceId));
     // ⚠️ THE LAST 24 HOURS, NOT THE LAST REST. currentRest walks BACK to the
     // most recent sample that was still charging, so it needs the drive before
     // the rest to find where the rest begins. Handing it only the quiet
     // samples would put t=0 wherever the query happened to start.
-    setRestSamples(await DB.listSamples(deviceId, Math.floor(Date.now() / 1000) - 86400));
-    setBoardOcv(await DB.listBoardOcv(deviceId));
-    setBoardReads(await DB.listBoardOcvReads(deviceId));
-    // Plan B1.6: a resting reading under a temperature annotation keeps its volts, loses its percentage.
-    const invalidAt = await tempInvalidAtFor(deviceId).catch(() => null);
+    const loadNowS = Math.floor(Date.now() / 1000);
+    const restRows = await DB.listSamples(deviceId, loadNowS - 86400);
+    setRestSamples(restRows);
+    const boardRows = await DB.listBoardOcv(deviceId);
+    setBoardOcv(boardRows);
+    const readRows = await DB.listBoardOcvReads(deviceId);
+    setBoardReads(readRows);
+    // Plan B1.6: a resting reading at a temperature that was not measured keeps
+    // its volts and loses its percentage - judged by the annotations AND the
+    // log (a frozen run), so a phone whose detectors have not run still
+    // refuses it (B1.6 review). The readings this screen can quote (the
+    // settled and newest rests, the stored fallback) are each re-judged on the
+    // log a day either side of them (tempValidAt), which reaches a board
+    // reading older than the 24 h held here.
+    const baseInvalid = await tempInvalidAtFor(deviceId, restRows).catch(() => null);
+    const invalidAtS = new Set<number>();
+    try {
+      const built = buildRests({ log: restRows, board: boardRows, stored: ocvRows, reads: readRows, tempInvalidAt: baseInvalid ?? undefined });
+      for (const b of [latestSettledBest(built)?.best, latestBest(built)?.best]) {
+        if (b && b.tempValid && !(await tempValidAt(deviceId, b.atS, b.tempC)).valid) invalidAtS.add(b.atS);
+      }
+      const fb = restedOcvForDisplay(ocvRows, loadNowS);
+      if (fb && !(await tempValidAt(deviceId, loadNowS - fb.ageS, fb.tempC)).valid) invalidAtS.add(loadNowS - fb.ageS);
+    } catch { /* the annotation and log verdicts above still stand */ }
+    const invalidAt = (epochS: number, tempC: number | null) => invalidAtS.has(epochS) || (baseInvalid?.(epochS, tempC) ?? false);
     setTempInvalidAt(() => invalidAt);
     const since = Math.floor(Date.now() / 1000) - 30 * 86400;
     const rollups = await DB.listRollups(deviceId, since);
@@ -1005,7 +1026,7 @@ export default function VehicleScreen() {
                 </Row>
                 <Row gap={6} style={{ alignItems: 'center' }}>
                   <View style={{ width: 9, height: 9, borderRadius: 5, borderWidth: 2, borderColor: t.text }} />
-                  <Caption>{socSeries.rested.some((r) => r.frozen) ? 'resting 4-12 h, or temperature stuck' : 'resting 4-12 h (reads high)'}</Caption>
+                  <Caption>resting 4-12 h (reads high)</Caption>
                 </Row>
               </Row>
               <Caption style={{ marginTop: space.sm }}>
