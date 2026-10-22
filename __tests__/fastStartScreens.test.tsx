@@ -81,7 +81,16 @@ beforeAll(async () => {
   await seedDatabase(DB);
 }, 180_000);
 
-beforeEach(() => { resetFixture(); setParams({}); });
+// The clock is re-pinned before EVERY test, not once: a fake clock set in beforeAll lasted only for the
+// first test, and the rest ran on the real clock, so "14:05" became "21 Oct 14:05" on any day but
+// 2026-10-21 local (CI runs in UTC, where that was already the next day). Pinned, the expected strings hold
+// in every time zone.
+beforeEach(() => {
+  jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+  jest.setSystemTime(new Date(2026, 9, 21, 14, 7));
+  resetFixture();
+  setParams({});
+});
 
 afterEach(async () => {
   if (mounted) { const m = mounted; mounted = null; await act(async () => { m.unmount(); }); }
@@ -106,6 +115,26 @@ describe('home tab', () => {
     const text = await render(<F />);
     expect(text).toContain('Could not update. Showing figures as of 14:05.');
     expect(text).not.toContain('Updating…');
+  });
+
+  it('launch refresh failed behind the cache: the card says the update failed, not "could not load your vehicles"', async () => {
+    fixtureStore.setState({ fleetCachedAt: AT, fleetRefreshError: 'malformed row', startupError: 'malformed row', startupPhase: 'load' });
+    const F = Fleet();
+    const text = await render(<F />);
+    expect(text).toContain(FIX.vehicleName);
+    expect(text).toContain('Could not update. Showing figures as of 14:05.');
+    expect(text).toContain('The app could not update your vehicles: malformed row. The figures below are the last ones it computed.');
+    expect(text).not.toContain('could not load your vehicles');
+    expect(text).not.toContain('Could not start');
+    expect(text).toContain('Retry');
+  });
+
+  it('load failure with no cached fleet keeps the original card', async () => {
+    fixtureStore.setState({ fleetCachedAt: null, fleetRefreshError: null, fleet: [], startupError: 'malformed row', startupPhase: 'load' });
+    const F = Fleet();
+    const text = await render(<F />);
+    expect(text).toContain('Could not start');
+    expect(text).toContain('The app opened its database but could not load your vehicles: malformed row');
   });
 
   it('fresh fleet: no line at all', async () => {

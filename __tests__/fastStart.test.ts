@@ -242,6 +242,63 @@ describe('refreshFleet runs one at a time and never hands a caller an older refr
     expect(h.useApp.getState().fleet.map((f) => f.vehicle.name).sort()).toEqual(['Car', 'Second car']);
   });
 
+  test('a call made in the gap after the running refresh settles joins the queued one (no overlap)', async () => {
+    // a.then(...) runs after a's .finally has cleared the running refresh but BEFORE the queued chain has
+    // started its refresh: the microtask gap. Synthetic.
+    const h = launch(T1);
+    await seedSynthetic(h);
+    const g = gateHealth();
+    const a = h.useApp.getState().refreshFleet();
+    await settle(5);
+    const b = h.useApp.getState().refreshFleet();
+    let inGap: Promise<void> | undefined;
+    const d = a.then(() => { inGap = h.useApp.getState().refreshFleet(); return inGap; });
+    g.release();
+    await d;
+    await b;
+    expect(inGap).toBe(b);
+    expect(g.spy).toHaveBeenCalledTimes(2);
+    expect(g.maxInFlight()).toBe(1);
+  });
+
+  test('a failure with another refresh queued behind it does not say "Could not update" meanwhile', async () => {
+    // Synthetic: a cached fleet on screen, a refresh that fails while a second one is queued. The line must
+    // keep saying "Updating…" (an update IS under way); the queued refresh then decides it.
+    const h = launch(T1);
+    await seedSynthetic(h);
+    const fh = require('../src/state/fleetHealth') as typeof import('../src/state/fleetHealth');
+    const orig = fh.vehicleHealth;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let calls = 0;
+    let errorWhenQueuedStarted: string | null | undefined;
+    let queuedFails = false;
+    jest.spyOn(fh, 'vehicleHealth').mockImplementation(async (arg) => {
+      calls++;
+      if (calls === 1) { await gate; throw new Error('first fails'); }
+      errorWhenQueuedStarted = h.useApp.getState().fleetRefreshError;
+      if (queuedFails) throw new Error('queued fails too');
+      return orig(arg);
+    });
+    h.useApp.setState({ fleetCachedAt: T1 * 1000 - 60_000, fleetRefreshError: null });
+    const a = h.useApp.getState().refreshFleet();
+    await settle(5);
+    const b = h.useApp.getState().refreshFleet();
+    release();
+    await expect(a).rejects.toThrow('first fails');
+    await b;
+    expect(errorWhenQueuedStarted).toBeNull();
+    expect(h.useApp.getState().fleetRefreshError).toBeNull();
+    expect(h.useApp.getState().fleetCachedAt).toBeNull();
+
+    // And when the queued refresh fails too, IT records the failure beside the cached fleet.
+    h.useApp.setState({ fleetCachedAt: T1 * 1000 - 60_000, fleetRefreshError: null });
+    queuedFails = true;
+    await expect(h.useApp.getState().refreshFleet()).rejects.toThrow('queued fails too');
+    expect(h.useApp.getState().fleetRefreshError).toMatch(/queued fails too/);
+    expect(h.useApp.getState().fleetCachedAt).toBe(T1 * 1000 - 60_000);
+  });
+
   test('a failed refresh does not block the next one', async () => {
     const h = launch(T1);
     await seedSynthetic(h);

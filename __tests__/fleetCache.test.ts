@@ -161,6 +161,12 @@ describe('loadFleetCache refuses a cache that no longer describes the phone', ()
     expect(await s.fc.loadFleetCache()).toBeNull();
   });
 
+  test('the same board re-paired under a new radio id (peripheral_id): a reconnect must not aim at the old one', async () => {
+    const s = await seeded();
+    await s.h.DB.upsertDevice({ device_id: '441d64aaaa01', transport: 'ble', peripheral_id: 'p1-repaired' });
+    expect(await s.fc.loadFleetCache()).toBeNull();
+  });
+
   test('a connect that only touches last_seen_at does not discard it (the screen says how old it is)', async () => {
     const s = await seeded();
     jest.setSystemTime((T1 + 600) * 1000);

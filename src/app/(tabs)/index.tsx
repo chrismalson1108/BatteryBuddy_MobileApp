@@ -55,10 +55,16 @@ export default function FleetScreen() {
   // this the tab said "No vehicles yet" and offered "Add a monitor", which then
   // failed at its first write. The card comes first; Retry re-runs init(),
   // which clears the error itself and is safe to call again.
+  // F1: when the launch refresh fails behind a cached fleet, the vehicles ARE loaded (the last computed
+  // ones, under the "Could not update. Showing figures as of HH:MM." line), so the card says the update
+  // failed rather than "could not load your vehicles" above cards that are on screen.
+  const updateFailed = startupPhase === 'load' && fleetCachedAt != null && fleet.length > 0;
   const startupCard = startupError ? (
     <Card style={{ borderWidth: 1, borderColor: t.bad + '60' }}>
-      <Heading style={{ color: t.bad }}>Could not start</Heading>
-      <Body>{startupPhase === 'open'
+      <Heading style={{ color: t.bad }}>{updateFailed ? 'Could not update' : 'Could not start'}</Heading>
+      <Body>{updateFailed
+        ? `The app could not update your vehicles: ${startupError}. The figures below are the last ones it computed.`
+        : startupPhase === 'open'
         ? `The app could not open its database: ${startupError}`
         : startupPhase === 'load'
           ? `The app opened its database but could not load your vehicles: ${startupError}`

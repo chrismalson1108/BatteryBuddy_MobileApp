@@ -858,6 +858,10 @@ export const useApp = create<AppState>((set, get) => ({
       refreshRunning = p;
       return p;
     };
+    // The queue first: between the running refresh settling (its .finally has cleared refreshRunning) and
+    // the queued chain's .then(start) running, there is a microtask gap; a call landing in it would start
+    // its own refresh at once and overlap the queued one. The queued refresh still starts after this call.
+    if (refreshQueued) return refreshQueued;
     if (!refreshRunning) return start();
     if (!refreshQueued) {
       refreshQueued = refreshRunning.catch(() => { /* this call's own refresh reports its own failure */ })
@@ -2327,7 +2331,9 @@ async function refreshFleetOnce(): Promise<void> {
     refreshesCompleted++;
     useApp.setState({ fleet: summaries, alerts, fleetCachedAt: null, fleetRefreshError: null });
   } catch (e: any) {
-    if (useApp.getState().fleetCachedAt != null) useApp.setState({ fleetRefreshError: e?.message ?? String(e) });
+    // Not while another refresh is queued behind this one: an update is in fact under way, and that refresh
+    // records its own failure if it fails too (the line would otherwise say "Could not update" meanwhile).
+    if (useApp.getState().fleetCachedAt != null && refreshQueued == null) useApp.setState({ fleetRefreshError: e?.message ?? String(e) });
     throw e;
   }
   // Never fails the refresh: a cache that could not be written is simply absent next launch.

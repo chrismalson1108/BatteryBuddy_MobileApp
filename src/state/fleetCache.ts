@@ -119,10 +119,12 @@ function sameRow(a: object | null, b: object | null): boolean {
 
 /**
  * The device columns a figure depends on: which board, on which vehicle, what firmware, zeroed or not,
- * swapped out or not, which hardware. last_seen_at and the health columns move on every connect and are
- * not compared (the screen says how old the figures are).
+ * swapped out or not, which hardware. peripheral_id too: no figure reads it, but autoConnectNearby walks the
+ * fleet's device rows, so a cached row with a stale radio id (a re-pair) would aim a reconnect at it during
+ * the cached window; it changes only on a re-pair or retire, so it rarely discards the cache. last_seen_at
+ * and the health columns move on every connect and are not compared (the screen says how old the figures are).
  */
-const DEVICE_KEYS = ['device_id', 'vehicle_id', 'firmware', 'hardware', 'zeroed', 'replaced_at'] as const;
+const DEVICE_KEYS = ['device_id', 'vehicle_id', 'firmware', 'hardware', 'zeroed', 'replaced_at', 'peripheral_id'] as const;
 
 function sameDevice(a: DB.DeviceRow | null, b: DB.DeviceRow | null): boolean {
   if (a === null || b === null) return a === b;
