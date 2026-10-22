@@ -57,6 +57,33 @@ section Z for the current state.
    background. To do: explain the options (JS-only: more realtime tables, pull
    on open; native build: background fetch, silent push from a server) and
    build the JS-only part.
+4. **Live fault, 2026-10-22 from 01:18Z: "Downloading from the board failed:
+   Reading crank events stalled"** on 441d644f733a (firmware 0.31.2 then
+   0.34.0); nothing from that board reached the cloud after 00:20:09Z.
+   Diagnosis: artifacts/analysis3/crank_stall.md. For ListCranks(since) the
+   board counts the summary ring, sends the Header, then walks the ring again
+   sending nothing until it reaches the new records at the end; the app allows
+   15 s between frames, and sync() then threw before samples, estimator state,
+   OCV and the ack.
+   **APP SIDE BUILT (package C1, branch acc/C1, JS only, not published):** a
+   stall or first-frame timeout with since > 0 is re-listed once from seq 0
+   and filtered back to seq > since (src/state/crankListFetch.ts); a crank
+   list that still fails no longer costs the rest of the sync (the waveform
+   pass, SetAckedSeq and SYNC_OK are skipped, and the pass throws at its end).
+   BULK_TIMEOUT_MS is unchanged.
+   **FIRMWARE HAND-OFF (next firmware batch; not built):**
+   - (D) Ble.cpp serviceBulk/pumpBulk: during Probe, record the walk index of
+     the first summary with seq > since and start Send there (the ListCranks
+     twin of Samples' `first_in_window`); that removes the post-Header silence.
+     Optionally probe newest-first and stop at seq <= since (O(new) instead of
+     O(ring)); needs host tests for torn entries and the clear-cranks seq floor.
+   - (E) Store.cpp `SegRing::read`: drop the `LittleFS.exists()` before
+     `open()` (an open failure is already handled). Measure the per-summary
+     cost on the console first.
+   - D is needed even with the app fix: the Probe is still a full walk before
+     the Header, inside the app's 60 s COUNTING_FIRST_FRAME_MS. At the worst
+     measured ~283 ms per summary that runs out near 210 summaries (of the
+     512-entry ring), and then even the restart from 0 times out.
 
 **Found by the full 40-shard factorial at 05b866c (2026-10-22, synthetic,
 model-conditional; artifacts/report/backtest/factorial_final/pooled_40of40.json):**

@@ -1,0 +1,108 @@
+/**
+ * C1 CRANK-STALL: the pure parts of src/state/crankListFetch.ts. The store-level
+ * behaviour is in crankListStall.test.ts and the real transport's stall in
+ * bleCrankStall.test.ts. Behaviour tests; no real-data pin.
+ */
+jest.mock('../src/lib/eventLog', () => {
+  const actual = jest.requireActual('../src/lib/eventLog');
+  return { ...actual, logEvent: jest.fn(), logError: jest.fn() };
+});
+
+import { BulkRefusedError } from '../src/device/bulkAssembler';
+import type { CrankEvent } from '../src/device/contract';
+import { logError, logEvent } from '../src/lib/eventLog';
+import {
+  CRANK_RESTART_FAILED, CRANK_RESTART_OK, CrankListFailedError, isCrankListStall, isLinkLoss,
+  listCranksRestartingOnStall,
+} from '../src/state/crankListFetch';
+
+const STALLED = 'Reading crank events stalled';
+const crank = (seq: number) => ({ seq } as CrankEvent);
+
+beforeEach(() => { (logEvent as jest.Mock).mockClear(); (logError as jest.Mock).mockClear(); });
+
+describe('crankListFetch helpers', () => {
+  test('isCrankListStall: the transport\'s stall and first-frame timeout, with or without the stale-frame suffix', () => {
+    expect(isCrankListStall(new Error('Reading crank events stalled'))).toBe(true);
+    expect(isCrankListStall(new Error('Reading crank events timed out'))).toBe(true);
+    expect(isCrankListStall(new Error('Reading crank events stalled (2 stale frames ignored)'))).toBe(true);
+    expect(isCrankListStall(new BulkRefusedError(4, 'Reading crank events'))).toBe(false);
+    expect(isCrankListStall(new Error('Reading crank events: missing chunk 3'))).toBe(false);
+    expect(isCrankListStall(new Error('Not connected'))).toBe(false);
+  });
+
+  test('isLinkLoss', () => {
+    expect(isLinkLoss(new Error('Not connected'))).toBe(true);
+    expect(isLinkLoss(new Error('Device was disconnected'))).toBe(true);
+    expect(isLinkLoss(new Error(STALLED))).toBe(false);
+  });
+
+  test('the restart is filtered back to seq > since, and a second stall is thrown', async () => {
+    const calls: number[] = [];
+    const list = async (s: number) => {
+      calls.push(s);
+      if (s > 0) throw new Error(STALLED);
+      return [crank(5), crank(6), crank(7)];
+    };
+    const got = await listCranksRestartingOnStall(list, 6, 'dev', undefined, 0);
+    expect(got.map((c) => c.seq)).toEqual([7]);
+    expect(calls).toEqual([6, 0]);
+
+    const always = async () => { throw new Error(STALLED); };
+    await expect(listCranksRestartingOnStall(always, 6, 'dev', undefined, 0)).rejects.toThrow(STALLED);
+  });
+
+  test('one info event on a restart that worked, none of the failure kind', async () => {
+    const list = async (s: number) => { if (s > 0) throw new Error(STALLED); return [crank(1), crank(2)]; };
+    await listCranksRestartingOnStall(list, 1, 'dev', undefined, 0);
+    expect((logEvent as jest.Mock).mock.calls.map((c) => [c[0].code, c[0].severity])).toEqual([[CRANK_RESTART_OK, 'info']]);
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  test('one warning, rate-limited per hour, on a restart that failed; the last error is thrown', async () => {
+    let n = 0;
+    const list = async () => { n++; throw new Error(n === 1 ? STALLED : 'Reading crank events timed out'); };
+    await expect(listCranksRestartingOnStall(list, 9, 'dev', undefined, 0)).rejects.toThrow(/timed out/);
+    const calls = (logError as jest.Mock).mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toMatchObject({ code: CRANK_RESTART_FAILED, severity: 'warning', windowMs: 3_600_000 });
+    expect(calls[0][1].detail).toContain(STALLED);
+    expect(logEvent).not.toHaveBeenCalled();
+  });
+
+  test('no restart, no event: since 0, a refusal, or any other error', async () => {
+    for (const [since, err] of [
+      [0, new Error(STALLED)],
+      [5, new BulkRefusedError(2, 'Reading crank events')],
+      [5, new Error('Reading crank events: missing chunk 3')],
+    ] as const) {
+      const calls: number[] = [];
+      const list = async (s: number) => { calls.push(s); throw err; };
+      await expect(listCranksRestartingOnStall(list, since, 'dev', undefined, 0)).rejects.toBe(err);
+      expect(calls).toEqual([since]);
+    }
+    expect(logEvent).not.toHaveBeenCalled();
+    expect(logError).not.toHaveBeenCalled();
+  });
+
+  test('the restart waits its pause before asking again', async () => {
+    jest.useFakeTimers();
+    try {
+      const calls: number[] = [];
+      const list = async (s: number) => { calls.push(s); if (s > 0) throw new Error(STALLED); return []; };
+      const p = listCranksRestartingOnStall(list, 3, 'dev');
+      await jest.advanceTimersByTimeAsync(999);
+      expect(calls).toEqual([3]);
+      await jest.advanceTimersByTimeAsync(1);
+      await p;
+      expect(calls).toEqual([3, 0]);
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('CrankListFailedError keeps the transfer\'s own words first', () => {
+    const e = new CrankListFailedError(new Error(STALLED));
+    expect(e.name).toBe('CrankListFailedError');
+    expect(e.message.startsWith(STALLED)).toBe(true);
+    expect(e.message).toMatch(/crank list only/);
+  });
+});

@@ -47,6 +47,7 @@ import { isUnpopulatedRawState } from '../domain/rawState';
 import { configWriteBack } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
 import { BulkRefusedError } from '../device/bulkAssembler';
+import { CrankListFailedError, isLinkLoss, listCranksRestartingOnStall } from './crankListFetch';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -1111,7 +1112,23 @@ export const useApp = create<AppState>((set, get) => ({
       if (rebooted) {
         console.log(`[sync] device counter ${deviceCount} < local ${held} — treating as a reboot, refetching from 0`);
       }
-      const cranks = await transport.listCranks(since, (p) => set({ syncProgress: p }));
+      // ⚠️ A STALLED CRANK LIST NO LONGER COSTS THE WHOLE SYNC (C1, 2026-10-22).
+      // A stall is re-listed once from seq 0 (crankListFetch.ts says why). If
+      // the list still fails, the rest of the pass - estimator state, status,
+      // samples, OCV - goes ahead, and what depends on the list (the waveform
+      // pass, the ack, SYNC_OK) is skipped; the pass then throws at its end, so
+      // sync.failed is logged once and every caller still sees a failure. A
+      // dropped link fails here as before: nothing after this could be read.
+      let cranks: CrankEvent[] = [];
+      let crankListError: unknown = null;
+      try {
+        cranks = await listCranksRestartingOnStall(
+          (s, p) => transport.listCranks(s, p), since, activeDeviceId, (p) => set({ syncProgress: p }));
+      } catch (e) {
+        if (isLinkLoss(e)) throw e;
+        crankListError = e;
+        console.log(`[sync] crank list failed (${(e as Error)?.message ?? e}) - syncing the rest without it`);
+      }
       const nCranks = await DB.insertCranks(
         activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
 
@@ -1175,7 +1192,9 @@ export const useApp = create<AppState>((set, get) => ({
       // "3 we could not fetch" must stop looking identical.
       let nWaves = 0;
       let waveformsMissed = 0;
-      try {
+      // Skipped when the crank list failed: the new cranks' traces cannot be
+      // asked for without their summaries, and the next good pass collects them.
+      if (!crankListError) try {
         const haveTraces = await DB.waveformSeqs(activeDeviceId);
         let refused = refusedWaveforms.get(activeDeviceId);
         if (!refused) { refused = new Set<number>(); refusedWaveforms.set(activeDeviceId, refused); }
@@ -1446,7 +1465,7 @@ export const useApp = create<AppState>((set, get) => ({
       // forward only, so a value too LOW is harmless and one too high would
       // stick - hence after a counter restart, only what this pass listed.
       // Best-effort: never fails a sync whose data is already safe.
-      if (waveformsMissed === 0) {
+      if (waveformsMissed === 0 && !crankListError) {
         const acked = rebooted
           ? cranks.reduce((m, c) => Math.max(m, c.seq), 0)
           : await DB.maxCrankSeq(activeDeviceId);
@@ -1461,7 +1480,10 @@ export const useApp = create<AppState>((set, get) => ({
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
       // The crank list and the history both landed: the data is as fresh as
       // the board's (syncHealth.ts). A missed trace is reported separately.
-      await DB.setSyncWatermark(SYNC_OK_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000)).catch(() => {});
+      // A failed crank list is not fresh: the catch below stamps SYNC_FAILED.
+      if (!crankListError) {
+        await DB.setSyncWatermark(SYNC_OK_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000)).catch(() => {});
+      }
       // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
       // state.fleet, so the first refresh is what hands it this sync's cranks,
       // SoC and device row; the second repaints whatever alerts it raised or
@@ -1481,6 +1503,12 @@ export const useApp = create<AppState>((set, get) => ({
           category: 'sync', severity: 'warning', code: 'sync.traces_missed', deviceId: activeDeviceId,
           message: `${waveformsMissed} crank trace(s) could not be downloaded from the board; the app will retry`,
         });
+      }
+      if (crankListError) {
+        // What did land goes to the cloud now: syncIfNeeded pushes only after
+        // a pass that returns, and this one is about to throw.
+        void get().pushToCloud();
+        throw new CrankListFailedError(crankListError);
       }
       return { cranks: nCranks, samples: nSamples, waveforms: nWaves, waveformsMissed };
     } catch (e: any) {
