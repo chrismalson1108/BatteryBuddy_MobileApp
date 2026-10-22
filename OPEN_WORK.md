@@ -203,6 +203,39 @@ model-conditional; artifacts/report/backtest/factorial_final/pooled_40of40.json)
   cap does not lower that tier (parkedDraw / the parasitic qualifier). Latent:
   no real board is zeroed.
 
+7. **WiFi on a 16 MB DevKit** (Chris, 2026-10-22: "take this V1 PCB and throw
+   in a 16 MB flash dev kit so it can connect to WiFi so that when there is no
+   mobile app connection and WiFi is setup, we can get live data ... plan out
+   everything with the mobile app so we can setup WiFi with the mobile app").
+   Later the same day: offer setup for existing AND new vehicles; then "push the
+   OTA update to the mobile app and then push the firmware to main so we can
+   manually flash". **BUILT, NOT FLASHED.** Plan, byte contract and bench test:
+   firmware repo `docs/PLAN_WIFI_UPLINK.md` (firmware 0.35.0, PR #34, env
+   `batterybuddy_wifi16`, `partitions_wifi16.csv`). This repo, branch
+   `feat/wifi-uplink`:
+   - **Cloud:** `supabase/migrations/20261022120000_wifi_uplink.sql`
+     (`device_live`, `device_uplink_tokens`, the `stable-wifi16` /
+     `beta-wifi16` channels) and two edge functions, `device-uplink-token`
+     (JWT) and `device-ingest` (the board's own token). Deno suites run in CI.
+   - **App:** the WiFi setup screen (`src/app/wifi.tsx`, a scan of what the
+     BOARD hears), a "Via WiFi" card on the vehicle screen when there is no
+     BLE link (`device_live`, its age as the qualifier), the offer after
+     commissioning and after "Replaced the monitor", a dismissible prompt for
+     a wifi16 board not yet set up, Diagnostics uplink rows, and firmware
+     updates on the board's own channel.
+   - **Phase 1 is live status only.** Cranks, waveforms, log rows, OCV and
+     estimator rows still reach the cloud through the phone. Full sync over
+     WiFi is F1 in the plan; Chris asked why it is not all over WiFi, and the
+     reasons and the shape of phase 2 are in the plan (section 11) - not built.
+   - **The open risk is heap**, not flash: 733a reported 61,720 B free with a
+     phone connected; WiFi plus one TLS session wants 70-90 KB. The board holds
+     (`LowMemory`) rather than misbehaving; bench step B3 measures it.
+   - **Needs Chris:** module must be a WROOM-32E-N16, not a WROVER (GPIO16 is
+     the LED's red channel); probe the 5 V rail first (HARDWARE_FINDINGS 1 -
+     12 V on VIN cooks the DevKit's LDO under WiFi); first flash over USB;
+     bench B0-B11; set the repo variable `PUBLISH_WIFI16=true` in the firmware
+     repo only when wifi16 should ship over the air.
+
 ## E4. Asked for by Chris, 2026-10-20: make every algorithm as accurate as the data allows (in progress)
 
 "Create a plan and then start executing based off all of our data ... the best
@@ -3154,6 +3187,12 @@ decision about whether it rides the existing bulk channel.
 The estimator learns and then forgets across a reboot.
 
 ### G. WiFi reporting from the car - BLOCKED ON FLASH, measured 2026-09-26
+
+> **UNBLOCKED 2026-10-22 by option 1 below:** firmware 0.35.0's
+> `batterybuddy_wifi16` build on a 16 MB module (two 3 MiB slots; the image is
+> 1,999,933 B, 63.6 %). Device auth is the per-device token this section asked
+> for (`device_uplink_tokens`, `device-ingest`). See E5 item 7. The figures
+> below are kept as measured.
 
 Asked for: set WiFi credentials from the app, OTA over WiFi, and report to the
 database continuously while parked in a garage.

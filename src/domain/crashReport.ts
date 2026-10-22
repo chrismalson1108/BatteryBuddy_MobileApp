@@ -37,11 +37,14 @@ export const LOOP_PHASE_NAMES: Readonly<Record<number, string>> = {
   5: 'BleTelemetry', 6: 'Estimators', 7: 'SocStore', 8: 'Console', 9: 'TempSense',
   10: 'Monitor', 11: 'FlashHold', 12: 'StorePoll', 13: 'StatusLed', 14: 'OtaHealth',
   15: 'Yield',
+  // 0.35.0: wifi::poll, between StorePoll and StatusLed (firmware src/WifiLink.h).
+  // Stamped on every build; a 4 MB build's step is empty.
+  16: 'Wifi',
 };
 
 /**
- * crash::BlePhase. 1-9 and 14 are the Bluedroid host task's callbacks; 11-13
- * are loopTask's three notify() sites. 10 OnStatus is reserved and never set by
+ * crash::BlePhase. 1-9, 14 and 16 are the Bluedroid host task's callbacks;
+ * 11-13 and 15 are loopTask's notify() sites. 10 OnStatus is reserved and never set by
  * the firmware, but keeps its slot so nothing after it moves.
  */
 export const BLE_PHASE_NAMES: Readonly<Record<number, string>> = {
@@ -49,6 +52,9 @@ export const BLE_PHASE_NAMES: Readonly<Record<number, string>> = {
   5: 'CmdOtaFinish', 6: 'ConfigWrite', 7: 'BulkCtrlWrite', 8: 'OtaDataWrite',
   9: 'RawStateRead', 10: 'OnStatus', 11: 'NotifyTelemetry', 12: 'NotifyStatus',
   13: 'NotifyBulk', 14: 'NotifyOta',
+  // 0.35.0, wifi16 builds only: loopTask in the CHR_WIFI notify, and the
+  // host task repacking CHR_WIFI / CHR_WIFI_SCAN on a read.
+  15: 'NotifyWifi', 16: 'WifiRead',
 };
 
 /** crash::SamplerPhase - the sampler task's step. */

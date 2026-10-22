@@ -62,7 +62,7 @@
         "12": "StorePoll",
         "13": "StatusLed",
         "14": "OtaHealth",
-        "15": "Yield"
+        "15": "Yield", "16": "Wifi"
       },
       "blePhaseNames": {
         "0": "None",
@@ -79,7 +79,7 @@
         "11": "NotifyTelemetry",
         "12": "NotifyStatus",
         "13": "NotifyBulk",
-        "14": "NotifyOta"
+        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead"
       },
       "samplerPhaseNames": {
         "0": "Top",
