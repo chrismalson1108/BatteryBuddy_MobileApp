@@ -29,6 +29,20 @@ section Z for the current state.
    windows and fits, and a CDR window that loses more than 10 % of its rows is
    refused; nothing is interpolated. To do: backtest the interpolation variant
    on the real rests against the 12-hour truth before changing anything.
+   **TESTED 2026-10-22, REJECTED** (artifacts/analysis3/spikes.md and
+   verify-spikes.md; 733a, 13 primary rests, in-sample, node): 39 variants of
+   the rule, with the app's own functions. Every CDR answer any variant gave
+   was +90.5 to +247.2 mV above the 12-hour truth; filling the gap only brings
+   back the contaminated answers B3.1 removed (#78 +125-130 mV raw, #50
+   +90.7 mV at 25 C) or lines over the real early curve so the board's guard
+   accepts a wrong one. Why: after a wake's current falls below the threshold
+   the voltage is still 36.9 mV low at +30 s, 22.8 at +1 min, 8.6 at +2 min,
+   1.75 at +5 min (medians of 37 wakes), so the rule keeps those rows. A 0.1 A
+   threshold cannot work until the zero: 76 % of resting rows read >= 0.1 A.
+   B3.1's exclude-and-refuse rule stays. Idea left open (verifier): for the
+   curve fits only, dropping just the current-on rows (no 30 min hold-off) is
+   4-7 mV better at 6-8 h in-sample, which would undo part of D54; score it
+   leave-one-out before any change (fits are Rough comparison rows).
 2. **The app is slow to show data after a restart** ("takes a few seconds for
    the app information to appear"). init() awaits refreshFleet() before it sets
    ready, and refreshFleet got much heavier in the accuracy batch (every crank
