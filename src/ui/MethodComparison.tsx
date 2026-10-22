@@ -10,12 +10,85 @@ import React, { useState } from 'react';
 import { View, Text, Pressable } from 'react-native';
 
 import type { MethodResult } from '../domain/methods';
-import { CDR_REFUSAL_TEXT, type CdrWorkings } from '../domain/ocvFit';
+import { cdrRefusalText, type CdrWorkings } from '../domain/ocvFit';
+import { displayRange, displayText, TIER_LABEL, tierText } from '../domain/qualifier';
 import { Body, Caption, Card, Divider, Row } from './components';
 import { radius, space, type as T, useTheme } from './theme';
 
-function fmt(m: MethodResult): string {
-  if (m.value == null) return '—';
+/**
+ * Is this row's figure withheld by its own qualifier (B4.1, the B3.2 hand-off)?
+ * Then the row shows '—' and the qualifier's reason, whatever `value` holds:
+ * a number its own qualifier refuses is never printed (the board's coulomb
+ * row used to print its count while its band was withheld). A refused CDR or
+ * projection formula keeps its "not accepted" display (value is null there).
+ */
+export function qualifiedWithheld(m: MethodResult): boolean {
+  const q = m.qualified;
+  return !!q && (q.tier === 'withheld' || q.value == null) && refusedFormula(m) == null && shownForComparison(m) == null;
+}
+
+/**
+ * B5.4 review round 2 (D14): the reason a rejected method's number is shown untiered, "not used", or null. Only
+ * for a row that sets `comparisonOnly`, has a value, and whose own qualifier is withheld: a tiered row never takes
+ * this path, and a row withheld for a refused input never sets it.
+ */
+export function shownForComparison(m: MethodResult): string | null {
+  const q = m.qualified;
+  return m.comparisonOnly && m.value != null && Number.isFinite(m.value) && (!q || q.tier === 'withheld' || q.value == null)
+    ? m.comparisonOnly : null;
+}
+
+/** The line under a shown-for-comparison row: "Shown for comparison, not used: <reason>." */
+export function comparisonOnlyText(m: MethodResult): string | null {
+  const r = shownForComparison(m);
+  if (r == null) return null;
+  return `Shown for comparison, not used: ${r.replace(/^rejected by this battery's data \(D14\), shown for comparison and not used: /, 'rejected by this battery\'s data (D14); ')}.`;
+}
+
+/**
+ * The reason a qualified row is withheld, for the line under it.
+ *
+ * ⚠️ B5.4: NEVER "Not shown: no value." qualify()'s generic reason for a missing number says nothing; the row's
+ * own caveat says which input is missing, so it is the reason given then.
+ */
+export function withheldText(m: MethodResult): string | null {
+  return qualifiedWithheld(m) ? `Not shown: ${withheldReason(m)}.` : null;
+}
+
+/** The row's withheld reason in words: the qualifier's own, unless it is the generic 'no value' (or empty). */
+export function withheldReason(m: MethodResult): string {
+  const r = (m.qualified?.reason ?? '').trim();
+  if (r && r !== 'no value') return r;
+  const c = (m.caveat ?? '').trim().replace(/\.$/, '');
+  if (!c) return 'no qualified figure';
+  // Lower-case the first letter of a sentence, never of an acronym ("CDR ...", "BCI ...").
+  return /^[A-Z][a-z]/.test(c) ? `${c.charAt(0).toLowerCase()}${c.slice(1)}` : c;
+}
+
+/** The tier word of a row's qualified figure, or null (no qualifier, or withheld). */
+export function tierWordOf(m: MethodResult): string | null {
+  const q = m.qualified;
+  // A shown-for-comparison row has no tier at all, not "Withheld" beside a number (B5.4 review round 2).
+  if (!q || qualifiedWithheld(m) || m.value == null || q.tier === 'withheld' || q.value == null) return null;
+  return TIER_LABEL[q.tier];
+}
+
+/** A row's label with its tier word when it has a qualified figure: every row, not only the primary (B4.1 review). */
+export function labelWithTier(m: MethodResult): string {
+  const w = tierWordOf(m);
+  return w ? `${m.label} · ${w}` : m.label;
+}
+
+export function fmt(m: MethodResult): string {
+  if (m.value == null || qualifiedWithheld(m)) return '—';
+  // A shown-for-comparison figure has no qualifier grid: whole percent, two-decimal milliohms, never more.
+  if (shownForComparison(m) != null && m.unit === '%') return `${Math.round(m.value)}%`;
+  // ⚠️ A QUALIFIED PERCENTAGE IS SHOWN ON ITS QUALIFIER'S GRID (B4.1 review): "≈65%" for a Rough figure,
+  // never "64.6%", which claims a precision the range does not carry.
+  const q = m.qualified;
+  // Only when the qualifier is OF this value (within half a point); otherwise the row's own value stands.
+  if (q && m.unit === '%' && (q.quantity === 'health_pct' || q.quantity === 'charge_pct') && q.value != null
+    && Math.abs(q.value - m.value) <= 0.5) return displayText(q);
   if (m.unit === 'days') {
     return m.value >= 365 ? `${(m.value / 365).toFixed(1)} yr` : `${Math.round(m.value)} d`;
   }
@@ -31,7 +104,8 @@ function fmt(m: MethodResult): string {
 }
 
 /**
- * The CDR formula's own result on a rest it refused, or null.
+ * A refused row's formula result, or null: the CDR's own formulaVolts, or a
+ * row's shownNotUsed (the 6-hour projection, refusals 7-8 only, C19).
  *
  * ⚠️ DISPLAY ONLY. Chris, 2026-10-07: a refused CDR row must still show the
  * voltage the formula calculated, "not blank". It is printed in the watch
@@ -39,13 +113,31 @@ function fmt(m: MethodResult): string {
  * stays null, so nothing that reads a method's value - SoC, scoring, the
  * export's prediction column - ever sees it.
  */
-function refusedFormula(m: MethodResult): number | null {
-  return m.value == null && m.cdr?.refusal != null ? m.cdr.formulaVolts : null;
+export function refusedFormula(m: MethodResult): number | null {
+  return m.value == null ? (m.cdr?.refusal != null ? m.cdr.formulaVolts : m.shownNotUsed?.volts ?? null) : null;
+}
+
+/** The line under a refused row with a formula value: the CDR's reason, or "(formula X.XXX V - not accepted: <reason>)". */
+export function refusedFormulaText(m: MethodResult): string | null {
+  const f = refusedFormula(m);
+  if (f == null) return null;
+  if (m.cdr?.refusal != null) return `Not accepted: ${cdrRefusalText(m.cdr.refusal, m.id === 'cdr-aitken-raw', m.cdr.windows)}.`;
+  return `(formula ${f.toFixed(3)} V - not accepted: ${m.shownNotUsed!.reason})`;
 }
 
 function a11yValue(m: MethodResult): string {
   const f = refusedFormula(m);
-  return f != null ? `formula gives ${f.toFixed(3)} volts, not accepted` : fmt(m);
+  if (f != null) return `formula gives ${f.toFixed(3)} volts, not accepted`;
+  return shownForComparison(m) != null ? `${fmt(m)}, shown for comparison, not used` : fmt(m);
+}
+
+/** The qualified figure's line in a row's sheet: the tier and range, or why there is none. */
+function qualifiedLine(m: MethodResult): string | null {
+  const q = m.qualified;
+  if (!q) return null;
+  if (q.tier === 'withheld' || q.value == null) return `No qualified figure: ${withheldReason(m)}.`;
+  const r = displayRange(q);
+  return `${displayText(q)}${r ? `, ${r}` : ''} · ${q.tier[0].toUpperCase()}${q.tier.slice(1)}. ${tierText(q)}`;
 }
 
 export function MethodComparison({
@@ -72,12 +164,15 @@ export function MethodComparison({
           </Text>
         )}
       </Row>
-      <Caption style={{ marginTop: 2 }}>{primary.label}</Caption>
+      <Caption style={{ marginTop: 2 }}>{labelWithTier(primary)}</Caption>
       {/* ⚠️ WHY IT IS BLANK, NOT JUST THAT IT IS. A dash with no explanation on
           a health screen reads as a broken app; the caveat says which input is
           missing, which is usually something the user can supply. */}
       {primary.value == null && !primary.cdr ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>{primary.caveat}</Caption>
+      ) : null}
+      {primary.value != null && withheldText(primary) ? (
+        <Caption style={{ marginTop: space.xs, color: t.watch }}>{withheldText(primary)}</Caption>
       ) : null}
       {primary.cdr ? <CdrWindows w={primary.cdr} at25={primary.id.endsWith('25c')} /> : null}
 
@@ -109,11 +204,16 @@ export function MethodComparison({
                     alignItems flex-start so a wrapped label top-aligns with its
                     number instead of centring against it. */}
                 <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                  <Body dim style={{ flexShrink: 1 }}>{m.label}</Body>
+                  <Body dim style={{ flexShrink: 1 }}>{labelWithTier(m)}</Body>
                   {formula != null ? (
                     <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
                       <Body style={{ color: t.watch, fontWeight: '600' }}>{`${formula.toFixed(3)} V`}</Body>
                       <NotAccepted />
+                    </View>
+                  ) : shownForComparison(m) != null ? (
+                    <View style={{ alignItems: 'flex-end', flexShrink: 0 }}>
+                      <Body style={{ color: t.watch, fontWeight: '600' }}>{fmt(m)}</Body>
+                      <Caption style={{ color: t.watch, fontWeight: '600' }}>not used</Caption>
                     </View>
                   ) : (
                     <Body style={{ color: m.value == null ? t.textDim : t.text, fontWeight: '600', flexShrink: 0 }}>
@@ -126,8 +226,15 @@ export function MethodComparison({
                     half an answer. */}
                 {formula != null && !open ? (
                   <Caption style={{ marginTop: 2, color: t.watch }}>
-                    {`Not accepted: ${CDR_REFUSAL_TEXT[m.cdr!.refusal!]}.`}
+                    {refusedFormulaText(m)}
                   </Caption>
+                ) : null}
+                {withheldText(m) ? (
+                  <Caption style={{ marginTop: 2, color: t.watch }}>{withheldText(m)}</Caption>
+                ) : null}
+                {/* B5.4 review round 2 (D14): a rejected method's untiered number says on the row that it is not used. */}
+                {comparisonOnlyText(m) ? (
+                  <Caption style={{ marginTop: 2, color: t.watch }}>{comparisonOnlyText(m)}</Caption>
                 ) : null}
                 {open ? (
                   <View style={{
@@ -135,6 +242,10 @@ export function MethodComparison({
                   }}>
                     <Caption>{m.basis}</Caption>
                     <Caption style={{ marginTop: 4, color: t.watch }}>{m.caveat}</Caption>
+                    {formula != null && !m.cdr ? (
+                      <Caption style={{ marginTop: 4, color: t.watch }}>{refusedFormulaText(m)}</Caption>
+                    ) : null}
+                    {qualifiedLine(m) ? <Caption style={{ marginTop: 4 }}>{qualifiedLine(m)}</Caption> : null}
                     {m.cdr ? <CdrWindows w={m.cdr} at25={m.id.endsWith('25c')} inset /> : null}
                   </View>
                 ) : null}
@@ -208,12 +319,12 @@ export function CdrWindows({ w, at25, inset }: { w: CdrWorkings; at25: boolean; 
             {`(V0·V2 − V1²) / (V0 − 2·V1 + V2) = ${w.formulaVolts.toFixed(3)} V, not accepted`}
           </Caption>
           <Caption style={{ marginTop: 2, color: t.watch }}>
-            {`Refused because ${CDR_REFUSAL_TEXT[w.refusal!]}. The number is what the formula gives on these windows, not a prediction the app stands behind.`}
+            {`Refused because ${cdrRefusalText(w.refusal!, !at25, w.windows)}. The number is what the formula gives on these windows, not a prediction the app stands behind.`}
           </Caption>
         </>
       ) : refused ? (
         <Caption style={{ marginTop: space.xs, color: t.watch }}>
-          {`No number: ${CDR_REFUSAL_TEXT[w.refusal!]}. These averages are what it had to work with, not a fourth estimate.`}
+          {`No number: ${cdrRefusalText(w.refusal!, !at25, w.windows)}. These averages are what it had to work with, not a fourth estimate.`}
         </Caption>
       ) : (
         <Caption style={{ marginTop: space.xs }}>

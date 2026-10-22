@@ -113,7 +113,41 @@ export const GATT = {
 export interface RawEstimatorState {
   /** Packet version. 1 today. */
   version: number;
+  /**
+   * Is the coulomb counter anchored to a rested voltage? Decoded as byte 1 !==
+   * 0, as it always has been; when the decoder is told the firmware is 0.34.0
+   * or later it is byte 1 bit 0 (C8: 0.34 sends 0x00 exactly when unanchored,
+   * so the two rules agree on every conforming frame). See rawStateMeaning.
+   */
   anchored: boolean;
+
+  /* ---- byte 1 bits 1-7: the anchor's kind and age, firmware 0.34.0+ ------ *
+   * Allocation 4.1 (B2.6 packs, B1.4 decodes): bit 1 = kind (1 TrueRested 12 h,
+   * 0 a 65-minute result OR an anchor restored from NVS after a reboot - C8),
+   * bits 2-7 = age code (ANCHOR_AGE). Every firmware before 0.34 writes the
+   * bool `anchored` into the whole byte, so it only ever sends 0x00 or 0x01 and
+   * its age code is 0 = "not reported": both fields below are then null. They
+   * are optional so the simulator and older fixtures need not state them; the
+   * decoder always sets them.
+   * ----------------------------------------------------------------------- */
+  /**
+   * RawState byte 1 exactly as sent, for estimator_state.anchor_byte (4.4).
+   *
+   * ⚠️ ONLY THE DECODER'S OUTPUT IS "AS SENT". withRawStateMeaning rebuilds
+   * this byte from the anchor fields when a state was edited after decoding,
+   * so its output can carry a byte the board never sent. Persistence of
+   * anchor_byte (B1.3 / B3.2) must take it from decodeRawState's result, not
+   * from withRawStateMeaning's result on an edited state.
+   */
+  anchorByte?: number;
+  /** null = not reported (older firmware, or unanchored). */
+  anchorKind?: AnchorKind | null;
+  /**
+   * Upper bound on the anchor's age in seconds ("at most"): the board rounds
+   * the age UP, so the true age is never above this. null = not reported, or
+   * age code 63 ("155 h or more, or the clock cannot say") - never 0.
+   */
+  anchorAgeMaxS?: number | null;
 
   /* ---- byte 2: validity flags, firmware 0.28+ ---------------------------- *
    * ⚠️ DECODED VERSION-FREE (lead amendment B02). Every 0.22-0.27 board sends
@@ -188,6 +222,31 @@ export interface RawEstimatorState {
   rinJump?: boolean | null;
   /** Firmware 0.33.0+ (RawFlag.TEMP_STUCK); false is "not reported" before 0.33.0. Optional like rinJump. */
   tempStuck?: boolean | null;
+  /**
+   * Firmware 0.34.0+ (RawFlag.OCV_UNANCHORED): the reading in lastOcv* did NOT
+   * re-anchor the counter - its temperature was invalid, or it was a 65-minute
+   * result while already anchored. ⚠️ STRICTER THAN rinJump: the decoder never
+   * says false unless it was told the firmware reports the bit (0.34.0+), so a
+   * clear bit from a board of unknown or older firmware is null. A set bit is
+   * true on 0.34.0+ or unknown firmware; on firmware known not to report it,
+   * it is null (not evidence). While RAW_FLAG_034_PACKED says the bit is not
+   * packed yet, a clear bit is null on 0.34.0+ too. Optional.
+   * ⚠️ false MEANS SOMETHING ONLY WHEN lastOcvVolts IS FINITE: it describes the
+   * reading in lastOcv*, and with no reading there is nothing it could have
+   * anchored. Consumers (B3.2) gate on a finite lastOcvVolts. Firmware 0.34.0
+   * (B5.2, amendment C9) restores lastOcv* across a reboot from its OCV
+   * snapshot, and a restored reading ALWAYS carries this bit set (it is
+   * published, never anchored), with lastOcvEpoch the reading's own, older
+   * epoch. Before B5.2 the bit was RAM-only and clear after a reboot (B5.3
+   * corrected this comment).
+   */
+  ocvUnanchored?: boolean | null;
+  /**
+   * Firmware 0.34.0+ (RawFlag.CURRENT_REFUSED): the plausibility guard has
+   * refused current since the last anchor, so the count has holes. Decoded
+   * exactly like ocvUnanchored. Optional.
+   */
+  currentRefused?: boolean | null;
 
   /* ---- how the last OCV was arrived at, and from what ------------------- *
    * ⚠️ THE METHOD IS PART OF THE MEASUREMENT. An OCV extrapolated from three
@@ -294,6 +353,91 @@ export const RawFlag = {
    * (domain/frozenTemp.ts) finds the same fault on older firmware.
    */
   TEMP_STUCK: 1 << 4,
+  /**
+   * Firmware 0.34.0+ (live::kRawOcvUnanchored, B2.6): the last published OCV
+   * reading did not re-anchor the counter (invalid temperature, or a 65-minute
+   * result while anchored). Allocation 4.1. Moves no byte.
+   */
+  OCV_UNANCHORED: 1 << 5,
+  /**
+   * Firmware 0.34.0+ (B4.7): current has been refused by the plausibility guard
+   * since the last anchor. Allocation 4.1. Moves no byte.
+   *
+   * ⚠️ BIT 7 IS THE LAST FREE BIT IN BYTE 2 and is reserved. The next flag needs
+   * a RawState frame growth, app first (rawStateFrameGrowth.test.ts).
+   */
+  CURRENT_REFUSED: 1 << 6,
+} as const;
+
+/**
+ * Whether the firmware that reports 0.34.0 actually packs each 0.34 byte-2 bit
+ * yet. rawStateMeaning reads a clear bit as false only when this says true.
+ *
+ * ⚠️ AN INTERIM 0.34.0 BUILD IS NOT THE RELEASED 0.34.0. B1.8 set Version.h to
+ * 0.34.0 on feat/accuracy-0.34 (0f61bfe) in batch 1, but OCV_UNANCHORED is
+ * packed only from B2.6 and CURRENT_REFUSED only from B4.7. Reading a clear
+ * bit from such a board as false would report "current never refused" for a
+ * board that cannot say. While a field is false here, 0.34.0+ reads that bit
+ * version-free: set = true, clear = null.
+ *
+ * Flip a field to true in the same change that adds a firmware-emitted
+ * RawState vector carrying that bit to __tests__/fixtures/firmware_vectors.json
+ * (B2.6 for OCV_UNANCHORED, B4.7 for CURRENT_REFUSED). wireNewFields.test.ts
+ * fails if a vector sets a bit this still says is unpacked.
+ *
+ * Not frozen only so the tests can exercise the released behaviour with
+ * jest.replaceProperty; nothing else may write it (it is readonly in TS).
+ */
+export const RAW_FLAG_034_PACKED: { readonly OCV_UNANCHORED: boolean; readonly CURRENT_REFUSED: boolean } = {
+  // Packed since B2.6 (feat/accuracy-0.34): est::ocvAnchorDecision sets
+  // kRawOcvUnanchored, and firmware_vectors.json rawStateOcvUnanchored is the
+  // firmware's own frame carrying it.
+  OCV_UNANCHORED: true,
+  // Packed since B4.7 (feat/accuracy-0.34): the tracker's refusals since the
+  // anchor (src/CurrentGuard.h) set kRawCurrentRefused, and firmware_vectors.json
+  // rawStateCurrentRefused is the firmware's own frame carrying it.
+  CURRENT_REFUSED: true,
+};
+
+/** RawState byte 1 anchor kind (bit 1), firmware 0.34.0+. */
+export type AnchorKind =
+  /** Bit 1 set: anchored by a TrueRested (12 h) reading. */
+  | 'rested12h'
+  /** Bit 1 clear: a 65-minute result, or any anchor restored from NVS after a reboot (C8). */
+  | 'rested65orRestored';
+
+/**
+ * RawState byte 1 layout from firmware 0.34.0 (allocation 4.1, B2.6 packs it):
+ * anchored | kind << 1 | ageCode << 2. Older firmware writes 0 or 1 only.
+ */
+export const ANCHOR_BYTE = {
+  ANCHORED: 1 << 0,
+  KIND_TRUE_RESTED: 1 << 1,
+  AGE_SHIFT: 2,
+  AGE_MASK: 0xfc,
+} as const;
+
+/**
+ * The six-bit anchor age code (RawState byte 1 bits 2-7). Every code is an
+ * UPPER bound. The board rounds the age up; ages an anchor taken this boot
+ * from millis() alone, latched at 63 once past 155 h (so the 49.7-day wrap
+ * cannot read small); and for a restored anchor widens the wall-clock ends by
+ * the RC clock's derived worst case since the last phone sync - the stamp by
+ * 10 % (soc::clockAllowanceS), the read by f/(1-f) = 11.1 %
+ * (soc::clockAllowanceReadS, firmware B3.6). Within that clock bound the age
+ * is not under-reported:
+ *   0       not reported (older firmware, or unanchored)
+ *   1-31    at most N hours
+ *   32-62   at most 31 + 4(N - 31) hours (4-hour steps to 155 h)
+ *   63      155 h or more, or the clock cannot support an age claim
+ */
+export const ANCHOR_AGE = {
+  NOT_REPORTED: 0,
+  LAST_HOURLY: 31,
+  LAST_BOUNDED: 62,
+  UNKNOWN: 63,
+  /** The bound of code 62, hours. */
+  MAX_BOUNDED_H: 155,
 } as const;
 
 /** RawState byte 94 (firmware store::SaveResult). */
@@ -467,11 +611,10 @@ export const CHEMISTRY_LABEL: Record<Chemistry, string> = {
  * Telemetry flag bits. Mirrors TF_* in the firmware's Ble.cpp.
  *
  * On CHARGING: the firmware sets it from its car-state classifier; the 0.22-0.27
- * voltage fallback used 13.2 V, while the app's own CHARGING_VOLTAGE in
- * src/domain/chemistry.ts is 13.3 V. The two are different thresholds for
- * different questions (the board's "is the alternator up" versus the app's
- * "is this terminal voltage surface charge"), noted here so nobody "fixes" one
- * to match the other - cross:APP-01.
+ * voltage fallback used 13.2 V. The app uses CHARGING_VOLTS (13.2 V, above)
+ * only: chemistry.ts's separate 13.3 V CHARGING_VOLTAGE, which the simulator
+ * used, was deleted in plan B1.6, and oneConstantPerQuantity.test.ts fails if
+ * a second charging threshold comes back - cross:APP-01.
  */
 export const TFlag = {
   ENGINE_RUNNING: 1 << 0,
@@ -506,7 +649,30 @@ export const CFlag = {
    * firmware 0.28). The app's isMeasurementGrade refuses records carrying it.
    */
   SAMPLES_LOST: 1 << 6,
+  /**
+   * Firmware 0.34.0+ (kCflagRest8h, B4.7; allocated app-first in 4.1): 8 h or
+   * more since the engine last ran, with the clock synced. ⚠️ CLEAR IS NOT
+   * "RESTED LESS THAN 8 h" - it is also an unsynced clock or a reboot with no
+   * stored engine-off time. And before 0.34 the bit is not reported at all:
+   * read it through rest8hFromFlags, which is null on an unstamped record.
+   */
+  REST_8H: 1 << 7,
 } as const;
+
+/**
+ * Crank flags bits 8-11: CAPTURE_REV (section 4.3), stamped from firmware
+ * 0.34.0 (kCaptureRev = 4). 0 = not stamped. Read with captureRevFromFlags.
+ * A non-zero revision is also what marks a record as coming from firmware
+ * that reports REST_8H and LOST_LOG2, so those bits are self-describing.
+ */
+export const CFLAG_CAPTURE_REV_SHIFT = 8;
+export const CFLAG_CAPTURE_REV_MASK = 0x0f00;
+/**
+ * Crank flags bits 12-15: LOST_LOG2, firmware 0.34.0+ - 0 if no samples were
+ * lost, else min(15, 1 + floor(log2 lost)). Read with lostClassFromFlags.
+ */
+export const CFLAG_LOST_LOG2_SHIFT = 12;
+export const CFLAG_LOST_LOG2_MASK = 0xf000;
 
 /**
  * Crank record bytes 28-31 (r_int, micro-ohms) when the board could not
@@ -548,11 +714,55 @@ export const CalFlag = {
   VOLTS_CALIBRATED: 1 << 0,
   ZEROED: 1 << 1,
   COMPLETE: 1 << 2,
+  /**
+   * Firmware 0.34.0+ (B3.6): set only by `cal shunt <ohm> --ref`. Bits 3-5 are
+   * meaningful only when Config byte 30 carries AdcFlag.ITC_REPORTED; before
+   * that they decode as null, never false (allocation 4.1).
+   */
+  SHUNT_VERIFIED: 1 << 3,
+  /**
+   * Firmware 0.34.0+: the stored zero was forced (`zero force`) - EITHER past the amplifier-offset band (the
+   * worst-case refusal), OR stored with no usable board temperature (unstamped, so its drift cannot be corrected;
+   * B5.2). The two can be told apart only partly: T0 unknown (Config byte 29 = 0x80) beside this bit means the
+   * temperature case is possible. The next unforced zero clears it. B5.3 added the second meaning here.
+   */
+  ZERO_FORCED: 1 << 4,
+  /**
+   * Firmware 0.34.0+: a measured self-current is stored (`cal self <mA>`) AND
+   * P7's path test recorded that it bypasses the shunt (`--bypass`, amendment
+   * C15). A value stored without that record leaves this bit clear: until the
+   * path is confirmed the self-current is an assumption, and nothing may
+   * subtract it (it would double count if the board's ground return runs
+   * through the shunt).
+   */
+  SELF_CURRENT_SET: 1 << 5,
+  // Bits 6-7 reserved.
+} as const;
+
+/**
+ * Config byte 30, the ADC provenance flag byte (firmware 0.28+, fw:FW-08).
+ * FIELDS_PRESENT says bytes 31-37 are populated at all; every earlier board
+ * sends a zero byte.
+ */
+export const AdcFlag = {
+  CRC_PROVEN: 1 << 0,
+  CRC_ENFORCED: 1 << 1,
+  /**
+   * Firmware 0.34.0+ (B3.6, always set by 0.34): bytes 36-37 (itc) and byte
+   * 28 bits 3-5 are meaningful. Read only together with FIELDS_PRESENT.
+   */
+  ITC_REPORTED: 1 << 2,
+  FIELDS_PRESENT: 1 << 7,
 } as const;
 
 export enum Command {
   SetTime = 0x01,        // u32 epoch_s
-  ZeroCoulomb = 0x02,    // u16 soc_permille to anchor the integrator to
+  /**
+   * u16 soc_permille. Zeroes the board's netAh integral (Sampler.anchorCoulomb).
+   * The permille argument is stored by the firmware, never applied - nothing
+   * on the board computes SoC from it (Sampler::setSocAnchorPermille).
+   */
+  ZeroCoulomb = 0x02,
   ForceOcv = 0x03,       // no arg
   Reboot = 0x04,
   /**
@@ -825,7 +1035,11 @@ export interface Telemetry {
   /** 0..1, or null when the device says its estimate is not yet valid. */
   soc: number | null;
   soh: number | null;
-  /** Net charge since the coulomb counter was last anchored, in amp-hours. */
+  /**
+   * Net charge in amp-hours since boot or the last ZeroCoulomb command - NOT
+   * reset by an OCV anchor (the firmware's g_net_as is only written by
+   * Sampler.anchorCoulomb, which only CMD_ZERO_COULOMB calls).
+   */
   netAh: number;
   crankCount: number;
   flags: number;
@@ -866,8 +1080,15 @@ export interface DeviceConfig {
   /** Both of the above. What commissioning should gate on. */
   calibrationComplete: boolean;
   /**
-   * Board temperature when the zero was taken; the offset drifts ~5 mA/degC
-   * from it. Byte 29 as int8; -128 (0x80) is "unknown" and decodes null.
+   * Board temperature when the zero was taken; the offset drifts from it -
+   * datasheet ~5 mA/degC; measured 9.4-11.0 mA/degC across the two boards'
+   * headline fits, the range firmware BleWire.h states: the Falcon 9.4
+   * (qualitative) and 733a 11.0 (r 0.95, 269 parked hours; its other fits
+   * span 10.0-12.0 mA/degC with a slope CI of 10.2-11.8 - the within-rest
+   * fits reach 11.2-12.0, and the offset band (provenance.ts, bands.ts) uses
+   * 1.2 uV/degC = 12 mA/degC at 100 uOhm as its upper end - DATA_REVIEW
+   * 2.3 and OCV_PREDICTOR_AND_COULOMB_2026-10-20). Byte 29 as int8; -128 (0x80) is
+   * "unknown" and decodes null.
    * ⚠️ 0.22-0.27 boards clamp a NaN zero temperature to 127, not 0x80, so a
    * reading of 127 C from one of them is the sentinel the firmware got wrong;
    * 0.28 writes 0x80 and clamps real values to -127..127.
@@ -891,6 +1112,37 @@ export interface DeviceConfig {
   crcBad: number | null;
   /** Bytes 34-35: the current-channel zero in ADC counts (Calib.currentZeroCounts), int16. */
   zeroCounts: number | null;
+
+  /* ---- calibration provenance, firmware 0.34.0+ (B3.6, allocation 4.1) ---- *
+   * ⚠️ ALL NULL UNLESS BYTE 30 CARRIES BOTH FIELDS_PRESENT AND ITC_REPORTED.
+   * Before 0.34 bytes 36-37 are zero and byte 28 bits 3-5 are clear, and
+   * "itc 0, shunt not verified" would be a confident claim about a board that
+   * said nothing. Optional so hand-built configs (the simulator, tests) need
+   * not state them; decodeConfig always sets them.
+   * ----------------------------------------------------------------------- */
+  /**
+   * Bytes 36-37: the current-offset temperature coefficient, int16 in units of
+   * 0.1 count/degC, decoded to counts/degC. 0.0 when reported means "no itc set"
+   * (`cal itc 0`); see itcApplied. These are the last Config spare bytes.
+   */
+  itcCountsPerC?: number | null;
+  /** Byte 28 bit 3 (CalFlag.SHUNT_VERIFIED). */
+  shuntVerified?: boolean | null;
+  /** Byte 28 bit 4 (CalFlag.ZERO_FORCED). */
+  zeroForced?: boolean | null;
+  /** Byte 28 bit 5 (CalFlag.SELF_CURRENT_SET). */
+  selfCurrentSet?: boolean | null;
+}
+
+/**
+ * Is the board correcting its current zero for temperature? Only when itc is
+ * reported AND non-zero AND a zero stamp exists (zeroed, with a known zero
+ * temperature) - B3.6's refusal "the app never assumes itc is applied unless
+ * itc != 0 and a zero stamp exists". Never true for a board that did not say.
+ */
+export function itcApplied(c: Pick<DeviceConfig, 'itcCountsPerC' | 'zeroed' | 'zeroTempC'>): boolean {
+  return c.itcCountsPerC != null && Number.isFinite(c.itcCountsPerC) && c.itcCountsPerC !== 0
+    && c.zeroed === true && c.zeroTempC != null;
 }
 
 export interface DeviceStatus {

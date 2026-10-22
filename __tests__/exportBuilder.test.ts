@@ -74,12 +74,18 @@ describe('the file set follows the selection', () => {
       // Written whenever a device is in scope: it is the provenance (firmware,
       // zero state, clock) of every per-device file (W2-071).
       'devices.csv',
+      // B4.5 (plan B4.5 "New files"): the end of life and the health history per battery, the
+      // board count's band per hour, and the generated qualifier key - always written.
+      'eol/toyota-grandpa-car.csv',
       'estimator/toyota-grandpa-car.csv',
       'graphs/toyota-grandpa-car-crank-1.svg',
       'graphs/toyota-grandpa-car-resting-voltage.svg',
+      'health/toyota-grandpa-car.csv',
       'ocv/toyota-grandpa-car.csv',
+      'qualifiers/README.txt',
       'rollups/toyota-grandpa-car.csv',
       'samples/toyota-grandpa-car.csv',
+      'soc_band/toyota-grandpa-car.csv',
       'vehicles.csv',
       'waveforms/toyota-grandpa-car-crank-1.csv',
     ]);
@@ -148,8 +154,12 @@ describe('raw beside derived, never instead of it', () => {
     // RE-PINNED from 9 to 7 digits by design (W2-076): the two derived
     // columns are now written at 7 decimals (0.1 micro-ohm) instead of float64
     // noise, so 9 digits would assert the false precision that was removed.
-    expect(a).toBeCloseTo(resistanceAt25C(0.0062, 38), 7);
-    expect(c).toBeCloseTo(resistanceAt25C_Cdr(0.0062, 38), 7);
+    // RE-PINNED by plan B4.5 ("Derived columns use internalResistance; the raw board r_int column is
+    // kept"): the normalised columns are now the app's own resistance (v_rest - v_min) / |i_at_vmin|
+    // = 3.5 V / 395 A, not the board's r_int (0.0062, still in r_int_ohm_RAW).
+    const rApp = (12.6 - 9.1) / 395;
+    expect(a).toBeCloseTo(resistanceAt25C(rApp, 38), 7);
+    expect(c).toBeCloseTo(resistanceAt25C_Cdr(rApp, 38), 7);
     expect(Math.abs(a - c)).toBeGreaterThan(1e-4);
   });
 
@@ -568,8 +578,10 @@ describe('derived resistances carry no false precision (W2-076)', () => {
     for (const c of ['r_int_at25_arrhenius_ohm', 'r_int_at25_cdr_ohm']) {
       const cell = t.col(0, c);
       expect(cell).toMatch(/^\d+\.\d{1,7}$/);
+      // RE-PINNED by plan B4.5: derived from internalResistance (3.5 V / 395 A), not the board's r_int.
+      const rApp = (12.6 - 9.1) / 395;
       expect(Number(cell)).toBeCloseTo(c.includes('cdr')
-        ? resistanceAt25C_Cdr(0.00663, 22.5) : resistanceAt25C(0.00663, 22.5), 7);
+        ? resistanceAt25C_Cdr(rApp, 22.5) : resistanceAt25C(rApp, 22.5), 7);
     }
     expect(t.col(0, 'r_int_ohm_RAW')).toBe('0.00663');
   });
@@ -668,10 +680,14 @@ describe('the README states the caveats a reader needs (W2-068, W2-072)', () => 
     devices: [{ device_id: 'dev1', vehicle_id: 'v1', firmware: '0.8.0', transport: 'ble', zeroed }],
   })), 'README.txt');
 
-  test('an unzeroed board: the +/-200 mA warning names the columns it applies to', () => {
+  test('an unzeroed board: the offset warning names the columns it applies to', () => {
     const r = readme(0);
     expect(r).toContain('never been zeroed');
-    expect(r).toContain('200 mA');
+    // B3.4: the figure is generated from bands.ts currentOffsetBandA (here at an
+    // unknown temperature, for a board outside the offset fit), never the old
+    // fixed "+/-200 mA".
+    expect(r).toMatch(/can be out by up to \d+(\.\d+)? (mA|A) either way at an unknown board temperature/);
+    expect(r).not.toContain('200 mA');
     for (const c of ['amps', 'a_avg', 'park_as', 'park_rest_as', 'park_quiescent_mean_mA',
                      'trip_chg_As', 'trip_dsg_As']) expect(r).toContain(c);
   });
@@ -688,7 +704,11 @@ describe('the README states the caveats a reader needs (W2-068, W2-072)', () => 
     const r = readme(1);
     expect(r).toMatch(/clamp meter/);
     expect(r).toMatch(/BOARD temperature/);
-    expect(r).toContain('5.4 V endpoint, no derate (Sampler.cpp:329)');
+    // RE-PINNED by plan B4.5 README fixes: "Sampler.cpp:329" became 366-371. RE-PINNED by B5.3 (report draft 3,
+    // Appendix C.2 item 7): B4.7 moved the code to line 405, so the README cites the function and the symbol, which
+    // do not move with every edit, and no line number at all.
+    expect(r).toContain('5.4 V endpoint, no derate (Sampler.cpp finishCrank, g_live.cca_est)');
+    expect(r).not.toMatch(/\.(cpp|h):\d/);
     expect(r).toContain('2.268');
   });
 

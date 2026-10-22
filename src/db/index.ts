@@ -13,6 +13,7 @@ import { shouldRecordOcv } from '../domain/estimation';
 import type { BoardOcv, BoardRead } from '../domain/restReadings';
 import { CONNECTION_PRAGMAS, MIGRATIONS } from './schema';
 import { PLAUSIBLE_EPOCH_FLOOR, MIN_PLAUSIBLE_VOLTS, hourFloor } from '../domain/plausibility';
+import { DQ_SOURCES, annotationProblem, expectedAnnotationId, type DqAnnotation } from '../domain/dataQuality';
 
 export type Id = string;
 
@@ -365,6 +366,17 @@ export async function listDevices(): Promise<DeviceRow[]> {
 }
 
 /**
+ * The firmware this phone last recorded for a board, or null. Stamped on the
+ * v22 provenance columns (ocv_readings.firmware, estimator_state.firmware) at
+ * write time, so a reading can later be split by the code that produced it.
+ */
+export async function currentFirmware(deviceId: string): Promise<string | null> {
+  const r = await (await db()).getFirstAsync<{ firmware: string | null }>(
+    'SELECT firmware FROM devices WHERE device_id = ?', [deviceId]);
+  return r?.firmware ?? null;
+}
+
+/**
  * The ACTIVE vehicle currently holding this monitor, if any.
  *
  * ⚠️ A MONITOR IS BOLTED TO ONE VEHICLE, AND THE DATA MODEL ASSUMES IT. Crank
@@ -504,6 +516,34 @@ export interface BatteryRow {
   installed_at: number | null; removed_at: number | null;
   baseline_resistance: number | null; baseline_source: string | null;
   notes: string | null; created_at: number; updated_at: number;
+  /**
+   * v22. Where rated_cca came from - 'label' (typed off the label), 'user',
+   * 'catalog-midpoint' or 'barcode-title' - and the rating standard. NULL =
+   * not recorded (every battery commissioned before v22). Optional so a row
+   * literal written before them still type-checks.
+   */
+  rated_cca_source?: RatedCcaSource | null;
+  rating_standard?: RatingStandard | null;
+}
+
+export type RatedCcaSource = 'label' | 'user' | 'catalog-midpoint' | 'barcode-title';
+export type RatingStandard = 'SAE' | 'EN' | 'DIN' | 'JIS';
+export const RATED_CCA_SOURCES: readonly RatedCcaSource[] = ['label', 'user', 'catalog-midpoint', 'barcode-title'];
+export const RATING_STANDARDS: readonly RatingStandard[] = ['SAE', 'EN', 'DIN', 'JIS'];
+
+/**
+ * The cloud CHECKs these two columns (20261021000000); the local schema cannot
+ * (see schema v22), so a value outside the set is refused here, at the one
+ * door every write passes, rather than accepted on the phone and refused by
+ * every later sync.
+ */
+function checkBatteryEnums(b: Partial<BatteryRow>): void {
+  if (b.rated_cca_source != null && !RATED_CCA_SOURCES.includes(b.rated_cca_source)) {
+    throw new Error(`rated_cca_source must be one of ${RATED_CCA_SOURCES.join(', ')}`);
+  }
+  if (b.rating_standard != null && !RATING_STANDARDS.includes(b.rating_standard)) {
+    throw new Error(`rating_standard must be one of ${RATING_STANDARDS.join(', ')}`);
+  }
 }
 
 export async function currentBattery(vehicleId: Id): Promise<BatteryRow | null> {
@@ -563,23 +603,26 @@ export async function adoptOrphanCranks(
 }
 
 export async function createBattery(b: Partial<BatteryRow> & { vehicle_id: Id }): Promise<Id> {
+  checkBatteryEnums(b);
   const id = b.id ?? newId();
   const t = nowS();
   await (await db()).runAsync(
     `INSERT INTO batteries (id,vehicle_id,device_id,chemistry,rated_cca,rated_ah,reserve_capacity_min,
       group_size,brand,part_number,barcode_raw,date_code,manufactured_at,installed_at,removed_at,
-      baseline_resistance,baseline_source,notes,created_at,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      baseline_resistance,baseline_source,notes,created_at,updated_at,rated_cca_source,rating_standard)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [id, b.vehicle_id, b.device_id ?? null, b.chemistry ?? Chemistry.Flooded,
      b.rated_cca ?? null, b.rated_ah ?? null, b.reserve_capacity_min ?? null,
      b.group_size ?? null, b.brand ?? null, b.part_number ?? null, b.barcode_raw ?? null,
      b.date_code ?? null, b.manufactured_at ?? null, b.installed_at ?? t, null,
-     b.baseline_resistance ?? null, b.baseline_source ?? null, b.notes ?? null, t, t]
+     b.baseline_resistance ?? null, b.baseline_source ?? null, b.notes ?? null, t, t,
+     b.rated_cca_source ?? null, b.rating_standard ?? null]
   );
   return id;
 }
 
 export async function updateBattery(id: Id, patch: Partial<BatteryRow>): Promise<void> {
+  checkBatteryEnums(patch);
   const cols = Object.keys(patch).filter((k) => !['id', 'created_at'].includes(k));
   if (!cols.length) return;
   await (await db()).runAsync(
@@ -618,6 +661,15 @@ export async function replaceBattery(vehicleId: Id, next: Partial<BatteryRow>): 
             AND device_id IN (SELECT device_id FROM devices WHERE vehicle_id = ?)`,
         [cur.id, vehicleId]);
       await d.runAsync('UPDATE batteries SET removed_at = ?, updated_at = ? WHERE id = ?', [t, t, cur.id]);
+      // ⚠️ THE RETIRED BATTERY'S HEALTH ALERTS GO WITH IT (B4.4 review round 1). soh_watch / soh_replace
+      // judge the battery they were raised on, and since C2 they clear only on a measured figure of 85 %
+      // or more. A new battery that is unrated (D16) or never rests 8 h may never produce one, so the old
+      // battery's "replace the battery" stayed open for good. Batch-1 cleared it on the new battery's
+      // first result ('unknown' was soh 1), so resolving it here is no quieter than batch-1; the new
+      // battery's own cranks raise afresh.
+      await d.runAsync(
+        `UPDATE alerts SET resolved_at = ? WHERE vehicle_id IS ? AND resolved_at IS NULL AND kind IN ('soh_watch','soh_replace')`,
+        [t, vehicleId]);
     }
     id = await createBattery({ ...next, vehicle_id: vehicleId });
   });
@@ -717,7 +769,12 @@ export interface CrankRow {
   v_max: number | null; i_max: number | null; i_at_vmin: number | null;
   t_vmin_ms: number | null; t_ipeak_ms: number | null;
   t_recover_ms: number | null; t_catch_ms: number | null;
+  /** v22: the capture revision (plan 4.3) and where it came from; NULL = not known. */
+  capture_rev?: number | null; capture_rev_source?: CaptureRevSource | null;
 }
+
+/** 'record': the crank's own flags carried CAPTURE_REV. 'timeline': inferred from the firmware history (B3.3). */
+export type CaptureRevSource = 'record' | 'timeline';
 
 export function rowToCrank(r: CrankRow): CrankEvent {
   return {
@@ -850,6 +907,17 @@ export async function getWaveform(deviceId: string, seq: number): Promise<Wavefo
 /* ------------------------------ link events ---------------------------- */
 
 export type LinkEvent = 'down' | 'up';
+/**
+ * B4.6: the phone set the board's clock (store.ts, right after a successful
+ * SetTime; epoch_s = the phone time sent). Stored in link_events but NOT a
+ * link event: listLinkEvents, listAllLinkEvents and the cloud push
+ * (linkEventsForSync - the mirror's CHECK allows only 'up'/'down') leave it
+ * out, so the trip gaps, the Problems timeline and the push read exactly what
+ * they read before. listSetTimes is the one reader (lib/dq detectClock).
+ */
+export type SetTimeEvent = 'settime';
+/** The rows every link-event reader sees: never 'settime'. */
+const LINK_ONLY = "event IN ('up','down')";
 export interface LinkEventRow {
   epoch_s: number; event: LinkEvent; reason: string | null;
   /**
@@ -921,7 +989,7 @@ export function crashColumns(r: LastReset | null | undefined): Record<
  * STATUS on an 'up', which the alerts pass counts (countRecentBoots).
  */
 export async function recordLinkEvent(
-  deviceId: string, event: LinkEvent, reason: string | null = null, epochS = nowS(),
+  deviceId: string, event: LinkEvent | SetTimeEvent, reason: string | null = null, epochS = nowS(),
   extra?: { resetReason?: number | null; uptimeMs?: number | null; lastReset?: LastReset | null },
 ): Promise<void> {
   const c = crashColumns(extra?.lastReset);
@@ -982,9 +1050,22 @@ export async function listLinkEvents(
 ): Promise<LinkEventRow[]> {
   return (await db()).getAllAsync<LinkEventRow>(
     `SELECT ${LINK_COLS} FROM link_events
-      WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC`,
+      WHERE device_id = ? AND epoch_s BETWEEN ? AND ? AND ${LINK_ONLY} ORDER BY epoch_s ASC`,
     [deviceId, sinceEpoch, untilEpoch]
   );
+}
+
+/**
+ * The phone's recorded time syncs ('settime' rows, B4.6) since `sinceEpoch`
+ * (phone clock), oldest first, shaped as lib/dq link events.
+ */
+export async function listSetTimes(deviceId: string, sinceEpoch: number):
+    Promise<{ epoch_s: number; event: SetTimeEvent; reset_reason: null; uptime_ms: null }[]> {
+  const rows = await (await db()).getAllAsync<{ epoch_s: number }>(
+    `SELECT epoch_s FROM link_events
+      WHERE device_id = ? AND event = 'settime' AND epoch_s >= ? ORDER BY epoch_s ASC`,
+    [deviceId, sinceEpoch]);
+  return rows.map((r) => ({ epoch_s: r.epoch_s, event: 'settime', reset_reason: null, uptime_ms: null }));
 }
 
 /* -------------------------------- samples ------------------------------ */
@@ -1024,6 +1105,17 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
     'SELECT epoch_s,volts,amps,temp_c,soc FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC',
     [deviceId, sinceEpoch, untilEpoch]
   );
+}
+
+/**
+ * How many samples lie in [sinceEpoch, untilEpoch], both inclusive: a primary-key range count, no rows
+ * materialised. The alert pass's park-row cache (alertInputs.parkRowsIncremental) uses it to notice a
+ * backfilled row before reusing what it already read.
+ */
+export async function countSamples(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<number> {
+  const r = await (await db()).getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) n FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ?', [deviceId, sinceEpoch, untilEpoch]);
+  return r?.n ?? 0;
 }
 
 /**
@@ -1069,6 +1161,14 @@ export async function latestSample(deviceId: string, sinceEpoch: number, untilEp
  * dead converter (the 98 zero-volt frames of 2026-09-25). Neither is a
  * measurement of the battery, so neither may set an hour's v_min - but both
  * are still pruned with their hour, still pushed, and still exported as logged.
+ *
+ * ⚠️ SO ARE INTERLEAVED ROWS (plan B4.6). A row under a live INTERLEAVED
+ * annotation may belong to a second log stream written with another clock
+ * (lib/dq detectInterleave); averaged into an hour it blends two moments'
+ * voltage, current and temperature. It is left out of the aggregate and kept
+ * in the table, pruned with its hour like any other. An annotation that
+ * arrives after its hour was rolled up does not rewrite that rollup: the
+ * larger aggregate wins on conflict, and nothing here shrinks a stored n.
  */
 export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise<void> {
   const d = await db();
@@ -1078,6 +1178,10 @@ export async function rollupAndPrune(deviceId: string, retainDays = 14): Promise
      SELECT device_id, (epoch_s/3600)*3600, MIN(volts), MAX(volts), AVG(volts),
             MIN(amps), MAX(amps), AVG(amps), AVG(temp_c), AVG(soc), COUNT(*)
      FROM samples WHERE device_id = ? AND epoch_s < ? AND epoch_s >= ? AND volts >= ?
+       AND NOT EXISTS (SELECT 1 FROM data_annotations a
+                        WHERE a.device_id = samples.device_id AND a.kind = 'INTERLEAVED'
+                          AND a.retracted_at IS NULL AND a.from_s <= samples.epoch_s
+                          AND (a.to_s IS NULL OR a.to_s >= samples.epoch_s))
      GROUP BY device_id, (epoch_s/3600)
      ON CONFLICT(device_id,hour_s) DO UPDATE SET
        v_min = MIN(COALESCE(sample_rollups.v_min, excluded.v_min), COALESCE(excluded.v_min, sample_rollups.v_min)),
@@ -1199,6 +1303,53 @@ export async function saveSocState(deviceId: string, s: SocState): Promise<void>
     [deviceId, s.soc, s.confidence, s.restedSeconds, s.secondsSinceAnchor, s.driftAh,
      s.anchored ? 1 : 0, nowS()]
   );
+}
+
+/**
+ * v22: the rested anchor the phone's own counter was seeded from (B3.2 fills
+ * it). Kept beside the SocState row and written by its own function, so
+ * saveSocState - which names its columns - never erases it. LOCAL ONLY, like
+ * soc_state. Every field null = "no anchor recorded", never 0 or false.
+ */
+export interface SocAnchor {
+  /** 'rested12h' (a 12-hour truth), 'seed12h' (seeded from one), or another B3.2 kind. */
+  kind: string | null;
+  epochS: number | null;
+  /** Seconds parked when the anchor was taken. */
+  parkedS: number | null;
+  tempC: number | null;
+  tempValid: boolean | null;
+  voltsCalibrated: boolean | null;
+}
+
+export async function loadSocAnchor(deviceId: string): Promise<SocAnchor | null> {
+  const r = await (await db()).getFirstAsync<{
+    anchor_kind: string | null; anchor_epoch_s: number | null; anchor_parked_s: number | null;
+    anchor_temp_c: number | null; anchor_temp_valid: number | null; anchor_volts_cal: number | null;
+  }>(`SELECT anchor_kind, anchor_epoch_s, anchor_parked_s, anchor_temp_c, anchor_temp_valid, anchor_volts_cal
+        FROM soc_state WHERE device_id = ?`, [deviceId]);
+  if (!r) return null;
+  return {
+    kind: r.anchor_kind ?? null, epochS: r.anchor_epoch_s ?? null, parkedS: r.anchor_parked_s ?? null,
+    tempC: r.anchor_temp_c ?? null,
+    tempValid: r.anchor_temp_valid == null ? null : r.anchor_temp_valid !== 0,
+    voltsCalibrated: r.anchor_volts_cal == null ? null : r.anchor_volts_cal !== 0,
+  };
+}
+
+/**
+ * Write the anchor columns of an EXISTING soc_state row. Returns false when
+ * there is no row: an anchor without the state it seeded would read back as a
+ * state nobody saved, so the caller saves the SocState first.
+ */
+export async function saveSocAnchor(deviceId: string, a: SocAnchor): Promise<boolean> {
+  const bool = (v: boolean | null) => (v == null ? null : (v ? 1 : 0));
+  const res = await (await db()).runAsync(
+    `UPDATE soc_state SET anchor_kind = ?, anchor_epoch_s = ?, anchor_parked_s = ?,
+            anchor_temp_c = ?, anchor_temp_valid = ?, anchor_volts_cal = ?
+      WHERE device_id = ?`,
+    [a.kind, a.epochS, a.parkedS, a.tempC, bool(a.tempValid), bool(a.voltsCalibrated), deviceId]);
+  return res.changes > 0;
 }
 
 /* -------------------------------- alerts ------------------------------- */
@@ -1361,7 +1512,11 @@ export async function removeDemoData(): Promise<number> {
     // device_id: this runs on every launch beside real data.
     for (const t of ['waveforms', 'crank_events', 'samples', 'sample_rollups', 'soc_state',
                      'ocv_readings', 'estimator_state', 'location_points', 'link_events',
-                     'sync_state', 'device_calibration', 'app_events']) {
+                     'sync_state', 'device_calibration', 'app_events',
+                     // v22. The simulator's own rows only (keyed to its device_id
+                     // above): a demo board's annotations describe no measurement.
+                     // Real annotations are retracted, never deleted.
+                     'data_annotations', 'temp_references']) {
       await d.runAsync(`DELETE FROM ${t} WHERE device_id = ?`, [s.device_id]);
     }
     await d.runAsync('DELETE FROM devices WHERE device_id = ?', [s.device_id]);
@@ -1396,6 +1551,7 @@ export async function resetAll(): Promise<void> {
     DELETE FROM ocv_readings; DELETE FROM sync_state;
     DELETE FROM estimator_state; DELETE FROM location_points; DELETE FROM link_events;
     DELETE FROM device_calibration; DELETE FROM app_events;
+    DELETE FROM data_annotations; DELETE FROM temp_references;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
 }
 
@@ -1413,9 +1569,14 @@ export interface OcvRow {
    * soc is what the app told the user at the time and is never recomputed, so
    * without this every row written before the curve changed is ambiguous.
    * NULL = written before the column existed, i.e. the superseded line. LOCAL
-   * ONLY: the cloud keeps soc as the method at write time.
+   * ONLY until 20261021000000: from then it is pushed and pulled with the row.
    */
   soc_method: string | null;
+  /**
+   * v22: the firmware the phone had recorded for the board when the row was
+   * written (devices.firmware). NULL = written before v22, or not known.
+   */
+  firmware?: string | null;
 }
 
 /**
@@ -1433,7 +1594,14 @@ export async function recordOcv(
   deviceId: string,
   r: { epochS: number; volts: number; tempC: number | null; soc: number | null; restedS: number;
        /** See OcvRow.soc_method. Optional so the cloud pull, which has no method, can omit it. */
-       socMethod?: string | null },
+       socMethod?: string | null;
+       /**
+        * See OcvRow.firmware. undefined = stamp the board's current firmware
+        * from the devices row (a reading taken now); null = not known (a row
+        * restored from the mirror without one - today's firmware would be a
+        * guess about a past reading).
+        */
+       firmware?: string | null },
   minGapSeconds = 3600,
 ): Promise<boolean> {
   const d = await db();
@@ -1445,10 +1613,11 @@ export async function recordOcv(
         last ? { epochS: last.epoch_s, restedS: last.rested_s } : null,
         { epochS: r.epochS, restedS: r.restedS },
         minGapSeconds)) return false;
+  const firmware = r.firmware !== undefined ? r.firmware : await currentFirmware(deviceId);
   await d.runAsync(
-    `INSERT OR REPLACE INTO ocv_readings (device_id,epoch_s,volts,temp_c,soc,rested_s,soc_method)
-     VALUES (?,?,?,?,?,?,?)`,
-    [deviceId, r.epochS, r.volts, r.tempC, r.soc, r.restedS, r.socMethod ?? null]);
+    `INSERT OR REPLACE INTO ocv_readings (device_id,epoch_s,volts,temp_c,soc,rested_s,soc_method,firmware)
+     VALUES (?,?,?,?,?,?,?,?)`,
+    [deviceId, r.epochS, r.volts, r.tempC, r.soc, r.restedS, r.socMethod ?? null, firmware ?? null]);
   return true;
 }
 
@@ -1517,11 +1686,71 @@ export async function setSyncWatermark(scope: string, deviceId: string, watermar
 /** Cranks past a sequence watermark, oldest first so a partial push still advances. */
 export async function listCranksForSyncSince(
   deviceId: string, sinceSeq: number, limit = 500,
-): Promise<Array<CrankEvent & { batteryId: Id | null }>> {
+): Promise<Array<CrankEvent & { batteryId: Id | null; captureRev: number | null; captureRevSource: CaptureRevSource | null }>> {
   const rows = await (await db()).getAllAsync<CrankRow>(
     'SELECT * FROM crank_events WHERE device_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?',
     [deviceId, sinceSeq, limit]);
-  return rows.map((r) => ({ ...rowToCrank(r), batteryId: r.battery_id ?? null }));
+  return rows.map((r) => ({
+    ...rowToCrank(r), batteryId: r.battery_id ?? null,
+    captureRev: r.capture_rev ?? null, captureRevSource: r.capture_rev_source ?? null,
+  }));
+}
+
+/**
+ * Stamp a crank's capture revision (plan 4.3; B3.3 is the caller).
+ *
+ * ⚠️ AND MOVE THE CRANK PUSH MARK BACK TO IT. The cranks mark is a seq: a crank
+ * already mirrored is never re-sent, so a revision inferred later (from the
+ * firmware timeline, for every record older firmware never stamped) would sit
+ * on this phone for ever and the mirror would keep NULL. Lowering the mark to
+ * seq - 1 re-sends this crank and the ones after it on the next push - an
+ * upsert, so harmless - and never raises a mark another push has set.
+ * Returns true when a crank row was updated.
+ */
+export async function setCaptureRev(
+  deviceId: string, seq: number, rev: number | null, source: CaptureRevSource | null,
+): Promise<boolean> {
+  if (rev != null && (!Number.isInteger(rev) || rev < 0 || rev > 15)) throw new Error('capture_rev must be an integer 0..15');
+  if (source != null && source !== 'record' && source !== 'timeline') throw new Error("capture_rev_source must be 'record' or 'timeline'");
+  if ((rev == null) !== (source == null)) throw new Error('capture_rev and capture_rev_source are set together');
+  const d = await db();
+  const res = await d.runAsync(
+    `UPDATE crank_events SET capture_rev = ?, capture_rev_source = ?
+      WHERE device_id = ? AND seq = ? AND (capture_rev IS NOT ? OR capture_rev_source IS NOT ?)`,
+    [rev, source, deviceId, seq, rev, source]);
+  if (res.changes > 0) {
+    await d.runAsync(
+      `UPDATE sync_state SET watermark = ?, updated_at = ?
+        WHERE scope = 'cranks' AND device_id = ? AND watermark > ?`,
+      [Math.max(0, seq - 1), nowS(), deviceId, Math.max(0, seq - 1)]);
+  }
+  return res.changes > 0;
+}
+
+/**
+ * The capture revisions a cloud pull brought, written only where this phone
+ * has none: the phone that stamped a crank knows at least as much as the
+ * mirror (local wins, as for every measurement). No push mark moves - these
+ * rows came FROM the mirror.
+ */
+export async function adoptPulledCaptureRevs(
+  deviceId: string, rows: Array<{ seq: number; capture_rev?: number | null; capture_rev_source?: string | null }>,
+): Promise<number> {
+  const xs = rows.filter((r) => r.capture_rev != null && Number.isInteger(r.capture_rev)
+    && (r.capture_rev_source === 'record' || r.capture_rev_source === 'timeline'));
+  if (!xs.length) return 0;
+  const d = await db();
+  let n = 0;
+  await inTransaction(async () => {
+    for (const r of xs) {
+      const res = await d.runAsync(
+        `UPDATE crank_events SET capture_rev = ?, capture_rev_source = ?
+          WHERE device_id = ? AND seq = ? AND capture_rev IS NULL`,
+        [r.capture_rev!, r.capture_rev_source!, deviceId, r.seq]);
+      n += res.changes;
+    }
+  });
+  return n;
 }
 
 /**
@@ -1647,6 +1876,12 @@ export interface EstimatorStateRow {
   /* v20, firmware 0.30.0: storage health. All null from older boards. */
   fs_free_blocks?: number | null; fs_free_min_blocks?: number | null; waves_stored?: number | null;
   last_save_result?: number | null; saves_refused?: number | null;
+  /**
+   * v22. anchor_byte is RawState byte 1 exactly as decodeRawState returned it
+   * (anchorByte): 0/1 from boards before 0.34.0, anchored | kind << 1 | age << 2
+   * from 0.34.0. NULL = not decoded. firmware is devices.firmware at write time.
+   */
+  anchor_byte?: number | null; firmware?: string | null;
 }
 
 /**
@@ -1671,6 +1906,10 @@ type RawEstimatorState028 = RawEstimatorState & {
   minFreeHeap?: number | null;
 };
 
+/** A decoded byte, or null: anchorByte is optional on RawEstimatorState and must never become 0 by default. */
+const byteOrNull = (v: unknown): number | null =>
+  (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 255 ? v : null);
+
 export async function recordEstimatorState(
   deviceId: string, r: RawEstimatorState028, readAt = nowS(),
 ): Promise<void> {
@@ -1682,8 +1921,10 @@ export async function recordEstimatorState(
         ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
         park_as,park_seconds,park_rest_as,park_rest_seconds,park_open,
         capacity_ah,park_rest_net,flags,min_free_heap,
-        fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused,
+        anchor_byte,firmware)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+             (SELECT firmware FROM devices WHERE device_id = ?))`,
     [deviceId, readAt, r.anchored ? 1 : 0, r.tripChgAs, r.tripDsgAs,
      JSON.stringify(r.gainsChg), JSON.stringify(r.gainsDsg),
      r.lastOcvVolts, r.lastOcvTempC, r.lastOcvEpoch, r.lastOcvRestedS,
@@ -1701,7 +1942,10 @@ export async function recordEstimatorState(
      r.flags ?? null,
      r.minFreeHeap ?? null,
      r.storage?.freeBlocks ?? null, r.storage?.freeMinBlocks ?? null, r.storage?.wavesStored ?? null,
-     r.storage?.lastSaveResult ?? null, r.storage?.savesRefused ?? null]
+     r.storage?.lastSaveResult ?? null, r.storage?.savesRefused ?? null,
+     // v22: byte 1 as DECODED (B1.4: take it from decodeRawState's output, never
+     // from withRawStateMeaning over an edited state), and the board's firmware.
+     byteOrNull(r.anchorByte), deviceId]
   );
 }
 
@@ -1783,10 +2027,10 @@ export async function estimatorStateForSync(deviceId: string, sinceEpoch = 0)
  * ⚠️ INSERT OR IGNORE: a reading this phone made is better evidence than the
  * mirror's copy of one, so a restore never overwrites a local row. One
  * transaction per batch, because the pull used to issue one autocommit INSERT
- * per row and a 5000-row restore was 5000 fsyncs. `flags` is local only and is
- * never taken from the cloud; the three 0.28 columns the cloud does carry are
- * `?? null`, because a row written before 20261001121000 simply has no such
- * key - null, not 0.
+ * per row and a 5000-row restore was 5000 fsyncs. `flags`, `anchor_byte` and
+ * `firmware` reach the cloud from 20261021000000 and come back with it; every
+ * column a mirror row may lack is `?? null`, because a row written before its
+ * migration simply has no such key - null, not 0.
  */
 export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Promise<number> {
   if (!rows.length) return 0;
@@ -1802,8 +2046,9 @@ export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Pro
             ocv_method,ocv_v0,ocv_v1,ocv_v2,ocv_extrapolated,
             park_as,park_seconds,park_rest_as,park_rest_seconds,park_open,
             capacity_ah,park_rest_net,min_free_heap,
-            fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            fs_free_blocks,fs_free_min_blocks,waves_stored,last_save_result,saves_refused,
+            flags,anchor_byte,firmware)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [r.device_id, r.read_at, r.anchored, r.trip_chg_as, r.trip_dsg_as,
          r.gains_chg, r.gains_dsg, r.last_ocv_volts, r.last_ocv_temp_c,
          r.last_ocv_epoch, r.last_ocv_rested_s, r.state_saved_at, r.reboots, r.rated_cca,
@@ -1818,7 +2063,9 @@ export async function insertCloudEstimatorStates(rows: EstimatorStateRow[]): Pro
          r.park_rest_net == null ? null : (r.park_rest_net ? 1 : 0),
          r.min_free_heap ?? null,
          r.fs_free_blocks ?? null, r.fs_free_min_blocks ?? null, r.waves_stored ?? null,
-         r.last_save_result ?? null, r.saves_refused ?? null]
+         r.last_save_result ?? null, r.saves_refused ?? null,
+         // v22 / 20261021000000: absent from a mirror row written before it, so null.
+         r.flags ?? null, byteOrNull(r.anchor_byte), r.firmware ?? null]
       );
       n += res.changes;
     }
@@ -1836,6 +2083,13 @@ export interface DeviceCalibrationRow {
   /** 0.28+ only (Config byte 30 bit7); NULL from an older board. */
   zero_counts: number | null; crc_proven: number | null; crc_enforced: number | null;
   crc_bad: number | null; reinits: number | null;
+  /**
+   * v22, firmware 0.34.0+ (Config bytes 36-37 and byte 28 bits 3-5, only when
+   * byte 30 carries FIELDS_PRESENT and ITC_REPORTED). NULL = not reported,
+   * never 0 or false. Optional so a row literal from before v22 type-checks.
+   */
+  itc_counts_per_c?: number | null; shunt_verified?: number | null;
+  zero_forced?: number | null; self_current_set?: number | null;
 }
 
 /**
@@ -1870,11 +2124,15 @@ export async function recordDeviceCalibration(
   await (await db()).runAsync(
     `INSERT OR REPLACE INTO device_calibration
        (device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
-        v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits,
+        itc_counts_per_c,shunt_verified,zero_forced,self_current_set)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [deviceId, readAt, cfg.calibratedAt, b(cfg.voltsCalibrated), b(cfg.zeroed), cfg.zeroTempC,
      cfg.shuntMicroOhm, cfg.vGainPpm, cfg.vOffsetUv,
-     cfg.zeroCounts ?? null, b(cfg.crcProven), b(cfg.crcEnforced), cfg.crcBad ?? null, cfg.reinits ?? null]
+     cfg.zeroCounts ?? null, b(cfg.crcProven), b(cfg.crcEnforced), cfg.crcBad ?? null, cfg.reinits ?? null,
+     // v22: decodeConfig leaves all four null unless the board reported them.
+     cfg.itcCountsPerC != null && Number.isFinite(cfg.itcCountsPerC) ? cfg.itcCountsPerC : null,
+     b(cfg.shuntVerified), b(cfg.zeroForced), b(cfg.selfCurrentSet)]
   );
 }
 
@@ -1894,9 +2152,42 @@ export async function deviceCalibrationForSync(
 ): Promise<DeviceCalibrationRow[]> {
   return (await db()).getAllAsync<DeviceCalibrationRow>(
     `SELECT device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
-            v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits
+            v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits,
+            itc_counts_per_c,shunt_verified,zero_forced,self_current_set
        FROM device_calibration WHERE device_id = ? AND read_at > ? ORDER BY read_at ASC LIMIT ?`,
     [deviceId, sinceReadAt, limit]);
+}
+
+/**
+ * Calibration snapshots restored from the mirror (20261021000000 makes the
+ * table a two-way series). INSERT OR IGNORE on (device_id, read_at): a
+ * snapshot this phone read is better evidence than the mirror's copy of it.
+ * Booleans arrive as Postgres booleans and are stored 1/0; a column a mirror
+ * row lacks is NULL ("not reported"), never 0 or false.
+ */
+export async function insertCloudCalibrations(rows: Array<Record<string, any>>): Promise<number> {
+  if (!rows.length) return 0;
+  const d = await db();
+  const b = (v: unknown) => (v == null ? null : (v ? 1 : 0));
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  let n = 0;
+  await inTransaction(async () => {
+    for (const r of rows) {
+      if (typeof r.device_id !== 'string' || !Number.isFinite(Number(r.read_at))) continue;
+      const res = await d.runAsync(
+        `INSERT OR IGNORE INTO device_calibration
+           (device_id,read_at,calibrated_at,volts_calibrated,zeroed,zero_temp_c,shunt_micro_ohm,
+            v_gain_ppm,v_offset_uv,zero_counts,crc_proven,crc_enforced,crc_bad,reinits,
+            itc_counts_per_c,shunt_verified,zero_forced,self_current_set)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [r.device_id, Number(r.read_at), num(r.calibrated_at), b(r.volts_calibrated), b(r.zeroed),
+         num(r.zero_temp_c), num(r.shunt_micro_ohm), num(r.v_gain_ppm), num(r.v_offset_uv),
+         num(r.zero_counts), b(r.crc_proven), b(r.crc_enforced), num(r.crc_bad), num(r.reinits),
+         num(r.itc_counts_per_c), b(r.shunt_verified), b(r.zero_forced), b(r.self_current_set)]);
+      n += res.changes;
+    }
+  });
+  return n;
 }
 
 /** Every snapshot for a board, oldest first: the export's calibration.csv. */
@@ -1981,7 +2272,7 @@ export async function linkEventsForSync(deviceId: string, sinceEpoch = 0, limit 
     Promise<(Omit<LinkEventRow, 'event'> & { device_id: string; event: string })[]> {
   return (await db()).getAllAsync(
     `SELECT device_id, ${LINK_COLS} FROM link_events
-      WHERE device_id = ? AND epoch_s > ? ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
+      WHERE device_id = ? AND epoch_s > ? AND ${LINK_ONLY} ORDER BY epoch_s ASC LIMIT ?`, [deviceId, sinceEpoch, limit]);
 }
 
 export async function locationsForSync(deviceId: string, sinceEpoch = 0): Promise<LocationPoint[]> {
@@ -2058,7 +2349,7 @@ export async function listAllLinkEvents(sinceEpoch: number, limit = 2000):
   Promise<(LinkEventRow & { device_id: string })[]> {
   return (await db()).getAllAsync<LinkEventRow & { device_id: string }>(
     `SELECT device_id, ${LINK_COLS} FROM link_events
-      WHERE epoch_s >= ? ORDER BY epoch_s DESC LIMIT ?`, [sinceEpoch, limit]);
+      WHERE epoch_s >= ? AND ${LINK_ONLY} ORDER BY epoch_s DESC LIMIT ?`, [sinceEpoch, limit]);
 }
 
 /**
@@ -2123,4 +2414,296 @@ export async function rebootReadings(sinceEpoch: number): Promise<Array<{ device
   return (await db()).getAllAsync<{ device_id: string; read_at: number; reboots: number }>(
     `SELECT device_id, read_at, reboots FROM estimator_state
       WHERE read_at >= ? AND reboots IS NOT NULL ORDER BY device_id, read_at ASC`, [sinceEpoch]);
+}
+
+/* ------------------------ data annotations (v22) ------------------------ */
+
+/**
+ * ⚠️ THIS TABLE IS RETRACTED, NEVER DELETED. Nothing in src/ issues a DELETE
+ * against it except resetAll (the whole local cache, unreachable from the UI)
+ * and removeDemoData (the simulator's own rows); __tests__/dataQuality.test.ts
+ * scans for any other. The cloud table has no delete policy at all.
+ */
+type AnnotationDbRow = Omit<DqAnnotation, 'params' | 'kind'> & { kind: string; params: string | null };
+
+const SOURCES = DQ_SOURCES;
+
+function parseParams(s: string | null): Record<string, unknown> | null {
+  if (s == null) return null;
+  try {
+    const v = JSON.parse(s);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch { return null; }
+}
+
+function fromAnnotationRow(r: AnnotationDbRow): DqAnnotation {
+  return { ...r, kind: r.kind as DqAnnotation['kind'], params: parseParams(r.params) };
+}
+
+/** The one gate every annotation write passes. Throws, so a bad row is a bug report, not a silent row. */
+function checkAnnotation(a: DqAnnotation): void {
+  const problem = annotationProblem(a);
+  if (problem) throw new Error(problem);
+}
+
+/**
+ * Insert an annotation, or update the one with its id.
+ *
+ * ⚠️ A WRITER ONLY EVER UPDATES ITS OWN SOURCE'S ROW. A detector re-running over
+ * a fault an analyst or the owner already recorded under the same id changes
+ * nothing, so a detector can never rewrite a human judgement.
+ * ⚠️ AND NOTHING UN-RETRACTS. retracted_at is untouched by an update: a
+ * detector that finds the same fault again does not overturn the owner's
+ * retraction. A correction is a new annotation.
+ * ⚠️ AND AN UNCHANGED ROW IS NOT REWRITTEN. updated_at is the push watermark, so
+ * re-running every detector over the same window sends nothing.
+ * Returns true when a row was inserted or changed.
+ */
+export async function upsertAnnotation(a: DqAnnotation): Promise<boolean> {
+  checkAnnotation(a);
+  const params = a.params == null ? null : JSON.stringify(a.params);
+  const res = await (await db()).runAsync(
+    `INSERT INTO data_annotations
+       (id,device_id,kind,from_s,to_s,source,detector,detector_version,params,note,retracted_at,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET
+       to_s = excluded.to_s, detector = excluded.detector, detector_version = excluded.detector_version,
+       params = excluded.params, note = excluded.note, updated_at = excluded.updated_at
+     WHERE data_annotations.source = excluded.source
+       AND (data_annotations.to_s IS NOT excluded.to_s
+            OR data_annotations.detector IS NOT excluded.detector
+            OR data_annotations.detector_version IS NOT excluded.detector_version
+            OR data_annotations.params IS NOT excluded.params
+            OR data_annotations.note IS NOT excluded.note)`,
+    [a.id, a.device_id, a.kind, a.from_s, a.to_s, a.source, a.detector, a.detector_version,
+     params, a.note, a.retracted_at, a.created_at, a.updated_at]);
+  return res.changes > 0;
+}
+
+/**
+ * Insert unless the id exists, whatever that row says: the seeding path, so a
+ * known fault that was retracted (or edited) on this phone stays as it is.
+ */
+export async function insertAnnotationIfAbsent(a: DqAnnotation): Promise<boolean> {
+  checkAnnotation(a);
+  const res = await (await db()).runAsync(
+    `INSERT OR IGNORE INTO data_annotations
+       (id,device_id,kind,from_s,to_s,source,detector,detector_version,params,note,retracted_at,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [a.id, a.device_id, a.kind, a.from_s, a.to_s, a.source, a.detector, a.detector_version,
+     a.params == null ? null : JSON.stringify(a.params), a.note, a.retracted_at, a.created_at, a.updated_at]);
+  return res.changes > 0;
+}
+
+/**
+ * A device's annotations, oldest first. With a window, only those overlapping
+ * [fromS, toS] (an open one overlaps everything after its start). Retracted
+ * rows are left out unless asked for - the domain queries ignore them anyway.
+ */
+export async function listAnnotations(
+  deviceId: string,
+  opts: { fromS?: number; toS?: number; includeRetracted?: boolean } = {},
+): Promise<DqAnnotation[]> {
+  const rows = await (await db()).getAllAsync<AnnotationDbRow>(
+    `SELECT * FROM data_annotations
+      WHERE device_id = ?
+        AND (? IS NULL OR from_s <= ?)
+        AND (? IS NULL OR to_s IS NULL OR to_s >= ?)
+        AND (? = 1 OR retracted_at IS NULL)
+      ORDER BY from_s ASC, id ASC`,
+    [deviceId, opts.toS ?? null, opts.toS ?? null, opts.fromS ?? null, opts.fromS ?? null,
+     opts.includeRetracted ? 1 : 0]);
+  return rows.map(fromAnnotationRow);
+}
+
+/**
+ * Retract an annotation: it stops excluding anything and stays in the record.
+ * Idempotent - the first retraction's time is kept. Returns true when this
+ * call retracted it.
+ */
+export async function retractAnnotation(id: string, at = nowS()): Promise<boolean> {
+  const res = await (await db()).runAsync(
+    'UPDATE data_annotations SET retracted_at = ?, updated_at = ? WHERE id = ? AND retracted_at IS NULL',
+    [at, Math.max(at, nowS()), id]);
+  return res.changes > 0;
+}
+
+/**
+ * Annotations changed after `sinceUpdatedAt` (exclusive), oldest change first,
+ * for the push. With `after`, the page continues strictly after that row in
+ * (updated_at, id) order, so a caller can page through more than `limit` rows
+ * that share one updated_at second (one detector run can write many) instead
+ * of re-reading the same first page for ever.
+ */
+export async function annotationsForSync(
+  deviceId: string, sinceUpdatedAt = 0, limit = 5000, after: { updated_at: number; id: string } | null = null,
+): Promise<DqAnnotation[]> {
+  const rows = await (await db()).getAllAsync<AnnotationDbRow>(
+    after == null
+      ? `SELECT * FROM data_annotations WHERE device_id = ? AND updated_at > ?
+          ORDER BY updated_at ASC, id ASC LIMIT ?`
+      : `SELECT * FROM data_annotations WHERE device_id = ? AND updated_at > ?
+           AND (updated_at > ? OR (updated_at = ? AND id > ?))
+          ORDER BY updated_at ASC, id ASC LIMIT ?`,
+    after == null
+      ? [deviceId, sinceUpdatedAt, limit]
+      : [deviceId, sinceUpdatedAt, after.updated_at, after.updated_at, after.id, limit]);
+  return rows.map(fromAnnotationRow);
+}
+
+/**
+ * Annotations restored from the mirror. Last write wins on updated_at, within
+ * one source (the same rule the cloud trigger applies), and a retraction from
+ * anywhere is kept whatever the timestamps say: nothing un-retracts. A row
+ * whose kind this build does not know is stored as it came - a newer app wrote
+ * it - and every domain query ignores it.
+ *
+ * ⚠️ AN ANALYSIS ROW IS ORDERED BY ITS SEED VERSION FIRST. Seeds are stamped
+ * with the time they were written, so a phone still on an older
+ * KNOWN_ANNOTATIONS_VERSION (a fresh install running its embedded bundle
+ * before the OTA applies) seeds AFTER the correction and would win on
+ * updated_at, rolling every phone back. For source 'analysis' a different
+ * detector_version decides - the higher one wins - and updated_at only breaks
+ * a tie. The cloud trigger guard_annotation_update applies the same rule.
+ */
+export async function insertPulledAnnotations(rows: Array<Record<string, any>>): Promise<number> {
+  if (!rows.length) return 0;
+  const d = await db();
+  let n = 0;
+  await inTransaction(async () => {
+    for (const r of rows) {
+      const from = Number(r.from_s);
+      if (typeof r.id !== 'string' || typeof r.device_id !== 'string' || typeof r.kind !== 'string'
+          || !Number.isInteger(from) || !SOURCES.includes(r.source)
+          || r.id !== expectedAnnotationId({ device_id: r.device_id, kind: r.kind, from_s: from, source: r.source,
+            detector: typeof r.detector === 'string' ? r.detector : null })) continue;   // B4.6: scoped writers' ids
+      const to = r.to_s == null ? null : Number(r.to_s);
+      if (to != null && (!Number.isInteger(to) || to < from)) continue;
+      const retracted = r.retracted_at == null ? null : Number(r.retracted_at);
+      const params = r.params == null ? null : (typeof r.params === 'string' ? r.params : JSON.stringify(r.params));
+      const res = await d.runAsync(
+        `INSERT INTO data_annotations
+           (id,device_id,kind,from_s,to_s,source,detector,detector_version,params,note,retracted_at,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET
+           to_s = excluded.to_s, detector = excluded.detector, detector_version = excluded.detector_version,
+           params = excluded.params, note = excluded.note, updated_at = excluded.updated_at,
+           retracted_at = COALESCE(data_annotations.retracted_at, excluded.retracted_at)
+         WHERE data_annotations.source = excluded.source
+           AND CASE WHEN data_annotations.source = 'analysis'
+                     AND COALESCE(excluded.detector_version, 0) <> COALESCE(data_annotations.detector_version, 0)
+                    THEN COALESCE(excluded.detector_version, 0) > COALESCE(data_annotations.detector_version, 0)
+                    ELSE excluded.updated_at > data_annotations.updated_at END`,
+        [r.id, r.device_id, r.kind, from, to, r.source, r.detector ?? null,
+         r.detector_version == null ? null : Number(r.detector_version), params, r.note ?? null,
+         retracted, Number(r.created_at) || 0, Number(r.updated_at) || 0]);
+      n += res.changes;
+      if (retracted != null) {
+        const ret = await d.runAsync(
+          'UPDATE data_annotations SET retracted_at = ? WHERE id = ? AND retracted_at IS NULL', [retracted, r.id]);
+        n += ret.changes;
+      }
+    }
+  });
+  return n;
+}
+
+/* ------------------------- temperature references (v22) ----------------- */
+
+/** A battery-case temperature taken by hand (B4.3), for the lagged-temperature check (B3.5). */
+export interface TempReference {
+  device_id: string;
+  /** When it was taken, on the phone's clock. */
+  epoch_s: number;
+  case_c: number;
+  /** How it was taken, e.g. 'ir-thermometer', 'probe'. */
+  method: string | null;
+  note: string | null;
+  /**
+   * When this value was last written (phone clock, epoch s): the
+   * last-write-wins stamp between phones and the push watermark. Set by
+   * insertTempReference; 0 on a row no phone has stamped.
+   */
+  updated_at?: number;
+}
+
+/**
+ * Record (or correct) a reference reading. Keyed (device_id, epoch_s), so a
+ * correction to the same moment replaces the value; there is no delete.
+ *
+ * ⚠️ A CORRECTION MUST BEAT EVERY OLDER COPY, ON EVERY PHONE. updated_at is
+ * stamped here (never earlier than the stored stamp), the push sends rows past
+ * a watermark on it, the cloud keeps the newer stamp (guard_temp_reference_update)
+ * and the pull takes a row only when its stamp is newer. Without it a phone
+ * that re-sent its stale copy would overwrite a correction made on another.
+ */
+export async function insertTempReference(r: TempReference, at = nowS()): Promise<void> {
+  if (!Number.isInteger(r.epoch_s)) throw new Error('temp reference epoch_s must be an integer epoch');
+  if (!Number.isFinite(r.case_c) || r.case_c < -60 || r.case_c > 100) {
+    throw new Error('temp reference case_c must be a finite temperature between -60 and 100 C');
+  }
+  await (await db()).runAsync(
+    `INSERT INTO temp_references (device_id,epoch_s,case_c,method,note,updated_at) VALUES (?,?,?,?,?,?)
+     ON CONFLICT(device_id, epoch_s) DO UPDATE SET case_c = excluded.case_c, method = excluded.method,
+       note = excluded.note, updated_at = MAX(excluded.updated_at, temp_references.updated_at + 1)`,
+    [r.device_id, r.epoch_s, r.case_c, r.method ?? null, r.note ?? null, at]);
+}
+
+/** A device's reference readings, oldest first. */
+export async function listTempReferences(deviceId: string): Promise<TempReference[]> {
+  return (await db()).getAllAsync<TempReference>(
+    'SELECT device_id,epoch_s,case_c,method,note,updated_at FROM temp_references WHERE device_id = ? ORDER BY epoch_s ASC',
+    [deviceId]);
+}
+
+/**
+ * Reference readings the cloud does not hold yet: written on this phone since
+ * they were last pushed (pushed_at is the updated_at the cloud is known to
+ * have). A row restored from the cloud is never sent back, so a phone holding
+ * an older copy cannot re-send it over a newer correction.
+ */
+export async function tempReferencesForSync(deviceId: string): Promise<TempReference[]> {
+  return (await db()).getAllAsync<TempReference>(
+    `SELECT device_id,epoch_s,case_c,method,note,updated_at FROM temp_references
+      WHERE device_id = ? AND (pushed_at IS NULL OR updated_at > pushed_at) ORDER BY updated_at ASC, epoch_s ASC`,
+    [deviceId]);
+}
+
+/** Record that the cloud now holds these rows as pushed - unless one was changed again meanwhile. */
+export async function markTempReferencesPushed(rows: readonly TempReference[]): Promise<void> {
+  if (!rows.length) return;
+  const d = await db();
+  await inTransaction(async () => {
+    for (const r of rows) {
+      await d.runAsync('UPDATE temp_references SET pushed_at = updated_at WHERE device_id = ? AND epoch_s = ? AND updated_at = ?',
+        [r.device_id, r.epoch_s, r.updated_at ?? 0]);
+    }
+  });
+}
+
+/**
+ * Reference readings restored from the mirror. Last write wins on updated_at
+ * (the same rule as the cloud trigger): a newer correction made on another
+ * phone replaces the local value, an older copy changes nothing.
+ */
+export async function insertPulledTempReferences(rows: Array<Record<string, any>>): Promise<number> {
+  if (!rows.length) return 0;
+  const d = await db();
+  let n = 0;
+  await inTransaction(async () => {
+    for (const r of rows) {
+      const t = Number(r.epoch_s), c = Number(r.case_c);
+      if (typeof r.device_id !== 'string' || !Number.isInteger(t) || !Number.isFinite(c)) continue;
+      const u = Number(r.updated_at);
+      const res = await d.runAsync(
+        `INSERT INTO temp_references (device_id,epoch_s,case_c,method,note,updated_at,pushed_at) VALUES (?,?,?,?,?,?,?)
+         ON CONFLICT(device_id, epoch_s) DO UPDATE SET case_c = excluded.case_c, method = excluded.method,
+           note = excluded.note, updated_at = excluded.updated_at, pushed_at = excluded.pushed_at
+         WHERE excluded.updated_at > temp_references.updated_at`,
+        [r.device_id, t, c, r.method ?? null, r.note ?? null, Number.isFinite(u) ? Math.trunc(u) : 0,
+         Number.isFinite(u) ? Math.trunc(u) : 0]);
+      n += res.changes;
+    }
+  });
+  return n;
 }

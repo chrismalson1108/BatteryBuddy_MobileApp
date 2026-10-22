@@ -5,9 +5,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useApp, type VehicleSummary } from '../../state/store';
+import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
 import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/estimation';
+import { chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { staleSyncShort } from '../../domain/syncHealth';
 import { Mark, Wordmark } from '../../ui/Wordmark';
@@ -134,23 +136,42 @@ export default function FleetScreen() {
 function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: () => void }) {
   const t = useTheme();
   const { vehicle, battery, soh, socState, lastSample, worstSeverity, device } = summary;
-  const hc = healthColor(t, displaySoh(soh));
+  // B4.1 (SOH-8, TEM-6(2)): the health colour and label come from the FULL
+  // interval of the qualified figure, never from its point - "Replace" is not
+  // printed under a range that runs above the replace line.
+  const hq = displaySoh(soh) != null ? soh?.q ?? null : null;
+  const hv = gaugeView(hq);
+  const hc = healthColor(t, hq);
   // Build 45: always a figure, and always saying what it is. A provisional
   // health (no band yet) and an estimated charge are shown muted with their
   // reason; neither moves the pill, the edge bar, the alerts or the order.
   const prov = displaySoh(soh) == null ? summary.sohProvisional ?? null : null;
+  const pv = prov?.q ? gaugeView(prov.q) : null;
   const nowS = Math.floor(Date.now() / 1000);
+  // B3.2: the inputs fleetCharge built (chargeInputsFor): the engine stop as the log shows it, the board's
+  // count, the board's calibration.
+  const ci = summary.chargeInputs ?? null;
   const charge = chargeFigure({
     socState,
     reading: lastSample
-      ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c }
+      ? { epochS: lastSample.epoch_s, volts: lastSample.volts, amps: lastSample.amps, tempC: lastSample.temp_c, tempValid: summary.tempValid !== false }
       : null,
+    stopS: lastSample ? stopForReading(ci?.stop, lastSample.epoch_s) : null,
+    board: ci?.board ?? null,
     lastRest: summary.lastRest
-      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS }
+      ? { volts: summary.lastRest.volts, tempC: summary.lastRest.tempC, ageS: nowS - summary.lastRest.epochS,
+          restedS: summary.lastRest.restedS ?? null, drivenSince: summary.lastRest.drivenSince === true }
       : null,
     chemistry: battery?.chemistry ?? Chemistry.Flooded,
     nowS,
+    // B3.2: the count's capacity comes from the battery's rating; without it there is no phone count.
+    battery,
+    cal: ci?.cal ?? (device ? { deviceId: device.device_id } : null),
   });
+
+  // B4.1 (PRE-3): the charge figure's own text, range and tier; '—' when withheld.
+  const cv = gaugeView(charge.q);
+  const chargeReason = tierReasonLine(cv, [charge.label]);
 
   // ⚠️ THE LAST GOOD SYNC WHEN THERE IS ONE, NOT last_seen_at ALONE. That is
   // written at connect, so a connect whose download then failed read "Updated
@@ -177,7 +198,7 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
                 {[vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ') || 'Vehicle'}
               </Caption>
             </View>
-            <Pill label={healthLabel(displaySoh(soh))} color={hc} />
+            <Pill label={healthLabel(hq)} color={hc} />
           </Row>
 
           {/* ⚠️ HALF EACH, TOP-ALIGNED (build 45). A provisional health carries
@@ -187,17 +208,20 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
             <View style={{ flex: 1 }}>
               <Caption>Health</Caption>
               <Text style={{ fontSize: 26, fontWeight: '700', color: prov ? t.textDim : hc, fontVariant: ['tabular-nums'] }}>
-                {soh?.soh != null && soh.band !== 'unknown' ? `${Math.round(soh.soh * 100)}%`
-                  : prov ? `≈${Math.round(prov.soh * 100)}%` : '—'}
+                {hq ? hv.label : prov ? (pv ? pv.label : `≈${Math.round(prov.soh * 100)}%`) : '—'}
               </Text>
+              {/* ⚠️ THE RANGE AND THE TIER ARE PART OF THE NUMBER (B4.1, PRE-4). */}
+              {hq ? <Caption>{hv.range ? `${hv.range} · ${hv.tierWord}` : `${hv.tierWord} · ${hv.reason}`}</Caption> : null}
               {/* ⚠️ "no crank data" IS ONLY TRUE OF ONE OF THESE. A vehicle
                   that has never been started with the monitor fitted and one
                   whose starts were all rejected want opposite advice, and the
                   card said the same thing to both. See SohResult.cranksSeen. */}
               {prov
-                ? <Caption>provisional · {prov.reason}</Caption>
-                : soh?.estimatedCca
-                ? <Caption>≈{soh.estimatedCca} CCA</Caption>
+                ? <Caption>{`provisional${pv ? ` · ${pv.range ? `${pv.range} · ` : ''}${pv.tierWord}` : ''} · ${prov.reason}${untieredProvisionalLine(prov) ? ` · ${untieredProvisionalLine(prov)}` : ''}`}</Caption>
+                : hq && headlineCcaRangeShort(soh)
+                ? <Caption>{headlineCcaRangeShort(soh)}</Caption>
+                : hq
+                  ? null
                 : !soh || soh.cranksSeen === 0
                   ? <Caption>no starts recorded</Caption>
                   : soh.cranksUsable === 0
@@ -208,19 +232,22 @@ function VehicleCard({ summary, onPress }: { summary: VehicleSummary; onPress: (
             <View style={{ flex: 1 }}>
               <Caption>Charge</Caption>
               <Text style={{ fontSize: 26, fontWeight: '700', color: charge.kind === 'measured' ? t.text : t.textDim, fontVariant: ['tabular-nums'] }}>
-                {charge.pct == null ? '—' : charge.kind === 'measured' ? `${charge.pct}%` : `≈${charge.pct}%`}
+                {cv.label}
               </Text>
-              <Caption>{charge.label}</Caption>
+              {cv.range ? <Caption>{`${cv.range} · ${cv.tierWord}`}</Caption> : null}
+              {/* B4.1 review round 3: a WITHHELD figure says so and why, as the Health block does - not only
+                  chargeFigure's label (on the voltage path "estimate, reads high · ..." under a dash). Only
+                  when there is a qualifier to withhold: "not measured" (no q) stays as its label says. */}
+              {charge.q && cv.tier === 'withheld' ? <Caption>{`${cv.tierWord} · ${cv.reason}`}</Caption> : null}
+              {/* B5.4: not the reason a second time (chargeLabelLine). */}
+              {chargeLabelLine(charge.label, cv, !!charge.q && cv.tier === 'withheld') ? <Caption>{charge.label}</Caption> : null}
+              {/* B4.1 review: why a shown figure has its tier, as on the vehicle gauge. */}
+              {chargeReason ? <Caption>{chargeReason}</Caption> : null}
             </View>
-
-            {soh?.monthsRemaining != null ? (
-              <View style={{ alignItems: 'flex-end' }}>
-                <Caption>Est. life left</Caption>
-                <Text style={[T.label, { color: t.textDim }]}>
-                  {soh.monthsRemaining < 1 ? 'Replace now' : `~${soh.monthsRemaining} mo`}
-                </Text>
-              </View>
-            ) : null}
+            {/* ⚠️ NO "~N mo" (B4.1, SOH-11). The per-crank projection it printed
+                is gone (C4); the wear trend's range belongs on the vehicle
+                screen with its caveat, and a bare figure here would read as a
+                date. The card shows nothing rather than that. */}
           </Row>
 
           <Row style={{ marginTop: space.md, justifyContent: 'space-between' }}>

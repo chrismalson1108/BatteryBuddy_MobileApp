@@ -22,6 +22,7 @@
  */
 
 import { CHARGING_VOLTS, type CrankEvent } from '../device/contract';
+import { isImplausibleCurrentSample } from './plausibility';
 
 export interface LogPoint {
   epoch_s: number;
@@ -57,6 +58,13 @@ export interface Trip {
   /** Mean battery current over the same charging rows: positive is the battery gaining charge. */
   meanChargingAmps: number | null;
   samples: number;
+  /**
+   * Rows of the drive whose current the plausibility guard refuses (plan B3.2,
+   * plausibility.ts: a rail, a negative rail with no voltage collapse, charge
+   * the battery could not accept). Their current is left out of every amp-hour
+   * above - skipped as a gap is - and counted here, so a trip says it had them.
+   */
+  flaggedSamples: number;
 }
 
 /** Alternator clearly up: the firmware's car::Thresholds::chargingVolts, defined once in contract.ts. */
@@ -84,7 +92,12 @@ export const MAX_GAP_S = 300;
  */
 export function deriveTrips(
   deviceId: string, log: LogPoint[], cranks: CrankEvent[],
+  opts: { shuntMicroOhm?: number | null } = {},
 ): Trip[] {
+  // ⚠️ NO RAIL ROW IN A LOG-DERIVED AMP-HOUR (plan B3.2). The 10-18 ground
+  // test logged +1,200 A at rest; integrated, two rows are 6.7 Ah. A refused
+  // row's current is unknown, so it contributes nothing and is counted.
+  const flagged = (p: LogPoint) => isImplausibleCurrentSample(p.volts, p.amps, opts.shuntMicroOhm);
   const out: Trip[] = [];
   if (!log.length) return out;
 
@@ -101,29 +114,32 @@ export function deriveTrips(
     let minV = Infinity, maxV = -Infinity, peakChg = 0;
     let chgSum = 0, chgN = 0;
     let chgTSum = 0, chgTN = 0, chgASum = 0, chgAN = 0;
+    let nFlagged = 0;
     for (let i = 0; i < run.length; i++) {
       const p = run[i];
+      const bad = flagged(p);
+      if (bad) nFlagged++;
       if (Number.isFinite(p.volts)) {
         minV = Math.min(minV, p.volts);
         maxV = Math.max(maxV, p.volts);
         if (p.volts >= CHARGING_VOLTS) {
           chgSum += p.volts; chgN++;
           if (p.temp_c != null && Number.isFinite(p.temp_c)) { chgTSum += p.temp_c; chgTN++; }
-          if (Number.isFinite(p.amps)) { chgASum += p.amps; chgAN++; }
+          if (Number.isFinite(p.amps) && !bad) { chgASum += p.amps; chgAN++; }
         }
       }
       // ⚠️ TRAPEZOIDAL OVER THE ACTUAL GAP, not a row count times a nominal
       // interval. The log rate changes - 10 s while driving, 60 s otherwise -
       // and a sample can be missed entirely, so assuming a fixed spacing would
       // silently mis-scale every amp-hour on a drive that spanned a change.
-      if (i > 0) {
+      if (i > 0 && !bad && !flagged(run[i - 1])) {
         const dt = p.epoch_s - run[i - 1].epoch_s;
         if (dt > 0 && dt <= MAX_GAP_S) {
           const a = (p.amps + run[i - 1].amps) / 2;
           if (a >= 0) chargeAs += a * dt; else dischargeAs += a * dt;
         }
       }
-      if (p.amps > peakChg) peakChg = p.amps;
+      if (!bad && p.amps > peakChg) peakChg = p.amps;
     }
 
     const inTrip = cranks
@@ -151,6 +167,7 @@ export function deriveTrips(
       meanChargingTempC: chgTN ? chgTSum / chgTN : null,
       meanChargingAmps: chgAN ? chgASum / chgAN : null,
       samples: run.length,
+      flaggedSamples: nFlagged,
     });
     run = [];
   };
@@ -176,6 +193,27 @@ export function deriveTrips(
 
   // Newest first, which is how they are read.
   return out.sort((a, b) => b.startedAt - a.startedAt);
+}
+
+/**
+ * ⚠️ THE DRIVE'S MEAN CHARGING TEMPERATURE FROM MEASUREMENTS ONLY (B5.4 review round 1, the D9 class).
+ * Trip.meanChargingTempC averages every finite temp_c on the charging rows, a stuck sensor's included, and the
+ * drive screen both printed it ("the floor for 39 °C") and lowered the alternator floor with it - so a stuck high
+ * reading made the "alternator averaged below" caption rarer. This is the same average over the same charging
+ * rows (volts at or above CHARGING_VOLTS) of only those whose temperature passes the board's B1.6 verdict
+ * (tempValidAt). Null when none does: the caller then uses no temperature allowance (the 25 °C floor, stricter).
+ */
+export function meanValidChargingTempC(
+  rows: readonly { epoch_s: number; volts: number; temp_c: number | null }[],
+  tempValidAt: (epochS: number, tempC: number | null) => boolean,
+): number | null {
+  let sum = 0, n = 0;
+  for (const p of rows) {
+    if (!Number.isFinite(p.volts) || p.volts < CHARGING_VOLTS) continue;
+    if (p.temp_c == null || !Number.isFinite(p.temp_c) || !tempValidAt(p.epoch_s, p.temp_c)) continue;
+    sum += p.temp_c; n++;
+  }
+  return n ? sum / n : null;
 }
 
 /** Cranks that belong to no trip — a bench test, or an engine that never caught. */

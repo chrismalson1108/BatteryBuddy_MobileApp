@@ -3,15 +3,17 @@ import { FlatList, View, Text, Pressable, useWindowDimensions, Alert } from 'rea
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 
 import * as DB from '../../db';
-import { markFrozenTemps } from '../../lib/tempHealth';
+import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
 import { useApp } from '../../state/store';
-import type { CrankEvent } from '../../device/contract';
-import { internalResistance, notAStart, resistanceTrendPoints } from '../../domain/estimation';
+import { deviceTimeline } from '../../state/fleetHealth';
+import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
+import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
+import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
+import { crankShown } from '../../domain/crankShown';
+import { TIER_LABEL } from '../../domain/qualifier';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
-import { WEAR_TREND_MIN_DAYS } from '../../domain/estimation';
-import { CRANK_FLOOR_V } from '../../domain/chemistry';
-import { Body, Caption, Card, EmptyState, Heading, Pill, Row, Screen, SectionHeader } from '../../ui/components';
-import { TrendChart, type TrendPoint } from '../../ui/charts';
+import { Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
+import { ResistanceChart } from '../../ui/ResistanceChart';
 import { space, type as T, useTheme } from '../../ui/theme';
 
 /**
@@ -34,6 +36,9 @@ export function historyCountLabel(n: number, limit: number = HISTORY_LIMIT): str
   return `${n} recorded start${n === 1 ? '' : 's'}`;
 }
 
+/** The history list's sentence when the data-quality marks could not be read (fail closed, review round 5). */
+export const HISTORY_MARKS_FAILED_TEXT = 'Not graded: the data-quality marks for these starts could not be read, so which of them fall in a window excluded for crank resistance is unknown. No resistance chart and no resistance on any row until they can be.';
+
 export default function HistoryScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
@@ -49,7 +54,9 @@ export default function HistoryScreen() {
   const summary = fleet.find((f) => f.vehicle.id === id);
   const deviceId = summary?.device?.device_id ?? null;
   const live = activeDeviceId === deviceId && connection.phase === 'ready';
-  const [cranks, setCranks] = useState<CrankEvent[]>([]);
+  const [cranks, setCranks] = useState<GradedCrank[]>([]);
+  // The data-quality marks could not be read: fail closed - no chart and no R on any row (review round 5).
+  const [marksFailed, setMarksFailed] = useState(false);
   const [haveWave, setHaveWave] = useState<Set<number>>(new Set());
   const [verdicts, setVerdicts] = useState<Map<number, boolean | null>>(new Map());
   const [fetching, setFetching] = useState<number | null>(null);
@@ -81,7 +88,22 @@ export default function HistoryScreen() {
 
   const load = useCallback(async () => {
     if (!deviceId) return;
-    const rows = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
+    const frozen = await markFrozenTemps(deviceId, await DB.listCranks(deviceId, HISTORY_LIMIT, summary?.battery?.id ?? null));
+    // Plan B4.2 (SOH-14, B3.3 hand-off): the chart grades each crank exactly as the health figure does, so it
+    // needs the same marks - data quality, the pre-crank temperature, the rest class, the capture revision.
+    let rows: GradedCrank[] = frozen;
+    let failed = false;
+    // ⚠️ WITH EVERY CRANK OF THE DEVICE AS restedStart'S EVIDENCE, as fleetHealth passes it (B4.2 review): the
+    // rest verdict is cached for the session, so one taken from this screen's 300 rows of one battery would be
+    // the verdict the headline reuses.
+    try {
+      const timeline = await deviceTimeline(deviceId, Math.floor(Date.now() / 1000));
+      const deviceCranks = (await DB.listCranks(deviceId, 100_000)).map((c) => ({ seq: c.seq, epochS: c.epochS }));
+      rows = await markCrankContext(deviceId, frozen, { timeline, deviceCranks });
+    } catch { rows = frozen; failed = true; }
+    // ⚠️ UNMARKED CRANKS HAVE NO dqKinds, SO EVERY WINDOW CHECK WOULD PASS THEM (B4.2 review round 5): the chart
+    // would plot ground-test starts and the rows would print their R. Withhold both instead.
+    setMarksFailed(failed);
     setCranks(rows);
     const seqs = await DB.waveformSeqs(deviceId);
     setHaveWave(seqs);
@@ -108,9 +130,23 @@ export default function HistoryScreen() {
 
   // Resistance over time is the health story — rendered oldest-first so the
   // upward drift of a degrading battery reads left to right.
-  // resistanceTrendPoints drops any crank without a valid resistance - never
-  // a 0 on the line (estimation.ts).
-  const trend: TrendPoint[] = resistanceTrendPoints(cranks);
+  //
+  // ⚠️ ONLY WHAT THE HEALTH GATE ADMITS, AS CDR R25 (plan B4.2 SOH-14). This
+  // plotted any discharge's raw resistance at its board temperature (89 points
+  // on 733a, frozen and ground-test cranks among them). resistanceTrendPoints
+  // now drops every crank isMeasurementGrade refuses - with the battery's
+  // chemistry and the store's rested anchors, as computeSoh grades - and gives
+  // R normalised to 25 °C on the CDR curve with its cold-curve width.
+  const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const chart = resistanceChartSeries(marksFailed ? [] : resistanceTrendPoints(cranks, { chemistry: chem, anchors: summary?.crankAnchors ?? [] }));
+  const trend = chart.points;
+  // Starts left off the chart, by why: the health gate's own refusal, or no resistance to plot (no measured R).
+  const starts = cranks.filter((c) => c.epochS != null && !notAStart(c));
+  const plotted = new Set(trend.map((p) => p.seq));
+  const refusedN = starts.filter((c) => !plotted.has(c.seq)
+    && measurementRefusal(c, chem, restedAnchorBefore(summary?.crankAnchors ?? [], c.epochS)) != null).length;
+  const noRN = starts.filter((c) => !plotted.has(c.seq)).length - refusedN;
+  const restedN = trend.filter((p) => p.rested).length;
 
   // ⚠️ A TREND NEEDS A TIMEBASE, AND FOUR CRANKS IN ONE EVENING IS NOT ONE.
   // Luke's four starts span 30 minutes and rise 4.85 -> 5.14 mOhm, which this
@@ -138,34 +174,56 @@ export default function HistoryScreen() {
         ListHeaderComponent={
           trend.length > 3 ? (
             <View style={{ marginBottom: space.md }}>
-              <SectionHeader title="Internal resistance over time" />
+              <SectionHeader title="Internal resistance over time (at 25 °C)" />
               <Card>
-                <TrendChart data={trend} width={chartW} color={t.watch} unit="mΩ" />
+                <ResistanceChart points={trend} width={chartW} color={t.watch} />
                 <Caption style={{ marginTop: space.sm }}>
+                  {`Each point is one start the health figure uses, normalised to 25 °C on the CDR temperature curve; its whisker is `
+                    + `twice the 1.2 % back-to-back repeatability plus the cold-curve width below 21 °C. `
+                    + (restedN ? `Filled points (${restedN}) are starts after 8 h or more of rest. ` : '')
+                    + (chart.segments.length > 1
+                      ? `The line breaks where the monitor's crank capture changed - firmware 0.29 moved readings about 5 % - so a step across a break is not the battery. `
+                      : 'Firmware 0.29 changed how starts are captured and moved readings about 5 %: a step across that update is not the battery. ')
+                    + (refusedN > 0 ? `${refusedN} start${refusedN === 1 ? ' is' : 's are'} not plotted: the health figure refuses ${refusedN === 1 ? 'it' : 'them'} (open one for why). ` : '')
+                    + (noRN > 0 ? `${noRN} start${noRN === 1 ? ' is' : 's are'} not plotted: no internal resistance was measured on ${noRN === 1 ? 'it' : 'them'}. ` : '')}
                   {/* ⚠️ NO "WEARING OUT" ON A DAY COUNT (data review 2026-10-20 4.3-4.5).
-                      This is RAW resistance: a start after a long cold soak reads
-                      about 5 % above a warm restart, the season moves it, and a
-                      firmware capture change stepped it 4-5 %. The three-week rise
-                      on Lukesmobile was all of those and no measurable wear, so 30
-                      days of starts earns a description of what the line is, not
-                      a verdict. The end-of-life card is where a trend is judged. */}
+                      Season and soak still move R25, and the Lukesmobile three-week rise was
+                      that and no measurable wear. The end-of-life card is where a trend is judged. */}
                   {trendIsWear
-                    ? `These ${trend.length} starts span ${Math.round(trendSpanDays)} days. This is resistance as measured, not corrected `
-                      + 'for temperature: a start after a long cold soak reads about 5 % higher than a warm restart, and the season '
-                      + 'moves it too, so a rise over weeks is not wear on its own. Wear shows as a rise that persists at the same '
-                      + 'temperature over months; the end-of-life card says when there is one.'
+                    ? `These ${trend.length} starts span ${Math.round(trendSpanDays)} days. A start after a long cold soak still reads `
+                      + 'higher than a warm restart, and the season moves it, so a rise over weeks is not wear on its own. Wear shows as a '
+                      + 'rise that persists at matching temperatures over months; the end-of-life card says when there is one.'
                     : `These ${trend.length} starts span ${trendSpanDays < 1 ? 'less than a day' : `${Math.round(trendSpanDays)} days`}, `
-                      + 'which is far too short to show wear. What you are looking at is how much the measurement itself '
-                      + 'moves with temperature and how hard each start happened to be — normally a few percent. '
+                      + 'which is far too short to show wear: what the line shows is the scatter between starts. '
                       + 'Wear shows only as a rise that persists over months at matching temperatures.'}
                 </Caption>
               </Card>
               <SectionHeader title={historyCountLabel(cranks.length)} />
             </View>
-          ) : <SectionHeader title={historyCountLabel(cranks.length)} />
+          ) : (
+            <View>
+              {marksFailed ? (
+                <Card style={{ marginBottom: space.md }}>
+                  <Caption style={{ color: t.watch }}>{HISTORY_MARKS_FAILED_TEXT}</Caption>
+                </Card>
+              ) : null}
+              <SectionHeader title={historyCountLabel(cranks.length)} />
+            </View>
+          )
         }
         renderItem={({ item }) => {
-          const r = internalResistance(item);
+          // ⚠️ D20 / D40 (B4.2 review round 4): a start inside a window that excludes crank resistance (the
+          // 10-18 ground test on 733a #85-94) prints no R here either, and names the window - as the crank
+          // screen and the archive's crank file do; the chart already leaves it out.
+          const rExcluded = crankRExcludedBy(item.dqKinds);
+          const tempExcluded = crankDqExcludedBy(item.dqKinds, 'temperature').length > 0;
+          // A clipped start's R is an overestimate (the archive blanks it), and with the marks unread no row's
+          // windows are known: no R either way (review round 5).
+          // B5.4: the crank screen's rules in one place (crankShown): also no R from a start the firmware condemned
+          // (REST_UNCERTAIN, NO_START), R with its tier, and the current marked inside a window excluding current
+          // (GROUND_TEST excludes current too).
+          const shown = crankShown(item, { marksFailed });
+          const r = rExcluded.length || marksFailed || (item.flags & CFlag.CURRENT_CLIPPED) !== 0 ? null : shown.rOhm;
           const fault = notAStart(item);
           // ⚠️ NOT `vMin < CRANK_FLOOR_V`. That test was removed from the alert
           // and from the crank detail screen because it was wrong 10 times out
@@ -185,13 +243,15 @@ export default function HistoryScreen() {
                   </Text>
                   <Caption>
                     {fault ? 'Not a start - a monitor fault (current read into the battery)'
-                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${item.tempFrozen ? ' · temperature stuck' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}`}
+                      : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
                   </Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
                   <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
                   </Text>
+                  {!r && !fault && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
+                  {r && shown.rQ ? <Caption style={{ textAlign: 'right' }}>{`${TIER_LABEL[shown.rQ.tier]}${shown.rQ.reason ? `: ${shown.rQ.reason}` : ''}`}</Caption> : null}
                   <Row gap={6}>
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}
                     {haveWave.has(item.seq)

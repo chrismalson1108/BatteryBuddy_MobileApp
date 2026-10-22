@@ -1,0 +1,1664 @@
+/**
+ * Internal resistance, CCA, state of health and end of life. Split verbatim
+ * out of estimation.ts (B0.2 SEAMS); estimation.ts re-exports everything
+ * here, so importers keep the barrel path.
+ *
+ * B3.3 (ALG-SOH, plan section 6 with amendments C2, C3, C4, C11, C16, C17,
+ * C18, C27, C29, C35 and decisions D12-D18, D22, D51, D53):
+ *  - the SoC gate compares CHARGES, each at its own temperature and the
+ *    crank's, from an anchor less its settling bound (SOH-5, OCV-7, C3);
+ *  - cold, implausible-temperature and data-quality refusals (SOH-5, TEM-1);
+ *  - the headline is the newest 10 rested starts of one capture segment, with
+ *    a rank interval that sets the band (SOH-7, SOH-8, C17, D12, D13);
+ *  - no rating, no grade (SOH-9, D16); one resistance everywhere (SOH-14);
+ *  - provisional figures from soft sources only, Rough below the gate (SOH-12,
+ *    C18, D53). The end-of-life slope moved to wearTrend.ts (SOH-11).
+ */
+
+import { CFlag, Chemistry, measuredRInt } from '../device/contract';
+import type { CrankEvent } from '../device/contract';
+import {
+  CRANK_FLOOR_V,
+  isChemistry,
+  OCV_CHEMISTRIES,
+  socFromOcvChecked,
+  SETTLED_REST_S,
+} from './chemistry';
+import { MAX_OCV_SEED_AGE_S, MIN_REST_V } from './socEstimation';
+import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
+import { cdrCurveUncertainty, crankRTerms, medianInterval, settlingBoundV, sohTerms, type SohTermArgs } from './bands';
+import { qualify, type Cap, type Qualified, type Term } from './qualifier';
+import { appSegment } from './firmwareTimeline';
+import { RESTART_R_BIAS, SOC_R_EFFECT } from './provenance';
+import { ROLLUP_PARKED_N, type RestClass } from './restClass';
+import {
+  CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor,
+} from './sohReference';
+
+export { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor };
+export type { RestClass };
+
+/* ------------------------------------------------------------------ *
+ * Internal resistance and CCA
+ * ------------------------------------------------------------------ */
+
+/**
+ * How much a single crank's resistance can be trusted, as a fraction.
+ *
+ * ⚠️ MEASURED, NOT CHOSEN. Luke's board recorded four cranks on 2026-09-29 on
+ * one battery in one day. Back to back - two starts SIX SECONDS apart, same
+ * battery, same temperature - the figures agreed to 0.6%, which is the real
+ * repeatability of the measurement. Across the day, as the engine bay went
+ * 46.5 -> 53.1 -> 37.2 degC and peak starter draw varied 4.3%, they spread
+ * 6.1%. An OLS regression of V on I across the onset, which is immune to
+ * baseline error by construction, still left 5.5% - so this is the measurement
+ * and the car, not an artifact we can filter away.
+ *
+ * ⚠️ AND IT IS WHY THE SCREEN STOPPED PRINTING FOUR SIGNIFICANT FIGURES. Luke
+ * reported "for 3 cranks, 3 different numbers were used". Three numbers within
+ * 6% IS the measurement working; presenting them as 4.848 / 4.972 / 5.144
+ * implied a precision the method does not have, so the disagreement read as a
+ * fault. A stated uncertainty is the honest form of the same data.
+ */
+export const CRANK_R_UNCERTAINTY = 0.05;
+
+/**
+ * How long cranks must be spread over before a resistance line means wear.
+ *
+ * ⚠️ 30 DAYS BECAUSE THE SIGNAL HAS TO CLEAR THE NOISE. A crank resistance
+ * carries about CRANK_R_UNCERTAINTY of scatter from temperature and from how
+ * hard each individual start happened to be. A healthy lead-acid battery adds
+ * single-digit percent of resistance over a YEAR, so any window short enough
+ * that wear is smaller than the scatter draws a line that is pure noise - and
+ * a rising line is what people act on. Luke's four starts spanned 30 minutes
+ * and rose 6%, which is entirely within the scatter and read as a failing
+ * battery. (The published wear trend itself now needs 90 days: wearTrend.ts.)
+ */
+export const WEAR_TREND_MIN_DAYS = 30;
+
+/**
+ * Internal resistance from a crank event, in ohms.
+ *
+ * Valid only because this hardware samples voltage and current SIMULTANEOUSLY
+ * (ADS131M02). On a monitor that multiplexes one ADC between the two channels,
+ * the sample skew during a 200 A/ms current slew produces a phase error that
+ * swamps the measurement.
+ *
+ * ⚠️ THIS IS THE ONE RESISTANCE (SOH-14). The headline, the method rows, the
+ * resistance chart and the wear trend all use it, normalised with the CDR
+ * curve. The board's own r_int (which from 0.31 subtracts the pre-crank
+ * current) is shown as its own labelled row, never in its place.
+ */
+export function internalResistance(
+  e: Pick<CrankEvent, 'vRest' | 'vMin' | 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin'>>,
+): number | null {
+  const dV = e.vRest - e.vMin;
+  // ⚠️ iAtVmin, NOT iPeak, WHENEVER THE DEVICE REPORTS IT. dV is the sag AT THE
+  // VOLTAGE MINIMUM; iPeak is the largest draw of the whole crank, latched by a
+  // separate argmin at some other instant. Dividing one by the other is a ratio
+  // of two unrelated moments, which is exactly the fiction a simultaneous-
+  // sampling ADC exists to prevent - the firmware was corrected for this and
+  // the app was left doing it. iAtVmin is the current from the same conversion
+  // that produced vMin; iPeak remains the fallback for contract-v1 devices,
+  // which do not send one.
+  const i = e.iAtVmin ?? e.iPeak;
+  // ⚠️ A START DRAWS CURRENT OUT OF THE BATTERY (negative here). This took
+  // |i|, so the 10-18 front-end fault on 733a (#79-84: current pinned at the
+  // +1200 A rail INTO the battery, voltage flat, no recovery tail) became six
+  // "cranks" at 0.64-0.72 mOhm - a seventh of every real start - on the
+  // resistance chart, the crank list and the crank screen. The firmware's
+  // CrankGate also tests |i| (data review 2026-10-20 4.2). No record in the
+  // cloud carries PRE_SIGN_FIX, and only #79-84 have i >= 0.
+  if (!(i < 0)) return null;           // not a discharge, so not a start
+  const dI = -i;
+  if (dI < 20 || dV <= 0) return null; // not a real crank
+  return dV / dI;
+}
+
+/**
+ * A recorded "crank" whose current at the voltage minimum flowed INTO the
+ * battery: not a start at all (the 10-18 front-end fault on 733a, #79-84).
+ * internalResistance refuses it; screens and the alert pass say why instead
+ * of a bare dash or a "failed to start".
+ *
+ * ⚠️ POSITIVE CURRENT, NOT "NOT NEGATIVE" (round-2 review). A record migrated
+ * from before the current-sign fix (PRE_SIGN_FIX) carries NO current - NaN on
+ * the board, 0 / null on the wire - and is not evidence of a fault.
+ */
+export function notAStart(e: Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags'>>): boolean {
+  if (e.flags != null && (e.flags & CFlag.PRE_SIGN_FIX)) return false;
+  const i = e.iAtVmin ?? e.iPeak;
+  return Number.isFinite(i) && i > 0;
+}
+
+/** What a screen says about one (notAStart). */
+export const NOT_A_START_TEXT =
+  'Not a start: the current sensor read current flowing into the battery, not out of it - a fault in the monitor, so no resistance is taken from it.';
+
+/**
+ * Internal resistance falls as a battery warms, so a resistance measured on a
+ * hot afternoon and one measured at dawn are not comparable until both are
+ * normalised. Arrhenius form with beta ~= 1500 K.
+ *
+ * ⚠️ REJECTED BY THIS BATTERY'S DATA (D14, B3.3) and shown only as a labelled
+ * comparison: on 733a's 68 admitted starts it scatters 13.7 % against 2.5 %
+ * for the CDR curve, and 11.5 % against 2.4 % on starts after 8 h or more of
+ * rest. It assumes about 1.5 %/°C where the data show under 0.2 %/°C at
+ * 21-67 °C. Every figure is normalised with resistanceAt25C_Cdr.
+ */
+export const R_TEMP_BETA_K = 1500;
+
+export function resistanceAt25C(rMeasured: number, tempC: number): number {
+  const T = tempC + 273.15;
+  const T25 = 298.15;
+  return rMeasured / Math.exp(R_TEMP_BETA_K * (1 / T - 1 / T25));
+}
+
+/** R0 normalised to 25 C using the CDR's piecewise gains (sohReference.cdrTempFactor; the primary curve, D14). */
+export function resistanceAt25C_Cdr(rMeasured: number, tempC: number): number {
+  const f = cdrTempFactor(tempC);
+  return f > 0 ? rMeasured / f : rMeasured;
+}
+
+/**
+ * The CDR curve's checked range (SOH-6, C11): its points were never compared
+ * against data below 21 °C (the coldest valid crank is 21.25 °C) and the CDR
+ * states no point between 25 and 60 °C beyond the line. Below 21 °C the
+ * interval widens (bands.cdrCurveUncertainty) and the figure is capped Rough
+ * (SOH_BOX); a commissioning baseline needs every crank inside 21-60 °C.
+ */
+export const CDR_CHECKED_MIN_C = 21;
+export const CDR_CHECKED_MAX_C = 60;
+
+/** CCA implied by a resistance. Pass the measured resistance and its temperature. */
+export function ccaFromResistance(rOhm: number, tempC = 25, _chemistry: Chemistry = Chemistry.Flooded): number {
+  if (rOhm <= 0) return 0;
+  const r25 = resistanceAt25C_Cdr(rOhm, tempC);
+  return Math.round(((SOH_REFERENCE_V - SOH_CUTOFF_V) * CCA_DERATE) / r25);
+}
+
+/**
+ * SOH-9 / D17: the derate per chemistry. 0.42 for all four - there is no
+ * chemistry-specific measurement, and a constant is not changed on no data.
+ * DERATE_CHECKED says what each value rests on: the flooded figure is the
+ * rule of thumb; the others are not checked at all, so a non-flooded battery
+ * graded on a rating gets the caption "reference not checked for <chem>" and
+ * the cap outside-validated-domain (sohTerms).
+ */
+export const CCA_DERATE_BY_CHEM: Readonly<Record<Chemistry, number>> = Object.freeze({
+  [Chemistry.Flooded]: CCA_DERATE, [Chemistry.AGM]: CCA_DERATE, [Chemistry.EFB]: CCA_DERATE, [Chemistry.Gel]: CCA_DERATE,
+});
+export const DERATE_CHECKED: Readonly<Record<Chemistry, 'rule of thumb' | null>> = Object.freeze({
+  [Chemistry.Flooded]: 'rule of thumb', [Chemistry.AGM]: null, [Chemistry.EFB]: null, [Chemistry.Gel]: null,
+});
+
+/**
+ * The 25 °C resistance a healthy new battery of this rating should show.
+ * `derate` exists so the sensitivity band can be computed at other plausible
+ * values of the rule-of-thumb constant; without it the chemistry's entry in
+ * CCA_DERATE_BY_CHEM applies (0.42 for all four, D17).
+ */
+export function expectedNewResistance(
+  ratedCca: number, chemistry: Chemistry = Chemistry.Flooded, derate?: number,
+): number {
+  const d = derate ?? (isChemistry(chemistry) ? CCA_DERATE_BY_CHEM[chemistry] : CCA_DERATE);
+  return ((SOH_REFERENCE_V - SOH_CUTOFF_V) * d) / Math.max(1, ratedCca);
+}
+
+/**
+ * The one SOH formula: clamp(R_ref / R25, 0, 1). The resistance ratio IS the
+ * CCA ratio, which is the unit the 65 % replace threshold is stated in, and
+ * the unit in which a per-battery baseline cancels the constant entirely.
+ * Identical to est::sohRatioPct in the firmware (which returns percent).
+ */
+export function sohFromResistance(resistance25: number, rRef: number): number {
+  const ratio = resistance25 / Math.max(1e-6, rRef);
+  return Math.max(0, Math.min(1, 1 / Math.max(1e-6, ratio)));
+}
+
+export function sohSensitivity(
+  resistance25: number, ratedCca: number, chemistry: Chemistry = Chemistry.Flooded,
+): { lo: number; hi: number } {
+  return {
+    lo: sohFromResistance(resistance25, expectedNewResistance(ratedCca, chemistry, CCA_DERATE_PLAUSIBLE.lo)),
+    hi: sohFromResistance(resistance25, expectedNewResistance(ratedCca, chemistry, CCA_DERATE_PLAUSIBLE.hi)),
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * The admission gate
+ * ------------------------------------------------------------------ */
+
+/**
+ * The CDR's own admission gate for a resistance health measurement:
+ * SOC > 70 %, temperature > 0 C, taken on a crank after a real rest.
+ *
+ * ⚠️ A HALF-FLAT BATTERY HAS A GENUINELY HIGHER INTERNAL RESISTANCE, AND THAT
+ * IS NOT DEGRADATION. Without this gate a discharged battery is scored as a
+ * worn one, and the number looks entirely reasonable. Measured on Millennium
+ * Falcon: its three real starts rested at 12.03-12.07 V - 19-28 % charge on
+ * the current (BCI) flooded curve, where 70 % is 12.41 V - and produced R0
+ * near 9.5 mOhm against an expected-new 3.5 mOhm. Scored as health that is a
+ * dead battery; gated as the CDR specifies it is simply not a valid sample.
+ *
+ * ⚠️ THE GATE COMPARES CHARGES, NOT VOLTS (SOH-5, OCV-7, C3). Each reading is
+ * turned into a charge at its own temperature: the crank's v_rest at the
+ * crank's, and a rested anchor - less its settling bound, because a reading
+ * 4-12 h after the stop reads 79-165 mV high - at the LOWER of the two charges
+ * its own temperature and the crank's give, so neither temperature can lift
+ * it. The crank is admitted when the larger charge reaches 70 %.
+ *
+ * The CDR's two other conditions: Temp > 0 C is enforced ('too-cold', D15);
+ * the 8 h rest decides the HEADLINE set (restClass.ts), not admission.
+ */
+export const MIN_SOC_FOR_SOH = 0.70;
+
+/** D15: a crank at or below this board temperature is refused ('too-cold'), the CDR's "Temp > 0 °C". */
+export const TOO_COLD_C = 0;
+/**
+ * SOH-5: a crank more than this far from the median logged temperature in
+ * the 10 minutes before it is refused ('temp-implausible'). Over 67 admitted
+ * 733a cranks crank minus pre-crank temperature has median 0.4 °C and maximum
+ * 11.06 °C (the +16.4 °C heat soak peaks 18 min after a stop); 15 °C clears it.
+ */
+export const TEMP_IMPLAUSIBLE_C = 15;
+/** ...judged only on at least this many log rows in [t - PRE_TEMP_WINDOW.fromS, t - PRE_TEMP_WINDOW.toS]. */
+export const TEMP_IMPLAUSIBLE_MIN_ROWS = 5;
+export const PRE_TEMP_WINDOW = Object.freeze({ fromS: 600, toS: 5 });
+
+/**
+ * CFlag bit 6, SAMPLES_LOST: the firmware (0.28+) sets it when the sampler
+ * dropped conversions inside the crank, so the waveform and r_int were taken
+ * with gaps. Older boards never set it and the app reads 0.
+ *
+ * ⚠️ LOCAL CONSTANT UNTIL contract.ts GAINS CFlag.SAMPLES_LOST (another lane
+ * owns contract.ts; the lead folds this into the enum at integration).
+ */
+export const CFLAG_SAMPLES_LOST = 0x40;
+
+/*
+ * ⚠️ SAMPLES_LOST NO LONGER REFUSES A CRANK (JS build 45, Chris 2026-10-02).
+ * It refused one outright, and every crank since firmware 0.29 carries it, so
+ * no new start could update health ("10 starts, none usable yet"). The flag
+ * means AT LEAST ONE conversion was missed anywhere in the record - the
+ * pre-trigger history included - out of thousands, and the count itself is
+ * not on the wire (firmware BleWire.h), so the app cannot weigh it. The
+ * evidence says the loss is small: Lukesmobile's cranks #14-#20, all flagged,
+ * read r_int 5.18-5.37 mOhm, v_min 7.95-8.27 V and i_peak 837-869 A - as tight
+ * as the unflagged #1-#13 (4.85-5.14 mOhm). And health is the MEDIAN of up to
+ * ten cranks, so one crank with a real hole in it cannot move the figure. The
+ * flag still shows on the crank (CFlag.SAMPLES_LOST) and in the method panel;
+ * it is just not a reason to throw the measurement away.
+ */
+
+/**
+ * APP-ONLY marks a caller attaches to a crank before grading it, the way
+ * lib/tempHealth.ts already attaches tempFrozen. Never on the wire, never
+ * stored (crank_events.capture_rev is the one stored copy of captureRev).
+ */
+export interface CrankMarks {
+  /** SOH-7, restClass.restedStart. ABSENT = the caller did not classify (deprecated, see computeSoh). */
+  restClass?: RestClass;
+  /** Plan 4.3 capture revision (firmwareTimeline.captureRevFor). null = ambiguity window; absent = not determined. */
+  captureRev?: number | null;
+  /** TEM-1: kinds of the live annotations covering the crank (lib/tempHealth.ts markCrankContext). */
+  dqKinds?: readonly DqKind[];
+  /** SOH-5: median logged temperature over [t - 600, t - 5] s, and how many rows it came from. */
+  preTempMedianC?: number | null;
+  preTempRows?: number;
+  /**
+   * Where preTempMedianC came from: 'log' (the raw rows, above) or 'rollup'
+   * (preCrankTempFromRollups, once the raw rows are pruned). Absent = 'log'.
+   */
+  preTempSource?: 'log' | 'rollup';
+}
+
+/** A crank with its app-only marks. */
+export type GradedCrank = CrankEvent & CrankMarks;
+
+/** The data-quality refusal a kind gives, or null when it does not touch a crank resistance. */
+export type DqRefusalReason = 'dq-temperature' | 'dq-rail' | 'dq-setup' | 'dq-boot';
+
+const DQ_SPECIFIC: Partial<Record<DqKind, DqRefusalReason>> = {
+  RAIL: 'dq-rail', GROUND_TEST: 'dq-setup', INSTALL_CHANGE: 'dq-setup', BOOT_BURST: 'dq-boot',
+};
+
+/**
+ * TEM-1: which refusal an annotation kind gives a crank inside it, derived
+ * from DQ_POLICY so a kind plan 4.2 adds is refused without an edit here.
+ * RAIL, GROUND_TEST / INSTALL_CHANGE (the measurement setup moved) and
+ * BOOT_BURST have their own reasons; any other kind that excludes
+ * 'temperature' is 'dq-temperature' (TEMP_FROZEN, TEMP_INVALID,
+ * TEMP_STUCK_REPORTED, TEMP_ABSENT, INTERLEAVED, BENCH); any other that
+ * excludes 'crank_r' is 'dq-setup'. Kinds that touch neither (time-only
+ * CLOCK_SHIFTED / CLOCK_UNRELIABLE, MULTISTREAM_WINDOW, EARLY_FW_ERA, the
+ * point kinds) refuse nothing here: they split fits and drop rows from
+ * time-based statistics instead.
+ */
+export function dqRefusalFor(kind: DqKind): DqRefusalReason | null {
+  const s = DQ_SPECIFIC[kind];
+  if (s) return s;
+  if (!isDqKind(kind)) return null;
+  const p = DQ_POLICY[kind].purposes;
+  if (p.includes('temperature')) return 'dq-temperature';
+  if (p.includes('crank_r')) return 'dq-setup';
+  return null;
+}
+
+/** The live annotations covering `epochS` whose kind refuses a crank resistance (TEM-1), sorted. Pure. */
+export function dqKindsAt(anns: readonly DqAnnotation[], deviceId: string, epochS: number | null): DqKind[] {
+  if (epochS == null || !Number.isFinite(epochS)) return [];
+  const out = new Set<DqKind>();
+  for (const a of anns) {
+    if (a.device_id !== deviceId || a.retracted_at != null || !isDqKind(a.kind)) continue;
+    if (a.from_s <= epochS && (a.to_s == null || a.to_s >= epochS) && dqRefusalFor(a.kind) != null) out.add(a.kind);
+  }
+  return [...out].sort();
+}
+
+/** SOH-5: median of the finite logged temperatures in [t - 600, t - 5] s, and how many there were. Pure. */
+export function preCrankTemp(rows: readonly { epoch_s: number; temp_c: number | null }[], t: number): { medianC: number | null; n: number } {
+  const xs = rows.filter((r) => r.epoch_s >= t - PRE_TEMP_WINDOW.fromS && r.epoch_s <= t - PRE_TEMP_WINDOW.toS
+    && r.temp_c != null && Number.isFinite(r.temp_c)).map((r) => r.temp_c!).sort((a, b) => a - b);
+  if (!xs.length) return { medianC: null, n: 0 };
+  const m = xs.length >> 1;
+  return { medianC: xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2, n: xs.length };
+}
+
+/**
+ * SOH-5's fallback once the raw rows around a crank are pruned (the phone
+ * keeps 14 days of raw rows, rollupAndPrune; the headline window is 45): the
+ * hourly rollup temp_avg of the full hour before the crank's hour and of the
+ * crank's own hour, each only at the parked cadence's row count or more
+ * (ROLLUP_PARKED_N.min), whichever is NEARER the crank's own temperature.
+ *
+ * ⚠️ WITHOUT IT THE REFUSAL LAPSED (B3.3 review): a crank refused today as
+ * temp-implausible was admitted 14 days later, with its spurious temperature
+ * normalised into the headline median, and the headline moved with no new
+ * data. An hour mean is coarser than the 10-minute median, so the NEARER of
+ * the two hours is the one judged (the side that can only refuse less): over
+ * 733a's 94 cranks with a temperature the nearer-hour gap is at most
+ * 12.42 °C (#48) except #81 (16.42 °C, inside an INTERLEAVED window, so
+ * refused as dq-temperature first) - IN-SAMPLE EVIDENCE against the same
+ * 15 °C bar - while the previous hour alone reaches 27.5 °C on a real heat
+ * soak (#54) and would refuse good cranks. It is weaker than the raw check (733a #4 and
+ * #84, 22 and 17 °C off their 10-minute medians, sit within 15 °C of an
+ * hour mean), so markCrankContext also keeps each verdict taken on raw rows,
+ * for the session and as a TEMP_INVALID point row (round 3). The figures
+ * above are pinned in __tests__/preTempRollupEvidence.test.ts.
+ */
+export function preCrankTempFromRollups(
+  hours: readonly { hour_s: number; temp_avg: number | null; n: number }[], t: number, tempC: number | null,
+): { medianC: number | null; n: number } {
+  if (tempC == null || !Number.isFinite(tempC) || !Number.isFinite(t)) return { medianC: null, n: 0 };
+  const h = Math.floor(t / 3600) * 3600;
+  const ok = hours.filter((x) => (x.hour_s === h - 3600 || x.hour_s === h)
+    && x.temp_avg != null && Number.isFinite(x.temp_avg) && x.n >= ROLLUP_PARKED_N.min);
+  if (!ok.length) return { medianC: null, n: 0 };
+  const near = ok.reduce((a, b) => (Math.abs(b.temp_avg! - tempC) < Math.abs(a.temp_avg! - tempC) ? b : a));
+  return { medianC: near.temp_avg, n: near.n };
+}
+
+/**
+ * Why a crank is not a health measurement. One variant per gate in
+ * measurementRefusal, in the order the gates are checked, so the screen can
+ * say which one the crank failed instead of printing one sentence for all of
+ * them.
+ */
+export type MeasurementRefusal =
+  | { reason: 'chemistry-unknown' }
+  | { reason: 'dq-temperature'; kinds: DqKind[] }
+  | { reason: 'temp-frozen' }
+  | { reason: 'no-start' }
+  | { reason: 'rest-uncertain' }
+  | { reason: 'current-clipped' }
+  | { reason: 'dq-rail'; kinds: DqKind[] }
+  | { reason: 'dq-setup'; kinds: DqKind[] }
+  | { reason: 'dq-boot'; kinds: DqKind[] }
+  | { reason: 'rest-too-low'; vRest: number }
+  | { reason: 'no-temperature' }
+  | { reason: 'too-cold'; tempC: number }
+  | { reason: 'temp-implausible'; tempC: number; logMedianC: number; source?: 'rollup' }
+  | { reason: 'below-soc-gate'; socPct: number };
+
+/** The two refusals provisionalSoh may still read a figure from (SOH-12). */
+export const SOFT_REFUSALS: readonly MeasurementRefusal['reason'][] = ['rest-uncertain', 'below-soc-gate'];
+
+/**
+ * A rested-voltage anchor the SOC gate may prefer over a crank's own vRest -
+ * typically an ocv_readings row (DB.listOcv mapped to this shape) or the
+ * settled reading of the rest a crank ended (lib/crankAnchors.ts).
+ */
+export interface RestedAnchor {
+  epochS: number;
+  volts: number;
+  /** The reading's own temperature, when the row had one: the gate converts at it (SOH-5). */
+  tempC?: number | null;
+  /** How long it had rested when read, when known: 12 h+ is the settled tier (history.ts). */
+  restedS?: number | null;
+  /** The log shows the board's temperature stuck at this reading's tempC (lib/tempHealth.ts). */
+  tempFrozen?: boolean;
+  /**
+   * SOH-5: seconds since the engine stopped when read; the settling bound is
+   * taken at it. Absent: restedS stands for it (the board's rest clock, which
+   * restarts at every 0.5 A load, so it is never longer than the true time).
+   * The store's pre-crank LOG anchors (lib/crankAnchors.ts) carry the log's
+   * parkedS here - time since the engine stop, B3.1's single rest clock - not
+   * the board's rest clock (B5.3 corrected this comment).
+   */
+  clockS?: number | null;
+  /**
+   * The temperature is a measurement (B1.6 validity). Absent: tempC finite.
+   * tempFrozen overrides it either way (anchorTempValid).
+   */
+  tempValid?: boolean;
+}
+
+/** Stored predictions are not true rests; never borrow a previous battery's anchor. */
+export function qualifiedRestedAnchors(
+  rows: { epoch_s: number; volts: number; rested_s: number | null; temp_c?: number | null }[],
+  batteryStartS: number | null = null,
+): RestedAnchor[] {
+  return rows.filter((r) => Number.isFinite(r.epoch_s) && r.epoch_s > 0
+    && Number.isFinite(r.volts) && (r.rested_s ?? 0) >= SETTLED_REST_S
+    && (batteryStartS == null || r.epoch_s >= batteryStartS))
+    .map((r) => ({
+      epochS: r.epoch_s, volts: r.volts,
+      ...(r.temp_c != null && Number.isFinite(r.temp_c) ? { tempC: r.temp_c } : {}),
+      ...(r.rested_s != null && Number.isFinite(r.rested_s) ? { restedS: r.rested_s } : {}),
+    }));
+}
+
+/**
+ * Is an anchor's temperature a measurement (SOH-5)? Its own verdict, else a
+ * finite tempC - and in EITHER case never when it is marked frozen or has no
+ * finite tempC to convert at.
+ *
+ * ⚠️ tempFrozen OVERRIDES AN EXPLICIT tempValid: true (B3.3 review). Log
+ * anchors (lib/crankAnchors) set tempValid from `tempC != null`, and
+ * markFrozenAnchors marks the frozen ones afterwards; `tempValid ?? (...)`
+ * let the explicit true win, so a frozen log anchor was converted at its
+ * frozen temperature and the SOH-5 guard did nothing on that path.
+ */
+export function anchorTempValid(a: Pick<RestedAnchor, 'tempC' | 'tempValid' | 'tempFrozen'>): boolean {
+  const own = a.tempValid ?? (a.tempC != null && Number.isFinite(a.tempC));
+  return own === true && a.tempFrozen !== true && a.tempC != null && Number.isFinite(a.tempC);
+}
+
+/** An anchor with its clock and temperature verdict resolved. */
+export type ResolvedAnchor = RestedAnchor & { clockS: number | null; tempValid: boolean };
+
+/**
+ * The newest rested-voltage anchor strictly before `epochS` and no more than
+ * MAX_OCV_SEED_AGE_S (12 h) older, with its clock and temperature verdict
+ * resolved, or null (SOH-5).
+ *
+ * ⚠️ R3 (field data 2026-10-06). A crank's own vRest is read with the key ON
+ * (2-4 A for ignition/accessories) immediately before the crank, 140-200 mV
+ * low on a morning start versus the battery actually sitting all night -
+ * enough to put a genuinely ~85-90 % battery just under the 70 % SOC gate.
+ * #21, #23, #29 and #35 (12.407 V -> "69.5 %", refused "under 70 %") were all
+ * this: the board's own settled reading that same morning (12.5875 V) and the
+ * log just before the crank (12.546 V) both say the battery was fine.
+ *
+ * ⚠️ ANCHORS UNDER 4 h ARE STILL NOT ANCHORS: one whose clock is known and
+ * shorter than SETTLED_REST_S is skipped. A high reading days ago cannot
+ * exonerate a battery discharged since, so the 12 h ceiling stays (a bound,
+ * not proof that no load occurred between the rest and this crank).
+ */
+export function restedAnchorBefore(anchors: readonly RestedAnchor[], epochS: number | null): ResolvedAnchor | null {
+  if (epochS == null || !Number.isFinite(epochS)) return null;
+  let best: RestedAnchor | null = null;
+  for (const a of anchors) {
+    const age = epochS - a.epochS;
+    if (!(age > 0 && age <= MAX_OCV_SEED_AGE_S) || !Number.isFinite(a.volts)) continue;
+    const clock = a.clockS ?? a.restedS ?? null;
+    if (clock != null && Number.isFinite(clock) && clock < SETTLED_REST_S) continue;
+    if (!best || a.epochS > best.epochS) best = a;
+  }
+  if (!best) return null;
+  const clockS = best.clockS ?? best.restedS ?? null;
+  const tempValid = anchorTempValid(best);
+  return { ...best, clockS: clockS != null && Number.isFinite(clockS) ? clockS : null, tempValid };
+}
+
+/**
+ * DEPRECATED (C4): the anchor's volts only. Kept as a thin wrapper so the
+ * batch-4 screens (vehicle/[id].tsx, history.ts) keep compiling; B4.1 removes
+ * it. ⚠️ A bare volts value carries no temperature, so measurementRefusal
+ * cannot convert it under SOH-5 and gates on the crank's own v_rest alone -
+ * the strict direction. Pass restedAnchorBefore's result instead.
+ */
+export function restedVoltsBefore(anchors: readonly RestedAnchor[], epochS: number | null): number | null {
+  return restedAnchorBefore(anchors, epochS)?.volts ?? null;
+}
+
+/** What the SoC gate computed (SOH-5 / C3). Charges are fractions 0..1. */
+export interface SocGate {
+  /** The crank's own v_rest at its own temperature. */
+  socCrank: number | null;
+  /**
+   * The anchor less settlingBoundV(clock) at the LOWER of its own temperature
+   * and the crank's (C3); null without an anchor, or when either conversion
+   * is refused (an anchor whose temperature is not a measurement, or a bare
+   * volts value with none).
+   */
+  socAnchor: number | null;
+  /** max(socCrank, socAnchor). */
+  soc: number | null;
+  /** The settling bound subtracted from the anchor, volts (313 mV for an unknown clock). */
+  boundV: number | null;
+}
+
+/**
+ * The SoC the gate judges a crank on (SOH-5, OCV-7, C3). Requires a finite
+ * crank temperature (measurementRefusal checks it first).
+ *
+ * C3 PROPERTY: never above today's gate, socFromOcv(max(anchorV, vRest), Tc):
+ * the anchor is lowered by a non-negative bound, converted at a temperature
+ * no warmer-reading than the crank's, and the OCV curve is monotone.
+ */
+export function sohSocGate(c: Pick<CrankEvent, 'vRest' | 'tempC'>, chem: Chemistry, anchor?: ResolvedAnchor | RestedAnchor | number | null): SocGate {
+  const socCrank = socFromOcvChecked(c.vRest, chem, c.tempC, true);
+  let socAnchor: number | null = null;
+  let boundV: number | null = null;
+  if (anchor != null && typeof anchor === 'object' && Number.isFinite(anchor.volts)) {
+    const clock = anchor.clockS ?? anchor.restedS ?? null;
+    boundV = settlingBoundV(clock != null && Number.isFinite(clock) ? clock / 3600 : null);
+    const va = anchor.volts - boundV;
+    const taValid = anchorTempValid(anchor);
+    const atOwn = socFromOcvChecked(va, chem, anchor.tempC, taValid);
+    const atCrank = socFromOcvChecked(va, chem, c.tempC, true);
+    socAnchor = atOwn == null || atCrank == null ? null : Math.min(atOwn, atCrank);
+  }
+  const soc = socCrank == null ? socAnchor : socAnchor == null ? socCrank : Math.max(socCrank, socAnchor);
+  return { socCrank, socAnchor, soc, boundV };
+}
+
+function refusalCore(
+  c: GradedCrank, chemArg: unknown, anchor: ResolvedAnchor | RestedAnchor | number | null | undefined, skipSoft: boolean,
+): MeasurementRefusal | null {
+  // ⚠️ AN UNKNOWN CHEMISTRY REFUSES RATHER THAN GUESSING FLOODED. The old
+  // narrowing defaulted anything that was not 0-3 to Flooded, which is how a
+  // bare point-free filter over isMeasurementGrade quietly gated index 4+ on
+  // the flooded curve while indices 1-3 were gated on AGM/EFB/Gel. undefined
+  // keeps its documented Flooded default; a NUMBER that is not a chemistry is
+  // not a curve, and a crank cannot be graded against no curve.
+  const chem: Chemistry | null = chemArg === undefined ? Chemistry.Flooded
+    : (typeof chemArg === 'number' && OCV_CHEMISTRIES.has(chemArg)) ? chemArg as Chemistry : null;
+  if (chem == null) return { reason: 'chemistry-unknown' };
+  // ⚠️ TEM-1: A TEMPERATURE THE DATA-QUALITY LAYER REFUSES, FIRST. The live
+  // annotations (the TEMP_FROZEN detector, the board's TEMP_STUCK flag, the
+  // spike and absence detectors, the seeded 733a freeze, interleaved streams,
+  // the bench) say the crank's temperature is not a measurement. FIRST, before
+  // the soft refusals: provisionalSoh corrects 'rest-uncertain' and
+  // 'below-soc-gate' cranks to 25 C, and a refused temperature must not be the
+  // one it corrects with. On the 733a fixture the cranks refused here are
+  // exactly the ones tempFrozen marks (#85-95): equivalence, sohUniversality.
+  const kinds = (c.dqKinds ?? []).filter(isDqKind);
+  const byReason = (r: DqRefusalReason) => kinds.filter((k) => dqRefusalFor(k) === r);
+  const dqTemp = byReason('dq-temperature');
+  if (dqTemp.length) return { reason: 'dq-temperature', kinds: dqTemp };
+  // ⚠️ A FROZEN SENSOR IS NO TEMPERATURE EITHER (data review 2026-10-20 5.1):
+  // 733a read 19.625 C for 55 h through six drives, flagged valid, and fed
+  // nine of the headline's ten cranks. lib/tempHealth.ts marks such cranks
+  // from the log too, so a phone whose detectors have not run still refuses.
+  if (c.tempFrozen) return { reason: 'temp-frozen' };
+  if (c.flags & CFlag.NO_START) return { reason: 'no-start' };              // never rested between attempts
+  if (!skipSoft && (c.flags & CFlag.REST_UNCERTAIN)) return { reason: 'rest-uncertain' };  // firmware says R_int is soft
+  // ⚠️ A CLIPPED CURRENT UNDERSTATES dI, SO R READS HIGH (data review
+  // 2026-10-20 4.6: the firmware's comment has the sign backwards). The six
+  // records carrying it so far (#79-84, a front-end fault at the +1200 A rail)
+  // were also NO_START; a real clipped crank is refused the same way.
+  if (c.flags & CFlag.CURRENT_CLIPPED) return { reason: 'current-clipped' };
+  // TEM-1: the current or the measurement setup is refused at this moment.
+  for (const r of ['dq-rail', 'dq-setup', 'dq-boot'] as const) {
+    const ks = byReason(r);
+    if (ks.length) return { reason: r, kinds: ks };
+  }
+  // SAMPLES_LOST is deliberately NOT a gate - see the note under CFLAG_SAMPLES_LOST.
+  if (c.vRest < MIN_REST_V) return { reason: 'rest-too-low', vRest: c.vRest };
+  // ⚠️ NO TEMPERATURE, NO GRADE. This read `c.tempC ?? 25`, which normalised a
+  // crank from a board whose P3T1755 never answered as if it were a 25 C
+  // crank - up to 1.55x wrong at -20 C - and published a health figure with
+  // no qualifier change. The firmware gate (est::sohGate NoTemp) refuses the
+  // same crank; so does this. Cranks that CAN be graded still are.
+  if (c.tempC == null || !Number.isFinite(c.tempC)) return { reason: 'no-temperature' };
+  // D15: the CDR's "Temp > 0 °C" and the firmware's Cold gate. The cold end of
+  // the curve has never been checked on this hardware.
+  if (c.tempC <= TOO_COLD_C) return { reason: 'too-cold', tempC: c.tempC };
+  // SOH-5: a single spurious temperature read would be normalised in.
+  const med = c.preTempMedianC;
+  if (med != null && Number.isFinite(med) && (c.preTempRows ?? 0) >= TEMP_IMPLAUSIBLE_MIN_ROWS
+      && Math.abs(c.tempC - med) > TEMP_IMPLAUSIBLE_C) {
+    return c.preTempSource === 'rollup'
+      ? { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med, source: 'rollup' }
+      : { reason: 'temp-implausible', tempC: c.tempC, logMedianC: med };
+  }
+  if (skipSoft) return null;
+  const g = sohSocGate(c, chem, anchor);
+  if (g.soc == null || g.soc < MIN_SOC_FOR_SOH) return { reason: 'below-soc-gate', socPct: Math.round((g.soc ?? 0) * 100) };
+  return null;
+}
+
+/**
+ * The gate behind isMeasurementGrade, returning WHICH condition refused the
+ * crank (null when it is admitted). isMeasurementGrade is defined as
+ * `measurementRefusal(...) == null`, so the two cannot drift apart.
+ *
+ * ⚠️ THE REASON IS WHAT THE SCREEN PRINTS. The SOH panel used to branch on
+ * the boolean alone and explain every refusal as 'taken at about N% charge,
+ * below the 70%', with N from `tempC ?? 25` - so a crank refused for having
+ * NO temperature was explained with a charge figure computed from the very
+ * 25 C substitution the gate refuses. A wrong explanation under a heading
+ * about accuracy is the same defect as a wrong number.
+ *
+ * `anchor`: restedAnchorBefore's result. A bare number (the deprecated
+ * restedVoltsBefore) has no temperature and is never converted (C4).
+ */
+export function measurementRefusal(
+  c: GradedCrank, chemArg?: unknown, anchor?: ResolvedAnchor | RestedAnchor | number | null,
+): MeasurementRefusal | null {
+  return refusalCore(c, chemArg, anchor, false);
+}
+
+export function isMeasurementGrade(c: GradedCrank, chemArg?: unknown, anchor?: ResolvedAnchor | RestedAnchor | number | null): boolean {
+  return measurementRefusal(c, chemArg, anchor) == null;
+}
+
+/**
+ * The sentence the SOH method panel prints under a refused crank. Every
+ * variant says the measurement is shown but is NOT what the headline is based
+ * on; only the SOC-gate variant mentions a charge figure, and that figure is
+ * the crank's own temperature-corrected one (measurementRefusal only reaches
+ * that gate with a finite tempC), never a 25 C substitute.
+ */
+export function measurementRefusalHint(r: MeasurementRefusal): string {
+  const tail = 'Shown so you can see the measurement; it is NOT what the health figure above is based on. Tap a row to see what each method measures.';
+  switch (r.reason) {
+    case 'chemistry-unknown':
+      return `This battery's chemistry is not one the app knows (chemistry unknown), so there is no curve to grade the crank against and no health figure can be derived from it. ${tail}`;
+    case 'dq-temperature':
+      return `The monitor's temperature at this crank is not a measurement (${r.kinds.join(', ').toLowerCase().replace(/_/g, ' ')}), so this crank cannot be normalised to 25 °C. ${tail}`;
+    case 'no-start':
+      return `The board flagged this crank NO_START: the engine did not catch and the battery never rested between attempts, so its rest voltage was read while already collapsed and the resistance flatters it. ${tail}`;
+    case 'rest-uncertain':
+      return `The board flagged this crank REST_UNCERTAIN: it was not sure the battery was at rest before the crank, so the resistance it measured is soft. ${tail}`;
+    case 'rest-too-low':
+      return `This crank rested at only ${r.vRest.toFixed(2)} V before the start, below the ${MIN_REST_V.toFixed(1)} V at which a resting voltage can be read as charge at all. ${tail}`;
+    case 'current-clipped':
+      return `The board flagged this crank CURRENT_CLIPPED: the current ran past what the amplifier can measure, so the current is understated and the resistance reads high. ${tail}`;
+    case 'dq-rail':
+      return `The current sensor sat at its rail around this crank, so the current is not a measurement and no resistance is taken from it. ${tail}`;
+    case 'dq-setup':
+      return `This crank falls in a window where the monitor's measurement setup was changed (${r.kinds.join(', ').toLowerCase().replace(/_/g, ' ')}), so its resistance is not comparable with the others. ${tail}`;
+    case 'dq-boot':
+      return `This crank falls in the first minutes after the monitor restarted on a fault, when its readings are not yet trustworthy. ${tail}`;
+    case 'temp-frozen':
+      return `The monitor's temperature reading was stuck at this crank's value for hours, through drives, so it is not a measurement - this crank cannot be normalised to 25 °C. Power-cycling the monitor may bring the sensor back. ${tail}`;
+    case 'no-temperature':
+      return `No temperature was recorded with this crank, so it cannot be normalised to 25 °C and is not a health measurement — resistance moves up to 1.55× with temperature, and assuming 25 °C would be inventing that correction. ${tail}`;
+    case 'too-cold':
+      return `This crank was taken at ${r.tempC.toFixed(1)} °C. The CDR grades resistance only above 0 °C, and the temperature curve has never been checked this cold. ${tail}`;
+    case 'temp-implausible':
+      return `The temperature recorded with this crank (${r.tempC.toFixed(1)} °C) is more than ${TEMP_IMPLAUSIBLE_C} °C from the monitor's own readings ${r.source === 'rollup' ? 'averaged over the hour before it and the hour it was in' : 'in the ten minutes before it'} (${r.logMedianC.toFixed(1)} °C), so it is treated as a spurious read and not used to normalise the crank. ${tail}`;
+    case 'below-soc-gate':
+      return `This crank was taken at about ${r.socPct}% charge, below the 70% the CDR requires before internal resistance means anything — a part-discharged battery genuinely reads higher, and that is not wear. ${tail}`;
+  }
+}
+
+/**
+ * The charge a single resting-voltage reading implies, in whole percent, for
+ * the 'Implies' Stat and anywhere else a screen derives SOC from a stored
+ * volts/temp_c pair at display time (A08).
+ *
+ * ⚠️ THE BOUNDARY GUARD FOR socFromOcv. chemistry.ts throws RangeError on a
+ * chemistry outside the wire enum, deliberately, and a screen must never let
+ * that reach render: the chemistry byte here comes from a DB row, so it is
+ * checked with isChemistry() and an unknown one yields null - 'chemistry
+ * unknown' on screen, not a Flooded number and not a crash.
+ *
+ * ⚠️ AND A TEMPERATURE THAT IS NOT A MEASUREMENT YIELDS NULL TOO (plan B1.6,
+ * D6). `tempValid` is REQUIRED (B3.3): the caller must hand over the B1.6
+ * verdict (tempValidAt, ocvTempValid, Best.tempValid), so tsc rejects a call
+ * that would quietly treat an unjudged temperature as valid.
+ */
+export function impliedSocPct(
+  volts: number, chemistry: unknown, tempC: number | null | undefined, tempValid: boolean,
+): number | null {
+  if (!isChemistry(chemistry)) return null;
+  const soc = socFromOcvChecked(volts, chemistry, tempC, tempValid);
+  return soc == null ? null : Math.round(soc * 100);
+}
+
+/* ------------------------------------------------------------------ *
+ * The headline set: window, segment, rest class
+ * ------------------------------------------------------------------ */
+
+/**
+ * How many measurement-grade cranks a definite health band needs.
+ *
+ * ⚠️ EXPORTED SO THE SCREEN CANNOT DISAGREE WITH THE GATE. It was a local
+ * const inside computeSoh, and "How this is calculated" renders a state of
+ * health from the LAST crank alone - so with two usable cranks the headline
+ * correctly said Unknown while the panel underneath printed a number.
+ */
+export const MIN_CRANKS_FOR_A_BAND = 3;
+
+/** The headline median is over at most this many of the newest eligible cranks (SOH-8). */
+export const HEADLINE_MEDIAN_N = 10;
+
+/**
+ * DEPRECATED window: how many of the newest cranks the headline used to be
+ * computed over (store.ts refreshFleet, history.ts). Kept for the batch-4
+ * callers (C4); the headline window is now HEADLINE_WINDOW_DAYS.
+ */
+export const HEADLINE_CRANK_WINDOW = 30;
+
+/**
+ * SOH-8: the headline considers starts in the last 45 days. 10 rested starts
+ * take 11.4 days at 733a's 0.88 a day, or about 23 days for a car driven three
+ * times a week, so 45 days leaves a 2x margin; ageing at 10 %/yr over 45 days
+ * is 1.2 %, about one crank sigma.
+ */
+export const HEADLINE_WINDOW_DAYS = 45;
+
+/** SOH-8: cranks with epochs in (atS - 45 d, atS], newest first (epoch, then seq). */
+export function headlineWindow<T extends Pick<CrankEvent, 'epochS' | 'seq'>>(cranks: readonly T[], atS: number): T[] {
+  const from = atS - HEADLINE_WINDOW_DAYS * 86400;
+  return cranks
+    .filter((c) => c.epochS != null && Number.isFinite(c.epochS) && c.epochS > from && c.epochS <= atS)
+    .slice().sort((a, b) => (b.epochS! - a.epochS!) || (b.seq - a.seq));
+}
+
+/**
+ * The capture segment a crank's median may pool with (plan 4.3, C17):
+ * 'A' / 'B' / 'C' from its revision; 'null' for an ambiguity window (never
+ * pooled with a known one); '*' when no revision was determined at all (a
+ * caller that does not mark revisions - every crank pools, as before).
+ */
+export function crankSegmentKey(c: Pick<CrankMarks, 'captureRev'>): string {
+  if (c.captureRev === undefined) return '*';
+  return appSegment(c.captureRev) ?? 'null';
+}
+
+export type SohBand = 'good' | 'watch' | 'threshold' | 'replace' | 'unknown';
+
+/** Industry practice is to condemn a starter battery below ~65-70% of rated CCA. */
+export const SOH_REPLACE_BELOW = 0.65;
+export const SOH_WATCH_BELOW = 0.8;
+
+/**
+ * A POINT health's band against the two lines, for surfaces that colour a
+ * single number (the theme, TEM-6(2)): replace / watch / good. The headline's
+ * own band comes from its interval (bandFromInterval).
+ */
+export function sohBand(soh: number): 'good' | 'watch' | 'replace' {
+  return soh < SOH_REPLACE_BELOW ? 'replace' : soh < SOH_WATCH_BELOW ? 'watch' : 'good';
+}
+
+/**
+ * SOH-8 / D12: the band on the PRECISION interval [lo, hi] (health fractions):
+ *   'replace'   hi < 0.65 (the whole interval is under the replace line);
+ *   'threshold' lo < 0.65 <= hi (it straddles the replace line);
+ *   'watch'     lo < 0.80 otherwise (under, or straddling, the watch line);
+ *   'good'      lo >= 0.80;
+ *   'unknown'   fewer than MIN_CRANKS_FOR_A_BAND cranks, or no interval.
+ * ⚠️ NO SINGLE "replace", "watch" OR "good" WHILE THE INTERVAL SPANS THAT LINE.
+ */
+export function bandFromInterval(lo: number | null, hi: number | null, n: number): SohBand {
+  if (n < MIN_CRANKS_FOR_A_BAND || lo == null || hi == null || !Number.isFinite(lo) || !Number.isFinite(hi)) return 'unknown';
+  if (hi < SOH_REPLACE_BELOW) return 'replace';
+  if (lo < SOH_REPLACE_BELOW) return 'threshold';
+  if (lo < SOH_WATCH_BELOW) return 'watch';
+  return 'good';
+}
+
+/** One labelled set of starts and the figure its median gives (SOH-7's three method rows). */
+export interface SohSubset {
+  set: 'rested' | 'all' | 'restarts' | 'unclassified';
+  /** Cranks in the median (the newest HEADLINE_MEDIAN_N of the set). */
+  n: number;
+  /** Their seqs, newest first. */
+  seqs: number[];
+  /** Median CDR R25, ohms (the upper median for an even n, as computeSoh has always taken it). */
+  r25: number | null;
+  /** R_ref / r25 clamped to 1, or null without a reference. */
+  soh: number | null;
+  /** The rank interval of the median R25 (bands.medianInterval, cold-curve widths), ohms. */
+  r25Lo: number | null;
+  r25Hi: number | null;
+  /** On health: R_ref / r25Hi and R_ref / r25Lo, capped at 1. */
+  precisionLo: number | null;
+  precisionHi: number | null;
+  /** The interval's nominal coverage (97.9 % at n = 10; 75 / 87.5 / 93.75 % at n = 3-5). */
+  coverage: number | null;
+  band: SohBand;
+  /** Epoch of the newest crank in the median. */
+  asOfEpochS: number | null;
+  /**
+   * The subset's FULL Qualified figure (computeSoh fills it): its rank
+   * interval PLUS every reference term the headline carries (bands.sohTerms:
+   * derate on the rated basis, temperature curve, catalogue rating, the
+   * SOH_BOX caps), from its own crank temperatures. Absent from a bare
+   * sohSubset, which knows neither the basis nor the rating.
+   *
+   * ⚠️ A COMPARISON ROW NEVER CARRIES A BETTER TIER THAN THE HEADLINE IT
+   * RESTATES (B3.3 review): a rank interval alone made the overnight row
+   * 'confirmed' beside an 'estimated' headline of the same number.
+   */
+  q?: Qualified | null;
+}
+
+function r25Of(c: CrankEvent): number | null {
+  const r = internalResistance(c);
+  return r != null && r > 0 && c.tempC != null && Number.isFinite(c.tempC) ? resistanceAt25C_Cdr(r, c.tempC) : null;
+}
+
+/**
+ * B3.3 review round 2: a health figure whose median holds a start within 8 h
+ * of a drive reads HIGH (restarts read RESTART_R_BIAS lower R than soaked
+ * starts on 733a, in-sample), so it carries this one-sided LOW term, in points.
+ */
+export function restartBiasTerm(v: number): Term {
+  return { id: 'restart-r-bias', label: 'Starts within 8 h of a drive read high (soaked starts +4.6 % R)', kind: 'bound', lo: v * (1 - 1 / (1 + RESTART_R_BIAS)) * 100, hi: 0, resolved: false };
+}
+
+/** The median figure over the newest HEADLINE_MEDIAN_N of `cs` (newest first), against `ref`. */
+export function sohSubset(cs: readonly CrankEvent[], ref: number | null, set: SohSubset['set']): SohSubset {
+  const recent = cs.filter((c) => r25Of(c) != null).slice(0, HEADLINE_MEDIAN_N);
+  const r25s = recent.map((c) => r25Of(c)!);
+  const us = recent.map((c) => cdrCurveUncertainty(c.tempC!));
+  const sorted = [...r25s].sort((a, b) => a - b);
+  const r25 = sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
+  const iv = medianInterval(r25s, us);
+  const soh = r25 != null && ref != null ? sohFromResistance(r25, ref) : null;
+  const precisionLo = iv && ref != null ? Math.min(1, ref / iv.hi) : null;
+  const precisionHi = iv && ref != null ? Math.min(1, ref / iv.lo) : null;
+  return {
+    set, n: recent.length, seqs: recent.map((c) => c.seq), r25, soh,
+    r25Lo: iv?.lo ?? null, r25Hi: iv?.hi ?? null, precisionLo, precisionHi, coverage: iv?.coverage ?? null,
+    band: bandFromInterval(precisionLo, precisionHi, recent.length),
+    asOfEpochS: recent.length ? recent[0].epochS ?? null : null,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * State of health
+ * ------------------------------------------------------------------ */
+
+/**
+ * The health fraction to SHOW, or null when there is nothing worth showing.
+ *
+ * computeSoh returns `soh: NaN` alongside `band: 'unknown'` when there is no
+ * figure (B3.3; it used to return 1, the identity for a ratio, which a green
+ * "Good" pill and the alert pass's "clears above 85 %" both read as healthy -
+ * C2). Anything user-facing reads health through this, never off `.soh`.
+ */
+export function displaySoh(soh: SohResult | null | undefined): number | null {
+  if (!soh || soh.band === 'unknown' || !Number.isFinite(soh.soh)) return null;
+  return soh.soh;
+}
+
+/** SOH-9: a commissioning baseline needs this many rested starts of one capture segment. */
+export const BASELINE_MIN_RESTED = 5;
+
+/**
+ * The commissioning baseline: what this battery measured when it was new,
+ * expressed in the SAME units as everything it will later be compared against
+ * (R25 on the CDR curve, normalised per crank BEFORE the median).
+ *
+ * SOH-9: the earliest BASELINE_MIN_RESTED (5) measurement-grade RESTED starts,
+ * all of ONE known capture segment, each at CDR_CHECKED_MIN_C-CDR_CHECKED_MAX_C
+ * (21-60 °C). Restarts, unclassified cranks, an unknown or mixed segment, or a
+ * crank outside 21-60 °C give no baseline: the baseline is written once and
+ * anchors every later reading, so it is never taken from a crank the headline
+ * itself would not trust. The caller keeps the 60-day NEW_ENOUGH_S rule (an
+ * aged battery is never "new").
+ *
+ * Returns null when there are too few usable cranks to anchor anything. Falling
+ * back to the rated CCA is honest; an invented baseline is not.
+ */
+export function baselineFromCranks(
+  cranks: GradedCrank[], chemistry: Chemistry = Chemistry.Flooded, min = BASELINE_MIN_RESTED, take = BASELINE_MIN_RESTED,
+  restedOcv: RestedAnchor[] = [],
+): number | null {
+  const need = Math.max(min, BASELINE_MIN_RESTED);
+  const earliest = cranks
+    // ⚠️ NOT A BARE POINT-FREE FILTER. Array.filter passes (element,
+    // index, array), so the index was read as the chemistry: cranks 1-3 were
+    // gated on AGM, EFB and Gel and crank 4+ on Flooded, whatever the battery.
+    .filter((c) => isMeasurementGrade(c, chemistry, restedAnchorBefore(restedOcv, c.epochS)))
+    .filter((c) => c.restClass === 'rested' && c.tempC != null
+      && c.tempC >= CDR_CHECKED_MIN_C && c.tempC <= CDR_CHECKED_MAX_C)
+    // ⚠️ THE SEQ TIE-BREAK IS LOAD-BEARING, NOT TIDINESS: identical epochs from
+    // one download sorted stably newest-first would otherwise anchor on the
+    // NEWEST cranks; seq is monotonic for the life of the device.
+    .sort((a, b) => ((a.epochS ?? 0) - (b.epochS ?? 0)) || (a.seq - b.seq))
+    // ⚠️ AND THE FALLBACK MUST USE THE SAME GATE AS THE MEASUREMENT: only
+    // internalResistance(), never the device's r_int for a crank it rejected.
+    .map((c) => ({ r: internalResistance(c), tempC: c.tempC!, seg: crankSegmentKey(c) }))
+    .filter((x) => x.r != null && x.r > 0)
+    .slice(0, Math.max(take, need));
+  if (earliest.length < need) return null;
+  const segs = new Set(earliest.map((x) => x.seg));
+  if (segs.size !== 1 || segs.has('*') || segs.has('null')) return null;
+  const norm = earliest.map((x) => resistanceAt25C_Cdr(x.r!, x.tempC)).sort((a, b) => a - b);
+  return norm[Math.floor(norm.length / 2)];
+}
+
+/**
+ * SOH-9 "Change since monitoring began": the median R25 of the newest 10
+ * rested starts over that of the first 10, in the newest capture segment,
+ * with the interval their two rank intervals give. Relative, not health: it
+ * cancels the derate but carries the season. Null under 3 starts in either
+ * set, or when the two sets overlap.
+ */
+export interface ChangeSinceStart { ratio: number; lo: number; hi: number; nFirst: number; nNewest: number; firstAsOfS: number | null; newestAsOfS: number | null }
+export function changeSinceMonitoringBegan(
+  cranks: readonly GradedCrank[], chemistry: Chemistry, restedOcv: readonly RestedAnchor[] = [],
+): ChangeSinceStart | null {
+  if (!isChemistry(chemistry)) return null;
+  const graded = cranks
+    .filter((c) => c.restClass === 'rested' && isMeasurementGrade(c, chemistry, restedAnchorBefore(restedOcv, c.epochS)))
+    .slice().sort((a, b) => ((b.epochS ?? 0) - (a.epochS ?? 0)) || (b.seq - a.seq));
+  if (!graded.length) return null;
+  const seg = crankSegmentKey(graded[0]);
+  if (seg === 'null') return null;
+  const inSeg = graded.filter((c) => crankSegmentKey(c) === seg);
+  const newest = sohSubset(inSeg, null, 'rested');
+  const first = sohSubset([...inSeg].reverse(), null, 'rested');
+  if (newest.n < MIN_CRANKS_FOR_A_BAND || first.n < MIN_CRANKS_FOR_A_BAND) return null;
+  if (newest.seqs.some((s) => first.seqs.includes(s))) return null;
+  if (newest.r25 == null || first.r25 == null || newest.r25Lo == null || newest.r25Hi == null || first.r25Lo == null || first.r25Hi == null) return null;
+  return {
+    ratio: newest.r25 / first.r25, lo: newest.r25Lo / first.r25Hi, hi: newest.r25Hi / first.r25Lo,
+    nFirst: first.n, nNewest: newest.n, firstAsOfS: first.asOfEpochS, newestAsOfS: newest.asOfEpochS,
+  };
+}
+
+export interface SohInput {
+  /** Crank events, newest first: fleetHealth hands over headlineWindow(...) of the battery's cranks, marked. */
+  cranks: GradedCrank[];
+  /** The battery's rating as recorded. null (or not a positive number) with no baseline: no grade (D16). */
+  ratedCca: number | null;
+  chemistry: Chemistry;
+  /** Resistance measured at commissioning, if the battery was new then. */
+  baselineResistance?: number | null;
+  installedAt?: number | null; // epoch seconds
+  now?: number;                // epoch seconds
+  /** R3: rested-voltage anchors (ocv_readings and the pre-crank log readings), for the SOC gate. */
+  restedOcv?: RestedAnchor[];
+  /**
+   * D51's `legacy` (today's rule) reads the newest HEADLINE_CRANK_WINDOW
+   * records REGARDLESS OF AGE, as batch-1 code did (B3.3 review round 3):
+   * over the 45-day window, a battery whose cranks reach the phone more than
+   * 45 days late would raise nothing where today's code raises an alert.
+   * Newest first, marked as `cranks` is. Absent: `cranks`.
+   */
+  legacyCranks?: GradedCrank[];
+  /** For the qualifier (sohTerms): where the rating came from, its group range, the Ah and the device. */
+  ratedCcaSource?: SohTermArgs['ratedCcaSource'];
+  groupRange?: { ccaMin: number; ccaMax: number } | null;
+  ratedAh?: number | null;
+  deviceId?: string | null;
+  /** SOH-9: a rating not stated as SAE CCA gets a caption only; no conversion is made. */
+  ratingStandard?: 'SAE' | 'EN' | 'DIN' | 'JIS' | null;
+  /**
+   * B4.4, PROVISIONAL (D16 against D51, OPEN_WORK.md E4, for Chris): the rating
+   * `legacy` - the ALERT input only - is graded against when the battery has
+   * no rating and no baseline, as batch-1 code graded every unrated battery
+   * (`rated_cca ?? 600`). The headline, the bands and every displayed figure
+   * still have no reference (D16); `legacy.ratingAssumed` says it was used.
+   */
+  legacyAssumedRatedCca?: number | null;
+}
+
+/** The rating batch-1 code assumed for an unrated battery; fleetHealth passes it as legacyAssumedRatedCca (B4.4). */
+export const LEGACY_ASSUMED_RATED_CCA = 600;
+
+export interface SohResult {
+  /**
+   * 0..1 overall health, R_ref / R25 with R25 on the CDR temperature curve.
+   * ⚠️ NaN WHEN band IS 'unknown' (C2): no figure, so nothing reads it as
+   * healthy (an alert's "clears above 85 %" included). Read it through
+   * displaySoh.
+   */
+  soh: number;
+  /**
+   * The same median with R25 on the Arrhenius curve instead, 0..1, or null.
+   * Not a second verdict: Arrhenius is REJECTED by this battery's data (D14);
+   * it is carried so the comparison row can show how far it lands.
+   */
+  sohByArrhenius: number | null;
+  confidence: number;
+  /** Median resistance of the headline set, NORMALISED to 25 °C, in ohms (also when n < 3). */
+  resistance: number | null;
+  /** What that resistance implies in CCA terms. */
+  estimatedCca: number | null;
+  /** Which reference the ratio was taken against. */
+  basis: 'baseline' | 'rated' | 'insufficient-data';
+  /** On the precision interval (bandFromInterval). 'threshold' straddles the replace line (D12). */
+  band: SohBand;
+  /**
+   * Which starts the headline is over:
+   *  'rested'       the newest 10 rested starts of the newest segment (SOH-7, D13);
+   *  'all-grade'    no rested figure, and the segment's measurement-grade
+   *                 starts put the battery at or under the replace line
+   *                 (threshold / replace): shown ALL_GRADE_CAPTION, "from
+   *                 measurement-grade starts, including starts not known to
+   *                 follow 8 h of rest", so the soh_replace today's code
+   *                 raises is not lost (C2). The set is every measurement-grade
+   *                 start of the segment, so it can hold 1-2 rested starts
+   *                 beside the restarts and the starts whose rest was not
+   *                 determined (733a #24-26: #21 and #23 are rested). 'watch'
+   *                 and 'good' are never taken from it;
+   *  'unclassified' DEPRECATED: a caller that classified no crank's rest gets
+   *                 every measurement-grade start, as before B3.3 (C4);
+   *  null           no figure.
+   */
+  headlineSet: 'rested' | 'all-grade' | 'unclassified' | null;
+  /** The headline's caption, when it needs one (ALL_GRADE_CAPTION on 'all-grade'). */
+  caption: string | null;
+  /** SOH-8: the precision (rank) interval on health, capped at 1; null without a band. */
+  precisionLo: number | null;
+  precisionHi: number | null;
+  coverage: number | null;
+  /** Epoch of the newest crank in the headline median. */
+  asOfEpochS: number | null;
+  /** The capture segment the headline is from (crankSegmentKey). */
+  segment: string | null;
+  /** SOH-8 / D12: the full Qualified figure (precision + derate + temperature curve + catalogue rating). */
+  q: Qualified | null;
+  /** SOH-7: the three labelled sets, each with its interval (all in the headline's segment). */
+  subsets: { rested: SohSubset; all: SohSubset; restarts: SohSubset };
+  /**
+   * D51 for B4.4: today's raise input, the pre-B3.3 rule - the newest 10
+   * measurement-grade starts of the window, any rest, any segment, POINT band
+   * - so the alert pass can keep today's raise rule as an OR.
+   */
+  legacy: { soh: number | null; band: 'good' | 'watch' | 'replace' | 'unknown'; confidence: number; n: number; ratingAssumed?: boolean };
+  /**
+   * Signals behind the number. `impact` is the share of the score attributable
+   * to that signal; rows with impact 0 are context, not deductions.
+   */
+  /**
+   * `state` (B5.4, D5): what a factor with no impact on the score is. 'warn' when its own text reports a
+   * failure or an unchecked assumption (the cranking voltage below the floor, a reference not checked for the
+   * chemistry, a non-SAE rating), 'context' when it is information only; absent = nothing wrong ("ok"). A
+   * screen never renders "ok" beside a factor whose text says something failed: impact 0 means "not counted
+   * twice in the score", not "fine".
+   */
+  factors: { label: string; value: string; impact: number; state?: 'warn' | 'context' }[];
+  /**
+   * How many cranks were considered, and how many survived isMeasurementGrade.
+   *
+   * ⚠️ THE DIFFERENCE IS A SENTENCE THE USER NEEDS: "no crank data" and "every
+   * start was refused" want opposite advice.
+   */
+  cranksSeen: number;
+  cranksUsable: number;
+  /**
+   * DEPRECATED, ALWAYS null (C4). The per-crank OLS projection is gone: it fit
+   * across capture breaks on a 30-record window and was not robust. The
+   * wear trend (wearTrend.ts) replaces it; B4.1 removes this field.
+   */
+  monthsRemaining: number | null;
+}
+
+/** The reference R_ref: the baseline, else the rating's rule-of-thumb resistance, else null (D16). */
+function referenceFor(input: Pick<SohInput, 'baselineResistance' | 'ratedCca' | 'chemistry'>): { ref: number; basis: 'baseline' | 'rated' } | null {
+  if (input.baselineResistance != null && Number.isFinite(input.baselineResistance) && input.baselineResistance > 0) {
+    return { ref: input.baselineResistance, basis: 'baseline' };
+  }
+  if (input.ratedCca != null && Number.isFinite(input.ratedCca) && input.ratedCca > 0) {
+    return { ref: expectedNewResistance(input.ratedCca, input.chemistry), basis: 'rated' };
+  }
+  return null;
+}
+
+/** Today's confidence heuristic (kept: the alert pass gates on it at 0.4, D51). */
+function confidenceOf(r25s: readonly number[], med: number, basis: 'baseline' | 'rated'): number {
+  const sorted = [...r25s].sort((a, b) => a - b);
+  const spread = sorted.length > 2 ? (sorted[sorted.length - 1] - sorted[0]) / med : 1;
+  let confidence = Math.min(1, sorted.length / 8) * (1 - Math.min(0.6, spread));
+  if (basis === 'rated') confidence *= 0.7; // no baseline => softer claim
+  return Math.max(0.05, confidence);
+}
+
+const CHEM_NAME: Record<number, string> = { 0: 'Flooded', 1: 'AGM', 2: 'EFB', 3: 'Gel' };
+
+export function computeSoh(input: SohInput): SohResult {
+  const { cranks, chemistry, installedAt } = input;
+  const now = input.now ?? Math.floor(Date.now() / 1000);
+  const factors: SohResult['factors'] = [];
+  const emptySubset = (set: SohSubset['set']): SohSubset => sohSubset([], null, set);
+  const unknown = (usable: number, why: SohResult['factors'], extra: Partial<SohResult> = {}): SohResult => ({
+    soh: NaN, sohByArrhenius: null, confidence: 0, resistance: null, estimatedCca: null,
+    basis: 'insufficient-data', band: 'unknown', headlineSet: null, caption: null,
+    precisionLo: null, precisionHi: null, coverage: null, asOfEpochS: null, segment: null, q: null,
+    subsets: { rested: emptySubset('rested'), all: emptySubset('all'), restarts: emptySubset('restarts') },
+    legacy: { soh: null, band: 'unknown', confidence: 0, n: 0 },
+    factors: why, cranksSeen: cranks.length, cranksUsable: usable, monthsRemaining: null, ...extra,
+  });
+
+  // ⚠️ AN UNKNOWN CHEMISTRY IS A REFUSAL, NOT A CRASH AND NOT FLOODED. A
+  // battery row carrying chemistry 5 used to reach OCV_TABLE[5] inside the
+  // fleet render and throw; defaulting it to Flooded would grade an unknown
+  // battery on a curve nobody chose. The output says which input is missing.
+  if (!isChemistry(chemistry)) {
+    return unknown(0, [{
+      label: 'Battery chemistry',
+      value: `Chemistry unknown (${String(chemistry)}) — no resting-voltage curve applies, so no crank can be admitted. Edit the battery to set it.`,
+      impact: 0,
+    }]);
+  }
+
+  // Filter BEFORE slicing, so a morning of no-start attempts falls back to the
+  // last trustworthy cranks rather than being scored on the bad ones.
+  // ⚠️ THE CHEMISTRY IS PASSED EXPLICITLY (never a point-free filter).
+  const anchors = input.restedOcv ?? [];
+  const usable = cranks.filter((c) => isMeasurementGrade(c, chemistry, restedAnchorBefore(anchors, c.epochS)));
+  const refInfo = referenceFor(input);
+  const ref = refInfo?.ref ?? null;
+
+  // D51 for B4.4: today's rule - the newest HEADLINE_CRANK_WINDOW records of
+  // any age (legacyCranks; else the same window), no segment, no rest filter,
+  // point band. The gate is today's gate, so no refused crank enters it.
+  const legacyUsable = input.legacyCranks
+    ? input.legacyCranks.slice(0, HEADLINE_CRANK_WINDOW).filter((c) => isMeasurementGrade(c, chemistry, restedAnchorBefore(anchors, c.epochS)))
+    : usable;
+  // B4.4 (D51 over D16 for ALERTS only, provisional): with no rating and no
+  // baseline, `legacy` is graded at the rating batch-1 code assumed, and says so.
+  const assumed = input.legacyAssumedRatedCca;
+  const legacyRefInfo = refInfo ?? (assumed != null && Number.isFinite(assumed) && assumed > 0
+    ? { ref: expectedNewResistance(assumed, chemistry), basis: 'rated' as const } : null);
+  const legacySet = sohSubset(legacyUsable, legacyRefInfo?.ref ?? null, 'unclassified');
+  const legacy: SohResult['legacy'] = legacySet.soh != null && legacySet.r25 != null && legacyRefInfo
+    ? {
+      soh: legacySet.soh,
+      band: legacySet.n < MIN_CRANKS_FOR_A_BAND ? 'unknown' : sohBand(legacySet.soh),
+      confidence: confidenceOf(legacyUsable.map(r25Of).filter((x): x is number => x != null).slice(0, HEADLINE_MEDIAN_N), legacySet.r25, legacyRefInfo.basis),
+      n: legacySet.n,
+      ...(refInfo ? {} : { ratingAssumed: true }),
+    }
+    : { soh: null, band: 'unknown', confidence: 0, n: legacySet.n };
+
+  // C17: one capture segment - the newest measurement-grade crank's. An
+  // ambiguity-window crank pools only with others of its kind.
+  const segment = usable.length ? crankSegmentKey(usable[0]) : null;
+  const inSeg = usable.filter((c) => crankSegmentKey(c) === segment);
+  const classified = cranks.some((c) => c.restClass !== undefined);
+  const subsets = {
+    rested: sohSubset(inSeg.filter((c) => c.restClass === 'rested'), ref, 'rested'),
+    all: sohSubset(inSeg, ref, 'all'),
+    restarts: sohSubset(inSeg.filter((c) => c.restClass === 'restart'), ref, 'restarts'),
+  };
+  // Each labelled set carries the headline's own terms (B3.3 review): the
+  // methods rows show these, so a row cannot claim a better tier than q.
+  const withQ = (sub: SohSubset): SohSubset => {
+    if (!refInfo || sub.soh == null || sub.precisionLo == null || sub.precisionHi == null || sub.n < MIN_CRANKS_FOR_A_BAND) return { ...sub, q: null };
+    const members = sub.seqs.map((sq) => inSeg.find((c) => c.seq === sq));
+    const t = sohTerms({
+      precisionLo: sub.precisionLo, precisionHi: sub.precisionHi, value: sub.soh, basis: refInfo.basis,
+      ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+      crankTemps: members.map((c) => c?.tempC ?? null), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+    });
+    const terms = members.some((c) => c != null && c.restClass !== undefined && c.restClass !== 'rested')
+      ? [...t.terms, restartBiasTerm(sub.soh)] : t.terms;
+    return { ...sub, q: qualify('health_pct', sub.soh * 100, terms, t.caps) };
+  };
+  subsets.rested = withQ(subsets.rested);
+  subsets.all = withQ(subsets.all);
+  subsets.restarts = withQ(subsets.restarts);
+  const primary = classified ? subsets.rested : sohSubset(inSeg, ref, 'unclassified');
+
+  if (!usable.length) {
+    return unknown(0, [{
+      label: 'Cranking data',
+      value: cranks.length
+        ? 'No usable cranks — recent starts were no-starts or taken without rest'
+        : 'No crank events recorded yet',
+      impact: 0,
+    }], { legacy });
+  }
+  // D16: no rating and no baseline - no reference, no grade. Never 600 CCA.
+  if (!refInfo) {
+    return unknown(usable.length, [{
+      label: 'Battery rating',
+      value: "Set the battery's CCA rating to grade health",
+      impact: 0,
+    }], { subsets, legacy, segment, resistance: primary.r25, estimatedCca: primary.r25 != null ? ccaFromResistance(primary.r25, 25, chemistry) : null });
+  }
+
+  // ⚠️ NO BAND FROM AN AMBIGUITY WINDOW (B3.3 review). Segment 'null' is the
+  // cranks whose capture revision is unknown because the firmware changed
+  // around them; they pool only with each other, but that pool can itself
+  // straddle a capture step (733a #14-18 sit across 0.28/0.29, rev 1 -> 2,
+  // +2.9 to +5 % in R). wearTrend ('segment-unknown') and baselineFromCranks
+  // refuse it; the headline does too. provisionalSoh shows a figure instead,
+  // and today's rule (`legacy`, D51) still raises the alerts.
+  if (segment === 'null') {
+    factors.push({
+      label: 'Firmware change',
+      value: 'the newest starts were recorded around a firmware update, so their capture revision is not known - no band until starts on one known revision',
+      impact: 0,
+    });
+    return unknown(usable.length, factors, {
+      subsets, legacy, segment, resistance: primary.r25,
+      estimatedCca: primary.r25 != null ? ccaFromResistance(primary.r25, 25, chemistry) : null,
+    });
+  }
+
+  let headline: SohSubset | null = null;
+  let headlineSet: SohResult['headlineSet'] = null;
+  let caption: string | null = null;
+  if (primary.n >= MIN_CRANKS_FOR_A_BAND) {
+    headline = primary;
+    headlineSet = classified ? 'rested' : 'unclassified';
+  } else if (classified && subsets.all.n >= MIN_CRANKS_FOR_A_BAND
+      && (subsets.all.band === 'threshold' || subsets.all.band === 'replace')) {
+    // C2: the rested headline cannot band, but every measurement-grade start
+    // of the segment puts the battery at or under the replace line. Today's
+    // code raised soh_replace on them; that alert is not lost. A 'watch' or
+    // 'good' figure from restarts is never a band (D13): it stays in
+    // subsets.all and `legacy` for the comparison row and B4.4's OR (D51).
+    headline = subsets.all;
+    headlineSet = 'all-grade';
+    caption = ALL_GRADE_CAPTION;
+  }
+
+  const setNote = (s: SohSubset) => `${s.n} of ${HEADLINE_MEDIAN_N}`;
+  if (!headline) {
+    const restedN = primary.n;
+    factors.push({
+      label: 'Not enough starts yet',
+      value: classified
+        ? `${restedN} usable start${restedN === 1 ? '' : 's'} after 8 h or more of rest, of ${MIN_CRANKS_FOR_A_BAND} needed`
+        : `${restedN} usable of ${MIN_CRANKS_FOR_A_BAND} needed`,
+      impact: 0,
+    });
+    return unknown(usable.length, factors, {
+      subsets, legacy, segment, resistance: primary.r25,
+      estimatedCca: primary.r25 != null ? ccaFromResistance(primary.r25, 25, chemistry) : null,
+    });
+  }
+
+  const recent = cranks.filter((c) => headline!.seqs.includes(c.seq) && usable.includes(c));
+  const r25s = recent.map(r25Of).filter((x): x is number => x != null);
+  const resistance25 = headline.r25!;
+  const estimatedCca = ccaFromResistance(resistance25, 25, chemistry);
+  const basis = refInfo.basis;
+  const soh = headline.soh!;
+  factors.push({
+    label: 'Internal resistance',
+    value: `${(resistance25 * 1000).toFixed(1)} mΩ vs ${(ref! * 1000).toFixed(1)} mΩ ${basis === 'baseline' ? 'when new' : 'expected'}`,
+    impact: soh - 1,
+  });
+  factors.push({
+    label: 'Starts used',
+    value: headlineSet === 'rested' ? `Overnight starts (8 h or more): ${setNote(headline)}`
+      : headlineSet === 'all-grade' ? `No 3 starts after 8 h of rest; ${setNote(headline)} measurement-grade starts, ${NOT_RESTED_INCLUDED}`
+        : `${setNote(headline)} measurement-grade starts (rest not classified)`,
+    impact: 0,
+    state: 'context',
+  });
+  const arr = recent
+    .map((c) => { const r = internalResistance(c); return r != null && r > 0 ? resistanceAt25C(r, c.tempC!) : null; })
+    .filter((r): r is number => r != null).sort((a, b) => a - b);
+  const sohByArrhenius = arr.length ? sohFromResistance(arr[Math.floor(arr.length / 2)], ref!) : null;
+  const temps = recent.map((c) => c.tempC).filter((t): t is number => t != null);
+  factors.push({
+    label: 'Temperature input',
+    value: 'board temperature (follows engine-bay air within minutes; the battery lags by hours), not electrolyte'
+      + (temps.length ? `: ${Math.min(...temps).toFixed(0)}–${Math.max(...temps).toFixed(0)} °C across these cranks` : '')
+      + ', normalised with the CDR curve'
+      + (sohByArrhenius != null && Math.abs(sohByArrhenius - soh) >= 0.005
+        ? `; Arrhenius (rejected by this battery's data) would read ${Math.round(sohByArrhenius * 100)} %` : ''),
+    impact: 0,
+    state: 'context',
+  });
+  if (basis === 'rated' && DERATE_CHECKED[chemistry] == null) {
+    factors.push({ label: 'Reference', value: `reference not checked for ${CHEM_NAME[chemistry]}`, impact: 0, state: 'warn' });
+  }
+  if (basis === 'rated' && input.ratingStandard != null && input.ratingStandard !== 'SAE') {
+    factors.push({ label: 'Rating', value: `rated in ${input.ratingStandard}, compared as if SAE CCA (no conversion is made)`, impact: 0, state: 'warn' });
+  }
+
+  // Minimum crank voltage and calendar age are reported as CONTEXT, not as
+  // additional penalties on the score: the dip is determined by the
+  // resistance already counted (V_rest - I*R), and deducting for it punishes
+  // one physical cause twice.
+  const worstVMin = Math.min(...recent.map((c) => c.vMin));
+  factors.push({
+    label: 'Cranking voltage',
+    value: worstVMin < CRANK_FLOOR_V
+      ? `dips to ${worstVMin.toFixed(2)} V — below the ${CRANK_FLOOR_V} V floor`
+      : `holds ${worstVMin.toFixed(2)} V`,
+    impact: 0,
+    ...(worstVMin < CRANK_FLOOR_V ? { state: 'warn' as const } : {}),
+  });
+  if (installedAt) {
+    const ageMonths = (now - installedAt) / (30.44 * 86400);
+    factors.push({ label: 'Age', value: `${(ageMonths / 12).toFixed(1)} years in service`, impact: 0, state: 'context' });
+  }
+
+  const confidence = confidenceOf(r25s, resistance25, basis);
+  const terms = sohTerms({
+    precisionLo: headline.precisionLo!, precisionHi: headline.precisionHi!, value: soh, basis,
+    ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+    crankTemps: recent.map((c) => c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+  });
+  // A headline taken from restarts ('all-grade') reads high: the one-sided restart term (B3.3 review round 2).
+  const hTerms = classified && recent.some((c) => c.restClass !== 'rested') ? [...terms.terms, restartBiasTerm(soh)] : terms.terms;
+  const q = qualify('health_pct', soh * 100, hTerms, terms.caps);
+
+  return {
+    soh, sohByArrhenius, confidence, resistance: resistance25, estimatedCca, basis, band: headline.band,
+    headlineSet, caption, precisionLo: headline.precisionLo, precisionHi: headline.precisionHi, coverage: headline.coverage,
+    asOfEpochS: headline.asOfEpochS, segment, q, subsets, legacy, factors,
+    cranksSeen: cranks.length, cranksUsable: usable.length, monthsRemaining: null,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * What the Health figure SHOWS when there is no band (SOH-12)
+ * ------------------------------------------------------------------ */
+
+/** D53: the state-of-charge effect on a below-gate figure (provenance 'soc-r-effect', an ASSUMPTION). */
+export { SOC_R_EFFECT, RESTART_R_BIAS };
+
+/**
+ * The caption of the 'restarts' provisional source: every start whose rest class is not 'rested' - restarts after
+ * a drive AND starts whose rest was not determined ('unknown'). That source filters rested starts out, so "not
+ * known to follow 8 h of rest" is true of every start in it. B5.3: it read "from restarts after a drive", which
+ * was true of only the first kind (a conservative mislabel; no figure or band changes with the words).
+ */
+export const RESTARTS_CAPTION = 'from starts not known to follow 8 h of rest';
+
+/** What the C2 all-grade set holds besides its rested starts (the 'Starts used' factor and ALL_GRADE_CAPTION). */
+const NOT_RESTED_INCLUDED = 'including starts not known to follow 8 h of rest';
+
+/**
+ * The caption of the C2 all-grade headline (B5.3 review round 2). That set is EVERY measurement-grade start of
+ * the segment (subsets.all), taken only when fewer than 3 rested starts exist - so it can hold 1-2 rested starts
+ * as well as restarts and starts whose rest was not determined. RESTARTS_CAPTION ("from starts not known to
+ * follow 8 h of rest") claimed none of them was rested, false on 733a #24-26 (rested #21 and #23 are in the set).
+ * Under 3 rested starts out of 3 or more, at least one start in it is not known to be rested, so "including" is
+ * true whatever the mix. Words only: no figure, band or term changes.
+ */
+export const ALL_GRADE_CAPTION = `from measurement-grade starts, ${NOT_RESTED_INCLUDED}`;
+
+/**
+ * A health figure to SHOW when computeSoh gives no band (SOH-12).
+ *
+ * ⚠️ PROVISIONAL, AND ONLY A FIGURE. It never sets a band, so it moves no
+ * alert, no pill and no fleet order. Sources, in order, from the newest
+ * capture segment only:
+ *   1. 1-2 rested starts (or, for an unclassified caller, 1-2 usable starts):
+ *      "N of 3 starts after 8 h of rest needed". No rank interval exists under
+ *      3 starts (medianInterval returns null), so lo/hi are null;
+ *   2. measurement-grade starts not known to follow 8 h of rest (restarts
+ *      after a drive, and rest class 'unknown'): RESTARTS_CAPTION, with the
+ *      rank interval when there are 3 or more;
+ *   0. the newest usable starts sit in an ambiguity window (segment 'null'):
+ *      "recorded around a firmware update", no rank interval;
+ *   3. starts refused only below the 70 % gate or with an uncertain rest (a
+ *      rest-uncertain start is tested against the gate as well). D53
+ *      / C18: Rough, a one-sided term for the charge effect, and NO rank
+ *      interval (the narrow range would hide the largest error): "measured
+ *      at about N % charge - not a health measurement; charge and re-test".
+ * Never from a no-start, no-temperature, temp-frozen, too-cold,
+ * temp-implausible, rest-too-low, clipped or data-quality-refused crank.
+ */
+export interface ProvisionalSoh {
+  soh: number;
+  estimatedCca: number | null;
+  /** The caption: why this is not a full health figure. */
+  reason: string;
+  /** The rank interval (health, capped at 1), when it may be shown; null below the gate (D53). */
+  lo: number | null;
+  hi: number | null;
+  source: 'rested-few' | 'restarts' | 'soft' | 'segment-unknown';
+  /**
+   * The Qualified figure. Soft source: the reference terms of sohTerms
+   * (derate on the rated basis, temperature curve, catalogue rating) without
+   * a rank interval, plus the one-sided charge term when any below-gate crank
+   * is used and the one-sided restart term when any rest-uncertain one is;
+   * capped Rough or lower. Restarts source: the reference terms, the rank
+   * interval and the restart term (they read high). Segment-unknown source:
+   * the reference terms without a rank interval, the restart term when any
+   * member is classified and not rested, capped outside-validated-domain.
+   * Rested-few source (B5.3, closing the OPEN_WORK E4 item "a 'rested-few'
+   * provisional health has no Qualified"; it was null, and the comment said
+   * its rank interval was shown as lo/hi, which medianInterval never gives
+   * under 3 starts): the reference terms without a rank interval, the
+   * per-crank resistance scatter in its place (r-repeat and r25-condition, a
+   * single start's, not divided by the root of n), and the cap few-starts
+   * (Rough at best); single-observation as well on one start (sohTerms).
+   */
+  q: Qualified | null;
+  n: number;
+}
+
+export function provisionalSoh(input: SohInput, soh: SohResult | null | undefined): ProvisionalSoh | null {
+  if (soh && soh.band !== 'unknown') return null;          // the real figure is shown
+  const { cranks, chemistry } = input;
+  if (!isChemistry(chemistry)) return null;
+  const refInfo = referenceFor(input);
+  if (!refInfo) return null;                               // D16: no rating, no figure
+  const ref = refInfo.ref;
+  const anchors = input.restedOcv ?? [];
+  const graded = cranks.map((c) => ({ c, refusal: measurementRefusal(c, chemistry, restedAnchorBefore(anchors, c.epochS)) }));
+  const usable = graded.filter((g) => !g.refusal).map((g) => g.c);
+  const classified = cranks.some((c) => c.restClass !== undefined);
+  const fig = (s: SohSubset, reason: string, source: ProvisionalSoh['source'], showInterval: boolean): ProvisionalSoh | null => {
+    if (s.r25 == null || s.soh == null) return null;
+    return {
+      soh: s.soh, estimatedCca: ccaFromResistance(s.r25, 25, chemistry), reason, source, n: s.n,
+      lo: showInterval ? s.precisionLo : null, hi: showInterval ? s.precisionHi : null, q: null,
+    };
+  };
+  if (usable.length) {
+    const seg = crankSegmentKey(usable[0]);
+    const inSeg = usable.filter((c) => crankSegmentKey(c) === seg);
+    if (seg === 'null') {
+      // An ambiguity window: computeSoh gives no band (it may straddle a
+      // capture step), so a figure only, and no rank interval.
+      const restedOnly = inSeg.filter((c) => !classified || c.restClass === 'rested');
+      const members = restedOnly.length ? restedOnly : inSeg;
+      const s0 = sohSubset(members, ref, restedOnly.length ? (classified ? 'rested' : 'unclassified') : 'restarts');
+      const f0 = fig(s0, 'recorded around a firmware update - capture revision not known', 'segment-unknown', false);
+      if (!f0) return null;
+      // ⚠️ THE SAME QUALIFIED AS THE RESTARTS SOURCE (B3.3 review round 3):
+      // the reference terms (no rank interval here), the one-sided restart
+      // term when any member is classified and not rested (a figure from
+      // restarts reads high), and capped outside-validated-domain, since the
+      // set may straddle a capture step no term sizes. A zero-width range is
+      // withheld, never shown as exact.
+      const used = s0.seqs.map((q) => members.find((c) => c.seq === q)?.tempC ?? null);
+      const t0 = sohTerms({
+        precisionLo: f0.soh, precisionHi: f0.soh, value: f0.soh, basis: refInfo.basis,
+        ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+        crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+      });
+      const terms0: Term[] = t0.terms.filter((t) => t.id !== 'soh-precision');
+      const notRested = s0.seqs.some((q) => { const rc = members.find((c) => c.seq === q)?.restClass; return rc !== undefined && rc !== 'rested'; });
+      if (notRested) terms0.push(restartBiasTerm(f0.soh));
+      const caps0: Cap[] = [...new Set<Cap>([...t0.caps, 'outside-validated-domain'])];
+      let q0 = qualify('health_pct', f0.soh * 100, terms0, caps0);
+      if (q0.value != null && !(q0.hi! > q0.lo!)) q0 = qualify('health_pct', null, terms0, caps0);
+      return { ...f0, q: q0 };
+    }
+    const restedMembers = inSeg.filter((c) => !classified || c.restClass === 'rested');
+    const rested = sohSubset(restedMembers, ref, classified ? 'rested' : 'unclassified');
+    if (rested.n >= 1 && rested.n < MIN_CRANKS_FOR_A_BAND) {
+      const fr = fig(rested, classified
+        ? `${rested.n} of ${MIN_CRANKS_FOR_A_BAND} starts after 8 h of rest needed`
+        : `${rested.n} of ${MIN_CRANKS_FOR_A_BAND} starts needed`, 'rested-few', true);
+      if (!fr) return null;
+      // ⚠️ NO FIGURE WITHOUT ITS TIER (B5.3; B4.1's refusal). With 1-2 starts there is no rank interval, so the
+      // spread between starts stands in for it: one start's 1-sigma repeatability and condition scatter (health
+      // moves with R to first order), never divided by the root of n. Plus every reference term the headline
+      // carries, and the cap few-starts (Rough at best). A zero-width range is withheld, never shown as exact.
+      const usedR = rested.seqs.map((q) => restedMembers.find((c) => c.seq === q)?.tempC ?? null);
+      const tr = sohTerms({
+        precisionLo: fr.soh, precisionHi: fr.soh, value: fr.soh, basis: refInfo.basis,
+        ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+        crankTemps: usedR, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+      });
+      const spread: Term[] = crankRTerms(1).terms.map((x) => ({ ...x, lo: x.lo * fr.soh * 100, hi: x.hi * fr.soh * 100 }));
+      // B5.3 review round 2: the DEPRECATED unclassified path takes every usable start, restarts included, so its
+      // figure carries the one-sided restart term too (only ever widens; fleetHealth always classifies).
+      const termsR: Term[] = [...tr.terms.filter((x) => x.id !== 'soh-precision'), ...spread, ...(classified ? [] : [restartBiasTerm(fr.soh)])];
+      const capsR: Cap[] = [...new Set<Cap>([...tr.caps, 'few-starts'])];
+      let qr = qualify('health_pct', fr.soh * 100, termsR, capsR);
+      if (qr.value != null && !(qr.hi! > qr.lo!)) qr = qualify('health_pct', null, termsR, capsR);
+      return { ...fr, q: qr };
+    }
+    if (classified) {
+      const restartCranks = inSeg.filter((c) => c.restClass !== 'rested');
+      const restarts = sohSubset(restartCranks, ref, 'restarts');
+      const f = restarts.n >= 1 ? fig(restarts, RESTARTS_CAPTION, 'restarts', true) : null;
+      if (f) {
+        // ⚠️ A FIGURE FROM RESTARTS READS HIGH (B3.3 review round 2): its
+        // Qualified carries the reference terms, the rank interval when there
+        // is one, and the one-sided restart term on the low side.
+        const used = restarts.seqs.map((q) => restartCranks.find((c) => c.seq === q)?.tempC ?? null);
+        const t = sohTerms({
+          precisionLo: restarts.precisionLo ?? f.soh, precisionHi: restarts.precisionHi ?? f.soh, value: f.soh, basis: refInfo.basis,
+          ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+          crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+        });
+        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, restartBiasTerm(f.soh)], t.caps) };
+      }
+    }
+  }
+  // 3. Soft refusals only: refusalCore with the soft gates skipped must admit the crank.
+  const soft = graded
+    .filter((g) => g.refusal && SOFT_REFUSALS.includes(g.refusal.reason) && refusalCore(g.c, chemistry, null, true) == null
+      && !(g.c.flags & CFlag.NO_START) && r25Of(g.c) != null)
+    .slice(0, HEADLINE_MEDIAN_N);
+  if (!soft.length) return null;
+  const seg = crankSegmentKey(soft[0].c);
+  const sameSeg = soft.filter((g) => crankSegmentKey(g.c) === seg);
+  const s = sohSubset(sameSeg.map((g) => g.c), ref, 'all');
+  if (s.r25 == null || s.soh == null) return null;
+  // ⚠️ THE PROVISIONAL RANGE CARRIES EVERY REFERENCE TERM THE BANDED FIGURE
+  // CARRIES (B3.3 review). It is computed on the same reference - derate (on
+  // the rated basis), temperature curve, catalogue rating - so it takes the
+  // same sohTerms, minus the rank interval (D53: none below the gate), plus
+  // the one-sided charge term whenever ANY below-gate crank is in the median
+  // set, sized at the LOWEST charge among them (C18). A rest-uncertain set
+  // without a below-gate crank still carries the reference terms: never a
+  // zero-width range that would claim the battery is no worse than the reading.
+  //
+  // ⚠️ A REST-UNCERTAIN CRANK IS ALSO TESTED AGAINST THE GATE (B3.3 review
+  // round 3). refusalCore returns 'rest-uncertain' BEFORE it reaches the SoC
+  // gate, so a rest-uncertain start on a discharged battery used to count as
+  // unrested only: no charge term, no charge caption, and a narrow range
+  // biased low - a flat battery shown as worn (C18 / D53, the Falcon failure
+  // mode). A weak battery's second attempt after a quick failure is exactly
+  // where REST_UNCERTAIN is likely. Its charge is read with the same
+  // sohSocGate and anchor rule the gate uses; under the gate it joins the
+  // low-charge set (and keeps its restart term).
+  const chargeOf = (g: (typeof sameSeg)[number]): number | null => {
+    const r = g.refusal!;
+    if (r.reason === 'below-soc-gate') return r.socPct;
+    if (r.reason !== 'rest-uncertain') return null;
+    const gate = sohSocGate(g.c, chemistry, restedAnchorBefore(anchors, g.c.epochS));
+    return gate.soc == null || gate.soc < MIN_SOC_FOR_SOH ? Math.round((gate.soc ?? 0) * 100) : null;
+  };
+  const lowCharge = sameSeg.map(chargeOf).filter((x): x is number => x != null);
+  const unrested = sameSeg.filter((g) => g.refusal!.reason === 'rest-uncertain').length;
+  let reason: string;
+  let hiTerm = 0;
+  if (lowCharge.length) {
+    const pcts = lowCharge.slice().sort((a, b) => a - b);
+    const pct = pcts[Math.floor(pcts.length / 2)];
+    reason = `measured at about ${pct} % charge`
+      + (unrested > 0 ? ` (${unrested} of ${sameSeg.length} starts without a full rest)` : '')
+      + ' - not a health measurement; charge and re-test';
+    hiTerm = s.soh * SOC_R_EFFECT.gainMax * Math.max(0, SOC_R_EFFECT.kneeSoc - pcts[0] / 100) * 100;
+  } else {
+    reason = 'the battery had not rested before these starts - not a health measurement';
+  }
+  const ref0 = sohTerms({
+    precisionLo: s.soh, precisionHi: s.soh, value: s.soh, basis: refInfo.basis,
+    ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
+    crankTemps: sameSeg.map((g) => g.c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+  });
+  const terms: Term[] = ref0.terms.filter((t) => t.id !== 'soh-precision');
+  if (hiTerm > 0) terms.push({ id: 'soc-r-effect', label: 'Charge below the 70 % gate (reads low)', kind: 'bound', lo: 0, hi: hiTerm, resolved: false });
+  // Rest-uncertain starts are restarts in effect (the firmware says R_int is soft): they read high (review round 2).
+  if (unrested > 0) terms.push(restartBiasTerm(s.soh));
+  const caps: Cap[] = [...new Set<Cap>([...ref0.caps, 'outside-validated-domain'])];
+  let q = qualify('health_pct', s.soh * 100, terms, caps);
+  // Belt and braces: a figure whose range has no width is withheld, never shown as exact.
+  if (q.value != null && !(q.hi! > q.lo!)) q = qualify('health_pct', null, terms, caps);
+  return { soh: s.soh, estimatedCca: ccaFromResistance(s.r25, 25, chemistry), reason, source: 'soft', lo: null, hi: null, q, n: s.n };
+}
+
+/* ------------------------------------------------------------------ *
+ * The resistance chart (SOH-14)
+ * ------------------------------------------------------------------ */
+
+export interface ResistanceTrendPoint {
+  t: number;
+  /** CDR R25, milliohms. */
+  v: number;
+  /** Half-width of the cold-curve uncertainty, milliohms (0 at 21 °C or warmer). */
+  u: number;
+  /** The app-R capture segment (crankSegmentKey). */
+  segment: string;
+  restClass: RestClass | null;
+  seq: number;
+}
+
+/**
+ * The resistance-over-time series a chart may draw: one point per
+ * MEASUREMENT-GRADE crank (SOH-14), CDR R25 in milliohms with its cold-curve
+ * width, its capture segment and its rest class, oldest first.
+ *
+ * ⚠️ A POINT IS DROPPED, NEVER DRAWN AS 0, AND NEVER DRAWN FROM A REFUSED
+ * CRANK. It needs a real time, the board's own measured r_int (a crank the
+ * board could not measure is not one to put on a health trend), the app's
+ * internalResistance, and isMeasurementGrade with the battery's chemistry and
+ * rested anchors - so no frozen, no-temperature, rail, ground-test,
+ * rest-uncertain or below-gate crank is ever plotted. Without opts the
+ * documented Flooded default and no anchors apply (strict).
+ */
+export function resistanceTrendPoints(
+  cranks: GradedCrank[],
+  opts: { chemistry?: Chemistry; anchors?: readonly RestedAnchor[] } = {},
+): ResistanceTrendPoint[] {
+  const out: ResistanceTrendPoint[] = [];
+  for (const c of cranks) {
+    if (c.epochS == null || !Number.isFinite(c.epochS) || c.epochS <= 0) continue;
+    if (measuredRInt(c.rInt) == null) continue;
+    if (c.flags & (CFlag.NO_START | CFlag.CURRENT_CLIPPED)) continue;
+    if (!isMeasurementGrade(c, opts.chemistry, restedAnchorBefore(opts.anchors ?? [], c.epochS))) continue;
+    const r25 = r25Of(c);
+    if (r25 == null || !Number.isFinite(r25) || r25 <= 0) continue;
+    const u = cdrCurveUncertainty(c.tempC!);
+    out.push({
+      t: c.epochS, v: r25 * 1000, u: Number.isFinite(u) ? r25 * 1000 * u : Infinity,
+      segment: crankSegmentKey(c), restClass: c.restClass ?? null, seq: c.seq,
+    });
+  }
+  return out.sort((a, b) => a.t - b.t);
+}
+
+/* ------------------------------------------------------------------ *
+ * End of life (deprecated constants, C4)
+ * ------------------------------------------------------------------ */
+
+/**
+ * DEPRECATED (C4, superseded in the guard ratchet by wearTrend's
+ * WEAR_MIN_DAYS = 20 day means and WEAR_MIN_SPAN_DAYS = 90). Kept so the
+ * vehicle screen's legacy gate keeps compiling until B4.1 removes it.
+ * ARCHITECTURE D.6: a life projection needed at least ten qualifying cranks
+ * spread over at least ninety days.
+ */
+export const MONTHS_REMAINING_MIN_CRANKS = 10;
+export const MONTHS_REMAINING_MIN_SPAN_DAYS = 90;

@@ -10,8 +10,11 @@ import * as Sharing from 'expo-sharing';
 import * as DB from '../db';
 import { markFrozenTemps } from './tempHealth';
 import type { CrankEvent, WaveformPoint } from '../device/contract';
-import { internalResistance } from '../domain/estimation';
+import { internalResistance, notAStart } from '../domain/estimation';
 import { buildExport, type ExportInput } from '../domain/exportBuilder';
+import { coveringAnnotations, dqFlagsFor, excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { CFlag } from '../device/contract';
+import { loadPersistedSocState } from '../state/socPersist';
 import { has, type ExportSelection } from '../domain/exportSelection';
 import { buildZip, toBase64 } from './zip';
 
@@ -34,6 +37,38 @@ const NO_UPPER_BOUND = 2 ** 40;
 const CRANK_PAGE = 5000;
 /** Resting-voltage rows per device. A hit is reported in the README. */
 const OCV_LIMIT = 5000;
+/** Estimator reads per page, and the most pages read (200,000 reads, years at ~30 a day); a hit is reported. */
+const ESTIMATOR_PAGE = 5000;
+const ESTIMATOR_MAX_PAGES = 40;
+
+/**
+ * Every estimator read of a device, oldest first, PAGED (B4.5 review round 2). listEstimatorState is
+ * ORDER BY read_at ASC LIMIT n, so one call kept the OLDEST 5000 reads and said nothing: past ~5 months
+ * on 733a the crank grading's firmware timeline (TEM-8 capture_rev) would have missed the later OTAs and
+ * estimator/*.csv its newest reads. Pages on read_at (>=, so rows sharing the boundary second are read
+ * again and dropped by identity of position); stops at ESTIMATOR_MAX_PAGES and reports it.
+ * No tie order can duplicate or drop a read across pages: estimator_state's primary key is
+ * (device_id, read_at) (src/db/schema.ts), so at most one read of a device shares a second and the
+ * skip count at the boundary is 0 or 1 (B4.5 review round 3).
+ */
+async function listAllEstimatorState(deviceId: string): Promise<{ rows: any[]; truncated: boolean }> {
+  const rows: any[] = [];
+  let since = 0;
+  let skipAtSince = 0;
+  for (let p = 0; p < ESTIMATOR_MAX_PAGES; p++) {
+    const page: any[] = await DB.listEstimatorState(deviceId, since, ESTIMATOR_PAGE);
+    // The first skipAtSince rows at read_at === since were already taken by the previous page.
+    const fresh = page.slice(Math.min(skipAtSince, page.filter((r) => r.read_at === since).length));
+    rows.push(...fresh);
+    if (page.length < ESTIMATOR_PAGE) return { rows, truncated: false };
+    const last = page[page.length - 1].read_at;
+    // A whole page at one second cannot be paged past by read_at: stop and say so.
+    if (last === since) return { rows, truncated: true };
+    skipAtSince = page.filter((r) => r.read_at === last).length;
+    since = last;
+  }
+  return { rows, truncated: true };
+}
 
 export async function exportCsv(): Promise<string | null> {
   // ⚠️ DEVICE-FIRST, NOT VEHICLE-FIRST. This walked vehicles and did
@@ -76,6 +111,13 @@ export async function exportCsv(): Promise<string | null> {
   lines.push('section,vehicle,device,timestamp,field1,field2,field3,field4,field5,field6,simulated');
   lines.push('# battery  field1..6 = brand,ratedCca,ratedAh,groupSize,chemistry,baselineOhms');
   lines.push('# crank    field1..6 = vRest,vMin,iPeak,durationMs,rIntMilliOhm,tempC');
+  // B4.5 review round 2: the legacy file carries the archive's refusals in the only way its fixed six
+  // fields allow - a blank cell, and a note row naming why.
+  lines.push('#          rIntMilliOhm is blank where the resistance is not a measurement (not a start, a clipped');
+  lines.push('#          current, or a data-quality window excluding crank resistance such as the 2026-10-18 ground');
+  lines.push('#          test); tempC is blank where the temperature is not a measurement (a frozen sensor, a');
+  lines.push('#          temperature annotation). A note row after the crank names the data-quality windows covering');
+  lines.push('#          it. The archive (Settings > Export) carries the reasons and the qualifiers in columns.');
   lines.push('# waveform field1..6 = seq,tMs,volts,amps,tempC,-');
   lines.push('# ocv      field1..6 = volts,tempC,socPct,restedSeconds,-,-');
   lines.push('# rollup   field1..6 = vMin,vMax,vAvg,aAvg,tempAvg,socAvgPct');
@@ -103,20 +145,47 @@ export async function exportCsv(): Promise<string | null> {
     // baseline any SOH trend is measured against - vanished from a file
     // labelled "everything" (W2-078). The full archive on the Export screen
     // pages through every crank.
-    const cranks = await DB.listCranks(device.device_id, CRANK_PAGE);
+    const listed = await DB.listCranks(device.device_id, CRANK_PAGE);
+    // ⚠️ NOT CAUGHT, as in the archive: a file whose flags were silently left off would look clean.
+    const anns = await DB.listAnnotations(device.device_id);
+    // A stuck temperature is not printed as a temperature here either (tempHealth.ts).
+    const cranks = await markFrozenTemps(device.device_id, listed);
     if (cranks.length >= CRANK_PAGE) {
       lines.push(['note', esc(vname), esc(device.device_id), '',
                   `cranks truncated at ${CRANK_PAGE}`].join(','));
     }
     for (const c of cranks) {
-      const r = internalResistance(c);
+      // ⚠️ B4.5 review round 2: #85-94 on 733a are real starts inside the 10-18 ground test at the frozen
+      // 19.6 °C; this row printed their ~5.5 mΩ and 19.6 °C bare. internalResistance already refuses a
+      // record that is not a start (#79-84); rIntExclusions adds the windows that exclude crank_r.
+      const excl = rIntExclusions(c, anns, device.device_id);
+      const r = excl.length ? null : internalResistance(c);
+      // B4.5 review round 3: a crank under any live annotation excluding the temperature purpose
+      // (INTERLEAVED, BOOT_BURST, BENCH, TEMP_INVALID... - 733a #4 and #79-84) is not printed as a
+      // temperature either, as the archive's crank file and chart already do.
+      const tempExcluded = c.epochS != null && Number.isFinite(c.epochS)
+        && excludedAt(anns, device.device_id, c.epochS, 'temperature');
+      const tempC = c.tempFrozen || tempExcluded ? '' : c.tempC?.toFixed(1) ?? '';
       lines.push([
         'crank', esc(vname), esc(device.device_id),
         c.epochS ? new Date(c.epochS * 1000).toISOString() : '',
         c.vRest.toFixed(3), c.vMin.toFixed(3), c.iPeak.toFixed(1),
-        String(c.durationMs), r ? (r * 1000).toFixed(3) : '', c.tempC?.toFixed(1) ?? '',
+        String(c.durationMs), r ? (r * 1000).toFixed(3) : '', tempC,
         sim,
       ].join(','));
+      const kinds = c.epochS != null && Number.isFinite(c.epochS)
+        ? [...new Set(anns.filter((a) => a.retracted_at == null && a.from_s <= c.epochS! && (a.to_s == null || a.to_s >= c.epochS!)).map((a) => a.kind))].sort()
+        : [];
+      if (excl.length || c.tempFrozen || tempExcluded || kinds.length) {
+        const why = [
+          ...(excl.length ? [`resistance not a measurement (${excl.join('; ')})`] : []),
+          ...(c.tempFrozen || tempExcluded ? ['temperature not a measurement'] : []),
+          ...(kinds.length ? [`data-quality windows: ${kinds.join('; ')}`] : []),
+        ];
+        lines.push(['note', esc(vname), esc(device.device_id),
+                    c.epochS ? new Date(c.epochS * 1000).toISOString() : '',
+                    esc(`crank ${c.seq}: ${why.join(' - ')}`)].join(','));
+      }
 
       // ⚠️ THE WAVEFORM IS THE ONLY THING HERE THAT CANNOT BE RE-DERIVED. The
       // summary row above is six numbers about a 2-second event sampled at
@@ -136,7 +205,7 @@ export async function exportCsv(): Promise<string | null> {
             // Three decimals: points are 0.256 ms apart at full rate, and
             // whole ms put four of them on one timestamp (W2-069).
             String(c.seq), pt.tMs.toFixed(3), pt.volts.toFixed(3),
-            pt.amps.toFixed(1), c.tempC?.toFixed(1) ?? '', '', sim,
+            pt.amps.toFixed(1), tempC, '', sim,
           ].join(','));
         }
       }
@@ -284,10 +353,39 @@ export function buildCrankSvg(e: CrankEvent, pts: WaveformPoint[], title: string
 </svg>`;
 }
 
-/** The CSV text for one crank. Split out so it can be tested without a filesystem. */
-export function buildCrankCsv(e: CrankEvent, pts: WaveformPoint[], vehicleName: string): string {
+/**
+ * Why the board's own r_int on this record is not a measurement (B4.5, the B2.2 hand-off): the record is
+ * not a start (current INTO the battery at the dip), the current clipped, or a live data-quality
+ * annotation that excludes crank resistance covers it (the 2026-10-18 ground test, a rail, a boot burst,
+ * the bench, an install change). Empty when none applies. The same reasons the archive's
+ * r_int_raw_excluded column gives.
+ */
+export function rIntExclusions(e: CrankEvent, annotations: readonly DqAnnotation[] = [], deviceId?: string | null): string[] {
+  const out: string[] = [];
+  if (notAStart(e)) out.push('not-a-start');
+  if (e.flags & CFlag.CURRENT_CLIPPED) out.push('current-clipped');
+  if (deviceId && e.epochS != null && Number.isFinite(e.epochS)) {
+    for (const a of coveringAnnotations(annotations, deviceId, e.epochS, e.epochS, 'crank_r')) if (!out.includes(a.kind)) out.push(a.kind);
+  }
+  return out;
+}
+
+/**
+ * The CSV text for one crank. Split out so it can be tested without a filesystem.
+ *
+ * ⚠️ AN EXCLUDED r_int IS NEVER PRINTED AS THE RESISTANCE (B4.5, B2.2 hand-off). When rIntExclusions
+ * names a reason, '# r_int_mohm' is blank and the board's value moves to '# r_int_mohm_excluded' with the
+ * reasons beside it: kept as recorded, never read as a measurement. `ctx` carries the device's
+ * annotations; without them only the record's own evidence (not a start, clipped) can flag it.
+ */
+export function buildCrankCsv(
+  e: CrankEvent, pts: WaveformPoint[], vehicleName: string,
+  ctx: { annotations?: readonly DqAnnotation[]; deviceId?: string | null } = {},
+): string {
   const when = e.epochS ? new Date(e.epochS * 1000).toISOString() : `uptime ${e.uptimeMs} ms`;
   const n = (v: number | null | undefined, d = 3) => (v == null ? '' : v.toFixed(d));
+  const excluded = rIntExclusions(e, ctx.annotations ?? [], ctx.deviceId);
+  const rMohm = e.rInt ? (e.rInt * 1000).toFixed(3) : '';
 
   const L: string[] = [];
   L.push(`# BatteryBuddy crank event`);
@@ -307,7 +405,11 @@ export function buildCrankCsv(e: CrankEvent, pts: WaveformPoint[], vehicleName: 
   L.push(`# t_catch_ms,${e.tCatchMs ?? ''}`);
   L.push(`# duration_ms,${e.durationMs}`);
   L.push(`# raw_samples,${e.sampleCount}`);
-  L.push(`# r_int_mohm,${e.rInt ? (e.rInt * 1000).toFixed(3) : ''}`);
+  L.push(`# r_int_mohm,${excluded.length ? '' : rMohm}`);
+  if (excluded.length) L.push(`# r_int_mohm_excluded,${rMohm},${excluded.join(';')}   board value, NOT a measurement`);
+  if (ctx.deviceId && e.epochS != null && Number.isFinite(e.epochS)) {
+    L.push(`# dq_flags,${dqFlagsFor(ctx.annotations ?? [], ctx.deviceId, e.epochS)}`);
+  }
   // ⚠️ SAY WHOSE TEMPERATURE THIS IS. A column called "temp" in a spreadsheet
   // is read as the battery's, and the health maths is temperature-normalised -
   // so a board reading used as a battery reading biases the result silently.
@@ -330,10 +432,15 @@ export async function exportCrank(
   e: CrankEvent,
   pts: WaveformPoint[],
   vehicleName: string,
+  /** The crank's device, so its data-quality annotations can flag the r_int (B4.5; B4.2 passes it). */
+  deviceId?: string | null,
 ): Promise<string | null> {
   const when = e.epochS ? new Date(e.epochS * 1000).toISOString() : `uptime ${e.uptimeMs} ms`;
   const stem = `crank-${e.seq}`;
-  const csv = await writeAndShare(`${stem}.csv`, buildCrankCsv(e, pts, vehicleName), 'text/csv');
+  // Not caught, as in gatherExportInput: an empty list on a failed read would print an excluded r_int as
+  // the resistance.
+  const annotations: DqAnnotation[] = deviceId ? await DB.listAnnotations(deviceId) : [];
+  const csv = await writeAndShare(`${stem}.csv`, buildCrankCsv(e, pts, vehicleName, { annotations, deviceId }), 'text/csv');
   if (pts.length > 1) {
     await writeAndShare(
       `${stem}.svg`,
@@ -378,6 +485,10 @@ export async function gatherExportInput(
   // measured under (W1-051); the builder writes it only when these rows exist,
   // and nothing used to read them. One row per Config read, so it is small.
   const calibration: NonNullable<ExportInput['calibration']> = {};
+  // B4.5: every annotation (retracted ones too: annotations.csv is the record) and, for the charge
+  // file, the phone's persisted count.
+  const annotations: NonNullable<ExportInput['annotations']> = {};
+  const socState: NonNullable<ExportInput['socState']> = {};
 
   const wantVehicle = (id: string | null) => !sel.vehicleIds.length
     || (id != null && sel.vehicleIds.includes(id));
@@ -418,11 +529,14 @@ export async function gatherExportInput(
       }
       waveforms[d.device_id] = list;
     }
-    if (has(sel, 'ocv')) {
+    // B4.5 review: read for the cranks too. The SOC gate's stored anchors come from these readings, so
+    // grading a crank without them could only differ from fleetHealth (which reads them) - the builder
+    // writes ocv/*.csv only when 'ocv' is selected.
+    if (has(sel, 'ocv') || has(sel, 'cranks')) {
       // listOcv is NEWEST first and the builder sorts; a full read means the
       // oldest rows may be missing, which only the README can say.
       ocv[d.device_id] = await DB.listOcv(d.device_id, 0, OCV_LIMIT);
-      if (ocv[d.device_id].length >= OCV_LIMIT) {
+      if (has(sel, 'ocv') && ocv[d.device_id].length >= OCV_LIMIT) {
         truncated.push({ kind: 'ocv', device_id: d.device_id, limit: OCV_LIMIT });
       }
     }
@@ -431,7 +545,9 @@ export async function gatherExportInput(
     // join their volts and amps against it, so unticking "Slow log" silently
     // emptied both (W2-073). The builder still writes samples/*.csv only when
     // 'samples' is selected; this only makes the data the others need exist.
-    if (has(sel, 'samples') || has(sel, 'estimator') || has(sel, 'locations')) {
+    // B4.5: and for the cranks, whose rest class, pre-crank temperature, SOC-gate anchors and lagged
+    // temperature are read from it (exactly as fleetHealth grades them).
+    if (has(sel, 'samples') || has(sel, 'estimator') || has(sel, 'locations') || has(sel, 'cranks')) {
       samples[d.device_id] = await DB.listSamples(d.device_id, 0, NO_UPPER_BOUND);
     }
     if (has(sel, 'samples')) {
@@ -441,11 +557,32 @@ export async function gatherExportInput(
       linkEvents[d.device_id] = await DB.listLinkEvents(d.device_id, 0, NO_UPPER_BOUND);
     }
     if (has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
-    if (has(sel, 'estimator')) estimator[d.device_id] = await DB.listEstimatorState(d.device_id, 0);
+    // B4.5 review: for the cranks too - the capture revision of a crank that does not carry its own is
+    // read off the firmware timeline these reads give (TEM-8). Written only when 'estimator' is selected.
+    if (has(sel, 'estimator') || has(sel, 'cranks')) {
+      const est = await listAllEstimatorState(d.device_id);
+      estimator[d.device_id] = est.rows;
+      if (est.truncated) {
+        truncated.push({ kind: 'estimator', device_id: d.device_id, limit: ESTIMATOR_PAGE * ESTIMATOR_MAX_PAGES, missing: 'newest' });
+      }
+    }
     // The range filter is applied in the builder, so the read is unbounded and
     // one code path decides what "in range" means for every kind.
     if (has(sel, 'locations')) locations[d.device_id] = await DB.listLocations(d.device_id, 0, NO_UPPER_BOUND);
     calibration[d.device_id] = await DB.listDeviceCalibration(d.device_id);
+    // ⚠️ NOT CAUGHT: an archive whose dq columns were silently left empty would look clean. A failed read
+    // fails the export, which the screen reports.
+    annotations[d.device_id] = await DB.listAnnotations(d.device_id, { includeRetracted: true });
+    if (has(sel, 'estimator')) {
+      try {
+        const p = await loadPersistedSocState(d.device_id);
+        // unverifiedFromS travels too (C5): decodeCount never restores the unchecked gap, and without it
+        // the builder could not withhold a count the home card withholds (B4.5 review).
+        if (p.state) socState[d.device_id] = { state: p.state, savedAtS: p.savedAtS, unverifiedFromS: p.unverifiedFromS };
+      } catch { /* no persisted count: charge_now.csv leaves the device out */ }
+    }
+    // The rollups too when cranks are exported: the rest class falls back to them once the raw log is pruned.
+    if (has(sel, 'cranks') && !has(sel, 'rollups')) rollups[d.device_id] = await DB.listRollups(d.device_id, 0);
   }
 
   return {
@@ -453,6 +590,8 @@ export async function gatherExportInput(
     appVersion,
     vehicles, batteries, devices, cranks, waveforms, ocv, samples, rollups, estimator, locations, linkEvents,
     calibration,
+    annotations,
+    socState,
     truncated,
     // true = include acknowledged. An export that dropped dismissed alerts
     // would hide exactly the ones that were dealt with.

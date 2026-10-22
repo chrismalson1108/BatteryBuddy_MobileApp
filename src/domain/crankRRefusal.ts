@@ -1,0 +1,41 @@
+/**
+ * ⚠️ ONE RULE FOR WHEN A CRANK'S RESISTANCE IS NOT A MEASUREMENT (B5.4 review round 1). The crank screen, the
+ * vehicle screen's crank card, the history list and the vehicle screen's two methods panels (state of health and
+ * temperature normalisation) all print R = dV/dI, or a figure built on it, from one crank. Each used to decide on
+ * its own, and they disagreed: the card said "Resistance — no start" while the SoH panel beneath it gave the same
+ * start's R "Estimated" and three health ratios "Rough"; a ground-test start's SoH rows were withheld while the
+ * temperature panel below them showed its mΩ "Estimated". This is the decision, once:
+ *
+ *  - not a start (the current read INTO the battery: a monitor fault, notAStart);
+ *  - the data-quality marks could not be read (its windows are unknown: fail closed);
+ *  - inside a window excluding 'crank_r' (the 10-18 ground test, an installation change, a rail, a boot burst,
+ *    the bench: D20, D40);
+ *  - inside a window excluding 'current' (B5.4 review round 1): R divides by that current, so a figure from an
+ *    input the same screen calls "not a measurement" cannot carry a tier. Today only INTERLEAVED excludes current
+ *    and not crank_r; it also excludes temperature, so computeSoh already refuses such a start (dq-temperature)
+ *    and the headline never used its R;
+ *  - clipped current (the R is an overestimate, not a measurement);
+ *  - a start the firmware condemned: NO_START, REST_UNCERTAIN.
+ *
+ * Returns the reason in a few words, or null when none applies. Pure; it computes no number.
+ */
+import { CFlag, type CrankEvent } from '../device/contract';
+import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords } from './history';
+import { notAStart } from './sohEstimation';
+
+export type CrankRInput = Pick<CrankEvent, 'iPeak'> & Partial<Pick<CrankEvent, 'iAtVmin' | 'flags'>>
+  & { dqKinds?: readonly string[] | null };
+
+export function crankRRefusal(c: CrankRInput, opts: { marksFailed?: boolean } = {}): string | null {
+  const flags = c.flags ?? 0;
+  if (notAStart(c)) return 'not a start';
+  if (opts.marksFailed === true) return 'data-quality marks unread';
+  const rEx = crankRExcludedBy(c.dqKinds);
+  if (rEx.length) return `${dqWindowWords(rEx)} window`;
+  const curEx = crankDqExcludedBy(c.dqKinds, 'current');
+  if (curEx.length) return `current not a measurement (${dqWindowWords(curEx)} window)`;
+  if ((flags & CFlag.CURRENT_CLIPPED) !== 0) return 'current clipped';
+  if ((flags & CFlag.NO_START) !== 0) return 'no start';
+  if ((flags & CFlag.REST_UNCERTAIN) !== 0) return 'rest uncertain';
+  return null;
+}

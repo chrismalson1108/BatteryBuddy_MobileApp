@@ -134,7 +134,12 @@ export default function RootLayout() {
         {/* ⚠️ THE TAB GROUP OWNS ITS OWN HEADERS, SO THE STACK MUST NOT DRAW
             ONE TOO. Leaving headerShown on here stacks the tab navigator's
             header under the stack's, which reads as a doubled title bar. */}
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        {/* ⚠️ B5.4 (Simulator check): every screen pushed from a tab had a back button reading "(tabs)" - the
+            group's route name, lent as the "previous screen's title" because the group has no title of its own.
+            The group's title is never shown anywhere else (its header is hidden), so it is only the back label of
+            the screens pushed from a tab; a screen pushed from a pushed screen still names that one (a crank opened
+            from the vehicle screen goes back to the vehicle's name). */}
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Back' }} />
         <Stack.Screen name="vehicle/[id]" options={{ title: '' }} />
         <Stack.Screen name="crank/[id]" options={{ title: 'Crank event' }} />
         <Stack.Screen name="connect" options={{ title: 'Add a monitor', presentation: 'modal' }} />

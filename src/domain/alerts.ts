@@ -35,9 +35,11 @@
 
 import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
 import {
-  PARASITIC_NORMAL_A, PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, MIN_QUIESCENT_S,
+  PARASITIC_NORMAL_A, parasiticAlertSeverity, fmtMilliamps, type ParkedDraw,
 } from './parasitic';
 import { notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import { bandVerdict, currentOffsetBandA, type OffsetCal } from './bands';
+import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, displayRange, displayText, type Qualified } from './qualifier';
 import { CHARGING_VOLTS, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
 import { crankQuality } from './crankQuality';
 import { isAdmissibleCrankRecord } from './crankAdmission';
@@ -47,7 +49,7 @@ export type AlertKind =
   | 'soh_replace' | 'soh_watch' | 'soc_low' | 'soc_critical'
   | 'crank_weak' | 'no_start' | 'parasitic_drain' | 'alternator_low'
   | 'alternator_high' | 'device_silent' | 'battery_age' | 'temperature_extreme'
-  | 'sensor_fault' | 'alternator_fault' | 'device_unstable' | 'rin_jump';
+  | 'sensor_fault' | 'alternator_fault' | 'device_unstable' | 'rin_jump' | 'temp_sensor_fault';
 
 export type Severity = 'info' | 'warn' | 'critical';
 
@@ -124,6 +126,73 @@ export interface AlertContext {
    * are not evidence either way, and say nothing.
    */
   rinJump?: boolean | null;
+  /**
+   * B4.4 (plan PRE-3/PRE-4, C1): the qualifier of the Charge figure the home
+   * card shows (chargeFigure(...).q, built from the same summary fields).
+   * Feeds the band rule (the whole band under the line, any tier that is not
+   * withheld) and the point rule (Estimated or better). Absent or null: only
+   * today's rule on `socState` can raise (D51).
+   *
+   * ⚠️ SCORED FROM THE QUALIFIER, NEVER FROM THE FIGURE'S KIND (B1.6 hand-off):
+   * a "not computed" card is not a missing count, so the legacy rule on
+   * `socState` still runs whatever the card says.
+   */
+  charge?: Qualified | null;
+  /**
+   * B4.4 (the B1.6 hand-off, C1's protective direction): the TOP of the
+   * phone count's band when that count is withheld only because its band is
+   * wider than the Rough bar (alertInputs.countCeiling). Percent. A raise
+   * needs only the upper edge under the line; the width that withholds the
+   * figure is on its LOW side (the one-sided relaxation terms) or symmetric,
+   * so the upper edge is still a bound. No figure is published from it: the
+   * body says only that the whole range is under the line.
+   */
+  chargeCeiling?: { hiPct: number } | null;
+  /**
+   * D51 (B4.4, the B3.2 hand-off "only 4-12 h phone rests"): what batch-1's
+   * connect fallback seeded the legacy integrator from - seedSocFromOcv over
+   * the newest reading taken after SETTLED_REST_S (4 h) or more of rest, no
+   * older than MAX_OCV_SEED_AGE_S (alertInputs.legacySeedState over
+   * fleetCharge's rests). B3.2 moved the phone's own OCV row from 4 h of quiet
+   * to 12 h, so a car whose rests are all 4-12 h leaves a fresh phone with no
+   * stored row to seed from, and the unanchored live state could not raise
+   * where batch-1 did. Read ONLY while `socState` holds no anchor (exactly
+   * when batch-1 would have been running on that seed); it is today's rule on
+   * today's seed, never displayed, and the body publishes no figure from it.
+   */
+  legacySeed?: SocState | null;
+  /**
+   * TEM-5 (B4.4): the board's park accumulator over the current park, judged
+   * against the offset band (parasitic.ts parkedDraw on the latest RawState
+   * read, refreshed at connect and on the 120 s autosync). Absent or null:
+   * only today's point rule on the live frame can raise.
+   */
+  parked?: ParkedDraw | null;
+  /**
+   * TEM-2 (B4.4): an OPEN temperature-sensor annotation on this board
+   * (TEMP_FROZEN, TEMP_STUCK_REPORTED or TEMP_ABSENT), earliest first. Raises
+   * temp_sensor_fault; clears when the annotation closes.
+   */
+  tempSensorFault?: { kind: 'TEMP_FROZEN' | 'TEMP_STUCK_REPORTED' | 'TEMP_ABSENT'; fromS: number } | null;
+  /** devices.hardware ('V1', ...); null when unknown. Only words temp_sensor_fault. */
+  hardware?: string | null;
+  /**
+   * D19 (B4.4): logged rows from the newest crank to NO_START_ENGINE_LOOK_S
+   * after it, for no_start's evidence sentence. Never changes its severity.
+   */
+  postCrankRows?: readonly { epoch_s: number; volts: number | null }[] | null;
+  /**
+   * The board's calibration, for the current-offset band U that the
+   * alternator_low current verdict is judged against (bands.currentOffsetBandA).
+   * Absent: the widest band (unzeroed, 100 µΩ assumed), which suppresses least.
+   */
+  offsetCal?: OffsetCal | null;
+  /**
+   * Is telemetry.tempC a measurement (the B1.6 gate: summary.tempValid)? Only
+   * `true` lets the offset band use it; anything else takes the
+   * invalid-temperature band, which is wider and so suppresses less.
+   */
+  tempValid?: boolean | null;
 }
 
 /**
@@ -201,13 +270,23 @@ export function tripAlternatorWatchV(tempC: number | null | undefined): number {
  * AND the battery not gaining charge on average while it was (the alert's
  * ALTERNATOR_LOW_NOT_CHARGING_A). A mean current that cannot be computed does
  * not raise it, as in the alert.
+ *
+ * B4.4: with `meanChargingOffsetA` (the current-offset band U at the drive's
+ * temperature, bands.currentOffsetBandA) the current is judged as the alert
+ * judges it: only a WHOLE band above the 0.2 A line shows charging
+ * (bandVerdict 'above'); an inconclusive one no longer clears the drive.
+ * Without it (a caller not yet given the calibration) today's point rule.
  */
 export function tripAlternatorLow(t: {
   meanChargingVolts: number | null; meanChargingTempC: number | null; meanChargingAmps: number | null;
+  meanChargingOffsetA?: number | null;
 }): boolean {
   if (t.meanChargingVolts == null || !(t.meanChargingVolts < tripAlternatorWatchV(t.meanChargingTempC))) return false;
-  return t.meanChargingAmps != null && Number.isFinite(t.meanChargingAmps)
-    && t.meanChargingAmps <= ALTERNATOR_LOW_NOT_CHARGING_A;
+  if (t.meanChargingAmps == null || !Number.isFinite(t.meanChargingAmps)) return false;
+  const U = t.meanChargingOffsetA;
+  // Today's point rule OR the band verdict: never clears a drive the point rule flags.
+  if (t.meanChargingAmps <= ALTERNATOR_LOW_NOT_CHARGING_A) return true;
+  return U != null && Number.isFinite(U) && U >= 0 && bandVerdict(t.meanChargingAmps, U, ALTERNATOR_LOW_NOT_CHARGING_A) !== 'above';
 }
 
 /** Above this mean current the battery IS gaining charge, whatever the voltage says. */
@@ -333,29 +412,342 @@ export const UNSTABLE_WINDOW_S = 6 * 3600;
  */
 const IMPLAUSIBLE_AT_REST = { charging: 2, draw: 30 } as const;
 
+/** The at-rest plausibility check behind sensor_fault (and the parasitic rule's `!sensorFault`). */
+function isSensorFault(t: Telemetry): boolean {
+  if (t.amps == null || (t.flags & TFlag.AT_REST) === 0) return false;
+  return t.amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(t.amps) > IMPLAUSIBLE_AT_REST.draw;
+}
+
+/* ------------------------------------------------------------------ *
+ * Health bodies (B4.4, SOH-10 / SOH-13)
+ * ------------------------------------------------------------------ */
+
+/**
+ * The value an unrated battery's legacy figure is graded against (D16 against
+ * D51, PROVISIONAL until Chris rules; OPEN_WORK.md E4): today's code grades an
+ * unrated battery at 600 CCA, and D51 keeps that ALERT, saying the rating is
+ * assumed. No displayed figure uses it (D16 governs every screen).
+ */
+export const LEGACY_ASSUMED_RATING_TEXT =
+  'No CCA rating is set for this battery, so this is graded against an assumed 600 CCA, as the app always has. Set the battery\'s rating to grade it properly.';
+
+/** Today's rule (`SohResult.legacy`) when it carries a figure that may raise: band known, confidence >= 0.4. */
+function legacyFigure(s: SohResult | null): { soh: number; ratingAssumed: boolean } | null {
+  const lg = s?.legacy;
+  if (!lg || lg.band === 'unknown' || !(lg.confidence >= 0.4) || lg.soh == null || !Number.isFinite(lg.soh)) return null;
+  return { soh: lg.soh, ratingAssumed: (lg as { ratingAssumed?: boolean }).ratingAssumed === true };
+}
+
+const pct0 = (x: number) => Math.round(x * 100);
+/**
+ * A range edge in whole percent, rounded OUTWARD (lo down, hi up) as qualifier.ts displayRange rounds every
+ * shown range: the printed range must never be narrower than the interval computed. The 1e-9 tolerance
+ * only absorbs floating-point noise (0.64 * 100 = 64.00000000000001).
+ */
+const edgePct = (x: number, dir: 'down' | 'up') => {
+  const n = x * 100;
+  return Math.abs(n - Math.round(n)) < 1e-9 ? Math.round(n) : dir === 'down' ? Math.floor(n) : Math.ceil(n);
+};
+
+/** A printed range edge moved out to the shown point (never in); a non-finite point leaves the edge as it is. */
+const widen = (edge: number, point: number, f: (a: number, b: number) => number) => (Number.isFinite(point) ? f(edge, point) : edge);
+
+/** "Health N % (range lo-hi %)" on the precision interval the band is judged on (SOH-8), when it exists; edges outward. */
+function healthWithRange(s: SohResult): string {
+  const lo = s.precisionLo;
+  const hi = s.precisionHi;
+  // B5.3 (B4.8 review round 4): the figure exactly as the screen shows it when it has a published qualifier -
+  // displayText, so a Rough health reads '≈65%' on the 5 % grid, never a 1 % figure the screen does not print.
+  // The precision range keeps its outward-rounded edges. A hand-built result with no qualifier keeps pct0.
+  const tiered = !!(s.q && s.q.tier !== 'withheld' && s.q.value != null && Number.isFinite(s.soh));
+  const shown = tiered ? displayText({ ...s.q!, value: s.soh * 100 }) : `${pct0(s.soh)} %`;
+  // ⚠️ THE POINT NEVER SITS OUTSIDE ITS OWN PRINTED RANGE (B5.3 review round 2). A Rough point is on the 5-point
+  // grid while the range edges are on 1 point, so a precision interval under ~2.5 points wide on one side printed
+  // 'Health ≈65% (range 66-69 %)' (soh 0.674, [0.662, 0.688]). The printed range is WIDENED to the shown point -
+  // never narrowed, so it still contains the computed interval. shownPct is displayText's own rounding
+  // (qualifier.fmtNumber: Rough to the nearest 5, else whole percent). No 733a replay body moves (59 of 59 already
+  // had the point inside).
+  const shownPct = tiered && s.q!.tier === 'rough' ? Math.round((s.soh * 100) / 5) * 5 : pct0(s.soh);
+  const range = lo != null && hi != null && Number.isFinite(lo) && Number.isFinite(hi)
+    ? ` (range ${widen(edgePct(lo, 'down'), shownPct, Math.min)}-${widen(edgePct(hi, 'up'), shownPct, Math.max)} %)` : '';
+  return `Health ${shown}${range}`;
+}
+
+/** The headline's caption, when it is not over rested starts alone (sohEstimation ALL_GRADE_CAPTION). */
+function captionSuffix(s: SohResult): string {
+  return s.caption ? `, ${s.caption}` : '';
+}
+
+/**
+ * "The rule-of-thumb reference alone moves it A-B %": the health with the
+ * derate term alone at its edges (bands.sohTerms 'derate', CCA derate
+ * 0.35-0.50). Only on the rated basis, where that term exists.
+ */
+function referenceSpread(s: SohResult): string {
+  const d = s.q?.terms.find((t) => t.id === 'derate');
+  if (!d || !Number.isFinite(d.lo) || !Number.isFinite(d.hi)) return '';
+  return ` The rule-of-thumb reference alone moves it ${edgePct(s.soh - d.lo / 100, 'down')}-${edgePct(s.soh + d.hi / 100, 'up')} %.`;
+}
+
+function sohReplaceQualified(v: string, s: SohResult): Candidate {
+  if (s.band === 'threshold') {
+    return {
+      kind: 'soh_replace', severity: 'critical',
+      title: `${v}: battery is at the replace threshold`,
+      body: `${healthWithRange(s)}${captionSuffix(s)}: on the replacement line within measurement uncertainty.${referenceSpread(s)}`,
+    };
+  }
+  return {
+    kind: 'soh_replace', severity: 'critical',
+    title: `${v}: replace the battery`,
+    body: `${healthWithRange(s)}${captionSuffix(s)}${s.estimatedCca ? `, cranking like a ${Math.round(s.estimatedCca)} CCA battery` : ''}.`,
+  };
+}
+
+/**
+ * ⚠️ NO BARE NUMBER FROM TODAY'S RULE (round-2 review, D16). `SohResult.legacy` is read only here: no
+ * screen shows it, it carries no tier, and for an unrated battery it is a grade against an assumed
+ * 600 CCA. It still RAISES (D51), but the body says which side of the line it puts the health, never the
+ * number, as socLead does for the legacy running count and today's seed.
+ */
+function legacyLead(line: number): string {
+  return `The newest measurement-grade starts, rested or not, put the battery's health below the ${line === SOH_REPLACE_BELOW ? 'replace' : 'watch'} line (${pct0(line)} %); no measured figure with a range is published for them.`;
+}
+
+function sohReplaceLegacy(v: string, ratingAssumed: boolean): Candidate {
+  return {
+    kind: 'soh_replace', severity: 'critical',
+    title: `${v}: replace the battery`,
+    body: `${legacyLead(SOH_REPLACE_BELOW)} `
+      + 'Below the point where a cold morning is likely to leave you stranded.'
+      + (ratingAssumed ? ` ${LEGACY_ASSUMED_RATING_TEXT}` : ''),
+  };
+}
+
+function sohWatchQualified(v: string, s: SohResult): Candidate {
+  // SOH-11 / C4: no single months figure; monthsRemaining is always null now and
+  // the wear trend's range is not part of SohResult, so the months are omitted.
+  return {
+    kind: 'soh_watch', severity: 'warn',
+    title: `${v}: battery is weakening`,
+    body: `${healthWithRange(s)}${captionSuffix(s)}. Still starting reliably, but plan a replacement.`,
+  };
+}
+
+function sohWatchLegacy(v: string, ratingAssumed: boolean, s: SohResult | null): Candidate {
+  // E4 reconcile (1): a 'good' rested headline can sit beside a watch raised
+  // from restarts. Say which starts each figure is over, so the two do not
+  // read as a contradiction. The overnight figure is quoted only when its own
+  // qualifier publishes it (never a withheld figure).
+  const good = s && s.band === 'good' && Number.isFinite(s.soh) && healthShown(s)
+    ? ` The overnight-start figure reads ${healthWithRange(s).replace(/^Health /, '')}, good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower.`
+    : '';
+  return {
+    kind: 'soh_watch', severity: 'warn',
+    title: `${v}: battery is weakening`,
+    body: `${legacyLead(SOH_WATCH_BELOW)}${good} Still starting reliably, but plan a replacement.`
+      + (ratingAssumed ? ` ${LEGACY_ASSUMED_RATING_TEXT}` : ''),
+  };
+}
+
+/**
+ * The health figure's own qualifier publishes it: q not withheld. `q === undefined` is only the
+ * pre-B3.3 hand-built shape (computeSoh always sets q, null when it has no figure).
+ */
+function healthShown(s: SohResult): boolean {
+  return s.q === undefined || (s.q != null && s.q.tier !== 'withheld');
+}
+
+/* ------------------------------------------------------------------ *
+ * State of charge (B4.4, C1, D51)
+ * ------------------------------------------------------------------ */
+
+/** soc_critical below this, soc_low below SOC_LOW_PCT (percent; the same 35 / 50 % as today). */
+export const SOC_CRITICAL_PCT = 35;
+export const SOC_LOW_PCT = 50;
+/** The displayed figure's point rule needs TIER_CONFIDENCE[tier] at least this: Estimated or better (today's 0.5). */
+export const SOC_POINT_CONFIDENCE = 0.5;
+/** Clear point, percent (today's 0.62). */
+const SOC_CLEAR_PCT = 62;
+
+type SocRule = 'legacy' | 'seed' | 'band' | 'point' | 'ceiling';
+interface SocLevel { level: 'critical' | 'low' | null; by: SocRule[] }
+
+/** The displayed figure when it is a number: not withheld, finite value and edges. */
+function shownCharge(ctx: AlertContext): (Qualified & { value: number; lo: number; hi: number }) | null {
+  const q = ctx.charge;
+  if (!q || q.tier === 'withheld' || q.value == null || q.lo == null || q.hi == null) return null;
+  if (!Number.isFinite(q.value) || !Number.isFinite(q.lo) || !Number.isFinite(q.hi)) return null;
+  return q as Qualified & { value: number; lo: number; hi: number };
+}
+
+/** Which SoC level each rule raises, and the most severe of them. Exported for the replay. */
+export function socLevel(ctx: AlertContext): SocLevel {
+  const levels: { by: SocRule; level: 'critical' | 'low' }[] = [];
+  const add = (by: SocRule, x: number | null, below: (line: number) => boolean) => {
+    if (x == null) return;
+    if (below(SOC_CRITICAL_PCT)) levels.push({ by, level: 'critical' });
+    else if (below(SOC_LOW_PCT)) levels.push({ by, level: 'low' });
+  };
+  const s = ctx.socState;
+  if (s && s.confidence >= 0.5 && s.restedSeconds > SUSTAIN.socLow && Number.isFinite(s.soc)) {
+    add('legacy', s.soc, (line) => s.soc < line / 100);
+  }
+  const sd = legacySeedInForce(ctx);
+  if (sd && sd.confidence >= 0.5 && sd.restedSeconds > SUSTAIN.socLow) add('seed', sd.soc, (line) => sd.soc < line / 100);
+  const q = shownCharge(ctx);
+  if (q) {
+    // q.lo / q.hi are band EDGES, not half-widths (B3.2).
+    const U = { lo: Math.max(0, q.value - q.lo), hi: Math.max(0, q.hi - q.value) };
+    add('band', q.value, (line) => bandVerdict(q.value, U, line) === 'below');
+    if (TIER_CONFIDENCE[q.tier] >= SOC_POINT_CONFIDENCE) add('point', q.value, (line) => q.value < line);
+  }
+  const c = ctx.chargeCeiling;
+  if (c && Number.isFinite(c.hiPct)) add('ceiling', c.hiPct, (line) => bandVerdict(c.hiPct, 0, line) === 'below');
+  const level = levels.some((l) => l.level === 'critical') ? 'critical' : levels.length ? 'low' : null;
+  return { level, by: [...new Set(levels.filter((l) => l.level === level).map((l) => l.by))] };
+}
+
+/** legacySeed when it may be read: a finite seed, and a SocState with no anchor of its own (the batch-1 fallback case). */
+function legacySeedInForce(ctx: AlertContext): SocState | null {
+  const sd = ctx.legacySeed;
+  if (!sd || !Number.isFinite(sd.soc) || ctx.socState?.anchored === true) return null;
+  return sd;
+}
+
+const TIER_NAME: Record<string, string> = { confirmed: 'Confirmed', good: 'Good', estimated: 'Estimated', rough: 'Rough' };
+
+/**
+ * The displayed figure as the app shows it: qualifier.ts displayText (Rough to the nearest 5 % with '≈')
+ * and displayRange (edges rounded OUTWARD, so the range printed is never narrower than the band computed),
+ * with the tier's name.
+ */
+function shownText(q: Qualified): string {
+  const range = displayRange(q);
+  return `${displayText(q)}${range ? ` (${range}, ${TIER_NAME[q.tier] ?? q.tier})` : ''}`;
+}
+
+/**
+ * The body's first sentence: the figure that raised it, and the displayed figure with its range and tier.
+ * ⚠️ NO BARE NUMBER FROM AN UNQUALIFIED SOURCE. Today's rule (the legacy running count) and today's seed
+ * still raise (D51), but B3.2 took their figures off every screen: the body says which side of the line
+ * they put the charge, never the number.
+ */
+function socLead(ctx: AlertContext, l: SocLevel, line: number): string {
+  const q = shownCharge(ctx);
+  const shown = q ? shownText(q) : null;
+  const tail = shown ? `; the charge figure reads ${shown}` : '';
+  if (l.by.includes('band') || l.by.includes('point')) return `Charge is ${shown}.`;
+  if (l.by.includes('legacy')) {
+    return `The phone's running count puts the charge below ${line} % (the count alone, not a measured figure)${tail}.`;
+  }
+  if (l.by.includes('seed')) {
+    return `The newest reading taken after 4 hours or more parked puts the charge below ${line} % (a single reading, not a measured figure)${tail}.`;
+  }
+  // Ceiling only. The ceiling exists only while the phone count is the card's source and is withheld for
+  // width, so a figure still shown here is the card's lower tier (a voltage reading). When that figure sits
+  // wholly above the line the two contradict each other: say so instead of printing both as if they agreed
+  // (round-2 review). The alert still raises (the protective direction).
+  if (q && bandVerdict(q.value, { lo: Math.max(0, q.value - q.lo), hi: Math.max(0, q.hi - q.value) }, line) === 'above') {
+    return `The charge count is too uncertain to show a figure, but the whole of its range is below ${line} %. `
+      + `The charge figure shown, ${shown}, comes from a voltage reading, not the count, and disagrees with it; this alert follows the count.`;
+  }
+  return `The charge count is too uncertain to show a figure, but the whole of its range is below ${line} %${tail}.`;
+}
+
+/* ------------------------------------------------------------------ *
+ * Parked draw, no-start evidence, small helpers
+ * ------------------------------------------------------------------ */
+
+function parasiticCandidate(v: string, sev: 'critical' | 'warn', t: Telemetry | null, ctx: AlertContext): Candidate {
+  const normalMa = Math.round(PARASITIC_NORMAL_A * 1000);
+  const p = ctx.parked;
+  const bandSev = p && p.kind === 'assessed' ? (p.band === 'high' ? 'critical' : p.band === 'elevated' ? 'warn' : null) : null;
+  // The figure behind the severity: the parked band when it reached it, else the live instant.
+  const fig = bandSev === sev && p?.drawA != null && p.bandA != null
+    ? `${fmtMilliamps(p.drawA)} ± ${fmtMilliamps(p.bandA)} averaged over the park`
+    : t?.amps != null ? `${(-t.amps * 1000).toFixed(0)} mA with everything off` : 'A parked draw';
+  return sev === 'critical'
+    ? { kind: 'parasitic_drain', severity: 'critical', title: `${v}: something is draining the battery`,
+        body: `${fig}. Normal is under ${normalMa} mA. At this rate the battery flattens in days.` }
+    : { kind: 'parasitic_drain', severity: 'warn', title: `${v}: higher key-off draw than expected`,
+        body: `${fig}, against a ${normalMa} mA budget. Worth investigating if the car sits for more than a week.` };
+}
+
+/** no_start's evidence window (D19): the log shows 13.2 V or more within this many seconds after the crank. */
+export const NO_START_ENGINE_LOOK_S = 120;
+
+/** Seconds after the crank of the first logged row at CHARGING_VOLTS or more, within NO_START_ENGINE_LOOK_S; else null. */
+function engineRunningAfterS(crankS: number | null | undefined, rows: AlertContext['postCrankRows']): number | null {
+  if (crankS == null || !Number.isFinite(crankS) || !rows) return null;
+  const hit = rows
+    .filter((r) => r.epoch_s > crankS && r.epoch_s <= crankS + NO_START_ENGINE_LOOK_S && r.volts != null && r.volts >= CHARGING_VOLTS)
+    .sort((a, b) => a.epoch_s - b.epoch_s)[0];
+  return hit ? Math.round(hit.epoch_s - crankS) : null;
+}
+
+/** The offset band U the alternator_low mean current is judged against, amps. */
+function altLowOffsetA(ctx: AlertContext): number {
+  const t = ctx.telemetry;
+  const temp = ctx.tempValid === true && t?.tempC != null && Number.isFinite(t.tempC) ? t.tempC : null;
+  return currentOffsetBandA(ctx.offsetCal ?? {}, temp).a;
+}
+
+/** "2026-10-18 11:08 UTC". */
+function utcMinute(s: number): string {
+  return `${new Date(s * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/**
+ * The upper edge of a count withheld ONLY for its width (the Rough bar), percent, or null. B1.6 hand-off /
+ * C1: a raise needs only the upper edge under the line. Not for a count withheld by a cap (a fault in its
+ * window, settling, no rating) or with no value: its band is no bound at all.
+ */
+export function countCeilingPct(valuePct: number | null | undefined, q: Qualified | null | undefined): number | null {
+  if (!q || q.tier !== 'withheld' || q.reason !== WIDTH_REASON) return null;
+  if (valuePct == null || !Number.isFinite(valuePct) || valuePct < 0 || valuePct > 100) return null;
+  if (q.caps.some((c) => CAP_CEILING[c] === 'withheld')) return null;
+  const u = combine(q.terms, LINEAR_FALLBACK.includes(q.quantity));
+  if (!Number.isFinite(u.hi)) return null;
+  return Math.min(100, valuePct + u.hi);
+}
+
+/** qualifier.ts's reason for a figure withheld by the Rough bar alone (pinned by a test). */
+export const WIDTH_REASON = 'the range is wider than the Rough bar';
+
 export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   const now = ctx.now ?? Math.floor(Date.now() / 1000);
   const out: Candidate[] = [];
   const v = ctx.vehicleName;
 
   /* ---------------------------- health ---------------------------- */
-  if (ctx.soh && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4) {
-    const pct = Math.round(ctx.soh.soh * 100);
-    if (ctx.soh.soh < SOH_REPLACE_BELOW) {
-      out.push({
-        kind: 'soh_replace',
-        severity: 'critical',
-        title: `${v}: replace the battery`,
-        body: `Health is ${pct}%${ctx.soh.estimatedCca ? `, cranking like a ${ctx.soh.estimatedCca} CCA battery` : ''}. Below the point where a cold morning is likely to leave you stranded.`,
-      });
-    } else if (ctx.soh.soh < SOH_WATCH_BELOW) {
-      out.push({
-        kind: 'soh_watch',
-        severity: 'warn',
-        title: `${v}: battery is weakening`,
-        body: `Health is ${pct}%. Still starting reliably, but plan a replacement${ctx.soh.monthsRemaining != null ? ` within about ${ctx.soh.monthsRemaining} months` : ''}.`,
-      });
-    }
+  // D51 (alerts never get rarer): the qualified figure's rule, OR today's
+  // rule on `legacy` (newest 10 measurement-grade starts of the newest 30
+  // records of any age, any rest, any segment, point band, confidence >=
+  // 0.4). B3.3 makes the qualified band rarer (rested starts only, one capture
+  // segment, a 45-day window), so without the OR a car that never rests 8 h
+  // would lose the soh alert it gets today. SOH-10: the 0.4 confidence gate
+  // stays on both, on computeSoh's internal confidence (never displayed).
+  // ⚠️ NO ALERT FROM A WITHHELD FIGURE (B4.4 refusal; round-2 review). The
+  // qualified rule also needs the health figure's own qualifier to publish it:
+  // a withheld q (no battery rating, a reference band wider than the Rough
+  // bar, ...) means methodsSoh shows no number, so the alert may not print
+  // one either. `q === undefined` is only the pre-B3.3 hand-built shape
+  // (computeSoh always sets q, null when it has no figure). Today's rule
+  // (legacy, below) is untouched, so D51 parity holds.
+  const sq = ctx.soh && healthShown(ctx.soh) && ctx.soh.band !== 'unknown' && ctx.soh.confidence >= 0.4 && Number.isFinite(ctx.soh.soh) ? ctx.soh : null;
+  const lgFig = legacyFigure(ctx.soh);
+  const legacySoh = lgFig?.soh ?? null;
+  // D12 (B3.3): a precision interval that reaches the replace line
+  // ('threshold') or sits under it raises soh_replace, beside the point rule.
+  const qReplace = sq != null && (sq.soh < SOH_REPLACE_BELOW || sq.band === 'threshold' || sq.band === 'replace');
+  const lReplace = legacySoh != null && legacySoh < SOH_REPLACE_BELOW;
+  const qWatch = sq != null && (sq.soh < SOH_WATCH_BELOW || sq.band === 'watch');
+  const lWatch = legacySoh != null && legacySoh < SOH_WATCH_BELOW;
+  if (qReplace || lReplace) {
+    out.push(qReplace ? sohReplaceQualified(v, sq!) : sohReplaceLegacy(v, lgFig!.ratingAssumed));
+  } else if (qWatch || lWatch) {
+    out.push(qWatch ? sohWatchQualified(v, sq!) : sohWatchLegacy(v, lgFig!.ratingAssumed, ctx.soh));
   }
 
   // ⚠️ THE BOARD'S VERDICT, NOT THE APP'S. The firmware compares each gated
@@ -375,25 +767,34 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   }
 
   /* ------------------------- state of charge ----------------------- */
-  // Only trustworthy once the battery has actually rested, so this is gated on
-  // both the filter's confidence and real rest time.
-  if (ctx.socState && ctx.socState.confidence >= 0.5 && ctx.socState.restedSeconds > SUSTAIN.socLow) {
-    const pct = Math.round(ctx.socState.soc * 100);
-    if (ctx.socState.soc < 0.35) {
-      out.push({
-        kind: 'soc_critical',
-        severity: 'critical',
-        title: `${v}: battery is very low`,
-        body: `Charge is ${pct}%. At this level a lead-acid battery starts sulfating, which permanently costs it capacity. Charge it now.`,
-      });
-    } else if (ctx.socState.soc < 0.5) {
-      out.push({
-        kind: 'soc_low',
-        severity: 'warn',
-        title: `${v}: battery is low`,
-        body: `Charge is ${pct}%. A longer drive or a charger would bring it back up.`,
-      });
-    }
+  // Five rules, any one raises (D51, C1); the most severe level wins:
+  //  1. TODAY'S RULE on the legacy integrator: confidence >= 0.5 and rested
+  //     more than SUSTAIN.socLow, point under 50 / 35 %. Unchanged inputs (B3.2
+  //     kept SocState's top-level fields for exactly this).
+  //  1b. The same rule on TODAY'S SEED (ctx.legacySeed) while the integrator
+  //     holds no anchor: batch-1's connect fallback seeded from a 4 h phone
+  //     row that B3.2 no longer writes (socSeedReplay, the B3.2 hand-off).
+  //  2. C1's BAND RULE on the displayed figure: the whole band under the
+  //     line, at any tier that is not withheld (Rough counts).
+  //  3. The POINT RULE on the displayed figure, at Estimated or better
+  //     (TIER_CONFIDENCE >= SOC_POINT_CONFIDENCE, the same 0.5 as today).
+  //  4. The CEILING RULE (the B1.6 hand-off): a count withheld only for its
+  //     width whose upper edge is under the line. During a temperature fault
+  //     the legacy confidence decays under 0.5 about half a day in and the
+  //     figure is withheld, so without it a frozen or absent sensor silenced
+  //     a truly low battery.
+  const soc = socLevel(ctx);
+  if (soc.level) {
+    const critical = soc.level === 'critical';
+    out.push({
+      kind: critical ? 'soc_critical' : 'soc_low',
+      severity: critical ? 'critical' : 'warn',
+      title: critical ? `${v}: battery is very low` : `${v}: battery is low`,
+      body: `${socLead(ctx, soc, critical ? SOC_CRITICAL_PCT : SOC_LOW_PCT)} `
+        + (critical
+          ? 'At this level a lead-acid battery starts sulfating, which permanently costs it capacity. Charge it now.'
+          : 'A longer drive or a charger would bring it back up.'),
+    });
   }
 
   /* ---------------------------- cranking --------------------------- */
@@ -410,11 +811,18 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   // about a monitor fault every screen calls "Not a start".
   if (lastCrank && isAdmissibleCrankRecord(lastCrank) && !notAStart(lastCrank)) {
     if (lastCrank.flags & CFlag.NO_START) {
+      // D19: it stays CRITICAL. A log that shows the engine running soon
+      // after only adds a sentence: some vehicles hold the alternator off for
+      // a while after a start, which the board reads as "no charging current".
+      const runningAfterS = engineRunningAfterS(lastCrank.epochS, ctx.postCrankRows);
       out.push({
         kind: 'no_start',
         severity: 'critical',
         title: `${v}: failed to start`,
-        body: `The starter turned but the engine did not catch. Terminal voltage fell to ${lastCrank.vMin.toFixed(1)} V.`,
+        body: `The starter turned but the engine did not catch. Terminal voltage fell to ${lastCrank.vMin.toFixed(1)} V.`
+          + (runningAfterS != null
+            ? ` The board did not see charging current right after this start, but the voltage shows the engine running ${runningAfterS} s later; this vehicle may delay charging after a start.`
+            : ''),
       });
     } else {
       // ⚠️ THE SUSTAINED MEAN, NOT vMin - AND NOTHING AT ALL WITHOUT A WAVEFORM.
@@ -429,7 +837,8 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
           kind: 'crank_weak',
           severity: 'warn',
           title: `${v}: weak start`,
-          body: `Terminal voltage held ${q.sustained.toFixed(2)} V while the starter was turning — below the ${CRANK_FLOOR_V} V a healthy battery should sustain.`,
+          // SOH-13 wording: the 9.6 V line is the load test's, not a start's.
+          body: `Terminal voltage held ${q.sustained.toFixed(2)} V while the starter turned, below the ${CRANK_FLOOR_V} V a battery should sustain on the standard load test. A start is a different load from that test, so this flags the start, not the battery's health.`,
         });
       }
     }
@@ -445,7 +854,6 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
   if (t && t.volts != null && t.amps != null) {
     const volts = t.volts;
     const amps = t.amps;
-    const atRest = (t.flags & TFlag.AT_REST) !== 0;
 
     const fault = alternatorFaultCondition(t) && sustained(ctx, 'alternator_fault', now);
     if (fault) {
@@ -482,14 +890,24 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
         // what it should, not a weak alternator. A mean current this app
         // cannot yet characterise (null - not enough of the window observed)
         // must not raise the alert either.
+        //
+        // ⚠️ AND THE CURRENT IS JUDGED AS A BAND (B4.4, the MAP critic gap).
+        // The 0.2 A line was compared with an UNZEROED current whose offset
+        // band is hundreds of mA. The current may now suppress the alert only
+        // when the WHOLE band shows charging (bandVerdict 'above'); an
+        // 'inconclusive' band no longer does. Every mean that suppressed
+        // nothing before still suppresses nothing, so the alert can only fire
+        // as often as today or more.
         const meanA = ctx.altLowMeanAmps;
-        if (meanA != null && Number.isFinite(meanA) && meanA <= ALTERNATOR_LOW_NOT_CHARGING_A) {
+        const U = altLowOffsetA(ctx);
+        if (meanA != null && Number.isFinite(meanA)
+          && (meanA <= ALTERNATOR_LOW_NOT_CHARGING_A || bandVerdict(meanA, U, ALTERNATOR_LOW_NOT_CHARGING_A) !== 'above')) {
           const mins = Math.round(SUSTAIN_ALTERNATOR_LOW_S / 60);
           out.push({
             kind: 'alternator_low',
             severity: 'warn',
             title: `${v}: charging system is undercharging`,
-            body: `${volts.toFixed(2)} V with the engine running, averaging ${meanA.toFixed(1)} A across observations spanning at least ${mins} min — little or no charge current. A healthy alternator this warm would still hold at least ${alternatorLowFloorV(t.tempC).toFixed(2)} V.`,
+            body: `${volts.toFixed(2)} V with the engine running, averaging ${meanA.toFixed(1)} A (± ${fmtMilliamps(U)}, the current channel's offset allowance) across observations spanning at least ${mins} min — that cannot show the battery gaining charge. A healthy alternator this warm would still hold at least ${alternatorLowFloorV(t.tempC).toFixed(2)} V.`,
           });
         }
       }
@@ -498,8 +916,7 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
     // Checked BEFORE the drain rules below, and suppressing them: telling
     // someone "something is draining your battery" when the sensor has simply
     // lost its zero sends them hunting a fault in the car that is not there.
-    const sensorFault = atRest &&
-      (amps > IMPLAUSIBLE_AT_REST.charging || Math.abs(amps) > IMPLAUSIBLE_AT_REST.draw);
+    const sensorFault = isSensorFault(t);
     if (sensorFault) {
       // ⚠️ THE KNOWN MISFIRE, SAID OUT LOUD. Before 0.28 "engine off" is read
       // from voltage alone, so an engine running on a failed alternator at
@@ -519,43 +936,53 @@ export function evaluateAlerts(ctx: AlertContext): Candidate[] {
       });
     }
 
-    // ⚠️ ZEROED, AND SETTLED, OR NOTHING. The calibration gate is the one
-    // assessParasitic applies, for the same reason: the unzeroed offset
-    // (±200 mA) is larger than the thresholds, so on every board that has not
-    // run `zero` this alert would be reporting our own hardware as the car's
-    // fault. Both gates are tightenings; neither widens what is published.
-    if (!sensorFault && atRest && ctx.zeroed === true &&
-        ctx.socState && ctx.socState.restedSeconds >= MIN_QUIESCENT_S) {
-      const drainA = Math.abs(amps);
-      const drainMa = drainA * 1000;
-      const normalMa = Math.round(PARASITIC_NORMAL_A * 1000);
-      if (drainA > PARASITIC_ELEVATED_A) {
-        out.push({
-          kind: 'parasitic_drain',
-          severity: 'critical',
-          title: `${v}: something is draining the battery`,
-          body: `${drainMa.toFixed(0)} mA with everything off. Normal is under ${normalMa} mA. At this rate the battery flattens in days.`,
-        });
-      } else if (drainA > PARASITIC_CONCERN_A) {
-        out.push({
-          kind: 'parasitic_drain',
-          severity: 'warn',
-          title: `${v}: higher key-off draw than expected`,
-          body: `${drainMa.toFixed(0)} mA with everything off, against a ${normalMa} mA budget. Worth investigating if the car sits for more than a week.`,
-        });
-      }
-    }
-
     // ⚠️ null IS NOT COLD, AND IT IS NOT HOT EITHER. A missing sensor must not
     // decide a temperature alert in either direction.
+    // TEM-6(4) wording: the board sits in the engine bay and measures AIR at
+    // the monitor, not the battery (data review 2026-10-20: all 7 production
+    // alerts fired on bay air at 55-58.7 °C while the lagged estimate read
+    // 43.5-50.9 °C). Trip 55 °C, clear 48 °C and the severity are unchanged.
     if (t.tempC != null && t.tempC > 55) {
       out.push({
         kind: 'temperature_extreme',
         severity: 'warn',
-        title: `${v}: battery is running hot`,
-        body: `${t.tempC.toFixed(0)} °C at the battery. Heat is what actually kills lead-acid — sustained high temperature roughly halves service life for every 10 °C.`,
+        title: `${v}: engine bay hot at the monitor`,
+        body: `${t.tempC.toFixed(0)} °C at the monitor in the engine bay. This is air temperature, not the battery's; heat soak after a drive is normal. Sustained heat shortens battery life.`,
       });
     }
+  }
+
+  // ⚠️ ZEROED, AND SETTLED, OR NOTHING - FOR THE POINT RULE. TEM-5 / D52
+  // (parasitic.ts parasiticAlertSeverity): critical on today's point rule
+  // (zeroed, at rest, settled, a DISCHARGE over 0.150 A) OR the parked band
+  // 'high'; warn on today's point rule (over 0.085 A) OR band 'elevated'.
+  // Math.abs is gone: a charging current is never a drain. The unzeroed
+  // offset is larger than the thresholds, so an unzeroed board raises nothing
+  // on either side (parkedDraw never judges an unzeroed channel), and a
+  // reading already raised as a sensor fault is not a drain either.
+  const tp = t && t.volts != null && t.amps != null ? t : null;
+  const sensorFaultNow = tp != null && isSensorFault(tp);
+  const parasitic = parasiticAlertSeverity({
+    point: tp ? {
+      amps: tp.amps, atRest: (tp.flags & TFlag.AT_REST) !== 0,
+      restedSeconds: ctx.socState?.restedSeconds ?? 0, zeroed: ctx.zeroed === true, sensorFault: sensorFaultNow,
+    } : null,
+    parked: sensorFaultNow ? null : ctx.parked ?? null,
+  });
+  if (parasitic) out.push(parasiticCandidate(v, parasitic, tp, ctx));
+
+  // TEM-2: the sensor itself, said once, while its annotation is open.
+  const tsf = ctx.tempSensorFault;
+  if (tsf && Number.isFinite(tsf.fromS)) {
+    const what = tsf.kind === 'TEMP_ABSENT' ? 'has not produced a reading' : 'has not produced a usable reading';
+    const v28 = tsf.kind === 'TEMP_ABSENT' && ctx.hardware !== 'V1'
+      ? ' If this is a V2.8 board, its temperature sensor may not be fitted.' : '';
+    out.push({
+      kind: 'temp_sensor_fault',
+      severity: 'warn',
+      title: `${v}: the monitor's temperature sensor is not working`,
+      body: `The monitor's temperature sensor ${what} since ${utcMinute(tsf.fromS)}. Health and resting-charge figures that need temperature are paused.${v28}`,
+    });
   }
 
   /* ------------------------------ age ------------------------------ */
@@ -612,16 +1039,31 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
   switch (kind) {
     case 'soh_watch':
     case 'soh_replace':
-      return !!ctx.soh && ctx.soh.soh > SOH_WATCH_BELOW + 0.05;
+      return sohCleared(ctx.soh);
     case 'soc_low':
-    case 'soc_critical':
-      return !!ctx.socState && ctx.socState.soc > 0.62;
+    case 'soc_critical': {
+      // Today's clear point on the legacy integrator, AND nothing the app can
+      // see still puts the charge at or under it: the displayed figure, or a
+      // withheld count's whole range (stricter, never sooner, D51).
+      if (!ctx.socState || !(ctx.socState.soc > SOC_CLEAR_PCT / 100)) return false;
+      const sd = legacySeedInForce(ctx);
+      if (sd && !(sd.soc > SOC_CLEAR_PCT / 100)) return false;
+      const q = shownCharge(ctx);
+      if (q && !(q.value > SOC_CLEAR_PCT)) return false;
+      const c = ctx.chargeCeiling;
+      if (c && Number.isFinite(c.hiPct) && !(c.hiPct > SOC_CLEAR_PCT)) return false;
+      return true;
+    }
     // ⚠️ A MISSING READING DOES NOT CLEAR AN ALERT. These decide whether a
     // raised alert has resolved, so `null` must answer false: "we cannot see
     // the value any more" is not evidence that the problem went away, and
     // silently clearing a parasitic-drain warning because the ADC dropped out
     // is the worst direction to fail in.
     case 'parasitic_drain':
+      // |amps| stays here: in the CLEAR rule it is the strict direction (a
+      // charging reading does not show the drain gone). A parked band still
+      // at elevated or high holds it open.
+      if (ctx.parked?.kind === 'assessed' && (ctx.parked.band === 'elevated' || ctx.parked.band === 'high')) return false;
       return t?.amps != null && Math.abs(t.amps) < PARASITIC_NORMAL_A * 0.8;
     case 'alternator_low':
       // R4: the same temperature-compensated floor the raise point uses,
@@ -630,10 +1072,12 @@ export function shouldClear(kind: AlertKind, ctx: AlertContext): boolean {
       return t?.volts != null && (t.volts > alternatorLowFloorV(t.tempC) + 0.15
         // The R4 current gate must resolve an existing warning too. Keep a
         // positive-current margin and the same sustain requirement so one
-        // charging sample cannot flap the alert.
+        // charging sample cannot flap the alert. B4.4: and the whole offset
+        // band above that margin (stricter; never clears sooner).
         || ((t.flags & TFlag.ENGINE_RUNNING) !== 0
           && ctx.altLowMeanAmps != null && Number.isFinite(ctx.altLowMeanAmps)
           && ctx.altLowMeanAmps > ALTERNATOR_LOW_NOT_CHARGING_A + 0.2
+          && bandVerdict(ctx.altLowMeanAmps, altLowOffsetA(ctx), ALTERNATOR_LOW_NOT_CHARGING_A + 0.2) === 'above'
           && sustained(ctx, 'alternator_low', ctx.now ?? Math.floor(Date.now() / 1000), SUSTAIN_ALTERNATOR_LOW_S)));
     case 'alternator_high':
       return t?.volts != null && t.volts < OVERCHARGE_VOLTAGE - 0.2;
@@ -700,5 +1144,67 @@ export function kindsToKeepOpen(
     if (shouldClear(kind, ctx) || notApplicable(kind, ctx)) continue;
     keep.push(kind);
   }
-  return keep;
+  // SOH-10: one condition at two depths. A firing (or held) deeper kind
+  // SUPERSEDES the shallower one, which resolves rather than staying open
+  // beside it: soh_replace over soh_watch, soc_critical over soc_low.
+  return keep.filter((k) => {
+    const deeper = SUPERSEDED_BY[k];
+    return !(deeper && (firing.has(deeper) || keep.includes(deeper)));
+  });
+}
+
+/** The deeper kind that supersedes each shallower one (the same condition at two depths). */
+const SUPERSEDED_BY: Partial<Record<AlertKind, AlertKind>> = { soh_watch: 'soh_replace', soc_low: 'soc_critical' };
+
+/**
+ * One alert pass, decided: what to raise and what to hold open. The caller
+ * raises `raise` and resolves every open kind not in [...raise kinds,
+ * ...keepOpen].
+ *
+ * ⚠️ A HELD DEEPER KIND SWALLOWS THE SHALLOWER CANDIDATE (SOH-10). With
+ * soh_replace open and held (its clear point is 85 %), a later update whose
+ * point reads 'watch' (66 %, interval 65.2-67) must not raise soh_watch beside
+ * it: 0 passes with both open. The same for soc_critical over soc_low. The
+ * deeper alert stays open, so nothing is quieter.
+ */
+export function alertPassPlan(
+  openKinds: readonly string[],
+  candidates: readonly Candidate[],
+  ctx: AlertContext,
+): { raise: Candidate[]; keepOpen: AlertKind[] } {
+  const keepOpen = kindsToKeepOpen(openKinds, candidates, ctx);
+  const raise = candidates.filter((c) => {
+    const deeper = SUPERSEDED_BY[c.kind];
+    return !(deeper && keepOpen.includes(deeper));
+  });
+  return { raise, keepOpen };
+}
+
+/**
+ * C2: when an open soh_watch / soh_replace may clear. Only a figure that IS a
+ * figure clears it: band known, a qualifier that is not withheld, and the
+ * PRECISION interval's lower edge above SOH_WATCH_BELOW + 0.05 (85 %); and
+ * today's rule (`legacy`), whenever its band is known and whatever its
+ * confidence, above 85 % too, so nothing clears sooner than today (D51). An unknown or withheld figure never clears:
+ * computeSoh's 'unknown' used to be soh 1, which cleared an open soh_replace
+ * once the last good rested start left the 45-day window.
+ *
+ * A result without the SOH-8 fields at all (`precisionLo` and `q` both
+ * undefined: the pre-B3.3 shape, which only hand-built test contexts have -
+ * computeSoh always sets both, null when there is no band) keeps today's
+ * point rule, still refusing an 'unknown' band.
+ */
+function sohCleared(s: SohResult | null): boolean {
+  if (!s || s.band === 'unknown' || !Number.isFinite(s.soh)) return false;
+  // Today's rule (`legacy`) at ANY confidence: batch-1's clear compared its
+  // point with 85 % whatever the confidence (round-2 review), so a legacy
+  // point at or under 85 % holds the alert even when its confidence is under
+  // the 0.4 raise gate. Band 'unknown' (n < 3) is batch-1's soh 1, which
+  // never held.
+  const lg = s.legacy;
+  if (lg && lg.band !== 'unknown' && lg.soh != null && Number.isFinite(lg.soh) && !(lg.soh > SOH_WATCH_BELOW + 0.05)) return false;
+  const shaped = s as Partial<SohResult>;
+  if (shaped.precisionLo === undefined && shaped.q === undefined) return s.soh > SOH_WATCH_BELOW + 0.05;
+  if (!s.q || s.q.tier === 'withheld' || s.precisionLo == null || !Number.isFinite(s.precisionLo)) return false;
+  return s.precisionLo > SOH_WATCH_BELOW + 0.05;
 }

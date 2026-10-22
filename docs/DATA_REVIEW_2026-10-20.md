@@ -18,6 +18,9 @@
 >   +/-4-8 SoC-point figure is an upper estimate, not a measured error.
 > - Recommendation #26(b) (restart the CDR clock after the shutdown steps) is
 >   a loosening: simulated, it publishes 3 rests that read 118-175 mV high.
+> - The 10-18 02:52Z "+1200 A" records and reboot cluster were a temporary
+>   ground test (board ground moved from S- to battery negative, then back);
+>   see 4.2.
 > - Built the same day: the app half of #3, #4, #5 and #6, plus the EMA's
 >   12-hour "settled" (#13 in part) - see OPEN_WORK E3.
 
@@ -66,7 +69,7 @@ Times are UTC (Z) unless marked CDT.
 - 4 raised the figure by 6.2-15.6 points.
 - 3 raised it by 0.3-1.3 points to a clamped 100%.
 - 2 lowered it.
-- 5 of the 9 ended at exactly 100%.
+- 5 of the 9 ended at exactly 100%. *(B5.3 recount, 2026-10-21: this holds. The steps in `samples_441d644f733a_clean.csv` (kept rows, `t_s`, steps over 120 s or less) are 10-06 02:08Z +6.2, 10-06 06:39Z +0.6, 10-07 01:55Z +1.3, 10-12 03:24Z +15.6 and 10-12 05:24Z +0.3 points, each to exactly 1.000. The "4 of 9" in the study, and in firmware `main.cpp` at `ocvAnchorDecision`, came from `rests.json` `soc_jumps`, which lists only steps of 0.4 points or more and so misses the +0.3 step at 10-12 05:24Z, 8.1 h after the stop. The firmware comment is the one to correct.)*
 - 7 of the 9 fired about 65 minutes after a ~0.5 A wake-up load, not after a drive. So on this car the "65-minute reading" is mostly a late-rest reading taken after a wake-up.
 
 On **every** rest that reached 12 hours, the board **refused** the 65-minute fit: its own V0/V1/V2 decay ratios were 0.84-1.89 against the 0.70 cap. A 12-hour correction therefore removes 1-4 days of counter drift plus anchors taken in *other* rests. It does not undo a 65-minute anchor from the same rest. [coulomb-1]
@@ -153,8 +156,8 @@ These are readings, meaning true draw plus offset. The true draw is unknown, but
 ### 3.1 The CDR three-window fit rarely answers on this car, and refusing is correct
 
 - Across 96 quiet stretches of 65 min or more, the board's rules publish **12** (10 "settled", 2 "fitted") and refuse **84** (61 not slowing, 12 first-step, 8 speeding up, 3 turned). [ocv-1]
-- **The first stretch after a drive is refused 35 of 37 times.** Its 20-minute steps grow instead of shrinking: median d2/d1 = 1.27 (IQR 0.99-1.71). [ocv-1, corrected]
-- On the 10 rests where it can be checked, the refused formula value sits **+130 to +397 mV above V(12 h)** (median +194 mV, about 24 SoC points). Every refused post-drive value lies above V2, which is the wrong side of a falling curve. **Keep the guard exactly as it is.** [ocv-1, corrected]
+- **The first stretch after a drive is refused 35 of 37 times.** Its 20-minute steps grow instead of shrinking: median d2/d1 = 1.25 (quartiles 1.00 / 1.62; B2.4, `ocvStretchVerdicts.test.ts`, on the 37 post-drive stretches; this line said 1.27, IQR 0.99-1.71, corrected by B5.3). [ocv-1, corrected]
+- On the 10 rests where it can be checked, the refused formula value sits **+130 to +397 mV above V(12 h)** (median +194 mV, about 24 SoC points; the study's figure on its 10 rests). B2.4's pinned set of 10 in-band stretches, a different population, gives +129.7 to +412.5 mV (median +208.1 mV; `ocvStretchVerdicts.test.ts`), which is the 130-413 mV the plan quotes in its later sections; the two ranges are not one measurement. **Most, not all, refused post-drive values lie above V2**, the wrong side of a falling curve: 28 of 35 on B2.4's stretch set and 33 of 37 on B2.1's harness port (37 of 39 refused there). The rest are falls that decelerate too slowly (0.70 < k < 1); their formula lands below V2, on the right side, and only the 0.70 cap refuses them, which is why the cap must not be loosened (D46). This line said "every refused post-drive value lies above V2", corrected by B5.3. **Keep the guard exactly as it is.** [ocv-1, corrected]
 - **New: why the post-drive stretches fail.** The car shuts down in steps *inside* the CDR windows. In all 37 first stretches, the voltage jumps up two or three times, at about 9, 19 and 30 minutes, by +8-28 mV each (median +12.2 mV). Each jump comes with a current step of about +0.12 A, which is a load releasing, below the 0.5 A load detector. The jumps add up to 35-50 mV, more than the window steps themselves. The windows assume the load came off at t = 0; on this car it keeps coming off for about 30 minutes. Starting the rest clock after the last step would be a definitional decision for Chris, not a loosening. [ocv verifier missed item]
 - Over 21 days the board published **11 readings**: 5 at 65 minutes (none visible after 10-07) and 6 at 12 hours. 202 of 611 estimator reads (33%) held no reading at all, because readings are kept only in RAM. [ocv-1]
 
@@ -228,7 +231,7 @@ The mean fall is **-162 mV** (-120 to -245) while board temperature falls 16-30 
 - The records happened in the first ~90 s after a board boot, and the board had a watchdog reset at 02:56:44Z. [cranks-2, temperature-13 corrected]
 - **`CrankGate.h:62` tests `fabsf(iAtVmin) >= 50`, which ignores sign.** [cranks-2]
 - Both SoH gates refuse these records (NO_START). However, `resistanceTrendPoints` plots #79, 81, 82, 83 and 84 at **0.635-0.718 mΩ** on the history chart; #80 drops out because its r_int is 0. Falcon #8 (a 22.8 A transient at 37.9 mΩ) plots the same way. [cranks-2, health-12]
-- Ask Luke what happened at the car at 21:52 CDT on 10-17. Work on a connector or cable would fit.
+- **Explained (Chris, 2026-10-20):** at 21:52 CDT on 10-17 Chris and Luke were testing moving the board's ground from the shunt's S- to the battery negative terminal; it was moved back to S- (the permanent ground) that night or the next day. The six records and the reboot cluster are that test. While it was on battery negative, parked current read about 40-68 mA more negative at the same board temperature, so that window is a separate measurement setup for any current analysis.
 
 ### 4.3 Resistance depends on the battery's recent history
 
@@ -429,7 +432,7 @@ The "Needs Chris/Luke" column means physically at the car or board, or a product
 4. A reference CCA or conductance test of the battery (#15).
 5. Decisions: SoH band hysteresis and the "at threshold" state (#14), the Arrhenius presentation (#16), the `SAMPLES_LOST` gate (#19), the temperature-alert trigger (#21), the rest-clock definitions (#26).
 6. Approve the cloud write nulling the false-crank resistances (#22).
-7. Ask Luke what happened at the car at **21:52 CDT on 10-17**. In the first 90 s after a boot the current railed at +1200 A and the temperature jumped between 36 and 69 °C, followed by a watchdog reset at 21:56 CDT.
+7. ~~Ask Luke what happened at the car at 21:52 CDT on 10-17.~~ Answered: a temporary ground test (S- -> battery negative, then back to S-). See 4.2.
 8. Review and flash the firmware PRs (#2, #10, #11, #12, #20).
 9. Publish an OTA once #3-#6 land, since today's merged history charts should not reach phones as they are.
 

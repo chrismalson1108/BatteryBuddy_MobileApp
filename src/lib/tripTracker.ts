@@ -60,7 +60,7 @@ const MAX_ACCURACY_M = 100;
  * HARD_CAP_MS). It used to BE the stop - a flat 45 minutes - which cut a long
  * drive short and kept a parked phone recording for 45 minutes for nothing.
  * The real stop is now "the car has stopped"; this only ends a session the
- * board never comes back to. The name is kept for its stored deadline.
+ * board never returns to. The name is kept for its stored deadline.
  */
 export const LINK_LOST_GRACE_MS = HARD_CAP_MS;
 

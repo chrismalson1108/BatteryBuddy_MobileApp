@@ -9,7 +9,9 @@
  */
 
 import { Chemistry } from '../device/contract';
-import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from './parasitic';
+// The leaf, not parasitic.ts: parasitic.ts imports bands.ts, which imports this
+// file, and PARASITIC below is computed at load (B3.4, parasiticThresholds.ts).
+import { PARASITIC_CONCERN_A, PARASITIC_ELEVATED_A, PARASITIC_NORMAL_A } from './parasiticThresholds';
 
 /* ------------------------------------------------------------------ *
  * Open-circuit voltage -> state of charge
@@ -80,10 +82,12 @@ export const OCV_TABLE: Record<Chemistry, readonly number[]> = {
 export const OCV_TEMPCO_V_PER_C = 0.0013;
 
 /**
- * Four hours: the rest after which a terminal voltage is a settled OCV
- * (BU-903: 4 h minimum, 24 h recommended). Device anchors are recorded with
- * rested_s 3900 (the three-window fit horizon) or 43200; screens that want a
- * "genuinely settled" row compare against this, not a literal.
+ * Four hours: BU-903's minimum rest (4 h minimum, 24 h recommended). On 733a
+ * a 4-hour reading was still 79-165 mV above its 12-hour value; qualifiers
+ * come from ocvQuality.ts (plan B3.1; until it lands, the qualifier core in
+ * qualifier.ts and bands.ts settlingBoundV). Device anchors are recorded
+ * with rested_s 3900 (the three-window fit horizon) or 43200; screens that
+ * want this threshold compare against this, not a literal.
  */
 export const SETTLED_REST_S = 4 * 3600;
 
@@ -97,7 +101,17 @@ function tableFor(chem: Chemistry): readonly number[] {
   return OCV_TABLE[chem];
 }
 
-/** Normalize a measured OCV to its 25 C equivalent before table lookup. A non-finite temperature is read as 25 C. */
+/**
+ * Normalize a measured OCV to its 25 C equivalent before table lookup.
+ *
+ * ⚠️ A NON-FINITE TEMPERATURE IS READ AS 25 C HERE, AND ONLY FOR THE GOLDEN
+ * VECTORS. fixtures/ocvSocVectors.json (shared byte-for-byte with the
+ * firmware's test/ocvsoc_vectors.cpp) pins "null means 25 C" for the pure
+ * table lookup. No call site may rely on it (D6: never assume 25 C): every
+ * conversion of a real reading goes through socFromOcvChecked, which refuses
+ * an absent or invalid temperature, and __tests__/ocvTempValidity.test.ts
+ * fails if a call site under src/ passes `?? 25` or NaN into socFromOcv.
+ */
 export function ocvAt25C(volts: number, tempC: number): number {
   const t = Number.isFinite(tempC) ? tempC : 25;
   return volts - OCV_TEMPCO_V_PER_C * (t - 25);
@@ -119,6 +133,26 @@ export function socFromOcv(volts: number, chem: Chemistry, tempC = 25): number {
     }
   }
   return 1;
+}
+
+/**
+ * socFromOcv for a REAL reading: null unless the temperature is a measurement.
+ *
+ * ⚠️ D6: REFUSE, NEVER ASSUME 25 C. Null when `tempValid` is false (the board's
+ * TEMP_STUCK flag, a frozen run in the log, a temperature-purpose data-quality
+ * annotation - domain/frozenTemp.ts ocvTempValid decides), when the
+ * temperature is null or not finite, or when the volts are not finite. At
+ * 5 C the 25 C assumption is 26 mV, 3.1-3.8 points; at the data's 4.3 mV/C
+ * upper value it is 86 mV, about 10 points. The caller shows the volts and
+ * withholds the percentage. Throws RangeError for a chemistry outside the wire
+ * enum, exactly as socFromOcv does.
+ */
+export function socFromOcvChecked(
+  volts: number, chem: Chemistry, tempC: number | null | undefined, tempValid: boolean,
+): number | null {
+  tableFor(chem);
+  if (!tempValid || tempC == null || !Number.isFinite(tempC) || !Number.isFinite(volts)) return null;
+  return socFromOcv(volts, chem, tempC);
 }
 
 /** Inverse of the above - the OCV a battery at this SoC should rest at, at this temperature. */
@@ -205,17 +239,31 @@ function interp(pts: [number, number][], x: number): number {
  * Charging-system thresholds (detecting engine/alternator state)
  * ------------------------------------------------------------------ */
 
-/** Above this at the terminals, something is actively charging. */
-export const CHARGING_VOLTAGE = 13.3;
+/*
+ * ⚠️ NO CHARGING THRESHOLD HERE. This file carried CHARGING_VOLTAGE (a 13.3 V
+ * literal) beside the board's own CHARGING_VOLTS (13.2 V, device/contract.ts,
+ * pinned to the firmware's car::Thresholds::chargingVolts); the simulator used
+ * one and every other path the other. CHARGING_VOLTS is the one threshold
+ * (plan B1.6); __tests__/oneConstantPerQuantity.test.ts fails if a second
+ * comes back.
+ */
 /** A healthy alternator holds roughly this band. Outside it is a fault. */
 export const ALTERNATOR_OK = { min: 13.6, max: 14.9 } as const;
 /** Sustained above this cooks the battery — regulator fault. */
 export const OVERCHARGE_VOLTAGE = 15.0;
 
 /**
- * A crank is "healthy" if the terminals stay above this. [WELL-ESTABLISHED as a
- * rule of thumb] The classic figure is 9.6 V during a load/crank test at 0 °F.
- * Warm cranks should stay well above 10 V.
+ * The BCI load-test floor (SOH-13, B3.3): a battery loaded at HALF its rated
+ * CCA for 15 s, at 21 °C (70 °F) or warmer, should hold 9.6 V or more at the
+ * end of the 15 s. It is a SUSTAINED criterion on a fixed load: crankQuality
+ * compares it with the mean voltage once the starter is turning, never with
+ * the inrush minimum (vMin), which every healthy vehicle takes below it.
+ *
+ * ⚠️ FLAT, NOT TEMPERATURE-ADJUSTED (D18). The load test's own table lowers
+ * the floor in the cold (about 9.4 V at 10 °C down to 8.5 V at -18 °C); applying it would
+ * LOOSEN the weak-crank alert on exactly the mornings a weak battery fails, on
+ * a curve this hardware has never been checked against. Revisit with winter
+ * data.
  */
 export const CRANK_FLOOR_V = 9.6;
 

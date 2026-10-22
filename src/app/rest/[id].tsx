@@ -5,15 +5,18 @@ import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
 import { impliedSocPct } from '../../domain/estimation';
-import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, type RestPoint } from '../../domain/ocvFit';
+import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, restPointsFrom, type RestPoint } from '../../domain/ocvFit';
 import { ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { restEma } from '../../domain/ocvEma';
 import {
-  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine, settledFully,
+  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine, settledFully, unsettledHint,
   type DirectReading, type Reading65, type Rest, type Verdict,
 } from '../../domain/restReadings';
-import { loadRests } from '../../lib/restsData';
+import { loadRestsQualified, type QualifiedRests } from '../../lib/restsData';
+import { projectionsForRests } from '../../domain/ocvProjection';
+import { hoursAfterStopText, restChargeHint, restChargeText, restSocQ, restTierPill } from '../../ui/restTier';
 import { MethodComparison } from '../../ui/MethodComparison';
+import { measuredTempText, TEMP_NOT_MEASURED_TEXT } from '../../domain/measuredTemp';
 import { Body, Caption, Card, Divider, EmptyState, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { RestCurveChart } from '../../ui/charts';
 import { radius, space, type as T, useTheme } from '../../ui/theme';
@@ -37,17 +40,30 @@ export default function RestDetailScreen() {
   const summary = fleet.find((f) => f.device?.device_id === deviceId);
   const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
   const [rest, setRest] = useState<Rest | null | undefined>(undefined);
+  const [loaded, setLoaded] = useState<QualifiedRests | null>(null);
   const [open, setOpen] = useState<number>(0);
 
   const load = useCallback(async () => {
     if (!deviceId) { setRest(null); return; }
-    const rests = await loadRests(deviceId);
-    setRest(findRest(rests, restId, atS));
-  }, [deviceId, restId, atS]);
+    // Plan B4.2: every Best qualified (chemistry, voltage calibration) and the B1.6 verdicts passed on.
+    const q = await loadRestsQualified(deviceId, { chemistry: summary?.battery ? chem : null });
+    setLoaded(q);
+    setRest(findRest(q.rests, restId, atS));
+  }, [deviceId, restId, atS, chem, summary?.battery]);
   useEffect(() => { void load(); }, [load, fleet]);
   // The tracking average (ocvEma.ts): shown beside the 65-minute reading,
   // never picked. Memoised before the early returns - it walks the whole log.
   const ema = useMemo(() => (rest ? restEma(rest) : null), [rest]);
+  // The 6-hour projection (plan B3.1 OCV-2, wired here by B4.2): prequential over every rest of this
+  // board, neighbours never across a trend boundary. A comparison row only - never primary, never a percentage.
+  const proj = useMemo(() => {
+    if (!rest || !loaded) return undefined;
+    const i = loaded.rests.findIndex((r) => r.id === rest.id);
+    if (i < 0) return null;
+    try {
+      return projectionsForRests(loaded.rests, { annotations: loaded.annotations, deviceId, tempRows: loaded.tempRows })[i] ?? null;
+    } catch { return null; }
+  }, [rest, loaded, deviceId]);
 
   useEffect(() => {
     nav.setOptions({ title: rest ? `Rest · ${new Date(rest.startS * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}` : 'Rest' });
@@ -61,8 +77,21 @@ export default function RestDetailScreen() {
   }
 
   const chartW = width - space.lg * 4;
-  const pct = (v: number, tempC: number | null) => impliedSocPct(v, chem, tempC);
   const best = rest.best;
+  // A reading whose temperature was not measured has no percentage (plan B1.6). The verdict is REQUIRED
+  // (B3.3): every caller passes the real one - Best.tempValid, or loadRestsQualified's tempValidAt.
+  const pct = (v: number, tempC: number | null, tempValid: boolean) => impliedSocPct(v, chem, tempC, tempValid);
+  const tempValidAt = loaded?.tempValidAt ?? (() => false);
+  const qctx = { voltsCalibrated: loaded?.voltsCalibrated ?? false, chem };
+  const bestQ = restSocQ(best);
+  // Review round 3: the figure is the qualifier's own display (displayText, D2 / B1.5) - '≈' on Estimated
+  // and Rough, Rough to the nearest 5 % - the same text the rests list shows (restChargeText). Null when
+  // settling, withheld or unqualified.
+  const bestText = restChargeText(best);
+  const bestPill = restTierPill(best);
+  // B3.1's single rest clock: the time since the stop the log saw; with no log, the board's own rest count.
+  const bestWhen = !best ? null : best.parkedS != null ? hoursAfterStopText(best.parkedS, rest.engineOff)
+    : best.restedS != null ? `${hoursText(best.restedS)} at rest (the monitor's own count)` : null;
   // The 65-minute reading the page is about: the one the check compares,
   // else the first one that lines up with the log.
   const main: Reading65 | null = mainReading65(rest);
@@ -82,23 +111,38 @@ export default function RestDetailScreen() {
   const plotRows = lastQuiet != null ? rest.rows.filter((r) => r.epoch_s <= lastQuiet) : rest.rows;
   const whole = stride(plotRows, 600).map((r) => ({ x: (r.epoch_s - rest.startS) / 3600, v: r.volts }));
   const wholeSpanH = plotRows.length ? (plotRows[plotRows.length - 1].epoch_s - rest.startS) / 3600 : 0;
-  // The quiet stretch the main reading came from, for the method comparison:
-  // from its start to the first load after it.
-  const stretchEnd = main ? (rest.loads.find((l) => l.atS > main.startS)?.atS ?? Infinity) : Infinity;
-  const stretch: RestPoint[] = main && rest.hasLog
-    ? rest.rows
-      .filter((r) => r.epoch_s >= main.startS && r.epoch_s < stretchEnd)
-      .map((r) => ({ t: (r.epoch_s - main.startS) / 60, volts: r.volts, tempC: r.temp_c }))
+  // The method comparison's points (plan B3.1): the WHOLE rest, t from the
+  // engine stop, loads and the 30 minutes after each left out (ocvFit
+  // quietPoints; the car's own shutdown draw after a stop known to 30 s starts
+  // no recovery exclusion) and every temperature judged (restPointsFrom) - the
+  // same conversion the vehicle screen's currentRest uses, so one rest gives the
+  // same estimates on both screens.
+  // B3.1 hand-off: every temperature judged on the whole log (frozen runs) and on the annotations too.
+  const stretch: RestPoint[] = rest.hasLog
+    ? restPointsFrom(rest.rows, rest.startS, {
+      stopObserved: rest.engineOff, stopGapS: rest.stopGapS ?? null,
+      ...(loaded ? { judgeRows: loaded.tempRows.map((r) => ({ ...r, amps: null })), tempInvalidAt: loaded.tempInvalidAt } : {}),
+    })
     : [];
 
   /* ---- every reading, in order ----------------------------------------- */
   type Item = { atS: number; title: string; sub: string | null; value: string | null; counts: boolean; tone: string };
   const items: Item[] = [];
+  // "N h after engine stop" on every reading (B4.2), on B3.1's rest clock; nothing to say with no log.
+  const since = (atS: number, parkedS?: number | null) => (parkedS != null || rest.hasLog
+    ? hoursAfterStopText(parkedS ?? (atS - rest.startS), rest.engineOff) : null);
+  const joinSub = (...xs: (string | null)[]) => xs.filter(Boolean).join(' · ') || null;
+  // " · 20 °C" for a measured temperature, " · temperature not measured" otherwise (loadRestsQualified's
+  // verdict, which refuses when it cannot be reached), nothing with no temperature.
+  const tempNote = (atS: number, tempC: number | null) => {
+    const tt = measuredTempText(tempC, tempC != null && tempValidAt(atS, tempC));
+    return tt ? ` · ${tt}` : '';
+  };
   for (const r of rest.readings65) {
     items.push({
       atS: r.atS,
       title: reading65Title(r),
-      sub: reading65Sub(r),
+      sub: joinSub(since(r.atS), reading65Sub(r, tempValidAt)),
       value: r.volts != null ? `${r.volts.toFixed(3)} V` : '—',
       counts: !!best && best.kind !== 'direct' && best.atS === r.atS && best.volts === r.volts,
       tone: r.volts != null ? t.watch : t.textFaint,
@@ -108,7 +152,10 @@ export default function RestDetailScreen() {
     items.push({
       atS: d.atS,
       title: directTitle(d),
-      sub: `${directLabel(d, rest.engineOff)}${d.tempC != null ? ` · ${d.tempC.toFixed(0)} °C` : ''}`,
+      // directLabel already reads "N h after the engine stopped" (or "after N h at rest" with no log).
+      // B5.4 (D9): the reading's temperature only when it is a measurement (its own B1.6 verdict), never a
+      // stuck sensor's "20 °C" beside "temperature not measured".
+      sub: `${directLabel(d, rest.engineOff)}${tempNote(d.atS, d.tempC)}`,
       value: `${d.volts.toFixed(3)} V`,
       counts: !!best && best.kind !== 'prediction' && best.atS === d.atS && best.volts === d.volts,
       tone: t.good,
@@ -124,10 +171,19 @@ export default function RestDetailScreen() {
   }
   items.sort((a, b) => a.atS - b.atS);
 
+  // Plan B1.6 (review note): both readings sit in this rest, so a rest whose
+  // reading that counts is at a temperature that was not measured (stuck,
+  // frozen, annotated) gives no points either - the delta of two conversions
+  // at one stuck value is still two conversions nobody can stand behind.
+  // B4.2: each reading's own verdict as well (loadRestsQualified tempValidAt: the log's frozen runs and
+  // the annotations), never a literal true.
+  const restTempOk = best != null && best.tempValid;
   const checkPts = rest.check
     ? (() => {
-      const a = pct(rest.check.predicted.volts!, rest.check.predicted.tempC);
-      const b = pct(rest.check.against.volts, rest.check.against.tempC);
+      const pr = rest.check.predicted;
+      const ag = rest.check.against;
+      const a = pct(pr.volts!, pr.tempC, restTempOk && tempValidAt(pr.atS, pr.tempC));
+      const b = pct(ag.volts, ag.tempC, restTempOk && tempValidAt(ag.atS, ag.tempC));
       return a != null && b != null ? b - a : null;
     })()
     : null;
@@ -143,20 +199,28 @@ export default function RestDetailScreen() {
               <Row style={{ marginTop: space.sm }} gap={space.lg}>
                 <Stat label="Resting voltage" value={best.volts.toFixed(3)} unit="V" />
                 {/* A reading still settling is surface charge: no percentage. */}
+                {/* Plan B4.2 (OCV-1): the charge is the reading's qualified figure - its tier and range - and
+                    no number where the qualifier withholds one. */}
                 <Stat
                   label="Implies"
-                  value={best.kind !== 'settling' ? pct(best.volts, best.tempC)?.toString() ?? '—' : '—'}
-                  unit={best.kind !== 'settling' && pct(best.volts, best.tempC) != null ? '%' : undefined}
+                  value={bestText != null ? bestText.replace(/%$/, '') : '—'}
+                  unit={bestText != null ? '%' : undefined}
                   hint={best.kind === 'settling' ? 'still settling - reads high'
-                    : pct(best.volts, best.tempC) == null ? 'chemistry unknown'
-                    : best.kind === 'direct' && !settledFully(best) ? 'charge - may read high under 12 h' : 'charge'}
+                    : !best.tempValid ? (best.pctWithheld ?? 'temperature not measured')
+                    : bestQ ? (restChargeHint(best) ?? 'charge')
+                    : pct(best.volts, best.tempC, best.tempValid) == null ? 'chemistry unknown'
+                    : best.kind === 'direct' && !settledFully(best) ? `charge - ${unsettledHint(best)}` : 'charge'}
                 />
                 <Stat
                   label="Rested"
                   value={best.restedS != null ? hoursText(best.restedS).replace(' h', '') : '—'}
                   unit={best.restedS != null ? 'h' : undefined}
-                  hint={best.tempC != null ? `at ${best.tempC.toFixed(0)} °C` : undefined}
+                  hint={best.tempC != null ? (best.tempValid ? `at ${best.tempC.toFixed(0)} °C` : TEMP_NOT_MEASURED_TEXT) : undefined}
                 />
+              </Row>
+              <Row gap={6} style={{ marginTop: space.sm, flexWrap: 'wrap', alignItems: 'center' }}>
+                {bestPill ? <Pill label={bestPill.label} color={bestPill.tone === 'good' ? t.good : bestPill.tone === 'watch' ? t.watch : t.unknown} filled={bestPill.filled} /> : null}
+                {bestWhen ? <Caption>{bestWhen}</Caption> : null}
               </Row>
               <Caption style={{ marginTop: space.sm }}>{best.label} · {clock(best.atS)}</Caption>
               {rest.check ? (
@@ -183,7 +247,7 @@ export default function RestDetailScreen() {
         {main?.volts != null || ema ? (
           <MethodComparison
             title="Resting voltage, two ways"
-            methods={restVoltageMethods(main, ema)}
+            methods={restVoltageMethods(main, ema, proj, qctx)}
             hint={emaHint(main, ema)}
           />
         ) : null}
@@ -289,8 +353,8 @@ export default function RestDetailScreen() {
         {stretch.length >= 20 ? (
           <MethodComparison
             title="Other ways to predict it"
-            methods={ocvMethods(stretch)}
-            hint={`Each predicts the voltage 12 hours into this quiet stretch at 25 °C, from the ${stretch.length} logged readings since ${clock(main!.startS)}. Tap a row for what it assumes.`}
+            methods={ocvMethods(stretch, { ongoing: rest.ongoing, ...qctx })}
+            hint={`Each predicts the voltage 12 hours after ${rest.engineOff ? 'the engine stopped' : 'the log on this phone began (the engine stop was not seen, so every time here is counted from the first logged reading)'} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from the ${stretch.length} logged readings since ${clock(rest.startS)}. Loads and the 30 minutes after each are left out. Tap a row for what it assumes.`}
           />
         ) : null}
 
@@ -390,10 +454,12 @@ function reading65Title(r: Reading65): string {
   return 'Rebuilt from the log · 65-min';
 }
 
-function reading65Sub(r: Reading65): string | null {
+function reading65Sub(r: Reading65, tempValidAt: (epochS: number, tempC: number | null) => boolean): string | null {
   if (r.source === 'board') {
     const parts: string[] = [];
-    if (r.tempC != null) parts.push(`${r.tempC.toFixed(0)} °C`);
+    // B5.4 (D9): judged at the reading's own time; a temperature that is not a measurement is said as such.
+    const tt = measuredTempText(r.tempC, r.tempC != null && tempValidAt(r.atS, r.tempC));
+    if (tt) parts.push(tt);
     if (r.aligned === false) parts.push('does not line up with the log');
     return parts.length ? parts.join(' · ') : null;
   }

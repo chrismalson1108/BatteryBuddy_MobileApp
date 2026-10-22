@@ -213,7 +213,7 @@ export const MIGRATIONS: string[] = [
    * resistance and catches a different failure (sulfation and self-discharge,
    * rather than plate degradation).
    *
-   * A row is only written when the battery has genuinely rested, so these are
+   * A row is only written after the battery has rested a while, so these are
    * sparse - a handful a week, not a stream. rested_s is stored because the
    * reading's trustworthiness depends on it: 30 minutes of quiet gives a usable
    * number, 4 hours gives a settled one, and a consumer of this table must be
@@ -773,5 +773,91 @@ export const MIGRATIONS: string[] = [
     AND event = 'up' AND reason IS NULL AND uptime_ms = 383291;
   DELETE FROM estimator_state WHERE device_id = '441d644f733a' AND read_at IN (1790899728, 1790904528)
     AND min_free_heap IS NULL AND trip_chg_as IS NULL AND gains_chg IS NULL AND last_ocv_volts IS NULL;
+  `,
+
+  /* v22 - the accuracy batch (plan 2026-10-20 section 4.4, package B1.3).
+   * Additive only: two new tables and nullable columns, nothing backfilled,
+   * no stored value rewritten. The cloud side is
+   * supabase/migrations/20261021000000_accuracy_batch.sql.
+   *
+   * ⚠️ data_annotations: "these rows are not good for that purpose", one store
+   * for every algorithm (src/domain/dataQuality.ts). Seven fault classes and
+   * the 10-18 ground test were stored nowhere, so every analysis re-derived
+   * its own exclusions and no two backtests dropped the same rows. The id is
+   * `${device_id}:${kind}:${from_s}`, so a detector that runs twice writes one
+   * row. ROWS ARE RETRACTED (retracted_at), NEVER DELETED: the record of what
+   * was believed, and when, is part of the evidence. from_s / to_s are board
+   * epochs, like the samples they annotate; to_s NULL = still open. source is
+   * 'detector' | 'owner' | 'analysis', enforced in src/db (upsertAnnotation)
+   * and by a CHECK in the cloud - not here, because a CHECK on an enum would
+   * make resetAll.test.ts's generic one-row seed unwritable.
+   *
+   * ⚠️ temp_references: a battery-case temperature taken by hand (B4.3),
+   * against which the board's own temperature can be lagged (B3.5).
+   * updated_at is its last-write-wins stamp between phones (a correction made
+   * on one phone must not be undone by another phone's stale copy); pushed_at
+   * (local only) is the updated_at the cloud is known to hold, so a row is
+   * sent only when this phone changed it - a pulled row is never sent back.
+   *
+   * Columns, every one NULL = "not reported / not known", never 0 or false:
+   *  - crank_events.capture_rev / capture_rev_source ('record' when the crank
+   *    flags carried it, 'timeline' when inferred from the firmware history);
+   *  - ocv_readings.firmware, estimator_state.firmware: the firmware the phone
+   *    had recorded for the board when the row was written;
+   *  - estimator_state.anchor_byte: RawState byte 1 as decoded (0.34.0+ packs
+   *    the anchor kind and age there; older boards write 0 or 1);
+   *  - device_calibration.itc_counts_per_c / shunt_verified / zero_forced /
+   *    self_current_set: Config bytes 36-37 and byte 28 bits 3-5 (0.34.0+);
+   *  - batteries.rated_cca_source ('label' | 'user' | 'catalog-midpoint' |
+   *    'barcode-title') and rating_standard ('SAE' | 'EN' | 'DIN' | 'JIS');
+   *  - soc_state.anchor_*: the rested anchor the phone's counter was seeded
+   *    from (B3.2). LOCAL ONLY, like the rest of soc_state. */
+  `
+  CREATE TABLE IF NOT EXISTS data_annotations (
+    id               TEXT PRIMARY KEY,
+    device_id        TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    from_s           INTEGER NOT NULL,
+    to_s             INTEGER,
+    source           TEXT NOT NULL,
+    detector         TEXT,
+    detector_version INTEGER,
+    params           TEXT,
+    note             TEXT,
+    retracted_at     INTEGER,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL,
+    CHECK (to_s IS NULL OR to_s >= from_s)
+  );
+  CREATE INDEX IF NOT EXISTS idx_data_annotations_device ON data_annotations(device_id, from_s);
+
+  CREATE TABLE IF NOT EXISTS temp_references (
+    device_id TEXT    NOT NULL,
+    epoch_s   INTEGER NOT NULL,
+    case_c    REAL    NOT NULL,
+    method    TEXT,
+    note      TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    pushed_at  INTEGER,
+    PRIMARY KEY (device_id, epoch_s)
+  );
+
+  ALTER TABLE crank_events ADD COLUMN capture_rev INTEGER;
+  ALTER TABLE crank_events ADD COLUMN capture_rev_source TEXT;
+  ALTER TABLE ocv_readings ADD COLUMN firmware TEXT;
+  ALTER TABLE estimator_state ADD COLUMN anchor_byte INTEGER;
+  ALTER TABLE estimator_state ADD COLUMN firmware TEXT;
+  ALTER TABLE device_calibration ADD COLUMN itc_counts_per_c REAL;
+  ALTER TABLE device_calibration ADD COLUMN shunt_verified INTEGER;
+  ALTER TABLE device_calibration ADD COLUMN zero_forced INTEGER;
+  ALTER TABLE device_calibration ADD COLUMN self_current_set INTEGER;
+  ALTER TABLE batteries ADD COLUMN rated_cca_source TEXT;
+  ALTER TABLE batteries ADD COLUMN rating_standard TEXT;
+  ALTER TABLE soc_state ADD COLUMN anchor_kind TEXT;
+  ALTER TABLE soc_state ADD COLUMN anchor_epoch_s INTEGER;
+  ALTER TABLE soc_state ADD COLUMN anchor_parked_s INTEGER;
+  ALTER TABLE soc_state ADD COLUMN anchor_temp_c REAL;
+  ALTER TABLE soc_state ADD COLUMN anchor_temp_valid INTEGER;
+  ALTER TABLE soc_state ADD COLUMN anchor_volts_cal INTEGER;
   `,
 ];

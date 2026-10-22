@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ScrollView, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { ScrollView, View, Text, TextInput, Pressable, useWindowDimensions, Alert } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { useRouter } from 'expo-router';
 
@@ -9,15 +9,28 @@ import { isImpossibleVoltage } from '../domain/impossibleReading';
 import { SCENARIOS, type SimScenario } from '../device/simEngine';
 import * as DB from '../db';
 import {
-  CAR_STATE_LABEL, CarState, Command, DEVICE_WAVEFORM_SLOTS, OcvMethod, TFlag, WifiState,
+  CAR_STATE_LABEL, CarState, Chemistry, Command, DEVICE_WAVEFORM_SLOTS, OcvMethod, TFlag, WifiState,
   type DeviceInfo, type DeviceStatus, type DeviceConfig, type RawEstimatorState,
 } from '../device/contract';
 import { ContractError } from '../device/codec';
 import { firmwareAtLeast, resetReasonLabel } from '../domain/resetReason';
 import { describeLastReset } from '../domain/crashReport';
 import { storageVerdict } from '../domain/storageHealth';
-import { currentCaveat } from '../domain/currentCaveat';
+import { currentCaveat, fmtChargeAh, offsetSentence, zeroDriftCaveat } from '../domain/currentCaveat';
+import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { liveTempGate, type LiveTempGate } from '../lib/tempHealth';
+import {
+  appCountFigure, appCountView, boardOcvQualified, calibrationRows, endSetupChangeNow, fmtLocalDateTimeExact, invalidStretchSince,
+  netChargeCaveatText, ocvTierText, ocvVoltsCalibratedAtReading, zeroCoversWindow, zeroInsideWindowSentence,
+  parseLocalDateTime, replaceReferencePrompt, rinJumpLine, sameMomentReference, setupChangeAnnotation, setupChangeText,
+  setupKindSpec, tempReferenceFromInput, zeroBoardRefusalText, zeroRefusal, SETUP_KINDS, SETUP_LIST_KINDS, TEMP_REF_METHODS, type CountLike, type DiagRow, type SetupKind,
+} from '../domain/diagnosticsView';
+// ⚠️ B3.5's import scan allows batteryTemp here and in four other files only:
+// the lagged estimate is display-only and must never reach a headline.
+import { checkAgainstReferences, LAG_TEMP_LABEL, PROBE_MAX_RMS_C, PROBE_MIN_EACH_CLASS, PROBE_MIN_PAIRS, type ReferenceCheck } from '../domain/batteryTemp';
 import { OCV_MAX_DECAY_RATIO } from '../domain/ocvFit';
+import { phoneCountQualified, withheldCharge } from '../domain/socCharge';
+import { isChemistry } from '../domain/chemistry';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Sparkline, Stat, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -75,10 +88,17 @@ export default function DiagnosticsScreen() {
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09). The bare hook subscribes to
   // the whole store, so this screen re-rendered on every unrelated write as
   // well as on the 2 Hz telemetry it actually shows.
-  const { transport, telemetry, liveSoc, connection, activeDeviceId, sendCommand,
+  const { transport, telemetry, liveSoc, connection, activeDeviceId, countSummary, sendCommand, syncing,
           simStartEngine, simSetScenario, simAdvanceHours, simSetTimeScale } = useApp(useShallow((s) => ({
     transport: s.transport, telemetry: s.telemetry, liveSoc: s.liveSoc, connection: s.connection,
     activeDeviceId: s.activeDeviceId,
+    // The fleet summary of the vehicle this board is on (its battery and the
+    // board's calibration), for App SoC's qualifier (B3.2 x B4.3). Matched by
+    // device, never by vehicle alone, so another board's battery is never used.
+    countSummary: s.fleet.find((f) => s.activeDeviceId != null && f.device?.device_id === s.activeDeviceId) ?? null,
+    // A boolean, not syncProgress itself: the screen re-judges the
+    // temperature when a sync ENDS, and must not re-render on every progress tick.
+    syncing: s.syncProgress != null,
     sendCommand: s.sendCommand, simStartEngine: s.simStartEngine, simSetScenario: s.simSetScenario,
     simAdvanceHours: s.simAdvanceHours, simSetTimeScale: s.simSetTimeScale,
   })));
@@ -91,6 +111,25 @@ export default function DiagnosticsScreen() {
   // The stored row: the reset cause and zero flag the last sync saw, for when
   // the live read has not answered (or failed).
   const [deviceRow, setDeviceRow] = useState<DB.DeviceRow | null>(null);
+  // The device's data-quality annotations, for whether the board temperature
+  // is valid now (TEMP_FROZEN and friends). null = not loaded: not valid.
+  const [annotations, setAnnotations] = useState<DqAnnotation[] | null>(null);
+  // The B1.6 live gate on the stored log (lib/tempHealth liveTempGate): false
+  // while the newest rows sit in a frozen run even with no annotation yet.
+  // null = not judged yet: not valid. sinceS dates the zero hold (TEM-7).
+  const [gate, setGate] = useState<LiveTempGate | null>(null);
+  const logTempValid = gate ? gate.valid : null;
+  // Every annotation of the device INCLUDING retracted ones: the setup-change
+  // list, and the id check (an id is taken for ever). null = not loaded.
+  const [allAnnotations, setAllAnnotations] = useState<DqAnnotation[] | null>(null);
+  // Battery-case reference readings (TEM-9) and the lagged estimate's check
+  // against them (B3.5 checkAgainstReferences, display only).
+  const [refs, setRefs] = useState<DB.TempReference[] | null>(null);
+  const [refCheck, setRefCheck] = useState<ReferenceCheck | null>(null);
+  // Bumped after this screen writes an annotation or a reference, to re-read them.
+  const [reloadKey, setReloadKey] = useState(0);
+  // The device the per-device state above was loaded for (B3.4 hand-off).
+  const loadedFor = useRef<string | null>(null);
   const [scenario, setScenario] = useState<SimScenario | null>(null);
   const [timeScale, setTimeScale] = useState(1);
 
@@ -140,14 +179,59 @@ export default function DiagnosticsScreen() {
     return () => clearInterval(rawTimer);
   }, [transport]);
 
+  // The board's own stuck flag, as a boolean so the 5 s RawState refresh does
+  // not re-run the loader below unless the flag itself changes.
+  const rawTempStuck = raw?.tempStuck === true;
+
   useEffect(() => {
-    if (!activeDeviceId) { setDeviceRow(null); return; }
+    // ⚠️ RESET ON EVERY DEVICE CHANGE, NOT ONLY ON NONE (B3.4 hand-off). The
+    // previous board's annotations and gate verdict must never judge the next
+    // board's temperature while its own are loading: until they arrive, the
+    // temperature is not judged, which is "not valid" everywhere below.
+    if (loadedFor.current !== activeDeviceId) {
+      loadedFor.current = activeDeviceId;
+      setDeviceRow(null); setAnnotations(null); setAllAnnotations(null); setGate(null);
+      setRefs(null); setRefCheck(null);
+    }
+    if (!activeDeviceId) return;
+    // ⚠️ RE-JUDGED WHEN A SYNC ENDS (B3.4 hand-off): the sync is what brings
+    // the rows and runs the detectors that open or close a frozen run. While
+    // one runs, the last verdict stands.
+    if (syncing) return;
     let cancelled = false;
+    const dev = activeDeviceId;
     void DB.listDevices()
-      .then((ds) => { if (!cancelled) setDeviceRow(ds.find((d) => d.device_id === activeDeviceId) ?? null); })
+      .then((ds) => { if (!cancelled) setDeviceRow(ds.find((d) => d.device_id === dev) ?? null); })
       .catch(() => {});
+    void DB.listAnnotations(dev, { includeRetracted: true })
+      .then((a) => {
+        if (cancelled) return;
+        setAllAnnotations(a);
+        setAnnotations(a.filter((x) => x.retracted_at == null));
+      })
+      .catch(() => { if (!cancelled) { setAnnotations(null); setAllAnnotations(null); } });
+    void liveTempGate(dev, { tempStuck: rawTempStuck })
+      .then((g) => { if (!cancelled) setGate(g); })
+      .catch(() => { if (!cancelled) setGate(null); });
+    void (async () => {
+      try {
+        const rs = await DB.listTempReferences(dev);
+        if (cancelled) return;
+        setRefs(rs);
+        if (!rs.length) { setRefCheck(null); return; }
+        // The rows the lagged estimate needs: from a day before the oldest
+        // reading (the estimate wants 6 h of contiguous history) to just after
+        // the newest. Raw rows older than the local retention simply refuse.
+        const lo = Math.min(...rs.map((r) => r.epoch_s)) - 86400;
+        const hi = Math.max(...rs.map((r) => r.epoch_s)) + 3600;
+        const [rows, anns] = await Promise.all([DB.listSamples(dev, lo, hi), DB.listAnnotations(dev)]);
+        if (cancelled) return;
+        setRefCheck(checkAgainstReferences(
+          rows.map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts })), rs, anns, { deviceId: dev }));
+      } catch { if (!cancelled) { setRefs(null); setRefCheck(null); } }
+    })();
     return () => { cancelled = true; };
-  }, [activeDeviceId, transport]);
+  }, [activeDeviceId, transport, syncing, rawTempStuck, reloadKey]);
 
   useEffect(() => {
     // A frame with no reading is not plotted - a 0 would draw a spike to the
@@ -177,7 +261,100 @@ export default function DiagnosticsScreen() {
   const sameCurve = firmwareAtLeast(firmware, '0.28.0');
   // Live Config first; the stored flag when Config has not been read. Unknown
   // is treated as unzeroed, the direction that does not accuse the car.
-  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null);
+  // B3.4: every offset figure is generated from bands.ts currentOffsetBandA at
+  // the latest board temperature, scaled by the reported shunt.
+  //
+  // ⚠️ ONLY A TEMPERATURE THAT IS VALID NOW (B3.4 review). 733a's sensor has
+  // been frozen at 19.625 °C since 10-18 under an open TEMP_FROZEN annotation;
+  // passing that reading would say "at the current temperature (20 °C)" and
+  // quote 440 mA where the honest unknown-temperature figure is 795 mA. So the
+  // board's own TEMP_STUCK flag, or any live annotation excluding temperature
+  // now, or annotations not loaded yet, all give the unknown-temperature band.
+  // So does the B1.6 live gate on the log (an open frozen run with no
+  // annotation yet, or not judged yet) - B1.6 x B3.4 integration.
+  const offsetDeviceId = deviceRow?.device_id ?? activeDeviceId ?? null;
+  const nowS = Math.floor(Date.now() / 1000);
+  const excludedNow = annotations != null && offsetDeviceId != null
+    && excludedAt(annotations, offsetDeviceId, nowS, 'temperature');
+  const tempValidNow = raw?.tempStuck !== true && annotations != null && offsetDeviceId != null
+    && logTempValid === true && !excludedNow;
+  // TEM-7: the zero refuses to start unless the temperature is positively a
+  // measurement now (diagnosticsView.zeroRefusal). Same inputs as tempValidNow,
+  // plus a live reading.
+  const zeroBlock = zeroRefusal({
+    tempC: telemetry?.tempC, tempStuck: raw?.tempStuck, annotationsLoaded: annotations != null && offsetDeviceId != null,
+    excludedNow, gateValid: logTempValid,
+  });
+  // When the temperature stopped being a measurement, for the zero hold's age:
+  // the gate's own start, else the start of the continuous invalid stretch of
+  // temperature annotations that covers now, walked back through adjoining
+  // closed rows (diagnosticsView.invalidStretchSince). With the board's stuck
+  // flag set the gate has no start of its own, so the walk-back is what keeps
+  // a split chain (733a's seed + open continuation) from dating the hold ~57 h
+  // too young (B4.3 review round 2).
+  const invalidSinceS = tempValidNow ? null
+    : gate && !gate.valid && gate.sinceS != null ? gate.sinceS
+      : annotations && offsetDeviceId ? invalidStretchSince(annotations, offsetDeviceId, nowS)
+        : null;
+  // The zero hold is decided by the BOARD's rule (stuck flag, or a live reading
+  // that is NaN or outside -45..130 °C); the app's verdict only dates it.
+  const tempJudged = annotations != null && offsetDeviceId != null && logTempValid != null;
+  const calRows: DiagRow[] = cfg ? calibrationRows(cfg, {
+    board: { telemetrySeen: telemetry != null, tempC: telemetry?.tempC, tempStuck: raw?.tempStuck },
+    tempJudged, tempValidNow, invalidSinceS, nowS,
+  }) : [];
+  // SOC-8 / B3.2 hand-off: the SOC-7 count, "—" unless anchored. `count` is
+  // B3.2's PhoneCount; read structurally so this compiles either side of it.
+  const appCount = appCountView(liveSoc as ({ count?: CountLike | null } | null));
+  // B3.2 x B4.3 integration: the anchored count is shown through B3.2's
+  // phoneCountQualified - its tier, or "—" with the reason - with the same
+  // inputs the vehicle screen's methods panel uses (the battery's rating, the
+  // board's calibration from the fleet summary, the battery's chemistry).
+  const countBattery = countSummary?.battery ?? null;
+  const countChem = (countBattery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const countCal = countSummary?.chargeInputs?.cal ?? (offsetDeviceId ? { deviceId: offsetDeviceId } : null);
+  // No fleet summary for this board (not loaded yet, or no vehicle has it):
+  // withheld, and said as that rather than "no battery rating".
+  const appCountQ = appCount.soc == null ? null
+    : countSummary == null ? withheldCharge('no vehicle\'s battery is loaded for this board yet')
+      : !isChemistry(countChem) ? withheldCharge('the battery chemistry is unknown')
+        : phoneCountQualified(liveSoc, { battery: countBattery, cal: countCal, chem: countChem });
+  const appFig = appCountFigure(appCount, appCountQ);
+  // PRE-3: the board's last resting-voltage reading, with its tier. Its
+  // temperature counts only if nothing marks it invalid at the reading's own
+  // moment (and the live gate did not already fail before it).
+  const ocvTempValid = raw != null && raw.lastOcvTempC != null && raw.lastOcvEpoch > 0
+    && annotations != null && offsetDeviceId != null
+    && !excludedAt(annotations, offsetDeviceId, raw.lastOcvEpoch, 'temperature')
+    && !(gate && !gate.valid && (gate.sinceS == null || gate.sinceS <= raw.lastOcvEpoch));
+  // Review round 3: the gain counts as calibrated only if the calibration is
+  // known to predate the reading (B3.2's rule) - today's Config does not
+  // calibrate a reading the firmware kept from before `cal volts`.
+  const summaryCal = countSummary?.chargeInputs?.cal ?? null;
+  const ocvVoltsCal = raw != null && ocvVoltsCalibratedAtReading(summaryCal, cfg, raw.lastOcvEpoch);
+  const ocvTier = raw ? ocvTierText(boardOcvQualified(raw, cfg, ocvTempValid, ocvVoltsCal)) : null;
+  const zeroedNow = cfg ? cfg.zeroed : deviceRow?.zeroed ?? null;
+  // Review round 3: netAh resets only at boot (or ZeroCoulomb), never on a
+  // zero, so it is credited as zeroed only when the zero predates this boot.
+  // The trip counters persist across reboots and the board does not report
+  // when the trip began: an unknown window, so never credited.
+  // ⚠️ uptimeMs is the board's 32-bit millis(), which wraps after 49.7 days of
+  // continuous running; a wrapped uptime puts this boot later than it was.
+  // Nothing on the wire says whether it wrapped (noted in OPEN_WORK E4).
+  const bootS = telemetry != null && Number.isFinite(telemetry.uptimeMs) ? nowS - telemetry.uptimeMs / 1000 : null;
+  const netZeroed = zeroCoversWindow({ zeroedNow, summaryCal, cfg, fromS: bootS });
+  const tripZeroed = zeroCoversWindow({ zeroedNow, summaryCal, cfg, fromS: null });
+  const offsetCtx = {
+    cal: { ...(cfg ?? {}), deviceId: offsetDeviceId },
+    tempC: tempValidNow ? telemetry?.tempC ?? null : null,
+    ratedAh: raw?.capacityAh ?? null,
+  };
+  const caveat = currentCaveat(cfg ? cfg.zeroed : deviceRow?.zeroed ?? null, offsetCtx);
+  const zeroDrift = cfg?.zeroed ? zeroDriftCaveat(offsetCtx.cal, offsetCtx.tempC) : null;
+  const netChargeCaveat = netChargeCaveatText(caveat, zeroDrift, zeroedNow, offsetCtx, netZeroed);
+  const tripCaveat = caveat ?? (zeroedNow && !tripZeroed
+    ? zeroInsideWindowSentence('the trip\'s charge in and out', 'the trip (the board does not report when it began)', offsetCtx)
+    : null);
   // The board's reset cause: the live STATUS when it has answered, else what
   // the last sync stored. resetReasonLabel refuses 0 and pre-0.26 codes.
   const resetCode = status?.lastErrorCode ?? deviceRow?.last_error_code ?? null;
@@ -206,36 +383,59 @@ export default function DiagnosticsScreen() {
    * time.
    */
   const zeroCurrentChannel = () => {
+    // ⚠️ REFUSED BEFORE ANYTHING IS SENT while the board temperature is not a
+    // measurement (plan B4.3, TEM-7): the zero stores T0, and a T0 nobody can
+    // trust makes every later drift correction and offset band wrong while the
+    // zeroed board's band is NARROWER. The board's ZeroGuard still applies after.
+    if (zeroBlock) {
+      Alert.alert('Zero refused', zeroBlock.message);
+      return;
+    }
     Alert.alert(
       'Zero the current channel?',
       'Nothing may be flowing through the shunt. With the monitor bolted to the battery '
       + 'terminal, disconnect the vehicle cable from its busbar first — the board stays '
       + 'powered from the other post.\n\n'
       + 'The device refuses any offset large enough to be real current, so if the load is '
-      + 'still connected this will fail and say so.',
+      + 'still connected this will fail and say so. From firmware 0.34.0 it also refuses while its own '
+      + 'temperature reading is not usable.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Zero it',
           onPress: async () => {
             const before = cfg?.zeroed ?? false;
+            const prior = cfg;
             try {
               await sendCommand(Command.ZeroCurrent);
-              // The device samples 64 frames before storing; give it room.
+              // The device averages 64 frames (256 from firmware 0.34, about
+              // 65 ms) before storing; give it room.
               await new Promise((r) => setTimeout(r, 1500));
               const after = await transport?.readConfig();
               if (after) setCfg(after);
+              // ⚠️ "STORED", NOT "TRUSTWORTHY". A stored zero has passed the
+              // board's band, not the acceptance checks of procedure P3: the
+              // cable-off mean and a clamp-meter comparison decide whether the
+              // current channel can be believed.
               if (after?.zeroed && !before) {
                 Alert.alert('Zeroed',
                   `Stored${after.zeroTempC != null ? ` at ${after.zeroTempC} °C` : ''}. `
-                  + 'Reconnect the vehicle cable — charge counting is now trustworthy.');
+                  + 'With the cable still off, the current should read within 10 mA of zero; then reconnect the '
+                  + 'vehicle cable and compare a clamp meter (procedure P3). Record the cable-off window below as a '
+                  + 'wiring change.');
+              } else if (after?.zeroed && before && prior
+                  && after.zeroCounts === prior.zeroCounts && after.zeroTempC === prior.zeroTempC
+                  && after.calibratedAt === prior.calibratedAt) {
+                // ⚠️ A REFUSAL ON A BOARD ALREADY ZEROED LOOKED LIKE SUCCESS:
+                // `zeroed` stays true either way, so only a changed zero (counts,
+                // temperature or stamp) says a new one was stored.
+                // B5.4 (C.2 item 5): every cause the board has, each with its own remedy (zeroBoardRefusalText).
+                Alert.alert('Not changed', zeroBoardRefusalText(firmware, 'unchanged'));
               } else if (after?.zeroed && before) {
-                Alert.alert('Re-zeroed', 'The stored offset was replaced with a fresh measurement.');
+                Alert.alert('Re-zeroed', 'The stored offset was replaced with a fresh measurement. Check it as in '
+                  + 'procedure P3, and record the cable-off window below as a wiring change.');
               } else {
-                Alert.alert('Refused',
-                  'The device measured more current than an amplifier offset can account for, '
-                  + 'so it kept the previous value rather than calibrating real current away. '
-                  + 'Disconnect the vehicle cable from the busbar and try again.');
+                Alert.alert('Refused', zeroBoardRefusalText(firmware, 'refused'));
               }
             } catch (e: any) {
               Alert.alert('Could not zero', e?.message ?? String(e));
@@ -269,28 +469,49 @@ export default function DiagnosticsScreen() {
               </Row>
               <Divider />
               <Row gap={space.lg}>
-                <Stat label="Net charge" value={telemetry.netAh.toFixed(3)} unit="Ah" />
-                <Stat label="Device SoC" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
-                <Stat label="App SoC" value={liveSoc ? (liveSoc.soc * 100).toFixed(1) : '—'} unit="%" />
+                {/* ⚠️ "SINCE BOOT", AND NO MORE DECIMALS THAN THE CHANNEL HAS
+                    (plan B4.3, SOC-8). netAh is reset only by a reboot or
+                    ZeroCoulomb (whose button is gone, D11), never by an anchor;
+                    fmtChargeAh gives two decimals once zeroed and one before,
+                    because an unzeroed offset of a few hundred mA makes the
+                    second a noise digit. "Zeroed" here means the zero predates
+                    this boot (zeroCoversWindow): a zero made mid-boot leaves
+                    the unzeroed time before it in the figure (review round 3).
+                    The offset caveat follows below. */}
+                <Stat label="Net charge since boot" value={fmtChargeAh(telemetry.netAh, netZeroed)} unit="Ah" />
+                {/* B5.3 (OPEN_WORK E4, from B4.1 / B4.3 / B5.1): the board's bare telemetry.soc has no qualifier
+                    here, so it is LABELLED as the raw count (the caption says where the qualified figure is). */}
+                <Stat label="Device SoC (raw count)" value={telemetry.soc != null ? (telemetry.soc * 100).toFixed(1) : '—'} unit="%" />
+                {/* SOC-8 / B3.2: the SOC-7 phone count, "—" unless anchored, and through phoneCountQualified (its tier, or "—" with the reason). */}
+                <Stat label="App SoC" value={appFig.value} unit="%" />
               </Row>
               <Caption style={{ marginTop: 6 }}>
+                {/* plan B4.3 caption fix: the app runs its own counter while
+                    connected; the board counts all the time. */}
+                {'The app runs its own counter while connected; the board counts all the time. '}
+                {'Device SoC is the board\'s raw count, shown without a tier or range; the charge figure on the vehicle screen is the qualified one. '}
                 {sameCurve === true
-                  ? 'The board and the app now turn a rested voltage into charge with the same curve (the BCI '
-                    + 'table, temperature-corrected), so a gap between Device SoC and App SoC that persists is '
-                    + 'coulomb-counting drift, not a difference of method. The rest timer below says which to believe.'
+                  ? 'Both turn a rested voltage into charge with the same curve (the BCI table, temperature-corrected), '
+                    + 'so a gap between Device SoC and App SoC that persists is coulomb-counting drift or a different '
+                    + 'anchor, not a difference of method.'
                   : sameCurve === false
                     ? `This board runs firmware ${firmware}, which turns a rested voltage into charge with its older `
                       + 'CDR straight line while the app uses the BCI table - so part of any gap between Device SoC '
                       + 'and App SoC is the method, not drift. Firmware 0.28 puts both on one curve.'
-                    : 'The device and the app estimate charge independently - the device from its own uninterrupted '
-                      + 'coulomb count, the app by fusing that with rested open-circuit voltage. A gap that persists '
-                      + 'means one of the two has drifted, and the rest timer below says which to believe.'}
+                    : 'A gap between the two that persists means one of them has drifted or anchored differently.'}
+                {` ${appCount.detail}`}
+                {appFig.tier ? ` ${appFig.tier}` : ''}
                 {raw?.ocvMethod === OcvMethod.SettledTerminal
                   ? ' The board\'s last anchor was a settled terminal voltage - the three windows were too flat to '
                     + 'fit - which is a weaker reading than an extrapolation or a 12-hour rest.'
                   : ''}
               </Caption>
-              {caveat ? <Caption style={{ marginTop: 6, color: t.watch }}>{caveat}</Caption> : null}
+              {/* plan B4.3: net charge "with the offset caveat", beside the
+                  figure on every board: the unzeroed sentence, else the zeroed
+                  board's drift sentence, else (itc applied) the residual
+                  offset band - bands.ts keeps a floor even then, and netAh
+                  integrates it over the uptime (B4.3 review round 2). */}
+              {netChargeCaveat ? <Caption style={{ marginTop: 6, color: t.watch }}>{netChargeCaveat}</Caption> : null}
               {/* ⚠️ THE BOARD'S OWN HEALTH FIGURE, LABELLED AS ITS MODEL. It is
                   rated-basis (the battery's CCA, not its own baseline, which
                   only the app knows), and before 0.28 it was the CDR linear
@@ -345,7 +566,10 @@ export default function DiagnosticsScreen() {
             download when the board holds twelve. This screen is live state; the
             stored events are the vehicle's crank history. */}
         <Stat label="Cranks recorded" value={String(telemetry.crankCount)} hint="lifetime, not the number kept" />
-                <Stat label="SoC confidence" value={liveSoc ? (liveSoc.confidence * 100).toFixed(0) : '—'} unit="%" />
+                {/* B3.2 hand-off: what the phone count rests on, not the
+                    legacy confidence (which keeps today's 30-minute pull for
+                    the alerts, D51, and is not a tier). */}
+                <Stat label="App count anchor" value={appCount.anchor} />
               </Row>
 
               <View style={{ marginTop: space.md }}>
@@ -387,9 +611,9 @@ export default function DiagnosticsScreen() {
                       rested open-circuit reading.
                     </Caption>
                   ) : null}
-                  <KeyValue k="Charge in, this trip"  v={`${(raw.tripChgAs / 3600).toFixed(3)} Ah`} />
-                  <KeyValue k="Charge out, this trip" v={`${(Math.abs(raw.tripDsgAs) / 3600).toFixed(3)} Ah`} />
-                  {caveat ? <Caption style={{ color: t.watch }}>{caveat}</Caption> : null}
+                  <KeyValue k="Charge in, this trip"  v={`${fmtChargeAh(raw.tripChgAs / 3600, tripZeroed)} Ah`} />
+                  <KeyValue k="Charge out, this trip" v={`${fmtChargeAh(Math.abs(raw.tripDsgAs) / 3600, tripZeroed)} Ah`} />
+                  {tripCaveat ? <Caption style={{ color: t.watch }}>{tripCaveat}</Caption> : null}
 
                   <Divider />
                   {/* The rest timer is the thing you actually want to watch after
@@ -399,6 +623,10 @@ export default function DiagnosticsScreen() {
                     v={raw.lastOcvVolts != null
                       ? `${raw.lastOcvVolts.toFixed(3)} V · ${OCV_METHOD_LABEL[raw.ocvMethod] ?? raw.ocvMethod}`
                       : 'never captured'} />
+                  {/* PRE-3: the reading's tier as a charge figure (B3.1
+                      qualifiedReading): a 65-minute result is a prediction
+                      (Rough at best), and nothing under 12 h beats Estimated. */}
+                  {ocvTier ? <Caption>{ocvTier}</Caption> : null}
                   {/* ⚠️ lastOcvRestedS IS THE REST BEHIND THE LAST READING, NOT A
                       LIVE COUNTDOWN, and using it as one was wrong: it is 0
                       until a reading lands, so it would have read "not resting
@@ -432,7 +660,7 @@ export default function DiagnosticsScreen() {
                   ) : (
                     <KeyValue
                       k="Resting now (this phone)"
-                      v={liveSoc ? fmtRest(Math.round(liveSoc.restedSeconds)) : '—'} />
+                      v={appCount.quietS != null ? fmtRest(Math.round(appCount.quietS)) : '—'} />
                   )}
                   {raw.lastOcvVolts == null ? (
                     <Caption>
@@ -489,18 +717,23 @@ export default function DiagnosticsScreen() {
                   {/* Firmware 0.31.0+: RawState byte 2 bit 3, the board's own
                       "sharp Rin rise" latch. Clear on 0.28-0.30 too, so a clear
                       bit only means "no rise" once the firmware is known to send it. */}
-                  {raw.rinJump === true ? (
-                    <>
-                      <KeyValue k="Internal resistance" v="Sharp rise at the last qualifying start" color={t.watch} />
-                      <Caption>
-                        The board measured R25 more than 20% above its own baseline (temperature-corrected). It
-                        holds this until the next qualifying start. Check the terminals and clamps.
-                      </Caption>
-                    </>
-                  ) : (
-                    <KeyValue k="Internal resistance" v={firmwareAtLeast(firmware, '0.31.0') === true
-                      ? 'No sharp rise reported' : 'jump check not reported (firmware before 0.31.0)'} />
-                  )}
+                  {/* SOH-3 Phase A: a clear bit is "no rise" only once the
+                      board has graded a start (TFlag.SOH_VALID); otherwise the
+                      check was not evaluated (diagnosticsView.rinJumpLine). */}
+                  {(() => {
+                    const rj = rinJumpLine({ rinJump: raw.rinJump, firmware, telemetryFlags: telemetry.flags });
+                    return raw.rinJump === true ? (
+                      <>
+                        <KeyValue k="Internal resistance" v={rj.value} color={t.watch} />
+                        <Caption>
+                          The board measured R25 more than 20% above its own baseline (temperature-corrected). It
+                          holds this until the next qualifying start. Check the terminals and clamps.
+                        </Caption>
+                      </>
+                    ) : (
+                      <KeyValue k="Internal resistance" v={rj.value} />
+                    );
+                  })()}
                 </>
               ) : (
                 <Caption>
@@ -548,9 +781,12 @@ export default function DiagnosticsScreen() {
                   );
                 })}
               </View>
+              {/* B3.2 hand-off: the phone count's own clocks - quiet this
+                  phone watched toward the 12-hour re-anchor, and time since
+                  its anchor - not the legacy 30-minute rest timer. */}
               <Caption style={{ marginTop: space.sm }}>
-                Rest timer: {liveSoc ? fmtDuration(liveSoc.restedSeconds) : '—'} · since anchor:{' '}
-                {liveSoc ? fmtDuration(liveSoc.secondsSinceAnchor) : '—'}
+                Phone count: quiet watched {appCount.quietS != null ? fmtDuration(appCount.quietS) : '—'} of 12h ·
+                since anchor{' '}{appCount.sinceAnchorS != null ? fmtDuration(appCount.sinceAnchorS) : '—'}
               </Caption>
             </>
           ) : (
@@ -613,10 +849,12 @@ export default function DiagnosticsScreen() {
                     v={cfg.ratedCca ? `${cfg.ratedCca} CCA` : 'NOT SET'} />
                   {!cfg.zeroed ? (
                     <Caption style={{ color: t.bad }}>
-                      The current channel has never been zeroed, so charge counting will drift by
-                      up to a few percent a day. Use “Zero the current channel” below with the vehicle
-                      cable off the busbar.
+                      The current channel has never been zeroed, so charge counting drifts: amps
+                      {' '}{offsetSentence(false, offsetCtx)}. Use “Zero the current channel” below with
+                      the vehicle cable off the busbar.
                     </Caption>
+                  ) : zeroDrift ? (
+                    <Caption style={{ color: t.watch }}>{zeroDrift}</Caption>
                   ) : null}
                   {!cfg.ratedCca ? (
                     <Caption style={{ color: t.bad }}>
@@ -624,6 +862,14 @@ export default function DiagnosticsScreen() {
                       or health of its own. Reconnect — the app re-sends it automatically.
                     </Caption>
                   ) : null}
+                  {/* TEM-7: the calibration provenance firmware 0.34 reports
+                      (B3.6). Not reported is never shown as false. */}
+                  <Divider />
+                  <Caption>Calibration provenance</Caption>
+                  {calRows.map((r) => (
+                    <KeyValue key={r.k} k={r.k} v={r.v}
+                      color={r.tone === 'bad' ? t.bad : r.tone === 'watch' ? t.watch : undefined} />
+                  ))}
                 </>
               ) : null}
             </>
@@ -658,23 +904,30 @@ export default function DiagnosticsScreen() {
               variant="secondary"
               onPress={zeroCurrentChannel}
             />
-            <Button
-              label="Re-anchor charge counter to 100%"
-              variant="secondary"
-              onPress={() => {
-                Alert.alert(
-                  'Re-anchor the charge counter?',
-                  'Only do this immediately after a full charge. It tells the device to treat the battery as 100% full right now, which resets accumulated counting drift.',
-                  [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Anchor at 100%', onPress: () => void sendCommand(Command.ZeroCoulomb, u16(1000)) },
-                  ]
-                );
-              }}
-            />
+            {zeroBlock ? <Caption style={{ color: t.watch }}>{zeroBlock.message}</Caption> : null}
+            {/* ⚠️ NO "RE-ANCHOR TO 100 %" (D11). The firmware stores the
+                ZeroCoulomb permille and never applies it, so the button did
+                nothing on the board - and a declared 100 % would be an
+                operator-declared state of charge, an unguarded number. The
+                counter anchors only on a measured rested voltage. */}
             <Button label="Reboot device" variant="ghost" onPress={() => void sendCommand(Command.Reboot)} />
           </View>
         </Card>
+
+        {/* ---------------- setup changes (TEM-1) ---------------- */}
+        <SetupChangesCard
+          deviceId={offsetDeviceId}
+          annotations={allAnnotations}
+          onChanged={() => setReloadKey((k) => k + 1)}
+        />
+
+        {/* ---------------- reference temperature (TEM-9) ---------------- */}
+        <TempReferenceCard
+          deviceId={offsetDeviceId}
+          refs={refs}
+          check={refCheck}
+          onChanged={() => setReloadKey((k) => k + 1)}
+        />
 
         {/* ---------------- simulator controls ---------------- */}
         {isSim ? (
@@ -741,12 +994,6 @@ export default function DiagnosticsScreen() {
   );
 }
 
-function u16(v: number): Uint8Array {
-  const b = new Uint8Array(2);
-  new DataView(b.buffer).setUint16(0, v, true);
-  return b;
-}
-
 function fmtUptime(ms: number): string {
   const s = Math.floor(ms / 1000);
   if (s < 60) return `${s}s`;
@@ -785,6 +1032,284 @@ function LastResetCard({ info }: { info: DeviceInfo }) {
         {d.fault ? <Caption style={{ color: t.bad }}>That reset was a fault, not a restart anyone asked for.</Caption> : null}
         <Button label="See every restart and problem" variant="ghost" style={{ marginTop: space.md }}
           onPress={() => router.push('/problems')} />
+      </Card>
+    </>
+  );
+}
+
+/** A labelled text field (Diagnostics' entry cards). */
+function Field({
+  label, value, onChange, placeholder, keyboardType, testID,
+}: {
+  label: string; value: string; onChange: (v: string) => void; placeholder?: string;
+  keyboardType?: 'default' | 'numbers-and-punctuation' | 'decimal-pad'; testID?: string;
+}) {
+  const t = useTheme();
+  return (
+    <View style={{ marginBottom: space.sm }}>
+      <Caption>{label}</Caption>
+      <TextInput
+        testID={testID}
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor={t.textFaint}
+        keyboardType={keyboardType}
+        autoCapitalize="none"
+        style={{ backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, color: t.text, fontSize: 15, marginTop: 4 }}
+      />
+    </View>
+  );
+}
+
+/** A row of choice chips. */
+function Chips<K extends string>({ options, value, onPick }: {
+  options: readonly { id: K; label: string }[]; value: K; onPick: (k: K) => void;
+}) {
+  const t = useTheme();
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, marginBottom: space.sm }}>
+      {options.map((o) => (
+        <Pressable
+          key={o.id}
+          accessibilityRole="button"
+          accessibilityLabel={o.label}
+          onPress={() => onPick(o.id)}
+          style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: value === o.id ? t.accent : t.surfaceAlt }}
+        >
+          <Text style={[T.caption, { color: value === o.id ? '#fff' : t.textDim, fontWeight: '600' }]}>{o.label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+/**
+ * "Record a setup change" (plan B4.3, TEM-1; section 8: record every
+ * procedure here). Writes a data_annotations row with source 'owner'
+ * (diagnosticsView.setupChangeAnnotation); an owner row can be retracted,
+ * never deleted, and never rewrites a detector's or the data review's row.
+ * The list also shows the detected calibration changes and the data review's
+ * ground-test window, read-only.
+ */
+function SetupChangesCard({ deviceId, annotations, onChanged }: {
+  deviceId: string | null; annotations: DqAnnotation[] | null; onChanged: () => void;
+}) {
+  const t = useTheme();
+  const [kind, setKind] = useState<SetupKind>('INSTALL_CHANGE');
+  // "now", not the time the screen was opened: a default stamped at mount
+  // would date an entry made an hour later an hour early (B4.3 review).
+  const [fromText, setFromText] = useState('now');
+  const [toText, setToText] = useState('');
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const spec = setupKindSpec(kind);
+  const listed = (annotations ?? [])
+    .filter((a) => SETUP_LIST_KINDS.includes(a.kind))
+    .sort((a, b) => b.from_s - a.from_s)
+    .slice(0, 20);
+
+  const record = async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    if (annotations == null) { setMsg({ text: 'Still reading this monitor\'s records; try again in a moment.', bad: true }); return; }
+    const r = setupChangeAnnotation({
+      deviceId, kind, fromS: parseLocalDateTime(fromText, nowS), toS: open ? null : parseLocalDateTime(toText, nowS),
+      open, note, nowS, existing: annotations,
+    });
+    if ('error' in r) { setMsg({ text: r.error, bad: true }); return; }
+    setSaving(true);
+    try {
+      const wrote = await DB.upsertAnnotation(r.ok);
+      if (!wrote) { setMsg({ text: 'Not written: a record with that id already exists.', bad: true }); return; }
+      setMsg({ text: `Recorded: ${setupChangeText(r.ok)}`, bad: false });
+      setNote(''); setFromText('now'); setToText('');
+      onChanged();
+    } catch (e: any) {
+      setMsg({ text: `Could not record it: ${e?.message ?? e}`, bad: true });
+    } finally { setSaving(false); }
+  };
+
+  const retract = (a: DqAnnotation) => {
+    Alert.alert(
+      'Retract this setup change?',
+      'It stops excluding anything and stays in the record. A retraction cannot be undone; record a new entry instead.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Retract', style: 'destructive', onPress: async () => {
+          try { await DB.retractAnnotation(a.id); onChanged(); } catch (e: any) { setMsg({ text: `Could not retract it: ${e?.message ?? e}`, bad: true }); }
+        } },
+      ],
+    );
+  };
+
+  const endNow = async (a: DqAnnotation) => {
+    const next = endSetupChangeNow(a, annotations ?? [], Math.floor(Date.now() / 1000));
+    if (!next) return;
+    try { await DB.upsertAnnotation(next); onChanged(); } catch (e: any) { setMsg({ text: `Could not end it: ${e?.message ?? e}`, bad: true }); }
+  };
+
+  return (
+    <>
+      <SectionHeader title="Setup changes" />
+      <Card>
+        <Body dim style={{ marginBottom: space.sm }}>
+          Record a change to how the monitor is wired or calibrated - a ground test, the vehicle cable off the
+          busbar, a calibration step - so the figures that depend on it leave that time out and trends split there.
+          Times are this phone&apos;s local time, not UTC; the list shows both.
+        </Body>
+        <Caption>What changed</Caption>
+        <Chips options={SETUP_KINDS.map((k) => ({ id: k.kind, label: k.label }))} value={kind} onPick={(k) => { setKind(k); setMsg(null); }} />
+        <Caption style={{ marginBottom: space.sm }}>{spec.help}</Caption>
+        <Field label={spec.point ? 'When (YYYY-MM-DD HH:MM, or now)' : 'Start (YYYY-MM-DD HH:MM, or now)'}
+          value={fromText} onChange={setFromText} placeholder="now, or YYYY-MM-DD HH:MM local" keyboardType="numbers-and-punctuation" testID="setup-from" />
+        {!spec.point ? (
+          <>
+            <Chips
+              options={[{ id: 'ended', label: 'It has ended' }, { id: 'open', label: 'Still open' }] as const}
+              value={open ? 'open' : 'ended'} onPick={(k) => setOpen(k === 'open')} />
+            {!open ? (
+              <Field label="End (YYYY-MM-DD HH:MM, or now)" value={toText} onChange={setToText}
+                placeholder="now, or YYYY-MM-DD HH:MM local" keyboardType="numbers-and-punctuation" testID="setup-to" />
+            ) : (
+              <Caption style={{ marginBottom: space.sm }}>
+                Still open: everything from the start on is left out until you mark it ended.
+              </Caption>
+            )}
+          </>
+        ) : null}
+        <Field label={kind === 'OTHER' ? 'Note (required: what changed)' : 'Note (optional)'} value={note} onChange={setNote}
+          placeholder="Cable off the busbar for the zero" testID="setup-note" />
+        <Button label="Record setup change" variant="secondary" onPress={() => void record()} loading={saving} />
+        {msg ? <Caption style={{ marginTop: space.sm, color: msg.bad ? t.bad : t.good }}>{msg.text}</Caption> : null}
+
+        <Divider />
+        <Caption>On record</Caption>
+        {annotations == null ? <Caption>Reading…</Caption> : listed.length === 0 ? (
+          <Caption>No setup changes recorded for this monitor.</Caption>
+        ) : listed.map((a) => (
+          <View key={a.id} style={{ marginTop: space.sm }}>
+            <Body dim={a.retracted_at != null}>{setupChangeText(a)}</Body>
+            {a.source === 'owner' && a.retracted_at == null ? (
+              <Row gap={space.sm} style={{ marginTop: 4 }}>
+                {a.to_s == null && endSetupChangeNow(a, annotations, Math.floor(Date.now() / 1000)) ? (
+                  <Button label="Mark ended now" variant="ghost" onPress={() => void endNow(a)} />
+                ) : null}
+                <Button label="Retract" variant="ghost" onPress={() => retract(a)} />
+              </Row>
+            ) : null}
+          </View>
+        ))}
+      </Card>
+    </>
+  );
+}
+
+/**
+ * "Reference battery-case temperature" (plan B4.3, TEM-9; procedure P8): a
+ * hand-taken case reading, written to temp_references. The lagged board
+ * temperature (B3.5) is scored against these readings here, display only:
+ * meeting D50's bar changes nothing in the app (a decision and a code change
+ * that cites it do).
+ */
+function TempReferenceCard({ deviceId, refs, check, onChanged }: {
+  deviceId: string | null; refs: DB.TempReference[] | null; check: ReferenceCheck | null; onChanged: () => void;
+}) {
+  const t = useTheme();
+  // ⚠️ "now" BY DEFAULT AND AFTER EVERY SAVE (B4.3 review, a block). The field
+  // used to hold the card's mount time and was never reset, so with the screen
+  // left open (procedure P8: a reading at each start and hour mark) the second
+  // reading took the first one's moment - and insertTempReference REPLACES a
+  // row at the same (device, epoch_s). One reading was lost and the other
+  // carried a time an hour early, which is exactly the pairing D50 scores.
+  const [whenText, setWhenText] = useState('now');
+  const [caseText, setCaseText] = useState('');
+  const [method, setMethod] = useState<string>(TEMP_REF_METHODS[0].id);
+  const [note, setNote] = useState('');
+  const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const write = async (row: DB.TempReference) => {
+    setSaving(true);
+    try {
+      await DB.insertTempReference(row);
+      setMsg({ text: `Saved ${row.case_c} °C at ${fmtLocalDateTimeExact(row.epoch_s)}.`, bad: false });
+      setCaseText(''); setNote(''); setWhenText('now');
+      onChanged();
+    } catch (e: any) {
+      setMsg({ text: `Could not save it: ${e?.message ?? e}`, bad: true });
+    } finally { setSaving(false); }
+  };
+
+  const save = async () => {
+    const nowS = Math.floor(Date.now() / 1000);
+    const r = tempReferenceFromInput({ deviceId, atS: parseLocalDateTime(whenText, nowS), caseText, method, note, nowS });
+    if ('error' in r) { setMsg({ text: r.error, bad: true }); return; }
+    // ⚠️ ASK BEFORE REPLACING. The same (device, moment) replaces the stored
+    // reading; read what is on record now (not this card's possibly stale
+    // copy) and confirm a correction before overwriting a hand-taken reading.
+    let onRecord: DB.TempReference[];
+    try { onRecord = await DB.listTempReferences(r.ok.device_id); } catch (e: any) {
+      setMsg({ text: `Could not check the readings on record: ${e?.message ?? e}`, bad: true }); return;
+    }
+    const prior = sameMomentReference(onRecord, r.ok);
+    if (prior) {
+      const p = replaceReferencePrompt(prior, r.ok);
+      Alert.alert(p.title, p.message, [
+        { text: 'Cancel', style: 'cancel', onPress: () => setMsg({ text: 'Not saved: the reading on record is unchanged.', bad: true }) },
+        { text: 'Replace', style: 'destructive', onPress: () => { void write(r.ok); } },
+      ]);
+      return;
+    }
+    await write(r.ok);
+  };
+
+  const recent = (refs ?? []).slice(-5).reverse();
+  const refusedN = check ? Object.values(check.refused).reduce((a, n) => a + (n ?? 0), 0) : 0;
+  return (
+    <>
+      <SectionHeader title="Reference temperature" />
+      <Card>
+        <Body dim style={{ marginBottom: space.sm }}>
+          A battery-case reading taken by hand (a probe taped to the middle of the case, or an IR reading), to check
+          the lagged board-temperature estimate against: that estimate is not measured at the battery, and these
+          readings are the only way to test it. Take one at each start and at hour marks, including hot restarts and
+          cold starts (procedure P8).
+        </Body>
+        <Field label="When (YYYY-MM-DD HH:MM, or now)" value={whenText} onChange={setWhenText}
+          placeholder="now" keyboardType="numbers-and-punctuation" testID="ref-when" />
+        <Field label="Case temperature (°C)" value={caseText} onChange={setCaseText} placeholder="23.5"
+          keyboardType="numbers-and-punctuation" testID="ref-case" />
+        <Caption>How it was taken</Caption>
+        <Chips options={TEMP_REF_METHODS} value={method} onPick={setMethod} />
+        <Field label="Note (optional)" value={note} onChange={setNote} placeholder="hot restart, 20 min after stop" testID="ref-note" />
+        <Button label="Save reference reading" variant="secondary" onPress={() => void save()} loading={saving} />
+        {msg ? <Caption style={{ marginTop: space.sm, color: msg.bad ? t.bad : t.good }}>{msg.text}</Caption> : null}
+
+        <Divider />
+        <KeyValue k="Readings on record" v={refs == null ? 'reading…' : String(refs.length)} />
+        {recent.map((r) => (
+          <Caption key={r.epoch_s}>
+            {fmtLocalDateTimeExact(r.epoch_s)} · {r.case_c} °C{r.method ? ` · ${r.method}` : ''}{r.note ? ` · ${r.note}` : ''}
+          </Caption>
+        ))}
+        {check ? (
+          <>
+            <Caption style={{ marginTop: space.sm }}>
+              {LAG_TEMP_LABEL}, against these readings: {check.pairs.length} paired
+              {refusedN ? `, ${refusedN} with no estimate at that moment` : ''}
+              {check.rmsC != null ? ` · RMS error ${check.rmsC.toFixed(1)} °C (bias ${check.biasC != null ? check.biasC.toFixed(1) : '—'} °C)` : ''}
+              {check.boardRmsC != null ? ` · the board itself ${check.boardRmsC.toFixed(1)} °C` : ''}
+              {` · ${check.hotRestarts} hot restarts, ${check.settled} settled.`}
+            </Caption>
+            <Caption>
+              {check.meetsD50Bar
+                ? `Meets the check (${PROBE_MIN_PAIRS}+ readings, RMS under ${PROBE_MAX_RMS_C} °C, ${PROBE_MIN_EACH_CLASS}+ of each kind). Display only: the estimate stays beside the board temperature until a recorded decision changes that.`
+                : `Not yet enough to judge the estimate: it needs ${PROBE_MIN_PAIRS} readings or more with an RMS error under ${PROBE_MAX_RMS_C} °C, including ${PROBE_MIN_EACH_CLASS} hot restarts and ${PROBE_MIN_EACH_CLASS} settled readings. Display only.`}
+            </Caption>
+          </>
+        ) : null}
       </Card>
     </>
   );

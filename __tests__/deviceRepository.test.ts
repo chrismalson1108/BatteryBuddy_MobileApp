@@ -257,12 +257,15 @@ describe('APP-06/07: incremental push and batched pull', () => {
     expect(all[1].capacity_ah).toBe(50);
     expect(all[1].park_rest_net).toBe(1);
     expect(all[1].min_free_heap).toBe(80_000);
-    expect(all[1].flags).toBeNull();          // local only: never taken from the cloud
+    // Local only until 20261021000000; the accuracy batch (B1.3) mirrors RawState
+    // byte 2, so a restored row now keeps the flags another phone read.
+    expect(all[1].flags).toBe(3);
     // A pre-0.28 cloud row has none of those keys: NULL, not 0.
-    const { capacity_ah, park_rest_net, min_free_heap, ...legacy } = row(T + 3, 8);
+    const { capacity_ah, park_rest_net, min_free_heap, flags, ...legacy } = row(T + 3, 8);
     await DB.insertCloudEstimatorStates([legacy as any]);
     const last = (await DB.listEstimatorState(DEV)).at(-1)!;
     expect([last.capacity_ah, last.park_rest_net, last.min_free_heap]).toEqual([null, null, null]);
+    expect([last.flags, last.anchor_byte, last.firmware]).toEqual([null, null, null]);
     expect(await DB.insertCloudEstimatorStates([])).toBe(0);
   });
 });
@@ -333,6 +336,8 @@ describe('FW-08: device_calibration is a per-read snapshot of the Config frame',
       device_id: DEV, read_at: T, calibrated_at: T - 3600, volts_calibrated: 1, zeroed: 1, zero_temp_c: 23.5,
       shunt_micro_ohm: 100, v_gain_ppm: 1200, v_offset_uv: -300,
       zero_counts: -726, crc_proven: 1, crc_enforced: 0, crc_bad: 5, reinits: 2,
+      // v22: a 0.28 board does not report the 0.34.0 fields - NULL, never 0 or false.
+      itc_counts_per_c: null, shunt_verified: null, zero_forced: null, self_current_set: null,
     });
   });
 

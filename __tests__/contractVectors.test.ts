@@ -51,6 +51,8 @@ import {
   RAW_STATE_LEGACY,
   SIZE,
   RawFlag, SaveResult, R_INT_NOT_MEASURED, measuredRInt,
+  AdcFlag,
+  itcApplied,
 } from '../src/device/contract';
 import FW from './fixtures/firmware_vectors.json';
 import {
@@ -80,7 +82,14 @@ import {
   encodeStatus,
   encodeTelemetry,
   encodeWaveform,
+  captureRevFromFlags,
+  rest8hFromFlags,
+  lostClassFromFlags,
+  lostClass,
+  stampCrankFlags,
 } from '../src/device/codec';
+import { boardVerdict, ocvExtrapolate, ocvFormula, ocvFormulaInBand } from '../src/domain/restReadings';
+import { looksLikeRelaxation } from '../src/domain/ocvFit';
 
 /**
  * Emitted by firmware/test/gen_vectors.c — do not hand-edit.
@@ -563,9 +572,13 @@ describe('Config spare bytes 30-37 (ADC provenance, gated on bit 7)', () => {
 
 describe('crank flag bits, including the 0.28 SAMPLES_LOST', () => {
   it('pins every CFlag value against CrankRecord.h', () => {
+    // REST_8H (0x80) is allocated app-first (plan 4.1, B1.4): the firmware's
+    // kCflagRest8h arrives with B4.7 and must take this same value. Bits 0-6
+    // are CrankRecord.h's today.
     expect(CFlag).toEqual({
       CURRENT_CLIPPED: 0x01, WAVEFORM_STORED: 0x02, TEMP_VALID: 0x04,
       REST_UNCERTAIN: 0x08, NO_START: 0x10, PRE_SIGN_FIX: 0x20, SAMPLES_LOST: 0x40,
+      REST_8H: 0x80,
     });
   });
 });
@@ -882,5 +895,383 @@ describe('firmware 0.28 goldens decode field for field', () => {
     expect(hex(encodeStatus(s, 2))).toBe(FWV.statusReset6.hex);
     const t = decodeTelemetry(unhex(FWV.telemetrySentinels.hex), 0);
     expect(hex(encodeTelemetry(t, 2))).toBe(FWV.telemetrySentinels.hex);
+  });
+});
+
+/* ====================================================================== *
+ * B1.4: APP-FIRST DECODE OF THE 0.34 FIELDS (plan 4.1, amendment C33).
+ *
+ * ⚠️ THESE ARE SYNTHETIC, APP-ENCODED VECTORS, NOT FIRMWARE GOLDENS. No
+ * firmware emits these fields yet; the firmware-emitted vectors arrive with
+ * B2.6 (RawState byte 1 and byte 2 bit 5), B3.6 (Config) and B4.7 (crank
+ * flags, RawState bit 6), which add them to firmware_vectors.json and the
+ * identical literals to test/wire_vectors.cpp. Each frame below is a sealed
+ * golden with only the named bytes patched and the CRC resealed, so the
+ * decode is pinned against the real layout. The goldens themselves are not
+ * modified.
+ * ====================================================================== */
+describe('B1.4: the 0.34 fields decode app-first, and every older frame reads them as null', () => {
+  const resealed = (x: Uint8Array) => {
+    new DataView(x.buffer, x.byteOffset, x.byteLength)
+      .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+    return x;
+  };
+
+  it('every existing golden decodes every new field as null, and re-encodes byte for byte', () => {
+    for (const h of [FWV.rawState124.hex, FWV.rawStateStoreHealth.hex]) {
+      const r = decodeRawState(unhex(h));
+      // A pre-0.34 board writes the bool: byte 1 is 0x00 or 0x01, nothing else.
+      expect([0x00, 0x01]).toContain(r.anchorByte);
+      expect(r.anchored).toBe(r.anchorByte === 0x01);
+      expect(r.anchorKind).toBeNull();
+      expect(r.anchorAgeMaxS).toBeNull();
+      expect(r.ocvUnanchored).toBeNull();
+      expect(r.currentRefused).toBeNull();
+      expect(hex(encodeRawState(r))).toBe(h);
+    }
+    for (const h of [VECTORS.config, FWV.config028.hex]) {
+      const c = decodeConfig(unhex(h));
+      expect(c.itcCountsPerC).toBeNull();
+      expect(c.shuntVerified).toBeNull();
+      expect(c.zeroForced).toBeNull();
+      expect(c.selfCurrentSet).toBeNull();
+    }
+    const k2 = decodeCrankEvent(unhex(FWV.crankRecord2.hex), 0, SIZE.CRANK_RECORD);
+    expect(captureRevFromFlags(k2.flags)).toBeNull();
+    expect(rest8hFromFlags(k2.flags)).toBeNull();
+    expect(lostClassFromFlags(k2.flags)).toBeNull();
+    const k1 = decodeCrankEvent(unhex(VECTORS.crankRecord), 0, SIZE.CRANK_RECORD_V1);
+    expect(captureRevFromFlags(k1.flags)).toBeNull();
+    expect(lostClassFromFlags(k1.flags)).toBeNull();
+  });
+
+  it('RawState byte 1 = 0x0F: anchored, kind rested12h, age at most 3 h', () => {
+    const b = unhex(FWV.rawState124.hex);
+    b[1] = 0x0f;
+    const r = decodeRawState(resealed(b));
+    expect(r.anchored).toBe(true);
+    expect(r.anchorKind).toBe('rested12h');
+    expect(r.anchorAgeMaxS).toBe(3 * 3600);
+    expect(hex(encodeRawState(r))).toBe(hex(b));
+  });
+
+  it('RawState byte 1 = 0xFD: anchored, kind 65-minute/restored, age unknown (code 63)', () => {
+    const b = unhex(FWV.rawState124.hex);
+    b[1] = 0xfd;
+    const r = decodeRawState(resealed(b));
+    expect(r.anchored).toBe(true);
+    expect(r.anchorKind).toBe('rested65orRestored');
+    expect(r.anchorAgeMaxS).toBeNull();
+    expect(hex(encodeRawState(r))).toBe(hex(b));
+  });
+
+  it('RawState byte 1 = 0x01 from older firmware: anchored, age and kind not reported', () => {
+    const r = decodeRawState(unhex(FWV.rawState124.hex), '0.31.2');
+    expect(r.anchored).toBe(true);
+    expect(r.anchorKind).toBeNull();
+    expect(r.anchorAgeMaxS).toBeNull();
+  });
+
+  it('RawState byte 2 bits 5 and 6: OCV_UNANCHORED and CURRENT_REFUSED move nothing else', () => {
+    expect(RawFlag.OCV_UNANCHORED).toBe(0x20);
+    expect(RawFlag.CURRENT_REFUSED).toBe(0x40);
+    const base = unhex(FWV.rawStateStoreHealth.hex);
+    const b = base.slice();
+    b[2] |= RawFlag.OCV_UNANCHORED | RawFlag.CURRENT_REFUSED;
+    resealed(b);
+    for (let i = 0; i < base.length - 2; i++) if (i !== 2) expect([i, b[i]]).toEqual([i, base[i]]);
+    const a = decodeRawState(base);
+    const r = decodeRawState(b);
+    expect(r.ocvUnanchored).toBe(true);
+    expect(r.currentRefused).toBe(true);
+    // Every older field, including RIN_JUMP / TEMP_STUCK / the storage report, is unchanged.
+    expect({ ...r, flags: a.flags, ocvUnanchored: a.ocvUnanchored, currentRefused: a.currentRefused }).toEqual(a);
+    expect(hex(encodeRawState(r))).toBe(hex(b));
+  });
+
+  it('crank flags 0x24C6: REST_8H, SAMPLES_LOST, TEMP_VALID, WAVEFORM_STORED, rev 4, lost class 2', () => {
+    const k = decodeCrankEvent(unhex(FWV.crankRecord2.hex), 0, SIZE.CRANK_RECORD);
+    const rec = decodeCrankEvent(encodeCrankEvent({ ...k, flags: 0x24c6 }), 0, SIZE.CRANK_RECORD);
+    expect(rec.flags).toBe(0x24c6);
+    expect(rec.flags & CFlag.REST_8H).toBe(CFlag.REST_8H);
+    expect(rec.flags & CFlag.SAMPLES_LOST).toBe(CFlag.SAMPLES_LOST);
+    expect(rec.flags & CFlag.TEMP_VALID).toBe(CFlag.TEMP_VALID);
+    expect(rec.flags & CFlag.WAVEFORM_STORED).toBe(CFlag.WAVEFORM_STORED);
+    expect(rec.flags & (CFlag.CURRENT_CLIPPED | CFlag.REST_UNCERTAIN | CFlag.NO_START | CFlag.PRE_SIGN_FIX)).toBe(0);
+    expect(captureRevFromFlags(rec.flags)).toBe(4);
+    expect(rest8hFromFlags(rec.flags)).toBe(true);
+    expect(lostClassFromFlags(rec.flags)).toBe(2);
+    // The temperature still decodes: bit 2 is untouched by the new bits.
+    expect(rec.tempC).toBeCloseTo(24.5, 2);
+  });
+
+  it('Config byte 30 bit 2 with bytes 36 = 0x02, 37 = 0x03 (little-endian 0x0302): itc 77.0', () => {
+    const b = unhex(FWV.config028.hex);
+    expect(b[30]).toBe(0x83);
+    b[30] |= AdcFlag.ITC_REPORTED;                         // 0x87
+    b[36] = 0x02; b[37] = 0x03;
+    b[28] |= CalFlag.SHUNT_VERIFIED | CalFlag.SELF_CURRENT_SET;
+    const c = decodeConfig(resealed(b));
+    expect(c.itcCountsPerC).toBeCloseTo(77.0, 9);
+    expect(c.shuntVerified).toBe(true);
+    expect(c.zeroForced).toBe(false);
+    expect(c.selfCurrentSet).toBe(true);
+    // Every 0.28 field reads exactly as it did.
+    expect(c).toMatchObject({
+      voltsCalibrated: true, zeroed: true, calibrationComplete: true, zeroTempC: null,
+      adcFlagsPresent: true, crcProven: true, crcEnforced: true, reinits: 2, crcBad: 5, zeroCounts: -726,
+    });
+  });
+});
+
+/* ====================================================================== *
+ * B4.7: THE FIRMWARE-EMITTED CRANK STAMPS AND RAWSTATE BYTE 2 BIT 6.
+ *
+ * Packed by the FIRMWARE's own packCrank / packRawState on feat/accuracy-0.34
+ * (test/wire_vectors.cpp asserts the identical literals kCrankRecord034Stamped
+ * and kRawStateCurrentRefused). Each is an existing golden with only the new
+ * bits changed, so every older field must decode exactly as before.
+ * ====================================================================== */
+describe('B4.7: firmware-emitted crank stamps (flags 0x24C6) and CURRENT_REFUSED', () => {
+  it('crankRecord034Stamped: crankRecord2 with REST_8H, capture rev 4 and lost class 2; every other byte unchanged', () => {
+    const b = unhex(FWV.crankRecord034Stamped.hex);
+    const two = unhex(FWV.crankRecord2.hex);
+    expect(b.length).toBe(SIZE.CRANK_RECORD);
+    for (let i = 0; i < b.length - 2; i++) if (i !== 38 && i !== 39) expect([i, b[i]]).toEqual([i, two[i]]);
+    const k = decodeCrankEvent(b, 0, SIZE.CRANK_RECORD);
+    const k2 = decodeCrankEvent(two, 0, SIZE.CRANK_RECORD);
+    expect(k.flags).toBe(0x24c6);
+    expect(captureRevFromFlags(k.flags)).toBe(4);
+    expect(rest8hFromFlags(k.flags)).toBe(true);
+    expect(lostClassFromFlags(k.flags)).toBe(2);
+    expect(lostClass(FWV.crankRecord034Stamped.fields.lostSamples)).toBe(2);
+    // The low bits read exactly as crankRecord2's: WAVEFORM_STORED | TEMP_VALID | SAMPLES_LOST.
+    expect(k.flags & 0x7f).toBe(k2.flags);
+    expect({ ...k, flags: k2.flags }).toEqual(k2);
+    // The app's own stamper builds the same flags the board did.
+    expect(stampCrankFlags(k2.flags, { captureRev: 4, rest8h: true, lostSamples: 3 })).toBe(0x24c6);
+    expect(hex(encodeCrankEvent(k))).toBe(FWV.crankRecord034Stamped.hex);
+    // crankRecord2 (unstamped, rev 0) reports none of the three: null, never "rested under 8 h, none lost".
+    expect([captureRevFromFlags(k2.flags), rest8hFromFlags(k2.flags), lostClassFromFlags(k2.flags)]).toEqual([null, null, null]);
+  });
+
+  it('rawStateCurrentRefused: byte 2 = 0x41 -> currentRefused true on 0.34.0; every other field as rawStateAnchorRestored', () => {
+    const b = unhex(FWV.rawStateCurrentRefused.hex);
+    const restoredB = unhex(FWV.rawStateAnchorRestored.hex);
+    expect(b.length).toBe(SIZE.RAW_STATE);
+    expect(b[2]).toBe(0x41);
+    for (let i = 0; i < b.length - 2; i++) if (i !== 2) expect([i, b[i]]).toEqual([i, restoredB[i]]);
+    const r = decodeRawState(b, '0.34.0');
+    expect(r.currentRefused).toBe(true);
+    expect(r.ocvUnanchored).toBe(false);
+    const restored = decodeRawState(restoredB, '0.34.0');
+    expect(restored.currentRefused).toBe(false);   // packed since B4.7: clear is "nothing refused"
+    expect({ ...r, flags: restored.flags, currentRefused: restored.currentRefused }).toEqual(restored);
+    // Older firmware never reports it; a version-free decode reads the set bit.
+    expect(decodeRawState(b, '0.33.0').currentRefused).toBeNull();
+    expect(decodeRawState(b).currentRefused).toBe(true);
+    expect(hex(encodeRawState(decodeRawState(b)))).toBe(FWV.rawStateCurrentRefused.hex);
+    expect(FWV.rawStateCurrentRefused.fields).toMatchObject({ flags: 0x41, currentRefused: true });
+  });
+});
+
+/* ====================================================================== *
+ * B2.6: THE FIRMWARE-EMITTED 0.34 RAWSTATE VECTORS (plan 4.1, C8).
+ *
+ * Unlike the B1.4 block above, these frames were packed by the FIRMWARE's
+ * own packRawState (feat/accuracy-0.34, test/wire_vectors.cpp asserts the
+ * identical literals kRawStateAnchor12h / kRawStateAnchorRestored /
+ * kRawStateOcvUnanchored). Each is rawState124's fields with only byte 1
+ * (and, for the last, byte 2) changed, so the decode below pins B1.4's
+ * decoder against what the board actually sends. RAW_FLAG_034_PACKED
+ * .OCV_UNANCHORED is true from this change on (wireNewFields.test.ts PIN).
+ * ====================================================================== */
+describe('B2.6: firmware-emitted RawState byte 1 (kind, age) and byte 2 bit 5 decode', () => {
+  const base = unhex(FWV.rawState124.hex);
+  const differsOnlyAt = (b: Uint8Array, idx: number[]) => {
+    for (let i = 0; i < base.length - 2; i++) if (!idx.includes(i)) expect([i, b[i]]).toEqual([i, base[i]]);
+  };
+
+  it('rawStateAnchor12h: byte 1 = 0x0F -> anchored, rested12h, at most 3 h; nothing else moves', () => {
+    const b = unhex(FWV.rawStateAnchor12h.hex);
+    expect(b.length).toBe(SIZE.RAW_STATE);
+    expect(b[1]).toBe(0x0f);
+    differsOnlyAt(b, [1]);
+    for (const fw of ['0.34.0', undefined]) {
+      const r = decodeRawState(b, fw);
+      expect([fw, r.anchored, r.anchorKind, r.anchorAgeMaxS, r.anchorByte]).toEqual([fw, true, 'rested12h', 3 * 3600, 0x0f]);
+      // On 0.34.0 a clear bit 5 is now a statement: the reading anchored.
+      expect(r.ocvUnanchored).toBe(fw === '0.34.0' ? false : null);
+    }
+    const r = decodeRawState(b);
+    // Every pre-0.34 field reads exactly as rawState124's.
+    const a = decodeRawState(base);
+    expect({ ...r, anchorByte: a.anchorByte, anchorKind: a.anchorKind, anchorAgeMaxS: a.anchorAgeMaxS }).toEqual(a);
+    expect(hex(encodeRawState(r))).toBe(FWV.rawStateAnchor12h.hex);
+    expect(FWV.rawStateAnchor12h.fields).toMatchObject({ anchorKind: 'rested12h', anchorAgeMaxS: 10800 });
+  });
+
+  it('rawStateAnchorRestored: byte 1 = 0xFD -> anchored, 65-minute/restored, age unknown (null, not 0)', () => {
+    const b = unhex(FWV.rawStateAnchorRestored.hex);
+    expect(b[1]).toBe(0xfd);
+    differsOnlyAt(b, [1]);
+    for (const fw of ['0.34.0', undefined]) {
+      const r = decodeRawState(b, fw);
+      expect([fw, r.anchored, r.anchorKind, r.anchorAgeMaxS]).toEqual([fw, true, 'rested65orRestored', null]);
+    }
+    expect(hex(encodeRawState(decodeRawState(b)))).toBe(FWV.rawStateAnchorRestored.hex);
+  });
+
+  it('rawStateOcvUnanchored: byte 2 = 0x21 -> ocvUnanchored true; every other field as rawStateAnchorRestored', () => {
+    const b = unhex(FWV.rawStateOcvUnanchored.hex);
+    expect(b[2]).toBe(0x21);
+    expect(b[2] & RawFlag.OCV_UNANCHORED).toBe(RawFlag.OCV_UNANCHORED);
+    differsOnlyAt(b, [1, 2]);
+    const r = decodeRawState(b, '0.34.0');
+    expect(r.ocvUnanchored).toBe(true);
+    // Bit 6 is packed since B4.7 (RAW_FLAG_034_PACKED.CURRENT_REFUSED), so on 0.34.0 a clear bit is a
+    // statement: nothing refused since the anchor.
+    expect(r.currentRefused).toBe(false);
+    expect(decodeRawState(b).ocvUnanchored).toBe(true);
+    const restored = decodeRawState(unhex(FWV.rawStateAnchorRestored.hex), '0.34.0');
+    expect({ ...r, flags: restored.flags, ocvUnanchored: restored.ocvUnanchored }).toEqual(restored);
+    expect(hex(encodeRawState(decodeRawState(b)))).toBe(FWV.rawStateOcvUnanchored.hex);
+  });
+
+  it('C8: an older app (byte !== 0) still reads every 0.34 anchored frame as anchored, and 0.33 firmware reads none of the new fields', () => {
+    for (const h of [FWV.rawStateAnchor12h.hex, FWV.rawStateAnchorRestored.hex, FWV.rawStateOcvUnanchored.hex]) {
+      const b = unhex(h);
+      expect(b[1] !== 0).toBe(true);
+      expect(b[1] & 0x01).toBe(1);                  // bit 0 set whenever any anchor bit is
+      const old = decodeRawState(b, '0.33.0');
+      expect(old.anchored).toBe(true);
+      expect(old.anchorKind).toBeNull();
+      expect(old.anchorAgeMaxS).toBeNull();
+      expect(old.ocvUnanchored).toBeNull();
+    }
+  });
+});
+
+/* ====================================================================== *
+ * B3.6 (carried from B2.4): A FIT OUTSIDE 10.5-13.5 V IS REFUSED, WHEREVER
+ * V2 SITS - firmware-emitted vectors.
+ *
+ * est::ocvExtrapolate falls back to V2 when the raw formula leaves the
+ * 10.5-13.5 V band, and V2 in 10-14 V then passed OcvWindows.h evaluate()'s
+ * own band and the wrong-side test (e == V2): the board published a measured
+ * terminal voltage labelled Extrapolated, and the app's boardVerdict called it
+ * 'fitted'. Both now apply the band to the raw formula (cdrWorkings always
+ * did). These frames were packed by the FIRMWARE from evaluate()'s Result
+ * (test/wire_vectors.cpp kRawStateOcvBandRefusedLow / High, the identical
+ * literals) over rawState124's fields. A Result on the wire layout: the board
+ * publishes only on a method change, so a refusal is not sent at that moment.
+ * ====================================================================== */
+describe('B3.6: firmware-emitted refused-band OCV results decode as no fit, and the app refuses the same windows', () => {
+  const base = unhex(FWV.rawState124.hex);
+  const cases = [
+    { name: 'rawStateOcvBandRefusedLow' as const, v: [11.0, 10.75, 10.6], raw: 10.375 },
+    { name: 'rawStateOcvBandRefusedHigh' as const, v: [13.0, 13.3, 13.45], raw: 13.6 },
+  ];
+  for (const c of cases) {
+    it(`${c.name}: method None, no extrapolation, V0-V2 the windows; only bytes 72 and 76-91 differ from rawState124`, () => {
+      const vec = FWV[c.name];
+      const b = unhex(vec.hex);
+      expect(b.length).toBe(SIZE.RAW_STATE);
+      for (let i = 0; i < base.length - 2; i++) {
+        if (i === 72 || (i >= 76 && i < 92)) continue;
+        expect([i, b[i]]).toEqual([i, base[i]]);
+      }
+      const r = decodeRawState(b, '0.34.0');
+      expect(r.ocvMethod).toBe(OcvMethod.None);
+      expect(r.ocvExtrapolated).toBeNull();
+      expect([r.ocvV0, r.ocvV1, r.ocvV2]).toEqual(c.v.map(Math.fround));
+      expect(vec.fields).toMatchObject({ ocvMethod: 0, ocvExtrapolated: null, rawFitVolts: c.raw });
+      // Every other field reads exactly as rawState124's.
+      const a = decodeRawState(base, '0.34.0');
+      expect({ ...r, ocvMethod: a.ocvMethod, ocvV0: a.ocvV0, ocvV1: a.ocvV1, ocvV2: a.ocvV2, ocvExtrapolated: a.ocvExtrapolated }).toEqual(a);
+    });
+
+    it(`${c.name}: the app's boardVerdict refuses the same windows as 'band' (it used to say 'fitted' at V2)`, () => {
+      const [v0, v1, v2] = c.v.map(Math.fround);
+      expect(boardVerdict(v0, v1, v2)).toEqual({ kind: 'refused', why: 'band' });
+      // The trap, stated: the fallback is V2, and V2 passes the shape test and the wrong-side test.
+      expect(ocvExtrapolate(v0, v1, v2)).toBe(v2);
+      expect(ocvFormula(v0, v1, v2)).toBeCloseTo(c.raw, 4);
+      expect(ocvFormulaInBand(ocvFormula(v0, v1, v2))).toBe(false);
+      expect(v2 > 10 && v2 < 14).toBe(true);
+      // ocvFit.looksLikeRelaxation on the RAW formula (what cdrWorkings hands it) refuses too.
+      expect(looksLikeRelaxation(v0, v1, v2, ocvFormula(v0, v1, v2))).toBe(false);
+    });
+  }
+
+  it("B2.4's band probes (V2 inside 10-14 V, raw fit outside 10.5-13.5 V) are refused; a fit just inside is still a fit", () => {
+    expect(boardVerdict(10.17, 10.19, 10.2)).toEqual({ kind: 'refused', why: 'band' });
+    expect(boardVerdict(13.83, 13.81, 13.8)).toEqual({ kind: 'refused', why: 'band' });
+    // Asymptotes 13.45 and 10.55 V (guardratchet_vectors.cpp's inside probes): fitted at the asymptote.
+    const geo = (vinf: number, a: number) => [vinf - a, vinf - a * 0.5, vinf - a * 0.25] as const;
+    const up = boardVerdict(...geo(13.45, 0.3));
+    expect(up.kind).toBe('fitted');
+    expect((up as { volts: number }).volts).toBeCloseTo(13.45, 9);
+    const down = boardVerdict(...geo(10.55, -0.3));
+    expect(down.kind).toBe('fitted');
+    expect((down as { volts: number }).volts).toBeCloseTo(10.55, 9);
+  });
+});
+
+/* ====================================================================== *
+ * B3.6: THE FIRMWARE-EMITTED 0.34 CONFIG VECTORS (allocation 4.1).
+ *
+ * Packed by the firmware's own packConfig over config028's inputs
+ * (feat/accuracy-0.34 test/wire_vectors.cpp kConfig034Itc77 /
+ * kConfig034ItcNegForced, the identical literals). config028 itself is
+ * unchanged: packConfig with itcReported false packs the 0.28-0.33 shape.
+ * ====================================================================== */
+describe('B3.6: firmware-emitted Config itc and calibration provenance decode', () => {
+  const base = unhex(FWV.config028.hex);
+  const resealed = (x: Uint8Array) => {
+    new DataView(x.buffer, x.byteOffset, x.byteLength)
+      .setUint16(x.length - 2, crc16(x, 0, x.length - 2), true);
+    return x;
+  };
+  const differsOnlyAt = (b: Uint8Array, idx: number[]) => {
+    for (let i = 0; i < base.length - 2; i++) if (!idx.includes(i)) expect([i, b[i]]).toEqual([i, base[i]]);
+  };
+
+  it('config034Itc77: itc 77.0 / shunt verified / not forced / self-current set; every 0.28 field as before', () => {
+    const b = unhex(FWV.config034Itc77.hex);
+    expect(b.length).toBe(SIZE.CONFIG);
+    expect([b[28], b[30], b[36], b[37]]).toEqual([0x2f, 0x87, 0x02, 0x03]);
+    differsOnlyAt(b, [28, 30, 36, 37]);
+    const c = decodeConfig(b);
+    expect([c.itcCountsPerC, c.shuntVerified, c.zeroForced, c.selfCurrentSet]).toEqual([77.0, true, false, true]);
+    const a = decodeConfig(base);
+    expect({ ...c, itcCountsPerC: null, shuntVerified: null, zeroForced: null, selfCurrentSet: null }).toEqual(a);
+    // The B1.4 app-first frame (config028 with the same bytes patched) is this frame, byte for byte.
+    const synth = unhex(FWV.config028.hex);
+    synth[30] |= AdcFlag.ITC_REPORTED; synth[36] = 0x02; synth[37] = 0x03;
+    synth[28] |= CalFlag.SHUNT_VERIFIED | CalFlag.SELF_CURRENT_SET;
+    expect(hex(resealed(synth))).toBe(FWV.config034Itc77.hex);
+    // (No encode round-trip: encodeConfig writes only the commissioning bytes 1-11 the board accepts;
+    // the calibration fields are reported, never accepted.)
+  });
+
+  it('config034ItcNegForced: a negative itc decodes signed (-65.7), ZERO_FORCED true, the rest false', () => {
+    const b = unhex(FWV.config034ItcNegForced.hex);
+    expect([b[28], b[30]]).toEqual([0x17, 0x87]);
+    differsOnlyAt(b, [28, 30, 36, 37]);
+    const c = decodeConfig(b);
+    expect(c.itcCountsPerC).toBeCloseTo(-65.7, 9);
+    expect([c.shuntVerified, c.zeroForced, c.selfCurrentSet]).toEqual([false, true, false]);
+  });
+
+  it('itc is applied only when reported, non-zero AND a zero stamp exists; the 0.28 golden reports nothing', () => {
+    // config028's zero has no temperature (byte 29 = 0x80), so even itc 77 is not applied there.
+    expect(itcApplied(decodeConfig(unhex(FWV.config034Itc77.hex)))).toBe(false);
+    const stamped = unhex(FWV.config034Itc77.hex);
+    stamped[29] = 25;
+    expect(itcApplied(decodeConfig(resealed(stamped)))).toBe(true);
+    const old = decodeConfig(base);
+    expect([old.itcCountsPerC, old.shuntVerified, old.zeroForced, old.selfCurrentSet]).toEqual([null, null, null, null]);
+    expect(itcApplied(old)).toBe(false);
   });
 });
