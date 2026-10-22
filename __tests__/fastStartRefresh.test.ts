@@ -1,0 +1,64 @@
+/**
+ * F1 part B: making refreshFleet cheaper changed no figure. The REAL refreshFleet, over the real src/db,
+ * on the two committed real fixtures (733a and the Falcon, 7402), must produce summaries identical to the
+ * ones the code BEFORE F1 produced (base d38b014), byte for byte through the fleet cache's codec - every
+ * figure, tier, range, reason, anchor and input - on the first refresh of a launch (cold session caches)
+ * and on the second (warm).
+ *
+ * The "before" file __tests__/fixtures/fastStart_summaries_before.json was written by this test on the base
+ * commit with F1_WRITE_GOLDEN=1 (store, tempHealth and fleet code exactly as at d38b014; only this test and
+ * its two helpers added). Random row ids are replaced by placeholders; the clock is held at the fixture's
+ * last row + 600 s.
+ *
+ * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
+ * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's
+ * database (board-clock samples, cranks and readings; the analysis annotations).
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+import { loadStore, type StoreHarness } from '../test-utils/storeHarness';
+import { fixtureClockS, seedFixture } from '../test-utils/fixtureDb';
+
+jest.setTimeout(300_000);
+
+const GOLDEN = path.join(__dirname, 'fixtures', 'fastStart_summaries_before.json');
+const NAMES = ['441d644f733a_20260929_20261020', '441d644f7402_20260925_20261002'];
+const WRITE = process.env.F1_WRITE_GOLDEN === '1';
+
+let h: StoreHarness | null = null;
+afterEach(async () => { await h?.dispose(); h = null; jest.restoreAllMocks(); });
+
+async function summariesOf(name: string): Promise<{ cold: string; warm: string }> {
+  const nowS = fixtureClockS(name);
+  jest.spyOn(Date, 'now').mockReturnValue(nowS * 1000);
+  h = loadStore();
+  const s = await seedFixture(h, name);
+  const { encodeFleet } = require('../src/state/fleetCache') as typeof import('../src/state/fleetCache');
+  const norm = (text: string) => text.split(s.vehicleId).join('<vehicle>').split(s.batteryId).join('<battery>');
+  await h.useApp.getState().refreshFleet();
+  const cold = norm(encodeFleet(h.useApp.getState().fleet));
+  await h.useApp.getState().refreshFleet();
+  const warm = norm(encodeFleet(h.useApp.getState().fleet));
+  return { cold, warm };
+}
+
+describe('refreshFleet on the real fixtures: identical to the code before F1 (in-sample regression pin)', () => {
+  const golden: Record<string, { cold: string; warm: string }> = WRITE || !fs.existsSync(GOLDEN) ? {} : JSON.parse(fs.readFileSync(GOLDEN, 'utf8'));
+  const written: Record<string, { cold: string; warm: string }> = {};
+  afterAll(() => { if (WRITE) fs.writeFileSync(GOLDEN, `${JSON.stringify(written, null, 1)}\n`); });
+
+  for (const name of NAMES) {
+    test(`${name}: cold and warm summaries equal the base commit's`, async () => {
+      const got = await summariesOf(name);
+      // The fixture really exercises the figures: a vehicle with a device, a battery and graded cranks.
+      const fleet = h!.useApp.getState().fleet;
+      expect(fleet).toHaveLength(1);
+      expect(fleet[0].device?.device_id).toBe(name.slice(0, 12));
+      expect(fleet[0].soh?.cranksSeen ?? 0).toBeGreaterThan(5);
+      if (WRITE) { written[name] = got; return; }
+      expect(golden[name]).toBeDefined();
+      expect(got.cold).toBe(golden[name].cold);
+      expect(got.warm).toBe(golden[name].warm);
+    });
+  }
+});
