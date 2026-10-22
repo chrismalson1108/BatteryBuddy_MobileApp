@@ -37,6 +37,16 @@ import {
   RawFlag,
   R_INT_NOT_MEASURED,
   SaveResult,
+  WIFI_LINK_VERSION,
+  WIFI_SCAN_VERSION,
+  WifiLinkFlag,
+  type UplinkHold,
+  type UplinkResult,
+  type WifiLink,
+  type WifiLinkState,
+  type WifiScan,
+  type WifiScanEntry,
+  type WifiScanState,
 } from './contract';
 import { accuracyRawFields, encodeAnchorByte } from '../domain/rawState';
 
@@ -383,7 +393,7 @@ export function decodeStatus(bytes: Uint8Array): DeviceStatus {
     wifi: dv.getUint8(1) as WifiState,
     rssi: dv.getInt8(2) === 0 ? null : dv.getInt8(2),
     ssid: ssidLen ? ssid : null,
-    ip: ip === 0 ? null : [ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, (ip >>> 24) & 255].join('.'),
+    ip: ipv4FromWire(ip),
     // esp_reset_reason() on firmware >= 0.26.0; 0 = not reported, 1 = POWERON.
     lastErrorCode: dv.getUint16(28, true),
     uptimeMs: dv.getUint32(30, true),
@@ -927,8 +937,9 @@ export const argOtaBegin = (total: number, crc: number) => {
   return b;
 };
 
-// argWifi (SetWifi) was deleted as a dead export (appB:APP-DEAD). argU16 is
-// back for SetStreamRate (Luke-feedback audit #2): the board still handles
+// argWifi (SetWifi) was deleted as a dead export (appB:APP-DEAD); its
+// successor argSetWifi (below, with the WiFi uplink) has a caller and the
+// board's own refusal rules. argU16 is back for SetStreamRate (Luke-feedback audit #2): the board still handles
 // CMD_SET_STREAM_RATE and without it the app has no way to change its push rate.
 export const argU32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };
 export const argU16 = (v: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v & 0xffff, true); return b; };
@@ -1004,4 +1015,297 @@ export function encodeBulkRequest(op: number, ...args: number[]): Uint8Array {
   dv.setUint8(0, op);
   args.forEach((a, i) => dv.setUint32(1 + i * 4, a >>> 0, true));
   return seal(b);
+}
+
+/* ------------------------- WiFi uplink (0.35.0) -------------------------- *
+ * GATT.WIFI (84 B) and GATT.WIFI_SCAN (184 B), published by the wifi16 build
+ * only. The layouts are the firmware's lib/Ble/src/BleWire.h packWifiLink /
+ * packWifiScan, and the goldens in __tests__/fixtures/firmware_vectors.json
+ * (wifiLinkOk, wifiLinkUnconfigured, wifiScan3) were EMITTED by those packers -
+ * the firmware's test/wire_vectors.cpp asserts the identical literals.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * UTF-8, by hand.
+ *
+ * ⚠️ NOT TextEncoder / TextDecoder. Hermes has had TextEncoder for a while,
+ * but TextDecoder's presence depends on the engine build, and an SSID decoder
+ * that throws on one phone and not another is worse than twenty lines. An
+ * unpaired surrogate encodes as U+FFFD (argSetWifi refuses a name that does
+ * not survive the round trip, so that never reaches the board), and every
+ * malformed byte decodes as U+FFFD - an SSID is 32 arbitrary bytes, and some
+ * real networks are not valid UTF-8.
+ */
+export function utf8Encode(s: string): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    let c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const d = s.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; } else c = 0xfffd;
+    } else if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  return Uint8Array.from(out);
+}
+
+export function utf8Decode(b: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < b.length;) {
+    const c = b[i];
+    let n = 0;
+    let cp = 0;
+    if (c < 0x80) { n = 1; cp = c; } else if (c >= 0xc2 && c <= 0xdf) { n = 2; cp = c & 0x1f; } else if (c >= 0xe0 && c <= 0xef) { n = 3; cp = c & 0x0f; } else if (c >= 0xf0 && c <= 0xf4) { n = 4; cp = c & 0x07; }
+    let ok = n > 0 && i + n <= b.length;
+    for (let k = 1; ok && k < n; k++) {
+      const x = b[i + k];
+      if ((x & 0xc0) !== 0x80) ok = false; else cp = (cp << 6) | (x & 0x3f);
+    }
+    // Overlong forms, surrogates and anything past U+10FFFF are not UTF-8.
+    if (ok && n === 3 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff))) ok = false;
+    if (ok && n === 4 && (cp < 0x10000 || cp > 0x10ffff)) ok = false;
+    if (!ok) { s += '�'; i++; continue; }
+    s += String.fromCodePoint(cp);
+    i += n;
+  }
+  return s;
+}
+
+/** IPv4 as Status and CHR_WIFI carry it: a u32 with the FIRST octet in the LOW byte. 0 = none. */
+export function ipv4FromWire(ip: number): string | null {
+  return ip === 0 ? null : [ip & 255, (ip >> 8) & 255, (ip >> 16) & 255, (ip >>> 24) & 255].join('.');
+}
+
+function ipv4ToWire(ip: string | null): number {
+  if (!ip) return 0;
+  const p = ip.split('.').map(Number);
+  return ((p[3] << 24) | (p[2] << 16) | (p[1] << 8) | p[0]) >>> 0;
+}
+
+const WIFI_AGE_NEVER = 0xffffffff;
+const WIFI_NEXT_NONE = 0xffff;
+const WIFI_SSID_MAX = 32;
+/** CHR_WIFI_SCAN: entries must end before the CRC at 182. */
+const WIFI_SCAN_END = SIZE.WIFI_SCAN - 2;
+
+/**
+ * CHR_WIFI, 84 bytes. See WifiLink for the fields.
+ *
+ * ⚠️ A VERSION OTHER THAN 1 THROWS. A later layout decoded at version 1's
+ * offsets would pass the CRC and read as plausible numbers - the failure this
+ * codec exists to refuse. The caller says "update the app" instead.
+ */
+export function decodeWifiLink(bytes: Uint8Array): WifiLink {
+  const dv = checkFrame('WifiLink', bytes, SIZE.WIFI_LINK);
+  const version = dv.getUint8(0);
+  if (version !== WIFI_LINK_VERSION) {
+    throw new ContractError('WifiLink', `version ${version} from device, this app reads version ${WIFI_LINK_VERSION}. Update the app.`);
+  }
+  const flags = dv.getUint8(4);
+  const age = (o: number) => { const v = dv.getUint32(o, true); return v === WIFI_AGE_NEVER ? null : v; };
+  const next = dv.getUint16(26, true);
+  const heapBefore = dv.getUint32(36, true);
+  const heapMin = dv.getUint32(40, true);
+  const ssidLen = Math.min(dv.getUint8(47), WIFI_SSID_MAX);
+  return {
+    version,
+    variant: dv.getUint8(1),
+    state: dv.getUint8(2) as WifiLinkState,
+    result: dv.getUint8(3) as UplinkResult,
+    flags,
+    ssidSet: (flags & WifiLinkFlag.SSID_SET) !== 0,
+    tokenSet: (flags & WifiLinkFlag.TOKEN_SET) !== 0,
+    testPending: (flags & WifiLinkFlag.TEST_PENDING) !== 0,
+    scanReady: (flags & WifiLinkFlag.SCAN_READY) !== 0,
+    associated: (flags & WifiLinkFlag.ASSOCIATED) !== 0,
+    uplinkBuild: (flags & WifiLinkFlag.UPLINK_BUILD) !== 0,
+    rssi: dv.getInt8(5) === 0 ? null : dv.getInt8(5),
+    lastHttp: dv.getUint16(6, true) === 0 ? null : dv.getUint16(6, true),
+    lastAttemptAgeS: age(8),
+    lastSuccessAgeS: age(12),
+    okCount: dv.getUint32(16, true),
+    failCount: dv.getUint32(20, true),
+    consecutiveFails: dv.getUint16(24, true),
+    nextAttemptInS: next === WIFI_NEXT_NONE ? null : next,
+    ip: ipv4FromWire(dv.getUint32(28, true)),
+    appSlotBytes: dv.getUint32(32, true),
+    heapBefore: heapBefore === 0 ? null : heapBefore,
+    heapMin: heapMin === 0 ? null : heapMin,
+    lastDurationDs: dv.getUint16(44, true),
+    hold: dv.getUint8(46) as UplinkHold,
+    ssid: utf8Decode(bytes.subarray(48, 48 + ssidLen)),
+  };
+}
+
+/** The inverse, for the simulator and the round-trip tests. Mirrors packWifiLink, including the 32-byte SSID clamp. */
+export function encodeWifiLink(l: WifiLink): Uint8Array {
+  const b = new Uint8Array(SIZE.WIFI_LINK);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(0, WIFI_LINK_VERSION);
+  dv.setUint8(1, l.variant);
+  dv.setUint8(2, l.state);
+  dv.setUint8(3, l.result);
+  dv.setUint8(4, l.flags);
+  dv.setInt8(5, l.rssi ?? 0);
+  dv.setUint16(6, l.lastHttp ?? 0, true);
+  dv.setUint32(8, l.lastAttemptAgeS ?? WIFI_AGE_NEVER, true);
+  dv.setUint32(12, l.lastSuccessAgeS ?? WIFI_AGE_NEVER, true);
+  dv.setUint32(16, l.okCount >>> 0, true);
+  dv.setUint32(20, l.failCount >>> 0, true);
+  dv.setUint16(24, l.consecutiveFails & 0xffff, true);
+  dv.setUint16(26, l.nextAttemptInS ?? WIFI_NEXT_NONE, true);
+  dv.setUint32(28, ipv4ToWire(l.ip), true);
+  dv.setUint32(32, l.appSlotBytes >>> 0, true);
+  dv.setUint32(36, (l.heapBefore ?? 0) >>> 0, true);
+  dv.setUint32(40, (l.heapMin ?? 0) >>> 0, true);
+  dv.setUint16(44, l.lastDurationDs & 0xffff, true);
+  dv.setUint8(46, l.hold);
+  const ssid = utf8Encode(l.ssid).subarray(0, WIFI_SSID_MAX);
+  dv.setUint8(47, ssid.length);
+  b.set(ssid, 48);
+  return seal(b);
+}
+
+/**
+ * CHR_WIFI_SCAN, 184 bytes: [version][state][count][seen], then entries
+ * [rssi i8][auth u8][ssidLen u8][ssid] back to back, CRC at 182.
+ *
+ * ⚠️ IT STOPS RATHER THAN READ PAST THE FRAME. Decoding ends at `count`, at
+ * an entry that would cross byte 182, or at an SSID length of 0 or over 32
+ * (the board drops hidden networks and clamps to 32, so either means the
+ * bytes are not an entry) - whichever comes first. A short list is honest; a
+ * network invented from padding is not.
+ */
+export function decodeWifiScan(bytes: Uint8Array): WifiScan {
+  const dv = checkFrame('WifiScan', bytes, SIZE.WIFI_SCAN);
+  const version = dv.getUint8(0);
+  if (version !== WIFI_SCAN_VERSION) {
+    throw new ContractError('WifiScan', `version ${version} from device, this app reads version ${WIFI_SCAN_VERSION}. Update the app.`);
+  }
+  const count = dv.getUint8(2);
+  const networks: WifiScanEntry[] = [];
+  let o = 4;
+  while (networks.length < count && o + 3 <= WIFI_SCAN_END) {
+    const len = dv.getUint8(o + 2);
+    if (len === 0 || len > WIFI_SSID_MAX || o + 3 + len > WIFI_SCAN_END) break;
+    networks.push({ rssi: dv.getInt8(o), auth: dv.getUint8(o + 1), ssid: utf8Decode(bytes.subarray(o + 3, o + 3 + len)) });
+    o += 3 + len;
+  }
+  return { version, state: dv.getUint8(1) as WifiScanState, count, seen: dv.getUint8(3), networks };
+}
+
+/**
+ * The inverse, for the simulator and tests. Mirrors packWifiScan: entries in
+ * the order given, a nameless one skipped, packing stops at the first that
+ * would not fit, and `count` is how many were packed.
+ */
+export function encodeWifiScan(state: WifiScanState, entries: readonly WifiScanEntry[], seen = entries.length): Uint8Array {
+  const b = new Uint8Array(SIZE.WIFI_SCAN);
+  const dv = new DataView(b.buffer);
+  dv.setUint8(0, WIFI_SCAN_VERSION);
+  dv.setUint8(1, state);
+  dv.setUint8(3, Math.min(255, seen));
+  let o = 4;
+  let packed = 0;
+  for (const e of entries) {
+    const s = utf8Encode(e.ssid).subarray(0, WIFI_SSID_MAX);
+    if (s.length === 0) continue;
+    if (o + 3 + s.length > WIFI_SCAN_END) break;
+    dv.setInt8(o, e.rssi);
+    dv.setUint8(o + 1, e.auth);
+    dv.setUint8(o + 2, s.length);
+    b.set(s, o + 3);
+    o += 3 + s.length;
+    packed++;
+  }
+  dv.setUint8(2, packed);
+  return seal(b);
+}
+
+/**
+ * The argument to Command.SetWifi: [ssidLen u8][ssid][pskLen u8][psk].
+ *
+ * ⚠️ THE BOARD REFUSES RATHER THAN TRUNCATES (wifipol::parseSetWifi), AND
+ * COMMANDS HAVE NO RESPONSE CHANNEL. A name or password it would refuse is
+ * simply dropped on the board, and the setup screen would wait 45 s for a
+ * test that never runs. So every rule is enforced HERE, with a sentence a
+ * person can act on:
+ *   - SSID: 1 to 32 BYTES of UTF-8 (not characters: "Café" is 5), no NUL;
+ *   - password: empty (an open network), 8 to 63 printable ASCII characters
+ *     (0x20-0x7E, a WPA passphrase), or exactly 64 hex digits (a raw key).
+ */
+export function argSetWifi(ssid: string, psk: string): Uint8Array {
+  const s = utf8Encode(ssid);
+  if (s.length === 0) throw new Error('Enter the network name (SSID).');
+  if (utf8Decode(s) !== ssid) throw new Error('The network name contains a character that cannot be sent exactly.');
+  if (s.indexOf(0) >= 0) throw new Error('The network name cannot contain a NUL character.');
+  if (s.length > WIFI_SSID_MAX) {
+    throw new Error(`The network name is ${s.length} bytes long; WiFi allows at most ${WIFI_SSID_MAX} `
+      + '(accented letters take 2 bytes each, emoji 4).');
+  }
+  if (psk.length === 64) {
+    if (!/^[0-9a-fA-F]{64}$/.test(psk)) {
+      throw new Error('A 64-character password must be a raw key of 64 hex digits (0-9, a-f). '
+        + 'A normal WiFi password is 8 to 63 characters.');
+    }
+  } else if (psk.length !== 0) {
+    for (let i = 0; i < psk.length; i++) {
+      const c = psk.charCodeAt(i);
+      if (c < 0x20 || c > 0x7e) {
+        throw new Error('The password can only contain plain letters, digits, punctuation and spaces '
+          + '(printable ASCII); the monitor refuses anything else.');
+      }
+    }
+    if (psk.length < 8 || psk.length > 63) {
+      throw new Error(`A WiFi password is 8 to 63 characters (or 64 hex digits); this one is ${psk.length}. `
+        + 'Leave it empty only for an open network.');
+    }
+  }
+  const b = new Uint8Array(2 + s.length + psk.length);
+  b[0] = s.length;
+  b.set(s, 1);
+  b[1 + s.length] = psk.length;
+  for (let i = 0; i < psk.length; i++) b[2 + s.length + i] = psk.charCodeAt(i);
+  return b;
+}
+
+/**
+ * The board's side of argSetWifi (wifipol::parseSetWifi), for the simulator:
+ * the same refusals, so the simulated board drops exactly what a real one
+ * would. null = refused.
+ */
+export function parseSetWifiArg(arg: Uint8Array): { ssid: string; psk: string } | null {
+  if (arg.length < 2) return null;
+  const sl = arg[0];
+  if (sl < 1 || sl > WIFI_SSID_MAX || sl + 2 > arg.length) return null;
+  const pl = arg[1 + sl];
+  if (2 + sl + pl !== arg.length) return null;
+  if (pl !== 0 && (pl < 8 || pl > 64)) return null;
+  const s = arg.subarray(1, 1 + sl);
+  const p = arg.subarray(2 + sl);
+  if (s.indexOf(0) >= 0) return null;
+  const hex = (c: number) => (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
+  for (const c of p) if (pl === 64 ? !hex(c) : c < 0x20 || c > 0x7e) return null;
+  return { ssid: utf8Decode(s), psk: String.fromCharCode(...p) };
+}
+
+/** Bytes in an uplink token (wifipol::kTokenBytes). */
+export const UPLINK_TOKEN_BYTES = 32;
+
+/**
+ * The argument to Command.SetUplinkToken: the 64-hex token the
+ * device-uplink-token edge function returned, as its 32 raw bytes. Refuses
+ * anything else, and all-zero (the board refuses that as an erased buffer).
+ */
+export function argUplinkToken(hex64: string): Uint8Array {
+  if (typeof hex64 !== 'string' || !/^[0-9a-fA-F]{64}$/.test(hex64)) {
+    throw new Error('The uplink token from the cloud is not 64 hex digits; run setup again.');
+  }
+  const b = new Uint8Array(UPLINK_TOKEN_BYTES);
+  for (let i = 0; i < UPLINK_TOKEN_BYTES; i++) b[i] = parseInt(hex64.slice(i * 2, i * 2 + 2), 16);
+  if (b.every((x) => x === 0)) throw new Error('The uplink token from the cloud is all zeros, which the monitor refuses.');
+  return b;
 }

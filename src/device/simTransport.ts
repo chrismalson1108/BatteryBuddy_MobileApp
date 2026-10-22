@@ -24,12 +24,12 @@
 import {
   OtaState, Command, OcvMethod, SIZE, BulkFrameType,
   type RawEstimatorState, type CrankEvent, type DeviceConfig, type DeviceInfo, type DeviceStatus,
-  type LogSample, type Telemetry, type WaveformPoint,
+  type LogSample, type Telemetry, type WaveformPoint, type WifiLink, type WifiScan,
 } from './contract';
 import {
   decodeBulkFrame, decodeCrankEvent, decodeDeviceInfo, decodeLogSamples, decodeRawState, decodeStatus,
   decodeWaveform, encodeBulkFrame, encodeCrankEvent, encodeDeviceInfo, encodeLogSamples, encodeRawState,
-  encodeStatus, encodeWaveform,
+  encodeStatus, encodeWaveform, decodeWifiLink, decodeWifiScan, encodeWifiLink, encodeWifiScan,
 } from './codec';
 import { BulkAssembler } from './bulkAssembler';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
@@ -230,6 +230,26 @@ export class SimTransport implements Transport {
    */
   async supportsOta(): Promise<boolean> { return true; }
 
+  /**
+   * null for a simulated 4 MB build, as discovery answers on a real one; a
+   * wifi16 sim board goes through the 84-byte frame, so the offsets the
+   * setup screen reads are the codec's, not a shortcut's.
+   */
+  async readWifiLink(): Promise<WifiLink | null> {
+    const w = this.engine.wifi;
+    if (!w) return null;
+    await sleep(this.latency);
+    return decodeWifiLink(encodeWifiLink(w.link(Date.now())));
+  }
+
+  async readWifiScan(): Promise<WifiScan | null> {
+    const w = this.engine.wifi;
+    if (!w) return null;
+    await sleep(this.latency);
+    const s = w.scan(Date.now());
+    return decodeWifiScan(encodeWifiScan(s.state, s.networks, s.seen));
+  }
+
   /** The simulated board reports plausible accumulators so the storage and
    *  export paths can be exercised without hardware - through the 124-byte
    *  packet, so the offsets are exercised too. */
@@ -315,22 +335,19 @@ export class SimTransport implements Transport {
     switch (cmd) {
       case Command.ZeroCoulomb: this.engine.zeroCoulomb(dv?.getUint16(0, true) ?? 1000); break;
       case Command.ClearCranks: this.engine.clearCranks(); break;
-      case Command.ForgetWifi: this.engine.forgetWifi(); break;
       // The simulated board has no real amplifier offset, so zeroing always
       // succeeds - which is what lets the success path be exercised without a car.
       case Command.ZeroCurrent:
         this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25 });
         break;
-      case Command.SetWifi: {
-        if (arg) {
-          const ssidLen = arg[0];
-          let ssid = '';
-          for (let i = 0; i < ssidLen; i++) ssid += String.fromCharCode(arg[1 + i]);
-          await sleep(900); // provisioning takes a moment on real hardware
-          this.engine.setWifi(ssid);
-        }
-        break;
-      }
+      // ⚠️ THE FIVE WiFi OPCODES REACH ONLY A wifi16 SIM BOARD. A 4 MB build
+      // has no case for them (it logs "unhandled command"), so `engine.wifi`
+      // is null there and they fall through to nothing, as on the board.
+      case Command.StartWifiProv: this.engine.wifi?.startScan(Date.now()); break;
+      case Command.SetWifi: if (arg) this.engine.wifi?.setCredentials(arg, Date.now()); break;
+      case Command.SetUplinkToken: if (arg) this.engine.wifi?.setToken(arg, Date.now()); break;
+      case Command.WifiTestNow: this.engine.wifi?.testNow(Date.now()); break;
+      case Command.ForgetWifi: this.engine.wifi?.forget(Date.now()); break;
       // ⚠️ THE REAL BOARD LOGS FactoryReset AND DOES NOTHING (lead amendment
       // A09); the simulator treats it like Reboot, which is "sim reboots, real
       // board ignores" - a known divergence, recorded in contract.ts.
@@ -362,10 +379,16 @@ export class SimScanner implements Scanner {
   readonly kind = 'sim' as const;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  static readonly FLEET: { deviceId: string; name: string; scenario: SimScenario }[] = [
+  /**
+   * `wifi16`: the board runs the wifi16 build on a 16 MB module (SimOptions.wifi16),
+   * so the WiFi setup screen can be walked without hardware. The other three are
+   * 4 MB builds, like every board in the field today.
+   */
+  static readonly FLEET: { deviceId: string; name: string; scenario: SimScenario; wifi16?: boolean }[] = [
     { deviceId: 'aabbcc010203', name: 'BBUD-0203', scenario: 'healthy' },
     { deviceId: 'aabbcc040506', name: 'BBUD-0506', scenario: 'aging' },
     { deviceId: 'aabbcc070809', name: 'BBUD-0809', scenario: 'failing' },
+    { deviceId: 'aabbcc0a0b0c', name: 'BBUD-0B0C', scenario: 'healthy', wifi16: true },
   ];
 
   async start(onFound: (d: DiscoveredDevice) => void): Promise<void> {

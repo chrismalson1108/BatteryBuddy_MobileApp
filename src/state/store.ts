@@ -1754,6 +1754,7 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
       deviceId: d.deviceId ?? undefined,
       scenario: seeded?.scenario ?? 'healthy',
       timeScale: 1,
+      wifi16: seeded?.wifi16 === true,
     });
   } else {
     // Imported lazily: react-native-ble-plx has no implementation in Expo Go

@@ -43,6 +43,8 @@ import type {
   RawEstimatorState,
   Telemetry,
   WaveformPoint,
+  WifiLink,
+  WifiScan,
 } from '../src/device/contract';
 import { Chemistry, WifiState } from '../src/device/contract';
 import { crc16, decodeConfig, decodeRawState, encodeConfig } from '../src/device/codec';
@@ -57,7 +59,7 @@ import { StateEmitter } from '../src/device/transport';
 export type ScriptedMethod =
   | 'connect' | 'readInfo' | 'readConfig' | 'writeConfig' | 'readStatus'
   | 'listCranks' | 'getWaveform' | 'getSamples' | 'sendCommand'
-  | 'readRawState' | 'supportsOta' | 'installFirmware';
+  | 'readRawState' | 'supportsOta' | 'installFirmware' | 'readWifiLink' | 'readWifiScan';
 
 type Args<K extends ScriptedMethod> = Parameters<Transport[K]>;
 type Result<K extends ScriptedMethod> = Awaited<ReturnType<Transport[K]>>;
@@ -219,6 +221,13 @@ export class FakeTransport implements Transport {
   config: DeviceConfig = fakeConfig();
   status: DeviceStatus = fakeStatus();
   rawState: RawEstimatorState | null = null;
+  /**
+   * null = a 4 MB build with no GATT.WIFI, which is every board in the field
+   * today - so that is the default, as readRawState's null is (see the header).
+   * A test about a wifi16 board sets these.
+   */
+  wifiLink: WifiLink | null = null;
+  wifiScan: WifiScan | null = null;
   cranks: CrankEvent[];
   samples: LogSample[];
   waveforms: Map<number, WaveformPoint[]>;
@@ -227,7 +236,7 @@ export class FakeTransport implements Transport {
   readonly calls: { [K in ScriptedMethod]: Args<K>[] } = {
     connect: [], readInfo: [], readConfig: [], writeConfig: [], readStatus: [],
     listCranks: [], getWaveform: [], getSamples: [], sendCommand: [],
-    readRawState: [], supportsOta: [], installFirmware: [],
+    readRawState: [], supportsOta: [], installFirmware: [], readWifiLink: [], readWifiScan: [],
   };
   disconnectCalls = 0;
   get sendCommandCalls(): number { return this.calls.sendCommand.length; }
@@ -337,6 +346,8 @@ export class FakeTransport implements Transport {
     return this.run('readRawState', [], () => this.rawState);
   }
   supportsOta(): Promise<boolean> { return this.run('supportsOta', [], () => true); }
+  readWifiLink(): Promise<WifiLink | null> { return this.run('readWifiLink', [], () => this.wifiLink); }
+  readWifiScan(): Promise<WifiScan | null> { return this.run('readWifiScan', [], () => this.wifiScan); }
 
   listCranks(...args: Args<'listCranks'>): Promise<CrankEvent[]> {
     return this.run('listCranks', args, (since = 0) => this.cranks.filter((c) => c.seq > since));

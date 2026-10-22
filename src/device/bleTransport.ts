@@ -24,10 +24,14 @@ import {
   type WaveformPoint,
   OtaState,
   type RawEstimatorState,
+  type WifiLink,
+  type WifiScan,
 } from './contract';
 import {
   base64ToBytes,
   bytesToBase64,
+  decodeWifiLink,
+  decodeWifiScan,
   decodeBulkFrame,
   decodeConfig,
   decodeCrankEvent,
@@ -232,6 +236,8 @@ export class BleTransport implements Transport {
   lastXferId: number | null = null;
   /** Does this board publish RAW_STATE? Cached per connection; null = not asked yet. */
   private hasRawState: boolean | null = null;
+  /** Does this board publish WIFI (a wifi16 build)? Cached per connection; null = not asked yet. */
+  private hasWifi: boolean | null = null;
 
   constructor(peripheralId: string) {
     this.id = peripheralId;
@@ -271,6 +277,9 @@ export class BleTransport implements Transport {
       this.device = dev;
 
       this.hasRawState = null;
+      // A reflash between connections can add or remove the WIFI
+      // characteristic (the wifi16 build goes on over USB), so it is asked again.
+      this.hasWifi = null;
       this.disconnectSub = dev.onDisconnected((err) => {
         this.teardownSubscriptions();
         // The message is a breadcrumb for link_events and for a human reading
@@ -479,6 +488,44 @@ export class BleTransport implements Transport {
     }
     if (this.hasRawState === false) return null;
     return decodeRawState(await this.readChar(GATT.RAW_STATE));
+  }
+
+  /**
+   * null ONLY when the board does not publish GATT.WIFI - every 4 MB build.
+   * Asked by discovery exactly as readRawState is, and for the same reason:
+   * a decode error or a timeout must not look like "no WiFi on this board".
+   *
+   * Polled (the setup screen reads it every ~1.5 s while focused) rather than
+   * subscribed: the board notifies it on change, but a poll needs no
+   * subscription lifecycle across the screen's focus and the link's drops, and
+   * 84 bytes a second and a half is nothing next to telemetry.
+   */
+  async readWifiLink(): Promise<WifiLink | null> {
+    if (!(await this.wifiPublished())) return null;
+    return decodeWifiLink(await this.readChar(GATT.WIFI));
+  }
+
+  /**
+   * 184 bytes: one ATT read at iOS's MTU of 185. On a smaller negotiated MTU
+   * both stacks fall back to a long read (Read Blob) on their own.
+   */
+  async readWifiScan(): Promise<WifiScan | null> {
+    if (!(await this.wifiPublished())) return null;
+    return decodeWifiScan(await this.readChar(GATT.WIFI_SCAN));
+  }
+
+  /** false only when discovery says GATT.WIFI is absent; unknown is treated as present, so the read reports why. */
+  private async wifiPublished(): Promise<boolean> {
+    if (this.hasWifi == null) {
+      try {
+        const chars = await this.requireDevice().characteristicsForService(GATT.SERVICE);
+        this.hasWifi = chars.some((c) => c.uuid.toLowerCase() === GATT.WIFI.toLowerCase());
+      } catch {
+        // Discovery failed: do not guess "absent" - the read's own error says what happened.
+        this.hasWifi = null;
+      }
+    }
+    return this.hasWifi !== false;
   }
 
   async installFirmware(image: Uint8Array, publishedCrc32: number | null, opts: SendOptions = {}): Promise<void> {
