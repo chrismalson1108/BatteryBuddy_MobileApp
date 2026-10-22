@@ -269,12 +269,15 @@ export function sohMethods(i: SohInputs): MethodResult[] {
   const healthQ = (pct: number | null, b: 'rated' | 'baseline'): Qualified | undefined => (rExcludedWhy && pct != null
     ? withheldRow('health_pct', rExcludedWhy)
     : singleCrankHealthQ(pct, { basis: b, tempC: tC, chem: i.chemistry, ratedCca: rated, i }));
-  // ⚠️ ARRHENIUS STAYS VISIBLE (D14: "Arrhenius stays visible, labelled 'rejected by this battery's data' ... keeps
-  // Chris's 'show both'"; section 1: CDR next to Arrhenius). B5.4 review round 1: the builder had withheld it.
+  // ⚠️ ARRHENIUS STAYS COMPUTED HERE (D14: "Arrhenius stays visible, labelled 'rejected by this battery's data'
+  // ... keeps Chris's 'show both'"; section 1: CDR next to Arrhenius). B5.4 review round 1: the builder had
+  // withheld it. Chris, 2026-10-22: the row itself is now hidden from the screen (the case against it is
+  // one-sided, reversing 'show both') - vehicle/[id].tsx filters 'r0-endpoint-arrhenius' out of this
+  // function's result before it reaches MethodComparison, so re-showing it is a one-line revert there.
   // ⚠️ ON ITS OWN BAND (review round 2). Round 1 gave it the primary row's terms - the CDR curve's 2.4 % and
   // 2.36 % - so a curve that scatters 13.7 % read Rough on a range that missed the CDR row's for the same crank.
   // Now: the reference terms (derate, catalogue rating), the repeat, the Arrhenius scatter, the cap
-  // 'outside-validated-domain'. Past the Rough bar it is shown untiered, "not used" (rejectedForComparison).
+  // 'outside-validated-domain'. Past the Rough bar it would be shown untiered, "not used" (rejectedForComparison).
   const arrPct = arr != null && rRef != null ? sohRatioPct(arr, rRef) : null;
   const arrShown = (() => {
     if (arrPct == null) return undefined;
@@ -472,14 +475,17 @@ export interface TempInputs {
 
 /**
  * ⚠️ THE CURVES DIVERGE SHARPLY AWAY FROM 25 C - by 15 points of SOH at 38 C
- * and 44 at 60 C - so every one is shown, each labelled with where it comes
- * from (Chris, 2026-09-25: "show both").
+ * and 44 at 60 C - so every one used to be shown, each labelled with where it
+ * comes from (Chris, 2026-09-25: "show both"). Chris, 2026-10-22: reverses
+ * that - the case against Arrhenius is one-sided, so vehicle/[id].tsx now
+ * filters its row ('temp-arrhenius') out before the panel renders. It is
+ * still built below so showing it again is just removing that filter.
  *
  * ⚠️ CDR IS PRIMARY (SOH-6, D14, B3.3). It used to be Arrhenius, because it
  * was what the app computed everywhere else. On this battery's data the CDR
  * curve scatters 2.5 % crank to crank and Arrhenius 13.7 % (68 admitted
  * starts; 2.4 % against 11.5 % on rested starts), so Arrhenius is now labelled
- * rejected and stays visible as a comparison.
+ * rejected and, while computed, no longer shown.
  */
 export function tempMethods(i: TempInputs): MethodResult[] {
   const { r0Raw, tempC } = i;

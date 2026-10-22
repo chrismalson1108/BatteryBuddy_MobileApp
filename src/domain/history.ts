@@ -88,8 +88,6 @@ export interface SohHistoryPoint {
   t: number;
   /** 0..1, CDR temperature curve - what the headline shows. */
   soh: number;
-  /** 0..1 on the Arrhenius curve, or null (a comparison only, D14). */
-  sohArrhenius: number | null;
   band: SohResult['band'];
   /** How many cranks the median behind this point used (at most 10). */
   cranksUsed: number;
@@ -151,7 +149,7 @@ export function sohHistory(input: Omit<SohInput, 'now'>): SohHistoryPoint[] {
     const segment = s.segment ?? null;
     const prev = out[out.length - 1];
     out.push({
-      t: c.epochS!, soh: s.soh, sohArrhenius: s.sohByArrhenius, band: s.band,
+      t: c.epochS!, soh: s.soh, band: s.band,
       cranksUsed: Math.min(s.cranksUsable, 10),
       q: s.q,
       precisionLo: s.precisionLo, precisionHi: s.precisionHi,
