@@ -444,4 +444,49 @@ describe('a count seeded from the board\'s 12-hour reading is judged on the sync
     const c = await homeCardCount(vid, readingS + 120);
     expect(c).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
   });
+
+  /*
+   * B5.5 (review round 6): a count seeded from a rest a data-quality window excludes is a number from that rest.
+   * The same working-sensor night as the controls above (which keep the count), with one MULTISTREAM_WINDOW
+   * (purposes 'ocv' and 'charge', not temperature or current) inside the 13 h rest behind the reading, so only
+   * countSeedExclusion can refuse it. Synthetic rows; no real-data pin.
+   */
+  const multistream = (readingS: number) => ({
+    id: `${FAKE_DEVICE_ID}:MULTISTREAM_WINDOW:${readingS - 10 * H}`, device_id: FAKE_DEVICE_ID, kind: 'MULTISTREAM_WINDOW' as const,
+    from_s: readingS - 10 * H, to_s: readingS - 9 * H, source: 'owner' as const, detector: null, detector_version: null,
+    params: null, note: 'B5.5 test', retracted_at: null, created_at: readingS, updated_at: readingS,
+  });
+
+  test('B5.5: the home card refuses a persisted seed count whose rest an ocv/charge window excludes (not the legacy fields)', async () => {
+    const { vid, readingS, legacySoc } = await persistedSeedOnly(false);
+    await h.DB.upsertAnnotation(multistream(readingS));
+    const c = await homeCardCount(vid, readingS + 120);
+    expect(c?.anchored ?? false).toBe(false);
+    const s = h.useApp.getState().fleet.find((f) => f.vehicle.id === vid)!.socState!;
+    expect(s.soc).toBeCloseTo(legacySoc, 9);
+  });
+
+  test('B5.5: the connect path anchors no count on a seed whose rest an ocv/charge window excludes; never shown as measured', async () => {
+    const vid = await setUpLegacy();
+    const { samples, readingS } = night(false);
+    await h.DB.upsertAnnotation(multistream(readingS));
+    await connectNight(vid, samples, nightRaw(readingS));
+    expect(h.useApp.getState().liveSoc!.count?.anchored ?? false).toBe(false);
+    await syncAt(TN + 30);
+    expect(h.useApp.getState().liveSoc!.count?.anchored ?? false).toBe(false);
+    expect(figureAt(TN + 30).kind).not.toBe('measured');
+  });
+
+  test('B5.5: a window recorded after the connect (before its first sync) revokes the seed count at the recheck', async () => {
+    const vid = await setUpLegacy();
+    const { samples, readingS } = night(false);
+    await connectNight(vid, samples, nightRaw(readingS));
+    expect(h.useApp.getState().liveSoc!.count!).toMatchObject({ anchored: true, anchorKind: 'seed12h', anchorEpochS: readingS });
+    await h.DB.upsertAnnotation(multistream(readingS));
+    await syncAt(TN + 30);
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(false);
+    expect(figureAt(TN + 30).kind).not.toBe('measured');
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    expect((await persist.loadPersistedSocState(FAKE_DEVICE_ID)).state?.count?.anchored ?? false).toBe(false);
+  });
 });

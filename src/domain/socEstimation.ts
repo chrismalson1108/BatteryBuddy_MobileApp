@@ -851,8 +851,11 @@ export interface ChargeFigureArgs {
    * restedOcvForDisplay's pick, or null. `tempValid` as for `reading`.
    * restedS: how long it had rested when read (unknown: the settling bound of
    * an unknown stop). drivenSince: an engine row is newer than it.
+   * excluded (B5.5): why a data-quality window excludes this rest for 'ocv' or
+   * 'charge' (vehicleView.restChargeExclusion), or null/absent. An excluded rest
+   * gives no figure and never outranks the phone's count.
    */
-  lastRest: { volts: number; tempC: number | null; ageS: number; tempValid?: boolean; restedS?: number | null; drivenSince?: boolean } | null | undefined;
+  lastRest: { volts: number; tempC: number | null; ageS: number; tempValid?: boolean; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null | undefined;
   chemistry: unknown;
   nowS: number;
   /** The battery's ratings: the count's capacity (capacityFor) and the validated-box check. Absent: no rating. */

@@ -152,7 +152,7 @@ export default function RestsScreen() {
               <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>{clock(item.startS)}</Text>
-                  <Caption>{restSummaryLine(item)}</Caption>
+                  <Caption>{restSummaryLine(item, Math.floor(Date.now() / 1000))}</Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>
                   <Text style={[T.label, { color: b && !settling ? t.text : t.textDim, fontVariant: ['tabular-nums'] }]}>

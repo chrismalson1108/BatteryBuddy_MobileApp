@@ -158,6 +158,9 @@ const LOCAL_ONLY: Record<string, string> = {
     + 'Deliberately NOT shared: it is why two phones on one account can show different SoC, '
     + 'and pushing it would let whichever phone synced last overwrite the other\'s filter mid-drive. '
     + 'The shared, device-authored version is estimator_state, which IS pushed.',
+  fleet_cache: 'DERIVED, not data: the fleet summaries this phone last computed from its own tables, kept so '
+    + 'a launch can show them at once (F1). Every input is pushed in its own table; another phone computes '
+    + 'its own. Pushing it would hand a second phone figures computed from data it does not hold.',
   // device_calibration WAS EXCUSED HERE as "provenance for the readings on
   // THIS phone", which is exactly the provenance that is lost with the phone.
   // It is pushed from JS build 38 (W1-051); the excuse is gone with it.

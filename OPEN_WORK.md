@@ -48,6 +48,25 @@ section Z for the current state.
    ready, and refreshFleet got much heavier in the accuracy batch (every crank
    marked, the whole log read, per refresh). To do: measure, then render the
    last known fleet at once and refresh behind it, and cut the refresh cost.
+   **Built on branch acc/F1 (package F1, not shipped):** the last computed
+   fleet is kept in the phone's SQLite (fleet_cache, schema v23) and shown at
+   launch exactly as computed, with "Updating… (as of HH:MM)" on the home and
+   vehicle screens until the refresh lands ("Could not update. Showing figures
+   as of HH:MM." if it fails); a cache from another JS_BUILD or format, or one
+   that no longer matches every vehicle, battery and board, is ignored and the
+   launch waits as before; alerts are never judged on it. refreshFleet is
+   single-flight (the launch no longer runs two cold refreshes side by side)
+   and three per-crank whole-log scans became binary-searched windows with
+   byte-identical summaries on both fixtures: node, 733a, cold 711 -> 393 ms,
+   warm 165 -> 92 ms. Not done (perf.md recs 4-6): one log read per refresh,
+   crank marks cached across launches, yielding inside the long loops. Not
+   measured on a phone (Hermes is interpreted on iOS; expect it slower).
+   **Remaining launch wait the cache cannot remove: the auth token refresh.**
+   The tabs mount only after RootLayout's `getSession()` resolves; on a
+   relaunch after the access token is near expiry (about an hour, Supabase's
+   default; this project's setting not checked) auth-js refreshes it over the
+   network first, so the spinner waits a round trip before the cached fleet can
+   show (analysis3/verify-perf.md item 5). Unmeasured on a phone.
 3. **Update in the background from the database** ("if Luke's app is updating
    then the battery buddy app [should] just update"). Today: a realtime
    subscription on vehicles, batteries, crank_events and alerts triggers a
@@ -138,7 +157,7 @@ JS build 58 (this branch, PR #55) ships first via `bb-ota --merge-pr 55` after
 
 **Follow-up for build 59 (found after the code was frozen for build 58; none
 changes a pinned real-data figure).** Recorded here so none is dropped:
-1. `sohEstimation.ts` (~1512, B3.3 path): a 'restarts' provisional with 1-2
+1. **Fixed on the B5.5 follow-up branch (build 59; not in build 58).** `sohEstimation.ts` (~1512, B3.3 path): a 'restarts' provisional with 1-2
    starts has no rank interval and, unlike rested-few since B5.3, no scatter
    term, so its high side is narrower than the rested-few rule. Still capped
    Rough. Fix: add `crankRTerms(1)` scaled by soh x 100 when restarts.n < 3
@@ -146,7 +165,7 @@ changes a pinned real-data figure).** Recorded here so none is dropped:
 2. `history.ts` bandFor: pass `selfCurrentNote` like the board card (the label
    says "not measured" once the flag is reported). Latent: no caller sets
    `selfCurrentSet`. B5.3 review round 3.
-3. `alerts.ts` legacy soh_watch body: "including restarts after a drive" is not
+3. **Fixed on the B5.5 follow-up branch (build 59; not in build 58; alertsQualified pin re-pinned as wording only).** `alerts.ts` legacy soh_watch body: "including restarts after a drive" is not
    guaranteed by the newest-10 set; say "starts not known to follow 8 h of
    rest". B5.3 review round 3.
 4. `alerts.ts` `alternatorLowFloorV(t.tempC)`: gate on a valid temperature
@@ -181,6 +200,88 @@ changes a pinned real-data figure).** Recorded here so none is dropped:
 12. Done by the integrator after B5.3: `counter.offsetTempSlopeFalcon` relabelled
    'qualitative' (its own note said so; it was counted as the counter's one
    evidence row), as B5.3 did for `ocv.falconSettlingCoverage`.
+
+**B5.5 SCREEN-HONESTY (orchestrator-added; found by Simulator attempt 3,
+artifacts/ui/attempt3). PARKED AS A POST-RELEASE FOLLOW-UP by Chris,
+2026-10-21 22:55Z: build 58 ships without these fixes (they are screen
+honesty issues, not a crash, a wrong cloud write or a break with the firmware
+in the cars). This branch carries them for build 59; it still needs its
+adversarial review, the gate and a Simulator check. Built, not yet reviewed:**
+- NEW-1: the Falcon's vehicle screen printed "≈35 % Rough, last rest, 23 d ago"
+  on the charge gauge and the SoC panel, and CDR 12.272 V / measured 12.161 V
+  "from 15.0 h of rest so far" on the OCV panel, from a rest inside
+  CLOCK_UNRELIABLE / INTERLEAVED / MULTISTREAM that its own resting card
+  withheld. One rule now (`vehicleView.restChargeExclusion`: 'ocv', then
+  'charge', over the rest behind the reading) for the gauge (chargeFigure's
+  `lastRest.excluded`), the SoC panel, the resting card, the home card and the
+  alert inputs built from the same summary (`fleetCharge` sets
+  `lastRest.excluded`), the rests list and the rest detail
+  (`restsData.withRestExclusions`); the OCV panels (vehicle and rest detail)
+  are withheld under an 'ocv' window, and the vehicle panel is `ongoing` only
+  while its last point is as fresh as a current log.
+- NEW-2: the Trips list's "starts with no drive" lists "Not a start" faults and
+  captures under 3 V apart, each with its reason (`domain/looseStarts.ts`, the
+  crank screen's rule), and says "full crank measurements" only when every
+  listed start is one.
+- m1: the crank detail gives its currents the vehicle card's tier
+  ("Estimated: the shunt value has not been checked against a reference"), and
+  "Lowest" is neutral (not green) when there is no weak/normal verdict.
+- m2: an excluded current is printed as "—" in the R formula and as "not a
+  measurement" in the "Not a start" explanation.
+**Hand-offs from B5.5 (not done; build 59):**
+- Export (owner of `exportBuilder.ts`): `implied_soc_pct` is withheld under an
+  'ocv' window only; the screens now also withhold a rest's charge under a
+  'charge' window (GROUND_TEST, RAIL, INSTALL_CHANGE). Decide whether the
+  export follows (it would only withhold more).
+- The vehicle screen's "Resting voltage, two ways" panel still shows the
+  Falcon's excluded rest as volts (the board's 65-minute 12.276 V "Rough", the
+  EMA 12.151 V "Estimated"), as the resting card shows its 12.151 V: volts, not
+  a charge. Whether an 'ocv' window should also withhold those voltage tiers is
+  a product call (the brief asked for the charge and the OCV estimates only).
+- Visible on 733a (no pin moved): its newest settled rest (10-20 17:52Z, 17 h
+  rested) began inside the provisional GROUND_TEST window, which excludes
+  'charge', so its vehicle-screen gauge and resting card now give that window
+  as the reason ("excludes state of charge (ground test)") where they gave the
+  frozen temperature before; both withhold. The home card still gives the
+  temperature, because it quotes a different reading (the stored 65-minute row:
+  fleetCharge reads 26 h of log, the vehicle screen B5.4's D4 window). Aligning
+  which rest the two pick is the D4 owner's. (Since review round 6 both the
+  gauge and the resting card on 733a name the frozen temperature as well:
+  "..., and the temperature was not measured", with the sensor remedy.)
+- Replay (owner of `test-support/backtest/replay.ts`, review round 6 finding 1):
+  `lastRestAt`, the replay's copy of fleetCharge's last-rest pick, does not apply
+  `restChargeExclusion`, so the backtest's charge-figure metrics still count
+  last-rest figures the app now withholds (733a's GROUND_TEST rests, the
+  Falcon's CLOCK_UNRELIABLE rests). Set `excluded: restChargeExclusion(anns,
+  device, settled.atS, settled.restedS, settled.parkedS)` (and the same for the
+  stored fallback) in lastRestAt, then re-check the replay pins; any move can
+  only be toward withholding more.
+- The "Resting voltage, two ways" product call above also covers the rests
+  list's "How good the 65-minute prediction was: -85 mV on average ... over 2
+  rests" (review round 6 finding 6): on the Falcon it is averaged over the
+  CLOCK_UNRELIABLE rests, whose 12-hour time depends on the unreliable clock.
+  Decide together whether an 'ocv' window also withholds voltage tiers and
+  these statistics.
+**Done in B5.5 review round 6 (orchestrator round; each only withholds, refuses
+or corrects wording):**
+- "In progress" is one rule: `restReadings.restInProgress` (the newest rest,
+  not ended by the engine, AND its last logged reading within LOG_GAP_S of
+  now; the vehicle OCV panel's rule). The rests list and the rest detail's
+  summary line say "so far" only then (the Falcon's log-ended rest now reads
+  "Parked 15 h, then the log stops"), and the rest detail passes it to
+  ocvMethods as `ongoing`. `Rest.ongoing` itself is unchanged
+  (preCrankRestReading and settlingLine depend on it).
+- The phone count never seeds from an excluded rest (`vehicleView.countSeedExclusion`
+  on a 'seed12h' anchor): fleetCharge's persisted count and its fresh seed,
+  the store's connect path, and `recheckCountSeed` after the first sync (which
+  fails closed when the annotations cannot be read). The legacy fields seed as
+  before (D51).
+- `crankRRefusal` refuses a capture whose voltage fell below 3 V
+  (NO_BATTERY_BELOW_V) even without NO_START (last, so no existing reason
+  changes); the Trips "not a start" caption claims only "no resistance is
+  shown for them" (computeSoh refuses these rows only through their flags).
+- Test for the alert inputs' `excluded` guard (an excluded newer rest does not
+  suppress the count-ceiling soc_low rule).
 
 **Recorded by B3.5 (ALG-TLAG, lagged board temperature), for the orchestrator
 or Chris to decide - two plan claims the data contradicts.** Neither was

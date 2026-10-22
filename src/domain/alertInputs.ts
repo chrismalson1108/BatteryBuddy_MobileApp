@@ -37,7 +37,7 @@ const finite = (x: number | null | undefined): x is number => x != null && Numbe
 export interface ChargeSummaryInputs {
   socState: SocState | null;
   lastSample: { epoch_s: number; volts: number | null; amps: number | null; temp_c: number | null } | null;
-  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean } | null;
+  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null;
   tempValid?: boolean;
   chargeInputs?: ChargeInputs | null;
   battery: { chemistry?: number | null; rated_ah?: number | null; rated_cca?: number | null } | null;
@@ -71,7 +71,7 @@ export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charg
       board: ci?.board ?? null,
       lastRest: s.lastRest
         ? { volts: s.lastRest.volts, tempC: s.lastRest.tempC, ageS: nowS - s.lastRest.epochS,
-            restedS: s.lastRest.restedS ?? null, drivenSince: s.lastRest.drivenSince === true }
+            restedS: s.lastRest.restedS ?? null, drivenSince: s.lastRest.drivenSince === true, excluded: s.lastRest.excluded ?? null }
         : null,
       chemistry: chem,
       nowS,
@@ -99,7 +99,8 @@ export function chargeAlertInputs(s: ChargeSummaryInputs, nowS: number): { charg
  */
 function restOutranksCount(s: ChargeSummaryInputs, c: NonNullable<SocState['count']>, chem: Chemistry, nowS: number): boolean {
   const o = s.lastRest;
-  if (!o || !finite(o.volts) || o.volts < MIN_REST_V) return false;
+  // B5.5: an excluded rest never outranks the count (chargeFigureImpl's restConvertible).
+  if (!o || o.excluded || !finite(o.volts) || o.volts < MIN_REST_V) return false;
   const anchorAge = finite(c.anchorEpochS) ? nowS - c.anchorEpochS : c.sinceAnchorS;
   try {
     return socFromOcvChecked(o.volts, chem, o.tempC, true) != null && nowS - o.epochS < anchorAge;

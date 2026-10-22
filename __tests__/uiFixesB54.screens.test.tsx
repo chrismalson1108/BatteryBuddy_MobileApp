@@ -260,7 +260,9 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     fixtureStore.setState({ transport: null });
     const Cs = C();
     const detail = await render(<Cs />);
-    expect(detail).toMatch(/R = ΔV \/ ΔI = 4\.200 V ÷ 800 A = —/);
+    // RE-PINNED by B5.5 (m2, the Simulator check attempt 3; withheld direction): the formula printed this start's
+    // "800 A" while the stats beside it call that current "not a measurement"; the excluded current is now "—".
+    expect(detail).toMatch(/R = ΔV \/ ΔI = 4\.200 V ÷ — = —/);
     expect(detail).toContain('No resistance from this start: R divides by the current, and its current is not a measurement inside the interleaved log streams window.');
     expect(detail).toContain('not from a start whose current is not a measurement');
     setParams({ id: vid });

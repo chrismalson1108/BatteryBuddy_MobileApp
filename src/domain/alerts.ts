@@ -540,7 +540,7 @@ function sohWatchLegacy(v: string, ratingAssumed: boolean, s: SohResult | null):
   // read as a contradiction. The overnight figure is quoted only when its own
   // qualifier publishes it (never a withheld figure).
   const good = s && s.band === 'good' && Number.isFinite(s.soh) && healthShown(s)
-    ? ` The overnight-start figure reads ${healthWithRange(s).replace(/^Health /, '')}, good; this warning is from the newest starts of any kind, including restarts after a drive, which read lower.`
+    ? ` The overnight-start figure reads ${healthWithRange(s).replace(/^Health /, '')}, good; this warning is from the newest starts of any kind, including starts not known to follow 8 h of rest, which can read lower.`
     : '';
   return {
     kind: 'soh_watch', severity: 'warn',

@@ -615,6 +615,9 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
   let tempRefused = false;
   let withheldVoltage: QualifiedChargeFigure | null = null;
   let withheldCount: Qualified | null = null;
+  // B5.5 (NEW-1): the last rest a data-quality window excludes for 'ocv' or 'charge' (the caller's
+  // restChargeExclusion): no figure from it, and it never outranks the count.
+  let restExcluded: string | null = null;
   const extra = () => (boardRefused ? { boardRefused } : {});
 
   // ⚠️ A BOARD WITH NO BATTERY ON IT IS NOT AT ITS LAST REST. The bench board reads 0.003 V with nothing on
@@ -650,7 +653,7 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
   if (c?.anchored && chem != null) {
     const anchorAge = finite(c.anchorEpochS) ? a.nowS - c.anchorEpochS : c.sinceAnchorS;
     const o = a.lastRest;
-    const restConvertible = !!o && finite(o.volts) && o.volts >= MIN_REST_V && socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false) != null;
+    const restConvertible = !!o && !o.excluded && finite(o.volts) && o.volts >= MIN_REST_V && socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false) != null;
     if (!(o && restConvertible && o.ageS < anchorAge)) {
       const q = phoneCountQualified(s, { battery: a.battery, cal, chem, domain: domainFor(a, chem, c.anchorTempC) });
       if (q.tier !== 'withheld' && q.value != null) {
@@ -700,7 +703,9 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
 
   // 4. The last settled rest, as a single observation.
   const o = a.lastRest;
-  if (chem != null && o && finite(o.volts) && o.volts >= MIN_REST_V) {
+  if (chem != null && o && o.excluded) {
+    restExcluded = o.excluded;
+  } else if (chem != null && o && finite(o.volts) && o.volts >= MIN_REST_V) {
     const p = socFromOcvChecked(o.volts, chem, o.tempC, o.tempValid !== false);
     if (p == null) {
       tempRefused = true;
@@ -724,6 +729,20 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
   if (withheldVoltage) return withheldVoltage;
   // The count's own refusal when there is one (its caps say temperature-invalid, and any fault): the D6 caption either way.
   if (tempRefused) return { pct: null, kind: 'none', label: D6_LABEL, detail: D6_DETAIL, q: withheldCount ?? withheldCharge('the temperature was not measured', ['temperature-invalid']), ...extra() };
+  // B5.5 (NEW-1): the resting card's wording, never a number from the excluded rest.
+  if (restExcluded && o) {
+    // B5.5 (review round 6): an excluded rest skips the temperature check above, so a rest that is ALSO at a
+    // temperature nobody measured (733a's ground-test rests, all at the frozen 19.6 °C) names both causes and
+    // keeps the D6 remedy: the window closes, the stuck sensor does not. Wording only; still withheld.
+    const tempAlsoInvalid = o.tempValid === false || !finite(o.tempC);
+    return {
+      pct: null, kind: 'none', label: `last rest withheld, ${chargeAgoText(Math.max(0, o.ageS))}`,
+      // The window itself is named once, by the qualifier's reason (the gauge's "No number: ..." line).
+      detail: 'The last time the battery was measured at rest, but a data-quality window excludes that reading, so no charge is computed from it.',
+      q: withheldCharge(`the last rest is ${restExcluded}${tempAlsoInvalid ? ', and the temperature was not measured' : ''}`,
+        tempAlsoInvalid ? ['fault-in-window', 'temperature-invalid'] : ['fault-in-window']), ...extra(),
+    };
+  }
   if (withheldCount) {
     return {
       pct: null, kind: 'none', label: `not computed (${withheldCount.reason})`,

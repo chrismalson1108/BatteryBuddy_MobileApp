@@ -34,7 +34,7 @@ import {
 } from '../src/domain/sohEstimation';
 import { socFromOcv } from '../src/domain/chemistry';
 import { combine, qualify } from '../src/domain/qualifier';
-import { cdrCurveUncertainty, settlingBoundV } from '../src/domain/bands';
+import { cdrCurveUncertainty, crankRTerms, settlingBoundV } from '../src/domain/bands';
 import { DQ_KINDS, DQ_POLICY } from '../src/domain/dataQuality';
 import { evaluateAlerts, shouldClear, type AlertContext } from '../src/domain/alerts';
 
@@ -1145,6 +1145,34 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     const p = provisionalSoh(input, computeSoh(input))!;
     expect([p.source, p.reason]).toEqual(['restarts', 'from starts not known to follow 8 h of rest']);
     expect(p.lo).not.toBeNull();
+  });
+  // B5.5 (OPEN_WORK E4 build-59 item 1, B5.3 review round 3): 1-2 restarts have no rank interval, so - as the
+  // rested-few path since B5.3 - one start's resistance scatter (crankRTerms(1) x soh x 100) stands in for it.
+  // Only ever widens; 3 or more keep their rank interval and get no scatter term.
+  it('B5.5: a restarts provisional from 1-2 starts carries one start\'s resistance scatter; from 3+ it does not', () => {
+    const scatterIds = (q: { terms: { id: string }[] } | null | undefined) => (q?.terms ?? []).filter((t) => t.id === 'r-repeat' || t.id === 'r25-condition');
+    for (const n of [1, 2]) {
+      const input = { cranks: mark(cranksAt(1.3, 25, RATED, n), 'restart'), ratedCca: RATED, chemistry: CHEM };
+      const p = provisionalSoh(input, computeSoh(input))!;
+      expect(p.source).toBe('restarts');
+      const q = p.q!;
+      const sc = scatterIds(q) as { id: string; lo: number; hi: number }[];
+      expect(sc).toHaveLength(2);
+      const one = crankRTerms(1).terms;
+      for (const t of sc) {
+        const ref = one.find((x) => x.id === t.id)!;
+        expect(t.lo).toBeCloseTo(ref.lo * p.soh * 100, 9);
+        expect(t.hi).toBeCloseTo(ref.hi * p.soh * 100, 9);
+      }
+      // Widens only: the band with the scatter is at least as wide as the same terms without it, on both sides.
+      const without = combine(q.terms.filter((t) => t.id !== 'r-repeat' && t.id !== 'r25-condition'), true);
+      const withS = combine(q.terms, true);
+      expect(withS.lo).toBeGreaterThan(without.lo);
+      expect(withS.hi).toBeGreaterThan(without.hi);
+      expect(['rough', 'withheld']).toContain(q.tier);
+    }
+    const four = { cranks: mark(cranksAt(1.3, 25, RATED, 4), 'restart'), ratedCca: RATED, chemistry: CHEM };
+    expect(scatterIds(provisionalSoh(four, computeSoh(four))!.q)).toHaveLength(0);
   });
   // ⚠️ SUPERSEDES the builder's 'below the gate: Rough' on a healthy-reading set (B3.3 review round 2). The
   // provisional range now carries every reference term the banded figure carries (derate on the rated basis,

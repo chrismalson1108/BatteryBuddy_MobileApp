@@ -186,6 +186,38 @@ export function restedStart(
   return log;
 }
 
+/** First index whose epoch_s is >= t (lower) or > t (upper), in rows sorted ascending by epoch_s. */
+function boundOf(sorted: readonly { epoch_s: number }[], t: number, upper: boolean): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (upper ? sorted[m].epoch_s <= t : sorted[m].epoch_s < t) lo = m + 1; else hi = m;
+  }
+  return lo;
+}
+
+/**
+ * The part of a log restFromLog (and so restedStart) can read for a crank at t, cut by binary search out of
+ * rows SORTED ascending by epoch_s with finite epochs (as DB.listSamples returns them), so that
+ * restedStart(c, restLogRows(rows, c.epochS), ctx) is restedStart(c, rows, ctx) for every such log (F1: the
+ * fleet refresh filtered and re-sorted the whole log once per crank). What restFromLog reads, and why the
+ * slice keeps it:
+ *  - rows at or before t only (its first filter): the slice ends at the last row <= t;
+ *  - the engine rows in W = [t - 8 h, t - 120 s] and the coverage from the last row at or before t - 8 h to
+ *    the first at or after t - 120 s: the slice starts one row before the hour t - 8 h falls in, so that
+ *    last row at or before t - 8 h is the same row (it is either inside that hour or the row just before it);
+ *  - hoursOf over the rows, read by restFromRollups only for the hours from floor((t - 8 h) / 1 h) on: every
+ *    row of those hours is in the slice (the one extra row before them summarises an hour nobody reads).
+ * A crank restFromLog refuses before reading any row (no finite t > 0) gets the rows unchanged.
+ * Change this with restFromLog. Pure.
+ */
+export function restLogRows<R extends RestLogRow>(sorted: readonly R[], t: number | null): readonly R[] {
+  if (t == null || !Number.isFinite(t) || t <= 0) return sorted;
+  const firstHour = Math.floor((t - REST_8H_S) / 3600) * 3600;
+  return sorted.slice(Math.max(0, boundOf(sorted, firstHour, false) - 1), boundOf(sorted, t, true));
+}
+
 /**
  * Intervals of the live annotations that exclude 'time', except CLOCK_SHIFTED
  * (a known constant offset, so times inside it are still ordered and spaced

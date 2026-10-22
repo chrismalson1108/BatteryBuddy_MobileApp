@@ -11,7 +11,8 @@ import {
   boardCountFromEstimator, chargeCalFromSnapshots, engineStopFromLog, gapShowsActivity, type ChargeInputs,
 } from '../domain/socCharge';
 import { rawStateMeaning } from '../domain/rawState';
-import { excludedAt } from '../domain/dataQuality';
+import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { countSeedExclusion, restChargeExclusion } from '../domain/vehicleView';
 import { CHARGING_VOLTS } from '../device/contract';
 import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
 import { crankTableCompleteTo } from './crankListMark';
@@ -46,6 +47,16 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   let socState: SocState | null = null;
   let lastSample: DB.SampleRow | null = null;
   let lastRest: VehicleSummary['lastRest'] = null;
+  // B5.5: the board's annotations, read once, for the count seeds' and the last rest's exclusion (restChargeExclusion).
+  // Unreadable: none, as the vehicle screen reads them (the count's own temperature check still fails closed).
+  let anns: DqAnnotation[] = [];
+  try { anns = await DB.listAnnotations(device.device_id); } catch { anns = []; }
+  /** A count whose 12-hour seed lies under a window excluding 'ocv' or 'charge' (countSeedExclusion): unanchored. */
+  const refuseExcludedSeed = (st: SocState | null): SocState | null => {
+    const k = st?.count;
+    if (!st || !k || !countSeedExclusion(anns, device.device_id, k)) return st;
+    return { ...st, count: { ...k, anchored: false, soc: 0, gapUnverifiedFromS: null } };
+  };
   // ⚠️ THE PERSISTED COUNT IS RE-JUDGED ON THE LOG OF ITS GAP (plan B3.2, C5).
   // The phone never counts while disconnected: a count saved more than 12 h
   // ago, or before a drive, a charge or a crank the log now shows, is refused
@@ -117,6 +128,8 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
         try { ok = (await tempValidAt(device.device_id, pc.anchorEpochS, pc.anchorTempC)).valid; } catch { ok = false; }
       }
       if (!ok) socState = { ...socState, count: { ...pc, anchored: false, soc: 0, gapUnverifiedFromS: null } };
+      // ⚠️ B5.5 (review round 6): and never a count seeded from a rest a data-quality window excludes.
+      else socState = refuseExcludedSeed(socState);
     }
   }
   try { tempInvalidAt = await tempInvalidAtFor(device.device_id, log); } catch { tempInvalidAt = undefined; }
@@ -135,11 +148,12 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   } catch { /* the stored pick below still answers */ }
   // ⚠️ A REFUSED PERSISTED COUNT DOES NOT HIDE A VALID 12-HOUR SEED (the connect path's freshestCount):
   // the legacy fields stay as loaded (D51); only the count is taken from the seed.
+  // B5.5 (review round 6): a seed from an excluded rest anchors no count (refuseExcludedSeed; legacy fields as before).
   const seedFromPick = () => (picked && picked.kind === 'direct' && picked.restedS != null
-    ? seedSocFromOcv(
+    ? refuseExcludedSeed(seedSocFromOcv(
         { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
         chem, nowS, { gapActive: gapUsed(picked.atS) },
-      )
+      ))
     : null);
   if (socState && !socState.count?.anchored) {
     const seeded = seedFromPick();
@@ -185,6 +199,14 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     lastRest = settledPick
       ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null, restedS: settledPick.restedS ?? null, drivenSince: drivenAfter(settledPick.atS) }
       : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null, restedS: restedOcvRestedS(ocv, restedAt), drivenSince: drivenAfter(restedAt) } : null;
+    // ⚠️ B5.5 (NEW-1): THE VEHICLE SCREEN'S EXCLUSION, ON THE SAME READING (vehicleView.restChargeExclusion over the
+    // rest behind it, 'ocv' then 'charge'), so the home card, the alert inputs built from this summary and the
+    // vehicle screen withhold the same rest for the same reason. Unreadable annotations: none, as the screen reads.
+    if (lastRest) {
+      const clockS = settledPick ? settledPick.parkedS ?? null : null;
+      const excluded = restChargeExclusion(anns, device.device_id, lastRest.epochS, lastRest.restedS, clockS);
+      if (excluded) lastRest = { ...lastRest, excluded };
+    }
   }
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.

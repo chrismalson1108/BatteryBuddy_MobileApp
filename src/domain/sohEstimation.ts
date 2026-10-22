@@ -365,6 +365,28 @@ export function preCrankTemp(rows: readonly { epoch_s: number; temp_c: number | 
   return { medianC: xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2, n: xs.length };
 }
 
+/** First index whose epoch_s is >= t (lower) or > t (upper), in rows sorted ascending by epoch_s. */
+function boundOf(sorted: readonly { epoch_s: number }[], t: number, upper: boolean): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (upper ? sorted[m].epoch_s <= t : sorted[m].epoch_s < t) lo = m + 1; else hi = m;
+  }
+  return lo;
+}
+
+/**
+ * Exactly the rows preCrankTemp reads - [t - PRE_TEMP_WINDOW.fromS, t - PRE_TEMP_WINDOW.toS] - cut by binary
+ * search out of a log SORTED ascending by epoch_s with finite epochs (as DB.listSamples returns it), so
+ * preCrankTemp(preCrankTempRows(rows, t), t) is preCrankTemp(rows, t) for every such log. F1: the fleet
+ * refresh scanned the whole log once per crank (95 cranks x 87,000 rows on 733a). Change both together.
+ * Pure.
+ */
+export function preCrankTempRows<R extends { epoch_s: number }>(sorted: readonly R[], t: number): readonly R[] {
+  return sorted.slice(boundOf(sorted, t - PRE_TEMP_WINDOW.fromS, false), boundOf(sorted, t - PRE_TEMP_WINDOW.toS, true));
+}
+
 /**
  * SOH-5's fallback once the raw rows around a crank are pruned (the phone
  * keeps 14 days of raw rows, rollupAndPrune; the headline window is 45): the
@@ -1530,7 +1552,12 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
           ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
           crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
         });
-        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, restartBiasTerm(f.soh)], t.caps) };
+        // B5.5 (OPEN_WORK E4 build-59 item 1, B5.3 review round 3): with 1-2 restarts there is no rank interval,
+        // so - as the rested-few path since B5.3 - one start's resistance scatter stands in for it (crankRTerms(1)
+        // scaled by soh x 100, never divided by the root of n). Only ever widens.
+        const spread: Term[] = restarts.n < MIN_CRANKS_FOR_A_BAND
+          ? crankRTerms(1).terms.map((x) => ({ ...x, lo: x.lo * f.soh * 100, hi: x.hi * f.soh * 100 })) : [];
+        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, ...spread, restartBiasTerm(f.soh)], t.caps) };
       }
     }
   }

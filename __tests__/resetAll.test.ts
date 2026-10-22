@@ -142,9 +142,12 @@ describe('removeDemoData', () => {
     expect(await count(d, 'vehicles', 'WHERE id = ?', [REAL_V])).toBe(1);
     expect(await count(d, 'batteries', 'WHERE vehicle_id = ?', [REAL_V])).toBe(1);
     expect(await count(d, 'alerts', 'WHERE vehicle_id = ?', [REAL_V])).toBe(1);
-    // And exactly one row per table went: the sim's.
+    // And exactly one row per table went: the sim's. fleet_cache (v23, F1) is the one table that holds
+    // no row of any device - it is the derived fleet, rebuilt by every refresh, which seedFleet does not
+    // seed - so it is held to "unchanged" instead (a cache naming the sim vehicle no longer matches the
+    // phone's vehicles and is ignored at launch: src/state/fleetCache.ts cacheMatches).
     for (const t of TABLES) {
-      expect(await count(d, t, 'WHERE 1', [])).toBe(before[t] - 1);
+      expect(await count(d, t, 'WHERE 1', [])).toBe(t === 'fleet_cache' ? before[t] : before[t] - 1);
     }
   });
 
