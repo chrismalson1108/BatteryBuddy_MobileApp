@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, View, Text } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, View, Text } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
@@ -9,6 +9,9 @@ import { useApp } from '../state/store';
 import * as DB from '../db';
 import type { DiscoveredDevice, Scanner } from '../device/transport';
 import { isDeviceId, shouldRetireReplaced } from '../domain/transport';
+import { wifiSetupOffer } from '../domain/wifiUplink';
+import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
+import type { WifiLink } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
 
@@ -108,6 +111,39 @@ export default function ConnectScreen() {
       }
 
       await refreshFleet();
+      if (vehicleId && connectedId && replacing != null && connectedId !== replacing) {
+        // "Replaced the monitor": a DIFFERENT board is now this vehicle's. It
+        // never passes through commissioning (the vehicle and battery are
+        // kept), so the optional WiFi step is offered here, on the same rule
+        // (domain/wifiUplink.wifiSetupOffer): wifi16 boards only.
+        let link: WifiLink | null | undefined;
+        try {
+          link = await useApp.getState().transport?.readWifiLink();
+          if (link !== undefined) rememberBoardWifi(connectedId, link);
+        } catch { link = undefined; }
+        const offer = wifiSetupOffer({ path: 'new-monitor', link });
+        if (offer.offer) {
+          Alert.alert(
+            offer.configured ? 'This monitor already reports over WiFi' : 'Report over WiFi too?',
+            offer.configured
+              ? `It is set up for ${offer.ssid || 'a network'}. Check it now, so its readings reach your account?`
+              : "This monitor can report over WiFi when your phone isn't near the car - set it up now?",
+            [
+              {
+                text: 'Not now',
+                // Written before going back, so the vehicle screen's card reads it.
+                onPress: () => { void dismissWifiPrompt(connectedId).catch(() => {}).then(() => router.back()); },
+              },
+              {
+                text: 'Set up WiFi',
+                // Back to the vehicle first, so leaving setup lands there.
+                onPress: () => { router.back(); router.push({ pathname: '/wifi', params: { deviceId: connectedId } }); },
+              },
+            ],
+          );
+          return;
+        }
+      }
       if (vehicleId) router.back();
       else router.replace({ pathname: '/commission', params: { deviceId: connectedId ?? '' } });
     } catch (e: any) {

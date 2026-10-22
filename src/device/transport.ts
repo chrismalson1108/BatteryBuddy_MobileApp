@@ -15,6 +15,8 @@ import type {
   LogSample,
   Telemetry,
   WaveformPoint,
+  WifiLink,
+  WifiScan,
 } from './contract';
 import type { Command } from './contract';
 
@@ -117,6 +119,21 @@ export interface Transport {
    * updated.
    */
   readRawState(): Promise<RawEstimatorState | null>;
+
+  /**
+   * The WiFi uplink's state (GATT.WIFI), or null when the board does not
+   * publish it - every 4 MB build, which has no radio code at all.
+   *
+   * ⚠️ null IS ANSWERED BY DISCOVERY, LIKE readRawState AND supportsOta. A
+   * decode failure (a newer layout, a CRC mismatch) or a read timeout
+   * PROPAGATES: "this board has no WiFi" and "this app cannot read this
+   * board's WiFi" are different sentences, and the second one is fixed by
+   * updating the app.
+   */
+  readWifiLink(): Promise<WifiLink | null>;
+
+  /** The networks the board heard on its last scan (GATT.WIFI_SCAN); null exactly when readWifiLink is. */
+  readWifiScan(): Promise<WifiScan | null>;
 
   /**
    * Send a firmware image and resolve once the DEVICE reports it verified.

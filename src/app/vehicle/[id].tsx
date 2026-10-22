@@ -54,7 +54,13 @@ import {
 import { ArcGauge, Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, ProgressBar, Row, Screen, SectionHeader, Stat } from '../../ui/components';
 import { TrendChart, type TrendPoint } from '../../ui/charts';
 import { healthColor, healthLabel, radius, space, type as T, useTheme } from '../../ui/theme';
-import { checkForUpdate, type UpdateCheck } from '../../lib/firmwareUpdate';
+import { checkForUpdate, firmwareChannelFor, type UpdateCheck } from '../../lib/firmwareUpdate';
+import { fetchDeviceLive } from '../../lib/deviceUplink';
+import { showWifiPromptCard, viaWifiView, type DeviceLiveSnapshot, type ViaWifiView } from '../../domain/wifiUplink';
+import { dismissWifiPrompt, rememberBoardWifi, useBoardWifi, wifiPromptDismissed } from '../../state/boardWifi';
+
+/** How often the vehicle screen looks for a newer WiFi snapshot while focused and not on BLE. */
+const DEVICE_LIVE_POLL_MS = 30_000;
 
 /**
  * How many of the newest cranks the screen marks and judges (the history list holds every one): the
@@ -179,12 +185,78 @@ export default function VehicleScreen() {
   // or log - checkForUpdate returns 'unavailable' as a value and /firmware is
   // where that gets explained.
   const deviceFirmware = summary?.device?.firmware ?? null;
+
+  /* ---- the WiFi uplink (firmware 0.35.0 wifi16 builds) ------------------- *
+   * What the board said on GATT.WIFI this session (null = a 4 MB build, no
+   * WiFi; undefined = not asked yet), read once per connection while live. */
+  // ⚠️ PRIMITIVES, COMPARED SHALLOWLY. The setup screen re-reads GATT.WIFI
+  // every 1.5 s and Diagnostics every 5 s, each storing a fresh object; this
+  // heavy screen (APP-09, build 59's freeze) re-renders only when what it uses
+  // - asked or not, WiFi or not, variant, slot - actually changes.
+  const boardWifi = useBoardWifi(useShallow((s) => {
+    const r = deviceId ? s.byDevice[deviceId] : undefined;
+    return {
+      asked: r !== undefined,
+      hasWifi: !!r?.link,
+      configured: !!(r?.link?.ssidSet && r.link.tokenSet),
+      variant: r?.link?.variant ?? null,
+      appSlotBytes: r?.link?.appSlotBytes ?? null,
+    };
+  }));
+  // The "WiFi reporting is available" card's per-device dismissal (null = not read yet: not shown).
+  // Re-read on focus: "Not now" at the end of pairing a replacement monitor is
+  // written while this screen sits underneath, and must hide the card on return.
+  const [wifiPromptOff, setWifiPromptOff] = useState<boolean | null>(null);
+  useFocusEffect(useCallback(() => {
+    if (!deviceId) { setWifiPromptOff(null); return undefined; }
+    let cancelled = false;
+    wifiPromptDismissed(deviceId).then((d) => { if (!cancelled) setWifiPromptOff(d); });
+    return () => { cancelled = true; };
+  }, [deviceId]));
+  useEffect(() => {
+    if (!isLive || !deviceId) return;
+    const tr = useApp.getState().transport;
+    if (!tr) return;
+    let cancelled = false;
+    // A failed read leaves "not asked": nothing here is decided on it except
+    // whether to show the setup button, and the setup screen asks again.
+    tr.readWifiLink().then((l) => { if (!cancelled) rememberBoardWifi(deviceId, l); }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [isLive, deviceId]);
+
+  // ⚠️ THE NEWEST WiFi SNAPSHOT, ONLY WHEN THERE IS NO BLE LINK, AND NEVER AS
+  // LIVE (domain/wifiUplink.ts viaWifiView). Fetched on focus and every 30 s
+  // while focused; a missing device_live table (migration not pushed yet) is
+  // simply no snapshot. Nothing here is written to SQLite.
+  const [wifiSnap, setWifiSnap] = useState<DeviceLiveSnapshot | null>(null);
+  const [wifiSnapError, setWifiSnapError] = useState<string | null>(null);
+  useFocusEffect(useCallback(() => {
+    if (isLive || !deviceId) return undefined;
+    let cancelled = false;
+    const pull = () => {
+      fetchDeviceLive(deviceId)
+        .then((s) => { if (!cancelled) { setWifiSnap(s); setWifiSnapError(null); } })
+        // Keep what was shown; say only that it could not be refreshed (the card carries its own age).
+        .catch((e: any) => { if (!cancelled) setWifiSnapError(e?.message ?? String(e)); });
+    };
+    pull();
+    const timer = setInterval(pull, DEVICE_LIVE_POLL_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [isLive, deviceId]));
+
+  // Is there newer firmware than this board - on ITS channel? A wifi16 board
+  // (GATT.WIFI variant 1, or the variant its last WiFi snapshot carried) is
+  // offered stable-wifi16; everything else stable, exactly as before. This
+  // only decides the "Update" pill; /firmware asks the board again.
+  const wifiVariant = boardWifi.asked ? boardWifi.variant : wifiSnap?.variant ?? null;
+  const fwChannel = firmwareChannelFor({ wifiLink: wifiVariant != null ? { variant: wifiVariant } : null });
+  const fwSlotBytes = boardWifi.appSlotBytes;
   useEffect(() => {
     let cancelled = false;
     if (!deviceFirmware) { setFwUpdate(null); return; }
-    checkForUpdate(deviceFirmware).then((r) => { if (!cancelled) setFwUpdate(r); });
+    checkForUpdate(deviceFirmware, fwChannel, { slotBytes: fwSlotBytes }).then((r) => { if (!cancelled) setFwUpdate(r); });
     return () => { cancelled = true; };
-  }, [deviceFirmware]);
+  }, [deviceFirmware, fwChannel, fwSlotBytes]);
 
   const load = useCallback(async () => {
     if (!deviceId) return;
@@ -1115,6 +1187,26 @@ export default function VehicleScreen() {
         {isLive && telemetry ? (
           <LiveCard telemetry={telemetry} zeroed={device?.zeroed} cal={offsetCal} tempC={liveTempC} ratedAh={battery?.rated_ah ?? null} />
         ) : null}
+        {/* A board commissioned before it got the wifi16 firmware: offer setup once, dismissibly
+            (domain/wifiUplink.showWifiPromptCard). Never for a 4 MB board, never once configured. */}
+        {showWifiPromptCard({ bleLive: isLive, hasWifi: boardWifi.hasWifi, configured: boardWifi.configured, dismissed: wifiPromptOff }) ? (
+          <Card>
+            <Heading>WiFi reporting is available for this monitor</Heading>
+            <Caption style={{ marginTop: space.xs }}>
+              Set it up and the monitor posts a reading while your phone isn&apos;t near the car.
+            </Caption>
+            <Row style={{ marginTop: space.sm, gap: space.sm }}>
+              <Button label="Set up" onPress={() => router.push({ pathname: '/wifi', params: { deviceId: deviceId ?? '' } })} />
+              <Button label="Not now" variant="ghost" onPress={() => {
+                setWifiPromptOff(true);
+                if (deviceId) void dismissWifiPrompt(deviceId).catch(() => {});
+              }} />
+            </Row>
+          </Card>
+        ) : null}
+        {/* The board's newest WiFi snapshot, only with no BLE link (viaWifiView). Never "Right now". */}
+        <ViaWifiCard view={viaWifiView({ bleLive: isLive, snapshot: wifiSnap, nowMs: Date.now() })}
+          refreshError={wifiSnapError} cal={offsetCal} tempStuck={stuckByBoard || stuckByLog} />
 
         {/* ---------------- resting voltage ---------------- */}
         {/* ⚠️ OCV ANSWERS A QUESTION THE CRANK TEST CANNOT. Internal resistance
@@ -1711,6 +1803,11 @@ export default function VehicleScreen() {
         <View style={{ gap: space.sm, marginTop: space.lg }}>
           {isLive ? <Button label="Sync now" onPress={doSync} loading={busy} /> : null}
           {isLive ? <Button label="Live diagnostics" variant="secondary" onPress={() => router.push('/diagnostics')} /> : null}
+          {/* Only for a board that runs the wifi16 build (it publishes GATT.WIFI) - a 4 MB board has no radio code. */}
+          {isLive && boardWifi.hasWifi ? (
+            <Button label="WiFi setup" variant="secondary"
+              onPress={() => router.push({ pathname: '/wifi', params: { deviceId: deviceId ?? '' } })} />
+          ) : null}
           <Button
             label="Replaced the battery"
             variant="ghost"
@@ -1861,6 +1958,69 @@ function ConnectionBanner({
         </Pressable>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * The board's newest snapshot over WiFi, when there is no BLE link.
+ *
+ * ⚠️ NOT A LIVE READING, AND IT NEVER SAYS "Right now". Its qualifier is its
+ * age, in the pill and in the heading, and an old one says what an old one
+ * can mean. The current gets the same "instant reading, not a verdict" text
+ * as LiveCard, with the offset band at an UNKNOWN temperature (the widest),
+ * and the temperature is withheld whenever this screen already knows the
+ * sensor is stuck - the snapshot cannot vouch for a sensor the log has caught.
+ */
+function ViaWifiCard({ view, refreshError, cal, tempStuck }: {
+  view: ViaWifiView; refreshError: string | null; cal: OffsetCal; tempStuck: boolean;
+}) {
+  const t = useTheme();
+  if (view.kind === 'hidden') return null;
+  if (view.kind === 'unreadable') {
+    return (
+      <Card>
+        <Row style={{ justifyContent: 'space-between', marginBottom: space.sm }}>
+          <Heading>Via WiFi</Heading>
+          <Pill label={view.ageText} color={t.textDim} />
+        </Row>
+        <Caption>The monitor posted a snapshot {view.ageText}, but this app could not read it: {view.reason}.</Caption>
+      </Card>
+    );
+  }
+  const { telemetry: s } = view;
+  const amps = s.amps;
+  const instant = liveCurrentText(amps, currentOffsetBandA(cal, null).a);
+  const tempC = tempStuck ? null : s.tempC;
+  return (
+    <Card>
+      <Row style={{ justifyContent: 'space-between', marginBottom: space.md }}>
+        <View style={{ flex: 1 }}>
+          <Heading>Via WiFi · {view.ageText}</Heading>
+          <Caption>The monitor&apos;s last snapshot over WiFi, not a live reading · {view.stateLabel} · signal {view.signal}</Caption>
+        </View>
+        <Pill label={view.stale ? 'Old' : 'Via WiFi'} color={view.stale ? t.watch : t.textDim} />
+      </Row>
+      <Row gap={space.lg}>
+        <Stat label="Voltage" value={s.volts?.toFixed(2) ?? '—'} unit="V" />
+        <Stat
+          label="Current"
+          value={amps == null ? '—' : Math.abs(amps) >= 1 ? amps.toFixed(1) : (amps * 1000).toFixed(0)}
+          unit={amps != null && Math.abs(amps) < 1 ? 'mA' : 'A'}
+          hint={amps == null ? 'no reading' : amps > 0 ? 'charging' : 'discharging'}
+        />
+        <Stat
+          label="Temperature"
+          value={tempC != null ? tempC.toFixed(1) : '—'}
+          unit="°C"
+          hint={tempStuck && s.tempC != null ? 'sensor stuck, not shown' : undefined}
+        />
+      </Row>
+      {instant ? <Caption style={{ marginTop: space.sm }}>{instant}</Caption> : null}
+      {view.staleText ? <Caption style={{ marginTop: space.sm, color: t.watch }}>{view.staleText}</Caption> : null}
+      {refreshError ? (
+        <Caption style={{ marginTop: space.sm }}>Could not check for a newer snapshot just now ({refreshError}).</Caption>
+      ) : null}
+    </Card>
   );
 }
 

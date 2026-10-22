@@ -1,13 +1,16 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { logError, logEvent } from '../lib/eventLog';
 import { Alert, ScrollView, View } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 
 import * as DB from '../db';
 import {
-  UNVERIFIABLE_RELEASE, checkForUpdate, downloadFirmware, hasVerifiableCrc, type UpdateCheck,
+  UNVERIFIABLE_RELEASE, buildRefusal, checkForUpdate, downloadFirmware, firmwareChannelFor, hasVerifiableCrc,
+  tooLargeText, type FirmwareChannel, type UpdateCheck,
 } from '../lib/firmwareUpdate';
+import type { WifiLink } from '../device/contract';
 import { useApp } from '../state/store';
+import { knownBoardWifi, rememberBoardWifi } from '../state/boardWifi';
 import { OtaError } from '../domain/otaTransfer';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, ProgressBar, Row, Screen, SectionHeader } from '../ui/components';
 import { space, useTheme } from '../ui/theme';
@@ -123,7 +126,17 @@ export default function FirmwareScreen() {
     | { phase: 'failed'; message: string }
   >({ phase: 'idle' });
 
+  /**
+   * Which build the board runs, as GATT.WIFI says (null = no GATT.WIFI, a 4 MB
+   * build), and the channel the offer below was looked up on.
+   * `undefined` link = not known: never asked, or the read failed.
+   */
+  const [build, setBuild] = useState<{ link: WifiLink | null | undefined; channel: FirmwareChannel | null }>(
+    { link: undefined, channel: 'stable' });
+
   useEffect(() => { nav.setOptions({ title: 'Monitor firmware' }); }, [nav]);
+
+  const live = connection.phase === 'ready';
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -136,18 +149,48 @@ export default function FirmwareScreen() {
         catch { setVehicleName(null); }
       } else setVehicleName(null);
       setDevice(d);
-      setCheck(await checkForUpdate(d?.firmware ?? null));
+
+      /* ---- which channel: asked of the board (firmwareChannelFor) -------- *
+       * ⚠️ A wifi16 BOARD MUST NEVER BE OFFERED THE 4 MB IMAGE, AND THE REVERSE.
+       * The board is asked when it is the one connected; otherwise this
+       * session's earlier answer is used; with neither, `stable` - which is
+       * what every board was offered before wifi16 existed. Installing needs
+       * the live link anyway, and runInstall reads the board again first. */
+      let link: WifiLink | null | undefined = d ? knownBoardWifi(d.device_id)?.link : undefined;
+      let readFailed: string | null = null;
+      if (d && transport && live && activeDeviceId === d.device_id) {
+        try {
+          link = await transport.readWifiLink();
+          rememberBoardWifi(d.device_id, link);
+        } catch (e: any) {
+          link = undefined;
+          readFailed = e?.message ?? String(e);
+        }
+      }
+      const channel = readFailed ? null : firmwareChannelFor({ wifiLink: link ?? null });
+      setBuild({ link, channel });
+      setCheck(readFailed
+        ? { state: 'unavailable', reason: `could not read which firmware build this monitor runs (${readFailed})` }
+        : await checkForUpdate(d?.firmware ?? null, channel, { slotBytes: link?.appSlotBytes ?? null }));
     } finally {
       setBusy(false);
     }
-  }, [deviceId]);
+  }, [deviceId, transport, live, activeDeviceId]);
 
-  useEffect(() => { void load(); }, [load]);
+  // Re-checked when the link comes up (so the board can be asked its build),
+  // but ⚠️ NOT WHILE AN INSTALL RUNS: the board reboots at the end of one, the
+  // link drops and returns, and re-checking then would swap the card that is
+  // reporting the install's outcome for a fresh "up to date" mid-sentence.
+  // runInstall re-checks itself once the version has been read back.
+  const installPhase = useRef(install.phase);
+  installPhase.current = install.phase;
+  useEffect(() => {
+    if (installPhase.current === 'idle' || installPhase.current === 'failed') void load();
+  }, [load]);
 
   // ⚠️ CAPABILITY BY DISCOVERY, NOT BY VERSION. Firmware before 0.7.0 does not
   // publish the OTA characteristic at all; asking the board what version it is
   // would mean trusting the very field an update changes.
-  const live = connection.phase === 'ready';
   useEffect(() => {
     let cancelled = false;
     if (!transport || !live) { setCanOta(null); return; }
@@ -182,6 +225,20 @@ export default function FirmwareScreen() {
     const refusal = installRefusal(device, activeDeviceId, vehicleName);
     if (refusal) {
       Alert.alert(device && activeDeviceId ? 'Wrong monitor connected' : 'Cannot install yet', refusal);
+      return;
+    }
+    // ⚠️ AND THE RIGHT BUILD: the board is asked again, now, and must still be
+    // the build the release was looked up for (firmwareUpdate.buildRefusal).
+    let liveLink: WifiLink | null;
+    try {
+      liveLink = await transport.readWifiLink();
+    } catch (e: any) {
+      Alert.alert('Cannot install yet', `Could not read which firmware build this monitor runs (${e?.message ?? String(e)}).`);
+      return;
+    }
+    const wrongBuild = buildRefusal(liveLink, build.channel, rel);
+    if (wrongBuild) {
+      Alert.alert('Cannot install', wrongBuild);
       return;
     }
     const startedAt = Date.now();
@@ -258,7 +315,7 @@ export default function FirmwareScreen() {
     // `device` of the render in which the transport last changed - null, when
     // the board was already connected as the screen opened - and the
     // wrong-board guard above compared nothing.
-  }, [transport, reconnectIfIdle, load, device, activeDeviceId, vehicleName]);
+  }, [transport, reconnectIfIdle, load, device, activeDeviceId, vehicleName, build.channel]);
 
   return (
     <Screen>
@@ -274,6 +331,14 @@ export default function FirmwareScreen() {
               <KeyValue k="Installed" v={installed ? `v${installed}` : 'not known'} />
               <KeyValue k="Device" v={device.device_id} />
               {vehicleName ? <KeyValue k="Fitted to" v={vehicleName} /> : null}
+              {/* Which build, as the board said it (GATT.WIFI), and so which channel. */}
+              <KeyValue
+                k="Build"
+                v={build.link === undefined ? 'not known until the monitor is connected'
+                  : build.link === null ? '4 MB build (no WiFi)'
+                    : build.link.variant === 1 ? 'WiFi build (wifi16)' : `unknown build variant ${build.link.variant}`}
+              />
+              <KeyValue k="Update channel" v={build.channel ?? 'none (unknown build)'} />
             </>
           ) : (
             <Body dim>
@@ -318,6 +383,12 @@ export default function FirmwareScreen() {
               {check.installed ? ` (it said "${check.installed}")` : ''}, so there is nothing to
               compare against. Connect to it once and come back.
             </Body>
+          ) : check.state === 'too_large' ? (
+            // Newer, and refused: it cannot fit the slot the board reports.
+            <>
+              <Body style={{ color: t.watch }}>An update exists but does not fit this monitor.</Body>
+              <Caption>{tooLargeText(check)}</Caption>
+            </>
           ) : (
             // ⚠️ NOT "up to date". We did not get an answer, and saying nothing
             // here is how a board sits three versions behind looking healthy.

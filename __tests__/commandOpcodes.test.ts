@@ -49,16 +49,22 @@ describe('Command opcodes are unique', () => {
  * Cross-checked value by value against the firmware on 2026-10-01
  * (LukeVoelker/Senior-Design-2336-BatteryBuddy e6835d2, lib/Ble/src/Ble.cpp):
  *   CMD_* enum at :110-122, BULK_* at :207-208, FRAME_* at :209-210.
- * 0x06 StartWifiProv, 0x07 SetWifi and 0x0F ForgetWifi have NO firmware case -
- * they are app-side WiFi opcodes the board deliberately ignores (Ble.cpp:121).
  * 0x05 FactoryReset is declared on both sides and logged-not-implemented on the
  * board (lead amendment A09).
+ *
+ * The five WiFi opcodes (firmware 0.35.0, docs/PLAN_WIFI_UPLINK.md 3.4) are
+ * re-checked against the firmware's lib/Ble/src/Opcodes.h, whose
+ * test/opcodes_vectors.cpp pins the same five: 0x06 StartWifiProv, 0x07 SetWifi
+ * and 0x0F ForgetWifi keep the values they always had here, and 0x11
+ * SetUplinkToken and 0x12 WifiTestNow are new. All five are HANDLED ONLY BY THE
+ * wifi16 BUILD; a 4 MB build still logs them as unhandled, and the app sends
+ * them only to a board that publishes GATT.WIFI.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
 
 describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
-  it('Command: all sixteen', () => {
+  it('Command: all eighteen', () => {
     expect(numeric(Command)).toEqual({
       SetTime: 0x01,
       ZeroCoulomb: 0x02,
@@ -76,6 +82,8 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       SetDurableSeq: 0x0e,
       ForgetWifi: 0x0f,
       ZeroCurrent: 0x10,
+      SetUplinkToken: 0x11,
+      WifiTestNow: 0x12,
     });
   });
 
@@ -96,6 +104,19 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       End: 0x03,
       Error: 0xff,
     });
+  });
+
+  it('the WiFi opcodes, one per line, and none of them near an OTA opcode', () => {
+    // Kept as individual lines on purpose, like the OTA pair below: a failure names the opcode.
+    expect(Command.StartWifiProv).toBe(0x06);
+    expect(Command.SetWifi).toBe(0x07);
+    expect(Command.ForgetWifi).toBe(0x0f);
+    expect(Command.SetUplinkToken).toBe(0x11);
+    expect(Command.WifiTestNow).toBe(0x12);
+    const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
+    for (const w of [Command.StartWifiProv, Command.SetWifi, Command.ForgetWifi, Command.SetUplinkToken, Command.WifiTestNow]) {
+      expect(ota).not.toContain(w);
+    }
   });
 
   it('the two OTA opcodes adjacent to OtaBegin are the ones a swap would hide', () => {

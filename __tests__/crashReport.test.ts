@@ -26,10 +26,11 @@ describe('LoopPhase: the firmware table, value by value', () => {
     expect(LOOP_PHASE_NAMES[value]).toBe(name);
     expect(loopPhaseName(value)).toBe(name);
   });
-  test('exactly 16 values, and 16 itself has no name', () => {
-    expect(Object.keys(LOOP_PHASE_NAMES)).toHaveLength(16);
-    expect(Object.keys(V.loopPhaseNames)).toHaveLength(16);
-    expect(loopPhaseName(16)).toBe('phase 16');
+  // 0.35.0 added 16 Wifi (firmware LP_Wifi; crashreport_vectors.cpp emits the table).
+  test('exactly 17 values, and 17 itself has no name', () => {
+    expect(Object.keys(LOOP_PHASE_NAMES)).toHaveLength(17);
+    expect(Object.keys(V.loopPhaseNames)).toHaveLength(17);
+    expect(loopPhaseName(17)).toBe('phase 17');
   });
 });
 
@@ -38,9 +39,11 @@ describe('BlePhase: the firmware table, value by value', () => {
     expect(BLE_PHASE_NAMES[value]).toBe(name);
     expect(blePhaseName(value)).toBe(name);
   });
-  test('exactly 15 values, and 15 has no name', () => {
-    expect(Object.keys(BLE_PHASE_NAMES)).toHaveLength(15);
-    expect(blePhaseName(15)).toBe('phase 15');
+  // 0.35.0 added 15 NotifyWifi and 16 WifiRead (wifi16 builds).
+  test('exactly 17 values, and 17 has no name', () => {
+    expect(Object.keys(BLE_PHASE_NAMES)).toHaveLength(17);
+    expect(Object.keys(V.blePhaseNames)).toHaveLength(17);
+    expect(blePhaseName(17)).toBe('phase 17');
   });
   test('10 OnStatus is reserved and never set by the firmware, but keeps its slot', () => {
     expect(BLE_PHASE_NAMES[10]).toBe('OnStatus');

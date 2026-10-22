@@ -62,7 +62,7 @@
         "12": "StorePoll",
         "13": "StatusLed",
         "14": "OtaHealth",
-        "15": "Yield"
+        "15": "Yield", "16": "Wifi"
       },
       "blePhaseNames": {
         "0": "None",
@@ -79,7 +79,7 @@
         "11": "NotifyTelemetry",
         "12": "NotifyStatus",
         "13": "NotifyBulk",
-        "14": "NotifyOta"
+        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead"
       },
       "samplerPhaseNames": {
         "0": "Top",
@@ -413,6 +413,46 @@
       "layout": "7 x float32 little-endian in the order of fields, then blankConversions as one byte (29 bytes)",
       "hex": "3333733f6f12833a9a9939419a9951410000a0409a99993f0000204108",
       "note": "firmware 0.34.0 (B4.7) test/wire_vectors.cpp kCurrentGuard, EMITTED from src/CurrentGuard.h iguard::k* as compiled. __tests__/plausibility.test.ts decodes it and requires each float to equal Math.fround of the app's CURRENT_GUARD value, so the two copies of the guard cannot drift."
+    },
+    "wifiLinkOk": {
+      "_comment": [
+        "firmware 0.35.0 (wifi16 build only): CHR_WIFI b0a7000c, 84 bytes. EMITTED by the firmware's lib/Ble/src/BleWire.h",
+        "packWifiLink and asserted as kWifiLinkOk in its test/wire_vectors.cpp - copied verbatim, never regenerated here.",
+        "IPv4 first octet in the low byte (0x5701A8C0 = 192.168.1.87); appSlotBytes 0x300000 = the wifi16 3 MiB slot."
+      ],
+      "fields": {
+        "version": 1, "variant": 1, "state": 1, "result": 1, "flags": 35, "rssi": -63, "lastHttp": 200,
+        "lastAttemptAgeS": 125, "lastSuccessAgeS": 125, "okCount": 7, "failCount": 2, "consecutiveFails": 0,
+        "nextAttemptInS": 775, "ip": "192.168.1.87", "appSlotBytes": 3145728, "heapBefore": 81234, "heapMin": 30112,
+        "lastDurationDs": 52, "hold": 0, "ssid": "ImpulseLab"
+      },
+      "hex": "0101010123c1c8007d0000007d000000070000000200000000000703c0a8015700003000523d0100a07500003400000a496d70756c73654c6162000000000000000000000000000000000000000000000000a5f3"
+    },
+    "wifiLinkUnconfigured": {
+      "_comment": [
+        "firmware 0.35.0: CHR_WIFI as a freshly flashed wifi16 board sends it (kWifiLinkUnconfigured). Ages 0xFFFFFFFF",
+        "(not this boot) and next attempt 0xFFFF (none) decode to null; flags 0x20 = UPLINK_BUILD only."
+      ],
+      "fields": {
+        "version": 1, "variant": 1, "state": 0, "result": 0, "flags": 32, "rssi": null, "lastHttp": null,
+        "lastAttemptAgeS": null, "lastSuccessAgeS": null, "nextAttemptInS": null, "appSlotBytes": 3145728, "ssid": ""
+      },
+      "hex": "0101000020000000ffffffffffffffff00000000000000000000ffff00000000000030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020be"
+    },
+    "wifiScan3": {
+      "_comment": [
+        "firmware 0.35.0: CHR_WIFI_SCAN b0a7000d, 184 bytes, packWifiScan (kWifiScan3). Entries [rssi i8][auth u8][len u8][ssid],",
+        "strongest first; auth is ESP-IDF wifi_auth_mode_t (3 WPA2, 7 WPA2/WPA3, 4 WPA/WPA2). 'Caf\\u00e9 WiFi' is 10 UTF-8 bytes."
+      ],
+      "fields": {
+        "version": 1, "state": 2, "count": 3, "seen": 3,
+        "networks": [
+          { "rssi": -55, "auth": 3, "ssid": "Home" },
+          { "rssi": -71, "auth": 7, "ssid": "Caf\u00e9 WiFi" },
+          { "rssi": -80, "auth": 4, "ssid": "Neighbour" }
+        ]
+      },
+      "hex": "01020303c90304486f6d65b9070a436166c3a92057694669b004094e65696768626f75720000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000daed"
     }
   }
 }

@@ -72,17 +72,64 @@ export type FirmwareRelease = {
 export type UpdateCheck =
   | { state: 'up_to_date'; installed: string; latest: FirmwareRelease }
   | { state: 'available'; installed: string; latest: FirmwareRelease }
+  /**
+   * Newer, but bigger than the board's running app slot (GATT.WIFI
+   * appSlotBytes). NOT offered: the board would refuse OtaBegin anyway, after
+   * a download, and a release that cannot fit is a publishing mistake to
+   * report, not an update to retry.
+   */
+  | { state: 'too_large'; installed: string; latest: FirmwareRelease; slotBytes: number }
   | { state: 'no_releases' }
   | { state: 'unknown_device_version'; installed: string | null }
   /** The check could not run. NOT the same as "no update" - see below. */
   | { state: 'unavailable'; reason: string };
+
+/** The channels a person picks between. */
+export type BaseChannel = 'stable' | 'beta';
+/**
+ * firmware_releases.channel. The wifi16 build publishes to `<base>-wifi16`
+ * (firmware docs/PLAN_WIFI_UPLINK.md 4.1, 6).
+ *
+ * ⚠️ THE CHANNEL IS WHAT KEEPS A 4 MB IMAGE OFF A wifi16 BOARD AND THE
+ * REVERSE. The two builds have different partition tables (2 x 1.5 MiB vs
+ * 2 x 3 MiB app slots) and a 4 MB image on a wifi16 board throws its WiFi
+ * away. Every app before this one queries `channel = 'stable'` with no
+ * variant filter, which is exactly why wifi16 images live on a channel of
+ * their own: no old app can ever offer one to a 4 MB board.
+ */
+export type FirmwareChannel = BaseChannel | 'stable-wifi16' | 'beta-wifi16';
+
+/** GATT.WIFI byte 1 for the wifi16 build (contract.ts WifiVariant.WIFI16). Kept literal so this module needs no contract import. */
+const VARIANT_WIFI16 = 1;
+
+/**
+ * Which channel this board may be offered, from what it says about itself.
+ *
+ *   - no GATT.WIFI (wifiLink null) - every 4 MB build - gets `base`, exactly
+ *     today's behaviour;
+ *   - variant 1 (wifi16) gets `<base>-wifi16`;
+ *   - any OTHER variant gets null: a build this app does not know, so nothing
+ *     is offered rather than guessing which image fits its partitions.
+ *
+ * ⚠️ ASKED OF THE BOARD, NOT OF ITS FLASH SIZE. A 16 MB module running the
+ * 4 MB build has no GATT.WIFI and takes `stable`; DeviceInfo.flashMb says
+ * what could fit, GATT.WIFI says what is running.
+ */
+export function firmwareChannelFor(
+  board: { wifiLink: { variant: number } | null | undefined },
+  base: BaseChannel = 'stable',
+): FirmwareChannel | null {
+  const v = board.wifiLink?.variant;
+  if (v == null) return base;
+  return v === VARIANT_WIFI16 ? (`${base}-wifi16` as FirmwareChannel) : null;
+}
 
 /**
  * Newest non-withdrawn release on a channel, or null if the channel is empty.
  * Throws on a read failure so the caller can tell that apart from "empty".
  */
 export async function latestRelease(
-  channel: 'stable' | 'beta' = 'stable',
+  channel: FirmwareChannel = 'stable',
 ): Promise<FirmwareRelease | null> {
   const sb = supabase();
   if (!sb) throw new Error('not signed in');
@@ -114,8 +161,13 @@ export async function latestRelease(
  */
 export async function checkForUpdate(
   installedVersion: string | null | undefined,
-  channel: 'stable' | 'beta' = 'stable',
+  channel: FirmwareChannel | null = 'stable',
+  opts: { slotBytes?: number | null } = {},
 ): Promise<UpdateCheck> {
+  // firmwareChannelFor's "a build this app does not know": nothing is offered.
+  if (channel == null) {
+    return { state: 'unavailable', reason: 'this monitor reports a firmware build this app does not know, so no update is offered. Update the app.' };
+  }
   let latest: FirmwareRelease | null;
   try {
     latest = await latestRelease(channel);
@@ -130,9 +182,53 @@ export async function checkForUpdate(
     return { state: 'unknown_device_version', installed: installedVersion ?? null };
   }
 
-  return latest.version_code > installed
-    ? { state: 'available',   installed: installedVersion as string, latest }
-    : { state: 'up_to_date',  installed: installedVersion as string, latest };
+  if (latest.version_code <= installed) return { state: 'up_to_date', installed: installedVersion as string, latest };
+  // ⚠️ ONLY A REPORTED SLOT LIMITS. 0, null or absent is "not reported" - every
+  // board without GATT.WIFI - and keeps today's behaviour; the board's own
+  // OtaBegin size check still stands behind this.
+  const slot = opts.slotBytes;
+  if (slot != null && Number.isFinite(slot) && slot > 0 && latest.size_bytes > slot) {
+    return { state: 'too_large', installed: installedVersion as string, latest, slotBytes: slot };
+  }
+  return { state: 'available', installed: installedVersion as string, latest };
+}
+
+/**
+ * Why an install must not start on what the CONNECTED board says right now,
+ * or null. Read the board again immediately before installing and pass it
+ * here with the channel the offer was checked on.
+ *
+ * ⚠️ THE OFFER AND THE FLASH CAN DESCRIBE DIFFERENT BUILDS. The check may have
+ * run before the link came up, or against a board since reflashed over USB;
+ * a 4 MB image on a wifi16 board throws its WiFi away, and a wifi16 image
+ * does not fit a 4 MB board's slot. So the channel is re-derived from the
+ * live read and must match the one the release came from.
+ */
+export function buildRefusal(
+  live: { variant: number; appSlotBytes: number } | null,
+  checkedChannel: FirmwareChannel | null,
+  rel: Pick<FirmwareRelease, 'version' | 'size_bytes'>,
+  base: BaseChannel = 'stable',
+): string | null {
+  const now = firmwareChannelFor({ wifiLink: live }, base);
+  if (now == null) return 'This monitor reports a firmware build this app does not know. Update the app before updating the monitor.';
+  if (checkedChannel !== now) {
+    return `This update was looked up for ${checkedChannel ?? 'an unknown build'}, but the connected monitor runs `
+      + `the ${now.endsWith('-wifi16') ? 'WiFi (wifi16)' : '4 MB'} build. Check again before installing.`;
+  }
+  if (live && live.appSlotBytes > 0 && rel.size_bytes > live.appSlotBytes) {
+    return `v${rel.version} does not fit this monitor's firmware slot (${rel.size_bytes} > ${live.appSlotBytes} bytes).`;
+  }
+  return null;
+}
+
+/** The sentence for 'too_large'. */
+export function tooLargeText(c: Extract<UpdateCheck, { state: 'too_large' }>): string {
+  // Grouped by hand: the bytes either side of a slot boundary are the point, and locale rounding is not.
+  const b = (n: number) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `v${c.latest.version} is ${b(c.latest.size_bytes)} bytes, larger than this monitor's `
+    + `${b(c.slotBytes)}-byte firmware slot, so it is not offered. That is a publishing problem `
+    + 'to report, not something to retry.';
 }
 
 /**
