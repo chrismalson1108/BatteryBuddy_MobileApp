@@ -151,7 +151,8 @@ describe('(1) a first pull is a full restore; a second with nothing new filters 
 
     const r1 = await sync.syncToCloud();
     expect(r1.skipped).toBeUndefined();
-    expect(r1.pulled).toEqual({ vehicles: 1, cranks: 3, waveforms: 3, ocv: 2 });
+    expect(r1.pulled).toMatchObject({ vehicles: 1, cranks: 3, waveforms: 3, ocv: 2 });
+    expect(r1.pulled.readings).toBeGreaterThan(0);   // S1: the restored samples and estimator rows repaint too
     const after1 = await localCounts(DB);
     expect(after1).toMatchObject({ cranks: 3, waveforms: 3, rollups: 2, ocv: 2, estimator: 3, locations: 3 });
     expect((await DB.listVehicles()).map((v) => v.name)).toEqual(['Civic']);
@@ -167,7 +168,7 @@ describe('(1) a first pull is a full restore; a second with nothing new filters 
     const mark = cloud.requests.length;
     const r2 = await sync.syncToCloud();
     expect(r2.skipped).toBeUndefined();
-    expect(r2.pulled).toEqual({ vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 });
+    expect(r2.pulled).toEqual({ vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0 });
     expect(await localCounts(DB)).toEqual(after1);
     for (const t of ['crank_events', 'samples', 'ocv_readings', 'sample_rollups']) {
       const sel = selectsOn(cloud, t, mark);

@@ -860,4 +860,22 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE soc_state ADD COLUMN anchor_temp_valid INTEGER;
   ALTER TABLE soc_state ADD COLUMN anchor_volts_cal INTEGER;
   `,
+
+  /* v23 - the last fleet the phone computed, so a launch can show it at once
+   * (F1 fast-start, OPEN_WORK E5 item 2). One row: the fleet summaries the home
+   * and vehicle screens render from, as src/state/fleetCache.ts encodes them,
+   * with when they were computed, the JS_BUILD that computed them and the
+   * summary format. LOCAL ONLY and DERIVED: never synced, never a measurement,
+   * rebuilt by every successful refreshFleet; a different build or format, a
+   * vehicle, battery or device that no longer matches, or a row that does not
+   * decode is ignored (the launch then waits for the refresh, as before). */
+  `
+  CREATE TABLE IF NOT EXISTS fleet_cache (
+    id             INTEGER PRIMARY KEY CHECK (id = 1),
+    format         INTEGER NOT NULL,
+    js_build       INTEGER NOT NULL,
+    computed_at_ms INTEGER NOT NULL,
+    body           TEXT NOT NULL
+  );
+  `,
 ];

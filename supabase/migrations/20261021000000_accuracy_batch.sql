@@ -95,11 +95,15 @@ language plpgsql
 set search_path = public
 as $$
 begin
+  -- The CASE is parenthesised: PL/pgSQL ends an IF condition at the first
+  -- THEN it meets, so a bare CASE ... THEN inside it is a syntax error (as
+  -- first written it failed with "syntax error at end of input"; the version
+  -- applied to production on 2026-10-22 carries these parentheses).
   if new.source is distinct from old.source
-     or case when old.source = 'analysis'
+     or (case when old.source = 'analysis'
                   and coalesce(new.detector_version, 0) <> coalesce(old.detector_version, 0)
              then coalesce(new.detector_version, 0) < coalesce(old.detector_version, 0)
-             else new.updated_at < old.updated_at end then
+             else new.updated_at < old.updated_at end) then
     new.to_s             := old.to_s;
     new.source           := old.source;
     new.detector         := old.detector;

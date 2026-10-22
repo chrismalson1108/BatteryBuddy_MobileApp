@@ -7,7 +7,7 @@
  * difference is the freshness stamp, not an empty screen.
  */
 
-import { logError, logEvent, setEventContext } from '../lib/eventLog';
+import { describeError, logError, logEvent, setEventContext } from '../lib/eventLog';
 import { isDeliberateSkip, SKIP_NO_SESSION } from '../lib/cloudSkip';
 import { storageVerdict } from '../domain/storageHealth';
 /** A refused cloud push retries every 60 s; one problem-log row per 15 minutes says it. */
@@ -36,6 +36,9 @@ import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSo
 import { vehicleHealth } from './fleetHealth';
 import { commissioningBaseline } from './commissioningBaseline';
 import { vehicleCharge } from './fleetCharge';
+import { loadFleetCache, saveFleetCache } from './fleetCache';
+import { noteFleetRefreshed } from './refreshClock';
+import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
@@ -47,6 +50,8 @@ import { isUnpopulatedRawState } from '../domain/rawState';
 import { configWriteBack } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
 import { BulkRefusedError } from '../device/bulkAssembler';
+import { CrankListFailedError, isLinkLoss, listCranksRestartingOnStall } from './crankListFetch';
+import { crankTableCompleteTo, markCrankListComplete, markCrankListIncomplete } from './crankListMark';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -67,7 +72,8 @@ export interface VehicleSummary {
    * after a drive), else the newest settled stored row - for the charge
    * fallback.
    */
-  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean } | null;
+  /** excluded (B5.5): why a data-quality window excludes this rest for 'ocv'/'charge' (vehicleView.restChargeExclusion). */
+  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null;
   /** B4.4 (D51, alerts only): fleetCharge's legacySeed - today's seed, read while socState holds no anchor. */
   legacySeed?: SocState | null;
   /**
@@ -117,6 +123,15 @@ interface AppState {
    */
   startupPhase: 'open' | 'load' | null;
   fleet: VehicleSummary[];
+  /**
+   * F1 fast-start: ms epoch when the fleet ON SCREEN was computed, while it is the one kept from an earlier
+   * launch (src/state/fleetCache.ts); null once this launch's own refreshFleet has replaced it. The home
+   * and vehicle screens say "Updating… (as of HH:MM)" while it is set (fleetCacheLine), and runAlertPass
+   * refreshes before it judges anything.
+   */
+  fleetCachedAt: number | null;
+  /** Why the refresh behind a cached fleet failed, or null. Shown with the cached figures' time, never alone. */
+  fleetRefreshError: string | null;
   alerts: DB.AlertRow[];
 
   /* connection */
@@ -517,6 +532,12 @@ async function recheckCountSeed(deviceId: string, get: () => AppState, set: (p: 
   countSeedRecheck.delete(deviceId);
   let valid = false;
   try { valid = (await tempValidAt(deviceId, r.epochS, r.tempC, { tempStuck: r.tempStuck })).valid; } catch { valid = false; }
+  // ⚠️ B5.5 (review round 6): and the seed's rest under no window excluding 'ocv' or 'charge' (countSeedExclusion,
+  // fleetCharge's rule), judged on the annotations as they stand after the sync. Unreadable: the check fails closed.
+  if (valid) {
+    const live = get().liveSoc?.count;
+    try { valid = countSeedExclusion(await DB.listAnnotations(deviceId), deviceId, live) == null; } catch { valid = false; }
+  }
   if (valid || get().activeDeviceId !== deviceId) return;
   const cur = get().liveSoc;
   const c = cur?.count;
@@ -582,13 +603,64 @@ export function liveTempGateState(): { deviceId: string | null; valid: boolean; 
  */
 const refusedWaveforms = new Map<string, Set<number>>();
 let realtimeChannel: { unsubscribe: () => void } | null = null;
+/** S1: the account's broadcast channel ("synced" cues between the phones), its debounce and its install id. */
+const SYNCED_CHANNEL = 'synced';
+const INSTALL_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+let syncedChannel: { send: (m: any) => Promise<any> } | null = null;
+let syncedDebounce: ReturnType<typeof setTimeout> | null = null;
+/** A "synced" cue arrived while this phone's own sync was running: pull once more when it ends. */
+let pullAfterPush = false;
+/** When this phone's own cloud sync last finished (ms): realtime cues just after it are its own echo. */
+let lastOwnPushEndedAt = 0;
+/** How long after its own sync a phone treats realtime cues as its own echo. */
+export const ECHO_QUIET_MS = 5_000;
 let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * ⚠️ ONE FLEET REFRESH AT A TIME, AND A CALL NEVER GETS AN OLDER ONE (F1). The home tab's focus effect and
+ * init() both refreshed at launch, side by side, so the first launch paid for two cold refreshes at once; and
+ * two overlapping refreshes could land in either order, the one that read the database FIRST painting
+ * last. Now a call made while a refresh runs waits for ONE more refresh that starts after the running one
+ * ends (shared by every call made meanwhile), so whatever the caller wrote before calling is in the fleet
+ * it awaits, and refreshes never overlap.
+ */
+let refreshRunning: Promise<void> | null = null;
+let refreshQueued: Promise<void> | null = null;
+/** Refreshes completed this launch: a cached fleet is shown only before the first. */
+let refreshesCompleted = 0;
+
+/** Open alert count and worst severity for one vehicle, from the alert rows. */
+function alertSummaryFor(alerts: readonly DB.AlertRow[], vehicleId: string): Pick<VehicleSummary, 'openAlerts' | 'worstSeverity'> {
+  const mine = alerts.filter((a) => a.vehicle_id === vehicleId);
+  const worst = mine.reduce<'info' | 'warn' | 'critical' | null>((w, a) => {
+    if (a.severity === 'critical') return 'critical';
+    if (a.severity === 'warn' && w !== 'critical') return 'warn';
+    return w ?? (a.severity as any);
+  }, null);
+  return { openAlerts: mine.length, worstSeverity: worst };
+}
+
+/** Worst health first — a fleet view exists so the problem finds you. Sorts in place and returns the list. */
+function sortFleet(summaries: VehicleSummary[]): VehicleSummary[] {
+  summaries.sort((a, b) => {
+    const sev = (s: VehicleSummary) => (s.worstSeverity === 'critical' ? 0 : s.worstSeverity === 'warn' ? 1 : 2);
+    if (sev(a) !== sev(b)) return sev(a) - sev(b);
+    // Unmeasured vehicles sort LAST rather than as perfectly healthy.
+    // Ranking them among the measured ones asserts a health we do not have,
+    // and `?? 1` put a vehicle with no usable cranks at the top of the fleet.
+    const h = (s: VehicleSummary) => displaySoh(s.soh) ?? Number.POSITIVE_INFINITY;
+    return h(a) - h(b);
+  });
+  return summaries;
+}
 
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
   startupError: null,
   startupPhase: null,
   fleet: [],
+  fleetCachedAt: null,
+  fleetRefreshError: null,
   alerts: [],
   transport: null,
   userDisconnected: false,
@@ -684,7 +756,7 @@ export const useApp = create<AppState>((set, get) => ({
           // of the client library. The simulator caught it.
           const CHANNEL = 'fleet-changes';
           let attaching = false;
-          const attach = async (signedIn: boolean) => {
+          const attach = async (signedIn: boolean, ownerId: string | null = null) => {
             if (attaching) return;
             attaching = true;
             try {
@@ -696,16 +768,39 @@ export const useApp = create<AppState>((set, get) => ({
               // on the next .on(). Removing by TOPIC is correct however we got
               // here, including paths that never set our variable at all.
               for (const existing of sb.getChannels()) {
-                if (existing.topic === `realtime:${CHANNEL}`) await sb.removeChannel(existing);
+                if (existing.topic === `realtime:${CHANNEL}` || existing.topic.startsWith(`realtime:${SYNCED_CHANNEL}:`)) await sb.removeChannel(existing);
               }
               realtimeChannel = null;
+              syncedChannel = null;
               if (!signedIn) return;
+              // S1 (Chris, 2026-10-22): the explicit cue. After a sync that uploaded rows, a phone says so on
+              // its account's broadcast channel; the other phone pulls. Broadcast does not echo to the sender
+              // (self: false), needs no migration, and carries no data - only "pull now".
+              if (ownerId) {
+                const bc = sb.channel(`${SYNCED_CHANNEL}:${ownerId}`, { config: { broadcast: { self: false } } });
+                bc.on('broadcast' as any, { event: 'synced' }, (msg: any) => {
+                  if (msg?.payload?.install === INSTALL_ID) return;
+                  if (syncedDebounce) clearTimeout(syncedDebounce);
+                  syncedDebounce = setTimeout(() => {
+                    // A sync already running may have missed what the other phone just sent: one more after it.
+                    if (cloudPushInFlight) pullAfterPush = true;
+                    else void get().pushToCloud();
+                  }, 1000);
+                });
+                bc.subscribe();
+                syncedChannel = bc as any;
+              }
               const ch = sb.channel(CHANNEL);
               for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
                 // No owner filter: RLS already scopes the stream to this account,
                 // and a DELETE under the default replica identity carries only the
                 // key, so an owner_id filter would silently drop deletions.
                 ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
+                  // ⚠️ NOT OUR OWN ECHO (S1, Chris 2026-10-22). This phone's own upserts come back here; a
+                  // cue during our own sync, or within ECHO_QUIET_MS after it, is that echo, and answering
+                  // it started another full sync that echoed again. The other phone's next sync, or the
+                  // 60 s poll, still brings anything that landed in that window.
+                  if (cloudPushInFlight || Date.now() - lastOwnPushEndedAt < ECHO_QUIET_MS) return;
                   if (realtimeDebounce) clearTimeout(realtimeDebounce);
                   realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
                 });
@@ -714,8 +809,8 @@ export const useApp = create<AppState>((set, get) => ({
               realtimeChannel = ch as any;
             } finally { attaching = false; }
           };
-          void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
-          sb.auth.onAuthStateChange((_e, session) => { void attach(!!session); });
+          void sb.auth.getSession().then(({ data }) => attach(!!data.session, data.session?.user?.id ?? null)).catch(() => {});
+          sb.auth.onAuthStateChange((_e, session) => { void attach(!!session, session?.user?.id ?? null); });
         }
 
         netPoll = setInterval(async () => {
@@ -739,6 +834,25 @@ export const useApp = create<AppState>((set, get) => ({
         const n = await DB.removeDemoData();
         if (n) console.log(`[init] removed ${n} simulated vehicle(s)`);
       } catch { /* a failed cleanup must never stop the app starting */ }
+      // ⚠️ F1 FAST-START: THE LAST COMPUTED FLEET AT ONCE, THE REFRESH BEHIND IT. refreshFleet re-grades
+      // every crank of every battery from SQLite, and nothing rendered until it finished ("it takes a few
+      // seconds for the app information to appear", Chris 2026-10-22). The fleet this phone computed last
+      // time is shown first, exactly as computed and marked as such (fleetCachedAt: the screens say "as
+      // of"), and the refresh below replaces it. loadFleetCache refuses a cache from another build or format,
+      // or one that no longer matches every vehicle, battery and board; the launch then waits as before. Not
+      // once a refresh of this launch has landed (the home tab's focus refresh can win the race), and the
+      // alert rows are read fresh, never cached.
+      if (refreshesCompleted === 0 && get().fleetCachedAt == null) {
+        const cached = await loadFleetCache();
+        if (cached && refreshesCompleted === 0) {
+          let alerts: DB.AlertRow[] | null = null;
+          try { alerts = await DB.listAlerts(false); } catch { alerts = null; }
+          if (alerts && refreshesCompleted === 0) {
+            const fleet = sortFleet(cached.summaries.map((f) => ({ ...f, ...alertSummaryFor(alerts!, f.vehicle.id) })));
+            set({ fleet, alerts, fleetCachedAt: cached.computedAtMs, fleetRefreshError: null, ready: true });
+          }
+        }
+      }
       await get().refreshFleet();
       set({ ready: true });
       // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
@@ -746,6 +860,10 @@ export const useApp = create<AppState>((set, get) => ({
       // standing next to the car. Deliberately after ready, so the fleet renders
       // immediately rather than waiting on a radio scan.
       void get().autoConnectNearby();
+      // S1 (Chris, 2026-10-22: "if Luke's app is updating then the battery buddy app [should] just update"):
+      // the first pull at launch, not at the 60 s poll. pushToCloud checks the network, holds its mutex and
+      // never throws; it repaints when the pull brought anything a screen reads.
+      void get().pushToCloud();
     } catch (e: any) {
       // Not swallowed: the message is the whole point. db() has already
       // forgotten the failed open, so the Retry button's init() tries afresh.
@@ -783,84 +901,24 @@ export const useApp = create<AppState>((set, get) => ({
     void get().pushToCloud();
   },
 
-  async refreshFleet() {
-    const vehicles = await DB.listVehicles();
-    const alerts = await DB.listAlerts(false);
-    const summaries: VehicleSummary[] = [];
-
-    for (const vehicle of vehicles) {
-      const battery = await DB.currentBattery(vehicle.id);
-      const device = await DB.getDeviceForVehicle(vehicle.id);
-      let soh: SohResult | null = null;
-      let sohProvisional: ProvisionalSoh | null = null;
-      let socState: SocState | null = null;
-      let lastSample: DB.SampleRow | null = null;
-      let lastRest: VehicleSummary['lastRest'] = null;
-      let crankAnchors: RestedAnchor[] = [];
-      let tempValid: boolean | undefined;
-      let chargeInputs: ChargeInputs | null = null;
-      let wear: WearTrend | null = null;
-      let changeSinceStart: ChangeSinceStart | null = null;
-      let legacySeed: SocState | null = null;
-
-      if (device) {
-        // The health block, then the charge-and-seed block, in the order they
-        // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
-        const health = await vehicleHealth({ vehicle, battery, device });
-        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = health);
-        let seed: SocState | null | undefined;
-        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
-        legacySeed = seed ?? null;
-        let gate: { valid: boolean; sinceS: number | null } | undefined;
-        try {
-          gate = await liveTempGate(device.device_id, { tempStuck: boardTempStuck.get(device.device_id) === true });
-          tempValid = gate.valid;
-        } catch { tempValid = undefined; }
-        // ⚠️ THE CAP TRAVELS WITH THE PERSISTED STATE (B1.6 review). The home
-        // card, the vehicle screen when not live and the alert context read
-        // this socState, and soc_state cannot carry tempValid: without this the
-        // card said "80 %, Confirmed - Measured at rest" while the live label
-        // said "Rough - temperature unavailable". Laid over from the live gate,
-        // the persisted SOC_TEMP_INVALID_SCOPE, and this device's live state.
-        const liveNow = get().activeDeviceId === device.device_id ? get().liveSoc : null;
-        const liveInvalid = liveNow?.tempValid === false;
-        const gateForCap = liveInvalid
-          ? { valid: false, sinceS: earliest(liveNow!.tempInvalidSinceS, gate && !gate.valid ? gate.sinceS : null) }
-          : gate;
-        socState = await withTempValidity(device.device_id, socState, gateForCap);
-      }
-
-      const mine = alerts.filter((a) => a.vehicle_id === vehicle.id);
-      const worst = mine.reduce<'info' | 'warn' | 'critical' | null>((w, a) => {
-        if (a.severity === 'critical') return 'critical';
-        if (a.severity === 'warn' && w !== 'critical') return 'warn';
-        return w ?? (a.severity as any);
-      }, null);
-
-      let syncHealth: SyncHealth | null = null;
-      if (device) {
-        try {
-          const okAt = await DB.syncWatermark(SYNC_OK_SCOPE, device.device_id);
-          const failedAt = await DB.syncWatermark(SYNC_FAILED_SCOPE, device.device_id);
-          syncHealth = { okAt: okAt || null, failedAt: failedAt || null };
-        } catch { /* a caption, never worth failing the fleet over */ }
-      }
-
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
+  refreshFleet() {
+    const start = (): Promise<void> => {
+      const p = refreshFleetOnce()
+        .then(() => { noteFleetRefreshed(); })
+        .finally(() => { if (refreshRunning === p) refreshRunning = null; });
+      refreshRunning = p;
+      return p;
+    };
+    // The queue first: between the running refresh settling (its .finally has cleared refreshRunning) and
+    // the queued chain's .then(start) running, there is a microtask gap; a call landing in it would start
+    // its own refresh at once and overlap the queued one. The queued refresh still starts after this call.
+    if (refreshQueued) return refreshQueued;
+    if (!refreshRunning) return start();
+    if (!refreshQueued) {
+      refreshQueued = refreshRunning.catch(() => { /* this call's own refresh reports its own failure */ })
+        .then(() => { refreshQueued = null; return start(); });
     }
-
-    // Worst health first — a fleet view exists so the problem finds you.
-    summaries.sort((a, b) => {
-      const sev = (s: VehicleSummary) => (s.worstSeverity === 'critical' ? 0 : s.worstSeverity === 'warn' ? 1 : 2);
-      if (sev(a) !== sev(b)) return sev(a) - sev(b);
-      // Unmeasured vehicles sort LAST rather than as perfectly healthy.
-      // Ranking them among the measured ones asserts a health we do not have,
-      // and `?? 1` put a vehicle with no usable cranks at the top of the fleet.
-      const h = (s: VehicleSummary) => displaySoh(s.soh) ?? Number.POSITIVE_INFINITY;
-      return h(a) - h(b);
-    });
-
-    set({ fleet: summaries, alerts });
+    return refreshQueued;
   },
 
   /**
@@ -1052,6 +1110,9 @@ export const useApp = create<AppState>((set, get) => ({
     const { transport, activeDeviceId, activeVehicleId } = get();
     if (!transport || !activeDeviceId) throw new Error('Not connected');
     set({ syncProgress: { fraction: 0, label: 'Starting' } });
+    // Set when the crank list failed and the pass carried on without it (C1);
+    // out here so the catch can name it when a LATER step fails too.
+    let crankListError: unknown = null;
 
     try {
       // ⚠️ FALL BACK TO THE DEVICE'S OWN PAIRING, BECAUSE activeVehicleId IS A
@@ -1111,9 +1172,46 @@ export const useApp = create<AppState>((set, get) => ({
       if (rebooted) {
         console.log(`[sync] device counter ${deviceCount} < local ${held} — treating as a reboot, refetching from 0`);
       }
-      const cranks = await transport.listCranks(since, (p) => set({ syncProgress: p }));
+      // ⚠️ A STALLED CRANK LIST NO LONGER COSTS THE WHOLE SYNC (C1, 2026-10-22).
+      // A stall is re-listed once from seq 0 (crankListFetch.ts says why). If
+      // the list still fails, the rest of the pass - estimator state, status,
+      // samples, OCV, rollups, the retry of traces for cranks the phone already
+      // holds - goes ahead with `cranks` empty, and what depends on the list is
+      // skipped:
+      //  - traces of the NEW cranks (no summary, so wantedWaveforms never asks);
+      //  - recheckCountGap: "a crank in the gap" is one of its refusals, read
+      //    from the phone's crank table, and a stall proves the board holds at
+      //    least one crank the phone does not - most likely inside that gap.
+      //    Judged now it would clear the gap-unverified mark and publish a count
+      //    over a gap with a crank in it; skipped, the count stays withheld
+      //    until a pass whose list landed judges it (C1 review, block);
+      //  - the ack and SYNC_OK.
+      // The pass then throws at its end, so sync.failed is logged once and every
+      // caller still sees a failure. A dropped link fails here as before:
+      // nothing after this could be read.
+      // ⚠️ AND THE FLEET PATH IS TOLD, BEFORE ANY SAMPLE IS STORED (C1 review
+      // round 2, block). fleetCharge judges the persisted count's gap, the
+      // 12-hour seed's gap and the engine stop from the phone's crank table over
+      // the log, on every refresh and relaunch, not only in this pass; with the
+      // log stored and the crank missing it would read the gap as quiet and put
+      // the count on the home card. markCrankListIncomplete (crankListMark.ts)
+      // makes it refuse until a pass whose list lands has stored its cranks; if
+      // the mark cannot be written the pass fails here, as before C1.
+      let cranks: CrankEvent[] = [];
+      const listAskedS = Math.floor(Date.now() / 1000);
+      try {
+        cranks = await listCranksRestartingOnStall(
+          (s, p) => transport.listCranks(s, p), since, activeDeviceId, (p) => set({ syncProgress: p }));
+      } catch (e) {
+        if (isLinkLoss(e)) throw e;
+        try { await markCrankListIncomplete(activeDeviceId); } catch { throw e; }
+        crankListError = e;
+        console.log(`[sync] crank list failed (${(e as Error)?.message ?? e}) - syncing the rest without it`);
+      }
       const nCranks = await DB.insertCranks(
         activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
+      // Only once the listed cranks are STORED is the table complete again.
+      if (!crankListError) await markCrankListComplete(activeDeviceId, listAskedS);
 
       // If this battery has no baseline yet and it was commissioned as new,
       // adopt the earliest measured resistance as the anchor for all future SoH.
@@ -1175,6 +1273,12 @@ export const useApp = create<AppState>((set, get) => ({
       // "3 we could not fetch" must stop looking identical.
       let nWaves = 0;
       let waveformsMissed = 0;
+      // ⚠️ RUNS EVEN WHEN THE CRANK LIST FAILED (C1 review). Retrying a missed
+      // trace for a crank the phone ALREADY holds needs nothing from this pass's
+      // list (recentCrankSeqs and getCrank read the phone), and it is the one
+      // artefact that cannot be re-derived: the board's 12-slot ring overwrites
+      // it while a multi-day stall goes on. With `cranks` empty no new crank's
+      // trace is asked for; the next pass whose list lands collects those.
       try {
         const haveTraces = await DB.waveformSeqs(activeDeviceId);
         let refused = refusedWaveforms.get(activeDeviceId);
@@ -1425,7 +1529,11 @@ export const useApp = create<AppState>((set, get) => ({
       // The count's own seed reading, whatever the legacy pick was (review round 3).
       await recheckCountSeed(activeDeviceId, get, set);
       // And the connect count, on the log of the gap it rests on (C5).
-      await recheckCountGap(activeDeviceId, get, set);
+      // ⚠️ NOT WHEN THE CRANK LIST FAILED (C1 review): the gap's cranks are
+      // part of the evidence and have not landed. The in-memory entry and the
+      // persisted gap-unverified mark stay armed, so the count stays withheld
+      // and the first pass whose list lands does the check with them present.
+      if (!crankListError) await recheckCountGap(activeDeviceId, get, set);
       // The gate has now judged a log that reaches the present: frames may correct again.
       if (gateUnjudged.get(activeDeviceId) === transport) gateUnjudged.delete(activeDeviceId);
       // ⚠️ ONLY NOW is the reboot handled: its refetch has landed. A throw
@@ -1446,7 +1554,7 @@ export const useApp = create<AppState>((set, get) => ({
       // forward only, so a value too LOW is harmless and one too high would
       // stick - hence after a counter restart, only what this pass listed.
       // Best-effort: never fails a sync whose data is already safe.
-      if (waveformsMissed === 0) {
+      if (waveformsMissed === 0 && !crankListError) {
         const acked = rebooted
           ? cranks.reduce((m, c) => Math.max(m, c.seq), 0)
           : await DB.maxCrankSeq(activeDeviceId);
@@ -1461,7 +1569,10 @@ export const useApp = create<AppState>((set, get) => ({
       await DB.upsertDevice({ device_id: activeDeviceId, transport: transport.kind, last_seen_at: Math.floor(Date.now() / 1000) });
       // The crank list and the history both landed: the data is as fresh as
       // the board's (syncHealth.ts). A missed trace is reported separately.
-      await DB.setSyncWatermark(SYNC_OK_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000)).catch(() => {});
+      // A failed crank list is not fresh: the catch below stamps SYNC_FAILED.
+      if (!crankListError) {
+        await DB.setSyncWatermark(SYNC_OK_SCOPE, activeDeviceId, Math.floor(Date.now() / 1000)).catch(() => {});
+      }
       // ⚠️ BOTH refreshFleet CALLS ARE LOAD-BEARING. runAlertPass iterates
       // state.fleet, so the first refresh is what hands it this sync's cranks,
       // SoC and device row; the second repaints whatever alerts it raised or
@@ -1482,6 +1593,12 @@ export const useApp = create<AppState>((set, get) => ({
           message: `${waveformsMissed} crank trace(s) could not be downloaded from the board; the app will retry`,
         });
       }
+      if (crankListError) {
+        // What did land goes to the cloud now: syncIfNeeded pushes only after
+        // a pass that returns, and this one is about to throw.
+        void get().pushToCloud();
+        throw new CrankListFailedError(crankListError);
+      }
       return { cranks: nCranks, samples: nSamples, waveforms: nWaves, waveformsMissed };
     } catch (e: any) {
       // ⚠️ LOGGED HERE, NOT IN THE CALLERS, so a manual "Sync now" and the
@@ -1489,10 +1606,16 @@ export const useApp = create<AppState>((set, get) => ({
       // transfer is expected in a car and is a warning; anything else is an
       // error worth reading.
       const msg = e?.message ?? String(e);
+      // A later step failed after the crank list had already failed (C1): the
+      // one sync.failed row names both, or the crank failure would appear
+      // nowhere for this pass.
+      const alsoCrank = crankListError != null && !(e instanceof CrankListFailedError)
+        ? `The crank list had also failed: ${describeError(crankListError).message}` : null;
       logError(e, {
         category: 'sync', code: 'sync.failed', deviceId: activeDeviceId,
         severity: /not connected|disconnect|cancel|timed out|another transfer/i.test(msg) ? 'warning' : 'error',
         message: `Downloading from the board failed: ${msg}`,
+        ...(alsoCrank ? { detail: alsoCrank } : {}),
       });
       // ⚠️ AND REMEMBERED, so the home card and the vehicle screen stop
       // presenting the last good sync's data as fresh (syncHealth.ts). The
@@ -1537,7 +1660,9 @@ export const useApp = create<AppState>((set, get) => ({
       // and still saw an empty fleet, which is indistinguishable from their
       // data being gone. Only when something actually arrived, so an ordinary
       // push does not churn every screen.
-      if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv) {
+      // S1: and when it brought the other phone's readings (samples, estimator rows), so its new data shows
+      // up here while the app is open, not at the next tab change.
+      if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv || r.pulled.readings) {
         await get().refreshFleet();
       }
       // ⚠️ B5.4 (D12): the deliberate skip (no cloud in this build) is not a refusal and logs nothing. A lost
@@ -1549,6 +1674,10 @@ export const useApp = create<AppState>((set, get) => ({
       } else if (r.skipped && !isDeliberateSkip(r.skipped)) {
         logEvent({ category: 'cloud', severity: 'error', code: 'cloud.push_partial', windowMs: CLOUD_LOG_WINDOW_MS,
           message: 'Part of the cloud sync was refused', detail: r.skipped });
+      }
+      // S1: tell the other phone there is something to pull - only when this sync uploaded rows.
+      if (syncedChannel && Object.values(r.pushed).some((n) => typeof n === 'number' && n > 0)) {
+        void syncedChannel.send({ type: 'broadcast', event: 'synced', payload: { install: INSTALL_ID } }).catch(() => {});
       }
       set({
         lastPush: r,
@@ -1579,7 +1708,12 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } finally {
       cloudPushInFlight = false;
+      lastOwnPushEndedAt = Date.now();
       set({ cloudPushing: false });
+      if (pullAfterPush) {
+        pullAfterPush = false;
+        setTimeout(() => { void get().pushToCloud(); }, 1000);
+      }
     }
   },
 
@@ -1809,6 +1943,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     const picked = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
     // The count rides with the freshest anchored count among the candidates (B3.2).
     let count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
+    // ⚠️ B5.5 (review round 6): A COUNT SEEDED FROM A REST A DATA-QUALITY WINDOW EXCLUDES ANCHORS NOTHING
+    // (countSeedExclusion, fleetCharge's rule), whichever candidate it came from; recheckCountSeed judges it again
+    // after the first sync. Unreadable annotations here: none (as fleetCharge reads them); the recheck fails closed.
+    if (count.anchored) {
+      let seedAnns: Awaited<ReturnType<typeof DB.listAnnotations>> = [];
+      try { seedAnns = await DB.listAnnotations(info.deviceId); } catch { seedAnns = []; }
+      if (countSeedExclusion(seedAnns, info.deviceId, count)) count = { ...count, anchored: false, soc: 0, gapUnverifiedFromS: null };
+    }
     tempInvalidWritten.delete(info.deviceId);
     seedRecheck.delete(info.deviceId);
     countSeedRecheck.delete(info.deviceId);
@@ -2251,6 +2393,88 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
   void get().syncIfNeeded();
 }
 
+/**
+ * One fleet refresh (the store's refreshFleet serialises these): every active vehicle's health, charge,
+ * anchors and inputs, recomputed from SQLite, then kept in fleet_cache (F1) with the time its reads began,
+ * so the next launch can show it at once. A failure while a cached fleet is on screen is recorded beside
+ * it (fleetRefreshError), so the old figures never look current, and is rethrown as before.
+ */
+async function refreshFleetOnce(): Promise<void> {
+  const get = useApp.getState;
+  // The figures are as of the moment their reads began, not when the last one finished.
+  const startedMs = Date.now();
+  const summaries: VehicleSummary[] = [];
+  try {
+    const vehicles = await DB.listVehicles();
+    const alerts = await DB.listAlerts(false);
+
+    for (const vehicle of vehicles) {
+      const battery = await DB.currentBattery(vehicle.id);
+      const device = await DB.getDeviceForVehicle(vehicle.id);
+      let soh: SohResult | null = null;
+      let sohProvisional: ProvisionalSoh | null = null;
+      let socState: SocState | null = null;
+      let lastSample: DB.SampleRow | null = null;
+      let lastRest: VehicleSummary['lastRest'] = null;
+      let crankAnchors: RestedAnchor[] = [];
+      let tempValid: boolean | undefined;
+      let chargeInputs: ChargeInputs | null = null;
+      let wear: WearTrend | null = null;
+      let changeSinceStart: ChangeSinceStart | null = null;
+      let legacySeed: SocState | null = null;
+
+      if (device) {
+        // The health block, then the charge-and-seed block, in the order they
+        // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
+        const health = await vehicleHealth({ vehicle, battery, device });
+        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = health);
+        let seed: SocState | null | undefined;
+        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        legacySeed = seed ?? null;
+        let gate: { valid: boolean; sinceS: number | null } | undefined;
+        try {
+          gate = await liveTempGate(device.device_id, { tempStuck: boardTempStuck.get(device.device_id) === true });
+          tempValid = gate.valid;
+        } catch { tempValid = undefined; }
+        // ⚠️ THE CAP TRAVELS WITH THE PERSISTED STATE (B1.6 review). The home
+        // card, the vehicle screen when not live and the alert context read
+        // this socState, and soc_state cannot carry tempValid: without this the
+        // card said "80 %, Confirmed - Measured at rest" while the live label
+        // said "Rough - temperature unavailable". Laid over from the live gate,
+        // the persisted SOC_TEMP_INVALID_SCOPE, and this device's live state.
+        const liveNow = get().activeDeviceId === device.device_id ? get().liveSoc : null;
+        const liveInvalid = liveNow?.tempValid === false;
+        const gateForCap = liveInvalid
+          ? { valid: false, sinceS: earliest(liveNow!.tempInvalidSinceS, gate && !gate.valid ? gate.sinceS : null) }
+          : gate;
+        socState = await withTempValidity(device.device_id, socState, gateForCap);
+      }
+
+      let syncHealth: SyncHealth | null = null;
+      if (device) {
+        try {
+          const okAt = await DB.syncWatermark(SYNC_OK_SCOPE, device.device_id);
+          const failedAt = await DB.syncWatermark(SYNC_FAILED_SCOPE, device.device_id);
+          syncHealth = { okAt: okAt || null, failedAt: failedAt || null };
+        } catch { /* a caption, never worth failing the fleet over */ }
+      }
+
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+    }
+
+    sortFleet(summaries);
+    refreshesCompleted++;
+    useApp.setState({ fleet: summaries, alerts, fleetCachedAt: null, fleetRefreshError: null });
+  } catch (e: any) {
+    // Not while another refresh is queued behind this one: an update is in fact under way, and that refresh
+    // records its own failure if it fails too (the line would otherwise say "Could not update" meanwhile).
+    if (useApp.getState().fleetCachedAt != null && refreshQueued == null) useApp.setState({ fleetRefreshError: e?.message ?? String(e) });
+    throw e;
+  }
+  // Never fails the refresh: a cache that could not be written is simply absent next launch.
+  await saveFleetCache(summaries, startedMs);
+}
+
 /* ---------------------------------------------------------------- */
 
 function u32(v: number): Uint8Array {
@@ -2288,6 +2512,12 @@ const alertAltLowAmps = new Map<string, AmpsTracker>();
  * at all (never on an unzeroed board, which today is every board).
  */
 export async function runAlertPass(): Promise<number> {
+  // ⚠️ NEVER ON THE CACHED FLEET (F1). A fleet kept from an earlier launch is shown with its age; an alert
+  // judged on it would be a stale verdict stated as a fresh one. Refresh first; if that fails, judge nothing.
+  if (useApp.getState().fleetCachedAt != null) {
+    try { await useApp.getState().refreshFleet(); } catch { return 0; }
+    if (useApp.getState().fleetCachedAt != null) return 0;
+  }
   const state = useApp.getState();
   const now = Math.floor(Date.now() / 1000);
   let raised = 0;
@@ -2408,7 +2638,8 @@ const parkRowCache = new Map<string, ParkRowCache>();
  *    park.fromS - FROZEN_LOOK_S carrying volts (frozenRuns' engine rule), the annotations and
  *    Config.calibratedAt;
  *  - tempSensorFault / hardware: the open temperature-sensor annotation (TEM-2);
- *  - postCrankRows: the log from the newest crank to NO_START_ENGINE_LOOK_S after it (D19);
+ *  - postCrankRows: the log from the newest crank to NO_START_ENGINE_LOOK_S after it (D19), left out while
+ *    the crank table is incomplete over that window (C1, crankListMark.ts);
  *  - offsetCal / tempValid: the alternator_low current band.
  * Every read fails closed to an absent input.
  */
@@ -2452,7 +2683,13 @@ async function alertQualifiedInputs(
       });
     }
   } catch { out.parked = null; }
-  if (newest && newest.epochS != null && (newest.flags & CFlag.NO_START) !== 0) {
+  // ⚠️ NOT WHILE THE CRANK TABLE IS INCOMPLETE OVER THE WINDOW (C1 review round 3, note). A second start
+  // inside it that only the board holds would put its run in this crank's rows, and the D19 sentence would
+  // call it a delayed charge. Leaving the rows out drops only that sentence; no_start stays critical.
+  let cranksCompleteTo: number | null = 1;
+  try { cranksCompleteTo = await crankTableCompleteTo(id); } catch { cranksCompleteTo = 1; }
+  if (newest && newest.epochS != null && (newest.flags & CFlag.NO_START) !== 0
+    && (cranksCompleteTo == null || newest.epochS + NO_START_ENGINE_LOOK_S <= cranksCompleteTo)) {
     try {
       out.postCrankRows = (await DB.listSamples(id, newest.epochS, newest.epochS + NO_START_ENGINE_LOOK_S))
         .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts }));

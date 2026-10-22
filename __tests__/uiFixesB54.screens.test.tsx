@@ -260,7 +260,9 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     fixtureStore.setState({ transport: null });
     const Cs = C();
     const detail = await render(<Cs />);
-    expect(detail).toMatch(/R = ΔV \/ ΔI = 4\.200 V ÷ 800 A = —/);
+    // RE-PINNED by B5.5 (m2, the Simulator check attempt 3; withheld direction): the formula printed this start's
+    // "800 A" while the stats beside it call that current "not a measurement"; the excluded current is now "—".
+    expect(detail).toMatch(/R = ΔV \/ ΔI = 4\.200 V ÷ — = —/);
     expect(detail).toContain('No resistance from this start: R divides by the current, and its current is not a measurement inside the interleaved log streams window.');
     expect(detail).toContain('not from a start whose current is not a measurement');
     setParams({ id: vid });
@@ -313,7 +315,9 @@ describe('D6: the vehicle crank card follows the crank screen\'s rules; D10: no 
     setParams({ id: FIX.vehicleId });
     const Hs = require('../src/app/history/[id]').default;
     const list = await render(<Hs />);
-    expect(list).toMatch(/dipped to 9\.90 V · 560 A 5\.0 mΩ Estimated: the shunt value has not been checked against a reference/);
+    // Chris, 2026-10-22: the crank screens take the shunt at face value - the caveat is hidden (crankShown.SHOW_SHUNT_CAVEAT); the tier itself is unchanged.
+    expect(list).toMatch(/dipped to 9\.90 V · 560 A 5\.0 mΩ/);
+    expect(list).not.toContain('shunt value has not been checked');
   });
 
   it('D10: a "Not a start" fault with NO_START set: no "the starter turned but the engine did not catch"', async () => {
@@ -407,7 +411,8 @@ describe('D5 / D2 / D1-D3 on the vehicle screen', () => {
     expect(text).toMatch(/Board’s dV\/dI \(subtracts the pre-crank current\) · Estimated 4\.90 mΩ/);
     // D6: the card's R and peak current with their tiers on an ordinary start (the fixture's newest, #3).
     // Review round 1: R's hint gives its reason as well as its tier, as the peak current's does.
-    expect(text).toMatch(/Peak draw 560 A Estimated: the shunt value has not been checked against a reference Resistance 5\.0 mΩ Estimated: the shunt value has not been checked against a reference/);
+    // Chris, 2026-10-22: the crank screens take the shunt at face value - the caveat is hidden (crankShown.SHOW_SHUNT_CAVEAT); the tier itself is unchanged.
+    expect(text).toMatch(/Peak draw 560 A Resistance 5\.0 mΩ/);
   });
 
   it('D1/D3: the board logged a count and nothing is live - each count\'s true reason, never "has not rested long enough"', async () => {

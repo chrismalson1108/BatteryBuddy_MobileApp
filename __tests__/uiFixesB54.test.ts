@@ -13,7 +13,7 @@ import { loadFixture } from '../test-support/backtest/load';
 import { headlineEntries, replaySohAtEachCrank } from '../test-support/backtest/replay';
 import { CFlag, CHARGING_VOLTS, Chemistry } from '../src/device/contract';
 import { currentMeasuredTempC, measuredTempText, TEMP_NOT_MEASURED_TEXT } from '../src/domain/measuredTemp';
-import { crankShown } from '../src/domain/crankShown';
+import { crankShown, crankTierHint } from '../src/domain/crankShown';
 import { crankRRefusal } from '../src/domain/crankRRefusal';
 import { meanValidChargingTempC } from '../src/domain/trips';
 import { tripAlternatorLow, tripAlternatorWatchV } from '../src/domain/alerts';
@@ -93,7 +93,9 @@ describe('D6: what a crank summary may show (crankShown, the crank screen\'s rul
     expect(s.tempText).toBe('39 °C');
     expect(s.rOhm).toBeCloseTo(4.2 / 800, 9);
     expect(s.rQ!.tier).toBe('estimated');
-    expect(s.currentNote).toBe('Estimated: the shunt value has not been checked against a reference');
+    // Chris, 2026-10-22: the crank screens take the shunt at face value - the caveat is hidden (crankShown.SHOW_SHUNT_CAVEAT); the tier itself is unchanged.
+    expect(s.currentNote).toBe('');
+    expect(crankTierHint(s.rQ)).toBeNull();
     expect(s.currentExcluded).toBe(false);
   });
   it('inside an interleaved window: no temperature (the card printed "39 °C" on the Falcon)', () => {
@@ -732,5 +734,22 @@ describe('D12: a deliberate cloud skip logs nothing; a real refusal is still an 
       const rows = (await h.DB.listAppEvents()).filter((e) => e.code === 'cloud.push_partial');
       expect(rows.map((r) => r.severity)).toEqual(['error']);
     } finally { await h.dispose(); }
+  });
+});
+
+describe('Chris, 2026-10-22: tap guard and shunt caveat', () => {
+  it('a queued second push of the same screen is dropped; another screen, or the same one later, goes ahead', () => {
+    const { pushAllowed, resetPushGuard, PUSH_GUARD_MS } = require('../src/ui/nav') as typeof import('../src/ui/nav');
+    resetPushGuard();
+    expect(pushAllowed('"/crank/a:1"', 1000)).toBe(true);
+    expect(pushAllowed('"/crank/a:1"', 1003)).toBe(false);
+    expect(pushAllowed('"/crank/a:1"', 1005)).toBe(false);
+    expect(pushAllowed('"/crank/a:2"', 1006)).toBe(true);
+    expect(pushAllowed('"/crank/a:2"', 1006 + PUSH_GUARD_MS)).toBe(true);
+  });
+  it('the shunt caveat is hidden, a different reason still shows', () => {
+    const { qualify } = require('../src/domain/qualifier') as typeof import('../src/domain/qualifier');
+    expect(crankTierHint(qualify('r_mohm', 5, [], ['unverified-shunt']))).toBeNull();
+    expect(crankTierHint(qualify('r_mohm', 5, [], ['outside-validated-domain']))).toMatch(/outside the range this method was checked on/);
   });
 });

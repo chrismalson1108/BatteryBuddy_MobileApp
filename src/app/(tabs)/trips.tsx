@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ScrollView, View, Pressable, RefreshControl } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -13,6 +14,7 @@ import { offsetCalFrom } from '../../lib/tripParkData';
 import type { TripCal } from '../../domain/tripBands';
 import type { DqAnnotation } from '../../domain/dataQuality';
 import { tempInvalidAtFor } from '../../lib/tempHealth';
+import { looseCrankVerdict, looseStartsCaption, NOT_STARTS_CAPTION, type LooseVerdict } from '../../domain/looseStarts';
 import { Body, Caption, Card, Divider, Heading, Row, Screen, SectionHeader } from '../../ui/components';
 import { space, useTheme } from '../../ui/theme';
 
@@ -74,7 +76,7 @@ export default function TripsScreen() {
   // ⚠️ THE DEVICE TRAVELS WITH THE CRANK. `seq` is only unique within one
   // monitor, and the crank screen is addressed as deviceId:seq - passing the
   // bare seq navigated to a screen that said "Crank event not found".
-  const [loose, setLoose] = useState<{ crank: CrankEvent; deviceId: string }[]>([]);
+  const [loose, setLoose] = useState<{ crank: CrankEvent; deviceId: string; verdict: LooseVerdict }[]>([]);
   // ⚠️ THE SPINNER IS FOR A PULL, NOT FOR EVERY LOAD. A focus or fleet reload
   // showing it looked like the tab refreshing itself for no reason.
   const [pulling, setPulling] = useState(false);
@@ -90,7 +92,7 @@ export default function TripsScreen() {
     if (byUser) setPulling(true);
     try {
       const all: Trip[] = [];
-      const orphans: { crank: CrankEvent; deviceId: string }[] = [];
+      const orphans: { crank: CrankEvent; deviceId: string; verdict: LooseVerdict }[] = [];
       const nameBy: Record<string, string> = {};
       const bandBy: Record<string, TripBands> = {};
       const cavBy: Record<string, string[]> = {};
@@ -109,7 +111,8 @@ export default function TripsScreen() {
         const tempValidAt = (e: number, t: number | null) => t != null && Number.isFinite(t) && invalid != null && !invalid(e, t);
         const ts = deriveTrips(dev, log, cranks, { shuntMicroOhm: cal.shuntMicroOhm ?? null });
         let anns: DqAnnotation[] = [];
-        try { anns = await DB.listAnnotations(dev); } catch { anns = []; }
+        let annsFailed = false;
+        try { anns = await DB.listAnnotations(dev); } catch { anns = []; annsFailed = true; }
         const zeroed = f.device.zeroed ?? null;
         // ⚠️ EACH DRIVE UNDER THE CALIBRATION IT WAS MEASURED UNDER (tripBands.tripCalAt, B4.2 review): a zero made
         // after a drive does not narrow its band. Each drive gets its own slice of the log (sorted by epoch_s),
@@ -140,8 +143,10 @@ export default function TripsScreen() {
           ? `Drives ${g.from === g.to ? `on ${whenLabel(g.from)}` : `from ${whenLabel(g.from)} to ${whenLabel(g.to)}`}: ${text}`
           : text));
         all.push(...ts);
+        // B5.5 (NEW-2): each judged by the crank screen's rule (looseStarts): a "Not a start" fault or a capture with
+        // no battery behind it is listed apart, and a start that is not a full measurement says why.
         orphans.push(...cranksWithoutTrip(cranks, ts)
-          .map((c) => ({ crank: c, deviceId: f.device!.device_id })));
+          .map((c) => ({ crank: c, deviceId: dev, verdict: looseCrankVerdict(c, anns, dev, annsFailed) })));
       }
       if (mine !== generation.current) return;
       setTrips(all.sort((a, b) => b.startedAt - a.startedAt));
@@ -158,6 +163,23 @@ export default function TripsScreen() {
   }, [fleetKey]);
 
   useFocusEffect(useCallback(() => { void load(false); }, [load]));
+  const looseStarts = loose.filter((l) => l.verdict.start);
+  const looseNot = loose.filter((l) => !l.verdict.start);
+  const looseRow = ({ crank: c, deviceId, verdict }: { crank: CrankEvent; deviceId: string; verdict: LooseVerdict }) => (
+    <Pressable
+      key={`${deviceId}:${c.seq}`}
+      onPress={() => router.push(`/crank/${deviceId}:${c.seq}`)}
+      accessibilityRole="button"
+      accessibilityLabel={`Crank ${c.seq}, ${verdict.start ? 'dipped to' : 'lowest'} ${c.vMin.toFixed(2)} volts`}>
+      <Card>
+        <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
+          <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${c.seq}`}</Body>
+          <Caption>{`${c.vMin.toFixed(2)} V ${verdict.start ? 'dip' : 'lowest'}  ›`}</Caption>
+        </Row>
+        {verdict.why ? <Caption style={{ marginTop: 4, color: t.watch }}>{verdict.why}</Caption> : null}
+      </Card>
+    </Pressable>
+  );
 
   return (
     <Screen>
@@ -232,29 +254,25 @@ export default function TripsScreen() {
           </Pressable>
         ))}
 
-        {loose.length ? (
+        {/* ⚠️ B5.5 (NEW-2): A FAULT IS NOT A START, AND THE CAPTION CLAIMS ONLY WHAT EVERY ROW BACKS. This list said
+            "They are full crank measurements either way" over 733a's six "Not a start" faults and three 0.00 V bench
+            captures. The crank screen's rule now sorts them (domain/looseStarts.ts). */}
+        {looseStarts.length ? (
           <>
-            <SectionHeader title={`${loose.length} start${loose.length === 1 ? '' : 's'} with no drive`} />
+            <SectionHeader title={`${looseStarts.length} start${looseStarts.length === 1 ? '' : 's'} with no drive`} />
             <Card>
-              <Caption>
-                The engine turned over but the alternator did not run for long enough to count as a
-                journey — a bench test, or an engine that did not catch. They are full crank
-                measurements either way.
-              </Caption>
+              <Caption>{looseStartsCaption(looseStarts.map((l) => l.verdict))}</Caption>
             </Card>
-            {loose.map(({ crank: c, deviceId }) => (
-              <Pressable key={`${deviceId}:${c.seq}`}
-                onPress={() => router.push(`/crank/${deviceId}:${c.seq}`)}
-                accessibilityRole="button"
-                accessibilityLabel={`Crank ${c.seq}, dipped to ${c.vMin.toFixed(2)} volts`}>
-                <Card>
-                  <Row style={{ justifyContent: 'space-between', alignItems: 'baseline' }}>
-                    <Body>{c.epochS ? whenLabel(c.epochS) : `Crank ${c.seq}`}</Body>
-                    <Caption>{c.vMin.toFixed(2)} V dip  ›</Caption>
-                  </Row>
-                </Card>
-              </Pressable>
-            ))}
+            {looseStarts.map(looseRow)}
+          </>
+        ) : null}
+        {looseNot.length ? (
+          <>
+            <SectionHeader title={`${looseNot.length} event${looseNot.length === 1 ? '' : 's'} that ${looseNot.length === 1 ? 'was' : 'were'} not a start`} />
+            <Card>
+              <Caption>{NOT_STARTS_CAPTION}</Caption>
+            </Card>
+            {looseNot.map(looseRow)}
           </>
         ) : null}
       </ScrollView>

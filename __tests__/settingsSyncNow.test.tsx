@@ -47,7 +47,7 @@ import { fixtureStore, resetFixture } from '../test-utils/storeFixture';
 const PUSHED_NONE: SyncResult['pushed'] = {
   vehicles: 0, batteries: 0, cranks: 0, rollups: 0, alerts: 0, waveforms: 0, samples: 0, ocv: 0,
 };
-const PULLED_NONE: SyncResult['pulled'] = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
+const PULLED_NONE: SyncResult['pulled'] = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0 };
 
 function result(pushed: Partial<SyncResult['pushed']>, skipped?: string): SyncResult {
   return { pushed: { ...PUSHED_NONE, ...pushed }, pulled: PULLED_NONE, ...(skipped ? { skipped } : {}) };

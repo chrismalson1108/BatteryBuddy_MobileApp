@@ -30,8 +30,10 @@ const T = 1_792_300_000;
 const V22 = 21;   // index of the v22 entry
 
 describe('local v22 over a v21 database', () => {
-  test('v22 is the last entry, and the list only grew', () => {
-    expect(MIGRATIONS).toHaveLength(V22 + 1);
+  // RE-PINNED by F1 (v23 fleet_cache): pinned to v22's INDEX rather than to "the last entry", as dbShim's v21
+  // test is, so every later migration also runs over the rows below and must keep them unchanged.
+  test('v22 is entry 21, and the list only grew', () => {
+    expect(MIGRATIONS.length).toBeGreaterThanOrEqual(V22 + 1);
     expect(MIGRATIONS[V22]).toMatch(/CREATE TABLE IF NOT EXISTS data_annotations/);
   });
 
@@ -55,7 +57,7 @@ describe('local v22 over a v21 database', () => {
     for (const t of tables) before[t] = await d.getAllAsync(`SELECT * FROM ${t}`);
 
     await runMigrations(d);
-    expect((await d.getFirstAsync('PRAGMA user_version') as { user_version: number }).user_version).toBe(V22 + 1);
+    expect((await d.getFirstAsync('PRAGMA user_version') as { user_version: number }).user_version).toBe(MIGRATIONS.length);
 
     const cols = async (t: string) => (await d.getAllAsync(`PRAGMA table_info(${t})`)).map((c: any) => c.name);
     expect(await cols('data_annotations')).toEqual(['id', 'device_id', 'kind', 'from_s', 'to_s', 'source', 'detector',
@@ -234,10 +236,13 @@ describe(`cloud: ${FILE}`, () => {
     // Same source only; last write wins on updated_at, except that an analysis
     // row's seed version decides first, so an older app's seed never rolls a
     // correction back (review note, 2026-10-20).
-    expect(fn![1]).toContain('if new.source is distinct from old.source or case when old.source = \'analysis\''
+    // The CASE must be parenthesised: PL/pgSQL ends an IF condition at the
+    // first THEN, so the unparenthesised form failed in Postgres with "syntax
+    // error at end of input" (production carries the parenthesised version).
+    expect(fn![1]).toContain('if new.source is distinct from old.source or (case when old.source = \'analysis\''
       + ' and coalesce(new.detector_version, 0) <> coalesce(old.detector_version, 0)'
       + ' then coalesce(new.detector_version, 0) < coalesce(old.detector_version, 0)'
-      + ' else new.updated_at < old.updated_at end then');
+      + ' else new.updated_at < old.updated_at end) then');
     expect(fn![1]).toContain('new.changed_at := now();');
     expect(s).toContain('create trigger trg_guard_annotation before update on public.data_annotations for each row execute function public.guard_annotation_update();');
   });

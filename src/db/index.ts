@@ -216,6 +216,16 @@ export async function vehicleDeletionImpact(
  * left exactly where it is, so the history outlives the vehicle, the battery
  * and the pairing: re-pair the same monitor later and its record is intact.
  */
+/**
+ * Set a row's updated_at to the time it was edited on the phone that made the edit (the pulled row's own
+ * stamp). ⚠️ A PULL MUST NOT RE-STAMP (Chris, 2026-10-22): updateVehicle / updateBattery / archive stamp
+ * NOW, so a pulled edit came out newer here than in the cloud, was pushed back, and the other phone then
+ * did the same - one hop per sync for ever, and every hop repainted the fleet on both phones.
+ */
+export async function stampUpdatedAt(table: 'vehicles' | 'batteries', id: Id, updatedAt: number): Promise<void> {
+  await (await db()).runAsync(`UPDATE ${table} SET updated_at = ? WHERE id = ?`, [updatedAt, id]);
+}
+
 export async function archiveVehicle(id: Id): Promise<void> {
   await (await db()).runAsync(
     'UPDATE vehicles SET archived_at = ?, updated_at = ? WHERE id = ?',
@@ -1108,6 +1118,20 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
 }
 
 /**
+ * A fingerprint of the samples in [sinceEpoch, untilEpoch], both inclusive, computed in SQLite with no rows
+ * materialised: count, sum, min and max of epoch_s. Samples are INSERT OR IGNORE on (device_id, epoch_s), so
+ * a stored row never changes; any insert or prune inside the span changes the count or the sum. The marking
+ * passes (lib/tempHealth.ts) use it to reuse their last result instead of re-reading tens of thousands of
+ * rows on every refresh (Chris, 2026-10-22).
+ */
+export async function sampleSpanFingerprint(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<string> {
+  const r = await (await db()).getFirstAsync<{ n: number; s: number | null; a: number | null; b: number | null }>(
+    'SELECT COUNT(*) n, SUM(epoch_s) s, MIN(epoch_s) a, MAX(epoch_s) b FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ?',
+    [deviceId, sinceEpoch, untilEpoch]);
+  return `${r?.n ?? 0}:${r?.s ?? 0}:${r?.a ?? ''}:${r?.b ?? ''}`;
+}
+
+/**
  * How many samples lie in [sinceEpoch, untilEpoch], both inclusive: a primary-key range count, no rows
  * materialised. The alert pass's park-row cache (alertInputs.parkRowsIncremental) uses it to notice a
  * backfilled row before reusing what it already read.
@@ -1551,8 +1575,26 @@ export async function resetAll(): Promise<void> {
     DELETE FROM ocv_readings; DELETE FROM sync_state;
     DELETE FROM estimator_state; DELETE FROM location_points; DELETE FROM link_events;
     DELETE FROM device_calibration; DELETE FROM app_events;
-    DELETE FROM data_annotations; DELETE FROM temp_references;
+    DELETE FROM data_annotations; DELETE FROM temp_references; DELETE FROM fleet_cache;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
+}
+
+/* ------------------------------ fleet cache ----------------------------- */
+
+/** The one fleet_cache row (v23): the last computed fleet, encoded by src/state/fleetCache.ts. */
+export interface FleetCacheRow { format: number; js_build: number; computed_at_ms: number; body: string }
+
+/** Replace the cached fleet. Derived and local only: never synced. */
+export async function saveFleetCache(r: FleetCacheRow): Promise<void> {
+  await (await db()).runAsync(
+    'INSERT OR REPLACE INTO fleet_cache (id,format,js_build,computed_at_ms,body) VALUES (1,?,?,?,?)',
+    [r.format, r.js_build, r.computed_at_ms, r.body]);
+}
+
+/** The cached fleet row, or null when there is none. */
+export async function loadFleetCache(): Promise<FleetCacheRow | null> {
+  return (await db()).getFirstAsync<FleetCacheRow>(
+    'SELECT format, js_build, computed_at_ms, body FROM fleet_cache WHERE id = 1');
 }
 
 /* ----------------------------- OCV readings ----------------------------- */
@@ -1657,9 +1699,17 @@ export async function syncWatermark(scope: string, deviceId = ''): Promise<numbe
  * receives only rows recorded from that moment on, and the phone reports a
  * successful sync the whole time. Resetting costs one full re-upload, which an
  * upsert makes harmless.
+ *
+ * ⚠️ EXCEPT THE CRANK-LIST MARK (C1 review round 3, note; state/crankListMark.ts). Those two scopes are not
+ * about the cloud: they say whether THIS phone's crank table is known to be missing cranks the board holds.
+ * Deleted here, the fleet path judged a quiet log against an incomplete crank table until the next failed
+ * pass set the mark again. Kept, an owner change cannot clear it; a pass whose list lands still does.
  */
+export const LOCAL_SYNC_STATE_SCOPES = ['device:crank_list_incomplete', 'device:cranks_listed_at'] as const;
 export async function resetSyncWatermarks(): Promise<void> {
-  await (await db()).runAsync('DELETE FROM sync_state');
+  await (await db()).runAsync(
+    `DELETE FROM sync_state WHERE scope NOT IN (${LOCAL_SYNC_STATE_SCOPES.map(() => '?').join(',')})`,
+    [...LOCAL_SYNC_STATE_SCOPES]);
 }
 
 /** The owner id the watermarks belong to, or null if never recorded. */
@@ -2331,6 +2381,17 @@ export function insertAppEventSync(e: AppEventRow): boolean {
 export async function listAppEvents(limit = 1000): Promise<AppEventRow[]> {
   return (await db()).getAllAsync<AppEventRow>(
     `SELECT ${APP_EVENT_COLS} FROM app_events ORDER BY epoch_ms DESC LIMIT ?`, [limit]);
+}
+
+/**
+ * listAppEvents(limit) filtered to one device, in SQLite: the same rows as
+ * `(await listAppEvents(limit)).filter((e) => e.device_id === deviceId)`, without carrying every other
+ * row over the bridge (state/fleetHealth.ts deviceTimeline, which every refresh and crank screen runs).
+ */
+export async function listAppEventsOfDevice(deviceId: string, limit = 1000): Promise<AppEventRow[]> {
+  return (await db()).getAllAsync<AppEventRow>(
+    `SELECT * FROM (SELECT ${APP_EVENT_COLS} FROM app_events ORDER BY epoch_ms DESC LIMIT ?) WHERE device_id = ? ORDER BY epoch_ms DESC`,
+    [limit, deviceId]);
 }
 
 /** Oldest first past a watermark, for the cloud push (sync.ts pushAppEvents). */

@@ -943,6 +943,45 @@ export function restOcvExclusion(
   return `inside a data-quality window that excludes resting voltage (${kinds.length ? dqWindowWords(kinds) : 'an unrecognised window'})`;
 }
 
+/**
+ * ⚠️ B5.5 (NEW-1, the Simulator check, attempt 3): ONE EXCLUSION RULE FOR EVERY CONSUMER OF A REST'S CHARGE. The
+ * Falcon's vehicle screen withheld its 23-day-old rest on the resting card ("inside a data-quality window that
+ * excludes resting voltage (clock unreliable, ...)") while the charge gauge and the SoC methods panel printed
+ * "≈35 % Rough" from that same reading: only the card applied restOcvExclusion. This is the card's rule (the
+ * 'ocv' purpose over the rest behind the reading) plus the 'charge' purpose over the same span, for any figure
+ * that turns the rest into a state of charge (chargeFigure's last-rest tier, the SoC panel's rested row, the home
+ * card, the rest screens). A window excluding 'ocv' is named first, in the card's own words, so the surfaces say
+ * the same thing. Only ever withholds; an unknown device or no annotations withhold nothing here.
+ */
+export function restChargeExclusion(
+  anns: readonly DqAnnotation[], deviceId: string | null | undefined, atS: number,
+  restedS: number | null | undefined, clockS: number | null | undefined,
+): string | null {
+  const ocv = restOcvExclusion(anns, deviceId, atS, restedS, clockS);
+  if (ocv) return ocv;
+  if (!deviceId || !finite(atS)) return null;
+  const back = Math.max(finite(restedS) ? restedS : 0, finite(clockS) ? clockS : 0);
+  const hits = coveringAnnotations(anns, deviceId, atS - back, atS, 'charge');
+  if (!hits.length) return null;
+  const kinds = [...new Set(hits.map((h) => h.kind))].filter(isDqKind);
+  return `inside a data-quality window that excludes state of charge (${kinds.length ? dqWindowWords(kinds) : 'an unrecognised window'})`;
+}
+
+/**
+ * ⚠️ B5.5 (review round 6): A COUNT SEEDED FROM AN EXCLUDED REST IS A NUMBER FROM THAT REST. The phone's count
+ * seeds from a reading rested 12 h ('seed12h': anchorEpochS, anchorParkedS = the rest behind it), and the gauge
+ * shows it at tier 2 - so a count anchored on a rest restChargeExclusion withholds would put that rest's charge
+ * back on the gauge. The same rule, on the count's own anchor; null for any other count (a 'rested12h' anchor is
+ * the phone's own watched quiet, whose excluded samples the count already skips). Only ever withholds.
+ */
+export function countSeedExclusion(
+  anns: readonly DqAnnotation[], deviceId: string | null | undefined,
+  count: { anchored: boolean; anchorKind: string | null; anchorEpochS: number | null; anchorParkedS: number | null } | null | undefined,
+): string | null {
+  if (!count || !count.anchored || count.anchorKind !== 'seed12h' || count.anchorEpochS == null) return null;
+  return restChargeExclusion(anns, deviceId, count.anchorEpochS, count.anchorParkedS, null);
+}
+
 /* ------------------------------------------------------------------ *
  * TEM-5: the parked-draw and live cards
  * ------------------------------------------------------------------ */

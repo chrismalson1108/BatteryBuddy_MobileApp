@@ -49,14 +49,28 @@ export interface FrozenRun { fromS: number; toS: number; tempC: number; engineS:
  */
 export function frozenRunAround(rows: TempRow[], atS: number, tempC: number): FrozenRun | null {
   if (!Number.isFinite(atS) || !Number.isFinite(tempC)) return null;
-  const xs = rows
-    .filter((r) => r.temp_c != null && Number.isFinite(r.temp_c) && Number.isFinite(r.epoch_s))
-    .sort((a, b) => a.epoch_s - b.epoch_s);
+  const xs = rows.filter((r) => r.temp_c != null && Number.isFinite(r.temp_c) && Number.isFinite(r.epoch_s));
   if (!xs.length) return null;
+  // F1: the log arrives sorted (DB.listSamples, judge's slices), so it is sorted here only when it is not -
+  // a stable sort leaves a non-decreasing array as it is, so the order is the same either way.
+  let ordered = true;
+  for (let k = 1; k < xs.length; k++) if (xs[k].epoch_s < xs[k - 1].epoch_s) { ordered = false; break; }
+  if (!ordered) xs.sort((a, b) => a.epoch_s - b.epoch_s);
   const same = (r: TempRow) => Math.abs(r.temp_c! - tempC) <= SAME_TEMP_C;
-  // The logged row nearest the crank must itself carry the crank's value.
-  let i = 0;
-  for (let k = 1; k < xs.length; k++) if (Math.abs(xs[k].epoch_s - atS) < Math.abs(xs[i].epoch_s - atS)) i = k;
+  // The logged row nearest the crank must itself carry the crank's value: the FIRST row at the smallest
+  // distance, as a scan from the start keeps it. F1: by binary search - in a sorted log that row is the
+  // first one at or after atS, or the first one carrying the epoch just before atS, whichever is nearer
+  // (the earlier on a tie), instead of a scan of every row for every crank.
+  let lo0 = 0;
+  let hi0 = xs.length;
+  while (lo0 < hi0) { const m = (lo0 + hi0) >> 1; if (xs[m].epoch_s < atS) lo0 = m + 1; else hi0 = m; }
+  let i: number;
+  if (lo0 === 0) i = 0;
+  else {
+    let left = lo0 - 1;
+    while (left > 0 && xs[left - 1].epoch_s === xs[left].epoch_s) left--;
+    i = lo0 < xs.length && xs[lo0].epoch_s - atS < atS - xs[left].epoch_s ? lo0 : left;
+  }
   if (!same(xs[i])) return null;
   let lo = i;
   let hi = i;

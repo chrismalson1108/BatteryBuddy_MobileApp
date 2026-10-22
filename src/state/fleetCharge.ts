@@ -11,9 +11,11 @@ import {
   boardCountFromEstimator, chargeCalFromSnapshots, engineStopFromLog, gapShowsActivity, type ChargeInputs,
 } from '../domain/socCharge';
 import { rawStateMeaning } from '../domain/rawState';
-import { excludedAt } from '../domain/dataQuality';
+import { excludedAt, type DqAnnotation } from '../domain/dataQuality';
+import { countSeedExclusion, restChargeExclusion } from '../domain/vehicleView';
 import { CHARGING_VOLTS } from '../device/contract';
 import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
+import { crankTableCompleteTo } from './crankListMark';
 import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
 import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
@@ -45,6 +47,21 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   let socState: SocState | null = null;
   let lastSample: DB.SampleRow | null = null;
   let lastRest: VehicleSummary['lastRest'] = null;
+  // B5.5: the board's annotations, read once, for the count seeds' and the last rest's exclusion (restChargeExclusion).
+  // Unreadable: none, as the vehicle screen reads them (the count's own temperature check still fails closed).
+  let anns: DqAnnotation[] = [];
+  try { anns = await DB.listAnnotations(device.device_id); } catch { anns = []; }
+  /** A count whose 12-hour seed lies under a window excluding 'ocv' or 'charge' (countSeedExclusion): unanchored. */
+  const refuseExcludedSeed = (st: SocState | null): SocState | null => {
+    const k = st?.count;
+    if (!st || !k || !countSeedExclusion(anns, device.device_id, k)) return st;
+    return { ...st, count: { ...k, anchored: false, soc: 0, gapUnverifiedFromS: null } };
+  };
+  // ⚠️ WHILE THE CRANK LIST FAILS THE CRANK TABLE IS INCOMPLETE (C1; crankListMark.ts): every gap judged
+  // here ends at nowS, past the complete-to time, so it is USED (gapUsed); the engine stop is taken as late
+  // as the log allows (chargeInputsFor). Read before the count block, which a source-text test bounds.
+  const cranksCompleteTo = await crankTableCompleteTo(device.device_id);
+  const cranksIncomplete = cranksCompleteTo != null && nowS > cranksCompleteTo;
   // ⚠️ THE PERSISTED COUNT IS RE-JUDGED ON THE LOG OF ITS GAP (plan B3.2, C5).
   // The phone never counts while disconnected: a count saved more than 12 h
   // ago, or before a drive, a charge or a crank the log now shows, is refused
@@ -85,8 +102,9 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   try { log = await DB.listSamples(device.device_id, nowS - 26 * 3600); } catch { log = []; }
   let crankEpochs: (number | null)[] = [];
   try { crankEpochs = (await DB.listCranks(device.device_id, 20)).map((c) => c.epochS); } catch { crankEpochs = []; }
-  /** C5 over (fromS, nowS]: used, or not shown quiet by a log that covers it. */
+  /** C5 over (fromS, nowS]: used, past the complete crank table, or not shown quiet by a log. */
   const gapUsed = (fromS: number) => {
+    if (cranksIncomplete) return true;
     const g = gapShowsActivity(log, crankEpochs, fromS, nowS);
     return g.active || !g.covered;
   };
@@ -112,6 +130,8 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
         try { ok = (await tempValidAt(device.device_id, pc.anchorEpochS, pc.anchorTempC)).valid; } catch { ok = false; }
       }
       if (!ok) socState = { ...socState, count: { ...pc, anchored: false, soc: 0, gapUnverifiedFromS: null } };
+      // ⚠️ B5.5 (review round 6): and never a count seeded from a rest a data-quality window excludes.
+      else socState = refuseExcludedSeed(socState);
     }
   }
   try { tempInvalidAt = await tempInvalidAtFor(device.device_id, log); } catch { tempInvalidAt = undefined; }
@@ -130,11 +150,12 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   } catch { /* the stored pick below still answers */ }
   // ⚠️ A REFUSED PERSISTED COUNT DOES NOT HIDE A VALID 12-HOUR SEED (the connect path's freshestCount):
   // the legacy fields stay as loaded (D51); only the count is taken from the seed.
+  // B5.5 (review round 6): a seed from an excluded rest anchors no count (refuseExcludedSeed; legacy fields as before).
   const seedFromPick = () => (picked && picked.kind === 'direct' && picked.restedS != null
-    ? seedSocFromOcv(
+    ? refuseExcludedSeed(seedSocFromOcv(
         { epoch_s: picked.atS, volts: picked.volts, temp_c: picked.tempValid ? picked.tempC : null, rested_s: picked.restedS },
         chem, nowS, { gapActive: gapUsed(picked.atS) },
-      )
+      ))
     : null);
   if (socState && !socState.count?.anchored) {
     const seeded = seedFromPick();
@@ -180,11 +201,19 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     lastRest = settledPick
       ? { epochS: settledPick.atS, volts: settledPick.volts, tempC: settledPick.tempValid ? settledPick.tempC : null, restedS: settledPick.restedS ?? null, drivenSince: drivenAfter(settledPick.atS) }
       : rested ? { epochS: restedAt, volts: rested.volts, tempC: restedTempOk ? rested.tempC : null, restedS: restedOcvRestedS(ocv, restedAt), drivenSince: drivenAfter(restedAt) } : null;
+    // ⚠️ B5.5 (NEW-1): THE VEHICLE SCREEN'S EXCLUSION, ON THE SAME READING (vehicleView.restChargeExclusion over the
+    // rest behind it, 'ocv' then 'charge'), so the home card, the alert inputs built from this summary and the
+    // vehicle screen withhold the same rest for the same reason. Unreadable annotations: none, as the screen reads.
+    if (lastRest) {
+      const clockS = settledPick ? settledPick.parkedS ?? null : null;
+      const excluded = restChargeExclusion(anns, device.device_id, lastRest.epochS, lastRest.restedS, clockS);
+      if (excluded) lastRest = { ...lastRest, excluded };
+    }
   }
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
-  const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt);
+  const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt, cranksCompleteTo);
   return { socState, lastRest, lastSample, chargeInputs, legacySeed: legacySeedState(seedBest, chem, nowS) };
 }
 
@@ -198,6 +227,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
 async function chargeInputsFor(
   device: DB.DeviceRow, log: DB.SampleRow[], crankEpochs: (number | null)[], lastSample: DB.SampleRow | null, nowS: number,
   tempInvalidAt: ((epochS: number, tempC: number | null) => boolean) | undefined,
+  cranksCompleteTo: number | null = null,
 ): Promise<ChargeInputs> {
   const id = device.device_id;
   let est: DB.EstimatorStateRow | null = null;
@@ -221,7 +251,21 @@ async function chargeInputsFor(
   const parkStartS = est && est.park_open === 1 && Number.isFinite(est.park_seconds) && est.park_seconds != null
     ? est.read_at - est.park_seconds : null;
   const atS = lastSample?.epoch_s ?? nowS;
-  const stop = engineStopFromLog(log, atS, { crankEpochs, parkStartS });
+  // ⚠️ AS LATE AS THE LOG ALLOWS WHILE THE CRANK TABLE IS INCOMPLETE (C1 review rounds 2 and 3). A crank is
+  // one of the stop's candidates (a start whose run the log may not show), and a missing one can only make
+  // the true stop LATER. Every crank only the board holds was in its ring when a failing pass asked for the
+  // list, before that pass read its samples (the board logging all the while), so it lies before, or within
+  // one 60 s row after, the log's newest row: the latest stop the log allows is that row (stopS = asOfS), the
+  // bound engineStopFromLog gives for a crank there. A reading at that row is then under 65 min whatever the
+  // crank's exact second; a later one is judged by stopForReading's own coverage rule, as without C1.
+  // NOT "unknown" (round 2): stopForReading then returns null and chargeFigure takes h = 65 min, the
+  // NARROWEST settling term it shows, which skipped the under-65-minute withhold for a reading minutes
+  // after a drive. Nor the log cut at the complete-to time: a log that ends up to LOG_GAP_S before the
+  // reading is accepted, so a crank in that stretch would be missed. No log: unknown, as before.
+  const logStop = engineStopFromLog(log, atS, { crankEpochs, parkStartS });
+  const stop = cranksCompleteTo != null && atS > cranksCompleteTo && logStop.asOfS != null
+    ? { stopS: logStop.asOfS, asOfS: logStop.asOfS }
+    : logStop;
   let board: ChargeInputs['board'] = null;
   const fw = est?.firmware ?? device.firmware ?? null;
   if (est && est.anchor_byte != null && rawStateMeaning(fw).anchorByte) {

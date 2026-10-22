@@ -63,7 +63,8 @@ export { isTransportFailure };
 export interface SyncResult {
   pushed: { vehicles: number; batteries: number; cranks: number; rollups: number; alerts: number;
             waveforms: number; samples: number; ocv: number };
-  pulled: { vehicles: number; cranks: number; waveforms: number; ocv: number };
+  /** What the pull wrote. `readings`: new samples and estimator rows (the other phone's log; S1 repaints on them). */
+  pulled: { vehicles: number; cranks: number; waveforms: number; ocv: number; readings: number };
   skipped?: string;
 }
 
@@ -79,7 +80,7 @@ const CHUNK = 500;
  */
 const DEFAULT_MAX_BYTES = 2_000_000;
 const WAVEFORM_MAX_BYTES = 1_000_000;
-const NOTHING_PULLED = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
+const NOTHING_PULLED = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0 };
 
 /**
  * Retry a transport failure, never a rejection.
@@ -155,6 +156,26 @@ export function chunkRows<T extends Row>(rows: T[], maxRows = CHUNK, maxBytes = 
  * by rows and bytes. Returns rows SENT - not rows changed; an upsert of an
  * unchanged row is still a row the server updated.
  */
+/**
+ * ⚠️ ONLY WHAT CHANGED GOES UP AGAIN (Chris, 2026-10-22). Every sync on either phone re-upserted every
+ * vehicle, battery and alert (about 117 rows), unchanged. Postgres writes a new row version for each, so
+ * Realtime told both phones about 117 changes per sync: the other phone pulled, re-upserted its own 117,
+ * and the two kept waking each other (and each heard its own echo). A row goes up when it differs from
+ * what this app last sent for that owner; the first sync after a launch still sends everything once.
+ */
+const lastPushedRow = new Map<string, string>();
+/** `pick(rows)` keeps the rows that differ from what was last sent; `commit()` after the upsert succeeded. */
+function changedRows(table: string, ownerId: string): { pick: <R extends { id: string }>(rows: R[]) => R[]; commit: () => void } {
+  let fresh: { id: string }[] = [];
+  const keyOf = (r: { id: string }) => `${ownerId}:${table}:${r.id}`;
+  return {
+    pick: (rows) => { fresh = rows.filter((r) => lastPushedRow.get(keyOf(r)) !== JSON.stringify(r)); return fresh as typeof rows; },
+    commit: () => { for (const r of fresh) lastPushedRow.set(keyOf(r), JSON.stringify(r)); },
+  };
+}
+/** For tests, and an owner change: forget what was last sent. */
+export function forgetPushedRows(): void { lastPushedRow.clear(); }
+
 export async function upsertChunked(
   table: string, rows: Row[], onConflict: string, opts: { maxBytes?: number } = {},
 ): Promise<number> {
@@ -343,8 +364,8 @@ function batteryRatingFields(b: any): Partial<DB.BatteryRow> {
  */
 async function pullEverything(
   sb: any, localVehicleIds: string[], acc = false,
-): Promise<{ vehicles: number; cranks: number; waveforms: number; ocv: number }> {
-  const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0 };
+): Promise<SyncResult['pulled']> {
+  const out = { vehicles: 0, cranks: 0, waveforms: 0, ocv: 0, readings: 0 };
   const known = new Set(localVehicleIds);
   // Anything deleted here but not yet accepted by the cloud must not come back
   // in the meantime - the push above may have failed, or been offline.
@@ -389,6 +410,8 @@ async function pullEverything(
       // Archive state travels with the edit, both directions.
       if (r.archived_at && !local.archived_at) await DB.archiveVehicle(r.id);
       else if (!r.archived_at && local.archived_at) await DB.unarchiveVehicle(r.id);
+      // The edit keeps the stamp it was made with: re-stamped here, it bounced between the phones for ever.
+      if (r.updated_at != null) await DB.stampUpdatedAt('vehicles', r.id, r.updated_at);
       out.vehicles++;
     }
   }
@@ -419,6 +442,8 @@ async function pullEverything(
           notes: b.notes,
           ...batteryRatingFields(b),
         });
+        // As for vehicles: keep the edit's own stamp, or it bounces between the phones on every sync.
+        if (b.updated_at != null) await DB.stampUpdatedAt('batteries', b.id, b.updated_at);
       }
       continue;
     }
@@ -725,7 +750,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
     .order('epoch_s', { ascending: false }).range(from, to));
   if (remoteS.length) {
     // No cast: LogSample.tempC is nullable, as the column always was (cross:X-07).
-    await DB.insertSamples(id, remoteS.map((r: any) => ({
+    out.readings += await DB.insertSamples(id, remoteS.map((r: any) => ({
       epochS: r.epoch_s, volts: r.volts, amps: r.amps, tempC: r.temp_c, soc: r.soc,
     })));
     for (const r of remoteS) saw(r.epoch_s);
@@ -780,7 +805,7 @@ async function pullDeviceData(sb: any, d: any, out: SyncResult['pulled'], acc = 
       .order('read_at', { ascending: true }).range(from, to);
   });
   if (remoteE.length) {
-    await DB.insertCloudEstimatorStates(remoteE.map((r: any) => cloudEstimatorRow(r)));
+    out.readings += await DB.insertCloudEstimatorStates(remoteE.map((r: any) => cloudEstimatorRow(r)));
     await DB.setSyncWatermark('pull:estimator', id,
       remoteE.reduce((m: number, r: any) => Math.max(m, Number(r.read_at) || 0), estMark));
   }
@@ -1508,13 +1533,15 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   // this depends on these rows existing, so the per-vehicle work will mostly
   // fail too - and be caught, one vehicle at a time - but the PULL still runs.
   try {
-    pushedVehicles = await upsertChunked('vehicles',
+    const vRows = changedRows('vehicles', ownerId);
+    pushedVehicles = await upsertChunked('vehicles', vRows.pick(
       vehicles.map((v) => ({
         id: v.id, owner_id: ownerId, name: v.name, make: v.make, model: v.model,
         year: v.year, vin: v.vin, plate: v.plate, color: v.color,
         created_at: v.created_at, updated_at: v.updated_at,
         archived_at: v.archived_at ?? null,
-      })), 'id');
+      }))), 'id');
+    vRows.commit();
   } catch (e: any) {
     failures.push(e?.message ?? String(e));
   }
@@ -1599,7 +1626,8 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   for (const v of vehicles) {
     try {
       const history = await DB.batteryHistory(v.id);
-      pushedBatteries += await upsertChunked('batteries',
+      const bRows = changedRows('batteries', ownerId);
+      pushedBatteries += await upsertChunked('batteries', bRows.pick(
         history.map((b) => ({
           id: b.id, owner_id: ownerId, vehicle_id: b.vehicle_id, device_id: b.device_id,
           chemistry: b.chemistry, rated_cca: b.rated_cca, rated_ah: b.rated_ah,
@@ -1611,7 +1639,8 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
           notes: b.notes, created_at: b.created_at, updated_at: b.updated_at,
           // 20261021000000: with the schema, and only when recorded.
           ...(acc ? known({ rated_cca_source: b.rated_cca_source, rating_standard: b.rating_standard }) : {}),
-        })), 'id');
+        }))), 'id');
+      bRows.commit();
 
       const device = await DB.getDeviceForVehicle(v.id);
       if (!device || !pushable.has(device.device_id)) continue;
@@ -1641,14 +1670,16 @@ async function syncOnce(): Promise<{ result: SyncResult; failures: string[] }> {
   let pushedAlerts = 0;
   try {
     const alerts = await DB.listAlerts(true);
-    pushedAlerts = await upsertChunked('alerts',
+    const aRows = changedRows('alerts', ownerId);
+    pushedAlerts = await upsertChunked('alerts', aRows.pick(
       alerts.map((a) => ({
         id: a.id, owner_id: ownerId, vehicle_id: a.vehicle_id, device_id: a.device_id,
         kind: a.kind, severity: a.severity, title: a.title, body: a.body,
         created_at: a.created_at, acknowledged_at: a.acknowledged_at,
         snoozed_until: a.snoozed_until, notified_at: a.notified_at,
         resolved_at: a.resolved_at ?? null,
-      })), 'id');
+      }))), 'id');
+    aRows.commit();
   } catch (e: any) {
     failures.push(e?.message ?? String(e));
   }

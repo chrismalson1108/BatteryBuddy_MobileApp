@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { FlatList, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, View, Text, Pressable, useWindowDimensions, Alert } from 'react-native';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 
 import * as DB from '../../db';
 import { markCrankContext, markFrozenTemps } from '../../lib/tempHealth';
@@ -9,8 +10,7 @@ import { deviceTimeline } from '../../state/fleetHealth';
 import { CFlag, Chemistry, type CrankEvent } from '../../device/contract';
 import { internalResistance, measurementRefusal, notAStart, restedAnchorBefore, resistanceTrendPoints, WEAR_TREND_MIN_DAYS, type GradedCrank } from '../../domain/estimation';
 import { crankDqExcludedBy, crankRExcludedBy, dqWindowWords, resistanceChartSeries } from '../../domain/history';
-import { crankShown } from '../../domain/crankShown';
-import { TIER_LABEL } from '../../domain/qualifier';
+import { crankShown, crankTierHint } from '../../domain/crankShown';
 import { computeWeakVerdicts, type VerdictCache } from '../../lib/weakVerdicts';
 import { Caption, Card, EmptyState, Pill, Row, Screen, SectionHeader } from '../../ui/components';
 import { ResistanceChart } from '../../ui/ResistanceChart';
@@ -55,6 +55,8 @@ export default function HistoryScreen() {
   const deviceId = summary?.device?.device_id ?? null;
   const live = activeDeviceId === deviceId && connection.phase === 'ready';
   const [cranks, setCranks] = useState<GradedCrank[]>([]);
+  // The first load has finished: until then the screen says it is loading, not "No crank events yet".
+  const [loaded, setLoaded] = useState(false);
   // The data-quality marks could not be read: fail closed - no chart and no R on any row (review round 5).
   const [marksFailed, setMarksFailed] = useState(false);
   const [haveWave, setHaveWave] = useState<Set<number>>(new Set());
@@ -105,6 +107,7 @@ export default function HistoryScreen() {
     // would plot ground-test starts and the rows would print their R. Withhold both instead.
     setMarksFailed(failed);
     setCranks(rows);
+    setLoaded(true);
     const seqs = await DB.waveformSeqs(deviceId);
     setHaveWave(seqs);
     // ⚠️ THIS IS NOT BOUNDED AT 12. The device ring holds 12, but the PHONE's
@@ -122,9 +125,40 @@ export default function HistoryScreen() {
   // Same staleness bug the vehicle screen had: `load` only changes identity
   // when the device or battery id does, so this ran once and never saw anything
   // a sync had written since. `fleet` is rebuilt by every sync path.
-  useEffect(() => { void load(); }, [load, fleet]);
+  //
+  // ⚠️ ONE LOAD AT A TIME (Chris, 2026-10-22). Every sync, pull and refresh rebuilds `fleet`; each change
+  // started another full load on top of the one still running, and on a phone those piled up behind the
+  // taps. A change during a load now asks for exactly one more load after it.
+  const loading = useRef<Promise<void> | null>(null);
+  const again = useRef(false);
+  useEffect(() => {
+    if (loading.current) { again.current = true; return; }
+    const run = (): Promise<void> => load().catch(() => {}).finally(() => {
+      if (again.current) { again.current = false; loading.current = run(); } else loading.current = null;
+    });
+    loading.current = run();
+  }, [load, fleet]);
+
+  // Resistance over time is the health story; see the comments below. Computed once per load, not on
+  // every render (a row's "Getting…" or a verdict landing re-rendered the whole list and re-graded 300 starts).
+  const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
+  const crankAnchors = summary?.crankAnchors;
+  const graded = useMemo(() => {
+    const anchors = crankAnchors ?? [];
+    const chart = resistanceChartSeries(marksFailed ? [] : resistanceTrendPoints(cranks, { chemistry: chem, anchors }));
+    const trend = chart.points;
+    const starts = cranks.filter((c) => c.epochS != null && !notAStart(c));
+    const plotted = new Set(trend.map((p) => p.seq));
+    const refusedN = starts.filter((c) => !plotted.has(c.seq)
+      && measurementRefusal(c, chem, restedAnchorBefore(anchors, c.epochS)) != null).length;
+    const noRN = starts.filter((c) => !plotted.has(c.seq)).length - refusedN;
+    return { chart, trend, refusedN, noRN, restedN: trend.filter((p) => p.rested).length };
+  }, [cranks, marksFailed, chem, crankAnchors]);
 
   if (!cranks.length) {
+    if (!loaded) {
+      return <Screen><View style={{ padding: space.xxl, alignItems: 'center', gap: space.sm }}><ActivityIndicator /><Caption>Loading starts…</Caption></View></Screen>;
+    }
     return <Screen><EmptyState title="No crank events yet" body="Once the engine is started with the monitor connected, each start is recorded here." /></Screen>;
   }
 
@@ -137,16 +171,8 @@ export default function HistoryScreen() {
   // now drops every crank isMeasurementGrade refuses - with the battery's
   // chemistry and the store's rested anchors, as computeSoh grades - and gives
   // R normalised to 25 °C on the CDR curve with its cold-curve width.
-  const chem = (summary?.battery?.chemistry ?? Chemistry.Flooded) as Chemistry;
-  const chart = resistanceChartSeries(marksFailed ? [] : resistanceTrendPoints(cranks, { chemistry: chem, anchors: summary?.crankAnchors ?? [] }));
-  const trend = chart.points;
   // Starts left off the chart, by why: the health gate's own refusal, or no resistance to plot (no measured R).
-  const starts = cranks.filter((c) => c.epochS != null && !notAStart(c));
-  const plotted = new Set(trend.map((p) => p.seq));
-  const refusedN = starts.filter((c) => !plotted.has(c.seq)
-    && measurementRefusal(c, chem, restedAnchorBefore(summary?.crankAnchors ?? [], c.epochS)) != null).length;
-  const noRN = starts.filter((c) => !plotted.has(c.seq)).length - refusedN;
-  const restedN = trend.filter((p) => p.rested).length;
+  const { chart, trend, refusedN, noRN, restedN } = graded;
 
   // ⚠️ A TREND NEEDS A TIMEBASE, AND FOUR CRANKS IN ONE EVENING IS NOT ONE.
   // Luke's four starts span 30 minutes and rise 4.85 -> 5.14 mOhm, which this
@@ -246,12 +272,14 @@ export default function HistoryScreen() {
                       : `dipped to ${item.vMin.toFixed(2)} V · ${Math.abs(item.iPeak).toFixed(0)} A${marksFailed ? ' (not graded: data-quality marks unread)' : shown.currentExcluded ? ' (current not a measurement here)' : ''}${item.tempFrozen ? ' · temperature stuck' : tempExcluded ? ' · temperature not a measurement' : marksFailed ? '' : item.tempC != null ? ` · ${item.tempC.toFixed(0)} °C` : ''}${rExcluded.length ? ` · ${dqWindowWords(rExcluded)} window` : ''}`}
                   </Caption>
                 </View>
-                <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                {/* ⚠️ BOUNDED, OR A LONG CAPTION TAKES THE ROW (Chris, 2026-10-22): an unbounded right column grew to
+                    its caption's full width and squeezed the date and dip on the left to nothing. */}
+                <View style={{ alignItems: 'flex-end', gap: 4, maxWidth: '45%', flexShrink: 1, marginLeft: space.sm }}>
                   <Text style={[T.label, { color: weak === true ? t.watch : t.textDim, fontVariant: ['tabular-nums'] }]}>
                     {r ? `${(r * 1000).toFixed(1)} mΩ` : fault ? 'not a start' : '—'}
                   </Text>
                   {!r && !fault && !rExcluded.length && !marksFailed && shown.rWhy ? <Caption style={{ textAlign: 'right' }}>{shown.rWhy}</Caption> : null}
-                  {r && shown.rQ ? <Caption style={{ textAlign: 'right' }}>{`${TIER_LABEL[shown.rQ.tier]}${shown.rQ.reason ? `: ${shown.rQ.reason}` : ''}`}</Caption> : null}
+                  {r && crankTierHint(shown.rQ) ? <Caption style={{ textAlign: 'right' }}>{crankTierHint(shown.rQ)}</Caption> : null}
                   <Row gap={6}>
                     {weak === true ? <Pill label="Weak" color={t.watch} /> : null}
                     {haveWave.has(item.seq)

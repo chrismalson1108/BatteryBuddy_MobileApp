@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { FlatList, View, Text, useWindowDimensions, ActivityIndicator } from 'react-native';
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 
 import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';
@@ -152,7 +153,7 @@ export default function RestsScreen() {
               <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <View style={{ flex: 1 }}>
                   <Text style={[T.body, { color: t.text, fontWeight: '600' }]}>{clock(item.startS)}</Text>
-                  <Caption>{restSummaryLine(item)}</Caption>
+                  <Caption>{restSummaryLine(item, Math.floor(Date.now() / 1000))}</Caption>
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>
                   <Text style={[T.label, { color: b && !settling ? t.text : t.textDim, fontVariant: ['tabular-nums'] }]}>
