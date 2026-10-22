@@ -52,10 +52,23 @@ export const CRANK_RESTART_PAUSE_MS = 1000;
  * frame), with or without bulkTransfer's "(N stale frames ignored)" suffix.
  * NOT a BulkRefusedError - the board answered, and listCranks already retries
  * the one refusal that is worth retrying (FRAME_ERROR 4).
+ *
+ * ⚠️ ANCHORED TO THE TRANSFER'S OWN WORDS, "Reading crank events stalled /
+ * timed out" (bleTransport bulkTransfer's label + its two timers). An
+ * unanchored /timed out/ also caught withTimeout's GATT wording, "write
+ * <uuid> timed out after N ms" - a failed BULK_CTRL request write, which
+ * tears the link down (dropLink): the restart then failed "Not connected",
+ * logged a misleading "the crank list stalled" warning, and sync.failed
+ * named the second error instead of the cause (C1 review note).
  */
 export function isCrankListStall(e: unknown): boolean {
   if (e instanceof BulkRefusedError || (e as { name?: string } | null)?.name === 'BulkRefusedError') return false;
-  return /\b(stalled|timed out)\b/i.test(describeError(e).message);
+  return /^Reading crank events (stalled|timed out)(?! after \d+ ms)\b/.test(describeError(e).message);
+}
+
+/** How the first attempt failed, in the restart events' words: no first frame, or a gap between frames. */
+function firstFailure(message: string): string {
+  return /^Reading crank events timed out\b/.test(message) ? 'timed out before its first frame' : 'stalled';
 }
 
 /**
@@ -94,7 +107,7 @@ export async function listCranksRestartingOnStall(
     } catch (e2) {
       logError(e2, {
         category: 'sync', severity: 'warning', code: CRANK_RESTART_FAILED, deviceId, windowMs: 3_600_000,
-        message: `The crank list stalled after seq ${since}, and re-listing from the start failed too`,
+        message: `The crank list (newer than seq ${since}) ${firstFailure(first)}, and re-listing from the start failed too`,
         detail: `First attempt: ${first}`,
       });
       throw e2;
@@ -102,7 +115,7 @@ export async function listCranksRestartingOnStall(
     const fresh = all.filter((c) => c.seq > since);
     logEvent({
       category: 'sync', severity: 'info', code: CRANK_RESTART_OK, deviceId,
-      message: `The crank list stalled after seq ${since}; re-listed from the start: ${fresh.length} new crank event${fresh.length === 1 ? '' : 's'}`,
+      message: `The crank list (newer than seq ${since}) ${firstFailure(first)}; re-listed from the start: ${fresh.length} new crank event${fresh.length === 1 ? '' : 's'}`,
       detail: `First attempt: ${first}. Re-list returned ${all.length} summaries; ${all.length - fresh.length} already held were dropped.`,
     });
     return fresh;
@@ -111,13 +124,15 @@ export async function listCranksRestartingOnStall(
 
 /**
  * The error sync() throws at the END of a pass whose crank list failed but
- * whose history, estimator state and readings were still read (requirement B). The
+ * whose history, estimator state and readings were still read (requirement B).
+ * Not "the rest of the sync completed": what depends on the list - the new
+ * cranks' traces, the count's gap check, the ack and SYNC_OK - waited. The
  * message keeps the transfer's own words first, so sync.failed reads as before.
  */
 export class CrankListFailedError extends Error {
   readonly crankError: unknown;
   constructor(crankError: unknown) {
-    super(`${describeError(crankError).message} (crank list only: the rest of the sync completed; the app will retry)`);
+    super(`${describeError(crankError).message} (crank list only: the board's history and readings were saved; the app will retry the cranks)`);
     this.name = 'CrankListFailedError';
     this.crankError = crankError;
   }

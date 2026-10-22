@@ -31,6 +31,24 @@ describe('crankListFetch helpers', () => {
     expect(isCrankListStall(new Error('Not connected'))).toBe(false);
   });
 
+  test('isCrankListStall is anchored to the transfer\'s words: a GATT write timeout (which drops the link) is not a stall', () => {
+    expect(isCrankListStall(new Error('write 0000ff12-0000-1000-8000-00805f9b34fb timed out after 5000 ms'))).toBe(false);
+    expect(isCrankListStall(new Error('Reading crank events timed out after 5000 ms'))).toBe(false);
+    expect(isCrankListStall(new Error('Reading the log stalled'))).toBe(false);
+    expect(isCrankListStall(new Error('Downloading: Reading crank events stalled'))).toBe(false);
+  });
+
+  test('the restart events are worded from the first error', async () => {
+    const ok = async (s: number) => { if (s > 0) throw new Error('Reading crank events timed out'); return [crank(1), crank(2)]; };
+    await listCranksRestartingOnStall(ok, 1, 'dev', undefined, 0);
+    expect((logEvent as jest.Mock).mock.calls[0][0].message)
+      .toBe('The crank list (newer than seq 1) timed out before its first frame; re-listed from the start: 1 new crank event');
+    const bad = async () => { throw new Error(STALLED); };
+    await expect(listCranksRestartingOnStall(bad, 4, 'dev', undefined, 0)).rejects.toThrow(STALLED);
+    expect((logError as jest.Mock).mock.calls[0][1].message)
+      .toBe('The crank list (newer than seq 4) stalled, and re-listing from the start failed too');
+  });
+
   test('isLinkLoss', () => {
     expect(isLinkLoss(new Error('Not connected'))).toBe(true);
     expect(isLinkLoss(new Error('Device was disconnected'))).toBe(true);

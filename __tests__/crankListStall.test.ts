@@ -111,13 +111,15 @@ describe('A: a stalled crank list is re-listed once from the start', () => {
     // The new crank's trace was fetched (only its own: 1-3 are held), and the ack went.
     expect(fake.calls.getWaveform.map((a) => a[0])).toEqual([4]);
     expect(acks(fake)).toEqual([4]);
-    expect(await h.DB.syncWatermark('device:sync_ok_at', DEV)).toBeGreaterThanOrEqual(okBefore);
+    // Strictly later: the pass spans the 15 s stall, so a stamp moves the second-resolution value.
+    expect(await h.DB.syncWatermark('device:sync_ok_at', DEV)).toBeGreaterThan(okBefore);
 
     const ev = await events(h);
     const restarted = ev.filter((e) => e.code === CRANK_RESTART_OK);
     expect(restarted).toHaveLength(1);
     expect(restarted[0].severity).toBe('info');
     expect(restarted[0].message).toMatch(/1 new crank event\b/);
+    expect(restarted[0].message).toMatch(/^The crank list \(newer than seq 3\) stalled;/);
     expect(ev.filter((e) => e.code === 'sync.failed' || e.code === CRANK_RESTART_FAILED)).toEqual([]);
   });
 
@@ -130,6 +132,23 @@ describe('A: a stalled crank list is re-listed once from the start', () => {
     expect(err).toBeNull();
     expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3, 0]);
     expect(await h.DB.maxCrankSeq(DEV)).toBe(4);
+    // Worded from the first error: a first-frame timeout is not called a stall.
+    const restarted = (await events(h)).filter((e) => e.code === CRANK_RESTART_OK);
+    expect(restarted.map((e) => e.message)).toEqual([expect.stringMatching(/^The crank list \(newer than seq 3\) timed out before its first frame;/)]);
+  });
+
+  test('a GATT write timeout on the request is not treated as a stall: no restart, and the cause is what sync.failed names', async () => {
+    const fake = await connectedWithHistory();
+    const gatt = 'write 0000ff12-0000-1000-8000-00805f9b34fb timed out after 5000 ms';
+    fake.on('listCranks', new Error(gatt));
+    const { err } = await syncThrough(h);
+    expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3]);
+    expect((err as Error)?.name).toBe('CrankListFailedError');
+    expect((err as Error).message.startsWith(gatt)).toBe(true);
+    const ev = await events(h);
+    expect(ev.filter((e) => e.code === CRANK_RESTART_FAILED || e.code === CRANK_RESTART_OK)).toEqual([]);
+    expect(ev.filter((e) => e.code === 'sync.failed').map((e) => e.message))
+      .toEqual([expect.stringMatching(/^Downloading from the board failed: write 0000ff12/)]);
   });
 
   test('a first sync (since 0) is not restarted: there is nothing to skip', async () => {
@@ -197,6 +216,44 @@ describe('B: a crank list that still fails does not cost the rest of the sync', 
     expect(await h.DB.syncWatermark('device:sync_ok_at', DEV)).toBeGreaterThan(0);
   });
 
+  test('a missed trace of a crank the phone already holds is still retried while the list fails', async () => {
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1' }));
+    await h.useApp.getState().connectTo(BLE, null);
+    await settle();
+    fake.cranks = [crank(1), crank(2), crank(3)];
+    fake.waveforms = new Map([[1, trace()], [2, trace()]]);     // crank 3's trace is missed
+    const first = await h.useApp.getState().sync();
+    expect(first.waveformsMissed).toBe(1);
+    expect(acks(fake)).toEqual([]);
+    expect(await h.DB.waveformSeqs(DEV)).not.toContain(3);
+    fake.calls.getWaveform.length = 0;
+    fake.calls.sendCommand.length = 0;
+
+    // The board now has it, but the crank list stalls both ways (crank 4 waits on the board).
+    fake.waveforms.set(3, trace());
+    fake.cranks.push(crank(4));
+    fake.waveforms.set(4, trace());
+    fake.on('listCranks', new Error(STALLED));
+    const { err } = await syncThrough(h);
+    expect((err as Error)?.name).toBe('CrankListFailedError');
+    expect(fake.calls.getWaveform.map((a) => a[0])).toEqual([3]);   // the held crank's retry; never 4
+    expect(await h.DB.waveformSeqs(DEV)).toContain(3);
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(3);
+    expect(acks(fake)).toEqual([]);
+  });
+
+  test('a later step that fails too: the one sync.failed row names the crank failure as well', async () => {
+    const fake = await connectedWithHistory();
+    fake.on('listCranks', new Error(STALLED));
+    fake.on('getSamples', new Error('Reading the log: missing chunk 2'));
+    const { err } = await syncThrough(h);
+    expect((err as Error).message).toBe('Reading the log: missing chunk 2');
+    const failed = (await events(h)).filter((e) => e.code === 'sync.failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0].message).toBe('Downloading from the board failed: Reading the log: missing chunk 2');
+    expect(failed[0].detail).toContain(`The crank list had also failed: ${STALLED}`);
+  });
+
   test('a dropped link during the crank list still fails the sync there, as before', async () => {
     const fake = await connectedWithHistory();
     fake.on('listCranks', new Error('Not connected'));
@@ -214,5 +271,81 @@ describe('B: a crank list that still fails does not cost the rest of the sync', 
     expect((err as Error)?.name).toBe('CrankListFailedError');
     expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3]);
     expect(fake.calls.getSamples.length).toBe(1);
+  });
+});
+
+/* ---- C5's count-gap check waits for the crank list (C1 review, block) ---- *
+ * recheckCountGap refuses a connect count when the gap it rests on shows a
+ * drive, a charge or a CRANK, and reads the cranks from the phone's table. A
+ * stall proves the board holds a crank the phone does not, so judging the gap
+ * in that pass would clear the gap-unverified mark over a gap with a crank in
+ * it, and no later sync would look again. Synthetic: the socCountGapRecheck
+ * setup (a 12-hour-seed count persisted at T0 - 10 h, a quiet parked log),
+ * with one crank at T0 - 5 h that only the board holds. */
+describe('B: the count\'s gap check is not judged without the gap\'s cranks', () => {
+  const T0 = 1_800_000_000;
+  const H = 3600;
+  type Sample = LogSample & { flags: number };
+  const quietLog = (): Sample[] => {
+    const out: Sample[] = [];
+    for (let t = T0 - 10 * H; t <= T0 + 300; t += 600) out.push({ epochS: t, volts: 12.6, amps: -0.05, tempC: 21.5, soc: 0.9, flags: 0 });
+    return out;
+  };
+
+  async function persistedCountThenConnect(listFails: boolean): Promise<{ fake: FakeTransport; anchor: number | null }> {
+    jest.setSystemTime((T0 - 10 * H) * 1000);
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+    await h.DB.upsertDevice({ device_id: DEV, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    const contract = require('../src/device/contract') as typeof import('../src/device/contract');
+    const seeded = est.seedSocFromOcv({ epoch_s: T0 - 10 * H - 600, volts: 12.6, temp_c: 21.5, rested_s: 12 * H }, contract.Chemistry.Flooded, T0 - 10 * H)!;
+    expect(seeded.count!.anchored).toBe(true);
+    await persist.persistSocState(DEV, seeded, T0 - 10 * H);
+
+    jest.setSystemTime(T0 * 1000);
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', samples: quietLog() as never }));
+    fake.cranks = [crank(1, { epochS: T0 - 5 * H })];
+    fake.waveforms = new Map([[1, trace()]]);
+    if (listFails) fake.on('listCranks', new Error(STALLED));
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    // (connectTo's own first sync may already have run by here; with a working
+    // list it has judged the gap, so the pre-check state is asserted only when
+    // the list fails.)
+    const c = h.useApp.getState().liveSoc!.count!;
+    if (listFails) {
+      expect(c.anchored).toBe(true);
+      expect(c.gapUnverifiedFromS).toBe(T0 - 10 * H);   // installed, not shown before its check
+    }
+    return { fake, anchor: c.anchorEpochS };
+  }
+
+  test('control: the crank list lands, and the crank in the gap drops the count', async () => {
+    await persistedCountThenConnect(false);
+    const { err } = await syncThrough(h);
+    expect(err).toBeNull();
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(1);
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(false);
+  });
+
+  test('the list fails: the count stays withheld (mark kept); the next sync lands the crank and drops it', async () => {
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    const { fake, anchor } = await persistedCountThenConnect(true);
+    const r1 = await syncThrough(h);
+    expect((r1.err as Error)?.name).toBe('CrankListFailedError');
+    // The quiet log landed, but the gap was NOT judged on it.
+    const c1 = h.useApp.getState().liveSoc!.count!;
+    expect(c1.anchored).toBe(true);
+    expect(c1.gapUnverifiedFromS).toBe(T0 - 10 * H);
+    expect(await persist.loadGapUnverified(DEV, anchor)).toBe(T0 - 10 * H);
+
+    // The board recovers: the crank lands, and the check that follows sees it.
+    fake.on('listCranks', (since = 0) => fake.cranks.filter((c) => c.seq > since));
+    const r2 = await syncThrough(h);
+    expect(r2.err).toBeNull();
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(1);
+    expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(false);
   });
 });

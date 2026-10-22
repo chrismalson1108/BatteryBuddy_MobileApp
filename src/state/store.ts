@@ -7,7 +7,7 @@
  * difference is the freshness stamp, not an empty screen.
  */
 
-import { logError, logEvent, setEventContext } from '../lib/eventLog';
+import { describeError, logError, logEvent, setEventContext } from '../lib/eventLog';
 import { isDeliberateSkip, SKIP_NO_SESSION } from '../lib/cloudSkip';
 import { storageVerdict } from '../domain/storageHealth';
 /** A refused cloud push retries every 60 s; one problem-log row per 15 minutes says it. */
@@ -1053,6 +1053,9 @@ export const useApp = create<AppState>((set, get) => ({
     const { transport, activeDeviceId, activeVehicleId } = get();
     if (!transport || !activeDeviceId) throw new Error('Not connected');
     set({ syncProgress: { fraction: 0, label: 'Starting' } });
+    // Set when the crank list failed and the pass carried on without it (C1);
+    // out here so the catch can name it when a LATER step fails too.
+    let crankListError: unknown = null;
 
     try {
       // ⚠️ FALL BACK TO THE DEVICE'S OWN PAIRING, BECAUSE activeVehicleId IS A
@@ -1115,12 +1118,21 @@ export const useApp = create<AppState>((set, get) => ({
       // ⚠️ A STALLED CRANK LIST NO LONGER COSTS THE WHOLE SYNC (C1, 2026-10-22).
       // A stall is re-listed once from seq 0 (crankListFetch.ts says why). If
       // the list still fails, the rest of the pass - estimator state, status,
-      // samples, OCV - goes ahead, and what depends on the list (the waveform
-      // pass, the ack, SYNC_OK) is skipped; the pass then throws at its end, so
-      // sync.failed is logged once and every caller still sees a failure. A
-      // dropped link fails here as before: nothing after this could be read.
+      // samples, OCV, rollups, the retry of traces for cranks the phone already
+      // holds - goes ahead with `cranks` empty, and what depends on the list is
+      // skipped:
+      //  - traces of the NEW cranks (no summary, so wantedWaveforms never asks);
+      //  - recheckCountGap: "a crank in the gap" is one of its refusals, read
+      //    from the phone's crank table, and a stall proves the board holds at
+      //    least one crank the phone does not - most likely inside that gap.
+      //    Judged now it would clear the gap-unverified mark and publish a count
+      //    over a gap with a crank in it; skipped, the count stays withheld
+      //    until a pass whose list landed judges it (C1 review, block);
+      //  - the ack and SYNC_OK.
+      // The pass then throws at its end, so sync.failed is logged once and every
+      // caller still sees a failure. A dropped link fails here as before:
+      // nothing after this could be read.
       let cranks: CrankEvent[] = [];
-      let crankListError: unknown = null;
       try {
         cranks = await listCranksRestartingOnStall(
           (s, p) => transport.listCranks(s, p), since, activeDeviceId, (p) => set({ syncProgress: p }));
@@ -1192,9 +1204,13 @@ export const useApp = create<AppState>((set, get) => ({
       // "3 we could not fetch" must stop looking identical.
       let nWaves = 0;
       let waveformsMissed = 0;
-      // Skipped when the crank list failed: the new cranks' traces cannot be
-      // asked for without their summaries, and the next good pass collects them.
-      if (!crankListError) try {
+      // ⚠️ RUNS EVEN WHEN THE CRANK LIST FAILED (C1 review). Retrying a missed
+      // trace for a crank the phone ALREADY holds needs nothing from this pass's
+      // list (recentCrankSeqs and getCrank read the phone), and it is the one
+      // artefact that cannot be re-derived: the board's 12-slot ring overwrites
+      // it while a multi-day stall goes on. With `cranks` empty no new crank's
+      // trace is asked for; the next pass whose list lands collects those.
+      try {
         const haveTraces = await DB.waveformSeqs(activeDeviceId);
         let refused = refusedWaveforms.get(activeDeviceId);
         if (!refused) { refused = new Set<number>(); refusedWaveforms.set(activeDeviceId, refused); }
@@ -1444,7 +1460,11 @@ export const useApp = create<AppState>((set, get) => ({
       // The count's own seed reading, whatever the legacy pick was (review round 3).
       await recheckCountSeed(activeDeviceId, get, set);
       // And the connect count, on the log of the gap it rests on (C5).
-      await recheckCountGap(activeDeviceId, get, set);
+      // ⚠️ NOT WHEN THE CRANK LIST FAILED (C1 review): the gap's cranks are
+      // part of the evidence and have not landed. The in-memory entry and the
+      // persisted gap-unverified mark stay armed, so the count stays withheld
+      // and the first pass whose list lands does the check with them present.
+      if (!crankListError) await recheckCountGap(activeDeviceId, get, set);
       // The gate has now judged a log that reaches the present: frames may correct again.
       if (gateUnjudged.get(activeDeviceId) === transport) gateUnjudged.delete(activeDeviceId);
       // ⚠️ ONLY NOW is the reboot handled: its refetch has landed. A throw
@@ -1517,10 +1537,16 @@ export const useApp = create<AppState>((set, get) => ({
       // transfer is expected in a car and is a warning; anything else is an
       // error worth reading.
       const msg = e?.message ?? String(e);
+      // A later step failed after the crank list had already failed (C1): the
+      // one sync.failed row names both, or the crank failure would appear
+      // nowhere for this pass.
+      const alsoCrank = crankListError != null && !(e instanceof CrankListFailedError)
+        ? `The crank list had also failed: ${describeError(crankListError).message}` : null;
       logError(e, {
         category: 'sync', code: 'sync.failed', deviceId: activeDeviceId,
         severity: /not connected|disconnect|cancel|timed out|another transfer/i.test(msg) ? 'warning' : 'error',
         message: `Downloading from the board failed: ${msg}`,
+        ...(alsoCrank ? { detail: alsoCrank } : {}),
       });
       // ⚠️ AND REMEMBERED, so the home card and the vehicle screen stop
       // presenting the last good sync's data as fresh (syncHealth.ts). The

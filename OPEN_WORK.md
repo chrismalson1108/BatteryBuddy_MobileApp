@@ -68,9 +68,10 @@ section Z for the current state.
    **APP SIDE BUILT (package C1, branch acc/C1, JS only, not published):** a
    stall or first-frame timeout with since > 0 is re-listed once from seq 0
    and filtered back to seq > since (src/state/crankListFetch.ts); a crank
-   list that still fails no longer costs the rest of the sync (the waveform
-   pass, SetAckedSeq and SYNC_OK are skipped, and the pass throws at its end).
-   BULK_TIMEOUT_MS is unchanged.
+   list that still fails no longer costs the rest of the sync (the new cranks'
+   traces, the C5 count-gap check, SetAckedSeq and SYNC_OK wait for a pass
+   whose list lands; retries of traces for cranks the phone already holds
+   still run; the pass throws at its end). BULK_TIMEOUT_MS is unchanged.
    **FIRMWARE HAND-OFF (next firmware batch; not built):**
    - (D) Ble.cpp serviceBulk/pumpBulk: during Probe, record the walk index of
      the first summary with seq > since and start Send there (the ListCranks
