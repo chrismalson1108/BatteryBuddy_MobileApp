@@ -27,7 +27,7 @@ import { isTransportFailure, syncToCloud, type SyncResult } from '../lib/sync';
 import { supabase } from '../lib/supabase';
 import type { SimScenario } from '../device/simEngine';
 import * as DB from '../db';
-import { PHONE_LIVE_SOC_METHOD, capacityFor, displaySoh, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
+import { PHONE_LIVE_SOC_METHOD, capacityFor, freshenLoadedSocState, freshestCount, initialSocState, noteUnobservedTime, pickSocSeed, seedSocFromLiveEstimator, seedSocFromOcv, shouldRecordLiveOcv, stepSoc, type ChangeSinceStart, type ProvisionalSoh, type RestedAnchor, type SocState, type SohResult } from '../domain/estimation';
 import type { WearTrend } from '../domain/wearTrend';
 import { gapShowsActivity, type ChargeInputs } from '../domain/socCharge';
 import { noteLiveEngine, resetLiveEngine } from './liveEngine';
@@ -37,6 +37,7 @@ import { vehicleHealth } from './fleetHealth';
 import { commissioningBaseline } from './commissioningBaseline';
 import { vehicleCharge } from './fleetCharge';
 import { loadFleetCache, saveFleetCache } from './fleetCache';
+import { sortFleet } from './fleetSort';
 import { noteFleetRefreshed } from './refreshClock';
 import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
@@ -640,19 +641,6 @@ function alertSummaryFor(alerts: readonly DB.AlertRow[], vehicleId: string): Pic
   return { openAlerts: mine.length, worstSeverity: worst };
 }
 
-/** Worst health first — a fleet view exists so the problem finds you. Sorts in place and returns the list. */
-function sortFleet(summaries: VehicleSummary[]): VehicleSummary[] {
-  summaries.sort((a, b) => {
-    const sev = (s: VehicleSummary) => (s.worstSeverity === 'critical' ? 0 : s.worstSeverity === 'warn' ? 1 : 2);
-    if (sev(a) !== sev(b)) return sev(a) - sev(b);
-    // Unmeasured vehicles sort LAST rather than as perfectly healthy.
-    // Ranking them among the measured ones asserts a health we do not have,
-    // and `?? 1` put a vehicle with no usable cranks at the top of the fleet.
-    const h = (s: VehicleSummary) => displaySoh(s.soh) ?? Number.POSITIVE_INFINITY;
-    return h(a) - h(b);
-  });
-  return summaries;
-}
 
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
