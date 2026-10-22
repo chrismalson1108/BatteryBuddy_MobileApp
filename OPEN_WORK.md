@@ -71,7 +71,12 @@ section Z for the current state.
    list that still fails no longer costs the rest of the sync (the new cranks'
    traces, the C5 count-gap check, SetAckedSeq and SYNC_OK wait for a pass
    whose list lands; retries of traces for cranks the phone already holds
-   still run; the pass throws at its end). BULK_TIMEOUT_MS is unchanged.
+   still run; the pass throws at its end). While the list is failing a
+   per-device mark (src/state/crankListMark.ts, sync_state
+   `device:crank_list_incomplete`) makes the fleet path (home card, alert
+   context) treat every count gap as used and the engine stop as unknown,
+   because the log now runs past an incomplete crank table. BULK_TIMEOUT_MS
+   is unchanged.
    **FIRMWARE HAND-OFF (next firmware batch; not built):**
    - (D) Ble.cpp serviceBulk/pumpBulk: during Probe, record the walk index of
      the first summary with seq > since and start Send there (the ListCranks

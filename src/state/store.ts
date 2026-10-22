@@ -48,6 +48,7 @@ import { configWriteBack } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
 import { BulkRefusedError } from '../device/bulkAssembler';
 import { CrankListFailedError, isLinkLoss, listCranksRestartingOnStall } from './crankListFetch';
+import { markCrankListComplete, markCrankListIncomplete } from './crankListMark';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -1132,17 +1133,29 @@ export const useApp = create<AppState>((set, get) => ({
       // The pass then throws at its end, so sync.failed is logged once and every
       // caller still sees a failure. A dropped link fails here as before:
       // nothing after this could be read.
+      // ⚠️ AND THE FLEET PATH IS TOLD, BEFORE ANY SAMPLE IS STORED (C1 review
+      // round 2, block). fleetCharge judges the persisted count's gap, the
+      // 12-hour seed's gap and the engine stop from the phone's crank table over
+      // the log, on every refresh and relaunch, not only in this pass; with the
+      // log stored and the crank missing it would read the gap as quiet and put
+      // the count on the home card. markCrankListIncomplete (crankListMark.ts)
+      // makes it refuse until a pass whose list lands has stored its cranks; if
+      // the mark cannot be written the pass fails here, as before C1.
       let cranks: CrankEvent[] = [];
+      const listAskedS = Math.floor(Date.now() / 1000);
       try {
         cranks = await listCranksRestartingOnStall(
           (s, p) => transport.listCranks(s, p), since, activeDeviceId, (p) => set({ syncProgress: p }));
       } catch (e) {
         if (isLinkLoss(e)) throw e;
+        try { await markCrankListIncomplete(activeDeviceId); } catch { throw e; }
         crankListError = e;
         console.log(`[sync] crank list failed (${(e as Error)?.message ?? e}) - syncing the rest without it`);
       }
       const nCranks = await DB.insertCranks(
         activeDeviceId, battery ? { id: battery.id, startEpoch } : null, cranks);
+      // Only once the listed cranks are STORED is the table complete again.
+      if (!crankListError) await markCrankListComplete(activeDeviceId, listAskedS);
 
       // If this battery has no baseline yet and it was commissioned as new,
       // adopt the earliest measured resistance as the anchor for all future SoH.

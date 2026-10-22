@@ -14,6 +14,7 @@ import { rawStateMeaning } from '../domain/rawState';
 import { excludedAt } from '../domain/dataQuality';
 import { CHARGING_VOLTS } from '../device/contract';
 import { loadPersistedSocState, unverifiedGapFrom } from './socPersist';
+import { crankTableCompleteTo } from './crankListMark';
 import { TEMP_NOT_MEASURED, buildRests, latestBest, latestSettledBest, type Best } from '../domain/restReadings';
 import { tempInvalidAtFor, tempValidAt } from '../lib/tempHealth';
 import type { VehicleSummary } from './store';
@@ -85,8 +86,12 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   try { log = await DB.listSamples(device.device_id, nowS - 26 * 3600); } catch { log = []; }
   let crankEpochs: (number | null)[] = [];
   try { crankEpochs = (await DB.listCranks(device.device_id, 20)).map((c) => c.epochS); } catch { crankEpochs = []; }
-  /** C5 over (fromS, nowS]: used, or not shown quiet by a log that covers it. */
+  // ⚠️ WHILE THE CRANK LIST FAILS THE CRANK TABLE IS INCOMPLETE (C1; crankListMark.ts): every gap here ends
+  // at nowS, past it, so it is USED; the engine stop is unknown (chargeInputsFor).
+  const cranksCompleteTo = await crankTableCompleteTo(device.device_id);
+  /** C5 over (fromS, nowS]: used, past the complete crank table, or not shown quiet by a log. */
   const gapUsed = (fromS: number) => {
+    if (cranksCompleteTo != null && nowS > cranksCompleteTo) return true;
     const g = gapShowsActivity(log, crankEpochs, fromS, nowS);
     return g.active || !g.covered;
   };
@@ -184,7 +189,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   // One row, not thirty days of them boxed into JS to read the last
   // element (W2-127). Both bounds are kept: see DB.latestSample.
   lastSample = await DB.latestSample(device.device_id, Math.floor(Date.now() / 1000) - 30 * 86400);
-  const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt);
+  const chargeInputs = await chargeInputsFor(device, log, crankEpochs, lastSample, nowS, tempInvalidAt, cranksCompleteTo);
   return { socState, lastRest, lastSample, chargeInputs, legacySeed: legacySeedState(seedBest, chem, nowS) };
 }
 
@@ -198,6 +203,7 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
 async function chargeInputsFor(
   device: DB.DeviceRow, log: DB.SampleRow[], crankEpochs: (number | null)[], lastSample: DB.SampleRow | null, nowS: number,
   tempInvalidAt: ((epochS: number, tempC: number | null) => boolean) | undefined,
+  cranksCompleteTo: number | null = null,
 ): Promise<ChargeInputs> {
   const id = device.device_id;
   let est: DB.EstimatorStateRow | null = null;
@@ -221,7 +227,15 @@ async function chargeInputsFor(
   const parkStartS = est && est.park_open === 1 && Number.isFinite(est.park_seconds) && est.park_seconds != null
     ? est.read_at - est.park_seconds : null;
   const atS = lastSample?.epoch_s ?? nowS;
-  const stop = engineStopFromLog(log, atS, { crankEpochs, parkStartS });
+  // ⚠️ UNKNOWN WHILE THE CRANK TABLE IS INCOMPLETE (C1 review round 2). A crank is one of the stop's
+  // candidates (a start whose run the log may not show); without it the stop comes out EARLIER than it
+  // was, which narrows the voltage tier's settling term. Cutting the log at the complete-to time is not
+  // enough: stopForReading accepts a log that ends up to LOG_GAP_S before the reading, and a crank in that
+  // stretch would still be missed. So the stop is unknown - stopForReading returns null and chargeFigure
+  // takes the 65-minute bound, its widest settling term - until a pass whose list lands.
+  const stop = cranksCompleteTo != null && atS > cranksCompleteTo
+    ? { stopS: null, asOfS: null }
+    : engineStopFromLog(log, atS, { crankEpochs, parkStartS });
   let board: ChargeInputs['board'] = null;
   const fw = est?.firmware ?? device.firmware ?? null;
   if (est && est.anchor_byte != null && rawStateMeaning(fw).anchorByte) {

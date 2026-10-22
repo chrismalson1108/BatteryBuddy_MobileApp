@@ -254,6 +254,22 @@ describe('B: a crank list that still fails does not cost the rest of the sync', 
     expect(failed[0].detail).toContain(`The crank list had also failed: ${STALLED}`);
   });
 
+  test('the crank-list mark cannot be written: the pass fails at the list, as before C1, and stores no sample', async () => {
+    const fake = await connectedWithHistory();
+    fake.on('listCranks', new Error(STALLED));
+    fake.samples = samplesEndingNow(5);
+    const real = h.DB.setSyncWatermark;
+    const spy = jest.spyOn(h.DB, 'setSyncWatermark').mockImplementation(async (scope, id, w) => {
+      if (scope === 'device:crank_list_incomplete') throw new Error('disk full');
+      return real(scope, id, w);
+    });
+    try {
+      const { err } = await syncThrough(h);
+      expect((err as Error).message).toBe(STALLED);
+      expect(fake.calls.getSamples).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
   test('a dropped link during the crank list still fails the sync there, as before', async () => {
     const fake = await connectedWithHistory();
     fake.on('listCranks', new Error('Not connected'));
@@ -286,9 +302,13 @@ describe('B: the count\'s gap check is not judged without the gap\'s cranks', ()
   const T0 = 1_800_000_000;
   const H = 3600;
   type Sample = LogSample & { flags: number };
+  // The temperature moves by +/-0.125 C (C1 review round 2, note): a constant 21.5 C is a frozen run, and
+  // every temperature-gated figure on the fleet path would be withheld for that reason alone.
   const quietLog = (): Sample[] => {
     const out: Sample[] = [];
-    for (let t = T0 - 10 * H; t <= T0 + 300; t += 600) out.push({ epochS: t, volts: 12.6, amps: -0.05, tempC: 21.5, soc: 0.9, flags: 0 });
+    for (let t = T0 - 10 * H, i = 0; t <= T0 + 300; t += 600, i++) {
+      out.push({ epochS: t, volts: 12.6, amps: -0.05, tempC: 21.5 + 0.125 * Math.sin(i / 3), soc: 0.9, flags: 0 });
+    }
     return out;
   };
 
@@ -347,5 +367,142 @@ describe('B: the count\'s gap check is not judged without the gap\'s cranks', ()
     expect(r2.err).toBeNull();
     expect(await h.DB.maxCrankSeq(DEV)).toBe(1);
     expect(h.useApp.getState().liveSoc!.count!.anchored).toBe(false);
+  });
+});
+
+
+/* ---- The fleet path waits for the crank list too (C1 review round 2, block) ---- *
+ * fleetCharge judges the persisted count's gap (and the 12-hour seed's, and the
+ * engine stop) from the phone's crank table over the log, on every refresh -
+ * the home card and the alert context read it. A pass whose list failed still
+ * stores the log, so without the crank-list mark a quiet log read as "covered,
+ * quiet, no crank" and the home card showed the count as measured over a crank
+ * only the board held. Synthetic: a 12-hour-seed count persisted at T0 - 1 h
+ * (short enough for the count to be shown at all), a quiet parked log whose
+ * temperature moves (not a frozen run), and - in the stall cases - one crank at
+ * T0 - 30 min that only the board holds. The home card is computed exactly as
+ * VehicleCard computes it. */
+describe('B: the home card\'s count is not judged without the gap\'s cranks either', () => {
+  const T0 = 1_800_000_000;
+  const H = 3600;
+  type Sample = LogSample & { flags: number };
+  const parkedLog = (): Sample[] => {
+    const out: Sample[] = [];
+    for (let t = T0 - 3 * H, i = 0; t <= T0 + 300; t += 600, i++) {
+      out.push({ epochS: t, volts: 12.6, amps: -0.05, tempC: 21.5 + 0.125 * Math.sin(i / 3), soc: 0.9, flags: 0 });
+    }
+    return out;
+  };
+
+  async function oneHourCountThenConnect(o: { crankOnBoard: boolean; listFails: boolean }): Promise<FakeTransport> {
+    jest.setSystemTime((T0 - H) * 1000);
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+    await h.DB.upsertDevice({ device_id: DEV, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    const persist = require('../src/state/socPersist') as typeof import('../src/state/socPersist');
+    const contract = require('../src/device/contract') as typeof import('../src/device/contract');
+    const seeded = est.seedSocFromOcv({ epoch_s: T0 - H - 600, volts: 12.6, temp_c: 21.5, rested_s: 12 * H }, contract.Chemistry.Flooded, T0 - H)!;
+    expect(seeded.count!.anchored).toBe(true);
+    await persist.persistSocState(DEV, seeded, T0 - H);
+
+    jest.setSystemTime(T0 * 1000);
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', samples: parkedLog() as never }));
+    fake.cranks = o.crankOnBoard ? [crank(1, { epochS: T0 - 30 * 60 })] : [];
+    fake.waveforms = new Map([[1, trace()]]);
+    if (o.listFails) fake.on('listCranks', new Error(STALLED));
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    return fake;
+  }
+
+  /** The home card's figure for this board, as VehicleCard builds it, from the fleet summary. */
+  function homeCard() {
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    const soc = require('../src/domain/socCharge') as typeof import('../src/domain/socCharge');
+    const contract = require('../src/device/contract') as typeof import('../src/device/contract');
+    const s = h.useApp.getState().fleet.find((f) => f.device?.device_id === DEV)!;
+    expect(s).toBeTruthy();
+    const nowS2 = Math.floor(Date.now() / 1000);
+    const ci = s.chargeInputs ?? null;
+    const ls = s.lastSample;
+    const fig = est.chargeFigure({
+      socState: s.socState,
+      reading: ls ? { epochS: ls.epoch_s, volts: ls.volts, amps: ls.amps, tempC: ls.temp_c, tempValid: s.tempValid !== false } : null,
+      stopS: ls ? soc.stopForReading(ci?.stop, ls.epoch_s) : null,
+      board: ci?.board ?? null,
+      lastRest: s.lastRest
+        ? { volts: s.lastRest.volts, tempC: s.lastRest.tempC, ageS: nowS2 - s.lastRest.epochS,
+            restedS: s.lastRest.restedS ?? null, drivenSince: s.lastRest.drivenSince === true }
+        : null,
+      chemistry: s.battery?.chemistry ?? contract.Chemistry.Flooded,
+      nowS: nowS2,
+      battery: s.battery,
+      cal: ci?.cal ?? (s.device ? { deviceId: s.device.device_id } : null),
+    });
+    return { fig, count: s.socState?.count ?? null, stop: ci?.stop ?? null };
+  }
+
+  test('control: no crank anywhere and the list lands - the fixture CAN show the count as measured', async () => {
+    await oneHourCountThenConnect({ crankOnBoard: false, listFails: false });
+    const { err } = await syncThrough(h);
+    expect(err).toBeNull();
+    const { fig, count } = homeCard();
+    expect(count!.anchored).toBe(true);
+    expect(fig.kind).toBe('measured');
+    expect(fig.source).toBe('phone');
+  });
+
+  test('control: the crank list lands, and the crank in the gap drops the count from the home card', async () => {
+    await oneHourCountThenConnect({ crankOnBoard: true, listFails: false });
+    const { err } = await syncThrough(h);
+    expect(err).toBeNull();
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(1);
+    const { fig, count } = homeCard();
+    expect(count?.anchored ?? false).toBe(false);
+    expect(fig.kind).not.toBe('measured');
+  });
+
+  test('the list fails: the home card does not show the count over the crank only the board holds; the next sync drops it', async () => {
+    const mark = require('../src/state/crankListMark') as typeof import('../src/state/crankListMark');
+    const fake = await oneHourCountThenConnect({ crankOnBoard: true, listFails: true });
+    const r1 = await syncThrough(h);
+    expect((r1.err as Error)?.name).toBe('CrankListFailedError');
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(0);
+    // The quiet log landed (the gap reads covered and quiet), yet:
+    expect(await h.DB.countSamples(DEV, T0 - H, T0 + 600)).toBeGreaterThan(0);
+    expect(await mark.crankTableCompleteTo(DEV)).not.toBeNull();
+    const a = homeCard();
+    expect(a.count?.anchored ?? false).toBe(false);
+    expect(a.fig.kind).not.toBe('measured');
+    // The engine stop is unknown while the table is incomplete (the 65-minute bound).
+    expect(a.stop).toEqual({ stopS: null, asOfS: null });
+    // A later refresh (the home screen on its own, a relaunch) still refuses.
+    await h.useApp.getState().refreshFleet();
+    expect(homeCard().fig.kind).not.toBe('measured');
+
+    // The board recovers: the crank lands, the mark clears, and the count stays dropped.
+    fake.on('listCranks', (since = 0) => fake.cranks.filter((c) => c.seq > since));
+    const r2 = await syncThrough(h);
+    expect(r2.err).toBeNull();
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(1);
+    expect(await mark.crankTableCompleteTo(DEV)).toBeNull();
+    const b = homeCard();
+    expect(b.count?.anchored ?? false).toBe(false);
+    expect(b.fig.kind).not.toBe('measured');
+    expect(b.stop?.stopS).not.toBeNull();
+  });
+
+  test('the list fails with no crank on the board: still withheld (the stall alone says the table is incomplete), shown once a list lands', async () => {
+    const fake = await oneHourCountThenConnect({ crankOnBoard: false, listFails: true });
+    const r1 = await syncThrough(h);
+    expect((r1.err as Error)?.name).toBe('CrankListFailedError');
+    expect(homeCard().fig.kind).not.toBe('measured');
+    fake.on('listCranks', (since = 0) => fake.cranks.filter((c) => c.seq > since));
+    const r2 = await syncThrough(h);
+    expect(r2.err).toBeNull();
+    const { fig, count } = homeCard();
+    expect(count!.anchored).toBe(true);
+    expect(fig.kind).toBe('measured');
   });
 });

@@ -110,6 +110,11 @@ export async function listCranksRestartingOnStall(
         message: `The crank list (newer than seq ${since}) ${firstFailure(first)}, and re-listing from the start failed too`,
         detail: `First attempt: ${first}`,
       });
+      // ⚠️ THE SAME PAUSE AFTER THE SECOND ABORT (C1 review round 2, note). A restart that stalled too
+      // sent its own BULK_ABORT without response, and sync() now goes on to its next bulk request (a
+      // held crank's trace, then the samples) - the pass requirement B exists to save. Same room as
+      // before the restart, for the same unobserved reordering hazard. A link loss sends no Abort.
+      if (pauseMs > 0 && isCrankListStall(e2)) await new Promise<void>((r) => setTimeout(r, pauseMs));
       throw e2;
     }
     const fresh = all.filter((c) => c.seq > since);

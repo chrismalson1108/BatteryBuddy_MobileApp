@@ -117,6 +117,28 @@ describe('crankListFetch helpers', () => {
     } finally { jest.useRealTimers(); }
   });
 
+  test('a restart that stalls too waits the same pause before it throws (its own Abort went out); a link loss does not', async () => {
+    jest.useFakeTimers();
+    try {
+      const always = async () => { throw new Error(STALLED); };
+      let settled = false;
+      const p = listCranksRestartingOnStall(always, 3, 'dev').catch((e) => e).finally(() => { settled = true; });
+      await jest.advanceTimersByTimeAsync(1000);   // the pause before the restart
+      await jest.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);                   // still in the pause after the second Abort
+      await jest.advanceTimersByTimeAsync(1);
+      expect(((await p) as Error).message).toBe(STALLED);
+
+      let n = 0;
+      const thenDrop = async () => { n += 1; throw new Error(n === 1 ? STALLED : 'Not connected'); };
+      settled = false;
+      const q = listCranksRestartingOnStall(thenDrop, 3, 'dev').catch((e) => e).finally(() => { settled = true; });
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(settled).toBe(true);                    // no second pause: nothing was aborted
+      expect(((await q) as Error).message).toBe('Not connected');
+    } finally { jest.useRealTimers(); }
+  });
+
   test('CrankListFailedError keeps the transfer\'s own words first', () => {
     const e = new CrankListFailedError(new Error(STALLED));
     expect(e.name).toBe('CrankListFailedError');
