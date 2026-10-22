@@ -731,11 +731,16 @@ export function chargeFigureImpl(a: ChargeFigureArgs): QualifiedChargeFigure {
   if (tempRefused) return { pct: null, kind: 'none', label: D6_LABEL, detail: D6_DETAIL, q: withheldCount ?? withheldCharge('the temperature was not measured', ['temperature-invalid']), ...extra() };
   // B5.5 (NEW-1): the resting card's wording, never a number from the excluded rest.
   if (restExcluded && o) {
+    // B5.5 (review round 6): an excluded rest skips the temperature check above, so a rest that is ALSO at a
+    // temperature nobody measured (733a's ground-test rests, all at the frozen 19.6 °C) names both causes and
+    // keeps the D6 remedy: the window closes, the stuck sensor does not. Wording only; still withheld.
+    const tempAlsoInvalid = o.tempValid === false || !finite(o.tempC);
     return {
       pct: null, kind: 'none', label: `last rest withheld, ${chargeAgoText(Math.max(0, o.ageS))}`,
       // The window itself is named once, by the qualifier's reason (the gauge's "No number: ..." line).
       detail: 'The last time the battery was measured at rest, but a data-quality window excludes that reading, so no charge is computed from it.',
-      q: withheldCharge(`the last rest is ${restExcluded}`, ['fault-in-window']), ...extra(),
+      q: withheldCharge(`the last rest is ${restExcluded}${tempAlsoInvalid ? ', and the temperature was not measured' : ''}`,
+        tempAlsoInvalid ? ['fault-in-window', 'temperature-invalid'] : ['fault-in-window']), ...extra(),
     };
   }
   if (withheldCount) {

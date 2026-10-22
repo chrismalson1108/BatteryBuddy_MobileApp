@@ -1317,7 +1317,8 @@ export default function VehicleScreen() {
                 const pctHint = rc.phase === 'settling'
                   ? (b.kind === 'settling' ? 'not yet - it reads high until it settles' : `withheld - ${rc.pct.reason}`)
                   : !chemOk ? 'chemistry unknown'
-                    : ocvExcluded ? `withheld - ${ocvExcluded}`
+                    // B5.5 (review round 6): an excluded rest at an unmeasured temperature names both causes, as the gauge does.
+                    : ocvExcluded ? `withheld - ${ocvExcluded}${b.tempValid === false ? '; the temperature was not measured either' : ''}`
                     : guard == null ? (b.pctWithheld ?? 'temperature not measured')
                       : rc.pct.tier === 'withheld' ? `withheld - ${rc.pct.reason}`
                         : `${rc.pct.range ? `${rc.pct.range} · ` : ''}${TIER_LABEL[rc.pct.tier]}${rc.pct.reason ? ` - ${rc.pct.reason}` : ''}`;

@@ -56,5 +56,10 @@ export function looseStartsCaption(starts: readonly LooseVerdict[]): string {
   return `${lead} ${full} of them ${full === 1 ? 'is a full crank measurement' : 'are full crank measurements'}; the others say why.`;
 }
 
-/** The caption over the events listed apart. */
-export const NOT_STARTS_CAPTION = 'Recorded by the monitor as cranks, but they were not starts: no resistance or health figure is taken from them. Each says why.';
+/**
+ * The caption over the events listed apart. B5.5 (review round 6): it claims only what the code backs for every
+ * row - crankRRefusal refuses a resistance for both classes (notAStart; a capture under NO_BATTERY_BELOW_V) - and
+ * no longer "or health figure": computeSoh refuses these rows only through their flags (NO_START,
+ * CURRENT_CLIPPED), which the real ones carry but a future one need not.
+ */
+export const NOT_STARTS_CAPTION = 'Recorded by the monitor as cranks, but they were not starts: no resistance is shown for them. Each says why.';

@@ -967,6 +967,21 @@ export function restChargeExclusion(
   return `inside a data-quality window that excludes state of charge (${kinds.length ? dqWindowWords(kinds) : 'an unrecognised window'})`;
 }
 
+/**
+ * ⚠️ B5.5 (review round 6): A COUNT SEEDED FROM AN EXCLUDED REST IS A NUMBER FROM THAT REST. The phone's count
+ * seeds from a reading rested 12 h ('seed12h': anchorEpochS, anchorParkedS = the rest behind it), and the gauge
+ * shows it at tier 2 - so a count anchored on a rest restChargeExclusion withholds would put that rest's charge
+ * back on the gauge. The same rule, on the count's own anchor; null for any other count (a 'rested12h' anchor is
+ * the phone's own watched quiet, whose excluded samples the count already skips). Only ever withholds.
+ */
+export function countSeedExclusion(
+  anns: readonly DqAnnotation[], deviceId: string | null | undefined,
+  count: { anchored: boolean; anchorKind: string | null; anchorEpochS: number | null; anchorParkedS: number | null } | null | undefined,
+): string | null {
+  if (!count || !count.anchored || count.anchorKind !== 'seed12h' || count.anchorEpochS == null) return null;
+  return restChargeExclusion(anns, deviceId, count.anchorEpochS, count.anchorParkedS, null);
+}
+
 /* ------------------------------------------------------------------ *
  * TEM-5: the parked-draw and live cards
  * ------------------------------------------------------------------ */

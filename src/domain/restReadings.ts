@@ -1174,12 +1174,24 @@ export function clock(epochS: number): string {
   return new Date(epochS * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-/** One line under a rest's date: how long it sat and what disturbed it. */
-export function restSummaryLine(r: Rest): string {
+/**
+ * ⚠️ B5.5 (review round 6): "IN PROGRESS" IS THE VEHICLE SCREEN'S FRESHNESS RULE, NOT `ongoing` ALONE. `ongoing`
+ * means "the last period, not ended by an engine row" (preCrankRestReading and settlingLine need exactly that), so
+ * the Falcon's 09-27 rest, whose log ended 23 days before, read "Parked 15 h so far" on the rests list and rest
+ * detail while the vehicle screen's OCV panel said "where its log ends". A rest is in progress only while it is the
+ * ongoing one AND its newest logged reading is within LOG_GAP_S (20 min) of now - the vehicle panel's rule.
+ * Not in progress only ever adds a refusal or past-tense wording.
+ */
+export function restInProgress(r: Rest, nowS: number): boolean {
+  return r.ongoing && r.lastLogS != null && Number.isFinite(nowS) && nowS - r.lastLogS <= LOG_GAP_S;
+}
+
+/** One line under a rest's date: how long it sat and what disturbed it. "so far" only while restInProgress. */
+export function restSummaryLine(r: Rest, nowS: number): string {
   if (!r.hasLog) return r.readings65.length || r.direct.some((d) => d.kind === 'board-12h') ? 'Board readings only' : 'Phone reading only';
   const parked = (r.lastLogS ?? r.startS) - r.startS;
   const len = `${r.engineOff ? '' : 'more than '}${hrs(parked)}`;
-  const parts = [r.endedByEngine ? `Parked ${len}` : r.ongoing ? `Parked ${len} so far` : `Parked ${len}, then the log stops`];
+  const parts = [r.endedByEngine ? `Parked ${len}` : restInProgress(r, nowS) ? `Parked ${len} so far` : `Parked ${len}, then the log stops`];
   if (r.loads.length) parts.push(`drew current ${r.loads.length === 1 ? 'once' : `${r.loads.length} times`}`);
   return parts.join(' · ');
 }

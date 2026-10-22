@@ -140,7 +140,43 @@ adversarial review, the gate and a Simulator check. Built, not yet reviewed:**
   frozen temperature before; both withhold. The home card still gives the
   temperature, because it quotes a different reading (the stored 65-minute row:
   fleetCharge reads 26 h of log, the vehicle screen B5.4's D4 window). Aligning
-  which rest the two pick is the D4 owner's.
+  which rest the two pick is the D4 owner's. (Since review round 6 both the
+  gauge and the resting card on 733a name the frozen temperature as well:
+  "..., and the temperature was not measured", with the sensor remedy.)
+- Replay (owner of `test-support/backtest/replay.ts`, review round 6 finding 1):
+  `lastRestAt`, the replay's copy of fleetCharge's last-rest pick, does not apply
+  `restChargeExclusion`, so the backtest's charge-figure metrics still count
+  last-rest figures the app now withholds (733a's GROUND_TEST rests, the
+  Falcon's CLOCK_UNRELIABLE rests). Set `excluded: restChargeExclusion(anns,
+  device, settled.atS, settled.restedS, settled.parkedS)` (and the same for the
+  stored fallback) in lastRestAt, then re-check the replay pins; any move can
+  only be toward withholding more.
+- The "Resting voltage, two ways" product call above also covers the rests
+  list's "How good the 65-minute prediction was: -85 mV on average ... over 2
+  rests" (review round 6 finding 6): on the Falcon it is averaged over the
+  CLOCK_UNRELIABLE rests, whose 12-hour time depends on the unreliable clock.
+  Decide together whether an 'ocv' window also withholds voltage tiers and
+  these statistics.
+**Done in B5.5 review round 6 (orchestrator round; each only withholds, refuses
+or corrects wording):**
+- "In progress" is one rule: `restReadings.restInProgress` (the newest rest,
+  not ended by the engine, AND its last logged reading within LOG_GAP_S of
+  now; the vehicle OCV panel's rule). The rests list and the rest detail's
+  summary line say "so far" only then (the Falcon's log-ended rest now reads
+  "Parked 15 h, then the log stops"), and the rest detail passes it to
+  ocvMethods as `ongoing`. `Rest.ongoing` itself is unchanged
+  (preCrankRestReading and settlingLine depend on it).
+- The phone count never seeds from an excluded rest (`vehicleView.countSeedExclusion`
+  on a 'seed12h' anchor): fleetCharge's persisted count and its fresh seed,
+  the store's connect path, and `recheckCountSeed` after the first sync (which
+  fails closed when the annotations cannot be read). The legacy fields seed as
+  before (D51).
+- `crankRRefusal` refuses a capture whose voltage fell below 3 V
+  (NO_BATTERY_BELOW_V) even without NO_START (last, so no existing reason
+  changes); the Trips "not a start" caption claims only "no resistance is
+  shown for them" (computeSoh refuses these rows only through their flags).
+- Test for the alert inputs' `excluded` guard (an excluded newer rest does not
+  suppress the count-ceiling soc_low rule).
 
 **Recorded by B3.5 (ALG-TLAG, lagged board temperature), for the orchestrator
 or Chris to decide - two plan claims the data contradicts.** Neither was

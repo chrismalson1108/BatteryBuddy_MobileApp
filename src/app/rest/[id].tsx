@@ -9,7 +9,7 @@ import { OCV_MAX_DECAY_RATIO, OCV_WINDOWS_MIN, restPointsFrom, type RestPoint } 
 import { ocvMethods, restVoltageMethods } from '../../domain/methods';
 import { restEma } from '../../domain/ocvEma';
 import {
-  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restSummaryLine, settledFully, unsettledHint,
+  clock, directLabel, findRest, hoursText, mainReading65, noReadingReason, REFUSAL_TEXT, restInProgress, restSummaryLine, settledFully, unsettledHint,
   type DirectReading, type Reading65, type Rest, type Verdict,
 } from '../../domain/restReadings';
 import { loadRestsQualified, type QualifiedRests } from '../../lib/restsData';
@@ -132,6 +132,11 @@ export default function RestDetailScreen() {
   const stretchLastS = stretch.length ? rest.startS + stretch.reduce((m, p) => (p.t > m ? p.t : m), -Infinity) * 60 : null;
   const stretchExcluded = stretchLastS != null && loaded
     ? restOcvExclusion(loaded.annotations, deviceId, stretchLastS, stretchLastS - rest.startS, null) : null;
+  // B5.5 (review round 6): in progress by the vehicle screen's freshness rule (restReadings.restInProgress), not
+  // `rest.ongoing` alone: a rest whose log ended weeks ago is not "so far", and ocvEstimates treats its measured-12 h
+  // row that ends in the window as refused, not "not yet" (its `refusal`; ocvMethods passes the volts only).
+  const restNowS = Math.floor(Date.now() / 1000);
+  const restLive = restInProgress(rest, restNowS);
 
   /* ---- every reading, in order ----------------------------------------- */
   type Item = { atS: number; title: string; sub: string | null; value: string | null; counts: boolean; tone: string };
@@ -202,7 +207,7 @@ export default function RestDetailScreen() {
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
         {/* ---- the reading that counts -------------------------------- */}
         <Card>
-          <Caption>{restSummaryLine(rest)}</Caption>
+          <Caption>{restSummaryLine(rest, restNowS)}</Caption>
           {best ? (
             <>
               <Row style={{ marginTop: space.sm }} gap={space.lg}>
@@ -370,7 +375,7 @@ export default function RestDetailScreen() {
         ) : stretch.length >= 20 ? (
           <MethodComparison
             title="Other ways to predict it"
-            methods={ocvMethods(stretch, { ongoing: rest.ongoing, ...qctx })}
+            methods={ocvMethods(stretch, { ongoing: restLive, ...qctx })}
             hint={`Each predicts the voltage 12 hours after ${rest.engineOff ? 'the engine stopped' : 'the log on this phone began (the engine stop was not seen, so every time here is counted from the first logged reading)'} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from the ${stretch.length} logged readings since ${clock(rest.startS)}. Loads and the 30 minutes after each are left out. Tap a row for what it assumes.`}
           />
         ) : null}

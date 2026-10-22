@@ -246,6 +246,9 @@ describe('NEW-1: no surface turns the Falcon\'s excluded 09-28 rest into a charg
     const list = await render(<L />);
     expect(list).not.toMatch(/≈\s?\d+\s?%/);
     expect(list).toContain(`no charge figure - the reading is ${WINDOW}`);
+    // Round 6: a rest whose log ended weeks ago is not "so far" on the list (restInProgress, the vehicle panel's rule).
+    expect(list).not.toMatch(/so far/);
+    expect(list).toContain('then the log stops');
     const rest = withBest[withBest.length - 1];
     setParams({ id: `${FALCON}:${rest.id}`, at: String(rest.best.atS) });
     const R = require('../src/app/rest/[id]').default;
@@ -256,6 +259,64 @@ describe('NEW-1: no surface turns the Falcon\'s excluded 09-28 rest into a charg
     // Its open-circuit estimates are withheld as on the vehicle screen (the CDR's 12.272 V is not printed).
     expect(detail).toContain(`Withheld: this rest is ${WINDOW}`);
     expect(detail).not.toContain('12.272');
+    // Round 6: the newest (log-ended) rest's detail is not "so far" either.
+    const newest = q.rests.find((r: any) => r.ongoing);
+    expect(newest).toBeTruthy();
+    setParams({ id: `${FALCON}:${newest.id}`, ...(newest.best ? { at: String(newest.best.atS) } : {}) });
+    const newestDetail = await render(<R />);
+    expect(newestDetail).not.toMatch(/so far/);
+    expect(newestDetail).toContain('then the log stops');
+  });
+});
+
+/* ------------------------------------------------------------------ round 6: 733a's ground-test rest at the frozen temperature */
+
+describe('round 6: 733a\'s newest settled rest (inside GROUND_TEST, at the frozen 19.6 °C) names both causes', () => {
+  const F733A = '441d644f733a_20260929_20261020';
+  const DEV733A = '441d644f733a';
+  let car: { vid: string; summary: any };
+  beforeAll(async () => {
+    const fx = loadFixture(F733A);
+    const vid = 'veh-733a-b55';
+    const bid = fx.header.battery.id;
+    await DB.createVehicle({ id: vid, name: 'Car 733a' });
+    await DB.createBattery({
+      id: bid, vehicle_id: vid, device_id: DEV733A, chemistry: fx.header.battery.chemistry,
+      rated_cca: fx.header.battery.rated_cca, rated_ah: fx.header.battery.rated_ah, installed_at: fx.header.battery.installed_at,
+    });
+    await DB.upsertDevice({ device_id: DEV733A, vehicle_id: vid, firmware: '0.30.1', hardware: 'V2', transport: 'ble', peripheral_id: null, last_seen_at: fx.header.period.to_s, zeroed: 1 } as any);
+    await DB.insertSamples(DEV733A, fx.samples
+      .filter((x) => x.volts != null && x.amps != null)
+      .map((x) => ({ epochS: x.board_epoch_s, volts: x.volts as number, amps: x.amps as number, tempC: x.temp_raw, soc: x.soc })) as any);
+    await DB.insertCloudEstimatorStates(fx.estimator as any);
+    await DB.insertCloudCalibrations(fx.calibration.map((c) => ({ ...c, device_id: DEV733A })));
+    for (const o of [...fx.ocvReadings].sort((a, b) => a.epoch_s - b.epoch_s)) {
+      // eslint-disable-next-line no-await-in-loop
+      await DB.recordOcv(DEV733A, { epochS: o.epoch_s, volts: o.volts, tempC: o.temp_c, soc: o.soc, restedS: o.rested_s, firmware: null }, 0);
+    }
+    await require('../src/lib/dq').seedKnownAnnotations();
+    const device = (await DB.getDeviceForVehicle(vid))!;
+    const base = fixtureStore.getState().fleet[0];
+    car = {
+      vid,
+      summary: {
+        ...base, vehicle: { ...base.vehicle, id: vid, name: 'Car 733a' }, battery: await DB.currentBattery(vid), device,
+        soh: null, sohProvisional: null, socState: null, lastSample: null, lastRest: null, chargeInputs: null, tempValid: undefined,
+      },
+    };
+  }, 240_000);
+
+  it('the gauge and the resting card: withheld for the ground test AND the unmeasured temperature, with the sensor remedy', async () => {
+    only(car.summary);
+    setParams({ id: car.vid });
+    const V = require('../src/app/vehicle/[id]').default;
+    const text = await render(<V />);
+    const GT = 'inside a data-quality window that excludes state of charge (ground test)';
+    // IN-SAMPLE REGRESSION PIN on the 733a record (what is withheld and said, not accuracy evidence).
+    expect(text).toContain(`No number: the last rest is ${GT}, and the temperature was not measured`);
+    expect(text).toContain(`withheld - ${GT}; the temperature was not measured either`);
+    expect(text).toMatch(/To improve: [^]*Fix or replace the temperature sensor\./);
+    expect(text).not.toMatch(/≈\s?\d+\s?%/);
   });
 });
 

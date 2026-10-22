@@ -439,6 +439,13 @@ describe('the ceiling rule (B1.6 hand-off): a count withheld only for its width 
     expect(chargeAlertInputs({ ...base, lastRest: { ...newerRest, epochS: t - 40 * 86400 } }, t).chargeCeiling).toEqual(c.chargeCeiling);
     // A newer rest that cannot be converted (temperature not a measurement) does not outrank it either.
     expect(chargeAlertInputs({ ...base, lastRest: { ...newerRest, tempC: null } }, t).chargeCeiling).toEqual(c.chargeCeiling);
+    // B5.5 (review round 6): a newer, convertible rest that a data-quality window EXCLUDES does not outrank it either
+    // (restOutranksCount's `excluded` guard, chargeFigureImpl's restConvertible): the card shows no figure from that
+    // rest, so the count-ceiling soc_low rule must still see the count. Without the guard the ceiling is null here.
+    const excludedRest = { ...newerRest, excluded: 'inside a data-quality window that excludes state of charge (ground test)' };
+    const withExcluded = chargeAlertInputs({ ...base, lastRest: excludedRest }, t);
+    expect(withExcluded.chargeCeiling).not.toBeNull();
+    expect(withExcluded.chargeCeiling).toEqual(c.chargeCeiling);
     // The board's own count shown (tier 1, firmware 0.34.0+): the card shows it, so no ceiling from the phone count.
     const window = countWindowFromLog(Array.from({ length: 18 }, (_, i) => ({ epoch_s: t - 3 * 3600 + 600 * i, volts: 12.6, amps: -0.05, temp_c: 25 })), t - 3 * 3600, t);
     const board = { firmware: '0.34.0', soc: 0.85, atS: t - 60, anchored: true, anchorKind: 'rested12h', anchorAgeMaxS: 3 * 3600,
