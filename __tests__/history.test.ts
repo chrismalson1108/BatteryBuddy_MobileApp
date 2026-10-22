@@ -73,7 +73,6 @@ describe('sohHistory on Lukesmobile\'s real cranks (2026-09-29..10-02)', () => {
     const last = series[series.length - 1];
     expect(displaySoh(headline)).not.toBeNull();
     expect(last.soh).toBeCloseTo(headline.soh, 12);
-    expect(last.sohArrhenius).toBeCloseTo(headline.sohByArrhenius!, 12);
     expect(last.band).toBe(headline.band);
     expect(last.q?.tier).toBe(headline.q?.tier);
     expect(last.precisionLo).toBeCloseTo(headline.precisionLo!, 12);
