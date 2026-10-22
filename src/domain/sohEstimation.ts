@@ -1328,15 +1328,16 @@ export function computeSoh(input: SohInput): SohResult {
   const arr = recent
     .map((c) => { const r = internalResistance(c); return r != null && r > 0 ? resistanceAt25C(r, c.tempC!) : null; })
     .filter((r): r is number => r != null).sort((a, b) => a - b);
+  // Chris, 2026-10-22: sohByArrhenius stays computed (methods.ts' own rejected comparison row still reads
+  // it), but the "Arrhenius would read X%" clause is hidden here - the one-sided case against it (SOH-6,
+  // D14) reverses the 2026-09-25 "show both" call, so this factor no longer surfaces that comparison.
   const sohByArrhenius = arr.length ? sohFromResistance(arr[Math.floor(arr.length / 2)], ref!) : null;
   const temps = recent.map((c) => c.tempC).filter((t): t is number => t != null);
   factors.push({
     label: 'Temperature input',
     value: 'board temperature (follows engine-bay air within minutes; the battery lags by hours), not electrolyte'
       + (temps.length ? `: ${Math.min(...temps).toFixed(0)}–${Math.max(...temps).toFixed(0)} °C across these cranks` : '')
-      + ', normalised with the CDR curve'
-      + (sohByArrhenius != null && Math.abs(sohByArrhenius - soh) >= 0.005
-        ? `; Arrhenius (rejected by this battery's data) would read ${Math.round(sohByArrhenius * 100)} %` : ''),
+      + ', normalised with the CDR curve',
     impact: 0,
     state: 'context',
   });

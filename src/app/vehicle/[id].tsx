@@ -64,6 +64,15 @@ const CRANK_LIST_N = 40;
 /** The history list's read cap ("every crank on this battery"); a list this long may not be every one. */
 const HISTORY_CRANK_LIMIT = 100_000;
 
+/**
+ * Chris, 2026-10-22: hide the Arrhenius comparison rows ('r0-endpoint-arrhenius' in sohMethods,
+ * 'temp-arrhenius' in tempMethods) for now - reverses the 2026-09-25 "show both" call now that the
+ * measured case against Arrhenius (SOH-6, D14) is one-sided. The rows stay computed in methodsSoh.ts;
+ * this is the only filter standing between them and the screen, so showing them again later is cheap.
+ */
+const HIDDEN_METHOD_IDS = new Set(['r0-endpoint-arrhenius', 'temp-arrhenius']);
+const hideArrhenius = (methods: ReturnType<typeof sohMethods>) => methods.filter((m) => !HIDDEN_METHOD_IDS.has(m.id));
+
 export default function VehicleScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const t = useTheme();
@@ -1169,7 +1178,7 @@ export default function VehicleScreen() {
         />
         <MethodComparison
           title="State of health"
-          methods={sohMethods({
+          methods={hideArrhenius(sohMethods({
             // SOH-14 / C4: the crank itself (marked: frozen, data quality), so every row reads the app's own
             // dV/|I| on the CDR curve and a refused temperature voids the normalised rows; the board's r_int
             // gets its own row. The deprecated normalised inputs are not passed.
@@ -1190,7 +1199,7 @@ export default function VehicleScreen() {
             ratedCcaSource: hbCcaSource as Parameters<typeof sohMethods>[0]['ratedCcaSource'],
             groupRange: (() => { const g = hbGroup ? findGroup(hbGroup) : null; return g ? { ccaMin: g.ccaMin, ccaMax: g.ccaMax } : null; })(),
             ratedAh: hbAh, deviceId,
-          })}
+          }))}
           hint={
             /* ⚠️ THESE ARE ONE CRANK, AND THE HEADLINE DELIBERATELY IS NOT.
                computeSoh takes a median of up to ten and refuses a band under
@@ -1216,18 +1225,15 @@ export default function VehicleScreen() {
                 : 'From the latest crank; the health figure above is a median of up to ten. Tap a row to see what it measures and where it is weak.'
           }
         />
-        {/* ⚠️ THE TWO TEMPERATURE CURVES, SHOWN RATHER THAN CHOSEN. The app
-            normalises with Arrhenius and the CDR specifies piecewise gains;
-            they agree at 25 °C and diverge sharply away from it - about 15
-            points of SOH at 38 °C, 44 at 60 °C. Before
-            this, whichever one ran produced a single plausible number with
-            nothing on screen saying a choice had been made. Only rendered
-            when there is a real crank behind it - an empty comparison of two
-            dashes teaches nothing. */}
+        {/* ⚠️ Chris, 2026-10-22: the Arrhenius row is hidden here too (methodsSoh.ts' temp-arrhenius, same
+            HIDDEN_METHOD_IDS filter as the SoH panel above) - the one-sided case against it (SOH-6, D14)
+            reverses the 2026-09-25 "show both" call. The CDR curve is what normalises the headline; this
+            panel is now the raw figure and the lagged-temperature estimate shown beside it, never chosen
+            over it. Only rendered when there is a real crank behind it - an empty comparison teaches nothing. */}
         {lastMeasurableCrank?.rInt != null ? (
           <MethodComparison
             title="Temperature normalisation"
-            methods={tempMethods({
+            methods={hideArrhenius(tempMethods({
               r0Raw: lastMeasurableCrank.rInt,
               // A stuck sensor is no temperature (frozenTemp.ts), and neither is one under a temperature-purpose
               // annotation (TEMP_INVALID, ...; sohMethods voids its rows the same way): no correction from it.
@@ -1235,12 +1241,12 @@ export default function VehicleScreen() {
               // B5.4 review round 1: the same R-refusal rule as the SoH panel above and the crank card (a ground
               // test, an interleaved window, no start, rest uncertain, clipped, marks unread): no mΩ row then.
               rRefused: crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed }),
-            })}
+            }))}
             hint={crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })
               ? `The newest crank's resistance is not a measurement (${crankRRefusal(lastMeasurableCrank, { marksFailed: cranksMarksFailed })}), so no curve is applied to it.`
               : lastCrankTempVoid
-              ? "The monitor's temperature reading for this crank is not a measurement (stuck, or marked invalid), so neither curve can correct it to 25 °C."
-              : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}. The further from 25 °C, the more the two curves disagree.`}
+              ? "The monitor's temperature reading for this crank is not a measurement (stuck, or marked invalid), so the curve cannot correct it to 25 °C."
+              : `Measured at ${lastMeasurableCrank.tempC != null ? `${lastMeasurableCrank.tempC.toFixed(0)} °C` : 'an unrecorded temperature'}.`}
           />
         ) : null}
         {/* ---------------- how the OCV is arrived at ---------------- *
