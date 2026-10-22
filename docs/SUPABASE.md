@@ -9,11 +9,17 @@ phone-only design genuinely cannot do:
 
 A third reason, a notification that arrives when you have *not* been near the
 vehicle, is the one the cloud was originally justified by and it is **not built**:
-there is no server-side rule evaluation, no `pg_cron`, no edge function and no push
-sender, and `push_tokens` is empty (`OPEN_WORK.md`, "Push / local notifications are
-NOT implemented").
+there is no server-side rule evaluation, no `pg_cron` and no push sender, and
+`push_tokens` is empty (`OPEN_WORK.md`, "Push / local notifications are NOT
+implemented"). The two edge functions in `supabase/functions/` serve the WiFi
+uplink below; neither evaluates anything.
 
-The device never talks to the cloud. The phone stays the transport of record.
+**The phone stays the transport of record.** The one exception is a board running
+the 16 MB WiFi build (firmware 0.35.0, env `batterybuddy_wifi16`): it posts its newest
+snapshot to **`device_live` and nothing else**, only through the `device-ingest` edge
+function, with a revocable per-device token. Cranks, waveforms, log rows, OCV and
+every other table still reach the cloud only through the phone. A 4 MB board never
+talks to the cloud. See "The WiFi uplink" at the end of this file.
 
 ---
 
@@ -164,7 +170,8 @@ Facts here come from the migration files (`ls supabase/migrations | wc -l` print
 the count; it was 26 on 2026-10-01, all of them applied to the live project, max
 version 20261001180000 in `supabase_migrations.schema_migrations`) and from
 read-only queries on the live project on 2026-10-01. Re-run the query rather than
-trusting the figure.
+trusting the figure. `20261022120000_wifi_uplink.sql` is written but **not applied**
+as of 2026-10-22; once pushed it adds two tables and one policy to the counts below.
 
 - **The schema mirrors `src/db/schema.ts` closely**, not one-for-one: same column
   names and types, epoch-second integers, text UUID keys, so the sync layer is mostly
@@ -247,3 +254,76 @@ from auth.users`). Their data is reachable only from the phone that created it, 
 signing out of one is permanent data loss. Whether anonymous sign-ins are also
 disabled in the Auth settings is a dashboard setting this repo cannot see; it is a
 product call for Chris.
+
+## The WiFi uplink (`device_live`, two edge functions)
+
+Firmware 0.35.0's `batterybuddy_wifi16` build, on a board with a 16 MB module, joins
+WiFi every 15 min parked and every 60 s with the engine running, posts one snapshot,
+and switches its radio off (firmware repo `docs/PLAN_WIFI_UPLINK.md`). The 4 MB
+boards run the `batterybuddy` build, which has no radio code. Schema:
+`20261022120000_wifi_uplink.sql`. Code: `supabase/functions/`.
+
+**What the board sends.** The JSON from the firmware's `src/UplinkPayload.h`: a few
+health fields plus the Telemetry (28 B), RawState (124 B) and Status (40 B) BLE frames,
+base64, byte for byte as the board seals them for BLE, CRC-16 included. The app
+decodes the cloud copy with the same `src/device/codec.ts` it uses over BLE.
+
+**The device writes only `device_live`, only through `device-ingest`, with a
+revocable per-device token**, minted server-side - `OPEN_WORK.md` section G's
+requirement, because a service key on a board in a car park is extractable by anyone
+with the car:
+
+| | |
+|---|---|
+| `device_uplink_tokens` | One row per minted token: `owner_id`, `device_id`, `token_sha256`, `created_at`, `revoked_at`, `last_used_at`. Only the **sha256** of the token is stored. At most one active (unrevoked) token per `(owner_id, device_id)`. RLS on with **no policy**, and every privilege revoked from `anon` and `authenticated`: only the edge functions (service role) can see it. |
+| `device_live` | The newest snapshot per `(owner_id, device_id)`, overwritten by each accepted post (no history). `received_at` is the **server's** clock and is the snapshot's age. The three frames as base64 are the record; `volts`, `amps`, `temp_c`, `soc_pct`, `soh_pct`, `telemetry_flags`, `crank_count` are the function's decode of Telemetry for queries, NULL where the board sent its no-reading sentinel. RLS: the owner may `select`; no client role may write. Not in the realtime publication: the app polls it. |
+| `device_live_ingest(...)` | The upsert and its 5 s rate limit, as one statement (`on conflict ... do update ... where received_at <= now() - 5 s`), so two racing posts cannot both pass. `SECURITY INVOKER`, `EXECUTE` for `service_role` only. |
+| `rotate_device_uplink_token(...)` | Revokes the pair's active token and stores the new hash in one transaction. Same privileges. |
+| `firmware_releases.channel` | Also accepts `stable-wifi16` and `beta-wifi16`. A separate channel, not a variant column, because every app before this one asks for `channel = 'stable'` with no variant filter: a wifi16 image on its own channel can never be offered to a 4 MB board by an old app. |
+
+**`device-uplink-token`** (`verify_jwt = true`). The signed-in app POSTs
+`{"device_id": "<12 hex>"}`. The function checks, **with the caller's own JWT** (so
+row level security applies) and `owner_id = the caller`, that the `devices` row
+exists (else 404 `device_not_found`); revokes that board's active token; stores the
+sha256 of 32 fresh random bytes; and returns `{"token": "<64 hex>", "device_id"}`.
+The plaintext is in that response and nowhere else: never stored, never logged. The
+app hands it to the board over BLE (`SetUplinkToken`).
+
+**`device-ingest`** (`verify_jwt = false`: the board has no Supabase session; the token
+is the authentication). `POST` with `Authorization: Bearer <64 hex>`; the owner and
+the device come from the token's row, never from the body. Answers, as JSON:
+
+| status | `error` | when |
+|---|---|---|
+| 200 | - | written; body `{"ok": true, "server_epoch": <unix s>}` (the board only logs the time) |
+| 400 | `bad_json`, `not_object`, `bad_version`, `bad_field`, `bad_base64`, `bad_length`, `bad_crc` (+ `field`) | the body is not the v1 schema, or a frame has the wrong length or CRC |
+| 401 | `bad_bearer` / `token_rejected` | no `Bearer <64 hex>` / unknown or revoked token |
+| 405 | `method_not_allowed` | not `POST` |
+| 409 | `device_mismatch` | the body's `dev` is not the token's device |
+| 413 | `body_too_large` | over 4096 bytes (the firmware's longest body is ~560) |
+| 429 | `rate_limited` | that board's row was written less than 5 s ago |
+
+**Security, in short** (the plan's section 7): a stolen token can overwrite one board's
+`device_live` row, at most every 5 s, and re-running WiFi setup in the app revokes it.
+Minting needs a `devices` row under the caller's account and nothing proves possession
+of the board - the same class as the accepted, unauthenticated BLE risk (`CLAUDE.md`,
+D2), not a new one.
+
+**Tests.** `deno test supabase/functions` (no permissions, no network) runs the
+validator, the CRC, the firmware's golden body (`_shared/uplink_golden.ts`, the
+firmware's `kUplinkJson`) and both handlers against a fake database.
+`__tests__/wifiUplinkCloud.test.ts` (in `npx jest`) pins the migration's privileges and
+cross-checks the function's decoder against `codec.ts`. `tsconfig.json` and jest both
+exclude `supabase/functions`: it is Deno code.
+
+**Deploying** (Chris; in this order, after review). Through the repo wrapper, so the
+token in `.env.local` - not the keychain - decides the account:
+
+```bash
+npm run supabase -- db push                                          # 20261022120000_wifi_uplink.sql
+npm run supabase -- functions deploy device-uplink-token
+npm run supabase -- functions deploy device-ingest --no-verify-jwt
+```
+
+Both functions read only `SUPABASE_URL`, `SUPABASE_ANON_KEY` and
+`SUPABASE_SERVICE_ROLE_KEY`, which the edge runtime provides: no secret to set.
