@@ -234,10 +234,13 @@ describe(`cloud: ${FILE}`, () => {
     // Same source only; last write wins on updated_at, except that an analysis
     // row's seed version decides first, so an older app's seed never rolls a
     // correction back (review note, 2026-10-20).
-    expect(fn![1]).toContain('if new.source is distinct from old.source or case when old.source = \'analysis\''
+    // The CASE must be parenthesised: PL/pgSQL ends an IF condition at the
+    // first THEN, so the unparenthesised form failed in Postgres with "syntax
+    // error at end of input" (production carries the parenthesised version).
+    expect(fn![1]).toContain('if new.source is distinct from old.source or (case when old.source = \'analysis\''
       + ' and coalesce(new.detector_version, 0) <> coalesce(old.detector_version, 0)'
       + ' then coalesce(new.detector_version, 0) < coalesce(old.detector_version, 0)'
-      + ' else new.updated_at < old.updated_at end then');
+      + ' else new.updated_at < old.updated_at end) then');
     expect(fn![1]).toContain('new.changed_at := now();');
     expect(s).toContain('create trigger trg_guard_annotation before update on public.data_annotations for each row execute function public.guard_annotation_update();');
   });
