@@ -365,6 +365,28 @@ export function preCrankTemp(rows: readonly { epoch_s: number; temp_c: number | 
   return { medianC: xs.length % 2 ? xs[m] : (xs[m - 1] + xs[m]) / 2, n: xs.length };
 }
 
+/** First index whose epoch_s is >= t (lower) or > t (upper), in rows sorted ascending by epoch_s. */
+function boundOf(sorted: readonly { epoch_s: number }[], t: number, upper: boolean): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (upper ? sorted[m].epoch_s <= t : sorted[m].epoch_s < t) lo = m + 1; else hi = m;
+  }
+  return lo;
+}
+
+/**
+ * Exactly the rows preCrankTemp reads - [t - PRE_TEMP_WINDOW.fromS, t - PRE_TEMP_WINDOW.toS] - cut by binary
+ * search out of a log SORTED ascending by epoch_s with finite epochs (as DB.listSamples returns it), so
+ * preCrankTemp(preCrankTempRows(rows, t), t) is preCrankTemp(rows, t) for every such log. F1: the fleet
+ * refresh scanned the whole log once per crank (95 cranks x 87,000 rows on 733a). Change both together.
+ * Pure.
+ */
+export function preCrankTempRows<R extends { epoch_s: number }>(sorted: readonly R[], t: number): readonly R[] {
+  return sorted.slice(boundOf(sorted, t - PRE_TEMP_WINDOW.fromS, false), boundOf(sorted, t - PRE_TEMP_WINDOW.toS, true));
+}
+
 /**
  * SOH-5's fallback once the raw rows around a crank are pruned (the phone
  * keeps 14 days of raw rows, rollupAndPrune; the headline window is 45): the

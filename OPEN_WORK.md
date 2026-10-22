@@ -48,6 +48,25 @@ section Z for the current state.
    ready, and refreshFleet got much heavier in the accuracy batch (every crank
    marked, the whole log read, per refresh). To do: measure, then render the
    last known fleet at once and refresh behind it, and cut the refresh cost.
+   **Built on branch acc/F1 (package F1, not shipped):** the last computed
+   fleet is kept in the phone's SQLite (fleet_cache, schema v23) and shown at
+   launch exactly as computed, with "Updating… (as of HH:MM)" on the home and
+   vehicle screens until the refresh lands ("Could not update. Showing figures
+   as of HH:MM." if it fails); a cache from another JS_BUILD or format, or one
+   that no longer matches every vehicle, battery and board, is ignored and the
+   launch waits as before; alerts are never judged on it. refreshFleet is
+   single-flight (the launch no longer runs two cold refreshes side by side)
+   and three per-crank whole-log scans became binary-searched windows with
+   byte-identical summaries on both fixtures: node, 733a, cold 711 -> 393 ms,
+   warm 165 -> 92 ms. Not done (perf.md recs 4-6): one log read per refresh,
+   crank marks cached across launches, yielding inside the long loops. Not
+   measured on a phone (Hermes is interpreted on iOS; expect it slower).
+   **Remaining launch wait the cache cannot remove: the auth token refresh.**
+   The tabs mount only after RootLayout's `getSession()` resolves; on a
+   relaunch after the access token is near expiry (about an hour, Supabase's
+   default; this project's setting not checked) auth-js refreshes it over the
+   network first, so the spinner waits a round trip before the cached fleet can
+   show (analysis3/verify-perf.md item 5). Unmeasured on a phone.
 3. **Update in the background from the database** ("if Luke's app is updating
    then the battery buddy app [should] just update"). Today: a realtime
    subscription on vehicles, batteries, crank_events and alerts triggers a

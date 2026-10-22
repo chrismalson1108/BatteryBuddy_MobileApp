@@ -36,6 +36,7 @@ import { clearGapUnverified, loadPersistedSocState, markGapUnverified, persistSo
 import { vehicleHealth } from './fleetHealth';
 import { commissioningBaseline } from './commissioningBaseline';
 import { vehicleCharge } from './fleetCharge';
+import { loadFleetCache, saveFleetCache } from './fleetCache';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
@@ -117,6 +118,15 @@ interface AppState {
    */
   startupPhase: 'open' | 'load' | null;
   fleet: VehicleSummary[];
+  /**
+   * F1 fast-start: ms epoch when the fleet ON SCREEN was computed, while it is the one kept from an earlier
+   * launch (src/state/fleetCache.ts); null once this launch's own refreshFleet has replaced it. The home
+   * and vehicle screens say "Updating… (as of HH:MM)" while it is set (fleetCacheLine), and runAlertPass
+   * refreshes before it judges anything.
+   */
+  fleetCachedAt: number | null;
+  /** Why the refresh behind a cached fleet failed, or null. Shown with the cached figures' time, never alone. */
+  fleetRefreshError: string | null;
   alerts: DB.AlertRow[];
 
   /* connection */
@@ -584,11 +594,51 @@ const refusedWaveforms = new Map<string, Set<number>>();
 let realtimeChannel: { unsubscribe: () => void } | null = null;
 let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * ⚠️ ONE FLEET REFRESH AT A TIME, AND A CALL NEVER GETS AN OLDER ONE (F1). The home tab's focus effect and
+ * init() both refreshed at launch, side by side, so the first launch paid for two cold refreshes at once; and
+ * two overlapping refreshes could land in either order, the one that read the database FIRST painting
+ * last. Now a call made while a refresh runs waits for ONE more refresh that starts after the running one
+ * ends (shared by every call made meanwhile), so whatever the caller wrote before calling is in the fleet
+ * it awaits, and refreshes never overlap.
+ */
+let refreshRunning: Promise<void> | null = null;
+let refreshQueued: Promise<void> | null = null;
+/** Refreshes completed this launch: a cached fleet is shown only before the first. */
+let refreshesCompleted = 0;
+
+/** Open alert count and worst severity for one vehicle, from the alert rows. */
+function alertSummaryFor(alerts: readonly DB.AlertRow[], vehicleId: string): Pick<VehicleSummary, 'openAlerts' | 'worstSeverity'> {
+  const mine = alerts.filter((a) => a.vehicle_id === vehicleId);
+  const worst = mine.reduce<'info' | 'warn' | 'critical' | null>((w, a) => {
+    if (a.severity === 'critical') return 'critical';
+    if (a.severity === 'warn' && w !== 'critical') return 'warn';
+    return w ?? (a.severity as any);
+  }, null);
+  return { openAlerts: mine.length, worstSeverity: worst };
+}
+
+/** Worst health first — a fleet view exists so the problem finds you. Sorts in place and returns the list. */
+function sortFleet(summaries: VehicleSummary[]): VehicleSummary[] {
+  summaries.sort((a, b) => {
+    const sev = (s: VehicleSummary) => (s.worstSeverity === 'critical' ? 0 : s.worstSeverity === 'warn' ? 1 : 2);
+    if (sev(a) !== sev(b)) return sev(a) - sev(b);
+    // Unmeasured vehicles sort LAST rather than as perfectly healthy.
+    // Ranking them among the measured ones asserts a health we do not have,
+    // and `?? 1` put a vehicle with no usable cranks at the top of the fleet.
+    const h = (s: VehicleSummary) => displaySoh(s.soh) ?? Number.POSITIVE_INFINITY;
+    return h(a) - h(b);
+  });
+  return summaries;
+}
+
 export const useApp = create<AppState>((set, get) => ({
   ready: false,
   startupError: null,
   startupPhase: null,
   fleet: [],
+  fleetCachedAt: null,
+  fleetRefreshError: null,
   alerts: [],
   transport: null,
   userDisconnected: false,
@@ -739,6 +789,25 @@ export const useApp = create<AppState>((set, get) => ({
         const n = await DB.removeDemoData();
         if (n) console.log(`[init] removed ${n} simulated vehicle(s)`);
       } catch { /* a failed cleanup must never stop the app starting */ }
+      // ⚠️ F1 FAST-START: THE LAST COMPUTED FLEET AT ONCE, THE REFRESH BEHIND IT. refreshFleet re-grades
+      // every crank of every battery from SQLite, and nothing rendered until it finished ("it takes a few
+      // seconds for the app information to appear", Chris 2026-10-22). The fleet this phone computed last
+      // time is shown first, exactly as computed and marked as such (fleetCachedAt: the screens say "as
+      // of"), and the refresh below replaces it. loadFleetCache refuses a cache from another build or format,
+      // or one that no longer matches every vehicle, battery and board; the launch then waits as before. Not
+      // once a refresh of this launch has landed (the home tab's focus refresh can win the race), and the
+      // alert rows are read fresh, never cached.
+      if (refreshesCompleted === 0 && get().fleetCachedAt == null) {
+        const cached = await loadFleetCache();
+        if (cached && refreshesCompleted === 0) {
+          let alerts: DB.AlertRow[] | null = null;
+          try { alerts = await DB.listAlerts(false); } catch { alerts = null; }
+          if (alerts && refreshesCompleted === 0) {
+            const fleet = sortFleet(cached.summaries.map((f) => ({ ...f, ...alertSummaryFor(alerts!, f.vehicle.id) })));
+            set({ fleet, alerts, fleetCachedAt: cached.computedAtMs, fleetRefreshError: null, ready: true });
+          }
+        }
+      }
       await get().refreshFleet();
       set({ ready: true });
       // ⚠️ A COLD LAUNCH NEVER FIRES AppState 'active', so the foreground handler
@@ -783,84 +852,22 @@ export const useApp = create<AppState>((set, get) => ({
     void get().pushToCloud();
   },
 
-  async refreshFleet() {
-    const vehicles = await DB.listVehicles();
-    const alerts = await DB.listAlerts(false);
-    const summaries: VehicleSummary[] = [];
-
-    for (const vehicle of vehicles) {
-      const battery = await DB.currentBattery(vehicle.id);
-      const device = await DB.getDeviceForVehicle(vehicle.id);
-      let soh: SohResult | null = null;
-      let sohProvisional: ProvisionalSoh | null = null;
-      let socState: SocState | null = null;
-      let lastSample: DB.SampleRow | null = null;
-      let lastRest: VehicleSummary['lastRest'] = null;
-      let crankAnchors: RestedAnchor[] = [];
-      let tempValid: boolean | undefined;
-      let chargeInputs: ChargeInputs | null = null;
-      let wear: WearTrend | null = null;
-      let changeSinceStart: ChangeSinceStart | null = null;
-      let legacySeed: SocState | null = null;
-
-      if (device) {
-        // The health block, then the charge-and-seed block, in the order they
-        // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
-        const health = await vehicleHealth({ vehicle, battery, device });
-        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = health);
-        let seed: SocState | null | undefined;
-        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
-        legacySeed = seed ?? null;
-        let gate: { valid: boolean; sinceS: number | null } | undefined;
-        try {
-          gate = await liveTempGate(device.device_id, { tempStuck: boardTempStuck.get(device.device_id) === true });
-          tempValid = gate.valid;
-        } catch { tempValid = undefined; }
-        // ⚠️ THE CAP TRAVELS WITH THE PERSISTED STATE (B1.6 review). The home
-        // card, the vehicle screen when not live and the alert context read
-        // this socState, and soc_state cannot carry tempValid: without this the
-        // card said "80 %, Confirmed - Measured at rest" while the live label
-        // said "Rough - temperature unavailable". Laid over from the live gate,
-        // the persisted SOC_TEMP_INVALID_SCOPE, and this device's live state.
-        const liveNow = get().activeDeviceId === device.device_id ? get().liveSoc : null;
-        const liveInvalid = liveNow?.tempValid === false;
-        const gateForCap = liveInvalid
-          ? { valid: false, sinceS: earliest(liveNow!.tempInvalidSinceS, gate && !gate.valid ? gate.sinceS : null) }
-          : gate;
-        socState = await withTempValidity(device.device_id, socState, gateForCap);
-      }
-
-      const mine = alerts.filter((a) => a.vehicle_id === vehicle.id);
-      const worst = mine.reduce<'info' | 'warn' | 'critical' | null>((w, a) => {
-        if (a.severity === 'critical') return 'critical';
-        if (a.severity === 'warn' && w !== 'critical') return 'warn';
-        return w ?? (a.severity as any);
-      }, null);
-
-      let syncHealth: SyncHealth | null = null;
-      if (device) {
-        try {
-          const okAt = await DB.syncWatermark(SYNC_OK_SCOPE, device.device_id);
-          const failedAt = await DB.syncWatermark(SYNC_FAILED_SCOPE, device.device_id);
-          syncHealth = { okAt: okAt || null, failedAt: failedAt || null };
-        } catch { /* a caption, never worth failing the fleet over */ }
-      }
-
-      summaries.push({ vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, openAlerts: mine.length, worstSeverity: worst, ...(tempValid === undefined ? {} : { tempValid }) });
+  refreshFleet() {
+    const start = (): Promise<void> => {
+      const p = refreshFleetOnce().finally(() => { if (refreshRunning === p) refreshRunning = null; });
+      refreshRunning = p;
+      return p;
+    };
+    // The queue first: between the running refresh settling (its .finally has cleared refreshRunning) and
+    // the queued chain's .then(start) running, there is a microtask gap; a call landing in it would start
+    // its own refresh at once and overlap the queued one. The queued refresh still starts after this call.
+    if (refreshQueued) return refreshQueued;
+    if (!refreshRunning) return start();
+    if (!refreshQueued) {
+      refreshQueued = refreshRunning.catch(() => { /* this call's own refresh reports its own failure */ })
+        .then(() => { refreshQueued = null; return start(); });
     }
-
-    // Worst health first — a fleet view exists so the problem finds you.
-    summaries.sort((a, b) => {
-      const sev = (s: VehicleSummary) => (s.worstSeverity === 'critical' ? 0 : s.worstSeverity === 'warn' ? 1 : 2);
-      if (sev(a) !== sev(b)) return sev(a) - sev(b);
-      // Unmeasured vehicles sort LAST rather than as perfectly healthy.
-      // Ranking them among the measured ones asserts a health we do not have,
-      // and `?? 1` put a vehicle with no usable cranks at the top of the fleet.
-      const h = (s: VehicleSummary) => displaySoh(s.soh) ?? Number.POSITIVE_INFINITY;
-      return h(a) - h(b);
-    });
-
-    set({ fleet: summaries, alerts });
+    return refreshQueued;
   },
 
   /**
@@ -2251,6 +2258,88 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
   void get().syncIfNeeded();
 }
 
+/**
+ * One fleet refresh (the store's refreshFleet serialises these): every active vehicle's health, charge,
+ * anchors and inputs, recomputed from SQLite, then kept in fleet_cache (F1) with the time its reads began,
+ * so the next launch can show it at once. A failure while a cached fleet is on screen is recorded beside
+ * it (fleetRefreshError), so the old figures never look current, and is rethrown as before.
+ */
+async function refreshFleetOnce(): Promise<void> {
+  const get = useApp.getState;
+  // The figures are as of the moment their reads began, not when the last one finished.
+  const startedMs = Date.now();
+  const summaries: VehicleSummary[] = [];
+  try {
+    const vehicles = await DB.listVehicles();
+    const alerts = await DB.listAlerts(false);
+
+    for (const vehicle of vehicles) {
+      const battery = await DB.currentBattery(vehicle.id);
+      const device = await DB.getDeviceForVehicle(vehicle.id);
+      let soh: SohResult | null = null;
+      let sohProvisional: ProvisionalSoh | null = null;
+      let socState: SocState | null = null;
+      let lastSample: DB.SampleRow | null = null;
+      let lastRest: VehicleSummary['lastRest'] = null;
+      let crankAnchors: RestedAnchor[] = [];
+      let tempValid: boolean | undefined;
+      let chargeInputs: ChargeInputs | null = null;
+      let wear: WearTrend | null = null;
+      let changeSinceStart: ChangeSinceStart | null = null;
+      let legacySeed: SocState | null = null;
+
+      if (device) {
+        // The health block, then the charge-and-seed block, in the order they
+        // always ran (fleetHealth.ts, fleetCharge.ts; B0.2 SEAMS).
+        const health = await vehicleHealth({ vehicle, battery, device });
+        ({ soh, sohProvisional, crankAnchors, wear, changeSinceStart } = health);
+        let seed: SocState | null | undefined;
+        ({ socState, lastRest, lastSample, chargeInputs, legacySeed: seed } = await vehicleCharge({ device, chem: health.chem, ocv: health.ocv, nowS: health.nowS }));
+        legacySeed = seed ?? null;
+        let gate: { valid: boolean; sinceS: number | null } | undefined;
+        try {
+          gate = await liveTempGate(device.device_id, { tempStuck: boardTempStuck.get(device.device_id) === true });
+          tempValid = gate.valid;
+        } catch { tempValid = undefined; }
+        // ⚠️ THE CAP TRAVELS WITH THE PERSISTED STATE (B1.6 review). The home
+        // card, the vehicle screen when not live and the alert context read
+        // this socState, and soc_state cannot carry tempValid: without this the
+        // card said "80 %, Confirmed - Measured at rest" while the live label
+        // said "Rough - temperature unavailable". Laid over from the live gate,
+        // the persisted SOC_TEMP_INVALID_SCOPE, and this device's live state.
+        const liveNow = get().activeDeviceId === device.device_id ? get().liveSoc : null;
+        const liveInvalid = liveNow?.tempValid === false;
+        const gateForCap = liveInvalid
+          ? { valid: false, sinceS: earliest(liveNow!.tempInvalidSinceS, gate && !gate.valid ? gate.sinceS : null) }
+          : gate;
+        socState = await withTempValidity(device.device_id, socState, gateForCap);
+      }
+
+      let syncHealth: SyncHealth | null = null;
+      if (device) {
+        try {
+          const okAt = await DB.syncWatermark(SYNC_OK_SCOPE, device.device_id);
+          const failedAt = await DB.syncWatermark(SYNC_FAILED_SCOPE, device.device_id);
+          syncHealth = { okAt: okAt || null, failedAt: failedAt || null };
+        } catch { /* a caption, never worth failing the fleet over */ }
+      }
+
+      summaries.push({ vehicle, battery, device, soh, sohProvisional, wear, changeSinceStart, socState, lastSample, lastRest, legacySeed, crankAnchors, syncHealth, chargeInputs, ...alertSummaryFor(alerts, vehicle.id), ...(tempValid === undefined ? {} : { tempValid }) });
+    }
+
+    sortFleet(summaries);
+    refreshesCompleted++;
+    useApp.setState({ fleet: summaries, alerts, fleetCachedAt: null, fleetRefreshError: null });
+  } catch (e: any) {
+    // Not while another refresh is queued behind this one: an update is in fact under way, and that refresh
+    // records its own failure if it fails too (the line would otherwise say "Could not update" meanwhile).
+    if (useApp.getState().fleetCachedAt != null && refreshQueued == null) useApp.setState({ fleetRefreshError: e?.message ?? String(e) });
+    throw e;
+  }
+  // Never fails the refresh: a cache that could not be written is simply absent next launch.
+  await saveFleetCache(summaries, startedMs);
+}
+
 /* ---------------------------------------------------------------- */
 
 function u32(v: number): Uint8Array {
@@ -2288,6 +2377,12 @@ const alertAltLowAmps = new Map<string, AmpsTracker>();
  * at all (never on an unzeroed board, which today is every board).
  */
 export async function runAlertPass(): Promise<number> {
+  // ⚠️ NEVER ON THE CACHED FLEET (F1). A fleet kept from an earlier launch is shown with its age; an alert
+  // judged on it would be a stale verdict stated as a fresh one. Refresh first; if that fails, judge nothing.
+  if (useApp.getState().fleetCachedAt != null) {
+    try { await useApp.getState().refreshFleet(); } catch { return 0; }
+    if (useApp.getState().fleetCachedAt != null) return 0;
+  }
   const state = useApp.getState();
   const now = Math.floor(Date.now() / 1000);
   let raised = 0;

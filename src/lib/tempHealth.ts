@@ -33,12 +33,12 @@ import * as DB from '../db';
 import type { CrankEvent } from '../device/contract';
 import { DQ_POLICY, isDqKind, type DqAnnotation } from '../domain/dataQuality';
 import {
-  dqKindsAt, preCrankTemp, preCrankTempFromRollups, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type RestedAnchor,
+  dqKindsAt, preCrankTemp, preCrankTempFromRollups, preCrankTempRows, TEMP_IMPLAUSIBLE_C, TEMP_IMPLAUSIBLE_MIN_ROWS, type GradedCrank, type RestedAnchor,
 } from '../domain/estimation';
 import { annotationId } from '../domain/dataQuality';
 import { captureRevFor, type FirmwareSpan } from '../domain/firmwareTimeline';
 import {
-  REST_8H_S, REST_MAX_GAP_S, restedStart, timeFaultsOf, type RestClass, type RestHour, type RestLogRow,
+  REST_8H_S, REST_MAX_GAP_S, restLogRows, restedStart, timeFaultsOf, type RestClass, type RestHour, type RestLogRow,
 } from '../domain/restClass';
 
 export { dqKindsAt, preCrankTemp, timeFaultsOf };
@@ -378,7 +378,8 @@ export async function markCrankContext(
       // PRUNED (B3.3 review): raw rows first (and remembered); with fewer than
       // TEMP_IMPLAUSIBLE_MIN_ROWS, this session's raw verdict; else the hourly
       // rollups (preCrankTempFromRollups).
-      const pt = preCrankTemp(rows, c.epochS);
+      // F1: the window's own rows (binary search over the sorted log), not the whole log per crank.
+      const pt = preCrankTemp(preCrankTempRows(rows, c.epochS), c.epochS);
       const kept = preTempJudged.get(key);
       if (pt.medianC != null && pt.n >= TEMP_IMPLAUSIBLE_MIN_ROWS) {
         preTempJudged.set(key, { medianC: pt.medianC, n: pt.n });
@@ -420,7 +421,8 @@ export async function markCrankContext(
     const cached = restVerdicts.get(key);
     if (cached) return { ...out, restClass: cached };
     if (!logOk) return { ...out, restClass: 'unknown' };
-    const verdict = restedStart(c, rows, { cranks: others, hours, timeFaults });
+    // F1: only the rows restFromLog can read for this crank (restLogRows), not the whole log per crank.
+    const verdict = restedStart(c, restLogRows(rows, c.epochS), { cranks: others, hours, timeFaults });
     // ⚠️ CACHED ONLY FROM THE WHOLE EVIDENCE (B4.2 review): restedStart reads the other crank records as signs
     // of a restart, so a verdict taken without every crank of the device (deviceCranks) is used for this call
     // but never kept for the headline to reuse.
