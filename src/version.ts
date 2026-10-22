@@ -21,7 +21,7 @@
 export const APP_VERSION = '0.1.0';
 
 /** Increments on every OTA publish. */
-export const JS_BUILD = 59;
+export const JS_BUILD = 62;
 
 /** Shown as "0.1.0 (build 1)". */
 export function appVersionLabel(): string {
