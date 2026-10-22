@@ -41,7 +41,7 @@
 import { SKIP_NOT_CONFIGURED, SKIP_NO_SESSION } from './cloudSkip';
 import * as DB from '../db';
 import { ensureSession, isCloudConfigured, supabase } from './supabase';
-import { isDeviceId, isTransportFailure, isAuthExpiredFailure, remoteDeviceIsFresher } from '../domain/transport';
+import { isDeviceId, isTransportFailure, isAuthExpiredFailure, isMissingRelation, remoteDeviceIsFresher } from '../domain/transport';
 // Imported lazily inside the function would be cleaner, but sync.ts is not a
 // React module and the store has no import cycle back to it.
 import { useApp } from '../state/store';
@@ -58,7 +58,7 @@ import type { DqAnnotation } from '../domain/dataQuality';
 import { runDetectors, seedKnownAnnotations } from './dq';
 import { logEvent } from './eventLog';
 
-export { isTransportFailure };
+export { isTransportFailure, isMissingRelation };
 
 export interface SyncResult {
   pushed: { vehicles: number; batteries: number; cranks: number; rollups: number; alerts: number;
@@ -241,12 +241,8 @@ export const ACCURACY_SCHEMA_SCOPE = 'cloud_schema:accuracy';
 const SCHEMA_PUSHED_WITHOUT = 1;
 const SCHEMA_CONFIRMED = 2;
 
-/** A PostgREST / Postgres error that means "this table does not exist here". */
-export function isMissingRelation(e: { message?: string | null; code?: string | null } | null | undefined): boolean {
-  if (!e) return false;
-  return e.code === 'PGRST205' || e.code === '42P01'
-    || /could not find the table|does not exist/i.test(e.message ?? '');
-}
+// isMissingRelation ("this table does not exist here") lives in
+// domain/transport.ts and is re-exported above, unchanged.
 
 /** 'present' | 'absent' | 'unknown' (a transport failure, or any other refusal). */
 export async function probeAccuracySchema(sb: any): Promise<'present' | 'absent' | 'unknown'> {
