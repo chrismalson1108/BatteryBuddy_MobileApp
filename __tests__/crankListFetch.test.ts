@@ -53,6 +53,19 @@ describe('crankListFetch helpers', () => {
     expect(isLinkLoss(new Error('Not connected'))).toBe(true);
     expect(isLinkLoss(new Error('Device was disconnected'))).toBe(true);
     expect(isLinkLoss(new Error(STALLED))).toBe(false);
+    // Review round 3: a GATT read/write timeout drops the link (bleTransport readChar/writeChar -> dropLink).
+    expect(isLinkLoss(new Error('write 0000ff12-0000-1000-8000-00805f9b34fb timed out after 5000 ms'))).toBe(true);
+    expect(isLinkLoss(new Error('read 0000ff13-0000-1000-8000-00805f9b34fb timed out after 5000 ms'))).toBe(true);
+    // ...but the quiet Abort write keeps the link, and the transfer's own timeouts are the stall.
+    expect(isLinkLoss(new Error('quiet write 0000ff12-0000-1000-8000-00805f9b34fb timed out after 5000 ms'))).toBe(false);
+    expect(isLinkLoss(new Error('Reading crank events timed out'))).toBe(false);
+    expect(isLinkLoss(new Error('Reading crank events timed out after 5000 ms'))).toBe(false);
+  });
+
+  test('CrankListFailedError claims only the history was saved (review round 3: other reads in the pass may fail quietly)', () => {
+    const e = new CrankListFailedError(new Error(STALLED));
+    expect(e.message).toBe(`${STALLED} (crank list only: the board's history was saved; the app will retry the cranks)`);
+    expect(e.message).not.toMatch(/readings/);
   });
 
   test('the restart is filtered back to seq > since, and a second stall is thrown', async () => {

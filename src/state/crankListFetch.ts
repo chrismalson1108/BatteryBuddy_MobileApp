@@ -74,10 +74,20 @@ function firstFailure(message: string): string {
 /**
  * The link itself is gone: nothing after the crank list can be read either, so
  * the sync fails as it always did (same regex family as sync()'s severity
- * test, minus the timeouts, which are the stall this file is about).
+ * test, minus the transfer's own timeouts, which are the stall this file is
+ * about).
+ *
+ * ⚠️ AND A GATT READ/WRITE TIMEOUT (C1 review round 3, note): withTimeout's
+ * "read|write <uuid> timed out after N ms" comes from readChar/writeChar, whose
+ * expiry calls dropLink - the link is torn down. Carried on, the pass failed
+ * later at getSamples "Not connected" and sync.failed named the consequence,
+ * not the cause. NOT "quiet write ...": writeCharQuiet (the bulk Abort) keeps
+ * the link on purpose.
  */
 export function isLinkLoss(e: unknown): boolean {
-  return /not connected|disconnect|cancel/i.test(describeError(e).message);
+  const m = describeError(e).message;
+  if (/not connected|disconnect|cancel/i.test(m)) return true;
+  return /\b(read|write) \S+ timed out after \d+ ms\b/.test(m) && !/\bquiet write\b/.test(m);
 }
 
 /**
@@ -137,7 +147,7 @@ export async function listCranksRestartingOnStall(
 export class CrankListFailedError extends Error {
   readonly crankError: unknown;
   constructor(crankError: unknown) {
-    super(`${describeError(crankError).message} (crank list only: the board's history and readings were saved; the app will retry the cranks)`);
+    super(`${describeError(crankError).message} (crank list only: the board's history was saved; the app will retry the cranks)`);
     this.name = 'CrankListFailedError';
     this.crankError = crankError;
   }

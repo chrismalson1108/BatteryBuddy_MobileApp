@@ -14,8 +14,11 @@
  *    every refresh and relaunch - not only inside the pass.
  *
  * So the pass records a per-device mark in sync_state BEFORE it stores any
- * sample, and the fleet path fails closed while it is set. It is cleared only
- * after a pass whose list landed has stored its cranks.
+ * sample, and the fleet path fails closed while it is set: every gap it judges
+ * is USED, and the engine stop is taken as the log's newest row, the latest a
+ * missing crank allows. (Not "unknown": chargeFigure reads an unknown stop as
+ * 65 minutes, the narrowest settling term it shows - review round 3.) It is
+ * cleared only after a pass whose list landed has stored its cranks.
  *
  * Value of CRANK_LIST_INCOMPLETE_SCOPE: 0 (or absent) = the table is complete
  * as far as the phone knows; >= 1 = incomplete, the value being the epoch (s)

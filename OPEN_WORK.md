@@ -93,9 +93,24 @@ section Z for the current state.
    still run; the pass throws at its end). While the list is failing a
    per-device mark (src/state/crankListMark.ts, sync_state
    `device:crank_list_incomplete`) makes the fleet path (home card, alert
-   context) treat every count gap as used and the engine stop as unknown,
-   because the log now runs past an incomplete crank table. BULK_TIMEOUT_MS
-   is unchanged.
+   context) treat every count gap as used and take the engine stop as the
+   log's newest row (the latest a missing crank allows; not "unknown", which
+   chargeFigure reads as 65 min and would skip the under-65-minute withhold),
+   because the log now runs past an incomplete crank table. The mark survives
+   an owner change, and the no_start alert leaves out its "may delay
+   charging" sentence while the table is incomplete over its 120 s window. A
+   GATT read/write timeout on the request is a link loss (the pass fails at
+   the list, as before C1). BULK_TIMEOUT_MS is unchanged.
+   **OPEN GAP (app, needs a schema change; not built):** a phone whose crank
+   list is failing now pushes samples to the cloud ahead of the cranks. A
+   SECOND phone, or a reinstall restoring from the cloud, has no crank-list
+   mark, so its fleet path judges those samples against its incomplete crank
+   table: a count gap reads quiet and the engine stop comes out early. The
+   log alone covers most starts (13.2 V+ rows), so the trigger is a crank the
+   log does not show - a smart alternator holding off charging after a start,
+   or a failed start - while the stall lasts. Closing it needs the mark (or
+   the board's newest crank seq) in the cloud. Before C1 nothing reached the
+   cloud during a stall.
    **FIRMWARE HAND-OFF (next firmware batch; not built):**
    - (D) Ble.cpp serviceBulk/pumpBulk: during Probe, record the walk index of
      the first summary with seq > since and start Send there (the ListCranks

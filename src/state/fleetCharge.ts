@@ -57,6 +57,11 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
     if (!st || !k || !countSeedExclusion(anns, device.device_id, k)) return st;
     return { ...st, count: { ...k, anchored: false, soc: 0, gapUnverifiedFromS: null } };
   };
+  // ⚠️ WHILE THE CRANK LIST FAILS THE CRANK TABLE IS INCOMPLETE (C1; crankListMark.ts): every gap judged
+  // here ends at nowS, past the complete-to time, so it is USED (gapUsed); the engine stop is taken as late
+  // as the log allows (chargeInputsFor). Read before the count block, which a source-text test bounds.
+  const cranksCompleteTo = await crankTableCompleteTo(device.device_id);
+  const cranksIncomplete = cranksCompleteTo != null && nowS > cranksCompleteTo;
   // ⚠️ THE PERSISTED COUNT IS RE-JUDGED ON THE LOG OF ITS GAP (plan B3.2, C5).
   // The phone never counts while disconnected: a count saved more than 12 h
   // ago, or before a drive, a charge or a crank the log now shows, is refused
@@ -97,12 +102,9 @@ export async function vehicleCharge(args: VehicleChargeArgs): Promise<VehicleCha
   try { log = await DB.listSamples(device.device_id, nowS - 26 * 3600); } catch { log = []; }
   let crankEpochs: (number | null)[] = [];
   try { crankEpochs = (await DB.listCranks(device.device_id, 20)).map((c) => c.epochS); } catch { crankEpochs = []; }
-  // ⚠️ WHILE THE CRANK LIST FAILS THE CRANK TABLE IS INCOMPLETE (C1; crankListMark.ts): every gap here ends
-  // at nowS, past it, so it is USED; the engine stop is unknown (chargeInputsFor).
-  const cranksCompleteTo = await crankTableCompleteTo(device.device_id);
   /** C5 over (fromS, nowS]: used, past the complete crank table, or not shown quiet by a log. */
   const gapUsed = (fromS: number) => {
-    if (cranksCompleteTo != null && nowS > cranksCompleteTo) return true;
+    if (cranksIncomplete) return true;
     const g = gapShowsActivity(log, crankEpochs, fromS, nowS);
     return g.active || !g.covered;
   };
@@ -249,15 +251,21 @@ async function chargeInputsFor(
   const parkStartS = est && est.park_open === 1 && Number.isFinite(est.park_seconds) && est.park_seconds != null
     ? est.read_at - est.park_seconds : null;
   const atS = lastSample?.epoch_s ?? nowS;
-  // ⚠️ UNKNOWN WHILE THE CRANK TABLE IS INCOMPLETE (C1 review round 2). A crank is one of the stop's
-  // candidates (a start whose run the log may not show); without it the stop comes out EARLIER than it
-  // was, which narrows the voltage tier's settling term. Cutting the log at the complete-to time is not
-  // enough: stopForReading accepts a log that ends up to LOG_GAP_S before the reading, and a crank in that
-  // stretch would still be missed. So the stop is unknown - stopForReading returns null and chargeFigure
-  // takes the 65-minute bound, its widest settling term - until a pass whose list lands.
-  const stop = cranksCompleteTo != null && atS > cranksCompleteTo
-    ? { stopS: null, asOfS: null }
-    : engineStopFromLog(log, atS, { crankEpochs, parkStartS });
+  // ⚠️ AS LATE AS THE LOG ALLOWS WHILE THE CRANK TABLE IS INCOMPLETE (C1 review rounds 2 and 3). A crank is
+  // one of the stop's candidates (a start whose run the log may not show), and a missing one can only make
+  // the true stop LATER. Every crank only the board holds was in its ring when a failing pass asked for the
+  // list, before that pass read its samples (the board logging all the while), so it lies before, or within
+  // one 60 s row after, the log's newest row: the latest stop the log allows is that row (stopS = asOfS), the
+  // bound engineStopFromLog gives for a crank there. A reading at that row is then under 65 min whatever the
+  // crank's exact second; a later one is judged by stopForReading's own coverage rule, as without C1.
+  // NOT "unknown" (round 2): stopForReading then returns null and chargeFigure takes h = 65 min, the
+  // NARROWEST settling term it shows, which skipped the under-65-minute withhold for a reading minutes
+  // after a drive. Nor the log cut at the complete-to time: a log that ends up to LOG_GAP_S before the
+  // reading is accepted, so a crank in that stretch would be missed. No log: unknown, as before.
+  const logStop = engineStopFromLog(log, atS, { crankEpochs, parkStartS });
+  const stop = cranksCompleteTo != null && atS > cranksCompleteTo && logStop.asOfS != null
+    ? { stopS: logStop.asOfS, asOfS: logStop.asOfS }
+    : logStop;
   let board: ChargeInputs['board'] = null;
   const fw = est?.firmware ?? device.firmware ?? null;
   if (est && est.anchor_byte != null && rawStateMeaning(fw).anchorByte) {

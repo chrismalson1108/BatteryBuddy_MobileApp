@@ -50,7 +50,7 @@ import { configWriteBack } from '../domain/configWriteBack';
 import { DEVICE_WAVEFORM_RING, wantedWaveforms } from '../domain/waveformRetry';
 import { BulkRefusedError } from '../device/bulkAssembler';
 import { CrankListFailedError, isLinkLoss, listCranksRestartingOnStall } from './crankListFetch';
-import { markCrankListComplete, markCrankListIncomplete } from './crankListMark';
+import { crankTableCompleteTo, markCrankListComplete, markCrankListIncomplete } from './crankListMark';
 
 export interface VehicleSummary {
   vehicle: DB.VehicleRow;
@@ -2586,7 +2586,8 @@ const parkRowCache = new Map<string, ParkRowCache>();
  *    park.fromS - FROZEN_LOOK_S carrying volts (frozenRuns' engine rule), the annotations and
  *    Config.calibratedAt;
  *  - tempSensorFault / hardware: the open temperature-sensor annotation (TEM-2);
- *  - postCrankRows: the log from the newest crank to NO_START_ENGINE_LOOK_S after it (D19);
+ *  - postCrankRows: the log from the newest crank to NO_START_ENGINE_LOOK_S after it (D19), left out while
+ *    the crank table is incomplete over that window (C1, crankListMark.ts);
  *  - offsetCal / tempValid: the alternator_low current band.
  * Every read fails closed to an absent input.
  */
@@ -2630,7 +2631,13 @@ async function alertQualifiedInputs(
       });
     }
   } catch { out.parked = null; }
-  if (newest && newest.epochS != null && (newest.flags & CFlag.NO_START) !== 0) {
+  // ⚠️ NOT WHILE THE CRANK TABLE IS INCOMPLETE OVER THE WINDOW (C1 review round 3, note). A second start
+  // inside it that only the board holds would put its run in this crank's rows, and the D19 sentence would
+  // call it a delayed charge. Leaving the rows out drops only that sentence; no_start stays critical.
+  let cranksCompleteTo: number | null = 1;
+  try { cranksCompleteTo = await crankTableCompleteTo(id); } catch { cranksCompleteTo = 1; }
+  if (newest && newest.epochS != null && (newest.flags & CFlag.NO_START) !== 0
+    && (cranksCompleteTo == null || newest.epochS + NO_START_ENGINE_LOOK_S <= cranksCompleteTo)) {
     try {
       out.postCrankRows = (await DB.listSamples(id, newest.epochS, newest.epochS + NO_START_ENGINE_LOOK_S))
         .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts }));

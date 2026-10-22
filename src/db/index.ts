@@ -1675,9 +1675,17 @@ export async function syncWatermark(scope: string, deviceId = ''): Promise<numbe
  * receives only rows recorded from that moment on, and the phone reports a
  * successful sync the whole time. Resetting costs one full re-upload, which an
  * upsert makes harmless.
+ *
+ * ⚠️ EXCEPT THE CRANK-LIST MARK (C1 review round 3, note; state/crankListMark.ts). Those two scopes are not
+ * about the cloud: they say whether THIS phone's crank table is known to be missing cranks the board holds.
+ * Deleted here, the fleet path judged a quiet log against an incomplete crank table until the next failed
+ * pass set the mark again. Kept, an owner change cannot clear it; a pass whose list lands still does.
  */
+export const LOCAL_SYNC_STATE_SCOPES = ['device:crank_list_incomplete', 'device:cranks_listed_at'] as const;
 export async function resetSyncWatermarks(): Promise<void> {
-  await (await db()).runAsync('DELETE FROM sync_state');
+  await (await db()).runAsync(
+    `DELETE FROM sync_state WHERE scope NOT IN (${LOCAL_SYNC_STATE_SCOPES.map(() => '?').join(',')})`,
+    [...LOCAL_SYNC_STATE_SCOPES]);
 }
 
 /** The owner id the watermarks belong to, or null if never recorded. */

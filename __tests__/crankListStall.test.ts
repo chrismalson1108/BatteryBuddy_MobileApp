@@ -138,13 +138,20 @@ describe('A: a stalled crank list is re-listed once from the start', () => {
   });
 
   test('a GATT write timeout on the request is not treated as a stall: no restart, and the cause is what sync.failed names', async () => {
+    const mark = require('../src/state/crankListMark') as typeof import('../src/state/crankListMark');
     const fake = await connectedWithHistory();
     const gatt = 'write 0000ff12-0000-1000-8000-00805f9b34fb timed out after 5000 ms';
     fake.on('listCranks', new Error(gatt));
+    fake.calls.getSamples.length = 0;
     const { err } = await syncThrough(h);
     expect(fake.calls.listCranks.map((a) => a[0])).toEqual([3]);
-    expect((err as Error)?.name).toBe('CrankListFailedError');
-    expect((err as Error).message.startsWith(gatt)).toBe(true);
+    // Review round 3: that timeout tears the link down in the field (writeChar -> dropLink), so it is a link
+    // loss: the pass fails at the crank list as before C1, with the cause as the error - this fake keeps the
+    // link, so without that the pass would have gone on to read samples it cannot read on a phone.
+    expect((err as Error)?.message).toBe(gatt);
+    expect((err as Error)?.name).not.toBe('CrankListFailedError');
+    expect(fake.calls.getSamples).toEqual([]);
+    expect(await mark.crankTableCompleteTo(DEV)).toBeNull();
     const ev = await events(h);
     expect(ev.filter((e) => e.code === CRANK_RESTART_FAILED || e.code === CRANK_RESTART_OK)).toEqual([]);
     expect(ev.filter((e) => e.code === 'sync.failed').map((e) => e.message))
@@ -440,7 +447,7 @@ describe('B: the home card\'s count is not judged without the gap\'s cranks eith
       battery: s.battery,
       cal: ci?.cal ?? (s.device ? { deviceId: s.device.device_id } : null),
     });
-    return { fig, count: s.socState?.count ?? null, stop: ci?.stop ?? null };
+    return { fig, count: s.socState?.count ?? null, stop: ci?.stop ?? null, lastS: ls?.epoch_s ?? null };
   }
 
   test('control: no crank anywhere and the list lands - the fixture CAN show the count as measured', async () => {
@@ -475,8 +482,10 @@ describe('B: the home card\'s count is not judged without the gap\'s cranks eith
     const a = homeCard();
     expect(a.count?.anchored ?? false).toBe(false);
     expect(a.fig.kind).not.toBe('measured');
-    // The engine stop is unknown while the table is incomplete (the 65-minute bound).
-    expect(a.stop).toEqual({ stopS: null, asOfS: null });
+    // While the table is incomplete the engine stop is the log's newest row - the latest a crank the board
+    // alone holds allows (review round 3; round 2's "unknown" read as 65 min, the NARROWEST settling term).
+    expect(a.lastS).not.toBeNull();
+    expect(a.stop).toEqual({ stopS: a.lastS, asOfS: a.lastS });
     // A later refresh (the home screen on its own, a relaunch) still refuses.
     await h.useApp.getState().refreshFleet();
     expect(homeCard().fig.kind).not.toBe('measured');
@@ -504,5 +513,161 @@ describe('B: the home card\'s count is not judged without the gap\'s cranks eith
     const { fig, count } = homeCard();
     expect(count!.anchored).toBe(true);
     expect(fig.kind).toBe('measured');
+  });
+});
+
+
+/* ---- A reading minutes after a drive stays withheld while the list fails (C1 review round 3, block) ---- *
+ * Round 2 made the engine stop "unknown" while the crank table was incomplete; chargeFigure reads an unknown
+ * stop as 65 min, so a reading 6 min after a drive - surface charge - was shown as a Rough voltage figure
+ * near 100 %. The stall's usual setting is exactly this: the drive's start crank is the new record at the
+ * end of the ring, and the sync runs just after the drive. Synthetic log (60 s rows): parked 12.6 V, a
+ * 35-min drive at 13.8 V, engine off 6 min before the newest row, parked 12.92 V / -0.05 A after it; one
+ * crank at the drive's start that only the board holds; no persisted count, no board count. The home card
+ * must be withheld under 65 min since the engine stopped whether or not the list lands. */
+describe('B: a reading minutes after a drive is withheld whether or not the crank list lands', () => {
+  const T0 = 1_800_000_000;
+  const H = 3600;
+  const driveLog = (): (LogSample & { flags: number })[] => {
+    const out: (LogSample & { flags: number })[] = [];
+    const driveFrom = T0 - 41 * 60, driveTo = T0 - 6 * 60;
+    for (let t = T0 - 3 * H, i = 0; t <= T0; t += 60, i++) {
+      const driving = t >= driveFrom && t < driveTo;
+      const after = t >= driveTo;
+      out.push({
+        epochS: t,
+        volts: driving ? 13.8 : after ? 12.92 : 12.6,
+        amps: driving ? 15 : -0.05,
+        tempC: 21.5 + 0.125 * Math.sin(i / 7),
+        soc: null, flags: 0,
+      });
+    }
+    return out;
+  };
+
+  async function driveThenConnect(listFails: boolean): Promise<FakeTransport> {
+    jest.setSystemTime(T0 * 1000 + 30_000);
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+    await h.DB.upsertDevice({ device_id: DEV, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1' });
+    const fake = h.fakes.queueTransport(new FakeTransport({ id: 'p1', samples: driveLog() as never }));
+    fake.cranks = [crank(1, { epochS: T0 - 41 * 60 })];
+    fake.waveforms = new Map([[1, trace()]]);
+    if (listFails) fake.on('listCranks', new Error(STALLED));
+    await h.useApp.getState().connectTo(BLE, vid);
+    await settle();
+    return fake;
+  }
+
+  function homeCardFig() {
+    const est = require('../src/domain/estimation') as typeof import('../src/domain/estimation');
+    const soc = require('../src/domain/socCharge') as typeof import('../src/domain/socCharge');
+    const contract = require('../src/device/contract') as typeof import('../src/device/contract');
+    const s = h.useApp.getState().fleet.find((f) => f.device?.device_id === DEV)!;
+    expect(s).toBeTruthy();
+    const nowS2 = Math.floor(Date.now() / 1000);
+    const ci = s.chargeInputs ?? null;
+    const ls = s.lastSample;
+    expect(ls?.epoch_s).toBe(T0);
+    const stopS = ls ? soc.stopForReading(ci?.stop, ls.epoch_s) : null;
+    const fig = est.chargeFigure({
+      socState: s.socState,
+      reading: ls ? { epochS: ls.epoch_s, volts: ls.volts, amps: ls.amps, tempC: ls.temp_c, tempValid: s.tempValid !== false } : null,
+      stopS,
+      board: ci?.board ?? null,
+      lastRest: s.lastRest
+        ? { volts: s.lastRest.volts, tempC: s.lastRest.tempC, ageS: nowS2 - s.lastRest.epochS,
+            restedS: s.lastRest.restedS ?? null, drivenSince: s.lastRest.drivenSince === true }
+        : null,
+      chemistry: s.battery?.chemistry ?? contract.Chemistry.Flooded,
+      nowS: nowS2,
+      battery: s.battery,
+      cal: ci?.cal ?? (s.device ? { deviceId: s.device.device_id } : null),
+    });
+    return { fig, stopS };
+  }
+
+  test('control: the list lands - withheld, the engine stopped 6 min before the reading', async () => {
+    await driveThenConnect(false);
+    const { err } = await syncThrough(h);
+    expect(err).toBeNull();
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(1);
+    const { fig, stopS } = homeCardFig();
+    expect(stopS).toBe(T0 - 7 * 60);   // the last 13.8 V row
+    expect(fig.kind).toBe('none');
+    expect(fig.pct).toBeNull();
+    expect(fig.q.tier).toBe('withheld');
+    expect(fig.q.caps).toContain('settling-under-65min');
+  });
+
+  test('the list fails: still withheld (no Rough figure from an "unknown" stop read as 65 min)', async () => {
+    const mark = require('../src/state/crankListMark') as typeof import('../src/state/crankListMark');
+    await driveThenConnect(true);
+    const r1 = await syncThrough(h);
+    expect((r1.err as Error)?.name).toBe('CrankListFailedError');
+    expect(await h.DB.maxCrankSeq(DEV)).toBe(0);
+    expect(await mark.crankTableCompleteTo(DEV)).not.toBeNull();
+    const a = homeCardFig();
+    expect(a.stopS).toBe(T0);   // the log's newest row: the latest stop the missing crank allows
+    expect(a.fig.kind).toBe('none');
+    expect(a.fig.pct).toBeNull();
+    expect(a.fig.q.tier).toBe('withheld');
+    expect(a.fig.q.caps).toContain('settling-under-65min');
+    // A separate refresh judges it the same way.
+    await h.useApp.getState().refreshFleet();
+    expect(homeCardFig().fig.kind).toBe('none');
+  });
+});
+
+
+/* ---- Review round 3 notes: the mark survives an owner change; the NO_START sentence waits for it ---- */
+describe('the crank-list mark: owner change, and the no_start sentence', () => {
+  test('an owner change (resetSyncWatermarks) keeps the mark and its complete-to time; cloud watermarks still reset', async () => {
+    const mark = require('../src/state/crankListMark') as typeof import('../src/state/crankListMark');
+    expect(h.DB.LOCAL_SYNC_STATE_SCOPES).toEqual(expect.arrayContaining([mark.CRANK_LIST_INCOMPLETE_SCOPE, mark.CRANKS_LISTED_AT_SCOPE]));
+    await h.DB.setSyncWatermark(mark.CRANKS_LISTED_AT_SCOPE, DEV, 1_799_000_000);
+    await mark.markCrankListIncomplete(DEV);
+    await h.DB.setSyncWatermark('pull:crank_events', DEV, 42);
+    const before = await mark.crankTableCompleteTo(DEV);
+    expect(before).toBe(1_799_000_000 - mark.CRANK_LIST_COMPLETE_MARGIN_S);
+    await h.DB.resetSyncWatermarks();
+    expect(await h.DB.syncWatermark('pull:crank_events', DEV)).toBe(0);
+    expect(await mark.crankTableCompleteTo(DEV)).toBe(before);
+    expect(await h.DB.syncWatermark(mark.CRANKS_LISTED_AT_SCOPE, DEV)).toBe(1_799_000_000);
+  });
+
+  async function noStartWithRunAfter(completeTo: number | null): Promise<string> {
+    const mark = require('../src/state/crankListMark') as typeof import('../src/state/crankListMark');
+    const { CFlag } = require('../src/device/contract') as typeof import('../src/device/contract');
+    const vid = await h.DB.createVehicle({ name: 'Car' });
+    await h.DB.upsertDevice({ device_id: DEV, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', hardware: 'V2' });
+    const now = Math.floor(Date.now() / 1000);
+    const t0 = now - 600;
+    await h.DB.insertCranks(DEV, null, [crank(7, { epochS: t0, vMin: 7.5, iPeak: -300, durationMs: 1500, flags: CFlag.TEMP_VALID | CFlag.NO_START })]);
+    await h.DB.insertSamples(DEV, [
+      { epochS: t0 + 10, volts: 12.3, amps: -2, tempC: 25, soc: null },
+      { epochS: t0 + 40, volts: 13.6, amps: 1, tempC: 25, soc: null },
+    ]);
+    if (completeTo != null) await h.DB.setSyncWatermark(mark.CRANK_LIST_INCOMPLETE_SCOPE, DEV, completeTo);
+    await h.useApp.getState().refreshFleet();
+    await h.store.runAlertPass();
+    const row = (await h.DB.listAlerts(false)).find((a) => a.kind === 'no_start');
+    expect(row?.severity).toBe('critical');   // never weaker: only the sentence is in question
+    return row?.body ?? '';
+  }
+  const SENTENCE = 'this vehicle may delay charging after a start.';
+
+  test('control: no mark - the D19 sentence appears (as alertPassStore pins)', async () => {
+    expect(await noStartWithRunAfter(null)).toContain(SENTENCE);
+  });
+
+  test('marked incomplete over the 120 s window: no sentence (a second start only the board holds could be the run); still critical', async () => {
+    const t0 = Math.floor(Date.now() / 1000) - 600;
+    expect(await noStartWithRunAfter(t0 + 60)).not.toContain(SENTENCE);
+  });
+
+  test('marked, but the table is complete past the window: the sentence stays', async () => {
+    const t0 = Math.floor(Date.now() / 1000) - 600;
+    expect(await noStartWithRunAfter(t0 + 120)).toContain(SENTENCE);
   });
 });
