@@ -12,6 +12,7 @@ import { MIN_CRANKS_FOR_A_BAND, chargeFigure, displaySoh } from '../../domain/es
 import { chargeLabelLine, headlineCcaRangeShort, gaugeView, tierReasonLine, untieredProvisionalLine } from '../../domain/vehicleView';
 import { Chemistry } from '../../device/contract';
 import { staleSyncShort } from '../../domain/syncHealth';
+import { fleetCacheLine } from '../../state/fleetCache';
 import { Mark, Wordmark } from '../../ui/Wordmark';
 
 export default function FleetScreen() {
@@ -20,10 +21,14 @@ export default function FleetScreen() {
   const insets = useSafeAreaInsets();
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
-  const { fleet, alerts, ready, refreshFleet, pushToCloud, startupError, startupPhase, init } = useApp(useShallow((s) => ({
+  const { fleet, alerts, ready, refreshFleet, pushToCloud, startupError, startupPhase, init, fleetCachedAt, fleetRefreshError } = useApp(useShallow((s) => ({
     fleet: s.fleet, alerts: s.alerts, ready: s.ready, refreshFleet: s.refreshFleet, pushToCloud: s.pushToCloud,
     startupError: s.startupError, startupPhase: s.startupPhase, init: s.init,
+    fleetCachedAt: s.fleetCachedAt, fleetRefreshError: s.fleetRefreshError,
   })));
+  // F1: while the cards are the fleet kept from the last launch, say how old they are (and if the refresh
+  // behind them failed). Gone the moment this launch's own refresh lands.
+  const cacheLine = fleetCacheLine({ fleetCachedAt, fleetRefreshError }, Date.now());
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(useCallback(() => { void refreshFleet(); }, [refreshFleet]));
@@ -102,6 +107,11 @@ export default function FleetScreen() {
         ListHeaderComponent={
           <>
           {startupCard}
+          {/* F1: a first launch (no cached fleet) waits for the refresh; say so rather than show an empty list. */}
+          {!ready && !startupCard ? <Caption style={{ marginBottom: space.xs }}>Loading your vehicles…</Caption> : null}
+          {cacheLine ? (
+            <Caption style={{ marginBottom: space.xs, color: fleetRefreshError ? t.watch : t.textDim }}>{cacheLine}</Caption>
+          ) : null}
           {alerts.length ? (
             <Pressable onPress={() => router.push('/alerts')}>
               <View style={{

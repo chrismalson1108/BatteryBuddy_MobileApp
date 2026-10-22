@@ -30,8 +30,10 @@ const T = 1_792_300_000;
 const V22 = 21;   // index of the v22 entry
 
 describe('local v22 over a v21 database', () => {
-  test('v22 is the last entry, and the list only grew', () => {
-    expect(MIGRATIONS).toHaveLength(V22 + 1);
+  // RE-PINNED by F1 (v23 fleet_cache): pinned to v22's INDEX rather than to "the last entry", as dbShim's v21
+  // test is, so every later migration also runs over the rows below and must keep them unchanged.
+  test('v22 is entry 21, and the list only grew', () => {
+    expect(MIGRATIONS.length).toBeGreaterThanOrEqual(V22 + 1);
     expect(MIGRATIONS[V22]).toMatch(/CREATE TABLE IF NOT EXISTS data_annotations/);
   });
 
@@ -55,7 +57,7 @@ describe('local v22 over a v21 database', () => {
     for (const t of tables) before[t] = await d.getAllAsync(`SELECT * FROM ${t}`);
 
     await runMigrations(d);
-    expect((await d.getFirstAsync('PRAGMA user_version') as { user_version: number }).user_version).toBe(V22 + 1);
+    expect((await d.getFirstAsync('PRAGMA user_version') as { user_version: number }).user_version).toBe(MIGRATIONS.length);
 
     const cols = async (t: string) => (await d.getAllAsync(`PRAGMA table_info(${t})`)).map((c: any) => c.name);
     expect(await cols('data_annotations')).toEqual(['id', 'device_id', 'kind', 'from_s', 'to_s', 'source', 'detector',

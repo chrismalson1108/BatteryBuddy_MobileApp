@@ -21,6 +21,7 @@ import { parkedDraw, type ParkedDraw, type ParkTempRow } from '../../domain/para
 import { currentOffsetBandA, type OffsetCal } from '../../domain/bands';
 import { lastReportedRestart } from '../../domain/lastRestart';
 import { staleSyncLine } from '../../domain/syncHealth';
+import { fleetCacheLine } from '../../state/fleetCache';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
 import { crankShown } from '../../domain/crankShown';
@@ -78,7 +79,7 @@ export default function VehicleScreen() {
   const {
     fleet, connection, telemetry, liveSoc, activeDeviceId, sync, syncProgress, autoSyncError,
     connectTo, disconnectByUser, reconnectIfIdle, reconnecting, reconnectAttempts, stopReconnecting,
-    refreshFleet, archiveVehicle,
+    refreshFleet, archiveVehicle, fleetCachedAt, fleetRefreshError,
   } = useApp(useShallow((s) => ({
     fleet: s.fleet, connection: s.connection, telemetry: s.telemetry, liveSoc: s.liveSoc,
     activeDeviceId: s.activeDeviceId, sync: s.sync, syncProgress: s.syncProgress,
@@ -86,6 +87,7 @@ export default function VehicleScreen() {
     reconnectIfIdle: s.reconnectIfIdle, reconnecting: s.reconnecting,
     reconnectAttempts: s.reconnectAttempts, stopReconnecting: s.stopReconnecting,
     refreshFleet: s.refreshFleet, archiveVehicle: s.archiveVehicle,
+    fleetCachedAt: s.fleetCachedAt, fleetRefreshError: s.fleetRefreshError,
   })));
   const summary = fleet.find((f) => f.vehicle.id === id);
 
@@ -759,6 +761,7 @@ export default function VehicleScreen() {
   // the window) the newest one, labelled 'still settling' by its own hint.
   // A newer rest still settling is named under it, not hidden.
   const staleSync = staleSyncLine(summary?.syncHealth, nowS);
+  const cacheLine = fleetCacheLine({ fleetCachedAt, fleetRefreshError }, Date.now());
   const shownRest = settledRest ?? newestRest;
   const settlingNow = newestRest && shownRest && newestRest.rest.id !== shownRest.rest.id
     && newestRest.best.kind === 'settling' ? newestRest : null;
@@ -917,6 +920,10 @@ export default function VehicleScreen() {
             {staleSync}{autoSyncError && activeDeviceId === deviceId ? ` (${autoSyncError})` : ''}
           </Caption>
         ) : null}
+
+        {/* F1: the figures below are the fleet kept from the last launch until this launch's refresh lands,
+            and the screen says how old they are (or that the refresh failed). */}
+        {cacheLine ? <Caption style={{ color: fleetRefreshError ? t.watch : t.textDim }}>{cacheLine}</Caption> : null}
 
         {/* ---------------- the two gauges ---------------- */}
         <Card>

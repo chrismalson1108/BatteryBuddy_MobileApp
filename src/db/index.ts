@@ -1551,8 +1551,26 @@ export async function resetAll(): Promise<void> {
     DELETE FROM ocv_readings; DELETE FROM sync_state;
     DELETE FROM estimator_state; DELETE FROM location_points; DELETE FROM link_events;
     DELETE FROM device_calibration; DELETE FROM app_events;
-    DELETE FROM data_annotations; DELETE FROM temp_references;
+    DELETE FROM data_annotations; DELETE FROM temp_references; DELETE FROM fleet_cache;
     DELETE FROM batteries; DELETE FROM devices; DELETE FROM vehicles;`);
+}
+
+/* ------------------------------ fleet cache ----------------------------- */
+
+/** The one fleet_cache row (v23): the last computed fleet, encoded by src/state/fleetCache.ts. */
+export interface FleetCacheRow { format: number; js_build: number; computed_at_ms: number; body: string }
+
+/** Replace the cached fleet. Derived and local only: never synced. */
+export async function saveFleetCache(r: FleetCacheRow): Promise<void> {
+  await (await db()).runAsync(
+    'INSERT OR REPLACE INTO fleet_cache (id,format,js_build,computed_at_ms,body) VALUES (1,?,?,?,?)',
+    [r.format, r.js_build, r.computed_at_ms, r.body]);
+}
+
+/** The cached fleet row, or null when there is none. */
+export async function loadFleetCache(): Promise<FleetCacheRow | null> {
+  return (await db()).getFirstAsync<FleetCacheRow>(
+    'SELECT format, js_build, computed_at_ms, body FROM fleet_cache WHERE id = 1');
 }
 
 /* ----------------------------- OCV readings ----------------------------- */
