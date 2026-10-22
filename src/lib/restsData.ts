@@ -11,7 +11,8 @@ import * as DB from '../db';
 import type { DqAnnotation } from '../domain/dataQuality';
 import type { TempRow } from '../domain/frozenTemp';
 import { buildRests, type Rest } from '../domain/restReadings';
-import { chargeCalFromSnapshots } from '../domain/socCharge';
+import { chargeCalFromSnapshots, withheldCharge } from '../domain/socCharge';
+import { restChargeExclusion } from '../domain/vehicleView';
 import { tempInvalidAtFor } from './tempHealth';
 
 /**
@@ -84,11 +85,37 @@ export async function loadRestsQualified(
         && cal.voltsCalibratedAtS <= oldest;
     } catch { voltsCalibrated = false; }
   }
-  const rests = buildRests({
+  const built = buildRests({
     // The fail-closed wrapper, not the raw judge (review round 3): when the annotations cannot be read, every
     // Best is refused here too, as the screen's own tempValidAt refuses - never a conversion nobody judged.
     log, board, stored, reads, tempInvalidAt,
     ...(opts.chemistry !== undefined ? { quality: { chemistry: opts.chemistry, voltsCalibrated } } : {}),
   });
+  const rests = withRestExclusions(built, annotations, deviceId);
   return { rests, tempValidAt: (e, t) => !tempInvalidAt(e, t), tempInvalidAt, voltsCalibrated, tempRows, annotations };
+}
+
+/**
+ * ⚠️ B5.5 (NEW-1): THE VEHICLE SCREEN'S RULE ON EVERY REST HERE. The rests list and the rest detail printed a
+ * charge for a reading the vehicle screen's resting card withholds (the Falcon's 09-28 rest, inside
+ * CLOCK_UNRELIABLE): only that card applied the data-quality exclusion. A Best whose rest lies under a live
+ * window excluding 'ocv' or 'charge' (vehicleView.restChargeExclusion, the one rule) keeps its volts and loses
+ * its charge figure: its socQ becomes a withheld figure carrying the reason, so restChargeText gives no number and
+ * restChargeHint / restTierPill say why. Only ever withholds; the volts, the readings and the rest are unchanged.
+ */
+export function withRestExclusions(rests: Rest[], annotations: readonly DqAnnotation[], deviceId: string): Rest[] {
+  return rests.map((r) => {
+    const b = r.best;
+    if (!b) return r;
+    const why = restChargeExclusion(annotations, deviceId, b.atS, b.restedS, b.quality?.clockS ?? b.parkedS ?? null);
+    if (!why) return r;
+    return {
+      ...r,
+      best: {
+        ...b,
+        restExcluded: why,
+        ...(b.quality ? { quality: { ...b.quality, socQ: withheldCharge(`the reading is ${why}`, ['fault-in-window']) } } : {}),
+      },
+    };
+  });
 }

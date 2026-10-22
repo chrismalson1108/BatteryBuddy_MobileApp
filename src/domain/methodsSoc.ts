@@ -66,6 +66,11 @@ export interface SocInputs {
   restedOcvRestedS?: number | null;
   /** Was the board's voltage gain calibrated (`cal volts`)? Unknown counts as not. */
   voltsCalibrated?: boolean;
+  /**
+   * B5.5 (NEW-1): why a data-quality window excludes restedOcv's rest for 'ocv' or 'charge'
+   * (vehicleView.restChargeExclusion), or null/absent. Set: the rested rows give no percentage, with this reason.
+   */
+  restedOcvExcluded?: string | null;
 }
 
 /**
@@ -77,6 +82,8 @@ export interface SocInputs {
  */
 export function socMethods(i: SocInputs): MethodResult[] {
   const chemOk = isChemistry(i.chemistry);
+  // B5.5 (NEW-1): an excluded rest gives no percentage on either rested row (the gauge and the resting card agree).
+  const restEx = i.restedOcv != null && i.restedOcvExcluded ? i.restedOcvExcluded : null;
   // ⚠️ NO TEMPERATURE, NO PERCENTAGE (plan B1.6, D6). This read `tempC ?? 25`.
   // ⚠️ AND NO STUCK TEMPERATURE EITHER (B1.6 review round 2): the caller's
   // validity verdict is passed through, never a hard-coded true.
@@ -123,12 +130,14 @@ export function socMethods(i: SocInputs): MethodResult[] {
       basis: `BCI resting-voltage table for this chemistry${chemOk ? ` (${CHEMISTRY_LABEL[i.chemistry]})` : ''}, corrected to 25 °C at +1.3 mV/°C, applied to the newest reading taken after at least 65 minutes of rest.`,
       caveat: !chemOk ? 'Battery chemistry is not one the app knows, so no curve applies.'
         : i.restedOcv == null ? 'No settled resting reading recorded yet.'
+        : restEx ? `Withheld: the reading is ${restEx}, so no charge is computed from it.`
         : i.restedOcvTempC == null || !Number.isFinite(i.restedOcvTempC) || i.restedOcvTempValid !== true ? 'The temperature was not measured with this reading (the sensor was missing or stuck), so no charge is computed from it - assuming 25 °C could be off by 3-10 points.'
         : `Only valid at rest${i.restedOcvAgeS != null ? ` - measured ${fmtAge(i.restedOcvAgeS)}` : ''}; the car has been driven since, so this is what the charge WAS.`,
-      value: pct(i.restedOcv, i.restedOcvTempC, i.restedOcvTempValid),
+      value: restEx ? null : pct(i.restedOcv, i.restedOcvTempC, i.restedOcvTempValid),
       unit: '%',
       // A single observation, as chargeFigure's last-rest tier.
-      qualified: chemOk
+      qualified: restEx ? withheldCharge(`the reading is ${restEx}`, ['fault-in-window'])
+        : chemOk
         ? restingVoltsQualified({
           volts: i.restedOcv, tempC: i.restedOcvTempC, tempValid: i.restedOcvTempValid === true, restedS: i.restedOcvRestedS,
           chem: i.chemistry, voltsCalibrated: i.voltsCalibrated, extraCaps: ['single-observation'],
@@ -152,7 +161,7 @@ export function socMethods(i: SocInputs): MethodResult[] {
       label: 'CDR linear 11.82–12.80 V (superseded)',
       basis: 'The CDR’s straight-line map on the same rested reading: no chemistry curve and no temperature correction. This is what firmware before 0.28 reports as the device’s own charge.',
       caveat: 'Superseded by decision D1 (2026-10-01). Kept so the change of method is visible: the gap to the row above is the size of the correction, about 13 points at 12.63 V.',
-      value: i.restedOcv != null ? socFromOcvCdrLine(i.restedOcv) * 100 : null,
+      value: i.restedOcv != null && !restEx ? socFromOcvCdrLine(i.restedOcv) * 100 : null,
       unit: '%',
       qualified: withheldCharge('superseded by decision D1 (the BCI table)'),
     },

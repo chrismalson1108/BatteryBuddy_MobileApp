@@ -46,7 +46,7 @@ import type { TripCal } from '../../domain/tripBands';
 import { findGroup } from '../../domain/batteryCatalog';
 import {
   headlineCcaRangeText, chargeDetail, crankTempVoid, gaugeView, headlineSubset, healthAsOfText, healthTempCaption, healthTermLines,
-  closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
+  closedParkSpan, CLOSED_PARK_LOG_TOLERANCE_S, coulombRows, tempInvalidCause, unlocksForTempCause, factorMark, historyCountAnchors, parkedAhNote, type ParkRead, restClockFromLog, restLogWindowFromS, rowsBackToLastDrive, REST_LOG_LOOKBACK_S, liveCurrentText, ocvHorizonText, parkedCard, ratedBasisCaption, reanchorEpochs, restCard, restChargeExclusion, restOcvExclusion, restsCalibratedPerRest, restVoltsCalibrated, rinJumpCard,
   staleHealthLine, tierReasonLine, untieredProvisionalLine, wearCard,
   type ReanchorRead,
 } from '../../domain/vehicleView';
@@ -537,14 +537,22 @@ export default function VehicleScreen() {
   // convert a stuck temperature the other refuses (B1.6 review round 2).
   // B3.2: restedS (its settling term) and drivenSince (an engine row is newer) travel with the reading.
   const drivenAfter = (atS: number) => restSamples.some((r) => r.epoch_s > atS && Number.isFinite(r.volts) && r.volts >= CHARGING_VOLTS);
+  // ⚠️ B5.5 (NEW-1): THE RESTING CARD'S EXCLUSION, FOR EVERY CONSUMER OF THIS READING. Since B5.4's D4 window the
+  // Falcon's 23-day-old rest (inside CLOCK_UNRELIABLE, across the INTERLEAVED and MULTISTREAM windows) reached
+  // this object, and the gauge and the SoC panel printed "≈35 % Rough" from it while the card below withheld it.
+  // `excluded` travels with the reading (vehicleView.restChargeExclusion: 'ocv', then 'charge', over the rest).
   const restedForDisplay = settledRest
     ? { volts: settledRest.best.volts, tempC: settledRest.best.tempC, ageS: nowS - settledRest.best.atS, tempValid: settledRest.best.tempValid,
-        restedS: settledRest.best.restedS ?? null, drivenSince: drivenAfter(settledRest.best.atS) }
+        restedS: settledRest.best.restedS ?? null, drivenSince: drivenAfter(settledRest.best.atS),
+        excluded: restChargeExclusion(annotations, deviceId, settledRest.best.atS, settledRest.best.restedS,
+          settledRest.best.quality?.clockS ?? settledRest.best.parkedS ?? null) }
     : (() => {
       const r = restedOcvForDisplay(ocv, nowS);
       if (!r) return null;
       const atS = nowS - r.ageS;
-      return { ...r, tempValid: !judgedInvalidAt(atS, r.tempC), restedS: ocv.find((o) => o.epoch_s === atS)?.rested_s ?? null, drivenSince: drivenAfter(atS) };
+      const restedS = ocv.find((o) => o.epoch_s === atS)?.rested_s ?? null;
+      return { ...r, tempValid: !judgedInvalidAt(atS, r.tempC), restedS, drivenSince: drivenAfter(atS),
+        excluded: restChargeExclusion(annotations, deviceId, atS, restedS, null) };
     })();
   const chargeReading = isLive && telemetry && telemetry.volts != null
     ? { epochS: nowS, volts: telemetry.volts, amps: telemetry.amps, tempC: telemetry.tempC, tempValid: liveTempOk }
@@ -610,6 +618,15 @@ export default function VehicleScreen() {
   const restCurve = currentRest(restSamples, CHARGING_VOLTS, judgedInvalidAt);
   const restStop = currentRestStop(restSamples);
   const restedMin = restCurve.length ? restCurve[restCurve.length - 1].t : 0;
+  // ⚠️ B5.5 (NEW-1): THE OCV PANEL'S REST UNDER THE SAME RULE AS THE RESTING CARD, AND 'ongoing' ONLY WHILE IT IS.
+  // The panel printed the Falcon's CDR 12.272 V and measured-12 h 12.161 / 12.156 V from a rest inside the windows
+  // the card withholds it for, "from 15.0 h of rest so far" for a rest whose log ended 23 days before. Its span is
+  // the curve itself (t is minutes from restStop.startS); it is still in progress only while its last point is as
+  // fresh as a current log (LOG_GAP_S, as terminalNow). Not ongoing only ever adds a refusal (ocvEstimates).
+  const restCurveLastS = restStop && restCurve.length ? restStop.startS + restedMin * 60 : null;
+  const restCurveOngoing = restCurveLastS != null && nowS - restCurveLastS <= LOG_GAP_S;
+  const restCurveExcluded = restStop && restCurveLastS != null
+    ? restOcvExclusion(annotations, deviceId, restCurveLastS, restCurveLastS - restStop.startS, null) : null;
   // OCV-1, 0-65 min: a rest that has not reached 65 minutes has no reading yet (buildRests gives none before
   // the CDR's windows end), so the card says what the terminal reads NOW - its 10-minute average - and that
   // it is settling, with no percentage. Only while the log is current (the newest row within LOG_GAP_S).
@@ -1127,6 +1144,8 @@ export default function VehicleScreen() {
             // printed "88.4 %" from one while the gauge withheld it.
             restedOcvTempValid: restedForDisplay?.tempValid === true,
             restedOcvAgeS: restedForDisplay?.ageS ?? null,
+            // B5.5 (NEW-1): the resting card's exclusion, so this row cannot print what the card withholds.
+            restedOcvExcluded: restedForDisplay?.excluded ?? null,
             // ⚠️ THIS VEHICLE'S BOARD ONLY (B3.2 review round 5 note, a leak older than B3.2): ungated, the
             // terminal row converted another connected board's voltage with this vehicle's temperature verdict.
             liveVolts: isLive ? telemetry?.volts ?? null : null,
@@ -1219,11 +1238,19 @@ export default function VehicleScreen() {
          * CDR's own is marked primary because it is the one the rest of this
          * screen uses - not because it is the best, which it measurably is
          * not on the data so far. */}
-        {restCurve.length >= 20 ? (
+        {restCurve.length >= 20 && restCurveExcluded ? (
+          <Card>
+            <Caption>Open-circuit voltage</Caption>
+            <Body dim style={{ marginTop: 2 }}>—</Body>
+            <Caption style={{ marginTop: space.xs, color: t.watch }}>
+              {`Withheld: this rest is ${restCurveExcluded}, so no open-circuit voltage is estimated from it.`}
+            </Caption>
+          </Card>
+        ) : restCurve.length >= 20 ? (
           <MethodComparison
             title="Open-circuit voltage"
-            methods={ocvMethods(restCurve, { ongoing: true, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
-            hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest so far. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
+            methods={ocvMethods(restCurve, { ongoing: restCurveOngoing, voltsCalibrated: restVoltsCal, chem: chemOk ? chem : null })}
+            hint={`Each predicts the voltage 12 hours after ${ocvHorizonText(restStop?.stopObserved === true)} - at 25 °C, except the CDR row as specified and the raw measured row, which are raw terminal volts - from ${restedMin < 60 ? `${Math.round(restedMin)} min` : `${(restedMin / 60).toFixed(1)} h`} of rest${restCurveOngoing ? ' so far' : ', where its log ends'}. Compare each only with the measured row in its own space; the flooded curve runs about 8 mV per 1% charge. Tap a row for what each assumes.`}
           />
         ) : null}
 
@@ -1287,7 +1314,9 @@ export default function VehicleScreen() {
                 // verdict; the percentage itself is the qualified one (socQ, through socFromVoltsBand).
                 // B4.5 hand-off: no percentage for a reading whose rest lies under a window excluding 'ocv'
                 // (MULTISTREAM_WINDOW, CLOCK_UNRELIABLE, INTERLEAVED, BOOT_BURST, BENCH), as the export does.
-                const ocvExcluded = restOcvExclusion(annotations, deviceId, b.atS, b.restedS, qr.clockS);
+                // B5.5 (NEW-1): the one rule (restChargeExclusion: 'ocv', then 'charge'), the same the gauge, the SoC
+                // panel, the home card and the rest screens apply to this reading.
+                const ocvExcluded = restChargeExclusion(annotations, deviceId, b.atS, b.restedS, qr.clockS);
                 const guard = chemOk && rc.phase !== 'settling' && !ocvExcluded ? impliedSocPct(b.volts, chem, b.tempC, b.tempValid) : null;
                 const pctText = guard != null ? rc.pct.text : '—';
                 // A board reading on a clock under 65 min (restCard names it, B4.1 review round 4) is withheld for
@@ -1295,7 +1324,8 @@ export default function VehicleScreen() {
                 const pctHint = rc.phase === 'settling'
                   ? (b.kind === 'settling' ? 'not yet - it reads high until it settles' : `withheld - ${rc.pct.reason}`)
                   : !chemOk ? 'chemistry unknown'
-                    : ocvExcluded ? `withheld - ${ocvExcluded}`
+                    // B5.5 (review round 6): an excluded rest at an unmeasured temperature names both causes, as the gauge does.
+                    : ocvExcluded ? `withheld - ${ocvExcluded}${b.tempValid === false ? '; the temperature was not measured either' : ''}`
                     : guard == null ? (b.pctWithheld ?? 'temperature not measured')
                       : rc.pct.tier === 'withheld' ? `withheld - ${rc.pct.reason}`
                         : `${rc.pct.range ? `${rc.pct.range} · ` : ''}${TIER_LABEL[rc.pct.tier]}${rc.pct.reason ? ` - ${rc.pct.reason}` : ''}`;

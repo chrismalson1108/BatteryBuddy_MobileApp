@@ -1552,7 +1552,12 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
           ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
           crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
         });
-        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, restartBiasTerm(f.soh)], t.caps) };
+        // B5.5 (OPEN_WORK E4 build-59 item 1, B5.3 review round 3): with 1-2 restarts there is no rank interval,
+        // so - as the rested-few path since B5.3 - one start's resistance scatter stands in for it (crankRTerms(1)
+        // scaled by soh x 100, never divided by the root of n). Only ever widens.
+        const spread: Term[] = restarts.n < MIN_CRANKS_FOR_A_BAND
+          ? crankRTerms(1).terms.map((x) => ({ ...x, lo: x.lo * f.soh * 100, hi: x.hi * f.soh * 100 })) : [];
+        return { ...f, q: qualify('health_pct', f.soh * 100, [...t.terms, ...spread, restartBiasTerm(f.soh)], t.caps) };
       }
     }
   }

@@ -271,6 +271,13 @@ describe('counting at an unmeasured temperature keeps its cap until a re-anchor 
       battery: BAT, cal: CAL,
     });
     expect(g.kind).toBe('last-rest');
+    // B5.5 (NEW-1): the same convertible rest, excluded by a data-quality window (restChargeExclusion), never
+    // outranks the count: the count is shown, as when the rest cannot be converted.
+    const h = chargeFigure({
+      socState: s, reading: null, chemistry: FL, nowS: NOW + 300, battery: BAT, cal: CAL,
+      lastRest: { volts: 12.6, tempC: 25, ageS: 60, restedS: 43200, excluded: 'inside a data-quality window that excludes resting voltage (clock unreliable)' },
+    });
+    expect(h).toMatchObject({ kind: 'measured', source: 'phone', label: 'Rough' });
   });
 });
 

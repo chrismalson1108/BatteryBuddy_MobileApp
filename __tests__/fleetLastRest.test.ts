@@ -324,3 +324,31 @@ test('B3.2 review: a persisted count the gap refuses does not hide a valid 12-ho
   expect(s.count!.anchorKind).toBe('seed12h');
   expect(s.count!.anchorEpochS).toBeGreaterThan(nowS - 3600);
 });
+
+test('B5.5 (review round 6): the home card anchors no count on a 12-hour seed whose rest an ocv/charge window excludes (the legacy fields seed as before, D51)', async () => {
+  const nowS = Math.floor(Date.now() / 1000);
+  const vid = await h.DB.createVehicle({ name: 'Car' });
+  await h.DB.createBattery({ vehicle_id: vid, chemistry: 0, rated_ah: 50, rated_cca: 640 });
+  await h.DB.upsertDevice({ device_id: FAKE_DEVICE_ID, vehicle_id: vid, transport: 'ble', peripheral_id: 'p1', firmware: '0.30.1' });
+  // The B3.2 test's night above (whose fresh 12-hour seed anchors the count): a drive ending 14 h ago, then 14 h parked.
+  const t0 = nowS - 14 * 3600 - 600;
+  const rows: any[] = [];
+  for (let s = 0; s < 600; s += 30) rows.push({ epochS: t0 + s, volts: 14.1, amps: 15, tempC: 30, soc: null });
+  for (let s = 600; s <= 14 * 3600 + 600; s += 60) {
+    rows.push({ epochS: t0 + s, volts: +(12.60 + 0.06 * Math.exp(-(s - 600) / 1200)).toFixed(3), amps: -0.05,
+      tempC: 25 + (Math.floor(s / 600) % 2) * 0.0625, soc: null });
+  }
+  await h.DB.insertSamples(FAKE_DEVICE_ID, rows);
+  // One MULTISTREAM_WINDOW ('ocv' and 'charge' only) inside that rest: only countSeedExclusion can refuse the seed.
+  await h.DB.upsertAnnotation({
+    id: `${FAKE_DEVICE_ID}:MULTISTREAM_WINDOW:${t0 + 3 * 3600}`, device_id: FAKE_DEVICE_ID, kind: 'MULTISTREAM_WINDOW',
+    from_s: t0 + 3 * 3600, to_s: t0 + 4 * 3600, source: 'owner', detector: null, detector_version: null, params: null,
+    note: 'B5.5 test', retracted_at: null, created_at: nowS, updated_at: nowS,
+  } as any);
+  await h.useApp.getState().refreshFleet();
+  const f = h.useApp.getState().fleet[0];
+  expect(f.socState?.count?.anchored ?? false).toBe(false);
+  // The legacy fields seed exactly as before (D51); the last rest itself is withheld with the window named.
+  expect(f.socState?.anchored).toBe(true);
+  expect(f.lastRest?.excluded).toMatch(/^inside a data-quality window that excludes resting voltage \(two log streams from one board\)/);
+});

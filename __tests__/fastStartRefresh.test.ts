@@ -5,10 +5,11 @@
  * figure, tier, range, reason, anchor and input - on the first refresh of a launch (cold session caches)
  * and on the second (warm).
  *
- * The "before" file __tests__/fixtures/fastStart_summaries_before.json was written by this test on the base
- * commit with F1_WRITE_GOLDEN=1 (store, tempHealth and fleet code exactly as at d38b014; only this test and
- * its two helpers added). Random row ids are replaced by placeholders; the clock is held at the fixture's
- * last row + 600 s.
+ * The "before" file __tests__/fixtures/fastStart_summaries_before.json was written by this test with
+ * F1_WRITE_GOLDEN=1 on the code before F1's speed-ups: first at d38b014; re-written at the merge with B5.5
+ * (which changes summaries, e.g. lastRest.excluded) on B5.5's head f6c65d4, with only this test, its two
+ * helpers and the cache codec added, so it still proves F1 changes no figure. Random row ids are replaced
+ * by placeholders; the clock is held at the fixture's last row + 600 s.
  *
  * ⚠️ LABELS. These are IN-SAMPLE REGRESSION PINS: "the same inputs give the same outputs as before". They
  * say nothing about accuracy. The fixtures are loaded as test-utils/fixtureDb.ts approximates a phone's

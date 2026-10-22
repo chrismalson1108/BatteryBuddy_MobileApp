@@ -244,7 +244,7 @@ describe('readings with no log behind them', () => {
     expect(r.hasLog).toBe(false);
     expect(r.best!.kind).toBe('prediction');
     expect(r.readings65[0].todayVerdict).toEqual({ kind: 'refused', why: 'speeding-up' });
-    expect(restSummaryLine(r)).toBe('Board readings only');
+    expect(restSummaryLine(r, r.startS)).toBe('Board readings only');
   });
 
   test('an ocv_readings row at a board reading\'s second is that reading, not a second one', () => {

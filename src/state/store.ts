@@ -37,6 +37,7 @@ import { vehicleHealth } from './fleetHealth';
 import { commissioningBaseline } from './commissioningBaseline';
 import { vehicleCharge } from './fleetCharge';
 import { loadFleetCache, saveFleetCache } from './fleetCache';
+import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
 import { chargeAlertInputs, openTempSensorFault, parkRowWindow, parkRowsIncremental, parkedForAlert, type ParkRowCache } from '../domain/alertInputs';
@@ -68,7 +69,8 @@ export interface VehicleSummary {
    * after a drive), else the newest settled stored row - for the charge
    * fallback.
    */
-  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean } | null;
+  /** excluded (B5.5): why a data-quality window excludes this rest for 'ocv'/'charge' (vehicleView.restChargeExclusion). */
+  lastRest?: { epochS: number; volts: number; tempC: number | null; restedS?: number | null; drivenSince?: boolean; excluded?: string | null } | null;
   /** B4.4 (D51, alerts only): fleetCharge's legacySeed - today's seed, read while socState holds no anchor. */
   legacySeed?: SocState | null;
   /**
@@ -527,6 +529,12 @@ async function recheckCountSeed(deviceId: string, get: () => AppState, set: (p: 
   countSeedRecheck.delete(deviceId);
   let valid = false;
   try { valid = (await tempValidAt(deviceId, r.epochS, r.tempC, { tempStuck: r.tempStuck })).valid; } catch { valid = false; }
+  // ⚠️ B5.5 (review round 6): and the seed's rest under no window excluding 'ocv' or 'charge' (countSeedExclusion,
+  // fleetCharge's rule), judged on the annotations as they stand after the sync. Unreadable: the check fails closed.
+  if (valid) {
+    const live = get().liveSoc?.count;
+    try { valid = countSeedExclusion(await DB.listAnnotations(deviceId), deviceId, live) == null; } catch { valid = false; }
+  }
   if (valid || get().activeDeviceId !== deviceId) return;
   const cur = get().liveSoc;
   const c = cur?.count;
@@ -1816,6 +1824,14 @@ async function connectInner(d: DiscoveredDevice, vehicleId: string | null): Prom
     const picked = pickSocSeed(persistedCapped, liveSeed, fallbackSeed);
     // The count rides with the freshest anchored count among the candidates (B3.2).
     let count = freshestCount(persistedCapped, liveSeed, fallbackSeed);
+    // ⚠️ B5.5 (review round 6): A COUNT SEEDED FROM A REST A DATA-QUALITY WINDOW EXCLUDES ANCHORS NOTHING
+    // (countSeedExclusion, fleetCharge's rule), whichever candidate it came from; recheckCountSeed judges it again
+    // after the first sync. Unreadable annotations here: none (as fleetCharge reads them); the recheck fails closed.
+    if (count.anchored) {
+      let seedAnns: Awaited<ReturnType<typeof DB.listAnnotations>> = [];
+      try { seedAnns = await DB.listAnnotations(info.deviceId); } catch { seedAnns = []; }
+      if (countSeedExclusion(seedAnns, info.deviceId, count)) count = { ...count, anchored: false, soc: 0, gapUnverifiedFromS: null };
+    }
     tempInvalidWritten.delete(info.deviceId);
     seedRecheck.delete(info.deviceId);
     countSeedRecheck.delete(info.deviceId);
