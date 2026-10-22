@@ -37,6 +37,7 @@ import { vehicleHealth } from './fleetHealth';
 import { commissioningBaseline } from './commissioningBaseline';
 import { vehicleCharge } from './fleetCharge';
 import { loadFleetCache, saveFleetCache } from './fleetCache';
+import { noteFleetRefreshed } from './refreshClock';
 import { countSeedExclusion } from '../domain/vehicleView';
 import { liveTempGate, markFrozenTemps, tempValidAt } from '../lib/tempHealth';
 import { NO_START_ENGINE_LOOK_S, UNSTABLE_WINDOW_S, alertPassPlan, evaluateAlerts, sustainObservations, updateFirstSeen, updateAmpsTracker, trackerMeanA, type AlertContext, type AlertKind, type AmpsTracker } from '../domain/alerts';
@@ -602,6 +603,17 @@ export function liveTempGateState(): { deviceId: string | null; valid: boolean; 
  */
 const refusedWaveforms = new Map<string, Set<number>>();
 let realtimeChannel: { unsubscribe: () => void } | null = null;
+/** S1: the account's broadcast channel ("synced" cues between the phones), its debounce and its install id. */
+const SYNCED_CHANNEL = 'synced';
+const INSTALL_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+let syncedChannel: { send: (m: any) => Promise<any> } | null = null;
+let syncedDebounce: ReturnType<typeof setTimeout> | null = null;
+/** A "synced" cue arrived while this phone's own sync was running: pull once more when it ends. */
+let pullAfterPush = false;
+/** When this phone's own cloud sync last finished (ms): realtime cues just after it are its own echo. */
+let lastOwnPushEndedAt = 0;
+/** How long after its own sync a phone treats realtime cues as its own echo. */
+export const ECHO_QUIET_MS = 5_000;
 let realtimeDebounce: ReturnType<typeof setTimeout> | null = null;
 
 /**
@@ -744,7 +756,7 @@ export const useApp = create<AppState>((set, get) => ({
           // of the client library. The simulator caught it.
           const CHANNEL = 'fleet-changes';
           let attaching = false;
-          const attach = async (signedIn: boolean) => {
+          const attach = async (signedIn: boolean, ownerId: string | null = null) => {
             if (attaching) return;
             attaching = true;
             try {
@@ -756,16 +768,39 @@ export const useApp = create<AppState>((set, get) => ({
               // on the next .on(). Removing by TOPIC is correct however we got
               // here, including paths that never set our variable at all.
               for (const existing of sb.getChannels()) {
-                if (existing.topic === `realtime:${CHANNEL}`) await sb.removeChannel(existing);
+                if (existing.topic === `realtime:${CHANNEL}` || existing.topic.startsWith(`realtime:${SYNCED_CHANNEL}:`)) await sb.removeChannel(existing);
               }
               realtimeChannel = null;
+              syncedChannel = null;
               if (!signedIn) return;
+              // S1 (Chris, 2026-10-22): the explicit cue. After a sync that uploaded rows, a phone says so on
+              // its account's broadcast channel; the other phone pulls. Broadcast does not echo to the sender
+              // (self: false), needs no migration, and carries no data - only "pull now".
+              if (ownerId) {
+                const bc = sb.channel(`${SYNCED_CHANNEL}:${ownerId}`, { config: { broadcast: { self: false } } });
+                bc.on('broadcast' as any, { event: 'synced' }, (msg: any) => {
+                  if (msg?.payload?.install === INSTALL_ID) return;
+                  if (syncedDebounce) clearTimeout(syncedDebounce);
+                  syncedDebounce = setTimeout(() => {
+                    // A sync already running may have missed what the other phone just sent: one more after it.
+                    if (cloudPushInFlight) pullAfterPush = true;
+                    else void get().pushToCloud();
+                  }, 1000);
+                });
+                bc.subscribe();
+                syncedChannel = bc as any;
+              }
               const ch = sb.channel(CHANNEL);
               for (const table of ['vehicles', 'batteries', 'crank_events', 'alerts']) {
                 // No owner filter: RLS already scopes the stream to this account,
                 // and a DELETE under the default replica identity carries only the
                 // key, so an owner_id filter would silently drop deletions.
                 ch.on('postgres_changes' as any, { event: '*', schema: 'public', table }, () => {
+                  // ⚠️ NOT OUR OWN ECHO (S1, Chris 2026-10-22). This phone's own upserts come back here; a
+                  // cue during our own sync, or within ECHO_QUIET_MS after it, is that echo, and answering
+                  // it started another full sync that echoed again. The other phone's next sync, or the
+                  // 60 s poll, still brings anything that landed in that window.
+                  if (cloudPushInFlight || Date.now() - lastOwnPushEndedAt < ECHO_QUIET_MS) return;
                   if (realtimeDebounce) clearTimeout(realtimeDebounce);
                   realtimeDebounce = setTimeout(() => { void get().pushToCloud(); }, 2000);
                 });
@@ -774,8 +809,8 @@ export const useApp = create<AppState>((set, get) => ({
               realtimeChannel = ch as any;
             } finally { attaching = false; }
           };
-          void sb.auth.getSession().then(({ data }) => attach(!!data.session)).catch(() => {});
-          sb.auth.onAuthStateChange((_e, session) => { void attach(!!session); });
+          void sb.auth.getSession().then(({ data }) => attach(!!data.session, data.session?.user?.id ?? null)).catch(() => {});
+          sb.auth.onAuthStateChange((_e, session) => { void attach(!!session, session?.user?.id ?? null); });
         }
 
         netPoll = setInterval(async () => {
@@ -825,6 +860,10 @@ export const useApp = create<AppState>((set, get) => ({
       // standing next to the car. Deliberately after ready, so the fleet renders
       // immediately rather than waiting on a radio scan.
       void get().autoConnectNearby();
+      // S1 (Chris, 2026-10-22: "if Luke's app is updating then the battery buddy app [should] just update"):
+      // the first pull at launch, not at the 60 s poll. pushToCloud checks the network, holds its mutex and
+      // never throws; it repaints when the pull brought anything a screen reads.
+      void get().pushToCloud();
     } catch (e: any) {
       // Not swallowed: the message is the whole point. db() has already
       // forgotten the failed open, so the Retry button's init() tries afresh.
@@ -864,7 +903,9 @@ export const useApp = create<AppState>((set, get) => ({
 
   refreshFleet() {
     const start = (): Promise<void> => {
-      const p = refreshFleetOnce().finally(() => { if (refreshRunning === p) refreshRunning = null; });
+      const p = refreshFleetOnce()
+        .then(() => { noteFleetRefreshed(); })
+        .finally(() => { if (refreshRunning === p) refreshRunning = null; });
       refreshRunning = p;
       return p;
     };
@@ -1619,7 +1660,9 @@ export const useApp = create<AppState>((set, get) => ({
       // and still saw an empty fleet, which is indistinguishable from their
       // data being gone. Only when something actually arrived, so an ordinary
       // push does not churn every screen.
-      if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv) {
+      // S1: and when it brought the other phone's readings (samples, estimator rows), so its new data shows
+      // up here while the app is open, not at the next tab change.
+      if (r.pulled.vehicles || r.pulled.cranks || r.pulled.waveforms || r.pulled.ocv || r.pulled.readings) {
         await get().refreshFleet();
       }
       // ⚠️ B5.4 (D12): the deliberate skip (no cloud in this build) is not a refusal and logs nothing. A lost
@@ -1631,6 +1674,10 @@ export const useApp = create<AppState>((set, get) => ({
       } else if (r.skipped && !isDeliberateSkip(r.skipped)) {
         logEvent({ category: 'cloud', severity: 'error', code: 'cloud.push_partial', windowMs: CLOUD_LOG_WINDOW_MS,
           message: 'Part of the cloud sync was refused', detail: r.skipped });
+      }
+      // S1: tell the other phone there is something to pull - only when this sync uploaded rows.
+      if (syncedChannel && Object.values(r.pushed).some((n) => typeof n === 'number' && n > 0)) {
+        void syncedChannel.send({ type: 'broadcast', event: 'synced', payload: { install: INSTALL_ID } }).catch(() => {});
       }
       set({
         lastPush: r,
@@ -1661,7 +1708,12 @@ export const useApp = create<AppState>((set, get) => ({
       });
     } finally {
       cloudPushInFlight = false;
+      lastOwnPushEndedAt = Date.now();
       set({ cloudPushing: false });
+      if (pullAfterPush) {
+        pullAfterPush = false;
+        setTimeout(() => { void get().pushToCloud(); }, 1000);
+      }
     }
   },
 

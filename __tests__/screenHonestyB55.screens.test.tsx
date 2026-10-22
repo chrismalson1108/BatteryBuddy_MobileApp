@@ -383,7 +383,8 @@ describe('m1 / m2: the crank detail', () => {
     const Cs = C();
     const r = await mount(<Cs />);
     const text = textOf(r.toJSON()).replace(/\s+/g, ' ');
-    expect(text).toContain('Estimated: the shunt value has not been checked against a reference - all three currents above.');
+    // Chris, 2026-10-22: the crank screens take the shunt at face value - the caveat is hidden (crankShown.SHOW_SHUNT_CAVEAT); the tier itself is unchanged.
+    expect(text).not.toContain('shunt value has not been checked');
     // No waveform here, so no weak/normal verdict: the neutral colour, never the theme's good green.
     expect(statColor(r, 'Lowest')).toBeUndefined();
   });

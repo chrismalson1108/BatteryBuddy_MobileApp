@@ -28,7 +28,7 @@ import { CFlag, type CrankEvent } from '../device/contract';
 import { crankRTerms } from './bands';
 import { crankDqExcludedBy, dqWindowWords } from './history';
 import { crankRRefusal } from './crankRRefusal';
-import { qualify, TIER_LABEL, type Qualified } from './qualifier';
+import { CAP_TEXT, qualify, TIER_LABEL, type Qualified } from './qualifier';
 import { internalResistance } from './sohEstimation';
 import { crankTempVoid } from './vehicleView';
 
@@ -41,10 +41,26 @@ export interface CrankShown {
   rQ: Qualified | null;
   /** Why R is not shown, in a few words (null when shown, or when there is no R at all). */
   rWhy: string | null;
-  /** The peak current's words beside the figure: its tier, "a lower bound", or "not a measurement (...)". */
+  /** The peak current's words beside the figure: its tier, "a lower bound", or "not a measurement (...)"; '' when there is nothing to say (SHOW_SHUNT_CAVEAT). */
   currentNote: string;
   /** The peak current is inside a window excluding 'current' (or the marks are unread): not a measurement. */
   currentExcluded: boolean;
+}
+
+/**
+ * ⚠️ CHRIS, 2026-10-22: the crank screens take the shunt value at face value until it is measured. No
+ * "Estimated: the shunt value has not been checked against a reference" beside any crank figure (history
+ * rows, crank detail, the vehicle's cranking card). Only that sentence is hidden: every tier, refusal, window
+ * and figure is unchanged, and the export keeps its caps. Set back to true once the shunt has been checked
+ * against a reference clamp (OPEN_WORK E5 item 5).
+ */
+export const SHOW_SHUNT_CAVEAT = false;
+
+/** A crank figure's tier words for the screen, or null when the only thing to say is the hidden shunt caveat. */
+export function crankTierHint(q: Qualified | null | undefined): string | null {
+  if (!q) return null;
+  if (!SHOW_SHUNT_CAVEAT && q.reason === CAP_TEXT['unverified-shunt'].reason) return null;
+  return `${TIER_LABEL[q.tier]}${q.reason ? `: ${q.reason}` : ''}`;
 }
 
 export function crankShown(
@@ -72,6 +88,6 @@ export function crankShown(
   const currentNote = curEx.length ? `not a measurement (${dqWindowWords(curEx)} window)`
     : marksFailed ? 'not graded: data-quality marks unread'
       : clipped ? 'clipped - a lower bound'
-        : `${TIER_LABEL[ampsQ.tier]}: ${ampsQ.reason}`;
+        : crankTierHint(ampsQ) ?? '';
   return { tempText, rOhm, rQ, rWhy, currentNote, currentExcluded };
 }

@@ -64,7 +64,7 @@ export async function deviceTimeline(deviceId: string, nowS: number): Promise<Fi
   let reads: { read_at: number; firmware?: string | null }[] = [];
   let events: DB.AppEventRow[] = [];
   try { reads = await DB.listEstimatorState(deviceId, 0, 100_000); } catch { reads = []; }
-  try { events = (await DB.listAppEvents(5000)).filter((e) => e.device_id === deviceId); } catch { events = []; }
+  try { events = await DB.listAppEventsOfDevice(deviceId, 5000); } catch { events = []; }
   try {
     const fw = await DB.currentFirmware(deviceId);
     if (fw) reads = [...reads, { read_at: nowS, firmware: fw }];

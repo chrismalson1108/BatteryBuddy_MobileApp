@@ -156,8 +156,9 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     const C = Crank();
     const text = await render(<C />);
     expect(text).toMatch(/R = ΔV ÷? ?\/? ?.*= \d\.\d\d ± \d\.\d\d mΩ/);
-    expect(text).toContain('Estimated: the shunt value has not been checked against a reference');
-    expect(text).toContain('the ± 5 % stays until the shunt is checked');
+    // Chris, 2026-10-22: the crank screens take the shunt at face value - the caveat is hidden (crankShown.SHOW_SHUNT_CAVEAT); the tier itself is unchanged.
+    expect(text).not.toContain('shunt value has not been checked');
+    expect(text).toContain('Back-to-back starts repeat to about 1.2 % and conditions move a start about 2.4 %.');
     // RE-PINNED (B4.2 review): the point is CCA_DERATE = 0.42, not the middle of 0.35-0.50 (0.425), so it says so.
     expect(text).toMatch(/\d+–\d+ CCA \(≈ \d+ CCA at the 0\.42 rule-of-thumb derate\)/);
     expect(text).not.toContain('middle of the range');
@@ -361,7 +362,8 @@ describe('crank/[id] (PRE-4, TEM-9, D49)', () => {
     fixtureStore.setState({ transport: null });
     const C = Crank();
     const text = await render(<C />);
-    expect(text).toContain('Estimated: the shunt value has not been checked against a reference');
+    // Chris, 2026-10-22: the crank screens take the shunt at face value - the caveat is hidden (crankShown.SHOW_SHUNT_CAVEAT); the tier itself is unchanged.
+    expect(text).not.toContain('shunt value has not been checked');
     expect(text).toMatch(/= \d\.\d\d ± \d\.\d\d mΩ/);
     expect(text).not.toContain('Not comparable');
     expect(text).not.toContain('window excluded for crank resistance');

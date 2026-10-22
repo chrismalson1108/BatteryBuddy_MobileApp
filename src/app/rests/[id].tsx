@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { FlatList, View, Text, useWindowDimensions, ActivityIndicator } from 'react-native';
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 
 import { useApp } from '../../state/store';
 import { Chemistry } from '../../device/contract';

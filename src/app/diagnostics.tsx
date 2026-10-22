@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, View, Text, TextInput, Pressable, useWindowDimensions, Alert } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
-import { useRouter } from 'expo-router';
+import { useRouter } from '../ui/nav';
 
 import { useApp } from '../state/store';
 import { SimTransport } from '../device/simTransport';

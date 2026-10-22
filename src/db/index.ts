@@ -216,6 +216,16 @@ export async function vehicleDeletionImpact(
  * left exactly where it is, so the history outlives the vehicle, the battery
  * and the pairing: re-pair the same monitor later and its record is intact.
  */
+/**
+ * Set a row's updated_at to the time it was edited on the phone that made the edit (the pulled row's own
+ * stamp). ⚠️ A PULL MUST NOT RE-STAMP (Chris, 2026-10-22): updateVehicle / updateBattery / archive stamp
+ * NOW, so a pulled edit came out newer here than in the cloud, was pushed back, and the other phone then
+ * did the same - one hop per sync for ever, and every hop repainted the fleet on both phones.
+ */
+export async function stampUpdatedAt(table: 'vehicles' | 'batteries', id: Id, updatedAt: number): Promise<void> {
+  await (await db()).runAsync(`UPDATE ${table} SET updated_at = ? WHERE id = ?`, [updatedAt, id]);
+}
+
 export async function archiveVehicle(id: Id): Promise<void> {
   await (await db()).runAsync(
     'UPDATE vehicles SET archived_at = ?, updated_at = ? WHERE id = ?',
@@ -1105,6 +1115,20 @@ export async function listSamples(deviceId: string, sinceEpoch: number, untilEpo
     'SELECT epoch_s,volts,amps,temp_c,soc FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ? ORDER BY epoch_s ASC',
     [deviceId, sinceEpoch, untilEpoch]
   );
+}
+
+/**
+ * A fingerprint of the samples in [sinceEpoch, untilEpoch], both inclusive, computed in SQLite with no rows
+ * materialised: count, sum, min and max of epoch_s. Samples are INSERT OR IGNORE on (device_id, epoch_s), so
+ * a stored row never changes; any insert or prune inside the span changes the count or the sum. The marking
+ * passes (lib/tempHealth.ts) use it to reuse their last result instead of re-reading tens of thousands of
+ * rows on every refresh (Chris, 2026-10-22).
+ */
+export async function sampleSpanFingerprint(deviceId: string, sinceEpoch: number, untilEpoch: number): Promise<string> {
+  const r = await (await db()).getFirstAsync<{ n: number; s: number | null; a: number | null; b: number | null }>(
+    'SELECT COUNT(*) n, SUM(epoch_s) s, MIN(epoch_s) a, MAX(epoch_s) b FROM samples WHERE device_id = ? AND epoch_s BETWEEN ? AND ?',
+    [deviceId, sinceEpoch, untilEpoch]);
+  return `${r?.n ?? 0}:${r?.s ?? 0}:${r?.a ?? ''}:${r?.b ?? ''}`;
 }
 
 /**
@@ -2357,6 +2381,17 @@ export function insertAppEventSync(e: AppEventRow): boolean {
 export async function listAppEvents(limit = 1000): Promise<AppEventRow[]> {
   return (await db()).getAllAsync<AppEventRow>(
     `SELECT ${APP_EVENT_COLS} FROM app_events ORDER BY epoch_ms DESC LIMIT ?`, [limit]);
+}
+
+/**
+ * listAppEvents(limit) filtered to one device, in SQLite: the same rows as
+ * `(await listAppEvents(limit)).filter((e) => e.device_id === deviceId)`, without carrying every other
+ * row over the bridge (state/fleetHealth.ts deviceTimeline, which every refresh and crank screen runs).
+ */
+export async function listAppEventsOfDevice(deviceId: string, limit = 1000): Promise<AppEventRow[]> {
+  return (await db()).getAllAsync<AppEventRow>(
+    `SELECT * FROM (SELECT ${APP_EVENT_COLS} FROM app_events ORDER BY epoch_ms DESC LIMIT ?) WHERE device_id = ? ORDER BY epoch_ms DESC`,
+    [limit, deviceId]);
 }
 
 /** Oldest first past a watermark, for the cloud push (sync.ts pushAppEvents). */

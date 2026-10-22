@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { ScrollView, View, Text, Pressable, Alert as RNAlert } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 import { useShallow } from 'zustand/react/shallow';
 
 import * as DB from '../../db';

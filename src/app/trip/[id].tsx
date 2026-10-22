@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ScrollView, View, Pressable } from 'react-native';
-import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 import Svg, { Path, Rect, Line, Text as SvgText } from 'react-native-svg';
 
 import * as DB from '../../db';

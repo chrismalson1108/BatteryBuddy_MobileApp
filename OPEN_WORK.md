@@ -137,6 +137,49 @@ section Z for the current state.
      summaries), so the 60 s limit runs out at or below about 210 summaries (of
      the 512-entry ring), and then even the restart from 0 times out.
 
+5. **Hide the shunt caveat on the crank screens** (Chris, 2026-10-22, on build
+   58: "remove the estimated shunt value has not been tested ... we should just
+   be taking the shunt value at face value for now until we actually work on
+   measuring that"). DONE in build 59: `crankShown.SHOW_SHUNT_CAVEAT = false`
+   hides "Estimated: the shunt value has not been checked against a reference"
+   beside every crank figure (history rows, crank detail, the vehicle's
+   cranking card). Tiers, refusals, windows and the export's caps are
+   unchanged. Turn it back on once the shunt is checked against a reference
+   clamp (`cal shunt --ref`).
+6. **"The app is super buggy"** (Chris, 2026-10-22, on build 58, with a
+   screenshot of the crank list): opening a vehicle's cranks is slow; a tap
+   lands up to ~30 s later; spamming it opens the screen four times; crank rows
+   lost their date. Causes found (node, real 733a fixture): every fleet refresh
+   (each sync, pull, return to Home) re-read 112,722 log rows and re-marked
+   every crank, and the crank list did the same on every fleet change; on an
+   iPhone (Hermes, no JIT, 6-50x slower than node in perf.md) that is seconds of
+   frozen JS thread each time, so taps queued and then all ran. The row's long
+   tier caption took the whole width. Also found: the two phones kept waking
+   each other (every sync re-upserted ~117 unchanged rows, and a pulled
+   vehicle/battery edit was re-stamped NOW and bounced back for ever).
+   DONE in build 59 (no figure changes; fastStartRefresh's byte-for-byte pin
+   passes):
+   - markCrankContext and the frozen-temperature judge reuse their last result
+     while their inputs are unchanged (DB.sampleSpanFingerprint: count and sum
+     of epochs over the span; annotations, rollups, other cranks, caches).
+     Warm refresh 112,722 -> 5,331 rows, 112 -> 33 ms in node.
+   - Same-screen pushes within 0.8 s are dropped (src/ui/nav.ts).
+   - Home re-grades on focus only if the last refresh is over 60 s old.
+   - Crank list: "Loading starts…" instead of "No crank events yet", one load
+     at a time, the chart memoised, the right column bounded.
+   - deviceTimeline filters app_events by device in SQLite.
+   - S1 core (item 3): a pull at launch; a repaint when a pull brought the
+     other phone's samples/estimator rows; pull-to-refresh on the vehicle
+     screen; vehicles/batteries/alerts are uploaded only when changed; a
+     pulled edit keeps its own updated_at; realtime cues during or 5 s after
+     this phone's own sync are ignored as its echo; an explicit Realtime
+     Broadcast "synced" cue on `synced:<owner>` after a sync that uploaded rows
+     (self: false; the other phone pulls, or pulls once more after a running
+     sync). Not built from S1: the "Board last read N min ago" freshness line.
+     Not measured on a phone; Broadcast not tested against the live project
+     (it needs no migration; if the project restricts public channels the cue
+     is silently absent and the 60 s poll's 5-minute rule still applies).
+
 **Found by C1's review round 4 (2026-10-22; older than C1, not made worse
 by it; hand-off to the rest/SoC owner, E4):** buildRests, and the 12-hour
 seed picked from it, never read the crank table. A start that leaves no row

@@ -1,10 +1,12 @@
 import React, { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, View, Text } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useShallow } from 'zustand/react/shallow';
 
 import { useApp, type VehicleSummary } from '../../state/store';
+import { msSinceFleetRefresh } from '../../state/refreshClock';
 import { stopForReading } from '../../domain/socCharge';
 import { Body, Button, Caption, Card, EmptyState, HealthDot, Heading, Pill, Row, Screen, Sparkline, Title } from '../../ui/components';
 import { healthColor, healthLabel, radius, severityColor, space, type as T, useTheme } from '../../ui/theme';
@@ -14,6 +16,9 @@ import { Chemistry } from '../../device/contract';
 import { staleSyncShort } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { Mark, Wordmark } from '../../ui/Wordmark';
+
+/** Coming back to Home re-grades the fleet only when the last refresh is older than this. */
+export const HOME_FOCUS_REFRESH_MS = 60_000;
 
 export default function FleetScreen() {
   const t = useTheme();
@@ -31,7 +36,11 @@ export default function FleetScreen() {
   const cacheLine = fleetCacheLine({ fleetCachedAt, fleetRefreshError }, Date.now());
   const [refreshing, setRefreshing] = useState(false);
 
-  useFocusEffect(useCallback(() => { void refreshFleet(); }, [refreshFleet]));
+  // Not on every focus: every data change refreshes the fleet itself, so coming back to Home only re-grades
+  // when the last refresh is over HOME_FOCUS_REFRESH_MS old (Chris, 2026-10-22: back to Home froze the app).
+  useFocusEffect(useCallback(() => {
+    if (msSinceFleetRefresh() >= HOME_FOCUS_REFRESH_MS) void refreshFleet();
+  }, [refreshFleet]));
 
   const onRefresh = async () => {
     setRefreshing(true);

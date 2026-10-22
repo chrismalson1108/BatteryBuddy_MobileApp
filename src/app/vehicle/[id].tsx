@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
-import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { RefreshControl, ScrollView, View, Text, useWindowDimensions, Pressable, Alert } from 'react-native';
+import { useFocusEffect, useLocalSearchParams, useNavigation } from 'expo-router';
+import { useRouter } from '../../ui/nav';
 import { useShallow } from 'zustand/react/shallow';
 
 import * as DB from '../../db';
@@ -24,7 +25,7 @@ import { staleSyncLine } from '../../domain/syncHealth';
 import { fleetCacheLine } from '../../state/fleetCache';
 import { currentCaveat, fmtChargeAh, zeroDriftCaveat } from '../../domain/currentCaveat';
 import { FROZEN_LOOK_S } from '../../domain/frozenTemp';
-import { crankShown } from '../../domain/crankShown';
+import { crankShown, crankTierHint } from '../../domain/crankShown';
 import { crankRRefusal } from '../../domain/crankRRefusal';
 import { CAP_TEXT } from '../../domain/qualifier';
 import { terminalTrend } from '../../domain/terminalTrend';
@@ -92,6 +93,15 @@ export default function VehicleScreen() {
   const summary = fleet.find((f) => f.vehicle.id === id);
 
   const [cranks, setCranks] = useState<GradedCrank[]>([]);
+  // S1 (Chris, 2026-10-22): pull-to-refresh here too, as on the fleet tab - it reaches the cloud, then repaints.
+  const [pulling, setPulling] = useState(false);
+  const onPull = async () => {
+    setPulling(true);
+    try {
+      await useApp.getState().pushToCloud?.();
+      await refreshFleet();
+    } finally { setPulling(false); }
+  };
   const [cranksMarksFailed, setCranksMarksFailed] = useState(false);
   // The latest crank's waveform, so the card can give a real weak verdict
   // rather than the vMin test that was wrong 10 times out of 10.
@@ -884,7 +894,10 @@ export default function VehicleScreen() {
 
   return (
     <Screen>
-      <ScrollView contentContainerStyle={{ padding: space.lg, paddingBottom: 60, gap: space.md }}>
+      <ScrollView
+        contentContainerStyle={{ padding: space.lg, paddingBottom: 60, gap: space.md }}
+        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => { void onPull(); }} />}
+      >
 
         {/* ---------------- connection banner ---------------- */}
         <ConnectionBanner
@@ -1951,9 +1964,9 @@ export function CrankCard({ event, deviceId, onPress, wave, marksFailed }: {
       <Row gap={space.lg}>
         <Stat label="Dipped to" value={event.vMin.toFixed(2)} unit="V" color={weak ? t.watch : undefined} />
         <Stat label="Peak draw" value={shown.currentExcluded ? '—' : Math.abs(event.iPeak).toFixed(0)} unit="A"
-          hint={shown.currentNote} />
+          hint={shown.currentNote || undefined} />
         <Stat label="Resistance" value={shown.rOhm != null ? (shown.rOhm * 1000).toFixed(1) : '—'} unit="mΩ"
-          hint={shown.rQ ? `${TIER_LABEL[shown.rQ.tier]}${shown.rQ.reason ? `: ${shown.rQ.reason}` : ''}` : shown.rWhy ?? undefined} />
+          hint={shown.rQ ? crankTierHint(shown.rQ) ?? undefined : shown.rWhy ?? undefined} />
       </Row>
     </Card>
   );

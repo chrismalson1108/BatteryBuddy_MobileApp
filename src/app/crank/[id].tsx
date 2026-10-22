@@ -21,7 +21,7 @@ import { CCA_DERATE } from '../../domain/sohReference';
 import { qualify, type Qualified } from '../../domain/qualifier';
 import { tierWord } from '../../domain/socCharge';
 import { crankRRefusal } from '../../domain/crankRRefusal';
-import { crankShown } from '../../domain/crankShown';
+import { crankShown, crankTierHint, SHOW_SHUNT_CAVEAT } from '../../domain/crankShown';
 import { crankCcaShown, crankDqExcludedBy, crankRExcludedBy, crankRExclusionText, dqWindowWords } from '../../domain/history';
 import { LAG_MIN_HISTORY_S, LAG_RESTART_GAP_S, LAG_TEMP_CAPTION, LAG_TEMP_LABEL, lagTempDetail, type LagResult } from '../../domain/batteryTemp';
 import { Body, Button, Caption, Card, Divider, Heading, KeyValue, Pill, Row, Screen, SectionHeader, Stat } from '../../ui/components';
@@ -265,8 +265,9 @@ export default function CrankDetailScreen() {
   const ccaShown = ccaRange != null ? crankCcaShown({ rOhm: rShown, r25Ohm: r25, tempC: tempShown, rQ }) : null;
   // B5.5 (m1): the current's tier, as the vehicle card and the history list word it (crankShown.currentNote), when
   // the currents are measurements; a marked current already says why it is not, and a "Not a start" current is a fault.
-  const currentTierLine = !currentMark && !notAStart(event) && !clipped
-    ? `${crankShown(event, { marksFailed }).currentNote} - all three currents above.` : null;
+  const currentNote = crankShown(event, { marksFailed }).currentNote;
+  const currentTierLine = !currentMark && !notAStart(event) && !clipped && currentNote
+    ? `${currentNote} - all three currents above.` : null;
   const refusalText = refusal ? measurementRefusalHint(refusal).replace(/ Shown so you can see the measurement.*$/, '') : null;
   const chartW = width - space.lg * 4;
 
@@ -450,10 +451,12 @@ export default function CrankDetailScreen() {
           {clipped && sound && !rExcluded.length && !rCurrentExcluded && !notAStart(event) ? (
             <Caption style={{ marginBottom: space.sm, color: t.watch }}>{CLIPPED_R_TEXT}</Caption>
           ) : null}
-          {/* D49: the "± 5 %" stays until the shunt is checked against a reference; the tier says why it is not narrower. */}
+          {/* D49: the "± 5 %" stays until the shunt is checked against a reference; the tier says why it is not narrower.
+              Chris, 2026-10-22: the shunt caveat itself is hidden on the crank screens (crankShown.SHOW_SHUNT_CAVEAT). */}
           {rQ && rQ.tier !== 'withheld' && !notAStart(event) ? (
             <Caption style={{ marginBottom: space.sm }}>
-              {`${tierWord(rQ.tier)}${rQ.reason ? `: ${rQ.reason}` : ''}. Back-to-back starts repeat to about 1.2 % and conditions move a start about 2.4 %; the ± 5 % stays until the shunt is checked.`}
+              {(crankTierHint(rQ) ? `${tierWord(rQ.tier)}${rQ.reason ? `: ${rQ.reason}` : ''}. ` : '')
+                + `Back-to-back starts repeat to about 1.2 % and conditions move a start about 2.4 %${SHOW_SHUNT_CAVEAT ? '; the ± 5 % stays until the shunt is checked' : ''}.`}
             </Caption>
           ) : null}
           <Caption>

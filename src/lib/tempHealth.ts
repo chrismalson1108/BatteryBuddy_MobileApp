@@ -74,13 +74,25 @@ async function judge(deviceId: string, probes: Probe[]): Promise<Map<string, boo
   try {
     const from = Math.min(...open.map((p) => p.epochS)) - FROZEN_LOOK_S;
     const to = Math.max(...open.map((p) => p.epochS)) + FROZEN_LOOK_S;
-    const rows: TempRow[] = (await DB.listSamples(deviceId, from, to))
-      .map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))
-      .sort((a, b) => a.epoch_s - b.epoch_s);
     const hours: TempHour[] = (await DB.listRollups(deviceId, from))
       .filter((h) => h.hour_s <= to)
       .map((h) => ({ hour_s: h.hour_s, temp_avg: h.temp_avg, v_max: h.v_max, n: h.n }))
       .sort((a, b) => a.hour_s - b.hour_s);
+    // ⚠️ THE SAME QUESTION ON THE SAME LOG HAS THE SAME ANSWER (Chris, 2026-10-22). Undecided probes stay open,
+    // so this re-read the same day-wide spans (20,000 rows on 733a) on every refresh to answer "undecided"
+    // again; on a phone that is seconds of a busy JS thread. Reused only while the probes, the rollups and
+    // the log span are all unchanged (DB.sampleSpanFingerprint).
+    const memoKey = `${deviceId}|${open.map((p) => `${p.key}@${p.epochS}:${p.tempC}`).join(',')}`;
+    let fp: string | null = null;
+    try { fp = `${await DB.sampleSpanFingerprint(deviceId, from, to)}|${JSON.stringify(hours)}`; } catch { fp = null; }
+    const hit = fp != null ? judgeMemo.get(memoKey) : undefined;
+    if (hit && hit.fp === fp) {
+      for (const [k, v] of hit.out) out.set(k, v);
+      return out;
+    }
+    const rows: TempRow[] = (await DB.listSamples(deviceId, from, to))
+      .map((r) => ({ epoch_s: r.epoch_s, temp_c: r.temp_c, volts: r.volts }))
+      .sort((a, b) => a.epoch_s - b.epoch_s);
     // ⚠️ THE PARKED RULE TOO, NOT ONLY THE ENGINE RULE (B1.6 review round 2).
     // This judged with frozenRunAround / frozenHoursAround alone, so a stored
     // resting reading inside a parked freeze (11.5 h at one value, no engine)
@@ -123,8 +135,19 @@ async function judge(deviceId: string, probes: Probe[]): Promise<Map<string, boo
       if (covered) verdicts.set(p.key, false);
       out.set(p.key, covered ? false : undefined);
     }
+    if (fp != null) remember(judgeMemo, memoKey, { fp, out: open.map((p): [string, boolean | undefined] => [p.key, out.get(p.key)]) });
   } catch { /* nothing decided: everything is graded as before */ }
   return out;
+}
+
+/** judge's last answer per set of open probes, with the evidence fingerprint it was given on. */
+const judgeMemo = new Map<string, { fp: string; out: [string, boolean | undefined][] }>();
+/** How many call shapes each memo keeps (the headline, the history list and a crank screen ask differently). */
+const MEMO_MAX = 16;
+function remember<V>(memo: Map<string, V>, key: string, value: V): void {
+  memo.delete(key);
+  memo.set(key, value);
+  while (memo.size > MEMO_MAX) memo.delete(memo.keys().next().value as string);
 }
 
 const crankKey = (deviceId: string, c: CrankEvent) => `${deviceId}:c:${c.seq}:${c.epochS}`;
@@ -348,18 +371,40 @@ export async function markCrankContext(
   const dated = cranks.filter((c) => c.epochS != null && Number.isFinite(c.epochS));
   if (!cranks.length) return cranks;
   const anns = await liveAnnotations(deviceId);
+  const from = dated.length ? Math.min(...dated.map((c) => c.epochS!)) - REST_8H_S - REST_MAX_GAP_S - 3600 : 0;
+  const to = dated.length ? Math.max(...dated.map((c) => c.epochS!)) : 0;
+  // ⚠️ THE SAME CRANKS ON THE SAME EVIDENCE GET THE SAME MARKS (Chris, 2026-10-22). This read the whole log
+  // from the oldest crank on (87,000 rows on 733a) on every fleet refresh, every crank-list open and every
+  // sync, to re-mark cranks whose marks could not have changed; on a phone that is seconds of busy JS
+  // thread, and taps waited behind it. The last result is reused while every input is the same: the cranks
+  // themselves, the annotations, the timeline, the other cranks, the rollups, the log span (count and sum
+  // of epochs, DB.sampleSpanFingerprint) and this module's own caches (cacheGen).
+  let memoKey: string | null = null;
+  let fpBase: string | null = null;
+  let preRolled: DB.RollupRow[] | null = null;
+  try {
+    preRolled = dated.length ? (await DB.listRollups(deviceId, from)).filter((h) => h.hour_s <= to) : [];
+    memoKey = `${deviceId}|${JSON.stringify(cranks)}`;
+    fpBase = [
+      JSON.stringify(anns),
+      opts.timeline ? JSON.stringify(opts.timeline) : '-',
+      opts.deviceCranks ? opts.deviceCranks.map((c) => `${c.seq}:${c.epochS}`).join(',') : 'self',
+      dated.length ? await DB.sampleSpanFingerprint(deviceId, from, to) : '-',
+      JSON.stringify(preRolled),
+    ].join('|');
+  } catch { memoKey = null; fpBase = null; preRolled = null; }
+  const hit = memoKey != null ? contextMemo.get(memoKey) : undefined;
+  if (hit && hit.fp === `${fpBase}|${cacheGen}`) return cranks.map((c, i) => ({ ...c, ...hit.marks[i] }) as GradedCrank);
   let rows: (RestLogRow & { temp_c: number | null })[] = [];
   let hours: RestHour[] = [];
   let tempHours: { hour_s: number; temp_avg: number | null; n: number }[] = [];
   let logOk = false;
   if (dated.length) {
-    const from = Math.min(...dated.map((c) => c.epochS!)) - REST_8H_S - REST_MAX_GAP_S - 3600;
-    const to = Math.max(...dated.map((c) => c.epochS!));
     try {
       rows = (await DB.listSamples(deviceId, from, to))
         .map((r) => ({ epoch_s: r.epoch_s, volts: r.volts, amps: r.amps, temp_c: r.temp_c }))
         .sort((a, b) => a.epoch_s - b.epoch_s);
-      const rolled = (await DB.listRollups(deviceId, from)).filter((h) => h.hour_s <= to);
+      const rolled = preRolled ?? (await DB.listRollups(deviceId, from)).filter((h) => h.hour_s <= to);
       hours = rolled.map((h) => ({ hour_s: h.hour_s, v_max: h.v_max, a_min: h.a_min, a_max: h.a_max, n: h.n }));
       tempHours = rolled.map((h) => ({ hour_s: h.hour_s, temp_avg: h.temp_avg, n: h.n }));
       logOk = true;
@@ -368,10 +413,13 @@ export async function markCrankContext(
   const timeFaults = timeFaultsOf(anns, deviceId);
   const others = opts.deviceCranks ?? cranks;
   const toPersist: { key: string; row: DqAnnotation }[] = [];
+  // What this call adds to each crank, kept apart from the crank so the memo can lay it on the next call's.
+  const marks: Partial<GradedCrank>[] = [];
+  const done = (c: GradedCrank, m: Partial<GradedCrank>): GradedCrank => { marks.push(m); return { ...c, ...m } as GradedCrank; };
   const marked = cranks.map((c): GradedCrank => {
-    const out: GradedCrank = { ...c, dqKinds: dqKindsAt(anns, deviceId, c.epochS) };
+    const out: Partial<GradedCrank> = { dqKinds: dqKindsAt(anns, deviceId, c.epochS) };
     if (opts.timeline) out.captureRev = captureRevFor(c, opts.timeline).rev;
-    if (c.epochS == null || !Number.isFinite(c.epochS)) return { ...out, restClass: 'unknown' };
+    if (c.epochS == null || !Number.isFinite(c.epochS)) return done(c, { ...out, restClass: 'unknown' });
     const key = `${deviceId}:${c.seq}:${c.epochS}`;
     if (logOk) {
       // ⚠️ THE TEMP-IMPLAUSIBLE REFUSAL MUST NOT LAPSE WHEN THE RAW LOG IS
@@ -382,7 +430,8 @@ export async function markCrankContext(
       const pt = preCrankTemp(preCrankTempRows(rows, c.epochS), c.epochS);
       const kept = preTempJudged.get(key);
       if (pt.medianC != null && pt.n >= TEMP_IMPLAUSIBLE_MIN_ROWS) {
-        preTempJudged.set(key, { medianC: pt.medianC, n: pt.n });
+        const was = preTempJudged.get(key);
+        if (!was || was.medianC !== pt.medianC || was.n !== pt.n) { preTempJudged.set(key, { medianC: pt.medianC, n: pt.n }); cacheGen++; }
         out.preTempMedianC = pt.medianC;
         out.preTempRows = pt.n;
         // ⚠️ AND ACROSS APP RESTARTS (B3.3 review round 3). The session Map
@@ -419,26 +468,36 @@ export async function markCrankContext(
       }
     }
     const cached = restVerdicts.get(key);
-    if (cached) return { ...out, restClass: cached };
-    if (!logOk) return { ...out, restClass: 'unknown' };
+    if (cached) return done(c, { ...out, restClass: cached });
+    if (!logOk) return done(c, { ...out, restClass: 'unknown' });
     // F1: only the rows restFromLog can read for this crank (restLogRows), not the whole log per crank.
     const verdict = restedStart(c, restLogRows(rows, c.epochS), { cranks: others, hours, timeFaults });
     // ⚠️ CACHED ONLY FROM THE WHOLE EVIDENCE (B4.2 review): restedStart reads the other crank records as signs
     // of a restart, so a verdict taken without every crank of the device (deviceCranks) is used for this call
     // but never kept for the headline to reuse.
-    if (verdict !== 'unknown' && opts.deviceCranks) restVerdicts.set(key, verdict);
-    return { ...out, restClass: verdict };
+    if (verdict !== 'unknown' && opts.deviceCranks && restVerdicts.get(key) !== verdict) { restVerdicts.set(key, verdict); cacheGen++; }
+    return done(c, { ...out, restClass: verdict });
   });
   // A failed write decides nothing: the session verdict still refuses, and the
   // row is tried again on the next refresh.
+  let persisted = true;
   for (const { key, row } of toPersist) {
     try {
       await DB.upsertAnnotation(row);
-      tempInvalidWritten.add(key);
-    } catch { /* retried next refresh */ }
+      if (!tempInvalidWritten.has(key)) { tempInvalidWritten.add(key); cacheGen++; }
+    } catch { persisted = false; /* retried next refresh */ }
+  }
+  // Remembered only from a complete pass: the log read, every write made (a failed one is retried next call).
+  if (memoKey != null && fpBase != null && persisted && (logOk || !dated.length) && marks.length === cranks.length) {
+    remember(contextMemo, memoKey, { fp: `${fpBase}|${cacheGen}`, marks });
   }
   return marked;
 }
+
+/** markCrankContext's last marks per set of cranks, with the evidence fingerprint they were computed on. */
+const contextMemo = new Map<string, { fp: string; marks: Partial<GradedCrank>[] }>();
+/** Bumped whenever restVerdicts, preTempJudged or tempInvalidWritten change: part of the memo's fingerprint. */
+let cacheGen = 0;
 
 /** SOH-7's name for the rest-class pass (plan B3.3): markCrankContext marks the rest class with the rest. */
 export const markRestClass = markCrankContext;
