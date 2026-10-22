@@ -100,7 +100,18 @@ section Z for the current state.
    an owner change, and the no_start alert leaves out its "may delay
    charging" sentence while the table is incomplete over its 120 s window. A
    GATT read/write timeout on the request is a link loss (the pass fails at
-   the list, as before C1). BULK_TIMEOUT_MS is unchanged.
+   the list, as before C1). BULK_TIMEOUT_MS is unchanged. Merged into the
+   build-59 branch (ef1eea0, review round 4 passed).
+   **What a persisting stall costs on screen (review round 4, note; stricter
+   only, no number published):** on a connected phone every failing pass
+   extends the log, so the engine-stop bound moves to about now and there is
+   NO voltage tier for the whole stall; the board count and the last-rest
+   tiers still show. The withheld label then reads "0.0h after engine off" /
+   "less than 65 min since the engine stopped", a bound stated as if it were
+   a fact even after days parked. Later refinement (not built): while the
+   board's telemetry crankCount has not risen since the first failing pass,
+   hold the bound at that pass's log end; and give the label its own reason
+   ("engine-off time not known: the board's crank list is incomplete").
    **OPEN GAP (app, needs a schema change; not built):** a phone whose crank
    list is failing now pushes samples to the cloud ahead of the cranks. A
    SECOND phone, or a reinstall restoring from the cloud, has no crank-list
@@ -121,9 +132,19 @@ section Z for the current state.
      `open()` (an open failure is already handled). Measure the per-summary
      cost on the console first.
    - D is needed even with the app fix: the Probe is still a full walk before
-     the Header, inside the app's 60 s COUNTING_FIRST_FRAME_MS. At the worst
-     measured ~283 ms per summary that runs out near 210 summaries (of the
-     512-entry ring), and then even the restart from 0 times out.
+     the Header, inside the app's 60 s COUNTING_FIRST_FRAME_MS. On 10-08 the
+     walk cost MORE than ~283 ms per summary (a lower bound: 15 s over about 53
+     summaries), so the 60 s limit runs out at or below about 210 summaries (of
+     the 512-entry ring), and then even the restart from 0 times out.
+
+**Found by C1's review round 4 (2026-10-22; older than C1, not made worse
+by it; hand-off to the rest/SoC owner, E4):** buildRests, and the 12-hour
+seed picked from it, never read the crank table. A start that leaves no row
+at 13.2 V or above and no |I| row before the reading (a failed start, or a
+run shorter than one 60 s log row) does not break the rest, so a phone count
+can be seeded from a reading taken after it ("Counted since the last 12-hour
+reading", 97 %, Rough in the reviewer's probe, on the base branch too). Fix:
+break a rest, and refuse a 12-hour seed, at any crank inside the rest window.
 
 **Found by the full 40-shard factorial at 05b866c (2026-10-22, synthetic,
 model-conditional; artifacts/report/backtest/factorial_final/pooled_40of40.json):**
