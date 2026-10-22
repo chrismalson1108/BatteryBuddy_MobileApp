@@ -11,6 +11,10 @@
 #   2. check-rnmaps-defines.mjs    one byte of drift changes the EAS fingerprint
 #   3. npx tsc --noEmit
 #   4. npx jest --ci
+#   5. deno test, in supabase/functions - the edge functions' own suites
+#      (device-ingest, device-uplink-token, _shared/uplink), offline: they
+#      import nothing from the network. jest skips that directory
+#      (testPathIgnorePatterns) because it is Deno, not Node.
 #
 # !! IT DELIBERATELY DOES NOT RUN scripts/check-ota-runtime.mjs. That script
 # compares the tree's fingerprint with the build installed on Chris's phone and
@@ -61,3 +65,11 @@ jobs:
 
       - name: Tests
         run: npx jest --ci
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Edge-function tests (Deno)
+        working-directory: supabase/functions
+        run: deno test
