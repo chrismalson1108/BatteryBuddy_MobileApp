@@ -19,6 +19,31 @@ section Z for the current state.
 
 ---
 
+## E5. Asked for by Chris, 2026-10-22 (after JS build 58 and firmware 0.34.0 shipped)
+
+1. **Luke's spike idea for the resting-voltage prediction.** "Remove the point
+   if it is different than the last past a % with current draw measured. A new
+   point can then be linear fit for the points before and after." Chris: "we
+   need to test that on our own and see if that will work." Today (B3.1) every
+   row with |I| >= 0.5 A and the 30 min after it are LEFT OUT of the CDR
+   windows and fits, and a CDR window that loses more than 10 % of its rows is
+   refused; nothing is interpolated. To do: backtest the interpolation variant
+   on the real rests against the 12-hour truth before changing anything.
+2. **The app is slow to show data after a restart** ("takes a few seconds for
+   the app information to appear"). init() awaits refreshFleet() before it sets
+   ready, and refreshFleet got much heavier in the accuracy batch (every crank
+   marked, the whole log read, per refresh). To do: measure, then render the
+   last known fleet at once and refresh behind it, and cut the refresh cost.
+3. **Update in the background from the database** ("if Luke's app is updating
+   then the battery buddy app [should] just update"). Today: a realtime
+   subscription on vehicles, batteries, crank_events and alerts triggers a
+   pull while the app is open; a pull on foreground; a 60 s check that pulls
+   when a backlog exists or the last sync is over 5 min old. Not subscribed:
+   samples, estimator_state, ocv_readings. iOS suspends all of it in the
+   background. To do: explain the options (JS-only: more realtime tables, pull
+   on open; native build: background fetch, silent push from a server) and
+   build the JS-only part.
+
 ## E4. Asked for by Chris, 2026-10-20: make every algorithm as accurate as the data allows (in progress)
 
 "Create a plan and then start executing based off all of our data ... the best
