@@ -44,6 +44,20 @@ section Z for the current state.
    on open; native build: background fetch, silent push from a server) and
    build the JS-only part.
 
+**Found by the full 40-shard factorial at 05b866c (2026-10-22, synthetic,
+model-conditional; artifacts/report/backtest/factorial_final/pooled_40of40.json):**
+- The 4 h rule (plan B4.8 item 4) grows in full mode: hypercube cases #147,
+  #213, #243, #345, #441, #453, #459 (validated rating, in box) add 49 Estimated
+  phone counts within 4 h of a stop (all >= 98.65 %, all covered) to the 68 of
+  cases 1003/1009. Six shards fail `WITHIN_4H_GAP`. Decision for Chris: cap the
+  phone count within 4 h, or restate the rule. Not pinned away.
+- Shard 34: an out-of-box parked-draw figure off the validated rating (zeroed
+  board, 888 CCA / 40 Ah, chatty, offset slope x1.5) reads 0.252 A
+  [0.054-0.450] at Estimated, verdict 'assessed', against a true 0.040 A,
+  although it carries `outside-validated-domain` (ceiling Rough). Find why the
+  cap does not lower that tier (parkedDraw / the parasitic qualifier). Latent:
+  no real board is zeroed.
+
 ## E4. Asked for by Chris, 2026-10-20: make every algorithm as accurate as the data allows (in progress)
 
 "Create a plan and then start executing based off all of our data ... the best
