@@ -15,7 +15,7 @@ import { radius, space, type as T, useTheme } from '../ui/theme';
 
 /**
  * ⚠️ DEVELOPER MODE - BENCH ONLY. The serial console's calibration commands
- * (`cal volts / shunt / self / itc / reset`, `zero`, `zero force`) over BLE,
+ * (`cal volts / shunt / self / itc / reset`, `zero`) over BLE,
  * firmware 0.36.0+, for bringing a board up on the bench with no vehicle set
  * up and no USB cable open. Reached only through the hidden unlock in
  * Settings > About (seven taps on the version).
@@ -125,25 +125,9 @@ export default function DeveloperScreen() {
     [{ text: 'Cancel', style: 'cancel' },
      { text: 'Zero', onPress: () => void run(Command.ZeroCurrent, undefined, consoleLine(Command.ZeroCurrent)) }],
   );
-  // ⚠️ TWO CONFIRMATIONS, ON PURPOSE. Until firmware 0.36.0 `zero force` was
-  // console-only (Console.cpp: "an operator at a serial cable can see the
-  // bench; a phone in a car park cannot"). This is that rule reversed, for a
-  // bench operator behind a hidden unlock - so it asks twice.
-  const applyZeroForce = () => Alert.alert(
-    'Zero FORCE - bypasses a safety check',
-    'Stores an offset outside the normal safety band. Only use with the shunt circuit open and no current flowing. '
-    + 'This bypasses a safety check that is normally enforced.',
-    [{ text: 'Cancel', style: 'cancel' },
-     { text: 'Continue', style: 'destructive', onPress: () => Alert.alert(
-       'Are you sure?',
-       'If any current is flowing, it is stored as the zero and every current, amp-hour and state-of-charge figure '
-       + 'from this board is wrong by that much until it is zeroed again. The board records the zero as FORCED. '
-       + 'Never on an installed car.',
-       [{ text: 'Cancel', style: 'cancel' },
-        { text: 'Force zero', style: 'destructive',
-          onPress: () => void run(Command.ZeroCurrentForce, undefined, consoleLine(Command.ZeroCurrentForce)) }],
-     ) }],
-  );
+  // ⚠️ NO ZERO FORCE HERE, BY DECISION (Chris, 2026-10-25): `zero force`
+  // stays console-only, as Console.cpp says - an operator at a serial cable
+  // can see the bench; a phone cannot. Firmware drops the 0x18 handler too.
 
   // The simulator's version string is its own (0.6.0) and it does handle these, so it is never "too old".
   const isSim = transport?.kind === 'sim';
@@ -253,10 +237,8 @@ export default function DeveloperScreen() {
           <Caption>Now: {current(Command.ZeroCurrent)}</Caption>
           <Button label="Zero" variant="secondary" style={{ marginTop: space.sm }} disabled={disabled}
             loading={busy === Command.ZeroCurrent} onPress={applyZero} />
-          <Button label="Zero FORCE" variant="danger" style={{ marginTop: space.sm }} disabled={disabled}
-            loading={busy === Command.ZeroCurrentForce} onPress={applyZeroForce} />
-          <Caption style={{ marginTop: space.sm, color: t.bad }}>
-            Zero FORCE stores an offset outside the normal band (2 A ceiling) and marks the zero FORCED. Shunt circuit open only.
+          <Caption style={{ marginTop: space.sm }}>
+            A forced zero (`zero force`) is serial-console only and is not offered here.
           </Caption>
         </Card>
 

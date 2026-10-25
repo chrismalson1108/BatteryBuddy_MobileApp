@@ -1,7 +1,7 @@
 import { Command, type DeviceConfig } from '../src/device/contract';
 import { argCalItc, argCalSelf, argCalShunt, argCalVolts, encodeCommand } from '../src/device/codec';
 import { SimTransport } from '../src/device/simTransport';
-import { consoleLine, diffConfig, noChangeHint, parseInput } from '../src/domain/devCalibration';
+import { AFFECTED, consoleLine, diffConfig, noChangeHint, parseInput } from '../src/domain/devCalibration';
 import { DEV_TAP_WINDOW_MS, DEV_UNLOCK_TAPS, devModeUnlocked, resetDevMode, tapForDevMode } from '../src/state/devMode';
 
 const base = (): DeviceConfig => ({
@@ -41,7 +41,7 @@ describe('Developer Mode: poll-and-diff wording', () => {
   it('echoes the console line as typed', () => {
     expect(consoleLine(Command.CalShunt, 0.0001, true)).toBe('cal shunt 0.0001 --ref');
     expect(consoleLine(Command.CalSelf, 45.5, false)).toBe('cal self 45.5');
-    expect(consoleLine(Command.ZeroCurrentForce)).toBe('zero force');
+    expect(consoleLine(Command.ZeroCurrent)).toBe('zero');
   });
 
   it('parses typed numbers, negative and comma decimals included, and refuses junk', () => {
@@ -49,6 +49,18 @@ describe('Developer Mode: poll-and-diff wording', () => {
     expect(parseInput(' 12,6 ')).toBe(12.6);
     expect(parseInput('1e-4')).toBe(0.0001);
     for (const bad of ['', '12.6V', 'abc', '--1', 'NaN', 'Infinity']) expect(parseInput(bad)).toBeNull();
+  });
+});
+
+describe('Developer Mode: no forced zero (Chris, 2026-10-25)', () => {
+  // `zero force` is serial-console only. The screen must have no path that
+  // sends 0x18: no button, no AFFECTED entry, no reference in its source.
+  it('the screen and its command table never name ZeroCurrentForce', () => {
+    const fs = require('fs') as typeof import('fs');
+    const path = require('path') as typeof import('path');
+    const src = fs.readFileSync(path.join(__dirname, '../src/app/developer.tsx'), 'utf8');
+    expect(src).not.toMatch(/ZeroCurrentForce|Zero FORCE|Force zero/);
+    expect(Object.keys(AFFECTED).map(Number)).not.toContain(Command.ZeroCurrentForce);
   });
 });
 
@@ -89,8 +101,10 @@ describe('Developer Mode: the simulator echoes the calibration opcodes', () => {
     expect(after.selfCurrentSet).toBe(true);
     expect(after.itcCountsPerC).toBe(-70);
 
+    // 0x18 does nothing: the forced zero is serial-console only (2026-10-25), as on the board.
+    const beforeForce = await s.readConfig();
     await s.sendCommand(Command.ZeroCurrentForce);
-    expect((await s.readConfig()).zeroForced).toBe(true);
+    expect(await s.readConfig()).toEqual(beforeForce);
     await s.sendCommand(Command.CalReset);
     const reset = await s.readConfig();
     expect(reset).toMatchObject({ vGainPpm: 0, shuntMicroOhm: 100, zeroed: false, zeroForced: false, itcCountsPerC: 0 });

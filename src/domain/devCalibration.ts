@@ -1,6 +1,6 @@
 /**
  * Developer Mode (app/developer.tsx): the serial console's `cal ...` and
- * `zero` / `zero force`, sent over BLE (firmware 0.36.0+), and the transcript
+ * `zero`, sent over BLE (firmware 0.36.0+), and the transcript
  * that tells the bench operator whether each one took.
  *
  * ⚠️ EVERY COMMAND IS FIRE-AND-FORGET. The board's range checks (Calib /
@@ -17,7 +17,9 @@ export const CAL_OVER_BLE_FIRMWARE = '0.36.0';
 
 export type DevCommand =
   | Command.CalVolts | Command.CalShunt | Command.CalSelf | Command.CalItc
-  | Command.CalReset | Command.ZeroCurrent | Command.ZeroCurrentForce;
+  | Command.CalReset | Command.ZeroCurrent;
+// ⚠️ NOT Command.ZeroCurrentForce: the forced zero is serial-console only (Chris, 2026-10-25), so
+// the app has no path that can send 0x18 - this type is what every Developer Mode button sends.
 
 type Key = keyof DeviceConfig;
 
@@ -36,7 +38,6 @@ export const AFFECTED: Record<DevCommand, Key[]> = {
   [Command.CalReset]: ['shuntMicroOhm', 'shuntVerified', ...VOLTS.slice(0, 3), 'selfCurrentSet', 'itcCountsPerC',
     'zeroed', 'zeroCounts', 'zeroTempC', 'zeroForced', 'calibrationComplete', 'calibratedAt'],
   [Command.ZeroCurrent]: ZERO,
-  [Command.ZeroCurrentForce]: ZERO,
 };
 
 /** The console line a command stands for, as typed: what the transcript echoes. */
@@ -48,7 +49,6 @@ export function consoleLine(cmd: DevCommand, value?: number, flag?: boolean): st
     case Command.CalItc: return `cal itc ${value}`;
     case Command.CalReset: return 'cal reset';
     case Command.ZeroCurrent: return 'zero';
-    case Command.ZeroCurrentForce: return 'zero force';
   }
 }
 
@@ -100,7 +100,6 @@ export function noChangeHint(cmd: DevCommand, firmware: string | null | undefine
     case Command.CalItc: return 'No change detected - check the value (the board refuses one outside its range; Config shows 0.1 count/°C steps).';
     case Command.CalReset: return 'No change detected - the board was already at defaults, or the reset was not saved.';
     case Command.ZeroCurrent: return 'No change detected - refused: current is flowing through the shunt, the offset is past the normal band, or the board temperature is unusable.';
-    case Command.ZeroCurrentForce: return 'No change detected - refused: the offset is past the 2 A ceiling, or the ADC is offline.';
   }
 }
 

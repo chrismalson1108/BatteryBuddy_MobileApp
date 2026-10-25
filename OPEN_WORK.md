@@ -29,9 +29,11 @@ section Z for the current state.
    frames, `/developer` (one control per console command, poll-and-diff
    transcript), unlocked by seven taps on the app version in Settings > About,
    pairing through `/connect?devMode=1` straight to `/developer`.
-   Open for Chris: (a) seven-tap unlock vs a visible toggle; (b) whether Zero
-   FORCE ships at all - it reverses the console-only rule (firmware
-   Console.cpp:358-360); (c) the calibration VALUES taking effect is
+   Merged as PR #67 and published as JS build 63 (2026-10-25).
+   Decided 2026-10-25: **Zero FORCE is not in v1** - `zero force` stays
+   serial-console only (Console.cpp:358-360); the button is removed from the
+   app and the firmware drops the 0x18 handler. Still open: (a) seven-tap
+   unlock vs a visible toggle; (c) the calibration VALUES taking effect is
    unverified until a board runs 0.36.0 - the Simulator only echoes Config.
 
 ## E5. Asked for by Chris, 2026-10-22 (after JS build 58 and firmware 0.34.0 shipped)
