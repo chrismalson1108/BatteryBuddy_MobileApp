@@ -371,7 +371,7 @@ export default function DeveloperScreen() {
               returnKeyType="send"
               style={[T.mono, { flex: 1, backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, color: t.text, fontSize: 15 }]}
             />
-            <Button label={awaiting != null ? 'Waiting…' : 'Send'} disabled={!connected || awaiting != null}
+            <Button label="Send" disabled={!connected || awaiting != null}
               loading={awaiting != null} onPress={() => void sendLine()} />
           </Row>
           {termError ? <Caption style={{ color: t.bad, marginTop: space.sm }}>{termError}</Caption> : null}
@@ -401,8 +401,9 @@ export default function DeveloperScreen() {
           ))}
         </View>
         {isSim ? <Body dim>
-          The simulator echoes these commands into its configuration so the screen can be exercised; it does not run the
-          board's calibration logic.
+          Simulated board: calibration commands are echoed into its configuration and terminal lines get canned replies
+          (help, sim slow / shuffle / drop / truncate / silent, the denylist). Nothing here runs the board's real
+          calibration or Console.cpp.
         </Body> : null}
       </ScrollView>
     </Screen>

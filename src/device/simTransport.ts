@@ -140,7 +140,8 @@ export class SimTransport implements Transport {
    * path can be walked: `help` (multi-frame), the board's denylist (REFUSED,
    * same text as RemoteConsole.h), `sim truncate` (TRUNCATED on every frame),
    * `sim silent` (one empty LAST frame), `sim shuffle` (frames out of order),
-   * `sim drop` (seq 1 lost). Anything else is echoed. A line sent while a
+   * `sim drop` (seq 1 lost), `sim slow` (frames 1.2 s apart, so the
+   * one-at-a-time lock can be seen). Anything else is echoed. A line sent while a
    * reply is still going out is answered busy, as the board's third line is.
    */
   private consoleListeners = new Set<(text: string, flags: ConsoleReplyFlags) => void>();
@@ -160,6 +161,7 @@ export class SimTransport implements Transport {
     const stamp = () => `[${String(Date.now() - this.consoleEpoch).padStart(8)}] `;
     let frames: Uint8Array[];
     let order: number[] | null = null;
+    let gapMs = 25;
     const words = line.trim().toLowerCase().split(/[ \t]+/);
     const starts = (e: string) => e.split(' ').every((w, i) => words[i] === w);
     if (this.consoleSending) {
@@ -180,6 +182,9 @@ export class SimTransport implements Transport {
         + '...[output truncated -- use serial for bulk exports]\r\n', { truncated: true });
     } else if (starts('sim silent')) {
       frames = splitConsoleReply('');
+    } else if (starts('sim slow')) {
+      frames = splitConsoleReply(Array.from({ length: 40 }, (_, i) => `${stamp()}slow reply line ${i}\r\n`).join(''));
+      gapMs = 1200;
     } else if (starts('sim shuffle') || starts('sim drop')) {
       frames = splitConsoleReply(Array.from({ length: 20 }, (_, i) => `${stamp()}frame-test line ${i}\r\n`).join(''));
       const last = frames.length - 1;
@@ -195,14 +200,14 @@ export class SimTransport implements Transport {
     // as the board's single pump sends them.
     const seq = (order ?? frames.map((_, i) => i)).map((i) => frames[i]);
     const start = Math.max(Date.now(), this.consoleFreeAt) + 40;
-    const end = start + seq.length * 25;
+    const end = start + seq.length * gapMs;
     this.consoleFreeAt = end;
     this.consoleSending = true;
     seq.forEach((f, i) => setTimeout(() => {
       this.consoleAsm.push(f);
       // Free once the LAST reply queued has gone out (a later one moves consoleFreeAt on).
       if (i === seq.length - 1 && this.consoleFreeAt === end) this.consoleSending = false;
-    }, start - Date.now() + i * 25));
+    }, start - Date.now() + i * gapMs));
   }
 
   /* ------------------------- simple characteristics -------------------- */
