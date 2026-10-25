@@ -79,10 +79,10 @@ export default function DeveloperScreen() {
       const after = await transport.readConfig();
       setCfg(after);
       const d = diffConfig(cmd, before, after);
-      if (d.unchanged) append({ line: line, detail: [noChangeHint(cmd, firmware)], tone: 'unchanged' });
-      else append({ line: line, detail: d.changed, tone: 'changed' });
+      if (d.unchanged) append({ line, detail: [noChangeHint(cmd, transport.kind === 'sim' ? null : firmware)], tone: 'unchanged' });
+      else append({ line, detail: d.changed, tone: 'changed' });
     } catch (e: any) {
-      append({ line: line, detail: [`failed: ${e?.message ?? String(e)}`], tone: 'error' });
+      append({ line, detail: [`failed: ${e?.message ?? String(e)}`], tone: 'error' });
     } finally {
       setBusy(null);
     }
@@ -145,7 +145,9 @@ export default function DeveloperScreen() {
      ) }],
   );
 
-  const oldFirmware = firmwareAtLeast(firmware, CAL_OVER_BLE_FIRMWARE) === false;
+  // The simulator's version string is its own (0.6.0) and it does handle these, so it is never "too old".
+  const isSim = transport?.kind === 'sim';
+  const oldFirmware = !isSim && firmwareAtLeast(firmware, CAL_OVER_BLE_FIRMWARE) === false;
   const disabled = !connected || busy != null;
 
   const input = (testID: string, value: string, onChange: (s: string) => void, placeholder: string) => (
@@ -158,6 +160,7 @@ export default function DeveloperScreen() {
       keyboardType="numbers-and-punctuation"
       autoCapitalize="none"
       autoCorrect={false}
+      returnKeyType="done"
       style={{ flex: 1, backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, color: t.text, fontSize: 15 }}
     />
   );
@@ -173,7 +176,7 @@ export default function DeveloperScreen() {
 
   return (
     <Screen>
-      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled"
+      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 80 }}>
         <Card style={{ borderColor: t.bad, borderWidth: 2 }}>
           <Title>⚠️ Developer Mode</Title>
@@ -278,7 +281,7 @@ export default function DeveloperScreen() {
             </View>
           ))}
         </View>
-        {transport?.kind === 'sim' ? <Body dim>
+        {isSim ? <Body dim>
           The simulator echoes these commands into its configuration so the screen can be exercised; it does not run the
           board's calibration logic.
         </Body> : null}
