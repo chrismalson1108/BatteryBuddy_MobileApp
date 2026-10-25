@@ -39,11 +39,14 @@ describe('BlePhase: the firmware table, value by value', () => {
     expect(BLE_PHASE_NAMES[value]).toBe(name);
     expect(blePhaseName(value)).toBe(name);
   });
-  // 0.35.0 added 15 NotifyWifi and 16 WifiRead (wifi16 builds).
-  test('exactly 17 values, and 17 has no name', () => {
-    expect(Object.keys(BLE_PHASE_NAMES)).toHaveLength(17);
-    expect(Object.keys(V.blePhaseNames)).toHaveLength(17);
-    expect(blePhaseName(17)).toBe('phase 17');
+  // 0.35.0 added 15 NotifyWifi and 16 WifiRead (wifi16 builds); 0.36.0 added
+  // 17 NotifyConsole (both builds) - copied from the firmware's
+  // crashreport_vectors.cpp JSON at PR #37, 2f713ff.
+  test('exactly 18 values, and 18 has no name', () => {
+    expect(Object.keys(BLE_PHASE_NAMES)).toHaveLength(18);
+    expect(Object.keys(V.blePhaseNames)).toHaveLength(18);
+    expect(BLE_PHASE_NAMES[17]).toBe('NotifyConsole');
+    expect(blePhaseName(18)).toBe('phase 18');
   });
   test('10 OnStatus is reserved and never set by the firmware, but keeps its slot', () => {
     expect(BLE_PHASE_NAMES[10]).toBe('OnStatus');

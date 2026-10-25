@@ -310,6 +310,8 @@ export class FakeTransport implements Transport {
     return () => { this.telemetryListeners.delete(onSample); };
   }
 
+  subscribeConsoleOutput(): () => void { return () => {}; }
+
   async connect(): Promise<void> {
     // ⚠️ THE PHASES BleTransport.connectInner EMITS, IN ITS ORDER -
     // connecting, discovering, ready - including the recoverable error phase
