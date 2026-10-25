@@ -6,6 +6,7 @@ import { useRouter } from '../ui/nav';
 import { useApp } from '../state/store';
 import { Command, type DeviceConfig } from '../device/contract';
 import { argCalItc, argCalSelf, argCalShunt, argCalVolts } from '../device/codec';
+import { argConsoleLine } from '../device/consoleOut';
 import { firmwareAtLeast } from '../domain/resetReason';
 import {
   AFFECTED, CAL_OVER_BLE_FIRMWARE, consoleLine, diffConfig, fmtField, noChangeHint, parseInput, type DevCommand,
@@ -29,13 +30,31 @@ import { radius, space, type as T, useTheme } from '../ui/theme';
 /** How long the board gets to run a queued command before Config is re-read. */
 const SETTLE_MS = 1500;
 
-interface LogEntry { id: number; at: string; line: string; detail: string[]; tone: 'sent' | 'changed' | 'unchanged' | 'error' }
+/** How long a console line may wait for its LAST frame before the terminal gives up and unlocks. */
+const CONSOLE_REPLY_TIMEOUT_MS = 15_000;
+
+/**
+ * One transcript entry. `text` is a console reply, shown VERBATIM (the board's
+ * "[ millis] " stamps included); only CRLF becomes a newline for display.
+ */
+interface LogEntry {
+  id: number; at: string; line: string; detail: string[]; text?: string;
+  tone: 'sent' | 'changed' | 'unchanged' | 'error' | 'reply' | 'refused' | 'truncated';
+}
+
+const TONE_COLOR: Record<LogEntry['tone'], string> = {
+  sent: '#E6EDF3', changed: '#3FB950', unchanged: '#F2A93B', error: '#F0554B',
+  reply: '#8994A3', refused: '#F2A93B', truncated: '#F2A93B',
+};
 
 export default function DeveloperScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { transport, connection, activeDeviceId, sendCommand } = useApp(useShallow((s) => ({
+  // The live readout reads the store's telemetry slot, as diagnostics does - the board
+  // pushes it at the stream rate as soon as a central connects; nothing new is subscribed.
+  const { transport, connection, activeDeviceId, sendCommand, telemetry } = useApp(useShallow((s) => ({
     transport: s.transport, connection: s.connection, activeDeviceId: s.activeDeviceId, sendCommand: s.sendCommand,
+    telemetry: s.telemetry,
   })));
   const connected = transport != null && connection.phase === 'ready';
 
@@ -52,6 +71,12 @@ export default function DeveloperScreen() {
   const [self, setSelf] = useState('');
   const [selfBypass, setSelfBypass] = useState(false);
   const [itc, setItc] = useState('');
+  // The free-text terminal: one line in flight at a time (the board answers a
+  // line sent before the last reply's LAST frame with "busy" and does not run it).
+  const [termLine, setTermLine] = useState('');
+  const [termError, setTermError] = useState<string | null>(null);
+  const [awaiting, setAwaiting] = useState<string | null>(null);
+  const awaitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const append = useCallback((e: Omit<LogEntry, 'id' | 'at'>) => {
     const at = new Date().toLocaleTimeString([], { hour12: false });
@@ -65,6 +90,27 @@ export default function DeveloperScreen() {
   }, [transport, append]);
 
   useEffect(() => { if (connected) void refresh(); }, [connected, refresh]);
+
+  // Whole console replies (CHR_CONSOLE_OUT, reassembled in the transport). Each
+  // one ends the line in flight and unlocks Send.
+  useEffect(() => {
+    if (!transport) return;
+    const off = transport.subscribeConsoleOutput((text, flags) => {
+      if (awaitTimer.current) { clearTimeout(awaitTimer.current); awaitTimer.current = null; }
+      setAwaiting(null);
+      const notes: string[] = [];
+      if (flags.refused) notes.push('REFUSED by the board - not run');
+      if (flags.truncated) notes.push('TRUNCATED - output passed the board\'s 4 KB capture; use serial for the rest');
+      if (flags.dropped > 0) notes.push(`${flags.dropped} frame${flags.dropped === 1 ? '' : 's'} missing - the reply has a gap`);
+      append({
+        line: '< reply', detail: notes, text: text.length ? text : '(no output)',
+        tone: flags.refused ? 'refused' : flags.truncated || flags.dropped > 0 ? 'truncated' : 'reply',
+      });
+    });
+    return () => { off(); if (awaitTimer.current) clearTimeout(awaitTimer.current); };
+  }, [transport, append]);
+  // A dropped link ends any wait: the reply is not coming.
+  useEffect(() => { if (!connected) setAwaiting(null); }, [connected]);
 
   /** Send one command, wait, re-read Config, and log the diff. The only path every button takes. */
   const run = async (cmd: DevCommand, arg: Uint8Array | undefined, line: string) => {
@@ -85,6 +131,30 @@ export default function DeveloperScreen() {
       append({ line, detail: [`failed: ${e?.message ?? String(e)}`], tone: 'error' });
     } finally {
       setBusy(null);
+    }
+  };
+
+  /** Send the typed line as Command.ConsoleLine. Refused here, with the reason, if the board would refuse it. */
+  const sendLine = async () => {
+    if (!transport || awaiting != null) return;
+    const line = termLine;
+    let arg: Uint8Array;
+    try { arg = argConsoleLine(line); } catch (e: any) { setTermError(e?.message ?? String(e)); return; }
+    setTermError(null);
+    setAwaiting(line);
+    append({ line: `> ${line}`, detail: [], tone: 'sent' });
+    awaitTimer.current = setTimeout(() => {
+      awaitTimer.current = null;
+      setAwaiting(null);
+      append({ line: line, detail: [`No reply in ${CONSOLE_REPLY_TIMEOUT_MS / 1000} s. Firmware before ${CAL_OVER_BLE_FIRMWARE} has no remote console; otherwise the link may have dropped mid-reply.`], tone: 'error' });
+    }, CONSOLE_REPLY_TIMEOUT_MS);
+    try {
+      await sendCommand(Command.ConsoleLine, arg);
+      setTermLine('');
+    } catch (e: any) {
+      if (awaitTimer.current) { clearTimeout(awaitTimer.current); awaitTimer.current = null; }
+      setAwaiting(null);
+      append({ line: line, detail: [`failed: ${e?.message ?? String(e)}`], tone: 'error' });
     }
   };
 
@@ -166,10 +236,25 @@ export default function DeveloperScreen() {
           <Title>⚠️ Developer Mode</Title>
           <Heading style={{ color: t.bad, marginTop: 2 }}>Bench only - not for an installed car</Heading>
           <Caption style={{ marginTop: space.sm }}>
-            Sends the serial console's calibration commands to the connected board. Each is fire-and-forget: the app
-            re-reads the board's configuration {SETTLE_MS / 1000} s later and shows what changed. Needs firmware{' '}
-            {CAL_OVER_BLE_FIRMWARE} or later.
+            The serial console over Bluetooth: quick calibration controls, and a terminal for any console command. The
+            calibration buttons are fire-and-forget: the app re-reads the board's configuration {SETTLE_MS / 1000} s
+            later and shows what changed. Needs firmware {CAL_OVER_BLE_FIRMWARE} or later.
           </Caption>
+        </Card>
+
+        <Card>
+          <Row style={{ justifyContent: 'space-between' }}>
+            <Heading>Live</Heading>
+            <Caption>{telemetry ? `uptime ${fmtUptime(telemetry.uptimeMs)}` : connected ? 'waiting for telemetry…' : 'not connected'}</Caption>
+          </Row>
+          <Row style={{ justifyContent: 'space-between', marginTop: space.sm }}>
+            <LiveFigure label="V" value={telemetry?.volts?.toFixed(3)} />
+            <LiveFigure label="A" value={telemetry?.amps?.toFixed(3)} />
+            <LiveFigure label="°C" value={telemetry?.tempC?.toFixed(1)} />
+            <LiveFigure label="SoC" value={telemetry?.soc != null ? `${(telemetry.soc * 100).toFixed(0)}%` : undefined} />
+          </Row>
+          {/* ⚠️ THE CURRENT IS RAW BOARD OUTPUT. On a board never zeroed it carries the amplifier offset (±200 mA worst case). */}
+          <Caption style={{ marginTop: space.sm }}>Raw board readings, about twice a second. Current is only as good as the zero.</Caption>
         </Card>
 
         <Card>
@@ -248,28 +333,78 @@ export default function DeveloperScreen() {
             loading={busy === Command.CalReset} onPress={applyReset} />
         </Card>
 
+        <SectionHeader title="Terminal" />
+        <Card>
+          <Caption>
+            Any serial-console command, run by the board; its output appears below exactly as the serial console prints it.
+            One line at a time. crash erase, zero force and the bulk exports are refused by the board.
+          </Caption>
+          <Row style={{ marginTop: space.sm }}>
+            <TextInput
+              testID="dev-term"
+              value={termLine}
+              onChangeText={(v) => { setTermLine(v); if (termError) setTermError(null); }}
+              onSubmitEditing={() => void sendLine()}
+              placeholder="e.g. help, status, cal"
+              placeholderTextColor={t.textFaint}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              returnKeyType="send"
+              style={[T.mono, { flex: 1, backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, color: t.text, fontSize: 15 }]}
+            />
+            <Button label="Send" disabled={!connected || awaiting != null}
+              loading={awaiting != null} onPress={() => void sendLine()} />
+          </Row>
+          {termError ? <Caption style={{ color: t.bad, marginTop: space.sm }}>{termError}</Caption> : null}
+          {awaiting != null ? (
+            <Caption style={{ marginTop: space.sm }}>Waiting for the reply to "{awaiting}" - Send unlocks when its last frame arrives.</Caption>
+          ) : null}
+        </Card>
+
         <SectionHeader title="Console" action={log.length ? <Pressable onPress={() => setLog([])}><Caption>Clear</Caption></Pressable> : undefined} />
         <View testID="dev-console" style={{ backgroundColor: '#0B0F14', borderRadius: radius.md, padding: space.md, minHeight: 120 }}>
           {log.length === 0 ? (
             <Text style={[T.mono, { color: '#8994A3' }]}>No commands sent yet.</Text>
           ) : log.map((e) => (
             <View key={e.id} style={{ marginBottom: space.sm }}>
-              <Text style={[T.mono, { color: e.tone === 'sent' ? '#E6EDF3' : e.tone === 'changed' ? '#3FB950' : e.tone === 'unchanged' ? '#F2A93B' : '#F0554B' }]}>
+              <Text style={[T.mono, { color: TONE_COLOR[e.tone] }]}>
                 {e.at} {e.line}
               </Text>
               {e.detail.map((d, i) => (
-                <Text key={i} style={[T.mono, { color: '#C9D1D9', paddingLeft: space.md }]}>{d}</Text>
+                <Text key={i} style={[T.mono, { color: e.tone === 'refused' || e.tone === 'truncated' ? TONE_COLOR[e.tone] : '#C9D1D9', paddingLeft: space.md }]}>{d}</Text>
               ))}
+              {e.text != null ? (
+                <Text selectable style={[T.mono, { color: e.tone === 'refused' ? TONE_COLOR.refused : '#C9D1D9', fontSize: 11 }]}>
+                  {e.text.replace(/\r\n/g, '\n')}
+                </Text>
+              ) : null}
             </View>
           ))}
         </View>
         {isSim ? <Body dim>
-          The simulator echoes these commands into its configuration so the screen can be exercised; it does not run the
-          board's calibration logic.
+          Simulated board: calibration commands are echoed into its configuration and terminal lines get canned replies
+          (help, sim slow / shuffle / drop / truncate / silent, the denylist). Nothing here runs the board's real
+          calibration or Console.cpp.
         </Body> : null}
       </ScrollView>
     </Screen>
   );
+}
+
+function LiveFigure({ label, value }: { label: string; value: string | undefined }) {
+  const t = useTheme();
+  return (
+    <View style={{ alignItems: 'center', flex: 1 }}>
+      <Text style={[T.heading, { color: t.text, fontVariant: ['tabular-nums'] }]}>{value ?? '—'}</Text>
+      <Caption>{label}</Caption>
+    </View>
+  );
+}
+
+function fmtUptime(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');

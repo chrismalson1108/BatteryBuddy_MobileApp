@@ -79,7 +79,7 @@
         "11": "NotifyTelemetry",
         "12": "NotifyStatus",
         "13": "NotifyBulk",
-        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead"
+        "14": "NotifyOta", "15": "NotifyWifi", "16": "WifiRead", "17": "NotifyConsole"
       },
       "samplerPhaseNames": {
         "0": "Top",

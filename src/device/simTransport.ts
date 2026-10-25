@@ -32,6 +32,7 @@ import {
   encodeStatus, encodeWaveform, decodeWifiLink, decodeWifiScan, encodeWifiLink, encodeWifiScan, parseCalArg,
 } from './codec';
 import { BulkAssembler } from './bulkAssembler';
+import { ConsoleAssembler, consoleLineProblem, splitConsoleReply, type ConsoleReplyFlags } from './consoleOut';
 import { SimEngine, type SimOptions, type SimScenario } from './simEngine';
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { StateEmitter, type ConnectionState, type Scanner, type DiscoveredDevice, type Transport, type TransportProgress, type WaveformAxis } from './transport';
@@ -131,6 +132,82 @@ export class SimTransport implements Transport {
   subscribeTelemetry(onSample: (t: Telemetry) => void): () => void {
     this.listeners.add(onSample);
     return () => { this.listeners.delete(onSample); };
+  }
+
+  /* ---- remote console (ConsoleLine -> CONSOLE_OUT) ---- *
+   * ⚠️ A CANNED STAND-IN, NOT Console.cpp. No real command runs here; a few
+   * lines give fixed answers so the screen's send / one-at-a-time / reassembly
+   * path can be walked: `help` (multi-frame), the board's denylist (REFUSED,
+   * same text as RemoteConsole.h), `sim truncate` (TRUNCATED on every frame),
+   * `sim silent` (one empty LAST frame), `sim shuffle` (frames out of order),
+   * `sim drop` (seq 1 lost), `sim slow` (frames 1.2 s apart, so the
+   * one-at-a-time lock can be seen). Anything else is echoed. A line sent while a
+   * reply is still going out is answered busy, as the board's third line is.
+   */
+  private consoleListeners = new Set<(text: string, flags: ConsoleReplyFlags) => void>();
+  private consoleAsm = new ConsoleAssembler((text, flags) => { for (const l of this.consoleListeners) l(text, flags); });
+  private consoleSending = false;
+  private readonly consoleEpoch = Date.now();
+  private consoleFreeAt = 0;
+
+  subscribeConsoleOutput(onReply: (text: string, flags: ConsoleReplyFlags) => void): () => void {
+    this.consoleListeners.add(onReply);
+    return () => { this.consoleListeners.delete(onReply); };
+  }
+
+  private runConsoleLine(arg: Uint8Array) {
+    const line = String.fromCharCode(...arg);
+    // The board's LOG prefix, "[   millis] " since boot; the sim counts from this transport's creation.
+    const stamp = () => `[${String(Date.now() - this.consoleEpoch).padStart(8)}] `;
+    let frames: Uint8Array[];
+    let order: number[] | null = null;
+    let gapMs = 25;
+    const words = line.trim().toLowerCase().split(/[ \t]+/);
+    const starts = (e: string) => e.split(' ').every((w, i) => words[i] === w);
+    if (this.consoleSending) {
+      // Not queued: answered out of band, as the board answers a line it cannot hold.
+      frames = splitConsoleReply('refused: busy - a line arrived while another was still queued; it was NOT run. '
+        + 'Wait for the LAST frame before sending the next line.\r\n', { refused: true });
+    } else if (['crash erase', 'zero force'].some(starts)) {
+      frames = splitConsoleReply('refused: not available over the remote console (console-only by design, see Console.cpp)\r\n', { refused: true });
+    } else if (['log csv', 'crank csv', 'crank dump'].some(starts)) {
+      frames = splitConsoleReply('refused: bulk export - use serial for log csv / crank csv / crank dump\r\n', { refused: true });
+    } else if (starts('help')) {
+      const cmds = ['status', 'read', 'cal', 'cal volts <V>', 'cal shunt <ohm> [--ref]', 'cal self <mA> [--bypass]',
+        'cal itc <n>', 'cal reset', 'zero', 'zero force', 'zero measure [n]', 'window', 'crash', 'log csv', 'crank csv'];
+      frames = splitConsoleReply(stamp() + 'SIMULATED BOARD - canned help, not Console.cpp\r\n'
+        + cmds.map((c) => `${stamp()}  ${c.padEnd(26)} (simulated)\r\n`).join(''));
+    } else if (starts('sim truncate')) {
+      frames = splitConsoleReply(Array.from({ length: 40 }, (_, i) => `${stamp()}line ${i} of a long export\r\n`).join('')
+        + '...[output truncated -- use serial for bulk exports]\r\n', { truncated: true });
+    } else if (starts('sim silent')) {
+      frames = splitConsoleReply('');
+    } else if (starts('sim slow')) {
+      frames = splitConsoleReply(Array.from({ length: 40 }, (_, i) => `${stamp()}slow reply line ${i}\r\n`).join(''));
+      gapMs = 1200;
+    } else if (starts('sim shuffle') || starts('sim drop')) {
+      frames = splitConsoleReply(Array.from({ length: 20 }, (_, i) => `${stamp()}frame-test line ${i}\r\n`).join(''));
+      const last = frames.length - 1;
+      // shuffle: seq 0 still opens the reply and LAST still closes it; the middle arrives reversed.
+      // drop: seq 1 never arrives.
+      order = starts('sim shuffle')
+        ? [0, ...frames.map((_, i) => i).slice(1, last).reverse(), last]
+        : frames.map((_, i) => i).filter((i) => i !== 1);
+    } else {
+      frames = splitConsoleReply(`${stamp()}sim: '${line}' - simulated board, no Console.cpp to run it\r\n`);
+    }
+    // Replies never interleave: each one goes out after the last has finished,
+    // as the board's single pump sends them.
+    const seq = (order ?? frames.map((_, i) => i)).map((i) => frames[i]);
+    const start = Math.max(Date.now(), this.consoleFreeAt) + 40;
+    const end = start + seq.length * gapMs;
+    this.consoleFreeAt = end;
+    this.consoleSending = true;
+    seq.forEach((f, i) => setTimeout(() => {
+      this.consoleAsm.push(f);
+      // Free once the LAST reply queued has gone out (a later one moves consoleFreeAt on).
+      if (i === seq.length - 1 && this.consoleFreeAt === end) this.consoleSending = false;
+    }, start - Date.now() + i * gapMs));
   }
 
   /* ------------------------- simple characteristics -------------------- */
@@ -335,6 +412,7 @@ export class SimTransport implements Transport {
     switch (cmd) {
       case Command.ZeroCoulomb: this.engine.zeroCoulomb(dv?.getUint16(0, true) ?? 1000); break;
       case Command.ClearCranks: this.engine.clearCranks(); break;
+      case Command.ConsoleLine: if (arg && consoleLineProblem(String.fromCharCode(...arg)) == null) this.runConsoleLine(arg); break;
       // The simulated board has no real amplifier offset, so zeroing always
       // succeeds - which is what lets the success path be exercised without a car.
       case Command.ZeroCurrent:

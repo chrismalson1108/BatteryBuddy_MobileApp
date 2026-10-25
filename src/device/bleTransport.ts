@@ -58,6 +58,7 @@ import {
 } from './transport';
 import { sendFirmware, type OtaLink, type SendOptions } from '../domain/otaTransfer';
 import { BulkAssembler, BulkRefusedError } from './bulkAssembler';
+import { ConsoleAssembler, type ConsoleReplyFlags } from './consoleOut';
 
 /** One BleManager for the whole app — constructing more than one is a common
  *  cause of phantom "device not found" errors. */
@@ -223,6 +224,17 @@ export class BleTransport implements Transport {
   private emitter = new StateEmitter();
   private telemetryListeners = new Set<(t: Telemetry) => void>();
   private telemetrySub: Subscription | null = null;
+  private consoleListeners = new Set<(text: string, flags: ConsoleReplyFlags) => void>();
+  private consoleSub: Subscription | null = null;
+  /** One per transport; reset on every (re)connect so a half reply never joins the next. */
+  private consoleAsm = new ConsoleAssembler((text, flags) => {
+    for (const l of this.consoleListeners) {
+      try { l(text, flags); } catch (e) {
+        problemLog().logError(e, { category: 'app', severity: 'error', code: 'console.listener_threw',
+          message: 'A screen failed while showing a console reply' });
+      }
+    }
+  });
   private bulkSub: Subscription | null = null;
   private disconnectSub: Subscription | null = null;
   private bulkBusy = false;
@@ -299,6 +311,7 @@ export class BleTransport implements Transport {
       });
 
       await this.startTelemetry();
+      await this.startConsoleOut();
       this.emitter.set({ phase: 'ready' });
     } catch (e: any) {
       // ⚠️ RELEASE THE LINK FIRST, THEN SAY SO, as dropLink and every
@@ -328,6 +341,8 @@ export class BleTransport implements Transport {
 
   private teardownSubscriptions() {
     this.telemetrySub?.remove(); this.telemetrySub = null;
+    this.consoleSub?.remove(); this.consoleSub = null;
+    this.consoleAsm.reset();
     this.bulkSub?.remove(); this.bulkSub = null;
     this.disconnectSub?.remove(); this.disconnectSub = null;
   }
@@ -373,6 +388,35 @@ export class BleTransport implements Transport {
   subscribeTelemetry(onSample: (t: Telemetry) => void): () => void {
     this.telemetryListeners.add(onSample);
     return () => { this.telemetryListeners.delete(onSample); };
+  }
+
+  /* --------------------------- remote console --------------------------- */
+
+  /**
+   * CHR_CONSOLE_OUT (firmware 0.36.0): monitored like telemetry, frames fed to
+   * the assembler, whole replies fanned out. ⚠️ ONLY IF THE BOARD PUBLISHES
+   * IT: monitoring a characteristic an older board lacks errors, and that must
+   * not cost the connection - so it is looked up first and skipped quietly.
+   */
+  private async startConsoleOut() {
+    const dev = this.requireDevice();
+    try {
+      const chars = await dev.characteristicsForService(GATT.SERVICE);
+      if (!chars.some((c) => c.uuid.toLowerCase() === GATT.CONSOLE_OUT.toLowerCase())) return;
+    } catch { return; }
+    this.consoleAsm.reset();
+    this.consoleSub = dev.monitorCharacteristicForService(
+      GATT.SERVICE, GATT.CONSOLE_OUT,
+      (err, ch) => {
+        if (err || !ch?.value) return;
+        this.consoleAsm.push(base64ToBytes(ch.value));
+      }
+    );
+  }
+
+  subscribeConsoleOutput(onReply: (text: string, flags: ConsoleReplyFlags) => void): () => void {
+    this.consoleListeners.add(onReply);
+    return () => { this.consoleListeners.delete(onReply); };
   }
 
   /* ------------------------- simple characteristics -------------------- */

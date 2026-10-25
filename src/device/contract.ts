@@ -119,7 +119,35 @@ export const GATT = {
    * wifi16 build only. 184 bytes is one ATT read at iOS's MTU of 185.
    */
   WIFI_SCAN: B('000d'),
+  /**
+   * NOTIFY — the remote console's reply to Command.ConsoleLine. Firmware
+   * 0.36.0, both builds. Frames are [seq u8][flags u8][text, 0..128 B]; see
+   * ConsoleFlag and device/consoleOut.ts, which reassembles them.
+   *
+   * ⚠️ ABSENT BEFORE 0.36.0. Monitoring it on an older board fails, and that
+   * failure must not fail the connection (bleTransport.startConsoleOut).
+   */
+  CONSOLE_OUT: B('000e'),
 } as const;
+
+/**
+ * CHR_CONSOLE_OUT byte 1 (firmware Ble.cpp pumpConsoleOut). One reply per
+ * ConsoleLine, as frames numbered from seq 0; a command that prints nothing
+ * still gets exactly one empty LAST frame. TRUNCATED and REFUSED are set on
+ * EVERY frame of their reply, not only the last.
+ */
+export const ConsoleFlag = {
+  /** The final frame of this reply. */
+  LAST: 0x01,
+  /** The output passed the board's 4 KB capture and was cut. */
+  TRUNCATED: 0x02,
+  /** The board refused the line and never ran it (denylist, malformed, busy). */
+  REFUSED: 0x04,
+} as const;
+/** The most text one CHR_CONSOLE_OUT frame carries. */
+export const CONSOLE_OUT_TEXT_MAX = 128;
+/** The longest line ConsoleLine sends (RemoteConsole.h kMaxLine); longer is refused, never cut. */
+export const CONSOLE_LINE_MAX = 127;
 
 /**
  * The inputs the device's estimates were computed FROM, rather than the
@@ -926,6 +954,20 @@ export enum Command {
    * (0x10) keeps the strict band. Sent only from the hidden Developer Mode.
    */
   ZeroCurrentForce = 0x18,
+  /**
+   * One console line as typed at the serial prompt: 1-127 printable ASCII
+   * bytes (0x20-0x7E), no CR/LF/NUL/tab; argLen is its length. Firmware 0.36.0.
+   * The board runs it through Console's own dispatch and replies on
+   * GATT.CONSOLE_OUT. codec.argConsoleLine builds it and refuses what the
+   * board would refuse - never truncating, because a cut line could be a
+   * different command.
+   *
+   * ⚠️ THE BOARD, NOT THE APP, IS THE SAFETY BOUNDARY. `crash erase`,
+   * `zero force` and the bulk exports (`log csv`, `crank csv`, `crank dump`)
+   * are refused there (RemoteConsole.h) and come back REFUSED. ONE AT A TIME:
+   * a line sent while a reply is in flight can be answered "busy" and not run.
+   */
+  ConsoleLine = 0x19,
 }
 
 export enum BulkOp {

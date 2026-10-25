@@ -35,6 +35,7 @@
  *   cd firmware/test && cc -I../main -o gen_vectors gen_vectors.c ../main/bb_crc.c && ./gen_vectors)
  */
 
+import { argConsoleLine } from '../src/device/consoleOut';
 import {
   BulkFrameType,
   BulkOp,
@@ -249,6 +250,12 @@ describe('encoders produce the firmware’s exact bytes', () => {
     ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
   ])('calibration command frame %s', (_name, build, want) => {
     expect(hex(build())).toBe(want);
+  });
+
+  // The remote console (PR #37, 2f713ff): the line IS the arg, argLen its
+  // length. The same frame firmware test/opcodes_vectors.cpp asserts.
+  it('console line frame "help"', () => {
+    expect(hex(encodeCommand(Command.ConsoleLine, argConsoleLine('help')))).toBe('190468656c702a49');
   });
 
   it('calibration args: refused as the board refuses, and read back as the board reads', () => {

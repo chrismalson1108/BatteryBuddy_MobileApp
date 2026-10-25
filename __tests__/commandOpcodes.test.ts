@@ -36,6 +36,7 @@ describe('Command opcodes are unique', () => {
     expect(Command.CalItc).toBe(0x16);
     expect(Command.CalReset).toBe(0x17);
     expect(Command.ZeroCurrentForce).toBe(0x18);
+    expect(Command.ConsoleLine).toBe(0x19);
   });
 
   it('BulkOp values are unique too', () => {
@@ -70,13 +71,14 @@ describe('Command opcodes are unique', () => {
  * chrismalson1108's firmware remote, commit 1976199) are mirrored from the
  * firmware's lib/Ble/src/Opcodes.h CMD_CAL_* / CMD_ZERO_CURRENT_FORCE, which
  * test/opcodes_vectors.cpp pins with the same values AND the same whole frames
- * contractVectors.test.ts asserts here.
+ * contractVectors.test.ts asserts here. 0x19 ConsoleLine (the remote console,
+ * PR #37 commit 2f713ff) is pinned the same way, with its "help" frame.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
 
 describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
-  it('Command: all twenty-four', () => {
+  it('Command: all twenty-five', () => {
     expect(numeric(Command)).toEqual({
       SetTime: 0x01,
       ZeroCoulomb: 0x02,
@@ -102,6 +104,7 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       CalItc: 0x16,
       CalReset: 0x17,
       ZeroCurrentForce: 0x18,
+      ConsoleLine: 0x19,
     });
   });
 
@@ -151,6 +154,11 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
     for (const c of [Command.CalVolts, Command.CalShunt, Command.CalSelf, Command.CalItc, Command.CalReset, Command.ZeroCurrentForce]) {
       expect(ota).not.toContain(c);
     }
+  });
+
+  it('ConsoleLine is 0x19, after the calibration block and on no OTA opcode', () => {
+    expect(Command.ConsoleLine).toBe(0x19);
+    expect([Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[]).not.toContain(Command.ConsoleLine);
   });
 
   it('the two OTA opcodes adjacent to OtaBegin are the ones a swap would hide', () => {

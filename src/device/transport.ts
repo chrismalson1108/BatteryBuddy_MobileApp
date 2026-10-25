@@ -18,6 +18,7 @@ import type {
   WifiLink,
   WifiScan,
 } from './contract';
+import type { ConsoleReplyFlags } from './consoleOut';
 import type { Command } from './contract';
 
 export type TransportKind = 'ble' | 'wifi' | 'sim';
@@ -84,6 +85,12 @@ export interface Transport {
 
   /** Returns an unsubscribe function. */
   subscribeTelemetry(onSample: (t: Telemetry) => void): () => void;
+  /**
+   * Whole replies to Command.ConsoleLine (firmware 0.36.0, GATT.CONSOLE_OUT),
+   * reassembled from their frames and delivered on the LAST one. Returns an
+   * unsubscribe function. A board without CONSOLE_OUT simply never calls back.
+   */
+  subscribeConsoleOutput(onReply: (text: string, flags: ConsoleReplyFlags) => void): () => void;
   onConnectionChange(cb: (s: ConnectionState) => void): () => void;
   get state(): ConnectionState;
 
