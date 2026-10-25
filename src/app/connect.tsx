@@ -26,7 +26,10 @@ const BLE_AVAILABLE =
 export default function ConnectScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { vehicleId, replacing } = useLocalSearchParams<{ vehicleId?: string; replacing?: string }>();
+  // `devMode` ('1'): opened from Settings' hidden Developer Mode. The pair lands
+  // on /developer instead of /commission, and nothing else about pairing differs.
+  const { vehicleId, replacing, devMode: devModeParam } = useLocalSearchParams<{ vehicleId?: string; replacing?: string; devMode?: string }>();
+  const devMode = devModeParam === '1' && !vehicleId;
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
   // screen on every store write, including 2 Hz telemetry it never shows.
   const { connectTo, refreshFleet } = useApp(useShallow((s) => ({ connectTo: s.connectTo, refreshFleet: s.refreshFleet })));
@@ -57,6 +60,16 @@ export default function ConnectScreen() {
     // __tests__/otaEndToEnd.test.ts drives a full firmware install through them.
     // What is removed is the path that puts one in a real user's fleet.
 
+    // ⚠️ DEVELOPER MODE IN THE iOS SIMULATOR ONLY: with no radio, the
+    // simulated boards are the only way to walk the Developer Mode screen.
+    // Never on a phone (BLE_AVAILABLE is true there), never in normal pairing.
+    if (devMode && !BLE_AVAILABLE) {
+      const { SimScanner } = require('../device/simTransport') as typeof import('../device/simTransport');
+      const sim = new SimScanner();
+      scanners.current.push(sim);
+      await sim.start(add);
+    }
+
     if (BLE_AVAILABLE) {
       try {
         const { BleScanner } = require('../device/bleTransport') as typeof import('../device/bleTransport');
@@ -69,7 +82,7 @@ export default function ConnectScreen() {
     }
 
     setTimeout(() => { stopScan(); setScanning(false); }, 12_000);
-  }, []);
+  }, [devMode]);
 
   const stopScan = () => {
     scanners.current.forEach((s) => { try { s.stop(); } catch {} });
@@ -94,6 +107,13 @@ export default function ConnectScreen() {
       // was handed '96AE' and wrote nothing to the board (appB:APP-ID). The
       // real id is DeviceInfo.deviceId, which connectTo stored.
       const connectedId = useApp.getState().activeDeviceId;
+
+      // Developer Mode: a bench board with no vehicle. Straight to the
+      // calibration screen; no retire, no commissioning, no WiFi offer.
+      if (devMode) {
+        router.replace('/developer');
+        return;
+      }
 
       // ⚠️ RETIRE THE OLD BOARD ONLY ONCE THE NEW ONE IS PAIRED, never before
       // opening this screen. Retiring up front leaves the vehicle with no live
@@ -157,6 +177,11 @@ export default function ConnectScreen() {
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 60 }}>
         <Title>Nearby monitors</Title>
+        {devMode ? (
+          <Caption style={{ color: t.bad }}>
+            ⚠️ Developer Mode: the board you pick opens in the bench calibration screen, not battery setup.
+          </Caption>
+        ) : null}
         <Body dim>
           Make sure the vehicle's ignition has been on at least once so the monitor is awake and advertising.
         </Body>
@@ -206,6 +231,7 @@ export default function ConnectScreen() {
                     simulated monitors any more, so the "Simulated" pill that
                     lived here could never render and is gone. */}
                 <Caption>
+                  {d.kind === 'sim' ? 'Simulated board (Developer Mode, Simulator only) · ' : ''}
                   {isDeviceId(d.deviceId) ? `ID ${d.deviceId}` : d.name}
                   {d.rssi != null ? ` · ${d.rssi} dBm` : ''}
                 </Caption>

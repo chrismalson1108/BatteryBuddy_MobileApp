@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, View, Text, Alert, Linking } from 'react-native';
+import { ScrollView, View, Text, Alert, Linking, Pressable } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useRouter } from '../../ui/nav';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import { useShallow } from 'zustand/react/shallow';
 import { appVersionLabel } from '../../version';
+import { devModeUnlocked, tapForDevMode } from '../../state/devMode';
 
 import * as DB from '../../db';
 import { useApp } from '../../state/store';
@@ -75,6 +76,8 @@ export default function SettingsScreen() {
   const { fleet, refreshFleet, disconnect, pushToCloud } = useApp(useShallow((s) => ({
     fleet: s.fleet, refreshFleet: s.refreshFleet, disconnect: s.disconnect, pushToCloud: s.pushToCloud,
   })));
+  const connected = useApp((s) => s.transport != null && s.connection.phase === 'ready');
+  const [devMode, setDevMode] = useState(devModeUnlocked);
   const [busy, setBusy] = useState(false);
   const [cloudBusy, setCloudBusy] = useState(false);
   const cloudReady = isCloudConfigured();
@@ -352,7 +355,12 @@ export default function SettingsScreen() {
               this line reading the same number - and "which build am I
               looking at" is the first question asked when a board behaves
               oddly. The update id is the only thing that actually changes. */}
-          <KeyValue k="App version" v={appVersionLabel()} />
+          {/* Seven taps reveal Developer Mode below (state/devMode.ts). */}
+          <Pressable testID="settings-app-version" onPress={() => {
+            if (tapForDevMode()) { setDevMode(true); Alert.alert('Developer Mode unlocked', 'Bench calibration is at the bottom of Settings until the app restarts.'); }
+          }}>
+            <KeyValue k="App version" v={appVersionLabel()} />
+          </Pressable>
           <KeyValue
             k="Update"
             v={Updates.isEmbeddedLaunch
@@ -371,6 +379,24 @@ export default function SettingsScreen() {
             simultaneous-sampling ADC.
           </Body>
         </Card>
+
+        {devMode ? (
+          <>
+            <SectionHeader title="⚠️ Developer Mode" />
+            <Card style={{ borderColor: t.bad }}>
+              <Body dim>
+                Bench calibration over Bluetooth (cal volts / shunt / self / itc / reset, zero, zero force) for a board
+                with no vehicle set up and no serial cable. Not for an installed car.
+              </Body>
+              <Button label="Pair a board for bench calibration" variant="danger" style={{ marginTop: space.md }}
+                onPress={() => router.push({ pathname: '/connect', params: { devMode: '1' } })} />
+              {connected ? (
+                <Button label="Open with the connected board" variant="secondary" style={{ marginTop: space.sm }}
+                  onPress={() => router.push('/developer')} />
+              ) : null}
+            </Card>
+          </>
+        ) : null}
 
         {/* ⚠️ THERE IS NO "DELETE ALL LOCAL DATA" BUTTON, AND THERE SHOULD NOT
             BE ONE. The account is the system of record and this phone is a

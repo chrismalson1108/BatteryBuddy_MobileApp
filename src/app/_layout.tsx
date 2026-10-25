@@ -147,6 +147,8 @@ export default function RootLayout() {
         <Stack.Screen name="scan" options={{ title: 'Scan battery label', presentation: 'modal' }} />
         <Stack.Screen name="account" options={{ title: 'Account' }} />
         <Stack.Screen name="diagnostics" options={{ title: 'Live diagnostics' }} />
+        {/* Hidden: reached only through the seven-tap unlock in Settings > About. */}
+        <Stack.Screen name="developer" options={{ title: '⚠️ Developer Mode — Bench Only' }} />
         <Stack.Screen name="history/[id]" options={{ title: 'History' }} />
         <Stack.Screen name="rests/[id]" options={{ title: 'Resting voltage' }} />
         <Stack.Screen name="rest/[id]" options={{ title: 'Rest' }} />

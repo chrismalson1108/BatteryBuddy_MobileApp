@@ -8,6 +8,7 @@
  */
 
 import {
+  Command,
   CONTRACT_VERSION,
   MIN_CONTRACT_VERSION,
   AdcFlag,
@@ -943,6 +944,47 @@ export const argOtaBegin = (total: number, crc: number) => {
 // CMD_SET_STREAM_RATE and without it the app has no way to change its push rate.
 export const argU32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };
 export const argU16 = (v: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v & 0xffff, true); return b; };
+
+/*
+ * The calibration args (Command.CalVolts..CalItc, firmware 0.36.0): f32 LE,
+ * then a u8 flag 0/1 where the opcode has one - the layout calcmd::parse
+ * (firmware CalCmd.h) reads. A NaN or infinity is refused here, as the board
+ * would; the RANGE checks are the board's own (Calib / AdcSense), so a value
+ * it refuses is sent and the refusal shows as an unchanged Config.
+ */
+function argF32(what: string, v: number, flag?: boolean): Uint8Array {
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new RangeError(`${what}: ${v} is not a finite number`);
+  const b = new Uint8Array(flag === undefined ? 4 : 5);
+  const dv = new DataView(b.buffer);
+  dv.setFloat32(0, v, true);
+  if (flag !== undefined) b[4] = flag ? 1 : 0;
+  return b;
+}
+export const argCalVolts = (appliedVolts: number) => argF32('CalVolts', appliedVolts);
+export const argCalShunt = (ohms: number, ref: boolean) => argF32('CalShunt', ohms, ref);
+export const argCalSelf = (milliamps: number, bypass: boolean) => argF32('CalSelf', milliamps, bypass);
+export const argCalItc = (countsPerC: number) => argF32('CalItc', countsPerC);
+
+/** The exact argLen of each calibration opcode (calcmd::argLenFor); undefined for any other. */
+export const CAL_ARG_LEN: Partial<Record<Command, number>> = {
+  [Command.CalVolts]: 4, [Command.CalShunt]: 5, [Command.CalSelf]: 5,
+  [Command.CalItc]: 4, [Command.CalReset]: 0, [Command.ZeroCurrentForce]: 0,
+};
+
+/**
+ * The board's side of argCal*, for the simulator: the same refusals as
+ * calcmd::parse (wrong argLen, NaN/inf, a flag byte other than 0/1). null = refused.
+ */
+export function parseCalArg(cmd: Command, arg: Uint8Array | undefined): { value: number; flag: boolean } | null {
+  const want = CAL_ARG_LEN[cmd];
+  const a = arg ?? new Uint8Array(0);
+  if (want === undefined || a.length !== want) return null;
+  if (want === 0) return { value: 0, flag: false };
+  const value = new DataView(a.buffer, a.byteOffset, a.byteLength).getFloat32(0, true);
+  if (!Number.isFinite(value)) return null;
+  if (want === 5 && a[4] !== 0 && a[4] !== 1) return null;
+  return { value, flag: want === 5 && a[4] === 1 };
+}
 
 /** The fastest telemetry push SetStreamRate will ask for. */
 export const MIN_STREAM_RATE_MS = 100;

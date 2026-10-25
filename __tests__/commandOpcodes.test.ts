@@ -30,6 +30,12 @@ describe('Command opcodes are unique', () => {
     expect(Command.OtaBegin).toBe(0x0a);
     expect(Command.SetDurableSeq).toBe(0x0e);
     expect(Command.ZeroCurrent).toBe(0x10);
+    expect(Command.CalVolts).toBe(0x13);
+    expect(Command.CalShunt).toBe(0x14);
+    expect(Command.CalSelf).toBe(0x15);
+    expect(Command.CalItc).toBe(0x16);
+    expect(Command.CalReset).toBe(0x17);
+    expect(Command.ZeroCurrentForce).toBe(0x18);
   });
 
   it('BulkOp values are unique too', () => {
@@ -59,12 +65,18 @@ describe('Command opcodes are unique', () => {
  * SetUplinkToken and 0x12 WifiTestNow are new. All five are HANDLED ONLY BY THE
  * wifi16 BUILD; a 4 MB build still logs them as unhandled, and the app sends
  * them only to a board that publishes GATT.WIFI.
+ *
+ * The six calibration opcodes 0x13-0x18 (firmware 0.36.0, PR #37 on
+ * chrismalson1108's firmware remote, commit 1976199) are mirrored from the
+ * firmware's lib/Ble/src/Opcodes.h CMD_CAL_* / CMD_ZERO_CURRENT_FORCE, which
+ * test/opcodes_vectors.cpp pins with the same values AND the same whole frames
+ * contractVectors.test.ts asserts here.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
 
 describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
-  it('Command: all eighteen', () => {
+  it('Command: all twenty-four', () => {
     expect(numeric(Command)).toEqual({
       SetTime: 0x01,
       ZeroCoulomb: 0x02,
@@ -84,6 +96,12 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       ZeroCurrent: 0x10,
       SetUplinkToken: 0x11,
       WifiTestNow: 0x12,
+      CalVolts: 0x13,
+      CalShunt: 0x14,
+      CalSelf: 0x15,
+      CalItc: 0x16,
+      CalReset: 0x17,
+      ZeroCurrentForce: 0x18,
     });
   });
 
@@ -116,6 +134,22 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
     const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
     for (const w of [Command.StartWifiProv, Command.SetWifi, Command.ForgetWifi, Command.SetUplinkToken, Command.WifiTestNow]) {
       expect(ota).not.toContain(w);
+    }
+  });
+
+  it('the calibration opcodes, one per line, and the forced zero is not the plain one', () => {
+    expect(Command.CalVolts).toBe(0x13);
+    expect(Command.CalShunt).toBe(0x14);
+    expect(Command.CalSelf).toBe(0x15);
+    expect(Command.CalItc).toBe(0x16);
+    expect(Command.CalReset).toBe(0x17);
+    expect(Command.ZeroCurrentForce).toBe(0x18);
+    // ZeroCurrent (0x10) keeps the strict band; only 0x18 forces. A swap would
+    // turn the diagnostics screen's ordinary zero into a forced one.
+    expect(Command.ZeroCurrentForce).not.toBe(Command.ZeroCurrent);
+    const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
+    for (const c of [Command.CalVolts, Command.CalShunt, Command.CalSelf, Command.CalItc, Command.CalReset, Command.ZeroCurrentForce]) {
+      expect(ota).not.toContain(c);
     }
   });
 
