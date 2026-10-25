@@ -73,6 +73,11 @@ import {
   encodeBulkFrame,
   encodeBulkRequest,
   encodeCommand,
+  argCalVolts,
+  argCalShunt,
+  argCalSelf,
+  argCalItc,
+  parseCalArg,
   encodeConfig,
   encodeCrankEvent,
   encodeDeviceInfo,
@@ -226,6 +231,39 @@ describe('encoders produce the firmware’s exact bytes', () => {
 
   it('command frame', () => {
     expect(hex(encodeCommand(Command.SetTime, argU32(1660000000)))).toBe(VECTORS.cmdSetTime);
+  });
+
+  /*
+   * The calibration frames (firmware 0.36.0, PR #37, commit 1976199): whole
+   * frames [op][argLen][f32 LE (+u8 flag)][crc16 LE] exactly as the firmware's
+   * test/opcodes_vectors.cpp asserts them, so a change on either side breaks a
+   * test on that side. Unlike the vectors above these come from a tree that
+   * exists, and were checked against it, not merely against this encoder.
+   */
+  it.each([
+    ['CalVolts(12.6)', () => encodeCommand(Command.CalVolts, argCalVolts(12.6)), '13049a9949415ff4'],
+    ['CalShunt(0.0001, ref)', () => encodeCommand(Command.CalShunt, argCalShunt(0.0001, true)), '140517b7d13801b949'],
+    ['CalSelf(45.5, bypass)', () => encodeCommand(Command.CalSelf, argCalSelf(45.5, true)), '1505000036420199f0'],
+    ['CalItc(-70)', () => encodeCommand(Command.CalItc, argCalItc(-70)), '160400008cc288b7'],
+    ['CalReset', () => encodeCommand(Command.CalReset), '1700eb87'],
+    ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
+  ])('calibration command frame %s', (_name, build, want) => {
+    expect(hex(build())).toBe(want);
+  });
+
+  it('calibration args: refused as the board refuses, and read back as the board reads', () => {
+    expect(() => argCalVolts(NaN)).toThrow(RangeError);
+    expect(() => argCalItc(Infinity)).toThrow(RangeError);
+    expect(hex(argCalShunt(0.0001, false))).toBe('17b7d13800');
+    expect(parseCalArg(Command.CalShunt, argCalShunt(0.0001, true))).toEqual({ value: Math.fround(0.0001), flag: true });
+    expect(parseCalArg(Command.CalItc, argCalItc(-70))).toEqual({ value: -70, flag: false });
+    expect(parseCalArg(Command.CalReset, undefined)).toEqual({ value: 0, flag: false });
+    // calcmd::parse: wrong length, a flag byte other than 0/1, NaN.
+    expect(parseCalArg(Command.CalVolts, argCalShunt(12.6, true))).toBeNull();
+    expect(parseCalArg(Command.CalShunt, unhex('17b7d13802'))).toBeNull();
+    expect(parseCalArg(Command.CalVolts, unhex('0000c07f'))).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrentForce, unhex('00'))).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrent, undefined)).toBeNull();
   });
 
   it('bulk request', () => {

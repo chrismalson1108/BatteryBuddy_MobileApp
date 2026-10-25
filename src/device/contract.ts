@@ -894,6 +894,38 @@ export enum Command {
    * wifi16 build from 0.35.0 only; sent only when the WIFI characteristic exists.
    */
   WifiTestNow = 0x12,
+  /*
+   * ---- calibration over BLE, firmware 0.36.0+, both builds ----------------
+   * The serial console's `cal ...` and `zero force`, for the Developer Mode
+   * screen (bench bring-up with no serial cable). Mirrors the firmware's
+   * lib/Ble/src/Opcodes.h CMD_CAL_* exactly. Floats are IEEE-754 binary32
+   * little-endian, flags one byte 0 or 1, argLen exact - the board refuses
+   * anything else (calcmd::parse, CalCmd.h). codec.argCal* build the args.
+   *
+   * ⚠️ FIRE-AND-FORGET LIKE EVERY OTHER COMMAND. The board's range checks
+   * (Calib / AdcSense) refuse silently over BLE; the only way to know whether
+   * one took is to re-read Config and compare (developer.tsx). An older board
+   * logs these as unhandled and changes nothing.
+   */
+  /** f32 applied volts (`cal volts <V>`). Trims vGainPpm; sets VOLTS_CALIBRATED. */
+  CalVolts = 0x13,
+  /** f32 ohms, u8 ref (`cal shunt <ohm> [--ref]`). ref = 1 sets SHUNT_VERIFIED. */
+  CalShunt = 0x14,
+  /** f32 milliamps, u8 bypass (`cal self <mA> [--bypass]`). Only SELF_CURRENT_SET is read back; 0 clears. */
+  CalSelf = 0x15,
+  /** f32 counts/degC (`cal itc <n>`), may be negative. Read back as itcCountsPerC (0.1 count resolution). */
+  CalItc = 0x16,
+  /** No argument (`cal reset`): every calibration back to defaults, in NVS. */
+  CalReset = 0x17,
+  /**
+   * No argument (`zero force`). ⚠️ REVERSES A DELIBERATE CONSOLE-ONLY RULE:
+   * until firmware 0.36.0 the forced zero was console-only on purpose (an
+   * operator at a serial cable can see the bench; a phone in a car park
+   * cannot - Console.cpp). It stores an offset outside the normal band, up to
+   * the 2 A / 14000-count ceiling, and sets CalFlag.ZERO_FORCED. ZeroCurrent
+   * (0x10) keeps the strict band. Sent only from the hidden Developer Mode.
+   */
+  ZeroCurrentForce = 0x18,
 }
 
 export enum BulkOp {

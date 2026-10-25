@@ -19,6 +19,21 @@ section Z for the current state.
 
 ---
 
+## E6. Asked for by Chris, 2026-10-25
+
+1. **Developer Mode: bench calibration over BLE** (no vehicle set up, no
+   serial cable). Firmware side is firmware PR #37 (0.36.0, opcodes
+   0x13-0x18: CalVolts, CalShunt, CalSelf, CalItc, CalReset,
+   ZeroCurrentForce). **Built on branch cc/20261025-083614-0db8 (not
+   merged):** the six opcodes in contract.ts with the firmware's golden
+   frames, `/developer` (one control per console command, poll-and-diff
+   transcript), unlocked by seven taps on the app version in Settings > About,
+   pairing through `/connect?devMode=1` straight to `/developer`.
+   Open for Chris: (a) seven-tap unlock vs a visible toggle; (b) whether Zero
+   FORCE ships at all - it reverses the console-only rule (firmware
+   Console.cpp:358-360); (c) the calibration VALUES taking effect is
+   unverified until a board runs 0.36.0 - the Simulator only echoes Config.
+
 ## E5. Asked for by Chris, 2026-10-22 (after JS build 58 and firmware 0.34.0 shipped)
 
 1. **Luke's spike idea for the resting-voltage prediction.** "Remove the point
