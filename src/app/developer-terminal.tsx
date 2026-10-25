@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View,
+  Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View,
   type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -82,6 +82,14 @@ export default function DeveloperTerminalScreen() {
     root.current?.measureInWindow((_x, y) => { if (Number.isFinite(y)) setTopOffset(y); });
   };
 
+  // The home-indicator inset only matters with the keyboard down; with it up the row sits on the keyboard.
+  const [kbUp, setKbUp] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKbUp(true));
+    const hide = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKbUp(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+
   const send = () => { void sendDraft(sendCommand, CAL_OVER_BLE_FIRMWARE); };
 
   return (
@@ -131,7 +139,7 @@ export default function DeveloperTerminalScreen() {
 
           {/* The input row: outside the transcript's ScrollView, so it never scrolls away or gets written into. */}
           <View style={{ borderTopWidth: 1, borderTopColor: t.border, backgroundColor: t.surface,
-            paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: Math.max(space.sm, insets.bottom) }}>
+            paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: kbUp ? space.sm : Math.max(space.sm, insets.bottom) }}>
             {draftError ? <Caption style={{ color: t.bad, marginBottom: 4 }}>{draftError}</Caption> : null}
             {awaiting != null ? (
               <Caption style={{ marginBottom: 4 }}>Waiting for the reply to "{awaiting}" - Send unlocks when its last frame arrives.</Caption>
