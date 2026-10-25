@@ -340,7 +340,9 @@ export class SimTransport implements Transport {
       case Command.ZeroCurrent:
         this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25 });
         break;
-      // ⚠️ THE CALIBRATION OPCODES (0x13-0x18) ARE A STAND-IN, NOT THE BOARD'S
+      // ZeroCurrentForce (0x18) falls through to nothing: the forced zero is
+      // serial-console only (2026-10-25) and the board drops its handler.
+      // ⚠️ THE CALIBRATION OPCODES (0x13-0x17) ARE A STAND-IN, NOT THE BOARD'S
       // LOGIC. They refuse what calcmd::parse refuses and move the Config
       // fields the real ones move, so the Developer Mode screen's
       // poll-and-diff can be walked; the values are not AdcSense/Calib's
@@ -350,8 +352,7 @@ export class SimTransport implements Transport {
       case Command.CalShunt:
       case Command.CalSelf:
       case Command.CalItc:
-      case Command.CalReset:
-      case Command.ZeroCurrentForce: {
+      case Command.CalReset: {
         const req = parseCalArg(cmd, arg);
         if (!req) break;
         const c = this.engine.config;
@@ -368,12 +369,10 @@ export class SimTransport implements Transport {
           next = { ...next, selfCurrentSet: req.value !== 0 && req.flag };
         } else if (cmd === Command.CalItc) {
           next = { ...next, itcCountsPerC: Math.round(req.value * 10) / 10 };
-        } else if (cmd === Command.CalReset) {
+        } else {
           next = { ...next, shuntMicroOhm: 100, vGainPpm: 0, vOffsetUv: 0, voltsCalibrated: false, zeroed: false,
             calibrationComplete: false, zeroCounts: 0, zeroTempC: null, calibratedAt: 0,
             itcCountsPerC: 0, shuntVerified: false, zeroForced: false, selfCurrentSet: false };
-        } else {
-          next = { ...next, zeroed: true, zeroForced: true, zeroTempC: 25, zeroCounts: 1800, calibratedAt: now };
         }
         next.calibrationComplete = next.voltsCalibrated && next.zeroed;
         this.engine.setConfig(next);
