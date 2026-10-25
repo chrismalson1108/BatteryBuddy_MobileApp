@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { useRouter } from '../ui/nav';
 
 import { useApp } from '../state/store';
 import { Command, type DeviceConfig } from '../device/contract';
 import { argCalItc, argCalSelf, argCalShunt, argCalVolts } from '../device/codec';
-import { argConsoleLine } from '../device/consoleOut';
+import { appendLog, useDevConsole, type LogEntry } from '../state/devConsole';
 import { firmwareAtLeast } from '../domain/resetReason';
 import {
   AFFECTED, CAL_OVER_BLE_FIRMWARE, consoleLine, diffConfig, fmtField, noChangeHint, parseInput, type DevCommand,
@@ -25,27 +25,16 @@ import { radius, space, type as T, useTheme } from '../ui/theme';
  * poll-and-diff the diagnostics screen's zero uses: wait ~1.5 s, re-read
  * Config, and print what moved. "No change detected" is the honest answer
  * when nothing did - the board's refusal reasons go to the serial log only.
+ * Each control shows its own last result; every command and result also goes
+ * into the terminal's transcript (state/devConsole.ts, /developer-terminal),
+ * which is a screen of its own so its input is never scrolled away.
  */
 
 /** How long the board gets to run a queued command before Config is re-read. */
 const SETTLE_MS = 1500;
 
-/** How long a console line may wait for its LAST frame before the terminal gives up and unlocks. */
-const CONSOLE_REPLY_TIMEOUT_MS = 15_000;
-
-/**
- * One transcript entry. `text` is a console reply, shown VERBATIM (the board's
- * "[ millis] " stamps included); only CRLF becomes a newline for display.
- */
-interface LogEntry {
-  id: number; at: string; line: string; detail: string[]; text?: string;
-  tone: 'sent' | 'changed' | 'unchanged' | 'error' | 'reply' | 'refused' | 'truncated';
-}
-
-const TONE_COLOR: Record<LogEntry['tone'], string> = {
-  sent: '#E6EDF3', changed: '#3FB950', unchanged: '#F2A93B', error: '#F0554B',
-  reply: '#8994A3', refused: '#F2A93B', truncated: '#F2A93B',
-};
+/** What the last press of one calibration control produced, shown under it (the full transcript is in the terminal). */
+type LastResult = Pick<LogEntry, 'at' | 'detail' | 'tone'>;
 
 export default function DeveloperScreen() {
   const t = useTheme();
@@ -61,9 +50,8 @@ export default function DeveloperScreen() {
   const [cfg, setCfg] = useState<DeviceConfig | null>(null);
   const [firmware, setFirmware] = useState<string | null>(null);
   const [busy, setBusy] = useState<DevCommand | null>(null);
-  const [log, setLog] = useState<LogEntry[]>([]);
-  const nextId = useRef(1);
-  const scroll = useRef<ScrollView>(null);
+  const [last, setLast] = useState<Partial<Record<DevCommand, LastResult>>>({});
+  const logCount = useDevConsole((s) => s.log.length);
 
   const [volts, setVolts] = useState('');
   const [shunt, setShunt] = useState('');
@@ -71,16 +59,10 @@ export default function DeveloperScreen() {
   const [self, setSelf] = useState('');
   const [selfBypass, setSelfBypass] = useState(false);
   const [itc, setItc] = useState('');
-  // The free-text terminal: one line in flight at a time (the board answers a
-  // line sent before the last reply's LAST frame with "busy" and does not run it).
-  const [termLine, setTermLine] = useState('');
-  const [termError, setTermError] = useState<string | null>(null);
-  const [awaiting, setAwaiting] = useState<string | null>(null);
-  const awaitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const append = useCallback((e: Omit<LogEntry, 'id' | 'at'>) => {
-    const at = new Date().toLocaleTimeString([], { hour12: false });
-    setLog((l) => [...l, { ...e, id: nextId.current++, at }]);
+  const append = useCallback((e: Omit<LogEntry, 'id' | 'at'>, cmd?: DevCommand) => {
+    appendLog(e);
+    if (cmd != null) setLast((m) => ({ ...m, [cmd]: { at: new Date().toLocaleTimeString([], { hour12: false }), detail: e.detail, tone: e.tone } }));
   }, []);
 
   const refresh = useCallback(async () => {
@@ -91,26 +73,6 @@ export default function DeveloperScreen() {
 
   useEffect(() => { if (connected) void refresh(); }, [connected, refresh]);
 
-  // Whole console replies (CHR_CONSOLE_OUT, reassembled in the transport). Each
-  // one ends the line in flight and unlocks Send.
-  useEffect(() => {
-    if (!transport) return;
-    const off = transport.subscribeConsoleOutput((text, flags) => {
-      if (awaitTimer.current) { clearTimeout(awaitTimer.current); awaitTimer.current = null; }
-      setAwaiting(null);
-      const notes: string[] = [];
-      if (flags.refused) notes.push('REFUSED by the board - not run');
-      if (flags.truncated) notes.push('TRUNCATED - output passed the board\'s 4 KB capture; use serial for the rest');
-      if (flags.dropped > 0) notes.push(`${flags.dropped} frame${flags.dropped === 1 ? '' : 's'} missing - the reply has a gap`);
-      append({
-        line: '< reply', detail: notes, text: text.length ? text : '(no output)',
-        tone: flags.refused ? 'refused' : flags.truncated || flags.dropped > 0 ? 'truncated' : 'reply',
-      });
-    });
-    return () => { off(); if (awaitTimer.current) clearTimeout(awaitTimer.current); };
-  }, [transport, append]);
-  // A dropped link ends any wait: the reply is not coming.
-  useEffect(() => { if (!connected) setAwaiting(null); }, [connected]);
 
   /** Send one command, wait, re-read Config, and log the diff. The only path every button takes. */
   const run = async (cmd: DevCommand, arg: Uint8Array | undefined, line: string) => {
@@ -125,36 +87,12 @@ export default function DeveloperScreen() {
       const after = await transport.readConfig();
       setCfg(after);
       const d = diffConfig(cmd, before, after);
-      if (d.unchanged) append({ line, detail: [noChangeHint(cmd, transport.kind === 'sim' ? null : firmware)], tone: 'unchanged' });
-      else append({ line, detail: d.changed, tone: 'changed' });
+      if (d.unchanged) append({ line, detail: [noChangeHint(cmd, transport.kind === 'sim' ? null : firmware)], tone: 'unchanged' }, cmd);
+      else append({ line, detail: d.changed, tone: 'changed' }, cmd);
     } catch (e: any) {
-      append({ line, detail: [`failed: ${e?.message ?? String(e)}`], tone: 'error' });
+      append({ line, detail: [`failed: ${e?.message ?? String(e)}`], tone: 'error' }, cmd);
     } finally {
       setBusy(null);
-    }
-  };
-
-  /** Send the typed line as Command.ConsoleLine. Refused here, with the reason, if the board would refuse it. */
-  const sendLine = async () => {
-    if (!transport || awaiting != null) return;
-    const line = termLine;
-    let arg: Uint8Array;
-    try { arg = argConsoleLine(line); } catch (e: any) { setTermError(e?.message ?? String(e)); return; }
-    setTermError(null);
-    setAwaiting(line);
-    append({ line: `> ${line}`, detail: [], tone: 'sent' });
-    awaitTimer.current = setTimeout(() => {
-      awaitTimer.current = null;
-      setAwaiting(null);
-      append({ line: line, detail: [`No reply in ${CONSOLE_REPLY_TIMEOUT_MS / 1000} s. Firmware before ${CAL_OVER_BLE_FIRMWARE} has no remote console; otherwise the link may have dropped mid-reply.`], tone: 'error' });
-    }, CONSOLE_REPLY_TIMEOUT_MS);
-    try {
-      await sendCommand(Command.ConsoleLine, arg);
-      setTermLine('');
-    } catch (e: any) {
-      if (awaitTimer.current) { clearTimeout(awaitTimer.current); awaitTimer.current = null; }
-      setAwaiting(null);
-      append({ line: line, detail: [`failed: ${e?.message ?? String(e)}`], tone: 'error' });
     }
   };
 
@@ -224,13 +162,24 @@ export default function DeveloperScreen() {
       <Switch testID={testID} value={value} onValueChange={onChange} />
     </Row>
   );
+  // The last result of one control, under it: the same lines the transcript got.
+  const lastLine = (cmd: DevCommand) => {
+    const r = last[cmd];
+    if (!r) return null;
+    const color = r.tone === 'changed' ? t.good : r.tone === 'error' ? t.bad : t.watch;
+    return (
+      <Caption style={{ marginTop: 4, color }}>
+        Last ({r.at}): {r.detail.join(' · ')}
+      </Caption>
+    );
+  };
   const current = (cmd: DevCommand) => cfg
     ? AFFECTED[cmd].filter((k) => k !== 'calibratedAt').map((k) => `${k} ${fmtField(k, cfg[k])}`).join(' · ')
     : '—';
 
   return (
     <Screen>
-      <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag"
         contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 80 }}>
         <Card style={{ borderColor: t.bad, borderWidth: 2 }}>
           <Title>⚠️ Developer Mode</Title>
@@ -283,6 +232,7 @@ export default function DeveloperScreen() {
             <Button label="Apply" disabled={disabled} loading={busy === Command.CalVolts} onPress={applyVolts} />
           </Row>
           <Caption style={{ marginTop: space.sm }}>Now: {current(Command.CalVolts)}</Caption>
+          {lastLine(Command.CalVolts)}
         </Card>
 
         <SectionHeader title="Shunt calibration" />
@@ -294,6 +244,7 @@ export default function DeveloperScreen() {
           </Row>
           {toggle('dev-shunt-ref', 'Verified against a reference (known current or four-wire measurement)', shuntRef, setShuntRef)}
           <Caption style={{ marginTop: space.sm }}>Now: {current(Command.CalShunt)}</Caption>
+          {lastLine(Command.CalShunt)}
         </Card>
 
         <SectionHeader title="Self-current" />
@@ -305,6 +256,7 @@ export default function DeveloperScreen() {
           </Row>
           {toggle('dev-self-bypass', 'Bypass confirmed (the path test showed the reported current did not follow the meter)', selfBypass, setSelfBypass)}
           <Caption style={{ marginTop: space.sm }}>Now: {current(Command.CalSelf)} (the value itself is not reported back)</Caption>
+          {lastLine(Command.CalSelf)}
         </Card>
 
         <SectionHeader title="Current temperature coefficient (ITC)" />
@@ -315,6 +267,7 @@ export default function DeveloperScreen() {
             <Button label="Apply" disabled={disabled} loading={busy === Command.CalItc} onPress={applyItc} />
           </Row>
           <Caption style={{ marginTop: space.sm }}>Now: {current(Command.CalItc)}</Caption>
+          {lastLine(Command.CalItc)}
         </Card>
 
         <SectionHeader title="Zero the current channel" />
@@ -322,6 +275,7 @@ export default function DeveloperScreen() {
           <Caption>Now: {current(Command.ZeroCurrent)}</Caption>
           <Button label="Zero" variant="secondary" style={{ marginTop: space.sm }} disabled={disabled}
             loading={busy === Command.ZeroCurrent} onPress={applyZero} />
+          {lastLine(Command.ZeroCurrent)}
           <Caption style={{ marginTop: space.sm }}>
             A forced zero (`zero force`) is serial-console only and is not offered here.
           </Caption>
@@ -331,57 +285,19 @@ export default function DeveloperScreen() {
         <Card>
           <Button label="Reset all calibration" variant="danger" disabled={disabled}
             loading={busy === Command.CalReset} onPress={applyReset} />
+          {lastLine(Command.CalReset)}
         </Card>
 
         <SectionHeader title="Terminal" />
         <Card>
           <Caption>
-            Any serial-console command, run by the board; its output appears below exactly as the serial console prints it.
-            One line at a time. crash erase, zero force and the bulk exports are refused by the board.
+            Any serial-console command, with its output exactly as the serial console prints it - in a screen of its own,
+            where the transcript scrolls above and the line you are typing stays put below it. The calibration results
+            above are in its transcript too.
           </Caption>
-          <Row style={{ marginTop: space.sm }}>
-            <TextInput
-              testID="dev-term"
-              value={termLine}
-              onChangeText={(v) => { setTermLine(v); if (termError) setTermError(null); }}
-              onSubmitEditing={() => void sendLine()}
-              placeholder="e.g. help, status, cal"
-              placeholderTextColor={t.textFaint}
-              autoCapitalize="none"
-              autoCorrect={false}
-              spellCheck={false}
-              returnKeyType="send"
-              style={[T.mono, { flex: 1, backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, color: t.text, fontSize: 15 }]}
-            />
-            <Button label="Send" disabled={!connected || awaiting != null}
-              loading={awaiting != null} onPress={() => void sendLine()} />
-          </Row>
-          {termError ? <Caption style={{ color: t.bad, marginTop: space.sm }}>{termError}</Caption> : null}
-          {awaiting != null ? (
-            <Caption style={{ marginTop: space.sm }}>Waiting for the reply to "{awaiting}" - Send unlocks when its last frame arrives.</Caption>
-          ) : null}
+          <Button label={logCount ? `Open terminal (${logCount} in transcript)` : 'Open terminal'} style={{ marginTop: space.sm }}
+            onPress={() => router.push('/developer-terminal')} />
         </Card>
-
-        <SectionHeader title="Console" action={log.length ? <Pressable onPress={() => setLog([])}><Caption>Clear</Caption></Pressable> : undefined} />
-        <View testID="dev-console" style={{ backgroundColor: '#0B0F14', borderRadius: radius.md, padding: space.md, minHeight: 120 }}>
-          {log.length === 0 ? (
-            <Text style={[T.mono, { color: '#8994A3' }]}>No commands sent yet.</Text>
-          ) : log.map((e) => (
-            <View key={e.id} style={{ marginBottom: space.sm }}>
-              <Text style={[T.mono, { color: TONE_COLOR[e.tone] }]}>
-                {e.at} {e.line}
-              </Text>
-              {e.detail.map((d, i) => (
-                <Text key={i} style={[T.mono, { color: e.tone === 'refused' || e.tone === 'truncated' ? TONE_COLOR[e.tone] : '#C9D1D9', paddingLeft: space.md }]}>{d}</Text>
-              ))}
-              {e.text != null ? (
-                <Text selectable style={[T.mono, { color: e.tone === 'refused' ? TONE_COLOR.refused : '#C9D1D9', fontSize: 11 }]}>
-                  {e.text.replace(/\r\n/g, '\n')}
-                </Text>
-              ) : null}
-            </View>
-          ))}
-        </View>
         {isSim ? <Body dim>
           Simulated board: calibration commands are echoed into its configuration and terminal lines get canned replies
           (help, sim slow / shuffle / drop / truncate / silent, the denylist). Nothing here runs the board's real
