@@ -969,13 +969,17 @@ export enum Command {
    */
   ConsoleLine = 0x19,
   /**
-   * f32 applied degC (`cal temp <degC>`): CMD_CAL_TEMP in the firmware's
-   * Opcodes.h, added by a parallel firmware PR (not released as of 2026-10-26;
-   * an older board logs it as unhandled). Corrects the BOARD TEMPERATURE SENSOR's own reading -
-   * not the current channel's drift slope, which is CalItc (`cal itc`). A
-   * plain additive offset, no gain: the board stores offset = applied - raw
-   * (its own un-offset reading) and adds it to every later reading, live
-   * telemetry included.
+   * f32 applied degC (`cal temp <degC>`), firmware 0.39.0 (CMD_CAL_TEMP,
+   * firmware branch cc/20261026-104810-58a9-cal-temp; an older board logs it as
+   * unhandled). Corrects the BOARD TEMPERATURE SENSOR's own reading - not the
+   * current channel's drift slope, which is CalItc (`cal itc`). A plain
+   * additive offset, no gain: the board stores offset = applied - its own
+   * un-offset median reading and adds it to every later reading, live
+   * telemetry included. It REFUSES (silently, over BLE) an applied value
+   * outside -45..85 degC, a stuck or offline sensor, a fresh read off the
+   * median, or an offset over 10 degC (TempSense::calibrateTemp,
+   * Calib::setTempOffsetC). The stored zero's T0 is rebased with the offset,
+   * so the current zero does not move. `cal reset` clears it.
    *
    * ⚠️ NO CONFIG FIELD CARRIES THE OFFSET (a firmware scope decision, to keep
    * the wire format unchanged). Only calibratedAt moves, which says something

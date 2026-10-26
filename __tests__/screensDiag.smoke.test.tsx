@@ -763,12 +763,11 @@ describe('Commissioning (B4.3, SOH-9)', () => {
  */
 describe('Developer Mode: board temperature calibration', () => {
   const Dev = () => require('../src/app/developer').default;
-  /** The temperature card's Apply: the fifth on the screen, after volts, shunt, self and itc. */
-  const applyTemp = (tree: ReactTestRenderer) => tree.root.findAll((n) => n.props?.label === 'Apply'
-    && typeof n.props?.onPress === 'function')[4];
+  const applyTemp = (tree: ReactTestRenderer) => tree.root.findAll((n) => n.props?.testID === 'dev-temp-apply'
+    && typeof n.props?.onPress === 'function')[0];
 
   test('sends cal temp with the typed value, diffs only calibratedAt, and the Live card reads the applied value', async () => {
-    const tr = fixtureTransport({ firmware: '0.38.0' });
+    const tr = fixtureTransport({ firmware: '0.39.0' });
     fixtureStore.setState({ transport: tr });
     (fixtureStore.getState().sendCommand as jest.Mock).mockImplementation(async (cmd: Command) => {
       if (cmd !== Command.CalTemp) return;
@@ -783,11 +782,17 @@ describe('Developer Mode: board temperature calibration', () => {
     expect(text()).toContain('19.5');
 
     await type(tree, 'dev-temp', '27,2');
-    let done: Promise<void> = Promise.resolve();
-    await act(async () => { done = applyTemp(tree).props.onPress(); });
+    await act(async () => { applyTemp(tree).props.onPress(); });
+    // Nothing on the wire shows the offset, so it confirms against the board's reading first.
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Set the board temperature to 27.2 °C?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('The board reads 19.5 °C now.');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('refuses an offset over 10 °C');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('The current zero is kept');
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
+    const go = (alertSpy.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[]).find((b) => b.text === 'Apply')!;
+    await act(async () => { go.onPress!(); });
     await settle();
     await act(async () => { jest.advanceTimersByTime(1600); });
-    await act(async () => { await done; });
     await settle();
 
     expect(fixtureStore.getState().sendCommand).toHaveBeenCalledTimes(1);
@@ -800,12 +805,17 @@ describe('Developer Mode: board temperature calibration', () => {
     expect(t).not.toContain('19.5');
   });
 
-  test('a value that is not a number is refused before anything is sent', async () => {
+  test('a value that is not a number, or outside the board\'s -45..85 °C (a typo like 272), is refused before anything is sent', async () => {
     const { tree } = await render(React.createElement(Dev()));
     await type(tree, 'dev-temp', '27.2C');
     await act(async () => { applyTemp(tree).props.onPress(); });
     expect(alertSpy.mock.calls.at(-1)![0]).toBe('Not a number');
     expect(alertSpy.mock.calls.at(-1)![1]).toBe('Enter the applied temperature in °C as a number.');
+    for (const bad of ['272', '-45.1', '85.1']) {
+      await type(tree, 'dev-temp', bad);
+      await act(async () => { applyTemp(tree).props.onPress(); });
+      expect(alertSpy.mock.calls.at(-1)![0]).toBe('Out of range');
+    }
     expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
   });
 });

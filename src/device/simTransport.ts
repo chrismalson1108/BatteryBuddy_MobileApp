@@ -450,10 +450,13 @@ export class SimTransport implements Transport {
           next = { ...next, itcCountsPerC: Math.round(req.value * 10) / 10 };
         } else if (cmd === Command.CalTemp) {
           // offset = applied - raw, as the board computes it; only the date is on the wire.
-          this.engine.tempOffsetC = req.value - this.engine.rawTempC();
+          // Refused as TempSense::calibrateTemp / Calib::setTempOffsetC refuse: -45..85, |offset| <= 10.
+          const offset = req.value - this.engine.rawTempC();
+          if (req.value < -45 || req.value > 85 || Math.abs(offset) > 10) break;
+          this.engine.tempOffsetC = offset;
           next = { ...next, calibratedAt: now };
         } else {
-          this.engine.tempOffsetC = 0;   // assumed: `cal reset` clears the temperature offset too
+          this.engine.tempOffsetC = 0;   // `cal reset` clears it too (Calib::reset)
           next = { ...next, shuntMicroOhm: 100, vGainPpm: 0, vOffsetUv: 0, voltsCalibrated: false, zeroed: false,
             calibrationComplete: false, zeroCounts: 0, zeroTempC: null, calibratedAt: 0,
             itcCountsPerC: 0, shuntVerified: false, zeroForced: false, selfCurrentSet: false };

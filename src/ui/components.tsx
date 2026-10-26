@@ -93,16 +93,17 @@ export function Stat({ label, value, unit, color, hint }: { label: string; value
 }
 
 export function Button({
-  label, onPress, variant = 'primary', disabled, loading, style,
+  label, onPress, variant = 'primary', disabled, loading, style, testID,
 }: {
   label: string; onPress: () => void; variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
-  disabled?: boolean; loading?: boolean; style?: StyleProp<ViewStyle>;
+  disabled?: boolean; loading?: boolean; style?: StyleProp<ViewStyle>; testID?: string;
 }) {
   const t = useTheme();
   const bg = variant === 'primary' ? t.accent : variant === 'danger' ? t.bad : variant === 'secondary' ? t.surfaceAlt : 'transparent';
   const fg = variant === 'primary' || variant === 'danger' ? '#fff' : t.text;
   return (
     <Pressable
+      testID={testID}
       onPress={onPress}
       disabled={disabled || loading}
       style={({ pressed }) => [{

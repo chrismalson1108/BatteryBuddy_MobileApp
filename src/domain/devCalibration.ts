@@ -14,6 +14,17 @@ import { firmwareAtLeast } from './resetReason';
 
 /** The firmware that handles 0x13-0x18 (Opcodes.h). Older boards log them as unhandled. */
 export const CAL_OVER_BLE_FIRMWARE = '0.36.0';
+/** The firmware that handles 0x1c CalTemp (Opcodes.h CMD_CAL_TEMP). */
+export const CAL_TEMP_FIRMWARE = '0.39.0';
+
+/**
+ * The applied temperatures `cal temp` accepts - the board's own refusal
+ * bounds (TempSense::calibrateTemp), checked here too so a typo (272 for 27.2)
+ * is caught before it is sent; the offset itself is never on the wire.
+ */
+export const CAL_TEMP_RANGE_C = { min: -45, max: 85 } as const;
+/** The largest offset the board stores (Calib kMaxTempOffsetC): more means the sensor is wrong. */
+export const CAL_TEMP_MAX_OFFSET_C = 10;
 
 export type DevCommand =
   | Command.CalVolts | Command.CalShunt | Command.CalSelf | Command.CalItc
@@ -94,8 +105,9 @@ export function diffConfig(cmd: DevCommand, before: DeviceConfig | null, after: 
  * the console's refusal reasons, which go to the serial log, not to the app.
  */
 export function noChangeHint(cmd: DevCommand, firmware: string | null | undefined): string {
-  if (firmwareAtLeast(firmware, CAL_OVER_BLE_FIRMWARE) === false && cmd !== Command.ZeroCurrent) {
-    return `No change detected - this board runs ${firmware}, which does not handle this command (needs ${CAL_OVER_BLE_FIRMWARE}+).`;
+  const floor = cmd === Command.CalTemp ? CAL_TEMP_FIRMWARE : CAL_OVER_BLE_FIRMWARE;
+  if (firmwareAtLeast(firmware, floor) === false && cmd !== Command.ZeroCurrent) {
+    return `No change detected - this board runs ${firmware}, which does not handle this command (needs ${floor}+).`;
   }
   switch (cmd) {
     case Command.CalVolts: return 'No change detected - check wiring or value: the board refuses a value too far from what it reads, or with the ADC offline.';
@@ -104,7 +116,7 @@ export function noChangeHint(cmd: DevCommand, firmware: string | null | undefine
     case Command.CalItc: return 'No change detected - check the value (the board refuses one outside its range; Config shows 0.1 count/°C steps).';
     case Command.CalReset: return 'No change detected - the board was already at defaults, or the reset was not saved.';
     case Command.ZeroCurrent: return 'No change detected - refused: current is flowing through the shunt, the offset is past the normal band, or the board temperature is unusable.';
-    case Command.CalTemp: return 'No change detected - check the value, or the board temperature sensor is offline or held stuck, or this firmware predates `cal temp`.';
+    case Command.CalTemp: return `No change detected in calibratedAt - the board refused it (an offset over ${CAL_TEMP_MAX_OFFSET_C} °C from its own reading, or the sensor stuck, offline or mid-spike), or it took within the same second as the last calibration. The Live °C is the real check.`;
   }
 }
 

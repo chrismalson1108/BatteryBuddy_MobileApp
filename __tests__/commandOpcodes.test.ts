@@ -75,9 +75,11 @@ describe('Command opcodes are unique', () => {
  * contractVectors.test.ts asserts here. 0x19 ConsoleLine (the remote console,
  * PR #37 commit 2f713ff) is pinned the same way, with its "help" frame.
  *
- * 0x1c CalTemp (`cal temp <degC>`, the board temperature sensor's offset) is
- * added by a parallel firmware PR as CMD_CAL_TEMP. 0x1a/0x1b are the zero
- * opcodes of app PR #74 / firmware 0.37-0.38, which this value must not reuse.
+ * 0x1c CalTemp (`cal temp <degC>`, the board temperature sensor's offset,
+ * firmware 0.39.0) was checked on 2026-10-26 against CMD_CAL_TEMP = 0x1C in
+ * Opcodes.h on firmware branch cc/20261026-104810-58a9-cal-temp, whose
+ * opcodes_vectors.cpp pins it. 0x1a/0x1b are the zero opcodes of app PR #74 /
+ * firmware 0.37-0.38, which this value must not reuse.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));

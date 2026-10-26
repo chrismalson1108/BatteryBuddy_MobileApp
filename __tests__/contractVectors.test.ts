@@ -249,7 +249,8 @@ describe('encoders produce the firmware’s exact bytes', () => {
     ['CalItc(-70)', () => encodeCommand(Command.CalItc, argCalItc(-70)), '160400008cc288b7'],
     ['CalReset', () => encodeCommand(Command.CalReset), '1700eb87'],
     ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
-    // 0x1c CalTemp: computed by this encoder; the parallel firmware PR must assert the same frame.
+    // 0x1c CalTemp (0.39.0): the same frame firmware test/opcodes_vectors.cpp asserts on
+    // branch cc/20261026-104810-58a9-cal-temp ("1c049a99d941 b729").
     ['CalTemp(27.2)', () => encodeCommand(Command.CalTemp, argCalTemp(27.2)), '1c049a99d941b729'],
   ])('calibration command frame %s', (_name, build, want) => {
     expect(hex(build())).toBe(want);

@@ -37,7 +37,10 @@ describe('Developer Mode: poll-and-diff wording', () => {
     expect(AFFECTED[Command.CalTemp]).toEqual(['calibratedAt']);
     const d = diffConfig(Command.CalTemp, base(), { ...base(), calibratedAt: 1_792_000_000, vGainPpm: 9 });
     expect(d.changed).toEqual(['calibratedAt: never -> 2026-10-14T17:46:40Z']);
-    expect(noChangeHint(Command.CalTemp, '0.38.0')).toMatch(/temperature sensor is offline or held stuck/);
+    expect(noChangeHint(Command.CalTemp, '0.39.0')).toMatch(/offset over 10 °C.*same second.*The Live °C is the real check/);
+    // Its own floor, not the 0.36.0 calibration one.
+    expect(noChangeHint(Command.CalTemp, '0.38.0')).toMatch(/runs 0\.38\.0.*needs 0\.39\.0\+/);
+    expect(noChangeHint(Command.CalVolts, '0.38.0')).not.toMatch(/does not handle/);
   });
 
   it('a pre-0.34 board says "not reported" rather than a confident no', () => {
@@ -122,6 +125,12 @@ describe('Developer Mode: the simulator echoes the calibration opcodes', () => {
     const tel = eng.tick(0.001);
     expect(tel.tempC).toBeCloseTo(27.2, 0);
     expect(eng.rawTempC()).not.toBeCloseTo(tel.tempC!, 3);
+    // Refused as the board refuses: an offset over 10 °C from its own reading moves nothing.
+    const offBefore = eng.tempOffsetC;
+    const cfgBefore = await s.readConfig();
+    await s.sendCommand(Command.CalTemp, argCalTemp(eng.rawTempC() + 10.5));
+    expect(eng.tempOffsetC).toBe(offBefore);
+    expect(await s.readConfig()).toEqual(cfgBefore);
     await s.sendCommand(Command.CalReset);
     expect(eng.tempOffsetC).toBe(0);
 

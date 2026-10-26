@@ -27,10 +27,10 @@ section Z for the current state.
    to every later reading); the app sends it as opcode 0x1c with an f32 degC,
    from a card like Voltage calibration. NO Config field carries the offset
    (firmware scope decision, no wire change): only calibratedAt moves, and the
-   Live card's °C is the confirmation. Still open: (a) the firmware opcode was
-   not yet written when the app PR was opened - 0x1c is the expected value,
-   re-check Opcodes.h before merging either side; (b) whether `cal reset`
-   clears the offset is assumed (the simulator clears it).
+   Live card's °C is the confirmation. Checked against firmware branch
+   cc/20261026-104810-58a9-cal-temp (0.39.0): CMD_CAL_TEMP = 0x1C, frame
+   1c049a99d941b729, -45..85 degC, |offset| <= 10, T0 rebased, cleared by
+   `cal reset`. Still open: the value takes effect only on a 0.39.0 board.
 
 ## E6. Asked for by Chris, 2026-10-25
 
