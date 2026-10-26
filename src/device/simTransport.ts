@@ -418,6 +418,12 @@ export class SimTransport implements Transport {
       case Command.ZeroCurrent:
         this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25 });
         break;
+      // The two newer zeros store unstamped with ZERO_FORCED, as the board does;
+      // there is no amplifier offset, band or 2 A ceiling here to refuse on.
+      case Command.ZeroCurrentNoTemp:
+      case Command.ZeroCurrentBenchOverride:
+        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: null, zeroForced: true });
+        break;
       // ZeroCurrentForce (0x18) falls through to nothing: the forced zero is
       // serial-console only (2026-10-25) and the board drops its handler.
       // ⚠️ THE CALIBRATION OPCODES (0x13-0x17) ARE A STAND-IN, NOT THE BOARD'S

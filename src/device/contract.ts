@@ -968,6 +968,32 @@ export enum Command {
    * a line sent while a reply is in flight can be answered "busy" and not run.
    */
   ConsoleLine = 0x19,
+  /**
+   * No argument. Firmware 0.37.0, both builds (CMD_ZERO_CURRENT_NO_TEMP):
+   * ZeroCurrent (0x10) with ONE refusal waived - the missing board
+   * temperature - for a board whose sensor is absent or not answering. Stored
+   * unstamped with ZERO_FORCED set (zeroTempC null), as `zero force` does for
+   * that case. ⚠️ THE OFFSET BAND IS NOT WAIVED: an offset outside it is
+   * refused exactly as by 0x10 (calpol::ZeroMode::AllowNoTemp).
+   */
+  ZeroCurrentNoTemp = 0x1a,
+  /**
+   * No argument. Firmware 0.38.0, both builds (CMD_ZERO_CURRENT_BENCH_OVERRIDE):
+   * stores whatever the current channel reads as the zero with BOTH the offset
+   * band AND `zero force`'s 2 A / 14000-count ceiling waived - no plausibility
+   * check at all; refused only with the ADC offline. Sets ZERO_FORCED.
+   *
+   * ⚠️ A NEW OPCODE, NOT 0x18 REVIVED. 0x18 stays retired and refused. On
+   * 2026-10-25 Chris kept `zero force` console-only (an operator at a serial
+   * cable can see the bench; a phone cannot, and an app UI gate does not stop
+   * any other central in range). On 2026-10-26 he reversed that, knowingly,
+   * for ONE case: a bench board with no shunt fitted on H1/H2, whose floating
+   * input reads near the rail (-1147 A apparent on 0.37.0) where no check is
+   * meaningful. The zero it stores is bogus once a shunt is fitted. Config
+   * carries zeroCounts as i16 (BleWire.h clamps), so such a zero reads back as
+   * -32768 or 32767. Sent only from the hidden Developer Mode.
+   */
+  ZeroCurrentBenchOverride = 0x1b,
 }
 
 export enum BulkOp {

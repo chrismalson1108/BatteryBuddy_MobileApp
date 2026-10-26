@@ -14,12 +14,28 @@ import { firmwareAtLeast } from './resetReason';
 
 /** The firmware that handles 0x13-0x18 (Opcodes.h). Older boards log them as unhandled. */
 export const CAL_OVER_BLE_FIRMWARE = '0.36.0';
+/** The firmware that handles 0x1a ZeroCurrentNoTemp (Opcodes.h CMD_ZERO_CURRENT_NO_TEMP). */
+export const ZERO_NO_TEMP_FIRMWARE = '0.37.0';
+/** The firmware that handles 0x1b ZeroCurrentBenchOverride (Opcodes.h CMD_ZERO_CURRENT_BENCH_OVERRIDE). */
+export const ZERO_BENCH_OVERRIDE_FIRMWARE = '0.38.0';
+
+/** The firmware floor per command; the plain zero (0x10) predates them all. */
+function floorFor(cmd: DevCommand): string | null {
+  switch (cmd) {
+    case Command.ZeroCurrent: return null;
+    case Command.ZeroCurrentNoTemp: return ZERO_NO_TEMP_FIRMWARE;
+    case Command.ZeroCurrentBenchOverride: return ZERO_BENCH_OVERRIDE_FIRMWARE;
+    default: return CAL_OVER_BLE_FIRMWARE;
+  }
+}
 
 export type DevCommand =
   | Command.CalVolts | Command.CalShunt | Command.CalSelf | Command.CalItc
-  | Command.CalReset | Command.ZeroCurrent;
-// ⚠️ NOT Command.ZeroCurrentForce: the forced zero is serial-console only (Chris, 2026-10-25), so
+  | Command.CalReset | Command.ZeroCurrent | Command.ZeroCurrentNoTemp | Command.ZeroCurrentBenchOverride;
+// ⚠️ NOT Command.ZeroCurrentForce: `zero force` is serial-console only (Chris, 2026-10-25), so
 // the app has no path that can send 0x18 - this type is what every Developer Mode button sends.
+// ZeroCurrentBenchOverride (0x1b) is a different, wider opcode added 2026-10-26 for a board with
+// no shunt (contract.ts), not 0x18 revived.
 
 type Key = keyof DeviceConfig;
 
@@ -38,6 +54,8 @@ export const AFFECTED: Record<DevCommand, Key[]> = {
   [Command.CalReset]: ['shuntMicroOhm', 'shuntVerified', ...VOLTS.slice(0, 3), 'selfCurrentSet', 'itcCountsPerC',
     'zeroed', 'zeroCounts', 'zeroTempC', 'zeroForced', 'calibrationComplete', 'calibratedAt'],
   [Command.ZeroCurrent]: ZERO,
+  [Command.ZeroCurrentNoTemp]: ZERO,
+  [Command.ZeroCurrentBenchOverride]: ZERO,
 };
 
 /** The console line a command stands for, as typed: what the transcript echoes. */
@@ -49,6 +67,8 @@ export function consoleLine(cmd: DevCommand, value?: number, flag?: boolean): st
     case Command.CalItc: return `cal itc ${value}`;
     case Command.CalReset: return 'cal reset';
     case Command.ZeroCurrent: return 'zero';
+    case Command.ZeroCurrentNoTemp: return 'zero (no temperature needed)';
+    case Command.ZeroCurrentBenchOverride: return 'zero (bench override - unverified)';
   }
 }
 
@@ -90,8 +110,9 @@ export function diffConfig(cmd: DevCommand, before: DeviceConfig | null, after: 
  * the console's refusal reasons, which go to the serial log, not to the app.
  */
 export function noChangeHint(cmd: DevCommand, firmware: string | null | undefined): string {
-  if (firmwareAtLeast(firmware, CAL_OVER_BLE_FIRMWARE) === false && cmd !== Command.ZeroCurrent) {
-    return `No change detected - this board runs ${firmware}, which does not handle this command (needs ${CAL_OVER_BLE_FIRMWARE}+).`;
+  const floor = floorFor(cmd);
+  if (floor != null && firmwareAtLeast(firmware, floor) === false) {
+    return `No change detected - this board runs ${firmware}, which does not handle this command (needs ${floor}+).`;
   }
   switch (cmd) {
     case Command.CalVolts: return 'No change detected - check wiring or value: the board refuses a value too far from what it reads, or with the ADC offline.';
@@ -100,6 +121,8 @@ export function noChangeHint(cmd: DevCommand, firmware: string | null | undefine
     case Command.CalItc: return 'No change detected - check the value (the board refuses one outside its range; Config shows 0.1 count/°C steps).';
     case Command.CalReset: return 'No change detected - the board was already at defaults, or the reset was not saved.';
     case Command.ZeroCurrent: return 'No change detected - refused: current is flowing through the shunt, the offset is past the normal band, or the board temperature is unusable.';
+    case Command.ZeroCurrentNoTemp: return 'No change detected - refused: still outside the normal offset band, or the ADC is offline.';
+    case Command.ZeroCurrentBenchOverride: return 'No change detected - refused only if the ADC is completely offline; everything else is accepted. A zero past ±32767 counts reads back clamped, so a second one can look unchanged.';
   }
 }
 

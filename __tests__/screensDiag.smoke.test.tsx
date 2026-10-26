@@ -135,7 +135,7 @@ const frozen = {
   params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
 };
 
-const ROUTES = ['../src/app/diagnostics', '../src/app/commission'];
+const ROUTES = ['../src/app/diagnostics', '../src/app/commission', '../src/app/developer'];
 
 beforeAll(async () => {
   for (const m of ROUTES) require(m);
@@ -752,6 +752,87 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     expect(b?.rated_cca).toBe(640);
     expect(b?.rated_cca_source).toBe('label');
     expect(b?.rating_standard).toBeNull();
+  });
+});
+
+/*
+ * Developer Mode's zero controls (/developer): the plain Zero keeps its
+ * shunt-must-be-idle confirmation; the no-temperature zero (0x1a) and the
+ * bench override (0x1b, Chris 2026-10-26, a board with no shunt) each confirm
+ * first, send their own opcode, and show the poll-and-diff under the button.
+ */
+describe('Developer Mode: the zero controls', () => {
+  const Dev = () => require('../src/app/developer').default;
+
+  /** Confirm the last alert's button `label`, let the screen's settle elapse, and wait for the re-read. */
+  async function confirm(label: string) {
+    const buttons = alertSpy.mock.calls.at(-1)![2] as { text: string; style?: string; onPress?: () => void }[];
+    const go = buttons.find((b) => b.text === label)!;
+    await act(async () => { go.onPress!(); });
+    await settle();
+    await act(async () => { jest.advanceTimersByTime(1600); });
+    await settle();
+    return go;
+  }
+
+  test('the bench override warns with no shunt invariant, sends 0x1b, and shows the zero it stored', async () => {
+    const tr = fixtureTransport({ firmware: '0.38.0' });
+    tr.config = { ...tr.config!, zeroed: false, zeroForced: false, zeroCounts: 0, zeroTempC: null };   // a 0.34+ Config
+    fixtureStore.setState({ transport: tr });
+    (fixtureStore.getState().sendCommand as jest.Mock).mockImplementation(async (cmd: Command) => {
+      if (cmd === Command.ZeroCurrentBenchOverride) tr.config = { ...tr.config!, zeroed: true, zeroForced: true, zeroTempC: null, zeroCounts: -32768 };
+    });
+    const { tree, text } = await render(React.createElement(Dev()));
+    expect(text()).toContain('No shunt fitted only');
+    expect(text()).toContain('`zero force` (the band override up to 2 A) is still serial-console only');
+    expect(control(tree, 'Bench override: zero with no shunt').props.variant).toBe('danger');
+
+    await press(tree, 'Bench override: zero with no shunt');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Store a zero with no check at all?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('no plausibility check at all');
+    expect(alertSpy.mock.calls.at(-1)![1]).not.toContain('Nothing may be flowing through the shunt');
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
+
+    const go = await confirm('Store anyway');
+    expect(go.style).toBe('destructive');
+    expect(fixtureStore.getState().sendCommand).toHaveBeenCalledWith(Command.ZeroCurrentBenchOverride, undefined);
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalledWith(Command.ZeroCurrentForce, expect.anything());
+    const t = text();
+    expect(t).toContain('zeroed: no -> yes');
+    expect(t).toContain('zeroForced: no -> yes');
+    expect(t).toContain('zeroCounts: 0 counts -> -32768 counts');
+    expect(t).toContain('Now: zeroed yes · zeroCounts -32768 counts · zeroTempC not reported · zeroForced yes');
+  });
+
+  test('cancelling the bench override sends nothing', async () => {
+    const { tree } = await render(React.createElement(Dev()));
+    await press(tree, 'Bench override: zero with no shunt');
+    const buttons = alertSpy.mock.calls.at(-1)![2] as { text: string; style?: string; onPress?: () => void }[];
+    expect(buttons.find((b) => b.text === 'Cancel')!.onPress).toBeUndefined();
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
+  });
+
+  test('the bench override on 0.37.0 changes nothing and says the board is too old (0.38.0+)', async () => {
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.37.0' }) });
+    const { tree, text } = await render(React.createElement(Dev()));
+    await press(tree, 'Bench override: zero with no shunt');
+    await confirm('Store anyway');
+    expect(text()).toContain('this board runs 0.37.0, which does not handle this command (needs 0.38.0+)');
+  });
+
+  test('the no-temperature zero keeps the shunt rule and sends 0x1a; the plain Zero is unchanged', async () => {
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.37.0' }) });
+    const { tree, text } = await render(React.createElement(Dev()));
+    await press(tree, 'Zero (no temperature needed)');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Zero without a board temperature?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('Nothing may be flowing through the shunt');
+    await confirm('Zero');
+    expect(fixtureStore.getState().sendCommand).toHaveBeenCalledWith(Command.ZeroCurrentNoTemp, undefined);
+    expect(text()).toContain('refused: still outside the normal offset band');
+
+    await press(tree, 'Zero');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Zero the current channel?');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('Nothing may be flowing through the shunt');
   });
 });
 

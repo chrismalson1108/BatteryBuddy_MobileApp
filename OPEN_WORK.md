@@ -19,6 +19,22 @@ section Z for the current state.
 
 ---
 
+## E7. Asked for by Chris, 2026-10-26
+
+1. **Developer Mode: zero a board with no shunt fitted.** Bench board with
+   H1/H2 unpopulated: the current input floats and reads near the rail
+   (-1146.997 A apparent on 0.37.0), so every zero is refused - even the
+   console's `zero force` (2 A / 14000-count ceiling). Chris, told the
+   2026-10-25 "serial cable vs phone" reasoning (E6.1), knowingly asked for a
+   BLE path anyway, for this one case. App side: new opcode 0x1b
+   ZeroCurrentBenchOverride (no band, no ceiling; firmware 0.38.0, parallel
+   firmware PR adds CMD_ZERO_CURRENT_BENCH_OVERRIDE) plus the existing 0x1a
+   ZeroCurrentNoTemp (0.37.0) as Developer Mode buttons. 0x18 stays retired.
+   Still open: (a) Config carries zeroCounts as i16, so such a zero reads back
+   clamped at -32768/32767 - the stored value is not visible over BLE; (b) the
+   override is reachable by any central in range (CLAUDE.md, unauthenticated
+   GATT) and must be undone with a normal zero once a shunt is fitted.
+
 ## E6. Asked for by Chris, 2026-10-25
 
 1. **Developer Mode: bench calibration over BLE** (no vehicle set up, no
