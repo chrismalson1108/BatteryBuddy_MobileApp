@@ -248,6 +248,11 @@ describe('encoders produce the firmware’s exact bytes', () => {
     ['CalItc(-70)', () => encodeCommand(Command.CalItc, argCalItc(-70)), '160400008cc288b7'],
     ['CalReset', () => encodeCommand(Command.CalReset), '1700eb87'],
     ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
+    // 0x1a: also the frame firmware test/opcodes_vectors.cpp asserts (0.37.0).
+    ['ZeroCurrentNoTemp', () => encodeCommand(Command.ZeroCurrentNoTemp), '1a00b7f1'],
+    // 0x1b (0.38.0): computed by this encoder. The parallel firmware PR pins
+    // the opcode value (opcodes_vectors.cpp) but has no whole-frame vector for it yet.
+    ['ZeroCurrentBenchOverride', () => encodeCommand(Command.ZeroCurrentBenchOverride), '1b0086c2'],
   ])('calibration command frame %s', (_name, build, want) => {
     expect(hex(build())).toBe(want);
   });
@@ -271,6 +276,8 @@ describe('encoders produce the firmware’s exact bytes', () => {
     expect(parseCalArg(Command.CalVolts, unhex('0000c07f'))).toBeNull();
     expect(parseCalArg(Command.ZeroCurrentForce, unhex('00'))).toBeNull();
     expect(parseCalArg(Command.ZeroCurrent, undefined)).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrentNoTemp, undefined)).toBeNull();
+    expect(parseCalArg(Command.ZeroCurrentBenchOverride, undefined)).toBeNull();
   });
 
   it('bulk request', () => {

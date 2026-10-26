@@ -372,9 +372,11 @@ export function calibrationRows(cfg: DeviceConfig, x: ZeroHoldInput): DiagRow[] 
     rows.push({
       k: 'Zero forced',
       // B5.3 (B5.2's second meaning of the bit): forced past the band, or stored with no usable temperature.
-      v: 'yes - the stored zero was forced (`zero force`): either past the amplifier-offset band, so it may hold '
-        + 'real current, or stored with no usable board temperature (unstamped, so its drift cannot be corrected). '
-        + 'Re-zero with the vehicle cable off the busbar while the temperature reads normally.',
+      // 0.38.0: or the Developer Mode bench override (0x1b), which checks nothing at all.
+      v: 'yes - the stored zero was forced (`zero force`, or the Developer Mode bench override): past the '
+        + 'amplifier-offset band, so it may hold real current - with no check at all after a bench override, which '
+        + 'is meaningless once a shunt is fitted - or stored with no usable board temperature (unstamped, so its '
+        + 'drift cannot be corrected). Re-zero with the vehicle cable off the busbar while the temperature reads normally.',
       tone: 'bad',
     });
   }

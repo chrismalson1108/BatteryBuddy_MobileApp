@@ -37,6 +37,8 @@ describe('Command opcodes are unique', () => {
     expect(Command.CalReset).toBe(0x17);
     expect(Command.ZeroCurrentForce).toBe(0x18);
     expect(Command.ConsoleLine).toBe(0x19);
+    expect(Command.ZeroCurrentNoTemp).toBe(0x1a);
+    expect(Command.ZeroCurrentBenchOverride).toBe(0x1b);
   });
 
   it('BulkOp values are unique too', () => {
@@ -73,12 +75,18 @@ describe('Command opcodes are unique', () => {
  * test/opcodes_vectors.cpp pins with the same values AND the same whole frames
  * contractVectors.test.ts asserts here. 0x19 ConsoleLine (the remote console,
  * PR #37 commit 2f713ff) is pinned the same way, with its "help" frame.
+ *
+ * 0x1a ZeroCurrentNoTemp (firmware 0.37.0, CMD_ZERO_CURRENT_NO_TEMP) was
+ * re-checked against the firmware's main on 2026-10-26: Opcodes.h and
+ * test/opcodes_vectors.cpp (frame 1a00b7f1). 0x1b ZeroCurrentBenchOverride
+ * (0.38.0, CMD_ZERO_CURRENT_BENCH_OVERRIDE) is added by a parallel firmware PR
+ * with the same value; it is NOT 0x18, which stays retired.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
 
 describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
-  it('Command: all twenty-five', () => {
+  it('Command: all twenty-seven', () => {
     expect(numeric(Command)).toEqual({
       SetTime: 0x01,
       ZeroCoulomb: 0x02,
@@ -105,6 +113,8 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       CalReset: 0x17,
       ZeroCurrentForce: 0x18,
       ConsoleLine: 0x19,
+      ZeroCurrentNoTemp: 0x1a,
+      ZeroCurrentBenchOverride: 0x1b,
     });
   });
 
@@ -154,6 +164,18 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
     for (const c of [Command.CalVolts, Command.CalShunt, Command.CalSelf, Command.CalItc, Command.CalReset, Command.ZeroCurrentForce]) {
       expect(ota).not.toContain(c);
     }
+  });
+
+  it('the three zeros are distinct, none is the retired 0x18, and none is near an OTA opcode', () => {
+    expect(Command.ZeroCurrent).toBe(0x10);
+    expect(Command.ZeroCurrentNoTemp).toBe(0x1a);
+    expect(Command.ZeroCurrentBenchOverride).toBe(0x1b);
+    const zeros = [Command.ZeroCurrent, Command.ZeroCurrentNoTemp, Command.ZeroCurrentBenchOverride] as number[];
+    expect(new Set(zeros).size).toBe(3);
+    // A swap with 0x10 would turn the ordinary zero into the unchecked one.
+    expect(zeros).not.toContain(Command.ZeroCurrentForce);
+    const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
+    for (const z of zeros) expect(ota).not.toContain(z);
   });
 
   it('ConsoleLine is 0x19, after the calibration block and on no OTA opcode', () => {
