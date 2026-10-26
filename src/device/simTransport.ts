@@ -429,7 +429,7 @@ export class SimTransport implements Transport {
         break;
       // ZeroCurrentForce (0x18) falls through to nothing: the forced zero is
       // serial-console only (2026-10-25) and the board drops its handler.
-      // ⚠️ THE CALIBRATION OPCODES (0x13-0x17) ARE A STAND-IN, NOT THE BOARD'S
+      // ⚠️ THE CALIBRATION OPCODES (0x13-0x17, 0x1c) ARE A STAND-IN, NOT THE BOARD'S
       // LOGIC. They refuse what calcmd::parse refuses and move the Config
       // fields the real ones move, so the Developer Mode screen's
       // poll-and-diff can be walked; the values are not AdcSense/Calib's
@@ -439,6 +439,7 @@ export class SimTransport implements Transport {
       case Command.CalShunt:
       case Command.CalSelf:
       case Command.CalItc:
+      case Command.CalTemp:
       case Command.CalReset: {
         const req = parseCalArg(cmd, arg);
         if (!req) break;
@@ -456,7 +457,15 @@ export class SimTransport implements Transport {
           next = { ...next, selfCurrentSet: req.value !== 0 && req.flag };
         } else if (cmd === Command.CalItc) {
           next = { ...next, itcCountsPerC: Math.round(req.value * 10) / 10 };
+        } else if (cmd === Command.CalTemp) {
+          // offset = applied - raw, as the board computes it; only the date is on the wire.
+          // Refused as TempSense::calibrateTemp / Calib::setTempOffsetC refuse: -45..85, |offset| <= 10.
+          const offset = req.value - this.engine.rawTempC();
+          if (req.value < -45 || req.value > 85 || Math.abs(offset) > 10) break;
+          this.engine.tempOffsetC = offset;
+          next = { ...next, calibratedAt: now };
         } else {
+          this.engine.tempOffsetC = 0;   // `cal reset` clears it too (Calib::reset)
           next = { ...next, shuntMicroOhm: 100, vGainPpm: 0, vOffsetUv: 0, voltsCalibrated: false, zeroed: false,
             calibrationComplete: false, zeroCounts: 0, zeroTempC: null, calibratedAt: 0,
             itcCountsPerC: 0, shuntVerified: false, zeroForced: false, selfCurrentSet: false };

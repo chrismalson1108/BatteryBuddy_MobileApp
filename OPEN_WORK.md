@@ -34,6 +34,16 @@ section Z for the current state.
    clamped at -32768/32767 - the stored value is not visible over BLE; (b) the
    override is reachable by any central in range (CLAUDE.md, unauthenticated
    GATT) and must be undone with a normal zero once a shunt is fitted.
+2. **Developer Mode: calibrate the board temperature sensor (`cal temp`).**
+   The board reads ~2 °C high (29.19 / 28.6 °C shown vs ~27.2 °C ambient).
+   A parallel firmware PR adds CMD_CAL_TEMP (offset = applied - raw, added
+   to every later reading); the app sends it as opcode 0x1c with an f32 degC,
+   from a card like Voltage calibration. NO Config field carries the offset
+   (firmware scope decision, no wire change): only calibratedAt moves, and the
+   Live card's °C is the confirmation. Checked against firmware branch
+   cc/20261026-104810-58a9-cal-temp (0.39.0): CMD_CAL_TEMP = 0x1C, frame
+   1c049a99d941b729, -45..85 degC, |offset| <= 10, T0 rebased, cleared by
+   `cal reset`. Still open: the value takes effect only on a 0.39.0 board.
 
 ## E6. Asked for by Chris, 2026-10-25
 

@@ -39,6 +39,7 @@ describe('Command opcodes are unique', () => {
     expect(Command.ConsoleLine).toBe(0x19);
     expect(Command.ZeroCurrentNoTemp).toBe(0x1a);
     expect(Command.ZeroCurrentBenchOverride).toBe(0x1b);
+    expect(Command.CalTemp).toBe(0x1c);
   });
 
   it('BulkOp values are unique too', () => {
@@ -81,12 +82,18 @@ describe('Command opcodes are unique', () => {
  * test/opcodes_vectors.cpp (frame 1a00b7f1). 0x1b ZeroCurrentBenchOverride
  * (0.38.0, CMD_ZERO_CURRENT_BENCH_OVERRIDE) is added by a parallel firmware PR
  * with the same value; it is NOT 0x18, which stays retired.
+ *
+ * 0x1c CalTemp (`cal temp <degC>`, the board temperature sensor's offset,
+ * firmware 0.39.0) was checked on 2026-10-26 against CMD_CAL_TEMP = 0x1C in
+ * Opcodes.h on firmware branch cc/20261026-104810-58a9-cal-temp, whose
+ * opcodes_vectors.cpp pins it. 0x1a/0x1b are the zero opcodes of app PR #74 /
+ * firmware 0.37-0.38, which this value must not reuse.
  */
 const numeric = (e: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(e).filter(([, v]) => typeof v === 'number'));
 
 describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
-  it('Command: all twenty-seven', () => {
+  it('Command: all twenty-eight', () => {
     expect(numeric(Command)).toEqual({
       SetTime: 0x01,
       ZeroCoulomb: 0x02,
@@ -115,6 +122,7 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
       ConsoleLine: 0x19,
       ZeroCurrentNoTemp: 0x1a,
       ZeroCurrentBenchOverride: 0x1b,
+      CalTemp: 0x1c,
     });
   });
 
@@ -176,6 +184,13 @@ describe('every wire enum is pinned exhaustively against Ble.cpp', () => {
     expect(zeros).not.toContain(Command.ZeroCurrentForce);
     const ota = [Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[];
     for (const z of zeros) expect(ota).not.toContain(z);
+  });
+
+  it('CalTemp is 0x1c: not CalItc (the current drift slope), not a zero opcode, and on no OTA opcode', () => {
+    expect(Command.CalTemp).toBe(0x1c);
+    expect(Command.CalTemp).not.toBe(Command.CalItc);
+    expect([0x10, 0x18, 0x1a, 0x1b]).not.toContain(Command.CalTemp);
+    expect([Command.OtaBegin, Command.OtaFinish, Command.OtaAbort] as number[]).not.toContain(Command.CalTemp);
   });
 
   it('ConsoleLine is 0x19, after the calibration block and on no OTA opcode', () => {

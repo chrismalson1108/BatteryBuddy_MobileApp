@@ -75,6 +75,7 @@ import {
   encodeBulkRequest,
   encodeCommand,
   argCalVolts,
+  argCalTemp,
   argCalShunt,
   argCalSelf,
   argCalItc,
@@ -250,9 +251,12 @@ describe('encoders produce the firmware’s exact bytes', () => {
     ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
     // 0x1a: also the frame firmware test/opcodes_vectors.cpp asserts (0.37.0).
     ['ZeroCurrentNoTemp', () => encodeCommand(Command.ZeroCurrentNoTemp), '1a00b7f1'],
-    // 0x1b (0.38.0): computed by this encoder. The parallel firmware PR pins
-    // the opcode value (opcodes_vectors.cpp) but has no whole-frame vector for it yet.
+    // 0x1b (0.38.0): the same frame firmware test/opcodes_vectors.cpp asserts on
+    // branch cc/20261026-104810-58a9 ("1b00 86c2", f09b07d).
     ['ZeroCurrentBenchOverride', () => encodeCommand(Command.ZeroCurrentBenchOverride), '1b0086c2'],
+    // 0x1c CalTemp (0.39.0): the same frame firmware test/opcodes_vectors.cpp asserts on
+    // branch cc/20261026-104810-58a9-cal-temp ("1c049a99d941 b729").
+    ['CalTemp(27.2)', () => encodeCommand(Command.CalTemp, argCalTemp(27.2)), '1c049a99d941b729'],
   ])('calibration command frame %s', (_name, build, want) => {
     expect(hex(build())).toBe(want);
   });
@@ -267,6 +271,10 @@ describe('encoders produce the firmware’s exact bytes', () => {
     expect(() => argCalVolts(NaN)).toThrow(RangeError);
     expect(() => argCalItc(Infinity)).toThrow(RangeError);
     expect(hex(argCalShunt(0.0001, false))).toBe('17b7d13800');
+    expect(hex(argCalTemp(27.2))).toBe('9a99d941');
+    expect(() => argCalTemp(NaN)).toThrow(RangeError);
+    expect(parseCalArg(Command.CalTemp, argCalTemp(27.2))).toEqual({ value: Math.fround(27.2), flag: false });
+    expect(parseCalArg(Command.CalTemp, argCalShunt(27.2, true))).toBeNull();
     expect(parseCalArg(Command.CalShunt, argCalShunt(0.0001, true))).toEqual({ value: Math.fround(0.0001), flag: true });
     expect(parseCalArg(Command.CalItc, argCalItc(-70))).toEqual({ value: -70, flag: false });
     expect(parseCalArg(Command.CalReset, undefined)).toEqual({ value: 0, flag: false });

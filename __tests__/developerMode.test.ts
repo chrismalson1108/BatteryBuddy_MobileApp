@@ -1,5 +1,5 @@
 import { Command, type DeviceConfig } from '../src/device/contract';
-import { argCalItc, argCalSelf, argCalShunt, argCalVolts, encodeCommand } from '../src/device/codec';
+import { argCalItc, argCalSelf, argCalShunt, argCalTemp, argCalVolts, encodeCommand } from '../src/device/codec';
 import { SimTransport } from '../src/device/simTransport';
 import {
   AFFECTED, ZERO_BENCH_OVERRIDE_FIRMWARE, ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, fmtField, noChangeHint, parseInput,
@@ -57,6 +57,16 @@ describe('Developer Mode: poll-and-diff wording', () => {
     expect(fmtField('zeroCounts', 32766)).toBe('32766 counts');
   });
 
+  it('cal temp diffs only calibratedAt: the offset is not on the wire', () => {
+    expect(AFFECTED[Command.CalTemp]).toEqual(['calibratedAt']);
+    const d = diffConfig(Command.CalTemp, base(), { ...base(), calibratedAt: 1_792_000_000, vGainPpm: 9 });
+    expect(d.changed).toEqual(['calibratedAt: never -> 2026-10-14T17:46:40Z']);
+    expect(noChangeHint(Command.CalTemp, '0.39.0')).toMatch(/offset over 10 °C.*same second.*The Live °C is the real check/);
+    // Its own floor, not the 0.36.0 calibration one.
+    expect(noChangeHint(Command.CalTemp, '0.38.0')).toMatch(/runs 0\.38\.0.*needs 0\.39\.0\+/);
+    expect(noChangeHint(Command.CalVolts, '0.38.0')).not.toMatch(/does not handle/);
+  });
+
   it('a pre-0.34 board says "not reported" rather than a confident no', () => {
     const d = diffConfig(Command.CalItc, null, { ...base(), itcCountsPerC: null });
     expect(d.changed).toEqual(['itcCountsPerC: not reported']);
@@ -66,6 +76,7 @@ describe('Developer Mode: poll-and-diff wording', () => {
     expect(consoleLine(Command.CalShunt, 0.0001, true)).toBe('cal shunt 0.0001 --ref');
     expect(consoleLine(Command.CalSelf, 45.5, false)).toBe('cal self 45.5');
     expect(consoleLine(Command.ZeroCurrent)).toBe('zero');
+    expect(consoleLine(Command.CalTemp, 27.2)).toBe('cal temp 27.2');
     expect(consoleLine(Command.ZeroCurrentNoTemp)).toBe('zero (no temperature needed)');
     expect(consoleLine(Command.ZeroCurrentBenchOverride)).toBe('zero (bench override - unverified)');
   });
@@ -135,6 +146,28 @@ describe('Developer Mode: the simulator echoes the calibration opcodes', () => {
     expect(after.shuntVerified).toBe(true);
     expect(after.selfCurrentSet).toBe(true);
     expect(after.itcCountsPerC).toBe(-70);
+
+    // cal temp: offset = applied - raw, on every REPORTED temperature; only calibratedAt on the wire.
+    const preTemp = await s.readConfig();
+    s.engine.tick(0.001);   // a settled reading, as on a running board
+    await s.sendCommand(Command.CalTemp, argCalTemp(27.2));
+    const postTemp = await s.readConfig();
+    expect(postTemp.calibratedAt).toBeGreaterThan(0);
+    expect({ ...postTemp, calibratedAt: preTemp.calibratedAt }).toEqual(preTemp);
+    const eng = s.engine;
+    expect(eng.tempOffsetC).toBeCloseTo(Math.fround(27.2) - eng.rawTempC(), 5);
+    // The next telemetry reads the applied value (within one tick's drift and noise); the physics does not move.
+    const tel = eng.tick(0.001);
+    expect(tel.tempC).toBeCloseTo(27.2, 0);
+    expect(eng.rawTempC()).not.toBeCloseTo(tel.tempC!, 3);
+    // Refused as the board refuses: an offset over 10 °C from its own reading moves nothing.
+    const offBefore = eng.tempOffsetC;
+    const cfgBefore = await s.readConfig();
+    await s.sendCommand(Command.CalTemp, argCalTemp(eng.rawTempC() + 10.5));
+    expect(eng.tempOffsetC).toBe(offBefore);
+    expect(await s.readConfig()).toEqual(cfgBefore);
+    await s.sendCommand(Command.CalReset);
+    expect(eng.tempOffsetC).toBe(0);
 
     // As calpol::decideZero with a usable temperature (the simulator always has one): the
     // no-temperature zero stamps and is unforced like 0x10; the bench override stamps and is

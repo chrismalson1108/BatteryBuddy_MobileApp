@@ -18,6 +18,8 @@ export const CAL_OVER_BLE_FIRMWARE = '0.36.0';
 export const ZERO_NO_TEMP_FIRMWARE = '0.37.0';
 /** The firmware that handles 0x1b ZeroCurrentBenchOverride (Opcodes.h CMD_ZERO_CURRENT_BENCH_OVERRIDE). */
 export const ZERO_BENCH_OVERRIDE_FIRMWARE = '0.38.0';
+/** The firmware that handles 0x1c CalTemp (Opcodes.h CMD_CAL_TEMP). */
+export const CAL_TEMP_FIRMWARE = '0.39.0';
 
 /** The firmware floor per command; null for the plain zero (0x10), which predates them all. */
 export function floorFor(cmd: DevCommand): string | null {
@@ -25,13 +27,24 @@ export function floorFor(cmd: DevCommand): string | null {
     case Command.ZeroCurrent: return null;
     case Command.ZeroCurrentNoTemp: return ZERO_NO_TEMP_FIRMWARE;
     case Command.ZeroCurrentBenchOverride: return ZERO_BENCH_OVERRIDE_FIRMWARE;
+    case Command.CalTemp: return CAL_TEMP_FIRMWARE;
     default: return CAL_OVER_BLE_FIRMWARE;
   }
 }
 
+/**
+ * The applied temperatures `cal temp` accepts - the board's own refusal
+ * bounds (TempSense::calibrateTemp), checked here too so a typo (272 for 27.2)
+ * is caught before it is sent; the offset itself is never on the wire.
+ */
+export const CAL_TEMP_RANGE_C = { min: -45, max: 85 } as const;
+/** The largest offset the board stores (Calib kMaxTempOffsetC): more means the sensor is wrong. */
+export const CAL_TEMP_MAX_OFFSET_C = 10;
+
 export type DevCommand =
   | Command.CalVolts | Command.CalShunt | Command.CalSelf | Command.CalItc
-  | Command.CalReset | Command.ZeroCurrent | Command.ZeroCurrentNoTemp | Command.ZeroCurrentBenchOverride;
+  | Command.CalReset | Command.ZeroCurrent | Command.ZeroCurrentNoTemp | Command.ZeroCurrentBenchOverride
+  | Command.CalTemp;
 // ⚠️ NOT Command.ZeroCurrentForce: `zero force` is serial-console only (Chris, 2026-10-25), so
 // the app has no path that can send 0x18 - this type is what every Developer Mode button sends.
 // ZeroCurrentBenchOverride (0x1b) is a different, wider opcode added 2026-10-26 for a board with
@@ -56,6 +69,9 @@ export const AFFECTED: Record<DevCommand, Key[]> = {
   [Command.ZeroCurrent]: ZERO,
   [Command.ZeroCurrentNoTemp]: ZERO,
   [Command.ZeroCurrentBenchOverride]: ZERO,
+  // ⚠️ THE TEMPERATURE OFFSET IS NOT ON THE WIRE (contract.ts CalTemp): only the
+  // date moves. The value shows in the live telemetry °C, not in this diff.
+  [Command.CalTemp]: ['calibratedAt'],
 };
 
 /** The console line a command stands for, as typed: what the transcript echoes. */
@@ -69,6 +85,7 @@ export function consoleLine(cmd: DevCommand, value?: number, flag?: boolean): st
     case Command.ZeroCurrent: return 'zero';
     case Command.ZeroCurrentNoTemp: return 'zero (no temperature needed)';
     case Command.ZeroCurrentBenchOverride: return 'zero (bench override - unverified)';
+    case Command.CalTemp: return `cal temp ${value}`;
   }
 }
 
@@ -124,6 +141,7 @@ export function noChangeHint(cmd: DevCommand, firmware: string | null | undefine
     case Command.ZeroCurrent: return 'No change detected - refused: current is flowing through the shunt, the offset is past the normal band, or the board temperature is unusable.';
     case Command.ZeroCurrentNoTemp: return 'No change detected - refused: still outside the normal offset band, or the ADC is offline.';
     case Command.ZeroCurrentBenchOverride: return 'No change detected - refused only if the ADC is completely offline; everything else is accepted. A zero past ±32767 counts reads back clamped, so a second one can look unchanged.';
+    case Command.CalTemp: return `No change detected in calibratedAt - the board refused it (an offset over ${CAL_TEMP_MAX_OFFSET_C} °C from its own reading, or the sensor stuck, offline or mid-spike), or it took within the same second as the last calibration. The Live °C is the real check.`;
   }
 }
 
