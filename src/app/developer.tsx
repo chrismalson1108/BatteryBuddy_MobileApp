@@ -5,7 +5,7 @@ import { useRouter } from '../ui/nav';
 
 import { useApp } from '../state/store';
 import { Command, type DeviceConfig } from '../device/contract';
-import { argCalItc, argCalSelf, argCalShunt, argCalVolts } from '../device/codec';
+import { argCalItc, argCalSelf, argCalShunt, argCalTemp, argCalVolts } from '../device/codec';
 import { appendLog, useDevConsole, type LogEntry } from '../state/devConsole';
 import { firmwareAtLeast } from '../domain/resetReason';
 import {
@@ -16,7 +16,7 @@ import { radius, space, type as T, useTheme } from '../ui/theme';
 
 /**
  * ⚠️ DEVELOPER MODE - BENCH ONLY. The serial console's calibration commands
- * (`cal volts / shunt / self / itc / reset`, `zero`) over BLE,
+ * (`cal volts / shunt / self / itc / temp / reset`, `zero`) over BLE,
  * firmware 0.36.0+, for bringing a board up on the bench with no vehicle set
  * up and no USB cable open. Reached only through the hidden unlock in
  * Settings > About (seven taps on the version).
@@ -59,6 +59,7 @@ export default function DeveloperScreen() {
   const [self, setSelf] = useState('');
   const [selfBypass, setSelfBypass] = useState(false);
   const [itc, setItc] = useState('');
+  const [temp, setTemp] = useState('');
 
   const append = useCallback((e: Omit<LogEntry, 'id' | 'at'>, cmd?: DevCommand) => {
     appendLog(e);
@@ -118,6 +119,10 @@ export default function DeveloperScreen() {
   const applyItc = () => {
     const v = num(itc, 'the coefficient in counts per °C'); if (v == null) return;
     void run(Command.CalItc, argCalItc(v), consoleLine(Command.CalItc, v));
+  };
+  const applyTemp = () => {
+    const v = num(temp, 'the applied temperature in °C'); if (v == null) return;
+    void run(Command.CalTemp, argCalTemp(v), consoleLine(Command.CalTemp, v));
   };
   const applyReset = () => Alert.alert(
     'Reset all calibration?',
@@ -268,6 +273,25 @@ export default function DeveloperScreen() {
           </Row>
           <Caption style={{ marginTop: space.sm }}>Now: {current(Command.CalItc)}</Caption>
           {lastLine(Command.CalItc)}
+        </Card>
+
+        <SectionHeader title="Board temperature calibration" />
+        <Card>
+          <Caption>
+            Put a KNOWN temperature at the board itself - a reference thermometer against it, not the dashboard or cabin
+            ambient - then enter it. Corrects the board's temperature sensor by a fixed offset. `cal temp &lt;°C&gt;`
+          </Caption>
+          <Row style={{ marginTop: space.sm }}>
+            {input('dev-temp', temp, setTemp, 'Applied temp, e.g. 27.2')}
+            <Button label="Apply" disabled={disabled} loading={busy === Command.CalTemp} onPress={applyTemp} />
+          </Row>
+          <Caption style={{ marginTop: space.sm }}>Now: {current(Command.CalTemp) || 'only the calibration date is reported'}</Caption>
+          {lastLine(Command.CalTemp)}
+          {/* ⚠️ NO CONFIG FIELD CARRIES THE OFFSET (contract.ts CalTemp): the Live card IS the confirmation. */}
+          <Caption style={{ marginTop: space.sm }}>
+            The board does not report the offset back - only that something was stored. Watch the Live card's °C above:
+            once this takes, it reads the temperature you applied.
+          </Caption>
         </Card>
 
         <SectionHeader title="Zero the current channel" />

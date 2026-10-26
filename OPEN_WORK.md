@@ -19,6 +19,19 @@ section Z for the current state.
 
 ---
 
+## E7. Asked for by Chris, 2026-10-26
+
+2. **Developer Mode: calibrate the board temperature sensor (`cal temp`).**
+   The board reads ~2 °C high (29.19 / 28.6 °C shown vs ~27.2 °C ambient).
+   A parallel firmware PR adds CMD_CAL_TEMP (offset = applied - raw, added
+   to every later reading); the app sends it as opcode 0x1c with an f32 degC,
+   from a card like Voltage calibration. NO Config field carries the offset
+   (firmware scope decision, no wire change): only calibratedAt moves, and the
+   Live card's °C is the confirmation. Still open: (a) the firmware opcode was
+   not yet written when the app PR was opened - 0x1c is the expected value,
+   re-check Opcodes.h before merging either side; (b) whether `cal reset`
+   clears the offset is assumed (the simulator clears it).
+
 ## E6. Asked for by Chris, 2026-10-25
 
 1. **Developer Mode: bench calibration over BLE** (no vehicle set up, no

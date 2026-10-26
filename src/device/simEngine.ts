@@ -145,6 +145,14 @@ export class SimEngine {
   private mode: Mode = 'parked';
   private soc: number;
   private tempC: number;
+  /**
+   * The CalTemp sensor offset: added to every temperature the board REPORTS
+   * (telemetry, the slow log, cranks), never to the physics, which runs on the
+   * true temperature. Not on the wire, as on the board.
+   */
+  tempOffsetC = 0;
+  /** The sensor's own reading before the offset - what `cal temp` subtracts from. */
+  rawTempC(): number { return this.tempC; }
   private simClock: number;          // epoch seconds, simulated
   private bootAt: number;
   private netAh = 0;
@@ -288,7 +296,7 @@ export class SimEngine {
     // Slow log, once a simulated minute.
     if (this.simClock - this.lastLogAt >= 60) {
       this.lastLogAt = this.simClock;
-      this.log.push({ epochS: Math.floor(this.simClock), volts, amps, tempC: this.tempC, soc: this.soc });
+      this.log.push({ epochS: Math.floor(this.simClock), volts, amps, tempC: this.tempC + this.tempOffsetC, soc: this.soc });
       if (this.log.length > 20_000) this.log.splice(0, 5000);
     }
 
@@ -300,7 +308,7 @@ export class SimEngine {
 
     return {
       uptimeMs: this.status.uptimeMs,
-      volts, amps, tempC: this.tempC,
+      volts, amps, tempC: this.tempC + this.tempOffsetC,
       soc: this.soc,
       soh: null, // the app computes SoH from crank history; device leaves it null
       netAh: this.netAh,
@@ -389,7 +397,7 @@ export class SimEngine {
       durationMs: Math.round(this.crankDuration * 1000),
       rInt: rMeasured,
       ccaEst: 0,
-      tempC: this.tempC,
+      tempC: this.tempC + this.tempOffsetC,
       sampleCount: decimated.length,
       // The simulator reports the same fixed axis the old firmware did, so the
       // fallback path in decodeWaveform stays exercised by the demo fleet.

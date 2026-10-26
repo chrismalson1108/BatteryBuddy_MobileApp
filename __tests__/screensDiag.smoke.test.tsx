@@ -135,7 +135,7 @@ const frozen = {
   params: null, note: null, retracted_at: null, created_at: 0, updated_at: 0,
 };
 
-const ROUTES = ['../src/app/diagnostics', '../src/app/commission'];
+const ROUTES = ['../src/app/diagnostics', '../src/app/commission', '../src/app/developer'];
 
 beforeAll(async () => {
   for (const m of ROUTES) require(m);
@@ -752,6 +752,61 @@ describe('Commissioning (B4.3, SOH-9)', () => {
     expect(b?.rated_cca).toBe(640);
     expect(b?.rated_cca_source).toBe('label');
     expect(b?.rating_standard).toBeNull();
+  });
+});
+
+/*
+ * Developer Mode's board-temperature calibration (/developer, `cal temp`,
+ * opcode 0x1c). No Config field carries the offset, so the diff can show only
+ * calibratedAt; the card says to watch the Live °C instead, and that is where
+ * the applied value appears.
+ */
+describe('Developer Mode: board temperature calibration', () => {
+  const Dev = () => require('../src/app/developer').default;
+  /** The temperature card's Apply: the fifth on the screen, after volts, shunt, self and itc. */
+  const applyTemp = (tree: ReactTestRenderer) => tree.root.findAll((n) => n.props?.label === 'Apply'
+    && typeof n.props?.onPress === 'function')[4];
+
+  test('sends cal temp with the typed value, diffs only calibratedAt, and the Live card reads the applied value', async () => {
+    const tr = fixtureTransport({ firmware: '0.38.0' });
+    fixtureStore.setState({ transport: tr });
+    (fixtureStore.getState().sendCommand as jest.Mock).mockImplementation(async (cmd: Command) => {
+      if (cmd !== Command.CalTemp) return;
+      tr.config = { ...tr.config!, calibratedAt: 1_792_000_000 };
+      fixtureStore.setState({ telemetry: { ...fixtureStore.getState().telemetry, tempC: 27.2 } });
+    });
+    const { tree, text } = await render(React.createElement(Dev()));
+    expect(text()).toContain('Board temperature calibration');
+    expect(text()).toContain('not the dashboard or cabin ambient');
+    expect(text()).toContain("Watch the Live card's °C above");
+    expect(text()).toContain('Now: only the calibration date is reported');
+    expect(text()).toContain('19.5');
+
+    await type(tree, 'dev-temp', '27,2');
+    let done: Promise<void> = Promise.resolve();
+    await act(async () => { done = applyTemp(tree).props.onPress(); });
+    await settle();
+    await act(async () => { jest.advanceTimersByTime(1600); });
+    await act(async () => { await done; });
+    await settle();
+
+    expect(fixtureStore.getState().sendCommand).toHaveBeenCalledTimes(1);
+    const [cmd, arg] = (fixtureStore.getState().sendCommand as jest.Mock).mock.calls[0];
+    expect(cmd).toBe(Command.CalTemp);
+    expect(Array.from(arg as Uint8Array, (x: number) => x.toString(16).padStart(2, '0')).join('')).toBe('9a99d941');
+    const t = text();
+    expect(t).toContain('calibratedAt: never -> 2026-10-14T17:46:40Z');
+    expect(t).toContain('27.2 °C');
+    expect(t).not.toContain('19.5');
+  });
+
+  test('a value that is not a number is refused before anything is sent', async () => {
+    const { tree } = await render(React.createElement(Dev()));
+    await type(tree, 'dev-temp', '27.2C');
+    await act(async () => { applyTemp(tree).props.onPress(); });
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Not a number');
+    expect(alertSpy.mock.calls.at(-1)![1]).toBe('Enter the applied temperature in °C as a number.');
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
   });
 });
 

@@ -964,11 +964,12 @@ export const argCalVolts = (appliedVolts: number) => argF32('CalVolts', appliedV
 export const argCalShunt = (ohms: number, ref: boolean) => argF32('CalShunt', ohms, ref);
 export const argCalSelf = (milliamps: number, bypass: boolean) => argF32('CalSelf', milliamps, bypass);
 export const argCalItc = (countsPerC: number) => argF32('CalItc', countsPerC);
+export const argCalTemp = (appliedC: number) => argF32('CalTemp', appliedC);
 
 /** The exact argLen of each calibration opcode (calcmd::argLenFor); undefined for any other. */
 export const CAL_ARG_LEN: Partial<Record<Command, number>> = {
   [Command.CalVolts]: 4, [Command.CalShunt]: 5, [Command.CalSelf]: 5,
-  [Command.CalItc]: 4, [Command.CalReset]: 0, [Command.ZeroCurrentForce]: 0,
+  [Command.CalItc]: 4, [Command.CalReset]: 0, [Command.ZeroCurrentForce]: 0, [Command.CalTemp]: 4,
 };
 
 /**

@@ -968,6 +968,21 @@ export enum Command {
    * a line sent while a reply is in flight can be answered "busy" and not run.
    */
   ConsoleLine = 0x19,
+  /**
+   * f32 applied degC (`cal temp <degC>`): CMD_CAL_TEMP in the firmware's
+   * Opcodes.h, added by a parallel firmware PR (not released as of 2026-10-26;
+   * an older board logs it as unhandled). Corrects the BOARD TEMPERATURE SENSOR's own reading -
+   * not the current channel's drift slope, which is CalItc (`cal itc`). A
+   * plain additive offset, no gain: the board stores offset = applied - raw
+   * (its own un-offset reading) and adds it to every later reading, live
+   * telemetry included.
+   *
+   * ⚠️ NO CONFIG FIELD CARRIES THE OFFSET (a firmware scope decision, to keep
+   * the wire format unchanged). Only calibratedAt moves, which says something
+   * was stored and nothing about the value; the correction itself shows in
+   * Telemetry.tempC. Fire-and-forget like every calibration opcode.
+   */
+  CalTemp = 0x1c,
 }
 
 export enum BulkOp {

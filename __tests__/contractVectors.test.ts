@@ -75,6 +75,7 @@ import {
   encodeBulkRequest,
   encodeCommand,
   argCalVolts,
+  argCalTemp,
   argCalShunt,
   argCalSelf,
   argCalItc,
@@ -248,6 +249,8 @@ describe('encoders produce the firmware’s exact bytes', () => {
     ['CalItc(-70)', () => encodeCommand(Command.CalItc, argCalItc(-70)), '160400008cc288b7'],
     ['CalReset', () => encodeCommand(Command.CalReset), '1700eb87'],
     ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
+    // 0x1c CalTemp: computed by this encoder; the parallel firmware PR must assert the same frame.
+    ['CalTemp(27.2)', () => encodeCommand(Command.CalTemp, argCalTemp(27.2)), '1c049a99d941b729'],
   ])('calibration command frame %s', (_name, build, want) => {
     expect(hex(build())).toBe(want);
   });
@@ -262,6 +265,10 @@ describe('encoders produce the firmware’s exact bytes', () => {
     expect(() => argCalVolts(NaN)).toThrow(RangeError);
     expect(() => argCalItc(Infinity)).toThrow(RangeError);
     expect(hex(argCalShunt(0.0001, false))).toBe('17b7d13800');
+    expect(hex(argCalTemp(27.2))).toBe('9a99d941');
+    expect(() => argCalTemp(NaN)).toThrow(RangeError);
+    expect(parseCalArg(Command.CalTemp, argCalTemp(27.2))).toEqual({ value: Math.fround(27.2), flag: false });
+    expect(parseCalArg(Command.CalTemp, argCalShunt(27.2, true))).toBeNull();
     expect(parseCalArg(Command.CalShunt, argCalShunt(0.0001, true))).toEqual({ value: Math.fround(0.0001), flag: true });
     expect(parseCalArg(Command.CalItc, argCalItc(-70))).toEqual({ value: -70, flag: false });
     expect(parseCalArg(Command.CalReset, undefined)).toEqual({ value: 0, flag: false });
