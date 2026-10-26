@@ -1,7 +1,9 @@
 import { Command, type DeviceConfig } from '../src/device/contract';
 import { argCalItc, argCalSelf, argCalShunt, argCalTemp, argCalVolts, encodeCommand } from '../src/device/codec';
 import { SimTransport } from '../src/device/simTransport';
-import { AFFECTED, consoleLine, diffConfig, noChangeHint, parseInput } from '../src/domain/devCalibration';
+import {
+  AFFECTED, ZERO_BENCH_OVERRIDE_FIRMWARE, ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, fmtField, noChangeHint, parseInput,
+} from '../src/domain/devCalibration';
 import { DEV_TAP_WINDOW_MS, DEV_UNLOCK_TAPS, devModeUnlocked, resetDevMode, tapForDevMode } from '../src/state/devMode';
 
 const base = (): DeviceConfig => ({
@@ -33,6 +35,28 @@ describe('Developer Mode: poll-and-diff wording', () => {
     expect(noChangeHint(Command.ZeroCurrent, '0.35.0')).not.toMatch(/does not handle/);
   });
 
+  it('the two newer zeros name their own firmware floor, not the 0.36.0 calibration one', () => {
+    expect(ZERO_NO_TEMP_FIRMWARE).toBe('0.37.0');
+    expect(ZERO_BENCH_OVERRIDE_FIRMWARE).toBe('0.38.0');
+    expect(noChangeHint(Command.ZeroCurrentNoTemp, '0.36.0')).toMatch(/runs 0\.36\.0.*needs 0\.37\.0\+/);
+    expect(noChangeHint(Command.ZeroCurrentNoTemp, '0.37.0')).toMatch(/offset band/);
+    expect(noChangeHint(Command.ZeroCurrentBenchOverride, '0.37.0')).toMatch(/runs 0\.37\.0.*needs 0\.38\.0\+/);
+    expect(noChangeHint(Command.ZeroCurrentBenchOverride, '0.38.0')).toMatch(/ADC is completely offline/);
+    // The simulator passes null: no version, so no "too old".
+    expect(noChangeHint(Command.ZeroCurrentBenchOverride, null)).not.toMatch(/does not handle/);
+  });
+
+  it('every zero diffs the same Config fields', () => {
+    expect(AFFECTED[Command.ZeroCurrentNoTemp]).toEqual(AFFECTED[Command.ZeroCurrent]);
+    expect(AFFECTED[Command.ZeroCurrentBenchOverride]).toEqual(AFFECTED[Command.ZeroCurrent]);
+    const after = { ...base(), zeroed: true, zeroForced: true, zeroCounts: -32768 };
+    expect(diffConfig(Command.ZeroCurrentBenchOverride, base(), after).changed).toEqual([
+      'zeroed: no -> yes', 'zeroCounts: 0 counts -> -32768 counts (wire limit - the stored zero may be larger)', 'zeroForced: no -> yes',
+    ]);
+    expect(fmtField('zeroCounts', 32767)).toMatch(/wire limit/);
+    expect(fmtField('zeroCounts', 32766)).toBe('32766 counts');
+  });
+
   it('cal temp diffs only calibratedAt: the offset is not on the wire', () => {
     expect(AFFECTED[Command.CalTemp]).toEqual(['calibratedAt']);
     const d = diffConfig(Command.CalTemp, base(), { ...base(), calibratedAt: 1_792_000_000, vGainPpm: 9 });
@@ -53,6 +77,8 @@ describe('Developer Mode: poll-and-diff wording', () => {
     expect(consoleLine(Command.CalSelf, 45.5, false)).toBe('cal self 45.5');
     expect(consoleLine(Command.ZeroCurrent)).toBe('zero');
     expect(consoleLine(Command.CalTemp, 27.2)).toBe('cal temp 27.2');
+    expect(consoleLine(Command.ZeroCurrentNoTemp)).toBe('zero (no temperature needed)');
+    expect(consoleLine(Command.ZeroCurrentBenchOverride)).toBe('zero (bench override - unverified)');
   });
 
   it('parses typed numbers, negative and comma decimals included, and refuses junk', () => {
@@ -72,6 +98,15 @@ describe('Developer Mode: no forced zero (Chris, 2026-10-25)', () => {
     const src = fs.readFileSync(path.join(__dirname, '../src/app/developer.tsx'), 'utf8');
     expect(src).not.toMatch(/ZeroCurrentForce|Zero FORCE|Force zero/);
     expect(Object.keys(AFFECTED).map(Number)).not.toContain(Command.ZeroCurrentForce);
+  });
+
+  // The bench override (0x1b, Chris 2026-10-26) is a different opcode, not 0x18 revived.
+  it('the bench override is its own opcode and the screen sends it', () => {
+    const fs = require('fs') as typeof import('fs');
+    const path = require('path') as typeof import('path');
+    const src = fs.readFileSync(path.join(__dirname, '../src/app/developer.tsx'), 'utf8');
+    expect(Command.ZeroCurrentBenchOverride).not.toBe(Command.ZeroCurrentForce);
+    expect(src).toMatch(/run\(Command\.ZeroCurrentBenchOverride/);
   });
 });
 
@@ -133,6 +168,23 @@ describe('Developer Mode: the simulator echoes the calibration opcodes', () => {
     expect(await s.readConfig()).toEqual(cfgBefore);
     await s.sendCommand(Command.CalReset);
     expect(eng.tempOffsetC).toBe(0);
+
+    // As calpol::decideZero with a usable temperature (the simulator always has one): the
+    // no-temperature zero stamps and is unforced like 0x10; the bench override stamps and is
+    // ALWAYS forced; and the next unforced zero clears ZERO_FORCED (onZeroStored).
+    await s.sendCommand(Command.CalReset);
+    await s.sendCommand(Command.ZeroCurrentNoTemp);
+    expect(await s.readConfig()).toMatchObject({ zeroed: true, zeroTempC: 25, zeroForced: false });
+    await s.sendCommand(Command.CalReset);
+    const pre = await s.readConfig();
+    await s.sendCommand(Command.ZeroCurrentBenchOverride);
+    const post = await s.readConfig();
+    expect(post).toMatchObject({ zeroed: true, zeroTempC: 25, zeroForced: true });
+    expect(diffConfig(Command.ZeroCurrentBenchOverride, pre, post).changed)
+      .toEqual(['zeroed: no -> yes', 'zeroTempC: not reported -> 25 °C', 'zeroForced: no -> yes']);
+    await s.sendCommand(Command.ZeroCurrent);
+    expect(await s.readConfig()).toMatchObject({ zeroed: true, zeroForced: false });
+    await s.sendCommand(Command.CalReset);
 
     // 0x18 does nothing: the forced zero is serial-console only (2026-10-25), as on the board.
     const beforeForce = await s.readConfig();
