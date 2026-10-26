@@ -971,17 +971,19 @@ export enum Command {
   /**
    * No argument. Firmware 0.37.0, both builds (CMD_ZERO_CURRENT_NO_TEMP):
    * ZeroCurrent (0x10) with ONE refusal waived - the missing board
-   * temperature - for a board whose sensor is absent or not answering. Stored
-   * unstamped with ZERO_FORCED set (zeroTempC null), as `zero force` does for
-   * that case. ⚠️ THE OFFSET BAND IS NOT WAIVED: an offset outside it is
-   * refused exactly as by 0x10 (calpol::ZeroMode::AllowNoTemp).
+   * temperature - for a board whose sensor is absent or not answering. With
+   * no usable temperature the zero is stored unstamped (zeroTempC null) with
+   * ZERO_FORCED set, as `zero force` does for that case; WITH one it stamps
+   * exactly as 0x10 and is not forced. ⚠️ THE OFFSET BAND IS NOT WAIVED: an
+   * offset outside it is refused exactly as by 0x10 (calpol::ZeroMode::AllowNoTemp).
    */
   ZeroCurrentNoTemp = 0x1a,
   /**
    * No argument. Firmware 0.38.0, both builds (CMD_ZERO_CURRENT_BENCH_OVERRIDE):
    * stores whatever the current channel reads as the zero with BOTH the offset
    * band AND `zero force`'s 2 A / 14000-count ceiling waived - no plausibility
-   * check at all; refused only with the ADC offline. Sets ZERO_FORCED.
+   * check at all; refused only with the ADC offline. ALWAYS sets ZERO_FORCED;
+   * stamps the board temperature when there is one, unstamped otherwise.
    *
    * ⚠️ A NEW OPCODE, NOT 0x18 REVIVED. 0x18 stays retired and refused. On
    * 2026-10-25 Chris kept `zero force` console-only (an operator at a serial
@@ -992,6 +994,10 @@ export enum Command {
    * meaningful. The zero it stores is bogus once a shunt is fitted. Config
    * carries zeroCounts as i16 (BleWire.h clamps), so such a zero reads back as
    * -32768 or 32767. Sent only from the hidden Developer Mode.
+   *
+   * ⚠️ ZEROS COALESCE ON THE BOARD: a 0x10, 0x1a and 0x1b written before one
+   * loop pass run ONCE, as the widest asked for (Ble.cpp) - so a plain zero
+   * from anywhere that lands with a bench override is a bench override.
    */
   ZeroCurrentBenchOverride = 0x1b,
 }

@@ -800,11 +800,12 @@ describe('Developer Mode: the zero controls', () => {
     const t = text();
     expect(t).toContain('zeroed: no -> yes');
     expect(t).toContain('zeroForced: no -> yes');
-    expect(t).toContain('zeroCounts: 0 counts -> -32768 counts');
-    expect(t).toContain('Now: zeroed yes · zeroCounts -32768 counts · zeroTempC not reported · zeroForced yes');
+    expect(t).toContain('zeroCounts: 0 counts -> -32768 counts (wire limit - the stored zero may be larger)');
+    expect(t).toContain('Now: zeroed yes · zeroCounts -32768 counts (wire limit - the stored zero may be larger) · zeroTempC not reported · zeroForced yes');
   });
 
   test('cancelling the bench override sends nothing', async () => {
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.38.0' }) });
     const { tree } = await render(React.createElement(Dev()));
     await press(tree, 'Bench override: zero with no shunt');
     const buttons = alertSpy.mock.calls.at(-1)![2] as { text: string; style?: string; onPress?: () => void }[];
@@ -812,12 +813,20 @@ describe('Developer Mode: the zero controls', () => {
     expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
   });
 
-  test('the bench override on 0.37.0 changes nothing and says the board is too old (0.38.0+)', async () => {
+  test('on a board known to be too old, the new zeros are refused before anything is sent', async () => {
     fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.37.0' }) });
-    const { tree, text } = await render(React.createElement(Dev()));
-    await press(tree, 'Bench override: zero with no shunt');
-    await confirm('Store anyway');
-    expect(text()).toContain('this board runs 0.37.0, which does not handle this command (needs 0.38.0+)');
+    let r = await render(React.createElement(Dev()));
+    await press(r.tree, 'Bench override: zero with no shunt');
+    expect(alertSpy.mock.calls.at(-1)![0]).toBe('Firmware too old');
+    expect(alertSpy.mock.calls.at(-1)![1]).toBe('This board runs 0.37.0; the bench override needs 0.38.0 or later. Nothing was sent.');
+    expect(alertSpy.mock.calls.at(-1)![2]).toBeUndefined();
+
+    resetFixture();
+    fixtureStore.setState({ transport: fixtureTransport({ firmware: '0.36.0' }) });
+    r = await render(React.createElement(Dev()));
+    await press(r.tree, 'Zero (no temperature needed)');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('needs 0.37.0 or later');
+    expect(fixtureStore.getState().sendCommand).not.toHaveBeenCalled();
   });
 
   test('the no-temperature zero keeps the shunt rule and sends 0x1a; the plain Zero is unchanged', async () => {
@@ -826,6 +835,7 @@ describe('Developer Mode: the zero controls', () => {
     await press(tree, 'Zero (no temperature needed)');
     expect(alertSpy.mock.calls.at(-1)![0]).toBe('Zero without a board temperature?');
     expect(alertSpy.mock.calls.at(-1)![1]).toContain('Nothing may be flowing through the shunt');
+    expect(alertSpy.mock.calls.at(-1)![1]).toContain('with one it is stored exactly as the plain Zero');
     await confirm('Zero');
     expect(fixtureStore.getState().sendCommand).toHaveBeenCalledWith(Command.ZeroCurrentNoTemp, undefined);
     expect(text()).toContain('refused: still outside the normal offset band');

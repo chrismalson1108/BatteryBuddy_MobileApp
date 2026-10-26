@@ -19,8 +19,8 @@ export const ZERO_NO_TEMP_FIRMWARE = '0.37.0';
 /** The firmware that handles 0x1b ZeroCurrentBenchOverride (Opcodes.h CMD_ZERO_CURRENT_BENCH_OVERRIDE). */
 export const ZERO_BENCH_OVERRIDE_FIRMWARE = '0.38.0';
 
-/** The firmware floor per command; the plain zero (0x10) predates them all. */
-function floorFor(cmd: DevCommand): string | null {
+/** The firmware floor per command; null for the plain zero (0x10), which predates them all. */
+export function floorFor(cmd: DevCommand): string | null {
   switch (cmd) {
     case Command.ZeroCurrent: return null;
     case Command.ZeroCurrentNoTemp: return ZERO_NO_TEMP_FIRMWARE;
@@ -82,7 +82,8 @@ export function fmtField(k: Key, v: unknown): string {
   if (k === 'shuntMicroOhm') return `${v} µΩ`;
   if (k === 'itcCountsPerC') return `${(v as number).toFixed(1)} counts/°C`;
   if (k === 'zeroTempC') return `${v} °C`;
-  if (k === 'zeroCounts') return `${v} counts`;
+  // Config carries zeroCounts as i16 and the board clamps (BleWire.h): at the limit it is a floor, not the value.
+  if (k === 'zeroCounts') return v === 32767 || v === -32768 ? `${v} counts (wire limit - the stored zero may be larger)` : `${v} counts`;
   return String(v);
 }
 

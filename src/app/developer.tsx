@@ -9,7 +9,8 @@ import { argCalItc, argCalSelf, argCalShunt, argCalVolts } from '../device/codec
 import { appendLog, useDevConsole, type LogEntry } from '../state/devConsole';
 import { firmwareAtLeast } from '../domain/resetReason';
 import {
-  AFFECTED, CAL_OVER_BLE_FIRMWARE, ZERO_BENCH_OVERRIDE_FIRMWARE, ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, fmtField, noChangeHint, parseInput, type DevCommand,
+  AFFECTED, CAL_OVER_BLE_FIRMWARE, ZERO_BENCH_OVERRIDE_FIRMWARE, ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, floorFor,
+  fmtField, noChangeHint, parseInput, type DevCommand,
 } from '../domain/devCalibration';
 import { Body, Button, Caption, Card, Heading, KeyValue, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -133,13 +134,21 @@ export default function DeveloperScreen() {
     [{ text: 'Cancel', style: 'cancel' },
      { text: 'Zero', onPress: () => void run(Command.ZeroCurrent, undefined, consoleLine(Command.ZeroCurrent)) }],
   );
+  /** A board KNOWN to predate this command's firmware floor: say so and send nothing. Unknown firmware is not refused. */
+  const refusedAsTooOld = (cmd: DevCommand, what: string): boolean => {
+    const floor = floorFor(cmd);
+    if (isSim || floor == null || firmwareAtLeast(firmware, floor) !== false) return false;
+    Alert.alert('Firmware too old', `This board runs ${firmware}; ${what} needs ${floor} or later. Nothing was sent.`);
+    return true;
+  };
   // The same zero with only the missing-temperature refusal waived (0x1a, firmware 0.37.0).
   // The offset band still applies, so the same no-current rule does too.
-  const applyZeroNoTemp = () => Alert.alert(
+  const applyZeroNoTemp = () => refusedAsTooOld(Command.ZeroCurrentNoTemp, 'the no-temperature zero') || Alert.alert(
     'Zero without a board temperature?',
     'Nothing may be flowing through the shunt: the vehicle cable off the busbar, or the shunt circuit open. '
-    + 'The board still refuses an offset large enough to be real current; only the temperature check is skipped, '
-    + 'so the zero is stored without a temperature and will not follow drift.',
+    + 'The board still refuses an offset large enough to be real current; only the temperature check is waived. '
+    + 'With no usable board temperature the zero is stored unstamped and will not follow drift; with one it is '
+    + 'stored exactly as the plain Zero.',
     [{ text: 'Cancel', style: 'cancel' },
      { text: 'Zero', onPress: () => void run(Command.ZeroCurrentNoTemp, undefined, consoleLine(Command.ZeroCurrentNoTemp)) }],
   );
@@ -150,7 +159,7 @@ export default function DeveloperScreen() {
   // that Chris asked for knowingly on 2026-10-26 for ONE case: a bench board
   // with no shunt fitted, whose floating input reads near the rail. It is not
   // a revival of 0x18.
-  const applyZeroBenchOverride = () => Alert.alert(
+  const applyZeroBenchOverride = () => refusedAsTooOld(Command.ZeroCurrentBenchOverride, 'the bench override') || Alert.alert(
     'Store a zero with no check at all?',
     'This stores whatever the current channel reads right now as the zero, with no plausibility check at all - '
     + 'for a board with no shunt installed. It will be wrong once a shunt is fitted, and must be re-zeroed normally '
@@ -161,6 +170,9 @@ export default function DeveloperScreen() {
   );
 
   // The simulator's version string is its own (0.6.0) and it does handle these, so it is never "too old".
+  // ⚠️ THE BOARD RUNS QUEUED ZEROS ONCE, AS THE WIDEST (Ble.cpp): a plain zero
+  // from another screen or central that lands in the same pass as a bench
+  // override becomes one. `busy` covers this screen only.
   const isSim = transport?.kind === 'sim';
   const oldFirmware = !isSim && firmwareAtLeast(firmware, CAL_OVER_BLE_FIRMWARE) === false;
   const disabled = !connected || busy != null;

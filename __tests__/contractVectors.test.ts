@@ -250,7 +250,8 @@ describe('encoders produce the firmware’s exact bytes', () => {
     ['ZeroCurrentForce', () => encodeCommand(Command.ZeroCurrentForce), '1800d597'],
     // 0x1a: also the frame firmware test/opcodes_vectors.cpp asserts (0.37.0).
     ['ZeroCurrentNoTemp', () => encodeCommand(Command.ZeroCurrentNoTemp), '1a00b7f1'],
-    // 0x1b (0.38.0): the parallel firmware PR pins the same frame.
+    // 0x1b (0.38.0): computed by this encoder. The parallel firmware PR pins
+    // the opcode value (opcodes_vectors.cpp) but has no whole-frame vector for it yet.
     ['ZeroCurrentBenchOverride', () => encodeCommand(Command.ZeroCurrentBenchOverride), '1b0086c2'],
   ])('calibration command frame %s', (_name, build, want) => {
     expect(hex(build())).toBe(want);

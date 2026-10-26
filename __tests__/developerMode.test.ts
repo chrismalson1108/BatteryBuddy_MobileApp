@@ -2,7 +2,7 @@ import { Command, type DeviceConfig } from '../src/device/contract';
 import { argCalItc, argCalSelf, argCalShunt, argCalVolts, encodeCommand } from '../src/device/codec';
 import { SimTransport } from '../src/device/simTransport';
 import {
-  AFFECTED, ZERO_BENCH_OVERRIDE_FIRMWARE, ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, noChangeHint, parseInput,
+  AFFECTED, ZERO_BENCH_OVERRIDE_FIRMWARE, ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, fmtField, noChangeHint, parseInput,
 } from '../src/domain/devCalibration';
 import { DEV_TAP_WINDOW_MS, DEV_UNLOCK_TAPS, devModeUnlocked, resetDevMode, tapForDevMode } from '../src/state/devMode';
 
@@ -51,8 +51,10 @@ describe('Developer Mode: poll-and-diff wording', () => {
     expect(AFFECTED[Command.ZeroCurrentBenchOverride]).toEqual(AFFECTED[Command.ZeroCurrent]);
     const after = { ...base(), zeroed: true, zeroForced: true, zeroCounts: -32768 };
     expect(diffConfig(Command.ZeroCurrentBenchOverride, base(), after).changed).toEqual([
-      'zeroed: no -> yes', 'zeroCounts: 0 counts -> -32768 counts', 'zeroForced: no -> yes',
+      'zeroed: no -> yes', 'zeroCounts: 0 counts -> -32768 counts (wire limit - the stored zero may be larger)', 'zeroForced: no -> yes',
     ]);
+    expect(fmtField('zeroCounts', 32767)).toMatch(/wire limit/);
+    expect(fmtField('zeroCounts', 32766)).toBe('32766 counts');
   });
 
   it('a pre-0.34 board says "not reported" rather than a confident no', () => {
@@ -134,15 +136,21 @@ describe('Developer Mode: the simulator echoes the calibration opcodes', () => {
     expect(after.selfCurrentSet).toBe(true);
     expect(after.itcCountsPerC).toBe(-70);
 
-    // The two newer zeros store unstamped and forced, as the board does.
-    for (const z of [Command.ZeroCurrentNoTemp, Command.ZeroCurrentBenchOverride] as const) {
-      await s.sendCommand(Command.CalReset);
-      const pre = await s.readConfig();
-      await s.sendCommand(z);
-      const post = await s.readConfig();
-      expect(post).toMatchObject({ zeroed: true, zeroTempC: null, zeroForced: true });
-      expect(diffConfig(z, pre, post).changed).toEqual(['zeroed: no -> yes', 'zeroForced: no -> yes']);
-    }
+    // As calpol::decideZero with a usable temperature (the simulator always has one): the
+    // no-temperature zero stamps and is unforced like 0x10; the bench override stamps and is
+    // ALWAYS forced; and the next unforced zero clears ZERO_FORCED (onZeroStored).
+    await s.sendCommand(Command.CalReset);
+    await s.sendCommand(Command.ZeroCurrentNoTemp);
+    expect(await s.readConfig()).toMatchObject({ zeroed: true, zeroTempC: 25, zeroForced: false });
+    await s.sendCommand(Command.CalReset);
+    const pre = await s.readConfig();
+    await s.sendCommand(Command.ZeroCurrentBenchOverride);
+    const post = await s.readConfig();
+    expect(post).toMatchObject({ zeroed: true, zeroTempC: 25, zeroForced: true });
+    expect(diffConfig(Command.ZeroCurrentBenchOverride, pre, post).changed)
+      .toEqual(['zeroed: no -> yes', 'zeroTempC: not reported -> 25 °C', 'zeroForced: no -> yes']);
+    await s.sendCommand(Command.ZeroCurrent);
+    expect(await s.readConfig()).toMatchObject({ zeroed: true, zeroForced: false });
     await s.sendCommand(Command.CalReset);
 
     // 0x18 does nothing: the forced zero is serial-console only (2026-10-25), as on the board.

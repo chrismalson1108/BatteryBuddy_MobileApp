@@ -415,14 +415,17 @@ export class SimTransport implements Transport {
       case Command.ConsoleLine: if (arg && consoleLineProblem(String.fromCharCode(...arg)) == null) this.runConsoleLine(arg); break;
       // The simulated board has no real amplifier offset, so zeroing always
       // succeeds - which is what lets the success path be exercised without a car.
+      // An unforced zero clears ZERO_FORCED (calpol::onZeroStored). The
+      // simulated board always has a usable temperature, so the no-temperature
+      // zero (0x1a) stamps and is unforced exactly like 0x10, as on the board.
       case Command.ZeroCurrent:
-        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25 });
-        break;
-      // The two newer zeros store unstamped with ZERO_FORCED, as the board does;
-      // there is no amplifier offset, band or 2 A ceiling here to refuse on.
       case Command.ZeroCurrentNoTemp:
+        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25, zeroForced: false });
+        break;
+      // The bench override (0x1b) stamps when it can and is ALWAYS forced; there
+      // is no band or 2 A ceiling here to waive.
       case Command.ZeroCurrentBenchOverride:
-        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: null, zeroForced: true });
+        this.engine.setConfig({ ...this.engine.config, zeroed: true, zeroTempC: 25, zeroForced: true });
         break;
       // ZeroCurrentForce (0x18) falls through to nothing: the forced zero is
       // serial-console only (2026-10-25) and the board drops its handler.
