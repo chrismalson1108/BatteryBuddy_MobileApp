@@ -28,7 +28,7 @@ import {
   SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
-import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor, ratioFromSoh, sohFromRatio, sohRTerm } from './sohReference';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor, ratioFromSoh, sohFromRatio, sohRTerm, termRho } from './sohReference';
 import { combine, domainCaps, outsideBox, type Band, type Cap, type DomainContext, type Term } from './qualifier';
 
 /* ------------------------------------------------------------------ *
@@ -556,10 +556,9 @@ export interface SohTermArgs {
    */
   form?: 'linear' | 'ratio';
   /**
-   * The figure's own R25 / R_ref, unclamped (linear form). Needed at a clamp:
-   * a battery at 2.5 R_ref reads 0 % and an error of a few percent in R does
-   * not lift it; without rho the edge value 2 is assumed (wider, never
-   * narrower).
+   * The figure's own R25 / R_ref (linear form). Terms are sized at termRho:
+   * held to [1, 2], so a clamped figure keeps the edge width instead of
+   * collapsing to an exact 0 % or 100 %.
    */
   rho?: number;
 }
@@ -580,9 +579,11 @@ export function sohTerms(x: SohTermArgs): Band {
   // 2 - R25 / R_ref, exactly linear in rho, and rho is at least 1: the same
   // resistance scatter is a wider band in points than under the D3 ratio.
   const ratio = x.form === 'ratio';
-  const rho = finite(x.rho) && x.rho > 0 ? x.rho : ratioFromSoh(v);
+  const rho = termRho(finite(x.rho) && x.rho > 0 ? x.rho : ratioFromSoh(v));
   // The figure after R25 / R_ref is multiplied by m: the ratio form divides, unclamped (D3's own arithmetic).
-  const scaled = (m: number) => (ratio ? v / m : sohFromRatio(rho * m));
+  // Linear: sized from the edge figure 2 - rho when v is clamped (termRho), never collapsing to zero width.
+  const at = ratio ? v : 2 - rho;
+  const scaled = (m: number) => (ratio ? v / m : sohFromRatio(rho * m) - at + v);
   // A symmetric fractional error f in R: f v each side under the ratio (as D3 had it), exact on the linear scale.
   const rTerm = (f: number) => (ratio ? { lo: f * v, hi: f * v } : sohRTerm(v, f, rho));
   const caps: Cap[] = [];

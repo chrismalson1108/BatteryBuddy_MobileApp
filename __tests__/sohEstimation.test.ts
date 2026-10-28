@@ -1194,24 +1194,28 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
   // D53's 'Rough'; a worn battery (narrower terms in points) is Rough as D53 states.
   // The one-sided charge term (D53): R reads high by up to (1 + g x), so the truth is R / (1 + g x). Under the
   // D3 ratio that lifted health by soh g x; on the linear scale (E8) by clamp(2 - rho / (1 + g x)) - soh, with
-  // rho the set's own R25/R_ref (exact at a clamp: 2.5x stays at 0 % unless g x passes 25 %).
-  const chargeHi = (soh: number, rho: number, pct: number) =>
-    Math.max(0, sohFromRatio(rho / (1 + 0.45 * Math.max(0, 0.8 - pct / 100))) - soh) * 100;
+  // rho the set's own R25/R_ref held to [1, 2] (termRho, code review): at a clamp the term keeps the edge width,
+  // so 2.5x (0 %) is sized as if at 2x - wider than the truth, never an exact 0 %.
+  const chargeHi = (rho: number, pct: number) => {
+    const r = Math.max(1, Math.min(2, rho));
+    return Math.max(0, sohFromRatio(r / (1 + 0.45 * Math.max(0, 0.8 - pct / 100))) - (2 - r)) * 100;
+  };
   const low = (mult: number, n = 3, vRest = 12.05) => cranksAt(mult, 25, RATED, n).map((c) => ({ ...c, vRest, vMin: vRest - (c.vRest - c.vMin) }));
-  it('below the gate, worn battery: Rough, a one-sided charge term on the HIGH side, the reference terms, no rank interval', () => {
+  // RE-PINNED (E8 + code review): withheld, not Rough. 2.5x is 0 % on the linear scale; its terms are sized at the
+  // edge (termRho), and the one-sided charge term alone (~40 points up) is past the Rough bar. Tighter, never looser.
+  it('below the gate, worn battery: withheld, a one-sided charge term on the HIGH side, the reference terms, no rank interval', () => {
     const input = { cranks: low(2.5), ratedCca: RATED, chemistry: CHEM };
     const p = provisionalSoh(input, computeSoh(input))!;
     expect(p.source).toBe('soft');
     expect([p.lo, p.hi]).toEqual([null, null]);
     expect(p.reason).toMatch(/^measured at about \d+ % charge - not a health measurement; charge and re-test$/);
-    expect(p.q!.tier).toBe('rough');
+    expect(p.q!.tier).toBe('withheld');
     expect(p.q!.caps).toEqual(expect.arrayContaining(['rated-basis', 'outside-validated-domain']));
     const ids = p.q!.terms.map((x) => x.id);
     expect(ids).toEqual(expect.arrayContaining(['derate', 'temp-curve', 'soc-r-effect']));
     expect(ids).not.toContain('soh-precision');
     const t = p.q!.terms.find((x) => x.id === 'soc-r-effect')!;
     expect([t.lo > 0, t.hi > 0]).toEqual([false, true]);
-    expect(p.q!.hi! - p.q!.value!).toBeGreaterThan(p.q!.value! - p.q!.lo!);
   });
   // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): withheld -> Rough, still within D53 ('Rough or lower').
   // Under the D3 ratio the charge term (+25) and the derate's high side (+19.0) were unclamped above 100 %;
@@ -1252,12 +1256,12 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     const p = provisionalSoh(input, computeSoh(input))!;
     expect(p.reason).toBe(`measured at about ${pct} % charge (2 of 3 starts without a full rest) - not a health measurement; charge and re-test`);
     const t = p.q!.terms.find((x) => x.id === 'soc-r-effect')!;
-    expect(t.hi).toBeCloseTo(chargeHi(p.soh, 1.6, pct), 9);
+    expect(t.hi).toBeCloseTo(chargeHi(1.6, pct), 9);
     // Two below-gate cranks at different charges: the term uses the lower one.
     const two = [mixed[0], { ...base[1], flags: base[1].flags & ~CFlag.REST_UNCERTAIN, vRest: 12.2, vMin: 12.2 - (base[1].vRest - base[1].vMin) }, base[2]];
     const pcts = two.slice(0, 2).map((c) => (measurementRefusal(c, CHEM) as { socPct: number }).socPct);
     const p2 = provisionalSoh({ ...input, cranks: two }, computeSoh({ ...input, cranks: two }))!;
-    expect(p2.q!.terms.find((x) => x.id === 'soc-r-effect')!.hi).toBeCloseTo(chargeHi(p2.soh, 1.6, Math.min(...pcts)), 9);
+    expect(p2.q!.terms.find((x) => x.id === 'soc-r-effect')!.hi).toBeCloseTo(chargeHi(1.6, Math.min(...pcts)), 9);
   });
   it('ALL rest-uncertain on a discharged battery: tested against the gate anyway - charge term, charge caption, restart term (B3.3 review round 3)', () => {
     // The reviewer's reproduction: R = 2.5 x R_new, 600 CCA, 25 °C, vRest 12.05 V, every crank REST_UNCERTAIN.
@@ -1275,12 +1279,15 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     const ids = p.q!.terms.map((x) => x.id);
     expect(ids).toEqual(expect.arrayContaining(['derate', 'temp-curve', 'soc-r-effect', 'restart-r-bias']));
     const t = p.q!.terms.find((x) => x.id === 'soc-r-effect')!;
-    expect(t.hi).toBeCloseTo(chargeHi(p.soh, 2.5, pct), 9);
+    expect(t.hi).toBeCloseTo(chargeHi(2.5, pct), 9);
     // The same battery with every crank rested-but-below-gate gets the same charge term: the rest flag never hides it.
     const pl = provisionalSoh({ ...input, cranks: low(2.5) }, computeSoh({ ...input, cranks: low(2.5) }))!;
     expect(pl.q!.terms.find((x) => x.id === 'soc-r-effect')!.hi).toBeCloseTo(t.hi, 9);
-    expect(p.q!.hi!).toBeGreaterThanOrEqual(pl.q!.hi! - 1e-9);
-    expect(p.q!.lo!).toBeLessThanOrEqual(pl.q!.lo! + 1e-9);
+    // E8 + code review: both are withheld at 2.5x (edge-width terms past the Rough bar), so compare their combined
+    // terms: the rest-uncertain set's range is never narrower than the rested one's.
+    expect([p.q!.tier, pl.q!.tier]).toEqual(['withheld', 'withheld']);
+    expect(combine(p.q!.terms, true).hi).toBeGreaterThanOrEqual(combine(pl.q!.terms, true).hi - 1e-9);
+    expect(combine(p.q!.terms, true).lo).toBeGreaterThanOrEqual(combine(pl.q!.terms, true).lo - 1e-9);
     // A rest-uncertain crank on a charged battery is still unrested only (the existing caption).
     const charged = cranksAt(1.6, 25, RATED, 3).map((c) => ({ ...c, flags: c.flags | CFlag.REST_UNCERTAIN }));
     expect(provisionalSoh({ ...input, cranks: charged }, computeSoh({ ...input, cranks: charged }))!.reason)

@@ -831,13 +831,15 @@ export type SohBand = 'good' | 'watch' | 'threshold' | 'replace' | 'unknown';
  */
 export const SOH_REPLACE_RATIO = 0.65;
 export const SOH_WATCH_RATIO = 0.8;
+/** C2's clear line in the old unit: watch + 0.05 = 0.85 as a ratio. */
+export const SOH_CLEAR_RATIO = SOH_WATCH_RATIO + 0.05;
 export const SOH_REPLACE_BELOW = sohFromRatio(1 / SOH_REPLACE_RATIO);
 export const SOH_WATCH_BELOW = sohFromRatio(1 / SOH_WATCH_RATIO);
 /**
  * An open soh_watch / soh_replace clears above the ratio 0.85 (watch + 0.05 in
  * the old unit, C2), restated the same way: 2 - 1/0.85 = 82.4 %.
  */
-export const SOH_CLEAR_ABOVE = sohFromRatio(1 / 0.85);
+export const SOH_CLEAR_ABOVE = sohFromRatio(1 / SOH_CLEAR_RATIO);
 
 /**
  * A POINT health's band against the two lines, for surfaces that colour a
@@ -850,10 +852,10 @@ export function sohBand(soh: number): 'good' | 'watch' | 'replace' {
 
 /**
  * SOH-8 / D12: the band on the PRECISION interval [lo, hi] (health fractions):
- *   'replace'   hi < 0.65 (the whole interval is under the replace line);
- *   'threshold' lo < 0.65 <= hi (it straddles the replace line);
- *   'watch'     lo < 0.80 otherwise (under, or straddling, the watch line);
- *   'good'      lo >= 0.80;
+ *   'replace'   hi < SOH_REPLACE_BELOW (46.2 %; the whole interval is under the replace line);
+ *   'threshold' lo < SOH_REPLACE_BELOW <= hi (it straddles the replace line);
+ *   'watch'     lo < SOH_WATCH_BELOW (75 %) otherwise (under, or straddling, the watch line);
+ *   'good'      lo >= SOH_WATCH_BELOW;
  *   'unknown'   fewer than MIN_CRANKS_FOR_A_BAND cranks, or no interval.
  * ⚠️ NO SINGLE "replace", "watch" OR "good" WHILE THE INTERVAL SPANS THAT LINE.
  */

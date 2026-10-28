@@ -364,11 +364,15 @@ describe('health, cranks, end of life', () => {
     const b2 = sohTerms({ precisionLo: L(0.62), precisionHi: L(0.67), value: L(0.648), basis: 'rated', ratedCcaSource: 'user', chem: Chemistry.Flooded, crankTemps: [30, 35, 40], ratedCca: 640, ratedAh: 50, deviceId: D733A });
     expect(b2.terms.find((t) => t.id === 'derate')!.lo).toBeCloseTo(d.lo, 9);
   });
-  test('linear form at a clamp: the figure\'s own rho decides, never the edge alone', () => {
-    // 2.5 R_ref reads 0 %; a 2.4 % curve error cannot lift it, while the edge value (rho 2) would claim +4.8.
-    const at = (rho?: number) => sohTerms({ precisionLo: 0, precisionHi: 0, value: 0, basis: 'baseline', rho, ratedCcaSource: 'label', chem: Chemistry.Flooded, crankTemps: [30, 31], ratedCca: 640, ratedAh: 50, deviceId: D733A }).terms.find((t) => t.id === 'temp-curve')!;
-    expect([at(2.5).lo, at(2.5).hi]).toEqual([0, 0]);
-    expect(at().hi).toBeCloseTo(4.8, 9);
+  test('linear form at a clamp: terms keep the edge width, never collapsing to an exact 0 % or 100 % (code review)', () => {
+    // 2.5 R_ref reads 0 %; its own rho would size every term to zero, so it is held to the edge (termRho, rho 2).
+    const at = (v: number, rho?: number) => sohTerms({ precisionLo: v, precisionHi: v, value: v, basis: 'baseline', rho, ratedCcaSource: 'label', chem: Chemistry.Flooded, crankTemps: [30, 31], ratedCca: 640, ratedAh: 50, deviceId: D733A }).terms.find((t) => t.id === 'temp-curve')!;
+    expect(at(0, 2.5).lo).toBe(0);
+    expect(at(0, 2.5).hi).toBeCloseTo(4.8, 9);
+    expect(at(0).hi).toBeCloseTo(4.8, 9);
+    // 0.9 R_ref reads 100 %; held to rho 1, the low side keeps 2.4 points (the D3 ratio's v x f at 100 %).
+    expect(at(1, 0.9).lo).toBeCloseTo(2.4, 9);
+    expect(at(1, 0.9).hi).toBe(0);
   });
   test('catalogue rating, no rating, chemistry, crank temperatures (C11), single observation', () => {
     const base = { precisionLo: 0.7, precisionHi: 0.8, value: 0.75, basis: 'baseline' as const, ratedCcaSource: 'label' as const, chem: Chemistry.Flooded, crankTemps: [30, 31], ratedCca: 640, ratedAh: 50, deviceId: D733A };

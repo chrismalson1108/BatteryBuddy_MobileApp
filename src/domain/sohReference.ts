@@ -89,7 +89,19 @@ export function ratioFromSoh(v: number): number {
  * Exact and clamped - health is linear in rho, so nothing here is first-order.
  */
 export function sohScaledR(v: number, m: number, rho: number = ratioFromSoh(v)): number {
-  return sohFromRatio(rho * m);
+  return sohFromRatio(termRho(rho) * m);
+}
+
+/**
+ * The rho a term is sized at: the figure's own, held to [1, 2].
+ * ⚠️ NEVER NARROWER THAN THE EDGE (code review, E8). Beyond a clamp the true
+ * rho would size every term to ZERO - 0.9 R_ref reads an exact 100 %, 2.5
+ * R_ref an exact 0 % - and a zero-width range must never be shown as exact.
+ * At the edge value a term is as wide as the D3 ratio's v x f at 100 %, or
+ * wider; inside the clamps it is the figure's own rho, unchanged.
+ */
+export function termRho(rho: number): number {
+  return Number.isFinite(rho) ? Math.max(1, Math.min(2, rho)) : 2;
 }
 
 /**
@@ -97,12 +109,15 @@ export function sohScaledR(v: number, m: number, rho: number = ratioFromSoh(v)):
  * order, in R_ref), as health fractions: R25 (1 + f) reads lower, R25 (1 - f)
  * higher. Unclamped that is rho f on each side - under the D3 ratio it was
  * v f - so the same resistance scatter is a WIDER band in points than it was:
- * rho is at least 1. At a clamp the side that cannot move is 0.
+ * rho is at least 1. Sized at termRho, so a clamped figure keeps its edge
+ * width (one side may still be 0 at the very edge, as v x f was at 100 %).
  */
 export function sohRTerm(v: number, f: number, rho: number = ratioFromSoh(v)): { lo: number; hi: number } {
+  const r = termRho(rho);
+  const at = 2 - r;   // the figure the term is sized from: v inside the clamps, the edge outside them
   return {
-    lo: Math.max(0, v - sohFromRatio(rho * (1 + f))),
-    hi: Math.max(0, sohFromRatio(rho * (1 - f)) - v),
+    lo: Math.max(0, at - sohFromRatio(r * (1 + f))),
+    hi: Math.max(0, sohFromRatio(r * (1 - f)) - at),
   };
 }
 

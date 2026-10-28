@@ -334,6 +334,8 @@ describe('diagnostics', () => {
     expect(text).toContain('linear model');
     expect(text).not.toContain('ratio model');
     expect(text).not.toContain('Shown for comparison only');
+    // Code review (E8): the learned-R_new gap after a swap is said on screen, not only in a comment.
+    expect(text).toContain('learns the new battery');
   });
 
   /*

@@ -583,6 +583,12 @@ export default function DiagnosticsScreen() {
                     the CDR formula and can re-grade an old one after a reboot.</>} The health on the vehicle screen is
                   the app&apos;s, from cranks it admitted.
                 </Caption>
+              ) : sameSoh === true && telemetry.soh != null ? (
+                <Caption>
+                  Same formula as the app. After a battery swap this firmware learns the new battery&apos;s own
+                  resistance from its first 20 starts and grades against that; the app grades against the rating
+                  (or its commissioning baseline), so the two can differ until that is ported.
+                </Caption>
               ) : null}
               {/* ⚠️ AN IMPOSSIBLE READING SHOULD SAY SO, because this screen
                   otherwise renders it as a fact and a person spends an hour

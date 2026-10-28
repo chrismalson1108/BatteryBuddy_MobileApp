@@ -624,7 +624,7 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
     expect(covered).toBe(answered);
     expect(contradicted).toBe(0);
     expect(n).toBeGreaterThan(100);
-    expect([n, answered]).toEqual([414, 196]);   // E8: 218 of 414 rated-basis figures withheld
+    expect([n, answered]).toEqual([414, 169]);   // E8: 245 of 414 rated-basis figures withheld (edge-width terms, termRho)
     if (process.env.B41_REPORT) console.log(`B41 in-box: ${covered}/${answered} answered covered (${n} figures), ${contradicted} contradicted`);
   });
 

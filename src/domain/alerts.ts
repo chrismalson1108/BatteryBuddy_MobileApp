@@ -1163,7 +1163,8 @@ const SUPERSEDED_BY: Partial<Record<AlertKind, AlertKind>> = { soh_watch: 'soh_r
  *
  * ⚠️ A HELD DEEPER KIND SWALLOWS THE SHALLOWER CANDIDATE (SOH-10). With
  * soh_replace open and held (its clear point is SOH_CLEAR_ABOVE), a later update whose
- * point reads 'watch' (66 %, interval 65.2-67) must not raise soh_watch beside
+ * point reads 'watch' (48.5 %, interval 46.6-50.7 - 66 % / 65.2-67 as the D3
+ * ratio) must not raise soh_watch beside
  * it: 0 passes with both open. The same for soc_critical over soc_low. The
  * deeper alert stays open, so nothing is quieter.
  */
