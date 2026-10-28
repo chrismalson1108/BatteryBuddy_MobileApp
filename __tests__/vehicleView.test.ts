@@ -27,7 +27,7 @@ import {
 import { buildRests, latestBest, mainReading65 } from '../src/domain/restReadings';
 import { socHistory, socHistoryHours, type SocAnchor } from '../src/domain/history';
 import { restVoltageMethods } from '../src/domain/methodsRest';
-import { CCA_DERATE, CCA_DERATE_PLAUSIBLE } from '../src/domain/sohEstimation';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW } from '../src/domain/sohEstimation';
 import { healthColor, healthLabel, lightTheme as t } from '../src/ui/theme';
 import { makeBattery } from '../test-support/synth/battery';
 
@@ -41,37 +41,43 @@ function hq(lo: number, hi: number, tier: 'estimated' | 'rough' | 'withheld' = '
 }
 
 describe('theme: the health label and colour come from the full interval (SOH-8, TEM-6(2), D12)', () => {
-  it('the plan\'s boundary cases', () => {
-    expect(healthLabel(hq(0.54, 0.77))).toBe('At replace line');
-    expect(healthLabel(hq(0.61, 0.86))).toBe('Watch or replace - undetermined');
-    expect(healthLabel(hq(0.81, 0.95))).toBe('Good');
+  // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): health is linear, 2 - R25/R_ref, and the lines are the
+  // D3 ratio lines restated at the same resistance - replace R = 2 - 1/0.65 = 46.15 %, watch W = 75 %. The
+  // replace line is not on any display grid, so "exactly at the line" cases sit one shown point either side.
+  const R = SOH_REPLACE_BELOW, W = SOH_WATCH_BELOW;
+  const L = (x: number) => 2 - 1 / x;   // a D3 ratio as linear health
+  it('the plan\'s boundary cases (the D3 ratio intervals, restated)', () => {
+    expect(healthLabel(hq(L(0.54), L(0.77)))).toBe('At replace line');
+    expect(healthLabel(hq(L(0.61), L(0.86)))).toBe('Watch or replace - undetermined');
+    expect(healthLabel(hq(L(0.81), L(0.95)))).toBe('Good');
   });
 
-  it('every case of the rule, exactly at the lines', () => {
-    expect(healthLabel(hq(0.80, 0.90))).toBe('Good');                       // lo >= watch
-    expect(healthLabel(hq(0.70, 0.80))).toBe('At watch line');              // hi touches the watch line
-    expect(healthLabel(hq(0.65, 0.79))).toBe('Watch');                      // lo exactly at replace
-    expect(healthLabel(hq(0.60, 0.65))).toBe('At replace line');            // hi exactly at replace
-    expect(healthLabel(hq(0.50, 0.64))).toBe('Replace');                   // hi under replace, shown 50–64%
-    // RE-PINNED by B4.1 review round 3 (judged on the range AS SHOWN): [50, 64.9] is shown "50–65%", which
-    // reaches the replace line, so it is no longer 'Replace' beside it.
-    expect(healthLabel(hq(0.50, 0.649))).toBe('At replace line');
-    expect(healthLabel(hq(0.60, 0.80))).toBe('Watch or replace - undetermined');
-    expect(healthLabel(hq(0.6, 0.9, 'withheld'))).toBe('Unknown');
+  it('every case of the rule, at the lines', () => {
+    expect([R, W].map((x) => +x.toFixed(4))).toEqual([0.4615, 0.75]);
+    expect(healthLabel(hq(0.75, 0.90))).toBe('Good');                       // lo >= watch
+    expect(healthLabel(hq(0.60, 0.75))).toBe('At watch line');              // hi touches the watch line
+    expect(healthLabel(hq(0.47, 0.74))).toBe('Watch');                      // lo shown 47, first point over 46.15
+    expect(healthLabel(hq(0.40, 0.47))).toBe('At replace line');            // hi shown 47, over the replace line
+    expect(healthLabel(hq(0.30, 0.46))).toBe('Replace');                    // hi shown 46, under 46.15
+    // Judged on the range AS SHOWN (B4.1 review round 3): [30, 46.1] is shown "30–47%", which reaches the
+    // replace line, so it is not 'Replace' beside it.
+    expect(healthLabel(hq(0.30, 0.461))).toBe('At replace line');
+    expect(healthLabel(hq(0.40, 0.75))).toBe('Watch or replace - undetermined');
+    expect(healthLabel(hq(0.4, 0.9, 'withheld'))).toBe('Unknown');
     expect(healthLabel(null)).toBe('Unknown');
     expect(healthLabel({ tier: 'rough', value: 70, lo: null, hi: null })).toBe('Unknown');
   });
 
   it('B4.1 review round 3: the label is judged on the range as shown (outward-rounded), never on a narrower one', () => {
-    // The reviewer's probes. Rough [54, 77] is shown "50–80%" (5-point grid): it touches the watch line.
-    expect(displayRange(hq(0.54, 0.77, 'rough'))).toBe('50–80%');
-    expect(healthLabel(hq(0.54, 0.77, 'rough'))).toBe('Watch or replace - undetermined');
-    // Estimated [55, 64.8] is shown "55–65%": it reaches the replace line, so not 'Replace'.
-    expect(displayRange(hq(0.55, 0.648))).toBe('55–65%');
-    expect(healthLabel(hq(0.55, 0.648))).toBe('At replace line');
-    // The colour follows the same shown edges: Rough [66, 90] is shown "65–90%", watch not bad; [64.5, 90] is "60–90%", bad.
-    expect(healthColor(t, hq(0.66, 0.90, 'rough'))).toBe(t.watch);
-    expect(healthColor(t, hq(0.645, 0.90, 'rough'))).toBe(t.bad);
+    // Rough [48, 73] is shown "45–75%" (5-point grid): it reaches under the replace line and touches the watch line.
+    expect(displayRange(hq(0.48, 0.73, 'rough'))).toBe('45–75%');
+    expect(healthLabel(hq(0.48, 0.73, 'rough'))).toBe('Watch or replace - undetermined');
+    // Estimated [40, 46.05] is shown "40–47%": it reaches the replace line, so not 'Replace'.
+    expect(displayRange(hq(0.40, 0.4605))).toBe('40–47%');
+    expect(healthLabel(hq(0.40, 0.4605))).toBe('At replace line');
+    // The colour follows the same shown edges: Rough [51, 90] is shown "50–90%", watch not bad; [49.5, 90] is "45–90%", bad.
+    expect(healthColor(t, hq(0.51, 0.90, 'rough'))).toBe(t.watch);
+    expect(healthColor(t, hq(0.495, 0.90, 'rough'))).toBe(t.bad);
     // Property: the label from the shown range is never more definite than the label from the raw band.
     const definite = new Set(['Good', 'Watch', 'Replace']);
     let seed = 11;
@@ -83,25 +89,25 @@ describe('theme: the health label and colour come from the full interval (SOH-8,
         const q = hq(lo, hi, tier);
         const shown = displayRange(q)!.match(/^(\d+)–(\d+)%$/)!;
         const label = healthLabel(q);
-        if (label === 'Good') expect(+shown[1]).toBeGreaterThanOrEqual(80);
-        if (label === 'Replace') expect(+shown[2]).toBeLessThan(65);
-        if (label === 'Watch') { expect(+shown[1]).toBeGreaterThanOrEqual(65); expect(+shown[2]).toBeLessThan(80); }
+        if (label === 'Good') expect(+shown[1]).toBeGreaterThanOrEqual(W * 100);
+        if (label === 'Replace') expect(+shown[2]).toBeLessThan(R * 100);
+        if (label === 'Watch') { expect(+shown[1]).toBeGreaterThanOrEqual(R * 100); expect(+shown[2]).toBeLessThan(W * 100); }
         if (definite.has(label)) {
           // A definite label from the shown range is the same definite label from the raw band.
-          if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(0.8);
-          if (label === 'Replace') expect(hi).toBeLessThan(0.65);
+          if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(W);
+          if (label === 'Replace') expect(hi).toBeLessThan(R);
         }
       }
     }
   });
 
   it('colour: bad whenever the interval reaches under the replace line, watch under the watch line', () => {
-    expect(healthColor(t, hq(0.64, 0.95))).toBe(t.bad);
-    expect(healthColor(t, hq(0.65, 0.95))).toBe(t.watch);
-    expect(healthColor(t, hq(0.79, 0.95))).toBe(t.watch);
-    expect(healthColor(t, hq(0.80, 0.95))).toBe(t.good);
+    expect(healthColor(t, hq(0.45, 0.95))).toBe(t.bad);
+    expect(healthColor(t, hq(0.47, 0.95))).toBe(t.watch);
+    expect(healthColor(t, hq(0.74, 0.95))).toBe(t.watch);
+    expect(healthColor(t, hq(0.75, 0.95))).toBe(t.good);
     expect(healthColor(t, null)).toBe(t.unknown);
-    expect(healthColor(t, hq(0.5, 0.6, 'withheld'))).toBe(t.unknown);
+    expect(healthColor(t, hq(0.3, 0.4, 'withheld'))).toBe(t.unknown);
   });
 
   it('property: no label claims a side of a line its interval spans (10,000 random intervals)', () => {
@@ -111,11 +117,12 @@ describe('theme: the health label and colour come from the full interval (SOH-8,
       const a = rnd() * 1.1, b = rnd() * 1.1;
       const lo = Math.min(a, b), hi = Math.max(a, b);
       const label = healthLabel(hq(lo, hi));
-      if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(0.8);
-      if (label === 'Replace') expect(hi).toBeLessThan(0.65);
-      if (label === 'Watch') { expect(lo).toBeGreaterThanOrEqual(0.65); expect(hi).toBeLessThan(0.8); }
-      if (lo < 0.65 && hi >= 0.65) expect(['At replace line', 'Watch or replace - undetermined']).toContain(label);
-      if (lo < 0.8 && hi >= 0.8 && lo >= 0.65) expect(label).toBe('At watch line');
+      if (label === 'Good') expect(lo).toBeGreaterThanOrEqual(W);
+      if (label === 'Replace') expect(hi).toBeLessThan(R);
+      if (label === 'Watch') { expect(lo).toBeGreaterThanOrEqual(R); expect(hi).toBeLessThan(W); }
+      if (lo < R && hi >= R) expect(['At replace line', 'Watch or replace - undetermined']).toContain(label);
+      // The shown edges are rounded outward, so a raw lo just over R may be shown under it (less definite).
+      if (lo < W && hi >= W && lo >= R + 0.01) expect(label).toBe('At watch line');
     }
   });
 });
@@ -561,7 +568,7 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
       for (const chem of [Chemistry.Flooded, Chemistry.AGM, Chemistry.EFB]) specs.push({ cca, ah, chem });
     }
   }
-  function sohOf(b: ReturnType<typeof makeBattery>, deviceId: string): SohResult {
+  function sohInput(b: ReturnType<typeof makeBattery>, deviceId: string) {
     const temps = [21, 30, 45, 60, 25];
     const vRest = ocvFromSoc(0.95, b.ratings.chem, 25);
     const cs: GradedCrank[] = Array.from({ length: 10 }, (_, i) => {
@@ -574,11 +581,20 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
         restClass: 'rested', captureRev: 3,
       } as GradedCrank;
     });
-    return computeSoh({ cranks: cs, ratedCca: b.ratings.cca, chemistry: b.ratings.chem, ratedAh: b.ratings.ah, deviceId, now: T0 + 60 });
+    return { cranks: cs, ratedCca: b.ratings.cca, chemistry: b.ratings.chem, ratedAh: b.ratings.ah, deviceId, now: T0 + 60 };
+  }
+  function sohOf(b: ReturnType<typeof makeBattery>, deviceId: string): SohResult {
+    return computeSoh(sohInput(b, deviceId));
   }
 
+  // ⚠️ E8 (firmware 0.40.0): the generator's sohTrue is still the RATIO R_new_true / R25 (the same physical
+  // batteries as before); the truth on the published scale is its linear image, 2 - 1/sohTrue, clamped. On
+  // the rated basis every battery under about 65 % linear (ratio 0.74) is now WITHHELD - the derate alone
+  // spans ~25 points - so coverage and the label rule are judged on the figures that are published, and the
+  // withheld count is pinned (Chris's decision, OPEN_WORK.md E8).
+  const lin = (ratio: number) => Math.max(0, Math.min(1, 2 - 1 / ratio));
   it('in-box: the label never claims a side its interval spans, nor one the true health is not on', () => {
-    let n = 0, covered = 0, contradicted = 0;
+    let n = 0, answered = 0, covered = 0, contradicted = 0;
     specs.forEach((sp, i) => {
       for (const sohTrue of [0.5, 0.62, 0.66, 0.75, 0.82, 0.95]) {
         const b = makeBattery({ ...sp, seed: 4100 + i, sohTrue, curveVariant: 'cdr' });
@@ -586,12 +602,15 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
         const q = s.q!;
         expect(q).not.toBeNull();
         n++;
+        if (q.tier === 'withheld') { expect(healthLabel(q)).toBe('Unknown'); continue; }
+        answered++;
         const lo = q.lo! / 100, hi = q.hi! / 100;
-        // The true health is sohTrue = R_new_true / R25 (R_new under the battery's TRUE derate).
-        if (b.truth.sohTrue >= lo - 1e-9 && b.truth.sohTrue <= hi + 1e-9) covered++;
+        // The true health is 2 - R25 / R_new_true (R_new under the battery's TRUE derate).
+        const truth = lin(b.truth.sohTrue);
+        if (truth >= lo - 1e-9 && truth <= hi + 1e-9) covered++;
         const label = healthLabel(q);
-        if ((label === 'Good' && b.truth.sohTrue < 0.8) || (label === 'Replace' && b.truth.sohTrue >= 0.65)
-          || (label === 'Watch' && (b.truth.sohTrue < 0.65 || b.truth.sohTrue >= 0.8))) contradicted++;
+        if ((label === 'Good' && truth < SOH_WATCH_BELOW) || (label === 'Replace' && truth >= SOH_REPLACE_BELOW)
+          || (label === 'Watch' && (truth < SOH_REPLACE_BELOW || truth >= SOH_WATCH_BELOW))) contradicted++;
         // A battery outside the validated box (any non-733a device) is never better than Rough.
         expect(['rough', 'withheld']).toContain(q.tier);
         // The CCA range holds the true "cranks like" figure (5.4 x d_true / R25) in-box.
@@ -602,10 +621,11 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
       }
     });
     // Construction, not evidence: the derate term spans the box the truth is drawn from.
-    expect(covered).toBe(n);
+    expect(covered).toBe(answered);
     expect(contradicted).toBe(0);
     expect(n).toBeGreaterThan(100);
-    if (process.env.B41_REPORT) console.log(`B41 in-box: ${covered}/${n} covered, ${contradicted} contradicted`);
+    expect([n, answered]).toEqual([414, 196]);   // E8: 218 of 414 rated-basis figures withheld
+    if (process.env.B41_REPORT) console.log(`B41 in-box: ${covered}/${answered} answered covered (${n} figures), ${contradicted} contradicted`);
   });
 
   it('out-of-box (derate 0.30 / 0.55): coverage is reported, not assumed; every figure stays Rough or withheld', () => {
@@ -616,7 +636,7 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
         const s = sohOf(b, `synth${i}`);
         const q = s.q!;
         n++;
-        if (b.truth.sohTrue >= q.lo! / 100 - 1e-9 && b.truth.sohTrue <= q.hi! / 100 + 1e-9) covered++;
+        if (lin(b.truth.sohTrue) >= q.lo! / 100 - 1e-9 && lin(b.truth.sohTrue) <= q.hi! / 100 + 1e-9) covered++;   // E8
         expect(['rough', 'withheld']).toContain(q.tier);
       }
     });
@@ -625,20 +645,24 @@ describe('universality over B2.3 batteries (SYNTHETIC, model-conditional, not ev
     if (process.env.B41_REPORT) console.log(`B41 out-of-box: ${covered}/${n} covered`);
   });
 
-  it('the same battery on the validated device (733a) reaches Estimated with the same label: the box decides the tier, not the label', () => {
-    const b = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 1, derateTrue: 0.42, sohTrue: 0.64, curveVariant: 'cdr' });
-    const s = sohOf(b, D733);
-    expect(s.q!.tier).toBe('estimated');
-    expect(healthLabel(s.q)).toBe('At replace line');
-    // RE-PINNED by B4.1 review round 3 (the label is judged on the range AS SHOWN): off the validated box the
-    // same battery is Rough, shown on the 5-point grid. Its band stays under the watch line, but the shown range
-    // reaches it, so the label is the less definite one. The box still decides the tier; the shown range (which
-    // the tier's grid sets) decides how definite the label may be, and only ever less so.
-    const x = sohOf(b, 'synthX').q!;
+  // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0). On the rated basis no battery reaches Estimated any more,
+  // on 733a or off it: the derate (0.35-0.50) alone spans more than the 15-point Estimated bar of linear
+  // health, so 733a's own battery at ratio 0.64 (linear 44 %) is withheld and at ratio 0.80 is Rough. The box
+  // still decides the tier on a commissioning baseline (no derate term), which is where this is now shown.
+  it('the same battery on the validated device (733a) reaches a better tier with the same label: the box decides the tier, not the label', () => {
+    const rated = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 1, derateTrue: 0.42, sohTrue: 0.64, curveVariant: 'cdr' });
+    expect(sohOf(rated, D733).q!.tier).toBe('withheld');
+    expect(sohOf(makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 1, derateTrue: 0.42, sohTrue: 0.80, curveVariant: 'cdr' }), D733).q!.tier).toBe('rough');
+    const b = makeBattery({ cca: 640, ah: 50, chem: Chemistry.Flooded, seed: 1, derateTrue: 0.42, sohTrue: 0.74, curveVariant: 'cdr' });
+    const own = (deviceId: string) => computeSoh({ ...sohInput(b, deviceId), baselineResistance: b.truth.rNewTrueOhm }).q!;
+    const a = own(D733);
+    expect(a.tier).toBe('good');
+    expect(healthLabel(a)).toBe('Watch');
+    // Off the validated box the same battery is Rough, shown on the 5-point grid ("60–70%"), with the same label.
+    const x = own('synthX');
     expect(x.tier).toBe('rough');
-    expect(x.hi!).toBeLessThan(80);
-    expect(displayRange(x)).toMatch(/–80%$/);
-    expect(healthLabel(x)).toBe('Watch or replace - undetermined');
+    expect(displayRange(x)).toBe('60–70%');
+    expect(healthLabel(x)).toBe('Watch');
   });
 });
 

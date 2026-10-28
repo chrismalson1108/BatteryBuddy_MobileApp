@@ -29,7 +29,7 @@ import {
   sohFromResistance,
   sohSensitivity,
   bandFromInterval, crankSegmentKey, dqRefusalFor, headlineWindow, provisionalSoh, restedAnchorBefore, restedVoltsBefore,
-  sohBand, sohSocGate, sohSubset, anchorTempValid, restartBiasTerm, RESTART_R_BIAS, RESTARTS_CAPTION, ALL_GRADE_CAPTION, HEADLINE_WINDOW_DAYS, HEADLINE_CRANK_WINDOW, MIN_SOC_FOR_SOH, TEMP_IMPLAUSIBLE_C, TOO_COLD_C,
+  sohBand, sohSocGate, sohSubset, anchorTempValid, sohFromRatio, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, restartBiasTerm, RESTART_R_BIAS, RESTARTS_CAPTION, ALL_GRADE_CAPTION, HEADLINE_WINDOW_DAYS, HEADLINE_CRANK_WINDOW, MIN_SOC_FOR_SOH, TEMP_IMPLAUSIBLE_C, TOO_COLD_C,
   type GradedCrank, type RestedAnchor,
 } from '../src/domain/sohEstimation';
 import { socFromOcv } from '../src/domain/chemistry';
@@ -135,20 +135,25 @@ describe('state of health', () => {
     expect(Math.round(sohOf(1.0).soh * 100)).toBe(100);
   });
 
+  // RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): health is 2 - R25/R_new, so
+  // 1.35x is 65 % (was 74 % as the ratio 1/1.35) and 2.2x is past 2x: 0 %.
   it.each([
     [1.0, 100],
-    [1.35, 74],
-    [2.2, 45],
+    [1.35, 65],
+    [1.5, 50],
+    [2.2, 0],
   ])('maps %fx resistance to about %i%% health', (mult, pct) => {
     expect(Math.round(sohOf(mult).soh * 100)).toBeCloseTo(pct, -0.7);
   });
 
   it('keeps the health percentage and the CCA estimate consistent', () => {
-    // THE ORIGINAL BUG. Health is defined as a CCA ratio, so the headline
-    // percentage and the CCA figure must be two views of one number.
+    // THE ORIGINAL BUG. The headline percentage and the CCA figure must be
+    // two views of one number. Health was the CCA ratio itself; since
+    // firmware 0.40.0 (E8) it is linear, 2 - R25/R_new = 2 - rated/implied
+    // CCA, so the CCA figure read through that formula gives the headline.
     for (const mult of [1.0, 1.2, 1.35, 1.8, 2.2, 3.0]) {
       const s = sohOf(mult);
-      const impliedFromCca = (s.estimatedCca! / RATED) * 100;
+      const impliedFromCca = sohFromRatio(RATED / s.estimatedCca!) * 100;
       expect(Math.abs(s.soh * 100 - impliedFromCca)).toBeLessThan(3);
     }
   });
@@ -164,7 +169,7 @@ describe('state of health', () => {
     // longer exercises the below-floor branch. 3.2x (9.50 V) does.
     const s = sohOf(3.2);
     expect(Math.min(...cranksAt(3.2, 22).map((c) => c.vMin))).toBeLessThan(9.6);
-    expect(Math.abs(s.soh * 100 - (s.estimatedCca! / RATED) * 100)).toBeLessThan(3);
+    expect(Math.abs(s.soh * 100 - sohFromRatio(RATED / s.estimatedCca!) * 100)).toBeLessThan(3);
   });
 
   it('still reports low crank voltage and age as context', () => {
@@ -373,7 +378,8 @@ describe('commissioning baseline', () => {
   it('is still condemned when it genuinely wears out, even if commissioned at the cool end of the checked range', () => {
     const baseline = baselineFromCranks(rested(cranksAt(1.0, 21, RATED, 5)), CHEM) as number;
     const worn = computeSoh({ cranks: cranksAt(2.5, 20, RATED, 10), ratedCca: RATED, chemistry: CHEM, baselineResistance: baseline });
-    expect(worn.soh).toBeCloseTo(0.4, 1);
+    // RE-PINNED (E8): 2.5x its own baseline is past twice it - 0 % (was 0.4 as the ratio); still 'replace'.
+    expect(worn.soh).toBe(0);
     expect(worn.band).toBe('replace');
   });
 
@@ -818,7 +824,7 @@ describe('SOH is linear in the unvalidated derate, and sohSensitivity says by ho
   // W2-139: every rated-basis health figure rides on CCA_DERATE = 0.42, which
   // no battery has ever calibrated. The headline does not move; the band it
   // could plausibly sit in is reported beside it.
-  it('(d) lo < soh < hi, each equal to 1/ratio at derate 0.35 and 0.50', () => {
+  it('(d) lo < soh < hi, each equal to the formula at derate 0.35 and 0.50', () => {
     const r25 = 0.005163;                          // Lukesmobile's live median
     const soh = sohFromResistance(r25, expectedNewResistance(625));
     const band = sohSensitivity(r25, 625, CHEM);
@@ -826,10 +832,12 @@ describe('SOH is linear in the unvalidated derate, and sohSensitivity says by ho
     expect(soh).toBeLessThan(band.hi);
     expect(band.lo).toBeCloseTo(sohFromResistance(r25, expectedNewResistance(625, CHEM, 0.35)), 9);
     expect(band.hi).toBeCloseTo(sohFromResistance(r25, expectedNewResistance(625, CHEM, 0.50)), 9);
-    // The verifier's numbers: 0.42 -> 70.3 %, 0.35 -> 58.6 %, 0.50 -> 83.7 %.
-    expect(soh * 100).toBeCloseTo(70.3, 1);
-    expect(band.lo * 100).toBeCloseTo(58.6, 1);
-    expect(band.hi * 100).toBeCloseTo(83.7, 1);
+    // RE-PINNED (E8): under the D3 ratio 0.42 -> 70.3 %, 0.35 -> 58.6 %, 0.50 -> 83.7 %. On the linear scale
+    // 0.42 -> 57.7 %, 0.35 -> 29.3 %, 0.50 -> 80.5 %: the same derate spread is twice as many points.
+    expect(soh * 100).toBeCloseTo(57.72, 1);
+    expect(band.lo * 100).toBeCloseTo(100 * (2 - 5.163 / (5.4 * 0.35 / 625 * 1000)), 6);
+    expect(band.lo * 100).toBeCloseTo(29.27, 1);
+    expect(band.hi * 100).toBeCloseTo(80.49, 1);
   });
   it('is clamped like the headline', () => {
     const band = sohSensitivity(0.002, 600, CHEM);
@@ -973,15 +981,19 @@ describe('TEM-1: data-quality refusals, derived from DQ_POLICY, in the stated or
 
 describe('SOH-8 / D12: the band sits on the precision interval, never on a point compared with literals', () => {
   it('replace / threshold / watch / good / unknown', () => {
-    expect(bandFromInterval(0.50, 0.64, 10)).toBe('replace');
-    expect(bandFromInterval(0.63, 0.66, 10)).toBe('threshold');
-    expect(bandFromInterval(0.66, 0.79, 10)).toBe('watch');
-    expect(bandFromInterval(0.78, 0.82, 10)).toBe('watch');
-    expect(bandFromInterval(0.80, 1.00, 10)).toBe('good');
-    expect(bandFromInterval(0.80, 1.00, 2)).toBe('unknown');
+    // RE-PINNED (E8): the D3 ratio intervals restated on the linear scale, x -> 2 - 1/x (the lines are
+    // 46.2 % and 75 %, the images of 0.65 and 0.80); every verdict is the one the ratio interval had.
+    const L = (x: number) => 2 - 1 / x;
+    expect(bandFromInterval(L(0.50), L(0.64), 10)).toBe('replace');
+    expect(bandFromInterval(L(0.63), L(0.66), 10)).toBe('threshold');
+    expect(bandFromInterval(L(0.66), L(0.79), 10)).toBe('watch');
+    expect(bandFromInterval(L(0.78), L(0.82), 10)).toBe('watch');
+    expect(bandFromInterval(L(0.80), L(1.00), 10)).toBe('good');
+    expect(bandFromInterval(L(0.80), L(1.00), 2)).toBe('unknown');
     expect(bandFromInterval(null, null, 10)).toBe('unknown');
     // The point band for one number (the theme): no interval, no threshold state.
-    expect([sohBand(0.6499), sohBand(0.65), sohBand(0.7999), sohBand(0.80)]).toEqual(['replace', 'watch', 'watch', 'good']);
+    expect([sohBand(SOH_REPLACE_BELOW - 1e-4), sohBand(SOH_REPLACE_BELOW), sohBand(SOH_WATCH_BELOW - 1e-4), sohBand(SOH_WATCH_BELOW)])
+      .toEqual(['replace', 'watch', 'watch', 'good']);
   });
 
   it('the rank interval\'s coverage for n = 3..10 is pinned (distribution-free, bands.medianInterval)', () => {
@@ -1147,7 +1159,8 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     expect(p.lo).not.toBeNull();
   });
   // B5.5 (OPEN_WORK E4 build-59 item 1, B5.3 review round 3): 1-2 restarts have no rank interval, so - as the
-  // rested-few path since B5.3 - one start's resistance scatter (crankRTerms(1) x soh x 100) stands in for it.
+  // rested-few path since B5.3 - one start's resistance scatter stands in for it: crankRTerms(1) x soh x 100
+  // under the D3 ratio, x (2 - soh) x 100 on the linear scale (E8; rho = R25/R_ref, unclamped here).
   // Only ever widens; 3 or more keep their rank interval and get no scatter term.
   it('B5.5: a restarts provisional from 1-2 starts carries one start\'s resistance scatter; from 3+ it does not', () => {
     const scatterIds = (q: { terms: { id: string }[] } | null | undefined) => (q?.terms ?? []).filter((t) => t.id === 'r-repeat' || t.id === 'r25-condition');
@@ -1161,8 +1174,8 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
       const one = crankRTerms(1).terms;
       for (const t of sc) {
         const ref = one.find((x) => x.id === t.id)!;
-        expect(t.lo).toBeCloseTo(ref.lo * p.soh * 100, 9);
-        expect(t.hi).toBeCloseTo(ref.hi * p.soh * 100, 9);
+        expect(t.lo).toBeCloseTo(ref.lo * (2 - p.soh) * 100, 9);
+        expect(t.hi).toBeCloseTo(ref.hi * (2 - p.soh) * 100, 9);
       }
       // Widens only: the band with the scatter is at least as wide as the same terms without it, on both sides.
       const without = combine(q.terms.filter((t) => t.id !== 'r-repeat' && t.id !== 'r25-condition'), true);
@@ -1179,6 +1192,11 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
   // temperature curve), so at health 100 % the derate (-16.7/+19.0), temperature-curve and charge (+25 at
   // 24 %) terms exceed the 30-point Rough bar and the figure is WITHHELD. Both outcomes are no looser than
   // D53's 'Rough'; a worn battery (narrower terms in points) is Rough as D53 states.
+  // The one-sided charge term (D53): R reads high by up to (1 + g x), so the truth is R / (1 + g x). Under the
+  // D3 ratio that lifted health by soh g x; on the linear scale (E8) by clamp(2 - rho / (1 + g x)) - soh, with
+  // rho the set's own R25/R_ref (exact at a clamp: 2.5x stays at 0 % unless g x passes 25 %).
+  const chargeHi = (soh: number, rho: number, pct: number) =>
+    Math.max(0, sohFromRatio(rho / (1 + 0.45 * Math.max(0, 0.8 - pct / 100))) - soh) * 100;
   const low = (mult: number, n = 3, vRest = 12.05) => cranksAt(mult, 25, RATED, n).map((c) => ({ ...c, vRest, vMin: vRest - (c.vRest - c.vMin) }));
   it('below the gate, worn battery: Rough, a one-sided charge term on the HIGH side, the reference terms, no rank interval', () => {
     const input = { cranks: low(2.5), ratedCca: RATED, chemistry: CHEM };
@@ -1195,16 +1213,25 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     expect([t.lo > 0, t.hi > 0]).toEqual([false, true]);
     expect(p.q!.hi! - p.q!.value!).toBeGreaterThan(p.q!.value! - p.q!.lo!);
   });
-  it('below the gate, healthy reading: withheld (the range is wider than the Rough bar), never Rough or better', () => {
+  // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): withheld -> Rough, still within D53 ('Rough or lower').
+  // Under the D3 ratio the charge term (+25) and the derate's high side (+19.0) were unclamped above 100 %;
+  // on the linear scale health is clamped at 100 % (est::sohRatioPct clamps too), and a battery already
+  // reading R_new can only be as good as new, so both high sides are 0 and the range is [77.6, 100]. The
+  // range still contains every truth the charge effect allows; the low side (-20 derate, -2.4 curve) is wider.
+  it('below the gate, healthy reading: Rough at best (D53), the high side clamped at 100 %', () => {
     const input = { cranks: low(1.0), ratedCca: RATED, chemistry: CHEM };
     const p = provisionalSoh(input, computeSoh(input))!;
     expect(p.source).toBe('soft');
-    expect(p.q!.tier).toBe('withheld');
-    expect(p.q!.value).toBeNull();
+    expect(['rough', 'withheld']).toContain(p.q!.tier);
+    expect(p.q!.tier).toBe('rough');
+    expect(p.q!.hi).toBe(100);
+    expect(p.q!.value! - p.q!.lo!).toBeGreaterThan(20);
     expect(p.reason).toMatch(/charge and re-test$/);
   });
+  // RE-PINNED (E8): 1.1x, not 1.6x - from about 1.15x (health 85 %) a rest-uncertain rated-basis range is now
+  // wider than the Rough bar and withheld (no range at all); 1.1x keeps a published range to test the width on.
   it('a rest-uncertain set without a below-gate crank never gives a zero-width range: the reference terms remain', () => {
-    const ru = cranksAt(1.6, 25, RATED, 3).map((c) => ({ ...c, flags: c.flags | CFlag.REST_UNCERTAIN }));
+    const ru = cranksAt(1.1, 25, RATED, 3).map((c) => ({ ...c, flags: c.flags | CFlag.REST_UNCERTAIN }));
     const input = { cranks: ru, ratedCca: RATED, chemistry: CHEM };
     const p = provisionalSoh(input, computeSoh(input))!;
     expect([p.source, p.reason]).toEqual(['soft', 'the battery had not rested before these starts - not a health measurement']);
@@ -1225,12 +1252,12 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     const p = provisionalSoh(input, computeSoh(input))!;
     expect(p.reason).toBe(`measured at about ${pct} % charge (2 of 3 starts without a full rest) - not a health measurement; charge and re-test`);
     const t = p.q!.terms.find((x) => x.id === 'soc-r-effect')!;
-    expect(t.hi).toBeCloseTo(p.soh * 0.45 * Math.max(0, 0.8 - pct / 100) * 100, 9);
+    expect(t.hi).toBeCloseTo(chargeHi(p.soh, 1.6, pct), 9);
     // Two below-gate cranks at different charges: the term uses the lower one.
     const two = [mixed[0], { ...base[1], flags: base[1].flags & ~CFlag.REST_UNCERTAIN, vRest: 12.2, vMin: 12.2 - (base[1].vRest - base[1].vMin) }, base[2]];
     const pcts = two.slice(0, 2).map((c) => (measurementRefusal(c, CHEM) as { socPct: number }).socPct);
     const p2 = provisionalSoh({ ...input, cranks: two }, computeSoh({ ...input, cranks: two }))!;
-    expect(p2.q!.terms.find((x) => x.id === 'soc-r-effect')!.hi).toBeCloseTo(p2.soh * 0.45 * Math.max(0, 0.8 - Math.min(...pcts) / 100) * 100, 9);
+    expect(p2.q!.terms.find((x) => x.id === 'soc-r-effect')!.hi).toBeCloseTo(chargeHi(p2.soh, 1.6, Math.min(...pcts)), 9);
   });
   it('ALL rest-uncertain on a discharged battery: tested against the gate anyway - charge term, charge caption, restart term (B3.3 review round 3)', () => {
     // The reviewer's reproduction: R = 2.5 x R_new, 600 CCA, 25 °C, vRest 12.05 V, every crank REST_UNCERTAIN.
@@ -1248,7 +1275,7 @@ describe('SOH-12 / C18 / D53: provisional figures from soft sources only', () =>
     const ids = p.q!.terms.map((x) => x.id);
     expect(ids).toEqual(expect.arrayContaining(['derate', 'temp-curve', 'soc-r-effect', 'restart-r-bias']));
     const t = p.q!.terms.find((x) => x.id === 'soc-r-effect')!;
-    expect(t.hi).toBeCloseTo(p.soh * 0.45 * Math.max(0, 0.8 - pct / 100) * 100, 9);
+    expect(t.hi).toBeCloseTo(chargeHi(p.soh, 2.5, pct), 9);
     // The same battery with every crank rested-but-below-gate gets the same charge term: the rest flag never hides it.
     const pl = provisionalSoh({ ...input, cranks: low(2.5) }, computeSoh({ ...input, cranks: low(2.5) }))!;
     expect(pl.q!.terms.find((x) => x.id === 'soc-r-effect')!.hi).toBeCloseTo(t.hi, 9);
@@ -1293,10 +1320,15 @@ describe('restart bias (B3.3 review round 2): a figure read from restarts carrie
     cranksAt(mult, 25, RATED, n).map((c, i) => ({ ...c, restClass, captureRev: 3, seq: seq0 + i + 1, epochS: 1_790_000_000 + (seq0 + i) * 3600 })).reverse();
   const bias = (q: { terms: { id: string; lo: number; hi: number }[] } | null | undefined) => q?.terms.find((t) => t.id === 'restart-r-bias');
 
-  it('the term is v x (1 - 1/(1 + RESTART_R_BIAS)) points on the low side, nothing on the high side', () => {
+  // RE-PINNED (E8): v x (1 - 1/(1 + bias)) under the D3 ratio; on the linear scale the soaked truth is
+  // R25 x (1 + bias), so the low side is rho x bias = (2 - v) x 0.0457 points, clamped at 0 %.
+  it('the term is (2 - v) x RESTART_R_BIAS points on the low side, nothing on the high side', () => {
     expect(RESTART_R_BIAS).toBe(0.0457);
     const t = restartBiasTerm(0.64);
-    expect([t.lo, t.hi, t.kind, t.resolved]).toEqual([0.64 * (1 - 1 / 1.0457) * 100, 0, 'bound', false]);
+    expect(t.lo).toBeCloseTo((2 - 0.64) * 0.0457 * 100, 9);
+    expect([t.hi, t.kind, t.resolved]).toEqual([0, 'bound', false]);
+    // At a clamp the figure's own rho decides: 2.5x reads 0 % and soaking cannot lower it.
+    expect(restartBiasTerm(0, 2.5).lo).toBe(0);
   });
   it('the rested headline has none; an all-grade headline (from restarts) and the restarts row do', () => {
     const mixed = [...ser(1.0, 4, 'rested'), ...ser(1.3, 6, 'restart', 10)].sort((a, b) => b.epochS! - a.epochS!);
@@ -1304,12 +1336,16 @@ describe('restart bias (B3.3 review round 2): a figure read from restarts carrie
     expect(s.headlineSet).toBe('rested');
     expect(bias(s.q)).toBeUndefined();
     expect(bias(s.subsets.rested.q)).toBeUndefined();
-    expect(bias(s.subsets.restarts.q)!.lo).toBeCloseTo(s.subsets.restarts.soh! * (1 - 1 / 1.0457) * 100, 9);
+    expect(bias(s.subsets.restarts.q)!.lo).toBeCloseTo((2 - s.subsets.restarts.soh!) * 0.0457 * 100, 9);
     expect(bias(s.subsets.all.q)).toBeDefined();
-    const worn = computeSoh({ cranks: ser(2.0, 6, 'restart'), ratedCca: RATED, chemistry: CHEM });
+    // RE-PINNED (E8): 1.6x on a commissioning baseline, not 2.0x on the rating. 'all-grade' needs a replace or
+    // threshold band, and there a rated-basis range is now withheld (the derate alone spans ~25 points); 2.0x
+    // is 0 %, where soaking cannot lower it. 1.6x of its own baseline is 40 %, a published Rough figure.
+    const bl = expectedNewResistance(RATED, CHEM);
+    const worn = computeSoh({ cranks: ser(1.6, 6, 'restart'), ratedCca: RATED, chemistry: CHEM, baselineResistance: bl });
     expect(worn.headlineSet).toBe('all-grade');
     expect(bias(worn.q)!.lo).toBeGreaterThan(0);
-    expect(worn.q!.lo!).toBeLessThan(computeSoh({ cranks: ser(2.0, 6, 'rested'), ratedCca: RATED, chemistry: CHEM }).q!.lo!);
+    expect(worn.q!.lo!).toBeLessThan(computeSoh({ cranks: ser(1.6, 6, 'rested'), ratedCca: RATED, chemistry: CHEM, baselineResistance: bl }).q!.lo!);
   });
   it('provisional: restarts carry it (with the reference terms); rest-uncertain soft starts carry it; below-gate rested ones do not', () => {
     const input = { cranks: ser(1.3, 4, 'restart'), ratedCca: RATED, chemistry: CHEM };
@@ -1345,7 +1381,8 @@ describe('no band from an ambiguity window (segment \'null\'; B3.3 review)', () 
   });
 
   it('provisionalSoh: a figure only, source \'segment-unknown\', no rank interval, rested starts preferred', () => {
-    const cs = ser(2.0, 6, 'restart', null);
+    // RE-PINNED (E8): 1.1x, not 2.0x - 2.0x is 0 % and its rated-basis range is now withheld.
+    const cs = ser(1.1, 6, 'restart', null);
     const input = { cranks: cs, ratedCca: RATED, chemistry: CHEM };
     const p = provisionalSoh(input, computeSoh(input))!;
     // ⚠️ SUPERSEDES q: null (B3.3 review round 3): the figure now carries the restarts source's Qualified - the
@@ -1355,10 +1392,10 @@ describe('no band from an ambiguity window (segment \'null\'; B3.3 review)', () 
     expect(ids).toEqual(expect.arrayContaining(['derate', 'temp-curve', 'restart-r-bias']));
     expect(ids).not.toContain('soh-precision');
     expect(p.q!.caps).toEqual(expect.arrayContaining(['rated-basis', 'outside-validated-domain']));
-    // At 2 x R_new (health 50 %): Rough; the restart term widens the LOW side only.
+    // At 1.1 x R_new (health 90 %; E8 - was 2 x R_new, 50 % on the ratio): Rough; the restart term widens the LOW side only.
     // ⚠️ SUPERSEDES (B4.8, D1): health_pct failed B4.8's synthetic coverage bar at RSS (85.9 % of 248 in-box figures < 93 % over 512 LHS batteries; 90.3 % with the rested-start step drawn within one capture revision, 0.8-1.5 %), so it combines fully linearly (qualifier LINEAR_FALLBACK). The failure is conditional on that step (unmeasured above 1.5 % within one revision) together with the board-above-battery gap and the cold-curve variants: see the LINEAR_FALLBACK doc. SYNTHETIC; reversing it is Chris's call (D1). Was [41.3-59.6] (RSS).
     expect(p.q!.tier).toBe('rough');
-    expect([+p.q!.value!.toFixed(1), +p.q!.lo!.toFixed(1), +p.q!.hi!.toFixed(1)]).toEqual([50.0, 38.3, 60.7]);
+    expect([+p.q!.value!.toFixed(1), +p.q!.lo!.toFixed(1), +p.q!.hi!.toFixed(1)]).toEqual([90.0, 60.3, 100.0]);
     const noBias = qualify('health_pct', p.q!.value, p.q!.terms.filter((t) => t.id !== 'restart-r-bias'), p.q!.caps);
     expect(p.q!.lo!).toBeLessThan(noBias.lo!);
     expect(p.q!.hi!).toBeCloseTo(noBias.hi!, 9);

@@ -724,7 +724,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     // As fleetHealth.ts passes it (B4.4): the alert-only rating for an unrated battery; no displayed figure uses it.
     legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA,
   });
-  const truthSoh = Math.min(1, sc.truth.sohTrueEnd) * 100;
+  const truthSoh = linearTruth(sc.truth.sohTrueEnd) * 100;
   figures.push(figureOf('health', soh.q, truthSoh, stratum, { ...tags, band: soh.band }));
 
   lap('health');
@@ -806,7 +806,7 @@ export function runChain(sc: Scenario, boardId: string | null, o: ChainOpts = {}
     figures, charge, soh, marked, wear, eolTier, rests: restOut, crankR, alerts, parkAlerts, restartsClassedRested, unrecorded,
     hoodCouplingCap: sc.truth.thermal.hoodCouplingCap, hoodCoupling: sc.truth.thermal.hoodCoupling,
     frozen: detected.map((d) => ({ fromS: d.run.fromS, toS: d.run.toS, detectedS: d.atS })),
-    sohTrueBand: sohBand(Math.min(1, sc.truth.sohTrueEnd)), boardClockRows: rows.filter((r) => r.epoch_s !== r.trueS).length, rows: rows.length,
+    sohTrueBand: sohBand(linearTruth(sc.truth.sohTrueEnd)), boardClockRows: rows.filter((r) => r.epoch_s !== r.trueS).length, rows: rows.length,
   };
 }
 
@@ -929,10 +929,10 @@ export interface SohUnitOut {
  * Twelve rested morning starts over twelve days, built with the generator's battery physics (rTrueOhm with the
  * true derate, curve variant and R(SoC); CRANK_NOISE repeatability and condition; the soaked step), the
  * starter as a load (vehicle.ts) and the board's records (clipped at the ADC full scale; refused under the 4.0 V
- * gate). Graded by computeSoh as fleetHealth hands them over. Truth: min(1, sohTrue).
+ * gate). Graded by computeSoh as fleetHealth hands them over. Truth: linearTruth(sohTrue) (E8).
  */
 export function runSohUnit(c: SohUnitCase, deps: { computeSoh?: typeof computeSoh } = {}): SohUnitOut {
-  const truth = Math.min(1, c.sohTrue) * 100;
+  const truth = linearTruth(c.sohTrue) * 100;
   const skip = (why: string): SohUnitOut => {
     const f = figureOf('health-unit', null, truth, c.stratum);
     return { figure: f, rssFigure: f, soh: null as unknown as SohResult, skipped: why, unrecorded: 0, clipped: 0, coldHeadline: false };
@@ -980,6 +980,15 @@ export function runSohUnit(c: SohUnitCase, deps: { computeSoh?: typeof computeSo
     rssFigure = { ...figure, lo: clamp(figure.value! - u.lo), hi: clamp(figure.value! + u.hi) };
   }
   return { figure, rssFigure, soh, skipped: null, unrecorded, clipped, coldHeadline };
+}
+
+/**
+ * The truth on the published scale. The generator's sohTrue is the RATIO R_new_true / R25 it builds the battery
+ * from (battery.ts, unchanged so the batteries are the same physical batteries); since firmware 0.40.0
+ * (OPEN_WORK.md E8) health is linear, 2 - R25 / R_new, so the truth is 2 - 1 / sohTrue, clamped 0..1.
+ */
+export function linearTruth(sohTrueRatio: number): number {
+  return Math.max(0, Math.min(1, 2 - 1 / sohTrueRatio));
 }
 
 /* ------------------------------------------------------------------ synthetic end of life (PRE-9) */

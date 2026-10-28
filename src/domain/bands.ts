@@ -28,7 +28,7 @@ import {
   SETTLING_KNOTS, SETTLING_MIN_H, SETTLING_RATE_MV_PER_H, SETTLING_UNKNOWN_STOP_MV, SOH_BOX, V_GAIN,
   inOffsetFit, type ProvenanceId,
 } from './provenance';
-import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor } from './sohReference';
+import { CCA_DERATE, CCA_DERATE_PLAUSIBLE, SOH_CUTOFF_V, SOH_REFERENCE_V, cdrTempFactor, ratioFromSoh, sohFromRatio, sohRTerm } from './sohReference';
 import { combine, domainCaps, outsideBox, type Band, type Cap, type DomainContext, type Term } from './qualifier';
 
 /* ------------------------------------------------------------------ *
@@ -549,6 +549,19 @@ export interface SohTermArgs {
   ratedCca?: number | null;
   ratedAh?: number | null;
   deviceId?: string | null;
+  /**
+   * 'linear' (default): `value` is the health figure, 2 - R25 / R_ref
+   * (firmware 0.40.0). 'ratio': `value` is R_ref / R25 - the implied-CCA
+   * fraction of the rating, a comparison row only since 0.40.0.
+   */
+  form?: 'linear' | 'ratio';
+  /**
+   * The figure's own R25 / R_ref, unclamped (linear form). Needed at a clamp:
+   * a battery at 2.5 R_ref reads 0 % and an error of a few percent in R does
+   * not lift it; without rho the edge value 2 is assumed (wider, never
+   * narrower).
+   */
+  rho?: number;
 }
 
 /**
@@ -562,16 +575,29 @@ export interface SohTermArgs {
  */
 export function sohTerms(x: SohTermArgs): Band {
   const v = x.value;
+  // ⚠️ ON THE LINEAR SCALE (firmware 0.40.0, OPEN_WORK.md E8) A FRACTION u OF
+  // R25 OR R_ref MOVES HEALTH BY rho u = (2 - v) u, NOT v u. Health is
+  // 2 - R25 / R_ref, exactly linear in rho, and rho is at least 1: the same
+  // resistance scatter is a wider band in points than under the D3 ratio.
+  const ratio = x.form === 'ratio';
+  const rho = finite(x.rho) && x.rho > 0 ? x.rho : ratioFromSoh(v);
+  // The figure after R25 / R_ref is multiplied by m: the ratio form divides, unclamped (D3's own arithmetic).
+  const scaled = (m: number) => (ratio ? v / m : sohFromRatio(rho * m));
+  // A symmetric fractional error f in R: f v each side under the ratio (as D3 had it), exact on the linear scale.
+  const rTerm = (f: number) => (ratio ? { lo: f * v, hi: f * v } : sohRTerm(v, f, rho));
   const caps: Cap[] = [];
   const terms: Term[] = [
     term('soh-precision', 'Rank interval of the median start', Math.max(0, v - x.precisionLo) * 100, Math.max(0, x.precisionHi - v) * 100),
   ];
   if (x.basis === 'rated') {
+    // R_ref scales with the derate d, so R25 / R_ref scales by 0.42 / d. Exact, clamped.
     terms.push(term('derate', 'Rule-of-thumb new-battery resistance (CCA derate 0.35-0.50)',
-      v * (1 - CCA_DERATE_PLAUSIBLE.lo / CCA_DERATE) * 100, v * (CCA_DERATE_PLAUSIBLE.hi / CCA_DERATE - 1) * 100));
+      Math.max(0, v - scaled(CCA_DERATE / CCA_DERATE_PLAUSIBLE.lo)) * 100,
+      Math.max(0, scaled(CCA_DERATE / CCA_DERATE_PLAUSIBLE.hi) - v) * 100));
     caps.push('rated-basis');
   }
-  terms.push(term('temp-curve', 'CDR temperature curve', HEALTH_TEMP_CURVE_FRACTION * v * 100, HEALTH_TEMP_CURVE_FRACTION * v * 100));
+  const tc = rTerm(HEALTH_TEMP_CURVE_FRACTION);
+  terms.push(term('temp-curve', 'CDR temperature curve', tc.lo * 100, tc.hi * 100));
   if (x.ratedCcaSource === 'none') caps.push('no-rating');
   // D16: the rated basis divides by the rating; without a finite one there is no figure.
   if (x.basis === 'rated' && !(finite(x.ratedCca) && x.ratedCca > 0)) caps.push('no-rating');
@@ -579,7 +605,8 @@ export function sohTerms(x: SohTermArgs): Band {
     const r = x.groupRange;
     const frac = r && finite(r.ccaMin) && finite(r.ccaMax) && r.ccaMax + r.ccaMin > 0
       ? Math.abs(r.ccaMax - r.ccaMin) / (r.ccaMax + r.ccaMin) : Infinity;
-    terms.push(term('catalog-rating', 'Rating taken from the size group, not the label', frac * v * 100, frac * v * 100));
+    const cr = Number.isFinite(frac) ? rTerm(frac) : { lo: Infinity, hi: Infinity };
+    terms.push(term('catalog-rating', 'Rating taken from the size group, not the label', cr.lo * 100, cr.hi * 100));
   }
   if (x.chem !== Chemistry.Flooded) caps.push('outside-validated-domain');
   // C11: the rest of SOH_BOX (its temperature is checked per crank below).

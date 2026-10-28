@@ -1137,14 +1137,14 @@ describe('B4.5 real data, 733a (IN-SAMPLE REGRESSION PINS on the committed fixtu
     // failed its synthetic coverage bar at RSS (85.9 % of 248 in-box figures, bar 93 %; linear 98.0 %), so health
     // now sums its terms linearly (OPEN_WORK E4, "B4.8 ... health now sums its terms linearly"). The value is
     // unchanged; the band only widens, so the tier can only drop. Integration pin from the B4.5 x B4.8 merge.
+    // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0), the safe direction: the same final median is 43.9 % on the
+    // linear scale and its rated-basis range (derate -31/+25 points) is wider than the Rough bar, so the export,
+    // like the screen, withholds it: an empty figure, tier 'withheld'. Was '64.1' Rough [50.8-79.9] as the ratio.
     const h = table(es, 'health/car.csv');
     expect(h.rows.length).toBe(67);
     const last = h.rows.length - 1;
-    expect([h.col(last, 'crank_seq'), h.col(last, 'health_pct'), h.col(last, 'health_pct_tier')]).toEqual(['78', '64.1', 'rough']);
-    expect([h.col(last, 'health_pct_lo'), h.col(last, 'health_pct_hi')]).toEqual(['50.8', '79.9']);
-    // Bands only widen under D1: never narrower than B4.5's RSS band on either side.
-    expect(Number(h.col(last, 'health_pct_lo'))).toBeLessThanOrEqual(53.2);
-    expect(Number(h.col(last, 'health_pct_hi'))).toBeGreaterThanOrEqual(76.5);
+    expect([h.col(last, 'crank_seq'), h.col(last, 'health_pct'), h.col(last, 'health_pct_tier')]).toEqual(['78', '', 'withheld']);
+    expect([h.col(last, 'health_pct_lo'), h.col(last, 'health_pct_hi')]).toEqual(['', '']);
     expect(h.col(last, 'health_pct_caps').split(';')).toContain('rated-basis');
     for (const t of h.all('health_pct_tier')) expect(['estimated', 'rough', 'withheld']).toContain(t);
     checkCompanions(h, 'health');

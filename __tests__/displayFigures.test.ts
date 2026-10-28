@@ -34,10 +34,12 @@ describe('health: a crank with missed readings counts (the 2026-10-02 field data
     const after = computeSoh(lukeInput);
     // 70% from the ten old usable cranks; 68% once the six flagged ones that pass
     // every other gate count too (#16 is also REST_UNCERTAIN, still refused).
+    // RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): those were D3 ratios; on the linear scale the same
+    // medians read 2 - 1/0.70 and 2 - 1/0.676, 57 % and 52 %, and the band (same resistance lines) is unchanged.
     expect(before.cranksUsable).toBe(10);
     expect(after.cranksUsable).toBe(16);
-    expect(Math.round(before.soh * 100)).toBe(70);
-    expect(Math.round(after.soh * 100)).toBe(68);
+    expect(Math.round(before.soh * 100)).toBe(57);
+    expect(Math.round(after.soh * 100)).toBe(52);
     expect(after.band).toBe('watch');
     expect(provisionalSoh(lukeInput, after)).toBeNull();     // a real figure, nothing provisional
   });
@@ -50,13 +52,17 @@ describe('provisionalSoh: a figure to show when there is no band', () => {
     expect(soh.cranksUsable).toBe(0);
     const p = provisionalSoh(falconInput, soh)!;
     expect(p).not.toBeNull();
-    expect(Math.round(p.soh * 100)).toBe(38);
+    // E8: the Falcon's R25 is past twice R_new (ratio 38 %), so linear health is 0 %.
+    expect(Math.round(p.soh * 100)).toBe(0);
     // ⚠️ RE-PINNED (B3.3, C18 / D53): the caption says it is not a health
     // measurement, the figure is capped Rough with a one-sided term for the
     // charge effect, and NO rank interval is shown (the narrow range would
     // hide the largest error: R read at ~25 % charge is inflated).
     expect(p.reason).toBe('measured at about 25 % charge - not a health measurement; charge and re-test');
-    expect([p.lo, p.hi, p.q?.tier, p.source]).toEqual([null, null, 'rough', 'soft']);
+    // RE-PINNED (E8): withheld, not Rough. At R25 past twice R_new the figure is 0 % and no term - derate,
+    // curve, nor the charge effect at 25 % (R reads up to 1.25x high, still past 2x) - can lift it, so the range
+    // has zero width, and a zero-width range is withheld, never shown as exact. Tighter than Rough, never looser.
+    expect([p.lo, p.hi, p.q?.tier, p.source]).toEqual([null, null, 'withheld', 'soft']);
   });
 
   test('one or two usable starts: computeSoh\'s own median, "N of 3 starts needed"', () => {
@@ -68,7 +74,7 @@ describe('provisionalSoh: a figure to show when there is no band', () => {
     // B3.3 (C2): computeSoh carries NaN, not a figure, without a band; the
     // provisional figure is the same median, against the same reference.
     expect(Number.isNaN(soh.soh)).toBe(true);
-    expect(p.soh).toBeCloseTo(Math.min(1, expectedNewResistance(625, Chemistry.Flooded) / soh.resistance!), 12);
+    expect(p.soh).toBeCloseTo(Math.max(0, Math.min(1, 2 - soh.resistance! / expectedNewResistance(625, Chemistry.Flooded))), 12);
     expect(p.reason).toBe(`2 of ${MIN_CRANKS_FOR_A_BAND} starts needed`);
   });
 

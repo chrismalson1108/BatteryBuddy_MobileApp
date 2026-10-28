@@ -19,6 +19,47 @@ section Z for the current state.
 
 ---
 
+## E8. Asked for by Chris, 2026-10-27 (overnight)
+
+1. **App follows firmware 0.40.0's SOH redefinition (req #13).** Firmware
+   PR #42 (branch cc/20261027-231702-4f12, 59f1d1c, NOT merged) changed
+   `est::sohRatioPct` from `100 * clamp(R_new / R25, 0, 1)` to
+   `clamp(100 * (2 - R25 / R_new), 0, 100)`. The app's `sohFromResistance`,
+   `sohVectors.json`, every health term derived from the ratio, and the
+   65 % / 80 % lines (ratio units) follow it on the paired app branch
+   cc/20261027-235747-32a0. The lines are restated at the SAME resistance:
+   replace 2 - 1/0.65 = 46.2 %, watch 2 - 1/0.80 = 75 %, alert clear
+   2 - 1/0.85 = 82.4 %. **Merge both PRs together or neither.**
+   **Decision needed from Chris (found while porting):** every health
+   uncertainty term is a fraction of R25 or R_ref, and on the linear scale a
+   fraction u of R is rho u points of health (rho = R25/R_ref >= 1), where
+   the ratio gave v u. The same evidence is about rho^2 (~2x) as many points.
+   With the tier bars unchanged (TIER_BARS.points 3/6/15/30) the rated-basis
+   derate (0.35-0.50) alone spans ~25-31 points, so EVERY rated-basis health
+   figure under about 65 % is withheld ("range wider than the Rough bar"),
+   none reaches Estimated, 733a's headline and all 14 history points are
+   withheld, and on 733a's real replay 49 updates (#24-76) drop from
+   soh_replace to soh_watch (D51: alerts never rarer). The app branch keeps
+   the honest terms and leaves those D51 pins FAILING on purpose
+   (alertReplay x4, soh.backtest x1, sohRestartGrid x1, guardRatchet
+   alerts.sohProducerVectors, perturbation x4 - the synthetic coverage bar
+   now has ~50 answered figures, not >150). Options: (1) accept - health
+   shows "—" on the rated basis until a battery has a baseline; (2) restate
+   the health tier bars on the linear scale (a loosening by the ratchet's
+   rules; needs your decision); (3) let a width-withheld health raise from its
+   precision band, as counts do (C1); (4) revisit the formula. Baseline-basis
+   figures (no derate term) stay Rough-to-Confirmed.
+   Still open:
+   (a) firmware req #15 (`tempFactor` removal) is undecided - the app keeps
+   `cdrTempFactor`, and a change there needs a follow-up on both sides;
+   (b) firmware 0.40's learned per-battery R_new (`rintrend::rNewOf`, first
+   20 gated cranks after a swap) has no app counterpart - the app's R_ref is
+   its commissioning baseline or 2.268/CCA, so a swapped battery's device
+   SOH and app SOH use different R_new until that is ported; (c) the app
+   stores no SOH (it recomputes from cranks), but `device_live.soh_pct` holds
+   whatever formula the reporting board runs (ratio before 0.40, linear from
+   it) with no marker, and exports written before this change are ratio.
+
 ## E7. Asked for by Chris, 2026-10-26
 
 1. **Developer Mode: zero a board with no shunt fitted.** Bench board with

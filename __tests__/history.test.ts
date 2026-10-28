@@ -77,11 +77,13 @@ describe('sohHistory on Lukesmobile\'s real cranks (2026-09-29..10-02)', () => {
     expect(last.q?.tier).toBe(headline.q?.tier);
     expect(last.precisionLo).toBeCloseTo(headline.precisionLo!, 12);
     expect(last.precisionHi).toBeCloseTo(headline.precisionHi!, 12);
-    expect(last.lo).toBeCloseTo(headline.q!.lo! / 100, 12);
-    expect(last.hi).toBeCloseTo(headline.q!.hi! / 100, 12);
-    // D12: the full interval holds the precision interval.
-    expect(last.lo!).toBeLessThanOrEqual(last.precisionLo! + 1e-12);
-    expect(last.hi!).toBeGreaterThanOrEqual(Math.min(1, last.precisionHi!) - 1e-12);
+    // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): Lukesmobile reads 57 % linear (70 % as the D3 ratio) and
+    // its rated-basis range - the derate alone spans ~28 points - is wider than the Rough bar, so the headline
+    // and its history point are withheld: no full interval to compare. The precision interval still matches.
+    expect(headline.q!.tier).toBe('withheld');
+    expect([last.lo, last.hi]).toEqual([null, null]);
+    expect(last.precisionLo!).toBeLessThanOrEqual(last.soh + 1e-12);
+    expect(last.precisionHi!).toBeGreaterThanOrEqual(last.soh - 1e-12);
   });
 
   test('one point per usable crank from the MIN_CRANKS_FOR_A_BAND-th on, oldest first', () => {
@@ -178,16 +180,13 @@ describe('733a: the health history and the resistance chart (SOH-14; in-sample r
     expect(last.band).toBe(head.band);
     expect([last.precisionLo, last.precisionHi]).toEqual([head.precisionLo, head.precisionHi]);
     expect(last.q?.tier).toBe(head.q?.tier);
-    // B3.3's replay final: 64.06 % [63.01-66.14], threshold (rated basis).
-    expect(last.soh * 100).toBeCloseTo(64.06, 1);
+    // B3.3's replay final: 64.06 % [63.01-66.14] as the D3 ratio, threshold (rated basis).
+    // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): the same median is 2 - 1/0.6406 = 43.9 % linear, the band
+    // (same resistance lines) is still 'threshold', and the figure - Rough under the ratio (B4.8, D1) - is now
+    // WITHHELD: its rated-basis range (derate -31/+25 points) is wider than the 30-point Rough bar.
+    expect(last.soh * 100).toBeCloseTo(43.91, 1);
     expect(last.band).toBe('threshold');
-    // ⚠️ RE-PINNED in the B4.8 merge (B4.8 review round 4), the SAFE direction only: plan D1's linear fallback
-    // (qualifier.ts LINEAR_FALLBACK = ['health_pct'], B4.8: RSS held 85.9 % of synthetic health figures against
-    // the 93 % bar, linear 98.0 %) adds health's terms linearly, so the band widens from B4.5's RSS 53.2-76.5 to
-    // 50.8-79.9 and the larger half-width (15.8 points) crosses the 15-point Rough line. Was 'estimated'.
-    expect(last.q?.tier).toBe('rough');
-    expect(last.q!.lo!).toBeLessThanOrEqual(53.2);
-    expect(last.q!.hi!).toBeGreaterThanOrEqual(76.5);
+    expect(last.q?.tier).toBe('withheld');
   });
 
   test('every point is a band the headline gave, from a crank it admitted; the line breaks at capture segments', () => {
@@ -209,9 +208,12 @@ describe('733a: the health history and the resistance chart (SOH-14; in-sample r
     // ⚠️ RE-PINNED in the B4.8 merge (B4.8 review round 4), the SAFE direction only: every point was Estimated
     // under RSS; under plan D1's linear health band 11 of the 14 cross the 15-point Rough line and 3 stay
     // Estimated. No point is above Estimated, and every band is no narrower than the RSS band of the same terms.
-    expect(series.every((p) => p.q?.tier === 'estimated' || p.q?.tier === 'rough')).toBe(true);
-    expect([series.filter((p) => p.q?.tier === 'estimated').length, series.filter((p) => p.q?.tier === 'rough').length]).toEqual([3, 11]);
-    for (const p of series) {
+    // ⚠️ RE-PINNED AGAIN (OPEN_WORK.md E8, firmware 0.40.0), the safe direction: on the linear scale every one
+    // of the 14 points is WITHHELD (the rated-basis derate alone is ~25-31 points of linear health). The bands
+    // (same resistance lines) are unchanged; only the published figure is refused.
+    expect(series.every((p) => p.q?.tier === 'estimated' || p.q?.tier === 'rough' || p.q?.tier === 'withheld')).toBe(true);
+    expect(series.map((p) => p.q?.tier).filter((t) => t !== 'withheld')).toEqual([]);
+    for (const p of series.filter((x) => x.q?.tier !== 'withheld')) {
       const rss = combine(p.q!.terms, false);
       expect(p.q!.lo!).toBeLessThanOrEqual(Math.max(0, p.q!.value! - rss.lo) + 1e-9);
       expect(p.q!.hi!).toBeGreaterThanOrEqual(Math.min(100, p.q!.value! + rss.hi) - 1e-9);

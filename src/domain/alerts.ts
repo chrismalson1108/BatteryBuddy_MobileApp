@@ -37,7 +37,7 @@ import { ALTERNATOR_OK, OVERCHARGE_VOLTAGE, CRANK_FLOOR_V } from './chemistry';
 import {
   PARASITIC_NORMAL_A, parasiticAlertSeverity, fmtMilliamps, type ParkedDraw,
 } from './parasitic';
-import { notAStart, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
+import { notAStart, SOH_CLEAR_ABOVE, SOH_REPLACE_BELOW, SOH_WATCH_BELOW, type SocState, type SohResult } from './estimation';
 import { bandVerdict, currentOffsetBandA, type OffsetCal } from './bands';
 import { CAP_CEILING, LINEAR_FALLBACK, TIER_CONFIDENCE, combine, displayRange, displayText, type Qualified } from './qualifier';
 import { CHARGING_VOLTS, TFlag, CFlag, type WaveformPoint, type CrankEvent, type Telemetry } from '../device/contract';
@@ -1162,7 +1162,7 @@ const SUPERSEDED_BY: Partial<Record<AlertKind, AlertKind>> = { soh_watch: 'soh_r
  * ...keepOpen].
  *
  * ⚠️ A HELD DEEPER KIND SWALLOWS THE SHALLOWER CANDIDATE (SOH-10). With
- * soh_replace open and held (its clear point is 85 %), a later update whose
+ * soh_replace open and held (its clear point is SOH_CLEAR_ABOVE), a later update whose
  * point reads 'watch' (66 %, interval 65.2-67) must not raise soh_watch beside
  * it: 0 passes with both open. The same for soc_critical over soc_low. The
  * deeper alert stays open, so nothing is quieter.
@@ -1183,9 +1183,9 @@ export function alertPassPlan(
 /**
  * C2: when an open soh_watch / soh_replace may clear. Only a figure that IS a
  * figure clears it: band known, a qualifier that is not withheld, and the
- * PRECISION interval's lower edge above SOH_WATCH_BELOW + 0.05 (85 %); and
+ * PRECISION interval's lower edge above SOH_CLEAR_ABOVE (82.4 %: the old 85 % ratio line, watch + 0.05 in that unit, restated at the same resistance); and
  * today's rule (`legacy`), whenever its band is known and whatever its
- * confidence, above 85 % too, so nothing clears sooner than today (D51). An unknown or withheld figure never clears:
+ * confidence, above that line too, so nothing clears sooner than today (D51). An unknown or withheld figure never clears:
  * computeSoh's 'unknown' used to be soh 1, which cleared an open soh_replace
  * once the last good rested start left the 45-day window.
  *
@@ -1197,14 +1197,14 @@ export function alertPassPlan(
 function sohCleared(s: SohResult | null): boolean {
   if (!s || s.band === 'unknown' || !Number.isFinite(s.soh)) return false;
   // Today's rule (`legacy`) at ANY confidence: batch-1's clear compared its
-  // point with 85 % whatever the confidence (round-2 review), so a legacy
-  // point at or under 85 % holds the alert even when its confidence is under
+  // point with the clear line whatever the confidence (round-2 review), so a legacy
+  // point at or under it holds the alert even when its confidence is under
   // the 0.4 raise gate. Band 'unknown' (n < 3) is batch-1's soh 1, which
   // never held.
   const lg = s.legacy;
-  if (lg && lg.band !== 'unknown' && lg.soh != null && Number.isFinite(lg.soh) && !(lg.soh > SOH_WATCH_BELOW + 0.05)) return false;
+  if (lg && lg.band !== 'unknown' && lg.soh != null && Number.isFinite(lg.soh) && !(lg.soh > SOH_CLEAR_ABOVE)) return false;
   const shaped = s as Partial<SohResult>;
-  if (shaped.precisionLo === undefined && shaped.q === undefined) return s.soh > SOH_WATCH_BELOW + 0.05;
+  if (shaped.precisionLo === undefined && shaped.q === undefined) return s.soh > SOH_CLEAR_ABOVE;
   if (!s.q || s.q.tier === 'withheld' || s.precisionLo == null || !Number.isFinite(s.precisionLo)) return false;
-  return s.precisionLo > SOH_WATCH_BELOW + 0.05;
+  return s.precisionLo > SOH_CLEAR_ABOVE;
 }

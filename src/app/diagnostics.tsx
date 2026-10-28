@@ -291,6 +291,11 @@ export default function DiagnosticsScreen() {
   // the app used the BCI table, so a gap between the two was partly METHOD.
   // null = firmware not read yet: say nothing version-specific.
   const sameCurve = firmwareAtLeast(firmware, '0.28.0');
+  // ⚠️ AND THE HEALTH FORMULA CHANGED IN 0.40 (firmware PR #42, OPEN_WORK.md
+  // E8): 0.28-0.39 publish the D3 ratio R_new / R25, 0.40+ the linear
+  // 2 - R25 / R_new the app now uses. A 0.39 board reads higher than the app
+  // for the same battery (Lukesmobile 70.3 % against 57.7 %).
+  const sameSoh = firmwareAtLeast(firmware, '0.40.0');
   // Live Config first; the stored flag when Config has not been read. Unknown
   // is treated as unzeroed, the direction that does not accuse the car.
   // B3.4: every offset figure is generated from bands.ts currentOffsetBandA at
@@ -550,24 +555,32 @@ export default function DiagnosticsScreen() {
                   formula behind a gate that failed open - a reboot re-graded
                   the last stored crank whatever its temperature or charge
                   (cross:X-02, W2-003).
-                  ⚠️ ONLY A VERSION KNOWN TO BE 0.28+ EARNS 'ratio model'.
-                  sameCurve is null before readInfo and the device row answer,
+                  ⚠️ ONLY A VERSION KNOWN TO BE 0.40+ EARNS 'linear model', the
+                  app's own formula; 0.28-0.39 is 'ratio model'. sameCurve /
+                  sameSoh are null before readInfo and the device row answer,
                   for good if both fail, and for an unparseable version - and
                   any of those may be a 0.25.0 board. Unknown is treated like
-                  pre-0.28: neutral label, comparison-only caveat. */}
+                  pre-0.28: neutral label, comparison-only caveat.
+                  A 0.40+ board that learned a new battery's own R_new
+                  (rintrend::rNewOf) still divides by a different R_new than
+                  the app's 2.268/CCA or commissioning baseline (E8). */}
               <KeyValue
-                k={sameCurve === true
-                  ? 'Device SOH (rated basis, ratio model)'
-                  : sameCurve === false
-                    ? 'Device SOH (rated basis, CDR formula)'
-                    : 'Device SOH (rated basis, board formula unknown)'}
+                k={sameSoh === true
+                  ? 'Device SOH (rated basis, linear model)'
+                  : sameCurve === true
+                    ? 'Device SOH (rated basis, ratio model)'
+                    : sameCurve === false
+                      ? 'Device SOH (rated basis, CDR formula)'
+                      : 'Device SOH (rated basis, board formula unknown)'}
                 v={telemetry.soh != null ? `${(telemetry.soh * 100).toFixed(1)} %` : 'not published'} />
-              {sameCurve !== true && telemetry.soh != null ? (
+              {sameSoh !== true && telemetry.soh != null ? (
                 <Caption>
-                  Shown for comparison only: {sameCurve === false
-                    ? 'firmware before 0.28'
-                    : 'this board\'s firmware version is not known, and firmware before 0.28'} grades a crank with
-                  the CDR formula and can re-grade an old one after a reboot. The health on the vehicle screen is
+                  Shown for comparison only: {sameCurve === true
+                    ? 'firmware 0.28-0.39 publishes health as the ratio R_new/R25, which reads higher than the app\'s linear 2 − R25/R_new for the same battery (firmware 0.40 adopts the linear form).'
+                    : <>{sameCurve === false
+                      ? 'firmware before 0.28'
+                      : 'this board\'s firmware version is not known, and firmware before 0.28'} grades a crank with
+                    the CDR formula and can re-grade an old one after a reboot.</>} The health on the vehicle screen is
                   the app&apos;s, from cranks it admitted.
                 </Caption>
               ) : null}

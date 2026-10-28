@@ -652,7 +652,7 @@ B4.8 perturbation range: ambient temperature -20 to 45 °C (the board reaches ab
 | `ocv-band` | design | socFromOcv(V - U_lo) .. socFromOcv(V + U_hi) | points | - | - | `OCV_BOX` | (a) |
 | `offset-drift-field` | data-fit | 1.2 | µV/°C at the shunt | 2 | `counter.offsetTempSlope` | `OFFSET_BOX` | (c) |
 | `soh-precision` | literature | {"alphaPerSide":0.025,"minN":3} | rank interval | - | - | `SOH_BOX` | (b) (q) |
-| `temp-curve` | data-fit | 0.024 | fraction of health | 68 | `soh.tempCurveResidual` | `SOH_BOX` | (b) |
+| `temp-curve` | data-fit | 0.024 | fraction of R25 | 68 | `soh.tempCurveResidual` | `SOH_BOX` | (b) |
 | `r-repeat` | data-fit | 0.0122 | fraction (1 sigma) | 17 | `crank.repeatPlanMedian` | `SOH_BOX` | (b) |
 | `r25-condition` | data-fit | 0.0236 | fraction (1 sigma) | 68 | `crank.conditionSigma` | `SOH_BOX` | (b) |
 | `projection-method-error` | data-fit | 0.0087 | V RMS | 10 | `ocv.projectionRms` | `OCV_BOX` | (i) |

@@ -1104,7 +1104,7 @@ export default function VehicleScreen() {
           <View style={{ marginTop: space.md, padding: space.md, backgroundColor: t.surfaceAlt, borderRadius: radius.md }}>
             <Caption>
               <Text style={{ fontWeight: '700', color: t.textDim }}>Charge</Text> is how full the battery is right now — it goes back up when you drive.{'  '}
-              <Text style={{ fontWeight: '700', color: t.textDim }}>Health</Text> is how much of its original cranking ability is left — that only goes down.
+              <Text style={{ fontWeight: '700', color: t.textDim }}>Health</Text> is read from internal resistance: 100 % at a new battery&apos;s, 0 % at twice that — it only goes down.
             </Caption>
           </View>
         </Card>

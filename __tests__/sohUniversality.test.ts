@@ -57,6 +57,12 @@ function cranks(r25: number, n: number, opts: { temps?: number[]; noise?: () => 
   });
 }
 
+// ⚠️ E8 (firmware 0.40.0, OPEN_WORK.md E8): health is linear, 2 - R25/R_ref. The batteries below are the same
+// physical batteries as before - h is still the RATIO R_new / R25 they are built from - and the truth on the
+// published scale is its linear image lin(h) = clamp(2 - 1/h). Bands are unchanged (the lines are restated at
+// the same resistance), so the allowed band per h is unchanged.
+const lin = (h: number) => Math.max(0, Math.min(1, 2 - 1 / h));
+
 describe('SOH-9 property: health = h exactly, whatever the CCA, the Ah or the chemistry (SYNTHETIC, exact)', () => {
   it('soh = h to 1e-9 over CCA 300-1000, Ah 35-100 and four chemistries; Ah changes nothing', () => {
     for (let cca = 300; cca <= 1000; cca += 50) {
@@ -66,7 +72,7 @@ describe('SOH-9 property: health = h exactly, whatever the CCA, the Ah or the ch
           // A resting voltage at 95 % on that chemistry's own curve, so every chemistry passes the gate.
           const cs = cranks(r25, 10, { temps: [21, 30, 45, 60], vRest: ocvFromSoc(0.95, chem, 25) });
           const socs = [35, 50, 100].map((ah) => computeSoh({ cranks: cs, ratedCca: cca, chemistry: chem, ratedAh: ah, deviceId: '441d644f733a' }));
-          for (const s of socs) expect(Math.abs(s.soh - Math.min(1, h))).toBeLessThan(1e-9);
+          for (const s of socs) expect(Math.abs(s.soh - lin(h))).toBeLessThan(1e-9);
           expect(new Set(socs.map((s) => `${s.band}:${s.q!.tier}:${s.q!.lo}:${s.q!.hi}`)).size).toBe(1);
         }
       }
@@ -78,13 +84,17 @@ describe('SOH-9 property: health = h exactly, whatever the CCA, the Ah or the ch
     expect([s.band, Number.isNaN(s.soh)]).toEqual(['unknown', true]);
   });
 
-  it('a catalogue-midpoint rating (group 34, 600-800 CCA) widens the interval by 14.3 % of the value, each side', () => {
+  it('a catalogue-midpoint rating (group 34, 600-800 CCA) widens the interval by 14.3 % of R_ref (x rho in health), each side', () => {
+    // E8: on a commissioning baseline (no derate term). On the rated basis a 0.7-ratio battery (57 % linear)
+    // is already withheld before the catalogue term, so there would be no interval to widen.
     const cs = cranks(expectedNewResistance(700) / 0.7, 10);
-    const label = computeSoh({ cranks: cs, ratedCca: 700, chemistry: Chemistry.Flooded, ratedCcaSource: 'label' });
-    const mid = computeSoh({ cranks: cs, ratedCca: 700, chemistry: Chemistry.Flooded, ratedCcaSource: 'catalog-midpoint', groupRange: { ccaMin: 600, ccaMax: 800 } });
+    const bl = expectedNewResistance(700);
+    const label = computeSoh({ cranks: cs, ratedCca: 700, chemistry: Chemistry.Flooded, ratedCcaSource: 'label', baselineResistance: bl });
+    const mid = computeSoh({ cranks: cs, ratedCca: 700, chemistry: Chemistry.Flooded, ratedCcaSource: 'catalog-midpoint', groupRange: { ccaMin: 600, ccaMax: 800 }, baselineResistance: bl });
     const term = mid.q!.terms.find((t) => t.id === 'catalog-rating')!;
-    expect(term.lo / (mid.soh * 100)).toBeCloseTo(200 / 1400, 9);
-    expect(+(term.lo / (mid.soh * 100) * 100).toFixed(1)).toBe(14.3);
+    // E8: rho x 14.3 points of linear health, rho = 2 - soh (v x 14.3 % under the D3 ratio).
+    expect(term.lo / ((2 - mid.soh) * 100)).toBeCloseTo(200 / 1400, 9);
+    expect(+(term.lo / ((2 - mid.soh) * 100) * 100).toFixed(1)).toBe(14.3);
     expect(mid.q!.hi! - mid.q!.lo!).toBeGreaterThan(label.q!.hi! - label.q!.lo!);
     // Without the group's range the catalogue figure is withheld, not guessed.
     expect(computeSoh({ cranks: cs, ratedCca: 700, chemistry: Chemistry.Flooded, ratedCcaSource: 'catalog-midpoint' }).q!.tier).toBe('withheld');
@@ -108,7 +118,7 @@ describe('SOH-8 property: the band is right in >= 95 % of 1,000 seeds over CCA 3
         const noise = () => rng.normal(0, 0.0122);
         const s = computeSoh({ cranks: cranks(expectedNewResistance(cca) / h, 10, { temps, noise }), ratedCca: cca, chemistry: Chemistry.Flooded });
         if (allowed[String(h)].includes(s.band)) ok++;
-        if (s.precisionLo! <= Math.min(1, h) && Math.min(1, h) <= s.precisionHi!) covered++;
+        if (s.precisionLo! <= lin(h) && lin(h) <= s.precisionHi!) covered++;
       }
       result[String(h)] = ok / 1000;
       expect(ok / 1000).toBeGreaterThanOrEqual(0.95);
@@ -161,23 +171,32 @@ describe('B2.3 synthetic batteries and vehicles, end to end (SYNTHETIC, MODEL-CO
     return { sp, sc, soh };
   });
 
-  it('every battery gets a rested headline whose error against the truth is under 6 points, at any rating, capacity, chemistry or load', () => {
+  // E8: the bar was 6 points of the ratio; the same resistance error is 6 / ratio^2 points of linear health
+  // (d lin / d ratio = 1 / ratio^2), so the bar is restated at the same resistance, not loosened or tightened.
+  it('every battery gets a rested headline whose error against the truth is under 6 ratio points (6 / ratio^2 linear), at any rating, capacity, chemistry or load', () => {
     for (const { sp, soh } of runs) {
       expect([sp.cca, soh.headlineSet]).toEqual([sp.cca, 'rested']);
-      expect([sp.cca, Math.abs(soh.soh - sp.soh) < 0.06]).toEqual([sp.cca, true]);
+      expect([sp.cca, Math.abs(soh.soh - lin(sp.soh)) < 0.06 / (sp.soh * sp.soh)]).toEqual([sp.cca, true]);
     }
   });
 
-  it('the full interval (precision, derate, temperature curve) contains the truth on all six; the band never contradicts it', () => {
+  // E8: on the rated basis the batteries under about 70 % linear (ratios 0.7, 0.62, 0.55 and 0.75) are now
+  // WITHHELD - the range is wider than the Rough bar - so the interval is checked on the two that are published.
+  it('the full interval (precision, derate, temperature curve) contains the truth on every published figure; the band never contradicts it', () => {
+    expect(runs.map(({ soh }) => soh.q!.tier)).toEqual(['rough', 'withheld', 'withheld', 'rough', 'withheld', 'withheld']);
     for (const { sp, soh } of runs) {
-      expect([sp.cca, soh.q!.lo! <= sp.soh * 100 && sp.soh * 100 <= soh.q!.hi!]).toEqual([sp.cca, true]);
+      if (soh.q!.tier !== 'withheld') expect([sp.cca, soh.q!.lo! <= lin(sp.soh) * 100 && lin(sp.soh) * 100 <= soh.q!.hi!]).toEqual([sp.cca, true]);
       if (sp.soh < 0.65 * 0.94) expect([sp.cca, ['replace', 'threshold']]).toEqual([sp.cca, expect.arrayContaining([soh.band])]);
       if (sp.soh > 0.8 * 1.06) expect([sp.cca, ['good', 'watch']]).toEqual([sp.cca, expect.arrayContaining([soh.band])]);
     }
   });
 
   it('outside the validated box every synthetic figure is capped Rough (C11: CCA, Ah, chemistry and device as observed)', () => {
-    for (const { sp, soh } of runs) expect([sp.cca, soh.q!.caps.includes('outside-validated-domain'), soh.q!.tier]).toEqual([sp.cca, true, 'rough']);
+    // E8: Rough, or withheld where the linear range is past the Rough bar (never better).
+    for (const { sp, soh } of runs) {
+      expect([sp.cca, soh.q!.caps.includes('outside-validated-domain')]).toEqual([sp.cca, true]);
+      expect(['rough', 'withheld']).toContain(soh.q!.tier);
+    }
   });
 
   it('the headline uses rested starts only, and every one is a true 8 h rest', () => {

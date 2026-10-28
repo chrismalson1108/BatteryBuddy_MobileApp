@@ -88,7 +88,8 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
     const rows = rowsFrom([
       ctx({ soh: {
         soh: Number.NaN, band: 'unknown', confidence: 0, precisionLo: null, precisionHi: null, caption: null, estimatedCca: null, q: null,
-        legacy: { soh: 0.6, band: 'replace', confidence: 0.9, n: 10, ratingAssumed: true },
+        // E8 (firmware 0.40.0): the 0.6 ratio as linear health, 0.33 (under the 46 % replace line).
+        legacy: { soh: 0.33, band: 'replace', confidence: 0.9, n: 10, ratingAssumed: true },
       } as never }),
       ctx({ vehicleName: 'Falcon', chargeCeiling: { hiPct: 40 }, charge: { quantity: 'charge_pct', value: 80, lo: 65, hi: 95, tier: 'rough', caps: [], terms: [], reason: '', unlocks: [] } }),
     ]);
@@ -104,9 +105,9 @@ describe('Alerts tab with the B4.4 alerts (rendered)', () => {
       expect(all).toContain(row.title);
       expect(all).toContain(row.body);
     }
-    const soh = all.find((t) => t.startsWith('The newest measurement-grade starts, rested or not, put the battery\'s health below the replace line (65 %)'));
+    const soh = all.find((t) => t.startsWith('The newest measurement-grade starts, rested or not, put the battery\'s health below the replace line (46 %)'));
     expect(soh).toBeDefined();
-    expect(soh).not.toMatch(/60 %|Health about/);
+    expect(soh).not.toMatch(/33 %|Health about/);
     expect(soh).toContain('graded against an assumed 600 CCA');
     expect(all.some((t) => t.includes('comes from a voltage reading, not the count, and disagrees with it; this alert follows the count.'))).toBe(true);
     act(() => r.unmount());

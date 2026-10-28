@@ -12,7 +12,7 @@ import {
   LEGACY_ASSUMED_RATING_TEXT, NO_START_ENGINE_LOOK_S, SOC_POINT_CONFIDENCE, WIDTH_REASON,
   type AlertContext, type Candidate,
 } from '../src/domain/alerts';
-import { ALL_GRADE_CAPTION } from '../src/domain/sohEstimation';
+import { ALL_GRADE_CAPTION, SOH_CLEAR_ABOVE } from '../src/domain/sohEstimation';
 import {
   chargeFigure, computeSoh, initialSocState, stepSoc, cdrTempFactor, expectedNewResistance,
   LEGACY_ASSUMED_RATED_CCA, type GradedCrank, type SocState, type SohResult,
@@ -93,20 +93,22 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
     expect(c.body).toMatch(/^Health ≈65% \(range 64-68 %\)/);
   });
   test('E4 (1): a good rested headline beside a soh_watch from restarts says which starts each figure is over', () => {
-    const a = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, legacy: { soh: 0.75, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
+    const a = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, legacy: { soh: 0.70, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
     // Round-2 review (D16): today's rule raises, but its body prints no number; the qualified overnight figure stays.
     // RE-PINNED by B5.5 (wording only, OPEN_WORK E4 build-59 item 3): "including restarts after a drive, which read
     // lower" claimed what the newest-10 set does not guarantee (its starts may simply be of unknown rest); now
     // "including starts not known to follow 8 h of rest, which can read lower". No raise rule or figure changed.
-    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. The overnight-start figure reads ≈90% (range 88-92 %), good; this warning is from the newest starts of any kind, including starts not known to follow 8 h of rest, which can read lower. Still starting reliably, but plan a replacement.');
-    expect(a.body).not.toMatch(/75/);
+    // E8 (firmware 0.40.0): the watch line is printed on the linear scale, 75 % (the 0.80 ratio restated).
+    expect(a.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (75 %); no measured figure with a range is published for them. The overnight-start figure reads ≈90% (range 88-92 %), good; this warning is from the newest starts of any kind, including starts not known to follow 8 h of rest, which can read lower. Still starting reliably, but plan a replacement.');
+    expect(a.body).not.toMatch(/70/);
   });
   test('round-2 review (D16): the legacy-only bodies say which side of the line, never the number', () => {
-    const r = one(ctx({ soh: sohR({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.55, band: 'replace', confidence: 0.9, n: 10 } }) }), 'soh_replace')!;
-    expect(r.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the replace line (65 %); no measured figure with a range is published for them. Below the point where a cold morning is likely to leave you stranded.');
-    const w = one(ctx({ soh: sohR({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.72, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
-    expect(w.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (80 %); no measured figure with a range is published for them. Still starting reliably, but plan a replacement.');
-    for (const b of [r.body, w.body]) expect(b).not.toMatch(/55|72|about/);
+    // E8: legacy points restated on the linear scale (0.55 / 0.72 ratio -> 0.18 / 0.61); the lines print 46 / 75 %.
+    const r = one(ctx({ soh: sohR({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.18, band: 'replace', confidence: 0.9, n: 10 } }) }), 'soh_replace')!;
+    expect(r.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the replace line (46 %); no measured figure with a range is published for them. Below the point where a cold morning is likely to leave you stranded.');
+    const w = one(ctx({ soh: sohR({ soh: Number.NaN, band: 'unknown', q: null, precisionLo: null, precisionHi: null, legacy: { soh: 0.61, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
+    expect(w.body).toBe('The newest measurement-grade starts, rested or not, put the battery\'s health below the watch line (75 %); no measured figure with a range is published for them. Still starting reliably, but plan a replacement.');
+    for (const b of [r.body, w.body]) expect(b).not.toMatch(/18|61|about/);
   });
   test('round-2 review: no alert from a WITHHELD health figure (the qualified rule needs q shown); legacy is untouched', () => {
     const withheld = { quantity: 'health_pct', value: null, lo: null, hi: null, tier: 'withheld', caps: ['no-rating'], terms: [], reason: 'no battery rating', unlocks: [] } as unknown as Qualified;
@@ -117,12 +119,12 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
     expect(kinds(ctx({ soh: sohR({ soh: 0.74, band: 'watch', q: null }) }))).toEqual([]);
     // (b) q withheld with a legacy figure: only the legacy body, with no precision range and no number.
     const b = evaluateAlerts(ctx({ soh: sohR({ soh: 0.62, band: 'replace', confidence: 0.98, precisionLo: 0.61, precisionHi: 0.63, estimatedCca: 371, q: withheld,
-      legacy: { soh: 0.6, band: 'replace', confidence: 0.9, n: 10 } }) })).filter((a) => a.kind.startsWith('soh_'));
+      legacy: { soh: 0.33, band: 'replace', confidence: 0.9, n: 10 } }) })).filter((a) => a.kind.startsWith('soh_'));   // E8: 0.6 ratio = 0.33 linear
     expect(b.map((a) => a.kind)).toEqual(['soh_replace']);
-    expect(b[0].body).toMatch(/^The newest measurement-grade starts, rested or not, put the battery's health below the replace line \(65 %\)/);
-    expect(b[0].body).not.toMatch(/range \d|Health \d|371|62 %|60 %/);
+    expect(b[0].body).toMatch(/^The newest measurement-grade starts, rested or not, put the battery's health below the replace line \(46 %\)/);
+    expect(b[0].body).not.toMatch(/range \d|Health \d|371|62 %|33 %/);
     // A good band with a withheld q never quotes its figure beside a legacy watch.
-    const g = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, q: withheld, legacy: { soh: 0.75, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
+    const g = one(ctx({ soh: sohR({ soh: 0.9, band: 'good', precisionLo: 0.88, precisionHi: 0.92, q: withheld, legacy: { soh: 0.70, band: 'watch', confidence: 0.9, n: 10 } }) }), 'soh_watch')!;
     expect(g.body).not.toMatch(/overnight|90 %|88-92/);
   });
   test('round-2 review, reproduced through computeSoh: a commissioning baseline on an unrated battery (source none) withholds q; only legacy raises', () => {
@@ -132,7 +134,8 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
       rInt: rNew * k, ccaEst: 0, tempC: 25, sampleCount: 0, bucketMs: null, prePoints: 0, vMax: null, iMax: null, iAtVmin: null,
       tVminMs: null, tIpeakMs: null, tRecoverMs: null, tCatchMs: null, flags: CFlag.TEMP_VALID, restClass: 'rested', captureRev: 3,
     } as GradedCrank)).reverse();
-    for (const [k, kind, line] of [[1.33, 'soh_watch', 'watch line (80 %)'], [1.6, 'soh_replace', 'replace line (65 %)']] as const) {
+    // E8: 1.33x is 67 % linear (watch), 1.6x 40 % (replace) - the same bands as the ratio; the lines print 75 / 46 %.
+    for (const [k, kind, line] of [[1.33, 'soh_watch', 'watch line (75 %)'], [1.6, 'soh_replace', 'replace line (46 %)']] as const) {
       const s = computeSoh({ cranks: cr(k), legacyCranks: cr(k), ratedCca: null, ratedCcaSource: 'none', baselineResistance: rNew,
         chemistry: Chemistry.Flooded, now: NOW, legacyAssumedRatedCca: LEGACY_ASSUMED_RATED_CCA });
       expect([s.basis, s.q?.tier, s.q?.reason, s.confidence >= 0.4]).toEqual(['baseline', 'withheld', 'no battery rating', true]);
@@ -153,11 +156,13 @@ describe('SOH-10: soh alert bodies follow the qualified figure; months never sin
   });
 });
 
+// ⚠️ E8 (firmware 0.40.0): the clear line is the 0.85 ratio restated at the same resistance, SOH_CLEAR_ABOVE =
+// 2 - 1/0.85 = 82.35 % linear. The synthetic edges below sit exactly on it (does not clear) or just over it.
 describe('C2: an unknown or withheld health never clears an open soh alert; the precision interval must clear 85 %', () => {
   const clears = (s: SohResult) => shouldClear('soh_replace', ctx({ soh: s })) && shouldClear('soh_watch', ctx({ soh: s }));
   test('clears only on a known band, a qualifier shown, and precisionLo above 0.85', () => {
     expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.86, precisionHi: 0.95 }))).toBe(true);
-    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.85, precisionHi: 0.95 }))).toBe(false);
+    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: SOH_CLEAR_ABOVE, precisionHi: 0.95 }))).toBe(false);
     expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.86, q: { ...sohR({}).q!, tier: 'withheld', value: null } as Qualified }))).toBe(false);
     expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.86, q: null }))).toBe(false);
     expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: null }))).toBe(false);
@@ -166,12 +171,12 @@ describe('C2: an unknown or withheld health never clears an open soh alert; the 
     expect(clears(sohR({ soh: 1, band: 'unknown' }))).toBe(false);
   });
   test('never sooner than today: a legacy figure at or under 85 % holds it open even when the rested headline clears', () => {
-    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: 0.84, band: 'watch', confidence: 0.9, n: 10 } }))).toBe(false);
+    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: 0.82, band: 'watch', confidence: 0.9, n: 10 } }))).toBe(false);
     expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: 0.9, band: 'good', confidence: 0.9, n: 10 } }))).toBe(true);
     // Round-2 review: batch-1 compared its point with 85 % whatever the confidence, so a legacy point at or
     // under 85 % holds the alert at a confidence under the 0.4 raise gate too; an unknown legacy band (n < 3) does not.
-    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: 0.84, band: 'watch', confidence: 0.2, n: 4 } }))).toBe(false);
-    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: 0.85, band: 'good', confidence: 0.1, n: 3 } }))).toBe(false);
+    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: 0.82, band: 'watch', confidence: 0.2, n: 4 } }))).toBe(false);
+    expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: SOH_CLEAR_ABOVE, band: 'good', confidence: 0.1, n: 3 } }))).toBe(false);
     expect(clears(sohR({ soh: 0.92, band: 'good', precisionLo: 0.9, legacy: { soh: 0.7, band: 'unknown', confidence: 0, n: 2 } }))).toBe(true);
   });
   test('C2 lifecycle: open soh_replace, then 60 days with no admitted crank, or with frozen cranks only: it stays open', () => {
@@ -251,7 +256,7 @@ describe('D16 against D51, PROVISIONAL (OPEN_WORK E4): an unrated battery keeps 
     expect(a.body).toContain(LEGACY_ASSUMED_RATING_TEXT);
     // D16: the grade against the assumed 600 CCA is never printed as a number (round-2 review).
     expect(a.body).not.toMatch(/Health about|\d+ % from/);
-    expect(a.body).toMatch(/below the replace line \(65 %\)/);
+    expect(a.body).toMatch(/below the replace line \(46 %\)/);   // E8
     // A rated battery's legacy is never marked assumed, and without the assumed rating there is no figure.
     expect(computeSoh({ cranks: worn, legacyCranks: worn, ratedCca: 600, chemistry: Chemistry.Flooded, now: NOW, legacyAssumedRatedCca: 600 }).legacy.ratingAssumed).toBeUndefined();
     expect(computeSoh({ cranks: worn, legacyCranks: worn, ratedCca: null, chemistry: Chemistry.Flooded, now: NOW }).legacy.soh).toBeNull();

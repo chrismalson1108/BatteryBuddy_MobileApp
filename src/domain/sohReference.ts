@@ -57,6 +57,56 @@ export const SOH_REFERENCE_V = 12.6;
 export const SOH_CUTOFF_V = 7.2;
 
 /**
+ * THE health formula, as a fraction, from rho = R25 / R_ref:
+ *   SOH = clamp(2 - rho, 0, 1)
+ * 100 % at R25 == R_ref, 50 % at 1.5 R_ref, 0 % at 2 R_ref and beyond.
+ *
+ * ⚠️ FIRMWARE 0.40.0 REDEFINED IT (Chris, req #13, 2026-10-27; firmware PR
+ * #42) AND THE TWO SIDES MUST MOVE TOGETHER. Until then both published the D3
+ * ratio clamp(R_ref / R25, 0, 1); est::sohRatioPct in src/Estimate.h now
+ * computes clamp(100 * (2 - R25 / R_new), 0, 100). __tests__/sohVectors.test.ts
+ * pins this against the same golden rows as firmware test/soh_vectors.cpp.
+ * The thresholds in sohEstimation.ts are restated at the same resistance.
+ */
+export function sohFromRatio(rho: number): number {
+  return Math.max(0, Math.min(1, 2 - rho));
+}
+
+/**
+ * R25 / R_ref for a health fraction: the inverse of sohFromRatio on its
+ * unclamped range. At a clamped 0 the true ratio is 2 OR MORE, and at a
+ * clamped 1 it is 1 or less: pass the figure's own rho to the helpers below
+ * whenever it is known, else this edge value is used, which makes a term at
+ * least as wide as the truth.
+ */
+export function ratioFromSoh(v: number): number {
+  return 2 - Math.max(0, Math.min(1, v));
+}
+
+/**
+ * Health after the battery's R25 / R_ref is multiplied by `m`: a resistance
+ * error of a fraction u is m = 1 + u; a reference error is m = 1 / (1 + u).
+ * Exact and clamped - health is linear in rho, so nothing here is first-order.
+ */
+export function sohScaledR(v: number, m: number, rho: number = ratioFromSoh(v)): number {
+  return sohFromRatio(rho * m);
+}
+
+/**
+ * The two sides of a term for a fractional error `f` in R25 (or, to the same
+ * order, in R_ref), as health fractions: R25 (1 + f) reads lower, R25 (1 - f)
+ * higher. Unclamped that is rho f on each side - under the D3 ratio it was
+ * v f - so the same resistance scatter is a WIDER band in points than it was:
+ * rho is at least 1. At a clamp the side that cannot move is 0.
+ */
+export function sohRTerm(v: number, f: number, rho: number = ratioFromSoh(v)): { lo: number; hi: number } {
+  return {
+    lo: Math.max(0, v - sohFromRatio(rho * (1 + f))),
+    hi: Math.max(0, sohFromRatio(rho * (1 - f)) - v),
+  };
+}
+
+/**
  * The Critical Design Review specifies FOUR stated gains rather than a
  * continuous law: -20 C 1.55x, 0 C 1.20x, 25 C 1.00x, 60 C 0.95x.
  *

@@ -6,7 +6,7 @@
  */
 
 import { sohMethods, eolMethods, R_NEW_ENDPOINT, R_NEW_CDR_SLIDE, sohCdrLinearPct } from '../src/domain/methodsSoh';
-import { expectedNewResistance, computeSoh, cdrTempFactor, resistanceAt25C_Cdr, SOH_REPLACE_BELOW } from '../src/domain/sohEstimation';
+import { expectedNewResistance, computeSoh, cdrTempFactor, resistanceAt25C_Cdr, SOH_REPLACE_BELOW, SOH_REPLACE_RATIO } from '../src/domain/sohEstimation';
 import { Chemistry } from '../src/device/contract';
 import { qualify } from '../src/domain/qualifier';
 
@@ -41,7 +41,8 @@ describe('state of health', () => {
     const head = computeSoh({ cranks: [mk(1), mk(2), mk(3)], ratedCca: cca, chemistry: Chemistry.Flooded });
     const row = by(soh({ r0At25Cdr: resistanceAt25C_Cdr(r, 30) }), 'r0-endpoint').value!;
     expect(Math.abs(head.soh * 100 - row)).toBeLessThan(0.1);
-    expect(row).toBeCloseTo(72.7, 0);
+    // RE-PINNED (OPEN_WORK.md E8): 100 (2 - 5.2/3.78) = 62.4 % (72.7 % as the D3 ratio).
+    expect(row).toBeCloseTo(62.4, 0);
   });
   test('the CDR slide row reads about 5 % lower, and says so instead of claiming agreement', () => {
     // RE-PINNED 2026-10-01 (X-11 item 5): this asserted toBeLessThan(160),
@@ -52,17 +53,22 @@ describe('state of health', () => {
     const r = soh({ r0At25Cdr: resistanceAt25C_Cdr(0.0062, 38) });
     const slide = by(r, 'r0-cdr-slide').value!;
     const primary = by(r, 'r0-endpoint').value!;
-    expect(primary).toBeCloseTo(59.84, 1);
-    expect(primary - slide).toBeCloseTo(2.85, 1);
+    // RE-PINNED (E8): on the linear scale the primary is 100 (2 - R25/R_new) = 32.88 % (59.84 % as the ratio),
+    // and the slide's 4.8 % lower R_new costs 100 rho (2.268/2.160 - 1) points: 8.36 here, not 2.85.
+    const rho = resistanceAt25C_Cdr(0.0062, 38) / rNew;
+    expect(primary).toBeCloseTo(32.88, 1);
+    expect(primary - slide).toBeCloseTo(100 * rho * (2.268 / 2.160 - 1), 6);
+    expect(primary - slide).toBeCloseTo(8.36, 1);
     expect(by(r, 'r0-cdr-slide').caveat).not.toMatch(/agrees/i);
   });
-  test('twice the rule-of-thumb resistance is 50 % health, not zero', () => {
-    // RE-PINNED 2026-10-01 (D3): "SOH = 0 at 2x R_new" was the CDR's linear
-    // form and is retired as the definition. The ratio form reads 50 %; the
-    // linear form survives as the superseded row and still reads 0 there.
+  test('twice the rule-of-thumb resistance is 0 % health, and 1.5x is 50 %', () => {
+    // RE-PINNED AGAIN (E8, firmware 0.40.0): D3 (2026-10-01) retired the CDR's linear "SOH = 0 at 2x R_new"
+    // for the ratio, which read 50 % here; Chris's req #13 (2026-10-27) restores the linear definition on
+    // both sides, so the primary row and the CDR arithmetic agree again.
     const r = soh({ r0At25Cdr: 2 * rNew });
-    expect(by(r, 'r0-endpoint').value).toBeCloseTo(50, 1);
+    expect(by(r, 'r0-endpoint').value).toBeCloseTo(0, 6);
     expect(sohCdrLinearPct(2 * rNew, rNew)).toBeCloseTo(0, 6);
+    expect(by(soh({ r0At25Cdr: 1.5 * rNew }), 'r0-endpoint').value).toBeCloseTo(50, 6);
   });
   test('the superseded SAE row shows the saturation the firmware used to publish', () => {
     // 6.3 mOhm at 600 CCA against 5.4/600 = 9 mOhm reads 129.8 % linear,
@@ -73,7 +79,7 @@ describe('state of health', () => {
   });
   test('the battery\'s own baseline is the reference when it exists, as in computeSoh', () => {
     const r = soh({ r0At25Cdr: 0.006, baselineResistance: 0.005 });
-    expect(by(r, 'r0-endpoint').value).toBeCloseTo(100 * 0.005 / 0.006, 6);
+    expect(by(r, 'r0-endpoint').value).toBeCloseTo(100 * (2 - 0.006 / 0.005), 6);
     expect(by(r, 'r0-endpoint').basis).toMatch(/baseline/);
   });
   test('no rating means no scale, so no number', () => {
@@ -92,8 +98,12 @@ describe('state of health', () => {
     expect(by(r, 'cca-device').basis).toMatch(/NOT a CCA/);
   });
   test('the app CCA row is the primary constant read the other way', () => {
+    // RE-PINNED (E8): the CCA row is the ratio R_new/R25 (70.2 %), no longer the health number itself;
+    // read through the linear formula, 2 - 1/ratio, it is the primary row (57.7 %).
     const r = soh({ r0At25Cdr: 0.005163, r0Raw: 0.005163, tempC: 25, ratedCca: 625 });
-    expect(by(r, 'cca-ratio').value).toBeCloseTo(by(r, 'r0-endpoint').value!, 0);
+    const ratio = by(r, 'cca-ratio').value! / 100;
+    expect(100 * (2 - 1 / ratio)).toBeCloseTo(by(r, 'r0-endpoint').value!, 0);
+    expect(by(r, 'cca-ratio').value).toBeCloseTo(70.2, 0);
   });
 
   test('the CDR constant matches expectedNewResistance to within 10%', () => {
@@ -124,8 +134,10 @@ describe('end of life (SOH-11: the wear trend; C29: the superseded regression ke
     atThresholdNow: false, rNowOhm: 0.005, segment: 'B', fromS: 0, ...over,
   });
   test('a published trend shows its middle months (in days) with its range; the condemn point is the headline\'s own', () => {
-    const rDead = expectedNewResistance(600) / SOH_REPLACE_BELOW;
+    // E8: the linear replace line (46.2 %) sits at the resistance the 0.65 ratio did.
+    const rDead = expectedNewResistance(600) / SOH_REPLACE_RATIO;
     expect(rDead * 1000).toBeCloseTo(5.815, 2);
+    expect(expectedNewResistance(600) * (2 - SOH_REPLACE_BELOW) * 1000).toBeCloseTo(5.815, 2);
     const r = eolMethods({ wear: wear({}) });
     expect(r[0].id).toBe('wear-trend');
     expect(r[0].primary).toBe(true);
@@ -159,7 +171,7 @@ describe('SOH-14: one resistance - with the crank in hand every row reads intern
   test('the primary row equals the headline formula on internalResistance; the board\'s r_int is its own row', () => {
     const r = sohMethods({ crank, r0At25: 0.009, r0At25Cdr: 0.009, ratedCca: 640, measuredCca: null });
     const rApp = (12.6 - 8.4) / 800;
-    expect(by(r, 'r0-endpoint').value).toBeCloseTo((expectedNewResistance(640) / resistanceAt25C_Cdr(rApp, 30)) * 100, 9);
+    expect(by(r, 'r0-endpoint').value).toBeCloseTo((2 - resistanceAt25C_Cdr(rApp, 30) / expectedNewResistance(640)) * 100, 9);
     expect(by(r, 'board-rint').value).toBeCloseTo(5.30, 9);
     expect(by(r, 'board-rint').label).toBe('Board’s dV/dI (subtracts the pre-crank current)');
   });
@@ -190,8 +202,11 @@ describe('SOH-14: one resistance - with the crank in hand every row reads intern
 
   // B3.3 review: the subset rows carried a Qualified from the rank interval alone, so at 640 CCA (rated basis) the
   // overnight row read 'confirmed' [63.4-64.6] beside computeSoh's 'estimated' [53.2-76.3] for the same number.
+  // E8: `soh` is health on the linear scale, R25 = R_new (2 - soh). The values are 0.70 / 0.80 / 0.90 (were
+  // 0.64 / 0.75 / 0.9 as ratios): under about 0.65 a rated-basis range is now wider than the Rough bar and
+  // withheld, and these tests need a published figure to compare rows against.
   const restedAt = (soh: number, n: number) => Array.from({ length: n }, (_, i) => {
-    const r25 = (expectedNewResistance(640) / soh) * (1 + ((i % 5) - 2) * 0.002);
+    const r25 = (expectedNewResistance(640) * (2 - soh)) * (1 + ((i % 5) - 2) * 0.002);
     const r = r25 * cdrTempFactor(30);
     return {
       seq: n - i, uptimeMs: 0, epochS: 1_790_000_000 + (n - i) * 86400, vRest: 12.6, vMin: 12.6 - 800 * r, iPeak: -800,
@@ -200,7 +215,7 @@ describe('SOH-14: one resistance - with the crank in hand every row reads intern
       restClass: 'rested' as const, captureRev: 3,
     };
   });
-  test.each([0.64, 0.75, 0.9])('the overnight row never carries a better tier or a narrower range than the headline (health %p, rated basis)', (h) => {
+  test.each([0.7, 0.8, 0.9])('the overnight row never carries a better tier or a narrower range than the headline (health %p, rated basis)', (h) => {
     const s = computeSoh({ cranks: restedAt(h, 10), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
     expect(s.headlineSet).toBe('rested');
     const row = by(sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: s.subsets }), 'soh-rested');
@@ -212,7 +227,8 @@ describe('SOH-14: one resistance - with the crank in hand every row reads intern
     expect(row.qualified!.terms.map((t) => t.id)).toEqual(expect.arrayContaining(['soh-precision', 'derate', 'temp-curve']));
   });
   test('the all and restarts rows carry the same reference terms; a bare subset (no computeSoh q) carries no Qualified', () => {
-    const cs = restedAt(0.64, 10).map((c, i) => ({ ...c, restClass: (i % 2 ? 'rested' : 'restart') as 'rested' | 'restart' }));
+    // E8: 1.0, not 0.64 - with restarts in the set the restart term pushes a rated-basis 0.9 past the Rough bar.
+    const cs = restedAt(1.0, 10).map((c, i) => ({ ...c, restClass: (i % 2 ? 'rested' : 'restart') as 'rested' | 'restart' }));
     const s = computeSoh({ cranks: cs, ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
     const r = sohMethods({ crank, r0At25: null, ratedCca: 640, measuredCca: null, subsets: s.subsets });
     for (const id of ['soh-rested', 'soh-all', 'soh-restarts']) {
@@ -226,7 +242,7 @@ describe('SOH-14: one resistance - with the crank in hand every row reads intern
     expect(by(rb, 'soh-rested').caveat).toMatch(/rank interval/);
   });
   test('a subset whose own Qualified is withheld shows no number: the rank interval and the reason stay in the caveat (B3.3 review round 3)', () => {
-    const s = computeSoh({ cranks: restedAt(0.64, 10), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
+    const s = computeSoh({ cranks: restedAt(0.8, 10), ratedCca: 640, chemistry: Chemistry.Flooded, now: 1_790_000_000 + 12 * 86400 });
     const q = s.subsets.rested.q!;
     // A range too wide for Rough is withheld (the qualifier itself decides; this test adds a wide one-sided term).
     const wide = qualify('health_pct', q.value, [...q.terms, { id: 'soc-r-effect', label: 'wide', kind: 'bound', lo: 0, hi: 60, resolved: false }], q.caps);

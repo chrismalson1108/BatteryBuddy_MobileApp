@@ -302,14 +302,37 @@ describe('diagnostics', () => {
     expect(text).toContain('Device SOH');
     expect(text).toContain('100.0 %');
     expect(text).not.toContain('ratio model');
+    expect(text).not.toContain('linear model');
     expect(text).toContain('Shown for comparison only');
   });
 
-  it('control: 0.28.0 earns the ratio-model label and no caveat', async () => {
+  // ⚠️ RE-PINNED (OPEN_WORK.md E8, firmware 0.40.0): the app's health is now
+  // linear, 2 - R25/R_new, so a 0.28-0.39 board's ratio is no longer the app's
+  // formula and is captioned as a comparison; only 0.40+ earns the bare label.
+  it('0.28.0 is the ratio model, captioned as reading higher than the app', async () => {
     withSoh('0.28.0');
     const D = Screen();
     const { text } = await render(<D />);
     expect(text).toContain('ratio model');
+    expect(text).not.toContain('linear model');
+    expect(text).toContain('Shown for comparison only');
+    expect(text).toContain('reads higher than the app');
+  });
+
+  it('control: 0.39.0 is still the ratio model', async () => {
+    withSoh('0.39.0');
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('ratio model');
+    expect(text).toContain('Shown for comparison only');
+  });
+
+  it('control: 0.40.0 earns the linear-model label and no caveat', async () => {
+    withSoh('0.40.0');
+    const D = Screen();
+    const { text } = await render(<D />);
+    expect(text).toContain('linear model');
+    expect(text).not.toContain('ratio model');
     expect(text).not.toContain('Shown for comparison only');
   });
 
@@ -632,10 +655,15 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
   const SE = () => require('../src/domain/sohEstimation') as typeof import('../src/domain/sohEstimation');
   const flatOf = (t: string) => t.replace(/\s+/g, ' ');
 
-  /** computeSoh over ten rested cranks (21-60 °C) of a battery at health h on the fixture's rating. */
+  /**
+   * computeSoh over ten rested cranks (21-60 °C) of a battery at health h on the fixture's rating.
+   * ⚠️ E8 (firmware 0.40.0): h is LINEAR health, R25 = R_new (2 - h) (it was the ratio, R_new / h). On the
+   * rated basis a range is wider than the Rough bar below about h = 0.65, so the straddling Rough figure
+   * these tests render is h = 0.70 (it was the ratio 0.64).
+   */
   function sohAt(h: number, newestS: number): import('../src/domain/sohEstimation').SohResult {
     const se = SE();
-    const r25 = se.expectedNewResistance(FIX.ratedCca, 0) / h;
+    const r25 = se.expectedNewResistance(FIX.ratedCca, 0) * (2 - h);
     const temps = [21, 30, 45, 60, 25];
     const cranks = Array.from({ length: 10 }, (_, i) => {
       const T = temps[i % temps.length];
@@ -656,7 +684,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
 
   it('health: the figure with its full band and tier, the label from the interval, the CCA range; the Why card lists the terms', async () => {
     const nowS = Math.floor(Date.now() / 1000);
-    const soh = sohAt(0.64, nowS - 3600);
+    const soh = sohAt(0.70, nowS - 3600);
     expect(soh.q && soh.q.tier).toBe('rough');
     withSummary({ soh });
     setParams({ id: FIX.vehicleId });
@@ -669,7 +697,8 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // the less definite label (theme.healthInterval uses displayEdges).
     expect(flat).toContain('Health Watch or replace - undetermined');
     expect(flat).not.toContain('At replace line');
-    expect(flat).toContain('Range 50–80%');
+    // E8: the h = 0.70 figure's range is shown "40–95%" on the 5-point grid (the ratio 0.64 showed "50–80%").
+    expect(flat).toContain('Range 40–95%');
     expect(flat).toMatch(/Range \d+–\d+%/);
     expect(flat).toMatch(/cranks like \d+–\d+ CCA/);
     expect(flat).toMatch(/Why ≈\d+%/);
@@ -769,14 +798,14 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
 
   it('fleet card: the same health rendering, and the CCA as a range, never "≈N CCA"', async () => {
     const nowS = Math.floor(Date.now() / 1000);
-    withSummary({ soh: sohAt(0.64, nowS - 3600) });
+    withSummary({ soh: sohAt(0.70, nowS - 3600) });
     const Fs = F();
     const home = flatOf((await render(<Fs />)).text);
     // RE-PINNED by B4.1 review round 3: the same Rough "50–80%" range as the vehicle screen, so the same
     // label judged on the shown range (was 'At replace line' beside a range reaching the watch line).
     expect(home).toContain('Watch or replace - undetermined');
     expect(home).not.toContain('At replace line');
-    expect(home).toContain('50–80% · Rough');
+    expect(home).toContain('40–95% · Rough');   // E8, as the vehicle screen
     expect(home).toMatch(/≈\d+%/);
     expect(home).toMatch(/\d+–\d+% · Rough/);
     expect(home).toMatch(/\d+–\d+ CCA/);
@@ -864,7 +893,7 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
   /** Ten rested cranks of a battery at health h, each with the given overrides (SYNTHETIC wiring check). */
   function cranksAt(h: number, newestS: number, over: Record<string, unknown> = {}) {
     const se = SE();
-    const r25 = se.expectedNewResistance(FIX.ratedCca, 0) / h;
+    const r25 = se.expectedNewResistance(FIX.ratedCca, 0) * (2 - h);   // E8: linear health, as sohAt
     const temps = [21, 30, 45, 60, 25];
     return Array.from({ length: 10 }, (_, i) => {
       const T = temps[i % temps.length];
@@ -913,7 +942,8 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
     // D53 / C18 (the Falcon case): only below-gate starts (about 56 % charge) - provisionalSoh's 'soft'
     // source, capped Rough, with the one-sided charge term. SYNTHETIC wiring check.
     const nowS = Math.floor(Date.now() / 1000);
-    const input = { cranks: cranksAt(0.6, nowS - 3600, { vRest: 12.3 }), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
+    // E8: h = 0.95 linear (was the ratio 0.6): below about 0.9 a soft rated-basis range is now withheld.
+    const input = { cranks: cranksAt(0.95, nowS - 3600, { vRest: 12.3 }), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
     const soh = SE().computeSoh(input);
     const sohProvisional = SE().provisionalSoh(input, soh)!;
     expect([soh.band, sohProvisional.source, sohProvisional.q?.tier]).toEqual(['unknown', 'soft', 'rough']);
@@ -942,7 +972,8 @@ describe('B4.1 - the vehicle screen and the fleet card', () => {
   it('B5.3 (was B4.1 review round 2): a "rested-few" provisional health shows its own tier and range, on both screens', async () => {
     // provisionalSoh's own path: two rested starts, fewer than a band needs. SYNTHETIC wiring check.
     const nowS = Math.floor(Date.now() / 1000);
-    const input = { cranks: cranksAt(0.6, nowS - 3600).slice(0, 2), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
+    // E8: h = 1.0 linear (was the ratio 0.6): with one start's scatter a rated-basis 0.95 is past the Rough bar.
+    const input = { cranks: cranksAt(1.0, nowS - 3600).slice(0, 2), ratedCca: FIX.ratedCca, chemistry: 0, ratedAh: 60, deviceId: FIX.deviceId, now: nowS } as any;
     const soh = SE().computeSoh(input);
     const sohProvisional = SE().provisionalSoh(input, soh)!;
     expect(sohProvisional.source).toBe('rested-few');
