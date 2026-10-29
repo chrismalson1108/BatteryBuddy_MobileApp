@@ -19,6 +19,25 @@ section Z for the current state.
 
 ---
 
+## E8. Asked for by Chris, 2026-10-29
+
+1. **Developer Mode: one screen, not two.** Calibration + live telemetry
+   (/developer) and the console terminal (/developer-terminal) combined into
+   the single Developer Mode landing screen; "Open terminal" and the separate
+   route removed. The terminal keeps its chat layout (transcript in its own
+   ScrollView with Jump to latest, the input row fixed outside every scroll
+   region inside the KeyboardAvoidingView, the draft never written by
+   incoming output); calibration controls sit above it in their own bounded,
+   collapsible scroll region, and the live readout is a fixed strip at the
+   top. App-only, no wire change.
+2. **Developer Mode: connecting is flaky** - he often taps Connect several
+   times before a connection holds. Harden the connect/reconnect path: a
+   retry tap is always one clean new attempt, never a pile-up, and a failed
+   attempt never leaves the UI stuck between states.
+3. **Developer Mode: leaving takes 3-4 back taps.** Repeated connects and the
+   old separate terminal screen stacked screen instances; one back tap must
+   leave Developer Mode.
+
 ## E7. Asked for by Chris, 2026-10-26
 
 1. **Developer Mode: zero a board with no shunt fitted.** Bench board with

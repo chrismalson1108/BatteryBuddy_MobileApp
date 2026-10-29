@@ -206,6 +206,32 @@ async function waitForPoweredOn(mgr: BleManager, boundMs = POWERED_ON_WAIT_MS): 
   });
 }
 
+/** How long a connect waits for a cancel to land before going on regardless. */
+const CANCEL_SETTLE_MS = 2_000;
+
+/**
+ * Wait for `work` to settle, at most `ms`; never throws. A cancel that rejects
+ * (nothing was connected) or hangs must not turn into a second failure.
+ */
+async function settleWithin(work: () => unknown, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(work).catch(() => { /* never connected */ }),
+      new Promise<void>((r) => { timer = setTimeout(r, ms); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** If the OS still holds a link to this peripheral, cancel it (bounded) before a fresh connect. */
+async function releaseStaleLink(mgr: BleManager, id: string): Promise<void> {
+  let held = false;
+  try { held = typeof mgr.isDeviceConnected === 'function' && (await mgr.isDeviceConnected(id)) === true; } catch { /* unknown peripheral */ }
+  if (held) await settleWithin(() => mgr.cancelDeviceConnection(id), CANCEL_SETTLE_MS);
+}
+
 export class BleTransport implements Transport {
   readonly kind = 'ble' as const;
   readonly id: string;
@@ -273,6 +299,13 @@ export class BleTransport implements Transport {
     try {
       this.emitter.set({ phase: 'connecting' });
       await waitForPoweredOn(mgr);
+      // ⚠️ A LINK THE OS STILL HOLDS IS RELEASED FIRST (Chris, 2026-10-29: "tap
+      // connect repeatedly before it holds"). A previous attempt that timed out,
+      // or one whose cancel had not landed yet, can leave CoreBluetooth
+      // connected to this peripheral with no transport owning it; the next
+      // connectToDevice then fails or races that ghost, and only the attempt
+      // AFTER the failure's own cancel holds.
+      await releaseStaleLink(mgr, this.id);
       let dev = await mgr.connectToDevice(this.id, { timeout: 12_000 });
 
       this.emitter.set({ phase: 'discovering' });
@@ -323,9 +356,9 @@ export class BleTransport implements Transport {
       this.teardownSubscriptions();
       // It returns a promise that REJECTS when connectToDevice itself failed
       // (nothing to cancel); that is the expected case, not a fault.
-      try {
-        void Promise.resolve(mgr.cancelDeviceConnection(this.id)).catch(() => { /* never connected */ });
-      } catch { /* gone */ }
+      // Awaited (bounded), so a retry tapped the moment the error shows starts
+      // on a released link instead of racing this cancel.
+      await settleWithin(() => mgr.cancelDeviceConnection(this.id), CANCEL_SETTLE_MS);
       this.device = null;
       this.emitter.set({ phase: 'error', message: e?.message ?? String(e), recoverable: true });
       throw e;

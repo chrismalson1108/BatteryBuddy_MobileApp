@@ -55,12 +55,25 @@ jest.mock('react-native-ble-plx', () => {
   }
   const devices = new Map();
   const cancelled: any[] = [];
+  const calls: string[] = [];
+  /** Peripherals the "OS" still holds a link to. */
+  const held = new Set<any>();
   class BleManager {
-    async connectToDevice(id: any) { const d = new FakeDevice(id); devices.set(id, d); return d; }
-    cancelDeviceConnection(id: any) { cancelled.push(id); return Promise.resolve(); }
+    async connectToDevice(id: any) {
+      calls.push(`connect ${id}`);
+      if (held.has(id) && (global as any).__connectFailsWhileHeld) throw new Error('Device is already connected');
+      const d = new FakeDevice(id); devices.set(id, d); held.add(id); return d;
+    }
+    cancelDeviceConnection(id: any) {
+      calls.push(`cancel ${id}`);
+      cancelled.push(id);
+      const gate = (global as any).__cancelGate as Promise<void> | undefined;
+      return (gate ?? Promise.resolve()).then(() => { held.delete(id); });
+    }
+    async isDeviceConnected(id: any) { return held.has(id); }
     async state() { return 'PoweredOn'; }
   }
-  return { BleManager, __devices: devices, __cancelled: cancelled };
+  return { BleManager, __devices: devices, __cancelled: cancelled, __calls: calls, __held: held };
 });
 
 import FW from './fixtures/firmware_vectors.json';
@@ -161,5 +174,72 @@ describe('connectInner: a failure after the link is up releases it BEFORE the er
     const { atError } = await failingConnect('ci-2');
     expect(atError).toHaveLength(1);
     expect(atError[0]).toMatchObject({ cancelled: true, device: null });
+  });
+});
+
+/*
+ * Chris, 2026-10-29: he often had to tap Connect several times before a
+ * connection held. Two ways the transport made the NEXT attempt race the last
+ * one: a link the OS still held (a timed-out attempt, a cancel not yet landed)
+ * was connected over, and the failure path's cancel was fire-and-forget, so a
+ * retry tapped the moment the error showed started before it landed.
+ */
+describe('connect: every attempt starts on a released link', () => {
+  beforeEach(() => { mock().__held.clear(); mock().__calls.length = 0; });
+  afterEach(() => {
+    delete (global as any).__connectFailsWhileHeld; delete (global as any).__cancelGate;
+    delete (global as any).__monitorFails;
+    mock().__held.clear(); mock().__calls.length = 0;
+  });
+
+  it('a link the OS still holds is cancelled before the new connect, and the connect then holds', async () => {
+    (global as any).__connectFailsWhileHeld = true;
+    mock().__held.add('st-1');
+    const t = new BleTransport('st-1');
+    await t.connect();
+    expect(t.state.phase).toBe('ready');
+    expect(mock().__calls.slice(0, 2)).toEqual(['cancel st-1', 'connect st-1']);
+  });
+
+  it('no stale link: no cancel before the connect', async () => {
+    const t = new BleTransport('st-2');
+    await t.connect();
+    expect(mock().__calls[0]).toBe('connect st-2');
+  });
+
+  it('a failed attempt reports its error only after its cancel has landed, so an immediate retry holds', async () => {
+    (global as any).__monitorFails = new Error('monitor refused');
+    let open!: () => void;
+    (global as any).__cancelGate = new Promise<void>((r) => { open = r; });
+    const t = new BleTransport('st-3');
+    const phases: string[] = [];
+    t.onConnectionChange((s) => phases.push(s.phase));
+    const p = t.connect();
+    await tick(20);
+    expect(phases).not.toContain('error');           // still waiting on the cancel
+    open();
+    await expect(p).rejects.toThrow('monitor refused');
+    expect(phases.at(-1)).toBe('error');
+    expect(mock().__held.has('st-3')).toBe(false);
+
+    // The retry the user taps next starts clean and holds.
+    delete (global as any).__monitorFails; delete (global as any).__cancelGate;
+    (global as any).__connectFailsWhileHeld = true;
+    await t.connect();
+    expect(t.state.phase).toBe('ready');
+  });
+
+  it('a cancel that never settles does not hang the failure: it is bounded', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      (global as any).__monitorFails = new Error('monitor refused');
+      (global as any).__cancelGate = new Promise<void>(() => {});
+      const t = new BleTransport('st-4');
+      const p = t.connect();
+      const settled = expect(p).rejects.toThrow('monitor refused');
+      await tick(20);
+      await jest.advanceTimersByTimeAsync(2_100);
+      await settled;
+    } finally { jest.useRealTimers(); }
   });
 });

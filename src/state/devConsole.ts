@@ -1,8 +1,8 @@
 /**
  * Developer Mode's terminal: the transcript, the line being composed, and the
- * one line in flight. Shared by /developer (calibration results append here)
- * and /developer-terminal (the chat-style terminal), and kept out of both
- * components so the rules below can be tested without rendering.
+ * one line in flight. /developer shows it below the calibration controls (whose
+ * results append here too); it is kept out of the component so the rules below
+ * can be tested without rendering.
  *
  * ⚠️ THE DRAFT IS THE USER'S, AND ONLY THE USER WRITES IT. On a serial monitor
  * incoming output lands in the same stream as the keystrokes and steps on
@@ -112,9 +112,8 @@ export async function sendDraft(send: (cmd: Command, arg: Uint8Array) => Promise
 
 /**
  * Feed this transport's console replies into the transcript. Reference-counted
- * per transport, so /developer and /developer-terminal can both hold it while
- * mounted (the stack keeps /developer alive underneath) and a reply is never
- * delivered twice. Returns the release.
+ * per transport, so any number of holders share one subscription and a reply
+ * is never delivered twice. Returns the release.
  */
 let attached: { transport: Transport; off: () => void; holders: number } | null = null;
 export function attachConsole(transport: Transport): () => void {
