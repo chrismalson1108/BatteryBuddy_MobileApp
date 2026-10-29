@@ -295,6 +295,44 @@ describe('the /developer screen: calibration, live readout and terminal in one c
     expect(calPanel()).toBeDefined();
   });
 
+  it('a console line in flight locks the calibration buttons, and a calibration in flight locks Send', async () => {
+    await mount();
+    const apply = () => tree.root.findAll((n) => n.props?.testID === 'dev-temp-apply' && n.props?.disabled !== undefined)[0];
+    const sendBtn = () => byId(tree, 'dev-term-send', 'disabled');
+    expect(apply().props.disabled).toBe(false);
+    await act(async () => { input().props.onChangeText('status'); });
+    await act(async () => { await sendDraft(jest.fn(async () => {}), '0.36.0'); });
+    expect(useDevConsole.getState().awaiting).toBe('status');
+    expect(apply().props.disabled).toBe(true);
+    await act(async () => { deliver('ok', OK); });
+    expect(apply().props.disabled).toBe(false);
+
+    // Now a calibration: Zero -> confirm; while its settle runs, Send is disabled.
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const zero = tree.root.findAll((n) => n.props?.label === 'Zero' && typeof n.props?.onPress === 'function')[0];
+    await act(async () => { zero.props.onPress(); });
+    const go = (alert.mock.calls.at(-1)![2] as any[]).find((b) => b.text === 'Zero');
+    await act(async () => { go.onPress(); await Promise.resolve(); await Promise.resolve(); });
+    expect(sendBtn().props.disabled).toBe(true);
+    await act(async () => { await jest.advanceTimersByTimeAsync(1_600); });
+    expect(sendBtn().props.disabled).toBe(false);
+    alert.mockRestore();
+  });
+
+  it('switching to a different board clears the previous board\'s firmware and last results', async () => {
+    const tr = require('../test-utils/storeFixture').fixtureTransport({ firmware: '0.36.0' });
+    fixtureStore.setState({ transport: tr });
+    await mount();
+    expect(textOf(tree)).toContain('fw 0.36.0');
+    const other = require('../test-utils/storeFixture').fixtureTransport({ firmware: '0.39.0' });
+    other.readInfo = async () => { throw new Error('read failed'); };
+    other.subscribeConsoleOutput = () => () => {};
+    await act(async () => { fixtureStore.setState({ transport: other, activeDeviceId: 'feedfacecafe' }); });
+    expect(textOf(tree)).not.toContain('fw 0.36.0');
+    expect(textOf(tree)).toContain('fw —');
+  });
+
   it('the console subscription is released when the screen goes', async () => {
     const off = jest.fn();
     const transport: any = fixtureStore.getState().transport;
@@ -357,11 +395,27 @@ describe('Developer Mode: connecting and leaving', () => {
     expect(findAll(t, 'dev-reconnect')).toHaveLength(0);
   });
 
-  it('while the store is mid-connect (an automatic attempt), Reconnect is disabled', async () => {
+  it('while the store is mid-connect (an automatic attempt), Reconnect and Pick a board are both disabled', async () => {
     rememberBenchBoard(BENCH);
     fixtureStore.setState({ transport: null, connection: { phase: 'connecting' }, activeDeviceId: null });
     const t = await render('/developer', require('../src/app/developer').default);
     expect(byId(t, 'dev-reconnect').props.disabled).toBe(true);
+    expect(byId(t, 'dev-connect', 'disabled').props.disabled).toBe(true);
+    await act(async () => { byId(t, 'dev-connect').props.onPress(); });
+    expect(nav().__router.push).not.toHaveBeenCalled();
+  });
+
+  it('a failure reason does not outlive a connection that held, however it was made', async () => {
+    rememberBenchBoard(BENCH);
+    await disconnected();
+    (fixtureStore.getState().connectTo as jest.Mock).mockImplementation(async () => { throw new Error('connect timed out'); });
+    const t = await render('/developer', require('../src/app/developer').default);
+    await act(async () => { byId(t, 'dev-reconnect').props.onPress(); });
+    expect(textOf(t)).toContain('Could not connect: connect timed out');
+    // Paired through the scan screen instead; later the board drops again.
+    await act(async () => { fixtureStore.setState({ transport: require('../test-utils/storeFixture').fixtureTransport(), connection: { phase: 'ready' } }); });
+    await disconnected();
+    expect(textOf(t)).not.toContain('connect timed out');
   });
 
   it('a row tapped three times on the scan screen connects once', async () => {

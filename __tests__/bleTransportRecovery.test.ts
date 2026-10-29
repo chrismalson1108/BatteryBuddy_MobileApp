@@ -30,6 +30,8 @@ jest.mock('react-native-ble-plx', () => {
     constructor(id: any) { this.id = id; }
     async requestMTU() { return this; }
     async discoverAllServicesAndCharacteristics() {
+      const gate = (global as any).__discoverGate as Promise<void> | undefined;
+      if (gate) await gate;
       const fail = (global as any).__discoverFails;
       if (fail) throw fail;
       return this;
@@ -241,5 +243,48 @@ describe('connect: every attempt starts on a released link', () => {
       await jest.advanceTimersByTimeAsync(2_100);
       await settled;
     } finally { jest.useRealTimers(); }
+  });
+
+  it('a cancel that has not landed is not connected over: the attempt fails, saying to try again', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      mock().__held.add('st-5');
+      (global as any).__cancelGate = new Promise<void>(() => {});
+      const t = new BleTransport('st-5');
+      const settled = expect(t.connect()).rejects.toThrow(/still closing - try again/);
+      await tick(20);
+      await jest.advanceTimersByTimeAsync(2_100);     // the stale link's cancel: bounded
+      await tick(20);
+      await jest.advanceTimersByTimeAsync(2_100);     // the failure path's own cancel: bounded
+      await settled;
+      expect(mock().__calls.filter((c: string) => c === 'connect st-5')).toHaveLength(0);
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('an older attempt that fails after a newer one connected does not cancel the newer link', async () => {
+    let releaseOld!: () => void;
+    (global as any).__discoverGate = new Promise<void>((r) => { releaseOld = r; });
+    (global as any).__discoverFails = new Error('old discovery failed');
+    const old = new BleTransport('st-6');
+    const oldPhases: string[] = [];
+    old.onConnectionChange((s) => oldPhases.push(s.phase));
+    const oldP = old.connect();
+    await tick(20);                                   // the old attempt is parked in discovery
+
+    // The user's retry: a new transport for the same board, which connects.
+    delete (global as any).__discoverGate; delete (global as any).__discoverFails;
+    const fresh = new BleTransport('st-6');
+    await fresh.connect();
+    expect(fresh.state.phase).toBe('ready');
+    const cancelsBefore = mock().__calls.filter((c: string) => c === 'cancel st-6').length;
+
+    (global as any).__discoverFails = new Error('old discovery failed');
+    releaseOld();
+    await expect(oldP).rejects.toThrow();
+    delete (global as any).__discoverFails;
+    expect(mock().__calls.filter((c: string) => c === 'cancel st-6')).toHaveLength(cancelsBefore);
+    expect(mock().__held.has('st-6')).toBe(true);
+    expect(fresh.state.phase).toBe('ready');
+    expect(oldPhases).not.toContain('error');          // a superseded attempt says nothing
   });
 });

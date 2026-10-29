@@ -51,6 +51,9 @@ export default function ConnectScreen() {
   // ANOTHER full connect after the first, whose first step is to disconnect
   // the board that had just connected.
   const picking = useRef(false);
+  // A scanner's start() can await the radio powering on; a screen gone by then must not be left scanning.
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   const startScan = useCallback(async () => {
     setScanError(null);
@@ -79,6 +82,7 @@ export default function ConnectScreen() {
       const sim = new SimScanner();
       scanners.current.push(sim);
       await sim.start(add);
+      if (!alive.current) { stopScan(); return; }
     }
 
     if (BLE_AVAILABLE) {
@@ -87,6 +91,7 @@ export default function ConnectScreen() {
         const ble = new BleScanner();
         scanners.current.push(ble);
         await ble.start(add);
+        if (!alive.current) { stopScan(); return; }
       } catch (e: any) {
         setScanError(e?.message ?? 'Bluetooth unavailable');
       }

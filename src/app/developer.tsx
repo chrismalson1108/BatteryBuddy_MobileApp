@@ -77,9 +77,11 @@ export default function DeveloperScreen() {
     connectTo: s.connectTo,
   })));
   const connected = transport != null && connection.phase === 'ready';
-  const { log, draft, draftError, awaiting } = useDevConsole(useShallow((s) => ({
-    log: s.log, draft: s.draft, draftError: s.draftError, awaiting: s.awaiting,
-  })));
+  // The transcript and the draft are read by <TerminalPane> alone, so a keystroke or a reply re-renders
+  // the terminal, not the calibration panel. Here: only whether a console line is in flight, and whether
+  // there is anything to clear.
+  const consoleBusy = useDevConsole((s) => s.awaiting != null);
+  const hasLog = useDevConsole((s) => s.log.length > 0);
 
   // Console replies into the transcript while this screen is up; released on unmount or a new transport.
   useEffect(() => (transport ? attachConsole(transport) : undefined), [transport]);
@@ -105,10 +107,20 @@ export default function DeveloperScreen() {
   const refresh = useCallback(async () => {
     if (!transport) return;
     try { setCfg(await transport.readConfig()); } catch (e: any) { append({ line: 'read config', detail: [e?.message ?? String(e)], tone: 'error' }); }
-    try { setFirmware((await transport.readInfo()).firmware); } catch { /* the strip says "—" */ }
+    try { setFirmware((await transport.readInfo()).firmware); } catch { setFirmware(null); /* the strip says "—" */ }
   }, [transport, append]);
 
   useEffect(() => { if (connected) void refresh(); }, [connected, refresh]);
+  // ⚠️ A DIFFERENT BOARD IS A CLEAN SLATE. /connect returns to THIS screen
+  // (dismissTo), so without this a switch from board A to board B kept A's
+  // firmware (and its "too old" refusals), A's Config as the diff's fallback
+  // `before`, and A's last results under each control.
+  const boardSeen = useRef(activeDeviceId);
+  useEffect(() => {
+    if (activeDeviceId == null || activeDeviceId === boardSeen.current) return;
+    boardSeen.current = activeDeviceId;
+    setCfg(null); setFirmware(null); setLast({});
+  }, [activeDeviceId]);
 
   // ---- reconnecting the bench board ----
   // ⚠️ ONE ATTEMPT PER TAP, AND NEVER A SECOND WHILE ONE RUNS (Chris,
@@ -121,10 +133,12 @@ export default function DeveloperScreen() {
   const bench = lastBenchBoard();
   const linking = useRef(false);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
   const phaseBusy = connection.phase === 'connecting' || connection.phase === 'discovering';
+  // A connection that holds ends the last failure's story, however it was made.
+  useEffect(() => { if (connected) setLinkError(null); }, [connected]);
   const reconnect = async () => {
     if (!bench || linking.current || connected) return;
     linking.current = true;
@@ -139,11 +153,11 @@ export default function DeveloperScreen() {
       if (mounted.current) setLinkBusy(false);
     }
   };
-  const pickBoard = () => router.push({ pathname: '/connect', params: { devMode: '1' } });
+  const pickBoard = () => { if (!linkBusy && !phaseBusy) router.push({ pathname: '/connect', params: { devMode: '1' } }); };
 
   /** Send one command, wait, re-read Config, and log the diff. The only path every button takes. */
   const run = async (cmd: DevCommand, arg: Uint8Array | undefined, line: string) => {
-    if (!transport || busy != null) return;
+    if (!transport || busy != null || useDevConsole.getState().awaiting != null) return;
     setBusy(cmd);
     let before: DeviceConfig | null = cfg;
     try { before = await transport.readConfig(); } catch { /* fall back to the last read */ }
@@ -262,7 +276,11 @@ export default function DeveloperScreen() {
   // override becomes one. `busy` covers this screen only.
   const isSim = transport?.kind === 'sim';
   const oldFirmware = !isSim && firmwareAtLeast(firmware, CAL_OVER_BLE_FIRMWARE) === false;
-  const disabled = !connected || busy != null;
+  // ⚠️ ONE COMMAND IN FLIGHT ON THIS SCREEN, CALIBRATION OR CONSOLE. A console
+  // line run inside a calibration's settle window would be diffed and reported
+  // as that button's result (and a typed `zero` can coalesce with a bench
+  // override on the board), so each locks the other out.
+  const disabled = !connected || busy != null || consoleBusy;
 
   // ---- the column: its height (shrinks under the keyboard) caps the calibration panel ----
   const root = useRef<View>(null);
@@ -285,6 +303,8 @@ export default function DeveloperScreen() {
   const [calEditing, setCalEditing] = useState(false);
   const calHiddenForTyping = termFocused && kbUp;
   const calShown = calOpen && !calHiddenForTyping;
+  // A field unmounted with the panel sends no reliable blur.
+  useEffect(() => { if (!calShown) setCalEditing(false); }, [calShown]);
   const calMax = colH > 0 ? Math.round(colH * (calEditing ? CAL_SHARE_EDITING : CAL_SHARE)) : 280;
   const onCalHeader = () => {
     if (calHiddenForTyping) { Keyboard.dismiss(); setCalOpen(true); return; }
@@ -308,29 +328,6 @@ export default function DeveloperScreen() {
     }, 300);
   };
 
-  // ---- the transcript: follow its end ----
-  const scroll = useRef<ScrollView>(null);
-  const following = useRef(true);
-  const [behind, setBehind] = useState(false);
-  const toEnd = useCallback((animated: boolean) => {
-    following.current = true;
-    setBehind(false);
-    scroll.current?.scrollToEnd({ animated });
-  }, []);
-  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const at = atBottom(e.nativeEvent);
-    following.current = at;
-    if (at) setBehind(false);
-  };
-  // New content: follow it if the operator is at the end; otherwise say there is more.
-  const onContentSizeChange = () => {
-    if (following.current) scroll.current?.scrollToEnd({ animated: true });
-    else setBehind(true);
-  };
-  // The viewport shrank (keyboard up, panel opened) or grew: keep the end pinned if it was.
-  const onViewportLayout = () => { if (following.current) scroll.current?.scrollToEnd({ animated: false }); };
-
-  const send = () => { void sendDraft(sendCommand, CAL_OVER_BLE_FIRMWARE); };
 
   const input = (testID: string, value: string, onChange: (s: string) => void, placeholder: string) => (
     <TextInput
@@ -388,9 +385,9 @@ export default function DeveloperScreen() {
                   <Text style={{ color: oldFirmware ? t.bad : t.textDim }}> · fw {firmware ?? '—'}</Text>
                 </Caption>
                 {!connected ? (
-                  <Pressable testID="dev-connect" accessibilityRole="button" hitSlop={8} disabled={linkBusy}
+                  <Pressable testID="dev-connect" accessibilityRole="button" hitSlop={8} disabled={linkBusy || phaseBusy}
                     onPress={pickBoard}>
-                    <Caption style={{ color: t.accent, fontWeight: '700', opacity: linkBusy ? 0.4 : 1 }}>
+                    <Caption style={{ color: t.accent, fontWeight: '700', opacity: linkBusy || phaseBusy ? 0.4 : 1 }}>
                       {bench ? 'Pick a board' : 'Connect a board'}
                     </Caption>
                   </Pressable>
@@ -428,7 +425,7 @@ export default function DeveloperScreen() {
                   {busy != null ? ' · running…' : ''}
                 </Text>
               </Pressable>
-              {log.length ? (
+              {hasLog ? (
                 <Pressable testID="term-clear" accessibilityRole="button" hitSlop={8} onPress={clearLog}>
                   <Caption>Clear terminal</Caption>
                 </Pressable>
@@ -553,68 +550,116 @@ export default function DeveloperScreen() {
               </ScrollView>
             ) : null}
 
-            {/* 3. The transcript: its own scroll region, filling what is left. */}
-            <View style={{ flex: 1, minHeight: 72 }}>
-              <ScrollView
-                testID="term-log"
-                ref={scroll}
-                style={{ flex: 1, backgroundColor: '#0B0F14' }}
-                contentContainerStyle={{ padding: space.md, flexGrow: 1 }}
-                onScroll={onScroll}
-                scrollEventThrottle={64}
-                onContentSizeChange={onContentSizeChange}
-                onLayout={onViewportLayout}
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="interactive"
-              >
-                {log.length === 0 ? (
-                  <Text style={[T.mono, { color: '#8994A3' }]}>
-                    Terminal: any serial-console command, run by the board; its output appears here exactly as the serial
-                    console prints it, with the calibration results above. One line at a time. crash erase, zero force and
-                    the bulk exports are refused by the board.
-                  </Text>
-                ) : log.map((e) => <Entry key={e.id} e={e} />)}
-              </ScrollView>
-              {behind ? (
-                <Pressable testID="term-jump" accessibilityRole="button" onPress={() => toEnd(true)}
-                  style={{ position: 'absolute', alignSelf: 'center', bottom: space.md, backgroundColor: t.accent,
-                    borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 6 }}>
-                  <Text style={[T.caption, { color: '#fff', fontWeight: '700' }]}>New output ↓ Jump to latest</Text>
-                </Pressable>
-              ) : null}
-            </View>
-
-            {/* 4. The input row: outside every ScrollView, so it never scrolls away or gets written into. */}
-            <View style={{ borderTopWidth: 1, borderTopColor: t.border, backgroundColor: t.surface,
-              paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: kbUp ? space.sm : Math.max(space.sm, insets.bottom) }}>
-              {draftError ? <Caption style={{ color: t.bad, marginBottom: 4 }}>{draftError}</Caption> : null}
-              {awaiting != null ? (
-                <Caption style={{ marginBottom: 4 }}>Waiting for the reply to "{awaiting}" - Send unlocks when its last frame arrives.</Caption>
-              ) : null}
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
-                <TextInput
-                  testID="dev-term"
-                  value={draft}
-                  onChangeText={setDraft}
-                  onSubmitEditing={send}
-                  onFocus={() => setTermFocused(true)}
-                  onBlur={() => setTermFocused(false)}
-                  blurOnSubmit={false}
-                  placeholder="e.g. help, status, cal"
-                  placeholderTextColor={t.textFaint}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  spellCheck={false}
-                  returnKeyType="send"
-                  style={[T.mono, { flex: 1, backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, color: t.text, fontSize: 15 }]}
-                />
-                <Button label="Send" testID="dev-term-send" disabled={!connected || awaiting != null} loading={awaiting != null} onPress={send} />
-              </View>
-            </View>
+            {/* 3 and 4: the transcript and the input row. */}
+            <TerminalPane connected={connected} calibrating={busy != null} kbUp={kbUp} bottomInset={insets.bottom}
+              onFocusChange={setTermFocused} />
           </View>
         </KeyboardAvoidingView>
       </View>
     </Screen>
+  );
+}
+
+/**
+ * The terminal: the transcript (its own ScrollView, following new output only
+ * while it is at its end) and the input row below it, outside every scroll
+ * region. It alone subscribes to the transcript and the draft.
+ */
+function TerminalPane({ connected, calibrating, kbUp, bottomInset, onFocusChange }: {
+  connected: boolean; calibrating: boolean; kbUp: boolean; bottomInset: number; onFocusChange: (focused: boolean) => void;
+}) {
+  const t = useTheme();
+  const sendCommand = useApp((s) => s.sendCommand);
+  const { log, draft, draftError, awaiting } = useDevConsole(useShallow((s) => ({
+    log: s.log, draft: s.draft, draftError: s.draftError, awaiting: s.awaiting,
+  })));
+
+  // ---- the transcript: follow its end ----
+  const scroll = useRef<ScrollView>(null);
+  const following = useRef(true);
+  const [behind, setBehind] = useState(false);
+  const toEnd = useCallback((animated: boolean) => {
+    following.current = true;
+    setBehind(false);
+    scroll.current?.scrollToEnd({ animated });
+  }, []);
+  const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const at = atBottom(e.nativeEvent);
+    following.current = at;
+    if (at) setBehind(false);
+  };
+  // New content: follow it if the operator is at the end; otherwise say there is more.
+  const onContentSizeChange = () => {
+    if (following.current) scroll.current?.scrollToEnd({ animated: true });
+    else setBehind(true);
+  };
+  // The viewport shrank (keyboard up, panel opened) or grew: keep the end pinned if it was.
+  const onViewportLayout = () => { if (following.current) scroll.current?.scrollToEnd({ animated: false }); };
+
+  // Not while a calibration's poll-and-diff is running (see `disabled` in DeveloperScreen).
+  const send = () => { if (!calibrating) void sendDraft(sendCommand, CAL_OVER_BLE_FIRMWARE); };
+
+  return (
+    <>
+      {/* 3. The transcript: its own scroll region, filling what is left. */}
+      <View style={{ flex: 1, minHeight: 72 }}>
+        <ScrollView
+          testID="term-log"
+          ref={scroll}
+          style={{ flex: 1, backgroundColor: '#0B0F14' }}
+          contentContainerStyle={{ padding: space.md, flexGrow: 1 }}
+          onScroll={onScroll}
+          scrollEventThrottle={64}
+          onContentSizeChange={onContentSizeChange}
+          onLayout={onViewportLayout}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="interactive"
+        >
+          {log.length === 0 ? (
+            <Text style={[T.mono, { color: '#8994A3' }]}>
+              Terminal: any serial-console command, run by the board; its output appears here exactly as the serial
+              console prints it, with the calibration results above. One line at a time. crash erase, zero force and
+              the bulk exports are refused by the board.
+            </Text>
+          ) : log.map((e) => <Entry key={e.id} e={e} />)}
+        </ScrollView>
+        {behind ? (
+          <Pressable testID="term-jump" accessibilityRole="button" onPress={() => toEnd(true)}
+            style={{ position: 'absolute', alignSelf: 'center', bottom: space.md, backgroundColor: t.accent,
+              borderRadius: radius.pill, paddingHorizontal: space.md, paddingVertical: 6 }}>
+            <Text style={[T.caption, { color: '#fff', fontWeight: '700' }]}>New output ↓ Jump to latest</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {/* 4. The input row: outside every ScrollView, so it never scrolls away or gets written into. */}
+      <View style={{ borderTopWidth: 1, borderTopColor: t.border, backgroundColor: t.surface,
+        paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: kbUp ? space.sm : Math.max(space.sm, bottomInset) }}>
+        {draftError ? <Caption style={{ color: t.bad, marginBottom: 4 }}>{draftError}</Caption> : null}
+        {awaiting != null ? (
+          <Caption style={{ marginBottom: 4 }}>Waiting for the reply to "{awaiting}" - Send unlocks when its last frame arrives.</Caption>
+        ) : null}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+          <TextInput
+            testID="dev-term"
+            value={draft}
+            onChangeText={setDraft}
+            onSubmitEditing={send}
+            onFocus={() => onFocusChange(true)}
+            onBlur={() => onFocusChange(false)}
+            blurOnSubmit={false}
+            placeholder="e.g. help, status, cal"
+            placeholderTextColor={t.textFaint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            spellCheck={false}
+            returnKeyType="send"
+            style={[T.mono, { flex: 1, backgroundColor: t.surfaceAlt, borderRadius: radius.md, padding: space.md, color: t.text, fontSize: 15 }]}
+          />
+          <Button label="Send" testID="dev-term-send" disabled={!connected || calibrating || awaiting != null} loading={awaiting != null} onPress={send} />
+        </View>
+      </View>
+    </>
   );
 }
 
