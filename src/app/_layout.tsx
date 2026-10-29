@@ -149,7 +149,6 @@ export default function RootLayout() {
         <Stack.Screen name="diagnostics" options={{ title: 'Live diagnostics' }} />
         {/* Hidden: reached only through the seven-tap unlock in Settings > About. */}
         <Stack.Screen name="developer" options={{ title: '⚠️ Developer Mode — Bench Only' }} />
-        <Stack.Screen name="developer-terminal" options={{ title: '⚠️ Terminal — Bench Only' }} />
         <Stack.Screen name="history/[id]" options={{ title: 'History' }} />
         <Stack.Screen name="rests/[id]" options={{ title: 'Resting voltage' }} />
         <Stack.Screen name="rest/[id]" options={{ title: 'Rest' }} />

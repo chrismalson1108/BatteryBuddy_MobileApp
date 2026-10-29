@@ -206,6 +206,57 @@ async function waitForPoweredOn(mgr: BleManager, boundMs = POWERED_ON_WAIT_MS): 
   });
 }
 
+/** How long a connect waits for a cancel to land before going on regardless. */
+const CANCEL_SETTLE_MS = 2_000;
+
+/**
+ * Wait for `work` to settle, at most `ms`; never throws. A cancel that rejects
+ * (nothing was connected) or hangs must not turn into a second failure.
+ */
+async function settleWithin(work: () => unknown, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve().then(work).catch(() => { /* never connected */ }),
+      new Promise<void>((r) => { timer = setTimeout(r, ms); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function osHoldsLink(mgr: BleManager, id: string): Promise<boolean> {
+  try { return typeof mgr.isDeviceConnected === 'function' && (await mgr.isDeviceConnected(id)) === true; } catch { return false; }
+}
+
+/**
+ * If the OS still holds a link to this peripheral, cancel it (bounded) before a
+ * fresh connect. A cancel that has not landed by then is NOT connected over -
+ * when it lands it would take the new link down with it - so the attempt fails
+ * with a reason that says to try again.
+ */
+async function releaseStaleLink(mgr: BleManager, id: string): Promise<void> {
+  if (!(await osHoldsLink(mgr, id))) return;
+  await settleWithin(() => mgr.cancelDeviceConnection(id), CANCEL_SETTLE_MS);
+  if (await osHoldsLink(mgr, id)) {
+    throw new Error('The previous Bluetooth connection to this board is still closing - try again in a moment');
+  }
+}
+
+/**
+ * ⚠️ THE NEWEST ATTEMPT PER PERIPHERAL OWNS ITS LINK. connect()'s overall
+ * deadline rejects but cannot stop connectInner, and the store builds a new
+ * BleTransport per attempt - so a timed-out attempt that fails later used to
+ * cancel by peripheral id the link a NEWER attempt had just made, and the
+ * board dropped right after "ready". A superseded attempt now stops at its
+ * next step and never cancels, emits or installs anything.
+ */
+const latestAttempt = new Map<string, number>();
+let attemptSeq = 0;
+class SupersededError extends Error {
+  constructor() { super('superseded by a newer connect'); }
+}
+
 export class BleTransport implements Transport {
   readonly kind = 'ble' as const;
   readonly id: string;
@@ -264,16 +315,29 @@ export class BleTransport implements Transport {
     // inside its own budget and still add up to a minute of "Connecting…".
     // The user's question is "is this going to work", and that is answered by
     // the total, not by any one step.
-    return withTimeout(this.connectInner(), T.overall, 'connect',
-      () => { try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
+    const gen = ++attemptSeq;
+    latestAttempt.set(this.id, gen);
+    return withTimeout(this.connectInner(gen), T.overall, 'connect',
+      () => { if (latestAttempt.get(this.id) !== gen) return; try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
   }
 
-  private async connectInner(): Promise<void> {
+  private async connectInner(gen: number): Promise<void> {
     const mgr = bleManager();
+    const live = () => latestAttempt.get(this.id) === gen;
+    const stillLive = () => { if (!live()) throw new SupersededError(); };
     try {
       this.emitter.set({ phase: 'connecting' });
       await waitForPoweredOn(mgr);
+      // ⚠️ A LINK THE OS STILL HOLDS IS RELEASED FIRST (Chris, 2026-10-29: "tap
+      // connect repeatedly before it holds"). A previous attempt that timed out,
+      // or one whose cancel had not landed yet, can leave CoreBluetooth
+      // connected to this peripheral with no transport owning it; the next
+      // connectToDevice then fails or races that ghost, and only the attempt
+      // AFTER the failure's own cancel holds.
+      await releaseStaleLink(mgr, this.id);
+      stillLive();
       let dev = await mgr.connectToDevice(this.id, { timeout: 12_000 });
+      stillLive();
 
       this.emitter.set({ phase: 'discovering' });
       // The telemetry frame is 28 bytes, which does not fit the 23-byte default
@@ -285,7 +349,8 @@ export class BleTransport implements Transport {
       }
       dev = await withTimeout(
         dev.discoverAllServicesAndCharacteristics(), T.discover, 'service discovery',
-        () => { try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
+        () => { if (!live()) return; try { bleManager().cancelDeviceConnection(this.id); } catch { /* gone */ } });
+      stillLive();
       this.device = dev;
 
       this.hasRawState = null;
@@ -312,6 +377,7 @@ export class BleTransport implements Transport {
 
       await this.startTelemetry();
       await this.startConsoleOut();
+      stillLive();
       this.emitter.set({ phase: 'ready' });
     } catch (e: any) {
       // ⚠️ RELEASE THE LINK FIRST, THEN SAY SO, as dropLink and every
@@ -321,12 +387,14 @@ export class BleTransport implements Transport {
       // which runs on this very phase - released a transport whose
       // peripheral was still connected, and the next attempt raced it.
       this.teardownSubscriptions();
+      this.device = null;
+      // Superseded: the link belongs to the newer attempt. Touch nothing.
+      if (!live()) throw e;
       // It returns a promise that REJECTS when connectToDevice itself failed
       // (nothing to cancel); that is the expected case, not a fault.
-      try {
-        void Promise.resolve(mgr.cancelDeviceConnection(this.id)).catch(() => { /* never connected */ });
-      } catch { /* gone */ }
-      this.device = null;
+      // Awaited (bounded), so a retry tapped the moment the error shows starts
+      // on a released link instead of racing this cancel.
+      await settleWithin(() => mgr.cancelDeviceConnection(this.id), CANCEL_SETTLE_MS);
       this.emitter.set({ phase: 'error', message: e?.message ?? String(e), recoverable: true });
       throw e;
     }

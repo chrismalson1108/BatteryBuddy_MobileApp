@@ -385,8 +385,9 @@ export default function SettingsScreen() {
             <SectionHeader title="⚠️ Developer Mode" />
             <Card style={{ borderColor: t.bad }}>
               <Body dim>
-                Bench calibration over Bluetooth (cal volts / shunt / self / itc / reset, zero, zero force) for a board
-                with no vehicle set up and no serial cable. Not for an installed car.
+                Bench calibration over Bluetooth (cal volts / shunt / self / itc / temp / reset, zero), the live readout
+                and a console terminal on one screen, for a board with no vehicle set up and no serial cable. Not for an
+                installed car.
               </Body>
               <Button label="Pair a board for bench calibration" variant="danger" style={{ marginTop: space.md }}
                 onPress={() => router.push({ pathname: '/connect', params: { devMode: '1' } })} />

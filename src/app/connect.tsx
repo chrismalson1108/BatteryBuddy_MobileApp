@@ -11,6 +11,7 @@ import type { DiscoveredDevice, Scanner } from '../device/transport';
 import { isDeviceId, shouldRetireReplaced } from '../domain/transport';
 import { wifiSetupOffer } from '../domain/wifiUplink';
 import { dismissWifiPrompt, rememberBoardWifi } from '../state/boardWifi';
+import { rememberBenchBoard } from '../state/devMode';
 import type { WifiLink } from '../device/contract';
 import { Body, Button, Caption, Card, Divider, Heading, Row, Screen, SectionHeader, Title } from '../ui/components';
 import { radius, space, type as T, useTheme } from '../ui/theme';
@@ -26,8 +27,9 @@ const BLE_AVAILABLE =
 export default function ConnectScreen() {
   const t = useTheme();
   const router = useRouter();
-  // `devMode` ('1'): opened from Settings' hidden Developer Mode. The pair lands
-  // on /developer instead of /commission, and nothing else about pairing differs.
+  // `devMode` ('1'): opened from Developer Mode (Settings' hidden row, or
+  // /developer itself). The pair lands on /developer instead of /commission,
+  // and nothing else about pairing differs.
   const { vehicleId, replacing, devMode: devModeParam } = useLocalSearchParams<{ vehicleId?: string; replacing?: string; devMode?: string }>();
   const devMode = devModeParam === '1' && !vehicleId;
   // ⚠️ A SELECTOR, NOT A BARE useApp() (APP-09): the bare hook re-rendered this
@@ -40,6 +42,18 @@ export default function ConnectScreen() {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const scanners = useRef<Scanner[]>([]);
+  // ⚠️ ONE SCAN TIMER. Each scan's 12 s stop used to be a bare setTimeout, so
+  // "Scan again" was cut short by the PREVIOUS scan's timer - the board had
+  // not been found yet and another tap was needed.
+  const scanTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // ⚠️ ONE CONNECT AT A TIME (Chris, 2026-10-29). The rows stayed tappable
+  // while a connect ran, and the store queues connects: every extra tap ran
+  // ANOTHER full connect after the first, whose first step is to disconnect
+  // the board that had just connected.
+  const picking = useRef(false);
+  // A scanner's start() can await the radio powering on; a screen gone by then must not be left scanning.
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   const startScan = useCallback(async () => {
     setScanError(null);
@@ -68,6 +82,7 @@ export default function ConnectScreen() {
       const sim = new SimScanner();
       scanners.current.push(sim);
       await sim.start(add);
+      if (!alive.current) { stopScan(); return; }
     }
 
     if (BLE_AVAILABLE) {
@@ -76,18 +91,21 @@ export default function ConnectScreen() {
         const ble = new BleScanner();
         scanners.current.push(ble);
         await ble.start(add);
+        if (!alive.current) { stopScan(); return; }
       } catch (e: any) {
         setScanError(e?.message ?? 'Bluetooth unavailable');
       }
     }
 
-    setTimeout(() => { stopScan(); setScanning(false); }, 12_000);
+    if (scanTimer.current) clearTimeout(scanTimer.current);
+    scanTimer.current = setTimeout(() => { scanTimer.current = null; stopScan(); setScanning(false); }, 12_000);
   }, [devMode]);
 
   const stopScan = () => {
     scanners.current.forEach((s) => { try { s.stop(); } catch {} });
     scanners.current = [];
   };
+  useEffect(() => () => { if (scanTimer.current) clearTimeout(scanTimer.current); }, []);
 
   useEffect(() => {
     void startScan();
@@ -95,6 +113,8 @@ export default function ConnectScreen() {
   }, [startScan]);
 
   const pick = async (d: DiscoveredDevice) => {
+    if (picking.current) return;
+    picking.current = true;
     setConnectingId(d.id);
     setConnectError(null);
     try {
@@ -110,8 +130,13 @@ export default function ConnectScreen() {
 
       // Developer Mode: a bench board with no vehicle. Straight to the
       // calibration screen; no retire, no commissioning, no WiFi offer.
+      // ⚠️ dismissTo, NOT replace: opened from /developer, this pops back to
+      // THAT screen; replace stacked a second /developer on every reconnect,
+      // and leaving took one Back per connect (Chris, 2026-10-29). Opened from
+      // Settings there is no /developer below, so it replaces this modal.
       if (devMode) {
-        router.replace('/developer');
+        rememberBenchBoard(d);
+        router.dismissTo('/developer');
         return;
       }
 
@@ -169,6 +194,7 @@ export default function ConnectScreen() {
     } catch (e: any) {
       setConnectError(e?.message ?? String(e));
     } finally {
+      picking.current = false;
       setConnectingId(null);
     }
   };
@@ -236,7 +262,8 @@ export default function ConnectScreen() {
                   {d.rssi != null ? ` · ${d.rssi} dBm` : ''}
                 </Caption>
               </View>
-              {connectingId === d.id ? <ActivityIndicator size="small" /> : <Caption>Connect ›</Caption>}
+              {connectingId === d.id ? <ActivityIndicator size="small" />
+                : <Caption style={connectingId ? { opacity: 0.4 } : undefined}>Connect ›</Caption>}
             </Row>
           </Card>
         ))}

@@ -4,7 +4,9 @@ import { SimTransport } from '../src/device/simTransport';
 import {
   AFFECTED, ZERO_BENCH_OVERRIDE_FIRMWARE, ZERO_NO_TEMP_FIRMWARE, consoleLine, diffConfig, fmtField, noChangeHint, parseInput,
 } from '../src/domain/devCalibration';
-import { DEV_TAP_WINDOW_MS, DEV_UNLOCK_TAPS, devModeUnlocked, resetDevMode, tapForDevMode } from '../src/state/devMode';
+import {
+  DEV_TAP_WINDOW_MS, DEV_UNLOCK_TAPS, devModeUnlocked, lastBenchBoard, rememberBenchBoard, resetDevMode, tapForDevMode,
+} from '../src/state/devMode';
 
 const base = (): DeviceConfig => ({
   chemistry: 0, ratedCca: 650, ratedAh: 60, reserveCapacityMin: 100, installedAt: null,
@@ -120,6 +122,14 @@ describe('Developer Mode: the hidden unlock', () => {
     expect(tapForDevMode((t += 200))).toBe(true);
     expect(devModeUnlocked()).toBe(true);
     expect(tapForDevMode((t += 200))).toBe(false);
+  });
+
+  it('remembers the bench board for one-tap Reconnect, for the session only, without its stale signal strength', () => {
+    expect(lastBenchBoard()).toBeNull();
+    rememberBenchBoard({ id: 'p-1', deviceId: 'BEEF', name: 'BBUD-BEEF', rssi: -48, kind: 'ble' });
+    expect(lastBenchBoard()).toEqual({ id: 'p-1', deviceId: 'BEEF', name: 'BBUD-BEEF', rssi: null, kind: 'ble' });
+    resetDevMode();
+    expect(lastBenchBoard()).toBeNull();
   });
 
   it('a pause longer than the window starts the count again', () => {
