@@ -28,7 +28,7 @@ import { MAX_OCV_SEED_AGE_S, MIN_REST_V } from './socEstimation';
 import { DQ_POLICY, isDqKind, type DqAnnotation, type DqKind } from './dataQuality';
 import { cdrCurveUncertainty, crankRTerms, medianInterval, settlingBoundV, sohTerms, type SohTermArgs } from './bands';
 import { qualify, type Cap, type Qualified, type Term } from './qualifier';
-import { appSegment } from './firmwareTimeline';
+import { appSegment, isUncheckedSegment } from './firmwareTimeline';
 import { RESTART_R_BIAS, SOC_R_EFFECT } from './provenance';
 import { ROLLUP_PARKED_N, type RestClass } from './restClass';
 import {
@@ -1256,7 +1256,7 @@ export function computeSoh(input: SohInput): SohResult {
     const t = sohTerms({
       precisionLo: sub.precisionLo, precisionHi: sub.precisionHi, value: sub.soh, basis: refInfo.basis, rho,
       ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
-      crankTemps: members.map((c) => c?.tempC ?? null), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+      crankTemps: members.map((c) => c?.tempC ?? null), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment,
     });
     const terms = members.some((c) => c != null && c.restClass !== undefined && c.restClass !== 'rested')
       ? [...t.terms, restartBiasTerm(sub.soh, rho)] : t.terms;
@@ -1380,6 +1380,10 @@ export function computeSoh(input: SohInput): SohResult {
     factors.push({ label: 'Rating', value: `rated in ${input.ratingStandard}, compared as if SAE CCA (no conversion is made)`, impact: 0, state: 'warn' });
   }
 
+  if (isUncheckedSegment(segment)) {
+    factors.push({ label: 'Firmware change', value: 'firmware 0.43.0 changed how starts are captured and nothing has checked these starts against earlier ones, so this reads Rough at best', impact: 0, state: 'warn' });
+  }
+
   // Minimum crank voltage and calendar age are reported as CONTEXT, not as
   // additional penalties on the score: the dip is determined by the
   // resistance already counted (V_rest - I*R), and deducting for it punishes
@@ -1403,7 +1407,7 @@ export function computeSoh(input: SohInput): SohResult {
   const terms = sohTerms({
     precisionLo: headline.precisionLo!, precisionHi: headline.precisionHi!, value: soh, basis, rho,
     ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
-    crankTemps: recent.map((c) => c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+    crankTemps: recent.map((c) => c.tempC), ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment,
   });
   // A headline taken from restarts ('all-grade') reads high: the one-sided restart term (B3.3 review round 2).
   const hTerms = classified && recent.some((c) => c.restClass !== 'rested') ? [...terms.terms, restartBiasTerm(soh, rho)] : terms.terms;
@@ -1563,7 +1567,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
       const tr = sohTerms({
         precisionLo: fr.soh, precisionHi: fr.soh, value: fr.soh, basis: refInfo.basis, rho: rhoR,
         ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
-        crankTemps: usedR, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+        crankTemps: usedR, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment: seg,
       });
       const spread: Term[] = crankRTerms(1).terms.map((x) => { const e = sohRTerm(fr.soh, x.lo, rhoR); return { ...x, lo: e.lo * 100, hi: e.hi * 100 }; });
       // B5.3 review round 2: the DEPRECATED unclassified path takes every usable start, restarts included, so its
@@ -1587,7 +1591,7 @@ export function provisionalSoh(input: SohInput, soh: SohResult | null | undefine
         const t = sohTerms({
           precisionLo: restarts.precisionLo ?? f.soh, precisionHi: restarts.precisionHi ?? f.soh, value: f.soh, basis: refInfo.basis, rho: rhoF,
           ratedCcaSource: input.ratedCcaSource ?? null, groupRange: input.groupRange ?? null, chem: chemistry,
-          crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null,
+          crankTemps: used, ratedCca: input.ratedCca, ratedAh: input.ratedAh ?? null, deviceId: input.deviceId ?? null, segment: seg,
         });
         // B5.5 (OPEN_WORK E4 build-59 item 1, B5.3 review round 3): with 1-2 restarts there is no rank interval,
         // so - as the rested-few path since B5.3 - one start's resistance scatter stands in for it (crankRTerms(1)

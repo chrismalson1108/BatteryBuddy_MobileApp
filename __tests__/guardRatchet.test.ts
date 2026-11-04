@@ -137,6 +137,9 @@ import {
 } from '../src/domain/restReadings';
 import { frozenRunAround, type TempRow } from '../src/domain/frozenTemp';
 import { APP_R_SEGMENT } from '../src/domain/firmwareTimeline';
+import { crankSegmentKey, provisionalSoh, type GradedCrank } from '../src/domain/sohEstimation';
+import { eolMethods } from '../src/domain/methodsSoh';
+import type { WearTrend } from '../src/domain/wearTrend';
 import { ocvFromSoc } from '../src/domain/chemistry';
 import { preCrankLogAnchors } from '../src/lib/crankAnchors';
 import { markFrozenTemps } from '../src/lib/tempHealth';
@@ -852,6 +855,29 @@ function sohProducerRaises(): string[] {
   return out.sort();
 }
 
+/**
+ * E10: a battery inside SOH_BOX at 25 °C, so outside-validated-domain can come
+ * only from the capture segment. Hashed in probe.inputsDigest.
+ */
+const UNCHECKED_SEGMENT_INPUT = {
+  ratedCca: 640, ratedAh: 50, chemistry: Chemistry.Flooded, deviceId: '441d644f733a', rOhm: 0.0047,
+  wear: { status: 'published', monthsMid: 24, monthsLo: 18, monthsHi: 30 },
+};
+function uncheckedSegmentCapped(rev: number): string[] {
+  const { rOhm, wear, ...battery } = UNCHECKED_SEGMENT_INPUT;
+  const hist = (n: number, restClass: GradedCrank['restClass']): GradedCrank[] =>
+    sohHistory({ n, rOhm, baselineOhm: null }).map((c) => ({ ...c, captureRev: rev, restClass }));
+  const input = (cranks: GradedCrank[]) => ({ cranks, ...battery, installedAt: null, now: NOW, restedOcv: [] });
+  const r = computeSoh(input([...hist(5, 'rested'), ...hist(5, 'restart').map((c) => ({ ...c, seq: c.seq + 10, epochS: c.epochS! - 864000 }))]));
+  const qs: Record<string, Qualified | null | undefined> = {
+    headline: r.q, 'subset-rested': r.subsets.rested.q, 'subset-all': r.subsets.all.q, 'subset-restarts': r.subsets.restarts.q,
+    'provisional-rested-few': provisionalSoh(input(hist(2, 'rested')), null)?.q,
+    'provisional-restarts': provisionalSoh(input(hist(2, 'restart')), null)?.q,
+    eol: eolMethods({ wear: { ...wear, segment: crankSegmentKey({ captureRev: rev }) } as unknown as WearTrend })[0].qualified,
+  };
+  return Object.entries(qs).filter(([, q]) => q?.caps.includes('outside-validated-domain')).map(([id]) => id).sort();
+}
+
 /** Results of the async (log-reading) probes, filled before resolveCurrent runs. */
 const ASYNC: Record<string, unknown> = {};
 
@@ -1080,6 +1106,7 @@ function probeInputsDigest(): string[] {
   out.push(`socProducer:__args__:${digest(SOC_PRODUCER_ARGS)}`);
   for (const [id, s] of Object.entries(SOH_PRODUCER_SYNTHETIC)) out.push(`sohProducer:${id}:${digest(sohSyntheticInput(s))}`);
   out.push(`sohProducer:__real__:${digest(SOH_REAL_ARGS)}`);
+  out.push(`uncheckedSegment:__input__:${digest(UNCHECKED_SEGMENT_INPUT)}`);
   out.push(`healthUsable:__args__:${digest(SOH_USABLE_ARGS)}`);
   for (const [id, b] of Object.entries(BOUNDARY_BASES)) out.push(`boundary:${id}:${digest(b)}`);
   for (const [id, c] of Object.entries(QUALIFIED_RAISE_VECTORS)) out.push(`qRaise:${id}:${digest(c)}`);
@@ -1171,6 +1198,7 @@ const PROBES: Record<string, () => unknown> = {
     .map(([id, [v, q]]) => ({ id, accepted: countCeilingPct(v, q) != null }))),
   // E10: the rev -> segment table as a list, so a mapping can be pinned against loss.
   'soh.appRSegmentMappings': () => Object.entries(APP_R_SEGMENT).map(([rev, seg]) => `${rev}:${seg}`).sort(),
+  'soh.uncheckedSegmentCaps': () => uncheckedSegmentCapped(5),
   'verdict.frozen.markFrozenTemps': () => (Array.isArray(ASYNC.frozenLive) ? ASYNC.frozenLive : undefined),
   'verdict.frozen.fixture': () => {
     const f = FROZEN_FIX as unknown as { cranks: { seq: number; epoch_s: number; temp_c: number }[]; log: LogTuple[] };
@@ -1335,6 +1363,12 @@ describe('the guard ratchet (B0.1)', () => {
     const newest733a = newestFirst(VEC.cranks.filter((c) => c.device === '441d644f733a'))[0].seq;
     expect(v).toContain(`733a@#${newest733a}:soh:critical+`);
     expect(evaluateAlerts(ctx({ soh: soh({ soh: 0.5, band: 'replace' }) })).map((a) => [a.kind, a.severity])).toEqual([['soh_replace', 'critical']]);
+  });
+
+  test('the segment D probe measures the cap, not the battery (construction check, not a pin)', () => {
+    // Same inputs on the checked segment: nothing caps it, and every figure exists.
+    expect(uncheckedSegmentCapped(4)).toEqual([]);
+    expect(uncheckedSegmentCapped(5)).toHaveLength(7);
   });
 
   test('every real crank id and stretch id is unique', () => {

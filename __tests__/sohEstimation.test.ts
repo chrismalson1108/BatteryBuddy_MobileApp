@@ -1083,6 +1083,32 @@ describe('SOH-7 / C2 / C17: which starts the headline is over', () => {
     expect(three.band).not.toBe('unknown');
   });
 
+  describe('E10: segment D is capped until the check passes', () => {
+    // Inside SOH_BOX at 25 °C, so outside-validated-domain can come only from the segment.
+    const inBox = { ratedCca: 640, ratedAh: 50, chemistry: CHEM, deviceId: '441d644f733a' };
+    const at = (rev: number, mult = 1.0) => computeSoh({ cranks: mark(cranksAt(mult, 25, 640, 5), 'rested', rev).map((c, i) => ({ ...c, seq: i + 1, epochS: 1_790_000_000 - i * 3600 })), ...inBox });
+
+    it('rev 5 reads Rough at best and says why; the same starts on rev 4 do not', () => {
+      const d = at(5);
+      expect(d.segment).toBe('D');
+      expect(d.q!.caps).toContain('outside-validated-domain');
+      expect(['rough', 'withheld']).toContain(d.q!.tier);
+      expect(d.subsets.rested.q!.caps).toContain('outside-validated-domain');
+      expect(d.factors.map((f) => f.value).join(' ')).toMatch(/firmware 0\.43\.0 changed how starts are captured/);
+      const c = at(4);
+      expect(c.segment).toBe('C');
+      expect(c.q!.caps).not.toContain('outside-validated-domain');
+      expect(c.factors.map((f) => f.value).join(' ')).not.toMatch(/firmware 0\.43\.0/);
+    });
+
+    it('the cap limits the claim, not the warning: a worn rev 5 battery still raises its alert', () => {
+      const worn = at(5, 2.0);
+      expect(worn.band).toBe('replace');
+      expect(worn.q!.caps).toContain('outside-validated-domain');
+      expect(evaluateAlerts({ soh: worn } as unknown as AlertContext).map((a) => a.kind)).toContain('soh_replace');
+    });
+  });
+
   it('D51 for B4.4: `legacy` is today\'s rule - newest 10 measurement-grade, any rest, any segment, point band', () => {
     const cs = [...series(1.0, 4, 'rested', 3), ...series(2.0, 6, 'restart', 2, 10)].sort((a, b) => b.epochS! - a.epochS!);
     const s = computeSoh({ cranks: cs, ratedCca: RATED, chemistry: CHEM });

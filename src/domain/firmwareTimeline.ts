@@ -58,10 +58,28 @@ export interface FirmwareSpan {
  * segment C's rank interval. Rev 5 changed the ADC's sampling rate, a different
  * kind of step from rev 4's, and nothing has measured what it does to R.
  * Ratchet-pinned (soh.appRSegmentExact, the whole table; soh.appRSegmentMappings).
+ *
+ * Its own segment stops rev 5 pooling across the step. It does not stop a rev 5
+ * offset reading as wear against a reference from before the step, so segment D
+ * is also capped (UNCHECKED_APP_SEGMENTS).
  */
 export const APP_R_SEGMENT: Readonly<Record<number, 'A' | 'B' | 'C' | 'D'>> = Object.freeze({ 1: 'A', 2: 'B', 3: 'B', 4: 'C', 5: 'D' });
 /** The board's r_int: every revision is its own segment (rev 3 subtracts the pre-crank current). */
 export const BOARD_R_SEGMENT: Readonly<Record<number, string>> = Object.freeze({ 1: 'r1', 2: 'r2', 3: 'r3', 4: 'r4', 5: 'r5' });
+
+/**
+ * ⚠️ SEGMENTS WHOSE CAPTURE NOTHING HAS CHECKED (OPEN_WORK.md E10). A health or
+ * end-of-life figure from one is capped outside-validated-domain, Rough at best.
+ * PR #45's bench checks were skipped, so nothing sizes the OSR 512 step and no
+ * term can stand in for it. D leaves this list only by the same later code change
+ * that cites the passing check. Ratchet-pinned (soh.uncheckedSegmentCaps).
+ */
+export const UNCHECKED_APP_SEGMENTS: readonly string[] = Object.freeze(['D']);
+
+/** Whether a figure from this capture segment (crankSegmentKey) carries the cap above. */
+export function isUncheckedSegment(segment: string | null | undefined): boolean {
+  return segment != null && UNCHECKED_APP_SEGMENTS.includes(segment);
+}
 
 /** The app-R segment of a revision; null for an unknown revision or an ambiguity window (never pooled). */
 export function appSegment(rev: number | null | undefined): 'A' | 'B' | 'C' | 'D' | null {

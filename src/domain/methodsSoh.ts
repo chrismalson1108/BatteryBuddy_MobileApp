@@ -27,6 +27,7 @@ import type { MethodResult } from './methodsCore';
 import { qualify, type Cap, type Qualified, type Term } from './qualifier';
 import { DQ_POLICY, isDqKind } from './dataQuality';
 import { cdrCurveUncertainty, crankRTerms, sohTerms } from './bands';
+import { isUncheckedSegment } from './firmwareTimeline';
 import { ARRHENIUS_R_SCATTER, CRANK_R_SIGMA } from './provenance';
 import { crankRRefusal } from './crankRRefusal';
 import type { WearTrend } from './wearTrend';
@@ -442,7 +443,7 @@ export function eolMethods(i: EolInputs): MethodResult[] {
     qualified = qualify('eol_months', w.monthsMid, [{
       id: 'eol-trend', label: 'Wear-trend slope ± 2 SE and the derate 0.35-0.50', kind: 'bound',
       lo: Math.max(0, w.monthsMid - w.monthsLo), hi: Math.max(0, w.monthsHi - w.monthsMid), resolved: true,
-    }]);
+    }], isUncheckedSegment(w.segment) ? ['outside-validated-domain'] : []);
     value = qualified.tier === 'withheld' ? null : w.monthsMid * DAYS_PER_MONTH;
   }
   return [
