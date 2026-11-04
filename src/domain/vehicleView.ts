@@ -102,7 +102,7 @@ export function topUnlocks(unlocks: readonly string[]): string[] {
 /**
  * The gauge view of any percentage Qualified (charge_pct or health_pct).
  *
- * E11 (Chris, 2026-11-04): a health_pct withheld only for a range wider than
+ * E12 (Chris, 2026-11-04): a health_pct withheld only for a range wider than
  * the Rough bar still shows its number and band here, from `wideRangeFigure`
  * - qualify() sets that field for no other quantity, so charge_pct and every
  * other withheld reason are unaffected. The tier/tierWord stay 'withheld'.

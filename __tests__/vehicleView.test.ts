@@ -152,7 +152,7 @@ describe('gaugeView: the number is its text, band, range and tier; withheld is "
     expect(topUnlocks(['a', 'b', 'c', 'd']).length).toBe(GAUGE_UNLOCKS_MAX);
   });
 
-  it('E11 (Chris, 2026-11-04): a health_pct withheld only for width still shows a number and band', () => {
+  it('E12 (Chris, 2026-11-04): a health_pct withheld only for width still shows a number and band', () => {
     const q: Qualified = {
       quantity: 'health_pct', value: null, lo: null, hi: null, tier: 'withheld', caps: [], terms: [],
       reason: 'the range is wider than the Rough bar', unlocks: ['More starts after 8 h or more of rest.'],
@@ -174,7 +174,7 @@ describe('gaugeView: the number is its text, band, range and tier; withheld is "
     expect(v.unlocks).toEqual(['More starts after 8 h or more of rest.']);
   });
 
-  it('E11: charge_pct is untouched - qualify() never sets wideRangeFigure for it, so a width-withheld charge figure still shows "—"', () => {
+  it('E12: charge_pct is untouched - qualify() never sets wideRangeFigure for it, so a width-withheld charge figure still shows "—"', () => {
     const terms: Term[] = [{ id: 'derate', label: 'x', kind: 'bound', lo: 40, hi: 40, resolved: true }];
     const q = qualify('charge_pct', 50, terms);
     expect(q.tier).toBe('withheld');

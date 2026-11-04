@@ -61,7 +61,7 @@ describe('QualifiedFigure', () => {
     act(() => tree!.unmount());
   });
 
-  test('E11 (Chris, 2026-11-04): a health_pct withheld only for a range wider than the Rough bar still shows its number and range', () => {
+  test('E12 (Chris, 2026-11-04): a health_pct withheld only for a range wider than the Rough bar still shows its number and range', () => {
     let tree: TestRenderer.ReactTestRenderer;
     // health_pct is on LINEAR_FALLBACK: one term's lo/hi (31/5) pass straight through as the combined
     // half-widths. max(31, 5) = 31 exceeds the 30-point Rough bar, so this is the width-withheld path.

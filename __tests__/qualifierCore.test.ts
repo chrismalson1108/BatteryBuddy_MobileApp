@@ -281,7 +281,7 @@ describe('display', () => {
   });
 });
 
-describe('E11 (Chris, 2026-11-04): health_pct keeps a point estimate when withheld only for width', () => {
+describe('E12 (Chris, 2026-11-04): health_pct keeps a point estimate when withheld only for width', () => {
   // Single term lo=31/hi=5: health_pct is on LINEAR_FALLBACK, so one term's lo/hi pass straight through as the
   // combined half-widths. max(31, 5) = 31 > the Rough bar (30), so this is 'the range is wider than the Rough
   // bar' - not a cap, not a missing value, not an out-of-range percentage - exactly the one path that gets it.

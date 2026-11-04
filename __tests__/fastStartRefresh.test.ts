@@ -13,7 +13,7 @@
  * object moved (values, precision edges, terms, tiers - Rough to withheld); every band, legacy band and subset
  * band is identical, the Falcon's summaries and every non-health field are byte-identical. Random row ids are replaced
  * by placeholders; the clock is held at the fixture's last row + 600 s. Re-written again for OPEN_WORK.md
- * E11 (Chris, 2026-11-04, "Show the health. I don't care."): checked field by field against the previous
+ * E12 (Chris, 2026-11-04, "Show the health. I don't care."): checked field by field against the previous
  * file, only 733a's withheld health_pct `q` objects (the headline and all three subsets) gained
  * `wideRangeFigure` - no value, tier, band, cap, term or reason moved, and the Falcon's summaries and every
  * non-health field are still byte-identical.
