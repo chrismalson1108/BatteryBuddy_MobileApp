@@ -85,7 +85,7 @@ export interface Qualified {
   /** "To improve" texts: the dominant terms' remedies (largest first), then every cap's. */
   unlocks: string[];
   /**
-   * HEALTH ONLY (OPEN_WORK.md E11, Chris's call 2026-11-04: "Show the health.
+   * HEALTH ONLY (OPEN_WORK.md E12, Chris's call 2026-11-04: "Show the health.
    * I don't care."): the point estimate and range this figure already had
    * before `qualify()` withheld it for exceeding the Rough bar. Set on no
    * other quantity and no other withheld reason - a withheld `health_pct`
@@ -266,7 +266,7 @@ export const TIER_TEXT: Readonly<Record<Tier, string>> = {
 
 /**
  * The tier sentence for a qualified figure. A health figure shown anyway
- * despite a withheld tier (`wideRangeFigure`, E11) says so instead of
+ * despite a withheld tier (`wideRangeFigure`, E12) says so instead of
  * "No number: ...", since a number is in fact on screen beside this sentence.
  */
 export function tierText(q: Pick<Qualified, 'tier' | 'reason'> & { wideRangeFigure?: Qualified['wideRangeFigure'] }): string {
@@ -423,7 +423,7 @@ export function qualify(
   } else {
     tier = barTier(quantity, value, Math.max(u.lo, u.hi), ctx);
     if (tier === 'withheld') {
-      // E11: health_pct keeps the number it already computed, for display only - no other quantity does.
+      // E12: health_pct keeps the number it already computed, for display only - no other quantity does.
       return withheld('the range is wider than the Rough bar', quantity === 'health_pct' ? { value, lo, hi } : undefined);
     }
   }
@@ -570,7 +570,7 @@ export function displayRange(q: Qualified): string | null {
 }
 
 /**
- * HEALTH ONLY (E11, Chris's call 2026-11-04): the number and range to show
+ * HEALTH ONLY (E12, Chris's call 2026-11-04): the number and range to show
  * for a withheld health_pct whose `wideRangeFigure` survived qualify() - the
  * range exceeded the Rough bar, not a cap and not a missing value. Same
  * rounding and '≈' as Rough (fmtNumber/rangeGrid read `tier: 'rough'`

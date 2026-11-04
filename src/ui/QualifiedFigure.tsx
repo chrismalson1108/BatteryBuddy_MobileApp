@@ -77,7 +77,7 @@ export function QualifiedFigure({
 }: { q: Qualified; label?: string; big?: boolean }) {
   const t = useTheme();
   const [open, setOpen] = useState(false);
-  // E11 (Chris, 2026-11-04): a health_pct withheld only for width still shows its number and range here.
+  // E12 (Chris, 2026-11-04): a health_pct withheld only for width still shows its number and range here.
   const wide = wideRangeDisplay(q);
   const range = wide ? wide.range : displayRange(q);
   const text = q.tier === 'withheld' ? (wide ? wide.text : '—') : displayText(q);

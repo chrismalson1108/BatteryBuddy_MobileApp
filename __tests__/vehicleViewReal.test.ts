@@ -65,13 +65,13 @@ maybe('733a: the health surfaces after the newest crank (IN-SAMPLE REGRESSION PI
   // ⚠️ RE-PINNED AGAIN (OPEN_WORK.md E8, firmware 0.40.0), the safe direction: the same median is 43.9 % on the
   // linear scale, the band (same resistance lines) is still 'threshold', and the rated-basis range is now wider
   // than the Rough bar (derate -31/+25 points), so the gauge showed "—", withheld, and the label was 'Unknown'.
-  // ⚠️ RE-PINNED AGAIN (OPEN_WORK.md E11, Chris, 2026-11-04: "Show the health. I don't care."): the tier, band
+  // ⚠️ RE-PINNED AGAIN (OPEN_WORK.md E12, Chris, 2026-11-04: "Show the health. I don't care."): the tier, band
   // and reason are UNCHANGED - this figure is still withheld by qualify()'s own rules, still pilled "Withheld",
   // still 'Unknown' on the fleet pill (healthLabel never promotes a wide-range estimate to a confident verdict).
   // Only the gauge's number and range change: qualify() now keeps the point estimate and range it already had
   // before withholding a health_pct figure for exceeding the Rough bar (wideRangeFigure), so the SAME 43.9 % /
   // 6.6-77.5 points now shows as "≈45%, 5–80%" (Rough's own nearest-5 rounding and grid) instead of "—", null.
-  it('"≈45%, 5–80%" (was "—", withheld, since E11; was "≈65%, 50–80%, Rough" as the D3 ratio before that), band still threshold, tier still withheld', () => {
+  it('"≈45%, 5–80%" (was "—", withheld, since E12; was "≈65%, 50–80%, Rough" as the D3 ratio before that), band still threshold, tier still withheld', () => {
     const v = gaugeView(last.soh.q);
     expect([last.soh.band, last.soh.headlineSet, v.label, v.range, v.tier]).toEqual(['threshold', 'rested', '≈45%', '5–80%', 'withheld']);
     expect(last.soh.soh * 100).toBeCloseTo(43.91, 1);
